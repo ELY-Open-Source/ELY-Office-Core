@@ -99,6 +99,7 @@ fn publish(mut state: MutexGuard<'_, State>, next: Snapshot) -> Snapshot {
 }
 
 pub struct Document {
+    read_only: bool,
     state: Mutex<State>,
 }
 
@@ -149,6 +150,25 @@ fn increment(value: u64) -> Result<u64, ModelError> {
 
 impl Document {
     pub fn new(model: Model) -> Result<Self, ModelError> {
+        Self::from_model(model, false)
+    }
+
+    pub fn new_read_only(model: Model) -> Result<Self, ModelError> {
+        Self::from_model(model, true)
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
+    fn require_write(&self) -> Result<(), ModelError> {
+        if self.read_only {
+            return Err(ModelError::ReadOnly);
+        }
+        Ok(())
+    }
+
+    fn from_model(model: Model, read_only: bool) -> Result<Self, ModelError> {
         let document = DocumentId(allocate(&NEXT_ID)?);
         let version = Version {
             document,
@@ -172,6 +192,7 @@ impl Document {
             changes: Arc::default(),
         };
         Ok(Self {
+            read_only,
             state: Mutex::new(State {
                 current,
                 undo: Vec::new(),
@@ -219,6 +240,7 @@ impl Document {
     }
 
     fn empty_for_restore(&self) -> Result<MutexGuard<'_, State>, ModelError> {
+        self.require_write()?;
         let state = self.state()?;
         let model = state.current.model();
         if state.current.kind != ChangeKind::Initial
@@ -313,6 +335,7 @@ impl Document {
     }
 
     pub fn mark_saved(&self, saved: &Snapshot) -> Result<(), ModelError> {
+        self.require_write()?;
         let mut state = self.state()?;
         if saved.version.document != state.current.version.document {
             return Err(ModelError::WrongDocument);
@@ -335,6 +358,7 @@ impl Document {
         expected: Version,
         apply: impl FnOnce(&mut Transaction<'_>) -> Result<(), ModelError>,
     ) -> Result<Snapshot, ModelError> {
+        self.require_write()?;
         let (base, saved) = {
             let state = self.checked(expected)?;
             (state.current.clone(), state.saved.clone())
@@ -368,6 +392,7 @@ impl Document {
     }
 
     fn travel(&self, expected: Version, kind: ChangeKind) -> Result<Snapshot, ModelError> {
+        self.require_write()?;
         let (base, target) = {
             let state = self.checked(expected)?;
             let target = match kind {

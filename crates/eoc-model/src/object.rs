@@ -2,6 +2,7 @@ use crate::{ModelError, ObjectId, Table};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Object {
+    Paragraph(String),
     Table(Table),
     Chart(Chart),
     Equation(Equation),

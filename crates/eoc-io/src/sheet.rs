@@ -1,0 +1,250 @@
+mod strings;
+#[cfg(test)]
+mod tests;
+mod update;
+
+use std::collections::BTreeSet;
+
+use eoc_model::{Cell, Model, Object, Table};
+use roxmltree::{Document, Node};
+
+use crate::opc::{Builder, Opc};
+use crate::{Error, MAX_EXPANDED_BYTES, Parts, Result, xml};
+use strings::{Shared, cell_text, shared_strings};
+
+const ROWS: u32 = 1_048_576;
+const COLUMNS: u32 = 16_384;
+const WORKSHEET: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml";
+
+pub(crate) fn blank(b: &mut Builder) -> Result<()> {
+    let main = "xl/workbook.xml";
+    let sheet = "xl/worksheets/sheet1.xml";
+    let ns = b.class.sheet();
+    let rel = b.class.rel();
+    let class = b.class.as_str();
+    b.main(
+        main,
+        format!(
+            r#"<workbook xmlns="{ns}" xmlns:r="{rel}" conformance="{class}"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>"#
+        ),
+    )?;
+    b.part(
+        sheet,
+        WORKSHEET,
+        format!(r#"<worksheet xmlns="{ns}"><sheetData/></worksheet>"#),
+    )?;
+    b.rel(main, "rId1", "worksheet", sheet)
+}
+
+fn children<'a, 'i>(
+    parent: Node<'a, 'i>,
+    name: &'static str,
+) -> impl Iterator<Item = Node<'a, 'i>> {
+    let namespace = parent.tag_name().namespace();
+    parent
+        .children()
+        .filter(move |child| child.has_tag_name(name) && child.tag_name().namespace() == namespace)
+}
+
+fn child<'a, 'i>(parent: Node<'a, 'i>, name: &'static str) -> Result<Option<Node<'a, 'i>>> {
+    let mut matching = children(parent, name);
+    let node = matching.next();
+    if matching.next().is_some() {
+        return Err(Error::InvalidXml);
+    }
+    Ok(node)
+}
+
+fn root<'a, 'i>(doc: &'a Document<'i>, ns: &str, name: &str) -> Result<Node<'a, 'i>> {
+    let node = doc.root_element();
+    if !node.has_tag_name((ns, name)) {
+        return Err(Error::InvalidXml);
+    }
+    Ok(node)
+}
+
+fn worksheets(book: &Opc<'_>) -> Result<Vec<String>> {
+    let doc = xml::parse(book.xml(book.main)?)?;
+    let workbook = root(&doc, book.class.sheet(), "workbook")?;
+    let sheets = child(workbook, "sheets")?.ok_or(Error::InvalidXml)?;
+    let mut paths = Vec::new();
+    let mut ids = BTreeSet::new();
+    let mut rels = BTreeSet::new();
+    for sheet in children(sheets, "sheet") {
+        let id = number(sheet.attribute("sheetId").ok_or(Error::InvalidXml)?)?;
+        if id == 0 || !ids.insert(id) || sheet.attribute("name").is_none_or(str::is_empty) {
+            return Err(Error::InvalidXml);
+        }
+        let rel = sheet
+            .attribute((book.class.rel(), "id"))
+            .ok_or(Error::InvalidXml)?;
+        if !rels.insert(rel) {
+            return Err(Error::InvalidPackage);
+        }
+        paths.push(book.related(book.main, rel, "worksheet")?);
+    }
+    if paths.is_empty() || paths.iter().collect::<BTreeSet<_>>().len() != paths.len() {
+        return Err(Error::InvalidPackage);
+    }
+    Ok(paths)
+}
+
+fn number(value: &str) -> Result<u32> {
+    if !value.as_bytes().iter().all(u8::is_ascii_digit) {
+        return Err(Error::InvalidXml);
+    }
+    value.parse().map_err(|_| Error::InvalidXml)
+}
+
+fn row_index(value: &str) -> Result<u32> {
+    let row = number(value)?;
+    if !(1..=ROWS).contains(&row) {
+        return Err(Error::InvalidXml);
+    }
+    Ok(row - 1)
+}
+
+fn address(value: &str) -> Result<(u32, u32)> {
+    let n = value.bytes().take_while(u8::is_ascii_uppercase).count();
+    if !(1..=3).contains(&n) {
+        return Err(Error::InvalidXml);
+    }
+    let column = value[..n]
+        .bytes()
+        .fold(0, |v, b| v * 26 + u32::from(b - b'A' + 1));
+    if column > COLUMNS {
+        return Err(Error::InvalidXml);
+    }
+    Ok((row_index(&value[n..])?, column - 1))
+}
+
+fn rows<'a, 'i>(data: Node<'a, 'i>) -> impl Iterator<Item = Result<(u32, Node<'a, 'i>)>> {
+    let mut next = 0;
+    children(data, "row").map(move |row| {
+        let index = if let Some(value) = row.attribute("r") {
+            row_index(value)?
+        } else if let Some(value) = children(row, "c").find_map(|c| c.attribute("r")) {
+            address(value)?.0
+        } else {
+            next
+        };
+        if index < next || index >= ROWS {
+            return Err(Error::InvalidXml);
+        }
+        next = index + 1;
+        Ok((index, row))
+    })
+}
+
+fn cells<'a, 'i>(
+    row: Node<'a, 'i>,
+    index: u32,
+) -> impl Iterator<Item = Result<(u32, Node<'a, 'i>)>> {
+    let mut next = 0;
+    children(row, "c").map(move |cell| {
+        let (r, col) = cell
+            .attribute("r")
+            .map(address)
+            .transpose()?
+            .unwrap_or((index, next));
+        if r != index || col < next || col >= COLUMNS {
+            return Err(Error::InvalidXml);
+        }
+        next = col + 1;
+        Ok((col, cell))
+    })
+}
+
+fn read_table(
+    source: &str,
+    ns: &str,
+    shared: &mut [Shared<'_, '_>],
+    remaining: &mut usize,
+) -> Result<Table> {
+    let doc = xml::parse(source)?;
+    let sheet = root(&doc, ns, "worksheet")?;
+    let data = child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
+    let mut table = Table::new(ROWS, COLUMNS)?;
+    for row in rows(data) {
+        let (r, row) = row?;
+        for cell in cells(row, r) {
+            let (c, node) = cell?;
+            *remaining = remaining
+                .checked_sub(size_of::<Cell>())
+                .ok_or(Error::Limit)?;
+            let text = cell_text(node, shared, *remaining)?;
+            *remaining = remaining.checked_sub(text.len()).ok_or(Error::Limit)?;
+            table.set(
+                r,
+                c,
+                Cell {
+                    text,
+                    ..Cell::default()
+                },
+            )?;
+        }
+    }
+    Ok(table)
+}
+
+pub(crate) fn read(book: &Opc<'_>, model: &mut Model) -> Result<()> {
+    let ns = book.class.sheet();
+    let source = book.single_related(book.main, "sharedStrings")?;
+    let strings = source
+        .as_deref()
+        .map(|path| xml::parse(book.xml(path)?))
+        .transpose()?;
+    let mut shared = shared_strings(strings.as_ref(), ns)?;
+    let mut remaining = MAX_EXPANDED_BYTES;
+    for path in worksheets(book)? {
+        let table = read_table(book.xml(&path)?, ns, &mut shared, &mut remaining)?;
+        model.insert(Object::Table(table))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn write(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Parts) -> Result<()> {
+    let paths = worksheets(book)?;
+    if before.order() != after.order() || paths.len() != before.order().len() {
+        return Err(Error::Unrepresentable);
+    }
+    let ns = book.class.sheet();
+    let source = book.single_related(book.main, "sharedStrings")?;
+    let strings = source
+        .as_deref()
+        .map(|path| xml::parse(book.xml(path)?))
+        .transpose()?;
+    let shared = shared_strings(strings.as_ref(), ns)?;
+    let mut counts_changed = false;
+    let mut remaining = MAX_EXPANDED_BYTES;
+    for (path, &id) in paths.iter().zip(before.order()) {
+        let (Object::Table(old), Object::Table(new)) = (before.object(id)?, after.object(id)?)
+        else {
+            return Err(Error::Unrepresentable);
+        };
+        if after.object_style(id)?.is_some() {
+            return Err(Error::Unrepresentable);
+        }
+        for (_, cell) in new.cells() {
+            remaining = remaining
+                .checked_sub(size_of::<Cell>())
+                .and_then(|v| v.checked_sub(cell.text.len()))
+                .ok_or(Error::Limit)?;
+        }
+        if old != new {
+            let (xml, changed) = update::table(book.xml(path)?, ns, old, new, &shared)?;
+            out.set(path, xml)?;
+            counts_changed |= changed;
+        }
+    }
+    if counts_changed && let (Some(path), Some(strings)) = (source, strings) {
+        let mut edits = xml::Edits::default();
+        for name in ["count", "uniqueCount"] {
+            if let Some(attr) = strings.root_element().attribute_node(name) {
+                edits.replace(attr.range(), String::new());
+            }
+        }
+        out.set(&path, edits.apply(strings.input_text())?)?;
+    }
+    Ok(())
+}

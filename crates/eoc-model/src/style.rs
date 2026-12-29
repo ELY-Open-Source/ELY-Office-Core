@@ -57,6 +57,10 @@ impl Model {
             .ok_or(ModelError::MissingStyle(id))
     }
 
+    pub fn has_styles(&self) -> bool {
+        !self.styles.is_empty()
+    }
+
     pub fn style(&self, id: StyleId) -> Result<&Style, ModelError> {
         self.styles.get(&id).ok_or(ModelError::MissingStyle(id))
     }

@@ -1,11 +1,10 @@
 use crate::RenderError;
 
-pub const TWIPS_PER_INCH: i32 = 1440;
-pub const TWIPS_PER_LOGICAL_PX: i32 = 15;
+pub use eoc_model::{
+    EMU_PER_LOGICAL_PX, EMU_PER_PT, EMU_PER_TWIP, TWIPS_PER_INCH, TWIPS_PER_LOGICAL_PX,
+};
+
 pub const DEFAULT_TILE_TWIPS: i32 = 3840;
-pub const EMU_PER_TWIP: i64 = 635;
-pub const EMU_PER_PT: i64 = 20 * EMU_PER_TWIP;
-pub const EMU_PER_LOGICAL_PX: i64 = TWIPS_PER_LOGICAL_PX as i64 * EMU_PER_TWIP;
 pub const MAX_EMU: u64 = 1 << 52;
 
 // Layout and hit coordinates are continuous EMUs. Original integer dimensions stay in the model.

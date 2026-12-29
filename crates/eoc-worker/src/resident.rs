@@ -1,17 +1,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
-use crate::{Error, Handshake, Start, Worker, local_handshake};
+use crate::{DocumentApp, Error, Handshake, Start, Worker, local_handshake};
 
 const GIB: u64 = 1 << 30;
 const APPS: [DocumentApp; 3] = [DocumentApp::Doc, DocumentApp::Table, DocumentApp::Show];
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DocumentApp {
-    Doc,
-    Table,
-    Show,
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Reclaim {

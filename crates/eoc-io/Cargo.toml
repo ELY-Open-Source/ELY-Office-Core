@@ -1,0 +1,12 @@
+[package]
+name = "eoc-io"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+eoc-model = { path = "../eoc-model" }
+roxmltree.workspace = true
+zip.workspace = true

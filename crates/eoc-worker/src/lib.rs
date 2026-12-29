@@ -19,9 +19,9 @@ mod wire;
 use std::io;
 
 pub use client::{DocumentHandle, SessionHandle, Timings, Worker};
-pub use eoc::Handshake;
+pub use eoc::{DocumentApp, Handshake};
 pub use instance::{Affected, Completion, Instance, QUEUE_LIMIT, SessionKey, Ticket};
-pub use resident::{DocumentApp, IdlePool, IdleStart, Reclaim};
+pub use resident::{IdlePool, IdleStart, Reclaim};
 pub use server::run;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

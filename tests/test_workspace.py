@@ -92,6 +92,7 @@ class Workspace(unittest.TestCase):
         packages = {p["id"]: p for p in data["packages"]}
         member_names = {packages[key]["name"] for key in members}
         self.assertIn("eoc-model", member_names)
+        self.assertIn("eoc-io", member_names)
         self.assertIn("eoc-render", member_names)
         self.assertIn("eoc", member_names)
         self.assertIn("eoc-worker", member_names)

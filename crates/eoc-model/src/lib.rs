@@ -24,6 +24,12 @@ pub use object::{CellRange, Chart, ChartKind, Drawing, Equation, Object, Relatio
 pub use style::{Format, Style};
 pub use table::{Cell, Table, TableError};
 
+pub const TWIPS_PER_INCH: i32 = 1440;
+pub const TWIPS_PER_LOGICAL_PX: i32 = 15;
+pub const EMU_PER_TWIP: i64 = 635;
+pub const EMU_PER_PT: i64 = 20 * EMU_PER_TWIP;
+pub const EMU_PER_LOGICAL_PX: i64 = TWIPS_PER_LOGICAL_PX as i64 * EMU_PER_TWIP;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ObjectId(u64);
 
@@ -37,6 +43,7 @@ pub enum ModelError {
     ResourceLimit,
     InternalError,
     WrongDocument,
+    ReadOnly,
     StaleRevision { expected: u64, actual: u64 },
     StaleCalculation { expected: u64, actual: u64 },
     StaleExternal { expected: u64, actual: u64 },

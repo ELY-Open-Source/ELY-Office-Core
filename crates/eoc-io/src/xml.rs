@@ -1,0 +1,182 @@
+use std::ops::Range;
+
+use roxmltree::{Document, Node, ParsingOptions};
+
+use crate::{Error, MAX_EXPANDED_BYTES, Result};
+
+pub(crate) fn parse(text: &str) -> Result<Document<'_>> {
+    if text.len() > MAX_EXPANDED_BYTES {
+        return Err(Error::Limit);
+    }
+    let options = ParsingOptions {
+        allow_dtd: false,
+        nodes_limit: 2_000_000,
+        ..ParsingOptions::default()
+    };
+    Document::parse_with_options(text, options).map_err(|error| {
+        use roxmltree::Error::*;
+        let pos = error.pos();
+        eprintln!("stage=xml row={} column={}", pos.row, pos.col);
+        match error {
+            NodesLimitReached | AttributesLimitReached | NamespacesLimitReached => Error::Limit,
+            _ => Error::InvalidXml,
+        }
+    })
+}
+
+pub(crate) fn escape(s: &str) -> Result<String> {
+    let mut out = String::new();
+    out.try_reserve(s.len()).map_err(|_| Error::Limit)?;
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            '\r' => out.push_str("&#13;"),
+            '\t' | '\n' | ' '..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'.. => out.push(c),
+            _ => return Err(Error::Unrepresentable),
+        }
+        if out.len() > MAX_EXPANDED_BYTES {
+            return Err(Error::Limit);
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Default)]
+pub(crate) struct Edits(Vec<(Range<usize>, String)>);
+
+impl Edits {
+    pub(crate) fn replace(&mut self, range: Range<usize>, replacement: String) {
+        self.0.push((range, replacement));
+    }
+
+    pub(crate) fn set_inner(&mut self, node: Node<'_, '_>, value: String) -> Result<()> {
+        self.content(node, value, false)
+    }
+
+    pub(crate) fn append(&mut self, node: Node<'_, '_>, value: String) -> Result<()> {
+        self.content(node, value, true)
+    }
+
+    fn content(&mut self, node: Node<'_, '_>, value: String, append: bool) -> Result<()> {
+        if !node.is_element() {
+            return Err(Error::InvalidXml);
+        }
+        let range = node.range();
+        let source = &node.document().input_text()[range.clone()];
+        if source.ends_with("/>") {
+            let name = source[1..]
+                .split([' ', '\t', '\r', '\n', '/'])
+                .next()
+                .ok_or(Error::InvalidXml)?;
+            self.replace(range.end - 2..range.end, format!(">{value}</{name}>"));
+            return Ok(());
+        }
+        let end = range.start + source.rfind("</").ok_or(Error::InvalidXml)?;
+        let start = if append {
+            end
+        } else {
+            let mut quote = None;
+            let index = source
+                .bytes()
+                .position(|byte| {
+                    match quote {
+                        Some(mark) if byte == mark => quote = None,
+                        None if byte == b'\'' || byte == b'"' => quote = Some(byte),
+                        None if byte == b'>' => return true,
+                        _ => {}
+                    }
+                    false
+                })
+                .ok_or(Error::InvalidXml)?;
+            range.start + index + 1
+        };
+        self.replace(start..end, value);
+        Ok(())
+    }
+
+    pub(crate) fn apply_node(mut self, node: Node<'_, '_>) -> Result<String> {
+        let range = node.range();
+        for (span, _) in &mut self.0 {
+            span.start = span
+                .start
+                .checked_sub(range.start)
+                .ok_or(Error::Unrepresentable)?;
+            span.end = span
+                .end
+                .checked_sub(range.start)
+                .ok_or(Error::Unrepresentable)?;
+        }
+        self.apply(&node.document().input_text()[range])
+    }
+
+    pub(crate) fn apply(mut self, source: &str) -> Result<String> {
+        self.0.sort_by_key(|(span, _)| (span.start, span.end));
+        let mut cursor = 0;
+        let mut len = source.len();
+        for (span, value) in &self.0 {
+            if cursor > span.start || source.get(span.clone()).is_none() {
+                return Err(Error::Unrepresentable);
+            }
+            len = (len - span.len())
+                .checked_add(value.len())
+                .ok_or(Error::Limit)?;
+            cursor = span.end;
+        }
+        if len > MAX_EXPANDED_BYTES {
+            return Err(Error::Limit);
+        }
+        let mut out = String::new();
+        out.try_reserve_exact(len).map_err(|_| Error::Limit)?;
+        cursor = 0;
+        for (span, value) in self.0 {
+            out.push_str(&source[cursor..span.start]);
+            out.push_str(&value);
+            cursor = span.end;
+        }
+        out.push_str(&source[cursor..]);
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn patch_keeps_qualified_names_quotes_and_unrelated_bytes() -> Result<()> {
+        let input = r#"<z xmlns:q="x"><q:p a=">"/><t c='x>y'><![CDATA[>]]></t><!--x--></z>"#;
+        let tree = parse(input)?;
+        let root = tree.root_element();
+        let mut patches = Edits::default();
+        patches.set_inner(root.last_element_child().unwrap(), escape("<&\r")?)?;
+        patches.append(root.first_element_child().unwrap(), "<q:s/>".into())?;
+        let output = patches.apply(input)?;
+        assert_eq!(
+            output,
+            r#"<z xmlns:q="x"><q:p a=">"><q:s/></q:p><t c='x>y'>&lt;&amp;&#13;</t><!--x--></z>"#
+        );
+        assert_eq!(
+            parse(&output)?
+                .root_element()
+                .last_element_child()
+                .unwrap()
+                .text(),
+            Some("<&\r")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn refuse_ambiguous_replacements_and_illegal_xml() {
+        let mut edits = Edits::default();
+        edits.replace(0..2, String::new());
+        edits.replace(1..3, String::new());
+        assert_eq!(edits.apply("abc"), Err(Error::Unrepresentable));
+        assert_eq!(escape("\0"), Err(Error::Unrepresentable));
+        assert!(matches!(parse("<!DOCTYPE a><a/>"), Err(Error::InvalidXml)));
+    }
+}

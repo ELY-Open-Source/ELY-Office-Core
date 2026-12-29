@@ -1,0 +1,540 @@
+use std::collections::BTreeMap;
+use std::ops::Range;
+
+use eoc_model::{Cell, Model, Object, Table};
+use roxmltree::{Attribute, Node};
+
+use super::{OFFICE, TABLE, TEXT, text};
+use crate::xml::{Edits, escape};
+use crate::{Error, MAX_EXPANDED_BYTES, Result};
+
+#[cfg(test)]
+mod tests;
+
+const ROWS: u32 = 1_048_576;
+const COLUMNS: u32 = 16_384;
+const ROW_REPEAT: &str = "number-rows-repeated";
+const COLUMN_REPEAT: &str = "number-columns-repeated";
+const ROW_GROUPS: &[&str] = &["table-rows", "table-header-rows", "table-row-group"];
+const COLUMN_GROUPS: &[&str] = &[
+    "table-columns",
+    "table-header-columns",
+    "table-column-group",
+];
+
+type RowChanges<'a> = BTreeMap<u32, Option<&'a str>>;
+type Changes<'a> = BTreeMap<u32, RowChanges<'a>>;
+
+pub(super) fn blank() -> &'static str {
+    concat!(
+        r#"<table:table table:name="Sheet1"><table:table-column table:number-columns-repeated="16384"/>"#,
+        "<table:table-row><table:table-cell/></table:table-row></table:table>"
+    )
+}
+
+fn tables<'a, 'i>(body: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
+    body.children().filter(|n| n.has_tag_name((TABLE, "table")))
+}
+
+fn axis<'a, 'i>(
+    table: Node<'a, 'i>,
+    name: &'static str,
+    groups: &'static [&'static str],
+) -> impl Iterator<Item = Node<'a, 'i>> {
+    table.descendants().filter(move |node| {
+        node.has_tag_name((TABLE, name))
+            && node
+                .ancestors()
+                .skip(1)
+                .take_while(|n| *n != table)
+                .all(|n| {
+                    n.tag_name().namespace() == Some(TABLE) && groups.contains(&n.tag_name().name())
+                })
+    })
+}
+
+fn cells<'a, 'i>(row: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
+    row.children().filter(|n| {
+        n.has_tag_name((TABLE, "table-cell")) || n.has_tag_name((TABLE, "covered-table-cell"))
+    })
+}
+
+fn positive(node: Node<'_, '_>, key: &str) -> Result<u32> {
+    let Some(value) = node.attribute((TABLE, key)) else {
+        return Ok(1);
+    };
+    let count = value.trim().parse::<u32>().map_err(|_| Error::InvalidXml)?;
+    if count == 0 {
+        return Err(Error::InvalidXml);
+    }
+    Ok(count)
+}
+
+fn extent(node: Node<'_, '_>, key: &str, next: &mut u32, limit: u32) -> Result<Range<u32>> {
+    let start = *next;
+    *next = start
+        .checked_add(positive(node, key)?)
+        .filter(|&n| n <= limit)
+        .ok_or(Error::Limit)?;
+    Ok(start..*next)
+}
+
+fn column_count(sheet: Node<'_, '_>) -> Result<u32> {
+    let mut columns = 0;
+    for col in axis(sheet, "table-column", COLUMN_GROUPS) {
+        extent(col, COLUMN_REPEAT, &mut columns, COLUMNS)?;
+    }
+    Ok(columns)
+}
+
+fn append(out: &mut String, value: &str) -> Result<()> {
+    if value.len() > MAX_EXPANDED_BYTES - out.len() {
+        return Err(Error::Limit);
+    }
+    out.try_reserve(value.len()).map_err(|_| Error::Limit)?;
+    out.push_str(value);
+    Ok(())
+}
+
+fn cell_text(cell: Node<'_, '_>) -> Result<Option<String>> {
+    if cell.has_tag_name((TABLE, "covered-table-cell")) {
+        return Ok(None);
+    }
+    let kind = cell.attribute((OFFICE, "value-type"));
+    let key = match kind {
+        Some("string") | None => "string-value",
+        Some("float" | "percentage" | "currency") => "value",
+        Some("boolean") => "boolean-value",
+        Some("date") => "date-value",
+        Some("time") => "time-value",
+        Some("error") => "error",
+        Some("void") => return Ok(None),
+        _ => return Err(Error::Unsupported),
+    };
+    if let Some(value) = cell.attribute((OFFICE, key)) {
+        return Ok(Some(value.to_owned()));
+    }
+    if key != "string-value" {
+        return Err(Error::InvalidXml);
+    }
+    let mut value = String::new();
+    for (index, p) in cell
+        .children()
+        .filter(|n| n.has_tag_name((TEXT, "p")))
+        .enumerate()
+    {
+        if index != 0 {
+            append(&mut value, "\n")?;
+        }
+        append(&mut value, &text::read(p)?)?;
+    }
+    if value.is_empty() {
+        if kind.is_none() {
+            return Ok(None);
+        }
+        if cell
+            .descendants()
+            .skip(1)
+            .filter(Node::is_element)
+            .any(|n| !n.has_tag_name((TEXT, "p")) && !n.has_tag_name((TEXT, "span")))
+            || cell
+                .children()
+                .any(|n| n.is_text() && n.text().is_some_and(|s| !s.trim().is_empty()))
+        {
+            return Err(Error::Unsupported);
+        }
+    }
+    Ok(Some(value))
+}
+
+fn charge(remaining: &mut usize, text: &str, rows: usize, cols: usize) -> Result<()> {
+    let size = size_of::<Cell>()
+        .checked_add(text.len())
+        .and_then(|bytes| bytes.checked_mul(rows))
+        .and_then(|bytes| bytes.checked_mul(cols))
+        .ok_or(Error::Limit)?;
+    *remaining = remaining.checked_sub(size).ok_or(Error::Limit)?;
+    Ok(())
+}
+
+pub(super) fn read(body: Node<'_, '_>, model: &mut Model) -> Result<()> {
+    let mut remaining = MAX_EXPANDED_BYTES;
+    let mut sheets = tables(body).peekable();
+    if sheets.peek().is_none() {
+        return Err(Error::InvalidPackage);
+    }
+    for sheet in sheets {
+        column_count(sheet)?;
+        remaining = remaining
+            .checked_sub(size_of::<Object>())
+            .ok_or(Error::Limit)?;
+        let mut table = Table::new(ROWS, COLUMNS)?;
+        let mut next_row = 0;
+        for row in axis(sheet, "table-row", ROW_GROUPS) {
+            let rows = extent(row, ROW_REPEAT, &mut next_row, ROWS)?;
+            let mut next_col = 0;
+            for node in cells(row) {
+                let cols = extent(node, COLUMN_REPEAT, &mut next_col, COLUMNS)?;
+                let Some(value) = cell_text(node)? else {
+                    continue;
+                };
+                charge(&mut remaining, &value, rows.len(), cols.len())?;
+                for r in rows.clone() {
+                    for c in cols.clone() {
+                        table.set(
+                            r,
+                            c,
+                            Cell {
+                                text: value.clone(),
+                                ..Cell::default()
+                            },
+                        )?;
+                    }
+                }
+            }
+        }
+        model.insert(Object::Table(table))?;
+    }
+    Ok(())
+}
+
+fn changes<'a>(old: &Table, new: &'a Table, remaining: &mut usize) -> Result<Changes<'a>> {
+    if new.rows() != ROWS || new.columns() != COLUMNS {
+        return Err(Error::Unrepresentable);
+    }
+    let mut changes = Changes::new();
+    for ((r, c), cell) in new.cells() {
+        if cell.style.is_some() || cell.row_span != 1 || cell.column_span != 1 {
+            return Err(Error::Unrepresentable);
+        }
+        charge(remaining, &cell.text, 1, 1)?;
+        if old.cell(r, c) != Some(cell) {
+            changes.entry(r).or_default().insert(c, Some(&cell.text));
+        }
+    }
+    for ((r, c), _) in old.cells() {
+        if new.cell(r, c).is_none() {
+            changes.entry(r).or_default().insert(c, None);
+        }
+    }
+    Ok(changes)
+}
+
+fn set_attribute(
+    node: Node<'_, '_>,
+    attr: Attribute<'_, '_>,
+    value: String,
+    edits: &mut Edits,
+) -> Result<()> {
+    let range = attr.range();
+    let source = &node.document().input_text()[range.clone()];
+    let quote = source.find(['"', '\'']).ok_or(Error::InvalidXml)?;
+    edits.replace(range.start + quote + 1..range.end - 1, value);
+    Ok(())
+}
+
+fn add_type(cell: Node<'_, '_>, edits: &mut Edits) -> Result<()> {
+    let mut extra = String::new();
+    let mut name = "office".to_owned();
+    if let Some(prefix) = cell.lookup_prefix(OFFICE) {
+        name = prefix.to_owned();
+    } else {
+        let mut index = 0;
+        while cell.lookup_namespace_uri(Some(&name)).is_some() {
+            index += 1;
+            name = format!("office{index}");
+        }
+        extra.push_str(&format!(r#" xmlns:{name}="{OFFICE}""#));
+    }
+    extra.push_str(&format!(r#" {name}:value-type="string""#));
+    let range = cell.range();
+    let source = &cell.document().input_text()[range.clone()];
+    let at = range.start
+        + source
+            .find([' ', '\t', '\r', '\n', '>', '/'])
+            .ok_or(Error::InvalidXml)?;
+    edits.replace(at..at, extra);
+    Ok(())
+}
+
+fn protected(node: Node<'_, '_>) -> Result<bool> {
+    for key in ["protected", "protect"] {
+        match node.attribute((TABLE, key)).map(str::trim) {
+            Some("1" | "true") => return Ok(true),
+            Some("0" | "false") | None => {}
+            _ => return Err(Error::InvalidXml),
+        }
+    }
+    Ok(false)
+}
+
+fn edit_cell(cell: Node<'_, '_>, value: Option<&str>, edits: &mut Edits) -> Result<()> {
+    let kind = cell.attribute_node((OFFICE, "value-type"));
+    let stored = cell.attribute_node((OFFICE, "string-value"));
+    if cell.has_tag_name((TABLE, "covered-table-cell"))
+        || cell.has_attribute((TABLE, "formula"))
+        || protected(cell)?
+        || kind.is_some_and(|a| a.value() != "string")
+        || cell.attributes().any(|a| {
+            a.namespace() == Some(OFFICE) && !matches!(a.name(), "value-type" | "string-value")
+        })
+    {
+        return Err(Error::Unrepresentable);
+    }
+    let mut children = cell.children().filter(Node::is_element);
+    let p = children.next();
+    if children.next().is_some() || p.is_some_and(|n| !n.has_tag_name((TEXT, "p"))) {
+        return Err(Error::Unrepresentable);
+    }
+    if let Some(value) = value {
+        if kind.is_none() {
+            add_type(cell, edits)?;
+        }
+        if let Some(attr) = stored {
+            let encoded = escape(value)?.replace('\t', "&#9;").replace('\n', "&#10;");
+            set_attribute(cell, attr, encoded, edits)?;
+        }
+        if let Some(p) = p {
+            text::set(p, value, edits)?;
+        } else {
+            edits.append(cell, text::paragraph(value)?)?;
+        }
+    } else {
+        for attr in [kind, stored].into_iter().flatten() {
+            edits.replace(attr.range(), String::new());
+        }
+        if let Some(p) = p {
+            text::set(p, "", edits)?;
+        }
+    }
+    Ok(())
+}
+
+fn can_split(node: Node<'_, '_>) -> bool {
+    node.descendants().filter(Node::is_element).all(|n| {
+        !n.attributes().any(|a| a.name() == "id")
+            && !n.has_attribute((TABLE, "formula"))
+            && matches!(
+                (n.tag_name().namespace(), n.tag_name().name()),
+                (Some(TABLE), "table-row" | "table-cell")
+                    | (Some(TEXT), "p" | "span" | "s" | "line-break" | "tab")
+            )
+    })
+}
+
+fn split<T>(
+    node: Node<'_, '_>,
+    key: &str,
+    span: Range<u32>,
+    changes: &BTreeMap<u32, T>,
+    edits: &mut Edits,
+    update: impl Fn(&T, &mut Edits) -> Result<()>,
+) -> Result<()> {
+    let mut hits = changes.range(span.clone()).peekable();
+    let Some(&(_, first)) = hits.peek() else {
+        return Ok(());
+    };
+    if span.len() == 1 {
+        return update(first, edits);
+    }
+    if !can_split(node) {
+        return Err(Error::Unrepresentable);
+    }
+    let repeated = node.attribute_node((TABLE, key)).ok_or(Error::InvalidXml)?;
+    let mut output = String::new();
+    let mut emit = |count: u32, value: Option<&T>| -> Result<()> {
+        if count > 0 {
+            let mut copy = Edits::default();
+            set_attribute(node, repeated, count.to_string(), &mut copy)?;
+            if let Some(value) = value {
+                update(value, &mut copy)?;
+            }
+            append(&mut output, &copy.apply_node(node)?)?;
+        }
+        Ok(())
+    };
+    let mut next = span.start;
+    for (&at, value) in hits {
+        emit(at - next, None)?;
+        emit(1, Some(value))?;
+        next = at + 1;
+    }
+    emit(span.end - next, None)?;
+    edits.replace(node.range(), output);
+    Ok(())
+}
+
+fn more_cells(first: u32, changes: &RowChanges<'_>) -> Result<String> {
+    let mut xml = String::new();
+    let mut next = first;
+    for (&col, value) in changes.range(first..) {
+        if col > next {
+            let gap = col - next;
+            append(
+                &mut xml,
+                &format!(
+                    r#"<table:table-cell xmlns:table="{TABLE}" table:number-columns-repeated="{gap}"/>"#
+                ),
+            )?;
+        }
+        let value = value.ok_or(Error::Unrepresentable)?;
+        let p = text::paragraph(value)?;
+        append(
+            &mut xml,
+            &format!(
+                r#"<table:table-cell xmlns:table="{TABLE}" xmlns:office="{OFFICE}" office:value-type="string">{p}</table:table-cell>"#
+            ),
+        )?;
+        next = col + 1;
+    }
+    Ok(xml)
+}
+
+fn edit_row(row: Node<'_, '_>, changes: &RowChanges<'_>, edits: &mut Edits) -> Result<()> {
+    let mut next = 0;
+    for cell in cells(row) {
+        let span = extent(cell, COLUMN_REPEAT, &mut next, COLUMNS)?;
+        split(cell, COLUMN_REPEAT, span, changes, edits, |value, patch| {
+            edit_cell(cell, *value, patch)
+        })?;
+    }
+    let tail = more_cells(next, changes)?;
+    if !tail.is_empty() {
+        edits.append(row, tail)?;
+    }
+    Ok(())
+}
+
+fn check_span(
+    node: Node<'_, '_>,
+    rows: &Range<u32>,
+    cols: Range<u32>,
+    changes: &Changes<'_>,
+) -> Result<()> {
+    for (height, width) in [
+        ("number-rows-spanned", "number-columns-spanned"),
+        (
+            "number-matrix-rows-spanned",
+            "number-matrix-columns-spanned",
+        ),
+    ] {
+        if !node.has_attribute((TABLE, height)) && !node.has_attribute((TABLE, width)) {
+            continue;
+        }
+        let bottom = (rows.end - 1)
+            .checked_add(positive(node, height)?)
+            .ok_or(Error::Limit)?;
+        let right = (cols.end - 1)
+            .checked_add(positive(node, width)?)
+            .ok_or(Error::Limit)?;
+        if changes
+            .range(rows.start..bottom)
+            .any(|(_, row)| row.range(cols.start..right).next().is_some())
+        {
+            return Err(Error::Unrepresentable);
+        }
+    }
+    Ok(())
+}
+
+fn edit_sheet(sheet: Node<'_, '_>, changes: &Changes<'_>, edits: &mut Edits) -> Result<()> {
+    if protected(sheet)? {
+        return Err(Error::Unrepresentable);
+    }
+    let mut next = 0;
+    for row in axis(sheet, "table-row", ROW_GROUPS) {
+        let rows = extent(row, ROW_REPEAT, &mut next, ROWS)?;
+        let mut col = 0;
+        for cell in cells(row) {
+            let cols = extent(cell, COLUMN_REPEAT, &mut col, COLUMNS)?;
+            check_span(cell, &rows, cols, changes)?;
+        }
+        split(row, ROW_REPEAT, rows, changes, edits, |values, patch| {
+            edit_row(row, values, patch)
+        })?;
+    }
+    let mut tail = String::new();
+    let existing = column_count(sheet)?;
+    let required = changes
+        .values()
+        .filter_map(|row| row.last_key_value())
+        .map(|(&c, _)| c + 1)
+        .max()
+        .ok_or(Error::Unrepresentable)?;
+    if required > existing {
+        let gap = required - existing;
+        let extra = format!(
+            r#"<table:table-column xmlns:table="{TABLE}" table:number-columns-repeated="{gap}"/>"#
+        );
+        if let Some(rows) = sheet.children().find(|n| {
+            n.tag_name().namespace() == Some(TABLE)
+                && (n.tag_name().name() == "table-row" || ROW_GROUPS.contains(&n.tag_name().name()))
+        }) {
+            let at = rows.range().start;
+            edits.replace(at..at, extra);
+        } else {
+            tail = extra;
+        }
+    }
+    for (&row, values) in changes.range(next..) {
+        if row > next {
+            let gap = row - next;
+            append(
+                &mut tail,
+                &format!(
+                    r#"<table:table-row xmlns:table="{TABLE}" table:number-rows-repeated="{gap}"><table:table-cell/></table:table-row>"#
+                ),
+            )?;
+        }
+        append(
+            &mut tail,
+            &format!(r#"<table:table-row xmlns:table="{TABLE}">"#),
+        )?;
+        append(&mut tail, &more_cells(0, values)?)?;
+        append(&mut tail, "</table:table-row>")?;
+        next = row + 1;
+    }
+    if !tail.is_empty() {
+        if let Some(names) = sheet
+            .children()
+            .find(|n| n.has_tag_name((TABLE, "named-expressions")))
+        {
+            let at = names.range().start;
+            edits.replace(at..at, tail);
+        } else {
+            edits.append(sheet, tail)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn write(
+    body: Node<'_, '_>,
+    before: &Model,
+    after: &Model,
+    edits: &mut Edits,
+) -> Result<()> {
+    if before.order() != after.order() {
+        return Err(Error::Unrepresentable);
+    }
+    let mut sheets = tables(body);
+    let mut remaining = MAX_EXPANDED_BYTES;
+    for &id in after.order() {
+        let sheet = sheets.next().ok_or(Error::InvalidPackage)?;
+        let (Object::Table(old), Object::Table(new)) = (before.object(id)?, after.object(id)?)
+        else {
+            return Err(Error::Unrepresentable);
+        };
+        remaining = remaining
+            .checked_sub(size_of::<Object>())
+            .ok_or(Error::Limit)?;
+        let changed = changes(old, new, &mut remaining)?;
+        if !changed.is_empty() {
+            edit_sheet(sheet, &changed, edits)?;
+        }
+    }
+    if sheets.next().is_some() {
+        return Err(Error::InvalidPackage);
+    }
+    Ok(())
+}

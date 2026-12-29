@@ -1,12 +1,15 @@
 #![forbid(unsafe_code)]
 
+mod files;
 mod handshake;
 
 use std::collections::HashMap;
 use std::fs::File;
 
+pub use eoc_io::{Conformance, DocumentApp, Error as FileError, FileFormat, Input, OdfVersion};
 pub use eoc_model as model;
 pub use eoc_render as render;
+pub use files::SaveTarget;
 pub use handshake::{Handshake, NegotiationError};
 use model::{Document, DocumentId, Model, ModelError, ObjectId, Snapshot};
 pub use render::Layout;
@@ -20,6 +23,7 @@ pub struct Source<'a> {
 struct OpenDocument<'a> {
     document: Document,
     source: Option<Source<'a>>,
+    package: Option<eoc_io::Package>,
 }
 
 #[derive(Default)]
@@ -108,12 +112,27 @@ impl<'a> Session<'a> {
         model: Model,
         source: Option<Source<'a>>,
     ) -> Result<DocumentId, ModelError> {
-        let document = Document::new(model)?;
+        self.attach(Document::new(model)?, source, None)
+    }
+
+    fn attach(
+        &mut self,
+        document: Document,
+        source: Option<Source<'a>>,
+        package: Option<eoc_io::Package>,
+    ) -> Result<DocumentId, ModelError> {
         let id = document.snapshot()?.version().document;
         self.documents
             .try_reserve(1)
             .map_err(|_| ModelError::ResourceLimit)?;
-        self.documents.insert(id, OpenDocument { document, source });
+        self.documents.insert(
+            id,
+            OpenDocument {
+                document,
+                source,
+                package,
+            },
+        );
         Ok(id)
     }
 
