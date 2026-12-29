@@ -26,13 +26,18 @@ impl<'a> Session<'a> {
         Ok(self.attach(document, None, Some(package))?)
     }
 
+    pub fn open_encrypted_bytes(&mut self, data: &[u8], credential: &[u8]) -> Result<DocumentId> {
+        let (package, document) = Package::open_bytes(data, Some(credential), None)?;
+        Ok(self.attach(document, None, Some(package))?)
+    }
+
     pub fn open(&mut self, source: Source<'a>) -> Result<DocumentId> {
-        let opened = Package::open_file(source.file)?;
+        let opened = Package::open_source(source.file, source.credential, None)?;
         self.attach_source(source, opened)
     }
 
     pub fn open_first(&mut self, source: Source<'a>, units: usize) -> Result<DocumentId> {
-        let opened = Package::open_first(source.file, units)?;
+        let opened = Package::open_source(source.file, source.credential, Some(units))?;
         self.attach_source(source, opened)
     }
 
@@ -59,6 +64,10 @@ impl<'a> Session<'a> {
 
     pub fn input(&self, id: DocumentId) -> Result<Input> {
         Ok(self.package(id)?.input())
+    }
+
+    pub fn encryption(&self, id: DocumentId) -> Result<Option<crate::Encryption>> {
+        Ok(self.package(id)?.encryption())
     }
 
     pub fn parts(&self, id: DocumentId) -> Result<impl ExactSizeIterator<Item = PartInfo<'_>>> {
@@ -117,13 +126,40 @@ impl<'a> Session<'a> {
             .authorize_external(self.document(document)?, id)
     }
 
-    pub fn plan_macro_free_copy(&self, snapshot: &Snapshot) -> Result<crate::MacroFreeCopy> {
+    pub fn plan_macro_free_copy(&self, snapshot: &Snapshot) -> Result<crate::MacroFreeCopy<'_>> {
         let doc = self.lookup(snapshot.version().document)?;
         let package = doc.package.as_ref().ok_or(FileError::Unsupported)?;
         if let Some(source) = &doc.source {
             package.check_source(source.file)?;
         }
         package.plan_macro_free_copy(snapshot)
+    }
+
+    pub fn plan_unsigned_copy(&self, snapshot: &Snapshot) -> Result<crate::SignatureImpact> {
+        let id = snapshot.version().document;
+        let package = self.package(id)?;
+        if let Some(source) = &self.lookup(id)?.source {
+            package.check_source(source.file)?;
+        }
+        package.plan_unsigned_copy(snapshot)
+    }
+
+    pub fn open_unsigned_copy(
+        &mut self,
+        impact: crate::SignatureImpact,
+        confirmed: bool,
+    ) -> Result<DocumentId> {
+        let id = impact.source().document;
+        let doc = self.lookup(id)?;
+        if doc.document.snapshot()?.version() != impact.source() {
+            return Err(FileError::SourceChanged);
+        }
+        let package = self.package(id)?;
+        if let Some(source) = &doc.source {
+            package.check_source(source.file)?;
+        }
+        let (copy, document) = package.open_unsigned_copy(impact, confirmed)?;
+        Ok(self.attach(document, None, Some(copy))?)
     }
 
     pub fn plan_conversion(

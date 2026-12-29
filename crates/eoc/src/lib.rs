@@ -8,10 +8,10 @@ use std::fs::File;
 
 pub use eoc_io::{
     CheckProgress, CleanAction, CleanChange, Conformance, Conversion, ConversionDifference,
-    ConversionEffect, ConversionSubject, DocumentApp, Error as FileError, ExternalGrant,
-    ExternalKind, ExternalLink, ExternalNotice, FileFormat, Input, LoadBatch, LoadProgress,
-    MacroFreeCopy, OdfVersion, PartInfo, Probe, Progress, Repair, RepairedCopy, probe, probe_file,
-    repair_copy,
+    ConversionEffect, ConversionSubject, DocumentApp, Encryption, Error as FileError,
+    ExternalGrant, ExternalKind, ExternalLink, ExternalNotice, FileFormat, Input, LoadBatch,
+    LoadProgress, MacroFreeCopy, OdfVersion, PartInfo, Probe, Progress, Repair, RepairedCopy,
+    SignatureImpact, probe, probe_file, repair_copy,
 };
 pub use eoc_model as model;
 pub use eoc_render as render;

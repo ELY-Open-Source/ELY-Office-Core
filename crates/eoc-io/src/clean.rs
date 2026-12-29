@@ -23,13 +23,14 @@ pub struct CleanChange {
     pub action: CleanAction,
 }
 
-pub struct MacroFreeCopy {
+pub struct MacroFreeCopy<'a> {
+    protection: Option<&'a crate::encryption::Protection>,
     target: Input,
     changes: Vec<CleanChange>,
     parts: Parts,
 }
 
-impl MacroFreeCopy {
+impl MacroFreeCopy<'_> {
     pub fn target(&self) -> Input {
         self.target
     }
@@ -54,12 +55,12 @@ impl MacroFreeCopy {
             self.changes.len(),
             bytes.len()
         );
-        Ok(bytes)
+        crate::encryption::protect(self.protection, bytes)
     }
 }
 
 impl Package {
-    pub fn plan_macro_free_copy(&self, snapshot: &Snapshot) -> Result<MacroFreeCopy> {
+    pub fn plan_macro_free_copy(&self, snapshot: &Snapshot) -> Result<MacroFreeCopy<'_>> {
         if snapshot.version().document != self.base.version().document {
             return Err(ModelError::WrongDocument.into());
         }
@@ -68,6 +69,9 @@ impl Package {
         }
         if self.input.app() == DocumentApp::Show {
             self.check_show_comment()?;
+        }
+        if self.protection.as_ref().is_some_and(|p| !p.writable()) {
+            return Err(Error::ProtectionRequired);
         }
         let source = if self.read_only {
             if snapshot.content_id() != self.base.content_id() {
@@ -85,6 +89,7 @@ impl Package {
             return Err(Error::Unsupported);
         }
         Ok(MacroFreeCopy {
+            protection: self.protection.as_deref(),
             target,
             changes: scan.changes,
             parts,
@@ -107,6 +112,31 @@ impl Scan {
             path: Vec::new(),
             changes: Vec::new(),
         }
+    }
+
+    fn record_changes(
+        &mut self,
+        source: &Parts,
+        out: &Parts,
+        mut renames: BTreeMap<String, String>,
+    ) -> Result<()> {
+        for name in source.names() {
+            let action = if let Some(new) = renames.remove(name) {
+                CleanAction::Rename(new)
+            } else if !out.contains(name) {
+                CleanAction::Remove
+            } else if !out.unchanged(source, name) && source.bytes(name)? != out.bytes(name)? {
+                CleanAction::Rewrite
+            } else {
+                continue;
+            };
+            self.changes.push(CleanChange {
+                containers: self.path.clone(),
+                part: name.to_owned(),
+                action,
+            });
+        }
+        Ok(())
     }
 
     fn clean(&mut self, source: &Parts) -> Result<(Input, Parts)> {
@@ -165,22 +195,7 @@ impl Scan {
         if out.comment() != source.comment() {
             return Err(Error::Unrepresentable);
         }
-        for name in source.names() {
-            let action = if let Some(new) = renames.remove(name) {
-                CleanAction::Rename(new)
-            } else if !out.contains(name) {
-                CleanAction::Remove
-            } else if !out.unchanged(source, name) && source.bytes(name)? != out.bytes(name)? {
-                CleanAction::Rewrite
-            } else {
-                continue;
-            };
-            self.changes.push(CleanChange {
-                containers: self.path.clone(),
-                part: name.to_owned(),
-                action,
-            });
-        }
+        self.record_changes(source, &out, renames)?;
         if info.read_only
             && !active
             && self.changes[start..].iter().all(|change| {
@@ -204,5 +219,89 @@ impl Scan {
             return Ok((info.input, source.clone()));
         }
         Ok((target, out))
+    }
+}
+
+pub struct SignatureImpact {
+    source: eoc_model::Version,
+    changes: Vec<CleanChange>,
+    parts: Parts,
+}
+
+impl SignatureImpact {
+    pub fn source(&self) -> eoc_model::Version {
+        self.source
+    }
+
+    pub fn changes(&self) -> &[CleanChange] {
+        &self.changes
+    }
+}
+
+impl Package {
+    pub fn plan_unsigned_copy(&self, snapshot: &Snapshot) -> Result<SignatureImpact> {
+        let source = snapshot.version();
+        if source.document != self.base.version().document {
+            return Err(ModelError::WrongDocument.into());
+        }
+        if self.loader.is_some() || source.external < self.base.version().external {
+            return Err(Error::Incomplete);
+        }
+        if !self.read_only || !crate::signature::present(&self.parts)? {
+            return Err(Error::Unsupported);
+        }
+        if snapshot.content_id() != self.base.content_id() {
+            return Err(Error::SourceChanged);
+        }
+        if self.protection.as_ref().is_some_and(|p| !p.writable()) {
+            return Err(Error::ProtectionRequired);
+        }
+        if self.input.app() == DocumentApp::Show {
+            self.check_show_comment()?;
+        }
+        let parts = crate::signature::strip(&self.parts).inspect_err(|code| {
+            eprintln!("stage=signature_check code={code:?}");
+        })?;
+        let mut audit = Scan::new();
+        audit.clean(&parts)?;
+        if !audit.changes.is_empty() {
+            return Err(Error::Unrepresentable);
+        }
+        audit.record_changes(&self.parts, &parts, BTreeMap::new())?;
+        if audit.changes.is_empty() {
+            return Err(Error::Unrepresentable);
+        }
+        Ok(SignatureImpact {
+            source,
+            changes: audit.changes,
+            parts,
+        })
+    }
+
+    pub fn open_unsigned_copy(
+        &self,
+        impact: SignatureImpact,
+        confirmed: bool,
+    ) -> Result<(Self, eoc_model::Document)> {
+        if impact.source.document != self.base.version().document {
+            return Err(ModelError::WrongDocument.into());
+        }
+        if !confirmed {
+            return Err(Error::ConfirmationRequired);
+        }
+        let (mut copy, document) = Self::decode(impact.parts, None)?;
+        if copy.input != self.input
+            || document.is_read_only()
+            || crate::signature::present(&copy.parts)?
+        {
+            return Err(Error::Unrepresentable);
+        }
+        copy.protection = self.protection.clone();
+        eprintln!(
+            "stage=unsigned_copy changes={} encrypted={}",
+            impact.changes.len(),
+            copy.protection.is_some()
+        );
+        Ok((copy, document))
     }
 }

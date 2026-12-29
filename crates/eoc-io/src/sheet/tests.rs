@@ -449,14 +449,7 @@ fn protection_tracks_eligible_styles_and_open_ranges_without_expanding_cells() -
         )?;
         let model = first_sheet(&parts)?;
         assert!(model.diagnostics().count() <= 4);
-        assert!(matches!(
-            model.check_save(),
-            Err(ModelError::Restricted {
-                level: Capability::ReadOnly,
-                reason: DiagnosticKind::ProtectedRegion,
-                ..
-            })
-        ));
+        model.check_save()?;
         let Object::Table(grid) = model.object(model.order()[0])? else {
             return Err(Error::InvalidPackage);
         };

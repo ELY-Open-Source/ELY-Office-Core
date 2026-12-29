@@ -194,7 +194,8 @@ fn odf_links_reject_protected_and_malformed_updates_without_publishing() -> Resu
                     grant.update(initial.version(), REVISED.as_bytes()).err(),
                     Some(error)
                 );
-                assert_eq!(session.encode(&initial, SaveTarget::NewFile), Err(error));
+                let saved = session.encode(&initial, SaveTarget::NewFile)?;
+                assert_eq!(part(&saved, CONTENT)?, part(&bytes, CONTENT)?);
             } else {
                 let malformed: &[u8] = match format {
                     Ods(_) => b"\"1",

@@ -172,12 +172,6 @@ fn version(root: Node<'_, '_>, parts: &Parts) -> Result<OdfVersion> {
     }
 }
 
-pub(super) fn signed(parts: &Parts) -> bool {
-    parts
-        .names()
-        .any(|name| name.starts_with("META-INF/") && name.contains("signatures"))
-}
-
 fn has_script(root: Node<'_, '_>) -> bool {
     root.descendants().any(clean::has_trigger)
 }
@@ -248,7 +242,7 @@ pub(super) fn inspect(parts: &Parts) -> Result<(Input, bool)> {
     } else {
         Input::Template(app.odf(profile))
     };
-    let read_only = signed(parts) || has_project(parts) || has_script(document);
+    let read_only = crate::signature::present(parts)? || has_project(parts) || has_script(document);
     Ok((input, read_only))
 }
 

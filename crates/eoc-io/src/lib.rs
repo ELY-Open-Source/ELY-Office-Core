@@ -3,6 +3,7 @@
 mod clean;
 mod conversion;
 mod deck;
+mod encryption;
 mod external;
 mod format;
 mod keep;
@@ -13,12 +14,14 @@ mod parts;
 mod probe;
 mod repair;
 mod sheet;
+mod signature;
 mod slides;
 mod word;
 mod xml;
 
-pub use clean::{CleanAction, CleanChange, MacroFreeCopy};
+pub use clean::{CleanAction, CleanChange, MacroFreeCopy, SignatureImpact};
 pub use conversion::{Conversion, ConversionDifference, ConversionEffect, ConversionSubject};
+pub use encryption::Encryption;
 use eoc_model::{Document, Model, ModelError, Object, ObjectId, Shape, Snapshot, TableError};
 pub use external::{ExternalGrant, ExternalKind, ExternalLink, ExternalNotice};
 pub use format::{Conformance, DocumentApp, FileFormat, Input, OdfVersion};
@@ -32,6 +35,10 @@ const MAX_EXPANDED_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
+    CredentialRequired,
+    InvalidCredential,
+    Integrity,
+    ProtectionRequired,
     InvalidXml,
     InvalidShowComment,
     InvalidSlideIndex,
@@ -97,6 +104,7 @@ pub struct Package {
     base: Snapshot,
     links: Vec<external::Binding>,
     parts: Parts,
+    protection: Option<std::sync::Arc<encryption::Protection>>,
     source_cursor: std::sync::Mutex<()>,
     show_settings: Result<std::collections::BTreeMap<usize, eoc_model::SlideSettings>>,
     body: Progress,
@@ -118,14 +126,12 @@ impl Package {
     }
 
     pub fn open_file(file: &std::fs::File) -> Result<(Self, Document)> {
-        Parts::from_file(file)
-            .and_then(|parts| Self::decode(parts, None))
+        Self::open_source(file, None, None)
             .inspect_err(|code| eprintln!("stage=package_open code={code:?}"))
     }
 
     pub fn open(bytes: &[u8]) -> Result<(Self, Document)> {
-        Parts::read(bytes)
-            .and_then(|parts| Self::decode(parts, None))
+        Self::open_bytes(bytes, None, None)
             .inspect_err(|code| eprintln!("stage=package_open size={} code={code:?}", bytes.len()))
     }
 
@@ -136,6 +142,7 @@ impl Package {
     pub fn encode(&self, snapshot: &Snapshot) -> Result<Vec<u8>> {
         self.output(snapshot)
             .and_then(|parts| parts.encode())
+            .and_then(|bytes| encryption::protect(self.protection.as_deref(), bytes))
             .inspect_err(|code| {
                 eprintln!(
                     "stage=package_encode revision={} code={code:?}",
@@ -153,6 +160,9 @@ impl Package {
         }
         if self.loader.is_some() || snapshot.version().external < self.base.version().external {
             return Err(Error::Incomplete);
+        }
+        if self.protection.as_ref().is_some_and(|p| !p.writable()) {
+            return Err(Error::ProtectionRequired);
         }
         if self.input.app() == DocumentApp::Show {
             self.check_show_comment()?;

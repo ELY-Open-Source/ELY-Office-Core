@@ -115,6 +115,12 @@ impl Diagnostic {
             _ if location.object().is_some() => &[Locate, InspectDependencies],
             _ => &[Locate],
         };
+        // Transactions enforce scoped protection before publication.
+        let blocks_save = match kind {
+            ProtectedStructure => false,
+            ProtectedRegion => location.object().is_none(),
+            _ => level >= ReadOnly,
+        };
         Self {
             kind,
             location,
@@ -123,7 +129,7 @@ impl Diagnostic {
             impact,
             actions,
             formula_output: false,
-            blocks_save: level >= ReadOnly && kind != ProtectedStructure,
+            blocks_save,
         }
     }
 }

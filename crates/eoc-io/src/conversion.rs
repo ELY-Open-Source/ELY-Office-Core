@@ -66,6 +66,9 @@ impl Package {
         target: FileFormat,
     ) -> Result<Conversion<'_>> {
         self.check_output(snapshot)?;
+        if self.protection.as_ref().is_some_and(|p| !p.allows(target)) {
+            return Err(Error::ProtectionRequired);
+        }
         if target.app() != self.input.app()
             || matches!(self.input, Input::Document(source) | Input::Template(source) if source == target)
         {
@@ -189,7 +192,7 @@ impl Conversion<'_> {
             .and_then(|out| {
                 let bytes = out.encode()?;
                 self.verify(&bytes)?;
-                Ok(bytes)
+                crate::encryption::protect(self.source.protection.as_deref(), bytes)
             })
             .inspect_err(|code| {
                 eprintln!(

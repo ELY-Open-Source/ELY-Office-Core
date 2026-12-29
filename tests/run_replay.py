@@ -11,6 +11,9 @@ from replay import FIELDS, ROOT, TABLES, baseline
 HEADER = "\t".join([*FIELDS, "status", "stage", "code"])
 
 
+CRYPTO_UNIT = re.compile(rb"\x00msoffice_crypto\.[0-9a-f]{16}-cgu\.[0-9]{1,3}\x00")
+
+
 def check_product(image):
     restricted = [tag for tag, row in baseline("wire.csv", "tag").items() if row["dev_only"] == "1"]
     tokens = [*restricted, ".uno:", "eoc-test-host", "soffice", "LibreOfficeKit", "com.sun.star.ServiceManager",
@@ -20,8 +23,13 @@ def check_product(image):
     folded = image.lower()
     for token in tokens:
         for encoding in ("ascii", "utf-16-le"):
-            if token.lower().encode(encoding) in folded:
-                raise ValueError((token, encoding))
+            needle = token.lower().encode(encoding)
+            offset = folded.find(needle)
+            while offset >= 0:
+                if (token != "soffice" or encoding != "ascii" or offset < 2
+                        or not CRYPTO_UNIT.match(image, offset - 2)):
+                    raise ValueError((token, encoding))
+                offset = folded.find(needle, offset + len(needle))
 
 
 def invoke(host, expected, *args):

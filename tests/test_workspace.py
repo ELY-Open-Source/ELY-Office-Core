@@ -2,6 +2,7 @@ import json
 import re
 import subprocess
 import sys
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -56,6 +57,16 @@ class Workspace(unittest.TestCase):
         if name.replace("-", "_") == "serde_json":
             self.assertEqual(path[-2:], ("eoc-io", "serde_json"), path)
 
+    def assert_crate_name(self, name, path, package):
+        if package["name"] == "msoffice-crypto":
+            self.assertEqual(path[-2:], ("eoc-io", "msoffice-crypto"), path)
+            self.assertEqual(package.get("source"), "registry+https://github.com/rust-lang/crates.io-index")
+            self.assertEqual(package.get("version"), "0.1.1")
+            self.assertIsNone(package["links"])
+            self.assertIn(name, ("msoffice-crypto", "msoffice_crypto"), path)
+        else:
+            self.assert_release_name(name, path)
+
     def assert_dependencies(self, members, packages, edges):
         for root in members:
             root_name = packages[root]["name"]
@@ -64,18 +75,22 @@ class Workspace(unittest.TestCase):
             while pending:
                 parent, path = pending.pop()
                 package = packages[parent]
-                self.assert_release_name(package["name"], path)
+                self.assert_crate_name(package["name"], path, package)
                 if package["links"]:
                     self.assert_release_name(package["links"], path)
                 for target in package["targets"]:
                     if LIBRARIES.intersection(target["kind"]):
-                        self.assert_release_name(target["name"], path)
+                        self.assert_crate_name(target["name"], path, package)
                 for dep in edges[parent]:
                     if {k["kind"] for k in dep["dep_kinds"]} == {"dev"}:
                         continue
                     child = dep["pkg"]
                     chain = path + (packages[child]["name"],)
-                    self.assert_release_name(dep["name"], chain)
+                    self.assert_crate_name(dep["name"], chain, packages[child])
+                    if packages[child]["name"] == "msoffice-crypto":
+                        self.assertIn(parent, members, chain)
+                        self.assertEqual(dep["name"], "msoffice_crypto", chain)
+                        self.assertEqual({k["kind"] for k in dep["dep_kinds"]}, {None}, chain)
                     if packages[child]["name"] == "serde_json":
                         self.assertIn(parent, members, chain)
                         self.assertEqual(dep["name"], "serde_json", chain)
@@ -120,6 +135,14 @@ class Workspace(unittest.TestCase):
         self.assertIn("eoc-worker", member_names)
         for key in members:
             self.assert_product(packages[key])
+        lock = tomllib.loads((ROOT / "Cargo.lock").read_text(encoding="utf-8"))
+        self.assertEqual(
+            [p.get("checksum") for p in lock["package"] if p["name"] == "msoffice-crypto"],
+            ["8827aab7b3fdfdee7b78325955651d4fc22c97ae0ba34724c442327b48912de1"],
+        )
+        for node in data["resolve"]["nodes"]:
+            if packages[node["id"]]["name"] == "msoffice-crypto":
+                self.assertEqual(set(node["features"]), {"default", "crypto-ops"})
         edges = {node["id"]: node["deps"] for node in data["resolve"]["nodes"]}
         self.assert_dependencies(members, packages, edges)
 
@@ -180,6 +203,28 @@ class Workspace(unittest.TestCase):
         }
         with self.assertRaisesRegex(AssertionError, "eoc-model.*'eoc'"):
             self.assert_dependencies(set(packages), packages, edges)
+
+    def test_document_encryption_is_only_a_registry_crate_in_io(self):
+        codec = crate("msoffice-crypto") | {
+            "source": "registry+https://github.com/rust-lang/crates.io-index", "version": "0.1.1",
+        }
+        edge = {"pkg": "codec", "name": "msoffice_crypto", "dep_kinds": [{"kind": None}]}
+        packages = {"io": crate("eoc-io"), "codec": codec}
+        edges = {"io": [edge], "codec": []}
+        self.assert_dependencies({"io"}, packages, edges)
+        for change in ({"source": None}, {"version": "0.1.0"}, {"links": "msoffice_crypto"},
+                       {"targets": [{"name": "soffice", "kind": ["lib"]}]}):
+            with self.subTest(change=change), self.assertRaises(AssertionError):
+                self.assert_dependencies({"io"}, packages | {"codec": codec | change}, edges)
+        for name in ("msoffice-crypto", "soffice", "libreoffice"):
+            with self.subTest(alias=name), self.assertRaises(AssertionError):
+                self.assert_dependencies({"io"}, packages, edges | {"io": [edge | {"name": name}]})
+        with self.assertRaises(AssertionError):
+            self.assert_dependencies({"io"}, packages | {"io": crate("eoc")}, edges)
+        with self.assertRaises(AssertionError):
+            self.assert_dependencies({"io"}, packages | {"codec": crate("helper")}, edges)
+        self.assertTrue(forbidden("msoffice_crypto.dll"))
+        self.assertTrue(forbidden("libmsoffice-crypto.so"))
 
     def test_release_library_names_and_native_links(self):
         edge = {"pkg": "dep", "name": "api", "dep_kinds": [{"kind": None, "target": None}]}

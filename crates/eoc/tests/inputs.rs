@@ -1,7 +1,11 @@
+#[path = "inputs/book_protection.rs"]
+mod book_protection;
 #[path = "inputs/clean.rs"]
 mod clean;
 #[path = "inputs/convert.rs"]
 mod convert;
+#[path = "inputs/encrypted_session.rs"]
+mod encrypted_session;
 #[path = "inputs/external.rs"]
 mod external;
 #[path = "inputs/link_object.rs"]
@@ -18,12 +22,16 @@ mod ods_order;
 mod odt_order;
 #[path = "inputs/opaque_parts.rs"]
 mod opaque_parts;
+#[path = "inputs/region_permissions.rs"]
+mod region_permissions;
 #[path = "inputs/save_plan.rs"]
 mod save_plan;
 #[path = "inputs/sheet_choice.rs"]
 mod sheet_choice;
 #[path = "inputs/sheet_order.rs"]
 mod sheet_order;
+#[path = "inputs/signature.rs"]
+mod signature;
 #[path = "inputs/slide_choice.rs"]
 mod slide_choice;
 #[path = "inputs/slide_order.rs"]
@@ -1680,7 +1688,7 @@ fn late_diagnostics_constrain_changes_and_save_without_replacing_early_edits() -
             for (kind, object, impact, blocked) in [
                 (BrokenLink, link, Impact::TargetUnavailable, false),
                 (UnsupportedObject, opaque, Impact::OriginalRequired, false),
-                (ProtectedRegion, locked, Impact::EditingLocked, true),
+                (ProtectedRegion, locked, Impact::EditingLocked, false),
                 (MissingFont, fonts, Impact::FontUnavailable, false),
                 (MissingGlyph, fonts, Impact::GlyphUnavailable, false),
             ] {
@@ -1741,23 +1749,24 @@ fn late_diagnostics_constrain_changes_and_save_without_replacing_early_edits() -
                     })
                 );
             }
-            let error = ModelError::Restricted {
-                object: Some(locked),
-                level: Capability::ReadOnly,
-                reason: ProtectedRegion,
-            };
             assert_eq!(doc.snapshot()?.version(), full.version());
-            assert_eq!(doc.mark_saved(&full), Err(error));
-            assert_eq!(doc.saved_revision()?, 0);
             for target in [SaveTarget::Original, SaveTarget::NewFile] {
-                assert_eq!(session.encode(&full, target), Err(Error::Model(error)));
+                let output = session.encode(&full, target)?;
+                assert!(part(&output, "entry/body.xml")?.contains(&tail));
+                let (_, copy) = Package::open(&output)?;
+                let after = copy.snapshot()?;
+                let ids = after.model().order();
+                assert_eq!(after.model().object(ids[0])?, model.object(front)?);
+                assert_eq!(after.model().capability(ids[4])?, Capability::ReadOnly);
             }
+            doc.mark_saved(&full)?;
+            assert_eq!(doc.saved_revision()?, full.version().revision);
             let undone = doc.undo(full.version())?;
             assert_eq!(
                 undone.model().object(front)?,
                 &Object::Paragraph(ORIGINAL.into())
             );
-            assert_eq!(undone.model().check_save(), Err(error));
+            undone.model().check_save()?;
             let redone = doc.redo(undone.version())?;
             assert_eq!(redone.model().object(front)?, model.object(front)?);
             assert_eq!(redone.diagnostics(&catalog)?, full.diagnostics(&catalog)?);

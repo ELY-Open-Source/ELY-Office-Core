@@ -10,7 +10,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 use crate::{Error, MAX_EXPANDED_BYTES, Result};
 
 mod fidelity;
-mod tail;
+pub(crate) mod tail;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PartInfo<'a> {
@@ -66,7 +66,9 @@ fn valid_path(name: &str) -> bool {
             .all(|s| !matches!(s, "" | "." | ".."))
 }
 
-fn validate_entry<'a, R: Read + Seek>(file: &'a zip::read::ZipFile<'_, R>) -> Result<&'a str> {
+pub(crate) fn validate_entry<'a, R: Read + Seek>(
+    file: &'a zip::read::ZipFile<'_, R>,
+) -> Result<&'a str> {
     let name = str::from_utf8(file.name_raw()).map_err(|_| Error::Unsupported)?;
     if file.encrypted()
         || !matches!(
@@ -116,8 +118,8 @@ fn inflate(mut archive: Archive, index: usize, size: usize) -> Result<Vec<u8>> {
 }
 
 impl Parts {
-    pub(crate) fn from_file(file: &File) -> Result<Self> {
-        let bytes = with_source(file, |mut file, size| {
+    pub(crate) fn read_file(file: &File) -> Result<Arc<[u8]>> {
+        with_source(file, |mut file, size| {
             if size > MAX_EXPANDED_BYTES {
                 return Err(Error::Limit);
             }
@@ -125,9 +127,8 @@ impl Parts {
             bytes.try_reserve_exact(size).map_err(|_| Error::Limit)?;
             bytes.resize(size, 0);
             file.read_exact(&mut bytes)?;
-            Ok(bytes)
-        })?;
-        Self::index(bytes.into())
+            Ok(bytes.into())
+        })
     }
 
     pub(crate) fn check_source(&self, file: &File) -> Result<()> {
@@ -138,6 +139,10 @@ impl Parts {
             .clone()
             .into_inner()
             .into_inner();
+        Self::check_bytes(file, &bytes)
+    }
+
+    pub(crate) fn check_bytes(file: &File, bytes: &[u8]) -> Result<()> {
         with_source(file, |mut file, size| {
             if size != bytes.len() {
                 return Err(Error::SourceChanged);
@@ -161,7 +166,7 @@ impl Parts {
         Self::index(bytes.into())
     }
 
-    fn index(bytes: Arc<[u8]>) -> Result<Self> {
+    pub(crate) fn index(bytes: Arc<[u8]>) -> Result<Self> {
         let mut zip = ZipArchive::new(Cursor::new(bytes))?;
         if zip.len() > 65_535 {
             return Err(Error::Limit);

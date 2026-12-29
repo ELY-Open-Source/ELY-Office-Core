@@ -272,6 +272,7 @@ impl ExternalGrant<'_> {
         }
         let id = self.binding.key.id();
         self.package.check_output(&before)?;
+        before.model().check_external_input()?;
         if before.model().external(id)? != Some(bytes) {
             let mut candidate = self.package.output(&before)?;
             self.package.verify_links(&before, &candidate, None)?;

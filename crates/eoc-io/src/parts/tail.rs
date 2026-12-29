@@ -9,7 +9,7 @@ pub(super) fn check(archive: &Archive) -> Result<()> {
     check_bytes(&bytes, archive.comment(), archive.central_directory_start())
 }
 
-pub(super) fn check_bytes(bytes: &[u8], comment: &[u8], directory_start: u64) -> Result<()> {
+pub(crate) fn check_bytes(bytes: &[u8], comment: &[u8], directory_start: u64) -> Result<()> {
     let (before, end) = bytes
         .strip_suffix(comment)
         .and_then(|prefix| prefix.split_last_chunk::<EOCD_SIZE>())

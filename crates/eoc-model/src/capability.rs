@@ -106,9 +106,9 @@ impl Model {
         Ok(())
     }
 
-    pub(super) fn check_external_input(&self) -> Result<(), ModelError> {
+    pub fn check_external_input(&self) -> Result<(), ModelError> {
         // An external cache has no object scope to exempt it from a protected range.
-        self.check_save()?;
+        self.check_write(|d| d.blocks_save || d.kind == DiagnosticKind::ProtectedRegion)?;
         self.check_document_input()
     }
 
@@ -268,9 +268,13 @@ impl Model {
     }
 
     pub fn check_save(&self) -> Result<(), ModelError> {
+        self.check_write(|d| d.blocks_save)
+    }
+
+    fn check_write(&self, blocks: impl Fn(&Diagnostic) -> bool) -> Result<(), ModelError> {
         if let Some(issue) = self
             .diagnostics()
-            .filter(|d| d.blocks_save)
+            .filter(|d| blocks(d))
             .max_by_key(|d| d.level)
         {
             return Err(issue.error());

@@ -8,7 +8,11 @@ publish.workspace = true
 
 [dependencies]
 eoc-model = { path = "../eoc-model" }
+cfb.workspace = true
+msoffice-crypto.workspace = true
+odf-crypto.workspace = true
 roxmltree.workspace = true
+zeroize.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 zip.workspace = true

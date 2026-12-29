@@ -1,2 +1,6 @@
 * text=auto eol=lf
 licenses/zlib-rs-0.6.10/LICENSE whitespace=-blank-at-eol
+licenses/generic-array-0.14.7/LICENSE -text whitespace=cr-at-eol
+licenses/quick-xml-0.41.0/LICENSE-MIT.md -text whitespace=cr-at-eol
+licenses/secure-gate-0.10.2/LICENSE-MIT -text whitespace=cr-at-eol
+licenses/subtle-2.6.1/LICENSE whitespace=-blank-at-eol

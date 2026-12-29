@@ -13,7 +13,7 @@ use std::cell::OnceCell;
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use eoc_model::{Cell, CellRange, Model, Object, ObjectId, Table};
+use eoc_model::{Cell, CellRange, DiagnosticKind, Location, Model, Object, ObjectId, Table};
 use roxmltree::{Document, Node};
 
 use crate::opc::{Builder, Opc};
@@ -242,6 +242,9 @@ pub(crate) fn read_range(
     remaining: &mut usize,
 ) -> Result<usize> {
     let (workbook, paths) = worksheets(book)?;
+    if workbook::structure_locked(workbook.root_element())? {
+        model.report(DiagnosticKind::ProtectedStructure, Location::Document)?;
+    }
     let ns = book.class.sheet();
     let mut targets = None;
     let styles = book.styles()?;

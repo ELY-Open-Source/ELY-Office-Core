@@ -10,7 +10,7 @@ const RELS: &str = "application/vnd.openxmlformats-package.relationships+xml";
 const OFFICE: &str = "http://schemas.microsoft.com/office/";
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum Kind {
+pub(crate) enum Kind {
     Project,
     Data,
     ProjectSignature,
@@ -20,7 +20,7 @@ enum Kind {
     Ribbon,
 }
 
-fn media_type(content: &str) -> Result<Option<Kind>> {
+pub(crate) fn media_type(content: &str) -> Result<Option<Kind>> {
     let lower = content.to_ascii_lowercase();
     Ok(Some(match lower.as_str() {
         "application/vnd.ms-office.vbaproject" => Kind::Project,
@@ -47,7 +47,7 @@ fn media_type(content: &str) -> Result<Option<Kind>> {
     }))
 }
 
-fn relation_type(uri: &str) -> Result<Option<Kind>> {
+pub(crate) fn relation_type(uri: &str) -> Result<Option<Kind>> {
     if let Some(suffix) = uri.strip_prefix(OFFICE) {
         return Ok(Some(match suffix {
             "2006/relationships/vbaProject" => Kind::Project,
@@ -142,13 +142,13 @@ fn metadata(root: Node<'_, '_>) -> Result<()> {
 }
 
 #[derive(Default)]
-struct Types<'a> {
+pub(crate) struct Types<'a> {
     specific: BTreeMap<&'a str, &'a str>,
     defaults: BTreeMap<String, &'a str>,
 }
 
 impl<'a> Types<'a> {
-    fn read(root: Node<'a, '_>, parts: &Parts) -> Result<Self> {
+    pub(crate) fn read(root: Node<'a, '_>, parts: &Parts) -> Result<Self> {
         metadata(root)?;
         let mut types = Self::default();
         let mut names = BTreeSet::new();
@@ -182,7 +182,7 @@ impl<'a> Types<'a> {
         Ok(types)
     }
 
-    fn get(&self, name: &str) -> Result<&str> {
+    pub(crate) fn get(&self, name: &str) -> Result<&str> {
         self.specific
             .get(name)
             .or_else(|| self.defaults.get(&extension(name)?))

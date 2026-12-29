@@ -36,11 +36,18 @@ impl Input {
 }
 
 pub fn probe(bytes: &[u8], extension: Option<&str>) -> Result<Probe> {
-    inspect(&Parts::read(bytes)?, extension).map(|(probe, _)| probe)
+    if bytes.len() > crate::MAX_EXPANDED_BYTES {
+        return Err(Error::Limit);
+    }
+    inspect(&crate::encryption::unprotected(bytes.into())?, extension).map(|(probe, _)| probe)
 }
 
 pub fn probe_file(file: &File, extension: Option<&str>) -> Result<Probe> {
-    inspect(&Parts::from_file(file)?, extension).map(|(probe, _)| probe)
+    inspect(
+        &crate::encryption::unprotected(Parts::read_file(file)?)?,
+        extension,
+    )
+    .map(|(probe, _)| probe)
 }
 
 pub(super) fn inspect<'a>(
@@ -65,7 +72,7 @@ pub(super) fn inspect<'a>(
                     book.input,
                     book.main.to_owned(),
                     book.content_type.clone(),
-                    book.has_macros || book.signed,
+                    book.has_macros || book.signed || book.write_protected,
                     Some(book),
                 )
             }

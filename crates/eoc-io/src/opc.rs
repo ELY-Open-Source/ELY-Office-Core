@@ -1,6 +1,7 @@
 pub(crate) mod clean;
 pub(crate) mod pages;
 pub(crate) mod relationship;
+mod reservation;
 mod sheet_refs;
 mod slide_refs;
 pub(crate) mod triggers;
@@ -172,6 +173,7 @@ pub(crate) struct Opc<'a> {
     pub(super) input: Input,
     pub(super) has_macros: bool,
     pub(super) signed: bool,
+    pub(super) write_protected: bool,
     pub(super) content_type: String,
 }
 
@@ -211,15 +213,12 @@ impl<'a> Opc<'a> {
             .ok_or(Error::InvalidPackage)?;
         let input = identify(content_type, class)?;
         let mut has_macros = matches!(input, Input::MacroEnabled(_));
-        let mut signed = false;
+        let signed = crate::signature::present(parts)?;
         for kind in root.children().filter_map(|n| n.attribute("ContentType")) {
             has_macros |= kind == "application/vnd.ms-office.vbaProject";
-            signed |=
-                kind == "application/vnd.openxmlformats-package.digital-signature-xmlsignature+xml";
         }
         for link in links.values().flat_map(|entries| entries.values()) {
             has_macros |= link.kind.ends_with("/vbaProject");
-            signed |= link.kind.ends_with("/digital-signature/origin");
         }
         let data = parse(parts.text(main)?)?;
         let doc = data.root_element();
@@ -236,7 +235,7 @@ impl<'a> Opc<'a> {
         if !doc.has_tag_name((ns, tag)) || conformance.is_some_and(|c| c != class.as_str()) {
             return Err(Error::InvalidPackage);
         }
-        Ok(Self {
+        let mut book = Self {
             class,
             main,
             parts,
@@ -244,8 +243,11 @@ impl<'a> Opc<'a> {
             input,
             has_macros,
             signed,
+            write_protected: false,
             content_type: content_type.to_owned(),
-        })
+        };
+        book.write_protected = reservation::read(&book, doc)?;
+        Ok(book)
     }
 
     pub(crate) fn xml(&self, name: &str) -> Result<&'a str> {

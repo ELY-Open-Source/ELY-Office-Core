@@ -342,7 +342,20 @@
   - 01.03 分析工作簿的含缓存与缺缓存样本都定位到 rates.xlsx。前者为 7，后者未解析。通知前后修订均为 0。两份文件均因既有 UnresolvedDependency 拒绝写出，输入字节与修改时间不变。合同、无界面样本及演示副本分别 9、3、20 个部件和尾注释一致。此处未计公式计算或桌面验收。
   - 实测树 `b2d5786b`，含依赖的归档 SHA-256 `a418bb80b9aa59167e2ea319c580231f6462ed1b140749b62b3f02720140ef36`。以 01.03 合同、分析、放映和内嵌分析表的合同构造四份输入。各加一份宏类型声明、工程关系及无执行内容的三字节部件。确认前拒绝，确认后分列 3、3、3、7 项变更。Python 独立拆包核对，合同、表和演示各 9、19、20 个原部件逐字节一致，嵌套表 19 个原部件一致，外层 7 个非索引部件不变，另外两项仅增清理后的嵌件声明和关系。尾注释、原件字节和修改时间不变。未运行宏或访问外部地址。
   - Rust 1.100.1 的格式、Clippy 与工作区实测通过。Windows x86_64 为 594 项、宿主 19 项。Linux x86_64、Linux arm64、Mac arm64 各 593 项、宿主 18 项。两个 Linux 目标各通过发行进程 44 项、依赖树、直接导入检查，回放 28 项通过、462 项未验证。Windows 和两个 Linux 目标各通过 Python 166 项。Windows 验收命令返回 1，内核 61 项、桌面含内核 109 项未验证。Linux arm64 只在数据盘构建，清理前后系统盘均余 25101037568 字节，未达到 100 GB。Windows 最低版本与发行测试、Mac 发行与 Rosetta 结果另记。
-- [ ] 04.09 [L174–175](PRD.md#L174-L175) 落实文档权限、成熟库加密读写、凭据隔离和签名只读。验证保护不降级、失效签名与原件不变。
+  - 补充实测。Windows x86_64 使用最低 Rust 1.100.0 通过工作区 594 项与测试宿主 19 项，发行进程三轮各 45 项，通信错误 0。Mac arm64 和 Rosetta x86_64 各通过发行进程 44 项和 Python 166 项。Rosetta 另通过工作区 593 项、宿主 18 项、格式和 Clippy。Windows 与 Mac 两种架构直接导入检查通过，回放各 28 项通过、462 项未验证。Mac 清理后余 196058968064 字节。
+  - [04.08 CI](https://github.com/ELY-Open-Source/ELY-Office-Core/actions/runs/52599339939) 重新安排未分配到运行器的 macOS arm64 作业后，五目标通过。
+- [x] 04.09 [L174–175](PRD.md#L174-L175) 落实文档权限、成熟库加密读写、凭据隔离和签名只读。验证保护不降级、失效签名与原件不变。
+  - [读写入口](crates/eoc-io/src/encryption.rs)接受宿主提供的 UTF-8 凭据，按会话和来源隔离。缺失、空值、编码错误、验证失败或不支持的封装均拒绝。凭据不进入文档快照、视图、诊断或日志。为加密输出持有的副本随最后一个共享包释放时清零。文件源按密文字节核对，同一正文另行加密也视为外部更改。测试不记录正文或凭据。
+  - PRD 未指定可写算法组合。按 [msoffice-crypto 0.1.1](https://docs.rs/msoffice-crypto/0.1.1/msoffice_crypto/) 与 [odf-crypto 0.1.2](https://docs.rs/odf-crypto/0.1.2/odf_crypto/) 已有接口处理。OOXML 采用单密码收件人的 Agile 4.4，要求完整性验证、标准 StrongEncryption 数据空间、AES-CBC 和一致的 SHA-256、384 或 512。ODF 写整包 AES-256-GCM 与 Argon2id，保留相同成本参数。保存重新生成盐值，核对配置并解密复查内包字节。传统 ODF 逐项加密只允许读取，不能复写保护时拒绝编码、转换、去宏和签名副本。算法不支持时不输出明文。
+  - 解包与展开沿用 256 MiB 上限。ODF 外层额外部件、非空注释和无法保留的元数据拒绝。加密清单上限 8 MiB、4096 条加密记录，Argon2 内存至多 256 MiB、迭代至多 10 次、并行度至多 16，逐项 PBKDF2 迭代合计至多 1000 万。拒绝跨保护体系转换。模板只在内外 MIME 一起转为同一应用的主格式时允许改变类型，保留文档加密，禁止覆盖模板。
+  - 依照 [Word 写入保护](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.writeprotection)、[工作簿共享](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.spreadsheet.filesharing)和[演示修改权限](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.presentation.modificationverifier)。打开密码不授予修改权限。建议只读为真时暂按只读打开。强制写入保留和修改验证器按只读处理。工作簿结构锁拒绝增删、复制和移表。单元格权限按[允许区域](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.spreadsheet.protectedrange)及合并跨度核验。
+  - 修正 04.04 对局部锁定的保存判定。已定位的受保护对象和单元格仍只读，事务核对变更及关联对象。允许未受限内容原格式保存。无归属保护仍阻止保存，外链写入先验权限，转换拒绝移除限定。对照六类文件中未改的所有部件和目标部件中锁定内容，检查混合事务回滚、保存点、撤销重做与重开权限。
+  - [签名副本](crates/eoc-io/src/signature.rs)按部件、声明和引用识别，原件只读。存在签名不代表签名有效。未实现证书信任或密码学验签。宿主使用变更清单说明签名移除及索引改写，确认后创建无原路径副本。重新核对文档版本和原件，保留加密、结构锁及未变的嵌件。残缺、冲突、未知归属或无法证明清理完整均拒绝。真实另存提交和桌面提示由 §9、§14 复验。
+  - 独立互操作使用两个已锁定库自带的五份公开测试输入及配套合成凭据，仅在本机读取，未复制入库。Windows x86_64 实测 Agile DOCX 与 ODF 1.4 Extended 整包加密 ODT 可重新加密、拒绝无凭据输入并成功重开。两份 ODF 1.2 AES-CBC ODT（含图片及无图片）读取成功且编码返回 `ProtectionRequired`。首轮误将第五份列作受支持版本。独立解密后核得该文件声明 ODF 1.1。明文与密文均返回 `Unsupported`，按 L145 复测通过。该样本不计作 ODF 1.2 以上 Blowfish 成功读取证据。
+  - 新增的 71 个依赖使用 Cargo.lock 指定的 crates.io 发布归档。逐项复核归档校验值。74 份许可或声明与发布包逐字节相同，保留原换行和空格。除 subtle 2.6.1 使用 BSD-3-Clause，其他 70 个选用 MIT。当前锁文件含 114 个注册表包。库只启用文档读写和现有功能，不调用办公软件或命令行工具。
+  - 首轮依赖检查将 msoffice-crypto 的包名误判为 Office 应用。首轮 Linux 制品检查同时命中 soffice 子串。在 Linux x86_64 独立重建，16 处均为 msoffice_crypto 的 Rust 编译单元名。依赖图核对 crates.io 来源、直接调用包、版本、校验值、库名、链接和功能。制品检查只识别以零分隔的完整编译单元记录，保留命令、动态库和 UTF-16 检查。新增别名、同名库、附加命令和伪造记录的反例。
+  - 实测树 `1e22dd48`，含依赖的归档 SHA-256 `a57ac9e188420c257931b9d6b89a81b6835a34cb3e2d676c1a9bcdd9a0a5957b`。Linux x86_64 和 arm64 用 huacnlee/cargo、Rust 1.100.1 运行 `cargo fmt --all --check`、全特性全目标 Clippy 拒绝警告、`cargo test --workspace --frozen --all-features`。两端各 35 个测试程序、633 项通过。独立宿主各 18 项、发行进程各 44 项、Python 各 168 项通过。发行依赖和直接导入核对通过。回放 490 项，28 项通过，462 项未验证。Linux arm64 只在数据盘构建，清理后该盘余 376.2 GB，系统盘仍只有 25.1 GB。
+  - Windows x86_64 上 `python -B -X utf8 -m unittest discover -s tests` 通过 168 项。`scripts/check_acceptance.py` 的 core、desktop 分别返回 1，61 和 109 项未验证。Windows 两版编译器及 macOS 两架构在本次提交时仍在运行，另记结果。
 
 ## 5. 共享编辑能力
 

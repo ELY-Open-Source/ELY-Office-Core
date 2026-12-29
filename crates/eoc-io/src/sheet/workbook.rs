@@ -8,6 +8,13 @@ use crate::opc::{self, Opc, relationship};
 use crate::xml::{Edits, escape, parse};
 use crate::{Error, Parts, Result};
 
+pub(super) fn structure_locked(main: Node<'_, '_>) -> Result<bool> {
+    let Some(node) = child(main, "workbookProtection")? else {
+        return Ok(false);
+    };
+    Ok(super::constraints::flag(node, "lockStructure")?.unwrap_or(false))
+}
+
 fn check_sheet(book: &Opc<'_>, path: &str, parts: &Parts, fixed: bool) -> Result<bool> {
     let rels = relationship::path(path);
     if parts.contains(&rels) {
@@ -111,7 +118,7 @@ fn views(main: Node<'_, '_>, before: &Model, after: &Model, edits: &mut Edits) -
         }
         match node.tag_name().name() {
             "fileVersion" | "workbookPr" | "sheets" | "calcPr" => {}
-            "definedNames" if !node.children().any(|n| n.is_element()) => {}
+            "definedNames" | "workbookProtection" if !node.children().any(|n| n.is_element()) => {}
             "bookViews" => {
                 for view in node.children().filter(Node::is_element) {
                     if !view.has_tag_name("workbookView")
@@ -160,6 +167,9 @@ pub(super) fn rewrite(
     out: &mut Parts,
     counts_changed: &mut bool,
 ) -> Result<Vec<(usize, String)>> {
+    if structure_locked(main)? {
+        return Err(Error::Unrepresentable);
+    }
     let sources = order::sources(before, after)?;
     let mut edits = Edits::default();
     views(main, before, after, &mut edits)?;

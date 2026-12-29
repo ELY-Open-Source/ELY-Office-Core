@@ -12,5 +12,7 @@ eoc-model = { path = "../eoc-model" }
 eoc-render = { path = "../eoc-render" }
 
 [dev-dependencies]
+msoffice-crypto.workspace = true
+odf-crypto.workspace = true
 roxmltree.workspace = true
 zip.workspace = true

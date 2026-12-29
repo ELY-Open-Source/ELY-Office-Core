@@ -19,8 +19,8 @@ const XML: &str = "http://www.w3.org/XML/1998/namespace";
 const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 const MATH: &str = "http://www.w3.org/1998/Math/MathML";
 const SVG: &str = "http://www.w3.org/2000/svg";
-const DSIG: &str = "urn:oasis:names:tc:opendocument:xmlns:digitalsignature:1.0";
-const DS: &str = "http://www.w3.org/2000/09/xmldsig#";
+pub(crate) const DSIG: &str = "urn:oasis:names:tc:opendocument:xmlns:digitalsignature:1.0";
+pub(crate) const DS: &str = "http://www.w3.org/2000/09/xmldsig#";
 const ODF: &str = "application/vnd.oasis.opendocument.";
 const FORMULA: &str = "urn:oasis:names:tc:opendocument:xmlns:of:1.2";
 

@@ -10,7 +10,11 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
+cfb = "=0.15.0"
 getrandom = "=0.4.3"
+msoffice-crypto = { version = "=0.1.1", features = ["crypto-ops"] }
+odf-crypto = { version = "=0.1.2", features = ["crypto-ops"] }
+zeroize = "=1.9.2"
 libc = "=0.2.191"
 perennial = "=0.1.0"
 roxmltree = "=0.21.1"

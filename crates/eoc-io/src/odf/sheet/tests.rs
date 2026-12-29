@@ -326,14 +326,7 @@ fn repeated_protected_blanks_remain_sparse_and_leave_an_editable_column() -> Res
         issue.location,
         Location::Cells(region(id, 0..ROWS, 0..COLUMNS - 1))
     );
-    assert!(matches!(
-        model.check_save(),
-        Err(ModelError::Restricted {
-            level: Capability::ReadOnly,
-            reason: DiagnosticKind::ProtectedRegion,
-            ..
-        })
-    ));
+    model.check_save()?;
     assert!(matches!(
         edit(&source, 0, |t| put(t, ROWS - 1, COLUMNS - 2, OLD)),
         Err(Error::Model(ModelError::Restricted {
@@ -519,13 +512,8 @@ fn repeated_cells_share_declarations_and_report_each_text_location() -> Result<(
             .count(),
         8
     );
-    assert!(matches!(
-        package.encode(&snapshot),
-        Err(Error::Model(ModelError::Restricted {
-            reason: ProtectedRegion,
-            ..
-        }))
-    ));
+    let (reopened, _) = crate::Package::open(&package.encode(&snapshot)?)?;
+    assert_eq!(reopened.part(CONTENT)?, parts.bytes(CONTENT)?);
     Ok(())
 }
 

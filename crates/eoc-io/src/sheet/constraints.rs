@@ -10,7 +10,7 @@ use crate::opc::Opc;
 use crate::{Error, Result};
 
 pub(super) fn flag(node: Node<'_, '_>, name: &str) -> Result<Option<bool>> {
-    match node.attribute(name).map(str::trim) {
+    match node.attribute(name).map(str::trim_ascii) {
         Some("1" | "true") => Ok(Some(true)),
         Some("0" | "false") => Ok(Some(false)),
         None => Ok(None),
@@ -94,10 +94,21 @@ fn public_ranges(sheet: Node<'_, '_>, ranges: &mut OpenRanges) -> Result<()> {
     Ok(())
 }
 
-fn report_locked(model: &mut Model, id: ObjectId, mut ranges: OpenRanges) -> Result<()> {
+struct LockedBand {
+    rows: Range<u32>,
+    columns: Vec<Range<u32>>,
+}
+
+fn report_locked(
+    model: &mut Model,
+    id: ObjectId,
+    mut ranges: OpenRanges,
+    has_merges: bool,
+) -> Result<Vec<LockedBand>> {
+    let mut locked = Vec::new();
     if ranges.is_empty() {
         model.report(DiagnosticKind::ProtectedRegion, Location::Object(id))?;
-        return Ok(());
+        return Ok(locked);
     }
     let mut active = BTreeMap::<(u32, u32), usize>::new();
     let mut first = 0;
@@ -105,12 +116,22 @@ fn report_locked(model: &mut Model, id: ObjectId, mut ranges: OpenRanges) -> Res
     for (stop, changes) in ranges {
         if first < stop {
             let mut column = 0;
+            let mut columns = Vec::new();
             for &(start, end) in active.keys().chain(std::iter::once(&(COLUMNS, COLUMNS))) {
                 if column < start {
                     let cells = region(id, first..stop, column..start);
                     model.report(DiagnosticKind::ProtectedRegion, Location::Cells(cells))?;
+                    if has_merges {
+                        columns.push(column..start);
+                    }
                 }
                 column = column.max(end);
+            }
+            if !columns.is_empty() {
+                locked.push(LockedBand {
+                    rows: first..stop,
+                    columns,
+                });
             }
         }
         first = stop;
@@ -127,25 +148,45 @@ fn report_locked(model: &mut Model, id: ObjectId, mut ranges: OpenRanges) -> Res
             }
         }
     }
-    Ok(())
+    Ok(locked)
 }
 
-fn report_merges(model: &mut Model, id: ObjectId, sheet: Node<'_, '_>) -> Result<()> {
-    if let Some(merged) = child(sheet, "mergeCells")? {
-        for entry in children(merged, "mergeCell") {
-            let (rows, columns) = area(entry.attribute("ref").ok_or(Error::InvalidXml)?)?;
-            if columns.len() > 1 {
-                let top = region(
-                    id,
-                    rows.start..rows.start + 1,
-                    columns.start + 1..columns.end,
-                );
-                model.report(DiagnosticKind::UnsupportedObject, Location::Cells(top))?;
-            }
-            if rows.len() > 1 {
-                let lower = region(id, rows.start + 1..rows.end, columns);
-                model.report(DiagnosticKind::UnsupportedObject, Location::Cells(lower))?;
-            }
+fn report_merges(
+    model: &mut Model,
+    id: ObjectId,
+    merged: Node<'_, '_>,
+    locked: &[LockedBand],
+) -> Result<()> {
+    for entry in children(merged, "mergeCell") {
+        let (rows, columns) = area(entry.attribute("ref").ok_or(Error::InvalidXml)?)?;
+        let first = locked.partition_point(|band| band.rows.end <= rows.start);
+        let protected = locked[first..]
+            .iter()
+            .take_while(|band| band.rows.start < rows.end)
+            .any(|band| {
+                let i = band
+                    .columns
+                    .partition_point(|span| span.end <= columns.start);
+                band.columns
+                    .get(i)
+                    .is_some_and(|span| span.start < columns.end)
+            });
+        if protected {
+            let cells = region(id, rows, columns);
+            model.report(DiagnosticKind::ProtectedRegion, Location::Cells(cells))?;
+            continue;
+        }
+        if columns.len() > 1 {
+            let top = region(
+                id,
+                rows.start..rows.start + 1,
+                columns.start + 1..columns.end,
+            );
+            model.report(DiagnosticKind::UnsupportedObject, Location::Cells(top))?;
+        }
+        if rows.len() > 1 {
+            let lower = region(id, rows.start + 1..rows.end, columns);
+            model.report(DiagnosticKind::UnsupportedObject, Location::Cells(lower))?;
         }
     }
     Ok(())
@@ -239,10 +280,15 @@ pub(super) fn report(
             report_cell(model, region(id, r..r + 1, c..c + 1), path, node, shared)?;
         }
     }
-    if protected {
-        report_locked(model, id, ranges)?;
+    let merges = child(sheet, "mergeCells")?;
+    let locked = if protected {
+        report_locked(model, id, ranges, merges.is_some())?
+    } else {
+        Vec::new()
+    };
+    if let Some(merged) = merges {
+        report_merges(model, id, merged, &locked)?;
     }
-    report_merges(model, id, sheet)?;
     Ok(())
 }
 

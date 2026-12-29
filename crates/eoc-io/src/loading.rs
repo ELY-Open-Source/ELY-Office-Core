@@ -51,14 +51,12 @@ pub struct LoadBatch {
 
 impl Package {
     pub fn open_first_bytes(bytes: &[u8], units: usize) -> Result<(Self, Document)> {
-        Parts::read(bytes)
-            .and_then(|parts| Self::decode(parts, Some(units)))
+        Self::open_bytes(bytes, None, Some(units))
             .inspect_err(|code| eprintln!("stage=first_open size={} code={code:?}", bytes.len()))
     }
 
     pub fn open_first(file: &File, units: usize) -> Result<(Self, Document)> {
-        Parts::from_file(file)
-            .and_then(|parts| Self::decode(parts, Some(units)))
+        Self::open_source(file, None, Some(units))
             .inspect_err(|code| eprintln!("stage=first_open code={code:?}"))
     }
 
@@ -102,10 +100,10 @@ impl Package {
         {
             model.report(DiagnosticKind::MacroEnabled, Location::Document)?;
         }
-        if book
-            .as_ref()
-            .map_or_else(|| odf::signed(&parts), |b| b.signed)
-        {
+        if book.as_ref().is_some_and(|b| b.write_protected) {
+            model.report(DiagnosticKind::ReadOnlyDocument, Location::Document)?;
+        }
+        if probe.read_only && crate::signature::present(&parts)? {
             model.report(DiagnosticKind::SignedDocument, Location::Document)?;
         }
         if first.is_none() {
@@ -132,6 +130,7 @@ impl Package {
                 base,
                 links,
                 parts,
+                protection: None,
                 source_cursor: std::sync::Mutex::new(()),
                 show_settings,
                 body,
@@ -155,7 +154,10 @@ impl Package {
             .source_cursor
             .lock()
             .map_err(|_| Error::SourceLockPoisoned)?;
-        self.parts.check_source(file)
+        match &self.protection {
+            Some(protection) => protection.check_source(file),
+            None => self.parts.check_source(file),
+        }
     }
 
     pub fn load_progress(&self) -> LoadProgress {

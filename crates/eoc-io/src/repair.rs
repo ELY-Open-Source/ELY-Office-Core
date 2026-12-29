@@ -30,7 +30,10 @@ pub struct RepairedCopy {
 }
 
 pub fn repair_copy(bytes: &[u8]) -> Result<RepairedCopy> {
-    Parts::read(bytes)
+    if bytes.len() > crate::MAX_EXPANDED_BYTES {
+        return Err(Error::Limit);
+    }
+    crate::encryption::unprotected(bytes.into())
         .and_then(repair)
         .inspect_err(|code| eprintln!("stage=repair_copy size={} code={code:?}", bytes.len()))
 }

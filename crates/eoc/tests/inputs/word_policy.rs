@@ -1,7 +1,7 @@
 use super::*;
 use eoc_model::{Capability, DiagnosticKind, Location};
 
-fn protected(class: Conformance, empty: bool) -> Result<Vec<u8>> {
+pub(super) fn protected(class: Conformance, empty: bool) -> Result<Vec<u8>> {
     let (word, rel) = match class {
         Strict => (
             "http://purl.oclc.org/ooxml/wordprocessingml/main",
