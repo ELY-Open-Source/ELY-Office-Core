@@ -356,6 +356,7 @@ pub(super) fn read(
         .take(range.end)
         .skip(range.start)
     {
+        model.begin_slide()?;
         let layers = page
             .children()
             .find(|n| n.has_tag_name((DRAW, "layer-set")))
@@ -454,14 +455,18 @@ pub(super) fn write(
         return insert(body, geometry, value, edits);
     }
     let mut ids = before.order();
-    let mut pending = after.order();
+    let (source_order, removed) = order::by_source(before, after)?;
+    let mut pending = source_order.as_ref();
     let mut remaining = MAX_EXPANDED_BYTES;
     let mut anchors = (ids != pending)
         .then(|| anchors::References::read(body))
         .transpose()?;
-    for page in units(body, DocumentApp::Show) {
+    for (index, page) in units(body, DocumentApp::Show).enumerate() {
         let frames: Vec<_> = boxes(page).collect();
         let order = order::page(frames.len(), &mut ids, &mut pending, before, after)?;
+        if removed.contains(&index) {
+            continue;
+        }
         let z = if order.structural {
             anchors
                 .as_ref()

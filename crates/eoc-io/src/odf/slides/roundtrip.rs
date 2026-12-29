@@ -132,11 +132,19 @@ fn deletion_cannot_orphan_references_on_other_pages() -> Result<()> {
         let parts = input(OdfVersion::V1_3, &source)?;
         let (package, doc) = Package::open(&parts.encode()?)?;
         let before = doc.snapshot()?;
+        let mut editable = Model::default();
+        editable.begin_slide()?;
+        let id = editable.insert(before.model().object(before.model().order()[0])?.clone())?;
+        editable.begin_slide()?;
+        let editable = eoc_model::Document::new(editable)?;
+        let start = editable.snapshot()?;
+        let cleared = editable.edit(start.version(), |tx| tx.remove(id).map(|_| ()))?;
+        assert_eq!(start.model().slides(), cleared.model().slides());
         let mut edits = Edits::default();
         let xml = crate::xml::parse(parts.text(CONTENT)?)?;
         let body = super::super::body(xml.root_element(), DocumentApp::Show)?;
         assert_eq!(
-            write(body, before.model(), &Model::default(), &mut edits),
+            write(body, start.model(), cleared.model(), &mut edits),
             Err(Error::Unrepresentable)
         );
         assert_eq!(package.part(CONTENT)?, parts.bytes(CONTENT)?);

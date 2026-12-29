@@ -162,9 +162,23 @@ fn refuse_to_lose_connection_animation_or_unknown_anchors() -> Result<()> {
         let mut before = Model::default();
         let mut remaining = crate::MAX_EXPANDED_BYTES;
         read(&book, 0..1, &mut before, &mut remaining)?;
+        let mut editable = Model::default();
+        editable.begin_slide()?;
+        for &id in before.order() {
+            editable.insert(before.object(id)?.clone())?;
+        }
+        let doc = eoc_model::Document::new(editable)?;
+        let start = doc.snapshot()?;
+        let cleared = doc.edit(start.version(), |tx| {
+            for &id in start.model().order() {
+                tx.remove(id)?;
+            }
+            Ok(())
+        })?;
+        assert_eq!(start.model().slides(), cleared.model().slides());
         let mut out = parts.clone();
         assert_eq!(
-            write(&book, &before, &Model::default(), &mut out),
+            write(&book, start.model(), cleared.model(), &mut out),
             Err(Error::Unrepresentable)
         );
         assert_eq!(out.text(PATH)?, parts.text(PATH)?);

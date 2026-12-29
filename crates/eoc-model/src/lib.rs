@@ -7,6 +7,7 @@ mod document;
 mod object;
 #[cfg(test)]
 mod sharing_tests;
+mod slide;
 mod style;
 mod table;
 
@@ -27,6 +28,9 @@ pub use document::{
     Transaction, Version,
 };
 pub use object::{CellRange, Chart, ChartKind, Drawing, Equation, Object, Relation, Series, Shape};
+pub use slide::{
+    Countdown, Scoreboard, SlideId, SlideSettings, TimerEnding, TimerSound, TimerSpot,
+};
 pub use style::{Format, Style};
 pub use table::{Cell, Table, TableError};
 
@@ -74,6 +78,10 @@ pub enum ModelError {
     DuplicateCell(CellAddress),
     InvalidNumber(CellAddress),
     MissingObject(ObjectId),
+    MissingSlide(SlideId),
+    LastSlide,
+    DuplicateTimer(u64),
+    InvalidTimer,
     MissingStyle(StyleId),
     StyleCycle(StyleId),
     StyleInUse(StyleId),
@@ -104,10 +112,12 @@ struct Entry {
     object: Arc<Object>,
     style: Option<StyleId>,
     source: Option<ObjectId>,
+    slide: Option<SlideId>,
 }
 
 #[derive(Default)]
 pub struct Model {
+    deck: slide::Deck,
     objects: OrdMap<ObjectId, Entry>,
     order: Vector<ObjectId>,
     order_cache: Arc<OnceLock<Box<[ObjectId]>>>,
@@ -120,12 +130,14 @@ pub struct Model {
 impl Model {
     fn same_content(&self, other: &Self) -> bool {
         self.objects == other.objects
+            && self.deck.same_content(&other.deck)
             && self.styles == other.styles
             && (self.order.ptr_eq(&other.order) || self.order == other.order)
     }
 
     pub(crate) fn fork(&self) -> Self {
         Self {
+            deck: self.deck.clone(),
             objects: self.objects.clone(),
             order: self.order.clone(),
             order_cache: Arc::clone(&self.order_cache),
@@ -239,6 +251,7 @@ impl Model {
                 object: Arc::new(object),
                 style: None,
                 source: None,
+                slide: self.deck.last(),
             },
         );
         self.edit_order().push_back(id);
@@ -254,10 +267,19 @@ impl Model {
         self.check_copy(id)?;
         let copy = ObjectId(allocate(&NEXT_ID)?);
         entry.source = Some(entry.source.unwrap_or(id));
+        let position = if entry.slide == self.deck.last() {
+            self.order.len()
+        } else {
+            self.order()
+                .iter()
+                .rposition(|key| self.objects[key].slide == entry.slide)
+                .ok_or(ModelError::MissingObject(id))?
+                + 1
+        };
         self.incoming
             .extend(entry.object.relations().map(|link| (link.target(), copy)));
         self.objects.insert(copy, entry);
-        self.edit_order().push_back(copy);
+        self.edit_order().insert(position, copy);
         self.copy_diagnostics(id, copy);
         Ok(copy)
     }
@@ -270,6 +292,7 @@ impl Model {
         self.validate(Some(id), &object)?;
         let style = previous.style;
         let source = previous.source;
+        let slide = previous.slide;
         let before: BTreeSet<_> = previous.object.relations().map(Relation::target).collect();
         let after: BTreeSet<_> = object.relations().map(Relation::target).collect();
         self.rebase_fonts(id, &object);
@@ -285,6 +308,7 @@ impl Model {
                 object: Arc::new(object),
                 style,
                 source,
+                slide,
             },
         );
         Ok(())
@@ -298,6 +322,12 @@ impl Model {
             .order
             .index_of(&id)
             .ok_or(ModelError::MissingObject(id))?;
+        let object = self.detach(id)?;
+        self.edit_order().remove(index);
+        Ok(Arc::unwrap_or_clone(object))
+    }
+
+    fn detach(&mut self, id: ObjectId) -> Result<Arc<Object>, ModelError> {
         let entry = self
             .objects
             .remove(&id)
@@ -305,10 +335,9 @@ impl Model {
         for link in entry.object.relations() {
             self.incoming.remove(&(link.target(), id));
         }
-        self.edit_order().remove(index);
         self.remove_fonts(id);
         self.issues.remove(&Some(id));
-        Ok(Arc::unwrap_or_clone(entry.object))
+        Ok(entry.object)
     }
 
     pub fn set_style(&mut self, id: ObjectId, style: Option<StyleId>) -> Result<(), ModelError> {

@@ -12,7 +12,7 @@ use perennial::OrdMap;
 
 use crate::{
     CellAddress, ChangeSet, DiagnosticKind, Location, Model, ModelError, NEXT_ID, Object, ObjectId,
-    Style, StyleId, allocate,
+    SlideId, SlideSettings, Style, StyleId, allocate,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -132,6 +132,22 @@ impl Transaction<'_> {
 
     pub fn move_to(&mut self, id: ObjectId, index: usize) -> Result<(), ModelError> {
         self.0.move_to(id, index)
+    }
+
+    pub fn set_slide_settings(
+        &mut self,
+        id: SlideId,
+        settings: SlideSettings,
+    ) -> Result<(), ModelError> {
+        self.0.set_slide_settings(id, settings)
+    }
+
+    pub fn move_slide(&mut self, id: SlideId, index: usize) -> Result<(), ModelError> {
+        self.0.move_slide(id, index)
+    }
+
+    pub fn remove_slide(&mut self, id: SlideId) -> Result<(), ModelError> {
+        self.0.remove_slide(id)
     }
 
     pub fn set_style(&mut self, id: ObjectId, style: Option<StyleId>) -> Result<(), ModelError> {
@@ -265,6 +281,7 @@ impl Document {
         if state.current.kind != ChangeKind::Initial
             || state.issued_calculation != 0
             || !model.objects.is_empty()
+            || !model.deck.is_empty()
             || !model.styles.is_empty()
             || !model.issues.is_empty()
         {

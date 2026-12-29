@@ -391,6 +391,7 @@ pub(crate) fn read(
             }
             layouts.insert(layout.clone(), layout_bounds(root, book.class)?);
         }
+        model.begin_slide()?;
         let part: Arc<str> = Arc::from(path);
         for shape in xml::children(slide).filter(Node::is_element) {
             if shape.has_tag_name((p, "nvGrpSpPr"))
@@ -562,9 +563,10 @@ pub(crate) fn write(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Par
         return Ok(());
     }
     let mut ids = before.order();
-    let mut pending = after.order();
+    let (source_order, removed) = order::by_source(before, after)?;
+    let mut pending = source_order.as_ref();
     let mut remaining = crate::MAX_EXPANDED_BYTES;
-    for path in paths {
+    for (index, path) in paths.into_iter().enumerate() {
         let original = book.xml(&path)?;
         let xml = parse(original)?;
         let slide = tree(&xml, p, "sld")?;
@@ -575,6 +577,9 @@ pub(crate) fn write(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Par
             }
         }
         let order = order::page(slots.len(), &mut ids, &mut pending, before, after)?;
+        if removed.contains(&index) {
+            continue;
+        }
         if order.structural || order.entries.iter().any(|item| item.old != item.value) {
             let mut edits = Edits::default();
             let used = shapes::check(slide, &slots, &order, book.class)?;

@@ -1,3 +1,4 @@
+pub(crate) mod pages;
 mod sheet;
 mod slides;
 #[cfg(test)]

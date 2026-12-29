@@ -63,6 +63,10 @@ impl<'a> Session<'a> {
         self.package(id)?.part(name)
     }
 
+    pub fn check_show_comment(&self, id: DocumentId) -> Result<()> {
+        self.package(id)?.check_show_comment()
+    }
+
     pub fn check_source(&self, id: DocumentId, current: &std::fs::File) -> Result<()> {
         let doc = self.lookup(id)?;
         if doc.source.is_none() {

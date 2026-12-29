@@ -83,6 +83,7 @@ pub enum DiagnosticAction {
 pub struct Diagnostic {
     pub kind: DiagnosticKind,
     pub location: Location,
+    pub source_slide: Option<crate::SlideId>,
     pub impact: Impact,
     pub level: Capability,
     pub actions: &'static [DiagnosticAction],
@@ -116,6 +117,7 @@ impl Diagnostic {
         Self {
             kind,
             location,
+            source_slide: None,
             level,
             impact,
             actions,
@@ -152,8 +154,14 @@ impl Model {
         {
             return Err(ModelError::InvalidLocation);
         }
+        let mut issue = Diagnostic::new(kind, location);
+        if matches!(issue.location, Location::Source { .. }) {
+            issue.source_slide = match key {
+                Some(id) => self.entry(id)?.slide,
+                None => self.deck.last(),
+            };
+        }
         let entries = self.issues.entry(key).or_default();
-        let issue = Diagnostic::new(kind, location);
         if entries.last() != Some(&issue) {
             entries.push_back(issue);
         }
@@ -197,7 +205,7 @@ impl Model {
             if let Some(rows) = model.issues.get(&None) {
                 for issue in rows {
                     if issue.kind != DiagnosticKind::Loading
-                        && seen.insert((issue.kind, &issue.location))
+                        && seen.insert((issue.kind, &issue.location, issue.source_slide))
                     {
                         combined.push_back(issue.clone());
                     }

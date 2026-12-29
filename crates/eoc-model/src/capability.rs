@@ -28,6 +28,7 @@ impl ChangeSet {
         !self.inserted.is_empty()
             || !self.removed.is_empty()
             || !self.reordered.is_empty()
+            || !self.slides.is_empty()
             || !self.styles.is_empty()
             || self.updated.iter().any(|id| {
                 let old = &before.objects[id];
@@ -89,6 +90,22 @@ impl ChangeSet {
 }
 
 impl Model {
+    pub(super) fn check_slide_input(&self) -> Result<(), ModelError> {
+        if let Some(issue) = self
+            .issues
+            .get(&None)
+            .into_iter()
+            .flatten()
+            .filter(|issue| {
+                issue.location == Location::Document && issue.level != Capability::Editable
+            })
+            .max_by_key(|issue| issue.level)
+        {
+            return Err(issue.error());
+        }
+        Ok(())
+    }
+
     fn object_restriction(&self, id: ObjectId) -> Result<Option<&Diagnostic>, ModelError> {
         self.entry(id)?;
         let mut changes = ChangeSet::default();
@@ -126,13 +143,24 @@ impl Model {
             return None;
         }
         let structural = self.issues.contains_key(&None) && changes.structural(self, other);
+        let intact = std::cell::LazyCell::new(|| {
+            !changes.slides.is_empty()
+                && changes.styles.is_empty()
+                && changes.updated.is_empty()
+                && self.intact_slide_objects(other)
+        });
+        let untouched = |issue: &Diagnostic| {
+            issue.kind == DiagnosticKind::UnsupportedObject
+                && issue.source_slide.is_some()
+                && *intact
+        };
         let mut strictest = self
             .issues
             .get(&None)
             .into_iter()
             .flatten()
             .filter(|issue| {
-                if issue.level == Capability::Editable {
+                if issue.level == Capability::Editable || untouched(issue) {
                     return false;
                 }
                 match (&issue.kind, &issue.location) {
@@ -155,6 +183,9 @@ impl Model {
             if let Some(issues) = self.issues.get(&Some(id)) {
                 let local = changes.local_cells(id, self, other);
                 for issue in issues {
+                    if untouched(issue) {
+                        continue;
+                    }
                     if matches!(issue.location, Location::Cells(range) if local && !changes.touches(self,range))
                     {
                         continue;

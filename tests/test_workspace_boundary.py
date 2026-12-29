@@ -17,7 +17,7 @@ sys.path.pop(0)
 CLIENT = "crates/eoc-worker/src/client.rs"
 LAUNCH = "crates/eoc-worker/src/launch.rs"
 HOST = "crates/eoc-worker/examples/eoc-test-host/"
-TEST_ONLY = {"serde_json", "eoc_test_host"}
+SHOW_CODEC = "crates/eoc-io/src/keep.rs"
 DEV = {name for name, row in baseline("wire.csv", "tag").items() if row["dev_only"] == "1"}
 
 LEGACY = re.compile(r"\.uno:|\b(?:" + "|".join(sorted(DEV)) + r")\b", re.I)
@@ -115,7 +115,10 @@ def source_issues(path, text):
         yield "entry", match[0]
     for token in sorted(set(LEGACY.findall(text)).union(*(LEGACY.findall(value) for value in literals))):
         yield "legacy", token
-    for name in TEST_ONLY:
+    restricted = {"eoc_test_host"}
+    if path != SHOW_CODEC:
+        restricted.add("serde_json")
+    for name in restricted:
         if re.search(rf"\b{name}::|\b(?:use|extern crate)\s+{name}\b", code):
             yield "test_dependency", name
     for index in re.findall(r'#\s*\[\s*link\s*\([^)]*\bname\s*=\s*"(\d+)"', code):
@@ -217,6 +220,13 @@ class WorkspaceBoundary(unittest.TestCase):
         ):
             with self.subTest(line=line):
                 self.assertTrue(list(source_issues("build.rs", line)))
+
+    def test_zip_comment_codec_is_not_a_test_host(self):
+        source = "let record = serde_json::from_slice(comment)?;"
+        self.assertEqual(list(source_issues(SHOW_CODEC, source)), [])
+        self.assertTrue(list(source_issues("crates/eoc-worker/src/main.rs", source)))
+        self.assertTrue(list(source_issues(SHOW_CODEC, "use eoc_test_host::Case;")))
+        self.assertTrue(list(source_issues(SHOW_CODEC, 'include_bytes!("tests/replay/active.tsv");')))
 
     def test_document_content_local_ipc_and_native_system_calls(self):
         for line in (

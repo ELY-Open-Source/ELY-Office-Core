@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
+mod deck;
 mod format;
+mod keep;
 mod loading;
 mod odf;
 mod opc;
@@ -25,6 +27,10 @@ const MAX_EXPANDED_BYTES: usize = 256 * 1024 * 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     InvalidXml,
+    InvalidShowComment,
+    InvalidSlideIndex,
+    ShowCommentConflict,
+    ShowCommentLimit,
     InvalidPackage,
     Unsupported,
     Unrepresentable,
@@ -84,6 +90,7 @@ pub struct Package {
     base: Snapshot,
     parts: Parts,
     source_cursor: std::sync::Mutex<()>,
+    show_settings: Result<std::collections::BTreeMap<usize, eoc_model::SlideSettings>>,
     body: Progress,
     remaining: usize,
     loader: Option<eoc_model::Loader>,
@@ -139,6 +146,9 @@ impl Package {
         if self.loader.is_some() || snapshot.version().external < self.base.version().external {
             return Err(Error::Incomplete);
         }
+        if self.input.app() == DocumentApp::Show {
+            self.check_show_comment()?;
+        }
         let after = snapshot.model();
         after.check_save()?;
         let before = self.base.model();
@@ -156,6 +166,7 @@ impl Package {
         } else {
             opc::Opc::open(&self.parts)?.write(before, after, &mut out)?;
         }
+        self.write_deck(after, &mut out)?;
         Ok(out)
     }
 }

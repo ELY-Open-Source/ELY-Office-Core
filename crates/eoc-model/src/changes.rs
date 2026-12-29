@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use perennial::ordmap::DiffItem;
 
-use crate::{CellRange, Model, Object, ObjectId, Relation, StyleId};
+use crate::{CellRange, Model, Object, ObjectId, Relation, SlideId, StyleId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CellAddress {
@@ -19,10 +19,11 @@ pub struct ChangeSet {
     pub reordered: BTreeSet<ObjectId>,
     pub invalidated: BTreeSet<ObjectId>,
     pub styles: BTreeSet<StyleId>,
+    pub slides: BTreeSet<SlideId>,
     pub cells: BTreeSet<CellAddress>,
 }
 
-fn changed_key<K: Copy, V>(change: DiffItem<'_, K, V>) -> K {
+pub(super) fn changed_key<K: Copy, V>(change: DiffItem<'_, K, V>) -> K {
     match change {
         DiffItem::Add(key, _)
         | DiffItem::Remove(key, _)
@@ -37,6 +38,7 @@ impl ChangeSet {
 
     pub(crate) fn between(before: &Model, after: &Model) -> Self {
         let mut changes = Self::default();
+        changes.slide_changes(before, after);
         for change in before.objects.diff(&after.objects) {
             match change {
                 DiffItem::Add(&id, _) => {

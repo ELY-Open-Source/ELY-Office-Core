@@ -27,6 +27,14 @@ fn history(contents: &[Content]) -> Result<Vec<Content>, ModelError> {
 
 fn merged(base: &Model, chunk: &Model) -> Result<Model, ModelError> {
     let mut model = base.fork();
+    if !chunk.deck.is_empty() {
+        if base.deck.is_empty() && !base.objects.is_empty() {
+            return Err(ModelError::WrongDocument);
+        }
+        model.deck.append(&chunk.deck)?;
+    } else if !base.deck.is_empty() && !chunk.objects.is_empty() {
+        return Err(ModelError::WrongDocument);
+    }
     model.objects = model.objects.union(chunk.objects.clone());
     model.styles = model.styles.union(chunk.styles.clone());
     if model.objects.len() - base.objects.len() != chunk.objects.len()
@@ -40,6 +48,22 @@ fn merged(base: &Model, chunk: &Model) -> Result<Model, ModelError> {
         model.edit_order().append(chunk.order.clone());
     }
     Ok(model)
+}
+
+fn refreshed(
+    snapshot: &Snapshot,
+    external: u64,
+    content: Content,
+    chunk: &Model,
+) -> Result<Snapshot, ModelError> {
+    let mut next = snapshot.refreshed(external, content, Some(chunk));
+    if !chunk.deck.is_empty() {
+        Arc::get_mut(&mut next.changes)
+            .ok_or(ModelError::InternalError)?
+            .slides
+            .extend(chunk.slides().iter().copied());
+    }
+    Ok(next)
 }
 
 impl Loader {
@@ -61,6 +85,7 @@ impl Loader {
             let mut original = self.baseline.content.clone();
             let mut live = current.content.clone();
             if !chunk.objects.is_empty()
+                || !chunk.deck.is_empty()
                 || !chunk.styles.is_empty()
                 || !chunk.issues.is_empty()
                 || current.model().is_loading()
@@ -82,8 +107,8 @@ impl Loader {
                     }
                 }
             }
-            let baseline = self.baseline.refreshed(external, original, Some(&chunk));
-            let next = current.refreshed(external, live, Some(&chunk));
+            let baseline = refreshed(&self.baseline, external, original, &chunk)?;
+            let next = refreshed(&current, external, live, &chunk)?;
             let mut state = document.state()?;
             if state.current.version != current.version || state.saved.id != saved.id {
                 continue;

@@ -14,6 +14,14 @@ mod sheet_order;
 mod slide_choice;
 #[path = "inputs/slide_order.rs"]
 mod slide_order;
+#[path = "inputs/slide_readonly.rs"]
+mod slide_readonly;
+#[path = "inputs/slide_scenario.rs"]
+mod slide_scenario;
+#[path = "inputs/slide_settings.rs"]
+mod slide_settings;
+#[path = "inputs/slide_tail.rs"]
+mod slide_tail;
 #[path = "inputs/word_choice.rs"]
 mod word_choice;
 #[path = "inputs/word_order.rs"]

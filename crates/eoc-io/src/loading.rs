@@ -67,13 +67,7 @@ impl Package {
         let mut remaining = MAX_EXPANDED_BYTES;
         let end = first.unwrap_or(usize::MAX);
         let (probe, book) = probe::inspect(&parts, None)?;
-        if book.as_ref().is_some_and(|b| b.has_macros) {
-            model.report(DiagnosticKind::MacroEnabled, Location::Document)?;
-        }
-        if book.as_ref().map_or(probe.read_only, |b| b.signed) {
-            model.report(DiagnosticKind::SignedDocument, Location::Document)?;
-        }
-        let total = match book {
+        let total = match &book {
             Some(book) => book.read_range(0..end, &mut model, &mut remaining)?,
             None => odf::read_range(
                 &parts,
@@ -83,6 +77,22 @@ impl Package {
                 &mut remaining,
             )?,
         };
+        let show_settings = if probe.input.app() == DocumentApp::Show {
+            let records = parts
+                .check_show_comment()
+                .and_then(|()| crate::keep::decode(parts.comment(), total))
+                .inspect_err(|error| eprintln!("stage=show_comment_read code={error:?}"));
+            crate::deck::bind(&mut model, 0, end.min(total), &records)?;
+            records
+        } else {
+            Ok(std::collections::BTreeMap::new())
+        };
+        if book.as_ref().is_some_and(|b| b.has_macros) {
+            model.report(DiagnosticKind::MacroEnabled, Location::Document)?;
+        }
+        if book.as_ref().map_or(probe.read_only, |b| b.signed) {
+            model.report(DiagnosticKind::SignedDocument, Location::Document)?;
+        }
         if first.is_none() {
             for name in parts.names() {
                 parts.bytes(name)?;
@@ -104,6 +114,7 @@ impl Package {
                 base,
                 parts,
                 source_cursor: std::sync::Mutex::new(()),
+                show_settings,
                 body,
                 remaining,
                 loader: (end < total).then_some(loader),
@@ -184,6 +195,9 @@ impl Package {
         })?;
         if total != self.body.total {
             return Err(Error::SourceChanged);
+        }
+        if self.input.app() == DocumentApp::Show {
+            crate::deck::bind(&mut model, start, end, &self.show_settings)?;
         }
         if end < total {
             model.report(DiagnosticKind::Loading, Location::Document)?;

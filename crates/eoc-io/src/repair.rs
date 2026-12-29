@@ -4,7 +4,7 @@ use roxmltree::Node;
 
 use crate::opc::relationship::NS as RELS;
 use crate::xml::{Edits, escape, parse};
-use crate::{Conformance, Error, Package, Parts, Result, odf, opc};
+use crate::{Conformance, DocumentApp, Error, Package, Parts, Result, odf, opc};
 
 const ROOT: &str = "_rels/.rels";
 
@@ -46,10 +46,13 @@ fn repair(mut parts: Parts) -> Result<RepairedCopy> {
         _ => return Err(Error::InvalidPackage),
     };
     let bytes = parts.encode()?;
-    drop(parts);
-    let (_, document) = Package::open(&bytes)?;
+    let (package, document) = Package::open(&bytes)?;
     if document.is_read_only() {
         return Err(Error::ReadOnly);
+    }
+    if package.input().app() == DocumentApp::Show {
+        parts.check_show_comment()?;
+        package.check_show_comment()?;
     }
     Ok(RepairedCopy {
         bytes,

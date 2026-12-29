@@ -6,6 +6,48 @@ use roxmltree::Node;
 use crate::xml::Edits;
 use crate::{Error, Result, textbox};
 
+#[cfg(test)]
+mod tests;
+
+pub(crate) fn by_source<'a>(
+    before: &Model,
+    after: &'a Model,
+) -> Result<(std::borrow::Cow<'a, [ObjectId]>, BTreeSet<usize>)> {
+    if before.slides() == after.slides() {
+        return Ok((std::borrow::Cow::Borrowed(after.order()), BTreeSet::new()));
+    }
+    if after.slides().is_empty() {
+        return Err(Error::Unrepresentable);
+    }
+    let mut grouped = BTreeMap::new();
+    for (index, &id) in after.slides().iter().enumerate() {
+        grouped.insert(id, (index, Vec::new()));
+    }
+    let mut previous = 0;
+    for &id in after.order() {
+        let owner = after.slide_of(id)?.ok_or(Error::Unrepresentable)?;
+        let (index, values) = grouped.get_mut(&owner).ok_or(Error::InvalidSlideIndex)?;
+        if *index < previous {
+            return Err(Error::Unrepresentable);
+        }
+        previous = *index;
+        values.push(id);
+    }
+    let mut ordered = Vec::with_capacity(after.order().len());
+    let mut removed = BTreeSet::new();
+    for (index, id) in before.slides().iter().enumerate() {
+        if let Some((_, mut values)) = grouped.remove(id) {
+            ordered.append(&mut values);
+        } else {
+            removed.insert(index);
+        }
+    }
+    if !grouped.is_empty() {
+        return Err(Error::InvalidSlideIndex);
+    }
+    Ok((std::borrow::Cow::Owned(ordered), removed))
+}
+
 pub(crate) struct Placement<'a> {
     pub source: usize,
     pub copy: bool,

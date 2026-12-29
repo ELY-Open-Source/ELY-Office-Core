@@ -9,6 +9,8 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::{Error, MAX_EXPANDED_BYTES, Result};
 
+mod tail;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PartInfo<'a> {
     pub name: &'a str,
@@ -31,6 +33,7 @@ enum Entry {
 pub(crate) struct Parts {
     files: BTreeMap<String, Arc<Entry>>,
     archive: Option<Archive>,
+    comment: Arc<[u8]>,
 }
 
 impl From<ZipError> for Error {
@@ -176,6 +179,7 @@ impl Parts {
         }
         Ok(Self {
             files,
+            comment: Arc::from(zip.comment()),
             archive: Some(zip),
         })
     }
@@ -257,13 +261,30 @@ impl Parts {
         Ok(())
     }
 
+    pub(crate) fn comment(&self) -> &[u8] {
+        &self.comment
+    }
+
+    pub(crate) fn check_show_comment(&self) -> Result<()> {
+        if let Some(archive) = &self.archive {
+            tail::check(archive)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn set_comment(&mut self, value: Vec<u8>) -> Result<()> {
+        if value.len() > usize::from(u16::MAX) {
+            return Err(Error::ShowCommentLimit);
+        }
+        self.comment = value.into();
+        Ok(())
+    }
+
     pub(crate) fn encode(&self) -> Result<Vec<u8>> {
         let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
         let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
         let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-        if let Some(archive) = &self.archive {
-            zip.set_raw_comment(archive.comment().into())?;
-        }
+        zip.set_raw_comment(self.comment().into())?;
         let mut remaining = MAX_EXPANDED_BYTES;
         if self.contains("mimetype") {
             let mime = self.bytes("mimetype")?;

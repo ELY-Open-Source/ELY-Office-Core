@@ -52,7 +52,9 @@ class Workspace(unittest.TestCase):
         if name != path[-1]:
             path += (name,)
         self.assertFalse(forbidden(name), path)
-        self.assertNotIn(name.replace("-", "_"), {"serde_json", "eoc_test_host"}, path)
+        self.assertNotEqual(name.replace("-", "_"), "eoc_test_host", path)
+        if name.replace("-", "_") == "serde_json":
+            self.assertEqual(path[-2:], ("eoc-io", "serde_json"), path)
 
     def assert_dependencies(self, members, packages, edges):
         for root in members:
@@ -74,6 +76,10 @@ class Workspace(unittest.TestCase):
                     child = dep["pkg"]
                     chain = path + (packages[child]["name"],)
                     self.assert_release_name(dep["name"], chain)
+                    if packages[child]["name"] == "serde_json":
+                        self.assertIn(parent, members, chain)
+                        self.assertEqual(dep["name"], "serde_json", chain)
+                        self.assertEqual({k["kind"] for k in dep["dep_kinds"]}, {None}, chain)
                     name = packages[child]["name"].replace("_", "-")
                     if name == "eoc" or name.startswith("eoc-"):
                         self.assertIn(child, members, chain)
@@ -81,6 +87,22 @@ class Workspace(unittest.TestCase):
                     if child not in seen:
                         seen.add(child)
                         pending.append((child, chain))
+
+    def test_show_metadata_uses_the_codec_only_in_io(self):
+        packages = {"sdk": crate("eoc"), "io": crate("eoc-io"), "json": crate("serde_json")}
+        normal = [{"kind": None}]
+        codec = {"pkg": "json", "name": "serde_json", "dep_kinds": normal}
+        edges = {
+            "sdk": [{"pkg": "io", "name": "eoc_io", "dep_kinds": normal}],
+            "io": [codec], "json": [],
+        }
+        members = {"sdk", "io"}
+        self.assert_dependencies(members, packages, edges)
+        with self.assertRaises(AssertionError):
+            self.assert_dependencies(members, packages, {**edges, "sdk": [codec]})
+        for change in [{"dep_kinds": [{"kind": "build"}]}, {"name": "alias"}]:
+            with self.subTest(change=change), self.assertRaises(AssertionError):
+                self.assert_dependencies(members, packages, {**edges, "io": [codec | change]})
 
     def test_locked_workspace(self):
         version = subprocess.check_output(["cargo", "--version"], cwd=ROOT, encoding="utf-8")

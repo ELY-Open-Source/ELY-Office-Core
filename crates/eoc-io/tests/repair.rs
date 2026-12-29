@@ -41,8 +41,12 @@ fn blank(format: FileFormat) -> Result<Files> {
 }
 
 fn damage(files: &Files) -> Result<RepairedCopy> {
+    damaged_with_comment(files, COMMENT, &[])
+}
+
+fn damaged_with_comment(files: &Files, comment: &[u8], trailing: &[u8]) -> Result<RepairedCopy> {
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
-    zip.set_raw_comment(COMMENT.into())?;
+    zip.set_raw_comment(comment.into())?;
     for (path, bytes) in files {
         zip.start_file(
             path.as_str(),
@@ -50,12 +54,59 @@ fn damage(files: &Files) -> Result<RepairedCopy> {
         )?;
         zip.write_all(bytes)?;
     }
-    let source = zip.finish()?.into_inner();
+    let mut source = zip.finish()?.into_inner();
+    source.extend_from_slice(trailing);
     assert!(Package::open(&source).is_err());
     let original = source.clone();
     let result = repair_copy(&source);
     assert_eq!(source, original);
     result
+}
+
+#[test]
+fn repairing_a_presentation_preserves_its_comment_or_refuses_the_copy() -> Result<()> {
+    let original = b"ElyShow\n{ \"slides\": [{\"slide\":0, \"timer\":{\"id\":7,\"seconds\":30,\"spot\":\"corner\"}}],\"version\":1 }";
+    for (format, missing) in [
+        (Pptx(Strict), ROOT),
+        (Pptx(Transitional), ROOT),
+        (Odp(V1_2), "mimetype"),
+        (Odp(V1_3), "mimetype"),
+        (Odp(V1_4), "mimetype"),
+        (Odp(V1_4Extended), "mimetype"),
+    ] {
+        let mut files = blank(format)?;
+        files.remove(missing).unwrap();
+        for comment in [original.as_slice(), COMMENT] {
+            let copy = damaged_with_comment(&files, comment, &[])?;
+            assert_eq!(
+                ZipArchive::new(Cursor::new(&copy.bytes))?.comment(),
+                comment
+            );
+            let (package, document) = Package::open(&copy.bytes)?;
+            package.check_show_comment()?;
+            let snapshot = document.snapshot()?;
+            let model = snapshot.model();
+            let timer = model.slide_settings(model.slides()[0])?.timer.as_ref();
+            assert_eq!(timer.map(|t| t.id), (comment == original).then_some(7));
+        }
+        assert_eq!(
+            damaged_with_comment(&files, b"ElyShow\n{", &[]),
+            Err(Error::InvalidShowComment)
+        );
+        assert_eq!(
+            damaged_with_comment(
+                &files,
+                b"ElyShow\n{\"version\":1,\"slides\":[{\"slide\":1}]}",
+                &[]
+            ),
+            Err(Error::InvalidSlideIndex)
+        );
+        assert_eq!(
+            damaged_with_comment(&files, COMMENT, original),
+            Err(Error::InvalidShowComment)
+        );
+    }
+    Ok(())
 }
 
 fn replace(files: &mut Files, part: &str, from: &str, to: &str) {

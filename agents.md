@@ -15,6 +15,7 @@
 - [`eoc-io`](crates/eoc-io/) 读写 OOXML 和 ODF。使用 `zip` 9.8.2 的 Stored 与 Deflate 和 `roxmltree` 0.21.1 的原文范围。禁用 DTD。随产物保留[第三方许可与声明](licenses/)。文档坐标换算常量由 `eoc-model` 统一提供。
 - 用 `Session::create` 新建，用 `open` 借用文件或 `open_bytes` 读取内存包。用 `input` 查询输入类型和格式。模板不绑定原件。含宏文档只读。用 `encode` 从同一文档的快照生成原格式字节。原件编码要求绑定来源。编码不写文件，不更新保存点。文件提交由宿主或 CLI 的存储层负责。
 - 用 `probe` 或 `probe_file` 传入内容和可选扩展名。按 `Probe.input` 识别格式。`extension_conflict` 只报告冲突。修复须显式调用 `repair_copy`，将返回的字节和修复清单作为新副本处理。
+- 放映配置用 `Model::slides` 和 `slide_settings` 按稳定页 ID 查询。事务用 `set_slide_settings`、`move_slide`、`remove_slide`。加载 PPTX 或 ODP 后用 `check_show_comment` 查尾注释。查验失败允许浏览，拒绝写出。计分板来源只记录路径和表名，不提供访问权。
 - `open_first` 和 `open_first_bytes` 读取首批正文。数量按段落、工作表或幻灯片计。用 `parts` 看部件索引，`part` 读指定部件。`load_progress` 分开记录正文、部件、页数、搜索、公式与兼容性。`Pending` 表示检查尚未完成。
 - 后台用 `prepare_load` 准备下一批。用 `publish_load` 向原文档发布。成功后重新取快照，按资源版本作废旧结果。正文未齐或快照缺少后续正文时禁止编码。原件编码核对借用句柄。提交前另用 `check_source` 核对当前目标的授权句柄，路径替换后旧句柄可能仍指向原内容。
 - 用 `snapshot.model().capability(id)` 查整个对象，用 `cell_capability` 查单元格。最终权限由事务按变更前后的引用、样式和受影响范围核验。分批打开期间只接受已验证区域的局部内容变更。整篇操作先用 `check_complete`。编码和更新保存点均核验 `check_save`。
@@ -29,7 +30,7 @@
 - 文档应用用 `Instance::start` 从宿主的 `IdlePool` 接管或启动一个活动进程。同实例的每份文档用 `open` 分配独立会话。用 `enqueue` 和 `run_next` 轮转处理请求。发布前核对 `is_current`，关闭时核对取消的票据。独立批处理用 `Start::Batch`，不进空闲池。
 - 实例在进程外保留每份文档最后一次确认的写入和内存快照。退出时用 `take_affected` 取受影响的会话、修订、未发出的票据及结果未知的写入。用 `begin_recovery` 和 `finish_recovery` 逐份恢复。隔离的文档须显式 `retry`。不自动重发写入。进程内存快照不代替持久化恢复点。
 - 工作进程与客户端共同使用 [构建 ID](crates/eoc-worker/build.rs)。新增参与运行的包、源文件类型或构建输入时同步核对其覆盖范围。发行制品的 SHA-256 单独登记。
-- [独立测试宿主](docs/replay.md)使用 `eoc-worker` 的 Cargo 示例目标。仅测试宿主依赖 `serde_json`。用例放在 [tests/replay](tests/replay/)。旧标签与载荷只用于测试。测试宿主与 SDK 复用工作进程的启动和帧代码。禁止给产品开放原始命令入口。分别记录局部 SDK 测试、宿主替换行为与独立创作。新增实测能力时同步修改对应断言，禁止将未接入用例计为通过。
+- [独立测试宿主](docs/replay.md)使用 `eoc-worker` 的 Cargo 示例目标。`serde_json` 用于测试宿主及 EOC 的 ElyShow 尾注释编解码。产品中只允许 `eoc-io` 的 `keep.rs` 使用。仅在该包直接引入 `serde` 的派生宏。用例放在 [tests/replay](tests/replay/)。旧标签与载荷只用于测试。测试宿主与 SDK 复用工作进程的启动和帧代码。禁止给产品开放原始命令入口。分别记录局部 SDK 测试、宿主替换行为与独立创作。新增实测能力时同步修改对应断言，禁止将未接入用例计为通过。
 
 ## 构建环境
 
