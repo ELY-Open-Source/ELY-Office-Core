@@ -1,13 +1,14 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use eoc_model::{Cell, Model, Object, Table};
+use eoc_model::{Cell, CellAddress, Model, Object, Table};
 use roxmltree::{Attribute, Node};
 
 use super::{OFFICE, TABLE, TEXT, text, units};
 use crate::xml::{Edits, escape};
 use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, Result};
 
+mod constraints;
 #[cfg(test)]
 mod tests;
 
@@ -92,7 +93,12 @@ fn append(out: &mut String, value: &str) -> Result<()> {
     Ok(())
 }
 
-fn cell_text(cell: Node<'_, '_>, limit: usize) -> Result<Option<String>> {
+fn cell_text<'a>(
+    cell: Node<'_, '_>,
+    limit: usize,
+    fonts: &text::Fonts<'a, '_>,
+    ranges: &mut text::FontRanges<'a>,
+) -> Result<Option<String>> {
     if cell.has_tag_name((TABLE, "covered-table-cell")) {
         return Ok(None);
     }
@@ -111,6 +117,7 @@ fn cell_text(cell: Node<'_, '_>, limit: usize) -> Result<Option<String>> {
         if value.len() > limit {
             return Err(Error::Limit);
         }
+        fonts.collect(cell, 0, value, ranges)?;
         return Ok(Some(value.to_owned()));
     }
     if key != "string-value" {
@@ -126,7 +133,13 @@ fn cell_text(cell: Node<'_, '_>, limit: usize) -> Result<Option<String>> {
             append(&mut value, "\n")?;
         }
         let available = limit.checked_sub(value.len()).ok_or(Error::Limit)?;
-        append(&mut value, &text::read(p, available)?)?;
+        let (line, spans) = text::read_with_ranges(p, available, fonts)?;
+        let offset = value.len();
+        ranges.try_reserve(spans.len()).map_err(|_| Error::Limit)?;
+        for (bytes, name) in spans {
+            ranges.push((offset + bytes.start..offset + bytes.end, name));
+        }
+        append(&mut value, &line)?;
     }
     if value.is_empty() {
         if kind.is_none() {
@@ -147,9 +160,21 @@ fn cell_text(cell: Node<'_, '_>, limit: usize) -> Result<Option<String>> {
     Ok(Some(value))
 }
 
-fn charge(remaining: &mut usize, text: &str, rows: usize, cols: usize) -> Result<()> {
-    let size = size_of::<Cell>()
-        .checked_add(text.len())
+fn charge(
+    remaining: &mut usize,
+    text: &str,
+    spans: &[(Range<usize>, &str)],
+    rows: usize,
+    cols: usize,
+) -> Result<()> {
+    let size = spans
+        .iter()
+        .try_fold(size_of::<Cell>(), |bytes, span| {
+            bytes
+                .checked_add(size_of_val(span))?
+                .checked_add(span.1.len())
+        })
+        .and_then(|bytes| bytes.checked_add(text.len()))
         .and_then(|bytes| bytes.checked_mul(rows))
         .and_then(|bytes| bytes.checked_mul(cols))
         .ok_or(Error::Limit)?;
@@ -157,12 +182,18 @@ fn charge(remaining: &mut usize, text: &str, rows: usize, cols: usize) -> Result
     Ok(())
 }
 
-pub(super) fn read(sheet: Node<'_, '_>, model: &mut Model, remaining: &mut usize) -> Result<()> {
+pub(super) fn read(
+    sheet: Node<'_, '_>,
+    model: &mut Model,
+    remaining: &mut usize,
+    fonts: &text::Fonts<'_, '_>,
+) -> Result<()> {
     column_count(sheet)?;
     *remaining = remaining
         .checked_sub(size_of::<Object>())
         .ok_or(Error::Limit)?;
     let mut table = Table::new(ROWS, COLUMNS)?;
+    let mut declared = Vec::new();
     let mut next_row = 0;
     for row in axis(sheet, "table-row", ROW_GROUPS) {
         let rows = extent(row, ROW_REPEAT, &mut next_row, ROWS)?;
@@ -170,10 +201,14 @@ pub(super) fn read(sheet: Node<'_, '_>, model: &mut Model, remaining: &mut usize
         for node in cells(row) {
             let cols = extent(node, COLUMN_REPEAT, &mut next_col, COLUMNS)?;
             let limit = (*remaining / rows.len() / cols.len()).saturating_sub(size_of::<Cell>());
-            let Some(value) = cell_text(node, limit)? else {
+            let mut spans = Vec::new();
+            let Some(value) = cell_text(node, limit, fonts, &mut spans)? else {
                 continue;
             };
-            charge(remaining, &value, rows.len(), cols.len())?;
+            charge(remaining, &value, &spans, rows.len(), cols.len())?;
+            if !spans.is_empty() {
+                declared.push((rows.clone(), cols.clone(), spans));
+            }
             for r in rows.clone() {
                 for c in cols.clone() {
                     table.set(
@@ -188,8 +223,25 @@ pub(super) fn read(sheet: Node<'_, '_>, model: &mut Model, remaining: &mut usize
             }
         }
     }
-    model.insert(Object::Table(table))?;
-    Ok(())
+    let id = model.insert(Object::Table(table))?;
+    for (rows, cols, spans) in declared {
+        for row in rows {
+            for column in cols.clone() {
+                for (bytes, name) in &spans {
+                    model.record_cell_font(
+                        CellAddress {
+                            table: id,
+                            row,
+                            column,
+                        },
+                        bytes.clone(),
+                        name,
+                    )?;
+                }
+            }
+        }
+    }
+    constraints::report(model, id, sheet)
 }
 
 fn changes<'a>(old: &Table, new: &'a Table, remaining: &mut usize) -> Result<Changes<'a>> {
@@ -201,7 +253,7 @@ fn changes<'a>(old: &Table, new: &'a Table, remaining: &mut usize) -> Result<Cha
         if cell.style.is_some() || cell.row_span != 1 || cell.column_span != 1 {
             return Err(Error::Unrepresentable);
         }
-        charge(remaining, &cell.text, 1, 1)?;
+        charge(remaining, &cell.text, &[], 1, 1)?;
         if old.cell(r, c) != Some(cell) {
             changes.entry(r).or_default().insert(c, Some(&cell.text));
         }
@@ -262,13 +314,12 @@ fn protected(node: Node<'_, '_>) -> Result<bool> {
     Ok(false)
 }
 
-fn edit_cell(cell: Node<'_, '_>, value: Option<&str>, edits: &mut Edits) -> Result<()> {
-    let kind = cell.attribute_node((OFFICE, "value-type"));
-    let stored = cell.attribute_node((OFFICE, "string-value"));
+fn editable_paragraph<'a, 'i>(cell: Node<'a, 'i>) -> Result<Option<Node<'a, 'i>>> {
     if cell.has_tag_name((TABLE, "covered-table-cell"))
         || cell.has_attribute((TABLE, "formula"))
-        || protected(cell)?
-        || kind.is_some_and(|a| a.value() != "string")
+        || cell
+            .attribute((OFFICE, "value-type"))
+            .is_some_and(|kind| kind != "string")
         || cell.attributes().any(|a| {
             a.namespace() == Some(OFFICE) && !matches!(a.name(), "value-type" | "string-value")
         })
@@ -280,6 +331,16 @@ fn edit_cell(cell: Node<'_, '_>, value: Option<&str>, edits: &mut Edits) -> Resu
     if children.next().is_some() || p.is_some_and(|n| !n.has_tag_name((TEXT, "p"))) {
         return Err(Error::Unrepresentable);
     }
+    Ok(p)
+}
+
+fn edit_cell(cell: Node<'_, '_>, value: Option<&str>, edits: &mut Edits) -> Result<()> {
+    if protected(cell)? {
+        return Err(Error::Unrepresentable);
+    }
+    let p = editable_paragraph(cell)?;
+    let kind = cell.attribute_node((OFFICE, "value-type"));
+    let stored = cell.attribute_node((OFFICE, "string-value"));
     if let Some(value) = value {
         if kind.is_none() {
             add_type(cell, edits)?;
@@ -399,11 +460,11 @@ fn edit_row(row: Node<'_, '_>, changes: &RowChanges<'_>, edits: &mut Edits) -> R
     Ok(())
 }
 
-fn check_span(
+fn spans(
     node: Node<'_, '_>,
     rows: &Range<u32>,
-    cols: Range<u32>,
-    changes: &Changes<'_>,
+    cols: &Range<u32>,
+    mut check: impl FnMut(Range<u32>, Range<u32>) -> Result<()>,
 ) -> Result<()> {
     for (height, width) in [
         ("number-rows-spanned", "number-columns-spanned"),
@@ -417,16 +478,13 @@ fn check_span(
         }
         let bottom = (rows.end - 1)
             .checked_add(positive(node, height)?)
+            .filter(|&value| value <= ROWS)
             .ok_or(Error::Limit)?;
         let right = (cols.end - 1)
             .checked_add(positive(node, width)?)
+            .filter(|&value| value <= COLUMNS)
             .ok_or(Error::Limit)?;
-        if changes
-            .range(rows.start..bottom)
-            .any(|(_, row)| row.range(cols.start..right).next().is_some())
-        {
-            return Err(Error::Unrepresentable);
-        }
+        check(rows.start..bottom, cols.start..right)?;
     }
     Ok(())
 }
@@ -441,7 +499,15 @@ fn edit_sheet(sheet: Node<'_, '_>, changes: &Changes<'_>, edits: &mut Edits) -> 
         let mut col = 0;
         for cell in cells(row) {
             let cols = extent(cell, COLUMN_REPEAT, &mut col, COLUMNS)?;
-            check_span(cell, &rows, cols, changes)?;
+            spans(cell, &rows, &cols, |vertical, horizontal| {
+                if changes
+                    .range(vertical)
+                    .any(|(_, row)| row.range(horizontal.clone()).next().is_some())
+                {
+                    return Err(Error::Unrepresentable);
+                }
+                Ok(())
+            })?;
         }
         split(row, ROW_REPEAT, rows, changes, edits, |values, patch| {
             edit_row(row, values, patch)

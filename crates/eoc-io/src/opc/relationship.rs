@@ -100,6 +100,21 @@ impl Relation {
             == Some(suffix)
     }
 
+    pub(super) fn broken_link(&self, from: &str, parts: &Parts) -> bool {
+        if self.external {
+            return false;
+        }
+        let path = self
+            .target
+            .split_once('#')
+            .map_or(self.target.as_str(), |(path, _)| path);
+        !path.is_empty()
+            && match resolve(from, path) {
+                Ok(target) => !parts.contains(&target),
+                Err(_) => true,
+            }
+    }
+
     pub(super) fn internal(&self, from: &str, parts: &Parts) -> Result<String> {
         if self.external {
             return Err(Error::InvalidPackage);

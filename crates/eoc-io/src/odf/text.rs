@@ -1,6 +1,9 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+
 use roxmltree::Node;
 
-use super::TEXT;
+use super::{DRAW, OFFICE, STYLE, SVG, TABLE, TEXT, XLINK};
 use crate::xml::{Edits, escape};
 use crate::{Error, MAX_EXPANDED_BYTES, Result};
 
@@ -30,12 +33,18 @@ impl Inline {
         Ok(())
     }
 
-    fn collect(&mut self, parent: Node<'_, '_>, depth: usize) -> Result<()> {
+    fn collect(
+        &mut self,
+        parent: Node<'_, '_>,
+        depth: usize,
+        emit: &mut impl FnMut(Node<'_, '_>, usize, &str) -> Result<()>,
+    ) -> Result<()> {
         if depth > 128 {
             return Err(Error::Limit);
         }
         for node in parent.children() {
             if node.is_text() {
+                let start = self.value.len();
                 for c in node.text().ok_or(Error::InvalidXml)?.chars() {
                     if matches!(c, ' ' | '\t' | '\n' | '\r') {
                         self.space = !self.value.is_empty();
@@ -43,6 +52,9 @@ impl Inline {
                         self.flush()?;
                         self.push(c, 1)?;
                     }
+                }
+                if self.value.len() > start {
+                    emit(parent, start, &self.value[start..])?;
                 }
             } else if node.tag_name().namespace() == Some(TEXT) {
                 match node.tag_name().name() {
@@ -70,7 +82,7 @@ impl Inline {
                         )?;
                     }
                     "note" | "ruby-text" => {}
-                    _ => self.collect(node, depth + 1)?,
+                    _ => self.collect(node, depth + 1, emit)?,
                 }
             }
         }
@@ -78,13 +90,262 @@ impl Inline {
     }
 }
 
-pub(super) fn read(p: Node<'_, '_>, limit: usize) -> Result<String> {
+fn decode(
+    p: Node<'_, '_>,
+    limit: usize,
+    mut emit: impl FnMut(Node<'_, '_>, usize, &str) -> Result<()>,
+) -> Result<String> {
     let mut result = Inline {
         limit: limit.min(MAX_EXPANDED_BYTES),
         ..Inline::default()
     };
-    result.collect(p, 0)?;
+    result.collect(p, 0, &mut emit)?;
     Ok(result.value)
+}
+
+pub(super) fn read(p: Node<'_, '_>, limit: usize) -> Result<String> {
+    decode(p, limit, |_, _, _| Ok(()))
+}
+
+pub(super) fn internal_targets<'a>(body: Node<'a, '_>) -> BTreeSet<&'a str> {
+    let mut targets = BTreeSet::new();
+    for n in body.descendants().filter(Node::is_element) {
+        if n.tag_name().namespace() == Some(TEXT)
+            && matches!(
+                n.tag_name().name(),
+                "bookmark"
+                    | "bookmark-start"
+                    | "section"
+                    | "reference-mark"
+                    | "reference-mark-start"
+            )
+            && let Some(name) = n.attribute((TEXT, "name"))
+        {
+            targets.insert(name);
+        }
+        for attr in [
+            ("http://www.w3.org/XML/1998/namespace", "id"),
+            (DRAW, "id"),
+            (DRAW, "name"),
+        ] {
+            if let Some(name) = n.attribute(attr) {
+                targets.insert(name);
+            }
+        }
+    }
+    targets
+}
+
+pub(super) fn broken_link(node: Node<'_, '_>, targets: &BTreeSet<&str>) -> bool {
+    let Some(href) = node
+        .attribute((XLINK, "href"))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return true;
+    };
+    let Some(fragment) = href.strip_prefix('#') else {
+        return false;
+    };
+    crate::xml::broken_fragment(fragment, targets)
+}
+
+const FO: &str = "urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0";
+
+fn script(c: char) -> Option<usize> {
+    match c as u32 {
+        0x21..=0x9f
+        | 0xa1..=0x4ff
+        | 0x530..=0x58f
+        | 0x10a0..=0x10ff
+        | 0x13a0..=0x16ff
+        | 0x1e00..=0x1fff
+        | 0x2c60..=0x2ce3
+        | 0xa720..=0xa7ff => Some(0),
+        0x1100..=0x11ff
+        | 0x2e80..=0x31ef
+        | 0x3200..=0x4dbf
+        | 0x4e00..=0xa4cf
+        | 0xac00..=0xd7af
+        | 0xf900..=0xfaff
+        | 0xfe30..=0xfe4f
+        | 0xff00..=0xffef
+        | 0x20000..=0x2a6df
+        | 0x2f800..=0x2fa1f => Some(1),
+        0x590..=0x74f
+        | 0x780..=0x7bf
+        | 0x900..=0x109f
+        | 0x1200..=0x137f
+        | 0x1780..=0x18af
+        | 0xfb50..=0xfdff
+        | 0xfe70..=0xfeff => Some(2),
+        _ => None,
+    }
+}
+
+fn family(raw: &str) -> Option<&str> {
+    let name = raw.trim();
+    if name.is_empty() || name.contains([',', '\\']) {
+        return None;
+    }
+    for quote in ['"', '\''] {
+        if let Some(quoted) = name.strip_prefix(quote) {
+            return quoted
+                .strip_suffix(quote)
+                .filter(|s| !s.is_empty() && !s.contains(quote));
+        }
+    }
+    match name {
+        "serif" | "sans-serif" | "monospace" | "cursive" | "fantasy" | "inherit" => None,
+        _ => Some(name),
+    }
+}
+
+pub(super) struct Fonts<'a, 'i> {
+    styles: BTreeMap<(&'a str, &'a str), Node<'a, 'i>>,
+    faces: BTreeMap<&'a str, &'a str>,
+}
+
+impl<'a, 'i> Fonts<'a, 'i> {
+    pub(super) fn new(root: Node<'a, 'i>, styles: Option<Node<'a, 'i>>) -> Self {
+        let mut index = Self {
+            styles: BTreeMap::new(),
+            faces: BTreeMap::new(),
+        };
+        for doc in styles.into_iter().chain([root]) {
+            for container in doc.children() {
+                if container.has_tag_name((OFFICE, "font-face-decls")) {
+                    for face in container
+                        .children()
+                        .filter(|n| n.has_tag_name((STYLE, "font-face")))
+                    {
+                        if let Some(name) = face.attribute((STYLE, "name"))
+                            && let Some(value) =
+                                face.attribute((SVG, "font-family")).and_then(family)
+                        {
+                            index.faces.insert(name, value);
+                        }
+                    }
+                } else if container.has_tag_name((OFFICE, "styles"))
+                    || container.has_tag_name((OFFICE, "automatic-styles"))
+                {
+                    for style in container
+                        .children()
+                        .filter(|n| n.has_tag_name((STYLE, "style")))
+                    {
+                        if let Some(kind @ ("paragraph" | "text" | "table-cell")) =
+                            style.attribute((STYLE, "family"))
+                            && let Some(name) = style.attribute((STYLE, "name"))
+                        {
+                            index.styles.insert((kind, name), style);
+                        }
+                    }
+                }
+            }
+        }
+        index
+    }
+
+    fn lookup(&self, node: Node<'_, '_>) -> Result<[Option<&'a str>; 3]> {
+        let mut names = [None; 3];
+        let mut specified = [false; 3];
+        for element in node.ancestors() {
+            let tag = element.tag_name();
+            let (namespace, kind) = match (tag.namespace(), tag.name()) {
+                (Some(TEXT), "p" | "h") => (TEXT, "paragraph"),
+                (Some(TEXT), "span" | "a") => (TEXT, "text"),
+                (Some(TABLE), "table-cell") => (TABLE, "table-cell"),
+                _ => continue,
+            };
+            let mut style = element
+                .attribute((namespace, "style-name"))
+                .and_then(|name| self.styles.get(&(kind, name)));
+            let mut depth = 0;
+            while let Some(current) = style {
+                depth += 1;
+                if depth > self.styles.len() {
+                    return Err(Error::InvalidXml);
+                }
+                if let Some(props) = current
+                    .children()
+                    .find(|n| n.has_tag_name((STYLE, "text-properties")))
+                {
+                    for (i, (name, raw)) in [
+                        ("font-name", (FO, "font-family")),
+                        ("font-name-asian", (STYLE, "font-family-asian")),
+                        ("font-name-complex", (STYLE, "font-family-complex")),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        if specified[i] {
+                            continue;
+                        }
+                        if let Some(face) = props.attribute((STYLE, name)) {
+                            specified[i] = true;
+                            names[i] = self.faces.get(face).copied();
+                        } else if let Some(value) = props.attribute(raw) {
+                            specified[i] = true;
+                            names[i] = family(value);
+                        }
+                    }
+                }
+                style = current
+                    .attribute((STYLE, "parent-style-name"))
+                    .and_then(|name| self.styles.get(&(kind, name)));
+            }
+            if kind == "table-cell" || specified.into_iter().all(|v| v) {
+                break;
+            }
+        }
+        Ok(names)
+    }
+
+    pub(super) fn collect(
+        &self,
+        parent: Node<'_, '_>,
+        start: usize,
+        text: &str,
+        ranges: &mut FontRanges<'a>,
+    ) -> Result<()> {
+        let names = self.lookup(parent)?;
+        if names.iter().all(Option::is_none) {
+            return Ok(());
+        }
+        for (offset, c) in text.char_indices() {
+            let Some(name) = script(c).and_then(|i| names[i]) else {
+                continue;
+            };
+            let at = start + offset;
+            if let Some((last, previous)) = ranges.last_mut()
+                && *previous == name
+                && last.end == at
+            {
+                last.end += c.len_utf8();
+            } else {
+                if ranges.len() >= MAX_EXPANDED_BYTES / size_of::<(Range<usize>, &str)>() {
+                    return Err(Error::Limit);
+                }
+                ranges.try_reserve(1).map_err(|_| Error::Limit)?;
+                ranges.push((at..at + c.len_utf8(), name));
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) type FontRanges<'a> = Vec<(Range<usize>, &'a str)>;
+
+pub(super) fn read_with_ranges<'a>(
+    p: Node<'_, '_>,
+    limit: usize,
+    fonts: &Fonts<'a, '_>,
+) -> Result<(String, FontRanges<'a>)> {
+    let mut ranges = FontRanges::new();
+    let text = decode(p, limit, |parent, start, text| {
+        fonts.collect(parent, start, text, &mut ranges)
+    })?;
+    Ok((text, ranges))
 }
 
 fn content(value: &str, declare: bool) -> Result<String> {
@@ -143,16 +404,22 @@ pub(super) fn plain(node: Node<'_, '_>) -> bool {
             })
 }
 
-pub(super) fn set(mut p: Node<'_, '_>, text: &str, edits: &mut Edits) -> Result<()> {
+fn editable_container<'a, 'i>(mut p: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
     while let Some(child) = p.first_child()
         && child.has_tag_name((TEXT, "span"))
         && child.next_sibling().is_none()
     {
         p = child;
     }
-    if !p.children().all(plain) {
-        return Err(Error::Unrepresentable);
-    }
+    p.children().all(plain).then_some(p)
+}
+
+pub(super) fn editable(p: Node<'_, '_>) -> bool {
+    editable_container(p).is_some()
+}
+
+pub(super) fn set(p: Node<'_, '_>, text: &str, edits: &mut Edits) -> Result<()> {
+    let p = editable_container(p).ok_or(Error::Unrepresentable)?;
     edits.set_inner(
         p,
         content(text, p.lookup_namespace_uri(Some("text")) != Some(TEXT))?,
@@ -183,6 +450,55 @@ mod tests {
             read(parse(&result)?.root_element(), MAX_EXPANDED_BYTES)?,
             value
         );
+        Ok(())
+    }
+
+    #[test]
+    fn named_styles_preserve_nested_font_ranges_after_space_folding() -> Result<()> {
+        let source = format!(
+            r#"<o:document-content xmlns:o="{OFFICE}" xmlns:t="{TEXT}" xmlns:s="{STYLE}">
+            <o:automatic-styles><s:style s:family="text" s:name="C" s:parent-style-name="B">
+            <s:text-properties s:font-family-asian="X"/></s:style></o:automatic-styles>
+            <o:body><o:text><t:p>0   <t:span t:style-name="C">A初<t:tab/>A</t:span>1</t:p></o:text></o:body>
+            </o:document-content>"#
+        );
+        let styles = format!(
+            r#"<o:document-styles xmlns:o="{OFFICE}" xmlns:s="{STYLE}" xmlns:f="{FO}">
+            <o:styles><s:style s:family="text" s:name="B"><s:text-properties f:font-family="Y"/>
+            </s:style></o:styles></o:document-styles>"#
+        );
+        let content = parse(&source)?;
+        let sheet = parse(&styles)?;
+        let fonts = Fonts::new(content.root_element(), Some(sheet.root_element()));
+        let p = content
+            .descendants()
+            .find(|n| n.has_tag_name((TEXT, "p")))
+            .unwrap();
+        let (value, ranges) = read_with_ranges(p, 9, &fonts)?;
+        assert_eq!(value, "0 A初\tA1");
+        assert_eq!(ranges, [(2..3, "Y"), (3..6, "X"), (7..8, "Y")]);
+        assert_eq!(read_with_ranges(p, 8, &fonts), Err(Error::Limit));
+        assert!(!editable(p));
+        Ok(())
+    }
+
+    #[test]
+    fn unresolved_face_names_and_generic_families_are_not_concrete_fonts() -> Result<()> {
+        let source = format!(
+            r#"<o:document-content xmlns:o="{OFFICE}" xmlns:t="{TEXT}" xmlns:s="{STYLE}" xmlns:f="{FO}">
+            <o:automatic-styles>
+            <s:style s:family="text" s:name="A"><s:text-properties s:font-name="X"/></s:style>
+            <s:style s:family="text" s:name="B"><s:text-properties f:font-family="serif"/></s:style>
+            </o:automatic-styles><o:body><o:text><t:p><t:span t:style-name="A">1</t:span><t:span t:style-name="B">2</t:span></t:p></o:text></o:body>
+            </o:document-content>"#
+        );
+        let doc = parse(&source)?;
+        let p = doc
+            .descendants()
+            .find(|n| n.has_tag_name((TEXT, "p")))
+            .unwrap();
+        let fonts = Fonts::new(doc.root_element(), None);
+        assert_eq!(read_with_ranges(p, 2, &fonts)?, ("12".into(), Vec::new()));
         Ok(())
     }
 

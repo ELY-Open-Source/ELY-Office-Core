@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::ops::Range;
 
 use roxmltree::{Document, Node, ParsingOptions};
@@ -22,6 +23,33 @@ pub(crate) fn parse(text: &str) -> Result<Document<'_>> {
             _ => Error::InvalidXml,
         }
     })
+}
+
+pub(crate) fn decode_uri(value: &str, out: &mut Vec<u8>) -> Result<()> {
+    let mut bytes = value.bytes();
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            let mut hex = || {
+                bytes
+                    .next()
+                    .and_then(|b| char::from(b).to_digit(16))
+                    .ok_or(Error::InvalidPackage)
+            };
+            out.push((hex()? * 16 + hex()?) as u8);
+        } else {
+            out.push(byte);
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn broken_fragment(fragment: &str, targets: &BTreeSet<&str>) -> bool {
+    if !fragment.contains('%') {
+        return fragment.is_empty() || !targets.contains(fragment);
+    }
+    let mut decoded = Vec::with_capacity(fragment.len());
+    decode_uri(fragment, &mut decoded).is_err()
+        || !std::str::from_utf8(&decoded).is_ok_and(|name| targets.contains(name))
 }
 
 pub(crate) fn escape(s: &str) -> Result<String> {

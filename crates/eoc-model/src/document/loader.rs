@@ -35,6 +35,7 @@ fn merged(base: &Model, chunk: &Model) -> Result<Model, ModelError> {
         return Err(ModelError::WrongDocument);
     }
     model.incoming = model.incoming.union(chunk.incoming.clone());
+    model.merge_diagnostics(chunk);
     if !chunk.order.is_empty() {
         model.edit_order().append(chunk.order.clone());
     }
@@ -59,7 +60,11 @@ impl Loader {
             let external = increment(current.version.external)?;
             let mut original = self.baseline.content.clone();
             let mut live = current.content.clone();
-            if !chunk.objects.is_empty() || !chunk.styles.is_empty() {
+            if !chunk.objects.is_empty()
+                || !chunk.styles.is_empty()
+                || !chunk.issues.is_empty()
+                || current.model().is_loading()
+            {
                 let mut roots = HashMap::<ContentId, Arc<Model>>::new();
                 roots
                     .try_reserve(undo.len() + redo.len() + 3)

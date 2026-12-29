@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
+mod capability;
 mod changes;
+mod diagnostics;
 mod document;
 mod object;
 #[cfg(test)]
@@ -15,7 +17,11 @@ use std::sync::{Arc, OnceLock};
 use perennial::ordmap::DiffItem;
 use perennial::{OrdMap, OrdSet, Vector};
 
+pub use capability::Capability;
 pub use changes::{CellAddress, ChangeSet};
+pub use diagnostics::{
+    Diagnostic, DiagnosticAction, DiagnosticKind, Impact, Location, text_change,
+};
 pub use document::{
     CalculatedValue, Calculation, ChangeKind, ContentId, Document, DocumentId, Loader, Snapshot,
     Transaction, Version,
@@ -44,9 +50,24 @@ pub enum ModelError {
     InternalError,
     WrongDocument,
     ReadOnly,
-    StaleRevision { expected: u64, actual: u64 },
-    StaleCalculation { expected: u64, actual: u64 },
-    StaleExternal { expected: u64, actual: u64 },
+    InvalidLocation,
+    Restricted {
+        object: Option<ObjectId>,
+        level: Capability,
+        reason: DiagnosticKind,
+    },
+    StaleRevision {
+        expected: u64,
+        actual: u64,
+    },
+    StaleCalculation {
+        expected: u64,
+        actual: u64,
+    },
+    StaleExternal {
+        expected: u64,
+        actual: u64,
+    },
     NothingToUndo,
     NothingToRedo,
     InvalidCell(CellAddress),
@@ -59,8 +80,14 @@ pub enum ModelError {
     SelfReference(ObjectId),
     WrongTarget(Relation),
     InvalidRange(CellRange),
-    ObjectInUse { target: ObjectId, source: ObjectId },
-    InvalidPosition { index: usize, len: usize },
+    ObjectInUse {
+        target: ObjectId,
+        source: ObjectId,
+    },
+    InvalidPosition {
+        index: usize,
+        len: usize,
+    },
 }
 
 // IDs must not alias across documents or after a removal.
@@ -85,6 +112,8 @@ pub struct Model {
     order_cache: Arc<OnceLock<Box<[ObjectId]>>>,
     incoming: OrdSet<(ObjectId, ObjectId)>,
     styles: OrdMap<StyleId, Style>,
+    issues: OrdMap<Option<ObjectId>, Vector<Diagnostic>>,
+    fonts: OrdMap<diagnostics::FontKey, Vector<diagnostics::FontRun>>,
 }
 
 impl Model {
@@ -101,6 +130,8 @@ impl Model {
             order_cache: Arc::clone(&self.order_cache),
             incoming: self.incoming.clone(),
             styles: self.styles.clone(),
+            issues: self.issues.clone(),
+            fonts: self.fonts.clone(),
         }
     }
 
@@ -221,6 +252,7 @@ impl Model {
         let style = previous.style;
         let before: BTreeSet<_> = previous.object.relations().map(Relation::target).collect();
         let after: BTreeSet<_> = object.relations().map(Relation::target).collect();
+        self.rebase_fonts(id, &object);
         for &target in before.difference(&after) {
             self.incoming.remove(&(target, id));
         }
@@ -253,6 +285,8 @@ impl Model {
             self.incoming.remove(&(link.target(), id));
         }
         self.edit_order().remove(index);
+        self.remove_fonts(id);
+        self.issues.remove(&Some(id));
         Ok(Arc::unwrap_or_clone(entry.object))
     }
 

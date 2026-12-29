@@ -1,6 +1,6 @@
 use std::fs::File;
 
-use eoc_model::{Document, DocumentId, Model, ModelError};
+use eoc_model::{DiagnosticKind, Document, DocumentId, Location, Model, ModelError};
 
 use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, Package, PartInfo, Parts, Result, odf, probe};
 
@@ -67,6 +67,12 @@ impl Package {
         let mut remaining = MAX_EXPANDED_BYTES;
         let end = first.unwrap_or(usize::MAX);
         let (probe, book) = probe::inspect(&parts, None)?;
+        if book.as_ref().is_some_and(|b| b.has_macros) {
+            model.report(DiagnosticKind::MacroEnabled, Location::Document)?;
+        }
+        if book.as_ref().map_or(probe.read_only, |b| b.signed) {
+            model.report(DiagnosticKind::SignedDocument, Location::Document)?;
+        }
         let total = match book {
             Some(book) => book.read_range(0..end, &mut model, &mut remaining)?,
             None => odf::read_range(
@@ -81,6 +87,9 @@ impl Package {
             for name in parts.names() {
                 parts.bytes(name)?;
             }
+        }
+        if end < total {
+            model.report(DiagnosticKind::Loading, Location::Document)?;
         }
         let body = Progress {
             loaded: end.min(total),
@@ -175,6 +184,9 @@ impl Package {
         })?;
         if total != self.body.total {
             return Err(Error::SourceChanged);
+        }
+        if end < total {
+            model.report(DiagnosticKind::Loading, Location::Document)?;
         }
         Ok(Some(LoadBatch {
             document: self.base.version().document,

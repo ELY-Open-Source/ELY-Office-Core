@@ -155,7 +155,8 @@ pub(crate) struct Opc<'a> {
     parts: &'a Parts,
     links: Relations,
     pub(super) input: Input,
-    pub(super) read_only: bool,
+    pub(super) has_macros: bool,
+    pub(super) signed: bool,
     pub(super) content_type: String,
 }
 
@@ -194,13 +195,17 @@ impl<'a> Opc<'a> {
             .attribute("ContentType")
             .ok_or(Error::InvalidPackage)?;
         let input = identify(content_type, class)?;
-        let read_only = matches!(input, Input::MacroEnabled(_))
-            || root.children().filter_map(|n| n.attribute("ContentType")).any(|kind| {
-                matches!(kind, "application/vnd.ms-office.vbaProject" | "application/vnd.openxmlformats-package.digital-signature-xmlsignature+xml")
-            })
-            || links.values().flat_map(|m| m.values()).any(|r| {
-                r.kind.ends_with("/vbaProject") || r.kind.ends_with("/digital-signature/origin")
-            });
+        let mut has_macros = matches!(input, Input::MacroEnabled(_));
+        let mut signed = false;
+        for kind in root.children().filter_map(|n| n.attribute("ContentType")) {
+            has_macros |= kind == "application/vnd.ms-office.vbaProject";
+            signed |=
+                kind == "application/vnd.openxmlformats-package.digital-signature-xmlsignature+xml";
+        }
+        for link in links.values().flat_map(|entries| entries.values()) {
+            has_macros |= link.kind.ends_with("/vbaProject");
+            signed |= link.kind.ends_with("/digital-signature/origin");
+        }
         let data = parse(parts.text(main)?)?;
         let doc = data.root_element();
         let (ns, tag) = match input.app() {
@@ -222,13 +227,31 @@ impl<'a> Opc<'a> {
             parts,
             links,
             input,
-            read_only,
+            has_macros,
+            signed,
             content_type: content_type.to_owned(),
         })
     }
 
     pub(crate) fn xml(&self, name: &str) -> Result<&'a str> {
         self.parts.text(name)
+    }
+
+    pub(crate) fn hyperlink_fragment(&self, from: &str, id: &str) -> Option<&str> {
+        let link = self.links.get(from)?.get(id)?;
+        if link.external || !link.matches(self.class, "hyperlink") {
+            return None;
+        }
+        link.target.strip_prefix('#')
+    }
+
+    pub(crate) fn broken_link(&self, from: &str, id: &str) -> bool {
+        self.links
+            .get(from)
+            .and_then(|links| links.get(id))
+            .is_none_or(|link| {
+                !link.matches(self.class, "hyperlink") || link.broken_link(from, self.parts)
+            })
     }
 
     pub(crate) fn related(&self, from: &str, id: &str, kind: &str) -> Result<String> {
@@ -304,27 +327,32 @@ impl<'a> Opc<'a> {
         Ok(())
     }
 
+    pub(crate) fn styles(&self) -> Result<Option<roxmltree::Document<'a>>> {
+        let Some(path) = self.single_related(self.main, "styles")? else {
+            return Ok(None);
+        };
+        let tree = parse(self.xml(&path)?)?;
+        let tag = match self.input.app() {
+            DocumentApp::Doc => (self.class.word(), "styles"),
+            DocumentApp::Table => (self.class.sheet(), "styleSheet"),
+            DocumentApp::Show => return Err(Error::InvalidPackage),
+        };
+        if !tree.root_element().has_tag_name(tag) {
+            return Err(Error::InvalidPackage);
+        }
+        Ok(Some(tree))
+    }
+
     pub(super) fn read_range(
         &self,
         range: std::ops::Range<usize>,
         model: &mut Model,
         remaining: &mut usize,
     ) -> Result<usize> {
-        if let Some(path) = self.single_related(self.main, "styles")? {
-            let tree = parse(self.xml(&path)?)?;
-            let ns = match self.input.app() {
-                DocumentApp::Doc => self.class.word(),
-                DocumentApp::Table => self.class.sheet(),
-                DocumentApp::Show => return Err(Error::InvalidPackage),
-            };
-            let tag = if self.input.app() == DocumentApp::Doc {
-                "styles"
-            } else {
-                "styleSheet"
-            };
-            if !tree.root_element().has_tag_name((ns, tag)) {
-                return Err(Error::InvalidPackage);
-            }
+        if self.input.app() == DocumentApp::Show
+            && self.single_related(self.main, "styles")?.is_some()
+        {
+            return Err(Error::InvalidPackage);
         }
         self.load_theme(self.main)?;
         match self.input.app() {

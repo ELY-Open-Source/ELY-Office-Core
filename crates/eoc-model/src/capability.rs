@@ -1,0 +1,226 @@
+use std::collections::BTreeSet;
+
+use crate::{
+    CellAddress, CellRange, ChangeSet, Diagnostic, DiagnosticKind, Location, Model, ModelError,
+    Object, ObjectId, Relation,
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum Capability {
+    Editable,
+    Preserve,
+    ReadOnly,
+    Reject,
+}
+
+impl Diagnostic {
+    fn error(&self) -> ModelError {
+        ModelError::Restricted {
+            object: self.location.object(),
+            level: self.level,
+            reason: self.kind,
+        }
+    }
+}
+
+fn intersects(a: CellRange, b: CellRange) -> bool {
+    a.first_row < b.first_row + b.row_count
+        && b.first_row < a.first_row + a.row_count
+        && a.first_column < b.first_column + b.column_count
+        && b.first_column < a.first_column + a.column_count
+}
+
+impl ChangeSet {
+    fn structural(&self, before: &Model, after: &Model) -> bool {
+        !self.inserted.is_empty()
+            || !self.removed.is_empty()
+            || !self.reordered.is_empty()
+            || !self.styles.is_empty()
+            || self.updated.iter().any(|id| {
+                let old = &before.objects[id];
+                let new = &after.objects[id];
+                old.style != new.style
+                    || match (old.object.as_ref(), new.object.as_ref()) {
+                        (Object::Paragraph(_), Object::Paragraph(_)) => false,
+                        (Object::Table(a), Object::Table(b)) => {
+                            let layout = |cell: Option<&crate::Cell>| {
+                                cell.map_or((1, 1, None), |c| (c.row_span, c.column_span, c.style))
+                            };
+                            a.rows() != b.rows()
+                                || a.columns() != b.columns()
+                                || self.table_cells(*id).any(|at| {
+                                    layout(a.cell(at.row, at.column))
+                                        != layout(b.cell(at.row, at.column))
+                                })
+                        }
+                        (Object::Drawing(a), Object::Drawing(b)) => {
+                            a.left_emu != b.left_emu
+                                || a.top_emu != b.top_emu
+                                || a.width_emu != b.width_emu
+                                || a.height_emu != b.height_emu
+                                || !matches!(
+                                    (&a.shape, &b.shape),
+                                    (crate::Shape::TextBox(_), crate::Shape::TextBox(_))
+                                )
+                        }
+                        _ => true,
+                    }
+            })
+    }
+
+    fn table_cells(&self, id: ObjectId) -> impl Iterator<Item = &CellAddress> {
+        let start = CellAddress {
+            table: id,
+            row: 0,
+            column: 0,
+        };
+        let last = CellAddress {
+            table: id,
+            row: u32::MAX,
+            column: u32::MAX,
+        };
+        self.cells.range(start..=last)
+    }
+
+    fn local_cells(&self, id: ObjectId, before: &Model, after: &Model) -> bool {
+        if self.reordered.contains(&id) || self.table_cells(id).next().is_none() {
+            return false;
+        }
+        let old = before.objects[&id].style;
+        let new = after.objects[&id].style;
+        old == new
+            && (self.styles.is_empty()
+                || old
+                    .is_none_or(|style| before.resolve_style(style) == after.resolve_style(style)))
+    }
+}
+
+impl Model {
+    pub fn capability(&self, id: ObjectId) -> Result<Capability, ModelError> {
+        self.entry(id)?;
+        let mut changes = ChangeSet::default();
+        changes.invalidated.insert(id);
+        changes.propagate(&[self]);
+        Ok(self
+            .restriction(self, &changes)
+            .map_or(Capability::Editable, |d| d.level))
+    }
+
+    pub fn cell_capability(&self, cell: CellAddress) -> Result<Capability, ModelError> {
+        if !matches!(self.object(cell.table)?,Object::Table(t) if cell.row<t.rows() && cell.column<t.columns())
+        {
+            return Err(ModelError::InvalidCell(cell));
+        }
+        let changes = ChangeSet::calculation(self, BTreeSet::from([cell]));
+        Ok(self
+            .restriction(self, &changes)
+            .map_or(Capability::Editable, |d| d.level))
+    }
+
+    fn restriction(&self, other: &Model, changes: &ChangeSet) -> Option<&Diagnostic> {
+        if self.issues.is_empty() || changes.is_empty() {
+            return None;
+        }
+        let structural = self.issues.contains_key(&None) && changes.structural(self, other);
+        let mut strictest = self
+            .issues
+            .get(&None)
+            .into_iter()
+            .flatten()
+            .filter(|issue| {
+                if issue.level == Capability::Editable {
+                    return false;
+                }
+                match (&issue.kind, &issue.location) {
+                    (DiagnosticKind::Loading, _)
+                    | (DiagnosticKind::UnsupportedObject, Location::Source { .. }) => structural,
+                    _ => true,
+                }
+            })
+            .max_by_key(|issue| issue.level);
+        let mut pending: Vec<_> = changes.invalidated.iter().copied().collect();
+        let mut seen = BTreeSet::new();
+        while let Some(id) = pending.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let Some(entry) = self.objects.get(&id) else {
+                continue;
+            };
+            if let Some(issues) = self.issues.get(&Some(id)) {
+                let local = changes.local_cells(id, self, other);
+                for issue in issues {
+                    if matches!(issue.location, Location::Cells(range) if local && !changes.touches(self,range))
+                    {
+                        continue;
+                    }
+                    if issue.level > strictest.map_or(Capability::Editable, |d| d.level) {
+                        strictest = Some(issue);
+                    }
+                }
+            }
+            for relation in entry.object.relations() {
+                if let Relation::Series { values, .. } = relation {
+                    if let Some(issues) = self.issues.get(&Some(values.table)) {
+                        for issue in issues {
+                            if matches!(issue.location,Location::Cells(area) if !intersects(area,values))
+                            {
+                                continue;
+                            }
+                            if issue.level > strictest.map_or(Capability::Editable, |d| d.level) {
+                                strictest = Some(issue);
+                            }
+                        }
+                    }
+                } else {
+                    pending.push(relation.target());
+                }
+            }
+        }
+        strictest
+    }
+
+    pub(crate) fn check_changes(
+        &self,
+        after: &Model,
+        changes: &ChangeSet,
+    ) -> Result<(), ModelError> {
+        let before = self.restriction(after, changes);
+        let next = if std::ptr::eq(self, after) {
+            None
+        } else {
+            after.restriction(self, changes)
+        };
+        if let Some(d) = before.into_iter().chain(next).max_by_key(|d| d.level) {
+            return Err(d.error());
+        }
+        Ok(())
+    }
+
+    pub fn check_complete(&self) -> Result<(), ModelError> {
+        if let Some(issue) = self
+            .diagnostics()
+            .filter(|d| {
+                matches!(
+                    d.kind,
+                    DiagnosticKind::Loading | DiagnosticKind::UnresolvedDependency
+                )
+            })
+            .max_by_key(|d| d.level)
+        {
+            return Err(issue.error());
+        }
+        Ok(())
+    }
+
+    pub fn check_save(&self) -> Result<(), ModelError> {
+        if let Some(issue) = self
+            .diagnostics()
+            .filter(|d| d.blocks_save)
+            .max_by_key(|d| d.level)
+        {
+            return Err(issue.error());
+        }
+        Ok(())
+    }
+}

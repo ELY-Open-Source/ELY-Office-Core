@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+use std::sync::Arc;
 
-use eoc_model::{Drawing, Model, Object, Shape};
+use eoc_model::{DiagnosticKind, Drawing, Location, Model, Object, ObjectId, Shape};
 use roxmltree::{Document, Node};
 
 use crate::opc::{Builder, Opc};
@@ -9,6 +11,7 @@ use crate::{Conformance, Error, Parts, Result};
 
 const MIN_OFFSET: i64 = -27_273_042_329_600;
 const MAX_EMU: u64 = 27_273_042_316_900;
+const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 
 fn theme(a: &str) -> String {
     let colors = [
@@ -214,7 +217,26 @@ fn layout_bounds(layout: Node<'_, '_>, class: Conformance) -> Result<BTreeMap<u3
     Ok(positions)
 }
 
-fn text(body: Node<'_, '_>, a: &str) -> Result<String> {
+fn typeface<'a>(properties: Node<'a, '_>, a: &str) -> Option<&'a str> {
+    let mut faces = properties
+        .children()
+        .filter(|n| {
+            n.tag_name().namespace() == Some(a)
+                && matches!(n.tag_name().name(), "latin" | "ea" | "cs" | "sym")
+        })
+        .filter_map(|n| n.attribute("typeface"))
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let face = faces.next()?;
+    (!face.starts_with("+mj-") && !face.starts_with("+mn-") && faces.all(|s| s == face))
+        .then_some(face)
+}
+
+fn text_with_fonts<'a>(
+    body: Node<'a, '_>,
+    a: &str,
+    fonts: &mut Vec<(Range<usize>, &'a str)>,
+) -> Result<String> {
     let mut value = String::new();
     let mut paragraphs = body
         .children()
@@ -227,6 +249,10 @@ fn text(body: Node<'_, '_>, a: &str) -> Result<String> {
         if i != 0 {
             value.push('\n');
         }
+        let defaults = child(paragraph, a, "pPr")?
+            .map(|p| child(p, a, "defRPr"))
+            .transpose()?
+            .flatten();
         for item in paragraph.children().filter(Node::is_element) {
             let content = if item.has_tag_name((a, "r")) {
                 required(item, a, "t")?
@@ -241,17 +267,97 @@ fn text(body: Node<'_, '_>, a: &str) -> Result<String> {
                 }
                 continue;
             };
+            let start = value.len();
             for part in content.children().filter(Node::is_text) {
                 value.push_str(part.text().ok_or(Error::InvalidXml)?);
+            }
+            if start < value.len()
+                && let Some(props) = child(item, a, "rPr")?.or(defaults)
+                && let Some(face) = typeface(props, a)
+            {
+                fonts.try_reserve(1).map_err(|_| Error::Limit)?;
+                fonts.push((start..value.len(), face));
             }
         }
     }
     Ok(value)
 }
 
+fn text(body: Node<'_, '_>, a: &str) -> Result<String> {
+    text_with_fonts(body, a, &mut Vec::new())
+}
+
+fn broken_link(book: &Opc<'_>, path: &str, link: Node<'_, '_>) -> Result<bool> {
+    if link.attribute("invalidUrl").is_some_and(|s| !s.is_empty()) {
+        return Ok(true);
+    }
+    let id = link.attribute((book.class.rel(), "id")).unwrap_or("");
+    let action = link.attribute("action").unwrap_or("");
+    match action.split('?').next() {
+        Some("ppaction://hlinksldjump") => match book.related(path, id, "slide") {
+            Ok(_) => Ok(false),
+            Err(Error::InvalidPackage) => Ok(true),
+            Err(error) => Err(error),
+        },
+        Some("ppaction://media") => Ok(false),
+        _ if !id.is_empty() => Ok(book.broken_link(path, id)),
+        Some("" | "ppaction://hlinkfile" | "ppaction://hlinkpres" | "ppaction://program") => {
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn diagnose(
+    book: &Opc<'_>,
+    path: &Arc<str>,
+    shape: Node<'_, '_>,
+    object: Option<ObjectId>,
+    model: &mut Model,
+) -> Result<()> {
+    let a = book.class.drawing();
+    let mut report = |kind, node: Node<'_, '_>| {
+        model.report(
+            kind,
+            Location::Source {
+                part: Arc::clone(path),
+                bytes: node.range(),
+                object,
+            },
+        )
+    };
+    if object.is_none() {
+        report(DiagnosticKind::UnsupportedObject, shape)?;
+    }
+    for node in shape.descendants().filter(Node::is_element) {
+        if object.is_some()
+            && (node.has_tag_name((MC, "AlternateContent")) || node.has_tag_name((a, "custGeom")))
+        {
+            report(DiagnosticKind::UnsupportedObject, node)?;
+        }
+        if node.tag_name().namespace() != Some(a) {
+            continue;
+        }
+        match node.tag_name().name() {
+            "hlinkClick" | "hlinkHover" | "hlinkMouseOver" if broken_link(book, path, node)? => {
+                report(DiagnosticKind::BrokenLink, node)?;
+            }
+            "spLocks" | "grpSpLocks" | "picLocks" | "graphicFrameLocks" | "cxnSpLocks"
+                if ["noTextEdit", "noSelect", "noMove", "noResize"]
+                    .iter()
+                    .any(|&name| matches!(node.attribute(name), Some("1" | "true"))) =>
+            {
+                report(DiagnosticKind::ProtectedRegion, node)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn read(
     book: &Opc<'_>,
-    range: std::ops::Range<usize>,
+    range: Range<usize>,
     model: &mut Model,
     remaining: &mut usize,
 ) -> Result<usize> {
@@ -281,8 +387,21 @@ pub(crate) fn read(
             }
             layouts.insert(layout.clone(), layout_bounds(root, book.class)?);
         }
-        for shape in slide.children().filter(|n| n.has_tag_name((p, "sp"))) {
-            let Some(body) = child(shape, p, "txBody")? else {
+        let part: Arc<str> = Arc::from(path);
+        for shape in slide.children().filter(Node::is_element) {
+            if shape.has_tag_name((p, "nvGrpSpPr"))
+                || shape.has_tag_name((p, "grpSpPr"))
+                || shape.has_tag_name((p, "extLst"))
+            {
+                continue;
+            }
+            let body = if shape.has_tag_name((p, "sp")) {
+                child(shape, p, "txBody")?
+            } else {
+                None
+            };
+            let Some(body) = body else {
+                diagnose(book, &part, shape, None, model)?;
                 continue;
             };
             let (left_emu, top_emu, width_emu, height_emu) = match bounds(shape, book.class)? {
@@ -297,17 +416,34 @@ pub(crate) fn read(
                         .ok_or(Error::Unsupported)?
                 }
             };
-            let value = text(body, book.class.drawing())?;
+            let mut fonts = Vec::new();
+            let value = text_with_fonts(body, book.class.drawing(), &mut fonts)?;
             *remaining = remaining
                 .checked_sub(value.len() + size_of::<Object>())
                 .ok_or(Error::Limit)?;
-            model.insert(Object::Drawing(Drawing {
+            let id = model.insert(Object::Drawing(Drawing {
                 left_emu,
                 top_emu,
                 width_emu,
                 height_emu,
                 shape: Shape::TextBox(value),
             }))?;
+            for (range, family) in fonts {
+                model.record_font(id, range, family)?;
+            }
+            match text_target(body, book.class.drawing()) {
+                Ok(_) => {}
+                Err(Error::Unrepresentable) => model.report(
+                    DiagnosticKind::UnsupportedObject,
+                    Location::Source {
+                        part: Arc::clone(&part),
+                        bytes: body.range(),
+                        object: Some(id),
+                    },
+                )?,
+                Err(error) => return Err(error),
+            }
+            diagnose(book, &part, shape, Some(id), model)?;
         }
     }
     Ok(total)
@@ -356,31 +492,39 @@ fn insert(
     Ok(())
 }
 
-fn update(body: Node<'_, '_>, a: &str, value: &str, edits: &mut Edits) -> Result<()> {
+fn text_target<'a, 'i>(
+    body: Node<'a, 'i>,
+    a: &str,
+) -> Result<(Node<'a, 'i>, Option<Node<'a, 'i>>)> {
     let mut paragraphs = body.children().filter(|n| n.has_tag_name((a, "p")));
     let paragraph = paragraphs.next().ok_or(Error::InvalidXml)?;
     if paragraphs.next().is_some()
-        || body.descendants().any(|n| {
-            n.has_tag_name((
-                "http://schemas.openxmlformats.org/markup-compatibility/2006",
-                "AlternateContent",
-            ))
-        })
+        || body
+            .descendants()
+            .any(|n| n.has_tag_name((MC, "AlternateContent")))
     {
         return Err(Error::Unrepresentable);
     }
     let mut runs = paragraph.children().filter(|n| {
         n.is_element() && !n.has_tag_name((a, "pPr")) && !n.has_tag_name((a, "endParaRPr"))
     });
+    let Some(run) = runs.next() else {
+        return Ok((paragraph, None));
+    };
+    if runs.next().is_some() || !run.has_tag_name((a, "r")) {
+        return Err(Error::Unrepresentable);
+    }
+    let target = required(run, a, "t")?;
+    if target.children().any(|n| !n.is_text()) {
+        return Err(Error::Unrepresentable);
+    }
+    Ok((paragraph, Some(target)))
+}
+
+fn update(body: Node<'_, '_>, a: &str, value: &str, edits: &mut Edits) -> Result<()> {
+    let (paragraph, target) = text_target(body, a)?;
     let value = escape(value)?;
-    if let Some(run) = runs.next() {
-        if runs.next().is_some() || !run.has_tag_name((a, "r")) {
-            return Err(Error::Unrepresentable);
-        }
-        let target = required(run, a, "t")?;
-        if target.children().any(|n| !n.is_text()) {
-            return Err(Error::Unrepresentable);
-        }
+    if let Some(target) = target {
         edits.set_inner(target, value)?;
     } else {
         let run = format!(r#"<a:r xmlns:a="{a}"><a:t>{value}</a:t></a:r>"#);
@@ -537,6 +681,56 @@ mod tests {
     }
 
     #[test]
+    fn multiple_runs_are_preserved_before_the_caller_edits_the_text_box() -> Result<()> {
+        for class in [Conformance::Strict, Conformance::Transitional] {
+            let mut parts = crate::opc::blank(crate::DocumentApp::Show, class)?;
+            let path = paths(&Opc::open(&parts)?)?.remove(0);
+            let slide = parts.text(&path)?;
+            let doc = parse(slide)?;
+            let mut edits = Edits::default();
+            insert(
+                tree(&doc, class.presentation(), "sld")?,
+                class,
+                (1, 1, 2, 2),
+                "1",
+                &mut edits,
+            )?;
+            let source = edits
+                .apply(slide)?
+                .replace("</a:p>", "<a:r><a:t>2</a:t></a:r></a:p>");
+            parts.set(&path, source.clone())?;
+            let (package, document) = crate::Package::open(&parts.encode()?)?;
+            let snapshot = document.snapshot()?;
+            let id = snapshot.model().order()[0];
+            assert_eq!(textbox(snapshot.model(), id)?.1, "12");
+            assert_eq!(
+                snapshot.model().capability(id)?,
+                eoc_model::Capability::Preserve
+            );
+            let result = document.edit(snapshot.version(), |tx| {
+                let Object::Drawing(mut drawing) = tx.model().object(id)?.clone() else {
+                    unreachable!()
+                };
+                drawing.shape = Shape::TextBox("3".into());
+                tx.replace(id, Object::Drawing(drawing))
+            });
+            assert!(matches!(
+                result,
+                Err(eoc_model::ModelError::Restricted {
+                    reason: DiagnosticKind::UnsupportedObject,
+                    ..
+                })
+            ));
+            let output = package.encode(&document.snapshot()?)?;
+            assert_eq!(
+                crate::Package::open(&output)?.0.part(&path)?,
+                source.as_bytes()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn complex_text_is_read_without_flattening_it_on_write() -> Result<()> {
         let a = Conformance::Transitional.drawing();
         let run = "<r><t>1</t></r>";
@@ -631,5 +825,148 @@ mod tests {
         assert!(!valid_bounds((0, MAX_EMU as i64 + 1, 0, 0)));
         assert!(!valid_bounds((0, 0, MAX_EMU + 1, 0)));
         assert!(!valid_bounds((0, 0, 0, u64::MAX)));
+    }
+
+    #[test]
+    fn explicit_font_ranges_use_decoded_utf8_offsets_and_exclude_breaks() -> Result<()> {
+        let a = Conformance::Strict.drawing();
+        let source = format!(
+            r#"<t xmlns="{a}"><p><pPr><defRPr><latin typeface="Arial"/></defRPr></pPr>
+<r><t>1&amp;</t></r><br/><r><rPr><ea typeface="EOC"/></rPr><t>初版往返校验文本</t></r>
+</p><p><r><rPr><latin typeface="+mn-lt"/></rPr><t>2</t></r>
+<r><rPr><latin typeface="Arial"/><ea typeface="EOC"/></rPr><t>3</t></r>
+<r><rPr><latin typeface="Arial"/></rPr><t/></r></p></t>"#
+        );
+        let xml = parse(&source)?;
+        let mut fonts = Vec::new();
+        let value = text_with_fonts(xml.root_element(), a, &mut fonts)?;
+        assert_eq!(value, "1&\n初版往返校验文本\n23");
+        assert_eq!(fonts, [(0..2, "Arial"), (3..value.len() - 3, "EOC")]);
+        Ok(())
+    }
+
+    #[test]
+    fn later_slide_reports_only_its_own_damage_and_preserves_an_early_edit() -> Result<()> {
+        use DiagnosticKind::{BrokenLink, ProtectedRegion, UnsupportedObject};
+        const FIRST: &str = "ppt/slides/slide1.xml";
+        const SECOND: &str = "ppt/slides/slide2.xml";
+        const RELS: &str = "ppt/slides/_rels/slide1.xml.rels";
+        const MAIN_RELS: &str = "ppt/_rels/presentation.xml.rels";
+        for class in [Conformance::Strict, Conformance::Transitional] {
+            let mut parts = crate::opc::blank(crate::DocumentApp::Show, class)?;
+            let r = class.rel();
+            let a = class.drawing();
+            let main = "ppt/presentation.xml";
+            parts.set(
+                main,
+                parts.text(main)?.replace(
+                    "</p:sldIdLst>",
+                    r#"<p:sldId id="257" r:id="s2"/></p:sldIdLst>"#,
+                ),
+            )?;
+            parts.set(MAIN_RELS, parts.text(MAIN_RELS)?.replace(
+                "</Relationships>",
+                &format!(r#"<Relationship Id="s2" Type="{r}/slide" Target="slides/slide2.xml"/></Relationships>"#),
+            ))?;
+            parts.set(crate::opc::TYPES, parts.text(crate::opc::TYPES)?.replace(
+                "</Types>",
+                r#"<Override PartName="/ppt/slides/slide2.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/></Types>"#,
+            ))?;
+            parts.add("ppt/slides/_rels/slide2.xml.rels", parts.text(RELS)?.into())?;
+            parts.set(RELS, parts.text(RELS)?.replace("</Relationships>", &format!(
+                r#"<Relationship Id="ext" Type="{r}/hyperlink" TargetMode="External" Target="https://example.invalid/"/>
+<Relationship Id="jump" Type="{r}/slide" Target="slide2.xml"/></Relationships>"#
+            )))?;
+            let slide = parts.text(FIRST)?;
+            let make = |lock: &str, links: &str, tail: &str| {
+                slide.replace(
+                    "</p:spTree>",
+                    &format!(
+                        r#"<p:sp xmlns:d="{a}" xmlns:k="{r}"><p:nvSpPr><p:cNvPr id="2" name=""/>
+<p:cNvSpPr txBox="1">{lock}</p:cNvSpPr><p:nvPr/></p:nvSpPr>
+<p:spPr><d:xfrm><d:off x="0" y="0"/><d:ext cx="1" cy="2"/></d:xfrm></p:spPr>
+<p:txBody><d:bodyPr/><d:p><d:r><d:rPr>{links}</d:rPr><d:t>初版往返校验文本</d:t></d:r></d:p>
+</p:txBody></p:sp>{tail}</p:spTree>"#
+                    ),
+                )
+            };
+            let first = make(
+                r#"<d:spLocks noTextEdit="false"/>"#,
+                r#"<d:hlinkClick k:id="ext"/><d:hlinkMouseOver k:id="jump" action="ppaction://hlinksldjump"/>"#,
+                "",
+            );
+            let lock = r#"<d:spLocks noTextEdit="1"/>"#;
+            let missing = r#"<d:hlinkClick k:id="missing"/>"#;
+            let picture = format!(
+                r#"<p:pic xmlns:d="{a}" xmlns:k="{r}"><p:nvPicPr><p:cNvPr id="3" name="">
+<d:hlinkClick k:id="" action="ppaction://media"/></p:cNvPr><p:cNvPicPr><d:picLocks noChangeAspect="1"/></p:cNvPicPr>
+<p:nvPr/></p:nvPicPr><p:blipFill/><p:spPr/></p:pic>"#
+            );
+            let second = make(
+                lock,
+                &format!(r#"<d:ea typeface="EOC"/>{missing}"#),
+                &picture,
+            );
+            parts.set(FIRST, first)?;
+            parts.add(SECOND, second.clone())?;
+            let (mut package, document) = crate::Package::open_first_bytes(&parts.encode()?, 1)?;
+            let initial = document.snapshot()?;
+            let id = initial.model().order()[0];
+            assert!(
+                initial
+                    .model()
+                    .diagnostics()
+                    .all(|d| d.kind == DiagnosticKind::Loading)
+            );
+            let batch = package.prepare_load(1)?.unwrap();
+            let edited = document.edit(initial.version(), |tx| {
+                let Object::Drawing(mut drawing) = tx.model().object(id)?.clone() else {
+                    unreachable!()
+                };
+                drawing.shape = Shape::TextBox("修订后往返校验文本".into());
+                tx.replace(id, Object::Drawing(drawing))
+            })?;
+            package.publish_load(&document, batch)?;
+            let loaded = document.snapshot()?;
+            let model = loaded.model();
+            assert_eq!(model.object(id)?, edited.model().object(id)?);
+            assert!(
+                edited
+                    .model()
+                    .diagnostics()
+                    .all(|d| d.kind == DiagnosticKind::Loading)
+            );
+            let locked = Some(model.order()[1]);
+            assert_eq!(model.diagnostics().count(), 3);
+            for (kind, fragment, object) in [
+                (ProtectedRegion, lock, locked),
+                (BrokenLink, missing, locked),
+                (UnsupportedObject, picture.as_str(), None),
+            ] {
+                let start = second.find(fragment).unwrap();
+                let location = Location::Source {
+                    part: SECOND.into(),
+                    bytes: start..start + fragment.len(),
+                    object,
+                };
+                assert!(
+                    model
+                        .diagnostics()
+                        .any(|d| d.kind == kind && d.location == location)
+                );
+            }
+            let font = Location::Text {
+                object: model.order()[1],
+                bytes: 0.."初版往返校验文本".len(),
+                family: "EOC".into(),
+            };
+            assert!(
+                loaded
+                    .diagnostics(&BTreeMap::new())?
+                    .iter()
+                    .any(|d| { d.kind == DiagnosticKind::MissingFont && d.location == font })
+            );
+        }
+        Ok(())
     }
 }

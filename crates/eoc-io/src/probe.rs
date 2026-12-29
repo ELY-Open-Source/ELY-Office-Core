@@ -65,7 +65,7 @@ pub(super) fn inspect<'a>(
                     book.input,
                     book.main.to_owned(),
                     book.content_type.clone(),
-                    book.read_only,
+                    book.has_macros || book.signed,
                     Some(book),
                 )
             }

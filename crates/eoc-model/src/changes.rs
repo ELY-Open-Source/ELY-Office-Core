@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use perennial::ordmap::DiffItem;
 
-use crate::{Model, Object, ObjectId, Relation, StyleId};
+use crate::{CellRange, Model, Object, ObjectId, Relation, StyleId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CellAddress {
@@ -82,7 +82,6 @@ impl ChangeSet {
         if style_update {
             changes.invalidate_styles(before, after);
         }
-        changes.propagate(&[before, after]);
         if !before.order.ptr_eq(&after.order) {
             let old = before
                 .order
@@ -99,6 +98,7 @@ impl ChangeSet {
                 }
             }
         }
+        changes.propagate(&[before, after]);
         changes
     }
 
@@ -138,7 +138,7 @@ impl ChangeSet {
         }
     }
 
-    fn propagate(&mut self, models: &[&Model]) {
+    pub(crate) fn propagate(&mut self, models: &[&Model]) {
         let mut pending: Vec<_> = self.invalidated.iter().map(|&id| (id, false)).collect();
         for address in &self.cells {
             if self.invalidated.insert(address.table) {
@@ -152,7 +152,9 @@ impl ChangeSet {
                     if self.invalidated.contains(&source) {
                         continue;
                     }
-                    if local && !self.series_hit(target, &model.objects[&source].object) {
+                    if local && !model.objects[&source].object.relations().any(|link|
+                        matches!(link,Relation::Series{values,..} if values.table==target && self.touches(model,values))
+                    ) {
                         continue;
                     }
                     self.invalidated.insert(source);
@@ -162,28 +164,37 @@ impl ChangeSet {
         }
     }
 
-    fn series_hit(&self, table: ObjectId, object: &Object) -> bool {
-        object.relations().any(|link| {
-            let Relation::Series { values, .. } = link else {
-                return false;
-            };
-            if values.table != table {
+    pub(crate) fn touches(&self, model: &Model, values: CellRange) -> bool {
+        let table = values.table;
+        let start = CellAddress {
+            table,
+            row: values.first_row,
+            column: values.first_column,
+        };
+        let end = CellAddress {
+            table,
+            row: values.first_row + values.row_count,
+            column: 0,
+        };
+        let columns = values.first_column..values.first_column + values.column_count;
+        if self
+            .cells
+            .range(start..end)
+            .any(|cell| columns.contains(&cell.column))
+        {
+            return true;
+        }
+        let Some(Object::Table(grid)) =
+            model.objects.get(&table).map(|entry| entry.object.as_ref())
+        else {
+            return false;
+        };
+        grid.merged.range(..(end.row, 0)).any(|&(row, column)| {
+            if column >= columns.end || !self.cells.contains(&CellAddress { table, row, column }) {
                 return false;
             }
-            let start = CellAddress {
-                table,
-                row: values.first_row,
-                column: values.first_column,
-            };
-            let end = CellAddress {
-                table,
-                row: values.first_row + values.row_count,
-                column: 0,
-            };
-            let columns = values.first_column..values.first_column + values.column_count;
-            self.cells
-                .range(start..end)
-                .any(|cell| columns.contains(&cell.column))
+            let cell = &grid.cells[&(row, column)];
+            row + cell.row_span > values.first_row && column + cell.column_span > columns.start
         })
     }
 }

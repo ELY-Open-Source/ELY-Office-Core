@@ -1,12 +1,19 @@
-use eoc_model::{Drawing, EMU_PER_LOGICAL_PX, EMU_PER_PT, Model, Object, Shape};
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+
+use eoc_model::{
+    DiagnosticKind, Drawing, EMU_PER_LOGICAL_PX, EMU_PER_PT, Location, Model, Object, ObjectId,
+    Shape,
+};
 use roxmltree::Node;
 
-use super::{DRAW, OFFICE, SVG, TABLE, TEXT, text, units};
+use super::{CONTENT, DRAW, OFFICE, STYLE, SVG, TABLE, TEXT, text, units};
 use crate::xml::Edits;
 use crate::{Bounds, DocumentApp, Error, MAX_EXPANDED_BYTES, Result, textbox};
 
 pub(super) const PRESENTATION: &str = "urn:oasis:names:tc:opendocument:xmlns:presentation:1.0";
 const ANIM: &str = "urn:oasis:names:tc:opendocument:xmlns:animation:1.0";
+const DR3D: &str = "urn:oasis:names:tc:opendocument:xmlns:dr3d:1.0";
 const EMU_PER_CM: i128 = 360_000;
 
 pub(super) fn blank() -> &'static str {
@@ -83,47 +90,280 @@ fn geometry(frame: Node<'_, '_>) -> Result<Bounds> {
     ))
 }
 
+fn text_box<'a, 'i>(frame: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
+    if !frame.has_tag_name((DRAW, "frame")) {
+        return None;
+    }
+    frame
+        .children()
+        .find(|n| n.has_tag_name((DRAW, "text-box")))
+}
+
 fn boxes<'a, 'i>(page: Node<'a, 'i>) -> impl Iterator<Item = (Node<'a, 'i>, Node<'a, 'i>)> {
     page.children()
-        .filter(|n| n.has_tag_name((DRAW, "frame")))
-        .filter_map(|frame| {
-            frame
-                .children()
-                .find(|n| n.has_tag_name((DRAW, "text-box")))
-                .map(|body| (frame, body))
-        })
+        .filter_map(|frame| text_box(frame).map(|body| (frame, body)))
 }
 
 fn paragraph(n: Node<'_, '_>) -> bool {
     n.has_tag_name((TEXT, "p")) || n.has_tag_name((TEXT, "h"))
 }
 
-pub(super) fn read(page: Node<'_, '_>, model: &mut Model, remaining: &mut usize) -> Result<()> {
-    for (frame, container) in boxes(page) {
-        let (left_emu, top_emu, width_emu, height_emu) = geometry(frame)?;
-        let mut value = String::new();
-        *remaining = remaining
-            .checked_sub(size_of::<Object>())
-            .ok_or(Error::Limit)?;
-        for (i, p) in container.children().filter(|n| paragraph(*n)).enumerate() {
-            let separator = usize::from(i != 0);
-            let limit = remaining.checked_sub(separator).ok_or(Error::Limit)?;
-            let line = text::read(p, limit)?;
-            let len = line.len() + separator;
-            *remaining = limit - line.len();
-            value.try_reserve(len).map_err(|_| Error::Limit)?;
-            if i != 0 {
-                value.push('\n');
-            }
-            value.push_str(&line);
+type GraphicStyles<'a, 'i> = BTreeMap<(&'a str, &'a str), Option<Node<'a, 'i>>>;
+
+fn graphic_styles<'a, 'i>(
+    root: Node<'a, 'i>,
+    styles: Option<Node<'a, 'i>>,
+) -> GraphicStyles<'a, 'i> {
+    let mut index = GraphicStyles::new();
+    let common = styles
+        .into_iter()
+        .flat_map(|s| s.children())
+        .filter(|n| n.has_tag_name((OFFICE, "styles")));
+    let automatic = root
+        .children()
+        .filter(|n| n.has_tag_name((OFFICE, "automatic-styles")));
+    for style in common.chain(automatic).flat_map(|n| n.children()) {
+        let Some(family @ ("graphic" | "presentation")) = style.attribute((STYLE, "family")) else {
+            continue;
+        };
+        let name = if style.has_tag_name((STYLE, "default-style")) {
+            ""
+        } else if style.has_tag_name((STYLE, "style"))
+            && let Some(name) = style.attribute((STYLE, "name"))
+        {
+            name
+        } else {
+            continue;
+        };
+        index
+            .entry((family, name))
+            .and_modify(|old| *old = None)
+            .or_insert(Some(style));
+    }
+    index
+}
+
+fn protection(frame: Node<'_, '_>, styles: &GraphicStyles<'_, '_>) -> Option<DiagnosticKind> {
+    use DiagnosticKind::{ProtectedRegion, UnresolvedDependency};
+    let (family, mut name) = match frame.attribute((PRESENTATION, "style-name")) {
+        Some(name) => ("presentation", name),
+        None => (
+            "graphic",
+            frame.attribute((DRAW, "style-name")).unwrap_or(""),
+        ),
+    };
+    let mut seen = BTreeSet::new();
+    loop {
+        let Some(entry) = styles.get(&(family, name)) else {
+            return (!name.is_empty()).then_some(UnresolvedDependency);
+        };
+        let Some(style) = entry else {
+            return Some(UnresolvedDependency);
+        };
+        if !seen.insert(name) {
+            return Some(UnresolvedDependency);
         }
-        model.insert(Object::Drawing(Drawing {
-            left_emu,
-            top_emu,
-            width_emu,
-            height_emu,
-            shape: Shape::TextBox(value),
-        }))?;
+        if let Some(value) = style
+            .children()
+            .find(|n| n.has_tag_name((STYLE, "graphic-properties")))
+            .and_then(|n| n.attribute((STYLE, "protect")))
+        {
+            return match value.trim() {
+                "none" => None,
+                "" => Some(UnresolvedDependency),
+                flags
+                    if flags
+                        .split_whitespace()
+                        .all(|s| matches!(s, "content" | "position" | "size")) =>
+                {
+                    Some(ProtectedRegion)
+                }
+                _ => Some(UnresolvedDependency),
+            };
+        }
+        if name.is_empty() {
+            return None;
+        }
+        name = style.attribute((STYLE, "parent-style-name")).unwrap_or("");
+    }
+}
+
+fn alternative<'a, 'i>(frame: Node<'a, 'i>, container: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
+    frame.children().find(|&n| {
+        n != container
+            && (n.has_tag_name((TABLE, "table"))
+                || (n.tag_name().namespace() == Some(DRAW)
+                    && matches!(
+                        n.tag_name().name(),
+                        "text-box"
+                            | "image"
+                            | "object"
+                            | "object-ole"
+                            | "applet"
+                            | "floating-frame"
+                            | "plugin"
+                    )))
+    })
+}
+
+fn diagnose(
+    frame: Node<'_, '_>,
+    object: Option<ObjectId>,
+    styles: &GraphicStyles<'_, '_>,
+    layers: Option<Node<'_, '_>>,
+    targets: &BTreeSet<&str>,
+    model: &mut Model,
+) -> Result<()> {
+    use DiagnosticKind::{BrokenLink, ProtectedRegion, UnresolvedDependency, UnsupportedObject};
+    let mut report = |kind, node: Node<'_, '_>| {
+        model.report(
+            kind,
+            Location::Source {
+                part: CONTENT.into(),
+                bytes: node.range(),
+                object,
+            },
+        )
+    };
+    if let Some(container) = text_box(frame) {
+        if let Some(other) = alternative(frame, container) {
+            report(UnsupportedObject, other)?;
+        }
+        if frame.has_attribute((DRAW, "copy-of")) {
+            report(UnresolvedDependency, frame)?;
+        }
+        if container.has_attribute((DRAW, "chain-next-name")) {
+            report(UnresolvedDependency, container)?;
+        }
+        if matches!(
+            frame.attribute((PRESENTATION, "placeholder")),
+            Some("1" | "true")
+        ) {
+            report(UnsupportedObject, frame)?;
+        }
+        match editable_paragraph(container) {
+            Ok(_) => {}
+            Err(Error::Unrepresentable) => report(UnsupportedObject, container)?,
+            Err(error) => return Err(error),
+        }
+    } else {
+        report(UnsupportedObject, frame)?;
+    }
+    let status = protection(frame, styles);
+    if let Some(kind) = status {
+        report(kind, frame)?;
+    }
+    if let Some(name) = frame.attribute((DRAW, "layer")) {
+        let mut matching = layers.into_iter().flat_map(|s| s.children()).filter(|n| {
+            n.has_tag_name((DRAW, "layer")) && n.attribute((DRAW, "name")) == Some(name)
+        });
+        let layer_status = match (matching.next(), matching.next()) {
+            (Some(layer), None) => match layer.attribute((DRAW, "protected")) {
+                Some("1" | "true") => Some(ProtectedRegion),
+                Some("0" | "false") | None => None,
+                _ => Some(UnresolvedDependency),
+            },
+            _ => Some(UnresolvedDependency),
+        };
+        if let Some(kind) = layer_status
+            && Some(kind) != status
+        {
+            report(kind, frame)?;
+        }
+    }
+    for node in frame.descendants().filter(Node::is_element) {
+        if (node.has_tag_name((TEXT, "a")) || node.has_tag_name((DRAW, "a")))
+            && text::broken_link(node, targets)
+        {
+            report(BrokenLink, node)?;
+        }
+        if node.tag_name().namespace() == Some(TEXT)
+            && matches!(node.attribute((TEXT, "protected")), Some("1" | "true"))
+        {
+            report(ProtectedRegion, node)?;
+        }
+    }
+    Ok(())
+}
+
+fn read_box(
+    frame: Node<'_, '_>,
+    container: Node<'_, '_>,
+    fonts: &text::Fonts<'_, '_>,
+    model: &mut Model,
+    remaining: &mut usize,
+) -> Result<ObjectId> {
+    let (left_emu, top_emu, width_emu, height_emu) = geometry(frame)?;
+    let mut value = String::new();
+    let mut ranges = Vec::new();
+    *remaining = remaining
+        .checked_sub(size_of::<Object>())
+        .ok_or(Error::Limit)?;
+    for (i, p) in container.children().filter(|n| paragraph(*n)).enumerate() {
+        let separator = usize::from(i != 0);
+        let limit = remaining.checked_sub(separator).ok_or(Error::Limit)?;
+        let (line, spans) = text::read_with_ranges(p, limit, fonts)?;
+        *remaining = limit - line.len();
+        value
+            .try_reserve(line.len() + separator)
+            .map_err(|_| Error::Limit)?;
+        if i != 0 {
+            value.push('\n');
+        }
+        let offset = value.len();
+        ranges.try_reserve(spans.len()).map_err(|_| Error::Limit)?;
+        for (bytes, family) in spans {
+            ranges.push((offset + bytes.start..offset + bytes.end, family));
+        }
+        value.push_str(&line);
+    }
+    let id = model.insert(Object::Drawing(Drawing {
+        left_emu,
+        top_emu,
+        width_emu,
+        height_emu,
+        shape: Shape::TextBox(value),
+    }))?;
+    for (bytes, family) in ranges {
+        model.record_font(id, bytes, family)?;
+    }
+    Ok(id)
+}
+
+pub(super) fn read(
+    body: Node<'_, '_>,
+    styles: Option<Node<'_, '_>>,
+    range: Range<usize>,
+    model: &mut Model,
+    remaining: &mut usize,
+) -> Result<()> {
+    let root = body.document().root_element();
+    let fonts = text::Fonts::new(root, styles);
+    let graphics = graphic_styles(root, styles);
+    let targets = text::internal_targets(body);
+    let global_layers = styles
+        .into_iter()
+        .flat_map(|n| n.children())
+        .filter(|n| n.has_tag_name((OFFICE, "master-styles")))
+        .flat_map(|n| n.children())
+        .find(|n| n.has_tag_name((DRAW, "layer-set")));
+    for page in units(body, DocumentApp::Show)
+        .take(range.end)
+        .skip(range.start)
+    {
+        let layers = page
+            .children()
+            .find(|n| n.has_tag_name((DRAW, "layer-set")))
+            .or(global_layers);
+        for frame in page.children().filter(|n| {
+            (n.tag_name().namespace() == Some(DRAW) && !n.has_tag_name((DRAW, "layer-set")))
+                || n.has_tag_name((DR3D, "scene"))
+        }) {
+            let id = text_box(frame)
+                .map(|container| read_box(frame, container, &fonts, model, remaining))
+                .transpose()?;
+            diagnose(frame, id, &graphics, layers, &targets, model)?;
+        }
     }
     Ok(())
 }
@@ -163,6 +403,15 @@ svg:x="{}" svg:y="{}" svg:width="{}" svg:height="{}"><draw:text-box>{}</draw:tex
     Ok(())
 }
 
+fn editable_paragraph<'a, 'i>(container: Node<'a, 'i>) -> Result<Option<Node<'a, 'i>>> {
+    let mut children = container.children().filter(Node::is_element);
+    match children.next() {
+        Some(p) if paragraph(p) && children.next().is_none() && text::editable(p) => Ok(Some(p)),
+        None => Ok(None),
+        _ => Err(Error::Unrepresentable),
+    }
+}
+
 fn update(
     frame: Node<'_, '_>,
     container: Node<'_, '_>,
@@ -176,33 +425,12 @@ fn update(
             frame.attribute((PRESENTATION, "placeholder")),
             Some("1" | "true")
         )
-        || frame.children().any(|n| {
-            n != container
-                && (n.has_tag_name((TABLE, "table"))
-                    || (n.tag_name().namespace() == Some(DRAW)
-                        && matches!(
-                            n.tag_name().name(),
-                            "text-box"
-                                | "image"
-                                | "object"
-                                | "object-ole"
-                                | "applet"
-                                | "floating-frame"
-                                | "plugin"
-                        )))
-        })
+        || alternative(frame, container).is_some()
     {
         return Err(Error::Unrepresentable);
     }
-    let mut children = container.children().filter(Node::is_element);
-    match children.next() {
-        Some(p)
-            if paragraph(p)
-                && children.next().is_none()
-                && text::read(p, MAX_EXPANDED_BYTES)? == old =>
-        {
-            text::set(p, value, edits)
-        }
+    match editable_paragraph(container)? {
+        Some(p) if text::read(p, MAX_EXPANDED_BYTES)? == old => text::set(p, value, edits),
         None if old.is_empty() => edits.append(container, text::paragraph(value)?),
         _ => Err(Error::Unrepresentable),
     }
@@ -326,7 +554,12 @@ xmlns:p="{PRESENTATION}" xmlns:u="urn:1">
         let mut model = Model::default();
         crate::odf::read_all(body, DocumentApp::Show, &mut model)?;
         assert_eq!(model.order().len(), 2);
+        assert_eq!(
+            model.capability(model.order()[0])?,
+            eoc_model::Capability::Preserve
+        );
         let id = model.order()[1];
+        assert_eq!(model.capability(id)?, eoc_model::Capability::Editable);
         assert_eq!(
             textbox(&model, model.order()[0])?,
             ((0, 0, 360000, 36000), "1\n2")
@@ -395,6 +628,122 @@ xmlns:p="{PRESENTATION}" xmlns:u="urn:1">
             );
             assert_eq!(edits.apply(&input)?, input);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn selected_pages_resolve_layers_inherited_locks_links_and_font_offsets() -> Result<()> {
+        use super::super::{STYLES, XLINK};
+        use DiagnosticKind::{
+            BrokenLink, MissingFont, ProtectedRegion, UnresolvedDependency, UnsupportedObject,
+        };
+        let mut parts = crate::odf::blank(DocumentApp::Show, crate::OdfVersion::V1_4)?;
+        let common = r#"<office:styles>
+<style:style style:family="graphic" style:name="g1"><style:graphic-properties style:protect="content size"/></style:style>
+<style:style style:family="graphic" style:name="cycle" style:parent-style-name="cycle"/>
+<style:style style:family="text" style:name="t1"><style:text-properties
+xmlns:f="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" f:font-family="Arial"/></style:style>
+</office:styles><office:automatic-styles>"#;
+        let global = format!(
+            r#"<office:master-styles><d:layer-set xmlns:d="{DRAW}"><d:layer d:name="1" d:protected="true"/></d:layer-set>"#
+        );
+        let styles = parts
+            .text(STYLES)?
+            .replace("<office:automatic-styles>", common)
+            .replace("<office:master-styles>", &global);
+        parts.set(STYLES, styles)?;
+        let auto = format!(
+            r#"<office:automatic-styles xmlns:s="{STYLE}">
+<s:style s:family="graphic" s:name="g2" s:parent-style-name="g1"/>
+<s:style s:family="graphic" s:name="g3" s:parent-style-name="g1"><s:graphic-properties s:protect="none"/></s:style>
+</office:automatic-styles><office:body>"#
+        );
+        let frame = |attrs: &str, body: &str| {
+            format!(
+                r#"<draw:frame {attrs} svg:width="1cm" svg:height="2cm"><draw:text-box>{body}</draw:text-box></draw:frame>"#
+            )
+        };
+        let first = frame(
+            r#"draw:style-name="g3" draw:layer="1""#,
+            "<text:p>初版往返校验文本</text:p>",
+        );
+        let missing = r##"<text:a x:href="#0">1</text:a>"##;
+        let links = format!(
+            r##"<text:p>{missing}<text:a x:href="#3">2</text:a><text:a x:href="https://example.invalid/">3</text:a></text:p>"##
+        );
+        let locked = frame(r#"draw:style-name="g2""#, &links);
+        let layered = frame(
+            r#"draw:layer="1""#,
+            r#"<text:p>初版往返校验文本</text:p><text:p><text:span text:style-name="t1">1</text:span></text:p>"#,
+        );
+        let cycle = frame(r#"draw:style-name="cycle""#, "<text:p>4</text:p>");
+        let rect = r#"<draw:rect svg:width="1cm" svg:height="1cm"/>"#;
+        let pages = format!(
+            r#"<draw:page draw:name="3" draw:master-page-name="Default">
+<draw:layer-set><draw:layer draw:name="1" draw:protected="false"/></draw:layer-set>{first}</draw:page>
+<draw:page xmlns:x="{XLINK}" draw:name="2" draw:master-page-name="Default">{locked}{layered}{cycle}{rect}</draw:page>"#
+        );
+        let source = parts
+            .text(CONTENT)?
+            .replace("<office:body>", &auto)
+            .replace(blank(), &pages);
+        parts.set(CONTENT, source.clone())?;
+        let (mut package, document) = crate::Package::open_first_bytes(&parts.encode()?, 1)?;
+        let initial = document.snapshot()?;
+        assert_eq!(initial.model().order().len(), 1);
+        assert!(
+            initial
+                .model()
+                .diagnostics()
+                .all(|d| d.kind == DiagnosticKind::Loading)
+        );
+        let batch = package.prepare_load(1)?.unwrap();
+        package.publish_load(&document, batch)?;
+        let loaded = document.snapshot()?;
+        let model = loaded.model();
+        let ids = model.order();
+        assert_eq!(ids.len(), 4);
+        assert_eq!(textbox(model, ids[1])?.1, "123");
+        assert_eq!(textbox(model, ids[2])?.1, "初版往返校验文本\n1");
+        assert_eq!(model.diagnostics().count(), 7);
+        for id in [ids[1], ids[2]] {
+            assert!(
+                model
+                    .diagnostics()
+                    .any(|d| d.kind == UnsupportedObject && d.location.object() == Some(id))
+            );
+        }
+        for (kind, fragment, object) in [
+            (ProtectedRegion, locked.as_str(), Some(ids[1])),
+            (BrokenLink, missing, Some(ids[1])),
+            (ProtectedRegion, layered.as_str(), Some(ids[2])),
+            (UnresolvedDependency, cycle.as_str(), Some(ids[3])),
+            (UnsupportedObject, rect, None),
+        ] {
+            let start = source.find(fragment).unwrap();
+            let location = Location::Source {
+                part: CONTENT.into(),
+                bytes: start..start + fragment.len(),
+                object,
+            };
+            assert!(
+                model
+                    .diagnostics()
+                    .any(|d| d.kind == kind && d.location == location)
+            );
+        }
+        let offset = "初版往返校验文本\n".len();
+        let font = Location::Text {
+            object: ids[2],
+            bytes: offset..offset + 1,
+            family: "Arial".into(),
+        };
+        assert!(
+            loaded
+                .diagnostics(&BTreeMap::new())?
+                .iter()
+                .any(|d| { d.kind == MissingFont && d.location == font })
+        );
         Ok(())
     }
 }

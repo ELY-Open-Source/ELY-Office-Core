@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use perennial::OrdMap;
 
 use crate::{
-    CellAddress, ChangeSet, Model, ModelError, NEXT_ID, Object, ObjectId, Style, StyleId, allocate,
+    CellAddress, ChangeSet, DiagnosticKind, Location, Model, ModelError, NEXT_ID, Object, ObjectId,
+    Style, StyleId, allocate,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -170,7 +171,19 @@ impl Document {
         Ok(())
     }
 
-    fn from_model(model: Model, read_only: bool) -> Result<Self, ModelError> {
+    fn from_model(mut model: Model, read_only: bool) -> Result<Self, ModelError> {
+        if read_only
+            && !model.diagnostics().any(|d| {
+                matches!(
+                    d.kind,
+                    DiagnosticKind::MacroEnabled
+                        | DiagnosticKind::SignedDocument
+                        | DiagnosticKind::ReadOnlyDocument
+                )
+            })
+        {
+            model.report(DiagnosticKind::ReadOnlyDocument, Location::Document)?;
+        }
         let document = DocumentId(allocate(&NEXT_ID)?);
         let version = Version {
             document,
@@ -249,6 +262,7 @@ impl Document {
             || state.issued_calculation != 0
             || !model.objects.is_empty()
             || !model.styles.is_empty()
+            || !model.issues.is_empty()
         {
             return Err(ModelError::WrongDocument);
         }
@@ -338,6 +352,7 @@ impl Document {
 
     pub fn mark_saved(&self, saved: &Snapshot) -> Result<(), ModelError> {
         self.require_write()?;
+        let permission = saved.model().check_save();
         let mut state = self.state()?;
         if saved.version.document != state.current.version.document {
             return Err(ModelError::WrongDocument);
@@ -354,6 +369,7 @@ impl Document {
                 actual: state.saved_revision,
             });
         }
+        permission?;
         state.saved_revision = saved.version.revision;
         let previous = mem::replace(&mut state.saved, saved.content.clone());
         drop(state);
@@ -423,6 +439,14 @@ impl Document {
         changes: ChangeSet,
         kind: ChangeKind,
     ) -> Result<Snapshot, ModelError> {
+        base.model()
+            .check_changes(&content.model, &changes)
+            .inspect_err(|error| {
+                eprintln!(
+                    "stage=edit_check kind={kind:?} revision={} code={error:?}",
+                    base.version.revision
+                );
+            })?;
         let results = base.retained_results(&content.model, &changes);
         let next = Snapshot {
             version: Version {

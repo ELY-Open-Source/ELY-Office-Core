@@ -1,3 +1,5 @@
+mod constraints;
+pub(crate) mod formula;
 mod strings;
 #[cfg(test)]
 mod tests;
@@ -7,7 +9,7 @@ use std::cell::OnceCell;
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use eoc_model::{Cell, Model, Object, Table};
+use eoc_model::{Cell, CellRange, Model, Object, ObjectId, Table};
 use roxmltree::{Document, Node};
 
 use crate::opc::{Builder, Opc};
@@ -65,7 +67,7 @@ fn root<'a, 'i>(doc: &'a Document<'i>, ns: &str, name: &str) -> Result<Node<'a, 
     Ok(node)
 }
 
-fn worksheets(book: &Opc<'_>) -> Result<Vec<String>> {
+fn worksheets<'a>(book: &Opc<'a>) -> Result<(Document<'a>, Vec<String>)> {
     let doc = xml::parse(book.xml(book.main)?)?;
     let workbook = root(&doc, book.class.sheet(), "workbook")?;
     let sheets = child(workbook, "sheets")?.ok_or(Error::InvalidXml)?;
@@ -88,7 +90,7 @@ fn worksheets(book: &Opc<'_>) -> Result<Vec<String>> {
     if paths.is_empty() || paths.iter().collect::<BTreeSet<_>>().len() != paths.len() {
         return Err(Error::InvalidPackage);
     }
-    Ok(paths)
+    Ok((doc, paths))
 }
 
 fn number(value: &str) -> Result<u32> {
@@ -118,6 +120,26 @@ fn address(value: &str) -> Result<(u32, u32)> {
         return Err(Error::InvalidXml);
     }
     Ok((row_index(&value[n..])?, column - 1))
+}
+
+pub(crate) fn area(value: &str) -> Result<(Range<u32>, Range<u32>)> {
+    let (first, last) = value.split_once(':').unwrap_or((value, value));
+    let start = address(first)?;
+    let end = address(last)?;
+    if end.0 < start.0 || end.1 < start.1 {
+        return Err(Error::InvalidXml);
+    }
+    Ok((start.0..end.0 + 1, start.1..end.1 + 1))
+}
+
+pub(crate) fn region(table: ObjectId, rows: Range<u32>, columns: Range<u32>) -> CellRange {
+    CellRange {
+        table,
+        first_row: rows.start,
+        first_column: columns.start,
+        row_count: rows.end - rows.start,
+        column_count: columns.end - columns.start,
+    }
 }
 
 fn rows<'a, 'i>(data: Node<'a, 'i>) -> impl Iterator<Item = Result<(u32, Node<'a, 'i>)>> {
@@ -205,51 +227,54 @@ fn load_graphics(book: &Opc<'_>, path: &str, sheet: Node<'_, '_>) -> Result<()> 
     Ok(())
 }
 
-fn read_paths(
-    book: &Opc<'_>,
-    paths: &[String],
-    model: &mut Model,
-    remaining: &mut usize,
-) -> Result<()> {
-    let ns = book.class.sheet();
-    let strings = OnceCell::new();
-    let mut entries = Vec::new();
-    let mut shared = |index, available| {
-        if strings.get().is_none() {
-            let path = book
-                .single_related(book.main, "sharedStrings")?
-                .ok_or(Error::InvalidPackage)?;
-            let doc = xml::parse(book.xml(&path)?)?;
-            entries = shared_strings(Some(strings.get_or_init(|| doc)), ns)?;
-        }
-        shared_value(&mut entries, index, available)
-    };
-    for path in paths {
-        let doc = xml::parse(book.xml(path)?)?;
-        let sheet = root(&doc, ns, "worksheet")?;
-        let mut available = *remaining;
-        let table = read_table(sheet, &mut shared, &mut available)?;
-        load_graphics(book, path, sheet)?;
-        model.insert(Object::Table(table))?;
-        *remaining = available;
-    }
-    Ok(())
-}
-
 pub(crate) fn read_range(
     book: &Opc<'_>,
     range: Range<usize>,
     model: &mut Model,
     remaining: &mut usize,
 ) -> Result<usize> {
-    let paths = worksheets(book)?;
-    let end = range.end.min(paths.len());
-    read_paths(book, &paths[range.start.min(end)..end], model, remaining)?;
+    let (workbook, paths) = worksheets(book)?;
+    let ns = book.class.sheet();
+    let mut targets = None;
+    let styles = book.styles()?;
+    let formats = constraints::formats(styles.as_ref().map(Document::root_element))?;
+    let strings = OnceCell::new();
+    let mut entries = Vec::new();
+    for (index, path) in paths.iter().enumerate().take(range.end).skip(range.start) {
+        let doc = xml::parse(book.xml(path)?)?;
+        let sheet = root(&doc, ns, "worksheet")?;
+        let mut available = *remaining;
+        let table = read_table(
+            sheet,
+            |index, available| {
+                if strings.get().is_none() {
+                    let path = book
+                        .single_related(book.main, "sharedStrings")?
+                        .ok_or(Error::InvalidPackage)?;
+                    let doc = xml::parse(book.xml(&path)?)?;
+                    entries = shared_strings(Some(strings.get_or_init(|| doc)), ns)?;
+                }
+                shared_value(&mut entries, index, available)
+            },
+            &mut available,
+        )?;
+        load_graphics(book, path, sheet)?;
+        let id = model.insert(Object::Table(table))?;
+        constraints::report(model, id, &mut available, path, sheet, &entries, &formats)?;
+        if let Some(links) = child(sheet, "hyperlinks")? {
+            let names = match &targets {
+                Some(names) => names,
+                None => targets.insert(constraints::Targets::new(workbook.root_element())?),
+            };
+            names.report(model, id, book, index, path, links)?;
+        }
+        *remaining = available;
+    }
     Ok(paths.len())
 }
 
 pub(crate) fn write(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Parts) -> Result<()> {
-    let paths = worksheets(book)?;
+    let (_, paths) = worksheets(book)?;
     if before.order() != after.order() || paths.len() != before.order().len() {
         return Err(Error::Unrepresentable);
     }

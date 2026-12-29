@@ -4,7 +4,7 @@ use eoc_model::Table;
 use roxmltree::Node;
 
 use super::strings::{Shared, editable_value, encode};
-use super::{COLUMNS, ROWS, address, cells, child, children, root, rows};
+use super::{COLUMNS, ROWS, area, cells, child, children, root, rows};
 use crate::xml::{Edits, parse};
 use crate::{Error, MAX_EXPANDED_BYTES, Result};
 
@@ -43,12 +43,9 @@ fn reference(row: u32, column: u32) -> String {
 }
 
 fn check_range(changes: &Changes<'_>, range: &str, allow_anchor: bool) -> Result<()> {
-    let (first, last) = range.split_once(':').unwrap_or((range, range));
-    let start = address(first)?;
-    let end = address(last)?;
-    if end.0 < start.0 || end.1 < start.1 {
-        return Err(Error::InvalidXml);
-    }
+    let (rows, columns) = area(range)?;
+    let start = (rows.start, columns.start);
+    let end = (rows.end - 1, columns.end - 1);
     for (&key, _) in changes.range(start..=end) {
         if (start.1..=end.1).contains(&key.1) && (!allow_anchor || key != start) {
             return Err(Error::Unrepresentable);

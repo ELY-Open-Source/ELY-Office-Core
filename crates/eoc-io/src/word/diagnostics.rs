@@ -1,0 +1,193 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+use std::sync::Arc;
+
+use eoc_model::{DiagnosticKind, Location, Model, ObjectId};
+use roxmltree::Node;
+
+use crate::opc::Opc;
+use crate::{Error, Result, xml};
+
+pub(super) struct Index<'a> {
+    part: Arc<str>,
+    bookmarks: BTreeSet<&'a str>,
+    protected: bool,
+    exceptions: Vec<Range<usize>>,
+}
+
+fn protected(book: &Opc<'_>) -> Result<bool> {
+    let Some(path) = book.single_related(book.main, "settings")? else {
+        return Ok(false);
+    };
+    let w = book.class.word();
+    let settings = xml::parse(book.xml(&path)?)?;
+    let root = settings.root_element();
+    if !root.has_tag_name((w, "settings")) {
+        return Err(Error::InvalidPackage);
+    }
+    for rule in root
+        .children()
+        .filter(|n| n.has_tag_name((w, "documentProtection")))
+    {
+        match rule.attribute((w, "enforcement")) {
+            None | Some("false" | "0" | "off") => continue,
+            Some("true" | "1" | "on") => {}
+            _ => return Err(Error::InvalidXml),
+        }
+        match rule.attribute((w, "edit")) {
+            Some("readOnly" | "comments" | "forms" | "trackedChanges") => return Ok(true),
+            None | Some("none") => {}
+            _ => return Err(Error::InvalidXml),
+        }
+    }
+    Ok(false)
+}
+
+fn locked(node: Node<'_, '_>, w: &str) -> bool {
+    node.has_tag_name((w, "sdt"))
+        && node
+            .children()
+            .filter(|n| n.has_tag_name((w, "sdtPr")))
+            .flat_map(|p| p.children())
+            .any(|n| {
+                n.has_tag_name((w, "lock"))
+                    && matches!(
+                        n.attribute((w, "val")),
+                        Some("contentLocked" | "sdtContentLocked")
+                    )
+            })
+}
+
+fn unsupported(node: Node<'_, '_>, w: &str) -> bool {
+    node.tag_name().namespace() != Some(w)
+        || matches!(
+            node.tag_name().name(),
+            "object"
+                | "altChunk"
+                | "subDoc"
+                | "contentPart"
+                | "control"
+                | "tbl"
+                | "pict"
+                | "drawing"
+                | "fldChar"
+                | "fldSimple"
+        )
+}
+
+impl<'a> Index<'a> {
+    pub(super) fn new(book: &Opc<'_>, body: Node<'a, '_>) -> Result<Self> {
+        let w = book.class.word();
+        let protected = protected(book)?;
+        let mut bookmarks = BTreeSet::new();
+        let mut permissions = BTreeMap::new();
+        let mut exceptions = Vec::new();
+        for n in body.descendants().filter(Node::is_element) {
+            if n.has_tag_name((w, "bookmarkStart"))
+                && let Some(name) = n.attribute((w, "name")).filter(|s| !s.is_empty())
+            {
+                bookmarks.insert(name);
+            }
+            if protected && let Some(id) = n.attribute((w, "id")) {
+                if n.has_tag_name((w, "permStart"))
+                    && n.attribute((w, "edGrp")) == Some("everyone")
+                    && !n.has_attribute((w, "ed"))
+                {
+                    permissions.insert(id, n.range().end);
+                } else if n.has_tag_name((w, "permEnd"))
+                    && let Some(start) = permissions.remove(id)
+                {
+                    exceptions.push(start..n.range().start);
+                }
+            }
+        }
+        Ok(Self {
+            part: Arc::from(book.main),
+            bookmarks,
+            protected,
+            exceptions,
+        })
+    }
+
+    fn report(
+        &self,
+        model: &mut Model,
+        kind: DiagnosticKind,
+        node: Node<'_, '_>,
+        object: Option<ObjectId>,
+    ) -> Result<()> {
+        model.report(
+            kind,
+            Location::Source {
+                part: Arc::clone(&self.part),
+                bytes: node.range(),
+                object,
+            },
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn block(&self, model: &mut Model, node: Node<'_, '_>, w: &str) -> Result<()> {
+        if unsupported(node, w) {
+            self.report(model, DiagnosticKind::UnsupportedObject, node, None)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn paragraph(
+        &self,
+        book: &Opc<'_>,
+        model: &mut Model,
+        p: Node<'_, '_>,
+        id: ObjectId,
+    ) -> Result<()> {
+        let w = book.class.word();
+        if (self.protected
+            && !self
+                .exceptions
+                .iter()
+                .any(|range| range.start <= p.range().start && p.range().end <= range.end))
+            || p.ancestors().skip(1).any(|n| locked(n, w))
+        {
+            self.report(model, DiagnosticKind::ProtectedRegion, p, Some(id))?;
+        }
+        for node in p.descendants().skip(1).filter(Node::is_element) {
+            let Some(parent) = node.parent_element() else {
+                continue;
+            };
+            if parent.tag_name().namespace() != Some(w)
+                || matches!(
+                    parent.tag_name().name(),
+                    "drawing" | "pict" | "object" | "del" | "moveFrom"
+                )
+            {
+                continue;
+            }
+            if node.has_tag_name((w, "hyperlink")) {
+                let broken = if let Some(rel) = node.attribute((book.class.rel(), "id")) {
+                    book.broken_link(book.main, rel)
+                        || book
+                            .hyperlink_fragment(book.main, rel)
+                            .is_some_and(|target| xml::broken_fragment(target, &self.bookmarks))
+                } else {
+                    node.attribute((w, "anchor"))
+                        .is_some_and(|name| !self.bookmarks.contains(name))
+                };
+                if broken {
+                    self.report(model, DiagnosticKind::BrokenLink, node, Some(id))?;
+                }
+            } else if locked(node, w) {
+                self.report(model, DiagnosticKind::ProtectedRegion, node, Some(id))?;
+            } else if unsupported(node, w) {
+                let anchored = parent != p || node.descendants().any(|n| n.has_tag_name((w, "r")));
+                self.report(
+                    model,
+                    DiagnosticKind::UnsupportedObject,
+                    node,
+                    anchored.then_some(id),
+                )?;
+            }
+        }
+        Ok(())
+    }
+}

@@ -223,11 +223,19 @@ pub(super) fn inspect(parts: &Parts) -> Result<(Input, bool)> {
 }
 
 fn units<'a, 'i>(body: Node<'a, 'i>, app: DocumentApp) -> impl Iterator<Item = Node<'a, 'i>> {
-    body.children().filter(move |node| match app {
-        DocumentApp::Doc => node.has_tag_name((TEXT, "p")) || node.has_tag_name((TEXT, "h")),
-        DocumentApp::Table => node.has_tag_name((TABLE, "table")),
-        DocumentApp::Show => node.has_tag_name((DRAW, "page")),
-    })
+    let paragraphs = (app == DocumentApp::Doc).then(|| word::units(body));
+    let other = (app != DocumentApp::Doc).then(|| {
+        let tag = if app == DocumentApp::Table {
+            (TABLE, "table")
+        } else {
+            (DRAW, "page")
+        };
+        body.children().filter(move |node| node.has_tag_name(tag))
+    });
+    paragraphs
+        .into_iter()
+        .flatten()
+        .chain(other.into_iter().flatten())
 }
 
 fn image_path(href: &str) -> Result<Option<String>> {
@@ -256,20 +264,7 @@ fn image_path(href: &str) -> Result<Option<String>> {
             name.push(b'/');
         }
         let start = name.len();
-        let mut bytes = part.bytes();
-        while let Some(byte) = bytes.next() {
-            if byte == b'%' {
-                let mut hex = || {
-                    bytes
-                        .next()
-                        .and_then(|b| char::from(b).to_digit(16))
-                        .ok_or(Error::InvalidPackage)
-                };
-                name.push((hex()? * 16 + hex()?) as u8);
-            } else {
-                name.push(byte);
-            }
-        }
+        crate::xml::decode_uri(part, &mut name)?;
         let segment = &name[start..];
         if matches!(segment, b"." | b"..") || segment.iter().any(|&b| matches!(b, b'/' | b'\\' | 0))
         {
@@ -393,7 +388,7 @@ pub(super) fn read_range(
     if total == 0 && app == DocumentApp::Table {
         return Err(Error::InvalidPackage);
     }
-    if !masters.is_empty() || needs_styles || (range.end >= total && has_styles) {
+    let sheet = if !masters.is_empty() || needs_styles || (range.end >= total && has_styles) {
         let version = root
             .attribute((OFFICE, "version"))
             .ok_or(Error::InvalidPackage)?;
@@ -401,13 +396,20 @@ pub(super) fn read_range(
         if !masters.is_empty() {
             page_styles(parts, sheet.root_element(), &masters)?;
         }
-    }
-    for node in units(body, app).take(range.end).skip(range.start) {
-        match app {
-            DocumentApp::Doc => word::read(node, model, remaining)?,
-            DocumentApp::Table => sheet::read(node, model, remaining)?,
-            DocumentApp::Show => slides::read(node, model, remaining)?,
+        Some(sheet)
+    } else {
+        None
+    };
+    let styles = sheet.as_ref().map(Document::root_element);
+    match app {
+        DocumentApp::Doc => word::read(body, styles, range, model, remaining)?,
+        DocumentApp::Table => {
+            let fonts = text::Fonts::new(root, styles);
+            for node in units(body, app).take(range.end).skip(range.start) {
+                sheet::read(node, model, remaining, &fonts)?;
+            }
         }
+        DocumentApp::Show => slides::read(body, styles, range, model, remaining)?,
     }
     Ok(total)
 }

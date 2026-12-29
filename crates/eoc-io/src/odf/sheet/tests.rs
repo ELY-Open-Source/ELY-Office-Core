@@ -1,6 +1,7 @@
-use eoc_model::Document;
+use eoc_model::{Capability, DiagnosticKind, Document, Location, ModelError};
 
 use super::*;
+use crate::sheet::region;
 use crate::xml::parse;
 
 const OLD: &str = "初版往返校验文本";
@@ -192,7 +193,7 @@ fn self_closing_targets_and_nested_tables_do_not_shift_sheet_coordinates() -> Re
 }
 
 #[test]
-fn formulas_matrix_covered_cells_and_complex_content_block_overwrite() {
+fn formulas_matrix_covered_cells_and_complex_content_block_overwrite() -> Result<()> {
     let source = book(&format!(
         r#"<t:table t:name="Sheet1" xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2">
         <t:table-column t:number-columns-repeated="8"/><t:table-row>
@@ -201,12 +202,173 @@ fn formulas_matrix_covered_cells_and_complex_content_block_overwrite() {
         <t:table-cell><o:annotation/></t:table-cell><t:table-cell t:formula="of:=1"/>
         <t:table-cell t:protect="true"/><t:table-cell t:protected="true"/></t:table-row></t:table>"#
     ));
+    let model = load(&source)?;
+    let old = sheet(&model, 0)?;
+    let tree = parse(&source)?;
+    let node = units(tree.root_element(), DocumentApp::Table)
+        .next()
+        .ok_or(Error::InvalidPackage)?;
     for col in 0..8 {
+        let mut new = old.clone();
+        put(&mut new, 0, col, NEW)?;
+        let mut available = MAX_EXPANDED_BYTES;
+        let updates = changes(old, &new, &mut available)?;
         assert_eq!(
-            edit(&source, 0, |t| put(t, 0, col, NEW)),
+            edit_sheet(node, &updates, &mut Edits::default()),
             Err(Error::Unrepresentable)
         );
+        let (expected, kind) = if col < 6 {
+            (Capability::Preserve, DiagnosticKind::UnsupportedObject)
+        } else {
+            (Capability::ReadOnly, DiagnosticKind::ProtectedRegion)
+        };
+        assert!(matches!(
+            edit(&source, 0, |t| put(t, 0, col, NEW)),
+            Err(Error::Model(ModelError::Restricted { level, reason, .. }))
+                if level == expected && reason == kind
+        ));
     }
+    Ok(())
+}
+
+#[test]
+fn repeated_protected_blanks_remain_sparse_and_leave_an_editable_column() -> Result<()> {
+    let source = book(
+        r#"<t:table><t:table-column t:number-columns-repeated="16384"/>
+        <t:table-row t:number-rows-repeated="1048576">
+        <t:table-cell t:number-columns-repeated="16383" t:protected="1"/>
+        <t:table-cell t:protected="false"/></t:table-row></t:table>"#,
+    );
+    let model = load(&source)?;
+    let id = model.order()[0];
+    assert_eq!(sheet(&model, 0)?.cells().count(), 0);
+    assert_eq!(model.diagnostics().count(), 1);
+    let issue = model.diagnostics().next().ok_or(Error::InvalidPackage)?;
+    assert_eq!(issue.kind, DiagnosticKind::ProtectedRegion);
+    assert_eq!(
+        issue.location,
+        Location::Cells(region(id, 0..ROWS, 0..COLUMNS - 1))
+    );
+    assert!(matches!(
+        model.check_save(),
+        Err(ModelError::Restricted {
+            level: Capability::ReadOnly,
+            reason: DiagnosticKind::ProtectedRegion,
+            ..
+        })
+    ));
+    assert!(matches!(
+        edit(&source, 0, |t| put(t, ROWS - 1, COLUMNS - 2, OLD)),
+        Err(Error::Model(ModelError::Restricted {
+            level: Capability::ReadOnly,
+            ..
+        }))
+    ));
+    let reopened = edit(&source, 0, |t| put(t, ROWS - 1, COLUMNS - 1, OLD))?;
+    assert!(reopened.len() < 3000);
+    assert!(reopened.contains(r#"t:protected="1""#));
+    Ok(())
+}
+
+#[test]
+fn protected_sheet_and_broken_link_coexist_with_external_link() -> Result<()> {
+    let source = book(&format!(
+        r##"<t:table t:protected="true" xmlns:l="http://www.w3.org/1999/xlink">
+        <t:table-row><t:table-cell><x:p><x:a>{OLD}</x:a></x:p></t:table-cell>
+        <t:table-cell><x:p><x:a l:href="https://example.invalid/">{NEW}</x:a></x:p></t:table-cell>
+        <t:table-cell><x:p><x:a l:href="#Sheet1.B2">{OLD}</x:a></x:p></t:table-cell>
+        <t:table-cell><x:p><x:a l:href="#Sheet2.B2">{OLD}</x:a></x:p></t:table-cell>
+        </t:table-row></t:table>{}"##,
+        blank()
+    ));
+    let model = load(&source)?;
+    let id = model.order()[0];
+    assert!(
+        model.diagnostics().any(
+            |d| d.kind == DiagnosticKind::ProtectedRegion && d.location == Location::Object(id)
+        )
+    );
+    let mut links = model
+        .diagnostics()
+        .filter(|d| d.kind == DiagnosticKind::BrokenLink);
+    assert_eq!(
+        links.next().map(|d| &d.location),
+        Some(&Location::Cells(region(id, 0..1, 0..1)))
+    );
+    assert_eq!(
+        links.next().map(|d| &d.location),
+        Some(&Location::Cells(region(id, 0..1, 3..4)))
+    );
+    assert!(links.next().is_none());
+    assert!(matches!(
+        edit(&source, 0, |t| put(t, 1, 2, OLD)),
+        Err(Error::Model(ModelError::Restricted {
+            level: Capability::ReadOnly,
+            ..
+        }))
+    ));
+    edit(&source, 1, |t| put(t, 0, 0, NEW))?;
+    Ok(())
+}
+
+#[test]
+fn repeated_formula_references_and_spans_do_not_expand_blank_inputs() -> Result<()> {
+    let source = book(
+        r#"<t:table xmlns:q="urn:oasis:names:tc:opendocument:xmlns:of:1.2">
+        <t:table-row><t:table-cell t:number-columns-repeated="3" t:formula="q:=SUM([.D2:.E3])+[.$G$4]"/>
+        <t:table-cell t:number-columns-spanned="3" t:number-rows-spanned="2"/>
+        <t:covered-table-cell t:number-columns-repeated="2"/></t:table-row></t:table>"#,
+    );
+    let model = load(&source)?;
+    let id = model.order()[0];
+    for area in [
+        region(id, 1..3, 3..7),
+        region(id, 3..4, 6..7),
+        region(id, 0..2, 3..6),
+    ] {
+        assert!(
+            model
+                .diagnostics()
+                .any(|d| d.kind == DiagnosticKind::UnsupportedObject
+                    && d.location == Location::Cells(area))
+        );
+    }
+    assert_eq!(sheet(&model, 0)?.cells().count(), 0);
+    model.check_save()?;
+    assert!(matches!(
+        edit(&source, 0, |t| put(t, 2, 6, OLD)),
+        Err(Error::Model(ModelError::Restricted {
+            level: Capability::Preserve,
+            ..
+        }))
+    ));
+    let result = edit(&source, 0, |t| put(t, 2, 7, OLD))?;
+    assert!(result.contains(r#"t:formula="q:=SUM([.D2:.E3])+[.$G$4]""#));
+    Ok(())
+}
+
+#[test]
+fn unknown_formula_language_blocks_writes_without_treating_it_as_a_broken_link() -> Result<()> {
+    let source = book(
+        r#"<t:table xmlns:q="urn:unknown"><t:table-row>
+        <t:table-cell t:formula="q:=1"/></t:table-row></t:table>"#,
+    );
+    let model = load(&source)?;
+    assert!(model.diagnostics().any(|d| d.kind == DiagnosticKind::UnresolvedDependency
+        && matches!(&d.location, Location::Source { part, object: None, .. } if part.as_ref() == "content.xml")));
+    assert!(
+        !model
+            .diagnostics()
+            .any(|d| d.kind == DiagnosticKind::BrokenLink)
+    );
+    assert!(matches!(
+        edit(&source, 0, |t| put(t, 12, 17, OLD)),
+        Err(Error::Model(ModelError::Restricted {
+            level: Capability::Reject,
+            ..
+        }))
+    ));
+    Ok(())
 }
 
 #[test]
@@ -225,4 +387,96 @@ fn repetition_must_be_positive_bounded_and_fit_the_expanded_budget() {
         ));
         assert_eq!(load(&source).err(), Some(expected));
     }
+}
+
+#[test]
+fn repeated_cells_share_declarations_and_report_each_text_location() -> Result<()> {
+    use crate::odf::{self, CONTENT, STYLE, XLINK};
+    use eoc_model::DiagnosticKind::{
+        BrokenLink, MissingFont, MissingGlyph, ProtectedRegion, UnsupportedObject,
+    };
+    use std::collections::BTreeSet;
+    let body = format!(
+        r##"<o:document-content xmlns:o="{OFFICE}" xmlns:t="{TABLE}" xmlns:x="{TEXT}" xmlns:s="{STYLE}" xmlns:l="{XLINK}"
+        xmlns:f="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" o:version="1.4">
+        <o:automatic-styles>
+        <s:style s:name="P" s:family="table-cell"><s:text-properties s:font-family-asian="B" f:font-family="A"/></s:style>
+        <s:style s:name="C" s:family="table-cell" s:parent-style-name="P"/>
+        </o:automatic-styles><o:body><o:spreadsheet><t:table t:name="Sheet1"><t:table-column t:number-columns-repeated="4"/>
+        <t:table-row t:number-rows-repeated="2"><t:table-cell t:style-name="C" t:number-columns-repeated="2" o:value-type="string">
+        <x:p>1初</x:p></t:table-cell><t:table-cell t:protected="true"/>
+        <t:table-cell o:value-type="string"><x:p><x:a l:href="#Z">0</x:a></x:p></t:table-cell>
+        </t:table-row></t:table></o:spreadsheet></o:body></o:document-content>"##
+    );
+    let mut parts = odf::blank(DocumentApp::Table, crate::OdfVersion::V1_4)?;
+    parts.set(CONTENT, body)?;
+    let (package, doc) = crate::Package::open(&parts.encode()?)?;
+    let snapshot = doc.snapshot()?;
+    let table = snapshot.model().order()[0];
+    let catalog = BTreeMap::from([("B".into(), BTreeSet::from(['1']))]);
+    let issues = snapshot.diagnostics(&catalog)?;
+    for kind in [BrokenLink, ProtectedRegion, UnsupportedObject] {
+        assert!(issues.iter().any(|d| d.kind == kind));
+    }
+    for row in 0..2 {
+        for column in 0..2 {
+            let cell = CellAddress { table, row, column };
+            for (kind, bytes, family) in [(MissingFont, 0..1, "A"), (MissingGlyph, 1..4, "B")] {
+                let location = Location::CellText {
+                    cell,
+                    bytes,
+                    family: family.into(),
+                };
+                assert!(
+                    issues
+                        .iter()
+                        .any(|d| d.kind == kind && d.location == location)
+                );
+            }
+        }
+    }
+    assert_eq!(
+        issues
+            .iter()
+            .filter(|d| matches!(d.location, Location::CellText { .. }))
+            .count(),
+        8
+    );
+    assert!(matches!(
+        package.encode(&snapshot),
+        Err(Error::Model(ModelError::Restricted {
+            reason: ProtectedRegion,
+            ..
+        }))
+    ));
+    Ok(())
+}
+
+#[test]
+fn repeated_font_runs_count_towards_the_expanded_sheet_limit() -> Result<()> {
+    use crate::odf::STYLE;
+    let source = format!(
+        r#"<o:document-content xmlns:o="{OFFICE}" xmlns:t="{TABLE}" xmlns:x="{TEXT}" xmlns:s="{STYLE}"
+        xmlns:f="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0">
+        <o:automatic-styles><s:style s:name="A" s:family="table-cell">
+        <s:text-properties f:font-family="A" s:font-family-asian="B"/></s:style></o:automatic-styles>
+        <o:body><o:spreadsheet><t:table t:name="Sheet1"><t:table-row t:number-rows-repeated="2">
+        <t:table-cell t:style-name="A" t:number-columns-repeated="2" o:value-type="string"><x:p>1初</x:p></t:table-cell>
+        </t:table-row></t:table></o:spreadsheet></o:body></o:document-content>"#
+    );
+    let doc = parse(&source)?;
+    let root = doc.root_element();
+    let sheet = root
+        .descendants()
+        .find(|n| n.has_tag_name((TABLE, "table")))
+        .ok_or(Error::InvalidXml)?;
+    let fonts = text::Fonts::new(root, None);
+    let mut limit = size_of::<Object>() + 4 * (size_of::<Cell>() + "1初".len());
+    let mut model = Model::default();
+    assert_eq!(
+        read(sheet, &mut model, &mut limit, &fonts),
+        Err(Error::Limit)
+    );
+    assert!(model.order().is_empty());
+    Ok(())
 }

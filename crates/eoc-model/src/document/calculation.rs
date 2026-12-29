@@ -102,13 +102,12 @@ impl Snapshot {
 
 impl Document {
     pub fn begin_calculation(&self, expected: Version) -> Result<Calculation, ModelError> {
+        let base = self.checked(expected)?.current.clone();
+        base.model().check_complete()?;
         let mut state = self.checked(expected)?;
         let round = increment(state.issued_calculation)?;
         state.issued_calculation = round;
-        Ok(Calculation {
-            base: state.current.clone(),
-            round,
-        })
+        Ok(Calculation { base, round })
     }
 
     fn check_round(&self, calculation: &Calculation) -> Result<MutexGuard<'_, State>, ModelError> {
@@ -161,6 +160,14 @@ impl Document {
             results,
             changes: Arc::new(ChangeSet::calculation(base.model(), changed)),
         };
+        base.model()
+            .check_changes(base.model(), &next.changes)
+            .inspect_err(|error| {
+                eprintln!(
+                    "stage=calculation_check revision={} round={} code={error:?}",
+                    base.version.revision, calculation.round
+                );
+            })?;
         Ok(publish(self.check_round(&calculation)?, next))
     }
 

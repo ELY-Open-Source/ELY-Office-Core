@@ -1,3 +1,6 @@
+use std::ops::Range;
+
+use eoc_model::{CellAddress, Model, Object};
 use roxmltree::{Document, Node};
 
 use super::{child, children, number, root};
@@ -42,7 +45,7 @@ fn unit(value: &str) -> Option<u16> {
     hex_prefix(value.get(..7)?.strip_suffix('_')?)
 }
 
-fn decode(mut value: &str) -> Result<String> {
+pub(super) fn decode(mut value: &str) -> Result<String> {
     let mut text = String::new();
     text.try_reserve_exact(value.len())
         .map_err(|_| Error::Limit)?;
@@ -163,6 +166,81 @@ pub(super) fn cell_text(
         ("s" | "n" | "str" | "d" | "b" | "e", None) => Ok(String::new()),
         _ => Err(Error::Unsupported),
     }
+}
+
+pub(super) fn font_name<'a>(props: Node<'a, '_>, tag: &'static str) -> Result<Option<&'a str>> {
+    if let Some(scheme) = child(props, "scheme")?
+        && scheme.attribute("val") != Some("none")
+    {
+        return Ok(None);
+    }
+    Ok(child(props, tag)?
+        .and_then(|n| n.attribute("val"))
+        .filter(|name| !name.trim().is_empty()))
+}
+
+pub(super) fn record_fonts(
+    model: &mut Model,
+    at: CellAddress,
+    cell: Node<'_, '_>,
+    shared: &[Shared<'_, '_>],
+    family: Option<&str>,
+    remaining: &mut usize,
+) -> Result<()> {
+    let mut record = |model: &mut Model, bytes: Range<usize>, family: &str| -> Result<()> {
+        *remaining = remaining
+            .checked_sub(size_of::<(Range<usize>, &str)>())
+            .and_then(|bytes| bytes.checked_sub(family.len()))
+            .ok_or(Error::Limit)?;
+        model.record_cell_font(at, bytes, family)?;
+        Ok(())
+    };
+    let item = match cell.attribute("t") {
+        Some("s") => child(cell, "v")?
+            .map(|node| {
+                shared
+                    .get(index(node)?)
+                    .map(|s| s.item)
+                    .ok_or(Error::InvalidPackage)
+            })
+            .transpose()?,
+        Some("inlineStr") => child(cell, "is")?,
+        _ => None,
+    };
+    if let Some(item) = item
+        && children(item, "r").next().is_some()
+    {
+        let mut start = 0;
+        for run in children(item, "r") {
+            let len = value(child(run, "t")?.ok_or(Error::InvalidXml)?)?.len();
+            let face = if let Some(props) = child(run, "rPr")?
+                && (child(props, "rFont")?.is_some() || child(props, "scheme")?.is_some())
+            {
+                font_name(props, "rFont")?
+            } else {
+                family
+            };
+            if len > 0
+                && let Some(name) = face
+            {
+                record(model, start..start + len, name)?;
+            }
+            start += len;
+        }
+    } else if let Some(name) = family {
+        let Object::Table(table) = model.object(at.table)? else {
+            return Err(Error::InvalidPackage);
+        };
+        let len = table
+            .cell(at.row, at.column)
+            .ok_or(Error::InvalidPackage)?
+            .text
+            .len();
+        if len > 0 {
+            record(model, 0..len, name)?;
+        }
+    }
+    Ok(())
 }
 
 fn plain_value(node: Node<'_, '_>) -> bool {

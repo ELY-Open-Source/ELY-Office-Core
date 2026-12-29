@@ -58,7 +58,7 @@ pub struct Table {
     rows: u32,
     columns: u32,
     pub(crate) cells: OrdMap<(u32, u32), Cell>,
-    merged: OrdSet<(u32, u32)>,
+    pub(crate) merged: OrdSet<(u32, u32)>,
 }
 
 impl Table {

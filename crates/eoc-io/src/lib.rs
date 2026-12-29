@@ -140,6 +140,7 @@ impl Package {
             return Err(Error::Incomplete);
         }
         let after = snapshot.model();
+        after.check_save()?;
         let before = self.base.model();
         if after.has_styles() || snapshot.version().calculation != self.base.version().calculation {
             return Err(Error::Unrepresentable);

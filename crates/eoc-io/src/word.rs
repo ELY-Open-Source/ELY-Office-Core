@@ -1,3 +1,6 @@
+mod diagnostics;
+mod fonts;
+
 use std::collections::BTreeMap;
 use std::ops::Range;
 
@@ -31,19 +34,49 @@ pub(crate) fn read(
     let doc = xml::parse(book.xml(book.main)?)?;
     let body = body(doc.root_element(), book.class)?;
     let w = book.class.word();
-    let mut total = 0;
-    for p in body.children().filter(|n| n.has_tag_name((w, "p"))) {
+    let index = diagnostics::Index::new(book, body)?;
+    let sheet = book.styles()?;
+    let fonts = fonts::Styles::new(sheet.as_ref().map(|doc| doc.root_element()), w);
+    let mut total: usize = 0;
+    for p in blocks(body, w) {
+        if !p.has_tag_name((w, "p")) {
+            if range.contains(&total.saturating_sub(1)) {
+                index.block(model, p, w)?;
+            }
+            continue;
+        }
         if range.contains(&total) {
             book.load_images(book.main, p)?;
-            let text = collect(p, w)?.text;
+            let Paragraph { text, segments } = collect(p, w)?;
             *remaining = remaining
                 .checked_sub(text.len() + size_of::<Object>())
                 .ok_or(Error::Limit)?;
-            model.insert(Object::Paragraph(text))?;
+            let id = model.insert(Object::Paragraph(text))?;
+            index.paragraph(book, model, p, id)?;
+            fonts.record(model, id, p, &segments, w)?;
         }
         total += 1;
     }
     Ok(total)
+}
+
+fn blocks<'a, 'i>(body: Node<'a, 'i>, w: &'static str) -> impl Iterator<Item = Node<'a, 'i>> {
+    body.descendants().skip(1).filter(move |node| {
+        if !node.is_element() {
+            return false;
+        }
+        let mut parent = node.parent_element();
+        while let Some(content) = parent.filter(|p| p.has_tag_name((w, "sdtContent"))) {
+            let Some(control) = content
+                .parent_element()
+                .filter(|p| p.has_tag_name((w, "sdt")))
+            else {
+                return false;
+            };
+            parent = control.parent_element();
+        }
+        parent == Some(body)
+    })
 }
 
 pub(crate) fn write(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Parts) -> Result<()> {
@@ -198,6 +231,30 @@ fn model_text(model: &Model, id: ObjectId) -> Result<&str> {
     }
 }
 
+fn record_font_runs<'a>(
+    model: &mut Model,
+    id: ObjectId,
+    mut bytes: Range<usize>,
+    family: impl Fn(char) -> Option<&'a str>,
+) -> Result<()> {
+    while !bytes.is_empty() {
+        let text = model_text(model, id)?
+            .get(bytes.clone())
+            .ok_or(Error::InvalidXml)?;
+        let mut chars = text.char_indices();
+        let face = family(chars.next().ok_or(Error::InvalidXml)?.1);
+        let end = bytes.start
+            + chars
+                .find(|&(_, c)| family(c) != face)
+                .map_or(text.len(), |(i, _)| i);
+        if let Some(name) = face.filter(|s| !s.trim().is_empty()) {
+            model.record_font(id, bytes.start..end, name)?;
+        }
+        bytes.start = end;
+    }
+    Ok(())
+}
+
 fn new_paragraphs(prefix: &str, model: &Model, ids: &[ObjectId]) -> Result<String> {
     let mut result = String::new();
     for &id in ids {
@@ -303,23 +360,6 @@ fn set_text(node: Node<'_, '_>, w: &str, value: &str, edits: &mut Edits) -> Resu
     Ok(())
 }
 
-fn changed<'a>(old: &str, new: &'a str) -> (Range<usize>, &'a str) {
-    let start = old
-        .chars()
-        .zip(new.chars())
-        .take_while(|(a, b)| a == b)
-        .map(|(c, _)| c.len_utf8())
-        .sum::<usize>();
-    let suffix = old[start..]
-        .chars()
-        .rev()
-        .zip(new[start..].chars().rev())
-        .take_while(|(a, b)| a == b)
-        .map(|(c, _)| c.len_utf8())
-        .sum::<usize>();
-    (start..old.len() - suffix, &new[start..new.len() - suffix])
-}
-
 fn update(p: Node<'_, '_>, w: &str, old: &str, new: &str, edits: &mut Edits) -> Result<()> {
     let Paragraph { text, segments } = collect(p, w)?;
     if text != old {
@@ -331,7 +371,7 @@ fn update(p: Node<'_, '_>, w: &str, old: &str, new: &str, edits: &mut Edits) -> 
     if segments.is_empty() {
         return fill_empty(p, w, new, edits);
     }
-    let (range, inserted) = changed(old, new);
+    let (range, inserted) = eoc_model::text_change(old, new);
     let (first, last) = if range.is_empty() {
         let index = segments
             .iter()
@@ -351,7 +391,9 @@ fn update(p: Node<'_, '_>, w: &str, old: &str, new: &str, edits: &mut Edits) -> 
     let start = &segments[first];
     let end = &segments[last];
     let run = start.node.parent_element().ok_or(Error::InvalidXml)?;
-    if run.parent_element() != Some(p) {
+    let parent = run.parent_element().ok_or(Error::InvalidXml)?;
+    if parent != p && !(parent.has_tag_name((w, "hyperlink")) && parent.parent_element() == Some(p))
+    {
         return Err(Error::Unrepresentable);
     }
     if first != last {
@@ -389,10 +431,13 @@ fn encode(source: &str, class: Conformance, before: &Model, after: &Model) -> Re
     let order = after.order();
     let positions: BTreeMap<_, _> = order.iter().enumerate().map(|(i, &id)| (id, i)).collect();
     let mut cursor = 0;
-    for p in body.children().filter(|n| n.has_tag_name((w, "p"))) {
+    for p in blocks(body, w).filter(|n| n.has_tag_name((w, "p"))) {
         let &id = ids.next().ok_or(Error::InvalidPackage)?;
         let Some(&index) = positions.get(&id) else {
-            if p.attributes().len() != 0 || !p.children().all(|n| simple_run(n, w)) {
+            if p.parent_element() != Some(body)
+                || p.attributes().len() != 0
+                || !p.children().all(|n| simple_run(n, w))
+            {
                 return Err(Error::Unrepresentable);
             }
             edits.replace(p.range(), String::new());
@@ -400,6 +445,9 @@ fn encode(source: &str, class: Conformance, before: &Model, after: &Model) -> Re
         };
         let inserted = order.get(cursor..index).ok_or(Error::Unrepresentable)?;
         if !inserted.is_empty() {
+            if p.parent_element() != Some(body) {
+                return Err(Error::Unrepresentable);
+            }
             let at = p.range().start;
             edits.replace(at..at, new_paragraphs(&name, after, inserted)?);
         }
@@ -427,7 +475,9 @@ fn encode(source: &str, class: Conformance, before: &Model, after: &Model) -> Re
 
 #[cfg(test)]
 mod tests {
-    use eoc_model::{Document, ModelError, Transaction};
+    use std::collections::BTreeSet;
+
+    use eoc_model::{DiagnosticKind, Document, Location, ModelError, Transaction};
 
     use super::*;
     use Conformance::{Strict, Transitional};
@@ -545,6 +595,39 @@ mod tests {
     }
 
     #[test]
+    fn unsupported_blocks_fields_and_objects_leave_link_text_editable() -> Result<()> {
+        use eoc_model::Capability::{Editable, Preserve};
+        for class in [Strict, Transitional] {
+            let w = class.word();
+            let source = format!(
+                r#"<w:document xmlns:w="{w}"><w:body>
+                <w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>
+                <w:p><w:r><w:fldChar w:fldCharType="begin"/><w:t>1</w:t><w:fldChar w:fldCharType="end"/></w:r></w:p>
+                <w:p><w:r><w:pict/></w:r></w:p>
+                <w:p><w:hyperlink w:anchor="Q"><w:r><w:t>{OLD}</w:t></w:r></w:hyperlink></w:p>
+                </w:body></w:document>"#
+            );
+            let model = load(&source, class)?;
+            let ids = model.order();
+            assert_eq!(ids.len(), 3);
+            assert_eq!(model.capability(ids[0])?, Preserve);
+            assert_eq!(model.capability(ids[1])?, Preserve);
+            assert_eq!(model.capability(ids[2])?, Editable);
+            assert!(model.diagnostics().any(|d|d.kind==DiagnosticKind::UnsupportedObject &&
+                matches!(&d.location, Location::Source { object:None, bytes,.. } if source[bytes.clone()].starts_with("<w:tbl>"))));
+            assert!(model.diagnostics().any(
+                |d| d.kind == DiagnosticKind::BrokenLink && d.location.object() == Some(ids[2])
+            ));
+            let updated = rewrite(&source, class, |tx, ids| {
+                tx.replace(ids[2], Object::Paragraph(NEW.into()))
+            })?;
+            assert_eq!(updated, source.replace(OLD, NEW));
+            check(&updated, class, &["1", "", NEW])?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn ambiguous_style_revision_and_field_edits_are_rejected() -> Result<()> {
         let w = Strict.word();
         for inner in [
@@ -558,7 +641,17 @@ mod tests {
             let result = rewrite(&source, Strict, |tx, ids| {
                 tx.replace(ids[0], Object::Paragraph(String::new()))
             });
-            assert_eq!(result, Err(Error::Unrepresentable));
+            if inner.contains("<fldChar") {
+                assert!(matches!(
+                    result,
+                    Err(Error::Model(ModelError::Restricted {
+                        reason: DiagnosticKind::UnsupportedObject,
+                        ..
+                    }))
+                ));
+            } else {
+                assert_eq!(result, Err(Error::Unrepresentable));
+            }
         }
         Ok(())
     }
@@ -579,5 +672,223 @@ mod tests {
         ] {
             assert!(matches!(load(&source, Strict), Err(Error::InvalidPackage)));
         }
+    }
+
+    #[test]
+    fn late_locked_content_keeps_five_diagnostics_and_utf8_offsets() -> Result<()> {
+        use DiagnosticKind::{
+            BrokenLink, MissingFont, MissingGlyph, ProtectedRegion, UnsupportedObject,
+        };
+        for class in [Strict, Transitional] {
+            let w = class.word();
+            let r = class.rel();
+            let source = format!(
+                r#"<w:document xmlns:w="{w}" xmlns:r="{r}" xmlns:x="urn:x"><w:body>
+                <w:p><w:hyperlink w:anchor="A"><w:r><w:t>1</w:t></w:r></w:hyperlink></w:p>
+                <w:sdt><w:sdtPr><w:lock w:val="contentLocked"/></w:sdtPr><w:sdtContent>
+                <w:p><w:bookmarkStart w:id="0" w:name="A"/><w:r><w:rPr>
+                <w:rFonts w:ascii="EOCMissingFontFixture" w:eastAsia="B"/></w:rPr>
+                <w:t>A初</w:t><x:z/></w:r><w:bookmarkEnd w:id="0"/>
+                <w:hyperlink r:id="missing"><w:r><w:t>2</w:t></w:r></w:hyperlink></w:p>
+                </w:sdtContent></w:sdt></w:body></w:document>"#
+            );
+            let mut parts = crate::opc::blank(crate::DocumentApp::Doc, class)?;
+            parts.set("word/document.xml", source.clone())?;
+            let (mut package, doc) = crate::Package::open_first_bytes(&parts.encode()?, 1)?;
+            let first = doc.snapshot()?;
+            assert_eq!(first.model().order().len(), 1);
+            assert!(
+                first
+                    .model()
+                    .diagnostics()
+                    .all(|d| d.kind == DiagnosticKind::Loading)
+            );
+            let batch = package.prepare_load(1)?.ok_or(Error::Incomplete)?;
+            package.publish_load(&doc, batch)?;
+            let snapshot = doc.snapshot()?;
+            let id = snapshot.model().order()[1];
+            assert_eq!(model_text(snapshot.model(), id)?, "A初2");
+            let fonts = BTreeMap::from([("B".to_owned(), BTreeSet::from(['1']))]);
+            let issues = snapshot.diagnostics(&fonts)?;
+            assert_eq!(issues.len(), 5);
+            for (kind, start) in [
+                (BrokenLink, r#"<w:hyperlink r:id="missing""#),
+                (ProtectedRegion, "<w:p><w:bookmarkStart"),
+                (UnsupportedObject, "<x:z/>"),
+            ] {
+                let issue = issues.iter().find(|d| d.kind == kind).unwrap();
+                let Location::Source {
+                    part,
+                    bytes,
+                    object,
+                } = &issue.location
+                else {
+                    return Err(Error::InvalidPackage);
+                };
+                assert_eq!(part.as_ref(), "word/document.xml");
+                assert_eq!(*object, Some(id));
+                assert!(source[bytes.clone()].starts_with(start));
+            }
+            for (kind, family, bytes) in [
+                (MissingFont, "EOCMissingFontFixture", 0..1),
+                (MissingGlyph, "B", 1..4),
+            ] {
+                assert!(issues.iter().any(|d| d.kind == kind
+                    && d.location
+                        == Location::Text {
+                            object: id,
+                            bytes: bytes.clone(),
+                            family: family.into()
+                        }));
+            }
+            assert!(matches!(
+                doc.edit(snapshot.version(), |tx| tx
+                    .replace(id, Object::Paragraph(NEW.into()))),
+                Err(ModelError::Restricted { .. })
+            ));
+            assert!(
+                first
+                    .model()
+                    .diagnostics()
+                    .all(|d| d.kind == DiagnosticKind::Loading)
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn relationship_precedes_anchor_and_deletion_lock_allows_content() -> Result<()> {
+        let w = Strict.word();
+        let r = Strict.rel();
+        let mut parts = crate::opc::blank(crate::DocumentApp::Doc, Strict)?;
+        parts.add("word/_rels/document.xml.rels", format!(
+            r##"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="a" Type="{r}/hyperlink" TargetMode="External" Target="https://example.invalid"/>
+            <Relationship Id="b" Type="{r}/hyperlink" Target="#%41"/>
+            <Relationship Id="c" Type="{r}/hyperlink" Target="#C"/>
+            </Relationships>"##
+        ))?;
+        let source = format!(
+            r#"<w:document xmlns:w="{w}" xmlns:r="{r}"><w:body><w:p>
+            <w:bookmarkStart w:id="1" w:name="A"/><w:bookmarkEnd w:id="1"/>
+            <w:hyperlink r:id="a" w:anchor="B"><w:r><w:t>0</w:t></w:r></w:hyperlink>
+            <w:hyperlink r:id="b"><w:r><w:t>2</w:t></w:r></w:hyperlink>
+            <w:hyperlink r:id="c"><w:r><w:t>3</w:t></w:r></w:hyperlink>
+            <w:hyperlink w:anchor="B"><w:r><w:t>1</w:t></w:r></w:hyperlink></w:p>
+            <w:sdt><w:sdtPr><w:lock w:val="sdtLocked"/></w:sdtPr><w:sdtContent>
+            <w:p><w:r><w:t>{OLD}</w:t></w:r></w:p></w:sdtContent></w:sdt></w:body></w:document>"#
+        );
+        parts.set("word/document.xml", source.clone())?;
+        let (package, doc) = crate::Package::open(&parts.encode()?)?;
+        let before = doc.snapshot()?;
+        let issues = before.diagnostics(&BTreeMap::new())?;
+        assert_eq!(issues.len(), 2);
+        for start in [r#"<w:hyperlink r:id="c""#, "<w:hyperlink w:anchor"] {
+            assert!(issues.iter().any(|issue| {
+                issue.kind == DiagnosticKind::BrokenLink
+                    && matches!(&issue.location, Location::Source { bytes, .. }
+                        if source[bytes.clone()].starts_with(start))
+            }));
+        }
+        let after = doc.edit(before.version(), |tx| {
+            tx.replace(before.model().order()[1], Object::Paragraph(NEW.into()))
+        })?;
+        let (copy, _) = crate::Package::open(&package.encode(&after)?)?;
+        assert_eq!(
+            copy.part("word/document.xml")?,
+            source.replace(OLD, NEW).as_bytes()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn settings_enforcement_and_permission_ranges_follow_their_relationships() -> Result<()> {
+        let w = Transitional.word();
+        let r = Transitional.rel();
+        let mut parts = crate::opc::blank(crate::DocumentApp::Doc, Transitional)?;
+        parts.add("word/_rels/document.xml.rels", format!(
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="a" Type="{r}/settings" Target="/z.xml"/></Relationships>"#
+        ))?;
+        parts.set(
+            "word/document.xml",
+            format!(
+                r#"<w:document xmlns:w="{w}"><w:body><w:p/>
+            <w:permStart w:id="0" w:edGrp="everyone"/><w:p/><w:permEnd w:id="0"/>
+            <w:p/></w:body></w:document>"#
+            ),
+        )?;
+        let settings = format!(
+            r#"<w:settings xmlns:w="{w}"><w:documentProtection w:edit="readOnly" w:enforcement="true"/></w:settings>"#
+        );
+        parts.add("z.xml", settings.clone())?;
+        let mut model = Model::default();
+        let mut remaining = MAX_EXPANDED_BYTES;
+        read(&Opc::open(&parts)?, 0..3, &mut model, &mut remaining)?;
+        let locked = model
+            .diagnostics()
+            .map(|d| {
+                assert_eq!(d.kind, DiagnosticKind::ProtectedRegion);
+                d.location.object().unwrap()
+            })
+            .collect::<BTreeSet<_>>();
+        assert_eq!(locked, BTreeSet::from([model.order()[0], model.order()[2]]));
+        parts.set("z.xml", settings.replace("true", "false"))?;
+        let mut model = Model::default();
+        read(&Opc::open(&parts)?, 0..3, &mut model, &mut remaining)?;
+        assert_eq!(model.diagnostics().count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn direct_fonts_override_character_and_paragraph_styles_by_script() -> Result<()> {
+        let w = Strict.word();
+        let r = Strict.rel();
+        let mut parts = crate::opc::blank(crate::DocumentApp::Doc, Strict)?;
+        parts.add("word/_rels/document.xml.rels", format!(
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="a" Type="{r}/styles" Target="/y.xml"/></Relationships>"#
+        ))?;
+        parts.add("y.xml", format!(
+            r#"<w:styles xmlns:w="{w}">
+            <w:style w:styleId="P" w:type="paragraph" w:default="1">
+            <w:rPr><w:rFonts w:ascii="D" w:eastAsia="B"/></w:rPr></w:style>
+            <w:style w:styleId="T" w:type="character"><w:rPr><w:rFonts w:ascii="A"/></w:rPr></w:style>
+            <w:style w:styleId="U" w:type="character"><w:basedOn w:val="T"/></w:style></w:styles>"#
+        ))?;
+        parts.set(
+            "word/document.xml",
+            format!(
+                r#"<w:document xmlns:w="{w}"><w:body><w:p>
+            <w:r><w:rPr><w:rStyle w:val="U"/></w:rPr><w:t>0初</w:t></w:r>
+            <w:r><w:rPr><w:rStyle w:val="U"/><w:rFonts w:ascii="C"/></w:rPr><w:t>1</w:t></w:r>
+            <w:r><w:rPr><w:rFonts w:asciiTheme="majorAscii" w:ascii="X"/></w:rPr><w:t>2</w:t></w:r>
+            <w:r><w:t>3</w:t></w:r></w:p></w:body></w:document>"#
+            ),
+        )?;
+        let mut model = Model::default();
+        let mut remaining = MAX_EXPANDED_BYTES;
+        read(&Opc::open(&parts)?, 0..1, &mut model, &mut remaining)?;
+        let id = model.order()[0];
+        let issues = Document::new(model)?
+            .snapshot()?
+            .diagnostics(&BTreeMap::new())?;
+        assert_eq!(issues.len(), 4);
+        for (issue, (family, bytes)) in
+            issues
+                .iter()
+                .zip([("A", 0..1), ("B", 1..4), ("C", 4..5), ("D", 6..7)])
+        {
+            assert_eq!(issue.kind, DiagnosticKind::MissingFont);
+            assert_eq!(
+                issue.location,
+                Location::Text {
+                    object: id,
+                    bytes,
+                    family: family.into()
+                }
+            );
+        }
+        Ok(())
     }
 }

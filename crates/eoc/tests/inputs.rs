@@ -1496,3 +1496,272 @@ fn presentation_pages_require_their_named_master_and_layout() -> Result<()> {
     }
     Ok(())
 }
+
+fn doc_with_tail(class: Conformance, tail: &str, additional_type: &str) -> Result<Vec<u8>> {
+    let mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml";
+    let base = openxml(Doc, class, mime)?;
+    let types = part(&base, "[Content_Types].xml")?
+        .replace("</m:Types>", &format!("{additional_type}</m:Types>"));
+    let body = part(&base, "entry/body.xml")?.replace("<d:sectPr/>", &format!("{tail}<d:sectPr/>"));
+    pack(vec![
+        ("_rels/.rels", part(&base, "_rels/.rels")?),
+        ("[Content_Types].xml", types),
+        ("entry/body.xml", body),
+    ])
+}
+
+#[test]
+fn late_diagnostics_constrain_changes_and_save_without_replacing_early_edits() -> Result<()> {
+    use eoc::model::{Capability, DiagnosticAction, DiagnosticKind::*, Impact, Location};
+    use std::collections::{BTreeMap, BTreeSet};
+    let tail = format!(
+        r#"<d:p><d:r><d:rPr><d:rFonts d:ascii="A" d:eastAsia="B"/></d:rPr><d:t>1{ORIGINAL}</d:t></d:r></d:p>
+        <d:p><d:hyperlink d:anchor="Q"><d:r><d:t>0</d:t></d:r></d:hyperlink></d:p>
+        <d:p><d:r><d:object/></d:r></d:p>
+        <d:sdt><d:sdtPr><d:lock d:val="sdtContentLocked"/></d:sdtPr>
+        <d:sdtContent><d:p><d:r><d:t>{ORIGINAL}</d:t></d:r></d:p></d:sdtContent></d:sdt>"#
+    );
+    for class in [Strict, Transitional] {
+        let bytes = doc_with_tail(class, &tail, "")?;
+        with_file(&bytes, |file| {
+            let mut session = Session::default();
+            let id = session.open_first(
+                Source {
+                    file,
+                    credential: None,
+                },
+                1,
+            )?;
+            let doc = session.document(id)?;
+            let first = doc.snapshot()?;
+            let front = first.model().order()[0];
+            let waiting = ModelError::Restricted {
+                object: None,
+                level: Capability::ReadOnly,
+                reason: Loading,
+            };
+            let issued = first
+                .model()
+                .diagnostics()
+                .next()
+                .ok_or(Error::InvalidPackage)?;
+            assert!(issued.actions.contains(&DiagnosticAction::LoadRemaining));
+            assert_eq!(issued.impact, Impact::IncompleteDocument);
+            assert_eq!(first.model().capability(front)?, Capability::Editable);
+            assert_eq!(first.model().check_complete(), Err(waiting));
+            assert_eq!(doc.mark_saved(&first), Err(waiting));
+            assert_eq!(doc.begin_calculation(first.version()).err(), Some(waiting));
+            assert_eq!(
+                doc.edit(first.version(), |tx| tx.remove(front).map(drop))
+                    .err(),
+                Some(waiting)
+            );
+            assert_eq!(
+                doc.edit(first.version(), |tx| tx
+                    .insert(Object::Paragraph(String::new()))
+                    .map(drop))
+                    .err(),
+                Some(waiting)
+            );
+            assert_eq!(doc.snapshot()?.version(), first.version());
+            let batch = session.prepare_load(id, 2)?.ok_or(Error::Incomplete)?;
+            let edited = doc.edit(first.version(), |tx| {
+                tx.replace(front, Object::Paragraph(REVISED.into()))
+            })?;
+            assert_eq!(
+                session.encode(&edited, SaveTarget::Original),
+                Err(Error::Incomplete)
+            );
+            session.publish_load(id, batch)?;
+            let middle = session.document(id)?.snapshot()?;
+            assert_eq!(middle.model().check_complete(), Err(waiting));
+            assert_eq!(
+                middle
+                    .model()
+                    .diagnostics()
+                    .filter(|d| d.kind == Loading)
+                    .count(),
+                1
+            );
+            assert_eq!(middle.model().order().len(), 3);
+            let last = session.prepare_load(id, 2)?.ok_or(Error::Incomplete)?;
+            session.publish_load(id, last)?;
+            let doc = session.document(id)?;
+            let full = doc.snapshot()?;
+            let model = full.model();
+            model.check_complete()?;
+            assert_eq!(full.content_id(), edited.content_id());
+            assert_eq!(model.object(front)?, &Object::Paragraph(REVISED.into()));
+            let &[first_id, fonts, link, opaque, locked] = model.order() else {
+                return Err(Error::InvalidPackage);
+            };
+            assert_eq!(front, first_id);
+            assert_eq!(model.capability(opaque)?, Capability::Preserve);
+            assert_eq!(model.capability(locked)?, Capability::ReadOnly);
+            let mut catalog = BTreeMap::from([("B".to_owned(), BTreeSet::from(['0']))]);
+            let issues = full.diagnostics(&catalog)?;
+            assert_eq!(issues.len(), 5);
+            for (kind, object, impact, blocked) in [
+                (BrokenLink, link, Impact::TargetUnavailable, false),
+                (UnsupportedObject, opaque, Impact::OriginalRequired, false),
+                (ProtectedRegion, locked, Impact::EditingLocked, true),
+                (MissingFont, fonts, Impact::FontUnavailable, false),
+                (MissingGlyph, fonts, Impact::GlyphUnavailable, false),
+            ] {
+                let issue = issues
+                    .iter()
+                    .find(|d| d.kind == kind)
+                    .ok_or(Error::InvalidPackage)?;
+                assert_eq!(
+                    (issue.location.object(), issue.impact, issue.blocks_save),
+                    (Some(object), impact, blocked)
+                );
+                assert!(issue.actions.contains(&DiagnosticAction::Locate));
+                match &issue.location {
+                    Location::Source { part, bytes, .. } => {
+                        assert!(issue.actions.contains(&DiagnosticAction::InspectSource));
+                        let xml = session.part(id, part)?;
+                        let prefix = match kind {
+                            BrokenLink => b"<d:hyperlink".as_slice(),
+                            ProtectedRegion => b"<d:p>",
+                            UnsupportedObject => b"<d:object",
+                            _ => return Err(Error::InvalidPackage),
+                        };
+                        assert!(xml[bytes.clone()].starts_with(prefix));
+                    }
+                    Location::Text { family, bytes, .. } => {
+                        assert!(issue.actions.contains(&DiagnosticAction::CheckFontCoverage));
+                        match kind {
+                            MissingFont => {
+                                assert_eq!((family.as_ref(), bytes.clone()), ("A", 0..1))
+                            }
+                            MissingGlyph => assert_eq!(
+                                (family.as_ref(), bytes.clone()),
+                                ("B", 1..1 + ORIGINAL.len())
+                            ),
+                            _ => return Err(Error::InvalidPackage),
+                        }
+                    }
+                    _ => return Err(Error::InvalidPackage),
+                }
+            }
+            catalog.insert("A".into(), BTreeSet::from(['1']));
+            catalog.insert("B".into(), ORIGINAL.chars().collect());
+            assert_eq!(full.diagnostics(&catalog)?.len(), 3);
+            for (object, level, reason) in [
+                (opaque, Capability::Preserve, UnsupportedObject),
+                (locked, Capability::ReadOnly, ProtectedRegion),
+            ] {
+                let result = doc.edit(full.version(), |tx| {
+                    tx.replace(front, Object::Paragraph(ORIGINAL.into()))?;
+                    tx.replace(object, Object::Paragraph(REVISED.into()))
+                });
+                assert_eq!(
+                    result.err(),
+                    Some(ModelError::Restricted {
+                        object: Some(object),
+                        level,
+                        reason
+                    })
+                );
+            }
+            let error = ModelError::Restricted {
+                object: Some(locked),
+                level: Capability::ReadOnly,
+                reason: ProtectedRegion,
+            };
+            assert_eq!(doc.snapshot()?.version(), full.version());
+            assert_eq!(doc.mark_saved(&full), Err(error));
+            assert_eq!(doc.saved_revision()?, 0);
+            for target in [SaveTarget::Original, SaveTarget::NewFile] {
+                assert_eq!(session.encode(&full, target), Err(Error::Model(error)));
+            }
+            let undone = doc.undo(full.version())?;
+            assert_eq!(
+                undone.model().object(front)?,
+                &Object::Paragraph(ORIGINAL.into())
+            );
+            assert_eq!(undone.model().check_save(), Err(error));
+            let redone = doc.redo(undone.version())?;
+            assert_eq!(redone.model().object(front)?, model.object(front)?);
+            assert_eq!(redone.diagnostics(&catalog)?, full.diagnostics(&catalog)?);
+            assert_eq!(middle.model().check_complete(), Err(waiting));
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn preserve_allows_an_unrelated_edit_and_keeps_its_source_after_reopen() -> Result<()> {
+    use eoc::model::{Capability, DiagnosticKind, Location};
+    let opaque = r#"<d:p><d:r><d:object><q:node xmlns:q="urn:q" id="A"/></d:object></d:r></d:p>"#;
+    for class in [Strict, Transitional] {
+        let bytes = doc_with_tail(class, opaque, "")?;
+        let mut session = Session::default();
+        let id = session.open_bytes(&bytes)?;
+        let doc = session.document(id)?;
+        let start = doc.snapshot()?;
+        let &[front, other] = start.model().order() else {
+            return Err(Error::InvalidPackage);
+        };
+        assert_eq!(start.model().capability(front)?, Capability::Editable);
+        assert_eq!(start.model().capability(other)?, Capability::Preserve);
+        let changed = doc.edit(start.version(), |tx| {
+            tx.replace(front, Object::Paragraph(REVISED.into()))
+        })?;
+        changed.model().check_save()?;
+        let output = session.encode(&changed, SaveTarget::NewFile)?;
+        assert!(part(&output, "entry/body.xml")?.contains(opaque));
+        let reopened = session.open_bytes(&output)?;
+        let copy = session.document(reopened)?.snapshot()?;
+        let &[first, second] = copy.model().order() else {
+            return Err(Error::InvalidPackage);
+        };
+        assert_eq!(copy.model().object(first)?, changed.model().object(front)?);
+        assert_eq!(copy.model().capability(second)?, Capability::Preserve);
+        let issue = copy
+            .model()
+            .diagnostics()
+            .next()
+            .ok_or(Error::InvalidPackage)?;
+        let Location::Source {
+            part,
+            bytes,
+            object: Some(id),
+        } = &issue.location
+        else {
+            return Err(Error::InvalidPackage);
+        };
+        assert_eq!(*id, second);
+        assert_eq!(issue.kind, DiagnosticKind::UnsupportedObject);
+        assert!(session.part(reopened, part)?[bytes.clone()].starts_with(b"<d:object>"));
+    }
+    Ok(())
+}
+
+#[test]
+fn signatures_and_macro_declarations_have_separate_read_only_reasons() -> Result<()> {
+    use eoc::model::{Capability, DiagnosticKind, Location};
+    let types = r#"<m:Override PartName="/m.bin" ContentType="application/vnd.ms-office.vbaProject"/>
+         <m:Override PartName="/sig.xml" ContentType="application/vnd.openxmlformats-package.digital-signature-xmlsignature+xml"/>"#;
+    let data = doc_with_tail(Transitional, "", types)?;
+    let (package, doc) = Package::open(&data)?;
+    let snapshot = doc.snapshot()?;
+    assert!(doc.is_read_only());
+    assert_eq!(
+        snapshot.model().capability(snapshot.model().order()[0])?,
+        Capability::ReadOnly
+    );
+    let issues: Vec<_> = snapshot.model().diagnostics().collect();
+    assert_eq!(issues.len(), 2);
+    assert!(
+        issues
+            .iter()
+            .all(|d| d.blocks_save && d.location == Location::Document)
+    );
+    assert_eq!(issues[0].kind, DiagnosticKind::MacroEnabled);
+    assert_eq!(issues[1].kind, DiagnosticKind::SignedDocument);
+    assert_eq!(package.encode(&snapshot), Err(Error::ReadOnly));
+    Ok(())
+}

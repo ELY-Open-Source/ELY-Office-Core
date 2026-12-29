@@ -33,7 +33,7 @@ pub enum ChartKind {
     Doughnut,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CellRange {
     pub table: ObjectId,
     pub first_row: u32,
@@ -43,7 +43,7 @@ pub struct CellRange {
 }
 
 impl CellRange {
-    fn fits(self, table: &Table) -> bool {
+    pub(crate) fn fits(self, table: &Table) -> bool {
         self.row_count > 0
             && self.column_count > 0
             && self

@@ -1,4 +1,5 @@
 use super::*;
+use eoc_model::{Capability, DiagnosticKind, Location, ModelError};
 
 const ORIGINAL: &str = "初版往返校验文本";
 const REVISED: &str = "修订后往返校验文本";
@@ -52,13 +53,352 @@ fn indexed_book(class: Conformance, first: &str, second: &str, strings: &str) ->
     Parts::read(&parts.encode()?)
 }
 
+fn first_sheet(parts: &Parts) -> Result<Model> {
+    let mut model = Model::default();
+    let mut remaining = MAX_EXPANDED_BYTES;
+    assert_eq!(
+        read_range(&Opc::open(parts)?, 0..1, &mut model, &mut remaining)?,
+        2
+    );
+    Ok(model)
+}
+
+fn change(document: &eoc_model::Document, row: u32, column: u32) -> Result<()> {
+    let before = document.snapshot()?;
+    let id = before.model().order()[0];
+    let Object::Table(original) = before.model().object(id)? else {
+        return Err(Error::InvalidPackage);
+    };
+    let mut update = original.clone();
+    set(&mut update, row, column, REVISED)?;
+    document.edit(before.version(), |tx| tx.replace(id, Object::Table(update)))?;
+    Ok(())
+}
+
+fn set_styles(parts: &mut Parts, class: Conformance, body: &str) -> Result<()> {
+    let ns = class.sheet();
+    let rel = class.rel();
+    let types = parts.text("[Content_Types].xml")?.replace("</Types>",
+            r#"<Override PartName="/book/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>"#);
+    parts.set("[Content_Types].xml", types)?;
+    let links = parts.text("book/_rels/a.xml.rels")?.replace(
+        "</Relationships>",
+        &format!(
+            r#"<Relationship Id="format" Type="{rel}/styles" Target="styles.xml"/></Relationships>"#
+        ),
+    );
+    parts.set("book/_rels/a.xml.rels", links)?;
+    parts.add(
+        "book/styles.xml",
+        format!(r#"<styleSheet xmlns="{ns}">{body}</styleSheet>"#),
+    )?;
+    Ok(())
+}
+
+#[test]
+fn font_coverage_tracks_styled_and_rich_cells_without_materializing_theme_fonts() -> Result<()> {
+    use eoc_model::CellAddress;
+    use std::collections::BTreeMap;
+    for class in [Conformance::Strict, Conformance::Transitional] {
+        let shared = r#"<si><r><rPr><rFont val="C"/></rPr><t>1</t></r><r><rPr><rFont val="B"/></rPr><t>初</t></r></si>"#;
+        let data = r#"<c s="1" t="str"><v>0</v></c><c t="s"><v>0</v></c>
+            <c t="inlineStr"><is><r><rPr><rFont val="B"/></rPr><t>1初</t></r></is></c>
+            <c s="2"><v>3</v></c>"#;
+        let mut parts = indexed_book(class, data, "", shared)?;
+        set_styles(
+            &mut parts,
+            class,
+            r#"<fonts><font/><font><name val="A"/></font><font><name val="D"/><scheme val="minor"/></font></fonts>
+            <cellXfs><xf/><xf fontId="1" applyFont="1"/><xf fontId="2"/></cellXfs>"#,
+        )?;
+        let (package, doc) = crate::Package::open(&parts.encode()?)?;
+        let fonts = BTreeMap::from([("B".into(), BTreeSet::from(['1']))]);
+        let first = doc.snapshot()?;
+        let table = first.model().order()[0];
+        let issues = first.diagnostics(&fonts)?;
+        let location = |column, bytes, family: &str| Location::CellText {
+            cell: CellAddress {
+                table,
+                row: 0,
+                column,
+            },
+            bytes,
+            family: family.into(),
+        };
+        for (kind, loc) in [
+            (DiagnosticKind::MissingFont, location(0, 0..1, "A")),
+            (DiagnosticKind::MissingFont, location(1, 0..1, "C")),
+            (DiagnosticKind::MissingGlyph, location(1, 1..4, "B")),
+            (DiagnosticKind::MissingGlyph, location(2, 1..4, "B")),
+        ] {
+            assert!(
+                issues
+                    .iter()
+                    .any(|d| d.kind == kind && d.location == loc && !d.blocks_save)
+            );
+        }
+        assert_eq!(
+            issues
+                .iter()
+                .filter(|d| matches!(d.location, Location::CellText { .. }))
+                .count(),
+            4
+        );
+        change(&doc, 0, 0)?;
+        let updated = doc.snapshot()?;
+        assert!(
+            updated
+                .diagnostics(&fonts)?
+                .iter()
+                .any(|d| d.location == location(0, 0..REVISED.len(), "A"))
+        );
+        let data = package.encode(&updated)?;
+        let (copy, reopened) = crate::Package::open(&data)?;
+        assert_eq!(
+            copy.part("book/styles.xml")?,
+            package.part("book/styles.xml")?
+        );
+        assert!(reopened.snapshot()?.diagnostics(&fonts)?.iter().any(|d|
+            matches!(&d.location,Location::CellText{cell,bytes,family} if cell.column==0 && *bytes==(0..REVISED.len())&&family.as_ref()=="A")
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn protection_tracks_eligible_styles_and_open_ranges_without_expanding_cells() -> Result<()> {
+    for class in [Conformance::Strict, Conformance::Transitional] {
+        let ns = class.sheet();
+        let mut parts = indexed_book(class, "", "", "")?;
+        set_styles(
+            &mut parts,
+            class,
+            r#"<cellXfs count="3"><xf/>
+            <xf applyProtection="1"><protection locked="false"/></xf>
+            <xf applyProtection="false"><protection locked="0"/></xf></cellXfs>"#,
+        )?;
+        parts.set(
+            "book/z.xml",
+            format!(
+                r#"<worksheet xmlns="{ns}"><sheetData><row><c s="1"/><c s="2"/></row></sheetData>
+            <sheetProtection sheet="true"/><protectedRanges>
+            <protectedRange name="r" sqref="B2:D3 C2:XFD1048576"/>
+            <protectedRange name="p" sqref="A2:A3" hashValue="AA=="/>
+            </protectedRanges></worksheet>"#
+            ),
+        )?;
+        let model = first_sheet(&parts)?;
+        assert!(model.diagnostics().count() <= 4);
+        assert!(matches!(
+            model.check_save(),
+            Err(ModelError::Restricted {
+                level: Capability::ReadOnly,
+                reason: DiagnosticKind::ProtectedRegion,
+                ..
+            })
+        ));
+        let Object::Table(grid) = model.object(model.order()[0])? else {
+            return Err(Error::InvalidPackage);
+        };
+        assert_eq!(grid.cells().count(), 2);
+        let document = eoc_model::Document::new(model)?;
+        for (r, c) in [(0, 1), (1, 0), (3, 1), (ROWS - 1, 1)] {
+            assert!(matches!(
+                change(&document, r, c),
+                Err(Error::Model(ModelError::Restricted {
+                    level: Capability::ReadOnly,
+                    reason: DiagnosticKind::ProtectedRegion,
+                    ..
+                }))
+            ));
+        }
+        for (r, c) in [(0, 0), (1, 1), (2, 3), (ROWS - 1, COLUMNS - 1)] {
+            change(&document, r, c)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn missing_hyperlink_is_located_and_does_not_disable_editing() -> Result<()> {
+    let class = Conformance::Transitional;
+    let ns = class.sheet();
+    let rel = class.rel();
+    let mut parts = indexed_book(class, "", "", "")?;
+    parts.set(
+        "book/z.xml",
+        format!(
+            r#"<worksheet xmlns="{ns}" xmlns:q="{rel}"><sheetData/><sheetProtection sheet="false"/>
+        <hyperlinks><hyperlink ref="B4:E7" q:id="gone"/><hyperlink ref="A1" q:id="external"/>
+        <hyperlink ref="F8" location="B2"/></hyperlinks></worksheet>"#
+        ),
+    )?;
+    parts.add("book/_rels/z.xml.rels", format!(
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="external" Type="{rel}/hyperlink" Target="https://example.invalid/" TargetMode="External"/>
+        </Relationships>"#
+    ))?;
+    let model = first_sheet(&parts)?;
+    let id = model.order()[0];
+    assert_eq!(model.diagnostics().count(), 1);
+    let issue = model.diagnostics().next().ok_or(Error::InvalidPackage)?;
+    assert_eq!(issue.kind, DiagnosticKind::BrokenLink);
+    assert_eq!(issue.location, Location::Cells(region(id, 3..7, 1..5)));
+    model.check_save()?;
+    change(&eoc_model::Document::new(model)?, 3, 1)?;
+    Ok(())
+}
+
+#[test]
+fn merged_anchor_stays_editable_while_formula_inputs_and_rich_strings_are_preserved() -> Result<()>
+{
+    let class = Conformance::Strict;
+    let ns = class.sheet();
+    let mut parts = indexed_book(class, "", "", &format!("<si><r><t>{ORIGINAL}</t></r></si>"))?;
+    let formula = r#"<f t="array" ref="C1:D1">SUM($A:$A)+B3*2</f>"#;
+    parts.set(
+        "book/z.xml",
+        format!(
+            r#"<worksheet xmlns="{ns}"><sheetData><row><c r="C1">{formula}<v>2</v></c>
+        <c r="E1" t="s"><v>0</v></c><c cm="1"/><c><extLst/></c></row></sheetData>
+        <mergeCells><mergeCell ref="H1:J5"/></mergeCells></worksheet>"#
+        ),
+    )?;
+    let partial = first_sheet(&parts)?;
+    assert_eq!(
+        write(&Opc::open(&parts)?, &partial, &partial, &mut parts.clone()),
+        Err(Error::Unrepresentable)
+    );
+    let (package, document) = crate::Package::open(&parts.encode()?)?;
+    let before = document.snapshot()?;
+    let model = before.model();
+    assert_eq!(model.order().len(), 2);
+    let id = model.order()[0];
+    assert!(
+        model
+            .diagnostics()
+            .any(|d| d.kind == DiagnosticKind::UnsupportedObject
+                && d.location == Location::Cells(region(id, 0..ROWS, 0..1)))
+    );
+    model.check_save()?;
+    for (r, c) in [
+        (ROWS - 1, 0),
+        (2, 1),
+        (0, 2),
+        (0, 3),
+        (0, 4),
+        (0, 5),
+        (0, 6),
+        (0, 9),
+        (4, 7),
+    ] {
+        assert!(matches!(
+            change(&document, r, c),
+            Err(Error::Model(ModelError::Restricted {
+                level: Capability::Preserve,
+                reason: DiagnosticKind::UnsupportedObject,
+                ..
+            }))
+        ));
+    }
+    assert_eq!(document.snapshot()?.version(), before.version());
+    change(&document, 0, 7)?;
+    change(&document, 2, 2)?;
+    let edited = document.snapshot()?;
+    let bytes = package.encode(&edited)?;
+    let output = Parts::read(&bytes)?;
+    assert!(output.text("book/z.xml")?.contains(formula));
+    assert_eq!(output.text(STRINGS)?, parts.text(STRINGS)?);
+    assert_eq!(output.text("book/b.xml")?, parts.text("book/b.xml")?);
+    let (_, reopened) = crate::Package::open(&bytes)?;
+    let after = reopened.snapshot()?;
+    assert_eq!(after.model().order().len(), 2);
+    for (&loaded, &saved) in after.model().order().iter().zip(edited.model().order()) {
+        assert_eq!(after.model().object(loaded)?, edited.model().object(saved)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn unresolved_expression_reports_exact_source_and_blocks_writes() -> Result<()> {
+    for expr in ["INDIRECT(B2)", "[1]Rates!$A$1", "A1+OFFSET(A2,1,1)"] {
+        let formula = format!("<f>{expr}</f>");
+        let parts = indexed_book(Conformance::Strict, &format!("<c>{formula}</c>"), "", "")?;
+        let model = first_sheet(&parts)?;
+        assert!(
+            !model
+                .diagnostics()
+                .any(|d| d.kind == DiagnosticKind::BrokenLink)
+        );
+        let issue = model
+            .diagnostics()
+            .find(|d| d.kind == DiagnosticKind::UnresolvedDependency)
+            .ok_or(Error::InvalidPackage)?;
+        let Location::Source {
+            part,
+            bytes,
+            object: None,
+        } = &issue.location
+        else {
+            return Err(Error::InvalidPackage);
+        };
+        assert_eq!(part.as_ref(), "book/z.xml");
+        assert_eq!(&parts.text(part)?[bytes.clone()], formula);
+        assert!(matches!(
+            model.check_save(),
+            Err(ModelError::Restricted {
+                object: None,
+                level: Capability::Reject,
+                reason: DiagnosticKind::UnresolvedDependency
+            })
+        ));
+        let document = eoc_model::Document::new(model)?;
+        assert!(matches!(
+            change(&document, 13, 9),
+            Err(Error::Model(ModelError::Restricted {
+                level: Capability::Reject,
+                reason: DiagnosticKind::UnresolvedDependency,
+                ..
+            }))
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn later_unresolved_dependencies_keep_first_sheet_edits_and_prevent_save() -> Result<()> {
+    let parts = indexed_book(Conformance::Strict, "", "<c><f>INDIRECT(B2)</f></c>", "")?;
+    let (mut package, document) = crate::Package::open_first_bytes(&parts.encode()?, 1)?;
+    let first = document.snapshot()?.model().order()[0];
+    let batch = package.prepare_load(1)?.ok_or(Error::Incomplete)?;
+    change(&document, 1, 0)?;
+    let edited = document.snapshot()?;
+    assert_eq!(package.encode(&edited), Err(Error::Incomplete));
+    package.publish_load(&document, batch)?;
+    let merged = document.snapshot()?;
+    assert_eq!(merged.model().order().len(), 2);
+    let Object::Table(table) = merged.model().object(first)? else {
+        return Err(Error::InvalidPackage);
+    };
+    assert_eq!(table.cell(1, 0).unwrap().text, REVISED);
+    let error = Error::Model(ModelError::Restricted {
+        object: None,
+        level: Capability::Reject,
+        reason: DiagnosticKind::UnresolvedDependency,
+    });
+    assert_eq!(change(&document, 2, 0), Err(error));
+    assert_eq!(package.encode(&merged), Err(error));
+    assert_eq!(document.snapshot()?.version(), merged.version());
+    Ok(())
+}
+
 #[test]
 fn inline_sheet_defers_other_sheet_and_broken_shared_part() -> Result<()> {
     let inline = format!(r#"<c t="inlineStr"><is><t>{ORIGINAL}</t></is></c><c t="s"/>"#);
     let shared = r#"<c t="s"><v>0</v></c>"#;
     let parts = indexed_book(Conformance::Strict, &inline, shared, "<si>")?;
     let book = Opc::open(&parts)?;
-    let paths = worksheets(&book)?;
+    let (_, paths) = worksheets(&book)?;
     assert_eq!(paths, ["book/z.xml", "book/b.xml"]);
     assert!(!parts.loaded(&paths[0]));
     assert!(!parts.loaded(&paths[1]));
@@ -589,5 +929,78 @@ fn literal_hex_prefixes_stay_literal_before_an_escaped_unit() -> Result<()> {
         strings::encode(&(at_limit + "_")),
         Err(Error::Unrepresentable)
     );
+    Ok(())
+}
+
+#[test]
+fn internal_links_check_sheet_and_defined_names_before_their_targets_load() -> Result<()> {
+    for class in [Conformance::Strict, Conformance::Transitional] {
+        let ns = class.sheet();
+        let mut parts = indexed_book(class, "", "", "")?;
+        let xml = parts
+            .text("book/a.xml")?
+            .replace(
+                "</sheets>",
+                r#"</sheets><definedNames>
+            <definedName name="N">Sheet1!$A$1</definedName>
+            <definedName name="M" localSheetId="1">'A'' B'!$A$1</definedName>
+            </definedNames>"#,
+            )
+            .replace(ORIGINAL, "Sheet1")
+            .replace(REVISED, "A' B");
+        parts.set("book/a.xml", xml)?;
+        parts.set(
+            "book/z.xml",
+            format!(
+                r#"<worksheet xmlns="{ns}"><sheetData/><hyperlinks>
+            <hyperlink ref="A1" location="'A'' B'!$A$1"/>
+            <hyperlink ref="A2" location="sheet1!C2:D4"/>
+            <hyperlink ref="A3" location="n"/>
+            <hyperlink ref="A4" location="'A'' B'!M"/>
+            <hyperlink ref="A5" location="Sheet2!A1"/>
+            <hyperlink ref="A6" location="Sheet1!M"/>
+            <hyperlink ref="A7" location="Sheet1!XFE1"/>
+            <hyperlink ref="A8" location="M"/>
+            <hyperlink ref="A9" location="Sheet1!"/>
+            </hyperlinks></worksheet>"#
+            ),
+        )?;
+        let parts = Parts::read(&parts.encode()?)?;
+        let model = first_sheet(&parts)?;
+        assert!(!parts.loaded("book/b.xml"));
+        let id = model.order()[0];
+        let broken: Vec<_> = model
+            .diagnostics()
+            .map(|d| {
+                assert_eq!(d.kind, DiagnosticKind::BrokenLink);
+                assert!(!d.blocks_save);
+                d.location.clone()
+            })
+            .collect();
+        assert_eq!(
+            broken,
+            (4..9)
+                .map(|row| Location::Cells(region(id, row..row + 1, 0..1)))
+                .collect::<Vec<_>>()
+        );
+        model.check_save()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn shared_rich_runs_count_towards_the_expanded_sheet_limit() -> Result<()> {
+    let cell = r#"<c t="s"><v>0</v></c>"#;
+    let strings = r#"<si><r><rPr><rFont val="A"/></rPr><t>1</t></r></si>"#;
+    let parts = indexed_book(Conformance::Strict, &cell.repeat(4), "", strings)?;
+    let book = Opc::open(&parts)?;
+    let cost = 4 * (size_of::<Cell>() + 1);
+    let mut remaining = cost;
+    let mut model = Model::default();
+    assert_eq!(
+        read_range(&book, 0..1, &mut model, &mut remaining),
+        Err(Error::Limit)
+    );
+    assert_eq!(remaining, cost);
     Ok(())
 }
