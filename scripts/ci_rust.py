@@ -69,6 +69,7 @@ def main():
     check_compiler(target, "1.100.1")
     run("cargo", "--version")
     run(sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", "-p", "test_workspace.py")
+    run(sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", "-p", "test_baseline*.py")
     options = ["--workspace", "--locked", "--target", target]
     run("cargo", "fmt", "--all", "--check")
     run("cargo", "clippy", *options, "--all-targets", "--all-features", "--", "-D", "warnings")

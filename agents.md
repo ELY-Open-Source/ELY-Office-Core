@@ -66,4 +66,6 @@ python -B -m unittest discover -s tests -v
 
 从 Cargo 的 `compiler-artifact` 记录读取发行程序的 `executable` 绝对路径。用 [检查脚本](scripts/release_imports.py) 逐个核对直接导入。Windows 需要 `llvm-readobj`，macOS 需要 `otool`，Linux 需要 `readelf`。运行时加载与子进程另查。
 
-CI 仅在 GitHub 临时运行器中执行 `scripts/ci_rust.py`。它核对五目标的工具链和包边界，运行 Rust 测试、发行构建和直接导入检查，再用最低版本复测。Windows 运行器将本次作业的工作区映射为 Z 盘。开发机沿用上面的网络盘。
+CI 仅在 GitHub 临时运行器中执行 `scripts/ci_rust.py`。它核对五目标的工具链、包边界和离线行为基线，运行 Rust 测试、发行构建和直接导入检查，再用最低版本复测。Windows 运行器将本次作业的工作区映射为 Z 盘。开发机沿用上面的网络盘。
+
+离线核对用 `python -B -m unittest discover -s tests -p "test_baseline*.py"`。只在另有宿主完整历史时运行 `python -B tests/audit_baseline.py ../ElyOffice`。按固定提交读取 Git 对象，不需要切换宿主分支。宿主补丁只查索引和提交记录。基线只读，后续变化另记增量。检查缺少映射、测试路径或出现未审查的 HEAD 时退出 1。不能用静态核对结果替代运行轨迹。
