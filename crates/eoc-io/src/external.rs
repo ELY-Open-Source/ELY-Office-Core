@@ -1,5 +1,6 @@
 mod drawing;
 mod office;
+pub(crate) use office::{decode_image_data, encode_image_data};
 mod sheet;
 mod word;
 

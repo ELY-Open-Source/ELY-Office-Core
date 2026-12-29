@@ -287,6 +287,7 @@ fn resource_change_and_document_close_reject_late_results() -> Result<(), Render
 fn invalid_draws_cannot_replace_the_current_frame() -> Result<(), RenderError> {
     let mut model = Model::default();
     let text = model.insert(drawing(0, Shape::TextBox("x".into())))?;
+    let paragraph = model.insert(Object::Paragraph("x".into()))?;
     let (mut session, mut view, id) = open(model)?;
     let mut other = Model::default();
     let foreign = other.insert(drawing(0, Shape::Rectangle))?;
@@ -307,7 +308,11 @@ fn invalid_draws_cannot_replace_the_current_frame() -> Result<(), RenderError> {
             draw(foreign),
             RenderError::Model(ModelError::MissingObject(foreign)),
         ),
-        (draw(text), RenderError::UnsupportedObject(text)),
+        (
+            draw(text),
+            RenderError::Layout(eoc::text::LayoutError::MissingFont),
+        ),
+        (draw(paragraph), RenderError::UnsupportedObject(paragraph)),
     ] {
         let attempted = session.frame(&mut view, frame.key().viewport, &[draw(id), last]);
         assert_eq!(attempted.err(), Some(error));

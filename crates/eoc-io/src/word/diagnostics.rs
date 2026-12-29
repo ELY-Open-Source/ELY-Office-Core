@@ -151,21 +151,46 @@ impl<'a> Index<'a> {
         Ok(())
     }
 
+    fn protected_node(&self, node: Node<'_, '_>, w: &str) -> bool {
+        (self.protected
+            && !self
+                .exceptions
+                .iter()
+                .any(|range| range.start <= node.range().start && node.range().end <= range.end))
+            || node.ancestors().skip(1).any(|n| locked(n, w))
+    }
+
+    pub(super) fn picture(
+        &self,
+        book: &Opc<'_>,
+        model: &mut Model,
+        node: Node<'_, '_>,
+        id: ObjectId,
+    ) -> Result<()> {
+        let a = book.class.drawing();
+        if self.protected_node(node, book.class.word())
+            || node.descendants().any(|n| {
+                n.has_tag_name((a, "picLocks"))
+                    && ["noCrop", "noSelect"]
+                        .into_iter()
+                        .any(|key| matches!(n.attribute(key), Some("1" | "true" | "on")))
+            })
+        {
+            self.report(model, DiagnosticKind::ProtectedRegion, node, Some(id))?;
+        }
+        Ok(())
+    }
+
     pub(super) fn paragraph(
         &self,
         book: &Opc<'_>,
         model: &mut Model,
         p: Node<'_, '_>,
         id: ObjectId,
+        frames: &[super::picture::Frame<'_, '_>],
     ) -> Result<()> {
         let w = book.class.word();
-        if (self.protected
-            && !self
-                .exceptions
-                .iter()
-                .any(|range| range.start <= p.range().start && p.range().end <= range.end))
-            || p.ancestors().skip(1).any(|n| locked(n, w))
-        {
+        if self.protected_node(p, w) {
             self.report(model, DiagnosticKind::ProtectedRegion, p, Some(id))?;
         }
         for node in p
@@ -181,6 +206,13 @@ impl<'a> Index<'a> {
                     parent.tag_name().name(),
                     "drawing" | "pict" | "object" | "del" | "moveFrom"
                 )
+            {
+                continue;
+            }
+            if node.has_tag_name((w, "drawing"))
+                && frames
+                    .binary_search_by_key(&node.range().start, |f| f.node.range().start)
+                    .is_ok()
             {
                 continue;
             }

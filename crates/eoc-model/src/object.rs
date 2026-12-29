@@ -84,6 +84,8 @@ pub struct Drawing {
 pub enum Shape {
     Rectangle,
     Ellipse,
+    Path(crate::VectorPath),
+    Group(Vec<ObjectId>),
     TextBox(String),
     Picture(Picture),
     Connector { start: ObjectId, end: ObjectId },
@@ -94,13 +96,14 @@ pub enum Relation {
     Series { index: usize, values: CellRange },
     ConnectorStart(ObjectId),
     ConnectorEnd(ObjectId),
+    Member(ObjectId),
 }
 
 impl Relation {
     pub fn target(self) -> ObjectId {
         match self {
             Self::Series { values, .. } => values.table,
-            Self::ConnectorStart(id) | Self::ConnectorEnd(id) => id,
+            Self::ConnectorStart(id) | Self::ConnectorEnd(id) | Self::Member(id) => id,
         }
     }
 
@@ -111,7 +114,10 @@ impl Relation {
                     return Err(ModelError::InvalidRange(values));
                 }
             }
-            (Self::ConnectorStart(_) | Self::ConnectorEnd(_), Object::Drawing(_)) => {}
+            (
+                Self::ConnectorStart(_) | Self::ConnectorEnd(_) | Self::Member(_),
+                Object::Drawing(_),
+            ) => {}
             _ => return Err(ModelError::WrongTarget(self)),
         }
         Ok(())
@@ -122,6 +128,13 @@ impl Object {
     pub fn relations(&self) -> impl Iterator<Item = Relation> {
         let series: &[Series] = match self {
             Self::Chart(chart) => &chart.series,
+            _ => &[],
+        };
+        let members: &[ObjectId] = match self {
+            Self::Drawing(Drawing {
+                shape: Shape::Group(children),
+                ..
+            }) => children,
             _ => &[],
         };
         let ends = match self {
@@ -142,5 +155,6 @@ impl Object {
                 values: series.values,
             })
             .chain(ends.into_iter().flatten())
+            .chain(members.iter().copied().map(Relation::Member))
     }
 }

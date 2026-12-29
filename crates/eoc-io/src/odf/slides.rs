@@ -8,12 +8,13 @@ use eoc_model::{
 };
 use roxmltree::Node;
 
-use super::{CONTENT, DRAW, OFFICE, STYLE, SVG, TABLE, TEXT, text, units};
+use super::{CONTENT, DRAW, OFFICE, STYLE, SVG, TABLE, TEXT, picture, text, units};
 use crate::slides::order;
 use crate::xml::Edits;
 use crate::{Bounds, DocumentApp, Error, MAX_EXPANDED_BYTES, Result, textbox};
 
-mod anchors;
+pub(super) mod anchors;
+pub(super) mod pictures;
 #[cfg(test)]
 mod roundtrip;
 
@@ -27,6 +28,10 @@ pub(super) fn blank() -> &'static str {
 }
 
 fn emu(raw: &str) -> Result<i128> {
+    scaled_emu(raw, 1)
+}
+
+pub(super) fn scaled_emu(raw: &str, factor: u32) -> Result<i128> {
     let (number, unit) = raw
         .split_at_checked(raw.len().saturating_sub(2))
         .ok_or(Error::InvalidXml)?;
@@ -38,7 +43,7 @@ fn emu(raw: &str) -> Result<i128> {
         "pc" => i128::from(EMU_PER_PT) * 12,
         "px" => i128::from(EMU_PER_LOGICAL_PX),
         _ => return Err(Error::InvalidXml),
-    };
+    } * i128::from(factor);
     let magnitude = number.strip_prefix('-').unwrap_or(number);
     let (whole, fraction) = magnitude.split_once('.').unwrap_or((magnitude, ""));
     if (whole.is_empty() && fraction.is_empty())
@@ -66,13 +71,13 @@ fn emu(raw: &str) -> Result<i128> {
     })
 }
 
-fn cm(value: i128) -> String {
+pub(super) fn cm(value: i128) -> String {
     let sign = if value < 0 { "-" } else { "" };
     let scaled = (value.abs() * 1_000_000 + EMU_PER_CM / 2) / EMU_PER_CM;
     format!("{sign}{}.{:06}cm", scaled / 1_000_000, scaled % 1_000_000)
 }
 
-fn geometry(frame: Node<'_, '_>) -> Result<Bounds> {
+pub(super) fn geometry(frame: Node<'_, '_>) -> Result<Bounds> {
     if frame.has_attribute((DRAW, "transform")) {
         return Err(Error::Unsupported);
     }
@@ -114,9 +119,9 @@ fn paragraph(n: Node<'_, '_>) -> bool {
     n.has_tag_name((TEXT, "p")) || n.has_tag_name((TEXT, "h"))
 }
 
-type GraphicStyles<'a, 'i> = BTreeMap<(&'a str, &'a str), Option<Node<'a, 'i>>>;
+pub(super) type GraphicStyles<'a, 'i> = BTreeMap<(&'a str, &'a str), Option<Node<'a, 'i>>>;
 
-fn graphic_styles<'a, 'i>(
+pub(super) fn graphic_styles<'a, 'i>(
     root: Node<'a, 'i>,
     styles: Option<Node<'a, 'i>>,
 ) -> GraphicStyles<'a, 'i> {
@@ -149,7 +154,10 @@ fn graphic_styles<'a, 'i>(
     index
 }
 
-fn protection(frame: Node<'_, '_>, styles: &GraphicStyles<'_, '_>) -> Option<DiagnosticKind> {
+pub(super) fn protection(
+    frame: Node<'_, '_>,
+    styles: &GraphicStyles<'_, '_>,
+) -> Option<DiagnosticKind> {
     use DiagnosticKind::{ProtectedRegion, UnresolvedDependency};
     let (family, mut name) = match frame.attribute((PRESENTATION, "style-name")) {
         Some(name) => ("presentation", name),
@@ -194,7 +202,10 @@ fn protection(frame: Node<'_, '_>, styles: &GraphicStyles<'_, '_>) -> Option<Dia
     }
 }
 
-fn alternative<'a, 'i>(frame: Node<'a, 'i>, container: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
+pub(super) fn alternative<'a, 'i>(
+    frame: Node<'a, 'i>,
+    container: Node<'a, 'i>,
+) -> Option<Node<'a, 'i>> {
     frame.children().find(|&n| {
         n != container
             && (n.has_tag_name((TABLE, "table"))
@@ -215,7 +226,7 @@ fn alternative<'a, 'i>(frame: Node<'a, 'i>, container: Node<'a, 'i>) -> Option<N
 fn diagnose(
     frame: Node<'_, '_>,
     object: Option<ObjectId>,
-    styles: &GraphicStyles<'_, '_>,
+    pictures: &picture::Reader<'_, '_>,
     layers: Option<Node<'_, '_>>,
     targets: &BTreeSet<&str>,
     model: &mut Model,
@@ -252,10 +263,10 @@ fn diagnose(
             Err(Error::Unrepresentable) => report(UnsupportedObject, container)?,
             Err(error) => return Err(error),
         }
-    } else {
+    } else if object.is_none() {
         report(UnsupportedObject, frame)?;
     }
-    let status = protection(frame, styles);
+    let status = pictures.protection(frame);
     if let Some(kind) = status {
         report(kind, frame)?;
     }
@@ -342,10 +353,11 @@ pub(super) fn read(
     range: Range<usize>,
     model: &mut Model,
     remaining: &mut usize,
+    parts: &crate::Parts,
 ) -> Result<()> {
     let root = body.document().root_element();
     let fonts = text::Fonts::new(root, styles);
-    let graphics = graphic_styles(root, styles);
+    let mut pictures = picture::Reader::new(parts, root, styles)?;
     let targets = text::internal_targets(body);
     let global_layers = styles
         .into_iter()
@@ -366,10 +378,14 @@ pub(super) fn read(
             (n.tag_name().namespace() == Some(DRAW) && !n.has_tag_name((DRAW, "layer-set")))
                 || n.has_tag_name((DR3D, "scene"))
         }) {
-            let id = text_box(frame)
-                .map(|container| read_box(frame, container, &fonts, model, remaining))
-                .transpose()?;
-            diagnose(frame, id, &graphics, layers, &targets, model)?;
+            let id = if let Some(container) = text_box(frame) {
+                Some(read_box(frame, container, &fonts, model, remaining)?)
+            } else if let Some(image) = pictures.read(frame, remaining)? {
+                Some(model.insert(Object::Drawing(image))?)
+            } else {
+                None
+            };
+            diagnose(frame, id, &pictures, layers, &targets, model)?;
         }
     }
     Ok(())
@@ -385,16 +401,24 @@ fn insert(body: Node<'_, '_>, bounds: Bounds, value: &str, edits: &mut Edits) ->
     {
         return Err(Error::Unrepresentable);
     }
+    let frame = text_frame(bounds, value, r#" draw:name="TextBox 1""#)?;
+    append(page, frame, edits)
+}
+
+fn text_frame(bounds: Bounds, value: &str, attrs: &str) -> Result<String> {
     let (x, y, width, height) = bounds;
-    let frame = format!(
-        r#"<draw:frame xmlns:draw="{DRAW}" xmlns:svg="{SVG}" draw:name="TextBox 1"
+    Ok(format!(
+        r#"<draw:frame xmlns:draw="{DRAW}" xmlns:svg="{SVG}"{attrs}
 svg:x="{}" svg:y="{}" svg:width="{}" svg:height="{}"><draw:text-box>{}</draw:text-box></draw:frame>"#,
         cm(x.into()),
         cm(y.into()),
         cm(width.into()),
         cm(height.into()),
         text::paragraph(value)?,
-    );
+    ))
+}
+
+fn append(page: Node<'_, '_>, frame: String, edits: &mut Edits) -> Result<()> {
     let tail = page.children().find(|n| {
         n.tag_name().namespace() == Some(ANIM)
             || n.has_tag_name((PRESENTATION, "animations"))
@@ -468,38 +492,49 @@ pub(super) fn write(
         if removed.contains(&index) {
             continue;
         }
-        let z = if order.structural {
-            anchors
-                .as_ref()
-                .ok_or(Error::Unrepresentable)?
-                .check(page, &frames, &order)?
-        } else {
-            Vec::new()
-        };
-        order.write(&frames, edits, &mut remaining, |slot, item, patch| {
-            let (frame, container) = frames[item.source];
-            if item.copy {
-                anchors
-                    .as_mut()
-                    .ok_or(Error::Unrepresentable)?
-                    .copy(frame, patch)?;
-            }
-            if !z.is_empty() && z[slot] != z[item.source] {
-                let attr = frame
-                    .attribute_node((DRAW, "z-index"))
-                    .ok_or(Error::Unrepresentable)?;
-                patch.replace(attr.range_value(), z[slot].to_string());
-            }
-            if item.old != item.value {
-                update(frame, container, item.old, item.value, patch)?;
-            }
-            Ok(())
-        })?;
+        write_boxes(page, &frames, &order, &mut anchors, &mut remaining, edits)?;
     }
     if !ids.is_empty() || !pending.is_empty() {
         return Err(Error::Unrepresentable);
     }
     Ok(())
+}
+
+fn write_boxes(
+    page: Node<'_, '_>,
+    frames: &[(Node<'_, '_>, Node<'_, '_>)],
+    order: &order::Page<'_>,
+    anchors: &mut Option<anchors::References>,
+    remaining: &mut usize,
+    edits: &mut Edits,
+) -> Result<()> {
+    let z = if order.structural {
+        anchors
+            .as_ref()
+            .ok_or(Error::Unrepresentable)?
+            .check(page, frames, order)?
+    } else {
+        Vec::new()
+    };
+    order.write(frames, edits, remaining, |slot, item, patch| {
+        let (frame, container) = frames[item.source];
+        if item.copy {
+            anchors
+                .as_mut()
+                .ok_or(Error::Unrepresentable)?
+                .copy(frame, patch)?;
+        }
+        if !z.is_empty() && z[slot] != z[item.source] {
+            let attr = frame
+                .attribute_node((DRAW, "z-index"))
+                .ok_or(Error::Unrepresentable)?;
+            patch.replace(attr.range_value(), z[slot].to_string());
+        }
+        if item.old != item.value {
+            update(frame, container, item.old, item.value, patch)?;
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]

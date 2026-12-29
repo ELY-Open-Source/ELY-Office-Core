@@ -4,10 +4,11 @@ use eoc::model::{
     CalculatedValue, Cell, CellAddress, CellRange, Crop, Document, Drawing, Format, Model,
     ModelError, Object, ObjectId, Picture, PictureData, Shape, Snapshot, Table, TextFormat,
 };
-use eoc::render::{EMU_PER_LOGICAL_PX, Rect, RenderError, Viewport};
+use eoc::render::{EMU_PER_LOGICAL_PX, Rect, RenderError, Viewport, picture_data};
 use eoc::{
-    CellValue, Direction, EditTarget, FindError, FindScope, Layout, Position, Role, Search,
-    SearchError, SearchOptions, SemanticAction, SemanticId, Session,
+    CellValue, Conformance, Direction, EditTarget, FileError, FileFormat, FindError, FindScope,
+    Input, Layout, OdfVersion, Position, Role, SaveTarget, Search, SearchError, SearchOptions,
+    SemanticAction, SemanticId, Session,
 };
 use serde_json::{Value, json};
 
@@ -407,20 +408,106 @@ fn insets(value: &Value) -> Result<[u32; 4], Failure> {
     serde_json::from_value(value.clone()).map_err(|_| invalid())
 }
 
+fn picture_input(bytes: &[u8], dimensions: &Value) -> Result<PictureData, Failure> {
+    let data = picture_data(bytes.into()).map_err(|error| Failure {
+        stage: "picture_decode",
+        code: format!("{error:?}"),
+    })?;
+    check(
+        pair(dimensions)? == [data.width_px(), data.height_px()],
+        "picture_decode",
+        "dimensions",
+    )?;
+    Ok(data)
+}
+
+fn picture_files(start: &Snapshot, cropped: &Snapshot, replaced: &Snapshot) -> Outcome {
+    let &[source, selected, peer] = start.model().order() else {
+        return Err(Failure::assertion("picture", "layers"));
+    };
+    let crop = picture(cropped, selected)?.crop;
+    let replacement = &picture(replaced, selected)?.data;
+    for (format, stage) in [
+        (FileFormat::Pptx(Conformance::Strict), "pptx"),
+        (FileFormat::Odp(OdfVersion::V1_4), "odp"),
+    ] {
+        let failure = |error: FileError| Failure {
+            stage,
+            code: format!("{error:?}"),
+        };
+        let mut session = Session::default();
+        let mut key = session.create(format).map_err(failure)?;
+        for (step, expected) in [start, cropped, replaced].into_iter().enumerate() {
+            let doc = session.document(key)?;
+            let before = doc.snapshot()?;
+            let edited = doc.edit(before.version(), |tx| {
+                match (step, before.model().order()) {
+                    (0, []) => {
+                        let id = tx.insert(start.model().object(source)?.clone())?;
+                        tx.duplicate(id)?;
+                        tx.insert(start.model().object(peer)?.clone())?;
+                        Ok(())
+                    }
+                    (1, [_, id, _]) => tx.crop_picture(*id, crop),
+                    (2, [_, id, _]) => tx.replace_picture(*id, replacement.clone()),
+                    _ => Err(ModelError::InvalidLocation),
+                }
+            })?;
+            let bytes = session
+                .encode(&edited, SaveTarget::NewFile)
+                .map_err(failure)?;
+            session = Session::default();
+            key = session.open_bytes(&bytes).map_err(failure)?;
+            let saved = session.document(key)?;
+            let snapshot = saved.snapshot()?;
+            let model = snapshot.model();
+            let &[slide] = model.slides() else {
+                return Err(Failure::assertion(stage, "slide_count"));
+            };
+            let &[first, target, last] = model.order() else {
+                return Err(Failure::assertion(stage, "layer_count"));
+            };
+            check(
+                session.input(key).map_err(failure)? == Input::Document(format)
+                    && !saved.is_modified()?
+                    && model.object(first)? == start.model().object(source)?
+                    && model.object(last)? == start.model().object(peer)?
+                    && model.slide_of(first)? == Some(slide)
+                    && model.slide_of(target)? == Some(slide)
+                    && model.slide_of(last)? == Some(slide),
+                stage,
+                "format_or_neighbors",
+            )?;
+            let actual = picture(&snapshot, target)?;
+            let wanted = picture(expected, selected)?;
+            check(
+                actual.data.bytes() == if step == 2 { GIF } else { SVG }
+                    && actual.data.width_px() == wanted.data.width_px()
+                    && actual.data.height_px() == wanted.data.height_px()
+                    && actual.alt_text == wanted.alt_text
+                    && actual.crop == wanted.crop
+                    && model.object(target)? == expected.model().object(selected)?,
+                stage,
+                ["insert", "crop", "replace"][step],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 pub fn picture_crop(case: &Case) -> Outcome {
-    let [width, height] = pair(&case.before["original_px"])?;
-    let [new_width, new_height] = pair(&case.input["replacement_px"])?;
-    if [width, height] != [4096, 2160]
-        || [new_width, new_height] != [1, 1]
+    let original = picture_input(SVG, &case.before["original_px"])?;
+    let replacement = picture_input(GIF, &case.input["replacement_px"])?;
+    if [original.width_px(), original.height_px()] != [4096, 2160]
+        || [replacement.width_px(), replacement.height_px()] != [1, 1]
         || case.failure["reject"] != "InvalidLocation"
         || case.failure["keep"] != "picture_and_history"
     {
         return Err(invalid());
     }
-    let original = PictureData::new(SVG.into(), width, height)?;
-    let replacement = PictureData::new(GIF.into(), new_width, new_height)?;
     let [left, top, right, bottom] = insets(&case.input["crop"])?;
     let crop = Crop::new(left, top, right, bottom)?;
+    check(crop != Crop::default(), "picture", "full_frame")?;
     let alt = nonempty(&case.before["alt"])?;
     let drawing = |shape| {
         Object::Drawing(Drawing {
@@ -530,7 +617,8 @@ pub fn picture_crop(case: &Case) -> Outcome {
             && !doc.can_redo(redo_replace.version())?,
         "redo",
         "replacement",
-    )
+    )?;
+    picture_files(&start, &cropped, &replaced)
 }
 
 #[cfg(test)]
@@ -591,6 +679,66 @@ mod tests {
         assert_eq!(picture_crop(row).unwrap_err().stage, "picture");
         row.failure["input"]["crop"] = row.input["crop"].clone();
         assert_eq!(picture_crop(row).unwrap_err().stage, "invalid_crop");
+        Ok(())
+    }
+
+    #[test]
+    fn picture_replay_rejects_truncated_input_wrong_dimensions_and_an_uncropped_frame() -> Outcome {
+        let mut cases = catalog(ACTIVE, &[]).ok_or_else(invalid)?;
+        let row = cases
+            .iter_mut()
+            .find(|c| c.id == "sdk.picture_crop")
+            .ok_or_else(invalid)?;
+        let invalid_gif = picture_input(&GIF[..10], &row.input["replacement_px"]).unwrap_err();
+        assert_eq!(invalid_gif.stage, "picture_decode");
+        assert_eq!(invalid_gif.code, "InvalidData");
+        row.before["original_px"] = json!([4095, 2160]);
+        assert_eq!(picture_crop(row).unwrap_err().code, "dimensions");
+        row.before["original_px"] = json!([4096, 2160]);
+        row.input["crop"] = json!([0, 0, 0, 0]);
+        row.observe["crop"] = row.input["crop"].clone();
+        assert_eq!(picture_crop(row).unwrap_err().code, "full_frame");
+        Ok(())
+    }
+
+    #[test]
+    fn both_slide_formats_reject_a_false_original_size_without_losing_undo() -> Outcome {
+        for format in [
+            FileFormat::Pptx(Conformance::Strict),
+            FileFormat::Odp(OdfVersion::V1_4),
+        ] {
+            let mut session = Session::default();
+            let key = session.create(format)?;
+            let doc = session.document(key)?;
+            let blank = doc.snapshot()?;
+            let bad = doc.edit(blank.version(), |tx| {
+                tx.insert(Object::Drawing(Drawing {
+                    left_emu: 0,
+                    top_emu: 0,
+                    width_emu: 250_000,
+                    height_emu: 700_000,
+                    shape: Shape::Picture(Picture {
+                        data: PictureData::new(GIF.into(), 2, 1)?,
+                        crop: Crop::new(50_000, 0, 0, 0)?,
+                        alt_text: String::new(),
+                    }),
+                }))?;
+                Ok(())
+            })?;
+            assert_eq!(
+                session.encode(&bad, SaveTarget::NewFile),
+                Err(FileError::Image(eoc::render::ImageError::DimensionMismatch))
+            );
+            assert_eq!(doc.snapshot()?.version(), bad.version());
+            assert!(doc.is_modified()?);
+            let undone = doc.undo(bad.version())?;
+            assert_eq!(undone.content_id(), blank.content_id());
+            assert!(doc.can_redo(undone.version())?);
+            let mut copy = Session::default();
+            let saved = copy.open_bytes(&session.encode(&undone, SaveTarget::NewFile)?)?;
+            assert_eq!(copy.input(saved)?, Input::Document(format));
+            assert!(copy.document(saved)?.snapshot()?.model().order().is_empty());
+        }
         Ok(())
     }
 }

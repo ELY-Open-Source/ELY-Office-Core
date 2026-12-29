@@ -1,6 +1,6 @@
 use std::num::NonZeroU32;
 
-use eoc_model::{Alignment, Format, Model, ParagraphFormat, TextFormat};
+use eoc_model::{Alignment, Format, Model, Object, ObjectId, ParagraphFormat, TextFormat};
 use roxmltree::Node;
 
 use super::{
@@ -589,7 +589,12 @@ fn patch_text(
 }
 
 // Formatting ranges refer to the text after all replacements, including inserted runs.
-pub(super) fn write(source: &str, class: Conformance, model: &Model) -> Result<String> {
+pub(super) fn write(
+    source: &str,
+    class: Conformance,
+    model: &Model,
+    units: &[ObjectId],
+) -> Result<String> {
     let document = xml::parse(source)?;
     let body = super::body(document.root_element(), class)?;
     let w = class.word();
@@ -597,8 +602,11 @@ pub(super) fn write(source: &str, class: Conformance, model: &Model) -> Result<S
     let fields = runs::fields(body, w);
     let mut edits = Edits::default();
     let mut budget = MAX_EXPANDED_BYTES;
-    for &id in model.order() {
+    for &id in units {
         let p = paragraphs.next().ok_or(Error::Unrepresentable)?;
+        if matches!(model.object(id)?, Object::Drawing(_)) {
+            continue;
+        }
         let old = paragraph(p, w);
         let new = model.paragraph_format(id)?;
         let formats = model.text_formats(id)?;

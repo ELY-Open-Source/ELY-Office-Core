@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use eoc_model::{Model, ObjectId};
+use eoc_model::{Model, Object, ObjectId, Shape};
 use roxmltree::Node;
 
 use crate::xml::Edits;
@@ -46,6 +46,82 @@ pub(crate) fn by_source<'a>(
         return Err(Error::InvalidSlideIndex);
     }
     Ok((std::borrow::Cow::Owned(ordered), removed))
+}
+
+pub(crate) struct Layer {
+    pub id: ObjectId,
+    pub source: Option<usize>,
+    pub copy: bool,
+}
+
+pub(crate) struct Layers {
+    original: Vec<Vec<ObjectId>>,
+    current: Vec<Vec<Layer>>,
+}
+
+impl Layers {
+    pub(crate) fn new(before: &Model, after: &Model) -> Result<Self> {
+        let mut old = before.page_objects().map_err(|_| Error::Unrepresentable)?;
+        let mut new = after.page_objects().map_err(|_| Error::Unrepresentable)?;
+        let mut original = Vec::with_capacity(old.len());
+        let mut current = Vec::with_capacity(old.len());
+        for page in before.slides() {
+            let ids = old.remove(page).ok_or(Error::InvalidSlideIndex)?;
+            let positions: BTreeMap<_, _> = ids.iter().copied().zip(0..).collect();
+            let mut layers = Vec::new();
+            for id in new.remove(page).into_iter().flatten() {
+                let origin = after.copy_source(id).unwrap_or(id);
+                let source = positions.get(&origin).copied();
+                let Object::Drawing(drawing) = after.object(id)? else {
+                    return Err(Error::Unrepresentable);
+                };
+                if after.object_style(id)?.is_some() {
+                    return Err(Error::Unrepresentable);
+                }
+                if source.is_some() {
+                    let Object::Drawing(was) = before.object(origin)? else {
+                        return Err(Error::Unrepresentable);
+                    };
+                    if !matches!(
+                        (&was.shape, &drawing.shape),
+                        (Shape::TextBox(_), Shape::TextBox(_))
+                            | (Shape::Picture(_), Shape::Picture(_))
+                    ) {
+                        return Err(Error::Unrepresentable);
+                    }
+                } else if !matches!(&drawing.shape, Shape::Picture(_) | Shape::TextBox(_))
+                    || before.object(origin).is_ok()
+                {
+                    return Err(Error::Unrepresentable);
+                }
+                layers.push(Layer {
+                    id,
+                    source,
+                    copy: source.is_some() && origin != id,
+                });
+            }
+            original.push(ids);
+            current.push(layers);
+        }
+        if !new.is_empty() {
+            return Err(Error::InvalidSlideIndex);
+        }
+        Ok(Self { original, current })
+    }
+
+    pub(crate) fn entries(&self, index: usize) -> Result<&[ObjectId]> {
+        self.original
+            .get(index)
+            .map(Vec::as_slice)
+            .ok_or(Error::InvalidSlideIndex)
+    }
+
+    pub(crate) fn layers(&self, index: usize) -> Result<&[Layer]> {
+        self.current
+            .get(index)
+            .map(Vec::as_slice)
+            .ok_or(Error::InvalidSlideIndex)
+    }
 }
 
 pub(crate) struct Placement<'a> {

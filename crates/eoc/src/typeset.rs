@@ -1,9 +1,9 @@
-use crate::model::{ModelError, TextFormat};
+use crate::model::ModelError;
 use crate::render::{
-    CaretLine, DevicePoint, DisplayList, EMU_PER_LOGICAL_PX, EMU_PER_PT, Flow, FrameKey, Point,
-    Rect, RenderError,
+    CaretLine, DevicePoint, DisplayList, EMU_PER_LOGICAL_PX, Flow, FrameKey, Point, Rect,
+    RenderError, styled_ranges,
 };
-use crate::text::{Cluster, Fonts, LayoutError, Paragraph, StyledRange, TextLayout, TextStyle};
+use crate::text::{Cluster, Fonts, LayoutError, Paragraph, TextLayout, TextStyle};
 use crate::{
     Boundary, CompositionId, EditTarget, Position, SelectMode, Session, TextLine, View, text,
 };
@@ -47,43 +47,6 @@ pub struct Typeset {
     bounds: Vec<(EditTarget, Rect)>,
 }
 
-fn ranges(base: &TextStyle, formats: Vec<TextFormat>) -> Vec<StyledRange> {
-    let mut result: Vec<StyledRange> = Vec::new();
-    for TextFormat { bytes, format } in formats {
-        let mut style = base.clone();
-        if let Some(family) = format.font_family {
-            style.families.retain(|name| name != &family);
-            style.families.insert(0, family);
-        }
-        if let Some(size) = format.font_size_hundredths_pt {
-            style.size_emu = i64::from(size.get()) * (EMU_PER_PT / 100);
-        }
-        if let Some(bold) = format.bold {
-            style.style.weight = if bold { 700 } else { 400 };
-            style.axes.retain(|axis| axis.tag != *b"wght");
-        }
-        if let Some(italic) = format.italic {
-            style.style.italic = italic;
-            style
-                .axes
-                .retain(|axis| !matches!(&axis.tag, b"ital" | b"slnt"));
-        }
-        // Changes to ink color alone must not interrupt joining or ligatures.
-        if &style == base {
-            continue;
-        }
-        if let Some(last) = result.last_mut()
-            && last.bytes.end == bytes.start
-            && last.style == style
-        {
-            last.bytes.end = bytes.end;
-        } else {
-            result.push(StyledRange { bytes, style });
-        }
-    }
-    result
-}
-
 impl Session<'_> {
     pub fn document_fonts(&self, id: crate::model::DocumentId) -> Result<Fonts, TypesetError> {
         let mut fonts = Fonts::default();
@@ -112,7 +75,7 @@ impl Session<'_> {
         let snapshot = self.checked_snapshot(key.version)?;
         let model = snapshot.model();
         let text = target.text(model)?;
-        let ranges = ranges(style, model.layout_formats(target)?);
+        let ranges = styled_ranges(style, model.layout_formats(target)?);
         let layout = fonts.layout(text, style, &ranges, paragraph)?;
         let mut bounds = Vec::new();
         bounds

@@ -109,7 +109,25 @@ impl References {
         frames: &[(Node<'_, '_>, Node<'_, '_>)],
         order: &Page<'_>,
     ) -> Result<Vec<u64>> {
-        for &i in &order.deleted {
+        self.check_layers(
+            page,
+            frames,
+            &order.deleted,
+            order
+                .entries
+                .iter()
+                .map(|entry| (Some(entry.source), entry.copy)),
+        )
+    }
+
+    pub(super) fn check_layers(
+        &self,
+        page: Node<'_, '_>,
+        frames: &[(Node<'_, '_>, Node<'_, '_>)],
+        deleted: &BTreeSet<usize>,
+        entries: impl Iterator<Item = (Option<usize>, bool)>,
+    ) -> Result<Vec<u64>> {
+        for &i in deleted {
             let frame = frames[i].0;
             verify(frame, true)?;
             if [id(frame)?, frame.attribute((DRAW, "name"))]
@@ -120,16 +138,23 @@ impl References {
                 return Err(Error::Unrepresentable);
             }
         }
-        if order.entries.iter().any(|entry| entry.copy) && page.has_attribute((DRAW, "nav-order")) {
+        let mut count = 0;
+        let mut added = false;
+        let mut reordered = false;
+        let mut previous = None;
+        for (source, copy) in entries {
+            count += 1;
+            added |= copy || source.is_none();
+            if let Some(index) = source {
+                reordered |= previous.is_some_and(|old| old >= index);
+                previous = Some(index);
+            }
+        }
+        if added && page.has_attribute((DRAW, "nav-order")) {
             return Err(Error::Unrepresentable);
         }
         let mut z = Vec::new();
-        if !order.entries.iter().any(|entry| entry.copy)
-            && order
-                .entries
-                .windows(2)
-                .all(|pair| pair[0].source < pair[1].source)
-        {
+        if !added && !reordered {
             return Ok(z);
         }
         for &(frame, _) in frames {
@@ -148,7 +173,7 @@ impl References {
             if z.len() != frames.len() {
                 return Err(Error::Unrepresentable);
             }
-            while z.len() < order.entries.len() {
+            while z.len() < count {
                 let last = z.last().copied().ok_or(Error::Unrepresentable)?;
                 z.push(last.checked_add(1).ok_or(Error::Limit)?);
             }
@@ -183,7 +208,7 @@ impl References {
     }
 }
 
-fn verify(frame: Node<'_, '_>, deleting: bool) -> Result<()> {
+pub(in crate::odf) fn verify(frame: Node<'_, '_>, deleting: bool) -> Result<()> {
     for node in frame.descendants().filter(Node::is_element) {
         if deleting
             && !matches!(
@@ -199,6 +224,12 @@ fn verify(frame: Node<'_, '_>, deleting: bool) -> Result<()> {
                     (attr.namespace(), attr.name()),
                     (Some(DRAW), "id" | "name") | (Some(XML), "id")
                 )
+            {
+                continue;
+            }
+            if node.has_tag_name((DRAW, "image"))
+                && attr.namespace() == Some(super::super::LOEXT)
+                && attr.name() == "mime-type"
             {
                 continue;
             }

@@ -8,7 +8,12 @@ use crate::{Conformance, Error, Result};
 
 fn properties<'a, 'i>(shape: Node<'a, 'i>, class: Conformance) -> Result<Node<'a, 'i>> {
     let p = class.presentation();
-    required(required(shape, p, "nvSpPr")?, p, "cNvPr")
+    let name = if shape.has_tag_name((p, "pic")) {
+        "nvPicPr"
+    } else {
+        "nvSpPr"
+    };
+    required(required(shape, p, name)?, p, "cNvPr")
 }
 
 fn number(value: &str) -> Result<u32> {
@@ -63,8 +68,18 @@ pub(super) fn check(
     order: &Page<'_>,
     class: Conformance,
 ) -> Result<BTreeSet<u32>> {
+    check_slots(slide, slots, &order.deleted, order.structural, class)
+}
+
+pub(super) fn check_slots(
+    slide: Node<'_, '_>,
+    slots: &[(Node<'_, '_>, Node<'_, '_>)],
+    removed: &BTreeSet<usize>,
+    structural: bool,
+    class: Conformance,
+) -> Result<BTreeSet<u32>> {
     let mut reserved = BTreeSet::new();
-    if !order.structural {
+    if !structural {
         return Ok(reserved);
     }
     if crosses_choice(slide) {
@@ -83,7 +98,7 @@ pub(super) fn check(
     let mut deleted = BTreeSet::new();
     for (i, &(shape, _)) in slots.iter().enumerate() {
         let value = id(properties(shape, class)?)?;
-        if order.deleted.contains(&i) {
+        if removed.contains(&i) {
             verify_anchor(shape, class, true)?;
             deleted.insert(value);
         }

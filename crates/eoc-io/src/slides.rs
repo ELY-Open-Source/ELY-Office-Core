@@ -11,6 +11,7 @@ use crate::xml::{self, Edits, escape, parse};
 use crate::{Conformance, Error, Parts, Result};
 
 pub(crate) mod order;
+mod pictures;
 #[cfg(test)]
 mod roundtrip;
 mod shapes;
@@ -350,7 +351,9 @@ fn diagnose(
             "spLocks" | "grpSpLocks" | "picLocks" | "graphicFrameLocks" | "cxnSpLocks"
                 if ["noTextEdit", "noSelect", "noMove", "noResize"]
                     .iter()
-                    .any(|&name| matches!(node.attribute(name), Some("1" | "true"))) =>
+                    .any(|&name| matches!(node.attribute(name), Some("1" | "true")))
+                    || (node.has_tag_name((a, "picLocks"))
+                        && matches!(node.attribute("noCrop"), Some("1" | "true"))) =>
             {
                 report(DiagnosticKind::ProtectedRegion, node)?;
             }
@@ -371,6 +374,7 @@ pub(crate) fn read(
     let total = paths.len();
     let mut layouts = BTreeMap::new();
     let mut masters = BTreeSet::new();
+    let mut images = BTreeMap::new();
     for path in paths.into_iter().take(range.end).skip(range.start) {
         let xml = parse(book.xml(&path)?)?;
         let slide = tree(&xml, p, "sld")?;
@@ -399,6 +403,11 @@ pub(crate) fn read(
                 || shape.has_tag_name((p, "grpSpPr"))
                 || shape.has_tag_name((p, "extLst"))
             {
+                continue;
+            }
+            if shape.has_tag_name((p, "pic")) {
+                let id = pictures::read(book, &part, shape, model, remaining, &mut images)?;
+                diagnose(book, &part, shape, id, model)?;
                 continue;
             }
             let body = if shape.has_tag_name((p, "sp")) {
@@ -562,6 +571,7 @@ pub(crate) fn write(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Par
     if before.order().is_empty()
         && let [id] = after.order()
         && let [path] = paths.as_slice()
+        && !pictures::is_picture(after, *id)
     {
         let original = book.xml(path)?;
         let xml = parse(original)?;
@@ -577,14 +587,40 @@ pub(crate) fn write(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Par
         out.set(path, edits.apply(original)?)?;
         return Ok(());
     }
-    let mut ids = before.order();
-    let (source_order, removed) = order::by_source(before, after)?;
-    let mut pending = source_order.as_ref();
+    let (_, removed) = order::by_source(before, after)?;
+    let layers = order::Layers::new(before, after)?;
+    if paths.len() != before.slides().len() {
+        return Err(Error::InvalidSlideIndex);
+    }
     let mut remaining = crate::MAX_EXPANDED_BYTES;
     for (index, path) in paths.into_iter().enumerate() {
+        if removed.contains(&index) {
+            continue;
+        }
         let original = book.xml(&path)?;
         let xml = parse(original)?;
         let slide = tree(&xml, p, "sld")?;
+        let mut ids = layers.entries(index)?;
+        let target = layers.layers(index)?;
+        if ids.iter().any(|&id| pictures::is_picture(before, id))
+            || target
+                .iter()
+                .any(|layer| pictures::is_picture(after, layer.id))
+        {
+            pictures::Page {
+                book,
+                path: &path,
+                slide,
+                before,
+                after,
+                ids,
+                target,
+            }
+            .write(out, &mut remaining)?;
+            continue;
+        }
+        let page_ids: Vec<_> = target.iter().map(|layer| layer.id).collect();
+        let mut pending = page_ids.as_slice();
         let mut slots = Vec::new();
         for shape in xml::children(slide).filter(|n| n.has_tag_name((p, "sp"))) {
             if let Some(body) = child(shape, p, "txBody")? {
@@ -592,8 +628,8 @@ pub(crate) fn write(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Par
             }
         }
         let order = order::page(slots.len(), &mut ids, &mut pending, before, after)?;
-        if removed.contains(&index) {
-            continue;
+        if !ids.is_empty() || !pending.is_empty() {
+            return Err(Error::Unrepresentable);
         }
         if order.structural || order.entries.iter().any(|item| item.old != item.value) {
             let mut edits = Edits::default();
@@ -636,9 +672,6 @@ pub(crate) fn write(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Par
             }
             out.set(&path, written)?;
         }
-    }
-    if !ids.is_empty() || !pending.is_empty() {
-        return Err(Error::Unrepresentable);
     }
     Ok(())
 }

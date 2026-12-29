@@ -157,7 +157,7 @@ pub(super) fn write(
     Ok(())
 }
 
-fn decode(text: &str, limit: usize) -> Result<Vec<u8>> {
+pub(crate) fn decode(text: &str, limit: usize) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     let mut chars = text
         .bytes()
@@ -201,7 +201,7 @@ fn decode(text: &str, limit: usize) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-fn encode(bytes: &[u8]) -> Result<String> {
+pub(crate) fn encode(bytes: &[u8]) -> Result<String> {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let len = bytes
         .len()

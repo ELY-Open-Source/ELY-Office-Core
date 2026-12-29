@@ -5,6 +5,7 @@ mod changes;
 mod diagnostics;
 mod document;
 mod formatting;
+mod graphic;
 mod object;
 mod picture;
 mod runs;
@@ -31,6 +32,7 @@ pub use document::{
     EditTarget, Loader, Snapshot, TextAnchor, Transaction, Typing, Version,
 };
 pub use formatting::{Alignment, ParagraphFormat, TextFormat};
+pub use graphic::{ColorStop, DrawingStyle, Fill, Segment, Shadow, Stroke, VectorPath};
 pub use object::{CellRange, Chart, ChartKind, Drawing, Equation, Object, Relation, Series, Shape};
 pub use picture::{Crop, Picture, PictureData};
 pub use slide::{
@@ -134,6 +136,7 @@ struct Entry {
     paragraph: ParagraphFormat,
     formats: Option<Arc<[TextFormat]>>,
     slide: Option<SlideId>,
+    drawing_style: Option<Arc<DrawingStyle>>,
 }
 
 #[derive(Default)]
@@ -244,7 +247,15 @@ impl Model {
             .map(|&(_, source)| source))
     }
 
-    fn validate(&self, id: Option<ObjectId>, object: &Object) -> Result<(), ModelError> {
+    fn validate(
+        &self,
+        id: Option<ObjectId>,
+        object: &Object,
+        slide: Option<SlideId>,
+    ) -> Result<(), ModelError> {
+        if let Object::Drawing(drawing) = object {
+            self.check_graphic(id, &drawing.shape, slide)?;
+        }
         if let Object::Table(table) = object {
             if let Some(id) = id
                 && let Object::Table(old) = self.object(id)?
@@ -285,7 +296,16 @@ impl Model {
     }
 
     pub fn insert(&mut self, object: Object) -> Result<ObjectId, ModelError> {
-        self.validate(None, &object)?;
+        self.insert_at(object, self.deck.last(), self.order.len())
+    }
+
+    fn insert_at(
+        &mut self,
+        object: Object,
+        slide: Option<SlideId>,
+        position: usize,
+    ) -> Result<ObjectId, ModelError> {
+        self.validate(None, &object, slide)?;
         let id = ObjectId(allocate(&NEXT_ID)?);
         self.incoming
             .extend(object.relations().map(|link| (link.target(), id)));
@@ -298,10 +318,11 @@ impl Model {
                 runs: runs::Runs::default(),
                 paragraph: ParagraphFormat::default(),
                 formats: None,
-                slide: self.deck.last(),
+                slide,
+                drawing_style: None,
             },
         );
-        self.edit_order().push_back(id);
+        self.edit_order().insert(position, id);
         Ok(id)
     }
 
@@ -336,7 +357,7 @@ impl Model {
         if previous.object.as_ref() == &object {
             return Ok(());
         }
-        self.validate(Some(id), &object)?;
+        self.validate(Some(id), &object, previous.slide)?;
         let before: BTreeSet<_> = previous.object.relations().map(Relation::target).collect();
         let after: BTreeSet<_> = object.relations().map(Relation::target).collect();
         self.rebase_fonts(id, &object);
@@ -368,6 +389,9 @@ impl Model {
                 entry.runs = runs::Runs::default();
                 entry.formats = None;
             }
+        }
+        if !matches!(object, Object::Drawing(_)) {
+            entry.drawing_style = None;
         }
         entry.object = Arc::new(object);
         Ok(())

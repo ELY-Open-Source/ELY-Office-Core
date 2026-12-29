@@ -62,6 +62,7 @@ fn references<'a>(
     doc: &'a roxmltree::Document<'_>,
     book: &Opc<'_>,
     skip: &BTreeSet<&str>,
+    verified_embeds: &BTreeSet<usize>,
 ) -> Vec<Reference<'a>> {
     let mut refs = Vec::new();
     for node in doc.descendants().filter(|n| n.is_element()) {
@@ -69,6 +70,9 @@ fn references<'a>(
             .attributes()
             .filter(|a| a.namespace() == Some(book.class.rel()))
         {
+            if attr.name() == "embed" && verified_embeds.contains(&node.range().start) {
+                continue;
+            }
             let p = book.class.presentation();
             if book.input.app() == DocumentApp::Show
                 && node.ancestors().any(|n| {
@@ -147,7 +151,12 @@ enum Template {
     RemoveOverride,
 }
 
-fn types(book: &Opc<'_>, sheets: &BTreeMap<&str, &str>, template: Template) -> Result<String> {
+fn types(
+    book: &Opc<'_>,
+    sheets: &BTreeMap<&str, &str>,
+    template: Template,
+    media: &BTreeMap<String, &'static str>,
+) -> Result<String> {
     let doc = parse(book.xml(TYPES)?)?;
     let root = doc.root_element();
     let mut edits = Edits::default();
@@ -175,7 +184,20 @@ fn types(book: &Opc<'_>, sheets: &BTreeMap<&str, &str>, template: Template) -> R
     }
     let mut defaults = BTreeMap::new();
     let mut declared = BTreeSet::new();
+    let mut images = BTreeSet::new();
     for node in root.children().filter(|n| n.is_element()) {
+        if node.has_tag_name((NS, "Override"))
+            && let Some(path) = node.attribute("PartName").and_then(|s| s.strip_prefix('/'))
+            && let Some(kind) = media.get(path)
+        {
+            if !images.insert(path)
+                || doc.input_text()[node.range()] != super::override_xml(path, kind)?
+            {
+                return Err(Error::Unrepresentable);
+            }
+            edits.replace(node.range(), String::new());
+            continue;
+        }
         if node.has_tag_name((NS, "Default"))
             && let Some(ext) = node.attribute("Extension")
         {
@@ -198,6 +220,9 @@ fn types(book: &Opc<'_>, sheets: &BTreeMap<&str, &str>, template: Template) -> R
             }
             edits.replace(node.range(), String::new());
         }
+    }
+    if images.len() != media.len() {
+        return Err(Error::Unrepresentable);
     }
     for &path in sheets.keys() {
         if !declared.contains(path)
@@ -262,7 +287,9 @@ fn validate(book: &Opc<'_>, out: &Parts) -> Result<()> {
     let removed = delta(book, &next, &before, &after)?;
     let added = delta(&next, book, &after, &before)?;
     let table = book.input.app() == DocumentApp::Table;
-    if types(book, &removed, old_template)? != types(&next, &added, new_template)?
+    let pictures = super::picture::changes(book, &next, &before.editable)?;
+    if types(book, &removed, old_template, &BTreeMap::new())?
+        != types(&next, &added, new_template, &pictures.media)?
         || (table && relationships(book, &removed)? != relationships(&next, &added)?)
     {
         return Err(Error::Unrepresentable);
@@ -275,6 +302,7 @@ fn validate(book: &Opc<'_>, out: &Parts) -> Result<()> {
         if book.parts.unchanged(out, path)
             || path == TYPES
             || (table && path == rel_path)
+            || pictures.rels.contains(path)
             || removed.contains_key(path)
         {
             continue;
@@ -284,22 +312,27 @@ fn validate(book: &Opc<'_>, out: &Parts) -> Result<()> {
         }
         let old = parse(book.xml(path)?)?;
         let new = parse(next.xml(path)?)?;
+        let (old_embeds, new_embeds) = pictures.verified_embeds(path, book, &next, &old, &new)?;
         if references(
             &old,
             book,
             if path == book.main { &old_ids } else { &empty },
+            &old_embeds,
         ) != references(
             &new,
             &next,
             if path == book.main { &new_ids } else { &empty },
+            &new_embeds,
         ) {
             return Err(Error::Unrepresentable);
         }
     }
-    if out
-        .names()
-        .any(|path| !book.parts.contains(path) && !added.contains_key(path))
-    {
+    if out.names().any(|path| {
+        !book.parts.contains(path)
+            && !added.contains_key(path)
+            && !pictures.media.contains_key(path)
+            && !pictures.rels.contains(path)
+    }) {
         return Err(Error::Unrepresentable);
     }
     for (from, entries) in &book.links {

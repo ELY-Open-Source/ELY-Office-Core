@@ -4,7 +4,9 @@ mod caret;
 mod cpu;
 mod display;
 mod geometry;
+mod graphic;
 mod grid;
+mod image;
 mod viewport;
 
 use eoc_model::{ModelError, ObjectId};
@@ -17,7 +19,12 @@ pub use geometry::{
     DEFAULT_TILE_TWIPS, DevicePoint, DeviceRect, EMU_PER_LOGICAL_PX, EMU_PER_PT, EMU_PER_TWIP,
     MAX_EMU, Point, Rect, TWIPS_PER_INCH, TWIPS_PER_LOGICAL_PX,
 };
+pub use graphic::styled_ranges;
 pub use grid::Grid;
+pub use image::{
+    DecodedImage, ImageError, ImageFormat, ImageNotice, ImagePage, check_picture, decode_image,
+    decode_image_with_fonts, decode_picture, picture_data,
+};
 pub use viewport::Viewport;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +36,9 @@ pub struct Layout {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RenderError {
     Model(ModelError),
+    Image(ImageError),
+    Layout(eoc_text::LayoutError),
+    UnsupportedGlyph(u16),
     InvalidGeometry,
     InvalidGrid,
     InvalidSelection,
@@ -36,6 +46,18 @@ pub enum RenderError {
     UnsupportedObject(ObjectId),
     StaleFrame,
     ResourceLimit,
+}
+
+impl From<eoc_text::LayoutError> for RenderError {
+    fn from(error: eoc_text::LayoutError) -> Self {
+        Self::Layout(error)
+    }
+}
+
+impl From<ImageError> for RenderError {
+    fn from(error: ImageError) -> Self {
+        Self::Image(error)
+    }
 }
 
 impl From<ModelError> for RenderError {

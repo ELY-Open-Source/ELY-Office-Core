@@ -59,6 +59,13 @@ pub enum Error {
     Io(std::io::ErrorKind),
     Model(ModelError),
     Table(TableError),
+    Image(eoc_render::ImageError),
+}
+
+impl From<eoc_render::ImageError> for Error {
+    fn from(value: eoc_render::ImageError) -> Self {
+        Self::Image(value)
+    }
 }
 
 impl From<ModelError> for Error {
@@ -177,11 +184,11 @@ impl Package {
         }
         let after = snapshot.model();
         after.check_save()?;
-        if self.input.app() != DocumentApp::Doc {
-            for &id in after.order() {
-                if !after.text_formats(id)?.is_empty() {
-                    return Err(Error::Unrepresentable);
-                }
+        for &id in after.order() {
+            if after.drawing_style(id)?.is_some()
+                || (self.input.app() != DocumentApp::Doc && !after.text_formats(id)?.is_empty())
+            {
+                return Err(Error::Unrepresentable);
             }
         }
         if after.has_styles() {

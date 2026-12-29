@@ -1,0 +1,205 @@
+use crate::{Drawing, EditTarget, Model, ModelError, Object, ObjectId, Shape, SlideId};
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Segment {
+    Move([i64; 2]),
+    Line([i64; 2]),
+    Quadratic([i64; 2], [i64; 2]),
+    Cubic([i64; 2], [i64; 2], [i64; 2]),
+    Close,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VectorPath {
+    pub segments: Vec<Segment>,
+    pub even_odd: bool,
+}
+
+impl VectorPath {
+    fn validate(&self) -> Result<(), ModelError> {
+        let mut open = false;
+        let mut edge = false;
+        for segment in &self.segments {
+            match segment {
+                Segment::Move(_) => open = true,
+                _ if !open => return Err(ModelError::InvalidLocation),
+                Segment::Close => open = false,
+                _ => edge = true,
+            }
+        }
+        edge.then_some(()).ok_or(ModelError::InvalidLocation)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ColorStop {
+    pub offset: u32,
+    pub rgba: [u8; 4],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fill {
+    Solid([u8; 4]),
+    Linear {
+        angle: i32,
+        stops: Vec<ColorStop>,
+    },
+    Radial {
+        center: [i64; 2],
+        radius_emu: u64,
+        stops: Vec<ColorStop>,
+    },
+    Pattern {
+        rows: [u8; 8],
+        foreground: [u8; 4],
+        background: [u8; 4],
+        unit_emu: u64,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stroke {
+    pub width_emu: u64,
+    pub rgba: [u8; 4],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shadow {
+    pub offset_emu: [i64; 2],
+    pub blur_emu: u64,
+    pub rgba: [u8; 4],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DrawingStyle {
+    pub fill: Option<Fill>,
+    pub stroke: Option<Stroke>,
+    pub opacity: u8,
+    pub shadow: Option<Shadow>,
+    pub clip: Option<VectorPath>,
+    pub flip_x: bool,
+    pub flip_y: bool,
+    pub angle: i32,
+}
+
+impl Default for DrawingStyle {
+    fn default() -> Self {
+        Self {
+            fill: None,
+            stroke: None,
+            opacity: 255,
+            shadow: None,
+            clip: None,
+            flip_x: false,
+            flip_y: false,
+            angle: 0,
+        }
+    }
+}
+
+impl DrawingStyle {
+    fn validate(&self) -> Result<(), ModelError> {
+        if let Some(path) = &self.clip {
+            path.validate()?;
+        }
+        if self.stroke.is_some_and(|s| s.width_emu == 0) {
+            return Err(ModelError::InvalidLocation);
+        }
+        match &self.fill {
+            Some(Fill::Pattern { unit_emu: 0, .. } | Fill::Radial { radius_emu: 0, .. }) => {
+                Err(ModelError::InvalidLocation)
+            }
+            Some(Fill::Linear { stops, .. } | Fill::Radial { stops, .. })
+                if stops.len() < 2
+                    || stops.iter().any(|stop| stop.offset > 100_000)
+                    || stops.windows(2).any(|w| w[0].offset > w[1].offset) =>
+            {
+                Err(ModelError::InvalidLocation)
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+impl Model {
+    pub fn drawing_style(&self, id: ObjectId) -> Result<Option<&DrawingStyle>, ModelError> {
+        Ok(self.entry(id)?.drawing_style.as_deref())
+    }
+
+    pub fn set_drawing_style(
+        &mut self,
+        id: ObjectId,
+        style: DrawingStyle,
+    ) -> Result<(), ModelError> {
+        if !matches!(self.object(id)?, Object::Drawing(_)) {
+            return Err(ModelError::InvalidLocation);
+        }
+        style.validate()?;
+        self.check_edit_target(EditTarget::Object(id))?;
+        self.objects
+            .get_mut(&id)
+            .ok_or(ModelError::MissingObject(id))?
+            .drawing_style = (style != DrawingStyle::default()).then(|| Arc::new(style));
+        Ok(())
+    }
+
+    pub(super) fn check_graphic(
+        &self,
+        id: Option<ObjectId>,
+        shape: &Shape,
+        owner: Option<SlideId>,
+    ) -> Result<(), ModelError> {
+        match shape {
+            Shape::Path(p) => p.validate(),
+            Shape::Group(children) => {
+                if children.is_empty() {
+                    return Err(ModelError::InvalidLocation);
+                }
+                let mut stack = children.clone();
+                let mut seen = BTreeSet::new();
+                while let Some(member) = stack.pop() {
+                    if Some(member) == id {
+                        return Err(ModelError::SelfReference(member));
+                    }
+                    if !seen.insert(member) || self.slide_of(member)? != owner {
+                        return Err(ModelError::InvalidLocation);
+                    }
+                    if let Object::Drawing(Drawing {
+                        shape: Shape::Group(group),
+                        ..
+                    }) = self.object(member)?
+                    {
+                        stack.extend(group);
+                    }
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    pub fn insert_on_slide(
+        &mut self,
+        slide: SlideId,
+        drawing: Drawing,
+    ) -> Result<ObjectId, ModelError> {
+        let index = self
+            .slides()
+            .iter()
+            .position(|id| *id == slide)
+            .ok_or(ModelError::MissingSlide(slide))?;
+        let mut at = self.order.len();
+        if Some(slide) != self.deck.last() {
+            let later: BTreeSet<_> = self.slides()[index + 1..].iter().copied().collect();
+            for (i, &id) in self.order().iter().enumerate() {
+                if self.slide_of(id)?.is_some_and(|s| later.contains(&s)) {
+                    at = i;
+                    break;
+                }
+            }
+        }
+        self.insert_at(Object::Drawing(drawing), Some(slide), at)
+    }
+}

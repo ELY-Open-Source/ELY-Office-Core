@@ -1,4 +1,5 @@
 mod image;
+pub(crate) use image::{decode as decode_image_data, encode as encode_image_data};
 mod table;
 #[cfg(test)]
 mod tests;

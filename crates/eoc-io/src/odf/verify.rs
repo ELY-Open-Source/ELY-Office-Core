@@ -4,6 +4,7 @@ use roxmltree::Node;
 
 use super::{
     CONTENT, DRAW, INDEX, MANIFEST, MIME, OFFICE, TABLE, TEXT, XLINK, inspect, manifest_entry,
+    picture::Changes,
 };
 use crate::xml::{decode_uri, parse};
 use crate::{DocumentApp, Error, Input, Parts, Result};
@@ -145,10 +146,30 @@ fn preserved<'a>(root: Node<'a, '_>) -> BTreeMap<&'a str, usize> {
 }
 
 pub(super) fn check(before: &Parts, after: &Parts, app: DocumentApp) -> Result<()> {
-    if !before.names().eq(after.names())
-        || before
-            .names()
-            .any(|name| !matches!(name, MIME | INDEX | CONTENT) && !before.unchanged(after, name))
+    validate(before, after, app, None)
+}
+
+pub(super) fn pictures(
+    before: &Parts,
+    after: &Parts,
+    app: DocumentApp,
+    changes: &Changes,
+) -> Result<()> {
+    validate(before, after, app, Some(changes))
+}
+
+fn validate(
+    before: &Parts,
+    after: &Parts,
+    app: DocumentApp,
+    changes: Option<&Changes>,
+) -> Result<()> {
+    let added = changes.map_or(0, |c| c.media.len());
+    if after.entries().len() != before.entries().len() + added
+        || before.names().any(|name| {
+            !after.contains(name)
+                || (!matches!(name, MIME | INDEX | CONTENT) && !before.unchanged(after, name))
+        })
     {
         return Err(Error::Unrepresentable);
     }
@@ -160,10 +181,40 @@ pub(super) fn check(before: &Parts, after: &Parts, app: DocumentApp) -> Result<(
     if format.app() != app || output != Input::Document(format) {
         return Err(Error::Unrepresentable);
     }
-    same_manifest(before, after)?;
+    if let Some(changes) = changes {
+        for (name, media) in &changes.media {
+            if before.contains(name)
+                || !name.starts_with("Pictures/")
+                || after.bytes(name)? != media.bytes()
+            {
+                return Err(Error::Unrepresentable);
+            }
+        }
+        if changes.manifest(before, after.text(MIME)?)? != after.text(INDEX)? {
+            return Err(Error::Unrepresentable);
+        }
+    } else {
+        same_manifest(before, after)?;
+    }
     let left = parse(before.text(CONTENT)?)?;
     let right = parse(after.text(CONTENT)?)?;
-    if preserved(left.root_element()) != preserved(right.root_element()) {
+    let mut expected = preserved(left.root_element());
+    if let Some(changes) = changes {
+        for (value, &delta) in &changes.delta {
+            let count = expected
+                .get(value.as_str())
+                .copied()
+                .unwrap_or(0)
+                .checked_add_signed(delta)
+                .ok_or(Error::Unrepresentable)?;
+            if count == 0 {
+                expected.remove(value.as_str());
+            } else {
+                expected.insert(value.as_str(), count);
+            }
+        }
+    }
+    if expected != preserved(right.root_element()) {
         return Err(Error::Unrepresentable);
     }
     let old = anchors(left.root_element())?;

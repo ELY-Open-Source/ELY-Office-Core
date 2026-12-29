@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use eoc_model::{Model, ObjectId};
+use eoc_model::{Model, Object, ObjectId};
 use roxmltree::Node;
 
 use crate::odf::{OFFICE, TEXT};
@@ -83,24 +83,93 @@ fn ranges(body: Node<'_, '_>) -> Result<Vec<Range<usize>>> {
     Ok(ranges)
 }
 
-pub(crate) fn write<'a, 'i>(
+// A mixed paragraph and its retained drawings must travel as one unit.
+pub(crate) fn check_anchors(
+    before: &Model,
+    after: &Model,
+    attached: &BTreeMap<ObjectId, Vec<ObjectId>>,
+    removed: &mut BTreeSet<ObjectId>,
+    changed: &mut BTreeSet<ObjectId>,
+) -> Result<()> {
+    if attached.is_empty() {
+        return Ok(());
+    }
+    let positions: BTreeMap<_, _> = after
+        .order()
+        .iter()
+        .enumerate()
+        .map(|(n, &id)| (id, n))
+        .collect();
+    for (&owner, pictures) in attached {
+        let mut at = positions.get(&owner).copied();
+        for &id in pictures {
+            let Some(&index) = positions.get(&id) else {
+                removed.insert(id);
+                changed.insert(owner);
+                continue;
+            };
+            if at.map(|pos| pos + 1) != Some(index) {
+                return Err(Error::Unrepresentable);
+            }
+            at = Some(index);
+            if !matches!(
+                after.object(id)?,
+                Object::Drawing(eoc_model::Drawing {
+                    shape: eoc_model::Shape::Picture(_),
+                    ..
+                })
+            ) || after.object_style(id)?.is_some()
+                || !after.text_formats(id)?.is_empty()
+            {
+                return Err(Error::Unrepresentable);
+            }
+            if before.object(id)? != after.object(id)? {
+                changed.insert(owner);
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) struct Sequence<'m> {
+    pub model: &'m Model,
+    pub units: &'m [ObjectId],
+    pub changed: Option<&'m BTreeSet<ObjectId>>,
+}
+
+impl<'m> From<&'m Model> for Sequence<'m> {
+    fn from(model: &'m Model) -> Self {
+        Self {
+            model,
+            units: model.order(),
+            changed: None,
+        }
+    }
+}
+
+pub(crate) fn write<'a, 'i, 'm>(
     body: Node<'a, 'i>,
     terminal: Option<Node<'a, 'i>>,
     mut nodes: impl Iterator<Item = SourceParagraph<'a, 'i>>,
-    before: &Model,
-    after: &Model,
+    before: impl Into<Sequence<'m>>,
+    after: impl Into<Sequence<'m>>,
     edits: &mut Edits,
     mut render: impl FnMut(Option<(ObjectId, Node<'a, 'i>)>, ObjectId) -> Result<String>,
 ) -> Result<()> {
+    let original = before.into();
+    let target = after.into();
+    let (before, after) = (original.model, target.model);
     let changed = |id| -> Result<bool> {
-        Ok(before.object(id)? != after.object(id)?
+        Ok(target.changed.is_some_and(|set| set.contains(&id))
+            || before.object(id)? != after.object(id)?
             || before.text_edits(id) != after.text_edits(id)
-            || before.paragraph_format(id)? != after.paragraph_format(id)?
+            || (matches!(before.object(id)?, Object::Paragraph(_))
+                && before.paragraph_format(id)? != after.paragraph_format(id)?)
             || before.text_formats(id)? != after.text_formats(id)?)
     };
     let mut remaining = MAX_EXPANDED_BYTES;
-    if before.order() == after.order() {
-        for &id in before.order() {
+    if original.units == target.units {
+        for &id in original.units {
             let p = nodes.next().ok_or(Error::InvalidPackage)?.node;
             if changed(id)? {
                 let result = render(Some((id, p)), id)?;
@@ -118,7 +187,7 @@ pub(crate) fn write<'a, 'i>(
     let mut sources = BTreeMap::new();
     let mut previous_end = None;
     let mut group = 0;
-    for &id in before.order() {
+    for &id in original.units {
         let mut source = nodes.next().ok_or(Error::InvalidPackage)?;
         let span = source.node.range();
         let index = ranges.partition_point(|r| r.end <= span.start);
@@ -146,9 +215,9 @@ pub(crate) fn write<'a, 'i>(
         remaining = remaining.checked_sub(result.len()).ok_or(Error::Limit)?;
         Ok(result)
     };
-    let kept: BTreeSet<_> = after.order().iter().copied().collect();
-    let mut next = after.order().iter().copied().peekable();
-    for &id in before.order() {
+    let kept: BTreeSet<_> = target.units.iter().copied().collect();
+    let mut next = target.units.iter().copied().peekable();
+    for &id in original.units {
         let (group, slot) = &sources[&id];
         let span = slot.node.range();
         if !kept.contains(&id) {

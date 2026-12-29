@@ -27,6 +27,7 @@ pub enum Role {
     Image,
     Shape,
     Connector,
+    Group,
     Chart,
     Equation,
 }
@@ -154,7 +155,8 @@ impl Reader<'_> {
                 Shape::Picture(_) => Role::Image,
                 Shape::TextBox(_) => Role::TextBox,
                 Shape::Connector { .. } => Role::Connector,
-                Shape::Rectangle | Shape::Ellipse => Role::Shape,
+                Shape::Rectangle | Shape::Ellipse | Shape::Path(_) => Role::Shape,
+                Shape::Group(_) => Role::Group,
             },
             Object::Table(t) => Role::Table {
                 rows: t.rows(),

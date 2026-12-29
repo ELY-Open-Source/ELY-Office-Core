@@ -1,3 +1,4 @@
+mod pictures;
 mod properties;
 mod runs;
 
@@ -7,10 +8,10 @@ use std::sync::Arc;
 use eoc_model::{DiagnosticKind, Location, Model, Object, ObjectId};
 use roxmltree::Node;
 
-use super::{CONTENT, DRAW, OFFICE, SVG, TABLE, TEXT, XLINK, text};
+use super::{CONTENT, DRAW, OFFICE, SVG, TABLE, TEXT, XLINK, picture, text};
 use crate::word::order;
 use crate::xml::Edits;
-use crate::{Error, Result};
+use crate::{Error, Parts, Result};
 
 pub(super) use properties::write_properties;
 
@@ -61,7 +62,9 @@ pub(super) fn read(
     range: Range<usize>,
     model: &mut Model,
     remaining: &mut usize,
+    parts: &Parts,
 ) -> Result<()> {
+    let mut reader = picture::Reader::new(parts, body.document().root_element(), styles)?;
     let fonts = text::Fonts::new(body.document().root_element(), styles);
     let paragraphs = properties::Paragraphs::new(body.document().root_element());
     let targets = text::internal_targets(body);
@@ -84,10 +87,22 @@ pub(super) fn read(
         if !range.contains(&(index - 1)) {
             continue;
         }
+        let blocked = runs::intersects(&restricted, p);
+        let mut images = Vec::new();
+        for frame in pictures::frames(p) {
+            if let Some(drawing) = reader.read(frame, remaining)? {
+                images.push((frame, drawing));
+            }
+        }
+        let standalone = images.len() == 1 && pictures::standalone(p, images[0].0);
+        if standalone {
+            let (frame, drawing) = images.pop().ok_or(Error::InvalidPackage)?;
+            pictures::insert(model, frame, drawing, &reader, blocked)?;
+            continue;
+        }
         let limit = remaining
             .checked_sub(size_of::<Object>())
             .ok_or(Error::Limit)?;
-        let blocked = runs::intersects(&restricted, p);
         let styled = !blocked && runs::supported(p);
         let mut leaves = Vec::new();
         let (value, ranges) = text::read_with_nodes(p, limit, &fonts, |bytes| {
@@ -143,13 +158,21 @@ pub(super) fn read(
                 && text::broken_link(node, &targets)
             {
                 model.report(DiagnosticKind::BrokenLink, location(node, Some(id)))?;
-            } else if unsupported(node) && !editable {
+            } else if unsupported(node)
+                && !editable
+                && !images
+                    .iter()
+                    .any(|(frame, _)| node.parent_element() == Some(*frame))
+            {
                 opaque = true;
                 model.report(DiagnosticKind::UnsupportedObject, location(node, Some(id)))?;
             }
         }
         if !opaque && !editable {
             model.report(DiagnosticKind::UnsupportedObject, location(p, Some(id)))?;
+        }
+        for (frame, drawing) in images {
+            pictures::insert(model, frame, drawing, &reader, blocked)?;
         }
     }
     Ok(())
@@ -200,7 +223,7 @@ fn segments<'a, 'i>(p: Node<'a, 'i>, value: &str) -> Result<Option<Vec<Segment<'
             } else {
                 1
             }
-        } else if node.is_comment() || extension(node) {
+        } else if node.is_comment() || extension(node) || pictures::is_frame(node) {
             continue;
         } else {
             return Ok(None);
@@ -274,7 +297,12 @@ pub(super) fn write(
     before: &Model,
     after: &Model,
     edits: &mut Edits,
-) -> Result<()> {
+    parts: &Parts,
+    out: &mut Parts,
+) -> Result<Option<(picture::Changes, Vec<ObjectId>)>> {
+    if picture::present(before)? || picture::present(after)? {
+        return pictures::write(body, before, after, edits, parts, out).map(Some);
+    }
     let structural = before.order() != after.order();
     let restricted = runs::restricted(body);
     let nodes = units(body).map(|node| order::SourceParagraph {
@@ -290,22 +318,35 @@ pub(super) fn write(
         repeatable: structural && repeatable(node),
     });
     order::write(body, None, nodes, before, after, edits, |origin, id| {
-        let value = paragraph(after, id)?;
         let Some((source_id, node)) = origin else {
-            return text::paragraph(value);
+            return text::paragraph(paragraph(after, id)?);
         };
-        let old = paragraph(before, source_id)?;
-        let mapped = after.text_edits(id);
-        if old == value && (mapped.is_none() || before.text_edits(source_id) == mapped) {
-            return Ok(node.document().input_text()[node.range()].to_owned());
-        }
-        if runs::intersects(&restricted, node) {
-            return Err(Error::Unrepresentable);
-        }
         let mut local = Edits::default();
-        update(node, old, value, mapped, &mut local)?;
+        patch(before, after, source_id, id, node, &restricted, &mut local)?;
         local.apply_node(node)
-    })
+    })?;
+    Ok(None)
+}
+
+fn patch(
+    before: &Model,
+    after: &Model,
+    source_id: ObjectId,
+    id: ObjectId,
+    node: Node<'_, '_>,
+    restricted: &[Range<usize>],
+    edits: &mut Edits,
+) -> Result<()> {
+    let value = paragraph(after, id)?;
+    let old = paragraph(before, source_id)?;
+    let mapped = after.text_edits(id);
+    if old == value && (mapped.is_none() || before.text_edits(source_id) == mapped) {
+        return Ok(());
+    }
+    if runs::intersects(restricted, node) {
+        return Err(Error::Unrepresentable);
+    }
+    update(node, old, value, mapped, edits)
 }
 
 #[cfg(test)]

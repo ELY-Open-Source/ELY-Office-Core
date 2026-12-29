@@ -127,6 +127,22 @@ impl Transaction<'_> {
         self.0
     }
 
+    pub fn set_drawing_style(
+        &mut self,
+        id: ObjectId,
+        style: crate::DrawingStyle,
+    ) -> Result<(), ModelError> {
+        self.0.set_drawing_style(id, style)
+    }
+
+    pub fn insert_on_slide(
+        &mut self,
+        slide: SlideId,
+        drawing: crate::Drawing,
+    ) -> Result<ObjectId, ModelError> {
+        self.0.insert_on_slide(slide, drawing)
+    }
+
     pub fn insert(&mut self, object: Object) -> Result<ObjectId, ModelError> {
         self.0.insert(object)
     }

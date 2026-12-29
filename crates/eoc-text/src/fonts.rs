@@ -217,6 +217,14 @@ impl Fonts {
     }
 
     pub fn bytes(&self, id: FontId) -> Result<&[u8], LayoutError> {
+        Ok(self.source(id)?.as_ref())
+    }
+
+    pub fn shared_bytes(&self, id: FontId) -> Result<Arc<[u8]>, LayoutError> {
+        self.source(id).cloned()
+    }
+
+    fn source(&self, id: FontId) -> Result<&Arc<[u8]>, LayoutError> {
         let source = &self
             .records
             .get(&id)
@@ -267,7 +275,7 @@ impl Fonts {
         Ok(())
     }
 
-    pub(crate) fn candidates(
+    pub fn candidates(
         &self,
         families: &[String],
         style: FontStyle,

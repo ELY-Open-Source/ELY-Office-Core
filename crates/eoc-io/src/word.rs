@@ -1,6 +1,7 @@
 pub(crate) mod diagnostics;
 mod fonts;
 pub(crate) mod order;
+mod picture;
 mod properties;
 mod runs;
 
@@ -37,6 +38,8 @@ pub(crate) fn read(
     let body = body(doc.root_element(), book.class)?;
     let w = book.class.word();
     let index = diagnostics::Index::new(book, body, model)?;
+    let fields = runs::fields(body, w);
+    let mut images = std::collections::BTreeMap::new();
     let sheet = book.styles()?;
     let fonts = fonts::Styles::new(sheet.as_ref().map(|doc| doc.root_element()), w);
     let mut total: usize = 0;
@@ -49,18 +52,25 @@ pub(crate) fn read(
         }
         if range.contains(&total) {
             book.load_images(book.main, p)?;
-            let Paragraph { text, segments } = collect(p, w)?;
-            *remaining = remaining
-                .checked_sub(text.len() + size_of::<Object>())
-                .ok_or(Error::Limit)?;
-            let id = model.insert(Object::Paragraph(text))?;
-            let format = properties::paragraph(p, w);
-            if format != Default::default() {
-                model.set_paragraph_format(id, format)?;
+            let frames = picture::frames(p, book.class, &fields)?;
+            if !picture::standalone(p, &frames) {
+                let Paragraph { text, segments } = collect(p, w)?;
+                *remaining = remaining
+                    .checked_sub(text.len() + size_of::<Object>())
+                    .ok_or(Error::Limit)?;
+                let id = model.insert(Object::Paragraph(text))?;
+                let format = properties::paragraph(p, w);
+                if format != Default::default() {
+                    model.set_paragraph_format(id, format)?;
+                }
+                runs::record(model, id, &segments, remaining)?;
+                index.paragraph(book, model, p, id, &frames)?;
+                fonts.record(model, id, p, &segments, w)?;
             }
-            runs::record(model, id, &segments, remaining)?;
-            index.paragraph(book, model, p, id)?;
-            fonts.record(model, id, p, &segments, w)?;
+            for frame in frames {
+                let id = model.insert(frame.read(book, &mut images, remaining)?)?;
+                index.picture(book, model, frame.node, id)?;
+            }
         }
         total += 1;
     }
@@ -94,7 +104,7 @@ fn blocks<'a, 'i>(body: Node<'a, 'i>, w: &'static str) -> impl Iterator<Item = N
 
 pub(crate) fn write(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Parts) -> Result<()> {
     let original = book.xml(book.main)?;
-    let updated = encode(original, book.class, before, after)?;
+    let updated = encode(book, before, after, out)?;
     if updated != original {
         out.set(book.main, updated)?;
     }
@@ -479,7 +489,9 @@ fn anchored(p: Node<'_, '_>, w: &str) -> bool {
     })
 }
 
-fn encode(source: &str, class: Conformance, before: &Model, after: &Model) -> Result<String> {
+fn encode(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Parts) -> Result<String> {
+    let source = book.xml(book.main)?;
+    let class = book.class;
     let doc = xml::parse(source)?;
     let body = body(doc.root_element(), class)?;
     let w = class.word();
@@ -487,22 +499,28 @@ fn encode(source: &str, class: Conformance, before: &Model, after: &Model) -> Re
     let structural = before.order() != after.order();
     let mut format_changed = false;
     let fields = runs::fields(body, w);
+    let layout = picture::Layout::new(body, class, before, after, &fields)?;
+    let mut pictures = picture::Writer::new(book, out, before, after, doc.root_element());
     let nodes = blocks(body, w)
         .filter(|n| n.has_tag_name((w, "p")))
-        .map(|node| order::SourceParagraph {
+        .enumerate()
+        .map(|(index, node)| order::SourceParagraph {
             node,
             fixed: structural && anchored(node, w),
-            repeatable: structural && repeatable(node, w),
+            repeatable: structural && (layout.repeatable(index) || repeatable(node, w)),
         });
     let terminal = xml::children(body).find(|n| n.has_tag_name((w, "sectPr")));
     order::write(
         body,
         terminal,
         nodes,
-        before,
-        after,
+        layout.original(before),
+        layout.updated(after),
         &mut edits,
         |origin, id| {
+            if matches!(after.object(id)?, Object::Drawing(_)) {
+                return pictures.standalone(&layout, origin, id);
+            }
             let value = model_text(after, id)?;
             let previous = match origin {
                 Some((source_id, _)) => before.paragraph_format(source_id)?,
@@ -515,8 +533,10 @@ fn encode(source: &str, class: Conformance, before: &Model, after: &Model) -> Re
             };
             let original = model_text(before, source_id)?;
             let ranges = after.text_edits(id);
+            let mut local = Edits::default();
+            pictures.paragraph(&layout, source_id, &mut local)?;
             if original == value && ranges.is_none_or(|runs| runs.iter().all(|(a, b)| a == b)) {
-                return Ok(source[node.range()].to_owned());
+                return local.apply_node(node);
             }
             let index = fields.partition_point(|r| r.end <= node.range().start);
             if fields
@@ -525,14 +545,13 @@ fn encode(source: &str, class: Conformance, before: &Model, after: &Model) -> Re
             {
                 return Err(Error::Unrepresentable);
             }
-            let mut local = Edits::default();
             update(node, w, original, value, ranges, &mut local)?;
             local.apply_node(node)
         },
     )?;
     let text = edits.apply(source)?;
     if format_changed {
-        properties::write(&text, class, after)
+        properties::write(&text, class, after, &layout.target)
     } else {
         Ok(text)
     }
@@ -567,7 +586,14 @@ mod tests {
         let doc = Document::new(load(source, class)?)?;
         let before = doc.snapshot()?;
         let after = doc.edit(before.version(), |tx| apply(tx, before.model().order()))?;
-        encode(source, class, before.model(), after.model())
+        let mut parts = crate::opc::blank(crate::DocumentApp::Doc, class)?;
+        parts.set("word/document.xml", source.to_owned())?;
+        encode(
+            &Opc::open(&parts)?,
+            before.model(),
+            after.model(),
+            &mut parts.clone(),
+        )
     }
 
     fn check(source: &str, class: Conformance, values: &[&str]) -> Result<()> {

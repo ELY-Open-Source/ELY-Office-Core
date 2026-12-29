@@ -117,7 +117,7 @@ impl Viewport {
         self.height
     }
 
-    fn ratio(self) -> f64 {
+    pub(crate) fn ratio(self) -> f64 {
         self.zoom * self.system_scale
     }
 

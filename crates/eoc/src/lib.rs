@@ -253,13 +253,24 @@ impl<'a> Session<'a> {
         viewport: Viewport,
         draws: &[Draw],
     ) -> Result<DisplayList, RenderError> {
+        self.frame_with_fonts(view, viewport, draws, &mut text::Fonts::default())
+    }
+
+    pub fn frame_with_fonts(
+        &self,
+        view: &mut View,
+        viewport: Viewport,
+        draws: &[Draw],
+        fonts: &mut text::Fonts,
+    ) -> Result<DisplayList, RenderError> {
         let bound = self.bind_view(view)?;
-        let list = DisplayList::new(
+        let list = DisplayList::with_fonts(
             bound.snapshot(),
             bound.resources,
             bound.layout,
             viewport,
             draws,
+            fonts,
         )?;
         view.frame = Some(list.key());
         Ok(list)

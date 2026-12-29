@@ -314,7 +314,7 @@ fn direct_and_inherited_styles_shape_without_replacing_a_missing_declaration() -
             value: 100.,
         },
     ];
-    let applied = ranges(&base, model.layout_formats(target)?);
+    let applied = styled_ranges(&base, model.layout_formats(target)?);
     assert_eq!(applied.len(), 2);
     assert_eq!(applied[0].bytes, 0..3);
     assert_eq!(applied[0].style.style.weight, 400);

@@ -159,7 +159,7 @@ impl Model {
         Ok(self.entry(id)?.slide)
     }
 
-    fn page_objects(&self) -> Result<BTreeMap<SlideId, Vec<ObjectId>>, ModelError> {
+    pub fn page_objects(&self) -> Result<BTreeMap<SlideId, Vec<ObjectId>>, ModelError> {
         let mut pages = BTreeMap::new();
         let mut order = self.order.iter().copied().peekable();
         for &slide in self.slides() {

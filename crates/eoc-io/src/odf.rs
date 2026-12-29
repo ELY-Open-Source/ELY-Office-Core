@@ -1,6 +1,7 @@
 pub(crate) mod clean;
 mod fonts;
 pub(crate) mod pages;
+mod picture;
 pub(crate) mod sheet;
 pub(crate) mod slides;
 #[cfg(test)]
@@ -313,6 +314,12 @@ fn load_images(parts: &Parts, unit: Node<'_, '_>) -> Result<()> {
         .descendants()
         .filter(|n| n.has_tag_name((DRAW, "image")))
     {
+        if node
+            .ancestors()
+            .any(|n| n.has_attribute(("http://www.w3.org/XML/1998/namespace", "base")))
+        {
+            continue;
+        }
         if let Some(href) = node.attribute((XLINK, "href"))
             && let Some(path) = image_path(href)?
         {
@@ -323,7 +330,19 @@ fn load_images(parts: &Parts, unit: Node<'_, '_>) -> Result<()> {
 }
 
 fn uses_styles(unit: Node<'_, '_>) -> bool {
+    let paragraph = unit.tag_name().namespace() == Some(TEXT);
     unit.descendants().any(|node| {
+        // An unnamed picture can inherit cropping and protection from the default graphic style.
+        if paragraph
+            && node.has_tag_name((DRAW, "frame"))
+            && node.has_attribute((SVG, "width"))
+            && node.has_attribute((SVG, "height"))
+            && node
+                .children()
+                .any(|child| child.has_tag_name((DRAW, "image")))
+        {
+            return true;
+        }
         node.attributes().any(|attr| {
             matches!(
                 attr.namespace(),
@@ -431,14 +450,14 @@ pub(super) fn read_range(
     };
     let styles = sheet.as_ref().map(Document::root_element);
     match app {
-        DocumentApp::Doc => word::read(body, styles, range, model, remaining)?,
+        DocumentApp::Doc => word::read(body, styles, range, model, remaining, parts)?,
         DocumentApp::Table => {
             let fonts = text::Fonts::new(root, styles);
             for node in units(body, app).take(range.end).skip(range.start) {
                 sheet::read(node, model, remaining, &fonts)?;
             }
         }
-        DocumentApp::Show => slides::read(body, styles, range, model, remaining)?,
+        DocumentApp::Show => slides::read(body, styles, range, model, remaining, parts)?,
     }
     Ok(total)
 }
@@ -479,9 +498,32 @@ pub(super) fn write(
     let tree = parse(original)?;
     let body = body(tree.root_element(), app)?;
     let mut edits = Edits::default();
+    let mut pictures = None;
+    let mut doc_units = None;
     match app {
-        DocumentApp::Doc => word::write(body, before, after, &mut edits)?,
+        DocumentApp::Doc => {
+            if let Some((changes, units)) =
+                word::write(body, before, after, &mut edits, parts, out)?
+            {
+                pictures = Some(changes);
+                doc_units = Some(units);
+            }
+        }
         DocumentApp::Table => sheet::write(body, before, after, &mut edits, parts)?,
+        DocumentApp::Show if picture::present(before)? || picture::present(after)? => {
+            let root = tree.root_element();
+            let version = root
+                .attribute((OFFICE, "version"))
+                .ok_or(Error::InvalidPackage)?;
+            let sheet = parts
+                .contains(STYLES)
+                .then(|| styles(parts, version))
+                .transpose()?;
+            let mut writer =
+                picture::Writer::new(parts, out, root, sheet.as_ref().map(Document::root_element))?;
+            slides::pictures::write(body, before, after, &mut edits, &mut writer)?;
+            pictures = Some(writer.finish(&mut edits)?);
+        }
         DocumentApp::Show => slides::write(body, before, after, &mut edits)?,
     }
     let root = tree.root_element();
@@ -504,11 +546,19 @@ pub(super) fn write(
         content.insert_str(at, &format!(r#"xmlns:{prefix}="{LOEXT}" "#));
     }
     out.set(CONTENT, content)?;
-    if before.order() != after.order() {
+    if let Some(changes) = pictures {
+        verify::pictures(parts, out, app, &changes)?;
+    } else if before.order() != after.order() {
         verify::check(parts, out, app)?;
     }
     if app == DocumentApp::Doc {
-        word::write_properties(parts, before, after, out)?;
+        word::write_properties(
+            parts,
+            before,
+            after,
+            out,
+            doc_units.as_deref().unwrap_or(after.order()),
+        )?;
     }
     Ok(())
 }

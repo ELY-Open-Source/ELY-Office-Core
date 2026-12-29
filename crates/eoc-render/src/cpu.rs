@@ -65,7 +65,7 @@ fn clip(area: DeviceRect, bounds: DeviceRect) -> Option<(Range<u32>, Range<u32>)
     Some((x, y))
 }
 
-fn source_over(dst: &mut [u8; 4], [r, g, b, a]: [u8; 4]) {
+pub(crate) fn source_over(dst: &mut [u8; 4], [r, g, b, a]: [u8; 4]) {
     if a == 255 {
         *dst = [r, g, b, a];
         return;
@@ -81,15 +81,14 @@ impl DisplayList {
     pub fn paint(&self, area: DeviceRect, byte_limit: usize) -> Result<CpuTile, RenderError> {
         let viewport = self.key.viewport;
         let mut pixels = allocate(area, viewport.width(), viewport.height(), byte_limit)?;
-        for command in &self.commands {
+        for (command, ink) in self.commands.iter().zip(&self.inks) {
             let Some(bounds) = command.device_bounds(viewport) else {
                 continue;
             };
             let Some((columns, rows)) = clip(area, bounds) else {
                 continue;
             };
-            let rgba = command.rgba();
-            if rgba[3] == 0 {
+            if command.rgba()[3] == 0 {
                 continue;
             }
             let left = (columns.start - area.x) as usize;
@@ -98,9 +97,11 @@ impl DisplayList {
                 let row = &mut pixels[offset..offset + columns.len()];
                 let center_y = f64::from(y) + 0.5;
                 for (x, pixel) in columns.clone().zip(row) {
-                    if command.contains(viewport.sample(f64::from(x) + 0.5, center_y)) {
-                        source_over(pixel, rgba);
-                    }
+                    ink.paint(
+                        command,
+                        viewport.sample(f64::from(x) + 0.5, center_y),
+                        pixel,
+                    );
                 }
             }
         }

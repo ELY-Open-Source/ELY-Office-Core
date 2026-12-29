@@ -47,6 +47,22 @@ impl Conformance {
         }
     }
 
+    pub(crate) fn picture(self) -> &'static str {
+        match self {
+            Self::Transitional => "http://schemas.openxmlformats.org/drawingml/2006/picture",
+            Self::Strict => "http://purl.oclc.org/ooxml/drawingml/picture",
+        }
+    }
+
+    pub(crate) fn word_drawing(self) -> &'static str {
+        match self {
+            Self::Transitional => {
+                "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+            }
+            Self::Strict => "http://purl.oclc.org/ooxml/drawingml/wordprocessingDrawing",
+        }
+    }
+
     pub(crate) fn rel(self) -> &'static str {
         match self {
             Self::Transitional => {

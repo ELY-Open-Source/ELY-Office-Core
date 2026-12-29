@@ -34,6 +34,7 @@ impl ChangeSet {
                 let old = &before.objects[id];
                 let new = &after.objects[id];
                 old.style != new.style
+                    || old.drawing_style != new.drawing_style
                     || match (old.object.as_ref(), new.object.as_ref()) {
                         (Object::Paragraph(_), Object::Paragraph(_)) => false,
                         (Object::Table(a), Object::Table(b)) => {
@@ -55,6 +56,7 @@ impl ChangeSet {
                                 || !matches!(
                                     (&a.shape, &b.shape),
                                     (crate::Shape::TextBox(_), crate::Shape::TextBox(_))
+                                        | (crate::Shape::Picture(_), crate::Shape::Picture(_))
                                 )
                         }
                         _ => true,

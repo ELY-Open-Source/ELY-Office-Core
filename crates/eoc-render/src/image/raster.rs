@@ -1,0 +1,117 @@
+mod bmp;
+mod frames;
+
+#[cfg(test)]
+mod tests;
+
+use std::io::Cursor;
+
+use ::image::codecs::{jpeg::JpegDecoder, webp::WebPDecoder};
+use ::image::{DynamicImage, ImageDecoder, Limits};
+
+use super::{ImageError, ImageFormat, ImagePage, MAX_PIXEL_BYTES, pixel_bytes};
+
+pub(super) fn decode(data: &[u8], format: ImageFormat) -> Result<ImagePage, ImageError> {
+    if data.len() > MAX_PIXEL_BYTES {
+        return Err(ImageError::ResourceLimit);
+    }
+    match format {
+        ImageFormat::Png => frames::png(data),
+        ImageFormat::Gif => frames::gif(data),
+        ImageFormat::Bmp => bmp::decode(data),
+        ImageFormat::Jpeg => {
+            if !data.windows(2).rev().any(|bytes| bytes == [0xff, 0xd9]) {
+                return Err(ImageError::InvalidData);
+            }
+            pixels(JpegDecoder::new(Cursor::new(data)).map_err(codec_error)?)
+        }
+        ImageFormat::WebP => webp(data),
+        _ => Err(ImageError::Unsupported),
+    }
+}
+
+fn webp(data: &[u8]) -> Result<ImagePage, ImageError> {
+    let size = u32::from_le_bytes(field(data, 4)?) as usize;
+    let end = size.checked_add(8).ok_or(ImageError::InvalidData)?;
+    let riff = data.get(..end).ok_or(ImageError::InvalidData)?;
+    let mut chunks = riff.get(12..).ok_or(ImageError::InvalidData)?;
+    while !chunks.is_empty() {
+        let (tag, content) = webp_chunk(&mut chunks)?;
+        if &tag == b"ANMF" {
+            let mut frame = content.get(16..).ok_or(ImageError::InvalidData)?;
+            while !frame.is_empty() {
+                let (tag, _) = webp_chunk(&mut frame)?;
+                if !matches!(&tag, b"ALPH" | b"VP8 " | b"VP8L") {
+                    return Err(ImageError::InvalidData);
+                }
+            }
+        }
+    }
+    pixels(WebPDecoder::new(Cursor::new(riff)).map_err(codec_error)?)
+}
+
+fn webp_chunk<'a>(data: &mut &'a [u8]) -> Result<([u8; 4], &'a [u8]), ImageError> {
+    let tag = field(data, 0)?;
+    let size = u32::from_le_bytes(field(data, 4)?) as usize;
+    let end = size.checked_add(8).ok_or(ImageError::InvalidData)?;
+    let content = data.get(8..end).ok_or(ImageError::InvalidData)?;
+    *data = data.get(end + size % 2..).ok_or(ImageError::InvalidData)?;
+    Ok((tag, content))
+}
+
+fn pixels(mut decoder: impl ImageDecoder) -> Result<ImagePage, ImageError> {
+    let (width, height) = decoder.dimensions();
+    pixel_bytes(width, height)?;
+    let mut limits = Limits::default();
+    limits.max_alloc = Some(MAX_PIXEL_BYTES as u64);
+    limits.reserve(decoder.total_bytes()).map_err(codec_error)?;
+    decoder.set_limits(limits).map_err(codec_error)?;
+    let orientation = decoder.orientation().map_err(codec_error)?;
+    let mut image = DynamicImage::from_decoder(decoder).map_err(codec_error)?;
+    image.apply_orientation(orientation);
+    let rgba = image.into_rgba8();
+    Ok(ImagePage {
+        width: rgba.width(),
+        height: rgba.height(),
+        rgba: rgba.into_raw(),
+    })
+}
+
+fn codec_error(error: ::image::ImageError) -> ImageError {
+    match error {
+        ::image::ImageError::Limits(_) => ImageError::ResourceLimit,
+        ::image::ImageError::Unsupported(_) => ImageError::Unsupported,
+        _ => ImageError::InvalidData,
+    }
+}
+
+fn field<const N: usize>(data: &[u8], offset: usize) -> Result<[u8; N], ImageError> {
+    data.get(offset..)
+        .and_then(|tail| tail.first_chunk())
+        .copied()
+        .ok_or(ImageError::InvalidData)
+}
+
+fn canvas(width: u32, height: u32) -> Result<ImagePage, ImageError> {
+    let len = pixel_bytes(width, height)?;
+    let mut rgba = Vec::new();
+    rgba.try_reserve_exact(len)
+        .map_err(|_| ImageError::ResourceLimit)?;
+    rgba.resize(len, 0);
+    Ok(ImagePage {
+        width,
+        height,
+        rgba,
+    })
+}
+
+fn packed_index(row: &[u8], x: usize, bits: usize) -> usize {
+    let bit = x * bits;
+    let shift = 8 - bits - bit % 8;
+    (usize::from(row[bit / 8]) >> shift) & ((1 << bits) - 1)
+}
+
+fn color(palette: &[[u8; 3]], index: usize, alpha: u8) -> Result<[u8; 4], ImageError> {
+    let &[r, g, b] = palette.get(index).ok_or(ImageError::InvalidData)?;
+    Ok([r, g, b, alpha])
+}

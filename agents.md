@@ -43,6 +43,9 @@
 - 进程内 SDK 不启动服务。进程隔离用 `eoc_worker::Worker::start` 启动同一构建的 `eoc-worker`。首次握手使用继承的专用通道。禁止把访问令牌写入参数、环境或日志。Windows 用本机命名管道，Unix 用匿名套接字对。系统随机源用 `getrandom`。系统接口分别用 `windows-sys` 和 `libc`。随产物保留[对应许可](licenses/)。
 - 需要登录预启动时，同一宿主会话共享一个 `eoc_worker::IdlePool`。宿主提供物理内存字节数、已装应用与最近使用记录。低于 4 GiB 不预留，4 至 8 GiB 只给最近使用的已装应用，超过 8 GiB 每款已装应用至多一个。独立包不写登录项。
 - 宿主在后台运行 `login` 和 `first_screen` 返回的 `IdleStart`。打开时直接调用 `open`。首屏可用后通知一次。空闲进程降低调度优先级，自检通过后才可接管。活动进程退出用 `shutdown`，不放回池中。内存压力、注销、升级和卸载调用 `reclaim`。压力解除后调用 `clear_pressure`。升级后按新构建重新初始化。
+- 绘图沿用 `Drawing`、`Shape` 和对象 ID。用 `set_drawing_style` 编辑填充、线条、透明度、阴影、翻转和局部裁剪。按模型顺序提交 `Draw`。组合只提交外层对象，子对象按成员顺序绘制。文字框和含文字的 SVG 用 `Session::frame_with_fonts`，显式传入当前文档的字体集合。
+- 图片用 `eoc::render::picture_data` 从原字节核对格式和尺寸。`Draw::PicturePage` 按零起点选 TIFF 页。每帧检查 `DisplayList::notices`，宿主按对象显示 `PageSubset` 的当前页和总页数，页号从 1 起。保存时保留原图所有目录。DOCX、ODT、PPTX、ODP 沿用包内关系，换图分离共享资源，不能解引用外部地址。
+- CPU 路径和字形轮廓用 `tiny-skia` 0.12.0。SVG 用 `resvg` 0.51.0，禁脚本和外部加载。位图用 `image` 0.25.10、`png` 0.18.1、`gif` 0.14.2 和 `tiff` 0.11.3。单幅 RGBA8 和单帧绘图纹理各限 256 MiB。随产物保留[许可和声明](licenses/)。
 - `eoc-render` 定义布局尺寸、文档 EMU 与设备坐标、命中和 CPU 图块。SDK 通过 `eoc::render` 公开。绘制与命中使用同一视口。用 `Session::frame` 为视图生成指令，发布图块前用 `Session::check_frame` 核对版本和请求代次。图块按全局设备像素中心采样，输出预乘 sRGB RGBA8。
 - 文档应用用 `Instance::start` 从宿主的 `IdlePool` 接管或启动一个活动进程。同实例的每份文档用 `open` 分配独立会话。用 `enqueue` 和 `run_next` 轮转处理请求。发布前核对 `is_current`，关闭时核对取消的票据。独立批处理用 `Start::Batch`，不进空闲池。
 - 实例在进程外保留每份文档最后一次确认的写入和内存快照。退出时用 `take_affected` 取受影响的会话、修订、未发出的票据及结果未知的写入。用 `begin_recovery` 和 `finish_recovery` 逐份恢复。隔离的文档须显式 `retry`。不自动重发写入。进程内存快照不代替持久化恢复点。

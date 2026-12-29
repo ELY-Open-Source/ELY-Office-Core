@@ -1,6 +1,7 @@
 pub(crate) mod clean;
 mod fonts;
 pub(crate) mod pages;
+pub(crate) mod picture;
 pub(crate) mod relationship;
 mod reservation;
 mod sheet_refs;
@@ -437,8 +438,25 @@ impl<'a> Opc<'a> {
         if self.input.app() == DocumentApp::Show {
             slide_refs::check(self, out)?;
         }
-        if before.order() != after.order() {
+        let structural = before.order() != after.order();
+        let mut verify_assets = structural;
+        if !structural && self.input.app() != DocumentApp::Table {
+            for &id in after.order() {
+                if let eoc_model::Object::Drawing(eoc_model::Drawing {
+                    shape: eoc_model::Shape::Picture(_),
+                    ..
+                }) = after.object(id)?
+                    && before.object(id)? != after.object(id)?
+                {
+                    verify_assets = true;
+                    break;
+                }
+            }
+        }
+        if verify_assets {
             verify::check(self, out)?;
+        }
+        if structural {
             match self.input.app() {
                 DocumentApp::Doc => word_refs::check(self, out)?,
                 DocumentApp::Table => sheet_refs::check(self, out, before, after)?,

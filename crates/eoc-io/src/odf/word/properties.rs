@@ -689,7 +689,7 @@ fn patch_paragraph<'a, 'i>(
     attributes(p, TEXT, "text", &changes, edits)
 }
 
-fn verify(source: &str, after: &Model, touched: &[usize]) -> Result<()> {
+fn verify(source: &str, after: &Model, touched: &[usize], ids: &[ObjectId]) -> Result<()> {
     let doc = xml::parse(source)?;
     let root = doc.root_element();
     let paragraphs = Paragraphs::new(root);
@@ -697,7 +697,7 @@ fn verify(source: &str, after: &Model, touched: &[usize]) -> Result<()> {
     let mut targets = touched.iter().copied().peekable();
     for (index, p) in units(body).enumerate() {
         if targets.next_if_eq(&index).is_some() {
-            let id = after.order()[index];
+            let id = ids[index];
             let value = paragraph(after, id)?;
             if paragraphs.read(p) != after.paragraph_format(id)?
                 || text::read(p, value.len())? != value
@@ -718,10 +718,13 @@ pub(in crate::odf) fn write_properties(
     before: &Model,
     after: &Model,
     out: &mut Parts,
+    ids: &[ObjectId],
 ) -> Result<()> {
     let mut touched = Vec::new();
-    for (index, &id) in after.order().iter().enumerate() {
-        if changed(before, after, id)? {
+    for (index, &id) in ids.iter().enumerate() {
+        if matches!(after.object(id)?, eoc_model::Object::Paragraph(_))
+            && changed(before, after, id)?
+        {
             touched.try_reserve(1).map_err(|_| Error::Limit)?;
             touched.push(index);
         }
@@ -749,7 +752,7 @@ pub(in crate::odf) fn write_properties(
         if runs::intersects(&restricted, p) || protected(p)? {
             return Err(Error::Unrepresentable);
         }
-        let id = after.order()[index];
+        let id = ids[index];
         patch_paragraph(p, after.paragraph_format(id)?, &mut styles, &mut edits)?;
         let formats = after.text_formats(id)?;
         if !formats.is_empty() {
@@ -761,7 +764,7 @@ pub(in crate::odf) fn write_properties(
     }
     styles.finish(&mut edits)?;
     let content = edits.apply(source)?;
-    verify(&content, after, &touched)?;
+    verify(&content, after, &touched, ids)?;
     out.set(CONTENT, content)
 }
 

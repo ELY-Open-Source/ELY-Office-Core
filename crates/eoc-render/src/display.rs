@@ -1,6 +1,9 @@
+use crate::ImageNotice;
 use crate::geometry::Rotation;
+use crate::graphic::{Builder, Ink};
 use crate::{DevicePoint, DeviceRect, Layout, Point, Rect, RenderError, Viewport};
-use eoc_model::{ModelError, Object, ObjectId, Shape, Snapshot, Version};
+use eoc_model::{ModelError, ObjectId, Snapshot, Version};
+use eoc_text::Fonts;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_FRAME: AtomicU64 = AtomicU64::new(1);
@@ -41,6 +44,12 @@ pub enum Draw {
         angle: i32,
         rgba: [u8; 4],
     },
+    PicturePage {
+        id: ObjectId,
+        page_index: u32,
+        angle: i32,
+        opacity: u8,
+    },
     Overlay {
         id: ObjectId,
         role: Overlay,
@@ -55,61 +64,29 @@ pub struct Command {
     pub bounds: Rect,
     pub ellipse: bool,
     pub angle: i32,
-    rgba: [u8; 4],
-    rotation: Rotation,
+    pub(crate) rgba: [u8; 4],
+    pub(crate) rotation: Rotation,
+    pub(crate) coverage: Rect,
 }
 
 impl Command {
-    fn prepare(snapshot: &Snapshot, draw: Draw) -> Result<Self, RenderError> {
-        let (target, bounds, ellipse, angle, rgba) = match draw {
-            Draw::Drawing { id, angle, rgba } => {
-                let Object::Drawing(drawing) = snapshot.model().object(id)? else {
-                    return Err(RenderError::UnsupportedObject(id));
-                };
-                let ellipse = match drawing.shape {
-                    Shape::Rectangle => false,
-                    Shape::Ellipse => true,
-                    Shape::Connector { .. } | Shape::TextBox(_) | Shape::Picture(_) => {
-                        return Err(RenderError::UnsupportedObject(id));
-                    }
-                };
-                let bounds = Rect::from_emu(
-                    drawing.left_emu,
-                    drawing.top_emu,
-                    drawing.width_emu,
-                    drawing.height_emu,
-                )?;
-                (Target::Drawing(id), bounds, ellipse, angle, rgba)
-            }
-            Draw::Overlay {
-                id,
-                role,
-                bounds,
-                rgba,
-            } => {
-                snapshot.model().object(id)?;
-                bounds.validate()?;
-                (Target::Overlay(id, role), bounds, false, 0, rgba)
-            }
-        };
-        Ok(Self {
-            target,
-            bounds,
-            ellipse,
-            angle,
-            rgba,
-            rotation: Rotation::new(angle),
-        })
+    pub(crate) fn local(&self, point: Point) -> Point {
+        let center = self.bounds.center();
+        let (x, y) = self
+            .rotation
+            .inverse()
+            .apply(point.x, point.y, center.x, center.y);
+        Point { x, y }
     }
 
     pub fn rgba(&self) -> [u8; 4] {
         self.rgba
     }
 
-    fn rotated_bounds(&self) -> Rect {
+    pub(crate) fn rotated_bounds(&self) -> Rect {
         let center = self.bounds.center();
         let corners = self
-            .bounds
+            .coverage
             .corners()
             .map(|p| self.rotation.apply(p.x, p.y, center.x, center.y));
         Rect {
@@ -132,10 +109,7 @@ impl Command {
 
     pub(crate) fn contains(&self, point: Point) -> bool {
         let center = self.bounds.center();
-        let (x, y) = self
-            .rotation
-            .inverse()
-            .apply(point.x, point.y, center.x, center.y);
+        let Point { x, y } = self.local(point);
         if !self.bounds.contains(Point { x, y }) {
             return false;
         }
@@ -152,6 +126,8 @@ impl Command {
 pub struct DisplayList {
     pub(crate) key: FrameKey,
     pub(crate) commands: Vec<Command>,
+    pub(crate) inks: Vec<Ink>,
+    notices: Vec<(ObjectId, ImageNotice)>,
 }
 
 impl DisplayList {
@@ -162,12 +138,36 @@ impl DisplayList {
         viewport: Viewport,
         draws: &[Draw],
     ) -> Result<Self, RenderError> {
+        Self::with_fonts(
+            snapshot,
+            resources,
+            layout,
+            viewport,
+            draws,
+            &mut Fonts::default(),
+        )
+    }
+
+    pub fn with_fonts(
+        snapshot: &Snapshot,
+        resources: u64,
+        layout: Layout,
+        viewport: Viewport,
+        draws: &[Draw],
+        fonts: &mut Fonts,
+    ) -> Result<Self, RenderError> {
         let mut commands = Vec::new();
+        let mut inks = Vec::new();
+        let mut builder = Builder::new(snapshot.model(), fonts, viewport);
+        inks.try_reserve_exact(draws.len())
+            .map_err(|_| RenderError::ResourceLimit)?;
         commands
             .try_reserve_exact(draws.len())
             .map_err(|_| RenderError::ResourceLimit)?;
         for &draw in draws {
-            commands.push(Command::prepare(snapshot, draw)?);
+            let (command, ink) = builder.prepare(draw)?;
+            commands.push(command);
+            inks.push(ink);
         }
         let generation = NEXT_FRAME
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
@@ -179,11 +179,20 @@ impl DisplayList {
             viewport,
             generation,
         };
-        Ok(Self { key, commands })
+        Ok(Self {
+            key,
+            commands,
+            inks,
+            notices: builder.notices,
+        })
     }
 
     pub fn key(&self) -> FrameKey {
         self.key
+    }
+
+    pub fn notices(&self) -> &[(ObjectId, ImageNotice)] {
+        &self.notices
     }
 
     pub fn commands(&self) -> &[Command] {
@@ -204,8 +213,9 @@ impl DisplayList {
         Ok(self
             .commands
             .iter()
+            .zip(&self.inks)
             .rev()
-            .find(|c| c.rgba[3] != 0 && c.contains(at))
-            .map(|c| c.target))
+            .find(|(c, ink)| ink.color(c, at)[3] != 0)
+            .map(|(c, _)| c.target))
     }
 }
