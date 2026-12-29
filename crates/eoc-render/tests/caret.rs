@@ -127,7 +127,6 @@ fn adjacent_vertical_columns_use_their_own_logical_direction() -> Result<(), Ren
 fn invalid_or_indistinguishable_boundaries_are_rejected() {
     let invalid: &[&[f64]] = &[
         &[],
-        &[0.0],
         &[1.0, 100.0],
         &[0.0, 99.0],
         &[0.0, 101.0],
@@ -199,5 +198,29 @@ fn invalid_points_indices_and_thicknesses_do_not_move_the_caret() -> Result<(), 
         }),
         Some(1)
     );
+    Ok(())
+}
+#[test]
+fn a_blank_line_has_one_logical_stop_for_the_whole_line() -> Result<(), RenderError> {
+    for flow in [Flow::Right, Flow::Left, Flow::Down, Flow::Up] {
+        let line = CaretLine::new(LINE, flow, &[0.0])?;
+        assert_eq!(line.stop_count(), 1);
+        assert_eq!(
+            line.hit(Point {
+                x: LINE.left + 0.25,
+                y: LINE.top + 0.5
+            }),
+            Some(0)
+        );
+        assert_eq!(
+            line.hit(Point {
+                x: LINE.right,
+                y: LINE.bottom
+            }),
+            None
+        );
+        line.caret(0, 1.0)?;
+        assert_eq!(line.caret(1, 1.0).err(), Some(RenderError::InvalidGeometry));
+    }
     Ok(())
 }

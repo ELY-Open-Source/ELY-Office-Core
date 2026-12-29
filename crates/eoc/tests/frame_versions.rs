@@ -120,7 +120,9 @@ fn zoom_scroll_and_screen_round_trips_do_not_reactivate_old_tiles() -> Result<()
 
 #[test]
 fn layout_selection_focus_and_preedit_invalidate_one_view() -> Result<(), RenderError> {
-    let (session, mut view, id) = open(Model::default())?;
+    let mut model = Model::default();
+    let paragraph = model.insert(Object::Paragraph(String::new()))?;
+    let (session, mut view, id) = open(model)?;
     let layout = view.layout();
     let mut second = session.attach_view(view.document(), layout)?;
     let peer = visible(&session, &mut second, id)?;
@@ -128,7 +130,6 @@ fn layout_selection_focus_and_preedit_invalidate_one_view() -> Result<(), Render
     view.set_layout(layout);
     session.select(&mut view, None)?;
     view.set_focused(false);
-    view.set_preedit(None);
     session.check_frame(&view, initial.key())?;
 
     let resized = Layout {
@@ -150,13 +151,23 @@ fn layout_selection_focus_and_preedit_invalidate_one_view() -> Result<(), Render
     view.set_focused(true);
     rejected(&session, &view, &blurred, StaleFrame);
     let focused = visible(&session, &mut view, id)?;
-    view.set_preedit(Some("x".into()));
+    session.select_text(
+        &mut view,
+        focused.key().version,
+        eoc::EditTarget::Object(paragraph),
+        eoc::Position::Utf8(0),
+        eoc::SelectMode::Replace,
+    )?;
+    let selected = visible(&session, &mut view, id)?;
+    let composition = session.begin_composition(&mut view, selected.key().version)?;
+    rejected(&session, &view, &selected, StaleFrame);
+    session.update_composition(&mut view, composition, "x")?;
     rejected(&session, &view, &focused, StaleFrame);
     let composing = visible(&session, &mut view, id)?;
-    view.set_preedit(Some("y".into()));
+    session.update_composition(&mut view, composition, "y")?;
     rejected(&session, &view, &composing, StaleFrame);
     let updated = visible(&session, &mut view, id)?;
-    view.set_preedit(None);
+    session.cancel_composition(&mut view, composition)?;
     rejected(&session, &view, &updated, StaleFrame);
     let cleared = visible(&session, &mut view, id)?;
     view.set_focused(false);

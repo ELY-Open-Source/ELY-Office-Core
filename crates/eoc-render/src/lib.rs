@@ -31,6 +31,7 @@ pub enum RenderError {
     Model(ModelError),
     InvalidGeometry,
     InvalidGrid,
+    InvalidSelection,
     InvalidTile,
     UnsupportedObject(ObjectId),
     StaleFrame,

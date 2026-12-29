@@ -366,7 +366,7 @@ pub(super) struct FontRun {
     source: FontSource,
 }
 
-fn text(object: &Object) -> Option<&str> {
+pub(crate) fn text(object: &Object) -> Option<&str> {
     match object {
         Object::Paragraph(s) => Some(s),
         Object::Drawing(d) => match &d.shape {
@@ -503,13 +503,23 @@ impl Model {
 }
 
 fn rebase(fonts: &mut OrdMap<FontKey, Vector<FontRun>>, key: FontKey, old: &str, new: &str) {
-    let Some(runs) = fonts.get(&key) else { return };
-    if old == new {
+    if old == new || !fonts.contains_key(&key) {
         return;
     }
     let (removed, inserted) = text_change(old, new);
+    rebase_range(fonts, key, removed, inserted.len(), new.is_empty());
+}
+
+pub(crate) fn rebase_range(
+    fonts: &mut OrdMap<FontKey, Vector<FontRun>>,
+    key: FontKey,
+    removed: Range<usize>,
+    inserted: usize,
+    empty: bool,
+) {
+    let Some(runs) = fonts.get(&key) else { return };
     let mut next = Vector::new();
-    let shift = |pos: usize| pos - removed.len() + inserted.len();
+    let shift = |pos: usize| pos - removed.len() + inserted;
     for run in runs {
         let r = &run.bytes;
         let bytes = if r.end < removed.start || r.end == removed.start && !removed.is_empty() {
@@ -520,19 +530,18 @@ fn rebase(fonts: &mut OrdMap<FontKey, Vector<FontRun>>, key: FontKey, old: &str,
             let start = if r.start <= removed.start {
                 r.start
             } else {
-                removed.start + inserted.len()
+                removed.start + inserted
             };
             let end = if r.end > removed.end {
                 shift(r.end)
             } else if r.start <= removed.start {
-                removed.start + inserted.len()
+                removed.start + inserted
             } else {
                 removed.start
             };
             start..end.max(start)
         };
-        if !bytes.is_empty()
-            || (new.is_empty() && r.start == 0 && matches!(run.source, FontSource::Word(_)))
+        if !bytes.is_empty() || (empty && r.start == 0 && matches!(run.source, FontSource::Word(_)))
         {
             next.push_back(FontRun {
                 bytes,

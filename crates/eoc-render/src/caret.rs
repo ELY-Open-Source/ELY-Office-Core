@@ -26,6 +26,13 @@ impl CaretLine {
             Flow::Up => (-bounds.bottom, -bounds.top),
         };
         let span = end - start;
+        if stops_emu == [0.0] && span.is_finite() {
+            return Ok(Self {
+                bounds,
+                flow,
+                stops: vec![start],
+            });
+        }
         if !span.is_finite()
             || stops_emu.len() < 2
             || stops_emu[0] != 0.0
@@ -56,9 +63,16 @@ impl CaretLine {
         })
     }
 
+    pub fn stop_count(&self) -> usize {
+        self.stops.len()
+    }
+
     pub fn hit(&self, point: Point) -> Option<usize> {
         if !self.bounds.contains(point) {
             return None;
+        }
+        if self.stops.len() == 1 {
+            return Some(0);
         }
         let at = match self.flow {
             Flow::Right => point.x,

@@ -183,8 +183,23 @@ pub fn composition(case: &Case) -> Outcome {
     let mut editor = session.attach_view(key, LAYOUT)?;
     let peer = session.attach_view(key, LAYOUT)?;
     editor.set_focused(true);
-    session.select(&mut editor, Some(id))?;
     let initial = doc.snapshot()?;
+    let target = eoc::EditTarget::Object(id);
+    session.select_text(
+        &mut editor,
+        initial.version(),
+        target,
+        eoc::Position::Utf8(0),
+        eoc::SelectMode::Replace,
+    )?;
+    session.select_text(
+        &mut editor,
+        initial.version(),
+        target,
+        eoc::Position::Utf8(original.len()),
+        eoc::SelectMode::Extend,
+    )?;
+    let first_composition = session.begin_composition(&mut editor, initial.version())?;
     let [first, second] = case.input["candidates"]
         .as_array()
         .ok_or_else(invalid)?
@@ -198,7 +213,7 @@ pub fn composition(case: &Case) -> Outcome {
         return Err(invalid());
     }
     for candidate in [first, second] {
-        editor.set_preedit(Some(candidate.into()));
+        session.update_composition(&mut editor, first_composition, candidate)?;
         check(
             editor.preedit() == Some(candidate)
                 && peer.preedit().is_none()
@@ -207,7 +222,12 @@ pub fn composition(case: &Case) -> Outcome {
             "isolation",
         )?;
     }
-    editor.set_preedit(None);
+    session.cancel_composition(&mut editor, first_composition)?;
+    rejected(
+        session.commit_composition(&mut editor, first_composition, second),
+        ModelError::StaleComposition,
+        "late_commit",
+    )?;
     check(
         editor.preedit().is_none() && !doc.is_modified()? && editor.selection() == Some(id),
         "cancel",
@@ -218,12 +238,14 @@ pub fn composition(case: &Case) -> Outcome {
         ModelError::NothingToUndo,
         "cancel",
     )?;
-    editor.set_preedit(Some(second.into()));
-    let chosen = editor
-        .preedit()
-        .ok_or(Failure::assertion("commit", "empty"))?;
-    let committed = doc.edit(initial.version(), |tx| tx.replace(id, text(chosen)))?;
-    editor.set_preedit(None);
+    let next = session.begin_composition(&mut editor, initial.version())?;
+    session.update_composition(&mut editor, next, second)?;
+    let committed = session.commit_composition(&mut editor, next, second)?;
+    rejected(
+        session.commit_composition(&mut editor, next, second),
+        ModelError::StaleComposition,
+        "duplicate_end",
+    )?;
     check(
         committed.model().object(id)? == &text(second)
             && case.observe["edits"] == committed.version().revision

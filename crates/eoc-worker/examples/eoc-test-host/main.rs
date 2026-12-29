@@ -3,6 +3,7 @@
 #[allow(unsafe_code)]
 #[path = "../../tests/common/mod.rs"]
 mod common;
+mod editing;
 mod instance;
 #[path = "../../src/launch.rs"]
 mod launch;
@@ -71,6 +72,11 @@ const RUNS: &[(&str, Replay)] = &[
     ("sdk.cpu_tiles", |_, case| tiles::cpu_tiles(case)),
     ("sdk.frozen_rtl", |_, case| panes::frozen_rtl(case)),
     ("sdk.composition", |_, case| sdk::composition(case)),
+    ("sdk.grapheme_paste", |_, case| {
+        editing::grapheme_paste(case)
+    }),
+    ("sdk.pointer_ime", |_, case| editing::pointer_ime(case)),
+    ("sdk.paint_drag", |_, case| editing::paint_drag(case)),
     ("sdk.selection", |_, _| sdk::selection()),
     ("sdk.style_history", |_, case| sdk::style_history(case)),
     ("sdk.clipboard", |_, case| sdk::clipboard(case)),

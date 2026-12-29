@@ -127,6 +127,20 @@ impl Model {
         Ok(())
     }
 
+    pub fn check_edit_target(&self, target: crate::EditTarget) -> Result<(), ModelError> {
+        match target {
+            crate::EditTarget::Object(id) => self.check_copy(id),
+            crate::EditTarget::Cell(cell) => {
+                target.check(self)?;
+                let changes = ChangeSet::calculation(self, BTreeSet::from([cell]));
+                match self.restriction(self, &changes, false) {
+                    Some(issue) => Err(issue.error()),
+                    None => Ok(()),
+                }
+            }
+        }
+    }
+
     pub fn capability(&self, id: ObjectId) -> Result<Capability, ModelError> {
         Ok(self
             .object_restriction(id)?

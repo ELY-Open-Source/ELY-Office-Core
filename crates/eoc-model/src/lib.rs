@@ -24,8 +24,8 @@ pub use diagnostics::{
     Diagnostic, DiagnosticAction, DiagnosticKind, Impact, Location, WordFonts, text_change,
 };
 pub use document::{
-    CalculatedValue, Calculation, ChangeKind, ContentId, Document, DocumentId, Loader, Snapshot,
-    Transaction, Version,
+    Affinity, CalculatedValue, Calculation, ChangeKind, ContentId, Document, DocumentId,
+    EditTarget, Loader, Snapshot, TextAnchor, Transaction, Version,
 };
 pub use object::{CellRange, Chart, ChartKind, Drawing, Equation, Object, Relation, Series, Shape};
 pub use slide::{
@@ -83,6 +83,7 @@ pub enum ModelError {
         expected: u64,
         actual: u64,
     },
+    StaleComposition,
     NothingToUndo,
     NothingToRedo,
     InvalidCell(CellAddress),

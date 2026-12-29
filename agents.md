@@ -11,6 +11,8 @@
 - 采用 Rust 2024、resolver 3。最低 Rust 1.100.0。发行工具链按 `rust-toolchain.toml` 固定 1.100.1。提交 `Cargo.lock`。新包沿用工作区版本和 MIT 许可。
 - 按 PRD §2 在 `crates/` 下随实际功能建包。共享表格、图表、数学公式、绘图、样式和对象关系只在 `eoc-model` 定义。其他包导入 `eoc_model`。模型不依赖其他 EOC 包。内核不依赖宿主或 GPUI。
 - `eoc-model` 用 `perennial` 0.1.0 共享快照的树和向量。随二进制保留 [MIT 许可与来源声明](licenses/perennial-0.1.0/)。在文档锁外准备变更，按预期版本提交。读取已发布快照中的版本和变更集。
+- `eoc-text` 和 `eoc-model` 用 `unicode-segmentation` 1.14.0 的 Unicode 18 扩展字素边界。随产物保留 [MIT 许可及来源声明](licenses/unicode-segmentation-1.14.0/)。公开位置用 `Position::Utf8`、`Position::Utf16` 或 `Position::Grapheme`。按快照保存文本锚点。多区替换按原文顺序传入完整字素的范围。
+- 会话接收视图和预期版本。视图保存独立选区和组词状态。候选定位与指针选择共用当前帧和行停靠点。失焦或重新选择时取消组合，提交和取消核对当次组合编号。保存只读已提交的快照。多目标移动、粘贴和格式刷各用一次事务。
 - Rust SDK `eoc` 管理会话、视图和资源版本。选区、焦点和输入法留在视图。宿主文件和凭据按会话借用。加密包为后续加密输出持有独立凭据，最后一个共享包释放时用 `zeroize` 清零该副本。视图、导出与后台任务用同一组快照、资源版本和布局参数。
 - [`eoc-io`](crates/eoc-io/) 读写 OOXML 和 ODF。使用 `zip` 9.8.2 的 Stored 与 Deflate 和 `roxmltree` 0.21.1 的原文范围。禁用 DTD。随产物保留[第三方许可与声明](licenses/)。文档坐标换算常量由 `eoc-model` 统一提供。
 - 用 `Session::create` 新建，用 `open` 借用文件或 `open_bytes` 读取内存包。用 `input` 查询输入类型和格式。模板不绑定原件。含宏文档只读。用 `encode` 从同一文档的快照生成原格式字节。原件编码要求绑定来源。编码不写文件，不更新保存点。文件提交由宿主或 CLI 的存储层负责。
@@ -53,7 +55,7 @@ $buildRoot='Z:\Documents\Github\Rust\ElyOfficeCore'
 $env:CARGO_HOME=Join-Path $buildRoot 'cargo'
 $env:TMPDIR=$env:TEMP=$env:TMP=Join-Path $buildRoot 'tmp'
 $env:CARGO_SHARE_WORKSPACE_UNITS='0'
-$env:CARGO_BUILD_GC_MAX_SIZE='2GiB'
+$env:CARGO_BUILD_GC_MAX_SIZE='3GiB'
 $env:CARGO_INCREMENTAL='0'
 $env:CARGO_FORK_AUTO_UPDATE='0'
 $share=(Get-PSDrive -Name Z -PSProvider FileSystem).DisplayRoot
@@ -63,7 +65,7 @@ if ($target.LinkType -ne 'SymbolicLink' -or $target.LinkTarget -ne $destination 
 if ((cargo --version) -notmatch 'huacnlee/cargo') {throw (Get-Command cargo).Source}
 ```
 
-本项目在 Z 盘同时保留两个编译器的测试产物、Clippy 和发行构建。当前实测占用超过 Cargo 默认的单次最大构建用量两倍。上面的设置只对本次进程生效。保留自动回收和过期时间。规模变化时用 `CARGO_LOG=cargo::compiler::build_dir_gc=debug` 核对日志中的总量、上限和清理结果。
+本项目在 Z 盘同时保留两个编译器的测试产物、Clippy 和发行构建。工作区构建缓存曾达到 2,337,308,402 字节，超过原先设置的 2 GiB 上限。上面的设置只对本次进程生效。保留自动回收和过期时间。规模变化时用 `CARGO_LOG=cargo::compiler::build_dir_gc=debug` 核对日志中的总量、上限和清理结果。
 
 仅在 Windows 的 Z 盘项目构建中关闭增量编译。共享目录在增量编译结束时曾间歇拒绝改名。该设置规避这次目录改名。不能据此推断文件改名问题已解决。
 

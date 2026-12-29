@@ -110,7 +110,12 @@ impl Snapshot {
                 && new.columns() == old.columns()
             {
                 for cell in changes.cells.range(start..=end) {
-                    if old.cell(cell.row, cell.column) != new.cell(cell.row, cell.column) {
+                    fn input(table: &crate::Table, cell: CellAddress) -> (&str, u32, u32) {
+                        table
+                            .cell(cell.row, cell.column)
+                            .map_or(("", 1, 1), |c| (c.text.as_str(), c.row_span, c.column_span))
+                    }
+                    if input(old, *cell) != input(new, *cell) {
                         results.remove(cell);
                     }
                 }

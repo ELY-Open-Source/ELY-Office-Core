@@ -1,6 +1,23 @@
 #![forbid(unsafe_code)]
 
+mod drag;
 mod files;
+mod format;
+mod ime;
+mod keys;
+pub use keys::{DeleteDirection, TextActions};
+mod pointer;
+mod selection;
+
+pub use drag::DrawingDrag;
+pub use eoc_model::{Affinity, EditTarget, TextAnchor};
+pub use eoc_text as text;
+pub use format::{Mixed, SelectionFormat};
+pub use ime::CompositionId;
+pub use pointer::TextLine;
+use selection::Selection;
+pub use selection::{DropAction, SelectMode, TextRange};
+pub use text::{Boundary, Movement, Position};
 mod handshake;
 
 use std::collections::HashMap;
@@ -42,9 +59,9 @@ pub struct Session<'a> {
 pub struct View {
     document: DocumentId,
     layout: Layout,
-    selection: Option<ObjectId>,
+    selection: Selection,
     focused: bool,
-    preedit: Option<String>,
+    composition: Option<ime::Composition>,
     frame: Option<FrameKey>,
 }
 
@@ -65,7 +82,7 @@ impl View {
     }
 
     pub fn selection(&self) -> Option<ObjectId> {
-        self.selection
+        self.selection.active().map(EditTarget::object)
     }
 
     pub fn focused(&self) -> bool {
@@ -75,17 +92,9 @@ impl View {
     pub fn set_focused(&mut self, focused: bool) {
         if self.focused != focused {
             self.focused = focused;
-            self.frame = None;
-        }
-    }
-
-    pub fn preedit(&self) -> Option<&str> {
-        self.preedit.as_deref()
-    }
-
-    pub fn set_preedit(&mut self, preedit: Option<String>) {
-        if self.preedit != preedit {
-            self.preedit = preedit;
+            if !focused {
+                self.composition = None;
+            }
             self.frame = None;
         }
     }
@@ -188,23 +197,24 @@ impl<'a> Session<'a> {
         Ok(View {
             document: id,
             layout,
-            selection: None,
+            selection: Selection::Targets {
+                fixed: Vec::new(),
+                range: Vec::new(),
+            },
             focused: false,
-            preedit: None,
+            composition: None,
             frame: None,
         })
     }
 
     pub fn select(&self, view: &mut View, selection: Option<ObjectId>) -> Result<(), ModelError> {
-        let document = self.document(view.document)?;
-        if let Some(id) = selection {
-            document.snapshot()?.model().object(id)?;
-        }
-        if view.selection != selection {
-            view.selection = selection;
-            view.frame = None;
-        }
-        Ok(())
+        let snapshot = self.document(view.document)?.snapshot()?;
+        let targets: Vec<_> = selection.into_iter().map(EditTarget::Object).collect();
+        self.select_targets(view, snapshot.version(), &targets)
+    }
+
+    fn checked_snapshot(&self, expected: model::Version) -> Result<Snapshot, ModelError> {
+        self.document(expected.document)?.checked_snapshot(expected)
     }
 
     pub fn resources_changed(&mut self) -> Result<u64, ModelError> {

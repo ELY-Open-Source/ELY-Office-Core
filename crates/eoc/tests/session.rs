@@ -138,21 +138,41 @@ fn foreign_and_closed_views_cannot_access_documents_or_replace_a_binding() -> Re
 #[test]
 fn views_share_undo_and_redo_but_keep_their_own_input_state() -> Result<(), ModelError> {
     let mut session = Session::default();
-    let (model, a, table) = data(1)?;
+    let (mut model, a, table) = data(1)?;
+    let paragraph = model.insert(Object::Paragraph(String::new()))?;
     let id = session.add_document(model, None)?;
     let mut left = session.attach_view(id, layout(100, 200))?;
     let mut right = session.attach_view(id, layout(200, 100))?;
     assert_eq!(left.document(), id);
     assert_eq!(right.document(), id);
-    session.select(&mut left, Some(a))?;
+    let version = session.document(id)?.snapshot()?.version();
+    session.select_text(
+        &mut left,
+        version,
+        eoc::EditTarget::Object(paragraph),
+        eoc::Position::Utf8(0),
+        eoc::SelectMode::Replace,
+    )?;
     left.set_focused(true);
-    left.set_preedit(Some("x".into()));
+    let first = session.begin_composition(&mut left, version)?;
+    session.update_composition(&mut left, first, "x")?;
     assert_eq!(right.selection(), None);
     assert!(!right.focused());
     assert_eq!(right.preedit(), None);
-    session.select(&mut right, Some(table))?;
+    session.select_text(
+        &mut right,
+        version,
+        eoc::EditTarget::Cell(CellAddress {
+            table,
+            row: 0,
+            column: 0,
+        }),
+        eoc::Position::Utf8(0),
+        eoc::SelectMode::Replace,
+    )?;
     right.set_focused(true);
-    right.set_preedit(Some("y".into()));
+    let second = session.begin_composition(&mut right, version)?;
+    session.update_composition(&mut right, second, "y")?;
 
     let doc = session.document(id)?;
     let original = session.bind_view(&left)?;
@@ -174,10 +194,10 @@ fn views_share_undo_and_redo_but_keep_their_own_input_state() -> Result<(), Mode
         session.bind_view(&right)?.snapshot().content_id(),
         edited.content_id()
     );
-    assert_eq!(left.selection(), Some(a));
+    assert_eq!(left.selection(), Some(paragraph));
     assert_eq!(left.preedit(), Some("x"));
     assert!(left.focused());
-    left.set_preedit(None);
+    session.cancel_composition(&mut left, first)?;
     left.set_focused(false);
     session.select(&mut left, None)?;
     assert_eq!(left.selection(), None);

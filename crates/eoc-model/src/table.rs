@@ -86,6 +86,17 @@ impl Table {
         self.cells.get(&(row, column))
     }
 
+    pub fn is_anchor(&self, row: u32, column: u32) -> bool {
+        if row >= self.rows || column >= self.columns {
+            return false;
+        }
+        self.cells.contains_key(&(row, column))
+            || !self.merged.range(..(row, column)).any(|&(r, c)| {
+                let cell = &self.cells[&(r, c)];
+                r + cell.row_span > row && c <= column && c + cell.column_span > column
+            })
+    }
+
     pub fn cells(&self) -> impl Iterator<Item = ((u32, u32), &Cell)> {
         self.cells.iter().map(|(&anchor, cell)| (anchor, cell))
     }

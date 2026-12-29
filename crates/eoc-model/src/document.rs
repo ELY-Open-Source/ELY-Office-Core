@@ -1,5 +1,7 @@
 mod calculation;
 mod loader;
+mod text;
+pub use text::{Affinity, EditTarget, TextAnchor};
 #[cfg(test)]
 mod tests;
 pub use calculation::{CalculatedValue, Calculation};
@@ -45,6 +47,7 @@ pub enum ChangeKind {
 
 #[derive(Clone)]
 struct Content {
+    paths: text::Paths,
     id: ContentId,
     model: Arc<Model>,
 }
@@ -111,7 +114,7 @@ pub struct Document {
 }
 
 // Keep the fork private so a callback cannot take its IDs into another document.
-pub struct Transaction<'a>(&'a mut Model);
+pub struct Transaction<'a>(&'a mut Model, &'a mut text::Edits);
 
 impl Transaction<'_> {
     pub fn model(&self) -> &Model {
@@ -127,7 +130,12 @@ impl Transaction<'_> {
     }
 
     pub fn replace(&mut self, id: ObjectId, object: Object) -> Result<(), ModelError> {
-        self.0.replace(id, object)
+        let edits = text::changes(id, self.0.object(id)?, &object);
+        self.0.replace(id, object)?;
+        for (target, splice) in edits {
+            self.1.entry(target).or_default().push(splice);
+        }
+        Ok(())
     }
 
     pub fn remove(&mut self, id: ObjectId) -> Result<Object, ModelError> {
@@ -216,6 +224,7 @@ impl Document {
             external: 0,
         };
         let content = Content {
+            paths: text::Paths::new(),
             id: ContentId {
                 document,
                 generation: 0,
@@ -278,6 +287,10 @@ impl Document {
         Ok(state)
     }
 
+    pub fn checked_snapshot(&self, expected: Version) -> Result<Snapshot, ModelError> {
+        Ok(self.checked(expected)?.current.clone())
+    }
+
     pub fn snapshot(&self) -> Result<Snapshot, ModelError> {
         Ok(self.state()?.current.clone())
     }
@@ -331,6 +344,7 @@ impl Document {
         for (index, object) in objects.into_iter().enumerate() {
             model.insert(object)?;
             let prefix = Content {
+                paths: text::Paths::new(),
                 id: ContentId {
                     document: base.version.document,
                     generation: index as u64 + 1,
@@ -463,7 +477,7 @@ impl Document {
         let revision = increment(expected.revision)?;
         let mut model = base.model().fork();
         model.external.insert(key.id(), Some(value));
-        self.finish_edit(base, saved, revision, model)
+        self.finish_edit(base, saved, revision, model, text::Edits::new())
     }
 
     pub fn edit(
@@ -474,8 +488,9 @@ impl Document {
         let (base, saved) = self.edit_base(expected)?;
         let revision = increment(expected.revision)?;
         let mut model = base.model().fork();
-        apply(&mut Transaction(&mut model))?;
-        self.finish_edit(base, saved, revision, model)
+        let mut edits = text::Edits::new();
+        apply(&mut Transaction(&mut model, &mut edits))?;
+        self.finish_edit(base, saved, revision, model, edits)
     }
 
     fn finish_edit(
@@ -484,14 +499,17 @@ impl Document {
         saved: Content,
         revision: u64,
         model: Model,
+        edits: text::Edits,
     ) -> Result<Snapshot, ModelError> {
         let changes = ChangeSet::between(base.model(), &model);
+        let paths = text::paths(&base, &model, edits);
         let content = if changes.is_empty() {
             base.content.clone()
         } else if saved.id != base.content_id() && model.same_content(&saved.model) {
-            saved
+            Content { paths, ..saved }
         } else {
             Content {
+                paths,
                 id: ContentId {
                     document: base.version.document,
                     generation: revision,
