@@ -24,8 +24,8 @@ pub use diagnostics::{
     Diagnostic, DiagnosticAction, DiagnosticKind, Impact, Location, WordFonts, text_change,
 };
 pub use document::{
-    Affinity, CalculatedValue, Calculation, ChangeKind, ContentId, Document, DocumentId,
-    EditTarget, Loader, Snapshot, TextAnchor, Transaction, Version,
+    Affinity, BatchEdit, CalculatedValue, Calculation, ChangeKind, ContentId, Document, DocumentId,
+    EditTarget, Loader, Snapshot, TextAnchor, Transaction, Typing, Version,
 };
 pub use object::{CellRange, Chart, ChartKind, Drawing, Equation, Object, Relation, Series, Shape};
 pub use slide::{

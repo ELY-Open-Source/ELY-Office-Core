@@ -3,9 +3,9 @@
 mod drag;
 mod files;
 mod format;
+mod handshake;
 mod ime;
 mod keys;
-pub use keys::{DeleteDirection, TextActions};
 mod pointer;
 mod selection;
 
@@ -14,11 +14,11 @@ pub use eoc_model::{Affinity, EditTarget, TextAnchor};
 pub use eoc_text as text;
 pub use format::{Mixed, SelectionFormat};
 pub use ime::CompositionId;
+pub use keys::{DeleteDirection, TextActions};
 pub use pointer::TextLine;
 use selection::Selection;
 pub use selection::{DropAction, SelectMode, TextRange};
 pub use text::{Boundary, Movement, Position};
-mod handshake;
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -60,6 +60,7 @@ pub struct View {
     document: DocumentId,
     layout: Layout,
     selection: Selection,
+    typing: model::Typing,
     focused: bool,
     composition: Option<ime::Composition>,
     frame: Option<FrameKey>,
@@ -92,6 +93,7 @@ impl View {
     pub fn set_focused(&mut self, focused: bool) {
         if self.focused != focused {
             self.focused = focused;
+            self.typing = model::Typing::default();
             if !focused {
                 self.composition = None;
             }
@@ -202,6 +204,7 @@ impl<'a> Session<'a> {
                 range: Vec::new(),
             },
             focused: false,
+            typing: model::Typing::default(),
             composition: None,
             frame: None,
         })

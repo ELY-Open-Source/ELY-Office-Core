@@ -51,6 +51,7 @@ impl Session<'_> {
                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
                 .map_err(|_| ModelError::IdExhausted)?,
         );
+        view.typing = crate::model::Typing::default();
         view.composition = Some(Composition {
             id,
             version: expected,

@@ -6,3 +6,5 @@ mod format_results;
 mod ime;
 #[path = "input/ranges.rs"]
 mod ranges;
+#[path = "input/typing.rs"]
+mod typing;

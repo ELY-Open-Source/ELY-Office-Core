@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
 
-use crate::model::{Affinity, CellAddress, ModelError, Snapshot, TextAnchor, Version};
+use crate::model::{Affinity, BatchEdit, CellAddress, ModelError, Snapshot, TextAnchor, Version};
 use crate::{Boundary, EditTarget, Movement, Position, Session, View, text};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,6 +117,7 @@ impl View {
 
     pub(super) fn set_selection(&mut self, next: Selection) {
         self.selection = next;
+        self.typing = crate::model::Typing::default();
         self.composition = None;
         self.frame = None;
     }
@@ -371,6 +372,32 @@ fn unchanged_ends(value: &str, group: &[(Range<usize>, &str)]) -> Option<BTreeMa
 }
 
 impl Session<'_> {
+    pub fn type_text(
+        &self,
+        view: &mut View,
+        expected: Version,
+        value: &str,
+    ) -> Result<Snapshot, ModelError> {
+        if value.is_empty() || view.composition.is_some() {
+            return Err(ModelError::InvalidLocation);
+        }
+        let document = self.document(view.document)?;
+        let snapshot = document.checked_snapshot(expected)?;
+        let ranges = view.selection.resolve(&snapshot)?;
+        if let [range] = ranges.as_slice()
+            && range.anchor == range.focus
+        {
+            let target = range.target;
+            let at = range.focus.utf8;
+            let anchor = snapshot.anchor_utf8(target, at, Affinity::After)?;
+            let next = document.type_utf8(expected, target, at, value, &mut view.typing)?;
+            view.selection = Selection::Text(vec![AnchoredRange::caret(anchor)]);
+            view.frame = None;
+            return Ok(next);
+        }
+        self.replace_ranges(view, expected, &[value])
+    }
+
     pub fn paste_text(
         &self,
         view: &mut View,
@@ -491,12 +518,18 @@ impl Session<'_> {
         }
         edits.retain(|_, group| !group.is_empty());
         let next = if !edits.is_empty() {
-            document.edit(snapshot.version(), |tx| {
-                for (target, group) in edits {
-                    tx.replace_utf8(target, &group)?;
-                }
-                Ok(())
-            })?
+            let mut batch = Vec::new();
+            for (target, group) in edits {
+                batch
+                    .try_reserve(group.len())
+                    .map_err(|_| ModelError::ResourceLimit)?;
+                batch.extend(group.into_iter().map(|(bytes, value)| BatchEdit::Text {
+                    target,
+                    bytes,
+                    value,
+                }));
+            }
+            document.edit_batch(snapshot.version(), &batch)?
         } else {
             document.checked_snapshot(snapshot.version())?
         };

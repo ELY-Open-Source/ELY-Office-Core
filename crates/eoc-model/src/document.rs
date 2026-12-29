@@ -1,7 +1,12 @@
+mod batch;
 mod calculation;
 mod loader;
 mod text;
+mod typing;
+pub use batch::BatchEdit;
 pub use text::{Affinity, EditTarget, TextAnchor};
+use typing::Input;
+pub use typing::Typing;
 #[cfg(test)]
 mod tests;
 pub use calculation::{CalculatedValue, Calculation};
@@ -47,6 +52,7 @@ pub enum ChangeKind {
 
 #[derive(Clone)]
 struct Content {
+    typing: Option<typing::Run>,
     paths: text::Paths,
     id: ContentId,
     model: Arc<Model>,
@@ -224,6 +230,7 @@ impl Document {
             external: 0,
         };
         let content = Content {
+            typing: None,
             paths: text::Paths::new(),
             id: ContentId {
                 document,
@@ -344,6 +351,7 @@ impl Document {
         for (index, object) in objects.into_iter().enumerate() {
             model.insert(object)?;
             let prefix = Content {
+                typing: None,
                 paths: text::Paths::new(),
                 id: ContentId {
                     document: base.version.document,
@@ -447,6 +455,24 @@ impl Document {
         let mut state = self.state()?;
         Self::check_save_version(&state, saved)?;
         permission?;
+        let mut matches_current = false;
+        while state.current.content.typing.is_some()
+            && state.current.content_id() != saved.content_id()
+        {
+            let current = state.current.clone();
+            drop(state);
+            let same = current.model().same_content(saved.model());
+            state = self.state()?;
+            Self::check_save_version(&state, saved)?;
+            if state.current.version == current.version {
+                matches_current = same;
+                break;
+            }
+        }
+        state.split_saved_input(saved)?;
+        if matches_current && let Some(run) = &mut state.current.content.typing {
+            run.closed = true;
+        }
         state.saved_calculation = saved.version.calculation;
         state.saved_recalculate_on_load = saved.recalculate_on_load;
         let old_results = mem::replace(&mut state.saved_results, saved.results.clone());
@@ -477,7 +503,14 @@ impl Document {
         let revision = increment(expected.revision)?;
         let mut model = base.model().fork();
         model.external.insert(key.id(), Some(value));
-        self.finish_edit(base, saved, revision, model, text::Edits::new())
+        self.finish_edit(
+            base,
+            saved,
+            revision,
+            model,
+            text::Edits::new(),
+            Input::Separate,
+        )
     }
 
     pub fn edit(
@@ -485,12 +518,21 @@ impl Document {
         expected: Version,
         apply: impl FnOnce(&mut Transaction<'_>) -> Result<(), ModelError>,
     ) -> Result<Snapshot, ModelError> {
+        self.edit_input(expected, Input::Separate, apply)
+    }
+
+    fn edit_input(
+        &self,
+        expected: Version,
+        input: Input,
+        apply: impl FnOnce(&mut Transaction<'_>) -> Result<(), ModelError>,
+    ) -> Result<Snapshot, ModelError> {
         let (base, saved) = self.edit_base(expected)?;
         let revision = increment(expected.revision)?;
         let mut model = base.model().fork();
         let mut edits = text::Edits::new();
         apply(&mut Transaction(&mut model, &mut edits))?;
-        self.finish_edit(base, saved, revision, model, edits)
+        self.finish_edit(base, saved, revision, model, edits, input)
     }
 
     fn finish_edit(
@@ -500,6 +542,7 @@ impl Document {
         revision: u64,
         model: Model,
         edits: text::Edits,
+        input: Input,
     ) -> Result<Snapshot, ModelError> {
         let changes = ChangeSet::between(base.model(), &model);
         let paths = text::paths(&base, &model, edits);
@@ -509,6 +552,7 @@ impl Document {
             Content { paths, ..saved }
         } else {
             Content {
+                typing: None,
                 paths,
                 id: ContentId {
                     document: base.version.document,
@@ -517,7 +561,32 @@ impl Document {
                 model: Arc::new(model),
             }
         };
-        self.publish_edit(base, revision, content, changes, ChangeKind::Edit)
+        let mut next = Self::prepare_edit(&base, revision, content, changes, ChangeKind::Edit)?;
+        let mut state = self.checked(base.version)?;
+        if next.changes.is_empty() {
+            next.content.typing = state.current.content.typing;
+            return Ok(publish(state, next));
+        }
+        if !state.record_input(&mut next, input) {
+            state
+                .undo
+                .try_reserve(1)
+                .map_err(|_| ModelError::ResourceLimit)?;
+            let previous = state.current.content.clone();
+            state.undo.push(previous);
+        }
+        let discarded = mem::take(&mut state.redo);
+        let next = publish(state, next);
+        drop(discarded);
+        Ok(next)
+    }
+
+    pub fn can_undo(&self, expected: Version) -> Result<bool, ModelError> {
+        Ok(!self.checked(expected)?.undo.is_empty())
+    }
+
+    pub fn can_redo(&self, expected: Version) -> Result<bool, ModelError> {
+        Ok(!self.checked(expected)?.redo.is_empty())
     }
 
     pub fn undo(&self, expected: Version) -> Result<Snapshot, ModelError> {
@@ -530,23 +599,38 @@ impl Document {
 
     fn travel(&self, expected: Version, kind: ChangeKind) -> Result<Snapshot, ModelError> {
         self.require_write()?;
-        let (base, target) = {
-            let state = self.checked(expected)?;
-            let target = match kind {
-                ChangeKind::Undo => state.undo.last().ok_or(ModelError::NothingToUndo)?,
-                ChangeKind::Redo => state.redo.last().ok_or(ModelError::NothingToRedo)?,
+        loop {
+            let (base, target, saved_revision) = {
+                let state = self.checked(expected)?;
+                let target = match kind {
+                    ChangeKind::Undo => state.undo.last().ok_or(ModelError::NothingToUndo)?,
+                    ChangeKind::Redo => state.redo.last().ok_or(ModelError::NothingToRedo)?,
+                    _ => unreachable!(),
+                };
+                (state.current.clone(), target.clone(), state.saved_revision)
+            };
+            let revision = increment(expected.revision)?;
+            let changes = ChangeSet::between(base.model(), &target.model);
+            let next = Self::prepare_edit(&base, revision, target, changes, kind)?;
+            let mut state = self.checked(expected)?;
+            if state.saved_revision != saved_revision {
+                continue;
+            }
+            let State { undo, redo, .. } = &mut *state;
+            let (from, to, error) = match kind {
+                ChangeKind::Undo => (undo, redo, ModelError::NothingToUndo),
+                ChangeKind::Redo => (redo, undo, ModelError::NothingToRedo),
                 _ => unreachable!(),
             };
-            (state.current.clone(), target.clone())
-        };
-        let revision = increment(expected.revision)?;
-        let changes = ChangeSet::between(base.model(), &target.model);
-        self.publish_edit(base, revision, target, changes, kind)
+            to.try_reserve(1).map_err(|_| ModelError::ResourceLimit)?;
+            from.pop().ok_or(error)?;
+            to.push(base.content);
+            return Ok(publish(state, next));
+        }
     }
 
-    fn publish_edit(
-        &self,
-        base: Snapshot,
+    fn prepare_edit(
+        base: &Snapshot,
         revision: u64,
         content: Content,
         mut changes: ChangeSet,
@@ -573,7 +657,7 @@ impl Document {
             changes.propagate(&[base.model()]);
             (external, OrdMap::new())
         };
-        let next = Snapshot {
+        Ok(Snapshot {
             version: Version {
                 revision,
                 external,
@@ -585,39 +669,6 @@ impl Document {
             results,
             recalculate_on_load: base.recalculate_on_load,
             changes: Arc::new(changes),
-        };
-        let mut state = self.checked(base.version)?;
-        let mut discarded = Vec::new();
-        match kind {
-            ChangeKind::Edit if next.changes.is_empty() => {}
-            ChangeKind::Edit => {
-                state
-                    .undo
-                    .try_reserve(1)
-                    .map_err(|_| ModelError::ResourceLimit)?;
-                state.undo.push(base.content);
-                discarded = mem::take(&mut state.redo);
-            }
-            ChangeKind::Undo => {
-                state
-                    .redo
-                    .try_reserve(1)
-                    .map_err(|_| ModelError::ResourceLimit)?;
-                state.undo.pop().ok_or(ModelError::NothingToUndo)?;
-                state.redo.push(base.content);
-            }
-            ChangeKind::Redo => {
-                state
-                    .undo
-                    .try_reserve(1)
-                    .map_err(|_| ModelError::ResourceLimit)?;
-                state.redo.pop().ok_or(ModelError::NothingToRedo)?;
-                state.undo.push(base.content);
-            }
-            _ => unreachable!(),
-        }
-        let next = publish(state, next);
-        drop(discarded);
-        Ok(next)
+        })
     }
 }

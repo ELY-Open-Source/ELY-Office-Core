@@ -16,7 +16,7 @@ const LAYOUT: Layout = Layout {
     content_height_emu: NonZeroU64::new(685_800).unwrap(),
 };
 
-fn paragraph(case: &Case) -> Result<(Session<'static>, View, EditTarget), Failure> {
+pub(super) fn paragraph(case: &Case) -> Result<(Session<'static>, View, EditTarget), Failure> {
     let text = case.before["text"].as_str().ok_or_else(invalid)?;
     let mut model = Model::default();
     let target = EditTarget::Object(model.insert(Object::Paragraph(text.into()))?);

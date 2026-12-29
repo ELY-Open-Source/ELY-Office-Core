@@ -72,7 +72,7 @@ fn refreshed(
 impl Loader {
     pub fn append(&mut self, document: &Document, chunk: Model) -> Result<Snapshot, ModelError> {
         loop {
-            let (current, mut saved, mut undo, mut redo) = {
+            let (current, mut saved, saved_revision, mut undo, mut redo) = {
                 let state = document.state()?;
                 if state.current.version.document != self.baseline.version.document {
                     return Err(ModelError::WrongDocument);
@@ -80,6 +80,7 @@ impl Loader {
                 (
                     state.current.clone(),
                     state.saved.clone(),
+                    state.saved_revision,
                     history(&state.undo)?,
                     history(&state.redo)?,
                 )
@@ -114,7 +115,10 @@ impl Loader {
             let baseline = refreshed(&self.baseline, external, original, &chunk)?;
             let next = refreshed(&current, external, live, &chunk)?;
             let mut state = document.state()?;
-            if state.current.version != current.version || state.saved.id != saved.id {
+            if state.current.version != current.version
+                || state.saved.id != saved.id
+                || state.saved_revision != saved_revision
+            {
                 continue;
             }
             mem::swap(&mut state.undo, &mut undo);

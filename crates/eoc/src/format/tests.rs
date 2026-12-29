@@ -1,6 +1,7 @@
 use super::*;
 use crate::model::{
-    CalculatedValue, Capability, CellRange, DiagnosticKind, Document, Location, ObjectId, Style,
+    CalculatedValue, Capability, Cell, CellRange, DiagnosticKind, Document, Location, ObjectId,
+    Style,
 };
 
 fn at(table: ObjectId, row: u32, column: u32) -> CellAddress {

@@ -97,7 +97,8 @@ def check(host, worker):
                 "process.resident_retirement", "process.instance_queues", "process.instance_recovery",
                 "process.instance_isolation", "process.instance_batch",
                 "host.start.takeover", "sdk.composition", "sdk.grapheme_paste",
-                "sdk.pointer_ime", "sdk.paint_drag", "sdk.cpu_tiles", "sdk.frozen_rtl",
+                "sdk.pointer_ime", "sdk.paint_drag", "sdk.typing_history", "sdk.atomic_batch",
+                "sdk.cpu_tiles", "sdk.frozen_rtl",
                 "host.paint.seams", "host.paint.frozen_rtl", "host.start.negotiate", "op.edit.undo",
                 "delta.track.goto", "authoring.sdk.path", "authoring.desktop.path"):
         rows, error = invoke(host, int(expected[key][1] == "unverified"), worker, key)

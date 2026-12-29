@@ -13,6 +13,8 @@
 - `eoc-model` 用 `perennial` 0.1.0 共享快照的树和向量。随二进制保留 [MIT 许可与来源声明](licenses/perennial-0.1.0/)。在文档锁外准备变更，按预期版本提交。读取已发布快照中的版本和变更集。
 - `eoc-text` 和 `eoc-model` 用 `unicode-segmentation` 1.14.0 的 Unicode 18 扩展字素边界。随产物保留 [MIT 许可及来源声明](licenses/unicode-segmentation-1.14.0/)。公开位置用 `Position::Utf8`、`Position::Utf16` 或 `Position::Grapheme`。按快照保存文本锚点。多区替换按原文顺序传入完整字素的范围。
 - 会话接收视图和预期版本。视图保存独立选区和组词状态。候选定位与指针选择共用当前帧和行停靠点。失焦或重新选择时取消组合，提交和取消核对当次组合编号。保存只读已提交的快照。多目标移动、粘贴和格式刷各用一次事务。
+- 按键写入用 `Session::type_text`。同视图同目标连续插入各自发布修订，共用一个撤销步骤。多光标或替换选区单独记一步。粘贴用 `paste_text`，组合提交用 `commit_composition`。用 `Document::can_undo` 和 `can_redo` 查询当前版本。保存成功只把实际写出的快照交给 `mark_saved`。
+- 混合文本和样式批次用 `Document::edit_batch`。传一个预期版本和完整 `BatchEdit` 列表。所有范围以原快照的 UTF-8 字节计。按目标排序后允许相接，拒绝重复起点和重叠。每个目标至多一次样式赋值。读写权限、对象和位置都在发布前核对。
 - Rust SDK `eoc` 管理会话、视图和资源版本。选区、焦点和输入法留在视图。宿主文件和凭据按会话借用。加密包为后续加密输出持有独立凭据，最后一个共享包释放时用 `zeroize` 清零该副本。视图、导出与后台任务用同一组快照、资源版本和布局参数。
 - [`eoc-io`](crates/eoc-io/) 读写 OOXML 和 ODF。使用 `zip` 9.8.2 的 Stored 与 Deflate 和 `roxmltree` 0.21.1 的原文范围。禁用 DTD。随产物保留[第三方许可与声明](licenses/)。文档坐标换算常量由 `eoc-model` 统一提供。
 - 用 `Session::create` 新建，用 `open` 借用文件或 `open_bytes` 读取内存包。用 `input` 查询输入类型和格式。模板不绑定原件。含宏文档只读。用 `encode` 从同一文档的快照生成原格式字节。原件编码要求绑定来源。编码不写文件，不更新保存点。文件提交由宿主或 CLI 的存储层负责。

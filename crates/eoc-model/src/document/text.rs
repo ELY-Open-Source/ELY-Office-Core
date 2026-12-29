@@ -99,7 +99,7 @@ impl TextAnchor {
     }
 }
 
-fn boundaries(text: &str) -> impl Iterator<Item = usize> + '_ {
+pub(super) fn boundaries(text: &str) -> impl Iterator<Item = usize> + '_ {
     text.grapheme_indices(true)
         .map(|(i, _)| i)
         .chain([text.len()])
@@ -226,7 +226,10 @@ pub(super) fn changes(id: ObjectId, old: &Object, new: &Object) -> Vec<(EditTarg
     edits
 }
 
-fn replacement_size(before: &str, edits: &[(Range<usize>, &str)]) -> Result<usize, ModelError> {
+pub(super) fn replacement_size(
+    before: &str,
+    edits: &[(Range<usize>, &str)],
+) -> Result<usize, ModelError> {
     let mut stops = boundaries(before).peekable();
     let mut length = before.len();
     let mut previous: Option<&Range<usize>> = None;

@@ -1,9 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 
 use crate::model::{
-    Cell, CellAddress, Format, Model, ModelError, Object, Snapshot, StyleId, Table, Transaction,
-    Version,
+    BatchEdit, CellAddress, Format, Model, ModelError, Object, Snapshot, StyleId, Table, Version,
 };
 use crate::{EditTarget, Session};
 
@@ -78,51 +77,6 @@ fn check_selection(targets: &[EditTarget]) -> Result<(), ModelError> {
     Ok(())
 }
 
-fn set_style(
-    tx: &mut Transaction<'_>,
-    style: Option<StyleId>,
-    targets: &[EditTarget],
-) -> Result<(), ModelError> {
-    check_selection(targets)?;
-    if let Some(id) = style {
-        tx.model().style(id)?;
-    }
-    // Stage one persistent table per sheet so validation and replacement run once.
-    let mut tables = BTreeMap::new();
-    for &target in targets {
-        match target {
-            EditTarget::Object(id) => {
-                if tx.model().object_style(id)? != style {
-                    tx.set_style(id, style)?;
-                    continue;
-                }
-            }
-            EditTarget::Cell(at) => {
-                let table = table_at(tx.model(), at)?;
-                let old = table.cell(at.row, at.column);
-                if old.and_then(|cell| cell.style) != style {
-                    let cell = Cell {
-                        style,
-                        ..old.cloned().unwrap_or_default()
-                    };
-                    tables
-                        .entry(at.table)
-                        .or_insert_with(|| table.clone())
-                        .set(at.row, at.column, cell)
-                        .map_err(|_| ModelError::InvalidCell(at))?;
-                    continue;
-                }
-            }
-        }
-        // The transaction's change set omits targets that already have this style.
-        tx.model().check_edit_target(target)?;
-    }
-    for (id, table) in tables {
-        tx.replace(id, Object::Table(table))?;
-    }
-    Ok(())
-}
-
 impl Session<'_> {
     /// Inspect a nonempty selection of distinct objects and cell anchors.
     pub fn selection_format(
@@ -166,10 +120,9 @@ impl Session<'_> {
         source: EditTarget,
         targets: &[EditTarget],
     ) -> Result<Snapshot, ModelError> {
-        self.document(expected.document)?.edit(expected, |tx| {
-            let style = style_at(tx.model(), source)?;
-            set_style(tx, style, targets)
-        })
+        let snapshot = self.checked_snapshot(expected)?;
+        let style = style_at(snapshot.model(), source)?;
+        self.apply_style(expected, style, targets)
     }
 
     /// Assign or clear a document style in one transaction across the selection.
@@ -179,8 +132,17 @@ impl Session<'_> {
         style: Option<StyleId>,
         targets: &[EditTarget],
     ) -> Result<Snapshot, ModelError> {
+        let mut edits = Vec::new();
+        edits
+            .try_reserve_exact(targets.len())
+            .map_err(|_| ModelError::ResourceLimit)?;
+        edits.extend(
+            targets
+                .iter()
+                .map(|&target| BatchEdit::Style { target, style }),
+        );
         self.document(expected.document)?
-            .edit(expected, |tx| set_style(tx, style, targets))
+            .edit_batch(expected, &edits)
     }
 }
 

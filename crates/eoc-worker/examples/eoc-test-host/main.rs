@@ -4,6 +4,7 @@
 #[path = "../../tests/common/mod.rs"]
 mod common;
 mod editing;
+mod history;
 mod instance;
 #[path = "../../src/launch.rs"]
 mod launch;
@@ -77,6 +78,10 @@ const RUNS: &[(&str, Replay)] = &[
     }),
     ("sdk.pointer_ime", |_, case| editing::pointer_ime(case)),
     ("sdk.paint_drag", |_, case| editing::paint_drag(case)),
+    ("sdk.typing_history", |_, case| {
+        history::typing_history(case)
+    }),
+    ("sdk.atomic_batch", |_, case| history::atomic_batch(case)),
     ("sdk.selection", |_, _| sdk::selection()),
     ("sdk.style_history", |_, case| sdk::style_history(case)),
     ("sdk.clipboard", |_, case| sdk::clipboard(case)),

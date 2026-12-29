@@ -1,0 +1,122 @@
+use super::{Document, ModelError, Snapshot, State, Version};
+use crate::EditTarget;
+
+#[derive(Default)]
+pub struct Typing {
+    last: Option<(Version, EditTarget, usize)>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Run {
+    first: u64,
+    last: u64,
+    pub(super) closed: bool,
+}
+
+pub(super) enum Input {
+    Separate,
+    Start,
+    Continue,
+}
+
+impl Document {
+    pub fn type_utf8(
+        &self,
+        expected: Version,
+        target: EditTarget,
+        byte: usize,
+        value: &str,
+        typing: &mut Typing,
+    ) -> Result<Snapshot, ModelError> {
+        if value.is_empty() {
+            return Err(ModelError::InvalidLocation);
+        }
+        let input = if typing.last == Some((expected, target, byte)) {
+            Input::Continue
+        } else {
+            Input::Start
+        };
+        let mut end = byte
+            .checked_add(value.len())
+            .ok_or(ModelError::ResourceLimit)?;
+        let next = self.edit_input(expected, input, |tx| {
+            tx.replace_utf8(target, &[(byte..byte, value)])?;
+            let text = target.text(tx.model())?;
+            if end < text.len() {
+                end = super::text::boundaries(text)
+                    .find(|&stop| stop >= end)
+                    .ok_or(ModelError::InvalidLocation)?;
+            }
+            Ok(())
+        })?;
+        typing.last = Some((next.version(), target, end));
+        Ok(next)
+    }
+}
+
+impl State {
+    pub(super) fn record_input(&self, next: &mut Snapshot, input: Input) -> bool {
+        let revision = next.version.revision;
+        let previous = &self.current.content;
+        let continue_run = matches!(input, Input::Continue)
+            && previous.id != self.saved.id
+            && self.redo.is_empty();
+        let prior = previous
+            .typing
+            .filter(|r| continue_run && !r.closed && r.last == self.current.version.revision);
+        next.content.typing = match input {
+            Input::Separate => None,
+            Input::Start | Input::Continue => Some(Run {
+                first: prior.map_or(revision, |r| r.first),
+                last: revision,
+                closed: false,
+            }),
+        };
+        prior.is_some()
+    }
+
+    // A save can finish after later keystrokes have already merged into its undo step.
+    pub(super) fn split_saved_input(&mut self, saved: &Snapshot) -> Result<(), ModelError> {
+        let revision = saved.version.revision;
+        if revision == self.current.version.revision
+            || saved.content.typing.is_none_or(|r| r.last != revision)
+        {
+            return Ok(());
+        }
+        let contains = |c: &super::Content| {
+            c.typing
+                .is_some_and(|r| r.first <= revision && revision < r.last)
+        };
+        let split = |current: &mut super::Content| {
+            let mut boundary = saved.content.clone();
+            if let Some(run) = current.typing.as_mut() {
+                boundary.typing = Some(Run {
+                    first: run.first,
+                    last: revision,
+                    closed: true,
+                });
+                run.first = revision + 1;
+            }
+            boundary
+        };
+        if contains(&self.current.content) {
+            self.undo
+                .try_reserve(1)
+                .map_err(|_| ModelError::ResourceLimit)?;
+            self.undo.push(split(&mut self.current.content));
+        } else if let Some(i) = self.undo.iter().rposition(contains) {
+            self.undo
+                .try_reserve(1)
+                .map_err(|_| ModelError::ResourceLimit)?;
+            let boundary = split(&mut self.undo[i]);
+            self.undo.insert(i, boundary);
+        } else if let Some(i) = self.redo.iter().rposition(contains) {
+            self.redo
+                .try_reserve(1)
+                .map_err(|_| ModelError::ResourceLimit)?;
+            let boundary = split(&mut self.redo[i]);
+            self.redo.insert(i + 1, boundary);
+        }
+        Ok(())
+    }
+}
