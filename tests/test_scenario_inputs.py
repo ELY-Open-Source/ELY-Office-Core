@@ -47,4 +47,5 @@ class ScenarioInputs(unittest.TestCase):
                             pending.append(destination)
                             reached.add(destination)
                 self.assertEqual(reached, names)
-                self.assertEqual(external, ["rates.xlsx"] if name.endswith(".xlsx") else [])
+                linked = name in {"analysis.xlsx", "analysis-no-cache.xlsx"}
+                self.assertEqual(external, ["rates.xlsx"] if linked else [])

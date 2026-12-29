@@ -209,3 +209,19 @@ def analysis(*, cached=True) -> bytes:
         "xl/externalLinks/externalLink1.xml": spreadsheet + "externalLink+xml",
     }
     return package(parts, types)
+
+
+def sheet_name(length):
+    name = "1" * length
+    parts = {
+        "_rels/.rels": relationships(("rId1", "officeDocument", "xl/workbook.xml")),
+        "xl/workbook.xml": f"""<workbook xmlns="{SHEET}" xmlns:r="{REL}">
+          <sheets><sheet name="{name}" sheetId="1" r:id="rId1"/></sheets>
+        </workbook>""",
+        "xl/_rels/workbook.xml.rels": relationships(("rId1", "worksheet", "worksheets/sheet1.xml")),
+        "xl/worksheets/sheet1.xml": f'<worksheet xmlns="{SHEET}"><sheetData/></worksheet>',
+    }
+    return package(parts, {
+        "xl/workbook.xml": MIME + "spreadsheetml.sheet.main+xml",
+        "xl/worksheets/sheet1.xml": MIME + "spreadsheetml.worksheet+xml",
+    })

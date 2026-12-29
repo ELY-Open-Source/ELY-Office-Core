@@ -195,3 +195,40 @@ def presentation(video: bytes, overlays: bytes) -> bytes:
     types["ppt/media/clip.mp4"] = "video/mp4"
     types["ppt/media/poster.png"] = "image/png"
     return package(parts, types, comment=overlays)
+
+
+def slide_size(*, explicit):
+    size = '<p:sldSz cx="9144000" cy="6858000"/>' if explicit else ""
+    blank = _canvas("")
+    parts = {
+        "_rels/.rels": relationships(("rId1", "officeDocument", "ppt/presentation.xml")),
+        "ppt/presentation.xml": f"""<p:presentation {NS}>
+          <p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>
+          <p:sldIdLst><p:sldId id="256" r:id="rId2"/></p:sldIdLst>
+          {size}<p:notesSz cx="6858000" cy="9144000"/></p:presentation>""",
+        "ppt/_rels/presentation.xml.rels": relationships(
+            ("rId1", "slideMaster", "slideMasters/slideMaster1.xml"),
+            ("rId2", "slide", "slides/slide1.xml"),
+            ("rId3", "theme", "theme/theme1.xml"),
+        ),
+        "ppt/theme/theme1.xml": _theme(),
+        "ppt/slideMasters/slideMaster1.xml": f"""<p:sldMaster {NS}>
+          {blank}{COLOR_MAP}
+          <p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst>
+        </p:sldMaster>""",
+        "ppt/slideMasters/_rels/slideMaster1.xml.rels": relationships(LAYOUT_LINK, THEME_LINK),
+        "ppt/slideLayouts/slideLayout1.xml": f'<p:sldLayout {NS} type="blank">{blank}</p:sldLayout>',
+        "ppt/slideLayouts/_rels/slideLayout1.xml.rels": relationships(
+            ("rId1", "slideMaster", "../slideMasters/slideMaster1.xml"),
+        ),
+        "ppt/slides/slide1.xml": f"<p:sld {NS}>{blank}</p:sld>",
+        "ppt/slides/_rels/slide1.xml.rels": relationships(LAYOUT_LINK),
+    }
+    mime = "application/vnd.openxmlformats-officedocument."
+    return package(parts, {
+        "ppt/presentation.xml": mime + "presentationml.presentation.main+xml",
+        "ppt/slideMasters/slideMaster1.xml": mime + "presentationml.slideMaster+xml",
+        "ppt/slideLayouts/slideLayout1.xml": mime + "presentationml.slideLayout+xml",
+        "ppt/slides/slide1.xml": mime + "presentationml.slide+xml",
+        "ppt/theme/theme1.xml": mime + "theme+xml",
+    })

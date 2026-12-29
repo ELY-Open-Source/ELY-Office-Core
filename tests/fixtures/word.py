@@ -8,9 +8,9 @@ R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 DRAWING = "http://schemas.openxmlformats.org/drawingml/2006/"
 MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml."
 ROOT_RELS = relationships(("rId1", "officeDocument", "word/document.xml"))
-PAGE = """<w:pgSz w:w="12240" w:h="15840"/>
-<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"
+MARGINS = """<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"
          w:header="720" w:footer="720" w:gutter="0"/>"""
+PAGE = f'<w:pgSz w:w="12240" w:h="15840"/>\n{MARGINS}'
 
 
 def _document(body):
@@ -135,3 +135,20 @@ def headless(order="R-17") -> bytes:
         {"_rels/.rels": ROOT_RELS, "word/document.xml": _document(body)},
         {"word/document.xml": MIME + "document.main+xml"},
     )
+
+
+def page_width(twips):
+    page = f'<w:pgSz w:w="{twips}" w:h="15840" w:orient="landscape"/>'
+    body = f'<w:p/><w:sectPr>{page}{MARGINS}</w:sectPr>'
+    parts = {
+        "_rels/.rels": ROOT_RELS,
+        "word/document.xml": _document(body),
+        "word/_rels/document.xml.rels": relationships(("rId1", "settings", "settings.xml")),
+        "word/settings.xml": f"""<w:settings xmlns:w="{W}"><w:compat>
+          <w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/>
+        </w:compat></w:settings>""",
+    }
+    return package(parts, {
+        "word/document.xml": MIME + "document.main+xml",
+        "word/settings.xml": MIME + "settings+xml",
+    })

@@ -35,6 +35,7 @@ $buildRoot='Z:\Documents\Github\Rust\ElyOfficeCore'
 $env:CARGO_HOME=Join-Path $buildRoot 'cargo'
 $env:TMPDIR=$env:TEMP=$env:TMP=Join-Path $buildRoot 'tmp'
 $env:CARGO_SHARE_WORKSPACE_UNITS='0'
+$env:CARGO_BUILD_GC_MAX_SIZE='1GiB'
 $env:CARGO_FORK_AUTO_UPDATE='0'
 $share=(Get-PSDrive -Name Z -PSProvider FileSystem).DisplayRoot
 $destination=Join-Path $share 'Documents\Github\Rust\ElyOfficeCore\target'
@@ -42,6 +43,8 @@ $target=(Get-Item -LiteralPath .\target -Force)
 if ($target.LinkType -ne 'SymbolicLink' -or $target.LinkTarget -ne $destination -or -not (Test-Path -LiteralPath $destination -PathType Container)) {throw $target.FullName}
 if ((cargo --version) -notmatch 'huacnlee/cargo') {throw (Get-Command cargo).Source}
 ```
+
+本项目在 Z 盘同时保留两个编译器的测试产物、Clippy 和发行构建。当前实测占用超过 Cargo 默认的单次最大构建用量两倍。上面的设置只对本次进程生效。保留自动回收和过期时间。规模变化时用 `CARGO_LOG=cargo::compiler::build_dir_gc=debug` 核对日志中的总量、上限和清理结果。
 
 ### macOS 与 Linux
 
@@ -56,7 +59,7 @@ df -Pk / .
 
 ## 验证
 
-在仓库根目录执行。用 `rustc -vV` 的 host 替换 `<target>`。Python 测试需要 FFmpeg 和 FFprobe，工作区检查会调用 Cargo。
+在仓库根目录执行。用 `rustc -vV` 的 host 替换 `<target>`。测试使用 Python 3.11 以上版本的标准库 `tomllib`。完整测试还需要 FFmpeg 和 FFprobe，工作区检查会调用 Cargo。Mac 上用 Rosetta 复测时，Python 命令用 `/usr/bin/arch -x86_64 .tools/python-x86_64-3.14.11/bin/python3`。
 
 联网准备依赖用 `cargo fetch --locked`。工作区检查要读取所有目标的依赖。断网构建用 `--frozen` 并设 `CARGO_NET_OFFLINE=true`。依赖包须匹配锁文件摘要。
 
@@ -74,7 +77,9 @@ python -B -m unittest discover -s tests -v
 
 从 Cargo 的 `compiler-artifact` 记录读取发行程序的 `executable` 绝对路径。用 [检查脚本](scripts/release_imports.py) 逐个核对直接导入。Windows 需要 `llvm-readobj`，macOS 需要 `otool`，Linux 需要 `readelf`。运行时加载与子进程另查。
 
-CI 仅在 GitHub 临时运行器中执行 `scripts/ci_rust.py`。它核对五目标的工具链、包边界和离线行为基线，运行 Rust 测试、发行构建、直接导入检查和独立回放，再用最低版本复测。Windows 运行器将本次作业的工作区映射为 Z 盘。开发机沿用上面的网络盘。
+CI 仅在 GitHub 临时运行器中执行 `scripts/ci_rust.py`。它核对五目标的工具链、包边界、离线行为基线、格式矩阵和场景包关系，运行 Rust 测试、发行构建、直接导入检查和独立回放，再用最低版本复测。Windows 运行器将本次作业的工作区映射为 Z 盘。开发机沿用上面的网络盘。
+
+[格式矩阵](specs/coverage.toml)登记最低要求。按输入格式查版本、扩展和条款，按格式、对象和动作查处理级别。用例编号关联 PRD 和宿主基线。产品实测另记。用 `python -B -m unittest discover -s tests -p "test_format*.py"` 离线核对。差异样本用 `python -B tests/make_scenarios.py` 与场景样本一起生成到 `tests/scenario-inputs`。已有目录时命令失败。每个 `difference.test_id` 只验证对照文件与复现文件之间的差异。不得在产品代码中用样本名判定行为。
 
 用 `python -B -m unittest discover -s tests -p "test_workspace*.py"` 核对依赖和源码边界。用 `python -B -m unittest discover -s tests -p "test_replay*.py"` 核对清单、基线编号与样本。用 `tests/run_replay.py` 检查工作进程发行文件并在空环境变量下运行同版发行测试宿主。三项开发请求分别检查旧协议帧、控制帧和开发参数。验收取 `eoc-test-host` 的逐项结果，区分通过、失败与未验证。
 

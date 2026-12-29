@@ -68,9 +68,10 @@ def main():
     run("rustup", "toolchain", "install", "--no-self-update")
     check_compiler(target, "1.100.1")
     run("cargo", "--version")
-    run(sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", "-p", "test_workspace*.py")
-    run(sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", "-p", "test_baseline*.py")
-    run(sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", "-p", "test_replay*.py")
+    for pattern in (
+        "test_workspace*.py", "test_baseline*.py", "test_replay*.py", "test_format*.py", "test_scenario_inputs.py",
+    ):
+        run(sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", "-p", pattern)
     options = ["--workspace", "--locked", "--target", target]
     run("cargo", "fmt", "--all", "--check")
     run("cargo", "clippy", *options, "--all-targets", "--all-features", "--", "-D", "warnings")

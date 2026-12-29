@@ -1,0 +1,910 @@
+scope = "requirements"
+product_evidence = "unverified"
+
+[application.doc]
+default = "DOCX"
+native = ["DOCX", "ODT"]
+
+[application.table]
+default = "XLSX"
+native = ["XLSX", "ODS"]
+
+[application.show]
+default = "PPTX"
+native = ["PPTX", "ODP"]
+
+[profile.Strict]
+basis = ["iso1.strict", "ecma1.strict", "iso2.opc", "ecma2.opc", "iso3.markup", "ecma3.markup", "ecma1.package"]
+root_relation = "http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument"
+
+[profile.Transitional]
+basis = ["iso4.transitional", "ecma4.transitional", "ecma4.migration", "iso2.opc", "ecma2.opc", "iso3.markup", "ecma3.markup", "ecma1.package"]
+root_relation = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"
+
+[profile.ODF12]
+basis = ["odf12_package.container", "odf12_package.manifest", "odf12.document", "odf12.version"]
+office_version = "1.2"
+
+[profile.ODF13]
+basis = ["odf13_package.container", "odf13_package.manifest", "odf13.document", "odf13.version"]
+office_version = "1.3"
+
+[profile.ODF14]
+basis = ["odf14_package.container", "odf14_package.manifest", "odf14.document", "odf14.version"]
+office_version = "1.4"
+
+[profile.ODF14Extended]
+basis = ["odf14_package.container", "odf14_package.manifest", "odf14.document", "odf14.version", "extended.profile", "loext.usage"]
+office_version = "1.4"
+extensions = ["urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0"]
+
+[profile.CFB]
+basis = ["cfb.storage"]
+
+[profile.RTF]
+basis = ["rtf.syntax", "rtf.content"]
+
+[profile.Plain]
+basis = ["plain.text", "utf8.encoding"]
+
+[profile.CSV]
+basis = ["csv.records", "csv_type.registration"]
+
+[profile.TSV]
+basis = ["tsv.records"]
+
+[profile.MacroEnabled]
+basis = ["ecma2.opc", "ecma3.markup", "vba.project", "vba.signatures", "shared.signatures", "ecma2.signatures"]
+root_relation = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"
+extensions = ["http://schemas.microsoft.com/office/2006/relationships/vbaProject"]
+
+[input.DOCX]
+app = "doc"
+mode = "native"
+profiles = ["Strict", "Transitional"]
+main = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
+basis = ["ecma1.word", "ecma4.word", "word_mode.compatibilityMode"]
+extensions = ["w:compatSetting/compatibilityMode"]
+
+[input.ODT]
+app = "doc"
+mode = "native"
+profiles = ["ODF12", "ODF13", "ODF14", "ODF14Extended"]
+new_profile = "ODF14"
+main = "application/vnd.oasis.opendocument.text"
+basis = ["odf12.word", "odf13.word", "odf14.word"]
+
+[input.DOC]
+app = "doc"
+mode = "import"
+profiles = ["CFB"]
+main = "WordDocument"
+basis = ["doc.streams", "doc.text"]
+
+[input.RTF]
+app = "doc"
+mode = "import"
+profiles = ["RTF"]
+main = '{\rtf1'
+basis = ["rtf.syntax", "rtf.content"]
+
+[input.TXT]
+app = "doc"
+mode = "import"
+profiles = ["Plain"]
+main = "text/plain"
+basis = ["plain.text"]
+
+[input.DOTX]
+app = "doc"
+mode = "template"
+profiles = ["Strict", "Transitional"]
+main = "application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml"
+basis = ["ecma1.word", "ecma4.word", "word_mode.compatibilityMode"]
+extensions = ["w:compatSetting/compatibilityMode"]
+
+[input.OTT]
+app = "doc"
+mode = "template"
+profiles = ["ODF12", "ODF13", "ODF14", "ODF14Extended"]
+main = "application/vnd.oasis.opendocument.text-template"
+basis = ["odf12.word", "odf13.word", "odf14.word"]
+
+[input.XLSX]
+app = "table"
+mode = "native"
+profiles = ["Strict", "Transitional"]
+main = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"
+basis = ["ecma1.sheet", "ecma4.sheet", "xlsx.threaded", "xlsx.dynamic"]
+extensions = ["http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments", "http://schemas.microsoft.com/office/spreadsheetml/2017/dynamicarray"]
+
+[input.ODS]
+app = "table"
+mode = "native"
+profiles = ["ODF12", "ODF13", "ODF14", "ODF14Extended"]
+new_profile = "ODF14"
+main = "application/vnd.oasis.opendocument.spreadsheet"
+basis = ["odf12.sheet", "odf13.sheet", "odf14.sheet", "odf12_formula.expression", "odf13_formula.expression", "odf14_formula.expression"]
+formula_namespace = "urn:oasis:names:tc:opendocument:xmlns:of:1.2"
+
+[input.XLS]
+app = "table"
+mode = "import"
+profiles = ["CFB"]
+main = "Workbook"
+basis = ["xls.streams", "xls.records"]
+
+[input.XLTX]
+app = "table"
+mode = "template"
+profiles = ["Strict", "Transitional"]
+main = "application/vnd.openxmlformats-officedocument.spreadsheetml.template.main+xml"
+basis = ["ecma1.sheet", "ecma4.sheet", "xlsx.threaded", "xlsx.dynamic"]
+extensions = ["http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments", "http://schemas.microsoft.com/office/spreadsheetml/2017/dynamicarray"]
+
+[input.OTS]
+app = "table"
+mode = "template"
+profiles = ["ODF12", "ODF13", "ODF14", "ODF14Extended"]
+main = "application/vnd.oasis.opendocument.spreadsheet-template"
+basis = ["odf12.sheet", "odf13.sheet", "odf14.sheet", "odf12_formula.expression", "odf13_formula.expression", "odf14_formula.expression"]
+formula_namespace = "urn:oasis:names:tc:opendocument:xmlns:of:1.2"
+
+[input.CSV]
+app = "table"
+mode = "import"
+profiles = ["CSV"]
+main = "text/csv"
+basis = ["csv.records", "csv_type.registration"]
+separator = 44
+
+[input.TSV]
+app = "table"
+mode = "import"
+profiles = ["TSV"]
+main = "text/tab-separated-values"
+basis = ["tsv.records"]
+separator = 9
+
+[input.PPTX]
+app = "show"
+mode = "native"
+profiles = ["Strict", "Transitional"]
+main = "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"
+basis = ["ecma1.show", "ecma4.show", "pptx.media", "elyshow.markers", "zip_comment.comment"]
+extensions = ["http://schemas.microsoft.com/office/powerpoint/2010/main", "ElyShow\n"]
+
+[input.ODP]
+app = "show"
+mode = "native"
+profiles = ["ODF12", "ODF13", "ODF14", "ODF14Extended"]
+new_profile = "ODF14"
+main = "application/vnd.oasis.opendocument.presentation"
+basis = ["odf12.show", "odf13.show", "odf14.show", "elyshow.markers", "zip_comment.comment"]
+extensions = ["ElyShow\n"]
+
+[input.PPT]
+app = "show"
+mode = "import"
+profiles = ["CFB"]
+main = "PowerPoint Document"
+basis = ["ppt.streams", "ppt.records"]
+
+[input.POTX]
+app = "show"
+mode = "template"
+profiles = ["Strict", "Transitional"]
+main = "application/vnd.openxmlformats-officedocument.presentationml.template.main+xml"
+basis = ["ecma1.show", "ecma4.show", "pptx.media"]
+extensions = ["http://schemas.microsoft.com/office/powerpoint/2010/main"]
+
+[input.OTP]
+app = "show"
+mode = "template"
+profiles = ["ODF12", "ODF13", "ODF14", "ODF14Extended"]
+main = "application/vnd.oasis.opendocument.presentation-template"
+basis = ["odf12.show", "odf13.show", "odf14.show"]
+
+[input.PPSX]
+app = "show"
+mode = "slideshow"
+profiles = ["Strict", "Transitional"]
+main = "application/vnd.openxmlformats-officedocument.presentationml.slideshow.main+xml"
+basis = ["ecma1.show", "ecma4.show", "pptx.media"]
+extensions = ["http://schemas.microsoft.com/office/powerpoint/2010/main"]
+
+[input.DOCM]
+app = "doc"
+mode = "macro"
+profiles = ["MacroEnabled"]
+main = "application/vnd.ms-word.document.macroEnabled.main+xml"
+basis = ["macro.word", "ecma1.word", "word_mode.compatibilityMode"]
+extensions = ["wordVbaData", "w:compatSetting/compatibilityMode"]
+clean_copy = "DOCX"
+
+[input.XLSM]
+app = "table"
+mode = "macro"
+profiles = ["MacroEnabled"]
+main = "application/vnd.ms-excel.sheet.macroEnabled.main+xml"
+basis = ["macro.sheet", "ecma1.sheet", "xlsx.threaded", "xlsx.dynamic"]
+extensions = ["http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments", "http://schemas.microsoft.com/office/spreadsheetml/2017/dynamicarray", "xlMacrosheet", "xlIntlMacrosheet"]
+clean_copy = "XLSX"
+
+[input.PPTM]
+app = "show"
+mode = "macro"
+profiles = ["MacroEnabled"]
+main = "application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml"
+basis = ["macro.show", "ecma1.show", "pptx.media"]
+extensions = ["http://schemas.microsoft.com/office/powerpoint/2010/main"]
+clean_copy = "PPTX"
+
+[case.native]
+formats = ["DOCX", "ODT", "XLSX", "ODS", "PPTX", "ODP"]
+objects = ["document"]
+actions = { create = "editable", read = "editable", edit = "editable", save = "editable", save_as = "editable", reopen = "editable" }
+lines = [140, 141, 142, 145, 170]
+tests = ["E0", "O1", "A01", "A23", "host.save.save_as"]
+
+[case.import]
+formats = ["DOC", "RTF", "TXT", "XLS", "CSV", "TSV", "PPT"]
+objects = ["document"]
+actions = { read = "editable", edit = "editable", save = "reject", save_as = "editable", reopen_copy = "editable" }
+target = "new_native"
+lines = [140, 141, 142, 145, 171]
+tests = ["R1", "A21"]
+
+[case.template]
+formats = ["DOTX", "OTT", "XLTX", "OTS", "POTX", "OTP"]
+objects = ["document"]
+actions = { instantiate = "editable", read = "editable", edit = "editable", save = "reject", save_as = "editable", reopen_copy = "editable" }
+target = "new_native"
+opens_without_path = true
+lines = [140, 141, 142, 145]
+tests = ["R1", "A21", "host.start.template"]
+
+[case.slideshow]
+formats = ["PPSX"]
+objects = ["document"]
+actions = { read = "read_only", present = "read_only", enter_edit = "editable", edit = "editable", save = "reject", save_as = "editable", reopen_copy = "editable" }
+target = "new_native"
+lines = [142, 350]
+tests = ["R1", "S09", "A21"]
+
+[case.macro]
+formats = ["DOCM", "XLSM", "PPTM"]
+objects = ["document"]
+actions = { read = "read_only", edit = "reject", save = "reject", save_as = "reject", clean_copy = "editable", unconfirmed_copy = "reject", incomplete_copy = "reject" }
+target = "new_confirmed_clean_copy"
+lines = [143, 172, 173]
+tests = ["A12", "A16", "A21"]
+
+[case.clean]
+formats = ["DOCM", "XLSM", "PPTM"]
+objects = ["macro_project", "declaration", "macro_relationship", "trigger", "affected_signature"]
+actions = { retain_in_clean_copy = "reject", remove_in_confirmed_copy = "editable" }
+basis = ["macro.word", "macro.sheet", "macro.show", "vba.project", "ecma1.trigger", "office.trigger", "custom_ui.callbacks", "custom_ui2.callbacks", "vba.signatures", "shared.signatures", "ecma2.signatures"]
+lines = [143, 172, 173]
+tests = ["A12", "A16"]
+
+[case.recursive]
+formats = ["DOCM", "XLSM", "PPTM"]
+objects = ["nested_document", "opaque_embedding"]
+actions = { inspect = "read_only", clean_without_proof = "reject" }
+lines = [173]
+tests = ["A16"]
+
+[case.rich_import]
+formats = ["DOC", "RTF", "DOTX", "OTT", "XLS", "XLTX", "OTS", "PPT", "POTX", "OTP", "PPSX"]
+objects = ["chart", "math", "drawing", "media", "embedded_workbook"]
+actions = { edit_imported = "editable", encode_native = "editable", overwrite_source = "reject", silently_flatten = "reject" }
+lines = [145, 147, 171, 196, 197, 312, 350]
+tests = ["R1", "A16", "A21", "S05"]
+
+[case.macro_objects]
+formats = ["DOCM", "XLSM", "PPTM"]
+objects = ["chart", "math", "drawing", "media", "embedded_workbook"]
+actions = { read = "read_only", edit = "reject", overwrite_source = "reject", bypass_cleaning = "reject" }
+lines = [143, 147, 172, 173]
+tests = ["A12", "A16"]
+
+[case.imported_unknown]
+formats = ["DOC", "RTF", "DOTX", "OTT", "XLS", "XLTX", "OTS", "PPT", "POTX", "OTP", "PPSX", "DOCM", "XLSM", "PPTM"]
+objects = ["unknown_object", "relationship", "existing_preview"]
+actions = { retain_if_representable = "preserve", inspect = "read_only", silently_flatten = "reject", overwrite_source = "reject" }
+lines = [147, 161, 162, 171, 173]
+tests = ["A12", "A16", "A21"]
+
+[case.unsafe_state]
+formats = ["DOCX", "ODT", "XLSX", "ODS", "PPTX", "ODP"]
+objects = ["unresolved_dependency", "signed_document"]
+actions = { view_verified_region = "read_only", overwrite = "reject" }
+lines = [155, 162, 174]
+tests = ["A12", "A43"]
+
+[case.invalid]
+formats = ["DOCX", "ODT", "DOC", "RTF", "TXT", "DOTX", "OTT", "XLSX", "ODS", "XLS", "XLTX", "OTS", "CSV", "TSV", "PPTX", "ODP", "PPT", "POTX", "OTP", "PPSX", "DOCM", "XLSM", "PPTM"]
+objects = ["corrupt_input", "permission_denied", "over_limit", "uninterpretable"]
+actions = { open = "reject", substitute_blank = "reject", save = "reject" }
+lines = [153, 163, 174]
+tests = ["A12", "A21"]
+
+[case.conversion]
+formats = ["DOCX", "ODT", "DOC", "RTF", "TXT", "DOTX", "OTT", "XLSX", "ODS", "XLS", "XLTX", "OTS", "CSV", "TSV", "PPTX", "ODP", "PPT", "POTX", "OTP", "PPSX"]
+objects = ["lossy_conversion", "unrepresentable_version"]
+actions = { inspect_loss = "read_only", overwrite = "reject", unconfirmed_copy = "reject", confirmed_copy = "editable" }
+target = "new_path"
+lines = [145, 171]
+tests = ["A11", "A16", "R1"]
+
+[case.unknown]
+formats = ["DOCX", "ODT", "XLSX", "ODS", "PPTX", "ODP"]
+objects = ["unknown_object", "unknown_part", "unknown_attribute", "extension_namespace", "relationship", "existing_preview"]
+actions = { roundtrip = "preserve", edit_unrelated = "preserve", edit_unresolved_dependency = "reject", overwrite_lost_anchor = "reject" }
+lines = [145, 147, 155, 161, 167, 168]
+tests = ["A12", "A23"]
+
+[case.missing_preview]
+formats = ["DOCX", "ODT", "XLSX", "ODS", "PPTX", "ODP"]
+objects = ["unpreviewed_embedding"]
+actions = { locate = "read_only", roundtrip = "preserve", drop_implicitly = "reject" }
+lines = [147, 168]
+tests = ["A12", "A23"]
+
+[case.ooxml_conformance]
+formats = ["DOCX", "XLSX", "PPTX"]
+objects = ["conformance_class"]
+actions = { roundtrip = "preserve", implicit_change = "reject" }
+basis = ["iso1.strict", "ecma1.strict", "iso4.transitional", "ecma4.transitional"]
+lines = [145]
+tests = ["E0", "A23"]
+
+[case.alternate_content]
+formats = ["DOCX", "XLSX", "PPTX"]
+objects = ["alternate_content"]
+actions = { display_one = "read_only", roundtrip = "preserve", update_equivalents = "editable", overwrite_inconsistent = "reject" }
+basis = ["iso3.markup", "ecma3.markup"]
+lines = [167]
+tests = ["A12", "A23"]
+
+[case.odf_version]
+formats = ["ODT", "ODS", "ODP"]
+objects = ["office_version", "extended_profile"]
+actions = { roundtrip = "preserve", implicit_change = "reject" }
+basis = ["odf12.version", "odf13.version", "odf14.version", "extended.profile"]
+lines = [145]
+tests = ["O1", "A23"]
+
+[case.odf_extension]
+formats = ["ODT", "ODS", "ODP"]
+objects = ["foreign_element", "foreign_attribute", "manifest_entry", "internal_reference"]
+actions = { roundtrip = "preserve", overwrite_lost_anchor = "reject" }
+basis = ["odf12.document", "odf13.document", "odf14.document", "extended.profile", "loext.usage"]
+lines = [145, 167]
+tests = ["O1", "A23"]
+
+[case.word]
+formats = ["DOCX", "ODT", "DOC", "DOTX", "OTT", "RTF"]
+objects = ["section", "paragraph", "run", "style", "list", "header", "footer", "table", "field", "bookmark", "footnote", "comment", "revision"]
+actions = { read = "editable", edit = "editable", encode_native = "editable" }
+lines = [140, 205, 206, 207, 208, 209, 210, 211, 212]
+tests = ["D01", "D02", "D03", "D04", "D05", "D06", "D07", "D08", "A03", "A25", "A26", "A27"]
+
+[case.text]
+formats = ["DOCX", "ODT", "DOC", "RTF", "TXT", "DOTX", "OTT"]
+objects = ["text"]
+actions = { read = "editable", edit = "editable", encode_native = "editable" }
+lines = [140, 182, 187]
+tests = ["ED01", "ED06", "host.output.plain"]
+
+[case.workbook]
+formats = ["XLSX", "ODS", "XLS", "XLTX", "OTS"]
+objects = ["worksheet", "cell", "range", "name", "formula", "dynamic_array", "style", "filter", "pivot_table", "note"]
+actions = { read = "editable", edit = "editable", recalculate_dependencies = "editable", encode_native = "editable" }
+lines = [141, 260, 261, 262, 263, 264, 265, 266, 267, 268, 272, 278, 280, 281]
+tests = ["T01", "T02", "T03", "T04", "T05", "T06", "T07", "T08", "T09", "T13", "T3", "A04", "A23", "A28", "A29", "A30"]
+
+[case.threaded_comment]
+formats = ["XLSX", "ODS", "XLS", "XLTX", "OTS"]
+objects = ["unsupported_thread"]
+actions = { display = "read_only", retain = "preserve", flatten_to_note = "reject", edit = "reject" }
+lines = [147, 272]
+tests = ["T13", "A23"]
+
+[case.delimited]
+formats = ["CSV", "TSV"]
+objects = ["column_type", "delimiter", "quote", "record_separator", "encoding", "identifier", "regional_number"]
+actions = { preview = "read_only", import = "editable", encode_native = "editable" }
+lines = [141, 269, 270]
+tests = ["T10", "T11"]
+
+[case.untrusted_cell]
+formats = ["CSV", "TSV"]
+objects = ["untrusted_text"]
+actions = { import_as_data = "editable", evaluate_implicitly = "reject", export_unsafe_prefix_silently = "reject" }
+lines = [269, 270]
+tests = ["T10", "T11"]
+
+[case.slides]
+formats = ["PPTX", "ODP", "PPT", "POTX", "OTP", "PPSX"]
+objects = ["slide", "master", "layout", "placeholder", "table", "theme", "text", "animation", "transition", "notes", "comment"]
+actions = { read = "editable", edit = "editable", encode_native = "editable" }
+lines = [142, 308, 309, 310, 311, 312, 313, 314, 317, 350]
+tests = ["S01", "S02", "S03", "S04", "S05", "S06", "S07", "S10", "A31", "A32", "A33", "A34", "A35"]
+
+[case.slide_preservation]
+formats = ["PPTX", "ODP"]
+objects = ["complex_diagram", "unknown_transition"]
+actions = { roundtrip = "preserve", replace_by_preview = "reject" }
+lines = [147, 312, 314]
+tests = ["S05", "S07"]
+
+[case.slide_extension]
+formats = ["PPTX", "ODP"]
+objects = ["countdown", "scoreboard"]
+actions = { bind_slide_id = "editable", reorder = "editable", delete = "editable", undo = "editable", save = "editable", authorize_path_implicitly = "reject" }
+basis = ["elyshow.markers", "zip_comment.comment"]
+lines = [169, 411]
+tests = ["A38"]
+
+[case.zip_tail]
+formats = ["PPTX", "ODP"]
+objects = ["third_party_comment"]
+actions = { roundtrip = "preserve", overwrite_conflict = "reject" }
+basis = ["zip_comment.comment"]
+lines = [169]
+tests = ["A38"]
+
+[case.chart]
+formats = ["DOCX", "ODT", "XLSX", "ODS", "PPTX", "ODP"]
+objects = ["chart", "series", "axis", "data_label", "trendline"]
+actions = { read = "editable", edit = "editable", update_cache = "editable", save = "editable", reopen = "editable" }
+basis = ["ecma1.chart", "odf12.chart", "odf13.chart", "odf14.chart"]
+lines = [147, 196, 199, 264, 312]
+tests = ["T05", "S05", "A04", "A32", "host.query.chart", "op.chart.insert", "op.chart.change", "op.show.chart"]
+
+[case.equation]
+formats = ["DOCX", "ODT", "XLSX", "ODS", "PPTX", "ODP"]
+objects = ["math"]
+actions = { read = "editable", edit_tree = "editable", save = "editable", reopen = "editable", drop_unconvertible = "reject" }
+basis = ["ecma1.math", "odf12.math", "odf13.math", "odf14.math"]
+lines = [147, 197, 199]
+tests = ["A23", "op.text.formula", "op.formula.insert"]
+
+[case.drawing]
+formats = ["DOCX", "ODT", "XLSX", "ODS", "PPTX", "ODP"]
+objects = ["drawing", "shape", "image", "text_box", "connector", "group"]
+actions = { read = "editable", edit = "editable", save = "editable", reopen = "editable" }
+basis = ["ecma1.drawing", "odf12.drawing", "odf13.drawing", "odf14.drawing"]
+lines = [147, 189, 195, 210, 311]
+tests = ["ED08", "D06", "S04", "A23", "A32"]
+
+[case.media]
+formats = ["DOCX", "ODT", "XLSX", "ODS", "PPTX", "ODP"]
+objects = ["media"]
+actions = { read = "editable", replace = "editable", save = "editable", reopen = "editable", implicit_external_load = "reject" }
+basis = ["ecma1.media", "odf12.media", "odf13.media", "odf14.media"]
+lines = [147, 172, 195, 315]
+tests = ["A12", "A23", "S08", "A36"]
+
+[case.embedded]
+formats = ["DOCX", "ODT", "XLSX", "ODS", "PPTX", "ODP"]
+objects = ["embedded_workbook"]
+actions = { read = "editable", edit = "editable", sync_chart = "editable", save = "editable", reopen = "editable", execute = "reject" }
+basis = ["ecma1.embedded", "odf12.embedded", "odf13.embedded", "odf14.embedded"]
+lines = [147, 172, 196, 312]
+tests = ["A16", "S05", "A32"]
+
+[case.active_content]
+formats = ["DOCX", "ODT", "DOC", "RTF", "DOTX", "OTT", "XLSX", "ODS", "XLS", "XLTX", "OTS", "PPTX", "ODP", "PPT", "POTX", "OTP", "PPSX", "DOCM", "XLSM", "PPTM"]
+objects = ["vba", "basic", "dde", "activex", "embedded_program", "script"]
+actions = { execute = "reject" }
+lines = [172]
+tests = ["A12", "A16"]
+
+[output.PDF]
+apps = ["doc", "table", "show"]
+object = "pages"
+actions = { export = "editable" }
+basis = ["pdf.pages"]
+lines = [140, 141, 142, 405, 409]
+tests = ["A11", "A16", "A27", "A31", "host.output.pdf_review", "host.output.pdf_final"]
+
+[output.TXT]
+apps = ["doc"]
+object = "text"
+actions = { export = "editable" }
+encoding = "UTF-8"
+basis = ["plain.text", "utf8.encoding"]
+lines = [140]
+tests = ["host.output.plain"]
+
+[output.CSV]
+apps = ["table"]
+object = "selected_sheet"
+actions = { export = "editable" }
+separator = 44
+basis = ["csv.records", "csv_type.registration"]
+lines = [141, 269, 270, 409]
+tests = ["T10", "T11", "A16"]
+
+[output.TSV]
+apps = ["table"]
+object = "selected_sheet"
+actions = { export = "editable" }
+separator = 9
+basis = ["tsv.records"]
+lines = [141, 269, 270, 409]
+tests = ["T10", "T11", "A16", "host.output.sheet"]
+
+[output.PNG]
+apps = ["doc", "table", "show"]
+object = "page"
+actions = { export_each = "editable" }
+basis = ["png.image"]
+lines = [140, 141, 142, 405, 411]
+tests = ["A16", "S11"]
+
+[output.JPEG]
+apps = ["doc", "table", "show"]
+object = "page"
+actions = { export_each = "editable" }
+basis = ["jpeg.image"]
+lines = [140, 141, 142, 405, 411]
+tests = ["A16", "S11"]
+
+[output.notes]
+apps = ["show"]
+object = "notes_master"
+actions = { layout = "editable", export = "editable" }
+basis = ["ecma1.show", "odf12.show", "odf13.show", "odf14.show"]
+lines = [142, 318, 324, 411]
+tests = ["S11", "A31", "A38"]
+
+[output.handouts]
+apps = ["show"]
+object = "handout_master"
+actions = { layout = "editable", export = "editable" }
+basis = ["ecma1.show", "odf12.show", "odf13.show", "odf14.show"]
+lines = [142, 318, 324, 411]
+tests = ["S11", "A31", "A38", "host.output.handouts"]
+
+[difference.page_width]
+format = "DOCX"
+profile = "Transitional"
+application = "Word LTSC 2024"
+compatibility_mode = "15"
+basis = ["iso1_2016.width", "iso4_2016.transitional", "word_mode.compatibilityMode", "office.width"]
+source = "https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/e7017520-06b4-438f-97d2-3e49f247ca9f"
+attribute = "w:pgSz/@w:w"
+standard_max_twips = 4294967295
+application_max_twips = 31680
+control = "width-31680.docx"
+reproducer = "width-31681.docx"
+test_id = "test_page_width"
+application_result = "unverified"
+
+[difference.sheet_name]
+format = "XLSX"
+profile = "Transitional"
+application = "Excel LTSC 2024"
+compatibility_mode = "native"
+basis = ["iso1_2016.name", "iso4_2016.transitional", "office.name"]
+source = "https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/ebf12ea5-2bb4-4af5-ab26-563f22d3f895"
+attribute = "sheet/@name"
+standard_length_limit = "unspecified"
+application_max_characters = 31
+control = "name-31.xlsx"
+reproducer = "name-32.xlsx"
+test_id = "test_sheet_name"
+application_result = "unverified"
+
+[difference.slide_size]
+format = "PPTX"
+profile = "Transitional"
+application = "PowerPoint LTSC 2024"
+compatibility_mode = "native"
+basis = ["iso1_2016.size", "iso4_2016.transitional", "office.size"]
+source = "https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/de4053e1-e1ca-4cc2-a810-aa2da4cc43a0"
+element = "p:sldSz"
+standard_min_occurs = 0
+application_default_emu = [9144000, 6858000]
+control = "size-explicit.pptx"
+reproducer = "size-omitted.pptx"
+test_id = "test_slide_size"
+application_result = "unverified"
+
+[spec.ecma1]
+version = "ECMA-376-1:2016 ed.5"
+url = "https://ecma-international.org/wp-content/uploads/ECMA-376-1_5th_edition_december_2016.zip"
+sha256 = "9d0bcad9cf06054785b03762fcfadbf6bab7e54a5f9d69434e34b7fd464d4129"
+clauses.strict = ["2.1"]
+clauses.package = ["9.1.4", "9.1.7", "9.2", "10"]
+clauses.word = ["11.3.3", "11.3.10", "17"]
+clauses.sheet = ["12.3.8", "12.3.23", "12.3.24", "18"]
+clauses.show = ["13.3.6", "13.3.8", "19"]
+clauses.chart = ["14.2.1", "21.2", "21.2.2.65", "21.2.2.120", "21.2.2.199"]
+clauses.embedded = ["15.2.10", "15.2.11", "21.2.2.63"]
+clauses.media = ["15.2.2", "15.2.14", "15.2.17", "20.1.3"]
+clauses.drawing = ["20", "21"]
+clauses.math = ["22.1", "22.1.2.77"]
+clauses.trigger = ["17.16.5.34", "17.16.15", "17.16.16", "20.5.2.25", "20.5.2.29"]
+
+[spec.ecma2]
+version = "ECMA-376-2:2021 ed.5"
+url = "https://ecma-international.org/wp-content/uploads/ECMA-376-2_5th_edition_december_2021.zip"
+sha256 = "1d489dc491168ea1f9e9a59063acc8dd5f02b4ad1d21aa7ec19ba9a58d020c70"
+clauses.opc = ["6.2.2", "6.2.3", "6.4", "6.5", "7.3"]
+clauses.signatures = ["10.4.2", "10.4.3", "10.4.4", "10.5.9", "10.5.10", "10.6", "10.9"]
+
+[spec.ecma3]
+version = "ECMA-376-3:2015 ed.5"
+url = "https://ecma-international.org/wp-content/uploads/ECMA-376-3_5th_edition_december_2015.zip"
+sha256 = "42294159fbbbe9393ccadac95b859d7729cc68d908898bcbe31034dda059daa8"
+clauses.markup = ["7.2", "7.3", "7.4", "7.5", "7.6", "7.7", "9.3"]
+
+[spec.ecma4]
+version = "ECMA-376-4:2016 ed.5"
+url = "https://ecma-international.org/wp-content/uploads/ECMA-376-4_5th_edition_december_2016.zip"
+sha256 = "bd25da1109f73762356596918bf5ff8b74a1331642dba5f1c1d1dfc6bed34ecd"
+clauses.transitional = ["2.1"]
+clauses.word = ["9.2.10"]
+clauses.sheet = ["10.2.23"]
+clauses.show = ["11.2.6"]
+clauses.migration = ["12–20"]
+
+[spec.iso1]
+version = "ISO/IEC 29500-1:2026"
+url = "https://www.iso.org/standard/85626.html"
+clauses.strict = ["7"]
+
+[spec.iso2]
+version = "ISO/IEC 29500-2:2021"
+url = "https://www.iso.org/standard/77818.html"
+clauses.opc = ["6.2.2", "6.2.3", "6.4", "6.5", "7.3"]
+
+[spec.iso3]
+version = "ISO/IEC 29500-3:2015"
+url = "https://www.iso.org/standard/65533.html"
+clauses.markup = ["7", "9.3"]
+
+[spec.iso4]
+version = "ISO/IEC 29500-4:2026"
+url = "https://www.iso.org/standard/85627.html"
+clauses.transitional = ["7"]
+
+[spec.iso1_2016]
+version = "ISO/IEC 29500-1:2016"
+url = "https://www.iso.org/standard/71691.html"
+clauses.width = ["17.6.13"]
+clauses.name = ["18.2.19"]
+clauses.size = ["19.2.1.39"]
+
+[spec.iso4_2016]
+version = "ISO/IEC 29500-4:2016"
+url = "https://www.iso.org/standard/71692.html"
+clauses.transitional = ["2.1"]
+
+[spec.office]
+version = "MS-OI29500 25.0 (2026-08-18)"
+url = "https://officeprotocoldocs-f5hpbjgea6b8gneq.b02.azurefd.net/files/MS-OI29500/%5BMS-OI29500%5D-260818.docx"
+sha256 = "a31a0d9be2ed879ffaa90fe705b6502776a96d2ba6c3bb4a22bc93096023c324"
+clauses.width = ["2.1.220(b)"]
+clauses.name = ["2.1.578(a)"]
+clauses.size = ["2.1.1110(d)"]
+clauses.trigger = ["2.1.485", "3.1.2.1.1.11", "2.1.1872", "3.9.2", "2.1.1395"]
+
+[spec.word_mode]
+version = "MS-DOCX 23.0 (2026-08-18)"
+url = "https://learn.microsoft.com/en-us/openspecs/office_standards/ms-docx/90138c4d-eb18-4edc-aa6c-dfb799cb1d0d"
+clauses.compatibilityMode = ["2.3.5"]
+
+[spec.xlsx]
+version = "MS-XLSX 31.0 (2026-11-18)"
+url = "https://officeprotocoldocs-f5hpbjgea6b8gneq.b02.azurefd.net/files/MS-XLSX/%5bMS-XLSX%5d-261118.docx"
+sha256 = "8dd600d538056ab4935c1b9b63a553667561b5d196b343ad576c10d76033d493"
+clauses.threaded = ["2.3.7", "2.4.86", "5.23"]
+clauses.dynamic = ["2.4.87", "2.6.208", "5.25"]
+
+[spec.pptx]
+version = "MS-PPTX 25.0 (2024-08-20)"
+url = "https://officeprotocoldocs-f5hpbjgea6b8gneq.b02.azurefd.net/files/MS-PPTX/%5bMS-PPTX%5d-240820.docx"
+sha256 = "7530fef0768c14bee58463c896718a90f020606a0677cab221a63080e93c8170"
+clauses.media = ["2.3.1.18", "2.3.3.12", "2.3.3.14", "2.3.3.15", "2.3.3.18"]
+
+[spec.elyshow]
+version = "ElyShow 1 @ b5ba82aaec06cf998e4731b5cd3c209e4f0bc005"
+url = "https://github.com/ELY-Open-Source/ElyOffice/blob/b5ba82aaec06cf998e4731b5cd3c209e4f0bc005/apps/ely-show/src/keep.rs"
+clauses.markers = ["L46", "L343", "L347"]
+
+[spec.zip_comment]
+version = "ElyShow 1 @ b5ba82aaec06cf998e4731b5cd3c209e4f0bc005"
+url = "https://github.com/ELY-Open-Source/ElyOffice/blob/b5ba82aaec06cf998e4731b5cd3c209e4f0bc005/apps/ely-show/src/keep/package.rs"
+clauses.comment = ["L14", "L16", "L17", "L43", "L61", "L69"]
+
+[spec.odf12_package]
+version = "OASIS OpenDocument 1.2 OS Part 3 (2011-09-29)"
+url = "https://docs.oasis-open.org/office/v1.2/os/OpenDocument-v1.2-os-part3.html"
+clauses.container = ["2.2.1", "2.2.2", "3.1–3.3", "3.7", "3.8", "4.2", "4.3"]
+clauses.manifest = ["4.8.4", "4.8.10", "4.8.14"]
+
+[spec.odf12]
+version = "OASIS OpenDocument 1.2 OS Part 1 (2011-09-29)"
+url = "https://docs.oasis-open.org/office/v1.2/os/OpenDocument-v1.2-os-part1.html"
+clauses.document = ["2.2.1", "2.2.2", "3.1.3.2–3.1.3.5", "3.3", "3.15", "3.17", "3.19"]
+clauses.version = ["19.375", "19.386", "C.Table25"]
+clauses.word = ["2.2.3", "3.4"]
+clauses.sheet = ["2.2.4", "3.7", "9.1.2", "9.1.4", "9.4.1", "9.4.2", "19.614", "19.642"]
+clauses.show = ["2.2.6", "3.6"]
+clauses.chart = ["3.8", "11.2.1", "11.11", "19.28"]
+clauses.math = ["2.2.9", "14.5"]
+clauses.drawing = ["10.3", "10.4.2–10.4.5", "10.6.1"]
+clauses.embedded = ["10.4.6.2", "10.4.6.3", "19.910.16–19.910.18"]
+clauses.media = ["10.4.8", "10.4.9", "10.8.2", "15.5", "19.191"]
+
+[spec.odf12_formula]
+version = "OASIS OpenDocument 1.2 OS Part 2 (2011-09-29) OpenFormula"
+url = "https://docs.oasis-open.org/office/v1.2/os/OpenDocument-v1.2-os-part2.html"
+clauses.expression = ["2.2", "3.2", "3.5", "3.6", "4.3.3", "5.6", "5.8", "6.3.5"]
+
+[spec.odf13_package]
+version = "OASIS OpenDocument 1.3 OS Part 2 (2021-04-27)"
+url = "https://docs.oasis-open.org/office/OpenDocument/v1.3/os/part2-packages/OpenDocument-v1.3-os-part2-packages.html"
+clauses.container = ["2.2.1", "2.2.2", "3.1–3.3", "3.7", "3.8", "4.2", "4.3"]
+clauses.manifest = ["4.16.4", "4.16.10", "4.16.14"]
+
+[spec.odf13]
+version = "OASIS OpenDocument 1.3 OS Part 3 (2021-04-27)"
+url = "https://docs.oasis-open.org/office/OpenDocument/v1.3/os/part3-schema/OpenDocument-v1.3-os-part3-schema.html"
+clauses.document = ["2.2.1", "2.2.2", "3.1.3.2–3.1.3.5", "3.3", "3.15", "3.17", "3.19"]
+clauses.version = ["19.379", "19.390", "C.Table25"]
+clauses.word = ["2.2.3", "3.4"]
+clauses.sheet = ["2.2.4", "3.7", "9.1.2", "9.1.4", "9.4.1", "9.4.2", "19.618", "19.646"]
+clauses.show = ["2.2.6", "3.6"]
+clauses.chart = ["3.8", "11.2.1", "11.12", "19.28"]
+clauses.math = ["2.2.9", "14.6"]
+clauses.drawing = ["10.3", "10.4.2–10.4.5", "10.6.1"]
+clauses.embedded = ["10.4.6.2", "10.4.6.3", "19.916.16–19.916.18"]
+clauses.media = ["10.4.8", "10.4.9", "10.8.2", "15.5", "19.191"]
+
+[spec.odf13_formula]
+version = "OASIS OpenDocument 1.3 OS Part 4 (2021-04-27) OpenFormula"
+url = "https://docs.oasis-open.org/office/OpenDocument/v1.3/os/part4-formula/OpenDocument-v1.3-os-part4-formula.html"
+clauses.expression = ["2.2", "3.2", "3.5", "3.6", "4.3.3", "5.6", "5.8", "6.3.5"]
+
+[spec.odf14_package]
+version = "OASIS OpenDocument 1.4 OS Part 2 (2025-10-06)"
+url = "https://docs.oasis-open.org/office/OpenDocument/v1.4/os/part2-packages/OpenDocument-v1.4-os-part2-packages.html"
+clauses.container = ["2.2.1", "2.2.2", "3.1–3.3", "3.7", "3.8", "4.2", "4.3"]
+clauses.manifest = ["4.16.4", "4.16.10", "4.16.14"]
+
+[spec.odf14]
+version = "OASIS OpenDocument 1.4 OS Part 3 (2025-10-06)"
+url = "https://docs.oasis-open.org/office/OpenDocument/v1.4/os/part3-schema/OpenDocument-v1.4-os-part3-schema.html"
+clauses.document = ["2.2.1", "2.2.2", "3.1.3.2–3.1.3.5", "3.3", "3.15", "3.17", "3.19"]
+clauses.version = ["19.379", "19.390", "C.Table26"]
+clauses.word = ["2.2.3", "3.4"]
+clauses.sheet = ["2.2.4", "3.7", "9.1.2", "9.1.4", "9.4.1", "9.4.2", "19.618", "19.646"]
+clauses.show = ["2.2.6", "3.6"]
+clauses.chart = ["3.8", "11.2.1", "11.12", "19.28"]
+clauses.math = ["2.2.9", "14.6"]
+clauses.drawing = ["10.3", "10.4.2–10.4.5", "10.6.1"]
+clauses.embedded = ["10.4.6.2", "10.4.6.3", "19.916.16–19.916.18"]
+clauses.media = ["10.4.8", "10.4.9", "10.9.3", "15.5", "19.191"]
+
+[spec.odf14_formula]
+version = "OASIS OpenDocument 1.4 OS Part 4 (2025-10-06) OpenFormula"
+url = "https://docs.oasis-open.org/office/OpenDocument/v1.4/os/part4-formula/OpenDocument-v1.4-os-part4-formula.html"
+clauses.expression = ["2.2", "3.2", "3.5", "3.6", "4.3.3", "5.6", "5.8", "6.3.5"]
+
+[spec.extended]
+version = "LibreOffice 25.2 / ODF 1.4 Extended"
+url = "https://help.libreoffice.org/latest/en-US/text/shared/00/00000021.html"
+clauses.profile = ["ODF-1.4-Extended"]
+
+[spec.loext]
+version = "LibreOffice 26.2.5.2 / MG262-MathGuide.odt"
+url = "https://nextcloud.documentfoundation.org/s/mDHJdPwDFcgfWbF"
+sha256 = "a592970b30873212faff53cc978bfdfc4fa7c1d272cba35c24ee1237cf191fb7"
+clauses.usage = ["content.xml/loext:graphic-properties", "content.xml/@loext:allow-overlap", "styles.xml/loext:theme"]
+
+[spec.cfb]
+version = "MS-CFB 13.0 (2026-10-26)"
+url = "https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-cfb/53989ce4-7b05-4f8d-829b-d08d6148375b"
+clauses.storage = ["2.1–2.7", "2.9"]
+
+[spec.doc]
+version = "MS-DOC 12.5 (2026-02-17)"
+url = "https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/ccd7b486-7881-484c-a137-51170af7cc22"
+clauses.streams = ["2.1.1–2.1.4", "2.1.9–2.1.11"]
+clauses.text = ["2.4.1", "2.5.1", "2.8.35", "2.9.38"]
+
+[spec.xls]
+version = "MS-XLS 12.2 (2025-08-19)"
+url = "https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/cd03cb5f-ca02-4934-a391-bb674cb8aa06"
+clauses.streams = ["2.1.7.18", "2.1.7.20", "2.1.7.20.3–2.1.7.20.5"]
+clauses.records = ["2.4.21", "2.4.28", "2.4.103", "2.4.127", "2.4.265"]
+
+[spec.ppt]
+version = "MS-PPT 10.1 (2024-11-12)"
+url = "https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-ppt/6be79dde-33c1-4c1b-8ccc-4b2301c08662"
+clauses.streams = ["2.1.1–2.1.3", "2.1.7", "2.1.9"]
+clauses.records = ["2.3.2–2.3.4", "2.4.1", "2.4.10", "2.5.1", "2.10.40–2.10.42"]
+
+[spec.rtf]
+version = "MSFT-RTF 1.9.1 (2008-03-19)"
+url = "https://officeprotocoldoc.z19.web.core.windows.net/files/Archive_References/%5BMSFT-RTF%5D.pdf"
+sha256 = "ddb1aa7edfd8e17ed2c49696f9ab19f8d20027cbd7d31753c9a0c8d0a68d02f7"
+clauses.syntax = ["pp.7–12", "p.14"]
+clauses.content = ["p.38", "p.93", "p.148", "p.154", "p.194"]
+
+[spec.macro]
+version = "MS-OFFMACRO2 8.0 (2024-08-20)"
+url = "https://learn.microsoft.com/en-us/openspecs/office_standards/ms-offmacro2/802a7c98-c802-41c6-8a13-987457098d8f"
+clauses.word = ["2.1.1.1–2.1.1.3", "2.1.5.1–2.1.5.4"]
+clauses.sheet = ["2.2.1.1–2.2.1.4", "2.2.7"]
+clauses.show = ["2.3.1.1", "2.3.1.2"]
+
+[spec.vba]
+version = "MS-OVBA 15.0 (2026-05-19)"
+url = "https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-ovba/575462ba-bf67-4190-9fac-c275523c75fc"
+clauses.project = ["2.2", "2.3.1", "2.3.4"]
+clauses.signatures = ["2.4.2.3–2.4.2.7"]
+
+[spec.shared]
+version = "MS-OSHARED 11.1 (2025-11-13)"
+url = "https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-oshared/d93502fa-5b8f-4f47-a3fe-5574046f4b8d"
+clauses.signatures = ["2.3.2", "2.3.2.4"]
+
+[spec.custom_ui]
+version = "MS-CUSTOMUI 10.1 (2025-02-18)"
+url = "https://learn.microsoft.com/en-us/openspecs/office_standards/ms-customui/31f152d6-2a5d-4b50-a867-9dbc6d01aa43"
+clauses.callbacks = ["2.2.2", "2.2.14"]
+
+[spec.custom_ui2]
+version = "MS-CUSTOMUI2 8.0 (2024-08-20)"
+url = "https://learn.microsoft.com/en-us/openspecs/office_standards/ms-customui2/bad56c21-7b15-41bc-af32-8b5afe6e922e"
+clauses.callbacks = ["2.3.24", "2.3.39"]
+
+[spec.plain]
+version = "RFC 2046 (1996-11)"
+url = "https://www.rfc-editor.org/rfc/rfc2046.html"
+clauses.text = ["4.1.3"]
+
+[spec.utf8]
+version = "RFC 3629 (2003-11)"
+url = "https://www.rfc-editor.org/rfc/rfc3629.html"
+clauses.encoding = ["3", "4"]
+
+[spec.csv]
+version = "RFC 4180 (2005-10)"
+url = "https://www.rfc-editor.org/rfc/rfc4180.html"
+clauses.records = ["2"]
+
+[spec.csv_type]
+version = "RFC 7111 (2014-01)"
+url = "https://www.rfc-editor.org/rfc/rfc7111.html"
+clauses.registration = ["5.1"]
+
+[spec.tsv]
+version = "IANA text/tab-separated-values (sha256)"
+url = "https://www.iana.org/assignments/media-types/text/tab-separated-values"
+sha256 = "a7f4e7c51afe2c3cec71f3e327577368bf1a0835c46e5ae92b2834263641b5ff"
+clauses.records = ["tsv", "nameline", "record", "field"]
+
+[spec.png]
+version = "W3C PNG ed.3 (2025-06-24)"
+url = "https://www.w3.org/TR/2025/REC-png-3-20250624/"
+clauses.image = ["11.2.1–11.2.4"]
+
+[spec.jpeg]
+version = "ITU-T T.81 (1992-09)"
+url = "https://www.w3.org/Graphics/JPEG/itu-t81.pdf"
+sha256 = "631031d4ba56b06abee3e312a0f235b9422da9c7267d1c8f7604418795768bf0"
+clauses.image = ["B.2", "B.2.1"]
+
+[spec.pdf]
+version = "ISO 32000-2:2020"
+url = "https://www.iso.org/standard/75839.html"
+clauses.pages = ["7", "8", "9", "12", "14.8"]
