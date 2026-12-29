@@ -73,7 +73,17 @@
   - 2026-12-29。按 [agents.md](agents.md) 使用 `--frozen` 实测格式、Clippy、全特性测试和发行构建。Windows x86_64、macOS arm64、macOS x86_64、Linux x86_64、Linux arm64 的 Rust 1.100.1 各通过 22 项 Rust 与 56 项 Python 测试。五个目标从 Cargo 记录核得的 `.rlib` 依次为 504272、367056、387792、452544、434424 字节。Windows 另用 1.100.0 通过 22 项 Rust 测试。
   - Windows 产物与临时构建均在 Z 盘。Mac 的 x86_64 用 Rosetta，核对两个架构的 Mach-O。Linux x86_64 用 Proxmox 虚拟机。Mac 和该虚拟机系统盘实测均余 200 GB 以上。Linux arm64 仍有 01.04 所记根分区缺口。只读挂载系统，在独立数据盘断网测试。已清理临时验证目录。
   - [五目标 CI](.github/workflows/rust.yml)固定 [huacnlee/cargo 0.103.0-6](https://github.com/huacnlee/cargo/releases/tag/v0.103.0-6) 及五份 SHA-256。实测五份归档校验和提取，摘要不符时拒绝。actionlint 1.7.12 通过。Windows 干净目录实跑 [CI 脚本](scripts/ci_rust.py) 的两版编译器、包检查、格式、Clippy、测试和发行构建。GitHub 仅用[托管临时运行器](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)，Windows 在作业内映射 Z 盘，不访问开发机网络盘。托管运行器标称 14 GB 磁盘，不能证明开发机余量。推送前远端 CI 未验证。15.02 复核发行条件。
-- [ ] 02.02 [L71–72](PRD.md#L71-L72) 实现单文档串行写、不可变分块快照、版本预检、原子变更集、撤销与重做。验证内容标识、计算轮次及局部失效。
+  - 推送后核对 [535236c 的 GitHub Actions](https://github.com/ELY-Open-Source/ELY-Office-Core/actions/runs/52481277444)。五个目标作业均成功，包含独立的 macOS Intel 作业。该结果只覆盖 02.01。
+- [x] 02.02 [L71–72](PRD.md#L71-L72) 实现单文档串行写、不可变分块快照、版本预检、原子变更集、撤销与重做。验证内容标识、计算轮次及局部失效。
+  - 按 §10.1、§15.1 使用 [perennial 0.1.0](https://crates.io/crates/perennial/0.1.0) 的分块有序树和持久化向量。直接静态依赖，仅启用默认 std。原包不修改。双许可选 MIT。归档 SHA-256 `e09fd81ccf8d85facf4e1c5f391c7286246b39a51050d205b7d4aaba1eea07e4`。按 [发布提交](https://github.com/Avarok-Cybersecurity/perennial/tree/24965dc6ce5fa2db85ff1fd249dc63b9cbd61980) 保留许可和来源声明，随包含该库的产物分发。
+  - [文档事务](crates/eoc-model/src/document.rs)按文档独立加锁。准备前和发布时检查文档、修订、计算轮次与外链版本。草稿、回调、差异和结果在锁外处理。提交点串行替换快照。并发草稿中只有前置版本仍匹配的写入能提交。快照记录前后版本、变更类别和[变更集](crates/eoc-model/src/changes.rs)。
+  - 首轮审查后在 Windows 复现跨文档 ID 复用。回调曾可用 `mem::take` 移走整个草稿，失败后注册为第二份文档，选区、剪贴板和样式查询都误接受原 ID。现回调只借用 `Transaction`。模型只读，写操作复用模型校验。原复现代码编译返回 E0308。替换、交换、取出私有字段及跨文档交换嵌套事务均被编译器拒绝。已清理临时探针。保留[复制值后的 ID 隔离](crates/eoc/tests/session.rs)和[样式历史](crates/eoc-model/tests/transactions.rs)测试。
+  - PRD 未指定零净变更的历史规则。每次成功提交递增修订号。内容不变时沿用内容标识，不加撤销项，保留重做分支。有效编辑创建新分支。撤销和重做恢复历史内容标识。保存点可落后于当前修订。复现过旧保存完成前重输同值仍报修改。原判断只比较代次，现标识不同时在锁外核对对象、样式和顺序，覆盖保存后撤销与重做。
+  - [计算发布](crates/eoc-model/src/document/calculation.rs)只接受最新发起且前置版本有效的一轮。只改结果与轮次，不改用户修订。按变化位置、数据范围和反向关系标记失效。复现过同时修改表格样式与单元格时残留旧值。现分别检测样式和单元格差异。外链整体换版时清除绑定旧版本的结果。公式求值和依赖图归 §7。
+  - [SDK](crates/eoc/src/lib.rs)用当前会话持有文档和剪贴板源，按文档借用已授权文件与凭据。关闭文档后移除访问和对应剪贴板源。每个视图单独持有选区、焦点、输入法预编辑及布局。读取同时绑定文档版本、资源版本及以 EMU 计的内容宽高。只验证进程内模型与绑定。跨进程授权、排版、真实读写及输出在后续条目验证。
+  - 2026-12-29。按 [agents.md](agents.md) 用 huacnlee/cargo、Rust 1.100.1 和 `--frozen` 运行格式检查、Clippy、全特性测试与发行构建。修复后五个目标各通过 65 项 Rust 测试和 56 项 Python 测试。Windows 另用 1.100.0 通过 65 项。用 8 个测试线程重复运行事务测试 20 轮，每轮 8 项均通过。对 1,048,576 行、4,096 个已填单元格的表改单格，核对远处数据块地址、唯一变更坐标、旧快照和撤销结果。
+  - 按 Cargo 实际产物记录，`eoc` 和 `eoc_model` 两个发行库的字节数分别为 Windows x86_64 56858 与 1773308、macOS arm64 49368 与 1175512、macOS x86_64 49248 与 1177440、Linux x86_64 54902 与 1443368、Linux arm64 54894 与 1471596。只记录开发构建，不计发行验收。
+  - Windows 产物在 Z 盘。macOS 核对两种 Mach-O，x86_64 仍用 Rosetta。Linux x86_64 用 Proxmox Debian 12。Mac 与该虚拟机测试后系统盘分别余 212 GB 和 197 GB 以上。Linux arm64 根分区仍余约 25 GB，保持只读，在独立数据盘断网测试。Unix 临时验证目录均已清除。
 - [ ] 02.03 [L73–75](PRD.md#L73-L75) 验证按需启动、文档与会话隔离、独立进程成本记录和发行依赖边界。后续入口复用同一检查。实现可启动的 eoc-worker、本地授权握手、自检和退出，覆盖同版本与冲突。
 
 ## 3. ELY Office 替换契约

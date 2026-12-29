@@ -28,7 +28,9 @@ impl Model {
     }
 
     pub fn update_style(&mut self, id: StyleId, style: Style) -> Result<(), ModelError> {
-        self.style(id)?;
+        if self.style(id)? == &style {
+            return Ok(());
+        }
         let mut ancestor = style.parent;
         while let Some(parent) = ancestor {
             if parent == id {
@@ -43,7 +45,7 @@ impl Model {
     pub fn remove_style(&mut self, id: StyleId) -> Result<(), ModelError> {
         let referenced = self.objects.values().any(|entry| {
             entry.style == Some(id)
-                || matches!(&entry.object, Object::Table(table)
+                || matches!(entry.object.as_ref(), Object::Table(table)
                 if table.cells().any(|(_, cell)| cell.style == Some(id)))
         });
         if referenced || self.styles.values().any(|style| style.parent == Some(id)) {

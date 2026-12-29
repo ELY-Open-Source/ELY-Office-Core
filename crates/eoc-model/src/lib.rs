@@ -1,12 +1,25 @@
 #![forbid(unsafe_code)]
 
+mod changes;
+mod document;
 mod object;
+#[cfg(test)]
+mod sharing_tests;
 mod style;
 mod table;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
+use perennial::ordmap::DiffItem;
+use perennial::{OrdMap, OrdSet, Vector};
+
+pub use changes::{CellAddress, ChangeSet};
+pub use document::{
+    CalculatedValue, Calculation, ChangeKind, ContentId, Document, DocumentId, Snapshot,
+    Transaction, Version,
+};
 pub use object::{CellRange, Chart, ChartKind, Drawing, Equation, Object, Relation, Series, Shape};
 pub use style::{Format, Style};
 pub use table::{Cell, Table, TableError};
@@ -20,6 +33,18 @@ pub struct StyleId(u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModelError {
     IdExhausted,
+    VersionExhausted,
+    ResourceLimit,
+    InternalError,
+    WrongDocument,
+    StaleRevision { expected: u64, actual: u64 },
+    StaleCalculation { expected: u64, actual: u64 },
+    StaleExternal { expected: u64, actual: u64 },
+    NothingToUndo,
+    NothingToRedo,
+    InvalidCell(CellAddress),
+    DuplicateCell(CellAddress),
+    InvalidNumber(CellAddress),
     MissingObject(ObjectId),
     MissingStyle(StyleId),
     StyleCycle(StyleId),
@@ -40,29 +65,56 @@ fn allocate(counter: &AtomicU64) -> Result<u64, ModelError> {
         .map_err(|_| ModelError::IdExhausted)
 }
 
+#[derive(Clone, PartialEq, Eq)]
 struct Entry {
-    object: Object,
+    object: Arc<Object>,
     style: Option<StyleId>,
 }
 
 #[derive(Default)]
 pub struct Model {
-    objects: BTreeMap<ObjectId, Entry>,
-    order: Vec<ObjectId>,
-    incoming: BTreeSet<(ObjectId, ObjectId)>,
-    styles: BTreeMap<StyleId, Style>,
+    objects: OrdMap<ObjectId, Entry>,
+    order: Vector<ObjectId>,
+    order_cache: Arc<OnceLock<Box<[ObjectId]>>>,
+    incoming: OrdSet<(ObjectId, ObjectId)>,
+    styles: OrdMap<StyleId, Style>,
 }
 
 impl Model {
+    fn same_content(&self, other: &Self) -> bool {
+        self.objects == other.objects
+            && self.styles == other.styles
+            && (self.order.ptr_eq(&other.order) || self.order == other.order)
+    }
+
+    pub(crate) fn fork(&self) -> Self {
+        Self {
+            objects: self.objects.clone(),
+            order: self.order.clone(),
+            order_cache: Arc::clone(&self.order_cache),
+            incoming: self.incoming.clone(),
+            styles: self.styles.clone(),
+        }
+    }
+
     pub fn order(&self) -> &[ObjectId] {
-        &self.order
+        self.order_cache
+            .get_or_init(|| self.order.iter().copied().collect())
+    }
+
+    fn edit_order(&mut self) -> &mut Vector<ObjectId> {
+        if let Some(cache) = Arc::get_mut(&mut self.order_cache) {
+            cache.take();
+        } else {
+            self.order_cache = Arc::default();
+        }
+        &mut self.order
     }
 
     pub fn move_to(&mut self, id: ObjectId, index: usize) -> Result<(), ModelError> {
         let old = self
             .order
-            .iter()
-            .position(|item| *item == id)
+            .index_of(&id)
             .ok_or(ModelError::MissingObject(id))?;
         if index >= self.order.len() {
             return Err(ModelError::InvalidPosition {
@@ -70,8 +122,11 @@ impl Model {
                 len: self.order.len(),
             });
         }
-        self.order.remove(old);
-        self.order.insert(index, id);
+        if old != index {
+            let order = self.edit_order();
+            order.remove(old);
+            order.insert(index, id);
+        }
         Ok(())
     }
 
@@ -96,8 +151,22 @@ impl Model {
 
     fn validate(&self, id: Option<ObjectId>, object: &Object) -> Result<(), ModelError> {
         if let Object::Table(table) = object {
-            for style in table.cells().filter_map(|(_, cell)| cell.style) {
-                self.style(style)?;
+            if let Some(id) = id
+                && let Object::Table(old) = self.object(id)?
+            {
+                for changed in old.cells.diff(&table.cells) {
+                    let cell = match changed {
+                        DiffItem::Add(_, cell) | DiffItem::Update { new: (_, cell), .. } => cell,
+                        DiffItem::Remove(..) => continue,
+                    };
+                    if let Some(style) = cell.style {
+                        self.style(style)?;
+                    }
+                }
+            } else {
+                for style in table.cells().filter_map(|(_, cell)| cell.style) {
+                    self.style(style)?;
+                }
             }
         }
         for link in object.relations() {
@@ -120,42 +189,44 @@ impl Model {
         Ok(())
     }
 
-    fn attach(&mut self, id: ObjectId, entry: Entry) {
-        self.incoming
-            .extend(entry.object.relations().map(|link| (link.target(), id)));
-        self.objects.insert(id, entry);
-    }
-
-    fn detach(&mut self, id: ObjectId) -> Result<Entry, ModelError> {
-        let entry = self
-            .objects
-            .remove(&id)
-            .ok_or(ModelError::MissingObject(id))?;
-        for link in entry.object.relations() {
-            self.incoming.remove(&(link.target(), id));
-        }
-        Ok(entry)
-    }
-
     pub fn insert(&mut self, object: Object) -> Result<ObjectId, ModelError> {
         self.validate(None, &object)?;
         let id = ObjectId(allocate(&NEXT_ID)?);
-        self.attach(
+        self.incoming
+            .extend(object.relations().map(|link| (link.target(), id)));
+        self.objects.insert(
             id,
             Entry {
-                object,
+                object: Arc::new(object),
                 style: None,
             },
         );
-        self.order.push(id);
+        self.edit_order().push_back(id);
         Ok(id)
     }
 
     pub fn replace(&mut self, id: ObjectId, object: Object) -> Result<(), ModelError> {
-        self.entry(id)?;
+        let previous = self.entry(id)?;
+        if previous.object.as_ref() == &object {
+            return Ok(());
+        }
         self.validate(Some(id), &object)?;
-        let style = self.detach(id)?.style;
-        self.attach(id, Entry { object, style });
+        let style = previous.style;
+        let before: BTreeSet<_> = previous.object.relations().map(Relation::target).collect();
+        let after: BTreeSet<_> = object.relations().map(Relation::target).collect();
+        for &target in before.difference(&after) {
+            self.incoming.remove(&(target, id));
+        }
+        for &target in after.difference(&before) {
+            self.incoming.insert((target, id));
+        }
+        self.objects.insert(
+            id,
+            Entry {
+                object: Arc::new(object),
+                style,
+            },
+        );
         Ok(())
     }
 
@@ -163,14 +234,27 @@ impl Model {
         if let Some(source) = self.dependents(id)?.next() {
             return Err(ModelError::ObjectInUse { target: id, source });
         }
-        let entry = self.detach(id)?;
-        self.order.retain(|other| *other != id);
-        Ok(entry.object)
+        let index = self
+            .order
+            .index_of(&id)
+            .ok_or(ModelError::MissingObject(id))?;
+        let entry = self
+            .objects
+            .remove(&id)
+            .ok_or(ModelError::MissingObject(id))?;
+        for link in entry.object.relations() {
+            self.incoming.remove(&(link.target(), id));
+        }
+        self.edit_order().remove(index);
+        Ok(Arc::unwrap_or_clone(entry.object))
     }
 
     pub fn set_style(&mut self, id: ObjectId, style: Option<StyleId>) -> Result<(), ModelError> {
         if let Some(style) = style {
             self.style(style)?;
+        }
+        if self.object_style(id)? == style {
+            return Ok(());
         }
         self.objects
             .get_mut(&id)

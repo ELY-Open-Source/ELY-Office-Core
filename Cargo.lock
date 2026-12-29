@@ -3,5 +3,21 @@
 version = 4
 
 [[package]]
+name = "eoc"
+version = "0.1.0"
+dependencies = [
+ "eoc-model",
+]
+
+[[package]]
 name = "eoc-model"
 version = "0.1.0"
+dependencies = [
+ "perennial",
+]
+
+[[package]]
+name = "perennial"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e09fd81ccf8d85facf4e1c5f391c7286246b39a51050d205b7d4aaba1eea07e4"

@@ -1,0 +1,363 @@
+mod calculation;
+#[cfg(test)]
+mod tests;
+pub use calculation::{CalculatedValue, Calculation};
+
+use std::mem;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use perennial::OrdMap;
+
+use crate::{
+    CellAddress, ChangeSet, Model, ModelError, NEXT_ID, Object, ObjectId, Style, StyleId, allocate,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DocumentId(u64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ContentId {
+    document: DocumentId,
+    generation: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Version {
+    pub document: DocumentId,
+    pub revision: u64,
+    pub calculation: u64,
+    pub external: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChangeKind {
+    Initial,
+    Edit,
+    Undo,
+    Redo,
+    Calculation,
+    External,
+}
+
+#[derive(Clone)]
+struct Content {
+    id: ContentId,
+    model: Arc<Model>,
+}
+
+#[derive(Clone)]
+pub struct Snapshot {
+    version: Version,
+    previous: Version,
+    kind: ChangeKind,
+    content: Content,
+    results: OrdMap<CellAddress, CalculatedValue>,
+    changes: Arc<ChangeSet>,
+}
+
+impl Snapshot {
+    pub fn version(&self) -> Version {
+        self.version
+    }
+
+    pub fn previous_version(&self) -> Version {
+        self.previous
+    }
+
+    pub fn kind(&self) -> ChangeKind {
+        self.kind
+    }
+
+    pub fn content_id(&self) -> ContentId {
+        self.content.id
+    }
+
+    pub fn model(&self) -> &Model {
+        &self.content.model
+    }
+
+    pub fn changes(&self) -> &ChangeSet {
+        &self.changes
+    }
+}
+
+struct State {
+    current: Snapshot,
+    undo: Vec<Content>,
+    redo: Vec<Content>,
+    saved: Content,
+    saved_revision: u64,
+    issued_calculation: u64,
+}
+
+fn publish(mut state: MutexGuard<'_, State>, next: Snapshot) -> Snapshot {
+    let previous = mem::replace(&mut state.current, next.clone());
+    drop(state);
+    drop(previous);
+    next
+}
+
+pub struct Document {
+    state: Mutex<State>,
+}
+
+// Keep the fork private so a callback cannot take its IDs into another document.
+pub struct Transaction<'a>(&'a mut Model);
+
+impl Transaction<'_> {
+    pub fn model(&self) -> &Model {
+        self.0
+    }
+
+    pub fn insert(&mut self, object: Object) -> Result<ObjectId, ModelError> {
+        self.0.insert(object)
+    }
+
+    pub fn replace(&mut self, id: ObjectId, object: Object) -> Result<(), ModelError> {
+        self.0.replace(id, object)
+    }
+
+    pub fn remove(&mut self, id: ObjectId) -> Result<Object, ModelError> {
+        self.0.remove(id)
+    }
+
+    pub fn move_to(&mut self, id: ObjectId, index: usize) -> Result<(), ModelError> {
+        self.0.move_to(id, index)
+    }
+
+    pub fn set_style(&mut self, id: ObjectId, style: Option<StyleId>) -> Result<(), ModelError> {
+        self.0.set_style(id, style)
+    }
+
+    pub fn insert_style(&mut self, style: Style) -> Result<StyleId, ModelError> {
+        self.0.insert_style(style)
+    }
+
+    pub fn update_style(&mut self, id: StyleId, style: Style) -> Result<(), ModelError> {
+        self.0.update_style(id, style)
+    }
+
+    pub fn remove_style(&mut self, id: StyleId) -> Result<(), ModelError> {
+        self.0.remove_style(id)
+    }
+}
+
+fn increment(value: u64) -> Result<u64, ModelError> {
+    value.checked_add(1).ok_or(ModelError::VersionExhausted)
+}
+
+impl Document {
+    pub fn new(model: Model) -> Result<Self, ModelError> {
+        let document = DocumentId(allocate(&NEXT_ID)?);
+        let version = Version {
+            document,
+            revision: 0,
+            calculation: 0,
+            external: 0,
+        };
+        let content = Content {
+            id: ContentId {
+                document,
+                generation: 0,
+            },
+            model: Arc::new(model),
+        };
+        let current = Snapshot {
+            version,
+            previous: version,
+            kind: ChangeKind::Initial,
+            content: content.clone(),
+            results: OrdMap::new(),
+            changes: Arc::default(),
+        };
+        Ok(Self {
+            state: Mutex::new(State {
+                current,
+                undo: Vec::new(),
+                redo: Vec::new(),
+                saved: content,
+                saved_revision: 0,
+                issued_calculation: 0,
+            }),
+        })
+    }
+
+    fn state(&self) -> Result<MutexGuard<'_, State>, ModelError> {
+        self.state.lock().map_err(|_| ModelError::InternalError)
+    }
+
+    fn checked(&self, expected: Version) -> Result<MutexGuard<'_, State>, ModelError> {
+        let state = self.state()?;
+        let actual = state.current.version;
+        if expected.document != actual.document {
+            return Err(ModelError::WrongDocument);
+        }
+        if expected.revision != actual.revision {
+            return Err(ModelError::StaleRevision {
+                expected: expected.revision,
+                actual: actual.revision,
+            });
+        }
+        if expected.external != actual.external {
+            return Err(ModelError::StaleExternal {
+                expected: expected.external,
+                actual: actual.external,
+            });
+        }
+        if expected.calculation != actual.calculation {
+            return Err(ModelError::StaleCalculation {
+                expected: expected.calculation,
+                actual: actual.calculation,
+            });
+        }
+        Ok(state)
+    }
+
+    pub fn snapshot(&self) -> Result<Snapshot, ModelError> {
+        Ok(self.state()?.current.clone())
+    }
+
+    pub fn is_modified(&self) -> Result<bool, ModelError> {
+        let (current, saved) = {
+            let state = self.state()?;
+            if state.current.content_id() == state.saved.id {
+                return Ok(false);
+            }
+            (
+                Arc::clone(&state.current.content.model),
+                Arc::clone(&state.saved.model),
+            )
+        };
+        // A late save can match an independently edited generation.
+        Ok(!current.same_content(&saved))
+    }
+
+    pub fn saved_revision(&self) -> Result<u64, ModelError> {
+        Ok(self.state()?.saved_revision)
+    }
+
+    pub fn mark_saved(&self, saved: &Snapshot) -> Result<(), ModelError> {
+        let mut state = self.state()?;
+        if saved.version.document != state.current.version.document {
+            return Err(ModelError::WrongDocument);
+        }
+        if saved.version.revision < state.saved_revision {
+            return Err(ModelError::StaleRevision {
+                expected: saved.version.revision,
+                actual: state.saved_revision,
+            });
+        }
+        state.saved_revision = saved.version.revision;
+        let previous = mem::replace(&mut state.saved, saved.content.clone());
+        drop(state);
+        drop(previous);
+        Ok(())
+    }
+
+    pub fn edit(
+        &self,
+        expected: Version,
+        apply: impl FnOnce(&mut Transaction<'_>) -> Result<(), ModelError>,
+    ) -> Result<Snapshot, ModelError> {
+        let (base, saved) = {
+            let state = self.checked(expected)?;
+            (state.current.clone(), state.saved.clone())
+        };
+        let revision = increment(expected.revision)?;
+        let mut model = base.model().fork();
+        apply(&mut Transaction(&mut model))?;
+        let changes = ChangeSet::between(base.model(), &model);
+        let content = if changes.is_empty() {
+            base.content.clone()
+        } else if saved.id != base.content_id() && model.same_content(&saved.model) {
+            saved
+        } else {
+            Content {
+                id: ContentId {
+                    document: expected.document,
+                    generation: revision,
+                },
+                model: Arc::new(model),
+            }
+        };
+        self.publish_edit(base, revision, content, changes, ChangeKind::Edit)
+    }
+
+    pub fn undo(&self, expected: Version) -> Result<Snapshot, ModelError> {
+        self.travel(expected, ChangeKind::Undo)
+    }
+
+    pub fn redo(&self, expected: Version) -> Result<Snapshot, ModelError> {
+        self.travel(expected, ChangeKind::Redo)
+    }
+
+    fn travel(&self, expected: Version, kind: ChangeKind) -> Result<Snapshot, ModelError> {
+        let (base, target) = {
+            let state = self.checked(expected)?;
+            let target = match kind {
+                ChangeKind::Undo => state.undo.last().ok_or(ModelError::NothingToUndo)?,
+                ChangeKind::Redo => state.redo.last().ok_or(ModelError::NothingToRedo)?,
+                _ => unreachable!(),
+            };
+            (state.current.clone(), target.clone())
+        };
+        let revision = increment(expected.revision)?;
+        let changes = ChangeSet::between(base.model(), &target.model);
+        self.publish_edit(base, revision, target, changes, kind)
+    }
+
+    fn publish_edit(
+        &self,
+        base: Snapshot,
+        revision: u64,
+        content: Content,
+        changes: ChangeSet,
+        kind: ChangeKind,
+    ) -> Result<Snapshot, ModelError> {
+        let results = base.retained_results(&content.model, &changes);
+        let next = Snapshot {
+            version: Version {
+                revision,
+                ..base.version
+            },
+            previous: base.version,
+            kind,
+            content,
+            results,
+            changes: Arc::new(changes),
+        };
+        let mut state = self.checked(base.version)?;
+        let mut discarded = Vec::new();
+        match kind {
+            ChangeKind::Edit if next.changes.is_empty() => {}
+            ChangeKind::Edit => {
+                state
+                    .undo
+                    .try_reserve(1)
+                    .map_err(|_| ModelError::ResourceLimit)?;
+                state.undo.push(base.content);
+                discarded = mem::take(&mut state.redo);
+            }
+            ChangeKind::Undo => {
+                state
+                    .redo
+                    .try_reserve(1)
+                    .map_err(|_| ModelError::ResourceLimit)?;
+                state.undo.pop().ok_or(ModelError::NothingToUndo)?;
+                state.redo.push(base.content);
+            }
+            ChangeKind::Redo => {
+                state
+                    .undo
+                    .try_reserve(1)
+                    .map_err(|_| ModelError::ResourceLimit)?;
+                state.redo.pop().ok_or(ModelError::NothingToRedo)?;
+                state.undo.push(base.content);
+            }
+            _ => unreachable!(),
+        }
+        let next = publish(state, next);
+        drop(discarded);
+        Ok(next)
+    }
+}

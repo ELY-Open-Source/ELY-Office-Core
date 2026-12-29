@@ -1,0 +1,163 @@
+use std::collections::BTreeSet;
+use std::sync::{Arc, MutexGuard};
+
+use perennial::OrdMap;
+
+use super::{ChangeKind, Document, Snapshot, State, Version, increment, publish};
+use crate::{CellAddress, ChangeSet, Model, ModelError, Object};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum CalculatedValue {
+    Number(f64),
+    Text(String),
+    Boolean(bool),
+    Blank,
+}
+
+pub struct Calculation {
+    base: Snapshot,
+    round: u64,
+}
+
+impl Calculation {
+    pub fn snapshot(&self) -> &Snapshot {
+        &self.base
+    }
+
+    pub fn round(&self) -> u64 {
+        self.round
+    }
+}
+
+impl Snapshot {
+    pub fn result(&self, cell: CellAddress) -> Option<&CalculatedValue> {
+        self.results.get(&cell)
+    }
+
+    pub(super) fn retained_results(
+        &self,
+        model: &Model,
+        changes: &ChangeSet,
+    ) -> OrdMap<CellAddress, CalculatedValue> {
+        let mut results = self.results.clone();
+        if results.is_empty() {
+            return results;
+        }
+        for &table in changes.removed.iter().chain(&changes.updated) {
+            let Some(Object::Table(old)) =
+                self.model().objects.get(&table).map(|e| e.object.as_ref())
+            else {
+                continue;
+            };
+            let current = model.objects.get(&table).map(|e| e.object.as_ref());
+            let start = CellAddress {
+                table,
+                row: 0,
+                column: 0,
+            };
+            let end = CellAddress {
+                table,
+                row: u32::MAX,
+                column: u32::MAX,
+            };
+            if let Some(Object::Table(new)) = current
+                && new.rows() == old.rows()
+                && new.columns() == old.columns()
+            {
+                for cell in changes.cells.range(start..=end) {
+                    if old.cell(cell.row, cell.column) != new.cell(cell.row, cell.column) {
+                        results.remove(cell);
+                    }
+                }
+            } else {
+                for (cell, _) in self.results.range(start..=end) {
+                    results.remove(cell);
+                }
+            }
+        }
+        results
+    }
+}
+
+impl Document {
+    pub fn begin_calculation(&self, expected: Version) -> Result<Calculation, ModelError> {
+        let mut state = self.checked(expected)?;
+        let round = increment(state.issued_calculation)?;
+        state.issued_calculation = round;
+        Ok(Calculation {
+            base: state.current.clone(),
+            round,
+        })
+    }
+
+    fn check_round(&self, calculation: &Calculation) -> Result<MutexGuard<'_, State>, ModelError> {
+        let state = self.checked(calculation.base.version)?;
+        if calculation.round != state.issued_calculation {
+            return Err(ModelError::StaleCalculation {
+                expected: calculation.round,
+                actual: state.issued_calculation,
+            });
+        }
+        Ok(state)
+    }
+
+    pub fn publish_calculation(
+        &self,
+        calculation: Calculation,
+        updates: impl IntoIterator<Item = (CellAddress, CalculatedValue)>,
+    ) -> Result<Snapshot, ModelError> {
+        drop(self.check_round(&calculation)?);
+        let base = &calculation.base;
+        let mut results = base.results.clone();
+        let mut visited = BTreeSet::new();
+        let mut changed = BTreeSet::new();
+        for (address, value) in updates {
+            if !visited.insert(address) {
+                return Err(ModelError::DuplicateCell(address));
+            }
+            let Object::Table(table) = base.model().object(address.table)? else {
+                return Err(ModelError::InvalidCell(address));
+            };
+            if address.row >= table.rows() || address.column >= table.columns() {
+                return Err(ModelError::InvalidCell(address));
+            }
+            if matches!(value, CalculatedValue::Number(x) if !x.is_finite()) {
+                return Err(ModelError::InvalidNumber(address));
+            }
+            if base.result(address) != Some(&value) {
+                results.insert(address, value);
+                changed.insert(address);
+            }
+        }
+        let next = Snapshot {
+            version: Version {
+                calculation: calculation.round,
+                ..base.version
+            },
+            previous: base.version,
+            kind: ChangeKind::Calculation,
+            content: base.content.clone(),
+            results,
+            changes: Arc::new(ChangeSet::calculation(base.model(), changed)),
+        };
+        Ok(publish(self.check_round(&calculation)?, next))
+    }
+
+    pub fn invalidate_external(&self, expected: Version) -> Result<Snapshot, ModelError> {
+        let base = self.checked(expected)?.current.clone();
+        let version = Version {
+            external: increment(expected.external)?,
+            ..expected
+        };
+        let cells = base.results.keys().copied().collect();
+        let next = Snapshot {
+            version,
+            previous: expected,
+            kind: ChangeKind::External,
+            content: base.content.clone(),
+            results: OrdMap::new(),
+            changes: Arc::new(ChangeSet::calculation(base.model(), cells)),
+        };
+        Ok(publish(self.checked(expected)?, next))
+    }
+}

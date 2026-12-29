@@ -67,7 +67,9 @@ class Workspace(unittest.TestCase):
         members = set(data["workspace_members"])
         packages = {p["id"]: p for p in data["packages"]}
         names = {key: p["name"] for key, p in packages.items()}
-        self.assertIn("eoc-model", {names[key] for key in members})
+        member_names = {names[key] for key in members}
+        self.assertIn("eoc-model", member_names)
+        self.assertIn("eoc", member_names)
         for key in members:
             self.assert_product(packages[key])
         edges = {node["id"]: node["deps"] for node in data["resolve"]["nodes"]}

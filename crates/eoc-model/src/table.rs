@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use perennial::{OrdMap, OrdSet};
 
 use crate::StyleId;
 
@@ -8,6 +8,12 @@ pub struct Cell {
     pub row_span: u32,
     pub column_span: u32,
     pub style: Option<StyleId>,
+}
+
+impl Cell {
+    fn is_merged(&self) -> bool {
+        self.row_span > 1 || self.column_span > 1
+    }
 }
 
 impl Default for Cell {
@@ -51,8 +57,8 @@ pub enum TableError {
 pub struct Table {
     rows: u32,
     columns: u32,
-    cells: BTreeMap<(u32, u32), Cell>,
-    merged: BTreeSet<(u32, u32)>,
+    pub(crate) cells: OrdMap<(u32, u32), Cell>,
+    merged: OrdSet<(u32, u32)>,
 }
 
 impl Table {
@@ -63,8 +69,8 @@ impl Table {
         Ok(Self {
             rows,
             columns,
-            cells: BTreeMap::new(),
-            merged: BTreeSet::new(),
+            cells: OrdMap::new(),
+            merged: OrdSet::new(),
         })
     }
 
@@ -85,8 +91,11 @@ impl Table {
     }
 
     pub fn remove(&mut self, row: u32, column: u32) -> Option<Cell> {
-        self.merged.remove(&(row, column));
-        self.cells.remove(&(row, column))
+        let removed = self.cells.remove(&(row, column))?;
+        if removed.is_merged() {
+            self.merged.remove(&(row, column));
+        }
+        Some(removed)
     }
 
     pub fn set(&mut self, row: u32, column: u32, cell: Cell) -> Result<(), TableError> {
@@ -104,6 +113,16 @@ impl Table {
         }
 
         let anchor = (row, column);
+        let previous = self.cells.get(&anchor);
+        if let Some(old) = previous
+            && old.row_span == cell.row_span
+            && old.column_span == cell.column_span
+        {
+            if old != &cell {
+                self.cells.insert(anchor, cell);
+            }
+            return Ok(());
+        }
         let last = (bottom - 1, right - 1);
         // Only merged cells can reach the new rectangle from an earlier anchor.
         let earlier = self.merged.range(..anchor);
@@ -122,10 +141,12 @@ impl Table {
                 });
             }
         }
-        if cell.row_span > 1 || cell.column_span > 1 {
-            self.merged.insert(anchor);
-        } else {
-            self.merged.remove(&anchor);
+        if previous.is_some_and(Cell::is_merged) != cell.is_merged() {
+            if cell.is_merged() {
+                self.merged.insert(anchor);
+            } else {
+                self.merged.remove(&anchor);
+            }
         }
         self.cells.insert(anchor, cell);
         Ok(())

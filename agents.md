@@ -10,6 +10,8 @@
 
 - 采用 Rust 2024、resolver 3。最低 Rust 1.100.0。发行工具链按 `rust-toolchain.toml` 固定 1.100.1。提交 `Cargo.lock`。新包沿用工作区版本和 MIT 许可。
 - 按 PRD §2 在 `crates/` 下随实际功能建包。共享表格、图表、数学公式、绘图、样式和对象关系只在 `eoc-model` 定义。其他包导入 `eoc_model`。模型不依赖其他 EOC 包。内核不依赖宿主或 GPUI。
+- `eoc-model` 用 `perennial` 0.1.0 共享快照的树和向量。随二进制保留 [MIT 许可与来源声明](licenses/perennial-0.1.0/)。在文档锁外准备变更，按预期版本提交。读取已发布快照中的版本和变更集。
+- Rust SDK `eoc` 管理会话、视图和资源版本。选区、焦点和输入法留在视图。文件句柄和凭据只向来源会话借用。视图、导出与后台任务用同一组快照、资源版本和布局参数。
 
 ## 构建环境
 
@@ -47,6 +49,8 @@ df -Pk / .
 ## 验证
 
 在仓库根目录执行。用 `rustc -vV` 的 host 替换 `<target>`。Python 测试需要 FFmpeg 和 FFprobe，工作区检查会调用 Cargo。
+
+联网准备依赖用 `cargo fetch --locked --target <target>`。断网构建用 `--frozen` 并设 `CARGO_NET_OFFLINE=true`。依赖包须匹配锁文件摘要。
 
 ```text
 cargo fmt --all --check

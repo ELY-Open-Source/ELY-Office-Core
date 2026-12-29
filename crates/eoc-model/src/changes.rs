@@ -1,0 +1,445 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use perennial::ordmap::DiffItem;
+
+use crate::{Model, Object, ObjectId, Relation, StyleId};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CellAddress {
+    pub table: ObjectId,
+    pub row: u32,
+    pub column: u32,
+}
+
+#[derive(Default, Debug, PartialEq, Eq)]
+pub struct ChangeSet {
+    pub inserted: BTreeSet<ObjectId>,
+    pub updated: BTreeSet<ObjectId>,
+    pub removed: BTreeSet<ObjectId>,
+    pub reordered: BTreeSet<ObjectId>,
+    pub invalidated: BTreeSet<ObjectId>,
+    pub styles: BTreeSet<StyleId>,
+    pub cells: BTreeSet<CellAddress>,
+}
+
+fn changed_key<K: Copy, V>(change: DiffItem<'_, K, V>) -> K {
+    match change {
+        DiffItem::Add(key, _)
+        | DiffItem::Remove(key, _)
+        | DiffItem::Update { new: (key, _), .. } => *key,
+    }
+}
+
+impl ChangeSet {
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+
+    pub(crate) fn between(before: &Model, after: &Model) -> Self {
+        let mut changes = Self::default();
+        for change in before.objects.diff(&after.objects) {
+            match change {
+                DiffItem::Add(&id, _) => {
+                    changes.inserted.insert(id);
+                    changes.invalidated.insert(id);
+                }
+                DiffItem::Remove(&id, _) => {
+                    changes.removed.insert(id);
+                    changes.invalidated.insert(id);
+                }
+                DiffItem::Update {
+                    old: (&id, old),
+                    new: (_, new),
+                } => {
+                    changes.updated.insert(id);
+                    if let (Object::Table(a), Object::Table(b)) =
+                        (old.object.as_ref(), new.object.as_ref())
+                        && a.rows() == b.rows()
+                        && a.columns() == b.columns()
+                    {
+                        if old.style != new.style {
+                            changes.invalidated.insert(id);
+                        }
+                        changes.cells.extend(a.cells.diff(&b.cells).map(|change| {
+                            let (row, column) = changed_key(change);
+                            CellAddress {
+                                table: id,
+                                row,
+                                column,
+                            }
+                        }));
+                    } else {
+                        changes.invalidated.insert(id);
+                    }
+                }
+            }
+        }
+        let mut style_update = false;
+        for change in before.styles.diff(&after.styles) {
+            style_update |= matches!(change, DiffItem::Update { .. });
+            changes.styles.insert(changed_key(change));
+        }
+        if style_update {
+            changes.invalidate_styles(before, after);
+        }
+        changes.propagate(&[before, after]);
+        if !before.order.ptr_eq(&after.order) {
+            let old = before
+                .order
+                .iter()
+                .filter(|&id| !changes.removed.contains(id));
+            let new = after
+                .order
+                .iter()
+                .filter(|&id| !changes.inserted.contains(id));
+            for (&a, &b) in old.zip(new) {
+                if a != b {
+                    changes.reordered.insert(b);
+                    changes.invalidated.insert(b);
+                }
+            }
+        }
+        changes
+    }
+
+    pub(crate) fn calculation(model: &Model, cells: BTreeSet<CellAddress>) -> Self {
+        let mut changes = Self {
+            cells,
+            ..Self::default()
+        };
+        changes.propagate(&[model]);
+        changes
+    }
+
+    fn invalidate_styles(&mut self, before: &Model, after: &Model) {
+        let mut effective = BTreeMap::new();
+        let mut changed = |id| {
+            *effective
+                .entry(id)
+                .or_insert_with(|| before.resolve_style(id) != after.resolve_style(id))
+        };
+        for (&id, entry) in after.objects.iter() {
+            if self.invalidated.contains(&id) {
+                continue;
+            }
+            if entry.style.is_some_and(&mut changed) {
+                self.invalidated.insert(id);
+            } else if let Object::Table(table) = entry.object.as_ref() {
+                for ((row, column), cell) in table.cells() {
+                    if cell.style.is_some_and(&mut changed) {
+                        self.cells.insert(CellAddress {
+                            table: id,
+                            row,
+                            column,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    fn propagate(&mut self, models: &[&Model]) {
+        let mut pending: Vec<_> = self.invalidated.iter().map(|&id| (id, false)).collect();
+        for address in &self.cells {
+            if self.invalidated.insert(address.table) {
+                pending.push((address.table, true));
+            }
+        }
+        while let Some((target, local)) = pending.pop() {
+            for model in models {
+                let edges = (target, ObjectId(0))..=(target, ObjectId(u64::MAX));
+                for &(_, source) in model.incoming.range(edges) {
+                    if self.invalidated.contains(&source) {
+                        continue;
+                    }
+                    if local && !self.series_hit(target, &model.objects[&source].object) {
+                        continue;
+                    }
+                    self.invalidated.insert(source);
+                    pending.push((source, false));
+                }
+            }
+        }
+    }
+
+    fn series_hit(&self, table: ObjectId, object: &Object) -> bool {
+        object.relations().any(|link| {
+            let Relation::Series { values, .. } = link else {
+                return false;
+            };
+            if values.table != table {
+                return false;
+            }
+            let start = CellAddress {
+                table,
+                row: values.first_row,
+                column: values.first_column,
+            };
+            let end = CellAddress {
+                table,
+                row: values.first_row + values.row_count,
+                column: 0,
+            };
+            let columns = values.first_column..values.first_column + values.column_count;
+            self.cells
+                .range(start..end)
+                .any(|cell| columns.contains(&cell.column))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Cell, CellRange, Chart, ChartKind, Drawing, Format, ModelError, Series, Shape, Style, Table,
+    };
+
+    fn chart(table: ObjectId, first_row: u32, first_column: u32) -> Object {
+        Object::Chart(Chart {
+            title: String::new(),
+            series: vec![Series {
+                name: "x".into(),
+                kind: ChartKind::Column,
+                values: CellRange {
+                    table,
+                    first_row,
+                    first_column,
+                    row_count: 2,
+                    column_count: 1,
+                },
+            }],
+        })
+    }
+
+    fn drawing(shape: Shape) -> Object {
+        Object::Drawing(Drawing {
+            left_emu: 0,
+            top_emu: 0,
+            width_emu: 100,
+            height_emu: 100,
+            shape,
+        })
+    }
+
+    #[test]
+    fn edits_report_added_replaced_and_removed_anchors_in_both_directions() -> Result<(), ModelError>
+    {
+        let mut before = Model::default();
+        let mut grid = Table::new(3, 3).unwrap();
+        grid.set(0, 0, Cell::default()).unwrap();
+        grid.set(1, 1, Cell::default()).unwrap();
+        let table = before.insert(Object::Table(grid.clone()))?;
+        let first = before.insert(chart(table, 0, 0))?;
+        let second = before.insert(chart(table, 0, 1))?;
+        let third = before.insert(chart(table, 1, 2))?;
+        before.insert(chart(table, 1, 0))?;
+        before.insert(chart(table, 0, 2))?;
+
+        let mut after = before.fork();
+        grid.set(
+            0,
+            0,
+            Cell {
+                text: "2".into(),
+                ..Cell::default()
+            },
+        )
+        .unwrap();
+        grid.remove(1, 1).unwrap();
+        grid.set(2, 2, Cell::default()).unwrap();
+        after.replace(table, Object::Table(grid))?;
+        let expected = ChangeSet {
+            updated: BTreeSet::from([table]),
+            cells: (0..3)
+                .map(|i| CellAddress {
+                    table,
+                    row: i,
+                    column: i,
+                })
+                .collect(),
+            invalidated: BTreeSet::from([table, first, second, third]),
+            ..ChangeSet::default()
+        };
+        assert_eq!(ChangeSet::between(&before, &after), expected);
+        assert_eq!(ChangeSet::between(&after, &before), expected);
+        assert!(before.order_cache.get().is_none());
+        assert!(after.order_cache.get().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn calculation_limits_hits_by_table_row_and_column() -> Result<(), ModelError> {
+        let mut model = Model::default();
+        let table = model.insert(Object::Table(Table::new(3, 2).unwrap()))?;
+        let other = model.insert(Object::Table(Table::new(3, 2).unwrap()))?;
+        let hit = model.insert(chart(table, 0, 0))?;
+        model.insert(chart(table, 1, 0))?;
+        model.insert(chart(table, 0, 1))?;
+        model.insert(chart(other, 0, 0))?;
+        let cells = BTreeSet::from([CellAddress {
+            table,
+            row: 0,
+            column: 0,
+        }]);
+        assert_eq!(
+            ChangeSet::calculation(&model, cells.clone()),
+            ChangeSet {
+                cells,
+                invalidated: BTreeSet::from([table, hit]),
+                ..ChangeSet::default()
+            }
+        );
+        assert!(ChangeSet::calculation(&model, BTreeSet::new()).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn dimensions_or_table_style_invalidate_all_series_without_expanding_cells()
+    -> Result<(), ModelError> {
+        let mut before = Model::default();
+        let style = before.insert_style(Style::default())?;
+        let mut grid = Table::new(2, 2).unwrap();
+        grid.set(0, 0, Cell::default()).unwrap();
+        let table = before.insert(Object::Table(grid))?;
+        let left = before.insert(chart(table, 0, 0))?;
+        let right = before.insert(chart(table, 0, 1))?;
+        let mut resized = before.fork();
+        resized.replace(table, Object::Table(Table::new(3, 2).unwrap()))?;
+        let mut styled = before.fork();
+        styled.set_style(table, Some(style))?;
+        for after in [&resized, &styled] {
+            assert_eq!(
+                ChangeSet::between(&before, after),
+                ChangeSet {
+                    updated: BTreeSet::from([table]),
+                    invalidated: BTreeSet::from([table, left, right]),
+                    ..ChangeSet::default()
+                }
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn inherited_changes_skip_overridden_properties_and_follow_cell_styles()
+    -> Result<(), ModelError> {
+        let mut before = Model::default();
+        let root = before.insert_style(Style::default())?;
+        let inherited = before.insert_style(Style {
+            parent: Some(root),
+            ..Style::default()
+        })?;
+        let pinned = before.insert_style(Style {
+            parent: Some(root),
+            format: Format {
+                bold: Some(false),
+                ..Format::default()
+            },
+        })?;
+        let mut grid = Table::new(2, 2).unwrap();
+        for (column, style) in [(0, inherited), (1, pinned)] {
+            grid.set(
+                0,
+                column,
+                Cell {
+                    style: Some(style),
+                    ..Cell::default()
+                },
+            )
+            .unwrap();
+        }
+        let table = before.insert(Object::Table(grid))?;
+        let left = before.insert(chart(table, 0, 0))?;
+        let right = before.insert(chart(table, 0, 1))?;
+        before.set_style(right, Some(pinned))?;
+        let shape = before.insert(drawing(Shape::Rectangle))?;
+        before.set_style(shape, Some(inherited))?;
+        let mut after = before.fork();
+        let mut changed = Style::default();
+        changed.format.bold = Some(true);
+        after.update_style(root, changed)?;
+        assert_eq!(
+            ChangeSet::between(&before, &after),
+            ChangeSet {
+                styles: BTreeSet::from([root]),
+                cells: BTreeSet::from([CellAddress {
+                    table,
+                    row: 0,
+                    column: 0
+                }]),
+                invalidated: BTreeSet::from([shape, table, left]),
+                ..ChangeSet::default()
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn only_relative_order_of_surviving_ids_counts_as_a_reorder() -> Result<(), ModelError> {
+        let mut before = Model::default();
+        let mut grid = Table::new(1, 1).unwrap();
+        grid.set(0, 0, Cell::default()).unwrap();
+        let old = before.insert(Object::Table(grid.clone()))?;
+        let a = before.insert(drawing(Shape::Rectangle))?;
+        let b = before.insert(drawing(Shape::Ellipse))?;
+        let mut after = before.fork();
+        after.remove(old)?;
+        let new = after.insert(Object::Table(grid))?;
+        let mut expected = ChangeSet {
+            inserted: BTreeSet::from([new]),
+            removed: BTreeSet::from([old]),
+            invalidated: BTreeSet::from([new, old]),
+            ..ChangeSet::default()
+        };
+        assert_eq!(ChangeSet::between(&before, &after), expected);
+        after.move_to(b, 0)?;
+        expected.reordered.extend([a, b]);
+        expected.invalidated.extend([a, b]);
+        assert_eq!(ChangeSet::between(&before, &after), expected);
+        Ok(())
+    }
+
+    #[test]
+    fn net_zero_edits_are_empty_but_unreferenced_style_changes_count() -> Result<(), ModelError> {
+        let mut before = Model::default();
+        let a = before.insert(drawing(Shape::Ellipse))?;
+        before.insert(drawing(Shape::Rectangle))?;
+        let mut after = before.fork();
+        after.move_to(a, 1)?;
+        after.replace(a, drawing(Shape::Rectangle))?;
+        after.move_to(a, 0)?;
+        after.replace(a, drawing(Shape::Ellipse))?;
+        assert!(ChangeSet::between(&before, &after).is_empty());
+        let style = after.insert_style(Style::default())?;
+        let changed = ChangeSet::between(&before, &after);
+        assert!(!changed.is_empty());
+        assert_eq!(changed.styles, BTreeSet::from([style]));
+        assert!(changed.invalidated.is_empty());
+        after.remove_style(style)?;
+        assert!(ChangeSet::between(&before, &after).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn connector_cycles_propagate_once_to_all_downstream_objects() -> Result<(), ModelError> {
+        let mut before = Model::default();
+        let start = before.insert(drawing(Shape::Rectangle))?;
+        let end = before.insert(drawing(Shape::Ellipse))?;
+        let first = before.insert(drawing(Shape::Connector { start, end }))?;
+        let second = before.insert(drawing(Shape::Connector { start: first, end }))?;
+        before.replace(first, drawing(Shape::Connector { start, end: second }))?;
+        let last = before.insert(drawing(Shape::Connector { start: second, end }))?;
+        let mut after = before.fork();
+        after.replace(start, drawing(Shape::Ellipse))?;
+        assert_eq!(
+            ChangeSet::between(&before, &after),
+            ChangeSet {
+                updated: BTreeSet::from([start]),
+                invalidated: BTreeSet::from([start, first, second, last]),
+                ..ChangeSet::default()
+            }
+        );
+        Ok(())
+    }
+}
