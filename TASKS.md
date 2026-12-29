@@ -84,7 +84,30 @@
   - 2026-12-29。按 [agents.md](agents.md) 用 huacnlee/cargo、Rust 1.100.1 和 `--frozen` 运行格式检查、Clippy、全特性测试与发行构建。修复后五个目标各通过 65 项 Rust 测试和 56 项 Python 测试。Windows 另用 1.100.0 通过 65 项。用 8 个测试线程重复运行事务测试 20 轮，每轮 8 项均通过。对 1,048,576 行、4,096 个已填单元格的表改单格，核对远处数据块地址、唯一变更坐标、旧快照和撤销结果。
   - 按 Cargo 实际产物记录，`eoc` 和 `eoc_model` 两个发行库的字节数分别为 Windows x86_64 56858 与 1773308、macOS arm64 49368 与 1175512、macOS x86_64 49248 与 1177440、Linux x86_64 54902 与 1443368、Linux arm64 54894 与 1471596。只记录开发构建，不计发行验收。
   - Windows 产物在 Z 盘。macOS 核对两种 Mach-O，x86_64 仍用 Rosetta。Linux x86_64 用 Proxmox Debian 12。Mac 与该虚拟机测试后系统盘分别余 212 GB 和 197 GB 以上。Linux arm64 根分区仍余约 25 GB，保持只读，在独立数据盘断网测试。Unix 临时验证目录均已清除。
-- [ ] 02.03 [L73–75](PRD.md#L73-L75) 验证按需启动、文档与会话隔离、独立进程成本记录和发行依赖边界。后续入口复用同一检查。实现可启动的 eoc-worker、本地授权握手、自检和退出，覆盖同版本与冲突。
+  - 推送后核对 [dac08dc 的 GitHub Actions](https://github.com/ELY-Open-Source/ELY-Office-Core/actions/runs/52487705536)。02.02 五个目标均成功。
+- [x] 02.03 [L73–75](PRD.md#L73-L75) 验证按需启动、文档与会话隔离、独立进程成本记录和发行依赖边界。后续入口复用同一检查。实现可启动的 eoc-worker、本地授权握手、自检和退出，覆盖同版本与冲突。
+  - 依赖按 §15.1 选 MIT。对照[宿主锁文件](https://github.com/ELY-Open-Source/ElyOffice/blob/b5ba82aaec06cf998e4731b5cd3c209e4f0bc005/Cargo.lock)核对原包和摘要。系统随机源用 [getrandom 0.4.3](https://crates.io/crates/getrandom/0.4.3)，传递依赖 [cfg-if 1.0.5](https://crates.io/crates/cfg-if/1.0.5)。Unix 直接用 [libc 0.2.191](https://crates.io/crates/libc/0.2.191) 校验父进程，随机源也依赖它。[r-efi 6.0.0](https://crates.io/crates/r-efi/6.0.0) 仅供 UEFI，五目标均不链接。Windows 本地管道接口用 [windows-sys 0.61.2](https://crates.io/crates/windows-sys/0.61.2) 和传递依赖 [windows-link 0.2.1](https://crates.io/crates/windows-link/0.2.1)。不启用可选随机源。保留原始声明，静态依赖随包含它的二进制附带许可。操作系统接口不打包。
+  - [进程内 SDK](crates/eoc/src/lib.rs)直接创建会话。需要进程隔离时由调用者提供可执行文件，显式[启动与关闭](crates/eoc-worker/src/client.rs)。启动参数和环境不带令牌。通过继承的匿名输入管道交付父进程编号和[系统随机数](https://docs.rs/getrandom/0.4.3/getrandom/fn.fill.html)。双向通道由父进程建好后[传给子进程](https://doc.rust-lang.org/std/process/struct.Stdio.html)。Unix 校验父进程和[匿名套接字对](https://doc.rust-lang.org/std/os/unix/net/struct.UnixStream.html#method.pair)。Windows [命名管道](https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-createnamedpipew)限单实例，仅限本机。按[当前用户 SID 授权](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights)，核对两端进程编号。
+  - PRD 未指定协议编码。按 [§11.1](PRD.md#L492) 从协议 1 开始。握手固定 93 字节，后续控制帧 54 字节，含 4 字节小端长度前缀。一次只允许一个在途请求，响应限时 10 秒。版本和[构建 ID](crates/eoc-worker/build.rs)须相同，冲突返回两侧参数。ID 取本工作区运行源码、清单、锁文件、工具链文件、目标、构建配置与目标特性的摘要，只判兼容性。功能和像素格式取交集，额度取较小值，当前未启用共享内存或像素传输。
+  - [工作进程](crates/eoc-worker/src/server.rs)先验通道和启动令牌。用临时空文档插入公式，检查快照、撤销、修改状态，关闭后再报就绪。空闲态须先接管。按进程代次和随机会话令牌核对文档归属，关闭即撤销对应访问。正常退出等待应答和进程结束。没有服务、登录项或联网要求。
+  - [帧测试](crates/eoc-worker/src/wire.rs)覆盖两种布局、147 处截断、非法长度、阶段、状态和布尔值。服务端测试核对未授权、错误代次、重复编号和失败后文档状态。[真实进程测试](crates/eoc-worker/tests/process.rs)核对无授权启动、协议和构建冲突、额度、能力、单次接管、会话及进程隔离、关闭和失效句柄。
+  - Windows 管道缓冲为零时，同线程先写再读会阻塞。两方向均按完整握手帧设置缓冲，整帧收发测试通过。用 `CREATE_NO_WINDOW` 启动时发现一个系统 `conhost.exe`。改用 [DETACHED_PROCESS](https://learn.microsoft.com/en-us/windows/console/creation-of-a-console)，复测子进程数为 0。标准输入和双向管道仍可用。
+  - Z 盘上 [Cargo 回收旧单元](https://github.com/huacnlee/cargo/blob/v0.103.0-6/src/compiler/build_dir_gc.rs#L1295-L1344)曾报目录非空，系统错误 145。对照实验中持有 `.lock` 句柄时删除目录连续失败，关闭后成功，符合 [Windows 延迟删除规则](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-deletefilew)。核对 `cargo clean --dry-run --workspace --frozen --target x86_64-pc-windows-msvc -v` 仅涉及该项目三个包，检查无嵌套链接后清理 459.9 MiB。重新构建通过。未改 Cargo，网络盘再次回收时仍可能出现警告。
+  - 2026-12-29。按 [agents.md](agents.md) 使用 huacnlee/cargo 和 Rust 1.100.1。7 个依赖归档与锁文件 SHA-256 一致。五个目标用 `--frozen` 通过格式检查、Clippy、全特性测试、发行构建和直接导入检查。Windows x86_64 通过 81 项 Rust 测试，含本机管道测试。其余目标各通过 80 项。五个目标各通过 62 项 Python 测试。Windows 另用 1.100.0 通过 81 项。构建文件在 Z 盘。macOS x86_64 用 Rosetta，Linux x86_64 用 Proxmox Debian 12。两台系统盘测试后各余 200 GB 以上。Linux arm64 根分区仍余约 25 GB，只读挂载，断网写独立数据盘。已清除 Unix 临时目录。
+  - [工作区检查](tests/test_workspace.py)沿全部目标和功能的依赖图核对包、别名、库、系统链接和构建依赖。[发行导入检查](scripts/release_imports.py)读取 Cargo 实际产物。Windows、两种 macOS、两种 Linux 分别查得 12、2、2、3、3 条直接导入，均未命中禁用项。接管后打开两个会话，各建一份空文档，跨会话关闭被拒绝。按同次发行程序摘要核对进程，分别用 Windows 模块列表、macOS `lsof -d txt`、Linux `/proc` 取样。均未见禁用映像或子进程。原文档和进程正常关闭。取样不覆盖全时轨迹或 macOS 共享缓存内的全部库。
+  - 发行程序大小按 Windows x86_64、macOS arm64、macOS x86_64、Linux x86_64、Linux arm64 依次为 344576、683568、666472、743856、790664 字节。不同临时目录重建曾出现摘要差异。两个 macOS 制品各含 15 处临时目录路径，两个 Linux 制品各含 12 处。仅作开发验证，未发布二进制。15.02 核对正式构建路径和制品。
+  - 单线程运行 8 项发行进程测试。曾见子进程就绪日志与计时行交错，现保留原测量端点，等进程退出后打印。复测五目标整行校验通过，Windows 重复 3 轮。下表取各自复测首轮，单位为纳秒。启动从创建进程前至自检握手完成。接管从发起到应答。补充总耗时从调用入口起，包含建通道与启动。单次测量不计 §12 成绩。
+
+  | 目标 | 按需启动 | 空闲启动 | 空闲接管 | 补充启动 | 补充总耗时 | 补充后接管 |
+  | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+  | Windows x86_64 | 20446200 | 18346000 | 53600 | 18640100 | 20657300 | 48700 |
+  | macOS arm64 | 1652834 | 3730667 | 6042 | 2136667 | 2177125 | 8250 |
+  | macOS x86_64 | 13032167 | 8225291 | 27708 | 11816459 | 12263583 | 32125 |
+  | Linux x86_64 | 1155088 | 1110795 | 58479 | 1210134 | 1278203 | 57675 |
+  | Linux arm64 | 347904 | 394569 | 51717 | 395559 | 427693 | 24166 |
+
+  - Windows 在 Z 盘独立目录复跑 [CI 脚本](scripts/ci_rust.py)。工作区检查通过 10 项，两版 Rust 各通过 81 项，发行导入检查通过。其后只改计时测试，五个目标重跑对应发行测试。02.03 远端 CI 待推送后核对。
+  - 本项只验证空文档生命周期和控制通道。空闲调度、并发和逐份恢复见 03.05–03.06。分队列、重连、CLI 与操作系统权限限制见 11.03–11.06。发行包与离线运行轨迹见 14.47 和 §15。内核 61 项、桌面含内核 109 项仍未验证。
 
 ## 3. ELY Office 替换契约
 

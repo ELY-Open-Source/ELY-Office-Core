@@ -8,6 +8,8 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+from release_imports import check_imports, release_programs
+
 
 CARGO_VERSION = "0.103.0-6"
 
@@ -71,7 +73,13 @@ def main():
     run("cargo", "fmt", "--all", "--check")
     run("cargo", "clippy", *options, "--all-targets", "--all-features", "--", "-D", "warnings")
     run("cargo", "test", *options, "--all-features")
-    run("cargo", "build", *options, "--release")
+    command = ["cargo", "build", *options, "--release", "--message-format=json"]
+    print("+", *command, flush=True)
+    result = subprocess.run(command, stdout=subprocess.PIPE, encoding="utf-8")
+    print(result.stdout, end="", flush=True)
+    result.check_returncode()
+    for executable in release_programs(result.stdout).values():
+        check_imports(executable)
     run("rustup", "toolchain", "install", "1.100.0", "--profile", "minimal", "--no-self-update")
     os.environ["RUSTUP_TOOLCHAIN"] = "1.100.0"
     check_compiler(target, "1.100.0")

@@ -1,22 +1,29 @@
 import json
+import re
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-BINARIES = {"eoc-cli": "eoc", "eoc-worker": "eoc-worker"}
+sys.path.insert(0, str(ROOT / "scripts"))
+from release_imports import BINARIES, forbidden, parse_imports, release_programs
+sys.path.pop(0)
+
+
 PRODUCTS = {
     "eoc", "eoc-model", "eoc-io", "eoc-text", "eoc-doc", "eoc-table", "eoc-show",
     "eoc-render", "eoc-export", "eoc-ffi", *BINARIES,
 }
-HOST = {
-    "gpui", "ely-gpui-component", "ely-ui", "ely-platform",
-    "ely-office", "ely-lok", "ely-doc", "ely-table", "ely-show", "ely-agent",
-    "ely-mail", "ely-mark", "ely-pdf", "ely-tree", "ely-files", "ely-ipc",
-    "ely-login", "ely-mail-engine", "ely-mail-fake", "ely-pdf-engine",
-    "ely-pdf-worker", "ely-start",
-}
+LIBRARIES = {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"}
+
+
+def crate(name, library=None, links=None):
+    target = {"name": library or name.replace("-", "_"), "kind": ["lib"]}
+    if name in BINARIES:
+        target = {"name": BINARIES[name], "kind": ["bin"]}
+    return {"name": name, "targets": [target], "links": links}
 
 
 class Workspace(unittest.TestCase):
@@ -37,23 +44,35 @@ class Workspace(unittest.TestCase):
         if name not in BINARIES or libraries:
             self.assertEqual(libraries, [name.replace("-", "_")], name)
 
-    def assert_dependencies(self, members, names, edges):
+    def assert_release_name(self, name, path):
+        if name != path[-1]:
+            path += (name,)
+        self.assertFalse(forbidden(name), path)
+
+    def assert_dependencies(self, members, packages, edges):
         for root in members:
-            pending = [(root, (names[root],))]
+            root_name = packages[root]["name"]
+            pending = [(root, (root_name,))]
             seen = {root}
             while pending:
                 parent, path = pending.pop()
+                package = packages[parent]
+                self.assert_release_name(package["name"], path)
+                if package["links"]:
+                    self.assert_release_name(package["links"], path)
+                for target in package["targets"]:
+                    if LIBRARIES.intersection(target["kind"]):
+                        self.assert_release_name(target["name"], path)
                 for dep in edges[parent]:
                     if {k["kind"] for k in dep["dep_kinds"]} == {"dev"}:
                         continue
                     child = dep["pkg"]
-                    name = names[child].replace("_", "-")
-                    chain = path + (names[child],)
-                    self.assertNotIn(name, HOST, chain)
-                    self.assertFalse(name.startswith("gpui-"), chain)
+                    chain = path + (packages[child]["name"],)
+                    self.assert_release_name(dep["name"], chain)
+                    name = packages[child]["name"].replace("_", "-")
                     if name == "eoc" or name.startswith("eoc-"):
                         self.assertIn(child, members, chain)
-                        self.assertNotEqual(names[root], "eoc-model", chain)
+                        self.assertNotEqual(root_name, "eoc-model", chain)
                     if child not in seen:
                         seen.add(child)
                         pending.append((child, chain))
@@ -66,14 +85,14 @@ class Workspace(unittest.TestCase):
         ], cwd=ROOT))
         members = set(data["workspace_members"])
         packages = {p["id"]: p for p in data["packages"]}
-        names = {key: p["name"] for key, p in packages.items()}
-        member_names = {names[key] for key in members}
+        member_names = {packages[key]["name"] for key in members}
         self.assertIn("eoc-model", member_names)
         self.assertIn("eoc", member_names)
+        self.assertIn("eoc-worker", member_names)
         for key in members:
             self.assert_product(packages[key])
         edges = {node["id"]: node["deps"] for node in data["resolve"]["nodes"]}
-        self.assert_dependencies(members, names, edges)
+        self.assert_dependencies(members, packages, edges)
 
     def test_product_names_and_manifest_fields(self):
         model = {
@@ -97,33 +116,151 @@ class Workspace(unittest.TestCase):
                 self.assert_product({**program, "targets": [{"kind": ["bin"], "name": "worker"}]})
 
     def test_renamed_transitive_and_conditional_dependencies(self):
-        names = {"sdk": "eoc", "model": "eoc-model", "middle": "helper"}
+        packages = {"sdk": crate("eoc"), "model": crate("eoc-model"), "middle": crate("helper")}
         members = {"sdk", "model"}
         dep = {"pkg": "other", "name": "alias", "dep_kinds": [
             {"kind": "dev", "target": None}, {"kind": "build", "target": "cfg(windows)"},
         ]}
         edges = {
-            "sdk": [{"pkg": "model", "dep_kinds": [{"kind": None}]}],
-            "model": [{"pkg": "middle", "dep_kinds": [{"kind": None}]}],
+            "sdk": [{"pkg": "model", "name": "eoc_model", "dep_kinds": [{"kind": None}]}],
+            "model": [{"pkg": "middle", "name": "helper", "dep_kinds": [{"kind": None}]}],
             "middle": [dep], "other": [],
         }
-        self.assert_dependencies(members, {**names, "other": "library"}, edges)
+        self.assert_dependencies(members, {**packages, "other": crate("library")}, edges)
         for name in (
             "gpui", "gpui_platform", "gpui_platform_windows", "gpui_shared_string",
             "gpui-macros", "ely-office", "ely-lok", "ely-doc", "eoc-model",
+            "LibreOfficeKit-sys", "uno-service", "lok-rs", "MS_Office", "online-converter",
         ):
             with self.subTest(name=name), self.assertRaisesRegex(AssertionError, name):
-                self.assert_dependencies(members, {**names, "other": name}, edges)
+                self.assert_dependencies(members, {**packages, "other": crate(name, "api")}, edges)
+        packages["other"] = crate("eoc-doc")
         with self.assertRaisesRegex(AssertionError, "eoc-doc"):
-            self.assert_dependencies(members | {"other"}, {**names, "other": "eoc-doc"}, edges)
+            self.assert_dependencies(members | {"other"}, packages, edges)
         dep["dep_kinds"] = [{"kind": "dev"}]
-        self.assert_dependencies(members | {"other"}, {**names, "other": "eoc-doc"}, edges)
+        self.assert_dependencies(members | {"other"}, packages, edges)
 
     def test_model_cannot_import_sdk_by_alias(self):
-        names = {"api": "eoc", "model": "eoc-model"}
+        packages = {"api": crate("eoc"), "model": crate("eoc-model")}
         edges = {
             "api": [],
             "model": [{"pkg": "api", "name": "facade", "dep_kinds": [{"kind": None}]}],
         }
         with self.assertRaisesRegex(AssertionError, "eoc-model.*'eoc'"):
-            self.assert_dependencies(set(names), names, edges)
+            self.assert_dependencies(set(packages), packages, edges)
+
+    def test_release_library_names_and_native_links(self):
+        edge = {"pkg": "dep", "name": "api", "dep_kinds": [{"kind": None, "target": None}]}
+        edges = {"worker": [edge], "dep": []}
+        packages = {"worker": crate("eoc-worker")}
+        for label in (
+            "libre_office_kit", "lok", "LOK_sys", "libuno_cppu", "libmergedlo", "soffice",
+            "Microsoft.Office.Interop.Excel", "word_automation", "Excel_COM",
+            "CloudConvert", "online_convert", "ElyOffice", "gpui_platform",
+        ):
+            for field in ("library", "links"):
+                packages["dep"] = crate("helper", **{field: label})
+                with self.subTest(label=label, field=field), self.assertRaisesRegex(
+                    AssertionError, re.escape(label)
+                ):
+                    self.assert_dependencies({"worker"}, packages, edges)
+        for name in ("loki", "blok", "arduino-uno", "office-open-xml", "excel-format",
+                     "word-segmentation", "windows-sys", "convert-case", "online"):
+            packages["dep"] = crate(name)
+            packages["dep"]["targets"].append({"kind": ["test"], "name": "libreoffice"})
+            self.assert_dependencies({"worker"}, packages, edges)
+
+    def test_optional_alias_to_an_already_reachable_dependency(self):
+        packages = {"worker": crate("eoc-worker"), "via": crate("adapter"), "dep": crate("helper")}
+        via = {"pkg": "via", "name": "adapter", "dep_kinds": [{"kind": None}]}
+        common = {"pkg": "dep", "name": "common", "dep_kinds": [{"kind": None}]}
+        alias = {"pkg": "dep", "name": "uno_bridge", "dep_kinds": [{"kind": "dev"}]}
+        edges = {"worker": [common, via], "via": [alias], "dep": []}
+        self.assert_dependencies({"worker"}, packages, edges)
+        # --all-features exposes activated optional dependencies as ordinary resolved edges.
+        alias["dep_kinds"].append({"kind": None, "target": "cfg(windows)"})
+        for name in ("uno_bridge", "LOK", "ely_lok", "office_automation", "cloud_convert"):
+            alias["name"] = name
+            with self.subTest(name=name), self.assertRaisesRegex(AssertionError, name):
+                self.assert_dependencies({"worker"}, packages, edges)
+
+
+class ReleaseImports(unittest.TestCase):
+    def test_compiler_artifacts_supply_absolute_program_paths(self):
+        def artifact(name, path, kind="bin"):
+            return json.dumps({
+                "reason": "compiler-artifact", "target": {"name": name, "kind": [kind]},
+                "executable": path,
+            })
+
+        worker = ROOT / "1" / "eoc-worker"
+        cli = ROOT / "2" / "eoc"
+        valid = artifact("eoc-worker", str(worker))
+        library = artifact("eoc", None, "lib")
+        messages = [library, valid, artifact("eoc", str(cli)), '{"reason":"build-finished","success":true}']
+        self.assertEqual(release_programs("\n".join(messages)), {"eoc-worker": worker, "eoc": cli})
+        self.assertEqual(release_programs(valid), {"eoc-worker": worker})
+        for invalid in (
+            "", library, artifact("eoc-worker", str(worker), "example"), artifact("eoc-worker", None),
+            artifact("eoc-worker", "eoc-worker"), valid + "\n" + valid, valid + "\n" + artifact("eoc", None),
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                release_programs(invalid)
+
+    def test_tool_output_includes_nested_paths_and_delayed_imports(self):
+        linux = (
+            "\nDynamic section at offset 0x2500 contains 3 entries:\n"
+            "  Tag        Type                         Name/Value\n"
+            " 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]\n"
+            " 0x0000000000000001 (NEEDED)             Shared library: [libuno_cppuhelpergcc3.so.3]\n"
+            " 0x0000000000000000 (NULL)               0x0\n"
+        )
+        darwin = (
+            "/1/eoc-worker:\n"
+            "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1356.0.0)\n"
+            "\t@rpath/x y/liblok.1.dylib (compatibility version 1.0.0, current version 2.0.0, weak)\n"
+        )
+        windows = (
+            "\nFile: Z:\\1\\eoc-worker.exe\nFormat: COFF-x86-64\nArch: x86_64\nAddressSize: 64bit\n"
+            "Import {\n  Name: KERNEL32.dll\n  ImportLookupTableRVA: 0x1800\n  Symbol: Sleep (1)\n}\n"
+            "DelayImport {\n  Name: MSO.DLL\n  Attributes: 0x1\n"
+            "  Import {\n    Symbol: x (0)\n    Address: 0x140000001\n  }\n}\n"
+        )
+        for platform, output, expected in (
+            ("linux", linux, ["libc.so.6", "libuno_cppuhelpergcc3.so.3"]),
+            ("darwin", darwin, ["/usr/lib/libSystem.B.dylib", "@rpath/x y/liblok.1.dylib"]),
+            ("win32", windows, ["KERNEL32.dll", "MSO.DLL"]),
+        ):
+            with self.subTest(platform=platform):
+                names = parse_imports(platform, output)
+                self.assertEqual(names, expected)
+                self.assertEqual([name for name in names if forbidden(name)], expected[1:])
+            for invalid in ("", "1", output + "1\n", output.replace(expected[1], "")):
+                with self.subTest(platform=platform, invalid=invalid), self.assertRaises(ValueError):
+                    parse_imports(platform, invalid)
+
+    def test_native_names_preserve_unrelated_system_libraries(self):
+        for name in (
+            "libmergedlo.so", "liblibreofficekit.so.1", "@rpath/libuno_sal.3.dylib", "sofficeapp.dll",
+            "libely_office.so", "libgpui.dylib", r"C:\1\Microsoft.Office.Interop.Word.dll", "WWLIB.DLL",
+            "libCloudConvert.so.2", "LibreOffice.framework/Versions/A/LibreOffice", "cppuhelper3MSC.dll",
+        ):
+            with self.subTest(name=name):
+                self.assertTrue(forbidden(name))
+        for name in (
+            "libloki.so.1", "/usr/lib/libSystem.B.dylib", "libgcc_s.so.1", "libc++.1.dylib",
+            "OLEAUT32.dll", "ole32.dll", "MSVCRT.dll", "msodbcsql18.dll", "api-ms-win-core-synch-l1-2-0.dll",
+            "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
+        ):
+            with self.subTest(name=name):
+                self.assertFalse(forbidden(name))
+
+    def test_tool_headers_without_imports_are_rejected(self):
+        for platform, output in (
+            ("linux", "Dynamic section at offset 0x10 contains 1 entry:\n"
+                      "  Tag   Type   Name/Value\n 0x00000000 (NULL)   0x0\n"),
+            ("darwin", "/1/eoc-worker:\n"),
+            ("win32", "File: Z:\\1\\eoc-worker.exe\nFormat: COFF-x86-64\nArch: x86_64\nAddressSize: 64bit\n"),
+        ):
+            with self.subTest(platform=platform), self.assertRaises(ValueError):
+                parse_imports(platform, output)

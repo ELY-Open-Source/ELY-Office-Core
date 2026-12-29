@@ -1,10 +1,13 @@
 #![forbid(unsafe_code)]
 
+mod handshake;
+
 use std::collections::HashMap;
 use std::fs::File;
 use std::num::NonZeroU64;
 
 pub use eoc_model as model;
+pub use handshake::{Handshake, NegotiationError};
 use model::{Document, DocumentId, Model, ModelError, ObjectId, Snapshot};
 
 pub struct Source<'a> {

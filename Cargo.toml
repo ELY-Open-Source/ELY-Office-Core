@@ -10,4 +10,7 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
+getrandom = "=0.4.3"
+libc = "=0.2.191"
 perennial = "=0.1.0"
+windows-sys = "=0.61.2"

@@ -12,6 +12,8 @@
 - 按 PRD §2 在 `crates/` 下随实际功能建包。共享表格、图表、数学公式、绘图、样式和对象关系只在 `eoc-model` 定义。其他包导入 `eoc_model`。模型不依赖其他 EOC 包。内核不依赖宿主或 GPUI。
 - `eoc-model` 用 `perennial` 0.1.0 共享快照的树和向量。随二进制保留 [MIT 许可与来源声明](licenses/perennial-0.1.0/)。在文档锁外准备变更，按预期版本提交。读取已发布快照中的版本和变更集。
 - Rust SDK `eoc` 管理会话、视图和资源版本。选区、焦点和输入法留在视图。文件句柄和凭据只向来源会话借用。视图、导出与后台任务用同一组快照、资源版本和布局参数。
+- 进程内 SDK 不启动服务。进程隔离用 `eoc_worker::Worker::start` 启动同一构建的 `eoc-worker`。首次握手使用继承的专用通道。禁止把访问令牌写入参数、环境或日志。Windows 用本机命名管道，Unix 用匿名套接字对。系统随机源用 `getrandom`。系统接口分别用 `windows-sys` 和 `libc`。随产物保留[对应许可](licenses/)。
+- 工作进程与客户端共同使用 [构建 ID](crates/eoc-worker/build.rs)。新增参与运行的包、源文件类型或构建输入时同步核对其覆盖范围。发行制品的 SHA-256 单独登记。
 
 ## 构建环境
 
@@ -50,14 +52,18 @@ df -Pk / .
 
 在仓库根目录执行。用 `rustc -vV` 的 host 替换 `<target>`。Python 测试需要 FFmpeg 和 FFprobe，工作区检查会调用 Cargo。
 
-联网准备依赖用 `cargo fetch --locked --target <target>`。断网构建用 `--frozen` 并设 `CARGO_NET_OFFLINE=true`。依赖包须匹配锁文件摘要。
+联网准备依赖用 `cargo fetch --locked`。工作区检查要读取所有目标的依赖。断网构建用 `--frozen` 并设 `CARGO_NET_OFFLINE=true`。依赖包须匹配锁文件摘要。
 
 ```text
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features --locked --target <target> -- -D warnings
 cargo test --workspace --all-features --locked --target <target>
 cargo build --workspace --release --locked --target <target> --message-format=json
+python -B scripts/release_imports.py <executable>
+cargo test --release --locked --target <target> -p eoc-worker --test process -- --test-threads=1 --nocapture
 python -B -m unittest discover -s tests -v
 ```
 
-从 Cargo 的 `compiler-artifact` 记录读取实际产物路径。CI 仅在 GitHub 临时运行器中执行 `scripts/ci_rust.py`。它核对五目标的工具链和包边界，运行 Rust 测试与发行构建，再用最低版本复测。Windows 运行器将本次作业的工作区映射为 Z 盘。开发机沿用上面的网络盘。
+从 Cargo 的 `compiler-artifact` 记录读取发行程序的 `executable` 绝对路径。用 [检查脚本](scripts/release_imports.py) 逐个核对直接导入。Windows 需要 `llvm-readobj`，macOS 需要 `otool`，Linux 需要 `readelf`。运行时加载与子进程另查。
+
+CI 仅在 GitHub 临时运行器中执行 `scripts/ci_rust.py`。它核对五目标的工具链和包边界，运行 Rust 测试、发行构建和直接导入检查，再用最低版本复测。Windows 运行器将本次作业的工作区映射为 Z 盘。开发机沿用上面的网络盘。
