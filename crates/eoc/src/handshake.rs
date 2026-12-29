@@ -20,6 +20,8 @@ impl Handshake {
     pub const SESSIONS: u64 = 1;
     pub const BLANK_DOCUMENTS: u64 = 1 << 1;
     pub const TAKEOVER: u64 = 1 << 2;
+    pub const DOCUMENT_EDITS: u64 = 1 << 3;
+    pub const BATCH: u64 = 1 << 4;
 
     pub fn negotiate(self, peer: Self) -> Result<Self, NegotiationError> {
         if self.protocol != peer.protocol || self.build != peer.build {

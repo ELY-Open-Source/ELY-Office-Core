@@ -10,6 +10,135 @@ fn atom(s: &str) -> Object {
 }
 
 #[test]
+fn restored_prefixes_share_ids_and_return_to_the_initial_save() -> Result<(), ModelError> {
+    let doc = Document::new(Model::default())?;
+    let initial = doc.snapshot()?;
+    let objects = vec![atom("1"), atom("1"), atom("3"), atom("4")];
+    let restored = doc.restore_insertions(10, 2, objects.clone())?;
+    assert_eq!(restored.kind(), ChangeKind::Restore);
+    assert_eq!(restored.previous_version(), initial.version());
+    assert_eq!(restored.version().revision, 10);
+    assert_eq!(restored.version().document, initial.version().document);
+    let ids = restored.model().order();
+    assert_eq!(ids.len(), 2);
+    assert_ne!(ids[0], ids[1]);
+    assert_eq!(restored.changes().inserted, [ids[0], ids[1]].into());
+    assert!(doc.is_modified()?);
+    let first = doc.undo(restored.version())?;
+    assert_eq!(first.model().order(), &ids[..1]);
+    assert_eq!(first.changes().removed, [ids[1]].into());
+    assert!(std::ptr::eq(
+        first.model().object(ids[0])?,
+        restored.model().object(ids[0])?
+    ));
+    let empty = doc.undo(first.version())?;
+    assert_eq!(empty.content_id(), initial.content_id());
+    assert_eq!(doc.saved_revision()?, 0);
+    assert!(!doc.is_modified()?);
+    assert_eq!(
+        doc.undo(empty.version()).err(),
+        Some(ModelError::NothingToUndo)
+    );
+    let one = doc.redo(empty.version())?;
+    assert_eq!(one.content_id(), first.content_id());
+    let two = doc.redo(one.version())?;
+    assert_eq!(two.content_id(), restored.content_id());
+    assert!(std::ptr::eq(two.model(), restored.model()));
+    let three = doc.redo(two.version())?;
+    let four = doc.redo(three.version())?;
+    assert_eq!(four.version().revision, 16);
+    assert_eq!(&four.model().order()[..3], three.model().order());
+    assert_eq!(&four.model().order()[..2], ids);
+    for (&id, value) in four.model().order().iter().zip(&objects) {
+        assert_eq!(four.model().object(id)?, value);
+    }
+    assert_eq!(
+        doc.redo(four.version()).err(),
+        Some(ModelError::NothingToRedo)
+    );
+    let other = Document::new(Model::default())?.restore_insertions(10, 2, objects)?;
+    assert_ne!(other.content_id(), restored.content_id());
+    assert!(ids.iter().all(|id| !other.model().order().contains(id)));
+    Ok(())
+}
+
+#[test]
+fn an_invalid_redo_prefix_never_publishes_the_valid_prefix() -> Result<(), ModelError> {
+    let mut foreign = Model::default();
+    let style = foreign.insert_style(Style::default())?;
+    let mut table = Table::new(1, 1).unwrap();
+    table
+        .set(
+            0,
+            0,
+            Cell {
+                style: Some(style),
+                ..Cell::default()
+            },
+        )
+        .unwrap();
+    let doc = Document::new(Model::default())?;
+    let before = doc.snapshot()?;
+    let failed = doc.restore_insertions(3, 1, vec![atom("1"), Object::Table(table)]);
+    assert_eq!(failed.err(), Some(ModelError::MissingStyle(style)));
+    let current = doc.snapshot()?;
+    assert_eq!(current.version(), before.version());
+    assert!(std::ptr::eq(current.model(), before.model()));
+    assert!(!doc.is_modified()?);
+    assert_eq!(
+        doc.undo(current.version()).err(),
+        Some(ModelError::NothingToUndo)
+    );
+    assert_eq!(
+        doc.redo(current.version()).err(),
+        Some(ModelError::NothingToRedo)
+    );
+    let ready = doc.restore_insertions(2, 0, vec![atom("1")])?;
+    assert_eq!(ready.content_id(), before.content_id());
+    assert!(!doc.is_modified()?);
+    assert_eq!(doc.redo(ready.version())?.model().order().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn restoration_requires_a_fresh_empty_document() -> Result<(), ModelError> {
+    let mut styled = Model::default();
+    styled.insert_style(Style::default())?;
+    let mut populated = Model::default();
+    populated.insert(atom("0"))?;
+    let calculating = Document::new(Model::default())?;
+    let round = calculating.begin_calculation(calculating.snapshot()?.version())?;
+    let edited = Document::new(Model::default())?;
+    let inserted = edited.edit(edited.snapshot()?.version(), |draft| {
+        draft.insert(atom("0"))?;
+        Ok(())
+    })?;
+    let undone = edited.undo(inserted.version())?;
+    let restored = Document::new(Model::default())?;
+    restored.restore_insertions(0, 0, vec![])?;
+    for doc in [
+        &Document::new(styled)?,
+        &Document::new(populated)?,
+        &calculating,
+        &edited,
+        &restored,
+    ] {
+        let before = doc.snapshot()?;
+        let result = doc.restore_insertions(1, 1, vec![atom("1")]);
+        assert_eq!(result.err(), Some(ModelError::WrongDocument));
+        let after = doc.snapshot()?;
+        assert_eq!(after.version(), before.version());
+        assert_eq!(after.content_id(), before.content_id());
+    }
+    calculating.publish_calculation(round, [])?;
+    assert_eq!(
+        edited.redo(undone.version())?.content_id(),
+        inserted.content_id()
+    );
+    Ok(())
+}
+
+#[test]
 fn a_locked_document_cannot_hold_another_document_queue() -> Result<(), ModelError> {
     let a = Document::new(Model::default())?;
     let b = Document::new(Model::default())?;

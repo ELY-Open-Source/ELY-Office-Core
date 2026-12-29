@@ -201,7 +201,20 @@
   | Linux arm64 | 930749 | 137026 | 431339 | 585135 |
 
   - 桌面登录任务、跨应用进程交接、实体首屏、系统通知和安装器未联测。保留 `host.start.takeover` 未验证，14.18 按 A17 复验。Windows 验收记录检查均退出 1，内核 61 项、桌面含内核 109 项未验证。
-- [ ] 03.06 [L128–133](PRD.md#L128-L133) 实现每实例单活动进程、多文档独立队列、受限批处理、代次失效及进程外索引。验证逐份恢复和连续失败隔离。先实测故障隔离与逐份重建队列，09.06 再以持久化恢复点重放。
+- [x] 03.06 [L128–133](PRD.md#L128-L133) 实现每实例单活动进程、多文档独立队列、受限批处理、代次失效及进程外索引。验证逐份恢复和连续失败隔离。先实测故障隔离与逐份重建队列，09.06 再以持久化恢复点重放。
+  - [03.05 CI](https://github.com/ELY-Open-Source/ELY-Office-Core/actions/runs/52526598785) 对应 `63ef298`，五目标均通过。固定宿主的 `crates/ely-office/src/stopped.rs:283` 按标签取恢复记录。`src/recover/reopen.rs:16` 和 `src/recover/index.rs:10` 分开处理恢复和索引。只读核对，未改宿主。
+  - [Instance](crates/eoc-worker/src/instance.rs) 每实例从同一宿主会话的空闲池接管或按需启动一个活动进程。每份文档独占会话和队列。以宿主键保存最后确认的写入、内存快照、历史位置和待恢复次序。工作进程内的 `Document` 是权威模型。关闭一份只释放对应会话并返回其未发请求。进程退出撤销该代次的所有绑定，列出受影响会话和作废的票据。未确认写入返回 `CommitUnknown`，不自动重发。
+  - [模型恢复](crates/eoc-model/src/document.rs) 用已确认的有序对象、当前长度和修订生成共享前缀，原子发布当前内容与撤销、重做历史。校验总数、游标、最小修订和奇偶性。仅允许恢复至全新空文档。分叉时移除原重做分支。恢复失败不发布部分内容。每次只取一份恢复，其他已恢复的文档可以编辑。
+  - 假设。PRD 和固定宿主未规定连续次数和本通道额度。两次归因于同一份文档的连续退出触发隔离。工作进程在请求交换或该份恢复期间退出时，先排其他会话。无在途操作时退出不归因。恢复成功中断连续恢复失败。普通请求成功清除该份的失败记录。隔离后须显式重试。
+  - 当前命令使用已有公式原子插入、撤销、重做和查询。每份文档至多排队 32 项，按文档轮转。一项原子 1 至 256 字节 UTF-8，最多 256 个。握手和控制帧分别为 93、54 字节，最大快照帧 66,114 字节。独立批处理在进程内限制为一个会话、一份文档、16 个原子和 64 次成功修改。关闭不重置额度，不接受接管或恢复。其他格式和对象随 §4–8 接入。系统权限与资源总额按 §10–11 验证。
+  - [进程实测](crates/eoc-worker/tests/instance.rs)覆盖接管后打开 100 份文档、排队 99 项未发修改、终止进程、另一实例继续编辑和逐份恢复。另测满队列、空历史、过期修订、跨会话拒绝、最大快照、撤销后分叉、连续和间隔退出、手动恢复及批处理上限。
+  - [独立测试宿主](crates/eoc-worker/examples/eoc-test-host/instance.rs)新增 `process.instance_queues`、`process.instance_recovery`、`process.instance_isolation`、`process.instance_batch`。五目标各 490 项，28 项通过、462 项未验证，整批退出 1。恢复场景在进程退出后逐份核对 100 个会话，取消 100 条待发撤销，恢复 100 份已确认内容。损坏修订不影响同一进程中另一份恢复。实测范围为自建空文档和公式原子。未实测完整 X1、磁盘保存、旧恢复点、文件指纹和桌面进程接入。09.06、14.23 再核对。
+  - 2026-12-29。按 [agents.md](agents.md) 用 huacnlee/cargo 0.103.0-6 和 Rust 1.100.1。五目标通过格式、Clippy、全特性测试、发行构建、直接导入检查和 Python 各 140 项。Windows x86_64 用 1.100.1 和 1.100.0 分别通过工作区 167 项、测试宿主 19 项。发行配置连续三轮各通过 45 项。macOS arm64、Rosetta x86_64、Linux arm64 和 Proxmox Linux x86_64 各通过工作区 166 项、测试宿主 18 项、发行配置 44 项。发行测试为工作进程库、通信、预启动及应用实例。
+  - 远端核对 152 份暂存文件、18 个锁定依赖、每个目标 24 个测试程序架构。传输包 SHA-256 `4c920227ef4c6988240d5b7c0040fb0afe144081b6bd1eea6fd796e4210db4f3`。远端临时目录已清除。Mac、Proxmox 系统盘各余约 201、185 GB。Omarchy 根分区仍余约 25 GB，未达 100 GB。测试时系统只读，写独立数据盘，清理后余约 403 GB。Windows 构建输出在指定 Z 盘。验收记录检查退出 1，内核 61 项、桌面含内核 109 项未验证。
+  - 上述通过数均取自首次 Clippy 失败后的完整运行。代码和测试树 `b35dbf63`，记录树 `19259b68` 仅增加本项的 TASKS.md 和 agents.md 变更。此后只补充本条核查记录。Windows 各组多出的 1 项均为 [private_pair_is_duplex_and_exclusive](crates/eoc-worker/src/windows.rs#L162)。发布测试与工作区共用该测试，独立测试宿主也编译同一文件。
+  - Windows 网络盘上本项运行 Clippy 3 次，首次 `cargo clippy --workspace --frozen --all-features --all-targets --target x86_64-pc-windows-msvc -- -D warnings` 报 `failed to write .../eoc-model/ad19ac24d9cf08ed/out/libeoc_model-ad19ac24d9cf08ed.rmeta: Access is denied. (os error 5)`，退出 101。该次未运行后续测试。Z 盘余约 3.8 TB。进程检查未见其他本项目构建。现场仅见 .d，未核实报错前目标是否存在。未改权限、清理缓存或切换路径。加 `-v` 重跑在原位生成 204945 字节的 .rmeta。全量复测也通过。
+  - [rustc 元数据写入](https://github.com/rust-lang/rust/blob/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/compiler/rustc_metadata/src/fs.rs#L83-L89)定位到[改名](https://github.com/rust-lang/rust/blob/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std/src/sys/fs/windows.rs#L1305-L1375)。用同盘独立目录内的副本做 `os.replace` 对照。目标不存在、已有且关闭、关闭后删除各成功 10 次。只读占用、允许共享删除但仍打开、删除后句柄未释放各返回错误 5 共 30 次。关闭句柄后均成功。目录已清除，原件字节不变。未捕获首次失败时的共享端句柄，根因信息不足。未在 EOC 中加入重试。CI 的 Z 盘映射到运行器本地工作区，不能排除网络盘再次发生此错误。
+  - 另记 Python 3.14.8 诊断目录问题。Z 盘下 `TemporaryDirectory` 调用 `mkdir(0o700)` 报 WinError 5，未遗留目录。默认权限建目录成功。原因未确定，不能据此推断编译失败的原因。[Python 验收测试](tests/test_acceptance.py#L20)在项目 tests 下创建临时目录，未覆盖网络盘默认临时目录。
 
 ## 4. 文件格式与保真要求
 

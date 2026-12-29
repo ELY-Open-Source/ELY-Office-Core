@@ -86,13 +86,20 @@ def check(host, worker):
     if len(probes) != 3:
         raise AssertionError(probes)
     for key in (case, *probes, "process.resident_policy", "process.resident_adoption",
-                "process.resident_retirement", "host.start.takeover", "sdk.composition", "sdk.cpu_tiles", "sdk.frozen_rtl",
+                "process.resident_retirement", "process.instance_queues", "process.instance_recovery",
+                "process.instance_isolation", "process.instance_batch",
+                "host.start.takeover", "sdk.composition", "sdk.cpu_tiles", "sdk.frozen_rtl",
                 "host.paint.seams", "host.paint.frozen_rtl", "host.start.negotiate", "op.edit.undo",
                 "delta.track.goto", "authoring.sdk.path", "authoring.desktop.path"):
         rows, error = invoke(host, int(expected[key][1] == "unverified"), worker, key)
         if rows != [expected[key]]:
             raise AssertionError((key, rows, error))
-        if key.startswith("process.resident_") and "stage=transport " in error:
+        if key == "process.instance_recovery":
+            counts = [line for line in error.splitlines() if line.startswith(f"case={key} ")]
+            if counts != [f"case={key} stage=restore affected=100 cancelled=100 restored=100"]:
+                raise AssertionError(counts)
+            print(counts[0], flush=True)
+        if key.startswith(("process.resident_", "process.instance_")) and "stage=transport " in error:
             raise AssertionError((key, error))
         if key == "process.resident_adoption":
             costs = [line for line in error.splitlines() if line.startswith(f"case={key} ")]

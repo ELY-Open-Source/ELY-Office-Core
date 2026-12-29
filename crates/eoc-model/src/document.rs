@@ -32,6 +32,7 @@ pub struct Version {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChangeKind {
     Initial,
+    Restore,
     Edit,
     Undo,
     Redo,
@@ -215,6 +216,81 @@ impl Document {
 
     pub fn snapshot(&self) -> Result<Snapshot, ModelError> {
         Ok(self.state()?.current.clone())
+    }
+
+    fn empty_for_restore(&self) -> Result<MutexGuard<'_, State>, ModelError> {
+        let state = self.state()?;
+        let model = state.current.model();
+        if state.current.kind != ChangeKind::Initial
+            || state.issued_calculation != 0
+            || !model.objects.is_empty()
+            || !model.styles.is_empty()
+        {
+            return Err(ModelError::WrongDocument);
+        }
+        Ok(state)
+    }
+
+    pub fn restore_insertions(
+        &self,
+        revision: u64,
+        cursor: usize,
+        objects: Vec<Object>,
+    ) -> Result<Snapshot, ModelError> {
+        let len = objects.len();
+        let undone = len
+            .checked_sub(cursor)
+            .ok_or(ModelError::InvalidPosition { index: cursor, len })?;
+        let minimum = (len as u64)
+            .checked_add(undone as u64)
+            .ok_or(ModelError::VersionExhausted)?;
+        if revision < minimum || revision % 2 != minimum % 2 || (len == 0 && revision != 0) {
+            return Err(ModelError::StaleRevision {
+                expected: minimum,
+                actual: revision,
+            });
+        }
+
+        let base = self.empty_for_restore()?.current.clone();
+        let mut undo = Vec::new();
+        let mut redo = Vec::new();
+        undo.try_reserve_exact(cursor)
+            .map_err(|_| ModelError::ResourceLimit)?;
+        redo.try_reserve_exact(undone)
+            .map_err(|_| ModelError::ResourceLimit)?;
+        let mut model = base.model().fork();
+        let mut content = base.content.clone();
+        for (index, object) in objects.into_iter().enumerate() {
+            model.insert(object)?;
+            let prefix = Content {
+                id: ContentId {
+                    document: base.version.document,
+                    generation: index as u64 + 1,
+                },
+                model: Arc::new(model.fork()),
+            };
+            if index < cursor {
+                undo.push(mem::replace(&mut content, prefix));
+            } else {
+                redo.push(prefix);
+            }
+        }
+        redo.reverse();
+        let next = Snapshot {
+            version: Version {
+                revision,
+                ..base.version
+            },
+            previous: base.version,
+            kind: ChangeKind::Restore,
+            changes: Arc::new(ChangeSet::between(base.model(), &content.model)),
+            content,
+            results: base.results,
+        };
+        let mut state = self.empty_for_restore()?;
+        state.undo = undo;
+        state.redo = redo;
+        Ok(publish(state, next))
     }
 
     pub fn is_modified(&self) -> Result<bool, ModelError> {

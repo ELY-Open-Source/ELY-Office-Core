@@ -1,8 +1,15 @@
+mod common;
+
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
-use eoc_worker::{Error, Handshake, Start, Worker, local_handshake};
+use common::stop_own_child;
+use eoc_worker::Command::{InsertAtom, Inspect, Redo, Undo};
+use eoc_worker::{
+    Checkpoint, DocumentState, Error, Handshake, MAX_ATOM_BYTES, MAX_ATOMS, Start, Worker,
+    local_handshake,
+};
 
 fn executable() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_eoc-worker"))
@@ -256,6 +263,168 @@ fn idle_and_replenished_processes_record_one_takeover_each() -> Result<(), Error
         if let Some(cost) = after.replenishment {
             eprintln!("replenishment_ns={}", cost.as_nanos());
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn batch_and_document_commands_require_their_negotiated_features() -> Result<(), Error> {
+    let mut offer = local_handshake();
+    offer.features &= !Handshake::BATCH;
+    assert!(matches!(
+        Worker::start(executable(), Start::Batch, offer),
+        Err(Error::Unsupported)
+    ));
+    offer.features &= !Handshake::DOCUMENT_EDITS;
+    let mut worker = Worker::start(executable(), Start::OnDemand, offer)?;
+    let session = worker.open_session()?;
+    let document = worker.new_document(session)?;
+    for command in [Inspect, Undo, Redo, InsertAtom("x".into())] {
+        assert!(matches!(
+            worker.execute(session, document, 0, &command),
+            Err(Error::Unsupported)
+        ));
+    }
+    assert!(matches!(
+        worker.restore(session, document, &Checkpoint::default()),
+        Err(Error::Unsupported)
+    ));
+    worker.close_document(session, document)?;
+    worker.close_session(session)?;
+    worker.shutdown()?;
+
+    let mut batch = Worker::start(executable(), Start::Batch, local_handshake())?;
+    let session = batch.open_session()?;
+    let document = batch.new_document(session)?;
+    assert!(matches!(
+        batch.restore(session, document, &Checkpoint::default()),
+        Err(Error::Unsupported)
+    ));
+    assert_eq!(batch.execute(session, document, 0, &Inspect)?.count, 0);
+    batch.shutdown()
+}
+
+#[test]
+fn edits_reject_cross_session_and_expired_access_without_mutating_either_document()
+-> Result<(), Error> {
+    let mut worker = Worker::start(executable(), Start::OnDemand, local_handshake())?;
+    let a = worker.open_session()?;
+    let b = worker.open_session()?;
+    let x = worker.new_document(a)?;
+    let y = worker.new_document(b)?;
+    let snapshot = Checkpoint {
+        revision: 1,
+        cursor: 1,
+        atoms: vec!["x".into()],
+    };
+    assert!(matches!(
+        worker.restore(b, x, &snapshot),
+        Err(Error::InvalidHandle)
+    ));
+    assert!(matches!(
+        worker.execute(a, y, 0, &InsertAtom("y".into())),
+        Err(Error::InvalidHandle)
+    ));
+    assert!(matches!(
+        worker.execute(a, x, 0, &InsertAtom(String::new())),
+        Err(Error::Conflict)
+    ));
+    assert!(matches!(
+        worker.execute(a, x, 0, &InsertAtom("x".repeat(MAX_ATOM_BYTES + 1))),
+        Err(Error::ResourceLimit)
+    ));
+    let blank = DocumentState {
+        revision: 0,
+        count: 0,
+        last: None,
+    };
+    assert_eq!(worker.execute(a, x, 0, &Inspect)?, blank);
+    assert_eq!(worker.execute(b, y, 0, &Inspect)?, blank);
+    worker.close_document(a, x)?;
+    assert!(matches!(
+        worker.restore(a, x, &snapshot),
+        Err(Error::InvalidHandle)
+    ));
+    worker.close_session(a)?;
+    assert!(matches!(
+        worker.execute(a, x, 0, &Inspect),
+        Err(Error::InvalidHandle)
+    ));
+    let changed = worker.execute(b, y, 0, &InsertAtom("y".into()))?;
+    assert!(matches!(
+        worker.execute(b, y, 0, &Undo),
+        Err(Error::StaleRevision)
+    ));
+    assert_eq!(worker.execute(b, y, 1, &Inspect)?, changed);
+    worker.shutdown()
+}
+
+#[test]
+fn a_bad_checkpoint_does_not_block_a_maximum_size_restore_or_its_history() -> Result<(), Error> {
+    let mut worker = Worker::start(executable(), Start::OnDemand, local_handshake())?;
+    let session = worker.open_session()?;
+    let document = worker.new_document(session)?;
+    let corrupt = Checkpoint {
+        revision: 2,
+        cursor: 1,
+        atoms: vec!["x".into()],
+    };
+    assert!(matches!(
+        worker.restore(session, document, &corrupt),
+        Err(Error::Corrupt)
+    ));
+    let text = "λ".repeat(MAX_ATOM_BYTES / 2);
+    assert_eq!(text.len(), MAX_ATOM_BYTES);
+    let mut checkpoint = Checkpoint {
+        revision: MAX_ATOMS as u64,
+        cursor: MAX_ATOMS,
+        atoms: vec![text.clone(); MAX_ATOMS],
+    };
+    checkpoint.atoms.push("x".into());
+    assert!(matches!(
+        worker.restore(session, document, &checkpoint),
+        Err(Error::ResourceLimit)
+    ));
+    checkpoint.atoms.pop();
+    let loaded = worker.restore(session, document, &checkpoint)?;
+    assert_eq!(
+        loaded,
+        DocumentState {
+            revision: checkpoint.revision,
+            count: MAX_ATOMS,
+            last: Some(text)
+        }
+    );
+    assert!(matches!(
+        worker.restore(session, document, &checkpoint),
+        Err(Error::Conflict)
+    ));
+    let undone = worker.execute(session, document, loaded.revision, &Undo)?;
+    assert_eq!(undone.count, MAX_ATOMS - 1);
+    let again = worker.execute(session, document, undone.revision, &Redo)?;
+    assert_eq!(again.count, loaded.count);
+    assert_eq!(again.last, loaded.last);
+    worker.shutdown()
+}
+
+#[test]
+fn losing_the_worker_during_an_exchange_invalidates_the_transport_and_never_retries()
+-> Result<(), Error> {
+    for command in [InsertAtom("x".into()), Undo, Redo, Inspect] {
+        let mut worker = Worker::start(executable(), Start::OnDemand, local_handshake())?;
+        let session = worker.open_session()?;
+        let document = worker.new_document(session)?;
+        stop_own_child(worker.pid())?;
+        let result = worker.execute(session, document, 0, &command);
+        if command == Inspect {
+            assert!(matches!(result, Err(Error::Io(_))));
+        } else {
+            assert!(matches!(result, Err(Error::CommitUnknown)));
+        }
+        assert!(matches!(
+            worker.execute(session, document, 0, &Inspect),
+            Err(Error::InvalidHandle)
+        ));
     }
     Ok(())
 }

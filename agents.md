@@ -16,6 +16,8 @@
 - 需要登录预启动时，同一宿主会话共享一个 `eoc_worker::IdlePool`。宿主提供物理内存字节数、已装应用与最近使用记录。低于 4 GiB 不预留，4 至 8 GiB 只给最近使用的已装应用，超过 8 GiB 每款已装应用至多一个。独立包不写登录项。
 - 宿主在后台运行 `login` 和 `first_screen` 返回的 `IdleStart`。打开时直接调用 `open`。首屏可用后通知一次。空闲进程降低调度优先级，自检通过后才可接管。活动进程退出用 `shutdown`，不放回池中。内存压力、注销、升级和卸载调用 `reclaim`。压力解除后调用 `clear_pressure`。升级后按新构建重新初始化。
 - `eoc-render` 定义布局尺寸、文档 EMU 与设备坐标、命中和 CPU 图块。SDK 通过 `eoc::render` 公开。绘制与命中使用同一视口。用 `Session::frame` 为视图生成指令，发布图块前用 `Session::check_frame` 核对版本和请求代次。图块按全局设备像素中心采样，输出预乘 sRGB RGBA8。
+- 文档应用用 `Instance::start` 从宿主的 `IdlePool` 接管或启动一个活动进程。同实例的每份文档用 `open` 分配独立会话。用 `enqueue` 和 `run_next` 轮转处理请求。发布前核对 `is_current`，关闭时核对取消的票据。独立批处理用 `Start::Batch`，不进空闲池。
+- 实例在进程外保留每份文档最后一次确认的写入和内存快照。退出时用 `take_affected` 取受影响的会话、修订、未发出的票据及结果未知的写入。用 `begin_recovery` 和 `finish_recovery` 逐份恢复。隔离的文档须显式 `retry`。不自动重发写入。进程内存快照不代替持久化恢复点。
 - 工作进程与客户端共同使用 [构建 ID](crates/eoc-worker/build.rs)。新增参与运行的包、源文件类型或构建输入时同步核对其覆盖范围。发行制品的 SHA-256 单独登记。
 - [独立测试宿主](docs/replay.md)使用 `eoc-worker` 的 Cargo 示例目标。仅测试宿主依赖 `serde_json`。用例放在 [tests/replay](tests/replay/)。旧标签与载荷只用于测试。测试宿主与 SDK 复用工作进程的启动和帧代码。禁止给产品开放原始命令入口。分别记录局部 SDK 测试、宿主替换行为与独立创作。新增实测能力时同步修改对应断言，禁止将未接入用例计为通过。
 
@@ -66,7 +68,7 @@ cargo test --workspace --locked --target <target> --example eoc-test-host
 cargo build --workspace --release --locked --target <target> --lib --bins --example eoc-test-host --message-format=json
 python -B scripts/release_imports.py <executable>
 python -B tests/run_replay.py <eoc-test-host> <eoc-worker>
-cargo test --release --locked --target <target> -p eoc-worker --lib --test process --test resident -- --test-threads=1 --nocapture
+cargo test --release --locked --target <target> -p eoc-worker --lib --test process --test resident --test instance -- --test-threads=1 --nocapture
 python -B -m unittest discover -s tests -v
 ```
 

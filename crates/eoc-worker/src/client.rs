@@ -5,10 +5,67 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::resident::Opening;
-use crate::wire::{CONTROL_BYTES, Frame, Op, Status};
-use crate::{Error, Handshake, Start, launch};
+use crate::wire::{Frame, MAX_FRAME_BYTES, Op, Status, take};
+use crate::{
+    Checkpoint, Command, DocumentState, Error, Handshake, MAX_ATOM_BYTES, MAX_ATOMS, Start, launch,
+};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
+
+fn decode_state(mut bytes: &[u8]) -> Result<DocumentState, Error> {
+    let revision = u64::from_le_bytes(take(&mut bytes).map_err(|_| Error::Corrupt)?);
+    let count = usize::from(u16::from_le_bytes(
+        take(&mut bytes).map_err(|_| Error::Corrupt)?,
+    ));
+    if count > MAX_ATOMS || bytes.len() > MAX_ATOM_BYTES || (count == 0) != bytes.is_empty() {
+        return Err(Error::Corrupt);
+    }
+    let last = if bytes.is_empty() {
+        None
+    } else {
+        Some(
+            std::str::from_utf8(bytes)
+                .map_err(|_| Error::Corrupt)?
+                .to_owned(),
+        )
+    };
+    Ok(DocumentState {
+        revision,
+        count,
+        last,
+    })
+}
+
+fn encode_checkpoint(snapshot: &Checkpoint) -> Result<Vec<u8>, Error> {
+    if snapshot.atoms.len() > MAX_ATOMS {
+        return Err(Error::ResourceLimit);
+    }
+    if snapshot.cursor > snapshot.atoms.len() {
+        return Err(Error::Corrupt);
+    }
+    let mut size = 12;
+    for atom in &snapshot.atoms {
+        if atom.is_empty() {
+            return Err(Error::Corrupt);
+        }
+        if atom.len() > MAX_ATOM_BYTES {
+            return Err(Error::ResourceLimit);
+        }
+        size += 2 + atom.len();
+    }
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(size)
+        .map_err(|_| Error::ResourceLimit)?;
+    bytes.extend_from_slice(&snapshot.revision.to_le_bytes());
+    bytes.extend_from_slice(&(snapshot.cursor as u16).to_le_bytes());
+    bytes.extend_from_slice(&(snapshot.atoms.len() as u16).to_le_bytes());
+    for atom in &snapshot.atoms {
+        bytes.extend_from_slice(&(atom.len() as u16).to_le_bytes());
+        bytes.extend_from_slice(atom.as_bytes());
+    }
+    Ok(bytes)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct SessionHandle {
@@ -76,10 +133,10 @@ impl Worker {
         };
         launch::identify(&mut worker.child, key)?;
 
-        let op = if start == Start::OnDemand {
-            Op::Start
-        } else {
-            Op::Standby
+        let op = match start {
+            Start::OnDemand => Op::Start,
+            Start::Idle | Start::Replenish => Op::Standby,
+            Start::Batch => Op::Batch,
         };
         let mut first = Frame::new(op, 1, 0);
         first.session = key;
@@ -101,8 +158,9 @@ impl Worker {
         ready.status.check()?;
         if ready.generation == 0
             || crate::local_handshake().negotiate(offer) != Ok(actual)
-            || actual.max_message_bytes < CONTROL_BYTES as u32
+            || actual.max_message_bytes < MAX_FRAME_BYTES as u32
             || (op == Op::Standby && actual.features & Handshake::TAKEOVER == 0)
+            || (op == Op::Batch && actual.features & Handshake::BATCH == 0)
         {
             return Err(Error::Corrupt);
         }
@@ -117,6 +175,10 @@ impl Worker {
 
     pub fn pid(&self) -> u32 {
         self.child.id()
+    }
+
+    pub(super) fn generation(&self) -> u128 {
+        self.generation
     }
 
     pub(super) fn exited(&mut self) -> Result<bool, Error> {
@@ -149,6 +211,31 @@ impl Worker {
     }
 
     fn control(&mut self, op: Op, session: u128, document: u64) -> Result<Frame, Error> {
+        self.request(op, session, document, Vec::new())
+    }
+
+    fn exchange_failure(&mut self, op: Op, id: u64, error: Error) -> Error {
+        if let Err(cleanup) = self.terminate() {
+            eprintln!("stage=reap error={cleanup:?}");
+        }
+        eprintln!("stage=exchange op={op:?} request={id} error={error:?}");
+        if op.edits() && op != Op::Inspect {
+            Error::CommitUnknown
+        } else {
+            error
+        }
+    }
+
+    fn request(
+        &mut self,
+        op: Op,
+        session: u128,
+        document: u64,
+        payload: Vec<u8>,
+    ) -> Result<Frame, Error> {
+        if self.requests.is_none() {
+            return Err(Error::InvalidHandle);
+        }
         let id = self
             .last_request
             .checked_add(1)
@@ -156,25 +243,24 @@ impl Worker {
         let mut frame = Frame::new(op, id, self.generation);
         frame.session = session;
         frame.document = document;
+        frame.payload = payload;
         let result = self.exchange(frame).and_then(|reply| {
             let ok = reply.status == Status::Success;
-            if reply.generation != self.generation
-                || (reply.session != 0) != (ok && op == Op::OpenSession)
+            if reply.generation != self.generation || reply.status == Status::VersionMismatch {
+                return Err(Error::Corrupt);
+            }
+            if op.edits() {
+                if reply.session != session || reply.document != document {
+                    return Err(Error::Corrupt);
+                }
+            } else if (reply.session != 0) != (ok && op == Op::OpenSession)
                 || reply.document != if ok && op == Op::NewDocument { id } else { 0 }
             {
                 return Err(Error::Corrupt);
             }
             Ok(reply)
         });
-        let reply = match result {
-            Ok(reply) => reply,
-            Err(error) => {
-                if let Err(cleanup) = self.terminate() {
-                    eprintln!("stage=reap error={cleanup:?}");
-                }
-                return Err(error);
-            }
-        };
+        let reply = result.map_err(|error| self.exchange_failure(op, id, error))?;
         self.last_request = id;
         reply.status.check()?;
         Ok(reply)
@@ -196,7 +282,7 @@ impl Worker {
     }
 
     fn authorize(&self, session: SessionHandle) -> Result<u128, Error> {
-        if session.generation != self.generation {
+        if session.generation != self.generation || session.token == 0 {
             return Err(Error::InvalidHandle);
         }
         Ok(session.token)
@@ -208,6 +294,72 @@ impl Worker {
             generation: self.generation,
             document: reply.document,
         })
+    }
+
+    fn edit(
+        &mut self,
+        session: SessionHandle,
+        document: DocumentHandle,
+        op: Op,
+        revision: u64,
+        payload: Vec<u8>,
+    ) -> Result<DocumentState, Error> {
+        if document.generation != self.generation || document.document == 0 {
+            return Err(Error::InvalidHandle);
+        }
+        let token = self.authorize(session)?;
+        let reply = self.request(op, token, document.document, payload)?;
+        let expected = if matches!(op, Op::Inspect | Op::Restore) {
+            Some(revision)
+        } else {
+            revision.checked_add(1)
+        };
+        let state = decode_state(&reply.payload)
+            .map_err(|error| self.exchange_failure(op, reply.request, error))?;
+        if Some(state.revision) != expected {
+            return Err(self.exchange_failure(op, reply.request, Error::Corrupt));
+        }
+        Ok(state)
+    }
+
+    pub fn execute(
+        &mut self,
+        session: SessionHandle,
+        document: DocumentHandle,
+        expected: u64,
+        command: &Command,
+    ) -> Result<DocumentState, Error> {
+        let (op, atom) = match command {
+            Command::InsertAtom(atom) => (Op::InsertAtom, atom.as_str()),
+            Command::Undo => (Op::Undo, ""),
+            Command::Redo => (Op::Redo, ""),
+            Command::Inspect => (Op::Inspect, ""),
+        };
+        if atom.len() > MAX_ATOM_BYTES {
+            return Err(Error::ResourceLimit);
+        }
+        let mut payload = Vec::new();
+        payload
+            .try_reserve_exact(8 + atom.len())
+            .map_err(|_| Error::ResourceLimit)?;
+        payload.extend_from_slice(&expected.to_le_bytes());
+        payload.extend_from_slice(atom.as_bytes());
+        self.edit(session, document, op, expected, payload)
+    }
+
+    pub fn restore(
+        &mut self,
+        session: SessionHandle,
+        document: DocumentHandle,
+        snapshot: &Checkpoint,
+    ) -> Result<DocumentState, Error> {
+        self.edit(
+            session,
+            document,
+            Op::Restore,
+            snapshot.revision,
+            encode_checkpoint(snapshot)?,
+        )
     }
 
     pub fn close_document(
@@ -278,6 +430,33 @@ impl Drop for Worker {
             && let Err(error) = self.terminate()
         {
             eprintln!("stage=reap error={error:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn document_result_rejects_truncation_inconsistent_counts_and_invalid_text() {
+        for (count, text) in [
+            (0_u16, vec![1]),
+            (1, vec![]),
+            (1, vec![0xff]),
+            (1, vec![1; MAX_ATOM_BYTES + 1]),
+            (u16::MAX, vec![1]),
+        ] {
+            let mut data = 1_u64.to_le_bytes().to_vec();
+            data.extend_from_slice(&count.to_le_bytes());
+            data.extend(text);
+            assert!(matches!(decode_state(&data), Err(Error::Corrupt)));
+        }
+        for size in 0..10 {
+            assert!(matches!(
+                decode_state(&[0; 10][..size]),
+                Err(Error::Corrupt)
+            ));
         }
     }
 }

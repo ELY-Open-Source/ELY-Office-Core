@@ -1,5 +1,9 @@
 #![deny(unsafe_code)]
 
+#[allow(unsafe_code)]
+#[path = "../../tests/common/mod.rs"]
+mod common;
+mod instance;
 #[path = "../../src/launch.rs"]
 mod launch;
 mod panes;
@@ -21,7 +25,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use eoc::model::{ModelError, TableError};
-use eoc_worker::{Error, Handshake};
+use eoc_worker::{Error, Handshake, MAX_ATOM_BYTES, MAX_ATOMS};
 use serde_json::Value;
 
 const INVALID: &str = "内置用例清单格式无效或缺少必填字段";
@@ -55,6 +59,10 @@ const RUNS: &[(&str, Replay)] = &[
     ("process.resident_retirement", resident::retirement),
     ("process.sessions", |path, _| process::sessions(path)),
     ("process.generations", |path, _| process::generations(path)),
+    ("process.instance_queues", instance::queues),
+    ("process.instance_recovery", instance::recovery),
+    ("process.instance_isolation", instance::isolation),
+    ("process.instance_batch", instance::batch),
     ("process.reject_run_macro", refusal::run),
     ("process.reject_delete_read", refusal::run),
     ("process.reject_timed_waits", refusal::run),

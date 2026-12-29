@@ -105,6 +105,36 @@ class HostObligations(unittest.TestCase):
             self.assertTrue(host["before"]["idle_endpoint"])
             self.assertIn("checker_eof", host["input"]["steps"])
 
+    def test_instance_checks_preserve_generation_and_document_boundaries(self):
+        cases = {k: v for k, v in self.active.items() if k.startswith("process.instance_")}
+        self.assertEqual(set(cases), {f"process.instance_{name}" for name in (
+            "queues", "recovery", "isolation", "batch"
+        )})
+        for row in cases.values():
+            self.assertEqual(row["requirements"], "LOK-10")
+            self.assertEqual(len(row["failure"]["input"]) if isinstance(row["failure"]["input"], list) else 1,
+                             len(row["failure"]["reject"]) if isinstance(row["failure"]["reject"], list) else 1)
+        queues = cases["process.instance_queues"]
+        self.assertEqual(queues["observe"]["order"], [1, 2, 1])
+        self.assertEqual(queues["observe"]["cancelled"], queues["input"]["queue_limit"] - 2)
+        recovery = cases["process.instance_recovery"]
+        self.assertEqual(recovery["before"], {"documents": 100, "instances": 2})
+        for name in ("affected", "restored", "cancelled"):
+            self.assertEqual(recovery["observe"][name], recovery["before"]["documents"])
+        self.assertEqual(recovery["observe"]["workers_per_instance"], 1)
+        self.assertEqual(recovery["failure"], {
+            "input": ["expired_ticket", "unbound_session"],
+            "reject": ["not_current", "InvalidHandle"], "keep": "confirmed_only",
+        })
+        isolation = cases["process.instance_isolation"]
+        self.assertEqual(isolation["input"]["stop_during_restore"], isolation["observe"]["isolated"] * 2)
+        self.assertEqual(isolation["failure"]["reject"], "Corrupt")
+        batch = cases["process.instance_batch"]
+        self.assertTrue(batch["observe"]["separate_pid"])
+        self.assertEqual(batch["observe"]["batch_documents"], 1)
+        self.assertEqual(batch["failure"]["reject"], ["ResourceLimit", "Unsupported", "ResourceLimit"])
+        self.assertIn("host.start.close_one", self.index["LOK-10"]["pending_replay"].split("|"))
+
     def test_commands_state_and_dialogs(self):
         callbacks = baseline("callbacks.csv", "kind")
         for kind in ("STATE", "RESULT", "SELECTION", "GRAPHIC", "WINDOW", "JSDIALOG"):
