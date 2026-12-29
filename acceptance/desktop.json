@@ -71,6 +71,20 @@
         "ElyTable": null,
         "ElyShow": null
       }
+    },
+    "linux-arm64": {
+      "eoc_sha256": null,
+      "package_sha256": null,
+      "comparisons": {
+        "B": null,
+        "C1": null,
+        "C2": null
+      },
+      "reports": {
+        "ElyDoc": null,
+        "ElyTable": null,
+        "ElyShow": null
+      }
     }
   }
 }

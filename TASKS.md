@@ -17,7 +17,7 @@
 | 依据 | 判断 | 执行边界 |
 | --- | --- | --- |
 | PRD 表头、宿主 origin | Keep | 本地目录 ElyOfficeCore。公开库用 PRD 明定名称 ELY-Open-Source/ELY-Office-Core。 |
-| §1.1、§14、§15 | Keep | 分列五个内核目标和四个桌面目标。宿主只读。桌面适配、宿主清单、安装及切换只核对现有证据。缺失时登记外部缺口，不代改、不代签。 |
+| §1.1、§1.3、§14、§15 | Keep | 分列五个内核目标和五个桌面目标。Linux arm64 发行证据见 01.04。宿主只读。桌面适配、宿主清单、安装及切换只核对现有证据。缺失时登记外部缺口，不代改、不代签。 |
 | §2、§5 | Merge | 同一文档共用模型、历史和共享对象定义。保留独立视图、会话授权、进程故障边界。按实际功能引入指定 crate。 |
 | §3.1、§11 | Replace | 按可观察行为替换旧调用。旧命令只在测试核对。保留参数、权限、单位与错误区别。 |
 | §10、§12、§13 | Prove first | 硬件、授权对照、语料、盲测与性能收益未知。先查实机和来源。缺测不推断。汇编达标后才默认启用。 |
@@ -51,7 +51,17 @@
   - [sync.mp4](tests/fixtures/sync.mp4) 为自制色条、闪帧和脉冲，原始生成物，7,842 字节，SHA-256 `70e2d9552f8000fcd0cfa43db65aeb7c2c6aabbcb2d5b3e7768e83758d6d4c9c`。本机 FFmpeg 9.1-full_build-www.gyan.dev，`ffmpeg -L` 显示 GPL-3.0-or-later。用 libx264、AAC 编码。工具仅供测试，不链接、不随包分发。独立解码核对 60 帧、96,000 个单声道采样点与 4 组同步标记。
   - 动态生成曾有一次字节差异。第二份文件未保留，串行 26 次和并行 60 次未复现。根因信息不足。固定已核验的样本。手动运行 `python -B tests/fixtures/show_input.py` 记录版本、长度和摘要，差异时返回 1，保留候选供排查。不能据此认定编码器可逐字节复现。
   - `python -B -m unittest discover -s tests -v` 通过 49 项，其中 22 项检查场景数据。验收状态不变。
-- [ ] 01.04 [L45–52](PRD.md#L45-L52) 核对五目标工具链、主机架构、磁盘、构建目录与安装依赖。Windows 产物只放 Z 盘指定目录。Unix 系统盘保留至少 100 GB。记录无头边界、预览和转换入口及排除项。区分原生硬件与转译。查 macOS 双架构、Linux arm64、独立对照与来源审查环境。缺项列明，12.01 复核商业软件授权。
+- [x] 01.04 [L45–52](PRD.md#L45-L52) 核对五目标工具链、主机架构、磁盘、构建目录与安装依赖。Windows 产物只放 Z 盘指定目录。Unix 系统盘保留至少 100 GB。记录无头边界、预览和转换入口及排除项。区分原生硬件与转译。查 macOS 双架构、Linux arm64、独立对照与来源审查环境。缺项列明，12.01 复核商业软件授权。
+  - 按 [L51](PRD.md#L51) 末句更新桌面范围。核对[宿主基线](https://github.com/ELY-Open-Source/ElyOffice/blob/b5ba82aaec06cf998e4731b5cd3c209e4f0bc005/docs/acceptance.md#L1165-L1170)与 [v0.1.23 的四种 Linux arm64 桌面发行包](https://github.com/ELY-Open-Source/ElyOffice/releases/tag/v0.1.23)。旧检查器漏掉该平台仍返回 0。现核对其包、内核指纹、三款应用和 B/C1/C2。两种 Linux 均拒绝本机微软对照记录。无头职责、宿主入口与排除项见[验收记录](docs/acceptance.md)。
+  - 2026-12-29。按 [agents.md](agents.md) 核对 `cargo --version`、`rustc -vV`、链接器、实际产物与运行架构。五个目标均以 Rust 1.100.1 和 huacnlee/cargo 实测独立临时工程，未构建 EOC 产品。未指定最低版本，02.01 按宿主工具链及实际依赖核定。探针和临时包已清理。没有可清除的本项目旧编译目录。
+  - Windows 11 x86_64 原生。指定端口与本机相同。MSVC 14.52、Windows SDK 10.0.26100.0、Cargo 0.103.0-6。Z 盘可用约 3857 GB。网络盘创建 [junction](https://github.com/huacnlee/cargo/blob/v0.103.0-6/src/compiler/shared_units.rs#L128-L157) 返回系统错误 5，设 `CARGO_SHARE_WORKSPACE_UNITS=0`。核对 `cargo metadata --locked --offline --no-deps --format-version 1` 与 `cargo build --offline --locked -v`，EXE 与 DLL 运行通过，静态库已生成。已验证仓库 target 链接和缓存、临时目录都指向 Z 盘项目目录。另查 Windows 虚拟机无 Z 盘，未编译。
+  - macOS 27.2.1，Mac16,10，24 GiB，Xcode 27.3、Apple Clang 21、Cargo 0.103.0-6，系统卷可用超过 213 GB。分别使用 `1.100.1-aarch64-apple-darwin` 和 `1.100.1-x86_64-apple-darwin`。核对 Mach-O 架构。arm64 原生，x86_64 的 `sysctl.proc_translated=1`。Intel 实机未验证。
+  - Linux x86_64 用 Proxmox 的 Debian 12 虚拟机，glibc 2.36、GCC 12.2、GNU ld 2.40、Cargo 提交 `15a936eac`。系统盘实测最低约 223 GB 可用。`cargo build --release --frozen`、运行、格式检查和 Clippy 通过。项目内单独放置[测试用 FFmpeg 与 FFprobe 8.1.3](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-11-30-12-45)，linux64-lgpl-8.1 归档 SHA-256 `254dbd9798cfd2248168239121a3385f06c6d41919051ebe11a5317c2ac2af5e`，不随产品分发。
+  - Linux arm64 用原生 Omarchy，glibc 2.43、GCC 16.1、GNU ld 2.46。预装 Cargo 为 Arch 版。在项目 `.tools/bin` 安装[指定版 0.103.0-6](https://github.com/huacnlee/cargo/releases/tag/v0.103.0-6)，aarch64-unknown-linux-gnu 归档 SHA-256 `2b3d75ad820ff5968b0a817e7973ab2d94338662b6231d1746abf0edb4d53766`。根分区总量约 42 GB，检查前已仅余 25 GB，无法满足 100 GB。未改分区或清理其他项目。用 Bubblewrap 只读挂载系统，断网编译和测试。仅项目目录可写，位于独立的 /home 分区，可用约 417 GB。保留主机磁盘缺口。
+  - macOS 双架构和 Linux arm64 运行 `cargo fmt --check`、`cargo clippy --all-targets --frozen -- -D warnings` 和 `cargo build --frozen --release --target <目标>`。三个目标均运行 Rust 可执行文件，分别用 C 链接并调用动态库、静态库，三条路径均返回 42。
+  - FFmpeg 8.1.3 解码固定片段返回 96,256 个采样点，9.1 返回 96,000 个。两者前 96,000 个采样点对应的 192,000 字节一致，8.1.3 末帧另有 256 个零采样。按 FFprobe 轨道时长和 AAC 帧界检查。注入截断、超长、填充区非零及脉冲偏移，均遭拒绝。
+  - 五个目标进程运行 `python -B -m unittest discover -s tests` 各通过 52 项。Windows 用 Python 3.14.8，macOS 原生 3.14.6、Rosetta 3.9.6，Linux x86_64 用 3.11.2，arm64 用 3.14.10。检查命令均返回 1，内核缺 61 项，桌面连同内核缺 109 项。
+  - 未找到经确认的独立对照镜像、商业软件授权记录或隔离来源审查环境。仓库自托管运行器数为 0。当前构建机不能证明主参考机、原生 Intel Mac、真实双屏与 GPU 通过。以上未验证，12.01、13.08、15.03 复核。
 
 ## 2. 内核结构与运行约束
 
@@ -162,7 +172,7 @@
 
 ## 12. 性能验收
 
-- [ ] 12.01 [L517–537](PRD.md#L517-L537) 冻结 B、C、C1、C2、M365、M24 对照版本与环境，核对 A 的构建和平台清单。登记五目标内核与四目标桌面。按 13.08 冻结最终 A 后核对实装指纹。
+- [ ] 12.01 [L517–537](PRD.md#L517-L537) 冻结 B、C、C1、C2、M365、M24 对照版本与环境，核对 A 的构建和平台清单。按 01.04 分别登记五目标内核与五目标桌面。按 13.08 冻结最终 A 后核对实装指纹。
 - [ ] 12.02 [L538–569](PRD.md#L538-L569) 校准内核和桌面计时。固定相同工作量、17 类操作端点、五种启动状态和内部完全就绪条件。
 - [ ] 12.03 [L570–581](PRD.md#L570-L581) 区分计算操作、缓存、首算与重复轮。校准双屏、音频、触发与真实呈现。
 - [ ] 12.04 [L582–588](PRD.md#L582-L588) 分平台同步采集进程组内存与峰值，报告显存、缓存、临时盘、CPU 和能耗。验证共享资源口径。

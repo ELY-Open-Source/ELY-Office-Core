@@ -104,6 +104,40 @@ class AcceptanceCli(unittest.TestCase):
         self.check("core", "通过")
         self.check("desktop", "通过")
 
+    def test_desktop_requires_linux_arm64(self):
+        self.complete()
+        desktop = self.load("desktop.json")
+        desktop["platforms"].pop("linux-arm64", None)
+        self.save("desktop.json", desktop)
+        result = self.check("desktop", "未验证")
+        self.assertEqual(result["issues"], {"desktop/linux-arm64": "未验证"})
+
+    def test_linux_arm64_needs_all_desktop_reports_and_comparisons(self):
+        self.complete()
+        self.assertIn("linux-arm64", self.load("desktop.json")["platforms"])
+        for group, required in (("reports", ("ElyDoc", "ElyTable", "ElyShow")),
+                                ("comparisons", ("B", "C1", "C2"))):
+            for key in required:
+                with self.subTest(missing=key):
+                    desktop = self.fixture("desktop")
+                    del desktop["platforms"]["linux-arm64"][group][key]
+                    self.publish("desktop", desktop)
+                    result = self.check("desktop", "未验证")
+                    field = key if group == "reports" else f"comparisons/{key}"
+                    self.assertEqual(result["issues"], {f"desktop/linux-arm64/{field}": "未验证"})
+
+    def test_linux_desktop_rejects_microsoft_comparisons(self):
+        self.complete()
+        for platform in ("linux-x86_64", "linux-arm64"):
+            for key in ("M365", "M24"):
+                with self.subTest(platform=platform, comparison=key):
+                    desktop = self.fixture("desktop")
+                    desktop["platforms"][platform]["comparisons"][key] = "16.0.1"
+                    self.publish("desktop", desktop)
+                    process = self.invoke("desktop")
+                    self.assertEqual(process.returncode, 2)
+                    self.assertIn(key, process.stderr)
+
     def test_missing_goal_platform_or_application(self):
         self.complete()
         for scope in ("core", "desktop"):
@@ -113,7 +147,7 @@ class AcceptanceCli(unittest.TestCase):
                     if kind == "goal":
                         manifest["goals"].remove("G04")
                     elif kind == "platform":
-                        manifest["platforms"].popitem()
+                        del manifest["platforms"]["macos-x86_64"]
                     else:
                         del manifest["platforms"]["macos-arm64"]["reports"]["ElyShow"]
                     self.publish(scope, manifest)
@@ -165,10 +199,13 @@ class AcceptanceCli(unittest.TestCase):
 
     def test_desktop_requires_accepted_binary(self):
         self.complete()
-        manifest = self.fixture("desktop")
-        manifest["platforms"]["windows-x86_64"]["eoc_sha256"] = digest("other")
-        self.publish("desktop", manifest)
-        self.check("desktop", "未通过")
+        for platform in ("windows-x86_64", "linux-arm64"):
+            with self.subTest(platform=platform):
+                manifest = self.fixture("desktop")
+                manifest["platforms"][platform]["eoc_sha256"] = digest("linux-x86_64/worker")
+                self.publish("desktop", manifest)
+                result = self.check("desktop", "未通过")
+                self.assertEqual(result["issues"], {f"desktop/{platform}/eoc_sha256": "未通过"})
 
     def test_invalid_arguments(self):
         for args in ((), ("unknown",), ("core", "desktop")):
@@ -282,13 +319,16 @@ class AcceptanceCli(unittest.TestCase):
 
     def test_missing_build_or_package_blocks_switch(self):
         self.complete()
-        for field in ("host_commit", "eoc_commit", "package_sha256"):
-            with self.subTest(field=field):
+        for field, platform in (("host_commit", None), ("eoc_commit", None),
+                                ("package_sha256", "linux-x86_64"), ("package_sha256", "linux-arm64")):
+            with self.subTest(field=field, platform=platform):
                 manifest = self.fixture("desktop")
-                target = manifest["platforms"]["linux-x86_64"] if field == "package_sha256" else manifest
+                target = manifest["platforms"][platform] if platform else manifest
                 target[field] = None
                 self.publish("desktop", manifest)
-                self.check("desktop", "未验证")
+                result = self.check("desktop", "未验证")
+                path = f"desktop/{platform}/{field}" if platform else f"desktop/{field}"
+                self.assertEqual(result["issues"][path], "未验证")
 
     def test_evidence_stays_inside_the_project(self):
         self.complete()

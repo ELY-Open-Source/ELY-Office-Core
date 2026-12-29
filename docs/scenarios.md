@@ -7,6 +7,7 @@
 ```sh
 python -B tests/make_scenarios.py
 ffmpeg -version
+ffprobe -version
 python -B -m unittest discover -s tests -v
 ```
 

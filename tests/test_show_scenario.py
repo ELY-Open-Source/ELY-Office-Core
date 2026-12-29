@@ -3,6 +3,7 @@ import posixpath
 import struct
 import subprocess
 import unittest
+from fractions import Fraction
 from hashlib import sha256
 from io import BytesIO
 from xml.etree import ElementTree as ET
@@ -151,6 +152,19 @@ class ShowScenario(unittest.TestCase):
                 "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", "pipe:0", *options, "pipe:1",
             ], input=self.clip, timeout=30)
 
+        tracks = json.loads(subprocess.check_output([
+            "ffprobe", "-v", "error", "-of", "json", "-show_entries",
+            "stream=codec_name,channels,sample_rate,start_pts,time_base,duration_ts,width,height,avg_frame_rate",
+            "-i", "pipe:0",
+        ], input=self.clip, timeout=30))
+        picture, audio = tracks["streams"]
+        self.assertEqual((picture["codec_name"], picture["width"], picture["height"]), ("h264", 160, 90))
+        self.assertEqual((picture["start_pts"], picture["avg_frame_rate"]), (0, "30/1"))
+        self.assertEqual(picture["duration_ts"] * Fraction(picture["time_base"]), 2)
+        self.assertEqual((audio["codec_name"], audio["channels"], audio["sample_rate"]), ("aac", 1, "48000"))
+        self.assertEqual((audio["start_pts"], audio["time_base"]), (0, "1/48000"))
+        length = audio["duration_ts"]
+        self.assertEqual(length, 96000)
         pixels = decode("-map", "0:v:0", "-fps_mode", "passthrough", "-pix_fmt", "gray", "-f", "rawvideo")
         area = 160 * 90
         self.assertEqual(len(pixels), 60 * area)
@@ -159,7 +173,10 @@ class ShowScenario(unittest.TestCase):
         flashes = [i for i, frame in enumerate(frames) if sum(frame) > 200 * area]
         self.assertEqual(flashes, [0, 15, 30, 45])
         pcm = decode("-map", "0:a:0", "-f", "s16le")
-        samples = struct.unpack("<96000h", pcm)
+        padded = ((length + 1023) // 1024) * 1024
+        self.assertIn(len(pcm), (length * 2, padded * 2))
+        self.assertFalse(any(pcm[length * 2:]))
+        samples = struct.unpack_from(f"<{length}h", pcm)
         for frame in flashes:
             start = frame * 48000 // 30
             self.assertGreater(max(map(abs, samples[start:start + 192])), 14000)

@@ -10,8 +10,7 @@ GOALS = {
     "core": ("G02", "G03", "G04", "G05", "§3"),
     "desktop": ("G01", "G02", "G03", "G04", "§14"),
 }
-DESKTOP = ("windows-x86_64", "macos-arm64", "macos-x86_64", "linux-x86_64")
-CORE = (*DESKTOP, "linux-arm64")
+PLATFORMS = ("windows-x86_64", "macos-arm64", "macos-x86_64", "linux-x86_64", "linux-arm64")
 APPS = ("ElyDoc", "ElyTable", "ElyShow")
 ARTIFACTS = ("dynamic_library", "static_library", "worker", "sdk", "cli", "test_host")
 
@@ -154,7 +153,7 @@ def check_platform(scope, platform, build, target, issues):
         if not digest(target.get("package_sha256")):
             issues[f"{prefix}/package_sha256"] = MISSING
         baselines = ["B", "C1", "C2"]
-        if platform != "linux-x86_64":
+        if not platform.startswith("linux-"):
             baselines.extend(("M365", "M24"))
     comparisons = fields(target.get("comparisons", {}), baselines, prefix)
     for key in baselines:
@@ -186,9 +185,8 @@ def check_record(scope, record, issues):
     for goal in GOALS[scope]:
         if goal not in goals:
             issues[f"{scope}/{goal}"] = MISSING
-    platforms = CORE if scope == "core" else DESKTOP
-    targets = fields(record.get("platforms", {}), platforms, scope)
-    for platform in platforms:
+    targets = fields(record.get("platforms", {}), PLATFORMS, scope)
+    for platform in PLATFORMS:
         if platform not in targets:
             issues[f"{scope}/{platform}"] = MISSING
         else:
@@ -199,7 +197,7 @@ def match_core(core, desktop, issues):
     for field in ("eoc_version", "eoc_commit"):
         if core.get(field) and desktop.get(field) and core[field] != desktop[field]:
             issues[f"desktop/{field}"] = FAIL
-    for platform in DESKTOP:
+    for platform in PLATFORMS:
         accepted = core.get("platforms", {}).get(platform, {}).get("eoc_sha256")
         installed = desktop.get("platforms", {}).get(platform, {}).get("eoc_sha256")
         if accepted and installed and accepted != installed:
@@ -220,7 +218,7 @@ def check_faults(scope, faults, core, issues):
         platform = fault.get("platform")
         source = fault.get("source")
         impacts = fault.get("impacts")
-        if platform not in CORE or source not in ("EOC", "host", "other", "unknown"):
+        if platform not in PLATFORMS or source not in ("EOC", "host", "other", "unknown"):
             raise ValueError(f"{prefix}/source,platform")
         if not isinstance(impacts, list) or any(
             effect not in ("§14", "installation", "upgrade", "user_data") for effect in impacts
