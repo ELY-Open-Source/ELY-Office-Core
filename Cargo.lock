@@ -13,6 +13,7 @@ name = "eoc"
 version = "0.1.0"
 dependencies = [
  "eoc-model",
+ "eoc-render",
 ]
 
 [[package]]
@@ -20,6 +21,13 @@ name = "eoc-model"
 version = "0.1.0"
 dependencies = [
  "perennial",
+]
+
+[[package]]
+name = "eoc-render"
+version = "0.1.0"
+dependencies = [
+ "eoc-model",
 ]
 
 [[package]]

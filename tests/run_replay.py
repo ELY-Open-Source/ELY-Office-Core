@@ -84,7 +84,8 @@ def check(host, worker):
     probes = [key for key in expected if key.startswith("process.reject_")]
     if len(probes) != 3:
         raise AssertionError(probes)
-    for key in (case, *probes, "sdk.composition", "host.start.negotiate", "op.edit.undo",
+    for key in (case, *probes, "sdk.composition", "sdk.cpu_tiles", "sdk.frozen_rtl",
+                "host.paint.seams", "host.paint.frozen_rtl", "host.start.negotiate", "op.edit.undo",
                 "delta.track.goto", "authoring.sdk.path", "authoring.desktop.path"):
         rows, error = invoke(host, int(expected[key][1] == "unverified"), worker, key)
         if rows != [expected[key]]:

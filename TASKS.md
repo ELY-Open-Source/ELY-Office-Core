@@ -157,7 +157,23 @@
   | Linux arm64（Omarchy） | 2 | 4 | `a89f453e91dd1290e1ff2e3c67b605582c5c451660664f2505ae7917eb083c32` |
 
   - Windows 构建产物只写 Z 盘。移除临时取样示例和产物，按包核对并用 Cargo 清理 16.9 MiB 发行缓存。重建后工作进程摘要为 `ac5535e087741f3e4e6074fff5b9776d4e2464255b2ae78769017674933a3f5f`，直接导入与回放复测通过。两份制品字节不同，取样只对应表中版本。构建复现归 15.02。Mac、Proxmox 系统盘清理后各余约 206、185 GB。Omarchy 根分区约余 25 GB，未达 100 GB。保持只读，独立数据盘余约 412 GB。远端临时目录已清理。
-- [ ] 03.04 [L116–121](PRD.md#L116-L121) 实现高精度单位和坐标变换。覆盖全部缩放、旋转、滚动、RTL、冻结、隐藏合并、竖排、图块与命中。往返偏差至多 1 设备像素。实现带版本绘制指令、CPU 基础图块和几何命中。05.04 复验竖排，07.01 复验冻结、隐藏和合并。
+  - 推送后核对 [8b78a98 的 GitHub Actions](https://github.com/ELY-Open-Source/ELY-Office-Core/actions/runs/52510196610)。03.03 五个目标作业均成功。
+- [x] 03.04 [L116–121](PRD.md#L116-L121) 实现高精度单位和坐标变换。覆盖全部缩放、旋转、滚动、RTL、冻结、隐藏合并、竖排、图块与命中。往返偏差至多 1 设备像素。实现带版本绘制指令、CPU 基础图块和几何命中。05.04 复验竖排，07.01 复验冻结、隐藏和合并。
+  - 固定宿主 [换算](https://github.com/ELY-Open-Source/ElyOffice/blob/b5ba82aaec06cf998e4731b5cd3c209e4f0bc005/crates/ely-lok/src/view/geom.rs#L12-L30)、[镜像窗格](https://github.com/ELY-Open-Source/ElyOffice/blob/b5ba82aaec06cf998e4731b5cd3c209e4f0bc005/crates/ely-lok/src/view/tests/mirror.rs#L33-L80)及[相邻图块对照](https://github.com/ELY-Open-Source/ElyOffice/blob/b5ba82aaec06cf998e4731b5cd3c209e4f0bc005/crates/ely-lok/src/client/tests/seam.rs#L30-L55)作只读行为依据。按 [MS-ODRAWXML](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-odrawxml/f1ca887b-11d5-4cf6-acb1-acc0b4fb5dca) 和 [ST_Angle](https://c-rex.net/samples/ooxml/e1/Part4/OOXML_P4_DOCX_ST_Angle_topic_ID0EXLLNB.html) 独立实现，MIT。无新增第三方依赖。
+  - PRD 未指定跨窗格旋转顺序和边界归属。按文档左上闭、右下开。先绕对象中心旋转，再按冻结分界和滚动量投影，RTL 从视口右边起算，最后绕视口中心顺时针旋转。冻结线归滚动区。竖排按实际停靠点定位，等距选书写方向的后一处。字形塑形由 05.04 复验。
+  - 文档保留原始整数 EMU。连续投影用双精度，文档坐标绝对值上限 2^52 EMU。兼容接口转整数 twip 时取最近值，半数远离零。默认图块在视口设备原点起算，逐条边取整，末块裁到视口。只在绘制边界采样设备像素，不把取整值写回模型。
+  - [视口](crates/eoc-render/src/viewport.rs)同时处理非整数缩放、滚动、旋转、镜像和冻结。兼容 [1,440 twip/英寸、15 twip/逻辑像素和 3,840 twip 默认图块](crates/eoc-render/tests/units.rs)。保留宿主低于 25% 的适页缩放。图块在设备上至少占一像素。兼容坐标落在冻结遮挡区时取同一可见窗格内最近的整数 twip。
+  - Windows 复现 35% 缩放时冻结交点从 D3 误落到 D1。逆换算把 228600 EMU 算成 228599.99999999997。现先按设备坐标划分窗格，未旋转时验证分界与两侧相邻浮点值。另复现 37° 逆旋转使交点跨列，以及非有限输入被边界钳制接收。旋转按矩阵运算误差界归属分界，非有限值进入变换前拒绝。[回归](crates/eoc-render/tests/viewport.rs)覆盖 376 档缩放、四档系统比例、双向及旋转交点与两侧。
+  - 03.04 首审后在 Windows 复现普通共边错误。300% 缩放、125% 系统比例下，`(80.5, 10.5)` 逆算为 `204469.99999999997` EMU，误选 A1 和左侧矩形。三项回归先失败。正逆换算改为先乘后除。将邻近整数 EMU 边界正投影到同一设备轴，按原设备点所在侧校正逆算结果。网格、矩形和 CPU 共用此变换。覆盖 400 个半像素位置、双向两轴共边与相邻浮点值、分数滚动、冻结、旋转和共边像素颜色。
+  - [网格](crates/eoc-render/src/grid.rs)按整数前缀查行列。隐藏行列不占宽高。合并范围命中归锚点，含隐藏锚点和跨四窗格的合并区。不展开覆盖面积。[横竖排](crates/eoc-render/src/caret.rs)使用已排好的非等距边界。重合、逆序和不匹配的边界报错。
+  - [指令](crates/eoc-render/src/display.rs)绑定文档版本、计算轮次、外链、布局、资源、视口和独立请求代次。按指定顺序绘制矩形、椭圆与交互层，逆序命中。几何来自快照对象或显式交互范围。越界、外来对象与不支持的对象不替换当前帧。[过期帧](crates/eoc/tests/frame_versions.rs)禁止发布和当前视图命中。旧版图块和快照仍可读。
+  - [CPU](crates/eoc-render/src/cpu.rs)检查有效矩形、分配和字节上限。按全局像素中心采样并合成预乘 sRGB RGBA8，返回有效范围、步幅和版本。[九块拼接](crates/eoc/tests/tiles.rs)与整幅逐行逐字节比对。[指针测试](crates/eoc/tests/pointer.rs)核对光标、批注、手柄和旋转图形的命中、颜色、接缝以及不变的模型和布局。
+  - [独立测试宿主](crates/eoc-worker/examples/eoc-test-host/)新增 `sdk.cpu_tiles` 和 `sdk.frozen_rtl`。四档比例比较两片与整幅共 4,620,288 字节。检查跨缝命中、移动后旧修订拒绝、B2 冻结滚动后 D3 选区与同修订旧图块拒绝。仅验证进程内 SDK。文档读入、字体塑形、表格编辑、宿主失效轨迹与实际跨屏未验证。GPU、缓存失效和跨进程图块队列见 10.04、10.05、11.03。
+  - 远端测试使用 143 份暂存文件与锁定依赖。归档 SHA-256 `79c8c1baec4e73cfd2d75f294a361b7e96bbd85f0bb79e1d7f7e4f122aebae35`。核对 22 个测试程序及两个发行程序的架构。macOS arm64 原生、x86_64 用 Rosetta。Linux x86_64 用 Proxmox 虚拟机。远端项目内临时目录已清理。Mac、Proxmox 系统盘各余约 202、185 GB。Omarchy 根分区仍余约 25 GB，未达 100 GB。测试时系统只读，独立数据盘约余 412 GB。
+  - 2026-12-29。按 [agents.md](agents.md) 用 huacnlee/cargo 和 Rust 1.100.1 离线执行格式、Clippy、全特性测试、发行构建与直接导入检查。Windows x86_64 工作区 135 项、测试宿主 15 项通过。另用 1.100.0 复测同样通过。四个 Unix 目标各 134 项、14 项通过。宿主测试数含共享帧测试，Windows 另含管道测试。
+  - 五个目标各通过 138 项 Python 测试。另用发行配置测试 `eoc` 与 `eoc-render`，各 59 项通过。每个目标 84,224 次设备点往返，含整数 twip 兼容转换的最大欧氏偏差均为 0.348699541 设备像素。四档系统比例为 100%、125%、150%、200%。文档缩放从 25% 到 400%，步长一个百分点。测试使用数值视口，未进行实体多屏验收。
+  - 五个目标各回放 483 项，21 项通过、462 项未验证，退出 1。两项新增局部回放均通过。宿主行为 `host.paint.seams`、`host.paint.frozen_rtl` 仍保留未验证。Windows 验收记录检查均退出 1，内核 61 项、桌面含内核 109 项未验证。
+  - Windows 产物和临时构建均在 Z 盘。调试构建再次出现 02.03 记录的网络盘清理错误 145。确认对应目录清空后仍存在。用 `cargo clean --dry-run` 核对路径并排除链接，先清理本项目 SDK 调试缓存 74.6 MiB，工作进程旧缓存再报错后清理工作区四包调试缓存 581.5 MiB。重建复测未再报错。未改工具链，后续回收仍可能复现。
 - [ ] 03.05 [L122–127](PRD.md#L122-L127) 实现空闲进程自检、接管、按需启动和回收。用独立宿主验证内存档、版本冲突、并发、补充与退出。独立包不写登录项。
 - [ ] 03.06 [L128–133](PRD.md#L128-L133) 实现每实例单活动进程、多文档独立队列、受限批处理、代次失效及进程外索引。验证逐份恢复和连续失败隔离。先实测故障隔离与逐份重建队列，09.06 再以持久化恢复点重放。
 

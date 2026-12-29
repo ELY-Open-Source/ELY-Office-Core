@@ -8,3 +8,4 @@ publish.workspace = true
 
 [dependencies]
 eoc-model = { path = "../eoc-model" }
+eoc-render = { path = "../eoc-render" }

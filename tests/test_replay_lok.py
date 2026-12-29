@@ -136,6 +136,43 @@ class HostObligations(unittest.TestCase):
         selected = slice(*pointer["observe"]["range"])
         self.assertEqual(pointer["observe"]["selection"], pointer["before"]["text"][selected])
 
+    def test_cpu_replay_keeps_the_document_and_desktop_probes_separate(self):
+        case = self.active["sdk.cpu_tiles"]
+        full = self.linked(3, "host.paint.seams")
+        self.assertNotIn("source", case["before"])
+        self.assertEqual(full["before"]["source"], "contract.docx")
+        self.assertEqual(case["before"]["tile_twips"], full["input"]["tile_twips"])
+        self.assertEqual(case["observe"]["tile_px"], full["input"]["tile_px"])
+        self.assertEqual(case["input"]["system_percent"], [100, 125, 150, 200])
+        x, y, w, h = case["before"]["ellipse_twips"]
+        edge = case["before"]["tile_twips"]
+        self.assertLess(x, edge)
+        self.assertGreater(x + w, edge)
+        self.assertLessEqual(y + h, edge)
+        self.assertEqual(case["observe"]["mismatched_bytes"], 0)
+        self.assertTrue(case["observe"]["ink_per_tile"])
+        self.assertTrue(case["observe"]["hits_both_sides"])
+        self.assertEqual(case["failure"]["reject"], "StaleFrame")
+        self.assertIn("invalidation_region_trace", self.index["LOK-03"]["gaps"])
+
+    def test_frozen_replay_uses_the_same_rtl_geometry_as_the_host_case(self):
+        case = self.active["sdk.frozen_rtl"]
+        full = self.linked(4, "host.paint.frozen_rtl")
+        for key in ("cell_px", "viewport_px"):
+            self.assertEqual(case["before"][key], full["before"][key])
+        self.assertTrue(case["before"]["rtl"])
+        self.assertEqual(case["before"]["frozen_cells"], [1, 1])
+        self.assertEqual(full["before"]["freeze"], "B2")
+        self.assertEqual(case["input"], full["input"])
+        self.assertEqual(case["observe"]["selection_px"], full["observe"]["selection_px"])
+        row, col = case["observe"]["hit_row_column"]
+        self.assertEqual(chr(65 + col) + str(row + 1), full["observe"]["hit"])
+        self.assertTrue(case["observe"]["ink_at_click"])
+        self.assertEqual(case["failure"]["input"]["arriving_tile_scroll"],
+                         full["failure"]["input"]["arriving_tile_scroll"])
+        self.assertEqual(case["failure"]["reject"], "StaleFrame")
+        self.assertIn("live_dpi_switch", self.index["LOK-04"]["gaps"])
+
     def test_payload_transfer_and_composition(self):
         formats = {"text": "text/plain", "html": "text/html", "rtf": "text/rtf", "png": "image/png", "range": "range"}
         for kind, payload in formats.items():

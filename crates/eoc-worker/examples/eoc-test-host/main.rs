@@ -2,9 +2,11 @@
 
 #[path = "../../src/launch.rs"]
 mod launch;
+mod panes;
 mod process;
 mod refusal;
 mod sdk;
+mod tiles;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 #[path = "../../src/windows.rs"]
@@ -54,6 +56,8 @@ const RUNS: &[(&str, Replay)] = &[
     ("process.reject_timed_waits", refusal::run),
     ("sdk.object_order", |_, case| sdk::object_order(case)),
     ("sdk.view_versions", |_, case| sdk::view_versions(case)),
+    ("sdk.cpu_tiles", |_, case| tiles::cpu_tiles(case)),
+    ("sdk.frozen_rtl", |_, case| panes::frozen_rtl(case)),
     ("sdk.composition", |_, case| sdk::composition(case)),
     ("sdk.selection", |_, _| sdk::selection()),
     ("sdk.style_history", |_, case| sdk::style_history(case)),
@@ -95,6 +99,15 @@ impl From<TableError> for Failure {
     fn from(error: TableError) -> Self {
         Self {
             stage: "table",
+            code: format!("{error:?}"),
+        }
+    }
+}
+
+impl From<eoc::render::RenderError> for Failure {
+    fn from(error: eoc::render::RenderError) -> Self {
+        Self {
+            stage: "render",
             code: format!("{error:?}"),
         }
     }

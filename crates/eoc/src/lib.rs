@@ -4,11 +4,13 @@ mod handshake;
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::num::NonZeroU64;
 
 pub use eoc_model as model;
+pub use eoc_render as render;
 pub use handshake::{Handshake, NegotiationError};
 use model::{Document, DocumentId, Model, ModelError, ObjectId, Snapshot};
+pub use render::Layout;
+use render::{DevicePoint, DisplayList, Draw, FrameKey, RenderError, Target, Viewport};
 
 pub struct Source<'a> {
     pub file: &'a File,
@@ -27,18 +29,13 @@ pub struct Session<'a> {
     resources: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Layout {
-    pub content_width_emu: NonZeroU64,
-    pub content_height_emu: NonZeroU64,
-}
-
 pub struct View {
     document: DocumentId,
     layout: Layout,
     selection: Option<ObjectId>,
     focused: bool,
     preedit: Option<String>,
+    frame: Option<FrameKey>,
 }
 
 impl View {
@@ -51,7 +48,10 @@ impl View {
     }
 
     pub fn set_layout(&mut self, layout: Layout) {
-        self.layout = layout;
+        if self.layout != layout {
+            self.layout = layout;
+            self.frame = None;
+        }
     }
 
     pub fn selection(&self) -> Option<ObjectId> {
@@ -63,7 +63,10 @@ impl View {
     }
 
     pub fn set_focused(&mut self, focused: bool) {
-        self.focused = focused;
+        if self.focused != focused {
+            self.focused = focused;
+            self.frame = None;
+        }
     }
 
     pub fn preedit(&self) -> Option<&str> {
@@ -71,7 +74,10 @@ impl View {
     }
 
     pub fn set_preedit(&mut self, preedit: Option<String>) {
-        self.preedit = preedit;
+        if self.preedit != preedit {
+            self.preedit = preedit;
+            self.frame = None;
+        }
     }
 }
 
@@ -160,6 +166,7 @@ impl<'a> Session<'a> {
             selection: None,
             focused: false,
             preedit: None,
+            frame: None,
         })
     }
 
@@ -168,7 +175,10 @@ impl<'a> Session<'a> {
         if let Some(id) = selection {
             document.snapshot()?.model().object(id)?;
         }
-        view.selection = selection;
+        if view.selection != selection {
+            view.selection = selection;
+            view.frame = None;
+        }
         Ok(())
     }
 
@@ -190,6 +200,46 @@ impl<'a> Session<'a> {
 
     pub fn bind_view(&self, view: &View) -> Result<BoundSnapshot, ModelError> {
         self.bind(view.document, view.layout)
+    }
+
+    pub fn frame(
+        &self,
+        view: &mut View,
+        viewport: Viewport,
+        draws: &[Draw],
+    ) -> Result<DisplayList, RenderError> {
+        let bound = self.bind_view(view)?;
+        let list = DisplayList::new(
+            bound.snapshot(),
+            bound.resources,
+            bound.layout,
+            viewport,
+            draws,
+        )?;
+        view.frame = Some(list.key());
+        Ok(list)
+    }
+
+    pub fn check_frame(&self, view: &View, key: FrameKey) -> Result<(), RenderError> {
+        let current = self.document(view.document)?.snapshot()?;
+        if view.frame != Some(key)
+            || current.version() != key.version
+            || view.layout != key.layout
+            || self.resources != key.resources
+        {
+            return Err(RenderError::StaleFrame);
+        }
+        Ok(())
+    }
+
+    pub fn hit_test(
+        &self,
+        view: &View,
+        frame: &DisplayList,
+        point: DevicePoint,
+    ) -> Result<Option<Target>, RenderError> {
+        self.check_frame(view, frame.key())?;
+        frame.hit(point)
     }
 
     pub fn is_current(&self, view: &View, bound: &BoundSnapshot) -> Result<bool, ModelError> {
