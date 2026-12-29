@@ -1,0 +1,32 @@
+{
+  "case_version": 1,
+  "entrypoints": ["Rust", "C", "CLI"],
+  "source": "headless.docx",
+  "source_sha256": "c9e98d81b06c196c14a7007232a73434f4839b8ff81967b95319200d50ca0b33",
+  "absent_font": "EOCMissingFontFixture",
+  "expected_revision": "r",
+  "actions": [
+    {"id": 1, "edit": "OrderNo", "from": "R-17", "to": "R-18"},
+    {"id": 2, "save_copy": "order.docx"},
+    {"id": 3, "export_pdf": "order.pdf"}
+  ],
+  "invariants": {
+    "window_count": 0,
+    "source_unchanged": true,
+    "saved_revision": "r"
+  },
+  "success": {
+    "current_revision": "r",
+    "copy": {"OrderNo": "R-18", "FontProbe": {"font": "EOCMissingFontFixture"}},
+    "pdf_selectable": "R-18",
+    "warning_bookmark": "FontProbe",
+    "compare": ["objects", "diagnostic_locations", "saved_revision", "layout"]
+  },
+  "stale": {
+    "current_revision": "r+1",
+    "error": "StaleRevision",
+    "failed_action": 1,
+    "bookmark": "OrderNo",
+    "outputs": []
+  }
+}

@@ -1,0 +1,56 @@
+{
+  "bookmark": "OrderNo",
+  "files": {
+    "41": "headless.docx",
+    "42": "revision-42.docx",
+    "43": "revision-43.docx",
+    "external": "external.docx"
+  },
+  "offline": true,
+  "steps": [
+    {"open_saved": 41},
+    {"edit": 42, "to": "R-18"},
+    {"checkpoint": 42},
+    {"focus": false},
+    {"suspend": true},
+    {"suspend": false},
+    {"focus": true},
+    {"begin_save": 42, "operation": "save-42", "expected_disk": 41},
+    {"edit": 43, "to": "R-19"},
+    {"checkpoint": 43}
+  ],
+  "invariants": {
+    "resume_by": ["operation", "target_fingerprint"],
+    "automatic_overwrites": 0,
+    "recovered_copy_path": null
+  },
+  "cuts": [
+    {
+      "stop": "before_replace", "target": 41,
+      "last_confirmed_save": 41, "recover": 43, "uncovered": []
+    },
+    {
+      "stop": "after_replace_before_reply", "target": 42,
+      "last_confirmed_save": 42, "recover": 43, "uncovered": []
+    },
+    {
+      "stop": "before_replace", "target": 41, "damaged_checkpoint": 43,
+      "last_confirmed_save": 41, "recover": 42, "uncovered": [43]
+    },
+    {
+      "stop": "after_replace_before_reply", "target": 42, "damaged_checkpoint": 43,
+      "last_confirmed_save": 42, "recover": null, "uncovered": [43]
+    },
+    {
+      "stop": "lost_reply_target_unreadable", "target": null,
+      "error": "CommitUnknown", "last_confirmed_save": 41,
+      "preserve_dirty": true, "retain_checkpoints": [42, 43],
+      "recover": 43, "uncovered": []
+    },
+    {
+      "stop": "external_replace_before_lock", "target": "external",
+      "error": "Conflict", "last_confirmed_save": 41,
+      "preserve_target": true, "recover": 43, "uncovered": []
+    }
+  ]
+}

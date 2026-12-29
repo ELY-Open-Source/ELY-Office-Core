@@ -43,7 +43,14 @@
   - 报告和原始证据路径相对 `acceptance/`，限 `evidence/` 下的脱敏文件。各应用报告绑定验收范围、平台、应用、构建、制品、对照和逐目标结果。检查路径、非空内容和校验值。原始测量及其结论仍由对应章节实测核验。
   - `faults.json` 只登记已知故障。归因 EOC 的故障须核对编号、提交、二进制和回归证据。没有故障登记不能证明已通过验收。
   - 2026-12-29，Windows x64，Python 3.14.8。`python -B -m unittest discover -s tests -v` 通过 27 项。测试数据只写入项目内临时副本，测后清理。两条检查命令均返回 1，内核和桌面均未验证。尚无候选二进制、发行包或实测报告。
-- [ ] 01.03 [L37–44](PRD.md#L37-L44) 为合同、分析、演讲、无头调用和断网恢复五条流程定义输入、可观察结果与失败断言。
+- [x] 01.03 [L37–44](PRD.md#L37-L44) 为合同、分析、演讲、无头调用和断网恢复五条流程定义输入、可观察结果与失败断言。
+  - [五项场景](docs/scenarios.md)采用自制虚构数据。按 [ECMA-376](https://ecma-international.org/publications-and-standards/standards/ecma-376/)、[公式](https://learn.microsoft.com/en-us/office/open-xml/spreadsheet/working-with-formulas)、[透视表](https://learn.microsoft.com/en-us/office/open-xml/spreadsheet/working-with-pivottables)和基线 [ElyShow](https://github.com/ELY-Open-Source/ElyOffice/blob/b5ba82aaec06cf998e4731b5cd3c209e4f0bc005/apps/ely-show/src/keep.rs) 的可观察格式编写。样本和生成脚本按仓库 MIT 许可公开，仅用于开发测试。独立对照、正式样本和产品实测均未验证。
+  - PRD 未指定样本内容。合同只改 Payment，工作簿有缓存和无缓存两版，外链目标 rates.xlsx 不提供。计分板用单独打开的原始 analysis.xlsx 的 Pivot 表，须由用户授权。示例中的工作簿名不授予访问权限。
+  - [无头清单](tests/fixtures/headless.json)与[中断位置](tests/fixtures/recovery.json)只定义测试输入和预期结果。r 表示读取时的修订，r+1 表示提交前已出现新修订。恢复用例中 41、42、43 和外部文件只改 OrderNo。对照文件用于识别内容，实际核对提交时取本次写入的指纹。目标未知时 41 是上次已确认的保存点，不能据此断言当前磁盘内容。§4–11 接入后重放，§14 按各项条件复验。
+  - 2026-12-29，Windows x64，Python 3.14.8。运行 `python -B tests/make_scenarios.py`，生成 8 份文件到新目录 `tests/scenario-inputs/`。重复运行拒绝覆盖，内容和修改时间均未变。用 NuGet 的 [Open XML SDK](https://github.com/dotnet/Open-XML-SDK) 3.5.1（MIT）按 Office 2019 检查，8 份均无结构错误。已清理生成目录和临时校验包。
+  - [sync.mp4](tests/fixtures/sync.mp4) 为自制色条、闪帧和脉冲，原始生成物，7,842 字节，SHA-256 `70e2d9552f8000fcd0cfa43db65aeb7c2c6aabbcb2d5b3e7768e83758d6d4c9c`。本机 FFmpeg 9.1-full_build-www.gyan.dev，`ffmpeg -L` 显示 GPL-3.0-or-later。用 libx264、AAC 编码。工具仅供测试，不链接、不随包分发。独立解码核对 60 帧、96,000 个单声道采样点与 4 组同步标记。
+  - 动态生成曾有一次字节差异。第二份文件未保留，串行 26 次和并行 60 次未复现。根因信息不足。固定已核验的样本。手动运行 `python -B tests/fixtures/show_input.py` 记录版本、长度和摘要，差异时返回 1，保留候选供排查。不能据此认定编码器可逐字节复现。
+  - `python -B -m unittest discover -s tests -v` 通过 49 项，其中 22 项检查场景数据。验收状态不变。
 - [ ] 01.04 [L45–52](PRD.md#L45-L52) 核对五目标工具链、主机架构、磁盘、构建目录与安装依赖。Windows 产物只放 Z 盘指定目录。Unix 系统盘保留至少 100 GB。记录无头边界、预览和转换入口及排除项。区分原生硬件与转译。查 macOS 双架构、Linux arm64、独立对照与来源审查环境。缺项列明，12.01 复核商业软件授权。
 
 ## 2. 内核结构与运行约束
