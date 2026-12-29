@@ -1,0 +1,365 @@
+#![forbid(unsafe_code)]
+
+mod process;
+mod sdk;
+
+use std::collections::BTreeSet;
+use std::io::{self, Write};
+use std::path::Path;
+use std::process::ExitCode;
+
+use eoc::model::{ModelError, TableError};
+use eoc_worker::Error;
+use serde_json::Value;
+
+const INVALID: &str = "内置用例清单格式无效或缺少必填字段";
+const HEADER: &str = "id\tline\trequirements\twire\tmethods\tbefore\tinput\tobserve\tfailure";
+const ACTIVE: &str = include_str!("../../../../tests/replay/active.tsv");
+const PENDING: [(&str, &str); 3] = [
+    (
+        "host.",
+        include_str!("../../../../tests/replay/behaviors.tsv"),
+    ),
+    ("op.", include_str!("../../../../tests/replay/document.tsv")),
+    (
+        "op.",
+        include_str!("../../../../tests/replay/sheets_slides.tsv"),
+    ),
+];
+
+type Outcome = Result<(), Failure>;
+type Replay = fn(&Path, &Case) -> Outcome;
+
+const RUNS: &[(&str, Replay)] = &[
+    ("process.handshake", |path, _| process::handshake(path)),
+    ("process.conflicts", |path, _| process::conflicts(path)),
+    ("process.takeover", |path, _| process::takeover(path)),
+    ("process.sessions", |path, _| process::sessions(path)),
+    ("process.generations", |path, _| process::generations(path)),
+    ("sdk.object_order", |_, case| sdk::object_order(case)),
+    ("sdk.view_versions", |_, case| sdk::view_versions(case)),
+    ("sdk.composition", |_, case| sdk::composition(case)),
+    ("sdk.selection", |_, _| sdk::selection()),
+    ("sdk.style_history", |_, case| sdk::style_history(case)),
+    ("sdk.clipboard", |_, case| sdk::clipboard(case)),
+    ("sdk.chart_query", |_, case| sdk::chart_query(case)),
+    ("sdk.save_point", |_, case| sdk::save_point(case)),
+    ("sdk.snapshot", |_, _| sdk::snapshot()),
+    ("sdk.batch", |_, case| sdk::batch(case)),
+    ("sdk.conditional_edit", |_, case| {
+        sdk::conditional_edit(case)
+    }),
+];
+
+struct Failure {
+    stage: &'static str,
+    code: String,
+}
+
+impl Failure {
+    fn assertion(stage: &'static str, code: &'static str) -> Self {
+        Self {
+            stage,
+            code: code.into(),
+        }
+    }
+}
+
+impl From<ModelError> for Failure {
+    fn from(error: ModelError) -> Self {
+        Self {
+            stage: "model",
+            code: format!("{error:?}"),
+        }
+    }
+}
+
+impl From<TableError> for Failure {
+    fn from(error: TableError) -> Self {
+        Self {
+            stage: "table",
+            code: format!("{error:?}"),
+        }
+    }
+}
+
+impl From<Error> for Failure {
+    fn from(error: Error) -> Self {
+        let code = match error {
+            Error::Io(io) => format!("Io({:?},{:?})", io.kind(), io.raw_os_error()),
+            Error::Random(random) => format!("Random({:?})", random.raw_os_error()),
+            _ => format!("{error:?}"),
+        };
+        Self {
+            stage: "worker",
+            code,
+        }
+    }
+}
+
+fn check(condition: bool, stage: &'static str, code: &'static str) -> Outcome {
+    if condition {
+        Ok(())
+    } else {
+        Err(Failure::assertion(stage, code))
+    }
+}
+
+struct Case<'a> {
+    id: &'a str,
+    record: &'a str,
+    run: Option<Replay>,
+    before: Value,
+    input: Value,
+    observe: Value,
+    failure: Value,
+}
+
+fn invalid() -> Failure {
+    Failure::assertion("manifest", "invalid_field")
+}
+
+fn object(field: &str) -> Option<Value> {
+    let value: Value = serde_json::from_str(field)
+        .map_err(|error| {
+            eprintln!(
+                "stage=manifest category={:?} column={}",
+                error.classify(),
+                error.column()
+            );
+        })
+        .ok()?;
+    if value.as_object()?.is_empty() {
+        return None;
+    }
+    Some(value)
+}
+
+fn catalog<'a>(active: &'a str, pending: &[(&str, &'a str)]) -> Option<Vec<Case<'a>>> {
+    let mut ids = BTreeSet::new();
+    let mut cases = Vec::new();
+    for (prefix, table) in std::iter::once(("", active)).chain(pending.iter().copied()) {
+        let mut lines = table.lines();
+        if lines.next()? != HEADER {
+            return None;
+        }
+        let start = cases.len();
+        for record in lines {
+            let mut fields = record.split('\t');
+            let id = fields.next()?;
+            let line = fields.next()?.parse::<u16>().ok()?;
+            if !(97..=108).contains(&line)
+                || !ids.insert(id)
+                || !id.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'.')
+                })
+                || id.split('.').any(str::is_empty)
+            {
+                return None;
+            }
+            for index in 0..3 {
+                let value = fields.next()?;
+                if (index == 0 && value == "-")
+                    || value.split('|').any(|part| part.trim().is_empty())
+                {
+                    return None;
+                }
+            }
+            let before = object(fields.next()?)?;
+            let input = object(fields.next()?)?;
+            let observe = object(fields.next()?)?;
+            let failure = object(fields.next()?)?;
+            let branches: &[&str] = match prefix {
+                "host." => &["input", "observe"],
+                "op." => &["reject", "keep"],
+                _ => &["reject"],
+            };
+            if fields.next().is_some() || branches.iter().any(|k| failure[*k].is_null()) {
+                return None;
+            }
+            let run = if prefix.is_empty() {
+                Some(RUNS.iter().find(|(key, _)| *key == id)?.1)
+            } else if id.starts_with(prefix) || (prefix == "op." && id.starts_with("delta.")) {
+                None
+            } else {
+                return None;
+            };
+            cases.push(Case {
+                id,
+                record,
+                run,
+                before,
+                input,
+                observe,
+                failure,
+            });
+        }
+        if start == cases.len() || (prefix.is_empty() && cases.len() != RUNS.len()) {
+            return None;
+        }
+    }
+    Some(cases)
+}
+
+fn replay(worker: &Path, selected: Option<&str>, out: &mut impl Write) -> io::Result<u8> {
+    let Some(cases) = catalog(ACTIVE, &PENDING) else {
+        eprintln!("{INVALID}");
+        return Ok(2);
+    };
+    if let Some(id) = selected
+        && !cases.iter().any(|case| case.id == id)
+    {
+        eprintln!("指定的用例编号不存在");
+        return Ok(2);
+    }
+    writeln!(out, "{HEADER}\tstatus\tstage\tcode")?;
+    let mut failed = false;
+    let mut unverified = false;
+    for row in &cases {
+        let case = row.id;
+        let record = row.record;
+        if selected.is_some_and(|id| id != case) {
+            continue;
+        }
+        match row.run.map(|action| action(worker, row)) {
+            Some(Err(Failure {
+                stage: "manifest",
+                code,
+            })) => {
+                eprintln!("case={case} stage=manifest code={code}");
+                eprintln!("{INVALID}");
+                return Ok(2);
+            }
+            Some(Ok(())) => writeln!(out, "{record}\tpassed\tcomplete\t0")?,
+            Some(Err(Failure { stage, code })) => {
+                writeln!(out, "{record}\tfailed\t{stage}\t{code}")?;
+                eprintln!("用例 {case} 实测失败，请查看阶段与错误码记录");
+                failed = true;
+            }
+            None => {
+                writeln!(out, "{record}\tunverified\tbinding\tmissing")?;
+                unverified = true;
+            }
+        }
+    }
+    out.flush()?;
+    if unverified {
+        eprintln!("存在尚未接入的基线行为，对应项目仍处于未验证状态");
+    }
+    Ok(u8::from(failed || unverified))
+}
+
+fn main() -> ExitCode {
+    let mut args = std::env::args_os().skip(1);
+    let worker = args.next();
+    let selected = args.next();
+    let usage = || {
+        eprintln!("参数错误，请按 eoc-test-host <eoc-worker> [case-id] 格式调用");
+        ExitCode::from(2)
+    };
+    let Some(path) = worker.filter(|arg| !arg.is_empty()) else {
+        return usage();
+    };
+    if args.next().is_some()
+        || selected
+            .as_ref()
+            .is_some_and(|s| s.is_empty() || s.to_str().is_none())
+    {
+        return usage();
+    }
+    match replay(
+        Path::new(&path),
+        selected.as_ref().and_then(|s| s.to_str()),
+        &mut io::stdout().lock(),
+    ) {
+        Ok(code) => ExitCode::from(code),
+        Err(error) => {
+            eprintln!(
+                "stage=output kind={:?} os={:?}",
+                error.kind(),
+                error.raw_os_error()
+            );
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_implementation_has_one_case_and_pending_rows_cannot_run() {
+        let cases = catalog(ACTIVE, &PENDING).unwrap();
+        for &(id, _) in RUNS {
+            assert_eq!(
+                cases
+                    .iter()
+                    .filter(|c| c.id == id && c.run.is_some())
+                    .count(),
+                1
+            );
+        }
+        assert!(cases[RUNS.len()..].iter().all(|c| c.run.is_none()));
+    }
+
+    #[test]
+    fn replay_compares_actual_edits_to_the_recorded_assertions() {
+        let mut cases = catalog(ACTIVE, &PENDING).unwrap();
+        let row = cases
+            .iter_mut()
+            .find(|c| c.id == "sdk.conditional_edit")
+            .unwrap();
+        row.observe["changed_cells"] = Value::from(1);
+        assert!(matches!(
+            sdk::conditional_edit(row),
+            Err(Failure { stage: "apply", .. })
+        ));
+        row.observe["changed_cells"] = Value::from(2);
+        row.input["proposed"] = serde_json::json!([12, 22]);
+        assert!(matches!(
+            sdk::conditional_edit(row),
+            Err(Failure { stage: "apply", .. })
+        ));
+        row.input["proposed"] = serde_json::json!([12]);
+        assert!(matches!(
+            sdk::conditional_edit(row),
+            Err(Failure {
+                stage: "manifest",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn duplicate_id_wrong_source_and_incomplete_manifests_are_invalid() {
+        let (prefix, table) = PENDING[0];
+        let row = table.lines().nth(1).unwrap();
+        let duplicate = format!("{HEADER}\n{row}\n{row}\n");
+        assert!(catalog(ACTIVE, &[(prefix, &duplicate)]).is_none());
+        assert!(catalog(ACTIVE, &[("op.", table)]).is_none());
+        assert!(catalog(ACTIVE, &[(prefix, HEADER)]).is_none());
+        assert!(
+            catalog(
+                &ACTIVE.replace("process.sessions", "process.unknown"),
+                &PENDING
+            )
+            .is_none()
+        );
+        for malformed in ["{}", "[]", r#"{"key":}"#, r#"{"key":1"#, "null"] {
+            let mut cells: Vec<_> = row.split('\t').collect();
+            cells[5] = malformed;
+            let broken = format!("{HEADER}\n{}", cells.join("\t"));
+            assert!(
+                catalog(ACTIVE, &[(prefix, &broken)]).is_none(),
+                "{malformed}"
+            );
+        }
+        for index in 0..9 {
+            let mut cells: Vec<_> = row.split('\t').collect();
+            cells[index] = "";
+            let broken = format!("{HEADER}\n{}", cells.join("\t"));
+            assert!(catalog(ACTIVE, &[(prefix, &broken)]).is_none(), "{index}");
+        }
+    }
+}

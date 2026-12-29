@@ -132,7 +132,9 @@ def release_programs(output):
             continue
         target = record["target"]
         name = target["name"]
-        if "bin" not in target["kind"] or name not in BINARIES.values():
+        product = "bin" in target["kind"] and name in BINARIES.values()
+        test_host = "example" in target["kind"] and name == "eoc-test-host"
+        if not (product or test_host):
             continue
         path = record["executable"]
         if not path or not Path(path).is_absolute() or name in programs:

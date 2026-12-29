@@ -70,21 +70,27 @@ def main():
     run("cargo", "--version")
     run(sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", "-p", "test_workspace.py")
     run(sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", "-p", "test_baseline*.py")
+    run(sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", "-p", "test_replay*.py")
     options = ["--workspace", "--locked", "--target", target]
     run("cargo", "fmt", "--all", "--check")
     run("cargo", "clippy", *options, "--all-targets", "--all-features", "--", "-D", "warnings")
     run("cargo", "test", *options, "--all-features")
-    command = ["cargo", "build", *options, "--release", "--message-format=json"]
+    example = ["--example", "eoc-test-host"]
+    run("cargo", "test", *options, *example)
+    command = ["cargo", "build", *options, "--release", "--lib", "--bins", *example, "--message-format=json"]
     print("+", *command, flush=True)
     result = subprocess.run(command, stdout=subprocess.PIPE, encoding="utf-8")
     print(result.stdout, end="", flush=True)
     result.check_returncode()
-    for executable in release_programs(result.stdout).values():
+    programs = release_programs(result.stdout)
+    for executable in programs.values():
         check_imports(executable)
+    run(sys.executable, "-B", "tests/run_replay.py", programs["eoc-test-host"], programs["eoc-worker"])
     run("rustup", "toolchain", "install", "1.100.0", "--profile", "minimal", "--no-self-update")
     os.environ["RUSTUP_TOOLCHAIN"] = "1.100.0"
     check_compiler(target, "1.100.0")
     run("cargo", "test", *options, "--all-features")
+    run("cargo", "test", *options, *example)
 
 
 if __name__ == "__main__":

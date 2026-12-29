@@ -200,7 +200,13 @@ class ReleaseImports(unittest.TestCase):
         messages = [library, valid, artifact("eoc", str(cli)), '{"reason":"build-finished","success":true}']
         self.assertEqual(release_programs("\n".join(messages)), {"eoc-worker": worker, "eoc": cli})
         self.assertEqual(release_programs(valid), {"eoc-worker": worker})
+        host = ROOT / "3" / "examples" / "eoc-test-host"
+        example = artifact("eoc-test-host", str(host), "example")
+        self.assertEqual(release_programs(valid + "\n" + example), {"eoc-worker": worker, "eoc-test-host": host})
+        self.assertEqual(release_programs(valid + "\n" + artifact("eoc-test-host", str(host))), {"eoc-worker": worker})
         for invalid in (
+            example, valid + "\n" + example + "\n" + example,
+            valid + "\n" + artifact("eoc-test-host", None, "example"),
             "", library, artifact("eoc-worker", str(worker), "example"), artifact("eoc-worker", None),
             artifact("eoc-worker", "eoc-worker"), valid + "\n" + valid, valid + "\n" + artifact("eoc", None),
         ):

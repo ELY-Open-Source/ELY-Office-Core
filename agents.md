@@ -14,6 +14,7 @@
 - Rust SDK `eoc` 管理会话、视图和资源版本。选区、焦点和输入法留在视图。文件句柄和凭据只向来源会话借用。视图、导出与后台任务用同一组快照、资源版本和布局参数。
 - 进程内 SDK 不启动服务。进程隔离用 `eoc_worker::Worker::start` 启动同一构建的 `eoc-worker`。首次握手使用继承的专用通道。禁止把访问令牌写入参数、环境或日志。Windows 用本机命名管道，Unix 用匿名套接字对。系统随机源用 `getrandom`。系统接口分别用 `windows-sys` 和 `libc`。随产物保留[对应许可](licenses/)。
 - 工作进程与客户端共同使用 [构建 ID](crates/eoc-worker/build.rs)。新增参与运行的包、源文件类型或构建输入时同步核对其覆盖范围。发行制品的 SHA-256 单独登记。
+- [独立测试宿主](docs/replay.md)使用 `eoc-worker` 的 Cargo 示例目标。仅测试宿主依赖 `serde_json`。用例和旧标签留在 [tests/replay](tests/replay/)。把局部 SDK 测试与完整应用行为分开记录。新增实测能力时同步修改对应断言，禁止将未接入用例计为通过。
 
 ## 构建环境
 
@@ -58,14 +59,18 @@ df -Pk / .
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features --locked --target <target> -- -D warnings
 cargo test --workspace --all-features --locked --target <target>
-cargo build --workspace --release --locked --target <target> --message-format=json
+cargo test --workspace --locked --target <target> --example eoc-test-host
+cargo build --workspace --release --locked --target <target> --lib --bins --example eoc-test-host --message-format=json
 python -B scripts/release_imports.py <executable>
+python -B tests/run_replay.py <eoc-test-host> <eoc-worker>
 cargo test --release --locked --target <target> -p eoc-worker --test process -- --test-threads=1 --nocapture
 python -B -m unittest discover -s tests -v
 ```
 
 从 Cargo 的 `compiler-artifact` 记录读取发行程序的 `executable` 绝对路径。用 [检查脚本](scripts/release_imports.py) 逐个核对直接导入。Windows 需要 `llvm-readobj`，macOS 需要 `otool`，Linux 需要 `readelf`。运行时加载与子进程另查。
 
-CI 仅在 GitHub 临时运行器中执行 `scripts/ci_rust.py`。它核对五目标的工具链、包边界和离线行为基线，运行 Rust 测试、发行构建和直接导入检查，再用最低版本复测。Windows 运行器将本次作业的工作区映射为 Z 盘。开发机沿用上面的网络盘。
+CI 仅在 GitHub 临时运行器中执行 `scripts/ci_rust.py`。它核对五目标的工具链、包边界和离线行为基线，运行 Rust 测试、发行构建、直接导入检查和独立回放，再用最低版本复测。Windows 运行器将本次作业的工作区映射为 Z 盘。开发机沿用上面的网络盘。
+
+用 `python -B -m unittest discover -s tests -p "test_replay*.py"` 核对清单、基线编号与样本。用 `tests/run_replay.py` 核对两个程序的实际输出。该脚本核对通过、失败与未验证的区分。验收取 `eoc-test-host` 的逐项结果。
 
 离线核对用 `python -B -m unittest discover -s tests -p "test_baseline*.py"`。只在另有宿主完整历史时运行 `python -B tests/audit_baseline.py ../ElyOffice`。按固定提交读取 Git 对象，不需要切换宿主分支。宿主补丁只查索引和提交记录。基线只读，后续变化另记增量。检查缺少映射、测试路径或出现未审查的 HEAD 时退出 1。不能用静态核对结果替代运行轨迹。
