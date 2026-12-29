@@ -24,7 +24,7 @@ fn source(path: &str) -> Option<String> {
     Some(format!("{}/{name}", dir.strip_suffix("/_rels")?))
 }
 
-fn path(from: &str) -> String {
+pub(crate) fn path(from: &str) -> String {
     match from.rsplit_once('/') {
         Some((dir, name)) => format!("{dir}/_rels/{name}.rels"),
         None => format!("_rels/{from}.rels"),

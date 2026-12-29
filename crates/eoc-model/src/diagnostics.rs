@@ -14,6 +14,7 @@ pub enum DiagnosticKind {
     MissingGlyph,
     MissingFont,
     BrokenLink,
+    ProtectedStructure,
     ProtectedRegion,
     UnsupportedObject,
     UnresolvedDependency,
@@ -97,7 +98,7 @@ impl Diagnostic {
             MissingGlyph => (Impact::GlyphUnavailable, Editable),
             MissingFont => (Impact::FontUnavailable, Editable),
             BrokenLink => (Impact::TargetUnavailable, Editable),
-            ProtectedRegion => (Impact::EditingLocked, ReadOnly),
+            ProtectedRegion | ProtectedStructure => (Impact::EditingLocked, ReadOnly),
             UnsupportedObject => (Impact::OriginalRequired, Preserve),
             UnresolvedDependency => (Impact::UnknownScope, Reject),
             Loading => (Impact::IncompleteDocument, ReadOnly),
@@ -118,7 +119,7 @@ impl Diagnostic {
             level,
             impact,
             actions,
-            blocks_save: level >= ReadOnly,
+            blocks_save: level >= ReadOnly && kind != ProtectedStructure,
         }
     }
 }
@@ -146,7 +147,7 @@ impl Model {
         if matches!(kind, MissingFont | MissingGlyph)
             || matches!(
                 kind,
-                Loading | SignedDocument | MacroEnabled | ReadOnlyDocument
+                Loading | SignedDocument | MacroEnabled | ReadOnlyDocument | ProtectedStructure
             ) && location != Location::Document
         {
             return Err(ModelError::InvalidLocation);
@@ -161,6 +162,32 @@ impl Model {
 
     pub fn diagnostics(&self) -> impl Iterator<Item = &Diagnostic> {
         self.issues.values().flat_map(|rows| rows.iter())
+    }
+
+    pub(super) fn copy_diagnostics(&mut self, id: ObjectId, copy: ObjectId) {
+        if let Some(rows) = self.issues.get(&Some(id)) {
+            let rows = rows
+                .iter()
+                .cloned()
+                .map(|mut d| {
+                    match &mut d.location {
+                        Location::Document => {}
+                        Location::Source { object, .. } => *object = Some(copy),
+                        Location::Object(object) | Location::Text { object, .. } => *object = copy,
+                        Location::CellText { cell, .. } => cell.table = copy,
+                        Location::Cells(range) => range.table = copy,
+                    }
+                    d
+                })
+                .collect();
+            self.issues.insert(Some(copy), rows);
+        }
+        let fonts = self.fonts.clone();
+        self.fonts.extend(
+            fonts
+                .range((id, None)..=(id, Some((u32::MAX, u32::MAX))))
+                .map(|(&(_, cell), runs)| ((copy, cell), runs.clone())),
+        );
     }
 
     pub(crate) fn merge_diagnostics(&mut self, chunk: &Model) {
@@ -198,10 +225,92 @@ impl Model {
 
 pub(super) type FontKey = (ObjectId, Option<(u32, u32)>);
 
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct WordFonts {
+    pub ascii: Option<Arc<str>>,
+    pub ansi: Option<Arc<str>>,
+    pub asian: Option<Arc<str>>,
+    pub complex: Option<Arc<str>>,
+    pub hint_asian: bool,
+    pub chinese: bool,
+    pub cs: bool,
+    pub rtl: bool,
+}
+
+impl WordFonts {
+    fn family(&self, c: char) -> Option<&str> {
+        if c.is_control() {
+            return None;
+        }
+        if self.cs || self.rtl {
+            return self.complex.as_deref();
+        }
+        if self.asian.as_deref() == Some("Times New Roman")
+            && self.ascii.is_some()
+            && self.ascii == self.ansi
+        {
+            return self.ascii.as_deref();
+        }
+        match c as u32 {
+            0..=0x7f | 0x590..=0x7bf | 0xfb1d..=0xfdff | 0xfe70..=0xfefe => self.ascii.as_deref(),
+            0x1100..=0x11ff
+            | 0x2f00..=0x2fdf
+            | 0x2ff0..=0x319f
+            | 0x3200..=0x4dbf
+            | 0x4e00..=0x9faf
+            | 0xa000..=0xa4cf
+            | 0xac00..=0xd7af
+            | 0xf900..=0xfaff
+            | 0xfe30..=0xfe6f
+            | 0xff00..=0xffef
+            | 0x10000.. => self.asian.as_deref(),
+            0xa1
+            | 0xa4
+            | 0xa7..=0xa8
+            | 0xaa
+            | 0xad
+            | 0xaf..=0xb4
+            | 0xb6..=0xba
+            | 0xbc..=0xbf
+            | 0xd7
+            | 0xf7
+            | 0x2b0..=0x4ff
+            | 0x2000..=0x27bf
+            | 0x2e80..=0x2eff
+            | 0xe000..=0xf8ff
+            | 0xfb00..=0xfb1c
+                if self.hint_asian =>
+            {
+                self.asian.as_deref()
+            }
+            0xe0..=0xe1
+            | 0xe8..=0xea
+            | 0xec..=0xed
+            | 0xf2..=0xf3
+            | 0xf9..=0xfa
+            | 0xfc
+            | 0x100..=0x2af
+            | 0x1e00..=0x1eff
+                if self.hint_asian && self.chinese =>
+            {
+                self.asian.as_deref()
+            }
+            0x100..=0x2af if self.hint_asian => None,
+            _ => self.ansi.as_deref(),
+        }
+    }
+}
+
+#[derive(Clone, Eq, PartialEq)]
+enum FontSource {
+    Single(Arc<str>),
+    Word(Arc<WordFonts>),
+}
+
 #[derive(Clone)]
 pub(super) struct FontRun {
     bytes: Range<usize>,
-    family: Arc<str>,
+    source: FontSource,
 }
 
 fn text(object: &Object) -> Option<&str> {
@@ -239,7 +348,19 @@ impl Model {
         bytes: Range<usize>,
         family: &str,
     ) -> Result<(), ModelError> {
-        self.record_run((id, None), bytes, family)
+        self.record_run((id, None), bytes, FontSource::Single(family.into()))
+    }
+
+    pub fn record_word_fonts(
+        &mut self,
+        id: ObjectId,
+        bytes: Range<usize>,
+        faces: WordFonts,
+    ) -> Result<(), ModelError> {
+        if !matches!(self.object(id)?, Object::Paragraph(_)) {
+            return Err(ModelError::InvalidLocation);
+        }
+        self.record_run((id, None), bytes, FontSource::Word(Arc::new(faces)))
     }
 
     pub fn record_cell_font(
@@ -248,14 +369,18 @@ impl Model {
         bytes: Range<usize>,
         family: &str,
     ) -> Result<(), ModelError> {
-        self.record_run((cell.table, Some((cell.row, cell.column))), bytes, family)
+        self.record_run(
+            (cell.table, Some((cell.row, cell.column))),
+            bytes,
+            FontSource::Single(family.into()),
+        )
     }
 
     fn record_run(
         &mut self,
         key: FontKey,
         bytes: Range<usize>,
-        family: &str,
+        source: FontSource,
     ) -> Result<(), ModelError> {
         let value = match (self.object(key.0)?, key.1) {
             (object, None) => text(object),
@@ -264,26 +389,24 @@ impl Model {
             }
             _ => None,
         };
-        if bytes.is_empty()
-            || family.trim().is_empty()
+        let empty_word = value == Some("") && matches!(source, FontSource::Word(_));
+        if (bytes.is_empty() && !empty_word)
+            || matches!(&source, FontSource::Single(family) if family.trim().is_empty())
             || value.and_then(|s| s.get(bytes.clone())).is_none()
         {
             return Err(ModelError::InvalidLocation);
         }
         let runs = self.fonts.entry(key).or_default();
         if let Some(last) = runs.back_mut() {
-            if last.bytes.end > bytes.start {
+            if empty_word || last.bytes.end > bytes.start {
                 return Err(ModelError::InvalidLocation);
             }
-            if last.bytes.end == bytes.start && last.family.as_ref() == family {
+            if last.bytes.end == bytes.start && last.source == source {
                 last.bytes.end = bytes.end;
                 return Ok(());
             }
         }
-        runs.push_back(FontRun {
-            bytes,
-            family: Arc::from(family),
-        });
+        runs.push_back(FontRun { bytes, source });
         Ok(())
     }
 
@@ -355,10 +478,12 @@ fn rebase(fonts: &mut OrdMap<FontKey, Vector<FontRun>>, key: FontKey, old: &str,
             };
             start..end.max(start)
         };
-        if !bytes.is_empty() {
+        if !bytes.is_empty()
+            || (new.is_empty() && r.start == 0 && matches!(run.source, FontSource::Word(_)))
+        {
             next.push_back(FontRun {
                 bytes,
-                family: Arc::clone(&run.family),
+                source: run.source.clone(),
             });
         }
     }
@@ -407,25 +532,45 @@ fn check_font(
     }
 }
 
-fn check_runs(
+fn check_runs<'a>(
     issues: &mut Vec<Diagnostic>,
     fonts: &BTreeMap<String, BTreeSet<char>>,
     text: &str,
-    inherited: Option<&str>,
-    runs: Option<&Vector<FontRun>>,
+    inherited: Option<&'a str>,
+    runs: Option<&'a Vector<FontRun>>,
     locate: impl Fn(Range<usize>, Arc<str>) -> Location,
 ) {
+    let mut start = 0;
+    let mut active = None;
+    let mut switch = |at: usize, family: Option<&'a str>| {
+        if active == family {
+            return;
+        }
+        if let Some(previous) = active {
+            check_font(issues, fonts, previous, text, start..at, &locate);
+        }
+        active = family;
+        start = at;
+    };
     let mut first = 0;
     for run in runs.into_iter().flatten() {
-        if let Some(name) = inherited {
-            check_font(issues, fonts, name, text, first..run.bytes.start, &locate);
+        if first < run.bytes.start {
+            switch(first, inherited);
         }
-        check_font(issues, fonts, &run.family, text, run.bytes.clone(), &locate);
+        match &run.source {
+            FontSource::Single(name) => switch(run.bytes.start, Some(name)),
+            FontSource::Word(faces) => {
+                for (offset, ch) in text[run.bytes.clone()].char_indices() {
+                    switch(run.bytes.start + offset, faces.family(ch));
+                }
+            }
+        }
         first = run.bytes.end;
     }
-    if let Some(name) = inherited {
-        check_font(issues, fonts, name, text, first..text.len(), locate);
+    if first < text.len() {
+        switch(first, inherited);
     }
+    switch(text.len(), None);
 }
 
 impl Snapshot {

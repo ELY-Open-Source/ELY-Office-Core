@@ -75,6 +75,266 @@ fn change(document: &eoc_model::Document, row: u32, column: u32) -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn workbook_order_copies_and_deletion_follow_ids_and_reindex_views() -> Result<()> {
+    for class in [Conformance::Strict, Conformance::Transitional] {
+        let mut parts = indexed_book(
+            class,
+            r#"<c r="A1" t="s"><v>0</v></c>"#,
+            "<c><v>17</v></c>",
+            &format!("<si><t>{ORIGINAL}</t></si>"),
+        )?;
+        parts.set(
+            "book/a.xml",
+            parts.text("book/a.xml")?.replace(
+                "<sheets>",
+                r#"<bookViews><workbookView activeTab="0" firstSheet="0"/></bookViews><sheets>"#,
+            ),
+        )?;
+        parts.set("book/z.xml", parts.text("book/z.xml")?.replace(
+            "<sheetData>",
+            r#"<sheetViews><sheetView workbookViewId="0" tabSelected="1"/></sheetViews><sheetData>"#,
+        ))?;
+        let (package, document) = crate::Package::open(&parts.encode()?)?;
+        let before = document.snapshot()?;
+        let front = before.model().order()[0];
+        let back = before.model().order()[1];
+        document.edit(before.version(), |tx| {
+            let copy = tx.duplicate(front)?;
+            tx.move_to(copy, 0)?;
+            tx.move_to(back, 1)
+        })?;
+        change(&document, 0, 1)?;
+        let edited = document.snapshot()?;
+        let bytes = package.encode(&edited)?;
+        let out = Parts::read(&bytes)?;
+        let (main, paths) = worksheets(&Opc::open(&out)?)?;
+        assert_eq!(paths, ["book/sheet1.xml", "book/b.xml", "book/z.xml"]);
+        let entries: Vec<_> = main
+            .descendants()
+            .filter(|n| n.has_tag_name("sheet"))
+            .collect();
+        assert_eq!(
+            entries[0].attribute("name").unwrap(),
+            format!("{ORIGINAL}2")
+        );
+        assert_eq!(entries[0].attribute("sheetId"), Some("2"));
+        assert_eq!(entries[1].attribute("sheetId"), Some("1"));
+        assert_eq!(entries[2].attribute("sheetId"), Some("4"));
+        assert!(
+            main.input_text()
+                .contains(r#"activeTab="2" firstSheet="2""#)
+        );
+        assert!(out.text(&paths[0])?.contains(r#"tabSelected="0""#));
+        for path in ["book/z.xml", "book/b.xml", STRINGS] {
+            assert_eq!(out.text(path)?, parts.text(path)?);
+        }
+        let types = xml::parse(out.text(crate::opc::TYPES)?)?;
+        let kind = crate::opc::declaration(types.root_element(), &paths[0])?;
+        assert_eq!(kind.attribute("ContentType"), Some(WORKSHEET));
+        let (_, loaded) = crate::Package::open(&bytes)?;
+        let read = loaded.snapshot()?;
+        assert_eq!(read.model().order().len(), 3);
+        for (&reopened, &saved) in read.model().order().iter().zip(edited.model().order()) {
+            assert_eq!(
+                read.model().object(reopened)?,
+                edited.model().object(saved)?
+            );
+        }
+        let removed = document.edit(edited.version(), |tx| tx.remove(back).map(drop))?;
+        let bytes = package.encode(&removed)?;
+        let smaller = Parts::read(&bytes)?;
+        assert!(!smaller.contains("book/b.xml"));
+        assert!(!smaller.text(crate::opc::TYPES)?.contains("/book/b.xml"));
+        assert!(
+            !smaller
+                .text("book/_rels/a.xml.rels")?
+                .contains(r#"Target="b.xml""#)
+        );
+        let (main, paths) = worksheets(&Opc::open(&smaller)?)?;
+        assert_eq!(paths, ["book/sheet1.xml", "book/z.xml"]);
+        assert!(
+            main.input_text()
+                .contains(r#"activeTab="1" firstSheet="1""#)
+        );
+        assert_eq!(
+            crate::Package::open(&bytes)?
+                .1
+                .snapshot()?
+                .model()
+                .order()
+                .len(),
+            2
+        );
+        let restored = document.undo(removed.version())?;
+        let undo = Parts::read(&package.encode(&restored)?)?;
+        for path in out.names() {
+            assert_eq!(undo.bytes(path)?, out.bytes(path)?);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn sheet_reorder_refuses_hidden_or_ambiguous_references_but_preserves_them_on_cell_edit()
+-> Result<()> {
+    for (needle, replacement) in [
+        (r#"sheetId="1""#, r#"sheetId="1" state="veryHidden""#),
+        (
+            "</sheets>",
+            r#"</sheets><definedNames><definedName name="N" localSheetId="1">1</definedName></definedNames>"#,
+        ),
+        (
+            "</sheets>",
+            r#"</sheets><extLst><ext uri="urn:test"/></extLst>"#,
+        ),
+    ] {
+        let mut parts = indexed_book(Conformance::Strict, "<c><v>1</v></c>", "", "")?;
+        let xml = parts.text("book/a.xml")?.replace(needle, replacement);
+        parts.set("book/a.xml", xml.clone())?;
+        let (package, document) = crate::Package::open(&parts.encode()?)?;
+        change(&document, 0, 0)?;
+        let edited = document.snapshot()?;
+        let out = Parts::read(&package.encode(&edited)?)?;
+        assert_eq!(out.text("book/a.xml")?, xml);
+        assert_eq!(out.text("book/b.xml")?, parts.text("book/b.xml")?);
+        let moved = document.edit(edited.version(), |tx| {
+            tx.move_to(edited.model().order()[1], 0)
+        })?;
+        assert_eq!(package.encode(&moved), Err(Error::Unrepresentable));
+    }
+    Ok(())
+}
+
+#[test]
+fn unchanged_hidden_sheet_preserves_its_background_relationship() -> Result<()> {
+    let class = Conformance::Strict;
+    let mut input = indexed_book(class, "", "", "")?;
+    let rel = class.rel();
+    let ns = crate::opc::relationship::NS;
+    let types = crate::opc::TYPES;
+    let links = "book/_rels/b.xml.rels";
+    let image = "media/b.svg";
+    input.set(
+        "book/a.xml",
+        input
+            .text("book/a.xml")?
+            .replace(r#"sheetId="1""#, r#"sheetId="1" state="hidden""#),
+    )?;
+    input.set(
+        "book/b.xml",
+        input.text("book/b.xml")?.replace(
+            "</worksheet>",
+            &format!(r#"<picture xmlns:r="{rel}" r:id="bg"/></worksheet>"#),
+        ),
+    )?;
+    input.set(
+        types,
+        input.text(types)?.replace(
+            "</Types>",
+            r#"<Override PartName="/media/b.svg" ContentType="image/svg+xml"/></Types>"#,
+        ),
+    )?;
+    input.add(
+        links,
+        format!(
+            r#"<Relationships xmlns="{ns}">
+        <Relationship Id="bg" Type="{rel}/image" Target="../media/b.svg"/></Relationships>"#
+        ),
+    )?;
+    input.add(
+        image,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>"#.into(),
+    )?;
+    let (package, doc) = crate::Package::open(&input.encode()?)?;
+    let before = doc.snapshot()?;
+    let after = doc.edit(before.version(), |tx| {
+        tx.duplicate(before.model().order()[0])?;
+        Ok(())
+    })?;
+    let bytes = package.encode(&after)?;
+    let stored = Parts::read(&bytes)?;
+    for path in [links, image, "book/b.xml"] {
+        assert_eq!(stored.bytes(path)?, input.bytes(path)?);
+    }
+    assert_eq!(
+        crate::Package::open(&bytes)?
+            .1
+            .snapshot()?
+            .model()
+            .order()
+            .len(),
+        3
+    );
+    Ok(())
+}
+
+#[test]
+fn worksheet_and_shared_strings_only_decode_and_update_the_active_branch() -> Result<()> {
+    let class = Conformance::Strict;
+    let ns = class.sheet();
+    let mc = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+    let skipped = r#"<c r="B1"><f t="array" ref="B1:C1">INDIRECT(A1)</f><v>17</v></c>"#;
+    let chosen = r#"<c r="B1" t="s"><v>0</v></c>"#;
+    for (required, choice, fallback) in [("u", skipped, chosen), ("x", chosen, skipped)] {
+        let row = format!(
+            r#"<mc:AlternateContent xmlns:mc="{mc}" xmlns:u="urn:test" xmlns:x="{ns}">
+        <mc:Choice Requires="{required}">{choice}</mc:Choice>
+        <mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent>"#
+        );
+        let strings = format!(
+            r#"<mc:AlternateContent xmlns:mc="{mc}" xmlns:u="urn:test">
+        <mc:Choice Requires="u"><si><r><t>{REVISED}</t></r></si></mc:Choice>
+        <mc:Fallback><si><t>{ORIGINAL}</t></si></mc:Fallback></mc:AlternateContent>"#
+        );
+        let parts = indexed_book(class, &row, "", &strings)?;
+        let (_, document) = crate::Package::open(&parts.encode()?)?;
+        let initial = document.snapshot()?;
+        let model = initial.model();
+        assert!(model.diagnostics().next().is_none());
+        let Object::Table(table) = model.object(model.order()[0])? else {
+            return Err(Error::InvalidPackage);
+        };
+        assert_eq!(table.cell(0, 1).unwrap().text, ORIGINAL);
+        change(&document, 0, 1)?;
+        let edited = document.snapshot()?;
+        let mut out = parts.clone();
+        write(&Opc::open(&parts)?, model, edited.model(), &mut out)?;
+        assert!(out.text("book/z.xml")?.contains(skipped));
+        assert!(out.text("book/z.xml")?.contains(REVISED));
+        assert_eq!(out.text(STRINGS)?, parts.text(STRINGS)?);
+        let loaded = first_sheet(&out)?;
+        assert_eq!(
+            loaded.object(loaded.order()[0])?,
+            edited.model().object(model.order()[0])?
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn extension_stays_on_an_addressed_cell_and_cannot_be_erased_with_it() -> Result<()> {
+    let marker = r#"<extLst><ext uri="urn:test"><u:k n="7"/></ext></extLst>"#;
+    let cell = format!(r#"<c r="B1" xmlns:u="urn:test" u:key="3"><v>5</v>{marker}</c>"#);
+    let parts = indexed_book(Conformance::Strict, &cell, "", "")?;
+    let (package, document) = crate::Package::open(&parts.encode()?)?;
+    change(&document, 0, 1)?;
+    let edited = document.snapshot()?;
+    let out = Parts::read(&package.encode(&edited)?)?;
+    let xml = out.text("book/z.xml")?;
+    assert!(xml.contains(r#"u:key="3""#));
+    assert!(xml.contains(&format!("</is>{marker}</c>")));
+    let id = edited.model().order()[0];
+    let Object::Table(table) = edited.model().object(id)? else {
+        return Err(Error::InvalidPackage);
+    };
+    let mut new = table.clone();
+    new.remove(0, 1).unwrap();
+    let deleted = document.edit(edited.version(), |tx| tx.replace(id, Object::Table(new)))?;
+    assert_eq!(package.encode(&deleted), Err(Error::Unrepresentable));
+    Ok(())
+}
+
 fn set_styles(parts: &mut Parts, class: Conformance, body: &str) -> Result<()> {
     let ns = class.sheet();
     let rel = class.rel();

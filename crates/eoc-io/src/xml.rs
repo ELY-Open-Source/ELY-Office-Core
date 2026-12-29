@@ -1,3 +1,9 @@
+mod alternate;
+mod mce;
+
+pub(crate) use alternate::sync;
+pub(crate) use mce::{children, parent, selected};
+
 use std::collections::BTreeSet;
 use std::ops::Range;
 
@@ -14,7 +20,7 @@ pub(crate) fn parse(text: &str) -> Result<Document<'_>> {
         nodes_limit: 2_000_000,
         ..ParsingOptions::default()
     };
-    Document::parse_with_options(text, options).map_err(|error| {
+    let doc = Document::parse_with_options(text, options).map_err(|error| {
         use roxmltree::Error::*;
         let pos = error.pos();
         eprintln!("stage=xml row={} column={}", pos.row, pos.col);
@@ -22,7 +28,15 @@ pub(crate) fn parse(text: &str) -> Result<Document<'_>> {
             NodesLimitReached | AttributesLimitReached | NamespacesLimitReached => Error::Limit,
             _ => Error::InvalidXml,
         }
-    })
+    })?;
+    if text.contains("AlternateContent")
+        || text.contains("MustUnderstand")
+        || text.contains("Choice")
+        || text.contains("Fallback")
+    {
+        mce::validate(&doc)?;
+    }
+    Ok(doc)
 }
 
 pub(crate) fn decode_uri(value: &str, out: &mut Vec<u8>) -> Result<()> {

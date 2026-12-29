@@ -6,8 +6,13 @@ use eoc_model::{DiagnosticKind, Drawing, Location, Model, Object, ObjectId, Shap
 use roxmltree::{Document, Node};
 
 use crate::opc::{Builder, Opc};
-use crate::xml::{Edits, escape, parse};
+use crate::xml::{self, Edits, escape, parse};
 use crate::{Conformance, Error, Parts, Result};
+
+pub(crate) mod order;
+#[cfg(test)]
+mod roundtrip;
+mod shapes;
 
 const MIN_OFFSET: i64 = -27_273_042_329_600;
 const MAX_EMU: u64 = 27_273_042_316_900;
@@ -104,7 +109,7 @@ accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="fo
 }
 
 fn child<'a, 'i>(node: Node<'a, 'i>, ns: &str, name: &str) -> Result<Option<Node<'a, 'i>>> {
-    let mut children = node.children().filter(|c| c.has_tag_name((ns, name)));
+    let mut children = xml::children(node).filter(|c| c.has_tag_name((ns, name)));
     let first = children.next();
     if children.next().is_some() {
         return Err(Error::InvalidXml);
@@ -125,7 +130,7 @@ fn paths(book: &Opc<'_>) -> Result<Vec<String>> {
         return Ok(paths);
     };
     let mut ids = BTreeSet::new();
-    for slide in list.children().filter(|n| n.has_tag_name((p, "sldId"))) {
+    for slide in xml::children(list).filter(|n| n.has_tag_name((p, "sldId"))) {
         let id = slide
             .attribute("id")
             .ok_or(Error::InvalidXml)?
@@ -206,7 +211,7 @@ fn placeholder(shape: Node<'_, '_>, p: &str) -> Result<Option<u32>> {
 fn layout_bounds(layout: Node<'_, '_>, class: Conformance) -> Result<BTreeMap<u32, Bounds>> {
     let p = class.presentation();
     let mut positions = BTreeMap::new();
-    for shape in layout.children().filter(|n| n.has_tag_name((p, "sp"))) {
+    for shape in xml::children(layout).filter(|n| n.has_tag_name((p, "sp"))) {
         if let Some(index) = placeholder(shape, p)?
             && let Some(position) = bounds(shape, class)?
             && positions.insert(index, position).is_some()
@@ -218,8 +223,7 @@ fn layout_bounds(layout: Node<'_, '_>, class: Conformance) -> Result<BTreeMap<u3
 }
 
 fn typeface<'a>(properties: Node<'a, '_>, a: &str) -> Option<&'a str> {
-    let mut faces = properties
-        .children()
+    let mut faces = xml::children(properties)
         .filter(|n| {
             n.tag_name().namespace() == Some(a)
                 && matches!(n.tag_name().name(), "latin" | "ea" | "cs" | "sym")
@@ -238,8 +242,7 @@ fn text_with_fonts<'a>(
     fonts: &mut Vec<(Range<usize>, &'a str)>,
 ) -> Result<String> {
     let mut value = String::new();
-    let mut paragraphs = body
-        .children()
+    let mut paragraphs = xml::children(body)
         .filter(|n| n.has_tag_name((a, "p")))
         .peekable();
     if paragraphs.peek().is_none() {
@@ -253,7 +256,7 @@ fn text_with_fonts<'a>(
             .map(|p| child(p, a, "defRPr"))
             .transpose()?
             .flatten();
-        for item in paragraph.children().filter(Node::is_element) {
+        for item in xml::children(paragraph).filter(Node::is_element) {
             let content = if item.has_tag_name((a, "r")) {
                 required(item, a, "t")?
             } else if item.has_tag_name((a, "fld")) {
@@ -268,7 +271,7 @@ fn text_with_fonts<'a>(
                 continue;
             };
             let start = value.len();
-            for part in content.children().filter(Node::is_text) {
+            for part in xml::children(content).filter(Node::is_text) {
                 value.push_str(part.text().ok_or(Error::InvalidXml)?);
             }
             if start < value.len()
@@ -329,10 +332,11 @@ fn diagnose(
     if object.is_none() {
         report(DiagnosticKind::UnsupportedObject, shape)?;
     }
-    for node in shape.descendants().filter(Node::is_element) {
-        if object.is_some()
-            && (node.has_tag_name((MC, "AlternateContent")) || node.has_tag_name((a, "custGeom")))
-        {
+    for node in shape
+        .descendants()
+        .filter(|n| n.is_element() && xml::selected(*n))
+    {
+        if object.is_some() && node.has_tag_name((a, "custGeom")) {
             report(DiagnosticKind::UnsupportedObject, node)?;
         }
         if node.tag_name().namespace() != Some(a) {
@@ -388,7 +392,7 @@ pub(crate) fn read(
             layouts.insert(layout.clone(), layout_bounds(root, book.class)?);
         }
         let part: Arc<str> = Arc::from(path);
-        for shape in slide.children().filter(Node::is_element) {
+        for shape in xml::children(slide).filter(Node::is_element) {
             if shape.has_tag_name((p, "nvGrpSpPr"))
                 || shape.has_tag_name((p, "grpSpPr"))
                 || shape.has_tag_name((p, "extLst"))
@@ -459,7 +463,8 @@ fn insert(
     let p = class.presentation();
     let a = class.drawing();
     if !valid_bounds(position)
-        || slide.children().filter(Node::is_element).any(|n| {
+        || shapes::crosses_choice(slide)
+        || xml::children(slide).filter(Node::is_element).any(|n| {
             !n.has_tag_name((p, "nvGrpSpPr"))
                 && !n.has_tag_name((p, "grpSpPr"))
                 && !n.has_tag_name((p, "extLst"))
@@ -496,16 +501,12 @@ fn text_target<'a, 'i>(
     body: Node<'a, 'i>,
     a: &str,
 ) -> Result<(Node<'a, 'i>, Option<Node<'a, 'i>>)> {
-    let mut paragraphs = body.children().filter(|n| n.has_tag_name((a, "p")));
+    let mut paragraphs = xml::children(body).filter(|n| n.has_tag_name((a, "p")));
     let paragraph = paragraphs.next().ok_or(Error::InvalidXml)?;
-    if paragraphs.next().is_some()
-        || body
-            .descendants()
-            .any(|n| n.has_tag_name((MC, "AlternateContent")))
-    {
+    if paragraphs.next().is_some() {
         return Err(Error::Unrepresentable);
     }
-    let mut runs = paragraph.children().filter(|n| {
+    let mut runs = xml::children(paragraph).filter(|n| {
         n.is_element() && !n.has_tag_name((a, "pPr")) && !n.has_tag_name((a, "endParaRPr"))
     });
     let Some(run) = runs.next() else {
@@ -560,39 +561,63 @@ pub(crate) fn write(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Par
         out.set(path, edits.apply(original)?)?;
         return Ok(());
     }
-    if before.order() != after.order() {
-        return Err(Error::Unrepresentable);
-    }
-    let mut ids = before.order().iter();
+    let mut ids = before.order();
+    let mut pending = after.order();
+    let mut remaining = crate::MAX_EXPANDED_BYTES;
     for path in paths {
         let original = book.xml(&path)?;
         let xml = parse(original)?;
         let slide = tree(&xml, p, "sld")?;
-        let mut edits = Edits::default();
-        let mut changed = false;
-        for shape in slide.children().filter(|n| n.has_tag_name((p, "sp"))) {
-            let Some(body) = child(shape, p, "txBody")? else {
-                continue;
-            };
-            let id = *ids.next().ok_or(Error::Unrepresentable)?;
-            let (old_position, old) = textbox(before, id)?;
-            let (position, value) = textbox(after, id)?;
-            if position != old_position {
-                return Err(Error::Unrepresentable);
+        let mut slots = Vec::new();
+        for shape in xml::children(slide).filter(|n| n.has_tag_name((p, "sp"))) {
+            if let Some(body) = child(shape, p, "txBody")? {
+                slots.push((shape, body));
             }
-            if value != old {
-                if text(body, a)? != old {
+        }
+        let order = order::page(slots.len(), &mut ids, &mut pending, before, after)?;
+        if order.structural || order.entries.iter().any(|item| item.old != item.value) {
+            let mut edits = Edits::default();
+            let used = shapes::check(slide, &slots, &order, book.class)?;
+            let mut free = (1..=u32::MAX).filter(|id| !used.contains(id));
+            order.write(&slots, &mut edits, &mut remaining, |_, item, patch| {
+                let (shape, body) = slots[item.source];
+                if item.copy {
+                    shapes::copy(shape, book.class, free.next().ok_or(Error::Limit)?, patch)?;
+                }
+                if item.value != item.old {
+                    if text(body, a)? != item.old {
+                        return Err(Error::Unrepresentable);
+                    }
+                    update(body, a, item.value, patch)?;
+                }
+                Ok(())
+            })?;
+            let written = edits.apply(original)?;
+            if order.structural {
+                let output = parse(&written)?;
+                let mut targets = xml::children(tree(&output, p, "sld")?)
+                    .filter(|n| n.has_tag_name((p, "sp")))
+                    .filter(|n| xml::children(*n).any(|c| c.has_tag_name((p, "txBody"))));
+                for item in &order.entries {
+                    let source = slots[item.source].0;
+                    let target = targets.next().ok_or(Error::Unrepresentable)?;
+                    if !shapes::links(source, book.class).eq(shapes::links(target, book.class)) {
+                        return Err(Error::Unrepresentable);
+                    }
+                    if item.copy {
+                        for (_, _, id) in shapes::links(source, book.class) {
+                            book.check_copy_link(&path, id)?;
+                        }
+                    }
+                }
+                if targets.next().is_some() {
                     return Err(Error::Unrepresentable);
                 }
-                update(body, a, value, &mut edits)?;
-                changed = true;
             }
-        }
-        if changed {
-            out.set(&path, edits.apply(original)?)?;
+            out.set(&path, written)?;
         }
     }
-    if ids.next().is_some() {
+    if !ids.is_empty() || !pending.is_empty() {
         return Err(Error::Unrepresentable);
     }
     Ok(())

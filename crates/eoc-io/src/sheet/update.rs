@@ -74,7 +74,7 @@ fn dimension(table: &Table) -> String {
     }
 }
 
-fn insert_attr(edits: &mut Edits, node: Node<'_, '_>, attr: String) -> Result<()> {
+pub(super) fn insert_attr(edits: &mut Edits, node: Node<'_, '_>, attr: String) -> Result<()> {
     let range = node.range();
     let source = &node.document().input_text()[range.clone()];
     let at = range.start
@@ -103,8 +103,10 @@ fn replace_cell(
         if cell
             .attributes()
             .any(|a| a.namespace().is_some() || !matches!(a.name(), "r" | "t"))
-            || cell.children().any(|n| {
-                Some(n) != old && !(n.is_text() && n.text().is_some_and(|v| v.trim().is_empty()))
+            || crate::xml::children(cell).any(|n| {
+                n.parent() != Some(cell)
+                    || (Some(n) != old
+                        && !(n.is_text() && n.text().is_some_and(|v| v.trim().is_empty())))
             })
         {
             return Err(Error::Unrepresentable);
@@ -142,7 +144,7 @@ fn replace_cell(
     let value = inline(ns, text)?;
     if let Some(v) = old {
         edits.replace(v.range(), value);
-    } else if let Some(first) = cell.first_element_child() {
+    } else if let Some(first) = crate::xml::children(cell).find(Node::is_element) {
         let pos = first.range().start;
         edits.replace(pos..pos, value);
     } else {
@@ -255,7 +257,10 @@ pub(super) fn table(
             )?;
         }
     }
-    for f in data.descendants().filter(|n| n.has_tag_name((ns, "f"))) {
+    for f in data
+        .descendants()
+        .filter(|n| n.has_tag_name((ns, "f")) && crate::xml::selected(*n))
+    {
         if let Some(range) = f.attribute("ref") {
             check_range(&changes, range, false)?;
         }

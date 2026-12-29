@@ -184,6 +184,13 @@ impl Parts {
         self.files.contains_key(name)
     }
 
+    pub(crate) fn unchanged(&self, other: &Parts, name: &str) -> bool {
+        self.files
+            .get(name)
+            .zip(other.files.get(name))
+            .is_some_and(|(a, b)| Arc::ptr_eq(a, b))
+    }
+
     pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
         self.files.keys().map(String::as_str)
     }
@@ -236,6 +243,11 @@ impl Parts {
         }
         self.files
             .insert(name.to_owned(), Arc::new(Entry::Memory(text.into_bytes())));
+        Ok(())
+    }
+
+    pub(crate) fn remove(&mut self, name: &str) -> Result<()> {
+        self.files.remove(name).ok_or(Error::InvalidPackage)?;
         Ok(())
     }
 

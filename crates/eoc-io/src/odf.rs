@@ -3,6 +3,7 @@ mod slides;
 #[cfg(test)]
 mod tests;
 mod text;
+mod verify;
 mod word;
 
 use std::collections::BTreeSet;
@@ -452,7 +453,7 @@ pub(super) fn write(
     let mut edits = Edits::default();
     match app {
         DocumentApp::Doc => word::write(body, before, after, &mut edits)?,
-        DocumentApp::Table => sheet::write(body, before, after, &mut edits)?,
+        DocumentApp::Table => sheet::write(body, before, after, &mut edits, parts)?,
         DocumentApp::Show => slides::write(body, before, after, &mut edits)?,
     }
     let root = tree.root_element();
@@ -474,5 +475,9 @@ pub(super) fn write(
             .start;
         content.insert_str(at, &format!(r#"xmlns:{prefix}="{LOEXT}" "#));
     }
-    out.set(CONTENT, content)
+    out.set(CONTENT, content)?;
+    if before.order() != after.order() {
+        verify::check(parts, out, app)?;
+    }
+    Ok(())
 }

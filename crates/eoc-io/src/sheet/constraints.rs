@@ -169,23 +169,16 @@ fn report_cell(
             cell
         };
         model.report(DiagnosticKind::UnsupportedObject, Location::Cells(output))?;
-        let value = match f.attribute("t") {
-            None | Some("normal" | "array")
-                if f.first_child()
-                    .is_some_and(|n| n.is_text() && n.next_sibling().is_none()) =>
-            {
-                f.text()
-            }
+        let mut content = crate::xml::children(f);
+        let value = match (f.attribute("t"), content.next(), content.next()) {
+            (None | Some("normal" | "array"), Some(text), None) if text.is_text() => text.text(),
             _ => None,
         };
         formula::report(model, path, f, cell, value, false)?;
         return Ok(());
     }
     let unsupported = match editable_value(node, shared) {
-        Ok(_) => node.children().filter(Node::is_element).any(|child| {
-            child.tag_name().namespace() != node.tag_name().namespace()
-                || !matches!(child.tag_name().name(), "v" | "is")
-        }),
+        Ok(_) => false,
         Err(Error::Unrepresentable) => true,
         Err(error) => return Err(error),
     };

@@ -348,7 +348,7 @@ pub(super) fn read_with_ranges<'a>(
     Ok((text, ranges))
 }
 
-fn content(value: &str, declare: bool) -> Result<String> {
+pub(super) fn content(value: &str, declare: bool) -> Result<String> {
     let ns = if declare {
         format!(r#" xmlns:text="{TEXT}""#)
     } else {

@@ -5,10 +5,12 @@ use eoc_model::{Cell, CellAddress, Model, Object, Table};
 use roxmltree::{Attribute, Node};
 
 use super::{OFFICE, TABLE, TEXT, text, units};
+use crate::sheet::order;
 use crate::xml::{Edits, escape};
-use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, Result};
+use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, Parts, Result};
 
 mod constraints;
+mod structure;
 #[cfg(test)]
 mod tests;
 
@@ -326,9 +328,30 @@ fn editable_paragraph<'a, 'i>(cell: Node<'a, 'i>) -> Result<Option<Node<'a, 'i>>
     {
         return Err(Error::Unrepresentable);
     }
-    let mut children = cell.children().filter(Node::is_element);
-    let p = children.next();
-    if children.next().is_some() || p.is_some_and(|n| !n.has_tag_name((TEXT, "p"))) {
+    let mut p = None;
+    let mut extension = false;
+    for child in cell.children().filter(Node::is_element) {
+        if child.has_tag_name((TEXT, "p")) {
+            if p.replace(child).is_some() {
+                return Err(Error::Unrepresentable);
+            }
+        } else {
+            if !cell.has_attribute(("http://www.w3.org/XML/1998/namespace", "id"))
+                || child.descendants().filter(Node::is_element).any(|node| {
+                    node.tag_name()
+                        .namespace()
+                        .is_none_or(|ns| ns.starts_with("urn:oasis:names:tc:opendocument:"))
+                        || node
+                            .attributes()
+                            .any(|a| matches!(a.name(), "id" | "href" | "ref" | "formula"))
+                })
+            {
+                return Err(Error::Unrepresentable);
+            }
+            extension = true;
+        }
+    }
+    if extension && p.is_none() {
         return Err(Error::Unrepresentable);
     }
     Ok(p)
@@ -339,6 +362,14 @@ fn edit_cell(cell: Node<'_, '_>, value: Option<&str>, edits: &mut Edits) -> Resu
         return Err(Error::Unrepresentable);
     }
     let p = editable_paragraph(cell)?;
+    if value.is_none_or(str::is_empty)
+        && cell
+            .children()
+            .filter(Node::is_element)
+            .any(|n| Some(n) != p)
+    {
+        return Err(Error::Unrepresentable);
+    }
     let kind = cell.attribute_node((OFFICE, "value-type"));
     let stored = cell.attribute_node((OFFICE, "string-value"));
     if let Some(value) = value {
@@ -367,7 +398,8 @@ fn edit_cell(cell: Node<'_, '_>, value: Option<&str>, edits: &mut Edits) -> Resu
 
 fn can_split(node: Node<'_, '_>) -> bool {
     node.descendants().filter(Node::is_element).all(|n| {
-        !n.attributes().any(|a| a.name() == "id")
+        n.attributes()
+            .all(|a| a.name() != "id" && matches!(a.namespace(), Some(TABLE | OFFICE | TEXT)))
             && !n.has_attribute((TABLE, "formula"))
             && matches!(
                 (n.tag_name().namespace(), n.tag_name().name()),
@@ -573,28 +605,52 @@ pub(super) fn write(
     before: &Model,
     after: &Model,
     edits: &mut Edits,
+    parts: &Parts,
 ) -> Result<()> {
-    if before.order() != after.order() {
-        return Err(Error::Unrepresentable);
+    let sheets: Vec<_> = units(body, DocumentApp::Table).collect();
+    if sheets.len() != before.order().len() {
+        return Err(Error::InvalidPackage);
     }
-    let mut sheets = units(body, DocumentApp::Table);
     let mut remaining = MAX_EXPANDED_BYTES;
-    for &id in after.order() {
-        let sheet = sheets.next().ok_or(Error::InvalidPackage)?;
-        let (Object::Table(old), Object::Table(new)) = (before.object(id)?, after.object(id)?)
+    let mut patch = |index: usize, id, edits: &mut Edits| -> Result<()> {
+        let source = before.order()[index];
+        let (Object::Table(old), Object::Table(new)) = (before.object(source)?, after.object(id)?)
         else {
             return Err(Error::Unrepresentable);
         };
+        if after.object_style(id)?.is_some() {
+            return Err(Error::Unrepresentable);
+        }
         remaining = remaining
             .checked_sub(size_of::<Object>())
             .ok_or(Error::Limit)?;
         let changed = changes(old, new, &mut remaining)?;
         if !changed.is_empty() {
-            edit_sheet(sheet, &changed, edits)?;
+            edit_sheet(sheets[index], &changed, edits)?;
         }
+        Ok(())
+    };
+    if before.order() == after.order() {
+        for (index, &id) in after.order().iter().enumerate() {
+            patch(index, id, edits)?;
+        }
+        return Ok(());
     }
-    if sheets.next().is_some() {
-        return Err(Error::InvalidPackage);
-    }
-    Ok(())
+    let sources = order::sources(before, after)?;
+    let unchanged = order::unchanged_positions(before, after)?;
+    let mut names = structure::verify(body, parts, &sheets, &unchanged)?;
+    let replacements = sources.into_iter().zip(after.order()).map(|(index, &id)| {
+        let sheet = sheets[index];
+        let mut local = Edits::default();
+        if before.order()[index] != id {
+            let name = sheet
+                .attribute_node((TABLE, "name"))
+                .ok_or(Error::InvalidPackage)?;
+            let copy = order::copy_name(name.value(), &mut names, usize::MAX)?;
+            set_attribute(sheet, name, escape(&copy)?, &mut local)?;
+        }
+        patch(index, id, &mut local)?;
+        local.apply_node(sheet)
+    });
+    order::rewrite(&sheets, replacements, edits)
 }

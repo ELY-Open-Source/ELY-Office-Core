@@ -1,11 +1,11 @@
-use std::collections::BTreeSet;
 use std::ops::Range;
 use std::sync::Arc;
 
 use eoc_model::{DiagnosticKind, Location, Model, Object, ObjectId};
 use roxmltree::Node;
 
-use super::{CONTENT, DRAW, OFFICE, SVG, TABLE, TEXT, text};
+use super::{CONTENT, DRAW, OFFICE, SVG, TABLE, TEXT, XLINK, text};
+use crate::word::order;
 use crate::xml::Edits;
 use crate::{Error, Result};
 
@@ -82,6 +82,7 @@ pub(super) fn read(
             .ok_or(Error::Limit)?;
         let (value, ranges) = text::read_with_ranges(p, limit, &fonts)?;
         *remaining = limit - value.len();
+        let editable = text::editable(p) || segments(p, &value)?.is_some();
         let id = model.insert(Object::Paragraph(value))?;
         for (bytes, family) in ranges {
             model.record_font(id, bytes, family)?;
@@ -100,12 +101,12 @@ pub(super) fn read(
                 && text::broken_link(node, &targets)
             {
                 model.report(DiagnosticKind::BrokenLink, location(node, Some(id)))?;
-            } else if unsupported(node) {
+            } else if unsupported(node) && !editable {
                 opaque = true;
                 model.report(DiagnosticKind::UnsupportedObject, location(node, Some(id)))?;
             }
         }
-        if !opaque && !text::editable(p) {
+        if !opaque && !editable {
             model.report(DiagnosticKind::UnsupportedObject, location(p, Some(id)))?;
         }
     }
@@ -119,64 +120,235 @@ fn paragraph(model: &Model, id: ObjectId) -> Result<&str> {
     }
 }
 
+fn extension(node: Node<'_, '_>) -> bool {
+    node.is_element()
+        && node.descendants().filter(Node::is_element).all(|part| {
+            !matches!(
+                part.tag_name().namespace(),
+                Some(TEXT | DRAW | TABLE | OFFICE | SVG)
+            ) && part.attributes().all(|a| a.namespace() != Some(XLINK))
+        })
+}
+
+type Segment<'a, 'i> = (Range<usize>, Node<'a, 'i>);
+
+fn segments<'a, 'i>(p: Node<'a, 'i>, value: &str) -> Result<Option<Vec<Segment<'a, 'i>>>> {
+    let mut at = 0usize;
+    let mut spans = Vec::new();
+    for node in p.children() {
+        let rest = value.get(at..).ok_or(Error::InvalidXml)?;
+        let len = if node.is_text() {
+            let raw = node.text().ok_or(Error::InvalidXml)?;
+            if !rest.starts_with(raw) {
+                return Ok(None);
+            }
+            raw.len()
+        } else if node.has_tag_name((TEXT, "span")) && text::editable(node) {
+            let inner = text::read(node, value.len())?;
+            if !rest.starts_with(&inner) {
+                return Ok(None);
+            }
+            inner.len()
+        } else if text::plain(node) {
+            if node.has_tag_name((TEXT, "s")) {
+                node.attribute((TEXT, "c"))
+                    .unwrap_or("1")
+                    .parse()
+                    .map_err(|_| Error::InvalidXml)?
+            } else {
+                1
+            }
+        } else if node.is_comment() || extension(node) {
+            continue;
+        } else {
+            return Ok(None);
+        };
+        let end = at.checked_add(len).ok_or(Error::Limit)?;
+        if len > 0 {
+            spans.try_reserve(1).map_err(|_| Error::Limit)?;
+            spans.push((at..end, node));
+        }
+        at = end;
+    }
+    Ok((at == value.len() && !spans.is_empty()).then_some(spans))
+}
+
+fn update(p: Node<'_, '_>, old: &str, new: &str, edits: &mut Edits) -> Result<()> {
+    if text::editable(p) {
+        return text::set(p, new, edits);
+    }
+    let spans = segments(p, old)?.ok_or(Error::Unrepresentable)?;
+    let (removed, inserted) = eoc_model::text_change(old, new);
+    let mut candidates = spans
+        .into_iter()
+        .filter(|(range, _)| range.start <= removed.start && removed.end <= range.end);
+    let (range, node) = candidates.next().ok_or(Error::Unrepresentable)?;
+    if candidates.next().is_some() {
+        return Err(Error::Unrepresentable);
+    }
+    let value = [
+        &old[range.start..removed.start],
+        inserted,
+        &old[removed.end..range.end],
+    ]
+    .concat();
+    if node.has_tag_name((TEXT, "span")) {
+        text::set(node, &value, edits)
+    } else {
+        edits.replace(node.range(), text::content(&value, true)?);
+        Ok(())
+    }
+}
+
+fn repeatable(p: Node<'_, '_>) -> bool {
+    p.descendants().all(|n| {
+        if text::plain(n) {
+            return true;
+        }
+        (is_paragraph(n) || n.has_tag_name((TEXT, "span")))
+            && n.attributes().all(|a| {
+                a.namespace() == Some(TEXT)
+                    && matches!(a.name(), "style-name" | "class-names" | "outline-level")
+            })
+    })
+}
+
 pub(super) fn write(
     body: Node<'_, '_>,
     before: &Model,
     after: &Model,
     edits: &mut Edits,
 ) -> Result<()> {
-    let old: BTreeSet<_> = before.order().iter().copied().collect();
-    let kept: BTreeSet<_> = after.order().iter().copied().collect();
-    let mut next = after.order().iter().copied().peekable();
-    let mut nodes = units(body);
-    for &id in before.order() {
-        let p = nodes.next().ok_or(Error::InvalidPackage)?;
-        if !kept.contains(&id) {
-            if p.parent_element() != Some(body)
-                || !p.has_tag_name((TEXT, "p"))
-                || p.attributes().len() > 0
-                || !p.children().all(text::plain)
-            {
-                return Err(Error::Unrepresentable);
-            }
-            edits.replace(p.range(), String::new());
-            continue;
-        }
-        while let Some(new_id) = next.next_if(|n| !old.contains(n)) {
-            if p.parent_element() != Some(body) {
-                return Err(Error::Unrepresentable);
-            }
-            let pos = p.range().start;
-            edits.replace(pos..pos, text::paragraph(paragraph(after, new_id)?)?);
-        }
-        if next.next() != Some(id) {
-            return Err(Error::Unrepresentable);
-        }
+    let structural = before.order() != after.order();
+    let nodes = units(body).map(|node| order::SourceParagraph {
+        node,
+        fixed: structural
+            && node.descendants().any(|n| {
+                n.tag_name().namespace() == Some(TEXT)
+                    && !matches!(
+                        n.tag_name().name(),
+                        "p" | "h" | "span" | "s" | "tab" | "line-break"
+                    )
+            }),
+        repeatable: structural && repeatable(node),
+    });
+    order::write(body, None, nodes, before, after, edits, |origin, id| {
         let value = paragraph(after, id)?;
-        if paragraph(before, id)? != value {
-            text::set(p, value, edits)?;
+        let Some((source_id, node)) = origin else {
+            return text::paragraph(value);
+        };
+        let old = paragraph(before, source_id)?;
+        if old == value {
+            return Ok(node.document().input_text()[node.range()].to_owned());
         }
-    }
-    if nodes.next().is_some() {
-        return Err(Error::InvalidPackage);
-    }
-    let mut tail = String::new();
-    for id in next {
-        tail.push_str(&text::paragraph(paragraph(after, id)?)?);
-    }
-    if !tail.is_empty() {
-        edits.append(body, tail)?;
-    }
-    Ok(())
+        let mut local = Edits::default();
+        update(node, old, value, &mut local)?;
+        local.apply_node(node)
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
     use super::*;
-    use crate::odf::{self, STYLE, XLINK};
+    use crate::odf::{self, STYLE};
     use crate::{DocumentApp, OdfVersion, Package};
+
+    #[test]
+    fn editing_and_moving_an_anchored_paragraph_preserves_xml_and_duplicate_style() -> Result<()> {
+        let marked = r#"<text:p x:k='A'>1<x:z x:k="B"/>2</text:p>"#;
+        let styled =
+            r#"<text:p text:style-name="P"><text:span text:style-name="T">12</text:span></text:p>"#;
+        let original = format!("{marked}{styled}<text:p>0</text:p>");
+        let mut parts = odf::blank(DocumentApp::Doc, OdfVersion::V1_4)?;
+        let source = parts.text(CONTENT)?
+            .replace("<office:body>", &format!(
+                r#"<office:automatic-styles xmlns:s="{STYLE}"><s:style s:family="paragraph" s:name="P"/><s:style s:family="text" s:name="T"/></office:automatic-styles><office:body>"#
+            ))
+            .replace("<office:text>", r#"<office:text xmlns:x="urn:x">"#)
+            .replace("<text:p/>", &original);
+        parts.set(CONTENT, source.clone())?;
+        let (package, doc) = Package::open(&parts.encode()?)?;
+        let before = doc.snapshot()?;
+        let ids = before.model().order();
+        let after = doc.edit(before.version(), |tx| {
+            tx.move_to(ids[1], 0)?;
+            tx.replace(ids[0], Object::Paragraph("13".into()))?;
+            let copy = tx.duplicate(ids[1])?;
+            tx.replace(copy, Object::Paragraph("14".into()))?;
+            tx.remove(ids[2])?;
+            Ok(())
+        })?;
+        let (out, reopened) = Package::open(&package.encode(&after)?)?;
+        let expected = [
+            styled,
+            &marked.replace('2', "3"),
+            &styled.replace("12", "14"),
+        ]
+        .concat();
+        assert_eq!(
+            out.part(CONTENT)?,
+            source.replace(&original, &expected).as_bytes()
+        );
+        let snapshot = reopened.snapshot()?;
+        let values = snapshot
+            .model()
+            .order()
+            .iter()
+            .map(|&id| paragraph(snapshot.model(), id))
+            .collect::<Result<Vec<_>>>()?;
+        assert_eq!(values, ["12", "13", "14"]);
+        Ok(())
+    }
+
+    #[test]
+    fn refusing_an_ambiguous_anchor_edit_or_copy_keeps_the_original() -> Result<()> {
+        let mut parts = odf::blank(DocumentApp::Doc, OdfVersion::V1_4)?;
+        let source = parts.text(CONTENT)?.replace(
+            "<text:p/>",
+            r#"<text:p>1<x:z xmlns:x="urn:x"/>2</text:p><text:p xml:id="A">3</text:p>"#,
+        );
+        parts.set(CONTENT, source.clone())?;
+        let (package, doc) = Package::open(&parts.encode()?)?;
+        let initial = doc.snapshot()?;
+        let ids = initial.model().order();
+        for value in ["34", "102"] {
+            let changed = doc.edit(doc.snapshot()?.version(), |tx| {
+                tx.replace(ids[0], Object::Paragraph(value.into()))
+            })?;
+            assert_eq!(package.encode(&changed), Err(Error::Unrepresentable));
+            doc.undo(changed.version())?;
+        }
+        for &id in ids {
+            let copied = doc.edit(doc.snapshot()?.version(), |tx| tx.duplicate(id).map(drop))?;
+            assert_eq!(package.encode(&copied), Err(Error::Unrepresentable));
+            doc.undo(copied.version())?;
+            let deleted = doc.edit(doc.snapshot()?.version(), |tx| tx.remove(id).map(drop))?;
+            assert_eq!(package.encode(&deleted), Err(Error::Unrepresentable));
+            doc.undo(deleted.version())?;
+        }
+        assert_eq!(package.part(CONTENT)?, source.as_bytes());
+        assert!(!doc.is_modified()?);
+        Ok(())
+    }
+
+    #[test]
+    fn a_bookmark_range_protects_its_middle_paragraph_from_structural_edits() -> Result<()> {
+        let mut parts = odf::blank(DocumentApp::Doc, OdfVersion::V1_3)?;
+        let source = parts.text(CONTENT)?.replace(
+            "<text:p/>",
+            r#"<text:p><text:bookmark-start text:name="A"/></text:p><text:p>1</text:p><text:p><text:bookmark-end text:name="A"/></text:p>"#,
+        );
+        parts.set(CONTENT, source.clone())?;
+        let (package, doc) = Package::open(&parts.encode()?)?;
+        let snapshot = doc.snapshot()?;
+        let middle = snapshot.model().order()[1];
+        let changed = doc.edit(snapshot.version(), |tx| tx.duplicate(middle).map(drop))?;
+        assert_eq!(package.encode(&changed), Err(Error::Unrepresentable));
+        assert_eq!(package.part(CONTENT)?, source.as_bytes());
+        Ok(())
+    }
 
     #[test]
     fn protected_nested_paragraph_arrives_with_styles_links_and_unknown_xml() -> Result<()> {

@@ -8,8 +8,13 @@ use eoc_model::{
 use roxmltree::Node;
 
 use super::{CONTENT, DRAW, OFFICE, STYLE, SVG, TABLE, TEXT, text, units};
+use crate::slides::order;
 use crate::xml::Edits;
 use crate::{Bounds, DocumentApp, Error, MAX_EXPANDED_BYTES, Result, textbox};
+
+mod anchors;
+#[cfg(test)]
+mod roundtrip;
 
 pub(super) const PRESENTATION: &str = "urn:oasis:names:tc:opendocument:xmlns:presentation:1.0";
 const ANIM: &str = "urn:oasis:names:tc:opendocument:xmlns:animation:1.0";
@@ -448,22 +453,44 @@ pub(super) fn write(
         let (geometry, value) = textbox(after, *id)?;
         return insert(body, geometry, value, edits);
     }
-    if before.order() != after.order() {
-        return Err(Error::Unrepresentable);
+    let mut ids = before.order();
+    let mut pending = after.order();
+    let mut remaining = MAX_EXPANDED_BYTES;
+    let mut anchors = (ids != pending)
+        .then(|| anchors::References::read(body))
+        .transpose()?;
+    for page in units(body, DocumentApp::Show) {
+        let frames: Vec<_> = boxes(page).collect();
+        let order = order::page(frames.len(), &mut ids, &mut pending, before, after)?;
+        let z = if order.structural {
+            anchors
+                .as_ref()
+                .ok_or(Error::Unrepresentable)?
+                .check(page, &frames, &order)?
+        } else {
+            Vec::new()
+        };
+        order.write(&frames, edits, &mut remaining, |slot, item, patch| {
+            let (frame, container) = frames[item.source];
+            if item.copy {
+                anchors
+                    .as_mut()
+                    .ok_or(Error::Unrepresentable)?
+                    .copy(frame, patch)?;
+            }
+            if !z.is_empty() && z[slot] != z[item.source] {
+                let attr = frame
+                    .attribute_node((DRAW, "z-index"))
+                    .ok_or(Error::Unrepresentable)?;
+                patch.replace(attr.range_value(), z[slot].to_string());
+            }
+            if item.old != item.value {
+                update(frame, container, item.old, item.value, patch)?;
+            }
+            Ok(())
+        })?;
     }
-    let mut frames = units(body, DocumentApp::Show).flat_map(boxes);
-    for &id in before.order() {
-        let (frame, container) = frames.next().ok_or(Error::Unrepresentable)?;
-        let (previous, old) = textbox(before, id)?;
-        let (next, value) = textbox(after, id)?;
-        if previous != next {
-            return Err(Error::Unrepresentable);
-        }
-        if old != value {
-            update(frame, container, old, value, edits)?;
-        }
-    }
-    if frames.next().is_some() {
+    if !ids.is_empty() || !pending.is_empty() {
         return Err(Error::Unrepresentable);
     }
     Ok(())

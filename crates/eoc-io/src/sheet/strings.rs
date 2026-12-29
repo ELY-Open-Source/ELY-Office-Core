@@ -45,7 +45,7 @@ fn unit(value: &str) -> Option<u16> {
     hex_prefix(value.get(..7)?.strip_suffix('_')?)
 }
 
-pub(super) fn decode(mut value: &str) -> Result<String> {
+pub(crate) fn decode(mut value: &str) -> Result<String> {
     let mut text = String::new();
     text.try_reserve_exact(value.len())
         .map_err(|_| Error::Limit)?;
@@ -97,7 +97,7 @@ pub(super) fn encode(text: &str) -> Result<String> {
 
 fn value(node: Node<'_, '_>) -> Result<String> {
     let mut text = String::new();
-    for part in node.children() {
+    for part in xml::children(node) {
         if part.is_element() {
             return Err(Error::InvalidXml);
         }
@@ -246,12 +246,13 @@ pub(super) fn record_fonts(
 fn plain_value(node: Node<'_, '_>) -> bool {
     node.attributes().all(|attr| {
         attr.namespace() == Some("http://www.w3.org/XML/1998/namespace") && attr.name() == "space"
-    }) && node.children().all(|part| part.is_text())
+    }) && node.first_element_child().is_none()
+        && xml::children(node).all(|part| part.is_text())
 }
 
 fn plain_item(item: Node<'_, '_>) -> bool {
     item.attributes().len() == 0
-        && item.children().all(|node| {
+        && xml::children(item).all(|node| {
             (node.is_text() && node.text().is_some_and(|v| v.trim().is_empty()))
                 || (node.has_tag_name("t")
                     && node.tag_name().namespace() == item.tag_name().namespace()
@@ -266,13 +267,36 @@ pub(super) fn editable_value<'a, 'i>(
     if child(cell, "f")?.is_some() || cell.has_attribute("cm") || cell.has_attribute("vm") {
         return Err(Error::Unrepresentable);
     }
-    if let Some(item) = child(cell, "is")? {
+    let item = child(cell, "is")?;
+    let v = child(cell, "v")?;
+    for sibling in xml::children(cell).filter(Node::is_element) {
+        if Some(sibling) == item || Some(sibling) == v {
+            continue;
+        }
+        if !cell.has_attribute("r")
+            || item.or(v).is_none_or(|value| value.parent() != Some(cell))
+            || sibling.parent() != Some(cell)
+            || (sibling.tag_name().namespace() == cell.tag_name().namespace()
+                && !sibling.has_tag_name("extLst"))
+            || sibling
+                .descendants()
+                .filter(|n| n.is_element() && xml::selected(*n))
+                .any(|n| {
+                    n.has_tag_name("f")
+                        || n.attributes().any(|a| {
+                            matches!(a.name(), "id" | "href" | "ref" | "sqref" | "formula")
+                        })
+                })
+        {
+            return Err(Error::Unrepresentable);
+        }
+    }
+    if let Some(item) = item {
         if !plain_item(item) {
             return Err(Error::Unrepresentable);
         }
         return Ok(Some(item));
     }
-    let v = child(cell, "v")?;
     if let Some(v) = v {
         if !plain_value(v) {
             return Err(Error::Unrepresentable);

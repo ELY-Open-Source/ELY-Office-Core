@@ -1,7 +1,7 @@
 mod diagnostics;
 mod fonts;
+pub(crate) mod order;
 
-use std::collections::BTreeMap;
 use std::ops::Range;
 
 use eoc_model::{Model, Object, ObjectId};
@@ -34,7 +34,7 @@ pub(crate) fn read(
     let doc = xml::parse(book.xml(book.main)?)?;
     let body = body(doc.root_element(), book.class)?;
     let w = book.class.word();
-    let index = diagnostics::Index::new(book, body)?;
+    let index = diagnostics::Index::new(book, body, model)?;
     let sheet = book.styles()?;
     let fonts = fonts::Styles::new(sheet.as_ref().map(|doc| doc.root_element()), w);
     let mut total: usize = 0;
@@ -60,20 +60,26 @@ pub(crate) fn read(
     Ok(total)
 }
 
+fn wrapper(node: Node<'_, '_>) -> bool {
+    node.tag_name().namespace()
+        == Some("http://schemas.openxmlformats.org/markup-compatibility/2006")
+        && matches!(
+            node.tag_name().name(),
+            "AlternateContent" | "Choice" | "Fallback"
+        )
+}
+
 fn blocks<'a, 'i>(body: Node<'a, 'i>, w: &'static str) -> impl Iterator<Item = Node<'a, 'i>> {
     body.descendants().skip(1).filter(move |node| {
-        if !node.is_element() {
+        if !node.is_element() || wrapper(*node) || !xml::selected(*node) {
             return false;
         }
-        let mut parent = node.parent_element();
+        let mut parent = xml::parent(*node);
         while let Some(content) = parent.filter(|p| p.has_tag_name((w, "sdtContent"))) {
-            let Some(control) = content
-                .parent_element()
-                .filter(|p| p.has_tag_name((w, "sdt")))
-            else {
+            let Some(control) = xml::parent(content).filter(|p| p.has_tag_name((w, "sdt"))) else {
                 return false;
             };
-            parent = control.parent_element();
+            parent = xml::parent(control);
         }
         parent == Some(body)
     })
@@ -97,9 +103,7 @@ fn body<'a, 'input>(root: Node<'a, 'input>, class: Conformance) -> Result<Node<'
     {
         return Err(Error::InvalidPackage);
     }
-    let mut bodies = root
-        .children()
-        .filter(|node| node.has_tag_name((w, "body")));
+    let mut bodies = xml::children(root).filter(|node| node.has_tag_name((w, "body")));
     let body = bodies.next().ok_or(Error::InvalidPackage)?;
     if bodies.next().is_some() {
         return Err(Error::InvalidPackage);
@@ -132,30 +136,31 @@ fn xml_space(c: char) -> bool {
 
 fn collect<'a, 'input>(p: Node<'a, 'input>, w: &str) -> Result<Paragraph<'a, 'input>> {
     let mut paragraph = Paragraph::default();
-    for run in p.descendants().filter(|n| n.has_tag_name((w, "r"))) {
+    for run in p
+        .descendants()
+        .filter(|n| n.has_tag_name((w, "r")) && xml::selected(*n))
+    {
         let visible = run.ancestors().skip(1).take_while(|n| *n != p).all(|n| {
-            n.tag_name().namespace() == Some(w)
-                && matches!(
-                    n.tag_name().name(),
-                    "hyperlink"
-                        | "ins"
-                        | "moveTo"
-                        | "sdt"
-                        | "sdtContent"
-                        | "fldSimple"
-                        | "smartTag"
-                        | "customXml"
-                        | "dir"
-                        | "bdo"
-                )
+            wrapper(n)
+                || n.tag_name().namespace() == Some(w)
+                    && matches!(
+                        n.tag_name().name(),
+                        "hyperlink"
+                            | "ins"
+                            | "moveTo"
+                            | "sdt"
+                            | "sdtContent"
+                            | "fldSimple"
+                            | "smartTag"
+                            | "customXml"
+                            | "dir"
+                            | "bdo"
+                    )
         });
         if !visible {
             continue;
         }
-        for node in run
-            .children()
-            .filter(|n| n.tag_name().namespace() == Some(w))
-        {
+        for node in xml::children(run).filter(|n| n.tag_name().namespace() == Some(w)) {
             let start = paragraph.text.len();
             match node.tag_name().name() {
                 "t" => {
@@ -231,47 +236,14 @@ fn model_text(model: &Model, id: ObjectId) -> Result<&str> {
     }
 }
 
-fn record_font_runs<'a>(
-    model: &mut Model,
-    id: ObjectId,
-    mut bytes: Range<usize>,
-    family: impl Fn(char) -> Option<&'a str>,
-) -> Result<()> {
-    while !bytes.is_empty() {
-        let text = model_text(model, id)?
-            .get(bytes.clone())
-            .ok_or(Error::InvalidXml)?;
-        let mut chars = text.char_indices();
-        let face = family(chars.next().ok_or(Error::InvalidXml)?.1);
-        let end = bytes.start
-            + chars
-                .find(|&(_, c)| family(c) != face)
-                .map_or(text.len(), |(i, _)| i);
-        if let Some(name) = face.filter(|s| !s.trim().is_empty()) {
-            model.record_font(id, bytes.start..end, name)?;
-        }
-        bytes.start = end;
+fn new_paragraph(prefix: &str, text: &str) -> Result<String> {
+    if text.is_empty() {
+        return Ok(format!("<{prefix}p/>"));
     }
-    Ok(())
-}
-
-fn new_paragraphs(prefix: &str, model: &Model, ids: &[ObjectId]) -> Result<String> {
-    let mut result = String::new();
-    for &id in ids {
-        let text = model_text(model, id)?;
-        if text.is_empty() {
-            result.push_str(&format!("<{prefix}p/>"));
-        } else {
-            let inner = content(prefix, text)?;
-            result.push_str(&format!(
-                "<{prefix}p><{prefix}r>{inner}</{prefix}r></{prefix}p>"
-            ));
-        }
-        if result.len() > MAX_EXPANDED_BYTES {
-            return Err(Error::Limit);
-        }
-    }
-    Ok(result)
+    let inner = content(prefix, text)?;
+    Ok(format!(
+        "<{prefix}p><{prefix}r>{inner}</{prefix}r></{prefix}p>"
+    ))
 }
 
 fn whitespace(node: Node<'_, '_>) -> bool {
@@ -304,23 +276,24 @@ fn simple_run(node: Node<'_, '_>, w: &str) -> bool {
 
 fn fill_empty(p: Node<'_, '_>, w: &str, value: &str, edits: &mut Edits) -> Result<()> {
     let mut run = None;
-    for node in p
-        .children()
-        .filter(|n| n.is_element() && !n.has_tag_name((w, "pPr")))
-    {
+    for node in xml::children(p).filter(|n| n.is_element() && !n.has_tag_name((w, "pPr"))) {
         if run.is_some()
             || !node.has_tag_name((w, "r"))
-            || node
-                .children()
-                .any(|n| n.is_element() && !n.has_tag_name((w, "rPr")))
+            || xml::children(node).any(|n| n.is_element() && !n.has_tag_name((w, "rPr")))
         {
             return Err(Error::Unrepresentable);
         }
         run = Some(node);
     }
     if let Some(r) = run {
+        if r.children().any(wrapper) {
+            return Err(Error::Unrepresentable);
+        }
         edits.append(r, content(&prefix(r, w)?, value)?)
     } else {
+        if p.children().any(wrapper) {
+            return Err(Error::Unrepresentable);
+        }
         let name = prefix(p, w)?;
         let inner = content(&name, value)?;
         edits.append(p, format!("<{name}r>{inner}</{name}r>"))
@@ -365,7 +338,9 @@ fn update(p: Node<'_, '_>, w: &str, old: &str, new: &str, edits: &mut Edits) -> 
     if text != old {
         return Err(Error::InvalidPackage);
     }
-    if p.descendants().any(|n| n.has_tag_name((w, "fldChar"))) {
+    if p.descendants()
+        .any(|n| n.has_tag_name((w, "fldChar")) && xml::selected(n))
+    {
         return Err(Error::Unrepresentable);
     }
     if segments.is_empty() {
@@ -373,6 +348,20 @@ fn update(p: Node<'_, '_>, w: &str, old: &str, new: &str, edits: &mut Edits) -> 
     }
     let (range, inserted) = eoc_model::text_change(old, new);
     let (first, last) = if range.is_empty() {
+        if !p
+            .children()
+            .all(|n| n.has_tag_name((w, "pPr")) || simple_run(n, w))
+            && segments.windows(2).any(|pair| {
+                pair[0].bytes.end == range.start
+                    && pair[1].bytes.start == range.start
+                    && !p.document().input_text()
+                        [pair[0].node.range().end..pair[1].node.range().start]
+                        .trim()
+                        .is_empty()
+            })
+        {
+            return Err(Error::Unrepresentable);
+        }
         let index = segments
             .iter()
             .position(|s| {
@@ -390,14 +379,13 @@ fn update(p: Node<'_, '_>, w: &str, old: &str, new: &str, edits: &mut Edits) -> 
     };
     let start = &segments[first];
     let end = &segments[last];
-    let run = start.node.parent_element().ok_or(Error::InvalidXml)?;
-    let parent = run.parent_element().ok_or(Error::InvalidXml)?;
-    if parent != p && !(parent.has_tag_name((w, "hyperlink")) && parent.parent_element() == Some(p))
-    {
+    let run = xml::parent(start.node).ok_or(Error::InvalidXml)?;
+    let parent = xml::parent(run).ok_or(Error::InvalidXml)?;
+    if parent != p && !(parent.has_tag_name((w, "hyperlink")) && xml::parent(parent) == Some(p)) {
         return Err(Error::Unrepresentable);
     }
     if first != last {
-        let safe = if end.node.parent_element() == Some(run) {
+        let safe = if xml::parent(end.node) == Some(run) {
             run.children()
                 .all(|n| n.has_tag_name((w, "rPr")) || simple_content(n, w))
         } else {
@@ -421,61 +409,100 @@ fn update(p: Node<'_, '_>, w: &str, old: &str, new: &str, edits: &mut Edits) -> 
     Ok(())
 }
 
+fn repeatable(p: Node<'_, '_>, w: &str) -> bool {
+    p.descendants().all(|n| {
+        if n.is_text() {
+            return whitespace(n) || n.parent_element().is_some_and(|a| a.has_tag_name((w, "t")));
+        }
+        if n.tag_name().namespace() != Some(w) {
+            return false;
+        }
+        match n.tag_name().name() {
+            "t" | "br" | "cr" | "tab" | "noBreakHyphen" | "softHyphen" => simple_content(n, w),
+            "p" | "r" | "pPr" | "rPr" => n.attributes().len() == 0,
+            "pStyle" | "rStyle" | "jc" | "b" | "i" | "u" | "bCs" | "iCs" | "color" | "sz"
+            | "szCs" | "strike" | "highlight" | "vertAlign" => n
+                .attributes()
+                .all(|a| a.namespace() == Some(w) && a.name() == "val"),
+            "rFonts" => n.attributes().all(|a| {
+                a.namespace() == Some(w)
+                    && matches!(
+                        a.name(),
+                        "ascii"
+                            | "hAnsi"
+                            | "eastAsia"
+                            | "cs"
+                            | "hint"
+                            | "asciiTheme"
+                            | "hAnsiTheme"
+                            | "eastAsiaTheme"
+                            | "cstheme"
+                    )
+            }),
+            _ => false,
+        }
+    })
+}
+
+fn anchored(p: Node<'_, '_>, w: &str) -> bool {
+    p.descendants().any(|n| {
+        wrapper(n)
+            || (n.tag_name().namespace() == Some(w)
+                && matches!(
+                    n.tag_name().name(),
+                    "sectPr"
+                        | "sdt"
+                        | "fldSimple"
+                        | "commentReference"
+                        | "ins"
+                        | "del"
+                        | "moveFrom"
+                        | "moveTo"
+                ))
+    })
+}
+
 fn encode(source: &str, class: Conformance, before: &Model, after: &Model) -> Result<String> {
     let doc = xml::parse(source)?;
     let body = body(doc.root_element(), class)?;
     let w = class.word();
-    let name = prefix(body, w)?;
     let mut edits = Edits::default();
-    let mut ids = before.order().iter();
-    let order = after.order();
-    let positions: BTreeMap<_, _> = order.iter().enumerate().map(|(i, &id)| (id, i)).collect();
-    let mut cursor = 0;
-    for p in blocks(body, w).filter(|n| n.has_tag_name((w, "p"))) {
-        let &id = ids.next().ok_or(Error::InvalidPackage)?;
-        let Some(&index) = positions.get(&id) else {
-            if p.parent_element() != Some(body)
-                || p.attributes().len() != 0
-                || !p.children().all(|n| simple_run(n, w))
-            {
-                return Err(Error::Unrepresentable);
+    let structural = before.order() != after.order();
+    let nodes = blocks(body, w)
+        .filter(|n| n.has_tag_name((w, "p")))
+        .map(|node| order::SourceParagraph {
+            node,
+            fixed: structural && anchored(node, w),
+            repeatable: structural && repeatable(node, w),
+        });
+    let terminal = xml::children(body).find(|n| n.has_tag_name((w, "sectPr")));
+    order::write(
+        body,
+        terminal,
+        nodes,
+        before,
+        after,
+        &mut edits,
+        |origin, id| {
+            let value = model_text(after, id)?;
+            let Some((source_id, node)) = origin else {
+                return new_paragraph(&prefix(body, w)?, value);
+            };
+            let original = model_text(before, source_id)?;
+            if original == value {
+                return Ok(source[node.range()].to_owned());
             }
-            edits.replace(p.range(), String::new());
-            continue;
-        };
-        let inserted = order.get(cursor..index).ok_or(Error::Unrepresentable)?;
-        if !inserted.is_empty() {
-            if p.parent_element() != Some(body) {
-                return Err(Error::Unrepresentable);
-            }
-            let at = p.range().start;
-            edits.replace(at..at, new_paragraphs(&name, after, inserted)?);
-        }
-        cursor = index + 1;
-        let old = model_text(before, id)?;
-        let new = model_text(after, id)?;
-        if new != old {
-            update(p, w, old, new, &mut edits)?;
-        }
-    }
-    if ids.next().is_some() {
-        return Err(Error::InvalidPackage);
-    }
-    if cursor < order.len() {
-        let tail = new_paragraphs(&name, after, &order[cursor..])?;
-        if let Some(section) = body.children().find(|n| n.has_tag_name((w, "sectPr"))) {
-            let at = section.range().start;
-            edits.replace(at..at, tail);
-        } else {
-            edits.append(body, tail)?;
-        }
-    }
+            let mut local = Edits::default();
+            update(node, w, original, value, &mut local)?;
+            local.apply_node(node)
+        },
+    )?;
     edits.apply(source)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
 
     use eoc_model::{DiagnosticKind, Document, Location, ModelError, Transaction};
 
@@ -513,6 +540,116 @@ mod tests {
             .map(|&id| model_text(&model, id))
             .collect::<Result<Vec<_>>>()?;
         assert_eq!(actual, values);
+        Ok(())
+    }
+
+    #[test]
+    fn paragraph_identity_keeps_extensions_and_clones_only_the_source_style() -> Result<()> {
+        let marked = r#"<w:p x:k='A'><x:z x:k="B"/><w:r><w:t x:q="C">1</w:t></w:r></w:p>"#;
+        let bold = r#"<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>1</w:t></w:r></w:p>"#;
+        let deleted = "<w:p><w:r><w:t>0</w:t></w:r></w:p>";
+        for class in [Strict, Transitional] {
+            let w = class.word();
+            let original = format!("{marked}{bold}{deleted}");
+            let source = format!(
+                r#"<w:document xmlns:w="{w}" xmlns:x="urn:x"><w:body>{original}<w:sectPr/></w:body></w:document>"#
+            );
+            let output = rewrite(&source, class, |tx, ids| {
+                tx.move_to(ids[1], 0)?;
+                tx.replace(ids[0], Object::Paragraph("2".into()))?;
+                let copy = tx.duplicate(ids[1])?;
+                tx.replace(copy, Object::Paragraph("3".into()))?;
+                tx.remove(ids[2])?;
+                Ok(())
+            })?;
+            let expected = [bold, &marked.replace('1', "2"), &bold.replace('1', "3")].concat();
+            assert_eq!(output, source.replace(&original, &expected));
+            check(&output, class, &["1", "2", "3"])?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn losing_an_unknown_attribute_or_crossing_a_bookmark_refuses_output() -> Result<()> {
+        let w = Strict.word();
+        let source = format!(
+            r#"<w:document xmlns:w="{w}" xmlns:x="urn:x"><w:body>
+            <w:p x:k="A"><w:r><w:t>0</w:t></w:r></w:p>
+            <w:p><w:bookmarkStart w:id="1" w:name="A"/><w:r><w:t>1</w:t></w:r><w:bookmarkEnd w:id="1"/></w:p>
+            <w:p><w:hyperlink w:anchor="A"><w:r><w:t>2</w:t></w:r></w:hyperlink></w:p>
+            </w:body></w:document>"#
+        );
+        for index in 0..3 {
+            assert_eq!(
+                rewrite(&source, Strict, |tx, ids| tx
+                    .duplicate(ids[index])
+                    .map(drop)),
+                Err(Error::Unrepresentable)
+            );
+            assert_eq!(
+                rewrite(&source, Strict, |tx, ids| tx.remove(ids[index]).map(drop)),
+                Err(Error::Unrepresentable)
+            );
+        }
+        assert_eq!(
+            rewrite(&source, Strict, |tx, ids| tx.move_to(ids[2], 0)),
+            Err(Error::Unrepresentable)
+        );
+        check(&source, Strict, &["0", "1", "2"])
+    }
+
+    #[test]
+    fn range_across_paragraphs_guards_plain_middle_slots() -> Result<()> {
+        let w = Strict.word();
+        let source = format!(
+            r#"<w:document xmlns:w="{w}"><w:body>
+            <w:p><w:bookmarkStart w:id="1" w:name="A"/></w:p>
+            <w:p><w:r><w:t>1</w:t></w:r></w:p>
+            <w:p><w:bookmarkEnd w:id="1"/></w:p>
+            <w:p><w:r><w:t>2</w:t></w:r></w:p>
+            </w:body></w:document>"#
+        );
+        assert_eq!(
+            rewrite(&source, Strict, |tx, ids| tx.remove(ids[1]).map(drop)),
+            Err(Error::Unrepresentable)
+        );
+        let result = rewrite(&source, Strict, |tx, ids| tx.remove(ids[3]).map(drop))?;
+        check(&result, Strict, &["", "1", ""])
+    }
+
+    #[test]
+    fn only_selected_mc_paragraphs_runs_and_text_are_read_and_patched() -> Result<()> {
+        for class in [Strict, Transitional] {
+            let w = class.word();
+            let source = format!(
+                r#"<w:document xmlns:w="{w}" xmlns:m="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:x="urn:x"><w:body>
+                <m:AlternateContent><m:Choice Requires="w"><w:p><w:r><w:t>1</w:t></w:r></w:p></m:Choice>
+                <m:Fallback><w:p><w:hyperlink w:anchor="Q"><w:r><w:t>7</w:t></w:r></w:hyperlink></w:p></m:Fallback></m:AlternateContent>
+                <w:p><m:AlternateContent><m:Choice Requires="x"><w:r><w:fldChar w:fldCharType="begin"/><w:t>8</w:t></w:r></m:Choice>
+                <m:Fallback><w:r><w:t>2</w:t></w:r></m:Fallback></m:AlternateContent></w:p>
+                <w:p><w:r><m:AlternateContent><m:Choice Requires="w"><w:t>3</w:t></m:Choice>
+                <m:Fallback><w:t>9</w:t></m:Fallback></m:AlternateContent></w:r></w:p>
+                </w:body></w:document>"#
+            );
+            check(&source, class, &["1", "2", "3"])?;
+            assert_eq!(load(&source, class)?.diagnostics().count(), 0);
+            let output = rewrite(&source, class, |tx, ids| {
+                for (&id, value) in ids.iter().zip(["4", "5", "6"]) {
+                    tx.replace(id, Object::Paragraph(value.into()))?;
+                }
+                Ok(())
+            })?;
+            let expected = source
+                .replace(">1<", ">4<")
+                .replace(">2<", ">5<")
+                .replace(">3<", ">6<");
+            assert_eq!(output, expected);
+            check(&output, class, &["4", "5", "6"])?;
+            assert_eq!(
+                rewrite(&source, class, |tx, ids| tx.remove(ids[0]).map(drop)),
+                Err(Error::Unrepresentable)
+            );
+        }
         Ok(())
     }
 
@@ -641,7 +778,7 @@ mod tests {
             let result = rewrite(&source, Strict, |tx, ids| {
                 tx.replace(ids[0], Object::Paragraph(String::new()))
             });
-            if inner.contains("<fldChar") {
+            if inner.contains("<fldChar") || inner.contains("<ins>") {
                 assert!(matches!(
                     result,
                     Err(Error::Model(ModelError::Restricted {
@@ -827,6 +964,7 @@ mod tests {
         read(&Opc::open(&parts)?, 0..3, &mut model, &mut remaining)?;
         let locked = model
             .diagnostics()
+            .filter(|d| d.kind != DiagnosticKind::ProtectedStructure)
             .map(|d| {
                 assert_eq!(d.kind, DiagnosticKind::ProtectedRegion);
                 d.location.object().unwrap()

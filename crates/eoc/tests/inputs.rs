@@ -1,3 +1,28 @@
+#[path = "inputs/odp_order.rs"]
+mod odp_order;
+#[path = "inputs/ods_order.rs"]
+mod ods_order;
+#[path = "inputs/odt_order.rs"]
+mod odt_order;
+#[path = "inputs/opaque_parts.rs"]
+mod opaque_parts;
+#[path = "inputs/sheet_choice.rs"]
+mod sheet_choice;
+#[path = "inputs/sheet_order.rs"]
+mod sheet_order;
+#[path = "inputs/slide_choice.rs"]
+mod slide_choice;
+#[path = "inputs/slide_order.rs"]
+mod slide_order;
+#[path = "inputs/word_choice.rs"]
+mod word_choice;
+#[path = "inputs/word_order.rs"]
+mod word_order;
+#[path = "inputs/word_policy.rs"]
+mod word_policy;
+#[path = "inputs/word_scripts.rs"]
+mod word_scripts;
+
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 
 use eoc::{SaveTarget, Session, Source};
@@ -29,6 +54,35 @@ fn pack(parts: Vec<(&str, String)>) -> Result<Vec<u8>> {
             SimpleFileOptions::default().compression_method(method),
         )?;
         zip.write_all(body.as_bytes())?;
+    }
+    Ok(zip.finish()?.into_inner())
+}
+
+fn with_parts(bytes: &[u8], changes: &[(&str, &[u8])]) -> Result<Vec<u8>> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes))?;
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    zip.set_raw_comment(archive.comment().into())?;
+    for index in 0..archive.len() {
+        let file = archive.by_index(index)?;
+        let name = file.name()?;
+        if let Some((_, data)) = changes.iter().find(|(key, _)| *key == name) {
+            zip.start_file(
+                name,
+                SimpleFileOptions::default().compression_method(file.compression()),
+            )?;
+            zip.write_all(data)?;
+        } else {
+            zip.raw_copy_file(file)?;
+        }
+    }
+    let names = archive
+        .file_names()
+        .collect::<std::result::Result<std::collections::BTreeSet<_>, _>>()?;
+    for &(name, data) in changes {
+        if !names.contains(name) {
+            zip.start_file(name, SimpleFileOptions::default())?;
+            zip.write_all(data)?;
+        }
     }
     Ok(zip.finish()?.into_inner())
 }

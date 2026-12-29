@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
 use crate::{
-    CellAddress, CellRange, ChangeSet, Diagnostic, DiagnosticKind, Location, Model, ModelError,
-    Object, ObjectId, Relation,
+    CellAddress, ChangeSet, Diagnostic, DiagnosticKind, Location, Model, ModelError, Object,
+    ObjectId, Relation,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -21,13 +21,6 @@ impl Diagnostic {
             reason: self.kind,
         }
     }
-}
-
-fn intersects(a: CellRange, b: CellRange) -> bool {
-    a.first_row < b.first_row + b.row_count
-        && b.first_row < a.first_row + a.row_count
-        && a.first_column < b.first_column + b.column_count
-        && b.first_column < a.first_column + a.column_count
 }
 
 impl ChangeSet {
@@ -96,13 +89,24 @@ impl ChangeSet {
 }
 
 impl Model {
-    pub fn capability(&self, id: ObjectId) -> Result<Capability, ModelError> {
+    fn object_restriction(&self, id: ObjectId) -> Result<Option<&Diagnostic>, ModelError> {
         self.entry(id)?;
         let mut changes = ChangeSet::default();
         changes.invalidated.insert(id);
         changes.propagate(&[self]);
+        Ok(self.restriction(self, &changes))
+    }
+
+    pub(super) fn check_copy(&self, id: ObjectId) -> Result<(), ModelError> {
+        if let Some(issue) = self.object_restriction(id)? {
+            return Err(issue.error());
+        }
+        Ok(())
+    }
+
+    pub fn capability(&self, id: ObjectId) -> Result<Capability, ModelError> {
         Ok(self
-            .restriction(self, &changes)
+            .object_restriction(id)?
             .map_or(Capability::Editable, |d| d.level))
     }
 
@@ -133,6 +137,7 @@ impl Model {
                 }
                 match (&issue.kind, &issue.location) {
                     (DiagnosticKind::Loading, _)
+                    | (DiagnosticKind::ProtectedStructure, _)
                     | (DiagnosticKind::UnsupportedObject, Location::Source { .. }) => structural,
                     _ => true,
                 }
@@ -163,7 +168,7 @@ impl Model {
                 if let Relation::Series { values, .. } = relation {
                     if let Some(issues) = self.issues.get(&Some(values.table)) {
                         for issue in issues {
-                            if matches!(issue.location,Location::Cells(area) if !intersects(area,values))
+                            if matches!(issue.location, Location::Cells(area) if !self.ranges_overlap(area, values))
                             {
                                 continue;
                             }

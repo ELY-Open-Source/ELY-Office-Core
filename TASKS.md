@@ -272,7 +272,7 @@
   - 修订实测树 `82db263e`。远端归档 SHA-256 `314feaa45c3ca8617dc397f796bdba95c4ebb16f7f39597e1f688452ce0949ac`。新增 7 项 Rust 测试。Proxmox 重跑前述 14 份场景包、6 种分批编辑、读源并发原例和 32 轮回归，结果相符。
   - 五个目标各核验 30 个测试程序的架构，格式、Clippy、164 项 Python 测试、发行构建和直接导入检查均通过。Windows 的 Rust 1.100.1、1.100.0 各通过工作区 264 项、宿主 19 项。macOS arm64、macOS x86_64（Rosetta）、Linux arm64 和 Linux x86_64 各通过工作区 263 项、宿主 18 项。发行进程在 Windows 三轮各通过 45 项，其他目标各通过 44 项。各目标回放 28 项通过、462 项未验证。Windows 内核 61 项、桌面含内核 109 项验收记录仍未验证。
   - Windows 构建使用 Z 盘。Cargo 检查项目构建目录占用 1,765,147,454 字节。远端测试临时目录已清理。Mac 余约 204 GB，Proxmox 余约 194 GB。Omarchy 独立数据盘余约 376 GB，根分区仍余约 25 GB，构建时系统挂载只读。
-- [ ] 04.04 [L155–164](PRD.md#L155-L164) 实现传递依赖约束、四级能力和并存诊断。验证未知范围禁写、定位、可用操作和保存限制。
+- [x] 04.04 [L155–164](PRD.md#L155-L164) 实现传递依赖约束、四级能力和并存诊断。验证未知范围禁写、定位、可用操作和保存限制。
   - [模型权限](crates/eoc-model/src/capability.rs)按可编辑、保留、只读、拒绝递增。对象查询检查整体。单元格查询检查局部。事务按实际差异取前后两份模型中最严格的约束。先沿反向引用计算受影响对象，再查它们依赖的目标。按对象 ID 去重，连接线成环时也终止。图表按系列范围核对，合并区按修改前后覆盖的地址核对。样式变更核对受继承影响的对象和单元格。
   - 提交编辑、撤销、重做和计算结果时先校验。拒绝时保留原修订和历史。[分批加载](crates/eoc-model/src/document/loader.rs)把诊断和字体范围并入原始模型、当前快照、保存点和历史。只解除本次已完成的加载限制。提前受理的局部编辑保持不变。加载中禁止改变文档结构、文本框几何、单元格样式和合并范围。整篇检查、计算、编码和确认保存点分别核验条件。
   - [诊断](crates/eoc-model/src/diagnostics.rs)同时记录类型、位置、影响、级别、可执行操作和保存限制。按文档、对象 ID、单元格范围、当前文字或原始部件定位。字节范围左闭右开。可按返回项定位、读取原部件、检查依赖、核对字体覆盖或请求后续正文。宿主按 PRD L498 本地化。日志只记录阶段、修订和结构化错误。
@@ -292,7 +292,20 @@
   - Windows 构建和缓存使用 Z 盘。关闭增量编译。Cargo 检查项目构建目录占用 1,984,663,593 字节，上限 2 GiB。未认定共享盘改名问题已解决。
   - 前项 `006dd00e` 的 [GitHub CI](https://github.com/ELY-Open-Source/ELY-Office-Core/actions/runs/52565729752) 四个目标通过。macOS arm64 两次因托管运行器容量不足取消。仅重跑该作业，送审前仍排队。上述 Mac 结果来自独立机器。
   - 首轮审查发现四项待复现。图表系列引用未纳入合并区。DOCX 的整篇保护未限制例外段外的新增段落。修订文字允许提交但无法编码。跨文字系统替换后，已声明的字体与重开结果不同。
-- [ ] 04.05 [L165–168](PRD.md#L165-L168) 合并未知 XML、扩展与备用表示。保留包关系、隐藏对象和二进制。验证编辑、重排、复制、删除及锚点丢失。
+  - 04.04 首轮四项已修复并加回归。[图表](crates/eoc-model/src/changes.rs)按合并跨度核对系列引用、保护区和实际编辑，检查改入改出、覆盖地址、相邻合并及失败回滚。副本与原件的引用、样式、诊断和继承约束分别检查。
+  - [DOCX](crates/eoc-io/src/word/diagnostics.rs)把整篇结构保护与可编辑例外分开。覆盖空正文、段尾追加、删除、例外编辑和重开。活动修订文字按段保留。未受影响的链接段可以编辑。[字体](crates/eoc-io/src/word/fonts.rs)保留声明区间，按当前文字的文字系统重新选择。两类 OOXML 均验证跨文字系统替换、局部混排、清空重填、撤销重做与重开。四项等待集中复审。
+  - 04.03 的 [CI 第三次运行](https://github.com/ELY-Open-Source/ELY-Office-Core/actions/runs/52565729752)已查到五个目标全部通过。
+- [x] 04.05 [L165–168](PRD.md#L165-L168) 合并未知 XML、扩展与备用表示。保留包关系、隐藏对象和二进制。验证编辑、重排、复制、删除及锚点丢失。
+  - [模型](crates/eoc-model/src/lib.rs)为副本分配独立对象 ID，保留最初来源。复制后分别编辑、重排、删除原件与中间副本，撤销和重做均按各自 ID。已删除的根来源只用于查询和写回锚点。
+  - [OOXML 兼容分支](crates/eoc-io/src/xml/mce.rs)按声明选择首个可处理的 Choice，否则取 Fallback 或空。只呈现活动内容。检查未绑定前缀、分支位置、顺序、嵌套和 MustUnderstand。参考 [MC 处理](https://learn.microsoft.com/en-us/office/open-xml/general/introduction-to-markup-compatibility)及 [Choice](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.alternatecontentchoice?view=openxml-3.0.1)。
+  - [同步](crates/eoc-io/src/xml/alternate.rs)先重放已修改的活动分支，核对原始字节和祖先锚点，再按结构、旧值、形状标识、关系、单元格地址与类型同步备用分支的文字、数值和必要的空格标记。不能证明两者对应时拒绝编码。未涉及的非同构分支原样保留。
+  - [OPC](crates/eoc-io/src/opc/verify.rs)核对内容类型、关系、目标、未涉及的部件和既有断链状态。DOCX 和 ODT 按段落 ID 保留可定位扩展。跨越域、书签、批注、无稳定边界或不能确定复制安全时停止结构写入。独立编辑核对原始引用和标识。
+  - XLSX 和 ODS 按表 ID 保留名称、路径、可见性和关系。复制表分配新名称与标识。检查图表、定义名称、透视来源、公式与隐藏表。不能证明入边和出边仍有效则拒绝。依据 [MS-OI29500 §2.1.578](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/ebf12ea5-2bb4-4af5-ab26-563f22d3f895)、[工作表来源](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.spreadsheet.worksheetsource?view=openxml-3.0.1)和 [ODF 1.4 第三部分](https://docs.oasis-open.org/office/OpenDocument/v1.4/os/part3-schema/OpenDocument-v1.4-os-part3-schema.html)。
+  - PPTX 和 ODP 同页文本框按稳定 ID 编辑、重排、复制和删除。保留隐藏属性、样式和无关图层。核对连接线、动画、批注、跨页链接和扩展锚点。结构写入不跨页、不跨不明确的兼容分支。参考 [MS-ODRAWXML](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-odrawxml/145d263b-da8a-4cad-b076-1e51a9d149bf)和 [MS-PPTX](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-pptx/161bc2c9-98fc-46b7-852b-ba7ee77e2e54)。
+  - 集成测试发现文本框复制增加链接使用次数会被全页计数拒绝。现按目标文本框与原件或副本来源逐条比对，复制前查目标。测试覆盖复制带外链的隐藏对象、缺少关系、缺少目标、删除最后一次使用和撤销。关系部件不随形状删除。
+  - [实际包测试](crates/eoc/tests/inputs/opaque_parts.rs)对六种格式共 18 种原生组合加入二进制和自定义属性。编辑、编码和重开后逐项比对未触及部件的解包字节。支持范围为已接入的段落、工作表和同页文本框。各专项对象随 §5–8 接入后复验。
+  - 2026-12-29。04.04 修订和 04.05 合并实测树 `48de3108`。远端包 SHA-256 `5df4ef2e4f1bcd7abdaf3ca8d011e9adc51b1e051d96e8c592e82825a7920928`。五目标均使用 huacnlee/cargo，格式、Clippy、32 个测试程序架构、164 项 Python 测试、发行构建和直接导入检查通过。Windows x86_64 两版 Rust 1.100.1、1.100.0 各通过工作区 376 项、宿主 19 项。发行进程三轮各 45 项通过，通信错误为 0。macOS arm64、macOS x86_64（Rosetta）、Linux arm64、Linux x86_64 各通过工作区 375 项、宿主 18 项、发行进程 44 项。
+  - 五目标各回放 490 项，28 项通过、462 项未接入。验收记录未验证，内核缺 61 项、桌面含内核缺 109 项。临时包及远端构建目录已清理。Mac 余约 201 GB，Proxmox 约 181 GB。Omarchy 数据盘约 376 GB，原根分区约 25 GB，构建时系统挂载只读。未执行桌面替换。
 - [ ] 04.06 [L169–169](PRD.md#L169-L169) 读写 ElyShow ZIP 尾注释，按稳定页 ID 绑定。验证重排撤销、第三方注释、损坏、冲突和容量。08.01 复验真实页面变更与撤销。
 - [ ] 04.07 [L170–171](PRD.md#L170-L171) 验证无修改原路径免写、另存新文件及逐部件比对。跨格式生成差异，拒绝未确认的有损输出。09.02、09.03 复验真实文件提交。
 - [ ] 04.08 [L172–173](PRD.md#L172-L173) 隔离主动内容与外部链接。验证缓存、授权更新、撤销、递归去宏副本及无法证明完整时拒绝。

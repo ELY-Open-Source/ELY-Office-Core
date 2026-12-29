@@ -422,6 +422,91 @@ fn protected_spans_cover_merged_anchors_before_and_after_replacement() -> Result
 }
 
 #[test]
+fn series_retargets_check_both_ends_of_horizontal_and_vertical_merges() -> Result<(), ModelError> {
+    for (row, column) in [(0, 2), (2, 0)] {
+        for protect_anchor in [false, true] {
+            for old in [false, true] {
+                let mut model = Model::default();
+                let mut grid = Table::new(4, 4).unwrap();
+                let span = Cell {
+                    row_span: row + 1,
+                    column_span: column + 1,
+                    ..Cell::default()
+                };
+                grid.set(0, 0, span.clone()).unwrap();
+                grid.set(1, 1, span).unwrap();
+                let table = model.insert(Object::Table(grid))?;
+                let area = |first_row, first_column| CellRange {
+                    table,
+                    first_row,
+                    first_column,
+                    row_count: 1,
+                    column_count: 1,
+                };
+                let (locked, shared) = if protect_anchor {
+                    (area(0, 0), area(row, column))
+                } else {
+                    (area(row, column), area(0, 0))
+                };
+                model.report(DiagnosticKind::ProtectedRegion, Location::Cells(locked))?;
+                let chart = |values| {
+                    Object::Chart(Chart {
+                        title: String::new(),
+                        series: vec![Series {
+                            name: String::new(),
+                            kind: ChartKind::Bar,
+                            values,
+                        }],
+                    })
+                };
+                let free = area(row + 1, column + 1);
+                let id = model.insert(chart(if old { shared } else { free }))?;
+                let other = model.insert(paragraph("0"))?;
+                let doc = Document::new(model)?;
+                let start = doc.snapshot()?;
+                let covered = CellAddress {
+                    table,
+                    row: row / 2,
+                    column: column / 2,
+                };
+                assert_eq!(
+                    start.model().cell_capability(covered)?,
+                    Capability::ReadOnly
+                );
+                assert_eq!(
+                    start.model().capability(id)?,
+                    if old {
+                        Capability::ReadOnly
+                    } else {
+                        Capability::Editable
+                    }
+                );
+                let change = doc.edit(start.version(), |tx| {
+                    tx.replace(other, paragraph("1"))?;
+                    tx.replace(id, chart(if old { free } else { shared }))
+                });
+                assert_eq!(
+                    change.err(),
+                    Some(ModelError::Restricted {
+                        object: Some(table),
+                        level: Capability::ReadOnly,
+                        reason: DiagnosticKind::ProtectedRegion,
+                    })
+                );
+                let live = doc.snapshot()?;
+                assert_eq!(live.version(), start.version());
+                assert_eq!(live.model().object(other)?, &paragraph("0"));
+                assert!(!doc.is_modified()?);
+                if !old {
+                    doc.edit(start.version(), |tx| tx.replace(id, chart(area(1, 1))))?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn final_empty_batch_releases_only_loading_on_every_history_entry() -> Result<(), ModelError> {
     let mut m = Model::default();
     let id = m.insert(paragraph("0"))?;

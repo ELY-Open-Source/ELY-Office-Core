@@ -1,9 +1,11 @@
 mod constraints;
 pub(crate) mod formula;
+pub(crate) mod order;
 mod strings;
 #[cfg(test)]
 mod tests;
 mod update;
+mod workbook;
 
 use std::cell::OnceCell;
 use std::collections::BTreeSet;
@@ -14,11 +16,13 @@ use roxmltree::{Document, Node};
 
 use crate::opc::{Builder, Opc};
 use crate::{Conformance, Error, MAX_EXPANDED_BYTES, Parts, Result, xml};
+pub(crate) use strings::decode as decode_name;
 use strings::{cell_text, shared_strings, shared_value};
 
 const ROWS: u32 = 1_048_576;
 const COLUMNS: u32 = 16_384;
-const WORKSHEET: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml";
+pub(crate) const WORKSHEET: &str =
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml";
 
 pub(crate) fn blank(b: &mut Builder) -> Result<()> {
     let main = "xl/workbook.xml";
@@ -45,8 +49,7 @@ fn children<'a, 'i>(
     name: &'static str,
 ) -> impl Iterator<Item = Node<'a, 'i>> {
     let namespace = parent.tag_name().namespace();
-    parent
-        .children()
+    xml::children(parent)
         .filter(move |child| child.has_tag_name(name) && child.tag_name().namespace() == namespace)
 }
 
@@ -67,7 +70,7 @@ fn root<'a, 'i>(doc: &'a Document<'i>, ns: &str, name: &str) -> Result<Node<'a, 
     Ok(node)
 }
 
-fn worksheets<'a>(book: &Opc<'a>) -> Result<(Document<'a>, Vec<String>)> {
+pub(crate) fn worksheets<'a>(book: &Opc<'a>) -> Result<(Document<'a>, Vec<String>)> {
     let doc = xml::parse(book.xml(book.main)?)?;
     let workbook = root(&doc, book.class.sheet(), "workbook")?;
     let sheets = child(workbook, "sheets")?.ok_or(Error::InvalidXml)?;
@@ -274,8 +277,8 @@ pub(crate) fn read_range(
 }
 
 pub(crate) fn write(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Parts) -> Result<()> {
-    let (_, paths) = worksheets(book)?;
-    if before.order() != after.order() || paths.len() != before.order().len() {
+    let (main, paths) = worksheets(book)?;
+    if paths.len() != before.order().len() {
         return Err(Error::Unrepresentable);
     }
     let ns = book.class.sheet();
@@ -286,9 +289,26 @@ pub(crate) fn write(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Par
         .transpose()?;
     let shared = shared_strings(strings.as_ref(), ns)?;
     let mut counts_changed = false;
+    let structural = before.order() != after.order();
+    let destinations = if structural {
+        workbook::rewrite(
+            book,
+            main.root_element(),
+            &paths,
+            before,
+            after,
+            out,
+            &mut counts_changed,
+        )?
+    } else {
+        paths.iter().cloned().enumerate().collect()
+    };
     let mut remaining = MAX_EXPANDED_BYTES;
-    for (path, &id) in paths.iter().zip(before.order()) {
-        let (Object::Table(old), Object::Table(new)) = (before.object(id)?, after.object(id)?)
+    let mut bytes_left = MAX_EXPANDED_BYTES;
+    for ((index, path), &id) in destinations.iter().zip(after.order()) {
+        let source_id = before.order()[*index];
+        let (Object::Table(old), Object::Table(new)) =
+            (before.object(source_id)?, after.object(id)?)
         else {
             return Err(Error::Unrepresentable);
         };
@@ -301,10 +321,24 @@ pub(crate) fn write(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Par
                 .and_then(|v| v.checked_sub(cell.text.len()))
                 .ok_or(Error::Limit)?;
         }
-        if old != new {
-            let (xml, changed) = update::table(book.xml(path)?, ns, old, new, &shared)?;
-            out.set(path, xml)?;
-            counts_changed |= changed;
+        if old != new || source_id != id {
+            let original = book.xml(&paths[*index])?;
+            let mut xml = if old != new {
+                let (changed, strings_changed) = update::table(original, ns, old, new, &shared)?;
+                counts_changed |= strings_changed;
+                changed
+            } else {
+                original.to_owned()
+            };
+            if source_id != id {
+                xml = workbook::clear_selection(xml, ns)?;
+            }
+            bytes_left = bytes_left.checked_sub(xml.len()).ok_or(Error::Limit)?;
+            if source_id == id {
+                out.set(path, xml)?;
+            } else {
+                out.add(path, xml)?;
+            }
         }
     }
     if counts_changed && let (Some(path), Some(strings)) = (source, strings) {

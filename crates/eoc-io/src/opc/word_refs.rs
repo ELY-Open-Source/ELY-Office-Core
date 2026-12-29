@@ -1,0 +1,159 @@
+use std::collections::BTreeMap;
+
+use roxmltree::Node;
+
+use super::Opc;
+use crate::xml::{children, parent, parse, selected};
+use crate::{Error, Parts, Result};
+
+#[derive(PartialEq, Eq)]
+struct Mark<'a> {
+    name: &'a str,
+    parent: Option<&'a str>,
+    paragraph: usize,
+    attributes: Vec<(Option<&'a str>, &'a str, &'a str)>,
+    instruction: Option<&'a str>,
+}
+
+#[derive(Default, PartialEq, Eq)]
+struct References<'a> {
+    marks: Vec<Mark<'a>>,
+    spans: Vec<&'a str>,
+    paragraph_ids: Vec<(&'a str, &'a str)>,
+}
+
+fn range(name: &str) -> Option<(&str, bool)> {
+    let key = name
+        .strip_suffix("Start")
+        .or_else(|| name.strip_suffix("End"))?;
+    (matches!(key, "bookmark" | "perm") || key.ends_with("Range"))
+        .then_some((key, name.ends_with("Start")))
+}
+
+fn reference(node: Node<'_, '_>, w: &str) -> bool {
+    let name = node.tag_name().name();
+    matches!(
+        name,
+        "commentReference"
+            | "footnoteReference"
+            | "endnoteReference"
+            | "annotationRef"
+            | "footnoteRef"
+            | "endnoteRef"
+            | "numPr"
+            | "numId"
+            | "ilvl"
+            | "numIdMacAtCleanup"
+            | "numberingChange"
+            | "hyperlink"
+            | "fldChar"
+            | "fldSimple"
+            | "instrText"
+            | "delInstrText"
+            | "subDoc"
+            | "altChunk"
+            | "headerReference"
+            | "footerReference"
+            | "id"
+            | "proofErr"
+            | "dataBinding"
+            | "footnote"
+            | "endnote"
+            | "comment"
+    ) || node.has_attribute((w, "id"))
+        || node.has_attribute((w, "anchor"))
+}
+
+fn collect<'a>(root: Node<'a, '_>, w: &str) -> Result<References<'a>> {
+    let body = children(root)
+        .find(|n| n.has_tag_name((w, "body")))
+        .ok_or(Error::Unrepresentable)?;
+    let mut refs = References::default();
+    let mut starts = BTreeMap::<_, Vec<usize>>::new();
+    let mut fields = Vec::new();
+    let mut spans = Vec::new();
+    let mut previous = None;
+    let mut paragraph = 0;
+    for node in body
+        .descendants()
+        .filter(|n| n.tag_name().namespace() == Some(w) && selected(*n))
+    {
+        let name = node.tag_name().name();
+        if name == "p" {
+            for attribute in node
+                .attributes()
+                .filter(|a| matches!(a.name(), "paraId" | "textId"))
+            {
+                refs.paragraph_ids
+                    .push((attribute.name(), attribute.value()));
+            }
+        }
+        let start = if let Some((kind, opening)) = range(name) {
+            let stack = starts.entry((kind, node.attribute((w, "id")))).or_default();
+            if opening {
+                stack.push(node.range().start);
+                None
+            } else {
+                stack.pop()
+            }
+        } else if name == "fldChar" {
+            match node.attribute((w, "fldCharType")) {
+                Some("begin") => {
+                    fields.push(node.range().start);
+                    None
+                }
+                Some("end") => fields.pop(),
+                _ => None,
+            }
+        } else if reference(node, w) {
+            None
+        } else {
+            continue;
+        };
+        if let Some(start) = start {
+            spans.push(start..node.range().end);
+        }
+        let owner = node.ancestors().find(|n| n.has_tag_name((w, "p")));
+        if owner != previous {
+            paragraph += 1;
+            previous = owner;
+        }
+        refs.marks.push(Mark {
+            name,
+            parent: parent(node).map(|p| p.tag_name().name()),
+            paragraph,
+            attributes: node
+                .attributes()
+                .map(|a| (a.namespace(), a.name(), a.value()))
+                .collect(),
+            instruction: match name {
+                "instrText" | "delInstrText" => node.text(),
+                _ => None,
+            },
+        });
+    }
+    refs.paragraph_ids.sort_unstable();
+    spans.sort_unstable_by_key(|s| s.start);
+    let source = root.document().input_text();
+    let mut end = 0;
+    for span in spans {
+        if span.end > end {
+            refs.spans.push(&source[span.start.max(end)..span.end]);
+            end = span.end;
+        }
+    }
+    Ok(refs)
+}
+
+pub(super) fn check(book: &Opc<'_>, out: &Parts) -> Result<()> {
+    let w = book.class.word();
+    let before = parse(book.xml(book.main)?)?;
+    let after = parse(out.text(book.main)?)?;
+    if collect(before.root_element(), w)? != collect(after.root_element(), w)? {
+        return Err(Error::Unrepresentable);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

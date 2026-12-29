@@ -25,10 +25,7 @@ fn protected(book: &Opc<'_>) -> Result<bool> {
     if !root.has_tag_name((w, "settings")) {
         return Err(Error::InvalidPackage);
     }
-    for rule in root
-        .children()
-        .filter(|n| n.has_tag_name((w, "documentProtection")))
-    {
+    for rule in xml::children(root).filter(|n| n.has_tag_name((w, "documentProtection"))) {
         match rule.attribute((w, "enforcement")) {
             None | Some("false" | "0" | "off") => continue,
             Some("true" | "1" | "on") => {}
@@ -45,10 +42,9 @@ fn protected(book: &Opc<'_>) -> Result<bool> {
 
 fn locked(node: Node<'_, '_>, w: &str) -> bool {
     node.has_tag_name((w, "sdt"))
-        && node
-            .children()
+        && xml::children(node)
             .filter(|n| n.has_tag_name((w, "sdtPr")))
-            .flat_map(|p| p.children())
+            .flat_map(xml::children)
             .any(|n| {
                 n.has_tag_name((w, "lock"))
                     && matches!(
@@ -75,14 +71,35 @@ fn unsupported(node: Node<'_, '_>, w: &str) -> bool {
         )
 }
 
+fn independent_metadata(node: Node<'_, '_>, w: &str, rel: &str) -> bool {
+    node.tag_name()
+        .namespace()
+        .is_some_and(|ns| ns != w && ns != rel)
+        && xml::children(node).all(super::whitespace)
+        && node.attributes().all(|attr| {
+            attr.namespace()
+                .is_none_or(|ns| Some(ns) == node.tag_name().namespace())
+                && !matches!(
+                    attr.name(),
+                    "id" | "ref" | "href" | "link" | "embed" | "target"
+                )
+        })
+}
+
 impl<'a> Index<'a> {
-    pub(super) fn new(book: &Opc<'_>, body: Node<'a, '_>) -> Result<Self> {
+    pub(super) fn new(book: &Opc<'_>, body: Node<'a, '_>, model: &mut Model) -> Result<Self> {
         let w = book.class.word();
         let protected = protected(book)?;
+        if protected {
+            model.report(DiagnosticKind::ProtectedStructure, Location::Document)?;
+        }
         let mut bookmarks = BTreeSet::new();
         let mut permissions = BTreeMap::new();
         let mut exceptions = Vec::new();
-        for n in body.descendants().filter(Node::is_element) {
+        for n in body
+            .descendants()
+            .filter(|n| n.is_element() && xml::selected(*n))
+        {
             if n.has_tag_name((w, "bookmarkStart"))
                 && let Some(name) = n.attribute((w, "name")).filter(|s| !s.is_empty())
             {
@@ -151,8 +168,12 @@ impl<'a> Index<'a> {
         {
             self.report(model, DiagnosticKind::ProtectedRegion, p, Some(id))?;
         }
-        for node in p.descendants().skip(1).filter(Node::is_element) {
-            let Some(parent) = node.parent_element() else {
+        for node in p
+            .descendants()
+            .skip(1)
+            .filter(|n| n.is_element() && !super::wrapper(*n) && xml::selected(*n))
+        {
+            let Some(parent) = xml::parent(node) else {
                 continue;
             };
             if parent.tag_name().namespace() != Some(w)
@@ -178,8 +199,24 @@ impl<'a> Index<'a> {
                 }
             } else if locked(node, w) {
                 self.report(model, DiagnosticKind::ProtectedRegion, node, Some(id))?;
+            } else if node.tag_name().namespace() == Some(w)
+                && matches!(
+                    node.tag_name().name(),
+                    "ins" | "moveTo" | "del" | "moveFrom"
+                )
+                && node
+                    .descendants()
+                    .any(|n| n.has_tag_name((w, "r")) && xml::selected(n))
+            {
+                self.report(model, DiagnosticKind::UnsupportedObject, node, Some(id))?;
             } else if unsupported(node, w) {
-                let anchored = parent != p || node.descendants().any(|n| n.has_tag_name((w, "r")));
+                if parent == p && independent_metadata(node, w, book.class.rel()) {
+                    continue;
+                }
+                let anchored = parent != p
+                    || node
+                        .descendants()
+                        .any(|n| n.has_tag_name((w, "r")) && xml::selected(n));
                 self.report(
                     model,
                     DiagnosticKind::UnsupportedObject,

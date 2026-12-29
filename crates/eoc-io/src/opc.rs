@@ -1,4 +1,8 @@
 pub(crate) mod relationship;
+mod sheet_refs;
+mod slide_refs;
+mod verify;
+mod word_refs;
 
 use std::collections::BTreeMap;
 
@@ -115,7 +119,7 @@ pub(super) fn blank(app: DocumentApp, class: Conformance) -> Result<Parts> {
     Ok(b.parts)
 }
 
-fn override_xml(name: &str, content: &str) -> Result<String> {
+pub(crate) fn override_xml(name: &str, content: &str) -> Result<String> {
     Ok(format!(
         r#"<Override xmlns="{NS}" PartName="/{}" ContentType="{}"/>"#,
         escape(name)?,
@@ -245,6 +249,15 @@ impl<'a> Opc<'a> {
         link.target.strip_prefix('#')
     }
 
+    pub(crate) fn check_copy_link(&self, from: &str, id: &str) -> Result<()> {
+        self.links
+            .get(from)
+            .and_then(|links| links.get(id))
+            .filter(|link| !link.broken_link(from, self.parts))
+            .map(|_| ())
+            .ok_or(Error::Unrepresentable)
+    }
+
     pub(crate) fn broken_link(&self, from: &str, id: &str) -> bool {
         self.links
             .get(from)
@@ -283,7 +296,10 @@ impl<'a> Opc<'a> {
 
     pub(crate) fn load_images(&self, from: &str, root: Node<'_, '_>) -> Result<()> {
         let links = self.links.get(from);
-        for node in root.descendants().filter(Node::is_element) {
+        for node in root
+            .descendants()
+            .filter(|n| n.is_element() && crate::xml::selected(*n))
+        {
             let background = node.has_tag_name((self.class.sheet(), "picture"));
             if background
                 && node
@@ -384,6 +400,37 @@ impl<'a> Opc<'a> {
             DocumentApp::Doc => word::write(self, before, after, out),
             DocumentApp::Table => sheet::write(self, before, after, out),
             DocumentApp::Show => slides::write(self, before, after, out),
+        }?;
+        let changed: Vec<_> = self
+            .parts
+            .names()
+            .filter(|name| {
+                out.contains(name)
+                    && !self.parts.unchanged(out, name)
+                    && *name != TYPES
+                    && !name.ends_with(".rels")
+            })
+            .collect();
+        for name in changed {
+            let original = self.parts.text(name)?;
+            let updated = out.text(name)?;
+            if (original.contains("AlternateContent") || updated.contains("AlternateContent"))
+                && let Some(merged) = crate::xml::sync(original, updated)?
+            {
+                out.set(name, merged)?;
+            }
         }
+        if self.input.app() == DocumentApp::Show {
+            slide_refs::check(self, out)?;
+        }
+        if before.order() != after.order() {
+            verify::check(self, out)?;
+            match self.input.app() {
+                DocumentApp::Doc => word_refs::check(self, out)?,
+                DocumentApp::Table => sheet_refs::check(self, out, before, after)?,
+                DocumentApp::Show => {}
+            }
+        }
+        Ok(())
     }
 }

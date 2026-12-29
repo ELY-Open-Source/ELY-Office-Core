@@ -165,6 +165,10 @@ impl ChangeSet {
     }
 
     pub(crate) fn touches(&self, model: &Model, values: CellRange) -> bool {
+        self.contains_change(values) || model.any_merge(values, |span| self.contains_change(span))
+    }
+
+    fn contains_change(&self, values: CellRange) -> bool {
         let table = values.table;
         let start = CellAddress {
             table,
@@ -177,24 +181,44 @@ impl ChangeSet {
             column: 0,
         };
         let columns = values.first_column..values.first_column + values.column_count;
-        if self
-            .cells
+        self.cells
             .range(start..end)
             .any(|cell| columns.contains(&cell.column))
-        {
-            return true;
-        }
-        let Some(Object::Table(grid)) =
-            model.objects.get(&table).map(|entry| entry.object.as_ref())
-        else {
+    }
+}
+
+impl CellRange {
+    fn intersects(self, other: Self) -> bool {
+        self.first_row < other.first_row + other.row_count
+            && other.first_row < self.first_row + self.row_count
+            && self.first_column < other.first_column + other.column_count
+            && other.first_column < self.first_column + self.column_count
+    }
+}
+
+impl Model {
+    pub(crate) fn ranges_overlap(&self, a: CellRange, b: CellRange) -> bool {
+        a.table == b.table && (a.intersects(b) || self.any_merge(a, |span| span.intersects(b)))
+    }
+
+    fn any_merge(&self, area: CellRange, matches: impl Fn(CellRange) -> bool) -> bool {
+        let Ok(Object::Table(grid)) = self.object(area.table) else {
             return false;
         };
-        grid.merged.range(..(end.row, 0)).any(|&(row, column)| {
-            if column >= columns.end || !self.cells.contains(&CellAddress { table, row, column }) {
+        let end = area.first_row + area.row_count;
+        grid.merged.range(..(end, 0)).any(|&(row, column)| {
+            if column >= area.first_column + area.column_count {
                 return false;
             }
             let cell = &grid.cells[&(row, column)];
-            row + cell.row_span > values.first_row && column + cell.column_span > columns.start
+            let span = CellRange {
+                table: area.table,
+                first_row: row,
+                first_column: column,
+                row_count: cell.row_span,
+                column_count: cell.column_span,
+            };
+            span.intersects(area) && matches(span)
         })
     }
 }

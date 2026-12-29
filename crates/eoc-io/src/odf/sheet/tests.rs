@@ -60,6 +60,7 @@ fn edit(
         before.model(),
         after.model(),
         &mut edits,
+        &Parts::default(),
     )?;
     let result = edits.apply(source)?;
     let reopened = load(&result)?;
@@ -68,6 +69,82 @@ fn edit(
         assert_eq!(sheet(&reopened, n)?, sheet(after.model(), n)?);
     }
     Ok(result)
+}
+
+#[test]
+fn explicit_cell_identity_keeps_opaque_siblings_without_repeating_or_erasing_them() -> Result<()> {
+    let opaque = r#"<u:anchor u:key="6"/>"#;
+    let cell = format!(
+        r#"<t:table-cell xml:id="id1" u:extra="7" o:value-type="string">
+        <x:p>{OLD}</x:p>{opaque}</t:table-cell>"#
+    );
+    let source = book(&format!(
+        r#"<t:table t:name="Sheet1" xmlns:u="urn:test">
+        <t:table-column t:number-columns-repeated="2"/><t:table-row>{cell}</t:table-row></t:table>"#
+    ));
+    let output = edit(&source, 0, |table| put(table, 0, 0, NEW))?;
+    assert!(output.contains(&format!("<x:p>{NEW}</x:p>{opaque}")));
+    assert!(output.contains(r#"xml:id="id1" u:extra="7""#));
+    assert_eq!(
+        edit(&source, 0, |table| {
+            table.remove(0, 0).unwrap();
+            Ok(())
+        }),
+        Err(Error::Unrepresentable)
+    );
+    for blocked in [
+        source.replace(r#" xml:id="id1""#, ""),
+        source.replace(r#"xml:id="id1""#, r#"t:number-columns-repeated="2""#),
+        source.replace(r#"u:key="6""#, r##"u:href="#id1""##),
+    ] {
+        assert!(matches!(
+            edit(&blocked, 0, |table| put(table, 0, 0, NEW)),
+            Err(Error::Model(ModelError::Restricted {
+                level: Capability::Preserve,
+                ..
+            }))
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn structural_edits_require_sheet_identity_and_unambiguous_anchors() -> Result<()> {
+    let base = book(&format!(
+        "{}{}",
+        blank(),
+        blank().replace("Sheet1", "Sheet2")
+    ));
+    for source in [
+        base.replace("Sheet2", "Sheet1"),
+        base.replace("Sheet2", "sheet1"),
+        base.replace("</o:spreadsheet>", "<t:named-expressions/></o:spreadsheet>"),
+        base.replace(
+            "</table:table><table:table ",
+            "</table:table><!--1--><table:table ",
+        ),
+        base.replace(
+            r#"table:name="Sheet2""#,
+            r#"table:name="Sheet2" xml:id="x1""#,
+        ),
+    ] {
+        let doc = Document::new(load(&source)?)?;
+        let before = doc.snapshot()?;
+        let moved = doc.edit(before.version(), |tx| {
+            tx.move_to(before.model().order()[0], 1)
+        })?;
+        assert_eq!(
+            write(
+                parse(&source)?.root_element(),
+                before.model(),
+                moved.model(),
+                &mut Edits::default(),
+                &Parts::default(),
+            ),
+            Err(Error::Unrepresentable)
+        );
+    }
+    Ok(())
 }
 
 #[test]

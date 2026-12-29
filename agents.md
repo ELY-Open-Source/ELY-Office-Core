@@ -19,6 +19,7 @@
 - 后台用 `prepare_load` 准备下一批。用 `publish_load` 向原文档发布。成功后重新取快照，按资源版本作废旧结果。正文未齐或快照缺少后续正文时禁止编码。原件编码核对借用句柄。提交前另用 `check_source` 核对当前目标的授权句柄，路径替换后旧句柄可能仍指向原内容。
 - 用 `snapshot.model().capability(id)` 查整个对象，用 `cell_capability` 查单元格。最终权限由事务按变更前后的引用、样式和受影响范围核验。分批打开期间只接受已验证区域的局部内容变更。整篇操作先用 `check_complete`。编码和更新保存点均核验 `check_save`。
 - 用 `Model::diagnostics` 读已加载的诊断。用 `Snapshot::diagnostics` 传入宿主已核验的字体和字符覆盖，合并当前缺字、缺字体结果。源位置按原部件 UTF-8 字节范围定位。文字位置按当前对象或单元格的 UTF-8 字节范围定位。诊断保留结构化字段，由宿主本地化。日志不写入内容、字体名、链接或源路径。
+- 用 `Transaction::duplicate` 复制对象，`Model::copy_source` 查询最初来源。写回按对象 ID 保留原始 XML 与包图。OOXML 用 `xml::children`、`xml::parent` 和 `xml::selected` 遍历活动分支。跨备用表示的改动由 `xml::sync` 核对。结构编辑须核对全部关联对象、入边和出边。无法证实锚点、依赖或备用内容一致时拒绝写入。
 - 同一文档的 `check_source` 和原件编码串行核对文件内容。读压缩包快照不占用文件游标。独立探测、其他文档和宿主自行读文件时用各自的句柄，避免同时移动同一游标。
 - 调整格式时执行 [SDK 文件测试](crates/eoc/tests/inputs.rs)、[分批编辑测试](crates/eoc/tests/progressive.rs) 和 `eoc-io` 的单元与集成测试。对照 [格式矩阵](specs/coverage.toml) 验证类别、版本、重开内容和失败后状态。分开记录结构检查、EOC 往返和应用对照。
 - 进程内 SDK 不启动服务。进程隔离用 `eoc_worker::Worker::start` 启动同一构建的 `eoc-worker`。首次握手使用继承的专用通道。禁止把访问令牌写入参数、环境或日志。Windows 用本机命名管道，Unix 用匿名套接字对。系统随机源用 `getrandom`。系统接口分别用 `windows-sys` 和 `libc`。随产物保留[对应许可](licenses/)。

@@ -118,6 +118,10 @@ impl Transaction<'_> {
         self.0.insert(object)
     }
 
+    pub fn duplicate(&mut self, id: ObjectId) -> Result<ObjectId, ModelError> {
+        self.0.duplicate(id)
+    }
+
     pub fn replace(&mut self, id: ObjectId, object: Object) -> Result<(), ModelError> {
         self.0.replace(id, object)
     }

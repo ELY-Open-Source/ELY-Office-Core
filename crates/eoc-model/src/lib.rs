@@ -20,7 +20,7 @@ use perennial::{OrdMap, OrdSet, Vector};
 pub use capability::Capability;
 pub use changes::{CellAddress, ChangeSet};
 pub use diagnostics::{
-    Diagnostic, DiagnosticAction, DiagnosticKind, Impact, Location, text_change,
+    Diagnostic, DiagnosticAction, DiagnosticKind, Impact, Location, WordFonts, text_change,
 };
 pub use document::{
     CalculatedValue, Calculation, ChangeKind, ContentId, Document, DocumentId, Loader, Snapshot,
@@ -103,6 +103,7 @@ fn allocate(counter: &AtomicU64) -> Result<u64, ModelError> {
 struct Entry {
     object: Arc<Object>,
     style: Option<StyleId>,
+    source: Option<ObjectId>,
 }
 
 #[derive(Default)]
@@ -237,10 +238,28 @@ impl Model {
             Entry {
                 object: Arc::new(object),
                 style: None,
+                source: None,
             },
         );
         self.edit_order().push_back(id);
         Ok(id)
+    }
+
+    pub fn copy_source(&self, id: ObjectId) -> Option<ObjectId> {
+        self.objects.get(&id)?.source
+    }
+
+    pub fn duplicate(&mut self, id: ObjectId) -> Result<ObjectId, ModelError> {
+        let mut entry = self.entry(id)?.clone();
+        self.check_copy(id)?;
+        let copy = ObjectId(allocate(&NEXT_ID)?);
+        entry.source = Some(entry.source.unwrap_or(id));
+        self.incoming
+            .extend(entry.object.relations().map(|link| (link.target(), copy)));
+        self.objects.insert(copy, entry);
+        self.edit_order().push_back(copy);
+        self.copy_diagnostics(id, copy);
+        Ok(copy)
     }
 
     pub fn replace(&mut self, id: ObjectId, object: Object) -> Result<(), ModelError> {
@@ -250,6 +269,7 @@ impl Model {
         }
         self.validate(Some(id), &object)?;
         let style = previous.style;
+        let source = previous.source;
         let before: BTreeSet<_> = previous.object.relations().map(Relation::target).collect();
         let after: BTreeSet<_> = object.relations().map(Relation::target).collect();
         self.rebase_fonts(id, &object);
@@ -264,6 +284,7 @@ impl Model {
             Entry {
                 object: Arc::new(object),
                 style,
+                source,
             },
         );
         Ok(())

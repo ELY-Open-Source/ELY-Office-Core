@@ -1,0 +1,120 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use roxmltree::Node;
+
+use super::{COLUMN_GROUPS, OFFICE, ROW_GROUPS, TABLE, TEXT};
+use crate::odf::{CONTENT, INDEX, STYLE, STYLES, styles};
+use crate::{Error, Parts, Result};
+
+fn table_styles(root: Node<'_, '_>, known: &mut BTreeMap<String, bool>) -> Result<()> {
+    for group in root.children().filter(|n| {
+        n.has_tag_name((OFFICE, "automatic-styles")) || n.has_tag_name((OFFICE, "styles"))
+    }) {
+        for style in group
+            .children()
+            .filter(|n| n.attribute((STYLE, "family")) == Some("table"))
+        {
+            let visible = !style.has_attribute((STYLE, "parent-style-name"))
+                && style
+                    .children()
+                    .filter(|n| n.has_tag_name((STYLE, "table-properties")))
+                    .all(|n| matches!(n.attribute((TABLE, "display")), None | Some("true" | "1")));
+            if style.has_tag_name((STYLE, "default-style")) {
+                if !visible {
+                    return Err(Error::Unrepresentable);
+                }
+            } else if style.has_tag_name((STYLE, "style")) {
+                let name = style
+                    .attribute((STYLE, "name"))
+                    .ok_or(Error::InvalidPackage)?;
+                if known.insert(name.to_owned(), visible).is_some() {
+                    return Err(Error::Unrepresentable);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn independent(sheet: Node<'_, '_>) -> bool {
+    sheet.descendants().filter(Node::is_element).all(|n| {
+        let tag = n.tag_name();
+        let simple = match tag.namespace() {
+            Some(TABLE) => {
+                n == sheet
+                    || ROW_GROUPS.contains(&tag.name())
+                    || COLUMN_GROUPS.contains(&tag.name())
+                    || matches!(
+                        tag.name(),
+                        "table-column" | "table-row" | "table-cell" | "covered-table-cell"
+                    )
+            }
+            Some(TEXT) => matches!(tag.name(), "p" | "span" | "s" | "line-break" | "tab"),
+            _ => false,
+        };
+        simple
+            && n.attributes().all(|attr| {
+                matches!(attr.namespace(), Some(TABLE | TEXT | OFFICE))
+                    && !matches!(
+                        attr.name(),
+                        "id" | "formula"
+                            | "print-ranges"
+                            | "content-validation-name"
+                            | "template-name"
+                    )
+            })
+    })
+}
+
+pub(super) fn verify(
+    body: Node<'_, '_>,
+    parts: &Parts,
+    sheets: &[Node<'_, '_>],
+    unchanged: &BTreeSet<usize>,
+) -> Result<BTreeSet<String>> {
+    if !matches!(
+        body.attribute((TABLE, "structure-protected")),
+        None | Some("false" | "0")
+    ) || body.has_attribute((TABLE, "protection-key"))
+        || body.children().filter(Node::is_element).any(|n| {
+            !n.has_tag_name((TABLE, "table")) && !n.has_tag_name((TABLE, "calculation-settings"))
+        })
+        || parts.names().any(|name| {
+            name.ends_with(".xml") && !matches!(name, CONTENT | INDEX | STYLES | "meta.xml")
+        })
+    {
+        return Err(Error::Unrepresentable);
+    }
+    let mut known = BTreeMap::new();
+    let root = body.document().root_element();
+    table_styles(root, &mut known)?;
+    if parts.contains(STYLES) {
+        let version = root
+            .attribute((OFFICE, "version"))
+            .ok_or(Error::InvalidPackage)?;
+        let external = styles(parts, version)?;
+        table_styles(external.root_element(), &mut known)?;
+    }
+    let mut names = BTreeSet::new();
+    for (index, &sheet) in sheets.iter().enumerate() {
+        let name = sheet
+            .attribute((TABLE, "name"))
+            .filter(|name| !name.is_empty())
+            .ok_or(Error::Unrepresentable)?;
+        let visible = matches!(
+            sheet.attribute((TABLE, "display")),
+            None | Some("true" | "1")
+        ) && sheet
+            .attribute((TABLE, "style-name"))
+            .is_none_or(|s| known.get(s) == Some(&true));
+        if !names.insert(name.to_uppercase())
+            || (!visible && !unchanged.contains(&index))
+            || super::protected(sheet)?
+            || sheet.has_attribute((TABLE, "protection-key"))
+            || !independent(sheet)
+        {
+            return Err(Error::Unrepresentable);
+        }
+    }
+    Ok(names)
+}
