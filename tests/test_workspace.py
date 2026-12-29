@@ -34,6 +34,10 @@ class Workspace(unittest.TestCase):
         self.assertIn(package["rust_version"], ("1.100", "1.100.0"), name)
         self.assertEqual(package["edition"], "2024", name)
         targets = package["targets"]
+        for target in targets:
+            if (LIBRARIES | {"bin", "custom-build"}).intersection(target["kind"]):
+                source = target.get("src_path", "").replace("\\", "/")
+                self.assertNotIn("/examples/eoc-test-host/", "/" + source, name)
         if name in BINARIES:
             binaries = [t["name"] for t in targets if "bin" in t["kind"]]
             self.assertIn(BINARIES[name], binaries, name)
@@ -48,6 +52,7 @@ class Workspace(unittest.TestCase):
         if name != path[-1]:
             path += (name,)
         self.assertFalse(forbidden(name), path)
+        self.assertNotIn(name.replace("-", "_"), {"serde_json", "eoc_test_host"}, path)
 
     def assert_dependencies(self, members, packages, edges):
         for root in members:
@@ -106,6 +111,7 @@ class Workspace(unittest.TestCase):
             {"targets": [{"kind": ["lib"], "name": "model"}]},
             {"targets": [{"kind": ["example"], "name": "eoc_model"}]},
             {"targets": [{"kind": ["staticlib"], "name": "eoc_model"}]},
+            {"targets": [{"kind": ["lib"], "name": "eoc_model", "src_path": "examples/eoc-test-host/main.rs"}]},
         ):
             with self.subTest(change=change), self.assertRaises(AssertionError):
                 self.assert_product({**model, **change})
@@ -131,6 +137,7 @@ class Workspace(unittest.TestCase):
             "gpui", "gpui_platform", "gpui_platform_windows", "gpui_shared_string",
             "gpui-macros", "ely-office", "ely-lok", "ely-doc", "eoc-model",
             "LibreOfficeKit-sys", "uno-service", "lok-rs", "MS_Office", "online-converter",
+            "serde_json", "eoc-test-host",
         ):
             with self.subTest(name=name), self.assertRaisesRegex(AssertionError, name):
                 self.assert_dependencies(members, {**packages, "other": crate(name, "api")}, edges)
@@ -138,6 +145,7 @@ class Workspace(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "eoc-doc"):
             self.assert_dependencies(members | {"other"}, packages, edges)
         dep["dep_kinds"] = [{"kind": "dev"}]
+        self.assert_dependencies(members, {**packages, "other": crate("serde_json")}, edges)
         self.assert_dependencies(members | {"other"}, packages, edges)
 
     def test_model_cannot_import_sdk_by_alias(self):
@@ -187,10 +195,10 @@ class Workspace(unittest.TestCase):
 
 class ReleaseImports(unittest.TestCase):
     def test_compiler_artifacts_supply_absolute_program_paths(self):
-        def artifact(name, path, kind="bin"):
+        def artifact(name, path, kind="bin", *, debug=False, test=False):
             return json.dumps({
                 "reason": "compiler-artifact", "target": {"name": name, "kind": [kind]},
-                "executable": path,
+                "executable": path, "profile": {"debug_assertions": debug, "test": test},
             })
 
         worker = ROOT / "1" / "eoc-worker"
@@ -205,6 +213,9 @@ class ReleaseImports(unittest.TestCase):
         self.assertEqual(release_programs(valid + "\n" + example), {"eoc-worker": worker, "eoc-test-host": host})
         self.assertEqual(release_programs(valid + "\n" + artifact("eoc-test-host", str(host))), {"eoc-worker": worker})
         for invalid in (
+            artifact("eoc-worker", str(worker), debug=True),
+            artifact("eoc-worker", str(worker), test=True),
+            valid + "\n" + artifact("eoc-test-host", str(host), "example", debug=True),
             example, valid + "\n" + example + "\n" + example,
             valid + "\n" + artifact("eoc-test-host", None, "example"),
             "", library, artifact("eoc-worker", str(worker), "example"), artifact("eoc-worker", None),

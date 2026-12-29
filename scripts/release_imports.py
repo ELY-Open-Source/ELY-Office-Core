@@ -136,6 +136,9 @@ def release_programs(output):
         test_host = "example" in target["kind"] and name == "eoc-test-host"
         if not (product or test_host):
             continue
+        profile = record.get("profile", {})
+        if profile.get("test") is not False or profile.get("debug_assertions") is not False:
+            raise ValueError((name, profile))
         path = record["executable"]
         if not path or not Path(path).is_absolute() or name in programs:
             raise ValueError((name, path))

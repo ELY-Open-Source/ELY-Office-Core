@@ -6,8 +6,11 @@ use std::time::Instant;
 use eoc::model::{DocumentId, Equation, Model, ModelError, Object};
 use eoc::{NegotiationError, Session};
 
+use crate::launch::random_id;
+#[cfg(unix)]
+use crate::unix::inherited;
 use crate::wire::{CONTROL_BYTES, Frame, Op, Status};
-use crate::{Error, Handshake, local_handshake, platform, random_id};
+use crate::{Error, Handshake, local_handshake};
 
 #[derive(Default)]
 struct Access {
@@ -211,6 +214,16 @@ fn serve(mut channel: impl Read + Write, key: u128) -> Result<Status, Error> {
     }
 }
 
+#[cfg(windows)]
+fn inherited(parent_pid: u32) -> io::Result<std::fs::File> {
+    use std::fs::File;
+    use std::os::windows::io::AsHandle;
+
+    let client = File::from(io::stdout().as_handle().try_clone_to_owned()?);
+    crate::windows::verify_client(&client, parent_pid)?;
+    Ok(client)
+}
+
 fn bootstrap() -> Result<Status, Error> {
     if std::env::args_os().len() != 1 || io::stdin().is_terminal() || io::stdout().is_terminal() {
         return Err(Error::Unauthorized);
@@ -221,7 +234,7 @@ fn bootstrap() -> Result<Status, Error> {
     input.read_exact(&mut pid)?;
     input.read_exact(&mut key)?;
     drop(input);
-    let channel = platform::inherited(u32::from_le_bytes(pid))?;
+    let channel = inherited(u32::from_le_bytes(pid))?;
     serve(channel, u128::from_le_bytes(key))
 }
 

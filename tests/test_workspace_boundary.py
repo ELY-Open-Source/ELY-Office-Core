@@ -1,0 +1,235 @@
+import re
+import sys
+import unittest
+from pathlib import Path, PurePosixPath
+
+from baseline import source
+from replay import baseline
+from run_replay import check_product
+
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+from release_imports import forbidden
+sys.path.pop(0)
+
+
+CLIENT = "crates/eoc-worker/src/client.rs"
+LAUNCH = "crates/eoc-worker/src/launch.rs"
+HOST = "crates/eoc-worker/examples/eoc-test-host/"
+TEST_ONLY = {"serde_json", "eoc_test_host"}
+DEV = {name for name, row in baseline("wire.csv", "tag").items() if row["dev_only"] == "1"}
+
+LEGACY = re.compile(r"\.uno:|\b(?:" + "|".join(sorted(DEV)) + r")\b", re.I)
+RUST = re.compile(
+    r'//[^\n]*|/\*.*?\*/|(?:br|cr|r)(?P<hashes>#*)"(?P<raw>.*?)"(?P=hashes)'
+    r'|[bc]?"(?P<quoted>(?:[^"\\]|\\.)*)"|b?\'(?:\\.|[^\\\'\n])\'', re.S,
+)
+ENTRY = re.compile(
+    r"\b(?:dlopen|dlmopen|LoadLibrary(?:Ex)?[AW]?|LdrLoadDll|CFBundleLoadExecutable|"
+    r"CreateProcess(?:AsUser|WithToken|WithLogon)?[AW]?|ShellExecute(?:Ex)?[AW]?|WinExec|"
+    r"posix_spawnp?|popen|exec[lv]p?e?|libc::system|"
+    r"WinHttpConnect|InternetConnect[AW]?|TcpStream::connect(?:_timeout)?|"
+    r"(?:reqwest|ureq)::(?:blocking::)?(?:post|get|Client::(?:new|builder)))\s*(?:\(|as\b)"
+    r"|\b(?:libloading|dlopen2)::|\b(?:std|tokio)::process::(?:\{[^}]*\b)?Command\s+as\s+\w+\b"
+)
+PROCESS = re.compile(r"\b(?:std|tokio)::process::(?:\{[^}]*\b)?Command\b")
+LINK = re.compile(
+    r"cargo::?rustc-(?:link-lib=(?:[^=]+=)?|(?:link-arg(?:-bins|-bin=[^=]+)?|flags)="
+    r".*?(?:-l[\s:]*|/DEFAULTLIB:))([^\s,:]+)"
+)
+CONVERTER = re.compile(
+    r"(?:^|://)(?:[\w-]+\.)*(?:cloudconvert\.com|convertapi\.com|zamzar\.com|online-convert\.com)"
+    r"(?=[:/?#]|$)", re.I,
+)
+AUTOMATION = re.compile(
+    r"(?:Word|PowerPoint|Excel)\.Application(?:\.\d+)?|com\.sun\.star\.(?:ServiceManager|bridge\..+)"
+    r"|(?:uno:)?(?:socket|pipe),.+;urp;.+", re.I,
+)
+
+
+def product_sources(files):
+    index = {p: dict(enumerate(source.git_lines(text), 1)) for p, text in files.items()}
+    separate, inline = source.test_modules(index)
+    excluded = {PurePosixPath(p) for p in separate}
+    for path, lines in index.items():
+        stem = PurePosixPath(path).with_suffix("")
+        if stem in excluded or excluded.intersection(stem.parents):
+            continue
+        for start, end, _ in inline[path]:
+            for n in range(start, end + 1):
+                lines[n] = ""
+        yield path, "\n".join(lines.values())
+
+
+def surfaces(text):
+    literals = []
+
+    def token(match):
+        value = match["raw"]
+        if match["quoted"] is not None:
+            value = re.sub(
+                r"\\(?:x([0-9a-fA-F]{2})|u\{([0-9a-fA-F_]+)\})",
+                lambda m: chr(int(m[1] or m[2], 16)), match["quoted"],
+            )
+        if value is None:
+            return " "
+        literals.append(value)
+        return f'"{len(literals) - 1}"'
+
+    code = RUST.sub(token, text)
+    for args in re.findall(r'\bconcat!\s*\(((?:\s*"\d+"\s*,?)+)\)', code):
+        literals.append("".join(literals[int(i)] for i in re.findall(r"\d+", args)))
+    return code, literals
+
+
+def denied_link(name):
+    return forbidden(name) or forbidden(re.sub(r"(?i)\.lib$", "", name) + ".dll")
+
+
+def source_issues(path, text):
+    code, literals = surfaces(text)
+    if path == LAUNCH:
+        compact = re.sub(r"\s+", "", code)
+        for step in (
+            "letprogram=program.canonicalize()?;", "let(channel,stdout)=pair(random_id()?.to_le_bytes())?;",
+            "letmutcommand=Command::new(program);", "command.env_clear().stdin(Stdio::piped()).stdout(stdout);",
+        ):
+            _, found, compact = compact.partition(step)
+            if not found:
+                yield "worker_start", step
+                break
+        code = re.sub(r"\bCommand::new\s*\(\s*program\s*\)", "", code, count=1)
+    if path in (LAUNCH, CLIENT):
+        for method in re.findall(r"\.\s*(arg|args|env|envs|exec|status|output)\s*\(", code):
+            yield "worker_option", method
+    if PROCESS.search(code):
+        for match in re.finditer(r"\bCommand::new\s*\(", code):
+            yield "process", match[0]
+    if path != CLIENT and re.search(r"\blaunch::prepare\b", code):
+        yield "worker_caller", path
+    for index in re.findall(r'\bCommand::new\s*\(\s*"(\d+)"', code):
+        if forbidden(literals[int(index)]):
+            yield "process", literals[int(index)]
+    for match in ENTRY.finditer(code):
+        yield "entry", match[0]
+    for token in sorted(set(LEGACY.findall(text)).union(*(LEGACY.findall(value) for value in literals))):
+        yield "legacy", token
+    for name in TEST_ONLY:
+        if re.search(rf"\b{name}::|\b(?:use|extern crate)\s+{name}\b", code):
+            yield "test_dependency", name
+    for index in re.findall(r'#\s*\[\s*link\s*\([^)]*\bname\s*=\s*"(\d+)"', code):
+        name = literals[int(index)]
+        if denied_link(name):
+            yield "link", name
+    for value in literals:
+        if CONVERTER.search(value) or AUTOMATION.fullmatch(value):
+            yield "service", value
+        directive = LINK.match(value)
+        if directive and denied_link(directive[1]):
+            yield "link", directive[1]
+        if re.search(r"\.(?:dll|exe|dylib|so(?:\.\d+)*)$", value, re.I) and forbidden(value):
+            yield "image", value
+        if re.search(r"(?:^|/)(?:examples/eoc-test-host|tests/(?:replay|baseline|fixtures))/", value.replace("\\", "/")):
+            yield "test_input", value
+
+
+class WorkspaceBoundary(unittest.TestCase):
+    def test_runtime_and_build_inputs(self):
+        crates = ROOT / "crates"
+        paths = [*crates.glob("*/build.rs"), *crates.glob("*/src/**/*.rs"), *crates.glob("*/examples/**/*.rs")]
+        files = {p.relative_to(ROOT).as_posix(): p.read_text(encoding="utf-8") for p in paths}
+        self.assertIn(HOST + "main.rs", files)
+        product = dict(product_sources({p: text for p, text in files.items() if not p.startswith(HOST)}))
+        self.assertTrue({LAUNCH, CLIENT, "crates/eoc-worker/build.rs"} <= product.keys())
+        self.assertEqual(DEV, {"RUN_MACRO", "DELETE_READ", "TIMED_WAITS"})
+        for path, text in product.items():
+            with self.subTest(path=path):
+                self.assertEqual(list(source_issues(path, text)), [])
+
+    def test_worker_is_the_only_controlled_subprocess(self):
+        launch = (ROOT / LAUNCH).read_text(encoding="utf-8")
+        client, _ = surfaces((ROOT / CLIENT).read_text(encoding="utf-8"))
+        self.assertEqual(client.count("launch::prepare(program)?"), 1)
+        self.assertEqual(client.count("command.spawn()?"), 1)
+        self.assertEqual(client.count("launch::identify(&mut worker.child, key)?"), 1)
+        self.assertEqual(list(source_issues(LAUNCH, launch)), [])
+        for code in (
+            launch.replace("Command::new(program)", "Command::new(other)"),
+            launch.replace(".env_clear()", ""),
+            launch.replace(".stdout(stdout)", ".stdout(Stdio::inherit())"),
+            launch.replace(".stdin(Stdio::piped())", ".stdin(Stdio::null())"),
+            launch + "\nCommand::new(program);",
+            launch + "\ncommand.arg(path);",
+        ):
+            with self.subTest(change=code[-35:]):
+                self.assertTrue(list(source_issues(LAUNCH, code)))
+        self.assertTrue(list(source_issues("crates/eoc/src/lib.rs", launch)))
+        self.assertTrue(list(source_issues("build.rs", "launch::prepare(program)?;")))
+
+    def test_compiled_worker_excludes_legacy_and_test_strings(self):
+        check_product(b"eoc-worker\x00libloki.so\x00kernel32.dll")
+        with self.assertRaises(ValueError):
+            check_product(b"")
+        for token in (*DEV, ".uno:Copy", "eoc-test-host", "Excel.Application", "SoFFice"):
+            for encoding in ("ascii", "utf-16-le"):
+                with self.subTest(token=token, encoding=encoding), self.assertRaises(ValueError):
+                    check_product(b"\0" + token.encode(encoding) + b"\0")
+
+    def test_legacy_names_are_confined_to_tests(self):
+        files = {
+            "src/lib.rs": "#[cfg(test)]\nmod cases;\n#[cfg(test)]\nmod local {\n"
+                          '    let op = ".uno:Copy";\n}\nfn normal() {}',
+            "src/cases.rs": 'const LABEL: &str = "RUN_MACRO";',
+            "src/tests.rs": 'const OP: &str = ".uno:Copy";',
+        }
+        product = dict(product_sources(files))
+        self.assertEqual(set(product), {"src/lib.rs", "src/tests.rs"})
+        self.assertEqual(list(source_issues("src/lib.rs", product["src/lib.rs"])), [])
+        self.assertTrue(list(source_issues("src/tests.rs", product["src/tests.rs"])))
+        for expr in (
+            'r##".uno:Save"##', 'concat!(".u", "no:", "Open")', r'b"\x2euno:Paste"',
+            'b"DELETE_READ"', 'const TIMED_WAITS: u8 = 45;', 'tag::RUN_MACRO',
+            '// tag::RUN_MACRO and ".uno:SelectAll"', 'fn run_macro() {}',
+        ):
+            with self.subTest(expr=expr):
+                self.assertTrue(list(source_issues("src/lib.rs", expr)))
+
+    def test_process_loader_service_and_build_inputs(self):
+        for line in (
+            'std::process::Command::new(target).spawn()',
+            'use std::process::{Command as Tool, Stdio}; Tool::new(path);',
+            'Command::new("soffice")', 'libc::posix_spawnp(pid, file, actions, attr, argv, envp);',
+            'CreateProcessW(path, args);', 'ShellExecuteExW(target);',
+            'LoadLibraryExW(path, file, flags);', 'libc::dlopen(path, flags);',
+            'libloading::Library::new(plugin)?;', '#[link(name="uno_cppu")] unsafe extern "C" {}',
+            'println!("cargo::rustc-link-lib=dylib=mergedlo");',
+            'println!("cargo:rustc-link-lib=LibreOfficeKit");',
+            'println!("cargo::rustc-link-arg=-Wl,-luno_cppu");',
+            'println!("cargo::rustc-link-arg-bins=/DEFAULTLIB:mso.lib");',
+            r'let dll = r"C:\bin\SoFFicEapp.DLL";', 'let bridge = "libuno_sal.so.3";',
+            'let progid = "Excel.Application.16";', 'let bridge = "com.sun.star.ServiceManager";',
+            'let endpoint = "https://api.cloudconvert.com/v2/jobs";',
+            'let endpoint = "https://v2.convertapi.com/convert";',
+            'reqwest::blocking::Client::new().post(endpoint);', 'TcpStream::connect(endpoint);',
+            'include_bytes!("../../tests/replay/active.tsv");', 'use serde_json::Value;',
+            '#[path = "../examples/eoc-test-host/process.rs"] mod probes;',
+        ):
+            with self.subTest(line=line):
+                self.assertTrue(list(source_issues("build.rs", line)))
+
+    def test_document_content_local_ipc_and_native_system_calls(self):
+        for line in (
+            '/* LoadLibraryW(file); */',
+            'let name = "RUN_MACRO_POLICY";', 'let domain = "https://cloudconvert.com.example.org/";',
+            'let namespace = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";',
+            'let xml = r#"<entry value="Command::new()"/>"#;', 'let field = "Excel";',
+            'let pair = UnixStream::pair()?;', 'use std::process::Stdio;',
+            'thread::Builder::new().spawn(callback);', 'crate::Command::new(edit);',
+            'use std::process::ExitCode; crate::Command::new(edit);',
+            'GetNamedPipeClientProcessId(handle, pid);', '#[link(name="ole32")] unsafe extern "system" {}',
+            'println!("cargo::rustc-link-lib=static=office_open_xml");',
+            'let file = "libloki.so.1";', 'let file = "MSODBCSQL18.dll";',
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(list(source_issues("src/lib.rs", line)), [])

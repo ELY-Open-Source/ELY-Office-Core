@@ -1,7 +1,16 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
+#[path = "../../src/launch.rs"]
+mod launch;
 mod process;
+mod refusal;
 mod sdk;
+#[cfg(windows)]
+#[allow(unsafe_code)]
+#[path = "../../src/windows.rs"]
+mod windows;
+#[path = "../../src/wire.rs"]
+mod wire;
 
 use std::collections::BTreeSet;
 use std::io::{self, Write};
@@ -9,13 +18,13 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use eoc::model::{ModelError, TableError};
-use eoc_worker::Error;
+use eoc_worker::{Error, Handshake};
 use serde_json::Value;
 
 const INVALID: &str = "内置用例清单格式无效或缺少必填字段";
 const HEADER: &str = "id\tline\trequirements\twire\tmethods\tbefore\tinput\tobserve\tfailure";
 const ACTIVE: &str = include_str!("../../../../tests/replay/active.tsv");
-const PENDING: [(&str, &str); 3] = [
+const PENDING: [(&str, &str); 4] = [
     (
         "host.",
         include_str!("../../../../tests/replay/behaviors.tsv"),
@@ -24,6 +33,10 @@ const PENDING: [(&str, &str); 3] = [
     (
         "op.",
         include_str!("../../../../tests/replay/sheets_slides.tsv"),
+    ),
+    (
+        "authoring.",
+        include_str!("../../../../tests/replay/authoring.tsv"),
     ),
 ];
 
@@ -36,6 +49,9 @@ const RUNS: &[(&str, Replay)] = &[
     ("process.takeover", |path, _| process::takeover(path)),
     ("process.sessions", |path, _| process::sessions(path)),
     ("process.generations", |path, _| process::generations(path)),
+    ("process.reject_run_macro", refusal::run),
+    ("process.reject_delete_read", refusal::run),
+    ("process.reject_timed_waits", refusal::run),
     ("sdk.object_order", |_, case| sdk::object_order(case)),
     ("sdk.view_versions", |_, case| sdk::view_versions(case)),
     ("sdk.composition", |_, case| sdk::composition(case)),
@@ -51,6 +67,7 @@ const RUNS: &[(&str, Replay)] = &[
     }),
 ];
 
+#[derive(Debug)]
 struct Failure {
     stage: &'static str,
     code: String,
@@ -80,6 +97,12 @@ impl From<TableError> for Failure {
             stage: "table",
             code: format!("{error:?}"),
         }
+    }
+}
+
+impl From<io::Error> for Failure {
+    fn from(error: io::Error) -> Self {
+        Self::from(Error::Io(error))
     }
 }
 
@@ -148,7 +171,14 @@ fn catalog<'a>(active: &'a str, pending: &[(&str, &'a str)]) -> Option<Vec<Case<
             let mut fields = record.split('\t');
             let id = fields.next()?;
             let line = fields.next()?.parse::<u16>().ok()?;
-            if !(97..=108).contains(&line)
+            let source = if prefix == "authoring." {
+                line == 114
+            } else if prefix.is_empty() && id.starts_with("process.reject_") {
+                line == 110
+            } else {
+                (97..=108).contains(&line)
+            };
+            if !source
                 || !ids.insert(id)
                 || !id.bytes().all(|b| {
                     b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'.')
@@ -170,7 +200,7 @@ fn catalog<'a>(active: &'a str, pending: &[(&str, &'a str)]) -> Option<Vec<Case<
             let observe = object(fields.next()?)?;
             let failure = object(fields.next()?)?;
             let branches: &[&str] = match prefix {
-                "host." => &["input", "observe"],
+                "host." | "authoring." => &["input", "observe"],
                 "op." => &["reject", "keep"],
                 _ => &["reject"],
             };

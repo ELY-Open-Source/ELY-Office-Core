@@ -1,12 +1,11 @@
-use std::io::Write;
 use std::path::Path;
-use std::process::{self, Child, Command, Stdio};
+use std::process::Child;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::wire::{CONTROL_BYTES, Frame, Op, Status};
-use crate::{Error, Handshake, Start, platform, random_id};
+use crate::{Error, Handshake, Start, launch};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -43,17 +42,7 @@ pub struct Worker {
 impl Worker {
     pub fn start(program: &Path, start: Start, offer: Handshake) -> Result<Self, Error> {
         let began = Instant::now();
-        let program = program.canonicalize()?;
-        let key = random_id()?;
-        let (mut channel, stdout) = platform::pair(random_id()?.to_le_bytes())?;
-        let mut command = Command::new(program);
-        command.env_clear().stdin(Stdio::piped()).stdout(stdout);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            use windows_sys::Win32::System::Threading::DETACHED_PROCESS;
-            command.creation_flags(DETACHED_PROCESS);
-        }
+        let (mut command, mut channel, key) = launch::prepare(program)?;
         let (requests, incoming) = mpsc::sync_channel::<Frame>(1);
         let (outgoing, replies) = mpsc::sync_channel(1);
         let pump = thread::Builder::new()
@@ -82,10 +71,7 @@ impl Worker {
             handshake: offer,
             timings: Timings::default(),
         };
-        let mut input = worker.child.stdin.take().ok_or(Error::InternalError)?;
-        input.write_all(&process::id().to_le_bytes())?;
-        input.write_all(&key.to_le_bytes())?;
-        drop(input);
+        launch::identify(&mut worker.child, key)?;
 
         let op = if start == Start::OnDemand {
             Op::Start

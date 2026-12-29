@@ -1,0 +1,163 @@
+import re
+import unittest
+
+from baseline import BASE, MAP, source
+from replay import ROOT, baseline, cases
+
+
+class HostObligations(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.data = (ROOT / "lok.tsv").read_bytes()
+        cls.header, *rows = source.git_lines(cls.data.decode("utf-8"))
+        cls.rows = [row.split("\t") for row in rows]
+        cls.index = {row[0]: dict(zip(cls.header.split("\t"), row)) for row in cls.rows}
+        cls.active = cases("active")
+        cls.pending = {**cases("behaviors"), **cases("document"), **cases("sheets_slides")}
+
+    def test_group_order_and_physical_source_lines(self):
+        self.assertEqual(BASE, "b5ba82aaec06cf998e4731b5cd3c209e4f0bc005")
+        requirements = baseline("requirements.csv", "id")
+        line = (ROOT.parents[1] / "PRD.md").read_bytes().decode("utf-8").split("\n")[111]
+        groups = re.findall(r"LOK-\d{2}(?:、LOK-\d{2})*", line)
+        labels = ["lifecycle", "commands", "rendering", "input", "storage"]
+        self.assertEqual(len(groups), len(labels))
+        expected = [[key, group] for group, ids in zip(labels, groups) for key in ids.split("、")]
+        self.assertEqual([row[:2] for row in self.rows], expected)
+        self.assertEqual(len(self.rows), 12)
+        self.assertEqual(set(self.index), {f"LOK-{n:02d}" for n in range(1, 13)})
+        for key, row in self.index.items():
+            with self.subTest(id=key):
+                number = int(key[-2:])
+                self.assertEqual(row["host"], f"PRD.md:{204 + number}")
+                self.assertEqual(row["map"], f"docs/test-map.md:{30 + number}")
+                self.assertEqual(row["host"], requirements[key]["host"])
+                self.assertEqual(row["map"], requirements[key]["map"])
+                self.assertIn("PRD.md:112", requirements[key]["core"].split("|"))
+
+    def test_each_obligation_keeps_desktop_checks_pending(self):
+        self.assertNotIn(b"\r", self.data)
+        self.assertTrue(self.data.endswith(b"\n"))
+        fields = "id group host map obligations partial_replay pending_replay gaps desktop_pending"
+        self.assertEqual(self.header.split("\t"), fields.split())
+        for row in self.rows:
+            with self.subTest(id=row[0]):
+                self.assertEqual(len(row), len(fields.split()))
+                for field, value in zip(fields.split()[4:], row[4:]):
+                    if field in ("partial_replay", "pending_replay") and value == "-":
+                        continue
+                    tokens = value.split("|")
+                    self.assertEqual(len(set(tokens)), len(tokens))
+                    for token in tokens:
+                        self.assertRegex(token, r"^[a-z][a-z0-9._/-]+$")
+
+    def test_only_matching_process_and_sdk_cases_count_as_partial(self):
+        for key, row in self.index.items():
+            with self.subTest(id=key):
+                active = {name for name, case in self.active.items()
+                          if key in case["requirements"].split("|")}
+                self.assertEqual(set(row["partial_replay"].split("|")), active or {"-"})
+                for name in active:
+                    self.assertTrue(name.startswith(("process.", "sdk.")))
+                    self.assertTrue(self.active[name]["failure"]["reject"])
+                if key in ("LOK-11", "LOK-12"):
+                    self.assertEqual(row["pending_replay"], "-")
+                    continue
+                for name in row["pending_replay"].split("|"):
+                    self.assertTrue(name.startswith(("host.", "op.")))
+                    self.assertIn(key, self.pending[name]["requirements"].split("|"))
+
+    def linked(self, number, name):
+        self.assertIn(name, self.index[f"LOK-{number:02d}"]["pending_replay"].split("|"))
+        return self.pending[name]
+
+    def test_package_isolation_and_close_scope(self):
+        startup = self.linked(1, "host.start.negotiate")
+        self.assertEqual(startup["observe"]["build"], startup["before"]["build"])
+        self.assertFalse(startup["failure"]["observe"]["ready"])
+        self.assertIn("installed_profile_access", self.index["LOK-01"]["gaps"].split("|"))
+        close = self.linked(10, "host.start.close_one")
+        self.assertEqual(set(close["observe"]["released"]), {"s1.document", "s1.view", "s1.tiles", "s1.files"})
+        for branch in (close, close["failure"]):
+            self.assertEqual(branch["observe"]["live_sessions"], ["s2"])
+
+    def test_commands_state_and_dialogs(self):
+        callbacks = baseline("callbacks.csv", "kind")
+        for kind in ("STATE", "RESULT", "SELECTION", "GRAPHIC", "WINDOW", "JSDIALOG"):
+            self.assertTrue(callbacks[kind]["handled_at"])
+        for entry, state in (("menu", "enabled"), ("toolbar", "mixed"),
+                             ("shortcut", "failed"), ("context_menu", "disabled")):
+            case = self.linked(2, f"host.command.{entry}.{state}")
+            self.assertEqual(case["input"]["entry"], entry)
+            self.assertIn("EVENTS", case["wire"].split("|"))
+            branch = case["failure"] if state == "failed" else case
+            self.assertEqual(branch["observe"]["state"], state)
+        registry = baseline("commands.csv", "id")
+        for action in ("format.font", "format.size", "format.style", "edit.undo"):
+            case = self.linked(5, "op." + action)
+            self.assertEqual(len(case["input"]["args"]), int(registry[action]["value_count"]))
+            self.assertEqual(case["observe"]["check"], registry[action]["check"])
+        self.assertFalse(self.linked(5, "host.save.save_closing")["observe"]["dirty"])
+        self.assertEqual(self.linked(8, "host.query.chart")["failure"]["observe"]["native_dialogs"], 0)
+        self.assertIn("reply_parent", self.linked(8, "host.query.review")["observe"])
+        self.assertIn("landscape", self.linked(8, "op.page.setup")["observe"])
+        self.assertIn("dialog_ownership", self.index["LOK-08"]["gaps"].split("|"))
+
+    def test_registration_and_script_authorization_do_not_prove_open_policy_or_platforms(self):
+        policy = self.index["LOK-11"]
+        self.assertEqual(set(policy["obligations"].split("|")), {
+            "no_macro_execution", "no_automatic_external_refresh",
+            "show_macro_status", "show_external_link_status",
+        })
+        self.assertTrue(self.pending["host.script.authorization"]["input"]["click_run"])
+        self.assertEqual(policy["partial_replay"], "process.reject_run_macro")
+        self.assertEqual(set(policy["gaps"].split("|")), {"open_with_macros_and_links", "post_open_status"})
+        mapping = self.index["LOK-12"]
+        self.assertIn(MAP, mapping["gaps"].split("|"))
+        self.assertEqual(set(mapping["desktop_pending"].split("|")), {
+            "trace_feature_to_interface", "windows-x86_64", "macos-arm64",
+            "macos-x86_64", "linux-x86_64", "linux-arm64",
+        })
+
+    def test_local_paint_and_input_share_coordinates(self):
+        self.assertTrue(baseline("callbacks.csv", "kind")["INVALIDATE_TILES"]["handled_at"])
+        seams = self.linked(3, "host.paint.seams")
+        failure = seams["failure"]
+        self.assertEqual(failure["observe"]["visible_revision"], failure["input"]["edit_revision"])
+        self.assertEqual(failure["observe"]["applied_old_tiles"], 0)
+        self.assertEqual(failure["observe"]["untouched_tiles_repainted"], 0)
+        self.assertGreater(len(set(self.linked(4, "host.paint.seams")["input"]["screens_dpi"])), 1)
+        scroll = self.linked(4, "host.paint.frozen_rtl")
+        self.assertEqual(scroll["observe"]["hit"], scroll["observe"]["cursor_cell"])
+        x, y, width, height = scroll["observe"]["selection_px"]
+        px, py = scroll["input"]["click_px"]
+        self.assertTrue(x <= px < x + width and y <= py < y + height)
+        pointer = self.linked(4, "host.input.pointer")
+        selected = slice(*pointer["observe"]["range"])
+        self.assertEqual(pointer["observe"]["selection"], pointer["before"]["text"][selected])
+
+    def test_payload_transfer_and_composition(self):
+        formats = {"text": "text/plain", "html": "text/html", "rtf": "text/rtf", "png": "image/png", "range": "range"}
+        for kind, payload in formats.items():
+            case = self.linked(6, "host.clipboard.paste_" + kind)
+            self.assertEqual(case["input"]["copy"], payload)
+            self.assertEqual(case["input"]["paste"], payload)
+            self.assertTrue(case["observe"]["pasted"])
+            self.assertTrue(case["failure"]["observe"]["rejected"])
+        ime = self.linked(7, "host.input.ime")
+        self.assertGreater(len(ime["input"]["preedit"]), 1)
+        self.assertEqual(ime["observe"]["committed_once"], ime["before"]["committed"] + ime["input"]["commit"])
+        self.assertTrue(ime["failure"]["input"]["cancel"])
+        self.assertTrue(ime["failure"]["observe"]["late_commit_discarded"])
+        self.assertTrue(self.linked(7, "host.input.ime_focus")["failure"]["observe"]["discarded"])
+
+    def test_failed_save_or_export_cannot_publish_success(self):
+        for method in ("save_as", "save_owned", "save_closing"):
+            case = self.linked(9, "host.save." + method)
+            rejected = case["failure"]["observe"]
+            self.assertTrue(rejected["rejected"])
+            self.assertEqual(rejected["save_point"], case["before"]["save_point"])
+        for kind in ("sheet", "pdf_review"):
+            case = self.linked(9, "host.output." + kind)
+            self.assertEqual(case["failure"]["observe"]["published"], [])
+        self.assertEqual(set(self.index["LOK-09"]["gaps"].split("|")), {"unsupported_filters", "filter_error_codes"})

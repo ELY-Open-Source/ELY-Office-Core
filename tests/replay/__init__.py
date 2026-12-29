@@ -7,7 +7,7 @@ from baseline import HERE
 
 ROOT = Path(__file__).resolve().parent
 FIELDS = "id line requirements wire methods before input observe failure".split()
-TABLES = ("active", "behaviors", "document", "sheets_slides")
+TABLES = ("active", "behaviors", "document", "sheets_slides", "authoring")
 
 
 def baseline(name, key):

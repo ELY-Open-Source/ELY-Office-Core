@@ -3,12 +3,6 @@ use std::io;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::FileTypeExt;
 use std::os::unix::net::UnixStream;
-use std::process::Stdio;
-
-pub(super) fn pair(_: [u8; 16]) -> io::Result<(UnixStream, Stdio)> {
-    let (host, worker) = UnixStream::pair()?;
-    Ok((host, Stdio::from(OwnedFd::from(worker))))
-}
 
 pub(super) fn inherited(parent_pid: u32) -> io::Result<UnixStream> {
     // SAFETY: getppid is thread-safe, has no pointer arguments and returns an initialized pid.

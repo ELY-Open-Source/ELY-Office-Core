@@ -1,16 +1,32 @@
+import hashlib
 import subprocess
 import sys
 from collections import Counter
 from pathlib import Path
 
-from replay import FIELDS, ROOT, TABLES
+from replay import FIELDS, ROOT, TABLES, baseline
 
 
 HEADER = "\t".join([*FIELDS, "status", "stage", "code"])
 
 
+def check_product(image):
+    restricted = [tag for tag, row in baseline("wire.csv", "tag").items() if row["dev_only"] == "1"]
+    tokens = [*restricted, ".uno:", "eoc-test-host", "soffice", "LibreOfficeKit", "com.sun.star.ServiceManager",
+              "Word.Application", "Excel.Application", "PowerPoint.Application", "api.cloudconvert.com"]
+    if not image:
+        raise ValueError("empty_image")
+    folded = image.lower()
+    for token in tokens:
+        for encoding in ("ascii", "utf-16-le"):
+            if token.lower().encode(encoding) in folded:
+                raise ValueError((token, encoding))
+
+
 def invoke(host, expected, *args):
-    result = subprocess.run([host, *args], cwd=host.parent, capture_output=True, encoding="utf-8", timeout=120)
+    result = subprocess.run(
+        [host, *args], cwd=host.parent, env={}, capture_output=True, encoding="utf-8", timeout=120
+    )
     if result.returncode != expected:
         raise AssertionError((args, expected, result.returncode, result.stdout[-600:], result.stderr))
     if expected == 2:
@@ -24,6 +40,9 @@ def invoke(host, expected, *args):
 
 
 def check(host, worker):
+    image = worker.read_bytes()
+    check_product(image)
+    print("worker_sha256", hashlib.sha256(image).hexdigest(), flush=True)
     for args in [(), ("",), (worker, ""), (worker, "process.sessions", "op.edit.undo")]:
         _, error = invoke(host, 2, *args)
         if error.strip() != "参数错误，请按 eoc-test-host <eoc-worker> [case-id] 格式调用":
@@ -62,10 +81,24 @@ def check(host, worker):
         elif row != target:
             raise AssertionError((key, row))
 
-    for key in (case, "sdk.composition", "host.start.negotiate", "op.edit.undo", "delta.track.goto"):
+    probes = [key for key in expected if key.startswith("process.reject_")]
+    if len(probes) != 3:
+        raise AssertionError(probes)
+    for key in (case, *probes, "sdk.composition", "host.start.negotiate", "op.edit.undo",
+                "delta.track.goto", "authoring.sdk.path", "authoring.desktop.path"):
         rows, error = invoke(host, int(expected[key][1] == "unverified"), worker, key)
         if rows != [expected[key]]:
             raise AssertionError((key, rows, error))
+        if key in probes:
+            observed = [line for line in error.splitlines() if line.startswith(f"case={key} ")
+                        and "stage=peer_close " not in line]
+            if observed != [
+                f"case={key} stage=wire18 status=Corrupt replies=0",
+                f"case={key} stage=control status=Corrupt replies=0",
+                f"case={key} stage=dev status=Unauthorized ready=0",
+            ]:
+                raise AssertionError((key, observed))
+            print(*observed, sep="\n", flush=True)
 
     rows, error = invoke(host, 1, worker)
     if rows != list(expected.values()) or "存在尚未接入的基线行为，对应项目仍处于未验证状态" not in error:

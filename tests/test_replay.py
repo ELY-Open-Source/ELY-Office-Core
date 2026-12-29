@@ -15,7 +15,10 @@ class ReplayCatalog(unittest.TestCase):
 
     def test_ids_correspond_to_the_pinned_requirements_tags_and_methods(self):
         requirements = baseline("requirements.csv", "id")
-        tags = {name for name, row in baseline("wire.csv", "tag").items() if row["dev_only"] == "0"}
+        wire = baseline("wire.csv", "tag")
+        tags = {name for name, row in wire.items() if row["dev_only"] == "0"}
+        probes = {name for name, row in wire.items() if row["dev_only"] == "1"}
+        refused = set()
         methods = baseline("methods.csv", "method")
         covered, ids = set(), set()
         for name, group in self.tables.items():
@@ -24,20 +27,36 @@ class ReplayCatalog(unittest.TestCase):
                     self.assertNotIn(key, ids)
                     ids.add(key)
                     self.assertRegex(key, r"^[a-z0-9_]+(?:\.[a-z0-9_]+)+$")
-                    self.assertIn(int(row["line"]), range(97, 109))
+                    restricted = key.startswith("process.reject_")
+                    if restricted:
+                        self.assertEqual((name, row["line"]), ("active", "110"))
+                    elif name == "authoring":
+                        self.assertEqual((row["line"], row["wire"], row["methods"]), ("114", "-", "-"))
+                    else:
+                        self.assertIn(int(row["line"]), range(97, 109))
                     for field in ("requirements", "wire", "methods"):
                         refs = row[field].split("|")
                         self.assertEqual(len(set(refs)), len(refs))
                     refs = set(row["requirements"].split("|"))
                     self.assertLessEqual(refs, requirements.keys())
-                    if name != "active" and not key.startswith("delta."):
+                    if name not in ("active", "authoring") and not key.startswith("delta."):
                         covered.update(refs)
                     used = set(row["wire"].split("|"))
-                    self.assertLessEqual(used, tags)
+                    if restricted:
+                        tag = row["wire"]
+                        self.assertIn(tag, probes)
+                        self.assertEqual(key, "process.reject_" + tag.lower())
+                        self.assertEqual(row["input"]["tag"], int(wire[tag]["number"]))
+                        self.assertEqual(row["input"]["wire"], int(wire[tag]["wire"]))
+                        self.assertEqual(row["methods"], "-")
+                        refused.add(tag)
+                    elif name != "authoring":
+                        self.assertLessEqual(used, tags)
                     if row["methods"] != "-":
                         for method in row["methods"].split("|"):
                             if methods[method]["tags"]:
                                 self.assertLessEqual(set(methods[method]["tags"].split("|")), used)
+        self.assertEqual(refused, probes)
         self.assertEqual(covered, requirements.keys())
 
     def test_active_cases_cannot_stand_in_for_host_operations(self):

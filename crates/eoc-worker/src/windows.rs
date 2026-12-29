@@ -1,7 +1,7 @@
 use std::fs::File;
 use std::io;
 use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::process::{self, Stdio};
 use std::ptr::null_mut;
 
@@ -101,7 +101,7 @@ fn server(path: &str) -> io::Result<File> {
     Ok(unsafe { File::from_raw_handle(handle) })
 }
 
-fn verify_client(client: &File, parent_pid: u32) -> io::Result<()> {
+pub(super) fn verify_client(client: &File, parent_pid: u32) -> io::Result<()> {
     let handle = client.as_raw_handle();
     let mut flags = 0;
     let mut pid = 0;
@@ -150,12 +150,6 @@ fn endpoints(name: [u8; 16]) -> io::Result<(File, File)> {
 pub(super) fn pair(name: [u8; 16]) -> io::Result<(File, Stdio)> {
     let (server, client) = endpoints(name)?;
     Ok((server, client.into()))
-}
-
-pub(super) fn inherited(parent_pid: u32) -> io::Result<File> {
-    let client = File::from(io::stdout().as_handle().try_clone_to_owned()?);
-    verify_client(&client, parent_pid)?;
-    Ok(client)
 }
 
 #[cfg(test)]
