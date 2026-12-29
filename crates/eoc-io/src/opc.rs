@@ -1,4 +1,5 @@
 pub(crate) mod clean;
+mod fonts;
 pub(crate) mod pages;
 pub(crate) mod relationship;
 mod reservation;

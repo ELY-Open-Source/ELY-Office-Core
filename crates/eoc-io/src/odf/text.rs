@@ -193,7 +193,7 @@ fn script(c: char) -> Option<usize> {
     }
 }
 
-fn family(raw: &str) -> Option<&str> {
+pub(super) fn family(raw: &str) -> Option<&str> {
     let name = raw.trim();
     if name.is_empty() || name.contains([',', '\\']) {
         return None;

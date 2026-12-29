@@ -1,0 +1,297 @@
+use std::collections::{HashMap, VecDeque};
+use std::mem::{size_of, size_of_val};
+use std::ops::Range;
+use std::sync::Arc;
+
+use rustybuzz::{BufferFlags, Direction, Face, GlyphBuffer, Language, Script, UnicodeBuffer};
+use ttf_parser::Tag;
+use unicode_segmentation::UnicodeSegmentation;
+
+use crate::{Axis, Feature, FontId, Fonts, Glyph, LayoutError, TextStyle};
+
+#[cfg(test)]
+mod tests;
+
+const CACHE_BYTES: usize = 8 * 1024 * 1024;
+// rustybuzz 0.20.1 stores the nearest five Unicode scalars on either side.
+const CONTEXT_LENGTH: usize = 5;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Shaped {
+    pub bytes: Range<usize>,
+    pub glyphs: Vec<Glyph>,
+    pub advance: i64,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Request<'a> {
+    pub text: &'a str,
+    pub before: &'a str,
+    pub after: &'a str,
+    pub font: FontId,
+    pub style: &'a TextStyle,
+    pub script: [u8; 4],
+    pub rtl: bool,
+    pub upright: bool,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct Key {
+    text: Box<str>,
+    before: Box<str>,
+    after: Box<str>,
+    font: FontId,
+    axes: Box<[([u8; 4], u32)]>,
+    features: Box<[Feature]>,
+    script: [u8; 4],
+    language: Language,
+    direction: Direction,
+    size_emu: i64,
+}
+
+impl Key {
+    fn new(req: Request<'_>, axes: &[Axis]) -> Result<Self, LayoutError> {
+        if req.style.size_emu <= 0 {
+            return Err(LayoutError::InvalidMetric);
+        }
+        // Keep both byte offsets and buffer length within rustybuzz's input bounds.
+        if req.text.len() > 0x3fff_ffff {
+            return Err(LayoutError::ResourceLimit);
+        }
+        let before = req
+            .before
+            .char_indices()
+            .rev()
+            .nth(CONTEXT_LENGTH - 1)
+            .map_or(0, |(i, _)| i);
+        let after = req
+            .after
+            .char_indices()
+            .nth(CONTEXT_LENGTH)
+            .map_or(req.after.len(), |(i, _)| i);
+        let mut features = req.style.features.clone().into_boxed_slice();
+        features.sort_unstable_by_key(|feature| feature.tag);
+        let direction = if req.upright {
+            Direction::TopToBottom
+        } else if req.rtl {
+            Direction::RightToLeft
+        } else {
+            Direction::LeftToRight
+        };
+        Ok(Self {
+            text: req.text.into(),
+            before: req.before[before..].into(),
+            after: req.after[..after].into(),
+            font: req.font,
+            axes: axes.iter().map(|a| (a.tag, a.value.to_bits())).collect(),
+            features,
+            script: req.script,
+            language: req
+                .style
+                .language
+                .parse()
+                .map_err(|_| LayoutError::InvalidStyle)?,
+            direction,
+            size_emu: req.style.size_emu,
+        })
+    }
+
+    fn buffer(&self) -> Result<UnicodeBuffer, LayoutError> {
+        let mut buffer = UnicodeBuffer::new();
+        let script = Script::from_iso15924_tag(Tag::from_bytes(&self.script))
+            .ok_or(LayoutError::InvalidStyle)?;
+        buffer.set_script(script);
+        buffer.set_language(self.language.clone());
+        buffer.set_direction(self.direction);
+        // The shaper may join multiple graphemes but cannot split our editing units.
+        for (start, grapheme) in self.text.grapheme_indices(true) {
+            for ch in grapheme.chars() {
+                buffer.add(ch, start as u32);
+            }
+        }
+        buffer.set_pre_context(&self.before);
+        buffer.set_post_context(&self.after);
+        let mut flags = BufferFlags::empty();
+        flags.set(BufferFlags::BEGINNING_OF_TEXT, self.before.is_empty());
+        flags.set(BufferFlags::END_OF_TEXT, self.after.is_empty());
+        buffer.set_flags(flags);
+        Ok(buffer)
+    }
+
+    fn features(&self, face: &Face<'_>) -> Vec<rustybuzz::Feature> {
+        let mut features: Vec<_> = self
+            .features
+            .iter()
+            .map(|f| rustybuzz::Feature::new(Tag::from_bytes(&f.tag), f.value, ..))
+            .collect();
+        if self.direction == Direction::TopToBottom {
+            let vert = Tag::from_bytes(b"vert");
+            let vrt2 = Tag::from_bytes(b"vrt2");
+            let explicit = |tag| features.iter().find(|f| f.tag == tag).map(|f| f.value);
+            // rustybuzz enables vert automatically. OpenType excludes simultaneous vrt2.
+            if explicit(vrt2).is_some_and(|v| v != 0) && explicit(vert).is_none() {
+                features.push(rustybuzz::Feature::new(vert, 0, ..));
+            } else if explicit(vert).is_none()
+                && explicit(vrt2).is_none()
+                && face.tables().gsub.is_some_and(|table| {
+                    table.features.find(vert).is_none() && table.features.find(vrt2).is_some()
+                })
+            {
+                features.push(rustybuzz::Feature::new(vrt2, 1, ..));
+            }
+        }
+        features
+    }
+
+    fn shape(&self, bytes: &[u8]) -> Result<Arc<[Shaped]>, LayoutError> {
+        let mut face = Face::from_slice(bytes, self.font.index).ok_or(LayoutError::InvalidFont)?;
+        for &(tag, bits) in &self.axes {
+            face.set_variation(Tag::from_bytes(&tag), f32::from_bits(bits))
+                .ok_or(LayoutError::InvalidFont)?;
+        }
+        let output = rustybuzz::shape(&face, &self.features(&face), self.buffer()?);
+        self.clusters(output, face.units_per_em())
+    }
+
+    fn clusters(&self, output: GlyphBuffer, units: i32) -> Result<Arc<[Shaped]>, LayoutError> {
+        let scale = |value| scale_metric(value, self.size_emu, units);
+        let infos = output.glyph_infos();
+        let mut positions = output.glyph_positions().iter();
+        let mut result = Vec::new();
+        for group in infos.chunk_by(|a, b| a.cluster == b.cluster) {
+            let start = group[0].cluster as usize;
+            let mut glyphs = Vec::with_capacity(group.len());
+            let mut advance = 0i64;
+            for info in group {
+                let pos = positions.next().ok_or(LayoutError::InvalidFont)?;
+                let glyph = Glyph {
+                    id: u16::try_from(info.glyph_id).map_err(|_| LayoutError::InvalidFont)?,
+                    x_advance: scale(pos.x_advance)?,
+                    y_advance: scale(pos.y_advance)?,
+                    x_offset: scale(pos.x_offset)?,
+                    y_offset: scale(pos.y_offset)?,
+                };
+                let delta = if self.direction == Direction::TopToBottom {
+                    glyph.y_advance
+                } else {
+                    glyph.x_advance
+                };
+                advance = advance
+                    .checked_add(delta)
+                    .ok_or(LayoutError::InvalidMetric)?;
+                glyphs.push(glyph);
+            }
+            result.push(Shaped {
+                bytes: start..self.text.len(),
+                glyphs,
+                advance: advance.checked_abs().ok_or(LayoutError::InvalidMetric)?,
+            });
+        }
+        // Restore logical order without reversing the glyphs inside an RTL cluster.
+        if self.direction == Direction::RightToLeft {
+            result.reverse();
+        }
+        let mut end = self.text.len();
+        for cluster in result.iter_mut().rev() {
+            let start = cluster.bytes.start;
+            if start >= end || !self.text.is_char_boundary(start) {
+                return Err(LayoutError::InvalidRange);
+            }
+            cluster.bytes.end = end;
+            end = start;
+        }
+        // Some fonts lack a space glyph, so leading default ignorables can disappear.
+        if let Some(first) = result.first_mut() {
+            first.bytes.start = 0;
+        } else if !self.text.is_empty() {
+            result.push(Shaped {
+                bytes: 0..self.text.len(),
+                glyphs: Vec::new(),
+                advance: 0,
+            });
+        }
+        Ok(result.into())
+    }
+
+    fn cost(&self, clusters: &[Shaped]) -> usize {
+        // Charge both owned buffers and per-entry overhead for the hash table, queue and Arcs.
+        let mut bytes = size_of::<Self>()
+            + 160
+            + self.text.len()
+            + self.before.len()
+            + self.after.len()
+            + self.language.as_str().len()
+            + size_of_val(&*self.axes)
+            + size_of_val(&*self.features)
+            + size_of_val(clusters);
+        for cluster in clusters {
+            bytes += cluster.glyphs.capacity() * size_of::<Glyph>() + 16;
+        }
+        bytes
+    }
+}
+
+// Round signed design coordinates symmetrically, with a wide intermediate for large EMU sizes.
+fn scale_metric(value: i32, size_emu: i64, units: i32) -> Result<i64, LayoutError> {
+    let scaled = i128::from(value) * i128::from(size_emu);
+    let units = i128::from(units);
+    let rounded = (scaled + scaled.signum() * (units / 2)) / units;
+    i64::try_from(rounded).map_err(|_| LayoutError::InvalidMetric)
+}
+
+#[derive(Default)]
+pub(crate) struct Cache {
+    entries: HashMap<Arc<Key>, Arc<[Shaped]>>,
+    order: VecDeque<(Arc<Key>, usize)>,
+    bytes: usize,
+}
+
+impl Cache {
+    fn insert(&mut self, key: Key, value: Arc<[Shaped]>, budget: usize) {
+        let cost = key.cost(&value);
+        if cost > budget {
+            return;
+        }
+        while self.bytes > budget - cost {
+            let Some((old, size)) = self.order.pop_front() else {
+                return;
+            };
+            self.entries.remove(&old);
+            self.bytes -= size;
+        }
+        let key = Arc::new(key);
+        self.order.push_back((key.clone(), cost));
+        self.entries.insert(key, value);
+        self.bytes += cost;
+    }
+
+    pub(crate) fn remove(&mut self, id: FontId) {
+        self.order.retain(|(key, cost)| {
+            if key.font != id {
+                return true;
+            }
+            self.entries.remove(key);
+            self.bytes -= *cost;
+            false
+        });
+    }
+}
+
+impl Fonts {
+    pub fn cache_entries(&self) -> usize {
+        self.cache.entries.len()
+    }
+
+    pub(crate) fn shape(&mut self, req: Request<'_>) -> Result<Arc<[Shaped]>, LayoutError> {
+        let axes = self
+            .info(req.font)?
+            .resolve_axes(req.style.style, &req.style.axes)?;
+        let key = Key::new(req, &axes)?;
+        if let Some(hit) = self.cache.entries.get(&key) {
+            return Ok(hit.clone());
+        }
+        let output = key.shape(self.bytes(req.font)?)?;
+        self.cache.insert(key, output.clone(), CACHE_BYTES);
+        Ok(output)
+    }
+}

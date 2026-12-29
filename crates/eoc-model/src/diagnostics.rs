@@ -4,9 +4,11 @@ use std::sync::Arc;
 
 use perennial::ordmap::DiffItem;
 use perennial::{OrdMap, Vector};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
-    Capability, CellAddress, CellRange, Model, ModelError, Object, ObjectId, Shape, Snapshot,
+    Capability, CellAddress, CellRange, EditTarget, Format, Model, ModelError, Object, ObjectId,
+    Shape, Snapshot, TextFormat,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -576,13 +578,137 @@ fn check_font(
     }
 }
 
+// Both callers visit ascending byte offsets. Diagnostics visit scalars and layout visits graphemes.
+fn run_at<'a>(
+    inherited: Option<&'a str>,
+    runs: Option<&'a Vector<FontRun>>,
+    formats: &'a [TextFormat],
+) -> impl FnMut(usize, char) -> (Option<&'a str>, Option<&'a Format>) + 'a {
+    let mut overrides = formats.iter().peekable();
+    let mut source = runs.into_iter().flatten().peekable();
+    move |at, ch| {
+        while overrides.next_if(|s| s.bytes.end <= at).is_some() {}
+        while source.next_if(|s| s.bytes.end <= at).is_some() {}
+        let direct = overrides
+            .peek()
+            .copied()
+            .filter(|s| s.bytes.start <= at)
+            .map(|s| &s.format);
+        let family = if let Some(name) = direct.and_then(|f| f.font_family.as_deref()) {
+            Some(name)
+        } else if let Some(run) = source.peek().copied().filter(|s| s.bytes.start <= at) {
+            match &run.source {
+                FontSource::Single(name) => Some(name.as_ref()),
+                FontSource::Word(faces) => faces.family(ch),
+            }
+        } else {
+            inherited
+        };
+        (family, direct)
+    }
+}
+
+fn effective(inherited: &Format, direct: &Format, family: Option<&str>) -> Format {
+    Format {
+        font_family: family.map(str::to_owned),
+        font_size_hundredths_pt: direct
+            .font_size_hundredths_pt
+            .or(inherited.font_size_hundredths_pt),
+        bold: direct.bold.or(inherited.bold),
+        italic: direct.italic.or(inherited.italic),
+        color_rgb: direct.color_rgb.or(inherited.color_rgb),
+    }
+}
+
+impl Model {
+    // The returned declarations are owned. Font substitution belongs to the consuming layout.
+    pub fn layout_formats(&self, target: EditTarget) -> Result<Vec<TextFormat>, ModelError> {
+        let value = target.text(self)?;
+        if value.is_empty() {
+            return Ok(Vec::new());
+        }
+        let id = target.object();
+        let entry = self.entry(id)?;
+        let mut inherited = entry
+            .style
+            .map(|s| self.resolve_style(s))
+            .transpose()?
+            .unwrap_or_default();
+        let (cell, formats) = match target {
+            EditTarget::Object(_) => (None, entry.formats.as_deref().unwrap_or_default()),
+            EditTarget::Cell(address) => {
+                let Object::Table(table) = entry.object.as_ref() else {
+                    return Err(ModelError::InvalidCell(address));
+                };
+                if let Some(style) = table
+                    .cell(address.row, address.column)
+                    .and_then(|c| c.style)
+                {
+                    let explicit = self.resolve_style(style)?;
+                    let family = explicit
+                        .font_family
+                        .as_deref()
+                        .or(inherited.font_family.as_deref());
+                    inherited = effective(&inherited, &explicit, family);
+                }
+                (Some((address.row, address.column)), &[][..])
+            }
+        };
+        let runs = self.fonts.get(&(id, cell));
+        let blank = Format::default();
+        let mut result: Vec<TextFormat> = Vec::new();
+        if runs.is_none() && formats.is_empty() {
+            if inherited != blank {
+                result.push(TextFormat {
+                    bytes: 0..value.len(),
+                    format: inherited,
+                });
+            }
+            return Ok(result);
+        }
+        let mut resolve = run_at(inherited.font_family.as_deref(), runs, formats);
+        let mut active: Option<(Option<&str>, Option<&Format>)> = None;
+        let mut start = 0;
+        let points = value
+            .grapheme_indices(true)
+            .map(|(at, cluster)| (at, Some(resolve(at, cluster.chars().next().unwrap()))));
+        for (at, next) in points.chain([(value.len(), None)]) {
+            if active == next {
+                continue;
+            }
+            if let Some((family, direct)) = active {
+                let format = effective(&inherited, direct.unwrap_or(&blank), family);
+                if format != blank {
+                    if let Some(last) = result.last_mut()
+                        && last.bytes.end == start
+                        && last.format == format
+                    {
+                        last.bytes.end = at;
+                    } else {
+                        result
+                            .try_reserve(1)
+                            .map_err(|_| ModelError::ResourceLimit)?;
+                        result.push(TextFormat {
+                            bytes: start..at,
+                            format,
+                        });
+                    }
+                }
+            }
+            active = next;
+            start = at;
+        }
+        Ok(result)
+    }
+}
+
 fn check_runs<'a>(
     issues: &mut Vec<Diagnostic>,
     fonts: &BTreeMap<String, BTreeSet<char>>,
     text: &str,
     inherited: Option<&'a str>,
     runs: Option<&'a Vector<FontRun>>,
-    formats: &'a [crate::TextFormat],
+    formats: &'a [TextFormat],
     locate: impl Fn(Range<usize>, Arc<str>) -> Location,
 ) {
     let mut start = 0;
@@ -597,28 +723,12 @@ fn check_runs<'a>(
         active = family;
         start = at;
     };
-    let mut overrides = formats
-        .iter()
-        .filter(|f| f.format.font_family.is_some())
-        .peekable();
-    if runs.is_none() && overrides.peek().is_none() {
+    if runs.is_none() && !formats.iter().any(|f| f.format.font_family.is_some()) {
         switch(0, inherited);
     } else {
-        let mut source = runs.into_iter().flatten().peekable();
+        let mut resolve = run_at(inherited, runs, formats);
         for (at, ch) in text.char_indices() {
-            while overrides.next_if(|s| s.bytes.end <= at).is_some() {}
-            while source.next_if(|s| s.bytes.end <= at).is_some() {}
-            let family = if let Some(f) = overrides.peek().filter(|s| s.bytes.start <= at) {
-                f.format.font_family.as_deref()
-            } else if let Some(r) = source.peek().filter(|s| s.bytes.start <= at) {
-                match &r.source {
-                    FontSource::Single(name) => Some(name.as_ref()),
-                    FontSource::Word(faces) => faces.family(ch),
-                }
-            } else {
-                inherited
-            };
-            switch(at, family);
+            switch(at, resolve(at, ch).0);
         }
     }
     switch(text.len(), None);

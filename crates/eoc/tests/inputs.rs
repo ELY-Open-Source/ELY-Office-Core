@@ -10,6 +10,8 @@ mod encrypted_session;
 mod external;
 #[path = "inputs/find.rs"]
 mod find;
+#[path = "inputs/font_layout.rs"]
+mod font_layout;
 #[path = "inputs/link_object.rs"]
 mod link_object;
 #[path = "inputs/link_odf.rs"]

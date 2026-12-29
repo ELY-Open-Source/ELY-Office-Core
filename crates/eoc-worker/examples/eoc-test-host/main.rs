@@ -5,6 +5,7 @@ mod access;
 #[path = "../../tests/common/mod.rs"]
 mod common;
 mod editing;
+mod fonts;
 mod history;
 mod instance;
 #[path = "../../src/launch.rs"]
@@ -86,6 +87,8 @@ const RUNS: &[(&str, Replay)] = &[
     ("sdk.regex_batch", |_, case| access::regex_batch(case)),
     ("sdk.accessibility", |_, case| access::accessibility(case)),
     ("sdk.picture_crop", |_, case| access::picture_crop(case)),
+    ("sdk.font_pick", |_, case| fonts::font_pick(case)),
+    ("sdk.vertical_hit", |_, case| fonts::vertical_hit(case)),
     ("sdk.selection", |_, _| sdk::selection()),
     ("sdk.style_history", |_, case| sdk::style_history(case)),
     ("sdk.clipboard", |_, case| sdk::clipboard(case)),

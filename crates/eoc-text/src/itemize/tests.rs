@@ -1,0 +1,243 @@
+use std::ops::Range;
+use std::slice;
+
+use unicode_bidi::BidiInfo;
+
+use super::Analysis;
+use crate::LayoutError;
+
+fn units(analysis: &Analysis<'_>) -> Vec<Range<usize>> {
+    analysis
+        .items
+        .iter()
+        .map(|item| item.bytes.clone())
+        .collect()
+}
+
+fn scripts(text: &str) -> Vec<[u8; 4]> {
+    Analysis::new(text, None, false)
+        .items
+        .into_iter()
+        .map(|item| item.script)
+        .collect()
+}
+
+fn check(text: &str, rtl: Option<bool>, levels: &[u8], order: &[usize]) {
+    let analysis = Analysis::new(text, rtl, false);
+    let actual: Vec<_> = analysis.items.iter().map(|item| item.level).collect();
+    assert_eq!(actual, levels);
+    assert_eq!(analysis.visual_order(&units(&analysis)).unwrap(), order);
+}
+
+#[test]
+fn grapheme_bytes_keep_marks_indic_conjuncts_flags_and_joiners() {
+    let clusters = [
+        "A\u{301}",
+        "क्षि",
+        "ক্ত",
+        "中",
+        "한",
+        "カ",
+        "あ",
+        "ب\u{64e}",
+        "א\u{5b0}",
+        "👩🏽\u{200d}💻",
+        "🇮🇳",
+        "1\u{fe0f}\u{20e3}",
+        "\r\n",
+    ];
+    let text = clusters.concat();
+    let analysis = Analysis::new(&text, None, false);
+    let mut pos = 0;
+    assert_eq!(analysis.items.len(), clusters.len());
+    for (item, cluster) in analysis.items.iter().zip(clusters) {
+        assert_eq!(item.bytes, pos..pos + cluster.len());
+        assert_eq!(&text[item.bytes.clone()], cluster);
+        assert!(!item.sideways);
+        pos += cluster.len();
+    }
+    assert_eq!(pos, text.len());
+    assert_eq!(
+        scripts(&text),
+        [
+            *b"Latn", *b"Deva", *b"Beng", *b"Hani", *b"Hang", *b"Kana", *b"Hira", *b"Arab",
+            *b"Hebr", *b"Zyyy", *b"Zyyy", *b"Zyyy", *b"Zyyy",
+        ]
+    );
+}
+
+#[test]
+fn common_and_inherited_characters_use_compatible_neighbors() {
+    assert_eq!(scripts("\u{301}a!"), [*b"Latn"; 3]);
+    assert_eq!(scripts("12.ב"), [*b"Hebr"; 4]);
+    assert_eq!(scripts("Aーカ"), [*b"Latn", *b"Kana", *b"Kana"]);
+    assert_eq!(scripts("A。漢"), [*b"Latn", *b"Hani", *b"Hani"]);
+    assert_eq!(scripts("A।क"), [*b"Latn", *b"Deva", *b"Deva"]);
+    assert_eq!(scripts("A😀B"), [*b"Latn", *b"Zyyy", *b"Latn"]);
+    assert_eq!(scripts("A\u{20e3}#\u{20e3}"), [*b"Latn", *b"Zyyy"]);
+    assert_eq!(scripts("12?!"), [*b"Zyyy"; 4]);
+    assert_eq!(scripts("AーB"), [*b"Latn", *b"Zyyy", *b"Latn"]);
+}
+
+#[test]
+fn closing_punctuation_uses_the_outer_script_even_after_nested_runs() {
+    assert_eq!(
+        scripts("A(α[中]β)!"),
+        [
+            *b"Latn", *b"Latn", *b"Grek", *b"Grek", *b"Hani", *b"Grek", *b"Grek", *b"Latn",
+            *b"Latn",
+        ]
+    );
+    assert_eq!(
+        scripts("あ「A」“β”"),
+        [
+            *b"Hira", *b"Hira", *b"Latn", *b"Hira", *b"Hira", *b"Grek", *b"Hira"
+        ]
+    );
+    assert_eq!(
+        scripts("A(\nב)"),
+        [*b"Latn", *b"Latn", *b"Zyyy", *b"Hebr", *b"Hebr"]
+    );
+    assert_eq!(
+        scripts("A\u{2067}א\u{2069}.中"),
+        [*b"Latn", *b"Zyyy", *b"Hebr", *b"Zyyy", *b"Latn", *b"Hani"]
+    );
+}
+
+#[test]
+fn vertical_orientation_is_uniform_across_the_grapheme() {
+    let text = "A\u{301}中。〈あー한Ａ3אa\u{20dd}1\u{fe0f}\u{20e3}👩🏽\u{200d}💻";
+    let vertical = Analysis::new(text, None, true);
+    let horizontal = Analysis::new(text, None, false);
+    let rotated: Vec<_> = vertical.items.iter().map(|item| item.sideways).collect();
+    assert_eq!(
+        rotated,
+        [
+            true, false, false, true, false, true, false, false, true, true, false, false, false
+        ]
+    );
+    assert_eq!(units(&vertical), units(&horizontal));
+    assert!(horizontal.items.iter().all(|item| !item.sideways));
+    let line = units(&vertical);
+    assert_eq!(vertical.visual_order(&line), horizontal.visual_order(&line));
+}
+
+#[test]
+fn digits_stay_in_logical_sequence_inside_right_to_left_runs() {
+    check("Aאב12B", None, &[0, 1, 1, 2, 2, 0], &[0, 3, 4, 2, 1, 5]);
+    check("ب١٢ت", None, &[1, 2, 2, 1], &[3, 1, 2, 0]);
+    check("א\u{5b0}ב 12", None, &[1, 1, 1, 2, 2], &[3, 4, 2, 1, 0]);
+    check("ב A", None, &[1, 1, 2], &[2, 1, 0]);
+    check("ב A", Some(false), &[1, 0, 0], &[0, 1, 2]);
+    check("ab א", Some(true), &[2, 2, 1, 1], &[3, 2, 0, 1]);
+}
+
+#[test]
+fn isolates_and_overrides_retain_logical_indices_for_invisible_controls() {
+    check(
+        "A\u{2068}אב12\u{2069}B",
+        None,
+        &[0, 0, 1, 1, 2, 2, 0, 0],
+        &[0, 1, 4, 5, 3, 2, 6, 7],
+    );
+    check(
+        "A\u{202e}BC\u{202c}D",
+        None,
+        &[0, 0, 1, 1, 1, 0],
+        &[0, 1, 4, 3, 2, 5],
+    );
+}
+
+#[test]
+fn wrapping_resets_trailing_spaces_without_changing_paragraph_levels() {
+    let analysis = Analysis::new("Aאב גדZ", None, false);
+    let line = units(&analysis);
+    assert_eq!(analysis.items[3].level, 1);
+    assert_eq!(analysis.visual_order(&line[..4]).unwrap(), [0, 2, 1, 3]);
+    assert_eq!(analysis.visual_order(&line[4..]).unwrap(), [1, 0, 2]);
+    assert_eq!(analysis.visual_order(&line).unwrap(), [0, 5, 4, 3, 2, 1, 6]);
+    assert_eq!(analysis.items[3].level, 1);
+
+    let rtl = Analysis::new("אab cdב", None, false);
+    let line = units(&rtl);
+    assert_eq!(rtl.items[3].level, 2);
+    assert_eq!(rtl.visual_order(&line[..4]).unwrap(), [3, 1, 2, 0]);
+    let tab = Analysis::new("Aאב \tגדZ", None, false);
+    assert_eq!(
+        tab.visual_order(&units(&tab)).unwrap(),
+        [0, 2, 1, 3, 4, 6, 5, 7]
+    );
+}
+
+#[test]
+fn each_paragraph_including_its_terminator_has_its_own_base_level() {
+    let analysis = Analysis::new("אב\r\nA12\u{2029}ب١٢", None, false);
+    let line = units(&analysis);
+    assert_eq!(analysis.visual_order(&line[..3]).unwrap(), [2, 1, 0]);
+    assert_eq!(analysis.visual_order(&line[3..7]).unwrap(), [0, 1, 2, 3]);
+    assert_eq!(analysis.visual_order(&line[7..]).unwrap(), [1, 2, 0]);
+    assert_eq!(analysis.visual_order(&line), Err(LayoutError::InvalidRange));
+}
+
+#[test]
+fn shaped_groups_remain_atomic_and_indices_are_relative_to_the_line() {
+    let analysis = Analysis::new("אfiב漢字ג", None, false);
+    let grouped = [0..2, 2..4, 4..6, 6..12, 12..14];
+    assert_eq!(analysis.visual_order(&grouped).unwrap(), [4, 3, 2, 1, 0]);
+    assert_eq!(analysis.visual_order(&grouped[2..]).unwrap(), [2, 1, 0]);
+}
+
+#[test]
+fn invalid_units_reject_gaps_overlaps_split_graphemes_and_overflow() {
+    let analysis = Analysis::new("a\u{301}中b\r\n", None, false);
+    for range in [
+        0..0,
+        0..1,
+        1..3,
+        2..3,
+        3..4,
+        4..6,
+        7..8,
+        8..9,
+        0..usize::MAX,
+    ] {
+        assert_eq!(
+            analysis.visual_order(slice::from_ref(&range)),
+            Err(LayoutError::InvalidRange)
+        );
+    }
+    for bad in [[0..3, 6..7], [0..6, 3..7], [3..6, 0..3], [0..3, 3..3]] {
+        assert_eq!(analysis.visual_order(&bad), Err(LayoutError::InvalidRange));
+    }
+    assert!(analysis.visual_order(&[]).unwrap().is_empty());
+    check("", None, &[], &[]);
+    assert_eq!(
+        analysis.visual_order(&[0..3, 3..6, 6..7, 7..9]).unwrap(),
+        [0, 1, 2, 3]
+    );
+}
+
+#[test]
+fn every_wrap_matches_the_reference_l1_levels_at_unit_starts() {
+    for text in [
+        "א\u{2066}A \tB\u{2069} 12ג",
+        "A\u{202b}ب\u{64e} \u{ad}١٢\u{202c} Z",
+        "Aא \u{301}ב\u{200d}\u{200b}גד\u{2028}Z",
+    ] {
+        let analysis = Analysis::new(text, None, false);
+        let line = units(&analysis);
+        let reference = BidiInfo::new(text, None);
+        for i in 0..line.len() {
+            for j in i..line.len() {
+                let part = &line[i..=j];
+                let bytes = line[i].start..line[j].end;
+                let levels = reference.reordered_levels(&reference.paragraphs[0], bytes);
+                let selected: Vec<_> = part.iter().map(|unit| levels[unit.start]).collect();
+                assert_eq!(
+                    analysis.visual_order(part).unwrap(),
+                    BidiInfo::reorder_visual(&selected)
+                );
+            }
+        }
+    }
+}

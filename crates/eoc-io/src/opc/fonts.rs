@@ -1,0 +1,133 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use roxmltree::Node;
+
+use super::{Opc, TYPES, declaration};
+use crate::xml::{children, parse};
+use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, Result};
+
+#[cfg(test)]
+mod tests;
+
+const FONT_TABLE: &str =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml";
+const FONT: &str = "application/x-font-ttf";
+const EMPTY_KEY: &str = "00000000-0000-0000-0000-000000000000";
+
+fn type_of<'a>(types: Node<'a, '_>, name: &str) -> Result<&'a str> {
+    declaration(types, name)?
+        .attribute("ContentType")
+        .ok_or(Error::InvalidPackage)
+}
+
+impl<'a> Opc<'a> {
+    pub(crate) fn embedded_fonts(&self) -> Result<Vec<(String, &'a [u8])>> {
+        let table;
+        let (from, ns, tag, styles) = match self.input.app() {
+            DocumentApp::Doc => {
+                let Some(name) = self.single_related(self.main, "fontTable")? else {
+                    return Ok(Vec::new());
+                };
+                table = name;
+                (
+                    table.as_str(),
+                    self.class.word(),
+                    "font",
+                    [
+                        "embedRegular",
+                        "embedBold",
+                        "embedItalic",
+                        "embedBoldItalic",
+                    ],
+                )
+            }
+            DocumentApp::Show => (
+                self.main,
+                self.class.presentation(),
+                "embeddedFont",
+                ["regular", "bold", "italic", "boldItalic"],
+            ),
+            DocumentApp::Table => return Ok(Vec::new()),
+        };
+        let xml = parse(self.xml(from)?)?;
+        let root = xml.root_element();
+        let declarations = parse(self.xml(TYPES)?)?;
+        let types = declarations.root_element();
+        let word = self.input.app() == DocumentApp::Doc;
+        let list = if word {
+            if !root.has_tag_name((ns, "fonts")) || type_of(types, from)? != FONT_TABLE {
+                return Err(Error::InvalidPackage);
+            }
+            root
+        } else {
+            let mut lists = children(root).filter(|n| n.has_tag_name((ns, "embeddedFontLst")));
+            let Some(list) = lists.next() else {
+                return Ok(Vec::new());
+            };
+            if lists.next().is_some() {
+                return Err(Error::InvalidPackage);
+            }
+            list
+        };
+        let mut result = Vec::new();
+        let mut remaining = MAX_EXPANDED_BYTES;
+        let mut paths = BTreeMap::new();
+        let mut seen = BTreeSet::new();
+        for face in children(list).filter(|n| n.has_tag_name((ns, tag))) {
+            let family = if word {
+                face.attribute((ns, "name"))
+            } else {
+                let mut names = children(face).filter(|n| n.has_tag_name((ns, "font")));
+                let name = names.next().ok_or(Error::InvalidPackage)?;
+                if names.next().is_some() {
+                    return Err(Error::InvalidPackage);
+                }
+                name.attribute("typeface")
+            };
+            let mut used = [false; 4];
+            for slot in children(face) {
+                let Some(i) = styles
+                    .iter()
+                    .position(|&style| slot.has_tag_name((ns, style)))
+                else {
+                    continue;
+                };
+                if std::mem::replace(&mut used[i], true) {
+                    return Err(Error::InvalidPackage);
+                }
+                let family = family
+                    .filter(|s| !s.trim().is_empty() && !s.contains(char::is_control))
+                    .ok_or(Error::InvalidPackage)?;
+                if word
+                    && let Some(key) = slot.attribute((ns, "fontKey"))
+                    && key != EMPTY_KEY
+                    && key.strip_prefix('{').and_then(|s| s.strip_suffix('}')) != Some(EMPTY_KEY)
+                {
+                    return Err(Error::Unsupported);
+                }
+                let id = slot
+                    .attribute((self.class.rel(), "id"))
+                    .ok_or(Error::InvalidPackage)?;
+                let path = self.related(from, id, "font")?;
+                let data = if let Some(&data) = paths.get(&path) {
+                    data
+                } else {
+                    if type_of(types, &path)? != FONT {
+                        return Err(Error::Unsupported);
+                    }
+                    let data = self.parts.font_bytes(&path)?;
+                    paths.insert(path.clone(), data);
+                    data
+                };
+                if seen.insert((path, family)) {
+                    remaining = remaining
+                        .checked_sub(family.len())
+                        .and_then(|v| v.checked_sub(data.len()))
+                        .ok_or(Error::Limit)?;
+                    result.push((family.to_owned(), data));
+                }
+            }
+        }
+        Ok(result)
+    }
+}

@@ -135,6 +135,14 @@ impl Package {
             .inspect_err(|code| eprintln!("stage=package_open size={} code={code:?}", bytes.len()))
     }
 
+    pub fn embedded_fonts(&self) -> Result<Vec<(String, &[u8])>> {
+        if self.parts.contains("mimetype") {
+            odf::embedded_fonts(&self.parts)
+        } else {
+            opc::Opc::open(&self.parts)?.embedded_fonts()
+        }
+    }
+
     pub fn input(&self) -> Input {
         self.input
     }

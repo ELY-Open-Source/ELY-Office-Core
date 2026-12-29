@@ -248,6 +248,14 @@ impl Parts {
         }
     }
 
+    pub(crate) fn font_bytes(&self, name: &str) -> Result<&[u8]> {
+        let data = self.bytes(name)?;
+        if data.len() < 12 || !matches!(&data[..4], b"\0\x01\0\0" | b"true" | b"OTTO" | b"ttcf") {
+            return Err(Error::InvalidPackage);
+        }
+        Ok(data)
+    }
+
     pub(crate) fn text(&self, name: &str) -> Result<&str> {
         str::from_utf8(self.bytes(name)?).map_err(|_| Error::Unsupported)
     }

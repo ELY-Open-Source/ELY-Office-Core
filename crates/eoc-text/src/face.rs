@@ -1,0 +1,314 @@
+use std::collections::BTreeMap;
+
+use ttf_parser::{Face, PlatformId, Style, name::Name, name_id};
+
+use crate::LayoutError;
+
+#[cfg(test)]
+mod tests;
+
+const WEIGHT: [u8; 4] = *b"wght";
+const WIDTH: [u8; 4] = *b"wdth";
+const ITALIC: [u8; 4] = *b"ital";
+const SLANT: [u8; 4] = *b"slnt";
+
+// CSS Fonts 4 starts at 11 degrees clockwise, which OpenType expresses as a negative angle.
+const ITALIC_SLANT: f32 = -11.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FontStyle {
+    /// OpenType weight from 1 through 1000.
+    pub weight: u16,
+    /// Width as a percentage of normal, from 1 through 1000.
+    pub width: u16,
+    pub italic: bool,
+}
+
+impl Default for FontStyle {
+    fn default() -> Self {
+        Self {
+            weight: 400,
+            width: 100,
+            italic: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Axis {
+    pub tag: [u8; 4],
+    pub value: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AxisRange {
+    pub tag: [u8; 4],
+    pub min: f32,
+    pub default: f32,
+    pub max: f32,
+}
+
+impl AxisRange {
+    fn at(self, value: f32) -> Axis {
+        let value = value.clamp(self.min, self.max);
+        Axis {
+            tag: self.tag,
+            value: if value == 0.0 { 0.0 } else { value },
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FaceInfo {
+    /// Original localized spellings, with typographic and legacy family names first.
+    pub names: Vec<String>,
+    pub style: FontStyle,
+    /// Design coordinates in tag order, including axes with font-specific tags.
+    pub axes: Vec<AxisRange>,
+    // Keep the half-percent OS/2 widths when matching an integer request.
+    width: f32,
+    oblique: Option<f32>,
+}
+
+pub(crate) fn name_key(name: &str) -> String {
+    let mut key = String::with_capacity(name.len());
+    for ch in name.trim().chars() {
+        if ch.is_ascii() || ch == '\u{131}' {
+            key.push(ch.to_ascii_lowercase());
+        } else {
+            // Expand sharp s and ligatures, unify both sigmas and preserve dotless i.
+            key.extend(
+                ch.to_lowercase()
+                    .flat_map(char::to_uppercase)
+                    .flat_map(char::to_lowercase),
+            );
+        }
+    }
+    key
+}
+
+fn decode_name(record: Name<'_>) -> Option<String> {
+    if record.is_unicode()
+        || (record.platform_id == PlatformId::Windows && record.encoding_id == 10)
+    {
+        if !record.name.len().is_multiple_of(2) {
+            return None;
+        }
+        let units = record
+            .name
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(u16::from_be_bytes);
+        return char::decode_utf16(units)
+            .collect::<Result<String, _>>()
+            .ok();
+    }
+    if record.platform_id != PlatformId::Macintosh || record.encoding_id != 0 {
+        return None;
+    }
+    const MAC_ROMAN: &str = concat!(
+        "ÄÅÇÉÑÖÜáàâäãåçéèêëíìîïñóòôöõúùûü",
+        "†°¢£§•¶ß®©™´¨≠ÆØ∞±≤≥¥µ∂∑∏π∫ªºΩæø",
+        "¿¡¬√ƒ≈∆«»…\u{a0}ÀÃÕŒœ–—“”‘’÷◊ÿŸ⁄€‹›ﬁﬂ",
+        "‡·‚„‰ÂÊÁËÈÍÎÏÌÓÔ\u{f8ff}ÒÚÛÙıˆ˜¯˘˙˚¸˝˛ˇ",
+    );
+    record
+        .name
+        .iter()
+        .map(|&b| match b {
+            0..=127 => Some(char::from(b)),
+            _ => MAC_ROMAN.chars().nth(usize::from(b - 128)),
+        })
+        .collect()
+}
+
+fn names<'a>(records: impl IntoIterator<Item = Name<'a>>) -> Result<Vec<String>, LayoutError> {
+    let mut names = BTreeMap::new();
+    // Overlapping name records can otherwise expand a small embedded table many times.
+    let mut budget = 1_048_576usize;
+    for (index, record) in records.into_iter().enumerate() {
+        let priority = match record.name_id {
+            name_id::TYPOGRAPHIC_FAMILY => 0,
+            name_id::FAMILY => 1,
+            name_id::WWS_FAMILY => 2,
+            name_id::FULL_NAME | name_id::COMPATIBLE_FULL => 3,
+            name_id::POST_SCRIPT_NAME | name_id::POST_SCRIPT_CID => 4,
+            _ => continue,
+        };
+        budget = budget
+            .checked_sub(record.name.len())
+            .ok_or(LayoutError::InvalidFont)?;
+        let Some(decoded) = decode_name(record) else {
+            continue;
+        };
+        let name = decoded.trim_end_matches('\0').trim();
+        if name.is_empty() || name.chars().any(char::is_control) {
+            continue;
+        }
+        let rank = (priority, index);
+        let best = names.entry(name.to_owned()).or_insert(rank);
+        *best = (*best).min(rank);
+    }
+    if names.is_empty() {
+        return Err(LayoutError::InvalidFont);
+    }
+    let mut ordered: Vec<_> = names.into_iter().collect();
+    ordered.sort_unstable_by_key(|&(_, rank)| rank);
+    Ok(ordered.into_iter().map(|(name, _)| name).collect())
+}
+
+impl FaceInfo {
+    pub(crate) fn read(face: &Face<'_>) -> Result<Self, LayoutError> {
+        // ttf-parser 0.25.1 cannot set variations when the axis count reaches 64.
+        if face.variation_axes().len() >= 64 {
+            return Err(LayoutError::InvalidFont);
+        }
+        let mut axes: Vec<_> = face
+            .variation_axes()
+            .into_iter()
+            .map(|axis| AxisRange {
+                tag: axis.tag.to_bytes(),
+                min: axis.min_value,
+                default: axis.def_value,
+                max: axis.max_value,
+            })
+            .collect();
+        axes.sort_unstable_by_key(|axis| axis.tag);
+        if axes.windows(2).any(|pair| pair[0].tag == pair[1].tag)
+            || axes
+                .iter()
+                .any(|axis| !axis.tag.iter().all(|b| (32..=126).contains(b)))
+        {
+            return Err(LayoutError::InvalidFont);
+        }
+        let default = |tag| axes.iter().find(|axis| axis.tag == tag).map(|a| a.default);
+        let widths = [50.0, 62.5, 75.0, 87.5, 100.0, 112.5, 125.0, 150.0, 200.0];
+        let width = default(WIDTH).unwrap_or(widths[usize::from(face.width().to_number() - 1)]);
+        let weight = default(WEIGHT).unwrap_or_else(|| f32::from(face.weight().to_number()));
+        let italic = default(ITALIC).is_some_and(|v| v > 0.0)
+            || default(SLANT).is_some_and(|v| v != 0.0)
+            || face.is_italic()
+            || face.is_oblique();
+        let oblique =
+            (italic && face.style() != Style::Italic).then(|| match face.italic_angle() {
+                0.0 => -14.0,
+                angle => angle,
+            });
+        let records = face.names();
+        Ok(Self {
+            names: names((0..records.len()).filter_map(|i| records.get(i)))?,
+            style: FontStyle {
+                weight: weight.round().clamp(1.0, 1000.0) as u16,
+                width: width.round().clamp(1.0, 1000.0) as u16,
+                italic,
+            },
+            axes,
+            width,
+            oblique,
+        })
+    }
+
+    fn axis(&self, tag: [u8; 4]) -> Option<AxisRange> {
+        self.axes.iter().find(|a| a.tag == tag).copied()
+    }
+
+    fn slope(&self, italic: bool) -> Axis {
+        let slant = self.axis(SLANT);
+        let prefer_italic = |axis: &AxisRange| {
+            slant.is_none() || (italic && axis.max > 0.0) || (!italic && axis.default != 0.0)
+        };
+        if let Some(axis) = self.axis(ITALIC).filter(prefer_italic) {
+            return axis.at(if italic { 1.0 } else { 0.0 });
+        }
+        if let Some(axis) = slant {
+            return axis.at(if italic { ITALIC_SLANT } else { 0.0 });
+        }
+        if let Some(angle) = self.oblique {
+            return Axis {
+                tag: SLANT,
+                value: angle,
+            };
+        }
+        Axis {
+            tag: ITALIC,
+            value: if self.style.italic { 1.0 } else { 0.0 },
+        }
+    }
+
+    /// CSS Fonts 4 selects width, slope and weight in that order.
+    pub(crate) fn rank(&self, requested: FontStyle) -> [u32; 6] {
+        let target = f32::from(requested.width);
+        let width = self.axis(WIDTH).map_or(self.width, |a| a.at(target).value);
+        let width_group = if target <= 100.0 {
+            width > target
+        } else {
+            width < target
+        };
+        let width_distance = distance(width, target);
+        let (slope_group, slope_distance) =
+            slope_rank(self.slope(requested.italic), requested.italic);
+
+        let target = f32::from(requested.weight);
+        let weight = self
+            .axis(WEIGHT)
+            .map_or(f32::from(self.style.weight), |a| a.at(target).value);
+        let weight_group = match requested.weight {
+            ..400 => u32::from(weight > target),
+            400..=500 if weight > 500.0 => 2,
+            _ => u32::from(weight < target),
+        };
+        [
+            u32::from(width_group),
+            width_distance,
+            slope_group,
+            slope_distance,
+            weight_group,
+            distance(weight, target),
+        ]
+    }
+
+    pub(crate) fn resolve_axes(
+        &self,
+        requested: FontStyle,
+        axes: &[Axis],
+    ) -> Result<Vec<Axis>, LayoutError> {
+        if axes.iter().any(|axis| !axis.value.is_finite()) {
+            return Err(LayoutError::InvalidStyle);
+        }
+        let slope = self.slope(requested.italic);
+        let mut resolved = Vec::with_capacity(self.axes.len());
+        for &axis in &self.axes {
+            let automatic = match axis.tag {
+                WEIGHT => f32::from(requested.weight),
+                WIDTH => f32::from(requested.width),
+                tag if tag == slope.tag => slope.value,
+                _ => axis.default,
+            };
+            let explicit = axes.iter().find(|a| a.tag == axis.tag);
+            resolved.push(axis.at(explicit.map_or(automatic, |a| a.value)));
+        }
+        Ok(resolved)
+    }
+}
+
+// Nonnegative finite f32 bit patterns sort by value, retaining fractional coordinates.
+fn distance(a: f32, b: f32) -> u32 {
+    (a - b).abs().to_bits()
+}
+
+fn slope_rank(axis: Axis, italic: bool) -> (u32, u32) {
+    let v = axis.value;
+    match (italic, axis.tag) {
+        (true, ITALIC) if v > 0.0 => (0, distance(v, 1.0)),
+        (true, SLANT) if v <= ITALIC_SLANT => (1, distance(v, ITALIC_SLANT)),
+        (true, SLANT) if v < 0.0 => (2, distance(v, ITALIC_SLANT)),
+        (true, _) if v == 0.0 => (3, 0),
+        (true, _) => (4, distance(v, 0.0)),
+        (false, _) if v == 0.0 => (0, 0),
+        (false, SLANT) if v < 0.0 => (1, distance(v, 0.0)),
+        (false, ITALIC) => (2, distance(v, 0.0)),
+        (false, _) => (3, distance(v, 0.0)),
+    }
+}

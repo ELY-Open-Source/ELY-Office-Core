@@ -19,11 +19,13 @@ pub use find::{FindError, FindScope};
 pub use format::{Mixed, SelectionFormat};
 pub use ime::CompositionId;
 pub use keys::{DeleteDirection, TextActions};
+mod typeset;
 pub use pointer::TextLine;
 use selection::Selection;
 pub use selection::{DropAction, SelectMode, TextRange};
 pub use text::search::{Direction, Search, SearchError, SearchOptions};
 pub use text::{Boundary, Movement, Position};
+pub use typeset::{Typeset, TypesetError};
 
 use std::collections::HashMap;
 use std::fs::File;

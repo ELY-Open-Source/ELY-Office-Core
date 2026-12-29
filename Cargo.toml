@@ -10,6 +10,13 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
+rustybuzz = "=0.20.1"
+ttf-parser = "=0.25.1"
+unicode-bidi = "=0.3.18"
+unicode-linebreak = "=0.1.5"
+unicode-script = "=0.5.9"
+unicode-vo = "=0.1.0"
+sha2 = "=0.11.3"
 regex = "=1.13.2"
 unicode-segmentation = "=1.14.0"
 cfb = "=0.15.0"

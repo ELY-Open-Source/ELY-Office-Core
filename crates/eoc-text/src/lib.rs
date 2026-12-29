@@ -1,6 +1,19 @@
 #![forbid(unsafe_code)]
 
+mod breaks;
+mod face;
+mod fonts;
+mod itemize;
+mod layout;
 pub mod search;
+mod shape;
+
+pub use face::{Axis, AxisRange, FaceInfo, FontStyle};
+pub use fonts::{Discovery, FontId, Fonts};
+pub use layout::{
+    Cluster, Feature, FontIssue, FontIssueKind, Glyph, LayoutError, LineBox, Paragraph, Ruby,
+    RubyBox, StyledRange, TextLayout, TextStyle,
+};
 
 use std::cmp::Ordering;
 use std::iter;
