@@ -15,7 +15,11 @@ fn book(inner: &str) -> String {
 
 fn load(source: &str) -> Result<Model> {
     let mut model = Model::default();
-    read(parse(source)?.root_element(), &mut model)?;
+    crate::odf::read_all(
+        parse(source)?.root_element(),
+        DocumentApp::Table,
+        &mut model,
+    )?;
     Ok(model)
 }
 

@@ -1,25 +1,32 @@
 mod sheet;
 mod slides;
+#[cfg(test)]
+mod tests;
 mod text;
 mod word;
 
+use std::collections::BTreeSet;
+use std::ops::Range;
+
 use eoc_model::Model;
-use roxmltree::{Namespace, Node};
+use roxmltree::{Document, Namespace, Node};
 
 use crate::xml::{Edits, parse};
 use crate::{DocumentApp, Error, Input, OdfVersion, Parts, Result};
 
-const OFFICE: &str = "urn:oasis:names:tc:opendocument:xmlns:office:1.0";
-const TEXT: &str = "urn:oasis:names:tc:opendocument:xmlns:text:1.0";
+pub(crate) const OFFICE: &str = "urn:oasis:names:tc:opendocument:xmlns:office:1.0";
+pub(crate) const TEXT: &str = "urn:oasis:names:tc:opendocument:xmlns:text:1.0";
 const TABLE: &str = "urn:oasis:names:tc:opendocument:xmlns:table:1.0";
 const DRAW: &str = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0";
 const SVG: &str = "urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0";
-const MANIFEST: &str = "urn:oasis:names:tc:opendocument:xmlns:manifest:1.0";
+pub(crate) const MANIFEST: &str = "urn:oasis:names:tc:opendocument:xmlns:manifest:1.0";
 const STYLE: &str = "urn:oasis:names:tc:opendocument:xmlns:style:1.0";
+const XLINK: &str = "http://www.w3.org/1999/xlink";
 const LOEXT: &str = "urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0";
-const INDEX: &str = "META-INF/manifest.xml";
-const CONTENT: &str = "content.xml";
-const MIME: &str = "mimetype";
+pub(crate) const INDEX: &str = "META-INF/manifest.xml";
+pub(crate) const CONTENT: &str = "content.xml";
+pub(crate) const MIME: &str = "mimetype";
+pub(crate) const STYLES: &str = "styles.xml";
 
 const KINDS: [(DocumentApp, &str, &str); 3] = [
     (
@@ -66,7 +73,7 @@ pub(super) fn blank(app: DocumentApp, profile: OdfVersion) -> Result<Parts> {
         DocumentApp::Table => sheet::blank(),
         DocumentApp::Show => {
             manifest.push_str(r#"<manifest:file-entry manifest:full-path="styles.xml" manifest:media-type="text/xml"/>"#);
-            out.add("styles.xml", format!(
+            out.add(STYLES, format!(
                 r#"<office:document-styles xmlns:office="{OFFICE}" xmlns:style="{STYLE}" office:version="{version}">
 <office:automatic-styles><style:page-layout style:name="pm1">
 <style:page-layout-properties xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"
@@ -89,12 +96,16 @@ fo:page-width="25.4cm" fo:page-height="19.05cm" style:print-orientation="landsca
     Ok(out)
 }
 
-fn manifest_entry<'a, 's>(root: Node<'a, 's>, path: &str) -> Result<Node<'a, 's>> {
+pub(crate) fn manifest_entry<'a, 's>(root: Node<'a, 's>, path: &str) -> Result<Node<'a, 's>> {
+    optional_entry(root, path)?.ok_or(Error::InvalidPackage)
+}
+
+fn optional_entry<'a, 's>(root: Node<'a, 's>, path: &str) -> Result<Option<Node<'a, 's>>> {
     let mut entries = root.children().filter(|n| {
         n.has_tag_name((MANIFEST, "file-entry"))
             && n.attribute((MANIFEST, "full-path")) == Some(path)
     });
-    let item = entries.next().ok_or(Error::InvalidPackage)?;
+    let item = entries.next();
     if entries.next().is_some() {
         return Err(Error::InvalidPackage);
     }
@@ -125,6 +136,17 @@ fn extension<'a, 's>(root: Node<'a, 's>) -> Option<&'a Namespace<'s>> {
         .find(|ns| ns.uri() == LOEXT)
 }
 
+fn styles<'a>(parts: &'a Parts, version: &str) -> Result<Document<'a>> {
+    let sheet = parse(parts.text(STYLES)?)?;
+    let root = sheet.root_element();
+    if !root.has_tag_name((OFFICE, "document-styles"))
+        || root.attribute((OFFICE, "version")) != Some(version)
+    {
+        return Err(Error::InvalidPackage);
+    }
+    Ok(sheet)
+}
+
 fn version(root: Node<'_, '_>, parts: &Parts) -> Result<OdfVersion> {
     match root
         .attribute((OFFICE, "version"))
@@ -134,8 +156,8 @@ fn version(root: Node<'_, '_>, parts: &Parts) -> Result<OdfVersion> {
         "1.3" => Ok(OdfVersion::V1_3),
         "1.4" => {
             if extension(root).is_some()
-                || (parts.contains("styles.xml")
-                    && extension(parse(parts.text("styles.xml")?)?.root_element()).is_some())
+                || (parts.contains(STYLES)
+                    && extension(styles(parts, "1.4")?.root_element()).is_some())
             {
                 Ok(OdfVersion::V1_4Extended)
             } else {
@@ -146,7 +168,7 @@ fn version(root: Node<'_, '_>, parts: &Parts) -> Result<OdfVersion> {
     }
 }
 
-pub(super) fn read(parts: &Parts, model: &mut Model) -> Result<(Input, bool)> {
+pub(super) fn inspect(parts: &Parts) -> Result<(Input, bool)> {
     let mime = parts.text(MIME)?;
     let index = parse(parts.text(INDEX)?)?;
     let root = index.root_element();
@@ -154,8 +176,11 @@ pub(super) fn read(parts: &Parts, model: &mut Model) -> Result<(Input, bool)> {
         return Err(Error::InvalidPackage);
     }
     let main = manifest_entry(root, "/")?;
+    let sheet = optional_entry(root, STYLES)?;
     if main.attribute((MANIFEST, "media-type")) != Some(mime)
         || manifest_entry(root, CONTENT)?.attribute((MANIFEST, "media-type")) != Some("text/xml")
+        || sheet.is_some() != parts.contains(STYLES)
+        || sheet.is_some_and(|n| n.attribute((MANIFEST, "media-type")) != Some("text/xml"))
     {
         return Err(Error::InvalidPackage);
     }
@@ -185,12 +210,7 @@ pub(super) fn read(parts: &Parts, model: &mut Model) -> Result<(Input, bool)> {
         .into_iter()
         .find(|(_, _, m)| *m == native)
         .ok_or(Error::Unsupported)?;
-    let body = body(document, app)?;
-    match app {
-        DocumentApp::Doc => word::read(body, model)?,
-        DocumentApp::Table => sheet::read(body, model)?,
-        DocumentApp::Show => slides::read(body, model)?,
-    }
+    body(document, app)?;
     let input = if native == mime {
         Input::Document(app.odf(profile))
     } else {
@@ -198,8 +218,210 @@ pub(super) fn read(parts: &Parts, model: &mut Model) -> Result<(Input, bool)> {
     };
     let read_only = parts
         .names()
-        .any(|n| n.starts_with("META-INF/") && n.ends_with("signatures.xml"));
+        .any(|n| n.starts_with("META-INF/") && n.contains("signatures"));
     Ok((input, read_only))
+}
+
+fn units<'a, 'i>(body: Node<'a, 'i>, app: DocumentApp) -> impl Iterator<Item = Node<'a, 'i>> {
+    body.children().filter(move |node| match app {
+        DocumentApp::Doc => node.has_tag_name((TEXT, "p")) || node.has_tag_name((TEXT, "h")),
+        DocumentApp::Table => node.has_tag_name((TABLE, "table")),
+        DocumentApp::Show => node.has_tag_name((DRAW, "page")),
+    })
+}
+
+fn image_path(href: &str) -> Result<Option<String>> {
+    let path = href.split(['?', '#']).next().ok_or(Error::InvalidPackage)?;
+    if path.is_empty()
+        || path.starts_with(['/', '\\'])
+        || path.split('/').next().is_some_and(|p| p.contains(':'))
+    {
+        return Ok(None);
+    }
+    let mut name = Vec::new();
+    name.try_reserve_exact(path.len())
+        .map_err(|_| Error::Limit)?;
+    for part in path.split('/') {
+        match part {
+            "." => continue,
+            ".." if name.is_empty() => return Ok(None),
+            ".." => {
+                name.truncate(name.iter().rposition(|&b| b == b'/').unwrap_or(0));
+                continue;
+            }
+            "" => return Err(Error::InvalidPackage),
+            _ => {}
+        }
+        if !name.is_empty() {
+            name.push(b'/');
+        }
+        let start = name.len();
+        let mut bytes = part.bytes();
+        while let Some(byte) = bytes.next() {
+            if byte == b'%' {
+                let mut hex = || {
+                    bytes
+                        .next()
+                        .and_then(|b| char::from(b).to_digit(16))
+                        .ok_or(Error::InvalidPackage)
+                };
+                name.push((hex()? * 16 + hex()?) as u8);
+            } else {
+                name.push(byte);
+            }
+        }
+        let segment = &name[start..];
+        if matches!(segment, b"." | b"..") || segment.iter().any(|&b| matches!(b, b'/' | b'\\' | 0))
+        {
+            return Err(Error::InvalidPackage);
+        }
+    }
+    if name.is_empty() || matches!(path.rsplit('/').next(), Some("." | "..")) {
+        return Err(Error::InvalidPackage);
+    }
+    String::from_utf8(name)
+        .map(Some)
+        .map_err(|_| Error::InvalidPackage)
+}
+
+fn load_images(parts: &Parts, unit: Node<'_, '_>) -> Result<()> {
+    for node in unit
+        .descendants()
+        .filter(|n| n.has_tag_name((DRAW, "image")))
+    {
+        if let Some(href) = node.attribute((XLINK, "href"))
+            && let Some(path) = image_path(href)?
+        {
+            parts.bytes(&path)?;
+        }
+    }
+    Ok(())
+}
+
+fn uses_styles(unit: Node<'_, '_>) -> bool {
+    unit.descendants().any(|node| {
+        node.attributes().any(|attr| {
+            matches!(
+                attr.namespace(),
+                Some(TEXT | TABLE | DRAW | STYLE | slides::PRESENTATION)
+            ) && (matches!(
+                attr.name(),
+                "style-name" | "master-page-name" | "class-names" | "presentation-page-layout-name"
+            ) || attr.name().ends_with("-style-name"))
+        })
+    })
+}
+
+fn page_styles(parts: &Parts, root: Node<'_, '_>, masters: &BTreeSet<&str>) -> Result<()> {
+    let mut found = BTreeSet::new();
+    let mut layouts = BTreeSet::new();
+    for page in root
+        .children()
+        .filter(|n| n.has_tag_name((OFFICE, "master-styles")))
+        .flat_map(|n| n.children())
+        .filter(|n| n.has_tag_name((STYLE, "master-page")))
+    {
+        let Some(name) = page
+            .attribute((STYLE, "name"))
+            .filter(|s| masters.contains(s))
+        else {
+            continue;
+        };
+        if !found.insert(name) {
+            return Err(Error::InvalidPackage);
+        }
+        let layout = page
+            .attribute((STYLE, "page-layout-name"))
+            .filter(|name| !name.is_empty())
+            .ok_or(Error::InvalidPackage)?;
+        layouts.insert(layout);
+        load_images(parts, page)?;
+    }
+    if found.len() != masters.len() {
+        return Err(Error::InvalidPackage);
+    }
+    found.clear();
+    for layout in root
+        .children()
+        .filter(|n| n.has_tag_name((OFFICE, "automatic-styles")))
+        .flat_map(|n| n.children())
+        .filter(|n| n.has_tag_name((STYLE, "page-layout")))
+    {
+        if let Some(name) = layout
+            .attribute((STYLE, "name"))
+            .filter(|s| layouts.contains(s))
+            && !found.insert(name)
+        {
+            return Err(Error::InvalidPackage);
+        }
+    }
+    if found.len() != layouts.len() {
+        return Err(Error::InvalidPackage);
+    }
+    Ok(())
+}
+
+pub(super) fn read_range(
+    parts: &Parts,
+    app: DocumentApp,
+    range: Range<usize>,
+    model: &mut Model,
+    remaining: &mut usize,
+) -> Result<usize> {
+    let tree = parse(parts.text(CONTENT)?)?;
+    let root = tree.root_element();
+    let body = body(root, app)?;
+    let mut total = 0;
+    let mut masters = BTreeSet::new();
+    let has_styles = parts.contains(STYLES);
+    let mut needs_styles = false;
+    for node in units(body, app) {
+        if range.contains(&total) {
+            if app == DocumentApp::Show {
+                let master = node
+                    .attribute((DRAW, "master-page-name"))
+                    .filter(|s| !s.is_empty())
+                    .ok_or(Error::InvalidPackage)?;
+                masters.insert(master);
+            } else if has_styles && !needs_styles {
+                needs_styles = uses_styles(node);
+            }
+            load_images(parts, node)?;
+        }
+        total += 1;
+    }
+    if total == 0 && app == DocumentApp::Table {
+        return Err(Error::InvalidPackage);
+    }
+    if !masters.is_empty() || needs_styles || (range.end >= total && has_styles) {
+        let version = root
+            .attribute((OFFICE, "version"))
+            .ok_or(Error::InvalidPackage)?;
+        let sheet = styles(parts, version)?;
+        if !masters.is_empty() {
+            page_styles(parts, sheet.root_element(), &masters)?;
+        }
+    }
+    for node in units(body, app).take(range.end).skip(range.start) {
+        match app {
+            DocumentApp::Doc => word::read(node, model, remaining)?,
+            DocumentApp::Table => sheet::read(node, model, remaining)?,
+            DocumentApp::Show => slides::read(node, model, remaining)?,
+        }
+    }
+    Ok(total)
+}
+
+#[cfg(test)]
+fn read_all(body: Node<'_, '_>, app: DocumentApp, model: &mut Model) -> Result<()> {
+    let mut parts = blank(app, OdfVersion::V1_4)?;
+    let source = &body.document().input_text()[body.range()];
+    parts.set(CONTENT, format!(
+        r#"<o:document-content xmlns:o="{OFFICE}" o:version="1.4"><o:body>{source}</o:body></o:document-content>"#
+    ))?;
+    let mut remaining = crate::MAX_EXPANDED_BYTES;
+    read_range(&parts, app, 0..usize::MAX, model, &mut remaining)?;
+    Ok(())
 }
 
 pub(super) fn write(

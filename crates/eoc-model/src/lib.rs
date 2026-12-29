@@ -17,7 +17,7 @@ use perennial::{OrdMap, OrdSet, Vector};
 
 pub use changes::{CellAddress, ChangeSet};
 pub use document::{
-    CalculatedValue, Calculation, ChangeKind, ContentId, Document, DocumentId, Snapshot,
+    CalculatedValue, Calculation, ChangeKind, ContentId, Document, DocumentId, Loader, Snapshot,
     Transaction, Version,
 };
 pub use object::{CellRange, Chart, ChartKind, Drawing, Equation, Object, Relation, Series, Shape};

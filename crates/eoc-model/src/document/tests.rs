@@ -10,6 +10,55 @@ fn atom(s: &str) -> Object {
 }
 
 #[test]
+fn a_collision_only_in_redo_keeps_the_loader_and_all_history_unchanged() -> Result<(), ModelError> {
+    let (doc, mut loader) = Document::begin_load(Model::default(), false)?;
+    let first = doc.edit(doc.snapshot()?.version(), |tx| {
+        tx.insert(atom("1"))?;
+        Ok(())
+    })?;
+    let id = first.model().order()[0];
+    let before = doc.undo(first.version())?;
+    let mut duplicate = first.model().fork();
+    duplicate.insert(atom("2"))?;
+    assert_eq!(
+        loader.append(&doc, duplicate).err(),
+        Some(ModelError::WrongDocument)
+    );
+    let current = doc.snapshot()?;
+    assert_eq!(current.version(), before.version());
+    assert!(std::ptr::eq(current.model(), before.model()));
+    assert!(!doc.is_modified()?);
+    let mut chunk = Model::default();
+    let source = chunk.insert(atom("3"))?;
+    let baseline = loader.append(&doc, chunk)?;
+    assert_eq!(baseline.model().order(), &[source]);
+    assert_eq!(baseline.version().external, 1);
+    let redone = doc.redo(doc.snapshot()?.version())?;
+    assert_eq!(redone.content_id(), first.content_id());
+    assert_eq!(redone.model().order(), &[id, source]);
+    Ok(())
+}
+
+#[test]
+fn exhausted_external_version_rejects_a_chunk_without_publishing() -> Result<(), ModelError> {
+    let (doc, mut loader) = Document::begin_load(Model::default(), false)?;
+    doc.state()?.current.version.external = u64::MAX;
+    let before = doc.snapshot()?;
+    let mut chunk = Model::default();
+    chunk.insert(atom("1"))?;
+    assert_eq!(
+        loader.append(&doc, chunk).err(),
+        Some(ModelError::VersionExhausted)
+    );
+    let after = doc.snapshot()?;
+    assert_eq!(after.version(), before.version());
+    assert!(std::ptr::eq(after.model(), before.model()));
+    assert!(after.model().order().is_empty());
+    assert!(!doc.is_modified()?);
+    Ok(())
+}
+
+#[test]
 fn restored_prefixes_share_ids_and_return_to_the_initial_save() -> Result<(), ModelError> {
     let doc = Document::new(Model::default())?;
     let initial = doc.snapshot()?;

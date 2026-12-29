@@ -14,7 +14,11 @@
 - Rust SDK `eoc` 管理会话、视图和资源版本。选区、焦点和输入法留在视图。文件句柄和凭据只向来源会话借用。视图、导出与后台任务用同一组快照、资源版本和布局参数。
 - [`eoc-io`](crates/eoc-io/) 读写 OOXML 和 ODF。使用 `zip` 9.8.2 的 Stored 与 Deflate 和 `roxmltree` 0.21.1 的原文范围。禁用 DTD。随产物保留[第三方许可与声明](licenses/)。文档坐标换算常量由 `eoc-model` 统一提供。
 - 用 `Session::create` 新建，用 `open` 借用文件或 `open_bytes` 读取内存包。用 `input` 查询输入类型和格式。模板不绑定原件。含宏文档只读。用 `encode` 从同一文档的快照生成原格式字节。原件编码要求绑定来源。编码不写文件，不更新保存点。文件提交由宿主或 CLI 的存储层负责。
-- 调整格式时执行 [SDK 文件测试](crates/eoc/tests/inputs.rs) 和 `eoc-io` 单元测试。对照 [格式矩阵](specs/coverage.toml) 验证类别、版本、重开内容和失败后状态。分开记录结构检查、EOC 往返和应用对照。
+- 用 `probe` 或 `probe_file` 传入内容和可选扩展名。按 `Probe.input` 识别格式。`extension_conflict` 只报告冲突。修复须显式调用 `repair_copy`，将返回的字节和修复清单作为新副本处理。
+- `open_first` 和 `open_first_bytes` 读取首批正文。数量按段落、工作表或幻灯片计。用 `parts` 看部件索引，`part` 读指定部件。`load_progress` 分开记录正文、部件、页数、搜索、公式与兼容性。`Pending` 表示检查尚未完成。
+- 后台用 `prepare_load` 准备下一批。用 `publish_load` 向原文档发布。成功后重新取快照，按资源版本作废旧结果。正文未齐或快照缺少后续正文时禁止编码。原件编码核对借用句柄。提交前另用 `check_source` 核对当前目标的授权句柄，路径替换后旧句柄可能仍指向原内容。
+- 同一文档的 `check_source` 和原件编码串行核对文件内容。读压缩包快照不占用文件游标。独立探测、其他文档和宿主自行读文件时用各自的句柄，避免同时移动同一游标。
+- 调整格式时执行 [SDK 文件测试](crates/eoc/tests/inputs.rs)、[分批编辑测试](crates/eoc/tests/progressive.rs) 和 `eoc-io` 的单元与集成测试。对照 [格式矩阵](specs/coverage.toml) 验证类别、版本、重开内容和失败后状态。分开记录结构检查、EOC 往返和应用对照。
 - 进程内 SDK 不启动服务。进程隔离用 `eoc_worker::Worker::start` 启动同一构建的 `eoc-worker`。首次握手使用继承的专用通道。禁止把访问令牌写入参数、环境或日志。Windows 用本机命名管道，Unix 用匿名套接字对。系统随机源用 `getrandom`。系统接口分别用 `windows-sys` 和 `libc`。随产物保留[对应许可](licenses/)。
 - 需要登录预启动时，同一宿主会话共享一个 `eoc_worker::IdlePool`。宿主提供物理内存字节数、已装应用与最近使用记录。低于 4 GiB 不预留，4 至 8 GiB 只给最近使用的已装应用，超过 8 GiB 每款已装应用至多一个。独立包不写登录项。
 - 宿主在后台运行 `login` 和 `first_screen` 返回的 `IdleStart`。打开时直接调用 `open`。首屏可用后通知一次。空闲进程降低调度优先级，自检通过后才可接管。活动进程退出用 `shutdown`，不放回池中。内存压力、注销、升级和卸载调用 `reclaim`。压力解除后调用 `clear_pressure`。升级后按新构建重新初始化。

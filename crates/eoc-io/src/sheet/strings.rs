@@ -124,9 +124,25 @@ fn index(v: Node<'_, '_>) -> Result<usize> {
     Ok(number(value(v)?.trim())? as usize)
 }
 
+pub(super) fn shared_value(
+    shared: &mut [Shared<'_, '_>],
+    index: usize,
+    remaining: usize,
+) -> Result<String> {
+    let entry = shared.get_mut(index).ok_or(Error::InvalidPackage)?;
+    let text = match &mut entry.decoded {
+        Some(text) => text,
+        slot => slot.insert(string(entry.item)?),
+    };
+    if text.len() > remaining {
+        return Err(Error::Limit);
+    }
+    Ok(text.clone())
+}
+
 pub(super) fn cell_text(
     cell: Node<'_, '_>,
-    shared: &mut [Shared<'_, '_>],
+    shared: &mut impl FnMut(usize, usize) -> Result<String>,
     remaining: usize,
 ) -> Result<String> {
     let kind = cell.attribute("t").unwrap_or("n");
@@ -142,17 +158,7 @@ pub(super) fn cell_text(
         return Err(Error::InvalidXml);
     }
     match (kind, v) {
-        ("s", Some(v)) => {
-            let entry = shared.get_mut(index(v)?).ok_or(Error::InvalidPackage)?;
-            let text = match &mut entry.decoded {
-                Some(text) => text,
-                slot => slot.insert(string(entry.item)?),
-            };
-            if text.len() > remaining {
-                return Err(Error::Limit);
-            }
-            Ok(text.clone())
-        }
+        ("s", Some(v)) => shared(index(v)?, remaining),
         ("n" | "str" | "d" | "b" | "e", Some(v)) => value(v),
         ("s" | "n" | "str" | "d" | "b" | "e", None) => Ok(String::new()),
         _ => Err(Error::Unsupported),

@@ -1,0 +1,211 @@
+use std::fs::File;
+
+use eoc_model::{Document, DocumentId, Model, ModelError};
+
+use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, Package, PartInfo, Parts, Result, odf, probe};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Progress {
+    pub loaded: usize,
+    pub total: usize,
+}
+
+impl Progress {
+    fn check(self) -> CheckProgress {
+        if self.loaded < self.total {
+            CheckProgress::Loading(self)
+        } else {
+            CheckProgress::Pending
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CheckProgress {
+    Loading(Progress),
+    Pending,
+    Complete,
+    NotApplicable,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LoadProgress {
+    pub body: Progress,
+    pub parts: Progress,
+    pub page_count: CheckProgress,
+    pub search: CheckProgress,
+    pub formulas: CheckProgress,
+    pub compatibility: CheckProgress,
+}
+
+pub struct LoadBatch {
+    document: DocumentId,
+    start: usize,
+    end: usize,
+    model: Model,
+    remaining: usize,
+}
+
+impl Package {
+    pub fn open_first_bytes(bytes: &[u8], units: usize) -> Result<(Self, Document)> {
+        Parts::read(bytes)
+            .and_then(|parts| Self::decode(parts, Some(units)))
+            .inspect_err(|code| eprintln!("stage=first_open size={} code={code:?}", bytes.len()))
+    }
+
+    pub fn open_first(file: &File, units: usize) -> Result<(Self, Document)> {
+        Parts::from_file(file)
+            .and_then(|parts| Self::decode(parts, Some(units)))
+            .inspect_err(|code| eprintln!("stage=first_open code={code:?}"))
+    }
+
+    pub(super) fn decode(parts: Parts, first: Option<usize>) -> Result<(Self, Document)> {
+        if first == Some(0) {
+            return Err(Error::InvalidRange);
+        }
+        let mut model = Model::default();
+        let mut remaining = MAX_EXPANDED_BYTES;
+        let end = first.unwrap_or(usize::MAX);
+        let (probe, book) = probe::inspect(&parts, None)?;
+        let total = match book {
+            Some(book) => book.read_range(0..end, &mut model, &mut remaining)?,
+            None => odf::read_range(
+                &parts,
+                probe.input.app(),
+                0..end,
+                &mut model,
+                &mut remaining,
+            )?,
+        };
+        if first.is_none() {
+            for name in parts.names() {
+                parts.bytes(name)?;
+            }
+        }
+        let body = Progress {
+            loaded: end.min(total),
+            total,
+        };
+        let (document, loader) = Document::begin_load(model, probe.read_only)?;
+        let base = document.snapshot()?;
+        Ok((
+            Self {
+                input: probe.input,
+                read_only: probe.read_only,
+                base,
+                parts,
+                source_cursor: std::sync::Mutex::new(()),
+                body,
+                remaining,
+                loader: (end < total).then_some(loader),
+            },
+            document,
+        ))
+    }
+
+    pub fn parts(&self) -> impl ExactSizeIterator<Item = PartInfo<'_>> {
+        self.parts.entries()
+    }
+
+    pub fn part(&self, name: &str) -> Result<&[u8]> {
+        self.parts.bytes(name)
+    }
+
+    pub fn check_source(&self, file: &File) -> Result<()> {
+        let _cursor = self
+            .source_cursor
+            .lock()
+            .map_err(|_| Error::SourceLockPoisoned)?;
+        self.parts.check_source(file)
+    }
+
+    pub fn load_progress(&self) -> LoadProgress {
+        let parts = Progress {
+            total: self.parts().len(),
+            loaded: self.parts().filter(|p| p.loaded).count(),
+        };
+        let app = self.input.app();
+        let body = self.body;
+        LoadProgress {
+            parts,
+            body,
+            page_count: if app == DocumentApp::Show {
+                CheckProgress::Complete
+            } else {
+                body.check()
+            },
+            search: body.check(),
+            formulas: if app == DocumentApp::Table {
+                body.check()
+            } else {
+                CheckProgress::NotApplicable
+            },
+            compatibility: if body.loaded < body.total {
+                body.check()
+            } else {
+                parts.check()
+            },
+        }
+    }
+
+    pub fn prepare_load(&self, units: usize) -> Result<Option<LoadBatch>> {
+        if units == 0 {
+            return Err(Error::InvalidRange);
+        }
+        if self.loader.is_none() {
+            return Ok(None);
+        }
+        let start = self.body.loaded;
+        let end = start.saturating_add(units).min(self.body.total);
+        let mut remaining = self.remaining;
+        let mut model = Model::default();
+        let total = if self.parts.contains(odf::MIME) {
+            odf::read_range(
+                &self.parts,
+                self.input.app(),
+                start..end,
+                &mut model,
+                &mut remaining,
+            )
+        } else {
+            crate::opc::Opc::open(&self.parts)?.read_range(start..end, &mut model, &mut remaining)
+        }
+        .inspect_err(|code| {
+            eprintln!("stage=load_prepare start={start} end={end} code={code:?}")
+        })?;
+        if total != self.body.total {
+            return Err(Error::SourceChanged);
+        }
+        Ok(Some(LoadBatch {
+            document: self.base.version().document,
+            start,
+            end,
+            model,
+            remaining,
+        }))
+    }
+
+    pub fn publish_load(&mut self, document: &Document, batch: LoadBatch) -> Result<()> {
+        if batch.document != self.base.version().document {
+            return Err(ModelError::WrongDocument.into());
+        }
+        if batch.start != self.body.loaded {
+            return Err(Error::StaleLoad);
+        }
+        let loader = self.loader.as_mut().ok_or(Error::StaleLoad)?;
+        self.base = loader.append(document, batch.model)?;
+        self.body.loaded = batch.end;
+        self.remaining = batch.remaining;
+        if batch.end == self.body.total {
+            self.loader = None;
+        }
+        eprintln!(
+            "stage=load_publish start={} end={} total={} external={}",
+            batch.start,
+            batch.end,
+            self.body.total,
+            self.base.version().external
+        );
+        Ok(())
+    }
+}

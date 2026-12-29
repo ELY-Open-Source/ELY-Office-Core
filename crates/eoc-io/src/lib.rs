@@ -1,9 +1,12 @@
 #![forbid(unsafe_code)]
 
 mod format;
+mod loading;
 mod odf;
 mod opc;
 mod parts;
+mod probe;
+mod repair;
 mod sheet;
 mod slides;
 mod word;
@@ -11,7 +14,11 @@ mod xml;
 
 use eoc_model::{Document, Model, ModelError, Object, ObjectId, Shape, Snapshot, TableError};
 pub use format::{Conformance, DocumentApp, FileFormat, Input, OdfVersion};
+pub use loading::{CheckProgress, LoadBatch, LoadProgress, Progress};
+pub use parts::PartInfo;
 use parts::Parts;
+pub use probe::{Probe, probe, probe_file};
+pub use repair::{Repair, RepairedCopy, repair_copy};
 
 const MAX_EXPANDED_BYTES: usize = 256 * 1024 * 1024;
 
@@ -25,6 +32,10 @@ pub enum Error {
     ReadOnly,
     NeedsNewFile,
     SourceChanged,
+    SourceLockPoisoned,
+    InvalidRange,
+    StaleLoad,
+    Incomplete,
     Io(std::io::ErrorKind),
     Model(ModelError),
     Table(TableError),
@@ -72,6 +83,10 @@ pub struct Package {
     read_only: bool,
     base: Snapshot,
     parts: Parts,
+    source_cursor: std::sync::Mutex<()>,
+    body: Progress,
+    remaining: usize,
+    loader: Option<eoc_model::Loader>,
 }
 
 impl Package {
@@ -84,68 +99,19 @@ impl Package {
                 odf::blank(format.app(), v)?
             }
         };
-        Self::decode(parts)
+        Self::decode(parts, None)
     }
 
-    pub fn open_file(mut file: &std::fs::File) -> Result<(Self, Document)> {
-        use std::io::{Read, Seek, SeekFrom};
-        let before = file.metadata()?;
-        let size = usize::try_from(before.len()).map_err(|_| Error::Limit)?;
-        if size > MAX_EXPANDED_BYTES {
-            return Err(Error::Limit);
-        }
-        let mut bytes = Vec::new();
-        bytes.try_reserve_exact(size).map_err(|_| Error::Limit)?;
-        bytes.resize(size, 0);
-        let pos = file.stream_position()?;
-        file.rewind()?;
-        let read = file
-            .read_exact(&mut bytes)
-            .inspect_err(|error| eprintln!("stage=package_read code={:?}", error.kind()));
-        file.seek(SeekFrom::Start(pos))?;
-        read?;
-        let after = file.metadata()?;
-        if before.len() != after.len() || before.modified()? != after.modified()? {
-            return Err(Error::SourceChanged);
-        }
-        Self::open(&bytes)
+    pub fn open_file(file: &std::fs::File) -> Result<(Self, Document)> {
+        Parts::from_file(file)
+            .and_then(|parts| Self::decode(parts, None))
+            .inspect_err(|code| eprintln!("stage=package_open code={code:?}"))
     }
 
     pub fn open(bytes: &[u8]) -> Result<(Self, Document)> {
         Parts::read(bytes)
-            .and_then(Self::decode)
+            .and_then(|parts| Self::decode(parts, None))
             .inspect_err(|code| eprintln!("stage=package_open size={} code={code:?}", bytes.len()))
-    }
-
-    fn decode(parts: Parts) -> Result<(Self, Document)> {
-        let mut model = Model::default();
-        let (input, read_only) = match (
-            parts.contains("mimetype"),
-            parts.contains("[Content_Types].xml"),
-        ) {
-            (true, false) => odf::read(&parts, &mut model)?,
-            (false, true) => {
-                let book = opc::Opc::open(&parts)?;
-                book.read(&mut model)?;
-                (book.input, book.read_only)
-            }
-            _ => return Err(Error::InvalidPackage),
-        };
-        let document = if read_only {
-            Document::new_read_only(model)?
-        } else {
-            Document::new(model)?
-        };
-        let base = document.snapshot()?;
-        Ok((
-            Self {
-                input,
-                read_only,
-                base,
-                parts,
-            },
-            document,
-        ))
     }
 
     pub fn input(&self) -> Input {
@@ -169,6 +135,9 @@ impl Package {
         }
         if self.read_only {
             return Err(Error::ReadOnly);
+        }
+        if self.loader.is_some() || snapshot.version().external < self.base.version().external {
+            return Err(Error::Incomplete);
         }
         let after = snapshot.model();
         let before = self.base.model();

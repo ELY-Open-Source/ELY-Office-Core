@@ -8,12 +8,13 @@ use crate::{Error, MAX_EXPANDED_BYTES, Result};
 struct Inline {
     value: String,
     space: bool,
+    limit: usize,
 }
 
 impl Inline {
     fn push(&mut self, c: char, count: usize) -> Result<()> {
         let need = c.len_utf8().checked_mul(count).ok_or(Error::Limit)?;
-        if need > MAX_EXPANDED_BYTES - self.value.len() {
+        if need > self.limit - self.value.len() {
             return Err(Error::Limit);
         }
         self.value.try_reserve(need).map_err(|_| Error::Limit)?;
@@ -77,8 +78,11 @@ impl Inline {
     }
 }
 
-pub(super) fn read(p: Node<'_, '_>) -> Result<String> {
-    let mut result = Inline::default();
+pub(super) fn read(p: Node<'_, '_>, limit: usize) -> Result<String> {
+    let mut result = Inline {
+        limit: limit.min(MAX_EXPANDED_BYTES),
+        ..Inline::default()
+    };
     result.collect(p, 0)?;
     Ok(result.value)
 }
@@ -166,20 +170,29 @@ mod tests {
             r#"<t:p xmlns:t="{TEXT}"><t:span t:style-name="a"> 初版   往返校验文本 </t:span></t:p>"#
         );
         let tree = parse(&source)?;
-        assert_eq!(read(tree.root_element())?, "初版 往返校验文本");
+        assert_eq!(
+            read(tree.root_element(), MAX_EXPANDED_BYTES)?,
+            "初版 往返校验文本"
+        );
         let mut edits = Edits::default();
         let value = "  修订后 \t往返\n校验文本  &  ";
         set(tree.root_element(), value, &mut edits)?;
         let result = edits.apply(&source)?;
         assert!(result.contains(r#"t:style-name="a""#));
-        assert_eq!(read(parse(&result)?.root_element())?, value);
+        assert_eq!(
+            read(parse(&result)?.root_element(), MAX_EXPANDED_BYTES)?,
+            value
+        );
         Ok(())
     }
 
     #[test]
     fn invalid_repetition_and_unknown_anchors_are_not_discarded() -> Result<()> {
         let source = format!(r#"<p xmlns:t="{TEXT}"><t:s t:c="300000000"/></p>"#);
-        assert_eq!(read(parse(&source)?.root_element()), Err(Error::Limit));
+        assert_eq!(
+            read(parse(&source)?.root_element(), MAX_EXPANDED_BYTES),
+            Err(Error::Limit)
+        );
         let tree = parse("<p><x/></p>")?;
         assert_eq!(
             set(tree.root_element(), "", &mut Edits::default()),

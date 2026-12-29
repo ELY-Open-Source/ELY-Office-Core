@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use crate::xml::{escape, parse};
 use crate::{Conformance, Error, Parts, Result};
 
-const NS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+pub(crate) const NS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 
 pub(super) struct Relation {
     pub kind: String,
@@ -32,7 +32,9 @@ fn path(from: &str) -> String {
 }
 
 fn resolve(from: &str, target: &str) -> Result<String> {
-    if target.is_empty() || target.contains(['\\', '?', '#', ':']) {
+    if target.contains(['\\', '?', '#', ':'])
+        || matches!(target.rsplit('/').next(), Some("" | "." | ".."))
+    {
         return Err(Error::InvalidPackage);
     }
     let mut segments = Vec::new();
@@ -144,6 +146,9 @@ mod tests {
             assert_eq!(resolve(from, "/foo/bar")?, "foo/bar");
         }
         assert_eq!(resolve("x/y/p.xml", ".././z/q.xml")?, "x/z/q.xml");
+        for target in [".", "..", "b/.", "b/c/..", "/a/b/.", "/a/b/c/.."] {
+            assert_eq!(resolve("x/y/p.xml", target), Err(Error::InvalidPackage));
+        }
         for target in ["../missing", "file:///x", "//x", "q\\p", ""] {
             assert_eq!(resolve("p", target), Err(Error::InvalidPackage));
         }

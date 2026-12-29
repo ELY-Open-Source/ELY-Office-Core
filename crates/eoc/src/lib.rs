@@ -6,7 +6,11 @@ mod handshake;
 use std::collections::HashMap;
 use std::fs::File;
 
-pub use eoc_io::{Conformance, DocumentApp, Error as FileError, FileFormat, Input, OdfVersion};
+pub use eoc_io::{
+    CheckProgress, Conformance, DocumentApp, Error as FileError, FileFormat, Input, LoadBatch,
+    LoadProgress, OdfVersion, PartInfo, Probe, Progress, Repair, RepairedCopy, probe, probe_file,
+    repair_copy,
+};
 pub use eoc_model as model;
 pub use eoc_render as render;
 pub use files::SaveTarget;

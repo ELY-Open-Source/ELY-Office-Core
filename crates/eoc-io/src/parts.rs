@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
-use std::io::{Cursor, Read, Write};
-use std::sync::Arc;
+use std::fs::File;
+use std::io::{Cursor, Read, Seek, SeekFrom, Write};
+use std::sync::{Arc, OnceLock};
 
 use zip::result::ZipError;
 use zip::write::SimpleFileOptions;
@@ -8,10 +9,28 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::{Error, MAX_EXPANDED_BYTES, Result};
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PartInfo<'a> {
+    pub name: &'a str,
+    pub size: usize,
+    pub loaded: bool,
+}
+
+type Archive = ZipArchive<Cursor<Arc<[u8]>>>;
+
+enum Entry {
+    Source {
+        index: usize,
+        size: usize,
+        content: OnceLock<Result<Vec<u8>>>,
+    },
+    Memory(Vec<u8>),
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Parts {
-    files: BTreeMap<String, Arc<Vec<u8>>>,
-    comment: Box<[u8]>,
+    files: BTreeMap<String, Arc<Entry>>,
+    archive: Option<Archive>,
 }
 
 impl From<ZipError> for Error {
@@ -43,24 +62,97 @@ fn valid_path(name: &str) -> bool {
             .all(|s| !matches!(s, "" | "." | ".."))
 }
 
+fn with_source<T>(mut file: &File, read: impl FnOnce(&File, usize) -> Result<T>) -> Result<T> {
+    let before = file.metadata()?;
+    let size = usize::try_from(before.len()).map_err(|_| Error::Limit)?;
+    let pos = file.stream_position()?;
+    file.rewind()?;
+    let result = read(file, size)
+        .inspect_err(|code| eprintln!("stage=package_read size={size} code={code:?}"));
+    file.seek(SeekFrom::Start(pos))?;
+    let after = file.metadata()?;
+    if before.len() != after.len() || before.modified()? != after.modified()? {
+        return Err(Error::SourceChanged);
+    }
+    result
+}
+
+fn inflate(mut archive: Archive, index: usize, size: usize) -> Result<Vec<u8>> {
+    let file = archive.by_index(index)?;
+    let mut data = Vec::new();
+    data.try_reserve_exact(size + 1).map_err(|_| Error::Limit)?;
+    file.take((size + 1) as u64).read_to_end(&mut data)?;
+    if data.len() != size {
+        return Err(Error::InvalidPackage);
+    }
+    Ok(data)
+}
+
 impl Parts {
+    pub(crate) fn from_file(file: &File) -> Result<Self> {
+        let bytes = with_source(file, |mut file, size| {
+            if size > MAX_EXPANDED_BYTES {
+                return Err(Error::Limit);
+            }
+            let mut bytes = Vec::new();
+            bytes.try_reserve_exact(size).map_err(|_| Error::Limit)?;
+            bytes.resize(size, 0);
+            file.read_exact(&mut bytes)?;
+            Ok(bytes)
+        })?;
+        Self::index(bytes.into())
+    }
+
+    pub(crate) fn check_source(&self, file: &File) -> Result<()> {
+        let bytes = self
+            .archive
+            .as_ref()
+            .ok_or(Error::NeedsNewFile)?
+            .clone()
+            .into_inner()
+            .into_inner();
+        with_source(file, |mut file, size| {
+            if size != bytes.len() {
+                return Err(Error::SourceChanged);
+            }
+            let mut buffer = [0u8; 64 * 1024];
+            for chunk in bytes.chunks(buffer.len()) {
+                let read = &mut buffer[..chunk.len()];
+                file.read_exact(read)?;
+                if read != chunk {
+                    return Err(Error::SourceChanged);
+                }
+            }
+            Ok(())
+        })
+    }
+
     pub(crate) fn read(bytes: &[u8]) -> Result<Self> {
         if bytes.len() > MAX_EXPANDED_BYTES {
             return Err(Error::Limit);
         }
+        Self::index(bytes.into())
+    }
+
+    fn index(bytes: Arc<[u8]>) -> Result<Self> {
         let mut zip = ZipArchive::new(Cursor::new(bytes))?;
         if zip.len() > 65_535 {
             return Err(Error::Limit);
         }
         zip.validate_header_consistency()?;
-        let mut parts = Self {
-            files: BTreeMap::new(),
-            comment: zip.comment().into(),
-        };
+        let mut files = BTreeMap::new();
         let mut remaining = MAX_EXPANDED_BYTES;
         for index in 0..zip.len() {
-            let file = zip.by_index(index)?;
+            let file = zip.by_index_raw(index)?;
             let name = str::from_utf8(file.name_raw()).map_err(|_| Error::Unsupported)?;
+            if file.encrypted()
+                || !matches!(
+                    file.compression(),
+                    CompressionMethod::Stored | CompressionMethod::Deflated
+                )
+            {
+                return Err(Error::Unsupported);
+            }
             if file.is_symlink() || (file.is_dir() && file.size() != 0) || !valid_path(name) {
                 return Err(Error::InvalidPackage);
             }
@@ -73,15 +165,19 @@ impl Parts {
             }
             let size = usize::try_from(file.size()).map_err(|_| Error::Limit)?;
             remaining = remaining.checked_sub(size).ok_or(Error::Limit)?;
-            let key = name.to_owned();
-            let mut data = Vec::new();
-            data.try_reserve_exact(size + 1).map_err(|_| Error::Limit)?;
-            file.take((size + 1) as u64).read_to_end(&mut data)?;
-            if data.len() != size || parts.files.insert(key, Arc::new(data)).is_some() {
+            let entry = Entry::Source {
+                index,
+                size,
+                content: OnceLock::new(),
+            };
+            if files.insert(name.to_owned(), Arc::new(entry)).is_some() {
                 return Err(Error::InvalidPackage);
             }
         }
-        Ok(parts)
+        Ok(Self {
+            files,
+            archive: Some(zip),
+        })
     }
 
     pub(crate) fn contains(&self, name: &str) -> bool {
@@ -92,9 +188,46 @@ impl Parts {
         self.files.keys().map(String::as_str)
     }
 
+    #[cfg(test)]
+    pub(crate) fn loaded(&self, name: &str) -> bool {
+        self.entries().any(|part| part.name == name && part.loaded)
+    }
+
+    pub(crate) fn entries(&self) -> impl ExactSizeIterator<Item = PartInfo<'_>> {
+        self.files.iter().map(|(name, entry)| {
+            let (size, loaded) = match entry.as_ref() {
+                Entry::Source { size, content, .. } => {
+                    (*size, content.get().is_some_and(Result::is_ok))
+                }
+                Entry::Memory(bytes) => (bytes.len(), true),
+            };
+            PartInfo { name, size, loaded }
+        })
+    }
+
+    pub(crate) fn bytes(&self, name: &str) -> Result<&[u8]> {
+        match self.files.get(name).ok_or(Error::InvalidPackage)?.as_ref() {
+            Entry::Memory(data) => Ok(data),
+            Entry::Source {
+                index,
+                size,
+                content,
+            } => {
+                let archive = self.archive.as_ref().ok_or(Error::InvalidPackage)?;
+                content
+                    .get_or_init(|| {
+                        inflate(archive.clone(), *index, *size).inspect_err(|code| {
+                            eprintln!("stage=part_read index={index} size={size} code={code:?}");
+                        })
+                    })
+                    .as_deref()
+                    .map_err(|&error| error)
+            }
+        }
+    }
+
     pub(crate) fn text(&self, name: &str) -> Result<&str> {
-        let data = self.files.get(name).ok_or(Error::InvalidPackage)?;
-        str::from_utf8(data).map_err(|_| Error::Unsupported)
+        str::from_utf8(self.bytes(name)?).map_err(|_| Error::Unsupported)
     }
 
     pub(crate) fn add(&mut self, name: &str, text: String) -> Result<()> {
@@ -102,13 +235,13 @@ impl Parts {
             return Err(Error::InvalidPackage);
         }
         self.files
-            .insert(name.to_owned(), Arc::new(text.into_bytes()));
+            .insert(name.to_owned(), Arc::new(Entry::Memory(text.into_bytes())));
         Ok(())
     }
 
     pub(crate) fn set(&mut self, name: &str, text: String) -> Result<()> {
         let data = self.files.get_mut(name).ok_or(Error::InvalidPackage)?;
-        *data = Arc::new(text.into_bytes());
+        *data = Arc::new(Entry::Memory(text.into_bytes()));
         Ok(())
     }
 
@@ -116,17 +249,18 @@ impl Parts {
         let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
         let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
         let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-        zip.set_raw_comment(self.comment.clone())?;
+        if let Some(archive) = &self.archive {
+            zip.set_raw_comment(archive.comment().into())?;
+        }
         let mut remaining = MAX_EXPANDED_BYTES;
-        if let Some(mime) = self.files.get("mimetype") {
+        if self.contains("mimetype") {
+            let mime = self.bytes("mimetype")?;
             remaining = remaining.checked_sub(mime.len()).ok_or(Error::Limit)?;
             zip.start_file("mimetype", stored)?;
             zip.write_all(mime)?;
         }
-        for (name, data) in &self.files {
-            if name == "mimetype" {
-                continue;
-            }
+        for name in self.names().filter(|name| *name != "mimetype") {
+            let data = self.bytes(name)?;
             remaining = remaining.checked_sub(data.len()).ok_or(Error::Limit)?;
             if name.ends_with('/') {
                 zip.add_directory(name, stored)?;

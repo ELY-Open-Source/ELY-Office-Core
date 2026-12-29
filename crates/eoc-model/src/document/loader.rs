@@ -1,0 +1,94 @@
+use std::collections::HashMap;
+use std::mem;
+use std::sync::Arc;
+
+use super::{Content, ContentId, Document, Snapshot, increment, publish};
+use crate::{Model, ModelError};
+
+pub struct Loader {
+    baseline: Snapshot,
+}
+
+impl Document {
+    pub fn begin_load(initial: Model, read_only: bool) -> Result<(Document, Loader), ModelError> {
+        let document = Self::from_model(initial, read_only)?;
+        let baseline = document.snapshot()?;
+        Ok((document, Loader { baseline }))
+    }
+}
+
+fn history(contents: &[Content]) -> Result<Vec<Content>, ModelError> {
+    let mut copy = Vec::new();
+    copy.try_reserve_exact(contents.len())
+        .map_err(|_| ModelError::ResourceLimit)?;
+    copy.extend_from_slice(contents);
+    Ok(copy)
+}
+
+fn merged(base: &Model, chunk: &Model) -> Result<Model, ModelError> {
+    let mut model = base.fork();
+    model.objects = model.objects.union(chunk.objects.clone());
+    model.styles = model.styles.union(chunk.styles.clone());
+    if model.objects.len() - base.objects.len() != chunk.objects.len()
+        || model.styles.len() - base.styles.len() != chunk.styles.len()
+    {
+        return Err(ModelError::WrongDocument);
+    }
+    model.incoming = model.incoming.union(chunk.incoming.clone());
+    if !chunk.order.is_empty() {
+        model.edit_order().append(chunk.order.clone());
+    }
+    Ok(model)
+}
+
+impl Loader {
+    pub fn append(&mut self, document: &Document, chunk: Model) -> Result<Snapshot, ModelError> {
+        loop {
+            let (current, mut saved, mut undo, mut redo) = {
+                let state = document.state()?;
+                if state.current.version.document != self.baseline.version.document {
+                    return Err(ModelError::WrongDocument);
+                }
+                (
+                    state.current.clone(),
+                    state.saved.clone(),
+                    history(&state.undo)?,
+                    history(&state.redo)?,
+                )
+            };
+            let external = increment(current.version.external)?;
+            let mut original = self.baseline.content.clone();
+            let mut live = current.content.clone();
+            if !chunk.objects.is_empty() || !chunk.styles.is_empty() {
+                let mut roots = HashMap::<ContentId, Arc<Model>>::new();
+                roots
+                    .try_reserve(undo.len() + redo.len() + 3)
+                    .map_err(|_| ModelError::ResourceLimit)?;
+                for content in [&mut original, &mut live, &mut saved]
+                    .into_iter()
+                    .chain(&mut undo)
+                    .chain(&mut redo)
+                {
+                    if let Some(model) = roots.get(&content.id) {
+                        content.model = Arc::clone(model);
+                    } else {
+                        content.model = Arc::new(merged(&content.model, &chunk)?);
+                        roots.insert(content.id, Arc::clone(&content.model));
+                    }
+                }
+            }
+            let baseline = self.baseline.refreshed(external, original, Some(&chunk));
+            let next = current.refreshed(external, live, Some(&chunk));
+            let mut state = document.state()?;
+            if state.current.version != current.version || state.saved.id != saved.id {
+                continue;
+            }
+            mem::swap(&mut state.undo, &mut undo);
+            mem::swap(&mut state.redo, &mut redo);
+            mem::swap(&mut state.saved, &mut saved);
+            publish(state, next);
+            self.baseline = baseline;
+            return Ok(self.baseline.clone());
+        }
+    }
+}

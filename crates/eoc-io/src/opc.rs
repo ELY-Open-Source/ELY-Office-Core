@@ -1,4 +1,4 @@
-mod relationship;
+pub(crate) mod relationship;
 
 use std::collections::BTreeMap;
 
@@ -9,9 +9,9 @@ use roxmltree::Node;
 use crate::xml::{Edits, escape, parse};
 use crate::{Conformance, DocumentApp, Error, Input, Parts, Result, sheet, slides, word};
 
-const TYPES: &str = "[Content_Types].xml";
-const NS: &str = "http://schemas.openxmlformats.org/package/2006/content-types";
-const CONTENT_TYPES: [(DocumentApp, &str, &str, &str); 3] = [
+pub(crate) const TYPES: &str = "[Content_Types].xml";
+pub(crate) const NS: &str = "http://schemas.openxmlformats.org/package/2006/content-types";
+pub(crate) const CONTENT_TYPES: [(DocumentApp, &str, &str, &str); 3] = [
     (
         DocumentApp::Doc,
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
@@ -123,7 +123,7 @@ fn override_xml(name: &str, content: &str) -> Result<String> {
     ))
 }
 
-fn declaration<'a, 's>(root: Node<'a, 's>, main: &str) -> Result<Node<'a, 's>> {
+pub(crate) fn declaration<'a, 's>(root: Node<'a, 's>, main: &str) -> Result<Node<'a, 's>> {
     if !root.has_tag_name((NS, "Types")) {
         return Err(Error::InvalidPackage);
     }
@@ -156,6 +156,7 @@ pub(crate) struct Opc<'a> {
     links: Relations,
     pub(super) input: Input,
     pub(super) read_only: bool,
+    pub(super) content_type: String,
 }
 
 impl<'a> Opc<'a> {
@@ -164,13 +165,17 @@ impl<'a> Opc<'a> {
         let root = links.get("").ok_or(Error::InvalidPackage)?;
         let mut main = None;
         for rel in root.values() {
-            for class in [Conformance::Transitional, Conformance::Strict] {
-                if rel.matches(class, "officeDocument") {
-                    let target = rel.internal("", parts)?;
-                    if main.replace((class, target)).is_some() {
-                        return Err(Error::InvalidPackage);
-                    }
-                }
+            let class = [Conformance::Transitional, Conformance::Strict]
+                .into_iter()
+                .find(|&class| rel.matches(class, "officeDocument"));
+            if rel.external && class.is_none() {
+                continue;
+            }
+            let target = rel.internal("", parts)?;
+            if let Some(class) = class
+                && main.replace((class, target)).is_some()
+            {
+                return Err(Error::InvalidPackage);
             }
         }
         let (class, target) = main.ok_or(Error::InvalidPackage)?;
@@ -180,11 +185,15 @@ impl<'a> Opc<'a> {
             .ok_or(Error::InvalidPackage)?;
         let types = parse(parts.text(TYPES)?)?;
         let root = types.root_element();
-        let node = declaration(root, main)?;
-        let input = identify(
-            node.attribute("ContentType").ok_or(Error::InvalidPackage)?,
-            class,
-        )?;
+        if declaration(root, "_rels/.rels")?.attribute("ContentType")
+            != Some("application/vnd.openxmlformats-package.relationships+xml")
+        {
+            return Err(Error::InvalidPackage);
+        }
+        let content_type = declaration(root, main)?
+            .attribute("ContentType")
+            .ok_or(Error::InvalidPackage)?;
+        let input = identify(content_type, class)?;
         let read_only = matches!(input, Input::MacroEnabled(_))
             || root.children().filter_map(|n| n.attribute("ContentType")).any(|kind| {
                 matches!(kind, "application/vnd.ms-office.vbaProject" | "application/vnd.openxmlformats-package.digital-signature-xmlsignature+xml")
@@ -214,6 +223,7 @@ impl<'a> Opc<'a> {
             links,
             input,
             read_only,
+            content_type: content_type.to_owned(),
         })
     }
 
@@ -248,11 +258,79 @@ impl<'a> Opc<'a> {
         Ok(target)
     }
 
-    pub(super) fn read(&self, model: &mut Model) -> Result<()> {
+    pub(crate) fn load_images(&self, from: &str, root: Node<'_, '_>) -> Result<()> {
+        let links = self.links.get(from);
+        for node in root.descendants().filter(Node::is_element) {
+            let background = node.has_tag_name((self.class.sheet(), "picture"));
+            if background
+                && node
+                    .attribute((self.class.rel(), "id"))
+                    .is_none_or(str::is_empty)
+            {
+                return Err(Error::InvalidPackage);
+            }
+            let picture = background
+                || node.has_tag_name((self.class.drawing(), "blip"))
+                || node.has_tag_name(("urn:schemas-microsoft-com:vml", "imagedata"));
+            for attr in node.attributes().filter(|attr| {
+                attr.namespace() == Some(self.class.rel())
+                    && matches!(attr.name(), "embed" | "id" | "link")
+            }) {
+                let image = links
+                    .and_then(|m| m.get(attr.value()))
+                    .filter(|r| r.matches(self.class, "image"));
+                if let Some(rel) = image {
+                    if !rel.external {
+                        let name = rel.internal(from, self.parts)?;
+                        self.parts.bytes(&name)?;
+                    }
+                } else if picture && !attr.value().is_empty() {
+                    return Err(Error::InvalidPackage);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn load_theme(&self, from: &str) -> Result<()> {
+        if let Some(path) = self.single_related(from, "theme")? {
+            let theme = parse(self.xml(&path)?)?;
+            let root = theme.root_element();
+            if !root.has_tag_name((self.class.drawing(), "theme")) {
+                return Err(Error::InvalidPackage);
+            }
+            self.load_images(&path, root)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn read_range(
+        &self,
+        range: std::ops::Range<usize>,
+        model: &mut Model,
+        remaining: &mut usize,
+    ) -> Result<usize> {
+        if let Some(path) = self.single_related(self.main, "styles")? {
+            let tree = parse(self.xml(&path)?)?;
+            let ns = match self.input.app() {
+                DocumentApp::Doc => self.class.word(),
+                DocumentApp::Table => self.class.sheet(),
+                DocumentApp::Show => return Err(Error::InvalidPackage),
+            };
+            let tag = if self.input.app() == DocumentApp::Doc {
+                "styles"
+            } else {
+                "styleSheet"
+            };
+            if !tree.root_element().has_tag_name((ns, tag)) {
+                return Err(Error::InvalidPackage);
+            }
+        }
+        self.load_theme(self.main)?;
         match self.input.app() {
-            DocumentApp::Doc => word::read(self, model),
-            DocumentApp::Table => sheet::read(self, model),
-            DocumentApp::Show => slides::read(self, model),
+            DocumentApp::Doc => word::read(self, range, model, remaining),
+            DocumentApp::Table => sheet::read_range(self, range, model, remaining),
+            DocumentApp::Show => slides::read(self, range, model, remaining),
         }
     }
 

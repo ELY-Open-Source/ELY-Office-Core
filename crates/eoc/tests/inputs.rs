@@ -295,6 +295,17 @@ fn revision(snapshot: &Snapshot, app: DocumentApp) -> Result<(ObjectId, Object)>
 }
 
 fn with_file<T>(bytes: &[u8], run: impl FnOnce(&std::fs::File) -> Result<T>) -> Result<T> {
+    with_path(bytes, |file, path| {
+        let result = run(file)?;
+        assert_eq!(std::fs::read(path)?, bytes);
+        Ok(result)
+    })
+}
+
+fn with_path<T>(
+    bytes: &[u8],
+    run: impl FnOnce(&std::fs::File, &std::path::Path) -> Result<T>,
+) -> Result<T> {
     use std::fs::{self, File};
     use std::sync::atomic::{AtomicUsize, Ordering};
     static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -306,9 +317,8 @@ fn with_file<T>(bytes: &[u8], run: impl FnOnce(&std::fs::File) -> Result<T>) -> 
         drop(created);
         let mut file = File::open(&path)?;
         file.seek(SeekFrom::Start(11))?;
-        let result = run(&file)?;
+        let result = run(&file, &path)?;
         assert_eq!(file.stream_position()?, 11);
-        assert_eq!(fs::read(&path)?, bytes);
         Ok(result)
     })();
     fs::remove_file(path)?;
@@ -893,6 +903,596 @@ fn deleting_a_local_extension_does_not_overwrite_root_namespace_bindings() -> Re
         }
         assert_eq!(xml.matches(ext).count(), 1);
         assert_eq!(root.namespaces().any(|n| n.uri() == ext), !retain);
+    }
+    Ok(())
+}
+
+fn two_sheet_inputs() -> Result<[(FileFormat, Vec<u8>); 3]> {
+    let xlsx = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml";
+    let ods = "application/vnd.oasis.opendocument.spreadsheet";
+    let template = odf(Table, ods, "1.4")?;
+    let manifest =
+        part(&template, "META-INF/manifest.xml")?.replace(&format!("{ods}-template"), ods);
+    let spreadsheet = pack(vec![
+        ("mimetype", ods.into()),
+        ("META-INF/manifest.xml", manifest),
+        ("styles.xml", part(&template, "styles.xml")?),
+        ("content.xml", part(&template, "content.xml")?),
+    ])?;
+    Ok([
+        (Xlsx(Strict), openxml(Table, Strict, xlsx)?),
+        (Xlsx(Transitional), openxml(Table, Transitional, xlsx)?),
+        (Ods(OdfVersion::V1_4), spreadsheet),
+    ])
+}
+
+#[test]
+fn later_sheets_preserve_early_edits_history_and_reopened_content() -> Result<()> {
+    for (format, bytes) in two_sheet_inputs()? {
+        let entries = ZipArchive::new(Cursor::new(&bytes))?.len();
+        let mut session = Session::default();
+        let id = session.open_first_bytes(&bytes, 1)?;
+        assert_eq!(session.input(id)?, Input::Document(format));
+        let first = session.load_progress(id)?;
+        assert_eq!((first.body.loaded, first.body.total), (1, 2));
+        assert_eq!(first.parts.total, entries);
+        assert!((1..=entries).contains(&first.parts.loaded));
+        if matches!(format, Xlsx(_)) {
+            assert!(first.parts.loaded < entries);
+        }
+        let initial = session.document(id)?.snapshot()?;
+        check_contents(&initial, Table, Some(ORIGINAL))?;
+        assert!(!session.document(id)?.is_modified()?);
+        let batch = session.prepare_load(id, 1)?.ok_or(Error::Incomplete)?;
+        let prepared = session.load_progress(id)?;
+        assert_eq!(prepared.body.loaded, 1);
+        assert!((first.parts.loaded..=entries).contains(&prepared.parts.loaded));
+        let front = initial.model().order()[0];
+        let replacement = object(Table, REVISED)?;
+        let early = session
+            .document(id)?
+            .edit(initial.version(), |tx| tx.replace(front, replacement))?;
+        check_contents(&early, Table, Some(REVISED))?;
+        for snapshot in [&initial, &early] {
+            assert_eq!(
+                session.encode(snapshot, SaveTarget::NewFile),
+                Err(Error::Incomplete)
+            );
+        }
+
+        session.publish_load(id, batch)?;
+        let done = session.load_progress(id)?;
+        assert_eq!((done.body.loaded, done.body.total), (2, 2));
+        assert_eq!((done.parts.loaded, done.parts.total), (entries, entries));
+        assert!(session.prepare_load(id, 1)?.is_none());
+        for snapshot in [&initial, &early] {
+            assert_eq!(
+                session.encode(snapshot, SaveTarget::NewFile),
+                Err(Error::Incomplete)
+            );
+        }
+        check_contents(&initial, Table, Some(ORIGINAL))?;
+        check_contents(&early, Table, Some(REVISED))?;
+        let doc = session.document(id)?;
+        let merged = doc.snapshot()?;
+        assert_eq!(merged.version().revision, early.version().revision);
+        assert!(merged.version().external > early.version().external);
+        assert_eq!(merged.content_id(), early.content_id());
+        assert!(doc.is_modified()?);
+        let order = merged.model().order();
+        assert_eq!(order.len(), 2);
+        assert_eq!(order[0], front);
+        let undone = doc.undo(merged.version())?;
+        assert!(!doc.is_modified()?);
+        assert_eq!(revision(&undone, Table)?.0, front);
+        let redone = doc.redo(undone.version())?;
+        assert!(doc.is_modified()?);
+        assert_eq!(doc.saved_revision()?, 0);
+        for (snapshot, value) in [(&merged, REVISED), (&undone, ORIGINAL), (&redone, REVISED)] {
+            assert_eq!(snapshot.model().order(), order);
+            assert_eq!(snapshot.model().object(front)?, &object(Table, value)?);
+            assert_eq!(
+                snapshot.model().object(order[1])?,
+                undone.model().object(order[1])?
+            );
+            let saved = session.encode(snapshot, SaveTarget::NewFile)?;
+            let mut reopened = Session::default();
+            let new_id = reopened.open_bytes(&saved)?;
+            assert_eq!(reopened.input(new_id)?, Input::Document(format));
+            let copy = reopened.document(new_id)?.snapshot()?;
+            assert_eq!(copy.model().order().len(), 2);
+            for (&old, &new) in order.iter().zip(copy.model().order()) {
+                assert_eq!(snapshot.model().object(old)?, copy.model().object(new)?);
+            }
+        }
+        assert_eq!(doc.snapshot()?.version(), redone.version());
+        assert!(doc.is_modified()?);
+    }
+    Ok(())
+}
+
+#[test]
+fn competing_batches_publish_once_and_cannot_follow_closed_or_foreign_documents() -> Result<()> {
+    for (_, bytes) in two_sheet_inputs()? {
+        let mut session = Session::default();
+        let first = session.open_first_bytes(&bytes, 1)?;
+        let other = session.open_first_bytes(&bytes, 1)?;
+        let before = session.document(other)?.snapshot()?;
+        let foreign = session.prepare_load(first, 1)?.ok_or(Error::Incomplete)?;
+        let wrong = Err(Error::Model(ModelError::WrongDocument));
+        assert_eq!(session.publish_load(other, foreign), wrong);
+        assert_eq!(session.load_progress(first)?.body.loaded, 1);
+        let closing = session.prepare_load(first, 1)?.ok_or(Error::Incomplete)?;
+        session.close(first)?;
+        assert_eq!(session.publish_load(first, closing), wrong);
+        assert_eq!(
+            session.document(other)?.snapshot()?.version(),
+            before.version()
+        );
+        assert_eq!(session.load_progress(other)?.body.loaded, 1);
+
+        let gate = std::sync::Barrier::new(2);
+        let [earlier, later] = std::thread::scope(|scope| {
+            [(), ()]
+                .map(|_| {
+                    scope.spawn(|| {
+                        gate.wait();
+                        session.prepare_load(other, 1)
+                    })
+                })
+                .map(|task| task.join().unwrap())
+        });
+        let earlier = earlier?.ok_or(Error::Incomplete)?;
+        let later = later?.ok_or(Error::Incomplete)?;
+        assert_eq!(session.load_progress(other)?.body.loaded, 1);
+        session.publish_load(other, later)?;
+        let accepted = session.document(other)?.snapshot()?;
+        assert_eq!(revision(&accepted, Table)?.0, before.model().order()[0]);
+        assert_eq!(session.publish_load(other, earlier), Err(Error::StaleLoad));
+        let current = session.document(other)?.snapshot()?;
+        assert_eq!(current.version(), accepted.version());
+        assert!(std::ptr::eq(current.model(), accepted.model()));
+        assert_eq!(session.load_progress(other)?.body.loaded, 2);
+        assert!(session.prepare_load(other, 1)?.is_none());
+        assert!(!session.document(other)?.is_modified()?);
+    }
+    Ok(())
+}
+
+#[test]
+fn progressive_file_reads_survive_truncation_and_same_length_rewrite() -> Result<()> {
+    use eoc::{CheckProgress, Progress};
+    for (format, bytes) in two_sheet_inputs()? {
+        for truncate in [true, false] {
+            with_path(&bytes, |mut file, path| {
+                let detected = eoc::probe_file(file, Some("dotx"))?;
+                assert!(detected.extension_conflict);
+                assert_eq!(detected.input, Input::Document(format));
+                assert_eq!(file.stream_position()?, 11);
+                let mut session = Session::default();
+                let id = session.open_first(
+                    Source {
+                        file,
+                        credential: None,
+                    },
+                    1,
+                )?;
+                session.check_source(id, file)?;
+                let first = session.load_progress(id)?;
+                let partial = CheckProgress::Loading(Progress {
+                    loaded: 1,
+                    total: 2,
+                });
+                assert_eq!(first.search, partial);
+                assert_eq!(first.formulas, partial);
+                assert_eq!(first.compatibility, partial);
+                assert_eq!(first.page_count, partial);
+                if matches!(format, Xlsx(_)) {
+                    let back = session.parts(id)?.find(|p| p.name == "grid/b.xml").unwrap();
+                    assert!(!back.loaded);
+                    assert_eq!(back.size, part(&bytes, back.name)?.len());
+                }
+                let mut changed = bytes.clone();
+                if truncate {
+                    changed.truncate(bytes.len() / 2);
+                } else {
+                    let last = changed.len() - 1;
+                    changed[last] ^= 1;
+                }
+                std::fs::write(path, &changed)?;
+                assert_eq!(session.check_source(id, file), Err(Error::SourceChanged));
+                let batch = session
+                    .prepare_load(id, usize::MAX)?
+                    .ok_or(Error::Incomplete)?;
+                session.publish_load(id, batch)?;
+                let all = session.document(id)?.snapshot()?;
+                revision(&all, Table)?;
+                assert_eq!(
+                    session.encode(&all, SaveTarget::Original),
+                    Err(Error::SourceChanged)
+                );
+                let copy = session.encode(&all, SaveTarget::NewFile)?;
+                let (package, doc) = Package::open(&copy)?;
+                assert_eq!(package.input(), Input::Document(format));
+                revision(&doc.snapshot()?, Table)?;
+                assert_eq!(std::fs::read(path)?, changed);
+                assert_eq!(file.stream_position()?, 11);
+                Ok(())
+            })?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn replaced_path_is_checked_against_the_original_index_before_commit() -> Result<()> {
+    use std::fs::{self, File};
+    let [(_, bytes), (_, other), _] = two_sheet_inputs()?;
+    with_path(&bytes, |file, path| {
+        let mut session = Session::default();
+        let id = session.open_first(
+            Source {
+                file,
+                credential: None,
+            },
+            1,
+        )?;
+        let previous = path.with_extension("before");
+        assert!(!previous.exists());
+        fs::rename(path, &previous)?;
+        let result = (|| {
+            let mut current = File::create_new(path)?;
+            current.write_all(&other)?;
+            current.seek(SeekFrom::Start(5))?;
+            assert_eq!(
+                session.check_source(id, &current),
+                Err(Error::SourceChanged)
+            );
+            assert_eq!(current.stream_position()?, 5);
+            session.check_source(id, file)?;
+            let batch = session.prepare_load(id, 1)?.ok_or(Error::Incomplete)?;
+            session.publish_load(id, batch)?;
+            let all = session.document(id)?.snapshot()?;
+            revision(&all, Table)?;
+            let copy = session.encode(&all, SaveTarget::NewFile)?;
+            assert_eq!(
+                eoc::probe(&copy, None)?.input,
+                Input::Document(Xlsx(Strict))
+            );
+            assert_eq!(
+                session.part(id, "grid/b.xml")?,
+                part(&bytes, "grid/b.xml")?.as_bytes()
+            );
+            assert_eq!(fs::read(&previous)?, bytes);
+            assert_eq!(fs::read(path)?, other);
+            session.close(id)?;
+            assert_eq!(
+                session.part(id, "grid/b.xml"),
+                Err(Error::Model(ModelError::WrongDocument))
+            );
+            Ok(())
+        })();
+        drop(session);
+        fs::remove_file(previous)?;
+        result
+    })
+}
+
+#[test]
+fn failed_later_unit_keeps_partial_edits_and_cannot_be_saved() -> Result<()> {
+    let [(_, bytes), ..] = two_sheet_inputs()?;
+    let mut damaged = bytes.clone();
+    let at = ZipArchive::new(Cursor::new(&bytes))?
+        .by_name("grid/b.xml")?
+        .data_start()
+        .unwrap();
+    damaged[at as usize] ^= 0xff;
+    let mut session = Session::default();
+    assert!(session.open_bytes(&damaged).is_err());
+    assert_eq!(
+        session.open_first_bytes(&bytes, 0),
+        Err(Error::InvalidRange)
+    );
+    let id = session.open_first_bytes(&damaged, 1)?;
+    assert!(matches!(
+        session.prepare_load(id, 0),
+        Err(Error::InvalidRange)
+    ));
+    let doc = session.document(id)?;
+    let initial = doc.snapshot()?;
+    let front = initial.model().order()[0];
+    let replacement = object(Table, REVISED)?;
+    let edited = doc.edit(initial.version(), |tx| tx.replace(front, replacement))?;
+    let before = session.load_progress(id)?;
+    let error = session.prepare_load(id, 1).err().unwrap();
+    assert!(matches!(error, Error::Io(_) | Error::InvalidPackage));
+    assert_eq!(session.part(id, "grid/b.xml"), Err(error));
+    assert_eq!(session.prepare_load(id, 1).err(), Some(error));
+    assert_eq!(session.load_progress(id)?, before);
+    assert_eq!(doc.snapshot()?.version(), edited.version());
+    check_contents(&doc.snapshot()?, Table, Some(REVISED))?;
+    assert_eq!(
+        session.encode(&edited, SaveTarget::NewFile),
+        Err(Error::Incomplete)
+    );
+    Ok(())
+}
+
+const CLIP: &[u8] = include_bytes!("../../../tests/fixtures/sync.mp4");
+const POSTER: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8"/></svg>"#;
+
+fn media_input(workbook: &[u8]) -> Result<Vec<u8>> {
+    let data = openxml(
+        Show,
+        Transitional,
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml",
+    )?;
+    let mut input = ZipArchive::new(Cursor::new(data))?;
+    let mut output = ZipWriter::new(Cursor::new(Vec::new()));
+    let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    for i in 0..input.len() {
+        let mut entry = input.by_index(i)?;
+        let name = entry.name()?.into_owned();
+        let mut xml = String::new();
+        entry.read_to_string(&mut xml)?;
+        let content = match name.as_str() {
+            "view/p.xml" => xml.replace("</spTree>", &format!(r#"
+                <pic xmlns:r="{rel}"><nvPicPr><cNvPr id="4" name="clip.mp4"/>
+                <cNvPicPr/><nvPr><g:videoFile r:link="vid"/></nvPr></nvPicPr>
+                <blipFill><g:blip r:embed="cover"/><g:stretch><g:fillRect/></g:stretch></blipFill>
+                <spPr><g:xfrm><g:off x="0" y="0"/><g:ext cx="76200" cy="76200"/></g:xfrm>
+                <g:prstGeom prst="rect"><g:avLst/></g:prstGeom></spPr></pic></spTree>"#)),
+            "view/_rels/p.xml.rels" => links(rel, &[
+                ("base", "slideLayout", "l.xml"),
+                ("cover", "image", "poster.svg"),
+                ("vid", "video", "clip.mp4"),
+                ("book", "package", "data.xlsx"),
+            ]),
+            "[Content_Types].xml" => xml.replace("</m:Types>", r#"
+                <m:Override PartName="/view/clip.mp4" ContentType="video/mp4"/>
+                <m:Override PartName="/view/poster.svg" ContentType="image/svg+xml"/>
+                <m:Override PartName="/view/data.xlsx" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"/>
+                </m:Types>"#),
+            _ => xml,
+        };
+        output.start_file(name, stored)?;
+        output.write_all(content.as_bytes())?;
+    }
+    for (name, bytes) in [
+        ("view/clip.mp4", CLIP),
+        ("view/poster.svg", POSTER.as_bytes()),
+        ("view/data.xlsx", workbook),
+    ] {
+        output.start_file(name, stored)?;
+        output.write_all(bytes)?;
+    }
+    Ok(output.finish()?.into_inner())
+}
+
+#[test]
+fn first_slide_loads_design_and_poster_but_defers_playback_and_embedded_workbook() -> Result<()> {
+    use eoc::CheckProgress;
+    let [(_, workbook), ..] = two_sheet_inputs()?;
+    let mut bytes = media_input(&workbook)?;
+    let mut session = Session::default();
+    let id = session.open_first_bytes(&bytes, 1)?;
+    bytes.fill(0);
+    let loaded = |path| {
+        session
+            .parts(id)
+            .unwrap()
+            .find(|p| p.name == path)
+            .unwrap()
+            .loaded
+    };
+    for path in [
+        "view/p.xml",
+        "view/l.xml",
+        "view/m.xml",
+        "view/t.xml",
+        "view/poster.svg",
+    ] {
+        assert!(loaded(path), "{path}");
+    }
+    for path in ["view/data.xlsx", "view/clip.mp4", "entry/opts.xml"] {
+        assert!(!loaded(path), "{path}");
+    }
+    let progress = session.load_progress(id)?;
+    assert_eq!(progress.page_count, CheckProgress::Complete);
+    assert_eq!(progress.search, CheckProgress::Pending);
+    assert_eq!(progress.formulas, CheckProgress::NotApplicable);
+    assert_eq!(
+        progress.compatibility,
+        CheckProgress::Loading(progress.parts)
+    );
+    let a = session.part(id, "view/clip.mp4")?;
+    let b = session.part(id, "view/clip.mp4")?;
+    assert!(std::ptr::eq(a, b));
+    assert_eq!(a, CLIP);
+    assert!(loaded("view/clip.mp4"));
+    assert!(!loaded("view/data.xlsx"));
+    let embedded = session.part(id, "view/data.xlsx")?;
+    assert_eq!(embedded, workbook);
+    assert_eq!(
+        eoc::probe(embedded, None)?.input,
+        Input::Document(Xlsx(Strict))
+    );
+    assert_eq!(session.part(id, "../missing"), Err(Error::InvalidPackage));
+    let after = session.load_progress(id)?;
+    assert_eq!(after.parts.loaded, progress.parts.loaded + 2);
+    let snapshot = session.document(id)?.snapshot()?;
+    let copy = session.encode(&snapshot, SaveTarget::NewFile)?;
+    let (reopened, _) = Package::open(&copy)?;
+    assert_eq!(reopened.part("view/clip.mp4")?, CLIP);
+    assert_eq!(reopened.part("view/data.xlsx")?, workbook);
+    assert_eq!(
+        session.load_progress(id)?.compatibility,
+        CheckProgress::Pending
+    );
+    Ok(())
+}
+
+#[test]
+fn corrupt_first_screen_dependency_fails_early_but_unrequested_media_is_checked_on_use()
+-> Result<()> {
+    let [(_, workbook), ..] = two_sheet_inputs()?;
+    let bytes = media_input(&workbook)?;
+    for name in [
+        "view/poster.svg",
+        "view/l.xml",
+        "view/m.xml",
+        "view/t.xml",
+        "view/clip.mp4",
+        "view/data.xlsx",
+    ] {
+        let at = ZipArchive::new(Cursor::new(&bytes))?
+            .by_name(name)?
+            .data_start()
+            .unwrap() as usize;
+        let mut broken = bytes.clone();
+        broken[at] ^= 1;
+        let mut session = Session::default();
+        let result = session.open_first_bytes(&broken, 1);
+        if matches!(name, "view/clip.mp4" | "view/data.xlsx") {
+            let id = result?;
+            let snapshot = session.document(id)?.snapshot()?;
+            let error = session.part(id, name).unwrap_err();
+            assert_eq!(session.encode(&snapshot, SaveTarget::NewFile), Err(error));
+            assert_eq!(
+                session.document(id)?.snapshot()?.version(),
+                snapshot.version()
+            );
+        } else {
+            assert!(result.is_err(), "{name}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn checking_and_encoding_the_same_file_preserve_its_position_and_unread_parts() -> Result<()> {
+    let [(_, workbook), ..] = two_sheet_inputs()?;
+    let mut archive = ZipWriter::new_append(Cursor::new(workbook))?;
+    archive.set_raw_comment(vec![b'0'; u16::MAX as usize].into())?;
+    let workbook = archive.finish()?.into_inner();
+    let bytes = media_input(&workbook)?;
+    with_file(&bytes, |mut file| {
+        let mut session = Session::default();
+        let id = session.open_first(
+            Source {
+                file,
+                credential: None,
+            },
+            1,
+        )?;
+        let snapshot = session.document(id)?.snapshot()?;
+        assert!(
+            session
+                .parts(id)?
+                .any(|p| p.name == "view/data.xlsx" && !p.loaded)
+        );
+        let gate = std::sync::Barrier::new(3);
+        let (check, copy, embedded) = std::thread::scope(|scope| {
+            let check = scope.spawn(|| {
+                gate.wait();
+                session.check_source(id, file)
+            });
+            let copy = scope.spawn(|| {
+                gate.wait();
+                session.encode(&snapshot, SaveTarget::Original)
+            });
+            let embedded = scope.spawn(|| {
+                gate.wait();
+                session.part(id, "view/data.xlsx")
+            });
+            (
+                check.join().unwrap(),
+                copy.join().unwrap(),
+                embedded.join().unwrap(),
+            )
+        });
+        check?;
+        assert_eq!(file.stream_position()?, 11);
+        assert_eq!(embedded?, workbook);
+        assert_eq!(Package::open(&copy?)?.0.part("view/data.xlsx")?, workbook);
+        assert_eq!(
+            session.document(id)?.snapshot()?.version(),
+            snapshot.version()
+        );
+        Ok(())
+    })
+}
+
+fn reject_damaged_odp_styles(change: impl Fn(&str, &str) -> Option<String>) -> Result<()> {
+    use OdfVersion::*;
+    for (version, number) in [
+        (V1_4, "1.4"),
+        (V1_2, "1.2"),
+        (V1_3, "1.3"),
+        (V1_4Extended, "1.4"),
+    ] {
+        let (package, doc) = Package::create(Odp(version))?;
+        let source = package.encode(&doc.snapshot()?)?;
+        let mut files = vec![
+            ("mimetype", part(&source, "mimetype")?),
+            (
+                "META-INF/manifest.xml",
+                part(&source, "META-INF/manifest.xml")?,
+            ),
+            ("content.xml", part(&source, "content.xml")?),
+        ];
+        let original = part(&source, "styles.xml")?;
+        if let Some(styles) = change(&original, number) {
+            assert_ne!(styles, original);
+            files.push(("styles.xml", styles));
+        }
+        let bytes = pack(files)?;
+        let mut session = Session::default();
+        let id = session.open_bytes(&source)?;
+        let before = session.document(id)?.snapshot()?;
+        assert_eq!(
+            session.open_first_bytes(&bytes, 1),
+            Err(Error::InvalidPackage),
+            "{version:?}"
+        );
+        assert_eq!(session.open_bytes(&bytes), Err(Error::InvalidPackage));
+        assert_eq!(
+            session.document(id)?.snapshot()?.version(),
+            before.version()
+        );
+        assert_eq!(eoc::repair_copy(&bytes), Err(Error::InvalidPackage));
+    }
+    Ok(())
+}
+
+#[test]
+fn missing_declared_master_styles_prevent_presentation_open() -> Result<()> {
+    reject_damaged_odp_styles(|_, _| None)
+}
+
+#[test]
+fn presentation_styles_must_use_the_content_version() -> Result<()> {
+    for changed in [r#"office:version="9.9""#, "", r#"office:version="1.3""#] {
+        reject_damaged_odp_styles(|xml, number| {
+            let from = format!(r#"office:version="{number}""#);
+            let to = if changed == from {
+                r#"office:version="1.4""#
+            } else {
+                changed
+            };
+            Some(xml.replace(&from, to))
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn presentation_pages_require_their_named_master_and_layout() -> Result<()> {
+    for name in ["Default", "pm1"] {
+        reject_damaged_odp_styles(|xml, _| {
+            Some(xml.replace(&format!(r#"style:name="{name}""#), r#"style:name="m2""#))
+        })?;
     }
     Ok(())
 }

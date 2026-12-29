@@ -3,14 +3,16 @@ mod strings;
 mod tests;
 mod update;
 
+use std::cell::OnceCell;
 use std::collections::BTreeSet;
+use std::ops::Range;
 
 use eoc_model::{Cell, Model, Object, Table};
 use roxmltree::{Document, Node};
 
 use crate::opc::{Builder, Opc};
-use crate::{Error, MAX_EXPANDED_BYTES, Parts, Result, xml};
-use strings::{Shared, cell_text, shared_strings};
+use crate::{Conformance, Error, MAX_EXPANDED_BYTES, Parts, Result, xml};
+use strings::{cell_text, shared_strings, shared_value};
 
 const ROWS: u32 = 1_048_576;
 const COLUMNS: u32 = 16_384;
@@ -156,13 +158,10 @@ fn cells<'a, 'i>(
 }
 
 fn read_table(
-    source: &str,
-    ns: &str,
-    shared: &mut [Shared<'_, '_>],
+    sheet: Node<'_, '_>,
+    mut shared: impl FnMut(usize, usize) -> Result<String>,
     remaining: &mut usize,
 ) -> Result<Table> {
-    let doc = xml::parse(source)?;
-    let sheet = root(&doc, ns, "worksheet")?;
     let data = child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
     let mut table = Table::new(ROWS, COLUMNS)?;
     for row in rows(data) {
@@ -172,7 +171,7 @@ fn read_table(
             *remaining = remaining
                 .checked_sub(size_of::<Cell>())
                 .ok_or(Error::Limit)?;
-            let text = cell_text(node, shared, *remaining)?;
+            let text = cell_text(node, &mut shared, *remaining)?;
             *remaining = remaining.checked_sub(text.len()).ok_or(Error::Limit)?;
             table.set(
                 r,
@@ -187,20 +186,66 @@ fn read_table(
     Ok(table)
 }
 
-pub(crate) fn read(book: &Opc<'_>, model: &mut Model) -> Result<()> {
-    let ns = book.class.sheet();
-    let source = book.single_related(book.main, "sharedStrings")?;
-    let strings = source
-        .as_deref()
-        .map(|path| xml::parse(book.xml(path)?))
-        .transpose()?;
-    let mut shared = shared_strings(strings.as_ref(), ns)?;
-    let mut remaining = MAX_EXPANDED_BYTES;
-    for path in worksheets(book)? {
-        let table = read_table(book.xml(&path)?, ns, &mut shared, &mut remaining)?;
-        model.insert(Object::Table(table))?;
+fn load_graphics(book: &Opc<'_>, path: &str, sheet: Node<'_, '_>) -> Result<()> {
+    book.load_images(path, sheet)?;
+    if let Some(drawing) = child(sheet, "drawing")? {
+        let id = drawing
+            .attribute((book.class.rel(), "id"))
+            .ok_or(Error::InvalidXml)?;
+        let path = book.related(path, id, "drawing")?;
+        let doc = xml::parse(book.xml(&path)?)?;
+        let ns = match book.class {
+            Conformance::Strict => "http://purl.oclc.org/ooxml/drawingml/spreadsheetDrawing",
+            Conformance::Transitional => {
+                "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
+            }
+        };
+        book.load_images(&path, root(&doc, ns, "wsDr")?)?;
     }
     Ok(())
+}
+
+fn read_paths(
+    book: &Opc<'_>,
+    paths: &[String],
+    model: &mut Model,
+    remaining: &mut usize,
+) -> Result<()> {
+    let ns = book.class.sheet();
+    let strings = OnceCell::new();
+    let mut entries = Vec::new();
+    let mut shared = |index, available| {
+        if strings.get().is_none() {
+            let path = book
+                .single_related(book.main, "sharedStrings")?
+                .ok_or(Error::InvalidPackage)?;
+            let doc = xml::parse(book.xml(&path)?)?;
+            entries = shared_strings(Some(strings.get_or_init(|| doc)), ns)?;
+        }
+        shared_value(&mut entries, index, available)
+    };
+    for path in paths {
+        let doc = xml::parse(book.xml(path)?)?;
+        let sheet = root(&doc, ns, "worksheet")?;
+        let mut available = *remaining;
+        let table = read_table(sheet, &mut shared, &mut available)?;
+        load_graphics(book, path, sheet)?;
+        model.insert(Object::Table(table))?;
+        *remaining = available;
+    }
+    Ok(())
+}
+
+pub(crate) fn read_range(
+    book: &Opc<'_>,
+    range: Range<usize>,
+    model: &mut Model,
+    remaining: &mut usize,
+) -> Result<usize> {
+    let paths = worksheets(book)?;
+    let end = range.end.min(paths.len());
+    read_paths(book, &paths[range.start.min(end)..end], model, remaining)?;
+    Ok(paths.len())
 }
 
 pub(crate) fn write(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Parts) -> Result<()> {

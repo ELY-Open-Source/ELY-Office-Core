@@ -200,17 +200,12 @@ fn placeholder(shape: Node<'_, '_>, p: &str) -> Result<Option<u32>> {
         .transpose()
 }
 
-fn layout_bounds(book: &Opc<'_>, slide: &str) -> Result<BTreeMap<u32, Bounds>> {
-    let path = book
-        .single_related(slide, "slideLayout")?
-        .ok_or(Error::InvalidPackage)?;
-    let p = book.class.presentation();
-    let xml = parse(book.xml(&path)?)?;
-    let layout = tree(&xml, p, "sldLayout")?;
+fn layout_bounds(layout: Node<'_, '_>, class: Conformance) -> Result<BTreeMap<u32, Bounds>> {
+    let p = class.presentation();
     let mut positions = BTreeMap::new();
     for shape in layout.children().filter(|n| n.has_tag_name((p, "sp"))) {
         if let Some(index) = placeholder(shape, p)?
-            && let Some(position) = bounds(shape, book.class)?
+            && let Some(position) = bounds(shape, class)?
             && positions.insert(index, position).is_some()
         {
             return Err(Error::InvalidPackage);
@@ -254,12 +249,38 @@ fn text(body: Node<'_, '_>, a: &str) -> Result<String> {
     Ok(value)
 }
 
-pub(crate) fn read(book: &Opc<'_>, model: &mut Model) -> Result<()> {
+pub(crate) fn read(
+    book: &Opc<'_>,
+    range: std::ops::Range<usize>,
+    model: &mut Model,
+    remaining: &mut usize,
+) -> Result<usize> {
     let p = book.class.presentation();
-    for path in paths(book)? {
+    let paths = paths(book)?;
+    let total = paths.len();
+    let mut layouts = BTreeMap::new();
+    let mut masters = BTreeSet::new();
+    for path in paths.into_iter().take(range.end).skip(range.start) {
         let xml = parse(book.xml(&path)?)?;
         let slide = tree(&xml, p, "sld")?;
-        let mut layout = None;
+        book.load_images(&path, xml.root_element())?;
+        let layout_path = book.single_related(&path, "slideLayout")?;
+        if let Some(layout) = &layout_path
+            && !layouts.contains_key(layout)
+        {
+            let xml = parse(book.xml(layout)?)?;
+            let root = tree(&xml, p, "sldLayout")?;
+            book.load_images(layout, xml.root_element())?;
+            if let Some(master) = book.single_related(layout, "slideMaster")?
+                && masters.insert(master.clone())
+            {
+                let xml = parse(book.xml(&master)?)?;
+                tree(&xml, p, "sldMaster")?;
+                book.load_images(&master, xml.root_element())?;
+                book.load_theme(&master)?;
+            }
+            layouts.insert(layout.clone(), layout_bounds(root, book.class)?);
+        }
         for shape in slide.children().filter(|n| n.has_tag_name((p, "sp"))) {
             let Some(body) = child(shape, p, "txBody")? else {
                 continue;
@@ -268,26 +289,28 @@ pub(crate) fn read(book: &Opc<'_>, model: &mut Model) -> Result<()> {
                 Some(position) => position,
                 None => {
                     let index = placeholder(shape, p)?.ok_or(Error::Unsupported)?;
-                    if layout.is_none() {
-                        layout = Some(layout_bounds(book, &path)?);
-                    }
-                    layout
+                    layout_path
                         .as_ref()
+                        .and_then(|path| layouts.get(path))
                         .and_then(|map| map.get(&index))
                         .copied()
                         .ok_or(Error::Unsupported)?
                 }
             };
+            let value = text(body, book.class.drawing())?;
+            *remaining = remaining
+                .checked_sub(value.len() + size_of::<Object>())
+                .ok_or(Error::Limit)?;
             model.insert(Object::Drawing(Drawing {
                 left_emu,
                 top_emu,
                 width_emu,
                 height_emu,
-                shape: Shape::TextBox(text(body, book.class.drawing())?),
+                shape: Shape::TextBox(value),
             }))?;
         }
     }
-    Ok(())
+    Ok(total)
 }
 
 fn insert(
@@ -561,7 +584,8 @@ mod tests {
         parts.set(&slide, parts.text(&slide)?.replace("</p:spTree>", &shape))?;
         let book = Opc::open(&parts)?;
         let mut model = Model::default();
-        read(&book, &mut model)?;
+        let mut budget = crate::MAX_EXPANDED_BYTES;
+        read(&book, 0..usize::MAX, &mut model, &mut budget)?;
         let id = model.order()[0];
         let (geometry, value) = textbox(&model, id)?;
         assert_eq!(geometry, (-635, 635, 1000000, 480000));
@@ -586,7 +610,13 @@ mod tests {
         );
         let reopened = Parts::read(&out.encode()?)?;
         let mut result = Model::default();
-        read(&Opc::open(&reopened)?, &mut result)?;
+        let mut budget = crate::MAX_EXPANDED_BYTES;
+        read(
+            &Opc::open(&reopened)?,
+            0..usize::MAX,
+            &mut result,
+            &mut budget,
+        )?;
         assert_eq!(
             textbox(&result, result.order()[0])?,
             (geometry, "修订后往返校验文本")

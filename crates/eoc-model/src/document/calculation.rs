@@ -3,7 +3,7 @@ use std::sync::{Arc, MutexGuard};
 
 use perennial::OrdMap;
 
-use super::{ChangeKind, Document, Snapshot, State, Version, increment, publish};
+use super::{ChangeKind, Content, Document, Snapshot, State, Version, increment, publish};
 use crate::{CellAddress, ChangeSet, Model, ModelError, Object};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -32,6 +32,27 @@ impl Calculation {
 impl Snapshot {
     pub fn result(&self, cell: CellAddress) -> Option<&CalculatedValue> {
         self.results.get(&cell)
+    }
+
+    pub(super) fn refreshed(&self, external: u64, content: Content, added: Option<&Model>) -> Self {
+        let cells = self.results.keys().copied().collect();
+        let mut changes = ChangeSet::calculation(self.model(), cells);
+        if let Some(chunk) = added {
+            changes.inserted.extend(chunk.order.iter().copied());
+            changes.invalidated.extend(chunk.order.iter().copied());
+            changes.styles.extend(chunk.styles.keys().copied());
+        }
+        Self {
+            version: Version {
+                external,
+                ..self.version
+            },
+            previous: self.version,
+            kind: ChangeKind::External,
+            content,
+            results: OrdMap::new(),
+            changes: Arc::new(changes),
+        }
     }
 
     pub(super) fn retained_results(
@@ -145,19 +166,7 @@ impl Document {
 
     pub fn invalidate_external(&self, expected: Version) -> Result<Snapshot, ModelError> {
         let base = self.checked(expected)?.current.clone();
-        let version = Version {
-            external: increment(expected.external)?,
-            ..expected
-        };
-        let cells = base.results.keys().copied().collect();
-        let next = Snapshot {
-            version,
-            previous: expected,
-            kind: ChangeKind::External,
-            content: base.content.clone(),
-            results: OrdMap::new(),
-            changes: Arc::new(ChangeSet::calculation(base.model(), cells)),
-        };
+        let next = base.refreshed(increment(expected.external)?, base.content.clone(), None);
         Ok(publish(self.checked(expected)?, next))
     }
 }

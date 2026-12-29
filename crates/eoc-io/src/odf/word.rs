@@ -3,24 +3,17 @@ use std::collections::BTreeSet;
 use eoc_model::{Model, Object, ObjectId};
 use roxmltree::Node;
 
-use super::{TEXT, text};
+use super::{TEXT, text, units};
 use crate::xml::Edits;
-use crate::{Error, MAX_EXPANDED_BYTES, Result};
+use crate::{DocumentApp, Error, Result};
 
-fn paragraphs<'a, 's>(body: Node<'a, 's>) -> impl Iterator<Item = Node<'a, 's>> {
-    body.children()
-        .filter(|node| node.has_tag_name((TEXT, "p")) || node.has_tag_name((TEXT, "h")))
-}
-
-pub(super) fn read(body: Node<'_, '_>, model: &mut Model) -> Result<()> {
-    let mut remaining = MAX_EXPANDED_BYTES;
-    for p in paragraphs(body) {
-        let value = text::read(p)?;
-        remaining = remaining
-            .checked_sub(value.len() + size_of::<Object>())
-            .ok_or(Error::Limit)?;
-        model.insert(Object::Paragraph(value))?;
-    }
+pub(super) fn read(p: Node<'_, '_>, model: &mut Model, remaining: &mut usize) -> Result<()> {
+    let limit = remaining
+        .checked_sub(size_of::<Object>())
+        .ok_or(Error::Limit)?;
+    let value = text::read(p, limit)?;
+    *remaining = limit - value.len();
+    model.insert(Object::Paragraph(value))?;
     Ok(())
 }
 
@@ -40,7 +33,7 @@ pub(super) fn write(
     let old: BTreeSet<_> = before.order().iter().copied().collect();
     let kept: BTreeSet<_> = after.order().iter().copied().collect();
     let mut next = after.order().iter().copied().peekable();
-    let mut nodes = paragraphs(body);
+    let mut nodes = units(body, DocumentApp::Doc);
     for &id in before.order() {
         let p = nodes.next().ok_or(Error::InvalidPackage)?;
         if !kept.contains(&id) {

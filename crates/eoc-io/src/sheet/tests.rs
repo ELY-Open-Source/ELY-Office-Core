@@ -1,12 +1,336 @@
 use super::*;
-use crate::Conformance;
 
 const ORIGINAL: &str = "初版往返校验文本";
 const REVISED: &str = "修订后往返校验文本";
+const STRINGS: &str = "book/text.xml";
+
+fn indexed_book(class: Conformance, first: &str, second: &str, strings: &str) -> Result<Parts> {
+    let ns = class.sheet();
+    let rel = class.rel();
+    let mut parts = Parts::default();
+    parts.add("[Content_Types].xml", format!(
+        r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+        <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+        <Override PartName="/book/a.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+        <Override PartName="/book/z.xml" ContentType="{WORKSHEET}"/>
+        <Override PartName="/book/b.xml" ContentType="{WORKSHEET}"/>
+        <Override PartName="/{STRINGS}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>
+        </Types>"#
+    ))?;
+    let links = "http://schemas.openxmlformats.org/package/2006/relationships";
+    parts.add("_rels/.rels", format!(
+        r#"<Relationships xmlns="{links}"><Relationship Id="m" Type="{rel}/officeDocument" Target="book/a.xml"/></Relationships>"#
+    ))?;
+    parts.add(
+        "book/_rels/a.xml.rels",
+        format!(
+            r#"<Relationships xmlns="{links}">
+        <Relationship Id="b" Type="{rel}/worksheet" Target="b.xml"/>
+        <Relationship Id="z" Type="{rel}/worksheet" Target="z.xml"/>
+        <Relationship Id="s" Type="{rel}/sharedStrings" Target="text.xml"/>
+        </Relationships>"#
+        ),
+    )?;
+    parts.add(
+        "book/a.xml",
+        format!(
+            r#"<workbook xmlns="{ns}" xmlns:r="{rel}"><sheets>
+        <sheet name="{ORIGINAL}" sheetId="4" r:id="z"/>
+        <sheet name="{REVISED}" sheetId="1" r:id="b"/>
+        </sheets></workbook>"#
+        ),
+    )?;
+    for (path, body) in [("book/z.xml", first), ("book/b.xml", second)] {
+        parts.add(
+            path,
+            format!(
+                r#"<worksheet xmlns="{ns}"><sheetData><row>{body}</row></sheetData></worksheet>"#
+            ),
+        )?;
+    }
+    parts.add(STRINGS, format!(r#"<sst xmlns="{ns}">{strings}</sst>"#))?;
+    Parts::read(&parts.encode()?)
+}
+
+#[test]
+fn inline_sheet_defers_other_sheet_and_broken_shared_part() -> Result<()> {
+    let inline = format!(r#"<c t="inlineStr"><is><t>{ORIGINAL}</t></is></c><c t="s"/>"#);
+    let shared = r#"<c t="s"><v>0</v></c>"#;
+    let parts = indexed_book(Conformance::Strict, &inline, shared, "<si>")?;
+    let book = Opc::open(&parts)?;
+    let paths = worksheets(&book)?;
+    assert_eq!(paths, ["book/z.xml", "book/b.xml"]);
+    assert!(!parts.loaded(&paths[0]));
+    assert!(!parts.loaded(&paths[1]));
+    assert!(!parts.loaded(STRINGS));
+    let mut model = Model::default();
+    let mut remaining = MAX_EXPANDED_BYTES;
+    assert_eq!(read_range(&book, 0..1, &mut model, &mut remaining)?, 2);
+    assert!(parts.loaded(&paths[0]));
+    assert!(!parts.loaded(&paths[1]));
+    assert!(!parts.loaded(STRINGS));
+    assert_eq!(
+        remaining,
+        MAX_EXPANDED_BYTES - 2 * size_of::<Cell>() - ORIGINAL.len()
+    );
+    let before = remaining;
+    let id = model.order()[0];
+    assert_eq!(
+        read_range(&book, 1..usize::MAX, &mut model, &mut remaining),
+        Err(Error::InvalidXml)
+    );
+    assert!(parts.loaded(&paths[1]));
+    assert!(parts.loaded(STRINGS));
+    assert_eq!(remaining, before);
+    assert_eq!(model.order(), [id]);
+    let Object::Table(table) = model.object(id)? else {
+        return Err(Error::InvalidPackage);
+    };
+    assert_eq!(table.cell(0, 0).unwrap().text, ORIGINAL);
+    let parts = indexed_book(Conformance::Strict, &inline, &inline, "<si>")?;
+    let mut remaining = MAX_EXPANDED_BYTES;
+    assert_eq!(
+        read_range(
+            &Opc::open(&parts)?,
+            0..usize::MAX,
+            &mut Model::default(),
+            &mut remaining
+        )?,
+        2
+    );
+    assert!(!parts.loaded(STRINGS));
+    Ok(())
+}
+
+#[test]
+fn shared_item_is_decoded_only_when_referenced() -> Result<()> {
+    let strings = format!("<si><t>_xD800_</t></si><si><t>{REVISED}</t></si>");
+    let parts = indexed_book(
+        Conformance::Transitional,
+        r#"<c t="s"><v>1</v></c>"#,
+        r#"<c t="s"><v>0</v></c>"#,
+        &strings,
+    )?;
+    let book = Opc::open(&parts)?;
+    let mut remaining = MAX_EXPANDED_BYTES;
+    let mut model = Model::default();
+    assert_eq!(read_range(&book, 0..1, &mut model, &mut remaining)?, 2);
+    assert!(parts.loaded(STRINGS));
+    assert!(!parts.loaded("book/b.xml"));
+    let Object::Table(table) = model.object(model.order()[0])? else {
+        return Err(Error::InvalidPackage);
+    };
+    assert_eq!(table.cell(0, 0).unwrap().text, REVISED);
+    assert_eq!(
+        read_range(&book, 1..2, &mut model, &mut remaining),
+        Err(Error::InvalidXml)
+    );
+    assert_eq!(model.order().len(), 1);
+    assert_eq!(
+        read_range(&book, 0..usize::MAX, &mut Model::default(), &mut remaining),
+        Err(Error::InvalidXml)
+    );
+    Ok(())
+}
+
+#[test]
+fn shared_text_charges_each_cell_across_full_and_incremental_loads() -> Result<()> {
+    let cell = r#"<c t="s"><v>0</v></c>"#;
+    let strings = format!("<si><t>{ORIGINAL}</t></si><si><t>_xD800_</t></si>");
+    let parts = indexed_book(Conformance::Transitional, cell, &cell.repeat(2), &strings)?;
+    let book = Opc::open(&parts)?;
+    let cost = size_of::<Cell>() + ORIGINAL.len();
+    let mut remaining = 3 * cost - 1;
+    let mut model = Model::default();
+    assert_eq!(read_range(&book, 0..1, &mut model, &mut remaining)?, 2);
+    assert_eq!(remaining, 2 * cost - 1);
+    assert_eq!(
+        read_range(&book, 1..2, &mut model, &mut remaining),
+        Err(Error::Limit)
+    );
+    assert_eq!(model.order().len(), 1);
+    assert_eq!(remaining, 2 * cost - 1);
+    remaining += 1;
+    assert_eq!(
+        read_range(&book, 1..usize::MAX, &mut model, &mut remaining)?,
+        2
+    );
+    assert_eq!(remaining, 0);
+    let mut full = Model::default();
+    let mut full_budget = 3 * cost;
+    assert_eq!(
+        read_range(&book, 0..usize::MAX, &mut full, &mut full_budget)?,
+        2
+    );
+    assert_eq!(full_budget, 0);
+    assert_eq!(full.order().len(), 2);
+    assert_eq!(model.order().len(), 2);
+    for (&a, &b) in full.order().iter().zip(model.order()) {
+        assert_eq!(full.object(a)?, model.object(b)?);
+    }
+    let mut available = 3 * cost - 1;
+    assert_eq!(
+        read_range(&book, 0..usize::MAX, &mut Model::default(), &mut available),
+        Err(Error::Limit)
+    );
+    assert_eq!(available, 2 * cost - 1);
+    Ok(())
+}
+
+fn illustrated_book(class: Conformance) -> Result<Parts> {
+    let ns = class.sheet();
+    let rel = class.rel();
+    let drawing = class.drawing();
+    let xdr = drawing.replace("/main", "/spreadsheetDrawing");
+    let links = "http://schemas.openxmlformats.org/package/2006/relationships";
+    let mut parts = indexed_book(class, "", "", "")?;
+    let types = parts.text("[Content_Types].xml")?.replace(
+        "</Types>",
+        r#"<Default Extension="svg" ContentType="image/svg+xml"/>
+        <Default Extension="bin" ContentType="application/octet-stream"/>
+        <Override PartName="/art/z.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>
+        <Override PartName="/art/b.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>
+        </Types>"#
+    );
+    parts.set("[Content_Types].xml", types)?;
+    let image = r#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1"/></svg>"#;
+    for key in ["z", "b"] {
+        parts.set(&format!("book/{key}.xml"), format!(
+            r#"<x:worksheet xmlns:x="{ns}" xmlns:q="{rel}"><x:sheetData><x:row><x:c><x:v>1</x:v></x:c></x:row></x:sheetData>
+            <x:drawing q:id="view"/><x:picture q:id="bg"/></x:worksheet>"#
+        ))?;
+        parts.add(
+            &format!("book/_rels/{key}.xml.rels"),
+            format!(
+                r#"<Relationships xmlns="{links}">
+            <Relationship Id="view" Type="{rel}/drawing" Target="../art/{key}.xml"/>
+            <Relationship Id="bg" Type="{rel}/image" Target="../media/{key}-bg.svg"/>
+            <Relationship Id="pkg" Type="{rel}/package" Target="../embedded/data.bin"/>
+            </Relationships>"#
+            ),
+        )?;
+        parts.add(
+            &format!("art/{key}.xml"),
+            format!(
+                r#"<g:wsDr xmlns:g="{xdr}" xmlns:d="{drawing}" xmlns:q="{rel}">
+            <g:absoluteAnchor><g:pos x="0" y="0"/><g:ext cx="9525" cy="9525"/>
+            <g:pic><g:nvPicPr><g:cNvPr id="1" name="{key}"/><g:cNvPicPr/></g:nvPicPr>
+            <g:blipFill><d:blip q:embed="pic"/><d:stretch><d:fillRect/></d:stretch></g:blipFill>
+            <g:spPr><d:prstGeom prst="rect"><d:avLst/></d:prstGeom></g:spPr></g:pic>
+            <g:clientData/></g:absoluteAnchor></g:wsDr>"#
+            ),
+        )?;
+        parts.add(
+            &format!("art/_rels/{key}.xml.rels"),
+            format!(
+                r#"<Relationships xmlns="{links}">
+            <Relationship Id="pic" Type="{rel}/image" Target="../media/{key}.svg"/>
+            <Relationship Id="other" Type="{rel}/image" Target="../media/unused.svg"/>
+            <Relationship Id="video" Type="{rel}/video" Target="../media/video.bin"/>
+            </Relationships>"#
+            ),
+        )?;
+        parts.add(&format!("media/{key}.svg"), image.into())?;
+        parts.add(&format!("media/{key}-bg.svg"), image.into())?;
+    }
+    parts.add("media/unused.svg", image.into())?;
+    parts.add("media/video.bin", "0".into())?;
+    parts.add("embedded/data.bin", "1".into())?;
+    Ok(parts)
+}
+
+#[test]
+fn range_follows_only_selected_drawings_and_backgrounds() -> Result<()> {
+    for class in [Conformance::Strict, Conformance::Transitional] {
+        let parts = Parts::read(&illustrated_book(class)?.encode()?)?;
+        let book = Opc::open(&parts)?;
+        let mut remaining = MAX_EXPANDED_BYTES;
+        let mut model = Model::default();
+        let first = ["book/z.xml", "art/z.xml", "media/z-bg.svg", "media/z.svg"];
+        let second = ["book/b.xml", "art/b.xml", "media/b-bg.svg", "media/b.svg"];
+        assert_eq!(
+            read_range(&book, usize::MAX..usize::MAX, &mut model, &mut remaining)?,
+            2
+        );
+        assert!(model.order().is_empty());
+        assert!(first.iter().chain(&second).all(|path| !parts.loaded(path)));
+        assert_eq!(read_range(&book, 0..1, &mut model, &mut remaining)?, 2);
+        assert_eq!(model.order().len(), 1);
+        assert!(first.iter().all(|path| parts.loaded(path)));
+        assert!(second.iter().all(|path| !parts.loaded(path)));
+        assert_eq!(
+            read_range(&book, 1..usize::MAX, &mut model, &mut remaining)?,
+            2
+        );
+        assert_eq!(model.order().len(), 2);
+        assert!(second.iter().all(|path| parts.loaded(path)));
+        for path in [
+            STRINGS,
+            "media/unused.svg",
+            "media/video.bin",
+            "embedded/data.bin",
+        ] {
+            assert!(parts.contains(path) && !parts.loaded(path));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn invalid_drawing_dependencies_fail_only_when_selected() -> Result<()> {
+    for (path, original, replacement, expected) in [
+        (
+            "book/_rels/b.xml.rels",
+            r#"Target="../art/b.xml""#,
+            r#"Target="https://example.invalid/b.xml" TargetMode="External""#,
+            Error::InvalidPackage,
+        ),
+        ("art/b.xml", "g:wsDr", "g:sp", Error::InvalidXml),
+        (
+            "art/b.xml",
+            r#"q:embed="pic""#,
+            r#"q:embed="video""#,
+            Error::InvalidPackage,
+        ),
+        (
+            "book/b.xml",
+            r#"q:id="bg""#,
+            r#"q:id="pkg""#,
+            Error::InvalidPackage,
+        ),
+    ] {
+        let mut input = illustrated_book(Conformance::Strict)?;
+        let edited = input.text(path)?.replace(original, replacement);
+        input.set(path, edited)?;
+        let parts = Parts::read(&input.encode()?)?;
+        let book = Opc::open(&parts)?;
+        let mut model = Model::default();
+        let mut remaining = MAX_EXPANDED_BYTES;
+        assert_eq!(read_range(&book, 0..1, &mut model, &mut remaining)?, 2);
+        assert!(!parts.loaded("art/b.xml"));
+        let old = model.order()[0];
+        let before = remaining;
+        assert_eq!(
+            read_range(&book, 1..2, &mut model, &mut remaining),
+            Err(expected)
+        );
+        assert_eq!(model.order(), [old]);
+        assert_eq!(remaining, before);
+        assert!(!parts.loaded("media/b.svg"));
+        assert!(!parts.loaded("media/video.bin"));
+        assert!(!parts.loaded("embedded/data.bin"));
+    }
+    Ok(())
+}
 
 fn load(xml: &str, ns: &str) -> Result<Table> {
     let mut remaining = MAX_EXPANDED_BYTES;
-    read_table(xml, ns, &mut [], &mut remaining)
+    let doc = xml::parse(xml)?;
+    read_table(
+        root(&doc, ns, "worksheet")?,
+        |_, _| Err(Error::InvalidPackage),
+        &mut remaining,
+    )
 }
 
 fn set(table: &mut Table, row: u32, column: u32, value: &str) -> Result<()> {
@@ -102,12 +426,15 @@ fn shared_values_stay_independent_and_skip_phonetics() -> Result<()> {
     let doc = xml::parse(&sst)?;
     let mut shared = shared_strings(Some(&doc), ns)?;
     let bytes = 3 * size_of::<Cell>() + 2 * ORIGINAL.len() + "😀&".len();
+    let mut lookup = |i, left| shared_value(&mut shared, i, left);
+    let input = xml::parse(&source)?;
+    let sheet = root(&input, ns, "worksheet")?;
     assert_eq!(
-        read_table(&source, ns, &mut shared, &mut (bytes - 1)),
+        read_table(sheet, &mut lookup, &mut (bytes - 1)),
         Err(Error::Limit)
     );
     let mut remaining = bytes;
-    let old = read_table(&source, ns, &mut shared, &mut remaining)?;
+    let old = read_table(sheet, lookup, &mut remaining)?;
     assert_eq!(remaining, 0);
     assert_eq!(old.cell(3, 1).unwrap().text, ORIGINAL);
     assert_eq!(old.cell(3, 3).unwrap().text, "😀&");
@@ -118,7 +445,12 @@ fn shared_values_stay_independent_and_skip_phonetics() -> Result<()> {
     assert!(xml.contains(r#"s="2""#));
     assert_eq!(xml.matches(r#"t="s""#).count(), 2);
     let mut remaining = MAX_EXPANDED_BYTES;
-    assert_eq!(read_table(&xml, ns, &mut shared, &mut remaining)?, new);
+    let lookup = |i, left| shared_value(&mut shared, i, left);
+    let edited = xml::parse(&xml)?;
+    assert_eq!(
+        read_table(root(&edited, ns, "worksheet")?, lookup, &mut remaining)?,
+        new
+    );
     set(&mut new, 3, 3, REVISED)?;
     assert_eq!(
         update::table(&source, ns, &old, &new, &shared),

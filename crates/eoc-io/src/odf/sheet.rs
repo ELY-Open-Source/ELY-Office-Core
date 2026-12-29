@@ -4,9 +4,9 @@ use std::ops::Range;
 use eoc_model::{Cell, Model, Object, Table};
 use roxmltree::{Attribute, Node};
 
-use super::{OFFICE, TABLE, TEXT, text};
+use super::{OFFICE, TABLE, TEXT, text, units};
 use crate::xml::{Edits, escape};
-use crate::{Error, MAX_EXPANDED_BYTES, Result};
+use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, Result};
 
 #[cfg(test)]
 mod tests;
@@ -30,10 +30,6 @@ pub(super) fn blank() -> &'static str {
         r#"<table:table table:name="Sheet1"><table:table-column table:number-columns-repeated="16384"/>"#,
         "<table:table-row><table:table-cell/></table:table-row></table:table>"
     )
-}
-
-fn tables<'a, 'i>(body: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
-    body.children().filter(|n| n.has_tag_name((TABLE, "table")))
 }
 
 fn axis<'a, 'i>(
@@ -96,7 +92,7 @@ fn append(out: &mut String, value: &str) -> Result<()> {
     Ok(())
 }
 
-fn cell_text(cell: Node<'_, '_>) -> Result<Option<String>> {
+fn cell_text(cell: Node<'_, '_>, limit: usize) -> Result<Option<String>> {
     if cell.has_tag_name((TABLE, "covered-table-cell")) {
         return Ok(None);
     }
@@ -112,6 +108,9 @@ fn cell_text(cell: Node<'_, '_>) -> Result<Option<String>> {
         _ => return Err(Error::Unsupported),
     };
     if let Some(value) = cell.attribute((OFFICE, key)) {
+        if value.len() > limit {
+            return Err(Error::Limit);
+        }
         return Ok(Some(value.to_owned()));
     }
     if key != "string-value" {
@@ -126,7 +125,8 @@ fn cell_text(cell: Node<'_, '_>) -> Result<Option<String>> {
         if index != 0 {
             append(&mut value, "\n")?;
         }
-        append(&mut value, &text::read(p)?)?;
+        let available = limit.checked_sub(value.len()).ok_or(Error::Limit)?;
+        append(&mut value, &text::read(p, available)?)?;
     }
     if value.is_empty() {
         if kind.is_none() {
@@ -157,44 +157,38 @@ fn charge(remaining: &mut usize, text: &str, rows: usize, cols: usize) -> Result
     Ok(())
 }
 
-pub(super) fn read(body: Node<'_, '_>, model: &mut Model) -> Result<()> {
-    let mut remaining = MAX_EXPANDED_BYTES;
-    let mut sheets = tables(body).peekable();
-    if sheets.peek().is_none() {
-        return Err(Error::InvalidPackage);
-    }
-    for sheet in sheets {
-        column_count(sheet)?;
-        remaining = remaining
-            .checked_sub(size_of::<Object>())
-            .ok_or(Error::Limit)?;
-        let mut table = Table::new(ROWS, COLUMNS)?;
-        let mut next_row = 0;
-        for row in axis(sheet, "table-row", ROW_GROUPS) {
-            let rows = extent(row, ROW_REPEAT, &mut next_row, ROWS)?;
-            let mut next_col = 0;
-            for node in cells(row) {
-                let cols = extent(node, COLUMN_REPEAT, &mut next_col, COLUMNS)?;
-                let Some(value) = cell_text(node)? else {
-                    continue;
-                };
-                charge(&mut remaining, &value, rows.len(), cols.len())?;
-                for r in rows.clone() {
-                    for c in cols.clone() {
-                        table.set(
-                            r,
-                            c,
-                            Cell {
-                                text: value.clone(),
-                                ..Cell::default()
-                            },
-                        )?;
-                    }
+pub(super) fn read(sheet: Node<'_, '_>, model: &mut Model, remaining: &mut usize) -> Result<()> {
+    column_count(sheet)?;
+    *remaining = remaining
+        .checked_sub(size_of::<Object>())
+        .ok_or(Error::Limit)?;
+    let mut table = Table::new(ROWS, COLUMNS)?;
+    let mut next_row = 0;
+    for row in axis(sheet, "table-row", ROW_GROUPS) {
+        let rows = extent(row, ROW_REPEAT, &mut next_row, ROWS)?;
+        let mut next_col = 0;
+        for node in cells(row) {
+            let cols = extent(node, COLUMN_REPEAT, &mut next_col, COLUMNS)?;
+            let limit = (*remaining / rows.len() / cols.len()).saturating_sub(size_of::<Cell>());
+            let Some(value) = cell_text(node, limit)? else {
+                continue;
+            };
+            charge(remaining, &value, rows.len(), cols.len())?;
+            for r in rows.clone() {
+                for c in cols.clone() {
+                    table.set(
+                        r,
+                        c,
+                        Cell {
+                            text: value.clone(),
+                            ..Cell::default()
+                        },
+                    )?;
                 }
             }
         }
-        model.insert(Object::Table(table))?;
     }
+    model.insert(Object::Table(table))?;
     Ok(())
 }
 
@@ -517,7 +511,7 @@ pub(super) fn write(
     if before.order() != after.order() {
         return Err(Error::Unrepresentable);
     }
-    let mut sheets = tables(body);
+    let mut sheets = units(body, DocumentApp::Table);
     let mut remaining = MAX_EXPANDED_BYTES;
     for &id in after.order() {
         let sheet = sheets.next().ok_or(Error::InvalidPackage)?;

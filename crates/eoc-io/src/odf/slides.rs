@@ -1,11 +1,11 @@
 use eoc_model::{Drawing, EMU_PER_LOGICAL_PX, EMU_PER_PT, Model, Object, Shape};
 use roxmltree::Node;
 
-use super::{DRAW, OFFICE, SVG, TABLE, TEXT, text};
+use super::{DRAW, OFFICE, SVG, TABLE, TEXT, text, units};
 use crate::xml::Edits;
-use crate::{Bounds, Error, MAX_EXPANDED_BYTES, Result, textbox};
+use crate::{Bounds, DocumentApp, Error, MAX_EXPANDED_BYTES, Result, textbox};
 
-const PRESENTATION: &str = "urn:oasis:names:tc:opendocument:xmlns:presentation:1.0";
+pub(super) const PRESENTATION: &str = "urn:oasis:names:tc:opendocument:xmlns:presentation:1.0";
 const ANIM: &str = "urn:oasis:names:tc:opendocument:xmlns:animation:1.0";
 const EMU_PER_CM: i128 = 360_000;
 
@@ -83,13 +83,8 @@ fn geometry(frame: Node<'_, '_>) -> Result<Bounds> {
     ))
 }
 
-fn pages<'a, 'i>(body: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
-    body.children().filter(|n| n.has_tag_name((DRAW, "page")))
-}
-
-fn boxes<'a, 'i>(body: Node<'a, 'i>) -> impl Iterator<Item = (Node<'a, 'i>, Node<'a, 'i>)> {
-    pages(body)
-        .flat_map(|page| page.children())
+fn boxes<'a, 'i>(page: Node<'a, 'i>) -> impl Iterator<Item = (Node<'a, 'i>, Node<'a, 'i>)> {
+    page.children()
         .filter(|n| n.has_tag_name((DRAW, "frame")))
         .filter_map(|frame| {
             frame
@@ -103,18 +98,19 @@ fn paragraph(n: Node<'_, '_>) -> bool {
     n.has_tag_name((TEXT, "p")) || n.has_tag_name((TEXT, "h"))
 }
 
-pub(super) fn read(body: Node<'_, '_>, model: &mut Model) -> Result<()> {
-    let mut remaining = MAX_EXPANDED_BYTES;
-    for (frame, container) in boxes(body) {
+pub(super) fn read(page: Node<'_, '_>, model: &mut Model, remaining: &mut usize) -> Result<()> {
+    for (frame, container) in boxes(page) {
         let (left_emu, top_emu, width_emu, height_emu) = geometry(frame)?;
         let mut value = String::new();
-        remaining = remaining
+        *remaining = remaining
             .checked_sub(size_of::<Object>())
             .ok_or(Error::Limit)?;
         for (i, p) in container.children().filter(|n| paragraph(*n)).enumerate() {
-            let line = text::read(p)?;
-            let len = line.len() + usize::from(i != 0);
-            remaining = remaining.checked_sub(len).ok_or(Error::Limit)?;
+            let separator = usize::from(i != 0);
+            let limit = remaining.checked_sub(separator).ok_or(Error::Limit)?;
+            let line = text::read(p, limit)?;
+            let len = line.len() + separator;
+            *remaining = limit - line.len();
             value.try_reserve(len).map_err(|_| Error::Limit)?;
             if i != 0 {
                 value.push('\n');
@@ -133,7 +129,7 @@ pub(super) fn read(body: Node<'_, '_>, model: &mut Model) -> Result<()> {
 }
 
 fn insert(body: Node<'_, '_>, bounds: Bounds, value: &str, edits: &mut Edits) -> Result<()> {
-    let mut pages = pages(body);
+    let mut pages = units(body, DocumentApp::Show);
     let page = pages.next().ok_or(Error::Unrepresentable)?;
     if pages.next().is_some()
         || page
@@ -200,7 +196,11 @@ fn update(
     }
     let mut children = container.children().filter(Node::is_element);
     match children.next() {
-        Some(p) if paragraph(p) && children.next().is_none() && text::read(p)? == old => {
+        Some(p)
+            if paragraph(p)
+                && children.next().is_none()
+                && text::read(p, MAX_EXPANDED_BYTES)? == old =>
+        {
             text::set(p, value, edits)
         }
         None if old.is_empty() => edits.append(container, text::paragraph(value)?),
@@ -223,7 +223,7 @@ pub(super) fn write(
     if before.order() != after.order() {
         return Err(Error::Unrepresentable);
     }
-    let mut frames = boxes(body);
+    let mut frames = units(body, DocumentApp::Show).flat_map(boxes);
     for &id in before.order() {
         let (frame, container) = frames.next().ok_or(Error::Unrepresentable)?;
         let (previous, old) = textbox(before, id)?;
@@ -290,14 +290,17 @@ xmlns:p="{PRESENTATION}" xmlns:anim="{ANIM}" xmlns:text="urn:2">{page}</o:presen
             let output = edits.apply(&source)?;
             let reopened = parse(&output)?;
             let body = reopened.root_element();
-            let (frame, _) = boxes(body).next().unwrap();
+            let (frame, _) = units(body, DocumentApp::Show)
+                .flat_map(boxes)
+                .next()
+                .unwrap();
             assert_eq!(frame.attribute((DRAW, "name")), Some("TextBox 1"));
             assert_eq!(
                 frame.next_sibling_element().map(|n| &output[n.range()]),
                 (!tail.is_empty()).then_some(tail)
             );
             let mut result = Model::default();
-            read(body, &mut result)?;
+            crate::odf::read_all(body, DocumentApp::Show, &mut result)?;
             assert_eq!(result.order().len(), 1);
             assert_eq!(result.object(result.order()[0])?, after.object(id)?);
         }
@@ -321,7 +324,7 @@ xmlns:p="{PRESENTATION}" xmlns:u="urn:1">
         let xml = parse(&source)?;
         let body = xml.root_element();
         let mut model = Model::default();
-        read(body, &mut model)?;
+        crate::odf::read_all(body, DocumentApp::Show, &mut model)?;
         assert_eq!(model.order().len(), 2);
         let id = model.order()[1];
         assert_eq!(
@@ -349,7 +352,11 @@ xmlns:p="{PRESENTATION}" xmlns:u="urn:1">
             source.replace("初版往返校验文本", "修订后往返校验文本")
         );
         let mut reopened = Model::default();
-        read(parse(&output)?.root_element(), &mut reopened)?;
+        crate::odf::read_all(
+            parse(&output)?.root_element(),
+            DocumentApp::Show,
+            &mut reopened,
+        )?;
         assert_eq!(
             reopened.object(reopened.order()[1])?,
             next.model().object(id)?

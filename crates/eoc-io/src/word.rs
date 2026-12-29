@@ -22,8 +22,28 @@ pub(crate) fn blank(b: &mut Builder) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn read(book: &Opc<'_>, model: &mut Model) -> Result<()> {
-    decode(book.xml(book.main)?, book.class, model)
+pub(crate) fn read(
+    book: &Opc<'_>,
+    range: Range<usize>,
+    model: &mut Model,
+    remaining: &mut usize,
+) -> Result<usize> {
+    let doc = xml::parse(book.xml(book.main)?)?;
+    let body = body(doc.root_element(), book.class)?;
+    let w = book.class.word();
+    let mut total = 0;
+    for p in body.children().filter(|n| n.has_tag_name((w, "p"))) {
+        if range.contains(&total) {
+            book.load_images(book.main, p)?;
+            let text = collect(p, w)?.text;
+            *remaining = remaining
+                .checked_sub(text.len() + size_of::<Object>())
+                .ok_or(Error::Limit)?;
+            model.insert(Object::Paragraph(text))?;
+        }
+        total += 1;
+    }
+    Ok(total)
 }
 
 pub(crate) fn write(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Parts) -> Result<()> {
@@ -52,16 +72,6 @@ fn body<'a, 'input>(root: Node<'a, 'input>, class: Conformance) -> Result<Node<'
         return Err(Error::InvalidPackage);
     }
     Ok(body)
-}
-
-fn decode(source: &str, class: Conformance, model: &mut Model) -> Result<()> {
-    let doc = xml::parse(source)?;
-    let body = body(doc.root_element(), class)?;
-    let w = class.word();
-    for p in body.children().filter(|n| n.has_tag_name((w, "p"))) {
-        model.insert(Object::Paragraph(collect(p, w)?.text))?;
-    }
-    Ok(())
 }
 
 struct Segment<'a, 'input> {
@@ -427,7 +437,10 @@ mod tests {
 
     fn load(source: &str, class: Conformance) -> Result<Model> {
         let mut model = Model::default();
-        decode(source, class, &mut model)?;
+        let mut parts = crate::opc::blank(crate::DocumentApp::Doc, class)?;
+        parts.set("word/document.xml", source.to_owned())?;
+        let mut budget = MAX_EXPANDED_BYTES;
+        read(&Opc::open(&parts)?, 0..usize::MAX, &mut model, &mut budget)?;
         Ok(model)
     }
 

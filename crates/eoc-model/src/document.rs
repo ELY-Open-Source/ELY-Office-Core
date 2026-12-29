@@ -1,7 +1,9 @@
 mod calculation;
+mod loader;
 #[cfg(test)]
 mod tests;
 pub use calculation::{CalculatedValue, Calculation};
+pub use loader::Loader;
 
 use std::mem;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -339,6 +341,12 @@ impl Document {
         let mut state = self.state()?;
         if saved.version.document != state.current.version.document {
             return Err(ModelError::WrongDocument);
+        }
+        if saved.version.external != state.current.version.external {
+            return Err(ModelError::StaleExternal {
+                expected: saved.version.external,
+                actual: state.current.version.external,
+            });
         }
         if saved.version.revision < state.saved_revision {
             return Err(ModelError::StaleRevision {

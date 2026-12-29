@@ -1,7 +1,7 @@
 use eoc_io::{FileFormat, Input, Package, Result};
 use eoc_model::{DocumentId, Snapshot};
 
-use crate::{FileError, Session, Source};
+use crate::{FileError, LoadBatch, LoadProgress, PartInfo, Session, Source};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SaveTarget {
@@ -21,14 +21,73 @@ impl<'a> Session<'a> {
     }
 
     pub fn open(&mut self, source: Source<'a>) -> Result<DocumentId> {
-        let (package, document) = Package::open_file(source.file)?;
+        let opened = Package::open_file(source.file)?;
+        self.attach_source(source, opened)
+    }
+
+    pub fn open_first(&mut self, source: Source<'a>, units: usize) -> Result<DocumentId> {
+        let opened = Package::open_first(source.file, units)?;
+        self.attach_source(source, opened)
+    }
+
+    fn attach_source(
+        &mut self,
+        source: Source<'a>,
+        (package, document): (Package, eoc_model::Document),
+    ) -> Result<DocumentId> {
         let owner = (!matches!(package.input(), Input::Template(_))).then_some(source);
         Ok(self.attach(document, owner, Some(package))?)
     }
 
+    pub fn open_first_bytes(&mut self, data: &[u8], units: usize) -> Result<DocumentId> {
+        let (package, document) = Package::open_first_bytes(data, units)?;
+        Ok(self.attach(document, None, Some(package))?)
+    }
+
+    fn package(&self, id: DocumentId) -> Result<&Package> {
+        self.lookup(id)?
+            .package
+            .as_ref()
+            .ok_or(FileError::Unsupported)
+    }
+
     pub fn input(&self, id: DocumentId) -> Result<Input> {
+        Ok(self.package(id)?.input())
+    }
+
+    pub fn parts(&self, id: DocumentId) -> Result<impl ExactSizeIterator<Item = PartInfo<'_>>> {
+        Ok(self.package(id)?.parts())
+    }
+
+    pub fn part(&self, id: DocumentId, name: &str) -> Result<&[u8]> {
+        self.package(id)?.part(name)
+    }
+
+    pub fn check_source(&self, id: DocumentId, current: &std::fs::File) -> Result<()> {
         let doc = self.lookup(id)?;
-        Ok(doc.package.as_ref().ok_or(FileError::Unsupported)?.input())
+        if doc.source.is_none() {
+            return Err(FileError::NeedsNewFile);
+        }
+        self.package(id)?.check_source(current)
+    }
+
+    pub fn load_progress(&self, id: DocumentId) -> Result<LoadProgress> {
+        Ok(self.package(id)?.load_progress())
+    }
+
+    pub fn prepare_load(&self, id: DocumentId, units: usize) -> Result<Option<LoadBatch>> {
+        self.package(id)?.prepare_load(units)
+    }
+
+    pub fn publish_load(&mut self, id: DocumentId, batch: LoadBatch) -> Result<()> {
+        let doc = self
+            .documents
+            .get_mut(&id)
+            .ok_or(eoc_model::ModelError::WrongDocument)?;
+        doc.package
+            .as_mut()
+            .ok_or(FileError::Unsupported)?
+            .publish_load(&doc.document, batch)
     }
 
     pub fn encode(&self, snapshot: &Snapshot, target: SaveTarget) -> Result<Vec<u8>> {
@@ -37,8 +96,9 @@ impl<'a> Session<'a> {
         if doc.document.is_read_only() {
             return Err(FileError::ReadOnly);
         }
-        if target == SaveTarget::Original && doc.source.is_none() {
-            return Err(FileError::NeedsNewFile);
+        if target == SaveTarget::Original {
+            let source = doc.source.as_ref().ok_or(FileError::NeedsNewFile)?;
+            package.check_source(source.file)?;
         }
         package.encode(snapshot)
     }
