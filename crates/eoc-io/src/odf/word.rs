@@ -1,3 +1,6 @@
+mod properties;
+mod runs;
+
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -8,6 +11,8 @@ use super::{CONTENT, DRAW, OFFICE, SVG, TABLE, TEXT, XLINK, text};
 use crate::word::order;
 use crate::xml::Edits;
 use crate::{Error, Result};
+
+pub(super) use properties::write_properties;
 
 fn blocks<'a, 'i>(body: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
     body.descendants().skip(1).filter(move |n| {
@@ -58,7 +63,9 @@ pub(super) fn read(
     remaining: &mut usize,
 ) -> Result<()> {
     let fonts = text::Fonts::new(body.document().root_element(), styles);
+    let paragraphs = properties::Paragraphs::new(body.document().root_element());
     let targets = text::internal_targets(body);
+    let restricted = runs::restricted(body);
     let part: Arc<str> = Arc::from(CONTENT);
     let location = |node: Node<'_, '_>, object| Location::Source {
         part: Arc::clone(&part),
@@ -80,10 +87,45 @@ pub(super) fn read(
         let limit = remaining
             .checked_sub(size_of::<Object>())
             .ok_or(Error::Limit)?;
-        let (value, ranges) = text::read_with_ranges(p, limit, &fonts)?;
+        let blocked = runs::intersects(&restricted, p);
+        let styled = !blocked && runs::supported(p);
+        let mut leaves = Vec::new();
+        let (value, ranges) = text::read_with_nodes(p, limit, &fonts, |bytes| {
+            if styled && !bytes.is_empty() {
+                leaves.try_reserve(1).map_err(|_| Error::Limit)?;
+                leaves.push(bytes);
+            }
+            Ok(())
+        })?;
         *remaining = limit - value.len();
-        let editable = text::editable(p) || segments(p, &value)?.is_some();
+        if let Some(last) = leaves.last_mut() {
+            last.end = value.len();
+            if last.start >= last.end {
+                leaves.pop();
+            }
+        }
+        let plain = text::editable(p);
+        let editable = if blocked {
+            false
+        } else if plain || !leaves.is_empty() {
+            true
+        } else if let Some(spans) = segments(p, &value)? {
+            leaves = spans.into_iter().map(|(bytes, _)| bytes).collect();
+            true
+        } else {
+            false
+        };
         let id = model.insert(Object::Paragraph(value))?;
+        let format = paragraphs.read(p);
+        if format != Default::default() {
+            model.set_paragraph_format(id, format)?;
+        }
+        if leaves.len() > 1 || (!plain && styled && !leaves.is_empty()) {
+            *remaining = remaining
+                .checked_sub(leaves.len() * size_of::<runs::Span>())
+                .ok_or(Error::Limit)?;
+            model.record_text_runs(id, &leaves)?;
+        }
         for (bytes, family) in ranges {
             model.record_font(id, bytes, family)?;
         }
@@ -173,12 +215,26 @@ fn segments<'a, 'i>(p: Node<'a, 'i>, value: &str) -> Result<Option<Vec<Segment<'
     Ok((at == value.len() && !spans.is_empty()).then_some(spans))
 }
 
-fn update(p: Node<'_, '_>, old: &str, new: &str, edits: &mut Edits) -> Result<()> {
+fn update(
+    p: Node<'_, '_>,
+    old: &str,
+    new: &str,
+    mapped: Option<&[runs::Span]>,
+    edits: &mut Edits,
+) -> Result<()> {
+    if let Some(ranges) = mapped
+        && runs::supported(p)
+    {
+        return runs::write(p, old, new, ranges, edits);
+    }
     if text::editable(p) {
         return text::set(p, new, edits);
     }
     let spans = segments(p, old)?.ok_or(Error::Unrepresentable)?;
     let (removed, inserted) = eoc_model::text_change(old, new);
+    if let Some(ranges) = mapped {
+        runs::check_single(&spans, old, new, ranges, &removed)?;
+    }
     let mut candidates = spans
         .into_iter()
         .filter(|(range, _)| range.start <= removed.start && removed.end <= range.end);
@@ -220,6 +276,7 @@ pub(super) fn write(
     edits: &mut Edits,
 ) -> Result<()> {
     let structural = before.order() != after.order();
+    let restricted = runs::restricted(body);
     let nodes = units(body).map(|node| order::SourceParagraph {
         node,
         fixed: structural
@@ -238,11 +295,15 @@ pub(super) fn write(
             return text::paragraph(value);
         };
         let old = paragraph(before, source_id)?;
-        if old == value {
+        let mapped = after.text_edits(id);
+        if old == value && (mapped.is_none() || before.text_edits(source_id) == mapped) {
             return Ok(node.document().input_text()[node.range()].to_owned());
         }
+        if runs::intersects(&restricted, node) {
+            return Err(Error::Unrepresentable);
+        }
         let mut local = Edits::default();
-        update(node, old, value, &mut local)?;
+        update(node, old, value, mapped, &mut local)?;
         local.apply_node(node)
     })
 }

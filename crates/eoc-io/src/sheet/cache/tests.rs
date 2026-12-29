@@ -1,5 +1,5 @@
 use eoc_model::CalculatedValue::{Blank, Boolean, Number, Text};
-use eoc_model::{CellAddress, Document};
+use eoc_model::{Capability, CellAddress, DiagnosticKind, Document, ModelError};
 
 use super::*;
 use crate::{Conformance, DocumentApp, Package, opc};
@@ -158,7 +158,16 @@ fn missing_unknown_empty_and_invalid_values_are_distinct() -> Result<()> {
         ("<c><v>1</v></c>", None),
         ("<c><f>1</f></c>", None),
         ("<c><f>1</f><v/></c>", None),
-        ("<c t='e'><f>1/0</f><v>#DIV/0!</v></c>", None),
+        ("<c t='d'><f>1</f><v>2026-12-29</v></c>", None),
+        ("<c t='e'><v>#N/A</v></c>", None),
+        ("<c t='e'><f>1</f><v/></c>", None),
+        ("<c t='e'><f>1</f><v>#UNKNOWN!</v></c>", None),
+        ("<c t='e'><f>1</f><v> #N/A </v></c>", None),
+        ("<c t='e' vm='1'><f>1</f><v>#VALUE!</v></c>", None),
+        (
+            "<c t='e'><f>1/0</f><v>#DIV/0!</v></c>",
+            Some(CalculatedValue::Error("#DIV/0!".into())),
+        ),
         ("<c t='str'><f>1</f><v/></c>", Some(Text(String::new()))),
         ("<c t='b'><f>1</f><v>0</v></c>", Some(Boolean(false))),
         ("<c><f>1</f><v>-2.5E-1</v></c>", Some(Number(-0.25))),
@@ -182,6 +191,131 @@ fn missing_unknown_empty_and_invalid_values_are_distinct() -> Result<()> {
         let parts = workbook(Conformance::Strict, "", suffix)?;
         assert_eq!(recalculate_on_load(&parts), Err(Error::InvalidXml));
     }
+    Ok(())
+}
+
+#[test]
+fn error_and_text_with_the_same_contents_round_trip_as_distinct_values() -> Result<()> {
+    let cells = concat!(
+        "<c r='A1' s='0' t='e'><f>1/0</f><v>#DIV/0!</v></c>",
+        "<c r='B1' t='str'><f>1/0</f><v>#DIV/0!</v></c>",
+        "<c t='e'><v>#DIV/0!</v></c>",
+        "<c><f>1/0</f></c>",
+        "<c t='e'><f>1</f><v>#UNKNOWN!</v></c>",
+    );
+    let error = CalculatedValue::Error("#DIV/0!".into());
+    let text = Text("#DIV/0!".into());
+    let at = |snap: &Snapshot, column| CellAddress {
+        table: snap.model().order()[0],
+        row: 0,
+        column,
+    };
+    for class in CLASSES {
+        let parts = workbook(class, cells, "")?;
+        let (package, doc) = Package::open(&parts.encode()?)?;
+        let before = doc.snapshot()?;
+        assert_eq!(before.result(at(&before, 0)), None);
+        assert_eq!(before.model().formula_cache(at(&before, 0)), Some(&error));
+        assert_eq!(before.model().formula_cache(at(&before, 1)), Some(&text));
+        for column in 2..=4 {
+            assert_eq!(before.model().formula_cache(at(&before, column)), None);
+        }
+        let updates = [(0, text.clone()), (1, error.clone()), (3, error.clone())];
+        let changed = publish(&doc, updates.clone(), None)?;
+        assert_eq!(changed.calculated_cells().count(), 3);
+        assert_eq!(changed.result(at(&changed, 0)), Some(&text));
+        assert_eq!(changed.model().formula_cache(at(&changed, 0)), Some(&error));
+        let (saved, reopened) = Package::open(&package.encode(&changed)?)?;
+        let expected = parts
+            .text(SHEET)?
+            .replace("s='0' t='e'", "s='0' t='str'")
+            .replace("r='B1' t='str'", "r='B1' t='e'")
+            .replace(
+                "<c><f>1/0</f></c>",
+                &format!(
+                    r#"<c t="e"><f>1/0</f><v xmlns="{}">#DIV/0!</v></c>"#,
+                    class.sheet()
+                ),
+            );
+        assert_eq!(saved.parts.text(SHEET)?, expected);
+        let after = reopened.snapshot()?;
+        for (column, value) in &updates {
+            assert_eq!(after.result(at(&after, *column)), None);
+            assert_eq!(
+                after.model().formula_cache(at(&after, *column)),
+                Some(value)
+            );
+        }
+        let repeated = publish(&reopened, updates, None)?;
+        assert_eq!(repeated.calculated_cells().count(), 0);
+        assert!(!reopened.needs_write(&repeated)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn only_supported_error_codes_are_written_as_ordinary_errors() -> Result<()> {
+    let parts = workbook(Conformance::Strict, "<c><f>1</f></c><c><f>2</f></c>", "")?;
+    let (package, doc) = Package::open(&parts.encode()?)?;
+    for code in [
+        "#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A",
+    ] {
+        let value = CalculatedValue::Error(code.into());
+        let changed = publish(&doc, [(0, value.clone())], None)?;
+        let (_, reopened) = Package::open(&package.encode(&changed)?)?;
+        let same = publish(&reopened, [(0, value)], None)?;
+        assert_eq!(same.calculated_cells().count(), 0);
+    }
+    for code in ["", "#UNKNOWN!", "#SPILL!", " #N/A", "#N/A<&"] {
+        let updates = [(0, Number(1.0)), (1, CalculatedValue::Error(code.into()))];
+        let changed = publish(&doc, updates, Some(true))?;
+        let mut out = parts.clone();
+        assert_eq!(write(&mut out, &changed), Err(Error::Unrepresentable));
+        assert!(parts.names().all(|name| parts.unchanged(&out, name)));
+    }
+    Ok(())
+}
+
+#[test]
+fn protected_error_cache_is_readable_but_blocks_the_whole_update() -> Result<()> {
+    let cells = "<c><f>1</f></c><c t='e'><f>1/0</f><v>#DIV/0!</v></c>";
+    let mut parts = workbook(Conformance::Strict, cells, "")?;
+    let sheet = parts.text(SHEET)?.replace(
+        "</sheetData>",
+        concat!(
+            "</sheetData><sheetProtection sheet='1'/>",
+            "<protectedRanges><protectedRange name='open' sqref='A1'/></protectedRanges>",
+        ),
+    );
+    parts.set(SHEET, sheet)?;
+    let (_, doc) = Package::open(&parts.encode()?)?;
+    let before = doc.snapshot()?;
+    let table = before.model().order()[0];
+    let at = |column| CellAddress {
+        table,
+        row: 0,
+        column,
+    };
+    let cached = CalculatedValue::Error("#DIV/0!".into());
+    assert_eq!(before.model().formula_cache(at(1)), Some(&cached));
+    assert_eq!(before.model().cell_capability(at(1))?, Capability::ReadOnly);
+    let updates = [(0, cached), (1, CalculatedValue::Error("#N/A".into()))];
+    assert_eq!(
+        publish(&doc, updates, None).err(),
+        Some(Error::Model(ModelError::Restricted {
+            object: Some(table),
+            level: Capability::ReadOnly,
+            reason: DiagnosticKind::ProtectedRegion,
+        }))
+    );
+    let after = doc.snapshot()?;
+    assert_eq!(after.version(), before.version());
+    assert_eq!(after.result(at(0)), None);
+    assert_eq!(after.result(at(1)), None);
+    assert!(!doc.needs_write(&after)?);
+    let error = CalculatedValue::Error("#N/A".into());
+    let changed = publish(&doc, [(0, error.clone())], None)?;
+    assert_eq!(changed.result(at(0)), Some(&error));
     Ok(())
 }
 

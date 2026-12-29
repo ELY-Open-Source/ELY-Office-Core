@@ -1,6 +1,8 @@
 pub(crate) mod diagnostics;
 mod fonts;
 pub(crate) mod order;
+mod properties;
+mod runs;
 
 use std::ops::Range;
 
@@ -52,6 +54,11 @@ pub(crate) fn read(
                 .checked_sub(text.len() + size_of::<Object>())
                 .ok_or(Error::Limit)?;
             let id = model.insert(Object::Paragraph(text))?;
+            let format = properties::paragraph(p, w);
+            if format != Default::default() {
+                model.set_paragraph_format(id, format)?;
+            }
+            runs::record(model, id, &segments, remaining)?;
             index.paragraph(book, model, p, id)?;
             fonts.record(model, id, p, &segments, w)?;
         }
@@ -333,7 +340,14 @@ pub(crate) fn set_text(node: Node<'_, '_>, w: &str, value: &str, edits: &mut Edi
     Ok(())
 }
 
-fn update(p: Node<'_, '_>, w: &str, old: &str, new: &str, edits: &mut Edits) -> Result<()> {
+fn update(
+    p: Node<'_, '_>,
+    w: &str,
+    old: &str,
+    new: &str,
+    ranges: Option<&[runs::Span]>,
+    edits: &mut Edits,
+) -> Result<()> {
     let Paragraph { text, segments } = collect(p, w)?;
     if text != old {
         return Err(Error::InvalidPackage);
@@ -345,6 +359,9 @@ fn update(p: Node<'_, '_>, w: &str, old: &str, new: &str, edits: &mut Edits) -> 
     }
     if segments.is_empty() {
         return fill_empty(p, w, new, edits);
+    }
+    if let Some(ranges) = ranges {
+        return runs::write(p, w, &segments, old, new, ranges, edits);
     }
     let (range, inserted) = eoc_model::text_change(old, new);
     let (first, last) = if range.is_empty() {
@@ -420,8 +437,8 @@ fn repeatable(p: Node<'_, '_>, w: &str) -> bool {
         match n.tag_name().name() {
             "t" | "br" | "cr" | "tab" | "noBreakHyphen" | "softHyphen" => simple_content(n, w),
             "p" | "r" | "pPr" | "rPr" => n.attributes().len() == 0,
-            "pStyle" | "rStyle" | "jc" | "b" | "i" | "u" | "bCs" | "iCs" | "color" | "sz"
-            | "szCs" | "strike" | "highlight" | "vertAlign" => n
+            "pStyle" | "rStyle" | "jc" | "outlineLvl" | "b" | "i" | "u" | "bCs" | "iCs"
+            | "color" | "sz" | "szCs" | "strike" | "highlight" | "vertAlign" => n
                 .attributes()
                 .all(|a| a.namespace() == Some(w) && a.name() == "val"),
             "rFonts" => n.attributes().all(|a| {
@@ -468,6 +485,8 @@ fn encode(source: &str, class: Conformance, before: &Model, after: &Model) -> Re
     let w = class.word();
     let mut edits = Edits::default();
     let structural = before.order() != after.order();
+    let mut format_changed = false;
+    let fields = runs::fields(body, w);
     let nodes = blocks(body, w)
         .filter(|n| n.has_tag_name((w, "p")))
         .map(|node| order::SourceParagraph {
@@ -485,19 +504,38 @@ fn encode(source: &str, class: Conformance, before: &Model, after: &Model) -> Re
         &mut edits,
         |origin, id| {
             let value = model_text(after, id)?;
+            let previous = match origin {
+                Some((source_id, _)) => before.paragraph_format(source_id)?,
+                None => Default::default(),
+            };
+            format_changed |=
+                previous != after.paragraph_format(id)? || !after.text_formats(id)?.is_empty();
             let Some((source_id, node)) = origin else {
                 return new_paragraph(&prefix(body, w)?, value);
             };
             let original = model_text(before, source_id)?;
-            if original == value {
+            let ranges = after.text_edits(id);
+            if original == value && ranges.is_none_or(|runs| runs.iter().all(|(a, b)| a == b)) {
                 return Ok(source[node.range()].to_owned());
             }
+            let index = fields.partition_point(|r| r.end <= node.range().start);
+            if fields
+                .get(index)
+                .is_some_and(|r| r.start < node.range().end)
+            {
+                return Err(Error::Unrepresentable);
+            }
             let mut local = Edits::default();
-            update(node, w, original, value, &mut local)?;
+            update(node, w, original, value, ranges, &mut local)?;
             local.apply_node(node)
         },
     )?;
-    edits.apply(source)
+    let text = edits.apply(source)?;
+    if format_changed {
+        properties::write(&text, class, after)
+    } else {
+        Ok(text)
+    }
 }
 
 #[cfg(test)]

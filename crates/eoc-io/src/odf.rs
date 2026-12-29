@@ -505,5 +505,8 @@ pub(super) fn write(
     if before.order() != after.order() {
         verify::check(parts, out, app)?;
     }
+    if app == DocumentApp::Doc {
+        word::write_properties(parts, before, after, out)?;
+    }
     Ok(())
 }

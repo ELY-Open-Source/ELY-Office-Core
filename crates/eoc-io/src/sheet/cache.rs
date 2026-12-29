@@ -13,6 +13,13 @@ const RECALCULATE: &str = "fullCalcOnLoad";
 
 type Updates<'a> = BTreeMap<(u32, u32), &'a CalculatedValue>;
 
+pub(crate) fn error_code(text: &str) -> bool {
+    matches!(
+        text,
+        "#NULL!" | "#DIV/0!" | "#VALUE!" | "#REF!" | "#NAME?" | "#NUM!" | "#N/A"
+    )
+}
+
 pub(crate) fn ordinary(cell: Node<'_, '_>) -> Result<bool> {
     let Some(f) = child(cell, "f")? else {
         return Ok(false);
@@ -56,6 +63,7 @@ pub(crate) fn cached(cell: Node<'_, '_>) -> Result<Option<CalculatedValue>> {
             _ => return Err(Error::InvalidXml),
         }),
         "str" => CalculatedValue::Text(text),
+        "e" if error_code(&text) => CalculatedValue::Error(text),
         _ => return Ok(None),
     };
     Ok(Some(result))
@@ -149,7 +157,10 @@ fn set_cache(
         CalculatedValue::Number(n) if n.is_finite() => ("n", n.to_string(), false),
         CalculatedValue::Boolean(b) => ("b", u8::from(*b).to_string(), false),
         CalculatedValue::Text(s) => ("str", strings::encode(s)?, s.trim() != s),
-        CalculatedValue::Number(_) | CalculatedValue::Blank => return Err(Error::Unrepresentable),
+        CalculatedValue::Error(code) if error_code(code) => ("e", strings::encode(code)?, false),
+        CalculatedValue::Error(_) | CalculatedValue::Number(_) | CalculatedValue::Blank => {
+            return Err(Error::Unrepresentable);
+        }
     };
     *remaining = remaining.checked_sub(text.len()).ok_or(Error::Limit)?;
     if cell.attribute("t").unwrap_or("n") != kind {

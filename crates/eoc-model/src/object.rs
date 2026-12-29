@@ -1,4 +1,4 @@
-use crate::{ModelError, ObjectId, Table};
+use crate::{ModelError, ObjectId, Picture, Table};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Object {
@@ -85,6 +85,7 @@ pub enum Shape {
     Rectangle,
     Ellipse,
     TextBox(String),
+    Picture(Picture),
     Connector { start: ObjectId, end: ObjectId },
 }
 

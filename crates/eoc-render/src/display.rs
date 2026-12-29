@@ -69,7 +69,7 @@ impl Command {
                 let ellipse = match drawing.shape {
                     Shape::Rectangle => false,
                     Shape::Ellipse => true,
-                    Shape::Connector { .. } | Shape::TextBox(_) => {
+                    Shape::Connector { .. } | Shape::TextBox(_) | Shape::Picture(_) => {
                         return Err(RenderError::UnsupportedObject(id));
                     }
                 };

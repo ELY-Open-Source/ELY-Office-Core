@@ -10,6 +10,7 @@ use crate::{CellAddress, ChangeSet, Model, ModelError, Object};
 pub enum CalculatedValue {
     Number(f64),
     Text(String),
+    Error(String),
     Boolean(bool),
     Blank,
 }
@@ -21,6 +22,10 @@ pub struct Calculation {
 }
 
 impl Model {
+    pub fn formula_cache(&self, cell: CellAddress) -> Option<&CalculatedValue> {
+        self.formula_cache.get(&cell)
+    }
+
     pub fn record_recalculate_on_load(&mut self, enabled: bool) {
         self.recalculate_on_load = Some(enabled);
     }
@@ -48,7 +53,7 @@ impl Snapshot {
 
     pub fn calculated_cells(&self) -> impl Iterator<Item = (CellAddress, &CalculatedValue)> {
         self.results.iter().filter_map(|(cell, value)| {
-            (self.model().formula_cache.get(cell) != Some(value)).then_some((*cell, value))
+            (self.model().formula_cache(*cell) != Some(value)).then_some((*cell, value))
         })
     }
 

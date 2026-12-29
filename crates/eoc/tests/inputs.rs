@@ -8,6 +8,8 @@ mod convert;
 mod encrypted_session;
 #[path = "inputs/external.rs"]
 mod external;
+#[path = "inputs/find.rs"]
+mod find;
 #[path = "inputs/link_object.rs"]
 mod link_object;
 #[path = "inputs/link_odf.rs"]

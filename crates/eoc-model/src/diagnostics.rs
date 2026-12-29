@@ -506,41 +506,23 @@ fn rebase(fonts: &mut OrdMap<FontKey, Vector<FontRun>>, key: FontKey, old: &str,
     if old == new || !fonts.contains_key(&key) {
         return;
     }
-    let (removed, inserted) = text_change(old, new);
-    rebase_range(fonts, key, removed, inserted.len(), new.is_empty());
+    rebase_edits(fonts, key, &[text_change(old, new)], old, new.is_empty());
 }
 
-pub(crate) fn rebase_range(
+pub(crate) fn rebase_edits(
     fonts: &mut OrdMap<FontKey, Vector<FontRun>>,
     key: FontKey,
-    removed: Range<usize>,
-    inserted: usize,
+    edits: &[(Range<usize>, &str)],
+    old: &str,
     empty: bool,
 ) {
     let Some(runs) = fonts.get(&key) else { return };
+    let mut edge = crate::runs::map_edges(edits, old);
     let mut next = Vector::new();
-    let shift = |pos: usize| pos - removed.len() + inserted;
     for run in runs {
         let r = &run.bytes;
-        let bytes = if r.end < removed.start || r.end == removed.start && !removed.is_empty() {
-            r.clone()
-        } else if r.start >= removed.end && !(removed.is_empty() && r.start == 0) {
-            shift(r.start)..shift(r.end)
-        } else {
-            let start = if r.start <= removed.start {
-                r.start
-            } else {
-                removed.start + inserted
-            };
-            let end = if r.end > removed.end {
-                shift(r.end)
-            } else if r.start <= removed.start {
-                removed.start + inserted
-            } else {
-                removed.start
-            };
-            start..end.max(start)
-        };
+        let start = if r.start == 0 { 0 } else { edge(r.start) };
+        let bytes = start..edge(r.end);
         if !bytes.is_empty() || (empty && r.start == 0 && matches!(run.source, FontSource::Word(_)))
         {
             next.push_back(FontRun {
@@ -600,6 +582,7 @@ fn check_runs<'a>(
     text: &str,
     inherited: Option<&'a str>,
     runs: Option<&'a Vector<FontRun>>,
+    formats: &'a [crate::TextFormat],
     locate: impl Fn(Range<usize>, Arc<str>) -> Location,
 ) {
     let mut start = 0;
@@ -614,23 +597,29 @@ fn check_runs<'a>(
         active = family;
         start = at;
     };
-    let mut first = 0;
-    for run in runs.into_iter().flatten() {
-        if first < run.bytes.start {
-            switch(first, inherited);
-        }
-        match &run.source {
-            FontSource::Single(name) => switch(run.bytes.start, Some(name)),
-            FontSource::Word(faces) => {
-                for (offset, ch) in text[run.bytes.clone()].char_indices() {
-                    switch(run.bytes.start + offset, faces.family(ch));
+    let mut overrides = formats
+        .iter()
+        .filter(|f| f.format.font_family.is_some())
+        .peekable();
+    if runs.is_none() && overrides.peek().is_none() {
+        switch(0, inherited);
+    } else {
+        let mut source = runs.into_iter().flatten().peekable();
+        for (at, ch) in text.char_indices() {
+            while overrides.next_if(|s| s.bytes.end <= at).is_some() {}
+            while source.next_if(|s| s.bytes.end <= at).is_some() {}
+            let family = if let Some(f) = overrides.peek().filter(|s| s.bytes.start <= at) {
+                f.format.font_family.as_deref()
+            } else if let Some(r) = source.peek().filter(|s| s.bytes.start <= at) {
+                match &r.source {
+                    FontSource::Single(name) => Some(name.as_ref()),
+                    FontSource::Word(faces) => faces.family(ch),
                 }
-            }
+            } else {
+                inherited
+            };
+            switch(at, family);
         }
-        first = run.bytes.end;
-    }
-    if first < text.len() {
-        switch(first, inherited);
     }
     switch(text.len(), None);
 }
@@ -661,6 +650,7 @@ impl Snapshot {
                     s,
                     inherited.as_deref(),
                     model.fonts.get(&(id, None)),
+                    model.text_formats(id)?,
                     locate,
                 );
             } else if let Object::Table(table) = entry.object.as_ref() {
@@ -681,6 +671,7 @@ impl Snapshot {
                         &cell.text,
                         explicit.as_deref().or(inherited.as_deref()),
                         model.fonts.get(&(id, Some((row, column)))),
+                        &[],
                         |bytes, family| Location::CellText {
                             cell: cell_id,
                             bytes,

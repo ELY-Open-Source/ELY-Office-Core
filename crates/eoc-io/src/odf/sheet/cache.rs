@@ -187,7 +187,10 @@ fn update(
         CalculatedValue::Boolean(true) => ("boolean", "boolean-value", "true", "TRUE"),
         CalculatedValue::Boolean(false) => ("boolean", "boolean-value", "false", "FALSE"),
         CalculatedValue::Text(s) => ("string", "string-value", s.as_str(), s.as_str()),
-        CalculatedValue::Number(_) | CalculatedValue::Blank => return Err(Error::Unrepresentable),
+        // OpenFormula stores computed errors as strings, losing the distinction from text.
+        CalculatedValue::Error(_) | CalculatedValue::Number(_) | CalculatedValue::Blank => {
+            return Err(Error::Unrepresentable);
+        }
     };
     if raw.len() > *remaining {
         return Err(Error::Limit);

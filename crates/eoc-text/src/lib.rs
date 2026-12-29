@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+pub mod search;
+
 use std::cmp::Ordering;
 use std::iter;
 use unicode_segmentation::UnicodeSegmentation;
@@ -37,7 +39,7 @@ const START: Boundary = Boundary {
     grapheme: 0,
 };
 
-fn boundaries(text: &str) -> impl Iterator<Item = Boundary> {
+pub fn boundaries(text: &str) -> impl Iterator<Item = Boundary> {
     let mut point = START;
     iter::once(START).chain(text.grapheme_indices(true).map(move |(byte, cluster)| {
         point.utf8 = byte + cluster.len();

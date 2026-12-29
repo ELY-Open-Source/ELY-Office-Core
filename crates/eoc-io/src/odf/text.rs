@@ -33,28 +33,27 @@ impl Inline {
         Ok(())
     }
 
-    fn collect(
+    fn collect<'a, 'i>(
         &mut self,
-        parent: Node<'_, '_>,
+        parent: Node<'a, 'i>,
         depth: usize,
-        emit: &mut impl FnMut(Node<'_, '_>, usize, &str) -> Result<()>,
+        emit: &mut impl FnMut(Node<'a, 'i>, usize, &str, Range<usize>) -> Result<()>,
     ) -> Result<()> {
         if depth > 128 {
             return Err(Error::Limit);
         }
         for node in parent.children() {
+            let start = self.value.len();
+            // The first whitespace node owns a folded space unless it ends the paragraph.
+            let from = start + usize::from(self.space);
             if node.is_text() {
-                let start = self.value.len();
                 for c in node.text().ok_or(Error::InvalidXml)?.chars() {
-                    if matches!(c, ' ' | '\t' | '\n' | '\r') {
+                    if whitespace(c) {
                         self.space = !self.value.is_empty();
                     } else {
                         self.flush()?;
                         self.push(c, 1)?;
                     }
-                }
-                if self.value.len() > start {
-                    emit(parent, start, &self.value[start..])?;
                 }
             } else if node.tag_name().namespace() == Some(TEXT) {
                 match node.tag_name().name() {
@@ -81,19 +80,30 @@ impl Inline {
                             1,
                         )?;
                     }
-                    "note" | "ruby-text" => {}
-                    _ => self.collect(node, depth + 1, emit)?,
+                    "note" | "ruby-text" => continue,
+                    _ => {
+                        self.collect(node, depth + 1, emit)?;
+                        continue;
+                    }
                 }
+            } else {
+                continue;
             }
+            let to = self.value.len() + usize::from(self.space);
+            emit(node, start, &self.value[start..], from..to)?;
         }
         Ok(())
     }
 }
 
-fn decode(
-    p: Node<'_, '_>,
+pub(super) fn whitespace(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r')
+}
+
+pub(super) fn decode<'a, 'i>(
+    p: Node<'a, 'i>,
     limit: usize,
-    mut emit: impl FnMut(Node<'_, '_>, usize, &str) -> Result<()>,
+    mut emit: impl FnMut(Node<'a, 'i>, usize, &str, Range<usize>) -> Result<()>,
 ) -> Result<String> {
     let mut result = Inline {
         limit: limit.min(MAX_EXPANDED_BYTES),
@@ -104,7 +114,7 @@ fn decode(
 }
 
 pub(crate) fn read(p: Node<'_, '_>, limit: usize) -> Result<String> {
-    decode(p, limit, |_, _, _| Ok(()))
+    decode(p, limit, |_, _, _, _| Ok(()))
 }
 
 pub(super) fn internal_targets<'a>(body: Node<'a, '_>) -> BTreeSet<&'a str> {
@@ -150,7 +160,7 @@ pub(super) fn broken_link(node: Node<'_, '_>, targets: &BTreeSet<&str>) -> bool 
     crate::xml::broken_fragment(fragment, targets)
 }
 
-const FO: &str = "urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0";
+pub(super) const FO: &str = "urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0";
 
 fn script(c: char) -> Option<usize> {
     match c as u32 {
@@ -341,9 +351,22 @@ pub(super) fn read_with_ranges<'a>(
     limit: usize,
     fonts: &Fonts<'a, '_>,
 ) -> Result<(String, FontRanges<'a>)> {
+    read_with_nodes(p, limit, fonts, |_| Ok(()))
+}
+
+pub(super) fn read_with_nodes<'a>(
+    p: Node<'_, '_>,
+    limit: usize,
+    fonts: &Fonts<'a, '_>,
+    mut record: impl FnMut(Range<usize>) -> Result<()>,
+) -> Result<(String, FontRanges<'a>)> {
     let mut ranges = FontRanges::new();
-    let text = decode(p, limit, |parent, start, text| {
-        fonts.collect(parent, start, text, &mut ranges)
+    let text = decode(p, limit, |node, start, text, bytes| {
+        if node.is_text() && !text.is_empty() {
+            let parent = node.parent_element().ok_or(Error::InvalidXml)?;
+            fonts.collect(parent, start, text, &mut ranges)?;
+        }
+        record(bytes)
     })?;
     Ok((text, ranges))
 }

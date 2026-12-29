@@ -4,7 +4,10 @@ mod capability;
 mod changes;
 mod diagnostics;
 mod document;
+mod formatting;
 mod object;
+mod picture;
+mod runs;
 #[cfg(test)]
 mod sharing_tests;
 mod slide;
@@ -27,7 +30,9 @@ pub use document::{
     Affinity, BatchEdit, CalculatedValue, Calculation, ChangeKind, ContentId, Document, DocumentId,
     EditTarget, Loader, Snapshot, TextAnchor, Transaction, Typing, Version,
 };
+pub use formatting::{Alignment, ParagraphFormat, TextFormat};
 pub use object::{CellRange, Chart, ChartKind, Drawing, Equation, Object, Relation, Series, Shape};
+pub use picture::{Crop, Picture, PictureData};
 pub use slide::{
     Countdown, Scoreboard, SlideId, SlideSettings, TimerEnding, TimerSound, TimerSpot,
 };
@@ -62,6 +67,7 @@ pub enum ModelError {
     IdExhausted,
     VersionExhausted,
     ResourceLimit,
+    Cancelled,
     InternalError,
     WrongDocument,
     ReadOnly,
@@ -124,6 +130,9 @@ struct Entry {
     object: Arc<Object>,
     style: Option<StyleId>,
     source: Option<ObjectId>,
+    runs: runs::Runs,
+    paragraph: ParagraphFormat,
+    formats: Option<Arc<[TextFormat]>>,
     slide: Option<SlideId>,
 }
 
@@ -286,6 +295,9 @@ impl Model {
                 object: Arc::new(object),
                 style: None,
                 source: None,
+                runs: runs::Runs::default(),
+                paragraph: ParagraphFormat::default(),
+                formats: None,
                 slide: self.deck.last(),
             },
         );
@@ -325,9 +337,6 @@ impl Model {
             return Ok(());
         }
         self.validate(Some(id), &object)?;
-        let style = previous.style;
-        let source = previous.source;
-        let slide = previous.slide;
         let before: BTreeSet<_> = previous.object.relations().map(Relation::target).collect();
         let after: BTreeSet<_> = object.relations().map(Relation::target).collect();
         self.rebase_fonts(id, &object);
@@ -337,15 +346,30 @@ impl Model {
         for &target in after.difference(&before) {
             self.incoming.insert((target, id));
         }
-        self.objects.insert(
-            id,
-            Entry {
-                object: Arc::new(object),
-                style,
-                source,
-                slide,
-            },
-        );
+        let entry = self
+            .objects
+            .get_mut(&id)
+            .ok_or(ModelError::MissingObject(id))?;
+        if !matches!(
+            (&*entry.object, &object),
+            (Object::Paragraph(_), Object::Paragraph(_))
+        ) {
+            entry.paragraph = ParagraphFormat::default();
+        }
+        match (diagnostics::text(&entry.object), diagnostics::text(&object)) {
+            (Some(old), Some(new)) if old != new => {
+                entry.runs = runs::Runs::default();
+                if entry.formats.is_some() {
+                    formatting::rebase(&mut entry.formats, &[text_change(old, new)], old);
+                }
+            }
+            (Some(_), Some(_)) => {}
+            _ => {
+                entry.runs = runs::Runs::default();
+                entry.formats = None;
+            }
+        }
+        entry.object = Arc::new(object);
         Ok(())
     }
 

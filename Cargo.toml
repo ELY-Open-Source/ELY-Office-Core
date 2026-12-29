@@ -10,6 +10,7 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
+regex = "=1.13.2"
 unicode-segmentation = "=1.14.0"
 cfb = "=0.15.0"
 getrandom = "=0.4.3"

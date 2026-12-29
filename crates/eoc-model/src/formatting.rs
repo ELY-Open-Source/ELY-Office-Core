@@ -1,0 +1,162 @@
+use std::num::NonZeroU32;
+use std::ops::Range;
+use std::sync::Arc;
+
+use crate::{EditTarget, Format, Model, ModelError, Object, ObjectId, runs::map_edges};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Alignment {
+    Start,
+    Center,
+    End,
+    Justify,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ParagraphFormat {
+    pub heading_level: Option<NonZeroU32>,
+    pub alignment: Option<Alignment>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextFormat {
+    pub bytes: Range<usize>,
+    pub format: Format,
+}
+
+impl Format {
+    fn overlay(&mut self, changes: &Self) {
+        if let Some(name) = &changes.font_family {
+            self.font_family = Some(name.clone());
+        }
+        self.bold = changes.bold.or(self.bold);
+        self.italic = changes.italic.or(self.italic);
+        self.font_size_hundredths_pt = changes
+            .font_size_hundredths_pt
+            .or(self.font_size_hundredths_pt);
+        self.color_rgb = changes.color_rgb.or(self.color_rgb);
+    }
+}
+
+fn append(result: &mut Vec<TextFormat>, bytes: Range<usize>, format: &Format) {
+    if bytes.is_empty() || format == &Format::default() {
+        return;
+    }
+    if let Some(last) = result.last_mut()
+        && last.bytes.end == bytes.start
+        && &last.format == format
+    {
+        last.bytes.end = bytes.end;
+        return;
+    }
+    result.push(TextFormat {
+        bytes,
+        format: format.clone(),
+    });
+}
+
+fn update(old: &[TextFormat], range: Range<usize>, format: Format) -> Vec<TextFormat> {
+    let clear = format == Format::default();
+    let mut result = Vec::new();
+    let mut cursor = range.start;
+    for run in old {
+        let bytes = &run.bytes;
+        if bytes.end <= range.start {
+            append(&mut result, bytes.clone(), &run.format);
+        } else if bytes.start >= range.end {
+            append(&mut result, cursor..range.end, &format);
+            cursor = range.end;
+            append(&mut result, bytes.clone(), &run.format);
+        } else {
+            let overlap = range.start.max(bytes.start)..range.end.min(bytes.end);
+            append(&mut result, bytes.start..overlap.start, &run.format);
+            append(&mut result, cursor..overlap.start, &format);
+            cursor = overlap.end;
+            if !clear {
+                let mut combined = run.format.clone();
+                combined.overlay(&format);
+                append(&mut result, overlap, &combined);
+            }
+            append(&mut result, cursor..bytes.end, &run.format);
+        }
+    }
+    append(&mut result, cursor..range.end, &format);
+    result
+}
+
+pub(super) fn rebase(
+    formats: &mut Option<Arc<[TextFormat]>>,
+    edits: &[(Range<usize>, &str)],
+    before: &str,
+) {
+    let Some(runs) = formats.as_ref() else { return };
+    let mut edge = map_edges(edits, before);
+    let mut result = Vec::with_capacity(runs.len());
+    for run in runs.iter() {
+        let start = if run.bytes.start == 0 {
+            0
+        } else {
+            edge(run.bytes.start)
+        };
+        append(&mut result, start..edge(run.bytes.end), &run.format);
+    }
+    *formats = (!result.is_empty()).then(|| result.into());
+}
+
+impl Model {
+    pub fn paragraph_format(&self, id: ObjectId) -> Result<ParagraphFormat, ModelError> {
+        let entry = self.entry(id)?;
+        if !matches!(entry.object.as_ref(), Object::Paragraph(_)) {
+            return Err(ModelError::InvalidLocation);
+        }
+        Ok(entry.paragraph)
+    }
+
+    pub fn set_paragraph_format(
+        &mut self,
+        id: ObjectId,
+        format: ParagraphFormat,
+    ) -> Result<(), ModelError> {
+        self.paragraph_format(id)?;
+        self.objects
+            .get_mut(&id)
+            .ok_or(ModelError::MissingObject(id))?
+            .paragraph = format;
+        Ok(())
+    }
+
+    /// Direct formatting overrides in ascending, disjoint byte ranges.
+    pub fn text_formats(&self, id: ObjectId) -> Result<&[TextFormat], ModelError> {
+        Ok(self.entry(id)?.formats.as_deref().unwrap_or_default())
+    }
+
+    /// Set the supplied fields, or clear all direct overrides with an empty format.
+    pub fn set_text_format(
+        &mut self,
+        id: ObjectId,
+        bytes: Range<usize>,
+        format: Format,
+    ) -> Result<(), ModelError> {
+        let text = EditTarget::Object(id).text(self)?;
+        if bytes.is_empty()
+            || format
+                .font_family
+                .as_ref()
+                .is_some_and(|s| s.trim().is_empty())
+        {
+            return Err(ModelError::InvalidLocation);
+        }
+        {
+            let mut boundaries = crate::document::text::boundaries(text);
+            if !boundaries.any(|x| x == bytes.start) || !boundaries.any(|x| x == bytes.end) {
+                return Err(ModelError::InvalidLocation);
+            }
+        }
+        let result = update(self.text_formats(id)?, bytes, format);
+        self.objects
+            .get_mut(&id)
+            .ok_or(ModelError::MissingObject(id))?
+            .formats = (!result.is_empty()).then(|| result.into());
+        Ok(())
+    }
+}

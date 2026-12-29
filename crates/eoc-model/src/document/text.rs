@@ -99,7 +99,7 @@ impl TextAnchor {
     }
 }
 
-pub(super) fn boundaries(text: &str) -> impl Iterator<Item = usize> + '_ {
+pub(crate) fn boundaries(text: &str) -> impl Iterator<Item = usize> + '_ {
     text.grapheme_indices(true)
         .map(|(i, _)| i)
         .chain([text.len()])
@@ -178,7 +178,12 @@ impl Snapshot {
 pub(super) fn paths(base: &Snapshot, model: &Model, edits: Edits) -> Paths {
     let mut result = base.content.paths.clone();
     for (target, group) in edits {
-        if !group.is_empty() && target.text(base.model()) != target.text(model) {
+        if !group.is_empty()
+            && (target.text(base.model()) != target.text(model)
+                || base.model().text_edits(target.object()) != model.text_edits(target.object())
+                || base.model().text_formats(target.object())
+                    != model.text_formats(target.object()))
+        {
             result.entry(target).or_default().push_back(group.into());
         }
     }
@@ -286,7 +291,11 @@ impl Transaction<'_> {
             }
         }
         next.push_str(&before[cursor..]);
-        if before == next {
+        if before == next
+            && (splices.is_empty()
+                || (self.model().text_edits(target.object()).is_none()
+                    && self.model().text_formats(target.object())?.is_empty()))
+        {
             return Ok(());
         }
         let id = target.object();
@@ -312,25 +321,28 @@ impl Transaction<'_> {
             }
             _ => return Err(ModelError::InvalidLocation),
         };
-        let mut old_len = before.len();
+        if self.0.fonts.contains_key(&key) {
+            let old = target.text(self.0)?;
+            let mut fonts = self.0.fonts.clone();
+            diagnostics::rebase_edits(&mut fonts, key, edits, old, length == 0);
+            self.0.fonts = fonts;
+        }
         let entry = self
             .0
             .objects
             .get_mut(&id)
             .ok_or(ModelError::MissingObject(id))?;
-        entry.object = Arc::new(object);
-        let changes = self.1.entry(target).or_default();
-        for splice in splices.into_iter().rev() {
-            old_len = old_len - splice.removed + splice.inserted;
-            diagnostics::rebase_range(
-                &mut self.0.fonts,
-                key,
-                splice.start..splice.start + splice.removed,
-                splice.inserted,
-                old_len == 0,
-            );
-            changes.push(splice);
+        if let Object::Paragraph(old) = &*entry.object {
+            entry.runs.rebase(edits, old);
         }
+        if let Some(old) = diagnostics::text(&entry.object) {
+            crate::formatting::rebase(&mut entry.formats, edits, old);
+        }
+        entry.object = Arc::new(object);
+        self.1
+            .entry(target)
+            .or_default()
+            .extend(splices.into_iter().rev());
         Ok(())
     }
 }

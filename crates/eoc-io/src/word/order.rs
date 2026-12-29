@@ -92,11 +92,17 @@ pub(crate) fn write<'a, 'i>(
     edits: &mut Edits,
     mut render: impl FnMut(Option<(ObjectId, Node<'a, 'i>)>, ObjectId) -> Result<String>,
 ) -> Result<()> {
+    let changed = |id| -> Result<bool> {
+        Ok(before.object(id)? != after.object(id)?
+            || before.text_edits(id) != after.text_edits(id)
+            || before.paragraph_format(id)? != after.paragraph_format(id)?
+            || before.text_formats(id)? != after.text_formats(id)?)
+    };
     let mut remaining = MAX_EXPANDED_BYTES;
     if before.order() == after.order() {
         for &id in before.order() {
             let p = nodes.next().ok_or(Error::InvalidPackage)?.node;
-            if before.object(id)? != after.object(id)? {
+            if changed(id)? {
                 let result = render(Some((id, p)), id)?;
                 remaining = remaining.checked_sub(result.len()).ok_or(Error::Limit)?;
                 edits.replace(p.range(), result);
@@ -162,7 +168,7 @@ pub(crate) fn write<'a, 'i>(
         if sources[&target].0 != *group {
             return Err(Error::Unrepresentable);
         }
-        if target != id || before.object(id)? != after.object(id)? {
+        if target != id || changed(id)? {
             edits.replace(span, fragment(target)?);
         }
     }

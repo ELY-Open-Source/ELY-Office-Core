@@ -1,0 +1,380 @@
+use eoc_model::{DiagnosticKind, Document, EditTarget, Location, ModelError, Object};
+
+use super::*;
+use crate::Conformance::{Strict, Transitional};
+use crate::{DocumentApp, Package};
+
+const MAIN: &str = "word/document.xml";
+
+fn xml_document(class: Conformance, content: &str) -> String {
+    let w = class.word();
+    format!(r#"<w:document xmlns:w="{w}" xmlns:x="urn:x"><w:body>{content}</w:body></w:document>"#)
+}
+
+fn open(class: Conformance, source: String) -> Result<(Package, Document)> {
+    let mut parts = crate::opc::blank(DocumentApp::Doc, class)?;
+    parts.set(MAIN, source)?;
+    Package::open(&parts.encode()?)
+}
+
+fn heading(level: u32, alignment: Alignment) -> ParagraphFormat {
+    ParagraphFormat {
+        heading_level: NonZeroU32::new(level),
+        alignment: Some(alignment),
+    }
+}
+
+fn font(family: &str) -> Format {
+    Format {
+        font_family: Some(family.into()),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn only_direct_outline_and_alignment_apply_and_changes_preserve_unrelated_markup() -> Result<()> {
+    let body = r#"<w:p x:k="A"><w:pPr><w:pStyle w:val="Heading9"/><w:jc x:k="1" w:val='left'/>
+        <w:outlineLvl w:val='0' x:k="2"/><w:rPr><w:i/></w:rPr></w:pPr><w:r><w:t>1</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Heading1"/><w:textDirection w:val="lrTb"/><w:rPr/></w:pPr></w:p>
+        <w:p><w:pPr><w:jc w:val="both"/><w:outlineLvl w:val="9"/></w:pPr></w:p>
+        <w:p><w:pPr><w:pPrChange><w:pPr><w:outlineLvl w:val="1"/></w:pPr></w:pPrChange></w:pPr></w:p>"#;
+    for class in [Strict, Transitional] {
+        let source = xml_document(class, body);
+        let (package, doc) = open(class, source.clone())?;
+        let before = doc.snapshot()?;
+        let model = before.model();
+        let ids = model.order();
+        assert_eq!(
+            model.paragraph_format(ids[0])?,
+            heading(1, Alignment::Start)
+        );
+        assert_eq!(model.paragraph_format(ids[1])?, ParagraphFormat::default());
+        assert_eq!(
+            model.paragraph_format(ids[2])?,
+            heading(0, Alignment::Justify)
+        );
+        assert_eq!(model.paragraph_format(ids[3])?, ParagraphFormat::default());
+        let updated = doc.edit(before.version(), |tx| {
+            tx.set_paragraph_format(ids[0], heading(9, Alignment::End))?;
+            tx.set_paragraph_format(ids[1], heading(2, Alignment::Center))?;
+            tx.set_paragraph_format(ids[2], ParagraphFormat::default())
+        })?;
+        let (copy, reopened) = Package::open(&package.encode(&updated)?)?;
+        let expected = source
+            .replace("w:val='left'", "w:val='end'")
+            .replace("w:val='0'", "w:val='8'")
+            .replace(
+                r#"<w:textDirection w:val="lrTb"/>"#,
+                r#"<w:jc w:val="center"/><w:textDirection w:val="lrTb"/><w:outlineLvl w:val="1"/>"#,
+            )
+            .replace(r#"<w:jc w:val="both"/>"#, "");
+        assert_eq!(copy.part(MAIN)?, expected.as_bytes());
+        let snapshot = reopened.snapshot()?;
+        let after = snapshot.model();
+        for (&old, &new) in ids.iter().zip(after.order()) {
+            assert_eq!(
+                after.paragraph_format(new)?,
+                updated.model().paragraph_format(old)?
+            );
+        }
+        let restored = doc.undo(updated.version())?;
+        let (original, _) = Package::open(&package.encode(&restored)?)?;
+        assert_eq!(original.part(MAIN)?, source.as_bytes());
+    }
+    Ok(())
+}
+
+#[test]
+fn partial_run_selection_keeps_entities_script_fonts_and_style_extensions() -> Result<()> {
+    let original = r#"<w:rPr x:q="1"><w:rStyle w:val="U"/><w:rFonts w:ascii="A" w:hint="eastAsia"
+        w:eastAsiaTheme="majorEastAsia" w:cstheme="minorBidi" x:k="2"/><w:b x:k="3"/>
+        <w:color w:val="000000" w:themeColor="accent1" w:themeTint="A0" x:k="4"/>
+        <w:u w:val="single"/></w:rPr>"#;
+    let body = format!(
+        r#"<w:p><w:r w:rsidR="00213213" x:k="0">{original}<w:t x:q='3'>&#x41;e&#x301;初&#38;</w:t></w:r>
+        <w:r><w:t>0</w:t></w:r></w:p>"#
+    );
+    let end = "Ae\u{301}初".len();
+    for class in [Strict, Transitional] {
+        let w = class.word();
+        let (package, doc) = open(class, xml_document(class, &body))?;
+        let before = doc.snapshot()?;
+        let id = before.model().order()[0];
+        let updated = doc.edit(before.version(), |tx| {
+            tx.set_text_format(
+                id,
+                1..end,
+                Format {
+                    bold: Some(false),
+                    italic: Some(true),
+                    font_family: Some("B & C".into()),
+                    font_size_hundredths_pt: NonZeroU32::new(1250),
+                    color_rgb: Some([0, 165, 255]),
+                },
+            )
+        })?;
+        let (copy, reopened) = Package::open(&package.encode(&updated)?)?;
+        let source = std::str::from_utf8(copy.part(MAIN)?).map_err(|_| Error::InvalidXml)?;
+        let tree = xml::parse(source)?;
+        let runs: Vec<_> = tree
+            .descendants()
+            .filter(|n| n.has_tag_name((w, "r")))
+            .collect();
+        assert_eq!(runs.len(), 4);
+        for (index, value) in [(0, "&#x41;"), (2, "&#38;")] {
+            assert_eq!(
+                raw(runs[index]),
+                format!(
+                    r#"<w:r w:rsidR="00213213" x:k="0">{original}<w:t x:q='3'>{value}</w:t></w:r>"#,
+                )
+            );
+        }
+        assert_eq!(raw(runs[3]), "<w:r><w:t>0</w:t></w:r>");
+        let selected = raw(runs[1]);
+        assert!(selected.contains("<w:t x:q='3'>e&#x301;初</w:t>"));
+        for item in [
+            r#"w:hint="eastAsia""#,
+            r#"<w:rStyle w:val="U"/>"#,
+            r#"<w:u w:val="single"/>"#,
+            r#"x:q="1""#,
+            r#"x:k="2""#,
+            r#"x:k="3""#,
+            r#"x:k="4""#,
+        ] {
+            assert!(selected.contains(item));
+        }
+        for item in ["eastAsiaTheme", "cstheme", "themeColor", "themeTint"] {
+            assert!(!selected.contains(item));
+        }
+        let pr = unique(runs[1], w, "rPr")?.ok_or(Error::InvalidXml)?;
+        for (name, value) in [
+            ("b", "0"),
+            ("bCs", "0"),
+            ("i", "1"),
+            ("iCs", "1"),
+            ("color", "00A5FF"),
+            ("sz", "25"),
+            ("szCs", "25"),
+        ] {
+            assert_eq!(
+                unique(pr, w, name)?.and_then(|n| n.attribute((w, "val"))),
+                Some(value)
+            );
+        }
+        let fonts = unique(pr, w, "rFonts")?.ok_or(Error::InvalidXml)?;
+        for key in ["ascii", "hAnsi", "eastAsia", "cs"] {
+            assert_eq!(fonts.attribute((w, key)), Some("B & C"));
+        }
+        let snapshot = reopened.snapshot()?;
+        let model = snapshot.model();
+        let id = model.order()[0];
+        assert_eq!(model_text(model, id)?, "Ae\u{301}初&0");
+        let issues = snapshot.diagnostics(&Default::default())?;
+        assert!(
+            issues
+                .iter()
+                .any(|issue| issue.kind == DiagnosticKind::MissingFont
+                    && issue.location
+                        == Location::Text {
+                            object: id,
+                            bytes: 1..end,
+                            family: "B & C".into()
+                        })
+        );
+        let (unchanged, _) = Package::open(&copy.encode(&snapshot)?)?;
+        assert_eq!(unchanged.part(MAIN)?, copy.part(MAIN)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_grapheme_split_across_runs_is_formatted_as_a_unit() -> Result<()> {
+    let body =
+        r#"<w:p><w:r><w:t>0e</w:t></w:r><w:r><w:rPr><w:i/></w:rPr><w:t>&#x301;1</w:t></w:r></w:p>"#;
+    for class in [Strict, Transitional] {
+        let (package, doc) = open(class, xml_document(class, body))?;
+        let before = doc.snapshot()?;
+        let id = before.model().order()[0];
+        assert!(matches!(
+            doc.edit(before.version(), |tx| tx.set_text_format(
+                id,
+                1..2,
+                font("A")
+            )),
+            Err(ModelError::InvalidLocation)
+        ));
+        assert_eq!(doc.snapshot()?.version(), before.version());
+        let updated = doc.edit(before.version(), |tx| {
+            tx.set_text_format(id, 1..4, font("B"))
+        })?;
+        let (copy, reopened) = Package::open(&package.encode(&updated)?)?;
+        let source = std::str::from_utf8(copy.part(MAIN)?).map_err(|_| Error::InvalidXml)?;
+        assert_eq!(source.matches(r#"w:ascii="B""#).count(), 2);
+        assert!(source.contains("<w:r><w:t>0</w:t></w:r>"));
+        assert!(source.contains("<w:i/></w:rPr><w:t>&#x301;</w:t>"));
+        assert!(source.contains("<w:r><w:rPr><w:i/></w:rPr><w:t>1</w:t></w:r>"));
+        let snapshot = reopened.snapshot()?;
+        let issues = snapshot.diagnostics(&Default::default())?;
+        assert_eq!(issues.len(), 1);
+        assert_eq!(
+            issues[0].location,
+            Location::Text {
+                object: snapshot.model().order()[0],
+                bytes: 1..4,
+                family: "B".into(),
+            }
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn text_replacement_precedes_new_font_ranges_and_heading_creation() -> Result<()> {
+    let body = r#"<w:p><w:r><w:t>ab</w:t></w:r><w:r><w:rPr/><w:t>cd</w:t></w:r></w:p>"#;
+    for class in [Strict, Transitional] {
+        let (package, doc) = open(class, xml_document(class, body))?;
+        let before = doc.snapshot()?;
+        let id = before.model().order()[0];
+        let edited = doc.edit(before.version(), |tx| {
+            tx.replace_utf8(EditTarget::Object(id), &[(1..3, "新🙂")])?;
+            tx.set_paragraph_format(id, heading(1, Alignment::Justify))?;
+            tx.set_text_format(id, "a新".len().."a新🙂d".len(), font("B"))
+        })?;
+        let (copy, reopened) = Package::open(&package.encode(&edited)?)?;
+        let text = std::str::from_utf8(copy.part(MAIN)?).map_err(|_| Error::InvalidXml)?;
+        assert!(text.contains(r#"<w:pPr><w:jc w:val="both"/><w:outlineLvl w:val="0"/></w:pPr>"#));
+        assert!(text.contains("<w:r><w:t>a新</w:t></w:r>"));
+        assert_eq!(text.matches(r#"w:ascii="B""#).count(), 2);
+        let snapshot = reopened.snapshot()?;
+        let model = snapshot.model();
+        let id = model.order()[0];
+        assert_eq!(model_text(model, id)?, "a新🙂d");
+        assert_eq!(model.paragraph_format(id)?, heading(1, Alignment::Justify));
+        let issues = snapshot.diagnostics(&Default::default())?;
+        assert!(issues.iter().any(|issue| matches!(&issue.location,
+            Location::Text { family, bytes, .. } if family.as_ref() == "B" && bytes.start == "a新".len()
+        )));
+    }
+    Ok(())
+}
+
+#[test]
+fn exposed_spaces_new_paragraphs_and_default_namespaces_roundtrip() -> Result<()> {
+    for class in [Strict, Transitional] {
+        let w = class.word();
+        let source = format!(
+            r#"<document xmlns="{w}" xmlns:w="urn:x"><body><p><r><t>  a&#32;b </t><t>c</t></r></p><p/></body></document>"#
+        );
+        let (package, doc) = open(class, source)?;
+        let before = doc.snapshot()?;
+        let ids = before.model().order();
+        let edited = doc.edit(before.version(), |tx| {
+            tx.set_text_format(ids[0], 0..2, font("A"))?;
+            tx.set_text_format(ids[0], 2..3, font("B"))?;
+            tx.set_paragraph_format(ids[1], heading(2, Alignment::Start))?;
+            let id = tx.insert(Object::Paragraph("1".into()))?;
+            tx.set_text_format(id, 0..1, font("C"))?;
+            tx.set_paragraph_format(id, heading(3, Alignment::End))
+        })?;
+        let (copy, reopened) = Package::open(&package.encode(&edited)?)?;
+        let output = std::str::from_utf8(copy.part(MAIN)?).map_err(|_| Error::InvalidXml)?;
+        assert!(output.contains(r#"<t xml:space="preserve">a&#32;</t>"#));
+        assert!(output.contains("<t>  </t>"));
+        assert!(output.contains("<t>b </t>"));
+        let snapshot = reopened.snapshot()?;
+        let model = snapshot.model();
+        let ids = model.order();
+        assert_eq!(model_text(model, ids[0])?, "a bc");
+        assert_eq!(
+            model.paragraph_format(ids[1])?,
+            heading(2, Alignment::Start)
+        );
+        assert_eq!(model.paragraph_format(ids[2])?, heading(3, Alignment::End));
+        assert_eq!(model_text(model, ids[2])?, "1");
+        let issues = snapshot.diagnostics(&Default::default())?;
+        for (id, bytes, name) in [
+            (ids[0], 0..2, "A"),
+            (ids[0], 2..3, "B"),
+            (ids[2], 0..1, "C"),
+        ] {
+            assert!(issues.iter().any(|issue| issue.location
+                == Location::Text {
+                    object: id,
+                    bytes: bytes.clone(),
+                    family: name.into(),
+                }));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn unchanged_effective_properties_do_not_split_or_rewrite_runs() -> Result<()> {
+    let body = r#"<w:p><w:pPr><w:jc w:val='right'/><w:outlineLvl w:val="02"/></w:pPr>
+        <w:r><w:rPr><w:b/><w:bCs w:val="true"/><w:color w:val="aabbcc"/></w:rPr>
+        <w:t>1&#50;3</w:t></w:r></w:p>"#;
+    let source = xml_document(Strict, body);
+    let (package, doc) = open(Strict, source.clone())?;
+    let before = doc.snapshot()?;
+    let id = before.model().order()[0];
+    let updated = doc.edit(before.version(), |tx| {
+        tx.set_paragraph_format(id, heading(3, Alignment::End))?;
+        tx.set_text_format(
+            id,
+            1..2,
+            Format {
+                bold: Some(true),
+                color_rgb: Some([0xaa, 0xbb, 0xcc]),
+                ..Default::default()
+            },
+        )
+    })?;
+    let (copy, _) = Package::open(&package.encode(&updated)?)?;
+    assert_eq!(copy.part(MAIN)?, source.as_bytes());
+    Ok(())
+}
+
+#[test]
+fn ambiguous_runs_and_unrepresentable_values_refuse_encoding_and_undo_cleanly() -> Result<()> {
+    for content in [
+        r#"<w:r><w:rPr><w:rPrChange/></w:rPr><w:t>123</w:t></w:r>"#,
+        r#"<w:r><w:rPr><w:rFonts/><w:rFonts/></w:rPr><w:t>123</w:t></w:r>"#,
+        r#"<w:r><w:t>1<!--2-->23</w:t></w:r>"#,
+        r#"<w:r x:id="1"><w:t>123</w:t></w:r>"#,
+        r#"<w:r><w:t>123</w:t><w:br w:type="page"/></w:r>"#,
+        r#"<w:smartTag><w:r><w:t>123</w:t></w:r></w:smartTag>"#,
+    ] {
+        let source = xml_document(Strict, &format!("<w:p>{content}</w:p>"));
+        let (package, doc) = open(Strict, source.clone())?;
+        let before = doc.snapshot()?;
+        let id = before.model().order()[0];
+        let updated = doc.edit(before.version(), |tx| {
+            tx.set_text_format(id, 1..2, font("A"))
+        })?;
+        assert_eq!(package.encode(&updated), Err(Error::Unrepresentable));
+        let restored = doc.undo(updated.version())?;
+        let (copy, _) = Package::open(&package.encode(&restored)?)?;
+        assert_eq!(copy.part(MAIN)?, source.as_bytes());
+    }
+    let source = xml_document(Transitional, "<w:p><w:r><w:t>1</w:t></w:r></w:p>");
+    let (package, doc) = open(Transitional, source)?;
+    let before = doc.snapshot()?;
+    let id = before.model().order()[0];
+    let updated = doc.edit(before.version(), |tx| {
+        tx.set_paragraph_format(id, heading(10, Alignment::Center))
+    })?;
+    assert_eq!(package.encode(&updated), Err(Error::Unrepresentable));
+    let restored = doc.undo(updated.version())?;
+    let updated = doc.edit(restored.version(), |tx| {
+        tx.set_text_format(
+            id,
+            0..1,
+            Format {
+                font_size_hundredths_pt: NonZeroU32::new(1225),
+                ..Default::default()
+            },
+        )
+    })?;
+    assert_eq!(package.encode(&updated), Err(Error::Unrepresentable));
+    Ok(())
+}

@@ -27,12 +27,17 @@ struct Batch<'a> {
 }
 
 impl<'a> Batch<'a> {
-    fn prepare(model: &Model, edits: &[BatchEdit<'a>]) -> Result<Self, ModelError> {
+    fn prepare(
+        model: &Model,
+        edits: &[BatchEdit<'a>],
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<Self, ModelError> {
         if edits.is_empty() {
             return Err(ModelError::InvalidLocation);
         }
         let mut batch = Self::default();
         for edit in edits {
+            check(cancelled)?;
             match edit {
                 BatchEdit::Text {
                     target,
@@ -56,12 +61,14 @@ impl<'a> Batch<'a> {
             }
         }
         for (&target, &style) in &batch.styles {
+            check(cancelled)?;
             if let Some(id) = style {
                 model.style(id)?;
             }
             model.check_edit_target(target)?;
         }
         for (&target, group) in &mut batch.text {
+            check(cancelled)?;
             let before = target.text(model)?;
             model.check_edit_target(target)?;
             group.sort_unstable_by_key(|(range, _)| range.start);
@@ -70,13 +77,19 @@ impl<'a> Batch<'a> {
         Ok(batch)
     }
 
-    fn apply(self, tx: &mut Transaction<'_>) -> Result<(), ModelError> {
+    fn apply(
+        self,
+        tx: &mut Transaction<'_>,
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<(), ModelError> {
         for (target, group) in self.text {
+            check(cancelled)?;
             tx.replace_utf8(target, &group)?;
         }
         // Stage each table after text replacement so styling preserves the new cell values.
         let mut tables = BTreeMap::new();
         for (target, style) in self.styles {
+            check(cancelled)?;
             match target {
                 EditTarget::Object(id) => tx.set_style(id, style)?,
                 EditTarget::Cell(at) => {
@@ -100,8 +113,17 @@ impl<'a> Batch<'a> {
             }
         }
         for (id, table) in tables {
+            check(cancelled)?;
             tx.replace(id, Object::Table(table))?;
         }
+        check(cancelled)
+    }
+}
+
+fn check(cancelled: &mut impl FnMut() -> bool) -> Result<(), ModelError> {
+    if cancelled() {
+        Err(ModelError::Cancelled)
+    } else {
         Ok(())
     }
 }
@@ -113,6 +135,18 @@ impl Document {
         expected: Version,
         edits: &[BatchEdit<'_>],
     ) -> Result<Snapshot, ModelError> {
-        self.edit(expected, |tx| Batch::prepare(tx.model(), edits)?.apply(tx))
+        self.edit_batch_until(expected, edits, || false)
+    }
+
+    /// Cancellation before publication discards the entire draft.
+    pub fn edit_batch_until(
+        &self,
+        expected: Version,
+        edits: &[BatchEdit<'_>],
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<Snapshot, ModelError> {
+        self.edit(expected, |tx| {
+            Batch::prepare(tx.model(), edits, &mut cancelled)?.apply(tx, &mut cancelled)
+        })
     }
 }

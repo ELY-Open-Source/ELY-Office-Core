@@ -1,7 +1,7 @@
 mod batch;
 mod calculation;
 mod loader;
-mod text;
+pub(crate) mod text;
 mod typing;
 pub use batch::BatchEdit;
 pub use text::{Affinity, EditTarget, TextAnchor};
@@ -166,6 +166,25 @@ impl Transaction<'_> {
 
     pub fn remove_slide(&mut self, id: SlideId) -> Result<(), ModelError> {
         self.0.remove_slide(id)
+    }
+
+    pub fn set_paragraph_format(
+        &mut self,
+        id: ObjectId,
+        format: crate::ParagraphFormat,
+    ) -> Result<(), ModelError> {
+        self.0.check_edit_target(EditTarget::Object(id))?;
+        self.0.set_paragraph_format(id, format)
+    }
+
+    pub fn set_text_format(
+        &mut self,
+        id: ObjectId,
+        bytes: std::ops::Range<usize>,
+        format: crate::Format,
+    ) -> Result<(), ModelError> {
+        self.0.check_edit_target(EditTarget::Object(id))?;
+        self.0.set_text_format(id, bytes, format)
     }
 
     pub fn set_style(&mut self, id: ObjectId, style: Option<StyleId>) -> Result<(), ModelError> {

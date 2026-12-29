@@ -154,6 +154,45 @@ fn ordinary_values_and_unrepresentable_results_never_replace_any_part() -> Resul
 }
 
 #[test]
+fn string_caches_are_never_guessed_or_written_as_formula_errors() -> Result<()> {
+    let rows = r##"<t:table-row>
+        <t:table-cell t:formula="q:=1"/>
+        <t:table-cell t:formula="q:=1/0" o:value-type="string" o:string-value="#DIV/0!"/>
+        </t:table-row>"##;
+    for version in [
+        OdfVersion::V1_2,
+        OdfVersion::V1_3,
+        OdfVersion::V1_4,
+        OdfVersion::V1_4Extended,
+    ] {
+        let parts = book(version, &tab("Sheet1", rows))?;
+        let (package, doc) = Package::open(&parts.encode()?)?;
+        let before = doc.snapshot()?;
+        let cell = CellAddress {
+            table: before.model().order()[0],
+            row: 0,
+            column: 1,
+        };
+        let text = Text("#DIV/0!".into());
+        assert_eq!(before.model().formula_cache(cell), Some(&text));
+        let error = CalculatedValue::Error("#DIV/0!".into());
+        let changed = publish(&doc, [(0, 0, 0, Number(1.0)), (0, 0, 1, error.clone())])?;
+        assert_eq!(changed.result(cell), Some(&error));
+        assert_eq!(changed.calculated_cells().count(), 2);
+        assert_eq!(package.encode(&changed), Err(Error::Unrepresentable));
+        let mut out = parts.clone();
+        assert_eq!(write(&mut out, &changed), Err(Error::Unrepresentable));
+        assert!(parts.names().all(|name| parts.unchanged(&out, name)));
+        let corrected = publish(&doc, [(0, 0, 1, text)])?;
+        assert_eq!(corrected.calculated_cells().count(), 1);
+        let (saved, _) = Package::open(&package.encode(&corrected)?)?;
+        let output = saved.parts.text(CONTENT)?;
+        assert!(output.contains(r##"o:string-value="#DIV/0!""##));
+    }
+    Ok(())
+}
+
+#[test]
 fn cached_numbers_booleans_and_paragraphs_are_typed() -> Result<()> {
     let sample = |suffix: &str| -> Result<Option<CalculatedValue>> {
         let source = format!(
@@ -162,6 +201,11 @@ fn cached_numbers_booleans_and_paragraphs_are_typed() -> Result<()> {
         cached(xml::parse(&source)?.root_element())
     };
     assert_eq!(sample("/>")?, None);
+    assert_eq!(sample("o:value-type='error' o:error='#DIV/0!'/>")?, None);
+    assert_eq!(
+        sample("o:value-type='string'><p:p>#N/A</p:p></t:table-cell>")?,
+        Some(Text("#N/A".into()))
+    );
     assert_eq!(
         sample("o:value-type='float' o:value='-2.5E-1'/>")?,
         Some(Number(-0.25))

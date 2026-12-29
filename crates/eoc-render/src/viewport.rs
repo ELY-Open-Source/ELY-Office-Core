@@ -284,7 +284,7 @@ impl Viewport {
         }
     }
 
-    pub(crate) fn device_bounds(self, rect: Rect) -> Option<DeviceRect> {
+    pub fn device_bounds(self, rect: Rect) -> Option<DeviceRect> {
         let corners = self.visible_corners(rect)?;
         let interval = |v: [f64; 4], max: u32| {
             let lo = v.into_iter().fold(f64::INFINITY, f64::min).floor().max(0.);

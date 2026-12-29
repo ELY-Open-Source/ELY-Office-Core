@@ -5,7 +5,7 @@ use roxmltree::Node;
 
 use super::{Candidate, ExternalKind, Target};
 use crate::opc::Opc;
-use crate::sheet::{area, child, children, decode_name};
+use crate::sheet::{area, cache::error_code, child, children, decode_name};
 use crate::xml::{self, Edits, escape, parse};
 use crate::{Conformance, Error, MAX_EXPANDED_BYTES, Parts, Result};
 
@@ -113,10 +113,7 @@ fn value(node: Node<'_, '_>, kind: &str, out: &mut String) -> Result<()> {
         "b" => matches!(text, "0" | "1"),
         "d" => date(text).is_ok(),
         "str" => decode_name(text)?.encode_utf16().count() <= 32_767,
-        "e" => matches!(
-            text,
-            "#NULL!" | "#DIV/0!" | "#VALUE!" | "#REF!" | "#NAME?" | "#NUM!" | "#N/A"
-        ),
+        "e" => error_code(text),
         _ => false,
     })?;
     out.push_str(&escape(text)?);

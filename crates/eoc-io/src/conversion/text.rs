@@ -60,6 +60,11 @@ fn write(
         let Object::Paragraph(value) = model.object(id)? else {
             return Err(Error::Unrepresentable);
         };
+        if !model.text_formats(id)?.is_empty()
+            || model.paragraph_format(id)? != eoc_model::ParagraphFormat::default()
+        {
+            return Err(Error::Unrepresentable);
+        }
         decoded = decoded
             .checked_sub(size_of::<Object>())
             .and_then(|left| left.checked_sub(value.len()))

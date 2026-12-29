@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 
+mod accessibility;
 mod drag;
 mod files;
+mod find;
 mod format;
 mod handshake;
 mod ime;
@@ -9,15 +11,18 @@ mod keys;
 mod pointer;
 mod selection;
 
+pub use accessibility::{CellValue, Role, SemanticAction, SemanticId, SemanticNode, Semantics};
 pub use drag::DrawingDrag;
 pub use eoc_model::{Affinity, EditTarget, TextAnchor};
 pub use eoc_text as text;
+pub use find::{FindError, FindScope};
 pub use format::{Mixed, SelectionFormat};
 pub use ime::CompositionId;
 pub use keys::{DeleteDirection, TextActions};
 pub use pointer::TextLine;
 use selection::Selection;
 pub use selection::{DropAction, SelectMode, TextRange};
+pub use text::search::{Direction, Search, SearchError, SearchOptions};
 pub use text::{Boundary, Movement, Position};
 
 use std::collections::HashMap;

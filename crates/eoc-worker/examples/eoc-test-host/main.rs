@@ -1,5 +1,6 @@
 #![deny(unsafe_code)]
 
+mod access;
 #[allow(unsafe_code)]
 #[path = "../../tests/common/mod.rs"]
 mod common;
@@ -82,6 +83,9 @@ const RUNS: &[(&str, Replay)] = &[
         history::typing_history(case)
     }),
     ("sdk.atomic_batch", |_, case| history::atomic_batch(case)),
+    ("sdk.regex_batch", |_, case| access::regex_batch(case)),
+    ("sdk.accessibility", |_, case| access::accessibility(case)),
+    ("sdk.picture_crop", |_, case| access::picture_crop(case)),
     ("sdk.selection", |_, _| sdk::selection()),
     ("sdk.style_history", |_, case| sdk::style_history(case)),
     ("sdk.clipboard", |_, case| sdk::clipboard(case)),

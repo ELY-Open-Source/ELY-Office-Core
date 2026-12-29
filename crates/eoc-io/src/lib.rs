@@ -169,6 +169,13 @@ impl Package {
         }
         let after = snapshot.model();
         after.check_save()?;
+        if self.input.app() != DocumentApp::Doc {
+            for &id in after.order() {
+                if !after.text_formats(id)?.is_empty() {
+                    return Err(Error::Unrepresentable);
+                }
+            }
+        }
         if after.has_styles() {
             return Err(Error::Unrepresentable);
         }

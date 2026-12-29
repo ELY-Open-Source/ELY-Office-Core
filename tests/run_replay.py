@@ -98,6 +98,7 @@ def check(host, worker):
                 "process.instance_isolation", "process.instance_batch",
                 "host.start.takeover", "sdk.composition", "sdk.grapheme_paste",
                 "sdk.pointer_ime", "sdk.paint_drag", "sdk.typing_history", "sdk.atomic_batch",
+                "sdk.regex_batch", "sdk.accessibility", "sdk.picture_crop",
                 "sdk.cpu_tiles", "sdk.frozen_rtl",
                 "host.paint.seams", "host.paint.frozen_rtl", "host.start.negotiate", "op.edit.undo",
                 "delta.track.goto", "authoring.sdk.path", "authoring.desktop.path"):

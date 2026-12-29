@@ -1,0 +1,654 @@
+use std::num::NonZeroU32;
+
+use eoc_model::{Alignment, Format, Model, ParagraphFormat, TextFormat};
+use roxmltree::Node;
+
+use super::{
+    SPACE, Segment, collect, model_text, prefix, preserves_space, runs, whitespace, wrapper,
+    xml_space,
+};
+use crate::xml::{self, Edits};
+use crate::{Conformance, Error, MAX_EXPANDED_BYTES, Result};
+
+pub(super) fn paragraph(p: Node<'_, '_>, w: &str) -> ParagraphFormat {
+    let Some(pr) = xml::children(p).find(|n| n.has_tag_name((w, "pPr"))) else {
+        return ParagraphFormat::default();
+    };
+    let value = |name: &str| {
+        xml::children(pr)
+            .find(|n| n.has_tag_name((w, name)))
+            .and_then(|n| n.attribute((w, "val")))
+    };
+    let heading_level = value("outlineLvl")
+        .and_then(|v| v.trim_ascii().parse::<u32>().ok())
+        .filter(|&n| n < 9)
+        .and_then(|n| NonZeroU32::new(n + 1));
+    let alignment = match value("jc") {
+        Some("start" | "left") => Some(Alignment::Start),
+        Some("end" | "right") => Some(Alignment::End),
+        Some("center") => Some(Alignment::Center),
+        Some("both") => Some(Alignment::Justify),
+        _ => None,
+    };
+    ParagraphFormat {
+        heading_level,
+        alignment,
+    }
+}
+
+fn raw<'a>(node: Node<'a, '_>) -> &'a str {
+    &node.document().input_text()[node.range()]
+}
+
+fn unique<'a, 'i>(parent: Node<'a, 'i>, w: &str, name: &str) -> Result<Option<Node<'a, 'i>>> {
+    let mut matches = parent.children().filter(|n| n.has_tag_name((w, name)));
+    let first = matches.next();
+    if matches.next().is_some() {
+        return Err(Error::Unrepresentable);
+    }
+    Ok(first)
+}
+
+fn attr_prefix(parent: Node<'_, '_>, w: &str) -> (String, String) {
+    if let Some(name) = parent
+        .namespaces()
+        .filter(|ns| ns.uri() == w)
+        .find_map(|ns| ns.name())
+    {
+        return (name.to_owned(), String::new());
+    }
+    let mut name = "w".to_owned();
+    let mut index = 0;
+    while parent.lookup_namespace_uri(Some(&name)).is_some() {
+        index += 1;
+        name = format!("w{index}");
+    }
+    let declaration = format!(r#" xmlns:{name}="{w}""#);
+    (name, declaration)
+}
+
+struct Property {
+    name: &'static str,
+    value: Option<String>,
+}
+
+impl Property {
+    fn set(name: &'static str, value: impl Into<String>) -> Self {
+        Self {
+            name,
+            value: Some(value.into()),
+        }
+    }
+
+    fn keys(&self) -> &'static [&'static str] {
+        match self.name {
+            "rFonts" => &["ascii", "hAnsi", "eastAsia", "cs"],
+            _ => &["val"],
+        }
+    }
+
+    fn conflicts(&self) -> &'static [&'static str] {
+        match self.name {
+            "rFonts" => &[
+                "asciiTheme",
+                "hAnsiTheme",
+                "eastAsiaTheme",
+                "cstheme",
+                "csTheme",
+            ],
+            "color" => &["themeColor", "themeTint", "themeShade"],
+            _ => &[],
+        }
+    }
+
+    fn same(&self, old: Option<&str>, value: &str) -> bool {
+        match self.name {
+            "b" | "bCs" | "i" | "iCs" => match old {
+                Some("1" | "true" | "on") | None => value == "1",
+                Some("0" | "false" | "off") => value == "0",
+                _ => false,
+            },
+            "color" => old.is_some_and(|s| s.eq_ignore_ascii_case(value)),
+            "sz" | "szCs" => {
+                old.and_then(|s| s.trim_ascii().parse::<u32>().ok()) == value.parse::<u32>().ok()
+            }
+            _ => old == Some(value),
+        }
+    }
+
+    fn update(&self, node: Node<'_, '_>, w: &str, edits: &mut Edits) -> Result<()> {
+        if !node.children().all(whitespace) {
+            return Err(Error::Unrepresentable);
+        }
+        let Some(value) = &self.value else {
+            if node
+                .attributes()
+                .any(|a| a.namespace() != Some(w) || a.name() != "val")
+            {
+                return Err(Error::Unrepresentable);
+            }
+            edits.replace(node.range(), String::new());
+            return Ok(());
+        };
+        let (name, declaration) = attr_prefix(node, w);
+        let mut add = String::new();
+        for &key in self.keys() {
+            let attr = node.attribute_node((w, key));
+            if self.same(attr.as_ref().map(|a| a.value()), value) {
+                continue;
+            }
+            let escaped = xml::escape(value)?;
+            if let Some(attr) = attr {
+                edits.replace(attr.range_value(), escaped);
+            } else {
+                add.push_str(&format!(r#" {name}:{key}="{escaped}""#));
+            }
+        }
+        if !add.is_empty() {
+            let end = raw(node)
+                .find(|c| xml_space(c) || c == '/' || c == '>')
+                .ok_or(Error::InvalidXml)?;
+            let at = node.range().start + end;
+            edits.replace(at..at, declaration + &add);
+        }
+        for &key in self.conflicts() {
+            if let Some(attr) = node.attribute_node((w, key)) {
+                edits.replace(attr.range(), String::new());
+            }
+        }
+        Ok(())
+    }
+
+    fn create(&self, parent: Node<'_, '_>, w: &str) -> Result<String> {
+        let value = xml::escape(self.value.as_deref().ok_or(Error::Unrepresentable)?)?;
+        let (name, declaration) = attr_prefix(parent, w);
+        let mut result = format!("<{}{}{declaration}", prefix(parent, w)?, self.name);
+        for &key in self.keys() {
+            result.push_str(&format!(r#" {name}:{key}="{value}""#));
+        }
+        result.push_str("/>");
+        Ok(result)
+    }
+}
+
+// Insert missing properties in schema order without moving existing children.
+const PARAGRAPH_ORDER: &[&str] = &[
+    "jc",
+    "textDirection",
+    "textAlignment",
+    "textboxTightWrap",
+    "outlineLvl",
+    "divId",
+    "cnfStyle",
+    "rPr",
+    "sectPr",
+    "pPrChange",
+];
+const RUN_ORDER: &[&str] = &[
+    "rFonts",
+    "b",
+    "bCs",
+    "i",
+    "iCs",
+    "caps",
+    "smallCaps",
+    "strike",
+    "dstrike",
+    "outline",
+    "shadow",
+    "emboss",
+    "imprint",
+    "noProof",
+    "snapToGrid",
+    "vanish",
+    "webHidden",
+    "color",
+    "spacing",
+    "w",
+    "kern",
+    "position",
+    "sz",
+    "szCs",
+    "highlight",
+    "u",
+    "effect",
+    "bdr",
+    "shd",
+    "fitText",
+    "vertAlign",
+    "rtl",
+    "cs",
+    "em",
+    "lang",
+    "eastAsianLayout",
+    "specVanish",
+    "oMath",
+    "rPrChange",
+];
+
+fn render(
+    parent: Node<'_, '_>,
+    existing: Option<Node<'_, '_>>,
+    w: &str,
+    name: &str,
+    properties: &[Property],
+) -> Result<String> {
+    let mut tail = String::new();
+    let mut edits = Edits::default();
+    let order = if name == "pPr" {
+        PARAGRAPH_ORDER
+    } else {
+        RUN_ORDER
+    };
+    for property in properties {
+        if let Some(pr) = existing {
+            if let Some(child) = unique(pr, w, property.name)? {
+                property.update(child, w, &mut edits)?;
+                continue;
+            }
+            let pos = order
+                .iter()
+                .position(|&s| s == property.name)
+                .ok_or(Error::Unrepresentable)?;
+            let next = pr.children().find(|n| {
+                n.tag_name().namespace() == Some(w)
+                    && order[pos + 1..].contains(&n.tag_name().name())
+            });
+            if let Some(next) = next {
+                let at = next.range().start;
+                edits.replace(at..at, property.create(pr, w)?);
+                continue;
+            }
+        }
+        tail.push_str(&property.create(existing.unwrap_or(parent), w)?);
+    }
+    if let Some(pr) = existing {
+        if !tail.is_empty() {
+            edits.append(pr, tail)?;
+        }
+        edits.apply_node(pr)
+    } else {
+        let prefix = prefix(parent, w)?;
+        Ok(format!("<{prefix}{name}>{tail}</{prefix}{name}>"))
+    }
+}
+
+fn patch_paragraph(
+    p: Node<'_, '_>,
+    w: &str,
+    old: ParagraphFormat,
+    new: ParagraphFormat,
+    edits: &mut Edits,
+) -> Result<()> {
+    let mut changes = Vec::new();
+    if old.alignment != new.alignment {
+        let value = new.alignment.map(|v| {
+            match v {
+                Alignment::Start => "start",
+                Alignment::End => "end",
+                Alignment::Center => "center",
+                Alignment::Justify => "both",
+            }
+            .to_owned()
+        });
+        changes.push(Property { name: "jc", value });
+    }
+    if old.heading_level != new.heading_level {
+        if new.heading_level.is_some_and(|level| level.get() > 9) {
+            return Err(Error::Unrepresentable);
+        }
+        changes.push(Property {
+            name: "outlineLvl",
+            value: new.heading_level.map(|level| (level.get() - 1).to_string()),
+        });
+    }
+    let existing = unique(p, w, "pPr")?;
+    let updated = render(p, existing, w, "pPr", &changes)?;
+    if let Some(pr) = existing {
+        edits.replace(pr.range(), updated);
+    } else if let Some(first) = p.first_child() {
+        let at = first.range().start;
+        edits.replace(at..at, updated);
+    } else {
+        edits.append(p, updated)?;
+    }
+    Ok(())
+}
+
+fn run_properties(format: &Format) -> Result<Vec<Property>> {
+    let mut changes = Vec::new();
+    if let Some(family) = &format.font_family {
+        if family.trim().is_empty() || family.contains(['\t', '\n', '\r']) {
+            return Err(Error::Unrepresentable);
+        }
+        changes.push(Property::set("rFonts", family));
+    }
+    for (value, names) in [(format.bold, ["b", "bCs"]), (format.italic, ["i", "iCs"])] {
+        if let Some(value) = value {
+            for name in names {
+                changes.push(Property::set(name, if value { "1" } else { "0" }));
+            }
+        }
+    }
+    if let Some([r, g, b]) = format.color_rgb {
+        changes.push(Property::set("color", format!("{r:02X}{g:02X}{b:02X}")));
+    }
+    if let Some(size) = format.font_size_hundredths_pt {
+        let half_points = size.get() / 50;
+        if !size.get().is_multiple_of(50) || !(2..=3277).contains(&half_points) {
+            return Err(Error::Unrepresentable);
+        }
+        for name in ["sz", "szCs"] {
+            changes.push(Property::set(name, half_points.to_string()));
+        }
+    }
+    Ok(changes)
+}
+
+fn shell<'a>(node: Node<'a, '_>) -> Result<(&'a str, &'a str)> {
+    let source = node.document().input_text();
+    let first = node.first_child().ok_or(Error::Unrepresentable)?;
+    let last = node.last_child().ok_or(Error::Unrepresentable)?;
+    Ok((
+        &source[node.range().start..first.range().start],
+        &source[last.range().end..node.range().end],
+    ))
+}
+
+fn space_header(node: Node<'_, '_>, header: &str) -> Result<String> {
+    let mut edits = Edits::default();
+    if let Some(space) = node.attribute_node(SPACE) {
+        let range = space.range_value();
+        let base = node.range().start;
+        edits.replace(range.start - base..range.end - base, "preserve".into());
+    } else {
+        let at = header.len() - 1;
+        edits.replace(at..at, r#" xml:space="preserve""#.into());
+    }
+    edits.apply(header)
+}
+
+fn charge(budget: &mut usize, count: usize) -> Result<()> {
+    *budget = budget.checked_sub(count).ok_or(Error::Limit)?;
+    Ok(())
+}
+
+struct Split {
+    at: usize,
+    properties: String,
+}
+
+fn split_text(
+    segment: &Segment<'_, '_>,
+    splits: &[Split],
+    restart: &str,
+    budget: &mut usize,
+) -> Result<String> {
+    let node = segment.node;
+    let child = node
+        .first_child()
+        .filter(Node::is_text)
+        .ok_or(Error::Unrepresentable)?;
+    let (header, footer) = shell(node)?;
+    let input = raw(child);
+    if node.last_child() != Some(child) || input.contains('<') || !footer.starts_with("</") {
+        return Err(Error::Unrepresentable);
+    }
+    let decoded = child.text().ok_or(Error::InvalidXml)?;
+    let preserve = preserves_space(node)?;
+    let visible = if preserve {
+        decoded
+    } else {
+        decoded.trim_matches(xml_space)
+    };
+    if visible.len() != segment.bytes.len() {
+        return Err(Error::Unrepresentable);
+    }
+    let margin = decoded.find(visible).ok_or(Error::Unrepresentable)?;
+    let mut offset = runs::raw_offset(input, decoded, margin).ok_or(Error::Unrepresentable)?;
+    let mut start = 0;
+    let mut output = String::new();
+    let spaced = if preserve {
+        String::new()
+    } else {
+        space_header(node, header)?
+    };
+    for index in 0..=splits.len() {
+        let end = splits
+            .get(index)
+            .map_or(visible.len(), |split| split.at - segment.bytes.start);
+        let part = visible.get(start..end).ok_or(Error::Unrepresentable)?;
+        let len =
+            runs::raw_offset(&input[offset..], part, part.len()).ok_or(Error::Unrepresentable)?;
+        let next = offset + len;
+        let exposed = !preserve && (part.starts_with(xml_space) || part.ends_with(xml_space));
+        let mut push = |open: &str, body: &str| -> Result<()> {
+            charge(budget, open.len() + body.len() + footer.len())?;
+            output.push_str(open);
+            output.push_str(body);
+            output.push_str(footer);
+            Ok(())
+        };
+        // Keep discarded margins separate when a split exposes a visible space.
+        if exposed && start == 0 && offset != 0 {
+            push(header, &input[..offset])?;
+        }
+        let left = if !exposed && start == 0 { 0 } else { offset };
+        let right = if !exposed && end == visible.len() {
+            input.len()
+        } else {
+            next
+        };
+        push(if exposed { &spaced } else { header }, &input[left..right])?;
+        if exposed && end == visible.len() && next < input.len() {
+            push(header, &input[next..])?;
+        }
+        if let Some(split) = splits.get(index) {
+            charge(budget, restart.len())?;
+            output.push_str(restart);
+            output.push_str(&split.properties);
+        }
+        offset = next;
+        start = end;
+    }
+    Ok(output)
+}
+
+fn patch_run(
+    run: Node<'_, '_>,
+    w: &str,
+    segments: &[Segment<'_, '_>],
+    formats: &[TextFormat],
+    budget: &mut usize,
+    edits: &mut Edits,
+) -> Result<()> {
+    let pr = unique(run, w, "rPr")?;
+    if pr.is_some() && pr != run.first_element_child()
+        || !run
+            .children()
+            .all(|n| Some(n) == pr || n.has_tag_name((w, "t")) || super::simple_content(n, w))
+    {
+        return Err(Error::Unrepresentable);
+    }
+    let start = segments[0].bytes.start;
+    let end = segments[segments.len() - 1].bytes.end;
+    let original = pr.map_or("", raw);
+    let mut splits: Vec<Split> = Vec::new();
+    let mut transition = |at, properties: &str| -> Result<()> {
+        let previous = splits.last().map_or(original, |s| s.properties.as_str());
+        if previous != properties {
+            charge(budget, properties.len())?;
+            splits.push(Split {
+                at,
+                properties: properties.to_owned(),
+            });
+        }
+        Ok(())
+    };
+    let mut cursor = start;
+    for span in formats {
+        if cursor < span.bytes.start {
+            transition(cursor, original)?;
+        }
+        let changes = run_properties(&span.format)?;
+        let next = render(run, pr, w, "rPr", &changes)?;
+        transition(span.bytes.start.max(start), &next)?;
+        cursor = span.bytes.end.min(end);
+    }
+    if cursor < end {
+        transition(cursor, original)?;
+    }
+    let mut splits = splits.as_slice();
+    if let Some(first) = splits.first().filter(|s| s.at == start) {
+        let at = run
+            .first_child()
+            .ok_or(Error::Unrepresentable)?
+            .range()
+            .start;
+        edits.replace(pr.map_or(at..at, |n| n.range()), first.properties.clone());
+        splits = &splits[1..];
+    }
+    if splits.is_empty() {
+        return Ok(());
+    }
+    if run.descendants().any(|n| {
+        n.attributes().any(|a| {
+            matches!(
+                a.name(),
+                "id" | "ref" | "href" | "link" | "embed" | "target"
+            )
+        })
+    }) {
+        return Err(Error::Unrepresentable);
+    }
+    let (header, footer) = shell(run)?;
+    let restart = format!("{footer}{header}");
+    for segment in segments {
+        if segment.bytes.is_empty() {
+            continue;
+        }
+        if let Some(first) = splits.first().filter(|s| s.at == segment.bytes.start) {
+            let at = segment.node.range().start;
+            charge(budget, restart.len())?;
+            edits.replace(at..at, format!("{restart}{}", first.properties));
+            splits = &splits[1..];
+        }
+        let count = splits.partition_point(|s| s.at < segment.bytes.end);
+        if count > 0 {
+            if !segment.node.has_tag_name((w, "t")) {
+                return Err(Error::Unrepresentable);
+            }
+            let fragment = split_text(segment, &splits[..count], &restart, budget)?;
+            edits.replace(segment.node.range(), fragment);
+            splits = &splits[count..];
+        }
+    }
+    if !splits.is_empty() {
+        return Err(Error::Unrepresentable);
+    }
+    Ok(())
+}
+
+fn patch_text(
+    p: Node<'_, '_>,
+    w: &str,
+    text: &str,
+    formats: &[TextFormat],
+    budget: &mut usize,
+    edits: &mut Edits,
+) -> Result<()> {
+    let paragraph = collect(p, w)?;
+    if paragraph.text != text || formats.last().is_some_and(|f| f.bytes.end > text.len()) {
+        return Err(Error::Unrepresentable);
+    }
+    for group in paragraph
+        .segments
+        .chunk_by(|a, b| a.node.parent_element() == b.node.parent_element())
+    {
+        let start = group[0].bytes.start;
+        let end = group[group.len() - 1].bytes.end;
+        if start == end {
+            continue;
+        }
+        let first = formats.partition_point(|f| f.bytes.end <= start);
+        let last = formats.partition_point(|f| f.bytes.start < end);
+        if first == last {
+            continue;
+        }
+        let run = group[0].node.parent_element().ok_or(Error::InvalidXml)?;
+        let parent = run.parent_element().ok_or(Error::InvalidXml)?;
+        if !run.has_tag_name((w, "r"))
+            || !(parent == p
+                || (parent.has_tag_name((w, "hyperlink")) && parent.parent_element() == Some(p)))
+        {
+            return Err(Error::Unrepresentable);
+        }
+        patch_run(run, w, group, &formats[first..last], budget, edits)?;
+    }
+    Ok(())
+}
+
+// Formatting ranges refer to the text after all replacements, including inserted runs.
+pub(super) fn write(source: &str, class: Conformance, model: &Model) -> Result<String> {
+    let document = xml::parse(source)?;
+    let body = super::body(document.root_element(), class)?;
+    let w = class.word();
+    let mut paragraphs = super::blocks(body, w).filter(|n| n.has_tag_name((w, "p")));
+    let fields = runs::fields(body, w);
+    let mut edits = Edits::default();
+    let mut budget = MAX_EXPANDED_BYTES;
+    for &id in model.order() {
+        let p = paragraphs.next().ok_or(Error::Unrepresentable)?;
+        let old = paragraph(p, w);
+        let new = model.paragraph_format(id)?;
+        let formats = model.text_formats(id)?;
+        if old == new && formats.is_empty() {
+            continue;
+        }
+        let index = fields.partition_point(|range| range.end <= p.range().start);
+        if fields
+            .get(index)
+            .is_some_and(|range| range.start < p.range().end)
+            || p.ancestors().any(wrapper)
+            || p.descendants().any(|n| {
+                wrapper(n)
+                    || n.tag_name().namespace() == Some(w)
+                        && matches!(
+                            n.tag_name().name(),
+                            "fldSimple"
+                                | "fldChar"
+                                | "instrText"
+                                | "delInstrText"
+                                | "ins"
+                                | "del"
+                                | "moveTo"
+                                | "moveFrom"
+                                | "pPrChange"
+                                | "rPrChange"
+                        )
+            })
+        {
+            return Err(Error::Unrepresentable);
+        }
+        if old != new {
+            patch_paragraph(p, w, old, new, &mut edits)?;
+        }
+        if !formats.is_empty() {
+            patch_text(
+                p,
+                w,
+                model_text(model, id)?,
+                formats,
+                &mut budget,
+                &mut edits,
+            )?;
+        }
+    }
+    if paragraphs.next().is_some() {
+        return Err(Error::Unrepresentable);
+    }
+    edits.apply(source)
+}
+
+#[cfg(test)]
+mod tests;
