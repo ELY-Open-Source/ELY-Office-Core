@@ -451,14 +451,14 @@ pub fn chart_query(case: &Case) -> Outcome {
         row_count: 2,
         column_count: 1,
     };
-    let chart = Object::Chart(Chart {
-        title: case.input["title"].as_str().ok_or_else(invalid)?.into(),
-        series: vec![Series {
-            name: case.input["series"].as_str().ok_or_else(invalid)?.into(),
-            kind: ChartKind::Line,
-            values: range,
-        }],
-    });
+    let chart = Object::Chart(Chart::new(
+        case.input["title"].as_str().ok_or_else(invalid)?.into(),
+        vec![Series::new(
+            case.input["series"].as_str().ok_or_else(invalid)?.into(),
+            ChartKind::Line,
+            range,
+        )],
+    ));
     let id = model.insert(chart.clone())?;
     let mut session = Session::default();
     let key = session.add_document(model, None)?;
@@ -487,11 +487,21 @@ pub fn chart_query(case: &Case) -> Outcome {
         },
         "remove_source",
     )?;
-    let next = Object::Table(values(pair(&case.input["update"])?)?);
+    let update = pair(&case.input["update"])?;
+    let next = Object::Table(values(update)?);
     let changed = doc.edit(initial.version(), |tx| tx.replace(source, next.clone()))?;
     let updated = session.bind_view(&peer)?;
+    let before = initial.chart_data(id)?;
+    let after = updated.snapshot().chart_data(id)?;
     check(
-        changed.changes().invalidated.contains(&id)
+        before.version == initial.version()
+            && after.version == changed.version()
+            && before.series.len() == 1
+            && after.series.len() == 1
+            && before.series[0].values == cells.map(|n| Some(f64::from(n)))
+            && after.series[0].values == update.map(|n| Some(f64::from(n)))
+            && after.series[0].name == case.input["series"]
+            && changed.changes().invalidated.contains(&id)
             && changed.changes().cells.contains(&CellAddress {
                 table: source,
                 row: 1,

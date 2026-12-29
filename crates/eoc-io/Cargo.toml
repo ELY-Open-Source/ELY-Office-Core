@@ -12,6 +12,7 @@ eoc-model = { path = "../eoc-model" }
 cfb.workspace = true
 msoffice-crypto.workspace = true
 odf-crypto.workspace = true
+quick-xml.workspace = true
 roxmltree.workspace = true
 zeroize.workspace = true
 serde.workspace = true

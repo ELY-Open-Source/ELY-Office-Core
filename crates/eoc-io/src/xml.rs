@@ -11,16 +11,80 @@ use roxmltree::{Document, Node, ParsingOptions};
 
 use crate::{Error, MAX_EXPANDED_BYTES, Result};
 
+const MAX_DEPTH: usize = 256;
+
+pub(super) fn check_depth(text: &str) -> Result<usize> {
+    use quick_xml::{Reader, events::Event};
+
+    let mut reader = Reader::from_str(text);
+    let mut depth = 0usize;
+    let mut peak = 0usize;
+    loop {
+        let event = reader.read_event().map_err(|_| {
+            eprintln!("stage=xml_scan offset={}", reader.error_position());
+            Error::InvalidXml
+        })?;
+        match event {
+            Event::Start(_) | Event::Empty(_) if depth == MAX_DEPTH => {
+                eprintln!(
+                    "stage=xml_depth offset={} limit={MAX_DEPTH}",
+                    reader.buffer_position()
+                );
+                return Err(Error::Limit);
+            }
+            Event::Start(_) => {
+                depth += 1;
+                peak = peak.max(depth);
+            }
+            Event::Empty(_) => peak = peak.max(depth + 1),
+            Event::End(_) => depth = depth.checked_sub(1).ok_or(Error::InvalidXml)?,
+            Event::DocType(_) => return Err(Error::InvalidXml),
+            Event::Eof => {
+                return if depth == 0 {
+                    Ok(peak)
+                } else {
+                    Err(Error::InvalidXml)
+                };
+            }
+            _ => {}
+        }
+    }
+}
+
 pub(crate) fn parse(text: &str) -> Result<Document<'_>> {
     if text.len() > MAX_EXPANDED_BYTES {
         return Err(Error::Limit);
     }
-    let options = ParsingOptions {
-        allow_dtd: false,
-        nodes_limit: 2_000_000,
-        ..ParsingOptions::default()
+    let depth = check_depth(text)?;
+    let parse = || {
+        Document::parse_with_options(
+            text,
+            ParsingOptions {
+                allow_dtd: false,
+                nodes_limit: 2_000_000,
+                ..ParsingOptions::default()
+            },
+        )
     };
-    let doc = Document::parse_with_options(text, options).map_err(|error| {
+    // roxmltree recurses on each open element; deep matrices use a bounded parse stack.
+    let parsed = if depth <= 64 {
+        parse()
+    } else {
+        std::thread::scope(|scope| -> Result<_> {
+            let task = std::thread::Builder::new()
+                .stack_size(8 * 1024 * 1024)
+                .spawn_scoped(scope, parse)
+                .map_err(|error| {
+                    eprintln!("stage=xml_parser_start depth={depth} error={error}");
+                    Error::Io(error.kind())
+                })?;
+            match task.join() {
+                Ok(doc) => Ok(doc),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        })?
+    };
+    let doc = parsed.map_err(|error| {
         use roxmltree::Error::*;
         let pos = error.pos();
         eprintln!("stage=xml row={} column={}", pos.row, pos.col);
@@ -187,6 +251,32 @@ impl Edits {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn depth_is_checked_on_elements_before_the_recursive_dom_pass() -> Result<()> {
+        let xml = |n: usize| {
+            format!(
+                "{}<b x='&amp;>'><![CDATA[<a>]]><!-- </a> --></b>{}",
+                "<a>".repeat(n),
+                "</a>".repeat(n)
+            )
+        };
+        let boundary = xml(MAX_DEPTH - 1);
+        assert_eq!(
+            parse(&boundary)?
+                .descendants()
+                .filter(Node::is_element)
+                .count(),
+            MAX_DEPTH
+        );
+        assert!(matches!(parse(&xml(MAX_DEPTH)), Err(Error::Limit)));
+        assert!(matches!(
+            parse(&"<a>".repeat(MAX_DEPTH + 1)),
+            Err(Error::Limit)
+        ));
+        assert!(matches!(parse("<!DOCTYPE x><x/>"), Err(Error::InvalidXml)));
+        Ok(())
+    }
 
     #[test]
     fn patch_keeps_qualified_names_quotes_and_unrelated_bytes() -> Result<()> {

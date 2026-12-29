@@ -22,7 +22,9 @@
 - 文字直接格式用 `set_text_format`，段落用 `set_paragraph_format`。核对 DOCX 与 ODT 的 XML、重开结果和未选文字。图片用 `Shape::Picture`，`PictureData` 保存源字节与像素尺寸，`Crop` 单独保存四边裁剪比例。用同一对象 ID 替换或裁剪。
 - 用 `Session::semantics` 读取当前视图的读序、焦点、边界和动作。传本帧的显示列表和布局矩形。按 `SemanticId` 关联父子节点，区分缓存与当前计算结果。用 `focus_target` 聚焦，选择和替换走原有视图接口。
 - Rust SDK `eoc` 管理会话、视图和资源版本。选区、焦点和输入法留在视图。宿主文件和凭据按会话借用。加密包为后续加密输出持有独立凭据，最后一个共享包释放时用 `zeroize` 清零该副本。视图、导出与后台任务用同一组快照、资源版本和布局参数。
-- [`eoc-io`](crates/eoc-io/) 读写 OOXML 和 ODF。使用 `zip` 9.8.2 的 Stored 与 Deflate 和 `roxmltree` 0.21.1 的原文范围。禁用 DTD。随产物保留[第三方许可与声明](licenses/)。文档坐标换算常量由 `eoc-model` 统一提供。
+- [`eoc-io`](crates/eoc-io/) 读写 OOXML 和 ODF。使用 `zip` 9.8.2 的 Stored 与 Deflate、`quick-xml` 0.41.0 的深度预检和 `roxmltree` 0.21.1 的原文范围。禁用 DTD。XML 最多嵌套 256 层。超过 64 层时在有界栈中解析，错误直接返回。随产物保留[第三方许可与声明](licenses/)。文档坐标换算常量由 `eoc-model` 统一提供。
+- 图表用 `Snapshot::chart_data` 取得同版源数据，未确认的公式不能用于绘制或编码。用 `Session::open_embedded_chart` 绑定 OOXML 图表、关系和工作簿。用 `encode_embedded_chart` 一次生成 XML 与工作簿，不能分开保存。坐标轴按物理 x、y 排列。横条图的 x 轴是数值轴。
+- 批注用 `Session::insert_comment`，正文绑定字节区间，备注绑定单元格，演示绑定页 ID 和 EMU 坐标。各应用按原格式保留锚点，不支持的输出须拒绝。
 - 用 `Session::create` 新建，用 `open` 借用文件或 `open_bytes` 读取内存包。用 `input` 查询输入类型和格式。模板不绑定原件。含宏文档只读。用 `encode` 从同一文档的快照生成原格式字节。原件编码要求绑定来源。编码不写文件，不更新保存点。文件提交由宿主或 CLI 的存储层负责。
 - 原路径保存用 `Session::prepare_save`。返回 `SavePlan::Unchanged` 时保持原件和时间不变。`SaveTarget::NewFile` 强制编码。跨格式用 `plan_conversion` 核对快照与差异，默认调用 `encode`。仅在用户确认该计划后用 `encode_confirmed` 写到新文件。
 - 外链按原始来源、所在部件和引用编号分开。用 `Session::external_links` 读指定快照，`cache=None` 表示未解析。宿主取得用户授权后调用 `authorize_external`。来源变更只调 `notify_changed`。授权更新用 `update` 传预期版本和宿主提供的内容，内核不访问 URI。显示缓存以同一快照的 `ExternalLink` 为准。字段与表格的源对象在重开后反映写回值。
@@ -43,6 +45,7 @@
 - 进程内 SDK 不启动服务。进程隔离用 `eoc_worker::Worker::start` 启动同一构建的 `eoc-worker`。首次握手使用继承的专用通道。禁止把访问令牌写入参数、环境或日志。Windows 用本机命名管道，Unix 用匿名套接字对。系统随机源用 `getrandom`。系统接口分别用 `windows-sys` 和 `libc`。随产物保留[对应许可](licenses/)。
 - 需要登录预启动时，同一宿主会话共享一个 `eoc_worker::IdlePool`。宿主提供物理内存字节数、已装应用与最近使用记录。低于 4 GiB 不预留，4 至 8 GiB 只给最近使用的已装应用，超过 8 GiB 每款已装应用至多一个。独立包不写登录项。
 - 宿主在后台运行 `login` 和 `first_screen` 返回的 `IdleStart`。打开时直接调用 `open`。首屏可用后通知一次。空闲进程降低调度优先级，自检通过后才可接管。活动进程退出用 `shutdown`，不放回池中。内存压力、注销、升级和卸载调用 `reclaim`。压力解除后调用 `clear_pressure`。升级后按新构建重新初始化。
+- 用 `BoundSnapshot::layout_equation` 和 `render::chart::layout` 排版。命中与绘制复用同一结果。数学子树用 `Transaction::replace_equation_part` 按命中路径替换。OMML、MathML 和 OOXML、ODF 图表部件的读写入口在 `eoc_io::math` 与 `eoc_io::chart`。
 - 绘图沿用 `Drawing`、`Shape` 和对象 ID。用 `set_drawing_style` 编辑填充、线条、透明度、阴影、翻转和局部裁剪。按模型顺序提交 `Draw`。组合只提交外层对象，子对象按成员顺序绘制。文字框和含文字的 SVG 用 `Session::frame_with_fonts`，显式传入当前文档的字体集合。
 - 图片用 `eoc::render::picture_data` 从原字节核对格式和尺寸。`Draw::PicturePage` 按零起点选 TIFF 页。每帧检查 `DisplayList::notices`，宿主按对象显示 `PageSubset` 的当前页和总页数，页号从 1 起。保存时保留原图所有目录。DOCX、ODT、PPTX、ODP 沿用包内关系，换图分离共享资源，不能解引用外部地址。
 - CPU 路径和字形轮廓用 `tiny-skia` 0.12.0。SVG 用 `resvg` 0.51.0，禁脚本和外部加载。位图用 `image` 0.25.10、`png` 0.18.1、`gif` 0.14.2 和 `tiff` 0.11.3。单幅 RGBA8 和单帧绘图纹理各限 256 MiB。随产物保留[许可和声明](licenses/)。

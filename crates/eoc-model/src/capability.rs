@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use crate::{
     CellAddress, ChangeSet, Diagnostic, DiagnosticKind, Location, Model, ModelError, Object,
-    ObjectId, Relation,
+    ObjectId,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -223,9 +223,13 @@ impl Model {
                 }
             }
             for relation in entry.object.relations() {
-                if let Relation::Series { values, .. } = relation {
+                if let Some(values) = relation.data_range() {
                     if let Some(issues) = self.issues.get(&Some(values.table)) {
                         for issue in issues {
+                            // A chart reads a formula result. Its cell still guards direct writes.
+                            if issue.formula_output {
+                                continue;
+                            }
                             if matches!(issue.location, Location::Cells(area) if !self.ranges_overlap(area, values))
                             {
                                 continue;
@@ -263,6 +267,16 @@ impl Model {
         };
         if let Some(d) = before.into_iter().chain(next).max_by_key(|d| d.level) {
             return Err(d.error());
+        }
+        // Comment overlays must respect the target's protection without invalidating calculations.
+        for model in [self, after] {
+            if !model.issues.is_empty() {
+                for key in &changes.comments {
+                    if let Some(comment) = model.comments.by_id.get(key) {
+                        comment.target.check_permission(model)?;
+                    }
+                }
+            }
         }
         Ok(())
     }

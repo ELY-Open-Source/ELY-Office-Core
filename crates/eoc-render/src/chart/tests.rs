@@ -1,0 +1,581 @@
+use super::*;
+use eoc_model::{
+    CalculatedValue, Cell, CellAddress, CellRange, DataLabels, Document, Format, LegendPosition,
+    Model, Series, Style, Table, Trendline,
+};
+
+const LATN: &[u8] = include_bytes!("../../../../tests/fixtures/fonts/Latn/font.ttf");
+const VALUES: [[&str; 4]; 4] = [
+    ["1", "2", "200", "x"],
+    ["2", "5", "300", "y"],
+    ["4", "3", "600", "z"],
+    ["8", "8", "100", "n"],
+];
+
+fn fonts() -> Fonts {
+    let mut fonts = Fonts::default();
+    fonts.add_embedded(LATN.into()).unwrap();
+    fonts
+}
+
+fn table(values: [[&str; 4]; 4]) -> Object {
+    let mut table = Table::new(4, 4).unwrap();
+    for (row, cells) in values.iter().enumerate() {
+        for (col, text) in cells.iter().enumerate() {
+            table
+                .set(
+                    row as u32,
+                    col as u32,
+                    Cell {
+                        text: text.to_string(),
+                        ..Cell::default()
+                    },
+                )
+                .unwrap();
+        }
+    }
+    Object::Table(table)
+}
+
+fn range(table: ObjectId, first_column: u32) -> CellRange {
+    CellRange {
+        table,
+        first_row: 0,
+        first_column,
+        row_count: 4,
+        column_count: 1,
+    }
+}
+
+fn document(
+    values: [[&str; 4]; 4],
+    kind: ChartKind,
+    setup: impl FnOnce(&mut Chart, ObjectId),
+) -> (Document, ObjectId, ObjectId) {
+    let mut model = Model::default();
+    let source = model.insert(table(values)).unwrap();
+    let mut series = Series::new("a".into(), kind, range(source, 1));
+    series.categories = Some(range(
+        source,
+        if kind == ChartKind::Scatter { 0 } else { 3 },
+    ));
+    let mut chart = Chart::new("x+y".into(), vec![series]);
+    setup(&mut chart, source);
+    let id = model.insert(Object::Chart(chart)).unwrap();
+    (Document::new(model).unwrap(), id, source)
+}
+
+fn draw(doc: &Document, id: ObjectId) -> Result<ChartLayout> {
+    layout(
+        &doc.snapshot()?,
+        id,
+        &mut fonts(),
+        &TextStyle::default(),
+        680,
+        416,
+    )
+}
+
+fn pixel(image: &ImagePage, p: Point) -> [u8; 4] {
+    image.rgba.as_chunks::<4>().0[p.y as usize * image.width as usize + p.x as usize]
+}
+
+#[test]
+fn all_seven_kinds_paint_at_source_hits_and_distinguish_the_doughnut_hole() -> Result<()> {
+    for kind in [
+        ChartKind::Column,
+        ChartKind::Bar,
+        ChartKind::Line,
+        ChartKind::Area,
+        ChartKind::Scatter,
+        ChartKind::Pie,
+        ChartKind::Doughnut,
+    ] {
+        let (doc, id, _) = document(VALUES, kind, |_, _| {});
+        let chart = draw(&doc, id)?;
+        assert_eq!(chart.points().len(), 4);
+        let image = chart.paint()?;
+        assert_eq!(image.rgba.len(), 680 * 416 * 4);
+        for (index, p) in chart.points().iter().enumerate() {
+            assert_eq!(p.kind, kind);
+            assert_eq!(
+                chart.hit_test(p.position.x, p.position.y),
+                Some(ChartHit {
+                    series: 0,
+                    point: Some(index)
+                })
+            );
+            assert_eq!(pixel(&image, p.position), p.rgba);
+        }
+        let c = chart.plot().center();
+        if circular(kind) {
+            assert_eq!(chart.axes(false), None);
+            assert_eq!(pixel(&image, c) == [255; 4], kind == ChartKind::Doughnut);
+            assert_eq!(
+                chart.hit_test(c.x, c.y).is_none(),
+                kind == ChartKind::Doughnut
+            );
+        } else {
+            assert_eq!(
+                chart.axes(false).unwrap().horizontal,
+                kind == ChartKind::Bar
+            );
+        }
+        if kind == ChartKind::Scatter {
+            let p = chart.points();
+            let dx = p[1].anchor.x - p[0].anchor.x;
+            assert!((p[3].anchor.x - p[2].anchor.x - dx * 4.).abs() < 1e-7);
+        }
+        assert_eq!(chart.hit_test(f64::NAN, 0.), None);
+        assert_eq!(chart.hit_test(680., 0.), None);
+    }
+    Ok(())
+}
+
+#[test]
+fn combination_uses_independent_axes_reversal_titles_legend_and_data_labels() -> Result<()> {
+    for legend in [
+        LegendPosition::Left,
+        LegendPosition::Right,
+        LegendPosition::Top,
+        LegendPosition::Bottom,
+    ] {
+        let (doc, id, _) = document(VALUES, ChartKind::Column, |chart, source| {
+            chart.legend = Some(legend);
+            chart.primary.x.title = "x".into();
+            chart.primary.y.title = "y".into();
+            chart.primary.x.reversed = true;
+            chart.secondary.y.reversed = true;
+            chart.secondary.x.hidden = true;
+            chart.secondary.y.title = "z".into();
+            let mut line = Series::new("b".into(), ChartKind::Line, range(source, 2));
+            line.secondary = true;
+            line.name_cell = Some(CellAddress {
+                table: source,
+                row: 3,
+                column: 3,
+            });
+            line.categories = Some(range(source, 3));
+            line.labels = DataLabels {
+                value: true,
+                category: true,
+                series: true,
+                percent: false,
+            };
+            chart.series.push(line);
+        });
+        let c = draw(&doc, id)?;
+        assert!(c.axes(false).unwrap().y_max < c.axes(true).unwrap().y_max);
+        assert!(c.points()[0].anchor.x > c.points()[1].anchor.x);
+        assert!(c.points()[4].anchor.y < c.points()[5].anchor.y);
+        assert_eq!(c.data().series[1].name, "n");
+        assert_eq!(
+            c.labels()
+                .iter()
+                .filter(|l| matches!(l.kind, LabelKind::AxisTitle { .. }))
+                .count(),
+            3
+        );
+        assert!(c.labels().iter().any(|l| l.text == "n z 600"));
+        assert!(
+            c.labels()
+                .iter()
+                .any(|l| l.kind == LabelKind::Title && l.text == "x+y")
+        );
+        assert!(!c.labels().iter().any(|l| matches!(
+            l.kind,
+            LabelKind::Tick {
+                secondary: true,
+                x: true
+            }
+        )));
+        let hit = ChartHit {
+            series: 1,
+            point: None,
+        };
+        let label = c
+            .labels()
+            .iter()
+            .find(|l| l.kind == LabelKind::Legend(hit))
+            .unwrap();
+        let p = label.bounds.center();
+        assert_eq!(c.hit_test(p.x, p.y), Some(hit));
+        match legend {
+            LegendPosition::Left => assert!(p.x < c.plot().left),
+            LegendPosition::Right => assert!(p.x > c.plot().right),
+            LegendPosition::Top => assert!(p.y < c.plot().top),
+            LegendPosition::Bottom => assert!(p.y > c.plot().bottom),
+        }
+        let image = c.paint()?;
+        assert!(image.rgba.as_chunks::<4>().0.contains(&label.rgba));
+    }
+    Ok(())
+}
+
+#[test]
+fn gaps_are_not_connected_or_renumbered_and_negative_bars_cross_zero() -> Result<()> {
+    let mut values = VALUES;
+    values[1][1] = "";
+    values[2][1] = "-3";
+    for kind in [ChartKind::Line, ChartKind::Area, ChartKind::Bar] {
+        let (doc, id, _) = document(values, kind, |_, _| {});
+        let c = draw(&doc, id)?;
+        assert_eq!(
+            c.points().iter().map(|v| v.point).collect::<Vec<_>>(),
+            [0, 2, 3]
+        );
+        let axes = c.axes(false).unwrap();
+        let empty = axes.observation(c.plot(), Point { x: 2., y: -0.5 });
+        assert_eq!(c.hit_test(empty.x, empty.y), None);
+        if kind == ChartKind::Bar {
+            let zero = axes.project(c.plot(), Point { x: 0., y: 3. });
+            assert!(c.points()[1].position.x < zero.x);
+            assert!(c.points()[0].position.x > zero.x);
+        } else {
+            let filled = axes.project(c.plot(), Point { x: 3.75, y: 3. });
+            assert_eq!(
+                c.hit_test(filled.x, filled.y).is_some(),
+                kind == ChartKind::Area
+            );
+            if kind == ChartKind::Area {
+                let image = c.paint()?;
+                let pixel = pixel(&image, filled);
+                assert!(pixel[0] < 255 && pixel[0] > palette(0)[0]);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn calculated_and_edited_ranges_rebuild_geometry_without_altering_the_old_snapshot() -> Result<()> {
+    let (doc, id, source) = document(VALUES, ChartKind::Column, |_, _| {});
+    let a = draw(&doc, id)?;
+    let original = a.paint()?;
+    let at = CellAddress {
+        table: source,
+        row: 0,
+        column: 1,
+    };
+    let calculation = doc.begin_calculation(a.data().version)?;
+    doc.publish_calculation(calculation, [(at, CalculatedValue::Number(7.))])?;
+    let b = draw(&doc, id)?;
+    assert_eq!(b.data().series[0].values[0], Some(7.));
+    assert_ne!(a.data().version, b.data().version);
+    assert!(b.points()[0].anchor.y < a.points()[0].anchor.y);
+    assert_ne!(original, b.paint()?);
+    let mut replacement = VALUES;
+    replacement[0][1] = "3";
+    doc.edit(b.data().version, |tx| {
+        tx.replace(source, table(replacement))
+    })?;
+    let after = draw(&doc, id)?;
+    assert_eq!(after.data().series[0].values[0], Some(3.));
+    assert_eq!(a.data().series[0].values[0], Some(2.));
+    assert_eq!(a.paint()?, original);
+    Ok(())
+}
+
+#[test]
+fn bar_axis_titles_ticks_and_reversal_use_physical_x_and_y_on_both_sides() -> Result<()> {
+    let (doc, id, _) = document(VALUES, ChartKind::Bar, |chart, source| {
+        chart.primary.x.title = "u".into();
+        chart.primary.y.title = "v".into();
+        chart.primary.x.reversed = true;
+        chart.secondary.x.title = "p".into();
+        chart.secondary.y.title = "q".into();
+        chart.secondary.y.reversed = true;
+        let mut bar = Series::new("b".into(), ChartKind::Bar, range(source, 2));
+        bar.secondary = true;
+        bar.categories = Some(range(source, 3));
+        chart.series.push(bar);
+    });
+    let c = draw(&doc, id)?;
+    let plot = c.plot();
+    assert!(c.points()[0].anchor.x > c.points()[1].anchor.x);
+    assert!(c.points()[0].anchor.y > c.points()[1].anchor.y);
+    assert!(c.points()[4].anchor.x < c.points()[5].anchor.x);
+    assert!(c.points()[4].anchor.y < c.points()[5].anchor.y);
+    for p in c.points() {
+        assert_eq!(
+            c.hit_test(p.position.x, p.position.y),
+            Some(ChartHit {
+                series: p.series,
+                point: Some(p.point)
+            })
+        );
+    }
+    for (secondary, x, name) in [
+        (false, true, "u"),
+        (false, false, "v"),
+        (true, true, "p"),
+        (true, false, "q"),
+    ] {
+        let label = c
+            .labels()
+            .iter()
+            .find(|l| l.kind == LabelKind::AxisTitle { secondary, x })
+            .unwrap();
+        assert_eq!(label.text, name);
+        assert_eq!(label.vertical, !x);
+        match (secondary, x) {
+            (false, true) => assert!(label.bounds.top > plot.bottom),
+            (false, false) => assert!(label.bounds.right < plot.left),
+            (true, true) => assert!(label.bounds.bottom < plot.top),
+            (true, false) => assert!(label.bounds.left > plot.right),
+        }
+        let mut ticks = c
+            .labels()
+            .iter()
+            .filter(|l| l.kind == LabelKind::Tick { secondary, x });
+        if x {
+            assert!(ticks.all(|l| l.text.parse::<f64>().is_ok()));
+        } else {
+            assert_eq!(
+                ticks.map(|l| l.text.as_str()).collect::<Vec<_>>(),
+                ["x", "y", "z", "n"]
+            );
+        }
+        let axes = c.axes(secondary).unwrap();
+        assert!(axes.x_max >= if secondary { 600. } else { 8. });
+        assert_eq!((axes.y_min, axes.y_max), (0.5, 4.5));
+    }
+    c.paint()?;
+    Ok(())
+}
+
+#[test]
+fn regression_samples_recover_curves_and_use_actual_scatter_x_values() -> Result<()> {
+    for kind in [
+        Trendline::Linear,
+        Trendline::Logarithmic,
+        Trendline::Power,
+        Trendline::Exponential,
+        Trendline::Polynomial(2),
+        Trendline::Polynomial(6),
+    ] {
+        let equation = |x: f64| match kind {
+            Trendline::Linear => 1.5 * x + 3.,
+            Trendline::Logarithmic => 3. * x.ln() + 5.,
+            Trendline::Power => 2. * x.powf(1.5),
+            Trendline::Exponential => 2. * (x * 0.13).exp(),
+            Trendline::Polynomial(n) => x.powi(i32::from(n)) * 0.001 + x * 0.75 + 2.,
+            Trendline::MovingAverage(_) => unreachable!(),
+        };
+        let raw = [1., 2., 4., 5., 6., 7., 8., 9.].map(|x| Some(Point { x, y: equation(x) }));
+        let curve = trend::samples(kind, &raw)?;
+        assert_eq!(curve.len(), 1);
+        assert!(curve[0].len() > raw.len());
+        for point in &curve[0] {
+            assert!((point.y - equation(point.x)).abs() < 1e-8);
+        }
+    }
+    let source = [1., 3., 7., 9.].map(|x| Some(Point { x, y: 2. * x }));
+    let mean = trend::samples(Trendline::MovingAverage(2), &source)?;
+    assert_eq!(
+        mean[0],
+        [
+            Point { x: 3., y: 4. },
+            Point { x: 7., y: 10. },
+            Point { x: 9., y: 16. }
+        ]
+    );
+    let (doc, id, _) = document(VALUES, ChartKind::Scatter, |c, _| {
+        c.series[0].trendline = Some(Trendline::Linear)
+    });
+    let chart = draw(&doc, id)?;
+    let segment = chart
+        .marks
+        .iter()
+        .find_map(|m| match &m.shape {
+            Shape::Trend(points) => Some(points),
+            _ => None,
+        })
+        .unwrap();
+    let hit = segment[28];
+    assert_eq!(
+        chart.hit_test(hit.x, hit.y),
+        Some(ChartHit {
+            series: 0,
+            point: None
+        })
+    );
+    let image = chart.paint()?;
+    let (doc, id, _) = document(VALUES, ChartKind::Scatter, |_, _| {});
+    assert_ne!(image, draw(&doc, id)?.paint()?);
+    Ok(())
+}
+
+#[test]
+fn doughnut_rings_have_separate_series_hits_and_proportions() -> Result<()> {
+    let (doc, id, _) = document(VALUES, ChartKind::Doughnut, |chart, source| {
+        chart.series[0].labels.percent = true;
+        chart.series.push(Series::new(
+            "b".into(),
+            ChartKind::Doughnut,
+            range(source, 2),
+        ));
+    });
+    let c = draw(&doc, id)?;
+    let center = c.plot().center();
+    let distance = |p: Point| (p.x - center.x).hypot(p.y - center.y);
+    assert!(distance(c.points()[0].position) < distance(c.points()[4].position));
+    for p in c.points() {
+        assert_eq!(
+            c.hit_test(p.position.x, p.position.y),
+            Some(ChartHit {
+                series: p.series,
+                point: Some(p.point)
+            })
+        );
+    }
+    assert!(c.labels().iter().any(|l| l.text == "11.11%"));
+    assert_eq!(pixel(&c.paint()?, center), [255; 4]);
+    Ok(())
+}
+
+#[test]
+fn resolved_object_style_affects_label_outlines_and_color() -> Result<()> {
+    let (doc, id, _) = document(VALUES, ChartKind::Column, |_, _| {});
+    let first = draw(&doc, id)?;
+    let rgb = [164, 39, 86];
+    doc.edit(first.data().version, |tx| {
+        let parent = tx.insert_style(Style {
+            parent: None,
+            format: Format {
+                font_family: Some("EOC-Latn".into()),
+                color_rgb: Some(rgb),
+                ..Format::default()
+            },
+        })?;
+        let child = tx.insert_style(Style {
+            parent: Some(parent),
+            format: Format {
+                bold: Some(true),
+                ..Format::default()
+            },
+        })?;
+        tx.set_style(id, Some(child))
+    })?;
+    let c = draw(&doc, id)?;
+    assert_eq!(c.font_issues().count(), 0);
+    assert!(c.labels().iter().all(|l| l.rgba[..3] == rgb));
+    let image = c.paint()?;
+    assert!(image.rgba.as_chunks::<4>().0.contains(&[164, 39, 86, 255]));
+    assert_ne!(image, first.paint()?);
+    Ok(())
+}
+
+#[test]
+fn unconfirmed_cells_missing_glyphs_and_bad_domains_are_errors() -> Result<()> {
+    let mut values = VALUES;
+    values[1][1] = "=1";
+    let (doc, id, source) = document(values, ChartKind::Column, |_, _| {});
+    let address = CellAddress {
+        table: source,
+        row: 1,
+        column: 1,
+    };
+    assert_eq!(
+        draw(&doc, id).unwrap_err(),
+        RenderError::Model(ModelError::UnconfirmedCell(address))
+    );
+    let (doc, id, _) = document(VALUES, ChartKind::Column, |c, _| c.title = "一".into());
+    assert_eq!(
+        draw(&doc, id).unwrap_err(),
+        RenderError::UnsupportedGlyph(0)
+    );
+    let snapshot = doc.snapshot()?;
+    assert_eq!(
+        layout(
+            &snapshot,
+            id,
+            &mut fonts(),
+            &TextStyle::default(),
+            u32::MAX,
+            100
+        )
+        .unwrap_err(),
+        RenderError::ResourceLimit
+    );
+    let mut values = VALUES;
+    values[0][1] = "-1";
+    let (doc, id, _) = document(values, ChartKind::Pie, |_, _| {});
+    assert_eq!(draw(&doc, id).unwrap_err(), invalid());
+    let (doc, id, _) = document(values, ChartKind::Scatter, |chart, _| {
+        chart.series[0].trendline = Some(Trendline::Exponential);
+    });
+    assert_eq!(draw(&doc, id).unwrap_err(), invalid());
+    let (doc, id, _) = document(VALUES, ChartKind::Column, |c, source| {
+        c.series
+            .push(Series::new("a".into(), ChartKind::Pie, range(source, 2)));
+    });
+    assert_eq!(
+        draw(&doc, id).unwrap_err(),
+        RenderError::UnsupportedObject(id)
+    );
+    Ok(())
+}
+
+#[test]
+fn empty_sources_have_no_synthetic_points_and_hidden_text_needs_no_font() -> Result<()> {
+    for kind in [ChartKind::Line, ChartKind::Scatter, ChartKind::Doughnut] {
+        let (doc, id, _) = document([[""; 4]; 4], kind, |chart, _| {
+            chart.title.clear();
+            chart.legend = None;
+            chart.primary.x.hidden = true;
+            chart.primary.y.hidden = true;
+        });
+        let c = layout(
+            &doc.snapshot()?,
+            id,
+            &mut Fonts::default(),
+            &TextStyle::default(),
+            300,
+            200,
+        )?;
+        assert!(c.points().is_empty() && c.labels().is_empty());
+        assert!(c.data().series[0].values.iter().all(Option::is_none));
+        assert_eq!(c.hit_test(150., 100.), None);
+        assert!(c.paint()?.rgba.iter().all(|&component| component == 255));
+    }
+    Ok(())
+}
+
+#[test]
+fn closely_spaced_scatter_ticks_and_gaps_in_moving_averages_are_distinct() -> Result<()> {
+    let mut values = VALUES;
+    for (row, x) in values
+        .iter_mut()
+        .zip(["1000000001", "1000000002", "1000000003", "1000000004"])
+    {
+        row[0] = x;
+    }
+    let (doc, id, _) = document(values, ChartKind::Scatter, |_, _| {});
+    let c = draw(&doc, id)?;
+    let ticks = c
+        .labels()
+        .iter()
+        .filter(|l| {
+            l.kind
+                == LabelKind::Tick {
+                    secondary: false,
+                    x: true,
+                }
+        })
+        .map(|l| l.text.parse::<f64>().unwrap())
+        .collect::<Vec<_>>();
+    assert!(ticks.len() >= 2 && ticks.windows(2).all(|w| w[0] < w[1]));
+    let points =
+        [Some(1.), Some(3.), None, Some(7.), Some(9.)].map(|x| x.map(|x| Point { x, y: x }));
+    let mean = trend::samples(Trendline::MovingAverage(2), &points)?;
+    assert_eq!(
+        mean,
+        [vec![Point { x: 3., y: 2. }], vec![Point { x: 9., y: 8. }]]
+    );
+    assert_eq!(
+        trend::samples(Trendline::Polynomial(6), &points),
+        Err(invalid())
+    );
+    Ok(())
+}

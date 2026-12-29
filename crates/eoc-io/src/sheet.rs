@@ -1,4 +1,5 @@
 pub(crate) mod cache;
+pub(crate) mod chart;
 mod constraints;
 pub(crate) mod convert;
 pub(crate) mod formula;
@@ -18,11 +19,12 @@ use roxmltree::{Document, Node};
 
 use crate::opc::{Builder, Opc};
 use crate::{Conformance, Error, MAX_EXPANDED_BYTES, Parts, Result, xml};
-pub(crate) use strings::decode as decode_name;
 use strings::{cell_text, shared_strings, shared_value};
+pub(crate) use strings::{decode as decode_name, encode as encode_name};
+pub(crate) use update::reference;
 
-const ROWS: u32 = 1_048_576;
-const COLUMNS: u32 = 16_384;
+pub(crate) const ROWS: u32 = 1_048_576;
+pub(crate) const COLUMNS: u32 = 16_384;
 pub(crate) const WORKSHEET: &str =
     "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml";
 
@@ -285,8 +287,19 @@ pub(crate) fn read_range(
 }
 
 pub(crate) fn write(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Parts) -> Result<()> {
+    write_sheets(book, before, after, out, before.order(), after.order())
+}
+
+pub(crate) fn write_sheets(
+    book: &Opc<'_>,
+    before: &Model,
+    after: &Model,
+    out: &mut Parts,
+    original: &[ObjectId],
+    current: &[ObjectId],
+) -> Result<()> {
     let (main, paths) = worksheets(book)?;
-    if paths.len() != before.order().len() {
+    if paths.len() != original.len() {
         return Err(Error::Unrepresentable);
     }
     let ns = book.class.sheet();
@@ -297,7 +310,7 @@ pub(crate) fn write(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Par
         .transpose()?;
     let shared = shared_strings(strings.as_ref(), ns)?;
     let mut counts_changed = false;
-    let structural = before.order() != after.order();
+    let structural = original != current;
     let destinations = if structural {
         workbook::rewrite(
             book,
@@ -313,8 +326,8 @@ pub(crate) fn write(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Par
     };
     let mut remaining = MAX_EXPANDED_BYTES;
     let mut bytes_left = MAX_EXPANDED_BYTES;
-    for ((index, path), &id) in destinations.iter().zip(after.order()) {
-        let source_id = before.order()[*index];
+    for ((index, path), &id) in destinations.iter().zip(current) {
+        let source_id = original[*index];
         let (Object::Table(old), Object::Table(new)) =
             (before.object(source_id)?, after.object(id)?)
         else {

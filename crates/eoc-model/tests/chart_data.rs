@@ -1,0 +1,260 @@
+use eoc_model::{
+    CalculatedValue, Cell, CellAddress, CellRange, Chart, ChartKind, Document, Model, ModelError,
+    Object, ObjectId, Series, SeriesData, Table, Trendline,
+};
+
+fn cell(table: ObjectId, row: u32, column: u32) -> CellAddress {
+    CellAddress { table, row, column }
+}
+
+fn range(table: ObjectId, first_column: u32) -> CellRange {
+    CellRange {
+        table,
+        first_row: 1,
+        first_column,
+        row_count: 3,
+        column_count: 1,
+    }
+}
+
+fn grid(values: &[(u32, u32, &str)]) -> Object {
+    let mut table = Table::new(4, 5).unwrap();
+    for &(row, col, text) in values {
+        table
+            .set(
+                row,
+                col,
+                Cell {
+                    text: text.into(),
+                    ..Cell::default()
+                },
+            )
+            .unwrap();
+    }
+    Object::Table(table)
+}
+
+fn bound(data: ObjectId, labels: ObjectId) -> Chart {
+    let mut item = Series::new("0".into(), ChartKind::Column, range(data, 1));
+    item.categories = Some(range(labels, 0));
+    item.name_cell = Some(cell(labels, 0, 0));
+    Chart::new("季度营收趋势".into(), vec![item])
+}
+
+#[test]
+fn cached_text_and_points_are_for_exactly_one_version_including_undo_and_redo()
+-> Result<(), ModelError> {
+    let mut m = Model::default();
+    let data = m.insert(grid(&[(1, 1, "1"), (3, 1, "-7.2e2")]))?;
+    let labels = m.insert(grid(&[(0, 0, "A"), (1, 0, "1"), (2, 0, "2")]))?;
+    let id = m.insert(Object::Chart(bound(data, labels)))?;
+    let doc = Document::new(m)?;
+    let initial = doc.snapshot()?;
+    let data_before = initial.chart_data(id)?;
+    assert_eq!(data_before.version, initial.version());
+    assert_eq!(
+        data_before.series,
+        [SeriesData {
+            name: "A".into(),
+            values: vec![Some(1.), None, Some(-720.)],
+            categories: Some(vec![Some("1".into()), Some("2".into()), None])
+        }]
+    );
+    let change = doc.edit(initial.version(), |tx| {
+        tx.replace(labels, grid(&[(0, 0, "B"), (1, 0, "1"), (2, 0, "2")]))
+    })?;
+    assert!(change.changes().invalidated.contains(&id));
+    assert_eq!(change.chart_data(id)?.series[0].name, "B");
+    let next = doc.edit(change.version(), |tx| {
+        tx.replace(labels, grid(&[(0, 0, "B"), (2, 0, "3")]))
+    })?;
+    assert!(next.changes().invalidated.contains(&id));
+    assert_eq!(
+        next.chart_data(id)?.series[0].categories,
+        Some(vec![None, Some("3".into()), None])
+    );
+    let last = doc.edit(next.version(), |tx| tx.replace(data, grid(&[(2, 1, "0")])))?;
+    assert_eq!(
+        last.chart_data(id)?.series[0].values,
+        [None, Some(0.), None]
+    );
+    assert_eq!(initial.chart_data(id)?, data_before);
+    let undone = doc.undo(last.version())?;
+    assert_eq!(undone.chart_data(id)?.series, next.chart_data(id)?.series);
+    let redone = doc.redo(undone.version())?;
+    assert_eq!(redone.chart_data(id)?.series, last.chart_data(id)?.series);
+    assert_eq!(redone.chart_data(id)?.version, redone.version());
+    assert_ne!(redone.version(), last.version());
+    Ok(())
+}
+
+#[test]
+fn calculated_values_expire_even_when_an_input_outside_the_chart_was_edited()
+-> Result<(), ModelError> {
+    let mut m = Model::default();
+    let source = m.insert(grid(&[(1, 1, "=D1+1"), (0, 3, "3")]))?;
+    let addr = cell(source, 1, 1);
+    let id = m.insert(Object::Chart(bound(source, source)))?;
+    let doc = Document::new(m)?;
+    let base = doc.snapshot()?;
+    assert_eq!(base.chart_data(id), Err(ModelError::UnconfirmedCell(addr)));
+    let updates = [(addr, CalculatedValue::Number(4.))];
+    let a = doc.publish_calculation(doc.begin_calculation(base.version())?, updates.clone())?;
+    assert_eq!(a.chart_data(id)?.series[0].values, [Some(4.), None, None]);
+    let b = doc.edit(a.version(), |tx| {
+        tx.replace(source, grid(&[(1, 1, "=D1+1"), (0, 3, "3.0")]))
+    })?;
+    assert!(b.changes().invalidated.contains(&id));
+    assert_eq!(b.result(addr), Some(&CalculatedValue::Number(4.)));
+    assert_eq!(b.chart_data(id), Err(ModelError::UnconfirmedCell(addr)));
+    let c = doc.publish_calculation(doc.begin_calculation(b.version())?, updates)?;
+    assert!(c.changes().invalidated.contains(&id));
+    assert_eq!(c.chart_data(id)?.series, a.chart_data(id)?.series);
+    let d = doc.publish_calculation(
+        doc.begin_calculation(c.version())?,
+        [(addr, CalculatedValue::Error("#N/A".into()))],
+    )?;
+    assert_eq!(d.chart_data(id), Err(ModelError::UnconfirmedCell(addr)));
+    assert_eq!(a.chart_data(id)?.series[0].values[0], Some(4.));
+    Ok(())
+}
+
+#[test]
+fn cached_or_empty_formula_outputs_feed_charts_only_after_confirmation() -> Result<(), ModelError> {
+    use eoc_model::{DiagnosticKind, Location};
+    for cache in [None, Some(CalculatedValue::Number(2.))] {
+        for restricted in [false, true] {
+            let mut model = Model::default();
+            let data = model.insert(grid(&[(1, 1, "2")]))?;
+            let at = cell(data, 1, 1);
+            let area = CellRange {
+                row_count: 1,
+                ..range(data, 1)
+            };
+            model.record_formula_cache(area, cache.clone())?;
+            if restricted {
+                model.report(DiagnosticKind::ProtectedRegion, Location::Cells(area))?;
+            }
+            let chart = model.insert(Object::Chart(bound(data, data)))?;
+            let doc = Document::new(model)?;
+            let base = doc.snapshot()?;
+            assert_eq!(base.chart_data(chart), Err(ModelError::UnconfirmedCell(at)));
+            let update = doc.publish_calculation(
+                doc.begin_calculation(base.version())?,
+                [(at, CalculatedValue::Number(3.))],
+            );
+            if restricted {
+                assert!(matches!(update, Err(ModelError::Restricted { .. })));
+                assert_eq!(doc.snapshot()?.version(), base.version());
+            } else {
+                let calculated = update?;
+                assert!(calculated.changes().invalidated.contains(&chart));
+                assert_eq!(
+                    calculated.chart_data(chart)?.series[0].values,
+                    [Some(3.), None, None]
+                );
+                assert!(matches!(
+                    doc.edit(calculated.version(), |tx| tx
+                        .replace(data, grid(&[(1, 1, "4")]))),
+                    Err(ModelError::Restricted { .. })
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn one_invalid_pair_does_not_leave_earlier_bindings_or_change_history() -> Result<(), ModelError> {
+    let mut m = Model::default();
+    let a = m.insert(grid(&[]))?;
+    let b = m.insert(grid(&[]))?;
+    let id = m.insert(Object::Chart(bound(a, a)))?;
+    let doc = Document::new(m)?;
+    let start = doc.snapshot()?;
+    let mut invalid = bound(b, b);
+    let bad_range = CellRange {
+        row_count: 1,
+        ..range(a, 0)
+    };
+    invalid.series[0].categories = Some(bad_range);
+    assert_eq!(
+        doc.edit(start.version(), |tx| tx.replace(id, Object::Chart(invalid)))
+            .err(),
+        Some(ModelError::InvalidRange(bad_range))
+    );
+    for bad in [Trendline::MovingAverage(1), Trendline::Polynomial(7)] {
+        let mut changed = bound(b, a);
+        changed.series[0].trendline = Some(bad);
+        assert_eq!(
+            doc.edit(start.version(), |tx| tx.replace(id, Object::Chart(changed)))
+                .err(),
+            Some(ModelError::InvalidChart)
+        );
+    }
+    let same = doc.snapshot()?;
+    assert_eq!(same.version(), start.version());
+    assert_eq!(same.model().dependents(b)?.count(), 0);
+    let next = doc.edit(same.version(), |tx| {
+        tx.replace(id, Object::Chart(bound(b, b)))
+    })?;
+    assert_eq!(next.model().dependents(a)?.count(), 0);
+    assert_eq!(next.model().dependents(b)?.collect::<Vec<_>>(), [id]);
+    let outside = doc.edit(next.version(), |tx| tx.replace(a, grid(&[(1, 1, "1")])))?;
+    assert!(!outside.changes().invalidated.contains(&id));
+    Ok(())
+}
+
+#[test]
+fn scatter_x_and_y_use_finite_numbers_and_horizontal_ranges_in_source_order()
+-> Result<(), ModelError> {
+    let mut m = Model::default();
+    let grid_id = m.insert(grid(&[(0, 0, "9"), (0, 2, "-2"), (1, 1, "4")]))?;
+    let mut series = Series::new("基础系列".into(), ChartKind::Scatter, range(grid_id, 1));
+    series.categories = Some(CellRange {
+        table: grid_id,
+        first_row: 0,
+        first_column: 0,
+        row_count: 1,
+        column_count: 3,
+    });
+    let chart = m.insert(Object::Chart(Chart::new(String::new(), vec![series])))?;
+    let doc = Document::new(m)?;
+    let data = doc.snapshot()?.chart_data(chart)?;
+    assert_eq!(
+        data.series[0].categories,
+        Some(vec![Some("9".into()), None, Some("-2".into())])
+    );
+    for (r, c, value) in [(0, 0, "NaN"), (0, 2, "1e9999"), (1, 1, "#REF!")] {
+        let snapshot = doc.edit(doc.snapshot()?.version(), |tx| {
+            tx.replace(grid_id, grid(&[(r, c, value)]))
+        })?;
+        assert_eq!(
+            snapshot.chart_data(chart),
+            Err(ModelError::InvalidNumber(cell(grid_id, r, c)))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn large_sparse_sources_fail_before_allocating_and_empty_charts_remain_editable()
+-> Result<(), ModelError> {
+    let mut m = Model::default();
+    let table = m.insert(Object::Table(Table::new(u32::MAX, 1).unwrap()))?;
+    let id = m.insert(Object::Chart(Chart::new(String::new(), vec![])))?;
+    let doc = Document::new(m)?;
+    let base = doc.snapshot()?;
+    assert_eq!(base.chart_data(id), Err(ModelError::InvalidChart));
+    let points = CellRange {
+        first_row: 0,
+        row_count: u32::MAX,
+        ..range(table, 0)
+    };
+    let series = Series::new(String::new(), ChartKind::Line, points);
+    let full = doc.edit(base.version(), |tx| {
+        tx.replace(id, Object::Chart(Chart::new(String::new(), vec![series])))
+    })?;
+    assert_eq!(full.chart_data(id), Err(ModelError::ResourceLimit));
+    Ok(())
+}

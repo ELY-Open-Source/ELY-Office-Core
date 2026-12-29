@@ -1,4 +1,4 @@
-use crate::{ModelError, ObjectId, Picture, Table};
+use crate::{Chart, Equation, ModelError, ObjectId, Picture, Series, Table};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Object {
@@ -7,30 +7,6 @@ pub enum Object {
     Chart(Chart),
     Equation(Equation),
     Drawing(Drawing),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Chart {
-    pub title: String,
-    pub series: Vec<Series>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Series {
-    pub name: String,
-    pub kind: ChartKind,
-    pub values: CellRange,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ChartKind {
-    Column,
-    Bar,
-    Line,
-    Area,
-    Scatter,
-    Pie,
-    Doughnut,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -58,20 +34,6 @@ impl CellRange {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Equation {
-    Atom(String),
-    Row(Vec<Equation>),
-    Fraction {
-        numerator: Box<Equation>,
-        denominator: Box<Equation>,
-    },
-    Power {
-        base: Box<Equation>,
-        exponent: Box<Equation>,
-    },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Drawing {
     pub left_emu: i64,
     pub top_emu: i64,
@@ -94,6 +56,8 @@ pub enum Shape {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Relation {
     Series { index: usize, values: CellRange },
+    Categories { index: usize, values: CellRange },
+    SeriesName { index: usize, values: CellRange },
     ConnectorStart(ObjectId),
     ConnectorEnd(ObjectId),
     Member(ObjectId),
@@ -102,14 +66,30 @@ pub enum Relation {
 impl Relation {
     pub fn target(self) -> ObjectId {
         match self {
-            Self::Series { values, .. } => values.table,
+            Self::Series { values, .. }
+            | Self::Categories { values, .. }
+            | Self::SeriesName { values, .. } => values.table,
             Self::ConnectorStart(id) | Self::ConnectorEnd(id) | Self::Member(id) => id,
+        }
+    }
+
+    pub(crate) fn data_range(self) -> Option<CellRange> {
+        match self {
+            Self::Series { values, .. }
+            | Self::Categories { values, .. }
+            | Self::SeriesName { values, .. } => Some(values),
+            _ => None,
         }
     }
 
     pub(crate) fn check(self, target: &Object) -> Result<(), ModelError> {
         match (self, target) {
-            (Self::Series { values, .. }, Object::Table(table)) => {
+            (
+                Self::Series { values, .. }
+                | Self::Categories { values, .. }
+                | Self::SeriesName { values, .. },
+                Object::Table(table),
+            ) => {
                 if !values.fits(table) {
                     return Err(ModelError::InvalidRange(values));
                 }
@@ -150,9 +130,28 @@ impl Object {
         series
             .iter()
             .enumerate()
-            .map(|(index, series)| Relation::Series {
-                index,
-                values: series.values,
+            .flat_map(|(index, series)| {
+                [
+                    Some(Relation::Series {
+                        index,
+                        values: series.values,
+                    }),
+                    series
+                        .categories
+                        .map(|values| Relation::Categories { index, values }),
+                    series.name_cell.map(|cell| Relation::SeriesName {
+                        index,
+                        values: CellRange {
+                            table: cell.table,
+                            first_row: cell.row,
+                            first_column: cell.column,
+                            row_count: 1,
+                            column_count: 1,
+                        },
+                    }),
+                ]
+                .into_iter()
+                .flatten()
             })
             .chain(ends.into_iter().flatten())
             .chain(members.iter().copied().map(Relation::Member))

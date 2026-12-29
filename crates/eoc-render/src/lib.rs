@@ -1,12 +1,14 @@
 #![forbid(unsafe_code)]
 
 mod caret;
+pub mod chart;
 mod cpu;
 mod display;
 mod geometry;
 mod graphic;
 mod grid;
 mod image;
+pub mod math;
 mod viewport;
 
 use eoc_model::{ModelError, ObjectId};

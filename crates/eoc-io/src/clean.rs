@@ -185,7 +185,7 @@ impl Scan {
         if book.is_some() {
             nested::remove_macro_defaults(&mut out)?;
         }
-        let (package, document) = Package::decode(out.clone(), None)?;
+        let (package, document) = Package::decode(out.clone(), None, None)?;
         if package.input() != target || document.is_read_only() {
             return Err(Error::Unrepresentable);
         }
@@ -289,7 +289,7 @@ impl Package {
         if !confirmed {
             return Err(Error::ConfirmationRequired);
         }
-        let (mut copy, document) = Self::decode(impact.parts, None)?;
+        let (mut copy, document) = Self::decode(impact.parts, None, None)?;
         if copy.input != self.input
             || document.is_read_only()
             || crate::signature::present(&copy.parts)?

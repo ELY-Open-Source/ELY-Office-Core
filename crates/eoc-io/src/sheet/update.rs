@@ -31,7 +31,7 @@ fn changes<'a>(old: &Table, new: &'a Table) -> Result<Changes<'a>> {
     Ok(changes)
 }
 
-pub(super) fn reference(row: u32, column: u32) -> String {
+pub(crate) fn reference(row: u32, column: u32) -> String {
     let mut value = column + 1;
     let mut letters = String::new();
     while value > 0 {

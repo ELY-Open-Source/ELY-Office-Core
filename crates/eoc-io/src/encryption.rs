@@ -133,7 +133,7 @@ impl Package {
             return Err(Error::InvalidRange);
         }
         let Some(credential) = credential else {
-            return Self::decode(unprotected(data)?, first);
+            return Self::decode(unprotected(data)?, first, None);
         };
         if credential.is_empty() {
             return Err(Error::CredentialRequired);
@@ -173,7 +173,7 @@ impl Package {
         if office != parts.contains(crate::opc::TYPES) {
             return Err(Error::InvalidPackage);
         }
-        let (package, document) = Self::decode(parts, first)?;
+        let (package, document) = Self::decode(parts, first, None)?;
         Ok((package, document, encryption))
     }
 }

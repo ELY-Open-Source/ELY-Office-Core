@@ -257,6 +257,7 @@ impl Model {
         if self.deck.order.len() == 1 {
             return Err(ModelError::LastSlide);
         }
+        self.comments.check_slide_removal(id)?;
         let removed: BTreeSet<_> = self
             .order
             .iter()

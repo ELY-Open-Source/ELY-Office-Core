@@ -60,7 +60,11 @@ impl Package {
             .inspect_err(|code| eprintln!("stage=first_open code={code:?}"))
     }
 
-    pub(super) fn decode(parts: Parts, first: Option<usize>) -> Result<(Self, Document)> {
+    pub(super) fn decode(
+        parts: Parts,
+        first: Option<usize>,
+        embedded: Option<(&str, &str)>,
+    ) -> Result<(Self, Document)> {
         if first == Some(0) {
             return Err(Error::InvalidRange);
         }
@@ -117,6 +121,17 @@ impl Package {
         } else {
             crate::external::bind(&parts, &mut model)?
         };
+        let embedded_chart = if let Some((chart, relation)) = embedded {
+            let book = book.as_ref().ok_or(Error::InvalidPackage)?;
+            if !matches!(probe.input, Input::Document(crate::FileFormat::Xlsx(_)))
+                || first.is_some()
+            {
+                return Err(Error::InvalidPackage);
+            }
+            Some(crate::chart::bind(book, &mut model, chart, relation)?)
+        } else {
+            None
+        };
         let body = Progress {
             loaded: end.min(total),
             total,
@@ -133,6 +148,7 @@ impl Package {
                 protection: None,
                 source_cursor: std::sync::Mutex::new(()),
                 show_settings,
+                embedded_chart,
                 body,
                 remaining,
                 loader: (end < total).then_some(loader),

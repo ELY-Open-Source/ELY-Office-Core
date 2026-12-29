@@ -226,20 +226,20 @@ fn matching_rounds_do_not_authorize_publication_in_another_document() -> Result<
 #[test]
 fn external_refresh_expires_results_dependencies_and_pending_writes() -> Result<(), ModelError> {
     let (mut model, [a, _]) = sheet()?;
-    let chart = model.insert(Object::Chart(Chart {
-        title: "x".into(),
-        series: vec![Series {
-            name: "x".into(),
-            kind: ChartKind::Column,
-            values: CellRange {
+    let chart = model.insert(Object::Chart(Chart::new(
+        "x".into(),
+        vec![Series::new(
+            "x".into(),
+            ChartKind::Column,
+            CellRange {
                 table: a.table,
                 first_row: 0,
                 first_column: 0,
                 row_count: 1,
                 column_count: 1,
             },
-        }],
-    }))?;
+        )],
+    )))?;
     let doc = Document::new(model)?;
     let first = doc.begin_calculation(doc.snapshot()?.version())?;
     let saved = doc.publish_calculation(first, [(a, Number(1.0))])?;

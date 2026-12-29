@@ -321,6 +321,12 @@ impl Transaction<'_> {
             }
             _ => return Err(ModelError::InvalidLocation),
         };
+        self.0.rebase_comments(id, &object, |byte, affinity| {
+            splices
+                .iter()
+                .rev()
+                .fold(byte, |at, splice| splice.transform(at, affinity, false))
+        })?;
         if self.0.fonts.contains_key(&key) {
             let old = target.text(self.0)?;
             let mut fonts = self.0.fonts.clone();

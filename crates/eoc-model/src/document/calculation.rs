@@ -23,7 +23,7 @@ pub struct Calculation {
 
 impl Model {
     pub fn formula_cache(&self, cell: CellAddress) -> Option<&CalculatedValue> {
-        self.formula_cache.get(&cell)
+        self.formula_cache.get(&cell).and_then(Option::as_ref)
     }
 
     pub fn record_recalculate_on_load(&mut self, enabled: bool) {
@@ -79,6 +79,7 @@ impl Snapshot {
             kind: ChangeKind::External,
             content,
             results: OrdMap::new(),
+            confirmed: Default::default(),
             recalculate_on_load: self.recalculate_on_load,
             changes: Arc::new(changes),
         }
@@ -182,11 +183,13 @@ impl Document {
             if matches!(value, CalculatedValue::Number(x) if !x.is_finite()) {
                 return Err(ModelError::InvalidNumber(address));
             }
-            if base.result(address) != Some(&value) {
+            if base.result(address) != Some(&value) || !base.confirmed.contains(&address) {
                 results.insert(address, value);
                 changed.insert(address);
             }
         }
+        let mut confirmed = base.confirmed.clone();
+        confirmed.extend(visited);
         let next = Snapshot {
             version: Version {
                 calculation: calculation.round,
@@ -196,6 +199,7 @@ impl Document {
             kind: ChangeKind::Calculation,
             content: base.content.clone(),
             results,
+            confirmed,
             recalculate_on_load: calculation.recalculate_on_load,
             changes: Arc::new(ChangeSet::calculation(base.model(), changed)),
         };

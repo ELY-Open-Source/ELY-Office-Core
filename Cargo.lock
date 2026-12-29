@@ -467,6 +467,7 @@ dependencies = [
  "eoc-render",
  "msoffice-crypto",
  "odf-crypto",
+ "quick-xml",
  "roxmltree",
  "serde",
  "serde_json",

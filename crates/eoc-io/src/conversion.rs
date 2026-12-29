@@ -102,7 +102,7 @@ impl Package {
             || snapshot.calculated_cells().next().is_some()
             || snapshot.recalculate_on_load().is_some()
         {
-            let (_, document) = Package::decode(self.output(snapshot)?, None)?;
+            let (_, document) = Package::decode(self.output(snapshot)?, None, None)?;
             Some(document.snapshot()?)
         } else {
             None

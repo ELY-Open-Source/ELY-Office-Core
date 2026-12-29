@@ -6,7 +6,7 @@ use roxmltree::Node;
 use super::{COLUMNS, ROWS, address, region, row_index};
 use crate::Result;
 
-fn endpoint(token: &str, repeated: CellRange) -> Option<(Range<u32>, Range<u32>)> {
+pub(crate) fn endpoint(token: &str, repeated: CellRange) -> Option<(Range<u32>, Range<u32>)> {
     let letters = token.strip_prefix('$').unwrap_or(token);
     let n = letters.bytes().take_while(u8::is_ascii_alphabetic).count();
     let digits = &letters[n..];

@@ -123,14 +123,10 @@ fn local_edits_and_calculations_check_intersecting_ranges_only() -> Result<(), M
     let mut grid = Table::new(4, 3).unwrap();
     let table = model.insert(Object::Table(grid.clone()))?;
     let range = cell_range(table, 0);
-    let chart = model.insert(Object::Chart(Chart {
-        title: String::new(),
-        series: vec![Series {
-            name: String::new(),
-            kind: ChartKind::Bar,
-            values: range,
-        }],
-    }))?;
+    let chart = model.insert(Object::Chart(Chart::new(
+        String::new(),
+        vec![Series::new(String::new(), ChartKind::Bar, range)],
+    )))?;
     model.report(DiagnosticKind::UnsupportedObject, Location::Object(chart))?;
     model.report(
         DiagnosticKind::ProtectedRegion,
@@ -450,14 +446,10 @@ fn series_retargets_check_both_ends_of_horizontal_and_vertical_merges() -> Resul
                 };
                 model.report(DiagnosticKind::ProtectedRegion, Location::Cells(locked))?;
                 let chart = |values| {
-                    Object::Chart(Chart {
-                        title: String::new(),
-                        series: vec![Series {
-                            name: String::new(),
-                            kind: ChartKind::Bar,
-                            values,
-                        }],
-                    })
+                    Object::Chart(Chart::new(
+                        String::new(),
+                        vec![Series::new(String::new(), ChartKind::Bar, values)],
+                    ))
                 };
                 let free = area(row + 1, column + 1);
                 let id = model.insert(chart(if old { shared } else { free }))?;

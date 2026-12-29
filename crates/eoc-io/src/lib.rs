@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod chart;
 mod clean;
 mod conversion;
 mod deck;
@@ -8,6 +9,7 @@ mod external;
 mod format;
 mod keep;
 mod loading;
+pub mod math;
 mod odf;
 mod opc;
 mod parts;
@@ -113,6 +115,7 @@ pub struct Package {
     parts: Parts,
     protection: Option<std::sync::Arc<encryption::Protection>>,
     source_cursor: std::sync::Mutex<()>,
+    embedded_chart: Option<ObjectId>,
     show_settings: Result<std::collections::BTreeMap<usize, eoc_model::SlideSettings>>,
     body: Progress,
     remaining: usize,
@@ -129,7 +132,7 @@ impl Package {
                 odf::blank(format.app(), v)?
             }
         };
-        Self::decode(parts, None)
+        Self::decode(parts, None, None)
     }
 
     pub fn open_file(file: &std::fs::File) -> Result<(Self, Document)> {
@@ -167,6 +170,13 @@ impl Package {
     }
 
     pub fn check_output(&self, snapshot: &Snapshot) -> Result<()> {
+        if self.embedded_chart.is_some() {
+            return Err(Error::Unrepresentable);
+        }
+        self.check_snapshot(snapshot)
+    }
+
+    fn check_snapshot(&self, snapshot: &Snapshot) -> Result<()> {
         if snapshot.version().document != self.base.version().document {
             return Err(ModelError::WrongDocument.into());
         }
@@ -184,6 +194,9 @@ impl Package {
         }
         let after = snapshot.model();
         after.check_save()?;
+        if after.comments().next().is_some() {
+            return Err(Error::Unrepresentable);
+        }
         for &id in after.order() {
             if after.drawing_style(id)?.is_some()
                 || (self.input.app() != DocumentApp::Doc && !after.text_formats(id)?.is_empty())

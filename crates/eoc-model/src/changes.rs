@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use perennial::ordmap::DiffItem;
 
-use crate::{CellRange, ExternalId, Model, Object, ObjectId, Relation, SlideId, StyleId};
+use crate::{CellRange, CommentId, ExternalId, Model, Object, ObjectId, SlideId, StyleId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CellAddress {
@@ -20,6 +20,7 @@ pub struct ChangeSet {
     pub invalidated: BTreeSet<ObjectId>,
     pub styles: BTreeSet<StyleId>,
     pub slides: BTreeSet<SlideId>,
+    pub comments: BTreeSet<CommentId>,
     pub external: BTreeSet<ExternalId>,
     pub cells: BTreeSet<CellAddress>,
 }
@@ -40,6 +41,13 @@ impl ChangeSet {
     pub(crate) fn between(before: &Model, after: &Model) -> Self {
         let mut changes = Self::default();
         changes.slide_changes(before, after);
+        changes.comments.extend(
+            before
+                .comments
+                .by_id
+                .diff(&after.comments.by_id)
+                .map(changed_key),
+        );
         changes
             .external
             .extend(before.external.diff(&after.external).map(changed_key));
@@ -158,9 +166,13 @@ impl ChangeSet {
                     if self.invalidated.contains(&source) {
                         continue;
                     }
-                    if local && !model.objects[&source].object.relations().any(|link|
-                        matches!(link,Relation::Series{values,..} if values.table==target && self.touches(model,values))
-                    ) {
+                    if local
+                        && !model.objects[&source].object.relations().any(|link| {
+                            link.data_range().is_some_and(|values| {
+                                values.table == target && self.touches(model, values)
+                            })
+                        })
+                    {
                         continue;
                     }
                     self.invalidated.insert(source);
@@ -237,20 +249,20 @@ mod tests {
     };
 
     fn chart(table: ObjectId, first_row: u32, first_column: u32) -> Object {
-        Object::Chart(Chart {
-            title: String::new(),
-            series: vec![Series {
-                name: "x".into(),
-                kind: ChartKind::Column,
-                values: CellRange {
+        Object::Chart(Chart::new(
+            String::new(),
+            vec![Series::new(
+                "x".into(),
+                ChartKind::Column,
+                CellRange {
                     table,
                     first_row,
                     first_column,
                     row_count: 2,
                     column_count: 1,
                 },
-            }],
-        })
+            )],
+        ))
     }
 
     fn drawing(shape: Shape) -> Object {

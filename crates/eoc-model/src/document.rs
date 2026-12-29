@@ -15,7 +15,7 @@ pub use loader::Loader;
 use std::mem;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use perennial::OrdMap;
+use perennial::{OrdMap, OrdSet};
 
 use crate::{
     CellAddress, ChangeSet, DiagnosticKind, ExternalKey, Location, Model, ModelError, NEXT_ID,
@@ -65,6 +65,7 @@ pub struct Snapshot {
     kind: ChangeKind,
     content: Content,
     results: OrdMap<CellAddress, CalculatedValue>,
+    pub(crate) confirmed: OrdSet<CellAddress>,
     recalculate_on_load: Option<bool>,
     changes: Arc<ChangeSet>,
 }
@@ -120,7 +121,7 @@ pub struct Document {
 }
 
 // Keep the fork private so a callback cannot take its IDs into another document.
-pub struct Transaction<'a>(&'a mut Model, &'a mut text::Edits);
+pub struct Transaction<'a>(pub(crate) &'a mut Model, &'a mut text::Edits);
 
 impl Transaction<'_> {
     pub fn model(&self) -> &Model {
@@ -279,6 +280,7 @@ impl Document {
             kind: ChangeKind::Initial,
             content: content.clone(),
             results: OrdMap::new(),
+            confirmed: OrdSet::new(),
             recalculate_on_load: None,
             changes: Arc::default(),
         };
@@ -411,6 +413,7 @@ impl Document {
             changes: Arc::new(ChangeSet::between(base.model(), &content.model)),
             content,
             results: base.results,
+            confirmed: OrdSet::new(),
             recalculate_on_load: base.recalculate_on_load,
         };
         let mut state = self.empty_for_restore()?;
@@ -479,7 +482,7 @@ impl Document {
             return Ok(false);
         }
         let previous = results.iter().filter_map(|(cell, value)| {
-            (saved.model.formula_cache.get(cell) != Some(value)).then_some((*cell, value))
+            (saved.model.formula_cache(*cell) != Some(value)).then_some((*cell, value))
         });
         Ok(!snapshot.calculated_cells().eq(previous))
     }
@@ -679,6 +682,32 @@ impl Document {
                     base.version.revision
                 );
             })?;
+        let inputs_changed = !changes.cells.is_empty()
+            || !changes.external.is_empty()
+            || changes
+                .removed
+                .iter()
+                .any(|id| matches!(base.model().object(*id), Ok(Object::Table(_))))
+            || changes
+                .inserted
+                .iter()
+                .chain(&changes.updated)
+                .any(|id| matches!(content.model.object(*id), Ok(Object::Table(_))));
+        let confirmed = if inputs_changed {
+            if changes.external.is_empty() && !base.confirmed.is_empty() {
+                let expired =
+                    ChangeSet::calculation(base.model(), base.confirmed.iter().copied().collect());
+                changes.invalidated.extend(
+                    expired
+                        .invalidated
+                        .into_iter()
+                        .filter(|id| matches!(base.model().object(*id), Ok(Object::Chart(_)))),
+                );
+            }
+            OrdSet::new()
+        } else {
+            base.confirmed.clone()
+        };
         let (external, results) = if changes.external.is_empty() {
             (
                 base.version.external,
@@ -702,6 +731,7 @@ impl Document {
             kind,
             content,
             results,
+            confirmed,
             recalculate_on_load: base.recalculate_on_load,
             changes: Arc::new(changes),
         })

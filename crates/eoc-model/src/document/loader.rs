@@ -45,6 +45,7 @@ fn merged(base: &Model, chunk: &Model) -> Result<Model, ModelError> {
         return Err(ModelError::WrongDocument);
     }
     model.incoming = model.incoming.union(chunk.incoming.clone());
+    model.comments.append(&chunk.comments)?;
     model.formula_cache = model.formula_cache.union(chunk.formula_cache.clone());
     model.merge_diagnostics(chunk);
     if !chunk.order.is_empty() {
@@ -60,11 +61,12 @@ fn refreshed(
     chunk: &Model,
 ) -> Result<Snapshot, ModelError> {
     let mut next = snapshot.refreshed(external, content, Some(chunk));
-    if !chunk.deck.is_empty() {
-        Arc::get_mut(&mut next.changes)
-            .ok_or(ModelError::InternalError)?
-            .slides
-            .extend(chunk.slides().iter().copied());
+    if !chunk.deck.is_empty() || !chunk.comments.by_id.is_empty() {
+        let changes = Arc::get_mut(&mut next.changes).ok_or(ModelError::InternalError)?;
+        changes.slides.extend(chunk.slides().iter().copied());
+        changes
+            .comments
+            .extend(chunk.comments.by_id.keys().copied());
     }
     Ok(next)
 }

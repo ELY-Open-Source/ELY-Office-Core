@@ -234,6 +234,14 @@ fn set_sheet(
 }
 
 pub(crate) fn write(parts: &mut Parts, snapshot: &Snapshot) -> Result<()> {
+    write_sheets(parts, snapshot, snapshot.model().order())
+}
+
+pub(crate) fn write_sheets(
+    parts: &mut Parts,
+    snapshot: &Snapshot,
+    order: &[ObjectId],
+) -> Result<()> {
     let mut updates = BTreeMap::<ObjectId, Updates<'_>>::new();
     for (at, value) in snapshot.calculated_cells() {
         updates
@@ -247,7 +255,6 @@ pub(crate) fn write(parts: &mut Parts, snapshot: &Snapshot) -> Result<()> {
     }
     let book = Opc::open(parts)?;
     let (main, paths) = worksheets(&book)?;
-    let order = snapshot.model().order();
     if paths.len() != order.len() {
         return Err(Error::Unrepresentable);
     }

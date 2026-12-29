@@ -1,0 +1,507 @@
+use eoc_model::{
+    Axis, Cell, CellAddress, DataLabels, Document, LegendPosition, Model, ModelError, Object,
+    ObjectId, Series, Table,
+};
+
+use super::*;
+use crate::odf::{OFFICE, STYLE, TABLE, TEXT, XLINK};
+use crate::sheet::region;
+use crate::xml::parse;
+use OdfVersion::{V1_2, V1_3, V1_4, V1_4Extended};
+
+const VERSIONS: [OdfVersion; 4] = [V1_2, V1_3, V1_4, V1_4Extended];
+const SHEET: &str = "A'1.2 & 3";
+
+fn cell(text: &str) -> Cell {
+    Cell {
+        text: text.into(),
+        ..Cell::default()
+    }
+}
+
+fn sample() -> Result<(Model, ObjectId)> {
+    let mut table = Table::new(5, 4)?;
+    for (row, col, value) in [
+        (0, 1, "B & <1>"),
+        (1, 0, "1"),
+        (2, 0, "0"),
+        (3, 0, "4"),
+        (1, 1, "3.5"),
+        (3, 1, "0"),
+        (1, 2, "4"),
+        (2, 2, "-8"),
+        (3, 2, "1"),
+        (1, 3, "X"),
+        (2, 3, "Y"),
+        (3, 3, "Z"),
+    ] {
+        table.set(row, col, cell(value))?;
+    }
+    let mut model = Model::default();
+    let id = model.insert(Object::Table(table))?;
+    Ok((model, id))
+}
+
+fn item(id: ObjectId, kind: ChartKind) -> Series {
+    let mut item = Series::new("  A & <3>\t4\n".into(), kind, region(id, 1..4, 1..2));
+    item.categories = Some(region(id, 1..4, 0..1));
+    item.labels = DataLabels {
+        value: true,
+        category: true,
+        percent: matches!(kind, ChartKind::Pie | ChartKind::Doughnut),
+        series: false,
+    };
+    item
+}
+
+fn serialize(
+    doc: &Document,
+    source: ObjectId,
+    chart: &Chart,
+    version: OdfVersion,
+) -> Result<String> {
+    let snapshot = doc.edit(doc.snapshot()?.version(), |tx| {
+        tx.insert(Object::Chart(chart.clone()))?;
+        Ok(())
+    })?;
+    let id = *snapshot.model().order().last().unwrap();
+    doc.undo(snapshot.version())?;
+    write_odf(&snapshot, id, &[(source, SHEET)], version)
+}
+
+fn five_rounds(
+    doc: &Document,
+    source: ObjectId,
+    chart: &Chart,
+    version: OdfVersion,
+) -> Result<String> {
+    let first = serialize(doc, source, chart, version)?;
+    let mut xml = first.clone();
+    for _ in 0..5 {
+        let decoded = read_odf(&xml, &[(source, SHEET)])?;
+        assert_eq!(&decoded, chart);
+        xml = serialize(doc, source, &decoded, version)?;
+        assert_eq!(xml, first);
+    }
+    Ok(first)
+}
+
+#[test]
+fn all_classes_and_versions_round_trip_checked_sources_and_labels() -> Result<()> {
+    let (model, sheet) = sample()?;
+    let model = Document::new(model)?;
+    for version in VERSIONS {
+        for (kind, class) in [
+            (ChartKind::Column, "chart:bar"),
+            (ChartKind::Bar, "chart:bar"),
+            (ChartKind::Line, "chart:line"),
+            (ChartKind::Area, "chart:area"),
+            (ChartKind::Scatter, "chart:scatter"),
+            (ChartKind::Pie, "chart:circle"),
+            (ChartKind::Doughnut, "chart:ring"),
+        ] {
+            let mut chart = Chart::new("A < B & C".into(), vec![item(sheet, kind)]);
+            if !matches!(kind, ChartKind::Pie | ChartKind::Doughnut) {
+                chart.primary.x = Axis {
+                    title: "X".into(),
+                    hidden: true,
+                    reversed: false,
+                };
+                chart.primary.y = Axis {
+                    title: "Y".into(),
+                    hidden: false,
+                    reversed: true,
+                };
+            }
+            let xml = five_rounds(&model, sheet, &chart, version)?;
+            let doc = parse(&xml)?;
+            assert_eq!(
+                doc.root_element().attribute((OFFICE, "version")),
+                Some(version.as_str())
+            );
+            assert_eq!(xml.contains("xmlns:loext="), version == V1_4Extended);
+            let series = doc
+                .descendants()
+                .find(|n| n.has_tag_name((CHART, "series")))
+                .unwrap();
+            assert_eq!(series.attribute((CHART, "class")), Some(class));
+            assert_eq!(
+                series.attribute((CHART, "values-cell-range-address")),
+                Some("$'A''1.2 & 3'.$B$2:.$B$4")
+            );
+            assert_eq!(series.attribute((CHART, "label-cell-address")), None);
+            assert_eq!(
+                single(series, CHART, "domain")?.is_some(),
+                kind == ChartKind::Scatter
+            );
+            if matches!(kind, ChartKind::Bar | ChartKind::Column) {
+                let x = doc
+                    .descendants()
+                    .find(|n| n.attribute((CHART, "dimension")) == Some("x"))
+                    .unwrap();
+                assert!(single(x, CHART, "categories")?.is_some());
+                let p = required(required(x, CHART, "title")?, TEXT, "p")?;
+                assert_eq!(
+                    p.text(),
+                    Some(if kind == ChartKind::Bar { "Y" } else { "X" })
+                );
+                let style = doc
+                    .descendants()
+                    .find(|n| n.attribute((STYLE, "name")) == Some("X"))
+                    .unwrap();
+                let props = required(style, STYLE, "chart-properties")?;
+                assert_eq!(
+                    props.attribute((CHART, "visible")),
+                    Some(if kind == ChartKind::Bar {
+                        "true"
+                    } else {
+                        "false"
+                    })
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn combinations_bind_each_axis_and_gate_new_regressions_by_version() -> Result<()> {
+    let (model, sheet) = sample()?;
+    let model = Document::new(model)?;
+    for trend in [
+        Trendline::Linear,
+        Trendline::Exponential,
+        Trendline::Logarithmic,
+        Trendline::Power,
+        Trendline::Polynomial(6),
+        Trendline::MovingAverage(3),
+    ] {
+        let mut line = item(sheet, ChartKind::Line);
+        line.name = "L".into();
+        line.secondary = true;
+        line.values = region(sheet, 1..4, 2..3);
+        line.categories = Some(region(sheet, 1..4, 3..4));
+        line.trendline = Some(trend);
+        let mut chart = Chart::new(String::new(), vec![item(sheet, ChartKind::Column), line]);
+        chart.secondary.x.title = "X2".into();
+        chart.secondary.x.hidden = true;
+        chart.secondary.y.reversed = true;
+        for (version, legend) in VERSIONS.into_iter().zip([
+            None,
+            Some(LegendPosition::Top),
+            Some(LegendPosition::Left),
+            Some(LegendPosition::Bottom),
+        ]) {
+            chart.legend = legend;
+            chart.series[1].labels.series = version != V1_2;
+            if version == V1_2
+                && matches!(
+                    trend,
+                    Trendline::Polynomial(_) | Trendline::MovingAverage(_)
+                )
+            {
+                assert_eq!(
+                    serialize(&model, sheet, &chart, version),
+                    Err(Error::Unrepresentable)
+                );
+            } else {
+                let xml = five_rounds(&model, sheet, &chart, version)?;
+                assert!(xml.contains(r#"chart:attached-axis="secondary-y""#));
+                assert_eq!(xml.contains("chart:data-label-series="), version != V1_2);
+            }
+        }
+    }
+    let mut chart = Chart::new(String::new(), vec![item(sheet, ChartKind::Area)]);
+    chart.series[0].labels.series = true;
+    assert_eq!(
+        serialize(&model, sheet, &chart, V1_2),
+        Err(Error::Unrepresentable)
+    );
+    Ok(())
+}
+
+fn cache_values(xml: &str) -> Result<Vec<Vec<Option<String>>>> {
+    let tree = parse(xml)?;
+    let table = tree
+        .descendants()
+        .find(|n| n.has_tag_name((TABLE, "table")))
+        .unwrap();
+    let rows = required(table, TABLE, "table-rows")?;
+    Ok(rows
+        .children()
+        .filter(Node::is_element)
+        .map(|row| {
+            row.children()
+                .filter(Node::is_element)
+                .map(|cell| cell.attribute((OFFICE, "value")).map(str::to_owned))
+                .collect()
+        })
+        .collect())
+}
+
+#[test]
+fn cell_names_and_numeric_cache_follow_snapshot_edits_and_undo() -> Result<()> {
+    let (mut model, sheet) = sample()?;
+    let mut first = item(sheet, ChartKind::Scatter);
+    first.name_cell = Some(CellAddress {
+        table: sheet,
+        row: 0,
+        column: 1,
+    });
+    let mut second = item(sheet, ChartKind::Scatter);
+    second.values = region(sheet, 1..4, 2..3);
+    second.name = "C".into();
+    let chart = Chart::new(String::new(), vec![first, second]);
+    let id = model.insert(Object::Chart(chart))?;
+    let doc = Document::new(model)?;
+    let initial = doc.snapshot()?;
+    let sheets = [(sheet, SHEET)];
+    let Object::Table(grid) = initial.model().object(sheet)? else {
+        panic!()
+    };
+    let mut modified = grid.clone();
+    modified.set(0, 1, cell("B2"))?;
+    modified.set(1, 1, cell("-1"))?;
+    modified.set(2, 0, cell("2.25"))?;
+    let changed = doc.edit(initial.version(), |tx| {
+        tx.replace(sheet, Object::Table(modified))
+    })?;
+    let restored = doc.undo(changed.version())?;
+    for version in VERSIONS {
+        let first = write_odf(&initial, id, &sheets, version)?;
+        let before = read_odf(&first, &sheets)?;
+        assert_eq!(before.series[0].name, "B & <1>");
+        assert_eq!(before.series[1].name, "C");
+        assert_eq!(
+            before.series[0].name_cell,
+            Some(CellAddress {
+                table: sheet,
+                row: 0,
+                column: 1
+            })
+        );
+        let cache = cache_values(&first)?;
+        assert_eq!(cache.len(), 3);
+        assert_eq!(
+            cache[0],
+            [Some("1".into()), Some("3.5".into()), Some("4".into())]
+        );
+        assert_eq!(cache[1], [Some("0".into()), None, Some("-8".into())]);
+        assert_eq!(
+            cache[2],
+            [Some("4".into()), Some("0".into()), Some("1".into())]
+        );
+        let updated = write_odf(&changed, id, &sheets, version)?;
+        let after = read_odf(&updated, &sheets)?;
+        assert_eq!(after.series[0].name, "B2");
+        assert_eq!(after.series[0].name_cell, before.series[0].name_cell);
+        let cache = cache_values(&updated)?;
+        assert_eq!(cache[0][1].as_deref(), Some("-1"));
+        assert_eq!(cache[1][0].as_deref(), Some("2.25"));
+        assert_eq!(write_odf(&restored, id, &sheets, version)?, first);
+        let start = first.find("<table:table ").unwrap();
+        let end = first.find("</table:table>").unwrap() + "</table:table>".len();
+        let absent = read_odf(&format!("{}{}", &first[..start], &first[end..]), &sheets)?;
+        assert!(absent.series[0].name.is_empty());
+        assert!(absent.series[1].name.is_empty());
+        assert_eq!(absent.series[0].name_cell, before.series[0].name_cell);
+    }
+    Ok(())
+}
+
+#[test]
+fn values_names_and_domains_cannot_publish_an_unconfirmed_formula() -> Result<()> {
+    for (row, col) in [(0, 1), (1, 0), (3, 1)] {
+        let (mut model, sheet) = sample()?;
+        let mut series = item(sheet, ChartKind::Scatter);
+        series.name_cell = Some(CellAddress {
+            table: sheet,
+            row: 0,
+            column: 1,
+        });
+        let id = model.insert(Object::Chart(Chart::new(String::new(), vec![series])))?;
+        let Object::Table(grid) = model.object(sheet)? else {
+            panic!()
+        };
+        let mut table = grid.clone();
+        table.set(row, col, cell("=1+1"))?;
+        let doc = Document::new(model)?;
+        let changed = doc.edit(doc.snapshot()?.version(), |tx| {
+            tx.replace(sheet, Object::Table(table))
+        })?;
+        let addr = CellAddress {
+            table: sheet,
+            row,
+            column: col,
+        };
+        assert_eq!(
+            write_odf(&changed, id, &[(sheet, SHEET)], V1_4),
+            Err(Error::Model(ModelError::UnconfirmedCell(addr)))
+        );
+    }
+    Ok(())
+}
+
+fn fixture() -> String {
+    format!(
+        r#"<o:document-content xmlns:o="{OFFICE}" xmlns:c="{CHART}" xmlns:s="{STYLE}" xmlns:t="{TABLE}" xmlns:p="{TEXT}" xmlns:x="{XLINK}" o:version="1.4">
+ <o:automatic-styles>
+  <s:style s:name="S" s:family="chart"><s:chart-properties c:data-label-text="true" c:regression-type="polynomial"/></s:style>
+  <s:style s:name="S1" s:family="chart" s:parent-style-name="S"><s:chart-properties c:data-label-number="value"/></s:style>
+  <s:style s:name="R" s:family="chart"><s:chart-properties c:regression-max-degree="4"/></s:style>
+  <s:style s:name="L" s:family="chart"><s:chart-properties c:data-label-series="true"/></s:style>
+ </o:automatic-styles>
+ <o:body><o:chart><c:chart c:class="c:scatter" x:type="simple" x:href=".">
+  <c:title><p:p>X<p:s p:c="2"/>Y</p:p></c:title>
+  <c:plot-area>
+   <c:axis c:dimension="x" c:name="X"/>
+   <c:axis c:dimension="y" c:name="Y"/>
+   <c:axis c:dimension="y" c:name="Y2"/>
+   <c:series c:values-cell-range-address="local-table.B2:.B4" c:label-cell-address="local-table.C1" c:style-name="S1">
+    <c:domain t:cell-range-address="local-table.A2:.A4"/>
+    <c:regression-curve c:style-name="R"/>
+    <c:data-point c:repeated="3"/>
+    <c:data-label c:style-name="L"/>
+   </c:series>
+   <c:series c:values-cell-range-address="local-table.C2:.C4" c:label-cell-address="local-table.A1" c:attached-axis="Y2"/>
+  </c:plot-area>
+  <t:table t:name="local-table">
+   <t:table-column t:number-columns-repeated="3"/>
+   <t:table-row>
+    <t:table-cell t:number-columns-repeated="2" o:value-type="string" o:string-value="A"/>
+    <t:table-cell o:value-type="string"><p:p>C</p:p></t:table-cell>
+   </t:table-row>
+   <t:table-row t:number-rows-repeated="3">
+    <t:table-cell t:number-columns-repeated="3" o:value-type="float" o:value="1"/>
+   </t:table-row>
+  </t:table>
+ </c:chart></o:chart></o:body>
+</o:document-content>"#
+    )
+}
+
+#[test]
+fn local_source_resolves_addresses_style_cascade_and_reused_domains() -> Result<()> {
+    let (_, sheet) = sample()?;
+    let xml = fixture();
+    let chart = read_odf(&xml, &[(sheet, "local-table")])?;
+    assert_eq!(chart.title, "X  Y");
+    assert_eq!(chart.legend, None);
+    assert_eq!(chart.series.len(), 2);
+    let first = &chart.series[0];
+    assert_eq!(first.kind, ChartKind::Scatter);
+    assert_eq!(first.name, "C");
+    assert_eq!(first.values, region(sheet, 1..4, 1..2));
+    assert_eq!(first.categories, Some(region(sheet, 1..4, 0..1)));
+    assert_eq!(
+        first.name_cell,
+        Some(CellAddress {
+            table: sheet,
+            row: 0,
+            column: 2
+        })
+    );
+    assert_eq!(first.trendline, Some(Trendline::Polynomial(4)));
+    assert_eq!(
+        first.labels,
+        DataLabels {
+            value: true,
+            percent: false,
+            series: true,
+            category: true
+        }
+    );
+    let second = &chart.series[1];
+    assert_eq!(second.categories, first.categories);
+    assert!(second.secondary);
+    assert_eq!(second.name, "A");
+    assert_eq!(second.trendline, None);
+    assert_eq!(second.labels, DataLabels::default());
+    Ok(())
+}
+
+#[test]
+fn unknown_features_do_not_fall_back_to_another_series_or_external_sheet() -> Result<()> {
+    let (_, sheet) = sample()?;
+    let xml = fixture();
+    let sheets = [(sheet, "local-table")];
+    for (from, to) in [
+        ("c:scatter", "c:bubble"),
+        ("c:scatter", "p:scatter"),
+        ("c:attached-axis=\"Y2\"", "c:attached-axis=\"Y3\""),
+        ("x:href=\".\"", "x:href=\"https://example.invalid/1\""),
+        (
+            "x:href=\".\"",
+            "x:href=\".\" xml:base=\"https://example.invalid/1\"",
+        ),
+        ("local-table.B2:.B4", "local-table.B2:.C4"),
+        ("local-table.C1", "local-table.C1:.C2"),
+        ("local-table.B2", "Sheet2.B2"),
+        ("t:name=\"local-table\"", "t:name=\"Sheet2\""),
+        (
+            "<c:regression-curve c:style-name=\"R\"/>",
+            "<c:regression-curve/><c:regression-curve/>",
+        ),
+        (
+            "c:regression-max-degree=\"4\"",
+            "c:regression-max-degree=\"7\"",
+        ),
+        (
+            "c:regression-type=\"polynomial\"",
+            "c:regression-type=\"moving-average\" c:regression-moving-type=\"central\"",
+        ),
+        ("c:regression-type=\"polynomial\"", "c:stacked=\"true\""),
+        ("s:parent-style-name=\"S\"", "s:parent-style-name=\"S1\""),
+        ("c:style-name=\"S1\"", "c:style-name=\"S2\""),
+        ("c:repeated=\"3\"", "c:repeated=\"0\""),
+        ("c:repeated=\"3\"", "c:repeated=\"4\""),
+        (
+            "t:number-rows-repeated=\"3\"",
+            "t:number-rows-repeated=\"1048576\"",
+        ),
+        (
+            "t:number-columns-repeated=\"2\"",
+            "t:number-columns-repeated=\"16384\"",
+        ),
+        (
+            "<c:domain t:cell-range-address=\"local-table.A2:.A4\"/>",
+            "",
+        ),
+        ("<c:plot-area>", "<c:plot-area><c:stock-range-line/>"),
+        ("o:version=\"1.4\"", "o:version=\"1.2\""),
+    ] {
+        assert!(xml.contains(from));
+        assert!(read_odf(&xml.replace(from, to), &sheets).is_err(), "{from}");
+    }
+    assert_eq!(read_odf("<x>", &sheets), Err(Error::InvalidXml));
+    assert_eq!(read_odf(&xml, &[]), Err(Error::InvalidRange));
+    Ok(())
+}
+
+#[test]
+fn conflicting_plot_directions_and_categories_fail_before_serialization() -> Result<()> {
+    let (model, sheet) = sample()?;
+    let model = Document::new(model)?;
+    let mut chart = Chart::new(
+        String::new(),
+        vec![item(sheet, ChartKind::Column), item(sheet, ChartKind::Bar)],
+    );
+    assert_eq!(
+        serialize(&model, sheet, &chart, V1_4),
+        Err(Error::Unrepresentable)
+    );
+    chart.series[1].kind = ChartKind::Line;
+    chart.series[1].categories = None;
+    assert_eq!(
+        serialize(&model, sheet, &chart, V1_4),
+        Err(Error::Unrepresentable)
+    );
+    chart.series[1].categories = Some(region(sheet, 1..4, 3..4));
+    assert_eq!(
+        serialize(&model, sheet, &chart, V1_4),
+        Err(Error::Unrepresentable)
+    );
+    chart.series[1].secondary = true;
+    five_rounds(&model, sheet, &chart, V1_4)?;
+    Ok(())
+}

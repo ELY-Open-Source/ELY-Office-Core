@@ -8,6 +8,7 @@ mod format;
 mod handshake;
 mod ime;
 mod keys;
+mod objects;
 mod pointer;
 mod selection;
 
@@ -35,7 +36,7 @@ pub use eoc_io::{
     ConversionEffect, ConversionSubject, DocumentApp, Encryption, Error as FileError,
     ExternalGrant, ExternalKind, ExternalLink, ExternalNotice, FileFormat, Input, LoadBatch,
     LoadProgress, MacroFreeCopy, OdfVersion, PartInfo, Probe, Progress, Repair, RepairedCopy,
-    SignatureImpact, probe, probe_file, repair_copy,
+    SignatureImpact, chart, math, probe, probe_file, repair_copy,
 };
 pub use eoc_model as model;
 pub use eoc_render as render;
@@ -166,6 +167,29 @@ impl<'a> Session<'a> {
 
     pub fn document(&self, id: DocumentId) -> Result<&Document, ModelError> {
         Ok(&self.lookup(id)?.document)
+    }
+
+    pub fn insert_comment(
+        &self,
+        expected: model::Version,
+        comment: model::Comment,
+    ) -> Result<Snapshot, ModelError> {
+        use model::CommentTarget;
+
+        let opened = self.lookup(expected.document)?;
+        if let Some(package) = &opened.package {
+            let app = match &comment.target {
+                CommentTarget::Text { .. } => DocumentApp::Doc,
+                CommentTarget::Cell(_) => DocumentApp::Table,
+                CommentTarget::Slide { .. } => DocumentApp::Show,
+            };
+            if package.input().app() != app {
+                return Err(ModelError::InvalidLocation);
+            }
+        }
+        opened
+            .document
+            .edit(expected, |tx| tx.insert_comment(comment).map(drop))
     }
 
     pub fn source(&self, id: DocumentId) -> Result<Option<&Source<'_>>, ModelError> {

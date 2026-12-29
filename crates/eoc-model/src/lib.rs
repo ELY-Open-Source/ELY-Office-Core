@@ -2,8 +2,11 @@
 
 mod capability;
 mod changes;
+mod chart;
+mod comments;
 mod diagnostics;
 mod document;
+mod equation;
 mod formatting;
 mod graphic;
 mod object;
@@ -24,6 +27,11 @@ use perennial::{OrdMap, OrdSet, Vector};
 
 pub use capability::Capability;
 pub use changes::{CellAddress, ChangeSet};
+pub use chart::{
+    Axes, Axis, Chart, ChartData, ChartKind, DataLabels, LegendPosition, Series, SeriesData,
+    Trendline,
+};
+pub use comments::{Comment, CommentId, CommentTarget};
 pub use diagnostics::{
     Diagnostic, DiagnosticAction, DiagnosticKind, Impact, Location, WordFonts, text_change,
 };
@@ -31,9 +39,10 @@ pub use document::{
     Affinity, BatchEdit, CalculatedValue, Calculation, ChangeKind, ContentId, Document, DocumentId,
     EditTarget, Loader, Snapshot, TextAnchor, Transaction, Typing, Version,
 };
+pub use equation::{Equation, MathOperator};
 pub use formatting::{Alignment, ParagraphFormat, TextFormat};
 pub use graphic::{ColorStop, DrawingStyle, Fill, Segment, Shadow, Stroke, VectorPath};
-pub use object::{CellRange, Chart, ChartKind, Drawing, Equation, Object, Relation, Series, Shape};
+pub use object::{CellRange, Drawing, Object, Relation, Shape};
 pub use picture::{Crop, Picture, PictureData};
 pub use slide::{
     Countdown, Scoreboard, SlideId, SlideSettings, TimerEnding, TimerSound, TimerSpot,
@@ -74,6 +83,12 @@ pub enum ModelError {
     WrongDocument,
     ReadOnly,
     InvalidLocation,
+    InvalidEquation,
+    InvalidChart,
+    InvalidComment,
+    MissingComment(CommentId),
+    CommentInUse(CommentId),
+    UnconfirmedCell(CellAddress),
     Restricted {
         object: Option<ObjectId>,
         level: Capability,
@@ -142,13 +157,14 @@ struct Entry {
 #[derive(Default)]
 pub struct Model {
     deck: slide::Deck,
+    comments: comments::Comments,
     objects: OrdMap<ObjectId, Entry>,
     order: Vector<ObjectId>,
     order_cache: Arc<OnceLock<Box<[ObjectId]>>>,
     incoming: OrdSet<(ObjectId, ObjectId)>,
     styles: OrdMap<StyleId, Style>,
     external: OrdMap<ExternalId, Option<Arc<[u8]>>>,
-    formula_cache: OrdMap<CellAddress, CalculatedValue>,
+    formula_cache: OrdMap<CellAddress, Option<CalculatedValue>>,
     recalculate_on_load: Option<bool>,
     issues: OrdMap<Option<ObjectId>, Vector<Diagnostic>>,
     fonts: OrdMap<diagnostics::FontKey, Vector<diagnostics::FontRun>>,
@@ -158,6 +174,7 @@ impl Model {
     fn same_content(&self, other: &Self) -> bool {
         self.objects == other.objects
             && self.deck.same_content(&other.deck)
+            && self.comments == other.comments
             && self.styles == other.styles
             && self.external == other.external
             && (self.order.ptr_eq(&other.order) || self.order == other.order)
@@ -166,6 +183,7 @@ impl Model {
     pub(crate) fn fork(&self) -> Self {
         Self {
             deck: self.deck.clone(),
+            comments: self.comments.clone(),
             objects: self.objects.clone(),
             order: self.order.clone(),
             order_cache: Arc::clone(&self.order_cache),
@@ -253,6 +271,12 @@ impl Model {
         object: &Object,
         slide: Option<SlideId>,
     ) -> Result<(), ModelError> {
+        if let Object::Chart(chart) = object {
+            chart.validate()?;
+        }
+        if let Object::Equation(equation) = object {
+            equation.validate()?;
+        }
         if let Object::Drawing(drawing) = object {
             self.check_graphic(id, &drawing.shape, slide)?;
         }
@@ -333,6 +357,7 @@ impl Model {
     pub fn duplicate(&mut self, id: ObjectId) -> Result<ObjectId, ModelError> {
         let mut entry = self.entry(id)?.clone();
         self.check_copy(id)?;
+        self.comments.check_object(id, None)?;
         let copy = ObjectId(allocate(&NEXT_ID)?);
         entry.source = Some(entry.source.unwrap_or(id));
         let position = if entry.slide == self.deck.last() {
@@ -358,6 +383,8 @@ impl Model {
             return Ok(());
         }
         self.validate(Some(id), &object, previous.slide)?;
+        self.comments
+            .check_object(id, Some((&previous.object, &object)))?;
         let before: BTreeSet<_> = previous.object.relations().map(Relation::target).collect();
         let after: BTreeSet<_> = object.relations().map(Relation::target).collect();
         self.rebase_fonts(id, &object);
@@ -411,6 +438,7 @@ impl Model {
     }
 
     fn detach(&mut self, id: ObjectId) -> Result<Arc<Object>, ModelError> {
+        self.comments.check_object(id, None)?;
         let entry = self
             .objects
             .remove(&id)

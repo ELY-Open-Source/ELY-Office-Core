@@ -19,20 +19,20 @@ fn grid(first: &str) -> Object {
 }
 
 fn chart(table: ObjectId, first_column: u32) -> Object {
-    Object::Chart(Chart {
-        title: String::new(),
-        series: vec![Series {
-            name: "x".into(),
-            kind: ChartKind::Line,
-            values: CellRange {
+    Object::Chart(Chart::new(
+        String::new(),
+        vec![Series::new(
+            "x".into(),
+            ChartKind::Line,
+            CellRange {
                 table,
                 first_row: 0,
                 first_column,
                 row_count: 2,
                 column_count: 1,
             },
-        }],
-    })
+        )],
+    ))
 }
 
 fn address(table: ObjectId, row: u32, column: u32) -> CellAddress {

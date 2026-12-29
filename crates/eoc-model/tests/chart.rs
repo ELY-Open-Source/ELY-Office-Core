@@ -28,21 +28,13 @@ fn column(table: ObjectId, first_column: u32) -> CellRange {
 }
 
 fn chart(first: CellRange, second: CellRange) -> Object {
-    Object::Chart(Chart {
-        title: "x+y".into(),
-        series: vec![
-            Series {
-                name: "x".into(),
-                kind: ChartKind::Column,
-                values: first,
-            },
-            Series {
-                name: "y".into(),
-                kind: ChartKind::Line,
-                values: second,
-            },
+    Object::Chart(Chart::new(
+        "x+y".into(),
+        vec![
+            Series::new("x".into(), ChartKind::Column, first),
+            Series::new("y".into(), ChartKind::Line, second),
         ],
-    })
+    ))
 }
 
 #[test]

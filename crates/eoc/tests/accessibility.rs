@@ -443,10 +443,7 @@ fn reading_order_tracks_blank_slides_and_reordered_objects_by_id() -> Result<(),
     }))?;
     let blank = model.begin_slide()?;
     let last = model.begin_slide()?;
-    let chart = model.insert(Object::Chart(Chart {
-        title: "2".into(),
-        series: vec![],
-    }))?;
+    let chart = model.insert(Object::Chart(Chart::new("2".into(), vec![])))?;
     let equation = model.insert(Object::Equation(Equation::Atom("1".into())))?;
     let (session, mut view) = open(model)?;
     let root = Document(view.document());

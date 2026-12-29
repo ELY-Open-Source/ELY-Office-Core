@@ -416,25 +416,7 @@ impl<'a> Opc<'a> {
             DocumentApp::Table => sheet::write(self, before, after, out),
             DocumentApp::Show => slides::write(self, before, after, out),
         }?;
-        let changed: Vec<_> = self
-            .parts
-            .names()
-            .filter(|name| {
-                out.contains(name)
-                    && !self.parts.unchanged(out, name)
-                    && *name != TYPES
-                    && !name.ends_with(".rels")
-            })
-            .collect();
-        for name in changed {
-            let original = self.parts.text(name)?;
-            let updated = out.text(name)?;
-            if (original.contains("AlternateContent") || updated.contains("AlternateContent"))
-                && let Some(merged) = crate::xml::sync(original, updated)?
-            {
-                out.set(name, merged)?;
-            }
-        }
+        self.sync_alternates(out)?;
         if self.input.app() == DocumentApp::Show {
             slide_refs::check(self, out)?;
         }
@@ -461,6 +443,29 @@ impl<'a> Opc<'a> {
                 DocumentApp::Doc => word_refs::check(self, out)?,
                 DocumentApp::Table => sheet_refs::check(self, out, before, after)?,
                 DocumentApp::Show => {}
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn sync_alternates(&self, out: &mut Parts) -> Result<()> {
+        let changed: Vec<_> = self
+            .parts
+            .names()
+            .filter(|name| {
+                out.contains(name)
+                    && !self.parts.unchanged(out, name)
+                    && *name != TYPES
+                    && !name.ends_with(".rels")
+            })
+            .collect();
+        for name in changed {
+            let original = self.parts.text(name)?;
+            let updated = out.text(name)?;
+            if (original.contains("AlternateContent") || updated.contains("AlternateContent"))
+                && let Some(merged) = crate::xml::sync(original, updated)?
+            {
+                out.set(name, merged)?;
             }
         }
         Ok(())

@@ -21,6 +21,26 @@ impl<'a> Session<'a> {
         Ok(self.attach(document, None, Some(package))?)
     }
 
+    pub fn open_embedded_chart(
+        &mut self,
+        chart: &str,
+        workbook: &[u8],
+        relation: &str,
+    ) -> Result<(DocumentId, eoc_model::ObjectId)> {
+        let (package, document, id) = eoc_io::chart::read_embedded(chart, workbook, relation)?;
+        Ok((self.attach(document, None, Some(package))?, id))
+    }
+
+    pub fn encode_embedded_chart(
+        &self,
+        snapshot: &Snapshot,
+        id: eoc_model::ObjectId,
+        relation: &str,
+    ) -> Result<(String, Vec<u8>)> {
+        let (_, book) = self.save_source(snapshot, SaveTarget::NewFile)?;
+        eoc_io::chart::write_embedded(book, snapshot, id, relation)
+    }
+
     pub fn open_bytes(&mut self, data: &[u8]) -> Result<DocumentId> {
         let (package, document) = Package::open(data)?;
         Ok(self.attach(document, None, Some(package))?)

@@ -202,14 +202,10 @@ fn changes_expire_pending_results_and_consumers_in_both_directions() -> Result<(
         column_count: 1,
     };
     model.record_formula_cache(range(0), Some(Number(1.0)))?;
-    let chart = model.insert(Object::Chart(Chart {
-        title: String::new(),
-        series: vec![Series {
-            name: String::new(),
-            kind: ChartKind::Column,
-            values: range(1),
-        }],
-    }))?;
+    let chart = model.insert(Object::Chart(Chart::new(
+        String::new(),
+        vec![Series::new(String::new(), ChartKind::Column, range(1))],
+    )))?;
     let doc = Document::new(model)?;
     for kind in [ChangeKind::Edit, ChangeKind::Undo, ChangeKind::Redo] {
         let calc = doc.begin_calculation(doc.snapshot()?.version())?;

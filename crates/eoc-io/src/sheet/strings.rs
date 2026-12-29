@@ -77,7 +77,7 @@ fn escaped(ch: char) -> bool {
     matches!(ch, '\0'..='\u{8}' | '\u{b}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}')
 }
 
-pub(super) fn encode(text: &str) -> Result<String> {
+pub(crate) fn encode(text: &str) -> Result<String> {
     if text.encode_utf16().take(32_768).count() > 32_767 {
         return Err(Error::Unrepresentable);
     }

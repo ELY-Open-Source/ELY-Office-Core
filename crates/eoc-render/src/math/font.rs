@@ -1,0 +1,267 @@
+use super::{Builder, Ink, Node, Result};
+use crate::{MAX_EMU, RenderError, graphic::Outline, image};
+use eoc_text::{Cluster, Fonts, LayoutError, LineBox, Paragraph, TextStyle};
+use std::mem::{size_of, size_of_val};
+use tiny_skia::{Paint, Path, Pixmap, Transform};
+use ttf_parser::{Face, GlyphId, Tag};
+
+#[derive(Clone, Copy)]
+pub(super) struct Metrics {
+    pub em: i64,
+    pub x_height: i64,
+    pub axis: i64,
+    pub space: i64,
+    pub rule: i64,
+    pub numerator_gap: i64,
+    pub denominator_gap: i64,
+    pub numerator_up: i64,
+    pub denominator_down: i64,
+    pub sup_up: i64,
+    pub sup_bottom: i64,
+    pub sub_down: i64,
+    pub sub_top: i64,
+    pub script_gap: i64,
+    pub script_space: i64,
+    pub operator_height: i64,
+    pub upper_gap: i64,
+    pub lower_gap: i64,
+    pub root_gap: i64,
+    pub root_rule: i64,
+    pub degree_raise: i64,
+}
+
+impl Metrics {
+    fn new(face: &Face<'_>, em: i64) -> Self {
+        let math = face.tables().math.and_then(|t| t.constants);
+        let measure = |value: Option<i16>, fallback: i64| {
+            value
+                .filter(|&v| v > 0)
+                .map_or(fallback, |v| {
+                    (i64::from(v) * em + i64::from(face.units_per_em()) / 2)
+                        / i64::from(face.units_per_em())
+                })
+                .max(1)
+        };
+        let x_height = measure(face.x_height(), em / 2);
+        let axis = measure(math.map(|m| m.axis_height().value), x_height / 2);
+        let thickness = measure(face.underline_metrics().map(|m| m.thickness), em / 20);
+        let rule = measure(math.map(|m| m.fraction_rule_thickness().value), thickness);
+        let sub = measure(face.subscript_metrics().map(|m| m.y_offset), em / 5);
+        let sup = measure(face.superscript_metrics().map(|m| m.y_offset), em * 2 / 5);
+        let space = (em / 9).max(1);
+        Self {
+            em,
+            x_height,
+            axis,
+            space,
+            rule,
+            numerator_gap: measure(math.map(|m| m.fraction_numerator_gap_min().value), rule * 2),
+            denominator_gap: measure(
+                math.map(|m| m.fraction_denominator_gap_min().value),
+                rule * 2,
+            ),
+            numerator_up: measure(
+                math.map(|m| m.fraction_numerator_shift_up().value),
+                em * 2 / 5,
+            ),
+            denominator_down: measure(
+                math.map(|m| m.fraction_denominator_shift_down().value),
+                em / 3,
+            ),
+            sup_up: measure(math.map(|m| m.superscript_shift_up().value), sup),
+            sup_bottom: measure(math.map(|m| m.superscript_bottom_min().value), x_height / 4),
+            sub_down: measure(math.map(|m| m.subscript_shift_down().value), sub),
+            sub_top: measure(math.map(|m| m.subscript_top_max().value), x_height * 4 / 5),
+            script_gap: measure(math.map(|m| m.sub_superscript_gap_min().value), rule * 4),
+            script_space: measure(math.map(|m| m.space_after_script().value), em / 18),
+            operator_height: measure(
+                math.and_then(|m| i16::try_from(m.display_operator_min_height()).ok()),
+                em * 6 / 5,
+            ),
+            upper_gap: measure(math.map(|m| m.upper_limit_gap_min().value), space),
+            lower_gap: measure(math.map(|m| m.lower_limit_gap_min().value), space),
+            root_gap: measure(math.map(|m| m.radical_vertical_gap().value), space),
+            root_rule: measure(math.map(|m| m.radical_rule_thickness().value), rule),
+            degree_raise: math.map_or(60, |m| {
+                i64::from(m.radical_degree_bottom_raise_percent()).clamp(0, 100)
+            }),
+        }
+    }
+}
+
+pub(super) fn face<'a>(fonts: &'a Fonts, cluster: &Cluster) -> Result<Face<'a>> {
+    let mut face = Face::parse(fonts.bytes(cluster.font)?, cluster.font.index)
+        .map_err(|_| LayoutError::InvalidFont)?;
+    for axis in cluster.axes.iter() {
+        face.set_variation(Tag::from_bytes(&axis.tag), axis.value)
+            .ok_or(LayoutError::InvalidStyle)?;
+    }
+    Ok(face)
+}
+
+pub(super) fn sizes(
+    fonts: &mut Fonts,
+    style: &TextStyle,
+) -> Result<([TextStyle; 3], [Metrics; 3])> {
+    // Let the text shaper resolve the primary face, variable axes, and style validation.
+    let probe = fonts.layout(
+        " ",
+        style,
+        &[],
+        &Paragraph::new(MAX_EMU as i64, style.size_emu),
+    )?;
+    let cluster = probe
+        .lines
+        .first()
+        .and_then(|l| l.clusters.first())
+        .ok_or(LayoutError::MissingFont)?;
+    let face = face(fonts, cluster)?;
+    let math = face.tables().math.and_then(|t| t.constants);
+    let script = math
+        .map(|m| m.script_percent_scale_down())
+        .filter(|n| (1..=100).contains(n))
+        .unwrap_or(70);
+    let small = math
+        .map(|m| m.script_script_percent_scale_down())
+        .filter(|n| (1..=script).contains(n))
+        .unwrap_or(50.min(script));
+    let sizes = [100, script, small]
+        .map(|percent| ((style.size_emu * i64::from(percent) + 50) / 100).max(1));
+    let styles = sizes.map(|size_emu| TextStyle {
+        size_emu,
+        ..style.clone()
+    });
+    Ok((styles, sizes.map(|em| Metrics::new(&face, em))))
+}
+
+pub(super) fn outline(face: &Face<'_>, glyph: u16) -> Result<Path> {
+    let mut outline = Outline::default();
+    if glyph == 0 || face.outline_glyph(GlyphId(glyph), &mut outline).is_none() {
+        return Err(RenderError::UnsupportedGlyph(glyph));
+    }
+    outline
+        .0
+        .finish()
+        .ok_or(RenderError::UnsupportedGlyph(glyph))
+}
+
+pub(super) fn path_bytes(path: &Path) -> usize {
+    size_of::<Ink>() + size_of_val(path.points()) + size_of_val(path.verbs())
+}
+
+impl Builder<'_> {
+    pub(super) fn atom(&mut self, node: &mut Node, value: &str, level: usize) -> Result<()> {
+        // Bound transient shaping work before itemization can allocate per-character storage.
+        if value.len() > image::MAX_PIXEL_BYTES / 1024 {
+            return Err(RenderError::ResourceLimit);
+        }
+        if value.contains([
+            '\r', '\n', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
+        ]) {
+            return Err(RenderError::InvalidGeometry);
+        }
+        let style = &self.styles[level];
+        let mut paragraph = Paragraph::new(MAX_EMU as i64, style.size_emu);
+        paragraph.compress = false;
+        let text = self.fonts.layout(value, style, &[], &paragraph)?;
+        if text.lines.len() > 1 {
+            return Err(RenderError::ResourceLimit);
+        }
+        for issue in text.issues {
+            self.reserve(
+                size_of_val(self.path.as_slice())
+                    + size_of_val(&issue)
+                    + issue.requested.as_ref().map_or(0, String::len),
+            )?;
+            self.issues.push((self.path.clone(), issue));
+        }
+        let Some(line) = text.lines.into_iter().next() else {
+            return Ok(());
+        };
+        let line = glyph_line(self.fonts, value, line, &mut self.remaining)?;
+        node.width = line.width;
+        node.ascent = line.ascent;
+        node.descent = line.descent;
+        node.ink = line.ink;
+        Ok(())
+    }
+}
+
+#[derive(Default, Debug)]
+pub(crate) struct GlyphLine {
+    pub(crate) width: i64,
+    pub(crate) ascent: i64,
+    pub(crate) descent: i64,
+    ink: Vec<Ink>,
+}
+
+impl GlyphLine {
+    pub(crate) fn draw(&self, canvas: &mut Pixmap, paint: &Paint<'_>, origin: Transform) {
+        for ink in &self.ink {
+            ink.draw(canvas, paint, origin);
+        }
+    }
+}
+
+pub(crate) fn glyph_line(
+    fonts: &Fonts,
+    value: &str,
+    line: LineBox,
+    remaining: &mut usize,
+) -> Result<GlyphLine> {
+    let mut node = GlyphLine {
+        width: line.advance,
+        ..GlyphLine::default()
+    };
+    let mut left = 0;
+    for cluster in line.clusters {
+        if cluster.glyphs.is_empty() {
+            continue;
+        }
+        let face = face(fonts, &cluster)?;
+        let factor = cluster.size_emu as f64 / f64::from(face.units_per_em());
+        let mut pen_x = cluster.start as f64;
+        let mut pen_y = 0.;
+        let space = value[cluster.bytes.clone()]
+            .chars()
+            .all(char::is_whitespace);
+        for glyph in cluster.glyphs {
+            let x = pen_x + glyph.x_offset as f64;
+            let y = -(pen_y + glyph.y_offset as f64);
+            pen_x += glyph.x_advance as f64;
+            pen_y += glyph.y_advance as f64;
+            let path = match outline(&face, glyph.id) {
+                Err(_) if space && glyph.id != 0 => continue,
+                result => result?,
+            };
+            *remaining = remaining
+                .checked_sub(path_bytes(&path))
+                .ok_or(RenderError::ResourceLimit)?;
+            let b = path.bounds();
+            left = left.min((x + f64::from(b.left()) * factor).floor() as i64);
+            node.width = node
+                .width
+                .max((x + f64::from(b.right()) * factor).ceil() as i64);
+            node.ascent = node
+                .ascent
+                .max((f64::from(b.bottom()) * factor - y).ceil() as i64);
+            node.descent = node
+                .descent
+                .max((y - f64::from(b.top()) * factor).ceil() as i64);
+            node.ink.push(Ink {
+                path,
+                x,
+                y,
+                sx: factor,
+                sy: -factor,
+            });
+        }
+    }
+    if left < 0 {
+        node.width -= left;
+        for mark in &mut node.ink {
+            mark.x -= left as f64;
+        }
+    }
+    Ok(node)
+}

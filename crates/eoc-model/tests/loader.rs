@@ -12,20 +12,20 @@ fn paragraph(n: u32) -> Object {
 fn linked() -> Result<(Model, CellAddress, ObjectId), ModelError> {
     let mut chunk = Model::default();
     let table = chunk.insert(Object::Table(Table::new(2, 2).unwrap()))?;
-    let chart = chunk.insert(Object::Chart(Chart {
-        title: "x".into(),
-        series: vec![Series {
-            name: "x".into(),
-            kind: ChartKind::Line,
-            values: CellRange {
+    let chart = chunk.insert(Object::Chart(Chart::new(
+        "x".into(),
+        vec![Series::new(
+            "x".into(),
+            ChartKind::Line,
+            CellRange {
                 table,
                 first_row: 0,
                 first_column: 0,
                 row_count: 2,
                 column_count: 1,
             },
-        }],
-    }))?;
+        )],
+    )))?;
     chunk.move_to(chart, 0)?;
     let cell = CellAddress {
         table,

@@ -46,7 +46,7 @@ pub fn styled_ranges(base: &TextStyle, formats: Vec<TextFormat>) -> Vec<StyledRa
 }
 
 #[derive(Default)]
-struct Outline(PathBuilder);
+pub(crate) struct Outline(pub(crate) PathBuilder);
 
 impl OutlineBuilder for Outline {
     fn move_to(&mut self, x: f32, y: f32) {

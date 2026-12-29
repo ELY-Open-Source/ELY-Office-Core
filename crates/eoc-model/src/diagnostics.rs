@@ -162,9 +162,7 @@ impl Model {
             Location::Cells(range),
             true,
         )?;
-        if let Some(value) = value {
-            self.formula_cache.insert(cell, value);
-        }
+        self.formula_cache.insert(cell, value);
         Ok(())
     }
 
