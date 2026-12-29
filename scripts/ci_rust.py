@@ -1,0 +1,82 @@
+import hashlib
+import io
+import os
+import subprocess
+import sys
+import tarfile
+import urllib.request
+import zipfile
+from pathlib import Path
+
+
+CARGO_VERSION = "0.103.0-6"
+
+
+def download_cargo(target, sha256):
+    suffix = "zip" if target.endswith("-windows-msvc") else "tar.gz"
+    archive = f"cargo-{CARGO_VERSION}-{target}.{suffix}"
+    url = f"https://github.com/huacnlee/cargo/releases/download/v{CARGO_VERSION}/{archive}"
+    with urllib.request.urlopen(url, timeout=90) as response:
+        data = response.read()
+    digest = hashlib.sha256(data).hexdigest()
+    print(archive, digest, flush=True)
+    if digest != sha256:
+        raise ValueError((archive, sha256, digest))
+    if suffix == "zip":
+        with zipfile.ZipFile(io.BytesIO(data)) as package:
+            return package.read("cargo.exe")
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as package:
+        with package.extractfile("cargo") as executable:
+            return executable.read()
+
+
+def run(*args):
+    print("+", *args, flush=True)
+    subprocess.run(args, check=True)
+
+
+def check_compiler(target, release):
+    version = subprocess.check_output(["rustc", "-vV"], text=True)
+    print(version, flush=True)
+    if not {f"host: {target}", f"release: {release}"}.issubset(version.splitlines()):
+        raise ValueError((target, release, version))
+
+
+def main():
+    target = os.environ["EOC_TARGET"]
+    root = Path.cwd()
+    if os.name == "nt":
+        if not root.is_relative_to(Path(r"Z:\Documents\Github\Rust")):
+            raise ValueError(root)
+        os.environ["CARGO_SHARE_WORKSPACE_UNITS"] = "0"
+    tools = root / ".tools"
+    for name in ("bin", "cargo", "tmp"):
+        (tools / name).mkdir(parents=True, exist_ok=True)
+    for key in ("TEMP", "TMP", "TMPDIR"):
+        os.environ[key] = str(tools / "tmp")
+    os.environ["CARGO_HOME"] = str(tools / "cargo")
+    os.environ["CARGO_FORK_AUTO_UPDATE"] = "0"
+    binary = tools / "bin" / ("cargo.exe" if os.name == "nt" else "cargo")
+    payload = download_cargo(target, os.environ["CARGO_SHA256"])
+    with binary.open("xb") as f:
+        f.write(payload)
+    binary.chmod(0o755)
+    os.environ["PATH"] = str(binary.parent) + os.pathsep + os.environ["PATH"]
+    os.environ.pop("RUSTUP_TOOLCHAIN", None)
+    run("rustup", "toolchain", "install", "--no-self-update")
+    check_compiler(target, "1.100.1")
+    run("cargo", "--version")
+    run(sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", "-p", "test_workspace.py")
+    options = ["--workspace", "--locked", "--target", target]
+    run("cargo", "fmt", "--all", "--check")
+    run("cargo", "clippy", *options, "--all-targets", "--all-features", "--", "-D", "warnings")
+    run("cargo", "test", *options, "--all-features")
+    run("cargo", "build", *options, "--release")
+    run("rustup", "toolchain", "install", "1.100.0", "--profile", "minimal", "--no-self-update")
+    os.environ["RUSTUP_TOOLCHAIN"] = "1.100.0"
+    check_compiler(target, "1.100.0")
+    run("cargo", "test", *options, "--all-features")
+
+
+if __name__ == "__main__":
+    main()

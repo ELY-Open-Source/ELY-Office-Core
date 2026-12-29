@@ -65,7 +65,14 @@
 
 ## 2. 内核结构与运行约束
 
-- [ ] 02.01 [L53–70](PRD.md#L53-L70) 建立稳定 Rust workspace、工具链和锁文件。按指定包边界实现共享对象、稳定 ID、样式与关系。检查命名和依赖方向。固定最低 Rust 版本并建立五目标 CI，15.02 复核。
+- [x] 02.01 [L53–70](PRD.md#L53-L70) 建立稳定 Rust workspace、工具链和锁文件。按指定包边界实现共享对象、稳定 ID、样式与关系。检查命名和依赖方向。固定最低 Rust 版本并建立五目标 CI，15.02 复核。
+  - PRD 未指定首个开发版本和最低 Rust 小版本。EOC 从 0.1.0 开始。沿用宿主基线的 [resolver 3、Rust 2024、MSRV 1.100](https://github.com/ELY-Open-Source/ElyOffice/blob/b5ba82aaec06cf998e4731b5cd3c209e4f0bc005/Cargo.toml#L1-L12) 和 [1.100.1 工具链](https://github.com/ELY-Open-Source/ElyOffice/blob/b5ba82aaec06cf998e4731b5cd3c209e4f0bc005/rust-toolchain.toml)。当前仅有自研 MIT 包 `eoc-model`，只用标准库。后续包随实际功能加入。
+  - [共享模型](crates/eoc-model/src/lib.rs)按进程分配互不复用的 64 位对象 ID 和样式 ID。重排与原位编辑保留 ID。新建或复制对象分配新 ID。跨模型、已删除、悬空和错误类型的引用均拒绝。格式持久化和跨稿重映射分别在 §4 和 §8 验证。样式逐属性继承，区分未声明与显式关闭，拒绝环和删除仍在使用的样式。
+  - 各应用共用零起点的稀疏表格与合并锚点、图表系列和源范围、数学表达式树、以 EMU 保存的绘图与连接线。关系取自系列和端点，反向索引按来源对象去重。更新前检查传入和传出引用。此处验证数据与关系，05.05、05.06 继续实现绘制、公式结构、编解码和数据同步。工作簿计算归 §7。
+  - [包检查](tests/test_workspace.py)读取锁定的全特性 Cargo 解析图。核对包名、库名、程序名、MIT、版本与依赖方向，覆盖重命名、条件、构建与传递依赖。另在独立临时目录实测锁文件缺失和过期，`cargo metadata --locked --offline --format-version 1 --all-features` 均返回 101，未创建或改写锁文件。错误库名使检查返回 1。
+  - 2026-12-29。按 [agents.md](agents.md) 使用 `--frozen` 实测格式、Clippy、全特性测试和发行构建。Windows x86_64、macOS arm64、macOS x86_64、Linux x86_64、Linux arm64 的 Rust 1.100.1 各通过 22 项 Rust 与 56 项 Python 测试。五个目标从 Cargo 记录核得的 `.rlib` 依次为 504272、367056、387792、452544、434424 字节。Windows 另用 1.100.0 通过 22 项 Rust 测试。
+  - Windows 产物与临时构建均在 Z 盘。Mac 的 x86_64 用 Rosetta，核对两个架构的 Mach-O。Linux x86_64 用 Proxmox 虚拟机。Mac 和该虚拟机系统盘实测均余 200 GB 以上。Linux arm64 仍有 01.04 所记根分区缺口。只读挂载系统，在独立数据盘断网测试。已清理临时验证目录。
+  - [五目标 CI](.github/workflows/rust.yml)固定 [huacnlee/cargo 0.103.0-6](https://github.com/huacnlee/cargo/releases/tag/v0.103.0-6) 及五份 SHA-256。实测五份归档校验和提取，摘要不符时拒绝。actionlint 1.7.12 通过。Windows 干净目录实跑 [CI 脚本](scripts/ci_rust.py) 的两版编译器、包检查、格式、Clippy、测试和发行构建。GitHub 仅用[托管临时运行器](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)，Windows 在作业内映射 Z 盘，不访问开发机网络盘。托管运行器标称 14 GB 磁盘，不能证明开发机余量。推送前远端 CI 未验证。15.02 复核发行条件。
 - [ ] 02.02 [L71–72](PRD.md#L71-L72) 实现单文档串行写、不可变分块快照、版本预检、原子变更集、撤销与重做。验证内容标识、计算轮次及局部失效。
 - [ ] 02.03 [L73–75](PRD.md#L73-L75) 验证按需启动、文档与会话隔离、独立进程成本记录和发行依赖边界。后续入口复用同一检查。实现可启动的 eoc-worker、本地授权握手、自检和退出，覆盖同版本与冲突。
 

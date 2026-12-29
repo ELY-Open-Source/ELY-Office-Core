@@ -6,9 +6,14 @@
 - 内核与桌面分开验收。宿主 v0.1.23 已增加 Linux arm64 桌面包。两套记录均覆盖 Windows x86_64、macOS arm64 与 x86_64、Linux x86_64 与 arm64。Linux arm64 单独核对三类编辑的测试宿主与真实桌面发行包。
 - 记录原生、转译、跨编译、虚拟机与缺测。测试通过不能代替正式验收。只在隔离环境运行对照或来源审查。
 
+## Rust 工作区
+
+- 采用 Rust 2024、resolver 3。最低 Rust 1.100.0。发行工具链按 `rust-toolchain.toml` 固定 1.100.1。提交 `Cargo.lock`。新包沿用工作区版本和 MIT 许可。
+- 按 PRD §2 在 `crates/` 下随实际功能建包。共享表格、图表、数学公式、绘图、样式和对象关系只在 `eoc-model` 定义。其他包导入 `eoc_model`。模型不依赖其他 EOC 包。内核不依赖宿主或 GPUI。
+
 ## 构建环境
 
-仅用 [huacnlee/cargo](https://huacnlee.github.io/cargo/)。先核对 `cargo --version` 和 `rustc -vV`。按项目设置环境，不修改全局配置。编译前检查并发任务和磁盘。测试运行 `python -B -m unittest discover -s tests -v`，需 FFmpeg 和 FFprobe。
+仅用 [huacnlee/cargo](https://huacnlee.github.io/cargo/)。按项目设置环境，不修改全局配置。编译和测试前检查并发任务和磁盘。先完成下列对应平台设置，再核对 `cargo --version` 和 `rustc -vV`。
 
 ### Windows
 
@@ -38,3 +43,17 @@ export CARGO_HOME="$PWD/.tools/cargo" CARGO_FORK_AUTO_UPDATE=0
 export TMPDIR="$PWD/.tools/tmp" TMP="$PWD/.tools/tmp" TEMP="$PWD/.tools/tmp"
 df -Pk / .
 ```
+
+## 验证
+
+在仓库根目录执行。用 `rustc -vV` 的 host 替换 `<target>`。Python 测试需要 FFmpeg 和 FFprobe，工作区检查会调用 Cargo。
+
+```text
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --all-features --locked --target <target> -- -D warnings
+cargo test --workspace --all-features --locked --target <target>
+cargo build --workspace --release --locked --target <target> --message-format=json
+python -B -m unittest discover -s tests -v
+```
+
+从 Cargo 的 `compiler-artifact` 记录读取实际产物路径。CI 仅在 GitHub 临时运行器中执行 `scripts/ci_rust.py`。它核对五目标的工具链和包边界，运行 Rust 测试与发行构建，再用最低版本复测。Windows 运行器将本次作业的工作区映射为 Z 盘。开发机沿用上面的网络盘。

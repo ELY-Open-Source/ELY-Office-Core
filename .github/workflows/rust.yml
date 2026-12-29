@@ -1,0 +1,51 @@
+name: rust
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  workspace:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+            sha256: e96d8cd6e8a645958285b177d366fc4d23904552387fa59f13eb9e7da36509fd
+          - os: macos-26
+            target: aarch64-apple-darwin
+            sha256: b3770f5ae0032577c6e66fb33902a81a467628c81a53099709d48daea47fe71a
+          - os: macos-26-intel
+            target: x86_64-apple-darwin
+            sha256: 71d9ed26988b67a7c606bfed6353c1646a8502f98036ec259a8c243f168c0843
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            sha256: f372e8a1bc0b8d2839c3c3f43684de81d153ee3c33952767cb12abe127fe06ec
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            sha256: 2b3d75ad820ff5968b0a817e7973ab2d94338662b6231d1746abf0edb4d53766
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      EOC_TARGET: ${{ matrix.target }}
+      CARGO_SHA256: ${{ matrix.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          path: ${{ runner.os == 'Windows' && 'Documents/Github/Rust/ElyOfficeCore' || '.' }}
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          subst Z: "$env:GITHUB_WORKSPACE"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Set-Location -LiteralPath 'Z:\Documents\Github\Rust\ElyOfficeCore'
+          python -B scripts/ci_rust.py
+      - if: runner.os != 'Windows'
+        run: python3 -B scripts/ci_rust.py
