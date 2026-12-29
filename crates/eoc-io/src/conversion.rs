@@ -1,0 +1,271 @@
+mod cells;
+mod inspect;
+mod sheets;
+mod text;
+
+use std::ops::Range;
+
+use eoc_model::{DiagnosticKind, Location, Model, ObjectId, Snapshot};
+
+use crate::{DocumentApp, Error, FileFormat, Input, Package, Parts, Result, odf, sheet, slides};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConversionEffect {
+    Rewrite,
+    Discard,
+    Flatten,
+    LoseEditability,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConversionSubject {
+    Format,
+    Part(String),
+    Markup {
+        part: String,
+        bytes: Range<usize>,
+        name: String,
+    },
+    Diagnostic(Location),
+    SheetVisibility(ObjectId),
+    Recalculation,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConversionDifference {
+    pub subject: ConversionSubject,
+    pub effect: ConversionEffect,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Visibility {
+    Visible,
+    Hidden,
+    VeryHidden,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Sheet {
+    pub name: String,
+    pub visibility: Visibility,
+}
+
+pub struct Conversion<'a> {
+    source: &'a Package,
+    snapshot: Snapshot,
+    calculated: Option<Snapshot>,
+    target: FileFormat,
+    sheets: Vec<Sheet>,
+    differences: Vec<ConversionDifference>,
+}
+
+impl Package {
+    pub fn plan_conversion(
+        &self,
+        snapshot: &Snapshot,
+        target: FileFormat,
+    ) -> Result<Conversion<'_>> {
+        self.check_output(snapshot)?;
+        if target.app() != self.input.app()
+            || matches!(self.input, Input::Document(source) | Input::Template(source) if source == target)
+        {
+            return Err(Error::Unsupported);
+        }
+        let model = snapshot.model();
+        let mut differences = vec![ConversionDifference {
+            subject: ConversionSubject::Format,
+            effect: ConversionEffect::Rewrite,
+        }];
+        for issue in model.diagnostics() {
+            let effect = match issue.kind {
+                DiagnosticKind::UnsupportedObject => ConversionEffect::LoseEditability,
+                DiagnosticKind::BrokenLink => ConversionEffect::Discard,
+                DiagnosticKind::MissingGlyph | DiagnosticKind::MissingFont => continue,
+                _ => return Err(Error::ReadOnly),
+            };
+            differences.push(ConversionDifference {
+                subject: ConversionSubject::Diagnostic(issue.location.clone()),
+                effect,
+            });
+        }
+        inspect::check(self, &mut differences)?;
+        if snapshot.recalculate_on_load().is_some() {
+            differences.push(ConversionDifference {
+                subject: ConversionSubject::Recalculation,
+                effect: ConversionEffect::Discard,
+            });
+        }
+        let calculated = if snapshot.calculated_cells().next().is_some()
+            || snapshot.recalculate_on_load().is_some()
+        {
+            let (_, document) = Package::decode(self.output(snapshot)?, None)?;
+            Some(document.snapshot()?)
+        } else {
+            None
+        };
+        let mut sheets = Vec::new();
+        if target.app() == DocumentApp::Table {
+            sheets = sheets::read(self, model)?;
+            if sheets.len() != model.order().len() {
+                return Err(Error::Unrepresentable);
+            }
+            if matches!(target, FileFormat::Ods(_)) {
+                for (tab, &id) in sheets.iter_mut().zip(model.order()) {
+                    let eoc_model::Object::Table(table) = model.object(id)? else {
+                        return Err(Error::Unrepresentable);
+                    };
+                    for ((row, column), cell) in table.cells() {
+                        if cell.row_span > 1 || cell.column_span > 1 {
+                            differences.push(ConversionDifference {
+                                subject: ConversionSubject::Diagnostic(Location::Cells(
+                                    eoc_model::CellRange {
+                                        table: id,
+                                        first_row: row,
+                                        first_column: column,
+                                        row_count: cell.row_span,
+                                        column_count: cell.column_span,
+                                    },
+                                )),
+                                effect: ConversionEffect::LoseEditability,
+                            });
+                        }
+                    }
+                    if tab.visibility == Visibility::VeryHidden {
+                        differences.push(ConversionDifference {
+                            subject: ConversionSubject::SheetVisibility(id),
+                            effect: ConversionEffect::Flatten,
+                        });
+                        tab.visibility = Visibility::Hidden;
+                    }
+                }
+            }
+        }
+        Ok(Conversion {
+            source: self,
+            snapshot: snapshot.clone(),
+            calculated,
+            target,
+            sheets,
+            differences,
+        })
+    }
+}
+
+impl Conversion<'_> {
+    pub fn target(&self) -> FileFormat {
+        self.target
+    }
+
+    pub fn snapshot(&self) -> &Snapshot {
+        &self.snapshot
+    }
+
+    pub fn differences(&self) -> &[ConversionDifference] {
+        &self.differences
+    }
+
+    pub fn requires_confirmation(&self) -> bool {
+        self.differences
+            .iter()
+            .any(|change| change.subject != ConversionSubject::Format)
+    }
+
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        if self.requires_confirmation() {
+            eprintln!(
+                "stage=conversion_denied revision={} target={:?} differences={} code=ConfirmationRequired",
+                self.snapshot.version().revision,
+                self.target,
+                self.differences.len()
+            );
+            return Err(Error::ConfirmationRequired);
+        }
+        self.encode_confirmed()
+    }
+
+    pub fn encode_confirmed(&self) -> Result<Vec<u8>> {
+        self.build()
+            .and_then(|out| {
+                let bytes = out.encode()?;
+                self.verify(&bytes)?;
+                Ok(bytes)
+            })
+            .inspect_err(|code| {
+                eprintln!(
+                    "stage=convert revision={} target={:?} differences={} code={code:?}",
+                    self.snapshot.version().revision,
+                    self.target,
+                    self.differences.len()
+                )
+            })
+    }
+
+    fn model(&self) -> &Model {
+        self.calculated.as_ref().unwrap_or(&self.snapshot).model()
+    }
+
+    fn build(&self) -> Result<Parts> {
+        use FileFormat::*;
+        let model = self.model();
+        let mut out = match self.target {
+            Docx(_) | Odt(_) => text::build(model, self.target)?,
+            Pptx(class) => slides::convert::build(model, class)?,
+            Odp(version) => odf::slides::convert::build(model, version)?,
+            Xlsx(class) => sheet::convert::build(model, class, &self.sheets)?,
+            Ods(version) => odf::sheet::convert::build(model, version, &self.sheets)?,
+        };
+        out.set_comment(self.source.parts.comment().to_vec())?;
+        if self.target.app() == DocumentApp::Show {
+            self.source.write_show_comment(model, &mut out)?;
+        }
+        Ok(out)
+    }
+
+    fn verify(&self, bytes: &[u8]) -> Result<()> {
+        let (package, document) = Package::open(bytes)?;
+        if package.input() != Input::Document(self.target) || document.is_read_only() {
+            return Err(Error::InvalidPackage);
+        }
+        let current = document.snapshot()?;
+        let model = current.model();
+        if self.target.app() != DocumentApp::Table && !same_objects(self.snapshot.model(), model)? {
+            return Err(Error::Unrepresentable);
+        }
+        match self.target.app() {
+            DocumentApp::Doc => Ok(()),
+            DocumentApp::Table => {
+                cells::verify(self.model(), model, &package)?;
+                if sheets::read(&package, model)? != self.sheets {
+                    return Err(Error::Unrepresentable);
+                }
+                Ok(())
+            }
+            DocumentApp::Show => package.check_show_comment(),
+        }
+    }
+}
+
+fn same_objects(before: &Model, after: &Model) -> Result<bool> {
+    if before.order().len() != after.order().len() || before.slides().len() != after.slides().len()
+    {
+        return Ok(false);
+    }
+    let mut pages = std::collections::BTreeMap::new();
+    for (&left, &right) in before.slides().iter().zip(after.slides()) {
+        if before.slide_settings(left)? != after.slide_settings(right)? {
+            return Ok(false);
+        }
+        pages.insert(left, right);
+    }
+    for (&left, &right) in before.order().iter().zip(after.order()) {
+        if before.object(left)? != after.object(right)?
+            || before
+                .slide_of(left)?
+                .and_then(|id| pages.get(&id).copied())
+                != after.slide_of(right)?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}

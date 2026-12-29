@@ -2,7 +2,9 @@ use std::fs::File;
 
 use eoc_model::{DiagnosticKind, Document, DocumentId, Location, Model, ModelError};
 
-use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, Package, PartInfo, Parts, Result, odf, probe};
+use crate::{
+    DocumentApp, Error, Input, MAX_EXPANDED_BYTES, Package, PartInfo, Parts, Result, odf, probe,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Progress {
@@ -87,6 +89,13 @@ impl Package {
         } else {
             Ok(std::collections::BTreeMap::new())
         };
+        if matches!(
+            probe.input,
+            Input::Document(crate::FileFormat::Xlsx(_))
+                | Input::Template(crate::FileFormat::Xlsx(_))
+        ) {
+            model.record_recalculate_on_load(crate::sheet::cache::recalculate_on_load(&parts)?);
+        }
         if book.as_ref().is_some_and(|b| b.has_macros) {
             model.report(DiagnosticKind::MacroEnabled, Location::Document)?;
         }

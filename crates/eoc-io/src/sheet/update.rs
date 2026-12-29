@@ -31,7 +31,7 @@ fn changes<'a>(old: &Table, new: &'a Table) -> Result<Changes<'a>> {
     Ok(changes)
 }
 
-fn reference(row: u32, column: u32) -> String {
+pub(super) fn reference(row: u32, column: u32) -> String {
     let mut value = column + 1;
     let mut letters = String::new();
     while value > 0 {
@@ -42,7 +42,11 @@ fn reference(row: u32, column: u32) -> String {
     format!("{letters}{}", row + 1)
 }
 
-fn check_range(changes: &Changes<'_>, range: &str, allow_anchor: bool) -> Result<()> {
+pub(super) fn check_range<T>(
+    changes: &BTreeMap<(u32, u32), T>,
+    range: &str,
+    allow_anchor: bool,
+) -> Result<()> {
     let (rows, columns) = area(range)?;
     let start = (rows.start, columns.start);
     let end = (rows.end - 1, columns.end - 1);

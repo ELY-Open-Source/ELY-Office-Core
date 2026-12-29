@@ -51,7 +51,7 @@ fn broken_link<'a>(node: Node<'a, '_>, targets: &OnceCell<BTreeSet<&'a str>>) ->
     text::broken_link(node, targets)
 }
 
-fn expression<'a>(node: Node<'a, '_>, value: &'a str) -> Option<&'a str> {
+pub(super) fn expression<'a>(node: Node<'a, '_>, value: &'a str) -> Option<&'a str> {
     let (prefix, body) = value.split_once(":=")?;
     (node.lookup_namespace_uri(Some(prefix))
         == Some("urn:oasis:names:tc:opendocument:xmlns:of:1.2"))
@@ -89,6 +89,10 @@ pub(super) fn report(model: &mut Model, id: ObjectId, sheet: Node<'_, '_>) -> Re
             })?;
             if let Some(value) = node.attribute((TABLE, "formula")) {
                 formula::report(model, CONTENT, node, cell, expression(node, value), true)?;
+                if !covered && rows.len() == 1 && cols.len() == 1 && super::cache::ordinary(node)? {
+                    model.record_formula_cache(cell, super::cache::cached(node)?)?;
+                    continue;
+                }
             }
             let unsupported = match editable_paragraph(node) {
                 Ok(p) => p.is_some_and(|n| !text::editable(n)),

@@ -9,7 +9,7 @@ use super::{COLUMNS, ROWS, area, cells, child, children, formula, number, region
 use crate::opc::Opc;
 use crate::{Error, Result};
 
-fn flag(node: Node<'_, '_>, name: &str) -> Result<Option<bool>> {
+pub(super) fn flag(node: Node<'_, '_>, name: &str) -> Result<Option<bool>> {
     match node.attribute(name).map(str::trim) {
         Some("1" | "true") => Ok(Some(true)),
         Some("0" | "false") => Ok(Some(false)),
@@ -168,7 +168,11 @@ fn report_cell(
         } else {
             cell
         };
-        model.report(DiagnosticKind::UnsupportedObject, Location::Cells(output))?;
+        if super::cache::ordinary(node)? {
+            model.record_formula_cache(output, super::cache::cached(node)?)?;
+        } else {
+            model.report(DiagnosticKind::UnsupportedObject, Location::Cells(output))?;
+        }
         let mut content = crate::xml::children(f);
         let value = match (f.attribute("t"), content.next(), content.next()) {
             (None | Some("normal" | "array"), Some(text), None) if text.is_text() => text.text(),

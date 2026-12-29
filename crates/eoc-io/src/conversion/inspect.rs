@@ -1,0 +1,872 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+
+use roxmltree::{Attribute, Node};
+
+use super::ConversionEffect::{Discard, Flatten, LoseEditability};
+use super::{ConversionDifference, ConversionEffect, ConversionSubject};
+use crate::odf::{self, DRAW, MANIFEST, OFFICE, STYLE, SVG, TABLE, TEXT};
+use crate::opc::{self, Opc, relationship};
+use crate::{
+    Conformance, DocumentApp, Error, FileFormat, Input, MAX_EXPANDED_BYTES, Package, Parts, Result,
+    sheet, slides, xml,
+};
+
+const XML: &str = "http://www.w3.org/XML/1998/namespace";
+const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+
+pub(super) fn check(package: &Package, changes: &mut Vec<ConversionDifference>) -> Result<()> {
+    let mut report = Report {
+        changes,
+        remaining: MAX_EXPANDED_BYTES,
+        display_remaining: MAX_EXPANDED_BYTES,
+    };
+    let format = match package.input {
+        Input::Document(format) | Input::Template(format) => format,
+        Input::MacroEnabled(_) => return Err(Error::ReadOnly),
+    };
+    let parts = &package.parts;
+    let app = format.app();
+    match format {
+        FileFormat::Docx(class) | FileFormat::Xlsx(class) | FileFormat::Pptx(class) => {
+            ooxml(parts, &opc::blank(app, class)?, app, &mut report)
+        }
+        FileFormat::Odt(v) | FileFormat::Ods(v) | FileFormat::Odp(v) => {
+            opendocument(parts, &odf::blank(app, v)?, app, &mut report)
+        }
+    }
+}
+
+struct Report<'a> {
+    changes: &'a mut Vec<ConversionDifference>,
+    remaining: usize,
+    display_remaining: usize,
+}
+
+impl Report<'_> {
+    fn reserve(&mut self, path: &str, name: &str) -> Result<()> {
+        self.remaining = self
+            .remaining
+            .checked_sub(size_of::<ConversionDifference>())
+            .and_then(|n| n.checked_sub(path.len()))
+            .and_then(|n| n.checked_sub(name.len()))
+            .ok_or(Error::Limit)?;
+        self.changes.try_reserve(1).map_err(|_| Error::Limit)
+    }
+
+    fn part(&mut self, path: &str) -> Result<()> {
+        self.reserve(path, "")?;
+        self.changes.push(ConversionDifference {
+            subject: ConversionSubject::Part(path.into()),
+            effect: Discard,
+        });
+        Ok(())
+    }
+
+    fn scan(
+        &mut self,
+        path: &str,
+        source: &str,
+        inspect: impl FnMut(&mut Markup<'_, '_>, Node<'_, '_>) -> Result<()>,
+    ) -> Result<()> {
+        self.scan_tree(path, &xml::parse(source)?, inspect)
+    }
+
+    fn scan_tree(
+        &mut self,
+        path: &str,
+        doc: &roxmltree::Document<'_>,
+        mut inspect: impl FnMut(&mut Markup<'_, '_>, Node<'_, '_>) -> Result<()>,
+    ) -> Result<()> {
+        let mut part = Markup { report: self, path };
+        // The conversion writes only the active branch, so inspect every source branch here.
+        for node in doc.descendants() {
+            if node.has_tag_name((MC, "AlternateContent")) {
+                part.lost(node, Flatten)?;
+            } else if node.has_tag_name((MC, "Choice")) || node.has_tag_name((MC, "Fallback")) {
+                if xml::selected(node) {
+                    part.container(node, |a| a.namespace().is_none() && a.name() == "Requires")?;
+                } else {
+                    part.lost(node, Discard)?;
+                }
+            } else if node.is_element() {
+                inspect(&mut part, node)?;
+            } else if node.is_comment() {
+                part.change(node.range(), "#comment", Discard)?;
+            } else if node.is_pi() {
+                part.change(node.range(), "#processing-instruction", Discard)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+struct Markup<'a, 'b> {
+    report: &'a mut Report<'b>,
+    path: &'a str,
+}
+
+impl Markup<'_, '_> {
+    fn change(&mut self, bytes: Range<usize>, name: &str, effect: ConversionEffect) -> Result<()> {
+        self.report.reserve(self.path, name)?;
+        self.report.changes.push(ConversionDifference {
+            subject: ConversionSubject::Markup {
+                part: self.path.to_owned(),
+                bytes,
+                name: name.to_owned(),
+            },
+            effect,
+        });
+        Ok(())
+    }
+
+    fn lost(&mut self, node: Node<'_, '_>, effect: ConversionEffect) -> Result<()> {
+        self.change(node.range(), node.tag_name().name(), effect)
+    }
+
+    fn attributes(
+        &mut self,
+        node: Node<'_, '_>,
+        retained: impl Fn(Attribute<'_, '_>) -> bool,
+    ) -> Result<()> {
+        for attr in node.attributes().filter(|&a| !retained(a)) {
+            let effect = match (attr.namespace(), attr.name()) {
+                (Some(TABLE), "formula") => LoseEditability,
+                (Some(OFFICE), "value-type") => Flatten,
+                _ => Discard,
+            };
+            self.change(attr.range(), attr.name(), effect)?;
+        }
+        Ok(())
+    }
+
+    fn container(
+        &mut self,
+        node: Node<'_, '_>,
+        retained: impl Fn(Attribute<'_, '_>) -> bool,
+    ) -> Result<()> {
+        self.attributes(node, retained)?;
+        for text in node.children().filter(Node::is_text) {
+            if text.text().is_some_and(|s| !s.trim_ascii().is_empty()) {
+                self.change(text.range(), "#text", Discard)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn plain(&mut self, node: Node<'_, '_>) -> Result<()> {
+        self.container(node, |_| false)
+    }
+}
+
+fn space(attr: Attribute<'_, '_>) -> bool {
+    attr.namespace() == Some(XML)
+        && attr.name() == "space"
+        && matches!(attr.value(), "preserve" | "default")
+}
+
+fn parent<'a>(node: Node<'a, '_>) -> &'a str {
+    xml::parent(node).map_or("", |p| p.tag_name().name())
+}
+
+fn word(part: &mut Markup<'_, '_>, node: Node<'_, '_>, class: Conformance) -> Result<()> {
+    let w = class.word();
+    if node.tag_name().namespace() != Some(w) {
+        return part.lost(node, Discard);
+    }
+    match (parent(node), node.tag_name().name()) {
+        ("", "document") => part.container(node, |a| {
+            space(a) || a.namespace() == Some(w) && a.name() == "conformance"
+        }),
+        ("document", "body") | ("body", "p") | ("p", "r") => part.container(node, space),
+        ("r", "t") => part.attributes(node, space),
+        ("r", "tab" | "cr" | "noBreakHyphen" | "softHyphen") => part.plain(node),
+        ("r", "br") => part.container(node, |a| {
+            a.namespace() == Some(w) && a.name() == "type" && a.value() == "textWrapping"
+        }),
+        (_, "fldSimple" | "fldChar" | "instrText" | "sdt") => part.lost(node, LoseEditability),
+        (_, "hyperlink" | "ins" | "moveTo" | "smartTag" | "customXml") => part.lost(node, Flatten),
+        _ => part.lost(node, Discard),
+    }
+}
+
+fn workbook(
+    part: &mut Markup<'_, '_>,
+    node: Node<'_, '_>,
+    class: Conformance,
+    active: usize,
+) -> Result<()> {
+    if node.tag_name().namespace() != Some(class.sheet()) {
+        return part.lost(node, Discard);
+    }
+    match (parent(node), node.tag_name().name()) {
+        ("", "workbook") => part.container(node, |a| {
+            a.namespace().is_none() && a.name() == "conformance"
+        }),
+        ("workbook", "sheets" | "bookViews") => part.plain(node),
+        ("bookViews", "workbookView") => part.container(node, |a| {
+            a.namespace().is_none()
+                && matches!(a.name(), "activeTab" | "firstSheet")
+                && a.value().parse() == Ok(active)
+        }),
+        ("sheets", "sheet") => part.container(node, |a| {
+            a.namespace().is_none() && matches!(a.name(), "name" | "sheetId" | "state")
+                || a.namespace() == Some(class.rel()) && a.name() == "id"
+        }),
+        (_, "definedName") => part.lost(node, LoseEditability),
+        _ => part.lost(node, Discard),
+    }
+}
+
+fn worksheet(
+    part: &mut Markup<'_, '_>,
+    node: Node<'_, '_>,
+    class: Conformance,
+    used: &mut BTreeSet<usize>,
+) -> Result<()> {
+    if node.tag_name().namespace() != Some(class.sheet()) {
+        return part.lost(node, Discard);
+    }
+    match (parent(node), node.tag_name().name()) {
+        ("", "worksheet") | ("worksheet", "sheetData") | ("c", "is") | ("is", "r") => {
+            part.plain(node)
+        }
+        ("worksheet", "dimension") => {
+            part.container(node, |a| a.namespace().is_none() && a.name() == "ref")
+        }
+        ("sheetData", "row") => part.container(node, |a| {
+            a.namespace().is_none() && matches!(a.name(), "r" | "spans")
+        }),
+        ("row", "c") => {
+            if let Some(kind) = node.attribute_node("t")
+                && matches!(kind.value(), "n" | "d" | "e" | "b")
+                && !xml::children(node).any(|child| child.has_tag_name((class.sheet(), "v")))
+            {
+                part.change(kind.range(), kind.name(), Flatten)?;
+            }
+            part.container(node, |a| {
+                a.namespace().is_none() && matches!(a.name(), "r" | "t")
+            })
+        }
+        ("is" | "r", "t") => part.attributes(node, space),
+        ("c", "v") => {
+            let cell = xml::parent(node).ok_or(Error::InvalidXml)?;
+            match cell.attribute("t") {
+                Some("s") if xml::selected(node) => {
+                    let raw: String = xml::children(node)
+                        .filter(Node::is_text)
+                        .filter_map(|n| n.text())
+                        .collect();
+                    used.insert(
+                        sheet::decode_name(&raw)?
+                            .trim()
+                            .parse()
+                            .map_err(|_| Error::InvalidXml)?,
+                    );
+                }
+                Some("s" | "str") => {}
+                _ => part.lost(node, Flatten)?,
+            }
+            part.attributes(node, space)
+        }
+        (_, "f" | "formula" | "formula1" | "formula2") => part.lost(node, LoseEditability),
+        (_, "mergeCell" | "hyperlink") => part.lost(node, Flatten),
+        _ => part.lost(node, Discard),
+    }
+}
+
+fn shared_strings(
+    report: &mut Report<'_>,
+    path: &str,
+    source: &str,
+    class: Conformance,
+    used: &BTreeSet<usize>,
+) -> Result<()> {
+    let mut index = 0;
+    report.scan(path, source, |part, node| {
+        if node.tag_name().namespace() != Some(class.sheet()) {
+            return part.lost(node, Discard);
+        }
+        match (parent(node), node.tag_name().name()) {
+            ("", "sst") => part.container(node, |a| {
+                a.namespace().is_none() && matches!(a.name(), "count" | "uniqueCount")
+            }),
+            ("sst", "si") => {
+                let referenced = used.contains(&index);
+                index += 1;
+                if referenced {
+                    part.plain(node)
+                } else {
+                    part.lost(node, Discard)
+                }
+            }
+            ("si", "r") => part.plain(node),
+            ("si" | "r", "t") => part.attributes(node, space),
+            _ => part.lost(node, Discard),
+        }
+    })
+}
+
+fn presentation(part: &mut Markup<'_, '_>, node: Node<'_, '_>, class: Conformance) -> Result<()> {
+    if node.tag_name().namespace() != Some(class.presentation()) {
+        return part.lost(node, Discard);
+    }
+    match (parent(node), node.tag_name().name()) {
+        ("", "presentation") => part.container(node, |a| {
+            a.namespace().is_none() && a.name() == "conformance"
+        }),
+        ("presentation", "sldIdLst" | "sldMasterIdLst") => part.plain(node),
+        ("sldIdLst", "sldId") => part.container(node, |a| {
+            a.name() == "id" && (a.namespace().is_none() || a.namespace() == Some(class.rel()))
+        }),
+        ("sldMasterIdLst", "sldMasterId") => part.container(node, |a| {
+            a.name() == "id"
+                && (a.namespace().is_none() && a.value() == "2147483648"
+                    || a.namespace() == Some(class.rel()) && a.value() == "rId1")
+        }),
+        ("presentation", "sldSz" | "notesSz") => {
+            let slide = node.has_tag_name("sldSz");
+            part.container(node, |a| {
+                a.namespace().is_none()
+                    && matches!(a.name(), "cx" | "cy")
+                    && a.value()
+                        == if (a.name() == "cx") == slide {
+                            "9144000"
+                        } else {
+                            "6858000"
+                        }
+            })
+        }
+        _ => part.lost(node, Discard),
+    }
+}
+
+fn slide(
+    part: &mut Markup<'_, '_>,
+    node: Node<'_, '_>,
+    class: Conformance,
+    page: usize,
+    ordinal: &mut usize,
+) -> Result<()> {
+    let tag = node.tag_name();
+    let p = class.presentation();
+    if tag.namespace() == Some(p) {
+        return match (parent(node), tag.name()) {
+            ("", "sld") => part.container(node, |a| {
+                a.namespace().is_none() && a.name() == "show" && matches!(a.value(), "1" | "true")
+            }),
+            ("sld", "cSld") => part.container(node, |a| {
+                a.namespace().is_none()
+                    && a.name() == "name"
+                    && a.value() == format!("Slide {page}")
+            }),
+            ("cSld", "spTree")
+            | ("spTree", "nvGrpSpPr" | "grpSpPr")
+            | ("nvGrpSpPr", "cNvGrpSpPr" | "nvPr")
+            | ("sp", "nvSpPr" | "spPr" | "txBody")
+            | ("nvSpPr", "nvPr") => part.plain(node),
+            ("spTree", "sp") => {
+                *ordinal += 1;
+                if xml::children(node).any(|child| child.has_tag_name((p, "txBody"))) {
+                    part.plain(node)
+                } else {
+                    part.lost(node, Discard)
+                }
+            }
+            (owner @ ("nvGrpSpPr" | "nvSpPr"), "cNvPr") => part.container(node, |a| {
+                a.namespace().is_none()
+                    && match a.name() {
+                        "id" => true,
+                        "name" if owner == "nvGrpSpPr" => a.value().is_empty(),
+                        "name" => a.value() == format!("TextBox {ordinal}"),
+                        _ => false,
+                    }
+            }),
+            ("nvSpPr", "cNvSpPr") => part.container(node, |a| {
+                a.namespace().is_none() && a.name() == "txBox" && matches!(a.value(), "1" | "true")
+            }),
+            (_, "ph") => part.lost(node, Flatten),
+            _ => part.lost(node, Discard),
+        };
+    }
+    if tag.namespace() != Some(class.drawing()) {
+        return part.lost(node, Discard);
+    }
+    match (parent(node), tag.name()) {
+        ("spPr", "xfrm" | "noFill")
+        | ("prstGeom", "avLst")
+        | ("txBody", "bodyPr" | "p")
+        | ("p", "r" | "br") => part.plain(node),
+        ("xfrm", "off") => part.container(node, |a| {
+            a.namespace().is_none() && matches!(a.name(), "x" | "y")
+        }),
+        ("xfrm", "ext") => part.container(node, |a| {
+            a.namespace().is_none() && matches!(a.name(), "cx" | "cy")
+        }),
+        ("spPr", "prstGeom") => part.container(node, |a| {
+            a.namespace().is_none() && a.name() == "prst" && a.value() == "rect"
+        }),
+        ("r" | "fld", "t") => part.attributes(node, space),
+        (_, "fld") => part.lost(node, LoseEditability),
+        _ => part.lost(node, Discard),
+    }
+}
+
+const SLIDE: &str = "application/vnd.openxmlformats-officedocument.presentationml.slide+xml";
+const STRINGS: &str =
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml";
+const RELS: &str = "application/vnd.openxmlformats-package.relationships+xml";
+
+fn types(report: &mut Report<'_>, parts: &Parts, expected: &BTreeMap<String, &str>) -> Result<()> {
+    report.scan(opc::TYPES, parts.text(opc::TYPES)?, |part, node| {
+        if node.tag_name().namespace() != Some(opc::NS) {
+            return part.lost(node, Discard);
+        }
+        let known = match (parent(node), node.tag_name().name()) {
+            ("", "Types") => return part.plain(node),
+            ("Types", "Default") => match node.attribute("Extension") {
+                Some("rels") if node.attribute("ContentType") == Some(RELS) => "Extension",
+                Some("xml")
+                    if matches!(
+                        node.attribute("ContentType"),
+                        Some("application/xml" | "text/xml")
+                    ) =>
+                {
+                    "Extension"
+                }
+                _ => return part.lost(node, Discard),
+            },
+            ("Types", "Override") => {
+                let path = node.attribute("PartName").and_then(|s| s.strip_prefix('/'));
+                if path
+                    .and_then(|name| expected.get(name))
+                    .copied()
+                    .is_none_or(|kind| node.attribute("ContentType") != Some(kind))
+                {
+                    return part.lost(node, Discard);
+                }
+                "PartName"
+            }
+            _ => return part.lost(node, Discard),
+        };
+        part.container(node, |a| {
+            a.namespace().is_none() && (a.name() == known || a.name() == "ContentType")
+        })
+    })
+}
+
+fn links(
+    report: &mut Report<'_>,
+    parts: &Parts,
+    path: &str,
+    class: Conformance,
+    allowed: impl Fn(Node<'_, '_>, &str) -> bool,
+) -> Result<()> {
+    report.scan(path, parts.text(path)?, |part, node| {
+        if node.has_tag_name((relationship::NS, "Relationships")) && node.parent_element().is_none()
+        {
+            return part.plain(node);
+        }
+        if node.has_tag_name((relationship::NS, "Relationship"))
+            && parent(node) == "Relationships"
+            && matches!(node.attribute("TargetMode"), None | Some("Internal"))
+            && let Some(kind) = node
+                .attribute("Type")
+                .and_then(|s| s.strip_prefix(class.rel()))
+            && allowed(node, kind)
+        {
+            part.container(node, |a| {
+                a.namespace().is_none()
+                    && matches!(a.name(), "Id" | "Type" | "Target" | "TargetMode")
+            })
+        } else {
+            part.lost(node, Discard)
+        }
+    })
+}
+
+fn default_link(node: Node<'_, '_>, kind: &str, app: DocumentApp) -> bool {
+    app == DocumentApp::Show
+        && matches!(
+            (kind, node.attribute("Id"), node.attribute("Target")),
+            (
+                "/slideMaster",
+                Some("rId1"),
+                Some("/ppt/slideMasters/slideMaster1.xml")
+            ) | ("/theme", Some("rId3"), Some("/ppt/theme/theme1.xml"))
+        )
+}
+
+fn ooxml(parts: &Parts, blank: &Parts, app: DocumentApp, report: &mut Report<'_>) -> Result<()> {
+    let book = Opc::open(parts)?;
+    let class = book.class;
+    let paths = match app {
+        DocumentApp::Doc => Vec::new(),
+        DocumentApp::Table => sheet::worksheets(&book)?.1,
+        DocumentApp::Show => slides::paths(&book)?,
+    };
+    let mut expected = BTreeMap::new();
+    expected.insert(book.main.to_owned(), book.content_type.as_str());
+    let mut ids = BTreeSet::new();
+    let main = book.xml(book.main)?;
+    match app {
+        DocumentApp::Doc => report.scan(book.main, main, |part, node| word(part, node, class))?,
+        DocumentApp::Table => {
+            let doc = xml::parse(main)?;
+            let list = sheet::child(doc.root_element(), "sheets")?.ok_or(Error::InvalidXml)?;
+            let mut active = None;
+            for (index, tab) in sheet::children(list, "sheet").enumerate() {
+                ids.insert(
+                    tab.attribute((class.rel(), "id"))
+                        .ok_or(Error::InvalidXml)?
+                        .to_owned(),
+                );
+                if matches!(tab.attribute("state"), None | Some("visible")) {
+                    active.get_or_insert(index);
+                }
+            }
+            report.scan_tree(book.main, &doc, |part, node| {
+                workbook(part, node, class, active.unwrap_or(0))
+            })?;
+        }
+        DocumentApp::Show => {
+            let doc = xml::parse(main)?;
+            for list in xml::children(doc.root_element())
+                .filter(|n| n.has_tag_name((class.presentation(), "sldIdLst")))
+            {
+                for page in
+                    xml::children(list).filter(|n| n.has_tag_name((class.presentation(), "sldId")))
+                {
+                    ids.insert(
+                        page.attribute((class.rel(), "id"))
+                            .ok_or(Error::InvalidXml)?
+                            .to_owned(),
+                    );
+                }
+            }
+            report.scan_tree(book.main, &doc, |part, node| {
+                presentation(part, node, class)
+            })?;
+        }
+    }
+    let mut used = BTreeSet::new();
+    let mut slide_links = BTreeSet::new();
+    for (index, path) in paths.into_iter().enumerate() {
+        let source = book.xml(&path)?;
+        if app == DocumentApp::Table {
+            report.scan(&path, source, |part, node| {
+                worksheet(part, node, class, &mut used)
+            })?;
+            expected.insert(path, sheet::WORKSHEET);
+        } else {
+            let mut ordinal = 0;
+            report.scan(&path, source, |part, node| {
+                slide(part, node, class, index + 1, &mut ordinal)
+            })?;
+            slide_links.insert(relationship::path(&path));
+            expected.insert(path, SLIDE);
+        }
+    }
+    if !used.is_empty() {
+        let path = book
+            .single_related(book.main, "sharedStrings")?
+            .ok_or(Error::InvalidPackage)?;
+        shared_strings(report, &path, book.xml(&path)?, class, &used)?;
+        expected.insert(path, STRINGS);
+    }
+    let root_rels = relationship::path("");
+    let main_rels = relationship::path(book.main);
+    let standard = xml::parse(blank.text(opc::TYPES)?)?;
+    for path in parts.names() {
+        if path == opc::TYPES || expected.contains_key(path) || path.ends_with('/') {
+            continue;
+        }
+        if path == root_rels {
+            links(report, parts, path, class, |_, kind| {
+                kind == "/officeDocument"
+            })?;
+        } else if path == main_rels {
+            links(report, parts, path, class, |node, kind| {
+                default_link(node, kind, app)
+                    || !used.is_empty() && kind == "/sharedStrings"
+                    || matches!(
+                        (app, kind),
+                        (DocumentApp::Table, "/worksheet") | (DocumentApp::Show, "/slide")
+                    ) && node.attribute("Id").is_some_and(|id| ids.contains(id))
+            })?;
+        } else if slide_links.contains(path) {
+            links(report, parts, path, class, |node, kind| {
+                kind == "/slideLayout"
+                    && node.attribute("Target") == Some("/ppt/slideLayouts/slideLayout1.xml")
+            })?;
+        } else if app == DocumentApp::Show
+            && blank.contains(path)
+            && !matches!(
+                path,
+                "ppt/presentation.xml"
+                    | "ppt/_rels/presentation.xml.rels"
+                    | "ppt/slides/slide1.xml"
+                    | "ppt/slides/_rels/slide1.xml.rels"
+            )
+            && parts.bytes(path)? == blank.bytes(path)?
+        {
+            let declaration = opc::declaration(standard.root_element(), path)?;
+            expected.insert(
+                path.into(),
+                declaration
+                    .attribute("ContentType")
+                    .ok_or(Error::InvalidPackage)?,
+            );
+            continue;
+        } else {
+            report.part(path)?;
+            if path.ends_with(".rels") && (path.starts_with("_rels/") || path.contains("/_rels/")) {
+                links(report, parts, path, class, |_, _| false)?;
+            }
+            continue;
+        }
+        expected.insert(path.into(), RELS);
+    }
+    types(report, parts, &expected)
+}
+
+fn manifest(part: &mut Markup<'_, '_>, node: Node<'_, '_>) -> Result<()> {
+    if node.has_tag_name((MANIFEST, "manifest")) && node.parent_element().is_none() {
+        return part.container(node, |a| {
+            a.namespace() == Some(MANIFEST) && a.name() == "version"
+        });
+    }
+    let path = node.attribute((MANIFEST, "full-path"));
+    if node.has_tag_name((MANIFEST, "file-entry"))
+        && parent(node) == "manifest"
+        && matches!(path, Some("/" | odf::CONTENT | odf::STYLES))
+    {
+        part.container(node, |a| {
+            a.namespace() == Some(MANIFEST)
+                && (matches!(a.name(), "full-path" | "media-type")
+                    || a.name() == "version" && path == Some("/"))
+        })
+    } else {
+        part.lost(node, Discard)
+    }
+}
+
+fn odf_cell(part: &mut Markup<'_, '_>, cell: Node<'_, '_>) -> Result<()> {
+    let kind = cell.attribute((OFFICE, "value-type"));
+    let key = match kind {
+        Some("string") | None => "string-value",
+        Some("float" | "percentage" | "currency") => "value",
+        Some("date") => "date-value",
+        Some("time") => "time-value",
+        Some("boolean") => "boolean-value",
+        Some("error") => "error",
+        _ => "",
+    };
+    part.container(cell, |a| match (a.namespace(), a.name()) {
+        (Some(TABLE), "number-columns-repeated") => true,
+        (Some(OFFICE), "value-type") => a.value() == "string",
+        (Some(OFFICE), name) => name == key,
+        _ => false,
+    })?;
+    let stored = if kind == Some("void") {
+        Some("")
+    } else {
+        cell.attribute((OFFICE, key))
+    };
+    if let Some(value) = stored {
+        let mut rest = Some(value);
+        let mut first = None;
+        for p in cell.children().filter(|n| n.has_tag_name((TEXT, "p"))) {
+            if first.is_some() {
+                rest = rest.and_then(|s| s.strip_prefix('\n'));
+            }
+            first.get_or_insert(p);
+            let display = odf::read_text(p, part.report.display_remaining)?;
+            part.report.display_remaining -= display.len();
+            rest = rest.and_then(|s| s.strip_prefix(display.as_str()));
+        }
+        if let Some(p) = first
+            && rest != Some("")
+        {
+            part.lost(p, Discard)?;
+        }
+    }
+    Ok(())
+}
+
+fn used_table_styles<'a>(doc: &'a roxmltree::Document<'_>) -> BTreeSet<&'a str> {
+    let mut styles = BTreeMap::new();
+    let mut pending = Vec::new();
+    for node in doc.descendants().filter(Node::is_element) {
+        if node.has_tag_name((TABLE, "table"))
+            && let Some(name) = node.attribute((TABLE, "style-name"))
+        {
+            pending.push(name);
+        }
+        if node.has_tag_name((STYLE, "style"))
+            && node.attribute((STYLE, "family")) == Some("table")
+            && let (Some(name), Some(parent)) = (
+                node.attribute((STYLE, "name")),
+                node.attribute((STYLE, "parent-style-name")),
+            )
+        {
+            styles.insert(name, parent);
+        }
+    }
+    let mut used = BTreeSet::new();
+    while let Some(name) = pending.pop() {
+        if used.insert(name)
+            && let Some(&parent) = styles.get(name)
+        {
+            pending.push(parent);
+        }
+    }
+    used
+}
+
+fn odf_table(part: &mut Markup<'_, '_>, node: Node<'_, '_>, used: &BTreeSet<&str>) -> Result<()> {
+    let tag = node.tag_name();
+    match (tag.namespace(), parent(node), tag.name()) {
+        (Some(OFFICE), "document-content", "automatic-styles") => part.plain(node),
+        (Some(STYLE), "automatic-styles", "style" | "default-style")
+            if node.attribute((STYLE, "family")) == Some("table")
+                && (tag.name() == "default-style"
+                    || node
+                        .attribute((STYLE, "name"))
+                        .is_some_and(|n| used.contains(n))) =>
+        {
+            part.container(node, |a| {
+                a.namespace() == Some(STYLE)
+                    && matches!(a.name(), "name" | "family" | "parent-style-name")
+            })
+        }
+        (Some(STYLE), "style" | "default-style", "table-properties") => part.container(node, |a| {
+            a.namespace() == Some(TABLE) && a.name() == "display"
+        }),
+        (Some(TABLE), "spreadsheet", "table") => part.container(node, |a| {
+            a.namespace() == Some(TABLE) && matches!(a.name(), "name" | "display" | "style-name")
+        }),
+        (Some(TABLE), "table", "table-column") => part.container(node, |a| {
+            a.namespace() == Some(TABLE) && a.name() == "number-columns-repeated"
+        }),
+        (Some(TABLE), "table", "table-row") => part.container(node, |a| {
+            a.namespace() == Some(TABLE) && a.name() == "number-rows-repeated"
+        }),
+        (Some(TABLE), "table-row", "table-cell") => odf_cell(part, node),
+        (Some(TABLE), _, "covered-table-cell") => part.lost(node, Flatten),
+        (Some(TABLE), _, "named-range" | "named-expression") => part.lost(node, LoseEditability),
+        _ => part.lost(node, Discard),
+    }
+}
+
+fn odf_slides(
+    part: &mut Markup<'_, '_>,
+    node: Node<'_, '_>,
+    page: &mut usize,
+    frame: &mut usize,
+) -> Result<()> {
+    if node.tag_name().namespace() != Some(DRAW) {
+        return part.lost(node, Discard);
+    }
+    match (parent(node), node.tag_name().name()) {
+        ("presentation", "page") => {
+            *page += 1;
+            part.container(node, |a| {
+                a.namespace() == Some(DRAW)
+                    && match a.name() {
+                        "name" => a.value() == format!("Slide {page}"),
+                        "master-page-name" => a.value() == "Default",
+                        _ => false,
+                    }
+            })
+        }
+        ("page", "frame") => {
+            if !node
+                .children()
+                .any(|child| child.has_tag_name((DRAW, "text-box")))
+            {
+                return part.lost(node, Discard);
+            }
+            *frame += 1;
+            part.container(node, |a| match (a.namespace(), a.name()) {
+                (Some(DRAW), "name") => a.value() == format!("TextBox {frame}"),
+                (Some(SVG), "x" | "y" | "width" | "height") => true,
+                _ => false,
+            })
+        }
+        ("frame", "text-box") => part.plain(node),
+        _ => part.lost(node, Discard),
+    }
+}
+
+fn odf_text(part: &mut Markup<'_, '_>, node: Node<'_, '_>, app: DocumentApp) -> Result<()> {
+    let tag = node.tag_name().name();
+    match (parent(node), tag) {
+        ("text", "p") if app == DocumentApp::Doc => part.attributes(node, |_| false),
+        ("table-cell", "p") if app == DocumentApp::Table => part.attributes(node, |_| false),
+        ("text-box", "p") if app == DocumentApp::Show => part.attributes(node, |_| false),
+        ("p" | "span", "span") => part.attributes(node, |_| false),
+        ("p" | "span", "s") => {
+            part.container(node, |a| a.namespace() == Some(TEXT) && a.name() == "c")
+        }
+        ("p" | "span", "line-break" | "tab") => part.plain(node),
+        (_, "a" | "h" | "section" | "list" | "list-item") => part.lost(node, Flatten),
+        (
+            _,
+            "date" | "time" | "page-number" | "page-count" | "word-count" | "file-name"
+            | "author-name" | "user-field-get" | "variable-get" | "variable-set" | "expression"
+            | "conditional-text" | "bookmark-ref" | "reference-ref" | "sequence" | "sequence-ref"
+            | "database-display" | "chapter" | "sheet-name",
+        ) => part.lost(node, LoseEditability),
+        _ => part.lost(node, Discard),
+    }
+}
+
+fn opendocument(
+    parts: &Parts,
+    blank: &Parts,
+    app: DocumentApp,
+    report: &mut Report<'_>,
+) -> Result<()> {
+    let mut page = 0;
+    let mut frame = 0;
+    for path in parts.names() {
+        match path {
+            odf::MIME => {}
+            odf::INDEX => report.scan(path, parts.text(path)?, manifest)?,
+            odf::CONTENT => {
+                let doc = xml::parse(parts.text(path)?)?;
+                let used = if app == DocumentApp::Table {
+                    used_table_styles(&doc)
+                } else {
+                    BTreeSet::new()
+                };
+                report.scan_tree(path, &doc, |part, node| {
+                    let tag = node.tag_name();
+                    match (tag.namespace(), parent(node), tag.name()) {
+                        (Some(OFFICE), "", "document-content") => part.container(node, |a| {
+                            a.namespace() == Some(OFFICE) && a.name() == "version"
+                        }),
+                        (Some(OFFICE), "document-content", "body")
+                        | (Some(OFFICE), "body", "text" | "spreadsheet" | "presentation") => {
+                            part.plain(node)
+                        }
+                        (Some(TEXT), _, _) => odf_text(part, node, app),
+                        _ => match app {
+                            DocumentApp::Doc => part.lost(node, Discard),
+                            DocumentApp::Table => odf_table(part, node, &used),
+                            DocumentApp::Show => odf_slides(part, node, &mut page, &mut frame),
+                        },
+                    }
+                })?;
+            }
+            _ if path.ends_with('/')
+                || blank.contains(path) && blank.bytes(path)? == parts.bytes(path)? => {}
+            _ => report.part(path)?,
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

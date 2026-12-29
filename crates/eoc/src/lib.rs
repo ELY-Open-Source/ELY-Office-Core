@@ -7,13 +7,13 @@ use std::collections::HashMap;
 use std::fs::File;
 
 pub use eoc_io::{
-    CheckProgress, Conformance, DocumentApp, Error as FileError, FileFormat, Input, LoadBatch,
-    LoadProgress, OdfVersion, PartInfo, Probe, Progress, Repair, RepairedCopy, probe, probe_file,
-    repair_copy,
+    CheckProgress, Conformance, Conversion, ConversionDifference, ConversionEffect,
+    ConversionSubject, DocumentApp, Error as FileError, FileFormat, Input, LoadBatch, LoadProgress,
+    OdfVersion, PartInfo, Probe, Progress, Repair, RepairedCopy, probe, probe_file, repair_copy,
 };
 pub use eoc_model as model;
 pub use eoc_render as render;
-pub use files::SaveTarget;
+pub use files::{SavePlan, SaveTarget};
 pub use handshake::{Handshake, NegotiationError};
 use model::{Document, DocumentId, Model, ModelError, ObjectId, Snapshot};
 pub use render::Layout;

@@ -123,6 +123,8 @@ pub struct Model {
     order_cache: Arc<OnceLock<Box<[ObjectId]>>>,
     incoming: OrdSet<(ObjectId, ObjectId)>,
     styles: OrdMap<StyleId, Style>,
+    formula_cache: OrdMap<CellAddress, CalculatedValue>,
+    recalculate_on_load: Option<bool>,
     issues: OrdMap<Option<ObjectId>, Vector<Diagnostic>>,
     fonts: OrdMap<diagnostics::FontKey, Vector<diagnostics::FontRun>>,
 }
@@ -143,6 +145,8 @@ impl Model {
             order_cache: Arc::clone(&self.order_cache),
             incoming: self.incoming.clone(),
             styles: self.styles.clone(),
+            formula_cache: self.formula_cache.clone(),
+            recalculate_on_load: self.recalculate_on_load,
             issues: self.issues.clone(),
             fonts: self.fonts.clone(),
         }
@@ -337,6 +341,21 @@ impl Model {
         }
         self.remove_fonts(id);
         self.issues.remove(&Some(id));
+        if !self.formula_cache.is_empty() {
+            let start = CellAddress {
+                table: id,
+                row: 0,
+                column: 0,
+            };
+            let end = CellAddress {
+                table: id,
+                row: u32::MAX,
+                column: u32::MAX,
+            };
+            for (cell, _) in self.formula_cache.clone().range(start..=end) {
+                self.formula_cache.remove(cell);
+            }
+        }
         Ok(entry.object)
     }
 

@@ -1,3 +1,5 @@
+pub(crate) mod cache;
+pub(crate) mod convert;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
@@ -58,7 +60,7 @@ fn cells<'a, 'i>(row: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
     })
 }
 
-fn positive(node: Node<'_, '_>, key: &str) -> Result<u32> {
+pub(crate) fn positive(node: Node<'_, '_>, key: &str) -> Result<u32> {
     let Some(value) = node.attribute((TABLE, key)) else {
         return Ok(1);
     };
@@ -93,6 +95,18 @@ fn append(out: &mut String, value: &str) -> Result<()> {
     out.try_reserve(value.len()).map_err(|_| Error::Limit)?;
     out.push_str(value);
     Ok(())
+}
+
+fn append_attribute(out: &mut String, value: &str) -> Result<()> {
+    let mut start = 0;
+    for (at, ch) in value.match_indices(['\t', '\n']) {
+        if at > start {
+            append(out, &escape(&value[start..at])?)?;
+        }
+        append(out, if ch == "\t" { "&#9;" } else { "&#10;" })?;
+        start = at + ch.len();
+    }
+    append(out, &escape(&value[start..])?)
 }
 
 fn cell_text<'a>(

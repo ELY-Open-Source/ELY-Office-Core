@@ -1,9 +1,10 @@
 pub(crate) mod pages;
-mod sheet;
-mod slides;
+pub(crate) mod sheet;
+pub(crate) mod slides;
 #[cfg(test)]
 mod tests;
 mod text;
+pub(crate) use text::{paragraph, read as read_text};
 mod verify;
 mod word;
 
@@ -18,11 +19,11 @@ use crate::{DocumentApp, Error, Input, OdfVersion, Parts, Result};
 
 pub(crate) const OFFICE: &str = "urn:oasis:names:tc:opendocument:xmlns:office:1.0";
 pub(crate) const TEXT: &str = "urn:oasis:names:tc:opendocument:xmlns:text:1.0";
-const TABLE: &str = "urn:oasis:names:tc:opendocument:xmlns:table:1.0";
-const DRAW: &str = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0";
-const SVG: &str = "urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0";
+pub(crate) const TABLE: &str = "urn:oasis:names:tc:opendocument:xmlns:table:1.0";
+pub(crate) const DRAW: &str = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0";
+pub(crate) const SVG: &str = "urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0";
 pub(crate) const MANIFEST: &str = "urn:oasis:names:tc:opendocument:xmlns:manifest:1.0";
-const STYLE: &str = "urn:oasis:names:tc:opendocument:xmlns:style:1.0";
+pub(crate) const STYLE: &str = "urn:oasis:names:tc:opendocument:xmlns:style:1.0";
 const XLINK: &str = "http://www.w3.org/1999/xlink";
 const LOEXT: &str = "urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0";
 pub(crate) const INDEX: &str = "META-INF/manifest.xml";
@@ -114,7 +115,7 @@ fn optional_entry<'a, 's>(root: Node<'a, 's>, path: &str) -> Result<Option<Node<
     Ok(item)
 }
 
-fn body<'a, 's>(root: Node<'a, 's>, app: DocumentApp) -> Result<Node<'a, 's>> {
+pub(crate) fn body<'a, 's>(root: Node<'a, 's>, app: DocumentApp) -> Result<Node<'a, 's>> {
     let mut bodies = root.children().filter(|n| n.has_tag_name((OFFICE, "body")));
     let mut values = bodies
         .next()
@@ -138,7 +139,7 @@ fn extension<'a, 's>(root: Node<'a, 's>) -> Option<&'a Namespace<'s>> {
         .find(|ns| ns.uri() == LOEXT)
 }
 
-fn styles<'a>(parts: &'a Parts, version: &str) -> Result<Document<'a>> {
+pub(crate) fn styles<'a>(parts: &'a Parts, version: &str) -> Result<Document<'a>> {
     let sheet = parse(parts.text(STYLES)?)?;
     let root = sheet.root_element();
     if !root.has_tag_name((OFFICE, "document-styles"))
@@ -224,7 +225,10 @@ pub(super) fn inspect(parts: &Parts) -> Result<(Input, bool)> {
     Ok((input, read_only))
 }
 
-fn units<'a, 'i>(body: Node<'a, 'i>, app: DocumentApp) -> impl Iterator<Item = Node<'a, 'i>> {
+pub(crate) fn units<'a, 'i>(
+    body: Node<'a, 'i>,
+    app: DocumentApp,
+) -> impl Iterator<Item = Node<'a, 'i>> {
     let paragraphs = (app == DocumentApp::Doc).then(|| word::units(body));
     let other = (app != DocumentApp::Doc).then(|| {
         let tag = if app == DocumentApp::Table {

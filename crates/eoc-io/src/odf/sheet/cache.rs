@@ -1,0 +1,298 @@
+use std::collections::BTreeMap;
+
+use eoc_model::{CalculatedValue, ObjectId, Snapshot};
+use roxmltree::Node;
+
+use super::{
+    COLUMN_REPEAT, COLUMNS, OFFICE, ROW_GROUPS, ROW_REPEAT, ROWS, TABLE, TEXT, append,
+    append_attribute, axis, cells, constraints::expression, extent, positive, protected, spans,
+    text,
+};
+use crate::odf::{self, CONTENT};
+use crate::xml::{self, Edits};
+use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, Parts, Result};
+
+type Updates<'a> = BTreeMap<u32, BTreeMap<u32, &'a CalculatedValue>>;
+
+pub(crate) fn ordinary(cell: Node<'_, '_>) -> Result<bool> {
+    if !cell.has_tag_name((TABLE, "table-cell"))
+        || cell
+            .attribute((TABLE, "formula"))
+            .and_then(|value| expression(cell, value))
+            .is_none_or(|value| value.trim().is_empty())
+        || protected(cell)?
+        || positive(cell, COLUMN_REPEAT)? != 1
+    {
+        return Ok(false);
+    }
+    if let Some(row) = cell.parent_element()
+        && row.has_tag_name((TABLE, "table-row"))
+        && positive(row, ROW_REPEAT)? != 1
+    {
+        return Ok(false);
+    }
+    let key = match cell.attribute((OFFICE, "value-type")) {
+        None => None,
+        Some("float") => Some("value"),
+        Some("boolean") => Some("boolean-value"),
+        Some("string") => Some("string-value"),
+        _ => return Ok(false),
+    };
+    if cell.attributes().any(|a| match a.namespace() {
+        Some(OFFICE) => a.name() != "value-type" && Some(a.name()) != key,
+        Some(TABLE) => matches!(
+            a.name(),
+            "number-rows-spanned"
+                | "number-columns-spanned"
+                | "number-matrix-rows-spanned"
+                | "number-matrix-columns-spanned"
+        ),
+        _ => matches!(a.name(), "formula" | "value-type"),
+    }) {
+        return Ok(false);
+    }
+    let mut paragraph = false;
+    for child in cell.children() {
+        if child.is_element() {
+            if paragraph || !child.has_tag_name((TEXT, "p")) || !child.children().all(text::plain) {
+                return Ok(false);
+            }
+            paragraph = true;
+        } else if child.is_text() && child.text().is_some_and(|s| !s.trim_ascii().is_empty()) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+pub(crate) fn cached(cell: Node<'_, '_>) -> Result<Option<CalculatedValue>> {
+    if !ordinary(cell)? {
+        return Ok(None);
+    }
+    let value = match cell.attribute((OFFICE, "value-type")) {
+        Some("float") => {
+            let number = cell
+                .attribute((OFFICE, "value"))
+                .ok_or(Error::InvalidXml)?
+                .trim()
+                .parse::<f64>()
+                .map_err(|_| Error::InvalidXml)?;
+            if !number.is_finite() {
+                return Err(Error::InvalidXml);
+            }
+            CalculatedValue::Number(number)
+        }
+        Some("boolean") => {
+            let raw = cell
+                .attribute((OFFICE, "boolean-value"))
+                .ok_or(Error::InvalidXml)?;
+            CalculatedValue::Boolean(match raw.trim() {
+                "true" | "1" => true,
+                "false" | "0" => false,
+                _ => return Err(Error::InvalidXml),
+            })
+        }
+        Some("string") => {
+            CalculatedValue::Text(if let Some(s) = cell.attribute((OFFICE, "string-value")) {
+                s.to_owned()
+            } else if let Some(p) = cell.first_element_child() {
+                text::read(p, MAX_EXPANDED_BYTES)?
+            } else {
+                String::new()
+            })
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(value))
+}
+
+fn prefix(cell: Node<'_, '_>, attrs: &mut String) -> String {
+    if let Some(name) = cell.lookup_prefix(OFFICE) {
+        return name.to_owned();
+    }
+    let mut name = "office".to_owned();
+    let mut n = 0;
+    while cell.lookup_namespace_uri(Some(&name)).is_some() {
+        n += 1;
+        name = format!("office{n}");
+    }
+    attrs.push_str(&format!(r#"xmlns:{name}="{OFFICE}" "#));
+    name
+}
+
+fn set_attributes(
+    cell: Node<'_, '_>,
+    kind: &str,
+    key: &str,
+    encoded: String,
+    edits: &mut Edits,
+) -> Result<()> {
+    let old_type = cell.attribute_node((OFFICE, "value-type"));
+    let old_value = cell
+        .attributes()
+        .find(|a| a.namespace() == Some(OFFICE) && a.name() != "value-type");
+    let mut extra = String::new();
+    if old_type.is_none() || old_value.is_none() {
+        let ns = prefix(cell, &mut extra);
+        if old_type.is_none() {
+            extra.push_str(&format!(r#"{ns}:value-type="{kind}" "#));
+        }
+        if old_value.is_none() {
+            append(&mut extra, &format!(r#"{ns}:{key}=""#))?;
+            append(&mut extra, &encoded)?;
+            append(&mut extra, r#"" "#)?;
+        }
+        let at = cell
+            .attribute_node((TABLE, "formula"))
+            .ok_or(Error::Unrepresentable)?
+            .range()
+            .start;
+        edits.replace(at..at, extra);
+    }
+    if let Some(attr) = old_type
+        && attr.value() != kind
+    {
+        edits.replace(attr.range_value(), kind.into());
+    }
+    if let Some(attr) = old_value {
+        if attr.name() != key {
+            let range = attr.range();
+            let raw = &cell.document().input_text()[range.clone()];
+            let start = range.start + raw.find(':').ok_or(Error::InvalidXml)? + 1;
+            edits.replace(start..start + attr.name().len(), key.into());
+        }
+        edits.replace(attr.range_value(), encoded);
+    }
+    Ok(())
+}
+
+fn update(
+    cell: Node<'_, '_>,
+    result: &CalculatedValue,
+    edits: &mut Edits,
+    remaining: &mut usize,
+) -> Result<()> {
+    if !ordinary(cell)? {
+        return Err(Error::Unrepresentable);
+    }
+    if cached(cell)?.as_ref() == Some(result) {
+        return Ok(());
+    }
+    let number;
+    let (kind, key, raw, display) = match result {
+        CalculatedValue::Number(n) if n.is_finite() => {
+            number = n.to_string();
+            ("float", "value", number.as_str(), number.as_str())
+        }
+        CalculatedValue::Boolean(true) => ("boolean", "boolean-value", "true", "TRUE"),
+        CalculatedValue::Boolean(false) => ("boolean", "boolean-value", "false", "FALSE"),
+        CalculatedValue::Text(s) => ("string", "string-value", s.as_str(), s.as_str()),
+        CalculatedValue::Number(_) | CalculatedValue::Blank => return Err(Error::Unrepresentable),
+    };
+    if raw.len() > *remaining {
+        return Err(Error::Limit);
+    }
+    let mut encoded = String::new();
+    append_attribute(&mut encoded, raw)?;
+    *remaining = remaining.checked_sub(encoded.len()).ok_or(Error::Limit)?;
+    set_attributes(cell, kind, key, encoded, edits)?;
+    if let Some(p) = cell.first_element_child() {
+        let value = text::content(display, p.lookup_namespace_uri(Some("text")) != Some(TEXT))?;
+        *remaining = remaining.checked_sub(value.len()).ok_or(Error::Limit)?;
+        edits.set_inner(p, value)
+    } else {
+        let value = text::paragraph(display)?;
+        *remaining = remaining.checked_sub(value.len()).ok_or(Error::Limit)?;
+        edits.append(cell, value)
+    }
+}
+
+fn write_sheet(
+    sheet: Node<'_, '_>,
+    updates: &Updates<'_>,
+    edits: &mut Edits,
+    remaining: &mut usize,
+) -> Result<()> {
+    if protected(sheet)? {
+        return Err(Error::Unrepresentable);
+    }
+    let mut matched = 0;
+    let mut next_row = 0;
+    for row in axis(sheet, "table-row", ROW_GROUPS) {
+        let rows = extent(row, ROW_REPEAT, &mut next_row, ROWS)?;
+        let mut next_col = 0;
+        for cell in cells(row) {
+            let cols = extent(cell, COLUMN_REPEAT, &mut next_col, COLUMNS)?;
+            spans(cell, &rows, &cols, |vertical, horizontal| {
+                if updates
+                    .range(vertical)
+                    .any(|(_, row)| row.range(horizontal.clone()).next().is_some())
+                {
+                    return Err(Error::Unrepresentable);
+                }
+                Ok(())
+            })?;
+            if let Some(result) = updates
+                .get(&rows.start)
+                .and_then(|row| row.get(&cols.start))
+            {
+                update(cell, result, edits, remaining)?;
+                matched += 1;
+            }
+        }
+    }
+    if matched != updates.values().map(BTreeMap::len).sum::<usize>() {
+        return Err(Error::Unrepresentable);
+    }
+    Ok(())
+}
+
+pub(crate) fn write(parts: &mut Parts, snapshot: &Snapshot) -> Result<()> {
+    if snapshot.recalculate_on_load().is_some() {
+        return Err(Error::Unrepresentable);
+    }
+    let mut updates = BTreeMap::<ObjectId, Updates<'_>>::new();
+    for (at, value) in snapshot.calculated_cells() {
+        updates
+            .entry(at.table)
+            .or_default()
+            .entry(at.row)
+            .or_default()
+            .insert(at.column, value);
+    }
+    if updates.is_empty() {
+        return Ok(());
+    }
+    let source = parts.text(CONTENT)?;
+    let doc = xml::parse(source)?;
+    let body = odf::body(doc.root_element(), DocumentApp::Table)?;
+    let mut edits = Edits::default();
+    let mut remaining = MAX_EXPANDED_BYTES;
+    {
+        let mut sheets = odf::units(body, DocumentApp::Table);
+        for id in snapshot.model().order() {
+            let sheet = sheets.next().ok_or(Error::Unrepresentable)?;
+            if let Some(changes) = updates.remove(id) {
+                write_sheet(sheet, &changes, &mut edits, &mut remaining)?;
+            }
+        }
+        if sheets.next().is_some() || !updates.is_empty() {
+            return Err(Error::Unrepresentable);
+        }
+    }
+    let content = edits.apply(source)?;
+    if content == source {
+        return Ok(());
+    }
+    parts
+        .entries()
+        .filter(|entry| entry.name != CONTENT)
+        .try_fold(MAX_EXPANDED_BYTES - content.len(), |left, part| {
+            left.checked_sub(part.size).ok_or(Error::Limit)
+        })?;
+    xml::parse(&content)?;
+    parts.set(CONTENT, content)
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,4 +1,6 @@
+pub(crate) mod cache;
 mod constraints;
+pub(crate) mod convert;
 pub(crate) mod formula;
 pub(crate) mod order;
 mod strings;
@@ -44,7 +46,7 @@ pub(crate) fn blank(b: &mut Builder) -> Result<()> {
     b.rel(main, "rId1", "worksheet", sheet)
 }
 
-fn children<'a, 'i>(
+pub(crate) fn children<'a, 'i>(
     parent: Node<'a, 'i>,
     name: &'static str,
 ) -> impl Iterator<Item = Node<'a, 'i>> {
@@ -53,7 +55,10 @@ fn children<'a, 'i>(
         .filter(move |child| child.has_tag_name(name) && child.tag_name().namespace() == namespace)
 }
 
-fn child<'a, 'i>(parent: Node<'a, 'i>, name: &'static str) -> Result<Option<Node<'a, 'i>>> {
+pub(crate) fn child<'a, 'i>(
+    parent: Node<'a, 'i>,
+    name: &'static str,
+) -> Result<Option<Node<'a, 'i>>> {
     let mut matching = children(parent, name);
     let node = matching.next();
     if matching.next().is_some() {

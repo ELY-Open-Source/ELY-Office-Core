@@ -88,6 +88,7 @@ pub struct Diagnostic {
     pub level: Capability,
     pub actions: &'static [DiagnosticAction],
     pub blocks_save: bool,
+    pub(crate) formula_output: bool,
 }
 
 impl Diagnostic {
@@ -121,6 +122,7 @@ impl Diagnostic {
             level,
             impact,
             actions,
+            formula_output: false,
             blocks_save: level >= ReadOnly && kind != ProtectedStructure,
         }
     }
@@ -128,6 +130,42 @@ impl Diagnostic {
 
 impl Model {
     pub fn report(&mut self, kind: DiagnosticKind, location: Location) -> Result<(), ModelError> {
+        self.record_issue(kind, location, false)
+    }
+
+    pub fn record_formula_cache(
+        &mut self,
+        range: CellRange,
+        value: Option<crate::CalculatedValue>,
+    ) -> Result<(), ModelError> {
+        if range.row_count != 1 || range.column_count != 1 {
+            return Err(ModelError::InvalidRange(range));
+        }
+        let cell = CellAddress {
+            table: range.table,
+            row: range.first_row,
+            column: range.first_column,
+        };
+        if matches!(value,Some(crate::CalculatedValue::Number(x)) if !x.is_finite()) {
+            return Err(ModelError::InvalidNumber(cell));
+        }
+        self.record_issue(
+            DiagnosticKind::UnsupportedObject,
+            Location::Cells(range),
+            true,
+        )?;
+        if let Some(value) = value {
+            self.formula_cache.insert(cell, value);
+        }
+        Ok(())
+    }
+
+    fn record_issue(
+        &mut self,
+        kind: DiagnosticKind,
+        location: Location,
+        formula_output: bool,
+    ) -> Result<(), ModelError> {
         use DiagnosticKind::*;
         let key = location.object();
         if let Some(id) = key {
@@ -155,6 +193,7 @@ impl Model {
             return Err(ModelError::InvalidLocation);
         }
         let mut issue = Diagnostic::new(kind, location);
+        issue.formula_output = formula_output;
         if matches!(issue.location, Location::Source { .. }) {
             issue.source_slide = match key {
                 Some(id) => self.entry(id)?.slide,

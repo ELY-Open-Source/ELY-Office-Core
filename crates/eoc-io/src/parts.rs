@@ -9,6 +9,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::{Error, MAX_EXPANDED_BYTES, Result};
 
+mod fidelity;
 mod tail;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -63,6 +64,29 @@ fn valid_path(name: &str) -> bool {
             .unwrap_or(name)
             .split('/')
             .all(|s| !matches!(s, "" | "." | ".."))
+}
+
+fn validate_entry<'a, R: Read + Seek>(file: &'a zip::read::ZipFile<'_, R>) -> Result<&'a str> {
+    let name = str::from_utf8(file.name_raw()).map_err(|_| Error::Unsupported)?;
+    if file.encrypted()
+        || !matches!(
+            file.compression(),
+            CompressionMethod::Stored | CompressionMethod::Deflated
+        )
+    {
+        return Err(Error::Unsupported);
+    }
+    if file.is_symlink() || (file.is_dir() && file.size() != 0) || !valid_path(name) {
+        return Err(Error::InvalidPackage);
+    }
+    if name == "mimetype"
+        && (file.header_start() != 0
+            || file.compression() != CompressionMethod::Stored
+            || file.data_start() != Some(38))
+    {
+        return Err(Error::InvalidPackage);
+    }
+    Ok(name)
 }
 
 fn with_source<T>(mut file: &File, read: impl FnOnce(&File, usize) -> Result<T>) -> Result<T> {
@@ -147,25 +171,7 @@ impl Parts {
         let mut remaining = MAX_EXPANDED_BYTES;
         for index in 0..zip.len() {
             let file = zip.by_index_raw(index)?;
-            let name = str::from_utf8(file.name_raw()).map_err(|_| Error::Unsupported)?;
-            if file.encrypted()
-                || !matches!(
-                    file.compression(),
-                    CompressionMethod::Stored | CompressionMethod::Deflated
-                )
-            {
-                return Err(Error::Unsupported);
-            }
-            if file.is_symlink() || (file.is_dir() && file.size() != 0) || !valid_path(name) {
-                return Err(Error::InvalidPackage);
-            }
-            if name == "mimetype"
-                && (file.header_start() != 0
-                    || file.compression() != CompressionMethod::Stored
-                    || file.data_start() != Some(38))
-            {
-                return Err(Error::InvalidPackage);
-            }
+            let name = validate_entry(&file)?;
             let size = usize::try_from(file.size()).map_err(|_| Error::Limit)?;
             remaining = remaining.checked_sub(size).ok_or(Error::Limit)?;
             let entry = Entry::Source {
@@ -306,6 +312,7 @@ impl Parts {
         if bytes.len() > MAX_EXPANDED_BYTES {
             return Err(Error::Limit);
         }
+        fidelity::verify(self, &bytes)?;
         Ok(bytes)
     }
 }

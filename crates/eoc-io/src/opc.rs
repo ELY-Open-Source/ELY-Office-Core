@@ -96,6 +96,18 @@ impl Builder {
 }
 
 pub(super) fn blank(app: DocumentApp, class: Conformance) -> Result<Parts> {
+    build(app, class, |b| match app {
+        DocumentApp::Doc => word::blank(b),
+        DocumentApp::Table => sheet::blank(b),
+        DocumentApp::Show => slides::blank(b),
+    })
+}
+
+pub(crate) fn build(
+    app: DocumentApp,
+    class: Conformance,
+    populate: impl FnOnce(&mut Builder) -> Result<()>,
+) -> Result<Parts> {
     let mut b = Builder {
         app,
         class,
@@ -103,11 +115,7 @@ pub(super) fn blank(app: DocumentApp, class: Conformance) -> Result<Parts> {
         links: Relations::new(),
         types: BTreeMap::new(),
     };
-    match app {
-        DocumentApp::Doc => word::blank(&mut b)?,
-        DocumentApp::Table => sheet::blank(&mut b)?,
-        DocumentApp::Show => slides::blank(&mut b)?,
-    }
+    populate(&mut b)?;
     let mut types = format!(
         r#"<Types xmlns="{NS}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>"#
     );

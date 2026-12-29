@@ -542,3 +542,146 @@ fn duplicate_timer_on_unloaded_page_is_not_partially_installed() -> Result<()> {
     }
     Ok(())
 }
+
+fn converted_page(page: roxmltree::Node<'_, '_>, shape: &str, text: &str) -> Result<u8> {
+    let mut shapes = page.descendants().filter(|n| n.has_tag_name(shape));
+    let Some(frame) = shapes.next() else {
+        return Ok(2);
+    };
+    assert!(shapes.next().is_none());
+    let mut lines = frame.descendants().filter(|n| n.has_tag_name(text));
+    let value = lines.next().and_then(|n| n.text());
+    assert!(lines.next().is_none());
+    match value {
+        Some(ORIGINAL) => Ok(1),
+        Some(REVISED) => Ok(3),
+        _ => Err(Error::InvalidXml),
+    }
+}
+
+fn converted_order(bytes: &[u8], target: FileFormat) -> Result<Vec<u8>> {
+    let mut order = Vec::new();
+    match target {
+        Pptx(class) => {
+            let rel = match class {
+                Strict => "http://purl.oclc.org/ooxml/officeDocument/relationships",
+                Transitional => {
+                    "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+                }
+            };
+            let kind = format!("{rel}/slide");
+            let main = part(bytes, "ppt/presentation.xml")?;
+            let links = part(bytes, "ppt/_rels/presentation.xml.rels")?;
+            let doc = roxmltree::Document::parse(&main).map_err(|_| Error::InvalidXml)?;
+            let rels = roxmltree::Document::parse(&links).map_err(|_| Error::InvalidXml)?;
+            for slot in doc.descendants().filter(|n| n.has_tag_name("sldId")) {
+                let id = slot.attribute((rel, "id")).ok_or(Error::InvalidXml)?;
+                let path = rels
+                    .descendants()
+                    .find(|n| {
+                        n.has_tag_name((RELS, "Relationship"))
+                            && n.attribute("Id") == Some(id)
+                            && n.attribute("Type") == Some(kind.as_str())
+                    })
+                    .and_then(|n| n.attribute("Target"))
+                    .ok_or(Error::InvalidPackage)?;
+                let xml = part(bytes, path.trim_start_matches('/'))?;
+                let page = roxmltree::Document::parse(&xml).map_err(|_| Error::InvalidXml)?;
+                order.push(converted_page(page.root_element(), "sp", "t")?);
+            }
+        }
+        Odp(_) => {
+            let draw = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0";
+            let content = part(bytes, "content.xml")?;
+            let doc = roxmltree::Document::parse(&content).map_err(|_| Error::InvalidXml)?;
+            for page in doc.descendants().filter(|n| n.has_tag_name((draw, "page"))) {
+                order.push(converted_page(page, "frame", "p")?);
+            }
+        }
+        _ => return Err(Error::Unsupported),
+    }
+    Ok(order)
+}
+
+fn converted_deck(plan: &eoc::Conversion<'_>, order: &[u8], records: &[String]) -> Result<()> {
+    use eoc::ConversionSubject::Markup;
+
+    assert!(plan.differences().iter().any(|change| {
+        change.effect == eoc::ConversionEffect::Discard
+            && matches!(&change.subject, Markup { name, .. } if name == "name")
+    }));
+    assert!(plan.requires_confirmation());
+    assert_eq!(plan.encode(), Err(Error::ConfirmationRequired));
+    let output = plan.encode_confirmed()?;
+    assert_eq!(converted_order(&output, plan.target())?, order);
+    check_tail(&output, records)?;
+    let mut session = Session::default();
+    let id = session.open_bytes(&output)?;
+    assert_eq!(session.input(id)?, Input::Document(plan.target()));
+    session.check_show_comment(id)?;
+    let document = session.document(id)?;
+    assert!(!document.is_modified()? && !document.is_read_only());
+    let snapshot = document.snapshot()?;
+    if records.is_empty() {
+        let model = snapshot.model();
+        assert_eq!(model.slides().len(), order.len());
+        for &slide in model.slides() {
+            assert_eq!(model.slide_settings(slide)?, &SlideSettings::default());
+        }
+    } else {
+        pages(&snapshot, order)?;
+    }
+    session.close(id)?;
+    Ok(())
+}
+
+#[test]
+fn conversion_binds_show_records_to_the_reviewed_page_order() -> Result<()> {
+    for source in presentations() {
+        let mut session = Session::default();
+        let id = session.open_bytes(&configured_deck(source)?)?;
+        session.check_show_comment(id)?;
+        let doc = session.document(id)?;
+        let initial = doc.snapshot()?;
+        pages(&initial, &[1, 2, 3])?;
+        let &[first, blank, last] = initial.model().slides() else {
+            return Err(Error::InvalidSlideIndex);
+        };
+        let moved = doc.edit(initial.version(), |tx| tx.move_slide(last, 0))?;
+        let deleted = doc.edit(moved.version(), |tx| tx.remove_slide(first))?;
+        let restored = doc.undo(deleted.version())?;
+        let original = doc.undo(restored.version())?;
+        let cleared = doc.edit(original.version(), |tx| {
+            tx.set_slide_settings(first, SlideSettings::default())?;
+            tx.set_slide_settings(blank, SlideSettings::default())
+        })?;
+        let from_pptx = matches!(source, Pptx(_));
+        for target in presentations().filter(|f| matches!(f, Pptx(_)) != from_pptx) {
+            for snapshot in [&moved, &restored] {
+                let plan = session.plan_conversion(snapshot, target)?;
+                assert_eq!(plan.target(), target);
+                assert_eq!(plan.snapshot().version(), snapshot.version());
+                converted_deck(
+                    &plan,
+                    &[3, 1, 2],
+                    &[record(1, SCORE, "null"), record(2, "null", TIMER)],
+                )?;
+            }
+            converted_deck(
+                &session.plan_conversion(&deleted, target)?,
+                &[3, 2],
+                &[record(1, "null", TIMER)],
+            )?;
+            converted_deck(
+                &session.plan_conversion(&original, target)?,
+                &[1, 2, 3],
+                &[record(0, SCORE, "null"), record(1, "null", TIMER)],
+            )?;
+            converted_deck(&session.plan_conversion(&cleared, target)?, &[1, 2, 3], &[])?;
+        }
+        assert_eq!(doc.snapshot()?.version(), cleared.version());
+        assert!(doc.is_modified()?);
+        session.close(id)?;
+    }
+    Ok(())
+}

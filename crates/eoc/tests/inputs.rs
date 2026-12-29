@@ -1,3 +1,5 @@
+#[path = "inputs/convert.rs"]
+mod convert;
 #[path = "inputs/odp_order.rs"]
 mod odp_order;
 #[path = "inputs/ods_order.rs"]
@@ -6,6 +8,8 @@ mod ods_order;
 mod odt_order;
 #[path = "inputs/opaque_parts.rs"]
 mod opaque_parts;
+#[path = "inputs/save_plan.rs"]
+mod save_plan;
 #[path = "inputs/sheet_choice.rs"]
 mod sheet_choice;
 #[path = "inputs/sheet_order.rs"]

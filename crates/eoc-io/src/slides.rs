@@ -1,3 +1,4 @@
+pub(crate) mod convert;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::Arc;
@@ -121,7 +122,7 @@ fn required<'a, 'i>(node: Node<'a, 'i>, ns: &str, name: &str) -> Result<Node<'a,
     child(node, ns, name)?.ok_or(Error::InvalidXml)
 }
 
-fn paths(book: &Opc<'_>) -> Result<Vec<String>> {
+pub(crate) fn paths(book: &Opc<'_>) -> Result<Vec<String>> {
     let xml = parse(book.xml(book.main)?)?;
     let p = book.class.presentation();
     let root = xml.root_element();
@@ -454,6 +455,30 @@ pub(crate) fn read(
     Ok(total)
 }
 
+fn shape_xml(
+    class: Conformance,
+    position: Bounds,
+    value: &str,
+    id: u32,
+    number: usize,
+) -> Result<String> {
+    if !valid_bounds(position) {
+        return Err(Error::Unrepresentable);
+    }
+    let p = class.presentation();
+    let a = class.drawing();
+    let (x, y, cx, cy) = position;
+    let value = escape(value)?;
+    let shape = format!(
+        r#"<p:sp xmlns:p="{p}" xmlns:a="{a}">
+<p:nvSpPr><p:cNvPr id="{id}" name="TextBox {number}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
+<p:spPr><a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm>
+<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>
+<p:txBody><a:bodyPr/><a:p><a:r><a:t>{value}</a:t></a:r></a:p></p:txBody></p:sp>"#
+    );
+    Ok(shape)
+}
+
 fn insert(
     slide: Node<'_, '_>,
     class: Conformance,
@@ -462,9 +487,7 @@ fn insert(
     edits: &mut Edits,
 ) -> Result<()> {
     let p = class.presentation();
-    let a = class.drawing();
-    if !valid_bounds(position)
-        || shapes::crosses_choice(slide)
+    if shapes::crosses_choice(slide)
         || xml::children(slide).filter(Node::is_element).any(|n| {
             !n.has_tag_name((p, "nvGrpSpPr"))
                 && !n.has_tag_name((p, "grpSpPr"))
@@ -480,15 +503,7 @@ fn insert(
         .parse::<u32>()
         .map_err(|_| Error::InvalidXml)?;
     let id = if group_id == 2 { 1 } else { 2 };
-    let (x, y, cx, cy) = position;
-    let value = escape(value)?;
-    let shape = format!(
-        r#"<p:sp xmlns:p="{p}" xmlns:a="{a}">
-<p:nvSpPr><p:cNvPr id="{id}" name="TextBox 1"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
-<p:spPr><a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm>
-<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>
-<p:txBody><a:bodyPr/><a:p><a:r><a:t>{value}</a:t></a:r></a:p></p:txBody></p:sp>"#
-    );
+    let shape = shape_xml(class, position, value, id, 1)?;
     if let Some(ext) = child(slide, p, "extLst")? {
         let start = ext.range().start;
         edits.replace(start..start, shape);

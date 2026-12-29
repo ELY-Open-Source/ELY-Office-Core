@@ -95,7 +95,7 @@ pub(super) fn encode(text: &str) -> Result<String> {
     xml::escape(&value)
 }
 
-fn value(node: Node<'_, '_>) -> Result<String> {
+pub(super) fn value(node: Node<'_, '_>) -> Result<String> {
     let mut text = String::new();
     for part in xml::children(node) {
         if part.is_element() {
@@ -243,7 +243,7 @@ pub(super) fn record_fonts(
     Ok(())
 }
 
-fn plain_value(node: Node<'_, '_>) -> bool {
+pub(super) fn plain_value(node: Node<'_, '_>) -> bool {
     node.attributes().all(|attr| {
         attr.namespace() == Some("http://www.w3.org/XML/1998/namespace") && attr.name() == "space"
     }) && node.first_element_child().is_none()

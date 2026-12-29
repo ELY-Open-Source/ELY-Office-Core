@@ -103,7 +103,7 @@ fn decode(
     Ok(result.value)
 }
 
-pub(super) fn read(p: Node<'_, '_>, limit: usize) -> Result<String> {
+pub(crate) fn read(p: Node<'_, '_>, limit: usize) -> Result<String> {
     decode(p, limit, |_, _, _| Ok(()))
 }
 
@@ -384,7 +384,7 @@ pub(super) fn content(value: &str, declare: bool) -> Result<String> {
     Ok(xml)
 }
 
-pub(super) fn paragraph(text: &str) -> Result<String> {
+pub(crate) fn paragraph(text: &str) -> Result<String> {
     Ok(format!(
         r#"<text:p xmlns:text="{TEXT}">{}</text:p>"#,
         content(text, false)?

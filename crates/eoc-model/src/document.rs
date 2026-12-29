@@ -56,6 +56,7 @@ pub struct Snapshot {
     kind: ChangeKind,
     content: Content,
     results: OrdMap<CellAddress, CalculatedValue>,
+    recalculate_on_load: Option<bool>,
     changes: Arc<ChangeSet>,
 }
 
@@ -91,6 +92,9 @@ struct State {
     redo: Vec<Content>,
     saved: Content,
     saved_revision: u64,
+    saved_calculation: u64,
+    saved_recalculate_on_load: Option<bool>,
+    saved_results: OrdMap<CellAddress, CalculatedValue>,
     issued_calculation: u64,
 }
 
@@ -224,6 +228,7 @@ impl Document {
             kind: ChangeKind::Initial,
             content: content.clone(),
             results: OrdMap::new(),
+            recalculate_on_load: None,
             changes: Arc::default(),
         };
         Ok(Self {
@@ -234,6 +239,9 @@ impl Document {
                 redo: Vec::new(),
                 saved: content,
                 saved_revision: 0,
+                saved_calculation: 0,
+                saved_recalculate_on_load: None,
+                saved_results: OrdMap::new(),
                 issued_calculation: 0,
             }),
         })
@@ -345,6 +353,7 @@ impl Document {
             changes: Arc::new(ChangeSet::between(base.model(), &content.model)),
             content,
             results: base.results,
+            recalculate_on_load: base.recalculate_on_load,
         };
         let mut state = self.empty_for_restore()?;
         state.undo = undo;
@@ -371,10 +380,7 @@ impl Document {
         Ok(self.state()?.saved_revision)
     }
 
-    pub fn mark_saved(&self, saved: &Snapshot) -> Result<(), ModelError> {
-        self.require_write()?;
-        let permission = saved.model().check_save();
-        let mut state = self.state()?;
+    fn check_save_version(state: &State, saved: &Snapshot) -> Result<(), ModelError> {
         if saved.version.document != state.current.version.document {
             return Err(ModelError::WrongDocument);
         }
@@ -390,11 +396,49 @@ impl Document {
                 actual: state.saved_revision,
             });
         }
+        if saved.version.calculation < state.saved_calculation {
+            return Err(ModelError::StaleCalculation {
+                expected: saved.version.calculation,
+                actual: state.saved_calculation,
+            });
+        }
+        Ok(())
+    }
+
+    pub fn needs_write(&self, snapshot: &Snapshot) -> Result<bool, ModelError> {
+        let (saved, results) = {
+            let state = self.state()?;
+            Self::check_save_version(&state, snapshot)?;
+            if state.saved_recalculate_on_load != snapshot.recalculate_on_load {
+                return Ok(true);
+            }
+            (state.saved.clone(), state.saved_results.clone())
+        };
+        if snapshot.content_id() != saved.id && !snapshot.model().same_content(&saved.model) {
+            return Ok(true);
+        }
+        if snapshot.results.ptr_eq(&results) {
+            return Ok(false);
+        }
+        let previous = results.iter().filter_map(|(cell, value)| {
+            (saved.model.formula_cache.get(cell) != Some(value)).then_some((*cell, value))
+        });
+        Ok(!snapshot.calculated_cells().eq(previous))
+    }
+
+    pub fn mark_saved(&self, saved: &Snapshot) -> Result<(), ModelError> {
+        self.require_write()?;
+        let permission = saved.model().check_save();
+        let mut state = self.state()?;
+        Self::check_save_version(&state, saved)?;
         permission?;
+        state.saved_calculation = saved.version.calculation;
+        state.saved_recalculate_on_load = saved.recalculate_on_load;
+        let old_results = mem::replace(&mut state.saved_results, saved.results.clone());
         state.saved_revision = saved.version.revision;
         let previous = mem::replace(&mut state.saved, saved.content.clone());
         drop(state);
-        drop(previous);
+        drop((previous, old_results));
         Ok(())
     }
 
@@ -478,6 +522,7 @@ impl Document {
             kind,
             content,
             results,
+            recalculate_on_load: base.recalculate_on_load,
             changes: Arc::new(changes),
         };
         let mut state = self.checked(base.version)?;

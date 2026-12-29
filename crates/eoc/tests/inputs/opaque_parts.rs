@@ -111,3 +111,75 @@ fn editing_a_native_object_preserves_every_unrelated_part_byte_for_byte() -> Res
     }
     Ok(())
 }
+
+#[test]
+fn five_file_round_trips_keep_the_edit_and_every_untouched_part() -> Result<()> {
+    use eoc::SavePlan;
+
+    for format in formats() {
+        let (_, base) = blank_and_first(format, ORIGINAL)?;
+        let mut bytes = add_private_parts(&base, format)?;
+        let (source, _) = Package::open(&bytes)?;
+        let content = match format {
+            Docx(_) => "word/document.xml",
+            Xlsx(_) => "xl/worksheets/sheet1.xml",
+            Pptx(_) => "ppt/slides/slide1.xml",
+            _ => "content.xml",
+        };
+        for round in 0..=5 {
+            let next = with_file(&bytes, |file| {
+                let modified = file.metadata()?.modified()?;
+                let mut session = Session::default();
+                let id = session.open(Source {
+                    file,
+                    credential: None,
+                })?;
+                assert_eq!(session.input(id)?, Input::Document(format));
+                let doc = session.document(id)?;
+                let before = doc.snapshot()?;
+                let mut text = format!("{ORIGINAL}{}", REVISED.repeat(round));
+                check_contents(&before, format.app(), Some(&text))?;
+                assert_eq!(
+                    session.prepare_save(&before, SaveTarget::Original)?,
+                    SavePlan::Unchanged
+                );
+                assert_eq!(session.parts(id)?.len(), source.parts().len());
+                for part in source.parts().filter(|p| p.name != content) {
+                    assert_eq!(
+                        session.part(id, part.name)?,
+                        source.part(part.name)?,
+                        "{format:?} round={round} {}",
+                        part.name
+                    );
+                }
+                let next = if round < 5 {
+                    text.push_str(REVISED);
+                    let first = before.model().order()[0];
+                    let replacement = object(format.app(), &text)?;
+                    let edit = doc.edit(before.version(), |tx| tx.replace(first, replacement))?;
+                    let SavePlan::Write(saved) =
+                        session.prepare_save(&edit, SaveTarget::Original)?
+                    else {
+                        panic!("{format:?} round={round} expected=write")
+                    };
+                    verify(&saved, format, Some(&text))?;
+                    let SavePlan::Write(copy) = session.prepare_save(&edit, SaveTarget::NewFile)?
+                    else {
+                        panic!("{format:?} round={round} expected=copy")
+                    };
+                    assert_eq!(part(&copy, content)?, part(&saved, content)?);
+                    Some(copy)
+                } else {
+                    None
+                };
+                session.close(id)?;
+                assert_eq!(file.metadata()?.modified()?, modified);
+                Ok(next)
+            })?;
+            if let Some(copy) = next {
+                bytes = copy;
+            }
+        }
+    }
+    Ok(())
+}

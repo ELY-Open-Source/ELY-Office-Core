@@ -111,7 +111,7 @@ impl Model {
         let mut changes = ChangeSet::default();
         changes.invalidated.insert(id);
         changes.propagate(&[self]);
-        Ok(self.restriction(self, &changes))
+        Ok(self.restriction(self, &changes, false))
     }
 
     pub(super) fn check_copy(&self, id: ObjectId) -> Result<(), ModelError> {
@@ -134,11 +134,16 @@ impl Model {
         }
         let changes = ChangeSet::calculation(self, BTreeSet::from([cell]));
         Ok(self
-            .restriction(self, &changes)
+            .restriction(self, &changes, false)
             .map_or(Capability::Editable, |d| d.level))
     }
 
-    fn restriction(&self, other: &Model, changes: &ChangeSet) -> Option<&Diagnostic> {
+    fn restriction(
+        &self,
+        other: &Model,
+        changes: &ChangeSet,
+        calculation: bool,
+    ) -> Option<&Diagnostic> {
         if self.issues.is_empty() || changes.is_empty() {
             return None;
         }
@@ -183,7 +188,7 @@ impl Model {
             if let Some(issues) = self.issues.get(&Some(id)) {
                 let local = changes.local_cells(id, self, other);
                 for issue in issues {
-                    if untouched(issue) {
+                    if untouched(issue) || (calculation && issue.formula_output && local) {
                         continue;
                     }
                     if matches!(issue.location, Location::Cells(range) if local && !changes.touches(self,range))
@@ -216,16 +221,23 @@ impl Model {
         strictest
     }
 
+    pub(crate) fn check_calculation(&self, changes: &ChangeSet) -> Result<(), ModelError> {
+        if let Some(issue) = self.restriction(self, changes, true) {
+            return Err(issue.error());
+        }
+        Ok(())
+    }
+
     pub(crate) fn check_changes(
         &self,
         after: &Model,
         changes: &ChangeSet,
     ) -> Result<(), ModelError> {
-        let before = self.restriction(after, changes);
+        let before = self.restriction(after, changes, false);
         let next = if std::ptr::eq(self, after) {
             None
         } else {
-            after.restriction(self, changes)
+            after.restriction(self, changes, false)
         };
         if let Some(d) = before.into_iter().chain(next).max_by_key(|d| d.level) {
             return Err(d.error());

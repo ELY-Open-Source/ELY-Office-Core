@@ -17,9 +17,21 @@ pub enum CalculatedValue {
 pub struct Calculation {
     base: Snapshot,
     round: u64,
+    recalculate_on_load: Option<bool>,
+}
+
+impl Model {
+    pub fn record_recalculate_on_load(&mut self, enabled: bool) {
+        self.recalculate_on_load = Some(enabled);
+    }
 }
 
 impl Calculation {
+    pub fn set_recalculate_on_load(&mut self, enabled: bool) {
+        self.recalculate_on_load =
+            (self.base.model().recalculate_on_load != Some(enabled)).then_some(enabled);
+    }
+
     pub fn snapshot(&self) -> &Snapshot {
         &self.base
     }
@@ -30,6 +42,16 @@ impl Calculation {
 }
 
 impl Snapshot {
+    pub fn recalculate_on_load(&self) -> Option<bool> {
+        self.recalculate_on_load
+    }
+
+    pub fn calculated_cells(&self) -> impl Iterator<Item = (CellAddress, &CalculatedValue)> {
+        self.results.iter().filter_map(|(cell, value)| {
+            (self.model().formula_cache.get(cell) != Some(value)).then_some((*cell, value))
+        })
+    }
+
     pub fn result(&self, cell: CellAddress) -> Option<&CalculatedValue> {
         self.results.get(&cell)
     }
@@ -51,6 +73,7 @@ impl Snapshot {
             kind: ChangeKind::External,
             content,
             results: OrdMap::new(),
+            recalculate_on_load: self.recalculate_on_load,
             changes: Arc::new(changes),
         }
     }
@@ -107,7 +130,11 @@ impl Document {
         let mut state = self.checked(expected)?;
         let round = increment(state.issued_calculation)?;
         state.issued_calculation = round;
-        Ok(Calculation { base, round })
+        Ok(Calculation {
+            recalculate_on_load: base.recalculate_on_load,
+            base,
+            round,
+        })
     }
 
     fn check_round(&self, calculation: &Calculation) -> Result<MutexGuard<'_, State>, ModelError> {
@@ -158,10 +185,11 @@ impl Document {
             kind: ChangeKind::Calculation,
             content: base.content.clone(),
             results,
+            recalculate_on_load: calculation.recalculate_on_load,
             changes: Arc::new(ChangeSet::calculation(base.model(), changed)),
         };
         base.model()
-            .check_changes(base.model(), &next.changes)
+            .check_calculation(&next.changes)
             .inspect_err(|error| {
                 eprintln!(
                     "stage=calculation_check revision={} round={} code={error:?}",

@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod conversion;
 mod deck;
 mod format;
 mod keep;
@@ -14,6 +15,7 @@ mod slides;
 mod word;
 mod xml;
 
+pub use conversion::{Conversion, ConversionDifference, ConversionEffect, ConversionSubject};
 use eoc_model::{Document, Model, ModelError, Object, ObjectId, Shape, Snapshot, TableError};
 pub use format::{Conformance, DocumentApp, FileFormat, Input, OdfVersion};
 pub use loading::{CheckProgress, LoadBatch, LoadProgress, Progress};
@@ -37,6 +39,7 @@ pub enum Error {
     Limit,
     ReadOnly,
     NeedsNewFile,
+    ConfirmationRequired,
     SourceChanged,
     SourceLockPoisoned,
     InvalidRange,
@@ -136,7 +139,7 @@ impl Package {
             })
     }
 
-    fn output(&self, snapshot: &Snapshot) -> Result<Parts> {
+    pub fn check_output(&self, snapshot: &Snapshot) -> Result<()> {
         if snapshot.version().document != self.base.version().document {
             return Err(ModelError::WrongDocument.into());
         }
@@ -151,22 +154,41 @@ impl Package {
         }
         let after = snapshot.model();
         after.check_save()?;
-        let before = self.base.model();
-        if after.has_styles() || snapshot.version().calculation != self.base.version().calculation {
+        if after.has_styles() {
             return Err(Error::Unrepresentable);
         }
+        Ok(())
+    }
+
+    fn output(&self, snapshot: &Snapshot) -> Result<Parts> {
+        self.check_output(snapshot)?;
+        let before = self.base.model();
+        let after = snapshot.model();
         let mut out = self.parts.clone();
-        if snapshot.content_id() == self.base.content_id()
-            && matches!(self.input, Input::Document(_))
+        if snapshot.content_id() != self.base.content_id()
+            || !matches!(self.input, Input::Document(_))
         {
-            return Ok(out);
+            if self.parts.contains("mimetype") {
+                odf::write(self.input, &self.parts, before, after, &mut out)?;
+            } else {
+                opc::Opc::open(&self.parts)?.write(before, after, &mut out)?;
+            }
+            self.write_deck(after, &mut out)?;
         }
-        if self.parts.contains("mimetype") {
-            odf::write(self.input, &self.parts, before, after, &mut out)?;
-        } else {
-            opc::Opc::open(&self.parts)?.write(before, after, &mut out)?;
+        if snapshot.calculated_cells().next().is_some() || snapshot.recalculate_on_load().is_some()
+        {
+            match self.input {
+                Input::Document(FileFormat::Xlsx(_)) | Input::Template(FileFormat::Xlsx(_)) => {
+                    sheet::cache::write(&mut out, snapshot)?
+                }
+                Input::Document(FileFormat::Ods(_)) | Input::Template(FileFormat::Ods(_))
+                    if snapshot.recalculate_on_load().is_none() =>
+                {
+                    odf::sheet::cache::write(&mut out, snapshot)?
+                }
+                _ => return Err(Error::Unrepresentable),
+            }
         }
-        self.write_deck(after, &mut out)?;
         Ok(out)
     }
 }

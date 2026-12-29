@@ -236,7 +236,7 @@ fn model_text(model: &Model, id: ObjectId) -> Result<&str> {
     }
 }
 
-fn new_paragraph(prefix: &str, text: &str) -> Result<String> {
+pub(crate) fn new_paragraph(prefix: &str, text: &str) -> Result<String> {
     if text.is_empty() {
         return Ok(format!("<{prefix}p/>"));
     }

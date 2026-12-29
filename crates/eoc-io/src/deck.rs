@@ -49,6 +49,12 @@ impl Package {
                 opc::pages::reorder(out, &positions)?;
             }
         }
+        self.write_show_comment(after, out)
+    }
+
+    pub(super) fn write_show_comment(&self, after: &Model, out: &mut Parts) -> Result<()> {
+        let before = self.base.model();
+        let changed_order = before.slides() != after.slides();
         let original = self.parts.comment();
         let foreign = !original.is_empty() && !original.starts_with(b"ElyShow\n");
         let mut changed = changed_order && !foreign;

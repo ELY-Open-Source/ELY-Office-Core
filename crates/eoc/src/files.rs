@@ -9,6 +9,12 @@ pub enum SaveTarget {
     NewFile,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum SavePlan {
+    Unchanged,
+    Write(Vec<u8>),
+}
+
 impl<'a> Session<'a> {
     pub fn create(&mut self, format: FileFormat) -> Result<DocumentId> {
         let (package, document) = Package::create(format)?;
@@ -94,7 +100,33 @@ impl<'a> Session<'a> {
             .publish_load(&doc.document, batch)
     }
 
+    pub fn plan_conversion(
+        &self,
+        snapshot: &Snapshot,
+        target: FileFormat,
+    ) -> Result<crate::Conversion<'_>> {
+        self.package(snapshot.version().document)?
+            .plan_conversion(snapshot, target)
+    }
+
+    pub fn prepare_save(&self, snapshot: &Snapshot, target: SaveTarget) -> Result<SavePlan> {
+        let (document, package) = self.save_source(snapshot, target)?;
+        if target == SaveTarget::Original && !document.needs_write(snapshot)? {
+            package.check_output(snapshot)?;
+            return Ok(SavePlan::Unchanged);
+        }
+        package.encode(snapshot).map(SavePlan::Write)
+    }
+
     pub fn encode(&self, snapshot: &Snapshot, target: SaveTarget) -> Result<Vec<u8>> {
+        self.save_source(snapshot, target)?.1.encode(snapshot)
+    }
+
+    fn save_source(
+        &self,
+        snapshot: &Snapshot,
+        target: SaveTarget,
+    ) -> Result<(&eoc_model::Document, &Package)> {
         let doc = self.lookup(snapshot.version().document)?;
         let package = doc.package.as_ref().ok_or(FileError::Unsupported)?;
         if doc.document.is_read_only() {
@@ -104,6 +136,6 @@ impl<'a> Session<'a> {
             let source = doc.source.as_ref().ok_or(FileError::NeedsNewFile)?;
             package.check_source(source.file)?;
         }
-        package.encode(snapshot)
+        Ok((&doc.document, package))
     }
 }

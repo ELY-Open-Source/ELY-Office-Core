@@ -242,3 +242,112 @@ fn invalid_second_result_never_publishes_a_valid_first_result() -> Result<(), Mo
     }
     Ok(())
 }
+
+#[test]
+fn persistence_follows_cache_values_and_recalc_flags_instead_of_round_numbers()
+-> Result<(), ModelError> {
+    let mut model = Model::default();
+    let table = model.insert(grid("2"))?;
+    let cell = address(table, 0, 0);
+    model.record_recalculate_on_load(false);
+    model.record_formula_cache(
+        CellRange {
+            table,
+            first_row: 0,
+            first_column: 0,
+            row_count: 1,
+            column_count: 1,
+        },
+        Some(Number(2.0)),
+    )?;
+    let doc = Document::new(model)?;
+    let initial = doc.snapshot()?;
+    assert!(!doc.needs_write(&initial)?);
+    let same = doc.publish_calculation(
+        doc.begin_calculation(initial.version())?,
+        [(cell, Number(2.0))],
+    )?;
+    assert_eq!(same.result(cell), Some(&Number(2.0)));
+    assert_eq!(same.calculated_cells().count(), 0);
+    assert!(!doc.needs_write(&same)?);
+    let first = doc.publish_calculation(
+        doc.begin_calculation(same.version())?,
+        [(cell, Number(4.0))],
+    )?;
+    assert!(doc.needs_write(&first)?);
+    assert!(!doc.is_modified()?);
+    let second = doc.publish_calculation(
+        doc.begin_calculation(first.version())?,
+        [(cell, Number(6.0))],
+    )?;
+    doc.mark_saved(&first)?;
+    assert!(!doc.needs_write(&first)?);
+    assert!(doc.needs_write(&second)?);
+    doc.mark_saved(&second)?;
+    assert!(matches!(
+        doc.mark_saved(&first),
+        Err(ModelError::StaleCalculation { .. })
+    ));
+    assert!(!doc.needs_write(&second)?);
+    let mut pending = doc.begin_calculation(second.version())?;
+    pending.set_recalculate_on_load(true);
+    let flag = doc.publish_calculation(pending, [])?;
+    assert_eq!(flag.version().revision, initial.version().revision);
+    assert_eq!(flag.recalculate_on_load(), Some(true));
+    assert!(doc.needs_write(&flag)?);
+    doc.mark_saved(&flag)?;
+    let next = doc.publish_calculation(doc.begin_calculation(flag.version())?, [])?;
+    assert!(!doc.needs_write(&next)?);
+    let mut pending = doc.begin_calculation(next.version())?;
+    pending.set_recalculate_on_load(false);
+    let restored = doc.publish_calculation(pending, [(cell, Number(2.0))])?;
+    assert!(doc.needs_write(&restored)?);
+    assert_eq!(restored.calculated_cells().count(), 0);
+    assert_eq!(restored.recalculate_on_load(), None);
+    assert!(!doc.is_modified()?);
+    Ok(())
+}
+
+#[test]
+fn a_formula_cache_never_grants_edit_access_or_overrides_other_constraints()
+-> Result<(), ModelError> {
+    use eoc_model::{Capability, DiagnosticKind, Location};
+    for extra in [
+        None,
+        Some(DiagnosticKind::ProtectedRegion),
+        Some(DiagnosticKind::UnsupportedObject),
+    ] {
+        let mut model = Model::default();
+        let table = model.insert(grid("2"))?;
+        let cell = address(table, 0, 0);
+        let area = CellRange {
+            table,
+            first_row: 0,
+            first_column: 0,
+            row_count: 1,
+            column_count: 1,
+        };
+        model.record_formula_cache(area, None)?;
+        if let Some(kind) = extra {
+            model.report(kind, Location::Cells(area))?;
+        }
+        assert!(model.cell_capability(cell)? >= Capability::Preserve);
+        let doc = Document::new(model)?;
+        let start = doc.snapshot()?;
+        assert!(matches!(
+            doc.edit(start.version(), |change| change.replace(table, grid("9"))),
+            Err(ModelError::Restricted { .. })
+        ));
+        let result = doc.publish_calculation(
+            doc.begin_calculation(start.version())?,
+            [(cell, Number(3.0))],
+        );
+        if let Some(kind) = extra {
+            assert!(matches!(result, Err(ModelError::Restricted {reason,..}) if reason==kind));
+            assert_eq!(doc.snapshot()?.version(), start.version());
+        } else {
+            assert_eq!(result?.result(cell), Some(&Number(3.0)));
+        }
+    }
+    Ok(())
+}

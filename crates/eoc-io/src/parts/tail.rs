@@ -6,7 +6,10 @@ const EOCD_SIZE: usize = 22;
 pub(super) fn check(archive: &Archive) -> Result<()> {
     // Anchor at EOF because binary comments may contain other end signatures.
     let bytes = archive.clone().into_inner().into_inner();
-    let comment = archive.comment();
+    check_bytes(&bytes, archive.comment(), archive.central_directory_start())
+}
+
+pub(super) fn check_bytes(bytes: &[u8], comment: &[u8], directory_start: u64) -> Result<()> {
     let (before, end) = bytes
         .strip_suffix(comment)
         .and_then(|prefix| prefix.split_last_chunk::<EOCD_SIZE>())
@@ -18,9 +21,7 @@ pub(super) fn check(archive: &Archive) -> Result<()> {
 
     // Only ZIP64 inserts another end record and locator after the directory.
     let size = u32::from_le_bytes([end[12], end[13], end[14], end[15]]);
-    let directory_end = archive
-        .central_directory_start()
-        .checked_add(u64::from(size));
+    let directory_end = directory_start.checked_add(u64::from(size));
     let zip64 = before
         .last_chunk::<20>()
         .is_some_and(|locator| locator.starts_with(b"PK\x06\x07"));
