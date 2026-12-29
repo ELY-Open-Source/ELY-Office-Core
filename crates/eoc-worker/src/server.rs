@@ -7,6 +7,7 @@ use eoc::model::{DocumentId, Equation, Model, ModelError, Object};
 use eoc::{NegotiationError, Session};
 
 use crate::launch::random_id;
+use crate::priority::Background;
 #[cfg(unix)]
 use crate::unix::inherited;
 use crate::wire::{CONTROL_BYTES, Frame, Op, Status};
@@ -20,7 +21,7 @@ struct Access {
 
 struct Process {
     generation: u128,
-    active: bool,
+    background: Option<Background>,
     features: u64,
     last_request: u64,
     sessions: HashMap<u128, Access>,
@@ -80,8 +81,27 @@ fn negotiate(request: &Frame, key: u128) -> Result<Handshake, Status> {
     if request.op == Op::Standby && agreed.features & Handshake::TAKEOVER == 0 {
         return Err(Status::Unsupported);
     }
-    self_check().map_err(model_status)?;
     Ok(agreed)
+}
+
+fn priority_error(error: io::Error) -> Status {
+    eprintln!(
+        "stage=priority kind={:?} os={:?}",
+        error.kind(),
+        error.raw_os_error()
+    );
+    Status::InternalError
+}
+
+fn initialize(first: &Frame, key: u128) -> Result<(Handshake, Option<Background>), Status> {
+    let agreed = negotiate(first, key)?;
+    let background = if first.op == Op::Standby {
+        Some(Background::enter().map_err(priority_error)?)
+    } else {
+        None
+    };
+    self_check().map_err(model_status)?;
+    Ok((agreed, background))
 }
 
 impl Process {
@@ -109,13 +129,12 @@ impl Process {
             return Ok(());
         }
         if frame.op == Op::Takeover {
-            if self.active {
-                return Err(Status::Conflict);
-            }
-            self.active = true;
+            let background = self.background.as_ref().ok_or(Status::Conflict)?;
+            background.restore().map_err(priority_error)?;
+            self.background = None;
             return Ok(());
         }
-        if !self.active {
+        if self.background.is_some() {
             return Err(Status::Conflict);
         }
         if self.features & Handshake::SESSIONS == 0 {
@@ -179,7 +198,7 @@ fn serve(mut channel: impl Read + Write, key: u128) -> Result<Status, Error> {
     let started = Instant::now();
     let first = Frame::read(&mut channel, true)?;
     let mut response = Frame::new(first.op, first.request, 0);
-    let agreed = match negotiate(&first, key) {
+    let (agreed, background) = match initialize(&first, key) {
         Ok(hello) => hello,
         Err(status) => {
             response.status = status;
@@ -191,7 +210,7 @@ fn serve(mut channel: impl Read + Write, key: u128) -> Result<Status, Error> {
     let mut process = Process {
         generation: random_id()?,
         features: agreed.features,
-        active: first.op == Op::Start,
+        background,
         last_request: first.request,
         sessions: HashMap::new(),
     };
@@ -289,7 +308,7 @@ mod tests {
     fn invalid_requests_never_create_documents_or_revoke_access() {
         let mut process = Process {
             generation: 9,
-            active: true,
+            background: None,
             features: local_handshake().features,
             last_request: 1,
             sessions: HashMap::from([(7, Access::default())]),

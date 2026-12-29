@@ -174,7 +174,33 @@
   - 五个目标各通过 138 项 Python 测试。另用发行配置测试 `eoc` 与 `eoc-render`，各 59 项通过。每个目标 84,224 次设备点往返，含整数 twip 兼容转换的最大欧氏偏差均为 0.348699541 设备像素。四档系统比例为 100%、125%、150%、200%。文档缩放从 25% 到 400%，步长一个百分点。测试使用数值视口，未进行实体多屏验收。
   - 五个目标各回放 483 项，21 项通过、462 项未验证，退出 1。两项新增局部回放均通过。宿主行为 `host.paint.seams`、`host.paint.frozen_rtl` 仍保留未验证。Windows 验收记录检查均退出 1，内核 61 项、桌面含内核 109 项未验证。
   - Windows 产物和临时构建均在 Z 盘。调试构建再次出现 02.03 记录的网络盘清理错误 145。确认对应目录清空后仍存在。用 `cargo clean --dry-run` 核对路径并排除链接，先清理本项目 SDK 调试缓存 74.6 MiB，工作进程旧缓存再报错后清理工作区四包调试缓存 581.5 MiB。重建复测未再报错。未改工具链，后续回收仍可能复现。
-- [ ] 03.05 [L122–127](PRD.md#L122-L127) 实现空闲进程自检、接管、按需启动和回收。用独立宿主验证内存档、版本冲突、并发、补充与退出。独立包不写登录项。
+  - [388ffec 的 GitHub Actions](https://github.com/ELY-Open-Source/ELY-Office-Core/actions/runs/52516782510) 首次有四个目标成功。macOS arm64 未分配到运行器，作业被取消。重跑该作业后五个目标均成功。
+- [x] 03.05 [L122–127](PRD.md#L122-L127) 实现空闲进程自检、接管、按需启动和回收。用独立宿主验证内存档、版本冲突、并发、补充与退出。独立包不写登录项。
+  - 以 [PRD §3.3](PRD.md#L122-L127)、固定宿主 [PERF-01](https://github.com/ELY-Open-Source/ElyOffice/blob/b5ba82aaec06cf998e4731b5cd3c209e4f0bc005/PRD.md#L736) 和[最近使用记录](https://github.com/ELY-Open-Source/ElyOffice/blob/b5ba82aaec06cf998e4731b5cd3c209e4f0bc005/crates/ely-office/src/resident.rs#L139-L172)为依据。沿用宿主 [1 GiB = 2^30 字节](https://github.com/ELY-Open-Source/ElyOffice/blob/b5ba82aaec06cf998e4731b5cd3c209e4f0bc005/crates/ely-office/src/resident.rs#L14)。宿主代码用小于 8 GiB 作判断，恰好 8 GiB 时按两份 PRD 只保留最近使用的一款。此档无历史或记录指向未装应用时不预留。成功打开后更新最近使用的应用。
+  - 约定同一宿主会话共享一个 [IdlePool](crates/eoc-worker/src/resident.rs)。宿主给出物理内存、已装应用和上次使用记录，提交登录、首屏和回收事件。低于 4 GiB 不常驻，超过 8 GiB 每款已装应用至多一个。登录和补充由宿主后台执行。独立启动不建池，不改系统登录项。
+  - 每款应用至多保留一个有效的空闲进程启动请求，后台启动按应用串行。一次首屏通知至多预约一次补充。未调度的登录请求可由首屏请求取代。运行中的同版自检可继续。过期请求不能发布就绪、覆盖新请求或删除新请求。打开不取启动锁。只有一次打开能取走同一就绪进程。
+  - [子进程](crates/eoc-worker/src/server.rs)核验专用通道与握手后降低空闲线程优先级，执行临时空文档自检并释放，再报告就绪。接管前不开放会话，不建图形设备、计算线程或文档缓存。激活前恢复原调度。空闲进程均为新进程，活动进程退出清除会话，不回到空闲池。
+  - [调度实现](crates/eoc-worker/src/priority.rs)复用已有系统依赖。Windows 用 [THREAD_PRIORITY_LOWEST](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-setthreadpriority)，macOS 用 [QOS_CLASS_BACKGROUND](https://github.com/apple-oss-distributions/libpthread/blob/main/include/pthread/qos.h)。Linux 用 [SCHED_BATCH](https://man7.org/linux/man-pages/man7/sched.7.html) 降低唤醒优先级，保留 nice 值。此策略不限制 CPU 配额。测试回读进入前、空闲时和恢复后的实际调度。
+  - 进程缺失、未就绪、已退出或协商结果不匹配时按需启动。新启动仍须通过版本与能力检查。协议和构建冲突用同一发行文件改变握手字段复现。回收时撤销预约，释放就绪进程并等已开始的自检丢弃结果。内存压力下只按需打开。升级、卸载只撤销对应应用，升级后用新构建初始化。注销回收全部空闲进程。
+  - [进程回归](crates/eoc-worker/tests/resident.rs)覆盖三档内存、首屏并发、应用切换、退出、强制结束本次测试子进程、失效会话与回收。Windows 先复现登录预约占住补充位置。修正后旧请求执行返回空，新请求能发布。另定位不匹配进程回收时的 `UnexpectedEof`，原先先关控制通道，现先终止并等待进程再收回通信线程。Windows 发行测试连跑三轮，无传输错误。
+  - 03.05 首审后复现登录进程在首屏前退出。9 GiB、仅安装 Doc，先按需打开，再运行登录预约并结束其子进程。直接调用 `first_screen` 原先返回空。预约和就绪查询现共用 [存活检查](crates/eoc-worker/src/resident.rs)。同一次加锁内移除已退出的进程并预约补充，解锁后释放旧进程。两项[回归](crates/eoc-worker/tests/resident.rs)核对未查询 PID 时仍能补充和接管，存活的登录进程继续保留。补充进程退出后，两个首屏同时到达只创建一个任务。五个目标分别用对应的发行测试程序并行运行这两项 100 轮，共 1,000 次通过，传输错误为 0。重复次数不计入回放条数。
+  - 在 Linux x86_64 临时测试中持有标准错误锁，令 Doc 首屏处理已退出的进程。原退出日志在池锁内同步写入，Table 的就绪查询超时 2 秒。[客户端](crates/eoc-worker/src/client.rs)在池锁内用 [try_wait](https://doc.rust-lang.org/std/process/struct.Child.html#method.try_wait) 检查退出状态。退出日志移到锁外回收通信线程后。用 `--nocapture` 重测，标准错误仍被占用时 Table 已返回原 PID。未将临时测试计入下列项数。
+  - 2026-12-29。按 [agents.md](agents.md) 用 huacnlee/cargo 和 Rust 1.100.1 离线运行格式、Clippy、全特性测试、发行构建和两个发行程序的直接导入检查。Windows x86_64 工作区 145 项、测试宿主 17 项通过。另用 1.100.0 复测同样通过。macOS arm64、Rosetta x86_64、Linux arm64、Proxmox Linux x86_64 各 144 项、16 项通过。工作进程库和两组进程测试用发行配置执行，Windows 每轮 26 项，其余各 25 项通过。五个目标各通过 139 项 Python 测试。
+  - 远端核对 147 份暂存文件、18 个锁定依赖及 23 个测试程序架构。复测归档 SHA-256 `132fb318b526f8b6236dec6b0b1f20c8a1818fc9efb57a701079d13c08c247e6`。Windows 构建与缓存只写 Z 盘。远端测试目录已清理。Mac 和 Proxmox 系统盘分别余约 197、185 GB。Omarchy 根分区约余 25 GB，仍未达 100 GB。构建时系统只读，独立数据盘约余 407 GB。
+  - Windows 网络盘回收旧构建时再次出现 02.03 所记的错误 145。报错的两个目录检查时均已清空。用 `cargo clean --dry-run` 限定本项目 `eoc-worker`，排除链接后清理 36.2 MiB 发行缓存和 444.7 MiB 调试缓存。重建复测未再报错。未修改工具链，网络盘清理警告可能再次出现。
+  - 首审前另用当时的源码按发行配置临时构建取样。父进程先独占样本文件并核对第二次独占失败。登录预启动与首屏补充后，父进程释放文件时均可立即重新独占。Windows 用不共享方式打开，Unix 用独占锁。核对接管前后 PID、补充 PID 和两个进程退出状态。取样程序、文件及远端构建目录用后删除。
+  - Windows 用 `Get-Process` 核对握手前、空闲、补充、接管后均为四线程，各次取样均在等待。主线程从 Normal 降到 Lowest，接管恢复 Normal。Linux 两种架构从 `/proc` 查得各一个线程，调度从 BATCH 恢复 OTHER。macOS 用 `ps -M` 查得原生一个线程。Rosetta 首次启动取样过早，初见一个，随后两个。用 `sample` 查明第二个为 `com.apple.rosetta.exceptionserver`，握手前已出现。空闲时主线程阻塞读取控制帧。模块、映射和 `lsof` 取样未见所查图形库。取样不覆盖全时轨迹。
+  - [独立测试宿主](crates/eoc-worker/examples/eoc-test-host/resident.rs)新增 `process.resident_policy`、`process.resident_adoption` 和 `process.resident_retirement`。五目标各回放 486 项，24 项通过，462 项未验证，退出 1。取各自一次接管回放的纳秒数。启动计至自检握手完成，接管计至应答，补充包含建通道与启动。未计入 §12 成绩。
+
+  | 目标 | 空闲启动 | 接管 | 补充总耗时 | 登录未完成时按需启动 |
+  | --- | ---: | ---: | ---: | ---: |
+  | Windows x86_64 | 89375200 | 119400 | 70912400 | 137873000 |
+  | macOS arm64 | 1805417 | 26125 | 2046750 | 1652584 |
+  | macOS x86_64 Rosetta | 5916917 | 117500 | 6149292 | 5888125 |
+  | Linux x86_64 | 1121487 | 91260 | 1798610 | 1144813 |
+  | Linux arm64 | 930749 | 137026 | 431339 | 585135 |
+
+  - 桌面登录任务、跨应用进程交接、实体首屏、系统通知和安装器未联测。保留 `host.start.takeover` 未验证，14.18 按 A17 复验。Windows 验收记录检查均退出 1，内核 61 项、桌面含内核 109 项未验证。
 - [ ] 03.06 [L128–133](PRD.md#L128-L133) 实现每实例单活动进程、多文档独立队列、受限批处理、代次失效及进程外索引。验证逐份恢复和连续失败隔离。先实测故障隔离与逐份重建队列，09.06 再以持久化恢复点重放。
 
 ## 4. 文件格式与保真要求

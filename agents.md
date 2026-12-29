@@ -13,6 +13,8 @@
 - `eoc-model` 用 `perennial` 0.1.0 共享快照的树和向量。随二进制保留 [MIT 许可与来源声明](licenses/perennial-0.1.0/)。在文档锁外准备变更，按预期版本提交。读取已发布快照中的版本和变更集。
 - Rust SDK `eoc` 管理会话、视图和资源版本。选区、焦点和输入法留在视图。文件句柄和凭据只向来源会话借用。视图、导出与后台任务用同一组快照、资源版本和布局参数。
 - 进程内 SDK 不启动服务。进程隔离用 `eoc_worker::Worker::start` 启动同一构建的 `eoc-worker`。首次握手使用继承的专用通道。禁止把访问令牌写入参数、环境或日志。Windows 用本机命名管道，Unix 用匿名套接字对。系统随机源用 `getrandom`。系统接口分别用 `windows-sys` 和 `libc`。随产物保留[对应许可](licenses/)。
+- 需要登录预启动时，同一宿主会话共享一个 `eoc_worker::IdlePool`。宿主提供物理内存字节数、已装应用与最近使用记录。低于 4 GiB 不预留，4 至 8 GiB 只给最近使用的已装应用，超过 8 GiB 每款已装应用至多一个。独立包不写登录项。
+- 宿主在后台运行 `login` 和 `first_screen` 返回的 `IdleStart`。打开时直接调用 `open`。首屏可用后通知一次。空闲进程降低调度优先级，自检通过后才可接管。活动进程退出用 `shutdown`，不放回池中。内存压力、注销、升级和卸载调用 `reclaim`。压力解除后调用 `clear_pressure`。升级后按新构建重新初始化。
 - `eoc-render` 定义布局尺寸、文档 EMU 与设备坐标、命中和 CPU 图块。SDK 通过 `eoc::render` 公开。绘制与命中使用同一视口。用 `Session::frame` 为视图生成指令，发布图块前用 `Session::check_frame` 核对版本和请求代次。图块按全局设备像素中心采样，输出预乘 sRGB RGBA8。
 - 工作进程与客户端共同使用 [构建 ID](crates/eoc-worker/build.rs)。新增参与运行的包、源文件类型或构建输入时同步核对其覆盖范围。发行制品的 SHA-256 单独登记。
 - [独立测试宿主](docs/replay.md)使用 `eoc-worker` 的 Cargo 示例目标。仅测试宿主依赖 `serde_json`。用例放在 [tests/replay](tests/replay/)。旧标签与载荷只用于测试。测试宿主与 SDK 复用工作进程的启动和帧代码。禁止给产品开放原始命令入口。分别记录局部 SDK 测试、宿主替换行为与独立创作。新增实测能力时同步修改对应断言，禁止将未接入用例计为通过。
@@ -64,7 +66,7 @@ cargo test --workspace --locked --target <target> --example eoc-test-host
 cargo build --workspace --release --locked --target <target> --lib --bins --example eoc-test-host --message-format=json
 python -B scripts/release_imports.py <executable>
 python -B tests/run_replay.py <eoc-test-host> <eoc-worker>
-cargo test --release --locked --target <target> -p eoc-worker --test process -- --test-threads=1 --nocapture
+cargo test --release --locked --target <target> -p eoc-worker --lib --test process --test resident -- --test-threads=1 --nocapture
 python -B -m unittest discover -s tests -v
 ```
 

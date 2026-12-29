@@ -81,6 +81,30 @@ class HostObligations(unittest.TestCase):
         for branch in (close, close["failure"]):
             self.assertEqual(branch["observe"]["live_sessions"], ["s2"])
 
+    def test_resident_workers_cover_memory_boundaries_and_do_not_replace_login_tests(self):
+        policy = self.active["process.resident_policy"]
+        gib = 1 << 30
+        self.assertEqual(policy["input"]["memory_bytes"], [4 * gib - 1, 4 * gib, 8 * gib, 8 * gib + 1])
+        last = policy["before"]["last_used"]
+        self.assertEqual(policy["observe"]["ready"], [[], [last], [last], policy["before"]["installed"]])
+        self.assertNotIn(policy["failure"]["input"]["uninstalled"], policy["before"]["installed"])
+        adoption = self.active["process.resident_adoption"]
+        self.assertTrue(adoption["input"]["hold_login"])
+        self.assertEqual(adoption["observe"]["while_pending"], "on_demand")
+        self.assertGreater(adoption["input"]["concurrent_opens"], adoption["observe"]["adoptions"])
+        self.assertEqual(adoption["observe"]["replenishments"], 1)
+        self.assertEqual(adoption["failure"]["input"]["mismatch"], ["protocol", "build"])
+        retirement = self.active["process.resident_retirement"]
+        self.assertTrue(retirement["observe"]["cancelled_refill"])
+        self.assertEqual(retirement["observe"]["ready_after_logout"], [])
+        self.assertEqual(retirement["input"]["events"], [
+            "memory_pressure", "clear_pressure", "app_exit", "upgrade", "uninstall", "logout",
+        ])
+        for number in (1, 10):
+            host = self.linked(number, "host.start.takeover")
+            self.assertTrue(host["before"]["idle_endpoint"])
+            self.assertIn("checker_eof", host["input"]["steps"])
+
     def test_commands_state_and_dialogs(self):
         callbacks = baseline("callbacks.csv", "kind")
         for kind in ("STATE", "RESULT", "SELECTION", "GRAPHIC", "WINDOW", "JSDIALOG"):

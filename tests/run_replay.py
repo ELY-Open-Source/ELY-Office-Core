@@ -1,4 +1,5 @@
 import hashlib
+import re
 import subprocess
 import sys
 from collections import Counter
@@ -84,12 +85,22 @@ def check(host, worker):
     probes = [key for key in expected if key.startswith("process.reject_")]
     if len(probes) != 3:
         raise AssertionError(probes)
-    for key in (case, *probes, "sdk.composition", "sdk.cpu_tiles", "sdk.frozen_rtl",
+    for key in (case, *probes, "process.resident_policy", "process.resident_adoption",
+                "process.resident_retirement", "host.start.takeover", "sdk.composition", "sdk.cpu_tiles", "sdk.frozen_rtl",
                 "host.paint.seams", "host.paint.frozen_rtl", "host.start.negotiate", "op.edit.undo",
                 "delta.track.goto", "authoring.sdk.path", "authoring.desktop.path"):
         rows, error = invoke(host, int(expected[key][1] == "unverified"), worker, key)
         if rows != [expected[key]]:
             raise AssertionError((key, rows, error))
+        if key.startswith("process.resident_") and "stage=transport " in error:
+            raise AssertionError((key, error))
+        if key == "process.resident_adoption":
+            costs = [line for line in error.splitlines() if line.startswith(f"case={key} ")]
+            pattern = (rf"case={re.escape(key)} stage=adoption launch_ns=[1-9]\d* takeover_ns=[1-9]\d* "
+                       r"replenishment_ns=[1-9]\d* on_demand_ns=[1-9]\d*")
+            if len(costs) != 1 or not re.fullmatch(pattern, costs[0]):
+                raise AssertionError(costs)
+            print(costs[0], flush=True)
         if key in probes:
             observed = [line for line in error.splitlines() if line.startswith(f"case={key} ")
                         and "stage=peer_close " not in line]

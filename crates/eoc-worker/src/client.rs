@@ -4,6 +4,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crate::resident::Opening;
 use crate::wire::{CONTROL_BYTES, Frame, Op, Status};
 use crate::{Error, Handshake, Start, launch};
 
@@ -37,6 +38,7 @@ pub struct Worker {
     last_request: u64,
     handshake: Handshake,
     timings: Timings,
+    pub(super) opening: Option<Opening>,
 }
 
 impl Worker {
@@ -70,6 +72,7 @@ impl Worker {
             last_request: 1,
             handshake: offer,
             timings: Timings::default(),
+            opening: None,
         };
         launch::identify(&mut worker.child, key)?;
 
@@ -114,6 +117,10 @@ impl Worker {
 
     pub fn pid(&self) -> u32 {
         self.child.id()
+    }
+
+    pub(super) fn exited(&mut self) -> Result<bool, Error> {
+        Ok(self.child.try_wait()?.is_some())
     }
 
     pub fn handshake(&self) -> Handshake {
@@ -232,13 +239,17 @@ impl Worker {
         Ok(())
     }
 
-    fn terminate(&mut self) -> Result<(), Error> {
-        self.requests.take();
-        if self.child.try_wait()?.is_none() {
+    pub(super) fn terminate(&mut self) -> Result<(), Error> {
+        let exited = self.child.try_wait()?;
+        if exited.is_none() {
             self.child.kill()?;
+            self.child.wait()?;
         }
-        self.child.wait()?;
-        self.join_pump()
+        self.join_pump()?;
+        if let Some(status) = exited {
+            eprintln!("stage=worker_exit pid={} status={status}", self.pid());
+        }
+        Ok(())
     }
 
     pub fn shutdown(mut self) -> Result<(), Error> {

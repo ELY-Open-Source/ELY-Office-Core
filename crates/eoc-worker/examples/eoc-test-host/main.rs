@@ -5,6 +5,7 @@ mod launch;
 mod panes;
 mod process;
 mod refusal;
+mod resident;
 mod sdk;
 mod tiles;
 #[cfg(windows)]
@@ -49,6 +50,9 @@ const RUNS: &[(&str, Replay)] = &[
     ("process.handshake", |path, _| process::handshake(path)),
     ("process.conflicts", |path, _| process::conflicts(path)),
     ("process.takeover", |path, _| process::takeover(path)),
+    ("process.resident_policy", resident::policy),
+    ("process.resident_adoption", resident::adoption),
+    ("process.resident_retirement", resident::retirement),
     ("process.sessions", |path, _| process::sessions(path)),
     ("process.generations", |path, _| process::generations(path)),
     ("process.reject_run_macro", refusal::run),

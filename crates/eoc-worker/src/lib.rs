@@ -2,6 +2,9 @@
 
 mod client;
 mod launch;
+#[allow(unsafe_code)]
+mod priority;
+mod resident;
 mod server;
 #[cfg(unix)]
 #[allow(unsafe_code)]
@@ -15,6 +18,7 @@ use std::io;
 
 pub use client::{DocumentHandle, SessionHandle, Timings, Worker};
 pub use eoc::Handshake;
+pub use resident::{DocumentApp, IdlePool, IdleStart, Reclaim};
 pub use server::run;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
