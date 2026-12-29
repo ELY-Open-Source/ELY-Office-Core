@@ -1,0 +1,76 @@
+{
+  "eoc_version": "1.0",
+  "eoc_commit": null,
+  "host_commit": null,
+  "goals": [
+    "G01",
+    "G02",
+    "G03",
+    "G04",
+    "§14"
+  ],
+  "platforms": {
+    "windows-x86_64": {
+      "eoc_sha256": null,
+      "package_sha256": null,
+      "comparisons": {
+        "B": null,
+        "C1": null,
+        "C2": null,
+        "M365": null,
+        "M24": null
+      },
+      "reports": {
+        "ElyDoc": null,
+        "ElyTable": null,
+        "ElyShow": null
+      }
+    },
+    "macos-arm64": {
+      "eoc_sha256": null,
+      "package_sha256": null,
+      "comparisons": {
+        "B": null,
+        "C1": null,
+        "C2": null,
+        "M365": null,
+        "M24": null
+      },
+      "reports": {
+        "ElyDoc": null,
+        "ElyTable": null,
+        "ElyShow": null
+      }
+    },
+    "macos-x86_64": {
+      "eoc_sha256": null,
+      "package_sha256": null,
+      "comparisons": {
+        "B": null,
+        "C1": null,
+        "C2": null,
+        "M365": null,
+        "M24": null
+      },
+      "reports": {
+        "ElyDoc": null,
+        "ElyTable": null,
+        "ElyShow": null
+      }
+    },
+    "linux-x86_64": {
+      "eoc_sha256": null,
+      "package_sha256": null,
+      "comparisons": {
+        "B": null,
+        "C1": null,
+        "C2": null
+      },
+      "reports": {
+        "ElyDoc": null,
+        "ElyTable": null,
+        "ElyShow": null
+      }
+    }
+  }
+}
