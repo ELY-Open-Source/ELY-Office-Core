@@ -37,8 +37,10 @@ fn merged(base: &Model, chunk: &Model) -> Result<Model, ModelError> {
     }
     model.objects = model.objects.union(chunk.objects.clone());
     model.styles = model.styles.union(chunk.styles.clone());
+    model.external = model.external.union(chunk.external.clone());
     if model.objects.len() - base.objects.len() != chunk.objects.len()
         || model.styles.len() - base.styles.len() != chunk.styles.len()
+        || model.external.len() - base.external.len() != chunk.external.len()
     {
         return Err(ModelError::WrongDocument);
     }
@@ -88,6 +90,7 @@ impl Loader {
             if !chunk.objects.is_empty()
                 || !chunk.deck.is_empty()
                 || !chunk.styles.is_empty()
+                || !chunk.external.is_empty()
                 || !chunk.issues.is_empty()
                 || current.model().is_loading()
             {

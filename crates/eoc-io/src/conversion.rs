@@ -53,7 +53,7 @@ pub(crate) struct Sheet {
 pub struct Conversion<'a> {
     source: &'a Package,
     snapshot: Snapshot,
-    calculated: Option<Snapshot>,
+    materialized: Option<Snapshot>,
     target: FileFormat,
     sheets: Vec<Sheet>,
     differences: Vec<ConversionDifference>,
@@ -95,7 +95,8 @@ impl Package {
                 effect: ConversionEffect::Discard,
             });
         }
-        let calculated = if snapshot.calculated_cells().next().is_some()
+        let materialized = if self.has_external_updates(snapshot)?
+            || snapshot.calculated_cells().next().is_some()
             || snapshot.recalculate_on_load().is_some()
         {
             let (_, document) = Package::decode(self.output(snapshot)?, None)?;
@@ -143,7 +144,7 @@ impl Package {
         Ok(Conversion {
             source: self,
             snapshot: snapshot.clone(),
-            calculated,
+            materialized,
             target,
             sheets,
             differences,
@@ -201,7 +202,7 @@ impl Conversion<'_> {
     }
 
     fn model(&self) -> &Model {
-        self.calculated.as_ref().unwrap_or(&self.snapshot).model()
+        self.materialized.as_ref().unwrap_or(&self.snapshot).model()
     }
 
     fn build(&self) -> Result<Parts> {
@@ -228,7 +229,7 @@ impl Conversion<'_> {
         }
         let current = document.snapshot()?;
         let model = current.model();
-        if self.target.app() != DocumentApp::Table && !same_objects(self.snapshot.model(), model)? {
+        if self.target.app() != DocumentApp::Table && !same_objects(self.model(), model)? {
             return Err(Error::Unrepresentable);
         }
         match self.target.app() {

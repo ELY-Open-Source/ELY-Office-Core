@@ -59,6 +59,57 @@ fn exhausted_external_version_rejects_a_chunk_without_publishing() -> Result<(),
 }
 
 #[test]
+fn exhausted_external_version_keeps_cache_history_intact() -> Result<(), ModelError> {
+    let mut model = Model::default();
+    let key = model.record_external(None)?;
+    let doc = Document::new(model)?;
+    doc.state()?.current.version.external = u64::MAX - 1;
+    let initial = doc.snapshot()?;
+    let edit = doc.update_external(initial.version(), &key, Arc::from([1]))?;
+    assert_eq!(edit.version().external, u64::MAX);
+    assert_eq!(
+        doc.update_external(edit.version(), &key, Arc::from([2]))
+            .err(),
+        Some(ModelError::VersionExhausted)
+    );
+    assert_eq!(
+        doc.undo(edit.version()).err(),
+        Some(ModelError::VersionExhausted)
+    );
+    let state = doc.state()?;
+    assert_eq!(state.current.version, edit.version());
+    assert!(std::ptr::eq(state.current.model(), edit.model()));
+    assert_eq!(state.saved.id, initial.content_id());
+    assert_eq!(state.undo.len(), 1);
+    assert_eq!(state.undo[0].id, initial.content_id());
+    assert!(state.redo.is_empty());
+    Ok(())
+}
+
+#[test]
+fn duplicate_external_keys_reject_the_entire_batch() -> Result<(), ModelError> {
+    let mut model = Model::default();
+    let key = model.record_external(None)?;
+    let mut collision = model.fork();
+    let skipped = collision.record_external(None)?;
+    let (doc, mut loader) = Document::begin_load(model, false)?;
+    let initial = doc.snapshot()?;
+    assert_eq!(
+        loader.append(&doc, collision).err(),
+        Some(ModelError::WrongDocument)
+    );
+    assert_eq!(doc.snapshot()?.version(), initial.version());
+    let baseline = loader.append(&doc, Model::default())?;
+    assert_eq!(baseline.model().external(key.id())?, None);
+    assert_eq!(
+        baseline.model().external(skipped.id()),
+        Err(ModelError::WrongDocument)
+    );
+    assert!(std::ptr::eq(doc.snapshot()?.model(), initial.model()));
+    Ok(())
+}
+
+#[test]
 fn restored_prefixes_share_ids_and_return_to_the_initial_save() -> Result<(), ModelError> {
     let doc = Document::new(Model::default())?;
     let initial = doc.snapshot()?;

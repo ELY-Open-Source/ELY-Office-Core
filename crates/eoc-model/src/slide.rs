@@ -135,7 +135,7 @@ impl Model {
         if self.deck.is_empty() && !self.objects.is_empty() {
             return Err(ModelError::WrongDocument);
         }
-        self.check_slide_input()?;
+        self.check_document_input()?;
         let id = SlideId::fresh()?;
         self.deck.edit_order().push_back(id);
         self.deck.settings.insert(id, SlideSettings::default());
@@ -197,7 +197,7 @@ impl Model {
         settings: SlideSettings,
     ) -> Result<(), ModelError> {
         let previous = self.slide_settings(id)?.timer;
-        self.check_slide_input()?;
+        self.check_document_input()?;
         if let Some(timer) = settings.timer {
             timer.validate()?;
             if self
@@ -231,7 +231,7 @@ impl Model {
         if index >= len {
             return Err(ModelError::InvalidPosition { index, len });
         }
-        self.check_slide_input()?;
+        self.check_document_input()?;
         if old == index {
             return Ok(());
         }
@@ -253,7 +253,7 @@ impl Model {
 
     pub fn remove_slide(&mut self, id: SlideId) -> Result<(), ModelError> {
         let position = self.deck.position(id)?;
-        self.check_slide_input()?;
+        self.check_document_input()?;
         if self.deck.order.len() == 1 {
             return Err(ModelError::LastSlide);
         }

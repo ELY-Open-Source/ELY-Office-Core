@@ -1,10 +1,11 @@
+pub(crate) mod clean;
 pub(crate) mod pages;
 pub(crate) mod sheet;
 pub(crate) mod slides;
 #[cfg(test)]
 mod tests;
 mod text;
-pub(crate) use text::{paragraph, read as read_text};
+pub(crate) use text::{paragraph, read as read_text, set as set_text};
 mod verify;
 mod word;
 
@@ -24,7 +25,7 @@ pub(crate) const DRAW: &str = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0
 pub(crate) const SVG: &str = "urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0";
 pub(crate) const MANIFEST: &str = "urn:oasis:names:tc:opendocument:xmlns:manifest:1.0";
 pub(crate) const STYLE: &str = "urn:oasis:names:tc:opendocument:xmlns:style:1.0";
-const XLINK: &str = "http://www.w3.org/1999/xlink";
+pub(crate) const XLINK: &str = "http://www.w3.org/1999/xlink";
 const LOEXT: &str = "urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0";
 pub(crate) const INDEX: &str = "META-INF/manifest.xml";
 pub(crate) const CONTENT: &str = "content.xml";
@@ -171,6 +172,34 @@ fn version(root: Node<'_, '_>, parts: &Parts) -> Result<OdfVersion> {
     }
 }
 
+pub(super) fn signed(parts: &Parts) -> bool {
+    parts
+        .names()
+        .any(|name| name.starts_with("META-INF/") && name.contains("signatures"))
+}
+
+fn has_script(root: Node<'_, '_>) -> bool {
+    root.descendants().any(clean::has_trigger)
+}
+
+fn has_project(parts: &Parts) -> bool {
+    parts.names().any(|name| {
+        name.split('/').any(|segment| {
+            segment.eq_ignore_ascii_case("Basic") || segment.eq_ignore_ascii_case("Scripts")
+        })
+    })
+}
+
+pub(super) fn style_has_script(parts: &Parts) -> Result<bool> {
+    Ok(parts.contains(STYLES) && has_script(parse(parts.text(STYLES)?)?.root_element()))
+}
+
+pub(super) fn has_macros(parts: &Parts) -> Result<bool> {
+    Ok(has_project(parts)
+        || has_script(parse(parts.text(CONTENT)?)?.root_element())
+        || style_has_script(parts)?)
+}
+
 pub(super) fn inspect(parts: &Parts) -> Result<(Input, bool)> {
     let mime = parts.text(MIME)?;
     let index = parse(parts.text(INDEX)?)?;
@@ -219,9 +248,7 @@ pub(super) fn inspect(parts: &Parts) -> Result<(Input, bool)> {
     } else {
         Input::Template(app.odf(profile))
     };
-    let read_only = parts
-        .names()
-        .any(|n| n.starts_with("META-INF/") && n.contains("signatures"));
+    let read_only = signed(parts) || has_project(parts) || has_script(document);
     Ok((input, read_only))
 }
 
@@ -244,7 +271,7 @@ pub(crate) fn units<'a, 'i>(
         .chain(other.into_iter().flatten())
 }
 
-fn image_path(href: &str) -> Result<Option<String>> {
+pub(crate) fn image_path(href: &str) -> Result<Option<String>> {
     let path = href.split(['?', '#']).next().ok_or(Error::InvalidPackage)?;
     if path.is_empty()
         || path.starts_with(['/', '\\'])

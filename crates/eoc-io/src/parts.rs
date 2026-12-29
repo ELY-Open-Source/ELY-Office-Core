@@ -248,11 +248,24 @@ impl Parts {
     }
 
     pub(crate) fn add(&mut self, name: &str, text: String) -> Result<()> {
+        self.add_bytes(name, text.into_bytes())
+    }
+
+    pub(crate) fn add_bytes(&mut self, name: &str, bytes: Vec<u8>) -> Result<()> {
         if self.contains(name) || !valid_path(name) {
             return Err(Error::InvalidPackage);
         }
         self.files
-            .insert(name.to_owned(), Arc::new(Entry::Memory(text.into_bytes())));
+            .insert(name.to_owned(), Arc::new(Entry::Memory(bytes)));
+        Ok(())
+    }
+
+    pub(crate) fn rename(&mut self, name: &str, new: &str) -> Result<()> {
+        if !valid_path(new) || self.contains(new) {
+            return Err(Error::InvalidPackage);
+        }
+        let data = self.files.remove(name).ok_or(Error::InvalidPackage)?;
+        self.files.insert(new.to_owned(), data);
         Ok(())
     }
 
@@ -262,8 +275,12 @@ impl Parts {
     }
 
     pub(crate) fn set(&mut self, name: &str, text: String) -> Result<()> {
+        self.set_bytes(name, text.into_bytes())
+    }
+
+    pub(crate) fn set_bytes(&mut self, name: &str, bytes: Vec<u8>) -> Result<()> {
         let data = self.files.get_mut(name).ok_or(Error::InvalidPackage)?;
-        *data = Arc::new(Entry::Memory(text.into_bytes()));
+        *data = Arc::new(Entry::Memory(bytes));
         Ok(())
     }
 
@@ -286,21 +303,27 @@ impl Parts {
         Ok(())
     }
 
+    pub(crate) fn check_size(&self) -> Result<()> {
+        self.entries()
+            .try_fold(MAX_EXPANDED_BYTES, |budget, entry| {
+                budget.checked_sub(entry.size).ok_or(Error::Limit)
+            })?;
+        Ok(())
+    }
+
     pub(crate) fn encode(&self) -> Result<Vec<u8>> {
+        self.check_size()?;
         let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
         let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
         let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
         zip.set_raw_comment(self.comment().into())?;
-        let mut remaining = MAX_EXPANDED_BYTES;
         if self.contains("mimetype") {
             let mime = self.bytes("mimetype")?;
-            remaining = remaining.checked_sub(mime.len()).ok_or(Error::Limit)?;
             zip.start_file("mimetype", stored)?;
             zip.write_all(mime)?;
         }
         for name in self.names().filter(|name| *name != "mimetype") {
             let data = self.bytes(name)?;
-            remaining = remaining.checked_sub(data.len()).ok_or(Error::Limit)?;
             if name.ends_with('/') {
                 zip.add_directory(name, stored)?;
             } else {

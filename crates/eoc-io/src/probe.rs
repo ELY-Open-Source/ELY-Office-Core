@@ -55,7 +55,7 @@ pub(super) fn inspect<'a>(
                     input,
                     odf::CONTENT.to_owned(),
                     parts.text(odf::MIME)?.to_owned(),
-                    read_only,
+                    read_only || odf::style_has_script(parts)?,
                     None,
                 )
             }

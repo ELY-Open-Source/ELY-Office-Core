@@ -61,7 +61,6 @@ fn repair(mut parts: Parts) -> Result<RepairedCopy> {
 }
 
 fn restore_mimetype(parts: &mut Parts) -> Result<Repair> {
-    const SCRIPT: &str = "urn:oasis:names:tc:opendocument:xmlns:script:1.0";
     let index = parse(parts.text(odf::INDEX)?)?;
     let root = index.root_element();
     let media_type = odf::manifest_entry(root, "/")?
@@ -78,19 +77,8 @@ fn restore_mimetype(parts: &mut Parts) -> Result<Repair> {
     }) {
         return Err(Error::InvalidPackage);
     }
-    for name in parts.names() {
-        if name.starts_with("Basic/") || name.starts_with("Scripts/") {
-            return Err(Error::ReadOnly);
-        }
-        if matches!(name, odf::CONTENT | odf::STYLES)
-            && parse(parts.text(name)?)?.descendants().any(|n| {
-                n.has_tag_name((odf::OFFICE, "script"))
-                    || n.has_tag_name((odf::TEXT, "script"))
-                    || n.has_tag_name((SCRIPT, "event-listener"))
-            })
-        {
-            return Err(Error::ReadOnly);
-        }
+    if odf::has_macros(parts)? {
+        return Err(Error::ReadOnly);
     }
     parts.add(odf::MIME, media_type.clone())?;
     Ok(Repair::RestoreMimetype {

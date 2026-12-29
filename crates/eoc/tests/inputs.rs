@@ -1,5 +1,15 @@
+#[path = "inputs/clean.rs"]
+mod clean;
 #[path = "inputs/convert.rs"]
 mod convert;
+#[path = "inputs/external.rs"]
+mod external;
+#[path = "inputs/link_object.rs"]
+mod link_object;
+#[path = "inputs/link_odf.rs"]
+mod link_odf;
+#[path = "inputs/link_workbook.rs"]
+mod link_workbook;
 #[path = "inputs/odp_order.rs"]
 mod odp_order;
 #[path = "inputs/ods_order.rs"]

@@ -71,7 +71,12 @@ pub(crate) fn positive(node: Node<'_, '_>, key: &str) -> Result<u32> {
     Ok(count)
 }
 
-fn extent(node: Node<'_, '_>, key: &str, next: &mut u32, limit: u32) -> Result<Range<u32>> {
+pub(crate) fn extent(
+    node: Node<'_, '_>,
+    key: &str,
+    next: &mut u32,
+    limit: u32,
+) -> Result<Range<u32>> {
     let start = *next;
     *next = start
         .checked_add(positive(node, key)?)
@@ -371,7 +376,7 @@ fn editable_paragraph<'a, 'i>(cell: Node<'a, 'i>) -> Result<Option<Node<'a, 'i>>
     Ok(p)
 }
 
-fn edit_cell(cell: Node<'_, '_>, value: Option<&str>, edits: &mut Edits) -> Result<()> {
+pub(crate) fn edit_cell(cell: Node<'_, '_>, value: Option<&str>, edits: &mut Edits) -> Result<()> {
     if protected(cell)? {
         return Err(Error::Unrepresentable);
     }
@@ -423,7 +428,7 @@ fn can_split(node: Node<'_, '_>) -> bool {
     })
 }
 
-fn split<T>(
+pub(crate) fn split<T>(
     node: Node<'_, '_>,
     key: &str,
     span: Range<u32>,
@@ -506,7 +511,7 @@ fn edit_row(row: Node<'_, '_>, changes: &RowChanges<'_>, edits: &mut Edits) -> R
     Ok(())
 }
 
-fn spans(
+pub(crate) fn spans(
     node: Node<'_, '_>,
     rows: &Range<u32>,
     cols: &Range<u32>,

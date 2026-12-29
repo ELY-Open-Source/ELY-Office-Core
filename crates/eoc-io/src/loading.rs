@@ -45,6 +45,7 @@ pub struct LoadBatch {
     start: usize,
     end: usize,
     model: Model,
+    links: Vec<crate::external::Binding>,
     remaining: usize,
 }
 
@@ -96,10 +97,15 @@ impl Package {
         ) {
             model.record_recalculate_on_load(crate::sheet::cache::recalculate_on_load(&parts)?);
         }
-        if book.as_ref().is_some_and(|b| b.has_macros) {
+        if book.as_ref().is_some_and(|b| b.has_macros)
+            || (book.is_none() && probe.read_only && odf::has_macros(&parts)?)
+        {
             model.report(DiagnosticKind::MacroEnabled, Location::Document)?;
         }
-        if book.as_ref().map_or(probe.read_only, |b| b.signed) {
+        if book
+            .as_ref()
+            .map_or_else(|| odf::signed(&parts), |b| b.signed)
+        {
             model.report(DiagnosticKind::SignedDocument, Location::Document)?;
         }
         if first.is_none() {
@@ -107,9 +113,12 @@ impl Package {
                 parts.bytes(name)?;
             }
         }
-        if end < total {
+        let links = if end < total {
             model.report(DiagnosticKind::Loading, Location::Document)?;
-        }
+            Vec::new()
+        } else {
+            crate::external::bind(&parts, &mut model)?
+        };
         let body = Progress {
             loaded: end.min(total),
             total,
@@ -121,6 +130,7 @@ impl Package {
                 input: probe.input,
                 read_only: probe.read_only,
                 base,
+                links,
                 parts,
                 source_cursor: std::sync::Mutex::new(()),
                 show_settings,
@@ -208,14 +218,18 @@ impl Package {
         if self.input.app() == DocumentApp::Show {
             crate::deck::bind(&mut model, start, end, &self.show_settings)?;
         }
-        if end < total {
+        let links = if end < total {
             model.report(DiagnosticKind::Loading, Location::Document)?;
-        }
+            Vec::new()
+        } else {
+            crate::external::bind(&self.parts, &mut model)?
+        };
         Ok(Some(LoadBatch {
             document: self.base.version().document,
             start,
             end,
             model,
+            links,
             remaining,
         }))
     }
@@ -231,6 +245,7 @@ impl Package {
         self.base = loader.append(document, batch.model)?;
         self.body.loaded = batch.end;
         self.remaining = batch.remaining;
+        self.links = batch.links;
         if batch.end == self.body.total {
             self.loader = None;
         }

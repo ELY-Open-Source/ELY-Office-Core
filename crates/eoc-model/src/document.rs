@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use perennial::OrdMap;
 
 use crate::{
-    CellAddress, ChangeSet, DiagnosticKind, Location, Model, ModelError, NEXT_ID, Object, ObjectId,
-    SlideId, SlideSettings, Style, StyleId, allocate,
+    CellAddress, ChangeSet, DiagnosticKind, ExternalKey, Location, Model, ModelError, NEXT_ID,
+    Object, ObjectId, SlideId, SlideSettings, Style, StyleId, allocate,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -291,6 +291,7 @@ impl Document {
             || !model.objects.is_empty()
             || !model.deck.is_empty()
             || !model.styles.is_empty()
+            || !model.external.is_empty()
             || !model.issues.is_empty()
         {
             return Err(ModelError::WrongDocument);
@@ -442,19 +443,48 @@ impl Document {
         Ok(())
     }
 
+    fn edit_base(&self, expected: Version) -> Result<(Snapshot, Content), ModelError> {
+        self.require_write()?;
+        let state = self.checked(expected)?;
+        Ok((state.current.clone(), state.saved.clone()))
+    }
+
+    pub fn update_external(
+        &self,
+        expected: Version,
+        key: &ExternalKey,
+        value: Arc<[u8]>,
+    ) -> Result<Snapshot, ModelError> {
+        let (base, saved) = self.edit_base(expected)?;
+        if base.model().external(key.id())? == Some(value.as_ref()) {
+            base.model().check_external_input()?;
+            return Ok(self.checked(expected)?.current.clone());
+        }
+        let revision = increment(expected.revision)?;
+        let mut model = base.model().fork();
+        model.external.insert(key.id(), Some(value));
+        self.finish_edit(base, saved, revision, model)
+    }
+
     pub fn edit(
         &self,
         expected: Version,
         apply: impl FnOnce(&mut Transaction<'_>) -> Result<(), ModelError>,
     ) -> Result<Snapshot, ModelError> {
-        self.require_write()?;
-        let (base, saved) = {
-            let state = self.checked(expected)?;
-            (state.current.clone(), state.saved.clone())
-        };
+        let (base, saved) = self.edit_base(expected)?;
         let revision = increment(expected.revision)?;
         let mut model = base.model().fork();
         apply(&mut Transaction(&mut model))?;
+        self.finish_edit(base, saved, revision, model)
+    }
+
+    fn finish_edit(
+        &self,
+        base: Snapshot,
+        saved: Content,
+        revision: u64,
+        model: Model,
+    ) -> Result<Snapshot, ModelError> {
         let changes = ChangeSet::between(base.model(), &model);
         let content = if changes.is_empty() {
             base.content.clone()
@@ -463,7 +493,7 @@ impl Document {
         } else {
             Content {
                 id: ContentId {
-                    document: expected.document,
+                    document: base.version.document,
                     generation: revision,
                 },
                 model: Arc::new(model),
@@ -501,7 +531,7 @@ impl Document {
         base: Snapshot,
         revision: u64,
         content: Content,
-        changes: ChangeSet,
+        mut changes: ChangeSet,
         kind: ChangeKind,
     ) -> Result<Snapshot, ModelError> {
         base.model()
@@ -512,10 +542,23 @@ impl Document {
                     base.version.revision
                 );
             })?;
-        let results = base.retained_results(&content.model, &changes);
+        let (external, results) = if changes.external.is_empty() {
+            (
+                base.version.external,
+                base.retained_results(&content.model, &changes),
+            )
+        } else {
+            base.model().check_external_input()?;
+            let external = increment(base.version.external)?;
+            // Expired calculations invalidate their consumers without editing formula cells.
+            changes.cells.extend(base.results.keys().copied());
+            changes.propagate(&[base.model()]);
+            (external, OrdMap::new())
+        };
         let next = Snapshot {
             version: Version {
                 revision,
+                external,
                 ..base.version
             },
             previous: base.version,

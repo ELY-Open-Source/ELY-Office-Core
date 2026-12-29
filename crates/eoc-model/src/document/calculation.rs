@@ -63,6 +63,7 @@ impl Snapshot {
             changes.inserted.extend(chunk.order.iter().copied());
             changes.invalidated.extend(chunk.order.iter().copied());
             changes.styles.extend(chunk.styles.keys().copied());
+            changes.external.extend(chunk.external.keys().copied());
         }
         Self {
             version: Version {

@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 
+mod clean;
 mod conversion;
 mod deck;
+mod external;
 mod format;
 mod keep;
 mod loading;
@@ -15,8 +17,10 @@ mod slides;
 mod word;
 mod xml;
 
+pub use clean::{CleanAction, CleanChange, MacroFreeCopy};
 pub use conversion::{Conversion, ConversionDifference, ConversionEffect, ConversionSubject};
 use eoc_model::{Document, Model, ModelError, Object, ObjectId, Shape, Snapshot, TableError};
+pub use external::{ExternalGrant, ExternalKind, ExternalLink, ExternalNotice};
 pub use format::{Conformance, DocumentApp, FileFormat, Input, OdfVersion};
 pub use loading::{CheckProgress, LoadBatch, LoadProgress, Progress};
 pub use parts::PartInfo;
@@ -91,6 +95,7 @@ pub struct Package {
     input: Input,
     read_only: bool,
     base: Snapshot,
+    links: Vec<external::Binding>,
     parts: Parts,
     source_cursor: std::sync::Mutex<()>,
     show_settings: Result<std::collections::BTreeMap<usize, eoc_model::SlideSettings>>,
@@ -189,6 +194,7 @@ impl Package {
                 _ => return Err(Error::Unrepresentable),
             }
         }
+        self.write_links(snapshot, &mut out)?;
         Ok(out)
     }
 }

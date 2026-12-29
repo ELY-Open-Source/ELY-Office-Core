@@ -1,0 +1,293 @@
+mod drawing;
+mod office;
+mod sheet;
+mod word;
+
+use std::sync::Arc;
+
+use eoc_model::{Document, ExternalId, ExternalKey, Model, ModelError, Snapshot, Version};
+
+use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, Package, Parts, Result, odf, opc::Opc};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExternalKind {
+    Image,
+    Workbook,
+    LinkedObject,
+    Field,
+}
+
+pub struct ExternalLink<'a> {
+    pub id: ExternalId,
+    pub source: &'a str,
+    pub part: &'a str,
+    pub kind: ExternalKind,
+    pub cache: Option<&'a [u8]>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ExternalNotice {
+    pub id: ExternalId,
+    pub version: Version,
+}
+
+pub struct ExternalGrant<'a> {
+    package: &'a Package,
+    document: &'a Document,
+    binding: &'a Binding,
+}
+
+pub(super) struct Binding {
+    key: ExternalKey,
+    link: Candidate,
+}
+
+struct Candidate {
+    source: String,
+    part: String,
+    kind: ExternalKind,
+    cache: Option<Arc<[u8]>>,
+    target: Target,
+}
+
+#[derive(PartialEq, Eq)]
+enum Target {
+    Drawing(drawing::Anchor),
+    Office(office::Anchor),
+    Sheet(sheet::Anchor),
+    Word(word::Anchor),
+}
+
+impl Candidate {
+    fn reserve(out: &mut Vec<Self>, remaining: &mut usize, sizes: &[usize]) -> Result<()> {
+        let slot = remaining
+            .checked_sub(size_of::<Self>())
+            .ok_or(Error::Limit)?;
+        *remaining = sizes.iter().try_fold(slot, |left, &size| {
+            left.checked_sub(size).ok_or(Error::Limit)
+        })?;
+        out.try_reserve(1).map_err(|_| Error::Limit)
+    }
+
+    fn same_link(&self, other: &Self) -> bool {
+        self.source == other.source
+            && self.part == other.part
+            && self.kind == other.kind
+            && self.target == other.target
+    }
+
+    fn write(&self, parts: &mut Parts, value: &[u8]) -> Result<()> {
+        match &self.target {
+            Target::Drawing(anchor) => drawing::write(parts, &self.part, anchor, value),
+            Target::Office(anchor) => office::write(parts, &self.part, anchor, value),
+            Target::Sheet(anchor) => sheet::write(parts, &self.part, anchor, value),
+            Target::Word(anchor) => word::write(parts, &self.part, anchor, value),
+        }
+    }
+}
+
+fn scan(parts: &Parts) -> Result<Vec<Candidate>> {
+    let mut found = Vec::new();
+    if parts.contains(odf::MIME) {
+        office::read(parts, &mut found)?;
+    } else {
+        let book = Opc::open(parts)?;
+        drawing::read(parts, &book, &mut found)?;
+        match book.input.app() {
+            DocumentApp::Doc => word::read(parts, &book, &mut found)?,
+            DocumentApp::Table => sheet::read(parts, &book, &mut found)?,
+            DocumentApp::Show => {}
+        }
+    }
+    let mut budget = MAX_EXPANDED_BYTES;
+    for link in &found {
+        if link.source.is_empty() || link.source.contains('\0') {
+            return Err(Error::InvalidPackage);
+        }
+        for size in [
+            link.source.len(),
+            link.part.len(),
+            link.cache.as_ref().map_or(0, |v| v.len()),
+        ] {
+            budget = budget.checked_sub(size).ok_or(Error::Limit)?;
+        }
+    }
+    Ok(found)
+}
+
+pub(super) fn bind(parts: &Parts, model: &mut Model) -> Result<Vec<Binding>> {
+    let candidates = scan(parts)?;
+    let mut links = Vec::with_capacity(candidates.len());
+    for link in candidates {
+        let key = model.record_external(link.cache.clone())?;
+        links.push(Binding { key, link });
+    }
+    if !links.is_empty() {
+        let missing = links
+            .iter()
+            .filter(|item| item.link.cache.is_none())
+            .count();
+        eprintln!(
+            "stage=external_index count={} unresolved={missing}",
+            links.len()
+        );
+    }
+    Ok(links)
+}
+
+impl Package {
+    pub fn external_links<'a>(&'a self, snapshot: &'a Snapshot) -> Result<Vec<ExternalLink<'a>>> {
+        if snapshot.version().document != self.base.version().document {
+            return Err(ModelError::WrongDocument.into());
+        }
+        if self.loader.is_some() || snapshot.version().external < self.base.version().external {
+            return Err(Error::Incomplete);
+        }
+        self.links
+            .iter()
+            .map(|item| {
+                let id = item.key.id();
+                Ok(ExternalLink {
+                    id,
+                    source: &item.link.source,
+                    part: &item.link.part,
+                    kind: item.link.kind,
+                    cache: snapshot.model().external(id)?,
+                })
+            })
+            .collect()
+    }
+
+    pub fn authorize_external<'a>(
+        &'a self,
+        document: &'a Document,
+        id: ExternalId,
+    ) -> Result<ExternalGrant<'a>> {
+        if document.snapshot()?.version().document != self.base.version().document {
+            return Err(ModelError::WrongDocument.into());
+        }
+        if self.loader.is_some() {
+            return Err(Error::Incomplete);
+        }
+        let binding = self
+            .links
+            .iter()
+            .find(|binding| binding.key.id() == id)
+            .ok_or(ModelError::WrongDocument)?;
+        crate::opc::clean::check_external(&binding.link.source)?;
+        eprintln!("stage=external_authorize kind={:?}", binding.link.kind);
+        Ok(ExternalGrant {
+            package: self,
+            document,
+            binding,
+        })
+    }
+
+    pub(super) fn has_external_updates(&self, snapshot: &Snapshot) -> Result<bool> {
+        for binding in &self.links {
+            if snapshot.model().external(binding.key.id())? != binding.link.cache.as_deref() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    pub(super) fn write_links(&self, snapshot: &Snapshot, out: &mut Parts) -> Result<()> {
+        let mut updated = false;
+        for binding in &self.links {
+            let cache = snapshot.model().external(binding.key.id())?;
+            if cache != binding.link.cache.as_deref() {
+                if !updated {
+                    self.verify_links(&self.base, out, None)?;
+                }
+                binding
+                    .link
+                    .write(out, cache.ok_or(Error::Unrepresentable)?)?;
+                updated = true;
+            }
+        }
+        if updated {
+            self.verify_links(snapshot, out, None)?;
+        }
+        Ok(())
+    }
+
+    fn verify_links(
+        &self,
+        snapshot: &Snapshot,
+        parts: &Parts,
+        pending: Option<(ExternalId, &[u8])>,
+    ) -> Result<()> {
+        let actual = scan(parts)?;
+        if actual.len() != self.links.len() {
+            return Err(Error::Unrepresentable);
+        }
+        for (binding, current) in self.links.iter().zip(&actual) {
+            let id = binding.key.id();
+            let expected = match pending {
+                Some((key, bytes)) if key == id => Some(bytes),
+                _ => snapshot.model().external(id)?,
+            };
+            if !binding.link.same_link(current) || current.cache.as_deref() != expected {
+                return Err(Error::Unrepresentable);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl ExternalGrant<'_> {
+    pub fn notify_changed(&self) -> Result<ExternalNotice> {
+        let version = self.document.snapshot()?.version();
+        eprintln!(
+            "stage=external_changed revision={} external={}",
+            version.revision, version.external
+        );
+        Ok(ExternalNotice {
+            id: self.binding.key.id(),
+            version,
+        })
+    }
+
+    pub fn update(&self, expected: Version, bytes: &[u8]) -> Result<Snapshot> {
+        self.apply(expected, bytes).inspect_err(|code| {
+            eprintln!(
+                "stage=external_update revision={} code={code:?}",
+                expected.revision
+            );
+        })
+    }
+
+    fn apply(&self, expected: Version, bytes: &[u8]) -> Result<Snapshot> {
+        if bytes.len() > MAX_EXPANDED_BYTES {
+            return Err(Error::Limit);
+        }
+        let before = self.document.snapshot()?;
+        let actual = before.version();
+        if expected.document != actual.document {
+            return Err(ModelError::WrongDocument.into());
+        }
+        if expected != actual {
+            return Err(Error::SourceChanged);
+        }
+        let id = self.binding.key.id();
+        self.package.check_output(&before)?;
+        if before.model().external(id)? != Some(bytes) {
+            let mut candidate = self.package.output(&before)?;
+            self.package.verify_links(&before, &candidate, None)?;
+            self.binding.link.write(&mut candidate, bytes)?;
+            candidate.check_size()?;
+            self.package
+                .verify_links(&before, &candidate, Some((id, bytes)))?;
+        }
+        let next = self
+            .document
+            .update_external(expected, &self.binding.key, Arc::from(bytes))?;
+        eprintln!(
+            "stage=external_update revision={} external={}",
+            next.version().revision,
+            next.version().external
+        );
+        Ok(next)
+    }
+}

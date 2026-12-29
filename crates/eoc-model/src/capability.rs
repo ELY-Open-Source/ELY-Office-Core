@@ -90,7 +90,7 @@ impl ChangeSet {
 }
 
 impl Model {
-    pub(super) fn check_slide_input(&self) -> Result<(), ModelError> {
+    pub(super) fn check_document_input(&self) -> Result<(), ModelError> {
         if let Some(issue) = self
             .issues
             .get(&None)
@@ -104,6 +104,12 @@ impl Model {
             return Err(issue.error());
         }
         Ok(())
+    }
+
+    pub(super) fn check_external_input(&self) -> Result<(), ModelError> {
+        // An external cache has no object scope to exempt it from a protected range.
+        self.check_save()?;
+        self.check_document_input()
     }
 
     fn object_restriction(&self, id: ObjectId) -> Result<Option<&Diagnostic>, ModelError> {

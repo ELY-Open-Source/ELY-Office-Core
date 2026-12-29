@@ -5,15 +5,15 @@ use crate::{Conformance, Error, Parts, Result};
 
 pub(crate) const NS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 
-pub(super) struct Relation {
+pub(crate) struct Relation {
     pub kind: String,
     pub target: String,
     pub external: bool,
 }
 
-pub(super) type Relations = BTreeMap<String, BTreeMap<String, Relation>>;
+pub(crate) type Relations = BTreeMap<String, BTreeMap<String, Relation>>;
 
-fn source(path: &str) -> Option<String> {
+pub(crate) fn source(path: &str) -> Option<String> {
     if path == "_rels/.rels" {
         return Some(String::new());
     }
@@ -31,7 +31,7 @@ pub(crate) fn path(from: &str) -> String {
     }
 }
 
-fn resolve(from: &str, target: &str) -> Result<String> {
+pub(crate) fn resolve(from: &str, target: &str) -> Result<String> {
     if target.contains(['\\', '?', '#', ':'])
         || matches!(target.rsplit('/').next(), Some("" | "." | ".."))
     {
@@ -93,7 +93,7 @@ pub(super) fn read(parts: &Parts) -> Result<Relations> {
 }
 
 impl Relation {
-    pub(super) fn matches(&self, class: Conformance, suffix: &str) -> bool {
+    pub(crate) fn matches(&self, class: Conformance, suffix: &str) -> bool {
         self.kind
             .strip_prefix(class.rel())
             .and_then(|s| s.strip_prefix('/'))
@@ -115,7 +115,7 @@ impl Relation {
             }
     }
 
-    pub(super) fn internal(&self, from: &str, parts: &Parts) -> Result<String> {
+    pub(crate) fn internal(&self, from: &str, parts: &Parts) -> Result<String> {
         if self.external {
             return Err(Error::InvalidPackage);
         }

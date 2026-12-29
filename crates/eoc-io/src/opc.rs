@@ -1,7 +1,9 @@
+pub(crate) mod clean;
 pub(crate) mod pages;
 pub(crate) mod relationship;
 mod sheet_refs;
 mod slide_refs;
+pub(crate) mod triggers;
 mod verify;
 mod word_refs;
 
@@ -166,7 +168,7 @@ pub(crate) struct Opc<'a> {
     pub(crate) class: Conformance,
     pub(crate) main: &'a str,
     parts: &'a Parts,
-    links: Relations,
+    pub(crate) links: Relations,
     pub(super) input: Input,
     pub(super) has_macros: bool,
     pub(super) signed: bool,

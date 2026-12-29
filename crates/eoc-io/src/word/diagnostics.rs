@@ -15,7 +15,7 @@ pub(super) struct Index<'a> {
     exceptions: Vec<Range<usize>>,
 }
 
-fn protected(book: &Opc<'_>) -> Result<bool> {
+pub(crate) fn protected(book: &Opc<'_>) -> Result<bool> {
     let Some(path) = book.single_related(book.main, "settings")? else {
         return Ok(false);
     };
@@ -40,7 +40,7 @@ fn protected(book: &Opc<'_>) -> Result<bool> {
     Ok(false)
 }
 
-fn locked(node: Node<'_, '_>, w: &str) -> bool {
+pub(crate) fn locked(node: Node<'_, '_>, w: &str) -> bool {
     node.has_tag_name((w, "sdt"))
         && xml::children(node)
             .filter(|n| n.has_tag_name((w, "sdtPr")))

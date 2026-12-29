@@ -100,6 +100,32 @@ impl<'a> Session<'a> {
             .publish_load(&doc.document, batch)
     }
 
+    pub fn external_links<'b>(
+        &'b self,
+        snapshot: &'b Snapshot,
+    ) -> Result<Vec<crate::ExternalLink<'b>>> {
+        self.package(snapshot.version().document)?
+            .external_links(snapshot)
+    }
+
+    pub fn authorize_external(
+        &self,
+        document: DocumentId,
+        id: eoc_model::ExternalId,
+    ) -> Result<crate::ExternalGrant<'_>> {
+        self.package(document)?
+            .authorize_external(self.document(document)?, id)
+    }
+
+    pub fn plan_macro_free_copy(&self, snapshot: &Snapshot) -> Result<crate::MacroFreeCopy> {
+        let doc = self.lookup(snapshot.version().document)?;
+        let package = doc.package.as_ref().ok_or(FileError::Unsupported)?;
+        if let Some(source) = &doc.source {
+            package.check_source(source.file)?;
+        }
+        package.plan_macro_free_copy(snapshot)
+    }
+
     pub fn plan_conversion(
         &self,
         snapshot: &Snapshot,

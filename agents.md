@@ -15,6 +15,9 @@
 - [`eoc-io`](crates/eoc-io/) 读写 OOXML 和 ODF。使用 `zip` 9.8.2 的 Stored 与 Deflate 和 `roxmltree` 0.21.1 的原文范围。禁用 DTD。随产物保留[第三方许可与声明](licenses/)。文档坐标换算常量由 `eoc-model` 统一提供。
 - 用 `Session::create` 新建，用 `open` 借用文件或 `open_bytes` 读取内存包。用 `input` 查询输入类型和格式。模板不绑定原件。含宏文档只读。用 `encode` 从同一文档的快照生成原格式字节。原件编码要求绑定来源。编码不写文件，不更新保存点。文件提交由宿主或 CLI 的存储层负责。
 - 原路径保存用 `Session::prepare_save`。返回 `SavePlan::Unchanged` 时保持原件和时间不变。`SaveTarget::NewFile` 强制编码。跨格式用 `plan_conversion` 核对快照与差异，默认调用 `encode`。仅在用户确认该计划后用 `encode_confirmed` 写到新文件。
+- 外链按原始来源、所在部件和引用编号分开。用 `Session::external_links` 读指定快照，`cache=None` 表示未解析。宿主取得用户授权后调用 `authorize_external`。来源变更只调 `notify_changed`。授权更新用 `update` 传预期版本和宿主提供的内容，内核不访问 URI。显示缓存以同一快照的 `ExternalLink` 为准。字段与表格的源对象在重开后反映写回值。
+- 图片和链接对象接收预览图字节。DOCX 文本字段和 ODT 文本节接收 UTF-8，XLSX 外部工作簿接收显式默认命名空间的规范 `sheetDataSet`，ODS 表来源接收 UTF-8 TSV。缺少定位依据、变更影响其他来源或写回校验失败时拒绝更新。
+- 去宏只用 `plan_macro_free_copy`。宿主逐项核对 `changes`，显示嵌套路径、部件和动作。确认后才能用 `encode(true)` 输出到新文件。内核不回写原件。未知嵌件拒绝输出。
 - 用 `probe` 或 `probe_file` 传入内容和可选扩展名。按 `Probe.input` 识别格式。`extension_conflict` 只报告冲突。修复须显式调用 `repair_copy`，将返回的字节和修复清单作为新副本处理。
 - 放映配置用 `Model::slides` 和 `slide_settings` 按稳定页 ID 查询。事务用 `set_slide_settings`、`move_slide`、`remove_slide`。加载 PPTX 或 ODP 后用 `check_show_comment` 查尾注释。查验失败允许浏览，拒绝写出。计分板来源只记录路径和表名，不提供访问权。
 - `open_first` 和 `open_first_bytes` 读取首批正文。数量按段落、工作表或幻灯片计。用 `parts` 看部件索引，`part` 读指定部件。`load_progress` 分开记录正文、部件、页数、搜索、公式与兼容性。`Pending` 表示检查尚未完成。

@@ -7,9 +7,11 @@ use std::collections::HashMap;
 use std::fs::File;
 
 pub use eoc_io::{
-    CheckProgress, Conformance, Conversion, ConversionDifference, ConversionEffect,
-    ConversionSubject, DocumentApp, Error as FileError, FileFormat, Input, LoadBatch, LoadProgress,
-    OdfVersion, PartInfo, Probe, Progress, Repair, RepairedCopy, probe, probe_file, repair_copy,
+    CheckProgress, CleanAction, CleanChange, Conformance, Conversion, ConversionDifference,
+    ConversionEffect, ConversionSubject, DocumentApp, Error as FileError, ExternalGrant,
+    ExternalKind, ExternalLink, ExternalNotice, FileFormat, Input, LoadBatch, LoadProgress,
+    MacroFreeCopy, OdfVersion, PartInfo, Probe, Progress, Repair, RepairedCopy, probe, probe_file,
+    repair_copy,
 };
 pub use eoc_model as model;
 pub use eoc_render as render;

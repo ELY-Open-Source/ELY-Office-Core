@@ -1,4 +1,4 @@
-mod diagnostics;
+pub(crate) mod diagnostics;
 mod fonts;
 pub(crate) mod order;
 
@@ -194,7 +194,7 @@ fn collect<'a, 'input>(p: Node<'a, 'input>, w: &str) -> Result<Paragraph<'a, 'in
     Ok(paragraph)
 }
 
-fn prefix(parent: Node<'_, '_>, w: &str) -> Result<String> {
+pub(crate) fn prefix(parent: Node<'_, '_>, w: &str) -> Result<String> {
     if parent.lookup_namespace_uri(None) == Some(w) {
         Ok(String::new())
     } else {
@@ -203,7 +203,7 @@ fn prefix(parent: Node<'_, '_>, w: &str) -> Result<String> {
     }
 }
 
-fn content(prefix: &str, text: &str) -> Result<String> {
+pub(crate) fn content(prefix: &str, text: &str) -> Result<String> {
     let mut output = String::new();
     for part in text.split_inclusive(['\n', '\t']) {
         let (plain, control) = if let Some(s) = part.strip_suffix('\n') {
@@ -300,7 +300,7 @@ fn fill_empty(p: Node<'_, '_>, w: &str, value: &str, edits: &mut Edits) -> Resul
     }
 }
 
-fn set_text(node: Node<'_, '_>, w: &str, value: &str, edits: &mut Edits) -> Result<()> {
+pub(crate) fn set_text(node: Node<'_, '_>, w: &str, value: &str, edits: &mut Edits) -> Result<()> {
     let run = node.parent_element().ok_or(Error::InvalidXml)?;
     if !node.has_tag_name((w, "t")) {
         if !simple_content(node, w) {

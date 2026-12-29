@@ -46,6 +46,17 @@ pub struct ObjectId(u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct StyleId(u64);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ExternalId(u64);
+
+pub struct ExternalKey(ExternalId);
+
+impl ExternalKey {
+    pub fn id(&self) -> ExternalId {
+        self.0
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModelError {
     IdExhausted,
@@ -123,6 +134,7 @@ pub struct Model {
     order_cache: Arc<OnceLock<Box<[ObjectId]>>>,
     incoming: OrdSet<(ObjectId, ObjectId)>,
     styles: OrdMap<StyleId, Style>,
+    external: OrdMap<ExternalId, Option<Arc<[u8]>>>,
     formula_cache: OrdMap<CellAddress, CalculatedValue>,
     recalculate_on_load: Option<bool>,
     issues: OrdMap<Option<ObjectId>, Vector<Diagnostic>>,
@@ -134,6 +146,7 @@ impl Model {
         self.objects == other.objects
             && self.deck.same_content(&other.deck)
             && self.styles == other.styles
+            && self.external == other.external
             && (self.order.ptr_eq(&other.order) || self.order == other.order)
     }
 
@@ -145,11 +158,28 @@ impl Model {
             order_cache: Arc::clone(&self.order_cache),
             incoming: self.incoming.clone(),
             styles: self.styles.clone(),
+            external: self.external.clone(),
             formula_cache: self.formula_cache.clone(),
             recalculate_on_load: self.recalculate_on_load,
             issues: self.issues.clone(),
             fonts: self.fonts.clone(),
         }
+    }
+
+    pub fn record_external(
+        &mut self,
+        initial: Option<Arc<[u8]>>,
+    ) -> Result<ExternalKey, ModelError> {
+        let id = ExternalId(allocate(&NEXT_ID)?);
+        self.external.insert(id, initial);
+        Ok(ExternalKey(id))
+    }
+
+    pub fn external(&self, id: ExternalId) -> Result<Option<&[u8]>, ModelError> {
+        self.external
+            .get(&id)
+            .map(Option::as_deref)
+            .ok_or(ModelError::WrongDocument)
     }
 
     pub fn order(&self) -> &[ObjectId] {

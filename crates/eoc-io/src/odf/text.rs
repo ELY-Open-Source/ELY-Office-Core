@@ -418,7 +418,7 @@ pub(super) fn editable(p: Node<'_, '_>) -> bool {
     editable_container(p).is_some()
 }
 
-pub(super) fn set(p: Node<'_, '_>, text: &str, edits: &mut Edits) -> Result<()> {
+pub(crate) fn set(p: Node<'_, '_>, text: &str, edits: &mut Edits) -> Result<()> {
     let p = editable_container(p).ok_or(Error::Unrepresentable)?;
     edits.set_inner(
         p,
