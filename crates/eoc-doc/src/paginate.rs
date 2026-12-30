@@ -1,6 +1,9 @@
+mod anchors;
 mod body;
+mod columns;
 mod flow;
 mod hyphens;
+mod notes;
 mod output;
 mod paper;
 mod runs;
@@ -21,6 +24,7 @@ use crate::{FieldError, PageLayout, PlacedPicture, ReviewView, page_layout};
 pub struct PrintOptions {
     pub review: ReviewView,
     pub comments: bool,
+    pub show_full_content: bool,
     pub default_style: TextStyle,
     pub date: String,
     pub printer: Option<Arc<eoc_text::PrinterMetrics>>,
@@ -33,6 +37,7 @@ impl Default for PrintOptions {
         Self {
             review: ReviewView::Final,
             comments: false,
+            show_full_content: false,
             default_style: TextStyle::default(),
             date: String::new(),
             printer: None,
@@ -44,6 +49,10 @@ impl Default for PrintOptions {
 #[derive(Clone, Debug)]
 pub struct PrintedLine {
     pub object: ObjectId,
+    pub cell: Option<eoc_model::CellAddress>,
+    /// Nested table index, row and column at each level below the outer cell.
+    pub path: Vec<(usize, u32, u32)>,
+    pub repeated: bool,
     /// Full display text. Line and cluster byte ranges index this string.
     pub text: Arc<str>,
     pub line: LineBox,
@@ -77,6 +86,7 @@ pub struct PrintedImage {
     pub width: i64,
     pub height: i64,
     pub behind: bool,
+    pub bounds: crate::WrapRect,
 }
 
 #[derive(Clone, Debug)]
@@ -89,10 +99,32 @@ pub struct PrintedEquation {
     pub color: [u8; 3],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverflowCause {
+    FixedRow,
+    UnsplitRow,
+    TextBox,
+    ExactLine,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BodyOverflow {
+    pub object: ObjectId,
+    pub cell: Option<eoc_model::CellAddress>,
+    pub path: Vec<(usize, u32, u32)>,
+    pub bytes: Range<usize>,
+    pub cause: OverflowCause,
+}
+
 /// Page-local EMUs measured from the top left, with physical page numbers starting at one.
 #[derive(Clone, Debug)]
 pub struct OutputPage {
     pub physical: u32,
+    pub section: Option<ObjectId>,
+    pub in_section: u32,
+    pub displayed: String,
+    pub parity_blank: bool,
+    pub overflow: Vec<BodyOverflow>,
     pub width: i64,
     pub height: i64,
     pub lines: Vec<PrintedLine>,
@@ -171,12 +203,17 @@ struct Pager<'a> {
     pages: Vec<OutputPage>,
     section: Section,
     owner: Option<ObjectId>,
-    owners: Vec<Option<ObjectId>>,
+    region: columns::Region,
+    closed: Vec<columns::ClosedColumn>,
+    fixed: Vec<columns::Fixed>,
+    balance: Option<(usize, i64)>,
+    first_line: (usize, usize),
     starts: BTreeMap<ObjectId, u32>,
     layout: PageLayout,
     column: usize,
     y: i64,
     pictures: Vec<PlacedPicture>,
+    notes: notes::Notes,
     previous: Option<spacing::Previous>,
     budget: usize,
 }
@@ -215,7 +252,7 @@ impl Pager<'_> {
     }
 
     fn vertical(&self) -> Range<i64> {
-        emu(self.layout.body_y.start)..emu(self.layout.body_y.end)
+        self.region.top..self.column_bottom() - self.notes.reserved()
     }
 }
 
@@ -250,11 +287,16 @@ pub fn paginate(
         layout: page_layout(&section, 1)?,
         section,
         owner,
-        owners: Vec::new(),
+        region: columns::Region::default(),
+        closed: Vec::new(),
+        fixed: Vec::new(),
+        balance: None,
+        first_line: (0, 0),
         starts: BTreeMap::new(),
         column: 0,
         y: 0,
         pictures: Vec::new(),
+        notes: notes::Notes::default(),
         previous: None,
         budget: 256 * 1024 * 1024,
     };
@@ -263,6 +305,10 @@ pub fn paginate(
     }
     pager.new_page()?;
     pager.body()?;
+    pager.close_region(true)?;
+    pager.flush_notes(true)?;
+    pager.align_columns()?;
+    pager.order_images()?;
     pager.running_text()?;
     for page in &mut pager.pages {
         page.marker_printer_fallbacks.sort_unstable();

@@ -112,7 +112,7 @@ fn invalid_layouts_and_shortened_text_leave_the_old_state_intact() -> Result<(),
             ..TableLayout::default()
         },
         TableLayout {
-            widths: vec![100, 0, 300],
+            widths: vec![100, 0, 300, 400],
             ..TableLayout::default()
         },
         TableLayout {
@@ -334,6 +334,7 @@ fn row_and_column_edits_move_layout_with_merges_and_trim_header_rows() -> Result
         header_rows: 2,
         rows: BTreeMap::from([(0, exact), (3, minimum)]),
         cells: BTreeMap::from([((1, 1), anchor.clone()), ((4, 0), appearance())]),
+        ..TableLayout::default()
     };
     table.set_document_layout(initial.clone())?;
     let original = table.clone();

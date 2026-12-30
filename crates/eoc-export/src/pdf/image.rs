@@ -1,51 +1,261 @@
-use super::{Id, PdfError, Result, Writer, pt, real};
+use super::{Id, PdfError, Result, Writer, real};
 use eoc_doc::{OutputPage, PrintedImage};
-use eoc_model::{Crop, EMU_PER_PT, Model, Object, Picture, Shape};
-use eoc_render::{ImageError, ImagePage, decode_image_with_fonts};
+use eoc_model::{Crop, DrawingStyle, EMU_PER_PT, Model, Object, Picture, Shape};
+use eoc_render::{ImageError, ImagePage, Rotation, decode_image_with_fonts};
 use eoc_text::Fonts;
+use std::fmt::Write;
 use std::ops::Range;
 
+#[cfg(test)]
+mod tests;
+
+type Point = [f64; 2];
+
+fn points(emu: f64) -> String {
+    real(emu / EMU_PER_PT as f64)
+}
+
+struct Transform {
+    origin: Point,
+    right: Point,
+    down: Point,
+}
+
+impl Transform {
+    fn new(image: &PrintedImage, style: &DrawingStyle) -> Self {
+        let (cos, sin) = Rotation::new(style.angle).apply(1., 0., 0., 0.);
+        let sx = if style.flip_x { -1. } else { 1. };
+        let sy = if style.flip_y { -1. } else { 1. };
+        let right = [cos * sx, sin * sx];
+        let down = [-sin * sy, cos * sy];
+        let (w, h) = (image.width as f64 * 0.5, image.height as f64 * 0.5);
+        let origin = [
+            image.x as f64 + w - right[0] * w - down[0] * h,
+            image.y as f64 + h - right[1] * w - down[1] * h,
+        ];
+        Self {
+            origin,
+            right,
+            down,
+        }
+    }
+
+    fn position(&self, [x, y]: Point) -> Point {
+        std::array::from_fn(|i| self.origin[i] + self.right[i] * x + self.down[i] * y)
+    }
+
+    fn aligned(&self) -> bool {
+        self.right[0] == 0. || self.right[1] == 0.
+    }
+
+    // ISO 32000-1 §§8.3.3 and 8.9.4. The image unit square starts at its lower left in PDF.
+    fn matrix(&self, x: &Axis, y: &Axis, height: f64) -> [f64; 6] {
+        let [left, bottom] = self.position([x.start, y.start + y.size]);
+        [
+            self.right[0] * x.size,
+            -self.right[1] * x.size,
+            -self.down[0] * y.size,
+            self.down[1] * y.size,
+            left,
+            height - bottom,
+        ]
+    }
+
+    // Intersect in the unflipped picture coordinate system, where the source crop is rectangular.
+    fn visible(&self, size: Point, page: Point) -> Vec<Point> {
+        let [w, h] = size;
+        if self.aligned() {
+            let projected = |direction: Point, size: f64| {
+                let i = usize::from(direction[0] == 0.);
+                let start = if direction[i] > 0. {
+                    -self.origin[i]
+                } else {
+                    self.origin[i] - page[i]
+                };
+                start.max(0.)..(start + page[i]).min(size)
+            };
+            let x = projected(self.right, w);
+            let y = projected(self.down, h);
+            if x.is_empty() || y.is_empty() {
+                return Vec::new();
+            }
+            return vec![
+                [x.start, y.start],
+                [x.end, y.start],
+                [x.end, y.end],
+                [x.start, y.end],
+            ];
+        }
+        let mut vertices = vec![[0., 0.], [w, 0.], [w, h], [0., h]];
+        let mut output = Vec::with_capacity(8);
+        for (i, edge, direction) in [
+            (0, 0., 1.),
+            (0, page[0], -1.),
+            (1, 0., 1.),
+            (1, page[1], -1.),
+        ] {
+            let Some(mut prev) = vertices.last().copied() else {
+                break;
+            };
+            let distance = |v| (self.position(v)[i] - edge) * direction;
+            let mut before = distance(prev);
+            output.clear();
+            for &v in &vertices {
+                let after = distance(v);
+                if before < 0. && after > 0. || before > 0. && after < 0. {
+                    let t = before / (before - after);
+                    output.push(std::array::from_fn(|k| prev[k] + (v[k] - prev[k]) * t));
+                }
+                if after >= 0. {
+                    output.push(v);
+                }
+                prev = v;
+                before = after;
+            }
+            std::mem::swap(&mut vertices, &mut output);
+        }
+        vertices
+    }
+
+    fn clip(&self, vertices: &[Point], page: Point) -> Result<Option<String>> {
+        if vertices.len() < 3 {
+            return Ok(None);
+        }
+        let mapped: Vec<_> = vertices
+            .iter()
+            .map(|&point| {
+                let [x, y] = self.position(point);
+                [x.clamp(0., page[0]), (page[1] - y).clamp(0., page[1])]
+            })
+            .collect();
+        let [a, b] = mapped[0];
+        if mapped[1..].windows(2).all(|pair| {
+            let [[x, y], [u, v]] = [pair[0], pair[1]];
+            (x - a) * (v - b) == (y - b) * (u - a)
+        }) {
+            return Ok(None);
+        }
+        if self.aligned() {
+            let [x, y] = ranges(&mapped);
+            return Ok(Some(format!(
+                "{} {} {} {} re W n\n",
+                points(x.start),
+                points(y.start),
+                points(x.end - x.start),
+                points(y.end - y.start)
+            )));
+        }
+        let mut clip = format!("{} {} m\n", points(a), points(b));
+        for &[x, y] in &mapped[1..] {
+            writeln!(clip, "{} {} l", points(x), points(y))?;
+        }
+        clip.push_str("h W n\n");
+        Ok(Some(clip))
+    }
+}
+
+fn ranges(vertices: &[Point]) -> [Range<f64>; 2] {
+    std::array::from_fn(|i| {
+        vertices
+            .iter()
+            .fold(f64::INFINITY..f64::NEG_INFINITY, |range, p| {
+                range.start.min(p[i])..range.end.max(p[i])
+            })
+    })
+}
+
 struct Axis {
-    visible: Range<i64>,
     samples: Range<usize>,
     start: f64,
     size: f64,
 }
 
-// Clip before serializing pixels. Fractional first and last samples retain their original scale.
+// A rotated clipping edge can land a few floating-point units either side of an exact sample edge.
+fn sample_edge(value: f64, extent: usize) -> f64 {
+    let integer = value.round();
+    if (value - integer).abs() <= 32. * f64::EPSILON * extent as f64 {
+        integer
+    } else {
+        value
+    }
+}
+
+// Retain the fractional edge samples at their original scale, including half-EMU quarter turns.
 fn axis(
-    origin: i64,
     size: i64,
-    extent: i64,
     pixels: u32,
     first: u32,
     last: u32,
-) -> Result<Option<Axis>> {
-    let end = origin.checked_add(size).ok_or(PdfError::ResourceLimit)?;
-    let visible = origin.max(0)..end.min(extent);
-    if visible.is_empty() {
-        return Ok(None);
-    }
-    let span = i128::from(pixels) * i128::from(Crop::SCALE - first - last);
+    visible: Range<f64>,
+    aligned: bool,
+) -> Result<Axis> {
     let full = i128::from(Crop::SCALE) * i128::from(size);
-    let at = |edge: i64| {
-        i128::from(pixels) * i128::from(first) * i128::from(size)
-            + (i128::from(edge) - i128::from(origin)) * span
+    let span = i128::from(pixels) * i128::from(Crop::SCALE - first - last);
+    let offset = i128::from(pixels) * i128::from(first) * i128::from(size);
+    if span == 0 {
+        return Err(PdfError::InvalidStructure);
+    }
+    let sample = |at: f64, upper: bool| -> usize {
+        let at = at.clamp(0., size as f64);
+        if aligned || at == 0. || at == size as f64 {
+            let n = 2 * offset + (at * 2.) as i128 * span;
+            let d = 2 * full;
+            ((n + if upper { d - 1 } else { 0 }) / d) as usize
+        } else {
+            let raw = sample_edge(
+                (offset as f64 + at * span as f64) / full as f64,
+                pixels as usize,
+            );
+            (if upper { raw.ceil() } else { raw.floor() }) as usize
+        }
     };
-    let low = at(visible.start);
-    let high = at(visible.end);
-    let samples = (low / full) as usize..((high + full - 1) / full) as usize;
-    let start = visible.start as f64 - (low % full) as f64 / span as f64;
+    let samples = sample(visible.start, false)..sample(visible.end, true);
+    if samples.is_empty() || samples.end > pixels as usize {
+        return Err(PdfError::ResourceLimit);
+    }
+    let start = (samples.start as i128 * full - offset) as f64 / span as f64;
     let size = samples.len() as f64 * full as f64 / span as f64;
-    Ok(Some(Axis {
-        visible,
+    Ok(Axis {
         samples,
         start,
         size,
-    }))
+    })
 }
 
-fn pixels(out: &mut Writer<'_>, page: ImagePage, x: &Axis, y: &Axis) -> Result<Id> {
+// A diagonal page edge can leave entirely invisible samples inside the rectangular image stream.
+fn row_span(vertices: &[Point], row: usize, width: usize) -> Range<usize> {
+    let Some(&last) = vertices.last() else {
+        return 0..width;
+    };
+    let (top, bottom) = (row as f64, (row + 1) as f64);
+    let mut lo = width as f64;
+    let mut hi = 0f64;
+    let mut include = |x: f64| {
+        lo = lo.min(x);
+        hi = hi.max(x);
+    };
+    let [mut x0, mut y0] = last;
+    for &[x, y] in vertices {
+        if (top..=bottom).contains(&y) {
+            include(x);
+        }
+        for edge in [top, bottom] {
+            if y.min(y0) < edge && edge < y.max(y0) {
+                include(x0 + (x - x0) * ((edge - y0) / (y - y0)));
+            }
+        }
+        (x0, y0) = (x, y);
+    }
+    sample_edge(lo, width).floor() as usize..sample_edge(hi, width).ceil() as usize
+}
+
+fn pixels(
+    out: &mut Writer<'_>,
+    page: ImagePage,
+    x: &Axis,
+    y: &Axis,
+    visible: &[Point],
+) -> Result<Id> {
     let width = x.samples.len();
     let height = y.samples.len();
     let len = width.checked_mul(height).ok_or(PdfError::ResourceLimit)?;
@@ -63,10 +273,12 @@ fn pixels(out: &mut Writer<'_>, page: ImagePage, x: &Axis, y: &Axis) -> Result<I
             out.check()?;
         }
         let first = row * page.width as usize + x.samples.start;
+        let coverage = row_span(visible, row - y.samples.start, width);
         for (index, &[r, g, b, a]) in source[first..first + width].iter().enumerate() {
             if index != 0 && index.is_multiple_of(65536) {
                 out.check()?;
             }
+            let a = if coverage.contains(&index) { a } else { 0 };
             rgb.extend_from_slice(&if a == 0 { [0; 3] } else { [r, g, b] });
             alpha.push(a);
             opaque &= a == 255;
@@ -114,28 +326,62 @@ pub(super) fn place<'a>(
     if image.width <= 0 || image.height <= 0 {
         return Err(PdfError::InvalidPage(page.physical));
     }
-    let Some(x) = axis(
-        image.x,
+    let default = DrawingStyle::default();
+    let style = model.drawing_style(object)?.unwrap_or(&default);
+    if !style.transform_only() {
+        return Err(PdfError::Unsupported(object));
+    }
+    if image.width > 1 << 52
+        || image.height > 1 << 52
+        || image.x.checked_add(image.width).is_none()
+        || image.y.checked_add(image.height).is_none()
+    {
+        return Err(PdfError::ResourceLimit);
+    }
+    let transform = Transform::new(image, style);
+    let extent = [page.width as f64, page.height as f64];
+    let size = [image.width as f64, image.height as f64];
+    let mut visible = transform.visible(size, extent);
+    let Some(clip) = transform.clip(&visible, extent)? else {
+        return Ok(None);
+    };
+    let [horizontal, vertical] = ranges(&visible);
+    let aligned = transform.aligned();
+    let x = axis(
         image.width,
-        page.width,
         data.width_px(),
         crop.left(),
         crop.right(),
-    )?
-    else {
-        return Ok(None);
-    };
-    let Some(y) = axis(
-        image.y,
+        horizontal,
+        aligned,
+    )?;
+    let y = axis(
         image.height,
-        page.height,
         data.height_px(),
         crop.top(),
         crop.bottom(),
-    )?
-    else {
-        return Ok(None);
-    };
+        vertical,
+        aligned,
+    )?;
+    if aligned
+        || visible.len() == 4
+            && visible
+                .iter()
+                .all(|&[u, v]| (u == 0. || u == size[0]) && (v == 0. || v == size[1]))
+    {
+        visible.clear();
+    } else {
+        for [u, v] in &mut visible {
+            *u = sample_edge(
+                (*u - x.start) * x.samples.len() as f64 / x.size,
+                x.samples.len(),
+            );
+            *v = sample_edge(
+                (*v - y.start) * y.samples.len() as f64 / y.size,
+                y.samples.len(),
+            );
+        }
+    }
     let decoded = decode_image_with_fonts(data.bytes(), 0, fonts)
         .map_err(|source| PdfError::Image { object, source })?;
     if (decoded.page.width, decoded.page.height) != (data.width_px(), data.height_px()) {
@@ -145,19 +391,9 @@ pub(super) fn place<'a>(
         });
     }
     out.check()?;
-    let id = pixels(out, decoded.page, &x, &y)?;
-    let points = |emu: f64| real(emu / EMU_PER_PT as f64);
-    let commands = format!(
-        "q\n{} {} {} {} re W n\n{} 0 0 {} {} {} cm\n/Im{id} Do\nQ\n",
-        pt(x.visible.start),
-        pt(page.height - y.visible.end),
-        pt(x.visible.end - x.visible.start),
-        pt(y.visible.end - y.visible.start),
-        points(x.size),
-        points(y.size),
-        points(x.start),
-        points(page.height as f64 - y.start - y.size)
-    );
+    let id = pixels(out, decoded.page, &x, &y, &visible)?;
+    let [a, b, c, d, e, f] = transform.matrix(&x, &y, extent[1]).map(points);
+    let commands = format!("q\n{clip}{a} {b} {c} {d} {e} {f} cm\n/Im{id} Do\nQ\n");
     Ok(Some(Placed {
         id,
         alt: alt_text,

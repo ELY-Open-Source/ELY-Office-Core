@@ -167,6 +167,16 @@ pub enum Justification {
     Distribute,
 }
 
+/// Metrics in EMU for one object replacement character (U+FFFC).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InlineBox {
+    /// UTF-8 start in the text passed to Fonts::layout.
+    pub byte: usize,
+    pub advance: i64,
+    pub ascent: i64,
+    pub descent: i64,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Paragraph {
     pub limit: i64,
@@ -196,6 +206,8 @@ pub struct Paragraph {
     /// Permit emergency breaks inside an otherwise unbreakable long word.
     pub word_wrap: bool,
     pub ruby: Vec<Ruby>,
+    /// Strictly ordered by byte. Unregistered U+FFFC characters are ordinary text.
+    pub inline_boxes: Vec<InlineBox>,
 }
 
 impl Paragraph {
@@ -223,6 +235,7 @@ impl Paragraph {
             auto_space_digits: false,
             word_wrap: true,
             ruby: Vec::new(),
+            inline_boxes: Vec::new(),
         }
     }
 }
@@ -258,11 +271,12 @@ pub struct Cluster {
     pub advance: i64,
     pub rtl: bool,
     pub sideways: bool,
+    /// An inline object records the surrounding style's primary face and has no glyphs.
     pub font: FontId,
     pub printer_fallback: bool,
-    /// Effective vertical em after applying the selected face's script metrics.
+    /// Effective vertical em after script adjustments, or an inline object's height.
     pub size_emu: i64,
-    /// Effective horizontal em in glyph coordinates, before sideways rotation.
+    /// Effective horizontal em before sideways rotation, or an inline object's advance.
     pub x_size_emu: i64,
     pub axes: std::sync::Arc<[Axis]>,
     pub glyphs: Vec<Glyph>,

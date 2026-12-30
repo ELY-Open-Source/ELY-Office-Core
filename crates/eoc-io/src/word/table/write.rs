@@ -5,7 +5,7 @@ use eoc_model::{
     VerticalAlign,
 };
 
-use super::{MAX_DEPTH, MAX_EXPANDED_BYTES};
+use super::{MAX_DEPTH, MAX_EXPANDED_BYTES, geometry, grid};
 use crate::{Conformance, Error, Result, word, xml};
 
 // Keep the writer within xml::parse's node limit even when the model is sparse.
@@ -79,7 +79,7 @@ impl Writer {
         }
         let defaults = TableLayout::default();
         let layout = table.document_layout().unwrap_or(&defaults);
-        let widths = self.grid(layout, table.columns())?;
+        self.grid(layout, table.columns())?;
         let empty = Cell::default();
         let plain = CellLayout::default();
         let mut active = BTreeMap::<u32, Slot<'_>>::new();
@@ -104,9 +104,7 @@ impl Writer {
                     active.insert(column, slot);
                 }
                 let end = column + slot.cell.column_span;
-                let width =
-                    (!widths.is_empty()).then(|| widths[end as usize] - widths[column as usize]);
-                self.cell(slot, row, width, depth)?;
+                self.cell(slot, row, depth)?;
                 column = end;
             }
             self.add("</w:tr>")?;
@@ -114,37 +112,25 @@ impl Writer {
         self.add("</w:tbl>")
     }
 
-    fn grid(&mut self, layout: &TableLayout, columns: u32) -> Result<Vec<u32>> {
+    fn grid(&mut self, layout: &TableLayout, columns: u32) -> Result<()> {
         let w = self.class.word();
         let algorithm = if layout.fixed { "fixed" } else { "autofit" };
         self.add(&format!(r#"<w:tbl xmlns:w="{w}"><w:tblPr>"#))?;
-        let mut widths = Vec::new();
-        if !layout.widths.is_empty() {
-            widths
-                .try_reserve_exact(layout.widths.len() + 1)
-                .map_err(|_| Error::Limit)?;
-            let mut total = 0u32;
-            widths.push(total);
-            for &width in &layout.widths {
-                total = total.checked_add(width).ok_or(Error::Unrepresentable)?;
-                widths.push(total);
-            }
-            if layout.fixed {
-                self.add(&format!(r#"<w:tblW w:type="dxa" w:w="{total}"/>"#))?;
+        if let Some(floating) = layout.floating {
+            self.add(&geometry::render_position(w, floating)?)?;
+            if !floating.allow_overlap {
+                self.add(&geometry::render_overlap(w, false))?;
             }
         }
-        self.add(&format!(
-            r#"<w:tblLayout w:type="{algorithm}"/></w:tblPr><w:tblGrid>"#
-        ))?;
-        for i in 0..columns {
-            if let Some(width) = layout.widths.get(i as usize) {
-                self.add(&format!(r#"<w:gridCol w:w="{width}"/>"#))?;
-            } else {
-                self.add("<w:gridCol/>")?;
-            }
+        if let Some(preferred) = layout.preferred_width {
+            self.add(&geometry::render_width(w, "tblW", preferred))?;
         }
-        self.add("</w:tblGrid>")?;
-        Ok(widths)
+        self.add(&format!(r#"<w:tblLayout w:type="{algorithm}"/>"#))?;
+        if let Some(value) = geometry::render_margins(w, "tblCellMar", layout.margins) {
+            self.add(&value)?;
+        }
+        self.add("</w:tblPr>")?;
+        self.add(&grid::render(&layout.widths, columns, w)?)
     }
 
     fn row(&mut self, layout: &TableLayout, index: u32) -> Result<()> {
@@ -169,11 +155,12 @@ impl Writer {
         Ok(())
     }
 
-    fn cell(&mut self, slot: Slot<'_>, row: u32, width: Option<u32>, depth: u8) -> Result<()> {
+    fn cell(&mut self, slot: Slot<'_>, row: u32, depth: u8) -> Result<()> {
         let span = slot.cell.column_span;
         let style = slot.style;
         self.add("<w:tc>")?;
-        if width.is_some()
+        if style.preferred_width.is_some()
+            || style.margins.iter().any(Option::is_some)
             || span > 1
             || slot.first != slot.last
             || style.borders.iter().any(Option::is_some)
@@ -185,8 +172,8 @@ impl Writer {
             )
         {
             self.add("<w:tcPr>")?;
-            if let Some(n) = width {
-                self.add(&format!(r#"<w:tcW w:w="{n}" w:type="dxa"/>"#))?;
+            if let Some(width) = style.preferred_width {
+                self.add(&geometry::render_width(self.class.word(), "tcW", width))?;
             }
             if span > 1 {
                 self.add(&format!(r#"<w:gridSpan w:val="{span}"/>"#))?;
@@ -243,6 +230,9 @@ impl Writer {
             self.add(&format!(
                 r#"<w:shd w:val="clear" w:fill="{r:02X}{g:02X}{b:02X}"/>"#
             ))?;
+        }
+        if let Some(value) = geometry::render_margins(self.class.word(), "tcMar", style.margins) {
+            self.add(&value)?;
         }
         let direction = match (self.class, style.direction) {
             (Conformance::Strict, CellDirection::TopToBottom) => Some("rl"),

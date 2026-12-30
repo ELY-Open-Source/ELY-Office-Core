@@ -1,4 +1,5 @@
 //! ECMA-376-1 §17.4. A stored cell owns the entire rectangle, including vertical continuations.
+mod geometry;
 mod grid;
 mod look;
 mod properties;
@@ -15,7 +16,6 @@ use roxmltree::Node;
 
 use super::sections::one;
 use crate::{Conformance, Error, MAX_EXPANDED_BYTES, Result, xml};
-use grid::Grid;
 use properties::{Defaults, Merge, Piece, container};
 pub(super) use styles::Styles;
 pub(super) use update::update;
@@ -65,9 +65,15 @@ impl Reader<'_, '_, '_> {
         let mut builder = Builder {
             layout: TableLayout {
                 fixed: defaults.fixed,
+                preferred_width: pr
+                    .map(|n| geometry::width(n, w, "tblW"))
+                    .transpose()?
+                    .flatten(),
+                margins: defaults.rules.margins,
+                floating: pr.map(|n| geometry::floating(n, w)).transpose()?.flatten(),
+                widths: grid::read(node, w, columns, &mut self.remaining)?,
                 ..TableLayout::default()
             },
-            grid: Grid::read(node, pr, w, columns)?,
             cells: Vec::new(),
             active: BTreeMap::new(),
             defaults,
@@ -75,7 +81,7 @@ impl Reader<'_, '_, '_> {
         for (index, row) in rows().enumerate() {
             builder.row(self, row, index as u32, depth)?;
         }
-        builder.finish(self, height, columns)
+        builder.finish(height, columns)
     }
 
     fn content(
@@ -158,7 +164,6 @@ struct Anchor {
 struct Builder {
     layout: TableLayout,
     defaults: Defaults,
-    grid: Grid,
     cells: Vec<Anchor>,
     active: BTreeMap<u32, usize>,
 }
@@ -169,7 +174,7 @@ impl Builder {
         container(row, w, &["trPr", "tc"])?;
         let look = &self.defaults.rules.look;
         let mask = look.row(index, look::mask(one(row, w, "trPr")?, w)?);
-        let (inherited, vertical) = self.defaults.rules.row(row, w, mask)?;
+        let (inherited, vertical, margins) = self.defaults.rules.row(row, w, mask)?;
         let (layout, header) = properties::row(row, w, inherited)?;
         if header {
             if self.layout.header_rows != index {
@@ -190,12 +195,14 @@ impl Builder {
                 reader.class,
                 index,
                 next,
-                (mask, vertical),
+                (mask, vertical, margins),
                 reader.styles.theme(),
             )?;
             let span = piece.cell.column_span;
-            self.grid.record(next, span, piece.width)?;
             next = next.checked_add(span).ok_or(Error::Limit)?;
+            if next > self.defaults.rules.look.columns {
+                return Err(Error::Unsupported);
+            }
             piece.cell.text = reader.content(node, &mut piece, depth, &self.defaults.rules)?;
             if piece.horizontal == Merge::Continue {
                 let head = pending.as_mut().ok_or(Error::InvalidPackage)?;
@@ -212,7 +219,7 @@ impl Builder {
         } else {
             return Err(Error::InvalidPackage);
         }
-        if next != self.grid.columns {
+        if next != self.defaults.rules.look.columns {
             return Err(Error::Unsupported);
         }
         Ok(())
@@ -253,9 +260,7 @@ impl Builder {
         Ok(())
     }
 
-    fn finish(mut self, reader: &mut Reader, rows: u32, columns: u32) -> Result<Table> {
-        self.layout.widths = self.grid.finish()?;
-        reader.charge(self.layout.widths.len() * size_of::<u32>())?;
+    fn finish(mut self, rows: u32, columns: u32) -> Result<Table> {
         let mut table = Table::new(rows, columns)?;
         // Reverse order avoids revisiting every earlier merged anchor in Table::set.
         for Anchor {

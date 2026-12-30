@@ -1,7 +1,15 @@
+#[path = "paginate/anchors.rs"]
+mod anchors;
 #[path = "paginate/compatibility.rs"]
 mod compatibility;
 #[path = "paginate/metrics.rs"]
 mod metrics;
+#[path = "paginate/notes.rs"]
+mod notes;
+#[path = "paginate/sections.rs"]
+mod sections;
+#[path = "paginate/tables.rs"]
+mod tables;
 
 use std::num::NonZeroU32;
 

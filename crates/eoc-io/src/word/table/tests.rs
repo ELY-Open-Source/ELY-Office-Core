@@ -1,6 +1,6 @@
 use super::*;
 use Conformance::{Strict, Transitional};
-use eoc_model::{Alignment, BorderStyle, CellBorder, VerticalAlign};
+use eoc_model::{Alignment, BorderStyle, CellBorder, PreferredWidth, VerticalAlign};
 
 const CLASSES: [Conformance; 2] = [Strict, Transitional];
 
@@ -57,6 +57,11 @@ fn fixed_contract_grid_preserves_header_body_and_nonbreaking_row_dimensions() ->
         assert!(layout.fixed);
         assert_eq!(layout.header_rows, 1);
         assert_eq!(layout.widths, [1440, 7920]);
+        assert_eq!(layout.preferred_width, Some(PreferredWidth::Twips(9360)));
+        assert_eq!(
+            layout.cells[&(44, 0)].preferred_width,
+            Some(PreferredWidth::Twips(1440))
+        );
         assert_eq!(layout.rows.len(), 45);
         assert!(
             layout
@@ -96,6 +101,8 @@ fn merged_rectangles_keep_ordered_nested_blocks_outer_edges_and_editable_split_c
     layout.cells.insert(
         (0, 0),
         CellLayout {
+            preferred_width: None,
+            margins: [None; 4],
             format: eoc_model::Format {
                 bold: Some(true),
                 ..eoc_model::Format::default()
@@ -202,7 +209,16 @@ fn inferred_grids_read_without_properties_and_legacy_horizontal_groups_normalize
             class,
         );
         let table = decode(&inferred, class)?;
-        assert_eq!(table.document_layout().unwrap().widths, [1440, 720]);
+        let layout = table.document_layout().unwrap();
+        assert!(layout.widths.is_empty());
+        assert_eq!(
+            layout.cells[&(0, 0)].preferred_width,
+            Some(PreferredWidth::Twips(1440))
+        );
+        assert_eq!(
+            layout.cells[&(0, 1)].preferred_width,
+            Some(PreferredWidth::Twips(720))
+        );
         assert_eq!(table.cells().count(), 0);
         assert_eq!(decode(&write(&table, class)?, class)?, table);
     }
@@ -298,8 +314,8 @@ fn unmodelled_content_returns_the_original_to_the_parent_without_charging_the_bu
         r#"<w:tr><w:tc><w:tcPr><w:shd w:val="clear" w:themeFill="accent2"/></w:tcPr><w:p/></w:tc></w:tr>"#,
         r#"<w:tr><w:tc><w:tcPr><w:tcBorders><w:top w:val="single" w:sz="8" w:color="auto"/></w:tcBorders></w:tcPr><w:p/></w:tc></w:tr>"#,
         r#"<w:tr><w:tc><w:p/></w:tc></w:tr><w:tr><w:trPr><w:tblHeader/></w:trPr><w:tc><w:p/></w:tc></w:tr>"#,
-        r#"<w:tblGrid><w:gridCol w:w="100"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="200"/></w:tcPr><w:p/></w:tc></w:tr>"#,
-        r#"<w:tr><w:tc><w:tcPr><w:tcW w:type="pct" w:w="50%"/></w:tcPr><w:p/></w:tc></w:tr>"#,
+        r#"<w:tblGrid><w:gridCol w:w="100"/><w:gridCol/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="200"/></w:tcPr><w:p/></w:tc></w:tr>"#,
+        r#"<w:tr><w:tc><w:tcPr><w:tcW w:type="pct" w:w="50.0000001%"/></w:tcPr><w:p/></w:tc></w:tr>"#,
         r#"<w:tr><w:tc xmlns:x="urn:x" x:k="1"><w:p/></w:tc></w:tr>"#,
         continuation,
     ];

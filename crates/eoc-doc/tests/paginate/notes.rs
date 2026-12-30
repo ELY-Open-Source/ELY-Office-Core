@@ -1,0 +1,417 @@
+use super::*;
+use eoc_model::{EndnotePosition, FootnotePosition, Note, NoteNumbering, NoteRestart};
+
+fn reference(byte: usize, text: &str, footnote: bool, custom: Option<&str>) -> TextReference {
+    let note = Note {
+        citation: custom.map(str::to_owned),
+        body: text.to_owned(),
+    };
+    TextReference {
+        bytes: byte..byte,
+        kind: if footnote {
+            ReferenceKind::Footnote(note)
+        } else {
+            ReferenceKind::Endnote(note)
+        },
+    }
+}
+
+fn foot(byte: usize, text: &str) -> TextReference {
+    reference(byte, text, true, None)
+}
+
+fn end(byte: usize, text: &str) -> TextReference {
+    reference(byte, text, false, None)
+}
+
+fn attach(model: &mut Model, id: ObjectId, references: Vec<TextReference>) -> Result<()> {
+    let mut props = model.paragraph_properties(id)?.clone();
+    props.references = references;
+    model.set_paragraph_properties(id, props)?;
+    Ok(())
+}
+
+fn pages(model: Model) -> Result<Vec<OutputPage>> {
+    paginate(&Document::new(model)?.snapshot()?, &mut fonts(), &options())
+}
+
+fn rows(page: &OutputPage) -> Vec<&str> {
+    page.lines
+        .iter()
+        .map(|line| &line.text[line.line.bytes.clone()])
+        .collect()
+}
+
+#[test]
+fn generated_citations_keep_source_bytes_and_reserve_space_above_the_footer() -> Result<()> {
+    let mut model = Model::default();
+    let p = paragraph(&mut model, "A中B", section(5, 3000))?;
+    attach(
+        &mut model,
+        p,
+        vec![
+            foot(1, "F"),
+            reference(4, "G", true, Some("*")),
+            foot(5, "H"),
+        ],
+    )?;
+    let snapshot = Document::new(model)?.snapshot()?;
+    let output = paginate(&snapshot, &mut fonts(), &options())?;
+    assert_eq!(output.len(), 1);
+    let page = &output[0];
+    assert_eq!(
+        rows(page),
+        ["A", "1", "中", "*", "B", "2", "1 F", "* G", "2 H"]
+    );
+    mapping(&output, p, "A中B");
+    let ranges: Vec<_> = page.lines.iter().filter_map(|l| l.source.clone()).collect();
+    assert_eq!(ranges, [0..1, 1..4, 4..5]);
+    let marker = &page.lines[1];
+    assert!(marker.line.clusters[0].size_emu < page.lines[0].line.clusters[0].size_emu);
+    assert_eq!(marker.baseline, page.lines[0].baseline);
+    let rule = &page.rects[0];
+    assert_eq!(rule.x, MARGIN);
+    assert_eq!(rule.width, 1000 * EMU_PER_TWIP);
+    assert!(rule.y >= marker.baseline - marker.line.ascent + marker.line.thickness);
+    let last = page.lines.last().unwrap();
+    assert_eq!(
+        last.baseline - last.line.ascent + last.line.thickness,
+        page.height - MARGIN
+    );
+    assert_eq!(
+        snapshot.model().paragraph_properties(p)?.references.len(),
+        3
+    );
+    Ok(())
+}
+
+#[test]
+fn page_restart_updates_display_length_without_moving_manual_breaks_or_source_bytes() -> Result<()>
+{
+    let mut model = Model::default();
+    let mut settings = WordSettings::default();
+    settings.notes.footnotes.start = Some(9);
+    model.set_word_settings(settings)?;
+    let mut paper = section(5, 3000);
+    paper.notes.footnotes.restart = Some(NoteRestart::EachPage);
+    let p = paragraph(&mut model, "A\nB\nC", paper)?;
+    let mut props = model.paragraph_properties(p)?.clone();
+    props.breaks = vec![(1, Break::Page), (3, Break::Page)];
+    props.references = vec![foot(1, "D"), foot(3, "E"), foot(5, "F")];
+    model.set_paragraph_properties(p, props)?;
+    let output = pages(model)?;
+    assert_eq!(output.len(), 3);
+    assert_eq!(rows(&output[0]), ["A", "9", "\n", "9 D"]);
+    assert_eq!(rows(&output[1]), ["B", "9", "\n", "9 E"]);
+    assert_eq!(rows(&output[2]), ["C", "9", "9 F"]);
+    mapping(&output, p, "A\nB\nC");
+    Ok(())
+}
+
+#[test]
+fn a_reference_moves_with_its_first_note_line_without_consuming_a_number_on_retry() -> Result<()> {
+    let mut model = Model::default();
+    paragraph(&mut model, "A", section(2, 2400))?;
+    let p = model.insert(Object::Paragraph("B".into()))?;
+    attach(&mut model, p, vec![foot(1, "F")])?;
+    let output = pages(model)?;
+    assert_eq!(output.len(), 2);
+    assert_eq!(rows(&output[0]), ["A"]);
+    assert_eq!(rows(&output[1]), ["B", "1", "1 F"]);
+    assert!(output[0].rects.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_multiline_note_continues_without_repeating_the_number_even_on_one_line_pages() -> Result<()> {
+    for count in [1, 2, 3] {
+        let mut model = Model::default();
+        let p = paragraph(&mut model, "A", section(count, 2400))?;
+        attach(&mut model, p, vec![foot(1, "B\nC\nD\nE\nF\nG\nH")])?;
+        let output = pages(model)?;
+        assert_eq!(printed(&output, p), "A11 B\nC\nD\nE\nF\nG\nH");
+        assert_eq!(output.len(), 8_usize.div_ceil(count as usize));
+        let first = usize::from(count == 1);
+        for (index, page) in output.iter().enumerate() {
+            assert!(!page.lines.is_empty());
+            if index < first {
+                assert!(page.rects.is_empty());
+                continue;
+            }
+            let width = if index == first { 800 } else { 2400 };
+            assert_eq!(page.rects.len(), 1);
+            assert_eq!(page.rects[0].width, width * EMU_PER_TWIP);
+            assert!(page.lines.iter().all(|line| {
+                let y = line.baseline - line.line.ascent;
+                y >= MARGIN && y + line.line.thickness <= page.height - MARGIN
+            }));
+        }
+    }
+    Ok(())
+}
+
+fn columns() -> Section {
+    let mut paper = section(6, 3000);
+    paper.columns = vec![
+        Column {
+            width: 1400,
+            gap_after: 200,
+        },
+        Column {
+            width: 1400,
+            gap_after: 0,
+        },
+    ];
+    paper
+}
+
+#[test]
+fn column_breaks_keep_the_page_counter_and_allow_a_shared_full_width_note_area() -> Result<()> {
+    for shared in [false, true] {
+        let mut model = Model::default();
+        let mut settings = WordSettings::default();
+        settings
+            .compatibility
+            .insert("noColumnBalance".into(), true);
+        model.set_word_settings(settings)?;
+        let mut paper = columns();
+        paper.notes.footnotes.restart = Some(NoteRestart::EachPage);
+        paper.notes.footnote_columns = shared.then_some(1);
+        let p = paragraph(&mut model, "A\nB", paper)?;
+        let mut props = model.paragraph_properties(p)?.clone();
+        props.breaks = vec![(1, Break::Column)];
+        props.references = vec![foot(1, "F"), foot(3, "G")];
+        model.set_paragraph_properties(p, props)?;
+        let output = pages(model)?;
+        assert_eq!(output.len(), 1);
+        let page = &output[0];
+        let row = |value: &str| {
+            page.lines
+                .iter()
+                .find(|line| &line.text[line.line.bytes.clone()] == value)
+                .unwrap()
+        };
+        let f = row("1 F");
+        let g = row("2 G");
+        assert_eq!(f.x, MARGIN);
+        assert_eq!(row("B").x, MARGIN + 1600 * EMU_PER_TWIP);
+        if shared {
+            assert_eq!(page.rects.len(), 1);
+            assert_eq!(page.rects[0].width, 1000 * EMU_PER_TWIP);
+            assert_eq!(f.x, g.x);
+            assert_eq!(g.baseline - f.baseline, ROW);
+        } else {
+            assert_eq!(page.rects.len(), 2);
+            assert_eq!(g.x, row("B").x);
+            assert_eq!(g.baseline, f.baseline);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn explicit_footnote_columns_balance_independently_beneath_all_following_text() -> Result<()> {
+    let mut model = Model::default();
+    let mut paper = section(8, 3000);
+    paper.notes.footnote_columns = Some(2);
+    paper.notes.footnote_position = Some(FootnotePosition::BeneathText);
+    let p = paragraph(&mut model, "A", paper)?;
+    attach(&mut model, p, vec![foot(1, "F"), foot(1, "G")])?;
+    model.insert(Object::Paragraph("B".into()))?;
+    let output = pages(model)?;
+    assert_eq!(output.len(), 1);
+    let page = &output[0];
+    assert_eq!(page.rects.len(), 2);
+    assert_eq!(page.rects[0].y, MARGIN + 2 * ROW);
+    let notes: Vec<_> = page
+        .lines
+        .iter()
+        .filter(|line| matches!(line.text.as_ref(), "1 F" | "2 G"))
+        .collect();
+    assert_eq!(notes.len(), 2);
+    assert_eq!(notes[0].baseline, notes[1].baseline);
+    assert_eq!(notes[1].x - notes[0].x, 1500 * EMU_PER_TWIP);
+    Ok(())
+}
+
+#[test]
+fn shared_notes_leave_the_other_body_column_available_before_continuation() -> Result<()> {
+    let mut model = Model::default();
+    let mut settings = WordSettings::default();
+    settings
+        .compatibility
+        .insert("noColumnBalance".into(), true);
+    model.set_word_settings(settings)?;
+    let mut paper = columns();
+    paper.page.height = section(4, 3000).page.height;
+    paper.notes.footnote_columns = Some(1);
+    let p = paragraph(&mut model, "A\nB\nC\nD", paper)?;
+    let mut props = model.paragraph_properties(p)?.clone();
+    props.breaks = vec![(3, Break::Column)];
+    props.references = vec![foot(3, "F\nG\nH")];
+    model.set_paragraph_properties(p, props)?;
+    let output = pages(model)?;
+    assert_eq!(output.len(), 2);
+    assert_eq!(
+        rows(&output[0]),
+        ["A\n", "B", "1", "\n", "C\n", "D", "1 F\n", "G\n"]
+    );
+    assert_eq!(rows(&output[1]), ["H"]);
+    assert_eq!(output[1].rects[0].width, 3000 * EMU_PER_TWIP);
+    assert_eq!(output[0].lines[4].x, MARGIN + 1600 * EMU_PER_TWIP);
+    Ok(())
+}
+
+#[test]
+fn beneath_text_respects_the_final_vertical_alignment_of_the_reference() -> Result<()> {
+    for alignment in [
+        eoc_model::PageAlignment::Center,
+        eoc_model::PageAlignment::Bottom,
+    ] {
+        let mut model = Model::default();
+        let mut paper = section(8, 3000);
+        paper.notes.footnote_position = Some(FootnotePosition::BeneathText);
+        paper.vertical_alignment = alignment;
+        let p = paragraph(&mut model, "A", paper)?;
+        attach(&mut model, p, vec![foot(1, "F")])?;
+        let output = pages(model)?;
+        let page = &output[0];
+        let body = &page.lines[0];
+        assert!(body.baseline > MARGIN + ASCENT);
+        assert_eq!(
+            page.rects[0].y,
+            body.baseline - body.line.ascent + body.line.thickness
+        );
+        assert!(page.lines[2].baseline > page.rects[0].y);
+    }
+    Ok(())
+}
+
+#[test]
+fn balanced_body_columns_use_the_same_footnote_bottom_on_the_last_page() -> Result<()> {
+    let mut model = Model::default();
+    let p = paragraph(&mut model, "A\nB", columns())?;
+    let mut props = model.paragraph_properties(p)?.clone();
+    props.breaks = vec![(1, Break::Column)];
+    props.references = vec![foot(1, "F"), foot(3, "G")];
+    model.set_paragraph_properties(p, props)?;
+    let output = pages(model)?;
+    assert_eq!(output.len(), 1);
+    let rules = &output[0].rects;
+    assert_eq!(rules.len(), 2);
+    assert_eq!(rules[0].y, rules[1].y);
+    assert!(rules[0].y >= MARGIN + ROW);
+    Ok(())
+}
+
+#[test]
+fn a_continuation_in_an_unequal_column_reflows_only_the_unprinted_suffix() -> Result<()> {
+    let mut model = Model::default();
+    let mut settings = WordSettings::default();
+    settings
+        .compatibility
+        .insert("noColumnBalance".into(), true);
+    model.set_word_settings(settings)?;
+    let mut paper = section(2, 3000);
+    paper.columns = vec![
+        Column {
+            width: 800,
+            gap_after: 200,
+        },
+        Column {
+            width: 2000,
+            gap_after: 0,
+        },
+    ];
+    let body = "A B C D E F G H I J K L M N O P Q R S T";
+    let p = paragraph(&mut model, "A", paper)?;
+    attach(&mut model, p, vec![foot(1, body)])?;
+    let output = pages(model)?;
+    assert_eq!(printed(&output, p), format!("A11 {body}"));
+    assert_eq!(output[0].rects.len(), 2);
+    assert_eq!(output[0].rects[1].width, 2000 * EMU_PER_TWIP);
+    let second = output[0]
+        .lines
+        .iter()
+        .find(|line| line.x == MARGIN + 1000 * EMU_PER_TWIP)
+        .unwrap();
+    assert!(second.line.advance > 800 * EMU_PER_TWIP);
+    let mut end = 0;
+    for line in output
+        .iter()
+        .flat_map(|page| &page.lines)
+        .filter(|l| l.text.ends_with(body))
+    {
+        assert_eq!(line.line.bytes.start, end);
+        end = line.line.bytes.end;
+    }
+    assert_eq!(end, body.len() + 2);
+    Ok(())
+}
+
+#[test]
+fn a_note_row_taller_than_a_blank_page_fails_at_its_reference() -> Result<()> {
+    let mut model = Model::default();
+    let mut settings = WordSettings::default();
+    settings.default_format.font_size_hundredths_pt = NonZeroU32::new(3600);
+    model.set_word_settings(settings)?;
+    let p = paragraph(&mut model, "A", section(1, 3000))?;
+    let mut props = model.paragraph_properties(p)?.clone();
+    props.flow.line = Some(LineSpacing::Exact(ROW_TWIPS));
+    props.references = vec![foot(1, "F")];
+    model.set_paragraph_properties(p, props)?;
+    assert!(matches!(pages(model), Err(PaginationError::Overflow(id)) if id == p));
+    Ok(())
+}
+
+#[test]
+fn section_end_document_end_and_independent_numbering_resolve_at_their_own_boundaries() -> Result<()>
+{
+    let mut model = Model::default();
+    let mut settings = WordSettings::default();
+    settings.notes.endnotes = NoteNumbering {
+        format: Some(NumberFormat::LowerRoman),
+        start: Some(4),
+        restart: Some(NoteRestart::EachSection),
+    };
+    model.set_word_settings(settings)?;
+    let mut paper = section(8, 3000);
+    paper.notes.endnote_position = Some(EndnotePosition::SectionEnd);
+    paper.notes.footnote_position = Some(FootnotePosition::DocumentEnd);
+    let a = paragraph(&mut model, "A", paper)?;
+    attach(&mut model, a, vec![end(1, "E"), foot(1, "F")])?;
+    let b = paragraph(&mut model, "B", section(8, 3000))?;
+    attach(&mut model, b, vec![end(1, "G")])?;
+    model.insert(Object::Paragraph("C".into()))?;
+    let output = pages(model)?;
+    assert_eq!(output.len(), 2);
+    assert_eq!(rows(&output[0]), ["A", "iv1", "iv E"]);
+    assert_eq!(rows(&output[1]), ["B", "iv", "C", "1 F", "iv G"]);
+    Ok(())
+}
+
+#[test]
+fn endnotes_use_a_continuation_rule_and_first_section_suppression_is_document_wide() -> Result<()> {
+    for hidden in [true, false] {
+        let mut model = Model::default();
+        let mut paper = section(2, 2400);
+        paper.notes.suppress_endnotes = hidden;
+        let a = paragraph(&mut model, "A", paper)?;
+        attach(&mut model, a, vec![end(1, "C\nD\nE")])?;
+        let mut next = section(2, 2400);
+        next.notes.suppress_endnotes = !hidden;
+        let b = paragraph(&mut model, "B", next)?;
+        attach(&mut model, b, vec![end(1, "F")])?;
+        let output = pages(model)?;
+        if hidden {
+            assert_eq!(output.len(), 2);
+            assert_eq!(rows(&output[1]), ["B", "2"]);
+        } else {
+            assert_eq!(output.len(), 4);
+            assert_eq!(printed(&output, a), "A11 C\nD\nE");
+            assert_eq!(printed(&output, b), "B22 F");
+            assert_eq!(output[2].rects[0].width, 2400 * EMU_PER_TWIP);
+        }
+    }
+    Ok(())
+}

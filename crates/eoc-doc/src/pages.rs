@@ -147,6 +147,15 @@ pub fn page_text(
     paragraph: ObjectId,
     context: &PageContext<'_>,
 ) -> Result<PageText, FieldError> {
+    page_details(true, model, paragraph, context)
+}
+
+pub(super) fn page_details(
+    running: bool,
+    model: &Model,
+    paragraph: ObjectId,
+    context: &PageContext<'_>,
+) -> Result<PageText, FieldError> {
     let physical = context.physical;
     if physical == 0 || physical > context.total {
         return Err(ModelError::InvalidLocation.into());
@@ -197,6 +206,9 @@ pub fn page_text(
         header: String::new(),
         footer: String::new(),
     };
+    if !running {
+        return Ok(page);
+    }
     page.header = resolve(&sections, &page, context, |s| &s.header)?;
     page.footer = resolve(&sections, &page, context, |s| &s.footer)?;
     Ok(page)

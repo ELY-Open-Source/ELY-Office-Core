@@ -101,6 +101,7 @@ fn nested() -> Result<Table> {
             ),
         ]
         .into(),
+        ..TableLayout::default()
     })?;
     Ok(grid)
 }

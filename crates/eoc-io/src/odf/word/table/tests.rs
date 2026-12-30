@@ -295,6 +295,7 @@ fn formatted() -> Result<Table> {
                 (1, grid_with("2")?),
                 (2, grid_with("EOC")?),
             ],
+            ..CellLayout::default()
         },
     );
     layout.cells.insert(

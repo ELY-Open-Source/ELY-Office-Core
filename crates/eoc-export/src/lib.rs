@@ -16,6 +16,10 @@ pub use pdf::PdfError;
 #[derive(Debug)]
 pub enum OutputError {
     Pagination(PaginationError),
+    BodyOverflow {
+        physical: u32,
+        first: eoc_doc::BodyOverflow,
+    },
     InvalidRange,
     EmptySelection,
     Limit,
@@ -34,6 +38,7 @@ pub struct PageSelection {
     /// One-based physical pages. No ranges selects the whole document.
     pub ranges: Vec<RangeInclusive<u32>>,
     pub parity: PageParity,
+    pub allow_clipping: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -162,6 +167,21 @@ impl<'a> DocumentOutput<'a> {
                 PageParity::Odd => !n.is_multiple_of(2),
                 PageParity::Even => n.is_multiple_of(2),
             } {
+                if !selection.allow_clipping
+                    && let Some(first) = page.overflow.first()
+                {
+                    eprintln!(
+                        "stage=output revision={} physical={n} code=BodyOverflow object={:?} cause={:?} bytes={:?}",
+                        self.snapshot.version().revision,
+                        first.object,
+                        first.cause,
+                        first.bytes
+                    );
+                    return Err(OutputError::BodyOverflow {
+                        physical: n,
+                        first: first.clone(),
+                    });
+                }
                 pages.push(page);
             }
         }

@@ -73,13 +73,14 @@ fn adjacent(left: Node<'_, '_>, right: Node<'_, '_>, w: &str) -> bool {
     if !a.has_tag_name((w, "r")) || !b.has_tag_name((w, "r")) {
         return false;
     }
+    let gap = |n: Node<'_, '_>| whitespace(n) || super::last_rendered_page_break(n, w);
     let mut following = left.next_siblings().skip(1);
     if a == b {
-        return following.take_while(|n| *n != right).all(whitespace);
+        return following.take_while(|n| *n != right).all(gap);
     }
-    let property = |n: Node<'_, '_>| whitespace(n) || n.has_tag_name((w, "rPr"));
+    let property = |n: Node<'_, '_>| gap(n) || n.has_tag_name((w, "rPr"));
     a.parent_element() == b.parent_element()
-        && following.all(whitespace)
+        && following.all(gap)
         && right.prev_siblings().skip(1).all(property)
         && a.next_siblings()
             .skip(1)

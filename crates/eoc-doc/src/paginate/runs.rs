@@ -40,6 +40,9 @@ pub(super) struct Content {
     pub char_pitch: Option<i64>,
     pub hyphens: Vec<usize>,
     pub hyphens_missing: bool,
+    pub inline: Vec<(ObjectId, eoc_text::InlineBox)>,
+    pub note_marks: Vec<super::notes::Anchor>,
+    pub note_page: usize,
 }
 
 fn copy(
@@ -79,6 +82,9 @@ impl Content {
             char_pitch: None,
             hyphens: Vec::new(),
             hyphens_missing: false,
+            inline: Vec::new(),
+            note_marks: Vec::new(),
+            note_page: 0,
         }
     }
 

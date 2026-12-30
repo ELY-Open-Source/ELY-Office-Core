@@ -291,7 +291,9 @@ impl Transaction<'_> {
             }
         }
         next.push_str(&before[cursor..]);
+        let moved = self.0.rebased_pictures(target.object(), before, edits)?;
         if before == next
+            && moved.is_empty()
             && (splices.is_empty()
                 || (self.model().text_edits(target.object()).is_none()
                     && self.model().text_formats(target.object())?.is_empty()
@@ -345,6 +347,7 @@ impl Transaction<'_> {
                 .rev()
                 .fold(byte, |at, splice| splice.transform(at, affinity, false))
         })?;
+        self.0.move_pictures(moved)?;
         if self.0.fonts.contains_key(&key) {
             let old = target.text(self.0)?;
             let mut fonts = self.0.fonts.clone();

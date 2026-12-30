@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::{Drawing, EditTarget, Model, ModelError, Object, ObjectId, Shape, Transaction};
@@ -161,7 +162,208 @@ impl PictureLayout {
     }
 }
 
+fn assign_layers(
+    levels: &mut BTreeMap<ObjectId, u32>,
+    pending: &mut Vec<ObjectId>,
+    previous: Option<u32>,
+    limit: u64,
+) -> Result<(), ModelError> {
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let first = previous.map_or(0, |z| u64::from(z) + 1);
+    let available = limit.saturating_sub(first);
+    let count = pending.len() as u64;
+    if available < count {
+        let floor = u64::from(previous.unwrap_or_default());
+        let ceiling = limit.min(u64::from(u32::MAX));
+        if floor > ceiling {
+            return Err(ModelError::InvalidLocation);
+        }
+        // With no free integer levels, retain stable document order within equal levels.
+        for (index, id) in pending.drain(..).enumerate() {
+            let z = floor + (ceiling - floor) * (index as u64 + 1) / (count + 1);
+            levels.insert(id, z as u32);
+        }
+        return Ok(());
+    }
+    let step = (available / count).min(1024);
+    for (index, id) in pending.drain(..).enumerate() {
+        levels.insert(id, (first + (index as u64 + 1) * step - 1) as u32);
+    }
+    Ok(())
+}
+
 impl Model {
+    /// Resolve relativeHeight independently behind and in front of the text.
+    pub fn picture_layers(&self) -> Result<BTreeMap<ObjectId, u32>, ModelError> {
+        let mut levels = BTreeMap::new();
+        let mut previous = [None; 2];
+        let mut pending = [Vec::new(), Vec::new()];
+        for &id in self.order() {
+            let entry = self.entry(id)?;
+            let Object::Drawing(drawing) = entry.object.as_ref() else {
+                continue;
+            };
+            if !matches!(drawing.shape, Shape::Picture(_)) || self.slide_of(id)?.is_some() {
+                continue;
+            }
+            let mode = entry
+                .picture_layout
+                .as_ref()
+                .map_or_else(|| PictureLayout::for_drawing(drawing).wrap, |l| l.wrap);
+            if mode == WrapMode::Inline {
+                continue;
+            }
+            let group = usize::from(mode == WrapMode::Behind);
+            if let Some(level) = entry.picture_layer {
+                levels.insert(id, level);
+                assign_layers(
+                    &mut levels,
+                    &mut pending[group],
+                    previous[group],
+                    u64::from(level),
+                )?;
+                previous[group] = Some(level);
+            } else {
+                pending[group].push(id);
+            }
+        }
+        for (mut ids, last) in pending.into_iter().zip(previous) {
+            assign_layers(&mut levels, &mut ids, last, u64::from(u32::MAX) + 1)?;
+        }
+        Ok(levels)
+    }
+
+    pub fn picture_layer(&self, id: ObjectId) -> Result<Option<u32>, ModelError> {
+        Ok(self.entry(id)?.picture_layer)
+    }
+
+    pub fn set_picture_layer(&mut self, id: ObjectId, level: u32) -> Result<(), ModelError> {
+        let Object::Drawing(drawing) = self.object(id)? else {
+            return Err(ModelError::InvalidLocation);
+        };
+        if !matches!(drawing.shape, Shape::Picture(_))
+            || self.slide_of(id)?.is_some()
+            || self
+                .picture_layout(id)?
+                .unwrap_or(&PictureLayout::for_drawing(drawing))
+                .wrap
+                == WrapMode::Inline
+        {
+            return Err(ModelError::InvalidLocation);
+        }
+        self.check_edit_target(EditTarget::Object(id))?;
+        self.objects
+            .get_mut(&id)
+            .ok_or(ModelError::MissingObject(id))?
+            .picture_layer = Some(level);
+        Ok(())
+    }
+
+    pub(super) fn check_anchor_position(
+        &self,
+        owner: ObjectId,
+        byte: usize,
+    ) -> Result<(), ModelError> {
+        self.check_edit_target(EditTarget::Object(owner))?;
+        self.paragraph_properties(owner)?
+            .check_content(owner, &(byte..byte))
+    }
+
+    pub fn picture_anchor(&self, id: ObjectId) -> Result<Option<(ObjectId, usize)>, ModelError> {
+        Ok(self.entry(id)?.picture_anchor)
+    }
+
+    /// Keep the picture after its anchor paragraph in byte order when writing a Word story.
+    pub fn set_picture_anchor(
+        &mut self,
+        picture: ObjectId,
+        paragraph: ObjectId,
+        byte: usize,
+    ) -> Result<(), ModelError> {
+        if !matches!(
+            self.object(picture)?,
+            Object::Drawing(Drawing {
+                shape: Shape::Picture(_),
+                ..
+            })
+        ) || !matches!(self.object(paragraph)?, Object::Paragraph(text) if text.is_char_boundary(byte))
+            || self.slide_of(picture)?.is_some()
+            || self.slide_of(paragraph)?.is_some()
+        {
+            return Err(ModelError::InvalidLocation);
+        }
+        let old = self.picture_anchor(picture)?;
+        if old == Some((paragraph, byte)) {
+            return Ok(());
+        }
+        if let Some((owner, at)) = old {
+            if self
+                .picture_layout(picture)?
+                .is_some_and(|layout| layout.locked)
+            {
+                return Err(ModelError::InvalidLocation);
+            }
+            self.check_anchor_position(owner, at)?;
+        }
+        self.check_edit_target(EditTarget::Object(picture))?;
+        self.check_anchor_position(paragraph, byte)?;
+        self.objects
+            .get_mut(&picture)
+            .ok_or(ModelError::MissingObject(picture))?
+            .picture_anchor = Some((paragraph, byte));
+        if let Some((owner, _)) = old {
+            self.incoming.remove(&(owner, picture));
+        }
+        self.incoming.insert((paragraph, picture));
+        Ok(())
+    }
+
+    pub(super) fn rebased_pictures(
+        &self,
+        paragraph: ObjectId,
+        before: &str,
+        edits: &[(std::ops::Range<usize>, &str)],
+    ) -> Result<Vec<(ObjectId, usize)>, ModelError> {
+        let mut anchors = Vec::new();
+        if !matches!(self.object(paragraph)?, Object::Paragraph(_)) {
+            return Ok(anchors);
+        }
+        for id in self.dependents(paragraph)? {
+            if let Some((owner, at)) = self.picture_anchor(id)?
+                && owner == paragraph
+            {
+                anchors.push((id, at));
+            }
+        }
+        anchors.sort_unstable_by_key(|&(_, at)| at);
+        let mut map = crate::runs::map_edges(edits, before);
+        anchors.retain_mut(|(_, at)| {
+            let old = *at;
+            *at = map(old);
+            *at != old
+        });
+        Ok(anchors)
+    }
+
+    pub(super) fn move_pictures(
+        &mut self,
+        moved: Vec<(ObjectId, usize)>,
+    ) -> Result<(), ModelError> {
+        for (id, byte) in moved {
+            let anchor = self
+                .objects
+                .get_mut(&id)
+                .ok_or(ModelError::MissingObject(id))?
+                .picture_anchor
+                .as_mut()
+                .ok_or(ModelError::InvalidLocation)?;
+            anchor.1 = byte;
+        }
+        Ok(())
+    }
+
     pub fn picture_layout(&self, id: ObjectId) -> Result<Option<&PictureLayout>, ModelError> {
         Ok(self.entry(id)?.picture_layout.as_deref())
     }
@@ -176,15 +378,32 @@ impl Model {
         };
         layout.validate(drawing)?;
         self.check_edit_target(EditTarget::Object(id))?;
-        self.objects
+        let entry = self
+            .objects
             .get_mut(&id)
-            .ok_or(ModelError::MissingObject(id))?
-            .picture_layout = Some(Arc::new(layout));
+            .ok_or(ModelError::MissingObject(id))?;
+        if layout.wrap == WrapMode::Inline {
+            entry.picture_layer = None;
+        }
+        entry.picture_layout = Some(Arc::new(layout));
         Ok(())
     }
 }
 
 impl Transaction<'_> {
+    pub fn set_picture_layer(&mut self, picture: ObjectId, level: u32) -> Result<(), ModelError> {
+        self.0.set_picture_layer(picture, level)
+    }
+
+    pub fn set_picture_anchor(
+        &mut self,
+        picture: ObjectId,
+        paragraph: ObjectId,
+        byte: usize,
+    ) -> Result<(), ModelError> {
+        self.0.set_picture_anchor(picture, paragraph, byte)
+    }
+
     pub fn set_picture_layout(
         &mut self,
         id: ObjectId,

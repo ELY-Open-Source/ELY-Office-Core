@@ -470,6 +470,14 @@ fn the_last_hyphenated_word_or_line_moves_across_pages_and_columns_as_specified(
             paragraph(&mut model, "B", paper)?;
             let text = if columns { "A A\u{ad}AA" } else { "A AAA" };
             let id = model.insert(Object::Paragraph(text.into()))?;
+            properties(
+                &mut model,
+                id,
+                ParagraphFlow {
+                    widow_control: Some(false),
+                    ..ParagraphFlow::default()
+                },
+            )?;
             let mut opts = options();
             if !columns {
                 opts.hyphens.insert(id, vec![3]);

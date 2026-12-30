@@ -72,6 +72,7 @@ pub(in crate::word) fn read_settings(
         Ok::<(), Error>(())
     };
     let mut settings = WordSettings {
+        notes: super::notes::read(root, w)?,
         theme_language: language("val"),
         theme_asian_language: language("eastAsia"),
         theme_complex_language: language("bidi"),

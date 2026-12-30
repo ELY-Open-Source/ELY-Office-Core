@@ -1,5 +1,5 @@
 //! Preserve the table's style binding and rewrite only direct cell properties that changed.
-use super::{Conformance, Error, Result, Styles, Table, grid, one, xml};
+use super::{Conformance, Error, Result, Styles, Table, geometry, grid, one, xml};
 use crate::word;
 use crate::xml::Edits;
 use eoc_model::{
@@ -59,15 +59,15 @@ fn patch(
     let new = after.document_layout().unwrap_or(&blank);
     if before.rows() != after.rows()
         || before.columns() != after.columns()
-        || old.widths != new.widths
-        || old.fixed != new.fixed
         || old.header_rows != new.header_rows
         || old.rows != new.rows
     {
         return Err(Error::Unrepresentable);
     }
+    table_properties(node, w, before.columns(), old, new, edits)?;
     let empty = Cell::default();
     let normal = CellLayout::default();
+    let mut vertical = std::collections::BTreeMap::new();
     for (r, row) in xml::children(node)
         .filter(|n| n.has_tag_name((w, "tr")))
         .enumerate()
@@ -84,6 +84,11 @@ fn patch(
                         && n.attribute((w, "val")) != Some("restart")
                 })
             }) {
+                if let Some(&(end, a, b)) = vertical.get(&at.1)
+                    && at.0 < end
+                {
+                    decoration(tc, w, a, b, edits)?;
+                }
                 continue;
             }
             let first = before.cell(at.0, at.1).unwrap_or(&empty);
@@ -99,8 +104,17 @@ fn patch(
             if first == last && a == b {
                 continue;
             }
-            if a != b && (first.row_span > 1 || first.column_span != span) {
+            if a != b && first.column_span != span {
                 return Err(Error::Unrepresentable);
+            }
+            if a != b && first.row_span > 1 {
+                let mut adjusted = a.clone();
+                adjusted.preferred_width = b.preferred_width;
+                adjusted.margins = b.margins;
+                if &adjusted != b {
+                    return Err(Error::Unrepresentable);
+                }
+                vertical.insert(at.1, (at.0 + first.row_span, a, b));
             }
             decoration(tc, w, a, b, edits)?;
             let mut source = first.text.split('\n');
@@ -143,6 +157,154 @@ fn insert_first(parent: Node<'_, '_>, text: String, edits: &mut Edits) -> Result
 }
 
 type Change<'a> = (&'a str, Option<String>);
+
+fn table_properties(
+    node: Node<'_, '_>,
+    w: &str,
+    columns: u32,
+    old: &TableLayout,
+    new: &TableLayout,
+    edits: &mut Edits,
+) -> Result<()> {
+    let pr = one(node, w, "tblPr")?;
+    let mut changes = Vec::new();
+    let position = |mut value: eoc_model::FloatingTable| {
+        value.allow_overlap = true;
+        value
+    };
+    if old.floating.map(position) != new.floating.map(position) {
+        changes.push((
+            "tblpPr",
+            new.floating
+                .map(|floating| geometry::render_position(w, floating))
+                .transpose()?,
+        ));
+    }
+    if old.floating.map(|p| p.allow_overlap) != new.floating.map(|p| p.allow_overlap) {
+        let specified = pr
+            .map(|n| one(n, w, "tblOverlap"))
+            .transpose()?
+            .flatten()
+            .is_some();
+        if specified || new.floating.is_some_and(|p| !p.allow_overlap) {
+            changes.push((
+                "tblOverlap",
+                new.floating
+                    .map(|p| geometry::render_overlap(w, p.allow_overlap)),
+            ));
+        }
+    }
+    if old.preferred_width != new.preferred_width {
+        changes.push((
+            "tblW",
+            new.preferred_width
+                .map(|n| geometry::render_width(w, "tblW", n)),
+        ));
+    }
+    if old.fixed != new.fixed {
+        let kind = if new.fixed { "fixed" } else { "autofit" };
+        changes.push((
+            "tblLayout",
+            Some(format!(r#"<w:tblLayout xmlns:w="{w}" w:type="{kind}"/>"#)),
+        ));
+    }
+    if old.margins != new.margins {
+        changes.push((
+            "tblCellMar",
+            margin_change(pr, w, "tblCellMar", old.margins, new.margins)?,
+        ));
+    }
+    apply(
+        node,
+        w,
+        "tblPr",
+        &[
+            "tblStyle",
+            "tblpPr",
+            "tblOverlap",
+            "tblStyleRowBandSize",
+            "tblStyleColBandSize",
+            "tblW",
+            "tblBorders",
+            "shd",
+            "tblLayout",
+            "tblCellMar",
+            "tblLook",
+        ],
+        changes,
+        edits,
+    )?;
+    if old.widths != new.widths {
+        if let Some(grid) = one(node, w, "tblGrid")? {
+            let cols = || xml::children(grid).filter(Node::is_element);
+            if cols().count() == columns as usize {
+                for (i, col) in cols().enumerate() {
+                    let old = old.widths.get(i).copied().unwrap_or_default();
+                    let new = new.widths.get(i).copied().unwrap_or_default();
+                    if old != new {
+                        let attr = if new == 0 {
+                            String::new()
+                        } else {
+                            format!(r#" w:w="{new}""#)
+                        };
+                        edits.replace(col.range(), format!(r#"<w:gridCol xmlns:w="{w}"{attr}/>"#));
+                    }
+                }
+            } else {
+                edits.replace(grid.range(), grid::render(&new.widths, columns, w)?);
+            }
+        } else {
+            let first = xml::children(node)
+                .find(|n| n.has_tag_name((w, "tr")))
+                .ok_or(Error::InvalidPackage)?;
+            let at = first.range().start;
+            edits.replace(at..at, grid::render(&new.widths, columns, w)?);
+        }
+    }
+    Ok(())
+}
+
+fn margin_change(
+    pr: Option<Node<'_, '_>>,
+    w: &str,
+    key: &str,
+    a: geometry::Margins,
+    b: geometry::Margins,
+) -> Result<Option<String>> {
+    let mut changed = [None; 4];
+    let mut sides = Vec::new();
+    let node = pr.map(|n| one(n, w, key)).transpose()?.flatten();
+    for (index, mut name) in geometry::SIDES {
+        if a[index] == b[index] {
+            continue;
+        }
+        if let Some(node) = node
+            && matches!(index, 1 | 3)
+        {
+            let legacy = if index == 1 { "right" } else { "left" };
+            if one(node, w, legacy)?.is_some() {
+                name = legacy;
+            }
+        }
+        changed[index] = b[index];
+        let value =
+            b[index].map(|n| geometry::render_width(w, name, eoc_model::PreferredWidth::Twips(n)));
+        sides.push((name, value));
+    }
+    if let (Some(pr), Some(node)) = (pr, node) {
+        let mut inner = Edits::default();
+        apply(
+            pr,
+            w,
+            key,
+            &["top", "start", "left", "bottom", "end", "right"],
+            sides,
+            &mut inner,
+        )?;
+        return Ok(Some(inner.apply_node(node)?));
+    }
+    Ok(geometry::render_margins(w, key, changed))
+}
 
 fn apply(
     parent: Node<'_, '_>,
@@ -277,6 +439,13 @@ fn decoration(
     edits: &mut Edits,
 ) -> Result<()> {
     let mut changes = Vec::new();
+    if a.preferred_width != b.preferred_width {
+        changes.push((
+            "tcW",
+            b.preferred_width
+                .map(|n| geometry::render_width(w, "tcW", n)),
+        ));
+    }
     if a.borders != b.borders {
         let mut sides = Vec::new();
         let pr = one(tc, w, "tcPr")?;
@@ -340,6 +509,12 @@ fn decoration(
         };
         changes.push(("shd", Some(value)));
     }
+    if a.margins != b.margins {
+        changes.push((
+            "tcMar",
+            margin_change(one(tc, w, "tcPr")?, w, "tcMar", a.margins, b.margins)?,
+        ));
+    }
     if a.direction != b.direction {
         let direction = match (w == Conformance::Transitional.word(), b.direction) {
             (true, CellDirection::TopToBottom) => Some("tbRl"),
@@ -376,6 +551,7 @@ fn decoration(
             "vMerge",
             "tcBorders",
             "shd",
+            "tcMar",
             "textDirection",
             "vAlign",
         ],

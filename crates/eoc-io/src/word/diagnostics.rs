@@ -275,7 +275,7 @@ impl<'a> Index<'a> {
                 })
             {
                 self.report(model, DiagnosticKind::UnsupportedObject, node, Some(id))?;
-            } else if unsupported(node, w) {
+            } else if unsupported(node, w) && !super::sections::footnote_columns(node, w) {
                 if fields
                     && node.tag_name().namespace() == Some(w)
                     && matches!(node.tag_name().name(), "fldSimple" | "fldChar")

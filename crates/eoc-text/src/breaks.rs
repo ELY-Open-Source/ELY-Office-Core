@@ -190,6 +190,7 @@ fn rules(
             allowed = byte == end;
         }
         let hint = hints.get(rules.len()).copied().unwrap_or_default();
+        let hyphen = hyphen && !hint.inline;
         let width = if single && !unit.ruby {
             width(ch)
         } else {

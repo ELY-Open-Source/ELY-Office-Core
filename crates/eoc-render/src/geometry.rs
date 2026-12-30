@@ -169,13 +169,13 @@ impl Rect {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Rotation {
+pub struct Rotation {
     sin: f64,
     cos: f64,
 }
 
 impl Rotation {
-    pub(crate) fn new(angle: i32) -> Self {
+    pub fn new(angle: i32) -> Self {
         const QUARTER: i32 = 90 * 60_000;
         let (sin, cos) = match angle.rem_euclid(4 * QUARTER) {
             0 => (0., 1.),
@@ -187,7 +187,7 @@ impl Rotation {
         Self { sin, cos }
     }
 
-    pub(crate) fn apply(self, x: f64, y: f64, cx: f64, cy: f64) -> (f64, f64) {
+    pub fn apply(self, x: f64, y: f64, cx: f64, cy: f64) -> (f64, f64) {
         if self.cos == 1. && self.sin == 0. {
             return (x, y);
         }

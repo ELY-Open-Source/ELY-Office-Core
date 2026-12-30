@@ -64,12 +64,16 @@ mod word_merge;
 mod word_numbering;
 #[path = "inputs/word_order.rs"]
 mod word_order;
+#[path = "inputs/word_page_settings.rs"]
+mod word_page_settings;
 #[path = "inputs/word_policy.rs"]
 mod word_policy;
 #[path = "inputs/word_scripts.rs"]
 mod word_scripts;
 #[path = "inputs/word_settings.rs"]
 mod word_settings;
+#[path = "inputs/word_table_geometry.rs"]
+mod word_table_geometry;
 #[path = "inputs/word_table_styles.rs"]
 mod word_table_styles;
 

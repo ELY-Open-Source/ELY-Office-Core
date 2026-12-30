@@ -6,6 +6,7 @@ use eoc_model::{
 };
 use roxmltree::Node;
 
+use super::geometry::{self, Margins};
 use super::look::{self, Look};
 use super::properties::{self, leaf};
 use super::{Conformance, Error, Reader, Result, Table, xml};
@@ -101,10 +102,12 @@ impl<'a, 'i> Styles<'a, 'i> {
         let mut result = Rules {
             look: Look::read(pr, w, rows, columns)?,
             layers: BTreeMap::new(),
+            margins: [None; 4],
         };
         for node in chain.into_iter().rev() {
             if let Some(pr) = one(node, w, "tblPr")? {
                 result.bands(pr, w)?;
+                geometry::margins(pr, self.class, "tblCellMar", &mut result.margins)?;
             }
             result.layers.entry(0).or_default().read(node, self)?;
             let mut seen = 0;
@@ -129,6 +132,7 @@ impl<'a, 'i> Styles<'a, 'i> {
         }
         if let Some(pr) = pr {
             result.bands(pr, w)?;
+            geometry::margins(pr, self.class, "tblCellMar", &mut result.margins)?;
         }
         Ok(result)
     }
@@ -193,6 +197,7 @@ impl Text {
 
 #[derive(Default)]
 struct Layer {
+    margins: Margins,
     decoration: Decoration,
     vertical: Option<VerticalAlign>,
     text: Text,
@@ -208,6 +213,7 @@ impl Layer {
                 .read(pr, styles.class, "tblBorders", styles.theme())?;
         }
         if let Some(pr) = one(node, w, "tcPr")? {
+            geometry::margins(pr, styles.class, "tcMar", &mut self.margins)?;
             self.decoration
                 .read(pr, styles.class, "tcBorders", styles.theme())?;
             self.vertical = properties::vertical(pr, w)?.or(self.vertical);
@@ -253,6 +259,7 @@ pub(super) fn run(pr: Node<'_, '_>, w: &str, theme: Option<&Theme>) -> Result<Fo
 
 pub(super) struct Rules {
     pub look: Look,
+    pub margins: Margins,
     layers: BTreeMap<u16, Layer>,
 }
 
@@ -293,11 +300,15 @@ impl Rules {
         node: Node<'_, '_>,
         w: &str,
         mask: u16,
-    ) -> Result<((RowLayout, bool), VerticalAlign)> {
+    ) -> Result<((RowLayout, bool), VerticalAlign, Margins)> {
         // MS-OI29500 §2.1.254: a conditional cell vAlign applies to the entire row.
         let mut active = mask;
         if self.layers.iter().any(|(&bit, layer)| {
-            bit != 0 && (layer.vertical.is_some() || layer.header.is_some() || layer.keep.is_some())
+            bit != 0
+                && (layer.vertical.is_some()
+                    || layer.header.is_some()
+                    || layer.keep.is_some()
+                    || layer.margins.iter().any(Option::is_some))
         }) {
             let mut column = 0u32;
             for cell in xml::children(node).filter(|n| n.has_tag_name((w, "tc"))) {
@@ -312,12 +323,14 @@ impl Rules {
         let mut row = RowLayout::default();
         let mut header = false;
         let mut vertical = VerticalAlign::Top;
+        let mut margins = [None; 4];
         for (_, layer) in self.layers(active) {
             header = layer.header.unwrap_or(header);
             row.keep_together = layer.keep.unwrap_or(row.keep_together);
             vertical = layer.vertical.unwrap_or(vertical);
+            geometry::inherit_margins(&mut margins, layer.margins);
         }
-        Ok(((row, header), vertical))
+        Ok(((row, header), vertical, margins))
     }
 
     pub fn cell(&self, mask: u16, row: u32, column: u32, end: u32) -> CellLayout {

@@ -100,6 +100,14 @@ impl Default for DrawingStyle {
 }
 
 impl DrawingStyle {
+    pub fn transform_only(&self) -> bool {
+        self.fill.is_none()
+            && self.stroke.is_none()
+            && self.shadow.is_none()
+            && self.clip.is_none()
+            && self.opacity == u8::MAX
+    }
+
     fn validate(&self) -> Result<(), ModelError> {
         if let Some(path) = &self.clip {
             path.validate()?;

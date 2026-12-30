@@ -1,5 +1,7 @@
 mod contour;
 mod intervals;
+mod transform;
+pub(crate) use transform::box_delta;
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -43,6 +45,7 @@ impl WrapRect {
 #[derive(Clone, Debug)]
 pub struct WrapContext<'a> {
     pub section: &'a Section,
+    pub style: Option<&'a eoc_model::DrawingStyle>,
     pub physical: u32,
     pub column: usize,
     /// Vertical bounds of the paragraph fragment on this page.
@@ -57,6 +60,7 @@ pub struct WrapContext<'a> {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PlacedPicture {
+    pub origin: (i64, i64),
     pub bounds: WrapRect,
     pub wrap: WrapMode,
     /// Inline metrics in EMU. All three are zero for floating pictures.
@@ -78,7 +82,7 @@ fn coordinate(value: i128) -> Result<i64, ModelError> {
     value.try_into().map_err(|_| ModelError::ResourceLimit)
 }
 
-fn position(
+pub(crate) fn position(
     reference: Range<i64>,
     offset: i64,
     size: i64,
@@ -149,6 +153,44 @@ fn avoid(
     Ok(rect)
 }
 
+impl PlacedPicture {
+    pub(crate) fn wrap_bottom(&self) -> i64 {
+        self.bounds
+            .bottom
+            .saturating_add(i64::from(self.distances[2]))
+    }
+
+    pub(crate) fn for_table(
+        bounds: WrapRect,
+        distances: [u32; 4],
+        allow_overlap: bool,
+        placed: &[Self],
+    ) -> Result<Self, ModelError> {
+        bounds.validate()?;
+        if placed.len() >= MAX_PICTURES {
+            return Err(ModelError::ResourceLimit);
+        }
+        let height = bounds
+            .bottom
+            .checked_sub(bounds.top)
+            .ok_or(ModelError::ResourceLimit)?;
+        let bounds = avoid(bounds, height, allow_overlap, placed)?;
+        Ok(Self {
+            origin: (bounds.left, bounds.top),
+            bounds,
+            wrap: WrapMode::Square,
+            side: WrapSide::Both,
+            distances,
+            allow_overlap,
+            advance: 0,
+            ascent: 0,
+            descent: 0,
+            cell: None,
+            edges: Arc::default(),
+        })
+    }
+}
+
 /// Place against earlier pictures on this page. A locked anchor still follows its source text.
 pub fn place_picture(
     drawing: &Drawing,
@@ -171,6 +213,9 @@ pub fn place_picture(
     }
     let width = i64::try_from(drawing.width_emu).map_err(|_| ModelError::ResourceLimit)?;
     let height = i64::try_from(drawing.height_emu).map_err(|_| ModelError::ResourceLimit)?;
+    let (dx, dy) = box_delta(width, height, context.style)?;
+    let visible_width = coordinate(i128::from(width) + 2 * i128::from(dx))?;
+    let visible_height = coordinate(i128::from(height) + 2 * i128::from(dy))?;
     let page = page_layout(context.section, context.physical)?;
     let column = page
         .columns
@@ -189,9 +234,9 @@ pub fn place_picture(
     let (x, y, advance, ascent, descent) = if inline {
         (
             i128::from(context.character.start) + left,
-            i128::from(context.baseline) - i128::from(height),
-            coordinate(left + i128::from(width) + right)?,
-            coordinate(top + i128::from(height))?,
+            i128::from(context.baseline) - i128::from(visible_height),
+            coordinate(left + i128::from(visible_width) + right)?,
+            coordinate(top + i128::from(visible_height))?,
             coordinate(bottom)?,
         )
     } else {
@@ -208,27 +253,39 @@ pub fn place_picture(
             VerticalOrigin::Line => context.line.clone(),
         };
         let even = context.physical.is_multiple_of(2);
-        let mut x = position(horizontal, drawing.left_emu, width, layout.align_x, even);
-        let mut y = position(vertical, drawing.top_emu, height, layout.align_y, even);
+        let mut x =
+            position(horizontal, drawing.left_emu, width, layout.align_x, even) - i128::from(dx);
+        let mut y =
+            position(vertical, drawing.top_emu, height, layout.align_y, even) - i128::from(dy);
         if let Some(limit) = cell {
-            x = fit(x, width, limit.left, limit.right)?;
-            y = fit(y, height, limit.top, limit.bottom)?;
+            x = fit(x, visible_width, limit.left, limit.right)?;
+            y = fit(y, visible_height, limit.top, limit.bottom)?;
         }
         (x, y, 0, 0, 0)
     };
     let mut bounds = WrapRect {
         left: coordinate(x)?,
         top: coordinate(y)?,
-        right: coordinate(x + i128::from(width))?,
-        bottom: coordinate(y + i128::from(height))?,
+        right: coordinate(x + i128::from(visible_width))?,
+        bottom: coordinate(y + i128::from(visible_height))?,
     };
     if !inline {
-        bounds = avoid(bounds, height, layout.allow_overlap, placed)?;
+        bounds = avoid(bounds, visible_height, layout.allow_overlap, placed)?;
     }
     if cell.is_some_and(|limit| !limit.contains(bounds)) {
         return Err(ModelError::InvalidLocation);
     }
     Ok(PlacedPicture {
+        origin: (
+            bounds
+                .left
+                .checked_add(dx)
+                .ok_or(ModelError::ResourceLimit)?,
+            bounds
+                .top
+                .checked_add(dy)
+                .ok_or(ModelError::ResourceLimit)?,
+        ),
         bounds,
         wrap: layout.wrap,
         advance,
@@ -238,6 +295,6 @@ pub fn place_picture(
         distances: layout.distances,
         allow_overlap: layout.allow_overlap,
         cell,
-        edges: contour::edges(&layout.contour)?,
+        edges: transform::edges(layout, context.style, [width, height], bounds)?,
     })
 }

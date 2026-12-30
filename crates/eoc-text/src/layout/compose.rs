@@ -73,6 +73,32 @@ fn measure(
     let mut control_metrics: Option<(&Run<'_>, crate::shape::Metrics)> = None;
     for run in runs {
         let rtl = run.level % 2 == 1;
+        if let Some(object) = run.inline_box {
+            result.clusters.push(Cluster {
+                bytes: run.bytes.clone(),
+                graphemes: run.items.clone(),
+                start: 0,
+                advance: object.advance,
+                rtl,
+                sideways: false,
+                font: run.font,
+                printer_fallback: false,
+                size_emu: add(object.ascent, object.descent)?,
+                x_size_emu: object.advance,
+                axes: Arc::default(),
+                glyphs: Vec::new(),
+            });
+            result.metrics.push(LineMetrics {
+                ascent: object.ascent,
+                descent: object.descent,
+                line_gap: 0,
+            });
+            result.hints.push(Hints {
+                inline: true,
+                ..Hints::default()
+            });
+            continue;
+        }
         let axes: Arc<[_]> = fonts
             .info(run.font)?
             .resolve_axes(run.style.style, &run.style.axes)?
@@ -216,38 +242,39 @@ fn blocks(
         }
         let last = &clusters[end - 1];
         let bytes = start..last.bytes.end;
-        let hyphen =
-            if &text[bytes.clone()] == "\u{ad}" || p.hyphens.binary_search(&bytes.end).is_ok() {
-                let i = runs.partition_point(|r| r.bytes.end <= last.bytes.start);
-                let run = runs.get(i).ok_or(LayoutError::InvalidRange)?;
-                let mark = if fonts.covers(last.font, '\u{2010}')? {
-                    "\u{2010}"
-                } else {
-                    "-"
-                };
-                let shaped = fonts.shape(Request {
-                    text: mark,
-                    before: &text[..last.bytes.start],
-                    after: "",
-                    font: last.font,
-                    style: run.style,
-                    script: run.script,
-                    rtl: last.rtl,
-                    upright: p.vertical && !last.sideways,
-                })?;
-                let part = shaped.first().ok_or(LayoutError::InvalidFont)?;
-                let mut mark = last.clone();
-                mark.glyphs.clone_from(&part.glyphs);
-                mark.advance = part.advance;
-                mark.size_emu = part.size_emu;
-                mark.x_size_emu = part.x_size_emu;
-                mark.printer_fallback = false;
-                let mut metrics = part.metrics;
-                adjust::printer(&mut mark, &mut metrics, p)?;
-                Some(Box::new(Hyphen { mark, metrics }))
+        let hyphen = if &text[bytes.clone()] == "\u{ad}"
+            || !measured.hints[at].inline && p.hyphens.binary_search(&bytes.end).is_ok()
+        {
+            let i = runs.partition_point(|r| r.bytes.end <= last.bytes.start);
+            let run = runs.get(i).ok_or(LayoutError::InvalidRange)?;
+            let mark = if fonts.covers(last.font, '\u{2010}')? {
+                "\u{2010}"
             } else {
-                None
+                "-"
             };
+            let shaped = fonts.shape(Request {
+                text: mark,
+                before: &text[..last.bytes.start],
+                after: "",
+                font: last.font,
+                style: run.style,
+                script: run.script,
+                rtl: last.rtl,
+                upright: p.vertical && !last.sideways,
+            })?;
+            let part = shaped.first().ok_or(LayoutError::InvalidFont)?;
+            let mut mark = last.clone();
+            mark.glyphs.clone_from(&part.glyphs);
+            mark.advance = part.advance;
+            mark.size_emu = part.size_emu;
+            mark.x_size_emu = part.x_size_emu;
+            mark.printer_fallback = false;
+            let mut metrics = part.metrics;
+            adjust::printer(&mut mark, &mut metrics, p)?;
+            Some(Box::new(Hyphen { mark, metrics }))
+        } else {
+            None
+        };
         units.push(Unit {
             bytes,
             advance,
@@ -372,6 +399,7 @@ pub(super) fn compose(
             }
         }
         let mut natural = LineMetrics::default();
+        let mut has_inline = false;
         if line_blocks.is_empty() && fonts.faces().next().is_some() {
             natural = fonts
                 .style_metrics_for_printer(style, p.printer.as_deref())?
@@ -420,6 +448,7 @@ pub(super) fn compose(
             } else {
                 &[0]
             };
+            let hint = hints[line.units.start + logical];
             if let Some(mut ruby) = block.ruby.take() {
                 center(base, parts, content, p.vertical)?;
                 let smaller = ruby
@@ -441,8 +470,10 @@ pub(super) fn compose(
                     }
                 }
                 annotations.push(*ruby);
-            } else if hints[line.units.start + logical].grid.is_some() {
+            } else if hint.grid.is_some() {
                 center(base, parts, content, p.vertical)?;
+            } else if hint.inline {
+                has_inline = true;
             } else {
                 base[0].advance = content;
                 adjust::shift(&mut base[0], -line.insets[logical], p.vertical)?;
@@ -464,7 +495,12 @@ pub(super) fn compose(
             }
         }
         let content = add(natural.ascent, natural.descent)?;
-        let space = p.line_height - content;
+        let thickness = if has_inline {
+            p.line_height.max(content)
+        } else {
+            p.line_height
+        };
+        let space = thickness - content;
         let ascent = natural.ascent + if space < 0 { space } else { space / 2 };
         lines.push(LineBox {
             ascent,
@@ -474,12 +510,12 @@ pub(super) fn compose(
             graphemes,
             offset,
             advance: pen,
-            thickness: p.line_height,
+            thickness,
             clusters: visual,
             ruby: annotations,
             hyphenated: line.hyphenated,
         });
-        offset = add(offset, p.line_height)?;
+        offset = add(offset, thickness)?;
     }
     issues.sort_by_key(|issue| issue.bytes.start);
     Ok(TextLayout {

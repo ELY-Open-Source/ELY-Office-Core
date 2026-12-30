@@ -22,6 +22,9 @@ fn sheet(model: Model, fonts: &mut Fonts, text: &str) -> (Snapshot, OutputPage) 
     let mut line = layout.lines.pop().unwrap();
     line.offset = 37 * PT;
     let printed = PrintedLine {
+        cell: None,
+        path: Vec::new(),
+        repeated: false,
         hyphens_missing: false,
         issues: Vec::new(),
         clip: false,
@@ -34,6 +37,11 @@ fn sheet(model: Model, fonts: &mut Fonts, text: &str) -> (Snapshot, OutputPage) 
         color: [0, 0, 255],
     };
     let page = OutputPage {
+        section: Some(object),
+        in_section: 1,
+        displayed: "1".into(),
+        parity_blank: false,
+        overflow: Vec::new(),
         marker_printer_fallbacks: Vec::new(),
         equations: Vec::new(),
         physical: 1,
@@ -283,6 +291,12 @@ fn pictures_are_cropped_before_embedding_with_alpha_and_correct_stacking_order()
             y: PT,
             width: 20 * PT,
             height: 10 * PT,
+            bounds: eoc_doc::WrapRect {
+                left: 0,
+                top: PT,
+                right: 20 * PT,
+                bottom: 11 * PT,
+            },
             behind,
         });
     }
@@ -462,5 +476,218 @@ fn exact_line_clips_only_its_text_at_the_measured_ascent() {
     assert_eq!(
         encode(&snapshot, &fonts, &[&page], &mut || false),
         Err(PdfError::InvalidText(object))
+    );
+}
+
+#[test]
+fn continued_table_header_is_the_original_outline_without_an_extra_tag_or_character() {
+    use eoc_model::{Cell, Page, ParagraphProperties, Section, Table, TableLayout};
+
+    let mut table = Table::new(3, 1).unwrap();
+    for (row, text) in ["H", "A", "B"].into_iter().enumerate() {
+        table
+            .set(
+                row as u32,
+                0,
+                Cell {
+                    text: text.into(),
+                    ..Cell::default()
+                },
+            )
+            .unwrap();
+    }
+    table
+        .set_document_layout(TableLayout {
+            header_rows: 1,
+            ..TableLayout::default()
+        })
+        .unwrap();
+    let mut model = Model::default();
+    let id = model.insert(Object::Table(table)).unwrap();
+    let end = model.insert(Object::Paragraph("C".into())).unwrap();
+    model
+        .set_paragraph_properties(
+            end,
+            ParagraphProperties {
+                section: Some(Box::new(Section {
+                    page: Page {
+                        width: 3440,
+                        height: 2094,
+                        top: 720,
+                        bottom: 720,
+                        left: 720,
+                        right: 720,
+                        header: 240,
+                        footer: 240,
+                        ..Page::default()
+                    },
+                    ..Section::default()
+                })),
+                ..ParagraphProperties::default()
+            },
+        )
+        .unwrap();
+    let snapshot = Document::new(model).unwrap().snapshot().unwrap();
+    let mut fonts = Fonts::default();
+    fonts.add_embedded(FONT.into()).unwrap();
+    let pages =
+        eoc_doc::paginate(&snapshot, &mut fonts, &eoc_doc::PrintOptions::default()).unwrap();
+    assert_eq!(pages.len(), 3);
+    assert_eq!(pages[0].lines[0].object, id);
+    let header = &pages[1].lines[0];
+    assert!(header.repeated && header.cell.is_none() && header.source.is_none());
+    let bytes = encode(&snapshot, &fonts, &[&pages[0], &pages[1]], &mut || false).unwrap();
+    let source = printable(&bytes);
+    assert_eq!(source.matches("/Subtype /Form ").count(), 1);
+    assert_eq!(
+        source
+            .matches("/Artifact << /Type /Pagination /Subtype /Header >> BDC")
+            .count(),
+        1
+    );
+    assert_eq!(source.matches("> Tj").count(), 3);
+    assert_eq!(source.matches("/MCID ").count(), 3);
+    assert_eq!(source.matches("/S /P ").count(), 3);
+    assert_eq!(source.matches("> <0048>").count(), 1);
+    let first = source
+        .split_once(" d1\n")
+        .unwrap()
+        .1
+        .split_once("\nendstream")
+        .unwrap()
+        .0;
+    let form = source
+        .split_once("/Subtype /Form ")
+        .unwrap()
+        .1
+        .split_once("\nstream\n")
+        .unwrap()
+        .1
+        .split_once("\nendstream")
+        .unwrap()
+        .0;
+    assert!(first.contains(" m\n") && first.contains("f\n"));
+    assert_eq!(first, form);
+    let copied = encode(&snapshot, &fonts, &[&pages[1]], &mut || false).unwrap();
+    let copied = printable(&copied);
+    assert!(copied.contains("/Subtype /Form ") && copied.contains(" Do Q\n"));
+    assert_eq!(copied.matches("> Tj").count(), 1);
+    assert!(copied.contains("> <0042>") && !copied.contains("> <0048>"));
+}
+
+#[test]
+fn repeated_rtl_ink_keeps_combining_offsets_clipping_and_scale_when_only_copies_are_selected() {
+    let (snapshot, fonts, mut page) = sample("q\u{301}", FONT);
+    let line = &mut page.lines[0];
+    line.source = None;
+    line.repeated = true;
+    line.line.thickness = 6 * PT;
+    line.line.ascent = 4 * PT;
+    line.clip = true;
+    let cluster = &mut line.line.clusters[0];
+    assert_eq!(cluster.glyphs.len(), 2);
+    cluster.rtl = true;
+    cluster.x_size_emu = 9 * PT;
+    cluster.glyphs[1].x_offset += PT;
+    let mut second = page.clone();
+    second.physical = 2;
+    second.lines[0].baseline += 6 * PT;
+    let data = encode(&snapshot, &fonts, &[&page, &second], &mut || false).unwrap();
+    let source = printable(&data);
+    for token in [
+        " Tj",
+        "/ToUnicode",
+        "/MCID ",
+        "/ActualText",
+        "/Subtype /Type3",
+        "/S /P ",
+    ] {
+        assert!(!source.contains(token));
+    }
+    assert_eq!(source.matches("/Subtype /Form ").count(), 1);
+    assert_eq!(source.matches("/Matrix [0.001 0 0 0.001 0 0]").count(), 1);
+    assert_eq!(source.matches("\nf\n").count(), 2);
+    assert_eq!(source.matches(" Do Q\nQ\nEMC\n").count(), 2);
+    assert!(source.contains("\nq\n0 176 3200 6 re W n\n0 0 1 rg\nq 9 0 0 12 12 178 cm /G"));
+    assert!(source.contains("\nq\n0 170 3200 6 re W n\n0 0 1 rg\nq 9 0 0 12 12 172 cm /G"));
+    let mut wrong = second.clone();
+    wrong.lines[0].line.clusters[0].bytes.start = 1;
+    assert_eq!(
+        encode(&snapshot, &fonts, &[&wrong], &mut || false),
+        Err(PdfError::InvalidText(wrong.lines[0].object))
+    );
+}
+
+#[test]
+fn a_repeated_fragment_never_registers_a_second_destination_or_link() {
+    use eoc_model::{ParagraphProperties, ReferenceKind, TextReference};
+
+    let mut model = Model::default();
+    let object = model.insert(Object::Paragraph("A".into())).unwrap();
+    model
+        .set_paragraph_properties(
+            object,
+            ParagraphProperties {
+                references: vec![
+                    TextReference {
+                        bytes: 0..1,
+                        kind: ReferenceKind::Bookmark("P1".into()),
+                    },
+                    TextReference {
+                        bytes: 0..1,
+                        kind: ReferenceKind::Hyperlink("#P1".into()),
+                    },
+                ],
+                ..ParagraphProperties::default()
+            },
+        )
+        .unwrap();
+    let mut fonts = Fonts::default();
+    fonts.add_embedded(FONT.into()).unwrap();
+    let (snapshot, first) = sheet(model, &mut fonts, "A");
+    let mut second = first.clone();
+    second.physical = 2;
+    second.lines[0].repeated = true;
+    let bytes = encode(&snapshot, &fonts, &[&first, &second], &mut || false).unwrap();
+    let source = printable(&bytes);
+    assert_eq!(source.matches("/Title <FEFF00500031>").count(), 1);
+    assert_eq!(source.matches("/Subtype /Link ").count(), 1);
+    assert_eq!(source.matches("/S /Link ").count(), 1);
+    assert_eq!(source.matches("> Tj").count(), 1);
+    let selected = encode(&snapshot, &fonts, &[&second], &mut || false).unwrap();
+    let selected = printable(&selected);
+    assert!(!selected.contains("/Outlines ") && !selected.contains("/Subtype /Link "));
+    assert!(selected.contains("/Subtype /Form "));
+}
+
+#[test]
+fn repeated_outlines_require_font_permissions_and_each_missing_glyph_diagnostic() {
+    let (snapshot, fonts, mut page) = sample("A", &permissions(2));
+    let font = page.lines[0].line.clusters[0].font;
+    page.lines[0].repeated = true;
+    assert_eq!(
+        encode(&snapshot, &fonts, &[&page], &mut || false),
+        Err(PdfError::EmbeddingDenied(font))
+    );
+    let mut fonts = Fonts::default();
+    let font = fonts.add_embedded(FONT.into()).unwrap()[0];
+    let mut model = Model::default();
+    model
+        .insert(Object::Paragraph("\u{10ffff}".into()))
+        .unwrap();
+    let snapshot = Document::new(model).unwrap().snapshot().unwrap();
+    let mut first = eoc_doc::paginate(&snapshot, &mut fonts, &eoc_doc::PrintOptions::default())
+        .unwrap()
+        .pop()
+        .unwrap();
+    first.lines[0].repeated = true;
+    let mut second = first.clone();
+    second.physical = 2;
+    let data = encode(&snapshot, &fonts, &[&first, &second], &mut || false).unwrap();
+    assert_eq!(printable(&data).matches("/Subtype /Form ").count(), 1);
+    second.lines[0].issues.clear();
+    assert_eq!(
+        encode(&snapshot, &fonts, &[&first, &second], &mut || false),
+        Err(PdfError::UnsupportedGlyph { font, glyph: 0 })
     );
 }

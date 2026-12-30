@@ -135,7 +135,12 @@ fn has_word_structures(model: &Model) -> Result<bool> {
     for &id in model.order() {
         if match model.object(id)? {
             Object::Table(_) => true,
-            Object::Drawing(_) => model.picture_layout(id)?.is_some(),
+            Object::Drawing(_) => {
+                model.picture_layout(id)?.is_some()
+                    || model.drawing_style(id)?.is_some()
+                    || model.picture_anchor(id)?.is_some()
+                    || model.picture_layer(id)?.is_some()
+            }
             Object::Paragraph(_) => {
                 !model.paragraph_properties(id)?.references.is_empty()
                     || !model.revisions(id)?.is_empty()
@@ -185,12 +190,38 @@ fn verify_word_objects(out: &Parts, expected: &Model) -> Result<()> {
         return Err(Error::Unrepresentable);
     }
     review::verify(expected, &actual)?;
+    let mut mapped = std::collections::BTreeMap::new();
     for (&old, &new) in expected.order().iter().zip(actual.order()) {
-        if expected.picture_layout(old)?.is_some()
-            && (actual.picture_layout(new)? != expected.picture_layout(old)?
-                || expected.object(old)? != actual.object(new)?)
+        if matches!(expected.object(old)?, Object::Paragraph(_)) {
+            mapped.insert(old, new);
+        }
+        if let Object::Drawing(drawing) = expected.object(old)?
+            && matches!(drawing.shape, eoc_model::Shape::Picture(_))
         {
-            return Err(Error::Unrepresentable);
+            let default = eoc_model::PictureLayout::for_drawing(drawing);
+            let expected_anchor = expected
+                .picture_anchor(old)?
+                .map(|(id, at)| {
+                    mapped
+                        .get(&id)
+                        .copied()
+                        .map(|owner| (owner, at))
+                        .ok_or(Error::Unrepresentable)
+                })
+                .transpose()?;
+            let actual_layer = actual.picture_layer(new)?;
+            if expected
+                .picture_layer(old)?
+                .is_some_and(|layer| Some(layer) != actual_layer)
+                || actual.picture_layout(new)?.unwrap_or(&default)
+                    != expected.picture_layout(old)?.unwrap_or(&default)
+                || actual.picture_anchor(new)? != expected_anchor
+                || actual.drawing_style(new)? != expected.drawing_style(old)?
+                || expected.object(old)? != actual.object(new)?
+            {
+                eprintln!("stage=word_picture_verify picture={old:?} code=Unrepresentable");
+                return Err(Error::Unrepresentable);
+            }
         }
         match (expected.object(old)?, actual.object(new)?) {
             (Object::Paragraph(left), Object::Paragraph(right)) => {
@@ -314,7 +345,20 @@ impl Package {
                     return Err(Error::Unrepresentable);
                 }
             }
-            if after.drawing_style(id)?.is_some()
+            if (self.input.app() != DocumentApp::Doc || self.parts.contains("mimetype"))
+                && (after.picture_layer(id)?.is_some() || after.picture_anchor(id)?.is_some())
+                || after.drawing_style(id)?.is_some_and(|s| {
+                    self.input.app() != DocumentApp::Doc
+                        || self.parts.contains("mimetype")
+                        || !s.transform_only()
+                        || !matches!(
+                            after.object(id),
+                            Ok(Object::Drawing(eoc_model::Drawing {
+                                shape: eoc_model::Shape::Picture(_),
+                                ..
+                            }))
+                        )
+                })
                 || (self.input.app() != DocumentApp::Doc && after.picture_layout(id)?.is_some())
                 || (self.input.app() != DocumentApp::Doc && !after.text_formats(id)?.is_empty())
             {

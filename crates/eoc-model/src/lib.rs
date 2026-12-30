@@ -9,6 +9,7 @@ mod document;
 mod equation;
 mod formatting;
 mod graphic;
+mod notes;
 mod object;
 mod paragraph;
 mod picture;
@@ -47,6 +48,7 @@ pub use document::{
 pub use equation::{Equation, MathOperator};
 pub use formatting::{Alignment, ParagraphFormat, TextFormat};
 pub use graphic::{ColorStop, DrawingStyle, Fill, Segment, Shadow, Stroke, VectorPath};
+pub use notes::*;
 pub use object::{CellRange, Drawing, Object, Relation, Shape};
 pub use paragraph::*;
 pub use picture::{Crop, Picture, PictureData};
@@ -166,6 +168,8 @@ struct Entry {
     slide: Option<SlideId>,
     drawing_style: Option<Arc<DrawingStyle>>,
     picture_layout: Option<Arc<PictureLayout>>,
+    picture_anchor: Option<(ObjectId, usize)>,
+    picture_layer: Option<u32>,
 }
 
 #[derive(Default)]
@@ -264,9 +268,34 @@ impl Model {
             });
         }
         if old != index {
+            let mut count = 1;
+            if matches!(self.object(id)?, Object::Paragraph(_)) {
+                for &next in self.order.iter().skip(old + 1) {
+                    if self
+                        .entry(next)?
+                        .picture_anchor
+                        .is_none_or(|(parent, _)| parent != id)
+                    {
+                        break;
+                    }
+                    count += 1;
+                }
+            }
+            if (old..old + count).contains(&index) {
+                return Ok(());
+            }
             let order = self.edit_order();
-            order.remove(old);
-            order.insert(index, id);
+            if old < index {
+                for _ in 0..count {
+                    let moving = order.remove(old);
+                    order.insert(index, moving);
+                }
+            } else {
+                for offset in 0..count {
+                    let moving = order.remove(old + offset);
+                    order.insert(index + offset, moving);
+                }
+            }
         }
         Ok(())
     }
@@ -332,6 +361,14 @@ impl Model {
         }
         if let Some(id) = id {
             for source in self.dependents(id)? {
+                if self
+                    .entry(source)?
+                    .picture_anchor
+                    .is_some_and(|(target, _)| target == id)
+                    && !matches!(object, Object::Paragraph(_))
+                {
+                    return Err(ModelError::ObjectInUse { target: id, source });
+                }
                 for link in self
                     .object(source)?
                     .relations()
@@ -372,6 +409,8 @@ impl Model {
                 slide,
                 drawing_style: None,
                 picture_layout: None,
+                picture_anchor: None,
+                picture_layer: None,
             },
         );
         self.edit_order().insert(position, id);
@@ -385,10 +424,14 @@ impl Model {
     pub fn duplicate(&mut self, id: ObjectId) -> Result<ObjectId, ModelError> {
         let mut entry = self.entry(id)?.clone();
         self.check_copy(id)?;
+        if let Some((owner, at)) = entry.picture_anchor {
+            self.check_anchor_position(owner, at)?;
+        }
         review::check_structure(&entry)?;
         self.comments.check_object(id, None)?;
         let copy = ObjectId(allocate(&NEXT_ID)?);
         entry.source = Some(entry.source.unwrap_or(id));
+        entry.picture_layer = None;
         let position = if entry.slide == self.deck.last() {
             self.order.len()
         } else {
@@ -400,6 +443,9 @@ impl Model {
         };
         self.incoming
             .extend(entry.object.relations().map(|link| (link.target(), copy)));
+        if let Some((owner, _)) = entry.picture_anchor {
+            self.incoming.insert((owner, copy));
+        }
         self.objects.insert(copy, entry);
         self.edit_order().insert(position, copy);
         self.copy_diagnostics(id, copy);
@@ -412,12 +458,18 @@ impl Model {
             return Ok(());
         }
         self.validate(Some(id), &object, previous.slide)?;
-        if let Some(layout) = &previous.picture_layout
-            && let Object::Drawing(drawing) = &object
+        let picture_wrap = if let Object::Drawing(drawing) = &object
             && matches!(drawing.shape, Shape::Picture(_))
         {
-            layout.validate(drawing)?;
-        }
+            Some(if let Some(layout) = &previous.picture_layout {
+                layout.validate(drawing)?;
+                layout.wrap
+            } else {
+                PictureLayout::for_drawing(drawing).wrap
+            })
+        } else {
+            None
+        };
         self.comments
             .check_object(id, Some((&previous.object, &object)))?;
         let (properties, revisions) = match (previous.object.as_ref(), &object) {
@@ -438,6 +490,17 @@ impl Model {
         };
         let before: BTreeSet<_> = previous.object.relations().map(Relation::target).collect();
         let after: BTreeSet<_> = object.relations().map(Relation::target).collect();
+        let anchor = previous.picture_anchor;
+        if let (Object::Paragraph(old), Object::Paragraph(new)) = (&*previous.object, &object) {
+            let moved = self.rebased_pictures(id, old, &[text_change(old, new)])?;
+            self.move_pictures(moved)?;
+        }
+        if let Some((owner, at)) = anchor
+            && picture_wrap.is_none()
+        {
+            self.check_anchor_position(owner, at)?;
+            self.incoming.remove(&(owner, id));
+        }
         self.rebase_fonts(id, &object);
         for &target in before.difference(&after) {
             self.incoming.remove(&(target, id));
@@ -471,14 +534,12 @@ impl Model {
         if !matches!(object, Object::Drawing(_)) {
             entry.drawing_style = None;
         }
-        if !matches!(
-            &object,
-            Object::Drawing(Drawing {
-                shape: Shape::Picture(_),
-                ..
-            })
-        ) {
+        if picture_wrap.is_none() {
             entry.picture_layout = None;
+            entry.picture_anchor = None;
+        }
+        if matches!(picture_wrap, None | Some(WrapMode::Inline)) {
+            entry.picture_layer = None;
         }
         entry.properties = properties;
         entry.revisions = revisions;
@@ -502,6 +563,9 @@ impl Model {
     fn detach(&mut self, id: ObjectId) -> Result<Arc<Object>, ModelError> {
         self.comments.check_object(id, None)?;
         review::check_structure(self.entry(id)?)?;
+        if let Some((owner, at)) = self.entry(id)?.picture_anchor {
+            self.check_anchor_position(owner, at)?;
+        }
         if let Some(props) = &self.entry(id)?.properties {
             props.locked(id)?;
         }
@@ -511,6 +575,9 @@ impl Model {
             .ok_or(ModelError::MissingObject(id))?;
         for link in entry.object.relations() {
             self.incoming.remove(&(link.target(), id));
+        }
+        if let Some((owner, _)) = entry.picture_anchor {
+            self.incoming.remove(&(owner, id));
         }
         self.remove_fonts(id);
         self.issues.remove(&Some(id));

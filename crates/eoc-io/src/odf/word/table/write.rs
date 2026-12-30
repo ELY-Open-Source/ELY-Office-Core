@@ -288,6 +288,16 @@ impl Writer {
         }
         let empty = TableLayout::default();
         let layout = table.document_layout().unwrap_or(&empty);
+        if layout.preferred_width.is_some()
+            || layout.floating.is_some()
+            || layout.margins.iter().any(Option::is_some)
+            || layout.widths.contains(&0)
+            || layout.cells.values().any(|cell| {
+                cell.preferred_width.is_some() || cell.margins.iter().any(Option::is_some)
+            })
+        {
+            return Err(Error::Unrepresentable);
+        }
         let mut props =
             r#"table:border-model="collapsing" style:may-break-between-rows="true""#.to_owned();
         if !layout.widths.is_empty() {

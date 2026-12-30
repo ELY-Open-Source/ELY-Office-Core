@@ -1,0 +1,304 @@
+use super::{
+    OutputPage, Pager, PaginationError, PrintedRect, Result, emu, notes::Notes, spacing::Previous,
+};
+use crate::{PageLayout, PlacedPicture};
+use eoc_model::{PageAlignment, VerticalOrigin, WrapMode};
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Cursor {
+    lines: usize,
+    rects: usize,
+    images: usize,
+    equations: usize,
+    overflow: usize,
+    markers: usize,
+}
+
+impl Cursor {
+    fn at(page: &OutputPage) -> Self {
+        Self {
+            lines: page.lines.len(),
+            rects: page.rects.len(),
+            images: page.images.len(),
+            equations: page.equations.len(),
+            overflow: page.overflow.len(),
+            markers: page.marker_printer_fallbacks.len(),
+        }
+    }
+
+    fn restore(self, page: &mut OutputPage) {
+        page.lines.truncate(self.lines);
+        page.rects.truncate(self.rects);
+        page.images.truncate(self.images);
+        page.equations.truncate(self.equations);
+        page.overflow.truncate(self.overflow);
+        page.marker_printer_fallbacks.truncate(self.markers);
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Region {
+    pub top: i64,
+    pub used: i64,
+    separated_to: i64,
+    start: Cursor,
+    active: bool,
+}
+
+pub(super) struct Fixed {
+    page: usize,
+    start: Cursor,
+    end: Cursor,
+}
+
+pub(super) struct ClosedColumn {
+    page: usize,
+    start: Cursor,
+    end: Cursor,
+    alignment: PageAlignment,
+    spare: i64,
+    used: i64,
+}
+
+pub(super) struct Resume {
+    page: usize,
+    cursor: Cursor,
+    layout: PageLayout,
+    region: Region,
+    closed: usize,
+    fixed: usize,
+    column: usize,
+    y: i64,
+    previous: Option<Previous>,
+    pictures: Vec<PlacedPicture>,
+    notes: Notes,
+    budget: usize,
+}
+
+impl Pager<'_> {
+    pub(super) fn fixed_start(&self) -> Cursor {
+        Cursor::at(self.pages.last().unwrap())
+    }
+
+    pub(super) fn fixed_end(&mut self, start: Cursor) -> Result<()> {
+        if self.section.vertical_alignment != PageAlignment::Top {
+            self.charge(size_of::<Fixed>())?;
+            self.fixed.push(Fixed {
+                page: self.pages.len() - 1,
+                start,
+                end: self.fixed_start(),
+            });
+        }
+        Ok(())
+    }
+
+    pub(super) fn save_position(&self) -> Resume {
+        Resume {
+            page: self.pages.len(),
+            cursor: Cursor::at(self.pages.last().unwrap()),
+            layout: self.layout.clone(),
+            region: self.region,
+            closed: self.closed.len(),
+            fixed: self.fixed.len(),
+            column: self.column,
+            y: self.y,
+            previous: self.previous,
+            pictures: self.pictures.clone(),
+            notes: self.notes.clone(),
+            budget: self.budget,
+        }
+    }
+
+    pub(super) fn restore_position(&mut self, saved: &Resume) {
+        self.pages.truncate(saved.page);
+        saved.cursor.restore(self.page());
+        self.layout.clone_from(&saved.layout);
+        self.region = saved.region;
+        self.closed.truncate(saved.closed);
+        self.fixed.truncate(saved.fixed);
+        self.column = saved.column;
+        self.y = saved.y;
+        self.previous = saved.previous;
+        self.pictures.clone_from(&saved.pictures);
+        self.notes.clone_from(&saved.notes);
+        self.budget = saved.budget;
+    }
+
+    pub(super) fn column_bottom(&self) -> i64 {
+        let end = emu(self.layout.body_y.end);
+        match self.balance {
+            Some((target, height)) if self.pages.len() == target => {
+                end.min(self.region.top + height)
+            }
+            _ => end,
+        }
+    }
+
+    pub(super) fn begin_region(&mut self, top: i64, column: usize) {
+        self.region = Region {
+            top,
+            used: top,
+            separated_to: top,
+            start: Cursor::at(self.page()),
+            active: true,
+        };
+        self.y = top;
+        self.column = column;
+        self.previous = None;
+    }
+
+    pub(super) fn close_column(&mut self) -> Result<()> {
+        if !self.region.active {
+            return Ok(());
+        }
+        let spare = self.vertical().end - self.y;
+        if self.section.vertical_alignment != PageAlignment::Top && spare > 0 {
+            let end = Cursor::at(self.page());
+            self.charge(size_of::<ClosedColumn>())?;
+            self.closed.push(ClosedColumn {
+                page: self.pages.len() - 1,
+                start: self.region.start,
+                end,
+                alignment: self.section.vertical_alignment,
+                spare,
+                used: self.y,
+            });
+        }
+        self.region.used = self.region.used.max(self.y);
+        if self.section.separator {
+            self.region.separated_to = self.region.used;
+        }
+        self.region.start = Cursor::at(self.page());
+        Ok(())
+    }
+
+    pub(super) fn enter_column(&mut self) {
+        self.column += 1;
+        self.previous = None;
+        self.y = self.region.top;
+        self.region.start = Cursor::at(self.page());
+    }
+
+    pub(super) fn close_region(&mut self, end_of_page: bool) -> Result<()> {
+        if !self.region.active {
+            return Ok(());
+        }
+        self.close_column()?;
+        self.region.active = false;
+        let bottom = if end_of_page && self.section.separator {
+            emu(self.layout.body_y.end)
+        } else {
+            self.region.separated_to.min(emu(self.layout.body_y.end))
+        };
+        if bottom > self.region.top && !self.page().parity_blank {
+            for i in 0..self.layout.separators.len() {
+                self.rect(
+                    self.pages.len() - 1,
+                    PrintedRect {
+                        x: emu(self.layout.separators[i]),
+                        y: self.region.top,
+                        width: emu(1),
+                        height: bottom - self.region.top,
+                        color: [0; 3],
+                    },
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn limit_columns(&mut self, top: i64) {
+        for column in self
+            .closed
+            .iter_mut()
+            .rev()
+            .take_while(|c| c.page + 1 == self.pages.len())
+        {
+            column.spare = column.spare.min((top - column.used).max(0));
+        }
+    }
+
+    pub(super) fn align_columns(&mut self) -> Result<()> {
+        for column in &self.closed {
+            let page = &mut self.pages[column.page];
+            let start = column.start;
+            let end = column.end;
+            let first = self.fixed.partition_point(|item| item.page < column.page);
+            let count = self.fixed[first..].partition_point(|item| item.page == column.page);
+            let fixed = &self.fixed[first..first + count];
+            let is_fixed = |index: usize, get: fn(Cursor) -> usize| {
+                let n = fixed.partition_point(|v| get(v.end) <= index);
+                fixed.get(n).is_some_and(|v| get(v.start) <= index)
+            };
+            let mut stops = Vec::new();
+            let lines = &mut page.lines[start.lines..end.lines];
+            if column.alignment == PageAlignment::Justify {
+                let mut last = None;
+                for (n, line) in lines.iter().enumerate() {
+                    if is_fixed(start.lines + n, |c| c.lines) {
+                        continue;
+                    }
+                    if last != Some(line.object) {
+                        stops.push(line.baseline - line.line.ascent);
+                    }
+                    last = Some(line.object);
+                }
+                if stops.len() == 1 && lines.iter().all(|line| line.cell.is_none()) {
+                    stops.extend(lines.iter().map(|line| line.baseline - line.line.ascent));
+                }
+                stops.sort_unstable();
+                stops.dedup();
+            }
+            let delta = |top: i64| -> i64 {
+                match column.alignment {
+                    PageAlignment::Top => 0,
+                    PageAlignment::Center => column.spare / 2,
+                    PageAlignment::Bottom => column.spare,
+                    PageAlignment::Justify if stops.len() > 1 => {
+                        let rank = stops.partition_point(|&y| y <= top).saturating_sub(1);
+                        (i128::from(column.spare) * rank as i128 / (stops.len() - 1) as i128) as i64
+                    }
+                    PageAlignment::Justify => 0,
+                }
+            };
+            for (i, line) in lines.iter_mut().enumerate() {
+                if !is_fixed(start.lines + i, |c| c.lines) {
+                    line.baseline += delta(line.baseline - line.line.ascent);
+                }
+            }
+            for (i, rect) in page.rects[start.rects..end.rects].iter_mut().enumerate() {
+                if !is_fixed(start.rects + i, |c| c.rects) {
+                    rect.y += delta(rect.y);
+                }
+            }
+            for image in &mut page.images[start.images..end.images] {
+                if self
+                    .model
+                    .picture_layout(image.object)?
+                    .is_some_and(|layout| {
+                        layout.wrap != WrapMode::Inline
+                            && matches!(
+                                layout.vertical,
+                                VerticalOrigin::Page | VerticalOrigin::Margin
+                            )
+                    })
+                {
+                    continue;
+                }
+                let shift = delta(image.y);
+                image.y += shift;
+                image.bounds.top += shift;
+                image.bounds.bottom += shift;
+                if image.bounds.bottom > page.height {
+                    return Err(PaginationError::Overflow(image.object));
+                }
+            }
+            for equation in &mut page.equations[start.equations..end.equations] {
+                let shift = delta(equation.y);
+                equation.y += shift;
+                equation.baseline += shift;
+            }
+        }
+        Ok(())
+    }
+}

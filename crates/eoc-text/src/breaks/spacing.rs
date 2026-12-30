@@ -57,6 +57,7 @@ pub(crate) struct Hints {
     pub grid: Option<i64>,
     pub kana: [i64; 2],
     pub language: EastAsian,
+    pub inline: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -177,7 +178,13 @@ pub(crate) fn justify(
                     BreakClass::WordJoiner | BreakClass::NonBreakingGlue
                 )
             };
-            if locked(a) || locked(b) {
+            if locked(a)
+                || locked(b)
+                || a == '\u{fffc}'
+                    && p.inline_boxes
+                        .binary_search_by_key(&units[left].bytes.start, |object| object.byte)
+                        .is_ok()
+            {
                 continue;
             }
             if p.justify == Justification::Distribute

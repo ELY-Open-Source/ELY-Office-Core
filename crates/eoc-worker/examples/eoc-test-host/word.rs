@@ -1,5 +1,6 @@
 pub(super) mod layout;
 pub(super) mod merge;
+pub(super) mod pagination;
 pub(super) mod review;
 
 use std::num::NonZeroU32;

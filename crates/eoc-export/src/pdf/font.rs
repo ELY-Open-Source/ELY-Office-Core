@@ -23,6 +23,21 @@ struct Symbol {
     glyphs: Vec<(u16, i64, i64, i64, i64)>,
 }
 
+impl Symbol {
+    fn new(cluster: &Cluster, text: &str) -> Self {
+        Self {
+            text: text.to_owned(),
+            size: [cluster.x_size_emu, cluster.size_emu],
+            advance: cluster.advance,
+            glyphs: cluster
+                .glyphs
+                .iter()
+                .map(|g| (g.id, g.x_advance, g.y_advance, g.x_offset, g.y_offset))
+                .collect(),
+        }
+    }
+}
+
 struct Character {
     unicode: String,
     width: String,
@@ -82,6 +97,7 @@ struct Instance<'a> {
     face: Face<'a>,
     visible_notdef: bool,
     codes: BTreeMap<Symbol, Code>,
+    artifacts: BTreeMap<Symbol, Option<Id>>,
     subsets: Vec<Subset>,
 }
 
@@ -120,21 +136,13 @@ impl<'a> Instance<'a> {
             face,
             visible_notdef: false,
             codes: BTreeMap::new(),
+            artifacts: BTreeMap::new(),
             subsets: Vec::new(),
         })
     }
 
     fn code(&mut self, out: &mut Writer<'_>, cluster: &Cluster, text: &str) -> Result<Code> {
-        let key = Symbol {
-            text: text.to_owned(),
-            size: [cluster.x_size_emu, cluster.size_emu],
-            advance: cluster.advance,
-            glyphs: cluster
-                .glyphs
-                .iter()
-                .map(|g| (g.id, g.x_advance, g.y_advance, g.x_offset, g.y_offset))
-                .collect(),
-        };
+        let key = Symbol::new(cluster, text);
         if let Some(code) = self.codes.get(&key) {
             return Ok(*code);
         }
@@ -142,8 +150,9 @@ impl<'a> Instance<'a> {
         if unicode.len() > 1024 {
             return Err(PdfError::ResourceLimit);
         }
-        let (bounds, width, program) =
+        let (bounds, width, ink) =
             outline::character(out, &self.face, cluster, text, self.visible_notdef)?;
+        let program = format!("{width} 0 {} d1\n{ink}", bounds.array());
         let stream = out.stream("", program.as_bytes())?;
         if self
             .subsets
@@ -209,13 +218,7 @@ impl<'a> Subsets<'a> {
         outline::formula_path(ink, origin, content)
     }
 
-    pub(super) fn code(
-        &mut self,
-        out: &mut Writer<'_>,
-        cluster: &Cluster,
-        text: &str,
-        issues: &[FontIssue],
-    ) -> Result<Code> {
+    fn instance(&mut self, cluster: &Cluster, issues: &[FontIssue]) -> Result<&mut Instance<'a>> {
         let key = FontKey {
             id: cluster.font,
             axes: cluster
@@ -258,7 +261,45 @@ impl<'a> Subsets<'a> {
                 });
             }
         }
-        instance.code(out, cluster, text)
+        Ok(instance)
+    }
+
+    pub(super) fn code(
+        &mut self,
+        out: &mut Writer<'_>,
+        cluster: &Cluster,
+        text: &str,
+        issues: &[FontIssue],
+    ) -> Result<Code> {
+        self.instance(cluster, issues)?.code(out, cluster, text)
+    }
+
+    pub(super) fn artifact(
+        &mut self,
+        out: &mut Writer<'_>,
+        cluster: &Cluster,
+        text: &str,
+        issues: &[FontIssue],
+    ) -> Result<Option<Id>> {
+        let instance = self.instance(cluster, issues)?;
+        let key = Symbol::new(cluster, text);
+        if let Some(form) = instance.artifacts.get(&key) {
+            return Ok(*form);
+        }
+        // ISO 32000-1 §8.10. Use the same thousand-unit outlines without a text operator or CMap.
+        let (bounds, _, ink) =
+            outline::character(out, &instance.face, cluster, text, instance.visible_notdef)?;
+        let form = if ink.is_empty() {
+            None
+        } else {
+            let attrs = format!(
+                " /Type /XObject /Subtype /Form /BBox [{}] /Matrix [0.001 0 0 0.001 0 0] /Resources << >>",
+                bounds.array()
+            );
+            Some(out.stream(&attrs, ink.as_bytes())?)
+        };
+        instance.artifacts.insert(key, form);
+        Ok(form)
     }
 
     pub(super) fn write(self, out: &mut Writer<'_>) -> Result<()> {

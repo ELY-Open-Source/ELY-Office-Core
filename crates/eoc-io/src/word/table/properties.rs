@@ -5,7 +5,7 @@ use eoc_model::{
 use roxmltree::Node;
 
 use super::{
-    grid, look,
+    geometry, grid, look,
     styles::{self, Decoration, Rules, Text},
 };
 use crate::word::sections::{measure, on, one};
@@ -301,14 +301,28 @@ pub(super) struct Piece {
     pub style: CellLayout,
     pub horizontal: Merge,
     pub vertical: Merge,
-    pub width: Option<u32>,
 }
 
 impl Piece {
     pub fn extend(&mut self, next: Piece) -> Result<()> {
+        use eoc_model::PreferredWidth::*;
         if self.horizontal != Merge::Restart || self.vertical != next.vertical {
             return Err(Error::InvalidPackage);
         }
+        self.style.preferred_width = match (self.style.preferred_width, next.style.preferred_width)
+        {
+            (None, None) => None,
+            (Some(Twips(a)), Some(Twips(b))) => Some(Twips(a.checked_add(b).ok_or(Error::Limit)?)),
+            (Some(Percent(a)), Some(Percent(b))) => {
+                Some(Percent(a.checked_add(b).ok_or(Error::Limit)?))
+            }
+            (Some(MillionthsOfPercent(a)), Some(MillionthsOfPercent(b))) => {
+                Some(MillionthsOfPercent(a.checked_add(b).ok_or(Error::Limit)?))
+            }
+            (Some(Auto), Some(Auto)) => Some(Auto),
+            (Some(Nil), Some(Nil)) => Some(Nil),
+            _ => return Err(Error::Unsupported),
+        };
         self.cell.column_span = self
             .cell
             .column_span
@@ -321,6 +335,14 @@ impl Piece {
         let style = &self.style;
         if !self.cell.text.is_empty()
             || !style.nested.is_empty()
+            || edge == 2
+                && style.preferred_width.is_some()
+                && style.preferred_width != head.preferred_width
+            || style
+                .margins
+                .iter()
+                .zip(head.margins)
+                .any(|(side, other)| side.is_some() && *side != other)
             || style.fill.is_some() && style.fill != head.fill
             || style.horizontal.is_some() && style.horizontal != head.horizontal
             || style.vertical != VerticalAlign::Top && style.vertical != head.vertical
@@ -363,10 +385,13 @@ impl Defaults {
                 w,
                 &[
                     "tblStyle",
+                    "tblpPr",
+                    "tblOverlap",
                     "tblLook",
                     "tblStyleRowBandSize",
                     "tblStyleColBandSize",
                     "tblW",
+                    "tblCellMar",
                     "tblLayout",
                     "tblBorders",
                     "shd",
@@ -390,7 +415,7 @@ impl Defaults {
         class: Conformance,
         row: u32,
         column: u32,
-        (row_mask, row_vertical): (u16, VerticalAlign),
+        (row_mask, row_vertical, row_margins): (u16, VerticalAlign, geometry::Margins),
         theme: Option<&Theme>,
     ) -> Result<Piece> {
         let w = class.word();
@@ -404,6 +429,7 @@ impl Defaults {
             .cell(row_mask, column, end, look::mask(pr, w)?);
         let mut style = self.rules.cell(mask, row, column, end);
         style.vertical = row_vertical;
+        style.margins = row_margins;
         self.direct
             .apply(&mut style, self.rules.look.edges(0, row, column, end));
         let mut result = Piece {
@@ -423,6 +449,7 @@ impl Defaults {
             &[
                 "cnfStyle",
                 "tcW",
+                "tcMar",
                 "gridSpan",
                 "hMerge",
                 "vMerge",
@@ -432,7 +459,8 @@ impl Defaults {
                 "vAlign",
             ],
         )?;
-        result.width = grid::width(pr, w, "tcW")?;
+        result.style.preferred_width = geometry::width(pr, w, "tcW")?;
+        geometry::margins(pr, class, "tcMar", &mut result.style.margins)?;
         result.horizontal = merge(pr, w, "hMerge")?;
         if result.horizontal != Merge::Separate && class == Conformance::Strict {
             return Err(Error::Unsupported);

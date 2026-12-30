@@ -1,5 +1,6 @@
 //! ECMA-376-1 §§17.6, 17.10, 17.15, 17.16. The XML marker ends a section, the model anchors its start.
 mod headers;
+mod notes;
 mod page;
 mod settings;
 mod write;
@@ -11,6 +12,7 @@ use self::settings::Flags;
 use crate::opc::Opc;
 use crate::{Error, MAX_EXPANDED_BYTES, Result, xml};
 
+pub(super) use notes::footnote_columns;
 pub(super) use page::measure;
 pub(super) use settings::read_settings;
 pub(super) use write::write;

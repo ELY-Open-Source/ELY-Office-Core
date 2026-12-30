@@ -112,12 +112,13 @@ pub(crate) fn check_anchors(
     if attached.is_empty() {
         return Ok(());
     }
-    let positions: BTreeMap<_, _> = after
-        .order()
-        .iter()
-        .enumerate()
-        .map(|(n, &id)| (id, n))
-        .collect();
+    let mut positions = BTreeMap::new();
+    for &id in after.order() {
+        if after.picture_anchor(id)?.is_some() && before.object(id).is_err() {
+            continue;
+        }
+        positions.insert(id, positions.len());
+    }
     for (&owner, objects) in attached {
         let mut at = positions.get(&owner).copied();
         for &id in objects {
@@ -147,6 +148,9 @@ pub(crate) fn check_anchors(
             }
             if before.object(id)? != after.object(id)?
                 || before.picture_layout(id)? != after.picture_layout(id)?
+                || before.picture_layer(id)? != after.picture_layer(id)?
+                || before.drawing_style(id)? != after.drawing_style(id)?
+                || before.picture_anchor(id)? != after.picture_anchor(id)?
             {
                 changed.insert(owner);
             }
@@ -188,6 +192,9 @@ pub(crate) fn write<'a, 'i, 'm>(
             || before.object(id)? != after.object(id)?
             || before.text_edits(id) != after.text_edits(id)
             || before.picture_layout(id)? != after.picture_layout(id)?
+            || before.picture_layer(id)? != after.picture_layer(id)?
+            || before.drawing_style(id)? != after.drawing_style(id)?
+            || before.picture_anchor(id)? != after.picture_anchor(id)?
             || (matches!(before.object(id)?, Object::Paragraph(_))
                 && (before.paragraph_format(id)? != after.paragraph_format(id)?
                     || before.object_style(id)? != after.object_style(id)?

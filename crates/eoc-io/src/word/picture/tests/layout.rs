@@ -2,6 +2,9 @@ use eoc_model::{AnchorAlign, HorizontalOrigin, VerticalOrigin, WrapSide};
 
 use super::*;
 
+mod layers;
+mod transforms;
+
 const PATH: &[(i32, i32)] = &[
     (0, 0),
     (0, 21600),

@@ -3,7 +3,69 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::{Table, TableError};
-use crate::{Alignment, Format};
+use crate::{Alignment, AnchorAlign, Format, HorizontalOrigin, VerticalOrigin};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PreferredWidth {
+    Auto,
+    Nil,
+    Twips(u32),
+    /// Fiftieths of a percent. 5000 represents the entire reference width.
+    Percent(u32),
+    /// Extra precision for decimal percentages which cannot use whole fiftieths.
+    MillionthsOfPercent(u32),
+}
+
+impl PreferredWidth {
+    /// Use the text area for a table and the resulting table width for a cell.
+    pub fn resolve(self, basis: u32) -> Option<u32> {
+        let (n, divisor) = match self {
+            Self::Auto => return None,
+            Self::Nil => return Some(0),
+            Self::Twips(value) => return Some(value),
+            Self::Percent(value) => (value, 5000u64),
+            Self::MillionthsOfPercent(value) => (value, 100_000_000u64),
+        };
+        let product = u64::from(n) * u64::from(basis);
+        Some(u32::try_from((product + divisor / 2) / divisor).unwrap_or(u32::MAX))
+    }
+
+    fn canonical(self) -> Self {
+        match self {
+            Self::MillionthsOfPercent(n) if n.is_multiple_of(20_000) => Self::Percent(n / 20_000),
+            _ => self,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FloatingTable {
+    pub horizontal: HorizontalOrigin,
+    pub vertical: VerticalOrigin,
+    /// Actual offsets in twips from the specified origins, zero on aligned axes.
+    pub x: i32,
+    pub y: i32,
+    pub align_x: Option<AnchorAlign>,
+    pub align_y: Option<AnchorAlign>,
+    /// Top, right, bottom and left clearances from surrounding text in twips.
+    pub distances: [u32; 4],
+    pub allow_overlap: bool,
+}
+
+impl Default for FloatingTable {
+    fn default() -> Self {
+        Self {
+            horizontal: HorizontalOrigin::Column,
+            vertical: VerticalOrigin::Margin,
+            x: 0,
+            y: 0,
+            align_x: None,
+            align_y: None,
+            distances: [0; 4],
+            allow_overlap: true,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BorderStyle {
@@ -67,6 +129,9 @@ pub enum VerticalAlign {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct CellLayout {
+    pub preferred_width: Option<PreferredWidth>,
+    /// Top, right, bottom and left inner margins in twips. Missing sides inherit independently.
+    pub margins: [Option<u32>; 4],
     pub format: Format,
     pub horizontal: Option<Alignment>,
     pub vertical: VerticalAlign,
@@ -89,7 +154,11 @@ pub struct RowLayout {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct TableLayout {
     pub fixed: bool,
-    /// One positive twip width per column, or empty for an unspecified grid.
+    pub preferred_width: Option<PreferredWidth>,
+    /// Top, right, bottom and left default inner margins in twips.
+    pub margins: [Option<u32>; 4],
+    pub floating: Option<FloatingTable>,
+    /// Grid widths in twips. Zero means unspecified, an empty vector leaves every column unspecified.
     pub widths: Vec<u32>,
     pub header_rows: u32,
     pub rows: BTreeMap<u32, RowLayout>,
@@ -114,6 +183,24 @@ impl CellLayout {
 }
 
 impl TableLayout {
+    fn margins_or(&self, row: u32, column: u32, defaults: [u32; 4]) -> [u32; 4] {
+        let cell = self.cells.get(&(row, column));
+        std::array::from_fn(|i| {
+            cell.and_then(|c| c.margins[i])
+                .or(self.margins[i])
+                .unwrap_or(defaults[i])
+        })
+    }
+
+    pub fn cell_margins(&self, row: u32, column: u32) -> [u32; 4] {
+        self.margins_or(row, column, [0; 4])
+    }
+
+    /// ECMA-376-1 §§17.4.11 and 17.4.35 give the default Word trailing and leading margins.
+    pub fn word_cell_margins(&self, row: u32, column: u32) -> [u32; 4] {
+        self.margins_or(row, column, [0, 115, 0, 115])
+    }
+
     // Layouts already attached to child tables are immutable and may be shared by many siblings.
     fn depth(&self, depths: &mut BTreeMap<*const Self, u8>) -> u8 {
         let key = std::ptr::from_ref(self);
@@ -150,7 +237,12 @@ impl Table {
     pub fn set_document_layout(&mut self, mut layout: TableLayout) -> Result<(), TableError> {
         if layout.header_rows > self.rows
             || (!layout.widths.is_empty() && layout.widths.len() != self.columns as usize)
-            || layout.widths.contains(&0)
+            || layout.floating.is_some_and(|p| {
+                p.horizontal == HorizontalOrigin::Character
+                    || p.vertical == VerticalOrigin::Line
+                    || p.align_x.is_some() && p.x != 0
+                    || p.align_y.is_some() && p.y != 0
+            })
             || layout.rows.iter().any(|(&row, properties)| {
                 row >= self.rows
                     || properties.height == Some(0)
@@ -159,8 +251,13 @@ impl Table {
         {
             return Err(TableError::InvalidLayout);
         }
+        if layout.widths.iter().all(|&width| width == 0) {
+            layout.widths.clear();
+        }
+        layout.preferred_width = layout.preferred_width.map(PreferredWidth::canonical);
         let mut nested = false;
-        for (&(row, column), properties) in &layout.cells {
+        for (&(row, column), properties) in &mut layout.cells {
+            properties.preferred_width = properties.preferred_width.map(PreferredWidth::canonical);
             self.check_anchor(row, column)?;
             if properties
                 .borders

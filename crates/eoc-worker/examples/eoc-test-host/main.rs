@@ -91,6 +91,7 @@ const RUNS: &[(&str, Replay)] = &[
     ("sdk.font_pick", |_, case| fonts::font_pick(case)),
     ("sdk.vertical_hit", |_, case| fonts::vertical_hit(case)),
     ("sdk.word_layout", |_, case| word::layout::run(case)),
+    ("sdk.word_pagination", |_, case| word::pagination::run(case)),
     ("sdk.word_merge", |_, case| word::merge::run(case)),
     ("sdk.word_report", |_, case| word::report(case)),
     ("sdk.word_review", |_, case| word::review::run(case)),

@@ -140,6 +140,17 @@ pub(super) fn grid_name(kind: &GridKind) -> &'static str {
 
 pub(super) fn read(node: Node<'_, '_>, w: &str, flags: Flags) -> Result<Section> {
     let mut section = Section {
+        notes: super::notes::read(node, w)?,
+        vertical_alignment: match one(node, w, "vAlign")? {
+            None => eoc_model::PageAlignment::Top,
+            Some(align) => match align.attribute((w, "val")) {
+                Some("top") => eoc_model::PageAlignment::Top,
+                Some("center") => eoc_model::PageAlignment::Center,
+                Some("bottom") => eoc_model::PageAlignment::Bottom,
+                Some("both") => eoc_model::PageAlignment::Justify,
+                _ => return Err(Error::InvalidPackage),
+            },
+        },
         page: dimensions(node, w, flags.mirror)?,
         different_first: flag(node, w, "titlePg")?,
         different_even: flags.even,

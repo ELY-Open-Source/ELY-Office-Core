@@ -69,6 +69,7 @@ impl Pager<'_> {
         flow: &ParagraphFlow,
         align: Alignment,
         label: Option<&ListLabel>,
+        pictures: &[(usize, ObjectId)],
     ) -> Result<()> {
         let id = content.object;
         self.charge(content.text.len())?;
@@ -79,6 +80,17 @@ impl Pager<'_> {
                 self.next_column()?;
             }
         }
+        self.prepare_notes(content)?;
+        let mut expanded;
+        let flow = if self.options.show_full_content
+            && let Some(LineSpacing::Exact(size)) = flow.line
+        {
+            expanded = flow.clone();
+            expanded.line = Some(LineSpacing::AtLeast(size));
+            &expanded
+        } else {
+            flow
+        };
         content.exact = matches!(flow.line, Some(LineSpacing::Exact(_)));
         content.rtl = flow.bidi;
         content.hyphenate(self.model, self.options, flow);
@@ -100,12 +112,14 @@ impl Pager<'_> {
         let mark = content
             .mark_style
             .as_ref()
-            .unwrap_or(&self.options.default_style);
+            .unwrap_or(&self.options.default_style)
+            .clone();
         let marker = self
             .fonts
-            .style_metrics_for_printer(mark, self.options.printer.as_deref())?;
+            .style_metrics_for_printer(&mark, self.options.printer.as_deref())?;
         content.marker = Some(marker);
         let mut estimate = height(self.model, marker.0, flow.line, grid, false)?.0;
+        let mut anchors = super::anchors::Anchors::new(content, pictures);
         let mut byte = 0;
         let mut graphemes = 0;
         let mut lines: VecDeque<Measured> = VecDeque::new();
@@ -118,8 +132,7 @@ impl Pager<'_> {
             .get("useWord2013TrackBottomHyphenation")
             != Some(&false);
         let mut retry_without_hyphen = false;
-        let keep_next = flow.keep_next == Some(true) && self.model.order().last() != Some(&id);
-        let mut force_keep = flow.keep_lines == Some(true) || keep_next;
+        let mut force_keep = flow.keep_lines == Some(true);
         let mut shape_budget = 256 * 1024 * 1024_usize;
         let mut scans = 0;
         let contextual = flow.contextual_spacing == Some(true);
@@ -128,6 +141,11 @@ impl Pager<'_> {
         let mut before = 0;
         let mut offset = 0_i64;
         loop {
+            if self.refresh_notes(content, byte)? {
+                anchors.project(content);
+                content.hyphenate(self.model, self.options, flow);
+                prior = None;
+            }
             let body = self.vertical();
             let column = self.horizontal();
             scans += self.pictures.len();
@@ -147,6 +165,7 @@ impl Pager<'_> {
                 use_before = false;
                 self.previous = None;
                 if self.y >= body.end {
+                    anchors.retry(self);
                     self.next_column()?;
                 }
                 continue;
@@ -182,6 +201,12 @@ impl Pager<'_> {
                     if byte == 0 { label } else { None },
                 )?;
                 content.hyphens_from(self.model, byte, &mut p);
+                let first_picture = content.inline.partition_point(|(_, item)| item.byte < byte);
+                for (_, item) in &content.inline[first_picture..] {
+                    let mut placed = *item;
+                    placed.byte -= byte;
+                    p.inline_boxes.push(placed);
+                }
                 p.no_hyphen_on_first_line = retry_without_hyphen;
                 lines = self.shape(content, byte, graphemes, &p)?;
                 for measured in &mut lines {
@@ -209,29 +234,35 @@ impl Pager<'_> {
             };
             let after = self.space(flow, false, single, mark.size_emu)?;
             let room = body.end - self.y;
-            let capacity = body.end - body.start;
-            if h > capacity || self.y == body.start && gap > room - h && self.previous.is_none() {
+            let capacity = emu(self.layout.body_y.end - self.layout.body_y.start);
+            if h > capacity || self.y == body.start && gap > capacity - h && self.previous.is_none()
+            {
                 return Err(PaginationError::Overflow(id));
             }
             let mut advance = gap > room - h;
-            if self.y > body.start && content.breaks.is_empty() && !advance {
-                if force_keep && byte == 0 {
+            let balancing = self.column_bottom() < emu(self.layout.body_y.end);
+            if (self.y > body.start || balancing) && content.breaks.is_empty() && !advance {
+                if (force_keep || balancing) && flow.keep_lines == Some(true) && byte == 0 {
                     let together = lines
                         .iter()
                         .fold(gap, |n, l| n.saturating_add(l.line.thickness));
-                    let needed = if keep_next {
-                        together.saturating_add(after).saturating_add(h)
-                    } else {
-                        together
-                    };
-                    advance = needed > room && needed <= capacity;
+                    advance = together > room && (self.y > body.start || together <= capacity);
                 }
-                if flow.widow_control == Some(true)
+                if flow.widow_control.unwrap_or(self.model.has_word_settings())
                     && (byte == 0 || lines.len() == 2)
                     && let Some(next) = lines.get(1)
                 {
                     let pair = h.saturating_add(next.line.thickness);
-                    advance |= pair <= capacity && pair > room - gap;
+                    let legal = if byte == 0 && lines.len() == 3 {
+                        let three = pair.saturating_add(lines[2].line.thickness);
+                        if three <= capacity { three } else { pair }
+                    } else {
+                        pair
+                    };
+                    advance |= legal <= capacity && legal > room - gap;
+                }
+                if advance && self.y == body.start && balancing {
+                    return Err(PaginationError::Overflow(id));
                 }
             }
             // MS-DOCX §2.3.7–8 applies at a page or column boundary, after other keep rules.
@@ -253,6 +284,7 @@ impl Pager<'_> {
                 }
             }
             if advance {
+                anchors.retry(self);
                 self.next_column()?;
                 if retry_without_hyphen {
                     retry_without_hyphen = false;
@@ -280,7 +312,28 @@ impl Pager<'_> {
                 }
                 return Err(PaginationError::Overflow(id));
             }
+            if anchors.due(line, lines.len() == 1) {
+                let x = super::output::aligned_x(&band, line.advance, align, content.rtl);
+                let top = self.y + gap;
+                anchors.place(self, &lines, x, top..top + h, top + dimensions.1)?;
+                before = gap;
+                estimate = h;
+                continue;
+            }
+            if !self.reserve_notes(content, line, self.y + gap + h)? {
+                anchors.retry(self);
+                self.next_column()?;
+                prior = None;
+                before = 0;
+                use_before = false;
+                force_keep = false;
+                continue;
+            }
+            if byte == 0 {
+                self.first_line = (self.pages.len(), self.column);
+            }
             self.y += gap;
+            anchors.accept(self);
             self.previous = None;
             retry_without_hyphen = false;
             let mut measured = lines.pop_front().ok_or(PaginationError::InvalidGeometry)?;
@@ -397,13 +450,11 @@ impl Pager<'_> {
         } else {
             let (metrics, fallback) = if inline {
                 self.flush_gap();
-                let [top, _, bottom, _] = layout.distances.map(i64::from);
-                let h = i64::try_from(drawing.height_emu)
-                    .map_err(|_| PaginationError::ResourceLimit)?;
+                let item = self.inline_metrics(object, drawing, layout, 0)?;
                 (
                     eoc_text::LineMetrics {
-                        ascent: top.checked_add(h).ok_or(PaginationError::ResourceLimit)?,
-                        descent: bottom,
+                        ascent: item.ascent,
+                        descent: item.descent,
                         line_gap: 0,
                     },
                     None,
@@ -429,6 +480,7 @@ impl Pager<'_> {
             layout,
             &WrapContext {
                 section: &self.section,
+                style: self.model.drawing_style(object)?,
                 physical: self.pages.len() as u32,
                 column: self.column,
                 paragraph: line.clone(),
@@ -439,6 +491,21 @@ impl Pager<'_> {
             },
             &self.pictures,
         )?;
+        self.record_image(object, drawing, placed)?;
+        if inline {
+            self.y = end;
+        }
+        Ok(())
+    }
+
+    pub(super) fn record_image(
+        &mut self,
+        object: ObjectId,
+        drawing: &Drawing,
+        placed: crate::PlacedPicture,
+    ) -> Result<()> {
+        let inline = placed.wrap == WrapMode::Inline;
+        let x = self.horizontal();
         let bounds = placed.bounds;
         if bounds.left < 0
             || bounds.top < 0
@@ -451,15 +518,15 @@ impl Pager<'_> {
         self.charge(size_of::<PrintedImage>())?;
         self.page().images.push(PrintedImage {
             object,
-            x: bounds.left,
-            y: bounds.top,
-            width: bounds.right - bounds.left,
-            height: bounds.bottom - bounds.top,
-            behind: layout.wrap == WrapMode::Behind,
+            x: placed.origin.0,
+            y: placed.origin.1,
+            width: i64::try_from(drawing.width_emu).map_err(|_| PaginationError::ResourceLimit)?,
+            height: i64::try_from(drawing.height_emu)
+                .map_err(|_| PaginationError::ResourceLimit)?,
+            behind: placed.wrap == WrapMode::Behind,
+            bounds,
         });
-        if inline {
-            self.y = end;
-        } else {
+        if !inline {
             self.pictures.push(placed);
         }
         Ok(())

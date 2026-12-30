@@ -1,4 +1,5 @@
 mod placement;
+mod transform;
 mod write;
 
 use std::collections::BTreeMap;
@@ -29,6 +30,7 @@ pub(super) struct Frame<'a, 'i> {
     extent: Node<'a, 'i>,
     blip: Node<'a, 'i>,
     rect: Option<Node<'a, 'i>>,
+    transform: transform::Transform,
     placement: Placement,
     crop: Crop,
     alt: &'a str,
@@ -125,6 +127,7 @@ impl<'a, 'i> Frame<'a, 'i> {
             extent,
             blip,
             rect,
+            transform: transform::read(picture, class)?,
             placement: placement(container, extent, wp)?,
             crop: media::crop(rect)?,
             alt,
@@ -134,6 +137,17 @@ impl<'a, 'i> Frame<'a, 'i> {
 
     pub(super) fn layout(&self, class: Conformance) -> Result<PictureLayout> {
         placement::read(self.container, class.word_drawing()).map(|(layout, _)| layout)
+    }
+
+    pub(super) fn style(&self) -> Option<eoc_model::DrawingStyle> {
+        self.transform.style()
+    }
+
+    pub(super) fn layer(&self, class: Conformance) -> Result<Option<u32>> {
+        self.container
+            .has_tag_name((class.word_drawing(), "anchor"))
+            .then(|| number(self.container, "relativeHeight"))
+            .transpose()
     }
 
     pub(super) fn read(
@@ -168,6 +182,12 @@ impl<'a, 'i> Frame<'a, 'i> {
             }),
         }))
     }
+}
+
+pub(super) fn byte_at(segments: &[super::Segment<'_, '_>], node: Node<'_, '_>) -> usize {
+    let start = node.range().start;
+    let count = segments.partition_point(|s| s.node.range().end <= start);
+    segments[..count].last().map_or(0, |s| s.bytes.end)
 }
 
 pub(super) fn frames<'a, 'i>(

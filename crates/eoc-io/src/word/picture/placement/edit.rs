@@ -241,7 +241,10 @@ pub(in crate::word::picture) fn update(
         || frame.placement.y != drawing.top_emu
         || (old.horizontal, old.vertical, old.align_x, old.align_y)
             != (new.horizontal, new.vertical, new.align_x, new.align_y);
-    if old == new && !moved && layer.is_none() {
+    if old == new && !moved {
+        if let Some(z) = layer {
+            set_attribute(holder, "relativeHeight", &z.to_string(), edits)?;
+        }
         return Ok(());
     }
     if moved && old.locked && new.locked {

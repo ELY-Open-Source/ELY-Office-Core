@@ -215,15 +215,15 @@ const ORDER: &[&str] = &[
     "sectPrChange",
 ];
 
-struct Patch<'a, 'i> {
-    node: Node<'a, 'i>,
-    w: &'static str,
-    edits: Edits,
+pub(super) struct Patch<'a, 'i> {
+    pub(super) node: Node<'a, 'i>,
+    pub(super) w: &'static str,
+    pub(super) edits: Edits,
     tail: String,
 }
 
 impl Patch<'_, '_> {
-    fn insert(&mut self, key: &str, child: String) -> Result<()> {
+    pub(super) fn insert(&mut self, key: &str, child: String) -> Result<()> {
         let at = ORDER
             .iter()
             .position(|&item| item == key)
@@ -293,6 +293,8 @@ impl Patch<'_, '_> {
     }
 
     fn page(&mut self, old: Option<&Section>, section: &Section) -> Result<()> {
+        let previous_notes = old.map(|s| s.notes).unwrap_or_default();
+        super::notes::write(self, previous_notes, section.notes)?;
         if old.is_none_or(|value| value.start != section.start) {
             self.leaf(
                 "type",
@@ -366,6 +368,16 @@ impl Patch<'_, '_> {
                 self.insert("cols", value)?;
             }
         }
+        if old.map(|s| s.vertical_alignment).unwrap_or_default() != section.vertical_alignment {
+            let value = match section.vertical_alignment {
+                eoc_model::PageAlignment::Top => "top",
+                eoc_model::PageAlignment::Center => "center",
+                eoc_model::PageAlignment::Bottom => "bottom",
+                eoc_model::PageAlignment::Justify => "both",
+            };
+            self.leaf("vAlign", &[("val", Some(value.into()))])?;
+        }
+        super::notes::trailing(self, previous_notes, section.notes)?;
         if old.is_none_or(|s| s.different_first != section.different_first) {
             self.leaf(
                 "titlePg",

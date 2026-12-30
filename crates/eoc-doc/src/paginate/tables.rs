@@ -1,355 +1,247 @@
+mod draw;
+mod measure;
+mod split;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
+use std::sync::Arc;
 
-use super::runs::Measured;
 use eoc_model::{
-    Alignment, BorderStyle, CellAddress, CellBorder, CellDirection, CellLayout, EMU_PER_PT,
-    EMU_PER_TWIP, EditTarget, ObjectId, Table, TableLayout, VerticalAlign,
+    Alignment, CellAddress, CellBorder, EMU_PER_TWIP, FloatingTable, HorizontalOrigin, ObjectId,
+    Table, VerticalOrigin,
 };
 
-use super::{Pager, PaginationError, PrintedRect, Result, emu, runs::Content};
-use crate::text_intervals;
+use super::{
+    BodyOverflow, OverflowCause, Pager, PaginationError, Result, emu,
+    runs::{Content, Measured},
+};
+use crate::{PlacedPicture, WrapRect, text_intervals, wrap::position};
 
-struct CellBox {
-    columns: Range<usize>,
-    end: usize,
-    style: CellLayout,
-    content: Content,
-    lines: VecDeque<Measured>,
-    height: i64,
+#[derive(Clone)]
+enum Item {
+    Line(Arc<Measured>),
+    Nested(Box<Grid>),
 }
 
+#[derive(Clone)]
+struct CellBox {
+    address: CellAddress,
+    path: Vec<(usize, u32, u32)>,
+    columns: Range<usize>,
+    end: usize,
+    borders: [Option<CellBorder>; 4],
+    fill: Option<[u8; 3]>,
+    alignment: Alignment,
+    left: i64,
+    right: i64,
+    before: i64,
+    remaining: i64,
+    continued: bool,
+    content: Arc<Content>,
+    items: VecDeque<Item>,
+}
+
+#[derive(Clone)]
+struct Row {
+    height: i64,
+    keep: bool,
+    exact: bool,
+    cells: Vec<CellBox>,
+}
+
+#[derive(Clone)]
 struct Grid {
-    x: Vec<i64>,
-    y: Vec<i64>,
-    rows: Vec<Vec<CellBox>>,
-    header: usize,
+    x: Arc<[i64]>,
+    rows: Vec<Row>,
+    heights: Vec<i64>,
+    headers: Arc<[Row]>,
+    header_height: i64,
+    first: usize,
+    remaining: i64,
+}
+
+type Edges = BTreeMap<(bool, i64, i64, i64), CellBorder>;
+
+fn plus(a: i64, b: i64) -> Result<i64> {
+    a.checked_add(b).ok_or(PaginationError::ResourceLimit)
 }
 
 impl Grid {
-    fn group_end(&self, start: usize) -> usize {
-        let mut end = (start + 1).max(self.header + 1).min(self.rows.len());
-        let mut row = start;
-        while row < end {
-            for cell in &self.rows[row] {
-                end = end.max(cell.end);
-            }
-            row += 1;
-        }
-        end
+    fn width(&self) -> i64 {
+        self.x[self.x.len() - 1]
     }
-}
 
-type Edge = (bool, usize, usize);
-
-fn border(edges: &mut BTreeMap<Edge, CellBorder>, key: Edge, value: Option<CellBorder>) {
-    if let Some(winner) = CellBorder::resolve(edges.get(&key).copied(), value) {
-        edges.insert(key, winner);
+    fn complete(&self) -> bool {
+        self.first == self.rows.len()
     }
 }
 
 impl Pager<'_> {
-    fn grid(&mut self, id: ObjectId, table: &Table) -> Result<Grid> {
-        let available = self.horizontal();
-        let width = (available.end - available.start) / EMU_PER_TWIP;
-        let count = u64::from(table.rows()) * u64::from(table.columns());
-        if count > (self.budget / size_of::<CellBox>()) as u64 {
-            return Err(PaginationError::ResourceLimit);
-        }
-        let widths = table.column_widths(width as u32, &BTreeMap::new())?;
-        let mut x = vec![0];
-        let mut total = 0;
-        for w in widths {
-            total += emu(w);
-            if total > available.end - available.start {
-                return Err(PaginationError::Overflow(id));
-            }
-            x.push(total);
-        }
-        let empty = TableLayout::default();
-        let layout = table.document_layout().unwrap_or(&empty);
-        let header = layout.header_rows as usize;
-        let mut heights = Vec::new();
-        let mut rows = Vec::new();
-        let mut covered = vec![0; table.columns() as usize];
-        for row in 0..table.rows() {
-            let properties = layout.rows.get(&row).copied().unwrap_or_default();
-            let mut height = properties.height.map(emu).unwrap_or(1);
-            let mut cells = Vec::new();
-            for column in 0..table.columns() {
-                let start = column as usize;
-                if covered[start] > row {
-                    continue;
-                }
-                let cell = table.cell(row, column);
-                let end = (row + cell.map_or(1, |c| c.row_span)) as usize;
-                if row < layout.header_rows && end > header {
-                    return Err(PaginationError::Unsupported(id));
-                }
-                let stop = start + cell.map_or(1, |c| c.column_span) as usize;
-                covered[start..stop].fill(end as u32);
-                let style = layout
-                    .cells
-                    .get(&(row, column))
-                    .cloned()
-                    .unwrap_or_default();
-                if !style.nested.is_empty()
-                    || matches!(
-                        style.direction,
-                        CellDirection::TopToBottom | CellDirection::BottomToTop
-                    )
-                {
-                    return Err(PaginationError::Unsupported(id));
-                }
-                let target = EditTarget::Cell(CellAddress {
-                    table: id,
-                    row,
-                    column,
-                });
-                let value = cell.map_or("", |c| c.text.as_str());
-                self.charge(value.len() + size_of::<CellBox>())?;
-                let mut content = Content::plain(id, value);
-                content.rtl = (style.direction == CellDirection::RightToLeft).then_some(true);
-                if !value.is_empty() {
-                    content.styled(
-                        &self.options.default_style,
-                        self.model.layout_formats(target)?,
-                    );
-                }
-                self.character_grid(&mut content, &self.section)?;
-                let pitch = if self
-                    .model
-                    .word_settings()
-                    .enabled("adjustLineHeightInTable")
-                {
-                    super::spacing::line_pitch(&self.section)
-                } else {
-                    None
-                };
-                let align = style.horizontal.unwrap_or(Alignment::Start);
-                let (lines, required) =
-                    self.fixed_lines(&content, x[stop] - x[start], align, pitch)?;
-                if end == row as usize + 1 {
-                    if properties.exact && required > height {
-                        return Err(PaginationError::Overflow(id));
-                    }
-                    height = height.max(required);
-                }
-                cells.push(CellBox {
-                    columns: start..stop,
-                    end,
-                    style,
-                    content,
-                    lines,
-                    height: required,
-                });
-            }
-            heights.push(height);
-            rows.push(cells);
-        }
-        for (start, row) in rows.iter().enumerate() {
-            for cell in row {
-                let present: i64 = heights[start..cell.end].iter().sum();
-                if present < cell.height {
-                    let Some(index) = (start..cell.end)
-                        .rev()
-                        .find(|&i| !layout.rows.get(&(i as u32)).is_some_and(|r| r.exact))
-                    else {
-                        return Err(PaginationError::Overflow(id));
-                    };
-                    heights[index] += cell.height - present;
-                }
-            }
-        }
-        let mut y = vec![0_i64];
-        for h in heights {
-            y.push(
-                y[y.len() - 1]
-                    .checked_add(h)
-                    .ok_or(PaginationError::ResourceLimit)?,
-            );
-        }
-        Ok(Grid { x, y, rows, header })
-    }
-
-    fn edge(
-        &mut self,
+    fn floating_table(
+        &self,
         id: ObjectId,
-        line: CellBorder,
-        horizontal: bool,
-        x: i64,
-        y: i64,
-        length: i64,
-    ) -> Result<()> {
-        let thickness = (i64::from(line.width_eighth_pt) * EMU_PER_PT + 4) / 8;
-        let (dash, gap) = match line.style {
-            BorderStyle::Single | BorderStyle::Double => (length, 0),
-            BorderStyle::Dashed => (thickness * 3, thickness * 2),
-            BorderStyle::Dotted => (thickness, thickness),
+        style: &FloatingTable,
+        width: i64,
+        height: i64,
+        continued: bool,
+    ) -> Result<PlacedPicture> {
+        let column = self.horizontal();
+        let body = self.vertical();
+        let even = self.pages.len().is_multiple_of(2);
+        let last = &self.pages[self.pages.len() - 1];
+        let horizontal = match style.horizontal {
+            HorizontalOrigin::Page => 0..last.width,
+            HorizontalOrigin::Margin => emu(self.layout.body_x.start)..emu(self.layout.body_x.end),
+            HorizontalOrigin::Column | HorizontalOrigin::Character => column,
         };
-        let layers = if line.style == BorderStyle::Double {
-            2
+        let vertical = match style.vertical {
+            VerticalOrigin::Page => 0..last.height,
+            VerticalOrigin::Margin => body.clone(),
+            VerticalOrigin::Paragraph | VerticalOrigin::Line => self.y..body.end,
+        };
+        let x = position(horizontal, emu(style.x), width, style.align_x, even);
+        let y = if continued {
+            i128::from(body.start)
         } else {
-            1
+            position(vertical, emu(style.y), height, style.align_y, even)
         };
-        for layer in 0..layers {
-            let offset = layer * 2 * thickness;
-            let mut at = 0;
-            while at < length {
-                let n = dash.min(length - at);
-                let (dx, dy, width, height) = if horizontal {
-                    (at, offset, n, thickness)
-                } else {
-                    (offset, at, thickness, n)
-                };
-                if x + dx + width > self.page().width || y + dy + height > self.page().height {
-                    return Err(PaginationError::Overflow(id));
-                }
-                self.rect(
-                    self.pages.len() - 1,
-                    PrintedRect {
-                        x: x + dx,
-                        y: y + dy,
-                        width,
-                        height,
-                        color: line.color,
-                    },
-                )?;
-                at += dash + gap;
-            }
+        let left = i64::try_from(x).map_err(|_| PaginationError::Overflow(id))?;
+        let top = i64::try_from(y).map_err(|_| PaginationError::Overflow(id))?;
+        let bounds = WrapRect {
+            left,
+            top,
+            right: plus(left, width)?,
+            bottom: plus(top, height)?,
+        };
+        let mut clearances = [0; 4];
+        for (value, twips) in clearances.iter_mut().zip(style.distances) {
+            *value = u32::try_from(emu(twips)).map_err(|_| PaginationError::ResourceLimit)?;
         }
-        Ok(())
-    }
-
-    fn rows(&mut self, id: ObjectId, grid: &Grid, rows: Range<usize>, header: usize) -> Result<()> {
-        let x = self.horizontal().start;
-        let top = self.y;
-        let y = top + grid.y[header] - grid.y[rows.start];
-        let offset = |row| if row < header { top } else { y };
-        let page = self.pages.len() - 1;
-        let mut edges = BTreeMap::new();
-        for row in (0..header).chain(rows.clone()) {
-            for cell in &grid.rows[row] {
-                let left = x + grid.x[cell.columns.start];
-                let right = x + grid.x[cell.columns.end];
-                let top = offset(row) + grid.y[row];
-                let bottom = offset(row) + grid.y[cell.end];
-                if let Some(color) = cell.style.fill {
-                    self.rect(
-                        page,
-                        PrintedRect {
-                            x: left,
-                            y: top,
-                            width: right - left,
-                            height: bottom - top,
-                            color,
-                        },
-                    )?;
-                }
-                let [upper, end, lower, start] = cell.style.borders;
-                let last = if cell.end == header {
-                    rows.start
-                } else {
-                    cell.end
-                };
-                for column in cell.columns.clone() {
-                    border(&mut edges, (true, row, column), upper);
-                    border(&mut edges, (true, last, column), lower);
-                }
-                for r in row..cell.end {
-                    border(&mut edges, (false, r, cell.columns.start), start);
-                    border(&mut edges, (false, r, cell.columns.end), end);
-                }
-                let spare = bottom - top - cell.height;
-                let mut at = top
-                    + match cell.style.vertical {
-                        VerticalAlign::Top => 0,
-                        VerticalAlign::Center => spare / 2,
-                        VerticalAlign::Bottom => spare,
-                    };
-                let align = cell.style.horizontal.unwrap_or(Alignment::Start);
-                for line in &cell.lines {
-                    self.emit(page, &cell.content, line.clone(), left..right, at, align)?;
-                    at += line.line.thickness;
-                }
-            }
+        let placed =
+            PlacedPicture::for_table(bounds, clearances, style.allow_overlap, &self.pictures)?;
+        if left < 0 || top < 0 || placed.bounds.right > last.width {
+            return Err(PaginationError::Overflow(id));
         }
-        for ((horizontal, row, column), line) in edges {
-            let length = if horizontal {
-                grid.x[column + 1] - grid.x[column]
-            } else {
-                grid.y[row + 1] - grid.y[row]
-            };
-            self.edge(
-                id,
-                line,
-                horizontal,
-                x + grid.x[column],
-                offset(row) + grid.y[row],
-                length,
-            )?;
-        }
-        self.y = y + grid.y[rows.end];
-        Ok(())
+        Ok(placed)
     }
 
     pub(super) fn table(&mut self, id: ObjectId, table: &Table) -> Result<()> {
-        let grid = self.grid(id, table)?;
-        let width = grid.x[grid.x.len() - 1];
-        let mut start = 0;
-        let mut scans = 0;
-        while start < grid.rows.len() {
-            let mut end = grid.group_end(start);
-            let h = grid.y[end] - grid.y[start];
-            let mut header = 0;
-            loop {
-                let needed = h + grid.y[header];
-                let body = self.vertical();
-                if needed > body.end - body.start {
-                    return Err(PaginationError::Overflow(id));
-                }
-                if self.y + needed > body.end {
-                    self.next_column()?;
-                    if start > 0 {
-                        header = grid.header;
-                    }
-                    continue;
-                }
-                let column = self.horizontal();
-                if width > column.end - column.start {
-                    return Err(PaginationError::Overflow(id));
-                }
-                let mut fits = |height| -> Result<bool> {
-                    scans += self.pictures.len();
-                    if scans > 1_048_576 {
-                        return Err(PaginationError::ResourceLimit);
-                    }
-                    Ok(self.pictures.is_empty()
-                        || text_intervals(
-                            column.start..column.start + width,
-                            self.y..self.y + height,
-                            &self.pictures,
-                        )?
-                        .iter()
-                        .any(|x| x.end - x.start == width))
-                };
-                if !fits(needed)? {
-                    self.y += needed;
-                    continue;
-                }
-                // Resolve every shared edge once, after all adjacent cell fills on this column.
-                while end < grid.rows.len() {
-                    let next = grid.group_end(end);
-                    let height = grid.y[next] - grid.y[start] + grid.y[header];
-                    if self.y + height > body.end || !fits(height)? {
-                        break;
-                    }
-                    end = next;
-                }
-                break;
+        let floating = table
+            .document_layout()
+            .and_then(|layout| layout.floating.as_ref());
+        let column = self.horizontal();
+        let width = (column.end - column.start) / EMU_PER_TWIP;
+        let basis = self.layout.body_x.end - self.layout.body_x.start;
+        let input = self.measure_table(id, table, None)?;
+        let mut grid = self.table_grid(input, width as u32, basis)?;
+        let mut continued = false;
+        let mut scans = 0usize;
+        let full = emu(self.layout.body_y.end - self.layout.body_y.start);
+        let widest = self
+            .layout
+            .columns
+            .iter()
+            .map(|c| emu(c.end - c.start))
+            .max()
+            .ok_or(PaginationError::InvalidGeometry)?;
+        if floating.is_none() && grid.width() > widest {
+            return Err(PaginationError::Overflow(id));
+        }
+        while !grid.complete() {
+            let body = self.vertical();
+            let column = self.horizontal();
+            let mut top = self.y;
+            let mut left = column.start;
+            let mut placed = None;
+            scans += 1 + self.pictures.len();
+            if scans > 1_048_576 {
+                return Err(PaginationError::ResourceLimit);
             }
-            self.rows(id, &grid, start..end, header)?;
-            start = end;
+            if let Some(style) = floating {
+                let h = plus(
+                    grid.remaining,
+                    if continued { grid.header_height } else { 0 },
+                )?
+                .min(full);
+                let anchor = self.floating_table(id, style, grid.width(), h, continued)?;
+                top = anchor.bounds.top;
+                left = anchor.bounds.left;
+                placed = Some(anchor);
+            } else if grid.width() > column.end - column.start {
+                self.next_column()?;
+                continue;
+            }
+            let fixed = !continued
+                && floating.is_some_and(|style| {
+                    matches!(
+                        style.vertical,
+                        VerticalOrigin::Page | VerticalOrigin::Margin
+                    )
+                });
+            let end = if fixed
+                && floating.is_some_and(|style| style.vertical == VerticalOrigin::Page)
+                && body.end == emu(self.layout.body_y.end)
+            {
+                self.pages[self.pages.len() - 1]
+                    .height
+                    .min(plus(top, full)?)
+            } else {
+                body.end
+            };
+            let room = end - top;
+            let Some(plan) = grid.plan(room, full, self.options.show_full_content)? else {
+                if room >= full
+                    || placed.is_some()
+                        && self.pictures.is_empty()
+                        && self.y == body.start
+                        && body.end - body.start == full
+                {
+                    return Err(PaginationError::Overflow(id));
+                }
+                self.next_column()?;
+                continue;
+            };
+            let bottom = plus(top, plan.height)?;
+            if let Some(mut picture) = placed {
+                picture.bounds.bottom = bottom;
+                self.pictures.push(picture);
+            } else if !self.pictures.is_empty() {
+                if let Some(band) = text_intervals(column, top..bottom, &self.pictures)?
+                    .into_iter()
+                    .find(|b| b.end - b.start >= grid.width())
+                {
+                    left = band.start;
+                } else {
+                    self.y = self
+                        .pictures
+                        .iter()
+                        .map(PlacedPicture::wrap_bottom)
+                        .filter(|&y| y > top)
+                        .min()
+                        .unwrap_or(bottom)
+                        .min(body.end);
+                    if self.y >= body.end {
+                        self.next_column()?;
+                    }
+                    continue;
+                }
+            }
+            let before = grid.remaining;
+            let start = fixed.then(|| self.fixed_start());
+            self.draw_table(&mut grid, plan, left, top, full, false)?;
+            if let Some(start) = start {
+                self.fixed_end(start)?;
+            }
+            if floating.is_none() || continued {
+                self.y = bottom;
+            }
+            if !grid.complete() {
+                if grid.remaining >= before && room >= full {
+                    return Err(PaginationError::Overflow(id));
+                }
+                self.next_column()?;
+                continued = true;
+            }
         }
         Ok(())
     }

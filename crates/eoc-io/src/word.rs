@@ -103,6 +103,7 @@ pub(crate) fn read(
         if range.contains(&total) {
             book.load_images(book.main, p)?;
             let objects = inline(p, book.class, &fields, remaining)?;
+            let mut owner = None;
             if !standalone(p, &objects) {
                 let Paragraph { text, segments } = collect(p, w)?;
                 *remaining = remaining
@@ -117,6 +118,42 @@ pub(crate) fn read(
                 runs::record(model, id, &segments, remaining)?;
                 properties::record(model, id, p, &segments, w, default, remaining)?;
                 flow::read_breaks(&segments, w, model, id, remaining)?;
+                owner = Some((id, segments));
+            }
+            for item in &objects {
+                match item {
+                    Inline::Picture(frame) => {
+                        let id = model.insert(frame.read(book, &mut images, remaining)?)?;
+                        let layout = frame.layout(book.class)?;
+                        *remaining = remaining
+                            .checked_sub(
+                                size_of::<eoc_model::PictureLayout>()
+                                    + layout.contour.len() * size_of::<(i32, i32)>(),
+                            )
+                            .ok_or(Error::Limit)?;
+                        model.set_picture_layout(id, layout)?;
+                        if let Some(layer) = frame.layer(book.class)? {
+                            model.set_picture_layer(id, layer)?;
+                        }
+                        if let Some(style) = frame.style() {
+                            *remaining = remaining
+                                .checked_sub(size_of::<eoc_model::DrawingStyle>())
+                                .ok_or(Error::Limit)?;
+                            model.set_drawing_style(id, style)?;
+                        }
+                        if let Some((paragraph, segments)) = &owner {
+                            let byte = picture::byte_at(segments, frame.node);
+                            model.set_picture_anchor(id, *paragraph, byte)?;
+                        }
+                        index.picture(book, model, frame.node, id)?;
+                    }
+                    Inline::Equation(node, value) => {
+                        let id = model.insert(Object::Equation(value.clone()))?;
+                        index.object(model, *node, w, id)?;
+                    }
+                }
+            }
+            if let Some((id, segments)) = owner {
                 controls::read(p, &segments, w, id, model)?;
                 refs.read(book, p, &segments, id, model, remaining)?;
                 review.read(book, p, &segments, id, model, remaining)?;
@@ -131,26 +168,6 @@ pub(crate) fn read(
                 }
                 index.paragraph(book, model, p, id, &objects)?;
                 fonts.record(model, id, p, &segments, w)?;
-            }
-            for item in objects {
-                match item {
-                    Inline::Picture(frame) => {
-                        let id = model.insert(frame.read(book, &mut images, remaining)?)?;
-                        let layout = frame.layout(book.class)?;
-                        *remaining = remaining
-                            .checked_sub(
-                                size_of::<eoc_model::PictureLayout>()
-                                    + layout.contour.len() * size_of::<(i32, i32)>(),
-                            )
-                            .ok_or(Error::Limit)?;
-                        model.set_picture_layout(id, layout)?;
-                        index.picture(book, model, frame.node, id)?;
-                    }
-                    Inline::Equation(node, value) => {
-                        let id = model.insert(Object::Equation(value))?;
-                        index.object(model, node, w, id)?;
-                    }
-                }
             }
         }
         total += 1;
@@ -446,7 +463,16 @@ fn whitespace(node: Node<'_, '_>) -> bool {
     node.is_text() && node.text().is_some_and(|s| s.chars().all(xml_space))
 }
 
+fn last_rendered_page_break(node: Node<'_, '_>, w: &str) -> bool {
+    node.has_tag_name((w, "lastRenderedPageBreak"))
+        && !node.has_children()
+        && node.attributes().len() == 0
+}
+
 fn simple_content(node: Node<'_, '_>, w: &str) -> bool {
+    if last_rendered_page_break(node, w) {
+        return true;
+    }
     if node.has_tag_name((w, "t")) {
         return node.children().all(|n| n.is_text())
             && node
@@ -476,11 +502,35 @@ fn simple_run(node: Node<'_, '_>, w: &str) -> bool {
 }
 
 fn fill_empty(p: Node<'_, '_>, w: &str, value: &str, edits: &mut Edits) -> Result<()> {
+    if p.has_tag_name((w, "p"))
+        && p.children().all(|child| {
+            whitespace(child)
+                || child.has_tag_name((w, "pPr"))
+                || child.has_tag_name((w, "r"))
+                    && child.children().all(|n| {
+                        whitespace(n)
+                            || n.has_tag_name((w, "rPr"))
+                            || n.has_tag_name((w, "drawing"))
+                    })
+        })
+        && let Some(first) = p
+            .children()
+            .filter(|n| n.has_tag_name((w, "r")))
+            .flat_map(|n| n.children())
+            .find(|n| n.has_tag_name((w, "drawing")))
+    {
+        let run = first.parent_element().ok_or(Error::InvalidXml)?;
+        let at = first.range().start;
+        edits.replace(at..at, content(&prefix(run, w)?, value)?);
+        return Ok(());
+    }
     let mut run = None;
     for node in xml::children(p).filter(|n| n.is_element() && !n.has_tag_name((w, "pPr"))) {
         if run.is_some()
             || !node.has_tag_name((w, "r"))
-            || xml::children(node).any(|n| n.is_element() && !n.has_tag_name((w, "rPr")))
+            || xml::children(node).any(|n| {
+                n.is_element() && !n.has_tag_name((w, "rPr")) && !last_rendered_page_break(n, w)
+            })
         {
             return Err(Error::Unrepresentable);
         }
@@ -799,11 +849,12 @@ fn encode(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Parts) -> Res
         },
     )?;
     let text = edits.apply(source)?;
-    if !format_changed.is_empty() {
-        properties::write_changed(&text, class, after, &layout.target, &format_changed)
+    let text = if !format_changed.is_empty() {
+        properties::write_changed(&text, class, after, &layout.target, &format_changed)?
     } else {
-        Ok(text)
-    }
+        text
+    };
+    pictures.write_anchors(&layout, text)
 }
 
 #[cfg(test)]

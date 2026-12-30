@@ -84,6 +84,9 @@ impl Resize {
     ) -> Result<TableLayout, TableError> {
         let mut next = TableLayout {
             fixed: old.fixed,
+            preferred_width: old.preferred_width,
+            margins: old.margins,
+            floating: old.floating,
             header_rows: old.header_rows,
             ..TableLayout::default()
         };
@@ -124,6 +127,9 @@ impl Resize {
             if let Some((target, _)) = self.project(key, table.cells.get(&key)) {
                 next.cells.insert(target, properties.clone());
             }
+        }
+        if next.widths.iter().all(|&width| width == 0) {
+            next.widths.clear();
         }
         Ok(next)
     }
@@ -199,6 +205,8 @@ impl Table {
 impl CellLayout {
     fn appearance(&self) -> Self {
         Self {
+            preferred_width: self.preferred_width,
+            margins: self.margins,
             format: self.format.clone(),
             horizontal: self.horizontal,
             vertical: self.vertical,

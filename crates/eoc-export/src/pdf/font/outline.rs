@@ -202,7 +202,5 @@ pub(super) fn character(
         });
     }
     let width = real(cluster.advance as f64 * x_scale);
-    let mut stream = format!("{width} 0 {} d1\n", path.bounds.array());
-    stream.push_str(&path.data);
-    Ok((path.bounds, width, stream))
+    Ok((path.bounds, width, path.data))
 }

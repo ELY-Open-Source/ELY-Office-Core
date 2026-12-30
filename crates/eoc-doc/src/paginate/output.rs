@@ -19,6 +19,33 @@ pub(super) fn fits(text: &str, line: &LineBox, width: i64) -> bool {
         })
 }
 
+pub(super) fn aligned_x(
+    band: &Range<i64>,
+    advance: i64,
+    align: Alignment,
+    rtl: Option<bool>,
+) -> i64 {
+    let spare = (band.end - band.start - advance).max(0);
+    band.start
+        + match align {
+            Alignment::End => {
+                if rtl == Some(true) {
+                    0
+                } else {
+                    spare
+                }
+            }
+            Alignment::Center => spare / 2,
+            Alignment::Start | Alignment::Justify | Alignment::Distribute => {
+                if rtl == Some(true) {
+                    spare
+                } else {
+                    0
+                }
+            }
+        }
+}
+
 impl Pager<'_> {
     pub(super) fn rect(&mut self, index: usize, rect: PrintedRect) -> Result<()> {
         self.charge(size_of::<PrintedRect>())?;
@@ -51,7 +78,6 @@ impl Pager<'_> {
     ) -> Result<()> {
         let width = band.end - band.start;
         self.marker_fallback(page, content.object, marker_fallback)?;
-        let spare = (width - line.advance).max(0);
         let h = line.thickness;
         if !fits(&content.text, &line, width)
             || band.start < 0
@@ -62,20 +88,7 @@ impl Pager<'_> {
         {
             return Err(PaginationError::Overflow(content.object));
         }
-        let x = band.start
-            + match align {
-                Alignment::End => {
-                    if content.rtl == Some(true) {
-                        0
-                    } else {
-                        spare
-                    }
-                }
-                Alignment::Center => spare / 2,
-                Alignment::Start | Alignment::Justify | Alignment::Distribute => {
-                    if content.rtl == Some(true) { spare } else { 0 }
-                }
-            };
+        let x = aligned_x(&band, line.advance, align, content.rtl);
         let baseline = y + line.ascent;
         let clip = content.exact
             && (line.metrics.ascent > line.ascent
@@ -91,6 +104,20 @@ impl Pager<'_> {
             }
             cursor = cluster.bytes.end;
             let at = cluster.bytes.start;
+            if let Ok(index) = content
+                .inline
+                .binary_search_by_key(&at, |(_, item)| item.byte)
+            {
+                let (id, item) = content.inline[index];
+                if page + 1 != self.pages.len()
+                    || !cluster.glyphs.is_empty()
+                    || cluster.advance < item.advance
+                {
+                    return Err(PaginationError::InvalidGeometry);
+                }
+                self.emit_inline(id, x + cluster.start, y..y + h, baseline)?;
+                continue;
+            }
             let run = content.formats.partition_point(|f| f.bytes.end <= at);
             let style = content
                 .formats
@@ -172,6 +199,7 @@ impl Pager<'_> {
             if let Some((shift, ink, group)) = groups.last_mut()
                 && *shift == delta
                 && *ink == color
+                && group.last().is_some_and(|last| last.bytes.end == at)
             {
                 group.push(cluster);
             } else {
@@ -180,6 +208,11 @@ impl Pager<'_> {
         }
         if cursor != line.bytes.end {
             return Err(PaginationError::InvalidGeometry);
+        }
+        if groups.is_empty() && !line.bytes.is_empty() {
+            line.bytes.end = line.bytes.start;
+            line.graphemes.end = line.graphemes.start;
+            groups.push((None, content.color, Vec::new()));
         }
         if groups.is_empty() {
             let shift = content
@@ -214,9 +247,22 @@ impl Pager<'_> {
             if part.bytes.end != line.bytes.end {
                 part.hanging = 0;
             }
+            if clip && !content.text[part.bytes.clone()].trim().is_empty() {
+                self.charge(size_of::<super::BodyOverflow>())?;
+                self.pages[page].overflow.push(super::BodyOverflow {
+                    object: content.object,
+                    cell: None,
+                    path: Vec::new(),
+                    bytes: source.clone().unwrap_or_else(|| part.bytes.clone()),
+                    cause: super::OverflowCause::ExactLine,
+                });
+            }
             self.charge(size_of::<PrintedLine>() + size_of_val(issues.as_slice()))?;
             self.pages[page].lines.push(PrintedLine {
                 object: content.object,
+                cell: None,
+                path: Vec::new(),
+                repeated: false,
                 text: content.text.clone(),
                 line: part,
                 issues,

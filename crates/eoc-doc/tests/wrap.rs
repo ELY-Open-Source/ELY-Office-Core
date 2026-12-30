@@ -23,6 +23,7 @@ fn picture(x: i64, y: i64, width: u64, height: u64) -> Drawing {
 
 fn context(section: &Section) -> WrapContext<'_> {
     WrapContext {
+        style: None,
         section,
         physical: 1,
         column: 0,
@@ -481,5 +482,347 @@ fn invalid_origins_contours_and_coordinate_overflow_return_errors() -> Result<()
         text_intervals(0..100, 0..i64::MAX, &[extreme]),
         Err(ModelError::ResourceLimit)
     );
+    Ok(())
+}
+
+fn transform(degrees: i32, flip_x: bool, flip_y: bool) -> eoc_model::DrawingStyle {
+    eoc_model::DrawingStyle {
+        angle: degrees * 60_000,
+        flip_x,
+        flip_y,
+        ..eoc_model::DrawingStyle::default()
+    }
+}
+
+#[test]
+fn quarter_turns_keep_the_shape_origin_and_reserve_the_visible_box_with_four_distances()
+-> Result<(), ModelError> {
+    let section = Section::default();
+    let drawing = picture(20, 40, 80, 40);
+    let mut settings = PictureLayout {
+        distances: [3, 5, 7, 11],
+        ..layout(WrapMode::Square)
+    };
+    for angle in [90, -90, 270, 450] {
+        let style = transform(angle, false, false);
+        let anchor = WrapContext {
+            style: Some(&style),
+            ..context(&section)
+        };
+        let item = place_picture(&drawing, &settings, &anchor, &[])?;
+        assert_eq!(item.origin, (20, 40));
+        assert_eq!(
+            item.bounds,
+            WrapRect {
+                left: 40,
+                top: 20,
+                right: 80,
+                bottom: 100
+            }
+        );
+        let placed = std::slice::from_ref(&item);
+        for y in [16..17, 107..108] {
+            assert_eq!(free(0..120, y, placed)?, [(0, 120)]);
+        }
+        for y in [17..18, 106..107, 0..120] {
+            assert_eq!(free(0..120, y, placed)?, [(0, 29), (85, 120)]);
+        }
+        let odd = place_picture(&picture(20, 40, 81, 40), &settings, &anchor, &[])?;
+        assert_eq!(odd.origin, (20, 40));
+        assert_eq!(
+            odd.bounds,
+            WrapRect {
+                left: 40,
+                top: 19,
+                right: 81,
+                bottom: 101
+            }
+        );
+    }
+    let style = transform(90, false, true);
+    let anchor = WrapContext {
+        style: Some(&style),
+        ..context(&section)
+    };
+    settings.wrap = WrapMode::Inline;
+    let inline = place_picture(&picture(0, 0, 80, 40), &settings, &anchor, &[])?;
+    assert_eq!(
+        inline.bounds,
+        WrapRect {
+            left: 41,
+            top: 30,
+            right: 81,
+            bottom: 110
+        }
+    );
+    assert_eq!(inline.origin, (21, 50));
+    assert_eq!((inline.advance, inline.ascent, inline.descent), (56, 83, 7));
+    assert_eq!(free(0..120, 30..110, &[inline])?, [(0, 120)]);
+    Ok(())
+}
+
+#[test]
+fn oblique_wrap_intersects_rotated_edges_instead_of_the_axis_aligned_box() -> Result<(), ModelError>
+{
+    let section = Section::default();
+    let drawing = picture(60, 80, 80, 40);
+    // Intersections of the four rotated source edges with y=67 and y=71 about (100,100).
+    for (angle, [left, top, right, bottom], a, b) in [
+        (30, [55, 62, 145, 138], 70, 90),
+        (-30, [55, 62, 145, 138], 110, 130),
+        (37, [56, 59, 144, 141], 71, 95),
+        (-37, [56, 59, 144, 141], 105, 129),
+        (135, [57, 57, 143, 143], 100, 128),
+    ] {
+        let style = transform(angle, false, false);
+        let anchor = WrapContext {
+            style: Some(&style),
+            ..context(&section)
+        };
+        let bounds = WrapRect {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let square = place_picture(&drawing, &layout(WrapMode::Square), &anchor, &[])?;
+        assert_eq!(square.origin, (60, 80));
+        assert_eq!(square.bounds, bounds);
+        assert_eq!(free(0..200, 67..71, &[square])?, [(0, left), (right, 200)]);
+        for wrap in [WrapMode::Tight, WrapMode::Through] {
+            let item = place_picture(&drawing, &layout(wrap), &anchor, &[])?;
+            assert_eq!(item.origin, (60, 80));
+            assert_eq!(item.bounds, bounds);
+            let placed = std::slice::from_ref(&item);
+            assert_eq!(free(0..200, 67..71, placed)?, [(0, a), (b, 200)]);
+            assert_eq!(
+                free(0..200, top..bottom, placed)?,
+                [(0, left), (right, 200)]
+            );
+            assert_eq!(free(0..200, bottom..bottom + 1, placed)?, [(0, 200)]);
+        }
+    }
+    Ok(())
+}
+
+fn notched_picture(wrap: WrapMode) -> PictureLayout {
+    PictureLayout {
+        contour: vec![
+            (0, 0),
+            (2700, 0),
+            (2700, 16200),
+            (13500, 16200),
+            (13500, 0),
+            (21600, 0),
+            (21600, 21600),
+            (0, 21600),
+        ],
+        ..layout(wrap)
+    }
+}
+
+#[test]
+fn reflection_moves_the_open_channel_while_distances_stay_on_the_page_axes()
+-> Result<(), ModelError> {
+    let section = Section::default();
+    let drawing = picture(20, 10, 80, 80);
+    for flip_x in [false, true] {
+        for flip_y in [false, true] {
+            let style = transform(0, flip_x, flip_y);
+            let anchor = WrapContext {
+                style: Some(&style),
+                ..context(&section)
+            };
+            let mut settings = notched_picture(WrapMode::Through);
+            settings.distances = [1, 2, 3, 4];
+            let item = place_picture(&drawing, &settings, &anchor, &[])?;
+            assert_eq!(item.origin, (20, 10));
+            assert_eq!(
+                item.bounds,
+                WrapRect {
+                    left: 20,
+                    top: 10,
+                    right: 100,
+                    bottom: 90
+                }
+            );
+            let open = if flip_y { 82..83 } else { 15..16 };
+            let closed = if flip_y { 15..16 } else { 82..83 };
+            let gap = if flip_x { (52, 86) } else { (32, 66) };
+            let placed = std::slice::from_ref(&item);
+            assert_eq!(
+                free(0..120, open.clone(), placed)?,
+                [(0, 16), gap, (102, 120)]
+            );
+            assert_eq!(free(0..120, closed, placed)?, [(0, 16), (102, 120)]);
+            assert_eq!(free(0..120, 8..9, placed)?, [(0, 120)]);
+            assert_eq!(free(0..120, 93..94, placed)?, [(0, 120)]);
+            settings.wrap = WrapMode::Tight;
+            let tight = place_picture(&drawing, &settings, &anchor, &[])?;
+            assert_eq!(free(0..120, open, &[tight])?, [(0, 16), (102, 120)]);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn quarter_turns_apply_both_reflections_in_the_source_coordinate_system() -> Result<(), ModelError>
+{
+    let section = Section::default();
+    let drawing = picture(20, 40, 80, 40);
+    for flip_x in [false, true] {
+        for flip_y in [false, true] {
+            let style = transform(90, flip_x, flip_y);
+            let anchor = WrapContext {
+                style: Some(&style),
+                ..context(&section)
+            };
+            let open = if flip_x { 80..81 } else { 35..36 };
+            let closed = if flip_x { 35..36 } else { 80..81 };
+            let cut = if flip_y {
+                [(0, 70), (80, 120)]
+            } else {
+                [(0, 40), (50, 120)]
+            };
+            for wrap in [WrapMode::Tight, WrapMode::Through] {
+                let item = place_picture(&drawing, &notched_picture(wrap), &anchor, &[])?;
+                assert_eq!(item.origin, (20, 40));
+                assert_eq!(
+                    item.bounds,
+                    WrapRect {
+                        left: 40,
+                        top: 20,
+                        right: 80,
+                        bottom: 100
+                    }
+                );
+                let placed = std::slice::from_ref(&item);
+                assert_eq!(free(0..120, open.clone(), placed)?, cut);
+                assert_eq!(free(0..120, closed.clone(), placed)?, [(0, 40), (80, 120)]);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn cell_fit_and_collision_move_the_visible_extent_then_recover_the_original_paint_origin()
+-> Result<(), ModelError> {
+    let section = Section::default();
+    let style = transform(90, false, false);
+    let mut anchor = WrapContext {
+        style: Some(&style),
+        cell: Some(WrapRect {
+            left: 15,
+            top: 20,
+            right: 95,
+            bottom: 120,
+        }),
+        ..context(&section)
+    };
+    let drawing = picture(-20, -20, 80, 40);
+    let mut settings = PictureLayout {
+        allow_overlap: false,
+        distances: [50, 10, 25, 20],
+        ..layout(WrapMode::Square)
+    };
+    let fitted = place_picture(&drawing, &settings, &anchor, &[])?;
+    assert_eq!(fitted.origin, (-5, 40));
+    assert_eq!(
+        fitted.bounds,
+        WrapRect {
+            left: 15,
+            top: 20,
+            right: 55,
+            bottom: 100
+        }
+    );
+    let blocker = place_picture(
+        &picture(20, 20, 8, 12),
+        &layout(WrapMode::Square),
+        &context(&section),
+        &[],
+    )?;
+    let moved = place_picture(&drawing, &settings, &anchor, std::slice::from_ref(&blocker))?;
+    assert_eq!(moved.origin, (-5, 52));
+    assert_eq!(
+        moved.bounds,
+        WrapRect {
+            left: 15,
+            top: 32,
+            right: 55,
+            bottom: 112
+        }
+    );
+    let placed = std::slice::from_ref(&moved);
+    assert_eq!(free(0..120, 19..20, placed)?, [(0, 120)]);
+    assert_eq!(free(0..120, 20..21, placed)?, [(0, 15), (65, 120)]);
+    assert_eq!(free(0..120, 119..120, placed)?, [(0, 15), (65, 120)]);
+    assert_eq!(free(0..120, 120..121, placed)?, [(0, 120)]);
+    assert_eq!(
+        place_picture(&drawing, &settings, &anchor, placed),
+        Err(ModelError::InvalidLocation)
+    );
+    settings.allow_overlap = true;
+    assert_eq!(
+        place_picture(&drawing, &settings, &anchor, &[blocker])?.bounds,
+        fitted.bounds
+    );
+    anchor.cell.as_mut().unwrap().bottom = 99;
+    assert_eq!(
+        place_picture(&drawing, &settings, &anchor, &[]),
+        Err(ModelError::InvalidLocation)
+    );
+    settings.layout_in_cell = false;
+    let outside = place_picture(&drawing, &settings, &anchor, &[])?;
+    assert_eq!(outside.origin, (-20, -20));
+    assert_eq!(
+        outside.bounds,
+        WrapRect {
+            left: 0,
+            top: -40,
+            right: 40,
+            bottom: 40
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn oblique_reflections_preserve_the_projected_gap_across_the_entire_band() -> Result<(), ModelError>
+{
+    let section = Section::default();
+    let drawing = picture(60, 80, 80, 40);
+    for (flip_x, flip_y, y, [left, a, b, right]) in [
+        (false, false, 109..112, [78, 100, 103, 144]),
+        (false, true, 88..91, [56, 72, 100, 122]),
+        (true, false, 109..112, [78, 100, 128, 144]),
+        (true, true, 88..91, [56, 97, 100, 122]),
+    ] {
+        let style = transform(37, flip_x, flip_y);
+        let anchor = WrapContext {
+            style: Some(&style),
+            ..context(&section)
+        };
+        let through = place_picture(&drawing, &notched_picture(WrapMode::Through), &anchor, &[])?;
+        let tight = place_picture(&drawing, &notched_picture(WrapMode::Tight), &anchor, &[])?;
+        assert_eq!(through.origin, (60, 80));
+        assert_eq!(
+            through.bounds,
+            WrapRect {
+                left: 56,
+                top: 59,
+                right: 144,
+                bottom: 141
+            }
+        );
+        assert_eq!(tight.bounds, through.bounds);
+        assert_eq!(tight.origin, through.origin);
+        assert_eq!(
+            free(0..200, y.clone(), &[through])?,
+            [(0, left), (a, b), (right, 200)]
+        );
+        assert_eq!(free(0..200, y, &[tight])?, [(0, left), (right, 200)]);
+    }
     Ok(())
 }

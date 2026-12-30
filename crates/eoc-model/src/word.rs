@@ -12,6 +12,7 @@ pub enum CharacterSpacingControl {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WordSettings {
+    pub notes: crate::NoteSettings,
     pub theme_language: Option<String>,
     pub theme_asian_language: Option<String>,
     pub theme_complex_language: Option<String>,

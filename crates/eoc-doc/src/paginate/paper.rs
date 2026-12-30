@@ -4,11 +4,15 @@ use eoc_model::{
     Alignment, Field, HeaderRun, Object, ObjectId, ReferenceKind, Section, SectionBreak,
 };
 
-use super::{OutputPage, Pager, PaginationError, PrintedRect, Result, emu, runs::Content};
-use crate::{PageContext, ReviewView, page_layout, page_text, review_text};
+use super::{OutputPage, Pager, PaginationError, Result, emu, runs::Content};
+use crate::{PageContext, ReviewView, page_layout, review_text};
 
 impl Pager<'_> {
     pub(super) fn new_page(&mut self) -> Result<()> {
+        if !self.pages.is_empty() {
+            self.close_region(true)?;
+            self.flush_notes(true)?;
+        }
         self.charge(size_of::<OutputPage>())?;
         let physical =
             u32::try_from(self.pages.len() + 1).map_err(|_| PaginationError::ResourceLimit)?;
@@ -16,6 +20,11 @@ impl Pager<'_> {
         self.layout = page_layout(&self.section, physical)?;
         self.pages.push(OutputPage {
             physical,
+            section: self.owner,
+            in_section: physical,
+            displayed: physical.to_string(),
+            parity_blank: false,
+            overflow: Vec::new(),
             width: emu(page.width),
             height: emu(page.height),
             lines: Vec::new(),
@@ -24,44 +33,27 @@ impl Pager<'_> {
             equations: Vec::new(),
             marker_printer_fallbacks: Vec::new(),
         });
-        self.owners.push(self.owner);
-        self.column = 0;
-        self.y = self.vertical().start;
+        self.begin_region(emu(self.layout.body_y.start), 0);
         self.pictures.clear();
-        self.previous = None;
-        let body = self.vertical();
-        for i in 0..self.layout.separators.len() {
-            self.rect(
-                self.pages.len() - 1,
-                PrintedRect {
-                    x: emu(self.layout.separators[i]),
-                    y: body.start,
-                    width: emu(1),
-                    height: body.end - body.start,
-                    color: [0; 3],
-                },
-            )?;
-        }
-        Ok(())
+        self.continue_notes()
     }
 
     pub(super) fn next_column(&mut self) -> Result<()> {
         if self.column + 1 == self.layout.columns.len() {
             self.new_page()
         } else {
-            self.previous = None;
-            self.column += 1;
-            self.y = self.vertical().start;
-            Ok(())
+            self.close_column()?;
+            self.flush_notes(false)?;
+            self.enter_column();
+            self.continue_notes()
         }
     }
 
     pub(super) fn fit(&mut self, object: ObjectId, height: i64) -> Result<()> {
-        let body = self.vertical();
-        if height < 1 || height > body.end - body.start {
+        if height < 1 || height > emu(self.layout.body_y.end - self.layout.body_y.start) {
             return Err(PaginationError::Overflow(object));
         }
-        if self.y > body.end - height {
+        while self.y > self.vertical().end - height {
             self.next_column()?;
         }
         Ok(())
@@ -71,29 +63,47 @@ impl Pager<'_> {
         if self.owner == Some(id) {
             return Ok(());
         }
-        match section.start {
-            SectionBreak::NextColumn | SectionBreak::Continuous => {
-                if section.page != self.section.page
-                    || section.columns != self.section.columns
-                    || section.separator != self.section.separator
-                {
-                    return Err(PaginationError::Unsupported(id));
-                }
-                self.owner = Some(id);
-                self.section = section.clone();
-                if section.start == SectionBreak::NextColumn {
-                    self.next_column()?;
-                }
+        let same_paper = section.page == self.section.page;
+        let fresh = !same_paper || self.notes.has_footnotes();
+        let continuous = !fresh && section.start == SectionBreak::Continuous;
+        let next_column = !fresh
+            && section.start == SectionBreak::NextColumn
+            && section.columns == self.section.columns
+            && self.column + 1 < self.layout.columns.len();
+        let occupied = self.region.used.max(self.y);
+        let share = next_column || continuous && occupied < emu(self.layout.body_y.end);
+        if next_column {
+            self.next_column()?;
+        } else {
+            self.close_region(!share)?;
+            if share {
+                self.limit_columns(occupied);
             }
-            kind => {
-                let odd = (self.pages.len() + 1) % 2 == 1;
-                if kind == SectionBreak::OddPage && !odd || kind == SectionBreak::EvenPage && odd {
-                    self.new_page()?;
-                }
-                self.owner = Some(id);
-                self.section = section.clone();
+        }
+        self.balance = None;
+        if !share {
+            let odd = (self.pages.len() + 1) % 2 == 1;
+            if section.start == SectionBreak::OddPage && !odd
+                || section.start == SectionBreak::EvenPage && odd
+            {
                 self.new_page()?;
+                self.page().parity_blank = true;
             }
+        }
+        self.owner = Some(id);
+        self.section = section.clone();
+        if share {
+            let mut layout = page_layout(section, self.pages.len() as u32)?;
+            if next_column && layout.separators.is_empty() {
+                // Identical column geometry can still have a rule ending in an earlier section.
+                layout.separators = std::mem::take(&mut self.layout.separators);
+            }
+            self.layout = layout;
+            if !next_column {
+                self.begin_region(occupied, 0);
+            }
+        } else {
+            self.new_page()?;
         }
         self.starts.insert(id, self.pages.len() as u32);
         Ok(())
@@ -101,8 +111,11 @@ impl Pager<'_> {
 
     fn active_fields(&self) -> Result<BTreeSet<&str>> {
         let mut used = BTreeMap::<ObjectId, [bool; 3]>::new();
-        for (&owner, page) in self.owners.iter().zip(&self.pages) {
-            let Some(owner) = owner else { continue };
+        for page in &self.pages {
+            if page.parity_blank {
+                continue;
+            }
+            let Some(owner) = page.section else { continue };
             let Some(section) = self.model.paragraph_properties(owner)?.section.as_deref() else {
                 continue;
             };
@@ -206,11 +219,12 @@ impl Pager<'_> {
     pub(super) fn running_text(&mut self) -> Result<()> {
         let fields = self.references()?;
         for index in 0..self.pages.len() {
-            let Some(owner) = self.owners[index] else {
+            let Some(owner) = self.pages[index].section else {
                 continue;
             };
             let physical = self.pages[index].physical;
-            let text = page_text(
+            let text = crate::pages::page_details(
+                !self.pages[index].parity_blank,
                 self.model,
                 owner,
                 &PageContext {
@@ -221,6 +235,11 @@ impl Pager<'_> {
                     references: &fields,
                 },
             )?;
+            self.pages[index].displayed = text.displayed;
+            self.pages[index].in_section = text.in_section;
+            if self.pages[index].parity_blank {
+                continue;
+            }
             let default = Section::default();
             let section = self
                 .model

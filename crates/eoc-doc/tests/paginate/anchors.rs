@@ -1,0 +1,343 @@
+use super::*;
+use eoc_model::{DrawingStyle, EditTarget};
+
+fn attach(
+    model: &mut Model,
+    owner: ObjectId,
+    at: usize,
+    wrap: WrapMode,
+    horizontal: HorizontalOrigin,
+    vertical: VerticalOrigin,
+) -> Result<ObjectId> {
+    let id = model.insert(Object::Drawing(picture()))?;
+    model.set_picture_layout(
+        id,
+        PictureLayout {
+            wrap,
+            horizontal,
+            vertical,
+            locked: wrap != WrapMode::Inline,
+            ..PictureLayout::default()
+        },
+    )?;
+    model.set_picture_anchor(id, owner, at)?;
+    Ok(id)
+}
+
+#[test]
+fn utf8_anchor_uses_the_measured_character_and_follows_a_manual_break() -> Result<()> {
+    let mut model = Model::default();
+    let owner = paragraph(&mut model, "ABC\nDE中", section(5, 2600))?;
+    let mut props = model.paragraph_properties(owner)?.clone();
+    props.breaks = vec![(3, Break::Page)];
+    model.set_paragraph_properties(owner, props)?;
+    let id = attach(
+        &mut model,
+        owner,
+        6,
+        WrapMode::InFront,
+        HorizontalOrigin::Character,
+        VerticalOrigin::Line,
+    )?;
+    let document = Document::new(model)?;
+    let base = document.snapshot()?;
+    let check = |snapshot: &eoc_model::Snapshot, at: usize| -> Result<i64> {
+        let out = paginate(snapshot, &mut fonts(), &options())?;
+        assert_eq!(out.len(), 2);
+        assert!(out[0].images.is_empty());
+        assert_eq!(out[1].images.len(), 1);
+        let img = out[1].images[0];
+        let (line, c) = out[1]
+            .lines
+            .iter()
+            .flat_map(|l| l.line.clusters.iter().map(move |c| (l, c)))
+            .find(|(_, c)| c.bytes.start == at)
+            .unwrap();
+        assert_eq!(img.object, id);
+        assert_eq!(img.x, line.x + c.start);
+        assert_eq!(img.y, line.baseline - line.line.ascent);
+        Ok(img.x)
+    };
+    let old = check(&base, 6)?;
+    let changed = document.edit(base.version(), |tx| {
+        tx.replace_utf8(EditTarget::Object(owner), &[(4..5, "")])
+    })?;
+    assert_eq!(changed.model().picture_anchor(id)?, Some((owner, 5)));
+    assert!(check(&changed, 5)? < old);
+    assert_eq!(check(&base, 6)?, old);
+    Ok(())
+}
+
+#[test]
+fn square_wrap_reflows_owner_its_following_table_and_next_page_after_resizing() -> Result<()> {
+    let mut model = Model::default();
+    let owner = paragraph(&mut model, "A", section(3, 2200))?;
+    let pic = attach(
+        &mut model,
+        owner,
+        0,
+        WrapMode::Square,
+        HorizontalOrigin::Column,
+        VerticalOrigin::Paragraph,
+    )?;
+    let mut table = Table::new(1, 1)?;
+    table.set(
+        0,
+        0,
+        Cell {
+            text: "B".into(),
+            ..Cell::default()
+        },
+    )?;
+    table.set_document_layout(TableLayout {
+        fixed: true,
+        widths: vec![2200],
+        ..TableLayout::default()
+    })?;
+    let tab = model.insert(Object::Table(table))?;
+    let last = model.insert(Object::Paragraph("C".into()))?;
+    let doc = Document::new(model)?;
+    let before = doc.snapshot()?;
+    let original = paginate(&before, &mut fonts(), &options())?;
+    assert_eq!(original.len(), 1);
+    assert_eq!(original[0].lines[0].x, MARGIN + ROW);
+    assert_eq!(original[0].lines[1].object, tab);
+    assert_eq!(original[0].lines[1].baseline, MARGIN + ROW + ASCENT);
+    let mut resized = picture();
+    resized.height_emu = 2 * ROW as u64;
+    let after = doc.edit(before.version(), |tx| {
+        tx.replace(pic, Object::Drawing(resized))
+    })?;
+    let output = paginate(&after, &mut fonts(), &options())?;
+    assert_eq!(output.len(), 2);
+    assert_eq!(output[0].lines[1].baseline, MARGIN + 2 * ROW + ASCENT);
+    assert_eq!(output[1].lines[0].object, last);
+    assert_eq!(output[1].lines[0].baseline, MARGIN + ASCENT);
+    Ok(())
+}
+
+#[test]
+fn removing_preceding_text_moves_the_whole_locked_group_to_the_previous_page() -> Result<()> {
+    let mut model = Model::default();
+    let prior = paragraph(&mut model, "A\nB", section(2, 2200))?;
+    let owner = model.insert(Object::Paragraph("C".into()))?;
+    let id = attach(
+        &mut model,
+        owner,
+        1,
+        WrapMode::Behind,
+        HorizontalOrigin::Column,
+        VerticalOrigin::Line,
+    )?;
+    let doc = Document::new(model)?;
+    let base = doc.snapshot()?;
+    let original = paginate(&base, &mut fonts(), &options())?;
+    assert_eq!(original.len(), 2);
+    assert!(original[0].images.is_empty());
+    assert_eq!(original[1].images[0].y, MARGIN);
+    let updated = doc.edit(base.version(), |tx| {
+        tx.replace_utf8(EditTarget::Object(prior), &[(1..3, "")])
+    })?;
+    let output = paginate(&updated, &mut fonts(), &options())?;
+    assert_eq!(output.len(), 1);
+    let img = output[0].images[0];
+    assert_eq!(img.object, id);
+    assert!(img.behind);
+    assert_eq!(img.y, MARGIN + ROW);
+    let moved = doc.edit(updated.version(), |tx| tx.move_to(owner, 0))?;
+    assert_eq!(moved.model().order(), &[owner, id, prior]);
+    let after_move = paginate(&moved, &mut fonts(), &options())?;
+    assert_eq!(after_move.len(), 2);
+    assert_eq!(
+        after_move[0].images[0].y,
+        i64::from(Page::default().top) * EMU_PER_TWIP
+    );
+    assert_eq!(
+        after_move[0].lines[0].baseline - after_move[0].lines[0].line.ascent,
+        after_move[0].images[0].y
+    );
+    assert_eq!(after_move[1].section, Some(prior));
+    assert!(after_move[1].images.is_empty());
+    Ok(())
+}
+
+#[test]
+fn rotation_uses_visual_bounds_but_keeps_the_pivot_and_source_layer_order() -> Result<()> {
+    let mut model = Model::default();
+    let owner = paragraph(&mut model, "A", section(5, 2400))?;
+    let mut ids = Vec::new();
+    for level in [90, 10, 10] {
+        let id = attach(
+            &mut model,
+            owner,
+            0,
+            WrapMode::InFront,
+            HorizontalOrigin::Column,
+            VerticalOrigin::Paragraph,
+        )?;
+        model.set_picture_layer(id, level)?;
+        ids.push(id);
+    }
+    let mut drawing = picture();
+    drawing.width_emu = 400_000;
+    drawing.height_emu = 100_000;
+    model.replace(ids[1], Object::Drawing(drawing))?;
+    model.set_drawing_style(
+        ids[1],
+        DrawingStyle {
+            angle: 90 * 60_000,
+            flip_y: true,
+            ..Default::default()
+        },
+    )?;
+    let doc = Document::new(model)?;
+    let snap = doc.snapshot()?;
+    let result = paginate(&snap, &mut fonts(), &options())?;
+    let images = &result[0].images;
+    assert_eq!(
+        images.iter().map(|p| p.object).collect::<Vec<_>>(),
+        [ids[1], ids[2], ids[0]]
+    );
+    assert_eq!(snap.model().order()[1..], ids);
+    let img = images[0];
+    assert_eq!(
+        (img.x, img.y, img.width, img.height),
+        (MARGIN, MARGIN, 400_000, 100_000)
+    );
+    assert_eq!(
+        (img.bounds.left, img.bounds.top),
+        (MARGIN + 150_000, MARGIN - 150_000)
+    );
+    assert_eq!(
+        (img.bounds.right, img.bounds.bottom),
+        (MARGIN + 250_000, MARGIN + 250_000)
+    );
+    Ok(())
+}
+
+#[test]
+fn top_bottom_on_the_last_line_retries_with_its_anchor_without_an_orphan_or_duplicate() -> Result<()>
+{
+    let mut model = Model::default();
+    paragraph(&mut model, "A\nB", section(3, 2100))?;
+    let owner = model.insert(Object::Paragraph("C".into()))?;
+    let pic = attach(
+        &mut model,
+        owner,
+        0,
+        WrapMode::TopBottom,
+        HorizontalOrigin::Column,
+        VerticalOrigin::Paragraph,
+    )?;
+    let output = pages(model)?;
+    assert_eq!(output.len(), 2);
+    assert!(output[0].images.is_empty());
+    assert_eq!(output[1].images.len(), 1);
+    assert_eq!(output[1].images[0].object, pic);
+    assert_eq!(output[1].images[0].y, MARGIN);
+    assert_eq!(output[1].lines[0].baseline, MARGIN + ROW + ASCENT);
+    Ok(())
+}
+
+#[test]
+fn inline_width_includes_both_distances_and_the_next_line_keeps_source_offsets() -> Result<()> {
+    let mut model = Model::default();
+    let p = paragraph(&mut model, "AB", section(5, 585))?;
+    let id = model.insert(Object::Drawing(picture()))?;
+    model.set_picture_layout(
+        id,
+        PictureLayout {
+            distances: [14_000, 12_000, 9_000, 15_000],
+            ..Default::default()
+        },
+    )?;
+    model.set_picture_anchor(id, p, 1)?;
+    let output = pages(model)?;
+    assert_eq!(output.len(), 1);
+    let page = &output[0];
+    assert_eq!(page.images.len(), 1);
+    let img = page.images[0];
+    let text: Vec<_> = page.lines.iter().filter(|l| l.source.is_some()).collect();
+    assert_eq!(text.len(), 2);
+    assert_eq!(text[0].source, Some(0..1));
+    assert_eq!(text[1].source, Some(1..2));
+    assert_eq!(img.y, MARGIN + 14_000);
+    assert_eq!(img.y + ROW, text[0].baseline);
+    assert_eq!(img.x, text[0].x + text[0].line.advance + 15_000);
+    assert!(text[1].baseline > text[0].baseline);
+    assert_eq!(text[1].x, MARGIN);
+    assert_eq!(printed(&output, p), "AB");
+    mapping(&output, p, "AB");
+    Ok(())
+}
+
+#[test]
+fn float_inline_and_note_share_a_paragraph_without_turning_an_image_into_text() -> Result<()> {
+    let mut model = Model::default();
+    let p = paragraph(&mut model, "ABCD", section(8, 3000))?;
+    let mut props = model.paragraph_properties(p)?.clone();
+    props.references = vec![TextReference {
+        bytes: 1..1,
+        kind: ReferenceKind::Footnote(eoc_model::Note {
+            citation: None,
+            body: "N".into(),
+        }),
+    }];
+    model.set_paragraph_properties(p, props)?;
+    let i = attach(
+        &mut model,
+        p,
+        2,
+        WrapMode::Inline,
+        HorizontalOrigin::Page,
+        VerticalOrigin::Page,
+    )?;
+    let f = attach(
+        &mut model,
+        p,
+        3,
+        WrapMode::Behind,
+        HorizontalOrigin::Character,
+        VerticalOrigin::Line,
+    )?;
+    let output = pages(model)?;
+    assert_eq!(output.len(), 1);
+    let page = &output[0];
+    assert_eq!(page.images.len(), 2);
+    let inline = page.images.iter().find(|v| v.object == i).unwrap();
+    let float = page.images.iter().find(|v| v.object == f).unwrap();
+    let b = page
+        .lines
+        .iter()
+        .find(|l| l.source.as_ref().is_some_and(|r| r.contains(&1)))
+        .unwrap();
+    let c = page
+        .lines
+        .iter()
+        .find(|l| l.source.as_ref().is_some_and(|r| r.contains(&2)))
+        .unwrap();
+    assert_eq!(b.baseline, c.baseline);
+    assert_eq!(b.x + b.line.advance, inline.x);
+    assert_eq!(c.x, inline.x + inline.width);
+    assert_eq!(
+        float.x,
+        c.x + c
+            .line
+            .clusters
+            .iter()
+            .find(|k| &c.text[k.bytes.clone()] == "D")
+            .unwrap()
+            .start
+    );
+    assert!(
+        page.lines
+            .iter()
+            .any(|l| l.source.is_none() && l.text[l.line.bytes.clone()].contains('1'))
+    );
+    assert!(
+        page.lines
+            .iter()
+            .all(|l| !l.text[l.line.bytes.clone()].contains('\u{fffc}'))
+    );
+    Ok(())
+}

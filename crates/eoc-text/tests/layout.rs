@@ -1,8 +1,8 @@
 use std::ops::Range;
 
 use eoc_text::{
-    Axis, Baseline, Cluster, Feature, FontId, FontIssue, FontIssueKind, Fonts, LayoutError,
-    Paragraph, Ruby, StyledRange, TextLayout, TextStyle, boundaries,
+    Axis, Baseline, Cluster, Feature, FontId, FontIssue, FontIssueKind, Fonts, InlineBox,
+    LayoutError, Paragraph, Ruby, StyledRange, TextLayout, TextStyle, boundaries,
 };
 
 macro_rules! fixture {
@@ -987,5 +987,292 @@ fn rtl_script_advances_use_the_same_rounded_em_as_the_outline() {
             assert_eq!(cluster.glyphs[0].y_offset, 352);
         }
         assert_eq!(line.advance, advance * 2);
+    }
+}
+
+fn object(byte: usize, advance: i64) -> InlineBox {
+    InlineBox {
+        byte,
+        advance,
+        ascent: 1800,
+        descent: 100,
+    }
+}
+
+#[test]
+fn inline_objects_reflow_at_both_edges_without_changing_ordinary_shape_cache_entries() {
+    let mut fonts = Fonts::default();
+    let face = add(&mut fonts, fixture!("Latn"));
+    assert!(!fonts.covers(face, '\u{fffc}').unwrap());
+    let style = style("EOC-Latn");
+    let text = "A\u{fffc}A";
+    let mut p = Paragraph::new(2000, 1400);
+    p.word_wrap = false;
+    let ordinary = fonts.layout(text, &style, &[], &p).unwrap();
+    assert!(
+        ordinary
+            .issues
+            .iter()
+            .any(|i| i.kind == FontIssueKind::MissingGlyph && i.bytes == (1..4))
+    );
+    p.inline_boxes = vec![object(1, 722)];
+    let joined = fonts.layout(text, &style, &[], &p).unwrap();
+    check_mapping(text, &joined);
+    assert!(joined.issues.is_empty());
+    assert_eq!(joined.lines.len(), 1);
+    let line = &joined.lines[0];
+    assert_eq!(line.advance, 2000);
+    assert_eq!((line.ascent, line.thickness), (1800, 2093));
+    assert_eq!((line.metrics.ascent, line.metrics.descent), (1800, 293));
+    let image = &line.clusters[1];
+    assert_eq!(image.bytes, 1..4);
+    assert_eq!(image.graphemes, 1..2);
+    assert_eq!(image.font, face);
+    assert_eq!((image.start, image.advance), (639, 722));
+    assert!(image.glyphs.is_empty() && !image.printer_fallback);
+    p.limit = 1999;
+    let two = fonts.layout(text, &style, &[], &p).unwrap();
+    check_mapping(text, &two);
+    assert_eq!(parts(text, &two), ["A\u{fffc}", "A"]);
+    assert_eq!(two.lines[1].offset, 2093);
+    assert_eq!(two.lines[1].thickness, 1400);
+    p.limit = 1360;
+    let three = fonts.layout(text, &style, &[], &p).unwrap();
+    check_mapping(text, &three);
+    assert_eq!(parts(text, &three), ["A", "\u{fffc}", "A"]);
+    assert_eq!(
+        (three.lines[1].advance, three.lines[1].thickness),
+        (722, 1900)
+    );
+    assert_eq!(three.lines[2].offset, 3300);
+    p.limit = 2000;
+    p.inline_boxes[0].advance = 723;
+    assert_eq!(
+        parts(text, &fonts.layout(text, &style, &[], &p).unwrap()),
+        ["A\u{fffc}", "A"]
+    );
+    p.inline_boxes[0].advance = 722;
+    assert_eq!(fonts.layout(text, &style, &[], &p).unwrap(), joined);
+    p.inline_boxes.clear();
+    assert_eq!(fonts.layout(text, &style, &[], &p).unwrap(), ordinary);
+}
+
+#[test]
+fn adjacent_boxes_keep_independent_bidi_positions_and_only_registered_bytes_are_silent() {
+    let mut fonts = Fonts::default();
+    add(&mut fonts, fixture!("Hebr"));
+    let base = style("EOC-Hebr");
+    let text = "א\u{fffc}\u{fffc}ב";
+    let mut p = Paragraph::new(5000, 1500);
+    p.inline_boxes = vec![
+        object(2, 350),
+        InlineBox {
+            ascent: 700,
+            descent: 600,
+            ..object(5, 830)
+        },
+    ];
+    let result = fonts.layout(text, &base, &[], &p).unwrap();
+    check_mapping(text, &result);
+    assert!(result.issues.is_empty());
+    let line = &result.lines[0];
+    assert_eq!((line.metrics.ascent, line.metrics.descent), (1800, 600));
+    assert_eq!(line.thickness, 2400);
+    assert!(line.clusters.iter().all(|c| c.rtl));
+    assert_eq!(
+        line.clusters
+            .iter()
+            .map(|c| c.bytes.clone())
+            .collect::<Vec<_>>(),
+        [8..10, 5..8, 2..5, 0..2]
+    );
+    assert_eq!(line.clusters[1].advance, 830);
+    assert_eq!(line.clusters[2].advance, 350);
+    assert!(line.clusters[1..3].iter().all(|c| c.glyphs.is_empty()));
+    let text = "\u{fffc}\u{fffc}\u{fffc}";
+    p.inline_boxes = vec![object(3, 250)];
+    let mixed = fonts.layout(text, &base, &[], &p).unwrap();
+    check_mapping(text, &mixed);
+    assert_eq!(
+        mixed
+            .issues
+            .iter()
+            .map(|i| i.bytes.clone())
+            .collect::<Vec<_>>(),
+        [0..3, 6..9]
+    );
+    assert!(
+        mixed
+            .issues
+            .iter()
+            .all(|i| i.kind == FontIssueKind::MissingGlyph)
+    );
+    assert!(mixed.lines[0].clusters[1].glyphs.is_empty());
+}
+
+#[test]
+fn inline_metrics_bypass_missing_families_printer_deltas_tracking_and_character_grid() {
+    use eoc_text::{Justification, LineMetrics, PrinterFace, PrinterMetrics};
+    use std::num::NonZeroU64;
+
+    let mut fonts = Fonts::default();
+    let face = add(&mut fonts, fixture!("Latn"));
+    let mut p = Paragraph::new(3000, 1500);
+    let character = fonts.layout("A", &style("EOC-Latn"), &[], &p).unwrap();
+    let cluster = &character.lines[0].clusters[0];
+    let printer = PrinterFace {
+        font: face,
+        axes: cluster.axes.to_vec(),
+        size_emu: 1000,
+        x_size_emu: 1000,
+        line_delta: LineMetrics {
+            ascent: -5000,
+            ..LineMetrics::default()
+        },
+        advance_deltas: [(cluster.glyphs[0].id, 10)].into(),
+    };
+    p.printer = Some(
+        PrinterMetrics::new(NonZeroU64::MIN, vec![printer])
+            .unwrap()
+            .into(),
+    );
+    assert_eq!(
+        fonts.layout("A", &style("EOC-Latn"), &[], &p),
+        Err(LayoutError::InvalidMetric)
+    );
+    let base = TextStyle {
+        grid_emu: Some(1000),
+        spacing_emu: 200,
+        rise_emu: 450,
+        width_percent: 130,
+        ..style("EOCMissingFontFixture")
+    };
+    let text = "\u{fffc}\u{fffc}";
+    p.inline_boxes = vec![object(0, 715), object(3, 463)];
+    for vertical in [false, true] {
+        p.vertical = vertical;
+        let result = fonts.layout(text, &base, &[], &p).unwrap();
+        check_mapping(text, &result);
+        assert!(result.issues.is_empty());
+        let line = &result.lines[0];
+        assert_eq!(line.advance, 1178);
+        assert_eq!(
+            line.metrics,
+            LineMetrics {
+                ascent: 1800,
+                descent: 100,
+                line_gap: 0
+            }
+        );
+        assert!(
+            line.clusters.iter().all(|c| c.font == face
+                && !c.sideways
+                && !c.printer_fallback
+                && c.glyphs.is_empty())
+        );
+    }
+    p.vertical = false;
+    p.printer = None;
+    p.justify = Justification::Distribute;
+    p.inline_boxes = vec![object(1, 715)];
+    p.hyphens = vec![4];
+    let text = "A\u{fffc}A";
+    let distributed = fonts.layout(text, &style("EOC-Latn"), &[], &p).unwrap();
+    check_mapping(text, &distributed);
+    let line = &distributed.lines[0];
+    assert_eq!(line.advance, 3000);
+    assert_eq!(line.clusters[1].advance, 715);
+    assert!(line.clusters[1].glyphs.is_empty() && !line.hyphenated);
+}
+
+#[test]
+fn tab_fields_include_the_object_and_overwide_objects_keep_their_own_line() {
+    use eoc_text::{TabAlignment, TabStop};
+
+    let mut fonts = Fonts::default();
+    add(&mut fonts, fixture!("Latn"));
+    let base = style("EOC-Latn");
+    let mut p = Paragraph::new(2400, 1400);
+    p.tab_stops.push(TabStop {
+        position: 2000,
+        alignment: TabAlignment::End,
+        ..TabStop::default()
+    });
+    let text = "\t\u{fffc}A";
+    p.inline_boxes = vec![object(1, 715)];
+    let tabbed = fonts.layout(text, &base, &[], &p).unwrap();
+    check_mapping(text, &tabbed);
+    assert!(tabbed.issues.is_empty());
+    let line = &tabbed.lines[0];
+    assert_eq!(line.advance, 2000);
+    assert_eq!(line.clusters[1].start, 646);
+    assert_eq!(line.clusters[2].start, 1361);
+
+    let text = "A\u{fffc}A";
+    p.limit = 1000;
+    p.inline_boxes[0].advance = 2200;
+    p.word_wrap = false;
+    let result = fonts.layout(text, &base, &[], &p).unwrap();
+    check_mapping(text, &result);
+    assert_eq!(parts(text, &result), ["A", "\u{fffc}", "A"]);
+    let line = &result.lines[1];
+    assert_eq!(line.advance, 2200);
+    assert_eq!(line.ascent, 1800);
+    assert_eq!(line.thickness, 1900);
+    assert!(line.clusters[0].glyphs.is_empty());
+}
+
+#[test]
+fn inline_positions_must_name_distinct_standalone_objects_with_valid_extents() {
+    let mut fonts = Fonts::default();
+    add(&mut fonts, fixture!("Latn"));
+    let base = style("EOC-Latn");
+    let mut p = Paragraph::new(2000, 1400);
+    let text = "A\u{fffc}\u{fffc}";
+    let first = object(1, 722);
+    let last = object(4, 722);
+    for boxes in [
+        vec![object(0, 722)],
+        vec![object(2, 722)],
+        vec![object(text.len(), 722)],
+        vec![object(usize::MAX, 722)],
+        vec![first, first],
+        vec![last, first],
+    ] {
+        p.inline_boxes = boxes;
+        assert_eq!(
+            fonts.layout(text, &base, &[], &p),
+            Err(LayoutError::InvalidRange)
+        );
+    }
+    p.inline_boxes = vec![first];
+    assert_eq!(
+        fonts.layout("A\u{fffc}\u{301}", &base, &[], &p),
+        Err(LayoutError::InvalidRange)
+    );
+    p.ruby = vec![ruby(0..4, "A")];
+    assert_eq!(
+        fonts.layout(text, &base, &[], &p),
+        Err(LayoutError::InvalidRange)
+    );
+    p.ruby.clear();
+    for (advance, ascent, descent) in [
+        (0, 1, 1),
+        (-1, 1, 1),
+        (1, -1, 0),
+        (1, 0, -1),
+        (1, 0, 0),
+        (1, i64::MAX, 1),
+    ] {
+        p.inline_boxes = vec![InlineBox {
+            byte: 1,
+            advance,
+            ascent,
+            descent,
+        }];
+        assert_eq!(
+            fonts.layout(text, &base, &[], &p),
+            Err(LayoutError::InvalidMetric)
+        );
     }
 }

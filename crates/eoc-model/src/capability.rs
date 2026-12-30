@@ -37,6 +37,9 @@ impl ChangeSet {
                 old.style != new.style
                     || old.drawing_style != new.drawing_style
                     || old.picture_layout != new.picture_layout
+                    || old.picture_layer != new.picture_layer
+                    || old.picture_anchor.map(|(owner, _)| owner)
+                        != new.picture_anchor.map(|(owner, _)| owner)
                     || old.properties.as_deref().and_then(|p| p.section.as_deref())
                         != new.properties.as_deref().and_then(|p| p.section.as_deref())
                     || old

@@ -218,8 +218,19 @@ pub enum GridKind {
     SnapToChars,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PageAlignment {
+    #[default]
+    Top,
+    Center,
+    Bottom,
+    Justify,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Section {
+    pub vertical_alignment: PageAlignment,
+    pub notes: crate::NoteSettings,
     pub grid: Option<DocumentGrid>,
     pub start: SectionBreak,
     pub page: Page,

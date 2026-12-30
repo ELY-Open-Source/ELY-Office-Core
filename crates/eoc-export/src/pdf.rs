@@ -69,6 +69,7 @@ struct Page {
     id: Id,
     height: i64,
     fonts: BTreeSet<Id>,
+    forms: BTreeSet<Id>,
     images: String,
     content: String,
     annotations: String,
@@ -88,6 +89,7 @@ impl Page {
             id: out.reserve()?,
             height: source.height,
             fonts: BTreeSet::new(),
+            forms: BTreeSet::new(),
             images: String::new(),
             content: String::new(),
             annotations: String::new(),
@@ -181,7 +183,13 @@ impl Page {
                 Err(invalid)
             };
         }
-        self.begin(out, tags, "P", "")?;
+        if item.repeated {
+            // ISO 32000-1 §14.8.2.2. Only the first occurrence belongs to the reading order.
+            self.content
+                .push_str("/Artifact << /Type /Pagination /Subtype /Header >> BDC\n");
+        } else {
+            self.begin(out, tags, "P", "")?;
+        }
         if item.clip {
             let (bottom, top) = self.line_band(item)?;
             if bottom < 0 || top > self.height {
@@ -197,7 +205,7 @@ impl Page {
             )?;
         }
         self.content.push_str(&color(item.color));
-        let rtl = line.clusters.iter().any(|c| c.rtl);
+        let rtl = !item.repeated && line.clusters.iter().any(|c| c.rtl);
         if rtl {
             writeln!(
                 self.content,
@@ -205,7 +213,9 @@ impl Page {
                 unicode(value, true)?
             )?;
         }
-        self.content.push_str("BT\n");
+        if !item.repeated {
+            self.content.push_str("BT\n");
+        }
         let mut current = None;
         let y = pt(self.height - item.baseline);
         let mut cursor = line.bytes.start;
@@ -225,13 +235,26 @@ impl Page {
                 return Err(invalid);
             }
             let text = item.text.get(cluster.bytes.clone()).ok_or(invalid)?;
+            let x = pt(item.x + cluster.start);
+            cursor = cluster.bytes.end;
+            if item.repeated {
+                if let Some(id) = subsets.artifact(out, cluster, text, &item.issues)? {
+                    self.forms.insert(id);
+                    writeln!(
+                        self.content,
+                        "q {} 0 0 {} {x} {y} cm /G{id} Do Q",
+                        pt(cluster.x_size_emu),
+                        pt(cluster.size_emu)
+                    )?;
+                }
+                continue;
+            }
             let code = subsets.code(out, cluster, text, &item.issues)?;
             if current != Some(code.font) {
                 self.fonts.insert(code.font);
                 writeln!(self.content, "/F{} 1 Tf", code.font)?;
                 current = Some(code.font);
             }
-            let x = pt(item.x + cluster.start);
             writeln!(
                 self.content,
                 "{} 0 0 {} {x} {y} Tm <{:02X}> Tj",
@@ -239,12 +262,13 @@ impl Page {
                 pt(cluster.size_emu),
                 code.byte
             )?;
-            cursor = cluster.bytes.end;
         }
         if cursor != line.bytes.end {
             return Err(invalid);
         }
-        self.content.push_str("ET\n");
+        if !item.repeated {
+            self.content.push_str("ET\n");
+        }
         if rtl {
             self.content.push_str("EMC\n");
         }
@@ -271,6 +295,10 @@ impl Page {
         for font in self.fonts {
             write!(fonts, " /F{font} {font} 0 R")?;
         }
+        let mut xobjects = self.images;
+        for id in self.forms {
+            write!(xobjects, " /G{id} {id} 0 R")?;
+        }
         let mut parents = String::new();
         for id in self.parents {
             write!(parents, " {id} 0 R")?;
@@ -285,7 +313,7 @@ impl Page {
              /StructParents {index} /Tabs /S /Annots [{} ] /Contents {content} 0 R >>",
                 pt(width),
                 pt(self.height),
-                self.images,
+                xobjects,
                 self.annotations
             ),
         )
@@ -336,7 +364,9 @@ pub(super) fn encode(
                 )?;
             }
             page.text(&mut out, &mut tags, &mut subsets, source, line)?;
-            navigation.line(&mut out, &mut tags, &mut page, line)?;
+            if !line.repeated {
+                navigation.line(&mut out, &mut tags, &mut page, line)?;
+            }
         }
         for item in equations {
             page.equation(

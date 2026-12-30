@@ -1,6 +1,6 @@
 use super::{
-    Analysis, FontId, FontIssueKind, Fonts, LayoutError, Paragraph, Range, StyledRange, TextStyle,
-    special,
+    Analysis, FontId, FontIssueKind, Fonts, InlineBox, LayoutError, Paragraph, Range, StyledRange,
+    TextStyle, special,
 };
 use crate::itemize::Item;
 use crate::shape::Request;
@@ -17,6 +17,7 @@ pub(super) struct Run<'a> {
     pub script: [u8; 4],
     pub sideways: bool,
     pub control: bool,
+    pub inline_box: Option<&'a InlineBox>,
     pub issue: Option<FontIssueKind>,
 }
 
@@ -76,6 +77,35 @@ fn spans<'a>(
     Ok(())
 }
 
+fn inline_boxes(items: &[Item], text: &str, p: &Paragraph) -> Result<(), LayoutError> {
+    let mut previous = 0;
+    for object in &p.inline_boxes {
+        let i = items
+            .binary_search_by_key(&object.byte, |item| item.bytes.start)
+            .map_err(|_| LayoutError::InvalidRange)?;
+        let bytes = &items[i].bytes;
+        let next = p.ruby.partition_point(|r| r.bytes.end <= bytes.start);
+        if bytes.start < previous
+            || &text[bytes.clone()] != "\u{fffc}"
+            || p.ruby.get(next).is_some_and(|r| r.bytes.start < bytes.end)
+        {
+            return Err(LayoutError::InvalidRange);
+        }
+        if object.advance <= 0
+            || object.ascent < 0
+            || object.descent < 0
+            || object
+                .ascent
+                .checked_add(object.descent)
+                .is_none_or(|h| h == 0)
+        {
+            return Err(LayoutError::InvalidMetric);
+        }
+        previous = bytes.end;
+    }
+    Ok(())
+}
+
 fn sideways(
     fonts: &mut Fonts,
     text: &str,
@@ -116,11 +146,12 @@ pub(super) fn resolve<'a>(
     analysis: &Analysis<'_>,
     base: &'a TextStyle,
     ranges: &'a [StyledRange],
-    paragraph: &Paragraph,
+    paragraph: &'a Paragraph,
 ) -> Result<Vec<Run<'a>>, LayoutError> {
     let items = &analysis.items;
     spans(items, ranges.iter().map(|r| &r.bytes))?;
     spans(items, paragraph.ruby.iter().map(|r| &r.bytes))?;
+    inline_boxes(items, text, paragraph)?;
     for range in ranges {
         range.style.validate()?;
     }
@@ -160,6 +191,7 @@ pub(super) fn resolve<'a>(
         .map(|(start, s)| start + s.len())
         .peekable();
     let mut runs: Vec<Run<'a>> = Vec::new();
+    let mut objects = paragraph.inline_boxes.iter().peekable();
     let mut index = 0;
     let mut choice = Choice {
         candidates: Vec::new(),
@@ -177,11 +209,15 @@ pub(super) fn resolve<'a>(
             active = Some(style);
         }
         let style = active.ok_or(LayoutError::InvalidRange)?;
-        let stop = styles.peek().map_or(text.len(), |s| s.0);
+        let inline_box = objects.next_if(|b| b.byte == start);
+        let stop = styles
+            .peek()
+            .map_or(text.len(), |s| s.0)
+            .min(objects.peek().map_or(text.len(), |b| b.byte));
         let &(primary, _) = choice.candidates.first().ok_or(LayoutError::MissingFont)?;
         while words.next_if(|&end| end <= start).is_some() {}
         let word_end = words.peek().copied().ok_or(LayoutError::InvalidRange)?;
-        let control = text[first.bytes.clone()].starts_with(special);
+        let control = inline_box.is_some() || text[first.bytes.clone()].starts_with(special);
         let script = style.script.unwrap_or(first.script);
         let mut end = index + 1;
         while !control && end < items.len() {
@@ -196,7 +232,11 @@ pub(super) fn resolve<'a>(
             end += 1;
         }
         let group = &text[start..items[end - 1].bytes.end];
-        let shared = choice.select(fonts, group)?;
+        let shared = if inline_box.is_some() {
+            Some((primary, None))
+        } else {
+            choice.select(fonts, group)?
+        };
         for (at, item) in items.iter().enumerate().take(end).skip(index) {
             let (font, issue) = match shared {
                 Some(pair) => pair,
@@ -213,6 +253,7 @@ pub(super) fn resolve<'a>(
                 script,
                 sideways: false,
                 control,
+                inline_box,
                 issue: if control { None } else { issue },
             };
             if &text[run.bytes.clone()] == "\u{ad}"
@@ -224,7 +265,7 @@ pub(super) fn resolve<'a>(
                 run.script = previous.script;
                 run.sideways = previous.sideways;
                 run.level = previous.level;
-            } else {
+            } else if inline_box.is_none() {
                 run.sideways = sideways(fonts, text, item, &run)?;
             }
             let mut boundary = false;

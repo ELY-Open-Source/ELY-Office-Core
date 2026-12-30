@@ -114,7 +114,7 @@ pub(super) fn apply(
         em,
         grid: style.grid_emu,
         language: EastAsian::language(&style.language),
-        kana: [0; 2],
+        ..Hints::default()
     };
     if p.compress_kana
         && style.grid_emu.is_none()
