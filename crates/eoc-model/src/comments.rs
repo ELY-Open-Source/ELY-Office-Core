@@ -1,3 +1,5 @@
+mod sheets;
+
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -18,7 +20,7 @@ pub enum CommentTarget {
         paragraph: ObjectId,
         bytes: Range<usize>,
     },
-    /// A traditional note on an unmerged cell or the top-left cell of a merge.
+    /// A note or threaded comment on an unmerged cell or the top-left cell of a merge.
     Cell(CellAddress),
     /// Position relative to the top-left corner of the identified slide.
     Slide {
@@ -54,6 +56,7 @@ pub struct CommentThread {
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct Comments {
     pub(super) threads: OrdMap<CommentId, Arc<CommentThread>>,
+    pub(super) notes: OrdMap<CommentId, bool>,
     pub(super) by_id: OrdMap<CommentId, Arc<Comment>>,
     paragraphs: OrdSet<(ObjectId, CommentId)>,
     cells: OrdMap<CellAddress, CommentId>,
@@ -65,10 +68,13 @@ fn valid_range(text: &str, bytes: &Range<usize>) -> bool {
 }
 
 pub(super) fn valid_text(value: &str) -> bool {
-    !value.trim().is_empty()
-        && value.chars().all(|c| {
-            matches!(c, '\t' | '\n' | '\r' | ' '..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..)
-        })
+    !value.trim().is_empty() && xml_text(value)
+}
+
+fn xml_text(value: &str) -> bool {
+    value.chars().all(|c| {
+        matches!(c, '\t' | '\n' | '\r' | ' '..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..)
+    })
 }
 
 impl CommentTarget {
@@ -194,9 +200,10 @@ impl Model {
     }
 }
 
-fn validate(author: &str, created: i64, text: &str) -> Result<(), ModelError> {
-    if !valid_text(author)
-        || !valid_text(text)
+fn validate(author: &str, created: i64, text: &str, cell: bool) -> Result<(), ModelError> {
+    if !xml_text(author)
+        || !xml_text(text)
+        || !cell && (author.trim().is_empty() || text.trim().is_empty())
         || !(-62_135_596_800_000..=253_402_300_799_999).contains(&created)
     {
         return Err(ModelError::InvalidComment);
@@ -205,8 +212,8 @@ fn validate(author: &str, created: i64, text: &str) -> Result<(), ModelError> {
 }
 
 impl CommentReply {
-    fn validate(&self, index: usize) -> Result<(), ModelError> {
-        validate(&self.author, self.created_unix_ms, &self.text)?;
+    fn validate(&self, index: usize, cell: bool) -> Result<(), ModelError> {
+        validate(&self.author, self.created_unix_ms, &self.text, cell)?;
         if self.parent.is_some_and(|parent| parent >= index) {
             return Err(ModelError::InvalidComment);
         }
@@ -224,20 +231,78 @@ impl Model {
         Ok(self.comments.threads.get(&id).map_or(&EMPTY, Arc::as_ref))
     }
 
+    pub fn cell_comment(&self, address: CellAddress) -> Option<CommentId> {
+        self.comments.cells.get(&address).copied()
+    }
+
+    /// Only traditional notes have an independently visible box.
+    pub fn cell_note_visible(&self, id: CommentId) -> Result<Option<bool>, ModelError> {
+        self.comment(id)?;
+        Ok(self.comments.notes.get(&id).copied())
+    }
+
+    pub fn record_cell_note(
+        &mut self,
+        comment: Comment,
+        visible: bool,
+    ) -> Result<CommentId, ModelError> {
+        if !matches!(comment.target, CommentTarget::Cell(_)) {
+            return Err(ModelError::InvalidLocation);
+        }
+        self.record(comment, CommentThread::default(), Some(visible))
+    }
+
+    pub fn record_cell_thread(
+        &mut self,
+        comment: Comment,
+        thread: CommentThread,
+    ) -> Result<CommentId, ModelError> {
+        if !matches!(comment.target, CommentTarget::Cell(_)) {
+            return Err(ModelError::InvalidLocation);
+        }
+        self.record(comment, thread, None)
+    }
+
     pub fn record_comment(
         &mut self,
         comment: Comment,
         thread: CommentThread,
     ) -> Result<CommentId, ModelError> {
-        validate(&comment.author, comment.created_unix_ms, &comment.text)?;
+        if matches!(comment.target, CommentTarget::Cell(_)) {
+            if thread != CommentThread::default() {
+                return Err(ModelError::InvalidLocation);
+            }
+            if comment.text.trim().is_empty()
+                || !comment.author.is_empty() && comment.author.trim().is_empty()
+            {
+                return Err(ModelError::InvalidComment);
+            }
+            return self.record_cell_note(comment, false);
+        }
+        self.record(comment, thread, None)
+    }
+
+    fn record(
+        &mut self,
+        comment: Comment,
+        thread: CommentThread,
+        visible: Option<bool>,
+    ) -> Result<CommentId, ModelError> {
+        let cell = matches!(comment.target, CommentTarget::Cell(_));
+        validate(
+            &comment.author,
+            comment.created_unix_ms,
+            &comment.text,
+            cell,
+        )?;
         comment.target.validate(self)?;
         if thread != CommentThread::default()
-            && !matches!(comment.target, CommentTarget::Text { .. })
+            && matches!(comment.target, CommentTarget::Slide { .. })
         {
             return Err(ModelError::InvalidLocation);
         }
         for (index, reply) in thread.replies.iter().enumerate() {
-            reply.validate(index)?;
+            reply.validate(index, cell)?;
         }
         let comments = &mut self.comments;
         if let CommentTarget::Cell(cell) = comment.target
@@ -255,7 +320,9 @@ impl Model {
             }
             CommentTarget::Slide { .. } => {}
         }
-        if thread != CommentThread::default() {
+        if let Some(visible) = visible {
+            comments.notes.insert(id, visible);
+        } else if cell || thread != CommentThread::default() {
             comments.threads.insert(id, Arc::new(thread));
         }
         comments.by_id.insert(id, Arc::new(comment));
@@ -270,6 +337,11 @@ impl Transaction<'_> {
 
     fn check_thread(&self, id: CommentId) -> Result<(), ModelError> {
         let target = &self.model().comment(id)?.target;
+        if matches!(target, CommentTarget::Cell(_))
+            && self.model().comments.threads.contains_key(&id)
+        {
+            return Err(ModelError::ReadOnly);
+        }
         if !matches!(target, CommentTarget::Text { .. }) {
             return Err(ModelError::InvalidLocation);
         }
@@ -284,7 +356,7 @@ impl Transaction<'_> {
         self.check_thread(id)?;
         let current = self.model().comment_thread(id)?;
         let index = current.replies.len();
-        reply.validate(index)?;
+        reply.validate(index, false)?;
         let mut next = current.clone();
         next.replies
             .try_reserve(1)
@@ -314,7 +386,49 @@ impl Transaction<'_> {
         Ok(())
     }
 
+    fn check_note(&self, id: CommentId) -> Result<bool, ModelError> {
+        let target = &self.model().comment(id)?.target;
+        if !matches!(target, CommentTarget::Cell(_)) {
+            return Err(ModelError::InvalidLocation);
+        }
+        let visible = self
+            .model()
+            .cell_note_visible(id)?
+            .ok_or(ModelError::ReadOnly)?;
+        target.check_permission(self.model())?;
+        Ok(visible)
+    }
+
+    pub fn set_note_visible(&mut self, id: CommentId, visible: bool) -> Result<(), ModelError> {
+        if self.check_note(id)? != visible {
+            self.0.comments.notes.insert(id, visible);
+        }
+        Ok(())
+    }
+
+    pub fn edit_note(&mut self, id: CommentId, text: String) -> Result<(), ModelError> {
+        self.check_note(id)?;
+        if !valid_text(&text) {
+            return Err(ModelError::InvalidComment);
+        }
+        if self.model().comment(id)?.text != text {
+            let value = self
+                .0
+                .comments
+                .by_id
+                .get_mut(&id)
+                .ok_or(ModelError::MissingComment(id))?;
+            Arc::make_mut(value).text = text;
+        }
+        Ok(())
+    }
+
     pub fn remove_comment(&mut self, id: CommentId) -> Result<Comment, ModelError> {
+        if matches!(self.model().comment(id)?.target, CommentTarget::Cell(_))
+            && self.model().cell_note_visible(id)?.is_none()
+        {
+            return Err(ModelError::ReadOnly);
+        }
         self.model()
             .comment(id)?
             .target
@@ -325,6 +439,7 @@ impl Transaction<'_> {
             .remove(&id)
             .ok_or(ModelError::MissingComment(id))?;
         comments.threads.remove(&id);
+        comments.notes.remove(&id);
         match value.target {
             CommentTarget::Text { paragraph, .. } => {
                 comments.paragraphs.remove(&(paragraph, id));
@@ -354,12 +469,7 @@ impl Comments {
         if let Some(key) = self.paragraph_comments(id).next() {
             return Err(ModelError::CommentInUse(key));
         }
-        let edge = |n| CellAddress {
-            table: id,
-            row: n,
-            column: n,
-        };
-        for (cell, &key) in self.cells.range(edge(0)..=edge(u32::MAX)) {
+        for (cell, key) in self.sheet_entries(id) {
             if !matches!(replacement, Some((Object::Table(old), Object::Table(new)))
                 if old.rows() == new.rows() && old.columns() == new.columns()
                     && new.is_anchor(cell.row, cell.column))
@@ -389,6 +499,7 @@ impl Comments {
             return Err(ModelError::WrongDocument);
         }
         self.threads = self.threads.clone().union(other.threads.clone());
+        self.notes = self.notes.clone().union(other.notes.clone());
         self.paragraphs = self.paragraphs.clone().union(other.paragraphs.clone());
         self.cells = self.cells.clone().union(other.cells.clone());
         Ok(())

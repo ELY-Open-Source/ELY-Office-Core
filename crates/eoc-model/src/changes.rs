@@ -58,6 +58,13 @@ impl ChangeSet {
                 .diff(&after.comments.threads)
                 .map(changed_key),
         );
+        changes.comments.extend(
+            before
+                .comments
+                .notes
+                .diff(&after.comments.notes)
+                .map(changed_key),
+        );
         changes
             .external
             .extend(before.external.diff(&after.external).map(changed_key));

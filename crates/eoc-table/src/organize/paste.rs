@@ -35,6 +35,8 @@ fn copy_style(from: &Table, to: &mut Table, input: CellAddress, output: CellAddr
             .map_err(error)?;
         grid.set_direction(row..row + 1, column..column + 1, source.direction(r, c))
             .map_err(error)?;
+        grid.set_bold(row..row + 1, column..column + 1, source.is_bold(r, c))
+            .map_err(error)?;
         grid.set_wrap(row..row + 1, column..column + 1, source.is_wrapped(r, c))
             .map_err(error)?;
     }

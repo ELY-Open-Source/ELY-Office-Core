@@ -91,7 +91,7 @@ fn create(session: &mut Session<'_>, format: FileFormat) -> Result<Sample> {
     let target = target(&seeded, format.app())?;
     let draft = session.insert_comment(seeded.version(), comment(target.clone()))?;
     assert_eq!(draft.model().comments().count(), 1);
-    if format.app() == DocumentApp::Doc {
+    if matches!(format.app(), DocumentApp::Doc | DocumentApp::Table) {
         check_document_copy(&session.encode(&draft, SaveTarget::NewFile)?, format)?;
     } else {
         assert_eq!(
@@ -118,7 +118,11 @@ fn check_document_copy(bytes: &[u8], format: FileFormat) -> Result<()> {
     let reopened = session.document(id)?.snapshot()?;
     let mut comments = reopened.model().comments();
     let (key, found) = comments.next().unwrap();
-    assert_eq!(found, &comment(target(&reopened, DocumentApp::Doc)?));
+    assert_eq!(found, &comment(target(&reopened, format.app())?));
+    if let CommentTarget::Cell(at) = found.target {
+        assert_eq!(reopened.model().cell_comment(at), Some(key));
+        assert_eq!(reopened.model().cell_note_visible(key)?, Some(false));
+    }
     assert!(comments.next().is_none());
     assert_eq!(
         reopened.model().comment_thread(key)?,
@@ -129,7 +133,7 @@ fn check_document_copy(bytes: &[u8], format: FileFormat) -> Result<()> {
 
 fn check_save(session: &Session<'_>, snapshot: &Snapshot, format: FileFormat) -> Result<()> {
     for output in [SaveTarget::Original, SaveTarget::NewFile] {
-        if format.app() == DocumentApp::Doc {
+        if matches!(format.app(), DocumentApp::Doc | DocumentApp::Table) {
             let SavePlan::Write(proposed) = session.prepare_save(snapshot, output)? else {
                 panic!()
             };
@@ -152,7 +156,7 @@ fn check_save(session: &Session<'_>, snapshot: &Snapshot, format: FileFormat) ->
     } else {
         app.default_format()
     };
-    if app == DocumentApp::Doc {
+    if matches!(app, DocumentApp::Doc | DocumentApp::Table) {
         check_document_copy(&session.plan_conversion(snapshot, other)?.encode()?, other)?;
     } else {
         assert_eq!(

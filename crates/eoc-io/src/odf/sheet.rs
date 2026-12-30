@@ -19,6 +19,7 @@ pub(crate) mod dates;
 pub(super) mod filters;
 pub(super) mod grid;
 mod merges;
+pub(crate) mod notes;
 pub(super) mod pivot;
 pub(crate) mod rules;
 mod structure;
@@ -179,8 +180,9 @@ fn cell_text<'a>(
             return Ok(None);
         }
         if cell
-            .descendants()
-            .skip(1)
+            .children()
+            .filter(|n| !n.has_tag_name((OFFICE, "annotation")))
+            .flat_map(|n| n.descendants())
             .filter(Node::is_element)
             .any(|n| !n.has_tag_name((TEXT, "p")) && !n.has_tag_name((TEXT, "span")))
             || cell
@@ -416,7 +418,14 @@ fn read(
     remaining: &mut usize,
     fonts: &text::Fonts<'_, '_>,
 ) -> Result<eoc_model::ObjectId> {
-    read_with_grid(sheet, model, remaining, fonts, &grid::Reader::default())
+    read_with_grid(
+        sheet,
+        model,
+        remaining,
+        fonts,
+        &grid::Reader::default(),
+        &notes::parents(sheet.document().root_element()),
+    )
 }
 
 pub(super) fn read_with_grid(
@@ -425,6 +434,7 @@ pub(super) fn read_with_grid(
     remaining: &mut usize,
     fonts: &text::Fonts<'_, '_>,
     grid: &grid::Reader<'_, '_>,
+    parents: &std::collections::BTreeSet<&str>,
 ) -> Result<eoc_model::ObjectId> {
     *remaining = remaining
         .checked_sub(size_of::<Object>())
@@ -434,6 +444,7 @@ pub(super) fn read_with_grid(
     grid.apply(sheet, &mut table, remaining)?;
     let id = model.insert(Object::Table(table))?;
     grid.read_print(sheet, id, model, remaining)?;
+    notes::read(sheet, id, model, parents, remaining)?;
     for (rows, cols, spans) in declared {
         for row in rows {
             for column in cols.clone() {
@@ -564,6 +575,9 @@ fn editable_content<'a, 'i>(cell: Node<'a, 'i>) -> Result<Option<Node<'a, 'i>>> 
     let mut p = None;
     let mut extension = false;
     for child in cell.children().filter(Node::is_element) {
+        if notes::plain(child) {
+            continue;
+        }
         if child.has_tag_name((TEXT, "p")) {
             if p.replace(child).is_some() {
                 return Err(Error::Unrepresentable);
@@ -599,7 +613,7 @@ pub(crate) fn edit_cell(cell: Node<'_, '_>, value: Option<&str>, edits: &mut Edi
         && cell
             .children()
             .filter(Node::is_element)
-            .any(|n| Some(n) != p)
+            .any(|n| Some(n) != p && !notes::plain(n))
     {
         return Err(Error::Unrepresentable);
     }
@@ -796,6 +810,18 @@ fn edit_sheet(
             edit_row(row, values, patch, complete, system)
         })?;
     }
+    extend_sheet(sheet, changes, next, edits, |values| {
+        more_cells(0, values, typed::errors(sheet))
+    })
+}
+
+fn extend_sheet<T>(
+    sheet: Node<'_, '_>,
+    changes: &BTreeMap<u32, BTreeMap<u32, T>>,
+    mut next: u32,
+    edits: &mut Edits,
+    render: impl Fn(&BTreeMap<u32, T>) -> Result<String>,
+) -> Result<()> {
     let mut tail = String::new();
     let existing = column_count(sheet)?;
     let required = changes
@@ -833,15 +859,15 @@ fn edit_sheet(
             &mut tail,
             &format!(r#"<table:table-row xmlns:table="{TABLE}">"#),
         )?;
-        append(&mut tail, &more_cells(0, values, typed::errors(sheet))?)?;
+        append(&mut tail, &render(values)?)?;
         append(&mut tail, "</table:table-row>")?;
         next = row + 1;
     }
     if !tail.is_empty() {
-        if let Some(names) = sheet
-            .children()
-            .find(|n| n.has_tag_name((TABLE, "named-expressions")))
-        {
+        if let Some(names) = sheet.children().find(|n| {
+            n.has_tag_name((TABLE, "named-expressions"))
+                || n.tag_name().namespace() == Some(crate::odf::CALCEXT)
+        }) {
             let at = names.range().start;
             edits.replace(at..at, tail);
         } else {

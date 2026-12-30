@@ -39,13 +39,11 @@ impl<'a> Round<'a> {
         }
     }
 
-    pub fn run(
-        mut self,
+    pub(super) fn evaluate_roots(
+        &mut self,
         engine: &mut Calculator,
-        doc: &Document,
-        mut ticket: Calculation,
         roots: BTreeSet<Address>,
-    ) -> Result<Report, Error> {
+    ) -> Result<(), Error> {
         self.todo = roots;
         while let Some(at) = self.todo.pop_first() {
             if engine.dirty.contains(&at) && !self.failures.contains_key(&at) {
@@ -55,6 +53,17 @@ impl<'a> Round<'a> {
         if self.cancel.load(Ordering::Acquire) {
             return Err(Error::Cancelled);
         }
+        Ok(())
+    }
+
+    pub fn run(
+        mut self,
+        engine: &mut Calculator,
+        doc: &Document,
+        mut ticket: Calculation,
+        roots: BTreeSet<Address>,
+    ) -> Result<Report, Error> {
+        self.evaluate_roots(engine, roots)?;
         for &at in &engine.dirty {
             if self.base.confirmed_result(at).is_some() || self.failures.contains_key(&at) {
                 ticket.withdraw(at)?;

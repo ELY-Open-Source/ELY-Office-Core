@@ -73,6 +73,7 @@ fn track(node: Node<'_, '_>, range: Range<u32>, tracks: &mut GridTracks, row: bo
 #[derive(Clone, Copy, Eq, PartialEq, Default)]
 struct Effects {
     wrap: bool,
+    bold: bool,
     unlocked: bool,
     direction: CellDirection,
 }
@@ -81,6 +82,7 @@ impl Effects {
     fn get(formats: &Formats<'_>, s: u32) -> Self {
         Self {
             wrap: formats.wrapped.contains(&s),
+            bold: formats.bold.contains(&s),
             unlocked: formats.unlocked.contains(&s),
             direction: formats.directions.get(&s).copied().unwrap_or_default(),
         }
@@ -97,6 +99,9 @@ impl Effects {
             return Ok(());
         }
         *budget = budget.checked_sub(1).ok_or(Error::Limit)?;
+        if self.bold {
+            grid.set_bold(rows.clone(), cols.clone(), true)?;
+        }
         if self.wrap {
             grid.set_wrap(rows.clone(), cols.clone(), true)?;
         }

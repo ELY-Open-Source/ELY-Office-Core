@@ -210,7 +210,10 @@ fn field(
 ) -> Result<(String, bool)> {
     let (r, c) = (at.row, at.column);
     if let Some(cell) = table.cell(r, c) {
-        if cell.style.is_some() || table.number_format(r, c).is_some() {
+        if cell.style.is_some()
+            || table.number_format(r, c).is_some()
+            || table.grid().is_some_and(|grid| grid.is_bold(r, c))
+        {
             report.styled_cells += 1;
         }
         if cell.row_span > 1 || cell.column_span > 1 {

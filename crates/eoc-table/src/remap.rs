@@ -9,8 +9,8 @@ use crate::{
     workbook::table,
 };
 use eoc_model::{
-    CellAddress, CellKind, CellRange, CellValue, Chart, CommentTarget, DefinedName, Model,
-    ModelError, Object, ObjectId, SheetAnnotations, Table, TableError, Transaction,
+    CellAddress, CellKind, CellRange, CellValue, Chart, CommentId, DefinedName, Model, ModelError,
+    Object, ObjectId, SheetAnnotations, Table, TableError, Transaction,
 };
 use std::collections::BTreeMap;
 
@@ -267,27 +267,96 @@ impl Change<'_> {
         Ok((&chart != source).then_some(chart))
     }
 
-    fn check_comments(self, model: &Model) -> Result<()> {
-        for (id, comment) in model.comments() {
-            let CommentTarget::Cell(at) = comment.target else {
-                continue;
-            };
-            let touched = match self {
-                Self::Transfer { from, to, .. } => [from, to]
-                    .iter()
-                    .any(|&region| region.table == at.table && contains(region, at.row, at.column)),
-                Self::Rows { range, order } => {
-                    range.table == at.table
-                        && contains(range, at.row, at.column)
-                        && order.target(at.row) != at.row
+    fn comment_changes(self, model: &Model) -> Result<Vec<(CommentId, Option<CellAddress>)>> {
+        let mut changes = Vec::new();
+        let mut add = |id: CommentId, target: Option<CellAddress>| -> Result<()> {
+            if target.is_none() && model.cell_note_visible(id)?.is_none() {
+                return Err(ModelError::ReadOnly);
+            }
+            changes
+                .try_reserve(1)
+                .map_err(|_| ModelError::ResourceLimit)?;
+            changes.push((id, target));
+            Ok(())
+        };
+        match self {
+            Self::Transfer { from, to, copy } => {
+                for (at, id) in model.cell_comments(to.table) {
+                    if contains(to, at.row, at.column)
+                        && (copy || from.table != to.table || !contains(from, at.row, at.column))
+                    {
+                        return Err(ModelError::CommentInUse(id));
+                    }
                 }
-                Self::Structure { .. } => self.reference(single(at))? != Some(single(at)),
-            };
-            if touched {
-                return Err(ModelError::CommentInUse(id));
+                for (at, id) in model.cell_comments(from.table) {
+                    if contains(from, at.row, at.column) {
+                        if copy && model.cell_note_visible(id)?.is_none() {
+                            return Err(ModelError::ReadOnly);
+                        }
+                        add(id, Some(first(translated(single(at), from, to))))?;
+                    }
+                }
+            }
+            Self::Rows { range, order } => {
+                for (at, id) in model.cell_comments(range.table) {
+                    if contains(range, at.row, at.column) {
+                        let row = order.target(at.row);
+                        if row != at.row {
+                            add(id, Some(CellAddress { row, ..at }))?;
+                        }
+                    }
+                }
+            }
+            Self::Structure {
+                sheet,
+                axis,
+                at,
+                count,
+                length,
+                op,
+            } => {
+                let source = table(model, sheet)?;
+                for (address, id) in model.cell_comments(sheet) {
+                    let mut dest = address;
+                    let index = match axis {
+                        Axis::Rows => &mut dest.row,
+                        Axis::Columns => &mut dest.column,
+                    };
+                    if *index < at {
+                        continue;
+                    }
+                    match op {
+                        Resize::Insert => {
+                            if *index >= length - count {
+                                return Err(ModelError::CommentInUse(id));
+                            }
+                            *index += count;
+                        }
+                        Resize::Delete if *index >= at + count => *index -= count,
+                        Resize::Delete => {
+                            // A surviving merge keeps the original cell at its new top-left edge.
+                            let span =
+                                source.cell(address.row, address.column).map_or(
+                                    1,
+                                    |c| match axis {
+                                        Axis::Rows => c.row_span,
+                                        Axis::Columns => c.column_span,
+                                    },
+                                );
+                            if *index + span <= at + count {
+                                add(id, None)?;
+                                continue;
+                            }
+                            *index = at;
+                        }
+                    }
+                    if dest != address {
+                        add(id, Some(dest))?;
+                    }
+                }
             }
         }
-        Ok(())
+        Ok(changes)
     }
 
     fn formulas(self, model: &Model, plans: &mut Tables, id: ObjectId) -> Result<()> {
@@ -319,7 +388,7 @@ impl Change<'_> {
     fn apply(self, tx: &mut Transaction<'_>, mut plans: Tables) -> Result<()> {
         let model = tx.model();
         model.check_complete()?;
-        self.check_comments(model)?;
+        let comments = self.comment_changes(model)?;
         if !matches!(self, Self::Structure { .. }) {
             self.transfer(model, &mut plans)?;
         }
@@ -395,9 +464,16 @@ impl Change<'_> {
             crate::organize::resize_filters(model, &mut plans, sheet, axis, at, count, op)?;
             crate::pivot::resize(model, &mut plans, sheet, axis, at, count, op)?;
         }
-        for (id, changed) in plans {
-            crate::organize::sync_database(tx, id, &changed)?;
-            tx.replace(id, Object::Table(changed))?;
+        for (&id, changed) in &plans {
+            crate::organize::sync_database(tx, id, changed)?;
+        }
+        if comments.is_empty() {
+            for (id, changed) in plans {
+                tx.replace(id, Object::Table(changed))?;
+            }
+        } else {
+            let copy = matches!(self, Self::Transfer { copy: true, .. });
+            tx.replace_commented_sheets(plans, &comments, copy)?;
         }
         for name in names {
             tx.set_defined_name(name)?;

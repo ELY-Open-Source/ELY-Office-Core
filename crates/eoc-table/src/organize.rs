@@ -250,6 +250,15 @@ pub fn remove_duplicates(
         }
     }
     let next = doc.edit(source.version(), |tx| {
+        // The sorted suffix lists the source records discarded after compaction.
+        let discarded = &keep[(bottom - start) as usize..];
+        for (at, id) in source.model().cell_comments(range.table) {
+            if (range.first_column..right).contains(&at.column)
+                && discarded.binary_search(&at.row).is_ok()
+            {
+                tx.remove_comment(id)?;
+            }
+        }
         crate::remap::permute_rows(
             tx,
             CellRange {

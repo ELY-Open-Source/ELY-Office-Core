@@ -51,6 +51,9 @@ pub(crate) fn eligible(cell: Node<'_, '_>, complete: bool) -> Result<bool> {
     }
     let mut paragraph = false;
     for child in cell.children() {
+        if super::notes::plain(child) {
+            continue;
+        }
         if child.is_element() {
             if paragraph || !child.has_tag_name((TEXT, "p")) || !child.children().all(text::plain) {
                 return Ok(false);
@@ -93,7 +96,7 @@ pub(super) fn cached_in_sheet(
         Some("string") => {
             CalculatedValue::Text(if let Some(s) = cell.attribute((OFFICE, "string-value")) {
                 s.to_owned()
-            } else if let Some(p) = cell.first_element_child() {
+            } else if let Some(p) = cell.children().find(|n| n.has_tag_name((TEXT, "p"))) {
                 text::read(p, MAX_EXPANDED_BYTES)?
             } else {
                 String::new()
@@ -182,7 +185,7 @@ fn update(
         for attr in cell.attributes().filter(|a| a.namespace() == Some(OFFICE)) {
             edits.replace(attr.range(), String::new());
         }
-        if let Some(p) = cell.first_element_child() {
+        if let Some(p) = cell.children().find(|n| n.has_tag_name((TEXT, "p"))) {
             edits.set_inner(p, String::new())?;
         }
         return Ok(());
@@ -208,7 +211,7 @@ fn update(
     append_attribute(&mut encoded, raw)?;
     *remaining = remaining.checked_sub(encoded.len()).ok_or(Error::Limit)?;
     set_attributes(cell, kind, key, encoded, edits)?;
-    if let Some(p) = cell.first_element_child() {
+    if let Some(p) = cell.children().find(|n| n.has_tag_name((TEXT, "p"))) {
         let value = text::content(display, p.lookup_namespace_uri(Some("text")) != Some(TEXT))?;
         *remaining = remaining.checked_sub(value.len()).ok_or(Error::Limit)?;
         edits.set_inner(p, value)

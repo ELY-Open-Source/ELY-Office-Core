@@ -700,6 +700,12 @@ impl Model {
                         .or(inherited.font_family.as_deref());
                     inherited = effective(&inherited, &explicit, family);
                 }
+                if table
+                    .grid()
+                    .is_some_and(|grid| grid.is_bold(address.row, address.column))
+                {
+                    inherited.bold = Some(true);
+                }
                 (Some((address.row, address.column)), &[][..])
             }
         };

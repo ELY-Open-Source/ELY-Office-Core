@@ -1,5 +1,5 @@
 use eoc_model::{
-    CellAddress, CellKind, DefinedName, Document, Model, ModelError, Object, ObjectId,
+    CellAddress, CellKind, CommentId, DefinedName, Document, Model, ModelError, Object, ObjectId,
     SheetProtection, SheetVisibility, Snapshot, Table, Transaction, Version, WORKSHEET_COLUMNS,
     WORKSHEET_ROWS, Worksheet,
 };
@@ -148,6 +148,7 @@ pub fn define_name(
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SheetImpact {
     Formula(CellAddress),
+    Comment(CommentId),
     Rule {
         sheet: ObjectId,
         index: usize,
@@ -179,6 +180,11 @@ impl SheetRemoval {
                 .any(|i| matches!(i, SheetImpact::Object(_) | SheetImpact::Sparkline(_)))
             {
                 return Err(ModelError::SheetInUse(self.id));
+            }
+            for impact in &self.impacts {
+                if let SheetImpact::Comment(key) = impact {
+                    tx.remove_comment(*key)?;
+                }
             }
             rewrite(tx, self.id, SheetChange::Delete)?;
             tx.remove(self.id)?;
@@ -374,6 +380,11 @@ pub fn removal(snapshot: &Snapshot, id: ObjectId) -> Result<SheetRemoval, ModelE
             });
         }
     }
+    impacts.extend(
+        model
+            .cell_comments(id)
+            .map(|(_, key)| SheetImpact::Comment(key)),
+    );
     impacts.extend(model.dependents(id)?.map(SheetImpact::Object));
     Ok(SheetRemoval {
         version: snapshot.version(),

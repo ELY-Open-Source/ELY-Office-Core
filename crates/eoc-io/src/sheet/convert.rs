@@ -222,6 +222,7 @@ pub(crate) fn build(model: &Model, class: Conformance, sheets: &[Sheet]) -> Resu
         super::write_structured(&opc::Opc::open(&source)?, &empty, model, &mut parts)?;
     }
     super::pivot::convert(model, &mut parts)?;
+    super::notes::write(&empty, model, &mut parts)?;
     parts.entries().try_fold(MAX_EXPANDED_BYTES, |left, part| {
         left.checked_sub(part.size).ok_or(Error::Limit)
     })?;

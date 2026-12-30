@@ -21,6 +21,7 @@ pub(in crate::odf::sheet) struct Catalog<'a, 'i> {
 pub(super) struct CellStyle {
     pub unlocked: bool,
     pub wrap: bool,
+    pub bold: bool,
     pub direction: CellDirection,
 }
 
@@ -218,7 +219,15 @@ impl<'a, 'i> Catalog<'a, 'i> {
                 _ => CellDirection::LeftToRight,
             }
         };
+        let weight = self.lookup(CELL, name, |style| {
+            Ok(text_properties(style)?.and_then(|p| p.attribute((FO, "font-weight"))))
+        })?;
+        let bold = matches!(
+            weight.map(str::trim),
+            Some("bold" | "600" | "700" | "800" | "900")
+        );
         Ok(CellStyle {
+            bold,
             unlocked,
             wrap,
             direction,
@@ -244,9 +253,17 @@ fn tag(family: &str) -> &'static str {
 }
 
 fn properties<'a, 'i>(style: Node<'a, 'i>, family: &str) -> Result<Option<Node<'a, 'i>>> {
+    property_node(style, tag(family))
+}
+
+fn text_properties<'a, 'i>(style: Node<'a, 'i>) -> Result<Option<Node<'a, 'i>>> {
+    property_node(style, "text-properties")
+}
+
+fn property_node<'a, 'i>(style: Node<'a, 'i>, element: &str) -> Result<Option<Node<'a, 'i>>> {
     let mut matches = style
         .children()
-        .filter(|n| n.has_tag_name((STYLE, tag(family))));
+        .filter(|n| n.has_tag_name((STYLE, element)));
     let first = matches.next();
     if matches.next().is_some() {
         return Err(Error::InvalidPackage);
@@ -495,6 +512,10 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
             };
             changes.push((STYLE, "writing-mode", Some(value.into())));
         }
+        if old.bold != new.bold {
+            let value = if new.bold { "bold" } else { "normal" };
+            changes.push((FO, "font-weight", Some(value.into())));
+        }
         let data = if let Some(code) = code {
             self.catalog
                 .number(base)
@@ -544,6 +565,15 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
         } else {
             "data-style-name"
         };
+        let (changes, weight) = match key.2.as_slice() {
+            [changes @ .., (FO, "font-weight", Some(weight))] => (changes, Some(weight.as_str())),
+            changes => (changes, None),
+        };
+        let text = |weight: &str| {
+            format!(
+                r#"<style:text-properties xmlns:style="{STYLE}" xmlns:fo="{FO}" fo:font-weight="{weight}" style:font-weight-asian="{weight}" style:font-weight-complex="{weight}"/>"#
+            )
+        };
         let previous = base.and_then(|s| self.catalog.automatic.get(&(family, s)));
         let xml = if let Some(previous) = previous {
             let node = previous.ok_or(Error::Unrepresentable)?;
@@ -559,7 +589,7 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
                 attr(node, STYLE, reference, Some(data), &mut patch)?;
             }
             let mut tail = String::new();
-            if let Some(maps) = maps {
+            if maps.is_some() {
                 for tag in node.children().filter(|n| n.has_tag_name((STYLE, "map"))) {
                     patch.replace(tag.range(), String::new());
                 }
@@ -568,20 +598,39 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
                 {
                     return Err(Error::Unrepresentable);
                 }
-                append(&mut tail, maps)?;
             }
             if let Some(props) = properties(node, family)? {
-                for (ns, k, value) in &key.2 {
+                for (ns, k, value) in changes {
                     attr(props, ns, k, value.as_deref(), &mut patch)?;
                 }
-            } else if !key.2.is_empty() {
-                let properties = attributes(family, &key.2)?;
+            } else if !changes.is_empty() {
+                let properties = attributes(family, changes)?;
                 if let Some(first) = node.first_element_child() {
                     let at = first.range().start;
                     patch.replace(at..at, properties);
                 } else {
                     tail.insert_str(0, &properties);
                 }
+            }
+            if let Some(weight) = weight {
+                if let Some(props) = text_properties(node)? {
+                    for (ns, k) in [
+                        (FO, "font-weight"),
+                        (STYLE, "font-weight-asian"),
+                        (STYLE, "font-weight-complex"),
+                    ] {
+                        attr(props, ns, k, Some(weight), &mut patch)?;
+                    }
+                } else if let Some(first) = node.children().find(|n| n.has_tag_name((STYLE, "map")))
+                {
+                    let at = first.range().start;
+                    patch.replace(at..at, text(weight));
+                } else {
+                    append(&mut tail, &text(weight))?;
+                }
+            }
+            if let Some(maps) = maps {
+                append(&mut tail, maps)?;
             }
             if !tail.is_empty() {
                 patch.append(node, tail)?;
@@ -600,14 +649,15 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
                 return Err(Error::Unrepresentable);
             }
             let maps = maps.unwrap_or_default();
-            let props = attributes(family, &key.2)?;
+            let props = attributes(family, changes)?;
+            let text = weight.map(text).unwrap_or_default();
             let data = key
                 .4
                 .as_ref()
                 .map(|s| format!(r#" style:{reference}="{s}""#))
                 .unwrap_or_default();
             format!(
-                r#"<style:style xmlns:style="{STYLE}" style:name="{name}" style:family="{family}"{parent}{data}>{props}{maps}</style:style>"#
+                r#"<style:style xmlns:style="{STYLE}" style:name="{name}" style:family="{family}"{parent}{data}>{props}{text}{maps}</style:style>"#
             )
         };
         append(&mut self.xml, &xml)?;

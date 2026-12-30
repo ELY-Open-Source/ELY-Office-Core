@@ -29,9 +29,10 @@ fn check_sheet(
     let page = child(sheet, "pageSetup")?;
     let printer = page.and_then(|node| node.attribute((book.class.rel(), "id")));
     let rels = relationship::path(path);
+    let notes = super::notes::allowed(book, path, sheet, before, id)?;
     if parts.contains(&rels) {
         let links = parse(parts.text(&rels)?)?;
-        if (!fixed && printer.is_none())
+        if (!fixed && printer.is_none() && notes.is_empty())
             || links
                 .root_element()
                 .children()
@@ -41,15 +42,16 @@ fn check_sheet(
                         .attribute("Type")
                         .and_then(|s| s.strip_prefix(book.class.rel()));
                     !link.has_tag_name((relationship::NS, "Relationship"))
-                        || match kind {
-                            Some("/image") => !fixed,
-                            Some("/printerSettings") => {
-                                !keep_printer
-                                    || printer.is_none()
-                                    || link.attribute("Id") != printer
+                        || !link.attribute("Id").is_some_and(|id| notes.contains(id))
+                            && match kind {
+                                Some("/image") => !fixed,
+                                Some("/printerSettings") => {
+                                    !keep_printer
+                                        || printer.is_none()
+                                        || link.attribute("Id") != printer
+                                }
+                                _ => true,
                             }
-                            _ => true,
-                        }
                 })
         {
             return Err(Error::Unrepresentable);
@@ -107,6 +109,15 @@ fn check_sheet(
             continue;
         }
         if fixed && n.has_tag_name((book.class.sheet(), "sheetProtection")) && !n.has_children() {
+            continue;
+        }
+        if n.parent() == Some(sheet)
+            && n.has_tag_name((book.class.sheet(), "legacyDrawing"))
+            && !n.has_children()
+            && n.attributes().len() == 1
+            && n.attribute((book.class.rel(), "id"))
+                .is_some_and(|id| notes.contains(id))
+        {
             continue;
         }
         if n.has_tag_name((book.class.sheet(), "f"))
@@ -486,6 +497,14 @@ pub(super) fn rewrite(
         .filter(|n| n.has_tag_name((relationship::NS, "Relationship")))
     {
         let id = link.attribute("Id").ok_or(Error::InvalidPackage)?;
+        if link.attribute("Type") == Some(super::notes::PERSON_REL)
+            && before
+                .comments()
+                .any(|(id, _)| matches!(before.cell_note_visible(id), Ok(None)))
+        {
+            used_links.insert(id.to_owned());
+            continue;
+        }
         let kind = link
             .attribute("Type")
             .and_then(|s| s.strip_prefix(book.class.rel()))

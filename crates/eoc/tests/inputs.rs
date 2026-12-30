@@ -14,6 +14,8 @@ mod external;
 mod find;
 #[path = "inputs/font_layout.rs"]
 mod font_layout;
+#[path = "inputs/grid_bold.rs"]
+mod grid_bold;
 #[path = "inputs/legacy.rs"]
 mod legacy;
 #[path = "inputs/link_object.rs"]
@@ -24,6 +26,12 @@ mod link_odf;
 mod link_workbook;
 #[path = "inputs/mail_merge.rs"]
 mod mail_merge;
+#[path = "inputs/notes_conversion.rs"]
+mod notes_conversion;
+#[path = "inputs/notes_ods.rs"]
+mod notes_ods;
+#[path = "inputs/notes_xlsx.rs"]
+mod notes_xlsx;
 #[path = "inputs/odf_merge.rs"]
 mod odf_merge;
 #[path = "inputs/odp_order.rs"]
@@ -58,6 +66,8 @@ mod print_xlsx;
 mod region_permissions;
 #[path = "inputs/save_plan.rs"]
 mod save_plan;
+#[path = "inputs/script.rs"]
+mod script;
 #[path = "inputs/sheet_annotations.rs"]
 mod sheet_annotations;
 #[path = "inputs/sheet_calculation.rs"]

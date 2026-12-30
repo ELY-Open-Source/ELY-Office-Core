@@ -59,6 +59,7 @@ fn differences(
 
 fn changed(actual: &WorksheetGrid, wanted: &WorksheetGrid) -> Result<BTreeSet<Address>> {
     let mut keys = BTreeSet::new();
+    differences(actual.bold_ranges().chain(wanted.bold_ranges()), &mut keys)?;
     differences(actual.wrapped().chain(wanted.wrapped()), &mut keys)?;
     differences(actual.unlocked().chain(wanted.unlocked()), &mut keys)?;
     for direction in [
@@ -87,6 +88,7 @@ fn fresh(ns: &str) -> String {
 struct Format {
     index: u32,
     wrap: bool,
+    bold: bool,
     reading: u8,
     rotation: u8,
     locked: bool,
@@ -109,6 +111,7 @@ impl Format {
             index,
             number: 0,
             wrap: grid.is_wrapped(r, c),
+            bold: grid.is_bold(r, c),
             reading,
             rotation,
             locked: grid.is_locked(r, c),
@@ -122,16 +125,21 @@ impl Format {
             index,
             number: formats.numbers.id(index),
             wrap: formats.wrapped.contains(&index),
+            bold: formats.bold.contains(&index),
             reading,
             rotation,
             locked: !formats.unlocked.contains(&index),
         }
     }
 
-    fn encode(self, xf: Node<'_, '_>, old: Self, ns: &str) -> Result<String> {
+    fn encode(self, xf: Node<'_, '_>, old: Self, ns: &str, face: Option<u32>) -> Result<String> {
         let mut edits = Edits::default();
         let mut extra = String::new();
         let protection = child(xf, "protection")?;
+        if let Some(face) = face {
+            set_attribute(xf, "applyFont", "1", &mut edits)?;
+            set_attribute(xf, "fontId", &face.to_string(), &mut edits)?;
+        }
         if self.number != old.number {
             set_attribute(xf, "applyNumberFormat", "1", &mut edits)?;
             set_attribute(xf, "numFmtId", &self.number.to_string(), &mut edits)?;
@@ -192,6 +200,98 @@ impl Format {
     }
 }
 
+struct FontList<'a, 'i> {
+    container: Option<Node<'a, 'i>>,
+    fonts: Vec<Node<'a, 'i>>,
+    added: BTreeMap<(u32, bool), u32>,
+    extra: String,
+}
+
+impl<'a, 'i> FontList<'a, 'i> {
+    fn read(root: Node<'a, 'i>) -> Result<Self> {
+        let container = child(root, "fonts")?;
+        let fonts = container
+            .into_iter()
+            .flat_map(|list| children(list, "font"))
+            .collect();
+        Ok(Self {
+            container,
+            fonts,
+            added: BTreeMap::new(),
+            extra: String::new(),
+        })
+    }
+
+    fn index(&mut self, source: u32, bold: bool, ns: &str) -> Result<u32> {
+        if let Some(&id) = self.added.get(&(source, bold)) {
+            return Ok(id);
+        }
+        let index = self.fonts.len().max(1) + self.added.len();
+        if index >= u16::MAX as usize {
+            return Err(Error::Limit);
+        }
+        let value = u8::from(bold);
+        let property = format!(r#"<b xmlns="{ns}" val="{value}"/>"#);
+        let xml = if let Some(&font) = self.fonts.get(source as usize) {
+            if font.parent() != self.container {
+                return Err(Error::Unrepresentable);
+            }
+            let mut edits = Edits::default();
+            if let Some(weight) = child(font, "b")? {
+                if weight.parent() != Some(font) {
+                    return Err(Error::Unrepresentable);
+                }
+                set_attribute(weight, "val", &value.to_string(), &mut edits)?;
+            } else {
+                edits.append(font, property)?;
+            }
+            edits.apply_node(font)?
+        } else if source == 0 && self.fonts.is_empty() {
+            if self.added.is_empty() {
+                self.extra = format!(r#"<font xmlns="{ns}"/>"#);
+            }
+            format!(r#"<font xmlns="{ns}">{property}</font>"#)
+        } else {
+            return Err(Error::Unrepresentable);
+        };
+        if xml.len() > MAX_EXPANDED_BYTES - self.extra.len() {
+            return Err(Error::Limit);
+        }
+        self.extra.push_str(&xml);
+        self.added.insert((source, bold), index as u32);
+        Ok(index as u32)
+    }
+
+    fn append(&self, root: Node<'_, '_>, ns: &str, edits: &mut Edits) -> Result<()> {
+        if self.added.is_empty() {
+            return Ok(());
+        }
+        let count = self.fonts.len().max(1) + self.added.len();
+        if let Some(list) = self.container {
+            if list.parent() != Some(root) {
+                return Err(Error::Unrepresentable);
+            }
+            set_attribute(list, "count", &count.to_string(), edits)?;
+            edits.append(list, self.extra.clone())?;
+        } else {
+            let pos = root
+                .children()
+                .find(|n| n.is_element() && !n.has_tag_name((ns, "numFmts")))
+                .ok_or(Error::InvalidXml)?
+                .range()
+                .start;
+            edits.replace(
+                pos..pos,
+                format!(
+                    r#"<fonts xmlns="{ns}" count="{count}">{}</fonts>"#,
+                    self.extra
+                ),
+            );
+        }
+        Ok(())
+    }
+}
+
 struct StyleList<'a, 'i> {
     container: Option<Node<'a, 'i>>,
     nodes: Vec<Node<'a, 'i>>,
@@ -199,6 +299,7 @@ struct StyleList<'a, 'i> {
     extra: String,
     formats: Formats<'a>,
     numbers: numbers::Added,
+    fonts: FontList<'a, 'i>,
     ns: &'a str,
 }
 
@@ -222,7 +323,13 @@ impl StyleList<'_, '_> {
         if index >= 65_490 {
             return Err(Error::Limit);
         }
-        let data = format.encode(*xf, base, self.ns)?;
+        let face = if base.bold != format.bold {
+            let id = self.formats.faces[format.index as usize];
+            Some(self.fonts.index(id, format.bold, self.ns)?)
+        } else {
+            None
+        };
+        let data = format.encode(*xf, base, self.ns, face)?;
         if data.len() > MAX_EXPANDED_BYTES - self.extra.len() {
             return Err(Error::Limit);
         }
@@ -242,6 +349,8 @@ impl StyleList<'_, '_> {
         )?;
         edits.append(list, self.extra.clone())?;
         self.numbers
+            .append(list.document().root_element(), self.ns, &mut edits)?;
+        self.fonts
             .append(list.document().root_element(), self.ns, &mut edits)?;
         edits.apply(list.document().input_text())
     }
@@ -362,6 +471,7 @@ pub(crate) fn write(before: &Model, after: &Model, out: &mut Parts) -> Result<()
         extra: String::new(),
         formats: formats(Some(root))?,
         numbers: numbers::Added::default(),
+        fonts: FontList::read(root)?,
         ns,
     };
     let mut modified = Vec::new();

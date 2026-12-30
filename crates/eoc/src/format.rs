@@ -97,13 +97,22 @@ impl Session<'_> {
         let mut result: Option<SelectionFormat> = None;
         for &target in targets {
             let style = style_at(model, target)?;
-            if !seen.insert(style) {
+            let bold = match target {
+                EditTarget::Cell(at) => table_at(model, at)?
+                    .grid()
+                    .is_some_and(|grid| grid.is_bold(at.row, at.column)),
+                EditTarget::Object(_) => false,
+            };
+            if !seen.insert((style, bold)) {
                 continue;
             }
-            let format = match style {
+            let mut format = match style {
                 Some(id) => model.resolve_style(id)?,
                 None => Format::default(),
             };
+            if bold {
+                format.bold = Some(true);
+            }
             let Some(current) = &mut result else {
                 result = Some(format.into());
                 continue;

@@ -4,7 +4,7 @@ use std::{cmp::Ordering, collections::BTreeSet};
 
 type Read<T> = std::result::Result<T, EvalError>;
 
-pub(super) fn value(snapshot: &Snapshot, at: CellAddress) -> Read<Value> {
+pub(crate) fn value(snapshot: &Snapshot, at: CellAddress) -> Read<Value> {
     let t = table(snapshot.model(), at.table)?;
     if at.row >= t.rows() || at.column >= t.columns() {
         return Err(ModelError::InvalidCell(at).into());

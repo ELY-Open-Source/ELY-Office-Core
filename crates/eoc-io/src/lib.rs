@@ -330,8 +330,11 @@ impl Package {
         let after = snapshot.model();
         after.check_save()?;
         if after.comments().any(|(_, comment)| {
-            self.input.app() != DocumentApp::Doc
-                || !matches!(comment.target, eoc_model::CommentTarget::Text { .. })
+            !matches!(
+                (self.input.app(), &comment.target),
+                (DocumentApp::Doc, eoc_model::CommentTarget::Text { .. })
+                    | (DocumentApp::Table, eoc_model::CommentTarget::Cell(_))
+            )
         }) {
             return Err(Error::Unrepresentable);
         }

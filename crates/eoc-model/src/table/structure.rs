@@ -232,6 +232,7 @@ impl Table {
                     columns.clone(),
                     grid.is_locked(key.0, key.1),
                 )?;
+                next_grid.set_bold(rows.clone(), columns.clone(), grid.is_bold(key.0, key.1))?;
                 next_grid.set_wrap(rows.clone(), columns.clone(), grid.is_wrapped(key.0, key.1))?;
                 next_grid.set_direction(rows, columns, grid.direction(key.0, key.1))?;
             }

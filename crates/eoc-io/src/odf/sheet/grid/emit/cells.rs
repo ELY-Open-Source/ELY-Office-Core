@@ -8,9 +8,10 @@ struct Delta {
 }
 
 impl Delta {
-    fn new(bits: u8) -> Self {
-        let style = |n: u8| CellStyle {
+    fn new(bits: u16) -> Self {
+        let style = |n: u16| CellStyle {
             wrap: n & 1 != 0,
+            bold: n & 16 != 0,
             unlocked: n & 2 != 0,
             direction: match (n >> 2) & 3 {
                 1 => CellDirection::RightToLeft,
@@ -21,15 +22,15 @@ impl Delta {
         };
         Self {
             before: style(bits),
-            after: style(bits >> 4),
+            after: style(bits >> 5),
         }
     }
 }
 
 #[derive(Default)]
 pub(super) struct Cells<'a> {
-    events: BTreeMap<u32, BTreeMap<u32, u8>>,
-    active: BTreeMap<u32, u8>,
+    events: BTreeMap<u32, BTreeMap<u32, u16>>,
+    active: BTreeMap<u32, u16>,
     changes: BTreeMap<u32, (u32, Delta)>,
     breaks: BTreeSet<u32>,
     defaults: BTreeMap<u32, Option<&'a str>>,
@@ -39,7 +40,7 @@ pub(super) struct Cells<'a> {
     remaining: usize,
 }
 
-fn toggle(index: &mut BTreeMap<u32, u8>, edge: u32, value: u8) {
+fn toggle(index: &mut BTreeMap<u32, u16>, edge: u32, value: u16) {
     let current = index.entry(edge).or_default();
     *current ^= value;
     if *current == 0 {
@@ -62,6 +63,7 @@ impl<'a> Cells<'a> {
             ..Self::default()
         };
         let unchanged = old.wrapped().eq(new.wrapped())
+            && old.bold_ranges().eq(new.bold_ranges())
             && old.unlocked().eq(new.unlocked())
             && old.directions().eq(new.directions());
         if unchanged && out.formats.is_empty() && out.bindings.is_empty() {
@@ -75,11 +77,11 @@ impl<'a> Cells<'a> {
             out.events.entry(row + 1).or_default();
         }
         // Each property is a set of non-overlapping rectangles, so corners suffice for a row sweep.
-        for (grid, shift) in [(old, 0), (new, 4)] {
+        for (grid, shift) in [(old, 0), (new, 5)] {
             if unchanged {
                 break;
             }
-            let mut mark = |rows: Range<u32>, cols: Range<u32>, n: u8| -> Result<()> {
+            let mut mark = |rows: Range<u32>, cols: Range<u32>, n: u16| -> Result<()> {
                 out.remaining = out.remaining.checked_sub(4).ok_or(Error::Limit)?;
                 for row in [rows.start, rows.end] {
                     let edges = out.events.entry(row).or_default();
@@ -88,6 +90,9 @@ impl<'a> Cells<'a> {
                 }
                 Ok(())
             };
+            for (rows, cols) in grid.bold_ranges() {
+                mark(rows, cols, 16)?;
+            }
             for (rows, cols) in grid.wrapped() {
                 mark(rows, cols, 1)?;
             }
@@ -127,7 +132,7 @@ impl<'a> Cells<'a> {
     pub(super) fn equivalent(&self) -> bool {
         self.events
             .values()
-            .all(|edges| edges.values().all(|&bits| bits & 15 == bits >> 4))
+            .all(|edges| edges.values().all(|&bits| bits & 31 == bits >> 5))
     }
 
     pub(super) fn width(&self) -> u32 {
@@ -164,13 +169,13 @@ impl<'a> Cells<'a> {
             self.breaks.extend([col, col + 1]);
         }
         let mut previous = 0;
-        let mut value = 0u8;
+        let mut value = 0u16;
         self.remaining = self
             .remaining
             .checked_sub(self.active.len())
             .ok_or(Error::Limit)?;
         for (&col, &bits) in &self.active {
-            if value & 15 != value >> 4 {
+            if value & 31 != value >> 5 {
                 self.changes.insert(previous, (col, Delta::new(value)));
                 self.breaks.extend([previous, col]);
                 self.breaks

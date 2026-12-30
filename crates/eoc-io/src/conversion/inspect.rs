@@ -20,6 +20,7 @@ pub(super) fn check(package: &Package, changes: &mut Vec<ConversionDifference>) 
         changes,
         remaining: MAX_EXPANDED_BYTES,
         display_remaining: MAX_EXPANDED_BYTES,
+        notes: 0,
     };
     let format = match package.input {
         Input::Document(format) | Input::Template(format) => format,
@@ -42,13 +43,19 @@ pub(super) fn check(package: &Package, changes: &mut Vec<ConversionDifference>) 
         FileFormat::Odt(v) | FileFormat::Ods(v) | FileFormat::Odp(v) => {
             opendocument(parts, &odf::blank(app, v)?, app, &mut report)
         }
+    }?;
+    // Compare source declarations with the original load, even after a note was edited or removed.
+    if app == DocumentApp::Table && report.notes != package.base.model().comments().count() {
+        return Err(Error::Unrepresentable);
     }
+    Ok(())
 }
 
 struct Report<'a> {
     changes: &'a mut Vec<ConversionDifference>,
     remaining: usize,
     display_remaining: usize,
+    notes: usize,
 }
 
 impl Report<'_> {
@@ -339,6 +346,51 @@ fn shared_strings(
     })
 }
 
+fn comments(report: &mut Report<'_>, path: &str, source: &str, class: Conformance) -> Result<()> {
+    let doc = xml::parse(source)?;
+    let list = sheet::child(doc.root_element(), "commentList")?.ok_or(Error::InvalidXml)?;
+    let mut used = BTreeSet::new();
+    for note in sheet::children(list, "comment") {
+        let author = note.attribute("authorId").ok_or(Error::InvalidXml)?;
+        used.insert(author.parse::<usize>().map_err(|_| Error::InvalidXml)?);
+    }
+    let mut index = 0;
+    report.scan_tree(path, &doc, |part, node| {
+        if node.tag_name().namespace() != Some(class.sheet()) || !xml::selected(node) {
+            return part.lost(node, Discard);
+        }
+        match (parent(node), node.tag_name().name()) {
+            ("", "comments")
+            | ("comments", "authors" | "commentList")
+            | ("comment", "text")
+            | ("text", "r") => part.plain(node),
+            ("authors", "author") => {
+                let referenced = used.contains(&index);
+                index += 1;
+                if referenced {
+                    part.attributes(node, space)
+                } else {
+                    part.lost(node, Discard)
+                }
+            }
+            ("commentList", "comment") => {
+                part.report.notes += 1;
+                part.container(node, |a| match (a.namespace(), a.name()) {
+                    (None, "ref" | "authorId")
+                    | (Some(sheet::notes::EXTRA), "visible" | "created") => true,
+                    (Some(MC), "Ignorable") => a.value().split_ascii_whitespace().all(|prefix| {
+                        node.lookup_namespace_uri(Some(prefix)) == Some(sheet::notes::EXTRA)
+                    }),
+                    _ => false,
+                })
+            }
+            ("text" | "r", "t") => part.attributes(node, space),
+            ("r", "rPr") => part.lost(node, Flatten),
+            _ => part.lost(node, Discard),
+        }
+    })
+}
+
 fn presentation(part: &mut Markup<'_, '_>, node: Node<'_, '_>, class: Conformance) -> Result<()> {
     if node.tag_name().namespace() != Some(class.presentation()) {
         return part.lost(node, Discard);
@@ -583,12 +635,18 @@ fn ooxml(parts: &Parts, blank: &Parts, app: DocumentApp, report: &mut Report<'_>
     }
     let mut used = BTreeSet::new();
     let mut slide_links = BTreeSet::new();
+    let mut note_links = BTreeSet::new();
     for (index, path) in paths.into_iter().enumerate() {
         let source = book.xml(&path)?;
         if app == DocumentApp::Table {
             report.scan(&path, source, |part, node| {
                 worksheet(part, node, class, &mut used)
             })?;
+            if let Some(notes) = book.single_related(&path, "comments")? {
+                comments(report, &notes, book.xml(&notes)?, class)?;
+                note_links.insert(relationship::path(&path));
+                expected.insert(notes, sheet::notes::COMMENTS);
+            }
             expected.insert(path, sheet::WORKSHEET);
         } else {
             let mut ordinal = 0;
@@ -626,6 +684,8 @@ fn ooxml(parts: &Parts, blank: &Parts, app: DocumentApp, report: &mut Report<'_>
                         (DocumentApp::Table, "/worksheet") | (DocumentApp::Show, "/slide")
                     ) && node.attribute("Id").is_some_and(|id| ids.contains(id))
             })?;
+        } else if note_links.contains(path) {
+            links(report, parts, path, class, |_, kind| kind == "/comments")?;
         } else if slide_links.contains(path) {
             links(report, parts, path, class, |node, kind| {
                 kind == "/slideLayout"
@@ -772,6 +832,16 @@ fn odf_table(
 ) -> Result<()> {
     let tag = node.tag_name();
     match (tag.namespace(), parent(node), tag.name()) {
+        (Some(OFFICE), "table-cell", "annotation") => {
+            part.report.notes += 1;
+            part.container(node, |a| {
+                a.namespace() == Some(OFFICE) && a.name() == "display"
+            })
+        }
+        (Some(OFFICE), _, "annotation" | "annotation-end") => Err(Error::Unrepresentable),
+        (Some(odf::sheet::notes::DC), "annotation", "creator" | "date") => {
+            part.attributes(node, |_| false)
+        }
         (Some(OFFICE), "document-content", "automatic-styles") => part.plain(node),
         (Some(STYLE), "automatic-styles", "style" | "default-style")
             if node.attribute((STYLE, "family")) == Some("table")
@@ -851,7 +921,9 @@ fn odf_text(part: &mut Markup<'_, '_>, node: Node<'_, '_>, app: DocumentApp) -> 
     let tag = node.tag_name().name();
     match (parent(node), tag) {
         ("text", "p") if app == DocumentApp::Doc => part.attributes(node, |_| false),
-        ("table-cell", "p") if app == DocumentApp::Table => part.attributes(node, |_| false),
+        ("table-cell" | "annotation", "p") if app == DocumentApp::Table => {
+            part.attributes(node, |_| false)
+        }
         ("text-box", "p") if app == DocumentApp::Show => part.attributes(node, |_| false),
         ("p" | "span", "span") => part.attributes(node, |_| false),
         ("p" | "span", "s") => {

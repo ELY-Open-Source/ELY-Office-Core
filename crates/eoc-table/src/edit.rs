@@ -4,7 +4,7 @@ use eoc_model::{
     TableError, Transaction, WorksheetGrid,
 };
 
-fn error(e: TableError) -> ModelError {
+pub(crate) fn error(e: TableError) -> ModelError {
     match e {
         TableError::ResourceLimit => ModelError::ResourceLimit,
         _ => ModelError::InvalidLocation,
@@ -33,6 +33,16 @@ pub fn set_value(
 ) -> Result<(), ModelError> {
     tx.model().check_edit_target(EditTarget::Cell(address))?;
     let mut sheet = table(tx.model(), address.table)?.clone();
+    set_cell(tx.model(), &mut sheet, address, value)?;
+    tx.replace(address.table, Object::Table(sheet))
+}
+
+pub(crate) fn set_cell(
+    model: &eoc_model::Model,
+    sheet: &mut Table,
+    address: CellAddress,
+    value: CellValue,
+) -> Result<(), ModelError> {
     if !sheet.is_anchor(address.row, address.column) {
         return Err(ModelError::InvalidCell(address));
     }
@@ -51,8 +61,7 @@ pub fn set_value(
     sheet
         .set_value(address.row, address.column, value)
         .map_err(error)?;
-    crate::structured::on_set(tx.model(), address, &mut sheet)?;
-    tx.replace(address.table, Object::Table(sheet))
+    crate::structured::on_set(model, address, sheet)
 }
 
 pub fn set_number_format(

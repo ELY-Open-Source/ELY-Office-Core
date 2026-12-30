@@ -49,7 +49,7 @@ pub(crate) fn attach_sheet_table(
     )
 }
 
-pub(super) fn unlink(out: &mut Parts, from: &str, id: &str) -> Result<()> {
+pub(crate) fn unlink(out: &mut Parts, from: &str, id: &str) -> Result<()> {
     let path = relationship::path(from);
     let doc = parse(out.text(&path)?)?;
     let root = doc.root_element();

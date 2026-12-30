@@ -16,6 +16,7 @@ use eoc_model::{
 };
 use std::collections::BTreeMap;
 
+pub(crate) use expression::value;
 pub use validation::{ValidationResult, enter, validate};
 
 #[derive(Clone, Debug, PartialEq)]

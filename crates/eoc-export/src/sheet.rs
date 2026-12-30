@@ -76,6 +76,7 @@ pub struct PrintedCell {
     pub address: CellAddress,
     pub rect: PrintRect,
     pub style: Option<StyleId>,
+    pub bold: bool,
     pub conditional: ConditionalStyle,
     pub value: Formatted,
 }
@@ -144,6 +145,7 @@ impl SheetOutput {
                         address,
                         rect,
                         style,
+                        bold: data.grid().is_some_and(|g| g.is_bold(row, column)),
                         conditional,
                         value,
                     });

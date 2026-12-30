@@ -229,6 +229,7 @@ pub(crate) fn build(model: &Model, version: OdfVersion, sheets: &[Sheet]) -> Res
     super::grid::convert(model, &mut parts)?;
     super::filters::convert(model, &mut parts)?;
     super::pivot::convert(model, &mut parts)?;
+    super::notes::convert(model, &mut parts)?;
     parts.entries().try_fold(MAX_EXPANDED_BYTES, |left, part| {
         left.checked_sub(part.size).ok_or(Error::Limit)
     })?;

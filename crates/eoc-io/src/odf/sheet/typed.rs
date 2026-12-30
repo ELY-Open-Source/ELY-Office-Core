@@ -294,7 +294,7 @@ pub(super) fn edit(
         && node
             .children()
             .filter(Node::is_element)
-            .any(|n| Some(n) != p)
+            .any(|n| Some(n) != p && !super::notes::plain(n))
     {
         return Err(Error::Unrepresentable);
     }
@@ -336,7 +336,7 @@ pub(super) fn projection(cell: Node<'_, '_>, value: &str) -> Option<&'static str
     } else {
         "FALSE"
     };
-    let p = cell.first_element_child()?;
+    let p = cell.children().find(|n| n.has_tag_name((TEXT, "p")))?;
     (p.has_tag_name((TEXT, "p")) && p.children().count() == 1 && p.text() == Some(display))
         .then_some(display)
 }

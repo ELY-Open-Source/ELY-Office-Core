@@ -1,6 +1,6 @@
 mod attach;
 mod table;
-pub(crate) use table::{attach_sheet_table, remove_sheet_table};
+pub(crate) use table::{attach_sheet_table, remove_sheet_table, unlink as unlink_part};
 pub(crate) mod pivot;
 pub(crate) use attach::{attach_part, attach_word_hyperlinks, attach_word_xml};
 pub(crate) mod clean;

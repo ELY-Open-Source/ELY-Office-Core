@@ -188,3 +188,45 @@ fn ods_checks_repeated_coverage_of_a_full_grid_without_unfolding_it() -> Result<
     }
     Ok(())
 }
+
+#[test]
+fn note_verification_rejects_a_missing_extra_moved_or_altered_native_record() -> Result<()> {
+    let note = format!(
+        r#"<o:annotation o:display="true" xmlns:d="{}" xmlns:p="{}"><d:creator>EOC</d:creator><d:date>1970-01-01T00:00:01.123Z</d:date><p:p>A</p:p></o:annotation>"#,
+        odf::sheet::notes::DC,
+        odf::TEXT
+    );
+    let tab = |name: &str, body: &str| {
+        format!(
+            r#"<t:table t:name="{name}"><t:table-row><t:table-cell>{body}</t:table-cell></t:table-row></t:table>"#
+        )
+    };
+    let original = tab("A", &note) + &tab("B", "");
+    let (_, document) = Package::open(&spreadsheet(&original)?.encode()?)?;
+    let state = document.snapshot()?;
+    let expected = state.model();
+    let address = CellAddress {
+        table: expected.order()[0],
+        row: 0,
+        column: 0,
+    };
+    let id = expected.cell_comment(address).unwrap();
+    assert_eq!(expected.cell_note_visible(id)?, Some(true));
+    assert_eq!(expected.comment(id)?.created_unix_ms, 1123);
+    check(expected, spreadsheet(&original)?, Ok(()))?;
+    for changed in [
+        original.replace(&note, ""),
+        tab("A", &note) + &tab("B", &note),
+        tab("A", "") + &tab("B", &note),
+        original.replacen("<t:table-cell>", "<t:table-cell/><t:table-cell>", 1),
+        original.replacen("<t:table-row>", "<t:table-row><t:table-cell/></t:table-row><t:table-row>", 1),
+        original.replace("EOC", "B"),
+        original.replace(".123Z", ".124Z"),
+        original.replace("true", "false"),
+        original.replace("<p:p>A", "<p:p>B"),
+        original.replace(r#"o:display="true""#, r#"xmlns:l="urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0" l:resolved="false""#),
+    ] {
+        check(expected, spreadsheet(&changed)?, Err(Error::Unrepresentable))?;
+    }
+    Ok(())
+}

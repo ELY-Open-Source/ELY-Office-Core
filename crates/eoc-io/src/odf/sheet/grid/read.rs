@@ -98,12 +98,16 @@ fn push<T: Eq>(runs: &mut Vec<(Range<u32>, T)>, span: Range<u32>, value: T) {
 #[derive(Default, Eq, PartialEq)]
 struct Runs {
     wrap: Vec<(Range<u32>, ())>,
+    bold: Vec<(Range<u32>, ())>,
     unlock: Vec<(Range<u32>, ())>,
     directions: Vec<(Range<u32>, CellDirection)>,
 }
 
 impl Runs {
     fn record(&mut self, span: Range<u32>, value: CellStyle) {
+        if value.bold {
+            push(&mut self.bold, span.clone(), ());
+        }
         if value.wrap {
             push(&mut self.wrap, span.clone(), ());
         }
@@ -116,6 +120,10 @@ impl Runs {
     }
 
     fn add(self, grid: &mut WorksheetGrid, rows: Range<u32>, remaining: &mut usize) -> Result<()> {
+        for (cols, ()) in self.bold {
+            charge(remaining)?;
+            grid.set_bold(rows.clone(), cols, true)?;
+        }
         for (cols, ()) in self.wrap {
             charge(remaining)?;
             grid.set_wrap(rows.clone(), cols, true)?;

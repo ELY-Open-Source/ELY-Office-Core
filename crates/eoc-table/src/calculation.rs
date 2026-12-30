@@ -136,6 +136,25 @@ pub struct Calculator {
     owners: BTreeMap<Address, Address>,
 }
 
+pub(crate) fn preview(
+    snapshot: &Snapshot,
+    range: CellRange,
+    context: &Context,
+) -> Result<BTreeMap<Address, Value>, Error> {
+    let cancel = AtomicBool::new(false);
+    let mut engine = Calculator::default();
+    let command = Command::Range(range);
+    engine.sync(snapshot, command, &cancel)?;
+    let roots = engine.plan(command);
+    let mut round = Round::new(snapshot, context, command, &cancel);
+    round.evaluate_roots(&mut engine, roots)?;
+    if let Some((&at, _)) = round.failures.first_key_value() {
+        return Err(ModelError::UnconfirmedCell(at).into());
+    }
+    round.updates.retain(|&at, _| contains(range, at));
+    Ok(round.updates)
+}
+
 impl Calculator {
     pub fn register_table(&mut self, snapshot: &Snapshot, table: DataTable) -> Result<(), Error> {
         table.validate(snapshot.model())?;

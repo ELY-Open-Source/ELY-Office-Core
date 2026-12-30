@@ -504,12 +504,13 @@ pub(super) fn read_range(
             let mut display = crate::conversion::sheets::table_styles(root, styles)?;
             let grid = sheet::grid::Reader::new(root, styles, parts)?;
             let rules = sheet::rules::Reader::new(body, &grid)?;
+            let parents = sheet::notes::parents(root);
             let mut loaded = Vec::new();
             if range.start == 0 {
                 sheet::book::read_names(model, body, None)?;
             }
             for node in units(body, app).take(range.end).skip(range.start) {
-                let id = sheet::read_with_grid(node, model, remaining, &fonts, &grid)?;
+                let id = sheet::read_with_grid(node, model, remaining, &fonts, &grid, &parents)?;
                 let spec = crate::conversion::sheets::ods_sheet(node, &mut display);
                 crate::sheet::record_sheet(
                     model,
@@ -565,6 +566,13 @@ pub(super) fn write(
         out.set(INDEX, edits.apply(original)?)?;
         out.set(MIME, media(app).into())?;
     }
+    let notes = (app == DocumentApp::Table)
+        .then(|| sheet::notes::prepare(parts, before, after))
+        .transpose()?;
+    let parts = notes
+        .as_ref()
+        .and_then(|n| n.source.as_ref())
+        .unwrap_or(parts);
     let original = parts.text(CONTENT)?;
     let tree = parse(original)?;
     let body = body(tree.root_element(), app)?;
@@ -608,6 +616,9 @@ pub(super) fn write(
         sheet::grid::write(before, after, out)?;
         sheet::filters::write(before, after, out)?;
         sheet::pivot::write(before, after, out)?;
+        if let Some(notes) = notes.as_ref() {
+            notes.finish(after, out)?;
+        }
     }
     if app == DocumentApp::Doc {
         word::write_properties(

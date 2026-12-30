@@ -11,6 +11,7 @@ use super::{
 #[derive(Clone, Copy)]
 enum Attribute {
     Wrap,
+    Bold,
     Unlocked,
     Direction(CellDirection),
 }
@@ -29,6 +30,10 @@ fn attributes(
     grid.wrapped()
         .map(move |(r, c)| (area(r, c), Attribute::Wrap))
         .chain(
+            grid.bold_ranges()
+                .map(move |(r, c)| (area(r, c), Attribute::Bold)),
+        )
+        .chain(
             grid.unlocked()
                 .map(move |(r, c)| (area(r, c), Attribute::Unlocked)),
         )
@@ -46,6 +51,7 @@ fn clear_formats(table: &mut Table, area: CellRange) -> Result<()> {
     let r = area.first_row..area.first_row + area.row_count;
     let c = area.first_column..area.first_column + area.column_count;
     grid.set_locked(r.clone(), c.clone(), true).map_err(error)?;
+    grid.set_bold(r.clone(), c.clone(), false).map_err(error)?;
     grid.set_wrap(r.clone(), c.clone(), false).map_err(error)?;
     grid.set_direction(r, c, CellDirection::default())
         .map_err(error)
@@ -55,6 +61,7 @@ fn set_format(grid: &mut WorksheetGrid, area: CellRange, attr: Attribute) -> Res
     let rows = area.first_row..area.first_row + area.row_count;
     let columns = area.first_column..area.first_column + area.column_count;
     match attr {
+        Attribute::Bold => grid.set_bold(rows, columns, true),
         Attribute::Wrap => grid.set_wrap(rows, columns, true),
         Attribute::Unlocked => grid.set_locked(rows, columns, false),
         Attribute::Direction(dir) => grid.set_direction(rows, columns, dir),

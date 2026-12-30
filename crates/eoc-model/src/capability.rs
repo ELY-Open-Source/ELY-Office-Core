@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
 use crate::{
-    CellAddress, ChangeSet, Diagnostic, DiagnosticKind, Location, Model, ModelError, Object,
-    ObjectId,
+    CellAddress, ChangeSet, CommentTarget, Diagnostic, DiagnosticKind, Location, Model, ModelError,
+    Object, ObjectId,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -321,6 +321,23 @@ impl Model {
         };
         if let Some(d) = before.into_iter().chain(next).max_by_key(|d| d.level) {
             return Err(d.error());
+        }
+        // A sheet projection may move a thread but cannot replace, edit or remove it.
+        for key in &changes.comments {
+            if let Some(old) = self.comments.by_id.get(key)
+                && matches!(old.target, CommentTarget::Cell(_))
+                && self.comments.threads.contains_key(key)
+                && (after.comments.threads.get(key) != self.comments.threads.get(key)
+                    || after.comments.notes.contains_key(key)
+                    || after.comments.by_id.get(key).is_none_or(|new| {
+                        !matches!(new.target, CommentTarget::Cell(_))
+                            || old.author != new.author
+                            || old.created_unix_ms != new.created_unix_ms
+                            || old.text != new.text
+                    }))
+            {
+                return Err(ModelError::ReadOnly);
+            }
         }
         // Comment overlays must respect the target's protection without invalidating calculations.
         for model in [self, after] {

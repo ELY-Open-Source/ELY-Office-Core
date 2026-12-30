@@ -82,6 +82,14 @@ impl Package {
             return Err(Error::Unsupported);
         }
         let model = snapshot.model();
+        if target.app() == DocumentApp::Table {
+            // An empty reply list does not turn a threaded comment into a note.
+            for (id, _) in model.comments() {
+                if model.cell_note_visible(id)?.is_none() {
+                    return Err(Error::Unrepresentable);
+                }
+            }
+        }
         let mut differences = vec![ConversionDifference {
             subject: ConversionSubject::Format,
             effect: ConversionEffect::Rewrite,
@@ -159,6 +167,9 @@ impl Package {
         };
         let mut sheets = Vec::new();
         if target.app() == DocumentApp::Table {
+            if let Some(saved) = &materialized {
+                cells::verify_notes(model, saved.model())?;
+            }
             sheets = sheets::read(self, model)?;
             if sheets.len() != model.order().len() {
                 return Err(Error::Unrepresentable);

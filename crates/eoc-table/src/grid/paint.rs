@@ -1,6 +1,9 @@
-use super::{GridCell, GridLayout, Result, panes::intersect};
+use super::{GridCell, GridLayout, GridView, Result, panes::intersect};
 use crate::format::{FormatError, Formatted, NumberFormat, ValueKind};
-use eoc_model::{CalculatedValue, CellDirection, CellValue, EditTarget, Version};
+use eoc_model::{
+    CalculatedValue, CellAddress, CellDirection, CellValue, ConditionalStyle, EditTarget, Format,
+    Model, Table, TextFormat, Version,
+};
 use eoc_render::{
     DevicePoint, DeviceRect, EMU_PER_LOGICAL_PX, GlyphCanvas, MAX_EMU, RenderError, styled_ranges,
     text_style,
@@ -153,6 +156,123 @@ fn padding_ranges(
     Ok(ranges)
 }
 
+fn display(
+    table: &Table,
+    at: CellAddress,
+    value: &CalculatedValue,
+    locale: crate::format::Locale,
+    date_system: crate::format::DateSystem,
+) -> Result<Formatted> {
+    static GENERAL: LazyLock<NumberFormat> =
+        LazyLock::new(|| NumberFormat::parse("General").unwrap());
+    match table.number_format(at.row, at.column) {
+        None => GENERAL.render(value, locale, date_system),
+        Some(code) => {
+            NumberFormat::parse(code).and_then(|format| format.render(value, locale, date_system))
+        }
+    }
+    .map_err(format_error)
+}
+
+fn cell_styles(
+    model: &Model,
+    table: &Table,
+    at: CellAddress,
+    conditional: Option<&ConditionalStyle>,
+) -> Result<(Format, Vec<TextFormat>)> {
+    let target = EditTarget::Cell(at);
+    let source = target.text(model)?;
+    let mut formats = model.layout_formats(target)?;
+    let mut base = formats
+        .first()
+        .filter(|run| run.bytes.start == 0)
+        .map(|run| run.format.clone())
+        .unwrap_or_default();
+    if source.is_empty() {
+        if let Some(id) = model.object_style(at.table)? {
+            base = model.resolve_style(id)?;
+        }
+        if let Some(id) = table.cell(at.row, at.column).and_then(|c| c.style) {
+            base.overlay(&model.resolve_style(id)?);
+        }
+        if table
+            .grid()
+            .is_some_and(|grid| grid.is_bold(at.row, at.column))
+        {
+            base.bold = Some(true);
+        }
+    }
+    if let Some(style) = conditional {
+        base.overlay(&style.font);
+        for run in &mut formats {
+            run.format.overlay(&style.font);
+        }
+    }
+    Ok((base, formats))
+}
+
+pub(crate) fn natural_width(
+    view: &GridView,
+    model: &Model,
+    at: CellAddress,
+    value: &CalculatedValue,
+    conditional: &ConditionalStyle,
+    fonts: &mut Fonts,
+    style: &TextStyle,
+) -> Result<u64> {
+    let table = crate::workbook::table(model, at.table)?;
+    let value = display(table, at, value, view.locale, view.date_system)?;
+    if value.text.is_empty() {
+        return Ok(0);
+    }
+    let (base, formats) = cell_styles(model, table, at, Some(conditional))?;
+    let direction = table
+        .grid()
+        .map(|g| g.direction(at.row, at.column))
+        .unwrap_or_default();
+    let projected = text_style(style, &base);
+    let mut paragraph = Paragraph::new(
+        MAX_EMU as i64,
+        projected
+            .size_emu
+            .checked_mul(6)
+            .ok_or(RenderError::InvalidGeometry)?
+            / 5,
+    );
+    paragraph.rtl = Some(direction == CellDirection::RightToLeft);
+    let (face, ranges) = if !formats.is_empty()
+        && value.padding.is_empty()
+        && value.text == EditTarget::Cell(at).text(model)?
+    {
+        (style, styled_ranges(style, formats))
+    } else {
+        (
+            &projected,
+            padding_ranges(&value, fonts, &projected, &paragraph)?,
+        )
+    };
+    let layout = fonts.layout(&value.text, face, &ranges, &paragraph)?;
+    let advance = match direction {
+        CellDirection::BottomToTop | CellDirection::TopToBottom => layout
+            .lines
+            .iter()
+            .try_fold(0i64, |n, l| n.checked_add(l.thickness))
+            .ok_or(RenderError::InvalidGeometry)?,
+        _ => layout
+            .lines
+            .iter()
+            .map(|line| line.advance)
+            .max()
+            .unwrap_or(0),
+    };
+    u64::try_from(
+        advance
+            .checked_add(2 * INSET)
+            .ok_or(RenderError::InvalidGeometry)?,
+    )
+    .map_err(|_| RenderError::InvalidGeometry)
+}
+
 impl GridLayout<'_> {
     fn value(&self, cell: &GridCell) -> Result<Formatted> {
         let at = cell.address;
@@ -178,14 +298,7 @@ impl GridLayout<'_> {
             };
             &input
         };
-        static GENERAL: LazyLock<NumberFormat> =
-            LazyLock::new(|| NumberFormat::parse("General").unwrap());
-        match self.table.number_format(r, c) {
-            None => GENERAL.render(value, self.locale, self.date_system),
-            Some(code) => NumberFormat::parse(code)
-                .and_then(|format| format.render(value, self.locale, self.date_system)),
-        }
-        .map_err(format_error)
+        display(self.table, at, value, self.locale, self.date_system)
     }
 
     /// Width-independent text and its stored or calculated type. Includes unexpanded fill metadata.
@@ -204,32 +317,9 @@ impl GridLayout<'_> {
             return Ok(None);
         }
         let model = self.snapshot.model();
-        let target = EditTarget::Cell(cell.address);
-        let source = target.text(model)?;
-        let mut formats = model.layout_formats(target)?;
-        let mut base = formats
-            .first()
-            .filter(|run| run.bytes.start == 0)
-            .map(|run| run.format.clone())
-            .unwrap_or_default();
-        if source.is_empty() {
-            if let Some(id) = model.object_style(cell.address.table)? {
-                base = model.resolve_style(id)?;
-            }
-            if let Some(id) = self
-                .table
-                .cell(cell.address.row, cell.address.column)
-                .and_then(|c| c.style)
-            {
-                base.overlay(&model.resolve_style(id)?);
-            }
-        }
-        if let Some(style) = &cell.conditional {
-            base.overlay(&style.font);
-            for run in &mut formats {
-                run.format.overlay(&style.font);
-            }
-        }
+        let source = EditTarget::Cell(cell.address).text(model)?;
+        let (base, formats) =
+            cell_styles(model, self.table, cell.address, cell.conditional.as_deref())?;
         let [r, g, b] = cell
             .conditional
             .as_ref()

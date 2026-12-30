@@ -23,6 +23,8 @@ pub(super) struct Formats<'a> {
     pub(super) numbers: super::styles::Numbers,
     pub(super) unlocked: BTreeSet<u32>,
     pub(super) wrapped: BTreeSet<u32>,
+    pub(super) bold: BTreeSet<u32>,
+    pub(super) faces: Vec<u32>,
     pub(super) directions: BTreeMap<u32, eoc_model::CellDirection>,
     families: Vec<Option<&'a str>>,
 }
@@ -36,9 +38,17 @@ pub(super) fn formats<'a>(styles: Option<Node<'a, '_>>) -> Result<Formats<'a>> {
     let mut fonts = Vec::new();
     if let Some(list) = child(styles, "fonts")? {
         for font in children(list, "font") {
-            fonts.push(super::strings::font_name(font, "name")?);
+            let bold = match child(font, "b")? {
+                Some(b) => flag(b, "val")?.unwrap_or(true),
+                None => false,
+            };
+            fonts.push((super::strings::font_name(font, "name")?, bold));
         }
     }
+    let parents = child(styles, "cellStyleXfs")?
+        .into_iter()
+        .flat_map(|n| children(n, "xf"))
+        .collect::<Vec<_>>();
     if let Some(formats) = child(styles, "cellXfs")? {
         for (index, format) in children(formats, "xf").enumerate() {
             if flag(format, "applyProtection")? == Some(true)
@@ -68,13 +78,28 @@ pub(super) fn formats<'a>(styles: Option<Node<'a, '_>>) -> Result<Formats<'a>> {
                     result.directions.insert(index as u32, direction);
                 }
             }
-            let face = format
-                .attribute("fontId")
+            let inherited =
+                flag(format, "applyFont")? == Some(false) || !format.has_attribute("fontId");
+            let source = if inherited {
+                let parent = format
+                    .attribute("xfId")
+                    .map(number)
+                    .transpose()?
+                    .unwrap_or(0);
+                parents.get(parent as usize).copied()
+            } else {
+                Some(format)
+            };
+            let id = source
+                .and_then(|n| n.attribute("fontId"))
                 .map(number)
                 .transpose()?
-                .and_then(|id| fonts.get(id as usize))
-                .copied()
-                .flatten();
+                .unwrap_or(0);
+            result.faces.push(id);
+            let (face, bold) = fonts.get(id as usize).copied().unwrap_or_default();
+            if bold {
+                result.bold.insert(index as u32);
+            }
             result.families.push(face);
         }
     }

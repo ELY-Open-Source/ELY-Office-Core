@@ -12,6 +12,7 @@ mod structured;
 pub(crate) use metadata::record as record_sheet;
 pub(crate) mod links;
 mod metadata;
+pub(crate) mod notes;
 pub(crate) mod order;
 mod strings;
 pub(crate) mod styles;
@@ -360,6 +361,7 @@ pub(crate) fn read_range(
     }
     let mut loaded = Vec::new();
     let mut annotated = Vec::new();
+    let mut notes = notes::Reader::default();
     let styles = book.styles()?;
     let formats = constraints::formats(styles.as_ref().map(Document::root_element))?;
     let dxfs = annotations::Differentials::read(styles.as_ref().map(Document::root_element))?;
@@ -407,6 +409,7 @@ pub(crate) fn read_range(
             tracks::protection(sheet)?,
         )?;
         constraints::report(model, id, &mut available, path, sheet, &entries, &formats)?;
+        notes.read(book, path, sheet, id, model, &mut available)?;
         if let Some(links) = child(sheet, "hyperlinks")? {
             let names = match &targets {
                 Some(names) => names,
@@ -456,7 +459,8 @@ pub(crate) fn write_tables(
     out: &mut Parts,
 ) -> Result<()> {
     pivot::write(book, before, after, out)?;
-    write_structured(book, before, after, out)
+    write_structured(book, before, after, out)?;
+    notes::write(before, after, out)
 }
 
 fn write_structured(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Parts) -> Result<()> {
@@ -619,6 +623,9 @@ pub(crate) fn write_sheets(
             };
             if clear {
                 xml = workbook::clear_selection(xml, ns)?;
+            }
+            if source_id != id {
+                xml = notes::detach_drawing(xml, ns)?;
             }
             tracks::write(old, new, old_protection, protection, ns, &xml)?
         };

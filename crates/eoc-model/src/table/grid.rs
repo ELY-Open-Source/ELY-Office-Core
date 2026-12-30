@@ -30,6 +30,7 @@ pub struct WorksheetGrid {
     panes: GridPanes,
     unlocked: Regions<()>,
     wrapped: Regions<()>,
+    bold: Regions<()>,
     directions: Regions<CellDirection>,
 }
 
@@ -76,6 +77,23 @@ impl WorksheetGrid {
         self.unlocked
             .iter()
             .map(|(rows, columns, ())| (rows, columns))
+    }
+
+    pub fn is_bold(&self, row: u32, column: u32) -> bool {
+        self.bold.get(row, column).is_some()
+    }
+
+    pub fn set_bold(
+        &mut self,
+        rows: Range<u32>,
+        columns: Range<u32>,
+        bold: bool,
+    ) -> Result<(), TableError> {
+        self.bold.set(rows, columns, bold.then_some(()))
+    }
+
+    pub fn bold_ranges(&self) -> impl Iterator<Item = (Range<u32>, Range<u32>)> + '_ {
+        self.bold.iter().map(|(r, c, ())| (r, c))
     }
 
     pub fn is_wrapped(&self, row: u32, column: u32) -> bool {
@@ -134,6 +152,7 @@ impl WorksheetGrid {
             || !self.columns.fits(columns)
             || !self.unlocked.fits(rows, columns)
             || !self.wrapped.fits(rows, columns)
+            || !self.bold.fits(rows, columns)
             || !self.directions.fits(rows, columns)
         {
             return Err(TableError::InvalidLayout);
@@ -171,6 +190,7 @@ impl WorksheetGrid {
             panes: self.panes,
             unlocked: self.unlocked.resized(rows, edit)?,
             wrapped: self.wrapped.resized(rows, edit)?,
+            bold: self.bold.resized(rows, edit)?,
             directions: self.directions.resized(rows, edit)?,
         };
         if let GridPanes::Frozen {

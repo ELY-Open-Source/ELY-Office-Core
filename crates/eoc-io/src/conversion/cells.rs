@@ -77,6 +77,42 @@ fn cache(model: &Model, id: ObjectId, row: u32, column: u32) -> Option<&Calculat
         .filter(|v| !matches!(v, CalculatedValue::Blank))
 }
 
+pub(super) fn verify_notes(expected: &Model, actual: &Model) -> Result<()> {
+    let count = expected.comments().count();
+    if expected.order().len() != actual.order().len() || count != actual.comments().count() {
+        return Err(Error::Unrepresentable);
+    }
+    if count == 0 {
+        return Ok(());
+    }
+    // Both sheet IDs and comment IDs change on reopen. Match the planned sheet order and cell.
+    let mut matched = 0;
+    for (&source, &table) in expected.order().iter().zip(actual.order()) {
+        for (at, id) in expected.cell_comments(source) {
+            let key = actual
+                .cell_comment(CellAddress { table, ..at })
+                .ok_or(Error::Unrepresentable)?;
+            let before = expected.comment(id)?;
+            let after = actual.comment(key)?;
+            let visible = expected
+                .cell_note_visible(id)?
+                .ok_or(Error::Unrepresentable)?;
+            if actual.cell_note_visible(key)? != Some(visible)
+                || before.author != after.author
+                || before.created_unix_ms != after.created_unix_ms
+                || before.text != after.text
+            {
+                return Err(Error::Unrepresentable);
+            }
+            matched += 1;
+        }
+    }
+    if matched != count {
+        return Err(Error::Unrepresentable);
+    }
+    Ok(())
+}
+
 fn same_cells(
     before: (&Model, ObjectId, &Table),
     after: (&Model, ObjectId, &Table),
@@ -118,9 +154,7 @@ fn same_cells(
 type Merges = BTreeSet<(u32, u32, u32, u32)>;
 
 pub(super) fn verify(expected: &Model, actual: &Model, output: &Package) -> Result<()> {
-    if expected.order().len() != actual.order().len() {
-        return Err(Error::Unrepresentable);
-    }
+    verify_notes(expected, actual)?;
     let open = matches!(output.input(), Input::Document(FileFormat::Ods(_)));
     names(expected, actual, open)?;
     super::pivots::verify(expected, actual, open)?;

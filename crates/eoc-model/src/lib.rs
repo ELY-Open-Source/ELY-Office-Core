@@ -453,7 +453,7 @@ impl Model {
             self.check_anchor_position(owner, at)?;
         }
         review::check_structure(&entry)?;
-        self.comments.check_object(id, None)?;
+        let worksheet = self.sheet(id).is_some();
         if let Object::Table(table) = entry.object.as_ref()
             && (!table.pivots().is_empty() || !table.structured_tables().is_empty())
         {
@@ -478,6 +478,7 @@ impl Model {
                 .ok_or(ModelError::MissingObject(id))?
                 + 1
         };
+        self.comments.duplicate(id, copy, worksheet)?;
         self.incoming
             .extend(entry.object.relations().map(|link| (link.target(), copy)));
         if let Some((owner, _)) = entry.picture_anchor {
