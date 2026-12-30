@@ -22,7 +22,7 @@ mod catalog;
 mod encode;
 mod patch;
 mod save;
-mod styles;
+pub(super) mod styles;
 #[cfg(test)]
 mod tests;
 

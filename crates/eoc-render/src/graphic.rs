@@ -9,6 +9,7 @@ use eoc_text::Fonts;
 use tiny_skia::Pixmap;
 
 mod paths;
+pub use paths::gradient_color;
 mod picture;
 mod shadow;
 mod text;

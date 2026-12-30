@@ -50,6 +50,48 @@ fn reopen(bytes: &[u8], format: FileFormat) -> Result<Snapshot> {
 }
 
 #[test]
+fn protected_slide_ranges_keep_the_original_authorization_and_reject_a_change_of_family()
+-> Result<()> {
+    let pptx = Pptx(Strict);
+    let odp = Odp(OdfVersion::V1_4);
+    for (format, incompatible) in [(pptx, odp), (odp, pptx)] {
+        let plain = slide_settings::configured_deck(format)?;
+        let bytes = encrypt(&plain, format, PASSWORD);
+        let mut session = Session::default();
+        let id = session.open_encrypted_bytes(&bytes, PASSWORD.as_bytes())?;
+        assert_eq!(session.encryption(id)?, Some(profile(format)));
+        let doc = session.document(id)?;
+        let original = doc.snapshot()?;
+        let saved = doc.saved_revision()?;
+        let model = original.model();
+        assert_eq!(model.slides().len(), 3);
+        assert_eq!(model.order().len(), 2);
+        assert_eq!(model.object(model.order()[0])?, &object(Show, ORIGINAL)?);
+        assert_eq!(model.object(model.order()[1])?, &object(Show, REVISED)?);
+        let selected = [model.slides()[2]];
+        assert_eq!(model.slide_of(model.order()[1])?, Some(selected[0]));
+        let options = eoc::SlideRangeOptions::default();
+        assert_eq!(
+            session
+                .plan_slide_range(&original, &selected, incompatible, options)
+                .err(),
+            Some(Error::ProtectionRequired)
+        );
+        let plan = session.plan_slide_range(&original, &selected, format, options)?;
+        assert_eq!(plan.slides(), selected);
+        assert!(plan.dependencies().is_empty());
+        let output = plan.encode()?;
+        let copy = reopen(&output, format)?;
+        slide_settings::pages(&copy, &[3])?;
+        assert_eq!(doc.snapshot()?.version(), original.version());
+        assert_eq!(doc.saved_revision()?, saved);
+        assert!(!doc.is_modified()?);
+        assert!(!doc.can_undo(original.version())?);
+    }
+    Ok(())
+}
+
+#[test]
 fn file_credentials_and_encrypted_saves_stay_with_the_opening_session() -> Result<()> {
     for format in [Docx(Strict), Odt(OdfVersion::V1_4)] {
         let (_, plain) = blank_and_first(format, ORIGINAL)?;

@@ -310,6 +310,28 @@ pub(super) fn place<'a>(
     page: &OutputPage,
     image: &PrintedImage,
 ) -> Result<Option<Placed<'a>>> {
+    let default = DrawingStyle::default();
+    let style = model.drawing_style(image.object)?.unwrap_or(&default);
+    place_in(
+        out,
+        model,
+        fonts,
+        page.physical,
+        [page.width, page.height],
+        image,
+        style,
+    )
+}
+
+pub(super) fn place_in<'a>(
+    out: &mut Writer<'_>,
+    model: &'a Model,
+    fonts: &Fonts,
+    physical: u32,
+    dimensions: [i64; 2],
+    image: &PrintedImage,
+    style: &DrawingStyle,
+) -> Result<Option<Placed<'a>>> {
     out.check()?;
     let object = image.object;
     let Object::Drawing(drawing) = model.object(object)? else {
@@ -324,10 +346,8 @@ pub(super) fn place<'a>(
         return Err(PdfError::Unsupported(object));
     };
     if image.width <= 0 || image.height <= 0 {
-        return Err(PdfError::InvalidPage(page.physical));
+        return Err(PdfError::InvalidPage(physical));
     }
-    let default = DrawingStyle::default();
-    let style = model.drawing_style(object)?.unwrap_or(&default);
     if !style.transform_only() {
         return Err(PdfError::Unsupported(object));
     }
@@ -339,7 +359,7 @@ pub(super) fn place<'a>(
         return Err(PdfError::ResourceLimit);
     }
     let transform = Transform::new(image, style);
-    let extent = [page.width as f64, page.height as f64];
+    let extent = dimensions.map(|v| v as f64);
     let size = [image.width as f64, image.height as f64];
     let mut visible = transform.visible(size, extent);
     let Some(clip) = transform.clip(&visible, extent)? else {

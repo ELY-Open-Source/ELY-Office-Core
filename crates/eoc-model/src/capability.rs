@@ -29,7 +29,7 @@ impl ChangeSet {
             || !self.removed.is_empty()
             || !self.reordered.is_empty()
             || self.workbook
-            || !self.slides.is_empty()
+            || (!self.slides.is_empty() && !before.deck.same_structure(&after.deck))
             || !self.styles.is_empty()
             || self.theme
             || self.updated.iter().any(|id| {
@@ -121,13 +121,23 @@ impl ChangeSet {
 
 impl Model {
     pub(super) fn check_document_input(&self) -> Result<(), ModelError> {
+        self.check_document_scope(false)
+    }
+
+    pub(super) fn check_slide_review_input(&self) -> Result<(), ModelError> {
+        self.check_document_scope(true)
+    }
+
+    fn check_document_scope(&self, allow_loading: bool) -> Result<(), ModelError> {
         if let Some(issue) = self
             .issues
             .get(&None)
             .into_iter()
             .flatten()
             .filter(|issue| {
-                issue.location == Location::Document && issue.level != Capability::Editable
+                issue.location == Location::Document
+                    && issue.level != Capability::Editable
+                    && (!allow_loading || issue.kind != DiagnosticKind::Loading)
             })
             .max_by_key(|issue| issue.level)
         {

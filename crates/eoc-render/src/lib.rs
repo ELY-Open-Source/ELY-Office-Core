@@ -23,7 +23,9 @@ pub use geometry::{
     DEFAULT_TILE_TWIPS, DevicePoint, DeviceRect, EMU_PER_LOGICAL_PX, EMU_PER_PT, EMU_PER_TWIP,
     MAX_EMU, Point, Rect, Rotation, TWIPS_PER_INCH, TWIPS_PER_LOGICAL_PX,
 };
-pub use graphic::{GlyphCanvas, SlideTextLine, layout_slide_text, styled_ranges, text_style};
+pub use graphic::{
+    GlyphCanvas, SlideTextLine, gradient_color, layout_slide_text, styled_ranges, text_style,
+};
 pub use grid::{Grid, MergeIndex};
 pub use image::{
     DecodedImage, ImageError, ImageFormat, ImageNotice, ImagePage, check_picture, decode_image,

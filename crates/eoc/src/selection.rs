@@ -183,6 +183,30 @@ fn overlaps(a: &Range<usize>, b: &Range<usize>) -> bool {
 }
 
 impl Session<'_> {
+    pub fn locate_show_issue(
+        &self,
+        view: &mut View,
+        issue: &crate::show::preflight::Issue,
+    ) -> Result<crate::model::SlideId, ModelError> {
+        let snapshot = self
+            .document(view.document)?
+            .checked_snapshot(issue.version())?;
+        let slide = issue.slide();
+        snapshot.model().slide_settings(slide)?;
+        let target = issue.location().object();
+        if let Some(id) = target
+            && snapshot.model().slide_of(id)? != Some(slide)
+        {
+            return Err(ModelError::InvalidLocation);
+        }
+        self.select_targets(
+            view,
+            issue.version(),
+            target.map(EditTarget::Object).as_slice(),
+        )?;
+        Ok(slide)
+    }
+
     pub fn jump(
         &self,
         view: &mut View,

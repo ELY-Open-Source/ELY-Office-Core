@@ -148,6 +148,7 @@ pub enum ModelError {
     InvalidTransition,
     InvalidMedia,
     InvalidAnimation,
+    InvalidSlideNotes,
     MissingStyle(StyleId),
     StyleConflict(StyleId),
     StyleCycle(StyleId),

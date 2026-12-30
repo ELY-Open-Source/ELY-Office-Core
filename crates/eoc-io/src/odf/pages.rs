@@ -52,6 +52,16 @@ fn name<'a>(node: Node<'a, '_>) -> Option<&'a str> {
     }
 }
 
+fn notes_thumbnail(node: Node<'_, '_>) -> bool {
+    node.has_tag_name((DRAW, "page-thumbnail"))
+        && node.parent_element().is_some_and(|notes| {
+            notes.has_tag_name((PRESENTATION, "notes"))
+                && notes
+                    .parent_element()
+                    .is_some_and(|page| page.has_tag_name((DRAW, "page")))
+        })
+}
+
 fn check_ranges(page: Node<'_, '_>) -> Result<()> {
     let mut open = BTreeSet::new();
     let mut annotations = BTreeSet::new();
@@ -195,9 +205,14 @@ impl<'a> Targets<'a> {
         Ok(())
     }
 
-    fn check(&self, part: &str, root: Node<'_, '_>, indices: &[usize]) -> Result<()> {
+    fn check(&self, part: &str, root: Node<'_, '_>, indices: &[usize]) -> Result<Option<Edits>> {
         let local = part == CONTENT;
+        let mut thumbnails = None;
+        let mut number = 0usize;
         for node in root.descendants().filter(Node::is_element) {
+            if local && node.has_tag_name((DRAW, "page")) {
+                number += 1;
+            }
             for attr in node.attributes() {
                 let value = attr.value().trim();
                 match (attr.namespace(), attr.name()) {
@@ -218,7 +233,19 @@ impl<'a> Targets<'a> {
                             .map_err(|_| Error::Unrepresentable)?
                             .checked_sub(1)
                             .ok_or(Error::Unrepresentable)?;
-                        require(indices.get(slot) == Some(&slot))?;
+                        if local
+                            && attr.namespace() == Some(DRAW)
+                            && notes_thumbnail(node)
+                            && indices.get(number - 1) == Some(&slot)
+                        {
+                            if number != slot + 1 {
+                                thumbnails
+                                    .get_or_insert_with(Edits::default)
+                                    .replace(attr.range_value(), number.to_string());
+                            }
+                        } else {
+                            require(indices.get(slot) == Some(&slot))?;
+                        }
                     }
                     (Some(DRAW), "start-shape" | "end-shape")
                     | (Some(SMIL), "targetElement")
@@ -266,7 +293,7 @@ impl<'a> Targets<'a> {
                 }
             }
         }
-        Ok(())
+        Ok(thumbnails)
     }
 }
 
@@ -299,11 +326,19 @@ pub(crate) fn reorder(parts: &mut Parts, indices: &[usize]) -> Result<()> {
         }
     }
     let content = edits.apply(source)?;
-    targets.check(CONTENT, parse(&content)?.root_element(), indices)?;
+    let thumbnails = targets.check(CONTENT, parse(&content)?.root_element(), indices)?;
+    let content = match thumbnails {
+        Some(edits) => edits.apply(&content)?,
+        None => content,
+    };
     for part in parts.names().filter(|path| {
         !matches!(*path, INDEX | CONTENT) && (path.ends_with(".xml") || path.ends_with(".rdf"))
     }) {
-        targets.check(part, parse(parts.text(part)?)?.root_element(), indices)?;
+        require(
+            targets
+                .check(part, parse(parts.text(part)?)?.root_element(), indices)?
+                .is_none(),
+        )?;
     }
     let (input, read_only) = inspect(parts)?;
     if read_only {

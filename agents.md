@@ -41,6 +41,7 @@
 - 工作簿保存用 `Session::prepare_workbook_save` 显式传版本、目标、计算器、上下文和取消标志。检查 `WorkbookSaveError` 的失败位置。用 `Document::calculation_state` 查询计算中状态，按快照用 `checked_result` 读取确认结果。保存计划需完成写入后才确认保存点。
 - 演示页按 `SlideId` 维护页序、分节、自定义放映和动作。`slide_layers_by_page` 一次取得全稿组层级。用 `effective_box` 与 `layout_slide_text` 处理文字覆盖和版式。嵌入图表底表与可见表格按 `slide_frame` 区分。PPSX 用 `Session::edit_slideshow` 转入新文档。二进制 PPT 导入用 `cfb` 和 `flate2` 1.2.0，压缩后端沿用 `zlib-rs`。
 - 放映使用 `eoc-show`，SDK 经 `eoc::show` 导出。`Timeline` 从只读快照按页取样，`preview::compose` 按输入顺序合成图块。`media::Player` 不打开路径或网络。宿主按版本和对象授权本地字节，回送呈现时间戳与原始请求。
+- 放映用 `eoc::show::session::Show`。宿主按输出目标取帧并在提交前调用 `accepts`。断开先 `Detach`，确认屏幕后 `Bind` 和 `Resume`。可编辑范围用 `Session::plan_slide_range` 检查依赖。静态输出用 `eoc_export::show::Output`，两者绑定源快照。
 - 每份工作簿复用 `eoc_table::calculation::Calculator`。传快照版本、`Command`、时间和种子。读取 `Snapshot::confirmed_result`，用 `pending_formulas` 区分未确认结果。批量移动和排序用 `remap`。数值输出指定 `Locale` 和 `DateSystem`。
 - [`eoc-export`](crates/eoc-export/) 通过 `DocumentOutput` 持有快照、字体和物理页。预览用 `preview`，打印和 PDF 用同一个 `select` 结果。合并使用 `Session::mail_merge`，生成的记录不回写原文档。
 - 文档表格复用 `Table` 和 `TableLayout`，行列宽高用 twip。图片位置和轮廓经 `place_picture` 和 `text_intervals` 计算。输入与输出坐标见 `WrapContext`。引用定位用 `reference_index`，跳转与返回用 `Session::jump` 和 `go_back`。域更新传已确认的物理页和字段编号。

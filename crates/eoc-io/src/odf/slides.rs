@@ -1,6 +1,7 @@
 pub(crate) mod animation;
 pub(crate) mod convert;
 pub(crate) mod media;
+pub(crate) mod review;
 pub(crate) mod transition;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -16,6 +17,7 @@ use crate::slides::order;
 use crate::xml::Edits;
 use crate::{Bounds, DocumentApp, Error, MAX_EXPANDED_BYTES, Result, textbox};
 
+mod actions;
 pub(super) mod anchors;
 pub(crate) mod design;
 pub(super) mod objects;
@@ -267,7 +269,7 @@ fn diagnose(
     targets: &BTreeSet<&str>,
     model: &mut Model,
 ) -> Result<()> {
-    use DiagnosticKind::{BrokenLink, ProtectedRegion, UnresolvedDependency, UnsupportedObject};
+    use DiagnosticKind::{ProtectedRegion, UnresolvedDependency, UnsupportedObject};
     let mut report = |kind, node: Node<'_, '_>| {
         model.report(
             kind,
@@ -326,11 +328,29 @@ fn diagnose(
             report(kind, frame)?;
         }
     }
-    for node in frame.descendants().filter(Node::is_element) {
-        if (node.has_tag_name((TEXT, "a")) || node.has_tag_name((DRAW, "a")))
-            && text::broken_link(node, targets)
+    let wrapper = frame
+        .parent_element()
+        .filter(|n| n.has_tag_name((DRAW, "a")));
+    let group = object.is_some() && frame.has_tag_name((DRAW, "g"));
+    for node in wrapper
+        .into_iter()
+        .chain(frame.descendants().filter(Node::is_element))
+    {
+        if group
+            && node != frame
+            && Some(node) != wrapper
+            && node
+                .ancestors()
+                .take_while(|&n| n != frame)
+                .any(|n| n.tag_name().namespace() == Some(DRAW))
         {
-            report(BrokenLink, node)?;
+            continue;
+        }
+        for kind in actions::issues(node, targets, pictures.parts)?
+            .into_iter()
+            .flatten()
+        {
+            report(kind, node)?;
         }
         if node.tag_name().namespace() == Some(TEXT)
             && matches!(node.attribute((TEXT, "protected")), Some("1" | "true"))
@@ -400,6 +420,7 @@ pub(super) fn read(
         targets: text::internal_targets(body),
         styles: graphic_styles(root, styles),
     };
+    let mut inherited = actions::Inherited::new(root, styles);
     let mut frames = Vec::new();
     let global_layers = styles
         .into_iter()
@@ -411,12 +432,13 @@ pub(super) fn read(
         .take(range.end)
         .skip(range.start)
     {
-        model.begin_slide()?;
+        let slide = model.begin_slide()?;
         let layers = page
             .children()
             .find(|n| n.has_tag_name((DRAW, "layer-set")))
             .or(global_layers);
         loader.page(page, layers, model, remaining, &mut frames)?;
+        inherited.report(page, slide, &loader.targets, parts, model, remaining)?;
     }
     design::read(body, styles, model, range.start, &frames)?;
     Ok(())
@@ -905,7 +927,7 @@ xmlns:f="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" f:font-fam
         assert_eq!(ids.len(), 4);
         assert_eq!(textbox(model, ids[1])?.1, "123");
         assert_eq!(textbox(model, ids[2])?.1, "初版往返校验文本\n1");
-        assert_eq!(model.diagnostics().count(), 7);
+        assert_eq!(model.diagnostics().count(), 8);
         for id in [ids[1], ids[2]] {
             assert!(
                 model
@@ -916,6 +938,11 @@ xmlns:f="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" f:font-fam
         for (kind, fragment, object) in [
             (ProtectedRegion, locked.as_str(), Some(ids[1])),
             (BrokenLink, missing, Some(ids[1])),
+            (
+                DiagnosticKind::ExternalReference,
+                r#"<text:a x:href="https://example.invalid/">3</text:a>"#,
+                Some(ids[1]),
+            ),
             (ProtectedRegion, layered.as_str(), Some(ids[2])),
             (UnresolvedDependency, cycle.as_str(), Some(ids[3])),
             (UnsupportedObject, rect, None),

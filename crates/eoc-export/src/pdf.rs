@@ -3,6 +3,7 @@ mod equation;
 mod font;
 mod image;
 mod navigation;
+pub(crate) mod show;
 mod tags;
 mod writer;
 
@@ -71,6 +72,7 @@ struct Page {
     fonts: BTreeSet<Id>,
     forms: BTreeSet<Id>,
     images: String,
+    graphics: String,
     content: String,
     annotations: String,
     parents: Vec<Id>,
@@ -78,19 +80,21 @@ struct Page {
 
 impl Page {
     fn new(out: &mut Writer<'_>, source: &OutputPage) -> Result<Self> {
+        Self::dimensions(out, source.physical, source.width, source.height)
+    }
+
+    fn dimensions(out: &mut Writer<'_>, physical: u32, width: i64, height: i64) -> Result<Self> {
         let limits = 1..=14_400 * EMU_PER_PT;
-        if source.physical == 0
-            || !limits.contains(&source.width)
-            || !limits.contains(&source.height)
-        {
-            return Err(PdfError::InvalidPage(source.physical));
+        if physical == 0 || !limits.contains(&width) || !limits.contains(&height) {
+            return Err(PdfError::InvalidPage(physical));
         }
         Ok(Self {
             id: out.reserve()?,
-            height: source.height,
+            height,
             fonts: BTreeSet::new(),
             forms: BTreeSet::new(),
             images: String::new(),
+            graphics: String::new(),
             content: String::new(),
             annotations: String::new(),
             parents: Vec::new(),
@@ -309,11 +313,12 @@ impl Page {
             self.id,
             &format!(
                 "<< /Type /Page /Parent {parent} 0 R /MediaBox [0 0 {} {}] \
-             /Resources << /Font <<{fonts} >> /XObject <<{} >> >> \
+             /Resources << /Font <<{fonts} >> /XObject <<{} >>{} >> \
              /StructParents {index} /Tabs /S /Annots [{} ] /Contents {content} 0 R >>",
                 pt(width),
                 pt(self.height),
                 xobjects,
+                self.graphics,
                 self.annotations
             ),
         )

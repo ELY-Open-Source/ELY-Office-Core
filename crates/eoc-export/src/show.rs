@@ -1,0 +1,358 @@
+//! Static slide output. The caller supplies the range in display order.
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use crate::PdfError;
+use eoc_model::{
+    CommentTarget, DiagnosticKind, Model, ModelError, ObjectId, SlideId, SlideRect, SlideSize,
+    Snapshot,
+};
+use eoc_render::{ImagePage, RenderError};
+use eoc_text::{FontIssue, Fonts, LayoutError, LineBox, TextStyle};
+
+mod bitmap;
+pub(crate) mod gradient;
+mod layout;
+mod png;
+pub(crate) mod scene;
+pub(crate) mod structured;
+
+const LIMIT: usize = 256 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Order {
+    AcrossThenDown,
+    DownThenAcross,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Slides,
+    Notes,
+    Handouts {
+        per_page: u8,
+        order: Order,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Master {
+    pub paper: SlideSize,
+    /// Top, right, bottom and left margins.
+    pub margins_emu: [u64; 4],
+    pub gap_emu: u64,
+    pub background: Option<[u8; 3]>,
+    pub header: String,
+    pub footer: String,
+    pub number_pages: bool,
+    pub text: TextStyle,
+    pub color: [u8; 3],
+}
+
+impl Default for Master {
+    fn default() -> Self {
+        Self {
+            paper: SlideSize {
+                width_emu: 7_560_000,
+                height_emu: 10_692_000,
+            },
+            margins_emu: [360_000; 4],
+            gap_emu: 180_000,
+            background: None,
+            header: String::new(),
+            footer: String::new(),
+            number_pages: false,
+            text: TextStyle::default(),
+            color: [0; 3],
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Options {
+    pub mode: Mode,
+    pub hidden: bool,
+    pub comments: bool,
+    /// Begin a new physical handout sheet before the specified slide.
+    pub break_before: BTreeSet<SlideId>,
+    pub master: Master,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    Model(ModelError),
+    Render(RenderError),
+    Text(LayoutError),
+    Pdf(PdfError),
+    MissingSize,
+    EmptyRange,
+    InvalidRange,
+    InvalidLayout,
+    InvalidResolution,
+    UnsupportedSlide(SlideId),
+    UnsupportedObject(ObjectId),
+    MissingPoster(ObjectId),
+    TextOverflow(ObjectId),
+    MissingGlyph,
+    Limit,
+    Cancelled,
+}
+
+impl From<ModelError> for Error {
+    fn from(value: ModelError) -> Self {
+        Self::Model(value)
+    }
+}
+
+impl From<LayoutError> for Error {
+    fn from(value: LayoutError) -> Self {
+        Self::Text(value)
+    }
+}
+
+impl From<RenderError> for Error {
+    fn from(value: RenderError) -> Self {
+        Self::Render(value)
+    }
+}
+
+impl From<PdfError> for Error {
+    fn from(value: PdfError) -> Self {
+        match value {
+            PdfError::Cancelled => Self::Cancelled,
+            PdfError::ResourceLimit => Self::Limit,
+            _ => Self::Pdf(value),
+        }
+    }
+}
+
+type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Placement {
+    pub slide: SlideId,
+    pub bounds: SlideRect,
+}
+
+pub struct Page {
+    pub size: SlideSize,
+    pub slides: Vec<Placement>,
+    pub continuation: Option<SlideId>,
+    pub(crate) background: Option<[u8; 3]>,
+    pub(crate) header: Vec<Line>,
+    pub(crate) annotations: BTreeMap<SlideId, Vec<Line>>,
+    pub(crate) footer: Vec<Line>,
+}
+
+pub(crate) struct Line {
+    pub text: Arc<str>,
+    pub line: LineBox,
+    pub x: i64,
+    pub baseline: i64,
+    pub color: [u8; 3],
+}
+
+pub struct Output<'a> {
+    pub(crate) snapshot: &'a Snapshot,
+    pub(crate) fonts: &'a mut Fonts,
+    pub(crate) size: SlideSize,
+    pub(crate) scenes: BTreeMap<SlideId, scene::Scene>,
+    pub(crate) pages: Vec<Page>,
+    issues: Vec<FontIssue>,
+}
+
+fn checkpoint(cancelled: &mut dyn FnMut() -> bool) -> Result<()> {
+    if cancelled() {
+        Err(Error::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+
+fn charge(left: &mut usize, bytes: usize) -> Result<()> {
+    *left = left.checked_sub(bytes).ok_or(Error::Limit)?;
+    Ok(())
+}
+
+fn selected(model: &Model, slides: &[SlideId], options: &Options) -> Result<Vec<SlideId>> {
+    if slides.len() > model.slides().len() {
+        return Err(Error::InvalidRange);
+    }
+    let mut seen = BTreeSet::new();
+    let mut pages = Vec::new();
+    for &id in slides {
+        let hidden = model.slide_hidden(id)?;
+        if !seen.insert(id) {
+            return Err(Error::InvalidRange);
+        }
+        if options.hidden || !hidden {
+            pages.push(id);
+        }
+    }
+    if pages.is_empty() {
+        return Err(Error::EmptyRange);
+    }
+    if !options.break_before.is_subset(&seen) {
+        return Err(Error::InvalidRange);
+    }
+    Ok(pages)
+}
+
+impl<'a> Output<'a> {
+    pub fn new(
+        snapshot: &'a Snapshot,
+        slides: &[SlideId],
+        fonts: &'a mut Fonts,
+        options: &Options,
+    ) -> Result<Self> {
+        Self::new_until(snapshot, slides, fonts, options, &mut || false)
+    }
+
+    pub fn new_until(
+        snapshot: &'a Snapshot,
+        slides: &[SlideId],
+        fonts: &'a mut Fonts,
+        options: &Options,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<Self> {
+        checkpoint(cancelled)?;
+        let model = snapshot.model();
+        model.check_complete()?;
+        let selected = selected(model, slides, options)?;
+        let size = model.slide_size().ok_or(Error::MissingSize)?;
+        layout::validate(size, options)?;
+        let mut remaining = LIMIT;
+        let layers = model.slide_layers_by_page()?;
+        let mut scenes = BTreeMap::new();
+        let mut issues = Vec::new();
+        for &slide in &selected {
+            checkpoint(cancelled)?;
+            let objects = layers.get(&slide).ok_or(Error::UnsupportedSlide(slide))?;
+            let scene = scene::read(
+                snapshot,
+                slide,
+                objects,
+                fonts,
+                &mut issues,
+                &mut remaining,
+                cancelled,
+            )?;
+            scenes.insert(slide, scene);
+        }
+        for issue in model
+            .diagnostics()
+            .filter(|d| d.kind == DiagnosticKind::UnsupportedObject)
+        {
+            if let Some(object) = issue.location.object() {
+                if model
+                    .slide_of(object)?
+                    .is_some_and(|id| scenes.contains_key(&id))
+                    && !model.slide_object_settings(object)?.hidden
+                {
+                    return Err(Error::UnsupportedObject(object));
+                }
+            } else if let Some(id) = issue.source_slide
+                && scenes.contains_key(&id)
+            {
+                return Err(Error::UnsupportedSlide(id));
+            }
+        }
+        let mut comments = BTreeMap::<SlideId, Vec<&str>>::new();
+        if options.comments {
+            for (id, comment) in model.comments() {
+                if let CommentTarget::Slide { slide, .. } = comment.target
+                    && scenes.contains_key(&slide)
+                {
+                    checkpoint(cancelled)?;
+                    let entries = comments.entry(slide).or_default();
+                    entries.extend([comment.author.as_str(), comment.text.as_str()]);
+                    for reply in &model.comment_thread(id)?.replies {
+                        entries.extend([reply.author.as_str(), reply.text.as_str()]);
+                    }
+                }
+            }
+        }
+        let pages = layout::Plan {
+            options,
+            fonts,
+            size,
+            issues: &mut issues,
+            remaining: &mut remaining,
+            cancelled,
+        }
+        .build(model, &selected, comments)?;
+        checkpoint(cancelled)?;
+        Ok(Self {
+            snapshot,
+            fonts,
+            size,
+            scenes,
+            pages,
+            issues,
+        })
+    }
+
+    pub fn pages(&self) -> &[Page] {
+        &self.pages
+    }
+
+    pub fn snapshot(&self) -> &Snapshot {
+        self.snapshot
+    }
+
+    pub fn font_issues(&self) -> &[FontIssue] {
+        &self.issues
+    }
+
+    /// Visible objects with external actions, invalid actions or a jump outside this export.
+    pub fn omitted_links(&self) -> impl Iterator<Item = ObjectId> + '_ {
+        let suppressed: BTreeSet<_> = self
+            .snapshot
+            .model()
+            .diagnostics()
+            .filter(|d| {
+                matches!(
+                    d.kind,
+                    DiagnosticKind::ExternalReference | DiagnosticKind::InvalidAction
+                )
+            })
+            .filter_map(|d| d.location.object())
+            .collect();
+        self.pages
+            .iter()
+            .flat_map(|page| &page.slides)
+            .flat_map(|p| &self.scenes[&p.slide].items)
+            .filter(move |item| {
+                suppressed.contains(&item.id)
+                    || item.link.is_some_and(|id| !self.scenes.contains_key(&id))
+            })
+            .map(|item| item.id)
+    }
+
+    pub fn pdf(&self, cancelled: &mut dyn FnMut() -> bool) -> Result<Vec<u8>> {
+        Ok(crate::pdf::show::encode(self, cancelled)?)
+    }
+
+    /// Zero-based physical page index. Background and output use straight sRGB RGBA8.
+    pub fn image(
+        &mut self,
+        index: usize,
+        dpi: u32,
+        background: [u8; 4],
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<ImagePage> {
+        bitmap::render(self, index, dpi, background, cancelled)
+    }
+
+    pub fn png(
+        &mut self,
+        index: usize,
+        dpi: u32,
+        background: [u8; 4],
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<Vec<u8>> {
+        let image = self.image(index, dpi, background, cancelled)?;
+        png::encode(image, dpi, cancelled)
+    }
+}

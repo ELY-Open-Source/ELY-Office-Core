@@ -1,6 +1,8 @@
 use super::*;
 use eoc_model::{CustomShow, DrawingStyle, Fill, SlideSize};
 
+mod inheritance;
+
 fn deck() -> Result<Model> {
     let mut model = Model::default();
     let page = model.begin_slide()?;

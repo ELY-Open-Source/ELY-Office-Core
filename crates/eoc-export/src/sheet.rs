@@ -44,7 +44,7 @@ impl From<eoc_io::Error> for SheetError {
 
 type Result<T> = std::result::Result<T, SheetError>;
 
-fn value(snapshot: &Snapshot, data: &Table, at: CellAddress) -> Result<CalculatedValue> {
+pub(crate) fn value(snapshot: &Snapshot, data: &Table, at: CellAddress) -> Result<CalculatedValue> {
     if let Some(value) = snapshot.checked_result(at)? {
         return Ok(value.clone());
     }
@@ -58,7 +58,7 @@ fn value(snapshot: &Snapshot, data: &Table, at: CellAddress) -> Result<Calculate
     })
 }
 
-fn format(
+pub(crate) fn format(
     data: &Table,
     at: CellAddress,
     value: &CalculatedValue,

@@ -2,6 +2,7 @@
 
 mod pdf;
 pub mod sheet;
+pub mod show;
 
 use std::num::NonZeroU64;
 use std::ops::RangeInclusive;

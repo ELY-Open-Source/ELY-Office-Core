@@ -81,20 +81,28 @@ impl Scale {
     }
 }
 
-fn stop_color(stops: &[ColorStop], amount: f64) -> [u8; 4] {
+pub fn gradient_color(stops: &[ColorStop], amount: f64) -> Result<[u8; 4]> {
+    if stops.is_empty() || !amount.is_finite() {
+        return Err(RenderError::InvalidGeometry);
+    }
     let at = amount * 100_000.;
     let next = stops.partition_point(|s| f64::from(s.offset) <= at);
     if next == 0 {
-        return stops[0].rgba;
+        return Ok(stops[0].rgba);
     }
     let a = stops[next - 1];
     let Some(b) = stops.get(next) else {
-        return a.rgba;
+        return Ok(a.rgba);
     };
-    let fraction = (at - f64::from(a.offset)) / f64::from(b.offset - a.offset);
-    std::array::from_fn(|i| {
+    let distance = b
+        .offset
+        .checked_sub(a.offset)
+        .filter(|&d| d != 0)
+        .ok_or(RenderError::InvalidGeometry)?;
+    let fraction = (at - f64::from(a.offset)) / f64::from(distance);
+    Ok(std::array::from_fn(|i| {
         (f64::from(a.rgba[i]) * (1. - fraction) + f64::from(b.rgba[i]) * fraction).round() as u8
-    })
+    }))
 }
 
 pub(super) fn color([r, g, b, a]: [u8; 4]) -> Paint<'static> {
@@ -140,7 +148,7 @@ pub(super) fn fill(
             Fill::Linear { stops, .. } => {
                 let pos =
                     ((x - 0.5 * scale.width) * vx + (y - 0.5 * scale.height) * vy) / span + 0.5;
-                stop_color(stops, pos)
+                gradient_color(stops, pos)?
             }
             Fill::Radial {
                 center,
@@ -148,7 +156,7 @@ pub(super) fn fill(
                 stops,
             } => {
                 let distance = (x - center[0] as f64).hypot(y - center[1] as f64);
-                stop_color(stops, distance / *radius_emu as f64)
+                gradient_color(stops, distance / *radius_emu as f64)?
             }
             Fill::Pattern {
                 rows,

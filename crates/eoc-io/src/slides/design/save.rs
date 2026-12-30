@@ -419,9 +419,12 @@ pub(super) fn write(
         let root = doc.root_element();
         let mut edits = Edits::default();
         let old_layout = book.single_related(path, "slideLayout")?;
-        if old_layout != page.layout {
-            if let Some(layout) = &page.layout {
-                let layout = created.get(layout).unwrap_or(layout);
+        let target = page
+            .layout
+            .as_ref()
+            .map(|key| created.get(key).unwrap_or(key));
+        if old_layout.as_ref() != target {
+            if let Some(layout) = target {
                 if !catalog.design.layouts.contains_key(layout) {
                     return Err(Error::Unrepresentable);
                 }

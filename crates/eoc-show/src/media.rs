@@ -158,6 +158,16 @@ impl Player {
         duration_ms: u64,
         local: Option<&LocalMedia>,
     ) -> Result<Self> {
+        Self::open_checked(snapshot, page, object, local, |_, _| Ok(duration_ms))
+    }
+
+    pub(crate) fn open_checked(
+        snapshot: &Snapshot,
+        page: SlideId,
+        object: ObjectId,
+        local: Option<&LocalMedia>,
+        probe: impl FnOnce(eoc_model::MediaKind, &[u8]) -> std::result::Result<u64, Failure>,
+    ) -> Result<Self> {
         let error = |reason| Error {
             page,
             object,
@@ -176,6 +186,7 @@ impl Player {
                 grant.data.clone()
             }
         };
+        let duration_ms = probe(media.kind, &data).map_err(error)?;
         let end_ms = media
             .clip_end(duration_ms)
             .map_err(|_| error(Failure::Corrupt))?;

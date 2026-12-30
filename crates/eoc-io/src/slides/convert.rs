@@ -117,9 +117,11 @@ pub(crate) fn build(model: &Model, class: Conformance) -> Result<Parts> {
         super::art::attributes::write(&mut out, &before, model)
     }
     .inspect_err(|code| eprintln!("stage=pptx_convert_design code={code:?}"))?;
+    opc::pages::guides::write(&mut out, &before, model)?;
     super::media::write(&mut out, &before, model)?;
     super::transition::write(&mut out, &before, model)?;
     super::animation::write(&mut out, &before, model)?;
+    super::review::write(&mut out, &before, model)?;
     Ok(out)
 }
 

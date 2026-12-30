@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
-pub(super) enum Scope {
+pub(in crate::odf::slides) enum Scope {
     Common,
     Content,
     Sheet,
@@ -9,7 +9,7 @@ pub(super) enum Scope {
 
 type Index<'a, 'i> = BTreeMap<(Scope, &'a str, &'a str), Option<Node<'a, 'i>>>;
 
-pub(super) struct Styles<'a, 'i> {
+pub(in crate::odf::slides) struct Styles<'a, 'i> {
     items: Index<'a, 'i>,
     fonts: text::Fonts<'a, 'i>,
 }
@@ -108,7 +108,7 @@ fn graphic(props: Node<'_, '_>, out: &mut BoxProperties) -> Result<()> {
 }
 
 impl<'a, 'i> Styles<'a, 'i> {
-    pub(super) fn new(root: Node<'a, 'i>, sheet: Option<Node<'a, 'i>>) -> Self {
+    pub(in crate::odf::slides) fn new(root: Node<'a, 'i>, sheet: Option<Node<'a, 'i>>) -> Self {
         let mut items = Index::new();
         for (source, scope) in sheet
             .into_iter()
@@ -158,7 +158,7 @@ impl<'a, 'i> Styles<'a, 'i> {
             .ok_or(Error::Unsupported)
     }
 
-    fn chain(
+    pub(in crate::odf::slides) fn chain(
         &self,
         mut scope: Scope,
         family: &str,

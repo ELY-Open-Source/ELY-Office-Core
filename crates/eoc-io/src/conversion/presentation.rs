@@ -1,11 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
 
 use eoc_model::{
-    BoxParagraph, Drawing, Location, Model, Object, ObjectId, Shape, SlideId, Snapshot, TextFormat,
+    Alignment, BoxDesign, BoxParagraph, BoxProperties, Drawing, Format, Location, Model, Object,
+    ObjectId, PageDesign, ResolvedParagraph, Shape, SlideDesign, SlideId, SlideLayout, SlideMaster,
+    SlidePaint, Snapshot, TextFormat, Theme, ThemeColor,
 };
 
 use super::{ConversionDifference, ConversionEffect, ConversionSubject};
-use crate::{Error, MAX_EXPANDED_BYTES, Result, slides};
+use crate::{Error, FileFormat, MAX_EXPANDED_BYTES, Parts, Result, slides};
 
 #[cfg(test)]
 mod tests;
@@ -58,18 +61,234 @@ pub(crate) fn pages(model: &Model) -> Result<BTreeMap<SlideId, Vec<ObjectId>>> {
     Ok(pages)
 }
 
+fn blank_theme() -> Result<&'static Theme> {
+    use crate::word::theme::{SLOTS, Scheme};
+    static TEMPLATE: LazyLock<Result<Theme>> = LazyLock::new(|| {
+        let class = crate::Conformance::Transitional;
+        let source = slides::theme(class.drawing());
+        let doc = crate::xml::parse(&source)?;
+        let identity = SLOTS.into_iter().map(|slot| (slot, slot)).collect();
+        Scheme::parse(doc.root_element(), class)?.theme(&identity)
+    });
+    TEMPLATE.as_ref().map_err(|e| *e)
+}
+
+fn inherited_text(model: &Model, id: SlideId) -> Result<bool> {
+    let page = model.page_design(id)?;
+    let defaults = page
+        .defaults
+        .as_ref()
+        .unwrap_or(&model.slide_design().defaults);
+    let plain = BoxProperties::default();
+    if defaults.text != plain
+        || page.layer.text != plain
+        || model
+            .slide_master(id)?
+            .is_some_and(|m| m.layer.text != plain)
+        || model
+            .slide_layout(id)?
+            .is_some_and(|l| l.layer.text != plain)
+    {
+        return Ok(true);
+    }
+    let Some(theme) = model.slide_theme(id)? else {
+        return Ok(false);
+    };
+    let blank = blank_theme()?;
+    Ok(theme.minor != blank.minor
+        || theme.colors.get(&ThemeColor::Dark1) != blank.colors.get(&ThemeColor::Dark1))
+}
+
 pub(crate) fn styled(model: &Model) -> Result<bool> {
     for &page in model.slides() {
-        if model.page_design(page)?.layer.background.is_some() {
+        if model.page_design(page)?.layer.background.is_some()
+            || model.slide_background(page)?.is_some()
+        {
             return Ok(true);
         }
     }
+    let mut checked = BTreeSet::new();
     for &id in model.order() {
         if model.box_design(id)?.is_some() || !model.text_formats(id)?.is_empty() {
             return Ok(true);
         }
+        if matches!(
+            model.object(id)?,
+            Object::Drawing(Drawing {
+                shape: Shape::TextBox(_),
+                ..
+            })
+        ) && let Some(page) = model.slide_of(id)?
+            && checked.insert(page)
+            && inherited_text(model, page)?
+        {
+            return Ok(true);
+        }
     }
     Ok(false)
+}
+
+fn paint(model: &Model, page: SlideId, value: &SlidePaint) -> Result<SlidePaint> {
+    if let SlidePaint::Theme(slot) = value {
+        let &[r, g, b] = model
+            .slide_theme(page)?
+            .and_then(|theme| theme.colors.get(slot))
+            .ok_or(Error::Unrepresentable)?;
+        Ok(SlidePaint::Fill(eoc_model::Fill::Solid([r, g, b, 255])))
+    } else {
+        Ok(value.clone())
+    }
+}
+
+fn inherited_frame(model: &Model, id: ObjectId) -> Result<Option<BoxDesign>> {
+    if model.box_design(id)?.is_some() {
+        return Ok(None);
+    }
+    let mut resolved = model.effective_box(id)?;
+    let first = resolved
+        .paragraphs
+        .first_mut()
+        .ok_or(Error::Unrepresentable)?;
+    clear_template(first, blank_theme()?);
+    if first.level != 0 || first.flow.numbering.is_some() {
+        return Err(Error::Unrepresentable);
+    }
+    let paragraph = BoxParagraph {
+        format: std::mem::take(&mut first.format),
+        alignment: (first.alignment != Alignment::Start).then_some(first.alignment),
+        flow: std::mem::take(&mut first.flow),
+        ..Default::default()
+    };
+    Ok((paragraph != BoxParagraph::default()).then_some(BoxDesign {
+        properties: BoxProperties {
+            paragraph,
+            ..Default::default()
+        },
+        ..Default::default()
+    }))
+}
+
+// OpenDocument assigns the drawing-page background to the master, not to the placeholder layout.
+fn odp_design(source: &Snapshot) -> Result<Snapshot> {
+    let model = source.model();
+    let original = model.slide_design();
+    let mut target = SlideDesign::default();
+    let mut layouts = BTreeMap::new();
+    let mut pages = Vec::new();
+    let mut next = 0;
+    for &id in model.slides() {
+        let page = model.page_design(id)?;
+        let layout = model.slide_layout(id)?;
+        let master = model.slide_master(id)?;
+        let defaults = page.defaults.as_ref().unwrap_or(&original.defaults);
+        let inherited = layout
+            .and_then(|l| l.layer.background.as_ref())
+            .or_else(|| master.and_then(|m| m.layer.background.as_ref()))
+            .or(defaults.background.as_ref());
+        let mut saved = PageDesign::default();
+        if let Some(value) = inherited {
+            let background = paint(model, id, value)?;
+            let rgb = match &background {
+                SlidePaint::Fill(eoc_model::Fill::Solid(rgb)) => Some(*rgb),
+                SlidePaint::None => None,
+                _ => return Err(Error::Unrepresentable),
+            };
+            let name = layouts
+                .entry((page.layout.as_deref(), rgb))
+                .or_insert_with(|| {
+                    let name = loop {
+                        next += 1;
+                        let candidate = format!("EOCShow{next}");
+                        if !original.masters.contains_key(&candidate)
+                            && !original.layouts.contains_key(&candidate)
+                        {
+                            break candidate;
+                        }
+                    };
+                    let mut master = SlideMaster::default();
+                    master.layer.background = Some(background);
+                    target.masters.insert(name.clone(), master);
+                    target.layouts.insert(
+                        name.clone(),
+                        SlideLayout {
+                            master: name.clone(),
+                            ..Default::default()
+                        },
+                    );
+                    name
+                });
+            saved.layout = Some(name.clone());
+        }
+        saved.layer.background = page
+            .layer
+            .background
+            .as_ref()
+            .map(|v| paint(model, id, v))
+            .transpose()?;
+        pages.push((id, saved));
+    }
+    let mut boxes = Vec::new();
+    for &id in model.order() {
+        if matches!(
+            model.object(id)?,
+            Object::Drawing(Drawing {
+                shape: Shape::TextBox(_),
+                ..
+            })
+        ) && let Some(local) = inherited_frame(model, id)?
+        {
+            boxes.push((id, local));
+        }
+    }
+    let mut bridge = original.clone();
+    bridge.defaults = Default::default();
+    bridge.layouts.extend(target.layouts.clone());
+    bridge.masters.extend(target.masters.clone());
+    source
+        .preview_edit(|tx| {
+            tx.set_slide_design(bridge)?;
+            for (id, page) in pages {
+                tx.set_page_design(id, page)?;
+            }
+            tx.set_slide_design(target)?;
+            for (id, local) in boxes {
+                tx.set_box_design(id, local)?;
+            }
+            Ok(())
+        })
+        .map_err(|e| match e {
+            eoc_model::ModelError::InvalidLocation => Error::Unrepresentable,
+            _ => Error::Model(e),
+        })
+}
+
+pub(super) fn build(snapshot: &Snapshot, target: FileFormat) -> Result<Parts> {
+    let model = snapshot.model();
+    let design = model.slide_design();
+    match target {
+        FileFormat::Pptx(class) => {
+            if !design.masters.is_empty() && design.themes.is_empty() && styled(model)? {
+                let mut saved = design.clone();
+                let key = String::from("ppt/theme/theme1.xml");
+                saved.themes.insert(key.clone(), blank_theme()?.clone());
+                for master in saved.masters.values_mut() {
+                    master.theme = Some(key.clone());
+                }
+                let tmp = snapshot.preview_edit(|tx| tx.set_slide_design(saved))?;
+                slides::convert::build(tmp.model(), class)
+            } else {
+                slides::convert::build(model, class)
+            }
+        }
+        FileFormat::Odp(version) => {
+            if !design.themes.is_empty() && styled(model)? {
+                crate::odf::slides::convert::build(odp_design(snapshot)?.model(), version)
+            } else {
+                crate::odf::slides::convert::build(model, version)
+            }
+        }
+        _ => Err(Error::Unsupported),
+    }
 }
 
 fn paragraph_runs(
@@ -195,6 +414,40 @@ fn ordered(model: &Model, page: &[ObjectId]) -> Result<Vec<ObjectId>> {
     slides::ordered_objects(model, roots)
 }
 
+fn verify_review(old: &Model, new: &Model, pages: &BTreeMap<SlideId, SlideId>) -> Result<()> {
+    use eoc_model::CommentTarget;
+    let mut expected = Vec::new();
+    let mut actual = Vec::new();
+    for (model, output, remap) in [(old, &mut expected, true), (new, &mut actual, false)] {
+        for (id, comment) in model.comments() {
+            let CommentTarget::Slide {
+                slide,
+                x_emu,
+                y_emu,
+            } = comment.target
+            else {
+                return Err(Error::Unrepresentable);
+            };
+            let page = if remap {
+                *pages.get(&slide).ok_or(Error::InvalidSlideIndex)?
+            } else {
+                slide
+            };
+            output.push((
+                page,
+                x_emu,
+                y_emu,
+                &comment.author,
+                comment.created_unix_ms,
+                &comment.text,
+                model.comment_thread(id)?,
+            ));
+        }
+        output.sort_unstable();
+    }
+    require(actual == expected)
+}
+
 fn navigation(old: &Model, new: &Model, pages: &BTreeMap<SlideId, SlideId>) -> Result<()> {
     require(old.slide_size().is_none() || old.slide_size() == new.slide_size())?;
     require(old.custom_shows().len() == new.custom_shows().len())?;
@@ -214,13 +467,20 @@ fn navigation(old: &Model, new: &Model, pages: &BTreeMap<SlideId, SlideId>) -> R
     for (&source, &saved) in pages {
         require(
             old.slide_settings(source)? == new.slide_settings(saved)?
+                && old.slide_notes(source)? == new.slide_notes(saved)?
                 && old.slide_transition(source)? == new.slide_transition(saved)?
                 && old.slide_hidden(source)? == new.slide_hidden(saved)?
                 && old.slide_guides(source)? == new.slide_guides(saved)?,
         )?;
-        if let Some(background) = &old.page_design(source)?.layer.background {
-            require(Some(background) == new.page_design(saved)?.layer.background.as_ref())?;
+        let old_bg = old.page_design(source)?.layer.background.as_ref();
+        let new_bg = new.page_design(saved)?.layer.background.as_ref();
+        if old_bg != new_bg {
+            require(
+                new.slide_theme(saved)?.is_none()
+                    && old_bg.map(|v| paint(old, source, v)).transpose()?.as_ref() == new_bg,
+            )?;
         }
+        require(old.slide_background(source)? == new.slide_background(saved)?)?;
     }
     Ok(())
 }
@@ -241,12 +501,68 @@ struct Frames<'a> {
     odp: bool,
 }
 
+fn clear_template(paragraph: &mut ResolvedParagraph, theme: &Theme) {
+    let clear = |format: &mut Format| {
+        if format.font_family.as_ref() == Some(&theme.minor) {
+            format.font_family = None;
+        }
+        if format.color_rgb.as_ref() == theme.colors.get(&ThemeColor::Dark1) {
+            format.color_rgb = None;
+        }
+    };
+    clear(&mut paragraph.format);
+    paragraph.formats.retain_mut(|run| {
+        clear(&mut run.format);
+        run.format != Format::default()
+    });
+    paragraph.formats.dedup_by(|next, previous| {
+        if previous.bytes.end == next.bytes.start && previous.format == next.format {
+            previous.bytes.end = next.bytes.end;
+            true
+        } else {
+            false
+        }
+    });
+}
+
 impl Frames<'_> {
+    fn text(&self, id: ObjectId, copy: ObjectId) -> Result<()> {
+        let old = self.before;
+        let new = self.after;
+        let mut left = old.effective_box(id)?;
+        let mut right = new.effective_box(copy)?;
+        require(
+            left.style.fill == right.style.fill
+                && left.margins == right.margins
+                && left.columns == right.columns
+                && left.column_gap == right.column_gap
+                && left.vertical == right.vertical
+                && left.rotation == right.rotation
+                && left.fit == right.fit
+                && left.wrap == right.wrap,
+        )?;
+        if left.paragraphs != right.paragraphs {
+            let a = old.slide_of(id)?.ok_or(Error::Unrepresentable)?;
+            let b = new.slide_of(copy)?.ok_or(Error::Unrepresentable)?;
+            // Unstyled ODP text has no explicit face or dark colour. The blank PPTX supplies both.
+            if old.slide_theme(a)?.is_some() != new.slide_theme(b)?.is_some() {
+                let theme = blank_theme()?;
+                for p in left.paragraphs.iter_mut().chain(&mut right.paragraphs) {
+                    clear_template(p, theme);
+                }
+            }
+        }
+        require(left.paragraphs == right.paragraphs)
+    }
+
     fn drawing(&self, id: ObjectId, copy: ObjectId, a: &Drawing, b: &Drawing) -> Result<()> {
         let old = self.before;
         let new = self.after;
         let mut style = old.drawing_style(id)?.cloned().unwrap_or_default();
         let current = new.drawing_style(copy)?.cloned().unwrap_or_default();
+        if matches!((&a.shape, &b.shape), (Shape::TextBox(_), Shape::TextBox(_))) {
+            self.text(id, copy)?;
+        }
         match (&a.shape, &b.shape) {
             (Shape::Group(source), Shape::Group(saved)) => {
                 require(
@@ -305,10 +621,15 @@ impl Frames<'_> {
                     || first.child_space.is_none()
                     || first.child_space == second.child_space),
         )?;
-        require(
-            old.text_formats(id)? == new.text_formats(copy)?
-                && old.box_design(id)? == new.box_design(copy)?,
-        )?;
+        require(old.text_formats(id)? == new.text_formats(copy)?)?;
+        if old.box_design(id)? != new.box_design(copy)? {
+            require(
+                self.odp
+                    && !old.slide_design().themes.is_empty()
+                    && old.box_design(id)?.is_none()
+                    && inherited_frame(old, id)?.as_ref() == new.box_design(copy)?,
+            )?;
+        }
         match (old.object(id)?, new.object(copy)?) {
             (Object::Drawing(a), Object::Drawing(b)) => self.drawing(id, copy, a, b),
             (Object::Chart(a), Object::Chart(b)) => {
@@ -357,6 +678,7 @@ pub(super) fn verify(old: &Model, new: &Model, odp: bool) -> Result<()> {
         frames.objects.extend(left.into_iter().zip(right));
     }
     require(frames.objects.len() == old.order().len())?;
+    verify_review(old, new, &frames.pages)?;
     for (&source, &saved) in &frames.pages {
         let left = old.slide_animations(source)?;
         let right = new.slide_animations(saved)?;

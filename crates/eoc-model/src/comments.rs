@@ -55,6 +55,7 @@ pub struct CommentThread {
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct Comments {
+    pub(super) sources: OrdMap<CommentId, CommentId>,
     pub(super) threads: OrdMap<CommentId, Arc<CommentThread>>,
     pub(super) notes: OrdMap<CommentId, bool>,
     pub(super) by_id: OrdMap<CommentId, Arc<Comment>>,
@@ -71,7 +72,7 @@ pub(super) fn valid_text(value: &str) -> bool {
     !value.trim().is_empty() && xml_text(value)
 }
 
-fn xml_text(value: &str) -> bool {
+pub(super) fn xml_text(value: &str) -> bool {
     value.chars().all(|c| {
         matches!(c, '\t' | '\n' | '\r' | ' '..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..)
     })
@@ -115,7 +116,7 @@ impl CommentTarget {
         match *self {
             Self::Text { paragraph, .. } => model.check_edit_target(EditTarget::Object(paragraph)),
             Self::Cell(cell) => model.check_edit_target(EditTarget::Cell(cell)),
-            Self::Slide { .. } => model.check_document_input(),
+            Self::Slide { .. } => model.check_slide_review_input(),
         }
     }
 }
@@ -222,6 +223,11 @@ impl CommentReply {
 }
 
 impl Model {
+    pub fn comment_source(&self, id: CommentId) -> Result<Option<CommentId>, ModelError> {
+        self.comment(id)?;
+        Ok(self.comments.sources.get(&id).copied())
+    }
+
     pub fn comment_thread(&self, id: CommentId) -> Result<&CommentThread, ModelError> {
         static EMPTY: CommentThread = CommentThread {
             resolved: false,
@@ -296,11 +302,6 @@ impl Model {
             cell,
         )?;
         comment.target.validate(self)?;
-        if thread != CommentThread::default()
-            && matches!(comment.target, CommentTarget::Slide { .. })
-        {
-            return Err(ModelError::InvalidLocation);
-        }
         for (index, reply) in thread.replies.iter().enumerate() {
             reply.validate(index, cell)?;
         }
@@ -342,7 +343,10 @@ impl Transaction<'_> {
         {
             return Err(ModelError::ReadOnly);
         }
-        if !matches!(target, CommentTarget::Text { .. }) {
+        if !matches!(
+            target,
+            CommentTarget::Text { .. } | CommentTarget::Slide { .. }
+        ) {
             return Err(ModelError::InvalidLocation);
         }
         target.check_permission(self.model())
@@ -408,6 +412,19 @@ impl Transaction<'_> {
 
     pub fn edit_note(&mut self, id: CommentId, text: String) -> Result<(), ModelError> {
         self.check_note(id)?;
+        self.replace_comment_text(id, text)
+    }
+
+    pub fn edit_comment(&mut self, id: CommentId, text: String) -> Result<(), ModelError> {
+        let target = &self.model().comment(id)?.target;
+        if !matches!(target, CommentTarget::Slide { .. }) {
+            return Err(ModelError::InvalidLocation);
+        }
+        target.check_permission(self.model())?;
+        self.replace_comment_text(id, text)
+    }
+
+    fn replace_comment_text(&mut self, id: CommentId, text: String) -> Result<(), ModelError> {
         if !valid_text(&text) {
             return Err(ModelError::InvalidComment);
         }
@@ -438,6 +455,7 @@ impl Transaction<'_> {
             .by_id
             .remove(&id)
             .ok_or(ModelError::MissingComment(id))?;
+        comments.sources.remove(&id);
         comments.threads.remove(&id);
         comments.notes.remove(&id);
         match value.target {
@@ -480,9 +498,12 @@ impl Comments {
         Ok(())
     }
 
-    pub(super) fn check_slide_removal(&self, id: SlideId) -> Result<(), ModelError> {
+    pub(super) fn check_slide_removal(
+        &self,
+        removed: impl Fn(SlideId) -> bool,
+    ) -> Result<(), ModelError> {
         if let Some((&key, _)) = self.by_id.iter().find(|(_, comment)| {
-            matches!(comment.target, CommentTarget::Slide { slide, .. } if slide == id)
+            matches!(comment.target, CommentTarget::Slide { slide, .. } if removed(slide))
         }) {
             return Err(ModelError::CommentInUse(key));
         }
@@ -498,6 +519,7 @@ impl Comments {
         if self.by_id.len() - count != other.by_id.len() {
             return Err(ModelError::WrongDocument);
         }
+        self.sources = self.sources.clone().union(other.sources.clone());
         self.threads = self.threads.clone().union(other.threads.clone());
         self.notes = self.notes.clone().union(other.notes.clone());
         self.paragraphs = self.paragraphs.clone().union(other.paragraphs.clone());

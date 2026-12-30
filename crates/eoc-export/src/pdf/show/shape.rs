@@ -1,0 +1,242 @@
+use super::*;
+use crate::show::gradient::Gradient;
+use eoc_model::{Fill, Segment, Stroke, VectorPath};
+use eoc_render::{EMU_PER_LOGICAL_PX, Rotation};
+
+fn transform(
+    page: &mut Page,
+    position: [i64; 2],
+    dimensions: [u64; 2],
+    angle: i32,
+    flip: [bool; 2],
+) -> Result<()> {
+    let turn = Rotation::new(angle);
+    let (a, b) = turn.apply(if flip[0] { -1. } else { 1. }, 0., 0., 0.);
+    let (c, d) = turn.apply(0., if flip[1] { -1. } else { 1. }, 0., 0.);
+    let [x, y] = position.map(|v| v as f64);
+    let [w, h] = dimensions.map(|v| v as f64 / 2.);
+    let e = points(x + w - a * w - c * h);
+    let f = points(y + h - b * w - d * h);
+    writeln!(
+        page.content,
+        "{} {} {} {} {e} {f} cm",
+        real(a),
+        real(b),
+        real(c),
+        real(d)
+    )?;
+    Ok(())
+}
+
+fn path(page: &mut Page, source: &VectorPath, out: &mut Writer<'_>) -> Result<()> {
+    let mut last = [0i64; 2];
+    for (i, &segment) in source.segments.iter().enumerate() {
+        if i.is_multiple_of(128) {
+            out.check()?;
+        }
+        match segment {
+            Segment::Move([x, y]) => {
+                writeln!(page.content, "{} {} m", pt(x), pt(y))?;
+                last = [x, y];
+            }
+            Segment::Line([x, y]) => {
+                writeln!(page.content, "{} {} l", pt(x), pt(y))?;
+                last = [x, y];
+            }
+            Segment::Quadratic([cx, cy], [x, y]) => {
+                let control = |p: i64, q: i64| points((p as f64 + 2. * q as f64) / 3.);
+                writeln!(
+                    page.content,
+                    "{} {} {} {} {} {} c",
+                    control(last[0], cx),
+                    control(last[1], cy),
+                    control(x, cx),
+                    control(y, cy),
+                    pt(x),
+                    pt(y)
+                )?;
+                last = [x, y];
+            }
+            Segment::Cubic([a, b], [c, d], [x, y]) => {
+                writeln!(
+                    page.content,
+                    "{} {} {} {} {} {} c",
+                    pt(a),
+                    pt(b),
+                    pt(c),
+                    pt(d),
+                    pt(x),
+                    pt(y)
+                )?;
+                last = [x, y];
+            }
+            Segment::Close => page.content.push_str("h\n"),
+        }
+    }
+    Ok(())
+}
+
+fn ellipse(page: &mut Page, w: u64, h: u64) -> Result<()> {
+    let k = 4. * (std::f64::consts::SQRT_2 - 1.) / 3.;
+    let x = |n: f64| points(n * w as f64 / 2.);
+    let y = |n: f64| points(n * h as f64 / 2.);
+    writeln!(page.content, "{} {} m", x(2.), y(1.))?;
+    for [a, b, c, d, u, v] in [
+        [2., 1. + k, 1. + k, 2., 1., 2.],
+        [1. - k, 2., 0., 1. + k, 0., 1.],
+        [0., 1. - k, 1. - k, 0., 1., 0.],
+        [1. + k, 0., 2., 1. - k, 2., 1.],
+    ] {
+        writeln!(
+            page.content,
+            "{} {} {} {} {} {} c",
+            x(a),
+            y(b),
+            x(c),
+            y(d),
+            x(u),
+            y(v)
+        )?;
+    }
+    page.content.push_str("h\n");
+    Ok(())
+}
+
+fn geometry(page: &mut Page, item: &Item, out: &mut Writer<'_>) -> Result<()> {
+    let w = item.bounds.width_emu;
+    let h = item.bounds.height_emu;
+    match &item.ink {
+        Ink::Path(v) => path(page, v, out),
+        Ink::Ellipse => ellipse(page, w, h),
+        Ink::Connector([[x, y], [u, v]]) => {
+            writeln!(
+                page.content,
+                "{} {} m {} {} l",
+                points(*x),
+                points(*y),
+                points(*u),
+                points(*v)
+            )?;
+            Ok(())
+        }
+        _ => {
+            writeln!(page.content, "0 0 {} {} re", pt(w as i64), pt(h as i64))?;
+            Ok(())
+        }
+    }
+}
+
+fn multiply(a: u8, b: u8) -> u8 {
+    ((u16::from(a) * u16::from(b) + 127) / 255) as u8
+}
+
+impl Painter<'_, '_> {
+    fn stroke(&mut self, page: &mut Page, item: &Item, stroke: Stroke) -> Result<()> {
+        let [r, g, b, a] = stroke.rgba;
+        if a == 0 {
+            return Ok(());
+        }
+        page.content.push_str("/Artifact BMC\nq\n");
+        self.opacity(page, multiply(item.style.opacity, a))?;
+        let [r, g, b] = [r, g, b].map(|v| real(f64::from(v) / 255.));
+        writeln!(
+            page.content,
+            "{r} {g} {b} RG 1 J {} w",
+            pt(stroke.width_emu as i64)
+        )?;
+        geometry(page, item, &mut self.out)?;
+        page.content.push_str("S\nQ\nEMC\n");
+        Ok(())
+    }
+
+    pub(super) fn shape(&mut self, page: &mut Page, item: &Item) -> Result<()> {
+        let style = &item.style;
+        let invalid = PdfError::Unsupported(item.id);
+        if style.shadow.is_some() {
+            return Err(invalid);
+        }
+        if matches!(item.ink, Ink::Connector(_)) {
+            if style.clip.is_some() || style.angle != 0 || style.flip_x || style.flip_y {
+                return Err(invalid);
+            }
+            let stroke = style.stroke.unwrap_or(Stroke {
+                width_emu: EMU_PER_LOGICAL_PX as u64,
+                rgba: [0, 0, 0, 255],
+            });
+            return self.stroke(page, item, stroke);
+        }
+        let b = item.bounds;
+        let dimensions = [b.width_emu, b.height_emu];
+        page.content.push_str("q\n");
+        transform(
+            page,
+            [b.left_emu, b.top_emu],
+            dimensions,
+            style.angle,
+            [style.flip_x, style.flip_y],
+        )?;
+        writeln!(
+            page.content,
+            "0 0 {} {} re W n",
+            pt(b.width_emu as i64),
+            pt(b.height_emu as i64)
+        )?;
+        if let Some(clip) = &style.clip {
+            if matches!(item.ink, Ink::Text { .. }) {
+                return Err(invalid);
+            }
+            path(page, clip, &mut self.out)?;
+            page.content
+                .push_str(if clip.even_odd { "W* n\n" } else { "W n\n" });
+        }
+        const BLACK: Fill = Fill::Solid([0, 0, 0, 255]);
+        let fill = match &style.fill {
+            Some(fill) => Some(fill),
+            None if matches!(item.ink, Ink::Text { .. }) => None,
+            None => Some(&BLACK),
+        };
+        if let Some(fill) = fill
+            && !matches!(fill, Fill::Solid([_, _, _, 0]))
+        {
+            if style.opacity < 255
+                && (style.stroke.is_some() || matches!(item.ink, Ink::Text { .. }))
+            {
+                return Err(invalid);
+            }
+            page.content.push_str("/Artifact BMC\nq\n");
+            let even = matches!(&item.ink,Ink::Path(v) if v.even_odd);
+            if let Fill::Solid([r, g, b, a]) = *fill {
+                self.opacity(page, multiply(a, style.opacity))?;
+                page.content.push_str(&color([r, g, b]));
+                geometry(page, item, &mut self.out)?;
+                page.content.push_str(if even { "f*\n" } else { "f\n" });
+            } else {
+                geometry(page, item, &mut self.out)?;
+                page.content.push_str(if even { "W* n\n" } else { "W n\n" });
+                self.gradient(
+                    page,
+                    Gradient::new(fill, dimensions).ok_or(invalid)?,
+                    style.opacity,
+                    invalid,
+                )?;
+            }
+            page.content.push_str("Q\nEMC\n");
+        }
+        if let Ink::Text { rotation, lines } = &item.ink {
+            page.content.push_str("q\n");
+            if *rotation != 0 {
+                transform(page, [0, 0], dimensions, *rotation, [false, false])?;
+            }
+            self.opacity(page, style.opacity)?;
+            for row in lines {
+                self.line(page, &row.data, &row.formats)?;
+            }
+            page.content.push_str("Q\n");
+        }
+        if let Some(stroke) = style.stroke {
+            self.stroke(page, item, stroke)?;
+        }
+        page.content.push_str("Q\n");
+        Ok(())
+    }
+}

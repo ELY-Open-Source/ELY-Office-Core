@@ -84,7 +84,7 @@ impl Pages {
             let path = Opc::open(out)?.related(book.main, &rel, "slide")?;
             let rel_path = relationship::path(&path);
             if let Some(from) = old {
-                copy_edges(book, from, &path, out)?;
+                copy_edges(book, from, &path, number, out)?;
             } else if let Some(from) = before.slides().first()
                 && let Some(layout) = book.single_related(&self.paths[from], "slideLayout")?
             {
@@ -128,7 +128,7 @@ impl Pages {
     }
 }
 
-fn copy_edges(book: &Opc<'_>, from: &str, to: &str, out: &mut Parts) -> Result<()> {
+fn copy_edges(book: &Opc<'_>, from: &str, to: &str, number: u32, out: &mut Parts) -> Result<()> {
     let path = relationship::path(from);
     if !book.parts.contains(&path) {
         return Ok(());
@@ -146,11 +146,13 @@ fn copy_edges(book: &Opc<'_>, from: &str, to: &str, out: &mut Parts) -> Result<(
             .get(from)
             .and_then(|m| m.get(id))
             .ok_or(Error::InvalidPackage)?;
-        if edge.external {
+        if let Some(new) = slides::review::copy_private(book, out, from, to, edge, number)? {
+            let target = crate::xml::unqualified(node, "Target").ok_or(Error::InvalidPackage)?;
+            edits.replace(target.range_value(), format!("/{}", escape(&new)?));
             continue;
         }
-        if edge.matches(book.class, "comments") || edge.matches(book.class, "notesSlide") {
-            return Err(Error::Unrepresentable);
+        if edge.external {
+            continue;
         }
         let (target, fragment) = edge
             .target

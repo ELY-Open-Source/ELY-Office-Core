@@ -42,6 +42,10 @@ fn insert(
         next.changes(),
         &ChangeSet {
             comments: [id].into(),
+            slides: match value.target {
+                CommentTarget::Slide { slide, .. } => [slide].into(),
+                _ => Default::default(),
+            },
             ..Default::default()
         }
     );

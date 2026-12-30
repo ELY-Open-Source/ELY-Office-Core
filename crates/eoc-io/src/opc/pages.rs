@@ -73,7 +73,12 @@ fn pages<'a, 'i>(book: &Opc<'_>, root: Node<'a, 'i>) -> Result<Vec<Page<'a, 'i>>
     Ok(pages)
 }
 
-fn update_types(book: &Opc<'_>, out: &mut Parts, pages: &[Page<'_, '_>]) -> Result<()> {
+fn update_types(
+    book: &Opc<'_>,
+    out: &mut Parts,
+    pages: &[Page<'_, '_>],
+    private: &BTreeSet<String>,
+) -> Result<()> {
     let doc = parse(book.xml(TYPES)?)?;
     let mut overrides = BTreeMap::new();
     let mut defaults = BTreeMap::new();
@@ -95,6 +100,15 @@ fn update_types(book: &Opc<'_>, out: &mut Parts, pages: &[Page<'_, '_>]) -> Resu
     }
     let mut edits = Edits::default();
     let mut changed = false;
+    for path in private {
+        if let Some(node) = overrides.get(&path.to_ascii_lowercase()) {
+            if node.has_children() || node.attributes().len() != 2 || out.contains(path) {
+                return Err(Error::Unrepresentable);
+            }
+            edits.replace(node.range(), String::new());
+            changed = true;
+        }
+    }
     for page in pages {
         let slide = parse(book.xml(&page.path)?)?;
         if !slide
@@ -210,6 +224,7 @@ pub(crate) fn reorder(parts: &mut Parts, indices: &[usize]) -> Result<()> {
     let mut out = parts.clone();
     let mut edits = Edits::default();
     let mut removed = BTreeSet::new();
+    let mut private = BTreeSet::new();
     let mut order = indices.iter();
     for (page, kept) in original.iter().zip(keep) {
         if kept {
@@ -223,6 +238,7 @@ pub(crate) fn reorder(parts: &mut Parts, indices: &[usize]) -> Result<()> {
             }
         } else {
             removed.insert(page.rel);
+            crate::slides::review::remove_private(&book, &page.path, &mut out, &mut private)?;
             edits.replace(page.node.range(), String::new());
             out.remove(&page.path)?;
             let path = relationship::path(&page.path);
@@ -234,7 +250,7 @@ pub(crate) fn reorder(parts: &mut Parts, indices: &[usize]) -> Result<()> {
     if !removed.is_empty() {
         remove_links(&book, &mut out, root, &removed)?;
     }
-    update_types(&book, &mut out, &original)?;
+    update_types(&book, &mut out, &original, &private)?;
     out.set(book.main, edits.apply(doc.input_text())?)?;
     let next = Opc::open(&out)?;
     let main = parse(next.xml(next.main)?)?;

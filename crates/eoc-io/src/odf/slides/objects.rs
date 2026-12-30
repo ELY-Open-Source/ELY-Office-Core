@@ -531,6 +531,7 @@ pub(in crate::odf) fn needed(body: Node<'_, '_>, before: &Model, after: &Model) 
             } else if !before.order().is_empty()
                 || after.order().len() != 1
                 || before.slides().len() != 1
+                || before.slides() != after.slides()
             {
                 return Ok(true);
             }

@@ -3,14 +3,14 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 use tiny_skia::{FillRule, LineJoin, Paint, PathBuilder, Pixmap, Stroke, StrokeDash, Transform};
 
 #[derive(Debug)]
-pub(super) struct Mark {
+pub struct Mark {
     pub shape: Shape,
     pub rgba: [u8; 4],
     pub hit: Option<ChartHit>,
 }
 
 #[derive(Debug)]
-pub(super) enum Shape {
+pub enum Shape {
     Box(Rect),
     Dot(Point, f64),
     Line(Point, Point, f64),
@@ -88,28 +88,46 @@ pub(super) fn polar(center: Point, r: f64, angle: f64) -> Point {
     }
 }
 
-fn arc(p: &mut PathBuilder, center: Point, radius: f64, start: f64, end: f64) {
+/// Cubic segments of a chart arc in radians clockwise from the top.
+pub fn arc_segments(
+    center: Point,
+    radius: f64,
+    start: f64,
+    end: f64,
+) -> impl Iterator<Item = [Point; 4]> {
     let parts = ((end - start).abs() / FRAC_PI_2).ceil().max(1.) as usize;
     let step = (end - start) / parts as f64;
     let tangent = radius * 4. / 3. * (step * 0.25).tan();
-    for i in 0..parts {
+    (0..parts).map(move |i| {
         let t = start + i as f64 * step;
         let u = t + step;
         let a = polar(center, radius, t);
         let b = polar(center, radius, u);
+        [
+            a,
+            Point {
+                x: a.x + tangent * t.cos(),
+                y: a.y + tangent * t.sin(),
+            },
+            Point {
+                x: b.x - tangent * u.cos(),
+                y: b.y - tangent * u.sin(),
+            },
+            b,
+        ]
+    })
+}
+
+fn arc(p: &mut PathBuilder, center: Point, radius: f64, start: f64, end: f64) {
+    for [_, a, b, c] in arc_segments(center, radius, start, end) {
         p.cubic_to(
-            (a.x + tangent * t.cos()) as f32,
-            (a.y + tangent * t.sin()) as f32,
-            (b.x - tangent * u.cos()) as f32,
-            (b.y - tangent * u.sin()) as f32,
-            b.x as f32,
-            b.y as f32,
+            a.x as f32, a.y as f32, b.x as f32, b.y as f32, c.x as f32, c.y as f32,
         );
     }
 }
 
 impl Mark {
-    pub(super) fn draw(&self, canvas: &mut Pixmap) -> Result<()> {
+    pub(super) fn draw(&self, canvas: &mut Pixmap, scale: Transform) -> Result<()> {
         let paint = color(self.rgba);
         let mut p = PathBuilder::new();
         let mut stroke = None;
@@ -122,7 +140,7 @@ impl Mark {
                     (b.bottom - b.top) as f32,
                 )
                 .ok_or(RenderError::InvalidGeometry)?;
-                canvas.fill_rect(bounds, &paint, Transform::identity(), None);
+                canvas.fill_rect(bounds, &paint, scale, None);
                 return Ok(());
             }
             Shape::Dot(center, radius) => {
@@ -176,15 +194,9 @@ impl Mark {
         }
         let path = p.finish().ok_or(RenderError::InvalidGeometry)?;
         if let Some(stroke) = stroke {
-            canvas.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+            canvas.stroke_path(&path, &paint, &stroke, scale, None);
         } else {
-            canvas.fill_path(
-                &path,
-                &paint,
-                FillRule::EvenOdd,
-                Transform::identity(),
-                None,
-            );
+            canvas.fill_path(&path, &paint, FillRule::EvenOdd, scale, None);
         }
         Ok(())
     }

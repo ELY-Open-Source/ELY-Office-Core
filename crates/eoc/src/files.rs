@@ -329,6 +329,17 @@ impl<'a> Session<'a> {
         Ok(self.attach(document, None, Some(copy))?)
     }
 
+    pub fn plan_slide_range(
+        &self,
+        snapshot: &Snapshot,
+        slides: &[crate::model::SlideId],
+        target: FileFormat,
+        options: crate::SlideRangeOptions,
+    ) -> Result<crate::SlideRange<'_>> {
+        self.package(snapshot.version().document)?
+            .plan_slide_range(snapshot, slides, target, options)
+    }
+
     pub fn plan_conversion(
         &self,
         snapshot: &Snapshot,

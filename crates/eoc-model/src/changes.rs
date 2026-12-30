@@ -65,6 +65,16 @@ impl ChangeSet {
                 .diff(&after.comments.notes)
                 .map(changed_key),
         );
+        for key in &changes.comments {
+            let comment = after
+                .comments
+                .by_id
+                .get(key)
+                .or_else(|| before.comments.by_id.get(key));
+            if let Some(crate::CommentTarget::Slide { slide, .. }) = comment.map(|c| &c.target) {
+                changes.slides.insert(*slide);
+            }
+        }
         changes
             .external
             .extend(before.external.diff(&after.external).map(changed_key));

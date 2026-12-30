@@ -1,0 +1,427 @@
+use std::collections::btree_map::Entry;
+
+use super::*;
+use eoc_model::{
+    DrawingStyle, Fill, MediaKind, Object, Shape, SlideGeometry, SlideObjectLayer, TextFormat,
+    VectorPath,
+};
+use eoc_render::{Rotation, layout_slide_text};
+use eoc_text::{FontId, FontIssueKind};
+
+pub(crate) struct Scene {
+    pub background: Option<Fill>,
+    pub roots: Vec<Root>,
+    pub items: Vec<Item>,
+}
+
+pub(crate) enum Root {
+    Drawing(ObjectId),
+    Structured(usize),
+}
+
+pub(crate) struct Item {
+    pub id: ObjectId,
+    pub bounds: SlideRect,
+    pub style: DrawingStyle,
+    pub ink: Ink,
+    pub link: Option<SlideId>,
+}
+
+pub(crate) enum Ink {
+    Group,
+    Rectangle,
+    Ellipse,
+    Path(VectorPath),
+    Connector([[f64; 2]; 2]),
+    Picture,
+    Structured(Box<structured::Structured>),
+    Text { rotation: i32, lines: Vec<Row> },
+}
+
+pub(crate) struct Row {
+    pub data: Line,
+    pub formats: Arc<[TextFormat]>,
+}
+
+pub(crate) fn format_at(formats: &[TextFormat], at: usize) -> Option<&eoc_model::Format> {
+    let i = formats.partition_point(|r| r.bytes.end <= at);
+    formats
+        .get(i)
+        .filter(|r| r.bytes.contains(&at))
+        .map(|r| &r.format)
+}
+
+fn fits_group(parent: &SlideGeometry, child: &SlideGeometry) -> Result<bool> {
+    for point in child.corners_emu {
+        if parent
+            .local_fraction(point)?
+            .into_iter()
+            .any(|v| !(-1e-12..=1. + 1e-12).contains(&v))
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn fits_text(row: &Line, bounds: SlideRect, rotation: i32) -> bool {
+    let turn = Rotation::new(rotation);
+    let w = bounds.width_emu as f64;
+    let h = bounds.height_emu as f64;
+    let top = (row.baseline - row.line.ascent) as f64;
+    let middle = top + row.line.thickness as f64 / 2.;
+    for cluster in &row.line.clusters {
+        if cluster.glyphs.is_empty() {
+            continue;
+        }
+        let at = row.x as f64 + cluster.start as f64 + cluster.advance as f64 / 2.;
+        let (x, y) = turn.apply(at, middle, w / 2., h / 2.);
+        if !(0.0..=w).contains(&x) || !(0.0..=h).contains(&y) {
+            return false;
+        }
+    }
+    true
+}
+
+fn issues_for(
+    fonts: &Fonts,
+    paragraph_start: usize,
+    row: &Row,
+    issues: &mut Vec<FontIssue>,
+    checked: &mut BTreeMap<(String, FontId), Option<FontIssueKind>>,
+) -> Result<()> {
+    for cluster in &row.data.line.clusters {
+        let Some(name) =
+            format_at(&row.formats, cluster.bytes.start).and_then(|f| f.font_family.as_ref())
+        else {
+            continue;
+        };
+        let key = (name.clone(), cluster.font);
+        let kind = match checked.entry(key) {
+            Entry::Occupied(entry) => *entry.get(),
+            Entry::Vacant(entry) => {
+                let candidates =
+                    fonts.candidates(std::slice::from_ref(name), fonts.info(cluster.font)?.style);
+                let found = if candidates.contains(&(cluster.font, Some(0))) {
+                    None
+                } else if candidates.first().is_some_and(|c| c.1 == Some(0)) {
+                    Some(FontIssueKind::MissingGlyph)
+                } else {
+                    Some(FontIssueKind::MissingFont)
+                };
+                *entry.insert(found)
+            }
+        };
+        if let Some(kind) = kind {
+            let bytes = paragraph_start + cluster.bytes.start..paragraph_start + cluster.bytes.end;
+            if let Some(last) = issues.last_mut()
+                && last.bytes.end == bytes.start
+                && last.used == cluster.font
+                && last.kind == kind
+                && last.requested.as_ref() == Some(name)
+            {
+                last.bytes.end = bytes.end;
+            } else {
+                issues.push(FontIssue {
+                    bytes,
+                    kind,
+                    requested: Some(name.clone()),
+                    used: cluster.font,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn text(
+    model: &Model,
+    id: ObjectId,
+    item: &mut Item,
+    fonts: &mut Fonts,
+    issues: &mut Vec<FontIssue>,
+    remaining: &mut usize,
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Result<()> {
+    let mut content = model.effective_box(id)?;
+    if item.style.fill.is_none() {
+        item.style.fill = content.style.fill.take();
+    }
+    if content.text().is_empty() {
+        item.ink = Ink::Text {
+            rotation: content.rotation,
+            lines: Vec::new(),
+        };
+        return Ok(());
+    }
+    if content.width != item.bounds.width_emu || content.height != item.bounds.height_emu {
+        return Err(Error::UnsupportedObject(id));
+    }
+    charge(remaining, content.text().len())?;
+    let mut counters = BTreeMap::new();
+    let mut parts = Vec::new();
+    for (i, p) in content.paragraphs.iter().enumerate() {
+        if i.is_multiple_of(128) {
+            checkpoint(cancelled)?;
+        }
+        if p.formats.iter().any(|r| r.format.hidden == Some(true)) {
+            return Err(Error::UnsupportedObject(id));
+        }
+        let label = if let Some(list) = &p.flow.numbering {
+            let counts = counters.entry((&list.instance, &list.levels)).or_default();
+            list.next_label(counts, remaining)?
+        } else {
+            String::new()
+        };
+        let value: Arc<str> = content.text()[p.bytes.clone()].into();
+        charge(remaining, std::mem::size_of_val(p.formats.as_slice()))?;
+        parts.push((
+            value,
+            Arc::<[TextFormat]>::from(p.formats.clone()),
+            Arc::<str>::from(label),
+        ));
+    }
+    let layout = layout_slide_text(fonts, &content)?;
+    if layout.overflow.is_some() {
+        return Err(Error::TextOverflow(id));
+    }
+    item.bounds.width_emu = layout.width;
+    item.bounds.height_emu = layout.height;
+    let mut checked = BTreeMap::new();
+    let mut lines = Vec::new();
+    for (i, row) in layout.lines.into_iter().enumerate() {
+        if i.is_multiple_of(128) {
+            checkpoint(cancelled)?;
+        }
+        let p = &content.paragraphs[row.paragraph];
+        let (text, formats, label) = &parts[row.paragraph];
+        let line = row.payload.line;
+        layout::check_line(&line, remaining)?;
+        let x = row.x;
+        let baseline = row.y.checked_add(line.ascent).ok_or(Error::Limit)?;
+        if let Some(line) = row.payload.label {
+            layout::check_line(&line, remaining)?;
+            let color = p
+                .flow
+                .numbering
+                .as_ref()
+                .and_then(|n| n.levels[usize::from(n.level)].format.color_rgb)
+                .or(p.format.color_rgb)
+                .unwrap_or_default();
+            lines.push(Row {
+                data: Line {
+                    line,
+                    text: label.clone(),
+                    x,
+                    baseline,
+                    color,
+                },
+                formats: Arc::default(),
+            });
+        }
+        let row = Row {
+            data: Line {
+                line,
+                text: text.clone(),
+                x,
+                baseline,
+                color: [0; 3],
+            },
+            formats: formats.clone(),
+        };
+        issues_for(fonts, p.bytes.start, &row, issues, &mut checked)?;
+        lines.push(row);
+    }
+    if lines
+        .iter()
+        .any(|r| !fits_text(&r.data, item.bounds, content.rotation))
+    {
+        return Err(Error::TextOverflow(id));
+    }
+    item.ink = Ink::Text {
+        rotation: content.rotation,
+        lines,
+    };
+    Ok(())
+}
+
+pub(super) fn read(
+    snapshot: &Snapshot,
+    slide: SlideId,
+    layers: &[SlideObjectLayer],
+    fonts: &mut Fonts,
+    issues: &mut Vec<FontIssue>,
+    remaining: &mut usize,
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Result<Scene> {
+    let model = snapshot.model();
+    let background = model.slide_background(slide)?;
+    match &background {
+        Some(Fill::Pattern { .. }) => return Err(Error::UnsupportedSlide(slide)),
+        Some(Fill::Linear { stops, .. } | Fill::Radial { stops, .. }) => {
+            charge(remaining, std::mem::size_of_val(stops.as_slice()))?;
+        }
+        _ => {}
+    }
+    let size = model.slide_size().ok_or(Error::MissingSize)?;
+    let mut items = Vec::new();
+    let mut roots = Vec::new();
+    let mut groups = BTreeMap::new();
+    let mut skip = None;
+    for layer in layers {
+        checkpoint(cancelled)?;
+        let id = layer.id;
+        if skip.is_some_and(|depth| depth < layer.depth) {
+            continue;
+        }
+        skip = None;
+        if matches!(model.object(id)?, Object::Table(_)) && model.slide_frame(id)?.is_none() {
+            continue;
+        }
+        if model.slide_object_settings(id)?.hidden {
+            skip = Some(layer.depth);
+            continue;
+        }
+        if matches!(model.object(id)?, Object::Table(_) | Object::Chart(_)) {
+            let bounds = model.slide_frame(id)?.ok_or(Error::UnsupportedObject(id))?;
+            if layer.parent.is_some()
+                || bounds.left_emu < 0
+                || bounds.top_emu < 0
+                || bounds
+                    .left_emu
+                    .checked_add_unsigned(bounds.width_emu)
+                    .is_none_or(|v| v > size.width_emu as i64)
+                || bounds
+                    .top_emu
+                    .checked_add_unsigned(bounds.height_emu)
+                    .is_none_or(|v| v > size.height_emu as i64)
+            {
+                return Err(Error::UnsupportedObject(id));
+            }
+            charge(remaining, size_of::<Item>())?;
+            let data = structured::Structured::new(snapshot, id, fonts, issues, remaining)?;
+            roots.push(Root::Structured(items.len()));
+            items.push(Item {
+                id,
+                bounds,
+                style: DrawingStyle::default(),
+                ink: Ink::Structured(Box::new(data)),
+                link: model.slide_link(id)?,
+            });
+            continue;
+        }
+        let Object::Drawing(original) = model.object(id)? else {
+            return Err(Error::UnsupportedObject(id));
+        };
+        let geometry = model.slide_geometry(id)?;
+        let Some(visible) = geometry.visible_bounds else {
+            skip = Some(layer.depth);
+            continue;
+        };
+        if let Some(parent) = layer.parent
+            && !fits_group(
+                groups
+                    .get(&parent)
+                    .ok_or(Error::UnsupportedObject(parent))?,
+                &geometry,
+            )?
+        {
+            return Err(Error::UnsupportedObject(id));
+        }
+        let right = visible
+            .left_emu
+            .checked_add_unsigned(visible.width_emu)
+            .ok_or(Error::Limit)?;
+        let bottom = visible
+            .top_emu
+            .checked_add_unsigned(visible.height_emu)
+            .ok_or(Error::Limit)?;
+        if right <= 0
+            || bottom <= 0
+            || visible.left_emu >= size.width_emu as i64
+            || visible.top_emu >= size.height_emu as i64
+        {
+            skip = Some(layer.depth);
+            continue;
+        }
+        if model
+            .slide_media(id)?
+            .is_some_and(|media| media.kind == MediaKind::Video)
+            && !matches!(&original.shape, Shape::Picture(_))
+        {
+            return Err(Error::MissingPoster(id));
+        }
+        let (drawing, style) = model.project_drawing(id)?;
+        if style.opacity == 0 {
+            skip = Some(layer.depth);
+            continue;
+        }
+        if let Some(clip) = &style.clip {
+            charge(remaining, std::mem::size_of_val(clip.segments.as_slice()))?;
+        }
+        if let Some(Fill::Linear { stops, .. } | Fill::Radial { stops, .. }) = &style.fill {
+            charge(remaining, std::mem::size_of_val(stops.as_slice()))?;
+        }
+        if layer.parent.is_none() {
+            roots.push(Root::Drawing(id));
+        }
+        let link = model.slide_link(id)?;
+        charge(remaining, size_of::<Item>())?;
+        let mut item = Item {
+            id,
+            bounds: SlideRect::from(&drawing),
+            style,
+            ink: Ink::Rectangle,
+            link,
+        };
+        match drawing.shape {
+            Shape::Group(_) => {
+                if !item.style.transform_only() {
+                    return Err(Error::UnsupportedObject(id));
+                }
+                groups.insert(id, geometry);
+                item.ink = Ink::Group;
+            }
+            Shape::Rectangle => {}
+            Shape::Ellipse => item.ink = Ink::Ellipse,
+            Shape::Connector { .. } => item.ink = Ink::Connector(model.connector_points(id)?),
+            Shape::Path(path) => {
+                charge(remaining, std::mem::size_of_val(path.segments.as_slice()))?;
+                item.ink = Ink::Path(path);
+            }
+            Shape::Picture(_) => item.ink = Ink::Picture,
+            Shape::TextBox(_) => {
+                text(model, id, &mut item, fonts, issues, remaining, cancelled)?;
+                if layer.parent.is_some()
+                    && (item.bounds.width_emu != original.width_emu
+                        || item.bounds.height_emu != original.height_emu)
+                {
+                    return Err(Error::UnsupportedObject(id));
+                }
+                if visible.left_emu < 0
+                    || visible.top_emu < 0
+                    || right > size.width_emu as i64
+                    || bottom > size.height_emu as i64
+                    || item
+                        .bounds
+                        .left_emu
+                        .checked_add_unsigned(item.bounds.width_emu)
+                        .is_none_or(|v| v > size.width_emu as i64)
+                    || item
+                        .bounds
+                        .top_emu
+                        .checked_add_unsigned(item.bounds.height_emu)
+                        .is_none_or(|v| v > size.height_emu as i64)
+                {
+                    return Err(Error::TextOverflow(id));
+                }
+            }
+        }
+        items.push(item);
+    }
+    Ok(Scene {
+        background,
+        roots,
+        items,
+    })
+}

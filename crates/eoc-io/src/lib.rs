@@ -28,7 +28,10 @@ mod word;
 mod xml;
 
 pub use clean::{CleanAction, CleanChange, MacroFreeCopy, SignatureImpact};
-pub use conversion::{Conversion, ConversionDifference, ConversionEffect, ConversionSubject};
+pub use conversion::{
+    Conversion, ConversionDifference, ConversionEffect, ConversionSubject, SlideDependency,
+    SlideDependencyKind, SlideRange, SlideRangeOptions,
+};
 pub use encryption::Encryption;
 use eoc_model::{Document, Model, ModelError, Object, ObjectId, Shape, Snapshot, TableError};
 pub use external::{ExternalGrant, ExternalKind, ExternalLink, ExternalNotice};
@@ -337,6 +340,7 @@ impl Package {
                 (self.input.app(), &comment.target),
                 (DocumentApp::Doc, eoc_model::CommentTarget::Text { .. })
                     | (DocumentApp::Table, eoc_model::CommentTarget::Cell(_))
+                    | (DocumentApp::Show, eoc_model::CommentTarget::Slide { .. })
             )
         }) {
             return Err(Error::Unrepresentable);

@@ -1,6 +1,8 @@
+mod actions;
 pub(crate) mod animation;
 pub(crate) mod convert;
 pub(crate) mod media;
+pub(crate) mod review;
 pub(crate) mod transition;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -302,11 +304,11 @@ fn text(body: Node<'_, '_>, a: &str) -> Result<String> {
 }
 
 pub(crate) fn broken_link(book: &Opc<'_>, path: &str, link: Node<'_, '_>) -> Result<bool> {
-    if link.attribute("invalidUrl").is_some_and(|s| !s.is_empty()) {
+    if xml::unqualified(link, "invalidUrl").is_some_and(|s| !s.value().is_empty()) {
         return Ok(true);
     }
     let id = link.attribute((book.class.rel(), "id")).unwrap_or("");
-    let action = link.attribute("action").unwrap_or("");
+    let action = xml::unqualified(link, "action").map_or("", |a| a.value());
     match action.split('?').next() {
         Some("ppaction://hlinksldjump") => match book.related(path, id, "slide") {
             Ok(_) => Ok(false),
@@ -359,9 +361,6 @@ fn diagnose(
             continue;
         }
         match node.tag_name().name() {
-            "hlinkClick" | "hlinkHover" | "hlinkMouseOver" if broken_link(book, path, node)? => {
-                report(DiagnosticKind::BrokenLink, node)?;
-            }
             "spLocks" | "grpSpLocks" | "picLocks" | "graphicFrameLocks" | "cxnSpLocks"
                 if ["noTextEdit", "noSelect"]
                     .iter()
@@ -386,20 +385,22 @@ pub(crate) fn read(
     let p = book.class.presentation();
     let paths = paths(book)?;
     let total = paths.len();
+    let mut actions = actions::Targets::new(book, &paths)?;
     let mut layouts = BTreeMap::new();
     let mut masters = BTreeSet::new();
     let mut images = BTreeMap::new();
-    for path in paths.into_iter().take(range.end).skip(range.start) {
-        let xml = parse(book.xml(&path)?)?;
+    for path in paths.iter().take(range.end).skip(range.start) {
+        let xml = parse(book.xml(path)?)?;
         let slide = tree(&xml, p, "sld")?;
-        book.load_images(&path, xml.root_element())?;
-        let layout_path = book.single_related(&path, "slideLayout")?;
+        book.load_images(path, xml.root_element())?;
+        let layout_path = book.single_related(path, "slideLayout")?;
         if let Some(layout) = &layout_path
             && !layouts.contains_key(layout)
         {
             let xml = parse(book.xml(layout)?)?;
             let root = tree(&xml, p, "sldLayout")?;
             book.load_images(layout, xml.root_element())?;
+            actions.layer(layout, xml.root_element())?;
             if let Some(master) = book.single_related(layout, "slideMaster")?
                 && masters.insert(master.clone())
             {
@@ -407,11 +408,12 @@ pub(crate) fn read(
                 tree(&xml, p, "sldMaster")?;
                 book.load_images(&master, xml.root_element())?;
                 book.load_theme(&master)?;
+                actions.layer(&master, xml.root_element())?;
             }
             layouts.insert(layout.clone(), layout_bounds(root, book.class)?);
         }
-        model.begin_slide()?;
-        let part: Arc<str> = Arc::from(path);
+        let page = model.begin_slide()?;
+        let part: Arc<str> = Arc::from(path.as_str());
         let mut graphics = art::Read::default();
         let mut checks = Vec::new();
         let mut protected = Vec::new();
@@ -486,6 +488,7 @@ pub(crate) fn read(
                 },
             )?;
         }
+        actions.scan(&part, xml.root_element(), &checks, page, model, remaining)?;
         for (shape, id) in checks {
             diagnose(book, &part, shape, id, model)?;
         }
@@ -1106,7 +1109,9 @@ mod tests {
 
     #[test]
     fn later_slide_reports_only_its_own_damage_and_preserves_an_early_edit() -> Result<()> {
-        use DiagnosticKind::{BrokenLink, ProtectedRegion, UnsupportedObject};
+        use DiagnosticKind::{
+            BrokenLink, ExternalReference, Loading, ProtectedRegion, UnsupportedObject,
+        };
         const FIRST: &str = "ppt/slides/slide1.xml";
         const SECOND: &str = "ppt/slides/slide2.xml";
         const RELS: &str = "ppt/slides/_rels/slide1.xml.rels";
@@ -1171,12 +1176,24 @@ mod tests {
             let (mut package, document) = crate::Package::open_first_bytes(&parts.encode()?, 1)?;
             let initial = document.snapshot()?;
             let id = initial.model().order()[0];
-            assert!(
-                initial
-                    .model()
-                    .diagnostics()
-                    .all(|d| d.kind == DiagnosticKind::Loading)
-            );
+            let expected = r#"<d:hlinkClick k:id="ext"/>"#;
+            let begin = parts.text(FIRST)?.find(expected).ok_or(Error::InvalidXml)?;
+            let source = Location::Source {
+                part: FIRST.into(),
+                bytes: begin..begin + expected.len(),
+                object: Some(id),
+            };
+            let first_page = initial.model().slides()[0];
+            let check_first = |model: &Model| {
+                let mut issues = model.diagnostics().filter(|d| d.kind != Loading);
+                let issue = issues.next().unwrap();
+                assert_eq!(issue.kind, ExternalReference);
+                assert_eq!(issue.location, source);
+                assert_eq!(issue.source_slide, Some(first_page));
+                assert!(issues.next().is_none());
+                assert!(model.diagnostics().any(|d| d.kind == Loading));
+            };
+            check_first(initial.model());
             let batch = package.prepare_load(1)?.unwrap();
             let edited = document.edit(initial.version(), |tx| {
                 let Object::Drawing(mut drawing) = tx.model().object(id)?.clone() else {
@@ -1189,14 +1206,12 @@ mod tests {
             let loaded = document.snapshot()?;
             let model = loaded.model();
             assert_eq!(model.object(id)?, edited.model().object(id)?);
-            assert!(
-                edited
-                    .model()
-                    .diagnostics()
-                    .all(|d| d.kind == DiagnosticKind::Loading)
-            );
+            check_first(edited.model());
             let locked = Some(model.order()[1]);
-            assert_eq!(model.diagnostics().count(), 3);
+            assert_eq!(model.diagnostics().count(), 4);
+            assert!(model.diagnostics().any(|d| d.kind == ExternalReference
+                && d.location == source
+                && d.source_slide == Some(first_page)));
             for (kind, fragment, object) in [
                 (ProtectedRegion, lock, locked),
                 (BrokenLink, missing, locked),

@@ -51,6 +51,7 @@ impl Deck {
         self.page_designs = self.page_designs.clone().union(chunk.page_designs.clone());
         self.guides = self.guides.clone().union(chunk.guides.clone());
         self.transitions = self.transitions.clone().union(chunk.transitions.clone());
+        self.notes = self.notes.clone().union(chunk.notes.clone());
         self.animations = self.animations.clone().union(chunk.animations.clone());
         self.sources = self.sources.clone().union(chunk.sources.clone());
         Ok(())
@@ -63,33 +64,59 @@ impl Deck {
         }
     }
 
-    pub(super) fn remove_properties(&mut self, id: SlideId, position: usize) {
-        self.page_designs.remove(&id);
-        self.transitions.remove(&id);
-        self.animations.remove(&id);
-        self.guides.remove(&id);
-        self.hidden.remove(&id);
-        self.sources.remove(&id);
-        if let Some(index) = self.sections.iter().position(|s| s.first == id) {
-            let mut sections = self.sections.to_vec();
-            match self.order.get(position) {
-                Some(&next) if !sections.iter().any(|s| s.first == next) => {
-                    sections[index].first = next;
+    pub(super) fn remove_properties(
+        &mut self,
+        removed: &BTreeSet<SlideId>,
+    ) -> Result<(), ModelError> {
+        for &id in removed {
+            let settings = self
+                .settings
+                .remove(&id)
+                .ok_or(ModelError::MissingSlide(id))?;
+            if let Some(timer) = settings.timer {
+                self.timers.remove(&timer.id);
+            }
+            self.page_designs.remove(&id);
+            self.transitions.remove(&id);
+            self.notes.remove(&id);
+            self.animations.remove(&id);
+            self.guides.remove(&id);
+            self.hidden.remove(&id);
+            self.sources.remove(&id);
+        }
+        if self.sections.iter().any(|s| removed.contains(&s.first)) {
+            // A section can inherit only the first surviving page within its original bounds.
+            let mut starts = self.sections.iter().peekable();
+            let mut sections = Vec::new();
+            let mut pending = None;
+            for &page in self.order.iter() {
+                if starts.peek().is_some_and(|section| section.first == page) {
+                    pending = starts.next();
                 }
-                _ => {
-                    sections.remove(index);
+                if !removed.contains(&page)
+                    && let Some(section) = pending.take()
+                {
+                    sections.push(SlideSection {
+                        name: section.name.clone(),
+                        first: page,
+                    });
                 }
             }
             self.sections = sections.into();
         }
-        if self.shows.iter().any(|s| s.slides.contains(&id)) {
+        if self
+            .shows
+            .iter()
+            .any(|s| s.slides.iter().any(|id| removed.contains(id)))
+        {
             let mut shows = self.shows.to_vec();
             for show in &mut shows {
-                show.slides.retain(|&slide| slide != id);
+                show.slides.retain(|id| !removed.contains(id));
             }
             shows.retain(|s| !s.slides.is_empty());
             self.shows = shows.into();
         }
+        Ok(())
     }
 }
 
@@ -110,6 +137,7 @@ impl ChangeSet {
             .extend(a.guides.diff(&b.guides).map(changed_key));
         self.slides
             .extend(a.transitions.diff(&b.transitions).map(changed_key));
+        self.slides.extend(a.notes.diff(&b.notes).map(changed_key));
         self.slides
             .extend(a.animations.diff(&b.animations).map(changed_key));
         if a.hidden != b.hidden {
@@ -323,7 +351,7 @@ impl Model {
             }
         }
         copy.set_slide_settings(dest, settings)?;
-        for (_, comment) in self.comments() {
+        for (key, comment) in self.comments() {
             if let CommentTarget::Slide {
                 slide,
                 x_emu,
@@ -337,7 +365,10 @@ impl Model {
                     x_emu,
                     y_emu,
                 };
-                copy.record_comment(duplicate, Default::default())?;
+                let new = copy.record_comment(duplicate, self.comment_thread(key)?.clone())?;
+                copy.comments
+                    .sources
+                    .insert(new, self.comment_source(key)?.unwrap_or(key));
             }
         }
         let mut ids = BTreeMap::new();
@@ -410,6 +441,9 @@ impl Model {
         if let Some(transition) = self.deck.transitions.get(&page) {
             copy.deck.transitions.insert(dest, transition.clone());
         }
+        if let Some(notes) = self.deck.notes.get(&page) {
+            copy.deck.notes.insert(dest, notes.clone());
+        }
         copy.copy_animations(page, dest, &ids)?;
         if let Some(rows) = self.issues.get(&None) {
             for issue in rows.iter().filter(|d| d.source_slide == Some(page)) {
@@ -422,6 +456,10 @@ impl Model {
 }
 
 impl Transaction<'_> {
+    pub fn set_slide_notes(&mut self, id: SlideId, text: String) -> Result<(), ModelError> {
+        self.0.set_slide_notes(id, text)
+    }
+
     pub fn insert_slide(&mut self, index: usize) -> Result<SlideId, ModelError> {
         self.0.insert_slide(index)
     }

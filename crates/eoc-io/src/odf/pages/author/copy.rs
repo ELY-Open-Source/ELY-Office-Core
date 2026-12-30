@@ -23,6 +23,7 @@ fn timing(value: &str, ids: &BTreeMap<&str, String>) -> String {
 
 fn remap(
     page: Node<'_, '_>,
+    slots: (usize, usize),
     names: &mut Names,
     refs: &slides::anchors::References,
     edits: &mut Edits,
@@ -63,6 +64,17 @@ fn remap(
             let value = attr.value();
             let replacement = match (attr.namespace(), attr.name()) {
                 (Some(DRAW), "id") if node.has_tag_name((DRAW, "glue-point")) => continue,
+                (Some(DRAW), "page-number")
+                    if notes_thumbnail(node)
+                        && value.trim().parse::<usize>().ok() == Some(slots.0 + 1) =>
+                {
+                    Some((slots.1 + 1).to_string())
+                }
+                (Some(crate::odf::LOEXT), "parent-name")
+                    if node.has_tag_name((OFFICE, "annotation")) =>
+                {
+                    Some(targets.get(value).ok_or(Error::Unrepresentable)?.clone())
+                }
                 (Some(XML | DRAW), "id")
                 | (Some(DRAW), "start-shape" | "end-shape" | "copy-of" | "chain-next-name")
                 | (Some(PRESENTATION), "shape-id")
@@ -163,7 +175,7 @@ pub(super) fn extend(
     names.reserve(current.root_element());
     names.reserve(original.root_element());
     let mut extra = String::new();
-    let mut copied = BTreeSet::new();
+    let mut copied = BTreeMap::new();
     let mut master = pages[0]
         .attribute((DRAW, "master-page-name"))
         .ok_or(Error::InvalidPackage)?;
@@ -189,7 +201,7 @@ pub(super) fn extend(
                 &mut edits,
                 &mut writer,
             )?;
-            copied.insert(ids.len());
+            copied.insert(ids.len(), index);
             edits.apply_node(source_page)?
         } else {
             let frames = slides::new_frames(after, id, &mut writer)?;
@@ -218,8 +230,8 @@ pub(super) fn extend(
         let refs = slides::anchors::References::read(source_body)?;
         let mut patch = Edits::default();
         for (index, node) in units(presentation, DocumentApp::Show).enumerate() {
-            if copied.contains(&index) {
-                remap(node, names, &refs, &mut patch)?;
+            if let Some(&origin) = copied.get(&index) {
+                remap(node, (origin, index), names, &refs, &mut patch)?;
             }
         }
         patch.apply(&combined)?

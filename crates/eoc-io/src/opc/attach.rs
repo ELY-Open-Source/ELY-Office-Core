@@ -223,6 +223,10 @@ pub(crate) fn attach_part(
             "chart" => "ppt/charts",
             "package" => "ppt/embeddings",
             "slide" => "ppt/slides",
+            "notesSlide" => "ppt/notesSlides",
+            "notesMaster" => "ppt/notesMasters",
+            "comments" => "ppt/comments",
+            "commentAuthors" => "ppt",
             _ => return Err(Error::Unrepresentable),
         }
     } else {

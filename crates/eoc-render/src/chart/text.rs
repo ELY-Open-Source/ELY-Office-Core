@@ -4,7 +4,7 @@ use crate::{
     math::{GlyphLine, glyph_line},
 };
 use eoc_model::{DataLabels, LegendPosition, SeriesData};
-use eoc_text::{FontIssue, Paragraph};
+use eoc_text::{FontIssue, LineBox, Paragraph};
 use std::mem::{size_of, size_of_val};
 use tiny_skia::{Pixmap, Transform};
 
@@ -25,14 +25,29 @@ pub struct ChartLabel {
     pub vertical: bool,
     pub rgba: [u8; 4],
     pub(super) issues: Vec<FontIssue>,
-    lines: Vec<(GlyphLine, Transform)>,
+    lines: Vec<(GlyphLine, Transform, LineBox)>,
 }
 
 impl ChartLabel {
-    pub(super) fn draw(&self, canvas: &mut Pixmap) {
+    /// Original shaped lines, baseline origin in chart pixels and pixels per EMU.
+    pub fn lines(&self) -> impl Iterator<Item = (&LineBox, Point, f64)> {
+        self.lines.iter().map(|(_, origin, line)| {
+            let scale = if self.vertical { origin.kx } else { origin.sx };
+            (
+                line,
+                Point {
+                    x: origin.tx.into(),
+                    y: origin.ty.into(),
+                },
+                f64::from(scale),
+            )
+        })
+    }
+
+    pub(super) fn draw(&self, canvas: &mut Pixmap, scale: Transform) {
         let paint = paint::color(self.rgba);
-        for (line, origin) in &self.lines {
-            line.draw(canvas, &paint, *origin);
+        for (line, origin, _) in &self.lines {
+            line.draw(canvas, &paint, scale.pre_concat(*origin));
         }
     }
 }
@@ -104,15 +119,19 @@ impl Builder<'_> {
         let mut width = 0.;
         let mut height = 0.;
         let size = self.style.size_emu as f64;
-        for line in shaped.lines {
-            self.reserve(size_of::<(GlyphLine, Transform)>())?;
-            let line = glyph_line(self.fonts, &text, line, &mut self.remaining)?;
+        for shaped_line in shaped.lines {
+            self.reserve(size_of::<(GlyphLine, Transform, LineBox)>())?;
+            self.reserve(size_of_val(shaped_line.clusters.as_slice()))?;
+            for cluster in &shaped_line.clusters {
+                self.reserve(size_of_val(cluster.glyphs.as_slice()))?;
+            }
+            let line = glyph_line(self.fonts, &text, shaped_line.clone(), &mut self.remaining)?;
             let line_height = (line.ascent + line.descent) as f64;
             let step = (line_height + size * 0.12).max(size);
             let baseline = height + line.ascent as f64 + (step - line_height) * 0.5;
             width = (line.width as f64).max(width);
             height += step;
-            lines.push((line, baseline));
+            lines.push((line, baseline, shaped_line));
         }
         if width <= 0. || height <= 0. {
             return Ok(());
@@ -132,7 +151,7 @@ impl Builder<'_> {
         let s = scale as f32;
         let lines = lines
             .into_iter()
-            .map(|(line, baseline)| {
+            .map(|(line, baseline, shaped_line)| {
                 let left = (width - line.width as f64) * scale * 0.5;
                 let dy = baseline * scale;
                 let origin = if vertical {
@@ -154,7 +173,7 @@ impl Builder<'_> {
                         (bounds.top + dy) as f32,
                     )
                 };
-                (line, origin)
+                (line, origin, shaped_line)
             })
             .collect();
         self.labels.push(ChartLabel {

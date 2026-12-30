@@ -11,9 +11,9 @@ mod trend;
 use crate::{EMU_PER_LOGICAL_PX, ImagePage, Point, Rect, RenderError, image, styled_ranges};
 use eoc_model::{Chart, ChartData, ChartKind, ModelError, Object, ObjectId, Snapshot, TextFormat};
 use eoc_text::{FontIssue, Fonts, LayoutError, TextStyle};
-use paint::{Mark, Shape};
+pub use paint::{Mark, Shape, arc_segments};
 use std::mem::size_of;
-use tiny_skia::{Color, Pixmap};
+use tiny_skia::{Color, Pixmap, Transform};
 
 pub use axes::ChartAxes;
 pub use text::{ChartLabel, LabelKind};
@@ -49,6 +49,7 @@ pub struct ChartLayout {
     points: Vec<ChartPoint>,
     labels: Vec<ChartLabel>,
     marks: Vec<Mark>,
+    layout_bytes: usize,
 }
 
 impl ChartLayout {
@@ -71,6 +72,16 @@ impl ChartLayout {
 
     pub fn labels(&self) -> &[ChartLabel] {
         &self.labels
+    }
+
+    /// Vector primitives in paint order, before labels and after the white background.
+    pub fn marks(&self) -> &[Mark] {
+        &self.marks
+    }
+
+    /// Layout budget consumed, including glyph outlines and intermediate geometry.
+    pub fn layout_bytes(&self) -> usize {
+        self.layout_bytes
     }
 
     pub fn font_issues(&self) -> impl Iterator<Item = (&ChartLabel, &FontIssue)> {
@@ -99,17 +110,38 @@ impl ChartLayout {
     }
 
     pub fn paint(&self) -> Result<ImagePage> {
-        let mut canvas = Pixmap::new(self.width, self.height).ok_or(RenderError::ResourceLimit)?;
+        self.paint_until(self.width, self.height, || Ok(()))
+    }
+
+    /// Scale the original vector layout to a device surface without reshaping the text.
+    pub fn paint_until<E: From<RenderError>>(
+        &self,
+        width: u32,
+        height: u32,
+        mut checkpoint: impl FnMut() -> std::result::Result<(), E>,
+    ) -> std::result::Result<ImagePage, E> {
+        checkpoint()?;
+        image::pixel_bytes(width, height).map_err(|_| RenderError::ResourceLimit)?;
+        let mut canvas = Pixmap::new(width, height).ok_or(RenderError::ResourceLimit)?;
+        let scale = Transform::from_scale(
+            width as f32 / self.width as f32,
+            height as f32 / self.height as f32,
+        );
         canvas.fill(Color::WHITE);
-        for mark in &self.marks {
-            mark.draw(&mut canvas)?;
+        for (index, mark) in self.marks.iter().enumerate() {
+            if index.is_multiple_of(64) {
+                checkpoint()?;
+            }
+            mark.draw(&mut canvas, scale)?;
         }
         for label in &self.labels {
-            label.draw(&mut canvas);
+            checkpoint()?;
+            label.draw(&mut canvas, scale);
         }
+        checkpoint()?;
         Ok(ImagePage {
-            width: self.width,
-            height: self.height,
+            width,
+            height,
             rgba: canvas.take_demultiplied(),
         })
     }
@@ -252,6 +284,7 @@ pub fn layout(
         points,
         labels,
         marks,
+        remaining,
         ..
     } = builder;
     Ok(ChartLayout {
@@ -263,5 +296,6 @@ pub fn layout(
         points,
         labels,
         marks,
+        layout_bytes: image::MAX_PIXEL_BYTES - remaining,
     })
 }

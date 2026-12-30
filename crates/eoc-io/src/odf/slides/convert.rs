@@ -23,12 +23,19 @@ pub(crate) fn build(model: &Model, version: OdfVersion) -> Result<Parts> {
     odf::pages::write_properties(&template, &mut out, &before, model)
         .inspect_err(|code| eprintln!("stage=odp_convert_pages code={code:?}"))?;
     if crate::conversion::presentation::styled(model)? {
+        // The blank ODP already owns this master. Patch it instead of adding a second definition.
+        if model.slide_design().masters.contains_key("Default") {
+            let mut design = eoc_model::SlideDesign::default();
+            design.masters.insert("Default".into(), Default::default());
+            before.set_slide_design(design)?;
+        }
         super::design::write(&template, &mut out, &before, model)
             .inspect_err(|code| eprintln!("stage=odp_convert_design code={code:?}"))?;
     }
     super::media::write(&mut out, &before, model)?;
     super::transition::write(&mut out, &before, model)?;
     super::animation::write(&mut out, &before, model)?;
+    super::review::write(&mut out, &before, model)?;
     Ok(out)
 }
 

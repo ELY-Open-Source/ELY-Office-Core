@@ -98,6 +98,7 @@ pub(super) struct Deck {
     cache: Arc<OnceLock<Box<[SlideId]>>>,
     settings: OrdMap<SlideId, SlideSettings>,
     transitions: OrdMap<SlideId, Arc<SlideTransition>>,
+    notes: OrdMap<SlideId, Arc<str>>,
     animations: OrdMap<SlideId, Arc<[SlideAnimation]>>,
     timers: OrdMap<u64, SlideId>,
     guides: OrdMap<SlideId, Arc<[SlideGuide]>>,
@@ -120,6 +121,10 @@ impl Deck {
     }
 
     pub(super) fn same_content(&self, other: &Self) -> bool {
+        self.notes == other.notes && self.same_structure(other)
+    }
+
+    pub(super) fn same_structure(&self, other: &Self) -> bool {
         (self.order.ptr_eq(&other.order) || self.order == other.order)
             && self.settings == other.settings
             && self.transitions == other.transitions
@@ -188,6 +193,27 @@ impl Model {
         self.deck
             .cache
             .get_or_init(|| self.deck.order.iter().copied().collect())
+    }
+
+    pub fn slide_notes(&self, id: SlideId) -> Result<&str, ModelError> {
+        self.slide_settings(id)?;
+        Ok(self.deck.notes.get(&id).map_or("", Arc::as_ref))
+    }
+
+    pub fn set_slide_notes(&mut self, id: SlideId, text: String) -> Result<(), ModelError> {
+        let previous = self.slide_notes(id)?;
+        self.check_slide_review_input()?;
+        if !crate::comments::xml_text(&text) {
+            return Err(ModelError::InvalidSlideNotes);
+        }
+        if previous != text {
+            if text.is_empty() {
+                self.deck.notes.remove(&id);
+            } else {
+                self.deck.notes.insert(id, text.into());
+            }
+        }
+        Ok(())
     }
 
     pub fn slide_settings(&self, id: SlideId) -> Result<&SlideSettings, ModelError> {
@@ -281,9 +307,13 @@ impl Model {
         let pages = next.deck.edit_order();
         pages.remove(old);
         pages.insert(index, id);
+        self.publish_reordered(next)
+    }
+
+    fn publish_reordered(&mut self, mut next: Self) -> Result<(), ModelError> {
         let mut groups = self.page_objects()?;
         let mut order = Vector::new();
-        for &slide in pages.iter() {
+        for &slide in next.deck.order.iter() {
             let members = groups
                 .remove(&slide)
                 .ok_or(ModelError::MissingSlide(slide))?;
@@ -300,54 +330,82 @@ impl Model {
         if self.deck.order.len() == 1 {
             return Err(ModelError::LastSlide);
         }
-        self.comments.check_slide_removal(id)?;
-        if let Some((&source, _)) = self
-            .objects
-            .iter()
-            .find(|(_, item)| item.slide != Some(id) && item.slide_link == Some(id))
-        {
-            return Err(ModelError::SlideInUse { target: id, source });
+        let mut next = self.without_slides(&BTreeSet::from([id]))?;
+        next.deck.edit_order().remove(position);
+        if self.objects.len() != next.objects.len() {
+            *next.edit_order() = self
+                .order
+                .iter()
+                .copied()
+                .filter(|key| next.objects.contains_key(key))
+                .collect();
         }
-        let removed: BTreeSet<_> = self
-            .order
-            .iter()
-            .copied()
-            .filter(|key| self.objects[key].slide == Some(id))
-            .collect();
+        self.publish_deck(next)
+    }
+
+    fn without_slides(&self, deleted: &BTreeSet<SlideId>) -> Result<Self, ModelError> {
+        if deleted.is_empty() {
+            return Ok(self.fork());
+        }
+        self.comments
+            .check_slide_removal(|id| deleted.contains(&id))?;
+        let mut removed = BTreeSet::new();
+        for (&id, item) in self.objects.iter() {
+            if item.slide.is_some_and(|slide| deleted.contains(&slide)) {
+                removed.insert(id);
+            } else if let Some(target) = item.slide_link
+                && deleted.contains(&target)
+            {
+                return Err(ModelError::SlideInUse { target, source: id });
+            }
+        }
         for &target in &removed {
             if let Some(source) = self.dependents(target)?.find(|key| !removed.contains(key)) {
                 return Err(ModelError::ObjectInUse { target, source });
             }
         }
         let mut next = self.fork();
-        next.deck.edit_order().remove(position);
-        next.deck.remove_properties(id, position);
+        next.deck.remove_properties(deleted)?;
         if let Some(issues) = next.issues.get_mut(&None) {
-            issues.retain(|issue| issue.source_slide != Some(id));
+            issues.retain(|issue| issue.source_slide.is_none_or(|id| !deleted.contains(&id)));
             if issues.is_empty() {
                 next.issues.remove(&None);
             }
         }
-        let settings = next
-            .deck
-            .settings
-            .remove(&id)
-            .ok_or(ModelError::MissingSlide(id))?;
-        if let Some(timer) = settings.timer {
-            next.deck.timers.remove(&timer.id);
+        for object in removed {
+            next.detach(object)?;
         }
-        if !removed.is_empty() {
-            *next.edit_order() = self
-                .order
-                .iter()
-                .copied()
-                .filter(|id| !removed.contains(id))
-                .collect();
-            for object in removed {
-                next.detach(object)?;
+        Ok(next)
+    }
+}
+
+impl crate::Transaction<'_> {
+    /// Keeps a nonempty selection in the given order, preserving slide and object identities.
+    pub fn retain_slides(&mut self, ids: &[SlideId]) -> Result<(), ModelError> {
+        if ids.is_empty() {
+            return Err(ModelError::LastSlide);
+        }
+        let model: &mut Model = self.0;
+        let mut kept = BTreeSet::new();
+        for &id in ids {
+            model.slide_settings(id)?;
+            if !kept.insert(id) {
+                return Err(ModelError::InvalidLocation);
             }
         }
-        self.publish_deck(next)
+        model.check_document_input()?;
+        if model.slides() == ids {
+            return Ok(());
+        }
+        let deleted = model
+            .slides()
+            .iter()
+            .copied()
+            .filter(|id| !kept.contains(id))
+            .collect();
+        let mut next = model.without_slides(&deleted)?;
+        *next.deck.edit_order() = ids.iter().copied().collect();
+        model.publish_reordered(next)
     }
 }
 

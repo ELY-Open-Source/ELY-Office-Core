@@ -76,6 +76,10 @@ fn target(snapshot: &Snapshot, app: DocumentApp) -> Result<CommentTarget> {
     }
 }
 
+fn writable(format: FileFormat) -> bool {
+    !matches!(format, FileFormat::Odp(OdfVersion::V1_2 | OdfVersion::V1_3))
+}
+
 fn create(session: &mut Session<'_>, format: FileFormat) -> Result<Sample> {
     let id = session.create(format)?;
     assert_eq!(session.input(id)?, Input::Document(format));
@@ -91,7 +95,7 @@ fn create(session: &mut Session<'_>, format: FileFormat) -> Result<Sample> {
     let target = target(&seeded, format.app())?;
     let draft = session.insert_comment(seeded.version(), comment(target.clone()))?;
     assert_eq!(draft.model().comments().count(), 1);
-    if matches!(format.app(), DocumentApp::Doc | DocumentApp::Table) {
+    if writable(format) {
         check_document_copy(&session.encode(&draft, SaveTarget::NewFile)?, format)?;
     } else {
         assert_eq!(
@@ -133,7 +137,7 @@ fn check_document_copy(bytes: &[u8], format: FileFormat) -> Result<()> {
 
 fn check_save(session: &Session<'_>, snapshot: &Snapshot, format: FileFormat) -> Result<()> {
     for output in [SaveTarget::Original, SaveTarget::NewFile] {
-        if matches!(format.app(), DocumentApp::Doc | DocumentApp::Table) {
+        if writable(format) {
             let SavePlan::Write(proposed) = session.prepare_save(snapshot, output)? else {
                 panic!()
             };
@@ -156,14 +160,7 @@ fn check_save(session: &Session<'_>, snapshot: &Snapshot, format: FileFormat) ->
     } else {
         app.default_format()
     };
-    if matches!(app, DocumentApp::Doc | DocumentApp::Table) {
-        check_document_copy(&session.plan_conversion(snapshot, other)?.encode()?, other)?;
-    } else {
-        assert_eq!(
-            session.plan_conversion(snapshot, other).err(),
-            Some(FileError::Unrepresentable)
-        );
-    }
+    check_document_copy(&session.plan_conversion(snapshot, other)?.encode()?, other)?;
     let doc = session.document(snapshot.version().document)?;
     assert_eq!(doc.snapshot()?.version(), snapshot.version());
     assert!(doc.is_modified()?);

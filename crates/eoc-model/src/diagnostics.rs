@@ -17,6 +17,8 @@ pub enum DiagnosticKind {
     MissingFont,
     UnknownLayoutOption,
     BrokenLink,
+    ExternalReference,
+    InvalidAction,
     ProtectedStructure,
     ProtectedRegion,
     UnsupportedObject,
@@ -67,6 +69,7 @@ pub enum Impact {
     FontUnavailable,
     LayoutMayDiffer,
     TargetUnavailable,
+    RequiresApproval,
     EditingLocked,
     OriginalRequired,
     UnknownScope,
@@ -104,7 +107,8 @@ impl Diagnostic {
             MissingGlyph => (Impact::GlyphUnavailable, Editable),
             MissingFont => (Impact::FontUnavailable, Editable),
             UnknownLayoutOption => (Impact::LayoutMayDiffer, Editable),
-            BrokenLink => (Impact::TargetUnavailable, Editable),
+            BrokenLink | InvalidAction => (Impact::TargetUnavailable, Editable),
+            ExternalReference => (Impact::RequiresApproval, Editable),
             ProtectedRegion | ProtectedStructure => (Impact::EditingLocked, ReadOnly),
             UnsupportedObject => (Impact::OriginalRequired, Preserve),
             UnresolvedDependency => (Impact::UnknownScope, Reject),
@@ -887,13 +891,28 @@ impl Snapshot {
                     bytes,
                     family,
                 };
+                let formats = if entry.slide.is_some()
+                    && matches!(entry.object.as_ref(), Object::Drawing(_))
+                {
+                    let mut ranges = Vec::new();
+                    for paragraph in model.effective_box(id)?.paragraphs {
+                        for mut run in paragraph.formats {
+                            run.bytes.start += paragraph.bytes.start;
+                            run.bytes.end += paragraph.bytes.start;
+                            ranges.push(run);
+                        }
+                    }
+                    std::borrow::Cow::Owned(ranges)
+                } else {
+                    model.styled_formats(id, direct)?
+                };
                 check_runs(
                     &mut issues,
                     fonts,
                     s,
                     (inherited.as_deref(), model.theme()),
                     model.fonts.get(&(id, None)),
-                    (&model.styled_formats(id, direct)?, direct),
+                    (&formats, direct),
                     locate,
                 );
             } else if let Object::Table(table) = entry.object.as_ref() {

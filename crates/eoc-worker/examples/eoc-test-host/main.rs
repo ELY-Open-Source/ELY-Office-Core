@@ -18,6 +18,7 @@ mod refusal;
 mod resident;
 mod sdk;
 mod show_motion;
+mod show_session;
 mod show_structure;
 mod table;
 mod table_arrays;
@@ -121,6 +122,7 @@ const RUNS: &[(&str, Replay)] = &[
     ("sdk.table_save", |_, case| table_save::run(case)),
     ("sdk.show_structure", |_, case| show_structure::run(case)),
     ("sdk.show_motion", |_, case| show_motion::run(case)),
+    ("sdk.show_session", |_, case| show_session::run(case)),
     ("sdk.table_precision", |_, case| precision::run(case)),
     ("sdk.table_exchange", |_, case| table_exchange::run(case)),
     ("sdk.table_comments", |_, case| {

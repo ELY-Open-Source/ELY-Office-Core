@@ -340,3 +340,57 @@ fn copying_values_from_a_rejected_transaction_does_not_transfer_ids() -> Result<
     assert_eq!(model.style(new_style)?.format.bold, Some(true));
     Ok(())
 }
+
+#[test]
+fn preflight_selects_the_affected_object_and_rejects_old_or_foreign_views() -> Result<(), ModelError>
+{
+    use eoc_model::{DiagnosticKind, Drawing, Location, Shape};
+    let mut m = Model::default();
+    let page = m.begin_slide()?;
+    let id = m.insert_on_slide(
+        page,
+        Drawing {
+            top_emu: 0,
+            left_emu: 0,
+            height_emu: 100,
+            width_emu: 100,
+            shape: Shape::Rectangle,
+        },
+    )?;
+    m.report(DiagnosticKind::ExternalReference, Location::Object(id))?;
+    let second = m.begin_slide()?;
+    m.report_slide(
+        second,
+        DiagnosticKind::BrokenLink,
+        Location::Source {
+            part: "content.xml".into(),
+            bytes: 30..40,
+            object: None,
+        },
+    )?;
+    let mut session = Session::default();
+    let doc = session.add_document(m, None)?;
+    let other = session.add_document(Model::default(), None)?;
+    let mut view = session.attach_view(doc, layout(500, 500))?;
+    let mut foreign = session.attach_view(other, layout(500, 500))?;
+    let snapshot = session.document(doc)?.snapshot()?;
+    let issues = eoc::show::preflight::inspect(&snapshot, &Default::default(), &[])?;
+    assert_eq!(issues.len(), 2);
+    assert_eq!(session.locate_show_issue(&mut view, &issues[0])?, page);
+    assert_eq!(view.selection(), Some(id));
+    assert_eq!(
+        session.locate_show_issue(&mut foreign, &issues[0]),
+        Err(ModelError::WrongDocument)
+    );
+    assert_eq!(session.locate_show_issue(&mut view, &issues[1])?, second);
+    assert_eq!(view.selection(), None);
+    session
+        .document(doc)?
+        .edit(snapshot.version(), |tx| tx.remove_slide(page))?;
+    assert!(matches!(
+        session.locate_show_issue(&mut view, &issues[0]),
+        Err(ModelError::StaleRevision { .. })
+    ));
+    assert_eq!(view.selection(), None);
+    Ok(())
+}

@@ -2,6 +2,8 @@ mod cells;
 pub(crate) use cells::same_formula;
 mod inspect;
 mod pivots;
+mod range;
+pub use range::{SlideDependency, SlideDependencyKind, SlideRange, SlideRangeOptions};
 pub(crate) mod presentation;
 mod settings;
 pub(crate) use settings::{defer_xlsx, write_settings};
@@ -12,7 +14,7 @@ use std::ops::Range;
 
 use eoc_model::{DiagnosticKind, Location, Model, ObjectId, Snapshot};
 
-use crate::{DocumentApp, Error, FileFormat, Input, Package, Parts, Result, odf, sheet, slides};
+use crate::{DocumentApp, Error, FileFormat, Input, Package, Parts, Result, odf, sheet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConversionEffect {
@@ -101,7 +103,9 @@ impl Package {
         for issue in model.diagnostics() {
             let effect = match issue.kind {
                 DiagnosticKind::UnsupportedObject => ConversionEffect::LoseEditability,
-                DiagnosticKind::BrokenLink => ConversionEffect::Discard,
+                DiagnosticKind::BrokenLink
+                | DiagnosticKind::ExternalReference
+                | DiagnosticKind::InvalidAction => ConversionEffect::Discard,
                 DiagnosticKind::MissingGlyph | DiagnosticKind::MissingFont => continue,
                 _ => return Err(Error::ReadOnly),
             };
@@ -320,8 +324,10 @@ impl Conversion<'_> {
         let model = self.model();
         let mut out = match self.target {
             Docx(_) | Odt(_) => text::build(model, self.target)?,
-            Pptx(class) => slides::convert::build(model, class)?,
-            Odp(version) => odf::slides::convert::build(model, version)?,
+            Pptx(_) | Odp(_) => presentation::build(
+                self.materialized.as_ref().unwrap_or(&self.snapshot),
+                self.target,
+            )?,
             Xlsx(class) => sheet::convert::build(model, class, &self.sheets)?,
             Ods(version) => odf::sheet::convert::build(model, version, &self.sheets)?,
         };
