@@ -50,7 +50,7 @@ fn class(ch: char) -> BreakClass {
     break_property(ch as u32)
 }
 
-fn hard(ch: char) -> bool {
+pub fn hard(ch: char) -> bool {
     use BreakClass::{CarriageReturn, LineFeed, Mandatory, NextLine};
     // Bidi paragraph separators must end a line even when UAX #14 treats them as marks.
     matches!(ch, '\u{1c}'..='\u{1e}')

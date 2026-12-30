@@ -23,6 +23,7 @@
 - 用 `Session::semantics` 读取当前视图的读序、焦点、边界和动作。传本帧的显示列表和布局矩形。按 `SemanticId` 关联父子节点，区分缓存与当前计算结果。用 `focus_target` 聚焦，选择和替换走原有视图接口。
 - Rust SDK `eoc` 管理会话、视图和资源版本。选区、焦点和输入法留在视图。宿主文件和凭据按会话借用。加密包为后续加密输出持有独立凭据，最后一个共享包释放时用 `zeroize` 清零该副本。视图、导出与后台任务用同一组快照、资源版本和布局参数。
 - [`eoc-doc`](crates/eoc-doc/) 处理文字文档的模板、段落流、列表、节和页眉页脚。编辑走共享事务。文档距离按 twip 表示，自动行距按一行的 240 分之一表示。段内分页与分栏绑定换行符的 UTF-8 起点。
+- [`eoc-export`](crates/eoc-export/) 通过 `DocumentOutput` 持有快照、字体和物理页。预览用 `preview`，打印和 PDF 用同一个 `select` 结果。合并使用 `Session::mail_merge`，生成的记录不回写原文档。
 - 文档表格复用 `Table` 和 `TableLayout`，行列宽高用 twip。图片位置和轮廓经 `place_picture` 和 `text_intervals` 计算。输入与输出坐标见 `WrapContext`。引用定位用 `reference_index`，跳转与返回用 `Session::jump` 和 `go_back`。域更新传已确认的物理页和字段编号。
 - 跟踪修订用 `Document::track_text`、`track_move`、`track_format`。用 `review_text` 获取三种视图。用 `Document::review` 指定修订编号或整批决定。批注回复引用同一条讨论中更早的回复，未给序号表示直接回复根批注。保存前核验重开后的作者、时间、范围和回复关系。
 - [`eoc-io`](crates/eoc-io/) 读写 OOXML 和 ODF。导入 DOC、RTF 和 TXT，旧代码页使用 `encoding_rs` 0.8.42。导入文件没有原路径写回权。使用 `zip` 9.8.2 的 Stored 与 Deflate、`quick-xml` 0.41.0 的深度预检和 `roxmltree` 0.21.1 的原文范围。禁用 DTD。XML 最多嵌套 256 层。超过 64 层时在有界栈中解析，错误直接返回。随产物保留[第三方许可与声明](licenses/)。文档坐标换算常量由 `eoc-model` 统一提供。

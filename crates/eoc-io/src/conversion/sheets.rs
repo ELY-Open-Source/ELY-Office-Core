@@ -51,7 +51,7 @@ pub(super) fn read(package: &Package, model: &Model) -> Result<Vec<Sheet>> {
         .collect()
 }
 
-fn xlsx(parts: &Parts) -> Result<Vec<Sheet>> {
+pub(crate) fn xlsx(parts: &Parts) -> Result<Vec<Sheet>> {
     let (workbook, _) = sheet::worksheets(&opc::Opc::open(parts)?)?;
     let list = sheet::child(workbook.root_element(), "sheets")?.ok_or(Error::InvalidXml)?;
     sheet::children(list, "sheet")
@@ -153,7 +153,7 @@ fn visible<'a>(mut name: &'a str, styles: &mut Styles<'a>) -> Result<bool> {
     Ok(value)
 }
 
-fn ods(parts: &Parts, version: &str) -> Result<Vec<Sheet>> {
+pub(crate) fn ods(parts: &Parts, version: &str) -> Result<Vec<Sheet>> {
     let content = xml::parse(parts.text(odf::CONTENT)?)?;
     let root = content.root_element();
     let body = odf::body(root, DocumentApp::Table)?;

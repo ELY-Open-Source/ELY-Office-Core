@@ -385,7 +385,15 @@ fn localized(
         if let ReferenceKind::Field(field) = &r.kind {
             if caches {
                 let value = new.get(r.bytes.clone()).ok_or(Error::Unrepresentable)?;
-                if s.value.kind != r.kind {
+                if s.node.has_tag_name((TEXT, "database-display")) {
+                    database::patch(
+                        s.node,
+                        field,
+                        old.get(s.value.bytes.clone()),
+                        value,
+                        &mut edits,
+                    )?;
+                } else if s.value.kind != r.kind {
                     if s.node.has_tag_name((TEXT, "sequence"))
                         && s.node.has_attribute((TEXT, "ref-name"))
                     {
@@ -457,12 +465,19 @@ pub(super) fn paragraph(
     old: &str,
     new: &str,
     refs: &[TextReference],
+    mapped: Option<&[runs::Span]>,
     fields: &mut field::Catalog<'_, '_>,
     budget: &mut usize,
 ) -> Result<String> {
     let source = read::scan(p, old, budget)?;
     if let Some(xml) = localized(p, old, new, refs, &source, fields)? {
         return Ok(xml);
+    }
+    if source
+        .iter()
+        .any(|s| s.node.has_tag_name((TEXT, "database-display")))
+    {
+        return database::write(p, old, new, refs, &source, mapped);
     }
     let mut edits = Edits::default();
     let target = container(p)?;

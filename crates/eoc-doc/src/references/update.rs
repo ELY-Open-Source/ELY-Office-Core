@@ -234,6 +234,7 @@ impl Evaluation<'_> {
         let code = body.code().ok_or(ReferenceError::InvalidField(id))?;
         let mut out = String::new();
         match code {
+            FieldCode::Merge(_) => return Err(ReferenceError::InvalidField(id)),
             FieldCode::Page => {
                 let value = index.page_label(self.pages, id, id.paragraph)?;
                 append(&mut out, &value, &mut self.remaining, false)?;
@@ -321,6 +322,59 @@ pub fn update_fields(
     for (id, value) in evaluation.results {
         let (reference, _) = field(model, id)?;
         pending.insert(id, vec![(reference.bytes.clone(), value)]);
+    }
+    edit::apply(document, snapshot, pending)
+}
+
+/// Return each required column once, in document order.
+pub fn merge_fields(model: &Model) -> Result<Vec<&str>, ReferenceError> {
+    model.check_complete()?;
+    let mut names = Vec::new();
+    let mut seen = BTreeSet::new();
+    for id in reference_index(model)?.fields {
+        let (_, body) = field(model, id)?;
+        if let Some(FieldCode::Merge(name)) = body.code() {
+            if body.locked {
+                return Err(ReferenceError::LockedField(id));
+            }
+            if seen.insert(name) {
+                names.push(name);
+            }
+        }
+    }
+    Ok(names)
+}
+
+/// Replace the whole record atomically, removing only the merge instructions.
+pub fn fill_merge_fields(
+    document: &Document,
+    snapshot: &Snapshot,
+    values: &BTreeMap<&str, &str>,
+) -> Result<Snapshot, ReferenceError> {
+    let model = snapshot.model();
+    model.check_complete()?;
+    let mut pending = Replacements::new();
+    let mut used = BTreeSet::new();
+    let mut remaining = MAX_RESULTS;
+    for id in reference_index(model)?.fields {
+        let (entry, body) = field(model, id)?;
+        let Some(FieldCode::Merge(name)) = body.code() else {
+            continue;
+        };
+        if body.locked {
+            return Err(ReferenceError::LockedField(id));
+        }
+        let value = *values
+            .get(name)
+            .ok_or(ReferenceError::MissingMergeValue(id))?;
+        used.insert(name);
+        remaining = remaining
+            .checked_sub(value.len())
+            .ok_or(ModelError::ResourceLimit)?;
+        pending.insert(id, vec![(entry.bytes.clone(), value.to_owned())]);
+    }
+    if pending.is_empty() || used.len() != values.len() {
+        return Err(ReferenceError::InvalidMergeMapping);
     }
     edit::apply(document, snapshot, pending)
 }

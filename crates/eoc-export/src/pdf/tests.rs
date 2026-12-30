@@ -1,0 +1,303 @@
+use super::*;
+use eoc_model::{Crop, Document, Drawing, Model, Object, Picture, Shape};
+use eoc_render::picture_data;
+use eoc_text::{Paragraph, TextStyle};
+
+const FONT: &[u8] = include_bytes!("../../../../tests/fixtures/fonts/Latn/font.ttf");
+const PT: i64 = EMU_PER_PT;
+
+fn sheet(model: Model, fonts: &mut Fonts, text: &str) -> (Snapshot, OutputPage) {
+    let object = model.order()[0];
+    let doc = Document::new(model).unwrap();
+    let mut layout = fonts
+        .layout(
+            text,
+            &TextStyle::default(),
+            &[],
+            &Paragraph::new(3_000 * PT, 15 * PT),
+        )
+        .unwrap();
+    assert!(layout.issues.is_empty());
+    assert_eq!(layout.lines.len(), 1);
+    let mut line = layout.lines.pop().unwrap();
+    line.offset = 37 * PT;
+    let printed = PrintedLine {
+        object,
+        text: text.into(),
+        source: Some(0..text.len()),
+        line,
+        x: 12 * PT,
+        baseline: 22 * PT,
+        color: [0, 0, 255],
+    };
+    let page = OutputPage {
+        physical: 1,
+        width: 3200 * PT,
+        height: 200 * PT,
+        lines: vec![printed],
+        rects: vec![PrintedRect {
+            x: PT,
+            y: 10 * PT,
+            width: 20 * PT,
+            height: PT,
+            color: [255, 0, 0],
+        }],
+        images: Vec::new(),
+    };
+    (doc.snapshot().unwrap(), page)
+}
+
+fn sample(text: &str, font: &[u8]) -> (Snapshot, Fonts, OutputPage) {
+    let mut fonts = Fonts::default();
+    fonts.add_embedded(font.into()).unwrap();
+    let mut model = Model::default();
+    model.insert(Object::Paragraph(text.to_owned())).unwrap();
+    let (snapshot, page) = sheet(model, &mut fonts, text);
+    (snapshot, fonts, page)
+}
+
+fn printable(data: &[u8]) -> &str {
+    std::str::from_utf8(&data[15..]).unwrap()
+}
+
+fn first_point(pdf: &[u8]) -> (f64, f64) {
+    let line = printable(pdf).lines().find(|s| s.ends_with(" m")).unwrap();
+    let mut fields = line.split_ascii_whitespace();
+    (
+        fields.next().unwrap().parse().unwrap(),
+        fields.next().unwrap().parse().unwrap(),
+    )
+}
+
+#[test]
+fn repeated_glyphs_with_distinct_advances_keep_two_codes_for_one_unicode_value() {
+    let (snapshot, fonts, mut page) = sample("AA", FONT);
+    let line = &mut page.lines[0].line;
+    let (first, rest) = line.clusters.split_first_mut().unwrap();
+    let second = &mut rest[0];
+    assert_eq!(first.glyphs[0].id, second.glyphs[0].id);
+    first.glyphs.clone_from(&second.glyphs);
+    first.advance = second.advance + 3 * PT;
+    second.start = first.advance;
+    line.advance = second.start + second.advance;
+    let data = encode(&snapshot, &fonts, &[&page], &mut || false).unwrap();
+    let text = printable(&data);
+    assert!(text.contains("<01> <0041>\n<02> <0041>"));
+    let widths: Vec<f64> = text
+        .lines()
+        .filter(|s| s.ends_with(" d1"))
+        .map(|row| {
+            row.split_ascii_whitespace()
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(widths.len(), 2);
+    assert!((widths[0] - widths[1] - 250.0).abs() < 1e-5);
+    let origins: Vec<f64> = text
+        .lines()
+        .filter(|s| s.ends_with(" Tj"))
+        .map(|row| {
+            row.split_ascii_whitespace()
+                .nth(4)
+                .unwrap()
+                .parse()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(origins.len(), 2);
+    assert!((origins[1] - origins[0] - widths[0] * 0.012).abs() < 1e-5);
+}
+
+#[test]
+fn a_combining_mark_uses_the_first_advance_and_second_offset_without_an_extra_text_character() {
+    let (snapshot, fonts, mut page) = sample("q\u{301}", FONT);
+    let run = &page.lines[0].line.clusters[0];
+    assert_eq!(run.glyphs.len(), 2);
+    assert_ne!(run.glyphs[1].x_offset, 0);
+    let before = encode(&snapshot, &fonts, &[&page], &mut || false).unwrap();
+    let run = &mut page.lines[0].line.clusters[0];
+    run.glyphs[0].x_advance += 3 * PT;
+    run.glyphs[1].x_offset -= PT;
+    let shifted = encode(&snapshot, &fonts, &[&page], &mut || false).unwrap();
+    let mark = |data: &[u8]| -> f64 {
+        let source = printable(data);
+        assert_eq!(source.matches("> Tj").count(), 1);
+        assert!(source.contains("<01> <00710301>"));
+        source
+            .split_once("\nf\n")
+            .unwrap()
+            .1
+            .lines()
+            .find(|s| s.ends_with(" m"))
+            .unwrap()
+            .split_ascii_whitespace()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    assert_eq!(first_point(&before), first_point(&shifted));
+    assert!((mark(&shifted) - mark(&before) - 1000.0 / 6.0).abs() < 1e-5);
+}
+
+#[test]
+fn distinct_horizontal_em_and_glyph_offsets_use_the_printed_baseline_once() {
+    let (snapshot, fonts, mut page) = sample("A", FONT);
+    page.lines[0].line.clusters[0].x_size_emu = 9 * PT;
+    let before = encode(&snapshot, &fonts, &[&page], &mut || false).unwrap();
+    let glyph = &mut page.lines[0].line.clusters[0].glyphs[0];
+    glyph.x_offset += 9 * PT / 4;
+    glyph.y_offset -= 12 * PT / 5;
+    let after = encode(&snapshot, &fonts, &[&page], &mut || false).unwrap();
+    let data = printable(&after);
+    assert!(data.contains("9 0 0 12 12 178 Tm <01> Tj"));
+    assert!(data.contains("1 0 0 rg\n1 189 20 1 re f"));
+    let (x, y) = first_point(&before);
+    let (moved_x, moved_y) = first_point(&after);
+    assert!((moved_x - x - 250.0).abs() < 1e-5);
+    assert!((moved_y - y + 200.0).abs() < 1e-5);
+}
+
+fn permissions(value: u16) -> Vec<u8> {
+    let mut data = FONT.to_vec();
+    let count = u16::from_be_bytes([data[4], data[5]]) as usize;
+    let table = data[12..]
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .take(count)
+        .find(|record| &record[..4] == b"OS/2")
+        .unwrap();
+    let offset = u32::from_be_bytes(table[8..12].try_into().unwrap()) as usize;
+    data[offset + 8..offset + 10].copy_from_slice(&value.to_be_bytes());
+    data
+}
+
+#[test]
+fn restricted_read_only_bitmap_and_no_subsetting_fonts_cannot_emit_outlines() {
+    for flags in [0x0002, 0x0004, 0x0100, 0x0200] {
+        let (snapshot, fonts, page) = sample("A", &permissions(flags));
+        let id = page.lines[0].line.clusters[0].font;
+        assert_eq!(
+            encode(&snapshot, &fonts, &[&page], &mut || false),
+            Err(PdfError::EmbeddingDenied(id))
+        );
+    }
+    let (snapshot, fonts, page) = sample("A", &permissions(8));
+    assert!(encode(&snapshot, &fonts, &[&page], &mut || false).is_ok());
+}
+
+#[test]
+fn missing_font_glyph_bad_mapping_and_unsupported_geometry_do_not_discard_visible_text() {
+    let (snapshot, fonts, mut page) = sample("A", FONT);
+    let object = page.lines[0].object;
+    let font = page.lines[0].line.clusters[0].font;
+    assert_eq!(
+        encode(&snapshot, &Fonts::default(), &[&page], &mut || false),
+        Err(PdfError::Font {
+            font,
+            source: LayoutError::MissingFont
+        })
+    );
+    page.lines[0].line.clusters[0].sideways = true;
+    assert_eq!(
+        encode(&snapshot, &fonts, &[&page], &mut || false),
+        Err(PdfError::Unsupported(object))
+    );
+    page.lines[0].line.clusters[0].sideways = false;
+    page.lines[0].source = Some(0..2);
+    assert_eq!(
+        encode(&snapshot, &fonts, &[&page], &mut || false),
+        Err(PdfError::InvalidText(object))
+    );
+    page.lines[0].source = Some(0..1);
+    page.lines[0].line.clusters[0].glyphs[0].id = 0;
+    assert_eq!(
+        encode(&snapshot, &fonts, &[&page], &mut || false),
+        Err(PdfError::UnsupportedGlyph { font, glyph: 0 })
+    );
+}
+
+#[test]
+fn subsets_split_after_255_codes_and_cmaps_after_100_mappings() {
+    let (snapshot, fonts, mut page) = sample(&"A".repeat(256), FONT);
+    let clusters = &mut page.lines[0].line.clusters;
+    assert_eq!(clusters.len(), 256);
+    for (index, item) in clusters.iter_mut().enumerate() {
+        item.x_size_emu += index as i64;
+    }
+    let data = encode(&snapshot, &fonts, &[&page], &mut || false).unwrap();
+    let text = printable(&data);
+    assert_eq!(text.matches("/Subtype /Type3").count(), 2);
+    assert_eq!(text.matches("100 beginbfchar").count(), 2);
+    assert_eq!(text.matches("55 beginbfchar").count(), 1);
+    assert_eq!(text.matches("\n1 beginbfchar").count(), 1);
+    assert_eq!(text.matches("> <0041>").count(), 256);
+    assert_eq!(text.matches("> Tj").count(), 256);
+}
+
+fn occurrences(data: &[u8], pattern: &[u8]) -> usize {
+    data.windows(pattern.len())
+        .filter(|s| *s == pattern)
+        .count()
+}
+
+#[test]
+fn pictures_are_cropped_before_embedding_with_alpha_and_correct_stacking_order() {
+    let bytes = br##"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="1"><rect width="1" height="1" fill="#ff0000"/><rect x="1" width="1" height="1" fill="#0000ff"/><rect x="3" width="1" height="1" fill="#00ff00"/></svg>"##;
+    let picture = Picture {
+        data: picture_data(bytes.as_slice().into()).unwrap(),
+        crop: Crop::new(25_000, 0, 25_000, 0).unwrap(),
+        alt_text: "EOC".into(),
+    };
+    let mut fonts = Fonts::default();
+    fonts.add_embedded(FONT.into()).unwrap();
+    let mut model = Model::default();
+    model.insert(Object::Paragraph("A".into())).unwrap();
+    let object = model
+        .insert(Object::Drawing(Drawing {
+            left_emu: 0,
+            top_emu: 0,
+            width_emu: 254_000,
+            height_emu: 127_000,
+            shape: Shape::Picture(picture),
+        }))
+        .unwrap();
+    let (snapshot, mut page) = sheet(model, &mut fonts, "A");
+    for behind in [true, false] {
+        page.images.push(PrintedImage {
+            object,
+            x: 0,
+            y: PT,
+            width: 20 * PT,
+            height: 10 * PT,
+            behind,
+        });
+    }
+    let data = encode(&snapshot, &fonts, &[&page], &mut || false).unwrap();
+    assert_eq!(occurrences(&data, b"/Width 2 /Height 1"), 4);
+    assert_eq!(occurrences(&data, b"/SMask "), 2);
+    assert_eq!(occurrences(&data, b"/Alt <FEFF0045004F0043>"), 2);
+    assert_eq!(
+        occurrences(&data, b"stream\n\x00\x00\xff\x00\x00\x00\nendstream"),
+        2
+    );
+    assert_eq!(occurrences(&data, b"stream\n\xff\x00\nendstream"), 2);
+    assert_eq!(occurrences(&data, b"<svg"), 0);
+    let content = String::from_utf8_lossy(&data);
+    let rect = content.find(" re f\n").unwrap();
+    let text = content.find(" Tm <").unwrap();
+    assert!(
+        content.find(" Do\n").unwrap() < rect
+            && rect < text
+            && text < content.rfind(" Do\n").unwrap()
+    );
+    page.images.truncate(1);
+    page.images[0].x = -10 * PT;
+    let clipped = encode(&snapshot, &fonts, &[&page], &mut || false).unwrap();
+    assert_eq!(occurrences(&clipped, b"/Width 1 /Height 1"), 2);
+    assert_eq!(occurrences(&clipped, b"stream\n\x00\x00\x00\nendstream"), 1);
+}

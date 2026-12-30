@@ -243,7 +243,10 @@ impl<'a, 'i> Catalog<'a, 'i> {
                 }
                 ("sequence", attrs)
             }
-            FieldCode::SectionPages | FieldCode::TableOfContents { .. } | FieldCode::Index => {
+            FieldCode::Merge(_)
+            | FieldCode::SectionPages
+            | FieldCode::TableOfContents { .. }
+            | FieldCode::Index => {
                 return Err(Error::Unrepresentable);
             }
         };

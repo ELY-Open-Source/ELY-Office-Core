@@ -50,13 +50,7 @@ pub(crate) fn cached(cell: Node<'_, '_>) -> Result<Option<CalculatedValue>> {
     let text = strings::value(value)?;
     let result = match cell.attribute("t").unwrap_or("n") {
         "n" if text.is_empty() => return Ok(None),
-        "n" => {
-            let number = text.trim().parse::<f64>().map_err(|_| Error::InvalidXml)?;
-            if !number.is_finite() {
-                return Err(Error::InvalidXml);
-            }
-            CalculatedValue::Number(number)
-        }
+        "n" => CalculatedValue::Number(crate::xml::finite_number(&text)?),
         "b" => CalculatedValue::Boolean(match text.trim() {
             "0" => false,
             "1" => true,

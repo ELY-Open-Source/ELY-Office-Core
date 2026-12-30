@@ -11,6 +11,7 @@ mod keep;
 mod legacy;
 mod loading;
 pub mod math;
+mod merge;
 mod odf;
 mod opc;
 mod parts;
@@ -31,6 +32,7 @@ use eoc_model::{Document, Model, ModelError, Object, ObjectId, Shape, Snapshot, 
 pub use external::{ExternalGrant, ExternalKind, ExternalLink, ExternalNotice};
 pub use format::{Conformance, DocumentApp, FileFormat, ImportFormat, Input, OdfVersion};
 pub use loading::{CheckProgress, LoadBatch, LoadProgress, Progress};
+pub use merge::MergeData;
 pub use parts::PartInfo;
 use parts::Parts;
 pub use probe::{Probe, probe, probe_file};

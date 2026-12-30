@@ -1,3 +1,4 @@
+pub(super) mod merge;
 pub(super) mod review;
 
 use std::num::NonZeroU32;

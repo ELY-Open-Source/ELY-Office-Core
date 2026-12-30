@@ -1,5 +1,6 @@
 //! ECMA-376-1 §§17.11, 17.13.6 and 17.16. All ranges refer to visible paragraph UTF-8.
 mod emit;
+mod merge;
 mod notes;
 mod read;
 mod write;
@@ -15,6 +16,7 @@ use crate::opc::Opc;
 use crate::xml::{self, Edits};
 use crate::{Error, MAX_EXPANDED_BYTES, Parts, Result};
 
+pub(super) use merge::implicit_formats;
 pub(super) use read::Reader;
 pub(super) use write::write;
 

@@ -8,6 +8,7 @@ mod format;
 mod handshake;
 mod ime;
 mod keys;
+mod merge;
 mod objects;
 mod pointer;
 mod selection;
@@ -20,6 +21,7 @@ pub use find::{FindError, FindScope};
 pub use format::{Mixed, SelectionFormat};
 pub use ime::CompositionId;
 pub use keys::{DeleteDirection, TextActions};
+pub use merge::{MailMerge, MergeError, MergeFile, RecordSelection};
 mod typeset;
 pub use pointer::TextLine;
 use selection::Selection;
@@ -32,12 +34,13 @@ use std::collections::HashMap;
 use std::fs::File;
 
 pub use eoc_doc as doc;
+pub use eoc_export as export;
 pub use eoc_io::{
     CheckProgress, CleanAction, CleanChange, Conformance, Conversion, ConversionDifference,
     ConversionEffect, ConversionSubject, DocumentApp, Encryption, Error as FileError,
     ExternalGrant, ExternalKind, ExternalLink, ExternalNotice, FileFormat, ImportFormat, Input,
-    LoadBatch, LoadProgress, MacroFreeCopy, OdfVersion, PartInfo, Probe, Progress, Repair,
-    RepairedCopy, SignatureImpact, chart, math, probe, probe_file, repair_copy,
+    LoadBatch, LoadProgress, MacroFreeCopy, MergeData, OdfVersion, PartInfo, Probe, Progress,
+    Repair, RepairedCopy, SignatureImpact, chart, math, probe, probe_file, repair_copy,
 };
 pub use eoc_model as model;
 pub use eoc_render as render;

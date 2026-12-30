@@ -15,6 +15,7 @@ pub(super) fn present(p: Node<'_, '_>) -> bool {
                     | "alphabetical-index-mark"
                     | "page-number"
                     | "page-count"
+                    | "database-display"
                     | "bookmark-ref"
                     | "reference-ref"
                     | "sequence"
@@ -212,6 +213,13 @@ pub(super) fn scan<'a, 'i>(
             "note" => {
                 skip = n.range().end;
                 note(n, budget)?
+            }
+            "database-display" => {
+                let field = database::read(n)?;
+                charge(budget, field.instruction.len())?;
+                bytes.end = offset(n.range().end);
+                skip = n.range().end;
+                ReferenceKind::Field(field)
             }
             "alphabetical-index-mark" => {
                 empty(n)?;

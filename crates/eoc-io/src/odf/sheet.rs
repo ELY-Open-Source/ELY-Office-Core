@@ -203,16 +203,27 @@ fn charge(
     Ok(())
 }
 
-pub(super) fn read(
-    sheet: Node<'_, '_>,
-    model: &mut Model,
+pub(crate) fn merge_table(parts: &Parts, index: usize) -> Result<Table> {
+    let doc = crate::xml::parse(parts.text(super::CONTENT)?)?;
+    let root = doc.root_element();
+    let body = super::body(root, DocumentApp::Table)?;
+    let sheet = units(body, DocumentApp::Table)
+        .nth(index)
+        .ok_or(Error::InvalidRange)?;
+    let fonts = text::Fonts::new(root, None);
+    let mut remaining = MAX_EXPANDED_BYTES;
+    read_table(sheet, &mut remaining, &fonts, true).map(|(table, _)| table)
+}
+
+type DeclaredFonts<'a> = Vec<(Range<u32>, Range<u32>, text::FontRanges<'a>)>;
+
+fn read_table<'a>(
+    sheet: Node<'a, '_>,
     remaining: &mut usize,
-    fonts: &text::Fonts<'_, '_>,
-) -> Result<()> {
+    fonts: &text::Fonts<'a, '_>,
+    merge: bool,
+) -> Result<(Table, DeclaredFonts<'a>)> {
     column_count(sheet)?;
-    *remaining = remaining
-        .checked_sub(size_of::<Object>())
-        .ok_or(Error::Limit)?;
     let mut table = Table::new(ROWS, COLUMNS)?;
     let mut declared = Vec::new();
     let mut next_row = 0;
@@ -223,11 +234,31 @@ pub(super) fn read(
             let cols = extent(node, COLUMN_REPEAT, &mut next_col, COLUMNS)?;
             let limit = (*remaining / rows.len() / cols.len()).saturating_sub(size_of::<Cell>());
             let mut spans = Vec::new();
-            let Some(value) = cell_text(node, limit, fonts, &mut spans)? else {
+            let kind = node.attribute((OFFICE, "value-type"));
+            if merge
+                && (node.has_tag_name((TABLE, "covered-table-cell"))
+                    || positive(node, "number-rows-spanned")? != 1
+                    || positive(node, "number-columns-spanned")? != 1
+                    || kind == Some("error")
+                    || (node.has_attribute((TABLE, "formula"))
+                        && matches!(kind, None | Some("void"))))
+            {
+                return Err(Error::Unrepresentable);
+            }
+            let Some(mut value) = cell_text(node, limit, fonts, &mut spans)? else {
                 continue;
             };
+            if merge {
+                match kind {
+                    Some("boolean") => value = crate::merge::boolean(value.trim())?,
+                    Some("float" | "percentage" | "currency") => {
+                        crate::xml::finite_number(&value)?;
+                    }
+                    _ => {}
+                }
+            }
             charge(remaining, &value, &spans, rows.len(), cols.len())?;
-            if !spans.is_empty() {
+            if !merge && !spans.is_empty() {
                 declared.push((rows.clone(), cols.clone(), spans));
             }
             for r in rows.clone() {
@@ -244,6 +275,19 @@ pub(super) fn read(
             }
         }
     }
+    Ok((table, declared))
+}
+
+pub(super) fn read(
+    sheet: Node<'_, '_>,
+    model: &mut Model,
+    remaining: &mut usize,
+    fonts: &text::Fonts<'_, '_>,
+) -> Result<()> {
+    *remaining = remaining
+        .checked_sub(size_of::<Object>())
+        .ok_or(Error::Limit)?;
+    let (table, declared) = read_table(sheet, remaining, fonts, false)?;
     let id = model.insert(Object::Table(table))?;
     for (rows, cols, spans) in declared {
         for row in rows {

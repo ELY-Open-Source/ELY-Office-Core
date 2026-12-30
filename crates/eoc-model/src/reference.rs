@@ -44,6 +44,7 @@ pub enum FieldCode<'a> {
     Page,
     NumPages,
     SectionPages,
+    Merge(&'a str),
     Reference(&'a str),
     PageReference(&'a str),
     Sequence {
@@ -103,6 +104,7 @@ impl BodyField {
             "PAGE" => FieldCode::Page,
             "NUMPAGES" => FieldCode::NumPages,
             "SECTIONPAGES" => FieldCode::SectionPages,
+            "MERGEFIELD" => FieldCode::Merge(token(&mut source).filter(|v| name(v))?),
             "REF" => FieldCode::Reference(token(&mut source).filter(|v| name(v))?),
             "PAGEREF" => FieldCode::PageReference(token(&mut source).filter(|v| name(v))?),
             "SEQ" => FieldCode::Sequence {

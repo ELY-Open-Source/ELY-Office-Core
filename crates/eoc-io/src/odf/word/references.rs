@@ -1,4 +1,5 @@
 //! ODF 1.2 Part 1 and ODF 1.3/1.4 Part 3 §§6.1–6.3 and 7.3–7.8.
+mod database;
 mod field;
 mod read;
 #[cfg(test)]
@@ -215,14 +216,22 @@ pub(super) fn write(
             new
         };
         let refs = &after.paragraph_properties(id)?.references;
-        let markup =
-            write::paragraph(p, old, new, refs, &mut fields, &mut budget).map_err(|e| {
-                if e == Error::Unsupported {
-                    Error::Unrepresentable
-                } else {
-                    e
-                }
-            })?;
+        let markup = write::paragraph(
+            p,
+            old,
+            new,
+            refs,
+            after.text_edits(id),
+            &mut fields,
+            &mut budget,
+        )
+        .map_err(|e| {
+            if e == Error::Unsupported {
+                Error::Unrepresentable
+            } else {
+                e
+            }
+        })?;
         if markup != raw(p) {
             charge(&mut budget, markup.len())?;
             edits.replace(p.range(), markup);

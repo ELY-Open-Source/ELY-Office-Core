@@ -11,7 +11,7 @@ use eoc_model::{
 };
 
 pub use pages::FieldPages;
-pub use update::{FieldUpdate, update_fields};
+pub use update::{FieldUpdate, fill_merge_fields, merge_fields, update_fields};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct FieldId {
@@ -36,6 +36,9 @@ pub struct Heading {
 pub enum ReferenceError {
     Model(ModelError),
     InvalidField(FieldId),
+    LockedField(FieldId),
+    MissingMergeValue(FieldId),
+    InvalidMergeMapping,
     InvalidContents(FieldId),
     InvalidSequence(FieldId),
     Circular(FieldId),

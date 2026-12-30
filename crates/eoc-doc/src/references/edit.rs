@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use eoc_model::{
-    Document, EditTarget, Model, ModelError, ObjectId, ReferenceKind, Snapshot, TextReference,
+    Document, EditTarget, FieldCode, Model, ModelError, ObjectId, ReferenceKind, Snapshot,
+    TextReference,
 };
 
 use super::{FieldId, ReferenceError};
@@ -56,6 +57,7 @@ fn prepare(
     let mut references = model.paragraph_properties(paragraph)?.references.clone();
     let mut text: Vec<(Range<usize>, String)> = Vec::new();
     let mut changes = Vec::new();
+    let mut binding = false;
     let mut removed = 0;
     let mut inserted = 0usize;
     for (index, reference) in references.iter_mut().enumerate() {
@@ -65,6 +67,9 @@ fn prepare(
         let field = FieldId { paragraph, index };
         let start = reference.bytes.start - removed + inserted;
         if let Some(edits) = pending.remove(&field) {
+            if matches!(body.code(), Some(FieldCode::Merge(_))) {
+                binding = true;
+            }
             body.dirty = false;
             for (old, value) in edits {
                 if before[old.clone()] == value {
@@ -116,6 +121,12 @@ fn prepare(
             });
         }
         reference.bytes = start..end;
+    }
+    if binding {
+        references.retain(|r| {
+            !matches!(&r.kind, ReferenceKind::Field(field)
+            if matches!(field.code(), Some(FieldCode::Merge(_))))
+        });
     }
     references.sort_by_key(|reference| reference.bytes.start);
     Ok(ParagraphEdit {

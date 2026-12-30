@@ -189,10 +189,35 @@ fn cells<'a, 'i>(
     })
 }
 
+pub(crate) fn merge_table(book: &Opc<'_>, index: usize) -> Result<Table> {
+    let (_, paths) = worksheets(book)?;
+    let ns = book.class.sheet();
+    let path = paths.get(index).ok_or(Error::InvalidRange)?;
+    let doc = xml::parse(book.xml(path)?)?;
+    let sheet = root(&doc, ns, "worksheet")?;
+    if child(sheet, "mergeCells")?.is_some_and(|node| children(node, "mergeCell").next().is_some())
+    {
+        return Err(Error::Unrepresentable);
+    }
+    let strings = book
+        .single_related(book.main, "sharedStrings")?
+        .map(|path| xml::parse(book.xml(&path)?))
+        .transpose()?;
+    let mut entries = shared_strings(strings.as_ref(), ns)?;
+    let mut remaining = MAX_EXPANDED_BYTES;
+    read_table(
+        sheet,
+        |index, limit| shared_value(&mut entries, index, limit),
+        &mut remaining,
+        true,
+    )
+}
+
 fn read_table(
     sheet: Node<'_, '_>,
     mut shared: impl FnMut(usize, usize) -> Result<String>,
     remaining: &mut usize,
+    merge: bool,
 ) -> Result<Table> {
     let data = child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
     let mut table = Table::new(ROWS, COLUMNS)?;
@@ -203,7 +228,21 @@ fn read_table(
             *remaining = remaining
                 .checked_sub(size_of::<Cell>())
                 .ok_or(Error::Limit)?;
-            let text = cell_text(node, &mut shared, *remaining)?;
+            let mut text = cell_text(node, &mut shared, *remaining)?;
+            if merge {
+                let kind = node.attribute("t").unwrap_or("n");
+                if kind == "e"
+                    || (child(node, "f")?.is_some()
+                        && (child(node, "v")?.is_none() || (kind != "str" && text.is_empty())))
+                {
+                    return Err(Error::Unrepresentable);
+                }
+                if kind == "b" {
+                    text = crate::merge::boolean(text.trim())?;
+                } else if kind == "n" && !text.is_empty() {
+                    crate::xml::finite_number(&text)?;
+                }
+            }
             *remaining = remaining.checked_sub(text.len()).ok_or(Error::Limit)?;
             table.set(
                 r,
@@ -270,6 +309,7 @@ pub(crate) fn read_range(
                 shared_value(&mut entries, index, available)
             },
             &mut available,
+            false,
         )?;
         load_graphics(book, path, sheet)?;
         let id = model.insert(Object::Table(table))?;

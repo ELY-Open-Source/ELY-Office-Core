@@ -1,6 +1,6 @@
 mod cells;
 mod inspect;
-mod sheets;
+pub(crate) mod sheets;
 mod text;
 
 use std::ops::Range;

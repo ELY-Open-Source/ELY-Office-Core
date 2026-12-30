@@ -71,16 +71,8 @@ pub(crate) fn cached(cell: Node<'_, '_>) -> Result<Option<CalculatedValue>> {
     }
     let value = match cell.attribute((OFFICE, "value-type")) {
         Some("float") => {
-            let number = cell
-                .attribute((OFFICE, "value"))
-                .ok_or(Error::InvalidXml)?
-                .trim()
-                .parse::<f64>()
-                .map_err(|_| Error::InvalidXml)?;
-            if !number.is_finite() {
-                return Err(Error::InvalidXml);
-            }
-            CalculatedValue::Number(number)
+            let value = cell.attribute((OFFICE, "value")).ok_or(Error::InvalidXml)?;
+            CalculatedValue::Number(crate::xml::finite_number(value)?)
         }
         Some("boolean") => {
             let raw = cell

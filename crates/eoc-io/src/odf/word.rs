@@ -178,9 +178,12 @@ pub(super) fn read(
             .checked_sub(size_of::<Object>())
             .ok_or(Error::Limit)?;
         let styled = !blocked && runs::supported(p);
+        let database = !blocked
+            && p.descendants()
+                .any(|n| n.has_tag_name((TEXT, "database-display")));
         let mut leaves = Vec::new();
         let (value, ranges) = text::read_with_nodes(p, limit, &direct.fonts, |bytes| {
-            if styled && !bytes.is_empty() {
+            if (styled || database) && !bytes.is_empty() {
                 leaves.try_reserve(1).map_err(|_| Error::Limit)?;
                 leaves.push(bytes);
             }
@@ -251,7 +254,7 @@ pub(super) fn read(
             props.references = refs;
             model.set_paragraph_properties(id, props)?;
         }
-        if leaves.len() > 1 || (!plain && styled && !leaves.is_empty()) {
+        if leaves.len() > 1 || (!plain && (styled || database) && !leaves.is_empty()) {
             *remaining = remaining
                 .checked_sub(leaves.len() * size_of::<runs::Span>())
                 .ok_or(Error::Limit)?;

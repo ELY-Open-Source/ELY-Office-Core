@@ -229,7 +229,12 @@ fn paragraphs<'a, 'i>(
     Ok(paragraphs)
 }
 
-fn verify(out: &Parts, ids: &BTreeMap<usize, ObjectId>, model: &Model) -> Result<()> {
+fn verify(
+    out: &Parts,
+    ids: &BTreeMap<usize, ObjectId>,
+    before: &Model,
+    model: &Model,
+) -> Result<()> {
     let book = Opc::open(out)?;
     let doc = xml::parse(book.xml(book.main)?)?;
     let mut reader = Reader::default();
@@ -241,6 +246,9 @@ fn verify(out: &Parts, ids: &BTreeMap<usize, ObjectId>, model: &Model) -> Result
             || refs != model.paragraph_properties(id)?.references
         {
             return Err(Error::Unrepresentable);
+        }
+        if previous(before, id)?.iter().any(merge::field) {
+            merge::verify(&actual.segments, book.class.word(), model, id)?;
         }
     }
     Ok(())
@@ -302,6 +310,11 @@ pub(in crate::word) fn write(
             marks: names.bind(p, w, new)?,
             notes: notes.bind(book, p, old, new, &mut budget)?,
         };
+        if current.iter().any(merge::field)
+            && merge::write(p, w, &parsed, &current, after, id, &mut edits)?
+        {
+            continue;
+        }
         if editable_kinds(&current, new, p, w, &bindings)
             && local(p, w, &parsed, text, &current, new, &mut edits)?
         {
@@ -315,5 +328,5 @@ pub(in crate::word) fn write(
         out.set(book.main, result)?;
     }
     notes.save(book, out)?;
-    verify(out, &ids, after)
+    verify(out, &ids, before, after)
 }

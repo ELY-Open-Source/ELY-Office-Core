@@ -755,7 +755,9 @@ fn encode(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Parts) -> Res
                 return Ok(node.document().input_text()[node.range()].to_owned());
             }
             let change = properties::difference(before, origin.map(|(id, _)| id), after, id)?;
-            if change.any() {
+            if change.any()
+                && !references::implicit_formats(before, origin.map(|(id, _)| id), after, id)?
+            {
                 format_changed.insert(id, change);
             }
             let Some((source_id, node)) = origin else {

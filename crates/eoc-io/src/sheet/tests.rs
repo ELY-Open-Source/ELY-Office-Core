@@ -923,6 +923,7 @@ fn load(xml: &str, ns: &str) -> Result<Table> {
         root(&doc, ns, "worksheet")?,
         |_, _| Err(Error::InvalidPackage),
         &mut remaining,
+        false,
     )
 }
 
@@ -1023,11 +1024,11 @@ fn shared_values_stay_independent_and_skip_phonetics() -> Result<()> {
     let input = xml::parse(&source)?;
     let sheet = root(&input, ns, "worksheet")?;
     assert_eq!(
-        read_table(sheet, &mut lookup, &mut (bytes - 1)),
+        read_table(sheet, &mut lookup, &mut (bytes - 1), false),
         Err(Error::Limit)
     );
     let mut remaining = bytes;
-    let old = read_table(sheet, lookup, &mut remaining)?;
+    let old = read_table(sheet, lookup, &mut remaining, false)?;
     assert_eq!(remaining, 0);
     assert_eq!(old.cell(3, 1).unwrap().text, ORIGINAL);
     assert_eq!(old.cell(3, 3).unwrap().text, "😀&");
@@ -1041,7 +1042,12 @@ fn shared_values_stay_independent_and_skip_phonetics() -> Result<()> {
     let lookup = |i, left| shared_value(&mut shared, i, left);
     let edited = xml::parse(&xml)?;
     assert_eq!(
-        read_table(root(&edited, ns, "worksheet")?, lookup, &mut remaining)?,
+        read_table(
+            root(&edited, ns, "worksheet")?,
+            lookup,
+            &mut remaining,
+            false
+        )?,
         new
     );
     set(&mut new, 3, 3, REVISED)?;

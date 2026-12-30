@@ -51,6 +51,14 @@ pub(super) fn check_depth(text: &str) -> Result<usize> {
     }
 }
 
+pub(crate) fn finite_number(text: &str) -> Result<f64> {
+    let number = text.trim().parse::<f64>().map_err(|_| Error::InvalidXml)?;
+    if !number.is_finite() {
+        return Err(Error::InvalidXml);
+    }
+    Ok(number)
+}
+
 pub(crate) fn parse(text: &str) -> Result<Document<'_>> {
     if text.len() > MAX_EXPANDED_BYTES {
         return Err(Error::Limit);

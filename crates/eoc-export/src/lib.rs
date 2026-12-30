@@ -1,0 +1,149 @@
+#![forbid(unsafe_code)]
+
+mod pdf;
+
+use std::ops::RangeInclusive;
+
+use eoc_doc::{
+    FieldError, OutputPage, PaginationError, PrintOptions, ReviewView, Statistics, paginate,
+    statistics,
+};
+use eoc_model::{ModelError, Snapshot};
+use eoc_text::Fonts;
+pub use pdf::PdfError;
+
+#[derive(Debug)]
+pub enum OutputError {
+    Pagination(PaginationError),
+    InvalidRange,
+    EmptySelection,
+    Limit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PageParity {
+    #[default]
+    All,
+    Odd,
+    Even,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct PageSelection {
+    /// One-based physical pages. No ranges selects the whole document.
+    pub ranges: Vec<RangeInclusive<u32>>,
+    pub parity: PageParity,
+}
+
+pub struct DocumentOutput<'a> {
+    snapshot: Snapshot,
+    fonts: &'a Fonts,
+    review: ReviewView,
+    pages: Vec<OutputPage>,
+}
+
+impl<'a> DocumentOutput<'a> {
+    pub fn new(
+        snapshot: &Snapshot,
+        fonts: &'a mut Fonts,
+        options: &PrintOptions,
+    ) -> Result<Self, OutputError> {
+        let pages = paginate(snapshot, fonts, options)
+            .inspect_err(|code| {
+                let revision = snapshot.version().revision;
+                match code {
+                    PaginationError::Field(FieldError::MissingReference { section, .. }) => {
+                        eprintln!("stage=paginate revision={revision} code=MissingReference section={section:?}")
+                    }
+                    _ => eprintln!("stage=paginate revision={revision} code={code:?}"),
+                }
+            })
+            .map_err(OutputError::Pagination)?;
+        if pages.is_empty() {
+            return Err(OutputError::EmptySelection);
+        }
+        u32::try_from(pages.len()).map_err(|_| OutputError::Limit)?;
+        Ok(Self {
+            snapshot: snapshot.clone(),
+            fonts,
+            review: options.review,
+            pages,
+        })
+    }
+
+    pub fn statistics(&self) -> Result<Statistics, ModelError> {
+        statistics(&self.snapshot, self.review, Some(self.pages.len() as u32))
+    }
+
+    pub fn preview(&self) -> &[OutputPage] {
+        &self.pages
+    }
+
+    pub fn select(&self, selection: &PageSelection) -> Result<PrintJob<'_>, OutputError> {
+        let total = self.pages.len() as u32;
+        let mut ranges = selection.ranges.clone();
+        if ranges
+            .iter()
+            .any(|r| *r.start() == 0 || r.is_empty() || *r.end() > total)
+        {
+            return Err(OutputError::InvalidRange);
+        }
+        ranges.sort_unstable_by_key(|range| *range.start());
+        let mut remaining = ranges.as_slice();
+        let mut pages = Vec::new();
+        for page in &self.pages {
+            let n = page.physical;
+            while remaining.first().is_some_and(|r| *r.end() < n) {
+                remaining = &remaining[1..];
+            }
+            if !ranges.is_empty() && !remaining.first().is_some_and(|r| r.contains(&n)) {
+                continue;
+            }
+            if match selection.parity {
+                PageParity::All => true,
+                PageParity::Odd => !n.is_multiple_of(2),
+                PageParity::Even => n.is_multiple_of(2),
+            } {
+                pages.push(page);
+            }
+        }
+        if pages.is_empty() {
+            return Err(OutputError::EmptySelection);
+        }
+        Ok(PrintJob {
+            snapshot: &self.snapshot,
+            fonts: self.fonts,
+            pages,
+        })
+    }
+}
+
+pub struct PrintJob<'a> {
+    snapshot: &'a Snapshot,
+    fonts: &'a Fonts,
+    pages: Vec<&'a OutputPage>,
+}
+
+impl PrintJob<'_> {
+    pub fn snapshot(&self) -> &Snapshot {
+        self.snapshot
+    }
+
+    pub fn fonts(&self) -> &Fonts {
+        self.fonts
+    }
+
+    pub fn pages(&self) -> &[&OutputPage] {
+        &self.pages
+    }
+
+    pub fn pdf(&self, cancelled: &mut dyn FnMut() -> bool) -> Result<Vec<u8>, PdfError> {
+        pdf::encode(self.snapshot, self.fonts, &self.pages, cancelled).inspect_err(|code| {
+            eprintln!(
+                "stage=pdf revision={} pages={} code={code:?}",
+                self.snapshot.version().revision,
+                self.pages.len()
+            );
+        })
+    }
+}

@@ -1,17 +1,23 @@
 #![forbid(unsafe_code)]
 
+mod compare;
 mod lists;
 mod pages;
+mod paginate;
 mod paste;
 mod references;
 mod review;
+mod spelling;
 mod template;
 mod wrap;
 
+pub use compare::*;
 pub use lists::{ListLabel, list_labels};
 pub use pages::{FieldError, PageContext, PageLayout, PageText, page_layout, page_text};
+pub use paginate::*;
 pub use paste::paste_paragraphs;
 pub use references::*;
 pub use review::*;
+pub use spelling::*;
 pub use template::{Template, apply_template};
 pub use wrap::*;

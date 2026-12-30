@@ -469,6 +469,7 @@ name = "eoc"
 version = "0.1.0"
 dependencies = [
  "eoc-doc",
+ "eoc-export",
  "eoc-io",
  "eoc-model",
  "eoc-render",
@@ -484,6 +485,21 @@ name = "eoc-doc"
 version = "0.1.0"
 dependencies = [
  "eoc-model",
+ "eoc-render",
+ "eoc-text",
+ "unicode-script",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "eoc-export"
+version = "0.1.0"
+dependencies = [
+ "eoc-doc",
+ "eoc-model",
+ "eoc-render",
+ "eoc-text",
+ "ttf-parser",
 ]
 
 [[package]]

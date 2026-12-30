@@ -20,6 +20,10 @@ mod link_object;
 mod link_odf;
 #[path = "inputs/link_workbook.rs"]
 mod link_workbook;
+#[path = "inputs/mail_merge.rs"]
+mod mail_merge;
+#[path = "inputs/odf_merge.rs"]
+mod odf_merge;
 #[path = "inputs/odp_order.rs"]
 mod odp_order;
 #[path = "inputs/ods_order.rs"]
@@ -52,6 +56,8 @@ mod slide_settings;
 mod slide_tail;
 #[path = "inputs/word_choice.rs"]
 mod word_choice;
+#[path = "inputs/word_merge.rs"]
+mod word_merge;
 #[path = "inputs/word_order.rs"]
 mod word_order;
 #[path = "inputs/word_policy.rs"]

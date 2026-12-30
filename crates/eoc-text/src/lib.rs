@@ -8,6 +8,7 @@ mod layout;
 pub mod search;
 mod shape;
 
+pub use breaks::hard as is_hard_break;
 pub use face::{Axis, AxisRange, FaceInfo, FontStyle};
 pub use fonts::{Discovery, FontId, Fonts};
 pub use layout::{
