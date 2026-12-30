@@ -6,6 +6,8 @@ pub(crate) mod convert;
 mod filters;
 pub(crate) mod formula;
 mod pivot;
+mod print;
+pub(crate) use print::names as print_names;
 mod structured;
 pub(crate) use metadata::record as record_sheet;
 pub(crate) mod links;
@@ -387,7 +389,11 @@ pub(crate) fn read_range(
         typed::merges(sheet, &mut table)?;
         filters::worksheet(sheet, &mut table)?;
         structured::read(book, path, sheet, &mut table, &mut available)?;
+        let unknown_print = print::read(book, path, sheet, &mut table, &mut available)?;
         let id = model.insert(Object::Table(table))?;
+        if unknown_print {
+            model.report(DiagnosticKind::UnknownLayoutOption, Location::Object(id))?;
+        }
         loaded.push(id);
         if annotations::present(sheet) {
             annotated.push((id, path));
@@ -410,7 +416,7 @@ pub(crate) fn read_range(
         }
         *remaining = available;
     }
-    metadata::defined_names(root_node, model, start, &loaded, paths.len())?;
+    metadata::defined_names(root_node, model, start, &loaded, paths.len(), remaining)?;
     structured::validate(model)?;
     // Sparkline sources may point at a later sheet in this batch.
     for (id, path) in annotated {
@@ -635,6 +641,7 @@ pub(crate) fn write_sheets(
             _ => return Err(Error::Unrepresentable),
         };
         let xml = filters::save(previous, new, ns, xml)?;
+        let xml = print::write(previous, new, ns, xml)?;
         bytes_left = bytes_left.checked_sub(xml.len()).ok_or(Error::Limit)?;
         if *index != usize::MAX && original[*index] == id {
             out.set(path, xml)?;

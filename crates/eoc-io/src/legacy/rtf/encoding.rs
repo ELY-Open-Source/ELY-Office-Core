@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 
+use crate::legacy::code_page as encoding;
 use crate::{Error, Result};
 
 // MSFT-RTF 1.9.1, Font Table. An explicit cpg overrides fcharset.
@@ -64,43 +65,6 @@ pub(super) fn complete_prefix(page: u16, bytes: &[u8]) -> Result<usize> {
         offset += width;
     }
     Ok(offset)
-}
-
-fn encoding(page: u16) -> Result<&'static encoding_rs::Encoding> {
-    use encoding_rs as enc;
-    Ok(match page {
-        866 => enc::IBM866,
-        874 => enc::WINDOWS_874,
-        932 => enc::SHIFT_JIS,
-        936 => enc::GBK,
-        949 => enc::EUC_KR,
-        950 => enc::BIG5,
-        1250 => enc::WINDOWS_1250,
-        1251 => enc::WINDOWS_1251,
-        1252 => enc::WINDOWS_1252,
-        1253 => enc::WINDOWS_1253,
-        1254 => enc::WINDOWS_1254,
-        1255 => enc::WINDOWS_1255,
-        1256 => enc::WINDOWS_1256,
-        1257 => enc::WINDOWS_1257,
-        1258 => enc::WINDOWS_1258,
-        10000 => enc::MACINTOSH,
-        10007 => enc::X_MAC_CYRILLIC,
-        20866 => enc::KOI8_R,
-        21866 => enc::KOI8_U,
-        28592 => enc::ISO_8859_2,
-        28593 => enc::ISO_8859_3,
-        28594 => enc::ISO_8859_4,
-        28595 => enc::ISO_8859_5,
-        28596 => enc::ISO_8859_6,
-        28597 => enc::ISO_8859_7,
-        28598 => enc::ISO_8859_8,
-        28603 => enc::ISO_8859_13,
-        28605 => enc::ISO_8859_15,
-        54936 => enc::GB18030,
-        65001 => enc::UTF_8,
-        _ => return Err(Error::Unsupported),
-    })
 }
 
 pub(super) fn document_page(page: u16) -> Result<u16> {

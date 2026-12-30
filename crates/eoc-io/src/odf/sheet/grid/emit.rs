@@ -3,7 +3,10 @@ use super::*;
 use styles::Writer;
 mod cells;
 
-fn segments(span: Range<u32>, points: &BTreeSet<u32>) -> impl Iterator<Item = Range<u32>> + '_ {
+pub(super) fn segments(
+    span: Range<u32>,
+    points: &BTreeSet<u32>,
+) -> impl Iterator<Item = Range<u32>> + '_ {
     let end = span.end.max(span.start);
     let mut start = span.start;
     points
@@ -17,7 +20,7 @@ fn segments(span: Range<u32>, points: &BTreeSet<u32>) -> impl Iterator<Item = Ra
         })
 }
 
-fn count(key: &str, span: &Range<u32>) -> String {
+pub(super) fn count(key: &str, span: &Range<u32>) -> String {
     if span.len() == 1 {
         String::new()
     } else {
@@ -25,7 +28,12 @@ fn count(key: &str, span: &Range<u32>) -> String {
     }
 }
 
-fn repeat(node: Node<'_, '_>, key: &str, segment: &Range<u32>, edits: &mut Edits) -> Result<()> {
+pub(super) fn repeat(
+    node: Node<'_, '_>,
+    key: &str,
+    segment: &Range<u32>,
+    edits: &mut Edits,
+) -> Result<()> {
     if !node.has_tag_name((TABLE, COLUMN)) && !can_split(node) {
         return Err(Error::Unrepresentable);
     }

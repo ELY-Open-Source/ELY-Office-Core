@@ -204,6 +204,7 @@ pub(crate) fn build(model: &Model, class: Conformance, sheets: &[Sheet]) -> Resu
             let size = content.len();
             let content = annotations::convert(model, id, content, &dxfs)?;
             let content = filters::save(None, table, class.sheet(), content)?;
+            let content = super::print::write(None, table, class.sheet(), content)?;
             remaining = remaining
                 .checked_sub(content.len().saturating_sub(size))
                 .ok_or(Error::Limit)?;

@@ -183,8 +183,8 @@ fn reordered_sheet_copies_keep_their_source_names_and_edits_after_source_deletio
             return Err(Error::InvalidPackage);
         };
         assert_eq!(model.object(first)?, before.model().object(back)?);
-        assert_eq!(model.object(second)?, &object(Table, REVISED)?);
-        assert_eq!(model.object(third)?, &object(Table, ORIGINAL)?);
+        assert_eq!(model.object(second)?, &fixture_sheet(source, REVISED)?);
+        assert_eq!(model.object(third)?, &fixture_sheet(source, ORIGINAL)?);
         let content = part(&output, path)?;
         let xml = roxmltree::Document::parse(&content).map_err(|_| Error::InvalidXml)?;
         let names: Vec<_> = xml

@@ -1,3 +1,4 @@
+#[cfg(test)]
 mod csv;
 mod visibility;
 pub(crate) use visibility::{Axis, Projection, odf_visible};
@@ -43,7 +44,19 @@ pub(crate) fn boolean(text: &str) -> Result<String> {
 
 impl MergeData {
     pub fn csv(bytes: &[u8]) -> Result<Self> {
-        let (table, rows, width) = csv::read(bytes)?;
+        Self::delimited(
+            bytes,
+            crate::delimited::Dialect::CSV,
+            crate::delimited::RecordEnding::LfOrCrLf,
+        )
+    }
+
+    pub fn delimited(
+        bytes: &[u8],
+        dialect: crate::delimited::Dialect,
+        ending: crate::delimited::RecordEnding,
+    ) -> Result<Self> {
+        let (table, rows, width) = crate::delimited::merge(bytes, dialect, ending)?;
         Self::new(table, rows, width)
     }
 

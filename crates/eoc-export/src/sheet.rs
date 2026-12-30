@@ -1,0 +1,202 @@
+mod text;
+pub use text::{
+    FormulaOutput, Newline, PrefixPolicy, TextExport, TextOptions, TextReport, export_text,
+};
+
+use eoc_model::{
+    CalculatedValue, CellAddress, CellKind, CellValue, ConditionalStyle, ModelError, ObjectId,
+    SheetVisibility, Snapshot, StyleId, Table, Version,
+};
+use eoc_table::eval::Context;
+use eoc_table::format::{DateSystem, FormatError, Formatted, Locale, NumberFormat};
+use eoc_table::print::{PrintPage, PrintRect, paginate};
+use eoc_table::rules::{Evaluator, RuleError};
+use eoc_table::workbook::table;
+
+use crate::{OutputError, PageSelection};
+
+#[derive(Debug)]
+pub enum SheetError {
+    Model(ModelError),
+    Format(CellAddress, FormatError),
+    Geometry(eoc_render::RenderError),
+    Rule(CellAddress, RuleError),
+    File(eoc_io::Error),
+    Prefix(CellAddress),
+    Quoting(CellAddress),
+    HiddenSheet(ObjectId),
+    InvalidArea,
+    Limit,
+    Cancelled,
+}
+
+impl From<ModelError> for SheetError {
+    fn from(error: ModelError) -> Self {
+        Self::Model(error)
+    }
+}
+
+impl From<eoc_io::Error> for SheetError {
+    fn from(error: eoc_io::Error) -> Self {
+        Self::File(error)
+    }
+}
+
+type Result<T> = std::result::Result<T, SheetError>;
+
+fn value(snapshot: &Snapshot, data: &Table, at: CellAddress) -> Result<CalculatedValue> {
+    Ok(match data.value(at.row, at.column) {
+        CellValue::Blank if snapshot.result(at).is_none() => CalculatedValue::Blank,
+        CellValue::Formula(_) | CellValue::Blank => snapshot
+            .confirmed_result(at)
+            .ok_or(ModelError::UnconfirmedCell(at))?
+            .clone(),
+        CellValue::Boolean(b) => CalculatedValue::Boolean(b),
+        CellValue::Error(e) => CalculatedValue::Error(e),
+        CellValue::Number(n) => CalculatedValue::Number(n),
+        CellValue::Text(s) => CalculatedValue::Text(s),
+    })
+}
+
+fn format(
+    data: &Table,
+    at: CellAddress,
+    value: &CalculatedValue,
+    locale: Locale,
+    system: DateSystem,
+) -> Result<Formatted> {
+    let code = data.number_format(at.row, at.column).unwrap_or("General");
+    NumberFormat::parse(code)
+        .and_then(|f| f.render(value, locale, system))
+        .map_err(|error| SheetError::Format(at, error))
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PrintedCell {
+    pub address: CellAddress,
+    pub rect: PrintRect,
+    pub style: Option<StyleId>,
+    pub conditional: ConditionalStyle,
+    pub value: Formatted,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PrintedPage {
+    pub physical: u32,
+    pub page: PrintPage,
+    pub cells: Vec<PrintedCell>,
+}
+
+pub struct SheetOutput {
+    snapshot: Snapshot,
+    sheet: ObjectId,
+    pages: Vec<PrintedPage>,
+}
+
+impl SheetOutput {
+    pub fn new(
+        snapshot: &Snapshot,
+        sheet: ObjectId,
+        locale: Locale,
+        system: DateSystem,
+        context: &Context,
+        page_limit: usize,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<Self> {
+        if cancelled() {
+            return Err(SheetError::Cancelled);
+        }
+        let data = table(snapshot.model(), sheet)?;
+        let layout = paginate(snapshot, sheet, page_limit).map_err(SheetError::Geometry)?;
+        let mut evaluator = Evaluator::new(snapshot, context);
+        let mut remaining = context.cell_limit;
+        let mut pages = Vec::new();
+        for (i, page) in layout.pages().iter().enumerate() {
+            if cancelled() {
+                return Err(SheetError::Cancelled);
+            }
+            let mut cells = Vec::new();
+            for region in page.regions() {
+                let mut push = |row, column, height: u32, width: u32, style| -> Result<()> {
+                    if cancelled() {
+                        return Err(SheetError::Cancelled);
+                    }
+                    let Some(rect) = layout.rect(
+                        i,
+                        row..region.rows.end.min(row + height),
+                        column..region.columns.end.min(column + width),
+                    ) else {
+                        return Ok(());
+                    };
+                    remaining = remaining.checked_sub(1).ok_or(SheetError::Limit)?;
+                    let address = CellAddress {
+                        table: sheet,
+                        row,
+                        column,
+                    };
+                    let raw = value(snapshot, data, address)?;
+                    let value = format(data, address, &raw, locale, system)?;
+                    let conditional = evaluator
+                        .style(address)
+                        .map_err(|e| SheetError::Rule(address, e))?;
+                    cells.try_reserve(1).map_err(|_| SheetError::Limit)?;
+                    cells.push(PrintedCell {
+                        address,
+                        rect,
+                        style,
+                        conditional,
+                        value,
+                    });
+                    Ok(())
+                };
+                for ((r, c), cell) in data.cells_in(region.rows.clone(), region.columns.clone()) {
+                    push(r, c, cell.row_span, cell.column_span, cell.style)?;
+                }
+                for (at, v) in
+                    snapshot.results_in(sheet, region.rows.clone(), region.columns.clone())
+                {
+                    if *v != CalculatedValue::Blank && data.cell(at.row, at.column).is_none() {
+                        push(at.row, at.column, 1, 1, None)?;
+                    }
+                }
+            }
+            cells.sort_unstable_by_key(|cell| (cell.address.row, cell.address.column));
+            pages.push(PrintedPage {
+                physical: i as u32 + 1,
+                page: page.clone(),
+                cells,
+            });
+        }
+        eprintln!(
+            "stage=sheet_print version={:?} sheet={sheet:?} pages={} cells={}",
+            layout.version(),
+            pages.len(),
+            context.cell_limit - remaining
+        );
+        Ok(Self {
+            snapshot: snapshot.clone(),
+            sheet,
+            pages,
+        })
+    }
+
+    pub fn snapshot(&self) -> &Snapshot {
+        &self.snapshot
+    }
+
+    pub fn sheet(&self) -> ObjectId {
+        self.sheet
+    }
+
+    pub fn preview(&self) -> &[PrintedPage] {
+        &self.pages
+    }
+
+    pub fn select(
+        &self,
+        selection: &PageSelection,
+    ) -> std::result::Result<Vec<&PrintedPage>, OutputError> {
+        let indices = selection.indices(self.pages.iter().map(|p| p.physical))?;
+        Ok(indices.into_iter().map(|i| &self.pages[i]).collect())
+    }
+}

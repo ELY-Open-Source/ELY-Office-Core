@@ -22,6 +22,8 @@ impl Input {
             Self::Import(ImportFormat::Xls) => "xls",
             Self::Import(ImportFormat::Rtf) => "rtf",
             Self::Import(ImportFormat::Txt) => "txt",
+            Self::Import(ImportFormat::Csv) => "csv",
+            Self::Import(ImportFormat::Tsv) => "tsv",
             Self::Document(Docx(_)) => "docx",
             Self::Document(Xlsx(_)) => "xlsx",
             Self::Document(Pptx(_)) => "pptx",
@@ -62,6 +64,15 @@ fn conflict(input: Input, extension: Option<&str>) -> bool {
 
 fn identify(bytes: Arc<[u8]>, extension: Option<&str>) -> Result<Probe> {
     if let Some(format) = crate::legacy::detect(&bytes)? {
+        let format = match (format, extension.map(|s| s.strip_prefix('.').unwrap_or(s))) {
+            (crate::ImportFormat::Txt, Some(s)) if s.eq_ignore_ascii_case("csv") => {
+                crate::ImportFormat::Csv
+            }
+            (crate::ImportFormat::Txt, Some(s)) if s.eq_ignore_ascii_case("tsv") => {
+                crate::ImportFormat::Tsv
+            }
+            _ => format,
+        };
         let (main, mime) = crate::legacy::probe(format, &bytes)?;
         let input = Input::Import(format);
         return Ok(Probe {

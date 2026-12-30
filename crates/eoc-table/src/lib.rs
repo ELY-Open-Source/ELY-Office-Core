@@ -8,6 +8,7 @@ pub mod formula;
 pub mod grid;
 pub mod organize;
 pub mod pivot;
+pub mod print;
 pub mod remap;
 pub mod rules;
 pub mod structured;

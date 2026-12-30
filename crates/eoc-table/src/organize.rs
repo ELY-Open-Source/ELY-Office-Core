@@ -8,7 +8,9 @@ pub use filter::{
 };
 pub(crate) use filter::{is_database, resize_filters, sync_database};
 pub use paste::{Paste, PasteOptions, paste_special};
-pub use text::{Find, SearchIn, SplitOptions, delimited_row, find, replace_all, split_columns};
+pub use text::{
+    Find, RecordEnding, SearchIn, SplitOptions, delimited_row, find, replace_all, split_columns,
+};
 
 use std::collections::BTreeSet;
 

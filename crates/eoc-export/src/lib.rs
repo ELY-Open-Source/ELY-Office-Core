@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod pdf;
+pub mod sheet;
 
 use std::num::NonZeroU64;
 use std::ops::RangeInclusive;
@@ -39,6 +40,44 @@ pub struct PageSelection {
     pub ranges: Vec<RangeInclusive<u32>>,
     pub parity: PageParity,
     pub allow_clipping: bool,
+}
+
+impl PageSelection {
+    fn indices(
+        &self,
+        physical: impl ExactSizeIterator<Item = u32>,
+    ) -> Result<Vec<usize>, OutputError> {
+        let total = u32::try_from(physical.len()).map_err(|_| OutputError::Limit)?;
+        let mut ranges = self.ranges.clone();
+        if ranges
+            .iter()
+            .any(|r| *r.start() == 0 || r.is_empty() || *r.end() > total)
+        {
+            return Err(OutputError::InvalidRange);
+        }
+        ranges.sort_unstable_by_key(|range| *range.start());
+        let mut remaining = ranges.as_slice();
+        let mut pages = Vec::new();
+        for (index, n) in physical.enumerate() {
+            while remaining.first().is_some_and(|r| *r.end() < n) {
+                remaining = &remaining[1..];
+            }
+            if !ranges.is_empty() && !remaining.first().is_some_and(|r| r.contains(&n)) {
+                continue;
+            }
+            if match self.parity {
+                PageParity::All => true,
+                PageParity::Odd => !n.is_multiple_of(2),
+                PageParity::Even => n.is_multiple_of(2),
+            } {
+                pages.push(index);
+            }
+        }
+        if pages.is_empty() {
+            return Err(OutputError::EmptySelection);
+        }
+        Ok(pages)
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -173,50 +212,26 @@ impl<'a> DocumentOutput<'a> {
     }
 
     pub fn select(&self, selection: &PageSelection) -> Result<PrintJob<'_>, OutputError> {
-        let total = self.pages.len() as u32;
-        let mut ranges = selection.ranges.clone();
-        if ranges
-            .iter()
-            .any(|r| *r.start() == 0 || r.is_empty() || *r.end() > total)
-        {
-            return Err(OutputError::InvalidRange);
-        }
-        ranges.sort_unstable_by_key(|range| *range.start());
-        let mut remaining = ranges.as_slice();
         let mut pages = Vec::new();
-        for page in &self.pages {
+        for index in selection.indices(self.pages.iter().map(|page| page.physical))? {
+            let page = &self.pages[index];
             let n = page.physical;
-            while remaining.first().is_some_and(|r| *r.end() < n) {
-                remaining = &remaining[1..];
+            if !selection.allow_clipping
+                && let Some(first) = page.overflow.first()
+            {
+                eprintln!(
+                    "stage=output revision={} physical={n} code=BodyOverflow object={:?} cause={:?} bytes={:?}",
+                    self.snapshot.version().revision,
+                    first.object,
+                    first.cause,
+                    first.bytes
+                );
+                return Err(OutputError::BodyOverflow {
+                    physical: n,
+                    first: first.clone(),
+                });
             }
-            if !ranges.is_empty() && !remaining.first().is_some_and(|r| r.contains(&n)) {
-                continue;
-            }
-            if match selection.parity {
-                PageParity::All => true,
-                PageParity::Odd => !n.is_multiple_of(2),
-                PageParity::Even => n.is_multiple_of(2),
-            } {
-                if !selection.allow_clipping
-                    && let Some(first) = page.overflow.first()
-                {
-                    eprintln!(
-                        "stage=output revision={} physical={n} code=BodyOverflow object={:?} cause={:?} bytes={:?}",
-                        self.snapshot.version().revision,
-                        first.object,
-                        first.cause,
-                        first.bytes
-                    );
-                    return Err(OutputError::BodyOverflow {
-                        physical: n,
-                        first: first.clone(),
-                    });
-                }
-                pages.push(page);
-            }
-        }
-        if pages.is_empty() {
-            return Err(OutputError::EmptySelection);
+            pages.push(page);
         }
         Ok(PrintJob {
             snapshot: &self.snapshot,

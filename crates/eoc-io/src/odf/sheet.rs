@@ -433,6 +433,7 @@ pub(super) fn read_with_grid(
         read_table(sheet, remaining, fonts, false, None, grid.epoch())?;
     grid.apply(sheet, &mut table, remaining)?;
     let id = model.insert(Object::Table(table))?;
+    grid.read_print(sheet, id, model, remaining)?;
     for (rows, cols, spans) in declared {
         for row in rows {
             for column in cols.clone() {
@@ -923,6 +924,19 @@ pub(super) fn write(
         }
         if attr.value() != name {
             set_attribute(sheet, attr, escape(&name)?, &mut local)?;
+            if let Some(area) = sheet
+                .attribute_node((TABLE, "print-ranges"))
+                .filter(|a| !a.value().trim().is_empty())
+            {
+                let Object::Table(previous) = before.object(source)? else {
+                    return Err(Error::Unrepresentable);
+                };
+                let ranges = grid::print_addresses(id, &name, &previous.print_settings().areas)?;
+                if ranges.is_empty() {
+                    return Err(Error::Unrepresentable);
+                }
+                set_attribute(sheet, area, escape(&ranges)?, &mut local)?;
+            }
         }
         patch(index, id, &mut local, &mut remaining)?;
         local.apply_node(sheet)

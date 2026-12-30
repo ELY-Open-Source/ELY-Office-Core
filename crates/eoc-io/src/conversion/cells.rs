@@ -88,6 +88,7 @@ fn same_cells(
     let default = WorksheetGrid::default();
     if left.structured_tables() != right.structured_tables()
         || left.filters() != right.filters()
+        || !left.print_settings().equivalent(right.print_settings())
         || !left.number_formats().eq(right.number_formats())
         || left.grid().unwrap_or(&default) != right.grid().unwrap_or(&default)
         || original.is_some_and(|s| actual.sheet(b).is_none_or(|t| s.protection != t.protection))

@@ -497,8 +497,10 @@ name = "eoc-export"
 version = "0.1.0"
 dependencies = [
  "eoc-doc",
+ "eoc-io",
  "eoc-model",
  "eoc-render",
+ "eoc-table",
  "eoc-text",
  "ttf-parser",
 ]

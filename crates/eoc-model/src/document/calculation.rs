@@ -154,6 +154,29 @@ impl Snapshot {
         })
     }
 
+    pub fn results_in(
+        &self,
+        table: crate::ObjectId,
+        rows: std::ops::Range<u32>,
+        columns: std::ops::Range<u32>,
+    ) -> impl Iterator<Item = (CellAddress, &CalculatedValue)> {
+        let start = CellAddress {
+            table,
+            row: rows.start,
+            column: columns.start,
+        };
+        let end = CellAddress {
+            table,
+            row: rows.end.saturating_sub(1),
+            column: columns.end.saturating_sub(1),
+        };
+        self.results
+            .range(start..=end.max(start))
+            .filter_map(move |(&at, v)| {
+                (rows.contains(&at.row) && columns.contains(&at.column)).then_some((at, v))
+            })
+    }
+
     pub fn result(&self, cell: CellAddress) -> Option<&CalculatedValue> {
         self.results.get(&cell)
     }

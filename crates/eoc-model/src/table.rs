@@ -4,6 +4,7 @@ mod filters;
 mod grid;
 mod name;
 mod pivot;
+mod print;
 mod structure;
 mod structured;
 mod values;
@@ -21,6 +22,7 @@ pub use filters::*;
 pub use grid::*;
 pub use name::valid_sheet_name;
 pub use pivot::*;
+pub use print::*;
 pub use structured::*;
 pub use values::{CellKind, CellValue};
 
@@ -96,6 +98,7 @@ pub struct Table {
     filters: Option<Arc<[AutoFilter]>>,
     structured: Option<Arc<Vec<StructuredTable>>>,
     pivots: Option<Arc<[PivotTable]>>,
+    print: Option<Arc<SheetPrintSettings>>,
     pub(crate) merged: OrdSet<(u32, u32)>,
     layout: Option<Arc<TableLayout>>,
 }
@@ -114,6 +117,7 @@ impl Table {
             filters: None,
             structured: None,
             pivots: None,
+            print: None,
             merged: OrdSet::new(),
             layout: None,
         })
@@ -124,6 +128,7 @@ impl Table {
             && self.annotations == other.annotations
             && self.filters == other.filters
             && self.pivots == other.pivots
+            && self.print == other.print
             && self.structured == other.structured
     }
 

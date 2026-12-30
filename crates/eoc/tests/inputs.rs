@@ -4,6 +4,8 @@ mod book_protection;
 mod clean;
 #[path = "inputs/convert.rs"]
 mod convert;
+#[path = "inputs/delimited.rs"]
+mod delimited;
 #[path = "inputs/encrypted_session.rs"]
 mod encrypted_session;
 #[path = "inputs/external.rs"]
@@ -44,6 +46,14 @@ mod opaque_parts;
 mod organization_conversion;
 #[path = "inputs/pivot.rs"]
 mod pivot;
+#[path = "inputs/print_conversion.rs"]
+mod print_conversion;
+#[path = "inputs/print_ods.rs"]
+mod print_ods;
+#[path = "inputs/print_output.rs"]
+mod print_output;
+#[path = "inputs/print_xlsx.rs"]
+mod print_xlsx;
 #[path = "inputs/region_permissions.rs"]
 mod region_permissions;
 #[path = "inputs/save_plan.rs"]
@@ -56,6 +66,8 @@ mod sheet_calculation;
 mod sheet_choice;
 #[path = "inputs/sheet_edit.rs"]
 mod sheet_edit;
+#[path = "inputs/sheet_export_scenario.rs"]
+mod sheet_export_scenario;
 #[path = "inputs/sheet_filters.rs"]
 mod sheet_filters;
 #[path = "inputs/sheet_numbers.rs"]
@@ -80,6 +92,8 @@ mod slide_tail;
 mod spelling;
 #[path = "inputs/structured.rs"]
 mod structured;
+#[path = "inputs/text_export.rs"]
+mod text_export;
 #[path = "inputs/word_choice.rs"]
 mod word_choice;
 #[path = "inputs/word_layout.rs"]
@@ -1051,6 +1065,33 @@ fn deleting_a_local_extension_does_not_overwrite_root_namespace_bindings() -> Re
     Ok(())
 }
 
+fn fixture_sheet(format: FileFormat, text: &str) -> Result<Object> {
+    let mut expected = object(Table, text)?;
+    if let Ods(_) = format {
+        let Object::Table(sheet) = &mut expected else {
+            return Err(Error::InvalidPackage);
+        };
+        sheet.set_print_settings(eoc_model::SheetPrintSettings {
+            paper: eoc_model::PrintPaper {
+                width: 25 * 360_000,
+                height: 19 * 360_000,
+            },
+            ..Default::default()
+        })?;
+    }
+    Ok(expected)
+}
+
+fn check_first_sheet(snapshot: &Snapshot, format: FileFormat, text: &str) -> Result<()> {
+    let model = snapshot.model();
+    assert_eq!(model.order().len(), 1);
+    assert_eq!(
+        model.object(model.order()[0])?,
+        &fixture_sheet(format, text)?
+    );
+    Ok(())
+}
+
 fn two_sheet_inputs() -> Result<[(FileFormat, Vec<u8>); 3]> {
     let xlsx = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml";
     let ods = "application/vnd.oasis.opendocument.spreadsheet";
@@ -1085,18 +1126,18 @@ fn later_sheets_preserve_early_edits_history_and_reopened_content() -> Result<()
             assert!(first.parts.loaded < entries);
         }
         let initial = session.document(id)?.snapshot()?;
-        check_contents(&initial, Table, Some(ORIGINAL))?;
+        check_first_sheet(&initial, format, ORIGINAL)?;
         assert!(!session.document(id)?.is_modified()?);
         let batch = session.prepare_load(id, 1)?.ok_or(Error::Incomplete)?;
         let prepared = session.load_progress(id)?;
         assert_eq!(prepared.body.loaded, 1);
         assert!((first.parts.loaded..=entries).contains(&prepared.parts.loaded));
         let front = initial.model().order()[0];
-        let replacement = object(Table, REVISED)?;
+        let replacement = fixture_sheet(format, REVISED)?;
         let early = session
             .document(id)?
             .edit(initial.version(), |tx| tx.replace(front, replacement))?;
-        check_contents(&early, Table, Some(REVISED))?;
+        check_first_sheet(&early, format, REVISED)?;
         for snapshot in [&initial, &early] {
             assert_eq!(
                 session.encode(snapshot, SaveTarget::NewFile),
@@ -1115,8 +1156,8 @@ fn later_sheets_preserve_early_edits_history_and_reopened_content() -> Result<()
                 Err(Error::Incomplete)
             );
         }
-        check_contents(&initial, Table, Some(ORIGINAL))?;
-        check_contents(&early, Table, Some(REVISED))?;
+        check_first_sheet(&initial, format, ORIGINAL)?;
+        check_first_sheet(&early, format, REVISED)?;
         let doc = session.document(id)?;
         let merged = doc.snapshot()?;
         assert_eq!(merged.version().revision, early.version().revision);
@@ -1134,7 +1175,10 @@ fn later_sheets_preserve_early_edits_history_and_reopened_content() -> Result<()
         assert_eq!(doc.saved_revision()?, 0);
         for (snapshot, value) in [(&merged, REVISED), (&undone, ORIGINAL), (&redone, REVISED)] {
             assert_eq!(snapshot.model().order(), order);
-            assert_eq!(snapshot.model().object(front)?, &object(Table, value)?);
+            assert_eq!(
+                snapshot.model().object(front)?,
+                &fixture_sheet(format, value)?
+            );
             assert_eq!(
                 snapshot.model().object(order[1])?,
                 undone.model().object(order[1])?

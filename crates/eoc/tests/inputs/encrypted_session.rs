@@ -136,7 +136,7 @@ fn progressive_open_checks_the_original_ciphertext_even_when_plain_content_match
             assert_eq!(session.encryption(id)?, Some(profile(format)));
             session.check_source(id, file)?;
             let partial = session.document(id)?.snapshot()?;
-            check_contents(&partial, Table, Some(ORIGINAL))?;
+            check_first_sheet(&partial, format, ORIGINAL)?;
             assert_eq!(
                 session.prepare_save(&partial, SaveTarget::Original).err(),
                 Some(Error::Incomplete)

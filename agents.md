@@ -31,6 +31,7 @@
 - [`eoc-doc`](crates/eoc-doc/src/spelling.rs) 拼写使用 `Spelling::bundled` 和 `SpellingCache::refresh_document`。词表来源与许可见 [清单](specs/spelling.toml)。仅在更新词表时运行 `python -B -X utf8 scripts/make_spelling.py`。宿主保存用户词典。Linux 发行宿主用 `tests/check_spelling_offline.py` 检查网络系统调用。
 - [`eoc-table`](crates/eoc-table/) 负责工作簿编辑、公式输入和网格。工作表元数据、名称和链接在 `eoc-model`。公式偏移按 UTF-8 字节。网格坐标从零开始，文件引用从 A1 开始。单元格按 64 行分块。用类型值执行运算，显示文本单独处理。
 - 表格整理调用 `eoc_table::organize`、`structured` 和 `rules`。按原快照试算验证，宿主显示提示和错误。手工隐藏与筛选排除分开处理。按 `pivot::status` 显示待刷新状态。重算公式不刷新透视表。转 ODS 时以 `ConversionSubject::PivotCache` 列出会丢弃的缓存。
+- 分隔文本用 `delimited::Options::preview` 或 `preview_file`，确认后把同一份 `Preview` 传给 `Session::import_delimited`。用 `eoc_export::sheet::export_text` 选择工作表、公式表示和前缀策略。打印用 `eoc_table::print::paginate` 和 `SheetOutput`，保留相同快照、版面和页序。
 - 每份工作簿复用 `eoc_table::calculation::Calculator`。传快照版本、`Command`、时间和种子。读取 `Snapshot::confirmed_result`，用 `pending_formulas` 区分未确认结果。批量移动和排序用 `remap`。数值输出指定 `Locale` 和 `DateSystem`。
 - [`eoc-export`](crates/eoc-export/) 通过 `DocumentOutput` 持有快照、字体和物理页。预览用 `preview`，打印和 PDF 用同一个 `select` 结果。合并使用 `Session::mail_merge`，生成的记录不回写原文档。
 - 文档表格复用 `Table` 和 `TableLayout`，行列宽高用 twip。图片位置和轮廓经 `place_picture` 和 `text_intervals` 计算。输入与输出坐标见 `WrapContext`。引用定位用 `reference_index`，跳转与返回用 `Session::jump` 和 `go_back`。域更新传已确认的物理页和字段编号。

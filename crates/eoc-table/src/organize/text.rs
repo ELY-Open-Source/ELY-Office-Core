@@ -177,10 +177,21 @@ pub struct SplitOptions {
     pub overwrite: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum RecordEnding {
+    #[default]
+    Any,
+    LfOrCrLf,
+    Lf,
+    CrLf,
+    Cr,
+}
+
 pub fn delimited_row(
     chars: &mut Peekable<Chars<'_>>,
     delimiter: char,
     quote: Option<char>,
+    ending: RecordEnding,
     max_columns: usize,
     mut remaining: usize,
 ) -> Result<Vec<String>> {
@@ -195,7 +206,18 @@ pub fn delimited_row(
             return Err(ModelError::ResourceLimit);
         }
         let mut text = String::new();
+        if delimiter != ' ' && quote.is_some_and(|q| q != ' ') {
+            while chars.next_if_eq(&' ').is_some() {
+                if text.len() == remaining {
+                    return Err(ModelError::ResourceLimit);
+                }
+                text.push(' ');
+            }
+        }
         let mut quoted = quote.is_some_and(|q| chars.next_if_eq(&q).is_some());
+        if quoted {
+            text.clear();
+        }
         let mut closed = false;
         let more = loop {
             match chars.next() {
@@ -212,9 +234,27 @@ pub fn delimited_row(
                 }
                 Some(c) if quoted => text.push(c),
                 Some(c) if c == delimiter => break true,
-                Some('\n') => break false,
-                Some('\r') if chars.next_if_eq(&'\n').is_some() => break false,
-                Some(c) if closed || Some(c) == quote || c == '\r' => {
+                Some(c @ ('\n' | '\r')) => {
+                    let actual = match c {
+                        '\r' if chars.next_if_eq(&'\n').is_some() => RecordEnding::CrLf,
+                        '\r' => RecordEnding::Cr,
+                        '\n' if ending == RecordEnding::Any
+                            && chars.next_if_eq(&'\r').is_some() =>
+                        {
+                            RecordEnding::Any
+                        }
+                        _ => RecordEnding::Lf,
+                    };
+                    if ending != RecordEnding::Any
+                        && ending != actual
+                        && !(ending == RecordEnding::LfOrCrLf && actual != RecordEnding::Cr)
+                    {
+                        return Err(ModelError::InvalidLocation);
+                    }
+                    break false;
+                }
+                Some(' ') if closed => text.push(' '),
+                Some(c) if closed || Some(c) == quote => {
                     return Err(ModelError::InvalidLocation);
                 }
                 Some(c) => text.push(c),
@@ -260,6 +300,7 @@ pub fn split_columns(
                 &mut chars,
                 options.delimiter,
                 options.quote,
+                RecordEnding::LfOrCrLf,
                 remaining,
                 text.len(),
             )?;

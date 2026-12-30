@@ -345,3 +345,97 @@ fn mappings_and_ranges_are_explicit_and_pdfs_share_the_preview_options() -> Resu
     ));
     Ok(())
 }
+
+#[test]
+fn delimited_records_remain_text_in_each_merge_preview_and_reopened_copy() -> Result<()> {
+    use eoc::delimited::{Dialect, Encoding, RecordEnding};
+    let input = "A\tD\r\n00123\t\"1,2\"\r\n123456789012345678\t=1+2\r\n";
+    let encoding = Encoding::Utf16Le;
+    let text = encoding.encode(input, true)?;
+    let dialect = Dialect {
+        encoding,
+        ..Dialect::TSV
+    };
+    for format in formats().filter(|f| f.app() == Doc) {
+        let mut session = Session::default();
+        let id = session.open_bytes(&template(format)?)?;
+        let doc = session.document(id)?;
+        let snap = doc.snapshot()?;
+        let records = MergeData::delimited(&text, dialect, RecordEnding::CrLf)?;
+        let job = session
+            .mail_merge(&snap, records, &[("A", 0), ("D", 1)])
+            .unwrap();
+        assert_eq!(job.record_count(), 2);
+        let files = job
+            .documents(RecordSelection::Range(1..=2), &mut || false)
+            .unwrap();
+        assert_eq!(files.len(), 2);
+        for (i, expected) in ["000123/1,2", "0123456789012345678/=1+2"]
+            .iter()
+            .enumerate()
+        {
+            checked_text(&job.preview(i as u32 + 1).unwrap(), expected)?;
+            let (package, copy) = Package::open(&files[i].bytes)?;
+            assert_eq!(package.input(), Input::Document(format));
+            checked_text(&copy.snapshot()?, expected)?;
+        }
+        assert_eq!(doc.snapshot()?.version(), snap.version());
+    }
+    Ok(())
+}
+
+#[test]
+fn recalculation_changes_the_saved_merge_value_and_invalidates_the_previous_value() -> Result<()> {
+    use eoc::model::{CellAddress, CellValue};
+    use eoc::table::{
+        calculation::{Calculator, Command},
+        edit,
+        eval::Context,
+    };
+    for format in formats().filter(|f| f.app() == Table) {
+        let (package, doc) = Package::create(format)?;
+        let initial = doc.snapshot()?;
+        let id = initial.model().order()[0];
+        let at = |row, column| CellAddress {
+            table: id,
+            row,
+            column,
+        };
+        let base = doc.edit(initial.version(), |tx| {
+            edit::set_value(tx, at(0, 0), CellValue::Text("A".into()))?;
+            edit::set_value(tx, at(0, 1), CellValue::Text("D".into()))?;
+            edit::set_value(tx, at(1, 0), CellValue::Number(3.))?;
+            edit::set_value(tx, at(1, 1), CellValue::Formula("=A2*4000".into()))
+        })?;
+        let mut engine = Calculator::default();
+        let context = Context {
+            now: 45_000.,
+            seed: 1,
+            cell_limit: 256,
+        };
+        let first = engine
+            .calculate(&doc, base.version(), Command::Full, context)
+            .unwrap()
+            .snapshot;
+        let name = &first.model().sheet(id).unwrap().name;
+        let source = package.encode(&first)?;
+        let data = MergeData::worksheet(&source, name)?;
+        assert_eq!(data.value(1, 1)?, "12000");
+        let pending = doc.edit(first.version(), |tx| {
+            edit::set_value(tx, at(1, 0), CellValue::Number(4.))
+        })?;
+        let unconfirmed = package.encode(&pending)?;
+        assert!(
+            MergeData::worksheet(&unconfirmed, name).is_err(),
+            "{format:?}"
+        );
+        let second = engine
+            .calculate(&doc, pending.version(), Command::Full, context)
+            .unwrap()
+            .snapshot;
+        let refreshed = MergeData::worksheet(&package.encode(&second)?, name)?;
+        assert_eq!(refreshed.value(1, 1)?, "16000");
+        assert_eq!(data.value(1, 1)?, "12000");
+    }
+    Ok(())
+}

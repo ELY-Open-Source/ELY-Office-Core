@@ -140,6 +140,7 @@ fn copied_sheet_does_not_silently_drop_protection_or_extension_dependencies() ->
                 FIRST,
                 &input,
                 false,
+                false,
                 model,
                 model.order()[0]
             ),

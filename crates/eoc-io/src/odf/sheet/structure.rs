@@ -64,8 +64,10 @@ fn independent(sheet: Node<'_, '_>) -> bool {
                 matches!(attr.namespace(), Some(TABLE | TEXT | OFFICE))
                     && !matches!(
                         attr.name(),
-                        "id" | "print-ranges" | "content-validation-name" | "template-name"
+                        "id" | "content-validation-name" | "template-name"
                     )
+                    && (attr.name() != "print-ranges"
+                        || n == sheet && attr.namespace() == Some(TABLE))
             })
     })
 }

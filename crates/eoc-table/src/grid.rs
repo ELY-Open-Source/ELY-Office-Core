@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 
 use crate::format::{DateSystem, Locale};
-use axis::Axis;
+pub(crate) use axis::Axis;
 use eoc_model::{
     CellAddress, CellDirection, CellRange, GridPanes, Object, ObjectId, Snapshot, Table, Version,
     WorksheetGrid,

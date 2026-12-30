@@ -14,6 +14,43 @@ use crate::{
     Result, encryption::CFB,
 };
 
+pub(super) fn code_page(page: u16) -> Result<&'static encoding_rs::Encoding> {
+    use encoding_rs as enc;
+    Ok(match page {
+        866 => enc::IBM866,
+        874 => enc::WINDOWS_874,
+        932 => enc::SHIFT_JIS,
+        936 => enc::GBK,
+        949 => enc::EUC_KR,
+        950 => enc::BIG5,
+        1250 => enc::WINDOWS_1250,
+        1251 => enc::WINDOWS_1251,
+        1252 => enc::WINDOWS_1252,
+        1253 => enc::WINDOWS_1253,
+        1254 => enc::WINDOWS_1254,
+        1255 => enc::WINDOWS_1255,
+        1256 => enc::WINDOWS_1256,
+        1257 => enc::WINDOWS_1257,
+        1258 => enc::WINDOWS_1258,
+        10000 => enc::MACINTOSH,
+        10007 => enc::X_MAC_CYRILLIC,
+        20866 => enc::KOI8_R,
+        21866 => enc::KOI8_U,
+        28592 => enc::ISO_8859_2,
+        28593 => enc::ISO_8859_3,
+        28594 => enc::ISO_8859_4,
+        28595 => enc::ISO_8859_5,
+        28596 => enc::ISO_8859_6,
+        28597 => enc::ISO_8859_7,
+        28598 => enc::ISO_8859_8,
+        28603 => enc::ISO_8859_13,
+        28605 => enc::ISO_8859_15,
+        54936 => enc::GB18030,
+        65001 => enc::UTF_8,
+        _ => return Err(Error::Unsupported),
+    })
+}
+
 pub(super) struct Import {
     pub(super) bytes: Arc<[u8]>,
     pub(super) differences: Vec<ConversionDifference>,
@@ -65,6 +102,15 @@ pub(super) fn probe(format: ImportFormat, data: &[u8]) -> Result<(&'static str, 
             rtf::read(data, 0..0)?;
             Ok(("rtf", "application/rtf"))
         }
+        ImportFormat::Csv | ImportFormat::Tsv => {
+            let dialect = crate::delimited::Dialect::detect(data, format)?;
+            crate::delimited::inspect(data, dialect)?;
+            Ok(if format == ImportFormat::Csv {
+                ("csv", "text/csv")
+            } else {
+                ("tsv", "text/tab-separated-values")
+            })
+        }
         ImportFormat::Txt => {
             plain::read(data, 0..0)?;
             Ok(("text", "text/plain"))
@@ -82,6 +128,7 @@ pub(super) fn read(
     match format {
         ImportFormat::Doc => doc::read(bytes, range),
         ImportFormat::Xls => xls::read(bytes, range),
+        ImportFormat::Csv | ImportFormat::Tsv => Err(Error::InvalidRange),
         ImportFormat::Rtf => rtf::read(bytes, range),
         ImportFormat::Txt => {
             plain::read(bytes, range).map(|(model, total)| (model, Vec::new(), total))
@@ -99,7 +146,17 @@ impl Package {
         first: Option<usize>,
     ) -> Result<(Self, Document)> {
         let end = first.unwrap_or(usize::MAX);
-        let (mut model, differences, total) = read(format, &bytes, 0..end)?;
+        let (model, differences, total) = read(format, &bytes, 0..end)?;
+        Self::attach_import(format, Import { bytes, differences }, model, end, total)
+    }
+
+    pub(super) fn attach_import(
+        format: ImportFormat,
+        imported: Import,
+        mut model: Model,
+        end: usize,
+        total: usize,
+    ) -> Result<(Self, Document)> {
         if end < total {
             model.report(DiagnosticKind::Loading, Location::Document)?;
         }
@@ -108,7 +165,7 @@ impl Package {
         eprintln!(
             "stage=import_open format={format:?} loaded={} total={total} differences={}",
             end.min(total),
-            differences.len()
+            imported.differences.len()
         );
         Ok((
             Self {
@@ -118,7 +175,7 @@ impl Package {
                 links: Vec::new(),
                 parts: Parts::default(),
                 protection: None,
-                imported: Some(Import { bytes, differences }),
+                imported: Some(imported),
                 source_cursor: std::sync::Mutex::new(()),
                 show_settings: Ok(Default::default()),
                 embedded_chart: None,

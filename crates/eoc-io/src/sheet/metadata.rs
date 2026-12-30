@@ -1,4 +1,4 @@
-use super::{child, children, number};
+use super::{child, children, number, print_names};
 use crate::{
     Error, Parts, Result,
     conversion::Sheet,
@@ -55,6 +55,7 @@ pub(super) fn defined_names(
     start: usize,
     loaded: &[ObjectId],
     total: usize,
+    remaining: &mut usize,
 ) -> Result<()> {
     let Some(list) = child(root, "definedNames")? else {
         return Ok(());
@@ -72,19 +73,23 @@ pub(super) fn defined_names(
             _ => continue,
         };
         let name = super::decode_name(node.attribute("name").ok_or(Error::InvalidXml)?)?;
-        let expression = node.text().ok_or(Error::InvalidXml)?;
+        let expression = print_names::text(node, &name)?;
         if name.trim().is_empty()
             || expression.trim().is_empty()
             || model.defined_name(sheet, &name).is_some()
         {
             return Err(Error::InvalidXml);
         }
+        let hidden = super::constraints::flag(node, "hidden")?.unwrap_or(false);
+        if print_names::read(model, sheet, &name, &expression, remaining)? {
+            continue;
+        }
         model.set_defined_name(DefinedName {
             sheet,
             name: name.clone(),
             formula: format!("={expression}"),
         })?;
-        if super::constraints::flag(node, "hidden")?.unwrap_or(false) {
+        if hidden {
             model.set_defined_name_hidden(sheet, &name, true)?;
         }
     }
@@ -144,7 +149,7 @@ pub(super) fn write_names(
             return Err(Error::Unrepresentable);
         }
     }
-    if !names_changed(before, after) {
+    if !names_changed(before, after) && !print_names::changed(before, after) {
         return Ok(());
     }
     let text = parts.text(path)?;
@@ -153,8 +158,10 @@ pub(super) fn write_names(
     let ns = root.tag_name().namespace().ok_or(Error::InvalidXml)?;
     let list = child(root, "definedNames")?;
     let mut edits = Edits::default();
+    let printed = print_names::generated(after, root)?;
     let mut pending: BTreeMap<_, _> = after
         .defined_names()
+        .chain(&printed)
         .map(|n| ((n.sheet, n.name.to_uppercase()), n))
         .collect();
     if let Some(list) = list {
@@ -176,16 +183,23 @@ pub(super) fn write_names(
                 })
                 .transpose()?;
             let name = super::decode_name(item.attribute("name").ok_or(Error::InvalidXml)?)?;
+            let printing = print_names::owned(before, sheet, &name);
             let Some(new) = pending.remove(&(sheet, name.to_uppercase())) else {
+                if printing && !print_names::removable(item) {
+                    return Err(Error::Unrepresentable);
+                }
                 edits.replace(item.range(), String::new());
                 continue;
             };
-            if new.name != name {
+            if printing != print_names::owned(after, sheet, &name) {
+                return Err(Error::Unrepresentable);
+            }
+            if !printing && new.name != name {
                 let attr = item.attribute_node("name").ok_or(Error::InvalidXml)?;
                 edits.replace(attr.range_value(), super::encode_name(&new.name)?);
             }
             let hidden = after.defined_name_hidden(new.sheet, &new.name);
-            if hidden != super::constraints::flag(item, "hidden")?.unwrap_or(false) {
+            if !printing && hidden != super::constraints::flag(item, "hidden")?.unwrap_or(false) {
                 crate::opc::picture::set_attribute(
                     item,
                     "hidden",
@@ -201,9 +215,12 @@ pub(super) fn write_names(
                         .ok_or(Error::InvalidXml)?;
                     edits.replace(attr.range_value(), at.to_string());
                 }
+                if printing && print_names::unchanged(before, after, id, &name) {
+                    continue;
+                }
             }
             let value = new.formula.strip_prefix('=').ok_or(Error::InvalidXml)?;
-            if Some(value) != item.text() {
+            if print_names::text(item, &name)? != value {
                 if item.children().any(|n| !n.is_text()) {
                     return Err(Error::Unrepresentable);
                 }
@@ -240,5 +257,6 @@ pub(super) fn write_names(
         }
     }
     let updated = edits.apply(text)?;
+    print_names::verify(after, xml::parse(&updated)?.root_element())?;
     parts.set(path, updated)
 }

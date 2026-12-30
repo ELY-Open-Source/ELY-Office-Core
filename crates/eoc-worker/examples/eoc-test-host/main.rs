@@ -17,6 +17,7 @@ mod resident;
 mod sdk;
 mod table;
 mod table_calculation;
+mod table_exchange;
 mod table_organization;
 mod tiles;
 #[cfg(windows)]
@@ -104,6 +105,7 @@ const RUNS: &[(&str, Replay)] = &[
     ("sdk.word_review", |_, case| word::review::run(case)),
     ("sdk.word_spelling", |_, case| word::spelling::run(case)),
     ("sdk.table_workbook", |_, case| table::run(case)),
+    ("sdk.table_exchange", |_, case| table_exchange::run(case)),
     ("sdk.table_calculation", |_, case| {
         table_calculation::run(case)
     }),

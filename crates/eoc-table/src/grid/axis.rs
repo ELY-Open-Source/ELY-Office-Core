@@ -6,7 +6,7 @@ use eoc_render::{MAX_EMU, RenderError};
 
 use super::Result;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct Run {
     first: u32,
     end: u32,
@@ -16,14 +16,15 @@ struct Run {
     size: u64,
 }
 
-pub(super) struct Axis {
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Axis {
     runs: Vec<Run>,
     count: u32,
     pub(super) extent: u64,
 }
 
 impl Axis {
-    pub(super) fn new(length: u32, tracks: &GridTracks, default_size: u64) -> Result<Self> {
+    pub(crate) fn new(length: u32, tracks: &GridTracks, default_size: u64) -> Result<Self> {
         if default_size == 0 || default_size > MAX_EMU {
             return Err(RenderError::InvalidGrid);
         }
@@ -76,24 +77,33 @@ impl Axis {
         })
     }
 
-    pub(super) fn edge(&self, index: u32) -> u64 {
+    pub(crate) fn edge(&self, index: u32) -> u64 {
         let i = self.runs.partition_point(|run| run.end <= index);
         self.runs.get(i).map_or(self.extent, |run| {
             run.offset + u64::from(index.saturating_sub(run.first)) * run.size
         })
     }
 
-    fn ordinal(&self, coordinate: f64) -> u32 {
-        let i = self
-            .runs
-            .partition_point(|run| run.end_emu as f64 <= coordinate);
+    pub(crate) fn through(&self, coordinate: u64) -> u32 {
+        let i = self.runs.partition_point(|run| run.end_emu <= coordinate);
         self.runs.get(i).map_or(self.count, |run| {
-            run.ordinal + ((coordinate as u64 - run.offset) / run.size) as u32
+            run.ordinal + ((coordinate - run.offset) / run.size) as u32
+        })
+    }
+
+    fn ordinal(&self, coordinate: f64) -> u32 {
+        self.through(coordinate as u64)
+    }
+
+    pub(crate) fn before(&self, index: u32) -> u32 {
+        let i = self.runs.partition_point(|run| run.end <= index);
+        self.runs.get(i).map_or(self.count, |run| {
+            run.ordinal + index.saturating_sub(run.first)
         })
     }
 
     // Ordinals skip whole hidden ranges, including when prefetching in reverse.
-    pub(super) fn index(&self, ordinal: u32) -> u32 {
+    pub(crate) fn index(&self, ordinal: u32) -> u32 {
         let i = self.runs.partition_point(|run| run.ordinal <= ordinal);
         let run = self.runs[i - 1];
         run.first + (ordinal - run.ordinal)
@@ -107,13 +117,7 @@ impl Axis {
     }
 
     pub(super) fn window(&self, interval: Range<f64>, domain: Range<u32>) -> Window {
-        let at = |index| {
-            let i = self.runs.partition_point(|run| run.end <= index);
-            self.runs.get(i).map_or(self.count, |run| {
-                run.ordinal + index.saturating_sub(run.first)
-            })
-        };
-        let domain = at(domain.start)..at(domain.end);
+        let domain = self.before(domain.start)..self.before(domain.end);
         let first = self.ordinal(interval.start).clamp(domain.start, domain.end);
         let end = self
             .ordinal(interval.end.next_down())

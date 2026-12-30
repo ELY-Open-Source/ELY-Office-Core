@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::ops::Range;
 use std::sync::Arc;
 
 use super::{Cell, CellLayout, Data, Table, TableError, TableLayout, widths::reserve_widths};
@@ -76,6 +77,58 @@ impl Resize {
         }
     }
 
+    fn print(self, table: &Table, next: &mut Table) -> Result<(), TableError> {
+        let Some(old) = table.print.as_deref() else {
+            return Ok(());
+        };
+        let mut settings = old.clone();
+        let (length, new_length, repeat, breaks) = match self.axis {
+            Axis::Row => (
+                table.rows,
+                next.rows,
+                &mut settings.repeat_rows,
+                &mut settings.row_breaks,
+            ),
+            Axis::Column => (
+                table.columns,
+                next.columns,
+                &mut settings.repeat_columns,
+                &mut settings.column_breaks,
+            ),
+        };
+        let project = |range: &Range<u32>| {
+            self.interval(range.start, range.end - range.start)
+                .map(|(start, count)| start..start + count)
+        };
+        settings.areas.retain_mut(|area| {
+            let range = match self.axis {
+                Axis::Row => &mut area.rows,
+                Axis::Column => &mut area.columns,
+            };
+            if range.start == 0 && range.end == length {
+                range.end = new_length;
+            } else if let Some(span) = project(range) {
+                *range = span;
+            } else {
+                return false;
+            }
+            true
+        });
+        // Losing the final selected area must never expand output to the whole sheet.
+        if !old.areas.is_empty() && settings.areas.is_empty() {
+            settings.print = false;
+        }
+        *repeat = repeat.as_ref().and_then(project);
+        breaks.retain_mut(|position| {
+            let Some((first, _)) = self.interval(*position, 1) else {
+                return false;
+            };
+            *position = first;
+            first > 0
+        });
+        next.set_print_settings(settings)
+    }
+
     fn layout(
         self,
         table: &Table,
@@ -146,6 +199,7 @@ impl Table {
         }
         let (rows, columns) = edit.dimensions(self)?;
         let mut next = Self::new(rows, columns)?;
+        edit.print(self, &mut next)?;
         if let Some(layout) = self.document_layout() {
             let projected = edit.layout(self, layout, columns)?;
             if projected != TableLayout::default() {

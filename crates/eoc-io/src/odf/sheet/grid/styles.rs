@@ -78,7 +78,7 @@ impl<'a, 'i> Catalog<'a, 'i> {
         result
     }
 
-    fn property(
+    pub(super) fn property(
         &self,
         family: &str,
         name: Option<&str>,
@@ -127,7 +127,7 @@ impl<'a, 'i> Catalog<'a, 'i> {
         }
     }
 
-    fn lookup<T>(
+    pub(super) fn lookup<T>(
         &self,
         family: &str,
         name: Option<&str>,
@@ -403,6 +403,32 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
         self.create(family, base, changes, default_run, None, None)
     }
 
+    pub(super) fn page_break(
+        &mut self,
+        family: &'static str,
+        base: Option<&str>,
+        before: Option<bool>,
+        reset_after: bool,
+    ) -> Result<String> {
+        let mut changes = Vec::new();
+        if let Some(page) = before {
+            changes.push((
+                FO,
+                "break-before",
+                Some(if page { "page" } else { "auto" }.to_owned()),
+            ));
+        }
+        if reset_after {
+            changes.push((FO, "break-after", Some("auto".to_owned())));
+        }
+        let inherited = base.is_some_and(|name| name.starts_with(DEFAULT_RUN));
+        self.create(family, base, changes, inherited, None, None)
+    }
+
+    pub(super) fn print_master(&mut self, base: Option<&str>, name: String) -> Result<String> {
+        self.create(SHEET, base, Vec::new(), false, Some(name), None)
+    }
+
     fn format(&mut self, code: &str) -> Result<String> {
         if let Some(name) = self.formats.get(code) {
             return Ok(name.clone());
@@ -513,6 +539,11 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
                 break name;
             }
         };
+        let reference = if family == SHEET {
+            "master-page-name"
+        } else {
+            "data-style-name"
+        };
         let previous = base.and_then(|s| self.catalog.automatic.get(&(family, s)));
         let xml = if let Some(previous) = previous {
             let node = previous.ok_or(Error::Unrepresentable)?;
@@ -525,7 +556,7 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
             let mut patch = Edits::default();
             attr(node, STYLE, "name", Some(&name), &mut patch)?;
             if let Some(data) = &key.4 {
-                attr(node, STYLE, "data-style-name", Some(data), &mut patch)?;
+                attr(node, STYLE, reference, Some(data), &mut patch)?;
             }
             let mut tail = String::new();
             if let Some(maps) = maps {
@@ -573,7 +604,7 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
             let data = key
                 .4
                 .as_ref()
-                .map(|s| format!(r#" style:data-style-name="{s}""#))
+                .map(|s| format!(r#" style:{reference}="{s}""#))
                 .unwrap_or_default();
             format!(
                 r#"<style:style xmlns:style="{STYLE}" style:name="{name}" style:family="{family}"{parent}{data}>{props}{maps}</style:style>"#

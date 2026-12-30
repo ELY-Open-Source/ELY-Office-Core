@@ -1,4 +1,4 @@
-use std::ops::{Index, RangeInclusive};
+use std::ops::{Index, Range, RangeInclusive};
 use std::sync::Arc;
 
 use perennial::ordmap::DiffItem;
@@ -247,19 +247,51 @@ impl Table {
             .map(|&(_, key)| key)
     }
 
+    /// Allocated anchors in row-major order, including styled blanks and merged cells.
+    pub fn cells_in(
+        &self,
+        rows: Range<u32>,
+        columns: Range<u32>,
+    ) -> impl Iterator<Item = ((u32, u32), &Cell)> {
+        let first = rows.start / BLOCK_ROWS;
+        let last = (rows.end.saturating_sub(1) / BLOCK_ROWS).max(first);
+        self.cells
+            .blocks
+            .range(first..=last)
+            .flat_map(move |(&index, block)| {
+                let base = index * BLOCK_ROWS;
+                let start = rows.start.max(base);
+                let end = rows.end.min(base.saturating_add(BLOCK_ROWS));
+                // Probe rows of a dense block independently so narrow pages skip unrelated columns.
+                let by_row = block.len() > BLOCK_ROWS as usize;
+                let count = if columns.is_empty() || start >= end {
+                    0
+                } else if by_row {
+                    end - start
+                } else {
+                    1
+                };
+                let (left, right) = (columns.start, columns.end);
+                (0..count).flat_map(move |offset| {
+                    let row = start + offset;
+                    let bottom = if by_row { row } else { end - 1 };
+                    block
+                        .range((row, left)..(bottom, right))
+                        .filter_map(move |(&key, value)| {
+                            (left <= key.1 && key.1 < right).then_some((key, &value.cell))
+                        })
+                })
+            })
+    }
+
     pub fn occupied(
         &self,
-        rows: std::ops::Range<u32>,
-        columns: std::ops::Range<u32>,
+        rows: Range<u32>,
+        columns: Range<u32>,
     ) -> impl Iterator<Item = (u32, u32)> {
-        let end = rows.end.saturating_sub(1).max(rows.start);
-        self.cells
-            .range((rows.start, 0)..=(end, u32::MAX))
-            .filter_map(move |(&(row, column), _)| {
-                (row < rows.end
-                    && columns.contains(&column)
-                    && self.cell_kind(row, column) != CellKind::Blank)
-                    .then_some((row, column))
+        self.cells_in(rows, columns)
+            .filter_map(move |((row, column), _)| {
+                (self.cell_kind(row, column) != CellKind::Blank).then_some((row, column))
             })
     }
 

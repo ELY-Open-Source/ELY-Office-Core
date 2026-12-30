@@ -11,7 +11,9 @@ use crate::{DocumentApp, Error, FileFormat, Input, Package, Parts, Result, opc, 
 pub(super) fn read(package: &Package, model: &Model) -> Result<Vec<Sheet>> {
     let before = package.base.model();
     let (original, limit) = match package.input {
-        Input::Import(crate::ImportFormat::Xls) => {
+        Input::Import(
+            crate::ImportFormat::Xls | crate::ImportFormat::Csv | crate::ImportFormat::Tsv,
+        ) => {
             return planned(before, model, 31);
         }
         Input::Document(FileFormat::Xlsx(_)) | Input::Template(FileFormat::Xlsx(_)) => {

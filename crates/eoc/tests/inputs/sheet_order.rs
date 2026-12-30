@@ -30,8 +30,14 @@ pub(super) fn copy_edit_delete(bytes: &[u8], format: FileFormat) -> Result<(Vec<
     let copy = copied.model().order()[0];
     assert_eq!(copied.model().order()[1], front);
     assert_eq!(copied.model().copy_source(copy), Some(front));
-    assert_eq!(copied.model().object(front)?, &object(Table, ORIGINAL)?);
-    assert_eq!(copied.model().object(copy)?, &object(Table, REVISED)?);
+    assert_eq!(
+        copied.model().object(front)?,
+        &fixture_sheet(format, ORIGINAL)?
+    );
+    assert_eq!(
+        copied.model().object(copy)?,
+        &fixture_sheet(format, REVISED)?
+    );
     let expanded = session.encode(&copied, SaveTarget::NewFile)?;
     reopen(&expanded, format, &copied)?;
     let deleted = doc.edit(copied.version(), |tx| tx.remove(front).map(drop))?;

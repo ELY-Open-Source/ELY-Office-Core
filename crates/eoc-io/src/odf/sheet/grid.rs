@@ -19,6 +19,8 @@ use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, Parts, Result};
 mod emit;
 pub(super) mod merge;
 mod numbers;
+mod print;
+pub(super) use print::addresses as print_addresses;
 mod read;
 mod settings;
 pub(super) mod styles;
@@ -58,6 +60,7 @@ const COLUMN_AXIS: Axis = Axis {
 #[derive(Default)]
 pub(in crate::odf) struct Reader<'a, 'i> {
     pub(super) catalog: styles::Catalog<'a, 'i>,
+    pages: print::Pages<'a, 'i>,
     views: BTreeMap<String, settings::View>,
     system: Option<eoc_table::format::DateSystem>,
 }
@@ -70,6 +73,7 @@ impl<'a, 'i> Reader<'a, 'i> {
     ) -> Result<Self> {
         Ok(Self {
             catalog: styles::Catalog::new(root, styles),
+            pages: print::Pages::new(styles)?,
             views: settings::read(parts)?,
             system: Some(super::dates::epoch(root)?),
         })
@@ -77,6 +81,33 @@ impl<'a, 'i> Reader<'a, 'i> {
 
     pub(super) fn epoch(&self) -> eoc_table::format::DateSystem {
         self.system.unwrap_or(eoc_table::format::DateSystem::ODF)
+    }
+
+    pub(super) fn read_print(
+        &self,
+        sheet: Node<'_, '_>,
+        id: eoc_model::ObjectId,
+        model: &mut Model,
+        remaining: &mut usize,
+    ) -> Result<()> {
+        let (value, unknown) = print::read(self, sheet, id, remaining)?;
+        if value != eoc_model::SheetPrintSettings::default() {
+            let Object::Table(table) = model.object(id)? else {
+                return Err(Error::InvalidPackage);
+            };
+            let mut table = table.clone();
+            table
+                .set_print_settings(value)
+                .map_err(|_| Error::InvalidPackage)?;
+            model.replace(id, Object::Table(table))?;
+        }
+        if unknown {
+            model.report(
+                eoc_model::DiagnosticKind::UnknownLayoutOption,
+                eoc_model::Location::Object(id),
+            )?;
+        }
+        Ok(())
     }
 
     pub(super) fn apply(
@@ -261,6 +292,7 @@ fn save(before: Option<&Model>, model: &Model, out: &mut Parts) -> Result<()> {
     }
     conditional.save(out, &version)?;
     settings::write(before, model, out, &version, views)?;
+    print::save(before, model, out, &mut changed)?;
     if !changed.is_empty() {
         verify(model, out, &version, &changed, before.is_some())?;
     }
@@ -301,6 +333,10 @@ fn verify(
             .unwrap_or_default();
         let written = rulebook.rules(node, model, id, &mut remaining)?;
         rules::verify(&table.annotations().rules, &written, true)?;
+        let (printed, _) = print::read(&reader, node, id, &mut remaining)?;
+        if !printed.equivalent(table.print_settings()) {
+            return Err(Error::Unrepresentable);
+        }
         let actual = read::load(node, &reader.catalog, view, &mut remaining)?;
         if !emit::equivalent(node, table.grid().unwrap_or(&empty), &actual)? {
             return Err(Error::Unrepresentable);

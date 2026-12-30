@@ -198,6 +198,7 @@ fn bindings(
         .map(|(tab, &id)| (tab.name.to_uppercase(), id))
         .collect();
     let reordered = before.order() != after.order();
+    sheet::print_names::verify(after, tree.root_element())?;
     let mut scopes = BTreeSet::new();
     if let Some(list) = sheet::child(tree.root_element(), "definedNames")? {
         for item in sheet::children(list, "definedName") {
@@ -213,6 +214,9 @@ fn bindings(
                 })
                 .transpose()?;
             let name = sheet::decode_name(item.attribute("name").ok_or(Error::InvalidXml)?)?;
+            if sheet::print_names::owned(after, scope, &name) {
+                continue;
+            }
             let entry = after
                 .defined_name(scope, &name)
                 .ok_or(Error::Unrepresentable)?;

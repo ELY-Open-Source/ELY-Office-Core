@@ -4,6 +4,7 @@ pub mod chart;
 mod clean;
 mod conversion;
 mod deck;
+pub mod delimited;
 mod encryption;
 mod external;
 mod format;
@@ -61,6 +62,7 @@ pub enum Error {
     SourceChanged,
     SourceLockPoisoned,
     InvalidRange,
+    InvalidTextCell { row: u32, column: u32 },
     StaleLoad,
     Incomplete,
     Io(std::io::ErrorKind),

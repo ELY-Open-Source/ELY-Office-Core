@@ -20,30 +20,41 @@ fn check_sheet(
     path: &str,
     parts: &Parts,
     fixed: bool,
+    keep_printer: bool,
     before: &Model,
     id: eoc_model::ObjectId,
 ) -> Result<bool> {
+    let doc = parse(book.xml(path)?)?;
+    let sheet = root(&doc, book.class.sheet(), "worksheet")?;
+    let page = child(sheet, "pageSetup")?;
+    let printer = page.and_then(|node| node.attribute((book.class.rel(), "id")));
     let rels = relationship::path(path);
     if parts.contains(&rels) {
         let links = parse(parts.text(&rels)?)?;
-        if !fixed
+        if (!fixed && printer.is_none())
             || links
                 .root_element()
                 .children()
                 .filter(Node::is_element)
                 .any(|link| {
+                    let kind = link
+                        .attribute("Type")
+                        .and_then(|s| s.strip_prefix(book.class.rel()));
                     !link.has_tag_name((relationship::NS, "Relationship"))
-                        || link
-                            .attribute("Type")
-                            .and_then(|s| s.strip_prefix(book.class.rel()))
-                            != Some("/image")
+                        || match kind {
+                            Some("/image") => !fixed,
+                            Some("/printerSettings") => {
+                                !keep_printer
+                                    || printer.is_none()
+                                    || link.attribute("Id") != printer
+                            }
+                            _ => true,
+                        }
                 })
         {
             return Err(Error::Unrepresentable);
         }
     }
-    let doc = parse(book.xml(path)?)?;
-    let sheet = root(&doc, book.class.sheet(), "worksheet")?;
     let mut sections = super::annotations::sections(before, id, sheet)?;
     if let Some(node) = child(sheet, "autoFilter")? {
         let current = eoc_table::workbook::table(before, id)?
@@ -107,6 +118,20 @@ fn check_sheet(
         {
             return Err(Error::Unrepresentable);
         }
+        let brk = n.has_tag_name((book.class.sheet(), "brk"));
+        if brk
+            && n.parent_element().is_none_or(|p| {
+                p.parent() != Some(sheet)
+                    || !matches!(p.tag_name().name(), "rowBreaks" | "colBreaks")
+            })
+        {
+            return Err(Error::Unrepresentable);
+        }
+        if matches!(n.tag_name().name(), "pageSetup" | "rowBreaks" | "colBreaks")
+            && n.parent() != Some(sheet)
+        {
+            return Err(Error::Unrepresentable);
+        }
         if n.tag_name().namespace() != Some(book.class.sheet())
             || !matches!(
                 n.tag_name().name(),
@@ -133,13 +158,25 @@ fn check_sheet(
                     | "is"
                     | "t"
                     | "pageMargins"
+                    | "pageSetup"
+                    | "rowBreaks"
+                    | "colBreaks"
+                    | "brk"
                     | "printOptions"
             )
             || n.attributes().any(|a| {
+                if keep_printer
+                    && Some(n) == page
+                    && a.name() == "id"
+                    && a.namespace() == Some(book.class.rel())
+                {
+                    return false;
+                }
                 !matches!(
                     a.namespace(),
                     None | Some("http://www.w3.org/XML/1998/namespace")
-                ) || matches!(a.name(), "id" | "codeName" | "cm" | "vm")
+                ) || matches!(a.name(), "codeName" | "cm" | "vm")
+                    || a.name() == "id" && (!brk || a.namespace().is_some())
             })
         {
             return Err(Error::Unrepresentable);
@@ -429,6 +466,11 @@ pub(super) fn rewrite(
         return Err(Error::Unrepresentable);
     }
     let existing: BTreeSet<_> = after.order().iter().copied().collect();
+    let copied: BTreeSet<_> = after
+        .order()
+        .iter()
+        .filter_map(|&id| after.copy_source(id))
+        .collect();
     let unchanged = order::unchanged_positions(before, after)?;
     let input = out.clone();
     let rel_path = relationship::path(book.main);
@@ -498,6 +540,7 @@ pub(super) fn rewrite(
             path,
             &input,
             unchanged.contains(&index),
+            existing.contains(&before.order()[index]) && !copied.contains(&before.order()[index]),
             before,
             before.order()[index],
         )?;

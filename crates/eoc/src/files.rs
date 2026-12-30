@@ -109,6 +109,11 @@ impl<'a> Session<'a> {
         eoc_io::chart::write_embedded(book, snapshot, id, relation)
     }
 
+    pub fn import_delimited(&mut self, preview: crate::delimited::Preview) -> Result<DocumentId> {
+        let (package, document) = preview.open()?;
+        Ok(self.attach(document, None, Some(package))?)
+    }
+
     pub fn open_bytes(&mut self, data: &[u8]) -> Result<DocumentId> {
         let (package, document) = Package::open(data)?;
         Ok(self.attach(document, None, Some(package))?)
