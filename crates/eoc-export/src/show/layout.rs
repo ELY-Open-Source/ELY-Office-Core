@@ -1,14 +1,18 @@
 use super::*;
-use eoc_model::EMU_PER_PT;
+use eoc_model::{EMU_PER_PT, PaperPlaceholder, PlaceholderKind, SlidePaper};
 use eoc_text::Paragraph;
 use std::collections::VecDeque;
 
 const MAX_SIDE: u64 = (14_400 * EMU_PER_PT) as u64;
 
+mod paper;
+pub(super) use paper::renders_slide;
+
+fn valid(value: SlideSize) -> bool {
+    (1..=MAX_SIDE).contains(&value.width_emu) && (1..=MAX_SIDE).contains(&value.height_emu)
+}
+
 pub(super) fn validate(size: SlideSize, options: &Options) -> Result<()> {
-    let valid = |value: SlideSize| {
-        (1..=MAX_SIDE).contains(&value.width_emu) && (1..=MAX_SIDE).contains(&value.height_emu)
-    };
     if !valid(size) || options.master.gap_emu > MAX_SIDE {
         return Err(Error::InvalidLayout);
     }
@@ -144,7 +148,12 @@ pub(super) struct Plan<'a> {
 }
 
 impl Plan<'_> {
-    fn lines(&mut self, source: &str, width: i64) -> Result<VecDeque<Line>> {
+    fn lines(
+        &mut self,
+        source: &str,
+        width: i64,
+        field: Option<&PaperPlaceholder>,
+    ) -> Result<VecDeque<Line>> {
         if source.is_empty() {
             return Ok(VecDeque::new());
         }
@@ -152,8 +161,16 @@ impl Plan<'_> {
         charge(self.remaining, source.len())?;
         let text: Arc<str> = source.into();
         let master = &self.options.master;
-        let settings = Paragraph::new(width, master.text.size_emu);
-        let layout = self.fonts.layout(&text, &master.text, &[], &settings)?;
+        let native = field
+            .filter(|_| master.text == TextStyle::default())
+            .map(|f| eoc_render::text_style(&master.text, &f.format));
+        let style = native.as_ref().unwrap_or(&master.text);
+        let color = field
+            .filter(|_| master.color == [0; 3])
+            .and_then(|f| f.format.color_rgb)
+            .unwrap_or(master.color);
+        let settings = Paragraph::new(width, style.size_emu);
+        let layout = self.fonts.layout(&text, style, &[], &settings)?;
         self.issues.extend(layout.issues);
         let mut lines = VecDeque::new();
         for line in layout.lines {
@@ -166,23 +183,49 @@ impl Plan<'_> {
                 line,
                 x: 0,
                 baseline: 0,
-                color: master.color,
+                color,
             });
         }
         Ok(lines)
     }
 
-    fn sheet(&mut self, index: usize, continuation: Option<SlideId>) -> Result<(Page, Area)> {
+    fn sheet(
+        &mut self,
+        model: &Model,
+        slide: SlideId,
+        index: usize,
+        continuation: Option<SlideId>,
+    ) -> Result<(Page, Area)> {
         checkpoint(self.cancelled)?;
         charge(self.remaining, size_of::<Page>())?;
         let master = &self.options.master;
         let native = self.options.mode == Mode::Slides;
-        let size = if native { self.size } else { master.paper };
+        let paper =
+            paper::source(model, slide, self.options)?.filter(|_| !self.options.override_master);
+        let size = if native {
+            self.size
+        } else if self.options.override_master || master.paper != Master::default().paper {
+            master.paper
+        } else {
+            paper
+                .and_then(|p| p.size)
+                .or(model.slide_setup().notes_size)
+                .unwrap_or(master.paper)
+        };
+        if !valid(size) {
+            return Err(Error::InvalidLayout);
+        }
         let mut page = Page {
             size,
             slides: Vec::new(),
             continuation,
-            background: if native { None } else { master.background },
+            background: if native {
+                None
+            } else {
+                master
+                    .background
+                    .or_else(|| paper.and_then(|p| p.background))
+            },
             header: Vec::new(),
             footer: Vec::new(),
             annotations: BTreeMap::new(),
@@ -201,49 +244,15 @@ impl Plan<'_> {
         area.y = top;
         area.w -= right + left;
         area.h -= bottom + top;
-        let mut footer = master.footer.clone();
-        if master.number_pages {
-            if !footer.is_empty() {
-                footer.push(' ');
-            }
-            footer.push_str(&(index + 1).to_string());
+        if area.w <= 0 || area.h <= 0 {
+            return Err(Error::InvalidLayout);
         }
-        for (header, text) in [(true, master.header.as_str()), (false, footer.as_str())] {
-            let lines = self.lines(text, area.w)?;
-            if lines.is_empty() {
-                continue;
-            }
-            let height = lines
-                .iter()
-                .try_fold(0i64, |n, l| n.checked_add(l.line.thickness))
-                .ok_or(Error::Limit)?;
-            let margin = height
-                .checked_add(master.gap_emu as i64)
-                .ok_or(Error::Limit)?;
-            if margin >= area.h {
-                return Err(Error::InvalidLayout);
-            }
-            let mut y = if header {
-                area.y
-            } else {
-                area.y + area.h - height
-            };
-            let target = if header {
-                &mut page.header
-            } else {
-                &mut page.footer
-            };
-            for mut line in lines {
-                line.x = area.x;
-                line.baseline = y + line.line.ascent;
-                y += line.line.thickness;
-                target.push(line);
-            }
-            if header {
-                area.y += margin;
-            }
-            area.h -= margin;
-        }
+        let number = if self.options.mode == Mode::Notes {
+            model.slide_number(slide)?
+        } else {
+            (index + 1) as i64
+        };
+        self.headers(&mut page, &mut area, paper, number, index + 1)?;
         Ok((page, area))
     }
 
@@ -281,7 +290,10 @@ impl Plan<'_> {
         let mut result = Vec::new();
         let mut cursor = 0;
         while cursor < selected.len() {
-            let (mut page, area) = self.sheet(result.len(), None)?;
+            let first = selected[cursor];
+            let paper = paper::source(model, first, self.options)?;
+            let (mut page, area) = self.sheet(model, first, result.len(), None)?;
+            let slots = paper::thumbnails(paper, page.size, self.options)?;
             let mut pending = Vec::new();
             for index in 0..per {
                 let Some(&slide) = selected.get(cursor) else {
@@ -291,31 +303,53 @@ impl Plan<'_> {
                     break;
                 }
                 cursor += 1;
-                let slot = area.slot(mode, index, gap)?;
-                let mut paragraphs = comments.remove(&slide).unwrap_or_default();
-                if mode == Mode::Notes {
-                    paragraphs.insert(0, model.slide_notes(slide)?);
-                }
-                let space = if !paragraphs.is_empty() {
-                    let (space, text) = slot.split(mode == Mode::Notes, gap)?;
-                    let mut lines = VecDeque::new();
-                    for paragraph in paragraphs {
-                        lines.append(&mut self.lines(paragraph, text.w)?);
-                    }
-                    Self::flow(&mut page, slide, text, &mut lines)?;
-                    if !lines.is_empty() {
-                        pending.push((slide, lines));
-                    }
-                    space
+                let entries = comments.remove(&slide).unwrap_or_default();
+                let (image, text) = if mode == Mode::Notes {
+                    paper::notes(paper, &page, area, self.options, !entries.is_empty())?
                 } else {
-                    slot
+                    let slot = if let Some(&frame) = slots.get(index) {
+                        frame
+                    } else {
+                        area.slot(mode, index, gap)?
+                    };
+                    if !renders_slide(model, slide, self.options)? {
+                        (None, slot)
+                    } else if entries.is_empty() {
+                        (Some(slot), slot)
+                    } else {
+                        let (image, text) = slot.split(false, gap)?;
+                        (Some(image), text)
+                    }
                 };
-                page.slides.push(space.place(self.size, slide)?);
+                let mut lines = VecDeque::new();
+                if mode == Mode::Notes && paper::body(paper) {
+                    let field = paper
+                        .filter(|_| !self.options.override_master)
+                        .and_then(|p| p.field(PlaceholderKind::Body));
+                    lines.append(&mut self.lines(model.slide_notes(slide)?, text.w, field)?);
+                }
+                for paragraph in entries {
+                    lines.append(&mut self.lines(paragraph, text.w, None)?);
+                }
+                Self::flow(&mut page, slide, text, &mut lines)?;
+                if !lines.is_empty() {
+                    pending.push((slide, lines));
+                }
+                if let Some(image) = image {
+                    page.slides.push(image.place(self.size, slide)?);
+                }
             }
             result.push(page);
             for (slide, mut lines) in pending {
                 while !lines.is_empty() {
-                    let (mut page, area) = self.sheet(result.len(), Some(slide))?;
+                    let (mut page, mut area) =
+                        self.sheet(model, slide, result.len(), Some(slide))?;
+                    if mode == Mode::Notes
+                        && let Some(body) =
+                            paper::frame(paper, PlaceholderKind::Body, page.size, self.options)?
+                    {
+                        area = body;
+                    }
                     let before = lines.len();
                     Self::flow(&mut page, slide, area, &mut lines)?;
                     if lines.len() == before {

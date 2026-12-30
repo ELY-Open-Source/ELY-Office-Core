@@ -27,7 +27,7 @@ pub(super) fn dimension(value: &str) -> Result<u64> {
     n.try_into().map_err(|_| Error::Unsupported)
 }
 
-fn flag(value: &str) -> Result<bool> {
+pub(super) fn flag(value: &str) -> Result<bool> {
     match value {
         "1" | "true" => Ok(true),
         "0" | "false" => Ok(false),
@@ -36,6 +36,23 @@ fn flag(value: &str) -> Result<bool> {
 }
 
 fn graphic(props: Node<'_, '_>, out: &mut BoxProperties) -> Result<()> {
+    use eoc_model::BoxWriting::*;
+    if let Some(value) = props
+        .attribute((STYLE, "writing-mode"))
+        .filter(|v| *v != "page")
+    {
+        let (mode, rtl) = match value {
+            "lr-tb" | "lr" => (Horizontal, false),
+            "rl-tb" | "rl" => (Horizontal, true),
+            "tb-rl" | "tb" => (EastAsianVertical, false),
+            "tb-lr" => (MongolianVertical, false),
+            "sideways-rl" => (Vertical, false),
+            "sideways-lr" => (Vertical270, false),
+            _ => return Err(Error::Unsupported),
+        };
+        out.writing = Some(mode);
+        out.rtl_columns = Some(rtl);
+    }
     for (margin, name) in out.margins.iter_mut().zip([
         "padding-top",
         "padding-right",
@@ -230,10 +247,30 @@ impl<'a, 'i> Styles<'a, 'i> {
                 value.paragraph.flow = flow;
                 value.paragraph.alignment = properties::alignment(n).or(value.paragraph.alignment);
             } else if n.has_tag_name((STYLE, "text-properties")) {
-                let (mut format, known) = properties::checked_text(n)?;
+                let (mut format, known) = properties::checked_text(n, true)?;
                 removable &= known;
-                if let Some(name) = self.fonts.uniform(n) {
+                let named = |key: &str, raw: (&str, &str)| {
+                    if let Some(name) = n.attribute((STYLE, key)) {
+                        self.fonts.face(name)
+                    } else {
+                        n.attribute(raw).and_then(text::family)
+                    }
+                    .filter(|s| !s.trim().is_empty())
+                };
+                if let Some(name) = named("font-name", (FO, "font-family")) {
                     format.font_family = Some(name.to_owned());
+                }
+                for (suffix, slot) in [
+                    ("asian", &mut value.paragraph.east_asian),
+                    ("complex", &mut value.paragraph.complex),
+                ] {
+                    if let Some(face) = named(
+                        &format!("font-name-{suffix}"),
+                        (STYLE, &format!("font-family-{suffix}")),
+                    ) {
+                        *slot = (Some(face) != format.font_family.as_deref() || slot.is_some())
+                            .then(|| BoxFont::Named(face.to_owned()));
+                    }
                 }
                 value.paragraph.format.overlay(&format);
             } else {
@@ -325,6 +362,7 @@ impl<'a, 'i> Styles<'a, 'i> {
             let mut paragraph = self.direct(p, "paragraph", &mut protected)?;
             paragraph.flow.numbering = lists.read(p)?;
             let first = formats.len();
+            let first_script = design.theme_runs.len();
             let line = text::decode(p, MAX_EXPANDED_BYTES, |node, _, _, bytes| {
                 if bytes.is_empty() {
                     return Ok(());
@@ -335,8 +373,21 @@ impl<'a, 'i> Styles<'a, 'i> {
                     .filter(|n| n.has_tag_name((TEXT, "span")))
                     .collect::<Vec<_>>();
                 let mut format = Format::default();
+                let (mut east_asian, mut complex) = (None, None);
                 for span in spans.into_iter().rev() {
-                    format.overlay(&self.direct(span, "text", &mut protected)?.format);
+                    let properties = self.direct(span, "text", &mut protected)?;
+                    format.overlay(&properties.format);
+                    east_asian = properties.east_asian.or(east_asian);
+                    complex = properties.complex.or(complex);
+                }
+                if east_asian.is_some() || complex.is_some() {
+                    design.theme_runs.push(BoxThemeRun {
+                        bytes: offset + bytes.start..offset + bytes.end,
+                        font: None,
+                        color: None,
+                        east_asian,
+                        complex,
+                    });
                 }
                 if format != Format::default() {
                     formats.push(TextFormat {
@@ -355,15 +406,18 @@ impl<'a, 'i> Styles<'a, 'i> {
                     formats.pop();
                 }
             }
-            for i in 0..=line.matches('\n').count() {
-                if i != 0 {
-                    paragraph.flow.numbering = None;
+            if design.theme_runs.len() > first_script
+                && let Some(last) = design.theme_runs.last_mut()
+            {
+                last.bytes.end = last.bytes.end.min(offset);
+                if last.bytes.is_empty() {
+                    design.theme_runs.pop();
                 }
-                if paragraph != BoxParagraph::default() {
-                    design.paragraphs.insert(index, paragraph.clone());
-                }
-                index = index.checked_add(1).ok_or(Error::Limit)?;
             }
+            if paragraph != BoxParagraph::default() {
+                design.paragraphs.insert(index, paragraph);
+            }
+            index = next_paragraph(index, &line, &mut design.soft_breaks)?;
             offset += 1;
         }
         Ok((design, formats, protected))

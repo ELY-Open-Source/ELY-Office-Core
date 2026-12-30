@@ -12,6 +12,7 @@ mod geometry;
 mod layers;
 mod locks;
 
+pub(super) use geometry::scale_local_by;
 pub use geometry::{SlideGeometry, SlideRect};
 
 type Result<T> = std::result::Result<T, ModelError>;

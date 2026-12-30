@@ -1,4 +1,8 @@
-use eoc_model::{Capability, Drawing, Object, Shape};
+use eoc_model::{
+    Capability, Drawing, Object, PaperPlaceholder,
+    PlaceholderKind::{Body, SlideImage},
+    Shape, SlidePaper, SlideRect, SlideSetup, SlideSize,
+};
 
 use super::*;
 use crate::{FileFormat, Input, OdfVersion, Package, odf, slides, textbox};
@@ -158,6 +162,166 @@ fn one_blank_slide_keeps_the_standard_parts() -> Result<()> {
     assert!(parts.names().eq(blank.names()));
     for name in blank.names() {
         assert_eq!(parts.bytes(name)?, blank.bytes(name)?);
+    }
+    Ok(())
+}
+
+const NOTES_SIZE: SlideSize = SlideSize {
+    width_emu: 7_010_003,
+    height_emu: 10_202_005,
+};
+
+fn notes_master() -> SlidePaper {
+    let slot = |x, y, w, h| PaperPlaceholder {
+        frame: Some(SlideRect {
+            left_emu: x,
+            top_emu: y,
+            width_emu: w,
+            height_emu: h,
+        }),
+        ..Default::default()
+    };
+    SlidePaper {
+        fields: [
+            (SlideImage, slot(300_001, 700_002, 6_000_003, 3_000_004)),
+            (Body, slot(450_005, 4_800_006, 5_500_007, 4_900_008)),
+        ]
+        .into(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn custom_notes_frames_follow_reordered_pages_even_when_one_override_has_no_text() -> Result<()> {
+    let mut model = Model::default();
+    let a = model.begin_slide()?;
+    let b = model.begin_slide()?;
+    let c = model.begin_slide()?;
+    model.set_slide_setup(SlideSetup {
+        first_number: 13,
+        notes_size: Some(NOTES_SIZE),
+    })?;
+    model.record_paper_masters(notes_master(), SlidePaper::default())?;
+    let mut image = notes_master();
+    image
+        .fields
+        .get_mut(&SlideImage)
+        .unwrap()
+        .frame
+        .as_mut()
+        .unwrap()
+        .left_emu = 100_023;
+    let mut body = notes_master();
+    body.fields
+        .get_mut(&Body)
+        .unwrap()
+        .frame
+        .as_mut()
+        .unwrap()
+        .width_emu = 4_000_021;
+    model.record_notes_layout(a, image.into())?;
+    model.record_notes_layout(b, body.into())?;
+    model.set_slide_notes(b, "EOC".into())?;
+    model.set_slide_notes(c, "2026".into())?;
+    model.move_slide(c, 0)?;
+    for class in [Conformance::Strict, Conformance::Transitional] {
+        let parts = build(&model, class)?;
+        let book = Opc::open(&parts)?;
+        let master = book
+            .single_related(book.main, "notesMaster")?
+            .ok_or(Error::InvalidPackage)?;
+        let slides = slides::paths(&book)?;
+        for (path, count) in slides.iter().zip([0, 1, 1]) {
+            let notes = book
+                .single_related(path, "notesSlide")?
+                .ok_or(Error::InvalidPackage)?;
+            assert_eq!(
+                book.single_related(&notes, "notesMaster")?.as_ref(),
+                Some(&master)
+            );
+            assert_eq!(book.single_related(&notes, "slide")?.as_ref(), Some(path));
+            let xml = parse(book.xml(&notes)?)?;
+            assert_eq!(
+                xml.descendants()
+                    .filter(|n| n.has_tag_name((class.drawing(), "xfrm")))
+                    .count(),
+                count
+            );
+        }
+        let (package, doc) = Package::open(&parts.encode()?)?;
+        let snapshot = doc.snapshot()?;
+        let loaded = snapshot.model();
+        assert_eq!(loaded.slide_setup(), model.slide_setup());
+        assert_eq!(loaded.notes_master(), model.notes_master());
+        assert_eq!(loaded.slides().len(), 3);
+        for (&source, &page) in model.slides().iter().zip(loaded.slides()) {
+            assert_eq!(loaded.notes_layout(page)?, model.notes_layout(source)?);
+            assert_eq!(loaded.slide_notes(page)?, model.slide_notes(source)?);
+        }
+        let selection = [loaded.slides()[2], loaded.slides()[1]];
+        let plan = package.plan_slide_range(
+            &snapshot,
+            &selection,
+            FileFormat::Pptx(class),
+            Default::default(),
+        )?;
+        assert!(plan.dependencies().is_empty());
+        let selected = Package::open(&plan.encode()?)?.1.snapshot()?;
+        let result = selected.model();
+        assert_eq!(result.slide_setup(), model.slide_setup());
+        assert_eq!(result.notes_master(), model.notes_master());
+        assert_eq!(result.slides().len(), selection.len());
+        for (source, &page) in selection.into_iter().zip(result.slides()) {
+            assert_eq!(result.notes_layout(page)?, loaded.notes_layout(source)?);
+            assert_eq!(result.slide_notes(page)?, "");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn notes_master_without_any_notes_text_survives_both_classes() -> Result<()> {
+    let mut model = Model::default();
+    model.begin_slide()?;
+    let mut paper = notes_master();
+    paper.size = Some(NOTES_SIZE);
+    model.record_paper_masters(paper, SlidePaper::default())?;
+    for class in [Conformance::Strict, Conformance::Transitional] {
+        let parts = build(&model, class)?;
+        let book = Opc::open(&parts)?;
+        assert!(book.single_related(book.main, "notesMaster")?.is_some());
+        assert!(book.single_related(&path(1), "notesSlide")?.is_none());
+        let snapshot = Package::open(&parts.encode()?)?.1.snapshot()?;
+        let loaded = snapshot.model();
+        let page = loaded.slides()[0];
+        assert_eq!(loaded.slide_setup().notes_size, Some(NOTES_SIZE));
+        assert_eq!(loaded.notes_master(), &notes_master());
+        assert_eq!(loaded.notes_layout(page)?, loaded.notes_master());
+        assert_eq!(loaded.slide_notes(page)?, "");
+    }
+    Ok(())
+}
+
+#[test]
+fn incompatible_notes_paper_sizes_and_unsupported_fields_are_refused() -> Result<()> {
+    let mut model = Model::default();
+    let page = model.begin_slide()?;
+    model.set_slide_setup(SlideSetup {
+        first_number: 1,
+        notes_size: Some(NOTES_SIZE),
+    })?;
+    for class in [Conformance::Strict, Conformance::Transitional] {
+        let mut paper = notes_master();
+        paper.size = Some(SlideSize {
+            width_emu: 6_000_001,
+            ..NOTES_SIZE
+        });
+        model.record_notes_layout(page, paper.into())?;
+        assert!(matches!(build(&model, class), Err(Error::Unrepresentable)));
+        let mut paper = notes_master();
+        paper.fields.get_mut(&Body).unwrap().visibility = Some(false);
+        model.record_notes_layout(page, paper.into())?;
+        assert!(matches!(build(&model, class), Err(Error::Unrepresentable)));
     }
     Ok(())
 }

@@ -2,16 +2,23 @@ use std::collections::btree_map::Entry;
 
 use super::*;
 use eoc_model::{
-    DrawingStyle, Fill, MediaKind, Object, Shape, SlideGeometry, SlideObjectLayer, TextFormat,
-    VectorPath,
+    DrawingStyle, Fill, MediaKind, Object, ResolvedBox, Shape, SlideGeometry, SlideObjectLayer,
+    TextFormat, VectorPath,
 };
-use eoc_render::{Rotation, layout_slide_text};
+use eoc_render::{Rotation, SlideTextLine, layout_slide_text};
 use eoc_text::{FontId, FontIssueKind};
 
 pub(crate) struct Scene {
     pub background: Option<Fill>,
+    pub fields: Vec<Field>,
     pub roots: Vec<Root>,
     pub items: Vec<Item>,
+}
+
+pub(crate) struct Field {
+    pub bounds: SlideRect,
+    pub content: ResolvedBox,
+    pub lines: Vec<Row>,
 }
 
 pub(crate) enum Root {
@@ -35,11 +42,12 @@ pub(crate) enum Ink {
     Connector([[f64; 2]; 2]),
     Picture,
     Structured(Box<structured::Structured>),
-    Text { rotation: i32, lines: Vec<Row> },
+    Text { lines: Vec<Row> },
 }
 
 pub(crate) struct Row {
     pub data: Line,
+    pub rotation: i32,
     pub formats: Arc<[TextFormat]>,
 }
 
@@ -135,27 +143,19 @@ fn issues_for(
 }
 
 fn text(
-    model: &Model,
-    id: ObjectId,
-    item: &mut Item,
+    content: &ResolvedBox,
+    bounds: &mut SlideRect,
+    (unsupported, overflow): (Error, Error),
     fonts: &mut Fonts,
     issues: &mut Vec<FontIssue>,
     remaining: &mut usize,
     cancelled: &mut dyn FnMut() -> bool,
-) -> Result<()> {
-    let mut content = model.effective_box(id)?;
-    if item.style.fill.is_none() {
-        item.style.fill = content.style.fill.take();
-    }
+) -> Result<Vec<Row>> {
     if content.text().is_empty() {
-        item.ink = Ink::Text {
-            rotation: content.rotation,
-            lines: Vec::new(),
-        };
-        return Ok(());
+        return Ok(Vec::new());
     }
-    if content.width != item.bounds.width_emu || content.height != item.bounds.height_emu {
-        return Err(Error::UnsupportedObject(id));
+    if content.width != bounds.width_emu || content.height != bounds.height_emu {
+        return Err(unsupported);
     }
     charge(remaining, content.text().len())?;
     let mut counters = BTreeMap::new();
@@ -165,7 +165,7 @@ fn text(
             checkpoint(cancelled)?;
         }
         if p.formats.iter().any(|r| r.format.hidden == Some(true)) {
-            return Err(Error::UnsupportedObject(id));
+            return Err(unsupported);
         }
         let label = if let Some(list) = &p.flow.numbering {
             let counts = counters.entry((&list.instance, &list.levels)).or_default();
@@ -181,26 +181,26 @@ fn text(
             Arc::<str>::from(label),
         ));
     }
-    let layout = layout_slide_text(fonts, &content)?;
+    let layout = layout_slide_text(fonts, content)?;
     if layout.overflow.is_some() {
-        return Err(Error::TextOverflow(id));
+        return Err(overflow);
     }
-    item.bounds.width_emu = layout.width;
-    item.bounds.height_emu = layout.height;
+    bounds.width_emu = layout.width;
+    bounds.height_emu = layout.height;
     let mut checked = BTreeMap::new();
     let mut lines = Vec::new();
-    for (i, row) in layout.lines.into_iter().enumerate() {
+    let positioned = SlideTextLine::positioned(layout, content)?;
+    for (i, row) in positioned.into_iter().enumerate() {
         if i.is_multiple_of(128) {
             checkpoint(cancelled)?;
         }
         let p = &content.paragraphs[row.paragraph];
         let (text, formats, label) = &parts[row.paragraph];
-        let line = row.payload.line;
+        let line = row.line;
         layout::check_line(&line, remaining)?;
         let x = row.x;
         let baseline = row.y.checked_add(line.ascent).ok_or(Error::Limit)?;
-        if let Some(line) = row.payload.label {
-            layout::check_line(&line, remaining)?;
+        if row.label {
             let color = p
                 .flow
                 .numbering
@@ -216,8 +216,10 @@ fn text(
                     baseline,
                     color,
                 },
+                rotation: row.rotation,
                 formats: Arc::default(),
             });
+            continue;
         }
         let row = Row {
             data: Line {
@@ -227,6 +229,7 @@ fn text(
                 baseline,
                 color: [0; 3],
             },
+            rotation: row.rotation,
             formats: formats.clone(),
         };
         issues_for(fonts, p.bytes.start, &row, issues, &mut checked)?;
@@ -234,15 +237,11 @@ fn text(
     }
     if lines
         .iter()
-        .any(|r| !fits_text(&r.data, item.bounds, content.rotation))
+        .any(|r| !fits_text(&r.data, *bounds, r.rotation))
     {
-        return Err(Error::TextOverflow(id));
+        return Err(overflow);
     }
-    item.ink = Ink::Text {
-        rotation: content.rotation,
-        lines,
-    };
-    Ok(())
+    Ok(lines)
 }
 
 pub(super) fn read(
@@ -264,6 +263,49 @@ pub(super) fn read(
         _ => {}
     }
     let size = model.slide_size().ok_or(Error::MissingSize)?;
+    let mut fields = Vec::new();
+    for (mut bounds, content) in model.slide_fields(slide)? {
+        checkpoint(cancelled)?;
+        if content.text().is_empty() {
+            continue;
+        }
+        let unsupported = Error::UnsupportedSlide(slide);
+        charge(remaining, size_of::<Field>())?;
+        match &content.style.fill {
+            Some(Fill::Pattern { .. }) => return Err(unsupported),
+            Some(Fill::Linear { stops, .. } | Fill::Radial { stops, .. }) => {
+                charge(remaining, std::mem::size_of_val(stops.as_slice()))?;
+            }
+            _ => {}
+        }
+        let lines = text(
+            &content,
+            &mut bounds,
+            (unsupported, unsupported),
+            fonts,
+            issues,
+            remaining,
+            cancelled,
+        )?;
+        if bounds.left_emu < 0
+            || bounds.top_emu < 0
+            || bounds
+                .left_emu
+                .checked_add_unsigned(bounds.width_emu)
+                .is_none_or(|v| v > size.width_emu as i64)
+            || bounds
+                .top_emu
+                .checked_add_unsigned(bounds.height_emu)
+                .is_none_or(|v| v > size.height_emu as i64)
+        {
+            return Err(unsupported);
+        }
+        fields.push(Field {
+            bounds,
+            content,
+            lines,
+        });
+    }
     let mut items = Vec::new();
     let mut roots = Vec::new();
     let mut groups = BTreeMap::new();
@@ -278,7 +320,7 @@ pub(super) fn read(
         if matches!(model.object(id)?, Object::Table(_)) && model.slide_frame(id)?.is_none() {
             continue;
         }
-        if model.slide_object_settings(id)?.hidden {
+        if !model.slide_object_visible(id)? {
             skip = Some(layer.depth);
             continue;
         }
@@ -391,7 +433,20 @@ pub(super) fn read(
             }
             Shape::Picture(_) => item.ink = Ink::Picture,
             Shape::TextBox(_) => {
-                text(model, id, &mut item, fonts, issues, remaining, cancelled)?;
+                let mut content = model.presented_box(id)?;
+                if item.style.fill.is_none() {
+                    item.style.fill = content.style.fill.take();
+                }
+                let lines = text(
+                    &content,
+                    &mut item.bounds,
+                    (Error::UnsupportedObject(id), Error::TextOverflow(id)),
+                    fonts,
+                    issues,
+                    remaining,
+                    cancelled,
+                )?;
+                item.ink = Ink::Text { lines };
                 if layer.parent.is_some()
                     && (item.bounds.width_emu != original.width_emu
                         || item.bounds.height_emu != original.height_emu)
@@ -421,6 +476,7 @@ pub(super) fn read(
     }
     Ok(Scene {
         background,
+        fields,
         roots,
         items,
     })

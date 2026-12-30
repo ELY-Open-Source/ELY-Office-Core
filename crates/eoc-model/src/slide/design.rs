@@ -1,14 +1,17 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::{Arc, LazyLock};
 
 use crate::{
     Alignment, DrawingStyle, EditTarget, Fill, Format, Model, ModelError, Object, ObjectId,
-    ParagraphFlow, Shape, SlideId, TextFormat, Theme, ThemeColor, ThemeFont, Transaction,
+    ParagraphFlow, Shape, SlideId, SlideRect, TextFormat, Theme, ThemeColor, ThemeFont,
+    Transaction,
 };
 
+mod breaks;
 mod inheritance;
 mod layout;
+mod page;
 mod paragraphs;
 pub use layout::*;
 
@@ -45,6 +48,59 @@ pub struct SlideLayer {
     pub background: Option<SlidePaint>,
     pub text: BoxProperties,
     pub placeholders: BTreeMap<Placeholder, BoxProperties>,
+    pub placeholder_frames: BTreeMap<Placeholder, SlideRect>,
+    pub placeholder_text: BTreeMap<Placeholder, String>,
+    pub placeholder_hidden: BTreeMap<Placeholder, bool>,
+    /// Local physical palette and Latin faces. Empty entries keep the inherited definition.
+    pub theme_override: Option<Theme>,
+    pub theme_fonts: SlideFonts,
+    pub color_map: Option<SlideColorMap>,
+    pub show_master_shapes: Option<bool>,
+    pub show_master_placeholder_animations: Option<bool>,
+    pub show_date: Option<bool>,
+    pub show_footer: Option<bool>,
+    pub show_slide_number: Option<bool>,
+    pub show_header: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SlideFonts {
+    pub major: BTreeMap<String, String>,
+    pub minor: BTreeMap<String, String>,
+}
+
+impl SlideFonts {
+    pub fn get(&self, slot: ThemeFont, script: &str) -> Option<&str> {
+        let map = match slot {
+            ThemeFont::Major => &self.major,
+            ThemeFont::Minor => &self.minor,
+        };
+        map.get(script)
+            .map(String::as_str)
+            .filter(|name| !name.is_empty())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BoxFont {
+    Theme(ThemeFont),
+    Named(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SlideColorMap {
+    Master,
+    Override(BTreeMap<ThemeColor, ThemeColor>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SlideDisplay {
+    pub show_master_shapes: bool,
+    pub show_master_placeholder_animations: bool,
+    pub show_date: bool,
+    pub show_footer: bool,
+    pub show_slide_number: bool,
+    pub show_header: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,9 +139,13 @@ pub struct Placeholder {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BoxDesign {
     pub placeholder: Option<Placeholder>,
+    pub inherit_frame: bool,
+    pub edit_prompt: bool,
     pub properties: BoxProperties,
     /// Zero-based paragraphs delimited by LF, including empty paragraphs.
     pub paragraphs: BTreeMap<u32, BoxParagraph>,
+    /// LF-delimited segments continuing the preceding paragraph after a manual break.
+    pub soft_breaks: BTreeSet<u32>,
     pub theme_runs: Vec<BoxThemeRun>,
 }
 
@@ -93,6 +153,8 @@ pub struct BoxDesign {
 pub struct BoxThemeRun {
     pub bytes: Range<usize>,
     pub font: Option<ThemeFont>,
+    pub east_asian: Option<BoxFont>,
+    pub complex: Option<BoxFont>,
     pub color: Option<ThemeColor>,
 }
 
@@ -106,10 +168,24 @@ pub struct BoxProperties {
     pub columns: Option<u16>,
     pub column_gap: Option<u64>,
     pub vertical: Option<BoxVertical>,
+    pub writing: Option<BoxWriting>,
+    pub rtl_columns: Option<bool>,
     /// Text rotation relative to the shape in 1/60000 degree.
     pub rotation: Option<i32>,
     pub fit: Option<BoxFit>,
     pub wrap: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BoxWriting {
+    #[default]
+    Horizontal,
+    Vertical,
+    Vertical270,
+    EastAsianVertical,
+    MongolianVertical,
+    WordArtVertical,
+    WordArtVerticalRtl,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -159,6 +235,8 @@ impl BoxFit {
 pub struct BoxParagraph {
     pub format: Format,
     pub theme_font: Option<ThemeFont>,
+    pub east_asian: Option<BoxFont>,
+    pub complex: Option<BoxFont>,
     pub theme_color: Option<ThemeColor>,
     pub alignment: Option<Alignment>,
     pub level: Option<u8>,
@@ -187,6 +265,8 @@ pub struct ResolvedBox {
     pub columns: u16,
     pub column_gap: u64,
     pub vertical: BoxVertical,
+    pub writing: BoxWriting,
+    pub rtl_columns: bool,
     pub rotation: i32,
     pub fit: BoxFit,
     pub wrap: bool,
@@ -227,13 +307,16 @@ impl Model {
         for page in self.deck.page_designs.values() {
             design.validate_page(page)?;
         }
-        for entry in self.objects.values() {
+        let mut updates = Vec::new();
+        for (&id, entry) in &self.objects {
             if let Some(properties) = &entry.box_design {
                 let page = self.page_design(entry.slide.ok_or(ModelError::InvalidLocation)?)?;
                 properties.validate(design.chain(page)?.theme)?;
+                updates.extend(self.affected_frame(&design, page, id, properties)?);
             }
         }
         if &design != self.slide_design() {
+            self.update_frames(updates)?;
             self.deck.design = Arc::new(design);
         }
         Ok(())
@@ -245,14 +328,17 @@ impl Model {
         let design = self.slide_design();
         design.validate_page(&page)?;
         let theme = design.chain(&page)?.theme;
-        if self.slide_theme(id)? != theme {
-            for entry in self.objects.values() {
+        if self.page_design(id)?.layout != page.layout {
+            let mut updates = Vec::new();
+            for (&object, entry) in &self.objects {
                 if entry.slide == Some(id)
                     && let Some(properties) = &entry.box_design
                 {
                     properties.validate(theme)?;
+                    updates.extend(self.affected_frame(design, &page, object, properties)?);
                 }
             }
+            self.update_frames(updates)?;
         }
         if page == PageDesign::default() {
             self.deck.page_designs.remove(&id);
@@ -277,7 +363,14 @@ impl Model {
     fn assign_box_design(&mut self, id: ObjectId, design: BoxDesign) -> Result<(), ModelError> {
         let page = self.slide_of(id)?.ok_or(ModelError::InvalidLocation)?;
         let text = EditTarget::Object(id).text(self)?;
-        if !matches!(self.object(id)?, Object::Drawing(_)) {
+        let Object::Drawing(drawing) = self.object(id)? else {
+            return Err(ModelError::InvalidLocation);
+        };
+        if design.inherit_frame
+            && self
+                .placeholder_frame(page, design.placeholder.ok_or(ModelError::InvalidLocation)?)?
+                != Some(SlideRect::from(drawing))
+        {
             return Err(ModelError::InvalidLocation);
         }
         design.check_ranges(text)?;
@@ -314,12 +407,14 @@ impl BoxDesign {
         }
         let mut result: Vec<BoxThemeRun> = Vec::with_capacity(self.theme_runs.len());
         let mut push = |value: BoxThemeRun| {
-            if value.bytes.is_empty() || (value.font.is_none() && value.color.is_none()) {
+            if value.bytes.is_empty() || !value.has_style() {
                 return;
             }
             if let Some(previous) = result.last_mut()
                 && previous.bytes.end == value.bytes.start
                 && previous.font == value.font
+                && previous.east_asian == value.east_asian
+                && previous.complex == value.complex
                 && previous.color == value.color
             {
                 previous.bytes.end = value.bytes.end;
@@ -341,6 +436,8 @@ impl BoxDesign {
             push(BoxThemeRun {
                 bytes: start..end,
                 font: run.font.filter(|_| !font),
+                east_asian: run.east_asian.clone().filter(|_| !font),
+                complex: run.complex.clone().filter(|_| !font),
                 color: run.color.filter(|_| !color),
             });
             push(BoxThemeRun {
@@ -349,6 +446,15 @@ impl BoxDesign {
             });
         }
         self.theme_runs = result;
+    }
+}
+
+impl BoxThemeRun {
+    fn has_style(&self) -> bool {
+        self.font.is_some()
+            || self.east_asian.is_some()
+            || self.complex.is_some()
+            || self.color.is_some()
     }
 }
 
@@ -371,7 +477,13 @@ pub(crate) fn rebase_box(
             !run.bytes.is_empty()
         });
     }
-    paragraphs::rebase(design, edits, old);
+    if !edits.is_empty()
+        && let Some(props) = design
+        && props.edit_prompt
+    {
+        Arc::make_mut(props).edit_prompt = false;
+    }
+    breaks::rebase(design, edits, old);
     if design
         .as_deref()
         .is_some_and(|d| *d == BoxDesign::default())

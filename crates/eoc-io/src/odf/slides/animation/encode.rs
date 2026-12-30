@@ -128,7 +128,6 @@ fn effects(value: &EffectNode, target: &str) -> Result<String> {
 pub(super) struct Writer<'a, 'i, 'w> {
     frames: BTreeMap<ObjectId, Node<'a, 'i>>,
     bound: BTreeMap<usize, String>,
-    materialized: BTreeMap<(ObjectId, u32), String>,
     names: &'w mut Names,
     edits: &'w mut Edits,
 }
@@ -143,75 +142,11 @@ impl<'a, 'i, 'w> Writer<'a, 'i, 'w> {
             frames: frames.iter().map(|&(node, id)| (id, node)).collect(),
             names,
             bound: BTreeMap::new(),
-            materialized: BTreeMap::new(),
             edits,
         }
     }
 
-    pub(super) fn paragraphs(&mut self, desired: &[EffectNode]) -> Result<()> {
-        use odf::TEXT;
-        let mut targets = BTreeMap::<ObjectId, BTreeSet<u32>>::new();
-        for event in desired {
-            if let Build::Paragraph(index) = event.build {
-                targets.entry(event.target).or_default().insert(index);
-            }
-        }
-        for (id, indices) in targets {
-            let frame = *self.frames.get(&id).ok_or(Error::Unrepresentable)?;
-            let nodes = paragraphs(frame);
-            if !nodes.iter().any(|p| {
-                p.descendants()
-                    .any(|n| n.has_tag_name((TEXT, "line-break")))
-            }) {
-                continue;
-            }
-            // The plain frame writer packs all lines into one text:p until an addressable paragraph is required.
-            let [p] = nodes.as_slice() else {
-                return Err(Error::Unrepresentable);
-            };
-            let container = text_box(frame).ok_or(Error::Unrepresentable)?;
-            let raw = &p.document().input_text()[p.range()];
-            let open = format!(r#"<text:p xmlns:text="{TEXT}">"#);
-            check(
-                p.parent_element() == Some(container)
-                    && p.attributes().len() == 0
-                    && p.children().all(odf::text::plain),
-            )?;
-            check(raw.starts_with(&open) && raw.ends_with("</text:p>"))?;
-            for (i, br) in p
-                .children()
-                .filter(|n| n.has_tag_name((TEXT, "line-break")))
-                .enumerate()
-            {
-                let index = u32::try_from(i + 1).map_err(|_| Error::Limit)?;
-                let attrs = if indices.contains(&index) {
-                    let name = self.names.fresh("eocShape")?;
-                    let attrs = format!(r#" xml:id="{name}""#);
-                    self.materialized.insert((id, index), name);
-                    attrs
-                } else {
-                    String::new()
-                };
-                self.edits.replace(
-                    br.range(),
-                    format!(r#"</text:p><text:p xmlns:text="{TEXT}"{attrs}>"#),
-                );
-            }
-            check(
-                indices
-                    .iter()
-                    .all(|&index| index == 0 || self.materialized.contains_key(&(id, index))),
-            )?;
-        }
-        Ok(())
-    }
-
     fn bind(&mut self, id: ObjectId, build: Build) -> Result<String> {
-        if let Build::Paragraph(index) = build
-            && let Some(name) = self.materialized.get(&(id, index))
-        {
-            return Ok(name.clone());
-        }
         let frame = *self.frames.get(&id).ok_or(Error::Unrepresentable)?;
         let node = match build {
             Build::Paragraph(index) => *paragraphs(frame)

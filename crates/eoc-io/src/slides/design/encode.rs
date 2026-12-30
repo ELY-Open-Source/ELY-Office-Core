@@ -31,8 +31,9 @@ fn run_properties(
     format: &Format,
     font: Option<ThemeFont>,
     color: Option<ThemeColor>,
+    extra: [Option<&BoxFont>; 2],
 ) -> Result<String> {
-    if *format == Format::default() && font.is_none() && color.is_none() {
+    if *format == Format::default() && font.is_none() && color.is_none() && extra == [None, None] {
         return Ok(String::new());
     }
     if (format.font_family.is_some() && font.is_some())
@@ -95,6 +96,18 @@ fn run_properties(
             return Err(Error::Unrepresentable);
         }
         inner.push_str(&format!(r#"<a:latin typeface="{}"/>"#, attribute(s)?));
+    }
+    for (tag, value) in ["ea", "cs"].into_iter().zip(extra) {
+        let family = match value {
+            Some(BoxFont::Theme(ThemeFont::Major)) => format!("+mj-{tag}"),
+            Some(BoxFont::Theme(ThemeFont::Minor)) => format!("+mn-{tag}"),
+            Some(BoxFont::Named(name)) if !name.trim().is_empty() && !name.starts_with('+') => {
+                attribute(name)?
+            }
+            Some(_) => return Err(Error::Unrepresentable),
+            None => continue,
+        };
+        inner.push_str(&format!(r#"<a:{tag} typeface="{family}"/>"#));
     }
     Ok(format!("<a:{name}{attrs}>{inner}</a:{name}>"))
 }
@@ -225,6 +238,7 @@ pub(super) fn paragraph(
         &p.format,
         p.theme_font,
         p.theme_color,
+        [p.east_asian.as_ref(), p.complex.as_ref()],
     )?);
     Ok(format!("<a:{name}{attrs}>{inner}</a:{name}>"))
 }
@@ -273,6 +287,24 @@ pub(super) fn body_properties(props: &BoxProperties, class: Conformance) -> Resu
     if let Some(v) = props.rotation {
         attr(&mut attrs, "rot", v);
     }
+    if let Some(v) = props.rtl_columns {
+        attr(&mut attrs, "rtlCol", u8::from(v));
+    }
+    if let Some(v) = props.writing {
+        attr(
+            &mut attrs,
+            "vert",
+            match v {
+                BoxWriting::Horizontal => "horz",
+                BoxWriting::Vertical => "vert",
+                BoxWriting::Vertical270 => "vert270",
+                BoxWriting::EastAsianVertical => "eaVert",
+                BoxWriting::MongolianVertical => "mongolianVert",
+                BoxWriting::WordArtVertical => "wordArtVert",
+                BoxWriting::WordArtVerticalRtl => "wordArtVertRtl",
+            },
+        );
+    }
     if let Some(v) = props.wrap {
         attr(&mut attrs, "wrap", if v { "square" } else { "none" });
     }
@@ -307,9 +339,6 @@ pub(super) fn body_properties(props: &BoxProperties, class: Conformance) -> Resu
 pub(super) fn body(class: Conformance, model: &Model, id: ObjectId) -> Result<String> {
     let fallback = BoxDesign::default();
     let design = model.box_design(id)?.unwrap_or(&fallback);
-    if design.properties.fill.is_some() {
-        return Err(Error::Unrepresentable);
-    }
     let text = crate::textbox(model, id)?.1;
     let mut direct = model.text_formats(id)?;
     let mut symbolic = design.theme_runs.as_slice();
@@ -325,7 +354,9 @@ pub(super) fn body(class: Conformance, model: &Model, id: ObjectId) -> Result<St
     let mut cursor = 0;
     for (index, part) in text.split('\n').enumerate() {
         let end = cursor + part.len();
-        out.push_str("<a:p>");
+        if !design.soft_breaks.contains(&(index as u32)) {
+            out.push_str("<a:p>");
+        }
         if let Some(props) = design.paragraphs.get(&(index as u32)) {
             out.push_str(&paragraph("pPr", props, class, 0)?);
         }
@@ -340,6 +371,7 @@ pub(super) fn body(class: Conformance, model: &Model, id: ObjectId) -> Result<St
             let mut format = &blank;
             let mut font = None;
             let mut color = None;
+            let mut extra = [None, None];
             if let Some(run) = direct.first() {
                 if run.bytes.start <= cursor {
                     to = to.min(run.bytes.end);
@@ -353,12 +385,13 @@ pub(super) fn body(class: Conformance, model: &Model, id: ObjectId) -> Result<St
                     to = to.min(run.bytes.end);
                     font = run.font;
                     color = run.color;
+                    extra = [run.east_asian.as_ref(), run.complex.as_ref()];
                 } else {
                     to = to.min(run.bytes.start);
                 }
             }
             out.push_str("<a:r>");
-            out.push_str(&run_properties("rPr", format, font, color)?);
+            out.push_str(&run_properties("rPr", format, font, color, extra)?);
             out.push_str("<a:t>");
             out.push_str(&escape(
                 text.get(cursor..to).ok_or(Error::Unrepresentable)?,
@@ -372,6 +405,7 @@ pub(super) fn body(class: Conformance, model: &Model, id: ObjectId) -> Result<St
         if part.is_empty() {
             out.push_str("<a:r><a:t/></a:r>");
         }
+        let soft = design.soft_breaks.contains(&(index as u32 + 1));
         if end < text.len() {
             while direct.first().is_some_and(|v| v.bytes.end <= end) {
                 direct = &direct[1..];
@@ -384,14 +418,29 @@ pub(super) fn body(class: Conformance, model: &Model, id: ObjectId) -> Result<St
                 .filter(|r| r.bytes.start <= end)
                 .map_or(&blank, |r| &r.format);
             let theme = symbolic.first().filter(|r| r.bytes.start <= end);
-            out.push_str(&run_properties(
-                "endParaRPr",
+            let style = run_properties(
+                if soft { "rPr" } else { "endParaRPr" },
                 format,
                 theme.and_then(|r| r.font),
                 theme.and_then(|r| r.color),
-            )?);
+                [
+                    theme.and_then(|r| r.east_asian.as_ref()),
+                    theme.and_then(|r| r.complex.as_ref()),
+                ],
+            )?;
+            if soft {
+                if style.is_empty() {
+                    out.push_str("<a:br/>");
+                } else {
+                    out.push_str(&format!("<a:br>{style}</a:br>"));
+                }
+            } else {
+                out.push_str(&style);
+            }
         }
-        out.push_str("</a:p>");
+        if !soft {
+            out.push_str("</a:p>");
+        }
         cursor = end + 1;
     }
     out.push_str("</p:txBody>");

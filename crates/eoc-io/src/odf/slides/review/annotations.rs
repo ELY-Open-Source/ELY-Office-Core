@@ -263,11 +263,33 @@ impl Writer<'_> {
                 return Ok(());
             }
             check(
-                previous.root.target == value.target
-                    && previous.root.author == value.author
+                previous.root.author == value.author
                     && previous.root.created_unix_ms == value.created_unix_ms
                     && thread.replies.starts_with(&previous.thread.replies),
             )?;
+            if previous.root.target != value.target {
+                let CommentTarget::Slide {
+                    slide,
+                    x_emu,
+                    y_emu,
+                } = value.target
+                else {
+                    return Err(Error::Unrepresentable);
+                };
+                check(
+                    matches!(previous.root.target,CommentTarget::Slide{slide:old,..} if slide==old),
+                )?;
+                let (x, y) = (cm(x_emu.into()), cm(y_emu.into()));
+                for &node in &previous.marks {
+                    properties::attributes(
+                        node,
+                        SVG,
+                        "svg",
+                        &[("x", Some(&x)), ("y", Some(&y))],
+                        self.edits,
+                    )?;
+                }
+            }
             if previous.root.text != value.text {
                 replace_text(previous.marks[0], &value.text, self.edits)?;
             }

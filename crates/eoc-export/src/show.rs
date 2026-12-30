@@ -76,6 +76,8 @@ pub struct Options {
     pub comments: bool,
     /// Begin a new physical handout sheet before the specified slide.
     pub break_before: BTreeSet<SlideId>,
+    /// Replace the entire notes or handout master, including deliberately blank fields.
+    pub override_master: bool,
     pub master: Master,
 }
 
@@ -228,6 +230,9 @@ impl<'a> Output<'a> {
         let mut issues = Vec::new();
         for &slide in &selected {
             checkpoint(cancelled)?;
+            if !layout::renders_slide(model, slide, options)? {
+                continue;
+            }
             let objects = layers.get(&slide).ok_or(Error::UnsupportedSlide(slide))?;
             let scene = scene::read(
                 snapshot,
@@ -248,7 +253,7 @@ impl<'a> Output<'a> {
                 if model
                     .slide_of(object)?
                     .is_some_and(|id| scenes.contains_key(&id))
-                    && !model.slide_object_settings(object)?.hidden
+                    && model.slide_object_visible(object)?
                 {
                     return Err(Error::UnsupportedObject(object));
                 }
@@ -260,9 +265,10 @@ impl<'a> Output<'a> {
         }
         let mut comments = BTreeMap::<SlideId, Vec<&str>>::new();
         if options.comments {
+            let wanted: BTreeSet<_> = selected.iter().copied().collect();
             for (id, comment) in model.comments() {
                 if let CommentTarget::Slide { slide, .. } = comment.target
-                    && scenes.contains_key(&slide)
+                    && wanted.contains(&slide)
                 {
                     checkpoint(cancelled)?;
                     let entries = comments.entry(slide).or_default();

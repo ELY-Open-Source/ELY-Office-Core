@@ -1,26 +1,35 @@
 use super::{
-    Alignment, Arc, BTreeMap, BoxDesign, BoxParagraph, BoxProperties, BoxThemeRun, Format,
-    ModelError, ParagraphFlow, Range, ResolvedParagraph, TextFormat, Theme,
+    Alignment, Arc, BTreeMap, BoxDesign, BoxFont, BoxParagraph, BoxProperties, BoxThemeRun, Format,
+    ModelError, ParagraphFlow, PlaceholderKind, Range, ResolvedParagraph, SlideFonts, TextFormat,
+    Theme, ThemeFont,
 };
 use crate::formatting::append;
+mod scripts;
+use scripts::Faces;
 
 fn runs(
-    base: &Format,
+    paragraph: &ResolvedParagraph,
+    text: &str,
     mut direct: &[TextFormat],
     mut symbolic: &[BoxThemeRun],
     theme: Option<&Theme>,
-    bytes: Range<usize>,
+    inherited: Faces<'_>,
 ) -> Result<Vec<TextFormat>, ModelError> {
+    let bytes = &paragraph.bytes;
     let mut result = Vec::new();
     let mut cursor = bytes.start;
     while cursor < bytes.end {
-        let mut value = base.clone();
+        let mut value = paragraph.format.clone();
         let mut end = bytes.end;
+        let mut faces = inherited;
+        let mut active = None;
         if let Some(run) = symbolic.first() {
             if cursor < run.bytes.start {
                 end = end.min(run.bytes.start);
             } else {
+                active = Some(run);
                 if let Some(slot) = run.font {
+                    faces.slot = Some(slot);
                     let face = theme.ok_or(ModelError::InvalidLocation)?.font(slot);
                     if !face.is_empty() {
                         value.font_family = Some(face.to_owned());
@@ -36,11 +45,19 @@ fn runs(
             if cursor < run.bytes.start {
                 end = end.min(run.bytes.start);
             } else {
+                if run.format.font_family.is_some() {
+                    faces.explicit();
+                }
                 value.overlay(&run.format);
                 end = end.min(run.bytes.end);
             }
         }
-        append(&mut result, cursor - bytes.start..end - bytes.start, &value);
+        if let Some(run) = active {
+            faces.overlay(&run.east_asian, &run.complex);
+        }
+        let range = cursor - bytes.start..end - bytes.start;
+        let segment = text.get(range.clone()).ok_or(ModelError::InvalidLocation)?;
+        faces.append(&mut result, range, segment, &value);
         if direct.first().is_some_and(|r| r.bytes.end == end) {
             direct = &direct[1..];
         }
@@ -87,10 +104,15 @@ pub(super) fn resolve(
     mut direct: &[TextFormat],
     layers: &[&BoxProperties],
     design: Option<&BoxDesign>,
-    theme: Option<&Theme>,
+    fonts: (Option<&Theme>, &SlideFonts, Option<PlaceholderKind>),
     base: &Format,
     object: Option<&Format>,
 ) -> Result<Vec<ResolvedParagraph>, ModelError> {
+    let (theme, scripts, role) = fonts;
+    let slot = theme.map(|_| match role {
+        Some(PlaceholderKind::Title | PlaceholderKind::CenterTitle) => ThemeFont::Major,
+        _ => ThemeFont::Minor,
+    });
     let depth = layers
         .iter()
         .rev()
@@ -99,9 +121,13 @@ pub(super) fn resolve(
     let mut symbolic = design.map_or(&[][..], |d| d.theme_runs.as_slice());
     let mut start = 0;
     let mut paragraphs = Vec::new();
+    let mut paragraph_key = 0;
     for (index, paragraph) in text.split('\n').enumerate() {
         let key = u32::try_from(index).map_err(|_| ModelError::ResourceLimit)?;
-        let local = design.and_then(|d| d.paragraphs.get(&key));
+        if !design.is_some_and(|d| d.soft_breaks.contains(&key)) {
+            paragraph_key = key;
+        }
+        let local = design.and_then(|d| d.paragraphs.get(&paragraph_key));
         let level = local.and_then(BoxParagraph::depth).unwrap_or(depth);
         let end = start + paragraph.len();
         let mut resolved = ResolvedParagraph {
@@ -112,17 +138,24 @@ pub(super) fn resolve(
             flow: ParagraphFlow::default(),
             level,
         };
+        let mut faces = Faces::new(scripts, slot);
         for layer in layers {
             layer.paragraph.apply(&mut resolved, theme)?;
+            faces.inherit(&layer.paragraph);
             if let Some(p) = layer.levels.get(&level) {
                 p.apply(&mut resolved, theme)?;
+                faces.inherit(p);
             }
         }
         if let Some(format) = object {
             resolved.format.overlay(format);
+            if format.font_family.is_some() {
+                faces.explicit();
+            }
         }
         if let Some(p) = local {
             p.apply(&mut resolved, theme)?;
+            faces.inherit(p);
         }
         if let Some(numbering) = &mut resolved.flow.numbering
             && usize::from(level) < numbering.levels.len()
@@ -135,7 +168,7 @@ pub(super) fn resolve(
         while symbolic.first().is_some_and(|run| run.bytes.end <= start) {
             symbolic = &symbolic[1..];
         }
-        resolved.formats = runs(&resolved.format, direct, symbolic, theme, start..end)?;
+        resolved.formats = runs(&resolved, paragraph, direct, symbolic, theme, faces)?;
         paragraphs.push(resolved);
         start = end + 1;
     }

@@ -125,6 +125,25 @@ fn drawing_tiles(
     Ok(())
 }
 
+fn subrect(area: DeviceRect, size: SlideSize, rect: SlideRect) -> Result<DeviceRect> {
+    let axis = |start: i64, span: u64, full: u64, pixels: u32| {
+        let edge = |value: u64| ((value * u64::from(pixels) + full / 2) / full) as u32;
+        let x = edge(start as u64);
+        (x, edge(start as u64 + span) - x)
+    };
+    let (x, width) = axis(rect.left_emu, rect.width_emu, size.width_emu, area.width);
+    let (y, height) = axis(rect.top_emu, rect.height_emu, size.height_emu, area.height);
+    if width == 0 || height == 0 {
+        return Err(Error::InvalidResolution);
+    }
+    Ok(DeviceRect {
+        x: area.x + x,
+        y: area.y + y,
+        width,
+        height,
+    })
+}
+
 fn structure(
     page: &mut ImagePage,
     area: DeviceRect,
@@ -136,17 +155,12 @@ fn structure(
     let scene::Ink::Structured(data) = &item.ink else {
         return Err(Error::InvalidLayout);
     };
-    let rect = item.bounds;
-    let axis = |start: i64, span: u64, full: u64, pixels: u32| {
-        let edge = |value: u64| ((value * u64::from(pixels) + full / 2) / full) as u32;
-        let x = edge(start as u64);
-        (x, edge(start as u64 + span) - x)
-    };
-    let (x, width) = axis(rect.left_emu, rect.width_emu, size.width_emu, area.width);
-    let (y, height) = axis(rect.top_emu, rect.height_emu, size.height_emu, area.height);
-    if width == 0 || height == 0 {
-        return Err(Error::InvalidResolution);
-    }
+    let DeviceRect {
+        x,
+        y,
+        width,
+        height,
+    } = subrect(area, size, item.bounds)?;
     let image = data.image(fonts, width, height, cancelled)?;
     let stride = width as usize * 4;
     if image.width != width
@@ -159,7 +173,7 @@ fn structure(
         if row.is_multiple_of(128) {
             checkpoint(cancelled)?;
         }
-        let at = (((area.y + y) as usize + row) * page.width as usize + (area.x + x) as usize) * 4;
+        let at = ((y as usize + row) * page.width as usize + x as usize) * 4;
         let dst = &mut page.rgba[at..at + stride];
         for (dst, pixel) in dst
             .as_chunks_mut::<4>()
@@ -193,6 +207,35 @@ fn slide(
     let viewport = Viewport::new(width, height, scale * EMU_PER_LOGICAL_PX as f64, 1.)?;
     if let Some(fill) = &scene.background {
         background(page, area, output.size, fill, cancelled)?;
+    }
+    for field in &scene.fields {
+        checkpoint(cancelled)?;
+        let dst = subrect(area, output.size, field.bounds)?;
+        let size = SlideSize {
+            width_emu: field.bounds.width_emu,
+            height_emu: field.bounds.height_emu,
+        };
+        if let Some(fill) = &field.content.style.fill {
+            background(page, dst, size, fill, cancelled)?;
+        }
+        let mut canvas = GlyphCanvas::new(dst.width, dst.height, LIMIT)?;
+        let layout = eoc_render::layout_slide_text(output.fonts, &field.content)?;
+        canvas.slide_text(output.fonts, &field.content, layout, [0, 0, 0, 255])?;
+        let stride = dst.width as usize * 4;
+        for (y, row) in canvas.premultiplied_rgba().chunks_exact(stride).enumerate() {
+            if y.is_multiple_of(128) {
+                checkpoint(cancelled)?;
+            }
+            let at = ((dst.y as usize + y) * page.width as usize + dst.x as usize) * 4;
+            for (pixel, src) in page.rgba[at..at + stride]
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(row.as_chunks::<4>().0)
+            {
+                blend(pixel, src);
+            }
+        }
     }
     let mut draws = Vec::new();
     let mut roots = scene.roots.iter().peekable();

@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
-use super::SlideId;
+use super::{BoxDesign, SlideId};
 use crate::{
     ChangeSet, EditTarget, Model, ModelError, Object, ObjectId, Shape, SlideSize, Transaction,
     VectorPath,
@@ -9,6 +10,19 @@ use crate::{
 mod path;
 
 type Result<T> = std::result::Result<T, ModelError>;
+
+fn paragraph_starts<'a>(
+    design: Option<&'a BoxDesign>,
+    segments: impl Iterator + 'a,
+) -> impl Iterator<Item = usize> + 'a {
+    let mut breaks = design.into_iter().flat_map(|d| &d.soft_breaks).peekable();
+    segments.enumerate().filter_map(move |(index, _)| {
+        breaks
+            .next_if(|&&mark| mark as usize == index)
+            .is_none()
+            .then_some(index)
+    })
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AnimationEffect {
@@ -228,8 +242,17 @@ impl SlideAnimation {
             }
             Category(index) => matches!(model.object(self.target)?,Object::Chart(c)
                 if c.series.iter().any(|s| index<s.values.row_count.max(s.values.column_count))),
-            Paragraph(index) => matches!(model.object(self.target)?, Object::Drawing(d)
-                if matches!(&d.shape,Shape::TextBox(value) if value.split('\n').nth(index as usize).is_some())),
+            Paragraph(index) => {
+                if let Object::Drawing(d) = model.object(self.target)?
+                    && let Shape::TextBox(value) = &d.shape
+                {
+                    paragraph_starts(model.box_design(self.target)?, value.split('\n'))
+                        .nth(index as usize)
+                        .is_some()
+                } else {
+                    false
+                }
+            }
             ListLevel(level) => {
                 level < 9
                     && model
@@ -247,6 +270,23 @@ impl SlideAnimation {
 }
 
 impl Model {
+    pub fn animation_paragraphs(
+        &self,
+        target: ObjectId,
+    ) -> Result<impl Iterator<Item = (Range<usize>, u8)> + '_> {
+        let lines = self.presented_box(target)?.paragraphs;
+        let mut starts = paragraph_starts(self.box_design(target)?, 0..lines.len()).peekable();
+        Ok(std::iter::from_fn(move || {
+            let first = starts.next()?;
+            let end = starts.peek().copied().unwrap_or(lines.len());
+            let paragraph = &lines[first];
+            Some((
+                paragraph.bytes.start..lines[end - 1].bytes.end,
+                paragraph.level,
+            ))
+        }))
+    }
+
     pub fn slide_animations(&self, slide: SlideId) -> Result<&[SlideAnimation]> {
         self.slide_settings(slide)?;
         Ok(self.deck.animations.get(&slide).map_or(&[], |a| a.as_ref()))

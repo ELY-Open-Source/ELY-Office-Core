@@ -1,5 +1,5 @@
-use super::{BoxFit, BoxVertical, ModelError, Range, ResolvedBox, ResolvedParagraph};
-use crate::EMU_PER_TWIP;
+use super::{BoxFit, BoxVertical, BoxWriting, ModelError, Range, ResolvedBox, ResolvedParagraph};
+use crate::{EMU_PER_TWIP, LineSpacing};
 
 const FULL: u32 = 100_000;
 
@@ -18,6 +18,7 @@ pub struct BoxLine<T> {
     pub paragraph: usize,
     pub column: u16,
     pub bytes: Range<usize>,
+    /// Bounds in the shape's physical axes before applying its independent text rotation.
     pub x: i64,
     pub y: i64,
     pub width: u64,
@@ -50,6 +51,56 @@ fn add(a: u64, b: u64) -> Result<u64, ModelError> {
 
 fn distance(n: u64) -> Result<i64, ModelError> {
     i64::try_from(n).map_err(|_| ModelError::ResourceLimit)
+}
+
+impl BoxWriting {
+    fn logical_margins(self, [top, right, bottom, left]: [u64; 4]) -> [u64; 4] {
+        match self {
+            Self::Horizontal => [top, right, bottom, left],
+            Self::Vertical270 => [left, top, right, bottom],
+            Self::MongolianVertical | Self::WordArtVertical => [left, bottom, right, top],
+            _ => [right, bottom, left, top],
+        }
+    }
+
+    fn physical<T>(self, layout: &mut BoxLayout<T>) -> Result<(), ModelError> {
+        if self == Self::Horizontal {
+            return Ok(());
+        }
+        std::mem::swap(&mut layout.width, &mut layout.height);
+        let reverse = |extent, origin: i64, size| {
+            distance(extent)?
+                .checked_sub_unsigned(size)
+                .and_then(|end| end.checked_sub(origin))
+                .ok_or(ModelError::ResourceLimit)
+        };
+        for line in &mut layout.lines {
+            (line.x, line.y) = match self {
+                Self::Vertical270 => (line.y, reverse(layout.height, line.x, line.width)?),
+                Self::MongolianVertical | Self::WordArtVertical => (line.y, line.x),
+                _ => (reverse(layout.width, line.y, line.height)?, line.x),
+            };
+            std::mem::swap(&mut line.width, &mut line.height);
+        }
+        Ok(())
+    }
+}
+
+fn compressed(height: u64, spacing: Option<LineSpacing>, fit: BoxFit) -> u64 {
+    let BoxFit::Scaled { line_reduction, .. } = fit else {
+        return height;
+    };
+    let factor = match spacing {
+        Some(LineSpacing::Auto(n)) if n > 0 => n,
+        None => 240,
+        _ => return height,
+    };
+    // DrawingML subtracts percentage points only from proportional line spacing.
+    let amount = u128::from(height) * u128::from(line_reduction) * 240
+        / (u128::from(factor) * u128::from(FULL));
+    height
+        .saturating_sub(amount.min(u128::from(height)) as u64)
+        .max(1)
 }
 
 fn spacing(
@@ -151,19 +202,24 @@ impl ResolvedBox {
         if !(1..=16).contains(&self.columns) {
             return Err(ModelError::InvalidLocation.into());
         }
-        let [top, right, bottom, left] = self.margins;
+        let [top, right, bottom, left] = self.writing.logical_margins(self.margins);
+        let (inline, block) = if self.writing == BoxWriting::Horizontal {
+            (self.width, self.height)
+        } else {
+            (self.height, self.width)
+        };
         let gaps = u64::from(self.columns - 1)
             .checked_mul(self.column_gap)
             .ok_or(ModelError::ResourceLimit)?;
         let horizontal = add(add(left, right)?, gaps)?;
         let vertical = add(top, bottom)?;
         let columns = u64::from(self.columns);
-        let available = self.width.saturating_sub(horizontal) / columns;
+        let available = inline.saturating_sub(horizontal) / columns;
         let mut trial = |scale: u32| -> Result<BoxLayout<T>, E> {
             let mut column_width = available;
-            let mut width = self.width;
+            let mut width = inline;
             let mut rows = self.measure(column_width.max(1), scale, &mut measure)?;
-            let mut height = self.height;
+            let mut height = block;
             let mut inner = height.saturating_sub(vertical);
             if self.fit == BoxFit::ResizeShape {
                 if !self.wrap {
@@ -196,6 +252,9 @@ impl ResolvedBox {
             };
             for row in rows {
                 let mut line = row.line;
+                if self.rtl_columns {
+                    line.column = self.columns - 1 - line.column;
+                }
                 let origin = u64::from(line.column)
                     .checked_mul(add(column_width, self.column_gap)?)
                     .ok_or(ModelError::ResourceLimit)?;
@@ -214,16 +273,16 @@ impl ResolvedBox {
                 }
                 result.lines.push(line);
             }
+            self.writing.physical(&mut result)?;
             Ok(result)
         };
-        if let BoxFit::Scaled { scale, .. } = self.fit {
-            return trial(scale);
-        }
-        let initial = trial(FULL)?;
-        let BoxFit::Shrink { minimum } = self.fit else {
-            return Ok(initial);
+        let (mut high, minimum) = match self.fit {
+            BoxFit::Scaled { scale, .. } => (scale, 1_000),
+            BoxFit::Shrink { minimum } => (FULL, minimum),
+            _ => return trial(FULL),
         };
-        if initial.overflow.is_none() || minimum == FULL {
+        let initial = trial(high)?;
+        if initial.overflow.is_none() || minimum == high {
             return Ok(initial);
         }
         drop(initial);
@@ -231,7 +290,6 @@ impl ResolvedBox {
         if best.overflow.is_some() {
             return Ok(best);
         }
-        let mut high = FULL;
         while high - best.scale > 1 {
             let scale = best.scale + (high - best.scale) / 2;
             let candidate = trial(scale)?;
@@ -269,12 +327,7 @@ impl ResolvedBox {
                 {
                     return Err(ModelError::InvalidLocation.into());
                 }
-                if let BoxFit::Scaled { line_reduction, .. } = self.fit
-                    && !matches!(flow.line, Some(crate::LineSpacing::Exact(_)))
-                {
-                    let reduction = u128::from(item.height) * u128::from(line_reduction);
-                    item.height -= (reduction / u128::from(FULL)) as u64;
-                }
+                item.height = compressed(item.height, flow.line, self.fit);
                 cursor = item.bytes.end;
                 let before = if offset == 0 {
                     spacing(flow.before, flow.before_lines, item.height, scale)?

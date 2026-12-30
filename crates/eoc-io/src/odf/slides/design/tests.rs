@@ -2,6 +2,9 @@ use super::*;
 use crate::{OdfVersion, Package};
 use eoc_model::{Alignment, Drawing, EditTarget, Shape};
 
+mod scripts;
+mod soft_breaks;
+
 const PROFILES: [OdfVersion; 4] = [
     OdfVersion::V1_2,
     OdfVersion::V1_3,

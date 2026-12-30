@@ -1,4 +1,5 @@
 use super::*;
+use eoc_model::{PlaceholderKind, SlidePaper, SlideRect, SlideSize};
 
 pub(super) const MIME: &str =
     "application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml";
@@ -18,7 +19,12 @@ fn body_shape<'a, 'i>(root: Node<'a, 'i>, p: &str) -> Result<Option<Node<'a, 'i>
     Ok(result)
 }
 
-pub(super) fn read(book: &Opc<'_>, owner: &str, path: &str) -> Result<String> {
+pub(super) fn read(
+    book: &Opc<'_>,
+    owner: &str,
+    path: &str,
+    layout: Option<(&super::super::design::paper::Master, &mut Model, SlideId)>,
+) -> Result<String> {
     parts::typed(book, path, MIME)?;
     if let Some(link) = book.single_related(path, "slide")? {
         ensure(link == owner)?;
@@ -26,6 +32,9 @@ pub(super) fn read(book: &Opc<'_>, owner: &str, path: &str) -> Result<String> {
     let p = book.class.presentation();
     let doc = parse(book.xml(path)?)?;
     let root = tree(&doc, p, "notes")?;
+    if let Some((master, model, slide)) = layout {
+        master.apply(book, path, root, model, slide)?;
+    }
     if let Some(shape) = body_shape(root, p)?
         && let Some(body) = child(shape, p, "txBody")?
     {
@@ -57,20 +66,114 @@ fn placeholder(
     )
 }
 
-fn scene(class: Conformance, value: &str, master: Option<(u32, u32)>) -> Result<String> {
-    let bounds = |top: u32| {
-        master.map(|(w,h)|{
-            let a=class.drawing();
-            let (x,y,cx,cy)=(w/10,(h/20)*top,(w/10)*8,(h/20)*8);
-            format!(r#"<a:xfrm xmlns:a="{a}"><a:off x="{x}" y="{y}"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm>"#)
-        }).unwrap_or_default()
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Frames {
+    image: Option<SlideRect>,
+    body: Option<SlideRect>,
+}
+
+impl Frames {
+    fn read(paper: &SlidePaper, size: &mut Option<SlideSize>) -> Result<Self> {
+        if let Some(local) = paper.size {
+            ensure(size.is_none_or(|s| s == local))?;
+            *size = Some(local);
+        }
+        ensure(paper.background.is_none() && paper.thumbnails.is_empty())?;
+        let mut frames = Self::default();
+        for (kind, field) in &paper.fields {
+            if *field == Default::default() {
+                continue;
+            }
+            ensure(
+                field.format == Default::default()
+                    && field.visibility.is_none()
+                    && field.text.is_none(),
+            )?;
+            match kind {
+                PlaceholderKind::SlideImage => frames.image = field.frame,
+                PlaceholderKind::Body => frames.body = field.frame,
+                _ => return Err(Error::Unrepresentable),
+            }
+        }
+        Ok(frames)
+    }
+
+    fn local(self, master: Self) -> Self {
+        Self {
+            image: self.image.filter(|&rect| Some(rect) != master.image),
+            body: self.body.filter(|&rect| Some(rect) != master.body),
+        }
+    }
+
+    fn standard(width: u32, height: u32) -> Result<Self> {
+        ensure(width >= 10 && height >= 20)?;
+        let frame = |top: u32| SlideRect {
+            left_emu: i64::from(width / 10),
+            top_emu: i64::from((height / 20) * top),
+            width_emu: u64::from((width / 10) * 8),
+            height_emu: u64::from((height / 20) * 8),
+        };
+        Ok(Self {
+            image: Some(frame(1)),
+            body: Some(frame(11)),
+        })
+    }
+}
+
+pub(super) fn prepare(out: &mut Parts, model: &Model) -> Result<BTreeMap<SlideId, Frames>> {
+    let mut size = model.slide_setup().notes_size;
+    let master = Frames::read(model.notes_master(), &mut size)?;
+    let mut local = BTreeMap::new();
+    for &page in model.slides() {
+        let frames = Frames::read(model.notes_layout(page)?, &mut size)?.local(master);
+        if frames != Frames::default() {
+            local.insert(page, frames);
+        }
+    }
+    if master != Frames::default()
+        || !local.is_empty()
+        || model.notes_master().size.is_some()
+        || size != model.slide_setup().notes_size
+    {
+        let book = Opc::open(out)?;
+        let mut staged = out.clone();
+        ensure(book.single_related(book.main, "notesMaster")?.is_none())?;
+        ensure_master(&book, &mut staged, &mut None, Some((master, size)))?;
+        *out = staged;
+    }
+    Ok(local)
+}
+
+fn scene(class: Conformance, value: &str, frames: Frames) -> Result<String> {
+    let bounds = |frame: Option<SlideRect>| -> Result<String> {
+        let Some(rect) = frame else {
+            return Ok(String::new());
+        };
+        let a = class.drawing();
+        let (x, y, cx, cy) = (rect.left_emu, rect.top_emu, rect.width_emu, rect.height_emu);
+        ensure(super::super::valid_bounds((x, y, cx, cy)))?;
+        Ok(format!(
+            r#"<a:xfrm xmlns:a="{a}"><a:off x="{x}" y="{y}"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm>"#
+        ))
     };
-    let image = placeholder(class, 2, 1, "sldImg", &bounds(1), "");
-    let body = placeholder(class, 3, 2, "body", &bounds(11), &text_body(class, value)?);
+    let image = placeholder(class, 2, 1, "sldImg", &bounds(frames.image)?, "");
+    let body = placeholder(
+        class,
+        3,
+        2,
+        "body",
+        &bounds(frames.body)?,
+        &text_body(class, value)?,
+    );
     Ok(super::super::EMPTY_TREE.replace("</p:spTree>", &format!("{image}{body}</p:spTree>")))
 }
 
-fn ensure_master(book: &Opc<'_>, out: &mut Parts, master: &mut Option<String>) -> Result<()> {
+fn ensure_master(
+    book: &Opc<'_>,
+    out: &mut Parts,
+    master: &mut Option<String>,
+    source: Option<(Frames, Option<SlideSize>)>,
+) -> Result<()> {
     let p = book.class.presentation();
     let r = book.class.rel();
     let main = parse(out.text(book.main)?)?;
@@ -84,8 +187,17 @@ fn ensure_master(book: &Opc<'_>, out: &mut Parts, master: &mut Option<String>) -
     }
     ensure(child(root, p, "notesMasterIdLst")?.is_none())?;
     let size = required(root, p, "notesSz")?;
-    let (width, height): (u32, u32) = (number(get(size, "cx")?)?, number(get(size, "cy")?)?);
-    ensure(width >= 10 && height >= 20)?;
+    let mut edits = Edits::default();
+    let frames = if let Some((frames, paper)) = source {
+        if let Some(paper) = paper {
+            ensure(paper.width_emu.max(paper.height_emu) <= u64::from(u32::MAX))?;
+            set_attribute(size, "cx", &paper.width_emu.to_string(), &mut edits)?;
+            set_attribute(size, "cy", &paper.height_emu.to_string(), &mut edits)?;
+        }
+        frames
+    } else {
+        Frames::standard(number(get(size, "cx")?)?, number(get(size, "cy")?)?)?
+    };
     let list = required(root, p, "sldMasterIdLst")?;
     let first = children(list)
         .find(|n| n.has_tag_name((p, "sldMasterId")))
@@ -98,7 +210,7 @@ fn ensure_master(book: &Opc<'_>, out: &mut Parts, master: &mut Option<String>) -
     let theme = book
         .single_related(&slide_master, "theme")?
         .ok_or(Error::Unrepresentable)?;
-    let tree = scene(book.class, "", Some((width, height)))?;
+    let tree = scene(book.class, "", frames)?;
     let source = format!(
         r#"<p:notesMaster xmlns:p="{p}"><p:cSld>{tree}</p:cSld><p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/></p:notesMaster>"#
     );
@@ -106,7 +218,6 @@ fn ensure_master(book: &Opc<'_>, out: &mut Parts, master: &mut Option<String>) -
     ensure(list.parent_element() == Some(root))?;
     let (id, name) = parts::add(book, out, book.main, "notesMaster", MASTER, source)?;
     parts::links(book, out, &name, &[("theme", &theme)])?;
-    let mut edits = Edits::default();
     edits.replace(insert..insert,format!(r#"<p:notesMasterIdLst xmlns:p="{p}" xmlns:r="{r}"><p:notesMasterId r:id="{id}"/></p:notesMasterIdLst>"#));
     out.set(book.main, edits.apply(out.text(book.main)?)?)?;
     *master = Some(name);
@@ -152,11 +263,12 @@ pub(super) fn write(
     master: &mut Option<String>,
     before: &str,
     after: &str,
+    frames: Frames,
 ) -> Result<()> {
     let p = book.class.presentation();
     if let Some(old) = book.single_related(path, "notesSlide")? {
         parts::owned(book, path, &old)?;
-        ensure(read(book, path, &old)? == before)?;
+        ensure(read(book, path, &old, None)? == before)?;
         let doc = parse(book.xml(&old)?)?;
         let root = tree(&doc, p, "notes")?;
         let mut edits = Edits::default();
@@ -178,10 +290,10 @@ pub(super) fn write(
     }
     ensure(before.is_empty())?;
     if master.as_ref().is_none_or(|path| book.parts.contains(path)) {
-        ensure_master(book, out, master)?;
+        ensure_master(book, out, master, None)?;
     }
     let target = master.as_deref().ok_or(Error::Unrepresentable)?;
-    let tree = scene(book.class, after, None)?;
+    let tree = scene(book.class, after, frames)?;
     let source = format!(r#"<p:notes xmlns:p="{p}"><p:cSld>{tree}</p:cSld></p:notes>"#);
     let (_, name) = parts::add(book, out, path, "notesSlide", MIME, source)?;
     parts::links(

@@ -338,14 +338,29 @@ fn extra(p: &str, x: i64, y: i64, resolved: bool) -> Result<String> {
     ))
 }
 
-fn set_resolved(
+fn set_anchor(
     node: Node<'_, '_>,
     p: &str,
     target: &CommentTarget,
     resolved: bool,
+    moved: bool,
     edits: &mut Edits,
 ) -> Result<()> {
+    let CommentTarget::Slide { x_emu, y_emu, .. } = *target else {
+        return Err(Error::Unrepresentable);
+    };
+    if moved {
+        set_position(
+            required(node, p, "pos")?,
+            coordinate(x_emu)?,
+            coordinate(y_emu)?,
+            edits,
+        )?;
+    }
     if let Some(ext) = metadata(node, p)? {
+        if moved {
+            set_position(ext, x_emu, y_emu, edits)?;
+        }
         return set_attribute(
             ext,
             "resolved",
@@ -353,10 +368,10 @@ fn set_resolved(
             edits,
         );
     }
-    let CommentTarget::Slide { x_emu, y_emu, .. } = *target else {
-        return Err(Error::Unrepresentable);
-    };
     let ext = extra(p, x_emu, y_emu, resolved)?;
+    if ext.is_empty() {
+        return Ok(());
+    }
     if let Some(list) = child(node, p, "extLst")? {
         edits.append(list, ext)
     } else {
@@ -465,6 +480,7 @@ impl Editor<'_, '_> {
         comment: &Comment,
         thread: &CommentThread,
         copy: bool,
+        moved: bool,
     ) -> Result<()> {
         let p = self.book.class.presentation();
         let node = raw.nodes[0];
@@ -472,8 +488,20 @@ impl Editor<'_, '_> {
             self.edits
                 .set_inner(required(node, p, "text")?, xml::escape(&comment.text)?)?;
         }
-        if raw.thread.resolved != thread.resolved {
-            set_resolved(node, p, &comment.target, thread.resolved, &mut self.edits)?;
+        if moved || raw.thread.resolved != thread.resolved {
+            set_anchor(
+                node,
+                p,
+                &comment.target,
+                thread.resolved,
+                moved,
+                &mut self.edits,
+            )?;
+        }
+        if moved {
+            for &reply in &raw.nodes[1..] {
+                set_anchor(reply, p, &comment.target, false, true, &mut self.edits)?;
+            }
         }
         ensure(thread.replies.starts_with(&raw.thread.replies))?;
         let keys = self.keys(&raw, copy)?;
@@ -515,8 +543,8 @@ pub(super) fn write(
     for (raw, &(id, old, old_thread)) in entries.into_iter().zip(delta.was) {
         ensure(&raw.comment == old && &raw.thread == old_thread)?;
         if let Some((comment, thread)) = delta.now.remove(&id) {
-            unchanged_anchor(old, comment, delta.page)?;
-            editor.update(raw, comment, thread, delta.copied())?;
+            let moved = move_anchor(old, comment, delta.page)?;
+            editor.update(raw, comment, thread, delta.copied(), moved)?;
         } else {
             for node in raw.nodes {
                 ensure(node.parent_element() == Some(root))?;

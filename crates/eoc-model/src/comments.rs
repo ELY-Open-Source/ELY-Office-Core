@@ -79,7 +79,7 @@ pub(super) fn xml_text(value: &str) -> bool {
 }
 
 impl CommentTarget {
-    fn validate(&self, model: &Model) -> Result<(), ModelError> {
+    pub(crate) fn validate(&self, model: &Model) -> Result<(), ModelError> {
         match *self {
             Self::Text {
                 paragraph,

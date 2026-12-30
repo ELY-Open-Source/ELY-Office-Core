@@ -121,7 +121,7 @@ pub(crate) fn build(model: &Model, class: Conformance) -> Result<Parts> {
     super::media::write(&mut out, &before, model)?;
     super::transition::write(&mut out, &before, model)?;
     super::animation::write(&mut out, &before, model)?;
-    super::review::write(&mut out, &before, model)?;
+    super::review::converted(&mut out, model)?;
     Ok(out)
 }
 

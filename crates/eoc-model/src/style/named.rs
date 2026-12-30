@@ -31,6 +31,10 @@ pub enum ThemeColor {
     Accent6,
     Hyperlink,
     FollowedHyperlink,
+    Text1,
+    Text2,
+    Background1,
+    Background2,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

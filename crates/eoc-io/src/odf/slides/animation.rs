@@ -86,10 +86,6 @@ pub(super) fn anchored_paragraphs<'a, 'i>(
         if let Some(id) = p.attribute((XML, "id")) {
             common::check(!id.is_empty() && seen.insert(id))?;
         }
-        common::check(
-            !p.descendants()
-                .any(|n| n.has_tag_name((odf::TEXT, "line-break"))),
-        )?;
     }
     Ok(Some(paragraphs))
 }

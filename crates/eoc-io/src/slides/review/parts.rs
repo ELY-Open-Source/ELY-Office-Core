@@ -175,7 +175,7 @@ pub(crate) fn copy_private(
         modern::copy(book, &old, number)?
     } else {
         if edge.matches(book.class, "notesSlide") {
-            notes::read(book, from, &old)?;
+            notes::read(book, from, &old, None)?;
         }
         book.xml(&old)?.to_owned()
     };

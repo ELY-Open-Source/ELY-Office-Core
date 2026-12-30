@@ -368,7 +368,18 @@ fn read_box(
     model: &mut Model,
     remaining: &mut usize,
 ) -> Result<ObjectId> {
-    let (left_emu, top_emu, width_emu, height_emu) = geometry(frame)?;
+    let page = *model.slides().last().ok_or(Error::InvalidSlideIndex)?;
+    let (left_emu, top_emu, width_emu, height_emu) =
+        if let Some(bound) = design::inherited_frame(model, page, frame)? {
+            (
+                bound.left_emu,
+                bound.top_emu,
+                bound.width_emu,
+                bound.height_emu,
+            )
+        } else {
+            geometry(frame)?
+        };
     let mut value = String::new();
     let mut ranges = Vec::new();
     *remaining = remaining
@@ -414,6 +425,9 @@ pub(super) fn read(
     parts: &crate::Parts,
 ) -> Result<()> {
     let root = body.document().root_element();
+    let layers = design::styles::Styles::new(root, styles);
+    let catalog = design::catalog::Catalog::read(body, styles, &layers)?;
+    model.set_slide_design(catalog.design.clone())?;
     let mut loader = objects::Loader {
         fonts: text::Fonts::new(root, styles),
         pictures: picture::Reader::new(parts, root, styles)?,
@@ -433,6 +447,7 @@ pub(super) fn read(
         .skip(range.start)
     {
         let slide = model.begin_slide()?;
+        model.set_page_design(slide, catalog.page(page, &layers)?)?;
         let layers = page
             .children()
             .find(|n| n.has_tag_name((DRAW, "layer-set")))
@@ -440,7 +455,7 @@ pub(super) fn read(
         loader.page(page, layers, model, remaining, &mut frames)?;
         inherited.report(page, slide, &loader.targets, parts, model, remaining)?;
     }
-    design::read(body, styles, model, range.start, &frames)?;
+    design::read(body, styles, model, range.start, &frames, &layers, &catalog)?;
     Ok(())
 }
 
@@ -460,6 +475,14 @@ fn insert(body: Node<'_, '_>, bounds: Bounds, value: &str, edits: &mut Edits) ->
 
 fn text_frame(bounds: Bounds, value: &str, attrs: &str) -> Result<String> {
     let (x, y, width, height) = bounds;
+    let mut body = String::new();
+    for line in value.split('\n') {
+        let paragraph = text::paragraph(line)?;
+        if paragraph.len() > MAX_EXPANDED_BYTES - body.len() {
+            return Err(Error::Limit);
+        }
+        body.push_str(&paragraph);
+    }
     Ok(format!(
         r#"<draw:frame xmlns:draw="{DRAW}" xmlns:svg="{SVG}"{attrs}
 svg:x="{}" svg:y="{}" svg:width="{}" svg:height="{}"><draw:text-box>{}</draw:text-box></draw:frame>"#,
@@ -467,7 +490,7 @@ svg:x="{}" svg:y="{}" svg:width="{}" svg:height="{}"><draw:text-box>{}</draw:tex
         cm(y.into()),
         cm(width.into()),
         cm(height.into()),
-        text::paragraph(value)?,
+        body,
     ))
 }
 
@@ -525,6 +548,32 @@ fn update(
         )?;
     }
     if let Some(paragraphs) = animation::anchored_paragraphs(container)? {
+        if let [p] = paragraphs.as_slice()
+            && text::editable(*p)
+        {
+            if text::read(*p, MAX_EXPANDED_BYTES)? != old {
+                return Err(Error::Unrepresentable);
+            }
+            return text::set(*p, value, edits);
+        }
+        if old.contains('\n') && design::editable(container) {
+            // The design pass rewrites the physical paragraphs with their original anchor IDs.
+            let mut source = old;
+            for (i, p) in paragraphs.into_iter().enumerate() {
+                if i != 0 {
+                    source = source.strip_prefix('\n').ok_or(Error::Unrepresentable)?;
+                }
+                let prior = text::read(p, MAX_EXPANDED_BYTES)?;
+                source = source
+                    .strip_prefix(prior.as_str())
+                    .ok_or(Error::Unrepresentable)?;
+            }
+            return if source.is_empty() {
+                Ok(())
+            } else {
+                Err(Error::Unrepresentable)
+            };
+        }
         let mut original = old.split('\n');
         let mut updated = value.split('\n');
         for p in paragraphs {

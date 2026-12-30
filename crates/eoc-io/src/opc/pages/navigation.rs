@@ -51,6 +51,24 @@ pub(crate) fn read_properties(
         },
     };
     model.set_slide_size(size)?;
+    let root = doc.root_element();
+    let first_number = root
+        .attribute("firstSlideNum")
+        .map(|n| n.trim().parse().map_err(|_| Error::InvalidXml))
+        .transpose()?
+        .unwrap_or(1);
+    let notes_size = one(root, p, "notesSz")?
+        .map(|n| -> Result<_> {
+            Ok(SlideSize {
+                width_emu: number(n, "cx")?.into(),
+                height_emu: number(n, "cy")?.into(),
+            })
+        })
+        .transpose()?;
+    model.set_slide_setup(eoc_model::SlideSetup {
+        first_number,
+        notes_size,
+    })?;
     let paths = slides::paths(&book)?;
     if paths.len() != total || start + model.slides().len() > total {
         return Err(Error::InvalidSlideIndex);
@@ -238,6 +256,34 @@ pub(super) fn visibility(out: &mut Parts, path: &str, hidden: bool) -> Result<()
         &mut edits,
     )?;
     out.set(path, edits.apply(doc.input_text())?)
+}
+
+pub(super) fn setup(
+    book: &Opc<'_>,
+    before: &Model,
+    after: &Model,
+    edits: &mut Edits,
+) -> Result<()> {
+    let old = before.slide_setup();
+    let new = after.slide_setup();
+    let document = parse(book.xml(book.main)?)?;
+    let root = document.root_element();
+    if old.first_number != new.first_number {
+        if !(0..=9999).contains(&new.first_number) {
+            return Err(Error::Unrepresentable);
+        }
+        set_attribute(root, "firstSlideNum", &new.first_number.to_string(), edits)?;
+    }
+    if old.notes_size != new.notes_size {
+        let size = new.notes_size.ok_or(Error::Unrepresentable)?;
+        if size.width_emu.max(size.height_emu) > u32::MAX as u64 {
+            return Err(Error::Unrepresentable);
+        }
+        let node = required(root, book.class.presentation(), "notesSz")?;
+        set_attribute(node, "cx", &size.width_emu.to_string(), edits)?;
+        set_attribute(node, "cy", &size.height_emu.to_string(), edits)?;
+    }
+    Ok(())
 }
 
 pub(super) fn resize(book: &Opc<'_>, size: SlideSize, edits: &mut Edits) -> Result<()> {

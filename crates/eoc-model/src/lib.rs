@@ -709,6 +709,12 @@ impl Model {
             })
         ) {
             entry.box_design = None;
+        } else if let Some(design) = &mut entry.box_design
+            && design.inherit_frame
+            && let (Object::Drawing(old), Object::Drawing(new)) = (&*entry.object, &object)
+            && SlideRect::from(old) != SlideRect::from(new)
+        {
+            Arc::make_mut(design).inherit_frame = false;
         }
         if !matches!(
             object,

@@ -338,7 +338,12 @@ pub(super) fn write(
             edits.replace(node.range(), String::new());
             continue;
         };
-        unchanged_anchor(old, comment, delta.page)?;
+        if move_anchor(old, comment, delta.page)? {
+            let CommentTarget::Slide { x_emu, y_emu, .. } = comment.target else {
+                return Err(Error::Unrepresentable);
+            };
+            set_position(required(node, NS, "pos")?, x_emu, y_emu, &mut edits)?;
+        }
         ensure(thread.replies.starts_with(&previous.replies))?;
         if delta.copied() {
             for n in node

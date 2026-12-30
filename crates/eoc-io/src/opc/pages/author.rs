@@ -202,6 +202,7 @@ fn properties(
         || order && !after.slide_sections().is_empty();
     let shows = before.custom_shows() != after.custom_shows();
     let size = before.slide_size() != after.slide_size();
+    let setup = before.slide_setup() != after.slide_setup();
     let mut local = false;
     for &page in after.slides() {
         if order || (!prepared && before.slide_hidden(page)?) != after.slide_hidden(page)? {
@@ -209,7 +210,7 @@ fn properties(
             break;
         }
     }
-    if !local && !sections && !shows && !size {
+    if !local && !sections && !shows && !size && !setup {
         for &id in after.order() {
             if after.slide_link(id)?.is_some()
                 || (before.object(id).is_ok() && before.slide_link(id)?.is_some())
@@ -248,9 +249,12 @@ fn properties(
         }
         navigation::links(out, path, &pages.paths, before, after, &groups[&page])?;
     }
-    if size || sections || shows {
+    if size || sections || shows || setup {
         let updated = Opc::open(out)?;
         let mut edits = Edits::default();
+        if setup {
+            navigation::setup(&updated, before, after, &mut edits)?;
+        }
         if size {
             navigation::resize(
                 &updated,

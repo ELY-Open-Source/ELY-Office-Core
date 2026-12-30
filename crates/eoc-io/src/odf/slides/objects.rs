@@ -556,6 +556,7 @@ pub(super) fn complex(
     }
     for id in ids {
         if model.slide_media(id)?.is_some()
+            || model.box_design(id)?.is_some_and(|d| d.inherit_frame)
             || !matches!(object_kind(model, id)?, Kind::Image | Kind::Text)
             || model.drawing_style(id)?.is_some()
         {

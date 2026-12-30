@@ -225,6 +225,7 @@ pub(crate) fn attach_part(
             "slide" => "ppt/slides",
             "notesSlide" => "ppt/notesSlides",
             "notesMaster" => "ppt/notesMasters",
+            "themeOverride" => "ppt/theme",
             "comments" => "ppt/comments",
             "commentAuthors" => "ppt",
             _ => return Err(Error::Unrepresentable),

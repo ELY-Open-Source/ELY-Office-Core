@@ -131,6 +131,28 @@ fn multiply(a: u8, b: u8) -> u8 {
 }
 
 impl Painter<'_, '_> {
+    pub(super) fn rows(
+        &mut self,
+        page: &mut Page,
+        lines: &[crate::show::scene::Row],
+        dimensions: [u64; 2],
+        opacity: u8,
+    ) -> Result<()> {
+        for group in lines.chunk_by(|a, b| a.rotation == b.rotation) {
+            page.content.push_str("q\n");
+            let rotation = group[0].rotation;
+            if rotation != 0 {
+                transform(page, [0, 0], dimensions, rotation, [false, false])?;
+            }
+            self.opacity(page, opacity)?;
+            for row in group {
+                self.line(page, &row.data, &row.formats)?;
+            }
+            page.content.push_str("Q\n");
+        }
+        Ok(())
+    }
+
     fn stroke(&mut self, page: &mut Page, item: &Item, stroke: Stroke) -> Result<()> {
         let [r, g, b, a] = stroke.rgba;
         if a == 0 {
@@ -222,16 +244,8 @@ impl Painter<'_, '_> {
             }
             page.content.push_str("Q\nEMC\n");
         }
-        if let Ink::Text { rotation, lines } = &item.ink {
-            page.content.push_str("q\n");
-            if *rotation != 0 {
-                transform(page, [0, 0], dimensions, *rotation, [false, false])?;
-            }
-            self.opacity(page, style.opacity)?;
-            for row in lines {
-                self.line(page, &row.data, &row.formats)?;
-            }
-            page.content.push_str("Q\n");
+        if let Ink::Text { lines } = &item.ink {
+            self.rows(page, lines, dimensions, style.opacity)?;
         }
         if let Some(stroke) = style.stroke {
             self.stroke(page, item, stroke)?;

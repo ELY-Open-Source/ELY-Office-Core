@@ -201,7 +201,6 @@ fn rewrite<'a, 'i>(
                 && sequence(*slot) == interactive(&group[0].start)
         });
     let mut writer = encode::Writer::new(frames, names, edits);
-    writer.paragraphs(desired)?;
     let mut changes = Vec::new();
     if per_slot {
         for ((node, old), group) in slots.into_iter().zip(values).zip(groups) {

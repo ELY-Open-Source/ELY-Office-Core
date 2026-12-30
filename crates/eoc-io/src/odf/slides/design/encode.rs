@@ -21,8 +21,8 @@ pub(super) fn role_name(role: Placeholder) -> Result<&'static str> {
     })
 }
 
-pub(super) fn background(paint: Option<&SlidePaint>) -> Result<String> {
-    let value = match paint {
+pub(super) fn background(layer: &SlideLayer) -> Result<String> {
+    let mut value = match layer.background.as_ref() {
         Some(SlidePaint::None) => r#" draw:fill="none""#.into(),
         Some(SlidePaint::Fill(Fill::Solid([r, g, b, 255]))) => format!(
             r#" draw:fill="solid" draw:fill-color="{}""#,
@@ -31,8 +31,19 @@ pub(super) fn background(paint: Option<&SlidePaint>) -> Result<String> {
         None => String::new(),
         _ => return Err(Error::Unrepresentable),
     };
+    for (key, flag) in [
+        ("display-page-number", layer.show_slide_number),
+        ("display-footer", layer.show_footer),
+        ("display-header", layer.show_header),
+        ("display-date-time", layer.show_date),
+        ("background-objects-visible", layer.show_master_shapes),
+    ] {
+        if let Some(show) = flag {
+            value.push_str(&format!(r#" presentation:{key}="{show}""#));
+        }
+    }
     Ok(format!(
-        r#"<style:drawing-page-properties xmlns:style="{STYLE}" xmlns:draw="{DRAW}"{value}/>"#
+        r#"<style:drawing-page-properties xmlns:style="{STYLE}" xmlns:draw="{DRAW}" xmlns:presentation="{PRESENTATION}"{value}/>"#
     ))
 }
 
@@ -46,6 +57,22 @@ fn graphic(p: &BoxProperties) -> Result<String> {
         if let Some(value) = v {
             attrs.push_str(&format!(r#" fo:padding-{n}="{}""#, cm(value.into())));
         }
+    }
+    if p.writing.is_some() || p.rtl_columns.is_some() {
+        use eoc_model::BoxWriting::*;
+        let mode = match (
+            p.writing.unwrap_or_default(),
+            p.rtl_columns.unwrap_or(false),
+        ) {
+            (Horizontal, true) => "rl-tb",
+            (Horizontal, false) => "lr-tb",
+            (EastAsianVertical, false) => "tb-rl",
+            (MongolianVertical, false) => "tb-lr",
+            (Vertical, false) => "sideways-rl",
+            (Vertical270, false) => "sideways-lr",
+            _ => return Err(Error::Unrepresentable),
+        };
+        attrs.push_str(&format!(r#" style:writing-mode="{mode}""#));
     }
     if let Some(vertical) = p.vertical {
         let align = match vertical {
@@ -100,8 +127,20 @@ fn paragraph(p: &BoxParagraph) -> Result<String> {
     Ok(flow::Value::new(&p.flow, align)?.xml())
 }
 
-fn font(f: &Format) -> Result<String> {
-    let attrs = properties::text_xml_attributes(&properties::text_attributes(f)?)?;
+fn font(f: &Format, asian: Option<&BoxFont>, complex: Option<&BoxFont>) -> Result<String> {
+    let mut attrs = properties::text_attributes(f)?;
+    for (key, face) in [
+        ("style:font-family-asian", asian),
+        ("style:font-family-complex", complex),
+    ] {
+        if let Some(face) = face {
+            let BoxFont::Named(family) = face else {
+                return Err(Error::Unrepresentable);
+            };
+            attrs.insert(key.to_owned(), properties::quoted_family(family)?);
+        }
+    }
+    let attrs = properties::text_xml_attributes(&attrs)?;
     Ok(format!(
         r#"<style:text-properties xmlns:style="{STYLE}" xmlns:fo="{FO}"{attrs}/>"#
     ))
@@ -113,7 +152,11 @@ pub(super) fn frame(p: &BoxProperties) -> Result<String> {
         "{}{}{}",
         graphic(p)?,
         paragraph(&p.paragraph)?,
-        font(&p.paragraph.format)?
+        font(
+            &p.paragraph.format,
+            p.paragraph.east_asian.as_ref(),
+            p.paragraph.complex.as_ref()
+        )?
     ))
 }
 
@@ -132,7 +175,14 @@ impl Writer {
             .into_iter()
             .chain([root])
             .flat_map(|n| n.descendants())
-            .filter_map(|n| n.attribute((STYLE, "name")))
+            .flat_map(|n| {
+                [
+                    n.attribute((STYLE, "name")),
+                    n.attribute((PRESENTATION, "name")),
+                ]
+                .into_iter()
+                .flatten()
+            })
             .map(str::to_owned)
             .collect();
         Self {
@@ -181,30 +231,31 @@ impl Writer {
         design: &BoxDesign,
         anchors: Option<&[Node<'_, '_>]>,
     ) -> Result<String> {
-        check(design.theme_runs.is_empty())?;
+        let mut scripts = design.theme_runs.as_slice();
+        check(
+            scripts
+                .iter()
+                .all(|r| r.font.is_none() && r.color.is_none()),
+        )?;
+        let plain_format = Format::default();
         let text = crate::textbox(model, id)?.1;
         let mut direct = model.text_formats(id)?;
         let mut offset = 0;
         let mut xml = String::new();
         let mut index = 0u32;
+        let mut physical = 0;
         loop {
             let p = design.paragraphs.get(&index).cloned().unwrap_or_default();
             let mut end = offset;
             loop {
                 end += text[end..].find('\n').unwrap_or(text.len() - end);
-                if end == text.len()
-                    || !direct
-                        .iter()
-                        .take_while(|r| r.bytes.start <= end)
-                        .any(|r| r.bytes.end > end)
-                {
+                if end == text.len() {
                     break;
                 }
-                check(anchors.is_none())?;
-                let mut next = p.clone();
-                next.flow.numbering = None;
                 index = index.checked_add(1).ok_or(Error::Limit)?;
-                check(next == design.paragraphs.get(&index).cloned().unwrap_or_default())?;
+                if !design.soft_breaks.contains(&index) {
+                    break;
+                }
                 end += 1;
             }
             if let Some(number) = &p.flow.numbering {
@@ -232,36 +283,65 @@ impl Writer {
             let mut plain = p.clone();
             plain.flow.numbering = None;
             let attr = if plain != BoxParagraph::default() {
-                let style = self.add("paragraph", paragraph(&p)? + &font(&p.format)?)?;
+                let style = self.add(
+                    "paragraph",
+                    paragraph(&p)? + &font(&p.format, p.east_asian.as_ref(), p.complex.as_ref())?,
+                )?;
                 format!(r#" text:style-name="{style}""#)
             } else {
                 String::new()
             };
             let anchor = anchors
-                .and_then(|items| items.get(index as usize))
+                .and_then(|items| items.get(physical))
                 .and_then(|p| p.attribute((super::super::animation::XML, "id")))
                 .map(|id| escape(id).map(|id| format!(r#" xml:id="{id}""#)))
                 .transpose()?
                 .unwrap_or_default();
             xml.push_str(&format!(r#"<text:p xmlns:text="{TEXT}"{attr}{anchor}>"#));
-            while let Some(run) = direct.first().filter(|r| r.bytes.start < end) {
-                let style = self.add("text", font(&run.format)?)?;
-                let prefix = text
-                    .get(offset..run.bytes.start)
-                    .ok_or(Error::Unrepresentable)?;
-                let data = text.get(run.bytes.clone()).ok_or(Error::Unrepresentable)?;
-                xml.push_str(&text::content(prefix, false)?);
-                xml.push_str(&format!(
-                    r#"<text:span text:style-name="{style}">{}</text:span>"#,
-                    text::content(data, false)?
-                ));
-                offset = run.bytes.end;
-                direct = &direct[1..];
+            while offset < end {
+                let mut stop = end;
+                let mut format = None;
+                let (mut asian, mut complex) = (None, None);
+                if let Some(run) = direct.first().filter(|r| r.bytes.start < end) {
+                    check(run.bytes.end <= end && offset < run.bytes.end)?;
+                    if run.bytes.start <= offset {
+                        stop = run.bytes.end;
+                        format = Some(&run.format);
+                    } else {
+                        stop = run.bytes.start;
+                    }
+                }
+                if let Some(run) = scripts.first().filter(|r| r.bytes.start < end) {
+                    check(run.bytes.end <= end && offset < run.bytes.end)?;
+                    if run.bytes.start <= offset {
+                        stop = stop.min(run.bytes.end);
+                        asian = run.east_asian.as_ref();
+                        complex = run.complex.as_ref();
+                    } else {
+                        stop = stop.min(run.bytes.start);
+                    }
+                }
+                let data =
+                    text::content(text.get(offset..stop).ok_or(Error::Unrepresentable)?, false)?;
+                if format.is_some() || asian.is_some() || complex.is_some() {
+                    let style = self.add(
+                        "text",
+                        font(format.unwrap_or(&plain_format), asian, complex)?,
+                    )?;
+                    xml.push_str(&format!(
+                        r#"<text:span text:style-name="{style}">{data}</text:span>"#
+                    ));
+                } else {
+                    xml.push_str(&data);
+                }
+                if direct.first().is_some_and(|r| r.bytes.end == stop) {
+                    direct = &direct[1..];
+                }
+                if scripts.first().is_some_and(|r| r.bytes.end == stop) {
+                    scripts = &scripts[1..];
+                }
+                offset = stop;
             }
-            xml.push_str(&text::content(
-                text.get(offset..end).ok_or(Error::Unrepresentable)?,
-                false,
-            )?);
             xml.push_str("</text:p>");
             if p.flow.numbering.is_some() {
                 xml.push_str("</text:numbered-paragraph>");
@@ -269,14 +349,14 @@ impl Writer {
             if xml.len() > MAX_EXPANDED_BYTES {
                 return Err(Error::Limit);
             }
+            physical += 1;
             if end == text.len() {
                 break;
             }
             offset = end + 1;
-            index = index.checked_add(1).ok_or(Error::Limit)?;
         }
-        check(direct.is_empty())?;
-        check(anchors.is_none_or(|items| items.len() == index as usize + 1))?;
+        check(direct.is_empty() && scripts.is_empty())?;
+        check(anchors.is_none_or(|items| items.len() == physical))?;
         Ok(xml)
     }
 }

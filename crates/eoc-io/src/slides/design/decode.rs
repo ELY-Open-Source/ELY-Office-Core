@@ -5,7 +5,10 @@ pub(super) struct Decoder {
     pub class: Conformance,
     pub complete: bool,
     pub theme: Option<Theme>,
-    colors: BTreeMap<ThemeColor, ThemeColor>,
+    pub mapping: Option<SlideColorMap>,
+    pub(super) master_mapping: Option<SlideColorMap>,
+    pub(super) effective_mapping: Option<SlideColorMap>,
+    pub(super) fills: Arc<BTreeMap<u32, Option<SlidePaint>>>,
 }
 
 fn rgb(node: Node<'_, '_>) -> Result<[u8; 3]> {
@@ -24,27 +27,11 @@ impl Decoder {
             class,
             complete: true,
             theme: None,
-            colors: identity(),
+            mapping: None,
+            master_mapping: None,
+            effective_mapping: None,
+            fills: Arc::default(),
         }
-    }
-
-    pub fn mapping(&mut self, root: Node<'_, '_>) -> Result<()> {
-        let p = self.class.presentation();
-        let a = self.class.drawing();
-        let remap = if let Some(override_node) = child(root, p, "clrMapOvr")? {
-            child(override_node, a, "overrideClrMapping")?
-        } else {
-            child(root, p, "clrMap")?
-        };
-        if let Some(remap) = remap {
-            for attr in remap.attributes().filter(|v| v.namespace().is_none()) {
-                if let Some(slot) = color_slot(attr.name()) {
-                    let mapped = color_slot(attr.value()).ok_or(Error::InvalidXml)?;
-                    self.colors.insert(slot, mapped);
-                }
-            }
-        }
-        Ok(())
     }
 
     pub fn color(&mut self, parent: Node<'_, '_>) -> Result<Option<SlidePaint>> {
@@ -67,7 +54,7 @@ impl Decoder {
                     self.complete = false;
                     return Ok(None);
                 };
-                let mapped = self.colors[&slot];
+                let mapped = self.physical(slot);
                 if self
                     .theme
                     .as_ref()
@@ -76,7 +63,7 @@ impl Decoder {
                     self.complete = false;
                     return Ok(None);
                 }
-                SlidePaint::Theme(mapped)
+                SlidePaint::Theme(slot)
             }
             _ => {
                 self.complete = false;
@@ -116,10 +103,7 @@ impl Decoder {
         };
         match (child(bg, p, "bgPr")?, child(bg, p, "bgRef")?) {
             (Some(props), None) => self.paint(props),
-            (None, Some(_)) => {
-                self.complete = false;
-                Ok(None)
-            }
+            (None, Some(reference)) => self.reference(reference),
             _ => Err(Error::InvalidXml),
         }
     }
@@ -152,26 +136,34 @@ impl Decoder {
             self.complete &= space % 5 == 0;
             format.spacing = Some(space / 5);
         }
-        let mut face = None;
-        for name in ["latin", "ea", "cs", "sym"] {
+        for name in ["latin", "ea", "cs"] {
             if let Some(n) = child(props, a, name)? {
                 let family = n.attribute("typeface").ok_or(Error::InvalidXml)?;
                 if family.trim().is_empty() {
                     self.complete = false;
                     continue;
                 }
-                if face.is_some_and(|existing| existing != family) {
-                    self.complete = false;
-                    continue;
-                }
-                face = Some(family);
-                match family {
-                    "+mj-lt" | "+mj-ea" | "+mj-cs" => out.theme_font = Some(ThemeFont::Major),
-                    "+mn-lt" | "+mn-ea" | "+mn-cs" => out.theme_font = Some(ThemeFont::Minor),
-                    _ => format.font_family = Some(family.to_owned()),
+                let suffix = if name == "latin" { "lt" } else { name };
+                let face = match family.split_once('-') {
+                    Some(("+mj", s)) if s == suffix => BoxFont::Theme(ThemeFont::Major),
+                    Some(("+mn", s)) if s == suffix => BoxFont::Theme(ThemeFont::Minor),
+                    _ if family.starts_with('+') => {
+                        self.complete = false;
+                        continue;
+                    }
+                    _ => BoxFont::Named(family.to_owned()),
+                };
+                match name {
+                    "ea" => out.east_asian = Some(face),
+                    "cs" => out.complex = Some(face),
+                    _ => match face {
+                        BoxFont::Theme(slot) => out.theme_font = Some(slot),
+                        BoxFont::Named(name) => format.font_family = Some(name),
+                    },
                 }
             }
         }
+        self.complete &= child(props, a, "sym")?.is_none();
         match self.paint(props)? {
             Some(SlidePaint::Fill(Fill::Solid([r, g, b, _]))) => format.color_rgb = Some([r, g, b]),
             Some(SlidePaint::Theme(slot)) => out.theme_color = Some(slot),
@@ -228,6 +220,18 @@ impl Decoder {
         }
         out.column_gap = numeric(n, "spcCol")?;
         out.rotation = numeric(n, "rot")?;
+        out.rtl_columns = boolean(n, "rtlCol")?;
+        out.writing = match n.attribute("vert") {
+            Some("horz") => Some(BoxWriting::Horizontal),
+            Some("vert") => Some(BoxWriting::Vertical),
+            Some("vert270") => Some(BoxWriting::Vertical270),
+            Some("eaVert") => Some(BoxWriting::EastAsianVertical),
+            Some("mongolianVert") => Some(BoxWriting::MongolianVertical),
+            Some("wordArtVert") => Some(BoxWriting::WordArtVertical),
+            Some("wordArtVertRtl") => Some(BoxWriting::WordArtVerticalRtl),
+            None => None,
+            _ => return Err(Error::InvalidXml),
+        };
         out.wrap = match n.attribute("wrap") {
             Some("square") => Some(true),
             Some("none") => Some(false),
@@ -243,9 +247,6 @@ impl Decoder {
             None => None,
             _ => return Err(Error::InvalidXml),
         };
-        if n.attribute("vert").is_some_and(|s| s != "horz") || boolean(n, "rtlCol")? == Some(true) {
-            self.complete = false;
-        }
         for node in xml::children(n).filter(|n| n.tag_name().namespace() == Some(a)) {
             let fit = match node.tag_name().name() {
                 "noAutofit" => BoxFit::None,
@@ -280,10 +281,16 @@ impl Decoder {
         let props = self.format(props)?;
         let font = props.theme_font;
         let color = props.theme_color;
-        if font.is_some() || color.is_some() {
+        if font.is_some()
+            || color.is_some()
+            || props.east_asian.is_some()
+            || props.complex.is_some()
+        {
             if let Some(prev) = out.theme_runs.last_mut()
                 && prev.bytes.end == bytes.start
                 && prev.font == font
+                && prev.east_asian == props.east_asian
+                && prev.complex == props.complex
                 && prev.color == color
             {
                 prev.bytes.end = bytes.end;
@@ -291,6 +298,8 @@ impl Decoder {
                 out.theme_runs.push(BoxThemeRun {
                     bytes: bytes.clone(),
                     font,
+                    east_asian: props.east_asian,
+                    complex: props.complex,
                     color,
                 });
             }
@@ -341,15 +350,12 @@ impl Decoder {
             }
             for item in xml::children(node).filter(|n| n.tag_name().namespace() == Some(a)) {
                 if item.has_tag_name((a, "br")) {
+                    if let Some(style) = child(item, a, "rPr")? {
+                        self.run(style, cursor..cursor + 1, &mut out, &mut formats)?;
+                    }
                     cursor += 1;
                     index = index.checked_add(1).ok_or(Error::Limit)?;
-                    if let Some(p) = &props {
-                        let mut copy = p.clone();
-                        copy.flow.suppress_numbering = true;
-                        copy.flow.numbering = None;
-                        copy.flow.before = Some(0);
-                        out.paragraphs.insert(index, copy);
-                    }
+                    out.soft_breaks.insert(index);
                     continue;
                 }
                 if !matches!(item.tag_name().name(), "r" | "fld") {
@@ -362,9 +368,10 @@ impl Decoder {
                 for piece in xml::children(content).filter(Node::is_text) {
                     let value = piece.text().ok_or(Error::InvalidXml)?;
                     cursor += value.len();
-                    index = index
-                        .checked_add(value.matches('\n').count() as u32)
-                        .ok_or(Error::Limit)?;
+                    for _ in value.matches('\n') {
+                        index = index.checked_add(1).ok_or(Error::Limit)?;
+                        out.soft_breaks.insert(index);
+                    }
                 }
                 if start == cursor {
                     continue;
@@ -392,16 +399,27 @@ pub(super) fn safe(root: Node<'_, '_>, class: Conformance) -> bool {
             return false;
         }
         let name = n.tag_name().name();
+        const MAP: &[&str] = &[
+            "tx1", "tx2", "bg1", "bg2", "accent1", "accent2", "accent3", "accent4", "accent5",
+            "accent6", "hlink", "folHlink",
+        ];
         let attrs: &[&str] = if n.tag_name().namespace() == Some(p) {
             match name {
+                "clrMap" => MAP,
+                "clrMapOvr" => &[],
+                "hf" => &["dt", "hdr", "ftr", "sldNum"],
+                "bgRef" => &["idx"],
                 "txBody" | "bg" | "bgPr" | "titleStyle" | "bodyStyle" | "otherStyle"
                 | "defaultTextStyle" => &[],
                 _ => return false,
             }
         } else if n.tag_name().namespace() == Some(a) {
             match name {
+                "masterClrMapping" => &[],
+                "overrideClrMapping" => MAP,
                 "bodyPr" => &[
                     "numCol", "spcCol", "lIns", "rIns", "tIns", "bIns", "rot", "anchor", "wrap",
+                    "vert", "rtlCol",
                 ],
                 "normAutofit" => &["fontScale", "lnSpcReduction"],
                 "defPPr" | "pPr" | "lvl1pPr" | "lvl2pPr" | "lvl3pPr" | "lvl4pPr" | "lvl5pPr"
@@ -417,7 +435,16 @@ pub(super) fn safe(root: Node<'_, '_>, class: Conformance) -> bool {
                     &["lang", "sz", "b", "i", "spc", "kern"]
                 }
                 "endParaRPr" if n.first_element_child().is_none() => &[],
-                "latin" | "buFont" => &["typeface"],
+                "latin" | "buFont" | "ea" | "cs" => &["typeface"],
+                "br" if n
+                    .parent_element()
+                    .is_some_and(|parent| parent.has_tag_name((a, "p")))
+                    && n.children()
+                        .filter(Node::is_element)
+                        .all(|c| c.has_tag_name((a, "rPr"))) =>
+                {
+                    &[]
+                }
                 "srgbClr" | "schemeClr" | "spcPct" | "spcPts" | "buSzPts" => &["val"],
                 "buChar" => &["char"],
                 "buAutoNum" => &["type", "startAt"],

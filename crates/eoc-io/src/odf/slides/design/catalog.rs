@@ -1,8 +1,8 @@
 use super::styles::{Scope, Styles};
 use super::*;
 
-pub(super) struct Catalog<'a, 'i> {
-    pub(super) design: SlideDesign,
+pub(in crate::odf::slides) struct Catalog<'a, 'i> {
+    pub(in crate::odf::slides) design: SlideDesign,
     pub(super) masters: BTreeMap<&'a str, Node<'a, 'i>>,
     pub(super) frames: BTreeMap<(&'a str, Placeholder), Node<'a, 'i>>,
     pub(super) layouts: BTreeMap<String, &'a str>,
@@ -29,7 +29,7 @@ pub(super) fn fallback<T: Default>(result: Result<T>) -> Result<T> {
 }
 
 impl<'a, 'i> Catalog<'a, 'i> {
-    pub(super) fn read(
+    pub(in crate::odf::slides) fn read(
         body: Node<'a, 'i>,
         sheet: Option<Node<'a, 'i>>,
         styles: &Styles<'a, 'i>,
@@ -60,6 +60,9 @@ impl<'a, 'i> Catalog<'a, 'i> {
                                 slot.attribute((PRESENTATION, "object")).and_then(role)
                             {
                                 layer.placeholders.entry(key).or_default();
+                                if let Some(bounds) = paper::frame(slot)? {
+                                    layer.placeholder_frames.insert(key, bounds);
+                                }
                             }
                         }
                         if templates.insert(name, layer).is_some() {
@@ -83,6 +86,7 @@ impl<'a, 'i> Catalog<'a, 'i> {
                     }
                     let mut master = SlideMaster::default();
                     master.layer.background = fallback(styles.background(item, Scope::Sheet))?;
+                    styles.display(item, Scope::Sheet, &mut master.layer)?;
                     for frame in item.children().filter(|n| n.has_tag_name((DRAW, "frame"))) {
                         let Some(role) = placeholder(frame) else {
                             continue;
@@ -94,10 +98,14 @@ impl<'a, 'i> Catalog<'a, 'i> {
                             ambiguous.insert((name, role));
                             frames.remove(&(name, role));
                             master.layer.placeholders.remove(&role);
+                            master.layer.placeholder_frames.remove(&role);
                             continue;
                         }
                         let props = fallback(styles.frame(frame, Scope::Sheet, None))?;
                         master.layer.placeholders.insert(role, props);
+                        if let Some(bounds) = paper::frame(frame)? {
+                            master.layer.placeholder_frames.insert(role, bounds);
+                        }
                     }
                     design.masters.insert(name.to_owned(), master);
                     layouts.insert(name.to_owned(), "");
@@ -143,18 +151,24 @@ impl<'a, 'i> Catalog<'a, 'i> {
         })
     }
 
-    pub(super) fn page(&self, page: Node<'_, '_>, styles: &Styles<'_, '_>) -> Result<PageDesign> {
+    pub(in crate::odf::slides) fn page(
+        &self,
+        page: Node<'_, '_>,
+        styles: &Styles<'_, '_>,
+    ) -> Result<PageDesign> {
         let layout = page
             .attribute((DRAW, "master-page-name"))
             .filter(|name| self.masters.contains_key(name))
             .map(|master| key(master, template(page)));
         let background = fallback(styles.background(page, Scope::Content))?;
+        let mut layer = SlideLayer {
+            background,
+            ..Default::default()
+        };
+        styles.display(page, Scope::Content, &mut layer)?;
         Ok(PageDesign {
             layout,
-            layer: SlideLayer {
-                background,
-                ..Default::default()
-            },
+            layer,
             ..Default::default()
         })
     }

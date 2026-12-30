@@ -2,6 +2,9 @@ use super::*;
 use crate::{DocumentApp, Package};
 use eoc_model::{EditTarget, ModelError};
 
+mod inheritance;
+mod themes;
+
 const MASTER: &str = "ppt/slideMasters/slideMaster1.xml";
 const LAYOUT: &str = "ppt/slideLayouts/slideLayout1.xml";
 const SLIDE: &str = "ppt/slides/slide1.xml";

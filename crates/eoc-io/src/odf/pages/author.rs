@@ -11,6 +11,7 @@ mod navigation;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use layout::write_layout;
 pub(crate) use navigation::read_navigation;
 
 const FO: &str = "urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0";
@@ -111,6 +112,12 @@ pub(crate) fn read_properties(
     if let Some(size) = layout::size(&pages, style_root)? {
         model.set_slide_size(size)?;
     }
+    if !model.slides().is_empty() {
+        model.set_slide_setup(eoc_model::SlideSetup {
+            first_number: layout::first_number(&pages, style_root)?,
+            ..model.slide_setup()
+        })?;
+    }
     for (index, &page) in pages[start..end].iter().enumerate() {
         if visibility.hidden(page)? {
             model.set_slide_hidden(model.slides()[index], true)?;
@@ -146,7 +153,6 @@ pub(crate) fn write_properties(
 ) -> Result<()> {
     require(after.slide_sections().is_empty())?;
     let reordered = before.slides() != after.slides();
-    let resized = before.slide_size() != after.slide_size();
     let shows = before.custom_shows() != after.custom_shows();
     let guides = guides::changed(before, after)?;
     let objects = slides::objects::changed(before, after)?;
@@ -157,7 +163,7 @@ pub(crate) fn write_properties(
             hidden |= before.slide_hidden(id)? != after.slide_hidden(id)?;
         }
     }
-    if !reordered && !resized && !shows && links.is_empty() && !hidden && !objects && !guides {
+    if !reordered && !shows && links.is_empty() && !hidden && !objects && !guides {
         return Ok(());
     }
     let mut out = parts.clone();
@@ -234,9 +240,6 @@ pub(crate) fn write_properties(
     out.set(CONTENT, edited)?;
     if reordered {
         reorder(&mut out, &order)?;
-    }
-    if resized {
-        layout::resize(&mut out, after.slide_size().ok_or(Error::Unrepresentable)?)?;
     }
     if guides {
         guides::write(&mut out, before, after)?;

@@ -48,11 +48,6 @@ fn background(
     }
     let p = class.presentation();
     let common = required(root, p, "cSld")?;
-    if let Some(bg) = child(common, p, "bg")?
-        && child(bg, p, "bgRef")?.is_some()
-    {
-        return Err(Error::Unrepresentable);
-    }
     let tag = |v: Option<&SlidePaint>| -> Result<String> {
         match v {
             Some(value) => Ok(format!(
@@ -62,6 +57,20 @@ fn background(
             None => Ok(String::new()),
         }
     };
+    if let Some(bg) = child(common, p, "bg")?
+        && child(bg, p, "bgRef")?.is_some()
+    {
+        if old.is_none() || !decode::safe(bg, class) {
+            return Err(Error::Unrepresentable);
+        }
+        let value = if new.is_some() {
+            patch::fragment(class, &tag(new)?)?
+        } else {
+            String::new()
+        };
+        edits.replace(bg.range(), value);
+        return Ok(());
+    }
     patch::children(common, &tag(old)?, &tag(new)?, class, edits)
 }
 
@@ -145,6 +154,7 @@ fn layer(
     let doc = parse(input)?;
     let root = doc.root_element();
     let mut edits = Edits::default();
+    colors::update(root, old, new, class, &mut edits)?;
     background(
         root,
         old.background.as_ref(),
@@ -163,10 +173,17 @@ fn layer(
     } else if old.text != new.text {
         return Err(Error::Unrepresentable);
     }
-    if new.placeholders.keys().any(|k| {
-        k.index.is_none()
-            && !(master && matches!(k.kind, PlaceholderKind::Title | PlaceholderKind::Body))
-    }) {
+    if new
+        .placeholder_text
+        .keys()
+        .chain(new.placeholder_frames.keys())
+        .chain(new.placeholder_hidden.keys())
+        .any(|k| k.index.is_none())
+        || new.placeholders.keys().any(|k| {
+            k.index.is_none()
+                && !(master && matches!(k.kind, PlaceholderKind::Title | PlaceholderKind::Body))
+        })
+    {
         return Err(Error::Unrepresentable);
     }
     let bound = |layer: &SlideLayer| {
@@ -187,6 +204,7 @@ fn layer(
         };
         let previous = old.placeholders.get(&key).ok_or(Error::Unrepresentable)?;
         let next = new.placeholders.get(&key).ok_or(Error::Unrepresentable)?;
+        frames::property(shape, key, old, new, class, &mut edits)?;
         placeholder_options(shape, previous, next, class, &mut edits)?;
     }
     edits.apply(input)
@@ -202,7 +220,12 @@ fn definitions(
         return Ok(());
     }
     if old.defaults != new.defaults {
-        if new.defaults.background.is_some() || !new.defaults.placeholders.is_empty() {
+        if new.defaults
+            != (SlideLayer {
+                text: new.defaults.text.clone(),
+                ..Default::default()
+            })
+        {
             return Err(Error::Unrepresentable);
         }
         let input = book.xml(book.main)?;
@@ -222,19 +245,35 @@ fn definitions(
         let Some(prior) = old.themes.get(path) else {
             continue;
         };
-        if prior == theme {
+        let fonts = colors::theme_fonts(new, path)?;
+        if prior == theme && fonts == colors::theme_fonts(old, path)? {
             continue;
         }
-        let doc = parse(book.xml(path)?)?;
-        let scheme = Scheme::parse(doc.root_element(), book.class)?;
-        let result = scheme.update(&identity(), prior, theme)?;
-        changes.insert(path.clone(), result);
+        let source = book.xml(path)?;
+        let result = if prior != theme {
+            if prior.colors.keys().ne(theme.colors.keys())
+                || theme.colors.keys().any(|slot| !SLOTS.contains(slot))
+            {
+                return Err(Error::Unrepresentable);
+            }
+            let doc = parse(source)?;
+            let scheme = Scheme::parse(doc.root_element(), book.class)?;
+            scheme.update(&identity(), prior, theme)?
+        } else {
+            source.to_owned()
+        };
+        changes.insert(
+            path.clone(),
+            colors::update_fonts(&result, book.class, fonts)?,
+        );
     }
     for (path, master) in &new.masters {
         let Some(prior) = old.masters.get(path) else {
             continue;
         };
-        if prior.theme != master.theme {
+        if prior.theme != master.theme
+            || (master.theme.is_none() && master.layer.theme_fonts != SlideFonts::default())
+        {
             return Err(Error::Unrepresentable);
         }
         if prior.layer != master.layer {
@@ -264,17 +303,22 @@ fn definitions(
 fn bind(
     shape: Node<'_, '_>,
     key: Option<Placeholder>,
+    edit_prompt: bool,
     class: Conformance,
     edits: &mut Edits,
 ) -> Result<()> {
     let p = class.presentation();
     let node = placeholder_node(shape, p)?;
     let Some(key) = key else {
+        if edit_prompt {
+            return Err(Error::Unrepresentable);
+        }
         if let Some(ph) = node {
             if ph.children().next().is_some()
-                || ph
-                    .attributes()
-                    .any(|a| a.namespace().is_some() || !matches!(a.name(), "type" | "idx"))
+                || ph.attributes().any(|a| {
+                    a.namespace().is_some()
+                        || !matches!(a.name(), "type" | "idx" | "hasCustomPrompt")
+                })
             {
                 return Err(Error::Unrepresentable);
             }
@@ -293,7 +337,12 @@ fn bind(
         set_attribute(ph, "idx", &index, edits)?;
     } else {
         let nv = required(required(shape, p, "nvSpPr")?, p, "nvPr")?;
-        let value = format!(r#"<p:ph xmlns:p="{p}" type="{name}" idx="{index}"/>"#);
+        let custom = if edit_prompt {
+            r#" hasCustomPrompt="1""#
+        } else {
+            ""
+        };
+        let value = format!(r#"<p:ph xmlns:p="{p}" type="{name}" idx="{index}"{custom}/>"#);
         patch::insert(nv, "ph", class, value, edits)?;
     }
     Ok(())
@@ -313,12 +362,11 @@ fn textbox(
     let a = class.drawing();
     let blank = BoxDesign::default();
     let desired = model.box_design(id)?.unwrap_or(&blank);
-    if desired.properties.fill.is_some() {
-        return Err(Error::Unrepresentable);
-    }
+    frames::local(decoder, shape, model, id, desired, edits)?;
     let current = placeholder(shape, p, layout)?;
     if current != desired.placeholder {
         if let Some(index) = desired.placeholder.and_then(|ph| ph.index)
+            && current.and_then(|ph| ph.index) != Some(index)
             && layout.is_none_or(|layout| {
                 !layout
                     .layer
@@ -329,13 +377,36 @@ fn textbox(
         {
             return Err(Error::Unrepresentable);
         }
-        bind(shape, desired.placeholder, class, edits)?;
+        bind(
+            shape,
+            desired.placeholder,
+            desired.edit_prompt,
+            class,
+            edits,
+        )?;
+    }
+    if desired.edit_prompt && desired.placeholder.is_none() {
+        return Err(Error::Unrepresentable);
+    }
+    if desired.placeholder.is_some()
+        && prompt(shape, p)? != desired.edit_prompt
+        && let Some(node) = placeholder_node(shape, p)?
+    {
+        if desired.edit_prompt {
+            set_attribute(node, "hasCustomPrompt", "1", edits)?;
+        } else if let Some(attr) = xml::unqualified(node, "hasCustomPrompt") {
+            edits.replace(attr.range(), String::new());
+        }
     }
     let (old, formats) = decoder.body(body)?;
     if text(body, a)? != crate::textbox(model, id)?.1 {
         return Err(Error::Unrepresentable);
     }
-    if formats != model.text_formats(id)? || old.theme_runs != desired.theme_runs {
+    if formats != model.text_formats(id)?
+        || old.theme_runs != desired.theme_runs
+        || old.soft_breaks != desired.soft_breaks
+        || !old.soft_breaks.is_empty() && old.paragraphs != desired.paragraphs
+    {
         return replace_body(body, class, model, id, edits);
     }
     if old.properties != desired.properties {
@@ -405,6 +476,10 @@ pub(super) fn write(
     }
     let catalog = catalog::Catalog::load(&book, &names)?;
     let mut changes = BTreeMap::new();
+    let mut local = overrides::Updates::default();
+    for (key, layout) in &after.slide_design().layouts {
+        local.record(&book, created.get(key).unwrap_or(key), &layout.layer)?;
+    }
     definitions(
         &book,
         before.slide_design(),
@@ -436,18 +511,24 @@ pub(super) fn write(
         }
         if page.defaults.is_some()
             || !page.layer.placeholders.is_empty()
+            || !page.layer.placeholder_frames.is_empty()
+            || !page.layer.placeholder_text.is_empty()
+            || !page.layer.placeholder_hidden.is_empty()
             || page.layer.text != BoxProperties::default()
         {
             return Err(Error::Unrepresentable);
         }
         let mut decoder = catalog.page_reader(class, old_layout.as_deref(), root)?;
-        let old_bg = decoder.background(root)?;
-        if !decoder.complete && old_bg != page.layer.background {
+        local.record(&book, path, &page.layer)?;
+        overrides::read(&book, path, &mut decoder)?;
+        let old_layer = colors::layer(root, &mut decoder)?;
+        colors::update(root, &old_layer, &page.layer, class, &mut edits)?;
+        if !decoder.complete && old_layer.background != page.layer.background {
             return Err(Error::Unrepresentable);
         }
         background(
             root,
-            old_bg.as_ref(),
+            old_layer.background.as_ref(),
             page.layer.background.as_ref(),
             class,
             &mut edits,
@@ -473,8 +554,9 @@ pub(super) fn write(
             changes.insert(path.clone(), data);
         }
     }
+    let additions = local.write(&book, &mut changes)?;
     for (path, value) in changes {
         out.set(&path, value)?;
     }
-    Ok(())
+    overrides::attach(out, additions)
 }

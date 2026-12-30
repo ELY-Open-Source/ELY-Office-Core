@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::sync::Arc;
 
 use eoc_model::{
     AnimationBuild, AnimationEffect, AnimationEnd, AnimationStart, ModelError, Object, ObjectId,
@@ -36,6 +37,9 @@ pub struct Frame {
     pub version: Version,
     pub slide: SlideId,
     pub elapsed_ms: u64,
+    pub size: SlideSize,
+    pub display: eoc_model::SlideDisplay,
+    pub fields: Arc<[(SlideRect, eoc_model::ResolvedBox)]>,
     pub layers: BTreeMap<(ObjectId, Part), Pose>,
 }
 
@@ -83,6 +87,8 @@ pub struct Timeline {
     source: Snapshot,
     slide: SlideId,
     size: SlideSize,
+    display: eoc_model::SlideDisplay,
+    fields: Arc<[(SlideRect, eoc_model::ResolvedBox)]>,
     groups: Vec<Group>,
     cues: Vec<Cue>,
     time: u64,
@@ -96,6 +102,9 @@ fn add(a: Option<u64>, b: Option<u64>) -> Result<Option<u64>> {
 }
 
 fn parts(snapshot: &Snapshot, item: &SlideAnimation, remaining: &mut usize) -> Result<Vec<Part>> {
+    if !snapshot.model().slide_object_visible(item.target)? {
+        return Ok(Vec::new());
+    }
     let mut units = Vec::new();
     let mut put = |part| {
         *remaining = remaining.checked_sub(1).ok_or(Error::Limit)?;
@@ -108,27 +117,31 @@ fn parts(snapshot: &Snapshot, item: &SlideAnimation, remaining: &mut usize) -> R
         Background => put(Part::Background)?,
         Category(i) => put(Part::Category(i))?,
         Series(i) => put(Part::Series(i))?,
-        build => {
-            let resolved = snapshot.model().effective_box(item.target)?;
-            for (i, para) in resolved.paragraphs.iter().enumerate() {
+        build @ (Paragraphs | Paragraph(_) | ListLevel(_)) => {
+            let paragraphs = snapshot.model().animation_paragraphs(item.target)?;
+            for (i, (bytes, level)) in paragraphs.enumerate() {
+                if build == Paragraphs || build == Paragraph(i as u32) || build == ListLevel(level)
+                {
+                    put(bytes.into())?;
+                }
+            }
+        }
+        Words | Characters => {
+            let resolved = snapshot.model().presented_box(item.target)?;
+            for para in &resolved.paragraphs {
                 let offset = para.bytes.start;
                 let value = &resolved.text()[para.bytes.clone()];
-                if build == Words {
+                if item.build == Words {
                     for (at, word) in value
                         .split_word_bound_indices()
                         .filter(|(_, s)| !s.trim().is_empty())
                     {
                         put((offset + at..offset + at + word.len()).into())?;
                     }
-                } else if build == Characters {
+                } else {
                     for (at, ch) in value.grapheme_indices(true) {
                         put((offset + at..offset + at + ch.len()).into())?;
                     }
-                } else if build == Paragraphs
-                    || build == Paragraph(i as u32)
-                    || build == ListLevel(para.level)
-                {
-                    put(para.bytes.clone().into())?;
                 }
             }
         }
@@ -207,6 +220,8 @@ impl Timeline {
             source: snapshot.clone(),
             slide,
             size,
+            display: model.slide_display(slide)?,
+            fields: model.slide_fields(slide)?.into(),
             groups,
             cues,
             time: 0,
@@ -350,6 +365,9 @@ impl Timeline {
             version: self.version(),
             slide: self.slide,
             elapsed_ms,
+            size: self.size,
+            display: self.display,
+            fields: self.fields.clone(),
             layers,
         })
     }

@@ -22,12 +22,15 @@ fn color(value: &str) -> Option<[u8; 3]> {
     Some([0, 2, 4].map(|i| u8::from_str_radix(&value[i..i + 2], 16).unwrap_or_default()))
 }
 
-pub(in crate::odf) fn checked_text(props: Node<'_, '_>) -> Result<(Format, bool)> {
-    let local = read_value(props)?;
+pub(in crate::odf) fn checked_text(
+    props: Node<'_, '_>,
+    named_scripts: bool,
+) -> Result<(Format, bool)> {
+    let local = read_value(props, named_scripts)?;
     Ok((local.format, local.removable))
 }
 
-fn read_value(props: Node<'_, '_>) -> Result<Local> {
+fn read_value(props: Node<'_, '_>, named_scripts: bool) -> Result<Local> {
     let mut format = Format {
         language: language::read(props)?,
         ..Format::default()
@@ -103,6 +106,9 @@ fn read_value(props: Node<'_, '_>) -> Result<Local> {
                     value,
                     "super" | "sub" | "0%" | "0% 100%" | "super 58%" | "sub 58%"
                 )
+            }
+            (Some(STYLE), "font-family-asian" | "font-family-complex") if named_scripts => {
+                text::family(value).is_some_and(|f| !f.trim().is_empty())
             }
             (Some(STYLE), key) => key
                 .strip_suffix("-asian")
@@ -282,7 +288,7 @@ impl<'a, 'i> Direct<'a, 'i> {
             let local = props
                 .next()
                 .map(|props| -> Result<Local> {
-                    let mut local = read_value(props)?;
+                    let mut local = read_value(props, false)?;
                     local.format.font_family = result.fonts.uniform(props).map(str::to_owned);
                     local.removable &= family == "text" && reusable_text(style).is_some();
                     Ok(local)

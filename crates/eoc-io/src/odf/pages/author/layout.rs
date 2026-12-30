@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::btree_map::Entry;
 
 fn visibility(value: &str) -> Result<bool> {
     match value {
@@ -228,7 +229,152 @@ pub(super) fn size(pages: &[Node<'_, '_>], root: Node<'_, '_>) -> Result<Option<
     Ok(size)
 }
 
-pub(super) fn resize(parts: &mut Parts, size: SlideSize) -> Result<()> {
+pub(super) fn first_number(pages: &[Node<'_, '_>], root: Node<'_, '_>) -> Result<i32> {
+    let Some(first) = pages.first() else {
+        return Ok(1);
+    };
+    let names = active_layouts(std::slice::from_ref(first), root)?;
+    for layout in unique(root, OFFICE, "automatic-styles")?
+        .into_iter()
+        .flat_map(|n| n.children())
+        .filter(|n| n.has_tag_name((STYLE, "page-layout")))
+    {
+        if layout
+            .attribute((STYLE, "name"))
+            .is_some_and(|k| names.contains_key(k))
+            && let Some(value) = unique(layout, STYLE, "page-layout-properties")?
+                .and_then(|p| p.attribute((STYLE, "first-page-number")))
+            && value != "continue"
+        {
+            return value.parse().map_err(|_| Error::InvalidPackage);
+        }
+    }
+    Ok(1)
+}
+
+fn geometry(size: SlideSize) -> (String, String, &'static str) {
+    (
+        slides::cm(i128::from(size.width_emu)),
+        slides::cm(i128::from(size.height_emu)),
+        if size.width_emu > size.height_emu {
+            "landscape"
+        } else {
+            "portrait"
+        },
+    )
+}
+
+fn duplicate(
+    layout: Node<'_, '_>,
+    name: &str,
+    size: Option<SlideSize>,
+    number: Option<i32>,
+) -> Result<String> {
+    copyable(layout)?;
+    let mut patch = Edits::default();
+    attribute(layout, STYLE, "name", name, &mut patch)?;
+    if let Some(props) = unique(layout, STYLE, "page-layout-properties")? {
+        if let Some(size) = size {
+            let (width, height, orientation) = geometry(size);
+            attribute(props, FO, "page-width", &width, &mut patch)?;
+            attribute(props, FO, "page-height", &height, &mut patch)?;
+            attribute(props, STYLE, "print-orientation", orientation, &mut patch)?;
+        }
+        if let Some(number) = number {
+            attribute(
+                props,
+                STYLE,
+                "first-page-number",
+                &number.to_string(),
+                &mut patch,
+            )?;
+        }
+    } else {
+        let dimensions=size.map_or_else(String::new,|s|{
+            let (width,height,orientation)=geometry(s);
+            format!(r#" fo:page-width="{width}" fo:page-height="{height}" s:print-orientation="{orientation}""#)
+        });
+        let start = number.map_or_else(String::new, |n| format!(r#" s:first-page-number="{n}""#));
+        let props = format!(
+            r#"<s:page-layout-properties xmlns:s="{STYLE}" xmlns:fo="{FO}"{dimensions}{start}/>"#
+        );
+        if let Some(child) = layout.first_element_child() {
+            let at = child.range().start;
+            patch.replace(at..at, props);
+        } else {
+            patch.append(layout, props)?;
+        }
+    }
+    patch.apply_node(layout)
+}
+
+struct NoteLayouts<'a, 'i> {
+    previous: BTreeMap<&'a str, Node<'a, 'i>>,
+    names: Names,
+    written: BTreeMap<String, String>,
+    extra: String,
+}
+
+impl NoteLayouts<'_, '_> {
+    fn apply(
+        &mut self,
+        owner: Node<'_, '_>,
+        size: Option<SlideSize>,
+        local: bool,
+        changes: &mut Edits,
+    ) -> Result<()> {
+        let node = unique(owner, PRESENTATION, "notes")?;
+        let reference = node.and_then(|n| n.attribute_node((STYLE, "page-layout-name")));
+        if local && reference.is_none() {
+            return Ok(());
+        }
+        let Some(size) = size else {
+            if let Some(previous) = reference {
+                changes.replace(previous.range(), String::new());
+            }
+            return Ok(());
+        };
+        let old = reference.map(|n| n.value()).unwrap_or("");
+        if !self.written.contains_key(old) {
+            let name = self.names.fresh("notes")?;
+            if old.is_empty() {
+                let (width, height, orientation) = geometry(size);
+                push(
+                    &mut self.extra,
+                    &format!(
+                        r#"<s:page-layout xmlns:s="{STYLE}" s:name="{name}"><s:page-layout-properties xmlns:fo="{FO}" fo:page-width="{width}" fo:page-height="{height}" s:print-orientation="{orientation}"/></s:page-layout>"#
+                    ),
+                )?;
+            } else {
+                let layout = *self.previous.get(old).ok_or(Error::Unrepresentable)?;
+                push(
+                    &mut self.extra,
+                    &duplicate(layout, &name, Some(size), None)?,
+                )?;
+            }
+            self.written.insert(old.to_owned(), name);
+        }
+        let name = &self.written[old];
+        if let Some(notes) = node {
+            attribute(notes, STYLE, "page-layout-name", name, changes)?;
+        } else {
+            changes.append(owner,format!(r#"<p:notes xmlns:p="{PRESENTATION}" xmlns:s="{STYLE}" s:page-layout-name="{name}"/>"#))?;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn write_layout(parts: &mut Parts, before: &Model, after: &Model) -> Result<()> {
+    let was = before.slide_setup();
+    let now = after.slide_setup();
+    let changed = before.slide_size() != after.slide_size() || was != now;
+    if !changed
+        && let Some(&first) = after.slides().first()
+        && before.slides().first() == Some(&first)
+        && before.page_design(first)?.layout == after.page_design(first)?.layout
+    {
+        return Ok(());
+    }
     let content = parse(parts.text(CONTENT)?)?;
     let pages = units(
         body(content.root_element(), DocumentApp::Show)?,
@@ -237,56 +383,84 @@ pub(super) fn resize(parts: &mut Parts, size: SlideSize) -> Result<()> {
     .collect::<Vec<_>>();
     let styles = parse(parts.text(STYLES)?)?;
     let root = styles.root_element();
+    // Reordering can change the starting number inherited from the first page's master.
+    let renumber = was.first_number != now.first_number;
+    let mut restore = if !renumber && first_number(&pages, root)? != now.first_number {
+        Some(
+            pages
+                .first()
+                .and_then(|p| p.attribute((DRAW, "master-page-name")))
+                .ok_or(Error::Unrepresentable)?,
+        )
+    } else {
+        None
+    };
+    if !changed && restore.is_none() {
+        return Ok(());
+    }
     let automatic = unique(root, OFFICE, "automatic-styles")?.ok_or(Error::Unrepresentable)?;
-    let mut needed = active_layouts(&pages, root)?;
+    let needed = active_layouts(&pages, root)?;
     require(!needed.is_empty())?;
     let mut names = Names::default();
     names.reserve(root);
-    let mut edits = Edits::default();
-    let mut extra = String::new();
-    let width = slides::cm(i128::from(size.width_emu));
-    let height = slides::cm(i128::from(size.height_emu));
-    let orientation = if size.width_emu > size.height_emu {
-        "landscape"
-    } else {
-        "portrait"
-    };
+    let mut layouts = BTreeMap::new();
     for layout in automatic
         .children()
         .filter(|n| n.has_tag_name((STYLE, "page-layout")))
     {
-        let Some(masters) = layout
-            .attribute((STYLE, "name"))
-            .and_then(|n| needed.remove(n))
-        else {
-            continue;
-        };
-        copyable(layout)?;
-        let name = names.fresh("pm")?;
-        let mut patch = Edits::default();
-        attribute(layout, STYLE, "name", &name, &mut patch)?;
-        if let Some(props) = unique(layout, STYLE, "page-layout-properties")? {
-            attribute(props, FO, "page-width", &width, &mut patch)?;
-            attribute(props, FO, "page-height", &height, &mut patch)?;
-            attribute(props, STYLE, "print-orientation", orientation, &mut patch)?;
-        } else {
-            let props = format!(
-                r#"<s:page-layout-properties xmlns:s="{STYLE}" xmlns:fo="{FO}" fo:page-width="{width}" fo:page-height="{height}" s:print-orientation="{orientation}"/>"#
-            );
-            if let Some(child) = layout.first_element_child() {
-                let at = child.range().start;
-                patch.replace(at..at, props);
-            } else {
-                patch.append(layout, props)?;
-            }
-        }
-        push(&mut extra, &patch.apply_node(layout)?)?;
-        for master in masters {
-            attribute(master, STYLE, "page-layout-name", &name, &mut edits)?;
+        if let Some(name) = layout.attribute((STYLE, "name")) {
+            require(layouts.insert(name, layout).is_none())?;
         }
     }
-    require(needed.is_empty())?;
-    edits.append(automatic, extra)?;
+    let mut notes = NoteLayouts {
+        previous: layouts,
+        names,
+        written: BTreeMap::new(),
+        extra: String::new(),
+    };
+    let mut edits = Edits::default();
+    let mut local = Edits::default();
+    let size = if before.slide_size() != after.slide_size() {
+        Some(after.slide_size().ok_or(Error::Unrepresentable)?)
+    } else {
+        None
+    };
+    for (key, masters) in needed {
+        let mut copies = BTreeMap::new();
+        for master in masters {
+            let first = restore.is_some() && master.attribute((STYLE, "name")) == restore;
+            if first {
+                restore = None;
+            }
+            let number = (renumber || first).then_some(now.first_number);
+            if size.is_some() || number.is_some() {
+                let name = match copies.entry(number) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => {
+                        let layout = *notes.previous.get(key).ok_or(Error::Unrepresentable)?;
+                        let name = notes.names.fresh("pm")?;
+                        push(&mut notes.extra, &duplicate(layout, &name, size, number)?)?;
+                        entry.insert(name)
+                    }
+                };
+                attribute(master, STYLE, "page-layout-name", name, &mut edits)?;
+            }
+            if was.notes_size != now.notes_size {
+                notes.apply(master, now.notes_size, false, &mut edits)?;
+            }
+        }
+    }
+    require(restore.is_none())?;
+    if was.notes_size != now.notes_size {
+        for page in pages {
+            notes.apply(page, now.notes_size, true, &mut local)?;
+        }
+    }
+    if !notes.extra.is_empty() {
+        edits.append(automatic, notes.extra)?;
+    }
     let out = edits.apply(parts.text(STYLES)?)?;
-    parts.set(STYLES, out)
+    let content = local.apply(parts.text(CONTENT)?)?;
+    parts.set(STYLES, out)?;
+    parts.set(CONTENT, content)
 }

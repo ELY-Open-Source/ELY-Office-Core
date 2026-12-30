@@ -256,6 +256,25 @@ impl Painter<'_, '_> {
         Ok(())
     }
 
+    fn surface(
+        &mut self,
+        page: &mut Page,
+        size: SlideSize,
+        fill: &eoc_model::Fill,
+        physical: u32,
+    ) -> Result<()> {
+        if let eoc_model::Fill::Solid(rgba) = fill {
+            return self.background(page, size, *rgba);
+        }
+        let invalid = PdfError::InvalidPage(physical);
+        let paint = crate::show::gradient::Gradient::new(fill, [size.width_emu, size.height_emu])
+            .ok_or(invalid)?;
+        page.content.push_str("/Artifact BMC\nq\n");
+        self.gradient(page, paint, 255, invalid)?;
+        page.content.push_str("Q\nEMC\n");
+        Ok(())
+    }
+
     fn paint(
         &mut self,
         page: &mut Page,
@@ -286,16 +305,28 @@ impl Painter<'_, '_> {
                 pt(h)
             )?;
             if let Some(bg) = &scene.background {
-                if let eoc_model::Fill::Solid(rgba) = bg {
-                    self.background(page, source.size, *rgba)?;
-                } else {
-                    let invalid = PdfError::InvalidPage(physical);
-                    let paint = crate::show::gradient::Gradient::new(bg, [w as u64, h as u64])
-                        .ok_or(invalid)?;
-                    page.content.push_str("/Artifact BMC\nq\n");
-                    self.gradient(page, paint, 255, invalid)?;
-                    page.content.push_str("Q\nEMC\n");
+                self.surface(page, source.size, bg, physical)?;
+            }
+            for field in &scene.fields {
+                self.out.check()?;
+                let b = field.bounds;
+                let size = SlideSize {
+                    width_emu: b.width_emu,
+                    height_emu: b.height_emu,
+                };
+                writeln!(
+                    page.content,
+                    "q 1 0 0 1 {} {} cm\n0 0 {} {} re W n",
+                    pt(b.left_emu),
+                    pt(b.top_emu),
+                    pt(b.width_emu as i64),
+                    pt(b.height_emu as i64)
+                )?;
+                if let Some(fill) = &field.content.style.fill {
+                    self.surface(page, size, fill, physical)?;
                 }
+                self.rows(page, &field.lines, [b.width_emu, b.height_emu], 255)?;
+                page.content.push_str("Q\n");
             }
             for item in &scene.items {
                 self.out.check()?;
@@ -314,9 +345,11 @@ impl Painter<'_, '_> {
                 }
             }
         }
-        if let Some(id) = sheet.continuation
-            && let Some(lines) = sheet.annotations.get(&id)
-        {
+        // A hidden slide image leaves only the notes or comments on this sheet.
+        for (id, lines) in &sheet.annotations {
+            if sheet.slides.iter().any(|p| p.slide == *id) {
+                continue;
+            }
             for line in lines {
                 self.line(page, line, &[])?;
             }

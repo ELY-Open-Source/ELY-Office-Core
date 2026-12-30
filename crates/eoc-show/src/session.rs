@@ -555,7 +555,7 @@ impl Playback {
 
     fn check_target(&self, id: ObjectId) -> Result<()> {
         if self.model().slide_of(id)? != Some(self.page().ok_or(Error::Ended)?)
-            || self.model().slide_object_settings(id)?.hidden
+            || !self.model().slide_object_visible(id)?
         {
             return Err(Error::WrongPage);
         }

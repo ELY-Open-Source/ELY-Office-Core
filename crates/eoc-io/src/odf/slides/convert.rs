@@ -1,7 +1,100 @@
-use eoc_model::Model;
+use eoc_model::{Model, PlaceholderKind, SlidePaper};
+use roxmltree::Node;
 
-use super::{CONTENT, blank};
+use super::{CONTENT, DRAW, OFFICE, PRESENTATION, STYLE, SVG, blank, cm};
+use crate::xml::{Edits, parse};
 use crate::{DocumentApp, Error, OdfVersion, Parts, Result, odf};
+
+fn notes_frames(paper: &SlidePaper, inherited: Option<&SlidePaper>, number: usize) -> String {
+    use PlaceholderKind::{Body, SlideImage};
+    let mut result = String::new();
+    for kind in [SlideImage, Body] {
+        let Some(rect) = paper.fields.get(&kind).and_then(|field| field.frame) else {
+            continue;
+        };
+        if inherited
+            .and_then(|master| master.fields.get(&kind))
+            .and_then(|f| f.frame)
+            == Some(rect)
+        {
+            continue;
+        }
+        let bounds = format!(
+            r#"xmlns:draw="{DRAW}" xmlns:svg="{SVG}" svg:x="{}" svg:y="{}" svg:width="{}" svg:height="{}""#,
+            cm(rect.left_emu.into()),
+            cm(rect.top_emu.into()),
+            cm(rect.width_emu.into()),
+            cm(rect.height_emu.into())
+        );
+        if kind == SlideImage {
+            result.push_str(&format!(
+                r#"<draw:page-thumbnail {bounds} draw:page-number="{number}"/>"#
+            ));
+        } else {
+            result.push_str(&format!(r#"<draw:frame {bounds} xmlns:p="{PRESENTATION}" p:class="notes"><draw:text-box/></draw:frame>"#));
+        }
+    }
+    result
+}
+
+fn add_frames(owner: Node<'_, '_>, frames: &str, edits: &mut Edits) -> Result<()> {
+    if let Some(notes) = owner
+        .children()
+        .find(|n| n.has_tag_name((PRESENTATION, "notes")))
+    {
+        edits.append(notes, frames.to_owned())
+    } else {
+        edits.append(
+            owner,
+            format!(r#"<p:notes xmlns:p="{PRESENTATION}">{frames}</p:notes>"#),
+        )
+    }
+}
+
+fn write_notes_frames(parts: &mut Parts, model: &Model) -> Result<()> {
+    let master = model.notes_master();
+    let shared = notes_frames(master, None, 1);
+    if !shared.is_empty() {
+        let source = parts.text(odf::STYLES)?;
+        let styles = parse(source)?;
+        let masters = styles
+            .root_element()
+            .children()
+            .find(|n| n.has_tag_name((OFFICE, "master-styles")))
+            .ok_or(Error::InvalidPackage)?;
+        let mut edits = Edits::default();
+        for node in masters
+            .children()
+            .filter(|n| n.has_tag_name((STYLE, "master-page")))
+        {
+            add_frames(node, &shared, &mut edits)?;
+        }
+        parts.set(odf::STYLES, edits.apply(source)?)?;
+    }
+    let mut local = Vec::new();
+    for (index, &page) in model.slides().iter().enumerate() {
+        let frames = notes_frames(model.notes_layout(page)?, Some(master), index + 1);
+        if !frames.is_empty() {
+            local.push((index, frames));
+        }
+    }
+    if local.is_empty() {
+        return Ok(());
+    }
+    let source = parts.text(CONTENT)?;
+    let doc = parse(source)?;
+    let body = odf::body(doc.root_element(), DocumentApp::Show)?;
+    let pages: Vec<_> = odf::units(body, DocumentApp::Show).collect();
+    let mut edits = Edits::default();
+    for (index, frames) in local {
+        add_frames(
+            *pages.get(index).ok_or(Error::InvalidSlideIndex)?,
+            &frames,
+            &mut edits,
+        )?;
+    }
+    parts.set(CONTENT, edits.apply(source)?)
+}
 
 pub(crate) fn build(model: &Model, version: OdfVersion) -> Result<Parts> {
     crate::conversion::presentation::pages(model)?;
@@ -32,9 +125,13 @@ pub(crate) fn build(model: &Model, version: OdfVersion) -> Result<Parts> {
         super::design::write(&template, &mut out, &before, model)
             .inspect_err(|code| eprintln!("stage=odp_convert_design code={code:?}"))?;
     }
+    odf::pages::write_layout(&mut out, &before, model)
+        .inspect_err(|code| eprintln!("stage=odp_convert_layout code={code:?}"))?;
     super::media::write(&mut out, &before, model)?;
     super::transition::write(&mut out, &before, model)?;
     super::animation::write(&mut out, &before, model)?;
+    write_notes_frames(&mut out, model)
+        .inspect_err(|code| eprintln!("stage=odp_convert_notes_frames code={code:?}"))?;
     super::review::write(&mut out, &before, model)?;
     Ok(out)
 }

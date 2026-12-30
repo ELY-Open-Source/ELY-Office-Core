@@ -271,9 +271,8 @@ impl Model {
         let mut visible = true;
         let mut flips = [false; 2];
         loop {
-            let settings = self.slide_object_settings(current)?;
             let style = self.drawing_style(current)?;
-            visible &= !settings.hidden && style.is_none_or(|s| s.opacity > 0);
+            visible &= self.slide_object_visible(current)? && style.is_none_or(|s| s.opacity > 0);
             if current != id
                 && let Some(style) = style
             {
@@ -430,11 +429,21 @@ pub(super) fn scale_local(
     old: SlideRect,
     effects: bool,
 ) -> Result<()> {
-    use crate::{Fill, Segment, VectorPath};
-
     old.validate()?;
     let sx = drawing.width_emu as f64 / old.width_emu as f64;
     let sy = drawing.height_emu as f64 / old.height_emu as f64;
+    scale_local_by(drawing, style, sx, sy, effects)
+}
+
+pub(in crate::slide) fn scale_local_by(
+    drawing: &mut Drawing,
+    style: &mut DrawingStyle,
+    sx: f64,
+    sy: f64,
+    effects: bool,
+) -> Result<()> {
+    use crate::{Fill, Segment, VectorPath};
+
     if sx == 1. && sy == 1. {
         return Ok(());
     }

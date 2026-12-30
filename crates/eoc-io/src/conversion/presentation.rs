@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::LazyLock;
+use std::sync::OnceLock;
 
 use eoc_model::{
     Alignment, BoxDesign, BoxParagraph, BoxProperties, Drawing, Format, Location, Model, Object,
     ObjectId, PageDesign, ResolvedParagraph, Shape, SlideDesign, SlideId, SlideLayout, SlideMaster,
-    SlidePaint, Snapshot, TextFormat, Theme, ThemeColor,
+    SlidePaint, SlidePaper, Snapshot, TextFormat, Theme, ThemeColor,
 };
 
 use super::{ConversionDifference, ConversionEffect, ConversionSubject};
@@ -63,14 +63,16 @@ pub(crate) fn pages(model: &Model) -> Result<BTreeMap<SlideId, Vec<ObjectId>>> {
 
 fn blank_theme() -> Result<&'static Theme> {
     use crate::word::theme::{SLOTS, Scheme};
-    static TEMPLATE: LazyLock<Result<Theme>> = LazyLock::new(|| {
-        let class = crate::Conformance::Transitional;
-        let source = slides::theme(class.drawing());
-        let doc = crate::xml::parse(&source)?;
-        let identity = SLOTS.into_iter().map(|slot| (slot, slot)).collect();
-        Scheme::parse(doc.root_element(), class)?.theme(&identity)
-    });
-    TEMPLATE.as_ref().map_err(|e| *e)
+    static TEMPLATE: OnceLock<Theme> = OnceLock::new();
+    if let Some(theme) = TEMPLATE.get() {
+        return Ok(theme);
+    }
+    let class = crate::Conformance::Transitional;
+    let source = slides::theme(class.drawing());
+    let doc = crate::xml::parse(&source)?;
+    let identity = SLOTS.into_iter().map(|slot| (slot, slot)).collect();
+    let theme = Scheme::parse(doc.root_element(), class)?.theme(&identity)?;
+    Ok(TEMPLATE.get_or_init(|| theme))
 }
 
 fn inherited_text(model: &Model, id: SlideId) -> Result<bool> {
@@ -91,18 +93,18 @@ fn inherited_text(model: &Model, id: SlideId) -> Result<bool> {
     {
         return Ok(true);
     }
-    let Some(theme) = model.slide_theme(id)? else {
+    let Some(theme) = model.effective_slide_theme(id)? else {
         return Ok(false);
     };
     let blank = blank_theme()?;
     Ok(theme.minor != blank.minor
-        || theme.colors.get(&ThemeColor::Dark1) != blank.colors.get(&ThemeColor::Dark1))
+        || Some(&model.slide_color(id, ThemeColor::Text1)?) != blank.colors.get(&ThemeColor::Dark1))
 }
 
 pub(crate) fn styled(model: &Model) -> Result<bool> {
     for &page in model.slides() {
         if model.page_design(page)?.layer.background.is_some()
-            || model.slide_background(page)?.is_some()
+            || inherited_background(model, page)?.is_some()
         {
             return Ok(true);
         }
@@ -130,14 +132,27 @@ pub(crate) fn styled(model: &Model) -> Result<bool> {
 
 fn paint(model: &Model, page: SlideId, value: &SlidePaint) -> Result<SlidePaint> {
     if let SlidePaint::Theme(slot) = value {
-        let &[r, g, b] = model
-            .slide_theme(page)?
-            .and_then(|theme| theme.colors.get(slot))
-            .ok_or(Error::Unrepresentable)?;
+        let [r, g, b] = model.slide_color(page, *slot)?;
         Ok(SlidePaint::Fill(eoc_model::Fill::Solid([r, g, b, 255])))
     } else {
         Ok(value.clone())
     }
+}
+
+fn inherited_background(model: &Model, id: SlideId) -> Result<Option<SlidePaint>> {
+    let page = model.page_design(id)?;
+    let defaults = page
+        .defaults
+        .as_ref()
+        .unwrap_or(&model.slide_design().defaults);
+    let layout = model.slide_layout(id)?;
+    let master = model.slide_master(id)?;
+    layout
+        .and_then(|l| l.layer.background.as_ref())
+        .or_else(|| master.and_then(|m| m.layer.background.as_ref()))
+        .or(defaults.background.as_ref())
+        .map(|v| paint(model, id, v))
+        .transpose()
 }
 
 fn inherited_frame(model: &Model, id: ObjectId) -> Result<Option<BoxDesign>> {
@@ -178,16 +193,8 @@ fn odp_design(source: &Snapshot) -> Result<Snapshot> {
     let mut next = 0;
     for &id in model.slides() {
         let page = model.page_design(id)?;
-        let layout = model.slide_layout(id)?;
-        let master = model.slide_master(id)?;
-        let defaults = page.defaults.as_ref().unwrap_or(&original.defaults);
-        let inherited = layout
-            .and_then(|l| l.layer.background.as_ref())
-            .or_else(|| master.and_then(|m| m.layer.background.as_ref()))
-            .or(defaults.background.as_ref());
         let mut saved = PageDesign::default();
-        if let Some(value) = inherited {
-            let background = paint(model, id, value)?;
+        if let Some(background) = inherited_background(model, id)? {
             let rgb = match &background {
                 SlidePaint::Fill(eoc_model::Fill::Solid(rgb)) => Some(*rgb),
                 SlidePaint::None => None,
@@ -198,7 +205,7 @@ fn odp_design(source: &Snapshot) -> Result<Snapshot> {
                 .or_insert_with(|| {
                     let name = loop {
                         next += 1;
-                        let candidate = format!("EOCShow{next}");
+                        let candidate = format!("EOCMaster{next}");
                         if !original.masters.contains_key(&candidate)
                             && !original.layouts.contains_key(&candidate)
                         {
@@ -448,8 +455,29 @@ fn verify_review(old: &Model, new: &Model, pages: &BTreeMap<SlideId, SlideId>) -
     require(actual == expected)
 }
 
+fn paper(old: &SlidePaper, new: &SlidePaper) -> Result<()> {
+    require(old.background == new.background && old.thumbnails == new.thumbnails)?;
+    for (kind, field) in &old.fields {
+        if field != &Default::default() {
+            require(new.fields.get(kind) == Some(field))?;
+        }
+    }
+    Ok(())
+}
+
 fn navigation(old: &Model, new: &Model, pages: &BTreeMap<SlideId, SlideId>) -> Result<()> {
     require(old.slide_size().is_none() || old.slide_size() == new.slide_size())?;
+    let setup = old.slide_setup();
+    require(
+        setup.first_number == new.slide_setup().first_number
+            && (setup.notes_size.is_none() || setup.notes_size == new.slide_setup().notes_size),
+    )?;
+    paper(old.handout_master(), new.handout_master())?;
+    require(
+        old.handout_master().size.is_none()
+            || old.handout_master().size == new.handout_master().size,
+    )?;
+    paper(old.notes_master(), new.notes_master())?;
     require(old.custom_shows().len() == new.custom_shows().len())?;
     for (a, b) in old.custom_shows().iter().zip(new.custom_shows()) {
         require(
@@ -472,6 +500,19 @@ fn navigation(old: &Model, new: &Model, pages: &BTreeMap<SlideId, SlideId>) -> R
                 && old.slide_hidden(source)? == new.slide_hidden(saved)?
                 && old.slide_guides(source)? == new.slide_guides(saved)?,
         )?;
+        let notes = old.notes_layout(source)?;
+        let written = new.notes_layout(saved)?;
+        paper(notes, written)?;
+        require(
+            notes
+                .size
+                .or(setup.notes_size)
+                .is_none_or(|size| Some(size) == written.size.or(new.slide_setup().notes_size)),
+        )?;
+        require(
+            old.slide_display(source)? == new.slide_display(saved)?
+                && old.slide_fields(source)? == new.slide_fields(saved)?,
+        )?;
         let old_bg = old.page_design(source)?.layer.background.as_ref();
         let new_bg = new.page_design(saved)?.layer.background.as_ref();
         if old_bg != new_bg {
@@ -481,6 +522,9 @@ fn navigation(old: &Model, new: &Model, pages: &BTreeMap<SlideId, SlideId>) -> R
             )?;
         }
         require(old.slide_background(source)? == new.slide_background(saved)?)?;
+        if old_bg.is_some() {
+            require(inherited_background(old, source)? == inherited_background(new, saved)?)?;
+        }
     }
     Ok(())
 }
@@ -537,6 +581,8 @@ impl Frames<'_> {
                 && left.columns == right.columns
                 && left.column_gap == right.column_gap
                 && left.vertical == right.vertical
+                && left.writing == right.writing
+                && left.rtl_columns == right.rtl_columns
                 && left.rotation == right.rotation
                 && left.fit == right.fit
                 && left.wrap == right.wrap,

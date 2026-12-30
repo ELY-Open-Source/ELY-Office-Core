@@ -126,12 +126,22 @@ pub(super) fn patch(
     turn: Turn,
     edits: &mut Edits,
 ) -> Result<()> {
-    let (x, y, w, h) = bounds;
+    let (_, _, w, h) = bounds;
     let current = geometry(node)?;
     let old = read(node, (0, 0, w, h))?.1;
     if bounds == current && turn == old {
         return Ok(());
     }
+    write(node, bounds, turn, edits)
+}
+
+pub(super) fn write(
+    node: Node<'_, '_>,
+    bounds: Bounds,
+    turn: Turn,
+    edits: &mut Edits,
+) -> Result<()> {
+    let (x, y, w, h) = bounds;
     for (name, value) in [("width", i128::from(w)), ("height", i128::from(h))] {
         attribute(node, SVG, name, &cm(value), edits)?;
     }

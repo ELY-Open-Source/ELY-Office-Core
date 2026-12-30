@@ -17,7 +17,13 @@ fn properties(
     new: Node<'_, '_>,
     edits: &mut Edits,
 ) -> Result<()> {
-    for (ns, prefix) in [(STYLE, "style"), (FO, "fo"), (DRAW, "draw"), (TEXT, "text")] {
+    for (ns, prefix) in [
+        (STYLE, "style"),
+        (FO, "fo"),
+        (DRAW, "draw"),
+        (TEXT, "text"),
+        (PRESENTATION, "presentation"),
+    ] {
         let names = old
             .attributes()
             .chain(new.attributes())
@@ -29,7 +35,21 @@ fn properties(
             let before = old.attribute((ns, name));
             let after = new.attribute((ns, name));
             if before != after {
-                if after.is_none() && before.is_some() && !original.has_attribute((ns, name)) {
+                let reference = match (ns, name) {
+                    (FO, "font-family") => Some("font-name"),
+                    (STYLE, "font-family-asian") => Some("font-name-asian"),
+                    (STYLE, "font-family-complex") => Some("font-name-complex"),
+                    _ => None,
+                }
+                .and_then(|key| original.attribute_node((STYLE, key)));
+                if let Some(attr) = reference {
+                    edits.replace(attr.range(), String::new());
+                }
+                if after.is_none()
+                    && before.is_some()
+                    && reference.is_none()
+                    && !original.has_attribute((ns, name))
+                {
                     let optional = ns == STYLE
                         && (name.ends_with("-asian")
                             || name.ends_with("-complex")

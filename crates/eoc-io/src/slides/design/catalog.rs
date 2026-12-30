@@ -7,7 +7,7 @@ pub(super) struct Catalog {
     pub incomplete: BTreeSet<String>,
 }
 
-fn links(
+pub(super) fn links(
     book: &Opc<'_>,
     path: &str,
     root: Node<'_, '_>,
@@ -19,8 +19,15 @@ fn links(
     let mut ids = BTreeSet::new();
     if let Some(list) = child(root, p, &format!("{element}Lst"))? {
         for n in xml::children(list).filter(|n| n.has_tag_name((p, element))) {
-            if let Some(id) = numeric::<u32>(n, "id")?
-                && !ids.insert(id)
+            if let Some(attr) = n
+                .attributes()
+                .find(|a| a.name() == "id" && a.namespace().is_none())
+                && !ids.insert(
+                    attr.value()
+                        .trim()
+                        .parse::<u32>()
+                        .map_err(|_| Error::InvalidXml)?,
+                )
             {
                 return Err(Error::InvalidPackage);
             }
@@ -43,12 +50,9 @@ pub(super) fn style_names() -> impl Iterator<Item = (&'static str, Option<Placeh
     STYLES.into_iter()
 }
 
-fn layer(root: Node<'_, '_>, reader: &mut Decoder) -> Result<SlideLayer> {
+pub(super) fn layer(root: Node<'_, '_>, reader: &mut Decoder) -> Result<SlideLayer> {
     let p = reader.class.presentation();
-    let mut value = SlideLayer {
-        background: reader.background(root)?,
-        ..Default::default()
-    };
+    let mut value = colors::layer(root, reader)?;
     if let Some(styles) = child(root, p, "txStyles")? {
         for (tag, role) in STYLES {
             if let Some(style) = child(styles, p, tag)? {
@@ -73,12 +77,43 @@ fn layer(root: Node<'_, '_>, reader: &mut Decoder) -> Result<SlideLayer> {
         if key.index.is_none() || !indices.insert(key.index) {
             return Err(Error::InvalidPackage);
         }
+        if let Some(nv) = child(shape, p, "nvSpPr")?
+            && let Some(props) = child(nv, p, "cNvPr")?
+            && let Some(hidden) = boolean(props, "hidden")?
+        {
+            value.placeholder_hidden.insert(key, hidden);
+        }
         let mut props = BoxProperties::default();
         if let Some(body) = child(shape, p, "txBody")? {
             reader.properties(body, &mut props)?;
+            let a = reader.class.drawing();
+            if key.kind.is_slide_field()
+                && body
+                    .descendants()
+                    .any(|n| n.has_tag_name((a, "t")) || n.has_tag_name((a, "fld")))
+                && !prompt(shape, p)?
+            {
+                value.placeholder_text.insert(key, text(body, a)?);
+                frames::field_format(reader, body, &mut props)?;
+            }
         }
         if let Some(appearance) = child(shape, p, "spPr")? {
             props.fill = reader.paint(appearance)?;
+            if let Some((left_emu, top_emu, width_emu, height_emu)) =
+                super::super::bounds(shape, reader.class)?
+                && width_emu != 0
+                && height_emu != 0
+            {
+                value.placeholder_frames.insert(
+                    key,
+                    SlideRect {
+                        left_emu,
+                        top_emu,
+                        width_emu,
+                        height_emu,
+                    },
+                );
+            }
         }
         value.placeholders.insert(key, props);
     }
@@ -118,29 +153,37 @@ impl Catalog {
             }
         }
         let mut readers = BTreeMap::new();
+        let mut themes = BTreeMap::new();
         for path in masters {
             crate::stream::checkpoint()?;
             let doc = parse(book.xml(&path)?)?;
             let root = doc.root_element();
             tree(&doc, book.class.presentation(), "sldMaster")?;
             let theme = book.single_related(&path, "theme")?;
-            if let Some(key) = &theme
-                && !result.design.themes.contains_key(key)
-            {
-                let doc = parse(book.xml(key)?)?;
-                let theme = Scheme::parse(doc.root_element(), book.class)?.theme(&identity())?;
-                if theme.colors.len() != SLOTS.len() {
-                    result.incomplete.insert(key.clone());
+            let (mut reader, fonts) = if let Some(key) = &theme {
+                if let Some(pair) = themes.get(key).cloned() {
+                    pair
+                } else {
+                    let doc = parse(book.xml(key)?)?;
+                    let theme = Scheme::parse(doc.root_element(), book.class)?.theme(&identity())?;
+                    if theme.colors.len() != SLOTS.len() {
+                        result.incomplete.insert(key.clone());
+                    }
+                    result.design.themes.insert(key.clone(), theme.clone());
+                    let mut reader = Decoder::new(book.class);
+                    reader.theme = Some(theme);
+                    reader.read_fills(doc.root_element())?;
+                    let fonts = colors::read_fonts(doc.root_element(), book.class)?;
+                    let pair = (reader, fonts);
+                    themes.insert(key.clone(), pair.clone());
+                    pair
                 }
-                result.design.themes.insert(key.clone(), theme);
-            }
-            let mut reader = Decoder::new(book.class);
-            reader.theme = theme
-                .as_ref()
-                .and_then(|name| result.design.themes.get(name))
-                .cloned();
+            } else {
+                (Decoder::new(book.class), SlideFonts::default())
+            };
             reader.mapping(root)?;
-            let layer = layer(root, &mut reader)?;
+            let mut layer = layer(root, &mut reader)?;
+            layer.theme_fonts = fonts;
             if !reader.complete {
                 result.incomplete.insert(path.clone());
             }
@@ -166,7 +209,14 @@ impl Catalog {
             let mut reader = readers.get(&master).ok_or(Error::InvalidPackage)?.clone();
             reader.complete = true;
             reader.mapping(root)?;
-            let layer = layer(root, &mut reader)?;
+            let local = overrides::read(book, &path, &mut reader)?;
+            let mut layer = layer(root, &mut reader)?;
+            if let Some(value) = local {
+                if !value.complete {
+                    result.incomplete.insert(value.path.clone());
+                }
+                value.apply(&mut layer);
+            }
             if !reader.complete {
                 result.incomplete.insert(path.clone());
             }

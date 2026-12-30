@@ -2,11 +2,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use eoc_model::{
-    Alignment, BoxDesign, BoxFit, BoxParagraph, BoxProperties, BoxThemeRun, BoxVertical,
-    DiagnosticKind, Fill, Format, LineSpacing, ListLevel, ListSuffix, Location, Marker, Model,
-    NumberFormat, Numbering, Object, ObjectId, PageDesign, ParagraphFlow, Placeholder,
-    PlaceholderKind, Shape, SlideDesign, SlideLayer, SlideLayout, SlideMaster, SlidePaint,
-    TabAlignment, TabLeader, TabStop, TextFormat, Theme, ThemeColor, ThemeFont,
+    Alignment, BoxDesign, BoxFit, BoxFont, BoxParagraph, BoxProperties, BoxThemeRun, BoxVertical,
+    BoxWriting, DiagnosticKind, Fill, Format, LineSpacing, ListLevel, ListSuffix, Location, Marker,
+    Model, NumberFormat, Numbering, Object, ObjectId, PageDesign, ParagraphFlow, Placeholder,
+    PlaceholderKind, Shape, SlideColorMap, SlideDesign, SlideFonts, SlideLayer, SlideLayout,
+    SlideMaster, SlidePaint, SlideRect, TabAlignment, TabLeader, TabStop, TextFormat, Theme,
+    ThemeColor, ThemeFont,
 };
 use roxmltree::Node;
 
@@ -20,10 +21,15 @@ use crate::xml::{self, Edits, escape, parse};
 use crate::{Conformance, Error, Parts, Result};
 
 mod catalog;
+mod colors;
 mod create;
 mod decode;
 mod encode;
+mod frames;
+pub(super) use frames::layout_bounds;
 mod list;
+mod overrides;
+pub(super) mod paper;
 mod patch;
 mod save;
 #[cfg(test)]
@@ -55,10 +61,10 @@ fn identity() -> BTreeMap<ThemeColor, ThemeColor> {
 
 fn color_slot(s: &str) -> Option<ThemeColor> {
     match s {
-        "tx1" => Some(ThemeColor::Dark1),
-        "bg1" => Some(ThemeColor::Light1),
-        "tx2" => Some(ThemeColor::Dark2),
-        "bg2" => Some(ThemeColor::Light2),
+        "tx1" => Some(ThemeColor::Text1),
+        "bg1" => Some(ThemeColor::Background1),
+        "tx2" => Some(ThemeColor::Text2),
+        "bg2" => Some(ThemeColor::Background2),
         _ => SLOTS.into_iter().find(|&slot| drawing_name(slot) == s),
     }
 }
@@ -95,6 +101,14 @@ fn placeholder_node<'a, 'i>(shape: Node<'a, 'i>, p: &str) -> Result<Option<Node<
     child(props, p, "ph")
 }
 
+fn prompt(shape: Node<'_, '_>, p: &str) -> Result<bool> {
+    Ok(placeholder_node(shape, p)?
+        .map(|node| boolean(node, "hasCustomPrompt"))
+        .transpose()?
+        .flatten()
+        .unwrap_or(false))
+}
+
 fn placeholder(
     shape: Node<'_, '_>,
     p: &str,
@@ -105,12 +119,7 @@ fn placeholder(
     };
     let idx = numeric(ph, "idx")?.unwrap_or(0);
     let index = (idx != u32::MAX).then_some(idx);
-    let inherited = layout.and_then(|l| {
-        l.layer
-            .placeholders
-            .keys()
-            .find(|key| key.index == index && index.is_some())
-    });
+    let inherited = layout.and_then(|l| l.layer.placeholder_at(index?));
     let kind = if let Some(kind) = ph.attribute("type") {
         ROLES
             .iter()
@@ -170,10 +179,23 @@ pub(super) fn read(book: &Opc<'_>, model: &mut Model, start: usize) -> Result<()
         let root = doc.root_element();
         let layout = book.single_related(path, "slideLayout")?;
         let mut decoder = catalog.page_reader(book.class, layout.as_deref(), root)?;
-        let layer = SlideLayer {
-            background: decoder.background(root)?,
-            ..SlideLayer::default()
-        };
+        let local = overrides::read(book, path, &mut decoder)?;
+        let mut layer = colors::layer(root, &mut decoder)?;
+        if let Some(value) = local {
+            if !value.complete {
+                let doc = parse(book.xml(&value.path)?)?;
+                model.report_slide(
+                    page,
+                    DiagnosticKind::UnknownLayoutOption,
+                    Location::Source {
+                        part: Arc::from(value.path.as_str()),
+                        bytes: doc.root_element().range(),
+                        object: None,
+                    },
+                )?;
+            }
+            value.apply(&mut layer);
+        }
         model.set_page_design(
             page,
             PageDesign {
@@ -201,6 +223,10 @@ pub(super) fn read(book: &Opc<'_>, model: &mut Model, start: usize) -> Result<()
             decoder.complete = true;
             let (mut design, formats) = decoder.body(body)?;
             design.placeholder = key;
+            design.edit_prompt = prompt(shape, p)?;
+            design.inherit_frame = key.is_some() && super::bounds(shape, book.class)?.is_none();
+            let props = required(shape, p, "spPr")?;
+            design.properties.fill = frames::local_fill(&mut decoder, shape, props, key.is_some())?;
             if text(body, book.class.drawing())? != crate::textbox(model, id)?.1 {
                 return Err(Error::InvalidPackage);
             }

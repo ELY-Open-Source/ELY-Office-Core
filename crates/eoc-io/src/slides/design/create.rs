@@ -63,6 +63,15 @@ impl Allocate {
 }
 
 fn skeleton(layer: &SlideLayer, class: Conformance) -> Result<String> {
+    if layer
+        .placeholder_text
+        .keys()
+        .chain(layer.placeholder_frames.keys())
+        .chain(layer.placeholder_hidden.keys())
+        .any(|k| k.index.is_none())
+    {
+        return Err(Error::Unrepresentable);
+    }
     let mut s = String::from("<p:cSld>");
     if let Some(fill) = &layer.background {
         s.push_str(&format!(
@@ -91,7 +100,24 @@ fn skeleton(layer: &SlideLayer, class: Conformance) -> Result<String> {
             .unwrap_or_default();
         let options = encode::body_properties(props, class)?;
         let levels = encode::levels(props, class)?;
-        s.push_str(&format!(r#"<p:sp><p:nvSpPr><p:cNvPr id="{id}" name="{id}"/><p:cNvSpPr/><p:nvPr><p:ph type="{role}" idx="{index}"/></p:nvPr></p:nvSpPr><p:spPr>{fill}</p:spPr><p:txBody>{options}<a:lstStyle>{levels}</a:lstStyle><a:p/></p:txBody></p:sp>"#));
+        let frame = layer
+            .placeholder_frames
+            .get(key)
+            .copied()
+            .map(frames::frame_node)
+            .transpose()?
+            .unwrap_or_default();
+        let hidden = layer
+            .placeholder_hidden
+            .get(key)
+            .map(|&v| format!(r#" hidden="{}""#, u8::from(v)))
+            .unwrap_or_default();
+        let text = if let Some(value) = layer.placeholder_text.get(key) {
+            format!("<a:p><a:r><a:t>{}</a:t></a:r></a:p>", escape(value)?)
+        } else {
+            "<a:p/>".to_owned()
+        };
+        s.push_str(&format!(r#"<p:sp><p:nvSpPr><p:cNvPr id="{id}" name="{id}"{hidden}/><p:cNvSpPr/><p:nvPr><p:ph type="{role}" idx="{index}"/></p:nvPr></p:nvSpPr><p:spPr>{frame}{fill}</p:spPr><p:txBody>{options}<a:lstStyle>{levels}</a:lstStyle>{text}</p:txBody></p:sp>"#));
     }
     s.push_str("</p:spTree></p:cSld>");
     Ok(s)
@@ -101,6 +127,9 @@ fn definition(class: Conformance, layer: &SlideLayer, master: bool) -> Result<St
     let a = class.drawing();
     let p = class.presentation();
     let tree = skeleton(layer, class)?;
+    let attributes = colors::root_flags(layer, master)?;
+    let mapping = colors::mapping(layer, master)?;
+    let flags = colors::flags(layer);
     if master {
         if layer.placeholders.keys().any(|k| {
             k.index.is_none() && !matches!(k.kind, PlaceholderKind::Title | PlaceholderKind::Body)
@@ -109,16 +138,17 @@ fn definition(class: Conformance, layer: &SlideLayer, master: bool) -> Result<St
         }
         let styles = save::master_styles(layer, class)?;
         Ok(format!(
-            r#"<p:sldMaster xmlns:p="{p}" xmlns:a="{a}">{tree}<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>{styles}</p:sldMaster>"#
+            r#"<p:sldMaster xmlns:p="{p}" xmlns:a="{a}">{tree}{mapping}{flags}{styles}</p:sldMaster>"#
         ))
     } else {
         if layer.text != BoxProperties::default()
+            || layer.theme_override.is_none() && layer.theme_fonts != SlideFonts::default()
             || layer.placeholders.keys().any(|k| k.index.is_none())
         {
             return Err(Error::Unrepresentable);
         }
         Ok(format!(
-            r#"<p:sldLayout xmlns:p="{p}" xmlns:a="{a}" type="cust" preserve="1">{tree}</p:sldLayout>"#
+            r#"<p:sldLayout xmlns:p="{p}" xmlns:a="{a}" type="cust" preserve="1"{attributes}>{tree}{mapping}{flags}</p:sldLayout>"#
         ))
     }
 }
@@ -182,6 +212,51 @@ fn links(
     Ok(())
 }
 
+fn blank_layout(book: &Opc<'_>, source: &SlideDesign) -> Result<Option<(String, String)>> {
+    if source.layouts.len() != 1 || source.masters.len() != 1 {
+        return Ok(None);
+    }
+    let (key, layout) = source
+        .layouts
+        .first_key_value()
+        .ok_or(Error::InvalidPackage)?;
+    let master = source
+        .masters
+        .get(&layout.master)
+        .ok_or(Error::InvalidPackage)?;
+    if layout.layer != SlideLayer::default() || master.layer != SlideLayer::default() {
+        return Ok(None);
+    }
+    let blank = crate::opc::blank(crate::DocumentApp::Show, book.class)?;
+    let template = Opc::open(&blank)?;
+    let Some(master_path) = template.single_related(template.main, "slideMaster")? else {
+        return Ok(None);
+    };
+    let Some(target) = template.single_related(&master_path, "slideLayout")? else {
+        return Ok(None);
+    };
+    let Some(theme) = template.single_related(&master_path, "theme")? else {
+        return Ok(None);
+    };
+    let master_links = relationship::path(&master_path);
+    let layout_links = relationship::path(&target);
+    for name in [&master_path, &target, &theme, &master_links, &layout_links] {
+        if !book.parts.contains(name) || book.xml(name)? != template.xml(name)? {
+            return Ok(None);
+        }
+    }
+    if let Some(name) = &master.theme {
+        let doc = parse(template.xml(&theme)?)?;
+        let expected = Scheme::parse(doc.root_element(), book.class)?.theme(&identity())?;
+        if source.themes.len() != 1 || source.themes.get(name) != Some(&expected) {
+            return Ok(None);
+        }
+    } else if !source.themes.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some((key.clone(), target)))
+}
+
 pub(super) fn prepare(
     out: &mut Parts,
     before: &SlideDesign,
@@ -210,6 +285,12 @@ pub(super) fn prepare(
         return Ok(layouts);
     }
     let book = Opc::open(out)?;
+    if *before == SlideDesign::default()
+        && let Some((key, target)) = blank_layout(&book, after)?
+    {
+        layouts.insert(key, target);
+        return Ok(layouts);
+    }
     let class = book.class;
     let main = book.main.to_owned();
     let mut allocate = Allocate {
@@ -233,6 +314,7 @@ pub(super) fn prepare(
             .values()
             .any(|master| master.theme.as_ref() == Some(key))
             || theme.colors.len() != SLOTS.len()
+            || theme.colors.keys().any(|slot| !SLOTS.contains(slot))
         {
             return Err(Error::Unrepresentable);
         }
@@ -241,7 +323,11 @@ pub(super) fn prepare(
         let doc = parse(&src)?;
         let scheme = Scheme::parse(doc.root_element(), class)?;
         let original = scheme.theme(&identity())?;
-        out.add(&path, scheme.update(&identity(), &original, theme)?)?;
+        let xml = scheme.update(&identity(), &original, theme)?;
+        out.add(
+            &path,
+            colors::update_fonts(&xml, class, colors::theme_fonts(after, key)?)?,
+        )?;
         themes.insert(key.clone(), path);
     }
     for (key, master) in &after.masters {

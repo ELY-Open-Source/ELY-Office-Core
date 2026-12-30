@@ -178,20 +178,30 @@ impl Changes<'_> {
     }
 }
 
-fn unchanged_anchor(old: &Comment, new: &Comment, slide: SlideId) -> Result<()> {
-    let CommentTarget::Slide { x_emu, y_emu, .. } = old.target else {
+fn move_anchor(old: &Comment, new: &Comment, slide: SlideId) -> Result<bool> {
+    let CommentTarget::Slide {
+        slide: page,
+        x_emu,
+        y_emu,
+    } = new.target
+    else {
+        return Err(Error::Unrepresentable);
+    };
+    let CommentTarget::Slide {
+        x_emu: x, y_emu: y, ..
+    } = old.target
+    else {
         return Err(Error::Unrepresentable);
     };
     ensure(
-        new.target
-            == CommentTarget::Slide {
-                slide,
-                x_emu,
-                y_emu,
-            }
-            && old.author == new.author
-            && old.created_unix_ms == new.created_unix_ms,
-    )
+        page == slide && old.author == new.author && old.created_unix_ms == new.created_unix_ms,
+    )?;
+    Ok((x, y) != (x_emu, y_emu))
+}
+
+fn set_position(node: Node<'_, '_>, x: i64, y: i64, edits: &mut Edits) -> Result<()> {
+    set_attribute(node, "x", &x.to_string(), edits)?;
+    set_attribute(node, "y", &y.to_string(), edits)
 }
 
 fn by_page(model: &Model) -> Result<BTreeMap<SlideId, Vec<Entry<'_>>>> {
@@ -255,6 +265,7 @@ pub(crate) fn read(parts: &Parts, model: &mut Model, start: usize) -> Result<()>
         .get(start..)
         .and_then(|all| all.get(..model.slides().len()))
         .ok_or(Error::InvalidSlideIndex)?;
+    let paper = super::design::paper::Master::load(&book, model)?;
     let mut cache = classic::Authors::default();
     let mut modern = modern::Authors::default();
     let mut remaining = crate::MAX_EXPANDED_BYTES;
@@ -262,7 +273,7 @@ pub(crate) fn read(parts: &Parts, model: &mut Model, start: usize) -> Result<()>
         let slide = model.slides()[index];
         if let Some(name) = book.single_related(path, "notesSlide")? {
             let source = book.xml(&name)?;
-            match notes::read(&book, path, &name) {
+            match notes::read(&book, path, &name, Some((&paper, model, slide))) {
                 Ok(value) => {
                     remaining = remaining.checked_sub(value.len()).ok_or(Error::Limit)?;
                     if !value.is_empty() {
@@ -320,6 +331,20 @@ pub(crate) fn read(parts: &Parts, model: &mut Model, start: usize) -> Result<()>
 }
 
 pub(crate) fn write(out: &mut Parts, before: &Model, after: &Model) -> Result<()> {
+    write_changes(out, before, after, &BTreeMap::new())
+}
+
+pub(super) fn converted(out: &mut Parts, model: &Model) -> Result<()> {
+    let frames = notes::prepare(out, model)?;
+    write_changes(out, &Model::default(), model, &frames)
+}
+
+fn write_changes(
+    out: &mut Parts,
+    before: &Model,
+    after: &Model,
+    frames: &BTreeMap<SlideId, notes::Frames>,
+) -> Result<()> {
     let previous = by_page(before)?;
     let mut current = by_page(after)?;
     let original: BTreeSet<_> = before.slides().iter().copied().collect();
@@ -336,7 +361,7 @@ pub(crate) fn write(out: &mut Parts, before: &Model, after: &Model) -> Result<()
             .transpose()?
             .unwrap_or_default();
         let new_notes = after.slide_notes(page)?;
-        let notes = old_notes != new_notes;
+        let notes = old_notes != new_notes || frames.contains_key(&page);
         let was = source
             .and_then(|id| previous.get(&id))
             .map_or(&[][..], Vec::as_slice);
@@ -382,7 +407,19 @@ pub(crate) fn write(out: &mut Parts, before: &Model, after: &Model) -> Result<()
     for (index, changed, was_notes, now_notes, comments) in dirty {
         let (path, num) = &pages[index];
         if changed {
-            notes::write(&book, &mut staged, path, &mut master, was_notes, now_notes)?;
+            let local = frames
+                .get(&after.slides()[index])
+                .copied()
+                .unwrap_or_default();
+            notes::write(
+                &book,
+                &mut staged,
+                path,
+                &mut master,
+                was_notes,
+                now_notes,
+                local,
+            )?;
         }
         if let Some(delta) = comments {
             if let Some(part) = modern::part(&book, path)? {

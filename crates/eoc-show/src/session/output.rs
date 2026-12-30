@@ -33,6 +33,9 @@ pub struct Transition {
 #[derive(Clone, Debug, PartialEq)]
 pub struct AudiencePage {
     pub slide: SlideId,
+    pub size: eoc_model::SlideSize,
+    pub display: eoc_model::SlideDisplay,
+    pub fields: Arc<[(eoc_model::SlideRect, eoc_model::ResolvedBox)]>,
     pub layers: BTreeMap<(ObjectId, Part), Pose>,
     pub pointer: Option<[f32; 2]>,
     pub countdown: Option<Timer>,
@@ -139,6 +142,9 @@ impl Show {
         } else if let Some(frame) = state.sample()? {
             Audience::Slide(AudiencePage {
                 slide: frame.slide,
+                size: frame.size,
+                display: frame.display,
+                fields: frame.fields,
                 layers: frame.layers,
                 pointer: state.laser,
                 countdown: state.countdown(frame.slide)?,

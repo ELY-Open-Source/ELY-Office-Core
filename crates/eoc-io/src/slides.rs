@@ -221,20 +221,6 @@ fn placeholder(shape: Node<'_, '_>, p: &str) -> Result<Option<u32>> {
         .transpose()
 }
 
-fn layout_bounds(layout: Node<'_, '_>, class: Conformance) -> Result<BTreeMap<u32, Bounds>> {
-    let p = class.presentation();
-    let mut positions = BTreeMap::new();
-    for shape in xml::children(layout).filter(|n| n.has_tag_name((p, "sp"))) {
-        if let Some(index) = placeholder(shape, p)?
-            && let Some(position) = bounds(shape, class)?
-            && positions.insert(index, position).is_some()
-        {
-            return Err(Error::InvalidPackage);
-        }
-    }
-    Ok(positions)
-}
-
 fn typeface<'a>(properties: Node<'a, '_>, a: &str) -> Option<&'a str> {
     let mut faces = xml::children(properties)
         .filter(|n| {
@@ -410,7 +396,7 @@ pub(crate) fn read(
                 book.load_theme(&master)?;
                 actions.layer(&master, xml.root_element())?;
             }
-            layouts.insert(layout.clone(), layout_bounds(root, book.class)?);
+            layouts.insert(layout.clone(), design::layout_bounds(book, layout, root)?);
         }
         let page = model.begin_slide()?;
         let part: Arc<str> = Arc::from(path.as_str());

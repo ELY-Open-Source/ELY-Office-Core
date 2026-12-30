@@ -104,6 +104,79 @@ fn a_shared_layout_and_visibility_are_edited_without_overwriting_the_originals()
 }
 
 #[test]
+fn the_deck_number_survives_reordering_pages_with_different_master_numbers() -> Result<()> {
+    for version in VERSIONS {
+        for (original, other, expected) in [
+            ("17", "continue", 17),
+            ("17", "29", 17),
+            ("17", "", 17),
+            ("continue", "29", 1),
+            ("continue", "1", 1),
+        ] {
+            let mut parts = crate::odf::blank(DocumentApp::Show, version)?;
+            let content = parts.text(CONTENT)?.replace(
+                "</office:presentation>",
+                r#"<draw:page draw:name="Slide 2" draw:master-page-name="Other"/></office:presentation>"#,
+            );
+            parts.set(CONTENT, content)?;
+            let other_number = if other.is_empty() {
+                String::new()
+            } else {
+                format!(r#" style:first-page-number="{other}""#)
+            };
+            let styles = parts.text(STYLES)?
+                .replace(
+                    "<style:page-layout-properties ",
+                    &format!(r#"<style:page-layout-properties style:first-page-number="{original}" "#),
+                )
+                .replace(
+                    "</office:automatic-styles>",
+                    &format!(r#"<style:page-layout style:name="second"><style:page-layout-properties xmlns:fo="{FO}" fo:page-width="25.4cm" fo:page-height="19.05cm"{other_number}/></style:page-layout></office:automatic-styles>"#),
+                )
+                .replace(
+                    "</office:master-styles>",
+                    r#"<style:master-page style:name="Other" style:page-layout-name="second"/></office:master-styles>"#,
+                );
+            parts.set(STYLES, styles)?;
+            let mut bytes = parts.encode()?;
+            for first_master in ["Other", "Default"] {
+                let (package, doc) = Package::open(&bytes)?;
+                let start = doc.snapshot()?;
+                let [a, b] = *start.model().slides() else {
+                    panic!()
+                };
+                assert_eq!(start.model().slide_setup().first_number, expected);
+                let moved = doc.edit(start.version(), |tx| tx.move_slide(b, 0))?;
+                assert_eq!(moved.model().slides(), &[b, a]);
+                bytes = package.encode(&moved)?;
+                let out = Parts::read(&bytes)?;
+                let written = out.text(STYLES)?;
+                assert!(written.contains(r#"style:name="Default" style:page-layout-name="pm1""#));
+                assert!(written.contains(&format!(r#"style:first-page-number="{original}""#)));
+                if first_master == "Default" || other == "1" {
+                    assert_eq!(written, parts.text(STYLES)?);
+                }
+                let reopened = Package::open(&bytes)?.1.snapshot()?;
+                let model = reopened.model();
+                let [first, second] = *model.slides() else {
+                    panic!()
+                };
+                assert_eq!(
+                    model.page_design(first)?.layout.as_deref(),
+                    Some(first_master)
+                );
+                assert_eq!(model.slide_setup().first_number, expected);
+                assert_eq!(model.slide_number(first)?, i64::from(expected));
+                assert_eq!(model.slide_number(second)?, i64::from(expected) + 1);
+                assert_eq!(model.slide_size(), start.model().slide_size());
+                parts = out;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn new_and_copied_pages_get_new_identifiers_and_rebound_local_actions() -> Result<()> {
     for version in VERSIONS {
         let parts = sample(version)?;

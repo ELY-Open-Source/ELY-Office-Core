@@ -21,7 +21,7 @@ pub(super) use direct::Direct;
 pub(in crate::odf) use direct::checked_text;
 
 pub(super) fn text_properties(props: Node<'_, '_>) -> Result<Format> {
-    Ok(checked_text(props)?.0)
+    Ok(checked_text(props, false)?.0)
 }
 
 pub(in crate::odf) fn alignment(props: Node<'_, '_>) -> Option<Alignment> {
@@ -283,6 +283,17 @@ fn reusable_text(style: Node<'_, '_>) -> Option<TextAttributes> {
         .collect()
 }
 
+pub(in crate::odf) fn quoted_family(family: &str) -> Result<String> {
+    if family.trim().is_empty()
+        || family.contains([',', '\\', '\r', '\n', '\t'])
+        || (family.contains('\'') && family.contains('"'))
+    {
+        return Err(Error::Unrepresentable);
+    }
+    let quote = if family.contains('\'') { '"' } else { '\'' };
+    Ok(format!("{quote}{family}{quote}"))
+}
+
 pub(in crate::odf) fn text_attributes(format: &Format) -> Result<TextAttributes> {
     if format.spacing.is_some()
         || format.width_percent.is_some()
@@ -299,14 +310,7 @@ pub(in crate::odf) fn text_attributes(format: &Format) -> Result<TextAttributes>
         attributes.insert(format!("style:{key}-complex"), value.to_owned());
     };
     if let Some(family) = &format.font_family {
-        if family.trim().is_empty()
-            || family.contains([',', '\\', '\r', '\n', '\t'])
-            || (family.contains('\'') && family.contains('"'))
-        {
-            return Err(Error::Unrepresentable);
-        }
-        let quote = if family.contains('\'') { '"' } else { '\'' };
-        scripts("font-family", &format!("{quote}{family}{quote}"));
+        scripts("font-family", &quoted_family(family)?);
     }
     if let Some(size) = format.font_size_hundredths_pt {
         let size = size.get();

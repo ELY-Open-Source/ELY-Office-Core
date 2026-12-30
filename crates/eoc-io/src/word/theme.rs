@@ -35,6 +35,10 @@ pub(crate) const SLOTS: [ThemeColor; 12] = [
 
 pub(super) fn color_name(slot: ThemeColor) -> &'static str {
     match slot {
+        Text1 => "text1",
+        Text2 => "text2",
+        Background1 => "background1",
+        Background2 => "background2",
         Dark1 => "dark1",
         Light1 => "light1",
         Dark2 => "dark2",
@@ -62,6 +66,10 @@ pub(super) fn color(value: &str) -> Option<ThemeColor> {
 
 pub(crate) fn drawing_name(slot: ThemeColor) -> &'static str {
     match slot {
+        Text1 => "tx1",
+        Text2 => "tx2",
+        Background1 => "bg1",
+        Background2 => "bg2",
         Dark1 => "dk1",
         Light1 => "lt1",
         Dark2 => "dk2",
@@ -112,6 +120,66 @@ pub(crate) struct Scheme<'a, 'i> {
     class: Conformance,
 }
 
+pub(crate) fn latin<'a, 'i>(fonts: Node<'a, 'i>, class: Conformance) -> Result<[Node<'a, 'i>; 2]> {
+    let a = class.drawing();
+    let face = |kind: &str| -> Result<_> {
+        let collection = child(fonts, a, kind)?;
+        for tag in ["ea", "cs"] {
+            child(collection, a, tag)?
+                .attribute("typeface")
+                .ok_or(Error::InvalidPackage)?;
+        }
+        child(collection, a, "latin")
+    };
+    Ok([face("majorFont")?, face("minorFont")?])
+}
+
+fn color_nodes<'a, 'i>(
+    colors: Node<'a, 'i>,
+    class: Conformance,
+) -> Result<BTreeMap<ThemeColor, Node<'a, 'i>>> {
+    let a = class.drawing();
+    let mut slots = BTreeMap::new();
+    for slot in SLOTS {
+        let wrapper = child(colors, a, drawing_name(slot))?;
+        let mut choices = xml::children(wrapper).filter(|n| n.tag_name().namespace() == Some(a));
+        let choice = choices.next().ok_or(Error::InvalidPackage)?;
+        if choices.next().is_some() {
+            return Err(Error::InvalidPackage);
+        }
+        slots.insert(slot, choice);
+    }
+    Ok(slots)
+}
+
+pub(crate) fn palette(colors: Node<'_, '_>, class: Conformance, map: &Mapping) -> Result<Palette> {
+    colors::resolve(&color_nodes(colors, class)?, class, map)
+}
+
+pub(crate) fn update_palette(
+    colors: Node<'_, '_>,
+    class: Conformance,
+    old: &Palette,
+    new: &Palette,
+    edits: &mut Edits,
+) -> Result<()> {
+    let slots = color_nodes(colors, class)?;
+    if old.keys().ne(new.keys()) {
+        return Err(Error::Unrepresentable);
+    }
+    for (&slot, &rgb) in new {
+        if old.get(&slot) != Some(&rgb) {
+            colors::write(
+                *slots.get(&slot).ok_or(Error::Unrepresentable)?,
+                class,
+                rgb,
+                edits,
+            )?;
+        }
+    }
+    Ok(())
+}
+
 impl<'a, 'i> Scheme<'a, 'i> {
     pub(crate) fn parse(root: Node<'a, 'i>, class: Conformance) -> Result<Self> {
         let a = class.drawing();
@@ -122,29 +190,9 @@ impl<'a, 'i> Scheme<'a, 'i> {
         let colors = child(elements, a, "clrScheme")?;
         let fonts = child(elements, a, "fontScheme")?;
         child(elements, a, "fmtScheme")?;
-        let face = |kind: &str| -> Result<_> {
-            let collection = child(fonts, a, kind)?;
-            for tag in ["ea", "cs"] {
-                child(collection, a, tag)?
-                    .attribute("typeface")
-                    .ok_or(Error::InvalidPackage)?;
-            }
-            child(collection, a, "latin")
-        };
-        let mut slots = BTreeMap::new();
-        for slot in SLOTS {
-            let wrapper = child(colors, a, drawing_name(slot))?;
-            let mut choices =
-                xml::children(wrapper).filter(|n| n.tag_name().namespace() == Some(a));
-            let choice = choices.next().ok_or(Error::InvalidPackage)?;
-            if choices.next().is_some() {
-                return Err(Error::InvalidPackage);
-            }
-            slots.insert(slot, choice);
-        }
         Ok(Self {
-            slots,
-            latin: [face("majorFont")?, face("minorFont")?],
+            slots: color_nodes(colors, class)?,
+            latin: latin(fonts, class)?,
             class,
         })
     }
@@ -155,7 +203,7 @@ impl<'a, 'i> Scheme<'a, 'i> {
                 .map(str::to_owned)
                 .ok_or(Error::InvalidPackage)
         };
-        let physical = colors::resolve(self, map)?;
+        let physical = colors::resolve(&self.slots, self.class, map)?;
         let colors = map
             .iter()
             .filter_map(|(&role, slot)| physical.get(slot).map(|&rgb| (role, rgb)))

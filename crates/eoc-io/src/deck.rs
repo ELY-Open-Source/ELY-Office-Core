@@ -127,6 +127,8 @@ impl Package {
                 .inspect_err(|code| eprintln!("stage=odf_pages_write_properties code={code:?}"))?;
             odf::slides::design::write(source, out, before, after)
                 .inspect_err(|code| eprintln!("stage=odf_slides_design_write code={code:?}"))?;
+            odf::pages::write_layout(out, before, after)
+                .inspect_err(|code| eprintln!("stage=odf_pages_write_layout code={code:?}"))?;
             odf::slides::media::write(out, before, after)
                 .inspect_err(|code| eprintln!("stage=odf_slides_media_write code={code:?}"))?;
             odf::slides::transition::write(out, before, after)

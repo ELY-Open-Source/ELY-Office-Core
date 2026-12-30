@@ -196,6 +196,54 @@ fn transactions_refuse_lost_paragraphs_targets_and_foreign_triggers() -> Result<
 }
 
 #[test]
+fn manual_breaks_do_not_create_or_replace_paragraph_targets() -> Result<(), ModelError> {
+    let (mut model, slide, _, _) = page()?;
+    let target = model.insert_on_slide(slide, shape(Shape::TextBox("EOC\n\n形式\n7".into())))?;
+    let mut design = BoxDesign {
+        soft_breaks: [1, 2].into(),
+        ..BoxDesign::default()
+    };
+    model.set_box_design(target, design.clone())?;
+    let mut effect = SlideAnimation::new(target, AnimationEffect::Appear);
+    effect.build = AnimationBuild::Paragraph(1);
+    model.set_slide_animations(slide, vec![effect.clone()])?;
+    assert_eq!(
+        model.animation_paragraphs(target)?.collect::<Vec<_>>(),
+        [(0..11, 0), (12..13, 0)]
+    );
+    for index in [2, u32::MAX] {
+        let mut invalid = effect.clone();
+        invalid.build = AnimationBuild::Paragraph(index);
+        assert_eq!(
+            model.set_slide_animations(slide, vec![invalid]),
+            Err(ModelError::InvalidAnimation)
+        );
+    }
+    let doc = Document::new(model)?;
+    let before = doc.snapshot()?;
+    design.soft_breaks.insert(3);
+    let merged = doc.edit(before.version(), |tx| tx.set_box_design(target, design));
+    assert_eq!(merged.err(), Some(ModelError::InvalidAnimation));
+    let deleted = doc.edit(before.version(), |tx| {
+        tx.replace_utf8(EditTarget::Object(target), &[(11..12, "")])
+    });
+    assert_eq!(deleted.err(), Some(ModelError::InvalidAnimation));
+    assert_eq!(doc.snapshot()?.version(), before.version());
+    let changed = doc.edit(before.version(), |tx| {
+        tx.replace_utf8(EditTarget::Object(target), &[(3..4, "")])
+    })?;
+    assert_eq!(changed.model().slide_animations(slide)?, [effect]);
+    assert_eq!(
+        changed
+            .model()
+            .animation_paragraphs(target)?
+            .collect::<Vec<_>>(),
+        [(0..10, 0), (11..12, 0)]
+    );
+    Ok(())
+}
+
+#[test]
 fn direction_easing_repeat_and_target_are_checked_before_publish() -> Result<(), ModelError> {
     let (mut m, s, t, b) = page()?;
     let base = SlideAnimation::new(t, AnimationEffect::Blink);

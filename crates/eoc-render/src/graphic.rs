@@ -14,7 +14,9 @@ mod picture;
 mod shadow;
 mod text;
 pub(crate) use text::Outline;
-pub use text::{GlyphCanvas, SlideTextLine, layout_slide_text, styled_ranges, text_style};
+pub use text::{
+    GlyphCanvas, PositionedSlideLine, SlideTextLine, layout_slide_text, styled_ranges, text_style,
+};
 
 type Result<T> = std::result::Result<T, RenderError>;
 
@@ -201,14 +203,14 @@ impl<'a> Builder<'a> {
         }
         let object = drawing(self.model, id)?;
         let shape = &object.shape;
-        if self.model.slide_of(id)?.is_some() && self.model.slide_object_settings(id)?.hidden {
+        if self.model.slide_of(id)?.is_some() && !self.model.slide_object_visible(id)? {
             rgba[3] = 0;
         }
         if page.is_some() && !matches!(shape, Shape::Picture(_)) {
             return Err(RenderError::UnsupportedObject(id));
         }
         let content = if self.model.slide_of(id)?.is_some() && matches!(shape, Shape::TextBox(_)) {
-            Some(self.model.effective_box(id)?)
+            Some(self.model.presented_box(id)?)
         } else {
             None
         };
@@ -286,7 +288,7 @@ impl<'a> Builder<'a> {
                 }
             }
             Shape::TextBox(value) => {
-                if let (Some(content), Some(layout)) = (&content, &layout) {
+                if let (Some(content), Some(layout)) = (&content, layout) {
                     text::paint_slide(&mut canvas, unit, self.fonts, content, layout, base)?;
                 } else if !value.is_empty() {
                     text::draw(&mut canvas, unit, self.fonts, self.model, id, value, base)?;

@@ -25,6 +25,7 @@ fn slot(name: &str) -> &str {
         "buSzPct" | "buSzPts" | "buSzTx" => "bulletSize",
         "buClrTx" | "buClr" => "bulletColor",
         "buFontTx" | "buFont" => "bulletFont",
+        "overrideClrMapping" | "masterClrMapping" => "mapping",
         _ => name,
     }
 }
@@ -50,6 +51,8 @@ fn order(parent: &str) -> &'static [&'static str] {
         ],
         "cSld" => &["bg", "spTree", "custDataLst", "controls", "extLst"],
         "sldMaster" => &[
+            "cSld",
+            "clrMap",
             "sldLayoutIdLst",
             "transition",
             "timing",
@@ -57,9 +60,14 @@ fn order(parent: &str) -> &'static [&'static str] {
             "txStyles",
             "extLst",
         ],
+        "sldLayout" => &["cSld", "clrMapOvr", "transition", "timing", "hf", "extLst"],
+        "sld" => &["cSld", "clrMapOvr", "transition", "timing", "extLst"],
         "txStyles" => &["titleStyle", "bodyStyle", "otherStyle", "extLst"],
         "sp" => &["txBody", "extLst"],
         "spPr" => &[
+            "xfrm",
+            "prstGeom",
+            "custGeom",
             "fill",
             "ln",
             "effectLst",

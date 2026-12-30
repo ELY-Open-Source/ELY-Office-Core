@@ -265,7 +265,7 @@ pub(super) fn resolve<'a>(
                 run.script = previous.script;
                 run.sideways = previous.sideways;
                 run.level = previous.level;
-            } else if inline_box.is_none() {
+            } else if inline_box.is_none() && !paragraph.upright {
                 run.sideways = sideways(fonts, text, item, &run)?;
             }
             let mut boundary = false;

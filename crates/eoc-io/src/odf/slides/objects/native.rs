@@ -301,7 +301,20 @@ impl Existing<'_> {
             }
             _ => {
                 let (value, turn) = absolute(self.after, id)?;
-                transform::patch(frame, bounds(&value), turn, &mut edits)?;
+                if item.kind == Kind::Text
+                    && self
+                        .before
+                        .box_design(old_id)?
+                        .is_some_and(|d| d.inherit_frame)
+                {
+                    if !self.after.box_design(id)?.is_some_and(|d| d.inherit_frame)
+                        || absolute(self.before, old_id)?.1 != turn
+                    {
+                        transform::write(frame, bounds(&value), turn, &mut edits)?;
+                    }
+                } else {
+                    transform::patch(frame, bounds(&value), turn, &mut edits)?;
+                }
                 if let (Shape::TextBox(a), Shape::TextBox(b)) = (&old.shape, &next.shape) {
                     if a != b {
                         update(

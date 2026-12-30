@@ -4,15 +4,15 @@ use roxmltree::Node;
 
 use super::slides::PRESENTATION;
 use super::{
-    CONTENT, DRAW, INDEX, OFFICE, STYLES, TABLE, TEXT, XLINK, body, image_path, inspect, units,
-    verify,
+    CONTENT, DRAW, INDEX, OFFICE, STYLE, STYLES, TABLE, TEXT, XLINK, body, image_path, inspect,
+    units, verify,
 };
 use crate::xml::{Edits, decode_uri, parse};
 use crate::{DocumentApp, Error, Parts, Result};
 
 mod author;
 pub(super) use author::{Names, attribute};
-pub(crate) use author::{read_navigation, read_properties, write_properties};
+pub(crate) use author::{read_navigation, read_properties, write_layout, write_properties};
 
 #[cfg(test)]
 mod tests;
@@ -59,6 +59,17 @@ fn notes_thumbnail(node: Node<'_, '_>) -> bool {
                 && notes
                     .parent_element()
                     .is_some_and(|page| page.has_tag_name((DRAW, "page")))
+        })
+}
+
+fn master_thumbnail(node: Node<'_, '_>) -> bool {
+    node.has_tag_name((DRAW, "page-thumbnail"))
+        && node.parent_element().is_some_and(|parent| {
+            parent.has_tag_name((STYLE, "handout-master"))
+                || parent.has_tag_name((PRESENTATION, "notes"))
+                    && parent
+                        .parent_element()
+                        .is_some_and(|n| n.has_tag_name((STYLE, "master-page")))
         })
 }
 
@@ -233,6 +244,12 @@ impl<'a> Targets<'a> {
                             .map_err(|_| Error::Unrepresentable)?
                             .checked_sub(1)
                             .ok_or(Error::Unrepresentable)?;
+                        if part == STYLES
+                            && attr.namespace() == Some(DRAW)
+                            && master_thumbnail(node)
+                        {
+                            continue;
+                        }
                         if local
                             && attr.namespace() == Some(DRAW)
                             && notes_thumbnail(node)

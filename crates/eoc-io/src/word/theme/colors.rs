@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use eoc_model::{ThemeColor, ThemeColor::*};
 use roxmltree::Node;
 
-use super::{Mapping, Palette, SLOTS, Scheme, drawing_name, preset};
+use super::{Mapping, Palette, SLOTS, drawing_name, preset};
 use crate::word::{whitespace, wrapper, xml_space};
 use crate::xml::{self, Edits};
 use crate::{Conformance, Error, Result};
@@ -267,15 +267,19 @@ fn reference(value: &str, mapping: &Mapping) -> Result<Option<ThemeColor>> {
 }
 
 // Resolve at most twelve color slots. A stalled pass is a circular scheme reference.
-pub(super) fn resolve(scheme: &Scheme<'_, '_>, mapping: &Mapping) -> Result<Palette> {
+pub(super) fn resolve(
+    slots: &BTreeMap<ThemeColor, Node<'_, '_>>,
+    class: Conformance,
+    mapping: &Mapping,
+) -> Result<Palette> {
     let mut done = BTreeMap::new();
     while done.len() != SLOTS.len() {
         let count = done.len();
-        for (&slot, &node) in &scheme.slots {
+        for (&slot, &node) in slots {
             if done.contains_key(&slot) {
                 continue;
             }
-            let original = if node.has_tag_name((scheme.class.drawing(), "schemeClr")) {
+            let original = if node.has_tag_name((class.drawing(), "schemeClr")) {
                 match reference(required(node, "val")?, mapping)? {
                     Some(dependency) => {
                         let Some(&color) = done.get(&dependency) else {
@@ -286,10 +290,10 @@ pub(super) fn resolve(scheme: &Scheme<'_, '_>, mapping: &Mapping) -> Result<Pale
                     None => None,
                 }
             } else {
-                base(node, scheme.class)?
+                base(node, class)?
             };
             let value = match original {
-                Some(color) => transforms(node, scheme.class, color)?,
+                Some(color) => transforms(node, class, color)?,
                 None => None,
             };
             done.insert(slot, value);

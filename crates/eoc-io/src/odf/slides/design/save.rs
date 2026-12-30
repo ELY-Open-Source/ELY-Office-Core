@@ -103,7 +103,16 @@ impl Changes<'_, '_> {
         old: &SlideLayer,
         new: &SlideLayer,
     ) -> Result<()> {
-        if old.background != new.background {
+        check(
+            old.show_master_placeholder_animations == new.show_master_placeholder_animations
+                && old.color_map == new.color_map
+                && old.theme_override == new.theme_override
+                && old.theme_fonts == new.theme_fonts
+                && old.placeholder_hidden == new.placeholder_hidden,
+        )?;
+        let prev = encode::background(old)?;
+        let next = encode::background(new)?;
+        if prev != next {
             let source = self
                 .styles
                 .background(node, scope)
@@ -117,8 +126,8 @@ impl Changes<'_, '_> {
             Binding {
                 scope,
                 frame: node,
-                old: encode::background(old.background.as_ref())?,
-                new: encode::background(new.background.as_ref())?,
+                old: prev,
+                new: next,
                 background: true,
             }
             .write(&self.styles, &mut self.writer, edits)?;
@@ -136,14 +145,11 @@ impl Changes<'_, '_> {
             before.themes == after.themes
                 && before.defaults == after.defaults
                 && before
-                    .layouts
-                    .iter()
-                    .all(|(key, source)| after.layouts.get(key) == Some(source))
-                && before
                     .masters
                     .keys()
                     .all(|key| after.masters.contains_key(key)),
         )?;
+        paper::templates(root, &self.catalog, before, after, &mut self.sheet)?;
         for (name, layout) in &after.layouts {
             if !before.layouts.contains_key(name) {
                 check(layout.master == *name && layout.layer == SlideLayer::default())?;
@@ -154,8 +160,16 @@ impl Changes<'_, '_> {
             let Some(old) = before.masters.get(name) else {
                 check(
                     new.theme.is_none()
-                        && new.layer.text == BoxProperties::default()
-                        && new.layer.placeholders.is_empty(),
+                        && new.layer
+                            == SlideLayer {
+                                background: new.layer.background.clone(),
+                                show_date: new.layer.show_date,
+                                show_header: new.layer.show_header,
+                                show_footer: new.layer.show_footer,
+                                show_slide_number: new.layer.show_slide_number,
+                                show_master_shapes: new.layer.show_master_shapes,
+                                ..SlideLayer::default()
+                            },
                 )?;
                 let reference = self
                     .catalog
@@ -164,9 +178,9 @@ impl Changes<'_, '_> {
                     .find_map(|n| n.attribute((STYLE, "page-layout-name")))
                     .ok_or(Error::Unrepresentable)?;
                 let mut attrs = String::new();
-                if let Some(paint) = new.layer.background.as_ref() {
+                if encode::background(&new.layer)? != encode::background(&SlideLayer::default())? {
                     let style = self.writer.name();
-                    let body = encode::background(Some(paint))?;
+                    let body = encode::background(&new.layer)?;
                     self.writer.page_styles.push_str(&format!(
                         r#"<style:style xmlns:style="{STYLE}" style:name="{style}" style:family="drawing-page">{body}</style:style>"#
                     ));
@@ -195,6 +209,7 @@ impl Changes<'_, '_> {
                         .keys()
                         .eq(new.layer.placeholders.keys()),
             )?;
+            paper::master_frames(&self.catalog, name, &old.layer, &new.layer, &mut self.sheet)?;
             self.background(node, Scope::Sheet, &old.layer, &new.layer)?;
             for (role, props) in &new.layer.placeholders {
                 let source = &old.layer.placeholders[role];
@@ -253,6 +268,7 @@ impl Changes<'_, '_> {
         let old = old.unwrap_or(&default);
         check(
             old.defaults == new.defaults
+                && old.layer.placeholder_frames == new.layer.placeholder_frames
                 && old.layer.placeholders == new.layer.placeholders
                 && old.layer.text == new.layer.text,
         )?;
@@ -280,6 +296,13 @@ impl Changes<'_, '_> {
                 &mut self.content,
             )?;
         }
+        paper::write_fields(
+            node,
+            &old.layer,
+            &new.layer,
+            &mut self.writer,
+            &mut self.content,
+        )?;
         self.background(node, Scope::Content, &old.layer, &new.layer)
     }
 
@@ -298,6 +321,32 @@ impl Changes<'_, '_> {
             .flatten()
             .unwrap_or(&empty);
         let new = after.box_design(id)?.unwrap_or(&empty);
+        let prompt = matches!(
+            frame.attribute((PRESENTATION, "placeholder")),
+            Some("true" | "1")
+        );
+        if prompt != new.edit_prompt {
+            check(new.placeholder.is_some() || !new.edit_prompt)?;
+            let value = if new.edit_prompt { "true" } else { "false" };
+            properties::attributes(
+                frame,
+                PRESENTATION,
+                "eocprompt",
+                &[("placeholder", Some(value))],
+                &mut self.content,
+            )?;
+        }
+        if old.inherit_frame != new.inherit_frame {
+            check(new.placeholder.is_some() || !new.inherit_frame)?;
+            let value = if new.inherit_frame { "false" } else { "true" };
+            properties::attributes(
+                frame,
+                PRESENTATION,
+                "eocbounds",
+                &[("user-transformed", Some(value))],
+                &mut self.content,
+            )?;
+        }
         if old.placeholder != new.placeholder {
             check(
                 frame.attribute((PRESENTATION, "class")).is_none() || placeholder(frame).is_some(),
@@ -329,6 +378,7 @@ impl Changes<'_, '_> {
             .transpose()?;
         let text = crate::textbox(after, id)?.1;
         let changed = old.paragraphs != new.paragraphs
+            || old.soft_breaks != new.soft_breaks
             || old.theme_runs != new.theme_runs
             || runs != after.text_formats(id)?;
         if changed
@@ -350,10 +400,24 @@ impl Changes<'_, '_> {
                     }
                     _ => false,
                 };
+                let same_faces = match (old.theme_runs.as_slice(), new.theme_runs.as_slice()) {
+                    ([a], [b])
+                        if a.bytes == (0..original.unwrap_or_default().len())
+                            && b.bytes == (0..text.len()) =>
+                    {
+                        a.font == b.font
+                            && a.color == b.color
+                            && a.east_asian == b.east_asian
+                            && a.complex == b.complex
+                    }
+                    (a, b) => a == b,
+                };
                 check(
                     same_run
                         && old.paragraphs == new.paragraphs
-                        && old.theme_runs == new.theme_runs,
+                        && old.soft_breaks == new.soft_breaks
+                        && new.soft_breaks.len() == text.matches('\n').count()
+                        && same_faces,
                 )?;
                 return Ok(());
             }

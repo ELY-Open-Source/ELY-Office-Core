@@ -8,6 +8,8 @@ mod arrange;
 mod design;
 mod media;
 mod pages;
+mod paper;
+mod resize;
 mod structured;
 mod transition;
 pub use animation::*;
@@ -15,6 +17,8 @@ pub use arrange::*;
 pub use design::*;
 pub use media::*;
 pub use pages::*;
+pub use paper::*;
+pub use resize::*;
 pub use transition::*;
 
 use crate::{ChangeSet, Model, ModelError, NEXT_ID, ObjectId, allocate};
@@ -106,6 +110,10 @@ pub(super) struct Deck {
     page_designs: OrdMap<SlideId, Arc<PageDesign>>,
     hidden: OrdSet<SlideId>,
     size: Option<SlideSize>,
+    setup: SlideSetup,
+    notes_master: Arc<SlidePaper>,
+    handout_master: Arc<SlidePaper>,
+    notes_layouts: OrdMap<SlideId, Arc<SlidePaper>>,
     sections: Arc<[SlideSection]>,
     shows: Arc<[CustomShow]>,
     sources: OrdMap<SlideId, SlideId>,
@@ -134,6 +142,10 @@ impl Deck {
             && self.page_designs == other.page_designs
             && self.hidden == other.hidden
             && self.size == other.size
+            && self.setup == other.setup
+            && self.notes_master == other.notes_master
+            && self.handout_master == other.handout_master
+            && self.notes_layouts == other.notes_layouts
             && self.sections == other.sections
             && self.shows == other.shows
             && self.sources == other.sources

@@ -183,6 +183,8 @@ pub struct Paragraph {
     pub line_height: i64,
     pub rtl: Option<bool>,
     pub vertical: bool,
+    /// Use upright vertical glyphs even for scripts normally set sideways.
+    pub upright: bool,
     /// Plain starting tabs relative to the line origin.
     pub tabs: Vec<i64>,
     pub tab_stops: Vec<TabStop>,
@@ -217,6 +219,7 @@ impl Paragraph {
             line_height,
             rtl: None,
             vertical: false,
+            upright: false,
             tabs: Vec::new(),
             tab_stops: Vec::new(),
             tab_origin: 0,

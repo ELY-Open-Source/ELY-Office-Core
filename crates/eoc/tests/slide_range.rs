@@ -15,6 +15,9 @@ use eoc::{
 };
 use zip::ZipArchive;
 
+#[path = "slide_range/notes.rs"]
+mod notes;
+
 const FORMATS: [FileFormat; 6] = [
     Pptx(Strict),
     Pptx(Transitional),

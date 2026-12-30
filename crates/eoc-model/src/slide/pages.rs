@@ -46,6 +46,20 @@ impl Deck {
             }
             self.design = chunk.design.clone();
         }
+        if self.is_empty() {
+            self.setup = chunk.setup;
+            self.notes_master = chunk.notes_master.clone();
+            self.handout_master = chunk.handout_master.clone();
+        } else if self.setup != chunk.setup
+            || self.notes_master != chunk.notes_master
+            || self.handout_master != chunk.handout_master
+        {
+            return Err(ModelError::WrongDocument);
+        }
+        self.notes_layouts = self
+            .notes_layouts
+            .clone()
+            .union(chunk.notes_layouts.clone());
         self.size = self.size.or(chunk.size);
         self.hidden = self.hidden.clone().union(chunk.hidden.clone());
         self.page_designs = self.page_designs.clone().union(chunk.page_designs.clone());
@@ -79,6 +93,7 @@ impl Deck {
             self.page_designs.remove(&id);
             self.transitions.remove(&id);
             self.notes.remove(&id);
+            self.notes_layouts.remove(&id);
             self.animations.remove(&id);
             self.guides.remove(&id);
             self.hidden.remove(&id);
@@ -127,7 +142,17 @@ impl ChangeSet {
         if a.is_empty() && b.is_empty() {
             return;
         }
-        let all = a.size != b.size || a.design != b.design;
+        let all = a.size != b.size
+            || a.design != b.design
+            || a.setup.first_number != b.setup.first_number;
+        if a.setup.notes_size != b.setup.notes_size
+            || a.notes_master != b.notes_master
+            || a.handout_master != b.handout_master
+        {
+            self.slides.extend(b.order.iter().copied());
+        }
+        self.slides
+            .extend(a.notes_layouts.diff(&b.notes_layouts).map(changed_key));
         if all || a.sections != b.sections || a.shows != b.shows {
             self.slides.extend(b.order.iter().copied());
         }
@@ -197,11 +222,8 @@ impl Model {
     }
 
     pub fn set_slide_size(&mut self, size: SlideSize) -> Result<(), ModelError> {
-        if size.width_emu == 0
-            || size.height_emu == 0
-            || size.width_emu.max(size.height_emu) > i64::MAX as u64
-            || self.deck.is_empty()
-        {
+        size.validate_paper()?;
+        if self.deck.is_empty() {
             return Err(ModelError::InvalidLocation);
         }
         self.check_document_input()?;
@@ -440,6 +462,9 @@ impl Model {
         }
         if let Some(transition) = self.deck.transitions.get(&page) {
             copy.deck.transitions.insert(dest, transition.clone());
+        }
+        if let Some(layout) = self.deck.notes_layouts.get(&page) {
+            copy.deck.notes_layouts.insert(dest, layout.clone());
         }
         if let Some(notes) = self.deck.notes.get(&page) {
             copy.deck.notes.insert(dest, notes.clone());
