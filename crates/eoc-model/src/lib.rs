@@ -348,6 +348,7 @@ impl Model {
             self.check_graphic(id, &drawing.shape, slide)?;
         }
         if let Object::Table(table) = object {
+            table.check_annotations(self, id)?;
             if let Some(grid) = table.grid() {
                 grid.validate(table.rows(), table.columns())
                     .map_err(|_| ModelError::InvalidLocation)?;
@@ -377,6 +378,11 @@ impl Model {
             link.check(self.object(link.target())?)?;
         }
         if let Some(id) = id {
+            if let Object::Table(old) = self.object(id)?
+                && !matches!(object, Object::Table(new) if new.rows() == old.rows() && new.columns() == old.columns())
+            {
+                self.check_spark_sources(id, Some(object))?;
+            }
             for source in self.dependents(id)? {
                 if self
                     .entry(source)?
@@ -447,6 +453,13 @@ impl Model {
         review::check_structure(&entry)?;
         self.comments.check_object(id, None)?;
         let copy = ObjectId(allocate(&NEXT_ID)?);
+        if let Object::Table(table) = entry.object.as_ref()
+            && !table.annotations().is_empty()
+        {
+            let mut next = table.clone();
+            next.rebind_annotations(id, copy);
+            entry.object = Arc::new(Object::Table(next));
+        }
         entry.source = Some(entry.source.unwrap_or(id));
         entry.picture_layer = None;
         let position = if entry.slide == self.deck.last() {
@@ -623,6 +636,9 @@ impl Model {
     }
 
     pub fn remove(&mut self, id: ObjectId) -> Result<Object, ModelError> {
+        if matches!(self.object(id)?, Object::Table(_)) {
+            self.check_spark_sources(id, None)?;
+        }
         if let Some(source) = self.dependents(id)?.next() {
             return Err(ModelError::ObjectInUse { target: id, source });
         }

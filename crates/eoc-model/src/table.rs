@@ -1,3 +1,4 @@
+mod annotations;
 mod document;
 mod grid;
 mod name;
@@ -11,6 +12,7 @@ use perennial::OrdSet;
 use values::{Cells, Data};
 
 use crate::StyleId;
+pub use annotations::*;
 pub use document::*;
 pub use grid::*;
 pub use name::valid_sheet_name;
@@ -84,6 +86,7 @@ pub struct Table {
     columns: u32,
     pub(crate) cells: Cells,
     grid: Option<Arc<WorksheetGrid>>,
+    annotations: Option<Arc<SheetAnnotations>>,
     pub(crate) merged: OrdSet<(u32, u32)>,
     layout: Option<Arc<TableLayout>>,
 }
@@ -98,6 +101,7 @@ impl Table {
             columns,
             cells: Cells::default(),
             grid: None,
+            annotations: None,
             merged: OrdSet::new(),
             layout: None,
         })

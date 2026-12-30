@@ -108,7 +108,7 @@ impl Endpoint {
         self.row.is_some() == other.row.is_some() && self.column.is_some() == other.column.is_some()
     }
 
-    pub(super) fn write(self, out: &mut String) {
+    pub(crate) fn write(self, out: &mut String) {
         if let Some(column) = self.column {
             if self.absolute_column {
                 out.push('$');

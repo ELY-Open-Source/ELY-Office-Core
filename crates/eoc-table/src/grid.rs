@@ -6,6 +6,7 @@ mod panes;
 use std::collections::BTreeSet;
 use std::ops::Range;
 
+use crate::format::{DateSystem, Locale};
 use axis::Axis;
 use eoc_model::{
     CellAddress, CellDirection, CellRange, GridPanes, Object, ObjectId, Snapshot, Table, Version,
@@ -93,6 +94,8 @@ pub struct GridView {
     system_scale: f64,
     pub row_height_emu: u64,
     pub column_width_emu: u64,
+    pub locale: Locale,
+    pub date_system: DateSystem,
     /// Sheet offset after frozen tracks, or the trailing/bottom split offsets.
     pub scroll: Point,
     /// The leading and top split panes scroll independently of the trailing panes.
@@ -114,6 +117,8 @@ impl GridView {
             system_scale,
             row_height_emu: DEFAULT_ROW_HEIGHT,
             column_width_emu: DEFAULT_COLUMN_WIDTH,
+            locale: Locale::default(),
+            date_system: DateSystem::default(),
             scroll: Point::default(),
             leading_scroll: Point::default(),
             selection: None,
@@ -153,6 +158,8 @@ impl GridView {
             snapshot,
             sheet,
             table,
+            locale: self.locale,
+            date_system: self.date_system,
             rows,
             columns,
             panes,
@@ -191,6 +198,8 @@ pub struct GridLayout<'a> {
     snapshot: &'a Snapshot,
     sheet: ObjectId,
     table: &'a Table,
+    locale: Locale,
+    date_system: DateSystem,
     rows: Axis,
     columns: Axis,
     panes: Vec<Pane>,

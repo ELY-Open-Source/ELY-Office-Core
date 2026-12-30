@@ -26,6 +26,8 @@ mod mail_merge;
 mod odf_merge;
 #[path = "inputs/odp_order.rs"]
 mod odp_order;
+#[path = "inputs/ods_numbers.rs"]
+mod ods_numbers;
 #[path = "inputs/ods_order.rs"]
 mod ods_order;
 #[path = "inputs/odt_order.rs"]
@@ -36,10 +38,16 @@ mod opaque_parts;
 mod region_permissions;
 #[path = "inputs/save_plan.rs"]
 mod save_plan;
+#[path = "inputs/sheet_annotations.rs"]
+mod sheet_annotations;
+#[path = "inputs/sheet_calculation.rs"]
+mod sheet_calculation;
 #[path = "inputs/sheet_choice.rs"]
 mod sheet_choice;
 #[path = "inputs/sheet_edit.rs"]
 mod sheet_edit;
+#[path = "inputs/sheet_numbers.rs"]
+mod sheet_numbers;
 #[path = "inputs/sheet_order.rs"]
 mod sheet_order;
 #[path = "inputs/signature.rs"]

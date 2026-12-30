@@ -137,6 +137,9 @@ impl Resize {
 
 impl Table {
     fn resize(&mut self, edit: Resize) -> Result<(), TableError> {
+        if !self.annotations().is_empty() {
+            return Err(TableError::InvalidLayout);
+        }
         let (rows, columns) = edit.dimensions(self)?;
         let mut next = Self::new(rows, columns)?;
         if let Some(layout) = self.document_layout() {
@@ -182,11 +185,7 @@ impl Table {
             if cell.is_merged() {
                 next.merged.insert(target);
             }
-            let data = self.cells.data(&key).ok_or(TableError::InvalidCell {
-                row: key.0,
-                column: key.1,
-            })?;
-            next.cells.insert(target, cell, data.clone());
+            self.cells.project(key, target, cell, &mut next.cells)?;
         }
         *self = next;
         Ok(())
@@ -306,6 +305,9 @@ impl Table {
         let mut nested = Vec::new();
         let mut paragraphs = 0u32;
         for &(r, c) in &keys {
+            if (r, c) != anchor && self.number_format(r, c).is_some() {
+                return Err(TableError::ContentLoss { row: r, column: c });
+            }
             let cell = self.cell(r, c);
             let properties = self
                 .document_layout()
@@ -360,7 +362,9 @@ impl Table {
             Data::Text
         };
         for key in &keys {
-            self.cells.remove(key);
+            if *key != anchor {
+                self.cells.remove(key);
+            }
             self.merged.remove(key);
         }
         self.cells.insert(anchor, merged, data);

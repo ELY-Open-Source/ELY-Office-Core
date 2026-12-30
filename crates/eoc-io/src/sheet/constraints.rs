@@ -20,6 +20,7 @@ pub(super) fn flag(node: Node<'_, '_>, name: &str) -> Result<Option<bool>> {
 
 #[derive(Default)]
 pub(super) struct Formats<'a> {
+    pub(super) numbers: super::styles::Numbers,
     pub(super) unlocked: BTreeSet<u32>,
     pub(super) wrapped: BTreeSet<u32>,
     pub(super) directions: BTreeMap<u32, eoc_model::CellDirection>,
@@ -31,6 +32,7 @@ pub(super) fn formats<'a>(styles: Option<Node<'a, '_>>) -> Result<Formats<'a>> {
     let Some(styles) = styles else {
         return Ok(result);
     };
+    result.numbers = super::styles::Numbers::read(styles)?;
     let mut fonts = Vec::new();
     if let Some(list) = child(styles, "fonts")? {
         for font in children(list, "font") {

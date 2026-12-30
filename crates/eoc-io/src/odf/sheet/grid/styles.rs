@@ -12,6 +12,8 @@ pub(in crate::odf::sheet) struct Catalog<'a, 'i> {
     automatic: Index<'a, 'i>,
     common: Index<'a, 'i>,
     modern: bool,
+    since_13: bool,
+    pub(super) numbers: BTreeMap<&'a str, Option<String>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -25,6 +27,7 @@ impl<'a, 'i> Catalog<'a, 'i> {
     pub(in crate::odf::sheet) fn new(root: Node<'a, 'i>, styles: Option<Node<'a, 'i>>) -> Self {
         let mut result = Self {
             modern: root.attribute((OFFICE, "version")) == Some("1.4"),
+            since_13: matches!(root.attribute((OFFICE, "version")), Some("1.3" | "1.4")),
             ..Self::default()
         };
         for (doc, container, index) in [
@@ -37,6 +40,17 @@ impl<'a, 'i> Catalog<'a, 'i> {
                 .filter(|n| n.has_tag_name((OFFICE, container)))
                 .flat_map(|n| n.children())
             {
+                if node.tag_name().namespace() == Some(numbers::NS)
+                    && node.tag_name().name().ends_with("-style")
+                    && let Some(name) = node.attribute((STYLE, "name"))
+                {
+                    result
+                        .numbers
+                        .entry(name)
+                        .and_modify(|code| *code = None)
+                        .or_insert_with(|| numbers::decode(node));
+                    continue;
+                }
                 let Some(family) = node.attribute((STYLE, "family")) else {
                     continue;
                 };
@@ -68,6 +82,37 @@ impl<'a, 'i> Catalog<'a, 'i> {
         ns: &str,
         key: &str,
     ) -> Result<Option<&'a str>> {
+        self.lookup(family, name, |style| {
+            Ok(properties(style, family)?.and_then(|n| n.attribute((ns, key))))
+        })
+    }
+
+    pub(super) fn number(&self, name: Option<&str>) -> Result<Option<&str>> {
+        let data = self.lookup(CELL, name, |style| {
+            if style.children().any(|n| n.has_tag_name((STYLE, "map"))) {
+                return Err(Error::Unsupported);
+            }
+            Ok(style.attribute((STYLE, "data-style-name")))
+        })?;
+        match data {
+            None => Ok(None),
+            Some(name) => {
+                let code = self
+                    .numbers
+                    .get(name)
+                    .and_then(Option::as_deref)
+                    .ok_or(Error::Unsupported)?;
+                Ok((!code.is_empty()).then_some(code))
+            }
+        }
+    }
+
+    fn lookup(
+        &self,
+        family: &str,
+        name: Option<&str>,
+        property: impl Fn(Node<'a, 'i>) -> Result<Option<&'a str>>,
+    ) -> Result<Option<&'a str>> {
         let mut next = name;
         let mut depth = 0;
         while let Some(name) = next {
@@ -79,7 +124,7 @@ impl<'a, 'i> Catalog<'a, 'i> {
             };
             let Some(named) = named else { break };
             let style = named.ok_or(Error::InvalidPackage)?;
-            if let Some(value) = properties(style, family)?.and_then(|n| n.attribute((ns, key))) {
+            if let Some(value) = property(style)? {
                 return Ok(Some(value));
             }
             next = style.attribute((STYLE, "parent-style-name"));
@@ -91,8 +136,7 @@ impl<'a, 'i> Catalog<'a, 'i> {
         let Some(style) = self.common.get(&(family, "")) else {
             return Ok(None);
         };
-        Ok(properties(style.ok_or(Error::InvalidPackage)?, family)?
-            .and_then(|n| n.attribute((ns, key))))
+        property(style.ok_or(Error::InvalidPackage)?)
     }
 
     pub(super) fn rtl(&self, node: Node<'_, '_>) -> Result<bool> {
@@ -236,11 +280,12 @@ pub(super) fn attr(
 }
 
 type Change = (&'static str, &'static str, Option<String>);
-type Key = (&'static str, String, Vec<Change>, bool);
+type Key = (&'static str, String, Vec<Change>, bool, Option<String>);
 
 pub(super) struct Writer<'r, 'a, 'i> {
     catalog: &'r Catalog<'a, 'i>,
     created: BTreeMap<Key, String>,
+    formats: BTreeMap<String, String>,
     next: usize,
     xml: String,
 }
@@ -250,6 +295,7 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
         Self {
             catalog,
             created: BTreeMap::new(),
+            formats: BTreeMap::new(),
             next: 0,
             xml: String::new(),
         }
@@ -293,7 +339,13 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
         if let Some(display) = visible {
             changes.push((TABLE, "display", Some(display.to_string())));
         }
-        self.create(SHEET, node.attribute((TABLE, "style-name")), changes, false)
+        self.create(
+            SHEET,
+            node.attribute((TABLE, "style-name")),
+            changes,
+            false,
+            None,
+        )
     }
 
     pub(super) fn track(
@@ -320,7 +372,24 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
         {
             return Err(Error::Unrepresentable);
         }
-        self.create(family, base, changes, default_run)
+        self.create(family, base, changes, default_run, None)
+    }
+
+    fn format(&mut self, code: &str) -> Result<String> {
+        if let Some(name) = self.formats.get(code) {
+            return Ok(name.clone());
+        }
+        let name = loop {
+            self.next += 1;
+            let name = format!("ecn{}", self.next);
+            if !self.catalog.numbers.contains_key(name.as_str()) {
+                break name;
+            }
+        };
+        let xml = numbers::encode(code, &name, self.catalog.since_13)?;
+        append(&mut self.xml, &xml)?;
+        self.formats.insert(code.to_owned(), name.clone());
+        Ok(name)
     }
 
     pub(super) fn cell(
@@ -328,6 +397,7 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
         base: Option<&str>,
         old: CellStyle,
         new: CellStyle,
+        code: Option<&str>,
     ) -> Result<String> {
         let mut changes = Vec::new();
         if old.wrap != new.wrap {
@@ -370,7 +440,15 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
             };
             changes.push((STYLE, "writing-mode", Some(value.into())));
         }
-        self.create(CELL, base, changes, false)
+        let data = if let Some(code) = code {
+            self.catalog
+                .number(base)
+                .map_err(|_| Error::Unrepresentable)?;
+            Some(self.format(code)?)
+        } else {
+            None
+        };
+        self.create(CELL, base, changes, false, data)
     }
 
     fn create(
@@ -379,12 +457,14 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
         base: Option<&str>,
         changes: Vec<Change>,
         default_run: bool,
+        data: Option<String>,
     ) -> Result<String> {
         let key = (
             family,
             base.unwrap_or_default().to_owned(),
             changes,
             default_run,
+            data,
         );
         if let Some(name) = self.created.get(&key) {
             return Ok(name.clone());
@@ -413,11 +493,14 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
             }
             let mut patch = Edits::default();
             attr(node, STYLE, "name", Some(&name), &mut patch)?;
+            if let Some(data) = &key.4 {
+                attr(node, STYLE, "data-style-name", Some(data), &mut patch)?;
+            }
             if let Some(props) = properties(node, family)? {
                 for (ns, k, value) in &key.2 {
                     attr(props, ns, k, value.as_deref(), &mut patch)?;
                 }
-            } else {
+            } else if !key.2.is_empty() {
                 let properties = attributes(family, &key.2)?;
                 if let Some(first) = node.first_element_child() {
                     let at = first.range().start;
@@ -437,8 +520,13 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
                 String::new()
             };
             let props = attributes(family, &key.2)?;
+            let data = key
+                .4
+                .as_ref()
+                .map(|s| format!(r#" style:data-style-name="{s}""#))
+                .unwrap_or_default();
             format!(
-                r#"<style:style xmlns:style="{STYLE}" style:name="{name}" style:family="{family}"{parent}>{props}</style:style>"#
+                r#"<style:style xmlns:style="{STYLE}" style:name="{name}" style:family="{family}"{parent}{data}>{props}</style:style>"#
             )
         };
         append(&mut self.xml, &xml)?;

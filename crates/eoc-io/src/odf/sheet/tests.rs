@@ -343,7 +343,12 @@ fn ordinary_formula_edits_leave_matrix_covered_cells_and_complex_content_protect
         let mut available = MAX_EXPANDED_BYTES;
         let updates = changes(old, &new, &mut available)?;
         assert_eq!(
-            edit_sheet(node, &updates, &mut Edits::default()),
+            edit_sheet(
+                node,
+                &updates,
+                &mut Edits::default(),
+                eoc_table::format::DateSystem::ODF
+            ),
             Err(Error::Unrepresentable)
         );
         let (expected, kind) = if col < 6 {

@@ -1,0 +1,374 @@
+use std::sync::atomic::AtomicBool;
+
+use eoc_model::{Calculation, CellValue};
+
+use super::*;
+use crate::eval::{EvalError, Output};
+
+pub(super) struct Round<'a> {
+    pub base: &'a Snapshot,
+    pub context: &'a Context,
+    pub command: Command,
+    pub cancel: &'a AtomicBool,
+    pub updates: BTreeMap<Address, Value>,
+    pub evaluated: BTreeSet<Address>,
+    pub failures: BTreeMap<Address, Failure>,
+    pub cycles: Vec<Cycle>,
+    todo: BTreeSet<Address>,
+    resizes: usize,
+}
+
+impl<'a> Round<'a> {
+    pub fn new(
+        base: &'a Snapshot,
+        context: &'a Context,
+        command: Command,
+        cancel: &'a AtomicBool,
+    ) -> Self {
+        Self {
+            base,
+            context,
+            command,
+            cancel,
+            updates: BTreeMap::new(),
+            evaluated: BTreeSet::new(),
+            failures: BTreeMap::new(),
+            cycles: Vec::new(),
+            todo: BTreeSet::new(),
+            resizes: 0,
+        }
+    }
+
+    pub fn run(
+        mut self,
+        engine: &mut Calculator,
+        doc: &Document,
+        mut ticket: Calculation,
+        roots: BTreeSet<Address>,
+    ) -> Result<Report, Error> {
+        self.todo = roots;
+        while let Some(at) = self.todo.pop_first() {
+            if engine.dirty.contains(&at) && !self.failures.contains_key(&at) {
+                self.compute(engine, at)?;
+            }
+        }
+        if self.cancel.load(Ordering::Acquire) {
+            return Err(Error::Cancelled);
+        }
+        for &at in &engine.dirty {
+            if self.base.confirmed_result(at).is_some() || self.failures.contains_key(&at) {
+                ticket.withdraw(at)?;
+            }
+            self.updates.remove(&at);
+            if let Some(span) = engine.spills.get(&at) {
+                for c in members(*span).skip(1) {
+                    self.updates.remove(&c);
+                }
+            }
+        }
+        for &at in engine.formulas.keys() {
+            if engine.dirty.contains(&at) {
+                continue;
+            }
+            if !self.updates.contains_key(&at) && self.base.confirmed_result(at).is_none() {
+                let region = engine
+                    .spills
+                    .get(&at)
+                    .copied()
+                    .unwrap_or_else(|| rectangle(at, 1, 1));
+                for c in members(region) {
+                    let result = self.base.result(c).ok_or(ModelError::InvalidCell(c))?;
+                    self.updates.insert(c, result.clone());
+                }
+            }
+            if self.updates.contains_key(&at)
+                && let Some(&span) = engine.spills.get(&at)
+            {
+                ticket.set_spill(span)?;
+            }
+        }
+        let pending_changed = self
+            .base
+            .pending_formulas()
+            .ne(engine.dirty.iter().copied());
+        if pending_changed {
+            ticket.mark_pending(engine.dirty.iter().copied())?;
+        }
+        let snapshot = if !pending_changed
+            && self.updates.is_empty()
+            && self.failures.is_empty()
+            && !engine
+                .dirty
+                .iter()
+                .any(|&at| self.base.confirmed_result(at).is_some())
+        {
+            doc.checked_snapshot(self.base.version())?
+        } else {
+            doc.publish_calculation(ticket, self.updates)?
+        };
+        for (owner, range) in self.base.spills() {
+            if snapshot.spill(owner).is_none() && engine.spills.remove(&owner).is_some() {
+                for cell in members(range).skip(1) {
+                    if engine.owners.get(&cell) == Some(&owner) {
+                        engine.owners.remove(&cell);
+                    }
+                }
+            }
+        }
+        Ok(Report {
+            snapshot,
+            evaluated: self.evaluated,
+            failures: self.failures,
+            cycles: self.cycles,
+            rebuilt: false,
+        })
+    }
+
+    pub(super) fn read(
+        &self,
+        engine: &Calculator,
+        cell: Address,
+        provisional: &BTreeMap<Address, Value>,
+    ) -> Result<Value, EvalError> {
+        let model = self.base.model();
+        if let Some(v) = provisional.get(&cell) {
+            return Ok(v.clone());
+        }
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(EvalError::Limit);
+        }
+        let anchor = engine
+            .owners
+            .get(&cell)
+            .copied()
+            .or_else(|| {
+                engine.scenarios.iter().find_map(|(&at, spec)| {
+                    (engine.dirty.contains(&at) && contains(spec.results, cell)).then_some(at)
+                })
+            })
+            .unwrap_or(cell);
+        if engine.dirty.contains(&anchor) {
+            return Err(EvalError::Pending(anchor));
+        }
+        if engine.formulas.contains_key(&anchor) {
+            return self
+                .updates
+                .get(&cell)
+                .or_else(|| self.base.result(cell))
+                .cloned()
+                .ok_or(EvalError::Model(ModelError::InvalidCell(cell)));
+        }
+        Ok(
+            match table(model, cell.table)?.value(cell.row, cell.column) {
+                CellValue::Number(n) => Value::Number(n),
+                CellValue::Text(s) => Value::Text(s),
+                CellValue::Boolean(b) => Value::Boolean(b),
+                CellValue::Error(e) => Value::Error(e),
+                CellValue::Blank => Value::Blank,
+                CellValue::Formula(_) => {
+                    return Err(EvalError::Model(ModelError::InvalidCell(cell)));
+                }
+            },
+        )
+    }
+
+    pub(super) fn occupied(
+        &self,
+        engine: &Calculator,
+        range: CellRange,
+    ) -> Result<Vec<Address>, EvalError> {
+        let model = self.base.model();
+        let sheet = table(model, range.table)?;
+        if !range.fits(sheet) {
+            return Err(ModelError::InvalidCell(origin(range)).into());
+        }
+        if let Some((&at, _)) = engine
+            .scenarios
+            .iter()
+            .find(|(at, spec)| engine.dirty.contains(at) && overlaps(spec.results, range))
+        {
+            return Err(EvalError::Pending(at));
+        }
+        let entries = sheet
+            .occupied(
+                range.first_row..range.first_row + range.row_count,
+                range.first_column..range.first_column + range.column_count,
+            )
+            .map(|(row, column)| Address {
+                row,
+                column,
+                table: range.table,
+            });
+        let end = Address {
+            table: range.table,
+            row: range.first_row + range.row_count - 1,
+            column: range.first_column + range.column_count - 1,
+        };
+        let spill = engine
+            .owners
+            .range(origin(range)..=end)
+            .filter_map(|(&c, _)| contains(range, c).then_some(c));
+        let entries: Vec<_> = entries
+            .chain(spill)
+            .take(self.context.cell_limit.saturating_add(1))
+            .collect();
+        if entries.len() > self.context.cell_limit {
+            return Err(EvalError::Limit);
+        }
+        Ok(entries)
+    }
+
+    pub fn evaluate(
+        &self,
+        engine: &Calculator,
+        at: Address,
+        provisional: &BTreeMap<Address, Value>,
+    ) -> Result<Output, EvalError> {
+        if let Some(spec) = engine.scenarios.get(&at) {
+            return self.scenario(engine, spec);
+        }
+        let formula = engine
+            .formulas
+            .get(&at)
+            .ok_or(ModelError::InvalidCell(at))?
+            .as_ref()
+            .map_err(|_| EvalError::Model(ModelError::InvalidCell(at)))?;
+        let model = self.base.model();
+        eval::evaluate(
+            formula,
+            at,
+            model,
+            self.context,
+            |cell| self.read(engine, cell, provisional),
+            |cell| engine.spills.get(&cell).copied(),
+            |area| self.occupied(engine, area),
+        )
+    }
+
+    pub fn accept(
+        &mut self,
+        engine: &mut Calculator,
+        at: Address,
+        mut output: Output,
+    ) -> Result<(), Error> {
+        let sheet = table(self.base.model(), at.table)?;
+        let mut range = rectangle(at, output.rows, output.columns);
+        if output.values.is_empty()
+            || u64::from(output.rows) * u64::from(output.columns) != output.values.len() as u64
+        {
+            return Err(ModelError::InvalidCell(at).into());
+        }
+        if output.values.len() > 1 {
+            let inside = range.fits(sheet);
+            if inside {
+                output.dependencies.push(range);
+            }
+            if !inside
+                || members(range).any(|c| {
+                    c != at && sheet.cell_kind(c.row, c.column) != CellKind::Blank
+                        || engine.owners.get(&c).is_some_and(|&owner| owner != at)
+                        || !sheet.is_anchor(c.row, c.column)
+                        || sheet
+                            .cell(c.row, c.column)
+                            .is_some_and(|x| x.row_span > 1 || x.column_span > 1)
+                })
+            {
+                if inside {
+                    for ((row, column), cell) in sheet.merged_cells() {
+                        let anchor = Address {
+                            table: at.table,
+                            row,
+                            column,
+                        };
+                        if !contains(range, anchor)
+                            && overlaps(range, rectangle(anchor, cell.row_span, cell.column_span))
+                        {
+                            output.dependencies.push(rectangle(anchor, 1, 1));
+                        }
+                    }
+                }
+                range = rectangle(at, 1, 1);
+                output.values = vec![Value::Error("#SPILL!".into())];
+            }
+        }
+        let before = engine.spills.get(&at).copied();
+        let dynamic = engine.formulas[&at].as_ref().is_ok_and(|formula| {
+            match &formula.nodes()[formula.root()].kind {
+                ExpressionKind::Array { .. }
+                | ExpressionKind::Unary {
+                    operator: formula::Unary::Spill,
+                    ..
+                } => true,
+                ExpressionKind::Call { name, .. } => name
+                    .rsplit('.')
+                    .next()
+                    .is_some_and(|f| f.eq_ignore_ascii_case("SEQUENCE")),
+                _ => false,
+            }
+        });
+        let after = (output.values.len() > 1
+            || dynamic
+                && !matches!(&output.values[0],Value::Error(s) if s=="#SPILL!")
+                && sheet
+                    .cell(at.row, at.column)
+                    .is_none_or(|c| c.row_span == 1 && c.column_span == 1))
+        .then_some(range);
+        let mut touched = BTreeSet::new();
+        if before != after {
+            self.resizes += 1;
+            if self.resizes > engine.formulas.len().saturating_mul(4).max(32) {
+                return Err(Error::UnstableSpill);
+            }
+            if let Some(old) = engine.spills.remove(&at) {
+                for cell in members(old).skip(1) {
+                    engine.owners.remove(&cell);
+                    self.updates.remove(&cell);
+                    engine.index.users(cell, &mut touched);
+                }
+            }
+            if let Some(new) = after {
+                engine.spills.insert(at, new);
+                for cell in members(new).skip(1) {
+                    engine.owners.insert(cell, at);
+                    engine.index.users(cell, &mut touched);
+                }
+            }
+        }
+        touched.remove(&at);
+        engine.index.set(at, output.dependencies);
+        if !touched.is_empty() {
+            let affected = engine.invalidate(touched);
+            for cell in affected {
+                if cell != at && self.selected(engine, cell) {
+                    self.todo.insert(cell);
+                }
+            }
+        }
+        engine.dirty.remove(&at);
+        self.updates.extend(members(range).zip(output.values));
+        self.evaluated.insert(at);
+        Ok(())
+    }
+
+    pub fn selected(&self, engine: &Calculator, cell: Address) -> bool {
+        match self.command {
+            Command::Range(area) => contains(area, cell),
+            Command::Edit => match engine.mode {
+                Mode::Manual => false,
+                Mode::AutomaticExceptTables => !engine.tables.contains(&cell),
+                Mode::Automatic => true,
+            },
+            _ => true,
+        }
+    }
+}
+
+fn rectangle(at: Address, rows: u32, columns: u32) -> CellRange {
+    CellRange {
+        table: at.table,
+        first_row: at.row,
+        first_column: at.column,
+        row_count: rows,
+        column_count: columns,
+    }
+}

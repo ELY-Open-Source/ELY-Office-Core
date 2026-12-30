@@ -1,3 +1,7 @@
+mod numbers;
+pub(super) use numbers::Numbers;
+pub(crate) use numbers::builtin;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
@@ -86,6 +90,7 @@ struct Format {
     reading: u8,
     rotation: u8,
     locked: bool,
+    number: u32,
 }
 
 fn direction(value: CellDirection) -> (u8, u8) {
@@ -102,6 +107,7 @@ impl Format {
         let (reading, rotation) = direction(grid.direction(r, c));
         Self {
             index,
+            number: 0,
             wrap: grid.is_wrapped(r, c),
             reading,
             rotation,
@@ -114,6 +120,7 @@ impl Format {
             direction(formats.directions.get(&index).copied().unwrap_or_default());
         Self {
             index,
+            number: formats.numbers.id(index),
             wrap: formats.wrapped.contains(&index),
             reading,
             rotation,
@@ -125,6 +132,10 @@ impl Format {
         let mut edits = Edits::default();
         let mut extra = String::new();
         let protection = child(xf, "protection")?;
+        if self.number != old.number {
+            set_attribute(xf, "applyNumberFormat", "1", &mut edits)?;
+            set_attribute(xf, "numFmtId", &self.number.to_string(), &mut edits)?;
+        }
         if old.wrap != self.wrap || (old.reading, old.rotation) != (self.reading, self.rotation) {
             set_attribute(xf, "applyAlignment", "1", &mut edits)?;
             let wrap = u8::from(self.wrap);
@@ -187,6 +198,7 @@ struct StyleList<'a, 'i> {
     added: BTreeMap<Format, u32>,
     extra: String,
     formats: Formats<'a>,
+    numbers: numbers::Added,
     ns: &'a str,
 }
 
@@ -229,6 +241,8 @@ impl StyleList<'_, '_> {
             &mut edits,
         )?;
         edits.append(list, self.extra.clone())?;
+        self.numbers
+            .append(list.document().root_element(), self.ns, &mut edits)?;
         edits.apply(list.document().input_text())
     }
 }
@@ -251,6 +265,18 @@ fn patch(
     let sheet = doc.root_element();
     let actual = current(sheet, &styles.formats)?;
     let mut required = changed(&actual, expected)?;
+    for ((r, c), code) in target.number_formats() {
+        if old.and_then(|s| s.number_format(r, c)) != Some(code) {
+            required.insert((r, c));
+        }
+    }
+    if let Some(old) = old {
+        for (pos, _) in old.number_formats() {
+            if target.cell(pos.0, pos.1).is_some() && target.number_format(pos.0, pos.1).is_none() {
+                required.insert(pos);
+            }
+        }
+    }
     let inherited = children(sheet, "cols")
         .any(|list| children(list, "col").any(|col| col.has_attribute("style")))
         || sheet.descendants().any(|node| {
@@ -287,6 +313,12 @@ fn patch(
                 0
             };
             let mut wanted = Format::for_cell(index, expected, r, c);
+            let code = target.number_format(r, c);
+            wanted.number = if code == old.and_then(|source| source.number_format(r, c)) {
+                styles.formats.numbers.id(index)
+            } else {
+                styles.numbers.resolve(&styles.formats.numbers, code)?
+            };
             if !wanted.locked && !actual.is_locked(r, c) {
                 wanted.locked = !styles.formats.unlocked.contains(&index);
             }
@@ -329,6 +361,7 @@ pub(crate) fn write(before: &Model, after: &Model, out: &mut Parts) -> Result<()
         added: BTreeMap::new(),
         extra: String::new(),
         formats: formats(Some(root))?,
+        numbers: numbers::Added::default(),
         ns,
     };
     let mut modified = Vec::new();
@@ -374,6 +407,23 @@ pub(crate) fn write(before: &Model, after: &Model, out: &mut Parts) -> Result<()
         for (file, table) in modified {
             let xml = parse(out.text(&file)?)?;
             let grid = current(xml.root_element(), &formats)?;
+            let data = child(xml.root_element(), "sheetData")?.ok_or(Error::InvalidXml)?;
+            let mut expected = table.number_formats().collect::<BTreeMap<_, _>>();
+            for item in rows(data) {
+                let (r, n) = item?;
+                for col in cells(n, r) {
+                    let (c, cell) = col?;
+                    if let Some(code) = expected.remove(&(r, c)) {
+                        let index = cell.attribute("s").map(number).transpose()?.unwrap_or(0);
+                        if formats.numbers.code(formats.numbers.id(index)) != Some(code) {
+                            return Err(Error::Unrepresentable);
+                        }
+                    }
+                }
+            }
+            if !expected.is_empty() {
+                return Err(Error::Unrepresentable);
+            }
             if !changed(&grid, table.grid().unwrap_or(&empty))?.is_empty() {
                 return Err(Error::Unrepresentable);
             }

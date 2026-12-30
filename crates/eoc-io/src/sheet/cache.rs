@@ -231,19 +231,39 @@ pub(crate) fn write(parts: &mut Parts, snapshot: &Snapshot) -> Result<()> {
     write_sheets(parts, snapshot, snapshot.model().order())
 }
 
+// Scalar cache values cannot encode spill ownership or the clearing of previous members.
+pub(crate) fn require_scalar(snapshot: &Snapshot) -> Result<()> {
+    if snapshot
+        .spills()
+        .any(|(_, area)| area.row_count != 1 || area.column_count != 1)
+    {
+        return Err(Error::Unrepresentable);
+    }
+    Ok(())
+}
+
 pub(crate) fn write_sheets(
     parts: &mut Parts,
     snapshot: &Snapshot,
     order: &[ObjectId],
 ) -> Result<()> {
+    require_scalar(snapshot)?;
     let mut updates = BTreeMap::<ObjectId, Updates<'_>>::new();
-    for (at, value) in snapshot.calculated_cells() {
+    let mut recalculate = if snapshot.pending_formulas().next().is_some() {
+        Some(true)
+    } else {
+        snapshot.recalculate_on_load()
+    };
+    for (at, _) in snapshot.calculated_cells() {
+        let Some(value) = snapshot.confirmed_result(at) else {
+            recalculate = Some(true);
+            continue;
+        };
         updates
             .entry(at.table)
             .or_default()
             .insert((at.row, at.column), value);
     }
-    let recalculate = snapshot.recalculate_on_load();
     if updates.is_empty() && recalculate.is_none() {
         return Ok(());
     }

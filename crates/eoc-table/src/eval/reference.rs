@@ -1,0 +1,368 @@
+use std::borrow::Cow;
+use std::collections::HashSet;
+
+use eoc_model::DefinedName;
+
+use super::{
+    Binary, CellAddress, CellRange, Engine, EvalError, Expr, Formula, MAX_SOURCE, MAX_WORK, Model,
+    ModelError, ObjectId, Operand, Result, Shape, Unary, Value, single, start, table,
+};
+use crate::formula::{self, Reference, Target};
+
+pub(super) enum Load {
+    Done(Operand),
+    Name {
+        sheet: ObjectId,
+        name: String,
+        formula: Formula,
+    },
+}
+
+fn definition<'a>(
+    model: &'a Model,
+    local: ObjectId,
+    reference: &Reference,
+) -> Option<(ObjectId, &'a DefinedName)> {
+    if reference.workbook.is_some() || reference.end_sheet.is_some() {
+        return None;
+    }
+    let Target::Name(name) = &reference.target else {
+        return None;
+    };
+    let sheet = match &reference.sheet {
+        Some(title) => model.sheet_by_name(title)?,
+        None => local,
+    };
+    let entry = model
+        .defined_name(Some(sheet), name)
+        .or_else(|| model.defined_name(None, name))?;
+    Some((sheet, entry))
+}
+
+/// Traverse definitions iteratively. A graph too large to verify must never be treated as stable.
+pub fn volatile(formula: &Formula, at: CellAddress, model: &Model) -> bool {
+    let mut stack = vec![(at.table, Cow::Borrowed(formula))];
+    let mut seen = HashSet::new();
+    let mut remaining = MAX_SOURCE;
+    let mut nodes = MAX_WORK;
+    while let Some((sheet, tree)) = stack.pop() {
+        let Some(left) = nodes.checked_sub(tree.nodes().len()) else {
+            return true;
+        };
+        nodes = left;
+        if tree.nodes().iter().any(|expr| {
+            matches!(&expr.kind, Expr::Call { name, .. } if matches!(
+                super::call::function(name).as_str(), "NOW" | "TODAY" | "RAND" | "OFFSET" | "INDIRECT"
+            ))
+        }) {
+            return true;
+        }
+        for target in tree.references() {
+            let Some((owner, name)) = definition(model, sheet, target) else {
+                continue;
+            };
+            if !seen.insert((owner, name.name.as_str())) {
+                continue;
+            }
+            let Some(left) = remaining.checked_sub(name.formula.len()) else {
+                return true;
+            };
+            remaining = left;
+            let Ok(parsed) = formula::parse(&name.formula) else {
+                return true;
+            };
+            stack.push((owner, Cow::Owned(parsed)));
+        }
+    }
+    false
+}
+
+impl Engine<'_> {
+    pub(super) fn resolve(
+        &mut self,
+        reference: &Reference,
+        local: ObjectId,
+        indirect: bool,
+    ) -> Result<Load> {
+        let invalid = || Load::Done(Operand::error("#REF!"));
+        if reference.workbook.is_some() {
+            return if indirect {
+                Ok(invalid())
+            } else {
+                Err(EvalError::Unsupported("[]".into()))
+            };
+        }
+        let first = match &reference.sheet {
+            Some(s) => match self.model.sheet_by_name(s) {
+                Some(id) => id,
+                None => return Ok(invalid()),
+            },
+            None => local,
+        };
+        match &reference.target {
+            Target::Name(_) => {
+                let Some((sheet, name)) = definition(self.model, first, reference) else {
+                    return Ok(if indirect {
+                        invalid()
+                    } else {
+                        Load::Done(Operand::error("#NAME?"))
+                    });
+                };
+                self.source = self
+                    .source
+                    .checked_sub(name.formula.len())
+                    .ok_or(EvalError::Limit)?;
+                let formula =
+                    formula::parse(&name.formula).map_err(|_| ModelError::InvalidFormula)?;
+                return Ok(Load::Name {
+                    sheet,
+                    name: name.name.clone(),
+                    formula,
+                });
+            }
+            Target::Structured(_) if indirect => return Ok(invalid()),
+            Target::Structured(_) => return Err(EvalError::Unsupported("#Data".into())),
+            Target::Cells { .. } => {}
+        }
+        let mut ranges = Vec::new();
+        if let Some(title) = &reference.end_sheet {
+            let Some(last) = self.model.sheet_by_name(title) else {
+                return Ok(invalid());
+            };
+            self.steps(self.model.order().len())?;
+            let order = self.model.order();
+            let index = |id| order.iter().position(|&key| key == id);
+            let (Some(a), Some(b)) = (index(first), index(last)) else {
+                return Ok(invalid());
+            };
+            for &id in &order[a.min(b)..=a.max(b)] {
+                if self.model.sheet(id).is_some() {
+                    let Some(area) = reference.range(id) else {
+                        return Ok(invalid());
+                    };
+                    ranges.push(area);
+                }
+            }
+        } else if let Some(area) = reference.range(first) {
+            ranges.push(area);
+        }
+        if ranges.is_empty() {
+            return Ok(invalid());
+        }
+        for &area in &ranges {
+            if !area.fits(table(self.model, area.table)?) {
+                return Ok(invalid());
+            }
+        }
+        Ok(Load::Done(Operand::Areas(ranges)))
+    }
+
+    pub(super) fn implicit(&self, input: Operand) -> Operand {
+        match input {
+            Operand::Array(mut grid) => Operand::Scalar(grid.values.remove(0)),
+            Operand::Areas(areas) => {
+                let mut found = None;
+                for area in areas {
+                    let mut point = start(area);
+                    if !Shape::of(area).single() {
+                        if area.row_count == 1
+                            && (area.first_column..area.first_column + area.column_count)
+                                .contains(&self.at.column)
+                        {
+                            point.column = self.at.column;
+                        } else if area.column_count == 1
+                            && (area.first_row..area.first_row + area.row_count)
+                                .contains(&self.at.row)
+                        {
+                            point.row = self.at.row;
+                        } else {
+                            continue;
+                        }
+                    }
+                    if found.replace(point).is_some() {
+                        return Operand::error("#VALUE!");
+                    }
+                }
+                found.map_or_else(
+                    || Operand::error("#VALUE!"),
+                    |point| Operand::area(single(point)),
+                )
+            }
+            other => other,
+        }
+    }
+
+    pub(super) fn spilled(&mut self, input: Operand) -> Result<Operand> {
+        let Operand::Areas(areas) = input else {
+            return Ok(match input {
+                Operand::Scalar(Value::Error(_)) => input,
+                _ => Operand::error("#REF!"),
+            });
+        };
+        let [area] = areas.as_slice() else {
+            return Ok(Operand::error("#REF!"));
+        };
+        if !Shape::of(*area).single() {
+            return Ok(Operand::error("#REF!"));
+        }
+        let anchor = start(*area);
+        self.dependency(*area)?;
+        let value = self.value(anchor)?;
+        self.probed.insert(anchor, value);
+        let Some(span) = (self.spill)(anchor) else {
+            return Ok(Operand::error("#REF!"));
+        };
+        if start(span) != anchor || !span.fits(table(self.model, anchor.table)?) {
+            return Ok(Operand::error("#REF!"));
+        }
+        Ok(Operand::area(span))
+    }
+
+    pub(super) fn combine(&mut self, op: Binary, left: Operand, right: Operand) -> Result<Operand> {
+        if matches!(left, Operand::Scalar(Value::Error(_))) {
+            return Ok(left);
+        }
+        if matches!(right, Operand::Scalar(Value::Error(_))) {
+            return Ok(right);
+        }
+        let (Operand::Areas(mut a), Operand::Areas(mut b)) = (left, right) else {
+            return Ok(Operand::error("#VALUE!"));
+        };
+        if op == Binary::Union {
+            self.steps(b.len())?;
+            a.append(&mut b);
+            return Ok(Operand::Areas(a));
+        }
+        if op == Binary::Range && (a.len() != 1 || b.len() != 1 || a[0].table != b[0].table) {
+            return Ok(Operand::error("#REF!"));
+        }
+        let mut result = Vec::new();
+        self.steps(a.len().checked_mul(b.len()).ok_or(EvalError::Limit)?)?;
+        for x in a {
+            for &y in &b {
+                if x.table != y.table {
+                    continue;
+                }
+                let axis = |i: u32, n: u32, j: u32, m: u32| {
+                    let (first, end) = if op == Binary::Intersection {
+                        (i.max(j), (i + n).min(j + m))
+                    } else {
+                        (i.min(j), (i + n).max(j + m))
+                    };
+                    (first, end.saturating_sub(first))
+                };
+                let (first_row, row_count) =
+                    axis(x.first_row, x.row_count, y.first_row, y.row_count);
+                let (first_column, column_count) = axis(
+                    x.first_column,
+                    x.column_count,
+                    y.first_column,
+                    y.column_count,
+                );
+                if row_count != 0 && column_count != 0 {
+                    result.push(CellRange {
+                        table: x.table,
+                        first_row,
+                        row_count,
+                        first_column,
+                        column_count,
+                    });
+                }
+            }
+        }
+        Ok(if result.is_empty() {
+            Operand::error("#NULL!")
+        } else {
+            Operand::Areas(result)
+        })
+    }
+
+    pub(super) fn indirect(&mut self, text: &str, a1: bool, owner: ObjectId) -> Result<Load> {
+        let invalid = || Load::Done(Operand::error("#REF!"));
+        if text.starts_with('=') || text.is_empty() {
+            return Ok(invalid());
+        }
+        self.source = self
+            .source
+            .checked_sub(text.len())
+            .ok_or(EvalError::Limit)?;
+        if !a1 {
+            let Some(area) = r1c1(text, self.at, owner, self.model) else {
+                return Ok(invalid());
+            };
+            if !area.fits(table(self.model, area.table)?) {
+                return Ok(invalid());
+            }
+            return Ok(Load::Done(Operand::area(area)));
+        }
+        let Ok(tree) = formula::parse(text) else {
+            return Ok(invalid());
+        };
+        let kind = &tree.nodes()[tree.root()].kind;
+        let spill = matches!(
+            kind,
+            Expr::Unary {
+                operator: Unary::Spill,
+                ..
+            }
+        );
+        let reference = match kind {
+            Expr::Unary {
+                operator: Unary::Spill,
+                operand,
+            } => &tree.nodes()[*operand].kind,
+            other => other,
+        };
+        let Expr::Reference(id) = reference else {
+            return Ok(invalid());
+        };
+        let loaded = self.resolve(&tree.references()[*id], owner, true)?;
+        if spill {
+            let Load::Done(input) = loaded else {
+                return Ok(invalid());
+            };
+            return Ok(Load::Done(self.spilled(input)?));
+        }
+        Ok(loaded)
+    }
+}
+
+fn r1c1(text: &str, at: CellAddress, sheet: ObjectId, model: &Model) -> Option<CellRange> {
+    let (sheet, body) = if let Some((prefix, body)) = text.rsplit_once('!') {
+        let marker = formula::parse(&format!("{prefix}!A1")).ok()?;
+        let [reference] = marker.references() else {
+            return None;
+        };
+        if reference.workbook.is_some()
+            || reference.end_sheet.is_some()
+            || !matches!(&marker.nodes()[marker.root()].kind, Expr::Reference(_))
+        {
+            return None;
+        }
+        (model.sheet_by_name(reference.sheet.as_deref()?)?, body)
+    } else {
+        (sheet, text)
+    };
+    let axis = |s: &str, origin: u32| -> Option<u32> {
+        if s.is_empty() {
+            Some(origin)
+        } else if let Some(delta) = s.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            origin.checked_add_signed(delta.parse::<i32>().ok()?)
+        } else {
+            s.parse::<u32>().ok()?.checked_sub(1)
+        }
+    };
+    let cell = |s: &str| {
+        let (row, col) = s.strip_prefix(['r', 'R'])?.split_once(['c', 'C'])?;
+        Some((axis(row, at.row)?, axis(col, at.column)?))
+    };
+    let (a, b) = body.split_once(':').unwrap_or((body, body));
+    let ((r, c), (y, x)) = (cell(a)?, cell(b)?);
+    Some(CellRange {
+        table: sheet,
+        first_row: r.min(y),
+        first_column: c.min(x),
+        row_count: r.abs_diff(y).checked_add(1)?,
+        column_count: c.abs_diff(x).checked_add(1)?,
+    })
+}

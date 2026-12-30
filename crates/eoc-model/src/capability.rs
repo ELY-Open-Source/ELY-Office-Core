@@ -61,10 +61,13 @@ impl ChangeSet {
                             a.rows() != b.rows()
                                 || a.columns() != b.columns()
                                 || a.grid() != b.grid()
+                                || a.annotations() != b.annotations()
                                 || a.document_layout() != b.document_layout()
                                 || self.table_cells(*id).any(|at| {
                                     layout(a.cell(at.row, at.column))
                                         != layout(b.cell(at.row, at.column))
+                                        || a.number_format(at.row, at.column)
+                                            != b.number_format(at.row, at.column)
                                 })
                         }
                         (Object::Drawing(a), Object::Drawing(b)) => {
@@ -104,7 +107,9 @@ impl ChangeSet {
         if let (Object::Table(a), Object::Table(b)) = (
             before.objects[&id].object.as_ref(),
             after.objects[&id].object.as_ref(),
-        ) && (a.document_layout() != b.document_layout() || a.grid() != b.grid())
+        ) && (a.document_layout() != b.document_layout()
+            || a.grid() != b.grid()
+            || a.annotations() != b.annotations())
         {
             return false;
         }

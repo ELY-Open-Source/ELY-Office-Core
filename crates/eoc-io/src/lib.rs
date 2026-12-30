@@ -335,6 +335,14 @@ impl Package {
         }
         for &id in after.order() {
             if let eoc_model::Object::Table(table) = after.object(id)? {
+                if !table.annotations().is_empty()
+                    && !matches!(
+                        self.input,
+                        Input::Document(FileFormat::Xlsx(_)) | Input::Template(FileFormat::Xlsx(_))
+                    )
+                {
+                    return Err(Error::Unrepresentable);
+                }
                 if self.input.app() == DocumentApp::Doc {
                     if after.object_style(id)?.is_some()
                         || table.cells().any(|(_, cell)| cell.style.is_some())
@@ -407,7 +415,10 @@ impl Package {
             }
             self.write_deck(after, &mut out)?;
         }
-        if snapshot.calculated_cells().next().is_some() || snapshot.recalculate_on_load().is_some()
+        if snapshot.calculated_cells().next().is_some()
+            || snapshot.recalculate_on_load().is_some()
+            || snapshot.spills().next().is_some()
+            || snapshot.pending_formulas().next().is_some()
         {
             match self.input {
                 Input::Document(FileFormat::Xlsx(_)) | Input::Template(FileFormat::Xlsx(_)) => {

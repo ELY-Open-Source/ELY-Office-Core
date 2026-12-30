@@ -76,7 +76,8 @@ fn same_cells(
     let (actual, b, right) = after;
     let original = expected.sheet(a);
     let default = WorksheetGrid::default();
-    if left.grid().unwrap_or(&default) != right.grid().unwrap_or(&default)
+    if !left.number_formats().eq(right.number_formats())
+        || left.grid().unwrap_or(&default) != right.grid().unwrap_or(&default)
         || original.is_some_and(|s| actual.sheet(b).is_none_or(|t| s.protection != t.protection))
     {
         return false;

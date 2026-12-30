@@ -325,10 +325,11 @@ pub(super) fn patch(
     sheet: Node<'_, '_>,
     old: &WorksheetGrid,
     new: &WorksheetGrid,
+    numbers: numbers::Formats,
     styles: &mut Writer<'_, '_, '_>,
     edits: &mut Edits,
 ) -> Result<()> {
-    let mut cells = cells::Cells::new(sheet, old, new)?;
+    let mut cells = cells::Cells::new(sheet, old, new, numbers)?;
     let mut columns = Plan::new(COLUMN_AXIS, &old.columns, &new.columns);
     let width = cells.width();
     if width > super::super::column_count(sheet)? {
@@ -349,5 +350,5 @@ pub(super) fn equivalent(
         && expected.columns == actual.columns
         && expected.panes() == actual.panes()
         && expected.rtl == actual.rtl
-        && cells::Cells::new(sheet, expected, actual)?.equivalent())
+        && cells::Cells::new(sheet, expected, actual, BTreeMap::new())?.equivalent())
 }

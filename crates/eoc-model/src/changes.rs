@@ -84,6 +84,7 @@ impl ChangeSet {
                         if old.style != new.style
                             || a.document_layout() != b.document_layout()
                             || a.grid() != b.grid()
+                            || a.annotations() != b.annotations()
                         {
                             changes.invalidated.insert(id);
                         }

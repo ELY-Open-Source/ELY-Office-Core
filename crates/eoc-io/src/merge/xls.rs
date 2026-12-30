@@ -123,6 +123,33 @@ struct Globals<'a> {
     shared: Option<Vec<String>>,
     links: links::Links<'a>,
     formats: Vec<grid::Format>,
+    number_codes: BTreeMap<u16, String>,
+}
+
+impl Globals<'_> {
+    // MS-XLS §§2.4.126 and 2.5.165. Locale-specific built-ins can have explicit overrides.
+    fn number_code(&self, id: u16) -> Option<&str> {
+        self.number_codes
+            .get(&id)
+            .map(String::as_str)
+            .or_else(|| crate::sheet::styles::builtin(u32::from(id)))
+    }
+
+    fn read_code<'a>(
+        &mut self,
+        data: &'a [u8],
+        records: &mut Records<'a>,
+        remaining: &mut usize,
+    ) -> Result<()> {
+        let id = word(data, 0)?;
+        check(matches!(id, 5..=8 | 23..=26 | 41..=44 | 63..=66 | 164..=392))?;
+        let count = word(data, 2)?;
+        check((1..=255).contains(&count) && data.get(4).is_some_and(|&flags| flags <= 1))?;
+        let code = strings::single(&data[2..], records)?;
+        check(!code.contains('\0'))?;
+        charge(remaining, code.len() + size_of::<(u16, String)>())?;
+        check(self.number_codes.insert(id, code).is_none())
+    }
 }
 
 #[derive(Debug)]
@@ -227,6 +254,7 @@ fn parse(bytes: &[u8], selected: Option<&str>) -> Result<Workbook> {
                 charge(&mut remaining, size_of::<grid::Format>())?;
                 globals.formats.push(grid::Format::parse(data)?);
             }
+            (0x041e, data) if complete => globals.read_code(data, &mut records, &mut remaining)?,
             (0x0012 | 0x0019, data) if complete => protection(data)?,
             (0x005b, data) if complete => {
                 if word(data, 2)? != 0 {
@@ -247,6 +275,12 @@ fn parse(bytes: &[u8], selected: Option<&str>) -> Result<Workbook> {
         return Err(Error::Unsupported);
     }
     if complete {
+        check(
+            globals
+                .formats
+                .iter()
+                .all(|xf| xf.ifmt < 164 || globals.number_codes.contains_key(&xf.ifmt)),
+        )?;
         check(
             globals
                 .sheets

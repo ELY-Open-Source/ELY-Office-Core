@@ -113,6 +113,7 @@ struct Grid {
     seen: Mask,
     covered: Mask,
     merges: Vec<[u32; 4]>,
+    blank_codes: Vec<((u32, u32), String)>,
 }
 
 impl Grid {
@@ -142,6 +143,7 @@ impl Grid {
             seen: Mask::new(),
             covered: Mask::new(),
             merges: Vec::new(),
+            blank_codes: Vec::new(),
         })
     }
 
@@ -192,10 +194,25 @@ impl Grid {
             }
             return Ok(self.table);
         }
+        self.merges.sort_unstable();
+        // Covered BLANK records describe invisible borders or fills, not additional anchors.
+        for ((r, c), code) in self.blank_codes {
+            let covered = self
+                .covered
+                .get(&r)
+                .is_some_and(|bits| bits[c as usize / 64] & (1_u64 << (c % 64)) != 0);
+            if !covered
+                || self
+                    .merges
+                    .binary_search_by_key(&(r, c), |m| (m[0], m[1]))
+                    .is_ok()
+            {
+                self.table.set_number_format(r, c, Some(code))?;
+            }
+        }
         *remaining += (self.seen.len() + self.covered.len()) * size_of::<(u32, [u64; 4])>();
         drop(self.seen);
         drop(self.covered);
-        self.merges.sort_unstable();
         for [row, col, bottom, right] in self.merges.into_iter().rev() {
             if self.table.cell(row, col).is_none() {
                 charge(remaining, size_of::<Cell>() + size_of::<CellValue>())?;
@@ -251,9 +268,9 @@ impl<'a> Reader<'a> {
         let grid = self.grid.as_mut().ok_or(Error::InvalidPackage)?;
         check(grid.rows.contains(&row) && grid.columns.contains(&col))?;
         mark(&mut grid.seen, row, col, col, remaining)?;
-        let (row, col) = if self.complete {
-            self.view.cell(row, col, xf, &globals.formats, remaining)?;
-            (row, col)
+        let (row, col, code) = if self.complete {
+            let ifmt = self.view.cell(row, col, xf, &globals.formats, remaining)?;
+            (row, col, globals.number_code(ifmt))
         } else {
             let Some(r) = self.visible.rows.index(row) else {
                 return Ok(());
@@ -261,8 +278,22 @@ impl<'a> Reader<'a> {
             let Some(c) = self.visible.columns.index(col) else {
                 return Ok(());
             };
-            (r, c)
+            (r, c, None)
         };
+        if let Some(code) = code {
+            if code.encode_utf16().count() >= 255 {
+                return Err(Error::Unrepresentable);
+            }
+            charge(remaining, size_of::<std::sync::Arc<str>>() + code.len())?;
+            if value == CellValue::Blank {
+                charge(
+                    remaining,
+                    size_of::<Cell>() + size_of::<((u32, u32), String)>(),
+                )?;
+                grid.blank_codes.push(((row, col), code.to_owned()));
+                return Ok(());
+            }
+        }
         let bytes = match &value {
             CellValue::Blank => return Ok(()),
             CellValue::Text(text) if !self.complete && text.is_empty() => return Ok(()),
@@ -276,6 +307,10 @@ impl<'a> Reader<'a> {
             size_of::<Cell>() + size_of::<CellValue>() + bytes,
         )?;
         grid.table.set_value(row, col, value)?;
+        if let Some(code) = code {
+            grid.table
+                .set_number_format(row, col, Some(code.to_owned()))?;
+        }
         Ok(())
     }
 

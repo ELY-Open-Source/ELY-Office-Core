@@ -33,6 +33,8 @@ pub(super) struct Cells<'a> {
     changes: BTreeMap<u32, (u32, Delta)>,
     breaks: BTreeSet<u32>,
     defaults: BTreeMap<u32, Option<&'a str>>,
+    formats: numbers::Formats,
+    current: u32,
     remaining: usize,
 }
 
@@ -49,19 +51,28 @@ impl<'a> Cells<'a> {
         sheet: Node<'a, '_>,
         old: &WorksheetGrid,
         new: &WorksheetGrid,
+        formats: numbers::Formats,
     ) -> Result<Self> {
         let mut out = Self {
+            formats,
             remaining: MAX_EXPANDED_BYTES / size_of::<(u32, u32)>(),
             ..Self::default()
         };
-        if old.wrapped().eq(new.wrapped())
+        let unchanged = old.wrapped().eq(new.wrapped())
             && old.unlocked().eq(new.unlocked())
-            && old.directions().eq(new.directions())
-        {
+            && old.directions().eq(new.directions());
+        if unchanged && out.formats.is_empty() {
             return Ok(out);
+        }
+        for &(row, _) in out.formats.keys() {
+            out.events.entry(row).or_default();
+            out.events.entry(row + 1).or_default();
         }
         // Each property is a set of non-overlapping rectangles, so corners suffice for a row sweep.
         for (grid, shift) in [(old, 0), (new, 4)] {
+            if unchanged {
+                break;
+            }
             let mut mark = |rows: Range<u32>, cols: Range<u32>, n: u8| -> Result<()> {
                 out.remaining = out.remaining.checked_sub(4).ok_or(Error::Limit)?;
                 for row in [rows.start, rows.end] {
@@ -118,11 +129,13 @@ impl<'a> Cells<'a> {
             .values()
             .filter_map(|edges| edges.keys().next_back())
             .copied()
+            .chain(self.formats.keys().map(|&(_, col)| col + 1))
             .max()
             .unwrap_or(0)
     }
 
     fn activate(&mut self, row: u32) -> Result<()> {
+        self.current = row;
         let Some(edges) = self.events.remove(&row) else {
             return Ok(());
         };
@@ -131,6 +144,9 @@ impl<'a> Cells<'a> {
         }
         self.changes.clear();
         self.breaks.clear();
+        for (&(_, col), _) in self.formats.range((row, 0)..=(row, u32::MAX)) {
+            self.breaks.extend([col, col + 1]);
+        }
         let mut previous = 0;
         let mut value = 0u8;
         self.remaining = self
@@ -157,12 +173,16 @@ impl<'a> Cells<'a> {
         at: u32,
         styles: &mut Writer<'_, '_, '_>,
     ) -> Result<Option<String>> {
-        let Some((_, &(end, delta))) = self.changes.range(..=at).next_back() else {
-            return Ok(None);
-        };
-        if at >= end {
+        let delta = self
+            .changes
+            .range(..=at)
+            .next_back()
+            .and_then(|(_, &(end, delta))| (at < end).then_some(delta));
+        let code = self.formats.get(&(self.current, at)).map(String::as_str);
+        if delta.is_none() && code.is_none() {
             return Ok(None);
         }
+        let delta = delta.unwrap_or_else(|| Delta::new(0));
         let base = cell
             .and_then(|c| c.attribute((TABLE, "style-name")))
             .or_else(|| row.and_then(|node| node.attribute((TABLE, DEFAULT))))
@@ -172,7 +192,7 @@ impl<'a> Cells<'a> {
                     .next_back()
                     .and_then(|(_, name)| *name)
             });
-        styles.cell(base, delta.before, delta.after).map(Some)
+        styles.cell(base, delta.before, delta.after, code).map(Some)
     }
 
     pub(super) fn emit(

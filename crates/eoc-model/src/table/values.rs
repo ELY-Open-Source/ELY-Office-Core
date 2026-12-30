@@ -57,6 +57,7 @@ const BLOCK_ROWS: u32 = 64;
 struct Entry {
     cell: Cell,
     data: Data,
+    number_format: Option<Arc<str>>,
 }
 
 // Row blocks retain ordered sparse anchors, including the text projections used by shared tables.
@@ -106,10 +107,43 @@ impl Cells {
     }
 
     pub(super) fn insert(&mut self, key: Key, cell: Cell, data: Data) {
+        let number_format = self.entry(&key).and_then(|e| e.number_format.clone());
+        self.put(
+            key,
+            Entry {
+                cell,
+                data,
+                number_format,
+            },
+        );
+    }
+
+    pub(super) fn project(
+        &self,
+        key: Key,
+        target: Key,
+        cell: Cell,
+        other: &mut Self,
+    ) -> Result<(), TableError> {
+        let old = self.entry(&key).ok_or(TableError::InvalidCell {
+            row: key.0,
+            column: key.1,
+        })?;
+        other.put(
+            target,
+            Entry {
+                cell,
+                data: old.data.clone(),
+                number_format: old.number_format.clone(),
+            },
+        );
+        Ok(())
+    }
+
+    fn put(&mut self, key: Key, entry: Entry) {
         let block = key.0 / BLOCK_ROWS;
-        let kind = data.kind();
-        let formatted = cell.style.is_some();
-        let entry = Entry { cell, data };
+        let kind = entry.data.kind();
+        let formatted = entry.cell.style.is_some() || entry.number_format.is_some();
         if let Some(old) = self.entry(&key)
             && *old == entry
         {
@@ -146,7 +180,7 @@ impl Cells {
             self.blocks.remove(&block);
         }
         self.kinds.remove(&(old.data.kind(), *key));
-        if old.cell.style.is_some() {
+        if old.cell.style.is_some() || old.number_format.is_some() {
             self.formatted.remove(key);
         }
         Some(old.cell)
@@ -213,8 +247,78 @@ impl Table {
             .map(|&(_, key)| key)
     }
 
+    pub fn occupied(
+        &self,
+        rows: std::ops::Range<u32>,
+        columns: std::ops::Range<u32>,
+    ) -> impl Iterator<Item = (u32, u32)> {
+        let end = rows.end.saturating_sub(1).max(rows.start);
+        self.cells
+            .range((rows.start, 0)..=(end, u32::MAX))
+            .filter_map(move |(&(row, column), _)| {
+                (row < rows.end
+                    && columns.contains(&column)
+                    && self.cell_kind(row, column) != CellKind::Blank)
+                    .then_some((row, column))
+            })
+    }
+
     pub fn formatted_cells(&self) -> impl Iterator<Item = (u32, u32)> {
         self.cells.formatted.iter().copied()
+    }
+
+    pub fn number_format(&self, row: u32, column: u32) -> Option<&str> {
+        self.cells.entry(&(row, column))?.number_format.as_deref()
+    }
+
+    pub fn number_formats(&self) -> impl Iterator<Item = ((u32, u32), &str)> {
+        self.formatted_cells()
+            .filter_map(|(r, c)| self.number_format(r, c).map(|code| ((r, c), code)))
+    }
+
+    /// Retain the source code independently of its value. Parsing is a worksheet operation.
+    pub fn set_number_format(
+        &mut self,
+        row: u32,
+        column: u32,
+        code: Option<String>,
+    ) -> Result<(), TableError> {
+        self.check_anchor(row, column)?;
+        if let Some(s) = &code {
+            if s.is_empty() || s.contains('\0') {
+                return Err(TableError::InvalidCell { row, column });
+            }
+            if s.encode_utf16().take(255).count() == 255 {
+                return Err(TableError::ResourceLimit);
+            }
+        }
+        if self.number_format(row, column) == code.as_deref() {
+            return Ok(());
+        }
+        let key = (row, column);
+        if let Some(entry) = self
+            .cells
+            .blocks
+            .get_mut(&(row / BLOCK_ROWS))
+            .and_then(|block| block.get_mut(&key))
+        {
+            entry.number_format = code.map(Arc::from);
+            if entry.cell.style.is_some() || entry.number_format.is_some() {
+                self.cells.formatted.insert(key);
+            } else {
+                self.cells.formatted.remove(&key);
+            }
+        } else {
+            self.cells.put(
+                key,
+                Entry {
+                    cell: Cell::default(),
+                    data: Data::Blank,
+                    number_format: code.map(Arc::from),
+                },
+            );
+        }
+        Ok(())
     }
 
     pub fn cell_kind(&self, row: u32, column: u32) -> CellKind {

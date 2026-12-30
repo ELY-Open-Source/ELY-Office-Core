@@ -1,9 +1,12 @@
 use super::{GridCell, GridLayout, Result, panes::intersect};
-use eoc_model::{CellDirection, EditTarget, Version};
+use crate::format::{FormatError, Formatted, NumberFormat, ValueKind};
+use eoc_model::{CalculatedValue, CellDirection, CellValue, EditTarget, Version};
 use eoc_render::{
     DevicePoint, DeviceRect, EMU_PER_LOGICAL_PX, GlyphCanvas, MAX_EMU, RenderError, styled_ranges,
+    text_style,
 };
-use eoc_text::{Fonts, Paragraph, TextLayout, TextStyle};
+use eoc_text::{Fonts, Paragraph, StyledRange, TextLayout, TextStyle};
+use std::sync::LazyLock;
 
 const INSET: i64 = 2 * EMU_PER_LOGICAL_PX;
 const QUARTER: i32 = 90 * 60_000;
@@ -81,54 +84,215 @@ impl GridTile {
 }
 
 struct CellText {
+    value: Formatted,
     layout: TextLayout,
     rgba: [u8; 4],
 }
 
+fn format_error(error: FormatError) -> RenderError {
+    if error == FormatError::Limit {
+        RenderError::ResourceLimit
+    } else {
+        RenderError::InvalidGrid
+    }
+}
+
+fn measured_width(
+    fonts: &mut Fonts,
+    text: &str,
+    style: &TextStyle,
+    paragraph: &Paragraph,
+) -> Result<i64> {
+    let layout = fonts.layout(text, style, &[], paragraph)?;
+    Ok(layout
+        .lines
+        .iter()
+        .map(|line| line.advance)
+        .max()
+        .unwrap_or(0))
+}
+
+fn padding_ranges(
+    value: &Formatted,
+    fonts: &mut Fonts,
+    style: &TextStyle,
+    paragraph: &Paragraph,
+) -> Result<Vec<StyledRange>> {
+    let mut ranges = Vec::new();
+    if value.padding.is_empty() {
+        return Ok(ranges);
+    }
+    let space = measured_width(fonts, " ", style, paragraph)?;
+    let mut widths = std::collections::BTreeMap::new();
+    for &(byte, ch) in &value.padding {
+        let width = match widths.entry(ch) {
+            std::collections::btree_map::Entry::Occupied(entry) => *entry.get(),
+            std::collections::btree_map::Entry::Vacant(entry) => *entry.insert(measured_width(
+                fonts,
+                ch.encode_utf8(&mut [0; 4]),
+                style,
+                paragraph,
+            )?),
+        };
+        if width != space {
+            let mut padded = style.clone();
+            padded.spacing_emu = padded
+                .spacing_emu
+                .checked_add(width - space)
+                .ok_or(RenderError::InvalidGeometry)?;
+            ranges.push(StyledRange {
+                bytes: byte..byte + 1,
+                style: padded,
+            });
+        }
+    }
+    Ok(ranges)
+}
+
 impl GridLayout<'_> {
+    fn value(&self, cell: &GridCell) -> Result<Formatted> {
+        let at = cell.address;
+        let (r, c) = (at.row, at.column);
+        let cached = self
+            .snapshot
+            .result(at)
+            .or_else(|| self.snapshot.model().formula_cache(at));
+        let input;
+        let value = if let Some(result) = cached {
+            result
+        } else {
+            input = match self.table.value(r, c) {
+                CellValue::Blank => return Ok(Formatted::new(ValueKind::Blank)),
+                CellValue::Boolean(b) => CalculatedValue::Boolean(b),
+                CellValue::Error(e) => CalculatedValue::Error(e),
+                CellValue::Number(n) => CalculatedValue::Number(n),
+                CellValue::Text(text) => CalculatedValue::Text(text),
+                CellValue::Formula(_) => match self.table.cell(r, c) {
+                    Some(item) if !item.text.is_empty() => CalculatedValue::Text(item.text.clone()),
+                    _ => return Ok(Formatted::new(ValueKind::Blank)),
+                },
+            };
+            &input
+        };
+        static GENERAL: LazyLock<NumberFormat> =
+            LazyLock::new(|| NumberFormat::parse("General").unwrap());
+        match self.table.number_format(r, c) {
+            None => GENERAL.render(value, self.locale, self.date_system),
+            Some(code) => NumberFormat::parse(code)
+                .and_then(|format| format.render(value, self.locale, self.date_system)),
+        }
+        .map_err(format_error)
+    }
+
+    /// Width-independent text and its stored or calculated type. Includes unexpanded fill metadata.
+    pub fn formatted(&self, index: usize) -> Result<Formatted> {
+        self.value(self.visible.get(index).ok_or(RenderError::InvalidGrid)?)
+    }
+
     fn shape(
         &self,
         cell: &GridCell,
         fonts: &mut Fonts,
         style: &TextStyle,
     ) -> Result<Option<CellText>> {
-        let address = cell.address;
-        let Some(item) = self.table.cell(address.row, address.column) else {
-            return Ok(None);
-        };
-        if item.text.is_empty() {
+        let mut value = self.value(cell)?;
+        if value.text.is_empty() && value.fill.is_none() {
             return Ok(None);
         }
-        let formats = self
-            .snapshot
-            .model()
-            .layout_formats(EditTarget::Cell(address))?;
-        let first = formats.first().filter(|run| run.bytes.start == 0);
-        let rgba = first
-            .and_then(|run| run.format.color_rgb)
-            .map_or([27, 33, 43, 255], |[r, g, b]| [r, g, b, 255]);
-        let ranges = styled_ranges(style, formats);
-        let size = ranges
-            .iter()
-            .map(|run| run.style.size_emu)
-            .max()
-            .unwrap_or(style.size_emu);
-        let line_height = size.checked_mul(6).ok_or(RenderError::InvalidGeometry)? / 5;
+        let model = self.snapshot.model();
+        let target = EditTarget::Cell(cell.address);
+        let source = target.text(model)?;
+        let formats = model.layout_formats(target)?;
+        let mut base = formats
+            .first()
+            .filter(|run| run.bytes.start == 0)
+            .map(|run| run.format.clone())
+            .unwrap_or_default();
+        if source.is_empty() {
+            if let Some(id) = model.object_style(cell.address.table)? {
+                base = model.resolve_style(id)?;
+            }
+            if let Some(id) = self
+                .table
+                .cell(cell.address.row, cell.address.column)
+                .and_then(|c| c.style)
+            {
+                base.overlay(&model.resolve_style(id)?);
+            }
+        }
+        let [r, g, b] = value
+            .color
+            .and_then(|c| c.default_rgb())
+            .or(base.color_rgb)
+            .unwrap_or([27, 33, 43]);
+        let rgba = [r, g, b, 255];
         let extent = match cell.direction {
             CellDirection::TopToBottom | CellDirection::BottomToTop => {
                 cell.bounds.bottom - cell.bounds.top
             }
             _ => cell.bounds.right - cell.bounds.left,
         };
-        let limit = if cell.wrap {
-            (extent as i64 - 2 * INSET).max(1)
-        } else {
-            MAX_EMU as i64
-        };
-        let mut paragraph = Paragraph::new(limit, line_height);
-        paragraph.rtl = Some(cell.direction == CellDirection::RightToLeft);
-        let layout = fonts.layout(&item.text, style, &ranges, &paragraph)?;
-        Ok(Some(CellText { layout, rgba }))
+        let width = (extent as i64 - 2 * INSET).max(1);
+        let rtl = cell.direction == CellDirection::RightToLeft;
+        // Original byte ranges are only valid when projection leaves the text unchanged.
+        let projected;
+        let (style, ranges) =
+            if source == value.text && value.padding.is_empty() && value.fill.is_none() {
+                (style, styled_ranges(style, formats))
+            } else {
+                projected = text_style(style, &base);
+                let mut measure = Paragraph::new(MAX_EMU as i64, projected.size_emu);
+                measure.rtl = Some(rtl);
+                if value.fill.is_some() {
+                    let mut failure = None;
+                    let filled = value.fit(width, |s| {
+                        match measured_width(fonts, s, &projected, &measure) {
+                            Ok(w) => w,
+                            Err(error) => {
+                                failure = Some(error);
+                                -1
+                            }
+                        }
+                    });
+                    if let Some(error) = failure {
+                        return Err(error);
+                    }
+                    filled.map_err(format_error)?;
+                }
+                if value.text.is_empty() {
+                    return Ok(None);
+                }
+                let padding = padding_ranges(&value, fonts, &projected, &measure)?;
+                (&projected, padding)
+            };
+        let size = ranges
+            .iter()
+            .map(|run| run.style.size_emu)
+            .max()
+            .unwrap_or(style.size_emu);
+        let line_height = size.checked_mul(6).ok_or(RenderError::InvalidGeometry)? / 5;
+        let mut paragraph =
+            Paragraph::new(if cell.wrap { width } else { MAX_EMU as i64 }, line_height);
+        paragraph.rtl = Some(rtl);
+        let layout = fonts.layout(&value.text, style, &ranges, &paragraph)?;
+        Ok(Some(CellText {
+            layout,
+            rgba,
+            value,
+        }))
+    }
+
+    /// Line and cluster byte offsets refer to the returned string, including measured fills.
+    pub fn formatted_text(
+        &self,
+        index: usize,
+        fonts: &mut Fonts,
+        style: &TextStyle,
+    ) -> Result<Option<(Formatted, TextLayout)>> {
+        let cell = self.visible.get(index).ok_or(RenderError::InvalidGrid)?;
+        Ok(self
+            .shape(cell, fonts, style)?
+            .map(|text| (text.value, text.layout)))
     }
 
     /// Shape one visible fragment with the same uncut cell dimensions used when painting tiles.
@@ -138,8 +302,9 @@ impl GridLayout<'_> {
         fonts: &mut Fonts,
         style: &TextStyle,
     ) -> Result<Option<TextLayout>> {
-        let cell = self.visible.get(index).ok_or(RenderError::InvalidGrid)?;
-        Ok(self.shape(cell, fonts, style)?.map(|text| text.layout))
+        Ok(self
+            .formatted_text(index, fonts, style)?
+            .map(|(_, layout)| layout))
     }
 
     pub fn paint(

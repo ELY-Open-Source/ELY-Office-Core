@@ -1,0 +1,359 @@
+//! Workbook edits project a single immutable source into one transaction.
+mod annotations;
+mod order;
+mod references;
+mod transfer;
+
+use crate::{
+    edit::{Axis, Resize},
+    workbook::table,
+};
+use eoc_model::{
+    CellAddress, CellKind, CellRange, CellValue, Chart, CommentTarget, DefinedName, Model,
+    ModelError, Object, ObjectId, SheetAnnotations, Table, TableError, Transaction,
+};
+use std::collections::BTreeMap;
+
+pub use order::{SortKey, permute_rows, sort_confirmed, sort_rows};
+
+type Result<T> = std::result::Result<T, ModelError>;
+type Tables = BTreeMap<ObjectId, Table>;
+
+#[derive(Clone, Copy)]
+enum Change<'a> {
+    Structure {
+        sheet: ObjectId,
+        axis: Axis,
+        at: u32,
+        count: u32,
+        length: u32,
+        op: Resize,
+    },
+    Transfer {
+        from: CellRange,
+        to: CellRange,
+        copy: bool,
+    },
+    Rows {
+        range: CellRange,
+        order: &'a order::Order,
+    },
+}
+
+pub fn copy_range(
+    tx: &mut Transaction<'_>,
+    source: CellRange,
+    destination: CellAddress,
+) -> Result<()> {
+    relocate(tx, source, destination, true)
+}
+
+pub fn move_range(
+    tx: &mut Transaction<'_>,
+    source: CellRange,
+    destination: CellAddress,
+) -> Result<()> {
+    relocate(tx, source, destination, false)
+}
+
+fn relocate(
+    tx: &mut Transaction<'_>,
+    from: CellRange,
+    destination: CellAddress,
+    copy: bool,
+) -> Result<()> {
+    let to = CellRange {
+        table: destination.table,
+        first_row: destination.row,
+        first_column: destination.column,
+        ..from
+    };
+    for area in [from, to] {
+        if !area.fits(table(tx.model(), area.table)?) {
+            return Err(ModelError::InvalidRange(area));
+        }
+    }
+    if from == to {
+        return Ok(());
+    }
+    Change::Transfer { from, to, copy }.apply(tx, Tables::new())
+}
+
+pub(crate) fn resize(
+    tx: &mut Transaction<'_>,
+    sheet: ObjectId,
+    axis: Axis,
+    at: u32,
+    count: u32,
+    op: Resize,
+    next: Table,
+) -> Result<()> {
+    let length = if axis == Axis::Rows {
+        next.rows()
+    } else {
+        next.columns()
+    };
+    Change::Structure {
+        sheet,
+        axis,
+        at,
+        count,
+        length,
+        op,
+    }
+    .apply(tx, Tables::from([(sheet, next)]))
+}
+
+fn single(cell: CellAddress) -> CellRange {
+    CellRange {
+        table: cell.table,
+        first_row: cell.row,
+        first_column: cell.column,
+        row_count: 1,
+        column_count: 1,
+    }
+}
+
+fn first(area: CellRange) -> CellAddress {
+    CellAddress {
+        table: area.table,
+        row: area.first_row,
+        column: area.first_column,
+    }
+}
+
+fn intersection(a: CellRange, b: CellRange) -> Option<CellRange> {
+    if a.table != b.table {
+        return None;
+    }
+    let row = a.first_row.max(b.first_row);
+    let column = a.first_column.max(b.first_column);
+    let bottom = (a.first_row + a.row_count).min(b.first_row + b.row_count);
+    let end = (a.first_column + a.column_count).min(b.first_column + b.column_count);
+    (row < bottom && column < end).then(|| CellRange {
+        first_row: row,
+        first_column: column,
+        row_count: bottom - row,
+        column_count: end - column,
+        ..a
+    })
+}
+
+fn contains(area: CellRange, row: u32, column: u32) -> bool {
+    (area.first_row..area.first_row + area.row_count).contains(&row)
+        && (area.first_column..area.first_column + area.column_count).contains(&column)
+}
+
+fn translated(area: CellRange, from: CellRange, to: CellRange) -> CellRange {
+    CellRange {
+        table: to.table,
+        first_row: to.first_row + (area.first_row - from.first_row),
+        first_column: to.first_column + (area.first_column - from.first_column),
+        ..area
+    }
+}
+
+fn error(e: TableError) -> ModelError {
+    match e {
+        TableError::ResourceLimit => ModelError::ResourceLimit,
+        _ => ModelError::InvalidLocation,
+    }
+}
+
+fn pending<'a>(model: &Model, tables: &'a mut Tables, id: ObjectId) -> Result<&'a mut Table> {
+    use std::collections::btree_map::Entry;
+    Ok(match tables.entry(id) {
+        Entry::Occupied(entry) => entry.into_mut(),
+        Entry::Vacant(entry) => entry.insert(table(model, id)?.clone()),
+    })
+}
+
+impl Change<'_> {
+    fn changes_targets(self) -> bool {
+        matches!(
+            self,
+            Self::Structure { .. } | Self::Transfer { copy: false, .. }
+        )
+    }
+
+    fn reference(self, area: CellRange) -> Result<Option<CellRange>> {
+        match self {
+            Self::Structure {
+                sheet,
+                axis,
+                at,
+                count,
+                length,
+                op,
+            } if sheet == area.table => {
+                let mut result = area;
+                let (start, size) = match axis {
+                    Axis::Rows => (&mut result.first_row, &mut result.row_count),
+                    Axis::Columns => (&mut result.first_column, &mut result.column_count),
+                };
+                if *size == length && *start == 0 {
+                    return Ok(Some(area));
+                }
+                let end = *start + *size;
+                let (lo, hi) = match op {
+                    Resize::Insert => {
+                        let lo = if *start >= at {
+                            start
+                                .checked_add(count)
+                                .ok_or(ModelError::InvalidRange(area))?
+                        } else {
+                            *start
+                        };
+                        let hi = if end > at {
+                            end.checked_add(count)
+                                .ok_or(ModelError::InvalidRange(area))?
+                        } else {
+                            end
+                        };
+                        if lo >= length {
+                            return Ok(None);
+                        }
+                        if hi > length {
+                            return Err(ModelError::InvalidRange(area));
+                        }
+                        (lo, hi)
+                    }
+                    Resize::Delete => {
+                        let map = |x: u32| x - x.saturating_sub(at).min(count);
+                        (map(*start), map(end))
+                    }
+                };
+                if hi == lo {
+                    return Ok(None);
+                }
+                *start = lo;
+                *size = hi - lo;
+                Ok(Some(result))
+            }
+            Self::Transfer {
+                from,
+                to,
+                copy: false,
+            } => match intersection(area, from) {
+                Some(overlap) if overlap == area => Ok(Some(translated(area, from, to))),
+                Some(overlap) if overlap == from && intersection(area, to) == Some(to) => {
+                    Ok(Some(area))
+                }
+                Some(_) => Err(ModelError::InvalidRange(area)),
+                None => Ok(Some(area)),
+            },
+            _ => Ok(Some(area)),
+        }
+    }
+
+    fn require(self, range: CellRange) -> Result<CellRange> {
+        self.reference(range)?
+            .ok_or(ModelError::InvalidRange(range))
+    }
+
+    fn chart(self, source: &Chart) -> Result<Option<Chart>> {
+        let mut chart = source.clone();
+        for series in &mut chart.series {
+            series.values = self.require(series.values)?;
+            series.categories = series
+                .categories
+                .map(|area| self.require(area))
+                .transpose()?;
+            if let Some(at) = series.name_cell {
+                series.name_cell = Some(first(self.require(single(at))?));
+            }
+        }
+        chart.validate()?;
+        Ok((&chart != source).then_some(chart))
+    }
+
+    fn check_comments(self, model: &Model) -> Result<()> {
+        for (id, comment) in model.comments() {
+            let CommentTarget::Cell(at) = comment.target else {
+                continue;
+            };
+            let touched = match self {
+                Self::Transfer { from, to, .. } => [from, to]
+                    .iter()
+                    .any(|&region| region.table == at.table && contains(region, at.row, at.column)),
+                Self::Rows { range, order } => {
+                    range.table == at.table
+                        && contains(range, at.row, at.column)
+                        && order.target(at.row) != at.row
+                }
+                Self::Structure { .. } => self.reference(single(at))? != Some(single(at)),
+            };
+            if touched {
+                return Err(ModelError::CommentInUse(id));
+            }
+        }
+        Ok(())
+    }
+
+    fn formulas(self, model: &Model, plans: &mut Tables, id: ObjectId) -> Result<()> {
+        let current = plans.get(&id).unwrap_or(table(model, id)?);
+        let mut updated = None;
+        for (row, column) in current.indexed_cells(CellKind::Formula) {
+            if let Self::Transfer { to, .. } = self
+                && to.table == id
+                && contains(to, row, column)
+            {
+                continue;
+            }
+            let source = current
+                .formula(row, column)
+                .ok_or(ModelError::InvalidFormula)?;
+            if let Some(new) = self.formula(model, source, Some(id), Some(id))? {
+                updated
+                    .get_or_insert_with(|| current.clone())
+                    .set_value(row, column, CellValue::Formula(new))
+                    .map_err(error)?;
+            }
+        }
+        if let Some(new) = updated {
+            plans.insert(id, new);
+        }
+        Ok(())
+    }
+
+    fn apply(self, tx: &mut Transaction<'_>, mut plans: Tables) -> Result<()> {
+        let model = tx.model();
+        model.check_complete()?;
+        self.check_comments(model)?;
+        if !matches!(self, Self::Structure { .. }) {
+            self.transfer(model, &mut plans)?;
+        }
+        let mut charts = Vec::new();
+        let mut names = Vec::new();
+        if self.changes_targets() {
+            for &id in model.order() {
+                if model.sheet(id).is_some() {
+                    self.formulas(model, &mut plans, id)?;
+                } else if let Object::Chart(chart) = model.object(id)?
+                    && let Some(changed) = self.chart(chart)?
+                {
+                    charts.push((id, changed));
+                }
+            }
+            for name in model.defined_names() {
+                if let Some(formula) = self.formula(model, &name.formula, name.sheet, name.sheet)? {
+                    names.push(DefinedName {
+                        formula,
+                        ..name.clone()
+                    });
+                }
+            }
+        }
+        self.annotations(model, &mut plans)?;
+        for (id, changed) in plans {
+            tx.replace(id, Object::Table(changed))?;
+        }
+        for name in names {
+            tx.set_defined_name(name)?;
+        }
+        for (id, changed) in charts {
+            tx.replace(id, Object::Chart(changed))?;
+        }
+        Ok(())
+    }
+}

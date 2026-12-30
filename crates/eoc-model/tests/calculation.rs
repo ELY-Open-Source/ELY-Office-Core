@@ -351,3 +351,114 @@ fn a_formula_cache_never_grants_edit_access_or_overrides_other_constraints()
     }
     Ok(())
 }
+
+fn spilled() -> Result<(Document, CellRange, ObjectId), ModelError> {
+    let mut model = Model::default();
+    let mut sheet = Table::new(2, 2).unwrap();
+    sheet
+        .set_value(0, 0, eoc_model::CellValue::Formula("=SEQUENCE(1,2)".into()))
+        .unwrap();
+    let table = model.insert(Object::Table(sheet))?;
+    let dependent = model.insert(chart(table, 1))?;
+    let region = CellRange {
+        table,
+        first_row: 0,
+        first_column: 0,
+        row_count: 1,
+        column_count: 2,
+    };
+    let doc = Document::new(model)?;
+    let mut ticket = doc.begin_calculation(doc.snapshot()?.version())?;
+    ticket.set_spill(region)?;
+    let snapshot = doc.publish_calculation(
+        ticket,
+        [
+            (address(table, 0, 0), Number(1.0)),
+            (address(table, 0, 1), Number(2.0)),
+        ],
+    )?;
+    doc.mark_saved(&snapshot)?;
+    Ok((doc, region, dependent))
+}
+
+#[test]
+fn deferring_a_spill_expires_every_member_and_its_chart_until_a_complete_result()
+-> Result<(), ModelError> {
+    let (doc, region, dependent) = spilled()?;
+    let owner = address(region.table, 0, 0);
+    let member = address(region.table, 0, 1);
+    let original = doc.snapshot()?;
+    let mut ticket = doc.begin_calculation(original.version())?;
+    ticket.mark_pending([owner])?;
+    let delayed = doc.publish_calculation(ticket, [])?;
+    assert!(doc.needs_write(&delayed)?);
+    assert_eq!(delayed.pending_formulas().collect::<Vec<_>>(), [owner]);
+    assert!(delayed.changes().invalidated.contains(&dependent));
+    assert_eq!(delayed.changes().cells, BTreeSet::from([owner, member]));
+    for at in [owner, member] {
+        assert_eq!(delayed.result(at), original.confirmed_result(at));
+        assert_eq!(delayed.confirmed_result(at), None);
+    }
+    let mut ticket = doc.begin_calculation(delayed.version())?;
+    ticket.mark_pending([])?;
+    let still = doc.publish_calculation(ticket, [])?;
+    assert_eq!(still.pending_formulas().collect::<Vec<_>>(), [owner]);
+    let mut ticket = doc.begin_calculation(still.version())?;
+    ticket.set_spill(region)?;
+    let restored =
+        doc.publish_calculation(ticket, [(owner, Number(1.0)), (member, Number(2.0))])?;
+    assert_eq!(restored.pending_formulas().count(), 0);
+    assert_eq!(restored.confirmed_result(member), Some(&Number(2.0)));
+    assert!(!doc.needs_write(&restored)?);
+    let mut ticket = doc.begin_calculation(restored.version())?;
+    ticket.withdraw(owner)?;
+    let failed = doc.publish_calculation(ticket, [])?;
+    assert_eq!(failed.pending_formulas().collect::<Vec<_>>(), [owner]);
+    assert_eq!(failed.spill(owner), None);
+    assert_eq!(failed.result(member), None);
+    assert!(failed.changes().invalidated.contains(&dependent));
+    Ok(())
+}
+
+#[test]
+fn partial_spills_and_invalid_deferrals_do_not_publish_or_corrupt_the_previous_round()
+-> Result<(), ModelError> {
+    let (doc, region, _) = spilled()?;
+    let owner = address(region.table, 0, 0);
+    let member = address(region.table, 0, 1);
+    let original = doc.snapshot()?;
+    let mut ticket = doc.begin_calculation(original.version())?;
+    ticket.set_spill(region)?;
+    assert_eq!(
+        doc.publish_calculation(ticket, [(owner, Number(5.0))])
+            .err(),
+        Some(ModelError::InvalidCell(member))
+    );
+    let ticket = doc.begin_calculation(original.version())?;
+    assert_eq!(
+        doc.publish_calculation(ticket, [(member, Number(4.0))])
+            .err(),
+        Some(ModelError::InvalidCell(member))
+    );
+    let mut ticket = doc.begin_calculation(original.version())?;
+    assert_eq!(
+        ticket.mark_pending([owner, member]),
+        Err(ModelError::InvalidCell(member))
+    );
+    assert_eq!(
+        ticket.withdraw(member),
+        Err(ModelError::InvalidCell(member))
+    );
+    let unchanged = doc.publish_calculation(ticket, [])?;
+    assert_eq!(unchanged.pending_formulas().count(), 0);
+    assert_eq!(unchanged.confirmed_result(member), Some(&Number(2.0)));
+    assert!(!doc.needs_write(&unchanged)?);
+    let scalar = doc.publish_calculation(
+        doc.begin_calculation(unchanged.version())?,
+        [(owner, Number(5.0))],
+    )?;
+    assert_eq!(scalar.spill(owner), None);
+    assert_eq!(scalar.result(member), None);
+    assert_eq!(original.confirmed_result(member), Some(&Number(2.0)));
+    Ok(())
+}

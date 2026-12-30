@@ -1,3 +1,7 @@
+mod bindings;
+#[cfg(test)]
+mod tests;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use eoc_model::{DefinedName, DiagnosticKind, Location, Model, Object, ObjectId};
@@ -76,6 +80,16 @@ pub(in crate::odf) fn read_names(
             let formula = match definition(item) {
                 Ok(expr) => expr,
                 Err(Error::Unrepresentable) => {
+                    if sheet.is_some() {
+                        model.report(
+                            DiagnosticKind::UnsupportedObject,
+                            Location::Source {
+                                part: CONTENT.into(),
+                                bytes: item.range(),
+                                object: None,
+                            },
+                        )?;
+                    }
                     model.report(
                         DiagnosticKind::UnsupportedObject,
                         Location::Source {
@@ -105,13 +119,18 @@ pub(in crate::odf) fn read_names(
     Ok(())
 }
 
-fn write_definition(name: &DefinedName, base: &str, data: &mut String) -> Result<()> {
+fn write_definition(
+    name: &DefinedName,
+    base: &str,
+    original_base: Option<&str>,
+    data: &mut String,
+) -> Result<()> {
     let formula = to_open_formula(&name.formula).map_err(|_| Error::Unrepresentable)?;
     let address = format!("$'{}'.$A$1", base.replace('\'', "''"));
     let range = formula
         .strip_prefix("of:=[")
         .and_then(|v| v.strip_suffix(']'))
-        .filter(|v| !v.contains(['[', ']']));
+        .filter(|v| !v.contains(['[', ']']) && !v.eq_ignore_ascii_case("#REF!"));
     let (tag, key, value) = match range {
         Some(v) => ("named-range", "cell-range-address", v),
         None => ("named-expression", "expression", formula.as_str()),
@@ -122,7 +141,7 @@ fn write_definition(name: &DefinedName, base: &str, data: &mut String) -> Result
     )?;
     append_attribute(data, &name.name)?;
     append(data, r#"" table:base-cell-address=""#)?;
-    append_attribute(data, &address)?;
+    append_attribute(data, original_base.unwrap_or(&address))?;
     append(data, &format!(r#"" table:{key}=""#))?;
     append_attribute(data, value)?;
     append(data, r#""/>"#)
@@ -168,7 +187,12 @@ fn write_names(
                 return Err(Error::Unrepresentable);
             }
             let mut node = String::new();
-            write_definition(new, base, &mut node)?;
+            write_definition(
+                new,
+                base,
+                item.attribute((TABLE, "base-cell-address")),
+                &mut node,
+            )?;
             edits.replace(item.range(), node);
         }
     }
@@ -199,7 +223,7 @@ fn write_names(
     let mut data = String::new();
     while let Some(key) = ready.pop() {
         let entry = pending.remove(&key).ok_or(Error::InvalidXml)?;
-        write_definition(entry, base, &mut data)?;
+        write_definition(entry, base, None, &mut data)?;
         for next in dependents.remove(&key).unwrap_or_default() {
             let deps = dependencies.get_mut(&next).ok_or(Error::InvalidXml)?;
             deps.remove(&key);
@@ -297,6 +321,9 @@ fn update_bases(before: &Model, after: &Model, out: &mut Parts) -> Result<()> {
         let Some(id) = before.sheet_by_name(&name) else {
             continue;
         };
+        if after.sheet(id).is_none() && bindings::needs_base(node)? {
+            return Err(Error::Unrepresentable);
+        }
         let sheet = after
             .sheet(id)
             .or_else(|| after.order().first().and_then(|&id| after.sheet(id)))
@@ -318,14 +345,18 @@ pub(in crate::odf) fn finish(before: &Model, after: &Model, out: &mut Parts) -> 
     if !before.workbook_links().eq(after.workbook_links()) {
         return Err(Error::Unrepresentable);
     }
-    if !before.defined_names().eq(after.defined_names()) {
-        names(after, out)?;
-    }
-    if before.order().iter().any(|&id| {
+    let changed = before.order().iter().any(|&id| {
         before
             .sheet(id)
             .is_some_and(|old| after.sheet(id).is_none_or(|n| n.name != old.name))
-    }) {
+    });
+    if changed || after.order().iter().any(|&id| before.sheet(id).is_none()) {
+        bindings::check(before, after, out)?;
+    }
+    if !before.defined_names().eq(after.defined_names()) {
+        names(after, out)?;
+    }
+    if changed {
         update_bases(before, after, out)?;
     }
     Ok(())

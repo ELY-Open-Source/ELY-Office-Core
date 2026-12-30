@@ -1,0 +1,197 @@
+use super::{FormatError, Locale, Result};
+
+const SIGNIFICANT: i32 = 15;
+
+/// Parse a numeric entry, never an XML value, a text cell, or a stored formula result.
+pub fn parse_number(source: &str, locale: Locale) -> Result<f64> {
+    let invalid = FormatError::InvalidNumber;
+    let source = source.trim();
+    if source.len() > super::MAX_BYTES {
+        return Err(FormatError::Limit);
+    }
+    let (negative, body) = if let Some(body) = source.strip_prefix('-') {
+        (true, body)
+    } else {
+        (false, source.strip_prefix('+').unwrap_or(source))
+    };
+    let (body, scale) = match body.strip_suffix('%') {
+        Some(body) => (body.trim_end(), -2),
+        None => (body, 0),
+    };
+    let (mantissa, power) = match body.split_once(['e', 'E']) {
+        None => (body, 0),
+        Some((mantissa, exponent)) => {
+            let digits = exponent.strip_prefix(['-', '+']).unwrap_or(exponent);
+            if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
+                return Err(invalid);
+            }
+            let power = digits
+                .bytes()
+                .fold(0_i32, |n, b| (n * 10 + i32::from(b - b'0')).min(1_000_000));
+            (
+                mantissa,
+                if exponent.starts_with('-') {
+                    -power
+                } else {
+                    power
+                },
+            )
+        }
+    };
+    let (whole, fraction) = mantissa
+        .split_once(locale.decimal())
+        .unwrap_or((mantissa, ""));
+    if (whole.is_empty() && fraction.is_empty()) || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(invalid);
+    }
+    let mut digits = String::with_capacity(mantissa.len());
+    if !whole.is_empty() {
+        let mut groups = whole.split(locale.group()).peekable();
+        let mut first = true;
+        while let Some(group) = groups.next() {
+            if group.is_empty() || !group.bytes().all(|c| c.is_ascii_digit()) {
+                return Err(invalid);
+            }
+            let valid = match (first, groups.peek().is_none()) {
+                (true, true) => true,
+                (true, false) => group.len() <= locale.secondary(),
+                (false, true) => group.len() == 3,
+                (false, false) => group.len() == locale.secondary(),
+            };
+            if !valid {
+                return Err(invalid);
+            }
+            digits.push_str(group);
+            first = false;
+        }
+    }
+    digits.push_str(fraction);
+    let significant = digits.trim_start_matches('0');
+    if significant.is_empty() {
+        return Ok(0.0);
+    }
+    // Excel numeric entry discards all digits after the fifteenth significant digit.
+    let count = significant.len().min(SIGNIFICANT as usize);
+    let power = power + scale + (significant.len() - count) as i32 - fraction.len() as i32;
+    let raw = format!("{}e{power}", &significant[..count]);
+    let number: f64 = raw.parse().map_err(|_| invalid)?;
+    if !number.is_finite() {
+        return Err(FormatError::Overflow);
+    }
+    if number < f64::MIN_POSITIVE {
+        return Ok(0.0);
+    }
+    Ok(if negative { -number } else { number })
+}
+
+// Decimal placement keeps percentages, thousands scaling and ties out of binary arithmetic.
+pub(super) struct Decimal {
+    digits: String,
+    point: i32,
+}
+
+impl Decimal {
+    pub fn new(value: f64, shift: i32) -> Result<Self> {
+        if !value.is_finite() {
+            return Err(FormatError::Overflow);
+        }
+        if value == 0.0 {
+            return Ok(Self {
+                digits: String::new(),
+                point: 1,
+            });
+        }
+        let text = format!("{:e}", value.abs());
+        let (digits, exponent) = text.split_once('e').unwrap();
+        let point = exponent.parse::<i32>().unwrap() + shift + 1;
+        let mut result = Self {
+            digits: digits.replace('.', ""),
+            point,
+        };
+        result.round(SIGNIFICANT);
+        Ok(result)
+    }
+
+    fn round(&mut self, keep: i32) {
+        if self.digits.is_empty() || keep >= self.digits.len() as i32 {
+            return;
+        }
+        if keep < 0 {
+            self.digits.clear();
+            self.point = 1;
+            return;
+        }
+        let up = self.digits.as_bytes()[keep as usize] >= b'5';
+        self.digits.truncate(keep as usize);
+        if up {
+            while self.digits.ends_with('9') {
+                self.digits.pop();
+            }
+            if let Some(last) = self.digits.pop() {
+                self.digits.push(char::from(last as u8 + 1));
+            } else {
+                self.digits.push('1');
+                self.point += 1;
+            }
+        }
+        self.digits
+            .truncate(self.digits.trim_end_matches('0').len());
+        if self.digits.is_empty() {
+            self.point = 1;
+        }
+    }
+
+    pub fn fixed(&mut self, places: usize) {
+        self.round(self.point + places as i32);
+    }
+
+    pub fn scientific(&mut self, width: usize, places: usize) -> i32 {
+        let width = width.max(1) as i32;
+        let mut power = (self.point - 1).div_euclid(width) * width;
+        self.point -= power;
+        self.fixed(places);
+        if self.point > width {
+            self.point -= width;
+            power += width;
+        }
+        power
+    }
+
+    pub fn parts(&self) -> (String, String) {
+        if self.digits.is_empty() {
+            return (String::from("0"), String::new());
+        }
+        if self.point <= 0 {
+            let mut fraction = "0".repeat((-self.point) as usize);
+            fraction.push_str(&self.digits);
+            return (String::from("0"), fraction);
+        }
+        let point = self.point as usize;
+        let (whole, fraction) = self.digits.split_at(point.min(self.digits.len()));
+        let mut whole = whole.to_owned();
+        whole.extend(std::iter::repeat_n('0', point - whole.len()));
+        (whole, fraction.to_owned())
+    }
+}
+
+/// General with no column width restriction. Excel switches to exponential notation at 12 digits.
+pub fn general(value: f64, locale: Locale) -> Result<String> {
+    let mut decimal = Decimal::new(value, 0)?;
+    let power = if (-8..=11).contains(&decimal.point) {
+        None
+    } else {
+        Some(decimal.scientific(1, 14))
+    };
+    let (mut text, fraction) = decimal.parts();
+    if value < 0.0 {
+        text.insert(0, '-');
+    }
+    if !fraction.is_empty() {
+        text.push(locale.decimal());
+        text.push_str(&fraction);
+    }
+    if let Some(power) = power {
+        text.push_str(&format!("E{power:+03}"));
+    }
+    Ok(text)
+}

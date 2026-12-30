@@ -17,6 +17,7 @@ use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, Parts, Result};
 
 mod emit;
 pub(super) mod merge;
+mod numbers;
 mod read;
 mod settings;
 pub(super) mod styles;
@@ -57,6 +58,7 @@ const COLUMN_AXIS: Axis = Axis {
 pub(in crate::odf) struct Reader<'a, 'i> {
     catalog: styles::Catalog<'a, 'i>,
     views: BTreeMap<String, settings::View>,
+    system: Option<eoc_table::format::DateSystem>,
 }
 
 impl<'a, 'i> Reader<'a, 'i> {
@@ -68,7 +70,12 @@ impl<'a, 'i> Reader<'a, 'i> {
         Ok(Self {
             catalog: styles::Catalog::new(root, styles),
             views: settings::read(parts)?,
+            system: Some(super::dates::epoch(root)?),
         })
+    }
+
+    pub(super) fn epoch(&self) -> eoc_table::format::DateSystem {
+        self.system.unwrap_or(eoc_table::format::DateSystem::ODF)
     }
 
     pub(super) fn apply(
@@ -85,6 +92,9 @@ impl<'a, 'i> Reader<'a, 'i> {
         let grid = read::load(sheet, &self.catalog, view, remaining)?;
         if grid != WorksheetGrid::default() {
             *table.grid_mut() = grid;
+        }
+        for ((row, col), code) in numbers::read(sheet, &self.catalog, remaining)? {
+            table.set_number_format(row, col, Some(code))?;
         }
         Ok(())
     }
@@ -136,6 +146,7 @@ fn save(before: Option<&Model>, model: &Model, out: &mut Parts) -> Result<()> {
             .unwrap_or_default();
         let mut view = old_view;
         let old = read::load(node, &reader.catalog, old_view, &mut remaining)?;
+        let formats = numbers::changes(node, &reader.catalog, table, &mut remaining)?;
         let new = table.grid().unwrap_or(&empty);
         new.validate(ROWS, COLUMNS)?;
         let mut visible = None;
@@ -167,6 +178,7 @@ fn save(before: Option<&Model>, model: &Model, out: &mut Parts) -> Result<()> {
         if previous != target
             || visible.is_some()
             || old != *new
+            || !formats.is_empty()
             || old_view != settings::View::default()
         {
             changed.insert(id);
@@ -189,11 +201,11 @@ fn save(before: Option<&Model>, model: &Model, out: &mut Parts) -> Result<()> {
                 &mut edits,
             )?;
         }
-        if old != *new {
+        if old != *new || !formats.is_empty() {
             if previous == SheetProtection::Source {
                 return Err(Error::Unrepresentable);
             }
-            emit::patch(node, &old, new, &mut styles, &mut edits)?;
+            emit::patch(node, &old, new, formats, &mut styles, &mut edits)?;
             if old.rows.default_size() != new.rows.default_size() {
                 view.rows = new.rows.default_size();
             }
@@ -264,6 +276,9 @@ fn verify(
             .unwrap_or_default();
         let actual = read::load(node, &reader.catalog, view, &mut remaining)?;
         if !emit::equivalent(node, table.grid().unwrap_or(&empty), &actual)? {
+            return Err(Error::Unrepresentable);
+        }
+        if !numbers::changes(node, &reader.catalog, table, &mut remaining)?.is_empty() {
             return Err(Error::Unrepresentable);
         }
         if let Some(spec) = model.sheet(id)

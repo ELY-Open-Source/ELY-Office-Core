@@ -396,6 +396,7 @@ impl Model {
                     || a.columns() != b.columns()
                     || a.merged != b.merged
                     || a.grid() != b.grid()
+                    || a.annotations() != b.annotations()
                     || a.document_layout() != b.document_layout()
                     || self.object_style(id)? != after.object_style(id)?)
             {

@@ -1,5 +1,6 @@
 //! ODF Part 3 §19.389: keep the cell scalar separate from displayed text and cached results.
 use eoc_model::{CalculatedValue, Cell, CellKind, CellValue, Table};
+use eoc_table::format::DateSystem;
 use eoc_table::formula::{from_open_formula, to_open_formula};
 use roxmltree::Node;
 
@@ -36,9 +37,14 @@ pub(crate) fn formula(node: Node<'_, '_>) -> Option<String> {
     from_open_formula(body).ok()
 }
 
-pub(super) fn read(node: Node<'_, '_>, text: &str) -> Result<CellValue> {
+pub(super) fn read(node: Node<'_, '_>, text: &str, system: DateSystem) -> Result<CellValue> {
     Ok(match node.attribute((OFFICE, "value-type")) {
         Some("float" | "currency" | "percentage") => CellValue::Number(finite_number(text)?),
+        Some(kind @ ("date" | "time")) => match super::dates::value(kind, text, system) {
+            Ok(value) => CellValue::Number(value),
+            Err(Error::Unsupported) => CellValue::Text(text.to_owned()),
+            Err(error) => return Err(error),
+        },
         Some("boolean") => CellValue::Boolean(boolean(text)?),
         Some("error") if text.is_empty() => return Err(Error::InvalidXml),
         Some("error") => CellValue::Error(text.to_owned()),
@@ -72,9 +78,24 @@ pub(super) fn scalar(node: Node<'_, '_>) -> bool {
     if node.has_tag_name((TABLE, "covered-table-cell")) || node.has_attribute((TABLE, "formula")) {
         return false;
     }
-    let key = match node.attribute((OFFICE, "value-type")) {
+    let kind = node.attribute((OFFICE, "value-type"));
+    let key = match kind {
         Some("string") | None => "string-value",
-        Some("float") => "value",
+        Some("float" | "percentage" | "currency") => "value",
+        Some(kind @ ("date" | "time")) => {
+            let key = if kind == "date" {
+                "date-value"
+            } else {
+                "time-value"
+            };
+            if node
+                .attribute((OFFICE, key))
+                .is_none_or(|s| super::dates::value(kind, s, DateSystem::ODF).is_err())
+            {
+                return false;
+            }
+            key
+        }
         Some("boolean") => "boolean-value",
         Some("error") if errors(node) => "error",
         Some("void") => "",
@@ -82,7 +103,9 @@ pub(super) fn scalar(node: Node<'_, '_>) -> bool {
     };
     node.attributes().all(|attr| {
         if attr.namespace() == Some(OFFICE) {
-            attr.name() == "value-type" || attr.name() == key
+            attr.name() == "value-type"
+                || attr.name() == key
+                || kind == Some("currency") && attr.name() == "currency"
         } else if attr.namespace() == Some(TABLE) {
             !matches!(
                 attr.name(),
@@ -152,9 +175,10 @@ impl<'a> Value<'a> {
 
     pub(super) fn attributes(
         self,
-        existing: Option<Node<'_, '_>>,
+        original: Option<(Node<'_, '_>, DateSystem)>,
         allow_errors: bool,
     ) -> Result<String> {
+        let existing = original.map(|(node, _)| node);
         let mut attrs = String::new();
         if let Some(source) = self.formula {
             let formula = to_open_formula(source).map_err(|_| Error::Unrepresentable)?;
@@ -169,12 +193,33 @@ impl<'a> Value<'a> {
             Scalar::Blank => ("void", None),
             Scalar::Text => ("string", None),
             Scalar::Number(n) => {
-                let raw = if finite_number(self.text).is_ok_and(|x| x.to_bits() == n.to_bits()) {
-                    self.text.to_owned()
+                let previous =
+                    original
+                        .filter(|_| self.formula.is_none())
+                        .and_then(|(node, system)| {
+                            node.attribute((OFFICE, "value-type"))
+                                .map(|kind| (kind, system))
+                        });
+                if let Some((kind @ ("date" | "time"), system)) = previous {
+                    let key = if kind == "date" {
+                        "date-value"
+                    } else {
+                        "time-value"
+                    };
+                    (kind, Some((key, super::dates::write(kind, n, system)?)))
                 } else {
-                    n.to_string()
-                };
-                ("float", Some(("value", raw)))
+                    let raw = if finite_number(self.text).is_ok_and(|x| x.to_bits() == n.to_bits())
+                    {
+                        self.text.to_owned()
+                    } else {
+                        n.to_string()
+                    };
+                    let kind = match previous {
+                        Some((kind @ ("percentage" | "currency"), _)) => kind,
+                        _ => "float",
+                    };
+                    (kind, Some(("value", raw)))
+                }
             }
             Scalar::Boolean(b) => {
                 let raw = if boolean(self.text) == Ok(b) {
@@ -189,6 +234,13 @@ impl<'a> Value<'a> {
         };
         let o = prefix(existing, OFFICE, "office", &mut attrs);
         append(&mut attrs, &format!(r#" {o}:value-type="{kind}""#))?;
+        if kind == "currency"
+            && let Some(currency) = existing.and_then(|n| n.attribute((OFFICE, "currency")))
+        {
+            append(&mut attrs, &format!(r#" {o}:currency=""#))?;
+            append_attribute(&mut attrs, currency)?;
+            append(&mut attrs, "\"")?;
+        }
         if let Some((key, value)) = value {
             append(&mut attrs, &format!(r#" {o}:{key}=""#))?;
             append_attribute(&mut attrs, &value)?;
@@ -221,6 +273,7 @@ pub(super) fn edit(
     value: Option<Value<'_>>,
     edits: &mut Edits,
     complete: bool,
+    system: DateSystem,
 ) -> Result<()> {
     let formula = super::cache::eligible(node, complete)? && formula(node).is_some();
     if (!formula && !scalar(node)) || protected(node)? {
@@ -258,7 +311,10 @@ pub(super) fn edit(
             + xml
                 .find([' ', '\n', '\r', '\t', '>', '/'])
                 .ok_or(Error::InvalidXml)?;
-        edits.replace(at..at, value.attributes(Some(node), errors(node))?);
+        edits.replace(
+            at..at,
+            value.attributes(Some((node, system)), errors(node))?,
+        );
     }
     if let Some(p) = p {
         text::set(p, display, edits)?;

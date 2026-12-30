@@ -1,3 +1,4 @@
+mod annotations;
 pub(crate) mod cache;
 pub(crate) mod chart;
 mod constraints;
@@ -353,6 +354,7 @@ pub(crate) fn read_range(
         links::read(book, model)?;
     }
     let mut loaded = Vec::new();
+    let mut annotated = Vec::new();
     let styles = book.styles()?;
     let formats = constraints::formats(styles.as_ref().map(Document::root_element))?;
     let strings = OnceCell::new();
@@ -381,6 +383,9 @@ pub(crate) fn read_range(
         typed::merges(sheet, &mut table)?;
         let id = model.insert(Object::Table(table))?;
         loaded.push(id);
+        if annotations::present(sheet) {
+            annotated.push((id, path));
+        }
         metadata::record(
             model,
             id,
@@ -400,6 +405,11 @@ pub(crate) fn read_range(
         *remaining = available;
     }
     metadata::defined_names(root_node, model, start, &loaded, paths.len())?;
+    // Sparkline sources may point at a later sheet in this batch.
+    for (id, path) in annotated {
+        let doc = xml::parse(book.xml(path)?)?;
+        annotations::read(model, id, path, root(&doc, ns, "worksheet")?, remaining)?;
+    }
     Ok(paths.len())
 }
 
@@ -440,6 +450,7 @@ pub(crate) fn write_sheets(
     let mut counts_changed = false;
     let structural = original != current || metadata_changed(before, after);
     let destinations = if structural {
+        annotations::bindings(before, after)?;
         workbook::rewrite(
             book,
             main.root_element(),
@@ -455,6 +466,13 @@ pub(crate) fn write_sheets(
     let mut remaining = MAX_EXPANDED_BYTES;
     let mut bytes_left = MAX_EXPANDED_BYTES;
     metadata::write_names(before, after, out, book.main)?;
+    let original_xml = |owner| {
+        let i = original
+            .iter()
+            .position(|&id| id == owner)
+            .ok_or(Error::Unrepresentable)?;
+        book.xml(&paths[i])
+    };
     for ((index, path), &id) in destinations.iter().zip(current) {
         let Object::Table(new) = after.object(id)? else {
             return Err(Error::Unrepresentable);
@@ -491,7 +509,11 @@ pub(crate) fn write_sheets(
                     && after
                         .sheet(id)
                         .is_some_and(|s| s.visibility != eoc_model::SheetVisibility::Visible));
-            if old == new && !clear && old_protection == protection {
+            if old == new
+                && !clear
+                && old_protection == protection
+                && !annotations::renamed(before, after, new)
+            {
                 continue;
             }
             let original = book.xml(&paths[*index])?;
@@ -507,6 +529,14 @@ pub(crate) fn write_sheets(
             }
             tracks::write(old, new, old_protection, protection, ns, &xml)?
         };
+        let xml = annotations::write(
+            before,
+            after,
+            original.get(*index).copied(),
+            id,
+            xml,
+            original_xml,
+        )?;
         bytes_left = bytes_left.checked_sub(xml.len()).ok_or(Error::Limit)?;
         if *index != usize::MAX && original[*index] == id {
             out.set(path, xml)?;

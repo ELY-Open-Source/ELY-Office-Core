@@ -15,6 +15,7 @@ use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, Parts, Result};
 
 pub(crate) mod book;
 mod constraints;
+mod dates;
 pub(super) mod grid;
 mod merges;
 mod structure;
@@ -231,7 +232,15 @@ pub(crate) fn merge_table(parts: &Parts, index: usize) -> Result<Table> {
     let catalog = protect
         .then(|| grid::styles::Catalog::new(root, external.as_ref().map(|doc| doc.root_element())));
     let mut remaining = MAX_EXPANDED_BYTES;
-    read_table(sheet, &mut remaining, &fonts, true, catalog.as_ref()).map(|(table, _, _)| table)
+    read_table(
+        sheet,
+        &mut remaining,
+        &fonts,
+        true,
+        catalog.as_ref(),
+        eoc_table::format::DateSystem::ODF,
+    )
+    .map(|(table, _, _)| table)
 }
 
 type DeclaredFonts<'a> = Vec<(Range<u32>, Range<u32>, text::FontRanges<'a>)>;
@@ -242,6 +251,7 @@ fn read_table<'a>(
     fonts: &text::Fonts<'a, '_>,
     merge: bool,
     protection: Option<&grid::styles::Catalog<'_, '_>>,
+    system: eoc_table::format::DateSystem,
 ) -> Result<(Table, DeclaredFonts<'a>, bool)> {
     let mut hidden = crate::merge::Axis::default();
     let mut concealed = crate::merge::Axis::default();
@@ -364,7 +374,7 @@ fn read_table<'a>(
             } else if merge || node.has_attribute((TABLE, "formula")) {
                 CellValue::Text(value.clone())
             } else {
-                typed::read(node, &value)?
+                typed::read(node, &value, system)?
             };
             if !merge
                 && !matches!(&data, CellValue::Text(_))
@@ -416,7 +426,8 @@ pub(super) fn read_with_grid(
     *remaining = remaining
         .checked_sub(size_of::<Object>())
         .ok_or(Error::Limit)?;
-    let (mut table, declared, complete) = read_table(sheet, remaining, fonts, false, None)?;
+    let (mut table, declared, complete) =
+        read_table(sheet, remaining, fonts, false, None, grid.epoch())?;
     grid.apply(sheet, &mut table, remaining)?;
     let id = model.insert(Object::Table(table))?;
     for (rows, cols, spans) in declared {
@@ -703,12 +714,13 @@ fn edit_row(
     changes: &RowChanges<'_>,
     edits: &mut Edits,
     complete: bool,
+    system: eoc_table::format::DateSystem,
 ) -> Result<()> {
     let mut next = 0;
     for cell in cells(row) {
         let span = extent(cell, COLUMN_REPEAT, &mut next, COLUMNS)?;
         split(cell, COLUMN_REPEAT, span, changes, edits, |value, patch| {
-            typed::edit(cell, *value, patch, complete)
+            typed::edit(cell, *value, patch, complete, system)
         })?;
     }
     let tail = more_cells(next, changes, typed::errors(row))?;
@@ -747,7 +759,12 @@ pub(crate) fn spans(
     Ok(())
 }
 
-fn edit_sheet(sheet: Node<'_, '_>, changes: &Changes<'_>, edits: &mut Edits) -> Result<()> {
+fn edit_sheet(
+    sheet: Node<'_, '_>,
+    changes: &Changes<'_>,
+    edits: &mut Edits,
+    system: eoc_table::format::DateSystem,
+) -> Result<()> {
     if protection(sheet)? == eoc_model::SheetProtection::Source {
         return Err(Error::Unrepresentable);
     }
@@ -772,7 +789,7 @@ fn edit_sheet(sheet: Node<'_, '_>, changes: &Changes<'_>, edits: &mut Edits) -> 
             })?;
         }
         split(row, ROW_REPEAT, rows, changes, edits, |values, patch| {
-            edit_row(row, values, patch, complete)
+            edit_row(row, values, patch, complete, system)
         })?;
     }
     let mut tail = String::new();
@@ -838,6 +855,7 @@ pub(super) fn write(
     parts: &Parts,
 ) -> Result<()> {
     let sheets: Vec<_> = units(body, DocumentApp::Table).collect();
+    let system = dates::epoch(body.document().root_element())?;
     if sheets.len() != before.order().len() {
         return Err(Error::InvalidPackage);
     }
@@ -859,7 +877,7 @@ pub(super) fn write(
         }
         let changed = changes(old, new, remaining)?;
         if !changed.is_empty() {
-            edit_sheet(sheets[index], &changed, edits)?;
+            edit_sheet(sheets[index], &changed, edits, system)?;
         }
         Ok(())
     };

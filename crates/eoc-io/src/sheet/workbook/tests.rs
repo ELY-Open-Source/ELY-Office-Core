@@ -131,8 +131,18 @@ fn copied_sheet_does_not_silently_drop_protection_or_extension_dependencies() ->
                 .text(FIRST)?
                 .replace("</worksheet>", &format!("{suffix}</worksheet>")),
         )?;
+        let (_, doc) = Package::open(&input.encode()?)?;
+        let snapshot = doc.snapshot()?;
+        let model = snapshot.model();
         assert_eq!(
-            check_sheet(&Opc::open(&input)?, FIRST, &input, false),
+            check_sheet(
+                &Opc::open(&input)?,
+                FIRST,
+                &input,
+                false,
+                model,
+                model.order()[0]
+            ),
             Err(Error::Unrepresentable)
         );
     }

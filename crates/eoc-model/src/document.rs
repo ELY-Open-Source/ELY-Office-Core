@@ -65,6 +65,8 @@ pub struct Snapshot {
     kind: ChangeKind,
     content: Content,
     results: OrdMap<CellAddress, CalculatedValue>,
+    spills: OrdMap<CellAddress, crate::CellRange>,
+    pending: OrdSet<CellAddress>,
     pub(crate) confirmed: OrdSet<CellAddress>,
     recalculate_on_load: Option<bool>,
     changes: Arc<ChangeSet>,
@@ -131,6 +133,7 @@ struct State {
     saved_revision: u64,
     saved_calculation: u64,
     saved_recalculate_on_load: Option<bool>,
+    saved_pending: OrdSet<CellAddress>,
     saved_results: OrdMap<CellAddress, CalculatedValue>,
     issued_calculation: u64,
 }
@@ -324,6 +327,8 @@ impl Document {
             kind: ChangeKind::Initial,
             content: content.clone(),
             results: OrdMap::new(),
+            spills: OrdMap::new(),
+            pending: OrdSet::new(),
             confirmed: OrdSet::new(),
             recalculate_on_load: None,
             changes: Arc::default(),
@@ -338,6 +343,7 @@ impl Document {
                 saved_revision: 0,
                 saved_calculation: 0,
                 saved_recalculate_on_load: None,
+                saved_pending: OrdSet::new(),
                 saved_results: OrdMap::new(),
                 issued_calculation: 0,
             }),
@@ -458,6 +464,8 @@ impl Document {
             changes: Arc::new(ChangeSet::between(base.model(), &content.model)),
             content,
             results: base.results,
+            spills: base.spills,
+            pending: base.pending,
             confirmed: OrdSet::new(),
             recalculate_on_load: base.recalculate_on_load,
         };
@@ -515,7 +523,9 @@ impl Document {
         let (saved, results) = {
             let state = self.state()?;
             Self::check_save_version(&state, snapshot)?;
-            if state.saved_recalculate_on_load != snapshot.recalculate_on_load {
+            if state.saved_recalculate_on_load != snapshot.recalculate_on_load
+                || state.saved_pending != snapshot.pending
+            {
                 return Ok(true);
             }
             (state.saved.clone(), state.saved_results.clone())
@@ -558,6 +568,7 @@ impl Document {
         }
         state.saved_calculation = saved.version.calculation;
         state.saved_recalculate_on_load = saved.recalculate_on_load;
+        state.saved_pending = saved.pending.clone();
         let old_results = mem::replace(&mut state.saved_results, saved.results.clone());
         state.saved_revision = saved.version.revision;
         let previous = mem::replace(&mut state.saved, saved.content.clone());
@@ -765,7 +776,7 @@ impl Document {
             base.confirmed.clone()
         };
         let links_changed = base.model().workbook.links != content.model.workbook.links;
-        let (external, results) = if changes.external.is_empty() && !links_changed {
+        let (external, mut results) = if changes.external.is_empty() && !links_changed {
             (
                 base.version.external,
                 base.retained_results(&content.model, &changes),
@@ -778,7 +789,15 @@ impl Document {
             changes.propagate(&[base.model()]);
             (external, OrdMap::new())
         };
+        let pending = if inputs_changed {
+            base.expired_formulas(&content.model)
+        } else {
+            base.pending.clone()
+        };
+        let spills = base.retain_spills(&content.model, &mut results, &mut changes);
         Ok(Snapshot {
+            pending,
+            spills,
             version: Version {
                 revision,
                 external,

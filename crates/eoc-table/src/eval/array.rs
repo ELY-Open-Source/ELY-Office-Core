@@ -1,0 +1,233 @@
+use super::{
+    Binary, CellAddress, CellRange, Engine, EvalError, Result, Unary, Value, scalar, start,
+};
+
+#[derive(Clone, Copy)]
+pub(super) struct Shape {
+    pub rows: u32,
+    pub columns: u32,
+}
+
+impl Shape {
+    pub const ONE: Self = Self {
+        rows: 1,
+        columns: 1,
+    };
+
+    pub fn of(area: CellRange) -> Self {
+        Self {
+            rows: area.row_count,
+            columns: area.column_count,
+        }
+    }
+
+    pub fn join(self, other: Self) -> Self {
+        Self {
+            rows: self.rows.max(other.rows),
+            columns: self.columns.max(other.columns),
+        }
+    }
+
+    pub fn single(self) -> bool {
+        self.rows == 1 && self.columns == 1
+    }
+
+    fn index(self, row: u32, column: u32) -> Option<usize> {
+        let r = if self.rows == 1 { 0 } else { row };
+        let c = if self.columns == 1 { 0 } else { column };
+        (r < self.rows && c < self.columns).then(|| r as usize * self.columns as usize + c as usize)
+    }
+}
+
+pub(super) struct Grid {
+    pub shape: Shape,
+    pub values: Vec<Value>,
+}
+
+impl Grid {
+    pub fn one(value: Value) -> Self {
+        Self {
+            shape: Shape::ONE,
+            values: vec![value],
+        }
+    }
+
+    pub fn get(&self, row: u32, column: u32) -> Option<&Value> {
+        self.values.get(self.shape.index(row, column)?)
+    }
+
+    pub fn result(mut self) -> Operand {
+        if self.shape.single() {
+            Operand::Scalar(self.values.remove(0))
+        } else {
+            Operand::Array(self)
+        }
+    }
+}
+
+pub(super) enum Operand {
+    Missing,
+    Scalar(Value),
+    Array(Grid),
+    Areas(Vec<CellRange>),
+}
+
+impl Operand {
+    pub fn error(code: &str) -> Self {
+        Self::Scalar(scalar::error(code))
+    }
+
+    pub fn area(area: CellRange) -> Self {
+        Self::Areas(vec![area])
+    }
+
+    pub fn shape(&self) -> Shape {
+        match self {
+            Self::Array(grid) => grid.shape,
+            Self::Areas(areas) if areas.len() == 1 => Shape::of(areas[0]),
+            _ => Shape::ONE,
+        }
+    }
+
+    pub fn into_scalar(self) -> Value {
+        match self {
+            Self::Missing => Value::Number(0.0),
+            Self::Scalar(value) => value,
+            Self::Array(mut grid) if grid.shape.single() => grid.values.remove(0),
+            _ => scalar::error("#VALUE!"),
+        }
+    }
+}
+
+impl Engine<'_> {
+    pub(super) fn selected(&mut self, operand: &Operand, row: u32, column: u32) -> Result<Value> {
+        match operand {
+            Operand::Missing => Ok(Value::Number(0.0)),
+            Operand::Scalar(value) => Ok(value.clone()),
+            Operand::Array(grid) => Ok(grid
+                .get(row, column)
+                .cloned()
+                .unwrap_or_else(|| scalar::error("#N/A"))),
+            Operand::Areas(areas) => {
+                let [area] = areas.as_slice() else {
+                    return Ok(scalar::error("#VALUE!"));
+                };
+                let r = if area.row_count == 1 { 0 } else { row };
+                let c = if area.column_count == 1 { 0 } else { column };
+                if r >= area.row_count || c >= area.column_count {
+                    return Ok(scalar::error("#N/A"));
+                }
+                let address = CellAddress {
+                    table: area.table,
+                    row: area.first_row + r,
+                    column: area.first_column + c,
+                };
+                self.dependency(super::single(address))?;
+                self.value(address)
+            }
+        }
+    }
+
+    pub(super) fn grid(&mut self, shape: Shape) -> Result<Grid> {
+        let count = (shape.rows as usize)
+            .checked_mul(shape.columns as usize)
+            .ok_or(EvalError::Limit)?;
+        if count == 0 || count > self.context.cell_limit {
+            return Err(EvalError::Limit);
+        }
+        self.charge(
+            count
+                .checked_mul(size_of::<Value>())
+                .ok_or(EvalError::Limit)?,
+        )?;
+        let mut values = Vec::new();
+        values
+            .try_reserve_exact(count)
+            .map_err(|_| EvalError::Limit)?;
+        Ok(Grid { shape, values })
+    }
+
+    pub(super) fn generate(
+        &mut self,
+        shape: Shape,
+        mut make: impl FnMut(u32, u32) -> Value,
+    ) -> Result<Operand> {
+        let mut grid = self.grid(shape)?;
+        for row in 0..shape.rows {
+            for column in 0..shape.columns {
+                let value = make(row, column);
+                if let Value::Text(s) | Value::Error(s) = &value {
+                    self.charge(s.len())?;
+                }
+                grid.values.push(value);
+            }
+        }
+        Ok(grid.result())
+    }
+
+    pub(super) fn materialize(&mut self, operand: Operand) -> Result<Grid> {
+        match operand {
+            Operand::Array(grid) => Ok(grid),
+            Operand::Areas(areas) if areas.len() == 1 => {
+                let area = areas[0];
+                self.dependency(area)?;
+                let mut grid = self.grid(Shape::of(area))?;
+                for row in area.first_row..area.first_row + area.row_count {
+                    for column in area.first_column..area.first_column + area.column_count {
+                        grid.values.push(self.value(CellAddress {
+                            table: area.table,
+                            row,
+                            column,
+                        })?);
+                    }
+                }
+                Ok(grid)
+            }
+            other => Ok(Grid::one(other.into_scalar())),
+        }
+    }
+
+    pub(super) fn scalar(&mut self, operand: Operand) -> Result<Value> {
+        if let Operand::Areas(ref areas) = operand
+            && let [area] = areas.as_slice()
+        {
+            if !Shape::of(*area).single() {
+                return Ok(scalar::error("#VALUE!"));
+            }
+            self.dependency(*area)?;
+            self.value(start(*area))
+        } else {
+            Ok(operand.into_scalar())
+        }
+    }
+
+    pub(super) fn unary(&mut self, op: Unary, input: Operand) -> Result<Operand> {
+        match op {
+            Unary::Spill => self.spilled(input),
+            Unary::ImplicitIntersection => Ok(self.implicit(input)),
+            _ => {
+                let grid = self.materialize(input)?;
+                self.generate(grid.shape, |r, c| {
+                    scalar::unary(
+                        op,
+                        &grid.values[r as usize * grid.shape.columns as usize + c as usize],
+                    )
+                })
+            }
+        }
+    }
+
+    pub(super) fn binary(&mut self, op: Binary, a: Operand, b: Operand) -> Result<Operand> {
+        if matches!(op, Binary::Union | Binary::Intersection | Binary::Range) {
+            return self.combine(op, a, b);
+        }
+        let left = self.materialize(a)?;
+        let right = self.materialize(b)?;
+        self.generate(left.shape.join(right.shape), |row, col| {
+            match (left.get(row, col), right.get(row, col)) {
+                (Some(a), Some(b)) => scalar::binary(op, a, b),
+                _ => scalar::error("#N/A"),
+            }
+        })
+    }
+}

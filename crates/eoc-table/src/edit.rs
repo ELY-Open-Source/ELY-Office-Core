@@ -11,6 +11,21 @@ fn error(e: TableError) -> ModelError {
     }
 }
 
+pub fn set_annotations(
+    tx: &mut Transaction<'_>,
+    id: ObjectId,
+    annotations: eoc_model::SheetAnnotations,
+) -> Result<(), ModelError> {
+    let mut next = table(tx.model(), id)?.clone();
+    for rule in &annotations.rules {
+        for source in &rule.formulas {
+            formula::parse(source).map_err(|_| ModelError::InvalidFormula)?;
+        }
+    }
+    next.set_annotations(annotations).map_err(error)?;
+    tx.replace(id, Object::Table(next))
+}
+
 pub fn set_value(
     tx: &mut Transaction<'_>,
     address: CellAddress,
@@ -35,6 +50,25 @@ pub fn set_value(
     }
     sheet
         .set_value(address.row, address.column, value)
+        .map_err(error)?;
+    tx.replace(address.table, Object::Table(sheet))
+}
+
+pub fn set_number_format(
+    tx: &mut Transaction<'_>,
+    address: CellAddress,
+    code: Option<String>,
+) -> Result<(), ModelError> {
+    tx.model().check_edit_target(EditTarget::Cell(address))?;
+    if let Some(code) = &code {
+        crate::format::NumberFormat::parse(code).map_err(|e| match e {
+            crate::format::FormatError::Limit => ModelError::ResourceLimit,
+            _ => ModelError::InvalidCell(address),
+        })?;
+    }
+    let mut sheet = table(tx.model(), address.table)?.clone();
+    sheet
+        .set_number_format(address.row, address.column, code)
         .map_err(error)?;
     tx.replace(address.table, Object::Table(sheet))
 }
@@ -69,7 +103,9 @@ pub fn merge(tx: &mut Transaction<'_>, range: CellRange) -> Result<(), ModelErro
         if (row, column) != first
             && rows.contains(&row)
             && cols.contains(&column)
-            && (cell.style.is_some() || sheet.value(row, column) != CellValue::Blank)
+            && (cell.style.is_some()
+                || sheet.number_format(row, column).is_some()
+                || sheet.value(row, column) != CellValue::Blank)
         {
             return Err(ModelError::InvalidCell(CellAddress {
                 table: range.table,
@@ -163,6 +199,9 @@ pub fn fill(
                     value,
                 )
                 .map_err(error)?;
+            result
+                .set_number_format(row, column, from.number_format(r, c).map(str::to_owned))
+                .map_err(error)?;
         }
     }
     tx.replace(destination.table, Object::Table(result))
@@ -194,7 +233,9 @@ pub fn resize(
     if count == 0 || at >= length || count > length - at {
         return Err(ModelError::InvalidLocation);
     }
+    tx.model().check_edit_target(EditTarget::Object(id))?;
     let mut next = sheet.clone();
+    next.set_annotations(Default::default()).map_err(error)?;
     if op == Resize::Insert {
         for ((row, column), cell) in sheet.cells() {
             let (index, span) = if rows {
@@ -225,7 +266,7 @@ pub fn resize(
             remove(&mut next, at, count).map_err(error)?;
         }
     }
-    tx.replace(id, Object::Table(next))
+    crate::remap::resize(tx, id, axis, at, count, op, next)
 }
 
 type Edit = fn(&mut Table, u32, u32) -> Result<(), TableError>;

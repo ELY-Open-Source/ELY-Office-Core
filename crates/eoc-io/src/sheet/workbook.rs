@@ -15,7 +15,14 @@ pub(super) fn structure_locked(main: Node<'_, '_>) -> Result<bool> {
     Ok(super::constraints::flag(node, "lockStructure")?.unwrap_or(false))
 }
 
-fn check_sheet(book: &Opc<'_>, path: &str, parts: &Parts, fixed: bool) -> Result<bool> {
+fn check_sheet(
+    book: &Opc<'_>,
+    path: &str,
+    parts: &Parts,
+    fixed: bool,
+    before: &Model,
+    id: eoc_model::ObjectId,
+) -> Result<bool> {
     let rels = relationship::path(path);
     if parts.contains(&rels) {
         let links = parse(parts.text(&rels)?)?;
@@ -37,8 +44,23 @@ fn check_sheet(book: &Opc<'_>, path: &str, parts: &Parts, fixed: bool) -> Result
     }
     let doc = parse(book.xml(path)?)?;
     let sheet = root(&doc, book.class.sheet(), "worksheet")?;
+    let sections = super::annotations::sections(before, id, sheet)?;
+    let mut pending = sections.iter().peekable();
     let mut shared = false;
     for n in sheet.descendants().filter(Node::is_element) {
+        let at = n.range().start;
+        while pending.peek().is_some_and(|s| s.end <= at) {
+            pending.next();
+        }
+        if pending.peek().is_some_and(|s| s.contains(&at)) {
+            continue;
+        }
+        if n.parent() == Some(sheet)
+            && n.has_tag_name((book.class.sheet(), "extLst"))
+            && pending.peek().is_some_and(|s| n.range().contains(&s.start))
+        {
+            continue;
+        }
         if fixed
             && n.has_tag_name((book.class.sheet(), "picture"))
             && !n.has_children()
@@ -445,7 +467,14 @@ pub(super) fn rewrite(
         let rel = relations
             .remove(rel_id(sheet, book)?)
             .ok_or(Error::InvalidPackage)?;
-        let has_strings = check_sheet(book, path, &input, unchanged.contains(&index))?;
+        let has_strings = check_sheet(
+            book,
+            path,
+            &input,
+            unchanged.contains(&index),
+            before,
+            before.order()[index],
+        )?;
         shared.push(has_strings);
         if !existing.contains(&before.order()[index]) {
             rel_edits.replace(rel.range(), String::new());

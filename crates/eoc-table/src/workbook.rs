@@ -67,6 +67,7 @@ pub fn move_sheet(tx: &mut Transaction<'_>, id: ObjectId, index: usize) -> Resul
         .nth(index)
         .ok_or(ModelError::InvalidLocation)?
         .0;
+    rewrite(tx, id, SheetChange::Move(position))?;
     tx.move_to(id, position)
 }
 
@@ -80,6 +81,7 @@ pub fn copy_sheet(
     let new = tx.duplicate(id)?;
     copy.name = name.to_owned();
     tx.set_sheet(new, copy)?;
+    rewrite(tx, id, SheetChange::Copy(new, name))?;
     Ok(new)
 }
 
@@ -146,6 +148,11 @@ pub fn define_name(
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SheetImpact {
     Formula(CellAddress),
+    Rule {
+        sheet: ObjectId,
+        index: usize,
+    },
+    Sparkline(CellAddress),
     Name {
         sheet: Option<ObjectId>,
         name: String,
@@ -169,11 +176,11 @@ impl SheetRemoval {
             if self
                 .impacts
                 .iter()
-                .any(|i| matches!(i, SheetImpact::Object(_)))
+                .any(|i| matches!(i, SheetImpact::Object(_) | SheetImpact::Sparkline(_)))
             {
                 return Err(ModelError::SheetInUse(self.id));
             }
-            rewrite(tx, self.id, None)?;
+            rewrite(tx, self.id, SheetChange::Delete)?;
             tx.remove(self.id)?;
             Ok(())
         })
@@ -213,11 +220,29 @@ fn affected(model: &Model, source: &str, id: ObjectId) -> Result<bool, ModelErro
     }))
 }
 
+#[derive(Clone, Copy)]
+enum SheetChange<'a> {
+    Rename(&'a str),
+    Copy(ObjectId, &'a str),
+    Move(usize),
+    Delete,
+}
+
+impl SheetChange<'_> {
+    fn applies(self, owner: Option<ObjectId>, id: ObjectId) -> bool {
+        match self {
+            Self::Copy(copy, _) => owner == Some(copy),
+            Self::Delete => owner != Some(id),
+            _ => true,
+        }
+    }
+}
+
 fn changed_formula(
     model: &Model,
     source: &str,
     id: ObjectId,
-    new: Option<&str>,
+    change: SheetChange<'_>,
 ) -> Result<Option<String>, ModelError> {
     if !source.contains('!') {
         return Ok(None);
@@ -230,8 +255,27 @@ fn changed_formula(
         .rev()
         .filter(|r| names_sheet(model, id, r))
     {
+        let ends = span(model, reference);
+        let new = match change {
+            SheetChange::Rename(name) => Some(name),
+            SheetChange::Copy(_, _) if ends.is_some_and(|(a, b)| a != b) => continue,
+            SheetChange::Copy(_, name) => Some(name),
+            SheetChange::Move(to) => {
+                let Some((a, b)) = ends else { continue };
+                let (old, other) = if model.order()[a] == id {
+                    (a, b)
+                } else {
+                    (b, a)
+                };
+                if !((old < other && to >= other) || (old > other && to <= other)) {
+                    continue;
+                }
+                None
+            }
+            SheetChange::Delete => None,
+        };
         let output = updated.get_or_insert_with(|| source.to_owned());
-        let survivor = span(model, reference).and_then(|(a, b)| {
+        let survivor = ends.and_then(|(a, b)| {
             if a == b {
                 return None;
             }
@@ -277,6 +321,9 @@ fn changed_formula(
             output.replace_range(reference.bytes.clone(), "#REF!");
         }
     }
+    if let Some(text) = &updated {
+        formula::parse(text).map_err(|_| ModelError::InvalidFormula)?;
+    }
     Ok(updated)
 }
 
@@ -293,6 +340,19 @@ pub fn removal(snapshot: &Snapshot, id: ObjectId) -> Result<SheetRemoval, ModelE
             continue;
         }
         let sheet = table(model, key)?;
+        for (index, rule) in sheet.annotations().rules.iter().enumerate() {
+            for source in &rule.formulas {
+                if affected(model, source, id)? {
+                    impacts.push(SheetImpact::Rule { sheet: key, index });
+                    break;
+                }
+            }
+        }
+        for spark in &sheet.annotations().sparklines {
+            if spark.source.table == id {
+                impacts.push(SheetImpact::Sparkline(spark.anchor));
+            }
+        }
         for (row, column) in sheet.indexed_cells(CellKind::Formula) {
             let source = sheet
                 .formula(row, column)
@@ -322,11 +382,16 @@ pub fn removal(snapshot: &Snapshot, id: ObjectId) -> Result<SheetRemoval, ModelE
     })
 }
 
-fn rewrite(tx: &mut Transaction<'_>, id: ObjectId, new: Option<&str>) -> Result<(), ModelError> {
+fn rewrite(
+    tx: &mut Transaction<'_>,
+    id: ObjectId,
+    change: SheetChange<'_>,
+) -> Result<(), ModelError> {
     let model = tx.model();
+    model.check_complete()?;
     let mut replacements = Vec::new();
     for &key in model.order() {
-        if (new.is_none() && key == id) || model.sheet(key).is_none() {
+        if !change.applies(Some(key), id) || model.sheet(key).is_none() {
             continue;
         }
         let current = table(model, key)?;
@@ -335,10 +400,26 @@ fn rewrite(tx: &mut Transaction<'_>, id: ObjectId, new: Option<&str>) -> Result<
             let source = current
                 .formula(row, column)
                 .ok_or(ModelError::InvalidFormula)?;
-            if let Some(source) = changed_formula(model, source, id, new)? {
+            if let Some(source) = changed_formula(model, source, id, change)? {
                 let next = updated.get_or_insert_with(|| current.clone());
                 next.set_value(row, column, eoc_model::CellValue::Formula(source))
                     .map_err(|_| ModelError::InvalidFormula)?;
+            }
+        }
+        if !current.annotations().rules.is_empty() {
+            let mut annotations = current.annotations().clone();
+            for rule in &mut annotations.rules {
+                for source in &mut rule.formulas {
+                    if let Some(formula) = changed_formula(model, source, id, change)? {
+                        *source = formula;
+                    }
+                }
+            }
+            if &annotations != current.annotations() {
+                updated
+                    .get_or_insert_with(|| current.clone())
+                    .set_annotations(annotations)
+                    .map_err(|_| ModelError::InvalidLocation)?;
             }
         }
         if let Some(sheet) = updated {
@@ -347,8 +428,8 @@ fn rewrite(tx: &mut Transaction<'_>, id: ObjectId, new: Option<&str>) -> Result<
     }
     let mut names = Vec::new();
     for name in model.defined_names() {
-        if (new.is_some() || name.sheet != Some(id))
-            && let Some(formula) = changed_formula(model, &name.formula, id, new)?
+        if change.applies(name.sheet, id)
+            && let Some(formula) = changed_formula(model, &name.formula, id, change)?
         {
             names.push(DefinedName {
                 formula,
@@ -371,7 +452,7 @@ pub fn rename_sheet(tx: &mut Transaction<'_>, id: ObjectId, name: &str) -> Resul
     if spec.name == name {
         return Ok(());
     }
-    rewrite(tx, id, Some(name))?;
+    rewrite(tx, id, SheetChange::Rename(name))?;
     spec.name = name.to_owned();
     tx.set_sheet(id, spec)
 }

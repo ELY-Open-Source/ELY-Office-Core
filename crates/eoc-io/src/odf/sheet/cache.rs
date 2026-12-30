@@ -12,7 +12,7 @@ use crate::odf::{self, CONTENT};
 use crate::xml::{self, Edits};
 use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, Parts, Result};
 
-type Updates<'a> = BTreeMap<u32, BTreeMap<u32, &'a CalculatedValue>>;
+type Updates<'a> = BTreeMap<u32, BTreeMap<u32, Option<&'a CalculatedValue>>>;
 
 pub(crate) fn eligible(cell: Node<'_, '_>, complete: bool) -> Result<bool> {
     if !cell.has_tag_name((TABLE, "table-cell"))
@@ -166,7 +166,7 @@ fn set_attributes(
 
 fn update(
     cell: Node<'_, '_>,
-    result: &CalculatedValue,
+    result: Option<&CalculatedValue>,
     edits: &mut Edits,
     remaining: &mut usize,
     complete: bool,
@@ -174,9 +174,19 @@ fn update(
     if !eligible(cell, complete)? {
         return Err(Error::Unrepresentable);
     }
-    if cached_in_sheet(cell, complete)?.as_ref() == Some(result) {
+    if cached_in_sheet(cell, complete)?.as_ref() == result {
         return Ok(());
     }
+    let Some(result) = result else {
+        // The formula is retained without a stored result until its inputs have been recalculated.
+        for attr in cell.attributes().filter(|a| a.namespace() == Some(OFFICE)) {
+            edits.replace(attr.range(), String::new());
+        }
+        if let Some(p) = cell.first_element_child() {
+            edits.set_inner(p, String::new())?;
+        }
+        return Ok(());
+    };
     let number;
     let (kind, key, raw, display) = match result {
         CalculatedValue::Number(n) if n.is_finite() => {
@@ -242,7 +252,7 @@ fn write_sheet(
                 .get(&rows.start)
                 .and_then(|row| row.get(&cols.start))
             {
-                update(cell, result, edits, remaining, complete)?;
+                update(cell, *result, edits, remaining, complete)?;
                 matched += 1;
             }
         }
@@ -254,17 +264,28 @@ fn write_sheet(
 }
 
 pub(crate) fn write(parts: &mut Parts, snapshot: &Snapshot) -> Result<()> {
+    crate::sheet::cache::require_scalar(snapshot)?;
     if snapshot.recalculate_on_load().is_some() {
         return Err(Error::Unrepresentable);
     }
     let mut updates = BTreeMap::<ObjectId, Updates<'_>>::new();
-    for (at, value) in snapshot.calculated_cells() {
+    for at in snapshot.pending_formulas() {
+        if snapshot.model().formula_cache(at).is_some() {
+            updates
+                .entry(at.table)
+                .or_default()
+                .entry(at.row)
+                .or_default()
+                .insert(at.column, None);
+        }
+    }
+    for (at, _) in snapshot.calculated_cells() {
         updates
             .entry(at.table)
             .or_default()
             .entry(at.row)
             .or_default()
-            .insert(at.column, value);
+            .insert(at.column, snapshot.confirmed_result(at));
     }
     if updates.is_empty() {
         return Ok(());

@@ -8,6 +8,8 @@ use super::{Error, Result, charge, check, protection, word};
 
 #[derive(Clone, Copy)]
 pub(super) struct Format {
+    pub ifmt: u16,
+    style: bool,
     locked: bool,
     wrapped: bool,
     direction: Option<CellDirection>,
@@ -25,6 +27,8 @@ impl Format {
             _ => return Err(Error::InvalidPackage),
         };
         Ok(Self {
+            ifmt: word(data, 2)?,
+            style: data[4] & 4 != 0,
             locked: data[4] & 1 != 0,
             wrapped: data[6] & 8 != 0,
             direction,
@@ -75,6 +79,8 @@ impl Outline {
 #[derive(Default)]
 pub(super) struct View {
     grid: WorksheetGrid,
+    row_xf: BTreeMap<u32, u16>,
+    column_xf: BTreeMap<u32, u16>,
     rows: Outline,
     columns: Outline,
     default_height: bool,
@@ -114,6 +120,7 @@ impl View {
             return Ok(());
         }
         let format = formats.get(usize::from(xf)).ok_or(Error::InvalidPackage)?;
+        check(xf >= 15 && !format.style)?;
         let direction = format.direction.ok_or(Error::Unrepresentable)?;
         let (r, c) = (rows.start, cols.start);
         let range = rows.len() != 1 || cols.len() != 1;
@@ -141,8 +148,21 @@ impl View {
         xf: u16,
         formats: &[Format],
         remaining: &mut usize,
-    ) -> Result<()> {
-        self.format(row..row + 1, col..col + 1, xf, formats, remaining)
+    ) -> Result<u16> {
+        self.format(row..row + 1, col..col + 1, xf, formats, remaining)?;
+        // MS-XLS §§2.1.7.20.6, 2.5.168 and 2.5.282. Only populated coordinates need a code.
+        let selected = if xf == 0 {
+            self.row_xf
+                .get(&row)
+                .or_else(|| self.column_xf.get(&col))
+                .copied()
+                .unwrap_or(15)
+        } else {
+            xf
+        };
+        Ok(formats
+            .get(usize::from(selected))
+            .map_or(0, |format| format.ifmt))
     }
 
     pub(super) fn record(
@@ -189,13 +209,12 @@ impl View {
                 if flags & 0x80 != 0
                     && let Some(formats) = formats
                 {
-                    self.format(
-                        row..row + 1,
-                        0..256,
-                        word(data, 14)? & 0x0fff,
-                        formats,
-                        remaining,
-                    )?;
+                    let xf = word(data, 14)? & 0x0fff;
+                    if xf != 0 {
+                        charge(remaining, size_of::<(u32, u16)>() + 32)?;
+                        self.row_xf.insert(row, xf);
+                    }
+                    self.format(row..row + 1, 0..256, xf, formats, remaining)?;
                 }
             }
             0x007d => {
@@ -217,7 +236,12 @@ impl View {
                     let chars = f64::from(word(data, 4)?) / 256.0;
                     width(&mut self.grid.columns, cols.clone(), chars, flags & 1 != 0)?;
                     if let Some(formats) = formats {
-                        self.format(0..65536, cols, word(data, 6)?, formats, remaining)?;
+                        let xf = word(data, 6)?;
+                        if xf != 0 {
+                            charge(remaining, cols.len() * (size_of::<(u32, u16)>() + 32))?;
+                            self.column_xf.extend(cols.clone().map(|col| (col, xf)));
+                        }
+                        self.format(0..65536, cols, xf, formats, remaining)?;
                     }
                 }
             }

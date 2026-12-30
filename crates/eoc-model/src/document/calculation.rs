@@ -1,10 +1,10 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, MutexGuard};
 
-use perennial::OrdMap;
+use perennial::{OrdMap, OrdSet};
 
 use super::{ChangeKind, Content, Document, Snapshot, State, Version, increment, publish};
-use crate::{CellAddress, ChangeSet, Model, ModelError, Object};
+use crate::{CellAddress, CellKind, CellRange, ChangeSet, Model, ModelError, Object};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum CalculatedValue {
@@ -18,6 +18,9 @@ pub enum CalculatedValue {
 pub struct Calculation {
     base: Snapshot,
     round: u64,
+    spills: BTreeMap<CellAddress, CellRange>,
+    withdrawn: BTreeSet<CellAddress>,
+    pending: OrdSet<CellAddress>,
     recalculate_on_load: Option<bool>,
 }
 
@@ -32,6 +35,40 @@ impl Model {
 }
 
 impl Calculation {
+    pub fn mark_pending(
+        &mut self,
+        inputs: impl IntoIterator<Item = CellAddress>,
+    ) -> Result<(), ModelError> {
+        let mut pending = self.pending.clone();
+        for at in inputs {
+            if !matches!(self.base.model().object(at.table)?,Object::Table(t) if t.formula(at.row,at.column).is_some())
+            {
+                return Err(ModelError::InvalidCell(at));
+            }
+            pending.insert(at);
+        }
+        self.pending = pending;
+        Ok(())
+    }
+
+    pub fn withdraw(&mut self, anchor: CellAddress) -> Result<(), ModelError> {
+        self.mark_pending([anchor])?;
+        self.withdrawn.insert(anchor);
+        Ok(())
+    }
+
+    pub fn set_spill(&mut self, range: CellRange) -> Result<(), ModelError> {
+        let anchor = origin(range);
+        let Object::Table(sheet) = self.base.model().object(anchor.table)? else {
+            return Err(ModelError::InvalidCell(anchor));
+        };
+        if !range.fits(sheet) || sheet.formula(anchor.row, anchor.column).is_none() {
+            return Err(ModelError::InvalidCell(anchor));
+        }
+        self.spills.insert(anchor, range);
+        Ok(())
+    }
+
     pub fn set_recalculate_on_load(&mut self, enabled: bool) {
         self.recalculate_on_load =
             (self.base.model().recalculate_on_load != Some(enabled)).then_some(enabled);
@@ -46,7 +83,67 @@ impl Calculation {
     }
 }
 
+fn origin(range: CellRange) -> CellAddress {
+    CellAddress {
+        table: range.table,
+        row: range.first_row,
+        column: range.first_column,
+    }
+}
+
+fn members(range: CellRange) -> impl Iterator<Item = CellAddress> {
+    (0..range.row_count).flat_map(move |r| {
+        (0..range.column_count).map(move |c| CellAddress {
+            table: range.table,
+            row: range.first_row + r,
+            column: range.first_column + c,
+        })
+    })
+}
+
 impl Snapshot {
+    pub fn pending_formulas(&self) -> impl Iterator<Item = CellAddress> + '_ {
+        self.pending.iter().copied()
+    }
+
+    pub(super) fn expired_formulas(&self, model: &Model) -> OrdSet<CellAddress> {
+        self.pending.iter().chain(self.confirmed.iter()).copied().filter(|at| matches!(model.object(at.table),Ok(Object::Table(t)) if t.formula(at.row,at.column).is_some())).collect()
+    }
+
+    pub fn spills(&self) -> impl Iterator<Item = (CellAddress, CellRange)> + '_ {
+        self.spills.iter().map(|(&owner, &range)| (owner, range))
+    }
+
+    pub fn spill(&self, anchor: CellAddress) -> Option<CellRange> {
+        self.spills.get(&anchor).copied()
+    }
+
+    pub(super) fn retain_spills(
+        &self,
+        model: &Model,
+        results: &mut OrdMap<CellAddress, CalculatedValue>,
+        changes: &mut ChangeSet,
+    ) -> OrdMap<CellAddress, CellRange> {
+        let mut spills = self.spills.clone();
+        for (owner, range) in self.spills() {
+            if changes.removed.contains(&owner.table)
+                || !results.contains_key(&owner)
+                || changes.updated.contains(&owner.table)
+                    && !matches!(model.object(owner.table),
+                    Ok(Object::Table(t)) if members(range).all(|c| results.contains_key(&c) && t.is_anchor(c.row,c.column)
+                    && t.cell(c.row,c.column).is_none_or(|cell|cell.row_span==1 && cell.column_span==1)))
+            {
+                spills.remove(&owner);
+                for cell in members(range) {
+                    if results.remove(&cell).is_some() {
+                        changes.cells.insert(cell);
+                    }
+                }
+            }
+        }
+        spills
+    }
+
     pub fn recalculate_on_load(&self) -> Option<bool> {
         self.recalculate_on_load
     }
@@ -82,8 +179,10 @@ impl Snapshot {
             },
             previous: self.version,
             kind: ChangeKind::External,
+            pending: self.expired_formulas(&content.model),
             content,
             results: OrdMap::new(),
+            spills: OrdMap::new(),
             confirmed: Default::default(),
             recalculate_on_load: self.recalculate_on_load,
             changes: Arc::new(changes),
@@ -143,6 +242,9 @@ impl Document {
         let round = increment(state.issued_calculation)?;
         state.issued_calculation = round;
         Ok(Calculation {
+            spills: BTreeMap::new(),
+            withdrawn: BTreeSet::new(),
+            pending: base.pending.clone(),
             recalculate_on_load: base.recalculate_on_load,
             base,
             round,
@@ -189,6 +291,60 @@ impl Document {
             }
         }
         let mut confirmed = base.confirmed.clone();
+        let mut spills = base.spills.clone();
+        let mut claimed = BTreeSet::new();
+        for (&anchor, &region) in &calculation.spills {
+            let Object::Table(sheet) = base.model().object(anchor.table)? else {
+                return Err(ModelError::InvalidCell(anchor));
+            };
+            for cell in members(region) {
+                if !visited.contains(&cell)
+                    || !claimed.insert(cell)
+                    || (cell != anchor && sheet.cell_kind(cell.row, cell.column) != CellKind::Blank)
+                    || !sheet.is_anchor(cell.row, cell.column)
+                    || sheet
+                        .cell(cell.row, cell.column)
+                        .is_some_and(|c| c.row_span > 1 || c.column_span > 1)
+                {
+                    return Err(ModelError::InvalidCell(cell));
+                }
+            }
+        }
+        for (anchor, range) in base.spills() {
+            if calculation.withdrawn.contains(&anchor) || visited.contains(&anchor) {
+                spills.remove(&anchor);
+                for cell in members(range) {
+                    if !visited.contains(&cell) {
+                        results.remove(&cell);
+                        confirmed.remove(&cell);
+                        changed.insert(cell);
+                    }
+                }
+            } else if let Some(cell) =
+                members(range).find(|c| visited.contains(c) || calculation.withdrawn.contains(c))
+            {
+                return Err(ModelError::InvalidCell(cell));
+            }
+        }
+        for (&owner, &range) in &calculation.spills {
+            spills.insert(owner, range);
+        }
+        let mut pending = calculation.pending.clone();
+        for cell in &visited {
+            pending.remove(cell);
+        }
+        for cell in &pending {
+            if confirmed.remove(cell).is_some() {
+                changed.insert(*cell);
+            }
+            if let Some(&range) = spills.get(cell) {
+                for member in members(range).skip(1) {
+                    if confirmed.remove(&member).is_some() {
+                        changed.insert(member);
+                    }
+                }
+            }
+        }
         confirmed.extend(visited);
         let next = Snapshot {
             version: Version {
@@ -199,6 +355,8 @@ impl Document {
             kind: ChangeKind::Calculation,
             content: base.content.clone(),
             results,
+            spills,
+            pending,
             confirmed,
             recalculate_on_load: calculation.recalculate_on_load,
             changes: Arc::new(ChangeSet::calculation(base.model(), changed)),

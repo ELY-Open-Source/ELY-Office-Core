@@ -61,6 +61,9 @@ pub(super) fn geometry(sheet: Node<'_, '_>) -> Result<WorksheetGrid> {
 
 pub(super) fn read(sheet: Node<'_, '_>, table: &mut Table, formats: &Formats<'_>) -> Result<()> {
     let mut grid = data::read(sheet, Some(formats))?;
+    if table.cells().next().is_some() {
+        formats.numbers.assign(sheet, table)?;
+    }
     view::read(sheet, &mut grid)?;
     constraints::public_ranges(sheet, |rows, cols| Ok(grid.set_locked(rows, cols, false)?))?;
     grid.validate(table.rows(), table.columns())?;
