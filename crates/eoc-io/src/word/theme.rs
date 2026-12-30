@@ -1,11 +1,13 @@
 //! ECMA-376-1 §§14.2.7, 17.15.1.20, 17.18.97 and 20.1.6.
-mod colors;
+pub(super) mod colors;
 mod preset;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use eoc_model::{DiagnosticKind, Location, Model, Theme, ThemeColor, ThemeColor::*};
+use eoc_model::{
+    DiagnosticKind, Location, Model, Theme, ThemeColor, ThemeColor::*, ThemeFont, WordSettings,
+};
 use roxmltree::Node;
 
 use super::sections::one;
@@ -216,9 +218,100 @@ impl<'a, 'i> Scheme<'a, 'i> {
     }
 }
 
-pub(super) fn read(book: &Opc<'_>, model: &mut Model) -> Result<()> {
+#[derive(Clone)]
+pub(super) enum ThemeFace {
+    Latin(ThemeFont),
+    Localized(Arc<str>),
+}
+
+pub(super) type Faces = BTreeMap<&'static str, ThemeFace>;
+
+fn script(language: &str) -> Option<String> {
+    let lower = language.to_ascii_lowercase();
+    let mut tags = lower.split('-');
+    let primary = tags.next()?;
+    let region = tags.next().unwrap_or_default();
+    if region.len() == 4 && region.bytes().all(|b| b.is_ascii_alphabetic()) {
+        let mut tag = region.to_owned();
+        tag[..1].make_ascii_uppercase();
+        return Some(tag);
+    }
+    let name = match primary {
+        "zh" if matches!(region, "tw" | "hk" | "mo") => "Hant",
+        "zh" => "Hans",
+        "ja" => "Jpan",
+        "ko" => "Hang",
+        "ar" | "fa" | "ur" | "ps" => "Arab",
+        "he" | "yi" => "Hebr",
+        "th" => "Thai",
+        "hi" | "mr" | "ne" => "Deva",
+        "ta" => "Taml",
+        "te" => "Telu",
+        "bn" => "Beng",
+        "en" | "es" | "fr" | "de" | "it" | "pt" | "pl" | "nl" | "tr" | "sv" => "Latn",
+        "ru" | "uk" | "bg" => "Cyrl",
+        "el" => "Grek",
+        "vi" => "Viet",
+        _ => return None,
+    };
+    Some(name.to_owned())
+}
+
+fn typefaces(scheme: &Scheme<'_, '_>, settings: &WordSettings) -> Result<Faces> {
+    let a = scheme.class.drawing();
+    let mut faces = Faces::new();
+    for (latin, slot, names) in [
+        (
+            scheme.latin[0],
+            ThemeFont::Major,
+            ["majorAscii", "majorHAnsi", "majorEastAsia", "majorBidi"],
+        ),
+        (
+            scheme.latin[1],
+            ThemeFont::Minor,
+            ["minorAscii", "minorHAnsi", "minorEastAsia", "minorBidi"],
+        ),
+    ] {
+        let collection = latin.parent_element().ok_or(Error::InvalidPackage)?;
+        for (index, (default, language)) in [
+            ("latin", &settings.theme_language),
+            ("latin", &settings.theme_language),
+            ("ea", &settings.theme_asian_language),
+            ("cs", &settings.theme_complex_language),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let preferred = language.as_deref().and_then(script).and_then(|script| {
+                xml::children(collection)
+                    .find(|n| {
+                        n.has_tag_name((a, "font"))
+                            && n.attribute("script") == Some(script.as_str())
+                    })
+                    .and_then(|n| n.attribute("typeface"))
+                    .filter(|f| !f.trim().is_empty())
+            });
+            let value = if let Some(font) = preferred {
+                ThemeFace::Localized(font.into())
+            } else if default == "latin" {
+                ThemeFace::Latin(slot)
+            } else if let Some(font) = child(collection, a, default)?
+                .attribute("typeface")
+                .filter(|f| !f.trim().is_empty())
+            {
+                ThemeFace::Localized(font.into())
+            } else {
+                continue;
+            };
+            faces.insert(names[index], value);
+        }
+    }
+    Ok(faces)
+}
+
+pub(super) fn read(book: &Opc<'_>, model: &mut Model) -> Result<Faces> {
     let Some(path) = book.single_related(book.main, "theme")? else {
-        return Ok(());
+        return Ok(Faces::new());
     };
     let doc = xml::parse(book.xml(&path)?)?;
     let source = Scheme::parse(doc.root_element(), book.class)?;
@@ -241,7 +334,7 @@ pub(super) fn read(book: &Opc<'_>, model: &mut Model) -> Result<()> {
             .is_none_or(|s| s.trim().is_empty())
         {
             report(node)?;
-            return Ok(());
+            return Ok(Faces::new());
         }
     }
     for (&role, &slot) in &map {
@@ -250,7 +343,7 @@ pub(super) fn read(book: &Opc<'_>, model: &mut Model) -> Result<()> {
         }
     }
     model.set_theme(theme)?;
-    Ok(())
+    typefaces(&source, model.word_settings())
 }
 
 pub(super) fn write(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Parts) -> Result<()> {

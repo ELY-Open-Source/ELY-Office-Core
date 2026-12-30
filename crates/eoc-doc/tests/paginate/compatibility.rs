@@ -1,0 +1,529 @@
+use super::*;
+
+#[test]
+fn spacing_between_paragraphs_uses_style_identity_automatic_and_line_units() -> Result<()> {
+    let mut model = word(&["doNotUseHTMLParagraphAutoSpacing"])?;
+    let first = paragraph(&mut model, "A", section(12, 2000))?;
+    let second = model.insert(Object::Paragraph("B".into()))?;
+    let third = model.insert(Object::Paragraph("C".into()))?;
+    let fourth = model.insert(Object::Paragraph("D".into()))?;
+    let style = model.insert_style(Style::default())?;
+    let equivalent = model.insert_style(Style::default())?;
+    model.set_style(first, Some(style))?;
+    model.set_style(second, Some(style))?;
+    model.set_style(third, Some(equivalent))?;
+    properties(
+        &mut model,
+        first,
+        ParagraphFlow {
+            after: Some(200),
+            contextual_spacing: Some(true),
+            ..ParagraphFlow::default()
+        },
+    )?;
+    properties(
+        &mut model,
+        second,
+        ParagraphFlow {
+            before: Some(240),
+            after: Some(300),
+            ..ParagraphFlow::default()
+        },
+    )?;
+    properties(
+        &mut model,
+        third,
+        ParagraphFlow {
+            before: Some(120),
+            contextual_spacing: Some(true),
+            after_auto: Some(true),
+            after_lines: Some(200),
+            ..ParagraphFlow::default()
+        },
+    )?;
+    properties(
+        &mut model,
+        fourth,
+        ParagraphFlow {
+            before: Some(10),
+            before_lines: Some(100),
+            ..ParagraphFlow::default()
+        },
+    )?;
+    let output = pages(model)?;
+    let lines = &output[0].lines;
+    assert_eq!(
+        lines[1].baseline - lines[0].baseline,
+        ROW + 40 * EMU_PER_TWIP
+    );
+    assert_eq!(
+        lines[2].baseline - lines[1].baseline,
+        ROW + 300 * EMU_PER_TWIP
+    );
+    assert_eq!(lines[3].baseline - lines[2].baseline, 2 * ROW);
+    Ok(())
+}
+
+#[test]
+fn top_of_page_compatibility_distinguishes_minimum_exact_and_postponed_spacing() -> Result<()> {
+    for (setting, expected) in [
+        ("suppressSpacingAtTopOfPage", 500 * EMU_PER_TWIP),
+        ("suppressTopSpacing", ROW),
+    ] {
+        let mut model = word(&[setting])?;
+        let first = paragraph(&mut model, "A\nB", section(8, 2500))?;
+        properties(
+            &mut model,
+            first,
+            ParagraphFlow {
+                line: Some(LineSpacing::AtLeast(500)),
+                ..ParagraphFlow::default()
+            },
+        )?;
+        let next = model.insert(Object::Paragraph("C".into()))?;
+        properties(
+            &mut model,
+            next,
+            ParagraphFlow {
+                line: Some(LineSpacing::Exact(500)),
+                page_break_before: Some(true),
+                ..ParagraphFlow::default()
+            },
+        )?;
+        let output = pages(model)?;
+        assert_eq!(output[0].lines[0].line.thickness, ROW);
+        assert_eq!(output[0].lines[1].line.thickness, 500 * EMU_PER_TWIP);
+        assert_eq!(output[1].lines[0].line.thickness, expected);
+    }
+    for suppress in [false, true] {
+        let mut model = if suppress {
+            word(&["suppressSpBfAfterPgBrk"])?
+        } else {
+            word(&[])?
+        };
+        let id = paragraph(&mut model, "\nA", section(3, 2500))?;
+        let mut props = model.paragraph_properties(id)?.clone();
+        props.flow.before = Some(80);
+        props.breaks.push((0, Break::Page));
+        model.set_paragraph_properties(id, props)?;
+        let output = pages(model)?;
+        let expected = if suppress { 0 } else { 80 * EMU_PER_TWIP };
+        assert_eq!(output[1].lines[0].baseline, MARGIN + ASCENT + expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn paragraph_top_spacing_is_omitted_on_overflow_and_the_empty_mark_can_be_smaller_than_the_default()
+-> Result<()> {
+    let mut model = word(&[])?;
+    paragraph(&mut model, "A", section(2, 1400))?;
+    let id = model.insert(Object::Paragraph("B".into()))?;
+    properties(
+        &mut model,
+        id,
+        ParagraphFlow {
+            before: Some(180),
+            ..ParagraphFlow::default()
+        },
+    )?;
+    let blank = model.insert(Object::Paragraph(String::new()))?;
+    model.set_paragraph_properties(
+        blank,
+        ParagraphProperties {
+            mark: Format {
+                font_size_hundredths_pt: NonZeroU32::new(600),
+                ..Format::default()
+            },
+            ..ParagraphProperties::default()
+        },
+    )?;
+    let output = pages(model)?;
+    assert_eq!(output.len(), 2);
+    assert_eq!(output[1].lines[0].baseline, MARGIN + ASCENT);
+    assert_eq!(output[1].lines[1].line.thickness, 81_458 + 22_327);
+    assert_eq!(output[1].lines[1].baseline, MARGIN + ROW + 81_458);
+    Ok(())
+}
+
+#[test]
+fn word_hanging_punctuation_uses_real_overhang_and_distributed_text_fills_the_last_line()
+-> Result<()> {
+    for hanging in [false, true] {
+        let mut model = word(&[])?;
+        let id = paragraph(&mut model, "中日。", section(5, 480))?;
+        properties(
+            &mut model,
+            id,
+            ParagraphFlow {
+                overflow_punct: Some(hanging),
+                ..ParagraphFlow::default()
+            },
+        )?;
+        let next = model.insert(Object::Paragraph("AB".into()))?;
+        model.set_paragraph_format(
+            next,
+            ParagraphFormat {
+                alignment: Some(Alignment::Distribute),
+                ..ParagraphFormat::default()
+            },
+        )?;
+        let output = pages(model)?;
+        let lines = &output[0].lines;
+        assert_eq!(lines.len(), if hanging { 2 } else { 3 });
+        assert_eq!(lines[0].line.hanging > 0, hanging);
+        assert_eq!(lines[0].line.bytes, if hanging { 0..9 } else { 0..3 });
+        assert_eq!(lines.last().unwrap().line.advance, 480 * EMU_PER_TWIP);
+        assert_eq!(printed(&output, id), "中日。");
+    }
+    Ok(())
+}
+
+#[test]
+fn default_tab_grid_takes_over_when_the_virtual_numbering_tab_is_disabled() -> Result<()> {
+    for disabled in [false, true] {
+        let mut model = word(&[])?;
+        let mut settings = model.word_settings().clone();
+        settings
+            .compatibility
+            .insert("doNotUseIndentAsNumberingTabStop".into(), disabled);
+        settings.default_tab_stop = Some(1440);
+        model.set_word_settings(settings)?;
+        let id = paragraph(&mut model, "A", section(3, 3000))?;
+        let mut number = numbering();
+        let level = &mut std::sync::Arc::make_mut(&mut number.levels)[0];
+        level.tab = None;
+        properties(
+            &mut model,
+            id,
+            ParagraphFlow {
+                numbering: Some(number),
+                ..ParagraphFlow::default()
+            },
+        )?;
+        let output = pages(model)?;
+        assert_eq!(
+            output[0].lines[1].x,
+            MARGIN + (if disabled { 1440 } else { 1000 }) * EMU_PER_TWIP
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn automatic_hyphen_points_follow_revision_projection_and_numbering_without_changing_body_text()
+-> Result<()> {
+    let mut model = word(&[])?;
+    model.set_word_settings(WordSettings {
+        auto_hyphenation: Some(true),
+        hyphenation_zone: Some(0),
+        ..WordSettings::default()
+    })?;
+    let p = paragraph(&mut model, "ABCDEF", section(6, 560))?;
+    let mut numbers = numbering();
+    let level = &mut std::sync::Arc::make_mut(&mut numbers.levels)[0];
+    level.start = 1;
+    level.suffix = ListSuffix::Nothing;
+    level.alignment = None;
+    level.indent = 0;
+    level.first_line = 0;
+    level.format = Format::default();
+    properties(
+        &mut model,
+        p,
+        ParagraphFlow {
+            numbering: Some(numbers),
+            ..ParagraphFlow::default()
+        },
+    )?;
+    let doc = Document::new(model)?;
+    let snap = doc.track_text(doc.snapshot()?.version(), p, 0..0, "XY", "A", None)?;
+    let mut fonts = fonts();
+    let mut opts = options();
+    opts.review = ReviewView::Original;
+    let missing = paginate(&snap, &mut fonts, &opts)?;
+    assert!(!missing[0].lines[0].hyphens_missing);
+    assert!(missing[0].lines[1].hyphens_missing);
+    opts.hyphens.insert(p, Vec::new());
+    let known = paginate(&snap, &mut fonts, &opts)?;
+    assert!(
+        known[0]
+            .lines
+            .iter()
+            .all(|line| !line.hyphens_missing && !line.line.hyphenated)
+    );
+    opts.hyphens.insert(p, vec![1, 4]);
+    let result = paginate(&snap, &mut fonts, &opts)?;
+    let lines = &result[0].lines;
+    assert_eq!(printed(&result, p), "1ABCDEF");
+    assert_eq!(lines[0].source, None);
+    assert!(!lines[0].line.hyphenated);
+    assert_eq!(lines[1].source, Some(2..4));
+    assert_eq!(lines[1].line.bytes, 1..3);
+    assert!(lines[1].line.hyphenated);
+    assert_eq!(lines[1].line.clusters.last().unwrap().glyphs.len(), 2);
+    assert!(!lines[1].hyphens_missing);
+    mapping(&result, p, "XYABCDEF");
+    Ok(())
+}
+
+#[test]
+fn automatic_hyphenation_applies_the_word_zone_in_twips_over_the_last_word_boundary() -> Result<()>
+{
+    for (zone, hyphenated) in [(None, false), (Some(320), true), (Some(330), false)] {
+        let mut model = word(&[])?;
+        model.set_word_settings(WordSettings {
+            auto_hyphenation: Some(true),
+            hyphenation_zone: zone,
+            ..WordSettings::default()
+        })?;
+        let id = paragraph(&mut model, "A AAA", section(3, 480))?;
+        let mut opts = options();
+        opts.hyphens.insert(id, vec![3]);
+        let result = paginate(&Document::new(model)?.snapshot()?, &mut fonts(), &opts)?;
+        let first = &result[0].lines[0];
+        assert_eq!(first.line.hyphenated, hyphenated);
+        assert_eq!(first.source, Some(if hyphenated { 0..3 } else { 0..2 }));
+        assert_eq!(printed(&result, id), "A AAA");
+    }
+    Ok(())
+}
+
+#[test]
+fn explicit_auto_hyphen_switches_leave_manual_soft_hyphens_under_author_control() -> Result<()> {
+    for (document, paragraph_flag) in [(false, false), (true, true)] {
+        let mut model = word(&[])?;
+        model.set_word_settings(WordSettings {
+            auto_hyphenation: Some(document),
+            hyphenation_zone: Some(0),
+            ..WordSettings::default()
+        })?;
+        let id = paragraph(&mut model, "ABCDEF", section(9, 410))?;
+        let manual = model.insert(Object::Paragraph("AB\u{ad}CDEF".into()))?;
+        for p in [id, manual] {
+            properties(
+                &mut model,
+                p,
+                ParagraphFlow {
+                    suppress_auto_hyphens: Some(paragraph_flag),
+                    ..ParagraphFlow::default()
+                },
+            )?;
+        }
+        let mut opts = options();
+        opts.hyphens.insert(id, vec![2]);
+        let result = paginate(&Document::new(model)?.snapshot()?, &mut fonts(), &opts)?;
+        assert!(result[0].lines.iter().all(|l| !l.hyphens_missing));
+        assert!(
+            result[0]
+                .lines
+                .iter()
+                .filter(|l| l.object == id)
+                .all(|l| !l.line.hyphenated)
+        );
+        assert!(
+            result[0]
+                .lines
+                .iter()
+                .any(|l| l.object == manual && l.line.hyphenated)
+        );
+        assert_eq!(printed(&result, manual), "AB\u{ad}CDEF");
+    }
+    Ok(())
+}
+
+#[test]
+fn contextual_spacing_uses_the_declared_word_feature_set_without_changing_the_snapshot()
+-> Result<()> {
+    for mode in [Some(11), Some(12), None, Some(14), Some(15)] {
+        let mut model = Model::default();
+        model.set_word_settings(WordSettings {
+            compatibility_mode: mode,
+            ..WordSettings::default()
+        })?;
+        let first = paragraph(&mut model, "A", section(6, 2000))?;
+        let second = model.insert(Object::Paragraph("B".into()))?;
+        let third = model.insert(Object::Paragraph("C".into()))?;
+        let style = model.insert_style(Style::default())?;
+        for id in [first, second, third] {
+            model.set_style(id, Some(style))?;
+            let spacing = if id == second { 240 } else { 200 };
+            properties(
+                &mut model,
+                id,
+                ParagraphFlow {
+                    before: Some(spacing),
+                    after: Some(spacing),
+                    contextual_spacing: Some(id != second),
+                    ..ParagraphFlow::default()
+                },
+            )?;
+        }
+        let snapshot = Document::new(model)?.snapshot()?;
+        let result = paginate(&snapshot, &mut fonts(), &options())?;
+        let lines = &result[0].lines;
+        assert_eq!(lines.len(), 3);
+        let gap = if mode == Some(11) { 240 } else { 40 };
+        for pair in lines.windows(2) {
+            assert_eq!(
+                pair[1].baseline - pair[0].baseline,
+                ROW + gap * EMU_PER_TWIP
+            );
+        }
+        assert_eq!(snapshot.model().word_settings().compatibility_mode, mode);
+    }
+    Ok(())
+}
+
+#[test]
+fn optional_ligatures_and_threshold_kerning_follow_the_mode_and_explicit_switch() -> Result<()> {
+    let mut fonts = fonts();
+    let opts = options();
+    for mode in [Some(11), Some(12), None, Some(14), Some(15)] {
+        for switch in [None, Some(false), Some(true)] {
+            let mut model = Model::default();
+            let mut settings = WordSettings {
+                compatibility_mode: mode,
+                ..WordSettings::default()
+            };
+            if let Some(value) = switch {
+                settings
+                    .compatibility
+                    .insert("enableOpenTypeFeatures".into(), value);
+            }
+            model.set_word_settings(settings)?;
+            let id = paragraph(&mut model, "ffi\nAV\nAV\nAV", section(5, 2000))?;
+            for (start, threshold) in [(7, 24), (10, 25)] {
+                model.set_text_format(
+                    id,
+                    start..start + 2,
+                    Format {
+                        kern: Some(threshold),
+                        ..Format::default()
+                    },
+                )?;
+            }
+            let output = paginate(&Document::new(model)?.snapshot()?, &mut fonts, &opts)?;
+            let lines = &output[0].lines;
+            assert_eq!(lines.len(), 4);
+            let extended = matches!(mode, Some(14 | 15));
+            let optional = extended && switch == Some(true);
+            let ligature = lines[0]
+                .line
+                .clusters
+                .iter()
+                .filter(|c| c.bytes.end <= 3)
+                .count();
+            assert_eq!(ligature, if optional { 1 } else { 3 });
+            assert_eq!(lines[1].line.advance, lines[3].line.advance);
+            if !extended || optional {
+                assert!(lines[2].line.advance < lines[1].line.advance);
+            } else {
+                assert_eq!(lines[2].line.advance, lines[1].line.advance);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_last_hyphenated_word_or_line_moves_across_pages_and_columns_as_specified() -> Result<()> {
+    for (mode, allow, move_line, expected) in [
+        (12, None, None, 3),
+        (14, None, None, 0),
+        (15, None, None, 0),
+        (15, Some(false), Some(true), 0),
+        (15, Some(false), Some(false), 2),
+        (15, Some(true), Some(true), 3),
+        (15, Some(true), Some(false), 3),
+    ] {
+        for columns in [false, true] {
+            let mut paper = section(2, if columns { 1080 } else { 480 });
+            if columns {
+                paper.columns = vec![
+                    Column {
+                        width: 480,
+                        gap_after: 120,
+                    },
+                    Column {
+                        width: 480,
+                        gap_after: 0,
+                    },
+                ];
+            }
+            let mut model = Model::default();
+            let mut settings = WordSettings {
+                compatibility_mode: Some(mode),
+                auto_hyphenation: Some(true),
+                hyphenation_zone: Some(0),
+                ..WordSettings::default()
+            };
+            for (name, setting) in [
+                ("allowHyphenationAtTrackBottom", allow),
+                ("useWord2013TrackBottomHyphenation", move_line),
+            ] {
+                if let Some(value) = setting {
+                    settings.compatibility.insert(name.into(), value);
+                }
+            }
+            model.set_word_settings(settings)?;
+            paragraph(&mut model, "B", paper)?;
+            let text = if columns { "A A\u{ad}AA" } else { "A AAA" };
+            let id = model.insert(Object::Paragraph(text.into()))?;
+            let mut opts = options();
+            if !columns {
+                opts.hyphens.insert(id, vec![3]);
+            }
+            let output = paginate(&Document::new(model)?.snapshot()?, &mut fonts(), &opts)?;
+            assert_eq!(output.len(), if columns { 1 } else { 2 });
+            let end = if columns && expected == 3 {
+                5
+            } else {
+                expected
+            };
+            let last = output[0]
+                .lines
+                .iter()
+                .find(|l| l.object == id && l.x == MARGIN);
+            assert_eq!(last.map_or(0, |l| l.line.bytes.end), end);
+            assert_eq!(last.is_some_and(|l| l.line.hyphenated), expected == 3);
+            let next = output
+                .last()
+                .unwrap()
+                .lines
+                .iter()
+                .find(|l| !columns || l.x > MARGIN)
+                .unwrap();
+            assert_eq!(next.source.as_ref().unwrap().start, end);
+            assert_eq!(next.baseline, MARGIN + ASCENT);
+            assert_eq!(printed(&output, id), text);
+            mapping(&output, id, text);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn malformed_hyphen_points_fail_before_any_page_is_exposed() -> Result<()> {
+    let mut model = word(&[])?;
+    let id = paragraph(&mut model, "Ae\u{301}中 CD", section(2, 2400))?;
+    let snap = Document::new(model)?.snapshot()?;
+    let mut opts = options();
+    for (stops, expected) in [
+        (vec![0], 0),
+        (vec![2], 2),
+        (vec![5], 5),
+        (vec![7], 7),
+        (vec![1, 1], 1),
+        (vec![4, 1], 1),
+        (vec![10], 10),
+        (vec![usize::MAX], usize::MAX),
+    ] {
+        opts.hyphens.insert(id, stops);
+        let result = paginate(&snap, &mut fonts(), &opts);
+        assert!(
+            matches!(result, Err(PaginationError::InvalidHyphen {object, byte}) if object == id && byte == expected)
+        );
+    }
+    Ok(())
+}

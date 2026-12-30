@@ -3,7 +3,11 @@ use std::ops::Range;
 use unicode_linebreak::{BreakClass, break_property, linebreaks};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::LayoutError;
+use crate::{LayoutError, Paragraph, TabAlignment, TabLeader};
+
+mod spacing;
+mod tabs;
+pub(crate) use spacing::{EastAsian, Hints, justify, western};
 
 #[cfg(test)]
 mod tests;
@@ -21,6 +25,10 @@ pub(crate) struct Line {
     pub units: Range<usize>,
     pub advances: Vec<i64>,
     pub hyphenated: bool,
+    pub hanging: i64,
+    pub leaders: Vec<(usize, TabLeader)>,
+    last_tab: TabAlignment,
+    pub insets: Vec<i64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -44,6 +52,10 @@ enum Width {
 struct Rule {
     width: Width,
     edge: Edge,
+    automatic: bool,
+    gap: i64,
+    shrink: [i64; 2],
+    hanging: bool,
 }
 
 fn class(ch: char) -> BreakClass {
@@ -67,7 +79,10 @@ fn width(ch: char) -> Width {
     } else if property == Space {
         Width::Space
     } else if matches!(ch, '\u{3000}'..='\u{303f}' | '\u{fe10}'..='\u{fe48}' | '\u{ff01}'..='\u{ff60}')
-        && matches!(property, OpenPunctuation | ClosePunctuation)
+        && (matches!(
+            property,
+            OpenPunctuation | ClosePunctuation | BreakClass::Exclamation
+        ) || matches!(ch, '：' | '；' | '・'))
     {
         Width::Punctuation
     } else {
@@ -75,7 +90,14 @@ fn width(ch: char) -> Width {
     }
 }
 
-fn edge(cluster: &str, ch: char, next: Option<char>, allowed: bool, hyphen: bool) -> Edge {
+fn edge(
+    cluster: &str,
+    ch: char,
+    next: Option<char>,
+    allowed: bool,
+    hyphen: bool,
+    p: &Paragraph,
+) -> Edge {
     use BreakClass::{
         After, BeforeAndAfter, CloseParenthesis, ClosePunctuation, ConditionalJapaneseStarter,
         Exclamation, Hyphen, InfixSeparator, Inseparable, NonBreakingGlue, NonStarter,
@@ -91,43 +113,53 @@ fn edge(cluster: &str, ch: char, next: Option<char>, allowed: bool, hyphen: bool
     let right = class(next);
     // Emergency wrapping must still honor glue, joiners and strict line-edge prohibitions.
     if hard(next)
-        || matches!(left, WordJoiner | NonBreakingGlue | OpenPunctuation)
-        || matches!(ch, '‘' | '“')
+        || matches!(left, WordJoiner | NonBreakingGlue)
+        || matches!(right, WordJoiner | NonBreakingGlue | Space | ZeroWidthSpace)
         || cluster.ends_with('\u{200d}')
+        || ((right == After || right == Hyphen) && next != '\t')
+        || (left == BeforeAndAfter && right == BeforeAndAfter)
+    {
+        return Edge::Locked;
+    }
+    let restricted = left == OpenPunctuation
+        || matches!(ch, '‘' | '“')
         || matches!(
             right,
-            WordJoiner
-                | NonBreakingGlue
-                | ClosePunctuation
+            ClosePunctuation
                 | CloseParenthesis
                 | Exclamation
                 | NonStarter
                 | ConditionalJapaneseStarter
                 | Inseparable
                 | InfixSeparator
-                | Hyphen
-                | Space
-                | ZeroWidthSpace
         )
-        || matches!(next, '’' | '”')
-        || (right == After && next != '\t')
-        || (left == BeforeAndAfter && right == BeforeAndAfter)
-    {
+        || matches!(next, '’' | '”');
+    if restricted && (p.kinsoku || (ch.is_ascii() && next.is_ascii())) {
         Edge::Locked
+    } else if restricted {
+        Edge::Allowed
     } else if ch == '\u{ad}' {
         Edge::Hyphen
     } else if allowed {
         Edge::Allowed
     } else if hyphen && !ch.is_whitespace() && !next.is_whitespace() {
         Edge::Hyphen
-    } else {
+    } else if p.word_wrap {
         Edge::Emergency
+    } else {
+        Edge::Locked
     }
 }
 
-fn rules(text: &str, units: &[Unit], hyphens: &[usize]) -> Result<Vec<Rule>, LayoutError> {
+fn rules(
+    text: &str,
+    units: &[Unit],
+    p: &Paragraph,
+    hints: &[Hints],
+) -> Result<Vec<Rule>, LayoutError> {
     let mut unicode = linebreaks(text).peekable();
-    let mut points = hyphens.iter().copied().peekable();
+    let mut points = p.hyphens.iter().copied().peekable();
+    let mut previous = None;
     let mut rules = Vec::new();
     rules
         .try_reserve_exact(units.len())
@@ -157,13 +189,29 @@ fn rules(text: &str, units: &[Unit], hyphens: &[usize]) -> Result<Vec<Rule>, Lay
         while let Some((byte, _)) = unicode.next_if(|&(byte, _)| byte <= end) {
             allowed = byte == end;
         }
+        let hint = hints.get(rules.len()).copied().unwrap_or_default();
+        let width = if single && !unit.ruby {
+            width(ch)
+        } else {
+            Width::Fixed
+        };
+        let first = text[start..end]
+            .chars()
+            .next()
+            .ok_or(LayoutError::InvalidRange)?;
+        let gap = previous.map_or(0, |left| spacing::gap(left, (first, hint), p));
+        previous = Some((ch, hint));
         rules.push(Rule {
-            width: if single && !unit.ruby {
-                width(ch)
+            width,
+            edge: edge(cluster, ch, text[end..].chars().next(), allowed, hyphen, p),
+            automatic: hyphen && ch != '\u{ad}',
+            gap,
+            shrink: if single && !unit.ruby {
+                spacing::shrink(ch, hint, width, unit.advance)
             } else {
-                Width::Fixed
+                [0; 2]
             },
-            edge: edge(cluster, ch, text[end..].chars().next(), allowed, hyphen),
+            hanging: p.hanging && single && !unit.ruby && hint.language.hang(ch),
         });
         start = end;
     }
@@ -173,134 +221,247 @@ fn rules(text: &str, units: &[Unit], hyphens: &[usize]) -> Result<Vec<Rule>, Lay
     Ok(rules)
 }
 
-fn advance(width: Width, measured: i64, x: i128, stops: &[i64], tab: i64, compress: bool) -> i64 {
-    match width {
-        Width::Zero => 0,
-        Width::Tab => {
-            let index = stops.partition_point(|&stop| i128::from(stop) <= x);
-            if let Some(&stop) = stops.get(index) {
-                stop - x as i64
-            } else {
-                tab - (x % i128::from(tab)) as i64
+struct Plan<'a> {
+    text: &'a str,
+    units: &'a [Unit],
+    rules: &'a [Rule],
+    paragraph: &'a Paragraph,
+}
+
+impl Plan<'_> {
+    fn shrink(&self, index: usize, first: usize, squeeze: bool) -> i64 {
+        let rule = &self.rules[index];
+        let p = self.paragraph;
+        if rule.width == Width::Punctuation {
+            if !(index == first && p.top_line_punct || squeeze && p.compress) {
+                return 0;
             }
+        } else if !(squeeze && p.compress_kana) {
+            return 0;
         }
-        Width::Punctuation if compress => measured - measured / 2,
-        _ => measured,
+        rule.shrink.iter().sum()
     }
-}
 
-fn line_end(
-    start: usize,
-    units: &[Unit],
-    rules: &[Rule],
-    limit: i128,
-    stops: &[i64],
-    tab: i64,
-    compress: bool,
-) -> usize {
-    let mut preferred = None;
-    let mut emergency = None;
-    let mut first = None;
-    let mut x = 0;
-    let mut ink = 0;
-    for i in start..units.len() {
-        let rule = &rules[i];
-        let unit = &units[i];
-        x += i128::from(advance(rule.width, unit.advance, x, stops, tab, compress));
-        // Ordinary trailing spaces retain their measured caret positions outside the margin.
-        if !matches!(rule.width, Width::Space | Width::Zero) {
-            ink = x;
-        }
-        if ink > limit
-            && let Some(end) = preferred.or(emergency).or(first)
-        {
-            return end;
-        }
-        if rule.edge == Edge::Required {
-            return i + 1;
-        }
-        if rule.edge == Edge::Locked || x == 0 {
-            continue;
-        }
-        // An oversized indivisible group consumes at least one unit, even at a zero margin.
-        if ink > limit {
-            return i + 1;
-        }
-        first.get_or_insert(i + 1);
-        match rule.edge {
-            Edge::Emergency => emergency = Some(i + 1),
-            Edge::Hyphen if x + i128::from(unit.hyphen) > limit => {}
-            _ => preferred = Some(i + 1),
-        }
+    fn amount(&self, index: usize, x: i128, shrink: i64) -> Result<tabs::Advance, LayoutError> {
+        let width = match self.rules[index].width {
+            Width::Tab => {
+                return tabs::Field {
+                    text: self.text,
+                    units: &self.units[index + 1..],
+                    rules: &self.rules[index + 1..],
+                }
+                .next(x, self.paragraph);
+            }
+            Width::Zero => 0,
+            _ => self.units[index].advance - shrink,
+        };
+        Ok(tabs::Advance {
+            width,
+            ..tabs::Advance::default()
+        })
     }
-    units.len()
-}
 
-fn measure(
-    units: &[Unit],
-    rules: &[Rule],
-    limit: i128,
-    stops: &[i64],
-    tab: i64,
-    compress: bool,
-    hyphenated: bool,
-) -> Result<Vec<i64>, LayoutError> {
-    let mut advances = Vec::new();
-    advances
-        .try_reserve_exact(units.len())
-        .map_err(|_| LayoutError::ResourceLimit)?;
-    for squeeze in [false, true] {
-        advances.clear();
+    fn line_end(&self, start: usize) -> Result<usize, LayoutError> {
+        let limit = i128::from(self.paragraph.limit);
+        let mut preferred = None;
+        let mut emergency = None;
+        let mut word_end = 0;
         let mut x = 0;
         let mut ink = 0;
-        for (unit, rule) in units.iter().zip(rules) {
-            let amount = advance(rule.width, unit.advance, x, stops, tab, squeeze);
-            advances.push(amount);
+        for i in start..self.units.len() {
+            let rule = &self.rules[i];
+            if i > start {
+                x += i128::from(rule.gap);
+            }
+            let amount = self.amount(i, x, self.shrink(i, start, true))?.width;
+            let hangs = rule.hanging && i != start && x <= limit;
             x += i128::from(amount);
+            // Ordinary trailing spaces retain their measured caret positions outside the margin.
             if !matches!(rule.width, Width::Space | Width::Zero) {
-                ink = x;
+                ink = if hangs { x.min(limit) } else { x };
+            }
+            if ink > limit
+                && let Some(end) = preferred.or(emergency)
+            {
+                return Ok(end);
+            }
+            if rule.edge == Edge::Required {
+                return Ok(i + 1);
+            }
+            if rule.edge == Edge::Locked || x == 0 {
+                continue;
+            }
+            // A discretionary break is never an emergency fallback if its mark cannot fit.
+            if rule.edge == Edge::Hyphen
+                && ((start == 0 && self.paragraph.no_hyphen_on_first_line)
+                    || x + i128::from(self.units[i].hyphen) > limit
+                    || (rule.automatic
+                        && self
+                            .paragraph
+                            .hyphenation_zone
+                            .is_some_and(|zone| limit - word_end <= i128::from(zone))))
+            {
+                continue;
+            }
+            if rule.edge == Edge::Allowed {
+                word_end = ink;
+            }
+            if ink > limit {
+                return Ok(i + 1);
+            }
+            if rule.edge == Edge::Emergency {
+                emergency = Some(i + 1);
+            } else {
+                preferred = Some(i + 1);
             }
         }
-        if hyphenated {
-            let cost = units[units.len() - 1].hyphen;
-            x += i128::from(cost);
-            ink = x;
-        }
-        if !squeeze && compress && ink > limit {
-            continue;
-        }
-        if x > i128::from(i64::MAX) {
-            return Err(LayoutError::ResourceLimit);
-        }
-        if hyphenated {
-            let last = units.len() - 1;
-            advances[last] += units[last].hyphen;
-        }
-        if !squeeze {
-            break;
-        }
-        // Restore as much natural spacing as possible without shifting a selected tab stop.
-        let mut spare = (limit - ink).max(0).min(i128::from(i64::MAX) - x) as i64;
-        let mut next_tab = None;
-        for i in (0..units.len()).rev() {
-            if rules[i].width == Width::Tab {
-                spare = advances[i] - 1;
-                next_tab = Some(i);
-            } else if rules[i].width == Width::Punctuation {
-                let restore = spare.min(units[i].advance / 2);
-                advances[i] += restore;
-                spare -= restore;
-                if let Some(tab_index) = next_tab {
-                    advances[tab_index] -= restore;
+        Ok(self.units.len())
+    }
+
+    fn measure(&self, range: Range<usize>) -> Result<Line, LayoutError> {
+        let p = self.paragraph;
+        let limit = i128::from(p.limit);
+        let last = range.end - 1;
+        let mut line = Line {
+            hyphenated: self.rules[last].edge == Edge::Hyphen,
+            units: range.clone(),
+            advances: Vec::new(),
+            leaders: Vec::new(),
+            last_tab: TabAlignment::Start,
+            hanging: 0,
+            insets: Vec::new(),
+        };
+        line.advances
+            .try_reserve_exact(range.len())
+            .map_err(|_| LayoutError::ResourceLimit)?;
+        line.insets
+            .try_reserve_exact(range.len())
+            .map_err(|_| LayoutError::ResourceLimit)?;
+        for squeeze in [false, true] {
+            line.advances.clear();
+            line.leaders.clear();
+            line.insets.clear();
+            let mut x = 0;
+            let mut ink = 0;
+            let mut hanging = 0;
+            for (j, i) in range.clone().enumerate() {
+                let rule = &self.rules[i];
+                if j > 0 {
+                    let previous = &mut line.advances[j - 1];
+                    *previous = previous
+                        .checked_add(rule.gap)
+                        .ok_or(LayoutError::ResourceLimit)?;
+                    x += i128::from(rule.gap);
+                }
+                let shrink = self.shrink(i, range.start, squeeze);
+                let tabs::Advance {
+                    width: amount,
+                    leader,
+                    alignment,
+                } = self.amount(i, x, shrink)?;
+                if rule.width == Width::Tab {
+                    line.last_tab = alignment;
+                }
+                if leader != TabLeader::None && amount > 0 {
+                    line.leaders.push((j, leader));
+                }
+                line.advances.push(amount);
+                line.insets.push(shrink);
+                let hangs = rule.hanging && j != 0 && x <= limit;
+                x += i128::from(amount);
+                if !matches!(rule.width, Width::Space | Width::Zero) {
+                    hanging = if hangs { (x - limit).max(0) } else { 0 };
+                    ink = x - hanging;
                 }
             }
+            if line.hyphenated {
+                x += i128::from(self.units[last].hyphen);
+                ink = x;
+                hanging = 0;
+            }
+            if !squeeze && (p.compress || p.compress_kana) && ink > limit {
+                continue;
+            }
+            if x > i128::from(i64::MAX) {
+                return Err(LayoutError::ResourceLimit);
+            }
+            line.hanging = hanging as i64;
+            if line.hyphenated {
+                line.advances[range.len() - 1] += self.units[last].hyphen;
+            }
+            // Restore as much natural space as the selected tab positions and line edge permit.
+            let mut spare = (limit - ink).max(0).min(i128::from(i64::MAX) - x) as i64;
+            let mut next_tab = None;
+            for (j, i) in range.clone().enumerate().rev() {
+                let rule = &self.rules[i];
+                if rule.width == Width::Tab {
+                    spare = (line.advances[j] - 1).max(0);
+                    next_tab = Some(j);
+                } else if line.insets[j] > 0 {
+                    let restore = spare.min(line.insets[j] - self.shrink(i, range.start, false));
+                    line.advances[j] += restore;
+                    line.insets[j] -= restore;
+                    spare -= restore;
+                    if let Some(tab) = next_tab {
+                        line.advances[tab] -= restore;
+                    }
+                    let [before, after] = rule.shrink;
+                    line.insets[j] = (i128::from(line.insets[j]) * i128::from(before)
+                        / i128::from(before + after)) as i64;
+                }
+            }
+            break;
         }
-        break;
+        Ok(line)
     }
-    Ok(advances)
 }
 
-pub(crate) fn lines(
+pub(crate) fn plan(
+    text: &str,
+    units: &[Unit],
+    paragraph: &Paragraph,
+    hints: &[Hints],
+) -> Result<Vec<Line>, LayoutError> {
+    if paragraph.limit < 0 {
+        return Err(LayoutError::InvalidMetric);
+    }
+    tabs::validate(paragraph)?;
+    let rules = rules(text, units, paragraph, hints)?;
+    let plan = Plan {
+        text,
+        units,
+        rules: &rules,
+        paragraph,
+    };
+    let mut result = Vec::new();
+    let mut start = 0;
+    while start < units.len() {
+        result
+            .try_reserve(1)
+            .map_err(|_| LayoutError::ResourceLimit)?;
+        let end = plan.line_end(start)?;
+        result.push(plan.measure(start..end)?);
+        start = end;
+    }
+    if text.is_empty() || text.ends_with(hard) {
+        result
+            .try_reserve(1)
+            .map_err(|_| LayoutError::ResourceLimit)?;
+        result.push(Line {
+            units: start..start,
+            advances: Vec::new(),
+            insets: Vec::new(),
+            leaders: Vec::new(),
+            last_tab: TabAlignment::Start,
+            hanging: 0,
+            hyphenated: false,
+        });
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+fn lines(
     text: &str,
     units: &[Unit],
     limit: i64,
@@ -309,48 +470,10 @@ pub(crate) fn lines(
     hyphens: &[usize],
     compress: bool,
 ) -> Result<Vec<Line>, LayoutError> {
-    if limit < 0
-        || tab <= 0
-        || stops.first().is_some_and(|&stop| stop <= 0)
-        || stops.windows(2).any(|pair| pair[0] >= pair[1])
-    {
-        return Err(LayoutError::InvalidMetric);
-    }
-    let rules = rules(text, units, hyphens)?;
-    let limit = i128::from(limit);
-    let mut result = Vec::new();
-    let mut start = 0;
-    while start < units.len() {
-        result
-            .try_reserve(1)
-            .map_err(|_| LayoutError::ResourceLimit)?;
-        let end = line_end(start, units, &rules, limit, stops, tab, compress);
-        let hyphenated = rules[end - 1].edge == Edge::Hyphen;
-        let advances = measure(
-            &units[start..end],
-            &rules[start..end],
-            limit,
-            stops,
-            tab,
-            compress,
-            hyphenated,
-        )?;
-        result.push(Line {
-            units: start..end,
-            advances,
-            hyphenated,
-        });
-        start = end;
-    }
-    if text.is_empty() || text.chars().next_back().is_some_and(hard) {
-        result
-            .try_reserve(1)
-            .map_err(|_| LayoutError::ResourceLimit)?;
-        result.push(Line {
-            units: start..start,
-            advances: Vec::new(),
-            hyphenated: false,
-        });
-    }
-    Ok(result)
+    let mut p = Paragraph::new(limit, 1);
+    p.tabs = stops.to_vec();
+    p.tab_interval = tab;
+    p.hyphens = hyphens.to_vec();
+    p.compress = compress;
+    plan(text, units, &p, &[])
 }

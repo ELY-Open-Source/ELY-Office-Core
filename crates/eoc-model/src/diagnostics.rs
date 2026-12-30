@@ -8,13 +8,14 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
     Capability, CellAddress, CellRange, EditTarget, Format, Model, ModelError, Object, ObjectId,
-    Shape, Snapshot, TextFormat,
+    Shape, Snapshot, TextFormat, Theme, ThemeFont,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum DiagnosticKind {
     MissingGlyph,
     MissingFont,
+    UnknownLayoutOption,
     BrokenLink,
     ProtectedStructure,
     ProtectedRegion,
@@ -64,6 +65,7 @@ impl Location {
 pub enum Impact {
     GlyphUnavailable,
     FontUnavailable,
+    LayoutMayDiffer,
     TargetUnavailable,
     EditingLocked,
     OriginalRequired,
@@ -101,6 +103,7 @@ impl Diagnostic {
         let (impact, level) = match kind {
             MissingGlyph => (Impact::GlyphUnavailable, Editable),
             MissingFont => (Impact::FontUnavailable, Editable),
+            UnknownLayoutOption => (Impact::LayoutMayDiffer, Editable),
             BrokenLink => (Impact::TargetUnavailable, Editable),
             ProtectedRegion | ProtectedStructure => (Impact::EditingLocked, ReadOnly),
             UnsupportedObject => (Impact::OriginalRequired, Preserve),
@@ -280,6 +283,8 @@ pub(super) type FontKey = (ObjectId, Option<(u32, u32)>);
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct WordFonts {
+    /// Live Latin theme bindings in ascii, hAnsi, eastAsia and cs order.
+    pub theme_slots: [Option<ThemeFont>; 4],
     pub ascii: Option<Arc<str>>,
     pub ansi: Option<Arc<str>>,
     pub asian: Option<Arc<str>>,
@@ -292,21 +297,26 @@ pub struct WordFonts {
 }
 
 impl WordFonts {
-    fn family(&self, c: char) -> Option<&str> {
+    fn family<'a>(&'a self, c: char, theme: Option<&'a Theme>) -> Option<&'a str> {
+        let face = |at: usize, raw: &'a Option<Arc<str>>| {
+            self.theme_slots[at]
+                .and_then(|slot| theme.map(|t| t.font(slot)))
+                .or(raw.as_deref())
+        };
+        let ascii = face(0, &self.ascii);
+        let ansi = face(1, &self.ansi);
+        let asian = face(2, &self.asian);
         if c.is_control() {
             return None;
         }
         if self.cs || self.rtl {
-            return self.complex.as_deref();
+            return face(3, &self.complex);
         }
-        if self.asian.as_deref() == Some("Times New Roman")
-            && self.ascii.is_some()
-            && self.ascii == self.ansi
-        {
-            return self.ascii.as_deref();
+        if asian == Some("Times New Roman") && ascii.is_some() && ascii == ansi {
+            return ascii;
         }
         match c as u32 {
-            0..=0x7f | 0x590..=0x7bf | 0xfb1d..=0xfdff | 0xfe70..=0xfefe => self.ascii.as_deref(),
+            0..=0x7f | 0x590..=0x7bf | 0xfb1d..=0xfdff | 0xfe70..=0xfefe => ascii,
             0x1100..=0x11ff
             | 0x2f00..=0x2fdf
             | 0x2ff0..=0x319f
@@ -317,7 +327,7 @@ impl WordFonts {
             | 0xf900..=0xfaff
             | 0xfe30..=0xfe6f
             | 0xff00..=0xffef
-            | 0x10000.. => self.asian.as_deref(),
+            | 0x10000.. => asian,
             0xa1
             | 0xa4
             | 0xa7..=0xa8
@@ -335,7 +345,7 @@ impl WordFonts {
             | 0xfb00..=0xfb1c
                 if self.hint_asian =>
             {
-                self.asian.as_deref()
+                asian
             }
             0xe0..=0xe1
             | 0xe8..=0xea
@@ -347,10 +357,9 @@ impl WordFonts {
             | 0x1e00..=0x1eff
                 if self.hint_asian && self.chinese =>
             {
-                self.asian.as_deref()
+                asian
             }
-            0x100..=0x2af if self.hint_asian => None,
-            _ => self.ansi.as_deref(),
+            _ => ansi,
         }
     }
 }
@@ -579,6 +588,7 @@ fn check_font(
 
 // Both callers visit ascending byte offsets. Diagnostics visit scalars and layout visits graphemes.
 fn run_at<'a>(
+    theme: Option<&'a Theme>,
     inherited: Option<&'a str>,
     runs: Option<&'a Vector<FontRun>>,
     formats: &'a [TextFormat],
@@ -607,9 +617,9 @@ fn run_at<'a>(
                 .or_else(|| match &run.source {
                     FontSource::Single(name) => Some(name.as_ref()),
                     FontSource::Word(faces) if faces.inherit_missing => {
-                        faces.family(ch).or(styled).or(inherited)
+                        faces.family(ch, theme).or(styled).or(inherited)
                     }
-                    FontSource::Word(faces) => faces.family(ch),
+                    FontSource::Word(faces) => faces.family(ch, theme),
                 })
         } else {
             styled.or(inherited)
@@ -619,17 +629,10 @@ fn run_at<'a>(
 }
 
 fn effective(inherited: &Format, direct: &Format, family: Option<&str>) -> Format {
-    Format {
-        font_family: family.map(str::to_owned),
-        font_size_hundredths_pt: direct
-            .font_size_hundredths_pt
-            .or(inherited.font_size_hundredths_pt),
-        bold: direct.bold.or(inherited.bold),
-        italic: direct.italic.or(inherited.italic),
-        color_rgb: direct.color_rgb.or(inherited.color_rgb),
-        script: direct.script.or(inherited.script),
-        highlight_rgb: direct.highlight_rgb.or(inherited.highlight_rgb),
-    }
+    let mut format = inherited.clone();
+    format.overlay(direct);
+    format.font_family = family.map(str::to_owned);
+    format
 }
 
 impl Model {
@@ -645,7 +648,7 @@ impl Model {
             .style
             .map(|s| self.resolve_style(s))
             .transpose()?
-            .unwrap_or_default();
+            .unwrap_or_else(|| self.word_settings().default_format.clone());
         let styled = self.styled_formats(id)?;
         let (cell, formats) = match target {
             EditTarget::Object(_) => (None, styled.as_ref()),
@@ -653,6 +656,12 @@ impl Model {
                 let Object::Table(table) = entry.object.as_ref() else {
                     return Err(ModelError::InvalidCell(address));
                 };
+                if let Some(layout) = table
+                    .document_layout()
+                    .and_then(|layout| layout.cells.get(&(address.row, address.column)))
+                {
+                    inherited.overlay(&layout.format);
+                }
                 if let Some(style) = table
                     .cell(address.row, address.column)
                     .and_then(|c| c.style)
@@ -680,6 +689,7 @@ impl Model {
             return Ok(result);
         }
         let mut resolve = run_at(
+            self.theme(),
             inherited.font_family.as_deref(),
             runs,
             formats,
@@ -724,7 +734,7 @@ fn check_runs<'a>(
     issues: &mut Vec<Diagnostic>,
     fonts: &BTreeMap<String, BTreeSet<char>>,
     text: &str,
-    inherited: Option<&'a str>,
+    (inherited, theme): (Option<&'a str>, Option<&'a Theme>),
     runs: Option<&'a Vector<FontRun>>,
     (formats, explicit): (&'a [TextFormat], &'a [TextFormat]),
     locate: impl Fn(Range<usize>, Arc<str>) -> Location,
@@ -744,7 +754,7 @@ fn check_runs<'a>(
     if runs.is_none() && !formats.iter().any(|f| f.format.font_family.is_some()) {
         switch(0, inherited);
     } else {
-        let mut resolve = run_at(inherited, runs, formats, explicit);
+        let mut resolve = run_at(theme, inherited, runs, formats, explicit);
         for (at, ch) in text.char_indices() {
             switch(at, resolve(at, ch).0);
         }
@@ -765,7 +775,8 @@ impl Snapshot {
                 .style
                 .map(|s| model.resolve_style(s))
                 .transpose()?
-                .and_then(|s| s.font_family);
+                .and_then(|s| s.font_family)
+                .or_else(|| model.word_settings().default_format.font_family.clone());
             if let Some(s) = text(&entry.object) {
                 let locate = |bytes, family| Location::Text {
                     object: id,
@@ -776,7 +787,7 @@ impl Snapshot {
                     &mut issues,
                     fonts,
                     s,
-                    inherited.as_deref(),
+                    (inherited.as_deref(), model.theme()),
                     model.fonts.get(&(id, None)),
                     (&model.styled_formats(id)?, model.text_formats(id)?),
                     locate,
@@ -797,7 +808,18 @@ impl Snapshot {
                         &mut issues,
                         fonts,
                         &cell.text,
-                        explicit.as_deref().or(inherited.as_deref()),
+                        (
+                            explicit
+                                .as_deref()
+                                .or_else(|| {
+                                    table
+                                        .document_layout()
+                                        .and_then(|l| l.cells.get(&(row, column)))
+                                        .and_then(|l| l.format.font_family.as_deref())
+                                })
+                                .or(inherited.as_deref()),
+                            model.theme(),
+                        ),
                         model.fonts.get(&(id, Some((row, column)))),
                         (&[], &[]),
                         |bytes, family| Location::CellText {

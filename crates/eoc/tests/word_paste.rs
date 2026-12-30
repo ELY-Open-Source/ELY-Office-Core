@@ -110,6 +110,9 @@ fn list(instance: &str, level: u8, restart: Option<u32>) -> Numbering {
         instance: instance.into(),
         levels: Arc::from([
             ListLevel {
+                tab: None,
+                alignment: None,
+                format: Default::default(),
                 marker: Marker::Number(NumberFormat::Decimal),
                 pattern: "%1.".into(),
                 start: 1,
@@ -119,6 +122,9 @@ fn list(instance: &str, level: u8, restart: Option<u32>) -> Numbering {
                 first_line: -360,
             },
             ListLevel {
+                tab: None,
+                alignment: None,
+                format: Default::default(),
                 marker: Marker::Number(NumberFormat::LowerLetter),
                 pattern: "%1.%2)".into(),
                 start: 1,

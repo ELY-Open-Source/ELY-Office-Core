@@ -129,6 +129,7 @@ impl Output {
             script: chars.script,
             bold: chars.bold,
             italic: chars.italic,
+            ..Format::default()
         };
         if format != Format::default() {
             self.runs.try_reserve(1).map_err(|_| Error::Limit)?;

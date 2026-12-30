@@ -21,11 +21,14 @@ impl Pager<'_> {
             lines: Vec::new(),
             rects: Vec::new(),
             images: Vec::new(),
+            equations: Vec::new(),
+            marker_printer_fallbacks: Vec::new(),
         });
         self.owners.push(self.owner);
         self.column = 0;
         self.y = self.vertical().start;
         self.pictures.clear();
+        self.previous = None;
         let body = self.vertical();
         for i in 0..self.layout.separators.len() {
             self.rect(
@@ -46,6 +49,7 @@ impl Pager<'_> {
         if self.column + 1 == self.layout.columns.len() {
             self.new_page()
         } else {
+            self.previous = None;
             self.column += 1;
             self.y = self.vertical().start;
             Ok(())
@@ -231,12 +235,14 @@ impl Pager<'_> {
                     continue;
                 }
                 self.charge(value.len())?;
-                let content = Content::plain(owner, &value);
-                let h = content.height(&self.options.default_style)?;
-                let lines = self.shape(&content, 0, 0, x.end - x.start, h, &[])?;
-                let total = h
-                    .checked_mul(lines.len() as i64)
-                    .ok_or(PaginationError::ResourceLimit)?;
+                let mut content = Content::plain(owner, &value);
+                self.character_grid(&mut content, section)?;
+                let (lines, total) = self.fixed_lines(
+                    &content,
+                    x.end - x.start,
+                    Alignment::Start,
+                    super::spacing::line_pitch(section),
+                )?;
                 let mut y = if header {
                     let top = emu(section.page.header);
                     if top + total > emu(paper.body_y.start) {
@@ -251,6 +257,7 @@ impl Pager<'_> {
                     top
                 };
                 for line in lines {
+                    let h = line.line.thickness;
                     self.emit(index, &content, line, x.clone(), y, Alignment::Start)?;
                     y += h;
                 }

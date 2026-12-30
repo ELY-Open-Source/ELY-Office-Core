@@ -31,7 +31,7 @@ fn direct(pr: Node<'_, '_>, w: &str, allow_change: bool) -> Result<Format> {
     if pr.attributes().len() != 0 {
         return Err(Error::Unsupported);
     }
-    let format = properties::read_format(pr, w);
+    let format = properties::read_format(pr, w)?;
     let mut names = BTreeSet::new();
     for n in pr.children().filter(|n| !whitespace(*n)) {
         let key = n.tag_name().name();
@@ -230,7 +230,7 @@ fn contents(
             push_format(
                 &mut formats,
                 start..text.len(),
-                properties::read_format(pr, w),
+                properties::read_format(pr, w)?,
                 budget,
             )?;
         }
@@ -389,7 +389,7 @@ pub(super) fn read(
                 push_format(
                     &mut previous,
                     0..bytes.len(),
-                    properties::read_format(prior, w),
+                    properties::read_format(prior, w)?,
                     budget,
                 )?;
                 RevisionKind::Formatting { previous }

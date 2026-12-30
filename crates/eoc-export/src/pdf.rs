@@ -1,4 +1,5 @@
 //! ISO 32000-1:2008. Output consumes the selected, already positioned print instructions.
+mod equation;
 mod font;
 mod image;
 mod navigation;
@@ -181,6 +182,20 @@ impl Page {
             };
         }
         self.begin(out, tags, "P", "")?;
+        if item.clip {
+            let (bottom, top) = self.line_band(item)?;
+            if bottom < 0 || top > self.height {
+                return Err(invalid);
+            }
+            // Clip vertically across the entire line, including overhangs between styled runs.
+            writeln!(
+                self.content,
+                "q\n0 {} {} {} re W n",
+                pt(bottom),
+                pt(source.width),
+                pt(line.thickness)
+            )?;
+        }
         self.content.push_str(&color(item.color));
         let rtl = line.clusters.iter().any(|c| c.rtl);
         if rtl {
@@ -210,7 +225,7 @@ impl Page {
                 return Err(invalid);
             }
             let text = item.text.get(cluster.bytes.clone()).ok_or(invalid)?;
-            let code = subsets.code(out, cluster, text)?;
+            let code = subsets.code(out, cluster, text, &item.issues)?;
             if current != Some(code.font) {
                 self.fonts.insert(code.font);
                 writeln!(self.content, "/F{} 1 Tf", code.font)?;
@@ -233,8 +248,22 @@ impl Page {
         if rtl {
             self.content.push_str("EMC\n");
         }
+        if item.clip {
+            self.content.push_str("Q\n");
+        }
         self.content.push_str("EMC\n");
         Ok(())
+    }
+
+    fn line_band(&self, item: &PrintedLine) -> Result<(i64, i64)> {
+        let invalid = PdfError::InvalidText(item.object);
+        let top = self
+            .height
+            .checked_sub(item.baseline)
+            .and_then(|y| y.checked_add(item.line.ascent))
+            .ok_or(invalid)?;
+        let bottom = top.checked_sub(item.line.thickness).ok_or(invalid)?;
+        Ok((bottom, top))
     }
 
     fn write(self, out: &mut Writer<'_>, tags: &mut Tags, parent: Id, width: i64) -> Result<()> {
@@ -278,6 +307,7 @@ pub(super) fn encode(
     let mut subsets = Subsets::new(fonts);
     let mut tags = Tags::new(&mut out)?;
     let mut navigation = Navigation::new(snapshot.model());
+    let order = equation::order(&mut out, snapshot.model(), pages)?;
     let mut kids = String::new();
     for &source in pages {
         out.check()?;
@@ -290,10 +320,33 @@ pub(super) fn encode(
             out.check()?;
             page.rectangle(source, rect)?;
         }
+        let mut equations = source.equations.iter().peekable();
         for line in &source.lines {
             out.check()?;
+            while let Some(item) =
+                equations.next_if(|item| order.get(&item.object) < order.get(&line.object))
+            {
+                page.equation(
+                    &mut out,
+                    &mut tags,
+                    &mut subsets,
+                    source,
+                    item,
+                    snapshot.model(),
+                )?;
+            }
             page.text(&mut out, &mut tags, &mut subsets, source, line)?;
             navigation.line(&mut out, &mut tags, &mut page, line)?;
+        }
+        for item in equations {
+            page.equation(
+                &mut out,
+                &mut tags,
+                &mut subsets,
+                source,
+                item,
+                snapshot.model(),
+            )?;
         }
         for image in source.images.iter().filter(|p| !p.behind) {
             page.image(&mut out, &mut tags, snapshot, fonts, source, image)?;

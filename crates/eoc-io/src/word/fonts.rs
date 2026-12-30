@@ -3,7 +3,10 @@ use std::collections::BTreeMap;
 use eoc_model::{Model, ObjectId, WordFonts};
 use roxmltree::Node;
 
-use super::Segment;
+use super::{
+    Segment,
+    theme::{Faces, ThemeFace},
+};
 use crate::xml::{children, parent};
 use crate::{Error, Result};
 
@@ -12,7 +15,8 @@ fn child<'a, 'i>(node: Node<'a, 'i>, w: &str, name: &str) -> Option<Node<'a, 'i>
 }
 
 fn declared(faces: &WordFonts) -> bool {
-    faces.ascii.is_some()
+    faces.theme_slots.iter().any(Option::is_some)
+        || faces.ascii.is_some()
         || faces.ansi.is_some()
         || faces.asian.is_some()
         || faces.complex.is_some()
@@ -24,29 +28,54 @@ enum Layer {
     Direct,
 }
 
-fn apply_properties(faces: &mut WordFonts, properties: Node<'_, '_>, w: &str, layer: Layer) {
+fn apply_properties(
+    themes: &Faces,
+    faces: &mut WordFonts,
+    properties: Node<'_, '_>,
+    w: &str,
+    layer: Layer,
+) {
     if let Some(fonts) = child(properties, w, "rFonts") {
         let managed =
             !matches!(layer, Layer::Defaults) && super::properties::common_font(fonts, w).is_some();
         if managed && matches!(layer, Layer::Named) {
             faces.inherit_missing = true;
         }
-        for (field, name, theme) in [
+        for (slot, (field, name, theme)) in [
             (&mut faces.ascii, "ascii", "asciiTheme"),
             (&mut faces.ansi, "hAnsi", "hAnsiTheme"),
             (&mut faces.asian, "eastAsia", "eastAsiaTheme"),
             (&mut faces.complex, "cs", "cstheme"),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             if managed && matches!(layer, Layer::Direct) {
                 continue;
             }
-            if managed
-                || fonts.has_attribute((w, theme))
-                || (name == "cs" && fonts.has_attribute((w, "csTheme")))
-            {
+            let reference = fonts.attribute((w, theme)).or_else(|| {
+                if name == "cs" {
+                    fonts.attribute((w, "csTheme"))
+                } else {
+                    None
+                }
+            });
+            if managed || reference.is_some() || fonts.has_attribute((w, name)) {
+                faces.theme_slots[slot] = None;
                 *field = None;
-            } else if let Some(value) = fonts.attribute((w, name)) {
-                *field = (!value.trim().is_empty()).then(|| value.into());
+                if !managed {
+                    match reference.and_then(|k| themes.get(k)) {
+                        Some(ThemeFace::Latin(binding)) => faces.theme_slots[slot] = Some(*binding),
+                        Some(ThemeFace::Localized(font)) => *field = Some(font.clone()),
+                        None if reference.is_none() => {
+                            *field = fonts
+                                .attribute((w, name))
+                                .filter(|s| !s.trim().is_empty())
+                                .map(Into::into)
+                        }
+                        None => {}
+                    }
+                }
             }
         }
         if let Some(hint) = fonts.attribute((w, "hint")) {
@@ -54,7 +83,10 @@ fn apply_properties(faces: &mut WordFonts, properties: Node<'_, '_>, w: &str, la
         }
     }
     if let Some(lang) = child(properties, w, "lang").and_then(|n| n.attribute((w, "eastAsia"))) {
-        faces.chinese = matches!(lang, "zh-CN" | "zh-TW");
+        faces.chinese = lang
+            .split('-')
+            .next()
+            .is_some_and(|primary| primary.eq_ignore_ascii_case("zh"));
     }
     for (field, name) in [(&mut faces.cs, "cs"), (&mut faces.rtl, "rtl")] {
         if let Some(flag) = child(properties, w, name) {
@@ -64,14 +96,16 @@ fn apply_properties(faces: &mut WordFonts, properties: Node<'_, '_>, w: &str, la
 }
 
 pub(super) struct Styles<'a, 'i> {
+    themes: Faces,
     named: BTreeMap<(&'a str, &'a str), Node<'a, 'i>>,
     normal: Option<&'a str>,
     defaults: WordFonts,
 }
 
 impl<'a, 'i> Styles<'a, 'i> {
-    pub(super) fn new(sheet: Option<Node<'a, 'i>>, w: &str) -> Self {
+    pub(super) fn new(sheet: Option<Node<'a, 'i>>, w: &str, themes: Faces) -> Self {
         let mut styles = Self {
+            themes,
             named: BTreeMap::new(),
             normal: None,
             defaults: WordFonts::default(),
@@ -81,7 +115,13 @@ impl<'a, 'i> Styles<'a, 'i> {
                 .and_then(|n| child(n, w, "rPrDefault"))
                 .and_then(|n| child(n, w, "rPr"))
             {
-                apply_properties(&mut styles.defaults, properties, w, Layer::Defaults);
+                apply_properties(
+                    &styles.themes,
+                    &mut styles.defaults,
+                    properties,
+                    w,
+                    Layer::Defaults,
+                );
             }
             for node in children(root).filter(|n| n.has_tag_name((w, "style"))) {
                 if let (Some(kind), Some(id)) =
@@ -113,7 +153,7 @@ impl<'a, 'i> Styles<'a, 'i> {
         }
         for style in chain.into_iter().rev() {
             if let Some(properties) = child(style, w, "rPr") {
-                apply_properties(faces, properties, w, Layer::Named);
+                apply_properties(&self.themes, faces, properties, w, Layer::Named);
             }
         }
         Ok(())
@@ -129,7 +169,7 @@ impl<'a, 'i> Styles<'a, 'i> {
         if let Some(properties) = child(run, w, "rPr") {
             let style = child(properties, w, "rStyle").and_then(|n| n.attribute((w, "val")));
             self.apply(w, "character", style, &mut faces)?;
-            apply_properties(&mut faces, properties, w, layer);
+            apply_properties(&self.themes, &mut faces, properties, w, layer);
         }
         Ok(faces)
     }

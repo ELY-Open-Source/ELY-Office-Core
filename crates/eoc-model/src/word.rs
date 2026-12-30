@@ -1,0 +1,61 @@
+use std::collections::BTreeMap;
+use std::sync::{Arc, LazyLock};
+
+use crate::{Format, Model, ModelError, ParagraphFlow, ParagraphFormat};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CharacterSpacingControl {
+    DoNotCompress,
+    CompressPunctuation,
+    CompressPunctuationAndJapaneseKana,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WordSettings {
+    pub theme_language: Option<String>,
+    pub theme_asian_language: Option<String>,
+    pub theme_complex_language: Option<String>,
+    pub compatibility_mode: Option<u32>,
+    pub compatibility: BTreeMap<String, bool>,
+    pub default_tab_stop: Option<u32>,
+    pub auto_hyphenation: Option<bool>,
+    pub hyphenation_zone: Option<u32>,
+    pub character_spacing_control: Option<CharacterSpacingControl>,
+    pub default_format: Format,
+    pub default_flow: ParagraphFlow,
+    pub default_paragraph: ParagraphFormat,
+}
+
+impl WordSettings {
+    pub fn mode(&self) -> u32 {
+        self.compatibility_mode.unwrap_or(12)
+    }
+
+    pub fn enabled(&self, name: &str) -> bool {
+        self.compatibility.get(name) == Some(&true)
+    }
+}
+
+impl Model {
+    pub fn has_word_settings(&self) -> bool {
+        self.word_settings.is_some()
+    }
+
+    pub fn word_settings(&self) -> &WordSettings {
+        static DEFAULT: LazyLock<WordSettings> = LazyLock::new(WordSettings::default);
+        self.word_settings.as_deref().unwrap_or(&DEFAULT)
+    }
+
+    pub fn set_word_settings(&mut self, settings: WordSettings) -> Result<(), ModelError> {
+        settings.default_flow.validate()?;
+        if settings
+            .compatibility
+            .keys()
+            .any(|name| name.trim().is_empty())
+        {
+            return Err(ModelError::InvalidLocation);
+        }
+        self.word_settings = Some(Arc::new(settings));
+        Ok(())
+    }
+}

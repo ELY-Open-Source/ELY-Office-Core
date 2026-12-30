@@ -4,12 +4,13 @@ use std::sync::Arc;
 
 use crate::{EditTarget, Format, Model, ModelError, Object, ObjectId, runs::map_edges};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Alignment {
     Start,
     Center,
     End,
     Justify,
+    Distribute,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -25,7 +26,12 @@ pub struct TextFormat {
 }
 
 impl Format {
-    fn overlay(&mut self, changes: &Self) {
+    pub fn overlay(&mut self, changes: &Self) {
+        self.spacing = changes.spacing.or(self.spacing);
+        self.width_percent = changes.width_percent.or(self.width_percent);
+        self.position = changes.position.or(self.position);
+        self.kern = changes.kern.or(self.kern);
+        self.snap_to_grid = changes.snap_to_grid.or(self.snap_to_grid);
         if let Some(name) = &changes.font_family {
             self.font_family = Some(name.clone());
         }
@@ -121,10 +127,27 @@ impl Model {
             return Ok(std::borrow::Cow::Borrowed(direct));
         };
         let mut result = Vec::new();
+        let paragraph = entry
+            .style
+            .filter(|_| self.has_word_settings())
+            .map(|style| self.style_level(style))
+            .transpose()?
+            .unwrap_or_default();
         let mut overrides = direct.iter().peekable();
         let mut cursor = 0;
         for span in spans {
-            let style = self.resolve_style(span.style)?;
+            let mut style = self.style_level(span.style)?;
+            if let Some(settings) = &self.word_settings {
+                let defaults = &settings.default_format;
+                let toggle =
+                    |base: Option<bool>, paragraph: Option<bool>, character: Option<bool>| {
+                        character.map(|c| {
+                            c ^ paragraph.unwrap_or(base.unwrap_or(false)) ^ base.unwrap_or(false)
+                        })
+                    };
+                style.bold = toggle(defaults.bold, paragraph.bold, style.bold);
+                style.italic = toggle(defaults.italic, paragraph.italic, style.italic);
+            }
             while let Some(run) = overrides.next_if(|run| run.bytes.end <= span.bytes.start) {
                 append(
                     &mut result,

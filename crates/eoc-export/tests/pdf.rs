@@ -630,3 +630,181 @@ fn revision_and_comment_choices_also_control_the_embedded_unicode_maps() {
     }
     assert_eq!(doc.snapshot().unwrap().version(), annotated.version());
 }
+
+#[test]
+fn a_colored_formula_keeps_the_preview_paths_reading_order_and_linear_alternative() {
+    use eoc_model::{Equation, Style};
+
+    let mut model = Model::default();
+    paragraph(&mut model, "A", Vec::new());
+    model.insert(Object::Paragraph("B".into())).unwrap();
+    let id = model
+        .insert(Object::Equation(Equation::Fraction {
+            numerator: Equation::Atom("13".into()).into(),
+            denominator: Equation::Radical {
+                degree: None,
+                radicand: Equation::Atom("g".into()).into(),
+            }
+            .into(),
+        }))
+        .unwrap();
+    model.move_to(id, 1).unwrap();
+    let style = model
+        .insert_style(Style {
+            parent: None,
+            format: Format {
+                color_rgb: Some([255, 0, 0]),
+                ..Format::default()
+            },
+        })
+        .unwrap();
+    model.set_style(id, Some(style)).unwrap();
+    let snapshot = Document::new(model).unwrap().snapshot().unwrap();
+    let mut fonts = fonts();
+    let output = DocumentOutput::new(&snapshot, &mut fonts, &options()).unwrap();
+    assert_eq!(output.preview().len(), 1);
+    let page = &output.preview()[0];
+    assert_eq!(page.equations.len(), 1);
+    let item = &page.equations[0];
+    assert_eq!(item.object, id);
+    assert_eq!(item.color, [255, 0, 0]);
+    assert_eq!(item.y + item.layout.baseline_emu(), item.baseline);
+    assert!(page.lines[0].baseline < item.baseline && item.baseline < page.lines[1].baseline);
+    let job = output.select(&PageSelection::default()).unwrap();
+    let mut checks = 0;
+    let bytes = job
+        .pdf(&mut || {
+            checks += 1;
+            false
+        })
+        .unwrap();
+    let file = File::open(&bytes);
+    assert_eq!(file.verify(0, page), "AB");
+    assert!(
+        file.objects
+            .values()
+            .all(|value| !value.contains("/Subtype /Image"))
+    );
+    let stream = file.stream(field(file.objects[&file.pages[0]], "/Contents "));
+    let (before, rest) = stream.split_once("/Formula << /MCID 1 >> BDC\n").unwrap();
+    let (formula, after) = rest.split_once("EMC\n").unwrap();
+    assert!(before.contains(" Tj\n") && after.contains(" Tj\n"));
+    assert!(formula.starts_with("1 0 0 rg\n"));
+    assert!(!formula.contains(" Tj\n"));
+    assert!(formula.contains(" c\n"));
+    assert_eq!(formula.lines().filter(|&s| s == "f").count(), 6);
+
+    // The first nonzero fill is the fraction bar. Compare in preview coordinates.
+    let points: Vec<_> = formula
+        .lines()
+        .take_while(|&s| s != "f")
+        .filter(|s| s.ends_with(" m") || s.ends_with(" l"))
+        .map(|s| {
+            let mut pair = s
+                .split_ascii_whitespace()
+                .map(|v| v.parse::<f64>().unwrap());
+            let x = pair.next().unwrap() * EMU_PER_PT as f64 - item.x as f64;
+            let y = (page.height - item.y) as f64 - pair.next().unwrap() * EMU_PER_PT as f64;
+            (x, y)
+        })
+        .collect();
+    let numerator = item.layout.bounds(&[0]).unwrap();
+    let denominator = item.layout.bounds(&[1]).unwrap();
+    assert!(points.len() >= 4);
+    assert!(points.iter().any(|p| p.0.abs() < 0.01));
+    assert!(
+        points
+            .iter()
+            .any(|p| (p.0 - item.layout.width_emu() as f64).abs() < 0.01)
+    );
+    assert!(points.iter().all(|p| {
+        p.1 > (numerator.top_emu + numerator.height_emu) as f64 && p.1 < denominator.top_emu as f64
+    }));
+    let structure = file
+        .objects
+        .values()
+        .find(|s| s.contains("/S /Formula "))
+        .unwrap();
+    let alt = structure
+        .split_once("/Alt <FEFF")
+        .unwrap()
+        .1
+        .split_once('>')
+        .unwrap()
+        .0;
+    assert_eq!(utf16(alt), "(13)/(√(g))");
+    let mut current = 0;
+    assert_eq!(
+        job.pdf(&mut || {
+            current += 1;
+            current == checks / 2
+        }),
+        Err(PdfError::Cancelled)
+    );
+    assert_eq!(job.pdf(&mut || false).unwrap(), bytes);
+}
+
+#[test]
+fn exact_height_clipping_and_annotation_use_one_measured_baseline() {
+    let mut model = Model::default();
+    let id = paragraph(
+        &mut model,
+        "A",
+        vec![TextReference {
+            bytes: 0..1,
+            kind: ReferenceKind::Hyperlink("https://example.invalid/".into()),
+        }],
+    );
+    let mut props = model.paragraph_properties(id).unwrap().clone();
+    props.flow.line = Some(eoc_model::LineSpacing::Exact(120));
+    model.set_paragraph_properties(id, props).unwrap();
+    model.insert(Object::Paragraph("B".into())).unwrap();
+    let snapshot = Document::new(model).unwrap().snapshot().unwrap();
+    let mut fonts = fonts();
+    let output = DocumentOutput::new(&snapshot, &mut fonts, &options()).unwrap();
+    let preview = &output.preview()[0];
+    let line = &preview.lines[0];
+    assert!(line.clip && !preview.lines[1].clip);
+    assert_eq!(line.line.thickness, 6 * EMU_PER_PT);
+    let top = preview.height - line.baseline + line.line.ascent;
+    let bottom = top - line.line.thickness;
+    let job = output.select(&PageSelection::default()).unwrap();
+    let bytes = job.pdf(&mut || false).unwrap();
+    let file = File::open(&bytes);
+    assert_eq!(file.verify(0, preview), "AB");
+    let content = file.stream(field(file.objects[&file.pages[0]], "/Contents "));
+    assert_eq!(content.matches(" re W n\n").count(), 1);
+    let (clipped, after) = content.split_once("\nQ\n").unwrap();
+    assert!(after.contains(" Tj\n"));
+    let emu = |s: &str| s.parse::<f64>().unwrap() * EMU_PER_PT as f64;
+    let clip = clipped
+        .split_once("\nq\n")
+        .unwrap()
+        .1
+        .split_once(" re W n")
+        .unwrap()
+        .0;
+    let coords: Vec<_> = clip.split_ascii_whitespace().map(emu).collect();
+    assert_eq!(coords.len(), 4);
+    for (value, expected) in coords
+        .iter()
+        .zip([0, bottom, preview.width, line.line.thickness])
+    {
+        assert!((value - expected as f64).abs() < 0.01);
+    }
+    let link = file
+        .objects
+        .values()
+        .find(|s| s.contains("/Subtype /Link "))
+        .unwrap();
+    let rect = link
+        .split_once("/Rect [")
+        .unwrap()
+        .1
+        .split_once(']')
+        .unwrap()
+        .0;
+    let coords: Vec<_> = rect.split_ascii_whitespace().map(emu).collect();
+    assert!((coords[1] - bottom as f64).abs() < 0.01);
+    assert!((coords[3] - top as f64).abs() < 0.01);
+}

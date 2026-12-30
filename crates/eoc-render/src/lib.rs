@@ -21,7 +21,7 @@ pub use geometry::{
     DEFAULT_TILE_TWIPS, DevicePoint, DeviceRect, EMU_PER_LOGICAL_PX, EMU_PER_PT, EMU_PER_TWIP,
     MAX_EMU, Point, Rect, TWIPS_PER_INCH, TWIPS_PER_LOGICAL_PX,
 };
-pub use graphic::styled_ranges;
+pub use graphic::{styled_ranges, text_style};
 pub use grid::Grid;
 pub use image::{
     DecodedImage, ImageError, ImageFormat, ImageNotice, ImagePage, check_picture, decode_image,

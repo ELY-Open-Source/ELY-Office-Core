@@ -1,0 +1,274 @@
+use std::collections::BTreeMap;
+
+use eoc_model::{
+    Alignment, CharacterSpacingControl, EMU_PER_PT, GridKind, ListSuffix, Model, ParagraphFlow,
+    Section, TabAlignment, TabLeader,
+};
+use eoc_text::{Feature, Justification, Paragraph, StyledRange, TabStop, TextStyle};
+
+use super::{Pager, PaginationError, Result, emu, runs::Content};
+use crate::ListLabel;
+
+pub(super) fn word_features(model: &Model, style: &mut TextStyle) {
+    if !model.has_word_settings() || !matches!(model.word_settings().mode(), 11 | 12 | 14 | 15) {
+        return;
+    }
+    let settings = model.word_settings();
+    let extensions = matches!(settings.mode(), 14 | 15);
+    let enabled = extensions && settings.enabled("enableOpenTypeFeatures");
+    // MS-DOC sprmCHpsKern and ISO 29500 §17.3.2.19 require an explicit kerning threshold.
+    if !style.features.iter().any(|f| f.tag == *b"kern") {
+        style.features.push(Feature {
+            tag: *b"kern",
+            value: 0,
+        });
+    }
+    if enabled {
+        return;
+    }
+    // MS-DOCX §2.3.3 gates optional typography. Required script shaping stays enabled.
+    for f in &mut style.features {
+        if extensions && f.tag == *b"kern"
+            || matches!(
+                &f.tag,
+                b"dlig" | b"hlig" | b"lnum" | b"onum" | b"tnum" | b"pnum"
+            )
+            || f.tag.starts_with(b"ss") && f.tag[2..].iter().all(u8::is_ascii_digit)
+        {
+            f.value = 0;
+        }
+    }
+    for tag in [*b"liga", *b"clig", *b"calt"] {
+        if let Some(feature) = style.features.iter_mut().find(|f| f.tag == tag) {
+            feature.value = 0;
+        } else {
+            style.features.push(Feature { tag, value: 0 });
+        }
+    }
+}
+
+fn alignment(value: TabAlignment) -> Option<eoc_text::TabAlignment> {
+    use eoc_text::TabAlignment as Tab;
+    Some(match value {
+        TabAlignment::Start => Tab::Start,
+        TabAlignment::Center => Tab::Center,
+        TabAlignment::End => Tab::End,
+        TabAlignment::Decimal => Tab::Decimal('.'),
+        TabAlignment::Clear | TabAlignment::Bar => return None,
+    })
+}
+
+fn leader(value: TabLeader) -> eoc_text::TabLeader {
+    use eoc_text::TabLeader as Leader;
+    match value {
+        TabLeader::None => Leader::None,
+        TabLeader::Dots => Leader::Dots,
+        TabLeader::Dashes => Leader::Dashes,
+        TabLeader::Line => Leader::Line,
+        TabLeader::Heavy => Leader::Heavy,
+        TabLeader::MiddleDot => Leader::MiddleDot,
+    }
+}
+
+impl Pager<'_> {
+    pub(super) fn number_offset(
+        &mut self,
+        content: &Content,
+        label: Option<&ListLabel>,
+        flow: &ParagraphFlow,
+    ) -> Result<i64> {
+        let (Some(label), Some(numbering)) = (label, flow.numbering.as_ref()) else {
+            return Ok(0);
+        };
+        let rule = &numbering.levels[usize::from(numbering.level)];
+        let alignment = rule.alignment.unwrap_or(Alignment::Start);
+        if alignment == Alignment::Start || label.text.is_empty() {
+            return Ok(0);
+        }
+        let mut p = self.paragraph(content, i64::MAX, 0, flow, Alignment::Start, None)?;
+        p.hanging = false;
+        let mut style = content
+            .styles
+            .first()
+            .filter(|r| r.bytes.start == 0)
+            .map_or(&self.options.default_style, |r| &r.style)
+            .clone();
+        word_features(self.model, &mut style);
+        let value = self.fonts.layout(&label.text, &style, &[], &p)?;
+        let [line] = value.lines.as_slice() else {
+            return Err(PaginationError::Unsupported(content.object));
+        };
+        match alignment {
+            Alignment::Center => Ok(line.advance / 2),
+            Alignment::End => Ok(line.advance),
+            _ => Err(PaginationError::Unsupported(content.object)),
+        }
+    }
+
+    pub(super) fn paragraph(
+        &self,
+        content: &Content,
+        width: i64,
+        origin: i64,
+        flow: &ParagraphFlow,
+        align: Alignment,
+        label: Option<&ListLabel>,
+    ) -> Result<Paragraph> {
+        let settings = self.model.word_settings();
+        let word = self.model.has_word_settings();
+        let mut p = Paragraph::new(width, self.options.default_style.size_emu);
+        p.printer = self.options.printer.clone();
+        p.rtl = flow.bidi;
+        p.kinsoku = flow.kinsoku.unwrap_or(true);
+        p.hanging = flow.overflow_punct.unwrap_or(word)
+            && !(content.char_pitch.is_some() && settings.enabled("doNotWrapTextWithPunct"));
+        p.top_line_punct = flow.top_line_punct.unwrap_or(false);
+        p.auto_space_latin = flow.auto_space_de.unwrap_or(word);
+        p.auto_space_digits = flow.auto_space_dn.unwrap_or(word);
+        p.word_wrap = flow.word_wrap != Some(true);
+        p.compress = settings
+            .character_spacing_control
+            .map_or(!word, |mode| mode != CharacterSpacingControl::DoNotCompress);
+        p.compress_kana = matches!(
+            settings.character_spacing_control,
+            Some(CharacterSpacingControl::CompressPunctuationAndJapaneseKana)
+        );
+        p.justify = match align {
+            Alignment::Distribute => Justification::Distribute,
+            Alignment::Justify => Justification::Justify,
+            _ => Justification::None,
+        };
+        p.tab_origin = origin;
+        p.tab_interval = emu(settings.default_tab_stop.unwrap_or(720));
+        if p.tab_interval <= 0 {
+            return Err(PaginationError::InvalidGeometry);
+        }
+        let mut stops = BTreeMap::new();
+        if let Some(label) = label
+            && label.suffix == ListSuffix::Tab
+        {
+            let explicit = flow
+                .numbering
+                .as_ref()
+                .and_then(|list| list.levels[usize::from(list.level)].tab);
+            let hanging = label.first_line < 0
+                && !self
+                    .model
+                    .word_settings()
+                    .enabled("doNotUseIndentAsNumberingTabStop");
+            if let Some(position) = explicit.or_else(|| hanging.then_some(label.indent)) {
+                stops.insert(
+                    position,
+                    TabStop {
+                        position: emu(position),
+                        alignment: eoc_text::TabAlignment::Start,
+                        leader: eoc_text::TabLeader::None,
+                    },
+                );
+            }
+        }
+        for tab in &flow.tabs {
+            if let Some(value) = alignment(tab.alignment) {
+                stops.insert(
+                    tab.position,
+                    TabStop {
+                        position: emu(tab.position),
+                        alignment: value,
+                        leader: leader(tab.leader),
+                    },
+                );
+            } else if tab.alignment == TabAlignment::Clear {
+                stops.remove(&tab.position);
+            }
+        }
+        p.tab_stops = stops.into_values().collect();
+        Ok(p)
+    }
+
+    pub(super) fn character_grid(&self, content: &mut Content, section: &Section) -> Result<()> {
+        let Some(grid) = &section.grid else {
+            return Ok(());
+        };
+        if !matches!(
+            grid.kind,
+            Some(GridKind::LinesAndChars | GridKind::SnapToChars)
+        ) {
+            return Ok(());
+        }
+        let normal = self
+            .model
+            .style_by_key("Normal")
+            .map(|style| self.model.resolve_style(style))
+            .transpose()?;
+        let base = &self.options.default_style;
+        let size = normal
+            .as_ref()
+            .and_then(|f| f.font_size_hundredths_pt)
+            .or(self
+                .model
+                .word_settings()
+                .default_format
+                .font_size_hundredths_pt)
+            .map_or(base.size_emu, |v| i64::from(v.get()) * (EMU_PER_PT / 100));
+        let delta = i64::from(grid.char_space.unwrap_or(0)) * EMU_PER_PT;
+        let offset = (delta + delta.signum() * 2048) / 4096;
+        let pitch = size
+            .checked_add(offset)
+            .filter(|n| *n > 0)
+            .ok_or(PaginationError::InvalidGeometry)?;
+        let snap = matches!(grid.kind, Some(GridKind::SnapToChars));
+        let mut runs: Vec<StyledRange> = Vec::new();
+        let mut at = 0;
+        let mut styles = content.styles.iter().peekable();
+        let mut formats = content.formats.iter().peekable();
+        while at < content.text.len() {
+            while styles.next_if(|r| r.bytes.end <= at).is_some() {}
+            while formats.next_if(|r| r.bytes.end <= at).is_some() {}
+            let mut end = content.text.len();
+            let mut style = base;
+            if let Some(run) = styles.peek() {
+                if run.bytes.start > at {
+                    end = end.min(run.bytes.start);
+                } else {
+                    end = end.min(run.bytes.end);
+                    style = &run.style;
+                }
+            }
+            let mut active = true;
+            if let Some(format) = formats.peek() {
+                if format.bytes.start > at {
+                    end = end.min(format.bytes.start);
+                } else {
+                    end = end.min(format.bytes.end);
+                    active = format.format.snap_to_grid != Some(false);
+                }
+            }
+            let mut value = style.clone();
+            if active {
+                if snap {
+                    value.grid_emu = Some(pitch);
+                } else {
+                    value.spacing_emu = value
+                        .spacing_emu
+                        .checked_add(offset)
+                        .ok_or(PaginationError::ResourceLimit)?;
+                }
+            }
+            if let Some(last) = runs.last_mut()
+                && last.bytes.end == at
+                && last.style == value
+            {
+                last.bytes.end = end;
+            } else if &value != base {
+                runs.push(StyledRange {
+                    bytes: at..end,
+                    style: value,
+                });
+            }
+            at = end;
+        }
+        content.styles = runs;
+        content.char_pitch = Some(pitch);
+        Ok(())
+    }
+}

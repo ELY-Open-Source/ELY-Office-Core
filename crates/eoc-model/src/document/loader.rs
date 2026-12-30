@@ -39,6 +39,9 @@ fn merged(base: &Model, chunk: &Model) -> Result<Model, ModelError> {
     model.styles = model.styles.union(chunk.styles.clone());
     model.names = model.names.union(chunk.names.clone());
     model.style_keys = model.style_keys.union(chunk.style_keys.clone());
+    if model.word_settings.is_none() {
+        model.word_settings = chunk.word_settings.clone();
+    }
     if model.theme.is_none() {
         model.theme = chunk.theme.clone();
     }

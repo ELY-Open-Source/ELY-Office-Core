@@ -105,6 +105,27 @@ fn hsl([r, g, b]: Rgb) -> Rgb {
     ]
 }
 
+// MS-OI29500 §2.1.72: Word modifies HSL luminance, with tint taking precedence over shade.
+pub(in crate::word) fn word_color(
+    base: [u8; 3],
+    tint: Option<&str>,
+    shade: Option<&str>,
+) -> Result<[u8; 3]> {
+    let Some(raw) = tint.or(shade) else {
+        return Ok(base);
+    };
+    if raw.len() != 2 || !raw.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err(Error::InvalidPackage);
+    }
+    let amount = f64::from(u8::from_str_radix(raw, 16).map_err(|_| Error::InvalidPackage)?) / 255.;
+    let mut value = hsl(normalize(base));
+    value[2] *= amount;
+    if tint.is_some() {
+        value[2] += 1. - amount;
+    }
+    Ok(rgb(value).map(|v| (255. * v.clamp(0., 1.)).round() as u8))
+}
+
 fn required<'a>(node: Node<'a, '_>, key: &str) -> Result<&'a str> {
     node.attribute(key).ok_or(Error::InvalidPackage)
 }

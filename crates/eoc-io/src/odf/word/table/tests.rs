@@ -283,6 +283,7 @@ fn formatted() -> Result<Table> {
     layout.cells.insert(
         (1, 0),
         CellLayout {
+            format: Default::default(),
             horizontal: Some(Alignment::Center),
             vertical: VerticalAlign::Center,
             direction: CellDirection::RightToLeft,

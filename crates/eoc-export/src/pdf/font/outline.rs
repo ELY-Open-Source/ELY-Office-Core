@@ -1,5 +1,7 @@
 use super::super::{PdfError, Result, Writer, real};
-use eoc_text::Cluster;
+use eoc_model::EMU_PER_PT;
+use eoc_render::math::MathPath;
+use eoc_text::{Cluster, FontId};
 use ttf_parser::{Face, GlyphId, OutlineBuilder};
 
 #[derive(Clone, Copy, Default)]
@@ -22,8 +24,9 @@ impl Bounds {
 
 type Point = [f64; 2];
 
+#[derive(Default)]
 struct Path {
-    scale: f64,
+    scale: Point,
     origin: Point,
     last: Point,
     bounds: Bounds,
@@ -34,8 +37,8 @@ struct Path {
 impl Path {
     fn point(&self, x: f32, y: f32) -> Point {
         [
-            self.origin[0] + f64::from(x) * self.scale,
-            self.origin[1] + f64::from(y) * self.scale,
+            self.origin[0] + f64::from(x) * self.scale[0],
+            self.origin[1] + f64::from(y) * self.scale[1],
         ]
     }
 
@@ -92,6 +95,49 @@ impl OutlineBuilder for Path {
     }
 }
 
+pub(super) fn formula_path(
+    ink: &MathPath<'_>,
+    [x, top]: [i64; 2],
+    content: &mut String,
+) -> Result<()> {
+    let unit = EMU_PER_PT as f64;
+    let mut path = Path {
+        scale: [ink.scale_emu[0] / unit, -ink.scale_emu[1] / unit],
+        origin: [
+            (x as f64 + ink.origin_emu[0]) / unit,
+            (top as f64 - ink.origin_emu[1]) / unit,
+        ],
+        ..Path::default()
+    };
+    ink.outline(&mut path);
+    if path.invalid || path.data.is_empty() {
+        return Err(PdfError::InvalidStructure);
+    }
+    content
+        .try_reserve(path.data.len() + 2)
+        .map_err(|_| PdfError::ResourceLimit)?;
+    content.push_str(&path.data);
+    content.push_str("f\n");
+    Ok(())
+}
+
+pub(super) fn check_glyph(
+    face: &Face<'_>,
+    font: FontId,
+    glyph: u16,
+    visible_notdef: bool,
+) -> Result<GlyphId> {
+    let id = GlyphId(glyph);
+    if (glyph == 0 && !visible_notdef)
+        || glyph >= face.number_of_glyphs()
+        || face.is_color_glyph(id)
+        || face.glyph_svg_image(id).is_some()
+    {
+        return Err(PdfError::UnsupportedGlyph { font, glyph });
+    }
+    Ok(id)
+}
+
 fn invisible(c: char) -> bool {
     c.is_whitespace()
         || matches!(
@@ -105,14 +151,11 @@ pub(super) fn character(
     face: &Face<'_>,
     cluster: &Cluster,
     text: &str,
+    visible_notdef: bool,
 ) -> Result<(Bounds, String, String)> {
     let mut path = Path {
-        scale: 1000.0 / f64::from(face.units_per_em()),
-        origin: [0.0; 2],
-        last: [0.0; 2],
-        bounds: Bounds::default(),
-        data: String::new(),
-        invalid: false,
+        scale: [1000.0 / f64::from(face.units_per_em()); 2],
+        ..Path::default()
     };
     let x_scale = 1000.0 / cluster.x_size_emu as f64;
     let y_scale = 1000.0 / cluster.size_emu as f64;
@@ -120,18 +163,11 @@ pub(super) fn character(
     let mut y = 0i64;
     for glyph in &cluster.glyphs {
         out.check()?;
-        let id = GlyphId(glyph.id);
+        let id = check_glyph(face, cluster.font, glyph.id, visible_notdef)?;
         let error = PdfError::UnsupportedGlyph {
             font: cluster.font,
             glyph: glyph.id,
         };
-        if glyph.id == 0
-            || glyph.id >= face.number_of_glyphs()
-            || face.is_color_glyph(id)
-            || face.glyph_svg_image(id).is_some()
-        {
-            return Err(error);
-        }
         path.origin = [
             x.checked_add(glyph.x_offset)
                 .ok_or(PdfError::ResourceLimit)? as f64

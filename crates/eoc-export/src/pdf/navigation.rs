@@ -157,8 +157,7 @@ impl<'a> Navigation<'a> {
             .index
             .entry(object)
             .or_insert_with(|| References::new(refs));
-        let top = page.height - line.baseline + line.line.thickness * 4 / 5;
-        let bottom = top - line.line.thickness;
+        let (bottom, top) = page.line_band(line)?;
         let display = |at: usize| line.line.bytes.start + (at - source.start);
         // A trailing mandatory break owns its following empty line, even on another page.
         let terminal =

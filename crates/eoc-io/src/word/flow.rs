@@ -1,6 +1,7 @@
 //! ECMA-376-1 §§17.3.1, 17.3.3.1 and 17.9, with the paragraph aliases of ECMA-376-4.
 mod numbering;
 mod paragraph;
+mod style_numbers;
 
 use std::sync::Arc;
 
@@ -14,6 +15,7 @@ use crate::xml::{self, Edits};
 use crate::{Error, MAX_EXPANDED_BYTES, Parts, Result};
 
 pub(super) use paragraph::{read_style, repeatable, write_style};
+pub(super) use style_numbers::same_style;
 
 fn definitions<'a>(book: &Opc<'a>) -> Result<Option<Document<'a>>> {
     book.single_related(book.main, "numbering")?
@@ -74,12 +76,14 @@ pub(super) fn read(
     w: &str,
     paragraphs: &[(usize, ObjectId)],
     model: &mut Model,
+    styles: Option<Node<'_, '_>>,
 ) -> Result<()> {
+    let doc = definitions(book)?;
+    let mut catalog = Catalog::new(doc.as_ref().map(Document::root_element), book.class.word())?;
+    style_numbers::read(book, styles, model, &mut catalog)?;
     if paragraphs.is_empty() {
         return Ok(());
     }
-    let doc = definitions(book)?;
-    let mut catalog = Catalog::new(doc.as_ref().map(Document::root_element), book.class.word())?;
     let mut next = paragraphs.iter().copied().peekable();
     let part: Arc<str> = Arc::from(book.main);
     for (index, p) in super::blocks(body, book.class.word())
@@ -201,14 +205,15 @@ fn lists_changed(before: &Model, after: &Model) -> Result<bool> {
         return Ok(true);
     }
     for &id in after.order() {
-        if matches!(after.object(id)?, eoc_model::Object::Paragraph(_))
-            && before.paragraph_properties(id)?.flow.numbering
-                != after.paragraph_properties(id)?.flow.numbering
-        {
-            return Ok(true);
+        if matches!(after.object(id)?, eoc_model::Object::Paragraph(_)) {
+            let old = &before.paragraph_properties(id)?.flow;
+            let new = &after.paragraph_properties(id)?.flow;
+            if old.numbering != new.numbering || old.suppress_numbering != new.suppress_numbering {
+                return Ok(true);
+            }
         }
     }
-    Ok(false)
+    style_numbers::changed(before, after)
 }
 
 pub(super) fn write(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Parts) -> Result<()> {
@@ -222,6 +227,11 @@ pub(super) fn write(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Par
     let mut catalog = Catalog::new(numbers.as_ref().map(Document::root_element), w)?;
     let mut definitions = numbering::Writer::new(&catalog);
     let renumber = lists_changed(before, after)?;
+    let style_edits = if renumber {
+        style_numbers::write(out, before, after, &mut catalog, &mut definitions)?
+    } else {
+        None
+    };
     let mut edits = Edits::default();
     for (index, p) in super::blocks(body, w)
         .filter(|n| n.has_tag_name((w, "p")))
@@ -266,5 +276,12 @@ pub(super) fn write(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Par
     if updated != source {
         out.set(book.main, updated)?;
     }
-    definitions.finish(book, out)
+    definitions.finish(book, out)?;
+    if let Some((path, updated)) = style_edits {
+        if out.text(&path)? != updated {
+            out.set(&path, updated)?;
+        }
+        style_numbers::verify(out, after)?;
+    }
+    Ok(())
 }

@@ -130,6 +130,9 @@ fn level(style: Node<'_, '_>, depth: usize) -> Result<ListLevel> {
     };
     let (suffix, indent, first_line) = properties(style)?;
     Ok(ListLevel {
+        tab: None,
+        alignment: None,
+        format: Default::default(),
         marker,
         pattern,
         start,
@@ -214,6 +217,12 @@ pub(in crate::odf::word) fn xml(levels: &[ListLevel]) -> Result<String> {
     let mut xml = String::new();
     for (index, level) in levels.iter().enumerate() {
         let depth = index + 1;
+        if level.tab.is_some()
+            || level.alignment.is_some()
+            || level.format != eoc_model::Format::default()
+        {
+            return Err(Error::Unrepresentable);
+        }
         let (kind, attrs) = marker(level, depth)?;
         let indent = points(level.indent);
         let first = points(level.first_line);

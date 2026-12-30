@@ -2,7 +2,7 @@ use eoc_model::{LineSpacing, ParagraphFlow, TabAlignment, TabLeader, TabStop};
 use roxmltree::Node;
 
 use super::numbering::Key;
-use crate::word::sections::{measure, on, one};
+use crate::word::sections::{decimal, measure, on, one};
 use crate::word::{whitespace, xml_space};
 use crate::xml::{self, Edits};
 use crate::{Conformance, Error, MAX_EXPANDED_BYTES, Result};
@@ -40,12 +40,17 @@ pub(super) fn indentation(node: Node<'_, '_>, w: &str, flow: &mut ParagraphFlow)
 
 fn spacing(node: Node<'_, '_>, w: &str, flow: &mut ParagraphFlow) -> Result<()> {
     let attr = |key: &str| node.attribute((w, key));
-    if attr("beforeLines").is_none() && !on(attr("beforeAutospacing"), false)? {
-        flow.before = twips(attr("before"))?;
-    }
-    if attr("afterLines").is_none() && !on(attr("afterAutospacing"), false)? {
-        flow.after = twips(attr("after"))?;
-    }
+    // MS-OI29500 §17.3.1.33 applies line-unit precedence after style inheritance.
+    flow.before = twips(attr("before"))?;
+    flow.after = twips(attr("after"))?;
+    flow.before_lines = decimal(attr("beforeLines"))?;
+    flow.after_lines = decimal(attr("afterLines"))?;
+    flow.before_auto = attr("beforeAutospacing")
+        .map(|v| on(Some(v), false))
+        .transpose()?;
+    flow.after_auto = attr("afterAutospacing")
+        .map(|v| on(Some(v), false))
+        .transpose()?;
     if let Some(value) = twips::<u32>(attr("line"))? {
         flow.line = match attr("lineRule") {
             None | Some("auto") if value != 0 => Some(LineSpacing::Auto(value)),
@@ -100,6 +105,18 @@ pub(in crate::word) fn read_style(ppr: Node<'_, '_>, w: &str) -> Result<Paragrap
         keep_lines: flag("keepLines")?,
         page_break_before: flag("pageBreakBefore")?,
         widow_control: flag("widowControl")?,
+        suppress_numbering: super::numbering::suppressed(ppr, w)?,
+        suppress_auto_hyphens: flag("suppressAutoHyphens")?,
+        kinsoku: flag("kinsoku")?,
+        word_wrap: flag("wordWrap")?,
+        overflow_punct: flag("overflowPunct")?,
+        top_line_punct: flag("topLinePunct")?,
+        auto_space_de: flag("autoSpaceDE")?,
+        auto_space_dn: flag("autoSpaceDN")?,
+        bidi: flag("bidi")?,
+        adjust_right_indent: flag("adjustRightInd")?,
+        snap_to_grid: flag("snapToGrid")?,
+        contextual_spacing: flag("contextualSpacing")?,
         ..ParagraphFlow::default()
     };
     if let Some(node) = one(ppr, w, "ind")? {
@@ -121,7 +138,16 @@ pub(in crate::word) fn read_style(ppr: Node<'_, '_>, w: &str) -> Result<Paragrap
 }
 
 const INDENT: &[&str] = &["start", "left", "end", "right", "hanging", "firstLine"];
-const SPACING: &[&str] = &["before", "after", "line", "lineRule"];
+const SPACING: &[&str] = &[
+    "before",
+    "beforeLines",
+    "beforeAutospacing",
+    "after",
+    "afterLines",
+    "afterAutospacing",
+    "line",
+    "lineRule",
+];
 
 fn simple(node: Node<'_, '_>, w: &str, keys: &[&str]) -> bool {
     node.children().all(whitespace)
@@ -135,7 +161,21 @@ pub(in crate::word) fn repeatable(node: Node<'_, '_>, w: &str) -> bool {
         return false;
     }
     match node.tag_name().name() {
-        "keepNext" | "keepLines" | "pageBreakBefore" | "widowControl" => simple(node, w, &["val"]),
+        "keepNext"
+        | "keepLines"
+        | "pageBreakBefore"
+        | "widowControl"
+        | "suppressAutoHyphens"
+        | "kinsoku"
+        | "wordWrap"
+        | "overflowPunct"
+        | "topLinePunct"
+        | "autoSpaceDE"
+        | "autoSpaceDN"
+        | "bidi"
+        | "adjustRightInd"
+        | "snapToGrid"
+        | "contextualSpacing" => simple(node, w, &["val"]),
         "ind" => simple(node, w, INDENT),
         "spacing" => simple(node, w, SPACING),
         "tabs" => {
@@ -429,26 +469,61 @@ impl Patch<'_, '_, '_> {
             new.page_break_before,
         )?;
         self.flag("widowControl", old.widow_control, new.widow_control)?;
-        if numbering.0 != numbering.1 {
-            let block = numbering.1.map(|number| {
-                format!(
-                    r#"<w:numPr{}><w:ilvl w:val="{}"/><w:numId w:val="{}"/></w:numPr>"#,
-                    self.declaration, number.level, number.id
-                )
-            });
+        if numbering.0 != numbering.1 || old.suppress_numbering != new.suppress_numbering {
+            let block = if new.suppress_numbering {
+                Some(format!(
+                    r#"<w:numPr{}><w:numId w:val="0"/></w:numPr>"#,
+                    self.declaration
+                ))
+            } else {
+                numbering.1.map(|number| {
+                    format!(
+                        r#"<w:numPr{}><w:ilvl w:val="{}"/><w:numId w:val="{}"/></w:numPr>"#,
+                        self.declaration, number.level, number.id
+                    )
+                })
+            };
             self.change("numPr", Value::Block(block))?;
         }
         if old.tabs != new.tabs {
             self.tabs(&new.tabs)?;
         }
+        self.flag(
+            "suppressAutoHyphens",
+            old.suppress_auto_hyphens,
+            new.suppress_auto_hyphens,
+        )?;
+        self.flag("kinsoku", old.kinsoku, new.kinsoku)?;
+        self.flag("wordWrap", old.word_wrap, new.word_wrap)?;
+        self.flag("overflowPunct", old.overflow_punct, new.overflow_punct)?;
+        self.flag("topLinePunct", old.top_line_punct, new.top_line_punct)?;
+        self.flag("autoSpaceDE", old.auto_space_de, new.auto_space_de)?;
+        self.flag("autoSpaceDN", old.auto_space_dn, new.auto_space_dn)?;
+        self.flag("bidi", old.bidi, new.bidi)?;
+        self.flag(
+            "adjustRightInd",
+            old.adjust_right_indent,
+            new.adjust_right_indent,
+        )?;
+        self.flag("snapToGrid", old.snap_to_grid, new.snap_to_grid)?;
         let mut space = Attributes::default();
         if old.before != new.before {
             space.set("before", new.before);
-            space.clear(&["beforeLines", "beforeAutospacing"]);
+        }
+        if old.before_lines != new.before_lines {
+            space.set("beforeLines", new.before_lines);
+        }
+        if old.before_auto != new.before_auto {
+            space.set("beforeAutospacing", new.before_auto.map(u8::from));
         }
         if old.after != new.after {
             space.set("after", new.after);
-            space.clear(&["afterLines", "afterAutospacing"]);
+        }
+        if old.after_lines != new.after_lines {
+            space.set("afterLines", new.after_lines);
+        }
+        if old.after_auto != new.after_auto {
+            space.set("afterAutospacing", new.after_auto.map(u8::from));
         }
         if old.line != new.line {
             let (line, rule) = match new.line {
@@ -479,6 +554,11 @@ impl Patch<'_, '_, '_> {
             ind.clear(&["firstLineChars", "hangingChars"]);
         }
         self.change("ind", Value::Attributes(ind))?;
+        self.flag(
+            "contextualSpacing",
+            old.contextual_spacing,
+            new.contextual_spacing,
+        )?;
         if !self.tail.is_empty() {
             if let Some(pr) = self.ppr {
                 self.edits.append(pr, self.tail)?;
@@ -528,8 +608,31 @@ pub(in crate::word) fn write_style(
     after: &ParagraphFlow,
     edits: &mut Edits,
 ) -> Result<()> {
-    if before.numbering != after.numbering {
-        return Err(Error::Unrepresentable);
+    // The shared numbering writer resolves style references together with the paragraph keys.
+    let mut local = after.clone();
+    local.suppress_numbering = before.suppress_numbering;
+    write(ppr, Some(ppr), w, before, &local, (None, None), edits)
+}
+
+pub(super) fn style_number(
+    ppr: Node<'_, '_>,
+    w: &str,
+    id: Option<u32>,
+    edits: &mut Edits,
+) -> Result<()> {
+    let declaration = namespace(ppr, w);
+    let block = id.map(|n| format!(r#"<w:numPr{declaration}><w:numId w:val="{n}"/></w:numPr>"#));
+    let mut patch = Patch {
+        parent: ppr,
+        ppr: Some(ppr),
+        w,
+        declaration,
+        edits,
+        tail: String::new(),
+    };
+    patch.change("numPr", Value::Block(block))?;
+    if !patch.tail.is_empty() {
+        patch.edits.append(ppr, patch.tail)?;
     }
-    write(ppr, Some(ppr), w, before, after, (None, None), edits)
+    Ok(())
 }

@@ -56,14 +56,22 @@ mod slide_settings;
 mod slide_tail;
 #[path = "inputs/word_choice.rs"]
 mod word_choice;
+#[path = "inputs/word_layout.rs"]
+mod word_layout;
 #[path = "inputs/word_merge.rs"]
 mod word_merge;
+#[path = "inputs/word_numbering.rs"]
+mod word_numbering;
 #[path = "inputs/word_order.rs"]
 mod word_order;
 #[path = "inputs/word_policy.rs"]
 mod word_policy;
 #[path = "inputs/word_scripts.rs"]
 mod word_scripts;
+#[path = "inputs/word_settings.rs"]
+mod word_settings;
+#[path = "inputs/word_table_styles.rs"]
+mod word_table_styles;
 
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 

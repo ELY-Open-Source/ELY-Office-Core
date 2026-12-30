@@ -2,6 +2,7 @@
 
 mod pdf;
 
+use std::num::NonZeroU64;
 use std::ops::RangeInclusive;
 
 use eoc_doc::{
@@ -35,7 +36,19 @@ pub struct PageSelection {
     pub parity: PageParity,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PaginationMetrics {
+    Document,
+    Printer {
+        version: NonZeroU64,
+        /// Physical pages with incomplete host metrics. These clusters use document metrics.
+        substituted: Vec<u32>,
+    },
+    MissingPrinter,
+}
+
 pub struct DocumentOutput<'a> {
+    metrics: PaginationMetrics,
     snapshot: Snapshot,
     fonts: &'a Fonts,
     review: ReviewView,
@@ -63,12 +76,57 @@ impl<'a> DocumentOutput<'a> {
             return Err(OutputError::EmptySelection);
         }
         u32::try_from(pages.len()).map_err(|_| OutputError::Limit)?;
+        let metrics = if !snapshot
+            .model()
+            .word_settings()
+            .enabled("usePrinterMetrics")
+        {
+            PaginationMetrics::Document
+        } else if let Some(printer) = &options.printer {
+            let substituted: Vec<_> = pages
+                .iter()
+                .filter(|page| {
+                    !page.marker_printer_fallbacks.is_empty()
+                        || page.lines.iter().any(|item| {
+                            item.line
+                                .clusters
+                                .iter()
+                                .chain(item.line.ruby.iter().flat_map(|ruby| &ruby.clusters))
+                                .any(|c| c.printer_fallback)
+                        })
+                })
+                .map(|page| page.physical)
+                .collect();
+            let version = printer.version();
+            if !substituted.is_empty() {
+                eprintln!(
+                    "stage=paginate revision={} printer={version} document_metric_pages={}",
+                    snapshot.version().revision,
+                    substituted.len()
+                );
+            }
+            PaginationMetrics::Printer {
+                version,
+                substituted,
+            }
+        } else {
+            eprintln!(
+                "stage=paginate revision={} printer=missing metrics=document",
+                snapshot.version().revision
+            );
+            PaginationMetrics::MissingPrinter
+        };
         Ok(Self {
+            metrics,
             snapshot: snapshot.clone(),
             fonts,
             review: options.review,
             pages,
         })
+    }
+
+    pub fn metrics(&self) -> &PaginationMetrics {
+        &self.metrics
     }
 
     pub fn statistics(&self) -> Result<Statistics, ModelError> {

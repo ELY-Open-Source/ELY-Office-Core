@@ -1,6 +1,6 @@
 use super::*;
 use Conformance::{Strict, Transitional};
-use eoc_model::{BorderStyle, CellBorder, VerticalAlign};
+use eoc_model::{Alignment, BorderStyle, CellBorder, VerticalAlign};
 
 const CLASSES: [Conformance; 2] = [Strict, Transitional];
 
@@ -96,6 +96,10 @@ fn merged_rectangles_keep_ordered_nested_blocks_outer_edges_and_editable_split_c
     layout.cells.insert(
         (0, 0),
         CellLayout {
+            format: eoc_model::Format {
+                bold: Some(true),
+                ..eoc_model::Format::default()
+            },
             horizontal: Some(Alignment::Center),
             vertical: VerticalAlign::Bottom,
             direction: CellDirection::RightToLeft,
@@ -288,7 +292,7 @@ fn unmodelled_content_returns_the_original_to_the_parent_without_charging_the_bu
     let unknown = [
         r#"<w:tblPr><w:tblStyle w:val="N"/></w:tblPr><w:tr><w:tc><w:p/></w:tc></w:tr>"#,
         r#"<w:tr><w:tc><w:p><w:hyperlink><w:r><w:t>X</w:t></w:r></w:hyperlink></w:p></w:tc></w:tr>"#,
-        r#"<w:tr><w:tc><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>A</w:t></w:r></w:p></w:tc></w:tr>"#,
+        r#"<w:tr><w:tc><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>A</w:t></w:r><w:r><w:t>1</w:t></w:r></w:p></w:tc></w:tr>"#,
         r#"<w:tr><w:tc><w:p><w:r><w:br w:type="page"/></w:r></w:p></w:tc></w:tr>"#,
         r#"<w:tr><w:tc><w:p/><w:p><w:pPr><w:bidi/></w:pPr></w:p></w:tc></w:tr>"#,
         r#"<w:tr><w:tc><w:tcPr><w:shd w:val="clear" w:themeFill="accent2"/></w:tcPr><w:p/></w:tc></w:tr>"#,
@@ -310,6 +314,105 @@ fn unmodelled_content_returns_the_original_to_the_parent_without_charging_the_bu
             );
             assert_eq!(budget, 64 * 1024);
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn theme_references_override_cached_colours_and_preserve_unselected_properties() -> Result<()> {
+    use eoc_model::{Theme, ThemeColor};
+    let theme = Theme {
+        major: "EOC".into(),
+        minor: "EOC".into(),
+        colors: BTreeMap::from([(ThemeColor::Accent1, [0x4F, 0x81, 0xBD])]),
+    };
+    for class in CLASSES {
+        let w = class.word();
+        let styles = format!(
+            r#"<w:styles xmlns:w="{w}">
+            <w:style w:type="table" w:default="1" w:styleId="T0">
+            <w:rPr><w:rFonts w:asciiTheme="minorAscii"/><w:color w:val="000000" w:themeColor="accent1" w:themeTint="99" w:themeShade="00"/></w:rPr>
+            <w:tblPr><w:tblBorders><w:top w:val="single" w:sz="8" w:color="112233" w:themeColor="accent1" w:themeShade="00"/></w:tblBorders></w:tblPr>
+            <w:tcPr><w:shd w:val="clear" w:fill="FF0000" w:themeFill="accent1"/></w:tcPr>
+            </w:style></w:styles>"#
+        );
+        let styles_xml = xml::parse(&styles)?;
+        let catalog = Styles::new(Some(styles_xml.root_element()), class)?.with_theme(Some(&theme));
+        let input = document(
+            r#"<w:tr><w:tc><w:p><w:r><w:t>1</w:t></w:r></w:p></w:tc></w:tr>"#,
+            class,
+        );
+        let xml = xml::parse(&input)?;
+        let mut remaining = MAX_EXPANDED_BYTES;
+        let table = catalog.read(xml.root_element(), &mut remaining)?;
+        let layout = &table.document_layout().unwrap().cells[&(0, 0)];
+        assert_eq!(layout.fill, Some([0x4F, 0x81, 0xBD]));
+        assert_eq!(layout.borders[0].unwrap().color, [0; 3]);
+        assert_eq!(layout.format.color_rgb, Some([0x95, 0xB3, 0xD7]));
+        assert_eq!(layout.format.font_family.as_deref(), Some("EOC"));
+        let mut changed = table.clone();
+        changed.set(0, 0, cell("2"))?;
+        let output = update(xml.root_element(), &table, &changed, class)?;
+        assert_eq!(output, input.replace(">1<", ">2<"));
+        assert_eq!(
+            catalog.read(xml::parse(&output)?.root_element(), &mut remaining)?,
+            changed
+        );
+        let malformed = styles.replace(r#"themeTint="99""#, r#"themeTint="9""#);
+        let bad = xml::parse(&malformed)?;
+        let catalog = Styles::new(Some(bad.root_element()), class)?.with_theme(Some(&theme));
+        assert_eq!(
+            catalog.read(xml.root_element(), &mut remaining),
+            Err(Error::InvalidPackage)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn direct_changes_in_occupied_and_empty_styled_cells_reopen_without_flattening() -> Result<()> {
+    for class in CLASSES {
+        let w = class.word();
+        let styles = format!(
+            r#"<w:styles xmlns:w="{w}"><w:style w:type="table" w:styleId="T0">
+            <w:pPr><w:jc w:val="center"/></w:pPr>
+            <w:rPr><w:b/><w:i/><w:color w:val="010203"/><w:sz w:val="24"/></w:rPr>
+            <w:tcPr><w:shd w:val="clear" w:fill="777777"/><w:vAlign w:val="center"/></w:tcPr>
+            <w:tblStylePr w:type="firstRow"><w:tcPr><w:tcBorders>
+                <w:bottom w:val="double" w:sz="12" w:color="010203"/>
+            </w:tcBorders></w:tcPr></w:tblStylePr>
+        </w:style></w:styles>"#
+        );
+        let doc = xml::parse(&styles)?;
+        let catalog = Styles::new(Some(doc.root_element()), class)?;
+        let table = document(
+            r#"<w:tblPr><w:tblStyle w:val="T0"/></w:tblPr>
+            <w:tr><w:tc><w:tcPr><w:cnfStyle w:firstRow="1"/></w:tcPr><w:p><w:r><w:t>0</w:t></w:r></w:p></w:tc>
+            <w:tc><w:p/></w:tc></w:tr>"#,
+            class,
+        );
+        let input = xml::parse(&table)?;
+        let mut remaining = MAX_EXPANDED_BYTES;
+        let before = catalog.read(input.root_element(), &mut remaining)?;
+        let mut changed = before.clone();
+        let mut layout = changed.document_layout().unwrap().clone();
+        for column in [0, 1] {
+            changed.set(0, column, cell("形式"))?;
+            let style = layout.cells.get_mut(&(0, column)).unwrap();
+            style.vertical = VerticalAlign::Bottom;
+            style.horizontal = Some(Alignment::End);
+            style.format.bold = Some(false);
+            style.fill = None;
+            style.borders[2] = None;
+            style.borders[1] = Some(edge(BorderStyle::Dashed, 8));
+        }
+        changed.set_document_layout(layout)?;
+        let raw = update(input.root_element(), &before, &changed, class)?;
+        assert_eq!(raw.matches("bCs").count(), 2);
+        assert!(!raw.contains("010203") && !raw.contains("777777"));
+        let copy = xml::parse(&raw)?;
+        let after = catalog.read(copy.root_element(), &mut remaining)?;
+        assert_eq!(after, changed);
     }
     Ok(())
 }

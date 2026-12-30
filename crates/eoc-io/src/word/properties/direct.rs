@@ -52,12 +52,50 @@ pub(in crate::word) fn common_font<'a>(font: Node<'a, '_>, w: &str) -> Option<&'
     Some(ascii)
 }
 
-pub(in crate::word) fn run(pr: Node<'_, '_>, w: &str) -> Format {
-    let bit = |name| match child(pr, w, name)?.attribute((w, "val")) {
-        None | Some("true" | "1" | "on") => Some(true),
-        Some("false" | "0" | "off") => Some(false),
-        _ => None,
+fn half_points(raw: &str) -> Result<i32> {
+    if let Ok(value) = raw.trim_ascii().parse() {
+        return Ok(value);
+    }
+    let twips = crate::word::sections::measure(Some(raw), 0i32)?;
+    if twips % 10 != 0 {
+        return Err(Error::Unrepresentable);
+    }
+    Ok(twips / 10)
+}
+
+pub(in crate::word) fn run(pr: Node<'_, '_>, w: &str) -> Result<Format> {
+    use crate::word::sections::{measure, on, one};
+    let bit = |name| {
+        one(pr, w, name)?
+            .map(|n| on(n.attribute((w, "val")), true))
+            .transpose()
     };
+    let number = |name| {
+        one(pr, w, name)?
+            .map(|n| n.attribute((w, "val")).ok_or(Error::InvalidPackage))
+            .transpose()
+    };
+    let spacing = number("spacing")?
+        .map(|s| measure(Some(s), 0i32))
+        .transpose()?;
+    let position = number("position")?.map(half_points).transpose()?;
+    let kern = number("kern")?
+        .map(half_points)
+        .transpose()?
+        .map(u32::try_from)
+        .transpose()
+        .map_err(|_| Error::InvalidPackage)?;
+    let width_percent = number("w")?
+        .map(|raw| {
+            let text = raw.trim_ascii();
+            text.strip_suffix('%')
+                .unwrap_or(text)
+                .parse::<u16>()
+                .ok()
+                .filter(|n| (1..=600).contains(n))
+                .ok_or(Error::InvalidPackage)
+        })
+        .transpose()?;
     let family = child(pr, w, "rFonts")
         .and_then(|font| common_font(font, w))
         .map(str::to_owned);
@@ -65,10 +103,15 @@ pub(in crate::word) fn run(pr: Node<'_, '_>, w: &str) -> Format {
         .filter(|c| !c.has_attribute((w, "themeColor")))
         .and_then(|c| c.attribute((w, "val")))
         .and_then(rgb);
-    let size = val(pr, w, "sz")
-        .and_then(|s| s.trim_ascii().parse::<u32>().ok())
-        .filter(|s| (2..=3277).contains(s))
-        .and_then(|s| NonZeroU32::new(s * 50));
+    let size = number("sz")?
+        .map(|raw| {
+            let points = half_points(raw)?;
+            if !(2..=3277).contains(&points) {
+                return Err(Error::InvalidPackage);
+            }
+            NonZeroU32::new(points as u32 * 50).ok_or(Error::InvalidPackage)
+        })
+        .transpose()?;
     let highlight_rgb = match val(pr, w, "highlight") {
         Some(name) => PALETTE.iter().find(|(s, _)| name == *s).map(|(_, c)| *c),
         None => child(pr, w, "shd")
@@ -84,15 +127,20 @@ pub(in crate::word) fn run(pr: Node<'_, '_>, w: &str) -> Format {
         Some("subscript") => Some(Script::Subscript),
         _ => None,
     };
-    Format {
+    Ok(Format {
+        spacing,
+        position,
+        kern,
+        width_percent,
+        snap_to_grid: bit("snapToGrid")?,
         font_family: family,
         font_size_hundredths_pt: size,
-        bold: bit("b"),
-        italic: bit("i"),
+        bold: bit("b")?,
+        italic: bit("i")?,
         color_rgb,
         script,
         highlight_rgb,
-    }
+    })
 }
 
 pub(super) fn style(
@@ -162,7 +210,7 @@ pub(in crate::word) fn record(
                 });
             }
         }
-        let format = run(pr, w);
+        let format = run(pr, w)?;
         if format != Format::default() {
             charge(
                 budget,
@@ -174,8 +222,14 @@ pub(in crate::word) fn record(
     if !formatted.is_empty() {
         model.record_text_formats(id, &formatted)?;
     }
-    if !characters.is_empty() {
+    let mark = child(p, w, "pPr")
+        .and_then(|pr| child(pr, w, "rPr"))
+        .map(|pr| run(pr, w))
+        .transpose()?
+        .unwrap_or_default();
+    if mark != Format::default() || !characters.is_empty() {
         let mut props = model.paragraph_properties(id)?.clone();
+        props.mark = mark;
         props.characters = characters;
         model.set_paragraph_properties(id, props)?;
     }

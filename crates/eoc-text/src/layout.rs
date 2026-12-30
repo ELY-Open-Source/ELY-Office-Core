@@ -1,4 +1,6 @@
+mod adjust;
 mod compose;
+mod leaders;
 mod resolve;
 
 use crate::itemize::Analysis;
@@ -37,6 +39,14 @@ pub struct TextStyle {
     pub style: FontStyle,
     pub size_emu: i64,
     pub baseline: Baseline,
+    /// Additional advance after a character. This does not stretch its outline.
+    pub spacing_emu: i64,
+    /// Geometric horizontal scaling after selecting the font and its width axis.
+    pub width_percent: u16,
+    /// Positive values raise horizontal text above the baseline.
+    pub rise_emu: i64,
+    /// Absolute character pitch for sections that snap characters to the grid.
+    pub grid_emu: Option<i64>,
     pub language: String,
     pub script: Option<[u8; 4]>,
     pub axes: Vec<Axis>,
@@ -50,6 +60,10 @@ impl Default for TextStyle {
             style: FontStyle::default(),
             size_emu: 152_400,
             baseline: Baseline::Normal,
+            spacing_emu: 0,
+            width_percent: 100,
+            rise_emu: 0,
+            grid_emu: None,
             language: "und".into(),
             script: None,
             axes: Vec::new(),
@@ -60,7 +74,10 @@ impl Default for TextStyle {
 
 impl TextStyle {
     fn validate(&self) -> Result<(), LayoutError> {
-        if !(1..=i64::from(i32::MAX)).contains(&self.size_emu) {
+        if !(1..=i64::from(i32::MAX)).contains(&self.size_emu)
+            || !(1..=600).contains(&self.width_percent)
+            || self.grid_emu.is_some_and(|value| value <= 0)
+        {
             return Err(LayoutError::InvalidMetric);
         }
         if !(1..=1000).contains(&self.style.weight)
@@ -114,16 +131,70 @@ pub struct Ruby {
     pub style: TextStyle,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TabAlignment {
+    #[default]
+    Start,
+    Center,
+    End,
+    Decimal(char),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TabLeader {
+    #[default]
+    None,
+    Dots,
+    Dashes,
+    Line,
+    Heavy,
+    MiddleDot,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TabStop {
+    /// Offset in EMU from the leading edge of the column.
+    pub position: i64,
+    pub alignment: TabAlignment,
+    pub leader: TabLeader,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Justification {
+    #[default]
+    None,
+    Justify,
+    Distribute,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Paragraph {
     pub limit: i64,
     pub line_height: i64,
     pub rtl: Option<bool>,
     pub vertical: bool,
+    /// Plain starting tabs relative to the line origin.
     pub tabs: Vec<i64>,
+    pub tab_stops: Vec<TabStop>,
+    /// Offset of the current line origin from the leading edge of the column.
+    pub tab_origin: i64,
     pub tab_interval: i64,
     pub hyphens: Vec<usize>,
+    /// Minimum unused line space before consulting automatic hyphenation points.
+    pub hyphenation_zone: Option<i64>,
+    /// Suppress both automatic and soft hyphens on the first line of this layout.
+    pub no_hyphen_on_first_line: bool,
     pub compress: bool,
+    pub compress_kana: bool,
+    pub top_line_punct: bool,
+    pub printer: Option<std::sync::Arc<crate::PrinterMetrics>>,
+    pub justify: Justification,
+    pub kinsoku: bool,
+    pub hanging: bool,
+    pub auto_space_latin: bool,
+    pub auto_space_digits: bool,
+    /// Permit emergency breaks inside an otherwise unbreakable long word.
+    pub word_wrap: bool,
     pub ruby: Vec<Ruby>,
 }
 
@@ -135,9 +206,22 @@ impl Paragraph {
             rtl: None,
             vertical: false,
             tabs: Vec::new(),
+            tab_stops: Vec::new(),
+            tab_origin: 0,
             tab_interval: 457_200,
             hyphens: Vec::new(),
+            hyphenation_zone: None,
+            no_hyphen_on_first_line: false,
             compress: true,
+            compress_kana: false,
+            top_line_punct: false,
+            printer: None,
+            justify: Justification::None,
+            kinsoku: true,
+            hanging: false,
+            auto_space_latin: false,
+            auto_space_digits: false,
+            word_wrap: true,
             ruby: Vec::new(),
         }
     }
@@ -175,6 +259,7 @@ pub struct Cluster {
     pub rtl: bool,
     pub sideways: bool,
     pub font: FontId,
+    pub printer_fallback: bool,
     /// Effective vertical em after applying the selected face's script metrics.
     pub size_emu: i64,
     /// Effective horizontal em in glyph coordinates, before sideways rotation.
@@ -192,16 +277,60 @@ pub struct RubyBox {
     pub issues: Vec<FontIssue>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LineMetrics {
+    /// Distance above the baseline, including any positive run shift.
+    pub ascent: i64,
+    /// Distance below the baseline, expressed as a nonnegative length.
+    pub descent: i64,
+    pub line_gap: i64,
+}
+
+impl LineMetrics {
+    pub fn include(&mut self, other: Self) {
+        self.ascent = self.ascent.max(other.ascent);
+        self.descent = self.descent.max(other.descent);
+        self.line_gap = self.line_gap.max(other.line_gap);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineEnding {
+    Soft,
+    Hard,
+    Paragraph,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct LineBox {
     pub bytes: Range<usize>,
     pub graphemes: Range<usize>,
     pub offset: i64,
     pub advance: i64,
+    /// Allowed terminal punctuation overhang, excluding trailing spaces.
+    pub hanging: i64,
+    pub metrics: LineMetrics,
+    /// Baseline position relative to the top of this line after spacing.
+    pub ascent: i64,
     pub thickness: i64,
     pub clusters: Vec<Cluster>,
     pub ruby: Vec<RubyBox>,
     pub hyphenated: bool,
+}
+
+impl LineBox {
+    pub fn ending(&self, text: &str) -> LineEnding {
+        if text
+            .get(self.bytes.clone())
+            .is_some_and(|s| s.ends_with(crate::is_hard_break))
+        {
+            LineEnding::Hard
+        } else if self.bytes.end == text.len() {
+            LineEnding::Paragraph
+        } else {
+            LineEnding::Soft
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -216,6 +345,29 @@ fn special(c: char) -> bool {
 }
 
 impl Fonts {
+    pub fn style_metrics(&mut self, style: &TextStyle) -> Result<LineMetrics, LayoutError> {
+        Ok(self.style_metrics_for_printer(style, None)?.0)
+    }
+
+    pub fn style_metrics_for_printer(
+        &mut self,
+        style: &TextStyle,
+        printer: Option<&crate::PrinterMetrics>,
+    ) -> Result<(LineMetrics, Option<FontId>), LayoutError> {
+        style.validate()?;
+        let candidates = self.candidates(&style.families, style.style);
+        let &(font, _) = candidates.first().ok_or(LayoutError::MissingFont)?;
+        let axes = self.info(font)?.resolve_axes(style.style, &style.axes)?;
+        let metrics = self.run_metrics(font, style, false, &axes)?;
+        let Some(printer) = printer else {
+            return Ok((metrics.line, None));
+        };
+        let Some(face) = printer.face(font, metrics.y_size, metrics.x_size, &axes) else {
+            return Ok((metrics.line, Some(font)));
+        };
+        Ok((face.adjust_line(metrics.line)?, None))
+    }
+
     pub fn layout(
         &mut self,
         text: &str,
@@ -226,12 +378,51 @@ impl Fonts {
         if text.len() > u32::MAX as usize {
             return Err(LayoutError::ResourceLimit);
         }
-        if paragraph.line_height <= 0 || paragraph.limit < 0 {
+        if paragraph.line_height <= 0
+            || paragraph.limit < 0
+            || paragraph.hyphenation_zone.is_some_and(|zone| zone < 0)
+        {
             return Err(LayoutError::InvalidMetric);
         }
         style.validate()?;
         let analysis = Analysis::new(text, paragraph.rtl, paragraph.vertical);
         let runs = resolve::resolve(self, text, &analysis, style, ranges, paragraph)?;
-        compose::compose(self, text, &analysis, &runs, paragraph)
+        let original = compose::compose(self, text, &analysis, &runs, paragraph, style, &[])?;
+        if paragraph.hyphens.is_empty()
+            || !original
+                .lines
+                .iter()
+                .any(|line| line.ending(text) == LineEnding::Soft || line.advance > paragraph.limit)
+        {
+            return Ok(original);
+        }
+        // Retry only runs with a discretionary point inside a shaped ligature.
+        let mut hidden = Vec::new();
+        let points = &paragraph.hyphens;
+        for cluster in original.lines.iter().flat_map(|line| &line.clusters) {
+            if cluster.graphemes.len() > 1 {
+                let start = points.partition_point(|&at| at <= cluster.bytes.start);
+                hidden.extend(
+                    points[start..]
+                        .iter()
+                        .copied()
+                        .take_while(|&at| at < cluster.bytes.end),
+                );
+            }
+        }
+        if hidden.is_empty() {
+            return Ok(original);
+        }
+        hidden.sort_unstable();
+        let retry = compose::compose(self, text, &analysis, &runs, paragraph, style, &hidden)?;
+        if retry
+            .lines
+            .iter()
+            .any(|line| line.hyphenated && hidden.binary_search(&line.bytes.end).is_ok())
+        {
+            Ok(retry)
+        } else {
+            Ok(original)
+        }
     }
 }

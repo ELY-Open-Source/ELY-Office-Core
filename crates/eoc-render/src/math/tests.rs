@@ -106,6 +106,56 @@ fn fraction_rule_is_between_centered_children_and_has_its_own_hit_area() {
 }
 
 #[test]
+fn vector_ink_uses_the_same_paths_transforms_and_font_as_the_painted_fraction() {
+    let mut fonts = fonts();
+    let id = fonts.faces().next().unwrap().0;
+    let f = layout(&fraction(), &mut fonts, &TextStyle::default()).unwrap();
+    let expected = f
+        .root
+        .ink
+        .iter()
+        .chain(f.root.children.iter().flat_map(|child| &child.ink));
+    let mut paths = Vec::new();
+    f.try_for_each_path(|ink| {
+        let mut sink = crate::graphic::Outline::default();
+        ink.outline(&mut sink);
+        paths.push((
+            ink.glyph,
+            ink.origin_emu,
+            ink.scale_emu,
+            sink.0.finish().unwrap(),
+        ));
+        Ok::<_, ()>(())
+    })
+    .unwrap();
+    assert_eq!(paths.len(), 4);
+    assert_eq!(paths[0].0, None);
+    assert_eq!(paths[0].2[0], f.width_emu() as f64);
+    for (index, (source, item)) in expected.zip(&paths).enumerate() {
+        assert_eq!(item.3.verbs(), source.path.verbs());
+        assert_eq!(item.3.points(), source.path.points());
+        if index > 0 {
+            let child = if index < 3 { 0 } else { 1 };
+            let bounds = f.bounds(&[child]).unwrap();
+            assert_eq!(item.0.unwrap().0, id);
+            assert!(item.2[0] > 0. && item.2[1] < 0.);
+            assert_eq!(item.1[0], bounds.left_emu as f64 + source.x);
+            assert_eq!(item.1[1], bounds.baseline_emu as f64 + source.y);
+        }
+    }
+    let mut taken = 0;
+    let stopped = f.try_for_each_path(|_| {
+        taken += 1;
+        if taken == 2 {
+            return Err(taken);
+        }
+        Ok(())
+    });
+    assert_eq!(stopped, Err(2));
+    assert_eq!(taken, 2);
+}
+
+#[test]
 fn subscript_superscript_and_combined_scripts_leave_clearance() {
     let x = atom("x");
     let eq = Equation::Row(vec![

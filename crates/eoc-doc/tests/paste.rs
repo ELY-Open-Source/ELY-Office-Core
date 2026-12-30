@@ -89,6 +89,7 @@ fn mapped_parent_character_spans_and_conflicting_display_names_survive_history()
     source.set_paragraph_properties(
         p,
         ParagraphProperties {
+            mark: Default::default(),
             characters: vec![
                 CharacterStyle {
                     bytes: 0..3,
@@ -321,6 +322,9 @@ fn list(instance: &str, format: NumberFormat, level: u8, restart: Option<u32>) -
         instance: instance.into(),
         levels: Arc::from([
             ListLevel {
+                tab: None,
+                alignment: None,
+                format: Default::default(),
                 marker: Marker::Number(format),
                 pattern: "%1.".into(),
                 start: 1,
@@ -330,6 +334,9 @@ fn list(instance: &str, format: NumberFormat, level: u8, restart: Option<u32>) -
                 first_line: -360,
             },
             ListLevel {
+                tab: None,
+                alignment: None,
+                format: Default::default(),
                 marker: Marker::Number(NumberFormat::LowerLetter),
                 pattern: "%1.%2".into(),
                 start: 1,

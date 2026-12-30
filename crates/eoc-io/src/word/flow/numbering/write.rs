@@ -1,13 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use eoc_model::{ListLevel, ListSuffix, Marker, NumberFormat, Numbering};
+use eoc_model::{Alignment, Format, ListLevel, ListSuffix, Marker, NumberFormat, Numbering};
 use roxmltree::Node;
 
 use super::{Catalog, Key, charge};
 use crate::opc::{Opc, attach_word_xml};
 use crate::word::flow::paragraph::namespace;
+use crate::word::properties::{read_format, render_format};
 use crate::xml::{self, Edits};
-use crate::{Error, MAX_EXPANDED_BYTES, Parts, Result};
+use crate::{Conformance, Error, MAX_EXPANDED_BYTES, Parts, Result};
 
 fn attribute(value: &str) -> Result<String> {
     Ok(xml::escape(value)?
@@ -15,7 +16,7 @@ fn attribute(value: &str) -> Result<String> {
         .replace('\t', "&#9;"))
 }
 
-fn render_level(index: usize, level: &ListLevel) -> Result<String> {
+fn render_level(index: usize, level: &ListLevel, style: Option<&str>, w: &str) -> Result<String> {
     let marker = match level.marker {
         Marker::Bullet => "bullet",
         Marker::Number(NumberFormat::Decimal) => "decimal",
@@ -36,6 +37,9 @@ fn render_level(index: usize, level: &ListLevel) -> Result<String> {
     if let Some(parent) = level.restart_after {
         out.push_str(&format!(r#"<w:lvlRestart w:val="{parent}"/>"#));
     }
+    if let Some(name) = style {
+        out.push_str(&format!(r#"<w:pStyle w:val="{}"/>"#, attribute(name)?));
+    }
     let first = if level.first_line < 0 {
         "hanging"
     } else {
@@ -43,9 +47,41 @@ fn render_level(index: usize, level: &ListLevel) -> Result<String> {
     };
     let pattern = attribute(&level.pattern)?;
     out.push_str(&format!(
-        r#"<w:suff w:val="{suffix}"/><w:lvlText w:val="{pattern}"/><w:pPr><w:ind w:start="{}" w:{first}="{}"/></w:pPr></w:lvl>"#,
-        level.indent, level.first_line.unsigned_abs()
+        r#"<w:suff w:val="{suffix}"/><w:lvlText w:val="{pattern}"/>"#
     ));
+    if let Some(alignment) = level.alignment {
+        let name = match alignment {
+            Alignment::Start if w == Conformance::Transitional.word() => "left",
+            Alignment::End if w == Conformance::Transitional.word() => "right",
+            Alignment::Start => "start",
+            Alignment::Center => "center",
+            Alignment::End => "end",
+            _ => return Err(Error::Unrepresentable),
+        };
+        out.push_str(&format!(r#"<w:lvlJc w:val="{name}"/>"#));
+    }
+    out.push_str("<w:pPr>");
+    if let Some(tab) = level.tab {
+        out.push_str(&format!(
+            r#"<w:tabs><w:tab w:val="num" w:pos="{tab}"/></w:tabs>"#
+        ));
+    }
+    out.push_str(&format!(
+        r#"<w:ind w:start="{}" w:{first}="{}"/></w:pPr>"#,
+        level.indent,
+        level.first_line.unsigned_abs()
+    ));
+    if level.format != Format::default() {
+        let blank = format!(r#"<w:rPr xmlns:w="{w}"/>"#);
+        let context = xml::parse(&blank)?;
+        let format = render_format(context.root_element(), w, &level.format)?;
+        let fragment = format!(r#"<w:rPr xmlns:w="{w}">{format}</w:rPr>"#);
+        if read_format(xml::parse(&fragment)?.root_element(), w)? != level.format {
+            return Err(Error::Unrepresentable);
+        }
+        out.push_str(&fragment);
+    }
+    out.push_str("</w:lvl>");
     Ok(out)
 }
 
@@ -83,6 +119,7 @@ type Identity<'m> = (&'m str, &'m [ListLevel]);
 
 pub(in crate::word::flow) struct Writer<'m, 'a, 'i> {
     root: Option<Node<'a, 'i>>,
+    w: &'static str,
     declaration: String,
     templates: String,
     instances: String,
@@ -90,6 +127,8 @@ pub(in crate::word::flow) struct Writer<'m, 'a, 'i> {
     num_ids: Ids,
     claimed: BTreeSet<u32>,
     groups: BTreeMap<Identity<'m>, Series>,
+    links: BTreeMap<(Identity<'m>, u8), &'m str>,
+    rebuild: BTreeSet<Identity<'m>>,
     names: BTreeSet<String>,
     next_name: usize,
     budget: usize,
@@ -99,6 +138,7 @@ impl<'m, 'a, 'i> Writer<'m, 'a, 'i> {
     pub fn new(source: &Catalog<'a, 'i>) -> Self {
         Self {
             root: source.root,
+            w: source.w,
             declaration: source
                 .root
                 .map(|r| namespace(r, source.w))
@@ -109,10 +149,26 @@ impl<'m, 'a, 'i> Writer<'m, 'a, 'i> {
             num_ids: Ids::reserve(source.instances.keys()),
             claimed: BTreeSet::new(),
             groups: BTreeMap::new(),
+            links: BTreeMap::new(),
+            rebuild: BTreeSet::new(),
             names: BTreeSet::new(),
             next_name: 2,
             budget: MAX_EXPANDED_BYTES,
         }
+    }
+
+    pub fn link(&mut self, name: &'m str, target: &'m Numbering, changed: bool) -> Result<()> {
+        if target.restart.is_some() {
+            return Err(Error::Unrepresentable);
+        }
+        let identity = (target.instance.as_str(), target.levels.as_ref());
+        if changed {
+            self.rebuild.insert(identity);
+        }
+        if self.links.insert((identity, target.level), name).is_some() && target.level != 0 {
+            return Err(Error::Unrepresentable);
+        }
+        Ok(())
     }
 
     fn label(&mut self, target: &Numbering) -> String {
@@ -145,8 +201,10 @@ impl<'m, 'a, 'i> Writer<'m, 'a, 'i> {
         );
         charge(&mut self.budget, start.len())?;
         self.templates.push_str(&start);
+        let identity = (target.instance.as_str(), target.levels.as_ref());
         for (index, level) in target.levels.iter().enumerate() {
-            let content = render_level(index, level)?;
+            let linked = self.links.get(&(identity, index as u8)).copied();
+            let content = render_level(index, level, linked, self.w)?;
             charge(&mut self.budget, content.len())?;
             self.templates.push_str(&content);
         }
@@ -181,7 +239,9 @@ impl<'m, 'a, 'i> Writer<'m, 'a, 'i> {
     ) -> Result<Key> {
         let identity = (target.instance.as_str(), target.levels.as_ref());
         let existing = old.filter(|(_, value)| {
-            value.instance == target.instance && value.levels == target.levels
+            !self.rebuild.contains(&identity)
+                && value.instance == target.instance
+                && value.levels == target.levels
         });
         let mut series = self.groups.remove(&identity).unwrap_or_default();
         if series.current.is_none() || target.restart.is_some() {

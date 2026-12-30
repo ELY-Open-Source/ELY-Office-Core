@@ -35,6 +35,7 @@ pub(super) fn paragraph(p: Node<'_, '_>, w: &str) -> ParagraphFormat {
         Some("end" | "right") => Some(Alignment::End),
         Some("center") => Some(Alignment::Center),
         Some("both") => Some(Alignment::Justify),
+        Some("distribute") => Some(Alignment::Distribute),
         _ => None,
     };
     ParagraphFormat {
@@ -265,12 +266,30 @@ const RUN_ORDER: &[&str] = &[
     "rPrChange",
 ];
 
+pub(super) fn update_format(
+    parent: Node<'_, '_>,
+    existing: Option<Node<'_, '_>>,
+    w: &str,
+    before: &Format,
+    after: &Format,
+) -> Result<String> {
+    render(
+        parent,
+        existing,
+        w,
+        "rPr",
+        &direct::changes(before, after)?,
+        None,
+    )
+}
+
 fn render(
     parent: Node<'_, '_>,
     existing: Option<Node<'_, '_>>,
     w: &str,
     name: &str,
     properties: &[Property],
+    mark: Option<&Format>,
 ) -> Result<String> {
     let mut tail = String::new();
     let mut edits = Edits::default();
@@ -308,6 +327,40 @@ fn render(
             tail.push_str(&property.create(existing.unwrap_or(parent), w)?);
         }
     }
+    if let Some(mark) = mark {
+        let previous = existing
+            .map(|pr| unique(pr, w, "rPr"))
+            .transpose()?
+            .flatten();
+        let values = previous
+            .map(|pr| direct::run(pr, w))
+            .transpose()?
+            .unwrap_or_default();
+        let changes = direct::changes(&values, mark)?;
+        if !changes.is_empty() {
+            let replacement = render(
+                existing.unwrap_or(parent),
+                previous,
+                w,
+                "rPr",
+                &changes,
+                None,
+            )?;
+            if let Some(node) = previous {
+                edits.replace(node.range(), replacement);
+            } else if let Some(next) = existing.and_then(|pr| {
+                pr.children().find(|n| {
+                    n.tag_name().namespace() == Some(w)
+                        && matches!(n.tag_name().name(), "sectPr" | "pPrChange")
+                })
+            }) {
+                let at = next.range().start;
+                edits.replace(at..at, replacement);
+            } else {
+                tail.push_str(&replacement);
+            }
+        }
+    }
     if let Some(pr) = existing {
         if !tail.is_empty() {
             edits.append(pr, tail)?;
@@ -328,6 +381,7 @@ fn paragraph_changes(old: ParagraphFormat, new: ParagraphFormat) -> Result<Vec<P
                 Alignment::End => "end",
                 Alignment::Center => "center",
                 Alignment::Justify => "both",
+                Alignment::Distribute => "distribute",
             }
             .to_owned()
         });
@@ -350,6 +404,7 @@ fn patch_paragraph(
     w: &str,
     new: ParagraphFormat,
     style: Option<Option<String>>,
+    mark: Option<&Format>,
     edits: &mut Edits,
 ) -> Result<()> {
     let mut changes = paragraph_changes(paragraph(p, w), new)?;
@@ -362,11 +417,11 @@ fn patch_paragraph(
             },
         );
     }
-    if changes.is_empty() {
+    if changes.is_empty() && mark.is_none() {
         return Ok(());
     }
     let existing = unique(p, w, "pPr")?;
-    let updated = render(p, existing, w, "pPr", &changes)?;
+    let updated = render(p, existing, w, "pPr", &changes, mark)?;
     if let Some(pr) = existing {
         edits.replace(pr.range(), updated);
     } else if let Some(first) = p.first_child() {
@@ -403,8 +458,28 @@ fn run_properties(format: &Format) -> Result<Vec<Property>> {
             }
         }
     }
+    if let Some(value) = format.snap_to_grid {
+        changes.push(Property::set("snapToGrid", if value { "1" } else { "0" }));
+    }
     if let Some([r, g, b]) = format.color_rgb {
         changes.push(Property::set("color", format!("{r:02X}{g:02X}{b:02X}")));
+    }
+    if format
+        .width_percent
+        .is_some_and(|w| !(1..=600).contains(&w))
+        || format.kern.is_some_and(|value| value > i32::MAX as u32)
+    {
+        return Err(Error::Unrepresentable);
+    }
+    for (name, value) in [
+        ("spacing", format.spacing.map(i64::from)),
+        ("w", format.width_percent.map(i64::from)),
+        ("kern", format.kern.map(i64::from)),
+        ("position", format.position.map(i64::from)),
+    ] {
+        if let Some(n) = value {
+            changes.push(Property::set(name, n.to_string()));
+        }
     }
     if let Some(size) = format.font_size_hundredths_pt {
         let half_points = size.get() / 50;
@@ -586,7 +661,10 @@ fn patch_run(
         }
         Ok(())
     };
-    let current = pr.map(|pr| direct::run(pr, w)).unwrap_or_default();
+    let current = pr
+        .map(|pr| direct::run(pr, w))
+        .transpose()?
+        .unwrap_or_default();
     let current_style = pr
         .map(|pr| direct::style(source.model, pr, w, StyleKind::Character))
         .transpose()?
@@ -634,7 +712,7 @@ fn patch_run(
                     },
                 );
             }
-            let text = render(run, pr, w, "rPr", &changes)?;
+            let text = render(run, pr, w, "rPr", &changes, None)?;
             transition(at, &text)?;
         }
         at = next;
@@ -748,12 +826,13 @@ fn patch_text(
 
 pub(super) struct Difference {
     paragraph: bool,
+    mark: bool,
     style: bool,
     text: bool,
 }
 impl Difference {
     pub(super) fn any(&self) -> bool {
-        self.paragraph || self.style || self.text
+        self.paragraph || self.style || self.text || self.mark
     }
 }
 
@@ -767,9 +846,11 @@ pub(super) fn difference(
     let style = after.object_style(id)?;
     let runs = after.text_formats(id)?;
     let characters = &after.paragraph_properties(id)?.characters;
+    let mark = &after.paragraph_properties(id)?.mark;
     Ok(if let Some(original) = source {
         Difference {
             paragraph: before.paragraph_format(original)? != format,
+            mark: &before.paragraph_properties(original)?.mark != mark,
             style: before.object_style(original)? != style,
             text: before.text_formats(original)? != runs
                 || before.paragraph_properties(original)?.characters != *characters,
@@ -777,6 +858,7 @@ pub(super) fn difference(
     } else {
         Difference {
             paragraph: format != ParagraphFormat::default(),
+            mark: *mark != Format::default(),
             style: style.is_some(),
             text: !runs.is_empty() || !characters.is_empty(),
         }
@@ -834,7 +916,7 @@ pub(super) fn write_changed(
         {
             return Err(Error::Unrepresentable);
         }
-        if diff.paragraph || diff.style {
+        if diff.paragraph || diff.style || diff.mark {
             let style = if diff.style {
                 Some(
                     model
@@ -845,7 +927,8 @@ pub(super) fn write_changed(
             } else {
                 None
             };
-            patch_paragraph(p, w, model.paragraph_format(id)?, style, &mut edits)?;
+            let mark = diff.mark.then_some(&model.paragraph_properties(id)?.mark);
+            patch_paragraph(p, w, model.paragraph_format(id)?, style, mark, &mut edits)?;
         }
         if diff.text {
             let spans = SpanSource {

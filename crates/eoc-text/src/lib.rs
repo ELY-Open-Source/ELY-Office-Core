@@ -5,6 +5,8 @@ mod face;
 mod fonts;
 mod itemize;
 mod layout;
+mod printer;
+pub use printer::{PrinterFace, PrinterMetrics};
 pub mod search;
 mod shape;
 
@@ -12,8 +14,9 @@ pub use breaks::hard as is_hard_break;
 pub use face::{Axis, AxisRange, FaceInfo, FontStyle};
 pub use fonts::{Discovery, FontId, Fonts};
 pub use layout::{
-    Baseline, Cluster, Feature, FontIssue, FontIssueKind, Glyph, LayoutError, LineBox, Paragraph,
-    Ruby, RubyBox, StyledRange, TextLayout, TextStyle,
+    Baseline, Cluster, Feature, FontIssue, FontIssueKind, Glyph, Justification, LayoutError,
+    LineBox, LineEnding, LineMetrics, Paragraph, Ruby, RubyBox, StyledRange, TabAlignment,
+    TabLeader, TabStop, TextLayout, TextStyle,
 };
 
 use std::cmp::Ordering;

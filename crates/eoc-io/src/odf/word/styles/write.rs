@@ -18,7 +18,10 @@ fn flow_value(meta: &NamedStyle) -> Result<flow::Value> {
     if meta.flow.numbering.is_some() || meta.theme_color.is_some() || meta.theme_font.is_some() {
         return Err(Error::Unrepresentable);
     }
-    flow::Value::new(&meta.flow, meta.paragraph.alignment.map(align_name))
+    flow::Value::new(
+        &meta.flow,
+        meta.paragraph.alignment.map(align_name).transpose()?,
+    )
 }
 
 fn flatten(model: &Model, meta: &NamedStyle, style: &Style) -> Result<(NamedStyle, Style)> {

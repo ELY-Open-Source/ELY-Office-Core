@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use eoc_model::{
-    Alignment, BorderStyle, Cell, CellDirection, CellLayout, RowLayout, Table, TableLayout,
+    Alignment, BorderStyle, Cell, CellDirection, CellLayout, Format, RowLayout, Table, TableLayout,
     VerticalAlign,
 };
 
@@ -264,6 +264,20 @@ impl Writer {
     fn content(&mut self, style: &CellLayout, text: &str, depth: u8) -> Result<()> {
         let mut nested = style.nested.iter().peekable();
         let mut count = 0;
+        let format = if style.format == Format::default() {
+            String::new()
+        } else {
+            let w = self.class.word();
+            let source = format!(r#"<w:rPr xmlns:w="{w}"/>"#);
+            let root = xml::parse(&source)?;
+            let properties =
+                word::properties::render_format(root.root_element(), w, &style.format)?;
+            let raw = format!(r#"<w:rPr xmlns:w="{w}">{properties}</w:rPr>"#);
+            if word::properties::read_format(xml::parse(&raw)?.root_element(), w)? != style.format {
+                return Err(Error::Unrepresentable);
+            }
+            raw
+        };
         for line in text.split('\n') {
             while let Some((_, child)) = nested.next_if(|(at, _)| *at == count) {
                 self.table(child, depth + 1)?;
@@ -273,11 +287,14 @@ impl Writer {
                 return Err(Error::Limit);
             }
             let rtl = style.direction == CellDirection::RightToLeft;
-            if !rtl && style.horizontal.is_none() {
+            if !rtl && style.horizontal.is_none() && format.is_empty() {
                 self.add(&word::new_paragraph("w:", line)?)?;
                 continue;
             }
-            self.add("<w:p><w:pPr>")?;
+            self.add("<w:p>")?;
+            if rtl || style.horizontal.is_some() {
+                self.add("<w:pPr>")?;
+            }
             if rtl {
                 self.add("<w:bidi/>")?;
             }
@@ -287,12 +304,16 @@ impl Writer {
                     Alignment::Center => "center",
                     Alignment::End => "end",
                     Alignment::Justify => "both",
+                    Alignment::Distribute => "distribute",
                 };
                 self.add(&format!(r#"<w:jc w:val="{name}"/>"#))?;
             }
-            self.add("</w:pPr>")?;
-            if !line.is_empty() {
+            if rtl || style.horizontal.is_some() {
+                self.add("</w:pPr>")?;
+            }
+            if !line.is_empty() || !format.is_empty() {
                 self.add("<w:r>")?;
+                self.add(&format)?;
                 self.add(&word::content("w:", line)?)?;
                 self.add("</w:r>")?;
             }

@@ -1,42 +1,43 @@
 //! ECMA-376-1 §17.4. A stored cell owns the entire rectangle, including vertical continuations.
 mod grid;
+mod look;
 mod properties;
+mod styles;
 #[cfg(test)]
 mod tests;
+mod update;
 mod write;
 
 use std::collections::BTreeMap;
 
-use eoc_model::{Alignment, Cell, CellDirection, CellLayout, RowLayout, Table, TableLayout};
+use eoc_model::{Cell, CellDirection, CellLayout, RowLayout, Table, TableLayout};
 use roxmltree::Node;
 
 use super::sections::one;
 use crate::{Conformance, Error, MAX_EXPANDED_BYTES, Result, xml};
 use grid::Grid;
 use properties::{Defaults, Merge, Piece, container};
+pub(super) use styles::Styles;
+pub(super) use update::update;
 
 const MAX_DEPTH: u8 = 16;
 
-pub(super) fn read(node: Node<'_, '_>, class: Conformance, remaining: &mut usize) -> Result<Table> {
-    let mut reader = Reader {
-        class,
-        remaining: *remaining,
-    };
-    let table = reader.table(node, 1)?;
-    *remaining = reader.remaining;
-    Ok(table)
+#[cfg(test)]
+fn read(node: Node<'_, '_>, class: Conformance, remaining: &mut usize) -> Result<Table> {
+    Styles::new(None, class)?.read(node, remaining)
 }
 
 pub(super) fn write(table: &Table, class: Conformance) -> Result<String> {
     write::encode(table, class)
 }
 
-struct Reader {
+struct Reader<'s, 'a, 'i> {
+    styles: &'s Styles<'a, 'i>,
     class: Conformance,
     remaining: usize,
 }
 
-impl Reader {
+impl Reader<'_, '_, '_> {
     fn charge(&mut self, bytes: usize) -> Result<()> {
         self.remaining = self.remaining.checked_sub(bytes).ok_or(Error::Limit)?;
         Ok(())
@@ -57,7 +58,10 @@ impl Reader {
         let first = rows().next().ok_or(Error::InvalidPackage)?;
         let columns = grid::columns(first, w)?;
         let pr = one(node, w, "tblPr")?;
-        let defaults = Defaults::read(pr, self.class, height, columns)?;
+        let rules = self
+            .styles
+            .resolve(pr, height, columns, &mut self.remaining)?;
+        let defaults = Defaults::read(pr, self.class, rules, self.styles.theme())?;
         let mut builder = Builder {
             layout: TableLayout {
                 fixed: defaults.fixed,
@@ -74,11 +78,18 @@ impl Reader {
         builder.finish(self, height, columns)
     }
 
-    fn content(&mut self, node: Node<'_, '_>, style: &mut CellLayout, depth: u8) -> Result<String> {
+    fn content(
+        &mut self,
+        node: Node<'_, '_>,
+        piece: &mut Piece,
+        depth: u8,
+        rules: &styles::Rules,
+    ) -> Result<String> {
         let w = self.class.word();
+        let style = &mut piece.style;
         let mut text = String::new();
         let mut count = 0u32;
-        let mut paragraph: Option<(Option<Alignment>, bool)> = None;
+        let mut paragraph = None;
         for block in xml::children(node).filter(Node::is_element) {
             if block.has_tag_name((w, "tcPr")) {
                 continue;
@@ -90,8 +101,18 @@ impl Reader {
                 style.nested.push((count, child));
                 continue;
             }
-            let current = properties::paragraph(block, self.class)?;
-            if paragraph.is_some_and(|previous| previous != current) {
+            let current = properties::paragraph(
+                block,
+                self.class,
+                rules,
+                piece.mask,
+                self.styles.theme(),
+                &mut self.remaining,
+            )?;
+            if paragraph
+                .as_ref()
+                .is_some_and(|previous| previous != &current)
+            {
                 return Err(Error::Unsupported);
             }
             paragraph = Some(current);
@@ -108,9 +129,10 @@ impl Reader {
             text.push_str(&line);
             count += 1;
         }
-        if let Some((horizontal, rtl)) = paragraph {
-            style.horizontal = horizontal;
-            if rtl {
+        if let Some(text) = paragraph {
+            style.horizontal = text.align;
+            style.format = text.format;
+            if text.rtl == Some(true) {
                 if style.direction != CellDirection::LeftToRight {
                     return Err(Error::Unsupported);
                 }
@@ -145,7 +167,10 @@ impl Builder {
     fn row(&mut self, reader: &mut Reader, row: Node<'_, '_>, index: u32, depth: u8) -> Result<()> {
         let w = reader.class.word();
         container(row, w, &["trPr", "tc"])?;
-        let (layout, header) = properties::row(row, w)?;
+        let look = &self.defaults.rules.look;
+        let mask = look.row(index, look::mask(one(row, w, "trPr")?, w)?);
+        let (inherited, vertical) = self.defaults.rules.row(row, w, mask)?;
+        let (layout, header) = properties::row(row, w, inherited)?;
         if header {
             if self.layout.header_rows != index {
                 return Err(Error::Unsupported);
@@ -160,11 +185,18 @@ impl Builder {
         let mut next = 0u32;
         let mut pending: Option<Piece> = None;
         for node in xml::children(row).filter(|n| n.has_tag_name((w, "tc"))) {
-            let mut piece = self.defaults.cell(node, reader.class, index, next)?;
+            let mut piece = self.defaults.cell(
+                node,
+                reader.class,
+                index,
+                next,
+                (mask, vertical),
+                reader.styles.theme(),
+            )?;
             let span = piece.cell.column_span;
             self.grid.record(next, span, piece.width)?;
             next = next.checked_add(span).ok_or(Error::Limit)?;
-            piece.cell.text = reader.content(node, &mut piece.style, depth)?;
+            piece.cell.text = reader.content(node, &mut piece, depth, &self.defaults.rules)?;
             if piece.horizontal == Merge::Continue {
                 let head = pending.as_mut().ok_or(Error::InvalidPackage)?;
                 head.extend(piece)?;

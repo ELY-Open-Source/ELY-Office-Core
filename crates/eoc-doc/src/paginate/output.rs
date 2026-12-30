@@ -5,40 +5,18 @@ use eoc_text::{Cluster, Glyph, LineBox};
 
 use super::{
     Pager, PaginationError, PrintedLine, PrintedRect, Result,
-    runs::{Content, Mark},
+    runs::{Content, Mark, Measured, issues_at},
 };
 
 // The line breaker preserves the caret advances of hanging spaces beyond the column.
 pub(super) fn fits(text: &str, line: &LineBox, width: i64) -> bool {
+    let width = width.saturating_add(line.hanging);
     line.advance <= width
         || line.clusters.iter().all(|cluster| {
             cluster.advance == 0
                 || cluster.start + cluster.advance <= width
                 || &text[cluster.bytes.clone()] == " "
         })
-}
-
-fn justify(text: &str, line: &mut LineBox, extra: i64) {
-    if extra == 0 || line.bytes.end == text.len() || text[line.bytes.clone()].ends_with('\n') {
-        return;
-    }
-    let space = |c: &Cluster| &text[c.bytes.clone()] == " ";
-    let total = line.clusters.iter().filter(|c| space(c)).count() as i64;
-    if total == 0 {
-        return;
-    }
-    let mut shift = 0;
-    let mut left = total;
-    for cluster in &mut line.clusters {
-        cluster.start += shift;
-        if space(cluster) {
-            let amount = (extra - shift) / left;
-            cluster.advance += amount;
-            shift += amount;
-            left -= 1;
-        }
-    }
-    line.advance += shift;
 }
 
 impl Pager<'_> {
@@ -62,12 +40,17 @@ impl Pager<'_> {
         &mut self,
         page: usize,
         content: &Content,
-        mut line: LineBox,
+        Measured {
+            mut line,
+            issues,
+            marker_fallback,
+        }: Measured,
         band: Range<i64>,
         y: i64,
         align: Alignment,
     ) -> Result<()> {
         let width = band.end - band.start;
+        self.marker_fallback(page, content.object, marker_fallback)?;
         let spare = (width - line.advance).max(0);
         let h = line.thickness;
         if !fits(&content.text, &line, width)
@@ -81,19 +64,27 @@ impl Pager<'_> {
         }
         let x = band.start
             + match align {
-                Alignment::End => spare,
+                Alignment::End => {
+                    if content.rtl == Some(true) {
+                        0
+                    } else {
+                        spare
+                    }
+                }
                 Alignment::Center => spare / 2,
-                Alignment::Start => 0,
-                Alignment::Justify => {
-                    justify(&content.text, &mut line, spare);
-                    0
+                Alignment::Start | Alignment::Justify | Alignment::Distribute => {
+                    if content.rtl == Some(true) { spare } else { 0 }
                 }
             };
-        let baseline = y + h * 4 / 5;
+        let baseline = y + line.ascent;
+        let clip = content.exact
+            && (line.metrics.ascent > line.ascent
+                || line.metrics.descent > line.thickness - line.ascent);
         let mut clusters = std::mem::take(&mut line.clusters);
         clusters.sort_unstable_by_key(|c| c.bytes.start);
         let mut groups: Vec<(Option<i64>, [u8; 3], Vec<Cluster>)> = Vec::new();
         let mut cursor = line.bytes.start;
+        let mut notdef = None;
         for cluster in clusters {
             if cluster.bytes.start != cursor {
                 return Err(PaginationError::InvalidGeometry);
@@ -112,6 +103,33 @@ impl Pager<'_> {
                 .get(span)
                 .filter(|p| p.display.start <= at && p.display.end >= cursor);
             let delta = piece.and_then(|p| p.source.map(|s| s as i64 - p.display.start as i64));
+            if cluster.glyphs.iter().any(|g| g.id == 0) {
+                let key = (cluster.font, cluster.axes.clone());
+                let first = issues.partition_point(|issue| issue.bytes.end <= at);
+                let reported = issues[first..]
+                    .iter()
+                    .take_while(|issue| issue.bytes.start <= at)
+                    .any(|issue| {
+                        issue.kind == eoc_text::FontIssueKind::MissingGlyph
+                            && issue.used == cluster.font
+                            && issue.bytes.end >= cursor
+                    });
+                if !reported
+                    || notdef.as_ref() != Some(&key)
+                        && !self.fonts.has_notdef(cluster.font, &cluster.axes)?
+                {
+                    return Err(PaginationError::MissingGlyph {
+                        object: content.object,
+                        physical: self.pages[page].physical,
+                        font: cluster.font,
+                        text: content.text.clone(),
+                        bytes: cluster.bytes,
+                        source: delta
+                            .map(|d| (at as i64 + d) as usize..(cursor as i64 + d) as usize),
+                    });
+                }
+                notdef = Some(key);
+            }
             let mark = piece.and_then(|p| p.mark);
             let color = match mark {
                 Some(Mark::Insert) => [0, 67, 156],
@@ -185,11 +203,25 @@ impl Pager<'_> {
             let source = delta.map(|d| {
                 (part.bytes.start as i64 + d) as usize..(part.bytes.end as i64 + d) as usize
             });
-            self.charge(size_of::<PrintedLine>())?;
+            let issues = if part.bytes.is_empty() {
+                issues.clone()
+            } else {
+                issues_at(&issues, part.bytes.clone(), 0)
+            };
+            let hyphens_missing =
+                content.hyphens_missing && source.as_ref().is_some_and(|bytes| !bytes.is_empty());
+            part.hyphenated &= part.bytes.end == line.bytes.end;
+            if part.bytes.end != line.bytes.end {
+                part.hanging = 0;
+            }
+            self.charge(size_of::<PrintedLine>() + size_of_val(issues.as_slice()))?;
             self.pages[page].lines.push(PrintedLine {
                 object: content.object,
                 text: content.text.clone(),
                 line: part,
+                issues,
+                clip,
+                hyphens_missing,
                 source,
                 x: x + left,
                 baseline,

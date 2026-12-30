@@ -211,6 +211,9 @@ fn margin(key: &str, edge: i32, distance: u32, present: bool) -> Result<(String,
 }
 
 pub(super) fn xml(section: &Section, name: &str, version: &str, regular: bool) -> Result<String> {
+    if section.grid.is_some() {
+        return Err(Error::Unrepresentable);
+    }
     let p = section.page;
     let usage = match (regular, section.start, p.mirror) {
         (true, _, true) | (_, SectionBreak::NextPage, true) => "mirrored",

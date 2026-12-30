@@ -12,6 +12,7 @@ use crate::opc::Opc;
 use crate::{Error, MAX_EXPANDED_BYTES, Result, xml};
 
 pub(super) use page::measure;
+pub(super) use settings::read_settings;
 pub(super) use write::write;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -52,6 +53,12 @@ pub(super) fn on(value: Option<&str>, default: bool) -> Result<bool> {
         Some("false" | "off" | "0") => Ok(false),
         _ => Err(Error::InvalidPackage),
     }
+}
+
+pub(super) fn decimal(value: Option<&str>) -> Result<Option<i32>> {
+    value
+        .map(|s| s.trim_ascii().parse().map_err(|_| Error::InvalidPackage))
+        .transpose()
 }
 
 fn flag(parent: Node<'_, '_>, w: &str, name: &str) -> Result<bool> {

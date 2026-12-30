@@ -171,7 +171,7 @@ pub(super) fn read(props: Node<'_, '_>) -> Result<ParagraphFlow> {
         keep_next: attr("keep-with-next").map(keep).transpose()?,
         keep_lines: attr("keep-together").map(keep).transpose()?,
         widow_control,
-        numbering: None,
+        ..ParagraphFlow::default()
     };
     result.validate().map_err(|_| Error::Unsupported)?;
     Ok(result)
@@ -223,6 +223,25 @@ pub(super) struct Value {
 
 impl Value {
     pub(super) fn new(flow: &ParagraphFlow, alignment: Option<&str>) -> Result<Self> {
+        if flow.suppress_numbering
+            || flow.before_lines.is_some()
+            || flow.after_lines.is_some()
+            || flow.before_auto.is_some()
+            || flow.after_auto.is_some()
+            || flow.contextual_spacing.is_some()
+            || flow.snap_to_grid.is_some()
+            || flow.kinsoku.is_some()
+            || flow.word_wrap.is_some()
+            || flow.overflow_punct.is_some()
+            || flow.top_line_punct.is_some()
+            || flow.auto_space_de.is_some()
+            || flow.auto_space_dn.is_some()
+            || flow.bidi.is_some()
+            || flow.adjust_right_indent.is_some()
+            || flow.suppress_auto_hyphens.is_some()
+        {
+            return Err(Error::Unrepresentable);
+        }
         let mut attrs = BTreeMap::new();
         for (name, value) in [
             ("text-align", alignment.map(str::to_owned)),

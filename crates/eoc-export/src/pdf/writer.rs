@@ -3,6 +3,7 @@ use eoc_model::EMU_PER_PT;
 use std::fmt::Write;
 
 pub(super) type Id = usize;
+pub(super) const MAX_STRING_BYTES: usize = 32_767;
 
 pub(super) fn real(value: f64) -> String {
     let mut text = format!("{value:.7}");
@@ -26,7 +27,7 @@ pub(super) fn unicode(text: &str, bom: bool) -> Result<String> {
     };
     for unit in text.encode_utf16() {
         write!(value, "{unit:04X}")?;
-        if value.len() > 2 * 32_767 {
+        if value.len() > 2 * MAX_STRING_BYTES {
             return Err(PdfError::ResourceLimit);
         }
     }

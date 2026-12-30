@@ -38,6 +38,9 @@ fn rgb([r, g, b]: [u8; 3]) -> String {
 }
 
 fn cell_properties(layout: &CellLayout, modern: bool) -> Result<String> {
+    if layout.format != eoc_model::Format::default() {
+        return Err(Error::Unrepresentable);
+    }
     let mut attributes = String::new();
     let mode = match layout.direction {
         CellDirection::LeftToRight => None,
@@ -241,6 +244,7 @@ impl Writer {
                     Alignment::End => "end",
                     Alignment::Center => "center",
                     Alignment::Justify => "justify",
+                    Alignment::Distribute => return Err(Error::Unrepresentable),
                 };
                 self.style("paragraph", &format!(r#"fo:text-align="{align}""#))?
             }

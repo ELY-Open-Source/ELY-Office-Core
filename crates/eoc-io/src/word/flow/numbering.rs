@@ -4,11 +4,13 @@ mod write;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use eoc_model::Alignment;
 use eoc_model::{ListLevel, ListSuffix, Marker, NumberFormat, Numbering, ParagraphFlow};
 use roxmltree::Node;
 
 use super::paragraph::indentation;
-use crate::word::sections::{on, one};
+use crate::word::properties::read_format;
+use crate::word::sections::{measure, on, one};
 use crate::{Error, MAX_EXPANDED_BYTES, Result, xml};
 
 pub(super) use write::Writer;
@@ -55,6 +57,29 @@ pub(super) fn key(node: Node<'_, '_>, w: &str) -> Result<Option<Key>> {
     Ok(Some(Key { id, level }))
 }
 
+pub(super) fn suppressed(ppr: Node<'_, '_>, w: &str) -> Result<bool> {
+    let Some(pr) = one(ppr, w, "numPr")? else {
+        return Ok(false);
+    };
+    Ok(number(pr, w, "numId")? == Some(0))
+}
+
+fn number_tab(pr: Node<'_, '_>, w: &str) -> Result<Option<i32>> {
+    let Some(tabs) = one(pr, w, "tabs")? else {
+        return Ok(None);
+    };
+    let mut tab = None;
+    for n in xml::children(tabs)
+        .filter(|n| n.has_tag_name((w, "tab")) && n.attribute((w, "val")) == Some("num"))
+    {
+        let raw = n.attribute((w, "pos")).ok_or(Error::InvalidPackage)?;
+        if tab.replace(measure(Some(raw), 0i32)?).is_some() {
+            return Err(Error::Unsupported);
+        }
+    }
+    Ok(tab)
+}
+
 fn level(node: Node<'_, '_>, w: &str, position: u8) -> Result<ListLevel> {
     if one(node, w, "lvlPicBulletId")?.is_some()
         || one(node, w, "isLgl")?
@@ -89,11 +114,24 @@ fn level(node: Node<'_, '_>, w: &str, position: u8) -> Result<ListLevel> {
         "nothing" => ListSuffix::Nothing,
         _ => return Err(Error::InvalidPackage),
     };
+    let alignment = match value(node, w, "lvlJc")? {
+        None => None,
+        Some("start" | "left") => Some(Alignment::Start),
+        Some("center") => Some(Alignment::Center),
+        Some("end" | "right") => Some(Alignment::End),
+        _ => return Err(Error::Unsupported),
+    };
+    let format = one(node, w, "rPr")?
+        .map(|pr| read_format(pr, w))
+        .transpose()?
+        .unwrap_or_default();
     let mut flow = ParagraphFlow::default();
-    if let Some(pr) = one(node, w, "pPr")?
-        && let Some(ind) = one(pr, w, "ind")?
-    {
-        indentation(ind, w, &mut flow)?;
+    let mut tab = None;
+    if let Some(pr) = one(node, w, "pPr")? {
+        tab = number_tab(pr, w)?;
+        if let Some(ind) = one(pr, w, "ind")? {
+            indentation(ind, w, &mut flow)?;
+        }
     }
     let restart_after = number(node, w, "lvlRestart")?
         .filter(|&n| n <= u32::from(position))
@@ -104,6 +142,9 @@ fn level(node: Node<'_, '_>, w: &str, position: u8) -> Result<ListLevel> {
         start: number(node, w, "start")?.unwrap_or_default(),
         restart_after,
         suffix,
+        alignment,
+        tab,
+        format,
         indent: flow.start.unwrap_or_default(),
         first_line: flow.first_line.unwrap_or_default(),
     })
@@ -273,11 +314,81 @@ impl<'a, 'i> Catalog<'a, 'i> {
         self.seen.insert(key);
     }
 
-    pub fn bind(&mut self, key: Key) -> Result<Numbering> {
-        if !self.cache.contains_key(&key.id) {
-            let entry = self.resolve(key.id);
-            self.cache.insert(key.id, entry);
+    fn load(&mut self, id: u32) -> Result<()> {
+        if !self.cache.contains_key(&id) {
+            let entry = self.resolve(id);
+            self.cache.insert(id, entry);
         }
+        self.cache
+            .get(&id)
+            .ok_or(Error::InvalidPackage)?
+            .as_ref()
+            .map(drop)
+            .map_err(|e| *e)
+    }
+
+    // ECMA-376-1 §§17.3.1.19 and 17.9.24: ilvl in a paragraph style is ignored.
+    pub fn style(&mut self, node: Node<'_, '_>, style: &str) -> Result<Option<(Key, Numbering)>> {
+        let w = self.w;
+        let Some(id) = number(node, w, "numId")?.filter(|&v| v != 0) else {
+            return Ok(None);
+        };
+        self.load(id)?;
+        let source = self
+            .cache
+            .get_mut(&id)
+            .ok_or(Error::InvalidPackage)?
+            .as_mut()
+            .map_err(|e| *e)?;
+        let instance = self.instances.get(&id).ok_or(Error::InvalidPackage)?;
+        let template = self
+            .templates
+            .get(&instance.base)
+            .ok_or(Error::InvalidPackage)?;
+        let mut matching = None;
+        for item in xml::children(*template).filter(|n| n.has_tag_name((w, "lvl"))) {
+            if value(item, w, "pStyle")? == Some(style) {
+                let position = index(self::id(item, w, "ilvl")?)?;
+                if matching.replace(position).is_some() {
+                    return Err(Error::Unsupported);
+                }
+            }
+        }
+        let level = matching.unwrap_or(0);
+        if usize::from(level) >= source.levels.len() {
+            return Err(Error::InvalidPackage);
+        }
+        // A style is reused by every paragraph. Its override is the instance's initial count.
+        if source.starts.iter().any(Option::is_some) {
+            charge(
+                &mut self.remaining,
+                template.range().len() + size_of_val(source.levels.as_ref()),
+            )?;
+            let levels = Arc::make_mut(&mut source.levels);
+            for (i, start) in source.starts.iter_mut().enumerate() {
+                if let Some(n) = start.take() {
+                    levels.get_mut(i).ok_or(Error::InvalidPackage)?.start = n;
+                }
+            }
+            source.replaced = true;
+        }
+        charge(
+            &mut self.remaining,
+            source.instance.len() + size_of::<Numbering>(),
+        )?;
+        Ok(Some((
+            Key { id, level },
+            Numbering {
+                instance: source.instance.clone(),
+                levels: Arc::clone(&source.levels),
+                level,
+                restart: None,
+            },
+        )))
+    }
+
+    pub fn bind(&mut self, key: Key) -> Result<Numbering> {
+        self.load(key.id)?;
         let source = self
             .cache
             .get(&key.id)

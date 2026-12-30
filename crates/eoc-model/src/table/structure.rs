@@ -199,6 +199,7 @@ impl Table {
 impl CellLayout {
     fn appearance(&self) -> Self {
         Self {
+            format: self.format.clone(),
             horizontal: self.horizontal,
             vertical: self.vertical,
             direction: self.direction,

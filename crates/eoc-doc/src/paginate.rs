@@ -1,9 +1,12 @@
 mod body;
 mod flow;
+mod hyphens;
 mod output;
 mod paper;
 mod runs;
+mod spacing;
 mod tables;
+mod typography;
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -20,6 +23,9 @@ pub struct PrintOptions {
     pub comments: bool,
     pub default_style: TextStyle,
     pub date: String,
+    pub printer: Option<Arc<eoc_text::PrinterMetrics>>,
+    /// Sorted UTF-8 stops in the stored paragraph, before review projection and list numbering.
+    pub hyphens: BTreeMap<ObjectId, Vec<usize>>,
 }
 
 impl Default for PrintOptions {
@@ -29,6 +35,8 @@ impl Default for PrintOptions {
             comments: false,
             default_style: TextStyle::default(),
             date: String::new(),
+            printer: None,
+            hyphens: BTreeMap::new(),
         }
     }
 }
@@ -39,6 +47,12 @@ pub struct PrintedLine {
     /// Full display text. Line and cluster byte ranges index this string.
     pub text: Arc<str>,
     pub line: LineBox,
+    /// Diagnostics clipped to this fragment in display-text byte coordinates.
+    pub issues: Vec<eoc_text::FontIssue>,
+    /// An exact line height clips the glyphs to the line box.
+    pub clip: bool,
+    /// Automatic hyphenation was requested but the host supplied no data for this paragraph.
+    pub hyphens_missing: bool,
     /// Original body range corresponding byte-for-byte to line.bytes, when available.
     pub source: Option<Range<usize>>,
     pub x: i64,
@@ -65,6 +79,16 @@ pub struct PrintedImage {
     pub behind: bool,
 }
 
+#[derive(Clone, Debug)]
+pub struct PrintedEquation {
+    pub object: ObjectId,
+    pub x: i64,
+    pub y: i64,
+    pub baseline: i64,
+    pub layout: Arc<eoc_render::math::MathLayout>,
+    pub color: [u8; 3],
+}
+
 /// Page-local EMUs measured from the top left, with physical page numbers starting at one.
 #[derive(Clone, Debug)]
 pub struct OutputPage {
@@ -74,6 +98,9 @@ pub struct OutputPage {
     pub lines: Vec<PrintedLine>,
     pub rects: Vec<PrintedRect>,
     pub images: Vec<PrintedImage>,
+    pub equations: Vec<PrintedEquation>,
+    /// Objects whose baseline used a font absent from the supplied printer metrics.
+    pub marker_printer_fallbacks: Vec<(ObjectId, eoc_text::FontId)>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -82,9 +109,23 @@ pub enum PaginationError {
     Layout(LayoutError),
     Field(FieldError),
     Table(TableError),
+    Render {
+        object: ObjectId,
+        reason: eoc_render::RenderError,
+    },
+    InvalidHyphen {
+        object: ObjectId,
+        byte: usize,
+    },
     MissingGlyph {
         object: ObjectId,
+        physical: u32,
+        font: eoc_text::FontId,
+        /// Display text and its affected UTF-8 range, including any generated content.
+        text: Arc<str>,
         bytes: Range<usize>,
+        /// Corresponding stored paragraph bytes, absent for generated or deleted text.
+        source: Option<Range<usize>>,
     },
     MissingDate(ObjectId),
     Unsupported(ObjectId),
@@ -136,6 +177,7 @@ struct Pager<'a> {
     column: usize,
     y: i64,
     pictures: Vec<PlacedPicture>,
+    previous: Option<spacing::Previous>,
     budget: usize,
 }
 
@@ -151,6 +193,20 @@ impl Pager<'_> {
     fn page(&mut self) -> &mut OutputPage {
         let last = self.pages.len() - 1;
         &mut self.pages[last]
+    }
+
+    fn marker_fallback(
+        &mut self,
+        page: usize,
+        object: ObjectId,
+        font: Option<eoc_text::FontId>,
+    ) -> Result<()> {
+        if let Some(font) = font {
+            let item = (object, font);
+            self.charge(size_of_val(&item))?;
+            self.pages[page].marker_printer_fallbacks.push(item);
+        }
+        Ok(())
     }
 
     fn horizontal(&self) -> Range<i64> {
@@ -170,9 +226,11 @@ pub fn paginate(
 ) -> std::result::Result<Vec<OutputPage>, PaginationError> {
     let model = snapshot.model();
     model.check_complete()?;
+    let options = &crate::metrics::effective(options, model);
     if !model.slides().is_empty() {
         return Err(ModelError::InvalidLocation.into());
     }
+    hyphens::validate(model, &options.hyphens)?;
     let mut section = Section::default();
     let mut owner = None;
     for &id in model.order() {
@@ -197,6 +255,7 @@ pub fn paginate(
         column: 0,
         y: 0,
         pictures: Vec::new(),
+        previous: None,
         budget: 256 * 1024 * 1024,
     };
     if let Some(first) = owner {
@@ -205,5 +264,9 @@ pub fn paginate(
     pager.new_page()?;
     pager.body()?;
     pager.running_text()?;
+    for page in &mut pager.pages {
+        page.marker_printer_fallbacks.sort_unstable();
+        page.marker_printer_fallbacks.dedup();
+    }
     Ok(pager.pages)
 }

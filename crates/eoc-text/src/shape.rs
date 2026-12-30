@@ -7,7 +7,7 @@ use rustybuzz::{BufferFlags, Direction, Face, GlyphBuffer, Language, Script, Uni
 use ttf_parser::Tag;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::{Axis, Baseline, Feature, FontId, Fonts, Glyph, LayoutError, TextStyle};
+use crate::{Axis, Baseline, Feature, FontId, Fonts, Glyph, LayoutError, LineMetrics, TextStyle};
 
 #[cfg(test)]
 mod tests;
@@ -23,6 +23,7 @@ pub(crate) struct Shaped {
     pub advance: i64,
     pub size_emu: i64,
     pub x_size_emu: i64,
+    pub metrics: LineMetrics,
 }
 
 #[derive(Clone, Copy)]
@@ -50,6 +51,8 @@ struct Key {
     direction: Direction,
     size_emu: i64,
     baseline: Baseline,
+    width_percent: u16,
+    rise_emu: i64,
 }
 
 impl Key {
@@ -97,6 +100,8 @@ impl Key {
             direction,
             size_emu: req.style.size_emu,
             baseline: req.style.baseline,
+            width_percent: req.style.width_percent,
+            rise_emu: req.style.rise_emu,
         })
     }
 
@@ -147,65 +152,96 @@ impl Key {
         features
     }
 
-    fn shape(&self, bytes: &[u8]) -> Result<Arc<[Shaped]>, LayoutError> {
+    fn face<'a>(&self, bytes: &'a [u8]) -> Result<Face<'a>, LayoutError> {
         let mut face = Face::from_slice(bytes, self.font.index).ok_or(LayoutError::InvalidFont)?;
         for &(tag, bits) in &self.axes {
             face.set_variation(Tag::from_bytes(&tag), f32::from_bits(bits))
                 .ok_or(LayoutError::InvalidFont)?;
         }
+        Ok(face)
+    }
+
+    fn shape(&self, bytes: &[u8]) -> Result<Arc<[Shaped]>, LayoutError> {
+        let face = self.face(bytes)?;
         let metrics = self.metrics(&face)?;
         let output = rustybuzz::shape(&face, &self.features(&face), self.buffer()?);
         self.clusters(output, face.units_per_em(), metrics)
     }
 
     fn metrics(&self, face: &ttf_parser::Face<'_>) -> Result<Metrics, LayoutError> {
-        // Read OpenType OS/2 after applying the selected face's MVAR coordinates.
-        let script = match self.baseline {
-            Baseline::Normal => {
-                return Ok(Metrics {
-                    x_size: self.size_emu,
-                    y_size: self.size_emu,
-                    x_offset: 0,
-                    y_offset: 0,
-                });
+        // Read OS/2 and MVAR at the same design coordinates used for shaping.
+        let units = i32::from(face.units_per_em());
+        let upright = self.direction == Direction::TopToBottom;
+        let scale = |value: i16| scale_metric(i32::from(value), self.size_emu, units);
+        let (x, y_size, inset, shift) = if self.baseline == Baseline::Normal {
+            (self.size_emu, self.size_emu, 0, 0)
+        } else {
+            let script = if self.baseline == Baseline::Super {
+                face.superscript_metrics()
+            } else {
+                face.subscript_metrics()
             }
-            Baseline::Super => face.superscript_metrics(),
-            Baseline::Sub => face.subscript_metrics(),
-        }
-        .ok_or(LayoutError::InvalidMetric)?;
-        let scale = |value: i16| {
-            scale_metric(
-                i32::from(value),
-                self.size_emu,
-                i32::from(face.units_per_em()),
+            .ok_or(LayoutError::InvalidMetric)?;
+            let y = scale(script.y_offset)?;
+            let rise = if self.baseline == Baseline::Sub {
+                -y
+            } else {
+                y
+            };
+            (
+                scale(script.x_size)?,
+                scale(script.y_size)?,
+                scale(script.x_offset)?,
+                rise,
             )
         };
-        // OS/2 recommends positive script sizes. A zero offset is a valid design choice.
-        let size = |value| {
-            let size = scale(value)?;
-            if !(1..=i64::from(i32::MAX)).contains(&size) {
-                return Err(LayoutError::InvalidMetric);
-            }
-            Ok(size)
-        };
-        let x = scale(script.x_offset)?;
-        let y = scale(script.y_offset)?;
-        let shift = if self.baseline == Baseline::Sub {
-            -y
+        let percent = |v| scale_metric(i32::from(self.width_percent), v, 100);
+        let x_size = percent(x)?;
+        let valid = 1..=i64::from(i32::MAX);
+        if !valid.contains(&x_size) || !valid.contains(&y_size) {
+            return Err(LayoutError::InvalidMetric);
+        }
+        let shift = shift
+            .checked_add(self.rise_emu)
+            .ok_or(LayoutError::InvalidMetric)?;
+        let (x_offset, y_offset) = if upright {
+            (shift, -inset)
         } else {
-            y
+            (percent(inset)?, shift)
         };
-        // Upright vertical lines advance downwards, with their over side to the right.
-        let (x_offset, y_offset) = if self.direction == Direction::TopToBottom {
-            (shift, -x)
-        } else {
-            (x, shift)
+        let vertical = upright
+            .then(|| {
+                face.vertical_ascender()
+                    .zip(face.vertical_descender())
+                    .zip(face.vertical_line_gap())
+            })
+            .flatten();
+        let ((ascent, descent), gap) =
+            vertical.unwrap_or_else(|| ((face.ascender(), face.descender()), face.line_gap()));
+        let em = if upright { x_size } else { y_size };
+        let above = scale_metric(i32::from(ascent), em, units)?;
+        let below = scale_metric(-i32::from(descent), em, units)?;
+        let line = LineMetrics {
+            ascent: above
+                .checked_add(shift)
+                .ok_or(LayoutError::InvalidMetric)?
+                .max(0),
+            descent: below
+                .checked_sub(shift)
+                .ok_or(LayoutError::InvalidMetric)?
+                .max(0),
+            line_gap: scale_metric(i32::from(gap), em, units)?.max(0),
         };
+        line.ascent
+            .checked_add(line.descent)
+            .and_then(|height| height.checked_add(line.line_gap))
+            .ok_or(LayoutError::InvalidMetric)?;
         Ok(Metrics {
-            x_size: size(script.x_size)?,
-            y_size: size(script.y_size)?,
+            x_size,
+            y_size,
             x_offset,
             y_offset,
+            line,
         })
     }
 
@@ -253,6 +289,7 @@ impl Key {
                 advance: advance.checked_abs().ok_or(LayoutError::InvalidMetric)?,
                 size_emu: metrics.y_size,
                 x_size_emu: metrics.x_size,
+                metrics: metrics.line,
             });
         }
         // Restore logical order without reversing the glyphs inside an RTL cluster.
@@ -278,6 +315,7 @@ impl Key {
                 advance: 0,
                 size_emu: metrics.y_size,
                 x_size_emu: metrics.x_size,
+                metrics: metrics.line,
             });
         }
         Ok(result.into())
@@ -301,15 +339,17 @@ impl Key {
     }
 }
 
-struct Metrics {
-    x_size: i64,
-    y_size: i64,
+#[derive(Clone, Copy)]
+pub(crate) struct Metrics {
+    pub(crate) x_size: i64,
+    pub(crate) y_size: i64,
     x_offset: i64,
     y_offset: i64,
+    pub(crate) line: LineMetrics,
 }
 
 // Round signed design coordinates symmetrically, with a wide intermediate for large EMU sizes.
-fn scale_metric(value: i32, size_emu: i64, units: i32) -> Result<i64, LayoutError> {
+pub(crate) fn scale_metric(value: i32, size_emu: i64, units: i32) -> Result<i64, LayoutError> {
     let scaled = i128::from(value) * i128::from(size_emu);
     let units = i128::from(units);
     let rounded = (scaled + scaled.signum() * (units / 2)) / units;
@@ -355,6 +395,28 @@ impl Cache {
 }
 
 impl Fonts {
+    pub(crate) fn run_metrics(
+        &self,
+        font: FontId,
+        style: &TextStyle,
+        upright: bool,
+        axes: &[Axis],
+    ) -> Result<Metrics, LayoutError> {
+        let request = Request {
+            text: "",
+            before: "",
+            after: "",
+            font,
+            style,
+            script: style.script.unwrap_or(*b"Zyyy"),
+            rtl: false,
+            upright,
+        };
+        let key = Key::new(request, axes)?;
+        let face = key.face(self.bytes(font)?)?;
+        key.metrics(&face)
+    }
+
     pub fn cache_entries(&self) -> usize {
         self.cache.entries.len()
     }

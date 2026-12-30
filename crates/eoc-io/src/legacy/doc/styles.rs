@@ -277,6 +277,7 @@ impl Styles {
             color_rgb: properties.color.flatten(),
             highlight_rgb: properties.highlight.flatten(),
             script: properties.script,
+            ..Format::default()
         })
     }
 }

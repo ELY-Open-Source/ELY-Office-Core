@@ -13,6 +13,9 @@ use eoc_model::{
 fn levels() -> Arc<[ListLevel]> {
     [
         ListLevel {
+            tab: None,
+            alignment: None,
+            format: Default::default(),
             marker: Marker::Number(NumberFormat::Decimal),
             start: 1,
             pattern: "%1.".into(),
@@ -22,6 +25,9 @@ fn levels() -> Arc<[ListLevel]> {
             suffix: ListSuffix::Tab,
         },
         ListLevel {
+            tab: None,
+            alignment: None,
+            format: Default::default(),
             marker: Marker::Number(NumberFormat::LowerLetter),
             start: 1,
             pattern: "%1.%2".into(),
@@ -31,6 +37,9 @@ fn levels() -> Arc<[ListLevel]> {
             suffix: ListSuffix::Space,
         },
         ListLevel {
+            tab: None,
+            alignment: None,
+            format: Default::default(),
             marker: Marker::Number(NumberFormat::LowerRoman),
             start: 4,
             pattern: "%1.%2.%3".into(),

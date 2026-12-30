@@ -1,9 +1,9 @@
 use super::resolve::Run;
 use super::{
-    Analysis, Cluster, FontIssue, FontIssueKind, Fonts, LayoutError, LineBox, Paragraph, Range,
-    RubyBox, TextLayout,
+    Analysis, Cluster, FontIssue, FontIssueKind, Fonts, LayoutError, LineBox, LineMetrics,
+    Paragraph, Range, RubyBox, TextLayout, TextStyle, adjust, leaders::Leaders,
 };
-use crate::breaks::{self, Unit};
+use crate::breaks::{self, Hints, Unit};
 use crate::shape::{Request, Shaped};
 use std::sync::Arc;
 
@@ -13,8 +13,20 @@ fn add(left: i64, right: i64) -> Result<i64, LayoutError> {
 
 struct Block {
     range: Range<usize>,
-    ruby: Option<RubyBox>,
-    hyphen: Option<Shaped>,
+    ruby: Option<Box<RubyBox>>,
+    hyphen: Option<Box<Hyphen>>,
+}
+
+struct Hyphen {
+    mark: Cluster,
+    metrics: LineMetrics,
+}
+
+#[derive(Default)]
+struct Measured {
+    clusters: Vec<Cluster>,
+    metrics: Vec<LineMetrics>,
+    hints: Vec<Hints>,
 }
 
 fn report(issues: &mut Vec<FontIssue>, run: &Run<'_>, range: Range<usize>, kind: FontIssueKind) {
@@ -40,13 +52,25 @@ fn measure(
     text: &str,
     analysis: &Analysis<'_>,
     runs: &[Run<'_>],
-    vertical: bool,
+    p: &Paragraph,
     issues: &mut Vec<FontIssue>,
-) -> Result<Vec<Cluster>, LayoutError> {
-    let mut clusters = Vec::new();
-    clusters
-        .try_reserve(analysis.items.len())
+    hidden: &[usize],
+) -> Result<Measured, LayoutError> {
+    let mut result = Measured::default();
+    let count = analysis.items.len();
+    result
+        .clusters
+        .try_reserve(count)
         .map_err(|_| LayoutError::ResourceLimit)?;
+    result
+        .metrics
+        .try_reserve(count)
+        .map_err(|_| LayoutError::ResourceLimit)?;
+    result
+        .hints
+        .try_reserve(count)
+        .map_err(|_| LayoutError::ResourceLimit)?;
+    let mut control_metrics: Option<(&Run<'_>, crate::shape::Metrics)> = None;
     for run in runs {
         let rtl = run.level % 2 == 1;
         let axes: Arc<[_]> = fonts
@@ -56,23 +80,38 @@ fn measure(
         let mut start = run.items.start;
         let data = &text[run.bytes.clone()];
         let shaped = if run.control {
+            let metrics = if let Some((previous, metrics)) = control_metrics
+                && previous.font == run.font
+                && previous.sideways == run.sideways
+                && std::ptr::eq(previous.style, run.style)
+            {
+                metrics
+            } else {
+                let metrics =
+                    fonts.run_metrics(run.font, run.style, p.vertical && !run.sideways, &axes)?;
+                control_metrics = Some((run, metrics));
+                metrics
+            };
             Arc::from([Shaped {
+                metrics: metrics.line,
                 bytes: 0..data.len(),
                 glyphs: Vec::new(),
                 advance: 0,
-                size_emu: run.style.size_emu,
-                x_size_emu: run.style.size_emu,
+                size_emu: metrics.y_size,
+                x_size_emu: metrics.x_size,
             }])
         } else {
+            let first = hidden.partition_point(|&at| at <= run.bytes.start);
+            let split = hidden.get(first).is_some_and(|&at| at < run.bytes.end);
             fonts.shape(Request {
                 text: data,
                 before: &text[..run.bytes.start],
                 after: &text[run.bytes.end..],
                 font: run.font,
-                style: run.style,
+                style: &adjust::style(run.style, p, split),
                 script: run.script,
                 rtl,
-                upright: vertical && !run.sideways,
+                upright: p.vertical && !run.sideways,
             })?
         };
         for part in shaped.iter() {
@@ -95,7 +134,8 @@ fn measure(
             {
                 report(issues, run, bytes.clone(), FontIssueKind::MissingGlyph);
             }
-            clusters.push(Cluster {
+            let mut cluster = Cluster {
+                printer_fallback: false,
                 bytes,
                 graphemes: start..end,
                 start: 0,
@@ -107,23 +147,31 @@ fn measure(
                 x_size_emu: part.x_size_emu,
                 axes: axes.clone(),
                 glyphs: part.glyphs.clone(),
-            });
+            };
+            let mut metrics = part.metrics;
+            adjust::printer(&mut cluster, &mut metrics, p)?;
+            result
+                .hints
+                .push(adjust::apply(fonts, text, &mut cluster, run.style, p)?);
+            result.metrics.push(metrics);
+            result.clusters.push(cluster);
             start = end;
         }
         if start != run.items.end {
             return Err(LayoutError::InvalidRange);
         }
     }
-    Ok(clusters)
+    Ok(result)
 }
 
 fn blocks(
     fonts: &mut Fonts,
     text: &str,
-    clusters: &[Cluster],
+    measured: &Measured,
     runs: &[Run<'_>],
     p: &Paragraph,
 ) -> Result<(Vec<Unit>, Vec<Block>), LayoutError> {
+    let clusters = &measured.clusters;
     let mut units = Vec::new();
     let mut blocks = Vec::new();
     let mut annotations = p.ruby.iter().peekable();
@@ -146,19 +194,25 @@ fn blocks(
             opts.vertical = p.vertical;
             opts.rtl = p.rtl;
             opts.compress = false;
+            opts.printer = p.printer.clone();
             let mut layout = fonts.layout(&label.text, &label.style, &[], &opts)?;
             if layout.lines.len() != 1 {
                 return Err(LayoutError::InvalidRange);
             }
             let line = layout.lines.pop().ok_or(LayoutError::InvalidRange)?;
             advance = advance.max(line.advance);
-            ruby = Some(RubyBox {
+            ruby = Some(Box::new(RubyBox {
                 base: label.bytes.clone(),
                 offset: 0,
                 thickness: line.thickness,
                 clusters: line.clusters,
                 issues: layout.issues,
+            }));
+        } else if measured.hints[at].grid.is_some() {
+            let ceiling = annotations.peek().map_or(clusters.len(), |r| {
+                clusters.partition_point(|c| c.bytes.start < r.bytes.start)
             });
+            (end, advance) = adjust::grid(text, &clusters[..ceiling], &measured.hints, at, p)?;
         }
         let last = &clusters[end - 1];
         let bytes = start..last.bytes.end;
@@ -181,7 +235,16 @@ fn blocks(
                     rtl: last.rtl,
                     upright: p.vertical && !last.sideways,
                 })?;
-                Some(shaped.first().cloned().ok_or(LayoutError::InvalidFont)?)
+                let part = shaped.first().ok_or(LayoutError::InvalidFont)?;
+                let mut mark = last.clone();
+                mark.glyphs.clone_from(&part.glyphs);
+                mark.advance = part.advance;
+                mark.size_emu = part.size_emu;
+                mark.x_size_emu = part.x_size_emu;
+                mark.printer_fallback = false;
+                let mut metrics = part.metrics;
+                adjust::printer(&mut mark, &mut metrics, p)?;
+                Some(Box::new(Hyphen { mark, metrics }))
             } else {
                 None
             };
@@ -189,7 +252,7 @@ fn blocks(
             bytes,
             advance,
             ruby: ruby.is_some(),
-            hyphen: hyphen.as_ref().map_or(0, |s| s.advance),
+            hyphen: hyphen.as_ref().map_or(0, |s| s.mark.advance),
         });
         blocks.push(Block {
             range: at..end,
@@ -204,39 +267,51 @@ fn blocks(
     Ok((units, blocks))
 }
 
-fn position_ruby(
-    ruby: &mut RubyBox,
+fn center(
     base: &mut [Cluster],
     order: &[usize],
     measured: i64,
     vertical: bool,
 ) -> Result<(), LayoutError> {
-    let smaller = ruby
-        .clusters
-        .iter()
-        .try_fold(0, |total, c| add(total, c.advance))?;
     let original = base.iter().try_fold(0, |total, c| add(total, c.advance))?;
-    let mut extra = (measured - original).max(0);
+    let mut extra = measured
+        .checked_sub(original)
+        .filter(|&v| v >= 0)
+        .ok_or(LayoutError::InvalidMetric)?;
     let inset = extra / 2;
-    let mut start = (measured - smaller).max(0) / 2;
-    for c in &mut ruby.clusters {
-        c.start = start;
-        start = add(start, c.advance)?;
-    }
     if extra > 0 {
         let first = &mut base[order[0]];
         first.advance = add(first.advance, inset)?;
-        for glyph in &mut first.glyphs {
-            if vertical && !first.sideways {
-                glyph.y_offset = add(glyph.y_offset, -inset)?
-            } else {
-                glyph.x_offset = add(glyph.x_offset, inset)?
-            }
-        }
+        adjust::shift(first, inset, vertical)?;
         extra -= inset;
         let last = &mut base[*order.last().ok_or(LayoutError::InvalidRange)?];
         last.advance = add(last.advance, extra)?;
     }
+    Ok(())
+}
+
+fn append_hyphen(last: &mut Cluster, mut mark: Cluster, vertical: bool) -> Result<(), LayoutError> {
+    last.printer_fallback |= mark.printer_fallback;
+    let advance = add(last.advance, mark.advance)?;
+    if last.rtl && !vertical {
+        last.glyphs.splice(..0, mark.glyphs);
+    } else {
+        // Tracking and grid padding change the cluster extent but not the pen inside its glyphs.
+        let pen = last.glyphs.iter().try_fold(0, |position, glyph| {
+            add(
+                position,
+                if vertical && !last.sideways {
+                    glyph.y_advance
+                } else {
+                    glyph.x_advance
+                },
+            )
+        })?;
+        let distance = pen.checked_abs().ok_or(LayoutError::InvalidMetric)?;
+        adjust::shift(&mut mark, last.advance - distance, vertical)?;
+        last.glyphs.extend(mark.glyphs);
+    }
+    last.advance = advance;
     Ok(())
 }
 
@@ -246,23 +321,27 @@ pub(super) fn compose(
     analysis: &Analysis<'_>,
     runs: &[Run<'_>],
     p: &Paragraph,
+    style: &TextStyle,
+    hidden: &[usize],
 ) -> Result<TextLayout, LayoutError> {
     let mut issues = Vec::new();
-    let mut clusters = measure(fonts, text, analysis, runs, p.vertical, &mut issues)?;
-    let (units, mut blocks) = blocks(fonts, text, &clusters, runs, p)?;
-    let planned = breaks::lines(
-        text,
-        &units,
-        p.limit,
-        &p.tabs,
-        p.tab_interval,
-        &p.hyphens,
-        p.compress,
-    )?;
+    let measured = measure(fonts, text, analysis, runs, p, &mut issues, hidden)?;
+    let (units, mut blocks) = blocks(fonts, text, &measured, runs, p)?;
+    let Measured {
+        mut clusters,
+        mut metrics,
+        mut hints,
+    } = measured;
+    for (i, block) in blocks.iter().enumerate() {
+        hints[i] = hints[block.range.start];
+    }
+    hints.truncate(blocks.len());
+    let planned = breaks::plan(text, &units, p, &hints)?;
+    let mut leaders = Leaders::new();
     let ranges: Vec<_> = units.iter().map(|u| u.bytes.clone()).collect();
     let mut offset = 0;
     let mut lines = Vec::new();
-    for line in planned {
+    for mut line in planned {
         let line_units = &units[line.units.clone()];
         let bytes = line_units
             .first()
@@ -279,6 +358,25 @@ pub(super) fn compose(
             },
         );
         let order = analysis.visual_order(&ranges[line.units.clone()])?;
+        breaks::justify(text, line_units, p, &order, &mut line)?;
+        for &(logical, leader) in &line.leaders {
+            let index = line_blocks[logical].range.start;
+            let tab = &mut clusters[index];
+            tab.advance = line.advances[logical];
+            let at = runs.partition_point(|run| run.bytes.end <= tab.bytes.start);
+            let run = runs.get(at).ok_or(LayoutError::InvalidRange)?;
+            let (actual, issue) = leaders.fill(fonts, tab, run.style, leader, p)?;
+            metrics[index] = actual;
+            if let Some(issue) = issue {
+                issues.push(issue);
+            }
+        }
+        let mut natural = LineMetrics::default();
+        if line_blocks.is_empty() && fonts.faces().next().is_some() {
+            natural = fonts
+                .style_metrics_for_printer(style, p.printer.as_deref())?
+                .0;
+        }
         let mut visual = Vec::new();
         let mut annotations = Vec::new();
         let height = line_blocks
@@ -291,16 +389,21 @@ pub(super) fn compose(
         for logical in order {
             let block = &mut line_blocks[logical];
             let width = line.advances[logical];
+            for value in &metrics[block.range.clone()] {
+                natural.include(*value);
+            }
             let base = &mut clusters[block.range.clone()];
             let start = pen;
-            if let Some(mark) = &block.hyphen {
+            if let Some(hyphen) = &block.hyphen {
                 // Also keep the effective em on a hidden soft hyphen.
                 let last = base.last_mut().ok_or(LayoutError::InvalidRange)?;
-                last.size_emu = mark.size_emu;
-                last.x_size_emu = mark.x_size_emu;
+                last.size_emu = hyphen.mark.size_emu;
+                last.x_size_emu = hyphen.mark.x_size_emu;
             }
             let hyphen = if line.hyphenated && logical + 1 == line_units.len() {
-                Some(block.hyphen.take().ok_or(LayoutError::InvalidRange)?)
+                let hyphen = block.hyphen.take().ok_or(LayoutError::InvalidRange)?;
+                natural.include(hyphen.metrics);
+                Some(hyphen.mark)
             } else {
                 None
             };
@@ -318,7 +421,15 @@ pub(super) fn compose(
                 &[0]
             };
             if let Some(mut ruby) = block.ruby.take() {
-                position_ruby(&mut ruby, base, parts, content, p.vertical)?;
+                center(base, parts, content, p.vertical)?;
+                let smaller = ruby
+                    .clusters
+                    .iter()
+                    .try_fold(0, |total, c| add(total, c.advance))?;
+                let inset = (content - smaller).max(0) / 2;
+                for c in &mut ruby.clusters {
+                    c.start = add(c.start, inset)?;
+                }
                 ruby.offset = offset - ruby.thickness;
                 for c in &mut ruby.clusters {
                     c.start = add(c.start, pen)?;
@@ -329,21 +440,21 @@ pub(super) fn compose(
                         c.start = add(c.start, mark.advance)?;
                     }
                 }
-                annotations.push(ruby);
+                annotations.push(*ruby);
+            } else if hints[line.units.start + logical].grid.is_some() {
+                center(base, parts, content, p.vertical)?;
             } else {
                 base[0].advance = content;
+                adjust::shift(&mut base[0], -line.insets[logical], p.vertical)?;
             }
             if let Some(mark) = hyphen {
                 let last = base.last_mut().ok_or(LayoutError::InvalidRange)?;
-                last.advance = add(last.advance, mark.advance)?;
-                if last.rtl && !p.vertical {
-                    last.glyphs.splice(..0, mark.glyphs);
-                } else {
-                    last.glyphs.extend(mark.glyphs);
-                }
+                append_hyphen(last, mark, p.vertical)?;
             }
             for &index in parts {
+                let glyphs = std::mem::take(&mut base[index].glyphs);
                 let mut c = base[index].clone();
+                c.glyphs = glyphs;
                 c.start = pen;
                 pen = add(pen, c.advance)?;
                 visual.push(c);
@@ -352,7 +463,13 @@ pub(super) fn compose(
                 return Err(LayoutError::InvalidMetric);
             }
         }
+        let content = add(natural.ascent, natural.descent)?;
+        let space = p.line_height - content;
+        let ascent = natural.ascent + if space < 0 { space } else { space / 2 };
         lines.push(LineBox {
+            ascent,
+            metrics: natural,
+            hanging: line.hanging,
             bytes,
             graphemes,
             offset,
@@ -364,6 +481,7 @@ pub(super) fn compose(
         });
         offset = add(offset, p.line_height)?;
     }
+    issues.sort_by_key(|issue| issue.bytes.start);
     Ok(TextLayout {
         vertical: p.vertical,
         lines,

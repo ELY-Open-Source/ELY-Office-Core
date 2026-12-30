@@ -24,12 +24,12 @@ impl Pager<'_> {
             &self.options.default_style,
             self.model.layout_formats(EditTarget::Object(id))?,
         );
-        let h = content.height(&self.options.default_style)?;
-        let lines = self.shape(&content, 0, 0, width, h, &[])?;
-        if lines.len() as i64 > height / h {
+        let (lines, required) = self.fixed_lines(&content, width, Alignment::Start, None)?;
+        if required > height {
             return Err(PaginationError::Overflow(id));
         }
         for line in lines {
+            let h = line.line.thickness;
             self.emit(
                 self.pages.len() - 1,
                 &content,
@@ -81,21 +81,27 @@ impl Pager<'_> {
                     }
                     let (format, flow) = model.resolved_paragraph(id)?;
                     let label = labels.get(&id);
-                    let content = Content::paragraph(
+                    let mut content = Content::paragraph(
                         model,
                         id,
                         &self.options.default_style,
                         self.options.review,
                         label,
+                        flow.numbering
+                            .as_ref()
+                            .map(|n| &n.levels[usize::from(n.level)]),
                     )?;
                     self.block(
-                        &content,
+                        &mut content,
                         &flow,
                         format.alignment.unwrap_or(Alignment::Start),
                         label,
                     )?;
                 }
-                Object::Table(table) => self.table(id, table)?,
+                Object::Table(table) => {
+                    self.flush_gap();
+                    self.table(id, table)?;
+                }
                 Object::Drawing(drawing) => {
                     if model
                         .drawing_style(id)?
@@ -109,7 +115,8 @@ impl Pager<'_> {
                         _ => return Err(PaginationError::Unsupported(id)),
                     }
                 }
-                Object::Equation(_) | Object::Chart(_) => {
+                Object::Equation(value) => self.equation(id, value)?,
+                Object::Chart(_) => {
                     return Err(PaginationError::Unsupported(id));
                 }
             }
@@ -117,7 +124,7 @@ impl Pager<'_> {
                 for (author, text) in thread {
                     let mut note = Content::plain(id, &format!("{author}\t{text}"));
                     note.color = [66, 77, 102];
-                    self.block(&note, &ParagraphFlow::default(), Alignment::Start, None)?;
+                    self.block(&mut note, &ParagraphFlow::default(), Alignment::Start, None)?;
                 }
             }
         }

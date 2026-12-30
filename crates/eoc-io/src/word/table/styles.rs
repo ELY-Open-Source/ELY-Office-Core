@@ -1,0 +1,343 @@
+//! A table resolves only its referenced chain, preserving the style definitions in styles.xml.
+use std::collections::{BTreeMap, BTreeSet};
+
+use eoc_model::{
+    Alignment, CellBorder, CellLayout, Format, RowLayout, Theme, ThemeFont, VerticalAlign,
+};
+use roxmltree::Node;
+
+use super::look::{self, Look};
+use super::properties::{self, leaf};
+use super::{Conformance, Error, Reader, Result, Table, xml};
+use crate::word::properties::read_format;
+use crate::word::sections::{on, one};
+
+pub(in crate::word) struct Styles<'a, 'i> {
+    nodes: BTreeMap<&'a str, Node<'a, 'i>>,
+    default: Option<&'a str>,
+    class: Conformance,
+    theme: Option<Theme>,
+}
+
+impl<'a, 'i> Styles<'a, 'i> {
+    pub fn new(root: Option<Node<'a, 'i>>, class: Conformance) -> Result<Self> {
+        let w = class.word();
+        let mut result = Self {
+            nodes: BTreeMap::new(),
+            default: None,
+            class,
+            theme: None,
+        };
+        let Some(root) = root else { return Ok(result) };
+        for node in xml::children(root)
+            .filter(|n| n.has_tag_name((w, "style")) && n.attribute((w, "type")) == Some("table"))
+        {
+            let Some(key) = node
+                .attribute((w, "styleId"))
+                .filter(|s| !s.trim().is_empty())
+            else {
+                continue;
+            };
+            if result.nodes.insert(key, node).is_some() {
+                return Err(Error::InvalidPackage);
+            }
+            if on(node.attribute((w, "default")), false)? {
+                result.default = Some(key);
+            }
+        }
+        Ok(result)
+    }
+
+    pub fn with_theme(mut self, theme: Option<&Theme>) -> Self {
+        self.theme = theme.cloned();
+        self
+    }
+
+    pub fn read(&self, node: Node<'_, '_>, remaining: &mut usize) -> Result<Table> {
+        let mut reader = Reader {
+            styles: self,
+            class: self.class,
+            remaining: *remaining,
+        };
+        let table = reader.table(node, 1)?;
+        *remaining = reader.remaining;
+        Ok(table)
+    }
+
+    pub(super) fn theme(&self) -> Option<&Theme> {
+        self.theme.as_ref()
+    }
+
+    pub(super) fn resolve(
+        &self,
+        pr: Option<Node<'_, '_>>,
+        rows: u32,
+        columns: u32,
+        remaining: &mut usize,
+    ) -> Result<Rules> {
+        let w = self.class.word();
+        let key = pr
+            .map(|pr| leaf(pr, w, "tblStyle", &["val"]))
+            .transpose()?
+            .flatten()
+            .map(|n| n.attribute((w, "val")).ok_or(Error::InvalidPackage))
+            .transpose()?;
+        let mut cursor = key.or(self.default);
+        let mut seen = BTreeSet::new();
+        let mut chain = Vec::new();
+        while let Some(key) = cursor {
+            if !seen.insert(key) {
+                return Err(Error::InvalidPackage);
+            }
+            let node = *self.nodes.get(key).ok_or(Error::Unsupported)?;
+            *remaining = remaining
+                .checked_sub(node.range().len())
+                .ok_or(Error::Limit)?;
+            chain.push(node);
+            cursor = one(node, w, "basedOn")?
+                .map(|n| n.attribute((w, "val")).ok_or(Error::InvalidPackage))
+                .transpose()?;
+        }
+        let mut result = Rules {
+            look: Look::read(pr, w, rows, columns)?,
+            layers: BTreeMap::new(),
+        };
+        for node in chain.into_iter().rev() {
+            if let Some(pr) = one(node, w, "tblPr")? {
+                result.bands(pr, w)?;
+            }
+            result.layers.entry(0).or_default().read(node, self)?;
+            let mut seen = 0;
+            for sub in xml::children(node).filter(|n| n.has_tag_name((w, "tblStylePr"))) {
+                let kind = sub.attribute((w, "type")).ok_or(Error::InvalidPackage)?;
+                // MS-OI29500 §17.18.89: Word uses the root properties for the entire table.
+                if kind == "wholeTable" {
+                    continue;
+                }
+                let &(bit, _) = look::REGIONS
+                    .iter()
+                    .find(|(_, name)| *name == kind)
+                    .ok_or(Error::Unsupported)?;
+                if seen & bit != 0 {
+                    return Err(Error::InvalidPackage);
+                }
+                seen |= bit;
+                if result.look.enabled(bit) {
+                    result.layers.entry(bit).or_default().read(sub, self)?;
+                }
+            }
+        }
+        if let Some(pr) = pr {
+            result.bands(pr, w)?;
+        }
+        Ok(result)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Decoration {
+    pub fill: Option<Option<[u8; 3]>>,
+    pub borders: [Option<Option<CellBorder>>; 6],
+}
+
+impl Decoration {
+    pub fn read(
+        &mut self,
+        pr: Node<'_, '_>,
+        class: Conformance,
+        key: &str,
+        theme: Option<&Theme>,
+    ) -> Result<()> {
+        let w = class.word();
+        if one(pr, w, "shd")?.is_some() {
+            self.fill = Some(properties::shade(pr, w, None, theme)?);
+        }
+        properties::borders(pr, class, key, &mut self.borders, theme)
+    }
+
+    pub fn apply(&self, style: &mut CellLayout, edges: [usize; 4]) {
+        if let Some(fill) = self.fill {
+            style.fill = fill;
+        }
+        for (target, source) in style.borders.iter_mut().zip(edges) {
+            if let Some(border) = self.borders[source] {
+                *target = border;
+            }
+        }
+    }
+}
+
+#[derive(Default, Clone, Eq, PartialEq)]
+pub(super) struct Text {
+    pub align: Option<Alignment>,
+    pub rtl: Option<bool>,
+    pub format: Format,
+}
+
+impl Text {
+    pub fn paragraph(&mut self, pr: Node<'_, '_>, class: Conformance) -> Result<()> {
+        let w = class.word();
+        if let Some(node) = leaf(pr, w, "bidi", &["val"])? {
+            self.rtl = Some(on(node.attribute((w, "val")), true)?);
+        }
+        self.align = properties::alignment(pr, class)?.or(self.align);
+        Ok(())
+    }
+
+    fn apply(&mut self, source: &Self) {
+        self.align = source.align.or(self.align);
+        self.rtl = source.rtl.or(self.rtl);
+        self.format.overlay(&source.format);
+    }
+}
+
+#[derive(Default)]
+struct Layer {
+    decoration: Decoration,
+    vertical: Option<VerticalAlign>,
+    text: Text,
+    header: Option<bool>,
+    keep: Option<bool>,
+}
+
+impl Layer {
+    fn read(&mut self, node: Node<'_, '_>, styles: &Styles<'_, '_>) -> Result<()> {
+        let w = styles.class.word();
+        if let Some(pr) = one(node, w, "tblPr")? {
+            self.decoration
+                .read(pr, styles.class, "tblBorders", styles.theme())?;
+        }
+        if let Some(pr) = one(node, w, "tcPr")? {
+            self.decoration
+                .read(pr, styles.class, "tcBorders", styles.theme())?;
+            self.vertical = properties::vertical(pr, w)?.or(self.vertical);
+        }
+        if let Some(pr) = one(node, w, "pPr")? {
+            self.text.paragraph(pr, styles.class)?;
+        }
+        if let Some(pr) = one(node, w, "rPr")? {
+            self.text.format.overlay(&run(pr, w, styles.theme())?);
+        }
+        if let Some(pr) = one(node, w, "trPr")? {
+            if let Some(n) = one(pr, w, "tblHeader")? {
+                self.header = Some(on(n.attribute((w, "val")), true)?);
+            }
+            if let Some(n) = one(pr, w, "cantSplit")? {
+                self.keep = Some(on(n.attribute((w, "val")), true)?);
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn run(pr: Node<'_, '_>, w: &str, theme: Option<&Theme>) -> Result<Format> {
+    let mut format = read_format(pr, w)?;
+    if let Some(color) = one(pr, w, "color")?
+        && color.has_attribute((w, "themeColor"))
+    {
+        format.color_rgb = Some(properties::theme_rgb(color, w, "val", theme)?);
+    }
+    if let Some(font) = one(pr, w, "rFonts")?
+        && let Some(family) = font.attribute((w, "asciiTheme"))
+        && let Some(theme) = theme
+    {
+        let slot = match family {
+            "majorAscii" => ThemeFont::Major,
+            "minorAscii" => ThemeFont::Minor,
+            _ => return Err(Error::Unsupported),
+        };
+        format.font_family = Some(theme.font(slot).to_owned());
+    }
+    Ok(format)
+}
+
+pub(super) struct Rules {
+    pub look: Look,
+    layers: BTreeMap<u16, Layer>,
+}
+
+impl Rules {
+    fn bands(&mut self, pr: Node<'_, '_>, w: &str) -> Result<()> {
+        for (name, size) in [
+            ("tblStyleRowBandSize", &mut self.look.row_band),
+            ("tblStyleColBandSize", &mut self.look.column_band),
+        ] {
+            if let Some(n) = leaf(pr, w, name, &["val"])? {
+                *size = n
+                    .attribute((w, "val"))
+                    .ok_or(Error::InvalidPackage)?
+                    .trim_ascii()
+                    .parse::<u32>()
+                    .map_err(|_| Error::InvalidPackage)?;
+                if *size == 0 {
+                    return Err(Error::InvalidPackage);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn layers(&self, mask: u16) -> impl Iterator<Item = (u16, &Layer)> {
+        std::iter::once(0)
+            .chain(
+                look::REGIONS
+                    .into_iter()
+                    .map(|(b, _)| b)
+                    .filter(move |bit| mask & bit != 0),
+            )
+            .filter_map(|bit| self.layers.get(&bit).map(|layer| (bit, layer)))
+    }
+
+    pub fn row(
+        &self,
+        node: Node<'_, '_>,
+        w: &str,
+        mask: u16,
+    ) -> Result<((RowLayout, bool), VerticalAlign)> {
+        // MS-OI29500 §2.1.254: a conditional cell vAlign applies to the entire row.
+        let mut active = mask;
+        if self.layers.iter().any(|(&bit, layer)| {
+            bit != 0 && (layer.vertical.is_some() || layer.header.is_some() || layer.keep.is_some())
+        }) {
+            let mut column = 0u32;
+            for cell in xml::children(node).filter(|n| n.has_tag_name((w, "tc"))) {
+                let pr = one(cell, w, "tcPr")?;
+                let end = column
+                    .checked_add(super::grid::span(pr, w)?)
+                    .ok_or(Error::Limit)?;
+                active |= self.look.cell(mask, column, end, look::mask(pr, w)?);
+                column = end;
+            }
+        }
+        let mut row = RowLayout::default();
+        let mut header = false;
+        let mut vertical = VerticalAlign::Top;
+        for (_, layer) in self.layers(active) {
+            header = layer.header.unwrap_or(header);
+            row.keep_together = layer.keep.unwrap_or(row.keep_together);
+            vertical = layer.vertical.unwrap_or(vertical);
+        }
+        Ok(((row, header), vertical))
+    }
+
+    pub fn cell(&self, mask: u16, row: u32, column: u32, end: u32) -> CellLayout {
+        let mut result = CellLayout::default();
+        for (bit, layer) in self.layers(mask) {
+            layer
+                .decoration
+                .apply(&mut result, self.look.edges(bit, row, column, end));
+        }
+        result
+    }
+
+    pub fn text(&self, mask: u16, remaining: &mut usize) -> Result<Text> {
+        let mut result = Text::default();
+        for (_, layer) in self.layers(mask) {
+            if let Some(name) = &layer.text.format.font_family {
+                *remaining = remaining.checked_sub(name.len()).ok_or(Error::Limit)?;
+            }
+            result.apply(&layer.text);
+        }
+        Ok(result)
+    }
+}

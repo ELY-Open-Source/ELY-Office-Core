@@ -22,6 +22,9 @@ fn sheet(model: Model, fonts: &mut Fonts, text: &str) -> (Snapshot, OutputPage) 
     let mut line = layout.lines.pop().unwrap();
     line.offset = 37 * PT;
     let printed = PrintedLine {
+        hyphens_missing: false,
+        issues: Vec::new(),
+        clip: false,
         object,
         text: text.into(),
         source: Some(0..text.len()),
@@ -31,6 +34,8 @@ fn sheet(model: Model, fonts: &mut Fonts, text: &str) -> (Snapshot, OutputPage) 
         color: [0, 0, 255],
     };
     let page = OutputPage {
+        marker_printer_fallbacks: Vec::new(),
+        equations: Vec::new(),
         physical: 1,
         width: 3200 * PT,
         height: 200 * PT,
@@ -162,7 +167,11 @@ fn distinct_horizontal_em_and_glyph_offsets_use_the_printed_baseline_once() {
 }
 
 fn permissions(value: u16) -> Vec<u8> {
-    let mut data = FONT.to_vec();
+    set_permissions(FONT, value)
+}
+
+fn set_permissions(font: &[u8], value: u16) -> Vec<u8> {
+    let mut data = font.to_vec();
     let count = u16::from_be_bytes([data[4], data[5]]) as usize;
     let table = data[12..]
         .as_chunks::<16>()
@@ -300,4 +309,158 @@ fn pictures_are_cropped_before_embedding_with_alpha_and_correct_stacking_order()
     let clipped = encode(&snapshot, &fonts, &[&page], &mut || false).unwrap();
     assert_eq!(occurrences(&clipped, b"/Width 1 /Height 1"), 2);
     assert_eq!(occurrences(&clipped, b"stream\n\x00\x00\x00\nendstream"), 1);
+}
+
+#[test]
+fn only_a_visible_notdef_with_a_matching_diagnostic_can_reuse_a_character_program() {
+    use eoc_text::FontIssueKind;
+
+    let mut fonts = Fonts::default();
+    let actual = fonts.add_embedded(FONT.into()).unwrap()[0];
+    let mut model = Model::default();
+    model
+        .insert(Object::Paragraph("\u{10ffff}".into()))
+        .unwrap();
+    let snapshot = Document::new(model).unwrap().snapshot().unwrap();
+    let page = eoc_doc::paginate(&snapshot, &mut fonts, &eoc_doc::PrintOptions::default())
+        .unwrap()
+        .pop()
+        .unwrap();
+    let line = &page.lines[0];
+    assert_eq!(line.line.clusters[0].glyphs[0].id, 0);
+    let diagnostic = line
+        .issues
+        .iter()
+        .find(|i| i.kind == FontIssueKind::MissingGlyph)
+        .unwrap();
+    assert_eq!(diagnostic.used, actual);
+    let mut second = page.clone();
+    second.physical = 2;
+    let bytes = encode(&snapshot, &fonts, &[&page, &second], &mut || false).unwrap();
+    let data = printable(&bytes);
+    assert!(data.contains("<01> <DBFFDFFF>"));
+    assert!(data.contains("h\nf\n"));
+    assert_eq!(data.matches(" d1\n").count(), 1);
+    assert_eq!(data.matches("> Tj\n").count(), 2);
+
+    for change in 0..4 {
+        let mut issue = diagnostic.clone();
+        match change {
+            0 => issue.kind = FontIssueKind::MissingFont,
+            1 => issue.used.index += 1,
+            2 => issue.bytes.end -= 1,
+            _ => issue.bytes.start += 1,
+        }
+        second.lines[0].issues = vec![issue];
+        assert_eq!(
+            encode(&snapshot, &fonts, &[&page, &second], &mut || false),
+            Err(PdfError::UnsupportedGlyph {
+                font: actual,
+                glyph: 0
+            })
+        );
+    }
+}
+
+#[test]
+fn formula_only_pages_check_font_permissions_baseline_and_missing_resources() {
+    use eoc_model::Equation;
+
+    let mut model = Model::default();
+    model
+        .insert(Object::Equation(Equation::Fraction {
+            numerator: Equation::Atom("1".into()).into(),
+            denominator: Equation::Atom("2".into()).into(),
+        }))
+        .unwrap();
+    let snapshot = Document::new(model).unwrap().snapshot().unwrap();
+    for flags in [0x0002, 0x0004, 0x0100, 0x0200, 0x0008] {
+        let mut fonts = Fonts::default();
+        let id = fonts.add_embedded(permissions(flags).into()).unwrap()[0];
+        let mut page = eoc_doc::paginate(&snapshot, &mut fonts, &eoc_doc::PrintOptions::default())
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert!(page.lines.is_empty());
+        assert_eq!(page.equations.len(), 1);
+        let result = encode(&snapshot, &fonts, &[&page], &mut || false);
+        if flags != 8 {
+            assert_eq!(result, Err(PdfError::EmbeddingDenied(id)));
+            continue;
+        }
+        assert!(printable(&result.unwrap()).contains("/S /Formula "));
+        assert_eq!(
+            encode(&snapshot, &Fonts::default(), &[&page], &mut || false),
+            Err(PdfError::Font {
+                font: id,
+                source: LayoutError::MissingFont
+            })
+        );
+        page.equations[0].baseline += 1;
+        assert_eq!(
+            encode(&snapshot, &fonts, &[&page], &mut || false),
+            Err(PdfError::InvalidPage(1))
+        );
+    }
+}
+
+#[test]
+fn formula_checks_the_actual_fallback_face_of_a_superscript() {
+    use eoc_model::Equation;
+
+    let mut model = Model::default();
+    model
+        .insert(Object::Equation(Equation::Power {
+            base: Equation::Atom("x".into()).into(),
+            exponent: Equation::Atom("一".into()).into(),
+        }))
+        .unwrap();
+    let snapshot = Document::new(model).unwrap().snapshot().unwrap();
+    let mut fonts = Fonts::default();
+    fonts.add_embedded(FONT.into()).unwrap();
+    let hans = include_bytes!("../../../../tests/fixtures/fonts/Hans/font.ttf");
+    let restricted = fonts.add_embedded(set_permissions(hans, 2).into()).unwrap()[0];
+    let options = eoc_doc::PrintOptions {
+        default_style: TextStyle {
+            families: vec!["EOC-Latn".into()],
+            ..TextStyle::default()
+        },
+        ..eoc_doc::PrintOptions::default()
+    };
+    let page = eoc_doc::paginate(&snapshot, &mut fonts, &options)
+        .unwrap()
+        .pop()
+        .unwrap();
+    let (tree_path, issue) = &page.equations[0].layout.font_issues()[0];
+    assert_eq!(tree_path, &[1]);
+    assert_eq!(issue.used, restricted);
+    assert_eq!(
+        encode(&snapshot, &fonts, &[&page], &mut || false),
+        Err(PdfError::EmbeddingDenied(restricted))
+    );
+}
+
+#[test]
+fn exact_line_clips_only_its_text_at_the_measured_ascent() {
+    let (snapshot, fonts, mut page) = sample("A", FONT);
+    let line = &mut page.lines[0];
+    line.line.thickness = 6 * PT;
+    line.line.ascent = 4 * PT;
+    line.clip = true;
+    let mut next = line.clone();
+    next.clip = false;
+    next.baseline += 6 * PT;
+    page.lines.push(next);
+    let bytes = encode(&snapshot, &fonts, &[&page], &mut || false).unwrap();
+    let data = printable(&bytes);
+    assert_eq!(data.matches(" re W n\n").count(), 1);
+    assert!(data.contains("\nq\n0 176 3200 6 re W n\n0 0 1 rg\nBT\n"));
+    assert!(data.contains("12 178 Tm <01> Tj\nET\nQ\nEMC\n/P "));
+    assert!(data.contains("12 172 Tm <01> Tj\nET\nEMC\n"));
+    let object = page.lines[0].object;
+    page.lines[0].line.ascent = i64::MAX;
+    assert_eq!(
+        encode(&snapshot, &fonts, &[&page], &mut || false),
+        Err(PdfError::InvalidText(object))
+    );
 }

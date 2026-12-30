@@ -53,14 +53,17 @@ pub(crate) fn read(
     let fields = runs::fields(body, w);
     let mut images = std::collections::BTreeMap::new();
     let sheet = book.styles()?;
-    theme::read(book, model)?;
+    sections::read_settings(book, model, remaining)?;
+    let theme_faces = theme::read(book, model)?;
     let default = styles::read(
         sheet.as_ref().map(|d| d.root_element()),
         w,
         model,
         remaining,
     )?;
-    let fonts = fonts::Styles::new(sheet.as_ref().map(|doc| doc.root_element()), w);
+    let table_styles = table::Styles::new(sheet.as_ref().map(|d| d.root_element()), book.class)?
+        .with_theme(model.theme());
+    let fonts = fonts::Styles::new(sheet.as_ref().map(|doc| doc.root_element()), w, theme_faces);
     let mut total: usize = 0;
     let mut paragraph_index = 0;
     let mut refs = references::Reader::default();
@@ -71,7 +74,7 @@ pub(crate) fn read(
             if range.contains(&total) {
                 book.load_images(book.main, p)?;
                 let mut budget = *remaining;
-                match table::read(p, book.class, &mut budget) {
+                match table_styles.read(p, &mut budget) {
                     Ok(grid) => {
                         *remaining = budget;
                         let id = model.insert(Object::Table(grid))?;
@@ -153,7 +156,14 @@ pub(crate) fn read(
         total += 1;
         paragraph_index += 1;
     }
-    flow::read(book, body, w, &paragraphs, model)?;
+    flow::read(
+        book,
+        body,
+        w,
+        &paragraphs,
+        model,
+        sheet.as_ref().map(|doc| doc.root_element()),
+    )?;
     sections::read(book, body, w, &paragraphs, model)?;
     Ok(total)
 }
@@ -739,6 +749,10 @@ fn encode(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Parts) -> Res
                     if before.object(source)? == after.object(id)? {
                         return Ok(node.document().input_text()[node.range()].to_owned());
                     }
+                    let Object::Table(original) = before.object(source)? else {
+                        return Err(Error::Unrepresentable);
+                    };
+                    return table::update(node, original, grid, class);
                 }
                 return table::write(grid, class);
             }

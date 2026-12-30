@@ -46,6 +46,9 @@ fn part(bytes: &[u8], name: &str) -> Result<String> {
 fn levels() -> Arc<[ListLevel]> {
     [
         ListLevel {
+            tab: None,
+            alignment: None,
+            format: Default::default(),
             marker: Marker::Number(NumberFormat::UpperRoman),
             pattern: "%1.".into(),
             start: 3,
@@ -55,6 +58,9 @@ fn levels() -> Arc<[ListLevel]> {
             first_line: -360,
         },
         ListLevel {
+            tab: None,
+            alignment: None,
+            format: Default::default(),
             marker: Marker::Number(NumberFormat::LowerLetter),
             pattern: "%1.%2)".into(),
             start: 1,
@@ -64,6 +70,9 @@ fn levels() -> Arc<[ListLevel]> {
             first_line: -360,
         },
         ListLevel {
+            tab: None,
+            alignment: None,
+            format: Default::default(),
             marker: Marker::Bullet,
             pattern: "•".into(),
             start: 1,

@@ -11,15 +11,20 @@ pub struct Style {
     pub format: Format,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Script {
     Baseline,
     Subscript,
     Superscript,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Format {
+    pub spacing: Option<i32>,
+    pub width_percent: Option<u16>,
+    pub position: Option<i32>,
+    pub kern: Option<u32>,
+    pub snap_to_grid: Option<bool>,
     pub bold: Option<bool>,
     pub italic: Option<bool>,
     pub font_family: Option<String>,
@@ -93,6 +98,17 @@ impl Model {
     }
 
     pub fn resolve_style(&self, id: StyleId) -> Result<Format, ModelError> {
+        let inherited = self.style_level(id)?;
+        if let Some(settings) = self.word_settings.as_deref() {
+            let mut format = settings.default_format.clone();
+            format.overlay(&inherited);
+            Ok(format)
+        } else {
+            Ok(inherited)
+        }
+    }
+
+    pub(super) fn style_level(&self, id: StyleId) -> Result<Format, ModelError> {
         let mut resolved = Format::default();
         let mut current = Some(id);
         while let Some(next) = current {
@@ -112,6 +128,11 @@ impl Model {
                     resolved.color_rgb = theme.colors.get(&slot).copied();
                 }
             }
+            resolved.spacing = resolved.spacing.or(format.spacing);
+            resolved.width_percent = resolved.width_percent.or(format.width_percent);
+            resolved.position = resolved.position.or(format.position);
+            resolved.kern = resolved.kern.or(format.kern);
+            resolved.snap_to_grid = resolved.snap_to_grid.or(format.snap_to_grid);
             resolved.bold = resolved.bold.or(format.bold);
             resolved.italic = resolved.italic.or(format.italic);
             if resolved.font_family.is_none() {

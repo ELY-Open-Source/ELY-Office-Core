@@ -494,6 +494,13 @@ pub(super) fn write(
     parts: &Parts,
     out: &mut Parts,
 ) -> Result<Option<Written>> {
+    for &id in after.order() {
+        if matches!(after.object(id)?, Object::Paragraph(_))
+            && after.paragraph_properties(id)?.mark != eoc_model::Format::default()
+        {
+            return Err(Error::Unrepresentable);
+        }
+    }
     if picture::present(before)?
         || picture::present(after)?
         || equations::present(before)

@@ -2,45 +2,26 @@ use std::collections::VecDeque;
 use std::ops::Range;
 
 use eoc_model::{
-    Alignment, Break, Drawing, LineSpacing, ListSuffix, ObjectId, ParagraphFlow, PictureLayout,
-    TabAlignment, TabLeader, WrapMode,
+    Alignment, Break, Drawing, Equation, LineSpacing, ObjectId, ParagraphFlow, PictureLayout,
+    TabAlignment, VerticalOrigin, WrapMode,
 };
-use eoc_text::LineBox;
 
-use super::{Pager, PaginationError, PrintedImage, Result, emu, output::fits, runs::Content};
+use super::{
+    Pager, PaginationError, PrintedEquation, PrintedImage, PrintedRect, Result, emu,
+    output::fits,
+    runs::{Content, Measured},
+    spacing::{Previous, height, line_pitch, natural, set_height},
+};
 use crate::{ListLabel, WrapContext, place_picture, text_intervals};
 
-fn tabs(
-    flow: &ParagraphFlow,
-    label: Option<&ListLabel>,
-    indent: i64,
-    id: ObjectId,
-) -> Result<Vec<i64>> {
-    let mut stops = Vec::new();
-    if let Some(label) = label
-        && label.suffix == ListSuffix::Tab
-        && emu(label.indent) > indent
-    {
-        stops.push(emu(label.indent) - indent);
-    }
-    for tab in &flow.tabs {
-        if tab.alignment == TabAlignment::Clear {
-            continue;
-        }
-        if tab.alignment != TabAlignment::Start || tab.leader != TabLeader::None {
-            return Err(PaginationError::Unsupported(id));
-        }
-        if emu(tab.position) > indent {
-            stops.push(emu(tab.position) - indent);
-        }
-    }
-    stops.sort_unstable();
-    stops.dedup();
-    Ok(stops)
-}
-
 impl Pager<'_> {
-    fn band(&self, id: ObjectId, left: i64, right: i64, height: i64) -> Result<Option<Range<i64>>> {
+    fn band(
+        &self,
+        id: ObjectId,
+        left: i64,
+        right: i64,
+        y: Range<i64>,
+    ) -> Result<Option<Range<i64>>> {
         let x = self.horizontal();
         let full = x.start + left..x.end - right;
         if full.is_empty() || full.start < 0 || full.end > emu(self.section.page.width) {
@@ -49,31 +30,48 @@ impl Pager<'_> {
         if self.pictures.is_empty() {
             return Ok(Some(full));
         }
-        Ok(
-            text_intervals(full, self.y..self.y + height, &self.pictures)?
-                .into_iter()
-                .max_by_key(|r| r.end - r.start),
-        )
+        Ok(text_intervals(full, y, &self.pictures)?
+            .into_iter()
+            .max_by_key(|r| r.end - r.start))
+    }
+
+    fn bars(&mut self, flow: &ParagraphFlow, band: &Range<i64>, h: i64) -> Result<()> {
+        let column = self.horizontal();
+        for tab in flow
+            .tabs
+            .iter()
+            .filter(|t| t.alignment == TabAlignment::Bar)
+        {
+            let x = if flow.bidi == Some(true) {
+                column.end - emu(tab.position)
+            } else {
+                column.start + emu(tab.position)
+            };
+            if band.contains(&x) {
+                self.rect(
+                    self.pages.len() - 1,
+                    PrintedRect {
+                        x,
+                        y: self.y,
+                        width: emu(1).min(band.end - x),
+                        height: h,
+                        color: [0; 3],
+                    },
+                )?;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn block(
         &mut self,
-        content: &Content,
+        content: &mut Content,
         flow: &ParagraphFlow,
         align: Alignment,
         label: Option<&ListLabel>,
     ) -> Result<()> {
         let id = content.object;
         self.charge(content.text.len())?;
-        let height = content.height(&self.options.default_style)?;
-        let h = match flow.line {
-            Some(LineSpacing::Auto(factor)) => {
-                (i128::from(height) * i128::from(factor) / 240) as i64
-            }
-            Some(LineSpacing::Exact(h)) => emu(h),
-            Some(LineSpacing::AtLeast(h)) => height.max(emu(h)),
-            None => height,
-        };
         if self.y > self.vertical().start || self.column != 0 {
             if flow.page_break_before == Some(true) {
                 self.new_page()?;
@@ -81,98 +79,306 @@ impl Pager<'_> {
                 self.next_column()?;
             }
         }
-        let left = emu(flow.start.or_else(|| label.map(|l| l.indent)).unwrap_or(0));
-        let right = emu(flow.end.unwrap_or(0));
+        content.exact = matches!(flow.line, Some(LineSpacing::Exact(_)));
+        content.rtl = flow.bidi;
+        content.hyphenate(self.model, self.options, flow);
+        self.character_grid(content, &self.section)?;
+        let grid = if flow.snap_to_grid == Some(false) {
+            None
+        } else {
+            line_pitch(&self.section)
+        };
+        let start = emu(flow.start.or_else(|| label.map(|l| l.indent)).unwrap_or(0));
+        let end = emu(flow.end.unwrap_or(0));
+        let shift = self.number_offset(content, label, flow)?;
         let first = emu(flow
             .first_line
             .or_else(|| label.map(|l| l.first_line))
-            .unwrap_or(0));
-        let before = emu(flow.before.unwrap_or(0));
-        let after = emu(flow.after.unwrap_or(0));
-        self.fit(id, before + h)?;
-        self.y += before;
+            .unwrap_or(0))
+            - shift;
+        let style = self.model.object_style(id)?;
+        let mark = content
+            .mark_style
+            .as_ref()
+            .unwrap_or(&self.options.default_style);
+        let marker = self
+            .fonts
+            .style_metrics_for_printer(mark, self.options.printer.as_deref())?;
+        content.marker = Some(marker);
+        let mut estimate = height(self.model, marker.0, flow.line, grid, false)?.0;
         let mut byte = 0;
         let mut graphemes = 0;
-        let mut lines: VecDeque<LineBox> = VecDeque::new();
+        let mut lines: VecDeque<Measured> = VecDeque::new();
         let mut prior = None;
+        let settings = self.model.word_settings();
+        let avoid_track_hyphen = matches!(settings.mode(), 14 | 15)
+            && !settings.enabled("allowHyphenationAtTrackBottom");
+        let move_line = settings
+            .compatibility
+            .get("useWord2013TrackBottomHyphenation")
+            != Some(&false);
+        let mut retry_without_hyphen = false;
         let keep_next = flow.keep_next == Some(true) && self.model.order().last() != Some(&id);
         let mut force_keep = flow.keep_lines == Some(true) || keep_next;
         let mut shape_budget = 256 * 1024 * 1024_usize;
         let mut scans = 0;
+        let contextual = flow.contextual_spacing == Some(true);
+        let postpone = content.breaks.get(&0) == Some(&Break::Page);
+        let mut use_before = !postpone;
+        let mut before = 0;
+        let mut offset = 0_i64;
         loop {
-            self.fit(id, h)?;
-            if !self.pictures.is_empty() {
-                scans += self.pictures.len();
-                if scans > 1_048_576 {
-                    return Err(PaginationError::ResourceLimit);
-                }
+            let body = self.vertical();
+            let column = self.horizontal();
+            scans += self.pictures.len();
+            if scans > 1_048_576 {
+                return Err(PaginationError::ResourceLimit);
             }
-            let indent = if byte == 0 { left + first } else { left };
-            let Some(band) = self.band(id, indent, right, h)? else {
-                self.y += h;
+            let indent = if byte == 0 { start + first } else { start };
+            let (left, right) = if flow.bidi == Some(true) {
+                (end, indent)
+            } else {
+                (indent, end)
+            };
+            let y = self.y.saturating_add(before);
+            let Some(mut band) = self.band(id, left, right, y..y.saturating_add(estimate))? else {
+                self.y = y.saturating_add(estimate);
+                before = 0;
+                use_before = false;
+                self.previous = None;
+                if self.y >= body.end {
+                    self.next_column()?;
+                }
                 continue;
             };
+            if let Some(pitch) = content.char_pitch
+                && flow.adjust_right_indent != Some(false)
+            {
+                let remainder = (band.end - band.start) % pitch;
+                if remainder < band.end - band.start {
+                    if flow.bidi == Some(true) {
+                        band.start += remainder;
+                    } else {
+                        band.end -= remainder;
+                    }
+                }
+            }
             let width = band.end - band.start;
-            if prior != Some((width, indent)) {
+            let origin = if flow.bidi == Some(true) {
+                column.end - band.end
+            } else {
+                band.start - column.start
+            };
+            if prior != Some((width, origin)) {
                 shape_budget = shape_budget
                     .checked_sub(content.text.len() - byte)
                     .ok_or(PaginationError::ResourceLimit)?;
-                let stops = tabs(flow, label, indent, id)?;
-                lines = self.shape(content, byte, graphemes, width, h, &stops)?;
-                prior = Some((width, indent));
-            }
-            let vertical = self.vertical();
-            let room = (vertical.end - self.y) / h;
-            let capacity = (vertical.end - vertical.start) / h;
-            let count = lines.len() as i64;
-            if self.y > vertical.start && content.breaks.is_empty() {
-                let mut needed = count;
-                if keep_next {
-                    needed += 1 + (after + h - 1) / h;
+                let mut p = self.paragraph(
+                    content,
+                    width,
+                    origin,
+                    flow,
+                    align,
+                    if byte == 0 { label } else { None },
+                )?;
+                content.hyphens_from(self.model, byte, &mut p);
+                p.no_hyphen_on_first_line = retry_without_hyphen;
+                lines = self.shape(content, byte, graphemes, &p)?;
+                for measured in &mut lines {
+                    let line = &mut measured.line;
+                    let dimensions = height(self.model, line.metrics, flow.line, grid, false)?;
+                    set_height(line, dimensions);
                 }
-                let together = force_keep && byte == 0 && needed > room && needed <= capacity;
-                let widow = flow.widow_control == Some(true)
-                    && room == 1
-                    && capacity > 1
-                    && count > 1
-                    && (byte == 0 || count == 2);
-                if together || widow {
-                    force_keep = false;
-                    self.next_column()?;
-                    continue;
+                prior = Some((width, origin));
+            }
+            let line = &lines.front().ok_or(PaginationError::InvalidGeometry)?.line;
+            let at_top = self.y == body.start && self.column == 0;
+            let dimensions = height(self.model, line.metrics, flow.line, grid, at_top)?;
+            let h = dimensions.0;
+            let single = natural(line.metrics)?;
+            let leading = (h - single).max(0);
+            let gap = if use_before {
+                self.gap(
+                    style,
+                    contextual,
+                    self.space(flow, true, single, mark.size_emu)?,
+                    leading,
+                )
+            } else {
+                0
+            };
+            let after = self.space(flow, false, single, mark.size_emu)?;
+            let room = body.end - self.y;
+            let capacity = body.end - body.start;
+            if h > capacity || self.y == body.start && gap > room - h && self.previous.is_none() {
+                return Err(PaginationError::Overflow(id));
+            }
+            let mut advance = gap > room - h;
+            if self.y > body.start && content.breaks.is_empty() && !advance {
+                if force_keep && byte == 0 {
+                    let together = lines
+                        .iter()
+                        .fold(gap, |n, l| n.saturating_add(l.line.thickness));
+                    let needed = if keep_next {
+                        together.saturating_add(after).saturating_add(h)
+                    } else {
+                        together
+                    };
+                    advance = needed > room && needed <= capacity;
+                }
+                if flow.widow_control == Some(true)
+                    && (byte == 0 || lines.len() == 2)
+                    && let Some(next) = lines.get(1)
+                {
+                    let pair = h.saturating_add(next.line.thickness);
+                    advance |= pair <= capacity && pair > room - gap;
                 }
             }
-            let line = lines.pop_front().ok_or(PaginationError::InvalidGeometry)?;
-            let column = self.horizontal();
-            if width < column.end - column.start - indent - right
-                && !fits(&content.text, &line, width)
+            // MS-DOCX §2.3.7–8 applies at a page or column boundary, after other keep rules.
+            if !advance
+                && avoid_track_hyphen
+                && line.hyphenated
+                && lines
+                    .get(1)
+                    .is_some_and(|next| next.line.thickness > room - gap - h)
             {
-                lines.push_front(line);
-                self.y += h;
+                if move_line && self.y > body.start {
+                    advance = true;
+                } else if !retry_without_hyphen {
+                    retry_without_hyphen = true;
+                    prior = None;
+                    continue;
+                } else {
+                    return Err(PaginationError::Overflow(id));
+                }
+            }
+            if advance {
+                self.next_column()?;
+                if retry_without_hyphen {
+                    retry_without_hyphen = false;
+                    prior = None;
+                }
+                before = 0;
+                use_before = false;
+                force_keep = false;
                 continue;
             }
+            if !self.pictures.is_empty() && (estimate < h || before != gap) {
+                estimate = estimate.max(h);
+                before = gap;
+                continue;
+            }
+            let split_number =
+                byte == 0 && label.is_some_and(|label| line.bytes.end < label.text.len());
+            if split_number || !fits(&content.text, line, width) {
+                if !self.pictures.is_empty() && width < column.end - column.start - indent - end {
+                    self.y += gap + h;
+                    use_before = false;
+                    before = 0;
+                    self.previous = None;
+                    continue;
+                }
+                return Err(PaginationError::Overflow(id));
+            }
+            self.y += gap;
+            self.previous = None;
+            retry_without_hyphen = false;
+            let mut measured = lines.pop_front().ok_or(PaginationError::InvalidGeometry)?;
+            let line = &mut measured.line;
+            set_height(line, dimensions);
+            line.offset = offset;
+            offset = offset
+                .checked_add(h)
+                .ok_or(PaginationError::ResourceLimit)?;
             byte = line.bytes.end;
             graphemes = line.graphemes.end;
             let next = if line.bytes.is_empty() {
                 None
             } else {
-                byte.checked_sub(1)
-                    .and_then(|pos| content.breaks.get(&pos))
-                    .copied()
+                content.breaks.get(&(byte - 1)).copied()
             };
-            self.emit(self.pages.len() - 1, content, line, band, self.y, align)?;
+            self.bars(flow, &band, h)?;
+            self.emit(self.pages.len() - 1, content, measured, band, self.y, align)?;
             self.y += h;
+            use_before = postpone
+                && byte == 1
+                && !self.model.word_settings().enabled("suppressSpBfAfterPgBrk");
+            before = 0;
             if let Some(kind) = next {
                 match kind {
                     Break::Page => self.new_page()?,
                     Break::Column => self.next_column()?,
                 }
             }
-            if lines.is_empty() {
+            if let Some(next) = lines.front() {
+                estimate = next.line.thickness;
+            } else {
+                self.previous = Some(Previous {
+                    style,
+                    after,
+                    contextual,
+                    leading,
+                });
                 break;
             }
         }
-        self.y = (self.y + after).min(self.vertical().end);
+        Ok(())
+    }
+
+    pub(super) fn equation(&mut self, object: ObjectId, equation: &Equation) -> Result<()> {
+        self.flush_gap();
+        let inherited = self
+            .model
+            .object_style(object)?
+            .map(|s| self.model.resolve_style(s))
+            .transpose()?;
+        let format = inherited
+            .as_ref()
+            .unwrap_or(&self.model.word_settings().default_format);
+        let mut style = eoc_render::text_style(&self.options.default_style, format);
+        super::typography::word_features(self.model, &mut style);
+        let layout = eoc_render::math::layout(equation, self.fonts, &style)
+            .map_err(|reason| PaginationError::Render { object, reason })?;
+        let (mut metrics, fallback) = self
+            .fonts
+            .style_metrics_for_printer(&style, self.options.printer.as_deref())?;
+        metrics.include(eoc_text::LineMetrics {
+            ascent: layout.baseline_emu(),
+            descent: layout.height_emu() - layout.baseline_emu(),
+            line_gap: 0,
+        });
+        let (h, ascent) = height(self.model, metrics, None, line_pitch(&self.section), false)?;
+        let mut scans = 0;
+        let band = loop {
+            self.fit(object, h)?;
+            let column = self.horizontal();
+            if layout.width_emu() > column.end - column.start {
+                return Err(PaginationError::Overflow(object));
+            }
+            if let Some(area) = self.band(object, 0, 0, self.y..self.y + h)?
+                && area.end - area.start >= layout.width_emu()
+            {
+                break area;
+            }
+            scans += self.pictures.len();
+            if scans > 1_048_576 {
+                return Err(PaginationError::ResourceLimit);
+            }
+            self.y += h;
+        };
+        let baseline = self.y + ascent;
+        let y = baseline - layout.baseline_emu();
+        self.charge(size_of::<PrintedEquation>())?;
+        self.marker_fallback(self.pages.len() - 1, object, fallback)?;
+        self.page().equations.push(PrintedEquation {
+            object,
+            x: band.start,
+            y,
+            baseline,
+            layout: layout.into(),
+            color: format.color_rgb.unwrap_or([0; 3]),
+        });
+        self.y += h;
         Ok(())
     }
 
@@ -180,17 +386,44 @@ impl Pager<'_> {
         let default = PictureLayout::for_drawing(drawing);
         let layout = self.model.picture_layout(object)?.unwrap_or(&default);
         let inline = layout.wrap == WrapMode::Inline;
-        let [top, _, bottom, _] = layout.distances.map(i64::from);
-        let h = i64::try_from(drawing.height_emu).map_err(|_| PaginationError::ResourceLimit)?;
-        let height = if inline {
-            h.checked_add(top + bottom)
-                .ok_or(PaginationError::ResourceLimit)?
+        let (line, baseline) = if !inline
+            && matches!(
+                layout.vertical,
+                VerticalOrigin::Page | VerticalOrigin::Margin
+            ) {
+            // Page anchors neither need font metrics nor consume a line at the end of a column.
+            let body = self.vertical();
+            (body.clone(), body.start)
         } else {
-            self.options.default_style.size_emu.max(1)
+            let (metrics, fallback) = if inline {
+                self.flush_gap();
+                let [top, _, bottom, _] = layout.distances.map(i64::from);
+                let h = i64::try_from(drawing.height_emu)
+                    .map_err(|_| PaginationError::ResourceLimit)?;
+                (
+                    eoc_text::LineMetrics {
+                        ascent: top.checked_add(h).ok_or(PaginationError::ResourceLimit)?,
+                        descent: bottom,
+                        line_gap: 0,
+                    },
+                    None,
+                )
+            } else {
+                let style = eoc_render::text_style(
+                    &self.options.default_style,
+                    &self.model.word_settings().default_format,
+                );
+                self.fonts
+                    .style_metrics_for_printer(&style, self.options.printer.as_deref())?
+            };
+            let (height, ascent) =
+                height(self.model, metrics, None, line_pitch(&self.section), false)?;
+            self.fit(object, height)?;
+            self.marker_fallback(self.pages.len() - 1, object, fallback)?;
+            (self.y..self.y + height, self.y + ascent)
         };
-        self.fit(object, height)?;
         let x = self.horizontal();
-        let line = self.y..self.y + height;
+        let end = line.end;
         let placed = place_picture(
             drawing,
             layout,
@@ -201,7 +434,7 @@ impl Pager<'_> {
                 paragraph: line.clone(),
                 line,
                 character: x.start..x.start,
-                baseline: self.y + if inline { top + h } else { height * 4 / 5 },
+                baseline,
                 cell: None,
             },
             &self.pictures,
@@ -225,7 +458,7 @@ impl Pager<'_> {
             behind: layout.wrap == WrapMode::Behind,
         });
         if inline {
-            self.y += height;
+            self.y = end;
         } else {
             self.pictures.push(placed);
         }

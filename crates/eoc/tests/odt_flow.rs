@@ -73,6 +73,9 @@ fn properties(flow: ParagraphFlow) -> ParagraphProperties {
 
 fn numbered(level: u8, restart: Option<u32>) -> Numbering {
     let level_style = |marker, pattern: &str, indent, suffix| ListLevel {
+        tab: None,
+        alignment: None,
+        format: Default::default(),
         marker,
         pattern: pattern.into(),
         start: 1,
@@ -153,6 +156,7 @@ fn direct_spans_and_paragraph_flow_survive_reopening_and_partial_clear() -> Resu
             color_rgb: Some([0x40, 0x20, 0x10]),
             highlight_rgb: Some([0xff, 0xfe, 0x00]),
             script: Some(Script::Superscript),
+            ..Format::default()
         };
         let edited = doc.edit(base.version(), |tx| {
             tx.replace(p, Object::Paragraph(source.into()))?;

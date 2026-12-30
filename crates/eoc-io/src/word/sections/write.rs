@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use eoc_model::{HeaderRun, Model, Object, ObjectId, Orientation, Section};
+use eoc_model::{DocumentGrid, HeaderRun, Model, Object, ObjectId, Orientation, Section};
 use roxmltree::Node;
 
 use super::headers::{Catalog, SLOTS, Slot};
@@ -258,6 +258,40 @@ impl Patch<'_, '_> {
         self.insert(key, tag)
     }
 
+    fn grid(&mut self, old: Option<&DocumentGrid>, new: Option<&DocumentGrid>) -> Result<()> {
+        if old == new {
+            return Ok(());
+        }
+        let Some(grid) = new else {
+            let node = one(self.node, self.w, "docGrid")?.ok_or(Error::Unrepresentable)?;
+            if node.parent_element() != Some(self.node)
+                || !node.children().all(super::super::whitespace)
+                || node.attributes().any(|a| {
+                    a.namespace() != Some(self.w)
+                        || !matches!(a.name(), "type" | "linePitch" | "charSpace")
+                })
+            {
+                return Err(Error::Unrepresentable);
+            }
+            self.edits.replace(node.range(), String::new());
+            return Ok(());
+        };
+        let mut fields = Vec::new();
+        if old.is_none_or(|v| v.kind != grid.kind) {
+            fields.push((
+                "type",
+                grid.kind.as_ref().map(|k| page::grid_name(k).to_owned()),
+            ));
+        }
+        if old.is_none_or(|v| v.line_pitch != grid.line_pitch) {
+            fields.push(("linePitch", grid.line_pitch.map(|v| v.to_string())));
+        }
+        if old.is_none_or(|v| v.char_space != grid.char_space) {
+            fields.push(("charSpace", grid.char_space.map(|v| v.to_string())));
+        }
+        self.leaf("docGrid", &fields)
+    }
+
     fn page(&mut self, old: Option<&Section>, section: &Section) -> Result<()> {
         if old.is_none_or(|value| value.start != section.start) {
             self.leaf(
@@ -338,7 +372,7 @@ impl Patch<'_, '_> {
                 &[("val", Some(u8::from(section.different_first).to_string()))],
             )?;
         }
-        Ok(())
+        self.grid(old.and_then(|v| v.grid.as_ref()), section.grid.as_ref())
     }
 
     fn header(

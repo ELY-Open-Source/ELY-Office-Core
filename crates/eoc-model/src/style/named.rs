@@ -114,6 +114,12 @@ impl NamedStyle {
 
 impl Model {
     pub(crate) fn join_style_keys(&mut self, base: &Model) -> Result<(), ModelError> {
+        if let (Some(old), Some(new)) = (&base.word_settings, &self.word_settings) {
+            if old != new {
+                return Err(ModelError::WrongDocument);
+            }
+            self.word_settings = None;
+        }
         if let (Some(old), Some(new)) = (&base.theme, &self.theme) {
             if old != new {
                 return Err(ModelError::WrongDocument);
@@ -264,6 +270,12 @@ impl Model {
             format.alignment = format.alignment.or(inherited.alignment);
             flow.inherit(&parent);
         }
+        if let Some(settings) = self.word_settings.as_deref() {
+            let defaults = &settings.default_paragraph;
+            format.heading_level = format.heading_level.or(defaults.heading_level);
+            format.alignment = format.alignment.or(defaults.alignment);
+            flow.inherit(&settings.default_flow);
+        }
         Ok((format, flow))
     }
 }
@@ -275,8 +287,24 @@ impl ParagraphFlow {
         self.first_line = self.first_line.or(parent.first_line);
         self.before = self.before.or(parent.before);
         self.after = self.after.or(parent.after);
+        self.before_lines = self.before_lines.or(parent.before_lines);
+        self.after_lines = self.after_lines.or(parent.after_lines);
+        self.before_auto = self.before_auto.or(parent.before_auto);
+        self.after_auto = self.after_auto.or(parent.after_auto);
+        self.contextual_spacing = self.contextual_spacing.or(parent.contextual_spacing);
+        self.snap_to_grid = self.snap_to_grid.or(parent.snap_to_grid);
+        self.kinsoku = self.kinsoku.or(parent.kinsoku);
+        self.word_wrap = self.word_wrap.or(parent.word_wrap);
+        self.overflow_punct = self.overflow_punct.or(parent.overflow_punct);
+        self.top_line_punct = self.top_line_punct.or(parent.top_line_punct);
+        self.auto_space_de = self.auto_space_de.or(parent.auto_space_de);
+        self.auto_space_dn = self.auto_space_dn.or(parent.auto_space_dn);
+        self.bidi = self.bidi.or(parent.bidi);
+        self.adjust_right_indent = self.adjust_right_indent.or(parent.adjust_right_indent);
+        self.suppress_auto_hyphens = self.suppress_auto_hyphens.or(parent.suppress_auto_hyphens);
         self.line = self.line.or(parent.line);
-        if self.numbering.is_none() {
+        if self.numbering.is_none() && !self.suppress_numbering {
+            self.suppress_numbering = parent.suppress_numbering;
             self.numbering.clone_from(&parent.numbering);
         }
         if self.page_break_before.is_none() && self.column_break_before.is_none() {

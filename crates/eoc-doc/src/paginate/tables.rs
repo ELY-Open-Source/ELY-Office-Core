@@ -1,11 +1,11 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
 
+use super::runs::Measured;
 use eoc_model::{
     Alignment, BorderStyle, CellAddress, CellBorder, CellDirection, CellLayout, EMU_PER_PT,
     EMU_PER_TWIP, EditTarget, ObjectId, Table, TableLayout, VerticalAlign,
 };
-use eoc_text::LineBox;
 
 use super::{Pager, PaginationError, PrintedRect, Result, emu, runs::Content};
 use crate::text_intervals;
@@ -15,7 +15,7 @@ struct CellBox {
     end: usize,
     style: CellLayout,
     content: Content,
-    lines: VecDeque<LineBox>,
+    lines: VecDeque<Measured>,
     height: i64,
 }
 
@@ -116,11 +116,19 @@ impl Pager<'_> {
                         self.model.layout_formats(target)?,
                     );
                 }
-                let h = content.height(&self.options.default_style)?;
-                let lines = self.shape(&content, 0, 0, x[stop] - x[start], h, &[])?;
-                let required = h
-                    .checked_mul(lines.len() as i64)
-                    .ok_or(PaginationError::ResourceLimit)?;
+                self.character_grid(&mut content, &self.section)?;
+                let pitch = if self
+                    .model
+                    .word_settings()
+                    .enabled("adjustLineHeightInTable")
+                {
+                    super::spacing::line_pitch(&self.section)
+                } else {
+                    None
+                };
+                let align = style.horizontal.unwrap_or(Alignment::Start);
+                let (lines, required) =
+                    self.fixed_lines(&content, x[stop] - x[start], align, pitch)?;
                 if end == row as usize + 1 {
                     if properties.exact && required > height {
                         return Err(PaginationError::Overflow(id));
@@ -259,15 +267,10 @@ impl Pager<'_> {
                         VerticalAlign::Center => spare / 2,
                         VerticalAlign::Bottom => spare,
                     };
-                let default = if cell.content.rtl == Some(true) {
-                    Alignment::End
-                } else {
-                    Alignment::Start
-                };
-                let align = cell.style.horizontal.unwrap_or(default);
+                let align = cell.style.horizontal.unwrap_or(Alignment::Start);
                 for line in &cell.lines {
                     self.emit(page, &cell.content, line.clone(), left..right, at, align)?;
-                    at += line.thickness;
+                    at += line.line.thickness;
                 }
             }
         }

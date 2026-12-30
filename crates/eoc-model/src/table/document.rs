@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::{Table, TableError};
-use crate::Alignment;
+use crate::{Alignment, Format};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BorderStyle {
@@ -67,6 +67,7 @@ pub enum VerticalAlign {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct CellLayout {
+    pub format: Format,
     pub horizontal: Option<Alignment>,
     pub vertical: VerticalAlign,
     pub direction: CellDirection,

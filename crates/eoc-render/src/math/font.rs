@@ -251,6 +251,7 @@ pub(crate) fn glyph_line(
                 .max((y - f64::from(b.top()) * factor).ceil() as i64);
             node.ink.push(Ink {
                 path,
+                glyph: Some((cluster.font, glyph.id)),
                 x,
                 y,
                 sx: horizontal,

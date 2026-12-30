@@ -8,34 +8,56 @@ use eoc_text::{Baseline, Fonts, LayoutError, Paragraph, StyledRange, TextStyle};
 use tiny_skia::{FillRule, PathBuilder, Pixmap, Transform};
 use ttf_parser::{Face, GlyphId, OutlineBuilder, Tag};
 
+pub fn text_style(base: &TextStyle, format: &eoc_model::Format) -> TextStyle {
+    let mut style = base.clone();
+    if let Some(family) = &format.font_family {
+        style.families.retain(|name| name != family);
+        style.families.insert(0, family.clone());
+    }
+    if let Some(size) = format.font_size_hundredths_pt {
+        style.size_emu = i64::from(size.get()) * (EMU_PER_PT / 100);
+    }
+    if let Some(script) = format.script {
+        style.baseline = match script {
+            Script::Baseline => Baseline::Normal,
+            Script::Superscript => Baseline::Super,
+            Script::Subscript => Baseline::Sub,
+        };
+    }
+    if let Some(bold) = format.bold {
+        style.style.weight = if bold { 700 } else { 400 };
+        style.axes.retain(|axis| axis.tag != *b"wght");
+    }
+    if let Some(italic) = format.italic {
+        style.style.italic = italic;
+        style
+            .axes
+            .retain(|axis| !matches!(&axis.tag, b"ital" | b"slnt"));
+    }
+    if let Some(spacing) = format.spacing {
+        style.spacing_emu = i64::from(spacing) * eoc_model::EMU_PER_TWIP;
+    }
+    if let Some(rise) = format.position {
+        style.rise_emu = i64::from(rise) * (EMU_PER_PT / 2);
+    }
+    if let Some(width) = format.width_percent {
+        style.width_percent = width;
+    }
+    if let Some(threshold) = format.kern {
+        let enabled = threshold != 0 && style.size_emu >= i64::from(threshold) * (EMU_PER_PT / 2);
+        style.features.retain(|f| f.tag != *b"kern");
+        style.features.push(eoc_text::Feature {
+            tag: *b"kern",
+            value: u32::from(enabled),
+        });
+    }
+    style
+}
+
 pub fn styled_ranges(base: &TextStyle, formats: Vec<TextFormat>) -> Vec<StyledRange> {
     let mut result: Vec<StyledRange> = Vec::new();
     for TextFormat { bytes, format } in formats {
-        let mut style = base.clone();
-        if let Some(family) = format.font_family {
-            style.families.retain(|name| name != &family);
-            style.families.insert(0, family);
-        }
-        if let Some(size) = format.font_size_hundredths_pt {
-            style.size_emu = i64::from(size.get()) * (EMU_PER_PT / 100);
-        }
-        if let Some(script) = format.script {
-            style.baseline = match script {
-                Script::Baseline => Baseline::Normal,
-                Script::Superscript => Baseline::Super,
-                Script::Subscript => Baseline::Sub,
-            };
-        }
-        if let Some(bold) = format.bold {
-            style.style.weight = if bold { 700 } else { 400 };
-            style.axes.retain(|axis| axis.tag != *b"wght");
-        }
-        if let Some(italic) = format.italic {
-            style.style.italic = italic;
-            style
-                .axes
-                .retain(|axis| !matches!(&axis.tag, b"ital" | b"slnt"));
-        }
+        let style = text_style(base, &format);
         // Changes to ink color alone must not interrupt joining or ligatures.
         if &style == base {
             continue;

@@ -1,7 +1,8 @@
 mod outline;
 
 use super::{Id, PdfError, Result, Writer, unicode};
-use eoc_text::{Axis, Cluster, FontId, Fonts, LayoutError};
+use eoc_render::math::MathPath;
+use eoc_text::{Axis, Cluster, FontId, FontIssue, FontIssueKind, Fonts, LayoutError};
 use outline::Bounds;
 use std::collections::{BTreeMap, btree_map::Entry};
 use std::fmt::Write;
@@ -79,24 +80,31 @@ impl Subset {
 
 struct Instance<'a> {
     face: Face<'a>,
+    visible_notdef: bool,
     codes: BTreeMap<Symbol, Code>,
     subsets: Vec<Subset>,
+}
+
+fn permitted_face(fonts: &Fonts, id: FontId) -> Result<Face<'_>> {
+    let invalid = |source| PdfError::Font { font: id, source };
+    let face = Face::parse(fonts.bytes(id).map_err(invalid)?, id.index)
+        .map_err(|_| invalid(LayoutError::InvalidFont))?;
+    // OpenType OS/2.fsType. Both Type 3 and formula paths reproduce selected outlines.
+    if !matches!(
+        face.permissions(),
+        Some(Permissions::Installable | Permissions::Editable)
+    ) || !face.is_outline_embedding_allowed()
+        || !face.is_subsetting_allowed()
+    {
+        return Err(PdfError::EmbeddingDenied(id));
+    }
+    Ok(face)
 }
 
 impl<'a> Instance<'a> {
     fn new(fonts: &'a Fonts, id: FontId, axes: &[Axis]) -> Result<Self> {
         let invalid = |source| PdfError::Font { font: id, source };
-        let mut face = Face::parse(fonts.bytes(id).map_err(invalid)?, id.index)
-            .map_err(|_| invalid(LayoutError::InvalidFont))?;
-        // OpenType OS/2.fsType. This PDF does not enforce read-only use.
-        if !matches!(
-            face.permissions(),
-            Some(Permissions::Installable | Permissions::Editable)
-        ) || !face.is_outline_embedding_allowed()
-            || !face.is_subsetting_allowed()
-        {
-            return Err(PdfError::EmbeddingDenied(id));
-        }
+        let mut face = permitted_face(fonts, id)?;
         let info = fonts.info(id).map_err(invalid)?;
         if axes.len() != info.axes.len() {
             return Err(invalid(LayoutError::InvalidStyle));
@@ -110,6 +118,7 @@ impl<'a> Instance<'a> {
         }
         Ok(Self {
             face,
+            visible_notdef: false,
             codes: BTreeMap::new(),
             subsets: Vec::new(),
         })
@@ -133,7 +142,8 @@ impl<'a> Instance<'a> {
         if unicode.len() > 1024 {
             return Err(PdfError::ResourceLimit);
         }
-        let (bounds, width, program) = outline::character(out, &self.face, cluster, text)?;
+        let (bounds, width, program) =
+            outline::character(out, &self.face, cluster, text, self.visible_notdef)?;
         let stream = out.stream("", program.as_bytes())?;
         if self
             .subsets
@@ -171,6 +181,7 @@ struct FontKey {
 pub(super) struct Subsets<'a> {
     fonts: &'a Fonts,
     instances: BTreeMap<FontKey, Box<Instance<'a>>>,
+    formula_faces: BTreeMap<FontId, Box<Face<'a>>>,
 }
 
 impl<'a> Subsets<'a> {
@@ -178,7 +189,24 @@ impl<'a> Subsets<'a> {
         Self {
             fonts,
             instances: BTreeMap::new(),
+            formula_faces: BTreeMap::new(),
         }
+    }
+
+    pub(super) fn formula_path(
+        &mut self,
+        ink: &MathPath<'_>,
+        origin: [i64; 2],
+        content: &mut String,
+    ) -> Result<()> {
+        if let Some((id, glyph)) = ink.glyph {
+            let face = match self.formula_faces.entry(id) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => entry.insert(Box::new(permitted_face(self.fonts, id)?)),
+            };
+            outline::check_glyph(face, id, glyph, false)?;
+        }
+        outline::formula_path(ink, origin, content)
     }
 
     pub(super) fn code(
@@ -186,6 +214,7 @@ impl<'a> Subsets<'a> {
         out: &mut Writer<'_>,
         cluster: &Cluster,
         text: &str,
+        issues: &[FontIssue],
     ) -> Result<Code> {
         let key = FontKey {
             id: cluster.font,
@@ -202,6 +231,33 @@ impl<'a> Subsets<'a> {
                 entry.insert(Box::new(value))
             }
         };
+        if cluster.glyphs.iter().any(|g| g.id == 0) {
+            // Diagnostics belong to an occurrence, even if the character program is cached.
+            let first = issues.partition_point(|i| i.bytes.end <= cluster.bytes.start);
+            let declared = issues[first..]
+                .iter()
+                .take_while(|i| i.bytes.start <= cluster.bytes.start)
+                .any(|i| {
+                    i.kind == FontIssueKind::MissingGlyph
+                        && i.used == cluster.font
+                        && i.bytes.end >= cluster.bytes.end
+                });
+            if declared && !instance.visible_notdef {
+                instance.visible_notdef = self
+                    .fonts
+                    .has_notdef(cluster.font, &cluster.axes)
+                    .map_err(|source| PdfError::Font {
+                        font: cluster.font,
+                        source,
+                    })?;
+            }
+            if !declared || !instance.visible_notdef {
+                return Err(PdfError::UnsupportedGlyph {
+                    font: cluster.font,
+                    glyph: 0,
+                });
+            }
+        }
         instance.code(out, cluster, text)
     }
 

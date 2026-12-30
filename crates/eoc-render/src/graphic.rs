@@ -13,7 +13,7 @@ mod picture;
 mod shadow;
 mod text;
 pub(crate) use text::Outline;
-pub use text::styled_ranges;
+pub use text::{styled_ranges, text_style};
 
 type Result<T> = std::result::Result<T, RenderError>;
 

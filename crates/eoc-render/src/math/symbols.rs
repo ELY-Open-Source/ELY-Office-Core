@@ -53,7 +53,17 @@ impl Builder<'_> {
                 for issue in text.issues {
                     self.issues.push((self.path.clone(), issue));
                 }
-                return Ok((Ink { path, x, y, sx, sy }, width));
+                return Ok((
+                    Ink {
+                        path,
+                        glyph: Some((cluster.font, id)),
+                        x,
+                        y,
+                        sx,
+                        sy,
+                    },
+                    width,
+                ));
             }
         }
         let (path, width) = geometry(mark, self.metrics[level])?;
@@ -61,6 +71,7 @@ impl Builder<'_> {
         Ok((
             Ink {
                 path,
+                glyph: None,
                 x: 0.,
                 y: top as f64,
                 sx: width as f64,

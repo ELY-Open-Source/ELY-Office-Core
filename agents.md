@@ -23,6 +23,7 @@
 - 用 `Session::semantics` 读取当前视图的读序、焦点、边界和动作。传本帧的显示列表和布局矩形。按 `SemanticId` 关联父子节点，区分缓存与当前计算结果。用 `focus_target` 聚焦，选择和替换走原有视图接口。
 - Rust SDK `eoc` 管理会话、视图和资源版本。选区、焦点和输入法留在视图。宿主文件和凭据按会话借用。加密包为后续加密输出持有独立凭据，最后一个共享包释放时用 `zeroize` 清零该副本。视图、导出与后台任务用同一组快照、资源版本和布局参数。
 - [`eoc-doc`](crates/eoc-doc/) 处理文字文档的模板、段落流、列表、节和页眉页脚。编辑走共享事务。文档距离按 twip 表示，自动行距按一行的 240 分之一表示。段内分页与分栏绑定换行符的 UTF-8 起点。
+- Word 分页根据文档兼容设置、样式、节和字形度量计算。宿主通过 `PrintOptions.printer` 提供带版本的打印度量，通过 `hyphens` 提供原文 UTF-8 断词点。缺值要检查分页结果的字体、替代度量和断词记录。分页不查系统打印机。
 - [`eoc-export`](crates/eoc-export/) 通过 `DocumentOutput` 持有快照、字体和物理页。预览用 `preview`，打印和 PDF 用同一个 `select` 结果。合并使用 `Session::mail_merge`，生成的记录不回写原文档。
 - 文档表格复用 `Table` 和 `TableLayout`，行列宽高用 twip。图片位置和轮廓经 `place_picture` 和 `text_intervals` 计算。输入与输出坐标见 `WrapContext`。引用定位用 `reference_index`，跳转与返回用 `Session::jump` 和 `go_back`。域更新传已确认的物理页和字段编号。
 - 跟踪修订用 `Document::track_text`、`track_move`、`track_format`。用 `review_text` 获取三种视图。用 `Document::review` 指定修订编号或整批决定。批注回复引用同一条讨论中更早的回复，未给序号表示直接回复根批注。保存前核验重开后的作者、时间、范围和回复关系。
@@ -85,7 +86,7 @@ if ($target.LinkType -ne 'SymbolicLink' -or $target.LinkTarget -ne $destination 
 if ((cargo --version) -notmatch 'huacnlee/cargo') {throw (Get-Command cargo).Source}
 ```
 
-本项目在 Z 盘同时保留两个编译器的测试产物、Clippy 和发行构建。06.01 的工作区构建缓存达到 6,708,119,754 字节。3 GiB 和 6 GiB 两次触发共享盘目录清理错误 145。按两个编译器、Clippy 和发行构建的占用将上限调为 12 GiB。上面的设置只对本次进程生效。保留自动回收和过期时间。06.02 缓存超过 16 GB 后，仅在 Windows 项目测试进程中关闭 dev 与 test 的调试符号，保留调试断言和溢出检查。规模变化时用 `CARGO_LOG=cargo::compiler::build_dir_gc=debug` 核对日志中的总量、上限和清理结果。
+本项目在 Z 盘同时保留两个编译器的测试产物、Clippy 和发行构建。06.01 的工作区构建缓存达到 6,708,119,754 字节。3 GiB 和 6 GiB 两次触发共享盘目录清理错误 145。按两个编译器、Clippy 和发行构建的占用将上限调为 12 GiB。上面的设置只对本次进程生效。保留自动回收和过期时间。06.02 缓存超过 16 GB 后，仅在 Windows 项目测试进程中关闭 dev 与 test 的调试符号，保留调试断言和溢出检查。06.04 达 14.66 GB 时再次触发错误 145。核对 Z 盘目标指向本项目并停止其构建后，用 `cargo clean --workspace --debug --target x86_64-pc-windows-msvc --frozen --dry-run` 确认范围，移除 `--dry-run` 清理。规模变化时用 `CARGO_LOG=cargo::compiler::build_dir_gc=debug` 核对日志中的总量、上限和清理结果。
 
 仅在 Windows 的 Z 盘项目构建中关闭增量编译。共享目录在增量编译结束时曾间歇拒绝改名。该设置规避这次目录改名。不能据此推断文件改名问题已解决。
 

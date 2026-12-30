@@ -21,6 +21,7 @@ mod sharing_tests;
 mod slide;
 mod style;
 mod table;
+mod word;
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -57,6 +58,7 @@ pub use slide::{
 };
 pub use style::{Format, NamedStyle, Script, Style, StyleKind, Theme, ThemeColor, ThemeFont};
 pub use table::*;
+pub use word::{CharacterSpacingControl, WordSettings};
 
 pub const TWIPS_PER_INCH: i32 = 1440;
 pub const TWIPS_PER_LOGICAL_PX: i32 = 15;
@@ -178,6 +180,7 @@ pub struct Model {
     names: OrdMap<StyleId, Arc<NamedStyle>>,
     style_keys: OrdMap<String, StyleId>,
     theme: Option<Arc<Theme>>,
+    word_settings: Option<Arc<WordSettings>>,
     external: OrdMap<ExternalId, Option<Arc<[u8]>>>,
     formula_cache: OrdMap<CellAddress, Option<CalculatedValue>>,
     recalculate_on_load: Option<bool>,
@@ -193,6 +196,7 @@ impl Model {
             && self.styles == other.styles
             && self.names == other.names
             && self.theme == other.theme
+            && self.word_settings == other.word_settings
             && self.external == other.external
             && (self.order.ptr_eq(&other.order) || self.order == other.order)
     }
@@ -209,6 +213,7 @@ impl Model {
             names: self.names.clone(),
             style_keys: self.style_keys.clone(),
             theme: self.theme.clone(),
+            word_settings: self.word_settings.clone(),
             external: self.external.clone(),
             formula_cache: self.formula_cache.clone(),
             recalculate_on_load: self.recalculate_on_load,

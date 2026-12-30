@@ -41,6 +41,7 @@ pub(in crate::word) fn implicit_formats(
         .iter()
         .any(field)
         || before.paragraph_format(old)? != after.paragraph_format(id)?
+        || before.paragraph_properties(old)?.mark != after.paragraph_properties(id)?.mark
         || before.object_style(old)? != after.object_style(id)?
     {
         return Ok(false);
@@ -74,6 +75,7 @@ pub(super) fn verify(
         let pr = xml::children(run).find(|n| n.has_tag_name((w, "rPr")));
         let direct = pr
             .map(|n| properties::read_format(n, w))
+            .transpose()?
             .unwrap_or_default();
         let key = pr
             .and_then(|n| xml::children(n).find(|s| s.has_tag_name((w, "rStyle"))))

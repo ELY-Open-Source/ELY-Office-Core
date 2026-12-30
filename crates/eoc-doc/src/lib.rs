@@ -2,6 +2,7 @@
 
 mod compare;
 mod lists;
+mod metrics;
 mod pages;
 mod paginate;
 mod paste;

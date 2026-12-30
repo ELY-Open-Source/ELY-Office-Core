@@ -434,6 +434,9 @@ fn numbered(level: u8, restart: Option<u32>) -> Numbering {
         instance: "N".into(),
         levels: [
             ListLevel {
+                tab: None,
+                alignment: None,
+                format: Default::default(),
                 marker: Marker::Number(NumberFormat::UpperRoman),
                 pattern: "%1.".into(),
                 start: 3,
@@ -443,6 +446,9 @@ fn numbered(level: u8, restart: Option<u32>) -> Numbering {
                 first_line: -360,
             },
             ListLevel {
+                tab: None,
+                alignment: None,
+                format: Default::default(),
                 marker: Marker::Number(NumberFormat::LowerLetter),
                 pattern: "%1.%2)".into(),
                 start: 1,

@@ -16,6 +16,7 @@ impl Node {
         let rect = Rect::from_xywh(0., 0., 1., 1.).ok_or(RenderError::InvalidGeometry)?;
         self.ink.push(Ink {
             path: PathBuilder::from_rect(rect),
+            glyph: None,
             x: x as f64,
             y: y as f64,
             sx: width as f64,

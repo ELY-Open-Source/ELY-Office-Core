@@ -2,15 +2,17 @@
 
 mod compose;
 mod font;
+mod path;
 mod symbols;
 #[cfg(test)]
 mod tests;
 
 use crate::{ImagePage, MAX_EMU, RenderError, image};
 use eoc_model::Equation;
-use eoc_text::{FontIssue, Fonts, TextStyle};
+use eoc_text::{FontId, FontIssue, Fonts, TextStyle};
 use font::Metrics;
 pub(crate) use font::{GlyphLine, glyph_line};
+pub use path::MathPath;
 use std::mem::size_of;
 use tiny_skia::{FillRule, Paint, Path, Pixmap, Transform};
 
@@ -132,6 +134,7 @@ struct Node {
 #[derive(Debug)]
 struct Ink {
     path: Path,
+    glyph: Option<(FontId, u16)>,
     x: f64,
     y: f64,
     sx: f64,

@@ -1,10 +1,120 @@
-use eoc_model::Section;
-use roxmltree::Node;
+mod compatibility;
 
-use super::{flag, one, write::attributes};
+use std::sync::Arc;
+
+use eoc_model::{
+    CharacterSpacingControl, Diagnostic, DiagnosticKind, Location, Model, Section, WordSettings,
+};
+use roxmltree::{Document, Node};
+
+use super::{flag, measure, on, one, write::attributes};
 use crate::opc::{self, Opc};
 use crate::xml::{self, Edits};
 use crate::{Error, Parts, Result};
+
+fn source<'a>(book: &Opc<'a>) -> Result<Option<(String, Document<'a>)>> {
+    let Some(path) = book.single_related(book.main, "settings")? else {
+        return Ok(None);
+    };
+    let doc = xml::parse(book.xml(&path)?)?;
+    if !doc
+        .root_element()
+        .has_tag_name((book.class.word(), "settings"))
+    {
+        return Err(Error::InvalidPackage);
+    }
+    Ok(Some((path, doc)))
+}
+
+pub(in crate::word) fn read_settings(
+    book: &Opc<'_>,
+    model: &mut Model,
+    remaining: &mut usize,
+) -> Result<()> {
+    let Some((path, doc)) = source(book)? else {
+        model.set_word_settings(WordSettings::default())?;
+        return Ok(());
+    };
+    let part: Arc<str> = Arc::from(path);
+    let root = doc.root_element();
+    let w = book.class.word();
+    let distance = |name| {
+        one(root, w, name)?
+            .map(|n| {
+                let value = n.attribute((w, "val")).ok_or(Error::InvalidPackage)?;
+                measure(Some(value), 0u32)
+            })
+            .transpose()
+    };
+    let font_language = one(root, w, "themeFontLang")?;
+    if let Some(node) = font_language {
+        *remaining = remaining
+            .checked_sub(node.range().len())
+            .ok_or(Error::Limit)?;
+    }
+    let language = |attr: &str| {
+        font_language
+            .and_then(|node| node.attribute((w, attr)))
+            .map(str::to_owned)
+    };
+    let mut unknown = |node: Node<'_, '_>| {
+        *remaining = remaining
+            .checked_sub(size_of::<Diagnostic>())
+            .ok_or(Error::Limit)?;
+        model.report(
+            DiagnosticKind::UnknownLayoutOption,
+            Location::Source {
+                part: Arc::clone(&part),
+                bytes: node.range(),
+                object: None,
+            },
+        )?;
+        Ok::<(), Error>(())
+    };
+    let mut settings = WordSettings {
+        theme_language: language("val"),
+        theme_asian_language: language("eastAsia"),
+        theme_complex_language: language("bidi"),
+        default_tab_stop: distance("defaultTabStop")?,
+        auto_hyphenation: one(root, w, "autoHyphenation")?
+            .map(|n| on(n.attribute((w, "val")), true))
+            .transpose()?,
+        hyphenation_zone: distance("hyphenationZone")?,
+        ..WordSettings::default()
+    };
+    if let Some(node) = one(root, w, "characterSpacingControl")? {
+        settings.character_spacing_control = match node.attribute((w, "val")) {
+            Some("doNotCompress") => Some(CharacterSpacingControl::DoNotCompress),
+            Some("compressPunctuation") => Some(CharacterSpacingControl::CompressPunctuation),
+            Some("compressPunctuationAndJapaneseKana") => {
+                Some(CharacterSpacingControl::CompressPunctuationAndJapaneseKana)
+            }
+            Some(_) => {
+                unknown(node)?;
+                None
+            }
+            None => return Err(Error::InvalidPackage),
+        };
+    }
+    if let Some(compat) = one(root, w, "compat")? {
+        for node in xml::children(compat).filter(Node::is_element) {
+            if !compatibility::read(&mut settings, node, w)? {
+                unknown(node)?;
+            }
+        }
+    }
+    for name in [
+        "noLineBreaksBefore",
+        "noLineBreaksAfter",
+        "strictFirstAndLastChars",
+    ] {
+        if let Some(node) = one(root, w, name)? {
+            unknown(node)?;
+        }
+    }
+    model.set_word_settings(settings)?;
+    Ok(())
+}
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Flags {
@@ -14,15 +124,11 @@ pub(super) struct Flags {
 
 impl Flags {
     pub(super) fn read(book: &Opc<'_>) -> Result<Self> {
-        let Some(path) = book.single_related(book.main, "settings")? else {
+        let Some((_, doc)) = source(book)? else {
             return Ok(Self::default());
         };
-        let doc = xml::parse(book.xml(&path)?)?;
         let root = doc.root_element();
         let w = book.class.word();
-        if !root.has_tag_name((w, "settings")) {
-            return Err(Error::InvalidPackage);
-        }
         Ok(Self {
             mirror: flag(root, w, "mirrorMargins")?,
             even: flag(root, w, "evenAndOddHeaders")?,

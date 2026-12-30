@@ -59,7 +59,7 @@ fn definition(
         info.flow = flow::read_style(pr, w)?;
     }
     if let Some(pr) = direct::child(node, w, "rPr") {
-        style.format = direct::run(pr, w);
+        style.format = direct::run(pr, w)?;
         if let Some(t) = model.theme() {
             info.theme_font =
                 match direct::child(pr, w, "rFonts").and_then(|r| r.attribute((w, "asciiTheme"))) {
@@ -86,6 +86,22 @@ pub(in crate::word) fn read(
     budget: &mut usize,
 ) -> Result<Option<StyleId>> {
     let Some(root) = root else { return Ok(None) };
+    if let Some(defaults) = unique(root, w, "docDefaults")? {
+        charge(budget, defaults.range().len())?;
+        let mut settings = model.word_settings().clone();
+        if let Some(container) = unique(defaults, w, "pPrDefault")?
+            && let Some(pr) = unique(container, w, "pPr")?
+        {
+            settings.default_paragraph = paragraph(container, w);
+            settings.default_flow = flow::read_style(pr, w)?;
+        }
+        if let Some(container) = unique(defaults, w, "rPrDefault")?
+            && let Some(pr) = unique(container, w, "rPr")?
+        {
+            settings.default_format = direct::run(pr, w)?;
+        }
+        model.set_word_settings(settings)?;
+    }
     let mut entries = BTreeMap::new();
     let mut default = None;
     for node in xml::children(root).filter(|c| c.has_tag_name((w, "style"))) {
@@ -226,7 +242,7 @@ fn patch(
     if !changes.is_empty() || original.flow != info.flow {
         set(
             "pPr",
-            render(node, unique(node, w, "pPr")?, w, "pPr", &changes)?,
+            render(node, unique(node, w, "pPr")?, w, "pPr", &changes, None)?,
         )?;
     }
     if !run.is_empty()
@@ -235,7 +251,7 @@ fn patch(
     {
         set(
             "rPr",
-            render(node, unique(node, w, "rPr")?, w, "rPr", &run)?,
+            render(node, unique(node, w, "rPr")?, w, "rPr", &run, None)?,
         )?;
     }
     if !add.is_empty() {
@@ -355,7 +371,7 @@ fn check(source: &str, w: &str, model: &Model) -> Result<()> {
             .ok_or(Error::Unrepresentable)?;
         let left = model.style(id)?;
         let right = actual.style(key)?;
-        if Some(info) != actual.named_style(key)?
+        if !flow::same_style(info, actual.named_style(key)?)
             || left.format != right.format
             || left.parent.map(|i| named(model, i)).transpose()?
                 != right.parent.map(|i| named(&actual, i)).transpose()?

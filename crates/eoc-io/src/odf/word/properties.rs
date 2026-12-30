@@ -183,13 +183,14 @@ fn heading(p: Node<'_, '_>, level: Option<NonZeroU32>, edits: &mut Edits) -> Res
     Ok(())
 }
 
-pub(super) fn align_name(value: Alignment) -> &'static str {
-    match value {
+pub(super) fn align_name(value: Alignment) -> Result<&'static str> {
+    Ok(match value {
         Alignment::Start => "start",
         Alignment::End => "end",
         Alignment::Center => "center",
         Alignment::Justify => "justify",
-    }
+        Alignment::Distribute => return Err(Error::Unrepresentable),
+    })
 }
 
 fn simple_alignment(style: Node<'_, '_>, props: Node<'_, '_>) -> bool {
@@ -271,6 +272,14 @@ fn reusable_text(style: Node<'_, '_>) -> Option<TextAttributes> {
 }
 
 pub(super) fn text_attributes(format: &Format) -> Result<TextAttributes> {
+    if format.spacing.is_some()
+        || format.width_percent.is_some()
+        || format.position.is_some()
+        || format.kern.is_some()
+        || format.snap_to_grid.is_some()
+    {
+        return Err(Error::Unrepresentable);
+    }
     let mut attributes = BTreeMap::new();
     let mut scripts = |key: &str, value: &str| {
         attributes.insert(format!("fo:{key}"), value.to_owned());
@@ -820,8 +829,11 @@ fn patch_paragraph<'a, 'i>(
         level = new.heading_level.map(|n| n.to_string());
         changes.push(("outline-level", level.as_deref()));
     }
-    let previous = flow::Value::new(&styles.paragraphs.flow(p)?, old.alignment.map(align_name))?;
-    let desired = flow::Value::new(flow, new.alignment.map(align_name))?;
+    let previous = flow::Value::new(
+        &styles.paragraphs.flow(p)?,
+        old.alignment.map(align_name).transpose()?,
+    )?;
+    let desired = flow::Value::new(flow, new.alignment.map(align_name).transpose()?)?;
     if previous != desired || clear {
         style = styles.paragraph_style(p, &previous, desired, clear)?;
         changes.push(("style-name", style.as_deref()));

@@ -1,7 +1,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use crate::{Model, ModelError, Object, ObjectId, StyleId, Transaction};
+use crate::{Alignment, Format, Model, ModelError, Object, ObjectId, StyleId, Transaction};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineSpacing {
@@ -70,6 +70,9 @@ pub struct ListLevel {
     /// One-based ancestor level, zero disables automatic restart.
     pub restart_after: Option<u8>,
     pub suffix: ListSuffix,
+    pub alignment: Option<Alignment>,
+    pub tab: Option<i32>,
+    pub format: Format,
     pub indent: i32,
     pub first_line: i32,
 }
@@ -95,10 +98,26 @@ pub struct ParagraphFlow {
     pub first_line: Option<i32>,
     pub before: Option<u32>,
     pub after: Option<u32>,
+    pub before_lines: Option<i32>,
+    pub after_lines: Option<i32>,
+    pub before_auto: Option<bool>,
+    pub after_auto: Option<bool>,
+    pub contextual_spacing: Option<bool>,
+    pub snap_to_grid: Option<bool>,
+    pub kinsoku: Option<bool>,
+    pub word_wrap: Option<bool>,
+    pub overflow_punct: Option<bool>,
+    pub top_line_punct: Option<bool>,
+    pub auto_space_de: Option<bool>,
+    pub auto_space_dn: Option<bool>,
+    pub bidi: Option<bool>,
+    pub adjust_right_indent: Option<bool>,
+    pub suppress_auto_hyphens: Option<bool>,
     /// Automatic line spacing uses 240ths of a line. Other distances are twips.
     pub line: Option<LineSpacing>,
     pub tabs: Vec<TabStop>,
     pub numbering: Option<Numbering>,
+    pub suppress_numbering: bool,
     pub page_break_before: Option<bool>,
     pub column_break_before: Option<bool>,
     pub keep_next: Option<bool>,
@@ -184,8 +203,24 @@ pub struct HeaderFooter {
     pub first: Option<Vec<HeaderRun>>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DocumentGrid {
+    pub kind: Option<GridKind>,
+    pub line_pitch: Option<i32>,
+    pub char_space: Option<i32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GridKind {
+    Default,
+    Lines,
+    LinesAndChars,
+    SnapToChars,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Section {
+    pub grid: Option<DocumentGrid>,
     pub start: SectionBreak,
     pub page: Page,
     pub columns: Vec<Column>,
@@ -215,6 +250,7 @@ pub struct CharacterStyle {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ParagraphProperties {
+    pub mark: Format,
     pub flow: ParagraphFlow,
     /// Section attributes belong to the first paragraph in that section.
     pub section: Option<Box<Section>>,
@@ -239,7 +275,8 @@ impl ParagraphFlow {
             return Err(ModelError::InvalidLocation);
         }
         if let Some(number) = &self.numbering {
-            if number.instance.trim().is_empty()
+            if self.suppress_numbering
+                || number.instance.trim().is_empty()
                 || number.levels.len() > 9
                 || usize::from(number.level) >= number.levels.len()
             {

@@ -1,13 +1,19 @@
+#[path = "paginate/compatibility.rs"]
+mod compatibility;
+#[path = "paginate/metrics.rs"]
+mod metrics;
+
 use std::num::NonZeroU32;
 
 use eoc_doc::{OutputPage, PaginationError, PrintOptions, ReviewView, paginate};
 use eoc_model::{
     Alignment, BorderStyle, Break, Cell, CellBorder, CellLayout, Column, Comment, CommentReply,
-    CommentTarget, CommentThread, Crop, Document, Drawing, EMU_PER_TWIP, Equation, Field, Format,
-    HeaderFooter, HeaderRun, HorizontalOrigin, ListLevel, ListSuffix, Marker, Model, NumberFormat,
-    Numbering, Object, ObjectId, Page, ParagraphFlow, ParagraphProperties, Picture, PictureData,
-    PictureLayout, ReferenceKind, Section, SectionBreak, Shape, Table, TableLayout, TextReference,
-    VerticalOrigin, WrapMode,
+    CommentTarget, CommentThread, Crop, Document, DocumentGrid, Drawing, EMU_PER_TWIP, Equation,
+    Field, Format, GridKind, HeaderFooter, HeaderRun, HorizontalOrigin, LineSpacing, ListLevel,
+    ListSuffix, Marker, Model, NumberFormat, Numbering, Object, ObjectId, Page, ParagraphFlow,
+    ParagraphFormat, ParagraphProperties, Picture, PictureData, PictureLayout, ReferenceKind,
+    Section, SectionBreak, Shape, Style, TabAlignment, TabLeader, TabStop, Table, TableLayout,
+    TextReference, VerticalOrigin, WordSettings, WrapMode,
 };
 use eoc_text::{Fonts, Paragraph, TextStyle};
 
@@ -15,7 +21,10 @@ type Result<T> = std::result::Result<T, PaginationError>;
 
 const LATN: &[u8] = include_bytes!("../../../tests/fixtures/fonts/Latn/font.ttf");
 const HANS: &[u8] = include_bytes!("../../../tests/fixtures/fonts/Hans/font.ttf");
-const ROW: i64 = 288 * EMU_PER_TWIP;
+// EOC-Latn uses 1069 and -293 font units per 1000 em, rounded separately at 12pt.
+const ASCENT: i64 = 162_916;
+const ROW: i64 = ASCENT + 44_653;
+const ROW_TWIPS: u32 = (ROW as u32).div_ceil(EMU_PER_TWIP as u32);
 const MARGIN: i64 = 720 * EMU_PER_TWIP;
 
 fn fonts() -> Fonts {
@@ -39,7 +48,7 @@ fn section(rows: u32, width: u32) -> Section {
     Section {
         page: Page {
             width: 1440 + width,
-            height: 1440 + rows * 288,
+            height: 1440 + rows * ROW_TWIPS,
             top: 720,
             bottom: 720,
             left: 720,
@@ -124,14 +133,19 @@ fn automatic_pages_use_the_fonts_real_breaks_and_page_local_baselines() -> Resul
     for (page, output) in pages.iter().enumerate() {
         assert_eq!(output.physical as usize, page + 1);
         assert_eq!(output.width, 2240 * EMU_PER_TWIP);
-        assert_eq!(output.height, 2 * MARGIN + 2 * ROW);
+        assert_eq!(
+            output.height,
+            2 * MARGIN + 2 * i64::from(ROW_TWIPS) * EMU_PER_TWIP
+        );
         for (index, line) in output.lines.iter().enumerate() {
             let expected = &reference.lines[page * 2 + index];
             assert_eq!(line.line.bytes, expected.bytes);
             assert_eq!(line.line.clusters, expected.clusters);
             assert_eq!(line.source.as_ref(), Some(&expected.bytes));
             assert_eq!(line.x, MARGIN);
-            assert_eq!(line.baseline, MARGIN + ROW * index as i64 + ROW * 4 / 5);
+            assert_eq!(line.line.metrics.ascent, ASCENT);
+            assert_eq!(line.line.thickness, ROW);
+            assert_eq!(line.baseline, MARGIN + ROW * index as i64 + ASCENT);
         }
     }
     Ok(())
@@ -361,6 +375,9 @@ fn list_prefix_is_unmapped_and_direct_color_size_and_highlight_retain_byte_posit
             start: 1,
             restart_after: None,
             suffix: ListSuffix::Tab,
+            alignment: None,
+            tab: None,
+            format: Format::default(),
             indent: 480,
             first_line: -480,
         }]
@@ -456,6 +473,40 @@ fn inline_and_anchored_images_share_the_text_area_and_distinguish_foreground_fro
     assert_eq!(page.lines[0].x, MARGIN + ROW);
     assert_eq!(page.lines[1].x, MARGIN);
     assert_eq!(printed(&pages, id), "A\nB");
+    Ok(())
+}
+
+#[test]
+fn page_and_margin_anchored_images_need_neither_text_fonts_nor_an_extra_line() -> Result<()> {
+    for full in [false, true] {
+        let mut model = Model::default();
+        let mut catalog = Fonts::default();
+        let paper = if full {
+            catalog = fonts();
+            let section = section(1, 1000);
+            paragraph(&mut model, "A", section.clone())?;
+            section.page
+        } else {
+            Page::default()
+        };
+        for vertical in [VerticalOrigin::Page, VerticalOrigin::Margin] {
+            let id = model.insert(Object::Drawing(picture()))?;
+            model.set_picture_layout(
+                id,
+                PictureLayout {
+                    wrap: WrapMode::Behind,
+                    vertical,
+                    ..PictureLayout::default()
+                },
+            )?;
+        }
+        let output = paginate(&Document::new(model)?.snapshot()?, &mut catalog, &options())?;
+        assert_eq!(output.len(), 1);
+        assert_eq!(output[0].lines.len(), usize::from(full));
+        assert_eq!(output[0].images.len(), 2);
+        assert_eq!(output[0].images[0].y, 0);
+        assert_eq!(output[0].images[1].y, i64::from(paper.top) * EMU_PER_TWIP);
+    }
     Ok(())
 }
 
@@ -583,15 +634,67 @@ fn shared_table_edges_are_resolved_once_after_the_fills_on_each_page() -> Result
     Ok(())
 }
 
+fn fraction() -> Equation {
+    Equation::Fraction {
+        numerator: Box::new(Equation::Atom("1".into())),
+        denominator: Box::new(Equation::Atom("2".into())),
+    }
+}
+
+fn empty_notdef() -> Vec<u8> {
+    let table = |tag: &[u8; 4]| {
+        let count = usize::from(u16::from_be_bytes([LATN[4], LATN[5]]));
+        let directory = LATN[12..12 + count * 16].as_chunks::<16>().0;
+        let entry = directory.iter().find(|entry| &entry[..4] == tag).unwrap();
+        u32::from_be_bytes(entry[8..12].try_into().unwrap()) as usize
+    };
+    let mut bytes = LATN.to_vec();
+    let loca = table(b"loca");
+    let size = if bytes[table(b"head") + 51] == 0 {
+        2
+    } else {
+        4
+    };
+    // Make glyph zero empty by giving it the same loca offset as glyph one.
+    bytes.copy_within(loca + size..loca + 2 * size, loca);
+    bytes
+}
+
 #[test]
 fn missing_glyphs_overflow_and_unsupported_objects_cannot_produce_partial_pages() -> Result<()> {
+    let mut empty = Fonts::default();
+    let actual = empty.add_embedded(empty_notdef().into())?[0];
+    for header in [false, true] {
+        let mut model = Model::default();
+        let mut paper = section(1, 1000);
+        if header {
+            paper.different_first = true;
+            paper.header.even = Some(vec![HeaderRun::Text("\u{10ffff}".into())]);
+            paper.different_even = true;
+        }
+        let first = paragraph(&mut model, "A", paper)?;
+        let second = model.insert(Object::Paragraph(
+            if header { "A" } else { "\u{10ffff}" }.into(),
+        ))?;
+        let result = paginate(&Document::new(model)?.snapshot()?, &mut empty, &options());
+        let Err(PaginationError::MissingGlyph {
+            object,
+            physical,
+            font,
+            text,
+            bytes,
+            source,
+        }) = result
+        else {
+            panic!();
+        };
+        assert_eq!(object, if header { first } else { second });
+        assert_eq!(physical, 2);
+        assert_eq!(font, actual);
+        assert_eq!(&text[bytes], "\u{10ffff}");
+        assert_eq!(source, if header { None } else { Some(0..4) });
+    }
     let mut fonts = fonts();
-    let mut model = Model::default();
-    let missing = paragraph(&mut model, "\u{10ffff}", section(2, 1000))?;
-    let result = paginate(&Document::new(model)?.snapshot()?, &mut fonts, &options());
-    assert!(
-        matches!(result, Err(PaginationError::MissingGlyph { object, .. }) if object == missing)
-    );
     let mut model = Model::default();
     let mut tiny = section(1, 1000);
     tiny.page.height -= 1;
@@ -600,12 +703,198 @@ fn missing_glyphs_overflow_and_unsupported_objects_cannot_produce_partial_pages(
     assert!(matches!(result, Err(PaginationError::Overflow(id)) if id == large));
     let mut model = Model::default();
     paragraph(&mut model, "A", section(1, 1000))?;
-    let eq = model.insert(Object::Equation(Equation::Atom("1".into())))?;
+    let unsupported = model.insert(Object::Drawing(Drawing {
+        shape: Shape::Rectangle,
+        ..picture()
+    }))?;
     let result = paginate(&Document::new(model)?.snapshot()?, &mut fonts, &options());
-    assert!(matches!(result, Err(PaginationError::Unsupported(id)) if id == eq));
+    assert!(matches!(result, Err(PaginationError::Unsupported(id)) if id == unsupported));
+    let mut model = Model::default();
+    paragraph(&mut model, "A", section(1, 1000))?;
+    let eq = model.insert(Object::Equation(fraction()))?;
+    let result = paginate(&Document::new(model)?.snapshot()?, &mut fonts, &options());
+    assert!(matches!(result, Err(PaginationError::Overflow(id)) if id == eq));
     let mut model = Model::default();
     model.insert(Object::Table(Table::new(1_048_576, 16_384)?))?;
     let result = paginate(&Document::new(model)?.snapshot()?, &mut fonts, &options());
     assert!(matches!(result, Err(PaginationError::ResourceLimit)));
+    Ok(())
+}
+
+fn word(settings: &[&str]) -> Result<Model> {
+    let mut model = Model::default();
+    let mut options = WordSettings::default();
+    for &key in settings {
+        options.compatibility.insert(key.into(), true);
+    }
+    model.set_word_settings(options)?;
+    Ok(model)
+}
+
+fn properties(model: &mut Model, id: ObjectId, flow: ParagraphFlow) -> Result<()> {
+    let mut p = model.paragraph_properties(id)?.clone();
+    p.flow = flow;
+    model.set_paragraph_properties(id, p)?;
+    Ok(())
+}
+
+fn pages(model: Model) -> Result<Vec<OutputPage>> {
+    paginate(&Document::new(model)?.snapshot()?, &mut fonts(), &options())
+}
+
+fn grid(kind: GridKind) -> Section {
+    let mut paper = section(12, 3600);
+    paper.grid = Some(DocumentGrid {
+        kind: Some(kind),
+        line_pitch: Some(400),
+        char_space: Some(2 * 4096),
+    });
+    paper
+}
+
+fn numbering() -> Numbering {
+    Numbering {
+        instance: "1".into(),
+        levels: vec![ListLevel {
+            marker: Marker::Number(NumberFormat::Decimal),
+            pattern: "%1".into(),
+            start: 9,
+            restart_after: None,
+            suffix: ListSuffix::Tab,
+            indent: 1000,
+            first_line: -500,
+            alignment: Some(Alignment::End),
+            tab: Some(1200),
+            format: Format {
+                font_size_hundredths_pt: NonZeroU32::new(1800),
+                color_rgb: Some([1, 2, 3]),
+                ..Format::default()
+            },
+        }]
+        .into(),
+        level: 0,
+        restart: None,
+    }
+}
+
+#[test]
+fn wider_numbering_and_restarts_preserve_the_number_anchor_and_explicit_text_tab() -> Result<()> {
+    let mut model = word(&[])?;
+    let first = paragraph(&mut model, "A", section(8, 2800))?;
+    let second = model.insert(Object::Paragraph("B".into()))?;
+    let third = model.insert(Object::Paragraph("C".into()))?;
+    for id in [first, second, third] {
+        let mut number = numbering();
+        if id == third {
+            number.restart = Some(1);
+        }
+        properties(
+            &mut model,
+            id,
+            ParagraphFlow {
+                numbering: Some(number),
+                ..ParagraphFlow::default()
+            },
+        )?;
+    }
+    let output = pages(model)?;
+    let lines = &output[0].lines;
+    assert_eq!(lines.len(), 6);
+    for (index, text) in ["9\tA", "10\tB", "1\tC"].iter().enumerate() {
+        let label = &lines[index * 2];
+        let body = &lines[index * 2 + 1];
+        assert_eq!(&*label.text, *text);
+        let width: i64 = label
+            .line
+            .clusters
+            .iter()
+            .take_while(|c| &label.text[c.bytes.clone()] != "\t")
+            .map(|c| c.advance)
+            .sum();
+        assert_eq!(label.x + width, MARGIN + 500 * EMU_PER_TWIP);
+        assert_eq!(label.color, [1, 2, 3]);
+        assert_eq!(label.line.clusters[0].size_emu, 18 * eoc_model::EMU_PER_PT);
+        assert_eq!(body.x, MARGIN + 1200 * EMU_PER_TWIP);
+        assert_eq!(body.source, Some(0..1));
+        assert_eq!(label.source, None);
+    }
+    assert!(lines[2].x < lines[0].x);
+    Ok(())
+}
+
+#[test]
+fn decimal_tabs_use_the_column_origin_with_hanging_indents_and_paint_leaders_and_bars() -> Result<()>
+{
+    let mut model = word(&[])?;
+    let id = paragraph(&mut model, "A\t12.34", section(3, 2800))?;
+    properties(
+        &mut model,
+        id,
+        ParagraphFlow {
+            start: Some(300),
+            first_line: Some(-200),
+            tabs: vec![
+                TabStop {
+                    position: 1200,
+                    alignment: TabAlignment::Decimal,
+                    leader: TabLeader::Dots,
+                },
+                TabStop {
+                    position: 1800,
+                    alignment: TabAlignment::Bar,
+                    leader: TabLeader::None,
+                },
+            ],
+            ..ParagraphFlow::default()
+        },
+    )?;
+    let output = pages(model)?;
+    let line = &output[0].lines[0];
+    let clusters = &line.line.clusters;
+    assert_eq!(line.x, MARGIN + 100 * EMU_PER_TWIP);
+    assert!(clusters[1].glyphs.len() > 1);
+    let point = clusters
+        .iter()
+        .find(|c| &line.text[c.bytes.clone()] == ".")
+        .unwrap();
+    assert_eq!(line.x + point.start, MARGIN + 1200 * EMU_PER_TWIP);
+    assert_eq!(output[0].rects[0].x, MARGIN + 1800 * EMU_PER_TWIP);
+    assert_eq!(output[0].rects[0].height, line.line.thickness);
+    mapping(&output, id, "A\t12.34");
+    Ok(())
+}
+
+#[test]
+fn equation_and_inline_picture_take_integral_grid_rows_and_expose_the_math_baseline() -> Result<()>
+{
+    let mut model = word(&[])?;
+    let paper = grid(GridKind::Lines);
+    let img = model.insert(Object::Drawing(picture()))?;
+    let id = model.insert(Object::Equation(fraction()))?;
+    let style = model.insert_style(Style {
+        parent: None,
+        format: Format {
+            color_rgb: Some([1, 2, 3]),
+            ..Format::default()
+        },
+    })?;
+    model.set_style(id, Some(style))?;
+    paragraph(&mut model, "A", paper)?;
+    let output = pages(model)?;
+    assert_eq!(output.len(), 1);
+    let page = &output[0];
+    let pitch = 400 * EMU_PER_TWIP;
+    assert_eq!(page.images[0].object, img);
+    assert_eq!(page.images[0].y, MARGIN + (pitch - ROW) / 2);
+    let eq = &page.equations[0];
+    assert_eq!(eq.object, id);
+    assert_eq!(eq.x, MARGIN);
+    assert_eq!(eq.color, [1, 2, 3]);
+    assert_eq!(eq.baseline, eq.y + eq.layout.baseline_emu());
+    assert!(eq.y >= MARGIN + pitch);
+    let first_text = page.lines[0].baseline - page.lines[0].line.ascent;
+    assert_eq!((first_text - MARGIN) % pitch, 0);
+    assert!(first_text >= eq.y + eq.layout.height_emu());
+    assert!(eq.layout.bounds(&[1]).unwrap().top_emu > eq.layout.bounds(&[0]).unwrap().top_emu);
     Ok(())
 }

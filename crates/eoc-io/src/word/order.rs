@@ -191,6 +191,8 @@ pub(crate) fn write<'a, 'i, 'm>(
             || (matches!(before.object(id)?, Object::Paragraph(_))
                 && (before.paragraph_format(id)? != after.paragraph_format(id)?
                     || before.object_style(id)? != after.object_style(id)?
+                    || before.paragraph_properties(id)?.mark
+                        != after.paragraph_properties(id)?.mark
                     || before.paragraph_properties(id)?.characters
                         != after.paragraph_properties(id)?.characters))
             || before.text_formats(id)? != after.text_formats(id)?)

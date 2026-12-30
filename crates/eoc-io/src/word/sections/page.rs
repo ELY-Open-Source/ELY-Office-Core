@@ -1,7 +1,9 @@
-use eoc_model::{Column, NumberFormat, Orientation, Page, Section, SectionBreak};
+use eoc_model::{
+    Column, DocumentGrid, GridKind, NumberFormat, Orientation, Page, Section, SectionBreak,
+};
 use roxmltree::Node;
 
-use super::{Flags, flag, on, one};
+use super::{Flags, decimal, flag, on, one};
 use crate::{Error, Result, xml};
 
 const MAX_COLUMNS: usize = 45;
@@ -110,11 +112,38 @@ fn columns(node: Node<'_, '_>, w: &str, page: Page) -> Result<Vec<Column>> {
     Ok(result)
 }
 
+// ECMA-376-1 §17.6.5. charSpace is a signed adjustment in 1/4096 pt, not a twip count.
+fn grid(node: Node<'_, '_>, w: &str) -> Result<DocumentGrid> {
+    let kind = match node.attribute((w, "type")) {
+        None => None,
+        Some("default") => Some(GridKind::Default),
+        Some("lines") => Some(GridKind::Lines),
+        Some("linesAndChars") => Some(GridKind::LinesAndChars),
+        Some("snapToChars") => Some(GridKind::SnapToChars),
+        _ => return Err(Error::InvalidPackage),
+    };
+    Ok(DocumentGrid {
+        kind,
+        line_pitch: decimal(node.attribute((w, "linePitch")))?,
+        char_space: decimal(node.attribute((w, "charSpace")))?,
+    })
+}
+
+pub(super) fn grid_name(kind: &GridKind) -> &'static str {
+    match kind {
+        GridKind::Default => "default",
+        GridKind::Lines => "lines",
+        GridKind::LinesAndChars => "linesAndChars",
+        GridKind::SnapToChars => "snapToChars",
+    }
+}
+
 pub(super) fn read(node: Node<'_, '_>, w: &str, flags: Flags) -> Result<Section> {
     let mut section = Section {
         page: dimensions(node, w, flags.mirror)?,
         different_first: flag(node, w, "titlePg")?,
         different_even: flags.even,
+        grid: one(node, w, "docGrid")?.map(|n| grid(n, w)).transpose()?,
         ..Section::default()
     };
     if let Some(kind) = one(node, w, "type")? {
