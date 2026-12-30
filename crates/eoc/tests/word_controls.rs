@@ -376,7 +376,7 @@ fn ambiguous_metadata_and_wrapping_across_bookmarks_are_rejected() -> Result<()>
                 id,
                 ParagraphProperties {
                     controls: vec![control("a", 0..2)],
-                    ..ParagraphProperties::default()
+                    ..base.model().paragraph_properties(id)?.clone()
                 },
             )
         })?;

@@ -1,0 +1,347 @@
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use super::{Cell, CellLayout, Table, TableError, TableLayout, widths::reserve_widths};
+
+#[derive(Clone, Copy)]
+enum Axis {
+    Row,
+    Column,
+}
+
+#[derive(Clone, Copy)]
+struct Resize {
+    axis: Axis,
+    at: u32,
+    count: u32,
+    insert: bool,
+}
+
+impl Resize {
+    fn dimensions(self, table: &Table) -> Result<(u32, u32), TableError> {
+        let (row, column, size) = match self.axis {
+            Axis::Row => (self.at, 0, table.rows),
+            Axis::Column => (0, self.at, table.columns),
+        };
+        if self.count == 0 {
+            return Err(TableError::EmptySpan { row, column });
+        }
+        if self.at > size || (!self.insert && self.count > size - self.at) {
+            return Err(TableError::OutOfBounds { row, column });
+        }
+        let size = if self.insert {
+            size.checked_add(self.count)
+                .ok_or(TableError::Overflow { row, column })?
+        } else {
+            size - self.count
+        };
+        Ok(match self.axis {
+            Axis::Row => (size, table.columns),
+            Axis::Column => (table.rows, size),
+        })
+    }
+
+    fn cut(self, edge: u32) -> u32 {
+        edge - edge.saturating_sub(self.at).min(self.count)
+    }
+
+    // Project both ends of a half-open interval so a surviving merge keeps its content.
+    fn interval(self, start: u32, span: u32) -> Option<(u32, u32)> {
+        let end = start + span;
+        if self.insert {
+            if start >= self.at {
+                Some((start + self.count, span))
+            } else if end > self.at {
+                Some((start, span + self.count))
+            } else {
+                Some((start, span))
+            }
+        } else {
+            let start = self.cut(start);
+            let end = self.cut(end);
+            (start < end).then_some((start, end - start))
+        }
+    }
+
+    fn project(self, (row, column): (u32, u32), cell: Option<&Cell>) -> Option<((u32, u32), u32)> {
+        match self.axis {
+            Axis::Row => {
+                let (r, span) = self.interval(row, cell.map_or(1, |c| c.row_span))?;
+                Some(((r, column), span))
+            }
+            Axis::Column => {
+                let (c, span) = self.interval(column, cell.map_or(1, |c| c.column_span))?;
+                Some(((row, c), span))
+            }
+        }
+    }
+
+    fn layout(
+        self,
+        table: &Table,
+        old: &TableLayout,
+        columns: u32,
+    ) -> Result<TableLayout, TableError> {
+        let mut next = TableLayout {
+            fixed: old.fixed,
+            header_rows: old.header_rows,
+            ..TableLayout::default()
+        };
+        match self.axis {
+            Axis::Row => {
+                next.widths.clone_from(&old.widths);
+                if self.at < old.header_rows {
+                    next.header_rows = if self.insert {
+                        old.header_rows + self.count
+                    } else {
+                        self.cut(old.header_rows)
+                    };
+                }
+                for (&row, &properties) in &old.rows {
+                    if let Some((target, _)) = self.interval(row, 1) {
+                        next.rows.insert(target, properties);
+                    }
+                }
+            }
+            Axis::Column => {
+                next.rows.clone_from(&old.rows);
+                if !old.widths.is_empty() {
+                    let at = self.at as usize;
+                    let count = self.count as usize;
+                    next.widths = reserve_widths(columns as usize)?;
+                    next.widths.extend_from_slice(&old.widths[..at]);
+                    if self.insert {
+                        let width = old.widths[at.saturating_sub(1)];
+                        next.widths.extend(std::iter::repeat_n(width, count));
+                        next.widths.extend_from_slice(&old.widths[at..]);
+                    } else {
+                        next.widths.extend_from_slice(&old.widths[at + count..]);
+                    }
+                }
+            }
+        }
+        for (&key, properties) in &old.cells {
+            if let Some((target, _)) = self.project(key, table.cells.get(&key)) {
+                next.cells.insert(target, properties.clone());
+            }
+        }
+        Ok(next)
+    }
+}
+
+impl Table {
+    fn resize(&mut self, edit: Resize) -> Result<(), TableError> {
+        let (rows, columns) = edit.dimensions(self)?;
+        let mut next = Self::new(rows, columns)?;
+        if let Some(layout) = self.document_layout() {
+            let projected = edit.layout(self, layout, columns)?;
+            if projected != TableLayout::default() {
+                next.layout = Some(Arc::new(projected));
+            }
+        }
+        for (key, cell) in self.cells() {
+            let Some((target, span)) = edit.project(key, Some(cell)) else {
+                continue;
+            };
+            let mut cell = cell.clone();
+            match edit.axis {
+                Axis::Row => cell.row_span = span,
+                Axis::Column => cell.column_span = span,
+            }
+            if cell.is_merged() {
+                next.merged.insert(target);
+            }
+            next.cells.insert(target, cell);
+        }
+        *self = next;
+        Ok(())
+    }
+
+    /// Rows inserted before an existing header row join the repeating header.
+    pub fn insert_rows(&mut self, at: u32, count: u32) -> Result<(), TableError> {
+        self.resize(Resize {
+            axis: Axis::Row,
+            at,
+            count,
+            insert: true,
+        })
+    }
+
+    pub fn delete_rows(&mut self, at: u32, count: u32) -> Result<(), TableError> {
+        self.resize(Resize {
+            axis: Axis::Row,
+            at,
+            count,
+            insert: false,
+        })
+    }
+
+    /// Explicit grid widths follow the column to the left, or the first column at the start.
+    pub fn insert_columns(&mut self, at: u32, count: u32) -> Result<(), TableError> {
+        self.resize(Resize {
+            axis: Axis::Column,
+            at,
+            count,
+            insert: true,
+        })
+    }
+
+    pub fn delete_columns(&mut self, at: u32, count: u32) -> Result<(), TableError> {
+        self.resize(Resize {
+            axis: Axis::Column,
+            at,
+            count,
+            insert: false,
+        })
+    }
+}
+
+impl CellLayout {
+    fn appearance(&self) -> Self {
+        Self {
+            horizontal: self.horizontal,
+            vertical: self.vertical,
+            direction: self.direction,
+            fill: self.fill,
+            borders: self.borders,
+            nested: Vec::new(),
+        }
+    }
+}
+
+impl Table {
+    /// Retain nonempty content in row-major order. Distinct cell formatting cannot share an anchor.
+    pub fn merge(
+        &mut self,
+        row: u32,
+        column: u32,
+        row_span: u32,
+        column_span: u32,
+    ) -> Result<(), TableError> {
+        let (bottom, right) = self.bounds(row, column, row_span, column_span)?;
+        let anchor = (row, column);
+        let last = (bottom - 1, right - 1);
+        for &(r, c) in self.merged.range(..=last) {
+            let old = &self.cells[&(r, c)];
+            let end_row = r + old.row_span;
+            let end_column = c + old.column_span;
+            if c < right
+                && end_row > row
+                && end_column > column
+                && (r < row || c < column || end_row > bottom || end_column > right)
+            {
+                return Err(TableError::Overlap {
+                    row,
+                    column,
+                    other_row: r,
+                    other_column: c,
+                });
+            }
+        }
+        if anchor == last
+            || self
+                .cell(row, column)
+                .is_some_and(|old| old.row_span == row_span && old.column_span == column_span)
+        {
+            return Ok(());
+        }
+
+        let mut keys = BTreeSet::new();
+        for (&key, _) in self.cells.range(anchor..=last) {
+            if (column..right).contains(&key.1) {
+                keys.insert(key);
+            }
+        }
+        if let Some(layout) = self.document_layout() {
+            for (&key, _) in layout.cells.range(anchor..=last) {
+                if (column..right).contains(&key.1) {
+                    keys.insert(key);
+                }
+            }
+        }
+        let mut merged = Cell {
+            row_span,
+            column_span,
+            ..Cell::default()
+        };
+        let mut appearance = None;
+        let mut nested = Vec::new();
+        let mut paragraphs = 0u32;
+        for &(r, c) in &keys {
+            let cell = self.cell(r, c);
+            let properties = self
+                .document_layout()
+                .and_then(|layout| layout.cells.get(&(r, c)));
+            let text = cell.map_or("", |cell| cell.text.as_str());
+            let style = cell.and_then(|cell| cell.style);
+            if text.is_empty() && properties.is_none() && style.is_none() {
+                continue;
+            }
+            let format = properties.map(CellLayout::appearance).unwrap_or_default();
+            if let Some(previous) = &appearance {
+                if previous != &format || merged.style != style {
+                    return Err(TableError::ContentLoss { row: r, column: c });
+                }
+            } else {
+                appearance = Some(format);
+                merged.style = style;
+            }
+            let tables = properties.map_or(&[][..], |layout| layout.nested.as_slice());
+            if text.is_empty() && tables.is_empty() {
+                continue;
+            }
+            let overflow = TableError::Overflow { row: r, column: c };
+            nested
+                .try_reserve(tables.len())
+                .map_err(|_| TableError::ResourceLimit)?;
+            for (at, table) in tables {
+                nested.push((paragraphs.checked_add(*at).ok_or(overflow)?, table.clone()));
+            }
+            merged
+                .text
+                .try_reserve(text.len() + 1)
+                .map_err(|_| TableError::ResourceLimit)?;
+            if paragraphs > 0 {
+                merged.text.push('\n');
+            }
+            merged.text.push_str(text);
+            let count = u32::try_from(text.split('\n').count()).map_err(|_| overflow)?;
+            paragraphs = paragraphs.checked_add(count).ok_or(overflow)?;
+        }
+        for key in &keys {
+            self.cells.remove(key);
+            self.merged.remove(key);
+        }
+        self.cells.insert(anchor, merged);
+        self.merged.insert(anchor);
+        if let Some(layout) = &mut self.layout
+            && keys.iter().any(|key| layout.cells.contains_key(key))
+        {
+            let layout = Arc::make_mut(layout);
+            for key in keys {
+                layout.cells.remove(&key);
+            }
+            let mut format = appearance.unwrap_or_default();
+            format.nested = nested;
+            layout.cells.insert(anchor, format);
+        }
+        Ok(())
+    }
+
+    /// Release the covered coordinates and retain the merged contents and formatting at the anchor.
+    pub fn split(&mut self, row: u32, column: u32) -> Result<(), TableError> {
+        self.check_anchor(row, column)?;
+        let Some(cell) = self.cell(row, column).filter(|cell| cell.is_merged()) else {
+            return Err(TableError::InvalidCell { row, column });
+        };
+        self.set(
+            row,
+            column,
+            Cell {
+                row_span: 1,
+                column_span: 1,
+                ..cell.clone()
+            },
+        )
+    }
+}

@@ -2,9 +2,12 @@ pub(super) mod equations;
 mod flow;
 mod pictures;
 mod properties;
+mod references;
+mod review;
 pub(crate) mod runs;
 mod sections;
 mod styles;
+mod table;
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -36,9 +39,12 @@ pub(crate) fn write_properties(
     ids: &[ObjectId],
 ) -> Result<()> {
     let paragraphs = paragraph_ids(ids, after)?;
+    let review = review::prepare(before, after, out, &paragraphs)?;
+    references::write(before, after, out, &paragraphs)?;
     styles::write(before, after, out, &paragraphs)?;
     properties::write_properties(&out.clone(), before, after, out, ids)?;
     sections::write(parts, before, after, out, &paragraphs)?;
+    review.finish(after, out)?;
     styles::verify(out, after, &paragraphs)
 }
 
@@ -59,7 +65,11 @@ fn is_paragraph(node: Node<'_, '_>) -> bool {
     node.has_tag_name((TEXT, "p")) || node.has_tag_name((TEXT, "h"))
 }
 
-pub(super) fn units<'a, 'i>(body: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
+pub(super) fn body_units<'a, 'i>(body: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
+    blocks(body).filter(|n| is_paragraph(*n) || n.has_tag_name((TABLE, "table")))
+}
+
+fn units<'a, 'i>(body: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
     blocks(body).filter(|n| is_paragraph(*n))
 }
 
@@ -96,6 +106,7 @@ pub(super) fn read(
 ) -> Result<()> {
     let mut reader = picture::Reader::new(parts, body.document().root_element(), styles)?;
     let mut formulas = equations::Reader::new(parts);
+    let review = review::Reader::new(body, styles)?;
     let paragraphs = properties::Paragraphs::new(body.document().root_element());
     let direct = properties::Direct::new(body.document().root_element(), styles);
     let lists = flow::lists::Lists::new(body, styles)?;
@@ -111,6 +122,30 @@ pub(super) fn read(
     let mut loaded = Vec::new();
     let mut fonts = Vec::new();
     for p in blocks(body) {
+        if p.has_tag_name((TABLE, "table")) {
+            if range.contains(&index) {
+                let mut budget = *remaining;
+                match table::read(p, styles, &mut budget) {
+                    Ok(grid) => {
+                        *remaining = budget;
+                        let id = model.insert(Object::Table(grid))?;
+                        if protected(p)? {
+                            model.report(DiagnosticKind::ProtectedRegion, location(p, Some(id)))?;
+                        }
+                        if runs::intersects(&restricted, p) {
+                            model
+                                .report(DiagnosticKind::UnsupportedObject, location(p, Some(id)))?;
+                        }
+                    }
+                    Err(Error::Unsupported) => {
+                        model.report(DiagnosticKind::UnsupportedObject, location(p, None))?
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            index += 1;
+            continue;
+        }
         if !is_paragraph(p) {
             if range.contains(&index.saturating_sub(1)) && unsupported(p) {
                 model.report(DiagnosticKind::UnsupportedObject, location(p, None))?;
@@ -158,10 +193,15 @@ pub(super) fn read(
                 leaves.pop();
             }
         }
+        let (refs, unsupported_refs) = match references::read(p, &value, remaining) {
+            Ok(refs) => (refs, false),
+            Err(Error::Unsupported) => (Vec::new(), true),
+            Err(e) => return Err(e),
+        };
         let plain = text::editable(p);
-        let editable = if blocked {
+        let mut editable = if blocked || unsupported_refs {
             false
-        } else if plain || !leaves.is_empty() {
+        } else if plain || !leaves.is_empty() || !refs.is_empty() {
             true
         } else if let Some(spans) = segments(p, &value)? {
             leaves = spans.into_iter().map(|(bytes, _)| bytes).collect();
@@ -206,6 +246,11 @@ pub(super) fn read(
             }
             Err(error) => return Err(error),
         }
+        if !refs.is_empty() {
+            let mut props = model.paragraph_properties(id)?.clone();
+            props.references = refs;
+            model.set_paragraph_properties(id, props)?;
+        }
         if leaves.len() > 1 || (!plain && styled && !leaves.is_empty()) {
             *remaining = remaining
                 .checked_sub(leaves.len() * size_of::<runs::Span>())
@@ -218,6 +263,12 @@ pub(super) fn read(
                 .ok_or(Error::Limit)?;
             fonts.try_reserve(1).map_err(|_| Error::Limit)?;
             fonts.push((id, ranges));
+        }
+        match review.read(p, id, model, remaining) {
+            Ok(true) => editable = !unsupported_refs,
+            Ok(false) => {}
+            Err(Error::Unsupported) => editable = false,
+            Err(e) => return Err(e),
         }
         if protected(p)? {
             model.report(DiagnosticKind::ProtectedRegion, location(p, Some(id)))?;
@@ -412,6 +463,26 @@ fn repeatable(p: Node<'_, '_>) -> bool {
     })
 }
 
+pub(super) struct Written {
+    pub(super) changes: picture::Changes,
+    ids: Vec<ObjectId>,
+    tables: table::Writer,
+}
+
+impl Written {
+    pub(super) fn finish(self, out: &mut Parts) -> Result<Vec<ObjectId>> {
+        let xml = out.text(CONTENT)?;
+        let tree = crate::xml::parse(xml)?;
+        let mut styles = Edits::default();
+        self.tables.finish(tree.root_element(), &mut styles)?;
+        let value = styles.apply(xml)?;
+        if value != xml {
+            out.set(CONTENT, value)?;
+        }
+        Ok(self.ids)
+    }
+}
+
 pub(super) fn write(
     body: Node<'_, '_>,
     before: &Model,
@@ -419,11 +490,16 @@ pub(super) fn write(
     edits: &mut Edits,
     parts: &Parts,
     out: &mut Parts,
-) -> Result<Option<(picture::Changes, Vec<ObjectId>)>> {
+) -> Result<Option<Written>> {
     if picture::present(before)?
         || picture::present(after)?
         || equations::present(before)
         || equations::present(after)
+        || [before, after].into_iter().any(|m| {
+            m.order()
+                .iter()
+                .any(|&id| matches!(m.object(id), Ok(Object::Table(_))))
+        })
     {
         return pictures::write(body, before, after, edits, parts, out).map(Some);
     }
@@ -467,8 +543,18 @@ fn patch(
     if old == value && (mapped.is_none() || before.text_edits(source_id) == mapped) {
         return Ok(());
     }
+    if review::present(node) {
+        return Ok(());
+    }
     if runs::intersects(restricted, node) {
         return Err(Error::Unrepresentable);
+    }
+    if !before
+        .paragraph_properties(source_id)?
+        .references
+        .is_empty()
+    {
+        return Ok(());
     }
     update(node, old, value, mapped, edits)
 }
@@ -599,7 +685,7 @@ mod tests {
         let mut parts = odf::blank(DocumentApp::Doc, OdfVersion::V1_4)?;
         parts.set(CONTENT, source.clone())?;
         let (mut package, doc) = Package::open_first_bytes(&parts.encode()?, 1)?;
-        assert_eq!(package.load_progress().body.total, 2);
+        assert_eq!(package.load_progress().body.total, 3);
         let first = doc.snapshot()?;
         let front = first.model().order()[0];
         assert_eq!(
@@ -612,16 +698,22 @@ mod tests {
                 .diagnostics()
                 .any(|d| d.kind == DiagnosticKind::Loading)
         );
-        assert!(first.model().diagnostics().any(|d|d.kind==UnsupportedObject &&
-            matches!(&d.location,Location::Source {object:None, bytes,..} if source[bytes.clone()].starts_with("<b:table "))));
+        assert_eq!(first.model().order().len(), 1);
+        let batch = package.prepare_load(1)?.ok_or(Error::Incomplete)?;
+        package.publish_load(&doc, batch)?;
+        let second = doc.snapshot()?;
+        let Object::Table(grid) = second.model().object(second.model().order()[1])? else {
+            return Err(Error::InvalidPackage);
+        };
+        assert_eq!(grid.cell(0, 0).unwrap().text, "0");
         let batch = package.prepare_load(1)?.ok_or(Error::Incomplete)?;
         package.publish_load(&doc, batch)?;
         let snapshot = doc.snapshot()?;
-        let id = snapshot.model().order()[1];
+        let id = snapshot.model().order()[2];
         assert_eq!(paragraph(snapshot.model(), id)?, "A  初2");
         let coverage = BTreeMap::from([("B".to_owned(), BTreeSet::from(['1']))]);
         let issues = snapshot.diagnostics(&coverage)?;
-        assert_eq!(issues.len(), 7);
+        assert_eq!(issues.len(), 6);
         for (kind, start) in [
             (BrokenLink, r##"<t:a l:href="#B""##),
             (ProtectedRegion, "<t:p t:style-name"),

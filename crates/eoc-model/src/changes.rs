@@ -49,6 +49,13 @@ impl ChangeSet {
                 .diff(&after.comments.by_id)
                 .map(changed_key),
         );
+        changes.comments.extend(
+            before
+                .comments
+                .threads
+                .diff(&after.comments.threads)
+                .map(changed_key),
+        );
         changes
             .external
             .extend(before.external.diff(&after.external).map(changed_key));
@@ -72,7 +79,7 @@ impl ChangeSet {
                         && a.rows() == b.rows()
                         && a.columns() == b.columns()
                     {
-                        if old.style != new.style {
+                        if old.style != new.style || a.document_layout() != b.document_layout() {
                             changes.invalidated.insert(id);
                         }
                         changes.cells.extend(a.cells.diff(&b.cells).map(|change| {

@@ -1,0 +1,340 @@
+use super::*;
+
+#[derive(Default)]
+pub(super) struct Batch {
+    ids: Ids,
+    names: BTreeMap<RevisionId, String>,
+    reserved: BTreeSet<String>,
+    next: usize,
+}
+
+impl Batch {
+    pub(super) fn new(book: &Opc<'_>, root: Node<'_, '_>) -> Result<Self> {
+        let mut batch = Self::default();
+        let w = book.class.word();
+        batch.ids.reserve(root, w);
+        for n in root.descendants().filter(|n| {
+            n.has_tag_name((w, "moveFromRangeStart")) || n.has_tag_name((w, "moveToRangeStart"))
+        }) {
+            if let Some(name) = n.attribute((w, "name")).filter(|s| !s.trim().is_empty()) {
+                batch.reserved.insert(name.to_owned());
+                batch
+                    .names
+                    .insert(book.move_revision(name)?, name.to_owned());
+            }
+        }
+        Ok(batch)
+    }
+
+    fn move_name(&mut self, id: RevisionId) -> Result<String> {
+        if let Some(name) = self.names.get(&id) {
+            return attr(name);
+        }
+        loop {
+            self.next = self.next.checked_add(1).ok_or(Error::Limit)?;
+            let name = format!("EOC{}", self.next);
+            if self.reserved.insert(name.clone()) {
+                self.names.insert(id, name.clone());
+                return Ok(name);
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct Edge<'a> {
+    bookmark_starts: Vec<&'a str>,
+    bookmark_ends: Vec<&'a str>,
+    open: Vec<i64>,
+    close: Vec<i64>,
+    revisions: Vec<&'a Revision>,
+}
+
+fn retain_bookmarks<'a>(
+    p: Node<'a, '_>,
+    w: &str,
+    refs: &[eoc_model::TextReference],
+    cuts: &mut BTreeMap<usize, Edge<'a>>,
+) -> Result<()> {
+    let source = p.document().input_text();
+    let mut starts = BTreeMap::new();
+    let mut pairs = BTreeMap::new();
+    for node in p.children().filter(Node::is_element) {
+        if node.has_tag_name((w, "bookmarkStart")) {
+            let key = number(node, w)?;
+            let name = node.attribute((w, "name")).ok_or(Error::Unrepresentable)?;
+            if starts.insert(key, (name, &source[node.range()])).is_some() {
+                return Err(Error::Unrepresentable);
+            }
+        } else if node.has_tag_name((w, "bookmarkEnd")) {
+            let key = number(node, w)?;
+            let (name, start) = starts.remove(&key).ok_or(Error::Unrepresentable)?;
+            if pairs.insert(name, (start, &source[node.range()])).is_some() {
+                return Err(Error::Unrepresentable);
+            }
+        }
+    }
+    if !starts.is_empty() || pairs.len() != refs.len() {
+        return Err(Error::Unrepresentable);
+    }
+    for reference in refs {
+        let eoc_model::ReferenceKind::Bookmark(name) = &reference.kind else {
+            return Err(Error::Unrepresentable);
+        };
+        let (start, end) = pairs.remove(name.as_str()).ok_or(Error::Unrepresentable)?;
+        let edge = cuts.entry(reference.bytes.start).or_default();
+        edge.bookmark_starts.push(start);
+        if reference.bytes.is_empty() {
+            edge.bookmark_starts.push(end);
+        } else {
+            cuts.entry(reference.bytes.end)
+                .or_default()
+                .bookmark_ends
+                .push(end);
+        }
+    }
+    Ok(())
+}
+
+struct Writer<'a, 'i, 'b> {
+    p: Node<'a, 'i>,
+    w: &'static str,
+    ns: String,
+    batch: &'b mut Batch,
+    budget: &'b mut usize,
+    out: String,
+}
+
+fn attributes(revision: &Revision) -> Result<String> {
+    let author = attr(&revision.author)?;
+    let mut data = format!(r#" w:author="{author}""#);
+    if let Some(time) = revision.created_unix_ms {
+        let date = crate::timestamp::format(time)?;
+        data.push_str(&format!(r#" w:date="{date}""#));
+    }
+    Ok(data)
+}
+
+fn format_at(formats: &[TextFormat], at: usize, limit: usize) -> (Option<&Format>, usize) {
+    let index = formats.partition_point(|r| r.bytes.end <= at);
+    match formats.get(index) {
+        Some(run) if run.bytes.start <= at => (Some(&run.format), limit.min(run.bytes.end)),
+        Some(run) => (None, limit.min(run.bytes.start)),
+        None => (None, limit),
+    }
+}
+
+impl Writer<'_, '_, '_> {
+    fn push(&mut self, xml: &str) -> Result<()> {
+        append(&mut self.out, xml, self.budget)
+    }
+
+    fn format(&self, value: Option<&Format>) -> Result<String> {
+        value
+            .map(|f| properties::render_format(self.p, self.w, f))
+            .transpose()
+            .map(Option::unwrap_or_default)
+    }
+
+    fn runs(
+        &mut self,
+        text: &str,
+        bytes: Range<usize>,
+        formats: &[TextFormat],
+        revision: Option<&Revision>,
+    ) -> Result<()> {
+        let mut cursor = bytes.start;
+        while cursor < bytes.end {
+            let (current, mut end) = format_at(formats, cursor, bytes.end);
+            let mut properties = self.format(current)?;
+            if let Some(change) = revision
+                && let RevisionKind::Formatting { previous } = &change.kind
+            {
+                let (old, stop) = format_at(
+                    previous,
+                    cursor - change.bytes.start,
+                    end - change.bytes.start,
+                );
+                end = change.bytes.start + stop;
+                let data = attributes(change)?;
+                let prior = self.format(old)?;
+                let id = self.batch.ids.allocate()?;
+                properties.push_str(&format!(
+                    r#"<w:rPrChange w:id="{id}"{data}><w:rPr>{prior}</w:rPr></w:rPrChange>"#
+                ));
+            }
+            if end <= cursor {
+                return Err(Error::Unrepresentable);
+            }
+            self.push(&format!("<w:r{}>", self.ns))?;
+            if !properties.is_empty() {
+                self.push("<w:rPr>")?;
+                self.push(&properties)?;
+                self.push("</w:rPr>")?;
+            }
+            let value = text.get(cursor..end).ok_or(Error::Unrepresentable)?;
+            let mut contents = crate::word::content("w:", value)?;
+            if revision.is_some_and(|r| matches!(r.kind, RevisionKind::Deletion { .. })) {
+                contents = contents
+                    .replace("<w:t ", "<w:delText ")
+                    .replace("</w:t>", "</w:delText>");
+            }
+            self.push(&contents)?;
+            self.push("</w:r>")?;
+            cursor = end;
+        }
+        Ok(())
+    }
+
+    fn begin(&mut self, item: &Revision) -> Result<String> {
+        let tag = match item.kind {
+            RevisionKind::Insertion => "ins",
+            RevisionKind::Deletion { .. } => "del",
+            RevisionKind::MoveFrom { .. } => "moveFrom",
+            RevisionKind::MoveTo => "moveTo",
+            RevisionKind::Formatting { .. } => return Ok(String::new()),
+        };
+        let data = attributes(item)?;
+        let range = if matches!(
+            item.kind,
+            RevisionKind::MoveFrom { .. } | RevisionKind::MoveTo
+        ) {
+            if item.created_unix_ms.is_none() {
+                return Err(Error::Unrepresentable);
+            }
+            let name = self.batch.move_name(item.id)?;
+            let key = self.batch.ids.allocate()?;
+            self.push(&format!(
+                r#"<w:{tag}RangeStart{} w:id="{key}" w:name="{name}"{data}/>"#,
+                self.ns
+            ))?;
+            Some(key)
+        } else {
+            None
+        };
+        let id = self.batch.ids.allocate()?;
+        self.push(&format!(r#"<w:{tag}{} w:id="{id}"{data}>"#, self.ns))?;
+        let mut tail = format!("</w:{tag}>");
+        if let Some(key) = range {
+            tail.push_str(&format!(r#"<w:{tag}RangeEnd{} w:id="{key}"/>"#, self.ns));
+        }
+        Ok(tail)
+    }
+
+    fn body(&mut self, model: &Model, id: ObjectId, anchors: &[comments::Anchor]) -> Result<()> {
+        let text = model_text(model, id)?;
+        let formats = model.text_formats(id)?;
+        let mut cuts = BTreeMap::<usize, Edge<'_>>::new();
+        retain_bookmarks(
+            self.p,
+            self.w,
+            &model.paragraph_properties(id)?.references,
+            &mut cuts,
+        )?;
+        for mark in anchors {
+            cuts.entry(mark.bytes.start)
+                .or_default()
+                .open
+                .push(mark.key);
+            cuts.entry(mark.bytes.end).or_default().close.push(mark.key);
+        }
+        for item in model.revisions(id)? {
+            cuts.entry(item.bytes.start)
+                .or_default()
+                .revisions
+                .push(item);
+            cuts.entry(item.bytes.end).or_default();
+        }
+        let mut cursor = 0;
+        let mut active: Option<(&Revision, String)> = None;
+        for (at, edge) in cuts {
+            if at < cursor || at > text.len() {
+                return Err(Error::Unrepresentable);
+            }
+            self.runs(
+                text,
+                cursor..at,
+                formats,
+                active.as_ref().map(|(item, _)| *item),
+            )?;
+            if let Some((_, tail)) = active.take_if(|(item, _)| item.bytes.end == at) {
+                self.push(&tail)?;
+            }
+            cursor = at;
+            for key in edge.close.into_iter().rev() {
+                self.push(&format!(r#"<w:commentRangeEnd{} w:id="{key}"/><w:r{}><w:commentReference w:id="{key}"/></w:r>"#,self.ns,self.ns))?;
+            }
+            if active.is_some()
+                && (!edge.bookmark_ends.is_empty() || !edge.bookmark_starts.is_empty())
+            {
+                return Err(Error::Unrepresentable);
+            }
+            for xml in edge
+                .bookmark_ends
+                .into_iter()
+                .rev()
+                .chain(edge.bookmark_starts)
+            {
+                self.push(xml)?;
+            }
+            for key in edge.open {
+                self.push(&format!(
+                    r#"<w:commentRangeStart{} w:id="{key}"/>"#,
+                    self.ns
+                ))?;
+            }
+            for item in edge.revisions {
+                if active.is_some() {
+                    return Err(Error::Unrepresentable);
+                }
+                let tail = self.begin(item)?;
+                match &item.kind {
+                    RevisionKind::Deletion { text, formats }
+                    | RevisionKind::MoveFrom { text, formats } => {
+                        self.runs(text, 0..text.len(), formats, Some(item))?;
+                        self.push(&tail)?;
+                    }
+                    _ => active = Some((item, tail)),
+                }
+            }
+        }
+        self.runs(text, cursor..text.len(), formats, None)
+    }
+}
+
+pub(super) fn paragraph(
+    p: Node<'_, '_>,
+    w: &'static str,
+    model: &Model,
+    id: ObjectId,
+    anchors: &[comments::Anchor],
+    batch: &mut Batch,
+    budget: &mut usize,
+) -> Result<String> {
+    changes::ordinary(p, w).map_err(|_| Error::Unrepresentable)?;
+    let props = model.paragraph_properties(id)?;
+    if !props.controls.is_empty() || !props.characters.is_empty() {
+        return Err(Error::Unrepresentable);
+    }
+    let ns = if p.lookup_namespace_uri(Some("w")) == Some(w) {
+        String::new()
+    } else {
+        format!(r#" xmlns:w="{w}""#)
+    };
+    let mut writer = Writer {
+        p,
+        w,
+        ns,
+        batch,
+        budget,
+        out: String::new(),
+    };
+    if let Some(pr) = p
+        .first_element_child()
+        .filter(|n| n.has_tag_name((w, "pPr")))
+    {
+        writer.push(&p.document().input_text()[pr.range()])?;
+    }
+    writer.body(model, id, anchors)?;
+    Ok(writer.out)
+}

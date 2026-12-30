@@ -59,6 +59,9 @@ fn merged(base: &Model, chunk: &Model) -> Result<Model, ModelError> {
     if !chunk.order.is_empty() {
         model.edit_order().append(chunk.order.clone());
     }
+    if !model.is_loading() {
+        model.validate_revisions()?;
+    }
     Ok(model)
 }
 

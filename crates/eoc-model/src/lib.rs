@@ -12,6 +12,9 @@ mod graphic;
 mod object;
 mod paragraph;
 mod picture;
+mod placement;
+mod reference;
+mod review;
 mod runs;
 #[cfg(test)]
 mod sharing_tests;
@@ -32,7 +35,7 @@ pub use chart::{
     Axes, Axis, Chart, ChartData, ChartKind, DataLabels, LegendPosition, Series, SeriesData,
     Trendline,
 };
-pub use comments::{Comment, CommentId, CommentTarget};
+pub use comments::{Comment, CommentId, CommentReply, CommentTarget, CommentThread};
 pub use diagnostics::{
     Diagnostic, DiagnosticAction, DiagnosticKind, Impact, Location, WordFonts, text_change,
 };
@@ -46,11 +49,14 @@ pub use graphic::{ColorStop, DrawingStyle, Fill, Segment, Shadow, Stroke, Vector
 pub use object::{CellRange, Drawing, Object, Relation, Shape};
 pub use paragraph::*;
 pub use picture::{Crop, Picture, PictureData};
+pub use placement::*;
+pub use reference::*;
+pub use review::*;
 pub use slide::{
     Countdown, Scoreboard, SlideId, SlideSettings, TimerEnding, TimerSound, TimerSpot,
 };
 pub use style::{Format, NamedStyle, Script, Style, StyleKind, Theme, ThemeColor, ThemeFont};
-pub use table::{Cell, Table, TableError};
+pub use table::*;
 
 pub const TWIPS_PER_INCH: i32 = 1440;
 pub const TWIPS_PER_LOGICAL_PX: i32 = 15;
@@ -153,9 +159,11 @@ struct Entry {
     runs: runs::Runs,
     paragraph: ParagraphFormat,
     properties: Option<Arc<ParagraphProperties>>,
+    revisions: Option<Arc<[Revision]>>,
     formats: Option<Arc<[TextFormat]>>,
     slide: Option<SlideId>,
     drawing_style: Option<Arc<DrawingStyle>>,
+    picture_layout: Option<Arc<PictureLayout>>,
 }
 
 #[derive(Default)]
@@ -354,9 +362,11 @@ impl Model {
                 runs: runs::Runs::default(),
                 paragraph: ParagraphFormat::default(),
                 properties: None,
+                revisions: None,
                 formats: None,
                 slide,
                 drawing_style: None,
+                picture_layout: None,
             },
         );
         self.edit_order().insert(position, id);
@@ -370,6 +380,7 @@ impl Model {
     pub fn duplicate(&mut self, id: ObjectId) -> Result<ObjectId, ModelError> {
         let mut entry = self.entry(id)?.clone();
         self.check_copy(id)?;
+        review::check_structure(&entry)?;
         self.comments.check_object(id, None)?;
         let copy = ObjectId(allocate(&NEXT_ID)?);
         entry.source = Some(entry.source.unwrap_or(id));
@@ -396,17 +407,28 @@ impl Model {
             return Ok(());
         }
         self.validate(Some(id), &object, previous.slide)?;
+        if let Some(layout) = &previous.picture_layout
+            && let Object::Drawing(drawing) = &object
+            && matches!(drawing.shape, Shape::Picture(_))
+        {
+            layout.validate(drawing)?;
+        }
         self.comments
             .check_object(id, Some((&previous.object, &object)))?;
-        let properties = match (previous.object.as_ref(), &object) {
+        let (properties, revisions) = match (previous.object.as_ref(), &object) {
             (Object::Paragraph(old), Object::Paragraph(new)) => {
-                paragraph::rebase(id, &previous.properties, old, new, &[text_change(old, new)])?
+                let edits = [text_change(old, new)];
+                (
+                    paragraph::rebase(id, &previous.properties, old, new, &edits)?,
+                    review::rebase(&previous.revisions, old, new, &edits)?,
+                )
             }
             _ => {
                 if let Some(props) = &previous.properties {
                     props.locked(id)?;
                 }
-                None
+                review::check_structure(previous)?;
+                (None, None)
             }
         };
         let before: BTreeSet<_> = previous.object.relations().map(Relation::target).collect();
@@ -444,7 +466,17 @@ impl Model {
         if !matches!(object, Object::Drawing(_)) {
             entry.drawing_style = None;
         }
+        if !matches!(
+            &object,
+            Object::Drawing(Drawing {
+                shape: Shape::Picture(_),
+                ..
+            })
+        ) {
+            entry.picture_layout = None;
+        }
         entry.properties = properties;
+        entry.revisions = revisions;
         entry.object = Arc::new(object);
         Ok(())
     }
@@ -464,6 +496,7 @@ impl Model {
 
     fn detach(&mut self, id: ObjectId) -> Result<Arc<Object>, ModelError> {
         self.comments.check_object(id, None)?;
+        review::check_structure(self.entry(id)?)?;
         if let Some(props) = &self.entry(id)?.properties {
             props.locked(id)?;
         }

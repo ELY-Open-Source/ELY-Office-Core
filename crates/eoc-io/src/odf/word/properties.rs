@@ -418,7 +418,7 @@ impl<'a, 'i> Styles<'a, 'i> {
         Ok(())
     }
 
-    fn character(&mut self, format: &Format) -> Result<String> {
+    pub(super) fn character(&mut self, format: &Format) -> Result<String> {
         let attrs = text_attributes(format)?;
         if let Some(name) = self.text.get(&attrs) {
             charge(&mut self.budget, name.len())?;

@@ -1,10 +1,12 @@
 use std::collections::BTreeMap;
 
-use eoc_model::{Drawing, Picture, PictureData, Shape};
+use eoc_model::{Drawing, Picture, PictureData, PictureLayout, Shape};
 use eoc_render::{ImageFormat, check_picture};
 use roxmltree::Node;
 
-use super::{DRAW, INDEX, MANIFEST, OFFICE, Reader, SVG, XLINK, XML, binary, clip, image};
+use super::{
+    DRAW, INDEX, MANIFEST, OFFICE, Reader, SVG, XLINK, XML, binary, clip, image, placement,
+};
 use crate::odf::{MIME, TEXT, manifest_entry, slides::cm};
 use crate::xml::{Edits, escape, parse};
 use crate::{Error, MAX_EXPANDED_BYTES, Parts, Result};
@@ -145,10 +147,34 @@ impl<'a, 'i> Writer<'a, 'i> {
         anchor: bool,
         z: Option<u64>,
     ) -> Result<String> {
+        self.insert_frame(drawing, anchor.then(PictureLayout::default).as_ref(), z)
+    }
+
+    pub(in crate::odf) fn insert_word(
+        &mut self,
+        drawing: &Drawing,
+        layout: Option<&PictureLayout>,
+    ) -> Result<String> {
+        let default = PictureLayout::for_drawing(drawing);
+        self.insert_frame(drawing, Some(layout.unwrap_or(&default)), None)
+    }
+
+    fn insert_frame(
+        &mut self,
+        drawing: &Drawing,
+        layout: Option<&PictureLayout>,
+        z: Option<u64>,
+    ) -> Result<String> {
         if self.has_base {
             return Err(Error::Unrepresentable);
         }
         let pic = picture(drawing)?;
+        if let Some(layout) = layout {
+            layout.validate(drawing)?;
+        }
+        let props = layout
+            .map(|item| placement::graphic(item, self.root))
+            .transpose()?;
         let kind = check_picture(&pic.data)?;
         let path = self.store(&pic.data, kind)?;
         let image = format!(
@@ -158,13 +184,14 @@ impl<'a, 'i> Writer<'a, 'i> {
         let mut attrs = String::new();
         let style = self
             .styles
-            .define(&self.reader.graphics, None, drawing, pic.crop)?;
+            .define(&self.reader.graphics, None, drawing, pic.crop, props)?;
         if !style.is_empty() {
             attrs.push_str(&format!(r#" draw:style-name="{style}""#));
         }
-        if anchor {
+        if let Some(layout) = layout {
+            let anchor = placement::anchor(None, layout);
             attrs.push_str(&format!(
-                r#" xmlns:text="{TEXT}" text:anchor-type="as-char""#
+                r#" xmlns:text="{TEXT}" text:anchor-type="{anchor}""#
             ));
         }
         if let Some(z) = z {
@@ -175,8 +202,11 @@ impl<'a, 'i> Writer<'a, 'i> {
         } else {
             description(&pic.alt_text)?
         };
+        let contour = layout
+            .map(|l| placement::contour_xml(drawing, l))
+            .unwrap_or_default();
         Ok(format!(
-            r#"<draw:frame xmlns:draw="{DRAW}" xmlns:svg="{SVG}"{attrs} svg:x="{}" svg:y="{}" svg:width="{}" svg:height="{}">{image}{alt}</draw:frame>"#,
+            r#"<draw:frame xmlns:draw="{DRAW}" xmlns:svg="{SVG}"{attrs} svg:x="{}" svg:y="{}" svg:width="{}" svg:height="{}">{image}{contour}{alt}</draw:frame>"#,
             cm(drawing.left_emu.into()),
             cm(drawing.top_emu.into()),
             cm(drawing.width_emu.into()),
@@ -235,21 +265,75 @@ impl<'a, 'i> Writer<'a, 'i> {
         new: &Drawing,
         edits: &mut Edits,
     ) -> Result<()> {
-        if (old.left_emu, old.top_emu, old.width_emu, old.height_emu)
-            != (new.left_emu, new.top_emu, new.width_emu, new.height_emu)
+        self.update_frame(frame, old, new, None, edits)
+    }
+
+    pub(in crate::odf) fn update_word(
+        &mut self,
+        frame: Node<'_, '_>,
+        old: (&Drawing, Option<&PictureLayout>),
+        new: (&Drawing, Option<&PictureLayout>),
+        edits: &mut Edits,
+    ) -> Result<()> {
+        if old == new {
+            return Ok(());
+        }
+        let prior = old.1.ok_or(Error::Unrepresentable)?;
+        if self.reader.word_layout(frame) != Some(prior) {
+            return Err(Error::Unrepresentable);
+        }
+        let default = PictureLayout::for_drawing(new.0);
+        let layout = new.1.unwrap_or(&default);
+        layout.validate(new.0)?;
+        self.update_frame(frame, old.0, new.0, Some((prior, layout)), edits)
+    }
+
+    fn update_frame(
+        &mut self,
+        frame: Node<'_, '_>,
+        drawing: &Drawing,
+        new: &Drawing,
+        word: Option<(&PictureLayout, &PictureLayout)>,
+        edits: &mut Edits,
+    ) -> Result<()> {
+        let resized = (drawing.width_emu, drawing.height_emu) != (new.width_emu, new.height_emu);
+        if word.is_none()
+            && (
+                drawing.left_emu,
+                drawing.top_emu,
+                drawing.width_emu,
+                drawing.height_emu,
+            ) != (new.left_emu, new.top_emu, new.width_emu, new.height_emu)
         {
             return Err(Error::Unrepresentable);
         }
-        let old = picture(old)?;
+        let old = picture(drawing)?;
         let next = picture(new)?;
         let node = image(frame)?;
         if old.data != next.data {
             self.replace_data(node, &next.data, edits)?;
         }
-        if old.crop != next.crop {
-            let name = self
-                .styles
-                .define(&self.reader.graphics, Some(frame), new, next.crop)?;
+        let layout = word
+            .filter(|(a, b)| a != b)
+            .map(|(_, layout)| placement::graphic(layout, self.root))
+            .transpose()?;
+        let name = if old.crop != next.crop || resized || layout.is_some() {
+            Some(
+                self.styles
+                    .define(&self.reader.graphics, Some(frame), new, next.crop, layout)?,
+            )
+        } else {
+            None
+        };
+        if let Some((prior, layout)) = word {
+            placement::update(
+                frame,
+                (drawing, prior),
+                (new, layout),
+                name.as_deref(),
+                edits,
+            )?;
+        } else if let Some(name) = name {
             clip::assign(frame, &name, edits)?;
         }
         if old.alt_text != next.alt_text {

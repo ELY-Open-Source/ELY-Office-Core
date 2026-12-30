@@ -70,6 +70,7 @@ pub struct View {
     document: DocumentId,
     layout: Layout,
     selection: Selection,
+    navigation: Vec<Selection>,
     typing: model::Typing,
     focused: bool,
     composition: Option<ime::Composition>,
@@ -233,6 +234,7 @@ impl<'a> Session<'a> {
         Ok(View {
             document: id,
             layout,
+            navigation: Vec::new(),
             selection: Selection::Targets {
                 fixed: Vec::new(),
                 range: Vec::new(),

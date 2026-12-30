@@ -91,6 +91,7 @@ const RUNS: &[(&str, Replay)] = &[
     ("sdk.font_pick", |_, case| fonts::font_pick(case)),
     ("sdk.vertical_hit", |_, case| fonts::vertical_hit(case)),
     ("sdk.word_report", |_, case| word::report(case)),
+    ("sdk.word_review", |_, case| word::review::run(case)),
     ("sdk.selection", |_, _| sdk::selection()),
     ("sdk.style_history", |_, case| sdk::style_history(case)),
     ("sdk.clipboard", |_, case| sdk::clipboard(case)),

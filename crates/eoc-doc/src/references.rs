@@ -1,0 +1,211 @@
+mod edit;
+mod pages;
+mod update;
+
+use std::collections::BTreeMap;
+use std::ops::Range;
+
+use eoc_model::{
+    BodyField, FieldCode, Model, ModelError, Object, ObjectId, ReferenceKind, SequenceAction,
+    TextReference,
+};
+
+pub use pages::FieldPages;
+pub use update::{FieldUpdate, update_fields};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub struct FieldId {
+    pub paragraph: ObjectId,
+    /// Position in this snapshot's ParagraphProperties.references, including non-field entries.
+    pub index: usize,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReferenceTarget {
+    pub paragraph: ObjectId,
+    pub bytes: Range<usize>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Heading {
+    pub level: u32,
+    pub target: ReferenceTarget,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ReferenceError {
+    Model(ModelError),
+    InvalidField(FieldId),
+    InvalidContents(FieldId),
+    InvalidSequence(FieldId),
+    Circular(FieldId),
+    DuplicateBookmark {
+        name: String,
+        first: ReferenceTarget,
+        duplicate: ReferenceTarget,
+    },
+    MissingBookmark {
+        field: FieldId,
+        name: String,
+    },
+    MissingPage {
+        field: FieldId,
+        paragraph: ObjectId,
+    },
+    InvalidPage {
+        field: FieldId,
+        paragraph: ObjectId,
+    },
+    Overlap {
+        field: FieldId,
+        reference: usize,
+    },
+}
+
+impl From<ModelError> for ReferenceError {
+    fn from(error: ModelError) -> Self {
+        Self::Model(error)
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ReferenceIndex {
+    pub outline: Vec<Heading>,
+    pub bookmarks: BTreeMap<String, ReferenceTarget>,
+    pub captions: BTreeMap<String, Vec<ReferenceTarget>>,
+    pub entries: BTreeMap<String, Vec<ReferenceTarget>>,
+    pub hyperlinks: BTreeMap<String, Vec<ReferenceTarget>>,
+    pub footnotes: Vec<ReferenceTarget>,
+    pub endnotes: Vec<ReferenceTarget>,
+    pub fields: Vec<FieldId>,
+    pub destinations: BTreeMap<FieldId, ReferenceTarget>,
+    sequences: BTreeMap<FieldId, Option<u32>>,
+    sections: Vec<pages::SectionStart>,
+    locations: BTreeMap<ObjectId, usize>,
+}
+
+impl ReferenceIndex {
+    pub fn internal_link(&self, link: &str) -> Option<&ReferenceTarget> {
+        self.bookmarks.get(link.strip_prefix('#')?)
+    }
+}
+
+fn field(model: &Model, id: FieldId) -> Result<(&TextReference, &BodyField), ReferenceError> {
+    let reference = model
+        .paragraph_properties(id.paragraph)?
+        .references
+        .get(id.index)
+        .ok_or(ReferenceError::InvalidField(id))?;
+    let ReferenceKind::Field(body) = &reference.kind else {
+        return Err(ReferenceError::InvalidField(id));
+    };
+    Ok((reference, body))
+}
+
+#[derive(Default)]
+struct Sequences {
+    headings: [usize; 9],
+    counters: BTreeMap<String, (Option<u32>, usize)>,
+}
+
+impl Sequences {
+    fn value(&mut self, name: &str, action: SequenceAction, position: usize) -> Option<u32> {
+        let key = name.to_lowercase();
+        if action == SequenceAction::Current {
+            return self.counters.get(&key)?.0;
+        }
+        let (last, previous) = self.counters.entry(key).or_insert((Some(0), 0));
+        *last = match action {
+            SequenceAction::Reset(value) => Some(value),
+            SequenceAction::RestartAt(level)
+                if self.headings[usize::from(level - 1)] > *previous =>
+            {
+                Some(1)
+            }
+            _ => last.and_then(|value| value.checked_add(1)),
+        };
+        *previous = position;
+        *last
+    }
+}
+
+/// Collect destinations in body order without evaluating fields or dereferencing external links.
+pub fn reference_index(model: &Model) -> Result<ReferenceIndex, ReferenceError> {
+    model.check_complete()?;
+    let mut result = ReferenceIndex::default();
+    let mut counters = Sequences::default();
+    let mut targets = Vec::new();
+    for (offset, &paragraph) in model.order().iter().enumerate() {
+        let Object::Paragraph(text) = model.object(paragraph)? else {
+            continue;
+        };
+        let props = model.paragraph_properties(paragraph)?;
+        result.record_section(paragraph, props.section.as_deref());
+        let position = offset + 1;
+        if let Some(level) = model.resolved_paragraph(paragraph)?.0.heading_level {
+            if let Some(last) = counters.headings.get_mut(level.get() as usize - 1) {
+                *last = position;
+            }
+            result.outline.push(Heading {
+                level: level.get(),
+                target: ReferenceTarget {
+                    paragraph,
+                    bytes: 0..text.len(),
+                },
+            });
+        }
+        for (index, reference) in props.references.iter().enumerate() {
+            let target = ReferenceTarget {
+                paragraph,
+                bytes: reference.bytes.clone(),
+            };
+            match &reference.kind {
+                ReferenceKind::Bookmark(name) => {
+                    if let Some(first) = result.bookmarks.get(name) {
+                        return Err(ReferenceError::DuplicateBookmark {
+                            name: name.clone(),
+                            first: first.clone(),
+                            duplicate: target,
+                        });
+                    }
+                    result.bookmarks.insert(name.clone(), target);
+                }
+                ReferenceKind::Hyperlink(link) => {
+                    result
+                        .hyperlinks
+                        .entry(link.clone())
+                        .or_default()
+                        .push(target);
+                }
+                ReferenceKind::Footnote(_) => result.footnotes.push(target),
+                ReferenceKind::Endnote(_) => result.endnotes.push(target),
+                ReferenceKind::IndexEntry(name) => {
+                    result.entries.entry(name.clone()).or_default().push(target);
+                }
+                ReferenceKind::Field(body) => {
+                    let id = FieldId { paragraph, index };
+                    result.fields.push(id);
+                    match body.code().ok_or(ReferenceError::InvalidField(id))? {
+                        FieldCode::Reference(name) | FieldCode::PageReference(name) => {
+                            targets.push((id, name))
+                        }
+                        FieldCode::Sequence { name, action } => {
+                            let value = counters.value(name, action, position);
+                            result.sequences.insert(id, value);
+                            if action != SequenceAction::Current {
+                                result.captions.entry(name.into()).or_default().push(target);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    for (field, name) in targets {
+        if let Some(target) = result.bookmarks.get(name) {
+            result.destinations.insert(field, target.clone());
+        }
+    }
+    Ok(result)
+}

@@ -1,3 +1,5 @@
+mod layout;
+
 use eoc_model::{Alignment, Capability, DiagnosticKind, Model, ModelError, ParagraphFormat};
 use eoc_render::picture_data;
 

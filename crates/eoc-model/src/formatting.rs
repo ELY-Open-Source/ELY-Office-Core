@@ -40,7 +40,7 @@ impl Format {
     }
 }
 
-fn append(result: &mut Vec<TextFormat>, bytes: Range<usize>, format: &Format) {
+pub(super) fn append(result: &mut Vec<TextFormat>, bytes: Range<usize>, format: &Format) {
     if bytes.is_empty() || format == &Format::default() {
         return;
     }
@@ -261,6 +261,7 @@ impl Model {
         }
         if matches!(self.object(id)?, Object::Paragraph(_)) {
             self.paragraph_properties(id)?.check_content(id, &bytes)?;
+            crate::review::check_format(&self.entry(id)?.revisions, &bytes)?;
         }
         let result = update(self.text_formats(id)?, bytes, format);
         self.objects

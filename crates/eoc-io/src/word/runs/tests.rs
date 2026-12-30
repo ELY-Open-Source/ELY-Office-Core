@@ -173,13 +173,31 @@ fn replacing_an_explicit_page_break_removes_it_and_undo_restores_it() -> Result<
 }
 
 #[test]
-fn cross_run_edits_cannot_discard_anchors_revision_metadata_or_special_breaks() -> Result<()> {
+fn empty_revision_between_runs_protects_the_whole_edit_and_retains_the_original_bytes() -> Result<()>
+{
+    let body = "<w:p><w:r><w:t>a</w:t></w:r><w:r><w:rPr><w:rPrChange/></w:rPr></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>b</w:t></w:r></w:p>";
+    let (package, doc) = open(Strict, body)?;
+    let before = doc.snapshot()?;
+    let id = before.model().order()[0];
+    let result = doc.edit(before.version(), |tx| {
+        tx.replace_utf8(EditTarget::Object(id), &[(0..2, "x")])
+    });
+    assert!(
+        matches!(result,Err(ModelError::Restricted{object:Some(at),reason:DiagnosticKind::UnsupportedObject,..}) if at==id)
+    );
+    assert_eq!(doc.snapshot()?.version(), before.version());
+    let (copy, _) = Package::open(&package.encode(&before)?)?;
+    assert_eq!(copy.part(MAIN)?, document(Strict, body).as_bytes());
+    Ok(())
+}
+
+#[test]
+fn cross_run_edits_cannot_discard_anchors_or_special_breaks() -> Result<()> {
     for gap in [
         r#"<w:bookmarkStart w:name="X" w:id="1"/>"#,
         r#"<x:ref x:id="1"/>"#,
         "<w:r><w:instrText>FIELD</w:instrText></w:r>",
         r#"<w:r><w:br w:type="page" x:id="1"/></w:r>"#,
-        "<w:r><w:rPr><w:rPrChange/></w:rPr></w:r>",
     ] {
         let body = format!(
             "<w:p><w:r><w:t>a</w:t></w:r>{gap}<w:r><w:rPr><w:b/></w:rPr><w:t>b</w:t></w:r></w:p>"

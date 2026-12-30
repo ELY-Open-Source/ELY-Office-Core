@@ -1,5 +1,5 @@
 mod attach;
-pub(crate) use attach::attach_word_xml;
+pub(crate) use attach::{attach_word_hyperlinks, attach_word_xml};
 pub(crate) mod clean;
 mod fonts;
 pub(crate) mod pages;
@@ -293,6 +293,10 @@ impl<'a> Opc<'a> {
             .filter(|r| r.matches(self.class, kind))
             .ok_or(Error::InvalidPackage)?;
         rel.internal(from, self.parts)
+    }
+
+    pub(crate) fn move_revision(&self, name: &str) -> Result<eoc_model::RevisionId> {
+        self.parts.move_revision(name)
     }
 
     pub(crate) fn single_related(&self, from: &str, kind: &str) -> Result<Option<String>> {

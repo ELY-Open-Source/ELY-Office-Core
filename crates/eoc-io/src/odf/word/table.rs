@@ -1,0 +1,62 @@
+//! ODF 1.2 Part 1 and 1.3/1.4 Part 3 §§9.1, 17.15–18 and 20.
+mod read;
+mod styles;
+#[cfg(test)]
+mod tests;
+mod write;
+
+use eoc_model::{Cell, Object, Table, TableLayout};
+use roxmltree::Node;
+
+use crate::odf::{OFFICE, STYLE, TABLE, TEXT, text};
+use crate::sheet::{COLUMNS, ROWS};
+use crate::{Error, MAX_EXPANDED_BYTES, Result};
+
+pub(super) use write::Writer;
+
+const COL_REPEAT: &str = "number-columns-repeated";
+const ROW_REPEAT: &str = "number-rows-repeated";
+const COL_SPAN: &str = "number-columns-spanned";
+const ROW_SPAN: &str = "number-rows-spanned";
+const SIDES: [&str; 4] = ["border-top", "border-right", "border-bottom", "border-left"];
+const LEVELS: usize = 16;
+
+fn charge(remaining: &mut usize, size: usize, count: usize) -> Result<()> {
+    let bytes = size.checked_mul(count).ok_or(Error::Limit)?;
+    *remaining = remaining.checked_sub(bytes).ok_or(Error::Limit)?;
+    Ok(())
+}
+
+fn grid(rows: u32, cols: u32, remaining: &mut usize) -> Result<()> {
+    if rows > ROWS || cols > COLUMNS {
+        return Err(Error::Limit);
+    }
+    let count = (rows as usize)
+        .checked_mul(cols as usize)
+        .ok_or(Error::Limit)?;
+    charge(remaining, size_of::<TableLayout>(), 1)?;
+    charge(remaining, size_of::<Cell>(), count)
+}
+
+fn version(root: Node<'_, '_>) -> Result<bool> {
+    match root.attribute((OFFICE, "version")) {
+        Some("1.2" | "1.3") => Ok(false),
+        Some("1.4") => Ok(true),
+        _ => Err(Error::Unsupported),
+    }
+}
+
+pub(super) fn read(
+    node: Node<'_, '_>,
+    styles: Option<Node<'_, '_>>,
+    remaining: &mut usize,
+) -> Result<Table> {
+    let root = node.document().root_element();
+    let catalog = styles::Catalog::new(root, styles)?;
+    let mut budget = (*remaining).min(MAX_EXPANDED_BYTES);
+    let available = budget;
+    charge(&mut budget, size_of::<Object>(), 1)?;
+    let table = read::decode(node, &catalog, &mut budget, LEVELS)?;
+    *remaining -= available - budget;
+    Ok(table)
+}

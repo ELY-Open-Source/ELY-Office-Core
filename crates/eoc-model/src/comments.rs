@@ -36,8 +36,24 @@ pub struct Comment {
     pub text: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct CommentReply {
+    pub author: String,
+    pub created_unix_ms: i64,
+    pub text: String,
+    /// Earlier reply in the same thread, or None for a reply to the original comment.
+    pub parent: Option<usize>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct CommentThread {
+    pub resolved: bool,
+    pub replies: Vec<CommentReply>,
+}
+
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct Comments {
+    pub(super) threads: OrdMap<CommentId, Arc<CommentThread>>,
     pub(super) by_id: OrdMap<CommentId, Arc<Comment>>,
     paragraphs: OrdSet<(ObjectId, CommentId)>,
     cells: OrdMap<CellAddress, CommentId>,
@@ -48,7 +64,7 @@ fn valid_range(text: &str, bytes: &Range<usize>) -> bool {
     !bytes.is_empty() && stops.any(|i| i == bytes.start) && stops.any(|i| i == bytes.end)
 }
 
-fn valid_text(value: &str) -> bool {
+pub(super) fn valid_text(value: &str) -> bool {
     !value.trim().is_empty()
         && value.chars().all(|c| {
             matches!(c, '\t' | '\n' | '\r' | ' '..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..)
@@ -178,17 +194,52 @@ impl Model {
     }
 }
 
-impl Transaction<'_> {
-    pub fn insert_comment(&mut self, comment: Comment) -> Result<CommentId, ModelError> {
-        if !valid_text(&comment.author)
-            || !valid_text(&comment.text)
-            || !(-62_135_596_800_000..=253_402_300_799_999).contains(&comment.created_unix_ms)
-        {
+fn validate(author: &str, created: i64, text: &str) -> Result<(), ModelError> {
+    if !valid_text(author)
+        || !valid_text(text)
+        || !(-62_135_596_800_000..=253_402_300_799_999).contains(&created)
+    {
+        return Err(ModelError::InvalidComment);
+    }
+    Ok(())
+}
+
+impl CommentReply {
+    fn validate(&self, index: usize) -> Result<(), ModelError> {
+        validate(&self.author, self.created_unix_ms, &self.text)?;
+        if self.parent.is_some_and(|parent| parent >= index) {
             return Err(ModelError::InvalidComment);
         }
-        comment.target.validate(self.model())?;
-        comment.target.check_permission(self.model())?;
-        let comments = &mut self.0.comments;
+        Ok(())
+    }
+}
+
+impl Model {
+    pub fn comment_thread(&self, id: CommentId) -> Result<&CommentThread, ModelError> {
+        static EMPTY: CommentThread = CommentThread {
+            resolved: false,
+            replies: Vec::new(),
+        };
+        self.comment(id)?;
+        Ok(self.comments.threads.get(&id).map_or(&EMPTY, Arc::as_ref))
+    }
+
+    pub fn record_comment(
+        &mut self,
+        comment: Comment,
+        thread: CommentThread,
+    ) -> Result<CommentId, ModelError> {
+        validate(&comment.author, comment.created_unix_ms, &comment.text)?;
+        comment.target.validate(self)?;
+        if thread != CommentThread::default()
+            && !matches!(comment.target, CommentTarget::Text { .. })
+        {
+            return Err(ModelError::InvalidLocation);
+        }
+        for (index, reply) in thread.replies.iter().enumerate() {
+            reply.validate(index)?;
+        }
+        let comments = &mut self.comments;
         if let CommentTarget::Cell(cell) = comment.target
             && comments.cells.contains_key(&cell)
         {
@@ -204,8 +255,63 @@ impl Transaction<'_> {
             }
             CommentTarget::Slide { .. } => {}
         }
+        if thread != CommentThread::default() {
+            comments.threads.insert(id, Arc::new(thread));
+        }
         comments.by_id.insert(id, Arc::new(comment));
         Ok(id)
+    }
+}
+impl Transaction<'_> {
+    pub fn insert_comment(&mut self, comment: Comment) -> Result<CommentId, ModelError> {
+        comment.target.check_permission(self.model())?;
+        self.0.record_comment(comment, CommentThread::default())
+    }
+
+    fn check_thread(&self, id: CommentId) -> Result<(), ModelError> {
+        let target = &self.model().comment(id)?.target;
+        if !matches!(target, CommentTarget::Text { .. }) {
+            return Err(ModelError::InvalidLocation);
+        }
+        target.check_permission(self.model())
+    }
+
+    pub fn reply_to_comment(
+        &mut self,
+        id: CommentId,
+        reply: CommentReply,
+    ) -> Result<usize, ModelError> {
+        self.check_thread(id)?;
+        let current = self.model().comment_thread(id)?;
+        let index = current.replies.len();
+        reply.validate(index)?;
+        let mut next = current.clone();
+        next.replies
+            .try_reserve(1)
+            .map_err(|_| ModelError::ResourceLimit)?;
+        next.replies.push(reply);
+        self.0.comments.threads.insert(id, Arc::new(next));
+        Ok(index)
+    }
+
+    pub fn set_comment_resolved(
+        &mut self,
+        id: CommentId,
+        resolved: bool,
+    ) -> Result<(), ModelError> {
+        self.check_thread(id)?;
+        let current = self.model().comment_thread(id)?;
+        if current.resolved == resolved {
+            return Ok(());
+        }
+        if !resolved && current.replies.is_empty() {
+            self.0.comments.threads.remove(&id);
+        } else {
+            let mut next = current.clone();
+            next.resolved = resolved;
+            self.0.comments.threads.insert(id, Arc::new(next));
+        }
+        Ok(())
     }
 
     pub fn remove_comment(&mut self, id: CommentId) -> Result<Comment, ModelError> {
@@ -218,6 +324,7 @@ impl Transaction<'_> {
             .by_id
             .remove(&id)
             .ok_or(ModelError::MissingComment(id))?;
+        comments.threads.remove(&id);
         match value.target {
             CommentTarget::Text { paragraph, .. } => {
                 comments.paragraphs.remove(&(paragraph, id));
@@ -281,6 +388,7 @@ impl Comments {
         if self.by_id.len() - count != other.by_id.len() {
             return Err(ModelError::WrongDocument);
         }
+        self.threads = self.threads.clone().union(other.threads.clone());
         self.paragraphs = self.paragraphs.clone().union(other.paragraphs.clone());
         self.cells = self.cells.clone().union(other.cells.clone());
         Ok(())

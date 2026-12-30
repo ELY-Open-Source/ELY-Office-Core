@@ -208,6 +208,30 @@ fn no_inferred_cross_span_or_anchored_edit_without_proof() -> Result<()> {
 }
 
 #[test]
+fn paired_spans_keep_a_point_bookmark_across_a_replacement() -> Result<()> {
+    let (package, doc) =
+        open(r#"<t:p><t:span>1</t:span><t:bookmark t:name="1"/><t:span>2</t:span></t:p>"#)?;
+    let first = doc.snapshot()?;
+    let id = first.model().order()[0];
+    let edited = doc.edit(first.version(), |tx| {
+        tx.replace_utf8(EditTarget::Object(id), &[(0..2, "3")])
+    })?;
+    let (_, copy) = Package::open(&package.encode(&edited)?)?;
+    let reopened = copy.snapshot()?;
+    let id = reopened.model().order()[0];
+    assert_eq!(paragraph(reopened.model(), id)?, "3");
+    let refs = &reopened.model().paragraph_properties(id)?.references;
+    assert_eq!(
+        refs.as_slice(),
+        [eoc_model::TextReference {
+            bytes: 1..1,
+            kind: eoc_model::ReferenceKind::Bookmark("1".into())
+        }]
+    );
+    Ok(())
+}
+
+#[test]
 fn hyperlinks_and_ranges_covering_other_paragraphs_are_preserve_only() -> Result<()> {
     let middle =
         r#"<t:p><t:span t:style-name="A">1</t:span><t:span t:style-name="B">2</t:span></t:p>"#;
@@ -241,7 +265,7 @@ fn hyperlinks_and_ranges_covering_other_paragraphs_are_preserve_only() -> Result
         r#"<t:a xmlns:l="http://www.w3.org/1999/xlink" l:href="https://example.invalid">1</t:a>"#,
         r#"<t:change t:change-id="1"/>"#,
         r#"<office:annotation office:name="1"/>"#,
-        r#"<t:bookmark t:name="1"/>"#,
+        r#"<t:bookmark-start t:name="1"/>"#,
         r#"<t:tab x:k="1"/>"#,
     ] {
         let (_, doc) = open(&format!(
@@ -253,7 +277,10 @@ fn hyperlinks_and_ranges_covering_other_paragraphs_are_preserve_only() -> Result
         let denied = doc.edit(before.version(), |tx| {
             tx.replace_utf8(EditTarget::Object(id), &[(0..end, "3")])
         });
-        assert!(matches!(denied, Err(ModelError::Restricted { .. })));
+        assert!(
+            matches!(denied, Err(ModelError::Restricted { .. })),
+            "gap={gap}"
+        );
         assert_eq!(doc.snapshot()?.version(), before.version());
     }
     Ok(())

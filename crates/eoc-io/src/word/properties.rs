@@ -1,4 +1,5 @@
 mod direct;
+pub(super) use direct::run as read_format;
 pub(super) mod styles;
 pub(super) use direct::{common_font, record};
 
@@ -375,6 +376,16 @@ fn patch_paragraph(
         edits.append(p, updated)?;
     }
     Ok(())
+}
+
+pub(super) fn render_format(parent: Node<'_, '_>, w: &str, format: &Format) -> Result<String> {
+    let mut xml = String::new();
+    for property in run_properties(format)? {
+        let element = property.create(parent, w)?;
+        xml.try_reserve(element.len()).map_err(|_| Error::Limit)?;
+        xml.push_str(&element);
+    }
+    Ok(xml)
 }
 
 fn run_properties(format: &Format) -> Result<Vec<Property>> {
@@ -773,21 +784,12 @@ pub(super) fn difference(
 }
 
 // Formatting ranges refer to the text after all replacements, including inserted runs.
-pub(crate) fn write(
-    source: &str,
-    class: Conformance,
-    model: &Model,
-    units: &[ObjectId],
-) -> Result<String> {
-    write_changed(source, class, model, units, None)
-}
-
 pub(super) fn write_changed(
     source: &str,
     class: Conformance,
     model: &Model,
     units: &[ObjectId],
-    changes: Option<&BTreeMap<ObjectId, Difference>>,
+    changes: &BTreeMap<ObjectId, Difference>,
 ) -> Result<String> {
     let document = xml::parse(source)?;
     let body = super::body(document.root_element(), class)?;
@@ -797,22 +799,15 @@ pub(super) fn write_changed(
     let mut edits = Edits::default();
     let mut budget = MAX_EXPANDED_BYTES;
     for &id in units {
+        if matches!(model.object(id)?, Object::Table(_)) {
+            continue;
+        }
         let p = paragraphs.next().ok_or(Error::Unrepresentable)?;
         if matches!(model.object(id)?, Object::Drawing(_) | Object::Equation(_)) {
             continue;
         }
-        let new_entry;
-        let diff = if let Some(changed) = changes {
-            let Some(entry) = changed.get(&id) else {
-                continue;
-            };
-            entry
-        } else {
-            new_entry = difference(&Model::default(), None, model, id)?;
-            if !new_entry.any() {
-                continue;
-            }
-            &new_entry
+        let Some(diff) = changes.get(&id) else {
+            continue;
         };
         let index = fields.partition_point(|range| range.end <= p.range().start);
         if fields

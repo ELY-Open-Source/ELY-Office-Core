@@ -91,10 +91,14 @@ fn create(session: &mut Session<'_>, format: FileFormat) -> Result<Sample> {
     let target = target(&seeded, format.app())?;
     let draft = session.insert_comment(seeded.version(), comment(target.clone()))?;
     assert_eq!(draft.model().comments().count(), 1);
-    assert_eq!(
-        session.encode(&draft, SaveTarget::NewFile),
-        Err(FileError::Unrepresentable)
-    );
+    if format.app() == DocumentApp::Doc {
+        check_document_copy(&session.encode(&draft, SaveTarget::NewFile)?, format)?;
+    } else {
+        assert_eq!(
+            session.encode(&draft, SaveTarget::NewFile),
+            Err(FileError::Unrepresentable)
+        );
+    }
     let original = doc.undo(draft.version())?;
     assert_eq!(original.content_id(), seeded.content_id());
     assert_eq!(original.model().comments().count(), 0);
@@ -107,12 +111,32 @@ fn create(session: &mut Session<'_>, format: FileFormat) -> Result<Sample> {
     })
 }
 
-fn check_save_refused(
-    session: &Session<'_>,
-    snapshot: &Snapshot,
-    format: FileFormat,
-) -> Result<()> {
+fn check_document_copy(bytes: &[u8], format: FileFormat) -> Result<()> {
+    let mut session = Session::default();
+    let id = session.open_bytes(bytes)?;
+    assert_eq!(session.input(id)?, Input::Document(format));
+    let reopened = session.document(id)?.snapshot()?;
+    let mut comments = reopened.model().comments();
+    let (key, found) = comments.next().unwrap();
+    assert_eq!(found, &comment(target(&reopened, DocumentApp::Doc)?));
+    assert!(comments.next().is_none());
+    assert_eq!(
+        reopened.model().comment_thread(key)?,
+        &eoc::model::CommentThread::default()
+    );
+    Ok(())
+}
+
+fn check_save(session: &Session<'_>, snapshot: &Snapshot, format: FileFormat) -> Result<()> {
     for output in [SaveTarget::Original, SaveTarget::NewFile] {
+        if format.app() == DocumentApp::Doc {
+            let SavePlan::Write(proposed) = session.prepare_save(snapshot, output)? else {
+                panic!()
+            };
+            check_document_copy(&proposed, format)?;
+            check_document_copy(&session.encode(snapshot, output)?, format)?;
+            continue;
+        }
         assert_eq!(
             session.prepare_save(snapshot, output),
             Err(FileError::Unrepresentable)
@@ -128,10 +152,14 @@ fn check_save_refused(
     } else {
         app.default_format()
     };
-    assert_eq!(
-        session.plan_conversion(snapshot, other).err(),
-        Some(FileError::Unrepresentable)
-    );
+    if app == DocumentApp::Doc {
+        check_document_copy(&session.plan_conversion(snapshot, other)?.encode()?, other)?;
+    } else {
+        assert_eq!(
+            session.plan_conversion(snapshot, other).err(),
+            Some(FileError::Unrepresentable)
+        );
+    }
     let doc = session.document(snapshot.version().document)?;
     assert_eq!(doc.snapshot()?.version(), snapshot.version());
     assert!(doc.is_modified()?);
@@ -212,7 +240,7 @@ fn exercise(owner: &Session<'_>, sample: &Sample, profiles: &[Sample]) -> Result
             actual: changed.version().revision,
         })
     );
-    check_save_refused(&session, &changed, sample.format)?;
+    check_save(&session, &changed, sample.format)?;
     assert_eq!(fs::read(&fixture.0)?, sample.bytes);
 
     let undone = doc.undo(changed.version())?;
@@ -246,7 +274,7 @@ fn exercise(owner: &Session<'_>, sample: &Sample, profiles: &[Sample]) -> Result
     assert_eq!(redone.content_id(), changed.content_id());
     assert_eq!(redone.changes().comments, [key].into());
     assert_eq!(redone.model().comment(key)?, &value);
-    check_save_refused(&session, &redone, sample.format)?;
+    check_save(&session, &redone, sample.format)?;
     assert_eq!(
         owner
             .document(sample.original.version().document)?

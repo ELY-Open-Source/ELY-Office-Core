@@ -127,6 +127,21 @@ fn resolve<'a>(
     Ok(result)
 }
 
+pub(crate) fn displayed(
+    format: eoc_model::NumberFormat,
+    number_start: u32,
+    origin: u32,
+    physical: u32,
+) -> Result<String, ModelError> {
+    let offset = physical
+        .checked_sub(origin)
+        .ok_or(ModelError::InvalidLocation)?;
+    let value = number_start
+        .checked_add(offset)
+        .ok_or(ModelError::ResourceLimit)?;
+    number(format, value)
+}
+
 pub fn page_text(
     model: &Model,
     paragraph: ObjectId,
@@ -175,13 +190,10 @@ pub fn page_text(
         }
     }
     let (_, section) = sections.last().ok_or(ModelError::InvalidLocation)?;
-    let value = number_start
-        .checked_add(physical - origin)
-        .ok_or(ModelError::ResourceLimit)?;
     let mut page = PageText {
         physical,
         in_section: physical - physical_start + 1,
-        displayed: number(section.number_format, value)?,
+        displayed: displayed(section.number_format, number_start, origin, physical)?,
         header: String::new(),
         footer: String::new(),
     };

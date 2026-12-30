@@ -14,6 +14,24 @@ pub(crate) struct SourceParagraph<'a, 'i> {
     pub repeatable: bool,
 }
 
+pub(crate) fn opaque_blocks(model: &Model, part: &str) -> BTreeSet<usize> {
+    model
+        .diagnostics()
+        .filter_map(|diagnostic| match &diagnostic.location {
+            eoc_model::Location::Source {
+                part: source,
+                bytes,
+                object: None,
+            } if source.as_ref() == part
+                && diagnostic.kind == eoc_model::DiagnosticKind::UnsupportedObject =>
+            {
+                Some(bytes.start)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 fn ranges(body: Node<'_, '_>) -> Result<Vec<Range<usize>>> {
     let odf = body.has_tag_name((OFFICE, "text"));
     let ns = if odf {
@@ -127,7 +145,9 @@ pub(crate) fn check_anchors(
             {
                 return Err(Error::Unrepresentable);
             }
-            if before.object(id)? != after.object(id)? {
+            if before.object(id)? != after.object(id)?
+                || before.picture_layout(id)? != after.picture_layout(id)?
+            {
                 changed.insert(owner);
             }
         }
@@ -167,6 +187,7 @@ pub(crate) fn write<'a, 'i, 'm>(
         Ok(target.changed.is_some_and(|set| set.contains(&id))
             || before.object(id)? != after.object(id)?
             || before.text_edits(id) != after.text_edits(id)
+            || before.picture_layout(id)? != after.picture_layout(id)?
             || (matches!(before.object(id)?, Object::Paragraph(_))
                 && (before.paragraph_format(id)? != after.paragraph_format(id)?
                     || before.object_style(id)? != after.object_style(id)?

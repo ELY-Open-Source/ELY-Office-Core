@@ -95,7 +95,17 @@ fn carriage_returns_are_preserved_or_explicitly_rejected() -> Result<()> {
 fn unsupported_content_never_produces_a_partial_document() -> Result<()> {
     let mut mixed = Model::default();
     mixed.insert(paragraph(OLD))?;
-    mixed.insert(Object::Table(Table::new(1, 1)?))?;
+    let mut grid = Table::new(1, 1)?;
+    let cell_style = mixed.insert_style(Style::default())?;
+    grid.set(
+        0,
+        0,
+        eoc_model::Cell {
+            style: Some(cell_style),
+            ..Default::default()
+        },
+    )?;
+    mixed.insert(Object::Table(grid))?;
     let mut styled = Model::default();
     let id = styled.insert(paragraph(NEW))?;
     let style = styled.insert_style(Style::default())?;

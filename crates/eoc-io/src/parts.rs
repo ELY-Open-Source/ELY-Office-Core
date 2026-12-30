@@ -34,6 +34,7 @@ enum Entry {
 pub(crate) struct Parts {
     files: BTreeMap<String, Arc<Entry>>,
     archive: Option<Archive>,
+    moves: Arc<std::sync::Mutex<BTreeMap<String, eoc_model::RevisionId>>>,
     comment: Arc<[u8]>,
 }
 
@@ -118,6 +119,19 @@ fn inflate(mut archive: Archive, index: usize, size: usize) -> Result<Vec<u8>> {
 }
 
 impl Parts {
+    pub(crate) fn move_revision(&self, name: &str) -> Result<eoc_model::RevisionId> {
+        if name.is_empty() {
+            return Err(Error::InvalidXml);
+        }
+        let mut moves = self.moves.lock().map_err(|_| Error::SourceLockPoisoned)?;
+        if let Some(&id) = moves.get(name) {
+            return Ok(id);
+        }
+        let id = eoc_model::RevisionId::new()?;
+        moves.insert(name.to_owned(), id);
+        Ok(id)
+    }
+
     pub(crate) fn read_file(file: &File) -> Result<Arc<[u8]>> {
         with_source(file, |mut file, size| {
             if size > MAX_EXPANDED_BYTES {
@@ -192,6 +206,7 @@ impl Parts {
             files,
             comment: Arc::from(zip.comment()),
             archive: Some(zip),
+            moves: Default::default(),
         })
     }
 

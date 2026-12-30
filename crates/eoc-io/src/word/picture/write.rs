@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use eoc_model::{Model, ObjectId};
@@ -18,6 +19,17 @@ fn drawing(model: &Model, id: ObjectId) -> Result<(&Drawing, &Picture)> {
         return Err(Error::Unrepresentable);
     }
     Ok((drawing, picture))
+}
+
+fn placement_for<'a>(
+    model: &'a Model,
+    id: ObjectId,
+    drawing: &Drawing,
+) -> Result<Cow<'a, PictureLayout>> {
+    match model.picture_layout(id)? {
+        Some(layout) => Ok(Cow::Borrowed(layout)),
+        None => Ok(Cow::Owned(PictureLayout::for_drawing(drawing))),
+    }
 }
 
 #[derive(Default)]
@@ -42,14 +54,17 @@ impl<'a, 'i> Layout<'a, 'i> {
     ) -> Result<Self> {
         let mut layout = Self::default();
         let w = class.word();
-        let mut ids = before.order().iter().copied();
+        let mut ids = before
+            .order()
+            .iter()
+            .copied()
+            .filter(|&id| !matches!(before.object(id), Ok(Object::Table(_))));
         let mut inline = BTreeSet::new();
         let mut remaining = crate::MAX_EXPANDED_BYTES;
         for p in blocks(body, w).filter(|n| n.has_tag_name((w, "p"))) {
             let objects = crate::word::inline(p, class, fields, &mut remaining)?;
             let single = crate::word::standalone(p, &objects);
             let id = ids.next().ok_or(Error::InvalidPackage)?;
-            layout.original.push(id);
             if !single && !matches!(before.object(id)?, Object::Paragraph(_)) {
                 return Err(Error::InvalidPackage);
             }
@@ -79,6 +94,12 @@ impl<'a, 'i> Layout<'a, 'i> {
         if ids.next().is_some() {
             return Err(Error::InvalidPackage);
         }
+        layout.original = before
+            .order()
+            .iter()
+            .copied()
+            .filter(|id| !inline.contains(id))
+            .collect();
         layout.target = after
             .order()
             .iter()
@@ -98,35 +119,38 @@ impl<'a, 'i> Layout<'a, 'i> {
 
     fn assign_layers(&mut self, model: &Model, class: Conformance) -> Result<()> {
         let wp = class.word_drawing();
-        let mut previous = None;
-        let mut pending = Vec::new();
+        // §20.4.2.3 orders anchors independently on each side of the document text.
+        let mut previous = [None; 2];
+        let mut pending = [Vec::new(), Vec::new()];
         for &id in model.order() {
             if !matches!(model.object(id)?, Object::Drawing(_)) {
                 continue;
             }
             let (object, _) = drawing(model, id)?;
-            if let Some(frame) = self.frames.get(&id) {
-                if frame.container.has_tag_name((wp, "anchor")) {
-                    let level = number::<u32>(frame.container, "relativeHeight").unwrap_or(0);
-                    assign(&mut self.layers, &mut pending, previous, u64::from(level))?;
-                    previous = Some(level);
-                }
-            } else if object.left_emu != 0
-                || object.top_emu != 0
-                || model
-                    .copy_source(id)
-                    .and_then(|key| self.frames.get(&key))
-                    .is_some_and(|frame| frame.container.has_tag_name((wp, "anchor")))
+            let properties = placement_for(model, id, object)?;
+            if properties.wrap == WrapMode::Inline {
+                continue;
+            }
+            let group = usize::from(properties.wrap == WrapMode::Behind);
+            if let Some(frame) = self.frames.get(&id)
+                && frame.container.has_tag_name((wp, "anchor"))
             {
-                pending.push(id);
+                let level = number::<u32>(frame.container, "relativeHeight")?;
+                assign(
+                    &mut self.layers,
+                    &mut pending[group],
+                    previous[group],
+                    u64::from(level),
+                )?;
+                previous[group] = Some(level);
+            } else {
+                pending[group].push(id);
             }
         }
-        assign(
-            &mut self.layers,
-            &mut pending,
-            previous,
-            u64::from(u32::MAX) + 1,
-        )
+        for (mut ids, last) in pending.into_iter().zip(previous) {
+            assign(&mut self.layers, &mut ids, last, u64::from(u32::MAX) + 1)?;
+        }
+        Ok(())
     }
 
     pub(in crate::word) fn original<'m>(&'m self, model: &'m Model) -> order::Sequence<'m> {
@@ -268,7 +292,7 @@ impl<'a, 'b> Writer<'a, 'b> {
             if layout.removed.contains(&id) {
                 edits.replace(frame.node.range(), String::new());
             } else {
-                self.patch(frame, id, id, edits)?;
+                self.patch(frame, id, id, layout.layers.get(&id).copied(), edits)?;
             }
         }
         Ok(())
@@ -285,7 +309,16 @@ impl<'a, 'b> Writer<'a, 'b> {
             let (object, picture) = drawing(self.after, id)?;
             let key = self.allocate()?;
             let link = media::attach(self.book, self.output, self.book.main, &picture.data)?;
-            return new_picture(self.book.class, key, &link, layer, object, picture);
+            let properties = placement_for(self.after, id, object)?;
+            return new_picture(
+                self.book.class,
+                key,
+                &link,
+                layer,
+                object,
+                picture,
+                &properties,
+            );
         };
         let frame = layout.frames.get(&source).ok_or(Error::Unrepresentable)?;
         let mut edits = Edits::default();
@@ -299,16 +332,8 @@ impl<'a, 'b> Writer<'a, 'b> {
             }
             let key = self.allocate()?.to_string();
             media::set_attribute(frame.props, "id", &key, &mut edits)?;
-            if let Some(layer) = layer {
-                media::set_attribute(
-                    frame.container,
-                    "relativeHeight",
-                    &layer.to_string(),
-                    &mut edits,
-                )?;
-            }
         }
-        self.patch(frame, source, id, &mut edits)?;
+        self.patch(frame, source, id, layer, &mut edits)?;
         edits.apply_node(p)
     }
 
@@ -317,6 +342,7 @@ impl<'a, 'b> Writer<'a, 'b> {
         frame: &Frame<'_, '_>,
         source: ObjectId,
         id: ObjectId,
+        layer: Option<u32>,
         edits: &mut Edits,
     ) -> Result<()> {
         let (old, original) = drawing(self.before, source)?;
@@ -336,9 +362,9 @@ impl<'a, 'b> Writer<'a, 'b> {
         if original.alt_text != picture.alt_text {
             media::set_attribute(frame.props, "descr", &picture.alt_text, edits)?;
         }
-        if (old.left_emu, old.top_emu) != (new.left_emu, new.top_emu) {
-            reposition(class, frame.container, new, edits)?;
-        }
+        let previous = placement_for(self.before, source, old)?;
+        let current = placement_for(self.after, id, new)?;
+        placement::update(frame, &previous, &current, new, layer, edits)?;
         if (old.width_emu, old.height_emu) != (new.width_emu, new.height_emu) {
             resize(class, frame, new, edits)?;
         }
@@ -346,38 +372,10 @@ impl<'a, 'b> Writer<'a, 'b> {
     }
 }
 
-fn reposition(
-    class: Conformance,
-    holder: Node<'_, '_>,
-    new: &Drawing,
-    edits: &mut Edits,
-) -> Result<()> {
-    let wp = class.word_drawing();
-    if !holder.has_tag_name((wp, "anchor"))
-        || matches!(holder.attribute("locked"), Some("1" | "true"))
-    {
-        return Err(Error::Unrepresentable);
-    }
-    if simple(holder)? {
-        let n = child(holder, wp, "simplePos")?;
-        media::set_attribute(n, "x", &new.left_emu.to_string(), edits)?;
-        media::set_attribute(n, "y", &new.top_emu.to_string(), edits)?;
-    } else {
-        for (axis, value) in [("positionH", new.left_emu), ("positionV", new.top_emu)] {
-            let pos = offset(holder, wp, axis)?;
-            if i32::try_from(value).is_err() || pos.children().any(|n| !n.is_text()) {
-                return Err(Error::Unrepresentable);
-            }
-            edits.set_inner(pos, value.to_string())?;
-        }
-    }
-    Ok(())
-}
-
 fn dimensions(d: &Drawing) -> Result<()> {
     if [d.width_emu, d.height_emu]
         .iter()
-        .any(|v| !(1..=27_273_042_316_900).contains(v))
+        .any(|v| !(1..=placement::MAX_EMU).contains(v))
     {
         return Err(Error::Unrepresentable);
     }
@@ -424,6 +422,7 @@ fn new_picture(
     layer: Option<u32>,
     d: &Drawing,
     picture: &Picture,
+    properties: &PictureLayout,
 ) -> Result<String> {
     dimensions(d)?;
     let (w, wp, a, pic, r) = (
@@ -434,24 +433,13 @@ fn new_picture(
         class.rel(),
     );
     let (cx, cy) = (d.width_emu, d.height_emu);
-    let (x, y) = (d.left_emu, d.top_emu);
     let link = xml::escape(link)?;
     let alt = xml::escape(&picture.alt_text)?
         .replace('\n', "&#10;")
         .replace('\t', "&#9;");
     let crop = media::crop_xml(class, picture.crop);
     let extent = format!(r#"<wp:extent cx="{cx}" cy="{cy}"/>"#);
-    let (opening, tag) = if let Some(z) = layer {
-        if i32::try_from(x).is_err() || i32::try_from(y).is_err() {
-            return Err(Error::Unrepresentable);
-        }
-        let opening = format!(
-            r#"<wp:anchor simplePos="0" relativeHeight="{z}" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="page"><wp:posOffset>{x}</wp:posOffset></wp:positionH><wp:positionV relativeFrom="page"><wp:posOffset>{y}</wp:posOffset></wp:positionV>{extent}<wp:wrapNone/>"#
-        );
-        (opening, "anchor")
-    } else {
-        (format!("<wp:inline>{extent}"), "inline")
-    };
+    let (opening, tag) = placement::opening(properties, d, layer, &extent)?;
     Ok(format!(
         r#"<w:p xmlns:w="{w}"><w:r><w:drawing xmlns:wp="{wp}" xmlns:a="{a}" xmlns:pic="{pic}" xmlns:r="{r}">{opening}<wp:docPr id="{key}" name="{key}" descr="{alt}"/><a:graphic><a:graphicData uri="{pic}"><pic:pic><pic:nvPicPr><pic:cNvPr id="0" name="{key}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="{link}"/>{crop}<a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:{tag}></w:drawing></w:r></w:p>"#
     ))

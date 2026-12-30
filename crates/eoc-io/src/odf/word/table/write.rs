@@ -1,0 +1,405 @@
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+
+use eoc_model::{Alignment, BorderStyle, CellDirection, CellLayout, RowLayout, VerticalAlign};
+
+use super::super::flow::points;
+use super::*;
+use crate::xml::{Edits, escape};
+use text::FO;
+
+pub(in crate::odf::word) struct Writer {
+    modern: bool,
+    used: BTreeSet<String>,
+    styles: BTreeMap<String, String>,
+    next: usize,
+    additions: String,
+    budget: usize,
+}
+
+fn push(target: &mut String, fragment: &str) -> Result<()> {
+    if fragment.len() > MAX_EXPANDED_BYTES - target.len() {
+        return Err(Error::Limit);
+    }
+    target
+        .try_reserve(fragment.len())
+        .map_err(|_| Error::Limit)?;
+    target.push_str(fragment);
+    Ok(())
+}
+
+fn style_xml(family: &str, name: &str, properties: &str) -> String {
+    format!(
+        r#"<style:style xmlns:style="{STYLE}" xmlns:fo="{FO}" xmlns:table="{TABLE}" style:family="{family}" style:name="{name}"><style:{family}-properties {properties}/></style:style>"#
+    )
+}
+
+fn rgb([r, g, b]: [u8; 3]) -> String {
+    format!("#{r:02X}{g:02X}{b:02X}")
+}
+
+fn cell_properties(layout: &CellLayout, modern: bool) -> Result<String> {
+    let mut attributes = String::new();
+    let mode = match layout.direction {
+        CellDirection::LeftToRight => None,
+        CellDirection::RightToLeft => Some("rl-tb"),
+        CellDirection::TopToBottom => Some("tb-rl"),
+        CellDirection::BottomToTop if modern => Some("sideways-lr"),
+        CellDirection::BottomToTop => return Err(Error::Unrepresentable),
+    };
+    if let Some(mode) = mode {
+        attributes.push_str(&format!(r#" style:writing-mode="{mode}""#));
+    }
+    match layout.vertical {
+        VerticalAlign::Top => {}
+        VerticalAlign::Center => attributes.push_str(r#" style:vertical-align="middle""#),
+        VerticalAlign::Bottom => attributes.push_str(r#" style:vertical-align="bottom""#),
+    }
+    if let Some(fill) = layout.fill {
+        attributes.push_str(&format!(r#" fo:background-color="{}""#, rgb(fill)));
+    }
+    for (side, border) in SIDES.iter().zip(layout.borders) {
+        let Some(border) = border else {
+            continue;
+        };
+        let style = match border.style {
+            BorderStyle::Single => "solid",
+            BorderStyle::Double => "double",
+            BorderStyle::Dotted => "dotted",
+            BorderStyle::Dashed => "dashed",
+        };
+        let n = border.width_eighth_pt;
+        let color = rgb(border.color);
+        attributes.push_str(&format!(
+            r#" fo:{side}="{}.{:03}pt {style} {color}""#,
+            n / 8,
+            n % 8 * 125
+        ));
+    }
+    Ok(attributes)
+}
+
+fn row_properties(layout: RowLayout) -> String {
+    let mut attrs = String::new();
+    if let Some(height) = layout.height {
+        let key = if layout.exact {
+            "row-height"
+        } else {
+            "min-row-height"
+        };
+        attrs.push_str(&format!(r#" style:{key}="{}""#, points(height)));
+    }
+    if layout.keep_together {
+        attrs.push_str(r#" fo:keep-together="always""#);
+    }
+    attrs
+}
+
+fn repeat(n: u32) -> String {
+    if n > 1 {
+        format!(r#" table:number-columns-repeated="{n}""#)
+    } else {
+        String::new()
+    }
+}
+
+impl Writer {
+    pub(in crate::odf::word) fn new(root: Node<'_, '_>) -> Result<Self> {
+        let mut used = BTreeSet::new();
+        let mut styles = BTreeMap::new();
+        let mut available = MAX_EXPANDED_BYTES;
+        for node in root.descendants().filter(Node::is_element) {
+            for a in node.attributes().filter(|a| {
+                a.name() == "style-name"
+                    || a.name().ends_with("-style-name")
+                    || a.namespace() == Some(STYLE) && a.name() == "name"
+            }) {
+                if a.value().starts_with("EOC") && !used.contains(a.value()) {
+                    charge(&mut available, a.value().len() + size_of::<String>(), 1)?;
+                    used.insert(a.value().to_owned());
+                }
+            }
+            if !node.has_tag_name((STYLE, "style"))
+                || !node
+                    .parent_element()
+                    .is_some_and(|p| p.has_tag_name((OFFICE, "automatic-styles")))
+            {
+                continue;
+            }
+            let Some(name) = node.attribute_node((STYLE, "name")) else {
+                continue;
+            };
+            if !name
+                .value()
+                .strip_prefix("EOC")
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            {
+                continue;
+            }
+            let xml = node.document().input_text();
+            let span = node.range();
+            let value = name.range_value();
+            charge(
+                &mut available,
+                span.len() + size_of::<(String, String)>(),
+                1,
+            )?;
+            let key = [&xml[span.start..value.start], &xml[value.end..span.end]].concat();
+            styles.insert(key, name.value().to_owned());
+        }
+        Ok(Self {
+            modern: version(root)?,
+            used,
+            styles,
+            next: 0,
+            additions: String::new(),
+            budget: MAX_EXPANDED_BYTES,
+        })
+    }
+
+    fn style(&mut self, family: &str, properties: &str) -> Result<String> {
+        let properties = properties.trim_ascii();
+        if properties.is_empty() {
+            return Ok(String::new());
+        }
+        let template = style_xml(family, "", properties);
+        let name = match self.styles.entry(template) {
+            Entry::Occupied(existing) => existing.into_mut(),
+            Entry::Vacant(slot) => {
+                let name = loop {
+                    let current = format!("EOC{}", self.next);
+                    self.next += 1;
+                    if !self.used.contains(&current) {
+                        break current;
+                    }
+                };
+                push(&mut self.additions, &style_xml(family, &name, properties))?;
+                slot.insert(name)
+            }
+        };
+        let prefix = if family == "paragraph" {
+            "text"
+        } else {
+            "table"
+        };
+        Ok(format!(r#" {prefix}:style-name="{name}""#))
+    }
+
+    fn columns(&mut self, count: u32, layout: &TableLayout, xml: &mut String) -> Result<()> {
+        let mut column = 0;
+        while column < count {
+            let width = layout.widths.get(column as usize);
+            let mut next = column + 1;
+            while next < count && layout.widths.get(next as usize) == width {
+                next += 1;
+            }
+            let mut props = format!(r#"style:use-optimal-column-width="{}""#, !layout.fixed);
+            if let Some(&n) = width {
+                props.push_str(&format!(r#" style:column-width="{}""#, points(n)));
+            }
+            let style = self.style("table-column", &props)?;
+            push(
+                xml,
+                &format!(r#"<table:table-column{style}{}/>"#, repeat(next - column)),
+            )?;
+            column = next;
+        }
+        Ok(())
+    }
+
+    fn cell(
+        &mut self,
+        cell: &Cell,
+        format: &CellLayout,
+        xml: &mut String,
+        depth: usize,
+    ) -> Result<()> {
+        if cell.style.is_some() || cell.text.contains('\r') {
+            return Err(Error::Unrepresentable);
+        }
+        charge(&mut self.budget, cell.text.len(), 1)?;
+        if format != &CellLayout::default() {
+            charge(&mut self.budget, size_of::<CellLayout>(), 1)?;
+        }
+        let attrs = cell_properties(format, self.modern)?;
+        let mut style = self.style("table-cell", &attrs)?;
+        for (span, key) in [(cell.row_span, ROW_SPAN), (cell.column_span, COL_SPAN)] {
+            if span > 1 {
+                style.push_str(&format!(r#" table:{key}="{span}""#));
+            }
+        }
+        if cell.text.is_empty() && format.nested.is_empty() && format.horizontal.is_none() {
+            return push(xml, &format!("<table:table-cell{style}/>"));
+        }
+        if !cell.text.is_empty() && format.nested.is_empty() {
+            style.push_str(r#" office:value-type="string""#);
+        }
+        push(xml, &format!("<table:table-cell{style}>"))?;
+        let paragraph = match format.horizontal {
+            Some(a) => {
+                let align = match a {
+                    Alignment::Start => "start",
+                    Alignment::End => "end",
+                    Alignment::Center => "center",
+                    Alignment::Justify => "justify",
+                };
+                self.style("paragraph", &format!(r#"fo:text-align="{align}""#))?
+            }
+            None => String::new(),
+        };
+        let mut nested = format.nested.iter().peekable();
+        let mut count = 0;
+        for line in cell.text.split('\n') {
+            while nested.peek().is_some_and(|(at, _)| *at == count) {
+                let (_, child) = nested.next().ok_or(Error::Unrepresentable)?;
+                self.table(child, None, xml, depth - 1)?;
+            }
+            if !cell.text.is_empty() || !paragraph.is_empty() || nested.peek().is_some() {
+                let value = text::content(line, false)?;
+                push(xml, &format!("<text:p{paragraph}>{value}</text:p>"))?;
+            }
+            count += 1;
+        }
+        for (at, child) in nested {
+            if *at != count {
+                return Err(Error::Unrepresentable);
+            }
+            self.table(child, None, xml, depth - 1)?;
+        }
+        push(xml, "</table:table-cell>")
+    }
+
+    fn table(
+        &mut self,
+        table: &Table,
+        name: Option<&str>,
+        xml: &mut String,
+        depth: usize,
+    ) -> Result<()> {
+        if depth == 0 {
+            return Err(Error::Limit);
+        }
+        grid(table.rows(), table.columns(), &mut self.budget)?;
+        if depth != LEVELS {
+            charge(&mut self.budget, size_of::<(u32, Table)>(), 1)?;
+        }
+        let empty = TableLayout::default();
+        let layout = table.document_layout().unwrap_or(&empty);
+        let mut props =
+            r#"table:border-model="collapsing" style:may-break-between-rows="true""#.to_owned();
+        if !layout.widths.is_empty() {
+            let width: i64 = layout.widths.iter().copied().map(i64::from).sum();
+            if width > i64::from(u32::MAX) {
+                return Err(Error::Unrepresentable);
+            }
+            props.push_str(&format!(r#" style:width="{}""#, points(width)));
+        }
+        let style = self.style("table", &props)?;
+        push(
+            xml,
+            &format!(
+                r#"<table:table xmlns:table="{TABLE}" xmlns:text="{TEXT}" xmlns:office="{OFFICE}"{style}"#
+            ),
+        )?;
+        if let Some(name) = name {
+            let name = escape(name)?.replace('\n', "&#10;").replace('\t', "&#9;");
+            push(xml, &format!(r#" table:name="{name}""#))?;
+        }
+        push(xml, ">")?;
+        self.columns(table.columns(), layout, xml)?;
+        let mut occupied = vec![0; table.columns() as usize];
+        let empty_cell = Cell::default();
+        let blank = CellLayout::default();
+        for row in 0..table.rows() {
+            if row == 0 && layout.header_rows > 0 {
+                push(xml, "<table:table-header-rows>")?;
+            }
+            let row_style = if let Some(&layout) = layout.rows.get(&row) {
+                charge(&mut self.budget, size_of::<RowLayout>(), 1)?;
+                self.style("table-row", &row_properties(layout))?
+            } else {
+                String::new()
+            };
+            push(xml, &format!("<table:table-row{row_style}>"))?;
+            let mut col = 0;
+            while col < table.columns() {
+                let covered = occupied[col as usize] > row;
+                let cell = table.cell(row, col);
+                let format = layout.cells.get(&(row, col));
+                if covered {
+                    if cell.is_some() || format.is_some() {
+                        return Err(Error::Unrepresentable);
+                    }
+                    push(xml, "<table:covered-table-cell/>")?;
+                    col += 1;
+                    continue;
+                }
+                if cell.is_none() && format.is_none() {
+                    let mut next = col + 1;
+                    while next < table.columns()
+                        && occupied[next as usize] <= row
+                        && table.cell(row, next).is_none()
+                        && !layout.cells.contains_key(&(row, next))
+                    {
+                        next += 1;
+                    }
+                    push(xml, &format!("<table:table-cell{}/>", repeat(next - col)))?;
+                    col = next;
+                    continue;
+                }
+                let cell = cell.unwrap_or(&empty_cell);
+                let right = col + cell.column_span;
+                occupied[col as usize..right as usize].fill(row + cell.row_span);
+                self.cell(cell, format.unwrap_or(&blank), xml, depth)?;
+                col += 1;
+            }
+            push(xml, "</table:table-row>")?;
+            if row + 1 == layout.header_rows {
+                push(xml, "</table:table-header-rows>")?;
+            }
+        }
+        push(xml, "</table:table>")
+    }
+
+    pub(in crate::odf::word) fn write(
+        &mut self,
+        table: &Table,
+        original: Option<Node<'_, '_>>,
+    ) -> Result<String> {
+        if original.is_some_and(|n| !n.has_tag_name((TABLE, "table"))) {
+            return Err(Error::Unrepresentable);
+        }
+        let name = original.and_then(|n| n.attribute((TABLE, "name")));
+        let mut xml = String::new();
+        charge(&mut self.budget, size_of::<Object>(), 1)?;
+        self.table(table, name, &mut xml, LEVELS)?;
+        Ok(xml)
+    }
+
+    pub(in crate::odf::word) fn finish(self, root: Node<'_, '_>, edits: &mut Edits) -> Result<()> {
+        if self.additions.is_empty() {
+            return Ok(());
+        }
+        let mut styles = root
+            .children()
+            .filter(|n| n.has_tag_name((OFFICE, "automatic-styles")));
+        if let Some(existing) = styles.next() {
+            if styles.next().is_some() {
+                return Err(Error::InvalidPackage);
+            }
+            return edits.append(existing, self.additions);
+        }
+        let body = root
+            .children()
+            .find(|n| n.has_tag_name((OFFICE, "body")))
+            .ok_or(Error::InvalidXml)?;
+        let at = body.range().start;
+        edits.replace(
+            at..at,
+            format!(
+                r#"<office:automatic-styles xmlns:office="{OFFICE}">{}</office:automatic-styles>"#,
+                self.additions
+            ),
+        );
+        Ok(())
+    }
+}

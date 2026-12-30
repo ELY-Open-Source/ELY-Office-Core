@@ -105,10 +105,9 @@ fn protection_survives_an_empty_body() -> Result<()> {
 }
 
 #[test]
-fn inserted_text_is_preserved_while_an_independent_link_can_change() -> Result<()> {
-    let inserted = format!(
-        r#"<d:p><d:ins d:id="1" d:author="1"><d:r><d:t>{ORIGINAL}</d:t></d:r></d:ins></d:p>"#
-    );
+fn insertion_without_author_is_preserved_while_an_independent_link_can_change() -> Result<()> {
+    let inserted =
+        format!(r#"<d:p><d:ins d:id="1"><d:r><d:t>{ORIGINAL}</d:t></d:r></d:ins></d:p>"#);
     let tail = format!(
         r#"{inserted}<d:p><d:hyperlink d:anchor="A"><d:r><d:t>{ORIGINAL}</d:t></d:r></d:hyperlink></d:p>"#
     );
@@ -147,6 +146,73 @@ fn inserted_text_is_preserved_while_an_independent_link_can_change() -> Result<(
         assert_eq!(
             copy.model().object(link)?,
             &Object::Paragraph(REVISED.into())
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn valid_insertion_requires_a_review_decision_and_survives_a_neighboring_link_edit() -> Result<()> {
+    let inserted = format!(
+        r#"<d:p><d:ins d:id="1" d:author="1"><d:r><d:t>{ORIGINAL}</d:t></d:r></d:ins></d:p>"#
+    );
+    let tail = format!(
+        r#"{inserted}<d:p><d:hyperlink d:anchor="A"><d:r><d:t>{ORIGINAL}</d:t></d:r></d:hyperlink></d:p>"#
+    );
+    for class in [Strict, Transitional] {
+        let mut session = Session::default();
+        let id = session.open_bytes(&doc_with_tail(class, &tail, "")?)?;
+        let doc = session.document(id)?;
+        let start = doc.snapshot()?;
+        let &[_, revision, link] = start.model().order() else {
+            return Err(Error::InvalidPackage);
+        };
+        assert_eq!(start.model().capability(revision)?, Capability::Editable);
+        let denied = doc.edit(start.version(), |tx| {
+            tx.replace(revision, Object::Paragraph(REVISED.into()))
+        });
+        assert_eq!(denied.err(), Some(ModelError::InvalidLocation));
+        assert_eq!(doc.snapshot()?.version(), start.version());
+        let changed = doc.edit(start.version(), |tx| {
+            tx.replace(link, Object::Paragraph(REVISED.into()))
+        })?;
+        let bytes = session.encode(&changed, SaveTarget::NewFile)?;
+        assert!(part(&bytes, "entry/body.xml")?.contains(&inserted));
+        let reopened = session.open_bytes(&bytes)?;
+        let copy = session.document(reopened)?;
+        let snapshot = copy.snapshot()?;
+        let &[_, revision, link] = snapshot.model().order() else {
+            return Err(Error::InvalidPackage);
+        };
+        let [change] = snapshot.model().revisions(revision)? else {
+            return Err(Error::InvalidPackage);
+        };
+        assert_eq!(change.author, "1");
+        assert_eq!(change.created_unix_ms, None);
+        assert_eq!(change.kind, eoc_model::RevisionKind::Insertion);
+        assert_eq!(change.bytes, 0..ORIGINAL.len());
+        let reviewed = copy.review(
+            snapshot.version(),
+            Some(change.id),
+            eoc_model::ReviewDecision::Reject,
+        )?;
+        assert_eq!(
+            reviewed.model().object(revision)?,
+            &Object::Paragraph(String::new())
+        );
+        assert_eq!(
+            reviewed.model().object(link)?,
+            &Object::Paragraph(REVISED.into())
+        );
+        let saved = session.encode(&reviewed, SaveTarget::NewFile)?;
+        assert!(!part(&saved, "entry/body.xml")?.contains("<d:ins "));
+        let open = session.open_bytes(&saved)?;
+        let cleaned = session.document(open)?.snapshot()?;
+        assert!(
+            cleaned
+                .model()
+                .revisions(cleaned.model().order()[1])?
+                .is_empty()
         );
     }
     Ok(())

@@ -364,9 +364,29 @@ fn format_inside_a_run_keeps_its_page_break() -> Result<()> {
 }
 
 #[test]
+fn incomplete_format_revision_prevents_a_format_patch_before_encoding() -> Result<()> {
+    let source = xml_document(
+        Strict,
+        "<w:p><w:r><w:rPr><w:rPrChange/></w:rPr><w:t>123</w:t></w:r></w:p>",
+    );
+    let (package, doc) = open(Strict, source.clone())?;
+    let before = doc.snapshot()?;
+    let id = before.model().order()[0];
+    let result = doc.edit(before.version(), |tx| {
+        tx.set_text_format(id, 1..2, font("A"))
+    });
+    assert!(
+        matches!(result,Err(ModelError::Restricted{object:Some(at),reason:DiagnosticKind::UnsupportedObject,..}) if at==id)
+    );
+    assert_eq!(doc.snapshot()?.version(), before.version());
+    let (copy, _) = Package::open(&package.encode(&before)?)?;
+    assert_eq!(copy.part(MAIN)?, source.as_bytes());
+    Ok(())
+}
+
+#[test]
 fn ambiguous_runs_and_unrepresentable_values_refuse_encoding_and_undo_cleanly() -> Result<()> {
     for content in [
-        r#"<w:r><w:rPr><w:rPrChange/></w:rPr><w:t>123</w:t></w:r>"#,
         r#"<w:r><w:rPr><w:rFonts/><w:rFonts/></w:rPr><w:t>123</w:t></w:r>"#,
         r#"<w:r><w:t>1<!--2-->23</w:t></w:r>"#,
         r#"<w:r x:id="1"><w:t>123</w:t></w:r>"#,

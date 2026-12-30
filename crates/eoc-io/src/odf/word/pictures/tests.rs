@@ -1,3 +1,5 @@
+mod layout;
+
 use eoc_model::{
     Alignment, Capability, Crop, DiagnosticKind, Drawing, Model, ModelError, Object,
     ParagraphFormat, Picture, Shape,

@@ -3,6 +3,9 @@ use std::collections::BTreeMap;
 use crate::xml::{escape, parse};
 use crate::{Conformance, Error, Parts, Result};
 
+pub(crate) const COMMENT_EX_REL: &str = "http://schemas.microsoft.com/office/2011/relationships";
+pub(crate) const COMMENT_EX_NS: &str = "http://schemas.microsoft.com/office/word/2012/wordml";
+
 pub(crate) const NS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 
 pub(crate) struct Relation {
@@ -94,8 +97,13 @@ pub(super) fn read(parts: &Parts) -> Result<Relations> {
 
 impl Relation {
     pub(crate) fn matches(&self, class: Conformance, suffix: &str) -> bool {
+        let base = if suffix == "commentsExtended" {
+            COMMENT_EX_REL
+        } else {
+            class.rel()
+        };
         self.kind
-            .strip_prefix(class.rel())
+            .strip_prefix(base)
             .and_then(|s| s.strip_prefix('/'))
             == Some(suffix)
     }

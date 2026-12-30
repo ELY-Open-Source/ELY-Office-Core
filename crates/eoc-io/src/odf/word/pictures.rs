@@ -40,6 +40,16 @@ pub(super) fn insert(
     let preview = matches!(object, Object::Equation(_))
         && frame.children().any(|n| n.has_tag_name((DRAW, "image")));
     let id = model.insert(object)?;
+    let unsupported = if matches!(model.object(id)?, Object::Drawing(_)) {
+        if let Some(layout) = reader.word_layout(frame) {
+            model.set_picture_layout(id, layout.clone())?;
+            false
+        } else {
+            true
+        }
+    } else {
+        false
+    };
     let mut report = |kind| {
         model.report(
             kind,
@@ -53,7 +63,7 @@ pub(super) fn insert(
     if protected(frame)? {
         report(DiagnosticKind::ProtectedRegion)?;
     }
-    if blocked || preview {
+    if blocked || preview || unsupported {
         report(DiagnosticKind::UnsupportedObject)?;
     }
     if let Some(kind) = reader.protection(frame) {
@@ -91,7 +101,7 @@ pub(super) fn write(
     edits: &mut Edits,
     parts: &Parts,
     out: &mut Parts,
-) -> Result<(picture::Changes, Vec<ObjectId>)> {
+) -> Result<Written> {
     let root = body.document().root_element();
     let version = root
         .attribute((OFFICE, "version"))
@@ -106,6 +116,7 @@ pub(super) fn write(
         root,
         styles.as_ref().map(|doc| doc.root_element()),
     )?;
+    let mut tables = table::Writer::new(root)?;
     let mut formulas = equations::Reader::new(parts);
     let mut formula_writer = equations::Writer::new(parts);
     let mut remaining = crate::MAX_EXPANDED_BYTES;
@@ -116,7 +127,24 @@ pub(super) fn write(
     let mut inline = BTreeSet::new();
     let restricted = runs::restricted(body);
     let mut sources = Vec::new();
-    for p in units(body) {
+    let skipped = order::opaque_blocks(before, CONTENT);
+    for p in body_units(body) {
+        if p.has_tag_name((TABLE, "table")) {
+            if skipped.contains(&p.range().start) {
+                continue;
+            }
+            let id = ids.next().ok_or(Error::InvalidPackage)?;
+            if !matches!(before.object(id)?, Object::Table(_)) {
+                return Err(Error::InvalidPackage);
+            }
+            original.push(id);
+            sources.push(order::SourceParagraph {
+                node: p,
+                fixed: protected(p)? || runs::intersects(&restricted, p),
+                repeatable: !p.has_attribute((TABLE, "name")),
+            });
+            continue;
+        }
         let id = ids.next().ok_or(Error::InvalidPackage)?;
         let mut selected = Vec::new();
         for frame in frames(p) {
@@ -212,11 +240,23 @@ pub(super) fn write(
         new,
         edits,
         |origin, id| {
+            if let Object::Table(grid) = after.object(id)? {
+                if let Some((source, node)) = origin {
+                    if !node.has_tag_name((TABLE, "table")) {
+                        return Err(Error::Unrepresentable);
+                    }
+                    if before.object(source)? == after.object(id)? {
+                        return Ok(node.document().input_text()[node.range()].to_owned());
+                    }
+                }
+                return tables.write(grid, origin.map(|(_, node)| node));
+            }
             let Some((source, node)) = origin else {
                 return match after.object(id)? {
                     Object::Paragraph(value) => text::paragraph(value),
                     Object::Drawing(_) => {
-                        let image = writer.insert(drawing(after, id)?, true, None)?;
+                        let image =
+                            writer.insert_word(drawing(after, id)?, after.picture_layout(id)?)?;
                         Ok(format!(r#"<text:p xmlns:text="{TEXT}">{image}</text:p>"#))
                     }
                     Object::Equation(_) => formula_writer.insert(equation(after, id)?),
@@ -246,10 +286,10 @@ pub(super) fn write(
                     if source != id {
                         writer.copy(frame)?;
                     }
-                    writer.update(
+                    writer.update_word(
                         frame,
-                        drawing(before, source)?,
-                        drawing(after, id)?,
+                        (drawing(before, source)?, before.picture_layout(source)?),
+                        (drawing(after, id)?, after.picture_layout(id)?),
                         &mut local,
                     )?;
                 }
@@ -275,10 +315,10 @@ pub(super) fn write(
                                     &mut local,
                                 )?;
                             } else {
-                                writer.update(
+                                writer.update_word(
                                     frame,
-                                    drawing(before, image)?,
-                                    drawing(after, image)?,
+                                    (drawing(before, image)?, before.picture_layout(image)?),
+                                    (drawing(after, image)?, after.picture_layout(image)?),
                                     &mut local,
                                 )?;
                             }
@@ -300,5 +340,13 @@ pub(super) fn write(
         },
     )?;
     let changes = writer.finish(edits)?;
-    Ok((formula_writer.finish(out, changes)?, target))
+    let ids = target
+        .into_iter()
+        .filter(|&id| !matches!(after.object(id), Ok(Object::Table(_))))
+        .collect();
+    Ok(Written {
+        changes: formula_writer.finish(out, changes)?,
+        ids,
+        tables,
+    })
 }

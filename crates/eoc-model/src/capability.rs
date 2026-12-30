@@ -36,8 +36,17 @@ impl ChangeSet {
                 let new = &after.objects[id];
                 old.style != new.style
                     || old.drawing_style != new.drawing_style
+                    || old.picture_layout != new.picture_layout
                     || old.properties.as_deref().and_then(|p| p.section.as_deref())
                         != new.properties.as_deref().and_then(|p| p.section.as_deref())
+                    || old
+                        .properties
+                        .iter()
+                        .flat_map(|p| p.references.iter().map(|r| &r.kind))
+                        .ne(new
+                            .properties
+                            .iter()
+                            .flat_map(|p| p.references.iter().map(|r| &r.kind)))
                     || match (old.object.as_ref(), new.object.as_ref()) {
                         (Object::Paragraph(_), Object::Paragraph(_))
                         | (Object::Equation(_), Object::Equation(_)) => false,
@@ -47,6 +56,7 @@ impl ChangeSet {
                             };
                             a.rows() != b.rows()
                                 || a.columns() != b.columns()
+                                || a.document_layout() != b.document_layout()
                                 || self.table_cells(*id).any(|at| {
                                     layout(a.cell(at.row, at.column))
                                         != layout(b.cell(at.row, at.column))
@@ -84,6 +94,13 @@ impl ChangeSet {
 
     fn local_cells(&self, id: ObjectId, before: &Model, after: &Model) -> bool {
         if self.reordered.contains(&id) || self.table_cells(id).next().is_none() {
+            return false;
+        }
+        if let (Object::Table(a), Object::Table(b)) = (
+            before.objects[&id].object.as_ref(),
+            after.objects[&id].object.as_ref(),
+        ) && a.document_layout() != b.document_layout()
+        {
             return false;
         }
         let old = before.objects[&id].style;
@@ -303,7 +320,8 @@ impl Model {
     }
 
     pub fn check_save(&self) -> Result<(), ModelError> {
-        self.check_write(|d| d.blocks_save)
+        self.check_write(|d| d.blocks_save)?;
+        self.validate_revisions()
     }
 
     fn check_write(&self, blocks: impl Fn(&Diagnostic) -> bool) -> Result<(), ModelError> {

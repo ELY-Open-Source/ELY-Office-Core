@@ -193,7 +193,7 @@ impl<'a> Index<'a> {
         Ok(())
     }
 
-    pub(super) fn equation(
+    pub(super) fn object(
         &self,
         model: &mut Model,
         node: Node<'_, '_>,
@@ -215,6 +215,12 @@ impl<'a> Index<'a> {
         objects: &[super::Inline<'_, '_>],
     ) -> Result<()> {
         let w = book.class.word();
+        let fields = model.paragraph_properties(id)?.references.iter().any(|r| {
+            matches!(
+                r.kind,
+                eoc_model::ReferenceKind::Field(_) | eoc_model::ReferenceKind::IndexEntry(_)
+            )
+        });
         if self.protected_node(p, w) {
             self.report(model, DiagnosticKind::ProtectedRegion, p, Some(id))?;
         }
@@ -263,12 +269,19 @@ impl<'a> Index<'a> {
                     node.tag_name().name(),
                     "ins" | "moveTo" | "del" | "moveFrom"
                 )
+                && model.revisions(id)?.is_empty()
                 && node.descendants().any(|n| {
                     (n.has_tag_name((w, "r")) || super::equations::is_math(n)) && xml::selected(n)
                 })
             {
                 self.report(model, DiagnosticKind::UnsupportedObject, node, Some(id))?;
             } else if unsupported(node, w) {
+                if fields
+                    && node.tag_name().namespace() == Some(w)
+                    && matches!(node.tag_name().name(), "fldSimple" | "fldChar")
+                {
+                    continue;
+                }
                 if parent == p && independent_metadata(node, w, book.class.rel()) {
                     continue;
                 }

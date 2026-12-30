@@ -12,9 +12,7 @@ pub(super) use fonts::embedded_fonts;
 pub(crate) use text::{paragraph, read as read_text, set as set_text};
 mod verify;
 mod word;
-pub(crate) use word::{
-    protected as section_protected, runs, write_properties as write_word_properties,
-};
+pub(crate) use word::{protected as section_protected, runs};
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -257,7 +255,7 @@ pub(crate) fn units<'a, 'i>(
     body: Node<'a, 'i>,
     app: DocumentApp,
 ) -> impl Iterator<Item = Node<'a, 'i>> {
-    let paragraphs = (app == DocumentApp::Doc).then(|| word::units(body));
+    let paragraphs = (app == DocumentApp::Doc).then(|| word::body_units(body));
     let other = (app != DocumentApp::Doc).then(|| {
         let tag = if app == DocumentApp::Table {
             (TABLE, "table")
@@ -514,15 +512,10 @@ pub(super) fn write(
     let body = body(tree.root_element(), app)?;
     let mut edits = Edits::default();
     let mut pictures = None;
-    let mut doc_units = None;
+    let mut written = None;
     match app {
         DocumentApp::Doc => {
-            if let Some((changes, units)) =
-                word::write(body, before, after, &mut edits, parts, out)?
-            {
-                pictures = Some(changes);
-                doc_units = Some(units);
-            }
+            written = word::write(body, before, after, &mut edits, parts, out)?;
         }
         DocumentApp::Table => sheet::write(body, before, after, &mut edits, parts)?,
         DocumentApp::Show if picture::present(before)? || picture::present(after)? => {
@@ -561,7 +554,11 @@ pub(super) fn write(
         content.insert_str(at, &format!(r#"xmlns:{prefix}="{LOEXT}" "#));
     }
     out.set(CONTENT, content)?;
-    if let Some(changes) = pictures {
+    let mut doc_units = None;
+    if let Some(doc) = written {
+        verify::pictures(parts, out, app, &doc.changes)?;
+        doc_units = Some(doc.finish(out)?);
+    } else if let Some(changes) = pictures {
         verify::pictures(parts, out, app, &changes)?;
     } else if before.order() != after.order() {
         verify::check(parts, out, app)?;

@@ -115,11 +115,11 @@ impl View {
         }
     }
 
-    pub(super) fn set_selection(&mut self, next: Selection) {
-        self.selection = next;
+    pub(super) fn set_selection(&mut self, next: Selection) -> Selection {
         self.typing = crate::model::Typing::default();
         self.composition = None;
         self.frame = None;
+        std::mem::replace(&mut self.selection, next)
     }
 }
 
@@ -129,6 +129,61 @@ fn overlaps(a: &Range<usize>, b: &Range<usize>) -> bool {
 }
 
 impl Session<'_> {
+    pub fn jump(
+        &self,
+        view: &mut View,
+        expected: Version,
+        destination: &crate::doc::ReferenceTarget,
+    ) -> Result<(), ModelError> {
+        let snapshot = self.document(view.document)?.checked_snapshot(expected)?;
+        let id = destination.paragraph;
+        let bytes = &destination.bytes;
+        if bytes.start > bytes.end
+            || !matches!(
+                snapshot.model().object(id)?,
+                crate::model::Object::Paragraph(_)
+            )
+        {
+            return Err(ModelError::InvalidLocation);
+        }
+        let target = EditTarget::Object(id);
+        let focus = snapshot.anchor_utf8(target, bytes.end, Affinity::After)?;
+        let range = if bytes.is_empty() {
+            AnchoredRange::caret(focus)
+        } else {
+            AnchoredRange {
+                anchor: snapshot.anchor_utf8(target, bytes.start, Affinity::Before)?,
+                focus,
+            }
+        };
+        view.navigation
+            .try_reserve(1)
+            .map_err(|_| ModelError::ResourceLimit)?;
+        let previous = view.set_selection(Selection::Text(vec![range]));
+        view.navigation.push(previous);
+        Ok(())
+    }
+
+    pub fn go_back(&self, view: &mut View, expected: Version) -> Result<bool, ModelError> {
+        let snapshot = self.document(view.document)?.checked_snapshot(expected)?;
+        let Some(previous) = view.navigation.last() else {
+            return Ok(false);
+        };
+        match previous {
+            Selection::Targets { fixed, range } => {
+                for target in fixed.iter().chain(range) {
+                    target.check(snapshot.model())?;
+                }
+            }
+            Selection::Text(_) => {
+                previous.resolve(&snapshot)?;
+            }
+        }
+        let previous = view.navigation.pop().ok_or(ModelError::InvalidLocation)?;
+        view.set_selection(previous);
+        Ok(true)
+    }
+
     pub fn select_targets(
         &self,
         view: &mut View,

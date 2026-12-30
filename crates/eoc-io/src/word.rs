@@ -11,10 +11,11 @@ pub(crate) fn repeatable_numbering(node: Node<'_, '_>, w: &str) -> bool {
 pub(crate) mod order;
 mod picture;
 mod properties;
+mod references;
+mod review;
 mod runs;
 mod sections;
-
-pub(crate) use properties::write as write_properties;
+mod table;
 
 use std::ops::Range;
 
@@ -61,8 +62,35 @@ pub(crate) fn read(
     )?;
     let fonts = fonts::Styles::new(sheet.as_ref().map(|doc| doc.root_element()), w);
     let mut total: usize = 0;
+    let mut paragraph_index = 0;
+    let mut refs = references::Reader::default();
+    let mut review = review::Reader::default();
     let mut paragraphs = Vec::new();
     for p in blocks(body, w) {
+        if p.has_tag_name((w, "tbl")) {
+            if range.contains(&total) {
+                book.load_images(book.main, p)?;
+                let mut budget = *remaining;
+                match table::read(p, book.class, &mut budget) {
+                    Ok(grid) => {
+                        *remaining = budget;
+                        let id = model.insert(Object::Table(grid))?;
+                        index.object(model, p, w, id)?;
+                        let i = fields.partition_point(|r| r.end <= p.range().start);
+                        if fields.get(i).is_some_and(|r| r.start < p.range().end) {
+                            model.report(
+                                eoc_model::DiagnosticKind::UnsupportedObject,
+                                eoc_model::Location::Object(id),
+                            )?;
+                        }
+                    }
+                    Err(Error::Unsupported) => index.block(model, p, w)?,
+                    Err(error) => return Err(error),
+                }
+            }
+            total += 1;
+            continue;
+        }
         if !p.has_tag_name((w, "p")) {
             if range.contains(&total.saturating_sub(1)) {
                 index.block(model, p, w)?;
@@ -78,7 +106,7 @@ pub(crate) fn read(
                     .checked_sub(text.len() + size_of::<Object>())
                     .ok_or(Error::Limit)?;
                 let id = model.insert(Object::Paragraph(text))?;
-                paragraphs.push((total, id));
+                paragraphs.push((paragraph_index, id));
                 let format = properties::paragraph(p, w);
                 if format != Default::default() {
                     model.set_paragraph_format(id, format)?;
@@ -87,6 +115,8 @@ pub(crate) fn read(
                 properties::record(model, id, p, &segments, w, default, remaining)?;
                 flow::read_breaks(&segments, w, model, id, remaining)?;
                 controls::read(p, &segments, w, id, model)?;
+                refs.read(book, p, &segments, id, model, remaining)?;
+                review.read(book, p, &segments, id, model, remaining)?;
                 for ctl in &model.paragraph_properties(id)?.controls {
                     *remaining = remaining
                         .checked_sub(
@@ -103,16 +133,25 @@ pub(crate) fn read(
                 match item {
                     Inline::Picture(frame) => {
                         let id = model.insert(frame.read(book, &mut images, remaining)?)?;
+                        let layout = frame.layout(book.class)?;
+                        *remaining = remaining
+                            .checked_sub(
+                                size_of::<eoc_model::PictureLayout>()
+                                    + layout.contour.len() * size_of::<(i32, i32)>(),
+                            )
+                            .ok_or(Error::Limit)?;
+                        model.set_picture_layout(id, layout)?;
                         index.picture(book, model, frame.node, id)?;
                     }
                     Inline::Equation(node, value) => {
                         let id = model.insert(Object::Equation(value))?;
-                        index.equation(model, node, w, id)?;
+                        index.object(model, node, w, id)?;
                     }
                 }
             }
         }
         total += 1;
+        paragraph_index += 1;
     }
     flow::read(book, body, w, &paragraphs, model)?;
     sections::read(book, body, w, &paragraphs, model)?;
@@ -205,10 +244,14 @@ pub(crate) fn paragraph_ids(
     let fields = runs::fields(body, book.class.word());
     let layout = picture::Layout::new(body, book.class, after, after, &fields)?;
     let mut ids = Vec::new();
-    for (i, id) in layout.target.into_iter().enumerate() {
-        if matches!(after.object(id)?, Object::Paragraph(_)) {
-            ids.push((i, id));
+    let mut index = 0;
+    for id in layout.target {
+        match after.object(id)? {
+            Object::Table(_) => continue,
+            Object::Paragraph(_) => ids.push((index, id)),
+            _ => {}
         }
+        index += 1;
     }
     Ok(ids)
 }
@@ -220,6 +263,8 @@ pub(crate) fn write_structure(
     out: &mut Parts,
 ) -> Result<()> {
     let initial = out.clone();
+    references::write(book, before, after, out)?;
+    review::write(book, before, after, out)?;
     theme::write(book, before, after, out)?;
     styles::write(book, before, after, out)?;
     controls::write(book, before, after, out)?;
@@ -302,6 +347,9 @@ fn collect<'a, 'input>(p: Node<'a, 'input>, w: &str) -> Result<Paragraph<'a, 'in
             let start = paragraph.text.len();
             match node.tag_name().name() {
                 "t" => {
+                    if references::citation(node, w)? {
+                        continue;
+                    }
                     let mut text = String::new();
                     for child in node.children() {
                         if child.is_element() {
@@ -659,13 +707,20 @@ fn encode(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Parts) -> Res
     let fields = runs::fields(body, w);
     let layout = picture::Layout::new(body, class, before, after, &fields)?;
     let mut pictures = picture::Writer::new(book, out, before, after, doc.root_element());
+    let skipped = order::opaque_blocks(before, book.main);
     let nodes = blocks(body, w)
-        .filter(|n| n.has_tag_name((w, "p")))
+        .filter(|n| {
+            n.has_tag_name((w, "p"))
+                || n.has_tag_name((w, "tbl")) && !skipped.contains(&n.range().start)
+        })
         .enumerate()
         .map(|(index, node)| order::SourceParagraph {
             node,
             fixed: structural && anchored(node, w),
-            repeatable: structural && (layout.repeatable(index) || repeatable(node, w)),
+            repeatable: structural
+                && (node.has_tag_name((w, "tbl"))
+                    || layout.repeatable(index)
+                    || repeatable(node, w)),
         });
     let terminal = xml::children(body).find(|n| n.has_tag_name((w, "sectPr")));
     order::write(
@@ -676,6 +731,17 @@ fn encode(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Parts) -> Res
         layout.updated(after),
         &mut edits,
         |origin, id| {
+            if let Object::Table(grid) = after.object(id)? {
+                if let Some((source, node)) = origin {
+                    if !node.has_tag_name((w, "tbl")) {
+                        return Err(Error::Unrepresentable);
+                    }
+                    if before.object(source)? == after.object(id)? {
+                        return Ok(node.document().input_text()[node.range()].to_owned());
+                    }
+                }
+                return table::write(grid, class);
+            }
             if let Object::Equation(value) = after.object(id)? {
                 return equations::standalone(body, class, &layout, before, origin, value);
             }
@@ -683,6 +749,11 @@ fn encode(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Parts) -> Res
                 return pictures.standalone(&layout, origin, id);
             }
             let value = model_text(after, id)?;
+            if let Some((source, node)) = origin
+                && review::defer(before, source, after, id, node, w)?
+            {
+                return Ok(node.document().input_text()[node.range()].to_owned());
+            }
             let change = properties::difference(before, origin.map(|(id, _)| id), after, id)?;
             if change.any() {
                 format_changed.insert(id, change);
@@ -694,6 +765,9 @@ fn encode(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Parts) -> Res
             let ranges = after.text_edits(id);
             let mut local = Edits::default();
             pictures.paragraph(&layout, source_id, node, &mut local)?;
+            if references::defer(before, source_id, node, w)? {
+                return local.apply_node(node);
+            }
             if original == value && ranges.is_none_or(|runs| runs.iter().all(|(a, b)| a == b)) {
                 return local.apply_node(node);
             }
@@ -710,7 +784,7 @@ fn encode(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Parts) -> Res
     )?;
     let text = edits.apply(source)?;
     if !format_changed.is_empty() {
-        properties::write_changed(&text, class, after, &layout.target, Some(&format_changed))
+        properties::write_changed(&text, class, after, &layout.target, &format_changed)
     } else {
         Ok(text)
     }
@@ -889,7 +963,16 @@ mod tests {
                 <x:tbl><x:tr><x:tc><x:p><x:r><x:t>{OLD}</x:t></x:r></x:p></x:tc></x:tr></x:tbl>
                 <x:p/><x:sectPr/></x:body></x:document>"#
             );
-            check(&source, class, &[&format!("{OLD}\t{OLD}"), ""])?;
+            let model = load(&source, class)?;
+            let [first, table, last] = *model.order() else {
+                return Err(Error::InvalidPackage);
+            };
+            assert_eq!(model_text(&model, first)?, format!("{OLD}\t{OLD}"));
+            assert_eq!(model_text(&model, last)?, "");
+            let Object::Table(grid) = model.object(table)? else {
+                return Err(Error::InvalidPackage);
+            };
+            assert_eq!(grid.cell(0, 0).unwrap().text, OLD);
             let result = rewrite(&source, class, |tx, ids| {
                 tx.replace(ids[0], Object::Paragraph(format!("{OLD}\t{NEW}")))
             })?;
@@ -897,7 +980,13 @@ mod tests {
                 result,
                 source.replace(&format!("'>'>{OLD}"), &format!("'>'>{NEW}"))
             );
-            check(&result, class, &[&format!("{OLD}\t{NEW}"), ""])?;
+            let loaded = load(&result, class)?;
+            assert_eq!(
+                model_text(&loaded, loaded.order()[0])?,
+                format!("{OLD}\t{NEW}")
+            );
+            assert_eq!(loaded.object(loaded.order()[1])?, model.object(table)?);
+            assert_eq!(model_text(&loaded, loaded.order()[2])?, "");
         }
         Ok(())
     }
@@ -961,7 +1050,7 @@ mod tests {
             let w = class.word();
             let source = format!(
                 r#"<w:document xmlns:w="{w}"><w:body>
-                <w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>
+                <w:tbl><w:tr><w:tc><w:p><w:r><w:pict/></w:r></w:p></w:tc></w:tr></w:tbl>
                 <w:p><w:r><w:fldChar w:fldCharType="begin"/><w:t>1</w:t><w:fldChar w:fldCharType="end"/></w:r></w:p>
                 <w:p><w:r><w:pict/></w:r></w:p>
                 <w:p><w:hyperlink w:anchor="Q"><w:r><w:t>{OLD}</w:t></w:r></w:hyperlink></w:p>

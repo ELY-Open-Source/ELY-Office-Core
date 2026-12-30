@@ -295,7 +295,9 @@ impl Transaction<'_> {
             && (splices.is_empty()
                 || (self.model().text_edits(target.object()).is_none()
                     && self.model().text_formats(target.object())?.is_empty()
-                    && self.model().entry(target.object())?.properties.is_none()))
+                    && self.model().entry(target.object())?.properties.is_none()
+                    && self.model().entry(target.object())?.revisions.is_none()
+                    && self.model().comments.by_id.is_empty()))
         {
             return Ok(());
         }
@@ -332,6 +334,11 @@ impl Transaction<'_> {
             )?,
             _ => None,
         };
+        let revisions = if let Object::Paragraph(after) = &object {
+            crate::review::rebase(&self.model().entry(id)?.revisions, before, after, edits)?
+        } else {
+            None
+        };
         self.0.rebase_comments(id, &object, |byte, affinity| {
             splices
                 .iter()
@@ -356,6 +363,7 @@ impl Transaction<'_> {
             crate::formatting::rebase(&mut entry.formats, edits, old);
         }
         entry.properties = properties;
+        entry.revisions = revisions;
         entry.object = Arc::new(object);
         self.1
             .entry(target)

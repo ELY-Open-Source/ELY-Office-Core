@@ -280,7 +280,7 @@ impl Conversion<'_> {
             return Err(Error::Unrepresentable);
         }
         match self.target.app() {
-            DocumentApp::Doc => Ok(()),
+            DocumentApp::Doc => crate::review::verify(self.model(), model),
             DocumentApp::Table => {
                 cells::verify(self.model(), model, &package)?;
                 if sheets::read(&package, model)? != self.sheets {
@@ -307,6 +307,13 @@ fn same_objects(before: &Model, after: &Model) -> Result<bool> {
     }
     for (&left, &right) in before.order().iter().zip(after.order()) {
         if before.object(left)? != after.object(right)?
+            || (matches!(before.object(left)?, eoc_model::Object::Paragraph(_))
+                && !crate::same_references(
+                    &before.paragraph_properties(left)?.references,
+                    &after.paragraph_properties(right)?.references,
+                ))
+            || (before.picture_layout(left)?.is_some()
+                && before.picture_layout(left)? != after.picture_layout(right)?)
             || before
                 .slide_of(left)?
                 .and_then(|id| pages.get(&id).copied())

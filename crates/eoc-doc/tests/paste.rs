@@ -111,6 +111,7 @@ fn mapped_parent_character_spans_and_conflicting_display_names_survive_history()
                 ..Section::default()
             })),
             breaks: vec![(4, Break::Column)],
+            references: Vec::new(),
             flow: ParagraphFlow {
                 keep_next: Some(true),
                 ..ParagraphFlow::default()

@@ -1,6 +1,13 @@
+mod document;
+mod structure;
+mod widths;
+
+use std::sync::Arc;
+
 use perennial::{OrdMap, OrdSet};
 
 use crate::StyleId;
+pub use document::*;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Cell {
@@ -29,6 +36,17 @@ impl Default for Cell {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TableError {
+    InvalidLayout,
+    NestingLimit,
+    ResourceLimit,
+    InvalidCell {
+        row: u32,
+        column: u32,
+    },
+    ContentLoss {
+        row: u32,
+        column: u32,
+    },
     EmptyTable {
         rows: u32,
         columns: u32,
@@ -59,6 +77,7 @@ pub struct Table {
     columns: u32,
     pub(crate) cells: OrdMap<(u32, u32), Cell>,
     pub(crate) merged: OrdSet<(u32, u32)>,
+    layout: Option<Arc<TableLayout>>,
 }
 
 impl Table {
@@ -71,6 +90,7 @@ impl Table {
             columns,
             cells: OrdMap::new(),
             merged: OrdSet::new(),
+            layout: None,
         })
     }
 
@@ -106,24 +126,46 @@ impl Table {
         if removed.is_merged() {
             self.merged.remove(&(row, column));
         }
+        if let Some(layout) = &mut self.layout
+            && layout.cells.contains_key(&(row, column))
+        {
+            Arc::make_mut(layout).cells.remove(&(row, column));
+            if layout.as_ref() == &TableLayout::default() {
+                self.layout = None;
+            }
+        }
         Some(removed)
     }
 
-    pub fn set(&mut self, row: u32, column: u32, cell: Cell) -> Result<(), TableError> {
-        if cell.row_span == 0 || cell.column_span == 0 {
+    fn bounds(
+        &self,
+        row: u32,
+        column: u32,
+        row_span: u32,
+        column_span: u32,
+    ) -> Result<(u32, u32), TableError> {
+        if row_span == 0 || column_span == 0 {
             return Err(TableError::EmptySpan { row, column });
         }
-        let (Some(bottom), Some(right)) = (
-            row.checked_add(cell.row_span),
-            column.checked_add(cell.column_span),
-        ) else {
+        let (Some(bottom), Some(right)) =
+            (row.checked_add(row_span), column.checked_add(column_span))
+        else {
             return Err(TableError::Overflow { row, column });
         };
         if bottom > self.rows || right > self.columns {
             return Err(TableError::OutOfBounds { row, column });
         }
+        Ok((bottom, right))
+    }
 
+    pub fn set(&mut self, row: u32, column: u32, cell: Cell) -> Result<(), TableError> {
+        let (bottom, right) = self.bounds(row, column, cell.row_span, cell.column_span)?;
         let anchor = (row, column);
+        if let Some(layout) = &self.layout
+            && let Some(properties) = layout.cells.get(&anchor)
+        {
+            properties.check_positions(row, column, &cell.text)?;
+        }
         let previous = self.cells.get(&anchor);
         if let Some(old) = previous
             && old.row_span == cell.row_span
@@ -151,6 +193,20 @@ impl Table {
                     other_column: c,
                 });
             }
+        }
+        if cell.is_merged()
+            && let Some(layout) = &self.layout
+            && let Some((&(r, c), _)) = layout
+                .cells
+                .range(anchor..=last)
+                .find(|&(&(r, c), _)| (r, c) != anchor && column <= c && c < right)
+        {
+            return Err(TableError::Overlap {
+                row,
+                column,
+                other_row: r,
+                other_column: c,
+            });
         }
         if previous.is_some_and(Cell::is_merged) != cell.is_merged() {
             if cell.is_merged() {

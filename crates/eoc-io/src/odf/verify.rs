@@ -70,7 +70,11 @@ fn anchors<'a>(root: Node<'a, '_>) -> Result<BTreeMap<&'a str, usize>> {
     Ok(names)
 }
 
-fn verify_targets(root: Node<'_, '_>, changed: &BTreeSet<&str>, local: bool) -> Result<()> {
+pub(super) fn verify_targets(
+    root: Node<'_, '_>,
+    changed: &BTreeSet<&str>,
+    local: bool,
+) -> Result<()> {
     for node in root.descendants().filter(Node::is_element) {
         for attr in node.attributes() {
             let value = attr.value();

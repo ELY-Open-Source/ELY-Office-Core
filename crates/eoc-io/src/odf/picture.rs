@@ -1,10 +1,13 @@
 mod clip;
+mod placement;
 mod write;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use eoc_model::{DiagnosticKind, Drawing, Model, Object, Picture, PictureData, Shape};
+use eoc_model::{
+    DiagnosticKind, Drawing, Model, Object, Picture, PictureData, PictureLayout, Shape,
+};
 use eoc_render::{ImageError, ImageFormat, picture_data};
 use roxmltree::Node;
 
@@ -33,6 +36,7 @@ pub(super) struct Reader<'a, 'i> {
     graphics: GraphicStyles<'a, 'i>,
     manifest: BTreeMap<String, Option<String>>,
     cache: BTreeMap<String, PictureData>,
+    layouts: BTreeMap<usize, PictureLayout>,
 }
 
 fn image<'a, 'i>(frame: Node<'a, 'i>) -> Result<Node<'a, 'i>> {
@@ -151,7 +155,12 @@ impl<'a, 'i> Reader<'a, 'i> {
             graphics: slides::graphic_styles(root, styles),
             manifest,
             cache: BTreeMap::new(),
+            layouts: BTreeMap::new(),
         })
+    }
+
+    pub(in crate::odf) fn word_layout(&self, frame: Node<'_, '_>) -> Option<&PictureLayout> {
+        self.layouts.get(&frame.range().start)
     }
 
     pub(in crate::odf) fn protection(&self, frame: Node<'_, '_>) -> Option<DiagnosticKind> {
@@ -213,8 +222,7 @@ impl<'a, 'i> Reader<'a, 'i> {
             }
             check_type(ImageFormat::detect(data.bytes())?, attr.value())?;
         }
-        *remaining = budget;
-        Ok(Drawing {
+        let mut drawing = Drawing {
             left_emu,
             top_emu,
             width_emu,
@@ -224,6 +232,19 @@ impl<'a, 'i> Reader<'a, 'i> {
                 crop,
                 alt_text,
             }),
-        })
+        };
+        if frame.ancestors().any(|n| n.has_tag_name((OFFICE, "text"))) {
+            match placement::layout(frame, &self.graphics, &mut drawing) {
+                Ok(layout) => {
+                    let cost = size_of::<PictureLayout>() + size_of_val(layout.contour.as_slice());
+                    budget = budget.checked_sub(cost).ok_or(Error::Limit)?;
+                    self.layouts.insert(frame.range().start, layout);
+                }
+                Err(Error::Unsupported | Error::Unrepresentable) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        *remaining = budget;
+        Ok(drawing)
     }
 }

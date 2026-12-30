@@ -16,9 +16,11 @@ mod opc;
 mod parts;
 mod probe;
 mod repair;
+mod review;
 mod sheet;
 mod signature;
 mod slides;
+mod timestamp;
 mod word;
 mod xml;
 
@@ -124,6 +126,94 @@ pub struct Package {
     loader: Option<eoc_model::Loader>,
 }
 
+fn has_word_structures(model: &Model) -> Result<bool> {
+    if model.comments().next().is_some() {
+        return Ok(true);
+    }
+    for &id in model.order() {
+        if match model.object(id)? {
+            Object::Table(_) => true,
+            Object::Drawing(_) => model.picture_layout(id)?.is_some(),
+            Object::Paragraph(_) => {
+                !model.paragraph_properties(id)?.references.is_empty()
+                    || !model.revisions(id)?.is_empty()
+            }
+            _ => false,
+        } {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn same_references(
+    expected: &[eoc_model::TextReference],
+    actual: &[eoc_model::TextReference],
+) -> bool {
+    use eoc_model::ReferenceKind::Field;
+    expected.len() == actual.len()
+        && expected.iter().zip(actual).all(|(a, b)| {
+            a.bytes == b.bytes
+                && match (&a.kind, &b.kind) {
+                    (Field(left), Field(right)) => {
+                        left.dirty == right.dirty
+                            && left.locked == right.locked
+                            && left.code() == right.code()
+                    }
+                    (a, b) => a == b,
+                }
+        })
+}
+
+fn verify_word_objects(out: &Parts, expected: &Model) -> Result<()> {
+    let mut actual = Model::default();
+    let mut remaining = MAX_EXPANDED_BYTES;
+    if out.contains("mimetype") {
+        odf::read_range(
+            out,
+            DocumentApp::Doc,
+            0..usize::MAX,
+            &mut actual,
+            &mut remaining,
+        )?;
+    } else {
+        opc::Opc::open(out)?.read_range(0..usize::MAX, &mut actual, &mut remaining)?;
+    }
+    if expected.order().len() != actual.order().len() {
+        return Err(Error::Unrepresentable);
+    }
+    review::verify(expected, &actual)?;
+    for (&old, &new) in expected.order().iter().zip(actual.order()) {
+        if expected.picture_layout(old)?.is_some()
+            && (actual.picture_layout(new)? != expected.picture_layout(old)?
+                || expected.object(old)? != actual.object(new)?)
+        {
+            return Err(Error::Unrepresentable);
+        }
+        match (expected.object(old)?, actual.object(new)?) {
+            (Object::Paragraph(left), Object::Paragraph(right)) => {
+                let refs = &expected.paragraph_properties(old)?.references;
+                let found = &actual.paragraph_properties(new)?.references;
+                if left != right || !same_references(refs, found) {
+                    eprintln!(
+                        "stage=word_references_verify paragraph={old:?} expected={} actual={}",
+                        refs.len(),
+                        found.len()
+                    );
+                    return Err(Error::Unrepresentable);
+                }
+            }
+            (Object::Paragraph(_), _) | (_, Object::Paragraph(_)) => {
+                return Err(Error::Unrepresentable);
+            }
+            (Object::Table(left), Object::Table(right)) if left == right => {}
+            (Object::Table(_), _) | (_, Object::Table(_)) => return Err(Error::Unrepresentable),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 impl Package {
     pub fn create(format: FileFormat) -> Result<(Self, Document)> {
         let parts = match format {
@@ -204,11 +294,26 @@ impl Package {
         }
         let after = snapshot.model();
         after.check_save()?;
-        if after.comments().next().is_some() {
+        if after.comments().any(|(_, comment)| {
+            self.input.app() != DocumentApp::Doc
+                || !matches!(comment.target, eoc_model::CommentTarget::Text { .. })
+        }) {
             return Err(Error::Unrepresentable);
         }
         for &id in after.order() {
+            if let eoc_model::Object::Table(table) = after.object(id)? {
+                if self.input.app() == DocumentApp::Doc {
+                    if after.object_style(id)?.is_some()
+                        || table.cells().any(|(_, cell)| cell.style.is_some())
+                    {
+                        return Err(Error::Unrepresentable);
+                    }
+                } else if table.document_layout().is_some() {
+                    return Err(Error::Unrepresentable);
+                }
+            }
             if after.drawing_style(id)?.is_some()
+                || (self.input.app() != DocumentApp::Doc && after.picture_layout(id)?.is_some())
                 || (self.input.app() != DocumentApp::Doc && !after.text_formats(id)?.is_empty())
             {
                 return Err(Error::Unrepresentable);
@@ -271,6 +376,16 @@ impl Package {
             }
         }
         self.write_links(snapshot, &mut out)?;
+        if self.input.app() == DocumentApp::Doc
+            && (has_word_structures(before)? || has_word_structures(after)?)
+        {
+            verify_word_objects(&out, after).inspect_err(|code| {
+                eprintln!(
+                    "stage=word_objects_verify revision={} code={code:?}",
+                    snapshot.version().revision
+                )
+            })?;
+        }
         Ok(out)
     }
 }

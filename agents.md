@@ -23,6 +23,8 @@
 - 用 `Session::semantics` 读取当前视图的读序、焦点、边界和动作。传本帧的显示列表和布局矩形。按 `SemanticId` 关联父子节点，区分缓存与当前计算结果。用 `focus_target` 聚焦，选择和替换走原有视图接口。
 - Rust SDK `eoc` 管理会话、视图和资源版本。选区、焦点和输入法留在视图。宿主文件和凭据按会话借用。加密包为后续加密输出持有独立凭据，最后一个共享包释放时用 `zeroize` 清零该副本。视图、导出与后台任务用同一组快照、资源版本和布局参数。
 - [`eoc-doc`](crates/eoc-doc/) 处理文字文档的模板、段落流、列表、节和页眉页脚。编辑走共享事务。文档距离按 twip 表示，自动行距按一行的 240 分之一表示。段内分页与分栏绑定换行符的 UTF-8 起点。
+- 文档表格复用 `Table` 和 `TableLayout`，行列宽高用 twip。图片位置和轮廓经 `place_picture` 和 `text_intervals` 计算。输入与输出坐标见 `WrapContext`。引用定位用 `reference_index`，跳转与返回用 `Session::jump` 和 `go_back`。域更新传已确认的物理页和字段编号。
+- 跟踪修订用 `Document::track_text`、`track_move`、`track_format`。用 `review_text` 获取三种视图。用 `Document::review` 指定修订编号或整批决定。批注回复引用同一条讨论中更早的回复，未给序号表示直接回复根批注。保存前核验重开后的作者、时间、范围和回复关系。
 - [`eoc-io`](crates/eoc-io/) 读写 OOXML 和 ODF。导入 DOC、RTF 和 TXT，旧代码页使用 `encoding_rs` 0.8.42。导入文件没有原路径写回权。使用 `zip` 9.8.2 的 Stored 与 Deflate、`quick-xml` 0.41.0 的深度预检和 `roxmltree` 0.21.1 的原文范围。禁用 DTD。XML 最多嵌套 256 层。超过 64 层时在有界栈中解析，错误直接返回。随产物保留[第三方许可与声明](licenses/)。文档坐标换算常量由 `eoc-model` 统一提供。
 - 图表用 `Snapshot::chart_data` 取得同版源数据，未确认的公式不能用于绘制或编码。用 `Session::open_embedded_chart` 绑定 OOXML 图表、关系和工作簿。用 `encode_embedded_chart` 一次生成 XML 与工作簿，不能分开保存。文字文档用 `word_chart_count` 和 `open_word_chart` 按正文锚点取得图表子文档。用 `encode_with_word_charts` 同时提交父快照及要保存的图表快照。未提交的沿用原部件。坐标轴按物理 x、y 排列。横条图的 x 轴是数值轴。
 - 批注用 `Session::insert_comment`，正文绑定字节区间，备注绑定单元格，演示绑定页 ID 和 EMU 坐标。各应用按原格式保留锚点，不支持的输出须拒绝。
@@ -72,6 +74,8 @@ $env:TMPDIR=$env:TEMP=$env:TMP=Join-Path $buildRoot 'tmp'
 $env:CARGO_SHARE_WORKSPACE_UNITS='0'
 $env:CARGO_BUILD_GC_MAX_SIZE='12GiB'
 $env:CARGO_INCREMENTAL='0'
+$env:CARGO_PROFILE_DEV_DEBUG='0'
+$env:CARGO_PROFILE_TEST_DEBUG='0'
 $env:CARGO_FORK_AUTO_UPDATE='0'
 $share=(Get-PSDrive -Name Z -PSProvider FileSystem).DisplayRoot
 $destination=Join-Path $share 'Documents\Github\Rust\ElyOfficeCore\target'
@@ -80,7 +84,7 @@ if ($target.LinkType -ne 'SymbolicLink' -or $target.LinkTarget -ne $destination 
 if ((cargo --version) -notmatch 'huacnlee/cargo') {throw (Get-Command cargo).Source}
 ```
 
-本项目在 Z 盘同时保留两个编译器的测试产物、Clippy 和发行构建。06.01 的工作区构建缓存达到 6,708,119,754 字节。3 GiB 和 6 GiB 两次触发共享盘目录清理错误 145。按两个编译器、Clippy 和发行构建的占用将上限调为 12 GiB。上面的设置只对本次进程生效。保留自动回收和过期时间。规模变化时用 `CARGO_LOG=cargo::compiler::build_dir_gc=debug` 核对日志中的总量、上限和清理结果。
+本项目在 Z 盘同时保留两个编译器的测试产物、Clippy 和发行构建。06.01 的工作区构建缓存达到 6,708,119,754 字节。3 GiB 和 6 GiB 两次触发共享盘目录清理错误 145。按两个编译器、Clippy 和发行构建的占用将上限调为 12 GiB。上面的设置只对本次进程生效。保留自动回收和过期时间。06.02 缓存超过 16 GB 后，仅在 Windows 项目测试进程中关闭 dev 与 test 的调试符号，保留调试断言和溢出检查。规模变化时用 `CARGO_LOG=cargo::compiler::build_dir_gc=debug` 核对日志中的总量、上限和清理结果。
 
 仅在 Windows 的 Z 盘项目构建中关闭增量编译。共享目录在增量编译结束时曾间歇拒绝改名。该设置规避这次目录改名。不能据此推断文件改名问题已解决。
 

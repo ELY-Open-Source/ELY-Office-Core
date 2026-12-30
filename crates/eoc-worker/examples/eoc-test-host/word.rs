@@ -1,3 +1,5 @@
+pub(super) mod review;
+
 use std::num::NonZeroU32;
 
 use eoc::doc::{PageContext, Template, page_text};

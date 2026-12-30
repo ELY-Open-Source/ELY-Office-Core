@@ -3,12 +3,12 @@ use std::collections::BTreeSet;
 use eoc_model::{Crop, Drawing};
 use roxmltree::Node;
 
-use super::{DRAW, GraphicStyles, OFFICE, PRESENTATION, slides};
+use super::{DRAW, GraphicStyles, OFFICE, PRESENTATION, placement::Attributes, slides};
 use crate::odf::{STYLE, text::FO};
 use crate::xml::{Edits, escape};
 use crate::{Error, MAX_EXPANDED_BYTES, Result};
 
-fn style_key<'a>(frame: Node<'a, '_>) -> (&'static str, &'a str) {
+pub(super) fn style_key<'a>(frame: Node<'a, '_>) -> (&'static str, &'a str) {
     if let Some(name) = frame.attribute((PRESENTATION, "style-name")) {
         ("presentation", name)
     } else {
@@ -19,7 +19,7 @@ fn style_key<'a>(frame: Node<'a, '_>) -> (&'static str, &'a str) {
     }
 }
 
-fn properties<'a, 'i>(style: Node<'a, 'i>) -> Result<Option<Node<'a, 'i>>> {
+pub(super) fn properties<'a, 'i>(style: Node<'a, 'i>) -> Result<Option<Node<'a, 'i>>> {
     let mut values = style
         .children()
         .filter(|n| n.has_tag_name((STYLE, "graphic-properties")));
@@ -158,7 +158,13 @@ fn attribute(
     Ok(())
 }
 
-fn clone_style(style: Node<'_, '_>, name: &str, clip: &str, props: &str) -> Result<String> {
+fn clone_style(
+    style: Node<'_, '_>,
+    name: &str,
+    clip: &str,
+    props: &str,
+    layout: Option<&Attributes>,
+) -> Result<String> {
     if style.descendants().filter(Node::is_element).any(|n| {
         n.attributes()
             .any(|attr| matches!(attr.name(), "id" | "display-name" | "href"))
@@ -168,7 +174,11 @@ fn clone_style(style: Node<'_, '_>, name: &str, clip: &str, props: &str) -> Resu
     let mut edits = Edits::default();
     attribute(style, STYLE, "name", name, &mut edits)?;
     if let Some(node) = properties(style)? {
-        attribute(node, FO, "clip", clip, &mut edits)?;
+        if let Some(layout) = layout {
+            layout.patch(node, &mut edits)?;
+        } else {
+            attribute(node, FO, "clip", clip, &mut edits)?;
+        }
     } else if let Some(first) = style.first_element_child() {
         let at = first.range().start;
         edits.replace(at..at, props.to_owned());
@@ -207,9 +217,13 @@ impl Styles {
         frame: Option<Node<'_, '_>>,
         drawing: &Drawing,
         crop: Crop,
+        mut layout: Option<Attributes>,
     ) -> Result<String> {
         let (family, old) = frame.map(style_key).unwrap_or(("graphic", ""));
-        if frame.is_none() && crop == Crop::default() && inherited(graphics, family, old)? == "auto"
+        if layout.is_none()
+            && frame.is_none()
+            && crop == Crop::default()
+            && inherited(graphics, family, old)? == "auto"
         {
             return Ok(String::new());
         }
@@ -221,15 +235,23 @@ impl Styles {
             }
         };
         let clip = rectangle(drawing, crop);
-        let props = format!(
-            r#"<style:graphic-properties xmlns:style="{STYLE}" xmlns:fo="{FO}" fo:clip="{clip}"/>"#
-        );
+        let props = if let Some(attributes) = &mut layout {
+            attributes.set(FO, "clip", clip.as_str());
+            format!(
+                r#"<style:graphic-properties xmlns:style="{STYLE}" xmlns:fo="{FO}" xmlns:draw="{DRAW}"{}/>"#,
+                attributes.xml()?
+            )
+        } else {
+            format!(
+                r#"<style:graphic-properties xmlns:style="{STYLE}" xmlns:fo="{FO}" fo:clip="{clip}"/>"#
+            )
+        };
         let xml = if let Some(Some(style)) = graphics.get(&(family, old))
             && style
                 .parent_element()
                 .is_some_and(|p| p.has_tag_name((OFFICE, "automatic-styles")))
         {
-            clone_style(*style, &name, &clip, &props)?
+            clone_style(*style, &name, &clip, &props, layout.as_ref())?
         } else {
             let parent = if old.is_empty() {
                 String::new()

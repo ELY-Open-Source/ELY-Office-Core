@@ -2,7 +2,7 @@ use super::{NS, Opc, TYPES, override_xml, relationship};
 use crate::xml::{Edits, escape, parse};
 use crate::{Conformance, DocumentApp, Error, MAX_EXPANDED_BYTES, Parts, Result};
 use roxmltree::Node;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn attach_word_xml(
     book: &Opc<'_>,
@@ -16,12 +16,16 @@ pub(crate) fn attach_word_xml(
     let doc = parse(&xml)?;
     let root = doc.root_element().tag_name();
     let expected = match kind {
+        "commentsExtended" => "commentsEx",
+        "comments" => "comments",
         "header" => "hdr",
         "footer" => "ftr",
-        "settings" | "styles" | "numbering" | "theme" => kind,
+        "settings" | "styles" | "numbering" | "theme" | "footnotes" | "endnotes" => kind,
         _ => return Err(Error::Unrepresentable),
     };
-    let ns = if kind == "theme" {
+    let ns = if kind == "commentsExtended" {
+        relationship::COMMENT_EX_NS
+    } else if kind == "theme" {
         book.class.drawing()
     } else {
         book.class.word()
@@ -69,7 +73,11 @@ pub(super) fn relationship_xml(
         r#"<Relationship xmlns="{}" Id="{}" Type="{}/{kind}" Target="/{}"/>"#,
         relationship::NS,
         escape(id)?,
-        class.rel(),
+        if kind == "commentsExtended" {
+            relationship::COMMENT_EX_REL
+        } else {
+            class.rel()
+        },
         escape(path)?
     ))
 }
@@ -85,6 +93,111 @@ pub(super) fn append_relationships(parts: &Parts, path: &str, links: String) -> 
     let mut edits = Edits::default();
     edits.append(doc.root_element(), links)?;
     edits.apply(doc.input_text())
+}
+
+fn reserved_ids(
+    out: &Parts,
+    from: &str,
+    rel: &str,
+    rels: &str,
+    reserved: &BTreeSet<String>,
+) -> Result<BTreeSet<String>> {
+    let owner = parse(out.text(from)?)?;
+    let mut ids: BTreeSet<_> = owner
+        .descendants()
+        .flat_map(|node| node.attributes())
+        .filter(|attr| attr.namespace() == Some(rel))
+        .map(|attr| attr.value().to_owned())
+        .collect();
+    if out.contains(rels) {
+        let doc = parse(out.text(rels)?)?;
+        for id in doc
+            .root_element()
+            .children()
+            .filter_map(|n| n.attribute("Id"))
+        {
+            ids.insert(id.into());
+        }
+    } else if reserved.contains(&rels.to_ascii_lowercase()) {
+        return Err(Error::Unrepresentable);
+    }
+    Ok(ids)
+}
+
+pub(crate) fn attach_word_hyperlinks(
+    book: &Opc<'_>,
+    out: &mut Parts,
+    targets: &BTreeSet<String>,
+) -> Result<BTreeMap<String, String>> {
+    let mut result = BTreeMap::new();
+    if targets.is_empty() {
+        return Ok(result);
+    }
+    if book.input.app() != DocumentApp::Doc {
+        return Err(Error::Unrepresentable);
+    }
+    let rels = relationship::path(book.main);
+    let types = parse(out.text(TYPES)?)?;
+    let reserved = reserved_parts(book, out, types.root_element());
+    let ids = reserved_ids(out, book.main, book.class.rel(), &rels, &reserved)?;
+    if let Some(links) = book.links.get(book.main) {
+        for (id, link) in links {
+            if link.external
+                && link.matches(book.class, "hyperlink")
+                && targets.contains(&link.target)
+            {
+                result
+                    .entry(link.target.clone())
+                    .or_insert_with(|| id.clone());
+            }
+        }
+    }
+    let mut available = (1..=u16::MAX)
+        .map(|n| format!("rIdLink{n}"))
+        .filter(|id| !ids.contains(id));
+    let mut added = String::new();
+    for target in targets {
+        if target.trim().is_empty()
+            || target.starts_with('#')
+            || target.chars().any(char::is_control)
+        {
+            return Err(Error::Unrepresentable);
+        }
+        if result.contains_key(target) {
+            continue;
+        }
+        let id = available.next().ok_or(Error::Limit)?;
+        let link = format!(
+            r#"<Relationship xmlns="{}" Id="{id}" Type="{}/hyperlink" Target="{}" TargetMode="External"/>"#,
+            relationship::NS,
+            book.class.rel(),
+            escape(target)?
+        );
+        if link.len() > MAX_EXPANDED_BYTES - added.len() {
+            return Err(Error::Limit);
+        }
+        added.try_reserve(link.len()).map_err(|_| Error::Limit)?;
+        added.push_str(&link);
+        result.insert(target.clone(), id);
+    }
+    if !added.is_empty() {
+        let data = append_relationships(out, &rels, added)?;
+        let size = out
+            .entries()
+            .filter(|p| p.name != rels)
+            .try_fold(data.len(), |n, part| {
+                n.checked_add(part.size).ok_or(Error::Limit)
+            })?;
+        if size > MAX_EXPANDED_BYTES {
+            return Err(Error::Limit);
+        }
+        if out.contains(&rels) {
+            out.set(&rels, data)?;
+        } else {
+            out.add(&rels, data)?;
+        }
+    }
+    Ok(result)
 }
 
 pub(super) fn attach_part(
@@ -115,25 +228,7 @@ pub(super) fn attach_part(
     let types = parse(out.text(TYPES)?)?;
     let root = types.root_element();
     let reserved = reserved_parts(book, out, root);
-    let owner = parse(out.text(from)?)?;
-    let mut ids: BTreeSet<_> = owner
-        .descendants()
-        .flat_map(|node| node.attributes())
-        .filter(|attr| attr.namespace() == Some(book.class.rel()))
-        .map(|attr| attr.value().to_owned())
-        .collect();
-    if out.contains(&rels) {
-        let doc = parse(out.text(&rels)?)?;
-        for id in doc
-            .root_element()
-            .children()
-            .filter_map(|n| n.attribute("Id"))
-        {
-            ids.insert(id.into());
-        }
-    } else if reserved.contains(&rels.to_ascii_lowercase()) {
-        return Err(Error::Unrepresentable);
-    }
+    let ids = reserved_ids(out, from, book.class.rel(), &rels, &reserved)?;
     let stem = if kind == "image" { "Image" } else { kind };
     let id = (1..=u16::MAX)
         .map(|n| format!("rId{stem}{n}"))

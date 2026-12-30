@@ -203,6 +203,7 @@ impl Transaction<'_> {
         let props = self.0.paragraph_properties(id)?;
         for run in formats {
             props.check_content(id, &run.bytes)?;
+            crate::review::check_format(&self.model().entry(id)?.revisions, &run.bytes)?;
         }
         self.0.record_text_formats(id, formats)
     }
@@ -259,6 +260,9 @@ impl Document {
     }
 
     fn from_model(mut model: Model, read_only: bool) -> Result<Self, ModelError> {
+        if !model.is_loading() {
+            model.validate_revisions()?;
+        }
         if read_only
             && !model.diagnostics().any(|d| {
                 matches!(

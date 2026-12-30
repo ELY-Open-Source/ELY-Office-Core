@@ -220,6 +220,7 @@ pub struct ParagraphProperties {
     pub section: Option<Box<Section>>,
     pub breaks: Vec<(usize, Break)>,
     pub controls: Vec<ContentControl>,
+    pub references: Vec<crate::TextReference>,
     pub characters: Vec<CharacterStyle>,
 }
 
@@ -313,6 +314,7 @@ impl Section {
 impl ParagraphProperties {
     fn validate(&self, model: &Model, text: &str) -> Result<(), ModelError> {
         self.flow.validate()?;
+        crate::reference::validate(&self.references, text)?;
         if let Some(section) = &self.section {
             section.validate()?;
         }
@@ -412,7 +414,10 @@ impl Model {
         if old == &properties {
             return Ok(());
         }
-        if old.characters != properties.characters || old.breaks != properties.breaks {
+        if old.characters != properties.characters
+            || old.breaks != properties.breaks
+            || old.references != properties.references
+        {
             for control in old
                 .controls
                 .iter()
@@ -442,7 +447,21 @@ impl Model {
                         .copied()
                         .collect::<Vec<_>>()
                 };
-                if inside(old) != inside(&properties) || breaks(old) != breaks(&properties) {
+                let references = |props: &ParagraphProperties| {
+                    props
+                        .references
+                        .iter()
+                        .filter(|r| {
+                            r.bytes.start < bytes.end
+                                && (r.bytes.end > bytes.start || r.bytes.start == bytes.start)
+                        })
+                        .cloned()
+                        .collect::<Vec<_>>()
+                };
+                if inside(old) != inside(&properties)
+                    || breaks(old) != breaks(&properties)
+                    || references(old) != references(&properties)
+                {
                     return Err(locked(id));
                 }
             }
@@ -486,7 +505,11 @@ pub(super) fn rebase(
     edits: &[(Range<usize>, &str)],
 ) -> Result<Option<Arc<ParagraphProperties>>, ModelError> {
     let Some(props) = old else { return Ok(None) };
-    if props.characters.is_empty() && props.controls.is_empty() && props.breaks.is_empty() {
+    if props.characters.is_empty()
+        && props.controls.is_empty()
+        && props.breaks.is_empty()
+        && props.references.is_empty()
+    {
         return Ok(old.clone());
     }
     for (range, value) in edits {
@@ -536,5 +559,6 @@ pub(super) fn rebase(
         }
         control.bytes = range;
     }
+    crate::reference::rebase(&mut next.references, before, edits);
     Ok((next != ParagraphProperties::default()).then(|| Arc::new(next)))
 }

@@ -1,7 +1,11 @@
 use super::*;
 use crate::opc::Relation;
 
-const KINDS: [&str; 6] = [
+const KINDS: [&str; 10] = [
+    "comments",
+    "commentsExtended",
+    "footnotes",
+    "endnotes",
     "styles",
     "theme",
     "header",
@@ -30,6 +34,18 @@ fn compare_references(old: &Opc<'_>, new: &Opc<'_>, name: &str) -> Result<()> {
     ) -> Result<Vec<Reference<'a>>> {
         let mut list = Vec::new();
         for reference in references(doc, book, &BTreeSet::new(), &BTreeSet::new()) {
+            if name == book.main
+                && reference.namespace == Some(book.class.word())
+                && reference.element == "hyperlink"
+                && reference.attribute == "id"
+                && book
+                    .links
+                    .get(name)
+                    .and_then(|links| links.get(reference.id))
+                    .is_some_and(|link| link.external && link.matches(book.class, "hyperlink"))
+            {
+                continue;
+            }
             if name == book.main
                 && reference.attribute == "id"
                 && reference.namespace == Some(book.class.word())
@@ -101,12 +117,28 @@ pub(crate) fn check_word_structure(original: &Parts, out: &Parts) -> Result<()> 
             }
         }
     }
+    let main = parse(new.xml(new.main)?)?;
+    let hyperlinks: BTreeSet<_> = main
+        .descendants()
+        .filter(|node| {
+            node.has_tag_name((new.class.word(), "hyperlink")) && crate::xml::selected(*node)
+        })
+        .filter_map(|node| node.attribute((new.class.rel(), "id")))
+        .collect();
     for (from, links) in &new.links {
         for (id, link) in links {
             let exists = old
                 .links
                 .get(from)
                 .is_some_and(|edges| edges.contains_key(id));
+            if from == new.main
+                && !exists
+                && link.external
+                && link.matches(new.class, "hyperlink")
+                && hyperlinks.contains(id.as_str())
+            {
+                continue;
+            }
             let Some(kind) = link_kind(&new, link).filter(|_| from == new.main && !link.external)
             else {
                 if !exists {
@@ -138,12 +170,15 @@ pub(crate) fn check_word_structure(original: &Parts, out: &Parts) -> Result<()> 
             }
             if !original.unchanged(out, &path) {
                 let doc = parse(out.text(&path)?)?;
-                let ns = if kind == "theme" {
+                let ns = if kind == "commentsExtended" {
+                    relationship::COMMENT_EX_NS
+                } else if kind == "theme" {
                     new.class.drawing()
                 } else {
                     new.class.word()
                 };
                 let tag = match kind {
+                    "commentsExtended" => "commentsEx",
                     "header" => "hdr",
                     "footer" => "ftr",
                     _ => kind,

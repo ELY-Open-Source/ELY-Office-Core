@@ -1,9 +1,10 @@
+mod placement;
 mod write;
 
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use eoc_model::{Crop, Drawing, Object, Picture, PictureData, Shape};
+use eoc_model::{Crop, Drawing, Object, Picture, PictureData, PictureLayout, Shape, WrapMode};
 use roxmltree::Node;
 
 use crate::opc::{Opc, picture as media};
@@ -53,41 +54,11 @@ fn number<T: std::str::FromStr>(node: Node<'_, '_>, name: &str) -> Result<T> {
         .ok_or(Error::Unsupported)
 }
 
-fn offset<'a, 'i>(anchor: Node<'a, 'i>, wp: &str, axis: &str) -> Result<Node<'a, 'i>> {
-    let position = child(anchor, wp, axis)?;
-    if one(position, wp, "align")?.is_some() {
-        return Err(Error::Unsupported);
-    }
-    child(position, wp, "posOffset")
-}
-
-fn simple(anchor: Node<'_, '_>) -> Result<bool> {
-    match anchor.attribute("simplePos") {
-        Some("1" | "true" | "on") => Ok(true),
-        None | Some("0" | "false" | "off") => Ok(false),
-        _ => Err(Error::Unsupported),
-    }
-}
-
 fn placement(container: Node<'_, '_>, extent: Node<'_, '_>, wp: &str) -> Result<Placement> {
-    let (x, y) = if container.has_tag_name((wp, "inline")) {
-        (0, 0)
-    } else if simple(container)? {
-        let pos = child(container, wp, "simplePos")?;
-        (number(pos, "x")?, number(pos, "y")?)
-    } else {
-        let position = |axis| -> Result<i64> {
-            let n = offset(container, wp, axis)?;
-            n.text()
-                .and_then(|s| s.trim().parse::<i32>().ok())
-                .map(i64::from)
-                .ok_or(Error::Unsupported)
-        };
-        (position("positionH")?, position("positionV")?)
-    };
+    let (_, (x, y)) = placement::read(container, wp)?;
     let width = number(extent, "cx")?;
     let height = number(extent, "cy")?;
-    if width == 0 || height == 0 {
+    if !(1..=placement::MAX_EMU).contains(&width) || !(1..=placement::MAX_EMU).contains(&height) {
         return Err(Error::Unsupported);
     }
     Ok(Placement {
@@ -159,6 +130,10 @@ impl<'a, 'i> Frame<'a, 'i> {
             alt,
             link,
         })
+    }
+
+    pub(super) fn layout(&self, class: Conformance) -> Result<PictureLayout> {
+        placement::read(self.container, class.word_drawing()).map(|(layout, _)| layout)
     }
 
     pub(super) fn read(
