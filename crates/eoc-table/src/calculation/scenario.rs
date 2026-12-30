@@ -355,7 +355,7 @@ impl Trials<'_, '_> {
         area: CellRange,
         values: &BTreeMap<Address, Value>,
     ) -> TrialResult<Vec<Address>> {
-        let mut occupied = self.round.occupied(self.engine, area)?;
+        let mut occupied = self.round.occupied(self.engine, area, &BTreeMap::new())?;
         for input in [self.spec.row_input, self.spec.column_input]
             .into_iter()
             .flatten()
@@ -412,11 +412,16 @@ impl Trials<'_, '_> {
                 }
                 round.read(engine, cell, &values)
             };
-            let trial = eval::evaluate_in(
+            let trial = eval::evaluate_scanned(
                 parsed,
                 at,
-                (round.base.model(), Some(round.base)),
-                round.context,
+                (
+                    round.base.model(),
+                    Some(round.base),
+                    None,
+                    Some(round.cancel),
+                ),
+                (round.context, engine.locale),
                 read,
                 |cell| engine.spills.get(&cell).copied(),
                 |area| self.occupied(area, &values),

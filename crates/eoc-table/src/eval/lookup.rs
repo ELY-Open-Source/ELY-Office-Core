@@ -56,14 +56,14 @@ fn rectangle(source: &Operand) -> Checked<Shape> {
     }
 }
 
-fn integer(value: &Value) -> scalar::Scalar<i64> {
-    Ok(scalar::numeric(value)?.trunc() as i64)
+fn integer(value: &Value, locale: super::Locale) -> scalar::Scalar<i64> {
+    Ok(scalar::numeric(value, locale)?.trunc() as i64)
 }
 
 fn optional_number(engine: &mut Engine<'_>, input: Option<Operand>, default: i64) -> Checked<i64> {
     match input {
         None | Some(Operand::Missing) => Ok(default),
-        Some(input) => Ok(integer(&engine.scalar(input)?)?),
+        Some(input) => Ok(integer(&engine.scalar(input)?, engine.locale)?),
     }
 }
 
@@ -93,6 +93,7 @@ fn charge_value(engine: &mut Engine<'_>, value: &Value) -> Result<()> {
 }
 
 fn store(engine: &mut Engine<'_>, grid: &mut Grid, value: Value) -> Checked<()> {
+    engine.batch(grid.values.len())?;
     charge_value(engine, &value)?;
     grid.values.push(value);
     Ok(())
@@ -289,9 +290,10 @@ fn index(engine: &mut Engine<'_>, mut args: Args) -> Checked<Operand> {
     }
     let input = rectangle(&source)?;
     let result = rows.shape.join(cols.shape);
+    let locale = engine.locale;
     let indices = |r, c| {
-        let mut row = integer(value_at(&rows, r, c)?)?;
-        let mut column = integer(value_at(&cols, r, c)?)?;
+        let mut row = integer(value_at(&rows, r, c)?, locale)?;
+        let mut column = integer(value_at(&cols, r, c)?, locale)?;
         if positional && input.rows == 1 && input.columns > 1 {
             std::mem::swap(&mut row, &mut column);
         }

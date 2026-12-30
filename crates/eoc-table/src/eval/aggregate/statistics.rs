@@ -51,15 +51,15 @@ impl Moments {
     }
 }
 
-pub(super) fn permut(values: &[Value]) -> Value {
+pub(super) fn permut(values: &[Value], locale: super::Locale) -> Value {
     let [n, k] = values else {
         return scalar::error("#VALUE!");
     };
-    let n = match scalar::numeric(n) {
+    let n = match scalar::numeric(n, locale) {
         Ok(n) => n.trunc(),
         Err(e) => return e,
     };
-    let k = match scalar::numeric(k) {
+    let k = match scalar::numeric(k, locale) {
         Ok(n) => n.trunc(),
         Err(e) => return e,
     };
@@ -70,8 +70,8 @@ pub(super) fn permut(values: &[Value]) -> Value {
     scalar::number((0..k as u32).fold(1.0, |total, i| total * (n - f64::from(i))))
 }
 
-fn rank(items: &[f64], code: u8, k: &Value) -> Value {
-    let mut k = match scalar::numeric(k) {
+fn rank(items: &[f64], code: u8, k: &Value, locale: super::Locale) -> Value {
+    let mut k = match scalar::numeric(k, locale) {
         Ok(n) => n,
         Err(e) => return e,
     };
@@ -151,7 +151,8 @@ pub(super) fn ordered(
         let Some(k) = k else {
             return Ok(Operand::error("#VALUE!"));
         };
-        return engine.map_scalars(vec![k], |v| rank(&items, code, &v[0]));
+        let locale = engine.locale;
+        return engine.map_scalars(vec![k], |v| rank(&items, code, &v[0], locale));
     }
     if items.is_empty() {
         return Ok(Operand::error("#NUM!"));

@@ -1,12 +1,12 @@
 use super::{Engine, EvalError, Operand, Result, Scalar, Value, calendar, error, number, numeric};
 use crate::eval::{Shape, start};
 
-pub(super) fn payment(args: &[Value]) -> Scalar<Value> {
-    let rate = numeric(&args[0])?;
-    let periods = numeric(&args[1])?;
-    let present = numeric(&args[2])?;
-    let future = numeric(args.get(3).unwrap_or(&Value::Blank))?;
-    let due = numeric(args.get(4).unwrap_or(&Value::Blank))? != 0.0;
+pub(super) fn payment(args: &[Value], locale: super::Locale) -> Scalar<Value> {
+    let rate = numeric(&args[0], locale)?;
+    let periods = numeric(&args[1], locale)?;
+    let present = numeric(&args[2], locale)?;
+    let future = numeric(args.get(3).unwrap_or(&Value::Blank), locale)?;
+    let due = numeric(args.get(4).unwrap_or(&Value::Blank), locale)? != 0.0;
     let timing = if due { 1.0 + rate } else { 1.0 };
     if periods == 0.0 || timing == 0.0 {
         return Err(error("#DIV/0!"));
@@ -179,8 +179,9 @@ impl Engine<'_> {
             limit: self.work,
             length: amounts.len(),
         };
+        let locale = self.locale;
         let result = self.map_scalars(vec![input], |args| {
-            let rate = match numeric(&args[0]) {
+            let rate = match numeric(&args[0], locale) {
                 Ok(n) => n,
                 Err(err) => return err,
             };

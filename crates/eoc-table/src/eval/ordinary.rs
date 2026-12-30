@@ -1,9 +1,11 @@
 use super::{Engine, Operand, Result, Shape, Value, scalar, start};
 use crate::format::{DateSystem, Locale, display, round_number};
-use scalar::{Scalar, error, number, numeric, text};
+use scalar::{Scalar, error, number};
 
-fn apply(name: &str, args: &[Value], system: DateSystem) -> Scalar<Value> {
+fn apply(name: &str, args: &[Value], system: DateSystem, locale: Locale) -> Scalar<Value> {
     let a = &args[0];
+    let numeric = |v: &Value| scalar::numeric(v, locale);
+    let text = |v: &Value| scalar::text(v, locale);
     Ok(match name {
         "ISBLANK" => Value::Boolean(*a == Value::Blank),
         "ROUND" => {
@@ -49,7 +51,7 @@ fn apply(name: &str, args: &[Value], system: DateSystem) -> Scalar<Value> {
             let value = match a {
                 Value::Text(source) => match numeric(a) {
                     Ok(n) => Value::Number(n),
-                    Err(_) => super::special::parse_date(source, system)
+                    Err(_) => super::special::parse_date(source, system, locale)
                         .map_or_else(|| a.clone(), |day| number(day as f64)),
                 },
                 Value::Blank => Value::Number(0.0),
@@ -60,8 +62,7 @@ fn apply(name: &str, args: &[Value], system: DateSystem) -> Scalar<Value> {
             if code.is_empty() {
                 return Ok(Value::Text(String::new()));
             }
-            let formatted =
-                display(&value, &code, Locale::EnUs, system).map_err(|_| error("#VALUE!"))?;
+            let formatted = display(&value, &code, locale, system).map_err(|_| error("#VALUE!"))?;
             Value::Text(formatted)
         }
         "HYPERLINK" => {
@@ -80,11 +81,12 @@ fn apply(name: &str, args: &[Value], system: DateSystem) -> Scalar<Value> {
 struct Joined {
     result: String,
     units: usize,
+    locale: Locale,
 }
 
 impl Joined {
     fn append(&mut self, value: &Value) -> Scalar<()> {
-        let part = text(value)?;
+        let part = scalar::text(value, self.locale)?;
         self.units += part.encode_utf16().take(32768).count();
         if self.units > 32767 {
             return Err(error("#VALUE!"));
@@ -97,18 +99,22 @@ impl Joined {
 impl Engine<'_> {
     pub(super) fn ordinary(&mut self, name: &str, args: Vec<Operand>) -> Result<Operand> {
         let system = self.model.calculation_settings().date_system;
+        let locale = self.locale;
         match name {
             "NA" => Ok(Operand::error("#N/A")),
             "PI" => Ok(Operand::Scalar(number(std::f64::consts::PI))),
             "CONCAT" => self.concat(args),
             _ => self.map_scalars(args, |inputs| {
-                apply(name, inputs, system).unwrap_or_else(|e| e)
+                apply(name, inputs, system, locale).unwrap_or_else(|e| e)
             }),
         }
     }
 
     fn concat(&mut self, args: Vec<Operand>) -> Result<Operand> {
-        let mut joined = Joined::default();
+        let mut joined = Joined {
+            locale: self.locale,
+            ..Joined::default()
+        };
         for arg in args {
             let next = match arg {
                 Operand::Missing => Ok(()),

@@ -256,8 +256,8 @@ fn lookup(arg: &Value) -> Option<Unit> {
     Some(unit)
 }
 
-pub(super) fn convert(args: &[Value]) -> Scalar<Value> {
-    let value = numeric(&args[0])?;
+pub(super) fn convert(args: &[Value], locale: super::Locale) -> Scalar<Value> {
+    let value = numeric(&args[0], locale)?;
     let from = lookup(&args[1]).ok_or_else(|| error("#N/A"))?;
     let to = lookup(&args[2]).ok_or_else(|| error("#N/A"))?;
     if from.kind != to.kind {

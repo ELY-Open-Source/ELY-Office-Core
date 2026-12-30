@@ -18,6 +18,7 @@ pub(super) struct Round<'a> {
     todo: BTreeSet<Address>,
     resizes: usize,
     scans: RefCell<eval::Scans>,
+    pub(super) blocks: BlockStats,
 }
 
 impl<'a> Round<'a> {
@@ -39,6 +40,7 @@ impl<'a> Round<'a> {
             todo: BTreeSet::new(),
             resizes: 0,
             scans: RefCell::default(),
+            blocks: BlockStats::default(),
         }
     }
 
@@ -47,6 +49,7 @@ impl<'a> Round<'a> {
         engine: &mut Calculator,
         roots: BTreeSet<Address>,
     ) -> Result<(), Error> {
+        self.evaluate_blocks(engine, &roots)?;
         self.todo = roots;
         while let Some(at) = self.todo.pop_first() {
             if engine.dirty.contains(&at) && !self.failures.contains_key(&at) {
@@ -68,6 +71,9 @@ impl<'a> Round<'a> {
     ) -> Result<Report, Error> {
         self.evaluate_roots(engine, roots)?;
         for &at in &engine.dirty {
+            if self.cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
             if self.base.confirmed_result(at).is_some() || self.failures.contains_key(&at) {
                 ticket.withdraw(at)?;
             }
@@ -79,6 +85,9 @@ impl<'a> Round<'a> {
             }
         }
         for &at in engine.formulas.keys() {
+            if self.cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
             if engine.dirty.contains(&at) {
                 continue;
             }
@@ -106,6 +115,9 @@ impl<'a> Round<'a> {
         if pending_changed {
             ticket.mark_pending(engine.dirty.iter().copied())?;
         }
+        if self.cancel.load(Ordering::Acquire) {
+            return Err(Error::Cancelled);
+        }
         let snapshot = if !pending_changed
             && self.updates.is_empty()
             && self.failures.is_empty()
@@ -116,7 +128,7 @@ impl<'a> Round<'a> {
         {
             doc.checked_snapshot(self.base.version())?
         } else {
-            doc.publish_calculation(ticket, self.updates)?
+            doc.publish_calculation_until(ticket, self.updates, self.cancel)?
         };
         for (owner, range) in self.base.spills() {
             if snapshot.spill(owner).is_none() && engine.spills.remove(&owner).is_some() {
@@ -134,6 +146,7 @@ impl<'a> Round<'a> {
             cycles: self.cycles,
             rebuilt: false,
             scans: self.scans.into_inner().stats,
+            blocks: self.blocks,
             expanded: std::mem::take(&mut engine.expanded),
         })
     }
@@ -186,6 +199,7 @@ impl<'a> Round<'a> {
         &self,
         engine: &Calculator,
         range: CellRange,
+        provisional: &BTreeMap<Address, Value>,
     ) -> Result<Vec<Address>, EvalError> {
         let model = self.base.model();
         let sheet = table(model, range.table)?;
@@ -195,7 +209,7 @@ impl<'a> Round<'a> {
         for group in sheet.formula_regions() {
             if group.kind == FormulaKind::Array && overlaps(group.range(range.table), range) {
                 let at = origin(group.range(range.table));
-                if engine.dirty.contains(&at) {
+                if engine.dirty.contains(&at) && !provisional.contains_key(&at) {
                     return Err(EvalError::Pending(at));
                 }
             }
@@ -226,14 +240,22 @@ impl<'a> Round<'a> {
             .owners
             .range(origin(range)..=end)
             .filter_map(|(&c, _)| contains(range, c).then_some(c));
-        let entries: Vec<_> = entries
-            .chain(spill)
-            .take(self.context.cell_limit.saturating_add(1))
-            .collect();
-        if entries.len() > self.context.cell_limit {
-            return Err(EvalError::Limit);
+        let estimates = provisional
+            .range(origin(range)..=end)
+            .filter_map(|(&cell, _)| {
+                (contains(range, cell)
+                    && !engine.owners.contains_key(&cell)
+                    && sheet.cell_kind(cell.row, cell.column) == CellKind::Blank)
+                    .then_some(cell)
+            });
+        let mut cells = Vec::new();
+        for cell in entries.chain(spill).chain(estimates) {
+            if cells.len() == self.context.cell_limit || self.cancel.load(Ordering::Relaxed) {
+                return Err(EvalError::Limit);
+            }
+            cells.push(cell);
         }
-        Ok(entries)
+        Ok(cells)
     }
 
     pub fn evaluate(
@@ -259,11 +281,12 @@ impl<'a> Round<'a> {
                     self.base.model(),
                     Some(self.base),
                     provisional.is_empty().then_some(&mut *scans),
+                    Some(self.cancel),
                 ),
-                self.context,
+                (self.context, engine.locale),
                 |cell| self.read(engine, cell, provisional),
                 |cell| engine.spills.get(&cell).copied(),
-                |area| self.occupied(engine, area),
+                |area| self.occupied(engine, area, provisional),
             )?
         };
         let model = self.base.model();
@@ -271,12 +294,20 @@ impl<'a> Round<'a> {
         if let Some(group) = sheet.formula_region(at.row, at.column)
             && group.kind == FormulaKind::Array
         {
-            fit_array(&mut output, group.range(at.table), self.context.cell_limit)?;
+            fit_array(
+                &mut output,
+                group.range(at.table),
+                self.context.cell_limit,
+                self.cancel,
+            )?;
         }
         if !model.calculation_settings().full_precision {
             let area = rectangle(at, output.rows, output.columns);
             if area.fits(sheet) {
                 for (cell, value) in members(area).zip(&mut output.values) {
+                    if self.cancel.load(Ordering::Relaxed) {
+                        return Err(ModelError::Cancelled.into());
+                    }
                     model.apply_precision(cell, value)?;
                 }
             }
@@ -405,7 +436,12 @@ impl<'a> Round<'a> {
     }
 }
 
-fn fit_array(output: &mut Output, area: CellRange, limit: usize) -> Result<(), EvalError> {
+fn fit_array(
+    output: &mut Output,
+    area: CellRange,
+    limit: usize,
+    cancel: &AtomicBool,
+) -> Result<(), EvalError> {
     if output.rows == area.row_count && output.columns == area.column_count {
         return Ok(());
     }
@@ -421,6 +457,9 @@ fn fit_array(output: &mut Output, area: CellRange, limit: usize) -> Result<(), E
     for row in 0..area.row_count {
         let r = if output.rows == 1 { 0 } else { row };
         for column in 0..area.column_count {
+            if values.len().is_multiple_of(256) && cancel.load(Ordering::Relaxed) {
+                return Err(ModelError::Cancelled.into());
+            }
             let c = if output.columns == 1 { 0 } else { column };
             if r >= output.rows || c >= output.columns {
                 values.push(Value::Error("#N/A".into()));

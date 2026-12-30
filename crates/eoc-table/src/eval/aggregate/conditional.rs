@@ -4,7 +4,7 @@ use super::range::{Series, same, size};
 use super::{
     Accumulator, Engine, EvalError, Function, Grid, Operand, Result, Shape, Value, scalar,
 };
-use crate::format::DateSystem;
+use crate::format::Locale;
 use crate::formula::Binary;
 use crate::organize::wildcard;
 
@@ -12,6 +12,7 @@ mod index;
 pub(in crate::eval) use index::Indexes;
 
 pub(super) struct Criterion {
+    locale: Locale,
     op: Binary,
     expected: Value,
     pattern: bool,
@@ -19,8 +20,14 @@ pub(super) struct Criterion {
 }
 
 impl Criterion {
-    pub(super) fn parse(value: &Value, database: bool, system: DateSystem) -> scalar::Scalar<Self> {
+    pub(super) fn parse(
+        value: &Value,
+        database: bool,
+        engine: &Engine<'_>,
+    ) -> scalar::Scalar<Self> {
         use Binary::*;
+        let locale = engine.locale;
+        let system = engine.model.calculation_settings().date_system;
         let mut op = Equal;
         let mut pattern = false;
         let mut prefix = false;
@@ -45,9 +52,9 @@ impl Criterion {
                 }
                 if text.eq_ignore_ascii_case("TRUE") || text.eq_ignore_ascii_case("FALSE") {
                     Value::Boolean(text.eq_ignore_ascii_case("TRUE"))
-                } else if let Ok(n) = scalar::parse(text) {
+                } else if let Ok(n) = scalar::parse_in(text, locale) {
                     Value::Number(n)
-                } else if let Some(day) = super::super::special::parse_date(text, system) {
+                } else if let Some(day) = super::super::special::parse_date(text, system, locale) {
                     Value::Number(day as f64)
                 } else {
                     pattern = matches!(op, Equal | NotEqual) && text.contains(['*', '?', '~']);
@@ -58,6 +65,7 @@ impl Criterion {
             other => other.clone(),
         };
         Ok(Self {
+            locale,
             op,
             expected,
             pattern,
@@ -105,7 +113,8 @@ impl Criterion {
                 self.compare(scalar::compare_numbers(f64::from(u8::from(*b)), *target))
             }
             (Text(s), Number(target)) if equality => {
-                scalar::parse(s).is_ok_and(|n| scalar::compare_numbers(n, *target).is_eq())
+                scalar::parse_in(s, self.locale)
+                    .is_ok_and(|n| scalar::compare_numbers(n, *target).is_eq())
                     != unequal
             }
             (Blank, Text(target)) if target.is_empty() => self.compare(Ordering::Equal),
@@ -152,11 +161,7 @@ impl Conditional {
             let Some(value) = values.get(row, column) else {
                 return Ok(scalar::error("#N/A"));
             };
-            match Criterion::parse(
-                value,
-                false,
-                engine.model.calculation_settings().date_system,
-            ) {
+            match Criterion::parse(value, false, engine) {
                 Ok(test) => tests.push((*index, test)),
                 Err(error) => return Ok(error),
             }
@@ -175,7 +180,8 @@ impl Conditional {
                 acc.count = size(self.inputs[0].shape()) - keys.len() as u64;
             }
         }
-        'next: for &i in keys {
+        'next: for (index, &i) in keys.iter().enumerate() {
+            engine.batch(index)?;
             for (index, test) in &tests {
                 let cell = self.inputs[*index].value(engine, i)?;
                 if !test.matches(engine, cell, self.average_ifs)? {

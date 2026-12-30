@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, MutexGuard};
 
 use perennial::{OrdMap, OrdSet};
@@ -299,12 +300,30 @@ impl Document {
         calculation: Calculation,
         updates: impl IntoIterator<Item = (CellAddress, CalculatedValue)>,
     ) -> Result<Snapshot, ModelError> {
+        self.publish_calculation_until(calculation, updates, &AtomicBool::new(false))
+    }
+
+    pub fn publish_calculation_until(
+        &self,
+        calculation: Calculation,
+        updates: impl IntoIterator<Item = (CellAddress, CalculatedValue)>,
+        cancel: &AtomicBool,
+    ) -> Result<Snapshot, ModelError> {
+        let checkpoint = || {
+            if cancel.load(Ordering::Acquire) {
+                Err(ModelError::Cancelled)
+            } else {
+                Ok(())
+            }
+        };
+        checkpoint()?;
         drop(self.check_round(&calculation)?);
         let base = &calculation.base;
         let mut results = base.results.clone();
         let mut visited = BTreeSet::new();
         let mut changed = BTreeSet::new();
         for (address, mut value) in updates {
+            checkpoint()?;
             if !visited.insert(address) {
                 return Err(ModelError::DuplicateCell(address));
             }
@@ -330,6 +349,7 @@ impl Document {
                 changed.insert(address);
             }
         }
+        checkpoint()?;
         let mut confirmed = base.confirmed.clone();
         let mut spills = base.spills.clone();
         let mut claimed = BTreeSet::new();
@@ -338,6 +358,7 @@ impl Document {
                 return Err(ModelError::InvalidCell(anchor));
             };
             for cell in members(region) {
+                checkpoint()?;
                 if !visited.contains(&cell)
                     || !claimed.insert(cell)
                     || sheet.structured_at(cell.row, cell.column).is_some()
@@ -355,41 +376,47 @@ impl Document {
             }
         }
         for (anchor, range) in base.spills() {
-            if calculation.withdrawn.contains(&anchor) || visited.contains(&anchor) {
+            let replace = calculation.withdrawn.contains(&anchor) || visited.contains(&anchor);
+            if replace {
                 spills.remove(&anchor);
-                for cell in members(range) {
+            }
+            for cell in members(range) {
+                checkpoint()?;
+                if replace {
                     if !visited.contains(&cell) {
                         results.remove(&cell);
                         confirmed.remove(&cell);
                         changed.insert(cell);
                     }
+                } else if visited.contains(&cell) || calculation.withdrawn.contains(&cell) {
+                    return Err(ModelError::InvalidCell(cell));
                 }
-            } else if let Some(cell) =
-                members(range).find(|c| visited.contains(c) || calculation.withdrawn.contains(c))
-            {
-                return Err(ModelError::InvalidCell(cell));
             }
         }
         for (&owner, &range) in &calculation.spills {
+            checkpoint()?;
             spills.insert(owner, range);
         }
         let mut pending = calculation.pending.clone();
-        for cell in &visited {
-            pending.remove(cell);
+        for cell in visited {
+            checkpoint()?;
+            pending.remove(&cell);
+            confirmed.insert(cell);
         }
         for cell in &pending {
+            checkpoint()?;
             if confirmed.remove(cell).is_some() {
                 changed.insert(*cell);
             }
             if let Some(&range) = spills.get(cell) {
                 for member in members(range).skip(1) {
+                    checkpoint()?;
                     if confirmed.remove(&member).is_some() {
                         changed.insert(member);
                     }
                 }
             }
         }
-        confirmed.extend(visited);
         let next = Snapshot {
             version: Version {
                 calculation: calculation.round,
@@ -406,6 +433,7 @@ impl Document {
             recalculate_on_load: calculation.recalculate_on_load,
             changes: Arc::new(ChangeSet::calculation(base.model(), changed)),
         };
+        checkpoint()?;
         base.model()
             .check_calculation(&next.changes)
             .inspect_err(|error| {
@@ -414,7 +442,9 @@ impl Document {
                     base.version.revision, calculation.round
                 );
             })?;
-        Ok(publish(self.check_round(&calculation)?, next))
+        let state = self.check_round(&calculation)?;
+        checkpoint()?;
+        Ok(publish(state, next))
     }
 
     pub fn invalidate_external(&self, expected: Version) -> Result<Snapshot, ModelError> {

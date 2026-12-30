@@ -422,6 +422,34 @@ impl Table {
         rows: Range<u32>,
         columns: Range<u32>,
     ) -> impl Iterator<Item = ((u32, u32), &Cell)> {
+        self.entries_in(rows, columns)
+            .map(|(key, entry)| (key, &entry.cell))
+    }
+
+    /// Stored inputs in row order. Formula results belong to the calculation snapshot.
+    pub fn inputs_in(
+        &self,
+        rows: Range<u32>,
+        columns: Range<u32>,
+    ) -> impl Iterator<Item = ((u32, u32), crate::CalculatedValue)> {
+        use crate::CalculatedValue as Value;
+        self.entries_in(rows, columns).filter_map(|(key, entry)| {
+            let value = match &entry.data {
+                Data::Number(bits) => Value::Number(f64::from_bits(*bits)),
+                Data::Boolean(b) => Value::Boolean(*b),
+                Data::Text => Value::Text(entry.cell.text.clone()),
+                Data::Error => Value::Error(entry.cell.text.clone()),
+                Data::Blank | Data::Formula(_) => return None,
+            };
+            Some((key, value))
+        })
+    }
+
+    fn entries_in(
+        &self,
+        rows: Range<u32>,
+        columns: Range<u32>,
+    ) -> impl Iterator<Item = (Key, &Entry)> {
         let first = rows.start / BLOCK_ROWS;
         let last = (rows.end.saturating_sub(1) / BLOCK_ROWS).max(first);
         self.cells
@@ -447,7 +475,7 @@ impl Table {
                     block
                         .range((row, left)..(bottom, right))
                         .filter_map(move |(&key, value)| {
-                            (left <= key.1 && key.1 < right).then_some((key, &value.cell))
+                            (left <= key.1 && key.1 < right).then_some((key, value))
                         })
                 })
             })
@@ -458,10 +486,8 @@ impl Table {
         rows: Range<u32>,
         columns: Range<u32>,
     ) -> impl Iterator<Item = (u32, u32)> {
-        self.cells_in(rows, columns)
-            .filter_map(move |((row, column), _)| {
-                (self.cell_kind(row, column) != CellKind::Blank).then_some((row, column))
-            })
+        self.entries_in(rows, columns)
+            .filter_map(|(key, entry)| (entry.data != Data::Blank).then_some(key))
     }
 
     pub fn formatted_cells(&self) -> impl Iterator<Item = (u32, u32)> {

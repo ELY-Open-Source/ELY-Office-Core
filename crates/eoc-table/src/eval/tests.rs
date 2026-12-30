@@ -104,6 +104,59 @@ fn run(model: &Model, at: CellAddress, source: &str) -> Result<Output> {
 }
 
 #[test]
+fn cancellation_after_a_read_interrupts_dispatch_generation_and_output_before_another_read() {
+    let (model, at) = book();
+    let context = Context {
+        cell_limit: 4096,
+        ..CLOCK
+    };
+    let first = cell(at.table, 0, 0);
+    let second = cell(at.table, 0, 1);
+    for (source, expected) in [
+        ("=A1".to_owned(), 4096.0),
+        (format!("=IF(A1,B1{},0)", "+1".repeat(1024)), 1029.0),
+        ("=IFERROR(SUM(SEQUENCE(A1),B1),0)".to_owned(), 8_390_661.0),
+        (
+            "=SUM(IF(MOD(SEQUENCE(1024),512)=1,A1,0))".to_owned(),
+            8192.0,
+        ),
+    ] {
+        let formula = parse(&source).unwrap();
+        let flag = AtomicBool::new(false);
+        let calculate = |stop: bool, reads: &mut Vec<CellAddress>| {
+            evaluate_scanned(
+                &formula,
+                at,
+                (&model, None, None, Some(&flag)),
+                (&context, locale(&model).unwrap()),
+                |address| {
+                    reads.push(address);
+                    if address == first {
+                        flag.store(stop, Ordering::Relaxed);
+                        Ok(Number(4096.0))
+                    } else {
+                        assert_eq!(address, second);
+                        Ok(Number(5.0))
+                    }
+                },
+                |_| None,
+                |_| panic!(),
+            )
+        };
+        let mut reads = Vec::new();
+        assert_eq!(calculate(true, &mut reads), Err(EvalError::Limit));
+        assert_eq!(reads, [first]);
+        reads.clear();
+        flag.store(false, Ordering::Relaxed);
+        assert_eq!(
+            calculate(false, &mut reads).unwrap().values,
+            [Number(expected)]
+        );
+        assert_eq!(reads.len(), if source == "=A1" { 1 } else { 2 });
+    }
+}
+
+#[test]
 fn operators_preserve_types_and_spreadsheet_error_codes() {
     let (model, at) = book();
     for (formula, value) in [

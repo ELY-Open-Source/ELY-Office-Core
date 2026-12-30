@@ -2,6 +2,7 @@ use super::{
     Engine, EvalError, Grid, Item, NodeId, Operand, Phase, Result, Shape, Task, Value, pop, scalar,
     split,
 };
+use crate::format::Locale;
 use crate::formula::Binary;
 
 #[derive(Clone)]
@@ -23,7 +24,7 @@ pub(super) struct Cases {
     previous: Selection,
 }
 
-fn classify(name: &str, value: Value, count: usize) -> Choice {
+fn classify(name: &str, value: Value, count: usize, locale: Locale) -> Choice {
     use Choice::*;
     match name {
         "IF" => match scalar::logical(&value) {
@@ -34,7 +35,7 @@ fn classify(name: &str, value: Value, count: usize) -> Choice {
         },
         "IFERROR" if matches!(value, Value::Error(_)) => Pick(1),
         "IFNA" if matches!(&value,Value::Error(s) if s=="#N/A") => Pick(1),
-        "CHOOSE" => match scalar::numeric(&value).map(|n| n as usize) {
+        "CHOOSE" => match scalar::numeric(&value, locale).map(|n| n as usize) {
             Ok(i) if (1..count).contains(&i) => Pick(i),
             Ok(_) => Keep(scalar::error("#VALUE!")),
             Err(e) => Keep(e),
@@ -140,7 +141,7 @@ impl Engine<'_> {
                 let cells = input
                     .values
                     .into_iter()
-                    .map(|v| classify(name, v, args.len()))
+                    .map(|v| classify(name, v, args.len(), self.locale))
                     .collect();
                 Selection {
                     shape: input.shape,
@@ -180,6 +181,7 @@ impl Engine<'_> {
         let mut more = false;
         for r in 0..shape.rows {
             for c in 0..shape.columns {
+                self.batch(cells.len())?;
                 let prior = case.previous.get(r, c);
                 if !matches!(prior, Next) {
                     if let Keep(Value::Text(s) | Value::Error(s)) = &prior {
@@ -191,7 +193,15 @@ impl Engine<'_> {
                 let predicate = match (input.get(r, c), &case.test) {
                     (Some(b), Some(grid)) => grid.get(r, c).map_or_else(
                         || Err(scalar::error("#N/A")),
-                        |a| scalar::logical(&scalar::binary(Binary::Equal, a, b, false)),
+                        |a| {
+                            scalar::logical(&scalar::binary(
+                                Binary::Equal,
+                                a,
+                                b,
+                                false,
+                                self.locale,
+                            ))
+                        },
                     ),
                     (Some(v), None) => scalar::logical(v),
                     _ => Err(scalar::error("#N/A")),
@@ -235,6 +245,7 @@ impl Engine<'_> {
         let mut output = self.grid(shape)?;
         for r in 0..shape.rows {
             for c in 0..shape.columns {
+                self.batch(output.values.len())?;
                 let value = match selection.get(r, c) {
                     Choice::Keep(value) => value,
                     Choice::Pick(i) => self.selected(&items[i], r, c)?,

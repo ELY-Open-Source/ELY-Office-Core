@@ -1,170 +1,382 @@
 use super::*;
 use crate::eval::{EvalError, Output};
-
-struct Group {
-    cells: Vec<Address>,
-    cyclic: bool,
-}
+use eoc_model::ObjectId;
+use std::collections::HashMap;
 
 enum Step {
-    Values(Vec<Output>, Option<Cycle>),
-    Stopped(Cycle),
+    Ready(Output),
     Failed(Failure),
     Require(Address),
+    Deferred,
 }
 
-impl Round<'_> {
-    pub(super) fn compute(&mut self, engine: &mut Calculator, at: Address) -> Result<(), Error> {
-        let mut path: Vec<Group> = vec![Group {
-            cells: vec![at],
-            cyclic: false,
-        }];
-        let mut in_path = BTreeMap::from([(at, 0usize)]);
-        while let Some(group) = path.last() {
-            if self.cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
+fn check_stop(cancel: &AtomicBool) -> Result<(), Error> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Error::Cancelled);
+    }
+    Ok(())
+}
+
+// Ordinary precedents occupy one address slot each. Only a detected back-edge needs iteration state.
+#[derive(Default)]
+struct Path {
+    cells: Vec<Address>,
+    active: HashMap<Address, usize>,
+    groups: Vec<Group>,
+    sheets: HashMap<ObjectId, usize>,
+}
+
+impl Path {
+    fn push(&mut self, at: Address) {
+        self.active.insert(at, self.cells.len());
+        self.cells.push(at);
+    }
+
+    fn pop(&mut self, start: usize) {
+        for at in self.cells.drain(start..) {
+            self.active.remove(&at);
+        }
+    }
+
+    fn current(&self) -> Option<&Group> {
+        self.groups.last().filter(|g| g.end == self.cells.len())
+    }
+
+    fn order(&mut self, start: usize, round: &Round<'_>) -> Result<(), Error> {
+        let cells = &mut self.cells[start..];
+        if cells.iter().all(|at| at.table == cells[0].table) {
+            if cells.is_sorted() {
+                return Ok(());
             }
-            let step = match self.poll(engine, group) {
-                Ok(v) => v,
-                Err(EvalError::Pending(next)) if self.failures.contains_key(&next) => {
-                    Step::Failed(Failure::Dependency(next))
-                }
-                Err(EvalError::Pending(next))
-                    if self.command == Command::Edit
-                        && engine.mode(self.base) == Mode::AutomaticExceptTables
-                        && engine.tables.contains(&next) =>
-                {
-                    return Ok(());
-                }
-                Err(EvalError::Pending(next)) => Step::Require(next),
-                Err(EvalError::Unsupported(name)) => Step::Failed(Failure::Unsupported(name)),
-                Err(EvalError::Limit) => Step::Failed(Failure::Limit),
-                Err(EvalError::Model(err)) => return Err(err.into()),
-            };
-            if let Step::Require(next) = step {
-                if group.cyclic && group.cells.binary_search(&next).is_ok() {
-                    return Err(Error::UnstableSpill);
-                }
-                if let Some(&start) = in_path.get(&next) {
-                    let mut cells = Vec::new();
-                    for item in path.drain(start..) {
-                        cells.extend(item.cells);
-                    }
-                    cells.sort_unstable();
-                    for &cell in &cells {
-                        in_path.insert(cell, start);
-                    }
-                    path.push(Group {
-                        cells,
-                        cyclic: true,
-                    });
-                } else {
-                    in_path.insert(next, path.len());
-                    path.push(Group {
-                        cells: vec![next],
-                        cyclic: false,
-                    });
-                }
-                continue;
+            cells.sort_unstable();
+        } else {
+            if self.sheets.is_empty() {
+                self.sheets.extend(
+                    round
+                        .base
+                        .model()
+                        .order()
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &id)| (id, i)),
+                );
             }
-            for cell in &group.cells {
-                in_path.remove(cell);
-            }
-            match step {
-                Step::Values(results, cycle) => {
-                    if let Some(cycle) = cycle {
-                        self.cycles.push(cycle);
-                    }
-                    for (&cell, result) in group.cells.iter().zip(results) {
-                        self.accept(engine, cell, result)?;
-                    }
-                }
-                Step::Stopped(cycle) => {
-                    for &cell in &group.cells {
-                        self.failures.insert(cell, Failure::Cycle(cycle.stop));
-                    }
-                    self.cycles.push(cycle);
-                }
-                Step::Failed(reason) => {
-                    for &cell in &group.cells {
-                        self.failures.insert(cell, reason.clone());
-                    }
-                }
-                Step::Require(_) => unreachable!(),
-            }
-            path.pop();
+            cells.sort_unstable_by_key(|at| (self.sheets[&at.table], at.row, at.column));
+        }
+        for (i, &cell) in cells.iter().enumerate() {
+            check_stop(round.cancel)?;
+            self.active.insert(cell, start + i);
         }
         Ok(())
     }
 
-    fn poll(&self, engine: &Calculator, group: &Group) -> Result<Step, EvalError> {
-        let at = group.cells[0];
-        if let Some(Err(err)) = engine.formulas.get(&at) {
-            return Ok(Step::Failed(Failure::Syntax(err.clone())));
-        }
-        if !group.cyclic {
-            return self
-                .evaluate(engine, at, &BTreeMap::new())
-                .map(|result| Step::Values(vec![result], None));
-        }
-        let mut cycle = Cycle {
-            members: group.cells.clone(),
-            stop: Stop::Disabled,
-            iterations: 0,
-            change: None,
-            estimates: BTreeMap::new(),
+    // A request to any member of a suspended component closes the entire active suffix.
+    fn request(
+        &mut self,
+        at: Address,
+        round: &Round<'_>,
+        iteration: Option<Iteration>,
+    ) -> Result<bool, Error> {
+        let Some(&index) = self.active.get(&at) else {
+            self.push(at);
+            return Ok(true);
         };
+        let pos = self.groups.partition_point(|g| g.end <= index);
+        let mut start = index;
+        if let Some(group) = self.groups.get_mut(pos)
+            && group.start <= index
+        {
+            if group.end == self.cells.len() {
+                // A simulation table or an array with unknown dimensions can demand an unresolved member.
+                return Ok(false);
+            }
+            start = group.start;
+            if iteration.is_none() {
+                // Already probed cells never change during disabled-cycle discovery.
+                let seeded = group.seed(round, &self.cells[group.end..])?;
+                group.end = self.cells.len();
+                self.groups.truncate(pos + 1);
+                return Ok(seeded);
+            }
+        }
+        self.groups.truncate(pos);
+        if iteration.is_some() {
+            self.order(start, round)?;
+        }
+        let mut group = Group {
+            start,
+            end: self.cells.len(),
+            cursor: start,
+            iteration,
+            iterations: 0,
+            change: Some(0.),
+            estimates: BTreeMap::new(),
+            arrays: BTreeMap::new(),
+            remaining: round.context.cell_limit,
+            results: Vec::new(),
+        };
+        let seeded = group.seed(round, &self.cells[start..])?;
+        self.groups.push(group);
+        Ok(seeded)
+    }
+}
+
+struct Group {
+    start: usize,
+    end: usize,
+    cursor: usize,
+    iteration: Option<Iteration>,
+    iterations: u32,
+    change: Option<f64>,
+    estimates: BTreeMap<Address, Value>,
+    arrays: BTreeMap<Address, CellRange>,
+    remaining: usize,
+    results: Vec<Output>,
+}
+
+impl Group {
+    fn seed(&mut self, round: &Round<'_>, cells: &[Address]) -> Result<bool, Error> {
+        let snapshot = round.base;
+        for &at in cells {
+            check_stop(round.cancel)?;
+            let sheet = table(snapshot.model(), at.table)?;
+            let region = sheet
+                .formula_region(at.row, at.column)
+                .filter(|r| r.kind == FormulaKind::Array);
+            let area = if let Some(region) = region {
+                let area = region.range(at.table);
+                let count = u64::from(area.row_count) * u64::from(area.column_count);
+                if count > self.remaining as u64 {
+                    return Ok(false);
+                }
+                self.remaining -= count as usize;
+                self.arrays.insert(at, area);
+                area
+            } else {
+                scenario::single(at)
+            };
+            for cell in members(area) {
+                check_stop(round.cancel)?;
+                let value = snapshot
+                    .result(cell)
+                    .or_else(|| snapshot.model().formula_cache(cell))
+                    .filter(|v| matches!(v, Value::Number(_)))
+                    .cloned()
+                    .unwrap_or(Value::Number(0.));
+                self.estimates.insert(cell, value);
+            }
+        }
+        Ok(true)
+    }
+
+    fn advance(
+        &mut self,
+        at: Address,
+        step: Step,
+        cancel: &AtomicBool,
+    ) -> Result<Option<Stop>, Failure> {
+        self.cursor += 1;
+        let Some(iteration) = self.iteration else {
+            // Probe each member with fixed seeds to discover additional live branches, never publish a trial.
+            return Ok(
+                (self.cursor == self.end || matches!(step, Step::Failed(Failure::Limit)))
+                    .then_some(Stop::Disabled),
+            );
+        };
+        let output = match step {
+            Step::Ready(output) => output,
+            Step::Failed(reason) => return Err(reason),
+            Step::Deferred | Step::Require(_) => unreachable!(),
+        };
+        let area = self
+            .arrays
+            .get(&at)
+            .copied()
+            .unwrap_or_else(|| scenario::single(at));
+        if output.rows != area.row_count
+            || output.columns != area.column_count
+            || output.values.len() as u64
+                != u64::from(area.row_count) * u64::from(area.column_count)
+        {
+            return Err(Failure::Limit);
+        }
+        // Evaluation has materialized the complete block against one set of estimates.
+        for (cell, value) in members(area).zip(&output.values) {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Failure::Limit);
+            }
+            let previous = self.estimates.get_mut(&cell).expect("active cycle member");
+            match (&*previous, value) {
+                (Value::Number(a), Value::Number(b)) => {
+                    self.change = self
+                        .change
+                        .map(|v| v.max((a - b).abs()))
+                        .filter(|v| v.is_finite());
+                }
+                (a, b) if a != b => self.change = None,
+                _ => {}
+            }
+            *previous = value.clone();
+        }
+        let stable = self
+            .change
+            .is_some_and(|change| change <= iteration.max_change);
+        if stable {
+            self.results.push(output);
+        }
+        if self.cursor < self.end {
+            return Ok(None);
+        }
+        self.iterations += 1;
+        if stable {
+            return Ok(Some(Stop::Converged));
+        }
+        if self.iterations == iteration.max_iterations {
+            return Ok(Some(Stop::Limit));
+        }
+        self.cursor = self.start;
+        self.change = Some(0.);
+        self.results.clear();
+        Ok(None)
+    }
+}
+
+impl Round<'_> {
+    pub(super) fn compute(&mut self, engine: &mut Calculator, root: Address) -> Result<(), Error> {
         let settings = self.base.model().calculation_settings();
-        let Some(iteration) = engine.iteration.or(settings.iterate.then_some(Iteration {
+        let iteration = engine.iteration.or(settings.iterate.then_some(Iteration {
             max_iterations: settings.iterate_count,
             max_change: settings.iterate_delta,
-        })) else {
-            return Ok(Step::Stopped(cycle));
-        };
-        cycle.estimates = group
-            .cells
-            .iter()
-            .map(|&c| {
-                let value = self
-                    .base
-                    .result(c)
-                    .or_else(|| self.base.model().formula_cache(c))
-                    .filter(|value| matches!(value, Value::Number(_)))
-                    .cloned()
-                    .unwrap_or(Value::Number(0.0));
-                (c, value)
-            })
-            .collect();
-        let mut results = Vec::with_capacity(group.cells.len());
-        for round in 1..=iteration.max_iterations {
-            if self.cancel.load(Ordering::Relaxed) {
-                return Err(EvalError::Limit);
-            }
-            let mut delta = 0.0f64;
-            let mut stable = true;
-            results.clear();
-            for &cell in &group.cells {
-                let item = self.evaluate(engine, cell, &cycle.estimates)?;
-                let [value] = &item.values[..] else {
-                    return Ok(Step::Failed(Failure::Limit));
-                };
-                let previous = &cycle.estimates[&cell];
-                match (previous, value) {
-                    (Value::Number(a), Value::Number(b)) => delta = delta.max((a - b).abs()),
-                    _ if previous != value => stable = false,
-                    _ => {}
+        }));
+        let empty = BTreeMap::new();
+        let mut path = Path::default();
+        loop {
+            check_stop(self.cancel)?;
+            let (at, estimates) = match path.current() {
+                Some(g) => (path.cells[g.cursor], &g.estimates),
+                None => (path.cells.last().copied().unwrap_or(root), &empty),
+            };
+            let mut step = self.poll(engine, at, estimates)?;
+            if let Step::Require(next) = step {
+                if path.cells.is_empty() {
+                    path.push(root);
                 }
-                cycle.estimates.insert(cell, value.clone());
-                results.push(item);
+                if path.request(next, self, iteration)? {
+                    continue;
+                }
+                step = Step::Failed(Failure::Limit);
             }
-            cycle.iterations = round;
-            cycle.change = (stable && delta.is_finite()).then_some(delta);
-            if stable && delta <= iteration.max_change {
-                cycle.stop = Stop::Converged;
-                return Ok(Step::Values(results, Some(cycle)));
+            if matches!(step, Step::Deferred) && (path.current().is_none() || iteration.is_some()) {
+                return Ok(());
+            }
+            if let Some(group) = path.groups.last_mut().filter(|g| g.end == path.cells.len()) {
+                let result = match group.advance(at, step, self.cancel) {
+                    Ok(None) => continue,
+                    Ok(Some(stop)) => Ok(stop),
+                    Err(failure) => Err(failure),
+                };
+                let group = path.groups.pop().expect("completed cycle");
+                let start = group.start;
+                if iteration.is_none() {
+                    path.order(start, self)?;
+                }
+                self.finish_group(engine, group, &path.cells[start..], result)?;
+                path.pop(start);
+            } else {
+                match step {
+                    Step::Ready(output) => self.accept(engine, at, output)?,
+                    Step::Failed(failure) => {
+                        self.failures.insert(at, failure);
+                    }
+                    Step::Deferred | Step::Require(_) => unreachable!(),
+                }
+                if !path.cells.is_empty() {
+                    path.pop(path.cells.len() - 1);
+                }
+            }
+            if path.cells.is_empty() {
+                return Ok(());
             }
         }
-        cycle.stop = Stop::Limit;
-        Ok(Step::Stopped(cycle))
+    }
+
+    fn poll(
+        &self,
+        engine: &Calculator,
+        at: Address,
+        estimates: &BTreeMap<Address, Value>,
+    ) -> Result<Step, Error> {
+        if let Some(Err(e)) = engine.formulas.get(&at) {
+            return Ok(Step::Failed(Failure::Syntax(e.clone())));
+        }
+        Ok(match self.evaluate(engine, at, estimates) {
+            Ok(output) => Step::Ready(output),
+            Err(EvalError::Pending(next)) if self.failures.contains_key(&next) => {
+                Step::Failed(Failure::Dependency(next))
+            }
+            Err(EvalError::Pending(next))
+                if self.command == Command::Edit
+                    && engine.mode(self.base) == Mode::AutomaticExceptTables
+                    && engine.tables.contains(&next) =>
+            {
+                Step::Deferred
+            }
+            Err(EvalError::Pending(next)) => Step::Require(next),
+            Err(EvalError::Unsupported(name)) => Step::Failed(Failure::Unsupported(name)),
+            Err(EvalError::Limit) if self.cancel.load(Ordering::Relaxed) => {
+                return Err(Error::Cancelled);
+            }
+            Err(EvalError::Limit) => Step::Failed(Failure::Limit),
+            Err(EvalError::Model(err)) => return Err(err.into()),
+        })
+    }
+
+    fn finish_group(
+        &mut self,
+        engine: &mut Calculator,
+        mut group: Group,
+        cells: &[Address],
+        result: Result<Stop, Failure>,
+    ) -> Result<(), Error> {
+        let stop = match result {
+            Ok(stop) => stop,
+            Err(failure) => {
+                for &cell in cells {
+                    check_stop(self.cancel)?;
+                    self.failures.insert(cell, failure.clone());
+                }
+                return Ok(());
+            }
+        };
+        if stop == Stop::Converged {
+            for (&cell, output) in cells.iter().zip(group.results) {
+                check_stop(self.cancel)?;
+                self.accept(engine, cell, output)?;
+            }
+            // First publication of a fixed block wakes its users, including peers already accepted above.
+            if !group.arrays.is_empty() {
+                for cell in cells {
+                    check_stop(self.cancel)?;
+                    engine.dirty.remove(cell);
+                }
+            }
+        } else {
+            for &cell in cells {
+                check_stop(self.cancel)?;
+                self.failures.insert(cell, Failure::Cycle(stop));
+            }
+        }
+        if stop == Stop::Disabled {
+            group.estimates.clear();
+            group.change = None;
+        }
+        self.cycles.push(Cycle {
+            members: cells.to_vec(),
+            stop,
+            iterations: group.iterations,
+            change: group.change,
+            estimates: group.estimates,
+        });
+        Ok(())
     }
 }

@@ -1,5 +1,7 @@
 mod dependencies;
 mod index;
+mod parallel;
+pub use parallel::BlockStats;
 mod round;
 mod scenario;
 mod schedule;
@@ -15,6 +17,7 @@ use eoc_model::{
 };
 
 use crate::eval::{self, Context};
+use crate::format::Locale;
 use crate::formula::{self, ExpressionKind, Formula, FormulaError};
 use crate::workbook::table;
 use index::Index;
@@ -68,11 +71,16 @@ pub enum Error {
     InvalidSettings,
     Cancelled,
     UnstableSpill,
+    Thread(std::io::ErrorKind),
+    ThreadPanicked,
 }
 
 impl From<ModelError> for Error {
     fn from(value: ModelError) -> Self {
-        Self::Model(value)
+        match value {
+            ModelError::Cancelled => Self::Cancelled,
+            other => Self::Model(other),
+        }
     }
 }
 
@@ -83,6 +91,7 @@ pub struct Report {
     pub cycles: Vec<Cycle>,
     pub rebuilt: bool,
     pub scans: crate::eval::ScanStats,
+    pub blocks: BlockStats,
     pub expanded: BTreeMap<Expansion, usize>,
 }
 
@@ -121,7 +130,11 @@ fn members(region: CellRange) -> impl Iterator<Item = Address> {
 #[derive(Default)]
 pub struct Calculator {
     pub mode_override: Option<Mode>,
+    pub parallelism: Option<std::num::NonZeroUsize>,
     pub iteration: Option<Iteration>,
+    pub locale_override: Option<Locale>,
+    locale: Locale,
+    previous_iteration: Option<Iteration>,
     previous: Option<Snapshot>,
     expanded: BTreeMap<Expansion, usize>,
     scenario_document: Option<eoc_model::DocumentId>,
@@ -189,7 +202,7 @@ pub(crate) fn preview(
     let cancel = AtomicBool::new(false);
     let mut engine = Calculator::default();
     let command = Command::Range(range);
-    engine.sync(snapshot, command, &cancel)?;
+    engine.sync(snapshot, command, &cancel, eval::locale(snapshot.model())?)?;
     let roots = engine.plan(command, snapshot);
     let mut round = Round::new(snapshot, context, command, &cancel);
     round.evaluate_roots(&mut engine, roots)?;
@@ -286,10 +299,14 @@ impl Calculator {
         {
             return Err(ModelError::InvalidLocation.into());
         }
+        let locale = match self.locale_override {
+            Some(value) => value,
+            None => eval::locale(snapshot.model())?,
+        };
         let calculation = doc.begin_calculation(expected)?;
         self.parsed = 0;
         self.reused = 0;
-        let rebuilt = self.sync(&snapshot, command, cancel)?;
+        let rebuilt = self.sync(&snapshot, command, cancel, locale)?;
         let roots = self.plan(command, &snapshot);
         let result = Round::new(&snapshot, &context, command, cancel)
             .run(self, doc, calculation, roots)
@@ -298,7 +315,7 @@ impl Calculator {
             })?;
         self.previous = Some(result.snapshot.clone());
         eprintln!(
-            "stage=calculate revision={} round={} rebuilt={rebuilt} evaluated={} failed={} pending={} cycles={} parsed={} reused={} expanded={:?}",
+            "stage=calculate revision={} round={} rebuilt={rebuilt} evaluated={} failed={} pending={} cycles={} parsed={} reused={} blocks={:?} expanded={:?}",
             expected.revision,
             result.snapshot.version().calculation,
             result.evaluated.len(),
@@ -307,6 +324,7 @@ impl Calculator {
             result.cycles.len(),
             self.parsed,
             self.reused,
+            result.blocks,
             result.expanded
         );
         Ok(Report { rebuilt, ..result })
@@ -388,6 +406,7 @@ impl Calculator {
         snapshot: &Snapshot,
         command: Command,
         cancel: &AtomicBool,
+        locale: Locale,
     ) -> Result<bool, Error> {
         let current = snapshot.version();
         let previous = self.previous.take();
@@ -407,10 +426,13 @@ impl Calculator {
             && prior.version().document == current.document
             && command != Command::Rebuild
         {
-            if prior.version() == current {
+            expansion = if self.locale != locale || self.previous_iteration != self.iteration {
+                Some(Expansion::CalculationSettings)
+            } else if prior.version() == current {
                 return Ok(false);
-            }
-            expansion = self.refresh(prior, snapshot, cancel)?;
+            } else {
+                self.refresh(prior, snapshot, cancel)?
+            };
             rebuild = expansion.is_some();
         }
         if rebuild {
@@ -418,7 +440,11 @@ impl Calculator {
                 .retain(|at, _| self.temporary_tables.contains(at));
             *self = Self {
                 mode_override: self.mode_override,
+                parallelism: self.parallelism,
                 iteration: self.iteration,
+                locale_override: self.locale_override,
+                locale,
+                previous_iteration: self.iteration,
                 scenario_document: self.scenario_document,
                 temporary_tables: std::mem::take(&mut self.temporary_tables),
                 scenarios: std::mem::take(&mut self.scenarios),

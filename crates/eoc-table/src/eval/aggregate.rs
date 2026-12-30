@@ -8,10 +8,11 @@ use super::{
     CellAddress, CellRange, Engine, EvalError, Grid, ModelError, Operand, Result, Shape, Value,
     scalar, start, table,
 };
+use crate::format::Locale;
 use statistics::{Moments, ordered, permut};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Function {
+pub(super) enum Function {
     Sum,
     Squares,
     Average,
@@ -32,6 +33,31 @@ enum Function {
 }
 
 impl Function {
+    pub(super) fn simple(name: &str) -> Option<Self> {
+        use Function::*;
+        [
+            ("SUM", Sum),
+            ("AVERAGE", Average),
+            ("MIN", Min),
+            ("MAX", Max),
+            ("COUNT", Count),
+            ("COUNTA", CountA),
+            ("PRODUCT", Product),
+        ]
+        .into_iter()
+        .find_map(|(key, function)| key.eq_ignore_ascii_case(name).then_some(function))
+    }
+
+    pub(super) fn reduce(self, values: &[Value]) -> Value {
+        let mut acc = Accumulator::new(self);
+        for value in values {
+            if let Err(error) = acc.push(value, false) {
+                return error;
+            }
+        }
+        acc.finish()
+    }
+
     fn numbered(code: u8) -> Self {
         use Function::*;
         match code {
@@ -90,13 +116,18 @@ impl Accumulator {
     }
 
     fn push(&mut self, value: &Value, direct: bool) -> scalar::Scalar<()> {
+        self.push_in(value, direct, Locale::default())
+    }
+
+    fn push_in(&mut self, value: &Value, direct: bool, locale: Locale) -> scalar::Scalar<()> {
         use Function::*;
         if self.function == CountA {
             self.count += u64::from(!matches!(value, Value::Blank));
             return Ok(());
         }
         if self.function == Count {
-            if matches!(value, Value::Number(_)) || direct && scalar::numeric(value).is_ok() {
+            if matches!(value, Value::Number(_)) || direct && scalar::numeric(value, locale).is_ok()
+            {
                 self.count += 1;
             }
             return Ok(());
@@ -114,7 +145,7 @@ impl Accumulator {
         let n = match value {
             Value::Number(n) => *n,
             Value::Error(_) => return Err(value.clone()),
-            _ if direct => scalar::numeric(value)?,
+            _ if direct => scalar::numeric(value, locale)?,
             _ => return Ok(()),
         };
         match self.function {
@@ -168,8 +199,8 @@ struct Skip {
     nested: bool,
 }
 
-fn code(value: Value) -> scalar::Scalar<u8> {
-    let n = scalar::numeric(&value)?;
+fn code(value: Value, locale: Locale) -> scalar::Scalar<u8> {
+    let n = scalar::numeric(&value, locale)?;
     if n.fract() != 0.0 || !(0.0..=255.0).contains(&n) {
         return Err(scalar::error("#VALUE!"));
     }
@@ -179,7 +210,10 @@ fn code(value: Value) -> scalar::Scalar<u8> {
 impl Engine<'_> {
     pub(super) fn subtotal(&mut self, args: Vec<Operand>) -> Result<Operand> {
         let mut args = args.into_iter();
-        let number = match code(self.scalar(args.next().ok_or(EvalError::Limit)?)?) {
+        let number = match code(
+            self.scalar(args.next().ok_or(EvalError::Limit)?)?,
+            self.locale,
+        ) {
             Ok(n @ (1..=11 | 101..=111)) => n,
             Ok(_) => return Ok(Operand::error("#VALUE!")),
             Err(e) => return Ok(Operand::Scalar(e)),
@@ -289,15 +323,8 @@ impl Engine<'_> {
         };
         let mut k = None;
         let function = match name {
-            "SUM" => Sum,
-            "AVERAGE" => Average,
-            "MIN" => Min,
-            "MAX" => Max,
-            "COUNT" => Count,
-            "COUNTA" => CountA,
             "AND" => And,
             "OR" => Or,
-            "PRODUCT" => Product,
             "SUMSQ" => Squares,
             "STDEV" | "STDEV.S" => SampleDeviation,
             "MEDIAN" => Median,
@@ -305,19 +332,22 @@ impl Engine<'_> {
                 k = args.pop();
                 Rank(14)
             }
-            "PERMUT" => return self.map_scalars(args, permut),
+            "PERMUT" => {
+                let locale = self.locale;
+                return self.map_scalars(args, |v| permut(v, locale));
+            }
             "SUMPRODUCT" => return self.sum_product(args),
             "SUMIF" | "SUMIFS" | "COUNTIF" | "COUNTIFS" | "AVERAGEIF" | "AVERAGEIFS" | "MAXIFS"
             | "MINIFS" => return self.aggregate_if(name, args),
             "DSUM" | "DAVERAGE" | "DCOUNT" | "DCOUNTA" | "DMAX" | "DMIN" | "DPRODUCT" | "DGET"
             | "DSTDEV" | "DSTDEVP" | "DVAR" | "DVARP" => return self.database(name, args),
             "AGGREGATE" => {
-                let number = match code(self.scalar(args.remove(0))?) {
+                let number = match code(self.scalar(args.remove(0))?, self.locale) {
                     Ok(n @ 1..=19) => n,
                     Ok(_) => return Ok(Operand::error("#VALUE!")),
                     Err(e) => return Ok(Operand::Scalar(e)),
                 };
-                let options = match code(self.scalar(args.remove(0))?) {
+                let options = match code(self.scalar(args.remove(0))?, self.locale) {
                     Ok(n @ 0..=7) => n,
                     Ok(_) => return Ok(Operand::error("#VALUE!")),
                     Err(e) => return Ok(Operand::Scalar(e)),
@@ -336,7 +366,7 @@ impl Engine<'_> {
                 }
                 Function::numbered(number)
             }
-            _ => return Err(EvalError::Unsupported(name.into())),
+            _ => Function::simple(name).ok_or_else(|| EvalError::Unsupported(name.into()))?,
         };
         let mut acc = Accumulator::new(function);
         for arg in args {
@@ -344,14 +374,22 @@ impl Engine<'_> {
                 Operand::Missing => acc.push(&Value::Number(0.0), true),
                 Operand::Scalar(value) => {
                     self.reserve_ordered(&mut acc, 1)?;
-                    acc.push(&value, true)
+                    acc.push_in(&value, true, self.locale)
                 }
                 Operand::Array(grid) => {
                     self.reserve_ordered(&mut acc, grid.values.len())?;
-                    grid.values
-                        .iter()
-                        .filter(|value| !skip.errors || !matches!(value, Value::Error(_)))
-                        .try_for_each(|value| acc.push(value, false))
+                    for chunk in grid.values.chunks(super::CANCEL_BATCH) {
+                        self.checkpoint()?;
+                        for value in chunk {
+                            if skip.errors && matches!(value, Value::Error(_)) {
+                                continue;
+                            }
+                            if let Err(error) = acc.push(value, false) {
+                                return Ok(Operand::Scalar(error));
+                            }
+                        }
+                    }
+                    Ok(())
                 }
                 Operand::Areas(areas) => {
                     if matches!(name, "AGGREGATE" | "LARGE") && areas.len() != 1 {

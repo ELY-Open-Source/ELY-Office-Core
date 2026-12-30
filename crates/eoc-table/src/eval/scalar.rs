@@ -20,18 +20,22 @@ pub(super) fn number(n: f64) -> Value {
 }
 
 pub(super) fn parse(source: &str) -> Scalar<f64> {
-    parse_number(source.trim(), Locale::EnUs).map_err(|kind| match kind {
+    parse_in(source, Locale::EnUs)
+}
+
+pub(super) fn parse_in(source: &str, locale: Locale) -> Scalar<f64> {
+    parse_number(source.trim(), locale).map_err(|kind| match kind {
         FormatError::Overflow => error("#NUM!"),
         _ => error("#VALUE!"),
     })
 }
 
-pub(super) fn numeric(value: &Value) -> Scalar<f64> {
+pub(super) fn numeric(value: &Value, locale: Locale) -> Scalar<f64> {
     match value {
         Value::Number(n) => Ok(*n),
         Value::Blank => Ok(0.0),
         Value::Boolean(b) => Ok(if *b { 1.0 } else { 0.0 }),
-        Value::Text(s) => parse(s),
+        Value::Text(s) => parse_in(s, locale),
         Value::Error(_) => Err(value.clone()),
     }
 }
@@ -48,11 +52,11 @@ pub(super) fn logical(value: &Value) -> Scalar<bool> {
     }
 }
 
-pub(super) fn text(value: &Value) -> Scalar<String> {
+pub(super) fn text(value: &Value, locale: Locale) -> Scalar<String> {
     match value {
         Value::Boolean(true) => Ok("TRUE".into()),
         Value::Boolean(false) => Ok("FALSE".into()),
-        Value::Number(n) => general(*n, Locale::EnUs).map_err(|_| error("#NUM!")),
+        Value::Number(n) => general(*n, locale).map_err(|_| error("#NUM!")),
         Value::Text(s) => Ok(s.clone()),
         Value::Blank => Ok(String::new()),
         Value::Error(_) => Err(value.clone()),
@@ -94,8 +98,8 @@ fn cmp(left: &Value, right: &Value) -> Ordering {
     }
 }
 
-pub(super) fn unary(operator: Unary, value: &Value) -> Value {
-    match numeric(value) {
+pub(super) fn unary(operator: Unary, value: &Value, locale: Locale) -> Value {
+    match numeric(value, locale) {
         Ok(n) => number(match operator {
             Unary::Minus => -n,
             Unary::Percent => n / 100.0,
@@ -106,7 +110,7 @@ pub(super) fn unary(operator: Unary, value: &Value) -> Value {
     }
 }
 
-pub(super) fn binary(op: Binary, a: &Value, b: &Value, terminal: bool) -> Value {
+pub(super) fn binary(op: Binary, a: &Value, b: &Value, terminal: bool, locale: Locale) -> Value {
     if matches!(a, Value::Error(_)) {
         return a.clone();
     }
@@ -120,23 +124,23 @@ pub(super) fn binary(op: Binary, a: &Value, b: &Value, terminal: bool) -> Value 
         Binary::LessEqual => Value::Boolean(cmp(a, b).is_le()),
         Binary::Greater => Value::Boolean(cmp(a, b).is_gt()),
         Binary::GreaterEqual => Value::Boolean(cmp(a, b).is_ge()),
-        Binary::Concat => concatenate(a, b).unwrap_or_else(|e| e),
-        _ => arithmetic(op, a, b, terminal).unwrap_or_else(|e| e),
+        Binary::Concat => concatenate(a, b, locale).unwrap_or_else(|e| e),
+        _ => arithmetic(op, a, b, terminal, locale).unwrap_or_else(|e| e),
     }
 }
 
-fn concatenate(a: &Value, b: &Value) -> Scalar<Value> {
-    let mut result = text(a)?;
-    result.push_str(&text(b)?);
+fn concatenate(a: &Value, b: &Value, locale: Locale) -> Scalar<Value> {
+    let mut result = text(a, locale)?;
+    result.push_str(&text(b, locale)?);
     if result.encode_utf16().take(32_768).count() > 32_767 {
         return Err(error("#VALUE!"));
     }
     Ok(Value::Text(result))
 }
 
-fn arithmetic(op: Binary, a: &Value, b: &Value, terminal: bool) -> Scalar<Value> {
-    let x = numeric(a)?;
-    let y = numeric(b)?;
+fn arithmetic(op: Binary, a: &Value, b: &Value, terminal: bool, locale: Locale) -> Scalar<Value> {
+    let x = numeric(a, locale)?;
+    let y = numeric(b, locale)?;
     Ok(number(match op {
         Binary::Add | Binary::Subtract => {
             let result = if op == Binary::Add { x + y } else { x - y };

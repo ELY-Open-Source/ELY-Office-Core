@@ -76,14 +76,21 @@ impl Engine<'_> {
             "NOW" => Operand::Scalar(scalar::number(self.context.now)),
             "TODAY" => Operand::Scalar(scalar::number(self.context.now.floor())),
             "RAND" => {
-                let index = self
-                    .model
-                    .order()
-                    .iter()
-                    .position(|&id| id == self.at.table)
-                    .ok_or(EvalError::Limit)?;
+                let sheet = if let Some(sheet) = self.model.sheet(self.at.table) {
+                    sheet.name.bytes().fold(position(site, 0), |state, byte| {
+                        position(state, u64::from(byte))
+                    })
+                } else {
+                    let order = self
+                        .model
+                        .order()
+                        .iter()
+                        .position(|&id| id == self.at.table)
+                        .ok_or(EvalError::Limit)?;
+                    position(position(site, 1), order as u64)
+                };
                 let cell = (u64::from(self.at.row) << 32) | u64::from(self.at.column);
-                let bits = position(position(site, index as u64), cell) >> 11;
+                let bits = position(sheet, cell) >> 11;
                 Operand::Scalar(Value::Number(bits as f64 / (1_u64 << 53) as f64))
             }
             "NOT" => {
@@ -98,7 +105,7 @@ impl Engine<'_> {
             "INDIRECT" => {
                 let mut iter = args.into_iter();
                 let text = self.scalar(iter.next().ok_or(EvalError::Limit)?)?;
-                let text = match scalar::text(&text) {
+                let text = match scalar::text(&text, self.locale) {
                     Ok(text) => text,
                     Err(e) => return Ok(Load::Done(Operand::Scalar(e))),
                 };
@@ -136,7 +143,7 @@ impl Engine<'_> {
             if matches!(arg, Operand::Missing) {
                 continue;
             }
-            match scalar::numeric(&self.scalar(arg)?) {
+            match scalar::numeric(&self.scalar(arg)?, self.locale) {
                 Ok(n) => *slot = n,
                 Err(value) => return Ok(Some(value)),
             }

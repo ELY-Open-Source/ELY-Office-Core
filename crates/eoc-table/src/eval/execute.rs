@@ -125,7 +125,7 @@ impl Engine<'_> {
                     } else if frame.depth >= 253 {
                         values.push(Data(Operand::error("#NUM!")));
                     } else {
-                        let site = call::position(frame.seed, code.nodes()[id].bytes.start as u64);
+                        let site = call::position(frame.seed, id as u64);
                         work.push(ApplyLambda(closure, site));
                         push(&mut work, arguments);
                     }
@@ -173,7 +173,8 @@ impl Engine<'_> {
                 Node(id, phase) => (id, phase),
             };
             let node = &code.nodes()[id];
-            let site = call::position(frame.seed, node.bytes.start as u64);
+            // Parsed node positions survive changes in whitespace, function prefixes and A1 spelling.
+            let site = call::position(frame.seed, id as u64);
             let mut indirect = false;
             let next = match (phase, &node.kind) {
                 (Enter, Expr::Number) => {

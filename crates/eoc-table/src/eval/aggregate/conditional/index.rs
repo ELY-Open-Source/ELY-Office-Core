@@ -19,6 +19,7 @@ pub(in crate::eval) struct Indexes {
 
 #[derive(Eq, PartialEq, Hash)]
 struct Signature {
+    locale: super::Locale,
     inputs: Vec<CellRange>,
     tests: Vec<(usize, Rule)>,
     result: Option<usize>,
@@ -81,11 +82,11 @@ impl Rule {
         }
     }
 
-    fn key(&self, value: &Value, numeric_blanks: bool) -> Option<Key> {
+    fn key(&self, value: &Value, numeric_blanks: bool, locale: super::Locale) -> Option<Key> {
         match (self, value) {
             (Self::Number, Value::Number(n)) => Some(Key::Number(Numeric(*n))),
             (Self::Number, Value::Text(text)) => {
-                Some(Key::Number(Numeric(scalar::parse(text).ok()?)))
+                Some(Key::Number(Numeric(scalar::parse_in(text, locale).ok()?)))
             }
             (Self::Number, Value::Blank) if numeric_blanks => Some(Key::Number(Numeric(0.))),
             (Self::Number, Value::Boolean(b)) if numeric_blanks => {
@@ -212,7 +213,8 @@ impl Builder<'_> {
                     return Some(());
                 }
             } else {
-                let Some(key) = rule.key(value, self.signature.average_ifs) else {
+                let Some(key) = rule.key(value, self.signature.average_ifs, self.signature.locale)
+                else {
                     return Some(());
                 };
                 node = self.child(node, key)?;
@@ -259,21 +261,17 @@ impl Conditional {
         let mut keys = Vec::new();
         for (index, values) in &self.tests {
             let value = values.get(0, 0)?;
-            let test = Criterion::parse(
-                value,
-                false,
-                engine.model.calculation_settings().date_system,
-            )
-            .ok()?;
+            let test = Criterion::parse(value, false, engine).ok()?;
             let rule = Rule::for_test(&test, value)?;
             if !matches!(rule, Rule::Fixed(_)) {
-                keys.push(rule.key(&test.expected, self.average_ifs)?);
+                keys.push(rule.key(&test.expected, self.average_ifs, engine.locale)?);
             }
             parsed.push(test);
             tests.push((*index, rule));
         }
         Some((
             Signature {
+                locale: engine.locale,
                 inputs,
                 tests,
                 result: self.result,
@@ -288,6 +286,7 @@ impl Conditional {
 
     fn build(
         &self,
+        engine: &Engine<'_>,
         signature: &Signature,
         tests: &[Criterion],
         indices: &[u64],
@@ -323,7 +322,8 @@ impl Conditional {
                 builder.record(None, implicit)?;
             }
         }
-        for &index in indices {
+        for (offset, &index) in indices.iter().enumerate() {
+            engine.batch(offset).ok()?;
             builder.record(Some(index), 1)?;
         }
         Some((builder.groups, remaining - builder.available))
@@ -376,7 +376,8 @@ impl Conditional {
             bytes: before - engine.bytes,
             steps,
         };
-        let built = self.build(&signature, &tests, &indices, base, remaining);
+        let built = self.build(engine, &signature, &tests, &indices, base, remaining);
+        engine.checkpoint()?;
         let scans = engine.scans.as_deref_mut().ok_or(EvalError::Limit)?;
         if let Some((groups, bytes)) = built
             && scans.reserve(bytes)

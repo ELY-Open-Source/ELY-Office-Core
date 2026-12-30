@@ -191,7 +191,8 @@ impl Engine<'_> {
                 .ok_or(EvalError::Limit)?,
         )?;
         let mut total = Accumulator::new(Function::Sum);
-        for i in keys {
+        for (index, i) in keys.into_iter().enumerate() {
+            self.batch(index)?;
             let mut subtotal = 1.0;
             for series in &mut values {
                 match series.value(self, i)? {

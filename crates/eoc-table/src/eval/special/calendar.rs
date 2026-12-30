@@ -1,5 +1,5 @@
 use super::{Scalar, Value, error, number, numeric};
-use crate::format::DateSystem;
+use crate::format::{DateSystem, Locale};
 
 fn year_month(year: i32, month: i64) -> Scalar<(i32, u8)> {
     let offset = month - 1;
@@ -8,9 +8,16 @@ fn year_month(year: i32, month: i64) -> Scalar<(i32, u8)> {
     Ok((year, (offset.rem_euclid(12) + 1) as u8))
 }
 
-pub(in crate::eval) fn parse_date(source: &str, system: DateSystem) -> Option<i64> {
+pub(in crate::eval) fn parse_date(source: &str, system: DateSystem, locale: Locale) -> Option<i64> {
     let s = source.trim();
-    let sep = if s.contains('/') { '/' } else { '-' };
+    let order = locale.short_date();
+    let sep = if s.contains('/') {
+        '/'
+    } else if order.contains('.') && s.contains('.') {
+        '.'
+    } else {
+        '-'
+    };
     let mut parts = s.split(sep);
     let (a, b, c) = (parts.next()?, parts.next()?, parts.next()?);
     if parts.next().is_some()
@@ -22,7 +29,8 @@ pub(in crate::eval) fn parse_date(source: &str, system: DateSystem) -> Option<i6
     }
     let (y, m, d) = match (a.len(), c.len()) {
         (4, 1..=2) => (a, b, c),
-        (1..=2, 4) => (c, a, b),
+        (1..=2, 4) if order.starts_with('d') => (c, b, a),
+        (1..=2, 4) if order.starts_with('m') => (c, a, b),
         _ => return None,
     };
     let (month, day) = (m.parse().ok()?, d.parse().ok()?);
@@ -85,13 +93,14 @@ impl Calendar {
             .then_some(value as i64)
     }
 
-    fn serial(self, arg: &Value) -> Scalar<i64> {
+    fn serial(self, arg: &Value, locale: Locale) -> Scalar<i64> {
         if let Value::Text(s) = arg
-            && let Some(day) = parse_date(s, self.system)
+            && let Some(day) = parse_date(s, self.system, locale)
         {
             return Ok(day);
         }
-        self.day(numeric(arg)?).ok_or_else(|| error("#NUM!"))
+        self.day(numeric(arg, locale)?)
+            .ok_or_else(|| error("#NUM!"))
     }
 
     fn components(self, serial: i64) -> Scalar<(i32, u8, u8)> {
@@ -139,17 +148,19 @@ impl Calendar {
         }
     }
 
-    pub(super) fn calculate(self, name: &str, args: &[Value]) -> Scalar<Value> {
+    pub(super) fn calculate(self, name: &str, args: &[Value], locale: Locale) -> Scalar<Value> {
         if let Some(err) = args.iter().find(|v| matches!(v, Value::Error(_))) {
             return Err(err.clone());
         }
-        let integer = |v: &Value| numeric(v).map(|n| n as i32);
+        let integer = |v: &Value| numeric(v, locale).map(|n| n as i32);
         let result = match name {
             "DATE" => self.date(integer(&args[0])?, integer(&args[1])?, integer(&args[2])?)?,
-            "EDATE" => self.edate(self.serial(&args[0])?, integer(&args[1])?)?,
-            "DATEDIF" => {
-                self.difference(self.serial(&args[0])?, self.serial(&args[1])?, &args[2])?
-            }
+            "EDATE" => self.edate(self.serial(&args[0], locale)?, integer(&args[1])?)?,
+            "DATEDIF" => self.difference(
+                self.serial(&args[0], locale)?,
+                self.serial(&args[1], locale)?,
+                &args[2],
+            )?,
             _ => return Err(error("#VALUE!")),
         };
         Ok(number(result as f64))

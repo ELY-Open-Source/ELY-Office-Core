@@ -154,7 +154,7 @@ pub(super) fn apply(engine: &mut Engine<'_>, name: &str, mut args: Args) -> Chec
     let first = next(&mut args)?;
     match name {
         "MUNIT" => {
-            let n = integer(&engine.scalar(first)?)?;
+            let n = integer(&engine.scalar(first)?, engine.locale)?;
             if n < 1 {
                 return Err(invalid().into());
             }

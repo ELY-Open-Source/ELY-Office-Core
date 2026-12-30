@@ -1,6 +1,7 @@
 //! Workbook formula evaluation. A reference stays an address until an operation needs its values.
 mod aggregate;
 mod array;
+pub(crate) mod block;
 mod call;
 pub(crate) use call::function as function_name;
 mod execute;
@@ -16,11 +17,13 @@ mod special;
 mod tests;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use eoc_model::{
     CalculatedValue as Value, CellAddress, CellRange, Model, ModelError, Object, ObjectId, Table,
 };
 
+use crate::format::Locale;
 use crate::formula::{Binary, ExpressionKind as Expr, Formula, Unary};
 use array::{Grid, Operand, Shape};
 pub use reference::volatile;
@@ -60,9 +63,11 @@ type Result<T> = std::result::Result<T, EvalError>;
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 const MAX_WORK: usize = 1_048_576;
 const MAX_SOURCE: usize = 4 * 1024 * 1024;
+const CANCEL_BATCH: usize = 256;
 
 struct Engine<'a> {
     model: &'a Model,
+    locale: Locale,
     snapshot: Option<&'a eoc_model::Snapshot>,
     linked: HashMap<ObjectId, &'a Table>,
     at: CellAddress,
@@ -71,6 +76,7 @@ struct Engine<'a> {
     spill: &'a mut dyn FnMut(CellAddress) -> Option<CellRange>,
     occupied: &'a mut dyn FnMut(CellRange) -> Result<Vec<CellAddress>>,
     scans: Option<&'a mut Scans>,
+    cancel: Option<&'a AtomicBool>,
     seen: HashSet<CellRange>,
     probed: HashMap<CellAddress, Value>,
     dependencies: Vec<CellRange>,
@@ -79,6 +85,14 @@ struct Engine<'a> {
     bytes: usize,
     source: usize,
     work: usize,
+}
+
+pub(crate) fn locale(model: &Model) -> std::result::Result<Locale, ModelError> {
+    match model.document_language() {
+        None => Ok(Locale::default()),
+        Some(tag) if tag.eq_ignore_ascii_case("und") => Ok(Locale::default()),
+        Some(tag) => Locale::from_tag(tag).map_err(|_| ModelError::InvalidCalculationSettings),
+    }
 }
 
 fn single(at: CellAddress) -> CellRange {
@@ -107,13 +121,31 @@ fn table(model: &Model, sheet: ObjectId) -> Result<&Table> {
 }
 
 impl<'a> Engine<'a> {
+    fn checkpoint(&self) -> Result<()> {
+        if self.cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            return Err(EvalError::Limit);
+        }
+        Ok(())
+    }
+
+    fn batch(&self, index: usize) -> Result<()> {
+        if index != 0 && index.is_multiple_of(CANCEL_BATCH) {
+            self.checkpoint()?;
+        }
+        Ok(())
+    }
+
     fn charge(&mut self, bytes: usize) -> Result<()> {
         self.bytes = self.bytes.checked_sub(bytes).ok_or(EvalError::Limit)?;
         Ok(())
     }
 
     fn steps(&mut self, count: usize) -> Result<()> {
-        self.work = self.work.checked_sub(count).ok_or(EvalError::Limit)?;
+        let left = self.work.checked_sub(count).ok_or(EvalError::Limit)?;
+        if left / CANCEL_BATCH != self.work / CANCEL_BATCH {
+            self.checkpoint()?;
+        }
+        self.work = left;
         Ok(())
     }
 
@@ -160,7 +192,8 @@ impl<'a> Engine<'a> {
             cells.sort_unstable();
         }
         cells.dedup();
-        for &cell in &cells {
+        for (index, &cell) in cells.iter().enumerate() {
+            self.batch(index)?;
             if cell.table != area.table
                 || !(area.first_row..area.first_row + area.row_count).contains(&cell.row)
                 || !(area.first_column..area.first_column + area.column_count)
@@ -177,6 +210,7 @@ impl<'a> Engine<'a> {
             value.clone()
         } else {
             self.reads = self.reads.checked_sub(1).ok_or(EvalError::Limit)?;
+            self.batch(self.reads)?;
             if let Some(t) = self.linked.get(&address.table) {
                 stored(t, address)?
             } else {
@@ -215,23 +249,11 @@ pub fn evaluate(
     spill: impl FnMut(CellAddress) -> Option<CellRange>,
     occupied: impl FnMut(CellRange) -> Result<Vec<CellAddress>>,
 ) -> Result<Output> {
-    evaluate_in(formula, at, (model, None), context, read, spill, occupied)
-}
-
-pub(crate) fn evaluate_in(
-    formula: &Formula,
-    at: CellAddress,
-    (model, snapshot): (&Model, Option<&eoc_model::Snapshot>),
-    context: &Context,
-    read: impl FnMut(CellAddress) -> Result<Value>,
-    spill: impl FnMut(CellAddress) -> Option<CellRange>,
-    occupied: impl FnMut(CellRange) -> Result<Vec<CellAddress>>,
-) -> Result<Output> {
     evaluate_scanned(
         formula,
         at,
-        (model, snapshot, None),
-        context,
+        (model, None, None, None),
+        (context, locale(model)?),
         read,
         spill,
         occupied,
@@ -241,8 +263,13 @@ pub(crate) fn evaluate_in(
 pub(crate) fn evaluate_scanned(
     formula: &Formula,
     at: CellAddress,
-    (model, snapshot, scans): (&Model, Option<&eoc_model::Snapshot>, Option<&mut Scans>),
-    context: &Context,
+    (model, snapshot, scans, cancel): (
+        &Model,
+        Option<&eoc_model::Snapshot>,
+        Option<&mut Scans>,
+        Option<&AtomicBool>,
+    ),
+    (context, locale): (&Context, Locale),
     mut read: impl FnMut(CellAddress) -> Result<Value>,
     mut spill: impl FnMut(CellAddress) -> Option<CellRange>,
     mut occupied: impl FnMut(CellRange) -> Result<Vec<CellAddress>>,
@@ -255,6 +282,7 @@ pub(crate) fn evaluate_scanned(
     }
     let mut engine = Engine {
         model,
+        locale,
         snapshot,
         linked: HashMap::new(),
         at,
@@ -263,6 +291,7 @@ pub(crate) fn evaluate_scanned(
         spill: &mut spill,
         occupied: &mut occupied,
         scans,
+        cancel,
         seen: HashSet::new(),
         probed: HashMap::new(),
         dependencies: Vec::new(),
@@ -274,9 +303,12 @@ pub(crate) fn evaluate_scanned(
     };
     let result = engine.run(formula)?;
     let mut grid = engine.materialize(result)?;
-    for value in &mut grid.values {
-        if *value == Value::Blank {
-            *value = Value::Number(0.0);
+    for group in grid.values.chunks_mut(CANCEL_BATCH) {
+        engine.checkpoint()?;
+        for value in group {
+            if *value == Value::Blank {
+                *value = Value::Number(0.0);
+            }
         }
     }
     Ok(Output {

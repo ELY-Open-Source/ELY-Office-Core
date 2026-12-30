@@ -58,6 +58,7 @@ pub(super) fn filter(engine: &mut Engine<'_>, mut args: Args) -> Checked<Option<
     } else {
         let mask = engine.materialize(mask)?;
         for (i, value) in mask.values.iter().enumerate() {
+            engine.batch(i)?;
             if scalar::logical(value)? {
                 selected.push(i as u32);
             }
@@ -147,15 +148,16 @@ fn internal_keys(
         return Err(invalid().into());
     }
     for (row, col) in coordinates(shape) {
-        let index = integer(value_at(&indices, row, col)?)?;
+        let index = integer(value_at(&indices, row, col)?, engine.locale)?;
         if index < 1 || index > i64::from(length(grid.shape, !columns)) {
             return Err(invalid().into());
         }
-        let reverse = descending(integer(value_at(&orders, row, col)?)?)?;
+        let reverse = descending(integer(value_at(&orders, row, col)?, engine.locale)?)?;
         engine.steps(count)?;
         engine.charge(count * size_of::<Key>() + size_of::<SortKey>())?;
         let mut values = Vec::with_capacity(count);
         for i in 0..count {
+            engine.batch(i)?;
             let (r, c) = axes(columns, i as u32, index as u32 - 1);
             values.push(Key::new(engine, value_at(grid, r, c)?)?);
         }
@@ -282,7 +284,8 @@ fn unique(
     engine.charge(data.len() * size_of::<(Option<u32>, usize)>())?;
     let mut unique = HashMap::new();
     let mut order = Vec::new();
-    for (&i, row) in &data {
+    for (index, (&i, row)) in data.iter().enumerate() {
+        engine.batch(index)?;
         engine.charge(row.len() * size_of::<(u32, Key)>() + size_of::<Vec<(u32, Key)>>())?;
         let key = row
             .iter()

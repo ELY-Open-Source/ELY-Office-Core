@@ -2,6 +2,7 @@ use super::{
     Engine, EvalError, Operand, Result, Value,
     scalar::{Scalar, error, number, numeric, text},
 };
+use crate::format::Locale;
 
 mod calendar;
 mod finance;
@@ -11,6 +12,7 @@ pub(super) use calendar::parse_date;
 
 impl Engine<'_> {
     pub(super) fn special(&mut self, name: &str, args: Vec<Operand>) -> Result<Operand> {
+        let locale = self.locale;
         match name {
             "NPV" | "IRR" | "XIRR" | "XNPV" => self.cash_flows(name, args),
             "DATE" | "DATEDIF" | "EDATE" => {
@@ -20,28 +22,30 @@ impl Engine<'_> {
                     return Ok(Operand::error("#NUM!"));
                 };
                 self.map_scalars(args, |values| {
-                    calendar.calculate(name, values).unwrap_or_else(|err| err)
+                    calendar
+                        .calculate(name, values, locale)
+                        .unwrap_or_else(|err| err)
                 })
             }
             "PMT" | "CONVERT" | "DELTA" | "GESTEP" | "HEX2DEC" | "DEC2HEX" => self
                 .map_scalars(args, |values| {
-                    evaluate(name, values).unwrap_or_else(|err| err)
+                    evaluate(name, values, locale).unwrap_or_else(|err| err)
                 }),
             _ => Err(EvalError::Unsupported(name.into())),
         }
     }
 }
 
-fn evaluate(name: &str, args: &[Value]) -> Scalar<Value> {
+fn evaluate(name: &str, args: &[Value], locale: Locale) -> Scalar<Value> {
     if let Some(err) = args.iter().find(|v| matches!(v, Value::Error(_))) {
         return Err(err.clone());
     }
     match name {
-        "PMT" => finance::payment(args),
-        "CONVERT" => units::convert(args),
+        "PMT" => finance::payment(args, locale),
+        "CONVERT" => units::convert(args, locale),
         "DELTA" | "GESTEP" => {
-            let left = numeric(&args[0])?;
-            let right = numeric(args.get(1).unwrap_or(&Value::Blank))?;
+            let left = numeric(&args[0], locale)?;
+            let right = numeric(args.get(1).unwrap_or(&Value::Blank), locale)?;
             let yes = if name == "DELTA" {
                 left == right
             } else {
@@ -49,7 +53,7 @@ fn evaluate(name: &str, args: &[Value]) -> Scalar<Value> {
             };
             Ok(number(if yes { 1.0 } else { 0.0 }))
         }
-        "DEC2HEX" => decimal(args),
+        "DEC2HEX" => decimal(args, locale),
         "HEX2DEC" => hexadecimal(&args[0]),
         _ => Err(error("#VALUE!")),
     }
@@ -59,7 +63,7 @@ fn evaluate(name: &str, args: &[Value]) -> Scalar<Value> {
 const SIGN: i64 = 1 << 39;
 
 fn hexadecimal(value: &Value) -> Scalar<Value> {
-    let digits = text(value)?;
+    let digits = text(value, Locale::EnUs)?;
     if digits.is_empty() || digits.len() > 10 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(error("#NUM!"));
     }
@@ -68,8 +72,8 @@ fn hexadecimal(value: &Value) -> Scalar<Value> {
     Ok(number(signed as f64))
 }
 
-fn decimal(args: &[Value]) -> Scalar<Value> {
-    let n = numeric(&args[0])?.trunc() as i64;
+fn decimal(args: &[Value], locale: Locale) -> Scalar<Value> {
+    let n = numeric(&args[0], locale)?.trunc() as i64;
     if !(-SIGN..SIGN).contains(&n) {
         return Err(error("#NUM!"));
     }
@@ -78,7 +82,7 @@ fn decimal(args: &[Value]) -> Scalar<Value> {
     }
     let width = match args.get(1) {
         None | Some(Value::Blank) => return Ok(Value::Text(format!("{n:X}"))),
-        Some(value) => numeric(value)?.trunc() as usize,
+        Some(value) => numeric(value, locale)?.trunc() as usize,
     };
     if !(1..=10).contains(&width) {
         return Err(error("#NUM!"));

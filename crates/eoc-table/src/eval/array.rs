@@ -137,6 +137,9 @@ impl Engine<'_> {
         if count == 0 || count > self.context.cell_limit {
             return Err(EvalError::Limit);
         }
+        if count >= super::CANCEL_BATCH {
+            self.checkpoint()?;
+        }
         self.charge(
             count
                 .checked_mul(size_of::<Value>())
@@ -157,6 +160,7 @@ impl Engine<'_> {
         let mut grid = self.grid(shape)?;
         for row in 0..shape.rows {
             for column in 0..shape.columns {
+                self.batch(grid.values.len())?;
                 let value = make(row, column);
                 if let Value::Text(s) | Value::Error(s) = &value {
                     self.charge(s.len())?;
@@ -237,10 +241,12 @@ impl Engine<'_> {
             Unary::ImplicitIntersection => Ok(self.implicit(input)),
             _ => {
                 let grid = self.materialize(input)?;
+                let locale = self.locale;
                 self.generate(grid.shape, |r, c| {
                     scalar::unary(
                         op,
                         &grid.values[r as usize * grid.shape.columns as usize + c as usize],
+                        locale,
                     )
                 })
             }
@@ -259,9 +265,10 @@ impl Engine<'_> {
         }
         let left = self.materialize(a)?;
         let right = self.materialize(b)?;
+        let locale = self.locale;
         self.generate(left.shape.join(right.shape), |row, col| {
             match (left.get(row, col), right.get(row, col)) {
-                (Some(a), Some(b)) => scalar::binary(op, a, b, terminal),
+                (Some(a), Some(b)) => scalar::binary(op, a, b, terminal, locale),
                 _ => scalar::error("#N/A"),
             }
         })

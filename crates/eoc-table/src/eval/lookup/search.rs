@@ -292,7 +292,7 @@ pub(super) fn find(engine: &mut Engine<'_>, name: &str, mut args: Args) -> Check
         for (r, c) in coordinates(output) {
             let value = match (wanted.get(r, c), columns.get(r, c)) {
                 (Some(e @ Value::Error(_)), _) => e.clone(),
-                (Some(query), Some(col)) => match integer(col) {
+                (Some(query), Some(col)) => match integer(col, engine.locale) {
                     Err(e) => e,
                     Ok(col) if col < 1 => invalid(),
                     Ok(col) if col > i64::from(shape.columns) => scalar::error("#REF!"),
