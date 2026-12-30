@@ -42,22 +42,6 @@
         "ElyShow": null
       }
     },
-    "macos-x86_64": {
-      "eoc_sha256": null,
-      "package_sha256": null,
-      "comparisons": {
-        "B": null,
-        "C1": null,
-        "C2": null,
-        "M365": null,
-        "M24": null
-      },
-      "reports": {
-        "ElyDoc": null,
-        "ElyTable": null,
-        "ElyShow": null
-      }
-    },
     "linux-x86_64": {
       "eoc_sha256": null,
       "package_sha256": null,

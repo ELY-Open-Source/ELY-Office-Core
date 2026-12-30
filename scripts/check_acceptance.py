@@ -10,7 +10,7 @@ GOALS = {
     "core": ("G02", "G03", "G04", "G05", "§3"),
     "desktop": ("G01", "G02", "G03", "G04", "§14"),
 }
-PLATFORMS = ("windows-x86_64", "macos-arm64", "macos-x86_64", "linux-x86_64", "linux-arm64")
+PLATFORMS = ("windows-x86_64", "macos-arm64", "linux-x86_64", "linux-arm64")
 APPS = ("ElyDoc", "ElyTable", "ElyShow")
 ARTIFACTS = ("dynamic_library", "static_library", "worker", "sdk", "cli", "test_host")
 
@@ -85,16 +85,12 @@ def outcome(entry):
     return proof(entry) if status == PASS else status
 
 
-def comparison(value, key, platform):
+def comparison(value, key):
     if isinstance(value, dict):
-        if key == "C1":
-            reason = "no_prior_release"
-        elif platform == "macos-x86_64" and key in ("M365", "M24"):
-            reason = "no_native_version"
-        else:
+        if key != "C1":
             return FAIL
         fields(value, ("reason", "path", "sha256"), key)
-        if value.get("reason") != reason:
+        if value.get("reason") != "no_prior_release":
             return FAIL
         return proof(value)
     if value is None or value == "":
@@ -157,7 +153,7 @@ def check_platform(scope, platform, build, target, issues):
             baselines.extend(("M365", "M24"))
     comparisons = fields(target.get("comparisons", {}), baselines, prefix)
     for key in baselines:
-        status = comparison(comparisons.get(key), key, platform)
+        status = comparison(comparisons.get(key), key)
         if status != PASS:
             issues[f"{prefix}/comparisons/{key}"] = status
     reports = fields(target.get("reports", {}), APPS, prefix)

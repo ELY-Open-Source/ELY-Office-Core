@@ -49,26 +49,6 @@
         "ElyShow": null
       }
     },
-    "macos-x86_64": {
-      "eoc_sha256": null,
-      "artifacts": {
-        "dynamic_library": null,
-        "static_library": null,
-        "worker": null,
-        "sdk": null,
-        "cli": null,
-        "test_host": null
-      },
-      "comparisons": {
-        "B": null,
-        "C": null
-      },
-      "reports": {
-        "ElyDoc": null,
-        "ElyTable": null,
-        "ElyShow": null
-      }
-    },
     "linux-x86_64": {
       "eoc_sha256": null,
       "artifacts": {

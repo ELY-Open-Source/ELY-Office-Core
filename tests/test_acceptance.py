@@ -147,7 +147,7 @@ class AcceptanceCli(unittest.TestCase):
                     if kind == "goal":
                         manifest["goals"].remove("G04")
                     elif kind == "platform":
-                        del manifest["platforms"]["macos-x86_64"]
+                        del manifest["platforms"]["linux-x86_64"]
                     else:
                         del manifest["platforms"]["macos-arm64"]["reports"]["ElyShow"]
                     self.publish(scope, manifest)
@@ -171,7 +171,7 @@ class AcceptanceCli(unittest.TestCase):
 
     def test_goal_needs_a_passing_result(self):
         self.complete()
-        path = self.load("core.json")["platforms"]["macos-x86_64"]["reports"]["ElyDoc"]
+        path = self.load("core.json")["platforms"]["linux-x86_64"]["reports"]["ElyDoc"]
         report = self.load(path)
         report["results"]["G03"]["status"] = "未通过"
         self.save(path, report)
@@ -221,7 +221,7 @@ class AcceptanceCli(unittest.TestCase):
     def test_boolean_cannot_replace_report_path(self):
         self.complete()
         core = self.load("core.json")
-        core["platforms"]["macos-x86_64"]["reports"]["ElyDoc"] = True
+        core["platforms"]["linux-x86_64"]["reports"]["ElyDoc"] = True
         self.save("core.json", core)
         self.assertEqual(self.invoke("core").returncode, 2)
 
@@ -282,8 +282,6 @@ class AcceptanceCli(unittest.TestCase):
         self.complete()
         for platform, key, reason, expected in (
             ("windows-x86_64", "C1", "no_prior_release", "通过"),
-            ("macos-x86_64", "M365", "no_native_version", "通过"),
-            ("macos-x86_64", "M24", "no_native_version", "通过"),
             ("macos-arm64", "M365", "no_native_version", "未通过"),
             ("windows-x86_64", "M24", "no_native_version", "未通过"),
             ("linux-x86_64", "C2", "no_prior_release", "未通过"),

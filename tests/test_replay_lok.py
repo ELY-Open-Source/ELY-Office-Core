@@ -170,7 +170,7 @@ class HostObligations(unittest.TestCase):
         self.assertIn(MAP, mapping["gaps"].split("|"))
         self.assertEqual(set(mapping["desktop_pending"].split("|")), {
             "trace_feature_to_interface", "windows-x86_64", "macos-arm64",
-            "macos-x86_64", "linux-x86_64", "linux-arm64",
+            "linux-x86_64", "linux-arm64",
         })
 
     def test_local_paint_and_input_share_coordinates(self):

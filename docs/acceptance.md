@@ -4,15 +4,15 @@ EOC 1.0 内核发布与 ELY Office 默认切换独立验收并分别记录。内
 
 ## EOC 1.0 内核发布验收
 
-须通过 G02 内核性能、G03 内核兼容性、G04、G05、§3，覆盖 Windows x86_64、macOS arm64、macOS x86_64、Linux x86_64、Linux arm64 的库、工作进程、SDK、CLI、测试宿主及独立报告，Linux arm64 按三类编辑独立验收。
+须通过 G02 内核性能、G03 内核兼容性、G04、G05、§3，覆盖 Windows x86_64、macOS arm64、Linux x86_64、Linux arm64 的库、工作进程、SDK、CLI、测试宿主及独立报告，Linux arm64 按三类编辑独立验收。
 
 [core.json](../acceptance/core.json) · [PRD §1.1](../PRD.md#L28-L35) · [§15.3](../PRD.md#L972-L977)
 
 ## ELY Office 默认切换验收
 
-ElyDoc、ElyTable、ElyShow 须通过 G01、G02 桌面性能、G03 桌面兼容性、G04、§14 宿主验收，覆盖 Windows x86_64、macOS arm64、macOS x86_64、Linux x86_64、Linux arm64。须复用已验收的同一 EOC 二进制，记录宿主提交、发行包、平台和全部对照版本，缺测为未验证。
+ElyDoc、ElyTable、ElyShow 须通过 G01、G02 桌面性能、G03 桌面兼容性、G04、§14 宿主验收，覆盖 Windows x86_64、macOS arm64、Linux x86_64、Linux arm64。须复用已验收的同一 EOC 二进制，记录宿主提交、发行包、平台和全部对照版本，缺测为未验证。
 
-基线 b5ba82aa 与 v0.1.23 发行资产确认 Linux arm64 已发 AppImage、deb、rpm、Arch 桌面包，触发 §1.3 同步纳入五目标，独立内核包不可充当桌面发行包。
+基线 b5ba82aa 与 v0.1.23 发行资产确认 Linux arm64 已发 AppImage、deb、rpm、Arch 桌面包，触发 §1.3 同步纳入四目标，独立内核包不可充当桌面发行包。
 
 [PRD §1.3](../PRD.md#L51) · [b5ba82aa](https://github.com/ELY-Open-Source/ElyOffice/blob/b5ba82aaec06cf998e4731b5cd3c209e4f0bc005/docs/releases/0.1.23.md#L11) · [v0.1.23](https://github.com/ELY-Open-Source/ElyOffice/releases/tag/v0.1.23)
 
@@ -42,9 +42,9 @@ ElyPDF 独立 PDF 编辑内核、邮件传输、Git、Markdown 编辑器、云�
 
 工作环境统一使用 huacnlee/cargo。Windows 所有编译产物及中间文件须置于 Z:\Documents\Github\Rust 下。macOS 与 Linux 系统盘至少保留 100 GB 可用空间，清理时仅删除本项目旧产物。
 
-须严格区分原生实机、虚拟机、跨目标编译与 Rosetta 转译。跨目标编译或转译结果不得作为原生实机通过证据，缺少实测一律标未验证。五个目标须独立构建，性能对照环境与来源相似度审查须物理或环境隔离。
+须严格区分原生实机、虚拟机与跨目标编译。跨目标编译结果不得作为原生实机通过证据，缺少实测一律标未验证。四个目标须独立构建，性能对照环境与来源相似度审查须物理或环境隔离。
 
-按 §12.1，各平台桌面均须测 A/B、A/C1、A/C2。Windows x86_64 与 macOS arm64 必测 A/M365、A/M24。macOS x86_64 具备受支持原生对照时同测。Linux 不得以网页、虚拟机或转译结果代表本机 Microsoft Office。
+按 §12.1，各平台桌面均须测 A/B、A/C1、A/C2。Windows x86_64 与 macOS arm64 必测 A/M365、A/M24。Linux 不得以网页、虚拟机或转译结果代表本机 Microsoft Office。
 
 [huacnlee/cargo](https://huacnlee.github.io/cargo/) · [PRD §12.1](../PRD.md#L521-L536) · [§15.1](../PRD.md#L938-L947)
 

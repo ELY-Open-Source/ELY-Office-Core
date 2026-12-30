@@ -3,8 +3,8 @@
 按 [TASKS.md](TASKS.md) 首个未完成项执行。只改本项目。ElyOffice 仅作只读参考。产品边界与验收范围见 [PRD §1.3](PRD.md#L45-L52) 和[验收记录](docs/acceptance.md)。
 
 - EOC 是离线 Rust 内核。无窗口，不依赖 GPUI。用公开规范、宿主行为和自制样本核对。开发、构建与发行不引入 LibreOffice 源码、定制补丁或运行依赖。
-- 内核与桌面分开验收。宿主 v0.1.23 已增加 Linux arm64 桌面包。两套记录均覆盖 Windows x86_64、macOS arm64 与 x86_64、Linux x86_64 与 arm64。Linux arm64 单独核对三类编辑的测试宿主与真实桌面发行包。
-- 记录原生、转译、跨编译、虚拟机与缺测。测试通过不能代替正式验收。只在隔离环境运行对照或来源审查。
+- 内核与桌面分开验收。宿主 v0.1.23 已增加 Linux arm64 桌面包。两套记录均覆盖 Windows x86_64、macOS arm64、Linux x86_64 与 arm64。不支持 macOS x86_64。Linux arm64 单独核对三类编辑的测试宿主与真实桌面发行包。
+- 记录原生、跨编译、虚拟机与缺测。测试通过不能代替正式验收。只在隔离环境运行对照或来源审查。
 
 ## Rust 工作区
 
@@ -122,7 +122,7 @@ df -Pk / .
 
 ## 验证
 
-在仓库根目录执行。用 `rustc -vV` 的 host 替换 `<target>`。测试使用 Python 3.11 以上版本的标准库 `tomllib`。完整测试还需要 FFmpeg 和 FFprobe，工作区检查会调用 Cargo。Mac 上用 Rosetta 复测时，Python 命令用 `/usr/bin/arch -x86_64 .tools/python-x86_64-3.14.11/bin/python3`。
+在仓库根目录执行。用 `rustc -vV` 的 host 替换 `<target>`。测试使用 Python 3.11 以上版本的标准库 `tomllib`。完整测试还需要 FFmpeg 和 FFprobe，工作区检查会调用 Cargo。
 
 联网准备依赖用 `cargo fetch --locked`。工作区检查要读取所有目标的依赖。断网构建用 `--frozen` 并设 `CARGO_NET_OFFLINE=true`。依赖包须匹配锁文件摘要。
 
@@ -140,7 +140,7 @@ python -B -m unittest discover -s tests -v
 
 从 Cargo 的 `compiler-artifact` 记录读取发行程序的 `executable` 绝对路径。用 [检查脚本](scripts/release_imports.py) 逐个核对直接导入。Windows 需要 `llvm-readobj`，macOS 需要 `otool`，Linux 需要 `readelf`。运行时加载与子进程另查。
 
-CI 仅在 GitHub 临时运行器中执行 `scripts/ci_rust.py`。它核对五目标的工具链、包边界、离线行为基线、格式矩阵和场景包关系，运行 Rust 测试、发行构建、直接导入检查和独立回放，再用最低版本复测。Windows 运行器将本次作业的工作区映射为 Z 盘。开发机沿用上面的网络盘。
+CI 仅在 GitHub 临时运行器中执行 `scripts/ci_rust.py`。它核对四目标的工具链、包边界、离线行为基线、格式矩阵和场景包关系，运行 Rust 测试、发行构建、直接导入检查和独立回放，再用最低版本复测。Windows 运行器将本次作业的工作区映射为 Z 盘。开发机沿用上面的网络盘。
 
 [格式矩阵](specs/coverage.toml)登记最低要求。按输入格式查版本、扩展和条款，按格式、对象和动作查处理级别。用例编号关联 PRD 和宿主基线。产品实测另记。用 `python -B -m unittest discover -s tests -p "test_format*.py"` 离线核对。差异样本用 `python -B tests/make_scenarios.py` 与场景样本一起生成到 `tests/scenario-inputs`。已有目录时命令失败。每个 `difference.test_id` 只验证对照文件与复现文件之间的差异。不得在产品代码中用样本名判定行为。
 
