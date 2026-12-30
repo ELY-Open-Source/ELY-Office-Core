@@ -13,10 +13,20 @@ impl Engine<'_> {
     pub(super) fn special(&mut self, name: &str, args: Vec<Operand>) -> Result<Operand> {
         match name {
             "NPV" | "IRR" | "XIRR" | "XNPV" => self.cash_flows(name, args),
-            "PMT" | "DATE" | "DATEDIF" | "EDATE" | "CONVERT" | "DELTA" | "GESTEP" | "HEX2DEC"
-            | "DEC2HEX" => self.map_scalars(args, |values| {
-                evaluate(name, values).unwrap_or_else(|err| err)
-            }),
+            "DATE" | "DATEDIF" | "EDATE" => {
+                let Some(calendar) =
+                    calendar::Calendar::new(self.model.calculation_settings().date_system)
+                else {
+                    return Ok(Operand::error("#NUM!"));
+                };
+                self.map_scalars(args, |values| {
+                    calendar.calculate(name, values).unwrap_or_else(|err| err)
+                })
+            }
+            "PMT" | "CONVERT" | "DELTA" | "GESTEP" | "HEX2DEC" | "DEC2HEX" => self
+                .map_scalars(args, |values| {
+                    evaluate(name, values).unwrap_or_else(|err| err)
+                }),
             _ => Err(EvalError::Unsupported(name.into())),
         }
     }
@@ -28,7 +38,6 @@ fn evaluate(name: &str, args: &[Value]) -> Scalar<Value> {
     }
     match name {
         "PMT" => finance::payment(args),
-        "DATE" | "EDATE" | "DATEDIF" => calendar::calculate(name, args),
         "CONVERT" => units::convert(args),
         "DELTA" | "GESTEP" => {
             let left = numeric(&args[0])?;

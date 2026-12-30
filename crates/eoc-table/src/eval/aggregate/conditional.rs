@@ -4,6 +4,7 @@ use super::range::{Series, same, size};
 use super::{
     Accumulator, Engine, EvalError, Function, Grid, Operand, Result, Shape, Value, scalar,
 };
+use crate::format::DateSystem;
 use crate::formula::Binary;
 use crate::organize::wildcard;
 
@@ -15,7 +16,7 @@ pub(super) struct Criterion {
 }
 
 impl Criterion {
-    pub(super) fn parse(value: &Value, database: bool) -> scalar::Scalar<Self> {
+    pub(super) fn parse(value: &Value, database: bool, system: DateSystem) -> scalar::Scalar<Self> {
         use Binary::*;
         let mut op = Equal;
         let mut pattern = false;
@@ -43,7 +44,7 @@ impl Criterion {
                     Value::Boolean(text.eq_ignore_ascii_case("TRUE"))
                 } else if let Ok(n) = scalar::parse(text) {
                     Value::Number(n)
-                } else if let Some(day) = super::super::special::parse_date(text) {
+                } else if let Some(day) = super::super::special::parse_date(text, system) {
                     Value::Number(day as f64)
                 } else {
                     pattern = matches!(op, Equal | NotEqual) && text.contains(['*', '?', '~']);
@@ -83,14 +84,17 @@ impl Criterion {
         let unequal = self.op == Binary::NotEqual;
         let equality = matches!(self.op, Binary::Equal | Binary::NotEqual);
         Ok(match (actual, &self.expected) {
-            (Number(n), Number(target)) => self.compare(n.total_cmp(target)),
+            (Number(n), Number(target)) => self.compare(scalar::compare_numbers(*n, *target)),
             (Boolean(b), Boolean(target)) => self.compare(b.cmp(target)),
-            (Blank, Number(target)) if numeric_blanks => self.compare(0.0_f64.total_cmp(target)),
+            (Blank, Number(target)) if numeric_blanks => {
+                self.compare(scalar::compare_numbers(0.0, *target))
+            }
             (Boolean(b), Number(target)) if numeric_blanks => {
-                self.compare(f64::from(u8::from(*b)).total_cmp(target))
+                self.compare(scalar::compare_numbers(f64::from(u8::from(*b)), *target))
             }
             (Text(s), Number(target)) if equality => {
-                scalar::parse(s).is_ok_and(|n| n == *target) != unequal
+                scalar::parse(s).is_ok_and(|n| scalar::compare_numbers(n, *target).is_eq())
+                    != unequal
             }
             (Blank, Text(target)) if target.is_empty() => self.compare(Ordering::Equal),
             (Error(s), Text(target)) if equality => s.eq_ignore_ascii_case(target) != unequal,
@@ -136,7 +140,11 @@ impl Conditional {
             let Some(value) = values.get(row, column) else {
                 return Ok(scalar::error("#N/A"));
             };
-            match Criterion::parse(value, false) {
+            match Criterion::parse(
+                value,
+                false,
+                engine.model.calculation_settings().date_system,
+            ) {
                 Ok(test) => tests.push((*index, test)),
                 Err(error) => return Ok(error),
             }

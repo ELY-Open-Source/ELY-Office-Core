@@ -143,12 +143,16 @@ pub(super) fn shared_value(
     Ok(text.clone())
 }
 
+pub(super) fn kind<'a>(cell: Node<'a, '_>) -> &'a str {
+    xml::unqualified(cell, "t").map_or("n", |attr| attr.value())
+}
+
 pub(super) fn cell_text(
     cell: Node<'_, '_>,
     shared: &mut impl FnMut(usize, usize) -> Result<String>,
     remaining: usize,
 ) -> Result<String> {
-    let kind = cell.attribute("t").unwrap_or("n");
+    let kind = kind(cell);
     let v = child(cell, "v")?;
     let inline = child(cell, "is")?;
     if kind == "inlineStr" {
@@ -195,8 +199,8 @@ pub(super) fn record_fonts(
         model.record_cell_font(at, bytes, family)?;
         Ok(())
     };
-    let item = match cell.attribute("t") {
-        Some("s") => child(cell, "v")?
+    let item = match kind(cell) {
+        "s" => child(cell, "v")?
             .map(|node| {
                 shared
                     .get(index(node)?)
@@ -204,7 +208,7 @@ pub(super) fn record_fonts(
                     .ok_or(Error::InvalidPackage)
             })
             .transpose()?,
-        Some("inlineStr") => child(cell, "is")?,
+        "inlineStr" => child(cell, "is")?,
         _ => None,
     };
     if let Some(item) = item
@@ -243,7 +247,7 @@ pub(super) fn record_fonts(
     Ok(())
 }
 
-pub(super) fn plain_value(node: Node<'_, '_>) -> bool {
+pub(crate) fn plain_value(node: Node<'_, '_>) -> bool {
     node.attributes().all(|attr| {
         attr.namespace() == Some("http://www.w3.org/XML/1998/namespace") && attr.name() == "space"
     }) && node.first_element_child().is_none()
@@ -301,7 +305,7 @@ pub(super) fn editable_value<'a, 'i>(
         if !plain_value(v) {
             return Err(Error::Unrepresentable);
         }
-        if cell.attribute("t") == Some("s")
+        if kind(cell) == "s"
             && !plain_item(shared.get(index(v)?).ok_or(Error::InvalidPackage)?.item)
         {
             return Err(Error::Unrepresentable);

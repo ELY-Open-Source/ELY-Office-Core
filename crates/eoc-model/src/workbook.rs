@@ -40,8 +40,9 @@ pub struct DefinedName {
     pub formula: String,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Workbook {
+    pub(super) settings: crate::CalculationSettings,
     sheets: OrdMap<ObjectId, Worksheet>,
     pub(super) locked: OrdMap<ObjectId, Vec<Diagnostic>>,
     assigned: perennial::OrdSet<ObjectId>,
@@ -53,6 +54,11 @@ pub(super) struct Workbook {
 
 impl Workbook {
     pub(crate) fn append(&mut self, other: &Self) -> Result<(), ModelError> {
+        if self.sheets.is_empty() {
+            self.settings = other.settings;
+        } else if !other.sheets.is_empty() && self.settings != other.settings {
+            return Err(ModelError::InvalidCalculationSettings);
+        }
         for (id, sheet) in &other.sheets {
             self.set(*id, sheet.clone())?;
         }

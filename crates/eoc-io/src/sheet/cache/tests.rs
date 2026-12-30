@@ -163,7 +163,11 @@ fn missing_unknown_empty_and_invalid_values_are_distinct() -> Result<()> {
         ("<c><v>1</v></c>", None),
         ("<c><f>1</f></c>", None),
         ("<c><f>1</f><v/></c>", None),
-        ("<c t='d'><f>1</f><v>2026-12-29</v></c>", None),
+        (
+            "<c t='d'><f>1</f><v>2026-12-29</v></c>",
+            Some(Number(46_385.0)),
+        ),
+        ("<c t='d'><f>1</f><v/></c>", None),
         ("<c t='e'><v>#N/A</v></c>", None),
         ("<c t='e'><f>1</f><v/></c>", None),
         ("<c t='e'><f>1</f><v>#UNKNOWN!</v></c>", None),
@@ -177,18 +181,22 @@ fn missing_unknown_empty_and_invalid_values_are_distinct() -> Result<()> {
         ("<c t='b'><f>1</f><v>0</v></c>", Some(Boolean(false))),
         ("<c><f>1</f><v>-2.5E-1</v></c>", Some(Number(-0.25))),
     ] {
-        assert_eq!(cached(xml::parse(xml)?.root_element())?, expected);
+        assert_eq!(
+            cached(xml::parse(xml)?.root_element(), Default::default())?,
+            expected
+        );
     }
     for xml in [
         "<c><f>1</f><v>NaN</v></c>",
         "<c><f>1</f><v>1E309</v></c>",
         "<c t='b'><f>1</f><v>2</v></c>",
+        "<c t='d'><f>1</f><v>1900-02-29</v></c>",
         "<c><f>1</f><v>1</v><v>2</v></c>",
         "<c><f>1</f><v><t/></v></c>",
         "<c t='str'><f>1</f><v>_xD800_</v></c>",
     ] {
         assert_eq!(
-            cached(xml::parse(xml)?.root_element()),
+            cached(xml::parse(xml)?.root_element(), Default::default()),
             Err(Error::InvalidXml)
         );
     }

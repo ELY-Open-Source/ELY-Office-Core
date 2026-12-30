@@ -74,13 +74,7 @@ impl Number {
         })
     }
 
-    pub fn write(
-        &self,
-        tokens: &[Token],
-        value: f64,
-        locale: Locale,
-        out: &mut Formatted,
-    ) -> Result<()> {
+    fn rounded(&self, tokens: &[Token], value: f64) -> Result<(Decimal, Option<i32>)> {
         let mut number = Decimal::new(value, self.shift)?;
         let exponent = if self.exponent == tokens.len() {
             number.fixed(self.places);
@@ -88,6 +82,22 @@ impl Number {
         } else {
             Some(number.scientific(self.width, self.places))
         };
+        Ok((number, exponent))
+    }
+
+    pub fn stored(&self, tokens: &[Token], value: f64) -> Result<f64> {
+        let (number, exponent) = self.rounded(tokens, value)?;
+        number.value(exponent.unwrap_or(0) - self.shift, value)
+    }
+
+    pub fn write(
+        &self,
+        tokens: &[Token],
+        value: f64,
+        locale: Locale,
+        out: &mut Formatted,
+    ) -> Result<()> {
+        let (number, exponent) = self.rounded(tokens, value)?;
         let (whole, fraction) = number.parts();
         integer(&tokens[..self.point], &whole, self.grouping, locale, out)?;
         if self.point < self.exponent {

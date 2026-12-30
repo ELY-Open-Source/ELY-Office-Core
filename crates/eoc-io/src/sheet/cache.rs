@@ -1,15 +1,14 @@
 use std::collections::BTreeMap;
 
-use eoc_model::{CalculatedValue, ObjectId, Snapshot};
+use eoc_model::{CalculatedValue, DateSystem, ObjectId, Snapshot};
 use roxmltree::Node;
 
-use super::{cells, child, children, constraints::flag, root, rows, strings, update, worksheets};
+use super::{cells, child, children, root, rows, strings, update, worksheets};
 use crate::opc::Opc;
 use crate::xml::{self, Edits};
 use crate::{Error, MAX_EXPANDED_BYTES, Parts, Result};
 
 const SPACE: (&str, &str) = ("http://www.w3.org/XML/1998/namespace", "space");
-const RECALCULATE: &str = "fullCalcOnLoad";
 
 type Updates<'a> = BTreeMap<(u32, u32), &'a CalculatedValue>;
 
@@ -27,20 +26,18 @@ pub(crate) fn ordinary(cell: Node<'_, '_>) -> Result<bool> {
     if child(cell, "is")?.is_some() {
         return Err(Error::InvalidXml);
     }
-    Ok(
-        matches!(cell.attribute("t"), None | Some("n" | "b" | "str" | "e"))
-            && !cell.has_attribute("cm")
-            && !cell.has_attribute("vm")
-            && f.parent() == Some(cell)
-            && matches!(f.attribute("t"), None | Some("normal"))
-            && f.attributes()
-                .all(|a| a.namespace().is_none() && matches!(a.name(), "t" | "ca"))
-            && f.children().all(|n| n.is_text())
-            && f.text().is_some_and(|text| !text.trim().is_empty()),
-    )
+    Ok(matches!(strings::kind(cell), "n" | "b" | "str" | "e" | "d")
+        && !cell.has_attribute("cm")
+        && !cell.has_attribute("vm")
+        && f.parent() == Some(cell)
+        && matches!(f.attribute("t"), None | Some("normal"))
+        && f.attributes()
+            .all(|a| a.namespace().is_none() && matches!(a.name(), "t" | "ca"))
+        && f.children().all(|n| n.is_text())
+        && f.text().is_some_and(|text| !text.trim().is_empty()))
 }
 
-pub(crate) fn cached(cell: Node<'_, '_>) -> Result<Option<CalculatedValue>> {
+pub(crate) fn cached(cell: Node<'_, '_>, system: DateSystem) -> Result<Option<CalculatedValue>> {
     if !ordinary(cell)? {
         return Ok(None);
     }
@@ -48,9 +45,10 @@ pub(crate) fn cached(cell: Node<'_, '_>) -> Result<Option<CalculatedValue>> {
         return Ok(None);
     };
     let text = strings::value(value)?;
-    let result = match cell.attribute("t").unwrap_or("n") {
-        "n" if text.is_empty() => return Ok(None),
+    let result = match strings::kind(cell) {
+        "n" | "d" if text.is_empty() => return Ok(None),
         "n" => CalculatedValue::Number(crate::xml::finite_number(&text)?),
+        "d" => CalculatedValue::Number(super::iso::date(&text, system)?),
         "b" => CalculatedValue::Boolean(match text.trim() {
             "0" => false,
             "1" => true,
@@ -63,18 +61,9 @@ pub(crate) fn cached(cell: Node<'_, '_>) -> Result<Option<CalculatedValue>> {
     Ok(Some(result))
 }
 
-fn full_calc(properties: Option<Node<'_, '_>>) -> Result<bool> {
-    match properties {
-        Some(node) => Ok(flag(node, RECALCULATE)?.unwrap_or(false)),
-        None => Ok(false),
-    }
-}
-
-pub(crate) fn recalculate_on_load(parts: &Parts) -> Result<bool> {
-    let book = Opc::open(parts)?;
-    let main = xml::parse(book.xml(book.main)?)?;
-    let workbook = root(&main, book.class.sheet(), "workbook")?;
-    full_calc(child(workbook, "calcPr")?)
+#[cfg(test)]
+fn recalculate_on_load(parts: &Parts) -> Result<bool> {
+    Ok(super::settings::read(&Opc::open(parts)?)?.full_calc_on_load)
 }
 
 fn apply(out: &mut Parts, path: &str, source: &str, edits: Edits) -> Result<()> {
@@ -90,49 +79,12 @@ fn apply(out: &mut Parts, path: &str, source: &str, edits: Edits) -> Result<()> 
     out.set(path, updated)
 }
 
-fn set_recalculation(
-    out: &mut Parts,
-    path: &str,
-    workbook: Node<'_, '_>,
-    enabled: bool,
-) -> Result<()> {
-    let properties = child(workbook, "calcPr")?;
-    if full_calc(properties)? == enabled {
-        return Ok(());
-    }
-    let mut edits = Edits::default();
-    let value = u8::from(enabled);
-    if let Some(node) = properties {
-        if let Some(attr) = node.attribute_node(RECALCULATE) {
-            edits.replace(attr.range_value(), value.to_string());
-        } else {
-            update::insert_attr(&mut edits, node, format!(r#" {RECALCULATE}="{value}""#))?;
-        }
-    } else {
-        let ns = workbook.tag_name().namespace().ok_or(Error::InvalidXml)?;
-        let mut anchor = child(workbook, "sheets")?.ok_or(Error::InvalidXml)?;
-        for name in ["functionGroups", "externalReferences", "definedNames"] {
-            if let Some(node) = child(workbook, name)? {
-                anchor = node;
-            }
-        }
-        if anchor.parent() != Some(workbook) {
-            return Err(Error::Unrepresentable);
-        }
-        let at = anchor.range().end;
-        edits.replace(
-            at..at,
-            format!(r#"<calcPr xmlns="{ns}" {RECALCULATE}="{value}"/>"#),
-        );
-    }
-    apply(out, path, workbook.document().input_text(), edits)
-}
-
 fn set_cache(
     edits: &mut Edits,
     cell: Node<'_, '_>,
     result: &CalculatedValue,
     remaining: &mut usize,
+    system: DateSystem,
 ) -> Result<()> {
     if !ordinary(cell)? {
         return Err(Error::Unrepresentable);
@@ -144,10 +96,13 @@ fn set_cache(
     {
         return Err(Error::Unrepresentable);
     }
-    if cached(cell)?.as_ref() == Some(result) {
+    if cached(cell, system)?.as_ref() == Some(result) {
         return Ok(());
     }
     let (kind, text, preserve) = match result {
+        CalculatedValue::Number(n) if strings::kind(cell) == "d" => {
+            ("d", super::iso::write(*n, system)?, false)
+        }
         CalculatedValue::Number(n) if n.is_finite() => ("n", n.to_string(), false),
         CalculatedValue::Boolean(b) => ("b", u8::from(*b).to_string(), false),
         CalculatedValue::Text(s) => ("str", strings::encode(s)?, s.trim() != s),
@@ -157,8 +112,8 @@ fn set_cache(
         }
     };
     *remaining = remaining.checked_sub(text.len()).ok_or(Error::Limit)?;
-    if cell.attribute("t").unwrap_or("n") != kind {
-        if let Some(attr) = cell.attribute_node("t") {
+    if strings::kind(cell) != kind {
+        if let Some(attr) = xml::unqualified(cell, "t") {
             edits.replace(attr.range_value(), kind.to_owned());
         } else {
             update::insert_attr(edits, cell, format!(r#" t="{kind}""#))?;
@@ -193,6 +148,7 @@ fn set_sheet(
     ns: &str,
     updates: &Updates<'_>,
     remaining: &mut usize,
+    system: DateSystem,
 ) -> Result<()> {
     let doc = xml::parse(source)?;
     let sheet = root(&doc, ns, "worksheet")?;
@@ -216,7 +172,7 @@ fn set_sheet(
                 update::check_range(updates, range, false)?;
             }
             if let Some(value) = updates.get(&(r, c)) {
-                set_cache(&mut edits, cell, value, remaining)?;
+                set_cache(&mut edits, cell, value, remaining, system)?;
                 matched += 1;
             }
         }
@@ -267,13 +223,15 @@ pub(crate) fn write(
         return Ok(());
     }
     let book = Opc::open(parts)?;
-    let (main, paths) = worksheets(&book)?;
+    let (_, paths) = worksheets(&book)?;
     if paths.len() != order.len() {
         return Err(Error::Unrepresentable);
     }
     let mut out = parts.clone();
     if let Some(enabled) = recalculate {
-        set_recalculation(&mut out, book.main, main.root_element(), enabled)?;
+        let mut settings = super::settings::read(&book)?;
+        settings.full_calc_on_load = enabled;
+        super::settings::write(&mut out, settings)?;
     }
     let mut remaining = MAX_EXPANDED_BYTES;
     for (path, id) in paths.iter().zip(order) {
@@ -285,6 +243,7 @@ pub(crate) fn write(
                 book.class.sheet(),
                 &changes,
                 &mut remaining,
+                snapshot.model().calculation_settings().date_system,
             )?;
         }
     }

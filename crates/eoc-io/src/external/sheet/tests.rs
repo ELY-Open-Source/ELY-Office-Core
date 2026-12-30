@@ -188,6 +188,51 @@ fn preserve_string_whitespace_and_validate_calendar_dates() -> Result<()> {
 }
 
 #[test]
+fn refreshing_the_same_external_date_uses_the_unsaved_workbook_epoch() -> Result<()> {
+    let body = r#"<externalBook r:id="source"><sheetNames><sheetName val="Rates"/></sheetNames></externalBook>"#;
+    for class in [Strict, Transitional] {
+        let original = package(class, &[body])?;
+        let (file, doc) = Package::open(&original.encode()?)?;
+        let initial = doc.snapshot()?;
+        let link = file.external_links(&initial)?[0].id;
+        let grant = file.authorize_external(&doc, link)?;
+        let values = data(
+            class,
+            r#"<cell r="A1" t="d"><v>1904-01-02T12:00:00Z</v></cell>"#,
+        );
+        let before = grant.update(initial.version(), values.as_bytes())?;
+        let linked_value = |snapshot: &eoc_model::Snapshot| {
+            snapshot.linked_sheets("1").unwrap()[0]
+                .values
+                .as_ref()
+                .unwrap()
+                .value(0, 0)
+        };
+        assert_eq!(linked_value(&before), CellValue::Number(1463.5));
+        let mut settings = before.model().calculation_settings();
+        settings.date_system = eoc_model::DateSystem::Excel1904;
+        let changed = doc.edit(before.version(), |tx| tx.set_calculation_settings(settings))?;
+        assert!(changed.linked_sheets("1").is_none());
+        assert_eq!(
+            file.external_links(&changed)?[0].cache,
+            Some(values.as_bytes())
+        );
+        let refreshed = grant.update(changed.version(), values.as_bytes())?;
+        assert_eq!(linked_value(&refreshed), CellValue::Number(1.5));
+        assert_eq!(linked_value(&before), CellValue::Number(1463.5));
+        let (copy, reopened) = Package::open(&file.encode(&refreshed)?)?;
+        let saved = reopened.snapshot()?;
+        assert!(saved.linked_sheets("1").is_none());
+        let cached = copy.external_links(&saved)?;
+        assert_eq!(cached[0].cache, Some(values.as_bytes()));
+        let authorized = copy.authorize_external(&reopened, cached[0].id)?;
+        let updated = authorized.update(saved.version(), values.as_bytes())?;
+        assert_eq!(linked_value(&updated), CellValue::Number(1.5));
+    }
+    Ok(())
+}
+
+#[test]
 fn orphaned_links_inactive_references_dde_and_ole_never_become_workbooks() -> Result<()> {
     let mut parts = package(
         Strict,

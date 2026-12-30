@@ -150,16 +150,22 @@ impl Engine<'_> {
             if amounts.len() != times.len() || times.is_empty() {
                 return Ok(Operand::error("#NUM!"));
             }
-            let start = times[0].trunc();
+            let Some(calendar) =
+                calendar::Calendar::new(self.model.calculation_settings().date_system)
+            else {
+                return Ok(Operand::error("#VALUE!"));
+            };
+            let Some(start) = calendar.day(times[0]) else {
+                return Ok(Operand::error("#VALUE!"));
+            };
             for t in &mut times {
-                let day = match calendar::payment_date(*t) {
-                    Ok(day) => day as f64,
-                    Err(err) => return Ok(Operand::Scalar(err)),
+                let Some(day) = calendar.day(*t) else {
+                    return Ok(Operand::error("#VALUE!"));
                 };
                 if day < start {
                     return Ok(Operand::error("#NUM!"));
                 }
-                *t = (day - start) / 365.0;
+                *t = (day - start) as f64 / 365.0;
             }
         }
         if kind != Series::Npv

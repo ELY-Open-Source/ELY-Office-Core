@@ -519,3 +519,47 @@ fn long_flat_expressions_name_chains_and_cycles_use_bounded_work_stacks() {
         [Error("#NAME?".into())]
     );
 }
+
+#[test]
+fn cancellation_only_applies_at_the_outer_addition_or_subtraction() {
+    let (model, at) = book();
+    for (formula, expected) in [
+        ("=1.333+1.225-1.333-1.225", 0.0),
+        ("=1+2^-52-1", 0.0),
+        ("=1+2^-50-1", 0.0),
+        ("=1+2^-49-1", 2f64.powi(-49)),
+        ("=(1+2^-52-1)", f64::EPSILON),
+        ("=1+2^-52-1+0", f64::EPSILON),
+        ("=LET(xx,1+2^-52-1,xx)", f64::EPSILON),
+        ("=LAMBDA(xx,xx-1)(1+2^-52)", 0.0),
+        ("=3300+5E-13", 3300.0 + 5E-13),
+        ("=(43.1-43.2)+1", (43.1 - 43.2) + 1.0),
+        ("=1E-300*1E-10", 0.0),
+        ("=-0", 0.0),
+    ] {
+        let output = run(&model, at, formula).unwrap();
+        let [Number(n)] = output.values.as_slice() else {
+            panic!("{formula}: {output:?}")
+        };
+        assert_eq!(n.to_bits(), expected.to_bits(), "{formula}");
+    }
+}
+
+#[test]
+fn comparison_uses_significant_digits_without_zeroing_intermediate_results() {
+    let (model, at) = book();
+    for (formula, expected) in [
+        ("=1+2^-52-1=0", false),
+        ("=(3300+5E-13)=3300", true),
+        ("=IF(3300+5E-13=3300,TRUE,FALSE)", true),
+        ("=-3300-5E-13=-3300", true),
+        ("=1E-300=0", false),
+        ("=1+2^-46>1", true),
+    ] {
+        assert_eq!(
+            run(&model, at, formula).unwrap().values,
+            [Boolean(expected)],
+            "{formula}"
+        );
+    }
+}

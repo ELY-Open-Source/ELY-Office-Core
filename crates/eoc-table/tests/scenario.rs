@@ -103,7 +103,7 @@ fn automatic_exclusion_keeps_the_table_and_its_users_pending_until_manual_recalc
     let base = doc.snapshot().unwrap();
     let mut calc = Calculator::default();
     calc.register_table(&base, spec).unwrap();
-    calc.mode = Mode::AutomaticExceptTables;
+    calc.mode_override = Some(Mode::AutomaticExceptTables);
     let excluded = run(&mut calc, &doc, Command::Edit, 1.);
     assert!(!excluded.evaluated.contains(&anchor));
     for pending in [anchor, at(0, 7)] {
@@ -169,7 +169,7 @@ fn automatic_exclusion_keeps_the_table_and_its_users_pending_until_manual_recalc
         table(restored.model(), id).unwrap().value(1, 4),
         CellValue::Number(4.)
     );
-    calc.mode = Mode::Automatic;
+    calc.mode_override = Some(Mode::Automatic);
     let rebuilt = run(&mut calc, &doc, Command::Rebuild, 5.);
     assert!(rebuilt.rebuilt);
     number(&rebuilt.snapshot, anchor, 150.);
@@ -272,7 +272,7 @@ fn manual_row_trials_follow_dynamic_references_and_range_does_not_refresh_unrela
     };
     let mut calc = Calculator::default();
     calc.register_table(&start, spec).unwrap();
-    calc.mode = Mode::Manual;
+    calc.mode_override = Some(Mode::Manual);
     let edit = run(&mut calc, &doc, Command::Edit, 1.);
     assert!(edit.evaluated.is_empty());
     let full = run(&mut calc, &doc, Command::Full, 2.);
@@ -419,7 +419,7 @@ fn requesting_only_the_bottom_right_value_refreshes_the_table_without_refreshing
     let anchor = at(2, 4);
     let mut calc = Calculator::default();
     calc.register_table(&start, spec).unwrap();
-    calc.mode = Mode::AutomaticExceptTables;
+    calc.mode_override = Some(Mode::AutomaticExceptTables);
     let skipped = run(&mut calc, &doc, Command::Edit, 1.);
     for pending in [anchor, at(0, 8), at(0, 9)] {
         assert!(calc.pending().contains(&pending));

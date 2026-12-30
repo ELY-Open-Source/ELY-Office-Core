@@ -31,7 +31,7 @@ impl Round<'_> {
                 }
                 Err(EvalError::Pending(next))
                     if self.command == Command::Edit
-                        && engine.mode == Mode::AutomaticExceptTables
+                        && engine.mode(self.base) == Mode::AutomaticExceptTables
                         && engine.tables.contains(&next) =>
                 {
                     return Ok(());
@@ -114,7 +114,11 @@ impl Round<'_> {
             change: None,
             estimates: BTreeMap::new(),
         };
-        let Some(iteration) = engine.iteration else {
+        let settings = self.base.model().calculation_settings();
+        let Some(iteration) = engine.iteration.or(settings.iterate.then_some(Iteration {
+            max_iterations: settings.iterate_count,
+            max_change: settings.iterate_delta,
+        })) else {
             return Ok(Step::Stopped(cycle));
         };
         cycle.estimates = group

@@ -3,7 +3,7 @@
 pub mod calculation;
 pub mod edit;
 pub mod eval;
-pub mod format;
+pub use eoc_model::format;
 pub mod formula;
 pub mod grid;
 pub mod organize;

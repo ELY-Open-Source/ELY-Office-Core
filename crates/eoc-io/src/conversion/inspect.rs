@@ -219,6 +219,24 @@ fn workbook(
             a.namespace().is_none() && a.name() == "conformance"
         }),
         ("workbook", "sheets" | "bookViews" | "definedNames") => part.plain(node),
+        ("workbook", "workbookPr") if xml::selected(node) => {
+            part.container(node, |a| a.namespace().is_none() && a.name() == "date1904")
+        }
+        ("workbook", "calcPr") if xml::selected(node) => part.container(node, |a| {
+            a.namespace().is_none()
+                && matches!(
+                    a.name(),
+                    "calcId"
+                        | "calcMode"
+                        | "calcOnSave"
+                        | "fullCalcOnLoad"
+                        | "forceFullCalc"
+                        | "iterate"
+                        | "iterateCount"
+                        | "iterateDelta"
+                        | "fullPrecision"
+                )
+        }),
         ("bookViews", "workbookView") => part.container(node, |a| {
             a.namespace().is_none()
                 && matches!(a.name(), "activeTab" | "firstSheet")
@@ -858,6 +876,29 @@ fn odf_table(
         (Some(STYLE), "style" | "default-style", "table-properties") => part.container(node, |a| {
             a.namespace() == Some(TABLE) && a.name() == "display"
         }),
+        (Some(TABLE), "spreadsheet", "calculation-settings")
+            if node
+                .parent_element()
+                .is_some_and(|p| p.has_tag_name((OFFICE, "spreadsheet"))) =>
+        {
+            part.container(node, |a| {
+                a.namespace() == Some(TABLE) && a.name() == "precision-as-shown"
+            })
+        }
+        (Some(TABLE), "calculation-settings", "null-date" | "iteration")
+            if node
+                .parent_element()
+                .is_some_and(|p| p.has_tag_name((TABLE, "calculation-settings"))) =>
+        {
+            part.container(node, |a| {
+                a.namespace() == Some(TABLE)
+                    && matches!(
+                        (tag.name(), a.name()),
+                        ("null-date", "date-value" | "value-type")
+                            | ("iteration", "status" | "steps" | "maximum-difference")
+                    )
+            })
+        }
         (Some(TABLE), "spreadsheet", "table") => part.container(node, |a| {
             a.namespace() == Some(TABLE) && matches!(a.name(), "name" | "display" | "style-name")
         }),

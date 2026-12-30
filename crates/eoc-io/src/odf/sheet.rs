@@ -1,5 +1,6 @@
 pub(crate) mod cache;
 pub(crate) mod convert;
+pub(crate) mod settings;
 pub(crate) use merges::complete as complete_merges;
 use std::collections::BTreeMap;
 use std::ops::Range;

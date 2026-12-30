@@ -158,7 +158,7 @@ fn pending_results_never_replace_native_caches_as_current_values() -> Result<()>
         let changed = doc.edit(recalculated.version(), |tx| {
             edit::set_value(tx, address(sheet, 0), CellValue::Number(5.0))
         })?;
-        calc.mode = Mode::Manual;
+        calc.mode_override = Some(Mode::Manual);
         let pending = calculate(&mut calc, doc, &changed, Command::Edit);
         assert_eq!(pending.confirmed_result(address(sheet, 1)), None);
         assert!(pending.pending_formulas().any(|at| at == address(sheet, 1)));

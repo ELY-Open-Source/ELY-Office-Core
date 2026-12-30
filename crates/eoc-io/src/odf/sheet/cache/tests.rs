@@ -116,6 +116,70 @@ fn typed_results_patch_only_formula_caches_and_repeat_without_changes() -> Resul
 }
 
 #[test]
+fn native_formula_dates_use_the_current_epoch_and_drop_stale_results() -> Result<()> {
+    let rows = r#"<t:table-row>
+        <t:table-cell o:value-type="date" o:date-value="1904-02-28T06:00:00"/>
+        <t:table-cell t:formula="q:=[.A1]+1" u:key="7" o:value-type="date" o:date-value="1904-02-29T06:00:00"><p:p p:style-name="EOC">1904-02-29T06:00:00</p:p></t:table-cell>
+        </t:table-row>"#;
+    let epoch = r#"<table:calculation-settings><table:null-date table:date-value="1904-01-01"/></table:calculation-settings>"#;
+    for version in [
+        OdfVersion::V1_2,
+        OdfVersion::V1_3,
+        OdfVersion::V1_4,
+        OdfVersion::V1_4Extended,
+    ] {
+        let parts = book(version, &format!("{epoch}{}", tab("Sheet1", rows)))?;
+        let (package, doc) = Package::open(&parts.encode()?)?;
+        let before = doc.snapshot()?;
+        let at = CellAddress {
+            table: before.model().order()[0],
+            row: 0,
+            column: 1,
+        };
+        assert_eq!(before.model().formula_cache(at), Some(&Number(59.25)));
+        assert_eq!(before.confirmed_result(at), None);
+        let edited = doc.edit(before.version(), |tx| {
+            eoc_table::edit::set_value(
+                tx,
+                CellAddress { column: 0, ..at },
+                eoc_model::CellValue::Number(59.25),
+            )?;
+            tx.set_calculation_settings(eoc_model::CalculationSettings {
+                date_system: DateSystem::ODF,
+                ..before.model().calculation_settings()
+            })
+        })?;
+        let dirty = Parts::read(&package.encode(&edited)?)?;
+        let source = xml::parse(dirty.text(CONTENT)?)?;
+        let formula = source
+            .descendants()
+            .find(|n| n.has_attribute((TABLE, "formula")))
+            .unwrap();
+        assert_eq!(formula.attribute((TABLE, "formula")), Some("q:=[.A1]+1"));
+        assert!(!formula.has_attribute((OFFICE, "date-value")));
+        assert!(!formula.has_attribute((OFFICE, "value-type")));
+        assert_eq!(formula.first_element_child().unwrap().text(), None);
+
+        let calculated = publish(&doc, [(0, 0, 1, Number(60.25))])?;
+        let (saved, reopened) = Package::open(&package.encode(&calculated)?)?;
+        let output = saved.parts.text(CONTENT)?;
+        assert!(output.contains(r#"o:date-value="1900-02-27T06:00:00""#));
+        assert!(output.contains(r#"t:formula="q:=[.A1]+1" u:key="7" o:value-type="date" o:date-value="1900-02-28T06:00:00""#));
+        assert!(output.contains(r#"<p:p p:style-name="EOC">1900-02-28T06:00:00</p:p>"#));
+        let state = reopened.snapshot()?;
+        let at = CellAddress {
+            table: state.model().order()[0],
+            ..at
+        };
+        assert_eq!(state.model().formula_cache(at), Some(&Number(60.25)));
+        assert_eq!(state.confirmed_result(at), None);
+        let same = publish(&reopened, [(0, 0, 1, Number(60.25))])?;
+        assert_eq!(Parts::read(&saved.encode(&same)?)?.text(CONTENT)?, output);
+    }
+    Ok(())
+}
+
+#[test]
 fn ordinary_values_and_unrepresentable_results_never_replace_any_part() -> Result<()> {
     let first = r#"<t:table-cell t:formula="q:=1"/>"#;
     let second = r#"<t:table-cell t:formula="q:=2"/>"#;

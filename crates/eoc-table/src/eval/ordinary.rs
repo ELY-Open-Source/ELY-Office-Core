@@ -2,7 +2,7 @@ use super::{Engine, Operand, Result, Shape, Value, scalar, start};
 use crate::format::{DateSystem, Locale, display, round_number};
 use scalar::{Scalar, error, number, numeric, text};
 
-fn apply(name: &str, args: &[Value]) -> Scalar<Value> {
+fn apply(name: &str, args: &[Value], system: DateSystem) -> Scalar<Value> {
     let a = &args[0];
     Ok(match name {
         "ISBLANK" => Value::Boolean(*a == Value::Blank),
@@ -47,9 +47,10 @@ fn apply(name: &str, args: &[Value]) -> Scalar<Value> {
         }
         "TEXT" => {
             let value = match a {
-                Value::Text(_) => match numeric(a) {
+                Value::Text(source) => match numeric(a) {
                     Ok(n) => Value::Number(n),
-                    Err(_) => a.clone(),
+                    Err(_) => super::special::parse_date(source, system)
+                        .map_or_else(|| a.clone(), |day| number(day as f64)),
                 },
                 Value::Blank => Value::Number(0.0),
                 Value::Error(_) => return Err(a.clone()),
@@ -59,8 +60,8 @@ fn apply(name: &str, args: &[Value]) -> Scalar<Value> {
             if code.is_empty() {
                 return Ok(Value::Text(String::new()));
             }
-            let formatted = display(&value, &code, Locale::EnUs, DateSystem::Excel1900)
-                .map_err(|_| error("#VALUE!"))?;
+            let formatted =
+                display(&value, &code, Locale::EnUs, system).map_err(|_| error("#VALUE!"))?;
             Value::Text(formatted)
         }
         "HYPERLINK" => {
@@ -95,11 +96,14 @@ impl Joined {
 
 impl Engine<'_> {
     pub(super) fn ordinary(&mut self, name: &str, args: Vec<Operand>) -> Result<Operand> {
+        let system = self.model.calculation_settings().date_system;
         match name {
             "NA" => Ok(Operand::error("#N/A")),
             "PI" => Ok(Operand::Scalar(number(std::f64::consts::PI))),
             "CONCAT" => self.concat(args),
-            _ => self.map_scalars(args, |inputs| apply(name, inputs).unwrap_or_else(|e| e)),
+            _ => self.map_scalars(args, |inputs| {
+                apply(name, inputs, system).unwrap_or_else(|e| e)
+            }),
         }
     }
 

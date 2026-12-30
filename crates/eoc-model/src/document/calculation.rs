@@ -28,10 +28,6 @@ impl Model {
     pub fn formula_cache(&self, cell: CellAddress) -> Option<&CalculatedValue> {
         self.formula_cache.get(&cell).and_then(Option::as_ref)
     }
-
-    pub fn record_recalculate_on_load(&mut self, enabled: bool) {
-        self.recalculate_on_load = Some(enabled);
-    }
 }
 
 impl Calculation {
@@ -70,8 +66,9 @@ impl Calculation {
     }
 
     pub fn set_recalculate_on_load(&mut self, enabled: bool) {
-        self.recalculate_on_load =
-            (self.base.model().recalculate_on_load != Some(enabled)).then_some(enabled);
+        self.recalculate_on_load = (self.base.model().calculation_settings().full_calc_on_load
+            != enabled)
+            .then_some(enabled);
     }
 
     pub fn snapshot(&self) -> &Snapshot {
@@ -300,7 +297,7 @@ impl Document {
         let mut results = base.results.clone();
         let mut visited = BTreeSet::new();
         let mut changed = BTreeSet::new();
-        for (address, value) in updates {
+        for (address, mut value) in updates {
             if !visited.insert(address) {
                 return Err(ModelError::DuplicateCell(address));
             }
@@ -313,6 +310,7 @@ impl Document {
             if matches!(value, CalculatedValue::Number(x) if !x.is_finite()) {
                 return Err(ModelError::InvalidNumber(address));
             }
+            base.model().apply_precision(address, &mut value)?;
             if base.result(address) != Some(&value) || !base.confirmed.contains(&address) {
                 results.insert(address, value);
                 changed.insert(address);

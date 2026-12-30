@@ -4,11 +4,7 @@ use eoc::export::sheet::{
     FormulaOutput, PrefixPolicy, SheetError, SheetOutput, TextOptions, export_text,
 };
 use eoc::model::{CellAddress, CellValue, SheetPrintSettings};
-use eoc::table::{
-    eval::Context,
-    format::{DateSystem, Locale},
-    print, workbook,
-};
+use eoc::table::{eval::Context, format::Locale, print, workbook};
 use eoc::{MergeData, Session};
 
 const STAGE: &str = "table_exchange";
@@ -64,16 +60,8 @@ pub(super) fn run(case: &Case) -> Outcome {
         seed: 0,
         cell_limit: 128,
     };
-    let output = SheetOutput::new(
-        &state,
-        id,
-        Locale::EnUs,
-        DateSystem::Excel1900,
-        &ctx,
-        8,
-        &mut || false,
-    )
-    .map_err(fail)?;
+    let output =
+        SheetOutput::new(&state, id, Locale::EnUs, &ctx, 8, &mut || false).map_err(fail)?;
     check(
         case.observe["pages"] == output.preview().len()
             && output.preview().get(1).is_some_and(|p| {

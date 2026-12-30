@@ -18,13 +18,7 @@ use crate::workbook::table;
 use index::Index;
 use round::Round;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Mode {
-    #[default]
-    Automatic,
-    AutomaticExceptTables,
-    Manual,
-}
+pub use eoc_model::CalculationMode as Mode;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -122,7 +116,7 @@ fn members(region: CellRange) -> impl Iterator<Item = Address> {
 
 #[derive(Default)]
 pub struct Calculator {
-    pub mode: Mode,
+    pub mode_override: Option<Mode>,
     pub iteration: Option<Iteration>,
     version: Option<Version>,
     scenario_document: Option<eoc_model::DocumentId>,
@@ -158,6 +152,17 @@ pub fn stale_caches(before: &Model, snapshot: &Snapshot) -> Result<BTreeSet<Addr
     if cached.is_empty() {
         return Ok(cached);
     }
+    let old = before.calculation_settings();
+    let settings = model.calculation_settings();
+    if old.date_system != settings.date_system
+        || old.full_precision != settings.full_precision
+        || old.iterate != settings.iterate
+        || settings.iterate
+            && (old.iterate_count != settings.iterate_count
+                || old.iterate_delta != settings.iterate_delta)
+    {
+        return Ok(cached);
+    }
     let changes = eoc_model::ChangeSet::between(before, model);
     let structural = changes.workbook
         || changes.inserted.iter().any(|id| model.sheet(*id).is_some())
@@ -165,15 +170,20 @@ pub fn stale_caches(before: &Model, snapshot: &Snapshot) -> Result<BTreeSet<Addr
         || !changes.reordered.is_empty();
     let external = !changes.external.is_empty();
     let mut changed = Vec::new();
+    let mut affected = BTreeSet::new();
     for cell in changes.cells {
-        if before.sheet(cell.table).is_some()
-            && model.sheet(cell.table).is_some()
-            && !table(before, cell.table)?.same_value(
-                table(model, cell.table)?,
-                cell.row,
-                cell.column,
-            )
+        if before.sheet(cell.table).is_none() || model.sheet(cell.table).is_none() {
+            continue;
+        }
+        let previous = table(before, cell.table)?;
+        let sheet = table(model, cell.table)?;
+        if !settings.full_precision
+            && previous.number_format(cell.row, cell.column)
+                != sheet.number_format(cell.row, cell.column)
         {
+            affected.insert(cell);
+        }
+        if !previous.same_value(sheet, cell.row, cell.column) || affected.contains(&cell) {
             changed.push(cell);
         }
     }
@@ -181,7 +191,6 @@ pub fn stale_caches(before: &Model, snapshot: &Snapshot) -> Result<BTreeSet<Addr
         return Ok(BTreeSet::new());
     }
     let mut graph = Calculator::default();
-    let mut affected = BTreeSet::new();
     for &id in model
         .order()
         .iter()
@@ -231,7 +240,7 @@ pub(crate) fn preview(
     let mut engine = Calculator::default();
     let command = Command::Range(range);
     engine.sync(snapshot, command, &cancel)?;
-    let roots = engine.plan(command);
+    let roots = engine.plan(command, snapshot);
     let mut round = Round::new(snapshot, context, command, &cancel);
     round.evaluate_roots(&mut engine, roots)?;
     if let Some((&at, _)) = round.failures.first_key_value() {
@@ -311,7 +320,7 @@ impl Calculator {
         let calculation = doc.begin_calculation(expected)?;
         let rebuilt = self.sync(&snapshot, command, cancel)?;
         self.version = None;
-        let roots = self.plan(command);
+        let roots = self.plan(command, &snapshot);
         let result = Round::new(&snapshot, &context, command, cancel)
             .run(self, doc, calculation, roots)
             .inspect_err(|e| {
@@ -406,7 +415,7 @@ impl Calculator {
             });
         if rebuild {
             *self = Self {
-                mode: self.mode,
+                mode_override: self.mode_override,
                 iteration: self.iteration,
                 scenario_document: self.scenario_document,
                 scenarios: std::mem::take(&mut self.scenarios),
@@ -490,9 +499,15 @@ impl Calculator {
         seen
     }
 
-    fn plan(&mut self, command: Command) -> BTreeSet<Address> {
+    fn mode(&self, snapshot: &Snapshot) -> Mode {
+        self.mode_override
+            .unwrap_or(snapshot.model().calculation_settings().mode)
+    }
+
+    fn plan(&mut self, command: Command, snapshot: &Snapshot) -> BTreeSet<Address> {
+        let mode = self.mode(snapshot);
         match command {
-            Command::Edit if self.mode == Mode::Manual => BTreeSet::new(),
+            Command::Edit if mode == Mode::Manual => BTreeSet::new(),
             Command::Range(range) => {
                 let start = origin(range);
                 let end = Address {
@@ -523,8 +538,12 @@ impl Calculator {
                 self.dirty.clone()
             }
             Command::Edit | Command::Recalculate => {
-                self.invalidate(self.volatile.clone());
-                if command == Command::Edit && self.mode == Mode::AutomaticExceptTables {
+                if snapshot.model().calculation_settings().force_full_calc {
+                    self.dirty.extend(self.formulas.keys().copied());
+                } else {
+                    self.invalidate(self.volatile.clone());
+                }
+                if command == Command::Edit && mode == Mode::AutomaticExceptTables {
                     self.dirty.difference(&self.tables).copied().collect()
                 } else {
                     self.dirty.clone()

@@ -92,13 +92,6 @@ impl Package {
         } else {
             Ok(std::collections::BTreeMap::new())
         };
-        if matches!(
-            probe.input,
-            Input::Document(crate::FileFormat::Xlsx(_))
-                | Input::Template(crate::FileFormat::Xlsx(_))
-        ) {
-            model.record_recalculate_on_load(crate::sheet::cache::recalculate_on_load(&parts)?);
-        }
         if book.as_ref().is_some_and(|b| b.has_macros)
             || (book.is_none() && probe.read_only && odf::has_macros(&parts)?)
         {

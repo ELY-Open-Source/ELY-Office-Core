@@ -102,7 +102,7 @@ def check(host, worker):
                 "sdk.font_pick", "sdk.vertical_hit", "sdk.word_report", "sdk.word_review", "sdk.word_merge", "sdk.word_fields", "sdk.word_layout", "sdk.word_pagination",
                 "sdk.word_incremental", "sdk.word_spelling", "sdk.table_workbook",
                 "sdk.table_calculation", "sdk.table_organization", "sdk.table_exchange",
-                "sdk.table_comments", "sdk.table_script", "sdk.table_functions", "sdk.cpu_tiles", "sdk.frozen_rtl",
+                "sdk.table_comments", "sdk.table_script", "sdk.table_functions", "sdk.table_precision", "sdk.cpu_tiles", "sdk.frozen_rtl",
                 "host.paint.seams", "host.paint.frozen_rtl", "host.start.negotiate", "op.edit.undo",
                 "delta.track.goto", "authoring.sdk.path", "authoring.desktop.path"):
         rows, error = invoke(host, int(expected[key][1] == "unverified"), worker, key)

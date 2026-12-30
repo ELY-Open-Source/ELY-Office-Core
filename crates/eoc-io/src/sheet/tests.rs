@@ -963,6 +963,7 @@ fn load(xml: &str, ns: &str) -> Result<Table> {
         |_, _| Err(Error::InvalidPackage),
         &mut remaining,
         None,
+        Default::default(),
     )
 }
 
@@ -991,7 +992,7 @@ fn sparse_blank_to_last_address_in_both_classes() -> Result<()> {
         set(&mut new, 9, 26, "")?;
         set(&mut new, 9, 701, " \t<&>\"'\r\n_x0041_\0 ")?;
         set(&mut new, 9, 702, "_x005F_x000D_")?;
-        let (xml, _) = update::table(&source, ns, &old, &new, &[])?;
+        let (xml, _) = update::table(&source, ns, &old, &new, &[], Default::default())?;
         for address in ["AA10", "ZZ10", "AAA10", "XFD1048576"] {
             assert!(xml.contains(&format!(r#"r="{address}""#)));
         }
@@ -1029,7 +1030,7 @@ fn insert_before_between_and_after_without_rewriting_unknown_content() -> Result
         set(&mut new, r, c, REVISED)?;
     }
     set(&mut new, 2, 1, "3")?;
-    let (xml, _) = update::table(&source, ns, &old, &new, &[])?;
+    let (xml, _) = update::table(&source, ns, &old, &new, &[], Default::default())?;
     assert_eq!(load(&xml, ns)?, new);
     for fragment in [
         formula,
@@ -1063,17 +1064,24 @@ fn shared_values_stay_independent_and_skip_phonetics() -> Result<()> {
     let input = xml::parse(&source)?;
     let sheet = root(&input, ns, "worksheet")?;
     assert_eq!(
-        read_table(sheet, &mut lookup, &mut (bytes - 1), None),
+        read_table(
+            sheet,
+            &mut lookup,
+            &mut (bytes - 1),
+            None,
+            Default::default()
+        ),
         Err(Error::Limit)
     );
     let mut remaining = bytes;
-    let old = read_table(sheet, lookup, &mut remaining, None)?;
+    let old = read_table(sheet, lookup, &mut remaining, None, Default::default())?;
     assert_eq!(remaining, 0);
     assert_eq!(old.cell(3, 1).unwrap().text, ORIGINAL);
     assert_eq!(old.cell(3, 3).unwrap().text, "😀&");
     let mut new = old.clone();
     set(&mut new, 3, 1, REVISED)?;
-    let (xml, counts_changed) = update::table(&source, ns, &old, &new, &shared)?;
+    let (xml, counts_changed) =
+        update::table(&source, ns, &old, &new, &shared, Default::default())?;
     assert!(counts_changed);
     assert!(xml.contains(r#"s="2""#));
     assert_eq!(xml.matches(r#"t="s""#).count(), 2);
@@ -1085,13 +1093,14 @@ fn shared_values_stay_independent_and_skip_phonetics() -> Result<()> {
             root(&edited, ns, "worksheet")?,
             lookup,
             &mut remaining,
-            None
+            None,
+            Default::default(),
         )?,
         new
     );
     set(&mut new, 3, 3, REVISED)?;
     assert_eq!(
-        update::table(&source, ns, &old, &new, &shared),
+        update::table(&source, ns, &old, &new, &shared, Default::default()),
         Err(Error::Unrepresentable)
     );
     Ok(())
@@ -1108,10 +1117,11 @@ fn deletion_preserves_positions_and_lexical_values() -> Result<()> {
     let old = load(&xml, ns)?;
     let values: Vec<_> = old.cells().map(|(_, c)| c.text.as_str()).collect();
     assert_eq!(values, [ORIGINAL, "1", "#REF!", "2026-01-01", ""]);
+    assert_eq!(old.value(8, 4), eoc_model::CellValue::Number(46_023.0));
     let mut new = old.clone();
     new.remove(8, 1).unwrap();
     set(&mut new, 8, 2, "0")?;
-    let (out, _) = update::table(&xml, ns, &old, &new, &[])?;
+    let (out, _) = update::table(&xml, ns, &old, &new, &[], Default::default())?;
     assert_eq!(load(&out, ns)?, new);
     assert!(out.contains(r#"t="b"><v>0</v>"#));
     Ok(())
@@ -1131,14 +1141,17 @@ fn refuse_destructive_edits_to_formulas_runs_and_covered_cells() -> Result<()> {
         let mut new = old.clone();
         set(&mut new, 0, c, REVISED)?;
         assert_eq!(
-            update::table(&source, ns, &old, &new, &[]),
+            update::table(&source, ns, &old, &new, &[], Default::default()),
             Err(Error::Unrepresentable)
         );
     }
     let mut new = old.clone();
     set(&mut new, 0, 4, REVISED)?;
     assert_eq!(
-        load(&update::table(&source, ns, &old, &new, &[])?.0, ns)?,
+        load(
+            &update::table(&source, ns, &old, &new, &[], Default::default())?.0,
+            ns
+        )?,
         new
     );
     Ok(())
@@ -1183,7 +1196,7 @@ fn inline_text_has_simple_content_and_preserves_existing_space_directives() -> R
         for col in 0..4 {
             set(&mut new, 0, col, " \t_x0020_ \n")?;
         }
-        let (xml, _) = update::table(&source, ns, &old, &new, &[])?;
+        let (xml, _) = update::table(&source, ns, &old, &new, &[], Default::default())?;
         assert_eq!(xml.matches("<t> \t_x005F_x0020_ \n</t>").count(), 2);
         assert_eq!(xml.matches(r#"<t xml:space="preserve">"#).count(), 2);
         assert_eq!(load(&xml, ns)?, new);

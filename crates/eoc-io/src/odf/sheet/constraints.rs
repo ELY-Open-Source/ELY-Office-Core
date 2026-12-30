@@ -116,7 +116,11 @@ pub(super) fn report(
                 if editable {
                     model.record_formula_cache(
                         cell,
-                        super::cache::cached_in_sheet(node, complete)?,
+                        super::cache::cached_in_sheet(
+                            node,
+                            complete,
+                            model.calculation_settings().date_system,
+                        )?,
                     )?;
                     continue;
                 }

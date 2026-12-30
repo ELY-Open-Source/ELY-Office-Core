@@ -221,6 +221,7 @@ pub(crate) fn build(model: &Model, class: Conformance, sheets: &[Sheet]) -> Resu
         let source = parts.clone();
         super::write_structured(&opc::Opc::open(&source)?, &empty, model, &mut parts)?;
     }
+    crate::conversion::write_settings(model, &mut parts, crate::FileFormat::Xlsx(class))?;
     super::pivot::convert(model, &mut parts)?;
     super::notes::write(&empty, model, &mut parts)?;
     parts.entries().try_fold(MAX_EXPANDED_BYTES, |left, part| {

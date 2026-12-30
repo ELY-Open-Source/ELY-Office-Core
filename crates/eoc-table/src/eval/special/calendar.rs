@@ -1,9 +1,6 @@
 use super::{Scalar, Value, error, number, numeric};
 use crate::format::DateSystem;
 
-const SYSTEM: DateSystem = DateSystem::Excel1900;
-const LAST: i64 = 2_958_465;
-
 fn year_month(year: i32, month: i64) -> Scalar<(i32, u8)> {
     let offset = month - 1;
     let year = i64::from(year) + offset.div_euclid(12);
@@ -11,31 +8,7 @@ fn year_month(year: i32, month: i64) -> Scalar<(i32, u8)> {
     Ok((year, (offset.rem_euclid(12) + 1) as u8))
 }
 
-fn first(year: i32, month: u8) -> Scalar<i64> {
-    if (year, month) == (10000, 1) {
-        return Ok(LAST + 1);
-    }
-    SYSTEM.serial(year, month, 1).map_err(|_| error("#NUM!"))
-}
-
-fn date(year: i32, month: i32, day: i32) -> Scalar<i64> {
-    let year = match year {
-        0..=1899 => year + 1900,
-        1900..=9999 => year,
-        _ => return Err(error("#NUM!")),
-    };
-    let (year, month) = year_month(year, i64::from(month))?;
-    bounded(first(year, month)? + i64::from(day) - 1)
-}
-
-fn bounded(day: i64) -> Scalar<i64> {
-    if !(0..=LAST).contains(&day) {
-        return Err(error("#NUM!"));
-    }
-    Ok(day)
-}
-
-pub(in crate::eval) fn parse_date(source: &str) -> Option<i64> {
+pub(in crate::eval) fn parse_date(source: &str, system: DateSystem) -> Option<i64> {
     let s = source.trim();
     let sep = if s.contains('/') { '/' } else { '-' };
     let mut parts = s.split(sep);
@@ -56,84 +29,129 @@ pub(in crate::eval) fn parse_date(source: &str) -> Option<i64> {
     if day == 0 {
         return None;
     }
-    SYSTEM
+    system
         .serial(y.parse().ok()?, month, day)
         .ok()
-        .filter(|v| (0..=LAST).contains(v))
+        .filter(|&v| v >= 0 || matches!(system, DateSystem::Odf { .. }))
 }
 
-fn serial(arg: &Value) -> Scalar<i64> {
-    if let Value::Text(s) = arg
-        && let Some(day) = parse_date(s)
-    {
-        return Ok(day);
-    }
-    let value = numeric(arg)?;
-    if value < 0.0 {
-        return Err(error("#NUM!"));
-    }
-    bounded(value as i64)
+// OpenFormula 4.3.3 permits pre-epoch dates. Excel uses its selected calendar from serial zero.
+#[derive(Clone, Copy)]
+pub(super) struct Calendar {
+    system: DateSystem,
+    start: i64,
+    end: i64,
 }
 
-pub(super) fn payment_date(value: f64) -> Scalar<i64> {
-    if !(0.0..(LAST + 1) as f64).contains(&value) {
-        return Err(error("#VALUE!"));
+impl Calendar {
+    pub(super) fn new(system: DateSystem) -> Option<Self> {
+        let start = match system {
+            DateSystem::Odf { .. } => system.serial(1, 1, 1).ok()?,
+            _ => 0,
+        };
+        let end = system.serial(9999, 12, 31).ok()? + 1;
+        Some(Self { system, start, end })
     }
-    Ok(value as i64)
-}
 
-fn components(serial: i64) -> Scalar<(i32, u8, u8)> {
-    SYSTEM.date(serial).map_err(|_| error("#NUM!"))
-}
-
-fn edate(start: i64, months: i32) -> Scalar<i64> {
-    let (year, month, day) = components(start)?;
-    let (y, m) = year_month(year, i64::from(month) + i64::from(months))?;
-    let (next_y, next_m) = year_month(y, i64::from(m) + 1)?;
-    let end = first(next_y, next_m)? - 1;
-    bounded((first(y, m)? + i64::from(day) - 1).min(end))
-}
-
-fn difference(start: i64, end: i64, unit: &Value) -> Scalar<i64> {
-    if start > end {
-        return Err(error("#NUM!"));
-    }
-    let Value::Text(unit) = unit else {
-        return Err(error("#NUM!"));
-    };
-    let (sy, sm, sd) = components(start)?;
-    let (ey, em, ed) = components(end)?;
-    let months = i64::from(ey - sy) * 12 + i64::from(em) - i64::from(sm) - i64::from(ed < sd);
-    let days = i64::from(ed) - i64::from(sd);
-    if unit.len() > 2 {
-        return Err(error("#NUM!"));
-    }
-    match unit.to_ascii_uppercase().as_str() {
-        "D" => Ok(end - start),
-        "Y" => Ok(months / 12),
-        "M" => Ok(months),
-        "YM" => Ok(months % 12),
-        "MD" if days < 0 => {
-            // DATEDIF borrows the actual preceding month, even if its length is less than sd.
-            let (_, _, previous) = components(first(ey, em)? - 1)?;
-            Ok(days + i64::from(previous))
+    fn first(self, year: i32, month: u8) -> Scalar<i64> {
+        if (year, month) == (10_000, 1) {
+            return Ok(self.end);
         }
-        "MD" => Ok(days),
-        "YD" => {
-            let year = ey - i32::from((em, ed) < (sm, sd));
-            Ok(end - first(year, sm)? - i64::from(sd) + 1)
-        }
-        _ => Err(error("#NUM!")),
+        self.system
+            .serial(year, month, 1)
+            .map_err(|_| error("#NUM!"))
     }
-}
 
-pub(super) fn calculate(name: &str, args: &[Value]) -> Scalar<Value> {
-    let integer = |v: &Value| numeric(v).map(|n| n as i32);
-    let result = match name {
-        "DATE" => date(integer(&args[0])?, integer(&args[1])?, integer(&args[2])?)?,
-        "EDATE" => edate(serial(&args[0])?, integer(&args[1])?)?,
-        "DATEDIF" => difference(serial(&args[0])?, serial(&args[1])?, &args[2])?,
-        _ => return Err(error("#VALUE!")),
-    };
-    Ok(number(result as f64))
+    fn date(self, year: i32, month: i32, day: i32) -> Scalar<i64> {
+        let year = match year {
+            0..=1899 if !matches!(self.system, DateSystem::Odf { .. }) => year + 1900,
+            1..=9999 => year,
+            _ => return Err(error("#NUM!")),
+        };
+        let (year, month) = year_month(year, i64::from(month))?;
+        self.bounded(self.first(year, month)? + i64::from(day) - 1)
+    }
+
+    fn bounded(self, day: i64) -> Scalar<i64> {
+        if !(self.start..self.end).contains(&day) {
+            return Err(error("#NUM!"));
+        }
+        Ok(day)
+    }
+
+    pub(super) fn day(self, value: f64) -> Option<i64> {
+        (self.start as f64..self.end as f64)
+            .contains(&value)
+            .then_some(value as i64)
+    }
+
+    fn serial(self, arg: &Value) -> Scalar<i64> {
+        if let Value::Text(s) = arg
+            && let Some(day) = parse_date(s, self.system)
+        {
+            return Ok(day);
+        }
+        self.day(numeric(arg)?).ok_or_else(|| error("#NUM!"))
+    }
+
+    fn components(self, serial: i64) -> Scalar<(i32, u8, u8)> {
+        self.system.date(serial).map_err(|_| error("#NUM!"))
+    }
+
+    fn edate(self, start: i64, months: i32) -> Scalar<i64> {
+        let (year, month, day) = self.components(start)?;
+        let (y, m) = year_month(year, i64::from(month) + i64::from(months))?;
+        let (next_y, next_m) = year_month(y, i64::from(m) + 1)?;
+        let end = self.first(next_y, next_m)? - 1;
+        self.bounded((self.first(y, m)? + i64::from(day) - 1).min(end))
+    }
+
+    fn difference(self, start: i64, end: i64, unit: &Value) -> Scalar<i64> {
+        if start > end {
+            return Err(error("#NUM!"));
+        }
+        let Value::Text(unit) = unit else {
+            return Err(error("#NUM!"));
+        };
+        let (sy, sm, sd) = self.components(start)?;
+        let (ey, em, ed) = self.components(end)?;
+        let months = i64::from(ey - sy) * 12 + i64::from(em) - i64::from(sm) - i64::from(ed < sd);
+        let days = i64::from(ed) - i64::from(sd);
+        if unit.len() > 2 {
+            return Err(error("#NUM!"));
+        }
+        match unit.to_ascii_uppercase().as_str() {
+            "D" => Ok(end - start),
+            "Y" => Ok(months / 12),
+            "M" => Ok(months),
+            "YM" => Ok(months % 12),
+            "MD" if days < 0 => {
+                // DATEDIF borrows the actual preceding month, even if its length is less than sd.
+                let (_, _, previous) = self.components(self.first(ey, em)? - 1)?;
+                Ok(days + i64::from(previous))
+            }
+            "MD" => Ok(days),
+            "YD" => {
+                let year = ey - i32::from((em, ed) < (sm, sd));
+                Ok(end - self.first(year, sm)? - i64::from(sd) + 1)
+            }
+            _ => Err(error("#NUM!")),
+        }
+    }
+
+    pub(super) fn calculate(self, name: &str, args: &[Value]) -> Scalar<Value> {
+        if let Some(err) = args.iter().find(|v| matches!(v, Value::Error(_))) {
+            return Err(err.clone());
+        }
+        let integer = |v: &Value| numeric(v).map(|n| n as i32);
+        let result = match name {
+            "DATE" => self.date(integer(&args[0])?, integer(&args[1])?, integer(&args[2])?)?,
+            "EDATE" => self.edate(self.serial(&args[0])?, integer(&args[1])?)?,
+            "DATEDIF" => {
+                self.difference(self.serial(&args[0])?, self.serial(&args[1])?, &args[2])?
+            }
+            _ => return Err(error("#VALUE!")),
+        };
+        Ok(number(result as f64))
+    }
 }

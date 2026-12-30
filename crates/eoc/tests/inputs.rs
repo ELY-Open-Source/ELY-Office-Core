@@ -1,5 +1,11 @@
 #[path = "inputs/book_protection.rs"]
 mod book_protection;
+#[path = "inputs/calculation_settings.rs"]
+mod calculation_settings;
+#[path = "inputs/calendar_conversion.rs"]
+mod calendar_conversion;
+#[path = "inputs/calendar_output.rs"]
+mod calendar_output;
 #[path = "inputs/clean.rs"]
 mod clean;
 #[path = "inputs/convert.rs"]
@@ -42,6 +48,8 @@ mod notes_conversion;
 mod notes_ods;
 #[path = "inputs/notes_xlsx.rs"]
 mod notes_xlsx;
+#[path = "inputs/number_storage.rs"]
+mod number_storage;
 #[path = "inputs/odf_merge.rs"]
 mod odf_merge;
 #[path = "inputs/odp_order.rs"]
@@ -64,6 +72,8 @@ mod opaque_parts;
 mod organization_conversion;
 #[path = "inputs/pivot.rs"]
 mod pivot;
+#[path = "inputs/precision.rs"]
+mod precision;
 #[path = "inputs/print_conversion.rs"]
 mod print_conversion;
 #[path = "inputs/print_ods.rs"]

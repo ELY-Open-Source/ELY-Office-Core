@@ -146,7 +146,7 @@ pub(crate) fn set_attribute(
     edits: &mut Edits,
 ) -> Result<()> {
     let value = escape(value)?.replace('\n', "&#10;").replace('\t', "&#9;");
-    if let Some(attr) = node.attribute_node(name) {
+    if let Some(attr) = crate::xml::unqualified(node, name) {
         edits.replace(attr.range_value(), value);
     } else {
         let range = node.range();

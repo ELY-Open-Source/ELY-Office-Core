@@ -7,6 +7,7 @@ mod comments;
 mod diagnostics;
 mod document;
 mod equation;
+pub mod format;
 mod formatting;
 mod graphic;
 mod notes;
@@ -17,6 +18,7 @@ mod placement;
 mod reference;
 mod review;
 mod runs;
+mod settings;
 #[cfg(test)]
 mod sharing_tests;
 mod slide;
@@ -47,6 +49,7 @@ pub use document::{
     EditTarget, LinkedSheet, Loader, Snapshot, TextAnchor, Transaction, Typing, Version,
 };
 pub use equation::{Equation, MathOperator};
+pub use format::DateSystem;
 pub use formatting::{Alignment, ParagraphFormat, TextFormat};
 pub use graphic::{ColorStop, DrawingStyle, Fill, Segment, Shadow, Stroke, VectorPath};
 pub use notes::*;
@@ -56,6 +59,7 @@ pub use picture::{Crop, Picture, PictureData};
 pub use placement::*;
 pub use reference::*;
 pub use review::*;
+pub use settings::*;
 pub use slide::{
     Countdown, Scoreboard, SlideId, SlideSettings, TimerEnding, TimerSound, TimerSpot,
 };
@@ -97,6 +101,8 @@ pub enum ModelError {
     WrongDocument,
     ReadOnly,
     InvalidLocation,
+    InvalidCalculationSettings,
+    PrecisionConfirmationRequired,
     InvalidEquation,
     InvalidChart,
     InvalidComment,
@@ -196,7 +202,6 @@ pub struct Model {
     document_language: Option<Arc<str>>,
     external: OrdMap<ExternalId, Option<Arc<[u8]>>>,
     formula_cache: OrdMap<CellAddress, Option<CalculatedValue>>,
-    recalculate_on_load: Option<bool>,
     issues: OrdMap<Option<ObjectId>, Vector<Diagnostic>>,
     fonts: OrdMap<diagnostics::FontKey, Vector<diagnostics::FontRun>>,
 }
@@ -233,7 +238,6 @@ impl Model {
             document_language: self.document_language.clone(),
             external: self.external.clone(),
             formula_cache: self.formula_cache.clone(),
-            recalculate_on_load: self.recalculate_on_load,
             issues: self.issues.clone(),
             fonts: self.fonts.clone(),
         }

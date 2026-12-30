@@ -6,10 +6,10 @@ mod locale;
 mod number;
 mod parse;
 
-use eoc_model::CalculatedValue;
+use crate::CalculatedValue;
 
 pub use calendar::DateSystem;
-pub(crate) use decimal::round_number;
+pub use decimal::round_number;
 pub use decimal::{general, parse_number};
 pub use locale::Locale;
 pub use parse::Token;
@@ -95,7 +95,7 @@ pub struct Formatted {
 }
 
 impl Formatted {
-    pub(crate) fn new(kind: ValueKind) -> Self {
+    pub fn new(kind: ValueKind) -> Self {
         Self {
             kind,
             text: String::new(),
@@ -133,7 +133,7 @@ impl Formatted {
         Ok(())
     }
 
-    pub(crate) fn fit(&mut self, width: i64, mut measure: impl FnMut(&str) -> i64) -> Result<()> {
+    pub fn fit(&mut self, width: i64, mut measure: impl FnMut(&str) -> i64) -> Result<()> {
         if width < 0 {
             return Err(FormatError::InvalidWidth);
         }
@@ -259,6 +259,29 @@ impl NumberFormat {
             usize::from(negative && sections.len() >= 2)
         };
         Ok((&sections[index], negative && sections.len() == 1))
+    }
+
+    pub fn stored_value(&self, value: f64) -> Result<f64> {
+        if !value.is_finite() {
+            return Err(FormatError::Overflow);
+        }
+        if value == 0.0 {
+            return Ok(0.0);
+        }
+        if self.numeric == 0 {
+            return Ok(value);
+        }
+        let (section, sign) = self.select(value)?;
+        match &section.pattern {
+            Pattern::Number(n) => n.stored(&section.tokens, value),
+            Pattern::Fraction(f) => f.stored(&section.tokens, value),
+            Pattern::Date(d) if !sign && value < 0.0 => {
+                let stored = d.stored(-value)?;
+                Ok(if stored == 0.0 { 0.0 } else { -stored })
+            }
+            Pattern::Date(d) => d.stored(value),
+            Pattern::Text | Pattern::Literal | Pattern::General => Ok(value),
+        }
     }
 
     pub fn render(

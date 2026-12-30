@@ -59,13 +59,32 @@ pub(super) fn text(value: &Value) -> Scalar<String> {
     }
 }
 
+pub(super) fn compare_numbers(left: f64, right: f64) -> Ordering {
+    if left == right {
+        return Ordering::Equal;
+    }
+    let order = left.total_cmp(&right);
+    // One 15-digit rounding interval spans fewer than 128 adjacent normal f64 values.
+    if left == 0.0
+        || right == 0.0
+        || left.is_sign_negative() != right.is_sign_negative()
+        || left.to_bits().abs_diff(right.to_bits()) > 128
+    {
+        return order;
+    }
+    match (general(left, Locale::EnUs), general(right, Locale::EnUs)) {
+        (Ok(a), Ok(b)) if a == b => Ordering::Equal,
+        _ => order,
+    }
+}
+
 fn cmp(left: &Value, right: &Value) -> Ordering {
     use Value::{Blank, Boolean, Number, Text};
     match (left, right) {
-        (Number(a), Number(b)) => a.total_cmp(b),
+        (Number(a), Number(b)) => compare_numbers(*a, *b),
         (Boolean(a), Boolean(b)) => a.cmp(b),
         (Text(a), Text(b)) => a.to_uppercase().cmp(&b.to_uppercase()),
-        (Blank, Number(b)) => 0.0_f64.total_cmp(b),
+        (Blank, Number(b)) => compare_numbers(0., *b),
         (Blank, Boolean(b)) => false.cmp(b),
         (Blank, Text(b)) => "".cmp(b),
         (Blank, Blank) => Ordering::Equal,
@@ -87,7 +106,7 @@ pub(super) fn unary(operator: Unary, value: &Value) -> Value {
     }
 }
 
-pub(super) fn binary(op: Binary, a: &Value, b: &Value) -> Value {
+pub(super) fn binary(op: Binary, a: &Value, b: &Value, terminal: bool) -> Value {
     if matches!(a, Value::Error(_)) {
         return a.clone();
     }
@@ -102,7 +121,7 @@ pub(super) fn binary(op: Binary, a: &Value, b: &Value) -> Value {
         Binary::Greater => Value::Boolean(cmp(a, b).is_gt()),
         Binary::GreaterEqual => Value::Boolean(cmp(a, b).is_ge()),
         Binary::Concat => concatenate(a, b).unwrap_or_else(|e| e),
-        _ => arithmetic(op, a, b).unwrap_or_else(|e| e),
+        _ => arithmetic(op, a, b, terminal).unwrap_or_else(|e| e),
     }
 }
 
@@ -115,12 +134,19 @@ fn concatenate(a: &Value, b: &Value) -> Scalar<Value> {
     Ok(Value::Text(result))
 }
 
-fn arithmetic(op: Binary, a: &Value, b: &Value) -> Scalar<Value> {
+fn arithmetic(op: Binary, a: &Value, b: &Value, terminal: bool) -> Scalar<Value> {
     let x = numeric(a)?;
     let y = numeric(b)?;
     Ok(number(match op {
-        Binary::Add => x + y,
-        Binary::Subtract => x - y,
+        Binary::Add | Binary::Subtract => {
+            let result = if op == Binary::Add { x + y } else { x - y };
+            // Excel applies the 50-bit cancellation test only at a formula root.
+            if terminal && (result.abs().to_bits() >> 52) + 50 <= (x.abs().to_bits() >> 52) {
+                0.0
+            } else {
+                result
+            }
+        }
         Binary::Multiply => x * y,
         Binary::Divide if y == 0.0 => return Err(error("#DIV/0!")),
         Binary::Divide => x / y,

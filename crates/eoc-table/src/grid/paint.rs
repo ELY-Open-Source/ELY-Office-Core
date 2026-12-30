@@ -221,7 +221,14 @@ pub(crate) fn natural_width(
     style: &TextStyle,
 ) -> Result<u64> {
     let table = crate::workbook::table(model, at.table)?;
-    let value = display(table, at, value, view.locale, view.date_system)?;
+    let value = display(
+        table,
+        at,
+        value,
+        view.locale,
+        view.date_system_override
+            .unwrap_or(model.calculation_settings().date_system),
+    )?;
     if value.text.is_empty() {
         return Ok(0);
     }

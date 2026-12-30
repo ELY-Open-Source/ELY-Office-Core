@@ -10,7 +10,7 @@ use crate::opc::Opc;
 use crate::{Error, Result};
 
 pub(super) fn flag(node: Node<'_, '_>, name: &str) -> Result<Option<bool>> {
-    match node.attribute(name).map(str::trim_ascii) {
+    match crate::xml::unqualified(node, name).map(|a| a.value().trim_ascii()) {
         Some("1" | "true") => Ok(Some(true)),
         Some("0" | "false") => Ok(Some(false)),
         None => Ok(None),
@@ -250,7 +250,10 @@ fn report_cell(
         };
         let editable = super::cache::ordinary(node)?;
         if editable {
-            model.record_formula_cache(output, super::cache::cached(node)?)?;
+            model.record_formula_cache(
+                output,
+                super::cache::cached(node, model.calculation_settings().date_system)?,
+            )?;
         } else {
             model.report(DiagnosticKind::UnsupportedObject, Location::Cells(output))?;
         }

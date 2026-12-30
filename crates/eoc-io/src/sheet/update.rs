@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use eoc_model::Table;
+use eoc_model::{DateSystem, Table};
 use roxmltree::Node;
 
 use super::strings::{Shared, editable_value, encode};
@@ -103,7 +103,16 @@ fn replace_cell(
     new: Option<Value<'_>>,
     ns: &str,
     shared: &[Shared<'_, '_>],
+    system: DateSystem,
 ) -> Result<bool> {
+    let kind = super::strings::kind(cell);
+    let encode_value = |value: &Value<'_>| {
+        if let ("d", Value::Number(s)) = (kind, value) {
+            let text = super::iso::write(crate::xml::finite_number(s)?, system)?;
+            return Ok(("d", format!(r#"<v xmlns="{ns}">{text}</v>"#)));
+        }
+        value.encode(ns)
+    };
     if super::cache::ordinary(cell)? {
         let formula = child(cell, "f")?.ok_or(Error::InvalidXml)?;
         let cache = child(cell, "v")?;
@@ -127,10 +136,13 @@ fn replace_cell(
             return Ok(false);
         };
         let (ty, xml) = match &next {
-            Value::Formula(source) => ("n", typed::formula_xml(source)?),
-            other => other.encode(ns)?,
+            Value::Formula(source) => (
+                if kind == "d" { "d" } else { "n" },
+                typed::formula_xml(source)?,
+            ),
+            other => encode_value(other)?,
         };
-        if cell.attribute("t").unwrap_or("n") != ty {
+        if kind != ty {
             crate::opc::picture::set_attribute(cell, "t", ty, edits)?;
         }
         if let Some(node) = cache {
@@ -144,7 +156,6 @@ fn replace_cell(
         return Ok(false);
     }
     let old = editable_value(cell, shared)?;
-    let kind = cell.attribute("t").unwrap_or("n");
     let Some(next) = new else {
         if cell
             .attributes()
@@ -167,6 +178,11 @@ fn replace_cell(
                     edits.set_inner(v, s.to_string())?;
                     return Ok(false);
                 }
+                ("d", Value::Number(s)) => {
+                    let text = super::iso::write(crate::xml::finite_number(s)?, system)?;
+                    edits.set_inner(v, text)?;
+                    return Ok(false);
+                }
                 ("e", Value::Error(s)) => {
                     edits.set_inner(v, encode(s)?)?;
                     return Ok(false);
@@ -178,9 +194,9 @@ fn replace_cell(
                 _ => {}
             }
         }
-        let (ty, body) = next.encode(ns)?;
+        let (ty, body) = encode_value(&next)?;
         if kind != ty {
-            if let Some(attr) = cell.attribute_node("t") {
+            if let Some(attr) = crate::xml::unqualified(cell, "t") {
                 edits.replace(attr.range_value(), ty.into());
             } else {
                 insert_attr(edits, cell, format!(r#" t="{ty}""#))?;
@@ -212,7 +228,7 @@ fn replace_cell(
         return Ok(false);
     }
     if kind != "inlineStr" {
-        if let Some(attr) = cell.attribute_node("t") {
+        if let Some(attr) = crate::xml::unqualified(cell, "t") {
             edits.replace(attr.range(), r#"t="inlineStr""#.into());
         } else {
             insert_attr(edits, cell, r#" t="inlineStr""#.into())?;
@@ -281,6 +297,7 @@ fn update_row(
     ns: &str,
     changes: &mut Changes<'_>,
     shared: &[Shared<'_, '_>],
+    system: DateSystem,
 ) -> Result<bool> {
     let mut counts_changed = false;
     let mut deleted = false;
@@ -300,7 +317,7 @@ fn update_row(
         }
         deleted = changed == Some(None);
         if let Some(text) = changed {
-            counts_changed |= replace_cell(edits, cell, text, ns, shared)?;
+            counts_changed |= replace_cell(edits, cell, text, ns, shared, system)?;
         }
     }
     let inserted = new_cells(changes, ns, r, COLUMNS)?;
@@ -321,6 +338,7 @@ pub(super) fn table(
     old: &Table,
     new: &Table,
     shared: &[Shared<'_, '_>],
+    system: DateSystem,
 ) -> Result<(String, bool)> {
     let changes = changes(old, new)?;
     let doc = parse(source)?;
@@ -360,7 +378,7 @@ pub(super) fn table(
         let attr = dim.attribute_node("ref").ok_or(Error::InvalidXml)?;
         edits.replace(attr.range(), format!(r#"ref="{}""#, dimension(new)));
     }
-    let counts_changed = write_data(data, ns, changes, shared, structural, &mut edits)?;
+    let counts_changed = write_data(data, ns, changes, shared, structural, &mut edits, system)?;
     Ok((edits.apply(source)?, counts_changed))
 }
 
@@ -371,6 +389,7 @@ fn write_data(
     shared: &[Shared<'_, '_>],
     structural: bool,
     edits: &mut Edits,
+    system: DateSystem,
 ) -> Result<bool> {
     let mut counts_changed = false;
     for item in rows(data) {
@@ -395,7 +414,7 @@ fn write_data(
             .first_key_value()
             .is_some_and(|(&(index, _), _)| index == r)
         {
-            counts_changed |= update_row(edits, row, r, ns, &mut changes, shared)?;
+            counts_changed |= update_row(edits, row, r, ns, &mut changes, shared, system)?;
         }
     }
     let inserted = new_rows(&mut changes, ns, ROWS)?;
@@ -423,7 +442,15 @@ pub(super) fn blanks(
         }
     }
     if !changes.is_empty() {
-        write_data(data, ns, changes, &[], true, &mut edits)?;
+        write_data(
+            data,
+            ns,
+            changes,
+            &[],
+            true,
+            &mut edits,
+            DateSystem::default(),
+        )?;
         if let Some(dim) = child(sheet, "dimension")? {
             edits.replace(dim.range(), String::new());
         }

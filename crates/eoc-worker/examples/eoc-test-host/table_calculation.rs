@@ -86,7 +86,7 @@ fn exercise(case: &Case, format: FileFormat) -> Outcome {
     let original = number(&case.observe["first"])?;
     measure(&first.snapshot, original)?;
     check(case.input["mode"] == "manual", STAGE, "mode")?;
-    engine.mode = Mode::Manual;
+    engine.mode_override = Some(Mode::Manual);
     let amount = number(&case.input["set"])?;
     let change = doc.edit(first.snapshot.version(), |tx| {
         edit::set_value(tx, cell(0), CellValue::Number(amount))

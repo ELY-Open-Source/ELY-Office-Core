@@ -99,7 +99,6 @@ impl SheetOutput {
         snapshot: &Snapshot,
         sheet: ObjectId,
         locale: Locale,
-        system: DateSystem,
         context: &Context,
         page_limit: usize,
         cancelled: &mut dyn FnMut() -> bool,
@@ -108,6 +107,7 @@ impl SheetOutput {
             return Err(SheetError::Cancelled);
         }
         let data = table(snapshot.model(), sheet)?;
+        let system = snapshot.model().calculation_settings().date_system;
         let layout = paginate(snapshot, sheet, page_limit).map_err(SheetError::Geometry)?;
         let mut evaluator = Evaluator::new(snapshot, context);
         let mut remaining = context.cell_limit;

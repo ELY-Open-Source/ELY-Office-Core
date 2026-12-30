@@ -249,7 +249,6 @@ fn persistence_follows_cache_values_and_recalc_flags_instead_of_round_numbers()
     let mut model = Model::default();
     let table = model.insert(grid("2"))?;
     let cell = address(table, 0, 0);
-    model.record_recalculate_on_load(false);
     model.record_formula_cache(
         CellRange {
             table,

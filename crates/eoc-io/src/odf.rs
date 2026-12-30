@@ -500,6 +500,7 @@ pub(super) fn read_range(
     match app {
         DocumentApp::Doc => word::read(body, styles, range, model, remaining, parts)?,
         DocumentApp::Table => {
+            model.set_calculation_settings(sheet::settings::read(root)?)?;
             let fonts = text::Fonts::new(root, styles);
             let mut display = crate::conversion::sheets::table_styles(root, styles)?;
             let grid = sheet::grid::Reader::new(root, styles, parts)?;

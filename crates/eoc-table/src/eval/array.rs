@@ -247,7 +247,13 @@ impl Engine<'_> {
         }
     }
 
-    pub(super) fn binary(&mut self, op: Binary, a: Operand, b: Operand) -> Result<Operand> {
+    pub(super) fn binary(
+        &mut self,
+        op: Binary,
+        a: Operand,
+        b: Operand,
+        terminal: bool,
+    ) -> Result<Operand> {
         if matches!(op, Binary::Union | Binary::Intersection | Binary::Range) {
             return self.combine(op, a, b);
         }
@@ -255,7 +261,7 @@ impl Engine<'_> {
         let right = self.materialize(b)?;
         self.generate(left.shape.join(right.shape), |row, col| {
             match (left.get(row, col), right.get(row, col)) {
-                (Some(a), Some(b)) => scalar::binary(op, a, b),
+                (Some(a), Some(b)) => scalar::binary(op, a, b, terminal),
                 _ => scalar::error("#N/A"),
             }
         })

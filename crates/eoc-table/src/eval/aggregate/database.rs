@@ -100,7 +100,7 @@ impl Engine<'_> {
                 if matches!(value, Value::Blank) {
                     continue;
                 }
-                match Criterion::parse(value, true) {
+                match Criterion::parse(value, true, self.model.calculation_settings().date_system) {
                     Ok(test) => Test::Field(field, test),
                     Err(error) => return Ok(Err(error)),
                 }

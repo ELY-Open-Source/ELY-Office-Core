@@ -2,6 +2,8 @@ mod cells;
 pub(crate) use cells::same_formula;
 mod inspect;
 mod pivots;
+mod settings;
+pub(crate) use settings::write_settings;
 pub(crate) mod sheets;
 mod text;
 
@@ -40,6 +42,7 @@ pub enum ConversionSubject {
     },
     SheetVisibility(ObjectId),
     PivotCache(eoc_model::CellAddress),
+    CalculationSetting(&'static str),
     Recalculation,
 }
 
@@ -142,17 +145,41 @@ impl Package {
                 }
             }
         }
-        if snapshot.recalculate_on_load().is_some() {
-            differences.push(ConversionDifference {
-                subject: ConversionSubject::Recalculation,
-                effect: ConversionEffect::Discard,
-            });
+        let mut stale = if target.app() == DocumentApp::Table
+            && self.imported.is_none()
+            && snapshot.content_id() != self.base.content_id()
+        {
+            eoc_table::calculation::stale_caches(self.base.model(), snapshot)?
+        } else {
+            Default::default()
+        };
+        if matches!(target, FileFormat::Ods(_)) {
+            stale.extend(
+                snapshot
+                    .pending_formulas()
+                    .filter(|at| model.formula_cache(*at).is_some()),
+            );
+            stale.extend(snapshot.calculated_cells().filter_map(|(at, _)| {
+                (snapshot.confirmed_result(at).is_none() && model.formula_cache(at).is_some())
+                    .then_some(at)
+            }));
         }
         let materialized = if self.has_external_updates(snapshot)?
             || snapshot.calculated_cells().next().is_some()
             || snapshot.recalculate_on_load().is_some()
+            || !stale.is_empty()
         {
-            let (_, document) = Package::decode(self.output(snapshot)?, None, None)?;
+            let mut parts = self.output(snapshot)?;
+            if matches!(target, FileFormat::Ods(_))
+                && !stale.is_empty()
+                && matches!(
+                    self.input,
+                    Input::Document(FileFormat::Xlsx(_)) | Input::Template(FileFormat::Xlsx(_))
+                )
+            {
+                settings::clear_stale(model, &mut parts, stale)?;
+            }
+            let (_, document) = Package::decode(parts, None, None)?;
             if matches!(target, FileFormat::Xlsx(_))
                 && matches!(
                     self.input,
@@ -167,6 +194,11 @@ impl Package {
         };
         let mut sheets = Vec::new();
         if target.app() == DocumentApp::Table {
+            settings::plan(
+                materialized.as_ref().unwrap_or(snapshot).model(),
+                target,
+                &mut differences,
+            )?;
             if let Some(saved) = &materialized {
                 cells::verify_notes(model, saved.model())?;
             }
@@ -295,6 +327,7 @@ impl Conversion<'_> {
         match self.target.app() {
             DocumentApp::Doc => crate::review::verify(self.model(), model),
             DocumentApp::Table => {
+                settings::verify(self.model(), model, self.target)?;
                 cells::verify(self.model(), model, &package)?;
                 if sheets::read(&package, model)? != self.sheets {
                     return Err(Error::Unrepresentable);

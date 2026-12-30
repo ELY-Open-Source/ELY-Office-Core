@@ -167,7 +167,9 @@ impl<'a> Round<'a> {
                 .cloned()
                 .ok_or(EvalError::Model(ModelError::InvalidCell(cell)));
         }
-        eval::stored(table(model, cell.table)?, cell)
+        let mut value = eval::stored(table(model, cell.table)?, cell)?;
+        model.apply_precision(cell, &mut value)?;
+        Ok(value)
     }
 
     pub(super) fn occupied(
@@ -222,24 +224,35 @@ impl<'a> Round<'a> {
         at: Address,
         provisional: &BTreeMap<Address, Value>,
     ) -> Result<Output, EvalError> {
-        if let Some(spec) = engine.scenarios.get(&at) {
-            return self.scenario(engine, spec);
+        let mut output = if let Some(spec) = engine.scenarios.get(&at) {
+            self.scenario(engine, spec)?
+        } else {
+            let formula = engine
+                .formulas
+                .get(&at)
+                .ok_or(ModelError::InvalidCell(at))?
+                .as_ref()
+                .map_err(|_| EvalError::Model(ModelError::InvalidCell(at)))?;
+            eval::evaluate_in(
+                formula,
+                at,
+                (self.base.model(), Some(self.base)),
+                self.context,
+                |cell| self.read(engine, cell, provisional),
+                |cell| engine.spills.get(&cell).copied(),
+                |area| self.occupied(engine, area),
+            )?
+        };
+        let model = self.base.model();
+        if !model.calculation_settings().full_precision {
+            let area = rectangle(at, output.rows, output.columns);
+            if area.fits(table(model, at.table)?) {
+                for (cell, value) in members(area).zip(&mut output.values) {
+                    model.apply_precision(cell, value)?;
+                }
+            }
         }
-        let formula = engine
-            .formulas
-            .get(&at)
-            .ok_or(ModelError::InvalidCell(at))?
-            .as_ref()
-            .map_err(|_| EvalError::Model(ModelError::InvalidCell(at)))?;
-        eval::evaluate_in(
-            formula,
-            at,
-            (self.base.model(), Some(self.base)),
-            self.context,
-            |cell| self.read(engine, cell, provisional),
-            |cell| engine.spills.get(&cell).copied(),
-            |area| self.occupied(engine, area),
-        )
+        Ok(output)
     }
 
     pub fn accept(
@@ -337,7 +350,7 @@ impl<'a> Round<'a> {
     pub fn selected(&self, engine: &Calculator, cell: Address) -> bool {
         match self.command {
             Command::Range(area) => contains(area, cell),
-            Command::Edit => match engine.mode {
+            Command::Edit => match engine.mode(self.base) {
                 Mode::Manual => false,
                 Mode::AutomaticExceptTables => !engine.tables.contains(&cell),
                 Mode::Automatic => true,

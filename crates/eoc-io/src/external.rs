@@ -342,7 +342,13 @@ impl ExternalGrant<'_> {
         }
         let link = &self.binding.link;
         let next = if let Target::Sheet(anchor) = &link.target {
-            let sheets = sheet::inputs(&self.package.parts, &link.part, anchor, bytes)?;
+            let sheets = sheet::inputs(
+                &self.package.parts,
+                &link.part,
+                anchor,
+                bytes,
+                before.model().calculation_settings().date_system,
+            )?;
             self.document.update_workbook(
                 expected,
                 &self.binding.key,

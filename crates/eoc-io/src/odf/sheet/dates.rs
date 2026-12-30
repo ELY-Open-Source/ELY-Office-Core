@@ -151,6 +151,19 @@ pub(super) fn value(kind: &str, text: &str, system: DateSystem) -> Result<f64> {
     }
 }
 
+// Shift the civil day, keeping the original fractional seconds (including 24:00:00).
+pub(super) fn shifted(raw: &str, from: DateSystem, to: DateSystem) -> Result<(f64, String)> {
+    let raw = raw.trim();
+    let serial = date(raw, from)?;
+    let (day, suffix) = raw.split_at_checked(10).ok_or(Error::InvalidXml)?;
+    let mut value = write("date", date(day, from)?, to)?;
+    super::append(&mut value, suffix)?;
+    if !date(&value, to).is_ok_and(|v| v.to_bits() == serial.to_bits()) {
+        return Err(Error::Unrepresentable);
+    }
+    Ok((serial, value))
+}
+
 // Keep native date/time values on numeric edits only if the same binary64 value is read back.
 pub(crate) fn write(kind: &str, serial: f64, system: DateSystem) -> Result<String> {
     if !serial.is_finite() {

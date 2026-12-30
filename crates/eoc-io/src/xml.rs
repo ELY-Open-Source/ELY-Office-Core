@@ -13,6 +13,14 @@ use crate::{Error, MAX_EXPANDED_BYTES, Result};
 
 const MAX_DEPTH: usize = 256;
 
+pub(crate) fn unqualified<'a, 'i>(
+    node: Node<'a, 'i>,
+    name: &str,
+) -> Option<roxmltree::Attribute<'a, 'i>> {
+    node.attributes()
+        .find(|attr| attr.namespace().is_none() && attr.name() == name)
+}
+
 pub(super) fn check_depth(text: &str) -> Result<usize> {
     use quick_xml::{Reader, events::Event};
 

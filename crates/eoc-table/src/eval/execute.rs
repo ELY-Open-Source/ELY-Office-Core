@@ -65,6 +65,7 @@ impl Engine<'_> {
         }];
         let mut frame = Frame {
             program: 0,
+            root: formula.root(),
             locals: None,
             seed: self.context.seed,
             depth: 0,
@@ -142,6 +143,7 @@ impl Engine<'_> {
                     work.push(Restore(frame));
                     frame = Frame {
                         seed: site,
+                        root: *body,
                         depth: frame.depth + 1,
                         ..closure.frame
                     };
@@ -283,7 +285,12 @@ impl Engine<'_> {
                 }
                 (Apply, Expr::Binary { operator, .. }) => {
                     let right = pop(&mut values)?;
-                    Load::Done(self.binary(*operator, pop(&mut values)?, right)?)
+                    Load::Done(self.binary(
+                        *operator,
+                        pop(&mut values)?,
+                        right,
+                        id == frame.root,
+                    )?)
                 }
                 (
                     Apply,
@@ -366,6 +373,7 @@ impl Engine<'_> {
                     work.push(Node(formula.root(), Enter));
                     frame = Frame {
                         program: programs.len(),
+                        root: formula.root(),
                         locals: None,
                         seed: site,
                         depth: frame.depth,

@@ -19,24 +19,27 @@ pub(super) fn formula_xml(source: &str) -> Result<String> {
     xml::escape(formula.strip_prefix('=').ok_or(Error::InvalidXml)?)
 }
 
-pub(super) fn read(node: Node<'_, '_>, text: &str) -> Result<CellValue> {
+pub(super) fn read(
+    node: Node<'_, '_>,
+    text: &str,
+    system: eoc_model::DateSystem,
+) -> Result<CellValue> {
     if let Some(f) = child(node, "f")?
         && let Some(source) = f.text().filter(|s| !s.trim().is_empty())
     {
         return Ok(CellValue::Formula(format!("={source}")));
     }
-    let value = match node.attribute("t").unwrap_or("n") {
-        "n" if text.is_empty() => CellValue::Blank,
+    let value = match strings::kind(node) {
+        "n" | "d" | "b" | "e" if text.is_empty() => CellValue::Blank,
         "n" => CellValue::Number(xml::finite_number(text)?),
-        "b" if text.is_empty() => CellValue::Blank,
+        "d" => CellValue::Number(super::iso::date(text, system)?),
         "b" => CellValue::Boolean(match text.trim() {
             "0" | "false" => false,
             "1" | "true" => true,
             _ => return Err(Error::InvalidXml),
         }),
-        "e" if text.is_empty() => CellValue::Blank,
         "e" => CellValue::Error(text.to_owned()),
-        "s" | "str" | "d" | "inlineStr" => CellValue::Text(text.to_owned()),
+        "s" | "str" | "inlineStr" => CellValue::Text(text.to_owned()),
         _ => return Err(Error::Unsupported),
     };
     Ok(value)

@@ -440,12 +440,24 @@ impl Package {
         {
             match self.input {
                 Input::Document(FileFormat::Xlsx(_)) | Input::Template(FileFormat::Xlsx(_)) => {
+                    if before.calculation_settings() != after.calculation_settings() {
+                        sheet::settings::write(&mut out, after.calculation_settings())
+                            .inspect_err(|code| {
+                                eprintln!("stage=xlsx_calculation_settings code={code:?}")
+                            })?;
+                    }
                     sheet::cache::write(&mut out, before, snapshot, after.order())
                         .inspect_err(|code| eprintln!("stage=worksheet_cache code={code:?}"))?
                 }
                 Input::Document(FileFormat::Ods(_)) | Input::Template(FileFormat::Ods(_))
                     if snapshot.recalculate_on_load().is_none() =>
                 {
+                    if before.calculation_settings() != after.calculation_settings() {
+                        odf::sheet::settings::write(&mut out, after.calculation_settings())
+                            .inspect_err(|code| {
+                                eprintln!("stage=ods_calculation_settings code={code:?}")
+                            })?;
+                    }
                     odf::sheet::cache::write(&mut out, before, snapshot)?
                 }
                 _ => return Err(Error::Unrepresentable),

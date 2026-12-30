@@ -234,6 +234,25 @@ impl Calendar {
         Ok(result)
     }
 
+    pub fn stored(&self, value: f64) -> Result<f64> {
+        if value.abs() > before_year(10_000) as f64 {
+            return Err(FormatError::InvalidDate);
+        }
+        let ticks = (DAY / self.precision) as f64;
+        let serial = if self.elapsed { value.abs() } else { value };
+        let day = serial.floor();
+        let rounded = if self.precision == DAY {
+            day
+        } else {
+            day + ((serial - day) * ticks).round() / ticks
+        };
+        Ok(if self.elapsed && rounded != 0.0 {
+            rounded.copysign(value)
+        } else {
+            rounded
+        })
+    }
+
     pub fn write(
         &self,
         tokens: &[Token],

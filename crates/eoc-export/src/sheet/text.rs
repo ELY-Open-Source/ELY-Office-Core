@@ -34,7 +34,6 @@ pub struct TextOptions {
     pub formulas: FormulaOutput,
     pub prefix: PrefixPolicy,
     pub locale: Locale,
-    pub date_system: DateSystem,
     pub area: Option<PrintArea>,
 }
 
@@ -47,7 +46,6 @@ impl TextOptions {
             formulas,
             prefix: PrefixPolicy::Reject,
             locale: Locale::default(),
-            date_system: DateSystem::default(),
             area: None,
         }
     }
@@ -234,7 +232,14 @@ fn field(
     let value = value(snapshot, table, at)?;
     let output = if options.formulas == FormulaOutput::Formatted && value != CalculatedValue::Blank
     {
-        format(table, at, &value, options.locale, options.date_system)?.text
+        format(
+            table,
+            at,
+            &value,
+            options.locale,
+            snapshot.model().calculation_settings().date_system,
+        )?
+        .text
     } else {
         match value {
             CalculatedValue::Blank => String::new(),

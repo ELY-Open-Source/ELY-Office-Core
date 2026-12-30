@@ -6,7 +6,7 @@ use roxmltree::Node;
 
 use super::{Candidate, ExternalKind, Target};
 use crate::opc::Opc;
-use crate::sheet::{area, cache::error_code, child, children, decode_name};
+use crate::sheet::{area, cache::error_code, child, children, decode_name, iso};
 use crate::xml::{self, Edits, escape, parse};
 use crate::{Conformance, Error, MAX_EXPANDED_BYTES, Parts, Result};
 
@@ -55,60 +55,6 @@ fn number(node: Node<'_, '_>, name: &str) -> Result<u32> {
     text.parse().map_err(|_| Error::Unrepresentable)
 }
 
-fn date(text: &str) -> Result<f64> {
-    fn digits(s: &str, len: usize) -> Result<u16> {
-        require(s.len() == len && s.bytes().all(|b| b.is_ascii_digit()))?;
-        s.parse().map_err(|_| Error::Unrepresentable)
-    }
-    let (day, time) = text
-        .split_once('T')
-        .map_or((text, None), |(d, t)| (d, Some(t)));
-    let mut fields = day.split('-');
-    let year = digits(fields.next().unwrap_or_default(), 4)?;
-    let month = digits(fields.next().unwrap_or_default(), 2)?;
-    let day = digits(fields.next().unwrap_or_default(), 2)?;
-    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
-    let last = match month {
-        2 if leap => 29,
-        2 => 28,
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
-    };
-    require(
-        year > 0
-            && (1..=12).contains(&month)
-            && (1..=last).contains(&day)
-            && fields.next().is_none(),
-    )?;
-    let serial = eoc_table::format::DateSystem::Excel1900
-        .serial(i32::from(year), month as u8, day as u8)
-        .map_err(|_| Error::Unrepresentable)?;
-    let mut seconds = 0.0;
-    if let Some(time) = time {
-        let time = time.strip_suffix('Z').unwrap_or(time);
-        let clock = if let Some((clock, fraction)) = time.split_once('.') {
-            require(!fraction.is_empty() && fraction.bytes().all(|b| b.is_ascii_digit()))?;
-            clock
-        } else {
-            time
-        };
-        let mut fields = clock.split(':');
-        let hours = digits(fields.next().unwrap_or_default(), 2)?;
-        let minutes = digits(fields.next().unwrap_or_default(), 2)?;
-        require(
-            hours < 24
-                && minutes < 60
-                && digits(fields.next().unwrap_or_default(), 2)? < 60
-                && fields.next().is_none(),
-        )?;
-        let (_, last) = time.rsplit_once(':').ok_or(Error::Unrepresentable)?;
-        seconds = f64::from(hours) * 3600.0
-            + f64::from(minutes) * 60.0
-            + last.parse::<f64>().map_err(|_| Error::Unrepresentable)?;
-    }
-    Ok(serial as f64 + seconds / 86400.0)
-}
-
 fn value(node: Node<'_, '_>, kind: &str, out: &mut String) -> Result<()> {
     if let Some(space) = node.attribute(SPACE) {
         require(node.attributes().len() == 1 && matches!(space, "default" | "preserve"))?;
@@ -123,7 +69,7 @@ fn value(node: Node<'_, '_>, kind: &str, out: &mut String) -> Result<()> {
     require(match kind {
         "n" => text.parse::<f64>().is_ok_and(f64::is_finite),
         "b" => matches!(text, "0" | "1"),
-        "d" => date(text).is_ok(),
+        "d" => iso::date(text, Default::default()).is_ok(),
         "str" => decode_name(text)?.encode_utf16().count() <= 32_767,
         "e" => error_code(text),
         _ => false,
@@ -419,6 +365,7 @@ pub(super) fn inputs(
     part: &str,
     anchor: &Anchor,
     bytes: &[u8],
+    system: eoc_model::DateSystem,
 ) -> Result<Vec<(String, Option<Table>)>> {
     let source = parse(parts.text(part)?)?;
     let book = external_book(source.root_element(), anchor.class)?.ok_or(Error::InvalidXml)?;
@@ -450,7 +397,9 @@ pub(super) fn inputs(
                     "n" => CellValue::Number(text.parse().map_err(|_| Error::Unrepresentable)?),
                     "str" => CellValue::Text(decode_name(text)?),
                     "b" => CellValue::Boolean(text == "1"),
-                    "d" => CellValue::Number(date(text)?),
+                    "d" => CellValue::Number(
+                        iso::date(text, system).map_err(|_| Error::Unrepresentable)?,
+                    ),
                     "e" => CellValue::Error(text.to_owned()),
                     _ => return Err(Error::Unrepresentable),
                 };

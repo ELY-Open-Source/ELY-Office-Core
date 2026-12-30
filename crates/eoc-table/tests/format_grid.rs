@@ -220,7 +220,7 @@ fn each_frame_reads_its_own_cached_values_spill_members_locale_and_epoch() -> Re
     )?;
     let mut german = view.clone();
     german.locale = Locale::DeDe;
-    german.date_system = DateSystem::Excel1904;
+    german.date_system_override = Some(DateSystem::Excel1904);
     let local = german.layout(&calculated, id)?;
     let en = view.layout(&calculated, id)?;
     for (layout, expected) in [

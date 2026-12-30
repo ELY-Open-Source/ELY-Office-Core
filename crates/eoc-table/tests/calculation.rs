@@ -109,7 +109,7 @@ fn range_computes_prerequisites_only_and_withdraws_affected_dependents() {
         ],
     );
     let mut calc = Calculator::default();
-    calc.mode = Mode::Manual;
+    calc.mode_override = Some(Mode::Manual);
     let idle = run(&mut calc, &doc, Command::Edit);
     assert!(idle.evaluated.is_empty());
     assert_eq!(idle.snapshot.version().revision, first.version().revision);
@@ -371,7 +371,7 @@ fn mode_auto_except_tables_retains_pending_table_and_dependents() {
         ],
     );
     let mut calc = Calculator::default();
-    calc.mode = Mode::AutomaticExceptTables;
+    calc.mode_override = Some(Mode::AutomaticExceptTables);
     let excluded = run(&mut calc, &doc, Command::Edit);
     number(&excluded.snapshot, c, 21.0);
     assert!(excluded.failures.is_empty());
@@ -559,4 +559,61 @@ fn indirect_distinguishes_an_unbound_index_from_a_link_awaiting_refresh() {
         Some(&V::Error("#REF!".into()))
     );
     number(&removed.snapshot, b, 2.);
+}
+
+#[test]
+fn force_full_on_an_ordinary_edit_respects_manual_mode_and_a_range_command() {
+    let (doc, [a, b, c]) = book();
+    let initial = edit(
+        &doc,
+        [
+            (a, Data::Number(2.)),
+            (b, formula("=A1*3")),
+            (c, formula("=7")),
+        ],
+    );
+    let mut options = initial.model().calculation_settings();
+    options.force_full_calc = true;
+    doc.edit(initial.version(), |tx| tx.set_calculation_settings(options))
+        .unwrap();
+    let mut calculator = Calculator::default();
+    let all = BTreeSet::from([b, c]);
+    assert_eq!(run(&mut calculator, &doc, Command::Edit).evaluated, all);
+    edit(&doc, [(a, Data::Number(4.))]);
+    let forced = run(&mut calculator, &doc, Command::Edit);
+    assert!(!forced.rebuilt);
+    assert_eq!(forced.evaluated, all);
+    number(&forced.snapshot, b, 12.);
+    assert_eq!(
+        run(&mut calculator, &doc, Command::Recalculate).evaluated,
+        all
+    );
+    options.mode = Mode::Manual;
+    let before = doc.snapshot().unwrap();
+    doc.edit(before.version(), |tx| tx.set_calculation_settings(options))
+        .unwrap();
+    edit(&doc, [(a, Data::Number(8.))]);
+    let manual = run(&mut calculator, &doc, Command::Edit);
+    assert!(manual.evaluated.is_empty());
+    assert_eq!(calculator.pending(), &all);
+    let range = run(&mut calculator, &doc, Command::Range(area(b, 1, 1)));
+    assert_eq!(range.evaluated, BTreeSet::from([b]));
+    number(&range.snapshot, b, 24.);
+    assert_eq!(calculator.pending(), &BTreeSet::from([c]));
+    assert_eq!(
+        run(&mut calculator, &doc, Command::Recalculate).evaluated,
+        all
+    );
+    options.force_full_calc = false;
+    options.mode = Mode::Automatic;
+    doc.edit(doc.snapshot().unwrap().version(), |tx| {
+        tx.set_calculation_settings(options)
+    })
+    .unwrap();
+    run(&mut calculator, &doc, Command::Edit);
+    edit(&doc, [(a, Data::Number(16.))]);
+    assert_eq!(
+        run(&mut calculator, &doc, Command::Edit).evaluated,
+        BTreeSet::from([b])
+    );
 }

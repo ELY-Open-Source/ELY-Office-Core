@@ -108,6 +108,7 @@ impl Snapshot {
         self.model().check_complete()?;
         let mut model = self.model().fork();
         apply(&mut Transaction(&mut model, &mut text::Edits::new()))?;
+        model.store_precision(self.model())?;
         let changes = ChangeSet::between(self.model(), &model);
         if changes.is_empty() {
             return Ok(self.clone());
@@ -666,10 +667,11 @@ impl Document {
         base: Snapshot,
         saved: Content,
         revision: u64,
-        model: Model,
+        mut model: Model,
         edits: text::Edits,
         input: Input,
     ) -> Result<Snapshot, ModelError> {
+        model.store_precision(base.model())?;
         let changes = ChangeSet::between(base.model(), &model);
         let paths = text::paths(&base, &model, edits);
         let content = if changes.is_empty() {
@@ -773,7 +775,11 @@ impl Document {
                 base.version.revision
             );
         })?;
-        let inputs_changed = changes.workbook || changes.cells.iter().any(|cell|{
+        let config = content.model.calculation_settings();
+        let changed_precision = !config.full_precision && changes.cells.iter().any(|cell| {
+            matches!((base.model().object(cell.table), content.model.object(cell.table)), (Ok(Object::Table(a)), Ok(Object::Table(b))) if a.number_format(cell.row,cell.column) != b.number_format(cell.row,cell.column))
+        });
+        let inputs_changed = changes.workbook || changed_precision || changes.cells.iter().any(|cell|{
             !matches!((base.model().object(cell.table),content.model.object(cell.table)),(Ok(Object::Table(old)),Ok(Object::Table(new))) if old.same_value(new,cell.row,cell.column))
         })
             || !changes.external.is_empty()
@@ -807,7 +813,9 @@ impl Document {
         } else {
             base.confirmed.clone()
         };
-        let links_changed = base.model().workbook.links != content.model.workbook.links;
+        let links_changed = base.model().workbook.links != content.model.workbook.links
+            || (!base.linked.is_empty()
+                && base.model().calculation_settings().date_system != config.date_system);
         let mut linked = base.linked.clone();
         if links_changed {
             linked.clear();
@@ -849,7 +857,13 @@ impl Document {
             results,
             confirmed,
             linked,
-            recalculate_on_load: base.recalculate_on_load,
+            recalculate_on_load: if config.full_calc_on_load
+                != base.model().calculation_settings().full_calc_on_load
+            {
+                None
+            } else {
+                base.recalculate_on_load
+            },
             changes: Arc::new(changes),
         })
     }

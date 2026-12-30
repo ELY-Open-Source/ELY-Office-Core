@@ -72,14 +72,8 @@ impl Fraction {
         })
     }
 
-    pub fn write(
-        &self,
-        tokens: &[Token],
-        value: f64,
-        locale: Locale,
-        out: &mut Formatted,
-    ) -> Result<()> {
-        let (mut whole, digits) = Decimal::new(value, percentages(tokens))?.parts();
+    fn parts(&self, tokens: &[Token], value: f64) -> Result<(String, u128, u128)> {
+        let (whole, digits) = Decimal::new(value, percentages(tokens))?.parts();
         // At most 15 significant digits and 9 denominator digits can influence the approximation.
         let (n, d) = if digits.is_empty() || digits.len() > 24 {
             (0, 1)
@@ -89,11 +83,39 @@ impl Fraction {
                 10_u128.pow(digits.len() as u32),
             )
         };
-        let (mut numerator, denominator) = if self.fixed {
+        let (numerator, denominator) = if self.fixed {
             ((n * self.limit + d / 2) / d, self.limit)
         } else {
             convergent(n, d, self.limit)
         };
+        Ok((whole, numerator, denominator))
+    }
+
+    pub fn stored(&self, tokens: &[Token], value: f64) -> Result<f64> {
+        let (whole, n, d) = self.parts(tokens, value)?;
+        let shift = -percentages(tokens);
+        let integer = format!("{whole}e{shift}")
+            .parse::<f64>()
+            .map_err(|_| FormatError::Overflow)?;
+        let rounded = integer + (n as f64 / d as f64) * 10f64.powi(shift);
+        if !rounded.is_finite() {
+            return Err(FormatError::Overflow);
+        }
+        Ok(if rounded == 0.0 {
+            0.0
+        } else {
+            rounded.copysign(value)
+        })
+    }
+
+    pub fn write(
+        &self,
+        tokens: &[Token],
+        value: f64,
+        locale: Locale,
+        out: &mut Formatted,
+    ) -> Result<()> {
+        let (mut whole, mut numerator, denominator) = self.parts(tokens, value)?;
         let places = &tokens[self.first..self.slash];
         let mut hide = false;
         if self.mixed {

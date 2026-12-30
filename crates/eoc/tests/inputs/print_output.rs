@@ -9,7 +9,7 @@ use eoc::table::{
     calculation::{Calculator, Command},
     edit,
     eval::Context,
-    format::{DateSystem, Locale, ValueKind},
+    format::{Locale, ValueKind},
     grid::{DEFAULT_COLUMN_WIDTH as W, DEFAULT_ROW_HEIGHT as H},
     organize::apply_filter,
     print::{PrintRect, set_settings},
@@ -40,7 +40,6 @@ fn output(
         state,
         state.model().order()[0],
         Locale::EnUs,
-        DateSystem::Excel1900,
         &Context {
             cell_limit,
             ..CONTEXT
@@ -258,18 +257,10 @@ fn cancellation_and_limits_abort_the_whole_job_and_leave_the_source_reusable() -
     let id = state.model().order()[0];
     for stop in [1, 6] {
         let mut count = 0;
-        let result = SheetOutput::new(
-            &state,
-            id,
-            Locale::EnUs,
-            DateSystem::Excel1900,
-            &CONTEXT,
-            4,
-            &mut || {
-                count += 1;
-                count >= stop
-            },
-        );
+        let result = SheetOutput::new(&state, id, Locale::EnUs, &CONTEXT, 4, &mut || {
+            count += 1;
+            count >= stop
+        });
         assert!(matches!(result, Err(SheetError::Cancelled)));
         assert_eq!(count, stop);
     }

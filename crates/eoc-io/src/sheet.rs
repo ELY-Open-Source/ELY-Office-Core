@@ -5,8 +5,10 @@ mod constraints;
 pub(crate) mod convert;
 mod filters;
 pub(crate) mod formula;
+pub(crate) mod iso;
 mod pivot;
 mod print;
+pub(crate) mod settings;
 pub(crate) use print::names as print_names;
 mod structured;
 pub(crate) use metadata::record as record_sheet;
@@ -14,7 +16,7 @@ pub(crate) mod links;
 mod metadata;
 pub(crate) mod notes;
 pub(crate) mod order;
-mod strings;
+pub(crate) mod strings;
 pub(crate) mod styles;
 #[cfg(test)]
 mod tests;
@@ -173,7 +175,9 @@ pub(crate) fn region(table: ObjectId, rows: Range<u32>, columns: Range<u32>) -> 
     }
 }
 
-fn rows<'a, 'i>(data: Node<'a, 'i>) -> impl Iterator<Item = Result<(u32, Node<'a, 'i>)>> {
+pub(crate) fn rows<'a, 'i>(
+    data: Node<'a, 'i>,
+) -> impl Iterator<Item = Result<(u32, Node<'a, 'i>)>> {
     let mut next = 0;
     children(data, "row").map(move |row| {
         let index = if let Some(value) = row.attribute("r") {
@@ -191,7 +195,7 @@ fn rows<'a, 'i>(data: Node<'a, 'i>) -> impl Iterator<Item = Result<(u32, Node<'a
     })
 }
 
-fn cells<'a, 'i>(
+pub(crate) fn cells<'a, 'i>(
     row: Node<'a, 'i>,
     index: u32,
 ) -> impl Iterator<Item = Result<(u32, Node<'a, 'i>)>> {
@@ -244,6 +248,7 @@ pub(crate) fn merge_table(book: &Opc<'_>, index: usize) -> Result<Table> {
         |index, limit| shared_value(&mut entries, index, limit),
         &mut remaining,
         Some((&visible, pending)),
+        settings::read(book)?.date_system,
     )
 }
 
@@ -252,6 +257,7 @@ fn read_table(
     mut shared: impl FnMut(usize, usize) -> Result<String>,
     remaining: &mut usize,
     merge: Option<(&crate::merge::Projection, bool)>,
+    system: eoc_model::DateSystem,
 ) -> Result<Table> {
     let data = child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
     let mut table = Table::new(ROWS, COLUMNS)?;
@@ -277,7 +283,7 @@ fn read_table(
                 .ok_or(Error::Limit)?;
             let mut text = cell_text(node, &mut shared, *remaining)?;
             if let Some((_, pending)) = merge {
-                let kind = node.attribute("t").unwrap_or("n");
+                let kind = strings::kind(node);
                 if kind == "e" {
                     return Err(Error::Unrepresentable);
                 }
@@ -296,13 +302,15 @@ fn read_table(
                     text = crate::merge::boolean(text.trim())?;
                 } else if kind == "n" && !text.is_empty() {
                     crate::xml::finite_number(&text)?;
+                } else if kind == "d" && !text.is_empty() {
+                    iso::date(&text, system)?;
                 }
             }
             *remaining = remaining.checked_sub(text.len()).ok_or(Error::Limit)?;
             let value = if merge.is_some() {
                 eoc_model::CellValue::Text(text.clone())
             } else {
-                typed::read(node, &text)?
+                typed::read(node, &text, system)?
             };
             table.set_typed(
                 r,
@@ -344,6 +352,7 @@ pub(crate) fn read_range(
     remaining: &mut usize,
 ) -> Result<usize> {
     let (workbook, paths) = worksheets(book)?;
+    model.set_calculation_settings(settings::read(book)?)?;
     if workbook::structure_locked(workbook.root_element())? {
         model.report(DiagnosticKind::ProtectedStructure, Location::Document)?;
     }
@@ -385,6 +394,7 @@ pub(crate) fn read_range(
             },
             &mut available,
             None,
+            model.calculation_settings().date_system,
         )?;
         load_graphics(book, path, sheet)?;
         tracks::read(sheet, &mut table, &formats)?;
@@ -587,7 +597,14 @@ pub(crate) fn write_sheets(
         let xml = if *index == usize::MAX {
             let empty = Table::new(ROWS, COLUMNS)?;
             let base = format!(r#"<worksheet xmlns="{ns}"><sheetData/></worksheet>"#);
-            let (xml, changed) = update::table(&base, ns, &empty, new, &shared)?;
+            let (xml, changed) = update::table(
+                &base,
+                ns,
+                &empty,
+                new,
+                &shared,
+                after.calculation_settings().date_system,
+            )?;
             counts_changed |= changed;
             tracks::write(&empty, new, Default::default(), protection, ns, &xml)?
         } else {
@@ -606,21 +623,36 @@ pub(crate) fn write_sheets(
                     && after
                         .sheet(id)
                         .is_some_and(|s| s.visibility != eoc_model::SheetVisibility::Visible));
-            if old == new
+            let source_system = before.calculation_settings().date_system;
+            let change_dates = source_system != after.calculation_settings().date_system;
+            let unchanged = old == new
                 && !clear
                 && old_protection == protection
-                && !annotations::renamed(before, after, new)
-            {
+                && !annotations::renamed(before, after, new);
+            if unchanged && !change_dates {
                 continue;
             }
             let original = book.xml(&paths[*index])?;
             let mut xml = if old != new {
-                let (changed, strings_changed) = update::table(original, ns, old, new, &shared)?;
+                let (changed, strings_changed) = update::table(
+                    original,
+                    ns,
+                    old,
+                    new,
+                    &shared,
+                    after.calculation_settings().date_system,
+                )?;
                 counts_changed |= strings_changed;
                 changed
             } else {
                 original.to_owned()
             };
+            if change_dates {
+                xml = iso::rebase(xml, ns, source_system, after, id)?;
+                if unchanged && xml == original {
+                    continue;
+                }
+            }
             if clear {
                 xml = workbook::clear_selection(xml, ns)?;
             }

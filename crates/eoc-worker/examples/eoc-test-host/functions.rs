@@ -194,7 +194,7 @@ fn exercise(case: &Case, format: FileFormat) -> Outcome {
     let populated = populate(case, doc)?;
     let id = sheet(case, &populated)?;
     let mut engine = Calculator::default();
-    engine.mode = Mode::Manual;
+    engine.mode_override = Some(Mode::Manual);
     let idle = engine
         .calculate(doc, populated.version(), Command::Edit, CLOCK)
         .map_err(fail)?;

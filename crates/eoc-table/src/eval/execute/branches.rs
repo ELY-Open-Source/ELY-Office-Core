@@ -191,7 +191,7 @@ impl Engine<'_> {
                 let predicate = match (input.get(r, c), &case.test) {
                     (Some(b), Some(grid)) => grid.get(r, c).map_or_else(
                         || Err(scalar::error("#N/A")),
-                        |a| scalar::logical(&scalar::binary(Binary::Equal, a, b)),
+                        |a| scalar::logical(&scalar::binary(Binary::Equal, a, b, false)),
                     ),
                     (Some(v), None) => scalar::logical(v),
                     _ => Err(scalar::error("#N/A")),

@@ -96,7 +96,7 @@ pub struct GridView {
     pub row_height_emu: u64,
     pub column_width_emu: u64,
     pub locale: Locale,
-    pub date_system: DateSystem,
+    pub date_system_override: Option<DateSystem>,
     pub calculation: crate::eval::Context,
     /// Sheet offset after frozen tracks, or the trailing/bottom split offsets.
     pub scroll: Point,
@@ -120,7 +120,7 @@ impl GridView {
             row_height_emu: DEFAULT_ROW_HEIGHT,
             column_width_emu: DEFAULT_COLUMN_WIDTH,
             locale: Locale::default(),
-            date_system: DateSystem::default(),
+            date_system_override: None,
             calculation: crate::eval::Context {
                 now: 0.0,
                 seed: 0,
@@ -166,7 +166,9 @@ impl GridView {
             sheet,
             table,
             locale: self.locale,
-            date_system: self.date_system,
+            date_system: self
+                .date_system_override
+                .unwrap_or(snapshot.model().calculation_settings().date_system),
             rows,
             columns,
             panes,

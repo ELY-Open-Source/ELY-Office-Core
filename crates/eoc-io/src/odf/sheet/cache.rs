@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
 
-use eoc_model::{CalculatedValue, ObjectId, Snapshot};
+use eoc_model::{CalculatedValue, DateSystem, ObjectId, Snapshot};
 use roxmltree::Node;
 
 use super::{
     COLUMN_REPEAT, COLUMNS, OFFICE, ROW_GROUPS, ROW_REPEAT, ROWS, TABLE, TEXT, append,
-    append_attribute, axis, cells, constraints::expression, extent, positive, protected, spans,
-    text,
+    append_attribute, axis, cells, constraints::expression, dates, extent, positive, protected,
+    spans, text,
 };
 use crate::odf::{self, CONTENT};
 use crate::xml::{self, Edits};
@@ -34,6 +34,16 @@ pub(crate) fn eligible(cell: Node<'_, '_>, complete: bool) -> Result<bool> {
     let key = match cell.attribute((OFFICE, "value-type")) {
         None => None,
         Some("float") => Some("value"),
+        Some("date") => {
+            let raw = cell
+                .attribute((OFFICE, "date-value"))
+                .ok_or(Error::InvalidXml)?;
+            match dates::value("date", raw, DateSystem::ODF) {
+                Ok(_) => Some("date-value"),
+                Err(Error::Unsupported) => return Ok(false),
+                Err(error) => return Err(error),
+            }
+        }
         Some("boolean") => Some("boolean-value"),
         Some("string") => Some("string-value"),
         _ => return Ok(false),
@@ -68,12 +78,13 @@ pub(crate) fn eligible(cell: Node<'_, '_>, complete: bool) -> Result<bool> {
 
 #[cfg(test)]
 fn cached(cell: Node<'_, '_>) -> Result<Option<CalculatedValue>> {
-    cached_in_sheet(cell, false)
+    cached_in_sheet(cell, false, dates::epoch(cell.document().root_element())?)
 }
 
 pub(super) fn cached_in_sheet(
     cell: Node<'_, '_>,
     complete: bool,
+    system: DateSystem,
 ) -> Result<Option<CalculatedValue>> {
     if !eligible(cell, complete)? {
         return Ok(None);
@@ -82,6 +93,12 @@ pub(super) fn cached_in_sheet(
         Some("float") => {
             let value = cell.attribute((OFFICE, "value")).ok_or(Error::InvalidXml)?;
             CalculatedValue::Number(crate::xml::finite_number(value)?)
+        }
+        Some("date") => {
+            let raw = cell
+                .attribute((OFFICE, "date-value"))
+                .ok_or(Error::InvalidXml)?;
+            CalculatedValue::Number(dates::value("date", raw, system)?)
         }
         Some("boolean") => {
             let raw = cell
@@ -173,11 +190,12 @@ fn update(
     edits: &mut Edits,
     remaining: &mut usize,
     complete: bool,
+    system: DateSystem,
 ) -> Result<()> {
     if !eligible(cell, complete)? {
         return Err(Error::Unrepresentable);
     }
-    if cached_in_sheet(cell, complete)?.as_ref() == result {
+    if cached_in_sheet(cell, complete, system)?.as_ref() == result {
         return Ok(());
     }
     let Some(result) = result else {
@@ -192,6 +210,10 @@ fn update(
     };
     let number;
     let (kind, key, raw, display) = match result {
+        CalculatedValue::Number(n) if cell.attribute((OFFICE, "value-type")) == Some("date") => {
+            number = dates::write("date", *n, system)?;
+            ("date", "date-value", number.as_str(), number.as_str())
+        }
         CalculatedValue::Number(n) if n.is_finite() => {
             number = n.to_string();
             ("float", "value", number.as_str(), number.as_str())
@@ -227,6 +249,7 @@ fn write_sheet(
     updates: &Updates<'_>,
     edits: &mut Edits,
     remaining: &mut usize,
+    system: DateSystem,
 ) -> Result<()> {
     if protected(sheet)? {
         return Err(Error::Unrepresentable);
@@ -255,7 +278,7 @@ fn write_sheet(
                 .get(&rows.start)
                 .and_then(|row| row.get(&cols.start))
             {
-                update(cell, *result, edits, remaining, complete)?;
+                update(cell, *result, edits, remaining, complete, system)?;
                 matched += 1;
             }
         }
@@ -303,6 +326,7 @@ pub(crate) fn write(
     let source = parts.text(CONTENT)?;
     let doc = xml::parse(source)?;
     let body = odf::body(doc.root_element(), DocumentApp::Table)?;
+    let system = dates::epoch(doc.root_element())?;
     let mut edits = Edits::default();
     let mut remaining = MAX_EXPANDED_BYTES;
     {
@@ -310,7 +334,7 @@ pub(crate) fn write(
         for id in snapshot.model().order() {
             let sheet = sheets.next().ok_or(Error::Unrepresentable)?;
             if let Some(changes) = updates.remove(id) {
-                write_sheet(sheet, &changes, &mut edits, &mut remaining)?;
+                write_sheet(sheet, &changes, &mut edits, &mut remaining, system)?;
             }
         }
         if sheets.next().is_some() || !updates.is_empty() {

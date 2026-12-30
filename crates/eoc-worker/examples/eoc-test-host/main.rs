@@ -12,6 +12,7 @@ mod instance;
 #[path = "../../src/launch.rs"]
 mod launch;
 mod panes;
+mod precision;
 mod process;
 mod refusal;
 mod resident;
@@ -108,6 +109,7 @@ const RUNS: &[(&str, Replay)] = &[
     ("sdk.word_spelling", |_, case| word::spelling::run(case)),
     ("sdk.table_workbook", |_, case| table::run(case)),
     ("sdk.table_functions", |_, case| functions::run(case)),
+    ("sdk.table_precision", |_, case| precision::run(case)),
     ("sdk.table_exchange", |_, case| table_exchange::run(case)),
     ("sdk.table_comments", |_, case| {
         table_collaboration::comments(case)

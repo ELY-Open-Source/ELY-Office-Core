@@ -4,6 +4,7 @@ use crate::formula::{Target, valid_name};
 #[derive(Clone, Copy)]
 pub(super) struct Frame {
     pub program: usize,
+    pub root: NodeId,
     pub locals: Option<usize>,
     pub seed: u64,
     pub depth: u16,
