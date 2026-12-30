@@ -7,7 +7,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use super::super::runs::{Content, Piece};
 use super::{Anchor, Pager, PaginationError, Result, note};
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 struct Counter {
     last: Option<u32>,
     owner: Option<ObjectId>,
@@ -35,7 +35,7 @@ impl Counter {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Counters {
     foot: Counter,
     end: Counter,

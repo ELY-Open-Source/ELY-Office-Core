@@ -1,4 +1,5 @@
 pub(super) mod fields;
+pub(super) mod incremental;
 pub(super) mod layout;
 pub(super) mod merge;
 pub(super) mod pagination;

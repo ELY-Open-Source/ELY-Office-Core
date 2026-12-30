@@ -1,8 +1,8 @@
 use std::{collections::BTreeMap, fmt::Write, num::NonZeroU32, ops::Range};
 
 use eoc_doc::{
-    FieldCommand, FieldId, OutputPage, PaginationError, PrintOptions, ReferenceError, ReviewView,
-    paginate, reference_index, refresh_fields,
+    FieldCommand, FieldId, OutputPage, Pagination, PaginationError, PrintOptions, ReferenceError,
+    ReviewView, paginate, reference_index, refresh_fields,
 };
 use eoc_export::{DocumentOutput, OutputError, PageSelection};
 use eoc_model::{
@@ -293,22 +293,65 @@ fn verify_pdf(bytes: &[u8], preview: &[OutputPage]) {
 fn verify_layout(pages: &[OutputPage], fresh: &[OutputPage]) {
     assert_eq!(pages.len(), fresh.len());
     for (page, full) in pages.iter().zip(fresh) {
-        assert_eq!(page.physical, full.physical);
-        assert_eq!(page.section, full.section);
-        assert_eq!(page.displayed, full.displayed);
-        assert_eq!(page.in_section, full.in_section);
-        assert_eq!((page.width, page.height), (full.width, full.height));
-        assert_eq!(page.rects, full.rects);
-        assert_eq!(page.lines.len(), full.lines.len());
-        for (a, b) in page.lines.iter().zip(&full.lines) {
-            assert_eq!(a.object, b.object);
-            assert_eq!(a.source, b.source);
-            assert_eq!(a.revision, b.revision);
-            assert_eq!(a.text, b.text);
-            assert_eq!(a.line, b.line);
-            assert_eq!((a.x, a.baseline, a.color), (b.x, b.baseline, b.color));
-        }
+        assert_eq!(page, full, "{}", full.physical);
     }
+}
+
+fn verify_incremental(
+    cache: &mut Pagination,
+    faces: &mut Fonts,
+    settings: &PrintOptions,
+    fresh: &DocumentOutput<'_>,
+) {
+    let selection = PageSelection::default();
+    let expected = fresh.select(&selection).unwrap();
+    let snapshot = expected.snapshot();
+    // A print-only refresh has already produced its own snapshot.
+    let ordinary = PrintOptions {
+        update_fields: false,
+        ..settings.clone()
+    };
+    verify_layout(
+        cache.finish(snapshot, faces, &ordinary).unwrap(),
+        fresh.preview(),
+    );
+    let output = DocumentOutput::from_pagination(cache, snapshot, faces, &ordinary).unwrap();
+    verify_layout(output.preview(), fresh.preview());
+    assert_eq!(output.metrics(), fresh.metrics());
+    assert_eq!(output.statistics().unwrap(), fresh.statistics().unwrap());
+    let job = output.select(&selection).unwrap();
+    assert_eq!(job.snapshot().version(), snapshot.version());
+    assert_eq!(job.snapshot().content_id(), snapshot.content_id());
+    assert_eq!(job.pages().len(), expected.pages().len());
+    for ((&page, preview), &full) in job
+        .pages()
+        .iter()
+        .zip(output.preview())
+        .zip(expected.pages())
+    {
+        assert!(std::ptr::eq(page, preview));
+        assert_eq!(page, full, "{}", full.physical);
+    }
+    let pdf = job.pdf(&mut || false).unwrap();
+    verify_pdf(&pdf, fresh.preview());
+    assert!(pdf == expected.pdf(&mut || false).unwrap());
+    let refresh = PrintOptions {
+        update_fields: true,
+        ..ordinary
+    };
+    assert!(DocumentOutput::from_pagination(cache, snapshot, faces, &refresh).is_err());
+}
+
+fn compare_report(
+    cache: &mut Pagination,
+    faces: &mut Fonts,
+    snapshot: &Snapshot,
+    settings: &PrintOptions,
+) {
+    assert!(!settings.update_fields);
+    let mut cold = fonts();
+    let fresh = DocumentOutput::new(snapshot, &mut cold, settings).unwrap();
+    verify_incremental(cache, faces, settings, &fresh);
 }
 
 fn verify_report(pages: &[OutputPage], view: ReviewView, updated: bool) {
@@ -403,26 +446,50 @@ fn verify_updated(report: &Report, snapshot: &Snapshot) {
 fn cached_and_private_printing_survive_the_hundredth_page_and_review_switches() {
     let report = report();
     let mut faces = fonts();
-    let previous = paginate(&report.before, &mut faces, &options()).unwrap();
+    let mut cache = Pagination::default();
+    let ordinary = options();
+    assert!(DocumentOutput::from_pagination(&cache, &report.before, &faces, &ordinary).is_err());
+    let previous = paginate(&report.before, &mut fonts(), &ordinary).unwrap();
     assert_eq!(previous.len(), 99);
     verify_report(&previous, ReviewView::Final, false);
+    compare_report(&mut cache, &mut faces, &report.before, &ordinary);
     let after = &report.after;
+    assert!(DocumentOutput::from_pagination(&cache, after, &faces, &ordinary).is_err());
+    compare_report(&mut cache, &mut faces, after, &ordinary);
+    let original = PrintOptions {
+        review: ReviewView::Original,
+        ..ordinary.clone()
+    };
+    assert!(DocumentOutput::from_pagination(&cache, after, &faces, &original).is_err());
+    let mut replacement = fonts();
+    assert!(DocumentOutput::from_pagination(&cache, after, &replacement, &ordinary).is_ok());
+    replacement.alias("EOC-Latn", "EOC-Absent").unwrap();
+    assert!(DocumentOutput::from_pagination(&cache, after, &replacement, &ordinary).is_err());
+    let refresh = PrintOptions {
+        update_fields: true,
+        ..ordinary.clone()
+    };
+    let cached = cache.finish(after, &mut faces, &refresh).unwrap();
+    verify_layout(cached, &paginate(after, &mut fonts(), &refresh).unwrap());
+    verify_report(cached, ReviewView::Final, false);
+    assert!(DocumentOutput::from_pagination(&cache, after, &faces, &refresh).is_err());
     let revisions = after.model().revisions(report.revision).unwrap();
     assert_eq!(revisions.len(), 2);
-    for (review, print_revisions, effective) in [
-        (ReviewView::Original, false, ReviewView::Original),
-        (ReviewView::Markup, false, ReviewView::Markup),
-        (ReviewView::Final, true, ReviewView::Markup),
-        (ReviewView::Final, false, ReviewView::Final),
-    ] {
-        for update_fields in [false, true] {
+    for update_fields in [false, true] {
+        for (review, print_revisions, effective) in [
+            (ReviewView::Original, false, ReviewView::Original),
+            (ReviewView::Markup, false, ReviewView::Markup),
+            (ReviewView::Final, true, ReviewView::Markup),
+            (ReviewView::Final, false, ReviewView::Final),
+        ] {
             let settings = PrintOptions {
                 review,
                 print_revisions,
                 update_fields,
                 ..options()
             };
-            let output = DocumentOutput::new(after, &mut faces, &settings).unwrap();
+            let mut cold = fonts();
+            let output = DocumentOutput::new(after, &mut cold, &settings).unwrap();
             let preview = output.preview();
             assert_eq!(preview.len(), 100);
             verify_report(preview, effective, update_fields);
@@ -447,7 +514,14 @@ fn cached_and_private_printing_survive_the_hundredth_page_and_review_switches() 
             );
             let full = paginate(printed, &mut fonts(), &settings).unwrap();
             verify_layout(preview, &full);
-            verify_pdf(&job.pdf(&mut || false).unwrap(), preview);
+            verify_incremental(&mut cache, &mut faces, &settings, &output);
+            if update_fields {
+                let source = PrintOptions {
+                    update_fields: false,
+                    ..settings
+                };
+                assert!(DocumentOutput::from_pagination(&cache, after, &faces, &source).is_err());
+            }
             let current = report.document.snapshot().unwrap();
             assert_eq!(current.version(), after.version());
             assert_eq!(current.content_id(), after.content_id());
@@ -461,6 +535,7 @@ fn cached_and_private_printing_survive_the_hundredth_page_and_review_switches() 
     }
     let undone = report.document.undo(after.version()).unwrap();
     assert_eq!(undone.content_id(), report.before.content_id());
+    compare_report(&mut cache, &mut faces, &undone, &ordinary);
     verify_layout(
         &paginate(&undone, &mut faces, &options()).unwrap(),
         &previous,
@@ -468,6 +543,7 @@ fn cached_and_private_printing_survive_the_hundredth_page_and_review_switches() 
     let restored = report.document.redo(undone.version()).unwrap();
     assert_eq!(restored.content_id(), after.content_id());
     assert_eq!(text(&restored, report.tail), "99/99/2");
+    compare_report(&mut cache, &mut faces, &restored, &ordinary);
 }
 
 #[test]
@@ -475,9 +551,12 @@ fn contents_page_numbers_reference_refresh_and_rebuild_are_distinct_undoable_com
     let report = report();
     let doc = &report.document;
     let mut faces = fonts();
+    let mut cache = Pagination::default();
     let settings = options();
     let toc = id(report.contents, 0);
     let after = &report.after;
+    compare_report(&mut cache, &mut faces, &report.before, &settings);
+    compare_report(&mut cache, &mut faces, after, &settings);
     let unchanged = refresh_fields(
         doc,
         after,
@@ -488,6 +567,7 @@ fn contents_page_numbers_reference_refresh_and_rebuild_are_distinct_undoable_com
     .unwrap();
     assert_eq!(unchanged.version(), after.version());
     verify_locked(&report, &unchanged);
+    compare_report(&mut cache, &mut faces, &unchanged, &settings);
     let numbers = refresh_fields(
         doc,
         after,
@@ -505,6 +585,7 @@ fn contents_page_numbers_reference_refresh_and_rebuild_are_distinct_undoable_com
     assert_eq!(text(&numbers, report.summary), CACHED);
     assert_eq!(text(&numbers, report.tail), "99/99/2");
     verify_locked(&report, &numbers);
+    compare_report(&mut cache, &mut faces, &numbers, &settings);
 
     let index = reference_index(numbers.model()).unwrap();
     let ids: Vec<_> = index
@@ -525,6 +606,7 @@ fn contents_page_numbers_reference_refresh_and_rebuild_are_distinct_undoable_com
     assert_eq!(text(&updated, report.heading), "A1");
     assert_eq!(text(&updated, report.tail), "100/100/3");
     verify_locked(&report, &updated);
+    compare_report(&mut cache, &mut faces, &updated, &settings);
     let rebuilt = refresh_fields(
         doc,
         &updated,
@@ -534,6 +616,7 @@ fn contents_page_numbers_reference_refresh_and_rebuild_are_distinct_undoable_com
     )
     .unwrap();
     verify_updated(&report, &rebuilt);
+    compare_report(&mut cache, &mut faces, &rebuilt, &settings);
     let full = paginate(&rebuilt, &mut fonts(), &settings).unwrap();
     verify_report(&full, ReviewView::Final, true);
     let private = DocumentOutput::new(
@@ -541,13 +624,13 @@ fn contents_page_numbers_reference_refresh_and_rebuild_are_distinct_undoable_com
         &mut faces,
         &PrintOptions {
             update_fields: true,
-            ..settings
+            ..settings.clone()
         },
     )
     .unwrap();
     verify_layout(private.preview(), &full);
-    let mut current = rebuilt;
-    for previous in [&updated, &numbers, after] {
+    let mut current = rebuilt.clone();
+    for previous in [&updated, &numbers, after, &report.before] {
         current = doc.undo(current.version()).unwrap();
         assert_eq!(current.content_id(), previous.content_id());
         assert_eq!(
@@ -558,7 +641,20 @@ fn contents_page_numbers_reference_refresh_and_rebuild_are_distinct_undoable_com
             references(&current, report.summary),
             references(previous, report.summary)
         );
+        verify_locked(&report, &current);
+        compare_report(&mut cache, &mut faces, &current, &settings);
     }
+    for next in [after, &numbers, &updated, &rebuilt] {
+        current = doc.redo(current.version()).unwrap();
+        assert_eq!(current.content_id(), next.content_id());
+        for p in [report.contents, report.summary, report.heading, report.tail] {
+            assert_eq!(text(&current, p), text(next, p));
+            assert_eq!(references(&current, p), references(next, p));
+        }
+        verify_locked(&report, &current);
+        compare_report(&mut cache, &mut faces, &current, &settings);
+    }
+    verify_updated(&report, &current);
 }
 
 #[test]
@@ -677,6 +773,10 @@ fn broken_bookmarks_are_located_only_when_evaluated_and_leave_no_partial_update(
 fn unlocked_contents_rebuilds_around_a_locked_page_result_without_clearing_its_dirty_flag() {
     let report = report();
     let doc = &report.document;
+    let mut cache = Pagination::default();
+    let mut faces = fonts();
+    let settings = options();
+    compare_report(&mut cache, &mut faces, &report.after, &settings);
     let p = report.contents;
     let mut properties = report
         .after
@@ -691,22 +791,23 @@ fn unlocked_contents_rebuilds_around_a_locked_page_result_without_clearing_its_d
             tx.set_paragraph_properties(p, properties)
         })
         .unwrap();
-    let mut faces = fonts();
+    compare_report(&mut cache, &mut faces, &locked, &settings);
     let numbers = refresh_fields(
         doc,
         &locked,
         &mut faces,
-        &options(),
+        &settings,
         FieldCommand::ContentsPages(id(p, 0)),
     )
     .unwrap();
     assert_eq!(text(&numbers, p), "X\t99");
     assert_eq!(references(&numbers, p)[2], child);
+    compare_report(&mut cache, &mut faces, &numbers, &settings);
     let rebuilt = refresh_fields(
         doc,
         &numbers,
         &mut faces,
-        &options(),
+        &settings,
         FieldCommand::RebuildContents(id(p, 0)),
     )
     .unwrap();
@@ -716,19 +817,25 @@ fn unlocked_contents_rebuilds_around_a_locked_page_result_without_clearing_its_d
         ..child
     };
     assert_eq!(references(&rebuilt, p)[2], moved);
-    let output = DocumentOutput::new(
-        &rebuilt,
-        &mut faces,
-        &PrintOptions {
-            update_fields: true,
-            ..options()
-        },
-    )
-    .unwrap();
+    compare_report(&mut cache, &mut faces, &rebuilt, &settings);
+    let mut cold = fonts();
+    let refresh = PrintOptions {
+        update_fields: true,
+        ..settings.clone()
+    };
+    let output = DocumentOutput::new(&rebuilt, &mut cold, &refresh).unwrap();
     let job = output.select(&PageSelection::default()).unwrap();
     assert_eq!(text(job.snapshot(), p), "A1\t99");
     assert_eq!(references(job.snapshot(), p)[2], moved);
     assert_eq!(text(job.snapshot(), report.tail), "100/100/3");
-    verify_pdf(&job.pdf(&mut || false).unwrap(), output.preview());
+    verify_incremental(&mut cache, &mut faces, &refresh, &output);
     assert_eq!(doc.snapshot().unwrap().content_id(), rebuilt.content_id());
+    let undone = doc.undo(rebuilt.version()).unwrap();
+    assert_eq!(undone.content_id(), numbers.content_id());
+    assert_eq!(references(&undone, p), references(&numbers, p));
+    compare_report(&mut cache, &mut faces, &undone, &settings);
+    let redone = doc.redo(undone.version()).unwrap();
+    assert_eq!(redone.content_id(), rebuilt.content_id());
+    assert_eq!(references(&redone, p)[2], moved);
+    compare_report(&mut cache, &mut faces, &redone, &settings);
 }

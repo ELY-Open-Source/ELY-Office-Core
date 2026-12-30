@@ -5,6 +5,7 @@ use crate::shape::Cache;
 use crate::{FaceInfo, FontStyle, LayoutError};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt;
 use std::fs;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
@@ -21,6 +22,25 @@ pub struct FontId {
     pub embedded: bool,
 }
 
+type FamilyNames = Arc<BTreeSet<String>>;
+type RegisteredFaces = Arc<[(FontId, FamilyNames)]>;
+
+/// Immutable matching inputs, independent of registration order and shaping caches.
+#[derive(Clone, Eq, PartialEq)]
+pub struct FontEnvironment {
+    faces: RegisteredFaces,
+    aliases: Arc<HashMap<String, String>>,
+}
+
+impl fmt::Debug for FontEnvironment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FontEnvironment")
+            .field("faces", &self.faces.len())
+            .field("aliases", &self.aliases.len())
+            .finish_non_exhaustive()
+    }
+}
+
 struct Source {
     path: Option<PathBuf>,
     data: OnceLock<Arc<[u8]>>,
@@ -32,13 +52,14 @@ struct Record {
     cmap: Box<[u8]>,
     subtable: u16,
     symbol: bool,
-    names: Vec<String>,
+    names: FamilyNames,
 }
 
 #[derive(Default)]
 pub struct Fonts {
     records: BTreeMap<FontId, Record>,
-    aliases: HashMap<String, String>,
+    registered: OnceLock<RegisteredFaces>,
+    aliases: Arc<HashMap<String, String>>,
     pub(crate) cache: Cache,
 }
 
@@ -97,6 +118,20 @@ impl From<std::io::Error> for LayoutError {
 }
 
 impl Fonts {
+    /// Capture all registered faces and aliases, including unnamed fallback candidates.
+    pub fn environment(&self) -> FontEnvironment {
+        let faces = self.registered.get_or_init(|| {
+            self.records
+                .iter()
+                .map(|(&id, record)| (id, record.names.clone()))
+                .collect()
+        });
+        FontEnvironment {
+            faces: faces.clone(),
+            aliases: self.aliases.clone(),
+        }
+    }
+
     pub fn add_embedded(&mut self, bytes: Arc<[u8]>) -> Result<Vec<FontId>, LayoutError> {
         self.register(bytes, None, None)
     }
@@ -140,7 +175,7 @@ impl Fonts {
         for index in 0..count {
             let face = Face::parse(&bytes, index).map_err(|_| LayoutError::InvalidFont)?;
             let info = FaceInfo::read(&face)?;
-            let names = info.names.iter().map(|s| name_key(s)).collect();
+            let names = Arc::new(info.names.iter().map(|s| name_key(s)).collect());
             let table = face
                 .raw_face()
                 .table(Tag::from_bytes(b"cmap"))
@@ -195,16 +230,20 @@ impl Fonts {
         let mut ids = Vec::with_capacity(records.len());
         for (id, record) in records {
             if id.embedded {
-                let entry = self.records.entry(id).or_insert(record);
+                let entry = self.records.entry(id).or_insert_with(|| {
+                    self.registered.take();
+                    record
+                });
                 if count == 1
                     && let (Some(name), Some(key)) = (declared, &family)
                     && !entry.names.contains(key)
                 {
-                    entry.names.push(key.clone());
+                    self.registered.take();
+                    Arc::make_mut(&mut entry.names).insert(key.clone());
                     entry.info.names.push(name.to_owned());
                 }
-            } else {
-                self.records.insert(id, record);
+            } else if self.records.insert(id, record).is_none() {
+                self.registered.take();
             }
             ids.push(id);
         }
@@ -250,6 +289,7 @@ impl Fonts {
         if self.records.remove(&id).is_none() {
             return false;
         }
+        self.registered.take();
         self.cache.remove(id);
         true
     }
@@ -273,7 +313,9 @@ impl Fonts {
             };
             name = next;
         }
-        self.aliases.insert(from, to);
+        if self.aliases.get(&from) != Some(&to) {
+            Arc::make_mut(&mut self.aliases).insert(from, to);
+        }
         Ok(())
     }
 

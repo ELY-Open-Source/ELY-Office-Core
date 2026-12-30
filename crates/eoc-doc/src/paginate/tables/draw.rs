@@ -253,6 +253,23 @@ impl Pager<'_> {
                 let closes = cell.end <= done;
                 let left = pos.x + grid.x[cell.columns.start];
                 let right = pos.x + grid.x[cell.columns.end];
+                self.charge(size_of::<crate::CellFragment>() + size_of_val(cell.path.as_slice()))?;
+                let fragment = crate::CellFragment {
+                    address: cell.address,
+                    path: cell.path.clone(),
+                    section: self.owner,
+                    column: self.column,
+                    bounds: crate::WrapRect {
+                        left,
+                        top,
+                        right,
+                        bottom,
+                    },
+                    continued: cell.continued,
+                    complete: closes,
+                    repeated: pos.repeated,
+                };
+                self.page().fragments.push(fragment);
                 if let Some(color) = cell.fill {
                     self.rect(
                         self.pages.len() - 1,

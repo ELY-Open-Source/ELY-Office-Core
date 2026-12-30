@@ -34,6 +34,8 @@ impl Pager<'_> {
             width: emu(page.width),
             height: emu(page.height),
             lines: Vec::new(),
+            flow: Vec::new(),
+            fragments: Vec::new(),
             review_area: super::review::area(
                 &self.section,
                 physical,

@@ -4,9 +4,11 @@ use super::{
 use crate::{PageLayout, PlacedPicture};
 use eoc_model::{PageAlignment, VerticalOrigin, WrapMode};
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Cursor {
     lines: usize,
+    flow: usize,
+    fragments: usize,
     rects: usize,
     images: usize,
     equations: usize,
@@ -18,6 +20,8 @@ impl Cursor {
     fn at(page: &OutputPage) -> Self {
         Self {
             lines: page.lines.len(),
+            flow: page.flow.len(),
+            fragments: page.fragments.len(),
             rects: page.rects.len(),
             images: page.images.len(),
             equations: page.equations.len(),
@@ -26,8 +30,10 @@ impl Cursor {
         }
     }
 
-    fn restore(self, page: &mut OutputPage) {
+    pub(super) fn restore(self, page: &mut OutputPage) {
         page.lines.truncate(self.lines);
+        page.flow.truncate(self.flow);
+        page.fragments.truncate(self.fragments);
         page.rects.truncate(self.rects);
         page.images.truncate(self.images);
         page.equations.truncate(self.equations);
@@ -36,23 +42,25 @@ impl Cursor {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Region {
     pub top: i64,
     pub used: i64,
     separated_to: i64,
     start: Cursor,
-    active: bool,
+    pub(super) active: bool,
 }
 
+#[derive(Clone, PartialEq)]
 pub(super) struct Fixed {
-    page: usize,
+    pub(super) page: usize,
     start: Cursor,
     end: Cursor,
 }
 
+#[derive(Clone, PartialEq)]
 pub(super) struct ClosedColumn {
-    page: usize,
+    pub(super) page: usize,
     start: Cursor,
     end: Cursor,
     alignment: PageAlignment,
@@ -60,19 +68,20 @@ pub(super) struct ClosedColumn {
     used: i64,
 }
 
+#[derive(Clone, PartialEq)]
 pub(super) struct Resume {
-    page: usize,
-    cursor: Cursor,
-    layout: PageLayout,
-    region: Region,
-    closed: usize,
-    fixed: usize,
-    column: usize,
-    y: i64,
-    previous: Option<Previous>,
-    pictures: Vec<PlacedPicture>,
-    notes: Notes,
-    budget: usize,
+    pub(super) page: usize,
+    pub(super) cursor: Cursor,
+    pub(super) layout: PageLayout,
+    pub(super) region: Region,
+    pub(super) closed: usize,
+    pub(super) fixed: usize,
+    pub(super) column: usize,
+    pub(super) y: i64,
+    pub(super) previous: Option<Previous>,
+    pub(super) pictures: Vec<PlacedPicture>,
+    pub(super) notes: Notes,
+    pub(super) budget: usize,
 }
 
 impl Pager<'_> {
@@ -269,6 +278,16 @@ impl Pager<'_> {
             for (i, rect) in page.rects[start.rects..end.rects].iter_mut().enumerate() {
                 if !is_fixed(start.rects + i, |c| c.rects) {
                     rect.y += delta(rect.y);
+                }
+            }
+            for (i, fragment) in page.fragments[start.fragments..end.fragments]
+                .iter_mut()
+                .enumerate()
+            {
+                if !is_fixed(start.fragments + i, |c| c.fragments) {
+                    let shift = delta(fragment.bounds.top);
+                    fragment.bounds.top += shift;
+                    fragment.bounds.bottom += shift;
                 }
             }
             for image in &mut page.images[start.images..end.images] {

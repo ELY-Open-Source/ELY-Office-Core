@@ -43,6 +43,8 @@ fn sheet(model: Model, fonts: &mut Fonts, text: &str) -> (Snapshot, OutputPage) 
         displayed: "1".into(),
         parity_blank: false,
         overflow: Vec::new(),
+        flow: Vec::new(),
+        fragments: Vec::new(),
         review_area: None,
         balloons: Vec::new(),
         marker_printer_fallbacks: Vec::new(),

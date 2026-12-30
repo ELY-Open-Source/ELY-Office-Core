@@ -27,7 +27,7 @@ pub struct MathBox {
     pub baseline_emu: i64,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct MathLayout {
     root: Node,
     issues: Vec<(Vec<usize>, FontIssue)>,
@@ -120,7 +120,7 @@ impl MathLayout {
 }
 
 // Coordinates in a node are relative to its baseline, with positive y going down.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 struct Node {
     x: i64,
     y: i64,
@@ -131,7 +131,7 @@ struct Node {
     ink: Vec<Ink>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 struct Ink {
     path: Path,
     glyph: Option<(FontId, u16)>,

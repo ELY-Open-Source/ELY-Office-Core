@@ -1,0 +1,365 @@
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use eoc_model::{
+    ChangeSet, CommentTarget, HeaderRun, Model, ModelError, Object, ObjectId, ParagraphProperties,
+    ReferenceKind, Section, Snapshot, StyleId, TextReference,
+};
+
+use super::{PaginationError, PrintOptions, Result, runs::Content};
+use crate::{
+    list_labels,
+    pages::{Value, value},
+};
+
+type Objects = BTreeSet<ObjectId>;
+
+pub(super) fn changed(
+    previous: &Snapshot,
+    next: &Snapshot,
+    old: &PrintOptions,
+    new: &PrintOptions,
+) -> Result<Objects> {
+    if previous.version().document != next.version().document {
+        return Err(ModelError::WrongDocument.into());
+    }
+    let before = previous.model();
+    let after = next.model();
+    let combined;
+    let changes =
+        if previous.version() != next.version() && previous.version() == next.previous_version() {
+            next.changes()
+        } else {
+            combined = ChangeSet::between(before, after);
+            &combined
+        };
+    let mut affected = changes.invalidated.clone();
+    affected.extend(&changes.updated);
+    affected.extend(&changes.inserted);
+    affected.extend(&changes.removed);
+    affected.extend(&changes.reordered);
+    affected.extend(changes.cells.iter().map(|cell| cell.table));
+    let left = Story {
+        model: before,
+        options: old,
+    };
+    let right = Story {
+        model: after,
+        options: new,
+    };
+    if !changes.styles.is_empty() && after.has_word_settings() {
+        character_styles(left, right, &changes.styles, &mut affected)?;
+    }
+    let mut lists = false;
+    let mut links = Links::default();
+    let mut anchors = Objects::new();
+    for &id in &affected {
+        let a = left.inspect(id, &mut anchors)?;
+        let b = right.inspect(id, &mut anchors)?;
+        if a.is_none() && b.is_none() {
+            continue;
+        }
+        let moved = changes.reordered.contains(&id);
+        if !lists {
+            let previous = a
+                .map(|_| before.resolved_paragraph(id))
+                .transpose()?
+                .and_then(|(_, f)| f.numbering);
+            let current = b
+                .map(|_| after.resolved_paragraph(id))
+                .transpose()?
+                .and_then(|(_, f)| f.numbering);
+            lists = previous != current || moved && current.is_some();
+        }
+        links.inspect(id, a, b, moved);
+    }
+    if lists {
+        let mut labels: BTreeMap<_, _> = list_labels(before)?
+            .into_iter()
+            .map(|label| (label.paragraph, label))
+            .collect();
+        for label in list_labels(after)? {
+            if labels.remove(&label.paragraph).as_ref() != Some(&label) {
+                affected.insert(label.paragraph);
+            }
+        }
+        affected.extend(labels.into_keys());
+    }
+    links.invalidate(left, right, &mut affected)?;
+    affected.extend(anchors);
+    for (story, other) in [(left, new), (right, old)] {
+        story.comments(changes, &mut affected)?;
+        for (&id, points) in &story.options.hyphens {
+            if other.hyphens.get(&id) != Some(points) {
+                affected.insert(id);
+            }
+        }
+    }
+    Ok(affected)
+}
+
+#[derive(Clone, Copy)]
+struct Story<'a> {
+    model: &'a Model,
+    options: &'a PrintOptions,
+}
+
+impl<'a> Story<'a> {
+    fn inspect(
+        self,
+        id: ObjectId,
+        anchors: &mut Objects,
+    ) -> Result<Option<&'a ParagraphProperties>> {
+        match self.model.object(id) {
+            Ok(Object::Paragraph(_)) => Ok(Some(self.model.paragraph_properties(id)?)),
+            Ok(Object::Drawing(_)) => {
+                if let Some((owner, _)) = self.model.picture_anchor(id)? {
+                    anchors.insert(owner);
+                }
+                Ok(None)
+            }
+            Ok(_) | Err(ModelError::MissingObject(_)) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn project(self, id: ObjectId) -> Result<Content> {
+        Content::paragraph(self.model, id, self.options, None, None)
+    }
+
+    fn comments(self, changes: &ChangeSet, affected: &mut Objects) -> Result<()> {
+        if !self.options.comments {
+            return Ok(());
+        }
+        for &id in &changes.comments {
+            let comment = match self.model.comment(id) {
+                Ok(comment) => comment,
+                Err(ModelError::MissingComment(_)) => continue,
+                Err(error) => return Err(error.into()),
+            };
+            affected.insert(match &comment.target {
+                CommentTarget::Text { paragraph, .. } => *paragraph,
+                CommentTarget::Cell(address) => address.table,
+                CommentTarget::Slide { .. } => return Err(PaginationError::InvalidGeometry),
+            });
+        }
+        Ok(())
+    }
+}
+
+// A character declaration equal to the document default can still override a paragraph style.
+fn character_styles(
+    left: Story<'_>,
+    right: Story<'_>,
+    changes: &BTreeSet<StyleId>,
+    affected: &mut Objects,
+) -> Result<()> {
+    let mut touched = BTreeMap::new();
+    for &id in right.model.order() {
+        if affected.contains(&id) || !matches!(right.model.object(id)?, Object::Paragraph(_)) {
+            continue;
+        }
+        for span in &right.model.paragraph_properties(id)?.characters {
+            let mut style = Some(span.style);
+            let mut path = Vec::new();
+            let mut changed = false;
+            while let Some(key) = style {
+                if let Some(&known) = touched.get(&key) {
+                    changed = known;
+                    break;
+                }
+                path.push(key);
+                if changes.contains(&key) {
+                    changed = true;
+                    break;
+                }
+                style = right.model.style(key)?.parent;
+            }
+            touched.extend(path.into_iter().map(|s| (s, changed)));
+            if changed {
+                let a = left.project(id)?;
+                let b = right.project(id)?;
+                if a.text != b.text || a.formats != b.formats {
+                    affected.insert(id);
+                }
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn slots(section: &Section) -> [Option<&[HeaderRun]>; 6] {
+    [
+        section.header.odd.as_deref(),
+        section.header.even.as_deref(),
+        section.header.first.as_deref(),
+        section.footer.odd.as_deref(),
+        section.footer.even.as_deref(),
+        section.footer.first.as_deref(),
+    ]
+}
+
+#[derive(Default, PartialEq, Eq)]
+struct Sources {
+    runs: [Option<ObjectId>; 6],
+    restart: Option<(ObjectId, u32)>,
+}
+
+#[derive(Default)]
+struct Links<'a> {
+    sections: bool,
+    edited: BTreeSet<(ObjectId, usize)>,
+    targets: BTreeMap<ObjectId, (&'a [TextReference], &'a [TextReference])>,
+}
+
+impl<'a> Links<'a> {
+    fn inspect(
+        &mut self,
+        id: ObjectId,
+        before: Option<&'a ParagraphProperties>,
+        after: Option<&'a ParagraphProperties>,
+        moved: bool,
+    ) {
+        let old = before.map_or(&[][..], |p| p.references.as_slice());
+        let new = after.map_or(&[][..], |p| p.references.as_slice());
+        if old
+            .iter()
+            .chain(new)
+            .any(|r| matches!(r.kind, ReferenceKind::Bookmark(_)))
+        {
+            self.targets.insert(id, (old, new));
+        }
+        let old = before.and_then(|p| p.section.as_deref());
+        let new = after.and_then(|p| p.section.as_deref());
+        if old != new || moved && new.is_some() {
+            self.sections = true;
+            let old = old.map(slots).unwrap_or_default();
+            let new = new.map(slots).unwrap_or_default();
+            for (index, (a, b)) in old.into_iter().zip(new).enumerate() {
+                if a != b {
+                    self.edited.insert((id, index));
+                }
+            }
+        }
+    }
+
+    fn invalidate(self, before: Story<'_>, after: Story<'_>, affected: &mut Objects) -> Result<()> {
+        if !self.sections && self.targets.is_empty() {
+            return Ok(());
+        }
+        let mut old = BTreeMap::new();
+        if self.sections {
+            scan(
+                before.model,
+                |id, state, _| {
+                    old.insert(id, state);
+                },
+                &BTreeSet::new(),
+            )?;
+        }
+        let mut names = BTreeSet::new();
+        let mut references = BTreeMap::<&str, Vec<(ObjectId, usize)>>::new();
+        if !self.targets.is_empty() {
+            for &id in after.model.order() {
+                if !matches!(after.model.object(id)?, Object::Paragraph(_)) {
+                    continue;
+                }
+                let Some(section) = after.model.paragraph_properties(id)?.section.as_deref() else {
+                    continue;
+                };
+                for (index, part) in slots(section).into_iter().enumerate() {
+                    for run in part.into_iter().flatten() {
+                        if let Value::Reference(name) = value(run)? {
+                            references.entry(name).or_default().push((id, index));
+                        }
+                    }
+                }
+            }
+        }
+        let mut edited = self.edited;
+        if !references.is_empty() {
+            for (id, (a, b)) in self.targets {
+                let select = |r: &'a TextReference| match &r.kind {
+                    ReferenceKind::Bookmark(name) if references.contains_key(name.as_str()) => {
+                        Some((name.as_str(), &r.bytes))
+                    }
+                    _ => None,
+                };
+                let mut previous: BTreeMap<_, _> = a.iter().filter_map(select).collect();
+                let mut projected = None;
+                for (name, bytes) in b.iter().filter_map(select) {
+                    if let Some(old) = previous.remove(name) {
+                        if projected.is_none() {
+                            projected = Some((before.project(id)?, after.project(id)?));
+                        }
+                        let (left, right) =
+                            projected.as_ref().ok_or(PaginationError::InvalidGeometry)?;
+                        if left.bookmark(old) == right.bookmark(bytes) {
+                            continue;
+                        }
+                    }
+                    names.insert(name);
+                }
+                names.extend(previous.into_keys());
+            }
+            for name in names {
+                edited.extend(&references[name]);
+            }
+        }
+        if !self.sections && edited.is_empty() {
+            return Ok(());
+        }
+        scan(
+            after.model,
+            |id, state, dirty| {
+                if dirty || self.sections && old.get(&id) != Some(&state) {
+                    affected.insert(id);
+                }
+            },
+            &edited,
+        )
+    }
+}
+
+// An absent slot inherits its last definition, even through sections not showing that variant.
+fn scan(
+    model: &Model,
+    mut visit: impl FnMut(ObjectId, Sources, bool),
+    edited: &BTreeSet<(ObjectId, usize)>,
+) -> Result<()> {
+    let mut owners = [None; 6];
+    let mut restart = None;
+    for &id in model.order() {
+        if !matches!(model.object(id)?, Object::Paragraph(_)) {
+            continue;
+        }
+        let Some(section) = model.paragraph_properties(id)?.section.as_deref() else {
+            continue;
+        };
+        if let Some(n) = section.number_start {
+            restart = Some((id, n));
+        }
+        let mut state = Sources {
+            restart,
+            ..Sources::default()
+        };
+        let mut dirty = false;
+        for (index, runs) in slots(section).into_iter().enumerate() {
+            if runs.is_some() {
+                owners[index] = Some(id);
+            }
+            if index % 3 == 1 && !section.different_even
+                || index % 3 == 2 && !section.different_first
+            {
+                continue;
+            }
+            state.runs[index] = owners[index];
+            dirty |= owners[index].is_some_and(|owner| edited.contains(&(owner, index)));
+        }
+        visit(id, state, dirty);
+    }
+    Ok(())
+}

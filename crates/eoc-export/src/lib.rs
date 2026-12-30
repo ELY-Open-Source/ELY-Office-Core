@@ -83,6 +83,30 @@ impl<'a> DocumentOutput<'a> {
                 }
             })
             .map_err(OutputError::Pagination)?;
+        Self::from_pages(snapshot, fonts, options, pages)
+    }
+
+    pub fn from_pagination(
+        layout: &eoc_doc::Pagination,
+        snapshot: &Snapshot,
+        fonts: &'a Fonts,
+        options: &PrintOptions,
+    ) -> Result<Self, OutputError> {
+        if options.update_fields {
+            return Err(OutputError::Pagination(PaginationError::StaleLayout));
+        }
+        let pages = layout
+            .complete(snapshot, fonts, options)
+            .map_err(OutputError::Pagination)?;
+        Self::from_pages(snapshot.clone(), fonts, options, pages.to_vec())
+    }
+
+    fn from_pages(
+        snapshot: Snapshot,
+        fonts: &'a Fonts,
+        options: &PrintOptions,
+        pages: Vec<OutputPage>,
+    ) -> Result<Self, OutputError> {
         if pages.is_empty() {
             return Err(OutputError::EmptySelection);
         }

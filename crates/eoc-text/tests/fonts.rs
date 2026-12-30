@@ -1,7 +1,11 @@
-use std::io::ErrorKind;
+use std::fs::{self, File};
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-use eoc_text::{Axis, Cluster, FontIssue, FontIssueKind, Fonts, LayoutError, Paragraph, TextStyle};
+use eoc_text::{
+    Axis, Cluster, FontEnvironment, FontIssue, FontIssueKind, Fonts, LayoutError, Paragraph,
+    TextStyle,
+};
 use ttf_parser::{RawFace, Tag};
 
 const LATIN: &[u8] = include_bytes!(concat!(
@@ -47,6 +51,7 @@ fn recursive_discovery_skips_license_files_and_reports_missing_roots_without_los
     let found = fonts.discover(&root);
     assert!(found.failures.is_empty(), "{:?}", found.failures);
     assert_eq!(found.faces.len(), 8);
+    let environment = fonts.environment();
     assert!(found.faces.iter().all(|id| !id.embedded && id.index == 0));
     let mut names: Vec<_> = fonts
         .faces()
@@ -78,6 +83,58 @@ fn recursive_discovery_skips_license_files_and_reports_missing_roots_without_los
     );
     assert_eq!(fonts.faces().count(), 8);
     assert_eq!(single(&mut fonts, "A", &style("EOC-Latn")).font, latin);
+    assert_eq!(fonts.environment(), environment);
+}
+
+#[test]
+fn environment_tracks_normalized_family_names_even_when_the_selected_id_is_unchanged() {
+    let mut fonts = Fonts::default();
+    let empty: FontEnvironment = fonts.environment();
+    let latin = fonts.add_embedded(LATIN.into()).unwrap()[0];
+    let unnamed = fonts.environment();
+    assert_ne!(empty, unnamed);
+    let request = style("EOC-Absent");
+    let missing = fonts
+        .layout("ffi", &request, &[], &Paragraph::new(5000, 1200))
+        .unwrap();
+    assert_eq!(missing.issues[0].kind, FontIssueKind::MissingFont);
+    assert_eq!(missing.issues[0].used, latin);
+    assert_eq!(fonts.environment(), unnamed);
+    assert_eq!(
+        fonts.add_embedded_as("EOC-Absent", LATIN.into()).unwrap(),
+        [latin]
+    );
+    let named = fonts.environment();
+    assert_ne!(named, unnamed);
+    assert_eq!(single(&mut fonts, "ffi", &request).font, latin);
+    assert_eq!(fonts.cache_entries(), 1);
+    assert_eq!(
+        fonts.add_embedded_as(" eoc-ABSENT ", LATIN.into()).unwrap(),
+        [latin]
+    );
+    assert_eq!(fonts.environment(), named);
+    fonts.add_embedded_as("EOC", LATIN.into()).unwrap();
+    let both = fonts.environment();
+    assert_ne!(both, named);
+    fonts.add_embedded(HEBREW.into()).unwrap();
+    assert_ne!(fonts.environment(), both);
+    fonts.alias("Straße", "EOC").unwrap();
+    fonts.alias("EOC-CJK", "EOC-Hebr").unwrap();
+    let saved = fonts.environment();
+    let mut other = Fonts::default();
+    other.alias("eoc-cjk", "eoc-hebr").unwrap();
+    other.alias(" STRASSE ", "eoc").unwrap();
+    other.add_embedded(HEBREW.into()).unwrap();
+    other.add_embedded_as("EOC", LATIN.into()).unwrap();
+    other.add_embedded_as("eoc-absent", LATIN.into()).unwrap();
+    assert_eq!(other.environment(), saved);
+    assert_eq!(single(&mut other, "ffi", &style("Straße")).font, latin);
+    assert_eq!(other.environment(), saved);
+    assert!(!format!("{saved:?}").contains("eoc-absent"));
+    other.alias("Straße", "EOC-Hebr").unwrap();
+    assert_ne!(other.environment(), saved);
+    assert_eq!(fonts.environment(), saved);
+    assert_eq!(Fonts::default().environment(), empty);
 }
 
 #[test]
@@ -85,6 +142,7 @@ fn identical_file_and_embedded_faces_have_distinct_lifetimes_and_cache_entries()
     let mut fonts = Fonts::default();
     let path = fixtures().join("Latn/font.ttf");
     let file = fonts.load_file(&path).unwrap()[0];
+    let on_disk = fonts.environment();
     let base = style("EOC-Latn");
     let first = single(&mut fonts, "ffi", &base);
     assert_eq!(first.font, file);
@@ -92,6 +150,11 @@ fn identical_file_and_embedded_faces_have_distinct_lifetimes_and_cache_entries()
     assert_eq!(fonts.cache_entries(), 1);
 
     let embedded = fonts.add_embedded(LATIN.into()).unwrap()[0];
+    let both = fonts.environment();
+    assert_ne!(on_disk, both);
+    let mut document = Fonts::default();
+    document.add_embedded(LATIN.into()).unwrap();
+    assert_ne!(on_disk, document.environment());
     assert!(embedded.embedded);
     assert!(!file.embedded);
     assert_eq!(file.digest, embedded.digest);
@@ -99,6 +162,7 @@ fn identical_file_and_embedded_faces_have_distinct_lifetimes_and_cache_entries()
     assert_eq!(fonts.info(file).unwrap(), fonts.info(embedded).unwrap());
     assert_eq!(fonts.add_embedded(LATIN.into()).unwrap(), [embedded]);
     assert_eq!(fonts.load_file(&path).unwrap(), [file]);
+    assert_eq!(fonts.environment(), both);
     assert_eq!(fonts.faces().count(), 2);
     let preferred = single(&mut fonts, "ffi", &base);
     assert_eq!(preferred.font, embedded);
@@ -109,6 +173,7 @@ fn identical_file_and_embedded_faces_have_distinct_lifetimes_and_cache_entries()
 
     assert!(fonts.remove(embedded));
     assert!(!fonts.remove(embedded));
+    assert_eq!(fonts.environment(), on_disk);
     assert_eq!(fonts.cache_entries(), 1);
     assert_eq!(fonts.info(embedded), Err(LayoutError::MissingFont));
     assert_eq!(fonts.bytes(embedded), Err(LayoutError::MissingFont));
@@ -116,6 +181,7 @@ fn identical_file_and_embedded_faces_have_distinct_lifetimes_and_cache_entries()
     assert_eq!(single(&mut fonts, "ffi", &base), first);
     assert_eq!(fonts.cache_entries(), 1);
     assert!(fonts.remove(file));
+    assert_eq!(fonts.environment(), Fonts::default().environment());
     assert_eq!(fonts.cache_entries(), 0);
     assert_eq!(
         fonts.layout("ffi", &base, &[], &Paragraph::new(5000, 1200)),
@@ -139,6 +205,7 @@ fn alias_chains_resolve_localized_names_reject_cycles_and_retarget_cached_text()
     assert!(fonts.covers(hans, '漢').unwrap() && fonts.covers(hant, '漢').unwrap());
     fonts.alias(" Straße ", "EOC-CJK").unwrap();
     fonts.alias("eoc-cjk", "EOC-形势").unwrap();
+    let environment = fonts.environment();
     let request = style("STRASSE");
     let first = single(&mut fonts, "漢", &request);
     assert_eq!(first.font, hans);
@@ -155,11 +222,15 @@ fn alias_chains_resolve_localized_names_reject_cycles_and_retarget_cached_text()
     }
     assert_eq!(single(&mut fonts, "漢", &request), first);
     assert_eq!(fonts.cache_entries(), 1);
+    assert_eq!(fonts.environment(), environment);
     fonts.alias("EOC-CJK", "EOC-Hant").unwrap();
+    assert_ne!(fonts.environment(), environment);
     assert_eq!(single(&mut fonts, "漢", &request).font, hant);
     assert_eq!(fonts.cache_entries(), 2);
     assert_eq!(single(&mut fonts, "漢", &style("EOC-形势")), first);
     assert_eq!(request.families, ["STRASSE"]);
+    fonts.alias("EOC-CJK", "EOC-形势").unwrap();
+    assert_eq!(fonts.environment(), environment);
     assert_eq!(fonts.cache_entries(), 2);
 }
 
@@ -312,6 +383,74 @@ fn collection(faces: &[(&[u8], u16)]) -> Vec<u8> {
 }
 
 #[test]
+fn reloading_the_same_path_only_publishes_a_fully_valid_font() -> std::io::Result<()> {
+    struct Fixture(PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+    let path = std::env::current_exe()?.with_extension(format!("{}.ttc", std::process::id()));
+    let mut file = File::create_new(&path)?;
+    let fixture = Fixture(path);
+    let path = &fixture.0;
+    let regular = collection(&[(LATIN, 400)]);
+    file.write_all(&regular)?;
+    drop(file);
+    let mut fonts = Fonts::default();
+    let first = fonts.load_file(path).unwrap()[0];
+    let environment = fonts.environment();
+    let mut broken = collection(&[(LATIN, 400), (HEBREW, 100)]);
+    broken[16..20].copy_from_slice(&u32::MAX.to_be_bytes());
+    fs::write(path, &broken)?;
+    assert_eq!(fonts.load_file(path), Err(LayoutError::InvalidFont));
+    assert_eq!(fonts.environment(), environment);
+    assert_eq!(fonts.bytes(first), Err(LayoutError::FontChanged));
+    fs::write(path, &regular)?;
+    let request = style("EOC-Latn");
+    assert_eq!(single(&mut fonts, "A", &request).font, first);
+    assert_eq!(fonts.environment(), environment);
+    fs::write(path, broken)?;
+    assert_eq!(fonts.load_file(path), Err(LayoutError::InvalidFont));
+    assert_eq!(fonts.bytes(first).unwrap(), regular.as_slice());
+    assert_eq!(fonts.cache_entries(), 1);
+    assert_eq!(fonts.environment(), environment);
+    fs::write(path, collection(&[(LATIN, 700)]))?;
+    let second = fonts.load_file(path).unwrap()[0];
+    assert_ne!(second.digest, first.digest);
+    assert_ne!(fonts.environment(), environment);
+    assert_eq!(fonts.faces().count(), 1);
+    assert_eq!(fonts.info(second).unwrap().style.weight, 700);
+    assert_eq!(fonts.bytes(first), Err(LayoutError::MissingFont));
+    assert_eq!(fonts.cache_entries(), 0);
+    assert_eq!(single(&mut fonts, "A", &request).font, second);
+    fs::write(path, regular)?;
+    assert_eq!(fonts.load_file(path).unwrap(), [first]);
+    assert_eq!(fonts.environment(), environment);
+    assert_eq!(fonts.cache_entries(), 0);
+    Ok(())
+}
+
+#[test]
+fn identical_collection_bytes_and_family_names_do_not_hide_a_changed_face_index() {
+    let data = collection(&[(LATIN, 400), (LATIN, 700)]);
+    let mut fonts = Fonts::default();
+    let ids = fonts.add_embedded(data.clone().into()).unwrap();
+    assert_eq!(
+        fonts.info(ids[0]).unwrap().names,
+        fonts.info(ids[1]).unwrap().names
+    );
+    let full = fonts.environment();
+    assert!(fonts.remove(ids[1]));
+    let first = fonts.environment();
+    assert_ne!(first, full);
+    assert_eq!(fonts.add_embedded(data.into()).unwrap(), ids);
+    assert_eq!(fonts.environment(), full);
+    assert!(fonts.remove(ids[0]));
+    assert_ne!(fonts.environment(), first);
+}
+
+#[test]
 fn collection_faces_keep_distinct_coverage_shaping_and_cache_lifetimes() {
     let mut fonts = Fonts::default();
     let data = collection(&[(LATIN, 400), (HEBREW, 100)]);
@@ -374,6 +513,7 @@ fn css_weight_search_changes_direction_at_400_and_500_for_same_family_faces() {
 fn a_bad_second_face_does_not_publish_the_first_or_evict_an_existing_shape() {
     let mut fonts = Fonts::default();
     let existing = fonts.add_embedded(LATIN.into()).unwrap();
+    let environment = fonts.environment();
     let request = style("EOC-Latn");
     let before = single(&mut fonts, "ffi", &request);
     let mut data = collection(&[(LATIN, 400), (HEBREW, 100)]);
@@ -395,6 +535,7 @@ fn a_bad_second_face_does_not_publish_the_first_or_evict_an_existing_shape() {
         fonts.faces().map(|(id, _)| id).collect::<Vec<_>>(),
         existing
     );
+    assert_eq!(fonts.environment(), environment);
     assert_eq!(fonts.cache_entries(), 1);
     assert_eq!(single(&mut fonts, "ffi", &request), before);
     assert_eq!(fonts.cache_entries(), 1);

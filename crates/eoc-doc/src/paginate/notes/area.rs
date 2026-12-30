@@ -7,7 +7,7 @@ use super::super::emu;
 use super::text::{Row, Task};
 use super::{Pager, PaginationError, Result};
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Area {
     pub(super) shared: bool,
     pub(super) reserved: i64,

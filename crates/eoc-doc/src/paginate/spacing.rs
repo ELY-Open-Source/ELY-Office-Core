@@ -8,7 +8,7 @@ use super::{
     runs::{Content, Measured},
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct Previous {
     pub style: Option<StyleId>,
     pub after: i64,

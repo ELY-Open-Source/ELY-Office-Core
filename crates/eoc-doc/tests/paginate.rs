@@ -6,6 +6,14 @@ mod compatibility;
 mod fields;
 #[path = "paginate/headers.rs"]
 mod headers;
+#[path = "paginate/incremental.rs"]
+mod incremental;
+#[path = "paginate/incremental_dependencies.rs"]
+mod incremental_dependencies;
+#[path = "paginate/incremental_notes.rs"]
+mod incremental_notes;
+#[path = "paginate/incremental_tables.rs"]
+mod incremental_tables;
 #[path = "paginate/metrics.rs"]
 mod metrics;
 #[path = "paginate/notes.rs"]

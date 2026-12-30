@@ -16,20 +16,22 @@ use super::{Pager, PaginationError, Result, runs::Content};
 use area::Area;
 use text::Task;
 
+#[derive(PartialEq)]
 pub(super) struct Anchor {
     pub index: usize,
     pub at: usize,
     pub display: Range<usize>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Entry {
     object: ObjectId,
     index: usize,
     label: Arc<str>,
+    body: Arc<str>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(super) struct Notes {
     counters: marks::Counters,
     suppress_endnotes: Option<bool>,
@@ -100,12 +102,13 @@ impl Pager<'_> {
             if label != content.text[mark.display.clone()] {
                 return Err(PaginationError::InvalidGeometry);
             }
+            let (value, foot) = note(self.model, object, index)?;
             let entry = Entry {
+                body: Arc::from(value.body.as_str()),
                 object,
                 index,
                 label: label.into(),
             };
-            let (_, foot) = note(self.model, object, index)?;
             if foot {
                 match settings.footnote_position.unwrap_or_default() {
                     FootnotePosition::SectionEnd => section.push(entry),

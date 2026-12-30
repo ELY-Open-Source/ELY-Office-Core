@@ -39,7 +39,7 @@ impl ChangeSet {
         self == &Self::default()
     }
 
-    pub(crate) fn between(before: &Model, after: &Model) -> Self {
+    pub fn between(before: &Model, after: &Model) -> Self {
         let mut changes = Self::default();
         changes.slide_changes(before, after);
         changes.comments.extend(

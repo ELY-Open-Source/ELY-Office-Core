@@ -6,6 +6,7 @@ use eoc_model::{ListSuffix, Marker, Model, ModelError, NumberFormat, Numbering, 
 pub struct ListLabel {
     pub paragraph: ObjectId,
     pub text: String,
+    pub counters: [Option<u32>; 9],
     pub suffix: ListSuffix,
     pub indent: i32,
     pub first_line: i32,
@@ -137,6 +138,7 @@ pub fn list_labels(model: &Model) -> Result<Vec<ListLabel>, ModelError> {
         labels.push(ListLabel {
             paragraph: id,
             text: next_label(list, state, &mut budget)?,
+            counters: *state,
             suffix: style.suffix,
             indent: flow.start.unwrap_or(style.indent),
             first_line: flow.first_line.unwrap_or(style.first_line),

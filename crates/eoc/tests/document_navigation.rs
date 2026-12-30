@@ -1,3 +1,6 @@
+#[path = "document_navigation/pagination.rs"]
+mod pagination;
+
 use std::num::NonZeroU64;
 
 use eoc::doc::{ReferenceTarget, reference_index};

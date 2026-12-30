@@ -10,52 +10,50 @@ use super::{
 };
 use crate::{WrapContext, place_picture};
 
-pub(super) struct Anchors<'a> {
-    source: &'a [(usize, ObjectId)],
-    display: Vec<usize>,
+pub(super) struct Anchors {
+    display: Vec<(usize, ObjectId)>,
     next: usize,
     tentative: Option<(usize, bool)>,
     paragraph: Option<(usize, usize, i64)>,
 }
 
-impl<'a> Anchors<'a> {
-    pub fn new(content: &Content, source: &'a [(usize, ObjectId)]) -> Self {
+impl Anchors {
+    pub fn new(content: &Content, source: &[(usize, ObjectId)]) -> Self {
         let mut result = Self {
-            source,
             display: Vec::with_capacity(source.len()),
             next: 0,
             tentative: None,
             paragraph: None,
         };
-        result.project(content);
+        result.project(content, source);
         result
     }
 
-    pub fn project(&mut self, content: &Content) {
+    pub fn project(&mut self, content: &Content, source: &[(usize, ObjectId)]) {
         let mut spans = content
             .pieces
             .iter()
             .filter_map(|p| p.source.map(|s| (s, &p.display)))
             .peekable();
         self.display.clear();
-        for &(at, _) in self.source {
+        for &(at, id) in source {
             while spans.next_if(|&(s, span)| s + span.len() < at).is_some() {}
-            self.display
-                .push(spans.peek().map_or(content.text.len(), |&(s, span)| {
-                    span.start + at.saturating_sub(s)
-                }));
+            let byte = spans.peek().map_or(content.text.len(), |&(s, span)| {
+                span.start + at.saturating_sub(s)
+            });
+            self.display.push((byte, id));
         }
     }
 
     pub fn due(&self, line: &LineBox, last: bool) -> bool {
         self.display
             .get(self.next)
-            .is_some_and(|&byte| byte < line.bytes.end || (last && byte == line.bytes.end))
+            .is_some_and(|&(byte, _)| byte < line.bytes.end || (last && byte == line.bytes.end))
     }
 
     pub fn accept(&mut self, pager: &Pager<'_>) {
         self.tentative = None;
-        if !self.source.is_empty()
+        if !self.display.is_empty()
             && !self
                 .paragraph
                 .is_some_and(|(p, c, _)| p == pager.pages.len() && c == pager.column)
@@ -100,8 +98,7 @@ impl<'a> Anchors<'a> {
         self.tentative
             .get_or_insert((self.next, pager.y > body.start));
         while self.due(measured, lines.len() == 1) {
-            let id = self.source[self.next].1;
-            let at = self.display[self.next];
+            let (at, id) = self.display[self.next];
             let Object::Drawing(drawing) = pager.model.object(id)? else {
                 return Err(PaginationError::InvalidGeometry);
             };
@@ -180,7 +177,7 @@ impl Pager<'_> {
         let mut marks = Vec::with_capacity(ids.len());
         let mut inline = Vec::with_capacity(ids.len());
         let mut previous = 0;
-        for (index, (&(.., id), at)) in ids.iter().zip(anchors.display).enumerate() {
+        for (index, (at, id)) in anchors.display.into_iter().enumerate() {
             let Object::Drawing(drawing) = self.model.object(id)? else {
                 return Err(PaginationError::InvalidGeometry);
             };

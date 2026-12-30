@@ -60,6 +60,12 @@ struct Grid {
     remaining: i64,
 }
 
+pub(super) struct Continuation {
+    grid: Grid,
+    continued: bool,
+    scans: usize,
+}
+
 type Edges = BTreeMap<(bool, i64, i64, i64), CellBorder>;
 
 fn plus(a: i64, b: i64) -> Result<i64> {
@@ -125,17 +131,26 @@ impl Pager<'_> {
         Ok(placed)
     }
 
-    pub(super) fn table(&mut self, id: ObjectId, table: &Table) -> Result<()> {
+    pub(super) fn table_through(
+        &mut self,
+        id: ObjectId,
+        table: &Table,
+        pending: &mut Option<Continuation>,
+        through: usize,
+    ) -> Result<()> {
         let floating = table
             .document_layout()
             .and_then(|layout| layout.floating.as_ref());
         let column = self.horizontal();
         let width = (column.end - column.start) / EMU_PER_TWIP;
         let basis = self.layout.body_x.end - self.layout.body_x.start;
-        let input = self.measure_table(id, table, None)?;
-        let mut grid = self.table_grid(input, width as u32, basis)?;
-        let mut continued = false;
-        let mut scans = 0usize;
+        let (mut grid, mut continued, mut scans) = if let Some(previous) = pending.take() {
+            (previous.grid, previous.continued, previous.scans)
+        } else {
+            self.flush_gap();
+            let input = self.measure_table(id, table, None)?;
+            (self.table_grid(input, width as u32, basis)?, false, 0usize)
+        };
         let full = emu(self.layout.body_y.end - self.layout.body_y.start);
         let widest = self
             .layout
@@ -148,6 +163,14 @@ impl Pager<'_> {
             return Err(PaginationError::Overflow(id));
         }
         while !grid.complete() {
+            if self.pages.len() > through {
+                *pending = Some(Continuation {
+                    grid,
+                    continued,
+                    scans,
+                });
+                break;
+            }
             let body = self.vertical();
             let column = self.horizontal();
             let mut top = self.y;

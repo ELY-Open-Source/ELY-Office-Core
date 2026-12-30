@@ -11,15 +11,16 @@ use super::super::{
     runs::Measured,
     spacing::{height, set_height},
 };
-use super::{Content, Entry, Pager, PaginationError, Result, note};
+use super::{Content, Entry, Pager, PaginationError, Result};
 
+#[derive(PartialEq)]
 struct Layout {
     content: Arc<Content>,
     width: i64,
     lines: VecDeque<Measured>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Row {
     layout: Arc<Layout>,
     index: usize,
@@ -46,7 +47,7 @@ impl Row {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Task {
     entry: Entry,
     layout: Option<Arc<Layout>>,
@@ -64,17 +65,17 @@ impl Task {
 
     fn content(&self, pager: &mut Pager<'_>) -> Result<Arc<Content>> {
         let entry = &self.entry;
-        let (note, _) = note(pager.model, entry.object, entry.index)?;
-        let gap = !note.body.is_empty() && !note.body.starts_with(char::is_whitespace);
-        let len = entry.label.len() + usize::from(gap) + note.body.len();
+        let gap = !entry.body.is_empty() && !entry.body.starts_with(char::is_whitespace);
+        let len = entry.label.len() + usize::from(gap) + entry.body.len();
         pager.charge(len)?;
         let mut value = String::with_capacity(len);
         value.push_str(&entry.label);
         if gap {
             value.push(' ');
         }
-        value.push_str(&note.body);
+        value.push_str(&entry.body);
         let mut content = Content::plain(entry.object, &value);
+        content.note = Some(entry.index);
         let base = &pager.options.default_style;
         let mut format = pager.model.word_settings().default_format.clone();
         let style = eoc_render::text_style(base, &format);

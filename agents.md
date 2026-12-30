@@ -27,6 +27,7 @@
 - 图片按段落和 UTF-8 锚点定位，层级与旋转通过 `PictureLayout` 和锚点记录传递。用 `Paragraph.inline_boxes` 登记行内对象。分页保留原文字节范围，重复表头只参与显示。
 - 用 `OutputPage.overflow` 定位截断内容。`PrintOptions.show_full_content` 单独生成完整正文预览。只在明确同意裁剪后设置 `PageSelection.allow_clipping`，无人值守保持默认值。
 - 正文域按缓存分页。显式修改用 `refresh_fields`。只算打印结果用 `paginate_for_print`，必须将返回的快照与页一起传递。通过 `PrintOptions` 分开控制显示隐藏文字、批注和打印修订。
+- 增量分页用 `Pagination::through` 确认物理页和相邻页。`previous_total` 仅供进度提示。用 `Session::point_page` 和 `selection_positions` 核对实际文本落点。最终输出前调 `finish` 和 `DocumentOutput::from_pagination` 核对快照与环境。打印私有域刷新另走打印路径。
 - [`eoc-export`](crates/eoc-export/) 通过 `DocumentOutput` 持有快照、字体和物理页。预览用 `preview`，打印和 PDF 用同一个 `select` 结果。合并使用 `Session::mail_merge`，生成的记录不回写原文档。
 - 文档表格复用 `Table` 和 `TableLayout`，行列宽高用 twip。图片位置和轮廓经 `place_picture` 和 `text_intervals` 计算。输入与输出坐标见 `WrapContext`。引用定位用 `reference_index`，跳转与返回用 `Session::jump` 和 `go_back`。域更新传已确认的物理页和字段编号。
 - 跟踪修订用 `Document::track_text`、`track_move`、`track_format`。用 `review_text` 获取三种视图。用 `Document::review` 指定修订编号或整批决定。批注回复引用同一条讨论中更早的回复，未给序号表示直接回复根批注。保存前核验重开后的作者、时间、范围和回复关系。

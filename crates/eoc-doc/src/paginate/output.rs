@@ -83,6 +83,8 @@ impl Pager<'_> {
         y: i64,
         align: Alignment,
     ) -> Result<()> {
+        let body = self.region.active || content.note.is_some();
+        let first = self.pages[page].lines.len();
         let width = band.end - band.start;
         self.marker_fallback(page, content.object, marker_fallback)?;
         let h = line.thickness;
@@ -306,6 +308,18 @@ impl Pager<'_> {
                 x: x + left,
                 baseline,
                 color,
+            });
+        }
+        if body {
+            let end = self.pages[page].lines.len();
+            self.charge(size_of::<super::FlowLine>())?;
+            self.pages[page].flow.push(super::FlowLine {
+                object: content.object,
+                section: self.owner,
+                column: self.column,
+                bytes: line.bytes,
+                runs: first..end,
+                note: content.note,
             });
         }
         Ok(())

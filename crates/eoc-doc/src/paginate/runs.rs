@@ -20,6 +20,7 @@ pub(super) enum Mark {
     Format,
 }
 
+#[derive(PartialEq)]
 pub(super) struct Piece {
     pub display: Range<usize>,
     pub source: Option<usize>,
@@ -28,7 +29,9 @@ pub(super) struct Piece {
     pub revision: Option<(RevisionId, usize)>,
 }
 
+#[derive(PartialEq)]
 pub(crate) struct Content {
+    pub(super) note: Option<usize>,
     pub(super) object: ObjectId,
     pub(super) text: Arc<str>,
     pub(super) formats: Vec<TextFormat>,
@@ -106,6 +109,7 @@ impl Content {
             inline: Vec::new(),
             note_marks: Vec::new(),
             note_page: 0,
+            note: None,
         }
     }
 
@@ -319,7 +323,7 @@ impl Content {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Measured {
     pub line: LineBox,
     pub issues: Vec<FontIssue>,

@@ -3,16 +3,39 @@ use std::ops::Range;
 
 use eoc_model::{
     Alignment, Break, Drawing, Equation, LineSpacing, ObjectId, ParagraphFlow, PictureLayout,
-    TabAlignment, VerticalOrigin, WrapMode,
+    StyleId, TabAlignment, VerticalOrigin, WrapMode,
 };
 
 use super::{
-    Pager, PaginationError, PrintedEquation, PrintedImage, PrintedRect, Result, emu,
+    Pager, PaginationError, PrintedEquation, PrintedImage, PrintedRect, Result,
+    anchors::Anchors,
+    emu,
     output::fits,
     runs::{Content, Measured},
     spacing::{Previous, height, line_pitch, natural, set_height},
 };
 use crate::{ListLabel, WrapContext, place_picture, text_intervals};
+
+pub(super) struct Continuation {
+    content: Content,
+    anchors: Anchors,
+    style: Option<StyleId>,
+    mark_size: i64,
+    first: i64,
+    byte: usize,
+    graphemes: usize,
+    lines: VecDeque<Measured>,
+    prior: Option<(i64, i64)>,
+    estimate: i64,
+    offset: i64,
+    postpone: bool,
+    use_before: bool,
+    before: i64,
+    force_keep: bool,
+    retry_without_hyphen: bool,
+    shape_budget: usize,
+    scans: usize,
+}
 
 impl Pager<'_> {
     fn band(
@@ -65,12 +88,30 @@ impl Pager<'_> {
 
     pub(super) fn block(
         &mut self,
-        content: &mut Content,
+        content: Content,
         flow: &ParagraphFlow,
         align: Alignment,
         label: Option<&ListLabel>,
         pictures: &[(usize, ObjectId)],
     ) -> Result<()> {
+        self.block_through(
+            Some(content),
+            flow,
+            align,
+            label,
+            pictures,
+            (&mut None, usize::MAX),
+        )
+    }
+
+    fn start_block(
+        &mut self,
+        mut content: Content,
+        flow: &ParagraphFlow,
+        label: Option<&ListLabel>,
+        pictures: &[(usize, ObjectId)],
+        grid: Option<i64>,
+    ) -> Result<Continuation> {
         let id = content.object;
         self.charge(content.text.len())?;
         if self.y > self.vertical().start || self.column != 0 {
@@ -80,7 +121,61 @@ impl Pager<'_> {
                 self.next_column()?;
             }
         }
-        self.prepare_notes(content)?;
+        self.prepare_notes(&mut content)?;
+        content.exact = matches!(flow.line, Some(LineSpacing::Exact(_)));
+        content.rtl = flow.bidi;
+        content.hyphenate(self.model, self.options, flow);
+        self.character_grid(&mut content, &self.section)?;
+        let shift = self.number_offset(&content, label, flow)?;
+        let first = emu(flow
+            .first_line
+            .or_else(|| label.map(|l| l.first_line))
+            .unwrap_or(0))
+            - shift;
+        let style = self.model.object_style(id)?;
+        let mark = content
+            .mark_style
+            .as_ref()
+            .unwrap_or(&self.options.default_style);
+        let mark_size = mark.size_emu;
+        let marker = self
+            .fonts
+            .style_metrics_for_printer(mark, self.options.printer.as_deref())?;
+        content.marker = Some(marker);
+        let estimate = height(self.model, marker.0, flow.line, grid, false)?.0;
+        let anchors = Anchors::new(&content, pictures);
+        let postpone = content.breaks.get(&0) == Some(&Break::Page);
+        Ok(Continuation {
+            content,
+            anchors,
+            style,
+            mark_size,
+            first,
+            estimate,
+            postpone,
+            byte: 0,
+            graphemes: 0,
+            lines: VecDeque::new(),
+            prior: None,
+            offset: 0,
+            use_before: !postpone,
+            before: 0,
+            force_keep: flow.keep_lines == Some(true),
+            retry_without_hyphen: false,
+            shape_budget: 256 * 1024 * 1024,
+            scans: 0,
+        })
+    }
+
+    pub(super) fn block_through(
+        &mut self,
+        fresh: Option<Content>,
+        flow: &ParagraphFlow,
+        align: Alignment,
+        label: Option<&ListLabel>,
+        pictures: &[(usize, ObjectId)],
+        (pending, through): (&mut Option<Continuation>, usize),
+    ) -> Result<()> {
         let mut expanded;
         let flow = if self.options.show_full_content
             && let Some(LineSpacing::Exact(size)) = flow.line
@@ -91,39 +186,20 @@ impl Pager<'_> {
         } else {
             flow
         };
-        content.exact = matches!(flow.line, Some(LineSpacing::Exact(_)));
-        content.rtl = flow.bidi;
-        content.hyphenate(self.model, self.options, flow);
-        self.character_grid(content, &self.section)?;
         let grid = if flow.snap_to_grid == Some(false) {
             None
         } else {
             line_pitch(&self.section)
         };
+        let mut state = match (fresh, pending.take()) {
+            (Some(content), None) => self.start_block(content, flow, label, pictures, grid)?,
+            (None, Some(state)) => state,
+            _ => return Err(PaginationError::InvalidGeometry),
+        };
+        let content = &mut state.content;
+        let id = content.object;
         let start = emu(flow.start.or_else(|| label.map(|l| l.indent)).unwrap_or(0));
         let end = emu(flow.end.unwrap_or(0));
-        let shift = self.number_offset(content, label, flow)?;
-        let first = emu(flow
-            .first_line
-            .or_else(|| label.map(|l| l.first_line))
-            .unwrap_or(0))
-            - shift;
-        let style = self.model.object_style(id)?;
-        let mark = content
-            .mark_style
-            .as_ref()
-            .unwrap_or(&self.options.default_style)
-            .clone();
-        let marker = self
-            .fonts
-            .style_metrics_for_printer(&mark, self.options.printer.as_deref())?;
-        content.marker = Some(marker);
-        let mut estimate = height(self.model, marker.0, flow.line, grid, false)?.0;
-        let mut anchors = super::anchors::Anchors::new(content, pictures);
-        let mut byte = 0;
-        let mut graphemes = 0;
-        let mut lines: VecDeque<Measured> = VecDeque::new();
-        let mut prior = None;
         let settings = self.model.word_settings();
         let avoid_track_hyphen = matches!(settings.mode(), 14 | 15)
             && !settings.enabled("allowHyphenationAtTrackBottom");
@@ -131,41 +207,40 @@ impl Pager<'_> {
             .compatibility
             .get("useWord2013TrackBottomHyphenation")
             != Some(&false);
-        let mut retry_without_hyphen = false;
-        let mut force_keep = flow.keep_lines == Some(true);
-        let mut shape_budget = 256 * 1024 * 1024_usize;
-        let mut scans = 0;
         let contextual = flow.contextual_spacing == Some(true);
-        let postpone = content.breaks.get(&0) == Some(&Break::Page);
-        let mut use_before = !postpone;
-        let mut before = 0;
-        let mut offset = 0_i64;
-        loop {
-            if self.refresh_notes(content, byte)? {
-                anchors.project(content);
+        let mut retry_at = None;
+        let mut retries = Vec::new();
+        while self.pages.len() <= through {
+            if self.refresh_notes(content, state.byte)? {
+                state.anchors.project(content, pictures);
                 content.hyphenate(self.model, self.options, flow);
-                prior = None;
+                state.prior = None;
             }
             let body = self.vertical();
             let column = self.horizontal();
-            scans += self.pictures.len();
-            if scans > 1_048_576 {
+            state.scans += self.pictures.len();
+            if state.scans > 1_048_576 {
                 return Err(PaginationError::ResourceLimit);
             }
-            let indent = if byte == 0 { start + first } else { start };
+            let indent = if state.byte == 0 {
+                start + state.first
+            } else {
+                start
+            };
             let (left, right) = if flow.bidi == Some(true) {
                 (end, indent)
             } else {
                 (indent, end)
             };
-            let y = self.y.saturating_add(before);
-            let Some(mut band) = self.band(id, left, right, y..y.saturating_add(estimate))? else {
-                self.y = y.saturating_add(estimate);
-                before = 0;
-                use_before = false;
+            let y = self.y.saturating_add(state.before);
+            let Some(mut band) = self.band(id, left, right, y..y.saturating_add(state.estimate))?
+            else {
+                self.y = y.saturating_add(state.estimate);
+                state.before = 0;
+                state.use_before = false;
                 self.previous = None;
                 if self.y >= body.end {
-                    anchors.retry(self);
+                    state.anchors.retry(self);
                     self.next_column()?;
                 }
                 continue;
@@ -188,9 +263,10 @@ impl Pager<'_> {
             } else {
                 band.start - column.start
             };
-            if prior != Some((width, origin)) {
-                shape_budget = shape_budget
-                    .checked_sub(content.text.len() - byte)
+            if state.prior != Some((width, origin)) {
+                state.shape_budget = state
+                    .shape_budget
+                    .checked_sub(content.text.len() - state.byte)
                     .ok_or(PaginationError::ResourceLimit)?;
                 let mut p = self.paragraph(
                     content,
@@ -198,41 +274,47 @@ impl Pager<'_> {
                     origin,
                     flow,
                     align,
-                    if byte == 0 { label } else { None },
+                    if state.byte == 0 { label } else { None },
                 )?;
-                content.hyphens_from(self.model, byte, &mut p);
-                let first_picture = content.inline.partition_point(|(_, item)| item.byte < byte);
+                content.hyphens_from(self.model, state.byte, &mut p);
+                let first_picture = content
+                    .inline
+                    .partition_point(|(_, item)| item.byte < state.byte);
                 for (_, item) in &content.inline[first_picture..] {
                     let mut placed = *item;
-                    placed.byte -= byte;
+                    placed.byte -= state.byte;
                     p.inline_boxes.push(placed);
                 }
-                p.no_hyphen_on_first_line = retry_without_hyphen;
-                lines = self.shape(content, byte, graphemes, &p)?;
-                for measured in &mut lines {
+                p.no_hyphen_on_first_line = state.retry_without_hyphen;
+                state.lines = self.shape(content, state.byte, state.graphemes, &p)?;
+                for measured in &mut state.lines {
                     let line = &mut measured.line;
                     let dimensions = height(self.model, line.metrics, flow.line, grid, false)?;
                     set_height(line, dimensions);
                 }
-                prior = Some((width, origin));
+                state.prior = Some((width, origin));
             }
-            let line = &lines.front().ok_or(PaginationError::InvalidGeometry)?.line;
+            let line = &state
+                .lines
+                .front()
+                .ok_or(PaginationError::InvalidGeometry)?
+                .line;
             let at_top = self.y == body.start && self.column == 0;
             let dimensions = height(self.model, line.metrics, flow.line, grid, at_top)?;
             let h = dimensions.0;
             let single = natural(line.metrics)?;
             let leading = (h - single).max(0);
-            let gap = if use_before {
+            let gap = if state.use_before {
                 self.gap(
-                    style,
+                    state.style,
                     contextual,
-                    self.space(flow, true, single, mark.size_emu)?,
+                    self.space(flow, true, single, state.mark_size)?,
                     leading,
                 )
             } else {
                 0
             };
-            let after = self.space(flow, false, single, mark.size_emu)?;
+            let after = self.space(flow, false, single, state.mark_size)?;
             let room = body.end - self.y;
             let capacity = emu(self.layout.body_y.end - self.layout.body_y.start);
             if h > capacity || self.y == body.start && gap > capacity - h && self.previous.is_none()
@@ -242,19 +324,23 @@ impl Pager<'_> {
             let mut advance = gap > room - h;
             let balancing = self.column_bottom() < emu(self.layout.body_y.end);
             if (self.y > body.start || balancing) && content.breaks.is_empty() && !advance {
-                if (force_keep || balancing) && flow.keep_lines == Some(true) && byte == 0 {
-                    let together = lines
+                if (state.force_keep || balancing)
+                    && flow.keep_lines == Some(true)
+                    && state.byte == 0
+                {
+                    let together = state
+                        .lines
                         .iter()
                         .fold(gap, |n, l| n.saturating_add(l.line.thickness));
                     advance = together > room && (self.y > body.start || together <= capacity);
                 }
                 if flow.widow_control.unwrap_or(self.model.has_word_settings())
-                    && (byte == 0 || lines.len() == 2)
-                    && let Some(next) = lines.get(1)
+                    && (state.byte == 0 || state.lines.len() == 2)
+                    && let Some(next) = state.lines.get(1)
                 {
                     let pair = h.saturating_add(next.line.thickness);
-                    let legal = if byte == 0 && lines.len() == 3 {
-                        let three = pair.saturating_add(lines[2].line.thickness);
+                    let legal = if state.byte == 0 && state.lines.len() == 3 {
+                        let three = pair.saturating_add(state.lines[2].line.thickness);
                         if three <= capacity { three } else { pair }
                     } else {
                         pair
@@ -269,112 +355,153 @@ impl Pager<'_> {
             if !advance
                 && avoid_track_hyphen
                 && line.hyphenated
-                && lines
+                && state
+                    .lines
                     .get(1)
                     .is_some_and(|next| next.line.thickness > room - gap - h)
             {
                 if move_line && self.y > body.start {
                     advance = true;
-                } else if !retry_without_hyphen {
-                    retry_without_hyphen = true;
-                    prior = None;
+                } else if !state.retry_without_hyphen {
+                    state.retry_without_hyphen = true;
+                    state.prior = None;
                     continue;
                 } else {
                     return Err(PaginationError::Overflow(id));
                 }
             }
             if advance {
-                anchors.retry(self);
+                state.anchors.retry(self);
                 self.next_column()?;
-                if retry_without_hyphen {
-                    retry_without_hyphen = false;
-                    prior = None;
+                if state.retry_without_hyphen {
+                    state.retry_without_hyphen = false;
+                    state.prior = None;
                 }
-                before = 0;
-                use_before = false;
-                force_keep = false;
+                state.before = 0;
+                state.use_before = false;
+                state.force_keep = false;
                 continue;
             }
-            if !self.pictures.is_empty() && (estimate < h || before != gap) {
-                estimate = estimate.max(h);
-                before = gap;
+            if !self.pictures.is_empty() && (state.estimate < h || state.before != gap) {
+                let here = (
+                    state.byte,
+                    self.pages.len(),
+                    self.column,
+                    self.y,
+                    self.pictures.len(),
+                );
+                if retry_at != Some(here) {
+                    retries.clear();
+                    retry_at = Some(here);
+                }
+                let trial = (
+                    state.estimate,
+                    state.before,
+                    h,
+                    gap,
+                    line.bytes.end,
+                    state.retry_without_hyphen,
+                );
+                if retries.len() >= 64 || retries.contains(&trial) {
+                    eprintln!(
+                        "stage=float_reflow paragraph={id:?} page={} column={} byte={} passes={} code=UnstablePlacement",
+                        self.pages.len(),
+                        self.column,
+                        state.byte,
+                        retries.len()
+                    );
+                    return Err(PaginationError::UnstablePlacement {
+                        paragraph: id,
+                        byte: state.byte,
+                    });
+                }
+                retries.push(trial);
+                state.estimate = state.estimate.max(h);
+                state.before = gap;
                 continue;
             }
             let split_number =
-                byte == 0 && label.is_some_and(|label| line.bytes.end < label.text.len());
+                state.byte == 0 && label.is_some_and(|label| line.bytes.end < label.text.len());
             if split_number || !fits(&content.text, line, width) {
                 if !self.pictures.is_empty() && width < column.end - column.start - indent - end {
                     self.y += gap + h;
-                    use_before = false;
-                    before = 0;
+                    state.use_before = false;
+                    state.before = 0;
                     self.previous = None;
                     continue;
                 }
                 return Err(PaginationError::Overflow(id));
             }
-            if anchors.due(line, lines.len() == 1) {
+            if state.anchors.due(line, state.lines.len() == 1) {
                 let x = super::output::aligned_x(&band, line.advance, align, content.rtl);
                 let top = self.y + gap;
-                anchors.place(self, &lines, x, top..top + h, top + dimensions.1)?;
-                before = gap;
-                estimate = h;
+                state
+                    .anchors
+                    .place(self, &state.lines, x, top..top + h, top + dimensions.1)?;
+                state.before = gap;
+                state.estimate = h;
                 continue;
             }
             if !self.reserve_notes(content, line, self.y + gap + h)? {
-                anchors.retry(self);
+                state.anchors.retry(self);
                 self.next_column()?;
-                prior = None;
-                before = 0;
-                use_before = false;
-                force_keep = false;
+                state.prior = None;
+                state.before = 0;
+                state.use_before = false;
+                state.force_keep = false;
                 continue;
             }
-            if byte == 0 {
+            if state.byte == 0 {
                 self.first_line = (self.pages.len(), self.column);
             }
             self.y += gap;
-            anchors.accept(self);
+            state.anchors.accept(self);
             self.previous = None;
-            retry_without_hyphen = false;
-            let mut measured = lines.pop_front().ok_or(PaginationError::InvalidGeometry)?;
+            state.retry_without_hyphen = false;
+            let mut measured = state
+                .lines
+                .pop_front()
+                .ok_or(PaginationError::InvalidGeometry)?;
             let line = &mut measured.line;
             set_height(line, dimensions);
-            line.offset = offset;
-            offset = offset
+            line.offset = state.offset;
+            state.offset = state
+                .offset
                 .checked_add(h)
                 .ok_or(PaginationError::ResourceLimit)?;
-            byte = line.bytes.end;
-            graphemes = line.graphemes.end;
+            state.byte = line.bytes.end;
+            state.graphemes = line.graphemes.end;
             let next = if line.bytes.is_empty() {
                 None
             } else {
-                content.breaks.get(&(byte - 1)).copied()
+                content.breaks.get(&(state.byte - 1)).copied()
             };
             self.bars(flow, &band, h)?;
             self.emit(self.pages.len() - 1, content, measured, band, self.y, align)?;
             self.y += h;
-            use_before = postpone
-                && byte == 1
+            state.use_before = state.postpone
+                && state.byte == 1
                 && !self.model.word_settings().enabled("suppressSpBfAfterPgBrk");
-            before = 0;
+            state.before = 0;
             if let Some(kind) = next {
                 match kind {
                     Break::Page => self.new_page()?,
                     Break::Column => self.next_column()?,
                 }
             }
-            if let Some(next) = lines.front() {
-                estimate = next.line.thickness;
+            if let Some(next) = state.lines.front() {
+                state.estimate = next.line.thickness;
             } else {
                 self.previous = Some(Previous {
-                    style,
+                    style: state.style,
                     after,
                     contextual,
                     leading,
                 });
-                break;
+                return Ok(());
             }
         }
+        *pending = Some(state);
         Ok(())
     }
 

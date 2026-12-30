@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
 
+use crate::doc::{Pagination, PaginationError, TextPosition};
 use crate::model::{Affinity, BatchEdit, CellAddress, ModelError, Snapshot, TextAnchor, Version};
 use crate::{Boundary, EditTarget, Movement, Position, Session, View, text};
 
@@ -86,6 +87,59 @@ impl Selection {
                 Ok(resolved)
             }
         }
+    }
+
+    fn at_text(
+        &self,
+        snapshot: &Snapshot,
+        target: EditTarget,
+        byte: usize,
+        mode: SelectMode,
+        hit: Option<Affinity>,
+    ) -> Result<Self, ModelError> {
+        let focus = snapshot.anchor_utf8(target, byte, hit.unwrap_or(Affinity::After))?;
+        let mut ranges = match (self, mode) {
+            (_, SelectMode::Replace) | (Self::Targets { .. }, SelectMode::Add) => Vec::new(),
+            (Self::Text(ranges), _) => ranges.clone(),
+            _ => return Err(ModelError::InvalidLocation),
+        };
+        let new = if mode == SelectMode::Extend {
+            let range = ranges.pop().ok_or(ModelError::InvalidLocation)?;
+            if range.anchor.target() != target {
+                return Err(ModelError::InvalidLocation);
+            }
+            let anchor = snapshot.resolve_utf8(&range.anchor)?;
+            if anchor == byte {
+                AnchoredRange::caret(focus)
+            } else if hit.is_some() {
+                // A wrapped line end and the following line start can share a byte offset.
+                AnchoredRange {
+                    anchor: range.anchor,
+                    focus,
+                }
+            } else {
+                let (left, right) = if anchor < byte {
+                    (Affinity::Before, Affinity::After)
+                } else {
+                    (Affinity::After, Affinity::Before)
+                };
+                AnchoredRange {
+                    anchor: snapshot.anchor_utf8(target, anchor, left)?,
+                    focus: snapshot.anchor_utf8(target, byte, right)?,
+                }
+            }
+        } else {
+            AnchoredRange::caret(focus)
+        };
+        let bytes = new.resolve(snapshot)?.bytes();
+        for range in &ranges {
+            let other = range.resolve(snapshot)?;
+            if other.target == target && overlaps(&other.bytes(), &bytes) {
+                return Err(ModelError::InvalidLocation);
+            }
+        }
+        ranges.push(new);
+        Ok(Self::Text(ranges))
     }
 }
 
@@ -328,47 +382,80 @@ impl Session<'_> {
         at: Position,
         mode: SelectMode,
     ) -> Result<(), ModelError> {
-        let snapshot = self.document(view.document)?.checked_snapshot(expected)?;
+        let document = self.document(view.document)?;
+        let snapshot = document.checked_snapshot(expected)?;
         let value = target.text(snapshot.model())?;
         let point = text::boundary(value, at).ok_or(ModelError::InvalidLocation)?;
-        let focus = snapshot.anchor_utf8(target, point.utf8, Affinity::After)?;
-        let mut ranges = match (&view.selection, mode) {
-            (_, SelectMode::Replace) | (Selection::Targets { .. }, SelectMode::Add) => Vec::new(),
-            (Selection::Text(ranges), _) => ranges.clone(),
-            _ => return Err(ModelError::InvalidLocation),
+        let selection = view
+            .selection
+            .at_text(&snapshot, target, point.utf8, mode, None)?;
+        document.checked_snapshot(expected)?;
+        view.set_selection(selection);
+        Ok(())
+    }
+
+    /// Hit a confirmed physical page in page-local EMUs. A miss preserves the current selection.
+    pub fn point_page(
+        &self,
+        view: &mut View,
+        expected: Version,
+        pagination: &Pagination,
+        physical: u32,
+        point: (i64, i64),
+        mode: SelectMode,
+    ) -> Result<Option<TextPosition>, PaginationError> {
+        let document = self.document(view.document)?;
+        let snapshot = document.checked_snapshot(expected)?;
+        let Some(hit) = pagination.hit(&snapshot, physical, point.0, point.1)? else {
+            return Ok(None);
         };
-        let new = if mode == SelectMode::Extend {
-            let range = ranges.pop().ok_or(ModelError::InvalidLocation)?;
-            if range.anchor.target() != target {
-                return Err(ModelError::InvalidLocation);
-            }
-            let anchor = snapshot.resolve_utf8(&range.anchor)?;
-            if anchor == point.utf8 {
-                AnchoredRange::caret(focus)
-            } else {
-                let (left, right) = if anchor < point.utf8 {
-                    (Affinity::Before, Affinity::After)
-                } else {
-                    (Affinity::After, Affinity::Before)
-                };
-                AnchoredRange {
-                    anchor: snapshot.anchor_utf8(target, anchor, left)?,
-                    focus: snapshot.anchor_utf8(target, point.utf8, right)?,
+        let selection =
+            view.selection
+                .at_text(&snapshot, hit.target, hit.byte, mode, Some(hit.affinity))?;
+        if mode != SelectMode::Replace
+            && let Selection::Text(ranges) = &view.selection
+        {
+            for (i, range) in ranges.iter().enumerate() {
+                if pagination.locate(&snapshot, &range.anchor)?.is_none()
+                    || (mode == SelectMode::Add || i + 1 < ranges.len())
+                        && pagination.locate(&snapshot, &range.focus)?.is_none()
+                {
+                    return Ok(None);
                 }
             }
-        } else {
-            AnchoredRange::caret(focus)
-        };
-        let bytes = new.resolve(&snapshot)?.bytes();
-        for range in &ranges {
-            let other = range.resolve(&snapshot)?;
-            if other.target == target && overlaps(&other.bytes(), &bytes) {
-                return Err(ModelError::InvalidLocation);
-            }
         }
-        ranges.push(new);
-        view.set_selection(Selection::Text(ranges));
-        Ok(())
+        document.checked_snapshot(expected)?;
+        view.set_selection(selection);
+        Ok(Some(hit))
+    }
+
+    /// Resolve each text range as [anchor, focus] on the current layout. Hidden stops have no position.
+    pub fn selection_positions(
+        &self,
+        view: &View,
+        expected: Version,
+        pagination: &Pagination,
+    ) -> Result<Vec<[Option<TextPosition>; 2]>, PaginationError> {
+        let document = self.document(view.document)?;
+        let snapshot = document.checked_snapshot(expected)?;
+        let Selection::Text(ranges) = &view.selection else {
+            return Ok(Vec::new());
+        };
+        let mut seen = HashSet::new();
+        let mut positions = Vec::with_capacity(ranges.len());
+        for range in ranges {
+            let anchor = pagination.locate(&snapshot, &range.anchor)?;
+            let focus = pagination.locate(&snapshot, &range.focus)?;
+            if let (Some(a), Some(b)) = (anchor, focus)
+                && a.byte == b.byte
+                && !seen.insert((a.target, a.byte))
+            {
+                continue;
+            }
+            positions.push([anchor, focus]);
+        }
+        document.checked_snapshot(expected)?;
+        Ok(positions)
     }
 
     pub fn move_caret(

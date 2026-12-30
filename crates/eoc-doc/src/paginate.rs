@@ -1,9 +1,14 @@
+mod affected;
 mod anchors;
 mod body;
 mod columns;
 mod flow;
 mod hyphens;
+mod incremental;
+pub use incremental::{Pagination, PaginationProgress};
 mod notes;
+mod position;
+pub use position::TextPosition;
 mod output;
 mod paper;
 mod review;
@@ -22,7 +27,7 @@ use eoc_text::{Fonts, LayoutError, LineBox, TextStyle};
 
 use crate::{FieldError, PageLayout, PlacedPicture, ReviewView, WrapRect, page_layout};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PrintOptions {
     pub review: ReviewView,
     pub comments: bool,
@@ -65,7 +70,7 @@ impl PrintOptions {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PrintedLine {
     pub object: ObjectId,
     /// Marked revision or the origin of deleted text in the original view.
@@ -110,7 +115,7 @@ pub struct PrintedImage {
     pub bounds: crate::WrapRect,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PrintedEquation {
     pub object: ObjectId,
     pub x: i64,
@@ -149,8 +154,31 @@ pub struct PrintedBalloon {
     pub anchor: WrapRect,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FlowLine {
+    pub object: ObjectId,
+    pub section: Option<ObjectId>,
+    pub column: usize,
+    /// Bytes before splitting a line into painted runs or replacing inline pictures.
+    pub bytes: Range<usize>,
+    pub runs: Range<usize>,
+    pub note: Option<usize>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CellFragment {
+    pub address: eoc_model::CellAddress,
+    pub path: Vec<(usize, u32, u32)>,
+    pub section: Option<ObjectId>,
+    pub column: usize,
+    pub bounds: WrapRect,
+    pub continued: bool,
+    pub complete: bool,
+    pub repeated: bool,
+}
+
 /// Page-local EMUs measured from the top left, with physical page numbers starting at one.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct OutputPage {
     pub physical: u32,
     pub section: Option<ObjectId>,
@@ -161,6 +189,8 @@ pub struct OutputPage {
     pub width: i64,
     pub height: i64,
     pub lines: Vec<PrintedLine>,
+    pub flow: Vec<FlowLine>,
+    pub fragments: Vec<CellFragment>,
     pub review_area: Option<WrapRect>,
     pub balloons: Vec<PrintedBalloon>,
     pub rects: Vec<PrintedRect>,
@@ -198,6 +228,17 @@ pub enum PaginationError {
     MissingDate(ObjectId),
     Unsupported(ObjectId),
     Overflow(ObjectId),
+    UnstablePlacement {
+        paragraph: ObjectId,
+        byte: usize,
+    },
+    ChangedPage {
+        physical: u32,
+        object: Option<ObjectId>,
+    },
+    UnconfirmedPage(u32),
+    IncompleteLayout,
+    StaleLayout,
     InvalidGeometry,
     ResourceLimit,
 }
@@ -308,62 +349,73 @@ pub(crate) fn paginate_sections(
     fonts: &mut Fonts,
     options: &PrintOptions,
 ) -> std::result::Result<SectionPages, PaginationError> {
-    let model = snapshot.model();
-    model.check_complete()?;
-    let options = &crate::metrics::effective(options, model);
-    if !model.slides().is_empty() {
-        return Err(ModelError::InvalidLocation.into());
-    }
-    hyphens::validate(model, &options.hyphens)?;
-    let mut section = Section::default();
-    let mut owner = None;
-    for &id in model.order() {
-        if matches!(model.object(id)?, Object::Paragraph(_)) {
-            owner = Some(id);
-            if let Some(first) = model.paragraph_properties(id)?.section.as_deref() {
-                section = first.clone();
-            }
-            break;
-        }
-    }
-    let comments = review::comments_visible(model, options)?;
-    review::reserve(&mut section, comments, options.review_view())?;
-    let mut pager = Pager {
-        model,
-        fonts,
-        options,
-        comments,
-        pages: Vec::new(),
-        layout: page_layout(&section, 1)?,
-        section,
-        owner,
-        region: columns::Region::default(),
-        closed: Vec::new(),
-        fixed: Vec::new(),
-        balance: None,
-        first_line: (0, 0),
-        starts: BTreeMap::new(),
-        column: 0,
-        y: 0,
-        pictures: Vec::new(),
-        notes: notes::Notes::default(),
-        previous: None,
-        budget: 256 * 1024 * 1024,
-    };
-    if let Some(first) = owner {
-        pager.starts.insert(first, 1);
-    }
-    pager.new_page()?;
+    let options = &crate::metrics::effective(options, snapshot.model());
+    let mut pager = Pager::new(snapshot.model(), fonts, options)?;
     pager.body()?;
     pager.close_region(true)?;
     pager.flush_notes(true)?;
-    pager.align_columns()?;
-    pager.order_images()?;
-    pager.review_output()?;
-    pager.running_text()?;
-    for page in &mut pager.pages {
-        page.marker_printer_fallbacks.sort_unstable();
-        page.marker_printer_fallbacks.dedup();
-    }
+    pager.decorate()?;
     Ok((pager.pages, pager.starts))
+}
+
+impl<'a> Pager<'a> {
+    fn new(model: &'a Model, fonts: &'a mut Fonts, options: &'a PrintOptions) -> Result<Self> {
+        model.check_complete()?;
+        if !model.slides().is_empty() {
+            return Err(ModelError::InvalidLocation.into());
+        }
+        hyphens::validate(model, &options.hyphens)?;
+        let mut section = Section::default();
+        let mut owner = None;
+        for &id in model.order() {
+            if matches!(model.object(id)?, Object::Paragraph(_)) {
+                owner = Some(id);
+                if let Some(first) = model.paragraph_properties(id)?.section.as_deref() {
+                    section = first.clone();
+                }
+                break;
+            }
+        }
+        let comments = review::comments_visible(model, options)?;
+        review::reserve(&mut section, comments, options.review_view())?;
+        let mut pager = Pager {
+            model,
+            fonts,
+            options,
+            comments,
+            pages: Vec::new(),
+            layout: page_layout(&section, 1)?,
+            section,
+            owner,
+            region: columns::Region::default(),
+            closed: Vec::new(),
+            fixed: Vec::new(),
+            balance: None,
+            first_line: (0, 0),
+            starts: BTreeMap::new(),
+            column: 0,
+            y: 0,
+            pictures: Vec::new(),
+            notes: notes::Notes::default(),
+            previous: None,
+            budget: 256 * 1024 * 1024,
+        };
+        if let Some(first) = owner {
+            pager.starts.insert(first, 1);
+        }
+        pager.new_page()?;
+        Ok(pager)
+    }
+
+    fn decorate(&mut self) -> Result<()> {
+        self.align_columns()?;
+        self.order_images()?;
+        self.review_output()?;
+        self.running_text()?;
+        for page in &mut self.pages {
+            page.marker_printer_fallbacks.sort_unstable();
+            page.marker_printer_fallbacks.dedup();
+        }
+        Ok(())
+    }
 }
