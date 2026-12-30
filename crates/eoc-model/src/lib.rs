@@ -145,6 +145,9 @@ pub enum ModelError {
     SheetInUse(ObjectId),
     DuplicateTimer(u64),
     InvalidTimer,
+    InvalidTransition,
+    InvalidMedia,
+    InvalidAnimation,
     MissingStyle(StyleId),
     StyleConflict(StyleId),
     StyleCycle(StyleId),
@@ -186,6 +189,7 @@ struct Entry {
     box_design: Option<Arc<BoxDesign>>,
     slide_link: Option<SlideId>,
     slide_frame: Option<SlideRect>,
+    slide_media: Option<Arc<SlideMedia>>,
     drawing_style: Option<Arc<DrawingStyle>>,
     picture_layout: Option<Arc<PictureLayout>>,
     picture_anchor: Option<(ObjectId, usize)>,
@@ -373,6 +377,18 @@ impl Model {
         object: &Object,
         slide: Option<SlideId>,
     ) -> Result<(), ModelError> {
+        if let Some(current) = id
+            && self.slide_media(current)?.is_some()
+            && !matches!(
+                object,
+                Object::Drawing(Drawing {
+                    shape: Shape::Picture(_) | Shape::Rectangle,
+                    ..
+                })
+            )
+        {
+            return Err(ModelError::InvalidMedia);
+        }
         if let Object::Chart(chart) = object {
             chart.validate()?;
         }
@@ -472,6 +488,7 @@ impl Model {
                 box_design: None,
                 slide_link: None,
                 slide_frame: None,
+                slide_media: None,
                 drawing_style: None,
                 picture_layout: None,
                 picture_anchor: None,

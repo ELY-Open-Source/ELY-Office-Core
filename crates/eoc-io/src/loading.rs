@@ -102,7 +102,7 @@ impl Package {
                 .and_then(|()| crate::keep::decode(parts.comment(), total))
                 .inspect_err(|error| eprintln!("stage=show_comment_read code={error:?}"));
             crate::deck::bind(&mut model, 0, end.min(total), &records)?;
-            crate::deck::properties(&parts, &mut model, 0, total)?;
+            crate::deck::properties(&parts, &mut model, 0, total, first.is_some())?;
             if end >= total {
                 model.record_slide_navigation(&crate::deck::navigation(&parts, None, &model)?)?;
             }
@@ -178,6 +178,41 @@ impl Package {
 
     pub fn part(&self, name: &str) -> Result<&[u8]> {
         self.parts.bytes(name)
+    }
+
+    pub fn slide_media(
+        &self,
+        snapshot: &Snapshot,
+        id: eoc_model::ObjectId,
+    ) -> Result<Option<eoc_model::SlideMedia>> {
+        if snapshot.version().document != self.base.version().document {
+            return Err(ModelError::WrongDocument.into());
+        }
+        let mut resources = crate::slides::media::assets::Resources::new(&self.parts);
+        Ok(resources
+            .resolve(snapshot.model().slide_media(id)?)?
+            .map(std::borrow::Cow::into_owned))
+    }
+
+    pub(super) fn materialize_media(&self, snapshot: &Snapshot) -> Result<Option<Snapshot>> {
+        let mut resources = crate::slides::media::assets::Resources::new(&self.parts);
+        let mut edits = Vec::new();
+        for &id in snapshot.model().order() {
+            if let Some(std::borrow::Cow::Owned(media)) =
+                resources.resolve(snapshot.model().slide_media(id)?)?
+            {
+                edits.push((id, media));
+            }
+        }
+        if edits.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(snapshot.preview_edit(|tx| {
+            for (id, media) in edits {
+                tx.set_slide_media(id, Some(media))?;
+            }
+            Ok(())
+        })?))
     }
 
     pub fn check_source(&self, file: &File) -> Result<()> {
@@ -264,7 +299,7 @@ impl Package {
         if self.input.app() == DocumentApp::Show {
             crate::deck::bind(&mut model, start, end, &self.show_settings)?;
             if self.imported.is_none() {
-                crate::deck::properties(parts, &mut model, start, total)?;
+                crate::deck::properties(parts, &mut model, start, total, true)?;
             }
             if end == total {
                 let previous = Some(self.base.model());

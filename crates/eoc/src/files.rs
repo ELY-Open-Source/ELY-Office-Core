@@ -227,6 +227,15 @@ impl<'a> Session<'a> {
         self.package(id)?.part(name)
     }
 
+    pub fn slide_media(
+        &self,
+        snapshot: &Snapshot,
+        id: eoc_model::ObjectId,
+    ) -> Result<Option<eoc_model::SlideMedia>> {
+        self.package(snapshot.version().document)?
+            .slide_media(snapshot, id)
+    }
+
     pub fn check_show_comment(&self, id: DocumentId) -> Result<()> {
         self.package(id)?.check_show_comment()
     }

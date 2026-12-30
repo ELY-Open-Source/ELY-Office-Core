@@ -3,13 +3,19 @@ use std::sync::{Arc, OnceLock};
 
 use perennial::{OrdMap, OrdSet, Vector};
 
+mod animation;
 mod arrange;
 mod design;
+mod media;
 mod pages;
 mod structured;
+mod transition;
+pub use animation::*;
 pub use arrange::*;
 pub use design::*;
+pub use media::*;
 pub use pages::*;
+pub use transition::*;
 
 use crate::{ChangeSet, Model, ModelError, NEXT_ID, ObjectId, allocate};
 
@@ -91,6 +97,8 @@ pub(super) struct Deck {
     order: Vector<SlideId>,
     cache: Arc<OnceLock<Box<[SlideId]>>>,
     settings: OrdMap<SlideId, SlideSettings>,
+    transitions: OrdMap<SlideId, Arc<SlideTransition>>,
+    animations: OrdMap<SlideId, Arc<[SlideAnimation]>>,
     timers: OrdMap<u64, SlideId>,
     guides: OrdMap<SlideId, Arc<[SlideGuide]>>,
     design: Arc<SlideDesign>,
@@ -114,6 +122,8 @@ impl Deck {
     pub(super) fn same_content(&self, other: &Self) -> bool {
         (self.order.ptr_eq(&other.order) || self.order == other.order)
             && self.settings == other.settings
+            && self.transitions == other.transitions
+            && self.animations == other.animations
             && self.guides == other.guides
             && self.design == other.design
             && self.page_designs == other.page_designs

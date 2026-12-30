@@ -431,18 +431,30 @@ impl Package {
         }
         let before = self.base.model();
         let after = snapshot.model();
-        let staged = stream::stage(&self.parts, snapshot)?;
+        let mut staged = stream::stage(&self.parts, snapshot)?;
+        if self.input.app() == DocumentApp::Show && snapshot.content_id() != self.base.content_id()
+        {
+            let prepared = staged.get_or_insert_with(|| self.parts.clone());
+            if prepared.contains(odf::MIME) {
+                odf::slides::animation::prepare(prepared, before, after)?;
+            } else {
+                slides::animation::prepare(prepared, before, after)?;
+            }
+        }
         let source = staged.as_ref().unwrap_or(&self.parts);
         let mut out = source.clone();
         if snapshot.content_id() != self.base.content_id()
             || !matches!(self.input, Input::Document(_))
         {
             if source.contains("mimetype") {
-                odf::write(self.input, source, before, after, &mut out)?;
+                odf::write(self.input, source, before, after, &mut out)
+                    .inspect_err(|code| eprintln!("stage=odf_write code={code:?}"))?;
             } else {
-                opc::Opc::open(source)?.write(before, after, &mut out)?;
+                opc::Opc::open(source)?
+                    .write(before, after, &mut out)
+                    .inspect_err(|code| eprintln!("stage=opc_write code={code:?}"))?;
             }
-            self.write_deck(after, &mut out)?;
+            self.write_deck(source, after, &mut out)?;
         }
         if self.input.app() == DocumentApp::Table && snapshot.content_id() != self.base.content_id()
             || snapshot.calculated_cells().next().is_some()

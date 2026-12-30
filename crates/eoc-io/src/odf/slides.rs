@@ -1,4 +1,7 @@
+pub(crate) mod animation;
 pub(crate) mod convert;
+pub(crate) mod media;
+pub(crate) mod transition;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
@@ -498,6 +501,24 @@ fn update(
             &[("placeholder", Some("false"))],
             edits,
         )?;
+    }
+    if let Some(paragraphs) = animation::anchored_paragraphs(container)? {
+        let mut original = old.split('\n');
+        let mut updated = value.split('\n');
+        for p in paragraphs {
+            let from = original.next().ok_or(Error::Unrepresentable)?;
+            let to = updated.next().ok_or(Error::Unrepresentable)?;
+            if text::read(p, MAX_EXPANDED_BYTES)? != from {
+                return Err(Error::Unrepresentable);
+            }
+            if from != to {
+                text::set(p, to, edits)?;
+            }
+        }
+        if original.next().is_some() || updated.next().is_some() {
+            return Err(Error::Unrepresentable);
+        }
+        return Ok(());
     }
     match editable_paragraph(container) {
         Ok(Some(p)) if text::read(p, MAX_EXPANDED_BYTES)? == old => text::set(p, value, edits),

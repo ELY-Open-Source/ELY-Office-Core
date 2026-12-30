@@ -56,18 +56,20 @@ impl<'a, 'i> Source<'a, 'i> {
         let class = book.class;
         let p = class.presentation();
         let a = class.drawing();
+        let poster = super::media::poster(shape, class);
         if !shape.has_tag_name((p, "pic"))
             || shape.ancestors().chain(shape.descendants()).any(|n| {
                 n.has_tag_name((MC, "AlternateContent"))
-                    || matches!(
-                        n.tag_name().name(),
-                        "audioCd"
-                            | "wavAudioFile"
-                            | "audioFile"
-                            | "videoFile"
-                            | "quickTimeFile"
-                            | "media"
-                    )
+                    || (!poster
+                        && matches!(
+                            n.tag_name().name(),
+                            "audioCd"
+                                | "wavAudioFile"
+                                | "audioFile"
+                                | "videoFile"
+                                | "quickTimeFile"
+                                | "media"
+                        ))
             })
         {
             return Ok(None);
@@ -90,7 +92,8 @@ impl<'a, 'i> Source<'a, 'i> {
         let Some(blip) = child(fill, a, "blip")? else {
             return Ok(None);
         };
-        let Some(embed) = picture::single_embed(shape, blip, class) else {
+        let Some(embed) = picture::single_embed(if poster { fill } else { shape }, blip, class)
+        else {
             return Ok(None);
         };
         if child(fill, a, "tile")?.is_some()
@@ -356,6 +359,10 @@ impl<'a, 'i> Page<'a, 'i> {
             shapes::copy(shape, class, free.next().ok_or(Error::Limit)?, &mut edits)?;
             for (_, _, link) in shapes::links(shape, class) {
                 self.book.check_copy_link(self.from(), link)?;
+            }
+            if self.before.slide_media(original)?.is_some() {
+                super::media::detach_copy(shape, class, &mut edits)
+                    .inspect_err(|code| eprintln!("stage=media_copy_detach code={code:?}"))?;
             }
         }
         if shape.has_tag_name((class.presentation(), "pic")) {

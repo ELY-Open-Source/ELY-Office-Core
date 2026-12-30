@@ -26,6 +26,9 @@ pub(crate) fn build(model: &Model, version: OdfVersion) -> Result<Parts> {
         super::design::write(&template, &mut out, &before, model)
             .inspect_err(|code| eprintln!("stage=odp_convert_design code={code:?}"))?;
     }
+    super::media::write(&mut out, &before, model)?;
+    super::transition::write(&mut out, &before, model)?;
+    super::animation::write(&mut out, &before, model)?;
     Ok(out)
 }
 

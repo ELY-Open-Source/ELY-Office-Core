@@ -314,6 +314,7 @@ impl Model {
         changes: &ChangeSet,
     ) -> Result<(), ModelError> {
         self.check_sheet_changes(after, changes)?;
+        after.check_animation_edits(self, changes)?;
         let before = self.restriction(after, changes, false);
         let next = if std::ptr::eq(self, after) {
             None

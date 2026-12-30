@@ -207,6 +207,8 @@ impl Package {
                 pivots::restore(model, &document)?;
             }
             Some(document.snapshot()?)
+        } else if target.app() == DocumentApp::Show {
+            self.materialize_media(snapshot)?
         } else {
             None
         };

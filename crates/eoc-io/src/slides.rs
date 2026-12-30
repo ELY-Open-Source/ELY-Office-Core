@@ -1,4 +1,7 @@
+pub(crate) mod animation;
 pub(crate) mod convert;
+pub(crate) mod media;
+pub(crate) mod transition;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::Arc;

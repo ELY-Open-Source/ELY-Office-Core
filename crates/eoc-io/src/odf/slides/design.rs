@@ -64,9 +64,10 @@ pub(super) fn editable(container: Node<'_, '_>) -> bool {
         };
         n.attributes().all(|a| {
             (a.namespace() == Some(TEXT) && attrs.contains(&a.name()))
-                || (n.has_tag_name((TEXT, "list"))
-                    && a.namespace() == Some("http://www.w3.org/XML/1998/namespace")
-                    && a.name() == "id")
+                || (matches!(n.tag_name().name(), "p" | "list")
+                    && a.namespace() == Some(super::animation::XML)
+                    && a.name() == "id"
+                    && !a.value().is_empty())
         })
     })
 }

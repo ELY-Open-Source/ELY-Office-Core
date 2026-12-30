@@ -300,6 +300,9 @@ impl Document {
     }
 
     fn from_model(mut model: Model, read_only: bool) -> Result<Self, ModelError> {
+        for &page in model.slides() {
+            model.validate_animations(page)?;
+        }
         if !model.is_loading() {
             model.validate_revisions()?;
         }

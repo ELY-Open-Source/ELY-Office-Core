@@ -473,6 +473,7 @@ dependencies = [
  "eoc-io",
  "eoc-model",
  "eoc-render",
+ "eoc-show",
  "eoc-table",
  "eoc-text",
  "msoffice-crypto",
@@ -547,6 +548,15 @@ dependencies = [
  "tiff",
  "tiny-skia",
  "ttf-parser",
+]
+
+[[package]]
+name = "eoc-show"
+version = "0.1.0"
+dependencies = [
+ "eoc-model",
+ "eoc-render",
+ "unicode-segmentation",
 ]
 
 [[package]]

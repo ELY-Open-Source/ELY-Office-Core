@@ -45,7 +45,7 @@ fn image<'a, 'i>(frame: Node<'a, 'i>) -> Result<Node<'a, 'i>> {
         .find(|node| node.has_tag_name((DRAW, "image")))
         .ok_or(Error::Unrepresentable)?;
     if !frame.has_tag_name((DRAW, "frame"))
-        || slides::alternative(frame, image).is_some()
+        || (slides::alternative(frame, image).is_some() && !slides::media::poster(frame))
         || frame.has_attribute((DRAW, "copy-of"))
         || frame.has_attribute((DRAW, "class-names"))
         || frame.has_attribute((PRESENTATION, "class-names"))

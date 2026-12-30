@@ -142,3 +142,94 @@ fn only_differently_formatted_paragraphs_break_a_styled_odf_line() -> Result<()>
     assert_eq!(source.model().text_formats(id)?[0].bytes, 0..5);
     Ok(())
 }
+
+#[test]
+fn media_and_bookmark_targets_follow_new_object_ids_in_both_directions() -> Result<()> {
+    use crate::{Conformance, FileFormat, OdfVersion, Package, slides::media::tests::video};
+    use eoc_model::{AnimationEffect, AnimationStart, SlideAnimation};
+    for class in [Conformance::Strict, Conformance::Transitional] {
+        let format = FileFormat::Pptx(class);
+        let (pkg, document) = Package::create(format)?;
+        let first = document.snapshot()?;
+        let page = first.model().slides()[0];
+        let edited = document.edit(first.version(), |tx| {
+            let drawing = |left_emu, shape| Drawing {
+                left_emu,
+                top_emu: 360_000,
+                width_emu: 1_440_000,
+                height_emu: 720_000,
+                shape,
+            };
+            let media = tx.insert_slide_media(page, drawing(360_000, Shape::Rectangle), video())?;
+            let target =
+                tx.insert_on_slide(page, drawing(1_980_000, Shape::TextBox("EOC".into())))?;
+            tx.set_slide_animations(
+                page,
+                vec![
+                    SlideAnimation {
+                        start: AnimationStart::Bookmark {
+                            media,
+                            name: "A&B".into(),
+                        },
+                        ..SlideAnimation::new(target, AnimationEffect::FadeIn)
+                    },
+                    SlideAnimation {
+                        start: AnimationStart::Object(media),
+                        ..SlideAnimation::new(target, AnimationEffect::Blink)
+                    },
+                    SlideAnimation {
+                        start: AnimationStart::AfterPrevious,
+                        ..SlideAnimation::new(
+                            target,
+                            AnimationEffect::Path("M 0 0 L .2 .1 E".into()),
+                        )
+                    },
+                ],
+            )
+        })?;
+        let (src, doc) = Package::open(&pkg.encode(&edited)?)?;
+        let start = doc.snapshot()?;
+        verify(edited.model(), start.model(), false)?;
+        for version in [
+            OdfVersion::V1_2,
+            OdfVersion::V1_3,
+            OdfVersion::V1_4,
+            OdfVersion::V1_4Extended,
+        ] {
+            let raw = src
+                .plan_conversion(&start, FileFormat::Odp(version))?
+                .encode_confirmed()?;
+            let (middle, doc) = Package::open(&raw)?;
+            let state = doc.snapshot()?;
+            let saved = middle.plan_conversion(&state, format)?.encode_confirmed()?;
+            let (_, doc) = Package::open(&saved)?;
+            let final_state = doc.snapshot()?;
+            verify(edited.model(), final_state.model(), false)?;
+            let m = final_state.model();
+            let page = m.slides()[0];
+            let media = m.order()[0];
+            let target = m.order()[1];
+            assert_ne!(edited.model().order()[0], media);
+            assert_eq!(m.slide_media(media)?, Some(&video()));
+            let effects = m.slide_animations(page)?;
+            assert_eq!(effects.len(), 3);
+            assert!(effects.iter().all(|e| e.target == target));
+            assert_eq!(
+                effects[0].start,
+                AnimationStart::Bookmark {
+                    media,
+                    name: "A&B".into()
+                }
+            );
+            assert_eq!(effects[1].start, AnimationStart::Object(media));
+            let changed = doc.edit(final_state.version(), |tx| {
+                tx.remove_animation(page, 1).map(|_| ())
+            })?;
+            assert_eq!(
+                verify(edited.model(), changed.model(), false),
+                Err(Error::Unrepresentable)
+            );
+        }
+    }
+    Ok(())
+}

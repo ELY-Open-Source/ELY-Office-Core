@@ -117,7 +117,11 @@ fn anchor<'a>(blip: Node<'a, '_>, book: &Opc<'_>) -> Option<(u32, &'a str)> {
                 .children()
                 .find(|n| n.has_tag_name((p, "nvPicPr")))?;
             (
-                picture,
+                if crate::slides::media::poster(picture, class) {
+                    fill
+                } else {
+                    picture
+                },
                 nv.children().find(|n| n.has_tag_name((p, "cNvPr")))?,
             )
         }

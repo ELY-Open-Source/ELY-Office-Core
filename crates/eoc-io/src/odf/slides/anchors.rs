@@ -237,6 +237,15 @@ pub(in crate::odf) fn verify(frame: Node<'_, '_>, deleting: bool) -> Result<()> 
             {
                 continue;
             }
+            if node.has_tag_name((DRAW, "param"))
+                && attr.namespace() == Some(DRAW)
+                && attr.name() == "name"
+                && node
+                    .parent_element()
+                    .is_some_and(|parent| Some(parent) == super::media::plugin(frame))
+            {
+                continue;
+            }
             if attr.name().eq_ignore_ascii_case("id")
                 || matches!(
                     (attr.namespace(), attr.name()),

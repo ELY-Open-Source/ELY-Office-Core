@@ -358,8 +358,11 @@ impl Changes<'_, '_> {
                 return Ok(());
             }
             check(editable(container))?;
-            self.content
-                .set_inner(container, self.writer.body(after, id, new)?)?;
+            let anchors = super::super::animation::anchored_paragraphs(container)?;
+            self.content.set_inner(
+                container,
+                self.writer.body(after, id, new, anchors.as_deref())?,
+            )?;
         }
         Ok(())
     }

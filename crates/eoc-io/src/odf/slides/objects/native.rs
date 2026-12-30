@@ -143,6 +143,17 @@ fn link_delta(
     count: isize,
     writer: &mut Writer<'_, '_>,
 ) -> Result<()> {
+    if let Some(plugin) = slides::media::plugin(item.frame) {
+        check(model.slide_media(id)?.is_some())?;
+        let raw = &plugin.document().input_text()[plugin.range()];
+        writer.link_delta(raw, count);
+        writer.link_delta(
+            plugin
+                .attribute((XLINK, "href"))
+                .ok_or(Error::Unrepresentable)?,
+            count,
+        );
+    }
     let mut links = item
         .frame
         .children()

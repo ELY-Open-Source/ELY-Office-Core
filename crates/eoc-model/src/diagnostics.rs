@@ -217,6 +217,34 @@ impl Model {
         location: Location,
         formula_output: bool,
     ) -> Result<(), ModelError> {
+        self.locate_issue(kind, location, formula_output, None)
+    }
+
+    pub fn report_slide(
+        &mut self,
+        page: crate::SlideId,
+        kind: DiagnosticKind,
+        location: Location,
+    ) -> Result<(), ModelError> {
+        self.slide_settings(page)?;
+        if !matches!(location, Location::Source { .. }) {
+            return Err(ModelError::InvalidLocation);
+        }
+        if let Some(id) = location.object()
+            && self.slide_of(id)? != Some(page)
+        {
+            return Err(ModelError::InvalidLocation);
+        }
+        self.locate_issue(kind, location, false, Some(page))
+    }
+
+    fn locate_issue(
+        &mut self,
+        kind: DiagnosticKind,
+        location: Location,
+        formula_output: bool,
+        page: Option<crate::SlideId>,
+    ) -> Result<(), ModelError> {
         use DiagnosticKind::*;
         let key = location.object();
         if let Some(id) = key {
@@ -248,7 +276,7 @@ impl Model {
         if matches!(issue.location, Location::Source { .. }) {
             issue.source_slide = match key {
                 Some(id) => self.entry(id)?.slide,
-                None => self.deck.last(),
+                None => page.or_else(|| self.deck.last()),
             };
         }
         let entries = self.issues.entry(key).or_default();
@@ -273,7 +301,10 @@ impl Model {
                 .map(|mut d| {
                     match &mut d.location {
                         Location::Document => {}
-                        Location::Source { object, .. } => *object = Some(copy),
+                        Location::Source { object, .. } => {
+                            *object = Some(copy);
+                            d.source_slide = self.objects.get(&copy).and_then(|item| item.slide);
+                        }
                         Location::Object(object) | Location::Text { object, .. } => *object = copy,
                         Location::CellText { cell, .. } => cell.table = copy,
                         Location::Cells(range) => range.table = copy,

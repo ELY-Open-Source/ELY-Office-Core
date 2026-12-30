@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 eoc-doc = { path = "../eoc-doc" }
 eoc-table = { path = "../eoc-table" }
+eoc-show = { path = "../eoc-show" }
 eoc-export = { path = "../eoc-export" }
 eoc-text = { path = "../eoc-text" }
 eoc-io = { path = "../eoc-io" }

@@ -83,6 +83,8 @@ impl<'a, 'i> Items<'a, 'i> {
                     && structured::kind(frame, parts)?
                 {
                     Some(Kind::Structured)
+                } else if super::media::placeholder(frame) {
+                    Some(Kind::Rectangle)
                 } else if frame.has_tag_name((DRAW, "frame")) {
                     content = image(frame)?;
                     content.as_ref().map(|_| Kind::Image)
@@ -552,7 +554,8 @@ pub(super) fn complex(
         return Ok(true);
     }
     for id in ids {
-        if !matches!(object_kind(model, id)?, Kind::Image | Kind::Text)
+        if model.slide_media(id)?.is_some()
+            || !matches!(object_kind(model, id)?, Kind::Image | Kind::Text)
             || model.drawing_style(id)?.is_some()
         {
             return Ok(true);

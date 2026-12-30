@@ -56,14 +56,21 @@ pub(super) fn properties(
     model: &mut Model,
     start: usize,
     total: usize,
+    defer: bool,
 ) -> Result<()> {
     if model.slides().is_empty() {
         return Ok(());
     }
     if parts.contains(odf::MIME) {
-        odf::pages::read_properties(parts, model, start, total)
+        odf::pages::read_properties(parts, model, start, total)?;
+        odf::slides::media::read(parts, model, start, defer)?;
+        odf::slides::transition::read(parts, model, start)?;
+        odf::slides::animation::read(parts, model, start)
     } else {
-        opc::pages::read_properties(parts, model, start, total)
+        opc::pages::read_properties(parts, model, start, total)?;
+        crate::slides::media::read(parts, model, start, defer)?;
+        crate::slides::transition::read(parts, model, start)?;
+        crate::slides::animation::read(parts, model, start)
     }
 }
 
@@ -105,18 +112,33 @@ impl Package {
         self.show_settings.as_ref().map(|_| ()).map_err(|e| *e)
     }
 
-    pub(super) fn write_deck(&self, after: &Model, out: &mut Parts) -> Result<()> {
+    pub(super) fn write_deck(&self, source: &Parts, after: &Model, out: &mut Parts) -> Result<()> {
         if self.input.app() != DocumentApp::Show {
             return Ok(());
         }
         let before = self.base.model();
-        if self.parts.contains(odf::MIME) {
-            odf::pages::write_properties(&self.parts, out, before, after)?;
-            odf::slides::design::write(&self.parts, out, before, after)?;
+        if source.contains(odf::MIME) {
+            odf::pages::write_properties(source, out, before, after)
+                .inspect_err(|code| eprintln!("stage=odf_pages_write_properties code={code:?}"))?;
+            odf::slides::design::write(source, out, before, after)
+                .inspect_err(|code| eprintln!("stage=odf_slides_design_write code={code:?}"))?;
+            odf::slides::media::write(out, before, after)
+                .inspect_err(|code| eprintln!("stage=odf_slides_media_write code={code:?}"))?;
+            odf::slides::transition::write(out, before, after)
+                .inspect_err(|code| eprintln!("stage=odf_slides_transition_write code={code:?}"))?;
+            odf::slides::animation::write(out, before, after)
+                .inspect_err(|code| eprintln!("stage=odf_slides_animation_write code={code:?}"))?;
         } else {
-            opc::pages::write_properties(&self.parts, out, before, after)?;
-            crate::slides::write_design(&opc::Opc::open(&self.parts)?, out, before, after)?;
+            opc::pages::write_properties(source, out, before, after)
+                .inspect_err(|code| eprintln!("stage=opc_pages_write_properties code={code:?}"))?;
+            crate::slides::write_design(&opc::Opc::open(source)?, out, before, after)?;
             opc::pages::guides::write(out, before, after)?;
+            crate::slides::media::write(out, before, after)
+                .inspect_err(|code| eprintln!("stage=slides_media_write code={code:?}"))?;
+            crate::slides::transition::write(out, before, after)
+                .inspect_err(|code| eprintln!("stage=slides_transition_write code={code:?}"))?;
+            crate::slides::animation::write(out, before, after)
+                .inspect_err(|code| eprintln!("stage=slides_animation_write code={code:?}"))?;
         }
         self.write_show_comment(after, out)
     }

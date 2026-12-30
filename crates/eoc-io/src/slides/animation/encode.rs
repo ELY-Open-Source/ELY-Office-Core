@@ -1,0 +1,395 @@
+use super::*;
+use common::{check, interactive, push, reversed, vector};
+
+pub(super) struct Writer {
+    class: Conformance,
+    shapes: BTreeMap<ObjectId, u32>,
+    next_id: u32,
+    next_group: u32,
+    pub(super) builds: String,
+}
+
+fn direction(value: Direction) -> u8 {
+    use Direction::*;
+    match value {
+        Up => 1,
+        Right => 2,
+        Down => 4,
+        Left => 8,
+        UpRight => 3,
+        DownRight => 6,
+        DownLeft => 12,
+        UpLeft => 9,
+    }
+}
+
+fn preset(event: &EffectNode) -> (&'static str, u8, u8) {
+    use Effect::*;
+    let class = if event.effect.entrance() {
+        "entr"
+    } else if event.effect.exit() {
+        "exit"
+    } else if matches!(event.effect, Path(_)) {
+        "path"
+    } else {
+        "emph"
+    };
+    let code = match event.effect {
+        Appear | Disappear => 1,
+        FadeIn | FadeOut => 10,
+        FlyIn | FlyOut => 2,
+        WipeIn | WipeOut => 22,
+        ZoomIn | ZoomOut => 23,
+        FloatIn | FloatOut => 30,
+        GrowShrink => 6,
+        Blink => 35,
+        Path(_) => 0,
+    };
+    let sub = match event.effect {
+        ZoomIn => 16,
+        ZoomOut => 32,
+        FlyIn | FloatIn => event.direction.map(reversed).map_or(0, direction),
+        FlyOut | FloatOut | WipeIn | WipeOut => event.direction.map_or(0, direction),
+        _ => 0,
+    };
+    (class, code, sub)
+}
+
+fn ratio(value: f64, scale: u32) -> Result<u32> {
+    let encoded = (value * f64::from(scale)).round();
+    check(encoded >= 0. && encoded <= f64::from(u32::MAX) && encoded / f64::from(scale) == value)?;
+    Ok(encoded as u32)
+}
+
+fn condition(value: &Start, ms: u32, previous: Option<u32>) -> String {
+    match (previous, value) {
+        (Some(id), Start::WithPrevious | Start::AfterPrevious) => {
+            let event = if matches!(value, Start::WithPrevious) {
+                "onBegin"
+            } else {
+                "onEnd"
+            };
+            format!(r#"<p:cond evt="{event}" delay="{ms}"><p:tn val="{id}"/></p:cond>"#)
+        }
+        _ => format!(r#"<p:cond delay="{ms}"/>"#),
+    }
+}
+
+fn iterate(value: Build, ms: u32) -> String {
+    let name = match value {
+        Build::Paragraphs => "el",
+        Build::Words => "wd",
+        Build::Characters => "lt",
+        _ => return String::new(),
+    };
+    format!(r#"<p:iterate type="{name}"><p:tmAbs val="{ms}"/></p:iterate>"#)
+}
+
+fn target(id: u32, build: Build) -> String {
+    let inside = match build {
+        Build::Background => "<p:bg/>".to_owned(),
+        Build::Paragraph(row) => format!(r#"<p:txEl><p:pRg st="{row}" end="{row}"/></p:txEl>"#),
+        Build::Series(series) => format!(
+            r#"<p:graphicEl><a:chart bldStep="series" seriesIdx="{series}"/></p:graphicEl>"#
+        ),
+        Build::Category(category) => format!(
+            r#"<p:graphicEl><a:chart bldStep="category" categoryIdx="{category}"/></p:graphicEl>"#
+        ),
+        _ => String::new(),
+    };
+    format!(r#"<p:tgtEl><p:spTgt spid="{id}">{inside}</p:spTgt></p:tgtEl>"#)
+}
+
+impl Writer {
+    pub(super) fn new(
+        node: Node<'_, '_>,
+        class: Conformance,
+        shapes: BTreeMap<u32, ObjectId>,
+    ) -> Result<Self> {
+        let ns = class.presentation();
+        let mut next_id = 0;
+        let mut next_group = 0;
+        for n in node
+            .descendants()
+            .filter(|n| n.tag_name().namespace() == Some(ns))
+        {
+            if n.has_tag_name((ns, "cTn"))
+                && let Some(id) = n.attribute("id")
+            {
+                next_id = next_id.max(common::number(id)?);
+            }
+            if let Some(id) = n.attribute("grpId") {
+                next_group = next_group.max(
+                    common::number::<u32>(id)?
+                        .checked_add(1)
+                        .ok_or(Error::Limit)?,
+                );
+            }
+        }
+        Ok(Self {
+            class,
+            shapes: shapes.into_iter().map(|(key, id)| (id, key)).collect(),
+            next_id,
+            next_group,
+            builds: String::new(),
+        })
+    }
+
+    pub(super) fn id(&mut self) -> Result<u32> {
+        self.next_id = self.next_id.checked_add(1).ok_or(Error::Limit)?;
+        Ok(self.next_id)
+    }
+
+    fn behavior(
+        &mut self,
+        target: &str,
+        ms: u32,
+        attrs: &str,
+        attribute: &str,
+        delay: u32,
+    ) -> Result<String> {
+        let id = self.id()?;
+        let begin = if delay == 0 {
+            String::new()
+        } else {
+            format!(r#"<p:stCondLst><p:cond delay="{delay}"/></p:stCondLst>"#)
+        };
+        let names = if attribute.is_empty() {
+            String::new()
+        } else {
+            format!("<p:attrNameLst><p:attrName>{attribute}</p:attrName></p:attrNameLst>")
+        };
+        Ok(format!(
+            r#"<p:cBhvr><p:cTn id="{id}" dur="{ms}" {attrs}>{begin}</p:cTn>{target}{names}</p:cBhvr>"#
+        ))
+    }
+
+    fn set(
+        &mut self,
+        target: &str,
+        visible: bool,
+        ms: u32,
+        delay: u32,
+        attrs: &str,
+    ) -> Result<String> {
+        let behavior = self.behavior(target, ms, attrs, "style.visibility", delay)?;
+        let value = if visible { "visible" } else { "hidden" };
+        Ok(format!(
+            r#"<p:set>{behavior}<p:to><p:strVal val="{value}"/></p:to></p:set>"#
+        ))
+    }
+
+    fn actions(&mut self, event: &EffectNode, target: &str) -> Result<String> {
+        use Effect::*;
+        let duration = event.duration_ms;
+        let mode = if event.effect.entrance() { "in" } else { "out" };
+        const HOLD: &str = r#"fill="hold""#;
+        let mut actions = String::new();
+        if event.effect.entrance() {
+            let ms = if matches!(event.effect, Appear) {
+                duration
+            } else {
+                1
+            };
+            actions.push_str(&self.set(target, true, ms, 0, HOLD)?);
+        }
+        match &event.effect {
+            Appear | Disappear => {}
+            FadeIn | FadeOut | WipeIn | WipeOut => {
+                let filter = if matches!(event.effect, WipeIn | WipeOut) {
+                    match event.direction.unwrap_or(Direction::Up) {
+                        Direction::Left => "wipe(left)",
+                        Direction::Right => "wipe(right)",
+                        Direction::Down => "wipe(down)",
+                        Direction::Up => "wipe(up)",
+                        _ => return Err(Error::Unrepresentable),
+                    }
+                } else {
+                    "fade"
+                };
+                let b = self.behavior(target, duration, HOLD, "", 0)?;
+                actions.push_str(&format!(
+                    r#"<p:animEffect transition="{mode}" filter="{filter}">{b}</p:animEffect>"#
+                ));
+            }
+            FlyIn | FlyOut | FloatIn | FloatOut | Path(_) => {
+                let path = if let Path(path) = &event.effect {
+                    escape(path)?
+                } else {
+                    let floating = matches!(event.effect, FloatIn | FloatOut);
+                    let (x, y) = vector(event.direction);
+                    let factor = if floating { 0.1 } else { 1.0 };
+                    let dx = f64::from(x) * factor;
+                    let dy = f64::from(y) * factor;
+                    if floating {
+                        let b = self.behavior(target, duration, HOLD, "", 0)?;
+                        actions.push_str(&format!(
+                            r#"<p:animEffect transition="{mode}" filter="fade">{b}</p:animEffect>"#
+                        ));
+                    }
+                    if mode == "in" {
+                        format!("M {} {} L 0 0 E", -dx, -dy)
+                    } else {
+                        format!("M 0 0 L {dx} {dy} E")
+                    }
+                };
+                let b = self.behavior(target, duration, HOLD, "", 0)?;
+                actions.push_str(&format!(r#"<p:animMotion origin="layout" path="{path}" pathEditMode="relative">{b}</p:animMotion>"#));
+            }
+            ZoomIn | ZoomOut | GrowShrink => {
+                let (start, end) = match event.effect {
+                    ZoomIn => (0, 100_000),
+                    ZoomOut => (100_000, 0),
+                    _ => (100_000, 150_000),
+                };
+                let from = measure(self.class, start);
+                let to = measure(self.class, end);
+                let b = self.behavior(target, duration, HOLD, "", 0)?;
+                actions.push_str(&format!(r#"<p:animScale>{b}<p:from x="{from}" y="{from}"/><p:to x="{to}" y="{to}"/></p:animScale>"#));
+            }
+            Blink => actions.push_str(&self.set(
+                target,
+                false,
+                (duration / 2).max(1),
+                0,
+                r#"fill="remove""#,
+            )?),
+        }
+        if event.effect.exit() {
+            let (ms, delay) = if matches!(event.effect, Disappear) {
+                (duration, 0)
+            } else {
+                (1, duration.saturating_sub(1))
+            };
+            actions.push_str(&self.set(target, false, ms, delay, HOLD)?);
+        }
+        Ok(actions)
+    }
+
+    fn event(&mut self, value: &EffectNode, previous: Option<u32>) -> Result<(u32, String)> {
+        let id = self.id()?;
+        let group = self.next_group;
+        self.next_group = group.checked_add(1).ok_or(Error::Limit)?;
+        let spid = *self
+            .shapes
+            .get(&value.target)
+            .ok_or(Error::Unrepresentable)?;
+        let (class, code, sub) = preset(value);
+        let subtype = if sub == 0 {
+            String::new()
+        } else {
+            format!(r#" presetSubtype="{sub}""#)
+        };
+        let mode = match value.start {
+            Start::WithPrevious => "withEffect",
+            Start::AfterPrevious => "afterEffect",
+            _ => "clickEffect",
+        };
+        let fill = if value.exit == End::Reset {
+            "remove"
+        } else {
+            "hold"
+        };
+        let repeat = value
+            .repeat
+            .map(|v| ratio(v, 1000).map(|n| n.to_string()))
+            .transpose()?
+            .unwrap_or_else(|| "indefinite".into());
+        let reverse = u8::from(value.auto_reverse);
+        let accel = measure(self.class, ratio(value.accelerate, 100_000)?);
+        let decel = measure(self.class, ratio(value.decelerate, 100_000)?);
+        let condition = condition(&value.start, value.delay_ms, previous);
+        let each = iterate(value.build, value.interval_ms);
+        let target = target(spid, value.build);
+        let duration = value.duration_ms;
+        let actions = self.actions(value, &target)?;
+        let post = if value.exit == End::Hide {
+            let set = self.set(
+                &target,
+                false,
+                1,
+                0,
+                r#"fill="hold" afterEffect="1" masterRel="sameClick""#,
+            )?;
+            format!("<p:subTnLst>{set}</p:subTnLst>")
+        } else {
+            String::new()
+        };
+        let paragraph = match value.build {
+            Build::ListLevel(level) => {
+                Some(format!(r#"build="p" bldLvl="{}""#, u32::from(level) + 1))
+            }
+            Build::Paragraphs => Some(r#"build="p""#.into()),
+            Build::Characters | Build::Words | Build::Paragraph(_) => {
+                Some(r#"build="allAtOnce""#.into())
+            }
+            _ => None,
+        };
+        if let Some(attrs) = paragraph {
+            push(
+                &mut self.builds,
+                &format!(
+                    r#"<p:bldP xmlns:p="{}" spid="{spid}" grpId="{group}" {attrs}/>"#,
+                    self.class.presentation()
+                ),
+            )?;
+        }
+        Ok((
+            id,
+            format!(
+                r#"<p:par><p:cTn id="{id}" presetClass="{class}" presetID="{code}"{subtype} grpId="{group}" nodeType="{mode}" fill="{fill}" dur="{duration}" repeatCount="{repeat}" autoRev="{reverse}" accel="{accel}" decel="{decel}"><p:stCondLst>{condition}</p:stCondLst>{each}<p:childTnLst>{actions}</p:childTnLst>{post}</p:cTn></p:par>"#
+            ),
+        ))
+    }
+
+    pub(super) fn group(&mut self, group: &[EffectNode]) -> Result<String> {
+        let root = self.id()?;
+        let mut body = String::new();
+        let mut prev = None;
+        for event in group {
+            let (id, part) = self.event(event, prev)?;
+            push(&mut body, &part)?;
+            prev = Some(id);
+        }
+        let start = &group[0].start;
+        let delay = if matches!(start, Start::Click) {
+            "indefinite"
+        } else {
+            "0"
+        };
+        let p = self.class.presentation();
+        let a = self.class.drawing();
+        let wrapper = format!(
+            r#"<p:par xmlns:p="{p}" xmlns:a="{a}"><p:cTn id="{root}" fill="hold"><p:stCondLst><p:cond delay="{delay}"/></p:stCondLst><p:childTnLst>{body}</p:childTnLst></p:cTn></p:par>"#
+        );
+        if !interactive(start) {
+            return Ok(wrapper);
+        }
+        let target = match start {
+            Start::Object(id) => target(
+                *self.shapes.get(id).ok_or(Error::Unrepresentable)?,
+                Build::Whole,
+            ),
+            Start::Bookmark { media, name } => {
+                let id = self.shapes.get(media).ok_or(Error::Unrepresentable)?;
+                let value = escape(name)?;
+                format!(
+                    r#"<p:tgtEl><p14:bmkTgt xmlns:p14="{P14}" spid="{id}" bmkName="{value}"/></p:tgtEl>"#
+                )
+            }
+            _ => return Err(Error::Unrepresentable),
+        };
+        let id = self.id()?;
+        Ok(format!(
+            r#"<p:seq xmlns:p="{p}" concurrent="1" nextAc="seek"><p:cTn id="{id}" restart="whenNotActive" fill="hold" nodeType="interactiveSeq"><p:stCondLst><p:cond evt="onClick" delay="0">{target}</p:cond></p:stCondLst><p:childTnLst>{wrapper}</p:childTnLst></p:cTn></p:seq>"#
+        ))
+    }
+
+    pub(super) fn main(&mut self, s: &str) -> Result<String> {
+        let id = self.id()?;
+        let p = self.class.presentation();
+        Ok(format!(
+            r#"<p:seq xmlns:p="{p}" concurrent="1" nextAc="seek"><p:cTn id="{id}" dur="indefinite" nodeType="mainSeq"><p:childTnLst>{s}</p:childTnLst></p:cTn><p:prevCondLst><p:cond evt="onPrev" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:prevCondLst><p:nextCondLst><p:cond evt="onNext" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:nextCondLst></p:seq>"#
+        ))
+    }
+}

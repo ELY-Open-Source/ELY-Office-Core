@@ -188,6 +188,12 @@ impl Graph<'_, '_> {
         };
         if layer.copy {
             shapes::copy(shape, class, number, &mut edits)?;
+            if self.page.before.slide_media(old)?.is_some() {
+                for (_, _, link) in shapes::links(shape, class) {
+                    self.page.book.check_copy_link(self.page.from(), link)?;
+                }
+                crate::slides::media::detach_copy(shape, class, &mut edits)?;
+            }
         }
         if !matches!(draw.shape, Shape::Path(_)) && bounds(was)? != bounds(draw)? {
             crate::slides::place(shape, class, bounds(draw)?, &mut edits)?;

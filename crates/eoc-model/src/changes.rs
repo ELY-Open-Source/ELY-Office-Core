@@ -116,6 +116,7 @@ impl ChangeSet {
                             || old.slide_object != new.slide_object
                             || old.slide_link != new.slide_link
                             || old.slide_frame != new.slide_frame
+                            || old.slide_media != new.slide_media
                             || a.document_layout() != b.document_layout()
                             || !a.same_sheet_settings(b)
                         {

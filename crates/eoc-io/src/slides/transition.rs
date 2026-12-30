@@ -1,0 +1,293 @@
+//! ECMA-376 §19.3.1.50 and MS-PPTX §2.3.4.6.
+use eoc_model::{
+    DiagnosticKind, Location, Model, SlideTransition, TransitionEffect, TransitionSpeed,
+};
+use roxmltree::Node;
+
+use super::{MC, paths};
+use crate::opc::Opc;
+use crate::xml::{self, parse};
+use crate::{Error, Parts, Result};
+
+#[cfg(test)]
+mod convert;
+mod patch;
+#[cfg(test)]
+mod tests;
+
+const P14: &str = "http://schemas.microsoft.com/office/powerpoint/2010/main";
+
+pub(crate) fn time_ms(input: &str, default_unit: &str) -> Option<u32> {
+    let input = input.trim();
+    let index = input
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(input.len());
+    let (number, unit) = input.split_at(index);
+    let (factor, divisor) = match if unit.is_empty() { default_unit } else { unit } {
+        "h" => (3_600_000u128, 1u128),
+        "min" => (60_000, 1),
+        "s" => (1000, 1),
+        "ms" => (1, 1),
+        "µs" => (1, 1000),
+        "ns" => (1, 1_000_000),
+        _ => return None,
+    };
+    let (whole, fraction) = match number.split_once('.') {
+        Some((left, right)) if !right.is_empty() => (left, right.trim_end_matches('0')),
+        Some(_) => return None,
+        None => (number, ""),
+    };
+    let scale = 10u128.checked_pow(fraction.len().try_into().ok()?)?;
+    let mut digits = whole.parse::<u128>().ok()?.checked_mul(scale)?;
+    if !fraction.is_empty() {
+        digits = digits.checked_add(fraction.parse::<u128>().ok()?)?;
+    }
+    let numerator = digits.checked_mul(factor)?;
+    let denominator = divisor.checked_mul(scale)?;
+    if !numerator.is_multiple_of(denominator) {
+        return None;
+    }
+    u32::try_from(numerator / denominator).ok()
+}
+
+fn boolean(value: &str) -> Result<bool> {
+    match value.trim() {
+        "true" | "1" => Ok(true),
+        "false" | "0" => Ok(false),
+        _ => Err(Error::InvalidXml),
+    }
+}
+
+fn effect_node<'a, 'i>(node: Node<'a, 'i>, p: &str) -> Result<Option<Node<'a, 'i>>> {
+    let mut elements = node
+        .children()
+        .filter(Node::is_element)
+        .filter(|n| !n.has_tag_name((p, "sndAc")) && !n.has_tag_name((p, "extLst")));
+    let first = elements.next();
+    if elements.next().is_some() {
+        return Err(Error::Unsupported);
+    }
+    Ok(first)
+}
+
+fn effect(node: Node<'_, '_>, p: &str) -> Result<TransitionEffect> {
+    let child = match effect_node(node, p) {
+        Ok(Some(child)) => child,
+        Ok(Option::None) => return Ok(TransitionEffect::None),
+        Err(Error::Unsupported) => return Ok(TransitionEffect::Unknown),
+        Err(error) => return Err(error),
+    };
+    use TransitionEffect::*;
+    if child.tag_name().namespace() != Some(p) || child.first_element_child().is_some() {
+        return Ok(Unknown);
+    }
+    let dir = child.attribute("dir").unwrap_or("l");
+    let black = || {
+        child
+            .attribute("thruBlk")
+            .map(boolean)
+            .transpose()
+            .map(Option::unwrap_or_default)
+    };
+    Ok(match child.tag_name().name() {
+        "fade" if black()? => FadeThroughBlack,
+        "fade" => FadeSmoothly,
+        "cut" if !black()? => None,
+        "push" if dir == "l" => PushLeft,
+        "push" if dir == "u" => PushUp,
+        "cover" if dir == "l" => CoverLeft,
+        "pull" if dir == "l" => UncoverLeft,
+        "wipe" if dir == "r" => WipeRight,
+        "split"
+            if child.attribute("orient") == Some("vert")
+                && child.attribute("dir") == Some("out") =>
+        {
+            SplitVerticalOut
+        }
+        "dissolve" => Dissolve,
+        _ => Unknown,
+    })
+}
+
+fn decode(node: Node<'_, '_>, p: &str) -> Result<SlideTransition> {
+    let mut effect = effect(node, p)?;
+    let speed = match node.attribute("spd") {
+        Some("slow") => Some(TransitionSpeed::Slow),
+        Some("med") => Some(TransitionSpeed::Medium),
+        Some("fast") => Some(TransitionSpeed::Fast),
+        None => None,
+        Some(_) => {
+            effect = TransitionEffect::Unknown;
+            None
+        }
+    };
+    let duration_ms = node.attribute((P14, "dur")).and_then(|value| {
+        let exact = time_ms(value, "ms");
+        if exact.is_none() {
+            effect = TransitionEffect::Unknown;
+        }
+        exact
+    });
+    let advance_click = node.attribute("advClick").map(boolean).transpose()?;
+    let advance_after_ms = node
+        .attribute("advTm")
+        .map(|raw| raw.trim().parse().map_err(|_| Error::InvalidXml))
+        .transpose()?;
+    Ok(SlideTransition {
+        effect,
+        duration_ms,
+        speed,
+        advance_click,
+        advance_after_ms,
+    })
+}
+
+struct Slot<'a, 'i> {
+    container: Option<Node<'a, 'i>>,
+    branches: Vec<Node<'a, 'i>>,
+    value: SlideTransition,
+    writable: bool,
+}
+
+fn slot<'a, 'i>(root: Node<'a, 'i>, p: &str) -> Result<Slot<'a, 'i>> {
+    if !root.has_tag_name((p, "sld")) {
+        return Err(Error::InvalidPackage);
+    }
+    let mut candidates = root.children().filter(|node| {
+        node.has_tag_name((p, "transition"))
+            || node.has_tag_name((MC, "AlternateContent"))
+                && node
+                    .descendants()
+                    .any(|n| n.has_tag_name((p, "transition")) && xml::parent(n) == Some(root))
+    });
+    let container = candidates.next();
+    if candidates.next().is_some() {
+        return Err(Error::InvalidXml);
+    }
+    let mut branches = Vec::new();
+    let mut writable = true;
+    let mut value = SlideTransition::default();
+    if let Some(node) = container {
+        if node.has_tag_name((p, "transition")) {
+            branches.push(node);
+            value = decode(node, p)?;
+        } else {
+            // Only specialize a complete Office 2010 transition alternative, never an arbitrary MCE branch.
+            let mut choices = 0;
+            for branch in node.children().filter(Node::is_element) {
+                if branch.has_tag_name((MC, "Choice")) {
+                    choices += 1;
+                    writable &= choices == 1
+                        && branch.attribute("Requires").is_some_and(|list| {
+                            list.split_ascii_whitespace().all(|prefix| {
+                                branch.lookup_namespace_uri(Some(prefix)) == Some(P14)
+                            })
+                        });
+                }
+                let mut items = branch.children().filter(Node::is_element);
+                if let Some(first) = items.next().filter(|n| n.has_tag_name((p, "transition"))) {
+                    branches.push(first);
+                } else {
+                    writable = false;
+                }
+                writable &= items.next().is_none();
+            }
+            if writable && let Some(&primary) = branches.first() {
+                value = decode(primary, p)?;
+                for &other in &branches[1..] {
+                    let fallback = decode(other, p)?;
+                    if fallback.effect != value.effect
+                        || fallback.advance_click != value.advance_click
+                        || fallback.advance_after_ms != value.advance_after_ms
+                    {
+                        value.effect = TransitionEffect::Unknown;
+                    }
+                }
+            } else {
+                if let Some(active) =
+                    xml::children(root).find(|n| n.has_tag_name((p, "transition")))
+                {
+                    value = decode(active, p)?;
+                }
+                value.effect = TransitionEffect::Unknown;
+            }
+        }
+    }
+    Ok(Slot {
+        container,
+        branches,
+        value,
+        writable,
+    })
+}
+
+pub(crate) fn read(parts: &Parts, model: &mut Model, start: usize) -> Result<()> {
+    let book = Opc::open(parts)?;
+    let names = paths(&book)?;
+    let end = start
+        .checked_add(model.slides().len())
+        .ok_or(Error::Limit)?;
+    for (index, name) in names
+        .get(start..end)
+        .ok_or(Error::InvalidSlideIndex)?
+        .iter()
+        .enumerate()
+    {
+        let page = model.slides()[index];
+        let doc = parse(book.xml(name)?)?;
+        let entry = slot(doc.root_element(), book.class.presentation())?;
+        if entry.value.effect == TransitionEffect::Unknown
+            && let Some(node) = entry.container
+        {
+            model.report_slide(
+                page,
+                DiagnosticKind::UnknownLayoutOption,
+                Location::Source {
+                    part: name.as_str().into(),
+                    bytes: node.range(),
+                    object: None,
+                },
+            )?;
+        }
+        model.record_slide_transition(page, entry.value)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn write(out: &mut Parts, before: &Model, after: &Model) -> Result<()> {
+    let book = Opc::open(out)?;
+    let p = book.class.presentation();
+    let names = paths(&book)?;
+    if names.len() != after.slides().len() {
+        return Err(Error::InvalidSlideIndex);
+    }
+    let mut staged = Vec::new();
+    for (&id, path) in after.slides().iter().zip(names) {
+        let next = *after.slide_transition(id)?;
+        let prior = before.slide_transition(id).ok().or_else(|| {
+            after
+                .slide_source(id)
+                .and_then(|old| before.slide_transition(old).ok())
+        });
+        if prior.copied() == Some(next) {
+            continue;
+        }
+        let input = book.xml(&path)?;
+        let doc = parse(input)?;
+        let entry = slot(doc.root_element(), p)?;
+        if entry.value == next {
+            continue;
+        }
+        let xml = patch::update(doc.root_element(), p, &entry, next)?;
+        let saved = parse(&xml)?;
+        if slot(saved.root_element(), p)?.value != next {
+            return Err(Error::Unrepresentable);
+        }
+        staged.push((path, xml));
+    }
+    drop(book);
+    for (name, xml) in staged {
+        out.set(&name, xml)?;
+    }
+    Ok(())
+}

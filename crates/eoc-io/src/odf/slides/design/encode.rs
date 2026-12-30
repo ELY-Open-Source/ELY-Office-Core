@@ -179,6 +179,7 @@ impl Writer {
         model: &Model,
         id: ObjectId,
         design: &BoxDesign,
+        anchors: Option<&[Node<'_, '_>]>,
     ) -> Result<String> {
         check(design.theme_runs.is_empty())?;
         let text = crate::textbox(model, id)?.1;
@@ -199,6 +200,7 @@ impl Writer {
                 {
                     break;
                 }
+                check(anchors.is_none())?;
                 let mut next = p.clone();
                 next.flow.numbering = None;
                 index = index.checked_add(1).ok_or(Error::Limit)?;
@@ -235,7 +237,13 @@ impl Writer {
             } else {
                 String::new()
             };
-            xml.push_str(&format!(r#"<text:p xmlns:text="{TEXT}"{attr}>"#));
+            let anchor = anchors
+                .and_then(|items| items.get(index as usize))
+                .and_then(|p| p.attribute((super::super::animation::XML, "id")))
+                .map(|id| escape(id).map(|id| format!(r#" xml:id="{id}""#)))
+                .transpose()?
+                .unwrap_or_default();
+            xml.push_str(&format!(r#"<text:p xmlns:text="{TEXT}"{attr}{anchor}>"#));
             while let Some(run) = direct.first().filter(|r| r.bytes.start < end) {
                 let style = self.add("text", font(&run.format)?)?;
                 let prefix = text
@@ -268,6 +276,7 @@ impl Writer {
             index = index.checked_add(1).ok_or(Error::Limit)?;
         }
         check(direct.is_empty())?;
+        check(anchors.is_none_or(|items| items.len() == index as usize + 1))?;
         Ok(xml)
     }
 }

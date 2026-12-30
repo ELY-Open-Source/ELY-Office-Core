@@ -50,6 +50,8 @@ impl Deck {
         self.hidden = self.hidden.clone().union(chunk.hidden.clone());
         self.page_designs = self.page_designs.clone().union(chunk.page_designs.clone());
         self.guides = self.guides.clone().union(chunk.guides.clone());
+        self.transitions = self.transitions.clone().union(chunk.transitions.clone());
+        self.animations = self.animations.clone().union(chunk.animations.clone());
         self.sources = self.sources.clone().union(chunk.sources.clone());
         Ok(())
     }
@@ -63,6 +65,8 @@ impl Deck {
 
     pub(super) fn remove_properties(&mut self, id: SlideId, position: usize) {
         self.page_designs.remove(&id);
+        self.transitions.remove(&id);
+        self.animations.remove(&id);
         self.guides.remove(&id);
         self.hidden.remove(&id);
         self.sources.remove(&id);
@@ -104,6 +108,10 @@ impl ChangeSet {
             .extend(a.page_designs.diff(&b.page_designs).map(changed_key));
         self.slides
             .extend(a.guides.diff(&b.guides).map(changed_key));
+        self.slides
+            .extend(a.transitions.diff(&b.transitions).map(changed_key));
+        self.slides
+            .extend(a.animations.diff(&b.animations).map(changed_key));
         if a.hidden != b.hidden {
             self.slides.extend(
                 b.order
@@ -398,6 +406,15 @@ impl Model {
             copy.objects.insert(id, entry);
             copy.edit_order().insert(offset + index, id);
             copy.copy_diagnostics(source, id);
+        }
+        if let Some(transition) = self.deck.transitions.get(&page) {
+            copy.deck.transitions.insert(dest, transition.clone());
+        }
+        copy.copy_animations(page, dest, &ids)?;
+        if let Some(rows) = self.issues.get(&None) {
+            for issue in rows.iter().filter(|d| d.source_slide == Some(page)) {
+                copy.report_slide(dest, issue.kind, issue.location.clone())?;
+            }
         }
         self.publish_deck(copy)?;
         Ok(dest)

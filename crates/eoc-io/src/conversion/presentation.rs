@@ -214,6 +214,7 @@ fn navigation(old: &Model, new: &Model, pages: &BTreeMap<SlideId, SlideId>) -> R
     for (&source, &saved) in pages {
         require(
             old.slide_settings(source)? == new.slide_settings(saved)?
+                && old.slide_transition(source)? == new.slide_transition(saved)?
                 && old.slide_hidden(source)? == new.slide_hidden(saved)?
                 && old.slide_guides(source)? == new.slide_guides(saved)?,
         )?;
@@ -287,6 +288,7 @@ impl Frames<'_> {
         let old = self.before;
         let new = self.after;
         require(old.slide_frame(id)? == new.slide_frame(copy)?)?;
+        require(old.slide_media(id)? == new.slide_media(copy)?)?;
         require(
             old.slide_link(id)?
                 .and_then(|slide| self.pages.get(&slide).copied())
@@ -355,6 +357,17 @@ pub(super) fn verify(old: &Model, new: &Model, odp: bool) -> Result<()> {
         frames.objects.extend(left.into_iter().zip(right));
     }
     require(frames.objects.len() == old.order().len())?;
+    for (&source, &saved) in &frames.pages {
+        let left = old.slide_animations(source)?;
+        let right = new.slide_animations(saved)?;
+        require(left.len() == right.len())?;
+        for (a, b) in left.iter().zip(right) {
+            require(crate::odf::slides::animation::equivalent(
+                &a.rebound(&frames.objects)?,
+                b,
+            ))?;
+        }
+    }
     for (&id, &copy) in &frames.objects {
         frames.check(id, copy).inspect_err(|code| {
             eprintln!("stage=convert_slide_object object={id:?} saved={copy:?} code={code:?}")

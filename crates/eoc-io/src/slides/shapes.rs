@@ -54,6 +54,10 @@ fn verify_anchor(shape: Node<'_, '_>, class: Conformance, deleting: bool) -> Res
         for attr in node.attributes() {
             if attr.namespace() == Some(class.rel())
                 || (node == props && attr.namespace().is_none() && attr.name() == "id")
+                || (!deleting
+                    && attr.namespace().is_none()
+                    && attr.name() == "id"
+                    && super::media::track(shape, node, class))
                 || (attr.namespace().is_none()
                     && attr.name() == "id"
                     && (node.has_tag_name((a, "stCxn")) || node.has_tag_name((a, "endCxn"))))
@@ -149,7 +153,12 @@ pub(super) fn links<'a>(
     node.descendants().flat_map(move |element| {
         element
             .attributes()
-            .filter(move |a| a.namespace() == Some(class.rel()))
+            .filter(move |a| {
+                a.namespace() == Some(class.rel())
+                    && !(a.name() == "id"
+                        && a.value().is_empty()
+                        && super::media::action(node, element, class))
+            })
             .map(move |a| (element.tag_name(), a.name(), a.value()))
     })
 }
