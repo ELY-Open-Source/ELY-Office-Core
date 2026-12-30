@@ -1,6 +1,9 @@
+use std::collections::BTreeSet;
 use std::fs::File;
 
-use eoc_model::{DiagnosticKind, Document, DocumentId, Location, Model, ModelError};
+use eoc_model::{
+    CellAddress, DiagnosticKind, Document, DocumentId, Location, Model, ModelError, Snapshot,
+};
 
 use crate::{
     DocumentApp, Error, Input, MAX_EXPANDED_BYTES, Package, PartInfo, Parts, Result, odf, probe,
@@ -66,6 +69,15 @@ impl Package {
         first: Option<usize>,
         embedded: Option<(&str, &str)>,
     ) -> Result<(Self, Document)> {
+        Self::decode_with_pending(parts, first, embedded, None)
+    }
+
+    pub(super) fn decode_with_pending(
+        parts: Parts,
+        first: Option<usize>,
+        embedded: Option<(&str, &str)>,
+        pending: Option<(&Snapshot, &BTreeSet<CellAddress>)>,
+    ) -> Result<(Self, Document)> {
         if first == Some(0) {
             return Err(Error::InvalidRange);
         }
@@ -130,6 +142,9 @@ impl Package {
             loaded: end.min(total),
             total,
         };
+        if let Some((source, expired)) = pending {
+            crate::conversion::defer_xlsx(source, expired, &mut model)?;
+        }
         let (document, loader) = Document::begin_load(model, probe.read_only)?;
         let base = document.snapshot()?;
         Ok((

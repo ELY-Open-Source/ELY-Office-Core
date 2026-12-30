@@ -208,6 +208,20 @@ fn evaluate(source: &Snapshot, id: ObjectId, filter: &mut AutoFilter) -> Result<
         .iter()
         .map(|rule| filter.columns.start + rule.column)
         .collect::<BTreeSet<_>>();
+    for area in source.unconfirmed_arrays(id)? {
+        let row = area.first_row.max(rows.start);
+        if row < rows.end.min(area.first_row + area.row_count)
+            && let Some(&column) = keys
+                .range(area.first_column..area.first_column + area.column_count)
+                .next()
+        {
+            return Err(ModelError::UnconfirmedCell(CellAddress {
+                table: id,
+                row,
+                column,
+            }));
+        }
+    }
     let mut active = sheet
         .occupied(rows.clone(), filter.columns.clone())
         .filter_map(|(r, c)| keys.contains(&c).then_some(r))

@@ -45,8 +45,9 @@ pub use diagnostics::{
     Diagnostic, DiagnosticAction, DiagnosticKind, Impact, Location, WordFonts, text_change,
 };
 pub use document::{
-    Affinity, BatchEdit, CalculatedValue, Calculation, ChangeKind, ContentId, Document, DocumentId,
-    EditTarget, LinkedSheet, Loader, Snapshot, TextAnchor, Transaction, Typing, Version,
+    Affinity, BatchEdit, CalculatedValue, Calculation, CalculationState, ChangeKind, ContentId,
+    Document, DocumentId, EditTarget, LinkedSheet, Loader, Snapshot, TextAnchor, Transaction,
+    Typing, Version,
 };
 pub use equation::{Equation, MathOperator};
 pub use format::DateSystem;
@@ -202,6 +203,7 @@ pub struct Model {
     document_language: Option<Arc<str>>,
     external: OrdMap<ExternalId, Option<Arc<[u8]>>>,
     formula_cache: OrdMap<CellAddress, Option<CalculatedValue>>,
+    stale_caches: OrdSet<CellAddress>,
     calculation_chain: Option<Arc<[CellAddress]>>,
     issues: OrdMap<Option<ObjectId>, Vector<Diagnostic>>,
     fonts: OrdMap<diagnostics::FontKey, Vector<diagnostics::FontRun>>,
@@ -239,6 +241,7 @@ impl Model {
             document_language: self.document_language.clone(),
             external: self.external.clone(),
             formula_cache: self.formula_cache.clone(),
+            stale_caches: self.stale_caches.clone(),
             calculation_chain: self.calculation_chain.clone(),
             issues: self.issues.clone(),
             fonts: self.fonts.clone(),
@@ -520,13 +523,14 @@ impl Model {
                 column: n,
             };
             for (&cell, cache) in self.formula_cache.clone().range(edge(0)..=edge(u32::MAX)) {
-                self.formula_cache.insert(
-                    CellAddress {
-                        table: copy,
-                        ..cell
-                    },
-                    cache.clone(),
-                );
+                let duplicate = CellAddress {
+                    table: copy,
+                    ..cell
+                };
+                self.formula_cache.insert(duplicate, cache.clone());
+                if self.stale_caches.contains(&cell) {
+                    self.stale_caches.insert(duplicate);
+                }
             }
         }
         Ok(copy)
@@ -620,7 +624,7 @@ impl Model {
                 );
             }
             for cell in expired {
-                self.formula_cache.remove(&cell);
+                self.forget_formula_cache(cell);
             }
         }
         self.calculation_chain = None;
@@ -720,7 +724,7 @@ impl Model {
                 column: u32::MAX,
             };
             for (cell, _) in self.formula_cache.clone().range(start..=end) {
-                self.formula_cache.remove(cell);
+                self.forget_formula_cache(*cell);
             }
         }
         Ok(entry.object)

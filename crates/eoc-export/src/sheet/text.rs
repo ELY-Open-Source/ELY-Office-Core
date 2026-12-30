@@ -294,11 +294,56 @@ impl Visible {
         Ok(Self { runs, count })
     }
 
+    fn first(&self, start: u32, count: u32) -> Option<u32> {
+        let i = self.runs.partition_point(|(run, _)| run.end <= start);
+        let (run, _) = self.runs.get(i)?;
+        (run.start < start + count).then_some(start.max(run.start))
+    }
+
     fn ordinal(&self, index: u32) -> Option<u32> {
         let i = self.runs.partition_point(|(run, _)| run.end <= index);
         let (run, first) = self.runs.get(i)?;
         (index >= run.start).then(|| first + (index - run.start))
     }
+}
+
+pub(super) fn check_arrays(
+    snapshot: &Snapshot,
+    id: ObjectId,
+    data: &Table,
+    area: Option<&PrintArea>,
+) -> Result<()> {
+    let mut arrays = snapshot.unconfirmed_arrays(id)?.peekable();
+    if arrays.peek().is_none() {
+        return Ok(());
+    }
+    let all = PrintArea {
+        rows: 0..data.rows(),
+        columns: 0..data.columns(),
+    };
+    let area = area.unwrap_or(&all);
+    let rows = Visible::new(&area.rows, data.grid().map(|g| &g.rows))?;
+    let columns = Visible::new(&area.columns, data.grid().map(|g| &g.columns))?;
+    for span in arrays {
+        if let Some(row) = rows.first(span.first_row, span.row_count)
+            && let Some(column) = columns.first(span.first_column, span.column_count)
+        {
+            let at = CellAddress {
+                table: id,
+                row,
+                column,
+            };
+            // Nonempty spill values are already checked in the output stream.
+            if snapshot
+                .result(at)
+                .is_some_and(|v| *v != CalculatedValue::Blank)
+            {
+                continue;
+            }
+            return Err(ModelError::UnconfirmedCell(at).into());
+        }
+    }
+    Ok(())
 }
 
 // Both streams are in row-major order. A styled spill member may appear in both.
@@ -414,6 +459,9 @@ pub fn export_text(
     let columns = Visible::new(&area.columns, data.grid().map(|g| &g.columns))?;
     if (columns.count == 0 || rows.count == 0) && options.area.is_some() {
         return Err(SheetError::InvalidArea);
+    }
+    if options.formulas != FormulaOutput::Source {
+        check_arrays(snapshot, id, data, options.area.as_ref())?;
     }
     let mut report = TextReport {
         sheet: id,

@@ -381,7 +381,17 @@ fn changing_the_epoch_does_not_publish_previous_epoch_formula_caches() -> Result
         let (_, result) = Package::open(&bytes)?;
         let converted = result.snapshot()?;
         let fresh = at(converted.model().order()[0], 0);
-        assert_eq!(converted.model().calculation_settings(), common(target));
+        let mut expected = common(target);
+        if matches!(target, Xlsx(_)) {
+            expected.full_calc_on_load = true;
+            assert_eq!(
+                converted.calculation_state(fresh),
+                eoc_model::CalculationState::Stale
+            );
+            assert!(part(&bytes, "xl/workbook.xml")?.contains(r#"calcCompleted="0""#));
+            assert!(part(&bytes, "xl/worksheets/sheet1.xml")?.contains(r#"ca="1""#));
+        }
+        assert_eq!(converted.model().calculation_settings(), expected);
         assert_eq!(converted.model().formula_cache(fresh), None);
         let tab = table(converted.model(), fresh.table)?;
         assert_eq!(tab.formula(0, 0), Some("=DATE(2024,2,29)"));

@@ -217,7 +217,7 @@ fn update(
     if !eligible(cell, complete)? {
         return Err(Error::Unrepresentable);
     }
-    if cached_in_sheet(cell, complete, system)?.as_ref() == result {
+    if result.is_some() && stored(cell, system)?.as_ref() == result {
         return Ok(());
     }
     let Some(result) = result else {
@@ -225,7 +225,9 @@ fn update(
         for attr in cell.attributes().filter(|a| a.namespace() == Some(OFFICE)) {
             edits.replace(attr.range(), String::new());
         }
-        if let Some(p) = cell.children().find(|n| n.has_tag_name((TEXT, "p"))) {
+        if let Some(p) = cell.children().find(|n| n.has_tag_name((TEXT, "p")))
+            && p.has_children()
+        {
             edits.set_inner(p, String::new())?;
         }
         return Ok(());
@@ -321,6 +323,14 @@ pub(crate) fn write(
     if snapshot.recalculate_on_load().is_some() {
         return Err(Error::Unrepresentable);
     }
+    write_values(parts, before, snapshot)
+}
+
+pub(crate) fn write_values(
+    parts: &mut Parts,
+    before: &eoc_model::Model,
+    snapshot: &Snapshot,
+) -> Result<()> {
     let mut updates = BTreeMap::<ObjectId, Updates<'_>>::new();
     for at in snapshot
         .pending_formulas()
@@ -328,7 +338,8 @@ pub(crate) fn write(
     {
         if snapshot.model().formula_cache(at).is_some()
             || matches!(snapshot.model().object(at.table)?, eoc_model::Object::Table(table)
-                if table.formula_region(at.row,at.column).is_some())
+                if table.formula_region(at.row,at.column).is_some()
+                    || table.cell(at.row,at.column).is_some_and(|cell| !cell.text.is_empty()))
         {
             updates
                 .entry(at.table)
@@ -339,12 +350,19 @@ pub(crate) fn write(
         }
     }
     for (at, _) in snapshot.calculated_cells() {
+        let value = snapshot.confirmed_result(at);
+        if value.is_none()
+            && matches!(snapshot.model().object(at.table)?, eoc_model::Object::Table(table)
+                if table.formula(at.row, at.column).is_none())
+        {
+            continue;
+        }
         updates
             .entry(at.table)
             .or_default()
             .entry(at.row)
             .or_default()
-            .insert(at.column, snapshot.confirmed_result(at));
+            .insert(at.column, value);
     }
     let mut remaining = MAX_EXPANDED_BYTES;
     let mut matrices = super::matrix::plans(before, snapshot, &mut updates, &mut remaining)

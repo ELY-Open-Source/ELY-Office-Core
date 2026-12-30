@@ -3,7 +3,7 @@ pub(crate) use cells::same_formula;
 mod inspect;
 mod pivots;
 mod settings;
-pub(crate) use settings::write_settings;
+pub(crate) use settings::{defer_xlsx, write_settings};
 pub(crate) mod sheets;
 mod text;
 
@@ -157,19 +157,25 @@ impl Package {
             stale.extend(
                 snapshot
                     .pending_formulas()
+                    .chain(model.stale_formula_cells())
+                    .filter(|at| snapshot.confirmed_result(*at).is_none())
                     .filter(|at| model.formula_cache(*at).is_some()),
             );
             stale.extend(snapshot.calculated_cells().filter_map(|(at, _)| {
                 (snapshot.confirmed_result(at).is_none() && model.formula_cache(at).is_some())
                     .then_some(at)
             }));
+            if snapshot.pending_formulas().next().is_some() {
+                settings::stale_members(snapshot, &mut stale)?;
+            }
         }
         let materialized = if self.has_external_updates(snapshot)?
             || snapshot.calculated_cells().next().is_some()
             || snapshot.recalculate_on_load().is_some()
+            || snapshot.pending_formulas().next().is_some()
             || !stale.is_empty()
         {
-            let mut parts = self.output(snapshot)?;
+            let mut parts = self.output_for(snapshot, Some(target))?;
             if matches!(target, FileFormat::Ods(_))
                 && !stale.is_empty()
                 && matches!(
@@ -177,15 +183,20 @@ impl Package {
                     Input::Document(FileFormat::Xlsx(_)) | Input::Template(FileFormat::Xlsx(_))
                 )
             {
-                settings::clear_stale(model, &mut parts, stale)?;
+                settings::clear_stale(model, &mut parts, std::mem::take(&mut stale))?;
             }
-            let (_, document) = Package::decode(parts, None, None)?;
-            if matches!(target, FileFormat::Xlsx(_))
+            let ods_to_xlsx = matches!(target, FileFormat::Xlsx(_))
                 && matches!(
                     self.input,
                     Input::Document(FileFormat::Ods(_)) | Input::Template(FileFormat::Ods(_))
-                )
-            {
+                );
+            let (_, document) = Package::decode_with_pending(
+                parts,
+                None,
+                None,
+                ods_to_xlsx.then_some((snapshot, &stale)),
+            )?;
+            if ods_to_xlsx {
                 pivots::restore(model, &document)?;
             }
             Some(document.snapshot()?)

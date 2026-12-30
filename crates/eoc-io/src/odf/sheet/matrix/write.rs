@@ -228,7 +228,9 @@ pub(in crate::odf::sheet) fn plans<'a>(
     let model = snapshot.model();
     let mut spills = BTreeMap::<ObjectId, Vec<CellAddress>>::new();
     for (at, _) in snapshot.spills() {
-        spills.entry(at.table).or_default().push(at);
+        if snapshot.confirmed_result(at).is_some() {
+            spills.entry(at.table).or_default().push(at);
+        }
     }
     let mut result = BTreeMap::new();
     for &id in model.order() {

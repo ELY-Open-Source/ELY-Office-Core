@@ -38,11 +38,8 @@ fn source_table(snapshot: &Snapshot, source: CellRange) -> Result<&Table> {
 }
 
 fn read_value(snapshot: &Snapshot, sheet: &Table, at: CellAddress) -> Result<Value> {
-    if let Some(value) = snapshot.confirmed_result(at) {
+    if let Some(value) = snapshot.checked_result(at)? {
         return Ok(value.clone());
-    }
-    if snapshot.result(at).is_some() || snapshot.model().formula_cache(at).is_some() {
-        return Err(ModelError::UnconfirmedCell(at).into());
     }
     Ok(match sheet.value(at.row, at.column) {
         CellValue::Text(s) => Value::Text(s),

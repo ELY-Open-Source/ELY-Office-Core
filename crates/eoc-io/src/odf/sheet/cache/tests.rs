@@ -421,3 +421,158 @@ fn inserted_attributes_and_display_do_not_shadow_local_prefixes() -> Result<()> 
     assert_eq!(text::read(cell.first_element_child().unwrap(), 128)?, value);
     Ok(())
 }
+
+#[test]
+fn deferred_formulas_keep_the_source_and_discard_only_their_value_and_display() -> Result<()> {
+    let source = tab(
+        "Sheet1",
+        concat!(
+            "<t:table-row>",
+            "<t:table-cell t:formula='q:=1+2' o:value-type='float' o:value='3'><p:p>3</p:p></t:table-cell>",
+            "<t:table-cell u:key='1' t:formula='q:=4+5'><p:p p:style-name='p1'>9</p:p></t:table-cell>",
+            "<t:table-cell t:formula='q:=1+1' o:value-type='float' o:value='2'><p:p>2</p:p></t:table-cell>",
+            "</t:table-row>",
+        ),
+    );
+    for version in [
+        OdfVersion::V1_2,
+        OdfVersion::V1_3,
+        OdfVersion::V1_4,
+        OdfVersion::V1_4Extended,
+    ] {
+        let parts = book(version, &source)?;
+        let (pkg, doc) = Package::open(&parts.encode()?)?;
+        let snapshot = doc.snapshot()?;
+        let at = |snap: &Snapshot, column| CellAddress {
+            table: snap.model().order()[0],
+            row: 0,
+            column,
+        };
+        let mut ticket = doc.begin_calculation(snapshot.version())?;
+        ticket.mark_pending([at(&snapshot, 0), at(&snapshot, 1)])?;
+        let pending = doc.publish_calculation(ticket, [])?;
+        let (saved, reopened) = Package::open(&pkg.encode(&pending)?)?;
+        let xml = saved.parts.text(CONTENT)?;
+        assert!(xml.contains("t:formula='q:=1+2'"));
+        assert!(!xml.contains("o:value='3'") && !xml.contains(">3</p:p>"));
+        assert!(xml.contains("u:key='1' t:formula='q:=4+5'"));
+        assert!(xml.contains("p:style-name='p1'") && !xml.contains(">9</p:p>"));
+        assert!(xml.contains("o:value='2'><p:p>2</p:p>"));
+        let next = reopened.snapshot()?;
+        for column in 0..2 {
+            let pos = at(&next, column);
+            assert_eq!(next.model().formula_cache(pos), None);
+            assert_eq!(
+                next.calculation_state(pos),
+                eoc_model::CalculationState::Uncomputed
+            );
+        }
+        assert_eq!(next.model().formula_cache(at(&next, 2)), Some(&Number(2.)));
+        let mut ticket = reopened.begin_calculation(next.version())?;
+        ticket.set_recalculate_on_load(true);
+        let forced = reopened.publish_calculation(ticket, [])?;
+        assert_eq!(saved.encode(&forced), Err(Error::Unrepresentable));
+        assert_eq!(parts.text(CONTENT)?, pkg.parts.text(CONTENT)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn save_as_xlsx_recovers_pending_cross_sheet_owners_without_changing_the_ods() -> Result<()> {
+    use crate::{Conformance, FileFormat};
+    use eoc_model::{CalculationMode, CalculationState, CellValue};
+    let first = tab(
+        "Sheet1",
+        concat!(
+            "<t:table-row><t:table-cell o:value-type='float' o:value='2'><p:p>2</p:p></t:table-cell>",
+            "<t:table-cell t:formula='q:=[.A1]+1' o:value-type='float' o:value='3'><p:p>3</p:p></t:table-cell>",
+            "<t:table-cell t:formula='q:=1+1' o:value-type='float' o:value='2'><p:p>2</p:p></t:table-cell>",
+            "</t:table-row>",
+        ),
+    );
+    let second = tab(
+        "Sheet10",
+        concat!(
+            "<t:table-row><t:table-cell o:value-type='float' o:value='20'><p:p>20</p:p></t:table-cell>",
+            "<t:table-cell t:formula='q:=[.A1]+1' o:value-type='float' o:value='21'><p:p>21</p:p></t:table-cell>",
+            "<t:table-cell t:formula='q:=[$Sheet1.B1]*2' o:value-type='float' o:value='6'><p:p>6</p:p></t:table-cell>",
+            "<t:table-cell t:formula='q:=[$Sheet10.B1]*2' o:value-type='float' o:value='42'><p:p>42</p:p></t:table-cell>",
+            "<t:table-cell t:formula='q:=4+5'/>",
+            "</t:table-row>",
+        ),
+    );
+    let at = |state: &Snapshot, index: usize, column| CellAddress {
+        table: state.model().order()[index],
+        row: 0,
+        column,
+    };
+    for version in [
+        OdfVersion::V1_2,
+        OdfVersion::V1_3,
+        OdfVersion::V1_4,
+        OdfVersion::V1_4Extended,
+    ] {
+        let source = book(version, &format!("{first}{second}"))?;
+        let (pkg, doc) = Package::open(&source.encode()?)?;
+        let before = doc.snapshot()?;
+        let edited = doc.edit(before.version(), |tx| {
+            tx.set_calculation_settings(eoc_model::CalculationSettings {
+                mode: CalculationMode::Manual,
+                calc_on_save: false,
+                calc_id: Some(17),
+                ..before.model().calculation_settings()
+            })?;
+            eoc_table::edit::set_value(tx, at(&before, 0, 0), CellValue::Number(7.))
+        })?;
+        let mut ticket = doc.begin_calculation(edited.version())?;
+        ticket.mark_pending([at(&edited, 1, 4)])?;
+        ticket.set_recalculate_on_load(true);
+        let delayed = doc.publish_calculation(ticket, [])?;
+        assert_eq!(pkg.encode(&delayed), Err(Error::Unrepresentable));
+        for class in [Conformance::Strict, Conformance::Transitional] {
+            let plan = pkg.plan_conversion(&delayed, FileFormat::Xlsx(class))?;
+            let (file, doc) = Package::open(&plan.encode_confirmed()?)?;
+            let state = doc.snapshot()?;
+            let model = state.model();
+            assert!(model.calculation_settings().full_calc_on_load);
+            assert_eq!(model.calculation_settings().mode, CalculationMode::Manual);
+            assert!(!model.calculation_settings().calc_on_save);
+            assert_eq!(model.calculation_settings().calc_id, Some(17));
+            let main = xml::parse(file.parts.text("xl/workbook.xml")?)?;
+            let calc = main
+                .descendants()
+                .find(|node| node.has_tag_name("calcPr"))
+                .ok_or(Error::InvalidXml)?;
+            assert_eq!(calc.attribute("calcCompleted"), Some("0"));
+            for (index, name) in [(0, "Sheet1"), (1, "Sheet10")] {
+                let id = model.order()[index];
+                assert_eq!(model.sheet(id).ok_or(Error::InvalidPackage)?.name, name);
+            }
+            for (index, column) in [(0, 1), (1, 2), (1, 4)] {
+                let pos = at(&state, index, column);
+                let old = at(&delayed, index, column);
+                assert_eq!(state.calculation_state(pos), CalculationState::Stale);
+                assert_eq!(model.formula_cache(pos), None);
+                let Object::Table(table) = model.object(pos.table)? else {
+                    return Err(Error::InvalidPackage);
+                };
+                let Object::Table(original) = delayed.model().object(old.table)? else {
+                    return Err(Error::InvalidPackage);
+                };
+                assert_eq!(table.formula(0, column), original.formula(0, column));
+            }
+            for (index, column, value) in [(0, 2, 2.), (1, 1, 21.), (1, 3, 42.)] {
+                let pos = at(&state, index, column);
+                assert_eq!(state.calculation_state(pos), CalculationState::FileCache);
+                assert_eq!(model.formula_cache(pos), Some(&Number(value)));
+            }
+        }
+        assert_eq!(pkg.parts.text(CONTENT)?, source.text(CONTENT)?);
+        assert_eq!(doc.snapshot()?.version(), delayed.version());
+        assert_eq!(
+            before.model().formula_cache(at(&before, 1, 2)),
+            Some(&Number(6.))
+        );
+    }
+    Ok(())
+}

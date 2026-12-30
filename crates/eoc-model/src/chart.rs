@@ -218,10 +218,7 @@ impl Snapshot {
         let Object::Table(table) = self.model().object(addr.table)? else {
             return Err(ModelError::InvalidCell(addr));
         };
-        if let Some(value) = self.result(addr) {
-            if !self.confirmed.contains(&addr) {
-                return Err(ModelError::UnconfirmedCell(addr));
-            }
+        if let Some(value) = self.checked_result(addr)? {
             return Ok(match value {
                 CalculatedValue::Text(s) => Some(copy(s)?),
                 CalculatedValue::Number(n) => Some(n.to_string()),
@@ -229,11 +226,6 @@ impl Snapshot {
                 CalculatedValue::Boolean(b) => Some(if *b { "TRUE" } else { "FALSE" }.into()),
                 CalculatedValue::Error(_) => return Err(ModelError::UnconfirmedCell(addr)),
             });
-        }
-        if self.model().formula_cache.contains_key(&addr)
-            || table.formula(addr.row, addr.column).is_some()
-        {
-            return Err(ModelError::UnconfirmedCell(addr));
         }
         if numeric
             && table.cell_kind(addr.row, addr.column) == CellKind::Number

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use eoc_model::{
     CalculatedValue, CellAddress, FormulaKind, Model, Object, ObjectId, SheetProtection, Table,
@@ -230,11 +230,27 @@ fn write_worksheet(
 // The source package has already materialized confirmed spills. Only declared groups own ranges.
 fn write_groups(model: &Model, class: Conformance, parts: &mut Parts) -> Result<()> {
     let mut cm = None;
+    let mut marked = BTreeMap::<ObjectId, Vec<_>>::new();
+    for at in model.stale_formula_cells() {
+        let Object::Table(sheet) = model.object(at.table)? else {
+            return Err(Error::Unrepresentable);
+        };
+        if sheet.formula(at.row, at.column).is_some() {
+            marked
+                .entry(at.table)
+                .or_default()
+                .push((at.row, at.column));
+        }
+    }
+    if !marked.is_empty() {
+        let settings = super::settings::read(&opc::Opc::open(parts)?)?;
+        super::settings::write_cache(parts, settings, Some(false))?;
+    }
     for (index, &id) in model.order().iter().enumerate() {
         let Object::Table(sheet) = model.object(id)? else {
             return Err(Error::Unrepresentable);
         };
-        if sheet.formula_regions().is_empty() {
+        if sheet.formula_regions().is_empty() && !marked.contains_key(&id) {
             continue;
         }
         let mut layout = super::group_write::Layout {
@@ -258,8 +274,16 @@ fn write_groups(model: &Model, class: Conformance, parts: &mut Parts) -> Result<
             cm = Some(super::dynamic::ensure(parts)?);
         }
         let path = format!("xl/worksheets/sheet{}.xml", index + 1);
-        let xml = layout.markup(parts.text(&path)?, class.sheet(), model, cm)?;
-        parts.set(&path, xml)?;
+        if !sheet.formula_regions().is_empty() {
+            let xml = layout.markup(parts.text(&path)?, class.sheet(), model, cm)?;
+            parts.set(&path, xml)?;
+        }
+        if let Some(positions) = marked.remove(&id) {
+            cache::restore(parts, &path, class.sheet(), &layout, &positions)?;
+        }
+    }
+    if !marked.is_empty() {
+        return Err(Error::Unrepresentable);
     }
     Ok(())
 }

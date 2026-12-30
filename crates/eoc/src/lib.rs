@@ -46,7 +46,7 @@ pub use eoc_io::{
 pub use eoc_model as model;
 pub use eoc_render as render;
 pub use eoc_table as table;
-pub use files::{SavePlan, SaveTarget};
+pub use files::{SavePlan, SaveTarget, WorkbookSaveError};
 pub use handshake::{Handshake, NegotiationError};
 use model::{Document, DocumentId, Model, ModelError, ObjectId, Snapshot};
 pub use render::Layout;

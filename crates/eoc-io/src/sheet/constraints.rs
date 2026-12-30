@@ -287,7 +287,7 @@ fn report_cell(
     path: &str,
     node: Node<'_, '_>,
     shared: &[Shared<'_, '_>],
-) -> Result<()> {
+) -> Result<bool> {
     let eoc_model::Object::Table(table) = model.object(cell.table)? else {
         return Err(Error::InvalidPackage);
     };
@@ -304,8 +304,9 @@ fn report_cell(
         )?;
         if let Some(f) = child(node, "f")? {
             formula::report(model, path, f, cell, expression.as_deref(), false, true)?;
+            return Ok(flag(f, "ca")? == Some(true));
         }
-        return Ok(());
+        return Ok(false);
     }
     if let Some(f) = child(node, "f")? {
         let output = if let Some(reference) = f.attribute("ref") {
@@ -332,7 +333,7 @@ fn report_cell(
             _ => None,
         };
         formula::report(model, path, f, cell, value, false, editable)?;
-        return Ok(());
+        return Ok(flag(f, "ca")? == Some(true) && editable);
     }
     let unsupported = match editable_value(node, shared) {
         Ok(_) => false,
@@ -342,7 +343,7 @@ fn report_cell(
     if unsupported {
         model.report(DiagnosticKind::UnsupportedObject, Location::Cells(cell))?;
     }
-    Ok(())
+    Ok(false)
 }
 
 pub(super) fn report(
@@ -353,7 +354,8 @@ pub(super) fn report(
     sheet: Node<'_, '_>,
     shared: &[Shared<'_, '_>],
     formats: &Formats<'_>,
-) -> Result<()> {
+) -> Result<Vec<CellAddress>> {
+    let mut marked = Vec::new();
     let protected = child(sheet, "sheetProtection")?
         .map(|node| flag(node, "sheet"))
         .transpose()?
@@ -395,7 +397,13 @@ pub(super) fn report(
                 family,
                 remaining,
             )?;
-            report_cell(model, region(id, r..r + 1, c..c + 1), path, node, shared)?;
+            if report_cell(model, region(id, r..r + 1, c..c + 1), path, node, shared)? {
+                marked.push(CellAddress {
+                    table: id,
+                    row: r,
+                    column: c,
+                });
+            }
         }
     }
     if protected {
@@ -405,7 +413,7 @@ pub(super) fn report(
             report_merges(model, id, merged, &locked)?;
         }
     }
-    Ok(())
+    Ok(marked)
 }
 
 pub(super) struct Targets {

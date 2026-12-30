@@ -11,11 +11,11 @@ use typing::Input;
 pub use typing::Typing;
 #[cfg(test)]
 mod tests;
-pub use calculation::{CalculatedValue, Calculation};
+pub use calculation::{CalculatedValue, Calculation, CalculationState};
 pub use loader::Loader;
 
 use std::mem;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use perennial::{OrdMap, OrdSet};
 
@@ -69,6 +69,8 @@ pub struct Snapshot {
     results: OrdMap<CellAddress, CalculatedValue>,
     spills: OrdMap<CellAddress, crate::CellRange>,
     pending: OrdSet<CellAddress>,
+    outcomes: OrdMap<CellAddress, CalculationState>,
+    unchecked_caches: bool,
     pub(crate) confirmed: OrdSet<CellAddress>,
     linked: OrdMap<crate::ExternalId, Arc<linked::Book>>,
     recalculate_on_load: Option<bool>,
@@ -140,9 +142,11 @@ struct State {
     saved_pending: OrdSet<CellAddress>,
     saved_results: OrdMap<CellAddress, CalculatedValue>,
     issued_calculation: u64,
+    computing: Weak<calculation::Computing>,
 }
 
 fn publish(mut state: MutexGuard<'_, State>, next: Snapshot) -> Snapshot {
+    state.computing = Weak::new();
     let previous = mem::replace(&mut state.current, next.clone());
     drop(state);
     drop(previous);
@@ -333,6 +337,8 @@ impl Document {
             results: OrdMap::new(),
             spills: OrdMap::new(),
             pending: OrdSet::new(),
+            outcomes: OrdMap::new(),
+            unchecked_caches: false,
             confirmed: OrdSet::new(),
             linked: OrdMap::new(),
             recalculate_on_load: None,
@@ -351,6 +357,7 @@ impl Document {
                 saved_pending: OrdSet::new(),
                 saved_results: OrdMap::new(),
                 issued_calculation: 0,
+                computing: Weak::new(),
             }),
         })
     }
@@ -471,6 +478,8 @@ impl Document {
             results: base.results,
             spills: base.spills,
             pending: base.pending,
+            outcomes: base.outcomes,
+            unchecked_caches: base.unchecked_caches,
             confirmed: OrdSet::new(),
             linked: OrdMap::new(),
             recalculate_on_load: base.recalculate_on_load,
@@ -543,7 +552,10 @@ impl Document {
             return Ok(false);
         }
         let previous = results.iter().filter_map(|(cell, value)| {
-            (saved.model.formula_cache(*cell) != Some(value)).then_some((*cell, value))
+            saved
+                .model
+                .changed_cache(*cell, value)
+                .then_some((*cell, value))
         });
         Ok(!snapshot.calculated_cells().eq(previous))
     }
@@ -837,14 +849,26 @@ impl Document {
             changes.propagate(&[base.model()]);
             (external, OrdMap::new())
         };
-        let pending = if inputs_changed {
-            base.expired_formulas(&content.model)
-        } else {
-            base.pending.clone()
-        };
         let spills = base.retain_spills(&content.model, &mut results, &mut changes);
+        let (pending, outcomes) = if inputs_changed {
+            base.expire(&content.model, &results)
+        } else {
+            (base.pending.clone(), base.outcomes.clone())
+        };
+        let deferred_removed = base.recalculate_on_load == Some(true)
+            && !base.pending.is_empty()
+            && pending.is_empty();
+        let recalculate_on_load = if deferred_removed
+            || config.full_calc_on_load != base.model().calculation_settings().full_calc_on_load
+        {
+            None
+        } else {
+            base.recalculate_on_load
+        };
         Ok(Snapshot {
             pending,
+            outcomes,
+            unchecked_caches: inputs_changed || base.unchecked_caches,
             spills,
             version: Version {
                 revision,
@@ -857,13 +881,7 @@ impl Document {
             results,
             confirmed,
             linked,
-            recalculate_on_load: if config.full_calc_on_load
-                != base.model().calculation_settings().full_calc_on_load
-            {
-                None
-            } else {
-                base.recalculate_on_load
-            },
+            recalculate_on_load,
             changes: Arc::new(changes),
         })
     }

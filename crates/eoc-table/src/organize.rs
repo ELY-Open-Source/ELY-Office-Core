@@ -48,21 +48,16 @@ fn cell(range: CellRange, row: u32, column: u32) -> CellAddress {
 
 fn value(s: &Snapshot, t: &Table, at: CellAddress) -> Result<CellValue> {
     let v = t.value(at.row, at.column);
-    if !matches!(v, CellValue::Formula(_)) && !(v == CellValue::Blank && s.result(at).is_some()) {
+    let Some(result) = s.checked_result(at)? else {
         return Ok(v);
-    }
-    Ok(
-        match s
-            .confirmed_result(at)
-            .ok_or(ModelError::UnconfirmedCell(at))?
-        {
-            CalculatedValue::Blank => CellValue::Blank,
-            CalculatedValue::Number(x) => CellValue::Number(*x),
-            CalculatedValue::Text(x) => CellValue::Text(x.clone()),
-            CalculatedValue::Error(x) => CellValue::Error(x.clone()),
-            CalculatedValue::Boolean(x) => CellValue::Boolean(*x),
-        },
-    )
+    };
+    Ok(match result {
+        CalculatedValue::Blank => CellValue::Blank,
+        CalculatedValue::Number(x) => CellValue::Number(*x),
+        CalculatedValue::Text(x) => CellValue::Text(x.clone()),
+        CalculatedValue::Error(x) => CellValue::Error(x.clone()),
+        CalculatedValue::Boolean(x) => CellValue::Boolean(*x),
+    })
 }
 
 fn check_target(s: &Snapshot, t: &Table, at: CellAddress) -> Result<()> {

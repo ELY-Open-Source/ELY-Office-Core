@@ -211,7 +211,10 @@ fn positional_cell_links_keep_formula_text_and_only_clear_caches_for_the_changed
         let actual = Parts::read(&bytes)?;
         assert_eq!(
             actual.text(PATH)?,
-            input.text(PATH)?.replace("<v>7</v>", "")
+            input
+                .text(PATH)?
+                .replace("<v>7</v>", "")
+                .replace("<f>'[1]", r#"<f ca="1">'[1]"#)
         );
         let (_, reopened) = Package::open(&bytes)?;
         let snapshot = reopened.snapshot()?;
@@ -224,6 +227,14 @@ fn positional_cell_links_keep_formula_text_and_only_clear_caches_for_the_changed
         assert_eq!(table.formula(0, 1), Some("=[2]S!A1"));
         assert_eq!(model.workbook_link("1"), Some(THIRD));
         assert_eq!(model.formula_cache(at(id, 0)), None);
+        assert_eq!(
+            snapshot.calculation_state(at(id, 0)),
+            eoc_model::CalculationState::Stale
+        );
+        assert_eq!(
+            snapshot.calculation_state(at(id, 1)),
+            eoc_model::CalculationState::FileCache
+        );
         assert_eq!(
             model.formula_cache(at(id, 1)),
             Some(&eoc_model::CalculatedValue::Number(42.))

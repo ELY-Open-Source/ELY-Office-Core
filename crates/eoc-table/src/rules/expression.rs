@@ -6,19 +6,19 @@ type Read<T> = std::result::Result<T, EvalError>;
 
 pub(crate) fn value(snapshot: &Snapshot, at: CellAddress) -> Read<Value> {
     let t = table(snapshot.model(), at.table)?;
-    if at.row >= t.rows() || at.column >= t.columns() {
-        return Err(ModelError::InvalidCell(at).into());
+    match snapshot.checked_result(at) {
+        Ok(Some(result)) => return Ok(result.clone()),
+        Err(ModelError::UnconfirmedCell(cell)) => return Err(EvalError::Pending(cell)),
+        Err(error) => return Err(error.into()),
+        Ok(None) => {}
     }
     match t.value(at.row, at.column) {
-        CellValue::Blank if snapshot.result(at).is_none() => Ok(Value::Blank),
+        CellValue::Blank => Ok(Value::Blank),
         CellValue::Number(n) => Ok(Value::Number(n)),
         CellValue::Boolean(b) => Ok(Value::Boolean(b)),
         CellValue::Text(text) => Ok(Value::Text(text)),
         CellValue::Error(code) => Ok(Value::Error(code)),
-        CellValue::Blank | CellValue::Formula(_) => snapshot
-            .confirmed_result(at)
-            .cloned()
-            .ok_or(EvalError::Pending(at)),
+        CellValue::Formula(_) => Err(EvalError::Pending(at)),
     }
 }
 
@@ -30,6 +30,16 @@ pub(super) fn occupied(
     let t = table(snapshot.model(), range.table)?;
     if !range.fits(t) {
         return Err(ModelError::InvalidRange(range).into());
+    }
+    if let Some(area) = snapshot
+        .unconfirmed_arrays(range.table)?
+        .find(|&area| intersects(range, area))
+    {
+        return Err(EvalError::Pending(CellAddress {
+            table: range.table,
+            row: range.first_row.max(area.first_row),
+            column: range.first_column.max(area.first_column),
+        }));
     }
     let mut keys = BTreeSet::new();
     let mut insert = |row, column| -> Read<()> {

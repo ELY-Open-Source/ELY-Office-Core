@@ -418,6 +418,10 @@ impl Package {
     }
 
     fn output(&self, snapshot: &Snapshot) -> Result<Parts> {
+        self.output_for(snapshot, None)
+    }
+
+    fn output_for(&self, snapshot: &Snapshot, target: Option<FileFormat>) -> Result<Parts> {
         self.check_output(snapshot)?;
         if self.imported.is_some() {
             return Err(Error::NeedsNewFile);
@@ -453,6 +457,14 @@ impl Package {
                     }
                     sheet::cache::write(&mut out, before, snapshot, after.order())
                         .inspect_err(|code| eprintln!("stage=worksheet_cache code={code:?}"))?
+                }
+                Input::Document(format @ FileFormat::Ods(_))
+                | Input::Template(format @ FileFormat::Ods(_))
+                    if matches!(target, Some(FileFormat::Xlsx(_))) =>
+                {
+                    // Only the private ODS intermediate omits flags that are restored on the XLSX model.
+                    conversion::write_settings(after, &mut out, format)?;
+                    odf::sheet::cache::write_values(&mut out, before, snapshot)?
                 }
                 Input::Document(FileFormat::Ods(_)) | Input::Template(FileFormat::Ods(_))
                     if snapshot.recalculate_on_load().is_none() =>

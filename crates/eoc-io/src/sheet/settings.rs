@@ -59,6 +59,14 @@ pub(crate) fn read(book: &Opc<'_>) -> Result<CalculationSettings> {
     properties(root(&doc, book.class.sheet(), "workbook")?)
 }
 
+pub(super) fn completed(workbook: Node<'_, '_>) -> Result<bool> {
+    Ok(child(workbook, "calcPr")?
+        .map(|node| flag(node, "calcCompleted"))
+        .transpose()?
+        .flatten()
+        .unwrap_or(true))
+}
+
 // CT_Workbook puts workbookPr before protection and views, calcPr after the defined names.
 fn insertion(workbook: Node<'_, '_>, tag: &str) -> Result<usize> {
     let mut anchor = child(workbook, "sheets")?.ok_or(Error::InvalidXml)?;
@@ -122,6 +130,7 @@ fn update(
     workbook: Node<'_, '_>,
     before: CalculationSettings,
     after: CalculationSettings,
+    complete: Option<bool>,
 ) -> Result<String> {
     let mut edits = Edits::default();
     if before.date_system != after.date_system {
@@ -134,6 +143,9 @@ fn update(
         )?;
     }
     let mut changes = Vec::new();
+    if let Some(value) = complete {
+        changes.push(("calcCompleted", Some(u8::from(value).to_string())));
+    }
     if before.calc_id != after.calc_id {
         changes.push(("calcId", after.calc_id.map(|v| v.to_string())));
     }
@@ -182,6 +194,14 @@ fn update(
 }
 
 pub(crate) fn write(parts: &mut Parts, settings: CalculationSettings) -> Result<()> {
+    write_cache(parts, settings, None)
+}
+
+pub(super) fn write_cache(
+    parts: &mut Parts,
+    settings: CalculationSettings,
+    complete: Option<bool>,
+) -> Result<()> {
     settings.validate().map_err(|_| Error::Unrepresentable)?;
     if !matches!(
         settings.date_system,
@@ -193,11 +213,16 @@ pub(crate) fn write(parts: &mut Parts, settings: CalculationSettings) -> Result<
     let source = xml::parse(book.xml(book.main)?)?;
     let workbook = root(&source, book.class.sheet(), "workbook")?;
     let before = properties(workbook)?;
-    if before == settings {
+    let old = completed(workbook)?;
+    let complete = complete.filter(|&state| state != old);
+    if before == settings && complete.is_none() {
         return Ok(());
     }
-    let updated = update(workbook, before, settings)?;
-    if properties(xml::parse(&updated)?.root_element())? != settings {
+    let updated = update(workbook, before, settings, complete)?;
+    let parsed = xml::parse(&updated)?;
+    if properties(parsed.root_element())? != settings
+        || completed(parsed.root_element())? != complete.unwrap_or(old)
+    {
         return Err(Error::Unrepresentable);
     }
     let path = book.main.to_owned();

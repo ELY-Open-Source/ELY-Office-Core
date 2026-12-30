@@ -28,6 +28,8 @@ pub use eoc_model::CalculationMode as Mode;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     Edit,
+    /// Use the workbook's own calculation mode and recalculate-before-save setting.
+    Save,
     Recalculate,
     Range(CellRange),
     Full,
@@ -307,13 +309,56 @@ impl Calculator {
         self.parsed = 0;
         self.reused = 0;
         let rebuilt = self.sync(&snapshot, command, cancel, locale)?;
-        let roots = self.plan(command, &snapshot);
-        let result = Round::new(&snapshot, &context, command, cancel)
-            .run(self, doc, calculation, roots)
-            .inspect_err(|e| {
+        let mode = self.mode(&snapshot, command);
+        let manual_save = command == Command::Save && mode == Mode::Manual;
+        if rebuilt && manual_save {
+            // Switching workbooks rebuilds the index but does not expire confirmed manual results.
+            self.dirty
+                .retain(|&at| snapshot.confirmed_result(at).is_none());
+        }
+        let retained_manual = rebuilt && manual_save && self.dirty.len() < self.formulas.len();
+        let unchanged_cache = manual_save
+            && !self.dirty.is_empty()
+            && snapshot.pending_formulas().next().is_none()
+            && snapshot.model().stale_formula_cells().next().is_none()
+            && self.dirty.iter().all(|&at| {
+                !cancel.load(Ordering::Relaxed)
+                    && snapshot.calculation_state(at) == eoc_model::CalculationState::FileCache
+            })
+            && !doc.needs_write(&snapshot)?;
+        // A fresh calculator has no record of the paths taken by the table's trial inputs.
+        let confirmed_tables = rebuilt
+            && command == Command::Save
+            && mode == Mode::AutomaticExceptTables
+            && !snapshot.model().calculation_settings().force_full_calc
+            && !self.scenarios.is_empty()
+            && self.volatile.is_subset(&self.tables)
+            && self.locale_override.is_none()
+            && self.iteration.is_none()
+            && snapshot.pending_formulas().next().is_none()
+            && self.formulas.keys().all(|&at| {
+                !cancel.load(Ordering::Relaxed) && snapshot.confirmed_result(at).is_some()
+            })
+            && self
+                .scenarios
+                .iter()
+                .all(|(&at, &area)| snapshot.spill(at) == Some(area));
+        let preserve = unchanged_cache || confirmed_tables;
+        if cancel.load(Ordering::Acquire) {
+            return Err(Error::Cancelled);
+        }
+        let round = Round::new(&snapshot, &context, command, cancel);
+        let result = if preserve {
+            self.dirty.clear();
+            round.finish(self, doc.checked_snapshot(expected)?)
+        } else {
+            let roots = self.plan(command, &snapshot);
+            round.run(self, doc, calculation, roots).inspect_err(|e| {
                 eprintln!("stage=calculate revision={} error={e:?}", expected.revision)
-            })?;
-        self.previous = Some(result.snapshot.clone());
+            })?
+        };
+        // A later calculation still needs the actual dependency paths for retained results.
+        self.previous = (!preserve && !retained_manual).then(|| result.snapshot.clone());
         eprintln!(
             "stage=calculate revision={} round={} rebuilt={rebuilt} evaluated={} failed={} pending={} cycles={} parsed={} reused={} blocks={:?} expanded={:?}",
             expected.revision,
@@ -524,15 +569,19 @@ impl Calculator {
         seen
     }
 
-    fn mode(&self, snapshot: &Snapshot) -> Mode {
-        self.mode_override
-            .unwrap_or(snapshot.model().calculation_settings().mode)
+    fn mode(&self, snapshot: &Snapshot, command: Command) -> Mode {
+        let settings = snapshot.model().calculation_settings();
+        match command {
+            Command::Edit => self.mode_override.unwrap_or(settings.mode),
+            Command::Save if !settings.calc_on_save => settings.mode,
+            _ => Mode::Automatic,
+        }
     }
 
     fn plan(&mut self, command: Command, snapshot: &Snapshot) -> BTreeSet<Address> {
-        let mode = self.mode(snapshot);
+        let mode = self.mode(snapshot, command);
         match command {
-            Command::Edit if mode == Mode::Manual => BTreeSet::new(),
+            Command::Edit | Command::Save if mode == Mode::Manual => BTreeSet::new(),
             Command::Range(range) => {
                 let start = origin(range);
                 let end = Address {
@@ -569,13 +618,16 @@ impl Calculator {
                 self.dirty.extend(self.formulas.keys().copied());
                 self.dirty.clone()
             }
-            Command::Edit | Command::Recalculate => {
+            Command::Edit | Command::Save | Command::Recalculate => {
                 if snapshot.model().calculation_settings().force_full_calc {
                     self.dirty.extend(self.formulas.keys().copied());
+                } else if command == Command::Save && mode == Mode::AutomaticExceptTables {
+                    // Volatile precedents can still invalidate a table through its actual trial paths.
+                    self.invalidate(self.volatile.difference(&self.tables).copied().collect());
                 } else {
                     self.invalidate(self.volatile.clone());
                 }
-                if command == Command::Edit && mode == Mode::AutomaticExceptTables {
+                if mode == Mode::AutomaticExceptTables {
                     self.dirty.difference(&self.tables).copied().collect()
                 } else {
                     self.dirty.clone()

@@ -7,7 +7,7 @@ use eoc_model::{
     ModelError, Snapshot, Transaction,
 };
 
-use super::{Change, Result, Tables, contains, table};
+use super::{Change, Result, Tables, contains, intersection, table};
 
 /// Absolute zero-based key column. Empty cells follow populated cells in both directions.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -92,9 +92,8 @@ impl Order {
     }
 
     fn apply_sort(self, tx: &mut Transaction<'_>, range: CellRange) -> Result<()> {
-        let order = self.prepare(range)?;
-        let plans = order.project_filters(tx.model(), range)?;
-        order.publish(tx, range, plans)
+        let plans = self.project_filters(tx.model(), range)?;
+        self.publish(tx, range, plans)
     }
 
     fn publish(self, tx: &mut Transaction<'_>, range: CellRange, plans: Tables) -> Result<()> {
@@ -200,7 +199,13 @@ fn value(
     confirmed: Option<&Snapshot>,
 ) -> Result<Option<CalculatedValue>> {
     let value = match value {
-        CellValue::Blank => CalculatedValue::Blank,
+        CellValue::Blank => match confirmed {
+            Some(source) => source
+                .checked_result(at)?
+                .cloned()
+                .unwrap_or(CalculatedValue::Blank),
+            None => CalculatedValue::Blank,
+        },
         CellValue::Text(text) => CalculatedValue::Text(text),
         CellValue::Boolean(flag) => CalculatedValue::Boolean(flag),
         CellValue::Number(number) => CalculatedValue::Number(number),
@@ -250,17 +255,52 @@ fn sorted(
             return Err(ModelError::InvalidRange(range));
         }
     }
-    let mut entries = BTreeMap::new();
-    for ((row, column), _) in sheet.cells() {
-        if !contains(range, row, column) || !columns.contains(&column) {
-            continue;
+    let validate = |group| {
+        if let Some(area) = intersection(range, group)
+            && let Some(&column) = columns
+                .range(area.first_column..area.first_column + area.column_count)
+                .next()
+        {
+            return Err(ModelError::UnconfirmedCell(CellAddress {
+                table: range.table,
+                row: area.first_row,
+                column,
+            }));
         }
+        Ok(())
+    };
+    if let Some(source) = confirmed {
+        source
+            .unconfirmed_arrays(range.table)?
+            .try_for_each(validate)?;
+    } else {
+        sheet
+            .formula_regions()
+            .iter()
+            .filter(|g| g.fixed() || g.kind == eoc_model::FormulaKind::Dynamic)
+            .map(|g| g.range(range.table))
+            .try_for_each(validate)?;
+    }
+    let rows = range.first_row..range.first_row + range.row_count;
+    let cols = range.first_column..range.first_column + range.column_count;
+    let cells = sheet
+        .cells_in(rows.clone(), cols.clone())
+        .map(|(key, _)| key);
+    let results = confirmed
+        .into_iter()
+        .flat_map(|s| s.results_in(range.table, rows.clone(), cols.clone()))
+        .filter(|(at, _)| sheet.cell(at.row, at.column).is_none())
+        .map(|(at, _)| (at.row, at.column));
+    let mut entries = BTreeMap::new();
+    for (row, column) in cells.chain(results) {
         let at = CellAddress {
             table: range.table,
             row,
             column,
         };
-        if let Some(key) = value(at, sheet.value(row, column), confirmed)? {
+        if columns.contains(&column)
+            && let Some(key) = value(at, sheet.value(row, column), confirmed)?
+        {
             entries
                 .entry(row)
                 .or_insert_with(BTreeMap::new)
@@ -297,6 +337,18 @@ fn sorted(
         start = old + 1;
     }
     order.add(start, range.first_row + range.row_count, next)?;
+    let order = order.prepare(range)?;
+    if let Some(source) = confirmed {
+        for (_, spill) in source.spills() {
+            if let Some(touched) = intersection(range, spill)
+                && order
+                    .portions(touched)
+                    .any(|(from, to)| from != to && from != spill)
+            {
+                return Err(ModelError::InvalidRange(spill));
+            }
+        }
+    }
     Ok(order)
 }
 

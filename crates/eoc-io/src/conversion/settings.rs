@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use eoc_model::{
     CalculatedValue, CalculationSettings, CellAddress, CellKind, CellValue, DateSystem, Model,
-    Object,
+    Object, Snapshot,
 };
 use eoc_table::format::{Locale, NumberFormat, Token};
 use eoc_table::formula::{ExpressionKind, parse};
@@ -167,6 +167,101 @@ fn check_dates(model: &Model, source: DateSystem, dest: DateSystem) -> Result<()
                 {
                     return Err(Error::Unrepresentable);
                 }
+            }
+        }
+    }
+    Ok(())
+}
+
+// The ODS intermediate has no calculation flags. Match the original sheet and expression before restoring any.
+pub(crate) fn defer_xlsx(
+    snapshot: &Snapshot,
+    expired: &BTreeSet<CellAddress>,
+    saved: &mut Model,
+) -> Result<()> {
+    let source = snapshot.model();
+    if source.order().len() != saved.order().len() {
+        return Err(Error::Unrepresentable);
+    }
+    let ids = source
+        .order()
+        .iter()
+        .copied()
+        .zip(saved.order().iter().copied())
+        .collect::<BTreeMap<_, _>>();
+    let mut owners = BTreeSet::new();
+    for at in expired.iter().copied().chain(snapshot.pending_formulas()) {
+        let Object::Table(original) = source.object(at.table)? else {
+            return Err(Error::Unrepresentable);
+        };
+        let (row, column) = original
+            .formula_region(at.row, at.column)
+            .map_or((at.row, at.column), |group| group.anchor());
+        let owner = CellAddress { row, column, ..at };
+        if snapshot.confirmed_result(owner).is_some() || !owners.insert(owner) {
+            continue;
+        }
+        let table = *ids.get(&at.table).ok_or(Error::Unrepresentable)?;
+        let old = source.sheet(at.table).ok_or(Error::Unrepresentable)?;
+        let new = saved.sheet(table).ok_or(Error::Unrepresentable)?;
+        let Object::Table(written) = saved.object(table)? else {
+            return Err(Error::Unrepresentable);
+        };
+        let pos = CellAddress { table, row, column };
+        let before = original
+            .formula(row, column)
+            .ok_or(Error::Unrepresentable)?;
+        let after = written.formula(row, column).ok_or(Error::Unrepresentable)?;
+        if old.name != new.name
+            || !super::cells::same_formula(before, after, true)
+            || saved.formula_cache(pos).is_some()
+        {
+            return Err(Error::Unrepresentable);
+        }
+        if let Some(area) = written.formula_region(row, column)
+            && (area.anchor() != (row, column)
+                || written
+                    .cells_in(area.rows.clone(), area.columns.clone())
+                    .any(|((row, column), _)| {
+                        saved
+                            .formula_cache(CellAddress { table, row, column })
+                            .is_some()
+                    }))
+        {
+            return Err(Error::Unrepresentable);
+        }
+        saved.record_stale_formula_cache(pos)?;
+    }
+    let original = source.calculation_settings();
+    let mut settings = saved.calculation_settings();
+    settings.mode = original.mode;
+    settings.calc_on_save = original.calc_on_save;
+    settings.calc_id = original.calc_id;
+    settings.force_full_calc = original.force_full_calc;
+    settings.full_calc_on_load = !owners.is_empty()
+        || snapshot
+            .recalculate_on_load()
+            .unwrap_or(original.full_calc_on_load);
+    saved.set_calculation_settings(settings)?;
+    Ok(())
+}
+
+pub(super) fn stale_members(snapshot: &Snapshot, stale: &mut BTreeSet<CellAddress>) -> Result<()> {
+    let model = snapshot.model();
+    for at in snapshot.pending_formulas() {
+        let Object::Table(sheet) = model.object(at.table)? else {
+            return Err(Error::Unrepresentable);
+        };
+        let Some(group) = sheet.formula_region(at.row, at.column) else {
+            continue;
+        };
+        if !group.fixed() && group.kind != eoc_model::FormulaKind::Dynamic {
+            continue;
+        }
+        for ((row, column), _) in sheet.cells_in(group.rows.clone(), group.columns.clone()) {
+            let cell = CellAddress { row, column, ..at };
+            if model.formula_cache(cell).is_some() && snapshot.confirmed_result(cell).is_none() {
+                stale.insert(cell);
             }
         }
     }

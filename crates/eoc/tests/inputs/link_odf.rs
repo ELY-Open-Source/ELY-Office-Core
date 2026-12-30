@@ -156,7 +156,16 @@ fn odf_links_distinguish_missing_and_empty_caches_through_refresh_undo_and_reope
             for (snapshot, expected) in
                 [(&restored, original), (&redo, updated), (&current, filled)]
             {
-                let saved = session.encode(snapshot, SaveTarget::Original)?;
+                let target = if format.app() == Table && snapshot.version() != current.version() {
+                    assert!(matches!(
+                        session.encode(snapshot, SaveTarget::Original),
+                        Err(Error::Model(ModelError::StaleRevision { .. }))
+                    ));
+                    SaveTarget::NewFile
+                } else {
+                    SaveTarget::Original
+                };
+                let saved = session.encode(snapshot, target)?;
                 check_reopened(&saved, format, expected)?;
                 for path in ["mimetype", "META-INF/manifest.xml"] {
                     assert_eq!(part(&saved, path)?, part(&bytes, path)?);

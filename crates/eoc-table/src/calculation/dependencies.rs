@@ -174,7 +174,7 @@ impl Calculator {
 
 impl Delta {
     fn rebind(&self, before: &Model, at: Address, tree: &Formula, now: &Binding<'_>) -> bool {
-        self.external && now.external
+        self.external && !now.external.is_empty()
             || self.bindings
                 && (matches!(now.uncertain, Some(Expansion::NameLimit))
                     || *now != Binding::read(before, at, tree))
@@ -270,7 +270,15 @@ pub fn stale_caches(before: &Model, snapshot: &Snapshot) -> Result<BTreeSet<Addr
             let tree = &graph.formulas[&at];
             let uncertain = binding
                 .uncertain
-                .or_else(|| tree.is_err().then_some(Expansion::Syntax));
+                .or_else(|| tree.is_err().then_some(Expansion::Syntax))
+                .or_else(|| {
+                    (delta.external && !binding.external.is_empty())
+                        .then_some(Expansion::ExternalInputs)
+                })
+                .or_else(|| {
+                    (binding.indirect && (delta.external || delta.bindings))
+                        .then_some(Expansion::DynamicRange)
+                });
             if let Some(reason) = uncertain {
                 graph.record_expansion(reason);
                 affected.insert(at);

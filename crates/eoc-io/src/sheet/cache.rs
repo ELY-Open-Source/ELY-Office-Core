@@ -13,6 +13,8 @@ const SPACE: (&str, &str) = ("http://www.w3.org/XML/1998/namespace", "space");
 
 type Updates<'a> = BTreeMap<(u32, u32), &'a CalculatedValue>;
 
+pub(super) mod deferred;
+
 pub(crate) fn error_code(text: &str) -> bool {
     matches!(
         text,
@@ -156,7 +158,7 @@ fn set_sheet(
     path: &str,
     source: &str,
     ns: &str,
-    updates: &Updates<'_>,
+    (updates, marks): (&Updates<'_>, &mut deferred::Marks),
     remaining: &mut usize,
     layout: &Layout<'_>,
 ) -> Result<()> {
@@ -175,6 +177,7 @@ fn set_sheet(
     let data = child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
     let mut edits = Edits::default();
     let mut matched = 0;
+    let marked = !marks.is_empty();
     for row in rows(data) {
         let (r, row) = row?;
         for item in cells(row, r) {
@@ -182,6 +185,9 @@ fn set_sheet(
             let f = child(cell, "f")?;
             let grouped =
                 layout.sheet.formula_region(r, c).is_some() || layout.ranges.contains_key(&(r, c));
+            if marked {
+                marks.patch((r, c), cell, f, grouped, &mut edits)?;
+            }
             if !grouped && let Some(range) = f.and_then(|f| f.attribute("ref")) {
                 update::check_range(updates, range, false)?;
             }
@@ -208,7 +214,35 @@ fn set_sheet(
     if matched != updates.len() {
         return Err(Error::Unrepresentable);
     }
+    if marked {
+        marks.finish(sheet, &mut edits)?;
+    }
     apply(out, path, source, edits)
+}
+
+// Cross-profile XLSX rewrites rebuild the formula elements before their cache flags are restored.
+pub(super) fn restore(
+    parts: &mut Parts,
+    path: &str,
+    ns: &str,
+    layout: &Layout<'_>,
+    marked: &[(u32, u32)],
+) -> Result<()> {
+    let mut marks = deferred::Marks::default();
+    for &at in marked {
+        marks.postpone(at);
+    }
+    let source = parts.text(path)?.to_owned();
+    let mut remaining = MAX_EXPANDED_BYTES;
+    set_sheet(
+        parts,
+        path,
+        &source,
+        ns,
+        (&Updates::new(), &mut marks),
+        &mut remaining,
+        layout,
+    )
 }
 
 pub(crate) fn write(
@@ -227,16 +261,8 @@ pub(crate) fn write(
         }
     }
     let mut updates = BTreeMap::<ObjectId, Updates<'_>>::new();
-    let mut recalculate = if snapshot.pending_formulas().next().is_some()
-        || !eoc_table::calculation::stale_caches(before, snapshot)?.is_empty()
-    {
-        Some(true)
-    } else {
-        snapshot.recalculate_on_load()
-    };
     for (at, _) in snapshot.calculated_cells() {
         let Some(value) = snapshot.confirmed_result(at) else {
-            recalculate = Some(true);
             continue;
         };
         updates
@@ -245,19 +271,21 @@ pub(crate) fn write(
             .insert((at.row, at.column), value);
     }
     let book = Opc::open(parts)?;
-    let (_, paths) = worksheets(&book)?;
+    let (workbook, paths) = worksheets(&book)?;
     if paths.len() != order.len() {
         return Err(Error::Unrepresentable);
     }
     let mut out = parts.clone();
+    let mut deferred = deferred::Writer::new(before, snapshot, workbook.root_element(), order)?;
     let mut cm = None;
     let mut remaining = MAX_EXPANDED_BYTES;
     for (path, id) in paths.iter().zip(order) {
         let layout = Layout::plan(before, snapshot, *id, spills.remove(id).unwrap_or_default())?;
         let mut changes = updates.remove(id).unwrap_or_default();
+        let marks = deferred.sheet(*id);
         for pos in &layout.clear {
             changes.remove(pos);
-            recalculate = Some(true);
+            marks.postpone(*pos);
         }
         let ns = book.class.sheet();
         let original = book.xml(path)?;
@@ -282,23 +310,19 @@ pub(crate) fn write(
         if source != original {
             out.set(path, source.to_owned())?;
         }
-        if !changes.is_empty() {
+        if !changes.is_empty() || !marks.is_empty() {
             set_sheet(
                 &mut out,
                 path,
                 source,
                 ns,
-                &changes,
+                (&changes, marks),
                 &mut remaining,
                 &layout,
             )?;
         }
     }
-    if let Some(enabled) = recalculate {
-        let mut settings = super::settings::read(&book)?;
-        settings.full_calc_on_load = enabled;
-        super::settings::write(&mut out, settings)?;
-    }
+    deferred.finish(&mut out, &book, snapshot)?;
     if !updates.is_empty() || !spills.is_empty() {
         return Err(Error::Unrepresentable);
     }

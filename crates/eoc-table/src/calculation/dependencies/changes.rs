@@ -120,14 +120,14 @@ impl Delta {
                 delta.cells.extend(formulas(id, table(after, id)?));
             }
         }
-        delta.external = !change.external.is_empty()
-            || change.workbook && before.workbook_links().ne(after.workbook_links());
+        delta.external = !change.external.is_empty();
         delta.bindings =
             !delta.added.is_empty() || !delta.removed.is_empty() || !change.reordered.is_empty();
         if !change.workbook {
             return Ok(delta);
         }
-        delta.bindings |= before.defined_names().ne(after.defined_names())
+        delta.bindings |= before.workbook_links().ne(after.workbook_links())
+            || before.defined_names().ne(after.defined_names())
             || before
                 .order()
                 .iter()

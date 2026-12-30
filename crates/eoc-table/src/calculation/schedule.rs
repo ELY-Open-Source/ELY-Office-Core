@@ -261,6 +261,9 @@ impl Round<'_> {
                 if path.cells.is_empty() {
                     path.push(root);
                 }
+                if !path.active.contains_key(&next) {
+                    self.mark_precedent(next)?;
+                }
                 if path.request(next, self, iteration)? {
                     continue;
                 }
@@ -285,9 +288,7 @@ impl Round<'_> {
             } else {
                 match step {
                     Step::Ready(output) => self.accept(engine, at, output)?,
-                    Step::Failed(failure) => {
-                        self.failures.insert(at, failure);
-                    }
+                    Step::Failed(failure) => self.fail(at, failure)?,
                     Step::Deferred | Step::Require(_) => unreachable!(),
                 }
                 if !path.cells.is_empty() {
@@ -315,8 +316,7 @@ impl Round<'_> {
                 Step::Failed(Failure::Dependency(next))
             }
             Err(EvalError::Pending(next))
-                if self.command == Command::Edit
-                    && engine.mode(self.base) == Mode::AutomaticExceptTables
+                if engine.mode(self.base, self.command) == Mode::AutomaticExceptTables
                     && engine.tables.contains(&next) =>
             {
                 Step::Deferred
@@ -343,7 +343,7 @@ impl Round<'_> {
             Err(failure) => {
                 for &cell in cells {
                     check_stop(self.cancel)?;
-                    self.failures.insert(cell, failure.clone());
+                    self.fail(cell, failure.clone())?;
                 }
                 return Ok(());
             }
@@ -363,7 +363,7 @@ impl Round<'_> {
         } else {
             for &cell in cells {
                 check_stop(self.cancel)?;
-                self.failures.insert(cell, Failure::Cycle(stop));
+                self.fail(cell, Failure::Cycle(stop))?;
             }
         }
         if stop == Stop::Disabled {

@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use perennial::{OrdMap, OrdSet};
 
@@ -16,12 +16,27 @@ pub enum CalculatedValue {
     Blank,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CalculationState {
+    Calculated,
+    FileCache,
+    Stale,
+    Computing,
+    Uncomputed,
+    Failed,
+}
+
+// Only the live ticket keeps this set alive. Published snapshots never reference it.
+pub(super) type Computing = Mutex<OrdSet<CellAddress>>;
+
 pub struct Calculation {
     base: Snapshot,
     round: u64,
+    computing: Arc<Computing>,
     spills: BTreeMap<CellAddress, CellRange>,
     withdrawn: BTreeSet<CellAddress>,
     pending: OrdSet<CellAddress>,
+    outcomes: OrdMap<CellAddress, CalculationState>,
     recalculate_on_load: Option<bool>,
 }
 
@@ -35,19 +50,82 @@ impl Model {
     pub fn formula_cache(&self, cell: CellAddress) -> Option<&CalculatedValue> {
         self.formula_cache.get(&cell).and_then(Option::as_ref)
     }
+
+    pub fn record_stale_formula_cache(&mut self, cell: CellAddress) -> Result<(), ModelError> {
+        let Object::Table(table) = self.object(cell.table)? else {
+            return Err(ModelError::InvalidCell(cell));
+        };
+        if !self.formula_cache.contains_key(&cell) {
+            if table.formula(cell.row, cell.column).is_none()
+                && table.formula_region(cell.row, cell.column).is_none()
+            {
+                return Err(ModelError::InvalidCell(cell));
+            }
+            self.formula_cache.insert(cell, None);
+        }
+        self.stale_caches.insert(cell);
+        Ok(())
+    }
+
+    pub fn stale_formula_cache(&self, cell: CellAddress) -> bool {
+        self.stale_caches.contains(&cell)
+    }
+
+    pub fn stale_formula_cells(&self) -> impl Iterator<Item = CellAddress> + '_ {
+        self.stale_caches.iter().copied()
+    }
+
+    pub(crate) fn forget_formula_cache(&mut self, cell: CellAddress) {
+        self.formula_cache.remove(&cell);
+        self.stale_caches.remove(&cell);
+    }
+
+    pub(super) fn changed_cache(&self, cell: CellAddress, value: &CalculatedValue) -> bool {
+        self.stale_formula_cache(cell) || self.formula_cache(cell) != Some(value)
+    }
 }
 
 impl Calculation {
+    fn check_formula(&self, at: CellAddress) -> Result<(), ModelError> {
+        if !matches!(self.base.model().object(at.table)?, Object::Table(t) if t.formula(at.row, at.column).is_some())
+        {
+            return Err(ModelError::InvalidCell(at));
+        }
+        Ok(())
+    }
+
+    pub fn mark_computing(
+        &mut self,
+        inputs: impl IntoIterator<Item = CellAddress>,
+    ) -> Result<(), ModelError> {
+        let mut inputs = inputs.into_iter();
+        let Some(first) = inputs.next() else {
+            return Ok(());
+        };
+        self.check_formula(first)?;
+        let active = || self.computing.lock().map_err(|_| ModelError::InternalError);
+        let Some(second) = inputs.next() else {
+            active()?.insert(first);
+            return Ok(());
+        };
+        // An input iterator may query this document or stop with an invalid address.
+        let mut staged = active()?.clone();
+        staged.insert(first);
+        for at in std::iter::once(second).chain(inputs) {
+            self.check_formula(at)?;
+            staged.insert(at);
+        }
+        *active()? = staged;
+        Ok(())
+    }
+
     pub fn mark_pending(
         &mut self,
         inputs: impl IntoIterator<Item = CellAddress>,
     ) -> Result<(), ModelError> {
         let mut pending = self.pending.clone();
         for at in inputs {
-            if !matches!(self.base.model().object(at.table)?,Object::Table(t) if t.formula(at.row,at.column).is_some())
-            {
-                return Err(ModelError::InvalidCell(at));
-            }
+            self.check_formula(at)?;
             pending.insert(at);
         }
         self.pending = pending;
@@ -55,8 +133,21 @@ impl Calculation {
     }
 
     pub fn withdraw(&mut self, anchor: CellAddress) -> Result<(), ModelError> {
-        self.mark_pending([anchor])?;
+        self.check_formula(anchor)?;
+        self.pending.insert(anchor);
         self.withdrawn.insert(anchor);
+        Ok(())
+    }
+
+    pub fn mark_uncomputed(&mut self, at: CellAddress) -> Result<(), ModelError> {
+        self.withdraw(at)?;
+        self.outcomes.insert(at, CalculationState::Uncomputed);
+        Ok(())
+    }
+
+    pub fn mark_failed(&mut self, at: CellAddress) -> Result<(), ModelError> {
+        self.withdraw(at)?;
+        self.outcomes.insert(at, CalculationState::Failed);
         Ok(())
     }
 
@@ -106,12 +197,67 @@ fn members(range: CellRange) -> impl Iterator<Item = CellAddress> {
 }
 
 impl Snapshot {
+    pub fn calculation_state(&self, cell: CellAddress) -> CalculationState {
+        use CalculationState::*;
+        if self.confirmed_result(cell).is_some() {
+            return Calculated;
+        }
+        if let Some(&outcome) = self.outcomes.get(&cell) {
+            return outcome;
+        }
+        let model = self.model();
+        if self.results.contains_key(&cell) || model.stale_formula_cache(cell) {
+            return Stale;
+        }
+        let cached = model.formula_cache(cell).is_some();
+        if cached && (self.unchecked_caches || self.pending.contains(&cell)) {
+            return Stale;
+        }
+        // Array followers have caches of their own, but only the anchor is scheduled.
+        if (cached || !model.stale_caches.is_empty())
+            && let Ok(Object::Table(table)) = model.object(cell.table)
+            && table.formula(cell.row, cell.column).is_none()
+            && let Some(group) = table.formula_region(cell.row, cell.column)
+        {
+            let owner = origin(group.range(cell.table));
+            if model.stale_formula_cache(owner)
+                || cached && (self.pending.contains(&owner) || self.confirmed.contains(&owner))
+            {
+                return Stale;
+            }
+        }
+        if cached { FileCache } else { Uncomputed }
+    }
+
     pub fn pending_formulas(&self) -> impl Iterator<Item = CellAddress> + '_ {
         self.pending.iter().copied()
     }
 
-    pub(super) fn expired_formulas(&self, model: &Model) -> OrdSet<CellAddress> {
-        self.pending.iter().chain(self.confirmed.iter()).copied().filter(|at| matches!(model.object(at.table),Ok(Object::Table(t)) if t.formula(at.row,at.column).is_some())).collect()
+    pub(super) fn expire(
+        &self,
+        model: &Model,
+        retained: &OrdMap<CellAddress, CalculatedValue>,
+    ) -> (OrdSet<CellAddress>, OrdMap<CellAddress, CalculationState>) {
+        let mut pending = OrdSet::new();
+        let mut outcomes = OrdMap::new();
+        for &at in self.pending.iter().chain(&self.confirmed) {
+            let Ok(Object::Table(table)) = model.object(at.table) else {
+                continue;
+            };
+            let Some(formula) = table.formula(at.row, at.column) else {
+                continue;
+            };
+            pending.insert(at);
+            // External changes discard result bytes, but a previously evaluated formula is stale.
+            if !retained.contains_key(&at)
+                && (self.results.contains_key(&at)
+                    || self.outcomes.get(&at) == Some(&CalculationState::Stale))
+                && matches!(self.model().object(at.table), Ok(Object::Table(old)) if old.formula(at.row, at.column) == Some(formula))
+            {
+                outcomes.insert(at, CalculationState::Stale);
+            }
+        }
+        (pending, outcomes)
     }
 
     pub fn spills(&self) -> impl Iterator<Item = (CellAddress, CellRange)> + '_ {
@@ -155,7 +301,9 @@ impl Snapshot {
 
     pub fn calculated_cells(&self) -> impl Iterator<Item = (CellAddress, &CalculatedValue)> {
         self.results.iter().filter_map(|(cell, value)| {
-            (self.model().formula_cache(*cell) != Some(value)).then_some((*cell, value))
+            self.model()
+                .changed_cache(*cell, value)
+                .then_some((*cell, value))
         })
     }
 
@@ -190,9 +338,63 @@ impl Snapshot {
         self.result(cell).filter(|_| self.confirmed.contains(&cell))
     }
 
+    /// None means an ordinary input or an empty cell outside the current array output.
+    pub fn checked_result(
+        &self,
+        cell: CellAddress,
+    ) -> Result<Option<&CalculatedValue>, ModelError> {
+        if let Some(value) = self.result(cell) {
+            return self
+                .confirmed
+                .contains(&cell)
+                .then_some(Some(value))
+                .ok_or(ModelError::UnconfirmedCell(cell));
+        }
+        let Object::Table(table) = self.model().object(cell.table)? else {
+            return Err(ModelError::InvalidCell(cell));
+        };
+        if cell.row >= table.rows() || cell.column >= table.columns() {
+            return Err(ModelError::InvalidCell(cell));
+        }
+        if let Some(group) = table.formula_region(cell.row, cell.column)
+            && group.kind == crate::FormulaKind::Dynamic
+            && self.confirmed.contains(&origin(group.range(cell.table)))
+        {
+            return Ok(None);
+        }
+        if self.model().formula_cache.contains_key(&cell)
+            || table.formula_kind(cell.row, cell.column).is_some()
+        {
+            return Err(ModelError::UnconfirmedCell(cell));
+        }
+        Ok(None)
+    }
+
+    pub fn unconfirmed_arrays(
+        &self,
+        id: crate::ObjectId,
+    ) -> Result<impl Iterator<Item = CellRange> + '_, ModelError> {
+        let Object::Table(table) = self.model().object(id)? else {
+            return Err(ModelError::InvalidLocation);
+        };
+        let stored = table
+            .formula_regions()
+            .iter()
+            .filter(|g| g.fixed() || g.kind == crate::FormulaKind::Dynamic)
+            .map(move |g| g.range(id));
+        let live = self
+            .spills()
+            .filter_map(move |(_, area)| (area.table == id).then_some(area));
+        Ok(stored
+            .chain(live)
+            .filter(|r| !self.confirmed.contains(&origin(*r))))
+    }
+
     pub(super) fn refreshed(&self, external: u64, content: Content, added: Option<&Model>) -> Self {
         let cells = self.results.keys().copied().collect();
         let mut changes = ChangeSet::calculation(self.model(), cells);
+        let results = OrdMap::new();
+        let (pending, outcomes) = self.expire(&content.model, &results);
         if let Some(chunk) = added {
             changes.inserted.extend(chunk.order.iter().copied());
             changes.invalidated.extend(chunk.order.iter().copied());
@@ -207,9 +409,11 @@ impl Snapshot {
             },
             previous: self.version,
             kind: ChangeKind::External,
-            pending: self.expired_formulas(&content.model),
+            pending,
+            outcomes,
+            unchecked_caches: added.is_none() || self.unchecked_caches,
             content,
-            results: OrdMap::new(),
+            results,
             spills: OrdMap::new(),
             confirmed: Default::default(),
             linked: if added.is_some() {
@@ -268,16 +472,41 @@ impl Snapshot {
 }
 
 impl Document {
+    pub fn calculation_state(
+        &self,
+        expected: Version,
+        cell: CellAddress,
+    ) -> Result<CalculationState, ModelError> {
+        let state = self.checked(expected)?;
+        if !matches!(state.current.model().object(cell.table)?, Object::Table(t) if cell.row < t.rows() && cell.column < t.columns())
+        {
+            return Err(ModelError::InvalidCell(cell));
+        }
+        if let Some(active) = state.computing.upgrade()
+            && active
+                .lock()
+                .map_err(|_| ModelError::InternalError)?
+                .contains(&cell)
+        {
+            return Ok(CalculationState::Computing);
+        }
+        Ok(state.current.calculation_state(cell))
+    }
+
     pub fn begin_calculation(&self, expected: Version) -> Result<Calculation, ModelError> {
         let base = self.checked(expected)?.current.clone();
         base.model().check_complete()?;
+        let computing = Arc::new(Computing::default());
         let mut state = self.checked(expected)?;
         let round = increment(state.issued_calculation)?;
         state.issued_calculation = round;
+        state.computing = Arc::downgrade(&computing);
         Ok(Calculation {
+            computing,
             spills: BTreeMap::new(),
             withdrawn: BTreeSet::new(),
             pending: base.pending.clone(),
+            outcomes: base.outcomes.clone(),
             recalculate_on_load: base.recalculate_on_load,
             base,
             round,
@@ -326,6 +555,11 @@ impl Document {
             checkpoint()?;
             if !visited.insert(address) {
                 return Err(ModelError::DuplicateCell(address));
+            }
+            if calculation.withdrawn.contains(&address)
+                && calculation.outcomes.contains_key(&address)
+            {
+                return Err(ModelError::InvalidCell(address));
             }
             let Object::Table(table) = base.model().object(address.table)? else {
                 return Err(ModelError::InvalidCell(address));
@@ -398,13 +632,21 @@ impl Document {
             spills.insert(owner, range);
         }
         let mut pending = calculation.pending.clone();
+        let mut outcomes = calculation.outcomes.clone();
         for cell in visited {
             checkpoint()?;
             pending.remove(&cell);
+            outcomes.remove(&cell);
             confirmed.insert(cell);
         }
         for cell in &pending {
             checkpoint()?;
+            if outcomes.get(cell) != base.outcomes.get(cell) {
+                changed.insert(*cell);
+            }
+            if outcomes.contains_key(cell) && results.remove(cell).is_some() {
+                changed.insert(*cell);
+            }
             if confirmed.remove(cell).is_some() {
                 changed.insert(*cell);
             }
@@ -428,6 +670,8 @@ impl Document {
             results,
             spills,
             pending,
+            outcomes,
+            unchecked_caches: false,
             confirmed,
             linked: base.linked.clone(),
             recalculate_on_load: calculation.recalculate_on_load,

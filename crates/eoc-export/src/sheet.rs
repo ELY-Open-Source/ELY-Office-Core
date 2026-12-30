@@ -45,12 +45,12 @@ impl From<eoc_io::Error> for SheetError {
 type Result<T> = std::result::Result<T, SheetError>;
 
 fn value(snapshot: &Snapshot, data: &Table, at: CellAddress) -> Result<CalculatedValue> {
+    if let Some(value) = snapshot.checked_result(at)? {
+        return Ok(value.clone());
+    }
     Ok(match data.value(at.row, at.column) {
-        CellValue::Blank if snapshot.result(at).is_none() => CalculatedValue::Blank,
-        CellValue::Formula(_) | CellValue::Blank => snapshot
-            .confirmed_result(at)
-            .ok_or(ModelError::UnconfirmedCell(at))?
-            .clone(),
+        CellValue::Blank => CalculatedValue::Blank,
+        CellValue::Formula(_) => return Err(ModelError::UnconfirmedCell(at).into()),
         CellValue::Boolean(b) => CalculatedValue::Boolean(b),
         CellValue::Error(e) => CalculatedValue::Error(e),
         CellValue::Number(n) => CalculatedValue::Number(n),
@@ -109,6 +109,15 @@ impl SheetOutput {
         let data = table(snapshot.model(), sheet)?;
         let system = snapshot.model().calculation_settings().date_system;
         let layout = paginate(snapshot, sheet, page_limit).map_err(SheetError::Geometry)?;
+        if data.print_settings().areas.is_empty()
+            && data.print_settings().print
+            && snapshot
+                .model()
+                .sheet(sheet)
+                .is_some_and(|s| s.visibility == SheetVisibility::Visible)
+        {
+            text::check_arrays(snapshot, sheet, data, None)?;
+        }
         let mut evaluator = Evaluator::new(snapshot, context);
         let mut remaining = context.cell_limit;
         let mut pages = Vec::new();
@@ -118,6 +127,9 @@ impl SheetOutput {
             }
             let mut cells = Vec::new();
             for region in page.regions() {
+                if !data.print_settings().areas.is_empty() {
+                    text::check_arrays(snapshot, sheet, data, Some(&region))?;
+                }
                 let mut push = |row, column, height: u32, width: u32, style| -> Result<()> {
                     if cancelled() {
                         return Err(SheetError::Cancelled);

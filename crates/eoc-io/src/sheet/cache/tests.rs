@@ -10,6 +10,8 @@ const MAIN: &str = "xl/workbook.xml";
 const SHEET: &str = "xl/worksheets/sheet1.xml";
 const CLASSES: [Conformance; 2] = [Conformance::Strict, Conformance::Transitional];
 
+mod deferred;
+
 fn workbook(class: Conformance, cells: &str, suffix: &str) -> Result<Parts> {
     let mut parts = opc::blank(DocumentApp::Table, class)?;
     let ns = class.sheet();

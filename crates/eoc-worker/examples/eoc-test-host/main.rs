@@ -24,6 +24,7 @@ mod table_collaboration;
 mod table_exchange;
 mod table_organization;
 mod table_parallel;
+mod table_save;
 mod table_sparse;
 mod tiles;
 #[cfg(windows)]
@@ -115,6 +116,7 @@ const RUNS: &[(&str, Replay)] = &[
     ("sdk.table_arrays", |_, case| table_arrays::run(case)),
     ("sdk.table_sparse", |_, case| table_sparse::run(case)),
     ("sdk.table_parallel", |_, case| table_parallel::run(case)),
+    ("sdk.table_save", |_, case| table_save::run(case)),
     ("sdk.table_precision", |_, case| precision::run(case)),
     ("sdk.table_exchange", |_, case| table_exchange::run(case)),
     ("sdk.table_comments", |_, case| {

@@ -62,6 +62,7 @@ fn merged(base: &Model, chunk: &Model) -> Result<Model, ModelError> {
     model.comments.append(&chunk.comments)?;
     model.workbook.append(&chunk.workbook)?;
     model.formula_cache = model.formula_cache.union(chunk.formula_cache.clone());
+    model.stale_caches = model.stale_caches.union(chunk.stale_caches.clone());
     model.merge_diagnostics(chunk);
     if !chunk.order.is_empty() {
         model.edit_order().append(chunk.order.clone());

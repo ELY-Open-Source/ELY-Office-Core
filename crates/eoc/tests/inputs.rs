@@ -152,6 +152,8 @@ mod word_settings;
 mod word_table_geometry;
 #[path = "inputs/word_table_styles.rs"]
 mod word_table_styles;
+#[path = "inputs/workbook_save.rs"]
+mod workbook_save;
 #[path = "inputs/xlsx_arrays.rs"]
 mod xlsx_arrays;
 #[path = "inputs/xlsx_groups.rs"]

@@ -219,6 +219,16 @@ fn same_cells(
                 (same_formula(&v, &w, open)
                     || left.formula_kind(r, c) == Some(&FormulaKind::DataTable))
                     && cache(expected, a, r, c) == cache(actual, b, r, c)
+                    && (open
+                        || expected.stale_formula_cache(CellAddress {
+                            table: a,
+                            row: r,
+                            column: c,
+                        }) == actual.stale_formula_cache(CellAddress {
+                            table: b,
+                            row: r,
+                            column: c,
+                        }))
             }
             (v, w) => v == w,
         };

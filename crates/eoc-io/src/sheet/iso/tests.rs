@@ -182,19 +182,31 @@ fn epoch_switch_changes_only_the_iso_day_for_literals_and_formula_caches() -> Re
         let (pkg, doc) = Package::open(&input.encode()?)?;
         let changed = switch(&doc, Excel1900)?;
         let bytes = pkg.encode(&changed)?;
+        let marked = input
+            .text(SHEET)?
+            .replace("<f>A1+1</f>", r#"<f ca="1">A1+1</f>"#);
         assert_eq!(
             Parts::read(&bytes)?.text(SHEET)?,
-            input
-                .text(SHEET)?
+            marked
                 .replace("1904-01-02", "1900-01-01")
                 .replace("1904-01-03", "1900-01-02")
         );
         let (pkg, doc) = Package::open(&bytes)?;
-        check(&doc.snapshot()?, Excel1900, 1.5)?;
+        let saved = doc.snapshot()?;
+        check(&saved, Excel1900, 1.5)?;
+        assert_eq!(
+            saved.calculation_state(at(&saved, 1)),
+            eoc_model::CalculationState::Stale
+        );
         let reverted = switch(&doc, Excel1904)?;
         let back = pkg.encode(&reverted)?;
-        assert_eq!(Parts::read(&back)?.text(SHEET)?, input.text(SHEET)?);
-        check(&Package::open(&back)?.1.snapshot()?, Excel1904, 1.5)?;
+        assert_eq!(Parts::read(&back)?.text(SHEET)?, marked);
+        let saved = Package::open(&back)?.1.snapshot()?;
+        check(&saved, Excel1904, 1.5)?;
+        assert_eq!(
+            saved.calculation_state(at(&saved, 1)),
+            eoc_model::CalculationState::Stale
+        );
     }
     Ok(())
 }

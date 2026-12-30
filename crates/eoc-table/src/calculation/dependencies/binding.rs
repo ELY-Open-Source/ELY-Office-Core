@@ -11,7 +11,7 @@ pub(in crate::calculation) struct Binding<'a> {
     pub areas: Vec<CellRange>,
     names: Vec<(ObjectId, &'a DefinedName)>,
     unresolved: Vec<(usize, bool)>,
-    pub external: bool,
+    pub external: Vec<Option<&'a str>>,
     pub indirect: bool,
     pub visibility: Vec<(Option<CellRange>, bool)>,
     pub unknown_visibility: bool,
@@ -61,8 +61,8 @@ impl<'a> Binding<'a> {
         let names = model.defined_names().next().is_some();
         for index in 0..tree.references().len() {
             let reference = tree.bound_reference(index);
-            if reference.workbook.is_some() {
-                self.external = true;
+            if let Some(slot) = reference.workbook.as_deref() {
+                self.external.push(model.workbook_link(slot));
                 continue;
             }
             let Some(sheet) = resolve_sheet(model, local, &reference) else {

@@ -382,9 +382,9 @@ impl Transaction<'_> {
         entry.revisions = revisions;
         entry.object = Arc::new(object);
         if text_changed && let EditTarget::Cell(at) = target {
-            self.0.formula_cache.remove(&at);
+            self.0.forget_formula_cache(at);
             for cell in expired {
-                self.0.formula_cache.remove(&cell);
+                self.0.forget_formula_cache(cell);
             }
         }
         self.1

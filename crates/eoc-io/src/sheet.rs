@@ -380,6 +380,7 @@ pub(crate) fn read_range(
     let mut loaded = Vec::new();
     let mut annotated = Vec::new();
     let mut notes = notes::Reader::default();
+    let mut deferred = cache::deferred::Reader::new(root_node)?;
     let styles = book.styles()?;
     let mut formats = constraints::formats(styles.as_ref().map(Document::root_element))?;
     let dxfs = annotations::Differentials::read(styles.as_ref().map(Document::root_element))?;
@@ -430,7 +431,9 @@ pub(crate) fn read_range(
             crate::conversion::sheets::xlsx_sheet(tabs[index]),
             tracks::protection(sheet)?,
         )?;
-        constraints::report(model, id, &mut available, path, sheet, &entries, &formats)?;
+        let marked =
+            constraints::report(model, id, &mut available, path, sheet, &entries, &formats)?;
+        deferred.sheet(id, sheet, marked)?;
         notes.read(book, path, sheet, id, model, &mut available)?;
         if let Some(links) = child(sheet, "hyperlinks")? {
             let names = match &targets {
@@ -441,6 +444,7 @@ pub(crate) fn read_range(
         }
         *remaining = available;
     }
+    deferred.finish(book, &paths, start, &loaded, model)?;
     metadata::defined_names(root_node, model, start, &loaded, paths.len(), remaining)?;
     structured::validate(model)?;
     // Sparkline sources may point at a later sheet in this batch.

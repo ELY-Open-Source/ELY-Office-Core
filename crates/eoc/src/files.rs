@@ -1,5 +1,11 @@
-use eoc_io::{FileFormat, Input, Package, Result, StreamProgress};
-use eoc_model::{DocumentId, Snapshot};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use eoc_io::{DocumentApp, FileFormat, Input, Package, Result, StreamProgress};
+use eoc_model::{CellAddress, CellKind, DocumentId, ModelError, Snapshot, Version};
+use eoc_table::calculation::{self, Calculator, Command, Failure, Mode, Report};
+use eoc_table::eval::Context;
 
 use crate::{FileError, LoadBatch, LoadProgress, PartInfo, Session, Source};
 
@@ -13,6 +19,26 @@ pub enum SaveTarget {
 pub enum SavePlan {
     Unchanged,
     Write(Vec<u8>),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum WorkbookSaveError {
+    File(FileError),
+    Calculation(calculation::Error),
+    Failed(BTreeMap<CellAddress, Failure>),
+    RecalculateOrSaveAs(CellAddress),
+}
+
+impl From<FileError> for WorkbookSaveError {
+    fn from(error: FileError) -> Self {
+        Self::File(error)
+    }
+}
+
+impl From<ModelError> for WorkbookSaveError {
+    fn from(error: ModelError) -> Self {
+        Self::File(FileError::Model(error))
+    }
 }
 
 impl<'a> Session<'a> {
@@ -294,17 +320,80 @@ impl<'a> Session<'a> {
             .plan_conversion(snapshot, target)
     }
 
+    pub fn prepare_workbook_save(
+        &self,
+        expected: Version,
+        target: SaveTarget,
+        calculator: &mut Calculator,
+        context: Context,
+        cancel: Arc<AtomicBool>,
+    ) -> std::result::Result<(Report, SavePlan), WorkbookSaveError> {
+        let snapshot = self
+            .document(expected.document)?
+            .checked_snapshot(expected)?;
+        let (document, package) = self.save_source(&snapshot, target)?;
+        let format = match package.input() {
+            Input::Document(f) | Input::Template(f)
+                if matches!(f, FileFormat::Xlsx(_) | FileFormat::Ods(_)) =>
+            {
+                f
+            }
+            _ => return Err(FileError::Unsupported.into()),
+        };
+        package.check_output(&snapshot)?;
+        let report = calculator
+            .calculate_until(document, expected, Command::Save, context, &cancel)
+            .map_err(WorkbookSaveError::Calculation)?;
+        if !report.failures.is_empty() {
+            return Err(WorkbookSaveError::Failed(report.failures));
+        }
+        let current = &report.snapshot;
+        let settings = current.model().calculation_settings();
+        if let Some(cell) = current.pending_formulas().next()
+            && (settings.mode == Mode::Automatic
+                || settings.calc_on_save
+                || !current
+                    .recalculate_on_load()
+                    .unwrap_or(settings.full_calc_on_load)
+                || !matches!(format, FileFormat::Xlsx(_)))
+        {
+            return Err(WorkbookSaveError::RecalculateOrSaveAs(cell));
+        }
+        let writing = target == SaveTarget::NewFile || document.needs_write(current)?;
+        let plan = if writing {
+            let stop = cancel.clone();
+            let bytes = package.encode_workbook(current, move |_| stop.load(Ordering::Acquire))?;
+            SavePlan::Write(bytes)
+        } else {
+            SavePlan::Unchanged
+        };
+        self.save_source(current, target)?;
+        document.checked_snapshot(current.version())?;
+        if cancel.load(Ordering::Acquire) {
+            return Err(FileError::Cancelled.into());
+        }
+        eprintln!(
+            "stage=workbook_save revision={} round={} target={target:?} writing={writing} pending={}",
+            current.version().revision,
+            current.version().calculation,
+            current.pending_formulas().count()
+        );
+        Ok((report, plan))
+    }
+
     pub fn prepare_save(&self, snapshot: &Snapshot, target: SaveTarget) -> Result<SavePlan> {
         let (document, package) = self.save_source(snapshot, target)?;
         if target == SaveTarget::Original && !document.needs_write(snapshot)? {
             package.check_output(snapshot)?;
             return Ok(SavePlan::Unchanged);
         }
-        package.encode(snapshot).map(SavePlan::Write)
+        self.encode_checked(snapshot, target, package, |book| book.encode(snapshot))
+            .map(SavePlan::Write)
     }
 
     pub fn encode(&self, snapshot: &Snapshot, target: SaveTarget) -> Result<Vec<u8>> {
-        self.save_source(snapshot, target)?.1.encode(snapshot)
+        let (_, package) = self.save_source(snapshot, target)?;
+        self.encode_checked(snapshot, target, package, |book| book.encode(snapshot))
     }
 
     pub fn encode_workbook(
@@ -313,9 +402,40 @@ impl<'a> Session<'a> {
         target: SaveTarget,
         observe: impl FnMut(StreamProgress) -> bool + 'static,
     ) -> Result<Vec<u8>> {
-        self.save_source(snapshot, target)?
-            .1
-            .encode_workbook(snapshot, observe)
+        let (_, package) = self.save_source(snapshot, target)?;
+        self.encode_checked(snapshot, target, package, |book| {
+            book.encode_workbook(snapshot, observe)
+        })
+    }
+
+    fn encode_checked(
+        &self,
+        snapshot: &Snapshot,
+        target: SaveTarget,
+        package: &Package,
+        encode: impl FnOnce(&Package) -> Result<Vec<u8>>,
+    ) -> Result<Vec<u8>> {
+        if target != SaveTarget::Original || package.input().app() != DocumentApp::Table {
+            return encode(package);
+        }
+        package.check_output(snapshot)?;
+        let model = snapshot.model();
+        for &table in model
+            .order()
+            .iter()
+            .filter(|&&id| model.sheet(id).is_some())
+        {
+            let sheet = eoc_table::workbook::table(model, table)?;
+            for (row, column) in sheet.indexed_cells(CellKind::Formula) {
+                let cell = CellAddress { table, row, column };
+                if snapshot.confirmed_result(cell).is_none() {
+                    return Err(ModelError::UnconfirmedCell(cell).into());
+                }
+            }
+        }
+        let bytes = encode(package)?;
+        self.save_source(snapshot, target)?;
+        Ok(bytes)
     }
 
     fn save_source(
@@ -331,6 +451,9 @@ impl<'a> Session<'a> {
         if target == SaveTarget::Original {
             let source = doc.source.as_ref().ok_or(FileError::NeedsNewFile)?;
             package.check_source(source.file)?;
+            if package.input().app() == DocumentApp::Table {
+                doc.document.checked_snapshot(snapshot.version())?;
+            }
         }
         Ok((&doc.document, package))
     }

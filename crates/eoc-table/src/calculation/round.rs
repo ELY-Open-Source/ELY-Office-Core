@@ -15,6 +15,8 @@ pub(super) struct Round<'a> {
     pub evaluated: BTreeSet<Address>,
     pub failures: BTreeMap<Address, Failure>,
     pub cycles: Vec<Cycle>,
+    ticket: Option<Calculation>,
+    uncomputed: BTreeSet<Address>,
     todo: BTreeSet<Address>,
     resizes: usize,
     scans: RefCell<eval::Scans>,
@@ -37,11 +39,41 @@ impl<'a> Round<'a> {
             evaluated: BTreeSet::new(),
             failures: BTreeMap::new(),
             cycles: Vec::new(),
+            ticket: None,
+            uncomputed: BTreeSet::new(),
             todo: BTreeSet::new(),
             resizes: 0,
             scans: RefCell::default(),
             blocks: BlockStats::default(),
         }
+    }
+
+    pub(super) fn mark_precedent(&mut self, at: Address) -> Result<(), Error> {
+        if let Some(ticket) = &mut self.ticket
+            && !self.todo.contains(&at)
+        {
+            ticket.mark_computing([at])?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn fail(&mut self, at: Address, failure: Failure) -> Result<(), Error> {
+        if let Some(ticket) = &mut self.ticket {
+            // Dependency failures are encountered after the failed precedent, even in a long chain.
+            let unavailable = match &failure {
+                Failure::Unsupported(name) => name != "[]",
+                Failure::Dependency(input) => self.uncomputed.contains(input),
+                Failure::Syntax(_) | Failure::Cycle(_) | Failure::Limit => false,
+            };
+            if unavailable {
+                ticket.mark_uncomputed(at)?;
+                self.uncomputed.insert(at);
+            } else {
+                ticket.mark_failed(at)?;
+            }
+        }
+        self.failures.insert(at, failure);
+        Ok(())
     }
 
     pub(super) fn evaluate_roots(
@@ -69,12 +101,25 @@ impl<'a> Round<'a> {
         mut ticket: Calculation,
         roots: BTreeSet<Address>,
     ) -> Result<Report, Error> {
+        if !roots.is_empty() {
+            ticket.mark_computing(
+                roots
+                    .iter()
+                    .copied()
+                    .take_while(|_| !self.cancel.load(Ordering::Relaxed)),
+            )?;
+            if self.cancel.load(Ordering::Acquire) {
+                return Err(Error::Cancelled);
+            }
+        }
+        self.ticket = Some(ticket);
         self.evaluate_roots(engine, roots)?;
+        let mut ticket = self.ticket.take().expect("active calculation");
         for &at in &engine.dirty {
             if self.cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
-            if self.base.confirmed_result(at).is_some() || self.failures.contains_key(&at) {
+            if self.base.confirmed_result(at).is_some() && !self.failures.contains_key(&at) {
                 ticket.withdraw(at)?;
             }
             self.updates.remove(&at);
@@ -98,6 +143,9 @@ impl<'a> Round<'a> {
                     .copied()
                     .unwrap_or_else(|| rectangle(at, 1, 1));
                 for c in members(region) {
+                    if self.cancel.load(Ordering::Relaxed) {
+                        return Err(Error::Cancelled);
+                    }
                     let result = self.base.result(c).ok_or(ModelError::InvalidCell(c))?;
                     self.updates.insert(c, result.clone());
                 }
@@ -113,12 +161,33 @@ impl<'a> Round<'a> {
             .pending_formulas()
             .ne(engine.dirty.iter().copied());
         if pending_changed {
-            ticket.mark_pending(engine.dirty.iter().copied())?;
+            ticket.mark_pending(
+                engine
+                    .dirty
+                    .iter()
+                    .copied()
+                    .take_while(|_| !self.cancel.load(Ordering::Relaxed)),
+            )?;
         }
+        let on_load = self.base.model().calculation_settings().full_calc_on_load;
+        let previous = self.base.recalculate_on_load();
+        let flag_changed = if self.command == Command::Save && !engine.dirty.is_empty() {
+            ticket.set_recalculate_on_load(true);
+            !previous.unwrap_or(on_load)
+        } else if engine.dirty.is_empty()
+            && previous == Some(true)
+            && self.base.pending_formulas().next().is_some()
+        {
+            ticket.set_recalculate_on_load(on_load);
+            true
+        } else {
+            false
+        };
         if self.cancel.load(Ordering::Acquire) {
             return Err(Error::Cancelled);
         }
         let snapshot = if !pending_changed
+            && !flag_changed
             && self.updates.is_empty()
             && self.failures.is_empty()
             && !engine
@@ -128,7 +197,7 @@ impl<'a> Round<'a> {
         {
             doc.checked_snapshot(self.base.version())?
         } else {
-            doc.publish_calculation_until(ticket, self.updates, self.cancel)?
+            doc.publish_calculation_until(ticket, std::mem::take(&mut self.updates), self.cancel)?
         };
         for (owner, range) in self.base.spills() {
             if snapshot.spill(owner).is_none() && engine.spills.remove(&owner).is_some() {
@@ -139,7 +208,11 @@ impl<'a> Round<'a> {
                 }
             }
         }
-        Ok(Report {
+        Ok(self.finish(engine, snapshot))
+    }
+
+    pub(super) fn finish(self, engine: &mut Calculator, snapshot: Snapshot) -> Report {
+        Report {
             snapshot,
             evaluated: self.evaluated,
             failures: self.failures,
@@ -148,7 +221,7 @@ impl<'a> Round<'a> {
             scans: self.scans.into_inner().stats,
             blocks: self.blocks,
             expanded: std::mem::take(&mut engine.expanded),
-        })
+        }
     }
 
     pub(super) fn read(
@@ -412,7 +485,8 @@ impl<'a> Round<'a> {
         if !touched.is_empty() {
             let affected = engine.invalidate(touched);
             for cell in affected {
-                if cell != at && self.selected(engine, cell) {
+                if cell != at && self.selected(engine, cell) && !self.failures.contains_key(&cell) {
+                    self.mark_precedent(cell)?;
                     self.todo.insert(cell);
                 }
             }
@@ -426,7 +500,7 @@ impl<'a> Round<'a> {
     pub fn selected(&self, engine: &Calculator, cell: Address) -> bool {
         match self.command {
             Command::Range(area) => contains(area, cell),
-            Command::Edit => match engine.mode(self.base) {
+            Command::Edit | Command::Save => match engine.mode(self.base, self.command) {
                 Mode::Manual => false,
                 Mode::AutomaticExceptTables => !engine.tables.contains(&cell),
                 Mode::Automatic => true,
