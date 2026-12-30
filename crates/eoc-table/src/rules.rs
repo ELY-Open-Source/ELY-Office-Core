@@ -1,0 +1,200 @@
+//! Worksheet validation and conditional formatting use the same snapshot and reference parser as cells.
+mod expression;
+mod style;
+mod trial;
+mod validation;
+
+use crate::{
+    edit,
+    eval::{self, Context},
+    formula,
+    workbook::table,
+};
+use eoc_model::{
+    CalculatedValue as Value, CellAddress, CellRange, CellValue, Condition, ConditionalStyle,
+    ModelError, ObjectId, RuleKind, RuleOperator, RuleSettings, SheetRule, Snapshot, Transaction,
+};
+use std::collections::BTreeMap;
+
+pub use validation::{ValidationResult, enter, validate};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum RuleError {
+    Model(ModelError),
+    Eval(eval::EvalError),
+    Formula(String),
+    InvalidRule,
+    Unsupported,
+    Limit,
+    InvalidInput(Box<ValidationResult>),
+}
+
+impl From<ModelError> for RuleError {
+    fn from(error: ModelError) -> Self {
+        Self::Model(error)
+    }
+}
+
+impl From<eval::EvalError> for RuleError {
+    fn from(error: eval::EvalError) -> Self {
+        match error {
+            eval::EvalError::Limit => Self::Limit,
+            eval::EvalError::Model(e) => Self::Model(e),
+            e => Self::Eval(e),
+        }
+    }
+}
+
+type Result<T> = std::result::Result<T, RuleError>;
+type Edit<T> = std::result::Result<T, ModelError>;
+
+fn includes(range: CellRange, at: CellAddress) -> bool {
+    range.table == at.table
+        && (range.first_row..range.first_row + range.row_count).contains(&at.row)
+        && (range.first_column..range.first_column + range.column_count).contains(&at.column)
+}
+
+fn intersects(a: CellRange, b: CellRange) -> bool {
+    a.table == b.table
+        && a.first_row < b.first_row + b.row_count
+        && b.first_row < a.first_row + a.row_count
+        && a.first_column < b.first_column + b.column_count
+        && b.first_column < a.first_column + a.column_count
+}
+
+fn check(sheet: &eoc_model::Table, current: Option<usize>, rule: &SheetRule) -> Edit<()> {
+    if !rule.range.fits(sheet)
+        || !rule.valid_settings()
+        || matches!(rule.settings, RuleSettings::Preserved)
+    {
+        return Err(ModelError::InvalidRange(rule.range));
+    }
+    for source in &rule.formulas {
+        let parsed = formula::parse(source).map_err(|_| ModelError::InvalidFormula)?;
+        if !source.starts_with('=')
+            || parsed.nodes().iter().any(
+                |expr| matches!(&expr.kind,formula::ExpressionKind::Error(code) if code=="#REF!"),
+            )
+        {
+            return Err(ModelError::InvalidFormula);
+        }
+    }
+    for (index, other) in sheet.annotations().rules.iter().enumerate() {
+        if Some(index) == current || rule.kind != other.kind {
+            continue;
+        }
+        match (&rule.settings, &other.settings) {
+            (RuleSettings::Validation(_), _) if intersects(rule.range, other.range) => {
+                return Err(ModelError::InvalidRange(rule.range));
+            }
+            (RuleSettings::Conditional(a), RuleSettings::Conditional(b))
+                if a.priority == b.priority
+                    && (!rule.shares_condition(other)
+                        || !current.is_some_and(|i| {
+                            sheet.annotations().rules[i].shares_condition(other)
+                        })) =>
+            {
+                return Err(ModelError::InvalidLocation);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Returns the rule index in this transaction's sheet.
+pub fn insert(tx: &mut Transaction<'_>, rule: SheetRule) -> Edit<usize> {
+    if rule.origin.is_some() {
+        return Err(ModelError::InvalidLocation);
+    }
+    let id = rule.range.table;
+    let sheet = table(tx.model(), id)?;
+    check(sheet, None, &rule)?;
+    let mut next = sheet.annotations().clone();
+    let index = next.rules.len();
+    next.rules.push(rule);
+    edit::set_annotations(tx, id, next)?;
+    Ok(index)
+}
+
+pub fn replace(
+    tx: &mut Transaction<'_>,
+    id: ObjectId,
+    index: usize,
+    mut rule: SheetRule,
+) -> Edit<()> {
+    let sheet = table(tx.model(), id)?;
+    let existing = sheet
+        .annotations()
+        .rules
+        .get(index)
+        .ok_or(ModelError::InvalidLocation)?;
+    if rule.range.table != id
+        || existing.kind != rule.kind
+        || matches!(existing.settings, RuleSettings::Preserved)
+        || rule.origin.is_some() && rule.origin != existing.origin
+    {
+        return Err(ModelError::InvalidLocation);
+    }
+    rule.origin = existing.origin;
+    check(sheet, Some(index), &rule)?;
+    let mut next = sheet.annotations().clone();
+    next.rules[index] = rule;
+    edit::set_annotations(tx, id, next)
+}
+
+pub fn remove(tx: &mut Transaction<'_>, id: ObjectId, index: usize) -> Edit<()> {
+    let mut next = table(tx.model(), id)?.annotations().clone();
+    let old = next.rules.get(index).ok_or(ModelError::InvalidLocation)?;
+    if matches!(old.settings, RuleSettings::Preserved) {
+        return Err(ModelError::InvalidLocation);
+    }
+    next.rules.remove(index);
+    edit::set_annotations(tx, id, next)
+}
+
+pub fn relocate(
+    tx: &mut Transaction<'_>,
+    id: ObjectId,
+    index: usize,
+    range: CellRange,
+) -> Edit<()> {
+    let mut rule = table(tx.model(), id)?
+        .annotations()
+        .rules
+        .get(index)
+        .ok_or(ModelError::InvalidLocation)?
+        .clone();
+    let offset = |a: u32, b: u32| i64::from(a) - i64::from(b);
+    for text in &mut rule.formulas {
+        *text = formula::shift(
+            text,
+            offset(range.first_row, rule.range.first_row),
+            offset(range.first_column, rule.range.first_column),
+        )
+        .map_err(|_| ModelError::InvalidFormula)?;
+    }
+    rule.range = range;
+    replace(tx, id, index, rule)
+}
+
+/// One evaluator belongs to one immutable snapshot and calculation context.
+pub struct Evaluator<'a> {
+    snapshot: &'a Snapshot,
+    context: &'a Context,
+    scales: BTreeMap<(ObjectId, usize), style::Scale>,
+}
+
+impl<'a> Evaluator<'a> {
+    pub fn new(snapshot: &'a Snapshot, context: &'a Context) -> Self {
+        Self {
+            snapshot,
+            context,
+            scales: BTreeMap::new(),
+        }
+    }
+}
+
+pub fn style(snapshot: &Snapshot, at: CellAddress, context: &Context) -> Result<ConditionalStyle> {
+    Evaluator::new(snapshot, context).style(at)
+}

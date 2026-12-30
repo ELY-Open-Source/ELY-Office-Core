@@ -115,6 +115,7 @@ impl Change<'_> {
             .push(SheetRule {
                 origin: rule.origin,
                 kind: rule.kind,
+                settings: rule.settings.clone(),
                 range,
                 formulas,
             });

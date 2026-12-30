@@ -336,7 +336,31 @@ impl Change<'_> {
                 }
             }
             for name in model.defined_names() {
-                if let Some(formula) = self.formula(model, &name.formula, name.sheet, name.sheet)? {
+                if crate::organize::is_database(model, name) {
+                    continue;
+                }
+                let mut projected = self.formula(model, &name.formula, name.sheet, name.sheet)?;
+                if let Self::Structure {
+                    sheet,
+                    axis,
+                    at,
+                    count,
+                    op,
+                    ..
+                } = self
+                    && let Some(formula) = crate::structured::project_name(
+                        model,
+                        sheet,
+                        axis,
+                        at,
+                        count,
+                        op,
+                        projected.as_deref().unwrap_or(&name.formula),
+                    )?
+                {
+                    projected = Some(formula);
+                }
+                if let Some(formula) = projected {
                     names.push(DefinedName {
                         formula,
                         ..name.clone()
@@ -345,7 +369,34 @@ impl Change<'_> {
             }
         }
         self.annotations(model, &mut plans)?;
+        if let Self::Structure {
+            sheet,
+            axis,
+            at,
+            count,
+            op,
+            ..
+        } = self
+        {
+            crate::structured::resize(model, &mut plans, sheet, axis, at, count, op)?;
+        }
+        crate::structured::rewrite_templates(model, &mut plans, |owner, source| {
+            self.formula(model, source, Some(owner), Some(owner))
+        })?;
+        if let Self::Structure {
+            sheet,
+            axis,
+            at,
+            count,
+            op,
+            ..
+        } = self
+        {
+            crate::organize::resize_filters(model, &mut plans, sheet, axis, at, count, op)?;
+            crate::pivot::resize(model, &mut plans, sheet, axis, at, count, op)?;
+        }
         for (id, changed) in plans {
+            crate::organize::sync_database(tx, id, &changed)?;
             tx.replace(id, Object::Table(changed))?;
         }
         for name in names {

@@ -71,7 +71,7 @@ fn seconds(text: &str) -> Result<f64> {
     crate::xml::finite_number(text)
 }
 
-fn date(text: &str, system: DateSystem) -> Result<f64> {
+pub(crate) fn date(text: &str, system: DateSystem) -> Result<f64> {
     let (ymd, time) = text
         .split_once('T')
         .map_or((text, None), |(s, t)| (s, Some(t)));
@@ -152,7 +152,7 @@ pub(super) fn value(kind: &str, text: &str, system: DateSystem) -> Result<f64> {
 }
 
 // Keep native date/time values on numeric edits only if the same binary64 value is read back.
-pub(super) fn write(kind: &str, serial: f64, system: DateSystem) -> Result<String> {
+pub(crate) fn write(kind: &str, serial: f64, system: DateSystem) -> Result<String> {
     if !serial.is_finite() {
         return Err(Error::Unrepresentable);
     }

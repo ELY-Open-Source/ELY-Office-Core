@@ -335,11 +335,23 @@ impl Package {
         }
         for &id in after.order() {
             if let eoc_model::Object::Table(table) = after.object(id)? {
-                if !table.annotations().is_empty()
+                if (!table.annotations().is_empty()
+                    || !table.structured_tables().is_empty()
+                    || !table.pivots().is_empty()
+                    || !table.filters().is_empty())
                     && !matches!(
                         self.input,
                         Input::Document(FileFormat::Xlsx(_)) | Input::Template(FileFormat::Xlsx(_))
                     )
+                    && !(matches!(
+                        self.input,
+                        Input::Document(FileFormat::Ods(_)) | Input::Template(FileFormat::Ods(_))
+                    ) && table.structured_tables().is_empty()
+                        && table.annotations().sparklines.is_empty()
+                        && table
+                            .filters()
+                            .iter()
+                            .all(|filter| filter.table_id.is_none()))
                 {
                     return Err(Error::Unrepresentable);
                 }

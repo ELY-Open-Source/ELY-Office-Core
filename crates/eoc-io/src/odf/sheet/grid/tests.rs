@@ -213,7 +213,15 @@ fn source_locks_and_nonrepeatable_extensions_are_never_removed() -> Result<()> {
     let mut writer = styles::Writer::new(&catalog);
     let mut edits = Edits::default();
     assert_eq!(
-        emit::patch(node, &old, &new, BTreeMap::new(), &mut writer, &mut edits),
+        emit::patch(
+            node,
+            &old,
+            &new,
+            BTreeMap::new(),
+            rules::Bindings::default(),
+            &mut writer,
+            &mut edits
+        ),
         Err(Error::Unrepresentable)
     );
     Ok(())

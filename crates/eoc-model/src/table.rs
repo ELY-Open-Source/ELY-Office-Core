@@ -1,8 +1,11 @@
 mod annotations;
 mod document;
+mod filters;
 mod grid;
 mod name;
+mod pivot;
 mod structure;
+mod structured;
 mod values;
 mod widths;
 
@@ -14,8 +17,11 @@ use values::{Cells, Data};
 use crate::StyleId;
 pub use annotations::*;
 pub use document::*;
+pub use filters::*;
 pub use grid::*;
 pub use name::valid_sheet_name;
+pub use pivot::*;
+pub use structured::*;
 pub use values::{CellKind, CellValue};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -87,6 +93,9 @@ pub struct Table {
     pub(crate) cells: Cells,
     grid: Option<Arc<WorksheetGrid>>,
     annotations: Option<Arc<SheetAnnotations>>,
+    filters: Option<Arc<[AutoFilter]>>,
+    structured: Option<Arc<Vec<StructuredTable>>>,
+    pivots: Option<Arc<[PivotTable]>>,
     pub(crate) merged: OrdSet<(u32, u32)>,
     layout: Option<Arc<TableLayout>>,
 }
@@ -102,9 +111,20 @@ impl Table {
             cells: Cells::default(),
             grid: None,
             annotations: None,
+            filters: None,
+            structured: None,
+            pivots: None,
             merged: OrdSet::new(),
             layout: None,
         })
+    }
+
+    pub(crate) fn same_sheet_settings(&self, other: &Table) -> bool {
+        self.grid == other.grid
+            && self.annotations == other.annotations
+            && self.filters == other.filters
+            && self.pivots == other.pivots
+            && self.structured == other.structured
     }
 
     pub fn rows(&self) -> u32 {

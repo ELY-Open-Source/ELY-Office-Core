@@ -21,15 +21,24 @@ fn tracks<'a>(
     remaining: &mut usize,
 ) -> Result<Tracks<'a>> {
     let mut values = GridTracks::default();
+    let mut filtered = Vec::new();
     let mut defaults = Vec::new();
     let mut groups = BTreeMap::<usize, (Range<u32>, bool)>::new();
     let mut next = 0;
     values.set_default_size(default.or(catalog.size(spec.family, None)?))?;
     for node in axis(sheet, spec.family, spec.groups) {
         let span = extent(node, spec.repeat, &mut next, spec.limit)?;
-        if node.attribute((TABLE, "visibility")) == Some("collapse") {
-            charge(remaining)?;
-            values.set_hidden(span.clone(), true)?;
+        match node.attribute((TABLE, "visibility")) {
+            Some("collapse") => {
+                charge(remaining)?;
+                values.set_hidden(span.clone(), true)?;
+            }
+            Some("filter") => {
+                charge(remaining)?;
+                filtered.push(span.clone());
+            }
+            Some("visible") | None => {}
+            _ => return Err(Error::InvalidXml),
         }
         if let Some(name) = node.attribute((TABLE, "style-name"))
             && let Some(size) = catalog.size(spec.family, Some(name))?
@@ -71,6 +80,7 @@ fn tracks<'a>(
         charge(remaining)?;
         values.set_group(span, Some(collapsed))?;
     }
+    values.set_filtered(filtered)?;
     Ok(Tracks { values, defaults })
 }
 

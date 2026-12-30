@@ -31,6 +31,7 @@ pub(crate) const SVG: &str = "urn:oasis:names:tc:opendocument:xmlns:svg-compatib
 pub(crate) const MANIFEST: &str = "urn:oasis:names:tc:opendocument:xmlns:manifest:1.0";
 pub(crate) const STYLE: &str = "urn:oasis:names:tc:opendocument:xmlns:style:1.0";
 pub(crate) const XLINK: &str = "http://www.w3.org/1999/xlink";
+const CALCEXT: &str = "urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0";
 const LOEXT: &str = "urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0";
 pub(crate) const INDEX: &str = "META-INF/manifest.xml";
 pub(crate) const CONTENT: &str = "content.xml";
@@ -109,6 +110,40 @@ pub(crate) fn manifest_entry<'a, 's>(root: Node<'a, 's>, path: &str) -> Result<N
     optional_entry(root, path)?.ok_or(Error::InvalidPackage)
 }
 
+fn read_rgb(raw: &str) -> Result<[u8; 3]> {
+    let code = raw.strip_prefix('#').ok_or(Error::Unsupported)?;
+    if code.len() != 6 || !code.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err(Error::Unsupported);
+    }
+    let [_, r, g, b] = u32::from_str_radix(code, 16)
+        .map_err(|_| Error::Unsupported)?
+        .to_be_bytes();
+    Ok([r, g, b])
+}
+
+fn write_rgb([r, g, b]: [u8; 3]) -> String {
+    format!("#{r:02X}{g:02X}{b:02X}")
+}
+
+fn add_styles(out: &mut Parts, styles: String) -> Result<()> {
+    if out.contains(STYLES) {
+        return out.set(STYLES, styles);
+    }
+    let original = out.text(INDEX)?;
+    let manifest = parse(original)?;
+    let root = manifest.root_element();
+    if optional_entry(root, STYLES)?.is_some() {
+        return Err(Error::Unrepresentable);
+    }
+    let mut edits = Edits::default();
+    edits.append(root, format!(
+        r#"<manifest:file-entry xmlns:manifest="{MANIFEST}" manifest:full-path="styles.xml" manifest:media-type="text/xml"/>"#
+    ))?;
+    let updated = edits.apply(original)?;
+    out.set(INDEX, updated)?;
+    out.add(STYLES, styles)
+}
+
 fn optional_entry<'a, 's>(root: Node<'a, 's>, path: &str) -> Result<Option<Node<'a, 's>>> {
     let mut entries = root.children().filter(|n| {
         n.has_tag_name((MANIFEST, "file-entry"))
@@ -142,7 +177,7 @@ fn extension<'a, 's>(root: Node<'a, 's>) -> Option<&'a Namespace<'s>> {
     root.descendants()
         .filter(Node::is_element)
         .flat_map(|n| n.namespaces())
-        .find(|ns| ns.uri() == LOEXT)
+        .find(|ns| matches!(ns.uri(), LOEXT | CALCEXT))
 }
 
 pub(crate) fn styles<'a>(parts: &'a Parts, version: &str) -> Result<Document<'a>> {
@@ -468,6 +503,8 @@ pub(super) fn read_range(
             let fonts = text::Fonts::new(root, styles);
             let mut display = crate::conversion::sheets::table_styles(root, styles)?;
             let grid = sheet::grid::Reader::new(root, styles, parts)?;
+            let rules = sheet::rules::Reader::new(body, &grid)?;
+            let mut loaded = Vec::new();
             if range.start == 0 {
                 sheet::book::read_names(model, body, None)?;
             }
@@ -483,7 +520,13 @@ pub(super) fn read_range(
                     sheet::protection(node)?,
                 )?;
                 sheet::book::read_names(model, node, Some(id))?;
+                loaded.push(id);
             }
+            for (node, &id) in units(body, app).skip(range.start).zip(&loaded) {
+                rules.read(node, model, id, remaining)?;
+            }
+            sheet::filters::read(body, model, &loaded, remaining)?;
+            sheet::pivot::read(body, model, &loaded, remaining)?;
         }
         DocumentApp::Show => slides::read(body, styles, range, model, remaining, parts)?,
     }
@@ -550,25 +593,7 @@ pub(super) fn write(
         DocumentApp::Show => slides::write(body, before, after, &mut edits)?,
     }
     let root = tree.root_element();
-    let mut content = edits.apply(original)?;
-    if let Some(local) = extension(root)
-        && root.lookup_namespace_uri(local.name()) != Some(LOEXT)
-        && extension(parse(&content)?.root_element()).is_none()
-    {
-        let mut prefix = local.name().unwrap_or("loext").to_owned();
-        let mut index = 0;
-        while root.lookup_namespace_uri(Some(&prefix)).is_some() {
-            index += 1;
-            prefix = format!("loext{index}");
-        }
-        let at = root
-            .attribute_node((OFFICE, "version"))
-            .ok_or(Error::InvalidPackage)?
-            .range()
-            .start;
-        content.insert_str(at, &format!(r#"xmlns:{prefix}="{LOEXT}" "#));
-    }
-    out.set(CONTENT, content)?;
+    out.set(CONTENT, preserve_extension(root, edits.apply(original)?)?)?;
     let mut doc_units = None;
     if let Some(doc) = written {
         verify::pictures(parts, out, app, &doc.changes)?;
@@ -581,6 +606,8 @@ pub(super) fn write(
     if app == DocumentApp::Table {
         sheet::book::finish(before, after, out)?;
         sheet::grid::write(before, after, out)?;
+        sheet::filters::write(before, after, out)?;
+        sheet::pivot::write(before, after, out)?;
     }
     if app == DocumentApp::Doc {
         word::write_properties(
@@ -592,4 +619,32 @@ pub(super) fn write(
         )?;
     }
     Ok(())
+}
+
+fn preserve_extension(root: Node<'_, '_>, mut content: String) -> Result<String> {
+    let Some(local) = extension(root) else {
+        return Ok(content);
+    };
+    if root.lookup_namespace_uri(local.name()) == Some(local.uri()) {
+        return Ok(content);
+    }
+    let xml = parse(&content)?;
+    let saved = xml.root_element();
+    if extension(saved).is_none() {
+        let uri = local.uri();
+        let family = if uri == CALCEXT { "calcext" } else { "loext" };
+        let mut prefix = local.name().unwrap_or(family).to_owned();
+        let mut index = 0;
+        while saved.lookup_namespace_uri(Some(&prefix)).is_some() {
+            index += 1;
+            prefix = format!("{family}{index}");
+        }
+        let at = saved
+            .attribute_node((OFFICE, "version"))
+            .ok_or(Error::InvalidPackage)?
+            .range()
+            .start;
+        content.insert_str(at, &format!(r#"xmlns:{prefix}="{uri}" "#));
+    }
+    Ok(content)
 }

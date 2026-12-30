@@ -349,6 +349,8 @@ impl Model {
         }
         if let Object::Table(table) = object {
             table.check_annotations(self, id)?;
+            table.check_pivots(self, id)?;
+            table.check_structured(self, id)?;
             if let Some(grid) = table.grid() {
                 grid.validate(table.rows(), table.columns())
                     .map_err(|_| ModelError::InvalidLocation)?;
@@ -381,7 +383,7 @@ impl Model {
             if let Object::Table(old) = self.object(id)?
                 && !matches!(object, Object::Table(new) if new.rows() == old.rows() && new.columns() == old.columns())
             {
-                self.check_spark_sources(id, Some(object))?;
+                self.check_sheet_sources(id, Some(object))?;
             }
             for source in self.dependents(id)? {
                 if self
@@ -452,6 +454,11 @@ impl Model {
         }
         review::check_structure(&entry)?;
         self.comments.check_object(id, None)?;
+        if let Object::Table(table) = entry.object.as_ref()
+            && (!table.pivots().is_empty() || !table.structured_tables().is_empty())
+        {
+            return Err(ModelError::InvalidLocation);
+        }
         let copy = ObjectId(allocate(&NEXT_ID)?);
         if let Object::Table(table) = entry.object.as_ref()
             && !table.annotations().is_empty()
@@ -637,7 +644,7 @@ impl Model {
 
     pub fn remove(&mut self, id: ObjectId) -> Result<Object, ModelError> {
         if matches!(self.object(id)?, Object::Table(_)) {
-            self.check_spark_sources(id, None)?;
+            self.check_sheet_sources(id, None)?;
         }
         if let Some(source) = self.dependents(id)?.next() {
             return Err(ModelError::ObjectInUse { target: id, source });

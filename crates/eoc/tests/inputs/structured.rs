@@ -1,0 +1,643 @@
+use super::*;
+use eoc::model::{
+    CalculatedValue, CellAddress, CellRange, CellValue, Document, StructuredTable, TableTotal,
+    TotalFunction,
+};
+use eoc::table::{
+    calculation::{Calculator, Command},
+    edit::{self, Axis, Resize},
+    eval::Context,
+    structured as tables, workbook,
+};
+
+const TABLE_PART: &str = "xl/tables/table1.xml";
+const SHEET_PART: &str = "xl/worksheets/sheet1.xml";
+const SHEET_RELS: &str = "xl/worksheets/_rels/sheet1.xml.rels";
+const COLUMN_FORMULA: &str = "=[[#This Row],[Qty]]*[[#This Row],[Price]]";
+
+fn at(table: ObjectId, row: u32, column: u32) -> CellAddress {
+    CellAddress { table, row, column }
+}
+
+fn recalculate(doc: &Document, state: &Snapshot) -> Snapshot {
+    let report = Calculator::default()
+        .calculate(
+            doc,
+            state.version(),
+            Command::Full,
+            Context {
+                now: 45_123.75,
+                seed: 31,
+                cell_limit: 512,
+            },
+        )
+        .unwrap();
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    assert!(report.cycles.is_empty());
+    report.snapshot
+}
+
+pub(super) fn sample(class: Conformance) -> Result<(Vec<u8>, StructuredTable)> {
+    let mut session = Session::default();
+    let id = session.create(Xlsx(class))?;
+    let doc = session.document(id)?;
+    let initial = doc.snapshot()?;
+    let sheet = initial.model().order()[0];
+    let edited = doc.edit(initial.version(), |tx| {
+        let range = CellRange {
+            table: sheet,
+            first_row: 1,
+            first_column: 1,
+            row_count: 3,
+            column_count: 3,
+        };
+        for (i, name) in ["Qty", "Price", "Amount"].into_iter().enumerate() {
+            edit::set_value(tx, at(sheet, 1, 1 + i as u32), CellValue::Text(name.into()))?;
+        }
+        for (row, qty, price) in [(2, 2., 5.), (3, 3., 7.)] {
+            edit::set_value(tx, at(sheet, row, 1), CellValue::Number(qty))?;
+            edit::set_value(tx, at(sheet, row, 2), CellValue::Number(price))?;
+        }
+        let table = tables::create(tx, range, "Sales")?;
+        tables::set_calculated(tx, sheet, table, 3, Some(COLUMN_FORMULA.into()))?;
+        tables::set_total(tx, sheet, table, 1, TableTotal::Label("Qty".into()))?;
+        tables::set_total(
+            tx,
+            sheet,
+            table,
+            2,
+            TableTotal::Formula("=AVERAGE([Price])".into()),
+        )?;
+        tables::set_total(
+            tx,
+            sheet,
+            table,
+            3,
+            TableTotal::Function(TotalFunction::Sum),
+        )?;
+        edit::set_value(
+            tx,
+            at(sheet, 0, 7),
+            CellValue::Formula("=SUM(Sales[Amount])".into()),
+        )
+    })?;
+    let snapshot = recalculate(doc, &edited);
+    let table = snapshot
+        .model()
+        .structured_table("Sales")
+        .unwrap()
+        .1
+        .clone();
+    assert_eq!(
+        snapshot.confirmed_result(at(sheet, 4, 3)),
+        Some(&CalculatedValue::Number(31.))
+    );
+    Ok((session.encode(&snapshot, SaveTarget::NewFile)?, table))
+}
+
+pub(super) fn check_package(
+    bytes: &[u8],
+    class: Conformance,
+    expected: &StructuredTable,
+) -> Result<()> {
+    let (ns, rel) = match class {
+        Strict => (
+            "http://purl.oclc.org/ooxml/spreadsheetml/main",
+            "http://purl.oclc.org/ooxml/officeDocument/relationships",
+        ),
+        Transitional => (
+            "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+        ),
+    };
+    let worksheet = part(bytes, SHEET_PART)?;
+    let tree = roxmltree::Document::parse(&worksheet).unwrap();
+    let list = tree
+        .descendants()
+        .find(|n| n.has_tag_name((ns, "tableParts")))
+        .unwrap();
+    assert_eq!(list.attribute("count"), Some("1"));
+    let link = list
+        .children()
+        .find(|n| n.has_tag_name((ns, "tablePart")))
+        .unwrap();
+    let rid = link.attribute((rel, "id")).unwrap();
+    let links = part(bytes, SHEET_RELS)?;
+    let links = roxmltree::Document::parse(&links).unwrap();
+    let entry = links
+        .descendants()
+        .find(|n| n.attribute("Id") == Some(rid))
+        .unwrap();
+    assert_eq!(
+        entry.attribute("Type"),
+        Some(format!("{rel}/table").as_str())
+    );
+    assert_eq!(entry.attribute("Target"), Some("/xl/tables/table1.xml"));
+    let types = part(bytes, "[Content_Types].xml")?;
+    let types = roxmltree::Document::parse(&types).unwrap();
+    let override_node = types
+        .descendants()
+        .find(|n| n.attribute("PartName") == Some("/xl/tables/table1.xml"))
+        .unwrap();
+    assert_eq!(
+        override_node.attribute("ContentType"),
+        Some("application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml")
+    );
+    let source = part(bytes, TABLE_PART)?;
+    let table = roxmltree::Document::parse(&source).unwrap();
+    let root = table.root_element();
+    assert!(root.has_tag_name((ns, "table")));
+    assert_eq!(root.attribute("id"), Some(expected.id.to_string().as_str()));
+    assert_eq!(root.attribute("ref"), Some("B2:D5"));
+    assert_eq!(root.attribute("totalsRowCount"), Some("1"));
+    let filter = root
+        .children()
+        .find(|n| n.has_tag_name((ns, "autoFilter")))
+        .unwrap();
+    assert_eq!(filter.attribute("ref"), Some("B2:D4"));
+    let columns = root
+        .descendants()
+        .filter(|n| n.has_tag_name((ns, "tableColumn")))
+        .collect::<Vec<_>>();
+    assert_eq!(columns.len(), 3);
+    assert_eq!(columns[0].attribute("totalsRowLabel"), Some("Qty"));
+    assert_eq!(columns[1].attribute("totalsRowFunction"), Some("custom"));
+    assert_eq!(
+        columns[1]
+            .children()
+            .find(|n| n.has_tag_name((ns, "totalsRowFormula")))
+            .unwrap()
+            .text(),
+        Some("AVERAGE([Price])")
+    );
+    assert_eq!(columns[2].attribute("totalsRowFunction"), Some("sum"));
+    assert_eq!(
+        columns[2]
+            .children()
+            .find(|n| n.has_tag_name((ns, "calculatedColumnFormula")))
+            .unwrap()
+            .text(),
+        Some(&COLUMN_FORMULA[1..])
+    );
+    Ok(())
+}
+
+#[test]
+fn native_tables_share_the_cells_and_rebuild_their_totals_after_expansion_and_undo() -> Result<()> {
+    for class in [Strict, Transitional] {
+        let (bytes, expected) = sample(class)?;
+        check_package(&bytes, class, &expected)?;
+        let mut session = Session::default();
+        let id = session.open_bytes(&bytes)?;
+        let doc = session.document(id)?;
+        let old = doc.snapshot()?;
+        let (sheet, loaded) = old.model().structured_table("Sales").unwrap();
+        assert_eq!(loaded, &expected);
+        assert_eq!(
+            old.model().formula_cache(at(sheet, 4, 3)),
+            Some(&CalculatedValue::Number(31.))
+        );
+        assert_eq!(
+            old.model().formula_cache(at(sheet, 4, 2)),
+            Some(&CalculatedValue::Number(6.))
+        );
+        assert!(old.confirmed_result(at(sheet, 4, 3)).is_none());
+        let updated = doc.edit(old.version(), |tx| {
+            tables::set_totals(tx, sheet, expected.id, false)?;
+            edit::set_value(tx, at(sheet, 4, 1), CellValue::Number(4.))?;
+            edit::set_value(tx, at(sheet, 4, 2), CellValue::Number(9.))?;
+            tables::set_totals(tx, sheet, expected.id, true)?;
+            tables::rename(tx, sheet, expected.id, "SalesNew")
+        })?;
+        let ready = recalculate(doc, &updated);
+        for cell in [at(sheet, 5, 3), at(sheet, 0, 7)] {
+            assert_eq!(
+                ready.confirmed_result(cell),
+                Some(&CalculatedValue::Number(67.))
+            );
+        }
+        let undo = doc.undo(ready.version())?;
+        assert_eq!(undo.model().structured_table("Sales").unwrap().1, &expected);
+        let restored = session.encode(&undo, SaveTarget::NewFile)?;
+        assert_eq!(part(&restored, TABLE_PART)?, part(&bytes, TABLE_PART)?);
+        let redo = doc.redo(undo.version())?;
+        let saved = session.encode(&recalculate(doc, &redo), SaveTarget::NewFile)?;
+        session.close(id)?;
+        let id = session.open_bytes(&saved)?;
+        let reopened = session.document(id)?.snapshot()?;
+        let (sheet, t) = reopened.model().structured_table("SalesNew").unwrap();
+        assert_eq!(t.id, expected.id);
+        assert_eq!(t.rows, 1..6);
+        assert_eq!(t.columns, expected.columns);
+        let grid = workbook::table(reopened.model(), sheet)?;
+        assert_eq!(grid.formula(4, 3), Some(COLUMN_FORMULA));
+        assert_eq!(grid.formula(5, 3), Some("=SUBTOTAL(109,[Amount])"));
+        assert_eq!(grid.formula(0, 7), Some("=SUM(SalesNew[Amount])"));
+        assert_eq!(
+            reopened.model().formula_cache(at(sheet, 5, 3)),
+            Some(&CalculatedValue::Number(67.))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn table_and_column_extensions_are_bound_to_their_original_ids_when_a_column_is_inserted()
+-> Result<()> {
+    const EXTRA: &str =
+        r#"<extLst><ext uri="urn:eoc:17"><t:v xmlns:t="urn:eoc" i="9"/></ext></extLst>"#;
+    const STYLE: &str =
+        r#"<tableStyleInfo name="TableStyleMedium2" showFirstColumn="1" showRowStripes="1"/>"#;
+    for class in [Strict, Transitional] {
+        let (bytes, expected) = sample(class)?;
+        let custom = part(&bytes, TABLE_PART)?
+            .replacen("<table ", r#"<table xmlns:t="urn:eoc" t:k="11" "#, 1)
+            .replace(r#"name="Price""#, r#"name="Price" t:k="12""#)
+            .replace(
+                "</totalsRowFormula>",
+                &format!("</totalsRowFormula>{EXTRA}"),
+            )
+            .replace("</table>", &format!("{STYLE}{EXTRA}</table>"));
+        let original = with_parts(&bytes, &[(TABLE_PART, custom.as_bytes())])?;
+        let mut session = Session::default();
+        let id = session.open_bytes(&original)?;
+        let doc = session.document(id)?;
+        let loaded = doc.snapshot()?;
+        let (sheet, t) = loaded.model().structured_table("Sales").unwrap();
+        assert_eq!(t.id, expected.id);
+        assert!(t.appearance.as_ref().unwrap().show_first_column);
+        let values = doc.edit(loaded.version(), |tx| {
+            edit::set_value(tx, at(sheet, 2, 1), CellValue::Number(3.))
+        })?;
+        let bytes = session.encode(&values, SaveTarget::NewFile)?;
+        assert_eq!(part(&bytes, TABLE_PART)?, custom);
+        let changed = doc.edit(values.version(), |tx| {
+            edit::resize(tx, sheet, Axis::Columns, 2, 1, Resize::Insert)?;
+            tables::rename_column(tx, sheet, t.id, 2, "Price & Qty")?;
+            tables::set_calculated(tx, sheet, t.id, 4, Some("=[@Qty]+1".into()))
+        })?;
+        let ready = recalculate(doc, &changed);
+        assert_eq!(
+            ready.confirmed_result(at(sheet, 4, 4)),
+            Some(&CalculatedValue::Number(36.))
+        );
+        let bytes = session.encode(&ready, SaveTarget::NewFile)?;
+        let updated = part(&bytes, TABLE_PART)?;
+        assert_eq!(updated.matches(EXTRA).count(), 2);
+        assert!(updated.contains(STYLE));
+        let tree = roxmltree::Document::parse(&updated).unwrap();
+        let root = tree.root_element();
+        assert_eq!(root.attribute(("urn:eoc", "k")), Some("11"));
+        assert_eq!(root.attribute("ref"), Some("B2:E5"));
+        let column = root
+            .descendants()
+            .find(|n| n.has_tag_name("tableColumn") && n.attribute("id") == Some("2"))
+            .unwrap();
+        assert_eq!(column.attribute(("urn:eoc", "k")), Some("12"));
+        assert_eq!(column.attribute("name"), Some("Price & Qty"));
+        assert!(column.children().any(|n| n.has_tag_name("extLst")));
+        session.close(id)?;
+        let id = session.open_bytes(&bytes)?;
+        let doc = session.document(id)?;
+        let reopened = doc.snapshot()?;
+        let (sheet, table) = reopened.model().structured_table("Sales").unwrap();
+        assert_eq!(
+            table.columns.iter().map(|c| c.id).collect::<Vec<_>>(),
+            [1, 4, 2, 3]
+        );
+        assert_eq!(table.appearance, t.appearance);
+        assert_eq!(
+            table.columns[2].total,
+            TableTotal::Formula("=AVERAGE([Price & Qty])".into())
+        );
+        let deleted = doc.edit(reopened.version(), |tx| tables::remove(tx, sheet, table.id))?;
+        assert!(matches!(
+            session.encode(&deleted, SaveTarget::NewFile),
+            Err(Error::Unrepresentable)
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn converting_to_a_plain_range_detaches_the_relationship_without_losing_data_or_formulas()
+-> Result<()> {
+    for class in [Strict, Transitional] {
+        let (bytes, expected) = sample(class)?;
+        let mut session = Session::default();
+        let id = session.open_bytes(&bytes)?;
+        let doc = session.document(id)?;
+        let state = doc.snapshot()?;
+        let sheet = state.model().order()[0];
+        let next = doc.edit(state.version(), |tx| tables::remove(tx, sheet, expected.id))?;
+        let output = session.encode(&recalculate(doc, &next), SaveTarget::NewFile)?;
+        assert!(!part(&output, SHEET_PART)?.contains("tableParts"));
+        assert!(!part(&output, "[Content_Types].xml")?.contains(TABLE_PART));
+        let files = ZipArchive::new(Cursor::new(&output))?;
+        assert!(!files.file_names().any(|s| s.unwrap() == TABLE_PART));
+        if files.file_names().any(|s| s.unwrap() == SHEET_RELS) {
+            assert!(!part(&output, SHEET_RELS)?.contains("/table\""));
+        }
+        let (_, doc) = Package::open(&output)?;
+        let snapshot = doc.snapshot()?;
+        let sheet = snapshot.model().order()[0];
+        let grid = workbook::table(snapshot.model(), sheet)?;
+        assert!(grid.structured_tables().is_empty());
+        assert_eq!(grid.value(3, 2), CellValue::Number(7.));
+        assert_eq!(grid.formula(2, 3), Some("=$B$3*$C$3"));
+        assert_eq!(grid.formula(4, 3), Some("=SUBTOTAL(109,$D$3:$D$4)"));
+        assert_eq!(
+            snapshot.model().formula_cache(at(sheet, 4, 3)),
+            Some(&CalculatedValue::Number(31.))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn invalid_table_part_references_and_inconsistent_definitions_cannot_become_editable() -> Result<()>
+{
+    for class in [Strict, Transitional] {
+        let (bytes, _) = sample(class)?;
+        let source = part(&bytes, TABLE_PART)?;
+        let worksheet = part(&bytes, SHEET_PART)?;
+        for (path, bad) in [
+            (TABLE_PART, source.replace(r#"count="3""#, r#"count="2""#)),
+            (
+                TABLE_PART,
+                source.replace(r#"id="2" name="Price""#, r#"id="1" name="Price""#),
+            ),
+            (
+                TABLE_PART,
+                source.replace(r#"name="Price""#, r#"name="Qty""#),
+            ),
+            (
+                TABLE_PART,
+                source.replace(r#"ref="B2:D4""#, r#"ref="B2:D5""#),
+            ),
+            (
+                TABLE_PART,
+                source.replace(
+                    "<calculatedColumnFormula ",
+                    r#"<calculatedColumnFormula array="1" "#,
+                ),
+            ),
+            (
+                SHEET_PART,
+                worksheet.replacen(r#"r:id="rId"#, r#"r:id="rId0"#, 1),
+            ),
+        ] {
+            assert_ne!(bad, part(&bytes, path)?);
+            let invalid = with_parts(&bytes, &[(path, bad.as_bytes())])?;
+            assert!(Package::open(&invalid).is_err());
+        }
+    }
+    Ok(())
+}
+
+fn region(first: CellAddress, row_count: u32, column_count: u32) -> CellRange {
+    CellRange {
+        table: first.table,
+        first_row: first.row,
+        first_column: first.column,
+        row_count,
+        column_count,
+    }
+}
+
+fn verify_exceptions(snapshot: &Snapshot, expected: &StructuredTable) -> Result<()> {
+    let (sheet, t) = snapshot.model().structured_table("Sales").unwrap();
+    assert_eq!(t.id, expected.id);
+    assert_eq!(t.columns, expected.columns);
+    assert!(!t.totals);
+    assert_eq!(t.rows, 1..6);
+    let grid = workbook::table(snapshot.model(), sheet)?;
+    assert_eq!(grid.formula(2, 3), Some(COLUMN_FORMULA));
+    assert_eq!(grid.value(3, 3), CellValue::Number(42.));
+    assert_eq!(grid.formula(4, 3), Some("=B5*C5"));
+    assert_eq!(grid.number_format(4, 3), Some("0.00"));
+    assert_eq!(grid.value(5, 1), CellValue::Text("7".into()));
+    assert_eq!(grid.value(5, 2), CellValue::Text("8".into()));
+    assert_eq!(grid.formula(5, 3), Some(COLUMN_FORMULA));
+    assert_eq!(grid.value(6, 3), CellValue::Blank);
+    assert_eq!(grid.formula(3, 11), Some("=J4+K4"));
+    assert_eq!(grid.value(3, 12), CellValue::Text("7,8".into()));
+    Ok(())
+}
+
+#[test]
+fn batch_paste_split_deduplicate_and_replace_preserve_calculated_column_exceptions() -> Result<()> {
+    use eoc::table::organize::{
+        Find, Paste, PasteOptions, SearchIn, SplitOptions, paste_special, remove_duplicates,
+        replace_all, split_columns,
+    };
+    for class in [Strict, Transitional] {
+        let (bytes, expected) = sample(class)?;
+        let mut session = Session::default();
+        let id = session.open_bytes(&bytes)?;
+        let doc = session.document(id)?;
+        let opened = doc.snapshot()?;
+        let sheet = opened.model().order()[0];
+        let source = doc.edit(opened.version(), |tx| {
+            tables::set_totals(tx, sheet, expected.id, false)?;
+            for (row, q, p) in [(2, 2., 5.), (3, 4., 9.)] {
+                edit::set_value(tx, at(sheet, row, 9), CellValue::Number(q))?;
+                edit::set_value(tx, at(sheet, row, 10), CellValue::Number(p))?;
+            }
+            edit::set_value(tx, at(sheet, 3, 11), CellValue::Formula("=J4+K4".into()))?;
+            edit::set_number_format(tx, at(sheet, 3, 11), Some("0.00".into()))?;
+            edit::set_value(tx, at(sheet, 2, 12), CellValue::Formula("=6*7".into()))?;
+            edit::set_value(tx, at(sheet, 3, 12), CellValue::Text("7,8".into()))
+        })?;
+        let calculated = recalculate(doc, &source);
+        let values = PasteOptions {
+            paste: Paste::Values,
+            transpose: false,
+            skip_blanks: true,
+        };
+        let exception = paste_special(
+            doc,
+            &calculated,
+            region(at(sheet, 2, 12), 1, 1),
+            at(sheet, 3, 3),
+            values,
+            1,
+        )?;
+        let options = PasteOptions {
+            paste: Paste::FormulasAndNumberFormats,
+            ..values
+        };
+        let expanded = paste_special(
+            doc,
+            &exception,
+            region(at(sheet, 2, 9), 2, 3),
+            at(sheet, 4, 1),
+            options,
+            6,
+        )?;
+        assert_eq!(
+            expanded.model().structured_table("Sales").unwrap().1.rows,
+            1..6
+        );
+        let grid = workbook::table(expanded.model(), sheet)?;
+        assert_eq!(grid.formula(4, 3), Some(COLUMN_FORMULA));
+        assert_eq!(grid.formula(5, 3), Some("=B6+C6"));
+        assert_eq!(grid.number_format(5, 3), Some("0.00"));
+        let undo = doc.undo(expanded.version())?;
+        assert_eq!(
+            workbook::table(undo.model(), sheet)?,
+            workbook::table(exception.model(), sheet)?
+        );
+        let redo = doc.redo(undo.version())?;
+        let delimiter = SplitOptions {
+            delimiter: ',',
+            quote: Some('"'),
+            overwrite: false,
+        };
+        let split = split_columns(
+            doc,
+            &redo,
+            region(at(sheet, 3, 12), 1, 1),
+            at(sheet, 6, 1),
+            delimiter,
+            2,
+        )?;
+        let t = split.model().structured_table("Sales").unwrap().1;
+        assert_eq!(t.rows, 1..7);
+        assert_eq!(t.columns, expected.columns);
+        assert_eq!(
+            workbook::table(split.model(), sheet)?.formula(6, 3),
+            Some(COLUMN_FORMULA)
+        );
+        let (distinct, n) = remove_duplicates(doc, &split, t.range(sheet), &[1, 2], true, 18)?;
+        assert_eq!(n, 1);
+        assert_eq!(
+            distinct.model().structured_table("Sales").unwrap().1.rows,
+            1..6
+        );
+        assert_eq!(
+            workbook::table(distinct.model(), sheet)?.formula(4, 3),
+            Some("=B5+C5")
+        );
+        let undo = doc.undo(distinct.version())?;
+        assert_eq!(
+            workbook::table(undo.model(), sheet)?,
+            workbook::table(split.model(), sheet)?
+        );
+        let redo = doc.redo(undo.version())?;
+        let query = Find {
+            text: "+",
+            search_in: SearchIn::Formulas,
+            whole_cell: false,
+            case_sensitive: true,
+        };
+        let (replaced, count) =
+            replace_all(doc, &redo, region(at(sheet, 2, 3), 4, 1), query, "*", 1)?;
+        assert_eq!(count, 1);
+        let ready = recalculate(doc, &replaced);
+        verify_exceptions(&ready, &expected)?;
+        assert_eq!(
+            ready.confirmed_result(at(sheet, 0, 7)),
+            Some(&CalculatedValue::Number(144.))
+        );
+        let output = session.encode(&ready, SaveTarget::NewFile)?;
+        session.close(id)?;
+        let id = session.open_bytes(&output)?;
+        let doc = session.document(id)?;
+        let reopened = doc.snapshot()?;
+        verify_exceptions(&reopened, &expected)?;
+        let sheet = reopened.model().order()[0];
+        assert_eq!(
+            reopened.model().formula_cache(at(sheet, 0, 7)),
+            Some(&CalculatedValue::Number(144.))
+        );
+        assert_eq!(
+            recalculate(doc, &reopened).confirmed_result(at(sheet, 0, 7)),
+            Some(&CalculatedValue::Number(144.))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn one_split_adds_two_adjacent_columns_and_another_updates_two_distinct_total_definitions()
+-> Result<()> {
+    use eoc::table::organize::{SplitOptions, split_columns};
+    for class in [Strict, Transitional] {
+        let (bytes, expected) = sample(class)?;
+        let mut session = Session::default();
+        let id = session.open_bytes(&bytes)?;
+        let doc = session.document(id)?;
+        let loaded = doc.snapshot()?;
+        let sheet = loaded.model().order()[0];
+        let input = at(sheet, 7, 8);
+        let first = doc.edit(loaded.version(), |tx| {
+            edit::set_value(tx, input, CellValue::Text("Key,Net".into()))
+        })?;
+        let options = SplitOptions {
+            delimiter: ',',
+            quote: None,
+            overwrite: false,
+        };
+        let added = split_columns(
+            doc,
+            &first,
+            region(input, 1, 1),
+            at(sheet, 1, 4),
+            options,
+            2,
+        )?;
+        let t = added.model().structured_table("Sales").unwrap().1;
+        assert_eq!(t.column_range(), 1..6);
+        assert_eq!(&t.columns[..3], &expected.columns);
+        assert_eq!(t.columns[3].name, "Key");
+        assert_eq!(t.columns[4].name, "Net");
+        assert!(
+            split_columns(
+                doc,
+                &added,
+                region(input, 1, 1),
+                at(sheet, 4, 0),
+                options,
+                2
+            )
+            .is_err()
+        );
+        assert_eq!(doc.snapshot()?.version(), added.version());
+        assert_eq!(
+            workbook::table(doc.snapshot()?.model(), sheet)?.value(4, 0),
+            CellValue::Blank
+        );
+        let totals = split_columns(
+            doc,
+            &added,
+            region(input, 1, 1),
+            at(sheet, 4, 1),
+            SplitOptions {
+                overwrite: true,
+                ..options
+            },
+            2,
+        )?;
+        let next = doc.edit(totals.version(), |tx| {
+            tables::set_totals(tx, sheet, expected.id, false)?;
+            tables::set_totals(tx, sheet, expected.id, true)
+        })?;
+        let output = session.encode(&recalculate(doc, &next), SaveTarget::NewFile)?;
+        let (_, opened) = Package::open(&output)?;
+        let reopened = opened.snapshot()?;
+        let (sheet, t) = reopened.model().structured_table("Sales").unwrap();
+        assert_eq!(t.column_range(), 1..6);
+        assert_eq!(t.columns[0].total, TableTotal::Label("Key".into()));
+        assert_eq!(t.columns[1].total, TableTotal::Label("Net".into()));
+        assert_eq!(t.columns[2], expected.columns[2]);
+        let grid = workbook::table(reopened.model(), sheet)?;
+        assert_eq!(grid.value(4, 1), CellValue::Text("Key".into()));
+        assert_eq!(grid.value(4, 2), CellValue::Text("Net".into()));
+        assert_eq!(
+            reopened.model().formula_cache(at(sheet, 4, 3)),
+            Some(&CalculatedValue::Number(31.))
+        );
+    }
+    Ok(())
+}

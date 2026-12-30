@@ -1,4 +1,7 @@
 mod attach;
+mod table;
+pub(crate) use table::{attach_sheet_table, remove_sheet_table};
+pub(crate) mod pivot;
 pub(crate) use attach::{attach_part, attach_word_hyperlinks, attach_word_xml};
 pub(crate) mod clean;
 mod fonts;
@@ -458,6 +461,7 @@ impl<'a> Opc<'a> {
         } else if self.input.app() == DocumentApp::Table {
             sheet::styles::write(before, after, out)?;
             sheet::links::write(self, before, after, out)?;
+            sheet::write_tables(self, before, after, out)?;
         }
         Ok(())
     }

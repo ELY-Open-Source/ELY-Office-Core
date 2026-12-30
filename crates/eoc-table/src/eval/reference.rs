@@ -99,9 +99,16 @@ impl Engine<'_> {
             },
             None => local,
         };
+        let at = CellAddress {
+            table: first,
+            ..self.at
+        };
         match &reference.target {
             Target::Name(_) => {
                 let Some((sheet, name)) = definition(self.model, first, reference) else {
+                    if let Some(area) = reference.structured_range(self.model, at) {
+                        return Ok(Load::Done(Operand::area(area)));
+                    }
                     return Ok(if indirect {
                         invalid()
                     } else {
@@ -120,8 +127,23 @@ impl Engine<'_> {
                     formula,
                 });
             }
-            Target::Structured(_) if indirect => return Ok(invalid()),
-            Target::Structured(_) => return Err(EvalError::Unsupported("#Data".into())),
+            Target::Structured(s) => {
+                self.steps(self.model.order().len())?;
+                let Some((sheet, table)) = reference.structured_source(self.model, at) else {
+                    return Ok(if indirect || s.table.is_none() {
+                        invalid()
+                    } else {
+                        Load::Done(Operand::error("#NAME?"))
+                    });
+                };
+                let Some(area) = s.area(table, sheet, Some(self.at)) else {
+                    if s.items == [formula::Item::ThisRow] && !table.data_rows().contains(&at.row) {
+                        return Ok(Load::Done(Operand::error("#VALUE!")));
+                    }
+                    return Ok(invalid());
+                };
+                return Ok(Load::Done(Operand::area(area)));
+            }
             Target::Cells { .. } => {}
         }
         let mut ranges = Vec::new();

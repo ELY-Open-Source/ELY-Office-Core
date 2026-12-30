@@ -7,6 +7,7 @@ use eoc_model::{
 };
 use roxmltree::Node;
 
+use super::rules;
 use super::{
     COLUMN_GROUPS, COLUMN_REPEAT, COLUMNS, OFFICE, ROW_GROUPS, ROW_REPEAT, ROWS, TABLE, append,
     axis, cells, extent,
@@ -56,7 +57,7 @@ const COLUMN_AXIS: Axis = Axis {
 
 #[derive(Default)]
 pub(in crate::odf) struct Reader<'a, 'i> {
-    catalog: styles::Catalog<'a, 'i>,
+    pub(super) catalog: styles::Catalog<'a, 'i>,
     views: BTreeMap<String, settings::View>,
     system: Option<eoc_table::format::DateSystem>,
 }
@@ -119,6 +120,11 @@ fn save(before: Option<&Model>, model: &Model, out: &mut Parts) -> Result<()> {
         .contains(STYLES)
         .then(|| crate::odf::styles(out, version))
         .transpose()?;
+    let extended = version == "1.4"
+        && (crate::odf::extension(root).is_some()
+            || external
+                .as_ref()
+                .is_some_and(|s| crate::odf::extension(s.root_element()).is_some()));
     let reader = Reader::new(root, external.as_ref().map(|doc| doc.root_element()), out)?;
     let mut display = crate::conversion::sheets::table_styles(
         root,
@@ -129,7 +135,9 @@ fn save(before: Option<&Model>, model: &Model, out: &mut Parts) -> Result<()> {
     let mut views = Vec::new();
     let mut changed = BTreeSet::new();
     let mut remaining = MAX_EXPANDED_BYTES;
-    let mut sheets = units(body(root, DocumentApp::Table)?, DocumentApp::Table);
+    let body = body(root, DocumentApp::Table)?;
+    let mut rules = rules::Writer::new(body, &reader.catalog)?;
+    let mut sheets = units(body, DocumentApp::Table);
     let empty = WorksheetGrid::default();
     for &id in model.order() {
         let node = sheets.next().ok_or(Error::Unrepresentable)?;
@@ -147,6 +155,13 @@ fn save(before: Option<&Model>, model: &Model, out: &mut Parts) -> Result<()> {
         let mut view = old_view;
         let old = read::load(node, &reader.catalog, old_view, &mut remaining)?;
         let formats = numbers::changes(node, &reader.catalog, table, &mut remaining)?;
+        let old_rules = match before.map(|m| m.object(id)) {
+            Some(Ok(Object::Table(t))) => t.annotations().rules.as_slice(),
+            None | Some(Err(eoc_model::ModelError::MissingObject(_))) => &[],
+            _ => return Err(Error::Unrepresentable),
+        };
+        let new_rules = &table.annotations().rules;
+        let bindings = rules.sheet(node, old_rules, model, id)?;
         let new = table.grid().unwrap_or(&empty);
         new.validate(ROWS, COLUMNS)?;
         let mut visible = None;
@@ -179,6 +194,7 @@ fn save(before: Option<&Model>, model: &Model, out: &mut Parts) -> Result<()> {
             || visible.is_some()
             || old != *new
             || !formats.is_empty()
+            || old_rules != new_rules
             || old_view != settings::View::default()
         {
             changed.insert(id);
@@ -201,11 +217,11 @@ fn save(before: Option<&Model>, model: &Model, out: &mut Parts) -> Result<()> {
                 &mut edits,
             )?;
         }
-        if old != *new || !formats.is_empty() {
+        if old != *new || !formats.is_empty() || !bindings.is_empty() {
             if previous == SheetProtection::Source {
                 return Err(Error::Unrepresentable);
             }
-            emit::patch(node, &old, new, formats, &mut styles, &mut edits)?;
+            emit::patch(node, &old, new, formats, bindings, &mut styles, &mut edits)?;
             if old.rows.default_size() != new.rows.default_size() {
                 view.rows = new.rows.default_size();
             }
@@ -213,6 +229,12 @@ fn save(before: Option<&Model>, model: &Model, out: &mut Parts) -> Result<()> {
                 view.columns = new.columns.default_size();
             }
             view.panes = new.panes();
+        }
+        if old_rules != new_rules {
+            if previous == SheetProtection::Source {
+                return Err(Error::Unrepresentable);
+            }
+            rules::scales::write(node, old_rules, new_rules, model, &mut edits, extended)?;
         }
         if old_view != view || old_name.is_some_and(|s| s != name && out.contains(settings::PATH)) {
             if name.is_empty() {
@@ -230,12 +252,14 @@ fn save(before: Option<&Model>, model: &Model, out: &mut Parts) -> Result<()> {
         return Err(Error::Unrepresentable);
     }
     styles.save(root, &mut edits)?;
-    let content = edits.apply(source)?;
+    let conditional = rules.save(&mut edits)?;
+    let content = crate::odf::preserve_extension(root, edits.apply(source)?)?;
     let version = version.to_owned();
     if content != source {
         parse(&content)?;
         out.set(CONTENT, content)?;
     }
+    conditional.save(out, &version)?;
     settings::write(before, model, out, &version, views)?;
     if !changed.is_empty() {
         verify(model, out, &version, &changed, before.is_some())?;
@@ -258,6 +282,7 @@ fn verify(
         .transpose()?;
     let styles = external.as_ref().map(|doc| doc.root_element());
     let reader = Reader::new(root, styles, out)?;
+    let rulebook = rules::Reader::new(body(root, DocumentApp::Table)?, &reader)?;
     let mut display = crate::conversion::sheets::table_styles(root, styles)?;
     let mut remaining = MAX_EXPANDED_BYTES;
     let empty = WorksheetGrid::default();
@@ -274,6 +299,8 @@ fn verify(
             .and_then(|name| reader.views.get(name))
             .copied()
             .unwrap_or_default();
+        let written = rulebook.rules(node, model, id, &mut remaining)?;
+        rules::verify(&table.annotations().rules, &written, true)?;
         let actual = read::load(node, &reader.catalog, view, &mut remaining)?;
         if !emit::equivalent(node, table.grid().unwrap_or(&empty), &actual)? {
             return Err(Error::Unrepresentable);

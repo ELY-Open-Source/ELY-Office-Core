@@ -114,9 +114,15 @@ impl<'a> Plan<'a> {
                 points.insert(spec.limit);
             }
         }
-        let visibility_changed = !old.hidden().eq(new.hidden());
+        let visibility_changed =
+            !old.hidden().eq(new.hidden()) || !old.filtered().eq(new.filtered());
         if visibility_changed {
-            for span in old.hidden().chain(new.hidden()) {
+            for span in old
+                .hidden()
+                .chain(new.hidden())
+                .chain(old.filtered())
+                .chain(new.filtered())
+            {
                 points.extend([span.start, span.end]);
             }
             for span in new.hidden() {
@@ -175,26 +181,22 @@ impl<'a> Plan<'a> {
     ) -> Result<String> {
         let mut attrs = String::new();
         let previous = node.and_then(|n| n.attribute((TABLE, "visibility")));
-        let collapsed = previous == Some("collapse");
         let hidden = self
             .hidden
             .range(..=at)
             .next_back()
             .is_some_and(|(_, &v)| v);
-        if hidden != collapsed && self.visibility_changed {
+        let visibility = match (hidden, self.new.is_filtered_out(at)) {
+            (true, true) => return Err(Error::Unrepresentable),
+            (true, false) => Some("collapse"),
+            (false, true) => Some("filter"),
+            (false, false) => None,
+        };
+        if self.visibility_changed && visibility != previous.filter(|v| *v != "visible") {
             if let Some(node) = node {
-                if !matches!(previous, None | Some("visible" | "collapse")) {
-                    return Err(Error::Unrepresentable);
-                }
-                styles::attr(
-                    node,
-                    TABLE,
-                    "visibility",
-                    hidden.then_some("collapse"),
-                    edits,
-                )?;
-            } else if hidden {
-                attrs.push_str(r#" table:visibility="collapse""#);
+                styles::attr(node, TABLE, "visibility", visibility, edits)?;
+            } else if let Some(value) = visibility {
+                attrs.push_str(&format!(r#" table:visibility="{value}""#));
             }
         }
         let size = self.new.size(at);
@@ -326,10 +328,11 @@ pub(super) fn patch(
     old: &WorksheetGrid,
     new: &WorksheetGrid,
     numbers: numbers::Formats,
+    bindings: rules::Bindings,
     styles: &mut Writer<'_, '_, '_>,
     edits: &mut Edits,
 ) -> Result<()> {
-    let mut cells = cells::Cells::new(sheet, old, new, numbers)?;
+    let mut cells = cells::Cells::new(sheet, old, new, numbers, bindings)?;
     let mut columns = Plan::new(COLUMN_AXIS, &old.columns, &new.columns);
     let width = cells.width();
     if width > super::super::column_count(sheet)? {
@@ -350,5 +353,12 @@ pub(super) fn equivalent(
         && expected.columns == actual.columns
         && expected.panes() == actual.panes()
         && expected.rtl == actual.rtl
-        && cells::Cells::new(sheet, expected, actual, BTreeMap::new())?.equivalent())
+        && cells::Cells::new(
+            sheet,
+            expected,
+            actual,
+            BTreeMap::new(),
+            rules::Bindings::default(),
+        )?
+        .equivalent())
 }

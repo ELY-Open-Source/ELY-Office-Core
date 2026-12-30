@@ -44,6 +44,10 @@ impl GridTile {
         } else {
             ([255; 4], [205, 211, 219, 255])
         };
+        let fill = match cell.conditional.as_ref().and_then(|s| s.fill_rgb) {
+            Some([r, g, b]) => [r, g, b, 255],
+            None => fill,
+        };
         for y in 0..area.height {
             let py = f64::from(area.y + y) + 0.5;
             let row = self.row(area, y);
@@ -202,7 +206,7 @@ impl GridLayout<'_> {
         let model = self.snapshot.model();
         let target = EditTarget::Cell(cell.address);
         let source = target.text(model)?;
-        let formats = model.layout_formats(target)?;
+        let mut formats = model.layout_formats(target)?;
         let mut base = formats
             .first()
             .filter(|run| run.bytes.start == 0)
@@ -220,9 +224,17 @@ impl GridLayout<'_> {
                 base.overlay(&model.resolve_style(id)?);
             }
         }
-        let [r, g, b] = value
-            .color
-            .and_then(|c| c.default_rgb())
+        if let Some(style) = &cell.conditional {
+            base.overlay(&style.font);
+            for run in &mut formats {
+                run.format.overlay(&style.font);
+            }
+        }
+        let [r, g, b] = cell
+            .conditional
+            .as_ref()
+            .and_then(|s| s.font.color_rgb)
+            .or_else(|| value.color.and_then(|c| c.default_rgb()))
             .or(base.color_rgb)
             .unwrap_or([27, 33, 43]);
         let rgba = [r, g, b, 255];
@@ -236,35 +248,38 @@ impl GridLayout<'_> {
         let rtl = cell.direction == CellDirection::RightToLeft;
         // Original byte ranges are only valid when projection leaves the text unchanged.
         let projected;
-        let (style, ranges) =
-            if source == value.text && value.padding.is_empty() && value.fill.is_none() {
-                (style, styled_ranges(style, formats))
-            } else {
-                projected = text_style(style, &base);
-                let mut measure = Paragraph::new(MAX_EMU as i64, projected.size_emu);
-                measure.rtl = Some(rtl);
-                if value.fill.is_some() {
-                    let mut failure = None;
-                    let filled = value.fit(width, |s| {
-                        match measured_width(fonts, s, &projected, &measure) {
-                            Ok(w) => w,
-                            Err(error) => {
-                                failure = Some(error);
-                                -1
-                            }
+        let (style, ranges) = if source == value.text
+            && value.padding.is_empty()
+            && value.fill.is_none()
+            && (!formats.is_empty() || cell.conditional.is_none())
+        {
+            (style, styled_ranges(style, formats))
+        } else {
+            projected = text_style(style, &base);
+            let mut measure = Paragraph::new(MAX_EMU as i64, projected.size_emu);
+            measure.rtl = Some(rtl);
+            if value.fill.is_some() {
+                let mut failure = None;
+                let filled = value.fit(width, |s| {
+                    match measured_width(fonts, s, &projected, &measure) {
+                        Ok(w) => w,
+                        Err(error) => {
+                            failure = Some(error);
+                            -1
                         }
-                    });
-                    if let Some(error) = failure {
-                        return Err(error);
                     }
-                    filled.map_err(format_error)?;
+                });
+                if let Some(error) = failure {
+                    return Err(error);
                 }
-                if value.text.is_empty() {
-                    return Ok(None);
-                }
-                let padding = padding_ranges(&value, fonts, &projected, &measure)?;
-                (&projected, padding)
-            };
+                filled.map_err(format_error)?;
+            }
+            if value.text.is_empty() {
+                return Ok(None);
+            }
+            let padding = padding_ranges(&value, fonts, &projected, &measure)?;
+            (&projected, padding)
+        };
         let size = ranges
             .iter()
             .map(|run| run.style.size_emu)

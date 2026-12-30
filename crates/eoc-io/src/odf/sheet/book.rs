@@ -15,7 +15,7 @@ use crate::{
     xml::{Edits, parse},
 };
 
-const OF: &str = "urn:oasis:names:tc:opendocument:xmlns:of:1.2";
+pub(super) const OF: &str = "urn:oasis:names:tc:opendocument:xmlns:of:1.2";
 const GROUP: &str = "named-expressions";
 
 pub(super) fn new_sheet(
@@ -255,11 +255,30 @@ fn write_names(
     Ok(())
 }
 
+pub(crate) fn hidden_database(model: &Model, item: &DefinedName) -> Result<bool> {
+    use eoc_table::organize::{FILTER_DATABASE, filter_database};
+    if !model.defined_name_hidden(item.sheet, &item.name) {
+        return Ok(false);
+    }
+    if item.name.eq_ignore_ascii_case(FILTER_DATABASE)
+        && let Some(id) = item.sheet
+        && filter_database(model, id)
+            .map_err(|_| Error::Unrepresentable)?
+            .is_some()
+    {
+        return Ok(true);
+    }
+    Err(Error::Unrepresentable)
+}
+
 fn names(model: &Model, parts: &mut Parts) -> Result<()> {
     let doc = parse(parts.text(CONTENT)?)?;
     let body = odf::body(doc.root_element(), DocumentApp::Table)?;
     let mut by_scope = BTreeMap::<Option<ObjectId>, Vec<&DefinedName>>::new();
     for item in model.defined_names() {
+        if hidden_database(model, item)? {
+            continue;
+        }
         by_scope.entry(item.sheet).or_default().push(item);
     }
     let mut edits = Edits::default();
@@ -352,6 +371,12 @@ pub(in crate::odf) fn finish(before: &Model, after: &Model, out: &mut Parts) -> 
     });
     if changed || after.order().iter().any(|&id| before.sheet(id).is_none()) {
         bindings::check(before, after, out)?;
+    }
+    if after
+        .defined_names()
+        .any(|n| after.defined_name_hidden(n.sheet, &n.name))
+    {
+        return Err(Error::Unrepresentable);
     }
     if !before.defined_names().eq(after.defined_names()) {
         names(after, out)?;

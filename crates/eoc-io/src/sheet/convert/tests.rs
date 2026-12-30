@@ -291,3 +291,189 @@ fn sheet_count_and_expanded_bytes_leave_room_for_package_parts() -> Result<()> {
     );
     Ok(())
 }
+
+fn filtered_table(id: ObjectId, table_id: Option<u32>) -> Result<Table> {
+    use eoc_model::{
+        AnnotationOrigin, AutoFilter, CellRange, Condition, ConditionalRule, ConditionalStyle,
+        FilterColumn, FilterCondition, RuleOperator, SheetAnnotations, SheetRule, StructuredColumn,
+        StructuredTable, TableTotal, ValidationKind, ValidationRule,
+    };
+    let mut sheet = Table::new(ROWS, COLUMNS)?;
+    for (r, value) in ["Qty", "A", "B", "A"].into_iter().enumerate() {
+        sheet.set(r as u32, 0, text(value))?;
+    }
+    if let Some(key) = table_id {
+        sheet.set_structured_tables(vec![StructuredTable {
+            id: key,
+            name: "Sales".into(),
+            rows: 0..4,
+            first_column: 0,
+            columns: vec![StructuredColumn {
+                id: 29,
+                name: "Qty".into(),
+                calculated: None,
+                total: TableTotal::None,
+            }],
+            header: true,
+            totals: false,
+            filter: true,
+            appearance: None,
+        }])?;
+    }
+    sheet.grid_mut().rows.set_hidden(3..4, true)?;
+    sheet.set_filters(vec![AutoFilter {
+        table_id,
+        rows: 0..4,
+        columns: 0..1,
+        criteria: vec![FilterColumn {
+            column: 0,
+            condition: FilterCondition::Values {
+                items: vec!["A".into()],
+                blank: false,
+            },
+        }],
+        excluded: std::iter::once(2..3).collect(),
+    }])?;
+    let range = CellRange {
+        table: id,
+        first_row: 1,
+        first_column: 1,
+        row_count: 3,
+        column_count: 1,
+    };
+    let mut condition = SheetRule::conditional(
+        range,
+        ConditionalRule {
+            priority: 1,
+            stop_if_true: true,
+            condition: Condition::Expression,
+            style: ConditionalStyle {
+                fill_rgb: Some([12, 34, 56]),
+                ..Default::default()
+            },
+        },
+        vec!["=B2>0".into()],
+    );
+    condition.origin = Some(AnnotationOrigin {
+        sheet: id,
+        index: 14,
+    });
+    let mut validation = SheetRule::validation(
+        range,
+        ValidationRule {
+            kind: ValidationKind::Whole,
+            operator: RuleOperator::GreaterThan,
+            ..Default::default()
+        },
+        vec!["=0".into()],
+    );
+    validation.origin = Some(AnnotationOrigin {
+        sheet: id,
+        index: 25,
+    });
+    sheet.set_annotations(SheetAnnotations {
+        rules: vec![condition, validation],
+        sparklines: vec![],
+    })?;
+    Ok(sheet)
+}
+
+#[test]
+fn fresh_opc_shares_a_differential_across_sheets_and_keeps_both_filter_owners() -> Result<()> {
+    let mut model = Model::default();
+    for key in [Some(7), None] {
+        let id = model.insert(Object::Table(Table::new(ROWS, COLUMNS)?))?;
+        model.replace(id, Object::Table(filtered_table(id, key)?))?;
+    }
+    let tabs = [
+        tab("Sheet1", Visibility::Visible),
+        tab("Sheet2", Visibility::Visible),
+    ];
+    for class in CLASSES {
+        let parts = build(&model, class, &tabs)?;
+        let book = opc::Opc::open(&parts)?;
+        let styles = book.styles()?.unwrap();
+        assert_eq!(
+            styles
+                .descendants()
+                .filter(|n| n.has_tag_name((class.sheet(), "dxf")))
+                .count(),
+            1
+        );
+        let (_, paths) = worksheets(&book)?;
+        for (index, path) in paths.iter().enumerate() {
+            let tree = xml::parse(parts.text(path)?)?;
+            let contains = |key| {
+                tree.descendants()
+                    .any(|n| n.has_tag_name((class.sheet(), key)))
+            };
+            assert_eq!(contains("tableParts"), index == 0);
+            assert_eq!(contains("autoFilter"), index == 1);
+            let rule = tree
+                .descendants()
+                .find(|n| n.has_tag_name((class.sheet(), "cfRule")))
+                .unwrap();
+            assert_eq!(rule.attribute("dxfId"), Some("0"));
+        }
+        let (_, document) = Package::open(&parts.encode()?)?;
+        let snapshot = document.snapshot()?;
+        let opened = snapshot.model();
+        for (&source, &target) in model.order().iter().zip(opened.order()) {
+            let Object::Table(old) = model.object(source)? else {
+                unreachable!()
+            };
+            let Object::Table(new) = opened.object(target)? else {
+                unreachable!()
+            };
+            assert_eq!(new.structured_tables(), old.structured_tables());
+            assert_eq!(new.filters(), old.filters());
+            assert!(new.grid().unwrap().rows.hidden().eq(std::iter::once(3..4)));
+            let rules = &new.annotations().rules;
+            assert_eq!(rules.len(), 2);
+            for expected in &old.annotations().rules {
+                let actual = rules.iter().find(|r| r.kind == expected.kind).unwrap();
+                assert_eq!(
+                    actual.range,
+                    eoc_model::CellRange {
+                        table: target,
+                        ..expected.range
+                    }
+                );
+                assert_eq!(actual.settings, expected.settings);
+                assert_eq!(actual.formulas, expected.formulas);
+                assert_eq!(actual.origin.unwrap().sheet, target);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn source_only_rules_and_detached_filters_never_become_plain_hidden_rows() -> Result<()> {
+    let mut model = Model::default();
+    let id = model.insert(Object::Table(Table::new(ROWS, COLUMNS)?))?;
+    let tabs = [tab("Sheet1", Visibility::Visible)];
+    let mut orphan = Table::new(ROWS, COLUMNS)?;
+    orphan
+        .grid_mut()
+        .rows
+        .set_filtered(std::iter::once(2..3).collect())?;
+    let mut detached = filtered_table(id, None)?;
+    let mut filters = detached.filters().to_vec();
+    filters[0].table_id = Some(7);
+    detached.set_filters(filters)?;
+    let mut opaque = filtered_table(id, None)?;
+    let mut rules = opaque.annotations().clone();
+    rules.rules[0].settings = eoc_model::RuleSettings::Preserved;
+    opaque.set_annotations(rules)?;
+    for sheet in [orphan, detached, opaque] {
+        model.replace(id, Object::Table(sheet))?;
+        for class in CLASSES {
+            assert_eq!(
+                build(&model, class, &tabs).err(),
+                Some(Error::Unrepresentable)
+            );
+        }
+    }
+    Ok(())
+}

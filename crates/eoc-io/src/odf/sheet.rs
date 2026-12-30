@@ -15,9 +15,12 @@ use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, Parts, Result};
 
 pub(crate) mod book;
 mod constraints;
-mod dates;
+pub(crate) mod dates;
+pub(super) mod filters;
 pub(super) mod grid;
 mod merges;
+pub(super) mod pivot;
+pub(crate) mod rules;
 mod structure;
 #[cfg(test)]
 mod tests;

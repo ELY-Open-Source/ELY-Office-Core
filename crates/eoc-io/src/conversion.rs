@@ -1,5 +1,7 @@
 mod cells;
+pub(crate) use cells::same_formula;
 mod inspect;
+mod pivots;
 pub(crate) mod sheets;
 mod text;
 
@@ -37,6 +39,7 @@ pub enum ConversionSubject {
         byte: usize,
     },
     SheetVisibility(ObjectId),
+    PivotCache(eoc_model::CellAddress),
     Recalculation,
 }
 
@@ -142,6 +145,14 @@ impl Package {
             || snapshot.recalculate_on_load().is_some()
         {
             let (_, document) = Package::decode(self.output(snapshot)?, None, None)?;
+            if matches!(target, FileFormat::Xlsx(_))
+                && matches!(
+                    self.input,
+                    Input::Document(FileFormat::Ods(_)) | Input::Template(FileFormat::Ods(_))
+                )
+            {
+                pivots::restore(model, &document)?;
+            }
             Some(document.snapshot()?)
         } else {
             None
@@ -154,6 +165,21 @@ impl Package {
             }
             if matches!(target, FileFormat::Ods(_)) {
                 for (tab, &id) in sheets.iter_mut().zip(model.order()) {
+                    let eoc_model::Object::Table(table) = model.object(id)? else {
+                        return Err(Error::Unrepresentable);
+                    };
+                    if !table.structured_tables().is_empty()
+                        || !table.annotations().sparklines.is_empty()
+                        || table.filters().iter().any(|f| f.table_id.is_some())
+                    {
+                        return Err(Error::Unrepresentable);
+                    }
+                    for pivot in table.pivots().iter().filter(|p| p.cache.available()) {
+                        differences.push(ConversionDifference {
+                            subject: ConversionSubject::PivotCache(pivot.layout.anchor),
+                            effect: ConversionEffect::Discard,
+                        });
+                    }
                     if tab.visibility == Visibility::VeryHidden {
                         differences.push(ConversionDifference {
                             subject: ConversionSubject::SheetVisibility(id),

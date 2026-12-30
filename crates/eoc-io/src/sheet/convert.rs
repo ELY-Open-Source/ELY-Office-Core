@@ -5,7 +5,8 @@ use eoc_model::{
 };
 
 use super::{
-    COLUMNS, ROWS, WORKSHEET, cache, metadata, strings, tracks, typed::Value, update::reference,
+    COLUMNS, ROWS, WORKSHEET, annotations, cache, filters, metadata, strings, tracks, typed::Value,
+    update::reference,
 };
 use crate::conversion::{Sheet, Visibility};
 use crate::{Conformance, DocumentApp, Error, MAX_EXPANDED_BYTES, Parts, Result, opc, xml};
@@ -188,22 +189,38 @@ pub(crate) fn build(model: &Model, class: Conformance, sheets: &[Sheet]) -> Resu
     let mut remaining = MAX_EXPANDED_BYTES
         .checked_sub(book.len())
         .ok_or(Error::Limit)?;
+    let dxfs = annotations::Differentials::output(None, class.sheet(), model)?;
+    let mut structured = false;
     let mut parts = opc::build(DocumentApp::Table, class, |builder| {
         builder.main(MAIN, book)?;
         for (index, &id) in model.order().iter().enumerate() {
             let Object::Table(table) = model.object(id)? else {
                 return Err(Error::Unrepresentable);
             };
+            structured |= !table.structured_tables().is_empty();
             let n = index + 1;
             let path = format!("xl/worksheets/sheet{n}.xml");
             let content = write_worksheet(table, class.sheet(), &mut remaining, Some((model, id)))?;
+            let size = content.len();
+            let content = annotations::convert(model, id, content, &dxfs)?;
+            let content = filters::save(None, table, class.sheet(), content)?;
+            remaining = remaining
+                .checked_sub(content.len().saturating_sub(size))
+                .ok_or(Error::Limit)?;
             builder.part(&path, WORKSHEET, content)?;
             builder.rel(MAIN, &format!("rId{n}"), "worksheet", &path)?;
         }
         Ok(())
     })?;
-    metadata::write_names(&Model::default(), model, &mut parts, MAIN)?;
-    super::styles::write(&Model::default(), model, &mut parts)?;
+    drop(dxfs);
+    let empty = Model::default();
+    metadata::write_names(&empty, model, &mut parts, MAIN)?;
+    super::styles::write(&empty, model, &mut parts)?;
+    if structured {
+        let source = parts.clone();
+        super::write_structured(&opc::Opc::open(&source)?, &empty, model, &mut parts)?;
+    }
+    super::pivot::convert(model, &mut parts)?;
     parts.entries().try_fold(MAX_EXPANDED_BYTES, |left, part| {
         left.checked_sub(part.size).ok_or(Error::Limit)
     })?;

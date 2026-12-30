@@ -44,7 +44,33 @@ fn check_sheet(
     }
     let doc = parse(book.xml(path)?)?;
     let sheet = root(&doc, book.class.sheet(), "worksheet")?;
-    let sections = super::annotations::sections(before, id, sheet)?;
+    let mut sections = super::annotations::sections(before, id, sheet)?;
+    if let Some(node) = child(sheet, "autoFilter")? {
+        let current = eoc_table::workbook::table(before, id)?
+            .filters()
+            .iter()
+            .find(|f| f.table_id.is_none())
+            .ok_or(Error::Unrepresentable)?;
+        let raw = node.attribute("ref").ok_or(Error::Unrepresentable)?;
+        let (rows, columns) = super::area(&raw.replace('$', ""))?;
+        if node.parent() != Some(sheet)
+            || node.attributes().len() != 1
+            || node
+                .children()
+                .filter(Node::is_element)
+                .any(|n| !n.has_tag_name((book.class.sheet(), "filterColumn")))
+            || current.rows != rows
+            || current.columns != columns
+            || current
+                .criteria
+                .iter()
+                .any(|c| matches!(c.condition, eoc_model::FilterCondition::Preserved))
+        {
+            return Err(Error::Unrepresentable);
+        }
+        sections.push(node.range());
+        sections.sort_unstable_by_key(|span| span.start);
+    }
     let mut pending = sections.iter().peekable();
     let mut shared = false;
     for n in sheet.descendants().filter(Node::is_element) {

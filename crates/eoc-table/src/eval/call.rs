@@ -15,6 +15,7 @@ pub(super) fn arity(name: &str, count: usize) -> Result<bool> {
         "IF" => (2..=3).contains(&count),
         "IFERROR" => count == 2,
         "SUM" | "MIN" | "MAX" | "COUNT" => true,
+        "SUBTOTAL" => (2..=255).contains(&count),
         "AVERAGE" | "AND" | "OR" => count > 0,
         "NOT" => count == 1,
         "OFFSET" => (3..=5).contains(&count),
@@ -82,6 +83,7 @@ impl Engine<'_> {
                 return self.indirect(&text, a1, owner);
             }
             "SEQUENCE" => self.sequence(args)?,
+            "SUBTOTAL" => self.subtotal(args)?,
             _ => self.aggregate(name, args)?,
         };
         Ok(Load::Done(value))

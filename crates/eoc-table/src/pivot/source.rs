@@ -1,0 +1,139 @@
+use std::collections::HashSet;
+use std::sync::atomic::AtomicBool;
+
+use eoc_model::{
+    CalculatedValue as Value, CellAddress, CellRange, CellValue, ModelError, PivotCache, Snapshot,
+    Table,
+};
+
+use super::{Error, Result, cancelled, get};
+use crate::workbook::table;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Status {
+    Current,
+    SourceChanged(CellAddress),
+    Unconfirmed(CellAddress),
+    CacheUnavailable,
+}
+
+fn address(source: CellRange, row: u32, column: u32) -> CellAddress {
+    CellAddress {
+        table: source.table,
+        row: source.first_row + row,
+        column: source.first_column + column,
+    }
+}
+
+fn source_table(snapshot: &Snapshot, source: CellRange) -> Result<&Table> {
+    snapshot.model().check_complete()?;
+    let sheet = table(snapshot.model(), source.table)?;
+    if !source.fits(sheet) || source.row_count < 2 {
+        return Err(ModelError::InvalidRange(source).into());
+    }
+    if let Some(at) = super::output::merged(sheet, source) {
+        return Err(Error::Conflict(at));
+    }
+    Ok(sheet)
+}
+
+fn read_value(snapshot: &Snapshot, sheet: &Table, at: CellAddress) -> Result<Value> {
+    if let Some(value) = snapshot.confirmed_result(at) {
+        return Ok(value.clone());
+    }
+    if snapshot.result(at).is_some() || snapshot.model().formula_cache(at).is_some() {
+        return Err(ModelError::UnconfirmedCell(at).into());
+    }
+    Ok(match sheet.value(at.row, at.column) {
+        CellValue::Text(s) => Value::Text(s),
+        CellValue::Number(n) => Value::Number(n),
+        CellValue::Boolean(b) => Value::Boolean(b),
+        CellValue::Error(code) => Value::Error(code),
+        CellValue::Blank => Value::Blank,
+        CellValue::Formula(_) => return Err(ModelError::UnconfirmedCell(at).into()),
+    })
+}
+
+fn label(value: Value, at: CellAddress) -> Result<String> {
+    match value {
+        Value::Text(s) if !s.trim().is_empty() && !s.contains('\0') => Ok(s),
+        Value::Number(n) if n.is_finite() => Ok(n.to_string()),
+        Value::Boolean(b) => Ok(if b { "TRUE" } else { "FALSE" }.into()),
+        _ => Err(Error::InvalidHeader(at)),
+    }
+}
+
+fn headers(snapshot: &Snapshot, sheet: &Table, source: CellRange) -> Result<Vec<String>> {
+    let mut seen = HashSet::new();
+    (0..source.column_count)
+        .map(|column| {
+            let at = address(source, 0, column);
+            let name = label(read_value(snapshot, sheet, at)?, at)?;
+            if !seen.insert(name.to_lowercase()) {
+                return Err(Error::InvalidHeader(at));
+            }
+            Ok(name)
+        })
+        .collect()
+}
+
+pub fn fields(snapshot: &Snapshot, source: CellRange) -> Result<Vec<String>> {
+    headers(snapshot, source_table(snapshot, source)?, source)
+}
+
+pub(super) fn read(
+    snapshot: &Snapshot,
+    source: CellRange,
+    stop: &AtomicBool,
+) -> Result<PivotCache> {
+    let sheet = source_table(snapshot, source)?;
+    let names = headers(snapshot, sheet, source)?;
+    PivotCache::from_fn(names, source.row_count as usize - 1, |row, column| {
+        if column == 0 && row.is_multiple_of(1024) {
+            cancelled(stop)?;
+        }
+        read_value(snapshot, sheet, address(source, row as u32 + 1, column))
+    })
+}
+
+/// Compare the actual source values, including confirmed formula and spill results.
+pub fn status(snapshot: &Snapshot, anchor: CellAddress) -> Result<Status> {
+    let pivot = get(snapshot, anchor)?;
+    let cache = &pivot.cache;
+    if !cache.available() {
+        return Ok(Status::CacheUnavailable);
+    }
+    let source = pivot.layout.source;
+    let sheet = source_table(snapshot, source)?;
+    let mut pending = None;
+    for row in 0..source.row_count {
+        if row as usize > cache.len() {
+            return Ok(Status::SourceChanged(address(source, row, 0)));
+        }
+        for column in 0..source.column_count {
+            let at = address(source, row, column);
+            let current = match read_value(snapshot, sheet, at) {
+                Ok(value) => value,
+                Err(Error::Model(ModelError::UnconfirmedCell(_))) => {
+                    pending.get_or_insert(at);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            let same = if row == 0 {
+                label(current, at).is_ok_and(|name| name == cache.fields()[column as usize])
+            } else {
+                cache
+                    .value(row as usize - 1, column)
+                    .is_some_and(|old| old == current)
+            };
+            if !same {
+                return Ok(Status::SourceChanged(at));
+            }
+        }
+    }
+    if cache.len() != source.row_count as usize - 1 {
+        return Ok(Status::SourceChanged(address(source, 0, 0)));
+    }
+    Ok(pending.map_or(Status::Current, Status::Unconfirmed))
+}

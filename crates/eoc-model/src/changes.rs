@@ -81,10 +81,22 @@ impl ChangeSet {
                         && a.rows() == b.rows()
                         && a.columns() == b.columns()
                     {
+                        let before_rows = a.grid().map(|g| &g.rows);
+                        let after_rows = b.grid().map(|g| &g.rows);
+                        let visible_changed = before_rows
+                            .into_iter()
+                            .flat_map(|r| r.hidden())
+                            .ne(after_rows.into_iter().flat_map(|r| r.hidden()))
+                            || before_rows
+                                .into_iter()
+                                .flat_map(|r| r.groups())
+                                .ne(after_rows.into_iter().flat_map(|r| r.groups()));
+                        changes.workbook |= a.structured_tables() != b.structured_tables()
+                            || a.filters() != b.filters()
+                            || visible_changed;
                         if old.style != new.style
                             || a.document_layout() != b.document_layout()
-                            || a.grid() != b.grid()
-                            || a.annotations() != b.annotations()
+                            || !a.same_sheet_settings(b)
                         {
                             changes.invalidated.insert(id);
                         }
@@ -211,7 +223,7 @@ impl ChangeSet {
         self.contains_change(values) || model.any_merge(values, |span| self.contains_change(span))
     }
 
-    fn contains_change(&self, values: CellRange) -> bool {
+    pub(crate) fn contains_change(&self, values: CellRange) -> bool {
         let table = values.table;
         let start = CellAddress {
             table,

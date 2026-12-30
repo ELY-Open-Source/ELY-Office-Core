@@ -51,6 +51,7 @@ pub fn set_value(
     sheet
         .set_value(address.row, address.column, value)
         .map_err(error)?;
+    crate::structured::on_set(tx.model(), address, &mut sheet)?;
     tx.replace(address.table, Object::Table(sheet))
 }
 
@@ -236,6 +237,9 @@ pub fn resize(
     tx.model().check_edit_target(EditTarget::Object(id))?;
     let mut next = sheet.clone();
     next.set_annotations(Default::default()).map_err(error)?;
+    next.set_pivots(Vec::new()).map_err(error)?;
+    next.set_structured_tables(Vec::new()).map_err(error)?;
+    next.set_filters(Vec::new()).map_err(error)?;
     if op == Resize::Insert {
         for ((row, column), cell) in sheet.cells() {
             let (index, span) = if rows {

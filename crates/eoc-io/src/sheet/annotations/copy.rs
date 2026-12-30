@@ -35,7 +35,7 @@ fn fragment(node: Node<'_, '_>, destination: Node<'_, '_>) -> Result<String> {
     edits.apply_node(node)
 }
 
-fn append_after(sheet: Node<'_, '_>, edits: &mut Edits, value: String) -> Result<()> {
+pub(super) fn append_after(sheet: Node<'_, '_>, edits: &mut Edits, value: String) -> Result<()> {
     let ns = sheet.tag_name().namespace();
     let previous = sheet
         .children()
@@ -141,7 +141,11 @@ fn extensions(source: Node<'_, '_>, sheet: Node<'_, '_>, edits: &mut Edits) -> R
     }
 }
 
-fn check_priorities(doc: Node<'_, '_>, ns: &str, used: &mut BTreeSet<u32>) -> Result<()> {
+pub(super) fn check_priorities(
+    doc: Node<'_, '_>,
+    ns: &str,
+    used: &mut BTreeSet<u32>,
+) -> Result<()> {
     for rule in doc
         .descendants()
         .filter(|n| n.has_tag_name((ns, "cfRule")) || n.has_tag_name((X14, "cfRule")))

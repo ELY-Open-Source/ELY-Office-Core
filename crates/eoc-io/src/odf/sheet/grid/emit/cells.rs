@@ -34,6 +34,7 @@ pub(super) struct Cells<'a> {
     breaks: BTreeSet<u32>,
     defaults: BTreeMap<u32, Option<&'a str>>,
     formats: numbers::Formats,
+    bindings: rules::Bindings,
     current: u32,
     remaining: usize,
 }
@@ -52,17 +53,22 @@ impl<'a> Cells<'a> {
         old: &WorksheetGrid,
         new: &WorksheetGrid,
         formats: numbers::Formats,
+        bindings: rules::Bindings,
     ) -> Result<Self> {
         let mut out = Self {
             formats,
+            bindings,
             remaining: MAX_EXPANDED_BYTES / size_of::<(u32, u32)>(),
             ..Self::default()
         };
         let unchanged = old.wrapped().eq(new.wrapped())
             && old.unlocked().eq(new.unlocked())
             && old.directions().eq(new.directions());
-        if unchanged && out.formats.is_empty() {
+        if unchanged && out.formats.is_empty() && out.bindings.is_empty() {
             return Ok(out);
+        }
+        for row in out.bindings.rows() {
+            out.events.entry(row).or_default();
         }
         for &(row, _) in out.formats.keys() {
             out.events.entry(row).or_default();
@@ -130,6 +136,7 @@ impl<'a> Cells<'a> {
             .filter_map(|edges| edges.keys().next_back())
             .copied()
             .chain(self.formats.keys().map(|&(_, col)| col + 1))
+            .chain([self.bindings.width()])
             .max()
             .unwrap_or(0)
     }
@@ -144,6 +151,15 @@ impl<'a> Cells<'a> {
         }
         self.changes.clear();
         self.breaks.clear();
+        let mut start = None;
+        for col in self.bindings.activate(row, &mut self.remaining)? {
+            if let Some(lower) = start {
+                self.breaks
+                    .extend(self.defaults.range(lower..col).map(|(&key, _)| key));
+            }
+            self.breaks.insert(col);
+            start = Some(col);
+        }
         for (&(_, col), _) in self.formats.range((row, 0)..=(row, u32::MAX)) {
             self.breaks.extend([col, col + 1]);
         }
@@ -179,7 +195,8 @@ impl<'a> Cells<'a> {
             .next_back()
             .and_then(|(_, &(end, delta))| (at < end).then_some(delta));
         let code = self.formats.get(&(self.current, at)).map(String::as_str);
-        if delta.is_none() && code.is_none() {
+        let maps = self.bindings.maps(at);
+        if delta.is_none() && code.is_none() && maps.is_none() {
             return Ok(None);
         }
         let delta = delta.unwrap_or_else(|| Delta::new(0));
@@ -192,7 +209,9 @@ impl<'a> Cells<'a> {
                     .next_back()
                     .and_then(|(_, name)| *name)
             });
-        styles.cell(base, delta.before, delta.after, code).map(Some)
+        styles
+            .cell(base, delta.before, delta.after, code, maps)
+            .map(Some)
     }
 
     pub(super) fn emit(
@@ -221,6 +240,10 @@ impl<'a> Cells<'a> {
                         repeat(cell, COLUMN_REPEAT, &segment, &mut local)?;
                         changed = true;
                     }
+                    if let Some(name) = self.bindings.validation(segment.start) {
+                        styles::attr(cell, TABLE, "content-validation-name", name, &mut local)?;
+                        changed = true;
+                    }
                     if let Some(name) = self.style(Some(row), Some(cell), segment.start, styles)? {
                         styles::attr(cell, TABLE, "style-name", Some(&name), &mut local)?;
                         changed = true;
@@ -237,9 +260,12 @@ impl<'a> Cells<'a> {
         let mut tail = String::new();
         for segment in segments(next..end, &self.breaks) {
             let name = self.style(row, None, segment.start, styles)?;
-            let attr = name
+            let mut attr = name
                 .map(|s| format!(r#" table:style-name="{s}""#))
                 .unwrap_or_default();
+            if let Some(Some(name)) = self.bindings.validation(segment.start) {
+                attr.push_str(&format!(r#" table:content-validation-name="{name}""#));
+            }
             let count = count(COLUMN_REPEAT, &segment);
             append(
                 &mut tail,

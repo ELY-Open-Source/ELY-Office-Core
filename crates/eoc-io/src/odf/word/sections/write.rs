@@ -9,7 +9,7 @@ use super::{
     headers::{self, Pages},
     page,
 };
-use crate::odf::{self, CONTENT, INDEX, MANIFEST, OFFICE, STYLE, STYLES, TEXT};
+use crate::odf::{self, CONTENT, OFFICE, STYLE, STYLES, TEXT};
 use crate::xml::{self, Edits};
 use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, Parts, Result};
 
@@ -210,25 +210,6 @@ fn automatic(root: Node<'_, '_>, xml: String, next: &str, edits: &mut Edits) -> 
     }
 }
 
-pub(in crate::odf::word) fn add_styles(out: &mut Parts, styles: String) -> Result<()> {
-    if out.contains(STYLES) {
-        return out.set(STYLES, styles);
-    }
-    let original = out.text(INDEX)?;
-    let manifest = xml::parse(original)?;
-    let root = manifest.root_element();
-    if odf::optional_entry(root, STYLES)?.is_some() {
-        return Err(Error::Unrepresentable);
-    }
-    let mut edits = Edits::default();
-    edits.append(root, format!(
-        r#"<manifest:file-entry xmlns:manifest="{MANIFEST}" manifest:full-path="styles.xml" manifest:media-type="text/xml"/>"#
-    ))?;
-    let updated = edits.apply(original)?;
-    out.set(INDEX, updated)?;
-    out.add(STYLES, styles)
-}
-
 fn missing_link(previous: &HeaderFooter, next: &HeaderFooter) -> bool {
     previous.odd.is_some() && next.odd.is_none()
         || previous.first.is_some() && next.first.is_none()
@@ -330,7 +311,7 @@ pub(in crate::odf::word) fn write(
     let styles = edits.apply(sheet.input_text())?;
     verify(&updated, &styles, ids, after, &changed)?;
     out.set(CONTENT, updated)?;
-    add_styles(out, styles)?;
+    odf::add_styles(out, styles)?;
     out.check_size()
 }
 

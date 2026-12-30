@@ -139,7 +139,7 @@ pub(super) fn write(
     let sheet = super::root(&doc, ns, "worksheet")?;
     if geometry {
         let check = data::read(sheet, None)?;
-        if check.rows != grid.rows || check.columns != grid.columns {
+        if check.rows != grid.rows.including_filters() || check.columns != grid.columns {
             return Err(Error::Unrepresentable);
         }
     }

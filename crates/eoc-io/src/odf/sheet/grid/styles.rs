@@ -12,6 +12,7 @@ pub(in crate::odf::sheet) struct Catalog<'a, 'i> {
     automatic: Index<'a, 'i>,
     common: Index<'a, 'i>,
     modern: bool,
+    pub(in crate::odf::sheet) has_maps: bool,
     since_13: bool,
     pub(super) numbers: BTreeMap<&'a str, Option<String>>,
 }
@@ -66,6 +67,8 @@ impl<'a, 'i> Catalog<'a, 'i> {
                 } else {
                     continue;
                 };
+                result.has_maps |=
+                    family == CELL && node.children().any(|n| n.has_tag_name((STYLE, "map")));
                 index
                     .entry((family, name))
                     .and_modify(|n| *n = None)
@@ -87,11 +90,28 @@ impl<'a, 'i> Catalog<'a, 'i> {
         })
     }
 
+    pub(in crate::odf::sheet) fn mapped(&self, name: Option<&str>) -> Result<Option<Node<'a, 'i>>> {
+        self.lookup(CELL, name, |style| {
+            Ok(style
+                .children()
+                .any(|n| n.has_tag_name((STYLE, "map")))
+                .then_some(style))
+        })
+    }
+
+    pub(in crate::odf::sheet) fn common_cell(&self, name: &str) -> Result<Option<Node<'a, 'i>>> {
+        self.common
+            .get(&(CELL, name))
+            .map(|n| n.ok_or(Error::InvalidPackage))
+            .transpose()
+    }
+
+    pub(in crate::odf::sheet) fn taken(&self, name: &str) -> bool {
+        self.automatic.contains_key(&(CELL, name)) || self.common.contains_key(&(CELL, name))
+    }
+
     pub(super) fn number(&self, name: Option<&str>) -> Result<Option<&str>> {
         let data = self.lookup(CELL, name, |style| {
-            if style.children().any(|n| n.has_tag_name((STYLE, "map"))) {
-                return Err(Error::Unsupported);
-            }
             Ok(style.attribute((STYLE, "data-style-name")))
         })?;
         match data {
@@ -107,12 +127,12 @@ impl<'a, 'i> Catalog<'a, 'i> {
         }
     }
 
-    fn lookup(
+    fn lookup<T>(
         &self,
         family: &str,
         name: Option<&str>,
-        property: impl Fn(Node<'a, 'i>) -> Result<Option<&'a str>>,
-    ) -> Result<Option<&'a str>> {
+        property: impl Fn(Node<'a, 'i>) -> Result<Option<T>>,
+    ) -> Result<Option<T>> {
         let mut next = name;
         let mut depth = 0;
         while let Some(name) = next {
@@ -280,7 +300,14 @@ pub(super) fn attr(
 }
 
 type Change = (&'static str, &'static str, Option<String>);
-type Key = (&'static str, String, Vec<Change>, bool, Option<String>);
+type Key = (
+    &'static str,
+    String,
+    Vec<Change>,
+    bool,
+    Option<String>,
+    Option<String>,
+);
 
 pub(super) struct Writer<'r, 'a, 'i> {
     catalog: &'r Catalog<'a, 'i>,
@@ -345,6 +372,7 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
             changes,
             false,
             None,
+            None,
         )
     }
 
@@ -372,7 +400,7 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
         {
             return Err(Error::Unrepresentable);
         }
-        self.create(family, base, changes, default_run, None)
+        self.create(family, base, changes, default_run, None, None)
     }
 
     fn format(&mut self, code: &str) -> Result<String> {
@@ -398,6 +426,7 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
         old: CellStyle,
         new: CellStyle,
         code: Option<&str>,
+        maps: Option<&str>,
     ) -> Result<String> {
         let mut changes = Vec::new();
         if old.wrap != new.wrap {
@@ -448,7 +477,7 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
         } else {
             None
         };
-        self.create(CELL, base, changes, false, data)
+        self.create(CELL, base, changes, false, data, maps)
     }
 
     fn create(
@@ -458,6 +487,7 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
         changes: Vec<Change>,
         default_run: bool,
         data: Option<String>,
+        maps: Option<&str>,
     ) -> Result<String> {
         let key = (
             family,
@@ -465,6 +495,7 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
             changes,
             default_run,
             data,
+            maps.map(str::to_owned),
         );
         if let Some(name) = self.created.get(&key) {
             return Ok(name.clone());
@@ -496,6 +527,18 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
             if let Some(data) = &key.4 {
                 attr(node, STYLE, "data-style-name", Some(data), &mut patch)?;
             }
+            let mut tail = String::new();
+            if let Some(maps) = maps {
+                for tag in node.children().filter(|n| n.has_tag_name((STYLE, "map"))) {
+                    patch.replace(tag.range(), String::new());
+                }
+                if let Some(parent) = node.attribute((STYLE, "parent-style-name"))
+                    && self.catalog.mapped(Some(parent))?.is_some()
+                {
+                    return Err(Error::Unrepresentable);
+                }
+                append(&mut tail, maps)?;
+            }
             if let Some(props) = properties(node, family)? {
                 for (ns, k, value) in &key.2 {
                     attr(props, ns, k, value.as_deref(), &mut patch)?;
@@ -506,8 +549,11 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
                     let at = first.range().start;
                     patch.replace(at..at, properties);
                 } else {
-                    patch.append(node, properties)?;
+                    tail.insert_str(0, &properties);
                 }
+            }
+            if !tail.is_empty() {
+                patch.append(node, tail)?;
             }
             patch.apply_node(node)?
         } else {
@@ -519,6 +565,10 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
             } else {
                 String::new()
             };
+            if maps.is_some() && self.catalog.mapped(base)?.is_some() {
+                return Err(Error::Unrepresentable);
+            }
+            let maps = maps.unwrap_or_default();
             let props = attributes(family, &key.2)?;
             let data = key
                 .4
@@ -526,7 +576,7 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
                 .map(|s| format!(r#" style:data-style-name="{s}""#))
                 .unwrap_or_default();
             format!(
-                r#"<style:style xmlns:style="{STYLE}" style:name="{name}" style:family="{family}"{parent}{data}>{props}</style:style>"#
+                r#"<style:style xmlns:style="{STYLE}" style:name="{name}" style:family="{family}"{parent}{data}>{props}{maps}</style:style>"#
             )
         };
         append(&mut self.xml, &xml)?;

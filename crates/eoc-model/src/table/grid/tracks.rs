@@ -6,6 +6,7 @@ pub struct GridTracks {
     default_size: Option<u64>,
     sizes: Vec<(Range<u32>, u64)>,
     hidden: Vec<(Range<u32>, ())>,
+    filtered: Vec<(Range<u32>, ())>,
     groups: Vec<Group>,
 }
 
@@ -92,6 +93,21 @@ fn value<T: Copy>(spans: &[(Range<u32>, T)], index: u32) -> Option<T> {
         .map(|(_, v)| *v)
 }
 
+fn union(mut ranges: Vec<Range<u32>>) -> Vec<(Range<u32>, ())> {
+    ranges.sort_unstable_by_key(|r| r.start);
+    let mut result: Vec<(Range<u32>, ())> = Vec::new();
+    for r in ranges {
+        if let Some((last, ())) = result.last_mut()
+            && r.start <= last.end
+        {
+            last.end = last.end.max(r.end);
+        } else {
+            result.push((r, ()));
+        }
+    }
+    result
+}
+
 fn project<T: Copy + Eq>(
     spans: &[(Range<u32>, T)],
     edit: Edit,
@@ -150,9 +166,35 @@ impl GridTracks {
         self.hidden.iter().map(|(range, ())| range.clone())
     }
 
+    pub fn filtered(&self) -> impl Iterator<Item = Range<u32>> + '_ {
+        self.filtered.iter().map(|(range, ())| range.clone())
+    }
+
+    pub fn including_filters(&self) -> Self {
+        let mut result = self.clone();
+        if !self.filtered.is_empty() {
+            result.hidden = union(self.hidden().chain(self.filtered()).collect());
+            result.filtered.clear();
+        }
+        result
+    }
+
+    pub fn is_filtered_out(&self, index: u32) -> bool {
+        value(&self.filtered, index).is_some()
+    }
+
+    pub fn set_filtered(&mut self, ranges: Vec<Range<u32>>) -> Result<(), TableError> {
+        if ranges.iter().any(Range::is_empty) {
+            return Err(TableError::InvalidLayout);
+        }
+        self.filtered = union(ranges);
+        Ok(())
+    }
+
     pub fn is_hidden(&self, index: u32) -> bool {
         let end = self.groups.partition_point(|g| g.range.start <= index);
         value(&self.hidden, index).is_some()
+            || self.is_filtered_out(index)
             || self.groups[..end]
                 .last()
                 .is_some_and(|g| g.hidden_end > index)
@@ -220,6 +262,10 @@ impl GridTracks {
                 .hidden
                 .last()
                 .is_none_or(|(range, _)| range.end <= length)
+            && self
+                .filtered
+                .last()
+                .is_none_or(|(range, _)| range.end <= length)
             && self.groups.last().is_none_or(|g| g.max_end <= length)
     }
 
@@ -246,6 +292,7 @@ impl GridTracks {
             default_size: self.default_size,
             sizes: project(&self.sizes, edit)?,
             hidden: project(&self.hidden, edit)?,
+            filtered: project(&self.filtered, edit)?,
             groups,
         })
     }

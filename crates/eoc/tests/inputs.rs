@@ -26,14 +26,24 @@ mod mail_merge;
 mod odf_merge;
 #[path = "inputs/odp_order.rs"]
 mod odp_order;
+#[path = "inputs/ods_filters.rs"]
+mod ods_filters;
 #[path = "inputs/ods_numbers.rs"]
 mod ods_numbers;
 #[path = "inputs/ods_order.rs"]
 mod ods_order;
+#[path = "inputs/ods_pivot.rs"]
+mod ods_pivot;
+#[path = "inputs/ods_rules.rs"]
+mod ods_rules;
 #[path = "inputs/odt_order.rs"]
 mod odt_order;
 #[path = "inputs/opaque_parts.rs"]
 mod opaque_parts;
+#[path = "inputs/organization_conversion.rs"]
+mod organization_conversion;
+#[path = "inputs/pivot.rs"]
+mod pivot;
 #[path = "inputs/region_permissions.rs"]
 mod region_permissions;
 #[path = "inputs/save_plan.rs"]
@@ -46,6 +56,8 @@ mod sheet_calculation;
 mod sheet_choice;
 #[path = "inputs/sheet_edit.rs"]
 mod sheet_edit;
+#[path = "inputs/sheet_filters.rs"]
+mod sheet_filters;
 #[path = "inputs/sheet_numbers.rs"]
 mod sheet_numbers;
 #[path = "inputs/sheet_order.rs"]
@@ -66,6 +78,8 @@ mod slide_settings;
 mod slide_tail;
 #[path = "inputs/spelling.rs"]
 mod spelling;
+#[path = "inputs/structured.rs"]
+mod structured;
 #[path = "inputs/word_choice.rs"]
 mod word_choice;
 #[path = "inputs/word_layout.rs"]

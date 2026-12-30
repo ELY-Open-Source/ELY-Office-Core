@@ -1,3 +1,4 @@
+use crate::odf::write_rgb as rgb;
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use eoc_model::{Alignment, BorderStyle, CellDirection, CellLayout, RowLayout, VerticalAlign};
@@ -31,10 +32,6 @@ fn style_xml(family: &str, name: &str, properties: &str) -> String {
     format!(
         r#"<style:style xmlns:style="{STYLE}" xmlns:fo="{FO}" xmlns:table="{TABLE}" style:family="{family}" style:name="{name}"><style:{family}-properties {properties}/></style:style>"#
     )
-}
-
-fn rgb([r, g, b]: [u8; 3]) -> String {
-    format!("#{r:02X}{g:02X}{b:02X}")
 }
 
 fn cell_properties(layout: &CellLayout, modern: bool) -> Result<String> {

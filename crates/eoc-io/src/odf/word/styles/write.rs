@@ -294,7 +294,7 @@ pub(in crate::odf::word) fn write(
     let content = references::patch(root, sheet, &catalog, before, after, ids)?;
     let changed = declarations(sheet, &catalog, before, after, &content)?;
     if let Some(styles) = changed {
-        sections::add_styles(out, styles)?;
+        crate::odf::add_styles(out, styles)?;
     }
     if content != original.text(CONTENT)? {
         out.set(CONTENT, content)?;

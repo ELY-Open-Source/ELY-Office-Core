@@ -11,7 +11,7 @@ use roxmltree::Node;
 use crate::odf::{self, OFFICE, STYLE, STYLES, TEXT};
 use crate::{Error, MAX_EXPANDED_BYTES, Parts, Result};
 
-pub(super) use write::{add_styles, write};
+pub(super) use write::write;
 
 fn child<'a, 'i>(node: Node<'a, 'i>, ns: &str, name: &str) -> Result<Option<Node<'a, 'i>>> {
     let mut items = node.children().filter(|n| n.has_tag_name((ns, name)));

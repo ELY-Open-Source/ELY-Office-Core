@@ -3,7 +3,10 @@ pub(crate) mod cache;
 pub(crate) mod chart;
 mod constraints;
 pub(crate) mod convert;
+mod filters;
 pub(crate) mod formula;
+mod pivot;
+mod structured;
 pub(crate) use metadata::record as record_sheet;
 pub(crate) mod links;
 mod metadata;
@@ -357,6 +360,7 @@ pub(crate) fn read_range(
     let mut annotated = Vec::new();
     let styles = book.styles()?;
     let formats = constraints::formats(styles.as_ref().map(Document::root_element))?;
+    let dxfs = annotations::Differentials::read(styles.as_ref().map(Document::root_element))?;
     let strings = OnceCell::new();
     let mut entries = Vec::new();
     for (index, path) in paths.iter().enumerate().take(range.end).skip(range.start) {
@@ -381,6 +385,8 @@ pub(crate) fn read_range(
         load_graphics(book, path, sheet)?;
         tracks::read(sheet, &mut table, &formats)?;
         typed::merges(sheet, &mut table)?;
+        filters::worksheet(sheet, &mut table)?;
+        structured::read(book, path, sheet, &mut table, &mut available)?;
         let id = model.insert(Object::Table(table))?;
         loaded.push(id);
         if annotations::present(sheet) {
@@ -405,11 +411,20 @@ pub(crate) fn read_range(
         *remaining = available;
     }
     metadata::defined_names(root_node, model, start, &loaded, paths.len())?;
+    structured::validate(model)?;
     // Sparkline sources may point at a later sheet in this batch.
     for (id, path) in annotated {
         let doc = xml::parse(book.xml(path)?)?;
-        annotations::read(model, id, path, root(&doc, ns, "worksheet")?, remaining)?;
+        annotations::read(
+            model,
+            id,
+            path,
+            root(&doc, ns, "worksheet")?,
+            remaining,
+            &dxfs,
+        )?;
     }
+    pivot::read(book, model, &loaded, &paths, start, remaining)?;
     Ok(paths.len())
 }
 
@@ -426,6 +441,75 @@ pub(crate) fn metadata_changed(before: &Model, after: &Model) -> bool {
 
 pub(crate) fn write(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Parts) -> Result<()> {
     write_sheets(book, before, after, out, before.order(), after.order())
+}
+
+pub(crate) fn write_tables(
+    book: &Opc<'_>,
+    before: &Model,
+    after: &Model,
+    out: &mut Parts,
+) -> Result<()> {
+    pivot::write(book, before, after, out)?;
+    write_structured(book, before, after, out)
+}
+
+fn write_structured(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Parts) -> Result<()> {
+    if !after.order().iter().chain(before.order()).any(|&id| {
+        [before, after].iter().any(
+            |m| matches!(m.object(id),Ok(Object::Table(t)) if !t.structured_tables().is_empty()),
+        )
+    }) {
+        return Ok(());
+    }
+    let (_, paths) = worksheets(&Opc::open(out)?)?;
+    if paths.len() != after.order().len() {
+        return Err(Error::Unrepresentable);
+    }
+    let mut changed = Vec::new();
+    for (&id, path) in after.order().iter().zip(&paths) {
+        let old = match before.object(id) {
+            Ok(Object::Table(t)) => Some(t),
+            Err(eoc_model::ModelError::MissingObject(_)) => None,
+            _ => return Err(Error::Unrepresentable),
+        };
+        let Object::Table(t) = after.object(id)? else {
+            return Err(Error::Unrepresentable);
+        };
+        if old.is_some_and(|a| {
+            a.structured_tables() == t.structured_tables() && a.filters() == t.filters()
+        }) || old.is_none() && t.structured_tables().is_empty()
+        {
+            continue;
+        }
+        let source = out.text(path)?.to_owned();
+        let xml = structured::write(book, out, path, old, t, source)?;
+        out.set(path, xml)?;
+        changed.push((path, t));
+    }
+    if !changed.is_empty() {
+        let next = Opc::open(out)?;
+        let mut remaining = MAX_EXPANDED_BYTES;
+        for (path, t) in changed {
+            let doc = xml::parse(next.xml(path)?)?;
+            let sheet = root(&doc, next.class.sheet(), "worksheet")?;
+            let mut saved = t.clone();
+            saved.set_filters(Vec::new())?;
+            saved.set_structured_tables(Vec::new())?;
+            structured::read(&next, path, sheet, &mut saved, &mut remaining)?;
+            if saved.structured_tables() != t.structured_tables() {
+                return Err(Error::Unrepresentable);
+            }
+            let written = saved.filters().iter().filter(|f| f.table_id.is_some());
+            let expected = t.filters().iter().filter(|f| f.table_id.is_some());
+            if written
+                .map(|f| (&f.table_id, &f.criteria))
+                .ne(expected.map(|f| (&f.table_id, &f.criteria)))
+            {
+                return Err(Error::Unrepresentable);
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn write_sheets(
@@ -448,6 +532,9 @@ pub(crate) fn write_sheets(
         .transpose()?;
     let shared = shared_strings(strings.as_ref(), ns)?;
     let mut counts_changed = false;
+    let styles = book.styles()?;
+    let dxfs =
+        annotations::Differentials::output(styles.as_ref().map(Document::root_element), ns, after)?;
     let structural = original != current || metadata_changed(before, after);
     let destinations = if structural {
         annotations::bindings(before, after)?;
@@ -536,7 +623,18 @@ pub(crate) fn write_sheets(
             id,
             xml,
             original_xml,
+            &dxfs,
         )?;
+        let old = original
+            .get(*index)
+            .map(|&key| before.object(key))
+            .transpose()?;
+        let previous = match old {
+            Some(Object::Table(table)) => Some(table),
+            None => None,
+            _ => return Err(Error::Unrepresentable),
+        };
+        let xml = filters::save(previous, new, ns, xml)?;
         bytes_left = bytes_left.checked_sub(xml.len()).ok_or(Error::Limit)?;
         if *index != usize::MAX && original[*index] == id {
             out.set(path, xml)?;

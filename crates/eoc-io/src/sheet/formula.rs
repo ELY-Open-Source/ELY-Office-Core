@@ -106,7 +106,7 @@ fn bound(model: &Model, value: &str, odf: bool) -> bool {
         if let Some(link) = &r.workbook {
             return !odf && model.workbook_link(link).is_some();
         }
-        !matches!(r.target, Target::Structured(_))
+        !odf || !matches!(r.target, Target::Structured(_))
     })
 }
 

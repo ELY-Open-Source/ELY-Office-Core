@@ -422,6 +422,9 @@ fn rewrite(
                     .map_err(|_| ModelError::InvalidLocation)?;
             }
         }
+        crate::structured::map_templates(current, &mut updated, |source| {
+            changed_formula(model, source, id, change)
+        })?;
         if let Some(sheet) = updated {
             replacements.push((key, sheet));
         }

@@ -7,6 +7,7 @@ use crate::{
 use eoc_model::{
     DefinedName, DiagnosticKind, Location, Model, ModelError, ObjectId, SheetProtection, Worksheet,
 };
+use eoc_table::organize::{FILTER_DATABASE, filter_database};
 use roxmltree::Node;
 use std::collections::BTreeMap;
 
@@ -80,15 +81,22 @@ pub(super) fn defined_names(
         }
         model.set_defined_name(DefinedName {
             sheet,
-            name,
+            name: name.clone(),
             formula: format!("={expression}"),
         })?;
+        if super::constraints::flag(node, "hidden")?.unwrap_or(false) {
+            model.set_defined_name_hidden(sheet, &name, true)?;
+        }
     }
     Ok(())
 }
 
 pub(super) fn names_changed(before: &Model, after: &Model) -> bool {
     !before.defined_names().eq(after.defined_names())
+        || after.defined_names().any(|n| {
+            before.defined_name_hidden(n.sheet, &n.name)
+                != after.defined_name_hidden(n.sheet, &n.name)
+        })
         || (before.order() != after.order() && after.defined_names().any(|n| n.sheet.is_some()))
 }
 
@@ -108,9 +116,14 @@ pub(super) fn definition(entry: &DefinedName, model: &Model, ns: &str) -> Result
         .map(|i| format!(r#" localSheetId="{i}""#))
         .unwrap_or_default();
     let name = super::encode_name(&entry.name)?;
+    let hidden = if model.defined_name_hidden(entry.sheet, &entry.name) {
+        r#" hidden="1""#
+    } else {
+        ""
+    };
     let body = escape(entry.formula.strip_prefix('=').ok_or(Error::InvalidXml)?)?;
     Ok(format!(
-        r#"<definedName xmlns="{ns}" name="{name}"{scope}>{body}</definedName>"#
+        r#"<definedName xmlns="{ns}" name="{name}"{scope}{hidden}>{body}</definedName>"#
     ))
 }
 
@@ -120,6 +133,17 @@ pub(super) fn write_names(
     parts: &mut Parts,
     path: &str,
 ) -> Result<()> {
+    for &id in after.order() {
+        if !after.defined_name_hidden(Some(id), FILTER_DATABASE) {
+            continue;
+        }
+        let source = after.copy_source(id).unwrap_or(id);
+        if matches!(filter_database(before, source), Ok(Some(_)))
+            && !matches!(filter_database(after, id), Ok(Some(_)))
+        {
+            return Err(Error::Unrepresentable);
+        }
+    }
     if !names_changed(before, after) {
         return Ok(());
     }
@@ -159,6 +183,15 @@ pub(super) fn write_names(
             if new.name != name {
                 let attr = item.attribute_node("name").ok_or(Error::InvalidXml)?;
                 edits.replace(attr.range_value(), super::encode_name(&new.name)?);
+            }
+            let hidden = after.defined_name_hidden(new.sheet, &new.name);
+            if hidden != super::constraints::flag(item, "hidden")?.unwrap_or(false) {
+                crate::opc::picture::set_attribute(
+                    item,
+                    "hidden",
+                    if hidden { "1" } else { "0" },
+                    &mut edits,
+                )?;
             }
             if let Some(id) = sheet {
                 let at = index(after, id)?;

@@ -8,7 +8,7 @@ use std::num::NonZeroU32;
 use eoc_model::{CharacterStyle, Format, Model, NamedStyle, ObjectId, Style, StyleId, StyleKind};
 use roxmltree::Node;
 
-use super::{flow, paragraph, properties, protected, runs, sections, units};
+use super::{flow, paragraph, properties, protected, runs, units};
 use crate::odf::{self, CONTENT, OFFICE, STYLE, STYLES, SVG, TEXT, text};
 use crate::xml::{self, Edits};
 use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, Parts, Result};

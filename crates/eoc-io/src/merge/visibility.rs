@@ -17,7 +17,11 @@ impl Axis {
         let groups = tracks
             .groups()
             .filter_map(|(range, collapsed)| collapsed.then_some(range));
-        let mut spans: Vec<_> = tracks.hidden().chain(groups).collect();
+        let mut spans: Vec<_> = tracks
+            .hidden()
+            .chain(tracks.filtered())
+            .chain(groups)
+            .collect();
         spans.sort_unstable_by_key(|range| range.start);
         let mut result = Self::default();
         for range in spans {

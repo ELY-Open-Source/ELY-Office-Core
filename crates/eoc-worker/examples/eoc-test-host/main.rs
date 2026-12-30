@@ -17,6 +17,7 @@ mod resident;
 mod sdk;
 mod table;
 mod table_calculation;
+mod table_organization;
 mod tiles;
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -105,6 +106,9 @@ const RUNS: &[(&str, Replay)] = &[
     ("sdk.table_workbook", |_, case| table::run(case)),
     ("sdk.table_calculation", |_, case| {
         table_calculation::run(case)
+    }),
+    ("sdk.table_organization", |_, case| {
+        table_organization::run(case)
     }),
     ("sdk.selection", |_, _| sdk::selection()),
     ("sdk.style_history", |_, case| sdk::style_history(case)),

@@ -1,0 +1,139 @@
+use super::*;
+use eoc_model::WorksheetGrid;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Paste {
+    Values,
+    Formulas,
+    Formats,
+    ValuesAndNumberFormats,
+    FormulasAndNumberFormats,
+    ColumnWidths,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PasteOptions {
+    pub paste: Paste,
+    pub transpose: bool,
+    pub skip_blanks: bool,
+}
+
+fn copy_style(from: &Table, to: &mut Table, input: CellAddress, output: CellAddress) -> Result<()> {
+    let (r, c) = (input.row, input.column);
+    let (row, column) = (output.row, output.column);
+    let mut cell = to.cell(row, column).cloned().unwrap_or_default();
+    cell.style = from.cell(r, c).and_then(|cell| cell.style);
+    if cell.style.is_some() || to.cell(row, column).is_some() {
+        to.set_typed(row, column, cell, to.value(row, column))
+            .map_err(error)?;
+    }
+    if from.grid().is_some() || to.grid().is_some() {
+        let defaults = WorksheetGrid::default();
+        let source = from.grid().unwrap_or(&defaults);
+        let grid = to.grid_mut();
+        grid.set_locked(row..row + 1, column..column + 1, source.is_locked(r, c))
+            .map_err(error)?;
+        grid.set_direction(row..row + 1, column..column + 1, source.direction(r, c))
+            .map_err(error)?;
+        grid.set_wrap(row..row + 1, column..column + 1, source.is_wrapped(r, c))
+            .map_err(error)?;
+    }
+    Ok(())
+}
+
+pub fn paste_special(
+    doc: &Document,
+    source: &Snapshot,
+    range: CellRange,
+    target: CellAddress,
+    options: PasteOptions,
+    limit: usize,
+) -> Result<Snapshot> {
+    let from = range_table(source, range)?;
+    let (height, width) = if options.transpose {
+        (range.column_count, range.row_count)
+    } else {
+        (range.row_count, range.column_count)
+    };
+    let area = CellRange {
+        table: target.table,
+        first_row: target.row,
+        first_column: target.column,
+        row_count: height,
+        column_count: width,
+    };
+    let to = range_table(source, area)?;
+    let mut next = to.clone();
+    if options.paste == Paste::ColumnWidths {
+        if options.transpose || options.skip_blanks {
+            return Err(ModelError::InvalidRange(range));
+        }
+        if width as usize > limit {
+            return Err(ModelError::ResourceLimit);
+        }
+        let grid = next.grid_mut();
+        for j in 0..width {
+            let size = from.grid().and_then(|g| {
+                g.columns
+                    .size(range.first_column + j)
+                    .or(g.columns.default_size())
+            });
+            let col = target.column + j;
+            grid.columns.set_size(col..col + 1, size).map_err(error)?;
+        }
+    } else {
+        check_limit(range, limit)?;
+        for i in 0..range.row_count {
+            for j in 0..range.column_count {
+                let input = cell(range, range.first_row + i, range.first_column + j);
+                if !from.is_anchor(input.row, input.column)
+                    || from
+                        .cell(input.row, input.column)
+                        .is_some_and(|x| x.row_span != 1 || x.column_span != 1)
+                {
+                    return Err(ModelError::InvalidCell(input));
+                }
+                let (y, x) = if options.transpose { (j, i) } else { (i, j) };
+                let at = cell(area, target.row + y, target.column + x);
+                let raw = from.value(input.row, input.column);
+                if options.skip_blanks && raw == CellValue::Blank && source.result(input).is_none()
+                {
+                    continue;
+                }
+                check_target(source, to, at)?;
+                if options.paste == Paste::Formats {
+                    copy_style(from, &mut next, input, at)?;
+                } else {
+                    let v = match options.paste {
+                        Paste::Formulas | Paste::FormulasAndNumberFormats => match raw {
+                            CellValue::Formula(formula) => CellValue::Formula(
+                                crate::formula::shift(
+                                    &formula,
+                                    i64::from(at.row) - i64::from(input.row),
+                                    i64::from(at.column) - i64::from(input.column),
+                                )
+                                .map_err(|_| ModelError::InvalidFormula)?,
+                            ),
+                            v => v,
+                        },
+                        _ => value(source, from, input)?,
+                    };
+                    next.set_value(at.row, at.column, v).map_err(error)?;
+                    crate::structured::on_set(source.model(), at, &mut next)?;
+                }
+                if !matches!(options.paste, Paste::Values | Paste::Formulas) {
+                    next.set_number_format(
+                        at.row,
+                        at.column,
+                        from.number_format(input.row, input.column)
+                            .map(str::to_owned),
+                    )
+                    .map_err(error)?;
+                }
+            }
+        }
+    }
+    doc.edit(source.version(), |tx| {
+        tx.replace(target.table, Object::Table(next))
+    })
+}

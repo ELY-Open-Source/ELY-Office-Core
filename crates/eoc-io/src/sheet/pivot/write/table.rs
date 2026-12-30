@@ -1,0 +1,192 @@
+use eoc_model::{PivotField, PivotLayout, PivotTable};
+use eoc_table::pivot::{AxisItem, ItemKind, Report};
+
+use super::{dictionary::Fields, name, pair};
+use crate::sheet::pivot::layout;
+use crate::{Conformance, Error, MAX_EXPANDED_BYTES, Result};
+
+fn pivot_fields(xml: &mut String, layout: &PivotLayout, maps: &Fields<'_>) -> Result<()> {
+    xml.push_str(&format!(r#"<pivotFields count="{}">"#, maps.source.len()));
+    for (index, &source) in maps.source.iter().enumerate() {
+        let column = &maps.columns[source];
+        xml.push_str("<pivotField");
+        if source == index && layout.values.iter().any(|v| v.field as usize == source) {
+            xml.push_str(r#" dataField="1""#);
+        }
+        if let Some(field) = column.field
+            && index == column.slot
+        {
+            let flag = u8::from(field.subtotal);
+            let axis = column.axis;
+            xml.push_str(&format!(
+                r#" axis="{axis}" defaultSubtotal="{flag}" compact="0" outline="0" showAll="0""#
+            ));
+            if field.include.is_some() {
+                xml.push_str(r#" multipleItemSelectionAllowed="1" includeNewItemsInFilter="0""#);
+            }
+            let n = column.keys().values.len();
+            xml.push_str(&format!(
+                r#"><items count="{}">"#,
+                n + usize::from(field.subtotal)
+            ));
+            for i in 0..n {
+                let hidden = if column.hidden.contains(&i) {
+                    r#" h="1""#
+                } else {
+                    ""
+                };
+                xml.push_str(&format!(r#"<item x="{i}"{hidden}/>"#));
+            }
+            if field.subtotal {
+                xml.push_str(r#"<item t="default"/>"#);
+            }
+            xml.push_str("</items></pivotField>");
+        } else {
+            xml.push_str("/>");
+        }
+        if xml.len() > MAX_EXPANDED_BYTES {
+            return Err(Error::Limit);
+        }
+    }
+    xml.push_str("</pivotFields>");
+    Ok(())
+}
+
+fn axis(
+    xml: &mut String,
+    axis: &str,
+    fields: &[PivotField],
+    items: &[AxisItem],
+    maps: &Fields<'_>,
+    measures: usize,
+) -> Result<()> {
+    let count = fields.len() + usize::from(measures > 1);
+    if count > 0 {
+        xml.push_str(&format!(r#"<{axis}Fields count="{count}">"#));
+        for f in fields {
+            let id = maps.columns[f.field as usize].slot;
+            xml.push_str(&format!(r#"<field x="{id}"/>"#));
+        }
+        if measures > 1 {
+            xml.push_str(r#"<field x="-2"/>"#);
+        }
+        xml.push_str(&format!("</{axis}Fields>"));
+    }
+    if items.is_empty() {
+        return Ok(());
+    }
+    xml.push_str(&format!(
+        r#"<{axis}Items count="{}">"#,
+        items.len() * measures.max(1)
+    ));
+    for item in items {
+        let kind = match item.kind {
+            ItemKind::Detail => "",
+            ItemKind::Subtotal => r#" t="default""#,
+            ItemKind::GrandTotal => r#" t="grand""#,
+        };
+        for measure in 0..measures.max(1) {
+            xml.push_str(&format!(r#"<i{kind} i="{measure}">"#));
+            for (key, field) in item.path.iter().zip(fields) {
+                let column = &maps.columns[field.field as usize];
+                let index = column
+                    .keys()
+                    .indexes
+                    .get(key)
+                    .ok_or(Error::Unrepresentable)?;
+                xml.push_str(&format!(r#"<x v="{index}"/>"#));
+            }
+            if measures > 1 {
+                xml.push_str(&format!(r#"<x v="{measure}"/>"#));
+            } else if item.path.is_empty() {
+                xml.push_str("<x/>");
+            }
+            xml.push_str("</i>");
+            if xml.len() > MAX_EXPANDED_BYTES {
+                return Err(Error::Limit);
+            }
+        }
+    }
+    xml.push_str(&format!("</{axis}Items>"));
+    Ok(())
+}
+
+pub(super) fn definition(
+    class: Conformance,
+    pivot: &PivotTable,
+    report: &Report,
+    maps: &Fields<'_>,
+    id: u32,
+) -> Result<String> {
+    let spec = &pivot.layout;
+    let ns = class.sheet();
+    let title = name(&spec.name)?;
+    let caption = spec
+        .values
+        .first()
+        .map(|v| name(&v.caption))
+        .transpose()?
+        .unwrap_or_else(|| title.clone());
+    let row = u8::from(spec.row_grand_totals);
+    let col = u8::from(spec.column_grand_totals);
+    let mut xml = format!(
+        r#"<pivotTableDefinition xmlns="{ns}" name="{title}" cacheId="{id}" dataCaption="{caption}" rowGrandTotals="{row}" colGrandTotals="{col}" compact="0" compactData="0""#
+    );
+    if let Some(grand) = &spec.grand_total_caption {
+        xml.push_str(&format!(r#" grandTotalCaption="{}""#, name(grand)?));
+    }
+    let mut body = pivot.output;
+    let pages = spec.pages.len() as u32;
+    body.first_row += pages;
+    body.row_count = body
+        .row_count
+        .checked_sub(pages)
+        .ok_or(Error::Unrepresentable)?;
+    let region = pair(body);
+    let first = report.first_data_row - pages;
+    let left = report.first_data_column;
+    xml.push_str(&format!(r#"><location ref="{region}" firstHeaderRow="1" firstDataRow="{first}" firstDataCol="{left}""#));
+    if pages > 0 {
+        xml.push_str(&format!(r#" rowPageCount="{pages}" colPageCount="1""#));
+    }
+    xml.push_str("/>");
+    pivot_fields(&mut xml, spec, maps)?;
+    axis(&mut xml, "row", &spec.rows, &report.rows, maps, 1)?;
+    axis(
+        &mut xml,
+        "col",
+        &spec.columns,
+        &report.columns,
+        maps,
+        spec.values.len(),
+    )?;
+    if pages > 0 {
+        xml.push_str(&format!(r#"<pageFields count="{pages}">"#));
+        for page in &spec.pages {
+            let column = &maps.columns[page.field as usize];
+            xml.push_str(&format!(r#"<pageField fld="{}" hier="-1""#, column.slot));
+            if page.include.is_some() && column.hidden.len() + 1 == column.keys().values.len() {
+                let index = (0..column.keys().values.len())
+                    .find(|i| !column.hidden.contains(i))
+                    .ok_or(Error::Unrepresentable)?;
+                xml.push_str(&format!(r#" item="{index}""#));
+            }
+            xml.push_str("/>");
+        }
+        xml.push_str("</pageFields>");
+    }
+    if !spec.values.is_empty() {
+        xml.push_str(&format!(r#"<dataFields count="{}">"#, spec.values.len()));
+        for value in &spec.values {
+            let n = name(&value.caption)?;
+            let f = layout::name(value.function);
+            xml.push_str(&format!(
+                r#"<dataField name="{n}" fld="{}" subtotal="{f}"/>"#,
+                value.field
+            ));
+        }
+        xml.push_str("</dataFields>");
+    }
+    xml.push_str("</pivotTableDefinition>");
+    Ok(xml)
+}

@@ -12,8 +12,9 @@ impl<'a> Pending<'a> {
     fn new(value: &'a SheetAnnotations) -> Result<Self> {
         let mut pending = Self::default();
         for rule in &value.rules {
-            let key = rule.origin.ok_or(Error::Unrepresentable)?;
-            pending.rules.entry(key).or_default().push(rule);
+            if let Some(key) = rule.origin {
+                pending.rules.entry(key).or_default().push(rule);
+            }
         }
         for line in &value.sparklines {
             let key = line.origin.ok_or(Error::Unrepresentable)?;
@@ -32,7 +33,7 @@ impl Slot {
     }
 }
 
-fn pair(range: CellRange) -> String {
+pub(super) fn pair(range: CellRange) -> String {
     let a = reference(range.first_row, range.first_column);
     if range.row_count == 1 && range.column_count == 1 {
         return a;
@@ -45,27 +46,26 @@ fn pair(range: CellRange) -> String {
 }
 
 fn apply_rule(
-    pending: &mut Pending<'_>,
-    key: &Rule,
+    rows: &[&SheetRule],
+    key: &Rule<'_, '_>,
     kind: RuleKind,
     edits: &mut Edits,
-) -> Result<Vec<CellRange>> {
-    let rows = pending.rules.remove(&key.origin).unwrap_or_default();
-    let Some(first) = rows.first() else {
-        return Ok(Vec::new());
-    };
-    if first.formulas.len() != key.formulas.len() {
-        return Err(Error::Unrepresentable);
+    styles: &Differentials,
+) -> Result<()> {
+    let first = rows.first().ok_or(Error::Unrepresentable)?;
+    if native::update(key, first, edits, styles)? {
+        for (slot, formula) in key.formulas.iter().zip(&first.formulas) {
+            slot.replace(
+                edits,
+                formula.strip_prefix('=').ok_or(Error::Unrepresentable)?,
+            )?;
+        }
     }
-    for (slot, formula) in key.formulas.iter().zip(&first.formulas) {
-        slot.replace(
-            edits,
-            formula.strip_prefix('=').ok_or(Error::Unrepresentable)?,
-        )?;
-    }
-    let mut ranges = Vec::new();
-    for row in &rows {
-        if row.kind != kind || row.formulas.len() != first.formulas.len() {
+    for row in rows {
+        if row.kind != kind
+            || row.formulas.len() != first.formulas.len()
+            || row.settings != first.settings
+        {
             return Err(Error::Unrepresentable);
         }
         for (initial, actual) in first.formulas.iter().zip(&row.formulas) {
@@ -73,46 +73,153 @@ fn apply_rule(
                 return Err(Error::Unrepresentable);
             }
         }
-        ranges.push(row.range);
     }
-    Ok(ranges)
+    Ok(())
 }
 
-fn scope(pending: &mut Pending<'_>, source: &Scope<'_, '_>, edits: &mut Edits) -> Result<bool> {
-    let mut shared = None;
-    for rule in &source.rules {
-        let target = apply_rule(pending, rule, source.kind, edits)?;
-        if let Some(previous) = &shared {
-            if previous != &target {
-                return Err(Error::Unrepresentable);
-            }
-        } else {
-            shared = Some(target);
-        }
-    }
-    let ranges = shared.ok_or(Error::Unrepresentable)?;
-    if ranges.is_empty() {
-        return Ok(false);
-    }
+fn original_ranges(source: &Scope<'_, '_>, rows: &[&SheetRule]) -> bool {
     let mut original = source.ranges.raw.split_ascii_whitespace();
-    let same = ranges.iter().all(|range| {
+    rows.iter().all(|rule| {
         original
             .next()
             .and_then(|s| area(s).ok())
-            .is_some_and(|(r, c)| region(range.table, r, c) == *range)
-    }) && original.next().is_none();
-    if !same {
-        let mut text = String::new();
-        for range in ranges {
-            if !text.is_empty() {
-                text.push(' ');
-            }
-            text.push_str(&pair(range));
-            if text.len() > crate::MAX_EXPANDED_BYTES {
+            .is_some_and(|(r, c)| region(rule.range.table, r, c) == rule.range)
+    }) && original.next().is_none()
+}
+
+fn range_list(rows: &[&SheetRule]) -> Result<String> {
+    let mut text = String::new();
+    for rule in rows {
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        text.push_str(&pair(rule.range));
+        if text.len() > crate::MAX_EXPANDED_BYTES {
+            return Err(Error::Limit);
+        }
+    }
+    Ok(text)
+}
+
+// An explicit, distinct priority is required to turn areas of one cfRule into separate rules.
+fn groups<'a>(key: &Rule<'_, '_>, rows: Vec<&'a SheetRule>) -> Result<Vec<Vec<&'a SheetRule>>> {
+    let RuleSettings::Conditional(old) = &key.settings else {
+        return Ok(vec![rows]);
+    };
+    if rows.len() < 2 {
+        return Ok(vec![rows]);
+    }
+    let mut parts = BTreeMap::<u32, Vec<_>>::new();
+    for row in rows {
+        let RuleSettings::Conditional(settings) = &row.settings else {
+            return Err(Error::Unrepresentable);
+        };
+        parts.entry(settings.priority).or_default().push(row);
+    }
+    if parts.len() > 1 && !native::duplicable(key.node) {
+        return Err(Error::Unrepresentable);
+    }
+    let mut result = Vec::with_capacity(parts.len());
+    if let Some(original) = parts.remove(&old.priority) {
+        result.push(original);
+    }
+    result.extend(parts.into_values());
+    Ok(result)
+}
+
+// Preserve inherited namespaces by reusing the container's own opening and closing tags.
+fn separate(
+    source: &Scope<'_, '_>,
+    rule: &Rule<'_, '_>,
+    rows: &[&SheetRule],
+    styles: &Differentials,
+) -> Result<String> {
+    let parent = source.node;
+    let ns = parent.tag_name().namespace().ok_or(Error::InvalidXml)?;
+    if source.kind != RuleKind::ConditionalFormat
+        || matches!(rule.settings, RuleSettings::Preserved)
+        || parent
+            .attributes()
+            .any(|a| a.namespace().is_some() || !matches!(a.name(), "sqref" | "pivot"))
+        || parent
+            .children()
+            .filter(Node::is_element)
+            .any(|n| !n.has_tag_name((ns, "cfRule")) && !n.has_tag_name((XM, "sqref")))
+        || rule.node.descendants().any(|n| n.has_tag_name((X14, "id")))
+    {
+        return Err(Error::Unrepresentable);
+    }
+    let mut changed = Edits::default();
+    apply_rule(rows, rule, source.kind, &mut changed, styles)?;
+    let mut body = changed.apply_node(rule.node)?;
+    let mut wrapper = Edits::default();
+    let ranges = range_list(rows)?;
+    if ns == X14 {
+        let list = parent
+            .children()
+            .find(|n| n.has_tag_name((XM, "sqref")))
+            .ok_or(Error::Unrepresentable)?;
+        if list.attributes().len() != 0 || list.children().any(|n| !n.is_text()) {
+            return Err(Error::Unrepresentable);
+        }
+        let mut location = Edits::default();
+        source.ranges.replace(&mut location, &ranges)?;
+        body.push_str(&location.apply_node(list)?);
+    } else {
+        source.ranges.replace(&mut wrapper, &ranges)?;
+    }
+    wrapper.set_inner(parent, body)?;
+    wrapper.apply_node(parent)
+}
+
+fn scope(
+    pending: &mut Pending<'_>,
+    source: &Scope<'_, '_>,
+    edits: &mut Edits,
+    styles: &Differentials,
+) -> Result<bool> {
+    let mut parts = Vec::new();
+    for rule in &source.rules {
+        let rows = pending.rules.remove(&rule.origin).unwrap_or_default();
+        for (index, part) in groups(rule, rows)?.into_iter().enumerate() {
+            parts.push((rule, part, index != 0));
+        }
+    }
+    let Some((_, primary, _)) = parts
+        .iter()
+        .filter(|(_, rows, copy)| !copy && !rows.is_empty())
+        .min_by_key(|(_, rows, _)| !original_ranges(source, rows))
+    else {
+        return Ok(false);
+    };
+    let mut extra = String::new();
+    for (rule, rows, copy) in &parts {
+        if !*copy
+            && rows
+                .iter()
+                .map(|v| v.range)
+                .eq(primary.iter().map(|v| v.range))
+        {
+            apply_rule(rows, rule, source.kind, edits, styles)?;
+            continue;
+        }
+        if !*copy {
+            edits.replace(rule.node.range(), String::new());
+        }
+        if !rows.is_empty() {
+            let fragment = separate(source, rule, rows, styles)?;
+            if extra.len() + fragment.len() > crate::MAX_EXPANDED_BYTES {
                 return Err(Error::Limit);
             }
+            extra.push_str(&fragment);
         }
-        source.ranges.replace(edits, &text)?;
+    }
+    if !original_ranges(source, primary) {
+        source.ranges.replace(edits, &range_list(primary)?)?;
+    }
+    if !extra.is_empty() {
+        let end = source.node.range().end;
+        edits.replace(end..end, extra);
     }
     Ok(true)
 }
@@ -225,10 +332,42 @@ fn remove(mut nodes: Vec<Node<'_, '_>>, edits: &mut Edits) -> Result<()> {
     Ok(())
 }
 
-fn verify(model: &Model, id: ObjectId, input: &str, expected: &SheetAnnotations) -> Result<()> {
+fn ordered(data: &SheetAnnotations) -> Vec<&SheetRule> {
+    let mut rules: Vec<_> = data.rules.iter().collect();
+    rules.sort_by_key(|r| {
+        let priority = if let RuleSettings::Conditional(options) = &r.settings {
+            options.priority
+        } else {
+            0
+        };
+        (
+            r.kind == RuleKind::Validation,
+            priority,
+            r.range.first_row,
+            r.range.first_column,
+            r.range.row_count,
+            r.range.column_count,
+        )
+    });
+    rules
+}
+
+pub(super) fn verify(
+    model: &Model,
+    id: ObjectId,
+    input: &str,
+    expected: &SheetAnnotations,
+    styles: &Differentials,
+) -> Result<()> {
     let doc = xml::parse(input)?;
+    let root = doc.root_element();
+    copy::check_priorities(
+        root,
+        root.tag_name().namespace().ok_or(Error::InvalidXml)?,
+        &mut Default::default(),
+    )?;
     let mut remaining = crate::MAX_EXPANDED_BYTES;
-    let value = read::scan(model, id, doc.root_element(), &mut remaining)
+    let value = read::scan(model, id, root, &mut remaining, Some(styles))
         .map_err(|e| {
             if e == Error::Limit {
                 e
@@ -239,11 +378,15 @@ fn verify(model: &Model, id: ObjectId, input: &str, expected: &SheetAnnotations)
         .value;
     if value.rules.len() != expected.rules.len()
         || value.sparklines.len() != expected.sparklines.len()
-        || value
-            .rules
-            .iter()
-            .zip(&expected.rules)
-            .any(|(a, b)| a.kind != b.kind || a.range != b.range || a.formulas != b.formulas)
+        || ordered(&value)
+            .into_iter()
+            .zip(ordered(expected))
+            .any(|(a, b)| {
+                a.kind != b.kind
+                    || a.range != b.range
+                    || a.formulas != b.formulas
+                    || a.settings != b.settings
+            })
         || value
             .sparklines
             .iter()
@@ -260,11 +403,12 @@ fn render(
     model: &Model,
     pending: &mut Pending<'_>,
     xml: &str,
+    styles: &Differentials,
 ) -> Result<String> {
     let mut edits = Edits::default();
     let mut deleted = Vec::new();
     for group in &source.scopes {
-        if !scope(pending, group, &mut edits)? {
+        if !scope(pending, group, &mut edits, styles)? {
             deleted.push(group.node);
         }
     }
@@ -300,10 +444,11 @@ pub(super) fn patch<'a>(
     id: ObjectId,
     xml: &str,
     original: impl Fn(ObjectId) -> Result<&'a str>,
+    styles: &Differentials,
 ) -> Result<String> {
     let target = table(model, id)?.annotations();
     let mut pending = Pending::new(target)?;
-    let mut output = render(source, model, &mut pending, xml)?;
+    let mut output = render(source, model, &mut pending, xml, styles)?;
     let owners: std::collections::BTreeSet<_> = pending
         .rules
         .keys()
@@ -313,13 +458,14 @@ pub(super) fn patch<'a>(
     for owner in owners {
         let donor = original(owner)?;
         let doc = xml::parse(donor)?;
-        let source = verified(before, owner, doc.root_element())?;
-        let projected = render(source, model, &mut pending, donor)?;
+        let source = verified(before, owner, doc.root_element(), Some(styles))?;
+        let projected = render(source, model, &mut pending, donor, styles)?;
         output = copy::insert(&projected, &output)?;
     }
     if !pending.lines.is_empty() || !pending.rules.is_empty() {
         return Err(Error::Unrepresentable);
     }
-    verify(model, id, &output, target)?;
+    output = native::add(output, target, styles)?;
+    verify(model, id, &output, target, styles)?;
     Ok(output)
 }

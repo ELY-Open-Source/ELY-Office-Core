@@ -32,7 +32,7 @@ impl Axis {
             edges.entry(range.start).or_default();
             edges.entry(range.end).or_default();
         }
-        for range in tracks.hidden().chain(
+        for range in tracks.hidden().chain(tracks.filtered()).chain(
             tracks
                 .groups()
                 .filter_map(|(s, collapsed)| collapsed.then_some(s)),

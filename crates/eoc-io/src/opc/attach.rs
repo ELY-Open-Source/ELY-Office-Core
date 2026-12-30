@@ -41,7 +41,7 @@ pub(crate) fn attach_word_xml(
     attach_part(book, out, book.main, kind, "xml", &ty, xml.into_bytes())
 }
 
-fn reserved_parts(book: &Opc<'_>, out: &Parts, types: Node<'_, '_>) -> BTreeSet<String> {
+pub(super) fn reserved_parts(book: &Opc<'_>, out: &Parts, types: Node<'_, '_>) -> BTreeSet<String> {
     let mut names: BTreeSet<_> = out.names().map(str::to_ascii_lowercase).collect();
     for node in types
         .children()
@@ -95,7 +95,7 @@ pub(super) fn append_relationships(parts: &Parts, path: &str, links: String) -> 
     edits.apply(doc.input_text())
 }
 
-fn reserved_ids(
+pub(super) fn reserved_ids(
     out: &Parts,
     from: &str,
     rel: &str,
@@ -212,7 +212,12 @@ pub(crate) fn attach_part(
     let dir = if kind == "image" {
         super::picture::directory(book)?
     } else if book.input.app() == crate::DocumentApp::Table {
-        "xl"
+        match kind {
+            "table" => "xl/tables",
+            "pivotTable" => "xl/pivotTables",
+            "pivotCacheDefinition" | "pivotCacheRecords" => "xl/pivotCache",
+            _ => "xl",
+        }
     } else {
         "word"
     };

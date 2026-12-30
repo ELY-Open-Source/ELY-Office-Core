@@ -1,8 +1,14 @@
 use super::*;
+use eoc::model::{
+    CalculatedValue, Condition, ConditionalRule, ConditionalStyle, Format, RuleOperator,
+    RulePrompt, RuleSettings, ScaleStop, ScaleValue, SheetRule, ValidationKind, ValidationRule,
+    ValidationSeverity,
+};
 use eoc::model::{CellAddress, CellRange, CellValue, DiagnosticKind, RuleKind};
 use eoc::table::{
     edit::{self, Axis, Resize},
-    remap, workbook,
+    eval::Context,
+    remap, rules, workbook,
 };
 
 const PATH: &str = "xl/worksheets/sheet1.xml";
@@ -212,6 +218,333 @@ fn copied_sheets_keep_their_own_rule_and_sparkline_bindings_and_preserve_priorit
             assert_eq!(value.rules[0].formulas, [formula]);
             assert_eq!(value.sparklines[0].anchor, at(id, 1 + offset, 5));
             assert_eq!(value.sparklines[0].source, area(id, 1 + offset, 0, 1, 3));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn disabled_input_prompts_do_not_disable_dropdowns_or_change_their_native_flag_conventions()
+-> Result<()> {
+    let standard = r#"<dataValidations count="1" disablePrompts="1"><dataValidation type="list" showDropDown="1" showInputMessage="1" prompt="形式" sqref="B1"><formula1>$A$1:$A$2</formula1></dataValidation></dataValidations>"#;
+    let extended = r#"<ext uri="{CCE6A557-97BC-4B89-ADB6-D9C93CAAB3DF}"><x14:dataValidations count="1"><x14:dataValidation type="list" showDropDown="1" showInputMessage="1" prompt="形势"><x14:formula1><xm:f>$A$1:$A$2</xm:f></x14:formula1><xm:sqref>C1</xm:sqref></x14:dataValidation></x14:dataValidations></ext>"#;
+    for class in [Strict, Transitional] {
+        let bytes = input(class, standard, &format!("{extended}{PRESERVE}"), false)?;
+        let mut session = Session::default();
+        let file = session.open_bytes(&bytes)?;
+        let doc = session.document(file)?;
+        let state = doc.snapshot()?;
+        let sheet = state.model().order()[0];
+        let values = doc.edit(state.version(), |tx| {
+            edit::set_value(tx, at(sheet, 0, 0), CellValue::Number(1.))?;
+            edit::set_value(tx, at(sheet, 1, 0), CellValue::Number(2.))
+        })?;
+        for col in [1, 2] {
+            let result =
+                rules::validate(&values, at(sheet, 0, col), &CellValue::Number(2.), &CONTEXT)
+                    .unwrap();
+            assert!(result.valid && result.input.is_none());
+            assert_eq!(result.show_dropdown, col == 2);
+            assert_eq!(
+                result.items,
+                [CalculatedValue::Number(1.), CalculatedValue::Number(2.)]
+            );
+        }
+        let change = doc.edit(values.version(), |tx| {
+            let mut rule = workbook::table(tx.model(), sheet)?.annotations().rules[1].clone();
+            let RuleSettings::Validation(v) = &mut rule.settings else {
+                unreachable!()
+            };
+            v.show_dropdown = false;
+            rules::replace(tx, sheet, 1, rule)
+        })?;
+        let saved = session.encode(&change, SaveTarget::NewFile)?;
+        let xml = part(&saved, PATH)?;
+        assert!(xml.contains(standard) && xml.contains(PRESERVE));
+        assert!(xml.contains(&extended.replace(r#"showDropDown="1""#, r#"showDropDown="0""#)));
+        let reopened = open(&saved)?;
+        let current = rules::validate(
+            &reopened,
+            at(reopened.model().order()[0], 0, 2),
+            &CellValue::Number(1.),
+            &CONTEXT,
+        )
+        .unwrap();
+        assert!(current.valid && current.input.is_none() && !current.show_dropdown);
+    }
+    Ok(())
+}
+
+#[test]
+fn existing_opaque_differentials_retain_their_indices_when_a_new_rule_needs_a_style() -> Result<()>
+{
+    for class in [Strict, Transitional] {
+        let encoded = created(class)?;
+        let (path, original) = styles(&encoded)?;
+        let opaque = original.replace(r#"<bgColor rgb="FF010203"/>"#, r#"<bgColor theme="3"/>"#);
+        assert_ne!(original, opaque);
+        let bytes = with_parts(&encoded, &[(&path, opaque.as_bytes())])?;
+        let mut session = Session::default();
+        let file = session.open_bytes(&bytes)?;
+        let doc = session.document(file)?;
+        let before = doc.snapshot()?;
+        let key = before.model().order()[0];
+        let annotations = workbook::table(before.model(), key)?.annotations();
+        assert_eq!(annotations.rules[0].settings, RuleSettings::Preserved);
+        assert_eq!(annotations.rules[1].settings, RuleSettings::Preserved);
+        let edited = doc.edit(before.version(), |tx| {
+            rules::insert(
+                tx,
+                SheetRule::conditional(
+                    area(key, 0, 4, 1, 1),
+                    ConditionalRule {
+                        priority: 4,
+                        condition: Condition::Expression,
+                        style: style(),
+                        stop_if_true: false,
+                    },
+                    vec!["=$B1>0".into()],
+                ),
+            )?;
+            Ok(())
+        })?;
+        let out = session.encode(&edited, SaveTarget::NewFile)?;
+        let worksheet = part(&out, PATH)?;
+        assert_eq!(worksheet.matches(r#"dxfId="0""#).count(), 2);
+        assert_eq!(worksheet.matches(r#"dxfId="1""#).count(), 1);
+        let xml = part(&out, &path)?;
+        assert!(
+            xml.find(r#"<bgColor theme="3"/>"#).unwrap()
+                < xml.find(r#"<bgColor rgb="FF010203"/>"#).unwrap()
+        );
+        let saved = open(&out)?;
+        let owner = saved.model().order()[0];
+        let result = rules::style(&saved, at(owner, 0, 4), &CONTEXT).unwrap();
+        assert_eq!(result, style());
+        assert_eq!(
+            workbook::table(saved.model(), owner)?.annotations().rules[0].settings,
+            RuleSettings::Preserved
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn moving_one_rule_out_of_a_shared_range_keeps_the_other_rule_and_its_extensions() -> Result<()> {
+    let stationary = r#"<cfRule type="cellIs" priority="7" operator="greaterThan"><formula>1</formula></cfRule>"#;
+    let source = format!(
+        r#"<conditionalFormatting xmlns:q="urn:first" sqref="C2:C4"><!--2--><cfRule type="expression" priority="4" stopIfTrue="1" q:mark="2"><formula><!--3-->B2&gt;0</formula></cfRule>{stationary}</conditionalFormatting>"#
+    );
+    for class in [Strict, Transitional] {
+        let bytes = input(class, &source, PRESERVE, false)?;
+        let mut session = Session::default();
+        let id = session.open_bytes(&bytes)?;
+        let doc = session.document(id)?;
+        let before = doc.snapshot()?;
+        let key = before.model().order()[0];
+        let moved = doc.edit(before.version(), |tx| {
+            rules::relocate(tx, key, 0, area(key, 4, 5, 3, 1))
+        })?;
+        let saved = session.encode(&moved, SaveTarget::NewFile)?;
+        let xml = part(&saved, PATH)?;
+        for value in [
+            stationary,
+            PRESERVE,
+            "<!--2-->",
+            "<!--3-->",
+            r#"q:mark="2""#,
+            r#"sqref="C2:C4""#,
+            r#"sqref="F5:F7""#,
+            r#"priority="4" stopIfTrue="1""#,
+            "<formula><!--3-->E5&gt;0</formula>",
+        ] {
+            assert_eq!(xml.matches(value).count(), 1, "{value}");
+        }
+        assert_eq!(xml.matches("<conditionalFormatting ").count(), 2);
+        let reopened = open(&saved)?;
+        let owner = reopened.model().order()[0];
+        let applied = &workbook::table(reopened.model(), owner)?
+            .annotations()
+            .rules;
+        assert_eq!(applied.len(), 2);
+        for rule in applied {
+            let RuleSettings::Conditional(option) = &rule.settings else {
+                unreachable!()
+            };
+            match option.priority {
+                4 => {
+                    assert!(option.stop_if_true);
+                    assert_eq!(rule.range, area(owner, 4, 5, 3, 1));
+                    assert_eq!(rule.formulas, ["=E5>0"]);
+                }
+                7 => {
+                    assert_eq!(rule.range, area(owner, 1, 2, 3, 1));
+                    assert_eq!(rule.formulas, ["=1"]);
+                }
+                _ => unreachable!(),
+            }
+        }
+        let undo = doc.undo(moved.version())?;
+        assert_eq!(session.encode(&undo, SaveTarget::NewFile)?, bytes);
+    }
+    Ok(())
+}
+
+#[test]
+fn changing_one_area_requires_distinct_priority_and_must_not_duplicate_extension_identifiers()
+-> Result<()> {
+    for class in [Strict, Transitional] {
+        for identifier in ["", r#" q:uid="2""#] {
+            let source = format!(
+                r#"<conditionalFormatting xmlns:q="urn:first" sqref="B2:B4 D2:D4"><cfRule type="expression" priority="6"{identifier}><formula>A2&gt;0</formula></cfRule></conditionalFormatting>"#
+            );
+            let bytes = input(class, &source, PRESERVE, false)?;
+            let mut session = Session::default();
+            let id = session.open_bytes(&bytes)?;
+            let doc = session.document(id)?;
+            let before = doc.snapshot()?;
+            let key = before.model().order()[0];
+            let mut second = workbook::table(before.model(), key)?.annotations().rules[1].clone();
+            let RuleSettings::Conditional(options) = &mut second.settings else {
+                unreachable!()
+            };
+            options.style = style();
+            assert!(
+                doc.edit(before.version(), |tx| rules::replace(
+                    tx,
+                    key,
+                    1,
+                    second.clone()
+                ))
+                .is_err()
+            );
+            assert_eq!(doc.snapshot()?.version(), before.version());
+            let RuleSettings::Conditional(options) = &mut second.settings else {
+                unreachable!()
+            };
+            options.priority = 8;
+            let updated = doc.edit(before.version(), |tx| rules::replace(tx, key, 1, second))?;
+            let saved = session.encode(&updated, SaveTarget::NewFile);
+            if !identifier.is_empty() {
+                assert_eq!(saved, Err(Error::Unrepresentable));
+                let restored = doc.undo(updated.version())?;
+                assert_eq!(session.encode(&restored, SaveTarget::NewFile)?, bytes);
+                continue;
+            }
+            let bytes = saved?;
+            let xml = part(&bytes, PATH)?;
+            for value in [
+                PRESERVE,
+                r#"sqref="B2:B4""#,
+                r#"sqref="D2:D4""#,
+                r#"priority="6""#,
+                r#"priority="8""#,
+                "<formula>A2&gt;0</formula>",
+                "<formula>C2&gt;0</formula>",
+            ] {
+                assert_eq!(xml.matches(value).count(), 1, "{value}");
+            }
+            let reopened = open(&bytes)?;
+            let owner = reopened.model().order()[0];
+            let rules = &workbook::table(reopened.model(), owner)?
+                .annotations()
+                .rules;
+            assert_eq!(rules.len(), 2);
+            for (i, priority) in [(0, 6), (1, 8)] {
+                let RuleSettings::Conditional(options) = &rules[i].settings else {
+                    unreachable!()
+                };
+                assert_eq!(options.priority, priority);
+                assert_eq!(
+                    options.style,
+                    if i == 0 {
+                        ConditionalStyle::default()
+                    } else {
+                        style()
+                    }
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn new_conditional_rules_copy_as_multiple_ranges_with_shared_priorities_and_thresholds()
+-> Result<()> {
+    for class in [Strict, Transitional] {
+        let mut session = Session::default();
+        let file = session.create(Xlsx(class))?;
+        let doc = session.document(file)?;
+        let empty = doc.snapshot()?;
+        let sheet = empty.model().order()[0];
+        let current = doc.edit(empty.version(), |tx| {
+            for (row, number) in [(0, 0.), (1, 5.), (2, 10.)] {
+                edit::set_value(tx, at(sheet, row, 2), CellValue::Number(number))?;
+            }
+            let region = area(sheet, 0, 2, 3, 1);
+            rules::insert(
+                tx,
+                SheetRule::conditional(
+                    region,
+                    ConditionalRule {
+                        priority: 1,
+                        stop_if_true: false,
+                        condition: Condition::Expression,
+                        style: ConditionalStyle {
+                            font: Format {
+                                italic: Some(true),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        },
+                    },
+                    vec!["=B1>0".into()],
+                ),
+            )?;
+            rules::insert(
+                tx,
+                SheetRule::conditional(
+                    region,
+                    ConditionalRule {
+                        priority: 2,
+                        stop_if_true: false,
+                        condition: Condition::ColorScale(vec![
+                            ScaleStop {
+                                value: ScaleValue::Minimum,
+                                rgb: [0, 0, 0],
+                            },
+                            ScaleStop {
+                                value: ScaleValue::Maximum,
+                                rgb: [100, 0, 0],
+                            },
+                        ]),
+                        style: ConditionalStyle::default(),
+                    },
+                    vec![],
+                ),
+            )?;
+            remap::copy_range(tx, area(sheet, 1, 2, 1, 1), at(sheet, 3, 5))?;
+            edit::set_value(tx, at(sheet, 3, 4), CellValue::Number(1.))?;
+            edit::set_value(tx, at(sheet, 3, 5), CellValue::Number(20.))
+        })?;
+        let encoded = session.encode(&current, SaveTarget::NewFile)?;
+        let xml = part(&encoded, PATH)?;
+        assert_eq!(xml.matches(r#"sqref="C1:C3 F4""#).count(), 2);
+        assert_eq!(xml.matches("<cfRule ").count(), 2);
+        let after = open(&encoded)?;
+        for snapshot in [&current, &after] {
+            let key = snapshot.model().order()[0];
+            let source = rules::style(snapshot, at(key, 1, 2), &CONTEXT).unwrap();
+            assert_eq!(source.fill_rgb, Some([25, 0, 0]));
+            assert_eq!(source.font.italic, None);
+            let target = rules::style(snapshot, at(key, 3, 5), &CONTEXT).unwrap();
+            assert_eq!(target.fill_rgb, Some([100, 0, 0]));
+            assert_eq!(target.font.italic, Some(true));
+            assert_eq!(
+                workbook::table(snapshot.model(), key)?.annotations().rules[1].formulas,
+                ["=E4>0"]
+            );
         }
     }
     Ok(())
@@ -435,5 +768,343 @@ fn a_foreign_rule_with_the_same_priority_cannot_displace_existing_conditional_fo
     );
     let restored = doc.undo(changed.version())?;
     assert_eq!(session.encode(&restored, SaveTarget::NewFile)?, bytes);
+    Ok(())
+}
+
+const CONTEXT: Context = Context {
+    now: 45888.75,
+    seed: 7,
+    cell_limit: 64,
+};
+
+fn styles(bytes: &[u8]) -> Result<(String, String)> {
+    let mut zip = ZipArchive::new(Cursor::new(bytes))?;
+    for index in 0..zip.len() {
+        let mut item = zip.by_index(index)?;
+        if item.name()?.starts_with("xl/") && item.name()?.ends_with(".xml") {
+            let mut xml = String::new();
+            item.read_to_string(&mut xml)?;
+            if xml.contains("<styleSheet ") {
+                return Ok((item.name()?.into_owned(), xml));
+            }
+        }
+    }
+    panic!()
+}
+
+fn style() -> ConditionalStyle {
+    ConditionalStyle {
+        fill_rgb: Some([1, 2, 3]),
+        font: Format {
+            bold: Some(true),
+            italic: Some(false),
+            color_rgb: Some([0xaa, 0xbb, 0xcc]),
+            ..Default::default()
+        },
+    }
+}
+
+fn validation_rule() -> ValidationRule {
+    ValidationRule {
+        kind: ValidationKind::List,
+        input: RulePrompt {
+            title: "形式".into(),
+            text: "EOC\n1 & 2\t_x0031_".into(),
+        },
+        error: RulePrompt {
+            title: "形势".into(),
+            text: r#"<1>"2""#.into(),
+        },
+        severity: ValidationSeverity::Warning,
+        ..Default::default()
+    }
+}
+
+fn created(class: Conformance) -> Result<Vec<u8>> {
+    let mut session = Session::default();
+    let file = session.create(Xlsx(class))?;
+    let doc = session.document(file)?;
+    let blank = doc.snapshot()?;
+    let sheet = blank.model().order()[0];
+    let current = doc.edit(blank.version(), |tx| {
+        let cells = |column| area(sheet, 0, column, 3, 1);
+        rules::insert(
+            tx,
+            SheetRule::validation(
+                cells(0),
+                validation_rule(),
+                vec![r#"="形式,形势,2""#.into()],
+            ),
+        )?;
+        for (index, condition, formula) in [
+            (1, Condition::CellIs(RuleOperator::GreaterThan), "=0"),
+            (2, Condition::Expression, "=$B1>0"),
+        ] {
+            let settings = ConditionalRule {
+                priority: index,
+                stop_if_true: true,
+                style: style(),
+                condition,
+            };
+            rules::insert(
+                tx,
+                SheetRule::conditional(cells(index), settings, vec![formula.into()]),
+            )?;
+        }
+        let stops = vec![
+            ScaleStop {
+                value: ScaleValue::Minimum,
+                rgb: [0, 0, 0],
+            },
+            ScaleStop {
+                value: ScaleValue::Formula,
+                rgb: [100, 0, 0],
+            },
+            ScaleStop {
+                value: ScaleValue::Maximum,
+                rgb: [100, 100, 100],
+            },
+        ];
+        rules::insert(
+            tx,
+            SheetRule::conditional(
+                cells(3),
+                ConditionalRule {
+                    priority: 3,
+                    stop_if_true: false,
+                    condition: Condition::ColorScale(stops),
+                    style: ConditionalStyle::default(),
+                },
+                vec!["=$B$1*2".into()],
+            ),
+        )?;
+        for (row, number) in [(0, 0.), (1, 3.), (2, 10.)] {
+            edit::set_value(tx, at(sheet, row, 3), CellValue::Number(number))?;
+        }
+        edit::set_value(tx, at(sheet, 0, 1), CellValue::Number(3.))?;
+        edit::set_number_format(tx, at(sheet, 0, 1), Some("0.000".into()))
+    })?;
+    session.encode(&current, SaveTarget::NewFile)
+}
+
+#[test]
+fn new_validation_and_conditional_formats_reopen_with_reused_differentials_and_live_scale()
+-> Result<()> {
+    for class in [Strict, Transitional] {
+        let bytes = created(class)?;
+        let sheet = part(&bytes, PATH)?;
+        assert_eq!(sheet.matches(r#"dxfId="0""#).count(), 2);
+        assert!(sheet.contains(r#"showDropDown="0""#));
+        assert!(sheet.contains(r#"errorStyle="warning""#));
+        assert!(sheet.contains(r#"<cfvo type="formula" val="$B$1*2"/>"#));
+        assert!(
+            sheet.find("<conditionalFormatting").unwrap() < sheet.find("<dataValidations").unwrap()
+        );
+        let (style_path, original) = styles(&bytes)?;
+        assert!(original.contains(r#"count="1"><dxf "#));
+        assert!(original.contains(r#"<bgColor rgb="FF010203"/>"#));
+        assert!(original.contains(r#"<color rgb="FFAABBCC"/>"#));
+        let mut session = Session::default();
+        let id = session.open_bytes(&bytes)?;
+        let doc = session.document(id)?;
+        let before = doc.snapshot()?;
+        let key = before.model().order()[0];
+        let table = workbook::table(before.model(), key)?;
+        let raw = &table.annotations().rules;
+        assert_eq!(raw.len(), 4);
+        assert_eq!(raw[3].settings, RuleSettings::Validation(validation_rule()));
+        assert_eq!(table.number_format(0, 1), Some("0.000"));
+        let check =
+            rules::validate(&before, at(key, 1, 0), &CellValue::Number(3.), &CONTEXT).unwrap();
+        assert!(check.show_dropdown && !check.valid);
+        assert_eq!(
+            check.items,
+            [
+                CalculatedValue::Text("形式".into()),
+                CalculatedValue::Text("形势".into()),
+                CalculatedValue::Text("2".into())
+            ]
+        );
+        assert_eq!(check.input, Some(validation_rule().input));
+        assert_eq!(check.error, Some(validation_rule().error));
+        assert_eq!(check.severity, Some(ValidationSeverity::Warning));
+        for column in [1, 2] {
+            assert_eq!(
+                rules::style(&before, at(key, 0, column), &CONTEXT).unwrap(),
+                style()
+            );
+        }
+        assert_eq!(
+            rules::style(&before, at(key, 1, 3), &CONTEXT)
+                .unwrap()
+                .fill_rgb,
+            Some([50, 0, 0])
+        );
+        assert_eq!(session.encode(&before, SaveTarget::NewFile)?, bytes);
+        let edit = doc.edit(before.version(), |tx| {
+            let mut rule = raw[0].clone();
+            let RuleSettings::Conditional(settings) = &mut rule.settings else {
+                unreachable!()
+            };
+            settings.style.fill_rgb = Some([4, 5, 6]);
+            settings.condition = Condition::CellIs(RuleOperator::Between);
+            rule.formulas = vec!["=1".into(), "=10".into()];
+            rules::replace(tx, key, 0, rule)?;
+            let mut scale = raw[2].clone();
+            let RuleSettings::Conditional(settings) = &mut scale.settings else {
+                unreachable!()
+            };
+            let Condition::ColorScale(points) = &mut settings.condition else {
+                unreachable!()
+            };
+            points[1].value = ScaleValue::Percentile(50);
+            scale.formulas.clear();
+            rules::replace(tx, key, 2, scale)?;
+            rules::remove(tx, key, 3)
+        })?;
+        let changed = session.encode(&edit, SaveTarget::NewFile)?;
+        let xml = part(&changed, PATH)?;
+        assert!(xml.contains(r#"dxfId="1""#));
+        assert!(xml.contains(r#"dxfId="0""#));
+        assert!(xml.contains(r#"<cfvo type="percentile" val="50"/>"#));
+        assert!(!xml.contains("dataValidation"));
+        let actual = part(&changed, &style_path)?;
+        assert!(actual.contains(r#"count="2"><dxf "#));
+        assert!(actual.contains(r#"<bgColor rgb="FF040506"/>"#));
+        let reopened = open(&changed)?;
+        let owner = reopened.model().order()[0];
+        assert_eq!(
+            rules::style(&reopened, at(owner, 0, 1), &CONTEXT)
+                .unwrap()
+                .fill_rgb,
+            Some([4, 5, 6])
+        );
+        assert_eq!(
+            rules::style(&reopened, at(owner, 0, 2), &CONTEXT).unwrap(),
+            style()
+        );
+        assert_eq!(
+            rules::style(&reopened, at(owner, 1, 3), &CONTEXT)
+                .unwrap()
+                .fill_rgb,
+            Some([100, 0, 0])
+        );
+        assert_eq!(
+            workbook::table(reopened.model(), owner)?.number_format(0, 1),
+            Some("0.000")
+        );
+        let restored = doc.undo(edit.version())?;
+        assert_eq!(session.encode(&restored, SaveTarget::NewFile)?, bytes);
+        let repeated = doc.redo(restored.version())?;
+        assert_eq!(
+            part(&session.encode(&repeated, SaveTarget::NewFile)?, PATH)?,
+            xml
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn source_messages_relocate_without_rebuilding_sibling_rules_or_unknown_attributes() -> Result<()> {
+    let source = r#"<dataValidations count="1" disablePrompts="0"><!--1--><dataValidation type="list" showDropDown="1" imeMode="on" promptTitle="EOC" prompt="1&#10;2" showInputMessage="1" sqref="B2:B4"><formula1>$A2:$A4</formula1></dataValidation></dataValidations>"#;
+    let other = r#"<conditionalFormatting sqref="D1"><cfRule type="top10" priority="1" rank="2"/></conditionalFormatting>"#;
+    for class in [Strict, Transitional] {
+        let bytes = input(class, &format!("{other}{source}"), PRESERVE, false)?;
+        let mut session = Session::default();
+        let id = session.open_bytes(&bytes)?;
+        let doc = session.document(id)?;
+        let before = doc.snapshot()?;
+        let owner = before.model().order()[0];
+        let rows = &workbook::table(before.model(), owner)?.annotations().rules;
+        assert_eq!(rows[0].settings, RuleSettings::Preserved);
+        assert_eq!(
+            rules::style(&before, at(owner, 0, 3), &CONTEXT),
+            Err(rules::RuleError::Unsupported)
+        );
+        assert!(
+            doc.edit(before.version(), |tx| rules::remove(tx, owner, 0))
+                .is_err()
+        );
+        let RuleSettings::Validation(options) = &rows[1].settings else {
+            unreachable!()
+        };
+        assert!(!options.show_dropdown && options.show_input);
+        assert_eq!(options.input.text, "1\n2");
+        let updated = doc.edit(before.version(), |tx| {
+            let mut rule = rows[1].clone();
+            rule.settings = RuleSettings::Validation(validation_rule());
+            rules::replace(tx, owner, 1, rule)?;
+            rules::relocate(tx, owner, 1, area(owner, 2, 2, 3, 1))?;
+            rules::insert(
+                tx,
+                SheetRule::validation(
+                    area(owner, 0, 4, 1, 1),
+                    ValidationRule {
+                        kind: ValidationKind::Custom,
+                        ..Default::default()
+                    },
+                    vec!["=E1>0".into()],
+                ),
+            )?;
+            Ok(())
+        })?;
+        let out = session.encode(&updated, SaveTarget::NewFile)?;
+        let xml = part(&out, PATH)?;
+        for text in [
+            other,
+            PRESERVE,
+            r#"imeMode="on""#,
+            r#"sqref="C3:C5""#,
+            r#"<dataValidations count="2" disablePrompts="0"><!--1-->"#,
+            "<formula1>$A3:$A5</formula1>",
+        ] {
+            assert!(xml.contains(text), "{text}");
+        }
+        let saved = open(&out)?;
+        let table = saved.model().order()[0];
+        let current = &workbook::table(saved.model(), table)?.annotations().rules;
+        assert_eq!(
+            current[1].settings,
+            RuleSettings::Validation(validation_rule())
+        );
+        assert_eq!(current[1].range, area(table, 2, 2, 3, 1));
+        assert_eq!(current[2].formulas, ["=E1>0"]);
+    }
+    Ok(())
+}
+
+#[test]
+fn unsupported_style_edits_and_arity_changes_around_unowned_xml_are_rejected() -> Result<()> {
+    let original = r#"<conditionalFormatting sqref="B1:B3"><cfRule type="cellIs" priority="1" operator="greaterThan"><!--1--><formula>0</formula></cfRule></conditionalFormatting>"#;
+    for class in [Strict, Transitional] {
+        let bytes = input(class, original, PRESERVE, false)?;
+        let mut session = Session::default();
+        let id = session.open_bytes(&bytes)?;
+        let doc = session.document(id)?;
+        let start = doc.snapshot()?;
+        let sheet = start.model().order()[0];
+        for arity in [true, false] {
+            let old = doc.snapshot()?;
+            let state = doc.edit(old.version(), |tx| {
+                let mut rule = workbook::table(tx.model(), sheet)?.annotations().rules[0].clone();
+                let RuleSettings::Conditional(cf) = &mut rule.settings else {
+                    unreachable!()
+                };
+                if arity {
+                    cf.condition = Condition::CellIs(RuleOperator::Between);
+                    rule.formulas.push("=1".into());
+                } else {
+                    cf.style.font.language = Some("en-US".into());
+                }
+                rules::replace(tx, sheet, 0, rule)
+            })?;
+            assert_eq!(
+                session.encode(&state, SaveTarget::NewFile),
+                Err(Error::Unrepresentable)
+            );
+            let undo = doc.undo(state.version())?;
+            assert_eq!(session.encode(&undo, SaveTarget::NewFile)?, bytes);
+        }
+    }
     Ok(())
 }

@@ -1,0 +1,264 @@
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::sync::atomic::AtomicBool;
+
+use eoc_model::{
+    CalculatedValue as Value, CellRange, PivotCache, PivotItem, PivotLayout, TableError,
+};
+
+use super::aggregate::Aggregate;
+use super::axis::Axis;
+use super::{Error, Result, cancelled, charge};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ItemKind {
+    Detail,
+    Subtotal,
+    GrandTotal,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AxisItem {
+    pub kind: ItemKind,
+    pub path: Vec<PivotItem>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Report {
+    pub range: CellRange,
+    pub rows: Vec<AxisItem>,
+    pub columns: Vec<AxisItem>,
+    pub first_data_row: u32,
+    pub first_data_column: u32,
+    pub records: usize,
+    measures: usize,
+    cells: Vec<Value>,
+}
+
+impl Report {
+    /// Coordinates are relative to the complete report including page filters.
+    pub fn cell(&self, row: u32, column: u32) -> Option<&Value> {
+        if row >= self.range.row_count || column >= self.range.column_count {
+            return None;
+        }
+        self.cells
+            .get((row * self.range.column_count + column) as usize)
+    }
+
+    /// Indexes refer to row items, column items and data fields respectively.
+    pub fn value(&self, row: usize, column: usize, measure: usize) -> Option<&Value> {
+        if row >= self.rows.len() || column >= self.columns.len() || measure >= self.measures {
+            return None;
+        }
+        self.cell(
+            self.first_data_row + row as u32,
+            self.first_data_column + (column * self.measures + measure) as u32,
+        )
+    }
+
+    fn put(&mut self, row: usize, column: usize, value: Value, budget: &mut usize) -> Result<()> {
+        if let Value::Text(s) | Value::Error(s) = &value {
+            charge(budget, s.len())?;
+        }
+        self.cells[row * self.range.column_count as usize + column] = value;
+        Ok(())
+    }
+}
+
+fn dimensions(layout: &PivotLayout, rows: usize, columns: usize) -> Result<(usize, usize)> {
+    let height = layout.pages.len() + layout.columns.len() + 1 + rows;
+    let stride = layout
+        .values
+        .len()
+        .max(usize::from(!layout.columns.is_empty()));
+    let width = (layout.rows.len() + columns * stride).max(1);
+    if height > 1_048_576 || width > 16_384 || width > 2_097_152 / height {
+        return Err(Error::Table(TableError::ResourceLimit));
+    }
+    Ok((height, width))
+}
+
+fn output_range(layout: &PivotLayout, rows: usize, columns: usize) -> Result<CellRange> {
+    let (height, mut width) = dimensions(layout, rows, columns)?;
+    for page in &layout.pages {
+        width = width.max(1 + page.include.as_ref().map_or(0, Vec::len));
+    }
+    if width > 16_384 || width > 2_097_152 / height {
+        return Err(Error::Table(TableError::ResourceLimit));
+    }
+    Ok(CellRange {
+        table: layout.anchor.table,
+        first_row: layout.anchor.row,
+        first_column: layout.anchor.column,
+        row_count: height as u32,
+        column_count: width as u32,
+    })
+}
+
+fn labels(
+    report: &mut Report,
+    layout: &PivotLayout,
+    cache: &PivotCache,
+    budget: &mut usize,
+    stop: &AtomicBool,
+) -> Result<()> {
+    for (i, field) in layout.pages.iter().enumerate() {
+        report.put(
+            i,
+            0,
+            Value::Text(cache.fields()[field.field as usize].clone()),
+            budget,
+        )?;
+        if let Some(items) = &field.include {
+            for (j, item) in items.iter().enumerate() {
+                report.put(i, j + 1, item.value(), budget)?;
+            }
+        }
+    }
+    let first = report.first_data_row as usize;
+    for (j, field) in layout.rows.iter().enumerate() {
+        report.put(
+            first - 1,
+            j,
+            Value::Text(cache.fields()[field.field as usize].clone()),
+            budget,
+        )?;
+    }
+    for i in 0..report.rows.len() {
+        if i.is_multiple_of(1024) {
+            cancelled(stop)?;
+        }
+        let depth = report.rows[i].path.len();
+        for j in 0..depth {
+            let label = report.rows[i].path[j].value();
+            report.put(first + i, j, label, budget)?;
+        }
+        if depth < layout.rows.len()
+            && let Some(name) = &layout.grand_total_caption
+        {
+            report.put(first + i, depth, Value::Text(name.clone()), budget)?;
+        }
+    }
+    let count = layout
+        .values
+        .len()
+        .max(usize::from(!layout.columns.is_empty()));
+    for j in 0..report.columns.len() {
+        let depth = report.columns[j].path.len();
+        for k in 0..count {
+            let column = layout.rows.len() + j * count + k;
+            for i in 0..depth {
+                let label = report.columns[j].path[i].value();
+                report.put(layout.pages.len() + i, column, label, budget)?;
+            }
+            if depth < layout.columns.len()
+                && let Some(name) = &layout.grand_total_caption
+            {
+                report.put(
+                    layout.pages.len() + depth,
+                    column,
+                    Value::Text(name.clone()),
+                    budget,
+                )?;
+            }
+            if let Some(measure) = layout.values.get(k) {
+                report.put(
+                    first - 1,
+                    column,
+                    Value::Text(measure.caption.clone()),
+                    budget,
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn summarize(layout: &PivotLayout, cache: &PivotCache) -> Result<Report> {
+    summarize_until(layout, cache, &AtomicBool::new(false))
+}
+
+/// Regrouping a saved cache does not read or refresh its worksheet source.
+pub fn summarize_until(
+    layout: &PivotLayout,
+    cache: &PivotCache,
+    stop: &AtomicBool,
+) -> Result<Report> {
+    cancelled(stop)?;
+    layout.validate()?;
+    if !cache.available() {
+        return Err(Error::CacheUnavailable);
+    }
+    if cache.fields().len() != layout.source.column_count as usize {
+        return Err(Error::Table(TableError::InvalidLayout));
+    }
+    let measures = layout.values.len();
+    let mut rows = Axis::new(&layout.rows, measures != 0 && layout.column_grand_totals)?;
+    let mut columns = Axis::new(&layout.columns, measures != 0 && layout.row_grand_totals)?;
+    let pages = Axis::new(&layout.pages, false)?;
+    let mut buckets = HashMap::new();
+    let mut budget = 256 * 1024 * 1024;
+    let mut work = 256 * 1024 * 1024;
+    let mut records = 0;
+    for index in 0..cache.len() {
+        if index.is_multiple_of(1024) {
+            cancelled(stop)?;
+        }
+        let record = cache.record(index).ok_or(Error::CacheUnavailable)?;
+        if !pages.includes(record) || !rows.includes(record) || !columns.includes(record) {
+            continue;
+        }
+        records += 1;
+        rows.classify(record, &mut budget)?;
+        columns.classify(record, &mut budget)?;
+        dimensions(layout, rows.len(), columns.len())?;
+        if measures == 0 {
+            continue;
+        }
+        charge(
+            &mut work,
+            rows.selected.len() * columns.selected.len() * measures,
+        )?;
+        for &row in &rows.selected {
+            for &column in &columns.selected {
+                let bucket = match buckets.entry((row, column)) {
+                    Entry::Occupied(slot) => slot.into_mut(),
+                    Entry::Vacant(slot) => {
+                        charge(&mut budget, 112 + measures * size_of::<Aggregate<'_>>())?;
+                        let mut states = Vec::with_capacity(measures);
+                        states.resize_with(measures, Aggregate::default);
+                        slot.insert(states)
+                    }
+                };
+                for (state, field) in bucket.iter_mut().zip(&layout.values) {
+                    state.add(field.function, &record[field.field as usize]);
+                }
+            }
+        }
+    }
+    let range = output_range(layout, rows.len(), columns.len())?;
+    let length = (range.row_count * range.column_count) as usize;
+    charge(&mut budget, length * size_of::<Value>())?;
+    let (rows, row_ids) = rows.finish();
+    let (columns, column_ids) = columns.finish();
+    let mut report = Report {
+        range,
+        rows,
+        columns,
+        records,
+        measures,
+        first_data_row: (layout.pages.len() + layout.columns.len() + 1) as u32,
+        first_data_column: layout.rows.len() as u32,
+        cells: vec![Value::Blank; length],
+    };
+    labels(&mut report, layout, cache, &mut budget, stop)?;
+    for ((row, column), states) in buckets {
+        cancelled(stop)?;
+        let i = report.first_data_row as usize + row_ids[row];
+        let j = report.first_data_column as usize + column_ids[column] * measures;
+        for (k, (state, field)) in states.iter().zip(&layout.values).enumerate() {
+            report.put(i, j + k, state.finish(field.function), &mut budget)?;
+        }
+    }
+    Ok(report)
+}

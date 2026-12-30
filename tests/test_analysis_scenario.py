@@ -1,5 +1,6 @@
 import unittest
 from io import BytesIO
+from pathlib import Path
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
@@ -36,6 +37,13 @@ class AnalysisInputs(unittest.TestCase):
         self.book = self.parts["xl/workbook.xml"]
         self.data = cells(self.parts["xl/worksheets/sheet1.xml"])
         self.summary = cells(self.parts["xl/worksheets/sheet2.xml"])
+
+    def test_host_sample_matches_source_and_cached_values(self):
+        fixture = Path(__file__).parent / "fixtures" / "analysis.xlsx"
+        with ZipFile(fixture) as sample, ZipFile(BytesIO(analysis())) as source:
+            self.assertEqual(sample.namelist(), source.namelist())
+            for part in source.namelist():
+                self.assertEqual(sample.read(part), source.read(part), part)
 
     def test_workbook_references(self):
         targets = {r.attrib["Id"]: r.attrib["Target"] for r in self.parts["xl/_rels/workbook.xml.rels"]}

@@ -22,7 +22,7 @@ fn values(table: &Table, worksheet: bool) -> impl Iterator<Item = (u32, u32)> + 
         })
 }
 
-fn same_formula(expected: &str, actual: &str, open: bool) -> bool {
+pub(crate) fn same_formula(expected: &str, actual: &str, open: bool) -> bool {
     expected == actual
         || open
             && to_open_formula(expected)
@@ -37,12 +37,15 @@ fn names(expected: &Model, actual: &Model, open: bool) -> Result<()> {
         .copied()
         .zip(actual.order().iter().copied())
         .collect();
-    if expected.defined_names().count() != actual.defined_names().count()
-        || !expected.workbook_links().eq(actual.workbook_links())
-    {
+    if !expected.workbook_links().eq(actual.workbook_links()) {
         return Err(Error::Unrepresentable);
     }
+    let mut written = 0;
     for entry in expected.defined_names() {
+        if open && odf::sheet::book::hidden_database(expected, entry)? {
+            continue;
+        }
+        written += 1;
         let scope = entry
             .sheet
             .map(|old| ids.get(&old).copied().ok_or(Error::Unrepresentable))
@@ -50,9 +53,16 @@ fn names(expected: &Model, actual: &Model, open: bool) -> Result<()> {
         let new = actual
             .defined_name(scope, &entry.name)
             .ok_or(Error::Unrepresentable)?;
-        if entry.name != new.name || !same_formula(&entry.formula, &new.formula, open) {
+        if entry.name != new.name
+            || expected.defined_name_hidden(entry.sheet, &entry.name)
+                != actual.defined_name_hidden(scope, &new.name)
+            || !same_formula(&entry.formula, &new.formula, open)
+        {
             return Err(Error::Unrepresentable);
         }
+    }
+    if actual.defined_names().count() != written {
+        return Err(Error::Unrepresentable);
     }
     Ok(())
 }
@@ -76,7 +86,9 @@ fn same_cells(
     let (actual, b, right) = after;
     let original = expected.sheet(a);
     let default = WorksheetGrid::default();
-    if !left.number_formats().eq(right.number_formats())
+    if left.structured_tables() != right.structured_tables()
+        || left.filters() != right.filters()
+        || !left.number_formats().eq(right.number_formats())
         || left.grid().unwrap_or(&default) != right.grid().unwrap_or(&default)
         || original.is_some_and(|s| actual.sheet(b).is_none_or(|t| s.protection != t.protection))
     {
@@ -110,6 +122,7 @@ pub(super) fn verify(expected: &Model, actual: &Model, output: &Package) -> Resu
     }
     let open = matches!(output.input(), Input::Document(FileFormat::Ods(_)));
     names(expected, actual, open)?;
+    super::pivots::verify(expected, actual, open)?;
     let mut tables = expected.order().iter().zip(actual.order());
     let mut next = || -> Result<Merges> {
         let (&before, &after) = tables.next().ok_or(Error::Unrepresentable)?;
@@ -118,6 +131,10 @@ pub(super) fn verify(expected: &Model, actual: &Model, output: &Package) -> Resu
         else {
             return Err(Error::Unrepresentable);
         };
+        odf::sheet::rules::verify(&left.annotations().rules, &right.annotations().rules, open)?;
+        if !left.annotations().sparklines.is_empty() || !right.annotations().sparklines.is_empty() {
+            return Err(Error::Unrepresentable);
+        }
         if !same_cells((expected, before, left), (actual, after, right), open) {
             return Err(Error::Unrepresentable);
         }

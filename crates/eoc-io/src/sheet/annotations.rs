@@ -1,12 +1,15 @@
-//! Worksheet reference bindings. Formatting, validation options and sparkline styling stay in the source.
+//! Source-bound worksheet rules and sparkline references.
 mod copy;
+mod differential;
+mod native;
 mod read;
 mod write;
 
 use crate::{Error, Result, xml};
+pub(super) use differential::Differentials;
 use eoc_model::{
     AnnotationOrigin, CellAddress, CellRange, DiagnosticKind, Location, Model, Object, ObjectId,
-    RuleKind, SheetAnnotations, SheetRule, Sparkline, Table,
+    RuleKind, RuleSettings, SheetAnnotations, SheetRule, Sparkline, Table,
 };
 use eoc_table::formula;
 use roxmltree::Node;
@@ -31,7 +34,9 @@ struct Slot {
     raw: String,
 }
 
-struct Rule {
+struct Rule<'a, 'i> {
+    node: Node<'a, 'i>,
+    settings: RuleSettings,
     origin: AnnotationOrigin,
     formulas: Vec<Slot>,
 }
@@ -40,7 +45,7 @@ struct Scope<'a, 'i> {
     node: Node<'a, 'i>,
     ranges: Slot,
     kind: RuleKind,
-    rules: Vec<Rule>,
+    rules: Vec<Rule<'a, 'i>>,
 }
 
 struct Line<'a, 'i> {
@@ -105,8 +110,9 @@ pub(super) fn read(
     path: &str,
     sheet: Node<'_, '_>,
     remaining: &mut usize,
+    styles: &Differentials,
 ) -> Result<()> {
-    let result = read::scan(model, id, sheet, remaining);
+    let result = read::scan(model, id, sheet, remaining, Some(styles));
     match result {
         Ok(source) => {
             if !source.value.is_empty() {
@@ -134,13 +140,32 @@ pub(super) fn read(
     Ok(())
 }
 
-fn verified<'a, 'i>(model: &Model, id: ObjectId, sheet: Node<'a, 'i>) -> Result<Source<'a, 'i>> {
+fn verified<'a, 'i>(
+    model: &Model,
+    id: ObjectId,
+    sheet: Node<'a, 'i>,
+    styles: Option<&Differentials>,
+) -> Result<Source<'a, 'i>> {
     let mut budget = crate::MAX_EXPANDED_BYTES;
-    let source = read::scan(model, id, sheet, &mut budget).map_err(|e| match e {
+    let source = read::scan(model, id, sheet, &mut budget, styles).map_err(|e| match e {
         Error::Limit => Error::Limit,
         _ => Error::Unrepresentable,
     })?;
-    if table(model, id)?.annotations() != &source.value {
+    let original = table(model, id)?.annotations();
+    if original.sparklines != source.value.sparklines
+        || original.rules.len() != source.value.rules.len()
+        || original
+            .rules
+            .iter()
+            .zip(&source.value.rules)
+            .any(|(a, b)| {
+                a.origin != b.origin
+                    || a.kind != b.kind
+                    || a.range != b.range
+                    || a.formulas != b.formulas
+                    || styles.is_some() && a.settings != b.settings
+            })
+    {
         return Err(Error::Unrepresentable);
     }
     Ok(source)
@@ -154,7 +179,7 @@ pub(super) fn sections(
     if !present(sheet) {
         return Ok(Vec::new());
     }
-    Ok(verified(model, id, sheet)?.sections)
+    Ok(verified(model, id, sheet, None)?.sections)
 }
 
 pub(super) fn renamed(before: &Model, after: &Model, table: &Table) -> bool {
@@ -206,7 +231,15 @@ pub(super) fn bindings(before: &Model, after: &Model) -> Result<()> {
             continue;
         }
         for rule in &table(after, id)?.annotations().rules {
-            let origin = rule.origin.ok_or(Error::Unrepresentable)?;
+            let Some(origin) = rule.origin else {
+                sheet_names(rule, |name| {
+                    after
+                        .sheet_by_name(name)
+                        .map(|_| ())
+                        .ok_or(Error::Unrepresentable)
+                })?;
+                continue;
+            };
             let original = names.get(&origin).ok_or(Error::Unrepresentable)?;
             sheet_names(rule, |name| {
                 let target = after.sheet_by_name(name);
@@ -224,6 +257,38 @@ pub(super) fn bindings(before: &Model, after: &Model) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn convert(
+    model: &Model,
+    id: ObjectId,
+    xml: String,
+    styles: &Differentials,
+) -> Result<String> {
+    let data = table(model, id)?.annotations();
+    if data.is_empty() {
+        return Ok(xml);
+    }
+    if !data.sparklines.is_empty() {
+        return Err(Error::Unrepresentable);
+    }
+    let mut target = data.clone();
+    for rule in &mut target.rules {
+        if matches!(rule.settings, RuleSettings::Preserved) {
+            return Err(Error::Unrepresentable);
+        }
+        sheet_names(rule, |name| {
+            model
+                .sheet_by_name(name)
+                .map(|_| ())
+                .ok_or(Error::Unrepresentable)
+        })?;
+        // Source rule positions belong to a different package and cannot be used as XML donors.
+        rule.origin = None;
+    }
+    let xml = native::add(xml, &target, styles)?;
+    write::verify(model, id, &xml, &target, styles)?;
+    Ok(xml)
+}
+
 pub(super) fn write<'a>(
     before: &Model,
     after: &Model,
@@ -231,6 +296,7 @@ pub(super) fn write<'a>(
     id: ObjectId,
     xml: String,
     original: impl Fn(ObjectId) -> Result<&'a str>,
+    styles: &Differentials,
 ) -> Result<String> {
     let new = table(after, id)?;
     if let Some(source) = source_id {
@@ -243,8 +309,8 @@ pub(super) fn write<'a>(
     }
     let document = xml::parse(&xml)?;
     let source = match source_id {
-        Some(source) => verified(before, source, document.root_element())?,
+        Some(source) => verified(before, source, document.root_element(), Some(styles))?,
         None => Source::default(),
     };
-    write::patch(source, before, after, id, &xml, original)
+    write::patch(source, before, after, id, &xml, original, styles)
 }

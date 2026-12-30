@@ -137,7 +137,11 @@ impl Resize {
 
 impl Table {
     fn resize(&mut self, edit: Resize) -> Result<(), TableError> {
-        if !self.annotations().is_empty() {
+        if !self.annotations().is_empty()
+            || !self.pivots().is_empty()
+            || !self.structured_tables().is_empty()
+            || !self.filters().is_empty()
+        {
             return Err(TableError::InvalidLayout);
         }
         let (rows, columns) = edit.dimensions(self)?;

@@ -32,7 +32,7 @@ fn binding<'a>(sheets: &[(ObjectId, &'a str)], id: ObjectId, odf: bool) -> Resul
     Ok(name)
 }
 
-fn split_sheet(text: &str, odf: bool) -> Result<(String, &str)> {
+pub(crate) fn split_sheet(text: &str, odf: bool) -> Result<(String, &str)> {
     let separator = if odf { '.' } else { '!' };
     let text = if odf {
         text.strip_prefix('$').unwrap_or(text)
@@ -62,7 +62,11 @@ fn split_sheet(text: &str, odf: bool) -> Result<(String, &str)> {
     Ok((name.into(), coordinates))
 }
 
-fn parse_reference(text: &str, sheets: &[(ObjectId, &str)], odf: bool) -> Result<CellRange> {
+pub(crate) fn parse_reference(
+    text: &str,
+    sheets: &[(ObjectId, &str)],
+    odf: bool,
+) -> Result<CellRange> {
     let (name, coords) = split_sheet(text, odf)?;
     let &(table, _) = sheets
         .iter()
@@ -100,7 +104,11 @@ fn parse_reference(text: &str, sheets: &[(ObjectId, &str)], odf: bool) -> Result
     ))
 }
 
-fn reference(range: CellRange, sheets: &[(ObjectId, &str)], odf: bool) -> Result<String> {
+pub(crate) fn reference(
+    range: CellRange,
+    sheets: &[(ObjectId, &str)],
+    odf: bool,
+) -> Result<String> {
     let name = binding(sheets, range.table, odf)?.replace('\'', "''");
     let bottom = range
         .first_row

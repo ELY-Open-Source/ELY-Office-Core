@@ -60,8 +60,7 @@ impl ChangeSet {
                             };
                             a.rows() != b.rows()
                                 || a.columns() != b.columns()
-                                || a.grid() != b.grid()
-                                || a.annotations() != b.annotations()
+                                || !a.same_sheet_settings(b)
                                 || a.document_layout() != b.document_layout()
                                 || self.table_cells(*id).any(|at| {
                                     layout(a.cell(at.row, at.column))
@@ -107,9 +106,7 @@ impl ChangeSet {
         if let (Object::Table(a), Object::Table(b)) = (
             before.objects[&id].object.as_ref(),
             after.objects[&id].object.as_ref(),
-        ) && (a.document_layout() != b.document_layout()
-            || a.grid() != b.grid()
-            || a.annotations() != b.annotations())
+        ) && (a.document_layout() != b.document_layout() || !a.same_sheet_settings(b))
         {
             return false;
         }
@@ -167,6 +164,7 @@ impl Model {
             crate::EditTarget::Cell(cell) => {
                 target.check(self)?;
                 self.check_locked_cell(cell)?;
+                self.check_pivot_output(cell)?;
                 if matches!(self.object(cell.table)?,Object::Table(t) if !t.is_anchor(cell.row,cell.column))
                 {
                     return Err(ModelError::InvalidCell(cell));
@@ -194,7 +192,9 @@ impl Model {
         {
             return Err(ModelError::InvalidCell(cell));
         }
-        let access = if self.check_locked_cell(cell).is_err() {
+        let access = if self.check_locked_cell(cell).is_err()
+            || self.check_pivot_output(cell).is_err()
+        {
             Capability::ReadOnly
         } else if matches!(self.object(cell.table)?,Object::Table(t) if !t.is_anchor(cell.row,cell.column))
         {
@@ -299,6 +299,7 @@ impl Model {
     pub(crate) fn check_calculation(&self, changes: &ChangeSet) -> Result<(), ModelError> {
         for &cell in &changes.cells {
             self.check_locked_cell(cell)?;
+            self.check_pivot_output(cell)?;
         }
         if let Some(issue) = self.restriction(self, changes, true) {
             return Err(issue.error());

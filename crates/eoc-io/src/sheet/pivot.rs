@@ -1,0 +1,205 @@
+//! ISO/IEC 29500-1 §18.10. Each worksheet owns its reports, the workbook owns their caches.
+mod cache;
+mod fields;
+mod layout;
+mod write;
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use eoc_model::{
+    CellAddress, CellRange, DiagnosticKind, Location, Model, Object, ObjectId, PivotCache,
+    PivotGroup, PivotItem, PivotTable,
+};
+use eoc_table::format::DateSystem;
+use roxmltree::Node;
+
+use super::{area, child, children, constraints::flag, decode_name, number, region, root};
+use crate::opc::{Opc, pivot::PartsRef};
+use crate::{Error, Result, xml};
+pub(super) use write::{convert, write};
+
+struct Bound {
+    source: CellRange,
+    cache: Arc<PivotCache>,
+    fields: Vec<Field>,
+}
+
+#[derive(Default)]
+struct Field {
+    source: u32,
+    raw: Vec<PivotItem>,
+    labels: Vec<PivotItem>,
+    group: Option<PivotGroup>,
+    members: Vec<Vec<PivotItem>>,
+}
+
+impl Field {
+    fn items(&self) -> &[PivotItem] {
+        if self.group.is_some() {
+            &self.labels
+        } else {
+            &self.raw
+        }
+    }
+}
+
+fn attr<'a>(node: Node<'a, '_>, name: &str) -> Result<&'a str> {
+    node.attribute(name).ok_or(Error::InvalidXml)
+}
+
+fn index(node: Node<'_, '_>, name: &str) -> Result<usize> {
+    Ok(number(attr(node, name)?)? as usize)
+}
+
+fn count(node: Node<'_, '_>, n: usize) -> Result<()> {
+    if let Some(s) = node.attribute("count")
+        && number(s)? as usize != n
+    {
+        return Err(Error::InvalidXml);
+    }
+    Ok(())
+}
+
+fn spend(remaining: &mut usize, cost: usize) -> Result<()> {
+    *remaining = remaining.checked_sub(cost).ok_or(Error::Limit)?;
+    Ok(())
+}
+
+// A report with unsupported semantics remains an opaque source, including all extension payloads.
+fn known(node: Node<'_, '_>, attrs: &[&str], elements: &[&str]) -> Result<()> {
+    if node
+        .attributes()
+        .any(|a| a.namespace().is_some() || !attrs.contains(&a.name()))
+        || node.children().any(|n| {
+            if n.is_element() {
+                n.tag_name().namespace() != node.tag_name().namespace()
+                    || !elements.contains(&n.tag_name().name())
+            } else {
+                !n.is_text() || n.text().is_none_or(|s| !s.trim().is_empty())
+            }
+        })
+    {
+        return Err(Error::Unsupported);
+    }
+    Ok(())
+}
+
+fn date_system(book: &Opc<'_>) -> Result<DateSystem> {
+    let doc = xml::parse(book.xml(book.main)?)?;
+    let first = child(doc.root_element(), "workbookPr")?;
+    let date1904 = first
+        .map(|p| flag(p, "date1904"))
+        .transpose()?
+        .flatten()
+        .unwrap_or(false);
+    Ok(if date1904 {
+        DateSystem::Excel1904
+    } else {
+        DateSystem::Excel1900
+    })
+}
+
+fn range(table: ObjectId, node: Node<'_, '_>) -> Result<CellRange> {
+    let (rows, cols) = area(attr(node, "ref")?)?;
+    Ok(region(table, rows, cols))
+}
+
+fn output(table: ObjectId, node: Node<'_, '_>) -> Result<CellRange> {
+    let location = child(node, "location")?.ok_or(Error::InvalidXml)?;
+    let mut output = range(table, location)?;
+    let filters = location
+        .attribute("rowPageCount")
+        .map(number)
+        .transpose()?
+        .unwrap_or(0);
+    if filters <= output.first_row {
+        output.first_row -= filters;
+        output.row_count += filters;
+    }
+    Ok(output)
+}
+
+fn origin(range: CellRange) -> CellAddress {
+    CellAddress {
+        table: range.table,
+        row: range.first_row,
+        column: range.first_column,
+    }
+}
+
+struct Reader<'a, 's> {
+    book: &'a Opc<'s>,
+    system: DateSystem,
+    remaining: &'a mut usize,
+    caches: BTreeMap<String, Bound>,
+}
+
+impl Reader<'_, '_> {
+    fn open(
+        &mut self,
+        model: &Model,
+        parts: &PartsRef,
+        node: Node<'_, '_>,
+        output: CellRange,
+    ) -> Result<PivotTable> {
+        if !self.caches.contains_key(&parts.definition) {
+            let bound = cache::read(self.book, model, parts, self.system, self.remaining)?;
+            self.caches.insert(parts.definition.clone(), bound);
+        }
+        let bound = &self.caches[&parts.definition];
+        let layout = layout::read(node, output, bound, self.remaining)?;
+        Ok(PivotTable {
+            layout,
+            output,
+            cache: Arc::clone(&bound.cache),
+        })
+    }
+}
+
+pub(super) fn read(
+    book: &Opc<'_>,
+    model: &mut Model,
+    loaded: &[ObjectId],
+    paths: &[String],
+    start: usize,
+    remaining: &mut usize,
+) -> Result<()> {
+    let mut reader = Reader {
+        book,
+        system: date_system(book)?,
+        remaining,
+        caches: BTreeMap::new(),
+    };
+    for (&id, path) in loaded.iter().zip(paths.iter().skip(start)) {
+        let entries = crate::opc::pivot::list(book, path)?;
+        if entries.is_empty() {
+            continue;
+        }
+        let mut reports = Vec::new();
+        for parts in entries {
+            let xml = xml::parse(book.xml(&parts.table)?)?;
+            let node = root(&xml, book.class.sheet(), "pivotTableDefinition")?;
+            let area = output(id, node)?;
+            match reader.open(model, &parts, node, area) {
+                Ok(pivot) => reports.push(pivot),
+                Err(Error::Unsupported) => {
+                    model.report(DiagnosticKind::UnsupportedObject, Location::Cells(area))?
+                }
+                Err(Error::Incomplete) => {
+                    model.report(DiagnosticKind::UnresolvedDependency, Location::Cells(area))?
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        if !reports.is_empty() {
+            let Object::Table(sheet) = model.object(id)? else {
+                return Err(Error::InvalidRange);
+            };
+            let mut next = sheet.clone();
+            next.set_pivots(reports)?;
+            model.replace(id, Object::Table(next))?;
+        }
+    }
+    Ok(())
+}

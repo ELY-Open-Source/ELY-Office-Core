@@ -1,3 +1,6 @@
+mod settings;
+pub use settings::*;
+
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -23,6 +26,7 @@ pub struct SheetRule {
     pub kind: RuleKind,
     pub range: CellRange,
     pub formulas: Vec<String>,
+    pub settings: RuleSettings,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -58,6 +62,7 @@ impl Table {
     pub fn set_annotations(&mut self, value: SheetAnnotations) -> Result<(), TableError> {
         for rule in &value.rules {
             if !rule.range.fits(self)
+                || !rule.valid_settings()
                 || rule.formulas.iter().any(|formula| {
                     formula
                         .strip_prefix('=')
@@ -131,7 +136,7 @@ impl Table {
 }
 
 impl Model {
-    pub(crate) fn check_spark_sources(
+    pub(crate) fn check_sheet_sources(
         &self,
         target: ObjectId,
         replacement: Option<&Object>,
@@ -141,6 +146,14 @@ impl Model {
                 continue;
             }
             if let Object::Table(table) = self.object(source)? {
+                for pivot in table.pivots() {
+                    let range = pivot.layout.source;
+                    if range.table == target
+                        && !matches!(replacement, Some(Object::Table(next)) if range.fits(next))
+                    {
+                        return Err(ModelError::ObjectInUse { target, source });
+                    }
+                }
                 for spark in &table.annotations().sparklines {
                     if spark.source.table == target
                         && !matches!(replacement, Some(Object::Table(next)) if spark.source.fits(next))

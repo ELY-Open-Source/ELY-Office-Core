@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use eoc_model::{
-    CalculatedValue, CellAddress, CellRange, CellValue, Document, Model, ModelError, Snapshot,
-    Transaction,
+    CalculatedValue, CellAddress, CellRange, CellValue, Document, FilterCondition, Model,
+    ModelError, Snapshot, Transaction,
 };
 
 use super::{Change, Result, Tables, contains, table};
@@ -72,7 +72,7 @@ impl Order {
             })
     }
 
-    fn apply(mut self, tx: &mut Transaction<'_>, range: CellRange) -> Result<()> {
+    fn prepare(mut self, range: CellRange) -> Result<Self> {
         self.0.sort_unstable_by_key(|(old, _)| old.start);
         let mut edge = range.first_row;
         for (old, _) in &self.0 {
@@ -84,6 +84,20 @@ impl Order {
         if edge != range.first_row + range.row_count {
             return Err(ModelError::InvalidRange(range));
         }
+        Ok(self)
+    }
+
+    fn apply(self, tx: &mut Transaction<'_>, range: CellRange) -> Result<()> {
+        self.prepare(range)?.publish(tx, range, Tables::new())
+    }
+
+    fn apply_sort(self, tx: &mut Transaction<'_>, range: CellRange) -> Result<()> {
+        let order = self.prepare(range)?;
+        let plans = order.project_filters(tx.model(), range)?;
+        order.publish(tx, range, plans)
+    }
+
+    fn publish(self, tx: &mut Transaction<'_>, range: CellRange, plans: Tables) -> Result<()> {
         if self.0.iter().all(|(old, new)| old.start == *new) {
             return Ok(());
         }
@@ -91,7 +105,76 @@ impl Order {
             range,
             order: &self,
         }
-        .apply(tx, Tables::new())
+        .apply(tx, plans)
+    }
+
+    // Project runs of excluded rows through the same pieces as the cells, including sparse gaps.
+    fn excluded(&self, range: CellRange, old: &[Range<u32>]) -> Result<Vec<Range<u32>>> {
+        let mut spans = Vec::new();
+        for span in old {
+            let source = CellRange {
+                first_row: span.start,
+                row_count: span.end - span.start,
+                ..range
+            };
+            for (_, dest) in self.portions(source) {
+                spans
+                    .try_reserve(1)
+                    .map_err(|_| ModelError::ResourceLimit)?;
+                spans.push(dest.first_row..dest.first_row + dest.row_count);
+            }
+        }
+        spans.sort_unstable_by_key(|r| r.start);
+        spans.dedup_by(|next, previous| {
+            if next.start > previous.end {
+                return false;
+            }
+            previous.end = previous.end.max(next.end);
+            true
+        });
+        Ok(spans)
+    }
+
+    fn project_filters(&self, model: &Model, range: CellRange) -> Result<Tables> {
+        let sheet = table(model, range.table)?;
+        let rows = range.first_row..range.first_row + range.row_count;
+        let columns = range.first_column..range.first_column + range.column_count;
+        let mut updated = None;
+        for (index, filter) in sheet.filters().iter().enumerate() {
+            if rows.start >= filter.rows.end || rows.end <= filter.rows.start {
+                continue;
+            }
+            let affected = filter
+                .criteria
+                .iter()
+                .filter(|rule| columns.contains(&(filter.columns.start + rule.column)))
+                .count();
+            if affected == 0 {
+                continue;
+            }
+            if affected != filter.criteria.len() || rows != (filter.rows.start + 1..filter.rows.end)
+            {
+                return Err(ModelError::InvalidRange(range));
+            }
+            if filter
+                .criteria
+                .iter()
+                .any(|c| matches!(c.condition, FilterCondition::Preserved))
+            {
+                return Err(ModelError::ReadOnly);
+            }
+            let excluded = self.excluded(range, &filter.excluded)?;
+            if excluded != filter.excluded {
+                updated.get_or_insert_with(|| sheet.filters().to_vec())[index].excluded = excluded;
+            }
+        }
+        let mut plans = Tables::new();
+        if let Some(filters) = updated {
+            let mut next = sheet.clone();
+            next.set_filters(filters).map_err(super::error)?;
+            plans.insert(range.table, next);
+        }
+        Ok(plans)
     }
 }
 
@@ -218,7 +301,7 @@ fn sorted(
 }
 
 pub fn sort_rows(tx: &mut Transaction<'_>, range: CellRange, keys: &[SortKey]) -> Result<()> {
-    sorted(tx.model(), range, keys, None)?.apply(tx, range)
+    sorted(tx.model(), range, keys, None)?.apply_sort(tx, range)
 }
 
 /// Formula keys must come from the exact snapshot used for the atomic sort.
@@ -230,5 +313,5 @@ pub fn sort_confirmed(
 ) -> Result<Snapshot> {
     let current = document.checked_snapshot(snapshot.version())?;
     let order = sorted(current.model(), range, keys, Some(&current))?;
-    document.edit(current.version(), |tx| order.apply(tx, range))
+    document.edit(current.version(), |tx| order.apply_sort(tx, range))
 }

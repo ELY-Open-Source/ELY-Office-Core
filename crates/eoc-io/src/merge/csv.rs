@@ -21,55 +21,31 @@ pub(super) fn read(bytes: &[u8]) -> Result<(Table, u32, u32)> {
         if rows == ROWS {
             return Err(Error::Limit);
         }
-        let mut column = 0;
-        loop {
-            if column == COLUMNS {
-                return Err(Error::Limit);
-            }
-            let mut text = String::new();
-            let mut quoted = chars.next_if_eq(&'"').is_some();
-            let mut closed = false;
-            let more = loop {
-                match chars.next() {
-                    None if quoted => return Err(Error::InvalidPackage),
-                    None => break false,
-                    Some('\0') => return Err(Error::InvalidPackage),
-                    Some('"') if quoted => {
-                        if chars.next_if_eq(&'"').is_some() {
-                            text.push('"');
-                        } else {
-                            quoted = false;
-                            closed = true;
-                        }
-                    }
-                    Some(c) if quoted => text.push(c),
-                    Some(',') => break true,
-                    Some('\n') => break false,
-                    Some('\r') if chars.next_if_eq(&'\n').is_some() => break false,
-                    Some('"' | '\r') => return Err(Error::InvalidPackage),
-                    Some(_) if closed => return Err(Error::InvalidPackage),
-                    Some(c) => text.push(c),
-                }
-                if text.len() > remaining {
-                    return Err(Error::Limit);
-                }
-            };
+        let fields = eoc_table::organize::delimited_row(
+            &mut chars,
+            ',',
+            Some('"'),
+            COLUMNS as usize,
+            remaining,
+        )
+        .map_err(|e| match e {
+            eoc_model::ModelError::ResourceLimit => Error::Limit,
+            _ => Error::InvalidPackage,
+        })?;
+        let column = fields.len() as u32;
+        for (c, text) in fields.into_iter().enumerate() {
             if !text.is_empty() {
                 remaining = remaining
                     .checked_sub(size_of::<Cell>() + text.len())
                     .ok_or(Error::Limit)?;
                 table.set(
                     rows,
-                    column,
+                    c as u32,
                     Cell {
                         text,
                         ..Cell::default()
                     },
                 )?;
-            }
-            column += 1;
-            if !more {
-                break;
             }
         }
         if rows == 0 {

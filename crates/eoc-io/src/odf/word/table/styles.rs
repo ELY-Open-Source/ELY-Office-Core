@@ -1,3 +1,4 @@
+use crate::odf::read_rgb as rgb;
 use std::collections::BTreeMap;
 
 use eoc_model::{
@@ -124,17 +125,6 @@ fn length(value: &str) -> Result<u32> {
         return Err(Error::Unsupported);
     }
     u32::try_from(n).map_err(|_| Error::Limit)
-}
-
-fn rgb(raw: &str) -> Result<[u8; 3]> {
-    let code = raw.strip_prefix('#').ok_or(Error::Unsupported)?;
-    if code.len() != 6 || !code.bytes().all(|c| c.is_ascii_hexdigit()) {
-        return Err(Error::Unsupported);
-    }
-    let [_, r, g, b] = u32::from_str_radix(code, 16)
-        .map_err(|_| Error::Unsupported)?
-        .to_be_bytes();
-    Ok([r, g, b])
 }
 
 fn border(raw: &str) -> Result<Option<CellBorder>> {

@@ -96,6 +96,7 @@ pub struct GridView {
     pub column_width_emu: u64,
     pub locale: Locale,
     pub date_system: DateSystem,
+    pub calculation: crate::eval::Context,
     /// Sheet offset after frozen tracks, or the trailing/bottom split offsets.
     pub scroll: Point,
     /// The leading and top split panes scroll independently of the trailing panes.
@@ -119,6 +120,11 @@ impl GridView {
             column_width_emu: DEFAULT_COLUMN_WIDTH,
             locale: Locale::default(),
             date_system: DateSystem::default(),
+            calculation: crate::eval::Context {
+                now: 0.0,
+                seed: 0,
+                cell_limit: 262_144,
+            },
             scroll: Point::default(),
             leading_scroll: Point::default(),
             selection: None,
@@ -177,6 +183,30 @@ impl GridView {
             .map(|selection| Selection::new(table, selection.anchor, selection.focus))
             .transpose()?;
         layout.collect(grid, selection.as_ref(), self.prefetch, self.cell_limit)?;
+        if table
+            .annotations()
+            .rules
+            .iter()
+            .any(|r| r.kind == eoc_model::RuleKind::ConditionalFormat)
+        {
+            let mut rules = crate::rules::Evaluator::new(snapshot, &self.calculation);
+            for cell in &mut layout.visible {
+                let style = rules.style(cell.address).map_err(|error| {
+                    eprintln!(
+                        "stage=conditional_style at={:?} code={error:?}",
+                        cell.address
+                    );
+                    match error {
+                        crate::rules::RuleError::Limit => RenderError::ResourceLimit,
+                        crate::rules::RuleError::Model(e) => RenderError::Model(e),
+                        _ => RenderError::InvalidGrid,
+                    }
+                })?;
+                if style != eoc_model::ConditionalStyle::default() {
+                    cell.conditional = Some(Box::new(style));
+                }
+            }
+        }
         Ok(layout)
     }
 }
@@ -192,6 +222,7 @@ pub struct GridCell {
     pub locked: bool,
     pub wrap: bool,
     pub direction: CellDirection,
+    pub conditional: Option<Box<eoc_model::ConditionalStyle>>,
 }
 
 pub struct GridLayout<'a> {
@@ -363,6 +394,7 @@ impl GridLayout<'_> {
                         locked: grid.is_locked(ar, ac),
                         wrap: grid.is_wrapped(ar, ac),
                         direction: grid.direction(ar, ac),
+                        conditional: None,
                     });
                 }
             }

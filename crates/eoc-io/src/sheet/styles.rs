@@ -383,8 +383,14 @@ pub(crate) fn write(before: &Model, after: &Model, out: &mut Parts) -> Result<()
             modified.push((file, t));
         }
     }
-    if !styles.added.is_empty() {
-        let xml = styles.apply()?;
+    let dxfs = super::annotations::Differentials::output(Some(root), ns, after)?;
+    if !styles.added.is_empty() || dxfs.changed() {
+        let raw = if styles.added.is_empty() {
+            raw.to_owned()
+        } else {
+            styles.apply()?
+        };
+        let xml = dxfs.apply(raw)?;
         if let Some(path) = path {
             out.set(&path, xml)?;
         } else {

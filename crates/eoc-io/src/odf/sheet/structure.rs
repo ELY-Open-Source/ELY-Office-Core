@@ -84,6 +84,7 @@ pub(super) fn verify(
             !n.has_tag_name((TABLE, "table"))
                 && !n.has_tag_name((TABLE, "calculation-settings"))
                 && !n.has_tag_name((TABLE, "named-expressions"))
+                && !super::filters::simple_group(n)
         })
         || parts.names().any(|name| {
             name.ends_with(".xml")

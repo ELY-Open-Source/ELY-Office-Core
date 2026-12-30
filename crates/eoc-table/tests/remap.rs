@@ -31,6 +31,7 @@ fn rule(kind: RuleKind, range: CellRange, formula: &str) -> SheetRule {
         kind,
         range,
         formulas: vec![formula.into()],
+        settings: Default::default(),
     }
 }
 

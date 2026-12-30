@@ -47,6 +47,7 @@ pub(super) struct Workbook {
     assigned: perennial::OrdSet<ObjectId>,
     titles: OrdMap<String, ObjectId>,
     names: OrdMap<(Option<ObjectId>, String), DefinedName>,
+    hidden_names: perennial::OrdSet<(Option<ObjectId>, String)>,
     pub(super) links: OrdMap<String, String>,
 }
 
@@ -61,6 +62,9 @@ impl Workbook {
         for (key, entry) in &other.names {
             if self.names.insert(key.clone(), entry.clone()).is_some() {
                 return Err(ModelError::NameConflict);
+            }
+            if other.hidden_names.contains(key) {
+                self.hidden_names.insert(key.clone());
             }
         }
         for (key, link) in &other.links {
@@ -96,6 +100,7 @@ impl Workbook {
                 .filter(|(key, _)| key.0 == Some(id))
             {
                 self.names.remove(key);
+                self.hidden_names.remove(key);
             }
         }
     }
@@ -129,6 +134,9 @@ impl Workbook {
             .iter()
             .filter(|(key, _)| key.0 == Some(source))
         {
+            if self.hidden_names.contains(&(Some(source), name.clone())) {
+                self.hidden_names.insert((Some(copy), name.clone()));
+            }
             self.names.insert(
                 (Some(copy), name.clone()),
                 DefinedName {
@@ -267,6 +275,30 @@ impl Model {
         self.workbook.names.get(&(sheet, name.to_uppercase()))
     }
 
+    pub fn defined_name_hidden(&self, sheet: Option<ObjectId>, name: &str) -> bool {
+        self.workbook
+            .hidden_names
+            .contains(&(sheet, name.to_uppercase()))
+    }
+
+    pub fn set_defined_name_hidden(
+        &mut self,
+        sheet: Option<ObjectId>,
+        name: &str,
+        hidden: bool,
+    ) -> Result<(), ModelError> {
+        let key = (sheet, name.to_uppercase());
+        if !self.workbook.names.contains_key(&key) {
+            return Err(ModelError::InvalidLocation);
+        }
+        if hidden {
+            self.workbook.hidden_names.insert(key);
+        } else {
+            self.workbook.hidden_names.remove(&key);
+        }
+        Ok(())
+    }
+
     pub fn resolve_name(
         &self,
         sheet: ObjectId,
@@ -279,6 +311,7 @@ impl Model {
     }
 
     pub fn set_defined_name(&mut self, value: DefinedName) -> Result<(), ModelError> {
+        self.check_table_name(&value.name)?;
         if let Some(id) = value.sheet {
             self.sheet(id).ok_or(ModelError::MissingObject(id))?;
         }
@@ -319,6 +352,19 @@ impl Model {
         self.workbook
             .links
             .insert(name.to_uppercase(), target.to_owned());
+        Ok(())
+    }
+
+    pub(super) fn check_pivot_output(&self, cell: CellAddress) -> Result<(), ModelError> {
+        if let Object::Table(t) = self.object(cell.table)?
+            && t.pivots().iter().any(|p| {
+                let r = p.output;
+                (r.first_row..r.first_row + r.row_count).contains(&cell.row)
+                    && (r.first_column..r.first_column + r.column_count).contains(&cell.column)
+            })
+        {
+            return Err(denied(cell.table));
+        }
         Ok(())
     }
 
@@ -389,14 +435,19 @@ impl Model {
             let (Object::Table(a), Object::Table(b)) = (self.object(id)?, after.object(id)?) else {
                 return Err(ModelError::InvalidLocation);
             };
+            if a.pivots()
+                .iter()
+                .any(|p| changes.contains_change(p.output) && b.pivots().contains(p))
+            {
+                return Err(denied(id));
+            }
             if self
                 .sheet(id)
                 .is_some_and(|s| s.protection == SheetProtection::Locked)
                 && (a.rows() != b.rows()
                     || a.columns() != b.columns()
                     || a.merged != b.merged
-                    || a.grid() != b.grid()
-                    || a.annotations() != b.annotations()
+                    || !a.same_sheet_settings(b)
                     || a.document_layout() != b.document_layout()
                     || self.object_style(id)? != after.object_style(id)?)
             {
@@ -433,11 +484,15 @@ impl Transaction<'_> {
         sheet: Option<ObjectId>,
         name: &str,
     ) -> Result<DefinedName, ModelError> {
-        self.0
+        let key = (sheet, name.to_uppercase());
+        let old = self
+            .0
             .workbook
             .names
-            .remove(&(sheet, name.to_uppercase()))
-            .ok_or(ModelError::InvalidLocation)
+            .remove(&key)
+            .ok_or(ModelError::InvalidLocation)?;
+        self.0.workbook.hidden_names.remove(&key);
+        Ok(old)
     }
 
     pub fn set_workbook_link(&mut self, name: &str, target: &str) -> Result<(), ModelError> {

@@ -130,7 +130,7 @@ impl Bands {
             levels.entry(range.start).or_default();
             levels.entry(range.end).or_default();
         }
-        for range in tracks.hidden() {
+        for range in tracks.hidden().chain(tracks.filtered()) {
             levels.entry(range.start).or_default().1 += 1;
             levels.entry(range.end).or_default().1 -= 1;
         }

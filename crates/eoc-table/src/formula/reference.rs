@@ -3,10 +3,11 @@ mod read;
 
 use std::ops::Range;
 
-use eoc_model::{CellRange, ObjectId};
+use eoc_model::{CellAddress, CellRange, Model, Object, ObjectId, StructuredTable};
 
 use super::{
-    COLUMNS, ErrorKind, Formula, ROWS, Result, Structured, error, limit, parse, valid_sheet_name,
+    COLUMNS, ErrorKind, Formula, Item, ROWS, Result, Structured, error, limit, parse,
+    valid_sheet_name,
 };
 pub(super) use read::{Read, read};
 
@@ -181,6 +182,47 @@ impl Reference {
             .map_or(self.bytes.start, |r| r.end + 1)..self.bytes.end
     }
 
+    pub(crate) fn structured_source<'a>(
+        &self,
+        model: &'a Model,
+        at: CellAddress,
+    ) -> Option<(ObjectId, &'a StructuredTable)> {
+        if self.workbook.is_some() || self.end_sheet.is_some() {
+            return None;
+        }
+        let name = match &self.target {
+            Target::Name(name) => Some(name.as_str()),
+            Target::Structured(s) => s.table.as_deref(),
+            Target::Cells { .. } => return None,
+        };
+        let (sheet, table) = if let Some(name) = name {
+            model.structured_table(name)?
+        } else {
+            let Object::Table(sheet) = model.object(at.table).ok()? else {
+                return None;
+            };
+            (at.table, sheet.structured_at(at.row, at.column)?)
+        };
+        if self
+            .sheet
+            .as_ref()
+            .is_some_and(|name| model.sheet_by_name(name) != Some(sheet))
+        {
+            return None;
+        }
+        Some((sheet, table))
+    }
+
+    /// Resolve table names and bracketed column specifiers against the current workbook.
+    pub fn structured_range(&self, model: &Model, at: CellAddress) -> Option<CellRange> {
+        let (sheet, table) = self.structured_source(model, at)?;
+        match &self.target {
+            Target::Name(_) => (!table.data_rows().is_empty()).then(|| table.data_range(sheet)),
+            Target::Structured(s) => s.area(table, sheet, Some(at)),
+            Target::Cells { .. } => None,
+        }
+    }
+
     /// Project onto a caller-resolved sheet, without enumerating any cells.
     pub fn range(&self, table: ObjectId) -> Option<CellRange> {
         let Target::Cells { first, last } = self.target else {
@@ -233,6 +275,60 @@ impl Reference {
                     .ok_or_else(|| error(ErrorKind::InvalidReference, self.bytes.clone()))
             })
             .collect()
+    }
+}
+
+impl Structured {
+    pub(crate) fn area(
+        &self,
+        table: &StructuredTable,
+        sheet: ObjectId,
+        site: Option<CellAddress>,
+    ) -> Option<CellRange> {
+        use Item::*;
+        let data = table.data_rows();
+        let current_row = site.map_or(u32::MAX, |p| p.row);
+        // §18.5.1.1 uses the corresponding row of a calculated column for implicit selectors.
+        let calculated = site.is_some_and(|p| {
+            p.table == sheet
+                && data.contains(&p.row)
+                && table.column_range().contains(&p.column)
+                && table.columns[(p.column - table.first_column) as usize]
+                    .calculated
+                    .is_some()
+        });
+        let rows = match self.items.as_slice() {
+            [] if calculated && self.first_column.is_some() => current_row..current_row + 1,
+            [] | [Data] => data,
+            [All] => table.rows.clone(),
+            [Headers] if table.header => table.rows.start..data.start,
+            [Totals] if table.totals => data.end..table.rows.end,
+            [Headers, Data] if table.header => table.rows.start..data.end,
+            [Data, Totals] if table.totals => data.start..table.rows.end,
+            [ThisRow] if data.contains(&current_row) => current_row..current_row + 1,
+            _ => return None,
+        };
+        if rows.is_empty() {
+            return None;
+        }
+        let columns = if let Some(first) = self.first_column.as_deref() {
+            let a = table.column(first)?;
+            let b = if let Some(last) = self.last_column.as_deref() {
+                table.column(last)?
+            } else {
+                a
+            };
+            a.min(b)..a.max(b) + 1
+        } else {
+            table.column_range()
+        };
+        Some(CellRange {
+            table: sheet,
+            first_row: rows.start,
+            row_count: rows.len() as u32,
+            first_column: columns.start,
+            column_count: columns.len() as u32,
+        })
     }
 }
 

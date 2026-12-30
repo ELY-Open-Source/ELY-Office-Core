@@ -183,6 +183,8 @@ struct Reader<'a, 'i, 'm> {
     owner: ObjectId,
     index: u32,
     model: &'m Model,
+    styles: Option<&'m Differentials>,
+    prompts_disabled: bool,
     remaining: &'m mut usize,
     result: Source<'a, 'i>,
 }
@@ -198,22 +200,42 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
                 .iter()
                 .map(|s| checked(&s.raw))
                 .collect::<Result<Vec<_>>>()?;
+            let mut settings = match self.styles {
+                Some(styles) => native::settings(rule, kind, styles)?,
+                None => RuleSettings::Preserved,
+            };
+            if self.prompts_disabled
+                && let RuleSettings::Validation(options) = &mut settings
+            {
+                options.show_input = false;
+            }
+            let bytes = native::heap(&settings);
+            consume(self.remaining, bytes)?;
             for &range in &cells {
                 consume(self.remaining, size_of::<SheetRule>())?;
+                consume(self.remaining, bytes)?;
                 let mut formulas = Vec::new();
                 for formula in &input {
                     let text = relative(formula, cells[0], range)?;
                     consume(self.remaining, size_of::<String>() + text.len())?;
                     formulas.push(text);
                 }
-                self.result.value.rules.push(SheetRule {
+                let mut entry = SheetRule {
                     origin: Some(origin),
                     kind,
+                    settings: settings.clone(),
                     range,
                     formulas,
-                });
+                };
+                if !entry.valid_settings() {
+                    entry.settings = RuleSettings::Preserved;
+                    settings = RuleSettings::Preserved;
+                }
+                self.result.value.rules.push(entry);
             }
             rules.push(Rule {
+                node: rule,
+                settings,
                 origin,
                 formulas: slots,
             });
@@ -348,16 +370,22 @@ pub(super) fn scan<'a, 'i>(
     id: ObjectId,
     sheet: Node<'a, 'i>,
     budget: &mut usize,
+    styles: Option<&Differentials>,
 ) -> Result<Source<'a, 'i>> {
     let mut reader = Reader {
         owner: id,
         index: 0,
         model,
+        styles,
+        prompts_disabled: child(sheet, "dataValidations")?
+            .map(|list| crate::sheet::constraints::flag(list, "disablePrompts"))
+            .transpose()?
+            .flatten()
+            .unwrap_or(false),
         remaining: budget,
         result: Source::default(),
     };
     let ns = sheet.tag_name().namespace().ok_or(Error::InvalidXml)?;
-    child(sheet, "dataValidations")?;
     child(sheet, "extLst")?;
     for node in sheet.children().filter(Node::is_element) {
         if node.has_tag_name((ns, "conditionalFormatting")) {
