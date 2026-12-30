@@ -144,6 +144,45 @@ impl Model {
         self.record_issue(kind, location, false)
     }
 
+    pub(crate) fn expired_group_caches(
+        &self,
+        id: ObjectId,
+        old: &crate::Table,
+        new: &crate::Table,
+    ) -> Vec<CellAddress> {
+        let mut expired = Vec::new();
+        if self.formula_cache.is_empty() {
+            return expired;
+        }
+        for group in old.formula_regions() {
+            if matches!(group.kind, crate::FormulaKind::Shared { .. }) {
+                continue;
+            }
+            let (row, column) = group.anchor();
+            if new.formula_region(row, column) == Some(group)
+                && old.formula(row, column) == new.formula(row, column)
+            {
+                continue;
+            }
+            let first = CellAddress {
+                table: id,
+                row,
+                column,
+            };
+            let last = CellAddress {
+                table: id,
+                row: group.rows.end - 1,
+                column: group.columns.end - 1,
+            };
+            expired.extend(
+                self.formula_cache
+                    .range(first..=last)
+                    .filter_map(|(&at, _)| group.columns.contains(&at.column).then_some(at)),
+            );
+        }
+        expired
+    }
+
     pub fn record_formula_cache(
         &mut self,
         range: CellRange,
@@ -160,7 +199,7 @@ impl Model {
         if matches!(value,Some(crate::CalculatedValue::Number(x)) if !x.is_finite()) {
             return Err(ModelError::InvalidNumber(cell));
         }
-        if !matches!(self.object(cell.table)?,Object::Table(t) if t.formula(cell.row,cell.column).is_some())
+        if !matches!(self.object(cell.table)?,Object::Table(t) if t.formula(cell.row,cell.column).is_some() || t.formula_region(cell.row,cell.column).is_some())
         {
             self.record_issue(
                 DiagnosticKind::UnsupportedObject,

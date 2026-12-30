@@ -1,9 +1,11 @@
 // MS-XLSX §2.2.3. The XMATCH storage spelling is also documented by XlsxWriter.
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::lexer::{self, Syntax};
+use super::operators::Operators;
 use super::{
     ErrorKind, ExpressionKind as Expr, Formula, NodeId, Result, Target, error, microsoft_extension,
-    parse, valid_name,
+    parser, valid_name,
 };
 
 const PARAM: &str = "_xlpm.";
@@ -167,27 +169,39 @@ pub(super) fn tagged_parameters(formula: &Formula) -> Result<BTreeSet<usize>> {
     Ok(storage.tagged)
 }
 
-/// Insert Excel storage prefixes in an A1 formula, retaining its '=' and original token spelling.
+/// Encode explicit @/# and future functions for Excel, retaining '=' and the original references.
 pub fn to_excel_formula(source: &str) -> Result<String> {
     if !source.starts_with('=') {
         return Err(error(ErrorKind::MissingPrefix, 0..0));
     }
-    let formula = parse(source)?;
+    let mut scan = lexer::scan(source, Syntax::A1)?;
+    let formula = parser::build(source, &mut scan, Syntax::A1)?;
     let mut storage = Storage::default();
     storage.collect(&formula)?;
-    if storage.insert.is_empty() {
+    let operators = Operators::collect(&formula, Syntax::A1, Syntax::A1);
+    if storage.insert.is_empty() && !operators.changed() {
         return Ok(source.to_owned());
     }
     let mut result = String::with_capacity(source.len());
     let mut cursor = 0;
-    for (at, prefix) in storage.insert {
-        result.push_str(&source[cursor..at]);
-        result.push_str(prefix);
-        cursor = at;
+    for token in scan.tokens {
+        let start = token.bytes.start;
+        let end = token.bytes.end;
+        result.push_str(&source[cursor..start]);
+        let replacement = operators.begin(start, &mut result);
+        if let Some(prefix) = storage.insert.get(&start) {
+            result.push_str(prefix);
+        }
+        result.push_str(replacement.unwrap_or(&source[start..end]));
+        operators.end(end, &mut result);
+        cursor = end;
     }
     result.push_str(&source[cursor..]);
     if result.encode_utf16().count() > super::MAX_UNITS {
         return Err(error(ErrorKind::TooLong, 0..source.len()));
+    }
+    if operators.changed() {
+        super::parse(&result).map_err(|e| error(e.kind, 0..source.len()))?;
     }
     Ok(result)
 }

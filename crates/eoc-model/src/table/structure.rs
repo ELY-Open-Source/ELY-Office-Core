@@ -2,7 +2,10 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::{Cell, CellLayout, Data, Table, TableError, TableLayout, widths::reserve_widths};
+use super::{
+    Cell, CellLayout, Data, FormulaKind, FormulaRegion, Table, TableError, TableLayout,
+    widths::reserve_widths,
+};
 
 #[derive(Clone, Copy)]
 enum Axis {
@@ -75,6 +78,68 @@ impl Resize {
                 Some(((row, c), span))
             }
         }
+    }
+
+    fn formulas(self, table: &Table, next: &mut Table) -> Result<(), TableError> {
+        if table.formula_regions().is_empty() {
+            return Ok(());
+        }
+        let mut regions = Vec::new();
+        regions
+            .try_reserve_exact(table.formula_regions().len())
+            .map_err(|_| TableError::ResourceLimit)?;
+        for old in table.formula_regions() {
+            let span = match self.axis {
+                Axis::Row => &old.rows,
+                Axis::Column => &old.columns,
+            };
+            let old_len = span.end - span.start;
+            let Some((start, len)) = self.interval(span.start, old_len) else {
+                continue;
+            };
+            if old.fixed() && len != old_len {
+                return Err(TableError::InvalidLayout);
+            }
+            // A data table reads the adjacent row and column, including the upper-left template.
+            if old.kind == FormulaKind::DataTable
+                && self.interval(span.start - 1, 1) != Some((start.saturating_sub(1), 1))
+            {
+                return Err(TableError::InvalidLayout);
+            }
+            if len != old_len {
+                if old.kind == FormulaKind::Dynamic
+                    && let Some(((r, c), _)) = self.project(old.anchor(), None)
+                {
+                    regions.push(FormulaRegion {
+                        rows: r..r + 1,
+                        columns: c..c + 1,
+                        kind: FormulaKind::Dynamic,
+                    });
+                }
+                // Shared members already store their expanded formulas.
+                continue;
+            }
+            let mut region = old.clone();
+            match self.axis {
+                Axis::Row => region.rows = start..start + len,
+                Axis::Column => region.columns = start..start + len,
+            }
+            if start != span.start
+                && let FormulaKind::Shared {
+                    master, members, ..
+                } = &mut region.kind
+            {
+                let map = |cell| {
+                    self.project(cell, None)
+                        .map(|(at, _)| at)
+                        .ok_or(TableError::InvalidLayout)
+                };
+                *master = map(*master)?;
+                *members = members.iter().copied().map(map).collect::<Result<_, _>>()?;
+            }
+            regions.push(region);
+        }
+        next.set_formula_regions(regions)
     }
 
     fn print(self, table: &Table, next: &mut Table) -> Result<(), TableError> {
@@ -246,6 +311,7 @@ impl Table {
             }
             self.cells.project(key, target, cell, &mut next.cells)?;
         }
+        edit.formulas(self, &mut next)?;
         *self = next;
         Ok(())
     }
@@ -306,6 +372,38 @@ impl CellLayout {
 }
 
 impl Table {
+    fn merge_formulas(&mut self, rows: Range<u32>, columns: Range<u32>) -> Result<(), TableError> {
+        let intersects = |region: &FormulaRegion| {
+            region.rows.start < rows.end
+                && rows.start < region.rows.end
+                && region.columns.start < columns.end
+                && columns.start < region.columns.end
+        };
+        if !self.formula_regions().iter().any(intersects) {
+            return Ok(());
+        }
+        let mut groups = Vec::new();
+        for group in self.formula_regions() {
+            if !intersects(group) {
+                groups.push(group.clone());
+                continue;
+            }
+            if matches!(group.kind, FormulaKind::Shared { .. }) {
+                continue;
+            }
+            let (r, c) = group.anchor();
+            if group.fixed() || rows.contains(&r) && columns.contains(&c) {
+                return Err(TableError::InvalidLayout);
+            }
+            groups.push(FormulaRegion {
+                rows: r..r + 1,
+                columns: c..c + 1,
+                kind: FormulaKind::Dynamic,
+            });
+        }
+        self.set_formula_regions(groups)
+    }
+
     /// Retain nonempty content in row-major order. Distinct cell formatting cannot share an anchor.
     pub fn merge(
         &mut self,
@@ -420,6 +518,7 @@ impl Table {
         } else {
             Data::Text
         };
+        self.merge_formulas(row..bottom, column..right)?;
         for key in &keys {
             if *key != anchor {
                 self.cells.remove(key);

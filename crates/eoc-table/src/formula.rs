@@ -2,6 +2,7 @@
 mod bar;
 mod lexer;
 mod open;
+mod operators;
 mod parser;
 mod reference;
 mod storage;
@@ -183,6 +184,34 @@ pub struct Formula {
 }
 
 impl Formula {
+    pub fn array_result(&self) -> bool {
+        let mut root = self.root();
+        while let ExpressionKind::Group(inner) = self.nodes()[root].kind {
+            root = inner;
+        }
+        match &self.nodes()[root].kind {
+            ExpressionKind::Array { .. }
+            | ExpressionKind::Unary {
+                operator: Unary::Spill,
+                ..
+            } => true,
+            ExpressionKind::Call { name, .. } => matches!(
+                crate::eval::function_name(name).as_str(),
+                "FILTER"
+                    | "UNIQUE"
+                    | "TAKE"
+                    | "SORT"
+                    | "SORTBY"
+                    | "TRANSPOSE"
+                    | "MINVERSE"
+                    | "MMULT"
+                    | "MUNIT"
+                    | "SEQUENCE"
+            ),
+            _ => false,
+        }
+    }
+
     pub fn source(&self) -> &str {
         &self.source
     }
@@ -212,5 +241,5 @@ impl Formula {
 /// Accepts an A1 expression, its formula-bar form with '=', or the legacy '{=...}' array form.
 pub fn parse(source: &str) -> Result<Formula> {
     let mut scan = lexer::scan(source, lexer::Syntax::A1)?;
-    parser::build(source, &mut scan)
+    parser::build(source, &mut scan, lexer::Syntax::A1)
 }

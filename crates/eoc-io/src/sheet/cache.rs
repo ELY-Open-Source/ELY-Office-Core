@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use eoc_model::{CalculatedValue, DateSystem, ObjectId, Snapshot};
 use roxmltree::Node;
 
+use super::group_write::Layout;
 use super::{cells, child, children, root, rows, strings, update, worksheets};
 use crate::opc::Opc;
 use crate::xml::{self, Edits};
@@ -41,6 +42,13 @@ pub(crate) fn cached(cell: Node<'_, '_>, system: DateSystem) -> Result<Option<Ca
     if !ordinary(cell)? {
         return Ok(None);
     }
+    raw_cached(cell, system)
+}
+
+pub(super) fn raw_cached(
+    cell: Node<'_, '_>,
+    system: DateSystem,
+) -> Result<Option<CalculatedValue>> {
     let Some(value) = child(cell, "v")? else {
         return Ok(None);
     };
@@ -86,17 +94,14 @@ fn set_cache(
     remaining: &mut usize,
     system: DateSystem,
 ) -> Result<()> {
-    if !ordinary(cell)? {
-        return Err(Error::Unrepresentable);
-    }
-    let f = child(cell, "f")?.ok_or(Error::Unrepresentable)?;
+    let f = child(cell, "f")?;
     let old = child(cell, "v")?;
     if let Some(value) = old
-        && (!strings::plain_value(value) || value.range().start < f.range().end)
+        && (!strings::plain_value(value) || f.is_some_and(|f| value.range().start < f.range().end))
     {
         return Err(Error::Unrepresentable);
     }
-    if cached(cell, system)?.as_ref() == Some(result) {
+    if raw_cached(cell, system)?.as_ref() == Some(result) {
         return Ok(());
     }
     let (kind, text, preserve) = match result {
@@ -135,8 +140,13 @@ fn set_cache(
         } else {
             ""
         };
-        let at = f.range().end;
-        edits.replace(at..at, format!(r#"<v xmlns="{ns}"{space}>{text}</v>"#));
+        let value = format!(r#"<v xmlns="{ns}"{space}>{text}</v>"#);
+        if let Some(f) = f {
+            let at = f.range().end;
+            edits.replace(at..at, value);
+        } else {
+            edits.append(cell, value)?;
+        }
     }
     Ok(())
 }
@@ -148,8 +158,9 @@ fn set_sheet(
     ns: &str,
     updates: &Updates<'_>,
     remaining: &mut usize,
-    system: DateSystem,
+    layout: &Layout<'_>,
 ) -> Result<()> {
+    let system = layout.system;
     let doc = xml::parse(source)?;
     let sheet = root(&doc, ns, "worksheet")?;
     if let Some(merged) = child(sheet, "mergeCells")? {
@@ -168,10 +179,27 @@ fn set_sheet(
         let (r, row) = row?;
         for item in cells(row, r) {
             let (c, cell) = item?;
-            if let Some(range) = child(cell, "f")?.and_then(|f| f.attribute("ref")) {
+            let f = child(cell, "f")?;
+            let grouped =
+                layout.sheet.formula_region(r, c).is_some() || layout.ranges.contains_key(&(r, c));
+            if !grouped && let Some(range) = f.and_then(|f| f.attribute("ref")) {
                 update::check_range(updates, range, false)?;
             }
             if let Some(value) = updates.get(&(r, c)) {
+                if layout.followers.contains(&(r, c)) {
+                    if f.is_some()
+                        || child(cell, "is")?.is_some()
+                        || cell.has_attribute("cm")
+                        || cell.has_attribute("vm")
+                        || !grouped
+                            && child(cell, "v")?
+                                .is_some_and(|v| v.text().is_some_and(|s| !s.is_empty()))
+                    {
+                        return Err(Error::Unrepresentable);
+                    }
+                } else if !ordinary(cell)? && !(grouped && f.is_some()) {
+                    return Err(Error::Unrepresentable);
+                }
                 set_cache(&mut edits, cell, value, remaining, system)?;
                 matched += 1;
             }
@@ -183,24 +211,21 @@ fn set_sheet(
     apply(out, path, source, edits)
 }
 
-// Scalar cache values cannot encode spill ownership or the clearing of previous members.
-pub(crate) fn require_scalar(snapshot: &Snapshot) -> Result<()> {
-    if snapshot
-        .spills()
-        .any(|(_, area)| area.row_count != 1 || area.column_count != 1)
-    {
-        return Err(Error::Unrepresentable);
-    }
-    Ok(())
-}
-
 pub(crate) fn write(
     parts: &mut Parts,
     before: &eoc_model::Model,
     snapshot: &Snapshot,
     order: &[ObjectId],
 ) -> Result<()> {
-    require_scalar(snapshot)?;
+    let mut spills = BTreeMap::<ObjectId, BTreeMap<_, _>>::new();
+    for (at, span) in snapshot.spills() {
+        if snapshot.confirmed_result(at).is_some() {
+            spills
+                .entry(at.table)
+                .or_default()
+                .insert((at.row, at.column), span);
+        }
+    }
     let mut updates = BTreeMap::<ObjectId, Updates<'_>>::new();
     let mut recalculate = if snapshot.pending_formulas().next().is_some()
         || !eoc_table::calculation::stale_caches(before, snapshot)?.is_empty()
@@ -219,35 +244,62 @@ pub(crate) fn write(
             .or_default()
             .insert((at.row, at.column), value);
     }
-    if updates.is_empty() && recalculate.is_none() {
-        return Ok(());
-    }
     let book = Opc::open(parts)?;
     let (_, paths) = worksheets(&book)?;
     if paths.len() != order.len() {
         return Err(Error::Unrepresentable);
     }
     let mut out = parts.clone();
+    let mut cm = None;
+    let mut remaining = MAX_EXPANDED_BYTES;
+    for (path, id) in paths.iter().zip(order) {
+        let layout = Layout::plan(before, snapshot, *id, spills.remove(id).unwrap_or_default())?;
+        let mut changes = updates.remove(id).unwrap_or_default();
+        for pos in &layout.clear {
+            changes.remove(pos);
+            recalculate = Some(true);
+        }
+        let ns = book.class.sheet();
+        let original = book.xml(path)?;
+        let marked;
+        let source = if !layout.ranges.is_empty() || !layout.sheet.formula_regions().is_empty() {
+            if layout.dynamic && cm.is_none() {
+                cm = Some(super::dynamic::ensure(&mut out)?);
+            }
+            marked = layout.markup(original, ns, snapshot.model(), cm)?;
+            marked.as_str()
+        } else {
+            original
+        };
+        let extended;
+        let source = if layout.followers.is_empty() {
+            source
+        } else {
+            let doc = xml::parse(source)?;
+            extended = update::blanks(root(&doc, ns, "worksheet")?, ns, &layout.followers)?;
+            &extended
+        };
+        if source != original {
+            out.set(path, source.to_owned())?;
+        }
+        if !changes.is_empty() {
+            set_sheet(
+                &mut out,
+                path,
+                source,
+                ns,
+                &changes,
+                &mut remaining,
+                &layout,
+            )?;
+        }
+    }
     if let Some(enabled) = recalculate {
         let mut settings = super::settings::read(&book)?;
         settings.full_calc_on_load = enabled;
         super::settings::write(&mut out, settings)?;
     }
-    let mut remaining = MAX_EXPANDED_BYTES;
-    for (path, id) in paths.iter().zip(order) {
-        if let Some(changes) = updates.remove(id) {
-            set_sheet(
-                &mut out,
-                path,
-                book.xml(path)?,
-                book.class.sheet(),
-                &changes,
-                &mut remaining,
-                snapshot.model().calculation_settings().date_system,
-            )?;
-        }
-    }
-    if !updates.is_empty() {
+    if !updates.is_empty() || !spills.is_empty() {
         return Err(Error::Unrepresentable);
     }
     out.entries().try_fold(MAX_EXPANDED_BYTES, |left, part| {

@@ -3,8 +3,11 @@ pub(crate) mod cache;
 pub(crate) mod chart;
 mod constraints;
 pub(crate) mod convert;
+mod dynamic;
 mod filters;
 pub(crate) mod formula;
+mod group_write;
+mod groups;
 pub(crate) mod iso;
 mod pivot;
 mod print;
@@ -374,6 +377,7 @@ pub(crate) fn read_range(
     let styles = book.styles()?;
     let formats = constraints::formats(styles.as_ref().map(Document::root_element))?;
     let dxfs = annotations::Differentials::read(styles.as_ref().map(Document::root_element))?;
+    let metadata = dynamic::Metadata::read(book)?;
     let strings = OnceCell::new();
     let mut entries = Vec::new();
     for (index, path) in paths.iter().enumerate().take(range.end).skip(range.start) {
@@ -401,6 +405,7 @@ pub(crate) fn read_range(
         typed::merges(sheet, &mut table)?;
         filters::worksheet(sheet, &mut table)?;
         structured::read(book, path, sheet, &mut table, &mut available)?;
+        groups::read(sheet, &mut table, &metadata, &mut available)?;
         let unknown_print = print::read(book, path, sheet, &mut table, &mut available)?;
         let id = model.insert(Object::Table(table))?;
         if unknown_print {

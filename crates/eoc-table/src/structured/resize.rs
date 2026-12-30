@@ -130,6 +130,7 @@ impl Edit {
         old: &StructuredTable,
         t: &mut StructuredTable,
         formulas: &BTreeSet<(u32, u32)>,
+        project: &mut impl FnMut(&str) -> Result<Option<String>>,
     ) -> Result<()> {
         let original = old
             .column_range()
@@ -145,6 +146,7 @@ impl Edit {
             if let Some(template) = &mut c.calculated {
                 let parsed = parse(template)?;
                 let rows = old.data_rows();
+                let mut projected = None;
                 for &(_, row) in formulas.range((before, rows.start)..(before, rows.end)) {
                     let after = if self.axis == Axis::Columns {
                         row
@@ -165,11 +167,31 @@ impl Edit {
                     let remapped = target
                         .formula(after, column)
                         .ok_or(ModelError::InvalidFormula)?;
-                    *template = parse(remapped)?
-                        .shifted(i64::from(first) - i64::from(after), 0)
-                        .map_err(|_| ModelError::InvalidFormula)?;
+                    projected = Some((remapped.to_owned(), after));
                     break;
                 }
+                let (code, after) = if let Some(sample) = projected {
+                    sample
+                } else {
+                    // Every row may have an exception. Project the template at the first surviving row.
+                    let row = if self.axis == Axis::Rows && self.removed(rows.start) {
+                        self.at + self.count
+                    } else {
+                        rows.start
+                    };
+                    let example = parsed
+                        .shifted(i64::from(row - rows.start), 0)
+                        .map_err(|_| ModelError::InvalidFormula)?;
+                    let after = if self.axis == Axis::Rows {
+                        self.edge(row)
+                    } else {
+                        row
+                    };
+                    (project(&example)?.unwrap_or(example), after)
+                };
+                *template = parse(&code)?
+                    .shifted(i64::from(first) - i64::from(after), 0)
+                    .map_err(|_| ModelError::InvalidFormula)?;
             }
             if let TableTotal::Formula(code) = &mut c.total
                 && t.totals
@@ -187,10 +209,12 @@ pub(crate) fn resize(
     plans: &mut Tables,
     sheet: ObjectId,
     axis: Axis,
-    at: u32,
-    count: u32,
+    range: Range<u32>,
     op: Resize,
+    mut project: impl FnMut(&str) -> Result<Option<String>>,
 ) -> Result<()> {
+    let at = range.start;
+    let count = range.end - at;
     let edit = Edit {
         axis,
         at,
@@ -228,7 +252,7 @@ pub(crate) fn resize(
                 Axis::Rows => edit.rows(&mut t, span)?,
                 Axis::Columns => edit.columns(grid, &mut t, span)?,
             }
-            edit.templates(source, grid, old, &mut t, &formulas)?;
+            edit.templates(source, grid, old, &mut t, &formulas, &mut project)?;
             if axis == Axis::Rows && edit.inside(&old.rows) {
                 for i in 0..t.columns.len() {
                     fill(grid, &t, i, at..at + count, &mut remaining, false)?;

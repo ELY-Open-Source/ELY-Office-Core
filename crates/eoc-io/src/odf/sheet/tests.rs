@@ -345,6 +345,7 @@ fn ordinary_formula_edits_leave_matrix_covered_cells_and_complex_content_protect
         assert_eq!(
             edit_sheet(
                 node,
+                old,
                 &updates,
                 &mut Edits::default(),
                 eoc_table::format::DateSystem::ODF

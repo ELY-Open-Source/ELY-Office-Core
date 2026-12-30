@@ -134,6 +134,7 @@ impl Change<'_> {
         if from.table != to.table {
             self.check_merges(table(model, to.table)?, to.table)?;
         }
+        let groups = self.transfer_groups(model, plans)?;
         for region in [(!copy && from != to).then_some(from), Some(to)]
             .into_iter()
             .flatten()
@@ -186,6 +187,11 @@ impl Change<'_> {
             for (range, attr) in attributes(grid, from.table) {
                 self.pieces(range, |_, area| set_format(target.grid_mut(), area, attr))?;
             }
+        }
+        for (id, regions) in groups {
+            pending(model, plans, id)?
+                .set_formula_regions(regions)
+                .map_err(error)?;
         }
         Ok(())
     }

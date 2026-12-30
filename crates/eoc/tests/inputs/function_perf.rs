@@ -218,10 +218,31 @@ fn round_trip(class: Conformance, rows: u32, rounds: std::ops::RangeInclusive<u3
     let mut calculator = Calculator::default();
     let full = book.calculate(&mut calculator, Command::Full);
     book.check_values(&full, 1003);
-    assert_eq!(
-        session.encode(&full, SaveTarget::NewFile),
-        Err(Error::Unrepresentable)
-    );
+    let encoded = session.encode(&full, SaveTarget::NewFile)?;
+    let (_, reopened) = Package::open(&encoded)?;
+    let copy = Book::open(&reopened, rows);
+    let saved = reopened.snapshot()?;
+    let restored = table(saved.model(), copy.calc)?;
+    for column in [3, 4] {
+        let at = cell(book.calc, 0, column);
+        let span = full.spill(at).unwrap();
+        let expected = CellRange {
+            table: copy.calc,
+            ..span
+        };
+        assert_eq!(
+            restored.formula_region(0, column).unwrap().range(copy.calc),
+            expected
+        );
+        for row in 0..span.row_count {
+            assert_eq!(
+                saved.model().formula_cache(cell(copy.calc, row, column)),
+                full.confirmed_result(cell(book.calc, row, column))
+            );
+        }
+    }
+    let refreshed = copy.calculate(&mut Calculator::default(), Command::Full);
+    copy.check_values(&refreshed, 1003);
     let after = book.document.snapshot()?;
     assert_eq!(after.version(), full.version());
     assert!(after.spills().eq(full.spills()));

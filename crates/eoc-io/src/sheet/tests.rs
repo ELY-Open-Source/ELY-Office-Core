@@ -524,12 +524,12 @@ fn missing_hyperlink_is_located_and_does_not_disable_editing() -> Result<()> {
 }
 
 #[test]
-fn merged_anchor_stays_editable_while_formula_inputs_and_rich_strings_are_preserved() -> Result<()>
-{
+fn merged_anchor_stays_editable_while_unsupported_formula_inputs_and_rich_strings_are_preserved()
+-> Result<()> {
     let class = Conformance::Strict;
     let ns = class.sheet();
     let mut parts = indexed_book(class, "", "", &format!("<si><r><t>{ORIGINAL}</t></r></si>"))?;
-    let formula = r#"<f t="array" ref="C1:D1">SUM($A:$A)+B3*2</f>"#;
+    let formula = r#"<f t="array" ref="C1:D1" bx="1">SUM($A:$A)+B3*2</f>"#;
     parts.set(
         "book/z.xml",
         format!(

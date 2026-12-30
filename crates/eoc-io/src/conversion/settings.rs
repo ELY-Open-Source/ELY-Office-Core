@@ -126,7 +126,7 @@ fn check_dates(model: &Model, source: DateSystem, dest: DateSystem) -> Result<()
                     };
                     n
                 }
-                CellKind::Formula => match model.formula_cache(CellAddress {
+                CellKind::Formula | CellKind::Blank => match model.formula_cache(CellAddress {
                     table: id,
                     row,
                     column,
@@ -193,6 +193,9 @@ pub(super) fn clear_stale(
             continue;
         }
         let source = parts.text(&path)?;
+        let Object::Table(grid) = model.object(table)? else {
+            return Err(Error::Unrepresentable);
+        };
         let doc = xml::parse(source)?;
         let data = sheet::child(doc.root_element(), "sheetData")?.ok_or(Error::InvalidXml)?;
         let mut edits = xml::Edits::default();
@@ -203,22 +206,10 @@ pub(super) fn clear_stale(
                 if !stale.remove(&CellAddress { table, row, column }) {
                     continue;
                 }
-                if !sheet::cache::ordinary(cell)?
-                    || record.parent() != Some(data)
-                    || cell.parent() != Some(record)
-                {
+                if record.parent() != Some(data) || cell.parent() != Some(record) {
                     return Err(Error::Unrepresentable);
                 }
-                if let Some(v) = sheet::child(cell, "v")? {
-                    let f = sheet::child(cell, "f")?.ok_or(Error::Unrepresentable)?;
-                    if v.parent() != Some(cell)
-                        || !sheet::strings::plain_value(v)
-                        || v.range().start < f.range().end
-                    {
-                        return Err(Error::Unrepresentable);
-                    }
-                    edits.replace(v.range(), String::new());
-                }
+                sheet::convert::clear_stale_value(grid, (row, column), cell, &mut edits)?;
             }
         }
         parts.set(&path, edits.apply(source)?)?;

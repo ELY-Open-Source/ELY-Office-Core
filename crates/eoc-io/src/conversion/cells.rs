@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use eoc_model::{
-    CalculatedValue, CellAddress, CellKind, CellValue, Model, Object, ObjectId, Table,
+    CalculatedValue, CellAddress, CellKind, CellValue, FormulaKind, Model, Object, ObjectId, Table,
     WorksheetGrid,
 };
 use eoc_table::formula::{from_open_formula, to_excel_formula, to_open_formula};
@@ -10,6 +10,34 @@ use roxmltree::Node;
 
 use crate::odf::{self, TABLE, sheet::positive};
 use crate::{DocumentApp, Error, FileFormat, Input, Package, Result, opc, sheet, xml};
+
+pub(super) fn check_groups(model: &Model, open: bool) -> Result<()> {
+    for &id in model.order() {
+        let Object::Table(table) = model.object(id)? else {
+            return Err(Error::Unrepresentable);
+        };
+        for group in table.formula_regions() {
+            match group.kind {
+                FormulaKind::Array | FormulaKind::Dynamic if open => {
+                    let (r, c) = group.anchor();
+                    let source = table.formula(r, c).ok_or(Error::Unrepresentable)?;
+                    let read = to_open_formula(source)
+                        .and_then(|stored| from_open_formula(&stored))
+                        .map_err(|_| Error::Unrepresentable)?;
+                    if odf::sheet::matrix::kind(&read)? != group.kind {
+                        return Err(Error::Unrepresentable);
+                    }
+                }
+                FormulaKind::DataTable => {
+                    eoc_table::calculation::DataTable::from_sheet(model, group.range(id))
+                        .map_err(|_| Error::Unrepresentable)?;
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
 
 // Worksheet strings, including empty strings, are distinct from unallocated and blank cells.
 fn values(table: &Table, worksheet: bool) -> impl Iterator<Item = (u32, u32)> + '_ {
@@ -78,6 +106,51 @@ fn cache(model: &Model, id: ObjectId, row: u32, column: u32) -> Option<&Calculat
         .filter(|v| !matches!(v, CalculatedValue::Blank))
 }
 
+fn member_caches<'a>(
+    model: &'a Model,
+    id: ObjectId,
+    sheet: &'a Table,
+) -> impl Iterator<Item = (u32, u32, &'a CalculatedValue)> {
+    sheet
+        .indexed_cells(CellKind::Blank)
+        .filter_map(move |(r, c)| {
+            let value = cache(model, id, r, c)?;
+            sheet.formula_region(r, c).map(|_| (r, c, value))
+        })
+}
+
+fn same_groups(
+    (expected, a, left): (&Model, ObjectId, &Table),
+    (actual, b, right): (&Model, ObjectId, &Table),
+    open: bool,
+) -> bool {
+    use eoc_table::calculation::DataTable;
+    let mut written = right.formula_regions().iter();
+    for group in left.formula_regions() {
+        if open && matches!(group.kind, FormulaKind::Shared { .. }) {
+            continue;
+        }
+        if written.next() != Some(group) {
+            return false;
+        }
+        if group.kind == FormulaKind::DataTable {
+            let (Ok(source), Ok(target)) = (
+                DataTable::from_sheet(expected, group.range(a)),
+                DataTable::from_sheet(actual, group.range(b)),
+            ) else {
+                return false;
+            };
+            let local = |at: CellAddress| (at.row, at.column);
+            if source.row_input.map(local) != target.row_input.map(local)
+                || source.column_input.map(local) != target.column_input.map(local)
+            {
+                return false;
+            }
+        }
+    }
+    written.next().is_none() && member_caches(expected, a, left).eq(member_caches(actual, b, right))
+}
+
 pub(super) fn verify_notes(expected: &Model, actual: &Model) -> Result<()> {
     let count = expected.comments().count();
     if expected.order().len() != actual.order().len() || count != actual.comments().count() {
@@ -124,6 +197,7 @@ fn same_cells(
     let original = expected.sheet(a);
     let default = WorksheetGrid::default();
     if left.structured_tables() != right.structured_tables()
+        || !same_groups(before, after, open)
         || left.filters() != right.filters()
         || !left.print_settings().equivalent(right.print_settings())
         || !left.number_formats().eq(right.number_formats())
@@ -140,7 +214,9 @@ fn same_cells(
         let equal = match (left.value(r, c), right.value(r, c)) {
             (CellValue::Number(v), CellValue::Number(w)) => v.to_bits() == w.to_bits(),
             (CellValue::Formula(v), CellValue::Formula(w)) => {
-                same_formula(&v, &w, open) && cache(expected, a, r, c) == cache(actual, b, r, c)
+                (same_formula(&v, &w, open)
+                    || left.formula_kind(r, c) == Some(&FormulaKind::DataTable))
+                    && cache(expected, a, r, c) == cache(actual, b, r, c)
             }
             (v, w) => v == w,
         };
@@ -160,7 +236,7 @@ pub(super) fn verify(expected: &Model, actual: &Model, output: &Package) -> Resu
     names(expected, actual, open)?;
     super::pivots::verify(expected, actual, open)?;
     let mut tables = expected.order().iter().zip(actual.order());
-    let mut next = || -> Result<Merges> {
+    let mut next = || -> Result<(Merges, &Table)> {
         let (&before, &after) = tables.next().ok_or(Error::Unrepresentable)?;
         let (Object::Table(left), Object::Table(right)) =
             (expected.object(before)?, actual.object(after)?)
@@ -174,25 +250,27 @@ pub(super) fn verify(expected: &Model, actual: &Model, output: &Package) -> Resu
         if !same_cells((expected, before, left), (actual, after, right), open) {
             return Err(Error::Unrepresentable);
         }
-        Ok(left
+        let merges = left
             .cells()
             .filter(|(_, cell)| cell.row_span > 1 || cell.column_span > 1)
             .map(|((r, c), cell)| (r, c, cell.row_span, cell.column_span))
-            .collect())
+            .collect();
+        Ok((merges, left))
     };
     match output.input() {
         Input::Document(FileFormat::Xlsx(_)) => {
             let book = opc::Opc::open(&output.parts)?;
             for path in sheet::worksheets(&book)?.1 {
                 let doc = xml::parse(book.xml(&path)?)?;
-                xlsx(doc.root_element(), next()?)?;
+                xlsx(doc.root_element(), next()?.0)?;
             }
         }
         Input::Document(FileFormat::Ods(_)) => {
             let doc = xml::parse(output.parts.text(odf::CONTENT)?)?;
             let body = odf::body(doc.root_element(), DocumentApp::Table)?;
             for tab in odf::units(body, DocumentApp::Table) {
-                ods(tab, next()?)?;
+                let (merges, table) = next()?;
+                ods(tab, merges, table)?;
             }
         }
         _ => return Err(Error::InvalidPackage),
@@ -242,7 +320,13 @@ fn toggle(corners: &mut BTreeSet<(u32, u32)>, rows: Range<u32>, columns: Range<u
     }
 }
 
-fn ods(tab: Node<'_, '_>, mut expected: Merges) -> Result<()> {
+fn ods(tab: Node<'_, '_>, mut expected: Merges, table: &Table) -> Result<()> {
+    let mut matrices = table
+        .formula_regions()
+        .iter()
+        .filter(|group| matches!(group.kind, FormulaKind::Array | FormulaKind::Dynamic))
+        .map(|group| (group.anchor(), group.rows.len(), group.columns.len()))
+        .collect::<BTreeSet<_>>();
     let mut corners = BTreeSet::new();
     let mut r = 0u32;
     for row in odf::sheet::axis(tab, "table-row", odf::sheet::ROW_GROUPS) {
@@ -256,8 +340,17 @@ fn ods(tab: Node<'_, '_>, mut expected: Merges) -> Result<()> {
                 .ok_or(Error::Limit)?;
             let height = positive(cell, "number-rows-spanned")?;
             let width = positive(cell, "number-columns-spanned")?;
-            if cell.has_attribute((TABLE, "number-matrix-rows-spanned"))
-                || cell.has_attribute((TABLE, "number-matrix-columns-spanned"))
+            if odf::sheet::matrix::present(cell)
+                && (bottom != r + 1
+                    || right != c + 1
+                    || height != 1
+                    || width != 1
+                    || !cell.has_attribute((TABLE, "formula"))
+                    || !matrices.remove(&(
+                        (r, c),
+                        positive(cell, "number-matrix-rows-spanned")? as usize,
+                        positive(cell, "number-matrix-columns-spanned")? as usize,
+                    )))
             {
                 return Err(Error::Unrepresentable);
             }
@@ -289,7 +382,7 @@ fn ods(tab: Node<'_, '_>, mut expected: Merges) -> Result<()> {
         }
         r = bottom;
     }
-    if !expected.is_empty() || !corners.is_empty() {
+    if !expected.is_empty() || !corners.is_empty() || !matrices.is_empty() {
         return Err(Error::Unrepresentable);
     }
     Ok(())

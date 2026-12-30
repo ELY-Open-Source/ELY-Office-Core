@@ -319,6 +319,12 @@ impl Transaction<'_> {
                 (id, None)
             }
             (Object::Table(t), EditTarget::Cell(cell)) => {
+                if text_changed
+                    && t.formula_region(cell.row, cell.column)
+                        .is_some_and(|g| g.fixed())
+                {
+                    return Err(ModelError::InvalidCell(cell));
+                }
                 let mut value = t.cell(cell.row, cell.column).cloned().unwrap_or_default();
                 value.text = next;
                 t.set(cell.row, cell.column, value)
@@ -326,6 +332,12 @@ impl Transaction<'_> {
                 (id, Some((cell.row, cell.column)))
             }
             _ => return Err(ModelError::InvalidLocation),
+        };
+        let expired = match (&object, self.model().object(id)?) {
+            (Object::Table(new), Object::Table(old)) if text_changed => {
+                self.model().expired_group_caches(id, old, new)
+            }
+            _ => Vec::new(),
         };
         let properties = match &object {
             Object::Paragraph(after) => crate::paragraph::rebase(
@@ -371,6 +383,9 @@ impl Transaction<'_> {
         entry.object = Arc::new(object);
         if text_changed && let EditTarget::Cell(at) = target {
             self.0.formula_cache.remove(&at);
+            for cell in expired {
+                self.0.formula_cache.remove(&cell);
+            }
         }
         self.1
             .entry(target)

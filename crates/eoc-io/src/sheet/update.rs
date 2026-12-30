@@ -341,6 +341,8 @@ pub(super) fn table(
     system: DateSystem,
 ) -> Result<(String, bool)> {
     let changes = changes(old, new)?;
+    let plain = super::group_write::dissolve(source, ns, old, new)?;
+    let source = plain.as_ref();
     let doc = parse(source)?;
     let sheet = root(&doc, ns, "worksheet")?;
     let data = child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
@@ -365,6 +367,15 @@ pub(super) fn table(
         .filter(|n| n.has_tag_name((ns, "f")) && crate::xml::selected(*n))
     {
         if let Some(range) = f.attribute("ref") {
+            if f.attribute("t") == Some("shared")
+                && let Some(si) = f.attribute("si").and_then(|s| s.parse::<u32>().ok())
+                && old
+                    .formula_regions()
+                    .iter()
+                    .any(|g| matches!(g.kind,eoc_model::FormulaKind::Shared{index,..} if si==index))
+            {
+                continue;
+            }
             check_range(&changes, range, false)?;
         }
     }

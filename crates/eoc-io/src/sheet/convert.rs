@@ -1,7 +1,8 @@
 use std::collections::BTreeSet;
 
 use eoc_model::{
-    CalculatedValue, CellAddress, Model, Object, ObjectId, SheetProtection, Table, valid_sheet_name,
+    CalculatedValue, CellAddress, FormulaKind, Model, Object, ObjectId, SheetProtection, Table,
+    valid_sheet_name,
 };
 
 use super::{
@@ -12,6 +13,48 @@ use crate::conversion::{Sheet, Visibility};
 use crate::{Conformance, DocumentApp, Error, MAX_EXPANDED_BYTES, Parts, Result, opc, xml};
 
 const MAIN: &str = "xl/workbook.xml";
+
+// A stale value may belong to a formula-free member. Clear it only in a recognized region.
+pub(crate) fn clear_stale_value(
+    sheet: &Table,
+    at: (u32, u32),
+    cell: roxmltree::Node<'_, '_>,
+    edits: &mut xml::Edits,
+) -> Result<()> {
+    let f = super::child(cell, "f")?;
+    let valid = match sheet.formula_region(at.0, at.1) {
+        None => cache::ordinary(cell)?,
+        Some(group) => match &group.kind {
+            FormulaKind::Shared { index, .. } => f.is_some_and(|formula| {
+                formula.attribute("t") == Some("shared")
+                    && formula.attribute("si").and_then(|s| s.parse::<u32>().ok()) == Some(*index)
+            }),
+            _ if at != group.anchor() => {
+                f.is_none()
+                    && super::child(cell, "is")?.is_none()
+                    && !cell.has_attribute("cm")
+                    && !cell.has_attribute("vm")
+            }
+            FormulaKind::Array | FormulaKind::Dynamic => f.is_some_and(|formula| {
+                formula.attribute("t") == Some("array")
+                    && cell.has_attribute("cm") == (group.kind == FormulaKind::Dynamic)
+            }),
+            FormulaKind::DataTable => {
+                f.is_some_and(|formula| formula.attribute("t") == Some("dataTable"))
+            }
+            _ => false,
+        },
+    };
+    if !valid
+        || f.is_some_and(|node| node.parent() != Some(cell))
+        || super::child(cell, "v")?.is_some_and(|v| {
+            v.parent() != Some(cell) || f.is_some_and(|node| v.range().start < node.range().end)
+        })
+    {
+        return Err(Error::Unrepresentable);
+    }
+    super::group_write::clear_cache(cell, edits)
+}
 
 fn workbook(class: Conformance, sheets: &[Sheet]) -> Result<String> {
     // The workbook, content types and two relationship parts also occupy ZIP entries.
@@ -80,14 +123,21 @@ fn cell_value(
     source: Option<(&Model, ObjectId)>,
 ) -> Result<(&'static str, String)> {
     let value = Value::at(table, row, column)?;
+    let cached = || {
+        source.and_then(|(model, table)| model.formula_cache(CellAddress { table, row, column }))
+    };
+    if matches!(value, Value::Blank)
+        && let Some(result) = cached()
+        && table.formula_region(row, column).is_some()
+    {
+        return formula_result(result);
+    }
     let (kind, mut data) = match value {
         Value::Error(code) if !cache::error_code(code) => return Err(Error::Unrepresentable),
         _ => value.encode(ns)?,
     };
     if let Value::Formula(_) = value {
-        if let Some(result) = source
-            .and_then(|(model, table)| model.formula_cache(CellAddress { table, row, column }))
-        {
+        if let Some(result) = cached() {
             let (kind, cached) = formula_result(result)?;
             data.push_str(&cached);
             return Ok((kind, data));
@@ -177,6 +227,43 @@ fn write_worksheet(
     Ok(sheet)
 }
 
+// The source package has already materialized confirmed spills. Only declared groups own ranges.
+fn write_groups(model: &Model, class: Conformance, parts: &mut Parts) -> Result<()> {
+    let mut cm = None;
+    for (index, &id) in model.order().iter().enumerate() {
+        let Object::Table(sheet) = model.object(id)? else {
+            return Err(Error::Unrepresentable);
+        };
+        if sheet.formula_regions().is_empty() {
+            continue;
+        }
+        let mut layout = super::group_write::Layout {
+            sheet,
+            system: model.calculation_settings().date_system,
+            ranges: Default::default(),
+            followers: Default::default(),
+            clear: Default::default(),
+            dynamic: false,
+        };
+        for group in sheet.formula_regions() {
+            match group.kind {
+                FormulaKind::Shared { .. } => continue,
+                FormulaKind::Dynamic => layout.dynamic = true,
+                FormulaKind::Array | FormulaKind::DataTable => {}
+                _ => return Err(Error::Unrepresentable),
+            }
+            layout.ranges.insert(group.anchor(), group.range(id));
+        }
+        if layout.dynamic && cm.is_none() {
+            cm = Some(super::dynamic::ensure(parts)?);
+        }
+        let path = format!("xl/worksheets/sheet{}.xml", index + 1);
+        let xml = layout.markup(parts.text(&path)?, class.sheet(), model, cm)?;
+        parts.set(&path, xml)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn build(model: &Model, class: Conformance, sheets: &[Sheet]) -> Result<Parts> {
     if model.has_styles()
         || model.workbook_links().next().is_some()
@@ -224,6 +311,7 @@ pub(crate) fn build(model: &Model, class: Conformance, sheets: &[Sheet]) -> Resu
     crate::conversion::write_settings(model, &mut parts, crate::FileFormat::Xlsx(class))?;
     super::pivot::convert(model, &mut parts)?;
     super::notes::write(&empty, model, &mut parts)?;
+    write_groups(model, class, &mut parts)?;
     parts.entries().try_fold(MAX_EXPANDED_BYTES, |left, part| {
         left.checked_sub(part.size).ok_or(Error::Limit)
     })?;

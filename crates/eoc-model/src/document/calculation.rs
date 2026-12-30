@@ -25,6 +25,12 @@ pub struct Calculation {
 }
 
 impl Model {
+    pub fn cached_formula_cells(&self) -> impl Iterator<Item = CellAddress> + '_ {
+        self.formula_cache
+            .iter()
+            .filter_map(|(&at, value)| value.is_some().then_some(at))
+    }
+
     pub fn formula_cache(&self, cell: CellAddress) -> Option<&CalculatedValue> {
         self.formula_cache.get(&cell).and_then(Option::as_ref)
     }
@@ -127,7 +133,8 @@ impl Snapshot {
                 || !results.contains_key(&owner)
                 || changes.updated.contains(&owner.table)
                     && !matches!(model.object(owner.table),
-                    Ok(Object::Table(t)) if members(range).all(|c| results.contains_key(&c) && t.is_anchor(c.row,c.column)
+                    Ok(Object::Table(t)) if t.formula_region(owner.row,owner.column).is_none_or(|g|!g.fixed() || g.range(owner.table)==range)
+                    && members(range).all(|c| results.contains_key(&c) && t.is_anchor(c.row,c.column) && t.structured_at(c.row,c.column).is_none()
                     && t.cell(c.row,c.column).is_none_or(|cell|cell.row_span==1 && cell.column_span==1)))
             {
                 spills.remove(&owner);
@@ -307,6 +314,13 @@ impl Document {
             if address.row >= table.rows() || address.column >= table.columns() {
                 return Err(ModelError::InvalidCell(address));
             }
+            if let Some(group) = table.formula_region(address.row, address.column)
+                && group.fixed()
+                && calculation.spills.get(&origin(group.range(address.table)))
+                    != Some(&group.range(address.table))
+            {
+                return Err(ModelError::InvalidCell(address));
+            }
             if matches!(value, CalculatedValue::Number(x) if !x.is_finite()) {
                 return Err(ModelError::InvalidNumber(address));
             }
@@ -326,6 +340,10 @@ impl Document {
             for cell in members(region) {
                 if !visited.contains(&cell)
                     || !claimed.insert(cell)
+                    || sheet.structured_at(cell.row, cell.column).is_some()
+                    || sheet
+                        .formula_region(cell.row, cell.column)
+                        .is_some_and(|g| g.fixed() && g.range(cell.table) != region)
                     || (cell != anchor && sheet.cell_kind(cell.row, cell.column) != CellKind::Blank)
                     || !sheet.is_anchor(cell.row, cell.column)
                     || sheet

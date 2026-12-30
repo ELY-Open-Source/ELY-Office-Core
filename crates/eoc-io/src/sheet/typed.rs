@@ -9,7 +9,7 @@ use crate::{
 
 pub(super) fn formula_xml(source: &str) -> Result<String> {
     let stored;
-    let formula = if source.contains('(') {
+    let formula = if source.contains(['(', '@', '#']) {
         stored =
             eoc_table::formula::to_excel_formula(source).map_err(|_| Error::Unrepresentable)?;
         stored.as_str()

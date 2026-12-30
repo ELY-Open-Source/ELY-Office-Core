@@ -1,5 +1,6 @@
 //! Workbook edits project a single immutable source into one transaction.
 mod annotations;
+mod groups;
 mod order;
 mod references;
 mod transfer;
@@ -14,6 +15,7 @@ use eoc_model::{
 };
 use std::collections::BTreeMap;
 
+pub(crate) use groups::{fill_groups, rewritten, validate_tables};
 pub use order::{SortKey, permute_rows, sort_confirmed, sort_rows};
 
 type Result<T> = std::result::Result<T, ModelError>;
@@ -373,13 +375,17 @@ impl Change<'_> {
                 .formula(row, column)
                 .ok_or(ModelError::InvalidFormula)?;
             if let Some(new) = self.formula(model, source, Some(id), Some(id))? {
-                updated
-                    .get_or_insert_with(|| current.clone())
+                let draft = updated.get_or_insert_with(|| current.clone());
+                if !draft.formula_regions().is_empty() {
+                    draft.set_formula_regions(Vec::new()).map_err(error)?;
+                }
+                draft
                     .set_value(row, column, CellValue::Formula(new))
                     .map_err(error)?;
             }
         }
-        if let Some(new) = updated {
+        if let Some(mut new) = updated {
+            rewritten(current, &mut new)?;
             plans.insert(id, new);
         }
         Ok(())
@@ -447,7 +453,15 @@ impl Change<'_> {
             ..
         } = self
         {
-            crate::structured::resize(model, &mut plans, sheet, axis, at, count, op)?;
+            crate::structured::resize(
+                model,
+                &mut plans,
+                sheet,
+                axis,
+                at..at + count,
+                op,
+                |source| self.formula(model, source, Some(sheet), Some(sheet)),
+            )?;
         }
         crate::structured::rewrite_templates(model, &mut plans, |owner, source| {
             self.formula(model, source, Some(owner), Some(owner))
@@ -463,6 +477,9 @@ impl Change<'_> {
         {
             crate::organize::resize_filters(model, &mut plans, sheet, axis, at, count, op)?;
             crate::pivot::resize(model, &mut plans, sheet, axis, at, count, op)?;
+        }
+        for (&id, draft) in &plans {
+            validate_tables(model, id, draft)?;
         }
         for (&id, changed) in &plans {
             crate::organize::sync_database(tx, id, changed)?;

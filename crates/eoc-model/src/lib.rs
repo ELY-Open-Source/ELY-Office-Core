@@ -565,6 +565,7 @@ impl Model {
         {
             let mut expired = Vec::new();
             if let Object::Table(new) = &object {
+                expired = self.expired_group_caches(id, old, new);
                 for (row, column) in old.cells.diff(&new.cells).map(changes::changed_key) {
                     let cell = CellAddress {
                         table: id,

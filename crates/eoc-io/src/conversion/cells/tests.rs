@@ -44,6 +44,30 @@ fn merged(row_span: u32, column_span: u32) -> Cell {
 }
 
 #[test]
+fn array_verification_rejects_an_altered_member_cache_and_a_lost_or_resized_region() -> Result<()> {
+    for class in [Conformance::Strict, Conformance::Transitional] {
+        let array =
+            r#"<row><c><f t="array" ref="A1:B1">{1,2}</f><v>1</v></c><c><v>2</v></c></row>"#;
+        let (_, doc) = Package::open(&workbook(class, array, "")?.encode()?)?;
+        let source = doc.snapshot()?;
+        check(source.model(), workbook(class, array, "")?, Ok(()))?;
+        for altered in [
+            array.replace("<v>2</v>", "<v>3</v>"),
+            array.replace("<v>2</v>", ""),
+            array.replace("A1:B1", "A1:C1"),
+            array.replace(r#" t="array" ref="A1:B1""#, ""),
+        ] {
+            check(
+                source.model(),
+                workbook(class, &altered, "")?,
+                Err(Error::Unrepresentable),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn sparse_values_ignore_empty_cells_and_preserve_whitespace_and_coordinates() -> Result<()> {
     let mut table = Table::new(2, 2)?;
     table.set(0, 0, Cell::default())?;

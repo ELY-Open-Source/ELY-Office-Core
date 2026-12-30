@@ -1,5 +1,5 @@
 //! ISO/IEC 29500-1 §18.5.1. Table and column IDs belong to the file, independently of position.
-use super::{Table, TableError};
+use super::{FormulaKind, FormulaRegion, Table, TableError};
 use crate::{CellRange, Model, ModelError, Object, ObjectId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -169,57 +169,116 @@ impl Table {
         &mut self,
         tables: Vec<StructuredTable>,
     ) -> Result<(), TableError> {
-        self.check_tables(&tables)?;
+        let blocked = self.table_overlaps(&tables, self.formula_regions(), true)?;
+        if !blocked.is_empty() {
+            let mut formulas = self.formula_regions().to_vec();
+            for index in blocked {
+                let group = &mut formulas[index];
+                group.rows.end = group.rows.start + 1;
+                group.columns.end = group.columns.start + 1;
+            }
+            // A table may displace cached results. The anchor itself must remain outside the table.
+            self.check_tables(&tables, &formulas)?;
+            self.formulas = Some(Arc::from(formulas));
+        }
         self.structured = (!tables.is_empty()).then(|| Arc::new(tables));
         Ok(())
     }
 
-    // Sweep the occupied rectangles by row without enumerating any interior cells.
-    fn check_tables(&self, tables: &[StructuredTable]) -> Result<(), TableError> {
-        if tables.is_empty() {
-            return Ok(());
+    pub(super) fn check_tables(
+        &self,
+        tables: &[StructuredTable],
+        formulas: &[FormulaRegion],
+    ) -> Result<(), TableError> {
+        self.table_overlaps(tables, formulas, false).map(|_| ())
+    }
+
+    fn table_overlaps(
+        &self,
+        tables: &[StructuredTable],
+        formulas: &[FormulaRegion],
+        allow_shrink: bool,
+    ) -> Result<Vec<usize>, TableError> {
+        if tables.is_empty() && formulas.is_empty() {
+            return Ok(Vec::new());
         }
         let mut ids = BTreeSet::new();
         let mut names = BTreeSet::new();
-        let mut events = Vec::new();
-        let count = self
-            .merged
-            .len()
-            .saturating_add(tables.len())
-            .saturating_mul(2);
-        events
-            .try_reserve_exact(count)
-            .map_err(|_| TableError::ResourceLimit)?;
-        let mut record = |rows: Range<u32>, cols: Range<u32>| {
-            events.push((rows.start, true, cols.start, cols.end));
-            events.push((rows.end, false, cols.start, cols.end));
-        };
         for t in tables {
             t.check(self)?;
             if !ids.insert(t.id) || !names.insert(t.name.to_uppercase()) {
                 return Err(TableError::InvalidLayout);
             }
-            record(t.rows.clone(), t.column_range());
         }
-        for ((row, col), cell) in self.merged_cells() {
-            record(row..row + cell.row_span, col..col + cell.column_span);
+        let merged = || {
+            self.merged_cells()
+                .map(|((r, c), cell)| (r..r + cell.row_span, c..c + cell.column_span, None))
+        };
+        let shared = |region: &FormulaRegion| matches!(region.kind, FormulaKind::Shared { .. });
+        if !tables.is_empty() && formulas.iter().any(shared) {
+            Self::check_overlap(
+                merged().chain(
+                    formulas
+                        .iter()
+                        .map(|r| (r.rows.clone(), r.columns.clone(), None)),
+                ),
+            )?;
+        }
+        let data = tables
+            .iter()
+            .map(|t| (t.rows.clone(), t.column_range(), None));
+        let groups = formulas
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| tables.is_empty() || !shared(r))
+            .map(|(i, r)| {
+                let spill = (allow_shrink && r.kind == FormulaKind::Dynamic).then_some(i);
+                (r.rows.clone(), r.columns.clone(), spill)
+            });
+        Self::check_overlap(merged().chain(data).chain(groups))
+    }
+
+    // Only cached dynamic results can leave the sweep early when the table grows into them.
+    fn check_overlap(
+        ranges: impl Iterator<Item = (Range<u32>, Range<u32>, Option<usize>)>,
+    ) -> Result<Vec<usize>, TableError> {
+        let mut events = Vec::new();
+        events
+            .try_reserve_exact(ranges.size_hint().0.saturating_mul(2))
+            .map_err(|_| TableError::ResourceLimit)?;
+        for (rows, cols, spill) in ranges {
+            events.push((rows.start, true, cols.start, cols.end, spill));
+            events.push((rows.end, false, cols.start, cols.end, spill));
         }
         events.sort_unstable();
         let mut active = BTreeMap::new();
-        for (_, open, start, end) in events {
+        let mut blocked = Vec::new();
+        'event: for (_, open, start, end, spill) in events {
             if !open {
-                active.remove(&start);
-            } else if active
-                .range(..end)
-                .next_back()
-                .is_some_and(|(_, &right)| right > start)
-            {
-                return Err(TableError::InvalidLayout);
-            } else {
-                active.insert(start, end);
+                if active.get(&start).is_some_and(|&(_, owner)| owner == spill) {
+                    active.remove(&start);
+                }
+                continue;
             }
+            while let Some((&left, &(right, owner))) = active.range(..end).next_back() {
+                if right <= start {
+                    break;
+                }
+                match (spill, owner) {
+                    (Some(i), None) => {
+                        blocked.push(i);
+                        continue 'event;
+                    }
+                    (None, Some(i)) => {
+                        blocked.push(i);
+                        active.remove(&left);
+                    }
+                    _ => return Err(TableError::InvalidLayout),
+                }
+            }
+            active.insert(start, (end, spill));
         }
-        Ok(())
+        Ok(blocked)
     }
 
     pub(crate) fn check_structured(
@@ -228,11 +287,12 @@ impl Table {
         owner: Option<ObjectId>,
     ) -> Result<(), ModelError> {
         let tables = self.structured_tables();
+        self.check_formula_cells()
+            .and_then(|()| self.check_tables(tables, self.formula_regions()))
+            .map_err(|_| ModelError::InvalidLocation)?;
         if tables.is_empty() {
             return Ok(());
         }
-        self.check_tables(tables)
-            .map_err(|_| ModelError::InvalidLocation)?;
         let names: BTreeSet<_> = tables.iter().map(|t| t.name.to_uppercase()).collect();
         let ids: BTreeSet<_> = tables.iter().map(|t| t.id).collect();
         if model

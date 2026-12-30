@@ -39,7 +39,7 @@ fn write_cell(
         }
     }
     append(out, "><text:p>")?;
-    append(out, &text::content(&cell.text, false)?)?;
+    append(out, &text::content(&value.display(), false)?)?;
     append(out, "</text:p></table:table-cell>")?;
     repeat(out, "covered-table-cell", cell.column_span - 1)
 }
@@ -87,7 +87,14 @@ pub(super) fn render_rows(
     } else {
         "<table:table-row".to_owned()
     };
-    let mut cells = table.cells().peekable();
+    let trials = super::scenario::calls(table, source, None, remaining)?;
+    let mut expanded = std::borrow::Cow::Borrowed(table);
+    for &(r, c) in trials.keys() {
+        if table.cell(r, c).is_none() {
+            expanded.to_mut().set(r, c, Cell::default())?;
+        }
+    }
+    let mut cells = expanded.cells().peekable();
     let mut changes = BTreeSet::<(u32, u32)>::new();
     let mut edges = BTreeSet::new();
     let mut row = 0;
@@ -128,7 +135,16 @@ pub(super) fn render_rows(
                 if let Some(formula) = table.formula(row, c) {
                     *remaining = remaining.checked_sub(formula.len()).ok_or(Error::Limit)?;
                 }
-                let value = typed::Value::from_cell(table, row, c, cell, cache)?;
+                let value = if let Some(&trial) = trials.get(&(row, c)) {
+                    typed::Value::trial(trial, cache)
+                } else if let Some(result) = cache
+                    && table.cell_kind(row, c) == eoc_model::CellKind::Blank
+                    && table.formula_region(row, c).is_some()
+                {
+                    typed::Value::result(result)
+                } else {
+                    typed::Value::from_cell(table, row, c, cell, cache)?
+                };
                 write_cell(out, cell, value, allow_errors, remaining)?;
                 column = c + cell.column_span;
                 if cell.row_span > 1 {

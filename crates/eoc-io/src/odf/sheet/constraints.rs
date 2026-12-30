@@ -88,6 +88,32 @@ pub(super) fn report(
             if complete && node.has_tag_name((TABLE, "covered-table-cell")) {
                 continue;
             }
+            if node.has_attribute((TABLE, "formula"))
+                && let eoc_model::Object::Table(table) = model.object(id)?
+                && super::scenario::member(table, rows.start, cols.start)
+            {
+                continue;
+            }
+            if node.has_attribute((TABLE, super::matrix::HEIGHT))
+                && let eoc_model::Object::Table(table) = model.object(id)?
+                && table
+                    .formula_region(rows.start, cols.start)
+                    .is_some_and(|r| r.anchor() == (rows.start, cols.start))
+            {
+                let value = node
+                    .attribute((TABLE, "formula"))
+                    .ok_or(Error::InvalidXml)?;
+                formula::report(
+                    model,
+                    CONTENT,
+                    node,
+                    cell,
+                    expression(node, value),
+                    true,
+                    true,
+                )?;
+                continue;
+            }
             let mut covered = false;
             spans(node, &rows, &cols, |vertical, horizontal| {
                 if complete && merges::ordinary(node) {

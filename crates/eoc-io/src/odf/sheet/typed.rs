@@ -34,7 +34,11 @@ pub(crate) fn formula(node: Node<'_, '_>) -> Option<String> {
     if body.starts_with('=') || body.starts_with("of:=") {
         return None;
     }
-    from_open_formula(body).ok()
+    let source = from_open_formula(body).ok()?;
+    if super::scenario::reserved(&source) {
+        return None;
+    }
+    Some(source)
 }
 
 pub(super) fn read(node: Node<'_, '_>, text: &str, system: DateSystem) -> Result<CellValue> {
@@ -132,9 +136,52 @@ pub(super) struct Value<'a> {
     pub text: &'a str,
     scalar: Scalar,
     formula: Option<&'a str>,
+    matrix: Option<(usize, usize)>,
+    trial: Option<super::scenario::Call>,
 }
 
 impl<'a> Value<'a> {
+    pub(super) fn result(value: &'a CalculatedValue) -> Self {
+        let (scalar, text) = match value {
+            CalculatedValue::Number(n) => (Scalar::Number(*n), ""),
+            CalculatedValue::Boolean(b) => (Scalar::Boolean(*b), if *b { "TRUE" } else { "FALSE" }),
+            CalculatedValue::Text(s) => (Scalar::Text, s.as_str()),
+            CalculatedValue::Error(s) => (Scalar::Error, s.as_str()),
+            CalculatedValue::Blank => (Scalar::Blank, ""),
+        };
+        Self {
+            text,
+            scalar,
+            formula: None,
+            matrix: None,
+            trial: None,
+        }
+    }
+
+    pub(super) fn trial(
+        formula: super::scenario::Call,
+        cache: Option<&'a CalculatedValue>,
+    ) -> Self {
+        let mut value = cache.map(Self::result).unwrap_or(Self {
+            text: "",
+            scalar: Scalar::Absent,
+            formula: None,
+            matrix: None,
+            trial: None,
+        });
+        value.trial = Some(formula);
+        value
+    }
+
+    pub(super) fn display(self) -> std::borrow::Cow<'a, str> {
+        if let Scalar::Number(n) = self.scalar
+            && self.text.is_empty()
+        {
+            return n.to_string().into();
+        }
+        self.text.into()
+    }
+
     pub(super) fn from_cell(
         table: &'a Table,
         row: u32,
@@ -145,6 +192,9 @@ impl<'a> Value<'a> {
         let text = cell.text.as_str();
         let formula = table.formula(row, column);
         let scalar = match table.cell_kind(row, column) {
+            CellKind::Blank if cache.is_none() && table.formula_region(row, column).is_some() => {
+                Scalar::Absent
+            }
             CellKind::Blank => Scalar::Blank,
             CellKind::Text => Scalar::Text,
             CellKind::Error => Scalar::Error,
@@ -162,15 +212,29 @@ impl<'a> Value<'a> {
                 _ => return Err(Error::Unrepresentable),
             },
         };
+        let matrix = if let Some(source) = formula
+            && let Some(region) = table.formula_region(row, column)
+            && region.anchor() == (row, column)
+            && !matches!(region.kind, eoc_model::FormulaKind::Shared { .. })
+        {
+            if super::matrix::kind(source)? != region.kind {
+                return Err(Error::Unrepresentable);
+            }
+            Some((region.rows.len(), region.columns.len()))
+        } else {
+            None
+        };
         Ok(Self {
             text,
             scalar,
             formula,
+            matrix,
+            trial: None,
         })
     }
 
     fn simple(self) -> bool {
-        self.formula.is_none() && matches!(self.scalar, Scalar::Text)
+        self.formula.is_none() && self.trial.is_none() && matches!(self.scalar, Scalar::Text)
     }
 
     pub(super) fn attributes(
@@ -180,13 +244,31 @@ impl<'a> Value<'a> {
     ) -> Result<String> {
         let existing = original.map(|(node, _)| node);
         let mut attrs = String::new();
-        if let Some(source) = self.formula {
+        if let Some(trial) = self.trial {
+            let t = prefix(existing, TABLE, "table", &mut attrs);
+            let of = prefix(existing, OF, "of", &mut attrs);
+            append(
+                &mut attrs,
+                &format!(r#" {t}:formula="{of}:={}""#, trial.expression()),
+            )?;
+        } else if let Some(source) = self.formula {
+            if super::scenario::reserved(source) {
+                return Err(Error::Unrepresentable);
+            }
             let formula = to_open_formula(source).map_err(|_| Error::Unrepresentable)?;
             let t = prefix(existing, TABLE, "table", &mut attrs);
             let of = prefix(existing, OF, "of", &mut attrs);
             append(&mut attrs, &format!(r#" {t}:formula="{of}:="#))?;
             append_attribute(&mut attrs, &formula[4..])?;
             append(&mut attrs, "\"")?;
+            if let Some((rows, cols)) = self.matrix {
+                append(
+                    &mut attrs,
+                    &format!(
+                        r#" {t}:number-matrix-rows-spanned="{rows}" {t}:number-matrix-columns-spanned="{cols}""#
+                    ),
+                )?;
+            }
         }
         let (kind, value) = match self.scalar {
             Scalar::Absent => return Ok(attrs),
@@ -273,9 +355,12 @@ pub(super) fn edit(
     value: Option<Value<'_>>,
     edits: &mut Edits,
     complete: bool,
+    trial: bool,
     system: DateSystem,
 ) -> Result<()> {
-    let formula = super::cache::eligible(node, complete)? && formula(node).is_some();
+    let matrix = super::matrix::present(node);
+    let formula = trial && super::matrix::safe(node, true)?
+        || (matrix || super::cache::eligible(node, complete)?) && formula(node).is_some();
     if (!formula && !scalar(node)) || protected(node)? {
         return Err(Error::Unrepresentable);
     }
@@ -300,6 +385,9 @@ pub(super) fn edit(
     }
     if let Some(attr) = node.attribute_node((TABLE, "formula")) {
         edits.replace(attr.range(), String::new());
+    }
+    if matrix {
+        super::matrix::remove_spans(node, edits);
     }
     for attr in node.attributes().filter(|a| a.namespace() == Some(OFFICE)) {
         edits.replace(attr.range(), String::new());

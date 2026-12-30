@@ -224,7 +224,7 @@ fn ordinary_values_and_unrepresentable_results_never_replace_any_part() -> Resul
 }
 
 #[test]
-fn string_caches_are_never_guessed_or_written_as_formula_errors() -> Result<()> {
+fn string_caches_remain_text_until_calculation_produces_a_typed_error() -> Result<()> {
     let rows = r##"<t:table-row>
         <t:table-cell t:formula="q:=1"/>
         <t:table-cell t:formula="q:=1/0" o:value-type="string" o:string-value="#DIV/0!"/>
@@ -249,13 +249,34 @@ fn string_caches_are_never_guessed_or_written_as_formula_errors() -> Result<()> 
         let changed = publish(&doc, [(0, 0, 0, Number(1.0)), (0, 0, 1, error.clone())])?;
         assert_eq!(changed.result(cell), Some(&error));
         assert_eq!(changed.calculated_cells().count(), 2);
-        assert_eq!(package.encode(&changed), Err(Error::Unrepresentable));
-        let mut out = parts.clone();
-        assert_eq!(
-            write(&mut out, changed.model(), &changed),
-            Err(Error::Unrepresentable)
-        );
-        assert!(parts.names().all(|name| parts.unchanged(&out, name)));
+        if matches!(version, OdfVersion::V1_4 | OdfVersion::V1_4Extended) {
+            let (encoded, check) = Package::open(&package.encode(&changed)?)?;
+            let output = encoded.parts.text(CONTENT)?;
+            assert!(output.contains(r##"o:error="#DIV/0!""##));
+            assert!(!output.contains(r##"o:string-value="#DIV/0!""##));
+            let reopened = check.snapshot()?;
+            let address = CellAddress {
+                table: reopened.model().order()[0],
+                ..cell
+            };
+            assert_eq!(reopened.model().formula_cache(address), Some(&error));
+            let updated = publish(&check, [(0, 0, 1, text.clone())])?;
+            let (restored, _) = Package::open(&encoded.encode(&updated)?)?;
+            assert!(
+                restored
+                    .parts
+                    .text(CONTENT)?
+                    .contains(r##"o:string-value="#DIV/0!""##)
+            );
+        } else {
+            assert_eq!(package.encode(&changed), Err(Error::Unrepresentable));
+            let mut out = parts.clone();
+            assert_eq!(
+                write(&mut out, changed.model(), &changed),
+                Err(Error::Unrepresentable)
+            );
+            assert!(parts.names().all(|name| parts.unchanged(&out, name)));
+        }
         let corrected = publish(&doc, [(0, 0, 1, text)])?;
         assert_eq!(corrected.calculated_cells().count(), 1);
         let (saved, _) = Package::open(&package.encode(&corrected)?)?;

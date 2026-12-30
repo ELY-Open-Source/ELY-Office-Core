@@ -1,6 +1,7 @@
 mod annotations;
 mod document;
 mod filters;
+mod formulas;
 mod grid;
 mod name;
 mod pivot;
@@ -19,6 +20,7 @@ use crate::StyleId;
 pub use annotations::*;
 pub use document::*;
 pub use filters::*;
+pub use formulas::*;
 pub use grid::*;
 pub use name::valid_sheet_name;
 pub use pivot::*;
@@ -94,6 +96,7 @@ pub struct Table {
     columns: u32,
     pub(crate) cells: Cells,
     grid: Option<Arc<WorksheetGrid>>,
+    formulas: Option<Arc<[FormulaRegion]>>,
     annotations: Option<Arc<SheetAnnotations>>,
     filters: Option<Arc<[AutoFilter]>>,
     structured: Option<Arc<Vec<StructuredTable>>>,
@@ -113,6 +116,7 @@ impl Table {
             columns,
             cells: Cells::default(),
             grid: None,
+            formulas: None,
             annotations: None,
             filters: None,
             structured: None,
@@ -130,6 +134,7 @@ impl Table {
             && self.pivots == other.pivots
             && self.print == other.print
             && self.structured == other.structured
+            && self.formulas == other.formulas
     }
 
     pub fn rows(&self) -> u32 {
@@ -183,6 +188,7 @@ impl Table {
 
     pub fn remove(&mut self, row: u32, column: u32) -> Option<Cell> {
         let removed = self.cells.remove(&(row, column))?;
+        self.discard_group(row, column);
         if removed.is_merged() {
             self.merged.remove(&(row, column));
         }
@@ -259,11 +265,16 @@ impl Table {
         {
             properties.check_positions(row, column, &cell.text)?;
         }
+        let changed =
+            self.formulas.is_some() && self.cells.data(&anchor).unwrap_or(&Data::Blank) != &data;
         let previous = self.cells.get(&anchor);
         if let Some(old) = previous
             && old.row_span == cell.row_span
             && old.column_span == cell.column_span
         {
+            if changed {
+                self.discard_group(row, column);
+            }
             self.cells.insert(anchor, cell, data);
             return Ok(());
         }
@@ -305,6 +316,9 @@ impl Table {
             } else {
                 self.merged.remove(&anchor);
             }
+        }
+        if changed {
+            self.discard_group(row, column);
         }
         self.cells.insert(anchor, cell, data);
         Ok(())

@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use super::lexer::{Kind, Scan, Token};
+use super::lexer::{Kind, Scan, Syntax, Token};
 use super::{
     Binary, ErrorKind, Expression, ExpressionKind as Expr, Formula, MAX_ARGUMENTS, MAX_FUNCTIONS,
     NodeId, Result, Unary, error,
@@ -262,7 +262,7 @@ impl Frame {
         Ok(())
     }
 
-    fn close(mut self, tree: &mut Tree, bytes: Range<usize>) -> Result<NodeId> {
+    fn close(mut self, tree: &mut Tree, bytes: Range<usize>, syntax: Syntax) -> Result<NodeId> {
         let span = self.start..bytes.end;
         if self.call()
             && !(self.arguments.is_empty() && self.operators.is_empty() && self.need_value)
@@ -272,10 +272,28 @@ impl Frame {
         let expr = match self.kind {
             Container::Root => return Err(error(ErrorKind::UnexpectedToken, bytes)),
             Container::Group => Expr::Group(self.finish(tree, bytes)?),
-            Container::Call(name) => Expr::Call {
-                name,
-                arguments: self.arguments,
-            },
+            Container::Call(name) => {
+                if let Some(operator) = super::operators::alias(&name, syntax) {
+                    let [operand] = self.arguments.as_slice() else {
+                        return Err(error(ErrorKind::ExpectedExpression, span));
+                    };
+                    if matches!(tree.nodes[*operand].kind, Expr::Missing) {
+                        return Err(error(ErrorKind::ExpectedExpression, span));
+                    }
+                    if operator == Unary::Spill && !tree.references[*operand] {
+                        return Err(error(ErrorKind::InvalidReference, span));
+                    }
+                    Expr::Unary {
+                        operator,
+                        operand: *operand,
+                    }
+                } else {
+                    Expr::Call {
+                        name,
+                        arguments: self.arguments,
+                    }
+                }
+            }
             Container::Invoke(callee) => Expr::Invoke {
                 callee,
                 arguments: self.arguments,
@@ -286,7 +304,7 @@ impl Frame {
 }
 
 // Parentheses, calls and operators have explicit stacks, including for hostile or incomplete input.
-pub(super) fn build(source: &str, scan: &mut Scan) -> Result<Formula> {
+pub(super) fn build(source: &str, scan: &mut Scan, syntax: Syntax) -> Result<Formula> {
     let mut tree = Tree::default();
     let mut parents = Vec::new();
     let mut frame = Frame::new(0, Container::Root);
@@ -325,7 +343,7 @@ pub(super) fn build(source: &str, scan: &mut Scan) -> Result<Formula> {
             }
             Kind::Close => {
                 functions -= usize::from(frame.call());
-                let value = frame.close(&mut tree, token.bytes.clone())?;
+                let value = frame.close(&mut tree, token.bytes.clone(), syntax)?;
                 frame = parents
                     .pop()
                     .ok_or_else(|| error(ErrorKind::UnexpectedToken, token.bytes))?;

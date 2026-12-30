@@ -109,7 +109,7 @@ impl Package {
                 effect,
             });
         }
-        inspect::check(self, &mut differences)?;
+        inspect::check(self, &mut differences, matches!(target, FileFormat::Ods(_)))?;
         if matches!(target, FileFormat::Odt(_)) {
             if model.theme().is_some() {
                 differences.push(ConversionDifference {
@@ -194,11 +194,9 @@ impl Package {
         };
         let mut sheets = Vec::new();
         if target.app() == DocumentApp::Table {
-            settings::plan(
-                materialized.as_ref().unwrap_or(snapshot).model(),
-                target,
-                &mut differences,
-            )?;
+            let output = materialized.as_ref().unwrap_or(snapshot).model();
+            settings::plan(output, target, &mut differences)?;
+            cells::check_groups(output, matches!(target, FileFormat::Ods(_)))?;
             if let Some(saved) = &materialized {
                 cells::verify_notes(model, saved.model())?;
             }

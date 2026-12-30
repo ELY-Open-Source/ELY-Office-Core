@@ -2,6 +2,7 @@
 use std::ops::Range;
 
 use super::lexer::{Kind, Syntax, quoted, scan};
+use super::operators::{self, Operators};
 use super::reference::{Read, name_char};
 use super::{
     Binary, Endpoint, ErrorKind, ExpressionKind, Formula, Reference, Result, Target, error, limit,
@@ -285,6 +286,9 @@ fn function(text: &str, excel: bool, bytes: Range<usize>, out: &mut String) -> R
         }
         return Ok(());
     }
+    if operators::alias(text, Syntax::Open).is_some() {
+        return Err(error(ErrorKind::Unrepresentable, bytes));
+    }
     let name = upper.strip_prefix("_XLFN.").unwrap_or(&upper);
     let name = name.strip_prefix("_XLWS.").unwrap_or(name);
     match name {
@@ -305,7 +309,7 @@ fn function(text: &str, excel: bool, bytes: Range<usize>, out: &mut String) -> R
 
 fn translate(source: &str, syntax: Syntax) -> Result<String> {
     let mut scan = scan(source, syntax)?;
-    let formula = parser::build(source, &mut scan)?;
+    let formula = parser::build(source, &mut scan, syntax)?;
     let excel = syntax == Syntax::A1;
     if formula.legacy_array() {
         return Err(error(ErrorKind::Unrepresentable, 0..source.len()));
@@ -330,6 +334,8 @@ fn translate(source: &str, syntax: Syntax) -> Result<String> {
             ends[group.end] = true;
         }
     }
+    let target = if excel { Syntax::Open } else { Syntax::A1 };
+    let operators = Operators::collect(&formula, syntax, target);
     let mut out = String::from(if excel { "of:=" } else { "=" });
     let mut copied = if !excel && source.starts_with("of:=") {
         4
@@ -342,50 +348,60 @@ fn translate(source: &str, syntax: Syntax) -> Result<String> {
         if starts[token.bytes.start] {
             out.push('(');
         }
-        match token.kind {
-            Kind::Reference(_) if tagged.contains(&token.bytes.start) => {
-                let (_, name) = text
-                    .split_once('.')
-                    .ok_or_else(|| error(ErrorKind::InvalidName, token.bytes.clone()))?;
-                if !identifier(name) {
+        if let Some(replacement) = operators.begin(token.bytes.start, &mut out) {
+            out.push_str(replacement);
+        } else {
+            match token.kind {
+                Kind::Reference(_) if tagged.contains(&token.bytes.start) => {
+                    let (_, name) = text
+                        .split_once('.')
+                        .ok_or_else(|| error(ErrorKind::InvalidName, token.bytes.clone()))?;
+                    if !identifier(name) {
+                        return Err(error(ErrorKind::Unrepresentable, token.bytes));
+                    }
+                    out.push_str(name);
+                }
+                Kind::Reference(id) if excel => open_address(&formula.references()[id], &mut out)?,
+                Kind::Reference(id) => excel_address(&formula.references()[id], &mut out),
+                Kind::Binary(Binary::Intersection) => out.push(if excel { '!' } else { ' ' }),
+                Kind::Binary(Binary::Union) => out.push(if excel { '~' } else { ',' }),
+                Kind::Separator => out.push(if excel { ';' } else { ',' }),
+                Kind::EndRow => out.push(if excel { '|' } else { ';' }),
+                Kind::Number if excel => number(text, &mut out),
+                Kind::Boolean(value) => {
+                    out.push_str(if value { "TRUE" } else { "FALSE" });
+                    if excel {
+                        out.push_str("()");
+                    }
+                }
+                Kind::Error
+                    if text
+                        .to_ascii_uppercase()
+                        .trim_end_matches(']')
+                        .ends_with("#REF!") =>
+                {
+                    out.push_str(if excel { "[#REF!]" } else { "#REF!" });
+                }
+                Kind::Implicit | Kind::Spill => {
                     return Err(error(ErrorKind::Unrepresentable, token.bytes));
                 }
-                out.push_str(name);
+                Kind::Function => function(text, excel, token.bytes.clone(), &mut out)?,
+                _ => out.push_str(text),
             }
-            Kind::Reference(id) if excel => open_address(&formula.references()[id], &mut out)?,
-            Kind::Reference(id) => excel_address(&formula.references()[id], &mut out),
-            Kind::Binary(Binary::Intersection) => out.push(if excel { '!' } else { ' ' }),
-            Kind::Binary(Binary::Union) => out.push(if excel { '~' } else { ',' }),
-            Kind::Separator => out.push(if excel { ';' } else { ',' }),
-            Kind::EndRow => out.push(if excel { '|' } else { ';' }),
-            Kind::Number if excel => number(text, &mut out),
-            Kind::Boolean(value) => {
-                out.push_str(if value { "TRUE" } else { "FALSE" });
-                if excel {
-                    out.push_str("()");
-                }
-            }
-            Kind::Error
-                if text
-                    .to_ascii_uppercase()
-                    .trim_end_matches(']')
-                    .ends_with("#REF!") =>
-            {
-                out.push_str(if excel { "[#REF!]" } else { "#REF!" });
-            }
-            Kind::Implicit | Kind::Spill => {
-                return Err(error(ErrorKind::Unrepresentable, token.bytes));
-            }
-            Kind::Function => function(text, excel, token.bytes.clone(), &mut out)?,
-            _ => out.push_str(text),
         }
+        operators.end(token.bytes.end, &mut out);
         if ends[token.bytes.end] {
             out.push(')');
         }
         copied = token.bytes.end;
     }
     out.push_str(&source[copied..]);
-    limit(if excel { &out[4..] } else { &out })?;
+    limit(if excel { &out[4..] } else { &out }).map_err(|e| error(e.kind, 0..source.len()))?;
+    if operators.changed() {
+        let mut check =
+            super::lexer::scan(&out, target).map_err(|e| error(e.kind, 0..source.len()))?;
+        parser::build(&out, &mut check, target).map_err(|e| error(e.kind, 0..source.len()))?;
+    }
     Ok(out)
 }
 

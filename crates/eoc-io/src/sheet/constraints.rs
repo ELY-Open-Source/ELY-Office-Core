@@ -238,6 +238,25 @@ fn report_cell(
     node: Node<'_, '_>,
     shared: &[Shared<'_, '_>],
 ) -> Result<()> {
+    let eoc_model::Object::Table(table) = model.object(cell.table)? else {
+        return Err(Error::InvalidPackage);
+    };
+    if table
+        .formula_region(cell.first_row, cell.first_column)
+        .is_some()
+    {
+        let expression = table
+            .formula(cell.first_row, cell.first_column)
+            .map(str::to_owned);
+        model.record_formula_cache(
+            cell,
+            super::cache::raw_cached(node, model.calculation_settings().date_system)?,
+        )?;
+        if let Some(f) = child(node, "f")? {
+            formula::report(model, path, f, cell, expression.as_deref(), false, true)?;
+        }
+        return Ok(());
+    }
     if let Some(f) = child(node, "f")? {
         let output = if let Some(reference) = f.attribute("ref") {
             let (rows, columns) = area(reference)?;

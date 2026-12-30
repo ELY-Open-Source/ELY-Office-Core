@@ -19,10 +19,12 @@ mod constraints;
 pub(crate) mod dates;
 pub(super) mod filters;
 pub(super) mod grid;
+pub(crate) mod matrix;
 mod merges;
 pub(crate) mod notes;
 pub(super) mod pivot;
 pub(crate) mod rules;
+pub(crate) mod scenario;
 mod structure;
 #[cfg(test)]
 mod tests;
@@ -443,12 +445,26 @@ pub(super) fn read_with_grid(
     let (mut table, declared, complete) =
         read_table(sheet, remaining, fonts, false, None, grid.epoch())?;
     grid.apply(sheet, &mut table, remaining)?;
+    let cached = matrix::read(sheet, &mut table, remaining, grid.epoch())?;
+    let trials = scenario::read(sheet, &mut table, remaining, grid.epoch())?;
     let id = model.insert(Object::Table(table))?;
+    for ((row, column), value) in cached.into_iter().chain(trials) {
+        model.record_formula_cache(
+            crate::sheet::region(id, row..row + 1, column..column + 1),
+            Some(value),
+        )?;
+    }
     grid.read_print(sheet, id, model, remaining)?;
     notes::read(sheet, id, model, parents, remaining)?;
     for (rows, cols, spans) in declared {
         for row in rows {
             for column in cols.clone() {
+                if matches!(model.object(id)?, Object::Table(tab)
+                    if tab.cell_kind(row, column) == eoc_model::CellKind::Blank
+                        && tab.formula_region(row,column).is_some())
+                {
+                    continue;
+                }
                 for (bytes, name) in &spans {
                     model.record_cell_font(
                         CellAddress {
@@ -496,7 +512,9 @@ fn changes<'a>(old: &Table, new: &'a Table, remaining: &mut usize) -> Result<Cha
         if let Some(source) = new.formula(r, c) {
             *remaining = remaining.checked_sub(source.len()).ok_or(Error::Limit)?;
         }
-        if old.cell(r, c) != Some(cell) || !typed::same(old, new, r, c) {
+        if (old.cell(r, c) != Some(cell) || !typed::same(old, new, r, c))
+            && !scenario::member(new, r, c)
+        {
             let value = typed::Value::from_cell(new, r, c, cell, None)?;
             changes.entry(r).or_default().insert(c, Some(value));
         }
@@ -716,7 +734,7 @@ fn more_cells(first: u32, changes: &RowChanges<'_>, errors: bool) -> Result<Stri
         }
         let value = value.ok_or(Error::Unrepresentable)?;
         let attrs = value.attributes(None, errors)?;
-        let p = text::paragraph(value.text)?;
+        let p = text::paragraph(&value.display())?;
         append(
             &mut xml,
             &format!(
@@ -730,6 +748,7 @@ fn more_cells(first: u32, changes: &RowChanges<'_>, errors: bool) -> Result<Stri
 
 fn edit_row(
     row: Node<'_, '_>,
+    source: (&Table, u32),
     changes: &RowChanges<'_>,
     edits: &mut Edits,
     complete: bool,
@@ -738,8 +757,9 @@ fn edit_row(
     let mut next = 0;
     for cell in cells(row) {
         let span = extent(cell, COLUMN_REPEAT, &mut next, COLUMNS)?;
+        let trial = scenario::member(source.0, source.1, span.start);
         split(cell, COLUMN_REPEAT, span, changes, edits, |value, patch| {
-            typed::edit(cell, *value, patch, complete, system)
+            typed::edit(cell, *value, patch, complete, trial, system)
         })?;
     }
     let tail = more_cells(next, changes, typed::errors(row))?;
@@ -780,6 +800,7 @@ pub(crate) fn spans(
 
 fn edit_sheet(
     sheet: Node<'_, '_>,
+    old: &Table,
     changes: &Changes<'_>,
     edits: &mut Edits,
     system: eoc_table::format::DateSystem,
@@ -794,7 +815,12 @@ fn edit_sheet(
         let mut col = 0;
         for cell in cells(row) {
             let cols = extent(cell, COLUMN_REPEAT, &mut col, COLUMNS)?;
-            if complete && merges::ordinary(cell) {
+            if complete && merges::ordinary(cell)
+                || matrix::present(cell)
+                    && old
+                        .formula_region(rows.start, cols.start)
+                        .is_some_and(|r| r.anchor() == (rows.start, cols.start))
+            {
                 continue;
             }
             spans(cell, &rows, &cols, |vertical, horizontal| {
@@ -807,8 +833,9 @@ fn edit_sheet(
                 Ok(())
             })?;
         }
+        let first = rows.start;
         split(row, ROW_REPEAT, rows, changes, edits, |values, patch| {
-            edit_row(row, values, patch, complete, system)
+            edit_row(row, (old, first), values, patch, complete, system)
         })?;
     }
     extend_sheet(sheet, changes, next, edits, |values| {
@@ -906,9 +933,12 @@ pub(super) fn write(
         if !merges::same(old, new) {
             return merges::replace(sheets[index], new, remaining, edits, (after, id));
         }
-        let changed = changes(old, new, remaining)?;
+        let mut changed = changes(old, new, remaining)
+            .inspect_err(|code| eprintln!("stage=ods_cell_diff code={code:?}"))?;
+        scenario::patch(old, new, (after, id), &mut changed, remaining)?;
         if !changed.is_empty() {
-            edit_sheet(sheets[index], &changed, edits, system)?;
+            edit_sheet(sheets[index], old, &changed, edits, system)
+                .inspect_err(|code| eprintln!("stage=ods_cell_edits code={code:?}"))?;
         }
         Ok(())
     };

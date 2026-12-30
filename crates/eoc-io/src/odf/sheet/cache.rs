@@ -12,7 +12,7 @@ use crate::odf::{self, CONTENT};
 use crate::xml::{self, Edits};
 use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, Parts, Result};
 
-type Updates<'a> = BTreeMap<u32, BTreeMap<u32, Option<&'a CalculatedValue>>>;
+pub(super) type Updates<'a> = BTreeMap<u32, BTreeMap<u32, Option<&'a CalculatedValue>>>;
 
 pub(crate) fn eligible(cell: Node<'_, '_>, complete: bool) -> Result<bool> {
     if !cell.has_tag_name((TABLE, "table-cell"))
@@ -46,6 +46,7 @@ pub(crate) fn eligible(cell: Node<'_, '_>, complete: bool) -> Result<bool> {
         }
         Some("boolean") => Some("boolean-value"),
         Some("string") => Some("string-value"),
+        Some("error") if super::typed::errors(cell) => Some("error"),
         _ => return Ok(false),
     };
     if cell.attributes().any(|a| match a.namespace() {
@@ -59,6 +60,10 @@ pub(crate) fn eligible(cell: Node<'_, '_>, complete: bool) -> Result<bool> {
     }) {
         return Ok(false);
     }
+    Ok(plain_content(cell))
+}
+
+pub(super) fn plain_content(cell: Node<'_, '_>) -> bool {
     let mut paragraph = false;
     for child in cell.children() {
         if super::notes::plain(child) {
@@ -66,14 +71,14 @@ pub(crate) fn eligible(cell: Node<'_, '_>, complete: bool) -> Result<bool> {
         }
         if child.is_element() {
             if paragraph || !child.has_tag_name((TEXT, "p")) || !child.children().all(text::plain) {
-                return Ok(false);
+                return false;
             }
             paragraph = true;
         } else if child.is_text() && child.text().is_some_and(|s| !s.trim_ascii().is_empty()) {
-            return Ok(false);
+            return false;
         }
     }
-    Ok(true)
+    true
 }
 
 #[cfg(test)]
@@ -89,10 +94,20 @@ pub(super) fn cached_in_sheet(
     if !eligible(cell, complete)? {
         return Ok(None);
     }
+    stored(cell, system)
+}
+
+pub(super) fn stored(cell: Node<'_, '_>, system: DateSystem) -> Result<Option<CalculatedValue>> {
     let value = match cell.attribute((OFFICE, "value-type")) {
         Some("float") => {
             let value = cell.attribute((OFFICE, "value")).ok_or(Error::InvalidXml)?;
             CalculatedValue::Number(crate::xml::finite_number(value)?)
+        }
+        Some("time") => {
+            let raw = cell
+                .attribute((OFFICE, "time-value"))
+                .ok_or(Error::InvalidXml)?;
+            CalculatedValue::Number(dates::value("time", raw, system)?)
         }
         Some("date") => {
             let raw = cell
@@ -119,6 +134,13 @@ pub(super) fn cached_in_sheet(
                 String::new()
             })
         }
+        Some("error") if super::typed::errors(cell) => CalculatedValue::Error(
+            cell.attribute((OFFICE, "error"))
+                .filter(|s| !s.is_empty())
+                .ok_or(Error::InvalidXml)?
+                .to_owned(),
+        ),
+        Some("void") => CalculatedValue::Blank,
         _ => return Ok(None),
     };
     Ok(Some(value))
@@ -221,7 +243,9 @@ fn update(
         CalculatedValue::Boolean(true) => ("boolean", "boolean-value", "true", "TRUE"),
         CalculatedValue::Boolean(false) => ("boolean", "boolean-value", "false", "FALSE"),
         CalculatedValue::Text(s) => ("string", "string-value", s.as_str(), s.as_str()),
-        // OpenFormula stores computed errors as strings, losing the distinction from text.
+        CalculatedValue::Error(code) if super::typed::errors(cell) && !code.is_empty() => {
+            ("error", "error", code.as_str(), code.as_str())
+        }
         CalculatedValue::Error(_) | CalculatedValue::Number(_) | CalculatedValue::Blank => {
             return Err(Error::Unrepresentable);
         }
@@ -294,7 +318,6 @@ pub(crate) fn write(
     before: &eoc_model::Model,
     snapshot: &Snapshot,
 ) -> Result<()> {
-    crate::sheet::cache::require_scalar(snapshot)?;
     if snapshot.recalculate_on_load().is_some() {
         return Err(Error::Unrepresentable);
     }
@@ -303,7 +326,10 @@ pub(crate) fn write(
         .pending_formulas()
         .chain(eoc_table::calculation::stale_caches(before, snapshot)?)
     {
-        if snapshot.model().formula_cache(at).is_some() {
+        if snapshot.model().formula_cache(at).is_some()
+            || matches!(snapshot.model().object(at.table)?, eoc_model::Object::Table(table)
+                if table.formula_region(at.row,at.column).is_some())
+        {
             updates
                 .entry(at.table)
                 .or_default()
@@ -320,7 +346,10 @@ pub(crate) fn write(
             .or_default()
             .insert(at.column, snapshot.confirmed_result(at));
     }
-    if updates.is_empty() {
+    let mut remaining = MAX_EXPANDED_BYTES;
+    let mut matrices = super::matrix::plans(before, snapshot, &mut updates, &mut remaining)
+        .inspect_err(|code| eprintln!("stage=ods_matrix_plan code={code:?}"))?;
+    if updates.is_empty() && matrices.is_empty() {
         return Ok(());
     }
     let source = parts.text(CONTENT)?;
@@ -328,20 +357,26 @@ pub(crate) fn write(
     let body = odf::body(doc.root_element(), DocumentApp::Table)?;
     let system = dates::epoch(doc.root_element())?;
     let mut edits = Edits::default();
-    let mut remaining = MAX_EXPANDED_BYTES;
     {
         let mut sheets = odf::units(body, DocumentApp::Table);
         for id in snapshot.model().order() {
             let sheet = sheets.next().ok_or(Error::Unrepresentable)?;
+            if let Some(changes) = matrices.remove(id) {
+                super::matrix::write_sheet(sheet, &changes, &mut edits, &mut remaining, system)
+                    .inspect_err(|code| eprintln!("stage=ods_matrix_output code={code:?}"))?;
+            }
             if let Some(changes) = updates.remove(id) {
-                write_sheet(sheet, &changes, &mut edits, &mut remaining, system)?;
+                write_sheet(sheet, &changes, &mut edits, &mut remaining, system)
+                    .inspect_err(|code| eprintln!("stage=ods_scalar_cache code={code:?}"))?;
             }
         }
-        if sheets.next().is_some() || !updates.is_empty() {
+        if sheets.next().is_some() || !updates.is_empty() || !matrices.is_empty() {
             return Err(Error::Unrepresentable);
         }
     }
-    let content = edits.apply(source)?;
+    let content = edits
+        .apply(source)
+        .inspect_err(|code| eprintln!("stage=ods_cache_edits code={code:?}"))?;
     if content == source {
         return Ok(());
     }

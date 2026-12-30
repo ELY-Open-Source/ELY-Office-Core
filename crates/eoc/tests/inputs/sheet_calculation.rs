@@ -311,7 +311,7 @@ fn odf_chart_local_tables_require_confirmed_cells_after_the_workbook_reopens() -
 }
 
 #[test]
-fn scalar_writers_reject_spills_atomically_and_recover_after_the_array_shrinks() -> Result<()> {
+fn arrays_reopen_with_caches_and_shrink_without_overwriting_neighbors() -> Result<()> {
     for format in formats().filter(|f| f.app() == Table) {
         let mut session = Session::default();
         let id = session.create(format)?;
@@ -338,10 +338,34 @@ fn scalar_writers_reject_spills_atomically_and_recover_after_the_array_shrinks()
             column: 1,
         };
         assert_eq!(array.confirmed_result(last), Some(&Number(4.0)));
+        let bytes = session.encode(&array, SaveTarget::NewFile)?;
+        let (_, reopened) = Package::open(&bytes)?;
+        let loaded = reopened.snapshot()?;
+        let id = loaded.model().order()[0];
+        let tab = workbook::table(loaded.model(), id)?;
+        assert_eq!(tab.value(0, 2), CellValue::Text("00123".into()));
         assert_eq!(
-            session.encode(&array, SaveTarget::NewFile),
-            Err(Error::Unrepresentable)
+            tab.formula_region(1, 1).unwrap().range(id),
+            CellRange { table: id, ..span }
         );
+        let refreshed = calculate(
+            &mut Calculator::default(),
+            &reopened,
+            &loaded,
+            Command::Full,
+        );
+        for row in 0..2 {
+            for column in 0..2 {
+                let at = CellAddress {
+                    table: id,
+                    row,
+                    column,
+                };
+                let expected = Number(f64::from(row * 2 + column + 1));
+                assert_eq!(loaded.model().formula_cache(at), Some(&expected));
+                assert_eq!(refreshed.confirmed_result(at), Some(&expected));
+            }
+        }
         assert_eq!(doc.snapshot()?.version(), array.version());
         assert_eq!(array.confirmed_result(last), Some(&Number(4.0)));
         let changed = doc.edit(array.version(), |tx| {

@@ -1,10 +1,12 @@
 use std::sync::atomic::AtomicBool;
 
 use eoc_model::{
-    CalculatedValue as Value, CellAddress as Address, CellRange, CellValue, Document, ObjectId,
-    Snapshot,
+    CalculatedValue as Value, CellAddress as Address, CellRange, CellValue, Document, FormulaKind,
+    FormulaRegion, Model, Object, ObjectId, Snapshot, Table, Worksheet,
 };
-use eoc_table::calculation::{Calculator, Command, DataTable, Error, Failure, Mode, Report};
+use eoc_table::calculation::{
+    Calculator, Command, DataTable, Error, Failure, Mode, Report, stale_caches,
+};
 use eoc_table::edit::set_value;
 use eoc_table::eval::Context;
 use eoc_table::workbook::{new_workbook, table};
@@ -508,4 +510,384 @@ fn a_later_non_scalar_trial_discards_prior_results_and_an_edited_template_can_be
     number(&fixed.snapshot, at(0, 2), 5.);
     number(&fixed.snapshot, anchor, 2.);
     number(&fixed.snapshot, at(2, 2), 3.);
+}
+
+#[test]
+fn row_and_column_tables_use_the_saved_mode_and_rebuild_from_the_sheet() {
+    let doc = new_workbook().unwrap();
+    let id = sheet(&doc);
+    let at = |r, c| cell(id, r, c);
+    let base = set(
+        &doc,
+        [
+            (0, 0, CellValue::Number(2.)),
+            (1, 0, CellValue::Number(3.)),
+            (1, 2, CellValue::Number(4.)),
+            (1, 3, CellValue::Number(5.)),
+            (2, 1, formula("=A1*2")),
+            (3, 1, formula("=A1+1")),
+            (5, 2, formula("=A2*3")),
+            (5, 3, formula("=A2-1")),
+            (6, 1, CellValue::Number(7.)),
+            (7, 1, CellValue::Number(11.)),
+            (0, 7, formula("=D4+D8")),
+        ],
+    );
+    let row = DataTable {
+        results: area(at(2, 2), 2, 2),
+        row_input: Some(at(0, 0)),
+        column_input: None,
+    };
+    let column = DataTable {
+        results: area(at(6, 2), 2, 2),
+        row_input: None,
+        column_input: Some(at(1, 0)),
+    };
+    let inserted = doc
+        .edit(base.version(), |tx| {
+            let mut settings = tx.model().calculation_settings();
+            settings.mode = Mode::Manual;
+            tx.set_calculation_settings(settings)?;
+            row.insert(tx)?;
+            column.insert(tx)
+        })
+        .unwrap();
+    let t = table(inserted.model(), id).unwrap();
+    assert_eq!(t.formula(2, 2), Some("=TABLE($A$1,)"));
+    assert_eq!(t.formula(6, 2), Some("=TABLE(,$A$2)"));
+    assert_eq!(t.formula_regions().len(), 2);
+    assert!(
+        table(base.model(), id)
+            .unwrap()
+            .formula_regions()
+            .is_empty()
+    );
+    for spec in [row, column] {
+        assert_eq!(
+            DataTable::from_sheet(inserted.model(), spec.results),
+            Ok(spec)
+        );
+        let r = spec.results.first_row + 1;
+        assert_eq!(t.formula_kind(r, 3), Some(&FormulaKind::DataTable));
+        assert_eq!(t.value(r, 3), CellValue::Blank);
+    }
+    let mut calc = Calculator::default();
+    let manual = run(&mut calc, &doc, Command::Edit, 1.);
+    assert!(manual.evaluated.is_empty());
+    assert!(calc.pending().contains(&at(2, 2)));
+    let selected = run(&mut calc, &doc, Command::Range(area(at(7, 3), 1, 1)), 2.);
+    assert_eq!(
+        selected.evaluated.into_iter().collect::<Vec<_>>(),
+        [at(6, 2)]
+    );
+    number(&selected.snapshot, at(7, 3), 10.);
+    assert!(selected.snapshot.result(at(3, 3)).is_none());
+    let full = run(&mut calc, &doc, Command::Recalculate, 3.);
+    for (r, c, n) in [
+        (2, 2, 8.),
+        (2, 3, 10.),
+        (3, 2, 5.),
+        (3, 3, 6.),
+        (6, 2, 21.),
+        (6, 3, 6.),
+        (7, 2, 33.),
+        (7, 3, 10.),
+        (0, 7, 16.),
+    ] {
+        number(&full.snapshot, at(r, c), n);
+    }
+    set(&doc, [(1, 3, CellValue::Number(9.))]);
+    assert!(run(&mut calc, &doc, Command::Edit, 4.).evaluated.is_empty());
+    let rebuilt = run(&mut Calculator::default(), &doc, Command::Rebuild, 5.);
+    number(&rebuilt.snapshot, at(3, 3), 10.);
+    number(&rebuilt.snapshot, at(0, 7), 20.);
+    number(&full.snapshot, at(3, 3), 6.);
+}
+
+#[test]
+fn a_saved_two_variable_table_supersedes_a_temporary_registration_and_follows_history() {
+    let (doc, spec) = two_variables();
+    let id = sheet(&doc);
+    let at = |r, c| cell(id, r, c);
+    let mut calc = Calculator::default();
+    let base = doc.snapshot().unwrap();
+    calc.register_table(&base, spec).unwrap();
+    let installed = doc
+        .edit(base.version(), |tx| {
+            let mut settings = tx.model().calculation_settings();
+            settings.mode = Mode::AutomaticExceptTables;
+            tx.set_calculation_settings(settings)?;
+            spec.insert(tx)
+        })
+        .unwrap();
+    assert_eq!(
+        DataTable::from_sheet(installed.model(), spec.results),
+        Ok(spec)
+    );
+    let deferred = run(&mut calc, &doc, Command::Edit, 1.);
+    assert!(deferred.snapshot.confirmed_result(at(3, 5)).is_none());
+    assert!(calc.pending().contains(&at(2, 4)));
+    assert!(calc.pending().contains(&at(0, 7)));
+    number(&deferred.snapshot, at(1, 3), 70.);
+    let full = run(&mut calc, &doc, Command::Recalculate, 2.);
+    number(&full.snapshot, at(3, 5), 210.);
+    number(&full.snapshot, at(0, 7), 360.);
+    let shortened = DataTable {
+        results: area(at(2, 4), 1, 2),
+        ..spec
+    };
+    assert_eq!(
+        calc.register_table(&full.snapshot, shortened),
+        Err(Error::InvalidSettings)
+    );
+    calc.register_table(&full.snapshot, spec).unwrap();
+    assert!(
+        doc.edit(full.snapshot.version(), |tx| shortened.remove(tx))
+            .is_err()
+    );
+    assert_eq!(doc.snapshot().unwrap().version(), full.snapshot.version());
+    let removed = doc
+        .edit(full.snapshot.version(), |tx| spec.remove(tx))
+        .unwrap();
+    let t = table(removed.model(), id).unwrap();
+    assert!(t.formula_regions().is_empty());
+    assert_eq!(t.value(2, 4), CellValue::Blank);
+    assert_eq!(t.value(1, 3), formula("=B2*10"));
+    assert_eq!(t.value(3, 3), CellValue::Number(11.));
+    assert!(removed.result(at(3, 5)).is_none());
+    let absent = run(&mut calc, &doc, Command::Full, 3.);
+    number(&absent.snapshot, at(0, 7), 0.);
+    assert!(!absent.evaluated.contains(&at(2, 4)));
+    let restored = doc.undo(absent.snapshot.version()).unwrap();
+    assert_eq!(
+        DataTable::from_sheet(restored.model(), spec.results),
+        Ok(spec)
+    );
+    let again = run(&mut calc, &doc, Command::Rebuild, 4.);
+    number(&again.snapshot, at(3, 5), 210.);
+    doc.redo(again.snapshot.version()).unwrap();
+    set(&doc, [(2, 4, formula("=TABLE($A$1,$A$2)"))]);
+    let unsupported = calc
+        .calculate(
+            &doc,
+            doc.snapshot().unwrap().version(),
+            Command::Full,
+            CONTEXT,
+        )
+        .unwrap();
+    assert!(matches!(
+        unsupported.failures.get(&at(2, 4)),
+        Some(Failure::Unsupported(_))
+    ));
+    assert!(unsupported.snapshot.result(at(3, 5)).is_none());
+}
+
+fn imported_group(kind: FormulaKind, source: &str) -> (Model, ObjectId) {
+    let mut t = Table::new(32, 24).unwrap();
+    for (r, c, value) in [
+        (0, 0, CellValue::Number(2.)),
+        (1, 2, CellValue::Number(4.)),
+        (1, 3, CellValue::Number(5.)),
+        (1, 4, CellValue::Number(6.)),
+        (2, 1, formula("=A1*2")),
+        (2, 2, formula(source)),
+        (0, 7, formula("=D3")),
+        (0, 8, formula("=SUM(D3:E3)")),
+        (0, 9, formula("=I1+1")),
+        (0, 10, formula("=1+1")),
+    ] {
+        t.set_value(r, c, value).unwrap();
+    }
+    t.set_formula_regions(vec![FormulaRegion {
+        kind,
+        rows: 2..3,
+        columns: 2..5,
+    }])
+    .unwrap();
+    let mut model = Model::default();
+    let id = model.insert(Object::Table(t)).unwrap();
+    model
+        .set_sheet(
+            id,
+            Worksheet {
+                name: "Sheet1".into(),
+                visibility: Default::default(),
+                protection: Default::default(),
+            },
+        )
+        .unwrap();
+    (model, id)
+}
+
+#[test]
+fn a_broken_input_fails_only_the_table_and_consumers_of_its_members() {
+    for source in [
+        "=TABLE(#REF!,)",
+        "=TABLE(,)",
+        "=TABLE(A1:A1,)",
+        "=TABLE(A1,A1)",
+        "=TABLE(Sheet2!A1,)",
+        "=TABLE('[1]Sheet1'!A1,)",
+        "=TABLE(B3,)",
+        "=TABLE(A1+1,)",
+        "=TABLE(A1)",
+    ] {
+        let (model, id) = imported_group(FormulaKind::DataTable, source);
+        let at = |r, c| cell(id, r, c);
+        assert_eq!(
+            DataTable::from_sheet(&model, area(at(2, 2), 1, 3)),
+            Err(Error::InvalidSettings),
+            "{source}"
+        );
+        let doc = Document::new(model).unwrap();
+        let report = Calculator::default()
+            .calculate(
+                &doc,
+                doc.snapshot().unwrap().version(),
+                Command::Full,
+                CONTEXT,
+            )
+            .unwrap();
+        assert_eq!(
+            report.failures.get(&at(2, 2)),
+            Some(&Failure::Unsupported("TABLE".into())),
+            "{source}"
+        );
+        for i in 7..=9 {
+            assert!(
+                matches!(report.failures.get(&at(0, i)), Some(Failure::Dependency(_))),
+                "{source}"
+            );
+            assert!(report.snapshot.confirmed_result(at(0, i)).is_none());
+        }
+        assert!(report.snapshot.spill(at(2, 2)).is_none());
+        assert!(report.snapshot.result(at(2, 3)).is_none());
+        number(&report.snapshot, at(0, 10), 2.);
+    }
+    let (model, id) = imported_group(FormulaKind::DataTable, "=table('Sheet1'!$A1,)");
+    let spec = DataTable::from_sheet(&model, area(cell(id, 2, 2), 1, 3)).unwrap();
+    assert_eq!(spec.row_input, Some(cell(id, 0, 0)));
+    assert_eq!(spec.column_input, None);
+}
+
+#[test]
+fn creation_is_atomic_for_occupied_anchors_members_and_invalid_inputs() {
+    let (doc, spec) = two_variables();
+    let id = sheet(&doc);
+    let anchor = cell(id, 2, 4);
+    for blocked in [anchor, cell(id, 3, 5)] {
+        let base = set(
+            &doc,
+            [
+                (2, 4, CellValue::Blank),
+                (blocked.row, blocked.column, CellValue::Number(9.)),
+            ],
+        );
+        assert!(doc.edit(base.version(), |tx| spec.insert(tx)).is_err());
+        let current = doc.snapshot().unwrap();
+        assert_eq!(current.version(), base.version());
+        let t = table(current.model(), id).unwrap();
+        assert!(t.formula_regions().is_empty());
+        assert_eq!(t.value(blocked.row, blocked.column), CellValue::Number(9.));
+    }
+    let empty = set(&doc, [(3, 5, CellValue::Blank)]);
+    for invalid in [
+        DataTable {
+            row_input: None,
+            column_input: None,
+            ..spec
+        },
+        DataTable {
+            row_input: Some(cell(id, 1, 4)),
+            ..spec
+        },
+        DataTable {
+            row_input: Some(cell(id, u32::MAX, u32::MAX)),
+            ..spec
+        },
+        DataTable {
+            results: area(anchor, u32::MAX, 2),
+            ..spec
+        },
+    ] {
+        assert!(doc.edit(empty.version(), |tx| invalid.insert(tx)).is_err());
+        assert_eq!(doc.snapshot().unwrap().version(), empty.version());
+    }
+    let ready = doc.edit(empty.version(), |tx| spec.insert(tx)).unwrap();
+    let t = table(ready.model(), id).unwrap();
+    assert_eq!(t.formula(2, 4), Some("=TABLE($A$1,$A$2)"));
+    for at in [anchor, cell(id, 3, 5)] {
+        assert!(
+            doc.edit(ready.version(), |tx| set_value(tx, at, CellValue::Blank))
+                .is_err()
+        );
+    }
+    let report = run(&mut Calculator::default(), &doc, Command::Edit, 1.);
+    number(&report.snapshot, cell(id, 3, 5), 210.);
+}
+
+#[test]
+fn cached_dependents_follow_the_owner_even_when_the_referenced_member_has_no_cache() {
+    for (kind, source) in [
+        (FormulaKind::Array, "=SEQUENCE(1,3,A1)"),
+        (FormulaKind::Dynamic, "=SEQUENCE(1,3,A1)"),
+        (FormulaKind::DataTable, "=TABLE(A1,)"),
+    ] {
+        let (mut model, id) = imported_group(kind, source);
+        let at = |r, c| cell(id, r, c);
+        let cached = [at(2, 2), at(2, 4), at(0, 7), at(0, 8), at(0, 9)];
+        let expected = if source.starts_with("=TABLE") {
+            [8., 12., 10., 22., 23.]
+        } else {
+            [2., 4., 3., 7., 8.]
+        };
+        for (address, value) in cached.into_iter().zip(expected).chain([(at(0, 10), 2.)]) {
+            model
+                .record_formula_cache(area(address, 1, 1), Some(Value::Number(value)))
+                .unwrap();
+        }
+        assert!(model.formula_cache(at(2, 3)).is_none());
+        let doc = Document::new(model).unwrap();
+        let original = doc.snapshot().unwrap();
+        assert!(
+            stale_caches(original.model(), &original)
+                .unwrap()
+                .is_empty()
+        );
+        let edited = set(&doc, [(0, 0, CellValue::Number(3.))]);
+        assert_eq!(
+            stale_caches(original.model(), &edited).unwrap(),
+            cached.into_iter().collect(),
+            "{source}"
+        );
+        let confirmed = run(&mut Calculator::default(), &doc, Command::Full, 1.);
+        assert!(
+            stale_caches(original.model(), &confirmed.snapshot)
+                .unwrap()
+                .is_empty()
+        );
+        number(&confirmed.snapshot, at(0, 10), 2.);
+    }
+}
+
+#[test]
+fn selecting_an_uncomputed_legacy_array_member_refreshes_its_entire_group() {
+    let (model, id) = imported_group(FormulaKind::Array, "=SEQUENCE(1,3,2)");
+    let doc = Document::new(model).unwrap();
+    let mut calc = Calculator::default();
+    calc.mode_override = Some(Mode::Manual);
+    let selected = run(
+        &mut calc,
+        &doc,
+        Command::Range(area(cell(id, 2, 4), 1, 1)),
+        1.,
+    );
+    assert_eq!(
+        selected.evaluated.into_iter().collect::<Vec<_>>(),
+        [cell(id, 2, 2)]
+    );
+    for (c, n) in [(2, 2.), (3, 3.), (4, 4.)] {
+        number(&selected.snapshot, cell(id, 2, c), n);
+    }
+    assert!(selected.snapshot.confirmed_result(cell(id, 0, 7)).is_none());
 }

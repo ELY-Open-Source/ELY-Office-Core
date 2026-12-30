@@ -219,8 +219,11 @@ impl Revision<'_> {
                     .formula(row, column)
                     .ok_or(ModelError::InvalidFormula)?;
                 if let Some(replacement) = self.rewrite(model, code, Some(site), here)? {
-                    updated
-                        .get_or_insert_with(|| current.clone())
+                    let draft = updated.get_or_insert_with(|| current.clone());
+                    if !draft.formula_regions().is_empty() {
+                        draft.set_formula_regions(Vec::new()).map_err(error)?;
+                    }
+                    draft
                         .set_value(row, column, CellValue::Formula(replacement))
                         .map_err(error)?;
                 }
@@ -262,7 +265,8 @@ impl Revision<'_> {
                     Some(t),
                 )
             })?;
-            if let Some(changed) = updated {
+            if let Some(mut changed) = updated {
+                crate::remap::rewritten(current, &mut changed)?;
                 plans.insert(owner, changed);
             }
         }

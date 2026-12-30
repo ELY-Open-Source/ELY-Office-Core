@@ -99,6 +99,7 @@ impl ChangeSet {
                                 .flat_map(|r| r.groups())
                                 .ne(after_rows.into_iter().flat_map(|r| r.groups()));
                         changes.workbook |= a.structured_tables() != b.structured_tables()
+                            || a.formula_regions() != b.formula_regions()
                             || a.filters() != b.filters()
                             || visible_changed;
                         if old.style != new.style

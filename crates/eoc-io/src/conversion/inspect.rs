@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
+use eoc_model::{FormulaKind, Object};
 use roxmltree::{Attribute, Node};
 
 use super::ConversionEffect::{Discard, Flatten, LoseEditability};
@@ -15,12 +16,18 @@ use crate::{
 const XML: &str = "http://www.w3.org/XML/1998/namespace";
 const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 
-pub(super) fn check(package: &Package, changes: &mut Vec<ConversionDifference>) -> Result<()> {
+pub(super) fn check(
+    package: &Package,
+    changes: &mut Vec<ConversionDifference>,
+    to_ods: bool,
+) -> Result<()> {
     let mut report = Report {
         changes,
         remaining: MAX_EXPANDED_BYTES,
         display_remaining: MAX_EXPANDED_BYTES,
         notes: 0,
+        grouped: 0,
+        to_ods,
     };
     let format = match package.input {
         Input::Document(format) | Input::Template(format) => format,
@@ -44,9 +51,30 @@ pub(super) fn check(package: &Package, changes: &mut Vec<ConversionDifference>) 
             opendocument(parts, &odf::blank(app, v)?, app, &mut report)
         }
     }?;
-    // Compare source declarations with the original load, even after a note was edited or removed.
-    if app == DocumentApp::Table && report.notes != package.base.model().comments().count() {
-        return Err(Error::Unrepresentable);
+    // Compare declarations with the original load even after editing or removing a group.
+    if app == DocumentApp::Table {
+        let model = package.base.model();
+        let mut grouped = 0usize;
+        for &id in model.order() {
+            let Object::Table(table) = model.object(id)? else {
+                return Err(Error::Unrepresentable);
+            };
+            for region in table.formula_regions() {
+                let declarations = match &region.kind {
+                    FormulaKind::Shared { members, .. } => members.len(),
+                    FormulaKind::DataTable if matches!(format, FileFormat::Ods(_)) => region
+                        .rows
+                        .len()
+                        .checked_mul(region.columns.len())
+                        .ok_or(Error::Limit)?,
+                    _ => 1,
+                };
+                grouped = grouped.checked_add(declarations).ok_or(Error::Limit)?;
+            }
+        }
+        if report.notes != model.comments().count() || report.grouped != grouped {
+            return Err(Error::Unrepresentable);
+        }
     }
     Ok(())
 }
@@ -56,6 +84,8 @@ struct Report<'a> {
     remaining: usize,
     display_remaining: usize,
     notes: usize,
+    grouped: usize,
+    to_ods: bool,
 }
 
 impl Report<'_> {
@@ -308,6 +338,23 @@ fn worksheet(
                 _ => part.lost(node, Flatten)?,
             }
             part.attributes(node, space)
+        }
+        ("c", "f")
+            if xml::selected(node)
+                && matches!(node.attribute("t"), Some("shared" | "array" | "dataTable")) =>
+        {
+            part.report.grouped += 1;
+            if part.report.to_ods
+                && node.attribute("t") == Some("shared")
+                && node.has_attribute("ref")
+            {
+                let index = xml::unqualified(node, "si").ok_or(Error::Unrepresentable)?;
+                part.change(index.range(), "si", Flatten)?;
+            }
+            part.attributes(node, |a| {
+                a.namespace().is_none()
+                    && matches!(a.name(), "t" | "ref" | "si" | "dt2D" | "dtr" | "r1" | "r2")
+            })
         }
         ("c", "f")
             if xml::selected(node)
@@ -772,12 +819,21 @@ fn odf_cell(part: &mut Markup<'_, '_>, cell: Node<'_, '_>, merged: bool) -> Resu
         Some("error") => "error",
         _ => "",
     };
-    let formula = cell.has_attribute((TABLE, "formula"))
-        && odf::sheet::cache::eligible(cell, merged)?
-        && odf::sheet::typed_formula(cell).is_some();
+    let matrix = odf::sheet::matrix::present(cell);
+    let scenario = odf::sheet::scenario::native(cell);
+    if matrix || scenario {
+        part.report.grouped += 1;
+    }
+    let formula = scenario
+        || cell.has_attribute((TABLE, "formula"))
+            && (matrix || odf::sheet::cache::eligible(cell, merged)?)
+            && odf::sheet::typed_formula(cell).is_some();
     part.container(cell, |a| match (a.namespace(), a.name()) {
         (Some(TABLE), "number-columns-repeated") => true,
         (Some(TABLE), "number-rows-spanned" | "number-columns-spanned") => merged,
+        (Some(TABLE), "number-matrix-rows-spanned" | "number-matrix-columns-spanned") => {
+            matrix && formula
+        }
         (Some(TABLE), "formula") => formula,
         (Some(OFFICE), "value-type") => {
             matches!(a.value(), "string" | "float" | "boolean" | "error" | "void")

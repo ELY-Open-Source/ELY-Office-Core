@@ -18,7 +18,7 @@ fn substitute(parts: &mut Parts, path: &str, token: &str, new: &str) -> Result<(
 fn inspect(parts: &Parts) -> Result<Vec<ConversionDifference>> {
     let (package, _) = Package::open(&parts.encode()?)?;
     let mut changes = Vec::new();
-    check(&package, &mut changes)?;
+    check(&package, &mut changes, false)?;
     Ok(changes)
 }
 
@@ -126,7 +126,7 @@ fn names_and_ordinary_hidden_states_are_retained_in_both_encodings() -> Result<(
 }
 
 #[test]
-fn xlsx_typed_values_keep_their_types_and_dates_and_arrays_remain_located() -> Result<()> {
+fn xlsx_typed_values_and_arrays_retain_editability_and_iso_dates_remain_located() -> Result<()> {
     let mut parts = opc::blank(DocumentApp::Table, Strict)?;
     let data = r#"<sheetData><row r="1">
 <c r="A1"><f>1+1</f><v>2</v></c><c r="B1" t="b"><v>1</v></c>
@@ -135,16 +135,34 @@ fn xlsx_typed_values_keep_their_types_and_dates_and_arrays_remain_located() -> R
 </row></sheetData>"#;
     substitute(&mut parts, TAB, "<sheetData/>", data)?;
     let changes = inspect(&parts)?;
-    location(
-        &parts,
-        &changes,
-        TAB,
-        r#"<f t="array" ref="F1">1+1</f>"#,
-        "f",
-        LoseEditability,
-    )?;
     location(&parts, &changes, TAB, "<v>2026-12-29</v>", "v", Flatten)?;
-    assert_eq!(changes.len(), 2);
+    assert_eq!(changes.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_skipped_group_cannot_turn_its_cached_results_into_independent_inputs() -> Result<()> {
+    for formula in [
+        r#"<f t="array" ref="A1:B1">{1,2}</f>"#,
+        r#"<f t="shared" ref="A1:B1" si="7">1</f>"#,
+    ] {
+        let mut parts = opc::blank(DocumentApp::Table, Strict)?;
+        let follower = if formula.contains("shared") {
+            r#"<f t="shared" si="7"/>"#
+        } else {
+            ""
+        };
+        let data = format!(
+            r#"<sheetData><row><c>{formula}<v>1</v></c><c>{follower}<v>2</v><extLst/></c></row></sheetData>"#
+        );
+        substitute(&mut parts, TAB, "<sheetData/>", &data)?;
+        assert_eq!(inspect(&parts), Err(Error::Unrepresentable));
+    }
+    let mut parts = odf::blank(DocumentApp::Table, V1_4Extended)?;
+    let cell = r#"<table:table-cell xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2"
+        table:formula="of:=1" table:number-matrix-rows-spanned="1" office:value-type="float" office:value="1"/>"#;
+    substitute(&mut parts, odf::CONTENT, "<table:table-cell/>", cell)?;
+    assert_eq!(inspect(&parts), Err(Error::Unrepresentable));
     Ok(())
 }
 

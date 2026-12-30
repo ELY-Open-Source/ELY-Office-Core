@@ -1,3 +1,5 @@
+#[path = "inputs/array_conversion.rs"]
+mod array_conversion;
 #[path = "inputs/book_protection.rs"]
 mod book_protection;
 #[path = "inputs/calculation_settings.rs"]
@@ -54,6 +56,8 @@ mod number_storage;
 mod odf_merge;
 #[path = "inputs/odp_order.rs"]
 mod odp_order;
+#[path = "inputs/ods_arrays.rs"]
+mod ods_arrays;
 #[path = "inputs/ods_filters.rs"]
 mod ods_filters;
 #[path = "inputs/ods_numbers.rs"]
@@ -64,6 +68,8 @@ mod ods_order;
 mod ods_pivot;
 #[path = "inputs/ods_rules.rs"]
 mod ods_rules;
+#[path = "inputs/ods_scenario.rs"]
+mod ods_scenario;
 #[path = "inputs/odt_order.rs"]
 mod odt_order;
 #[path = "inputs/opaque_parts.rs"]
@@ -146,6 +152,10 @@ mod word_settings;
 mod word_table_geometry;
 #[path = "inputs/word_table_styles.rs"]
 mod word_table_styles;
+#[path = "inputs/xlsx_arrays.rs"]
+mod xlsx_arrays;
+#[path = "inputs/xlsx_groups.rs"]
+mod xlsx_groups;
 
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 

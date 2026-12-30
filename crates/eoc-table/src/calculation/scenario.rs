@@ -1,13 +1,22 @@
 //! What-if data tables substitute input cells only for the duration of a single calculation.
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use eoc_model::{
+    CellKind, CellValue, EditTarget, FormulaKind, FormulaRegion, Object, ObjectId, Table,
+    Transaction,
+};
 
 use super::{
     Address, Calculator, CellRange, Error, Model, ModelError, Round, Value, contains, origin,
+    overlaps,
 };
+use crate::edit;
 use crate::eval::{self, EvalError, Output};
-use crate::formula::{self, ExpressionKind, Target};
+use crate::formula::{self, Endpoint, ExpressionKind, Formula, Target};
 use crate::workbook::table;
+
+const MAX_RESULTS: u64 = 1_048_576;
 
 /// Only the output rectangle. The row above and the column to its left supply values and formulas.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -17,7 +26,7 @@ pub struct DataTable {
     pub column_input: Option<Address>,
 }
 
-fn single(cell: Address) -> CellRange {
+pub(super) fn single(cell: Address) -> CellRange {
     CellRange {
         table: cell.table,
         first_row: cell.row,
@@ -45,9 +54,159 @@ impl DataTable {
         }
     }
 
+    /// Read the TABLE inputs from the result anchor, before or after its region is installed.
+    pub fn from_sheet(model: &Model, results: CellRange) -> Result<Self, Error> {
+        Self::from_table(model, table(model, results.table)?, results)
+    }
+
+    pub(crate) fn from_table(
+        model: &Model,
+        sheet: &Table,
+        results: CellRange,
+    ) -> Result<Self, Error> {
+        if let Some(region) = sheet.formula_region(results.first_row, results.first_column)
+            && (region.kind != FormulaKind::DataTable || region.range(results.table) != results)
+        {
+            return Err(Error::InvalidSettings);
+        }
+        let source = sheet
+            .formula(results.first_row, results.first_column)
+            .ok_or(Error::InvalidSettings)?;
+        let parsed = formula::parse(source).map_err(|_| Error::InvalidSettings)?;
+        Self::from_formula(model, sheet, results, &parsed)
+    }
+
+    fn from_formula(
+        model: &Model,
+        sheet: &Table,
+        results: CellRange,
+        parsed: &Formula,
+    ) -> Result<Self, Error> {
+        let ExpressionKind::Call { name, arguments } = &parsed.nodes()[parsed.root()].kind else {
+            return Err(Error::InvalidSettings);
+        };
+        if !name.eq_ignore_ascii_case("TABLE") || arguments.len() != 2 {
+            return Err(Error::InvalidSettings);
+        }
+        let input = |index: usize| match parsed.nodes()[arguments[index]].kind {
+            ExpressionKind::Missing => Ok(None),
+            ExpressionKind::Reference(i) => {
+                let reference = &parsed.references()[i];
+                let Target::Cells {
+                    first:
+                        Endpoint {
+                            row: Some(row),
+                            column: Some(column),
+                            ..
+                        },
+                    last: None,
+                } = reference.target
+                else {
+                    return Err(Error::InvalidSettings);
+                };
+                if reference.workbook.is_some()
+                    || reference.end_sheet.is_some()
+                    || reference
+                        .sheet
+                        .as_deref()
+                        .is_some_and(|title| model.sheet_by_name(title) != Some(results.table))
+                {
+                    return Err(Error::InvalidSettings);
+                }
+                Ok(Some(Address {
+                    table: results.table,
+                    row,
+                    column,
+                }))
+            }
+            _ => Err(Error::InvalidSettings),
+        };
+        let spec = Self {
+            results,
+            row_input: input(0)?,
+            column_input: input(1)?,
+        };
+        spec.check_layout(sheet)?;
+        Ok(spec)
+    }
+
     pub fn validate(&self, model: &Model) -> Result<(), Error> {
+        if Self::from_sheet(model, self.results)? != *self {
+            return Err(Error::InvalidSettings);
+        }
+        Ok(())
+    }
+
+    /// Install the formula and its result boundaries in one workbook edit.
+    pub fn insert(&self, tx: &mut Transaction<'_>) -> Result<(), ModelError> {
         let area = self.results;
-        let sheet = table(model, area.table)?;
+        let at = origin(area);
+        let model = tx.model();
+        let mut sheet = table(model, area.table)?.clone();
+        if u64::from(area.row_count) * u64::from(area.column_count) > MAX_RESULTS {
+            return Err(ModelError::ResourceLimit);
+        }
+        self.check_layout(&sheet)
+            .map_err(|_| ModelError::InvalidRange(area))?;
+        model.check_edit_target(EditTarget::Cell(at))?;
+        if sheet.pivots().iter().any(|p| overlaps(p.output, area)) {
+            return Err(ModelError::InvalidRange(area));
+        }
+        if sheet.cell_kind(at.row, at.column) == CellKind::Blank {
+            let mut source = String::from("=TABLE(");
+            for (input, separator) in [(self.row_input, ','), (self.column_input, ')')] {
+                if let Some(cell) = input {
+                    Endpoint {
+                        row: Some(cell.row),
+                        column: Some(cell.column),
+                        absolute_row: true,
+                        absolute_column: true,
+                    }
+                    .write(&mut source);
+                }
+                source.push(separator);
+            }
+            sheet
+                .set_value(at.row, at.column, CellValue::Formula(source))
+                .map_err(edit::error)?;
+        } else {
+            self.validate(model)
+                .map_err(|_| ModelError::InvalidCell(at))?;
+        }
+        let mut regions = sheet.formula_regions().to_vec();
+        regions.push(FormulaRegion {
+            rows: at.row..at.row + area.row_count,
+            columns: at.column..at.column + area.column_count,
+            kind: FormulaKind::DataTable,
+        });
+        sheet.set_formula_regions(regions).map_err(edit::error)?;
+        tx.replace(area.table, Object::Table(sheet))
+    }
+
+    /// Remove only this result group. Leave its input lists, templates and formatting intact.
+    pub fn remove(&self, tx: &mut Transaction<'_>) -> Result<(), ModelError> {
+        let area = self.results;
+        let at = origin(area);
+        let model = tx.model();
+        let mut sheet = table(model, area.table)?.clone();
+        let mut regions = sheet.formula_regions().to_vec();
+        let index = regions
+            .iter()
+            .position(|r| r.kind == FormulaKind::DataTable && r.range(area.table) == area)
+            .ok_or(ModelError::InvalidRange(area))?;
+        self.validate(model)
+            .map_err(|_| ModelError::InvalidCell(at))?;
+        model.check_edit_target(EditTarget::Cell(at))?;
+        regions.remove(index);
+        sheet.set_formula_regions(regions).map_err(edit::error)?;
+        sheet
+            .set_value(at.row, at.column, CellValue::Blank)
+            .map_err(edit::error)?;
+        tx.replace(area.table, Object::Table(sheet))
+    }
+
+    fn check_layout(&self, sheet: &Table) -> Result<(), Error> {
+        let area = self.results;
         if self.row_input == self.column_input
             || !area.fits(sheet)
             || area.first_row == 0
@@ -62,40 +221,15 @@ impl DataTable {
             column_count: area.column_count + 1,
             ..area
         };
-        let source = sheet
-            .formula(area.first_row, area.first_column)
-            .ok_or(Error::InvalidSettings)?;
-        let parsed = formula::parse(source).map_err(|_| Error::InvalidSettings)?;
-        let ExpressionKind::Call { name, arguments } = &parsed.nodes()[parsed.root()].kind else {
-            return Err(Error::InvalidSettings);
-        };
-        if !name.eq_ignore_ascii_case("TABLE") || arguments.len() != 2 {
-            return Err(Error::InvalidSettings);
-        }
-        for (&id, input) in arguments.iter().zip([self.row_input, self.column_input]) {
-            match (&parsed.nodes()[id].kind, input) {
-                (ExpressionKind::Missing, None) => {}
-                (ExpressionKind::Reference(index), Some(cell)) => {
-                    let reference = &parsed.references()[*index];
-                    if cell.table != area.table
-                        || contains(whole, cell)
-                        || !sheet.is_anchor(cell.row, cell.column)
-                        || sheet
-                            .cell(cell.row, cell.column)
-                            .is_some_and(|item| item.row_span != 1 || item.column_span != 1)
-                        || reference.workbook.is_some()
-                        || reference.end_sheet.is_some()
-                        || !matches!(reference.target, Target::Cells { last: None, .. })
-                        || reference
-                            .sheet
-                            .as_deref()
-                            .is_some_and(|title| model.sheet_by_name(title) != Some(cell.table))
-                        || reference.range(cell.table) != Some(single(cell))
-                    {
-                        return Err(Error::InvalidSettings);
-                    }
-                }
-                _ => return Err(Error::InvalidSettings),
+        for cell in [self.row_input, self.column_input].into_iter().flatten() {
+            if cell.table != area.table
+                || contains(whole, cell)
+                || !sheet.is_anchor(cell.row, cell.column)
+                || sheet
+                    .cell(cell.row, cell.column)
+                    .is_some_and(|item| item.row_span != 1 || item.column_span != 1)
+            {
+                return Err(Error::InvalidSettings);
             }
         }
         let templates = if self.column_input.is_none() {
@@ -109,6 +243,35 @@ impl DataTable {
             let cell = self.template(index, index);
             if sheet.formula(cell.row, cell.column).is_none() {
                 return Err(Error::InvalidSettings);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Calculator {
+    pub(super) fn restore_scenarios(
+        &mut self,
+        id: ObjectId,
+        sheet: &Table,
+        cancel: &AtomicBool,
+    ) -> Result<(), Error> {
+        for region in sheet.formula_regions() {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            let area = region.range(id);
+            // A committed formula group supersedes any old temporary registration.
+            self.temporary_tables.retain(|at| {
+                if at.table == id && overlaps(self.scenarios[at], area) {
+                    self.scenarios.remove(at);
+                    false
+                } else {
+                    true
+                }
+            });
+            if region.kind == FormulaKind::DataTable {
+                self.scenarios.insert(origin(area), area);
             }
         }
         Ok(())
@@ -291,12 +454,19 @@ impl Trials<'_, '_> {
 }
 
 impl Round<'_> {
-    pub(super) fn scenario(&self, engine: &Calculator, spec: &DataTable) -> TrialResult<Output> {
-        let region = spec.results;
+    pub(super) fn scenario(&self, engine: &Calculator, &region: &CellRange) -> TrialResult<Output> {
         let count = u64::from(region.row_count) * u64::from(region.column_count);
-        if count > self.context.cell_limit as u64 || count > 1_048_576 {
+        if count > self.context.cell_limit as u64 || count > MAX_RESULTS {
             return Err(EvalError::Limit);
         }
+        let parsed = engine
+            .formulas
+            .get(&origin(region))
+            .and_then(|f| f.as_ref().ok())
+            .ok_or_else(unsupported)?;
+        let model = self.base.model();
+        let spec = DataTable::from_formula(model, table(model, region.table)?, region, parsed)
+            .map_err(|_| unsupported())?;
         let mut values = Vec::new();
         values
             .try_reserve_exact(count as usize)
@@ -304,7 +474,7 @@ impl Round<'_> {
         let mut trials = Trials {
             round: self,
             engine,
-            spec,
+            spec: &spec,
             output: Output {
                 rows: region.row_count,
                 columns: region.column_count,

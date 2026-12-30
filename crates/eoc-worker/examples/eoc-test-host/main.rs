@@ -18,6 +18,7 @@ mod refusal;
 mod resident;
 mod sdk;
 mod table;
+mod table_arrays;
 mod table_calculation;
 mod table_collaboration;
 mod table_exchange;
@@ -109,6 +110,7 @@ const RUNS: &[(&str, Replay)] = &[
     ("sdk.word_spelling", |_, case| word::spelling::run(case)),
     ("sdk.table_workbook", |_, case| table::run(case)),
     ("sdk.table_functions", |_, case| functions::run(case)),
+    ("sdk.table_arrays", |_, case| table_arrays::run(case)),
     ("sdk.table_precision", |_, case| precision::run(case)),
     ("sdk.table_exchange", |_, case| table_exchange::run(case)),
     ("sdk.table_comments", |_, case| {

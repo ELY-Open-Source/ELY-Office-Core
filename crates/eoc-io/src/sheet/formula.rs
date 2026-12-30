@@ -130,7 +130,12 @@ pub(crate) fn report(
 ) -> Result<()> {
     if let Some(value) = expression
         && ((!editable && static_inputs(model, cell, value, odf)?)
-            || bound(model, value, odf, editable))
+            || bound(
+                model,
+                value,
+                odf,
+                editable && (odf || node.attribute("t") != Some("array")),
+            ))
     {
         return Ok(());
     }

@@ -4,6 +4,10 @@ use eoc_table::formula::{ErrorKind, from_open_formula, parse, to_open_formula};
 fn open_formula_rewrites_tokens_without_touching_strings_or_gaps() {
     for (a1, open) in [
         ("=SUM(A1,$B$2)", "of:=SUM([.A1];[.$B$2])"),
+        ("=A1#", "of:=COM.MICROSOFT.ANCHORARRAY([.A1])"),
+        ("=SUM(A1#)", "of:=SUM(COM.MICROSOFT.ANCHORARRAY([.A1]))"),
+        ("=@A1", "of:=COM.MICROSOFT.SINGLE([.A1])"),
+        ("=@A1:A5", "of:=COM.MICROSOFT.SINGLE([.A1:.A5])"),
         ("=SUM(A:A,$2:4)", "of:=SUM([.A:.A];[.$2:.4])"),
         ("=SUM('初''版'!$A2:B$3)", "of:=SUM([$'初''版'.$A2:.B$3])"),
         ("=SUM('S1:S3'!A1:B4)", "of:=SUM([$'S1'.A1:$'S3'.B4])"),
@@ -46,8 +50,6 @@ fn direct_import_normalizes_only_the_required_syntax() {
 fn nonportable_constructs_and_bad_offsets_are_reported() {
     for source in [
         "=TabA[K]",
-        "=A1#",
-        "=@A1",
         "=[1]S!A1",
         "{=SUM(A1)}",
         "=_xlfn.UNKNOWN(A:A,B:B)",

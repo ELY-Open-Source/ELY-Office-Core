@@ -1,6 +1,6 @@
 use std::sync::atomic::AtomicBool;
 
-use eoc_model::Calculation;
+use eoc_model::{Calculation, FormulaKind};
 
 use super::*;
 use crate::eval::{EvalError, Output};
@@ -146,13 +146,18 @@ impl<'a> Round<'a> {
         if self.cancel.load(Ordering::Relaxed) {
             return Err(EvalError::Limit);
         }
+        let sheet = table(model, cell.table)?;
         let anchor = engine
             .owners
             .get(&cell)
             .copied()
             .or_else(|| {
+                let group = sheet.formula_region(cell.row, cell.column)?;
+                (group.kind == FormulaKind::Array).then(|| origin(group.range(cell.table)))
+            })
+            .or_else(|| {
                 engine.scenarios.iter().find_map(|(&at, spec)| {
-                    (engine.dirty.contains(&at) && contains(spec.results, cell)).then_some(at)
+                    (engine.dirty.contains(&at) && contains(*spec, cell)).then_some(at)
                 })
             })
             .unwrap_or(cell);
@@ -167,7 +172,7 @@ impl<'a> Round<'a> {
                 .cloned()
                 .ok_or(EvalError::Model(ModelError::InvalidCell(cell)));
         }
-        let mut value = eval::stored(table(model, cell.table)?, cell)?;
+        let mut value = eval::stored(sheet, cell)?;
         model.apply_precision(cell, &mut value)?;
         Ok(value)
     }
@@ -182,10 +187,18 @@ impl<'a> Round<'a> {
         if !range.fits(sheet) {
             return Err(ModelError::InvalidCell(origin(range)).into());
         }
+        for group in sheet.formula_regions() {
+            if group.kind == FormulaKind::Array && overlaps(group.range(range.table), range) {
+                let at = origin(group.range(range.table));
+                if engine.dirty.contains(&at) {
+                    return Err(EvalError::Pending(at));
+                }
+            }
+        }
         if let Some((&at, _)) = engine
             .scenarios
             .iter()
-            .find(|(at, spec)| engine.dirty.contains(at) && overlaps(spec.results, range))
+            .find(|(at, spec)| engine.dirty.contains(at) && overlaps(**spec, range))
         {
             return Err(EvalError::Pending(at));
         }
@@ -244,9 +257,15 @@ impl<'a> Round<'a> {
             )?
         };
         let model = self.base.model();
+        let sheet = table(model, at.table)?;
+        if let Some(group) = sheet.formula_region(at.row, at.column)
+            && group.kind == FormulaKind::Array
+        {
+            fit_array(&mut output, group.range(at.table), self.context.cell_limit)?;
+        }
         if !model.calculation_settings().full_precision {
             let area = rectangle(at, output.rows, output.columns);
-            if area.fits(table(model, at.table)?) {
+            if area.fits(sheet) {
                 for (cell, value) in members(area).zip(&mut output.values) {
                     model.apply_precision(cell, value)?;
                 }
@@ -268,7 +287,9 @@ impl<'a> Round<'a> {
         {
             return Err(ModelError::InvalidCell(at).into());
         }
-        if output.values.len() > 1 {
+        let kind = sheet.formula_kind(at.row, at.column);
+        let fixed = matches!(kind, Some(FormulaKind::Array | FormulaKind::DataTable));
+        if output.values.len() > 1 && !fixed {
             let inside = range.fits(sheet);
             if inside {
                 output.dependencies.push(range);
@@ -276,6 +297,14 @@ impl<'a> Round<'a> {
             if !inside
                 || members(range).any(|c| {
                     c != at && sheet.cell_kind(c.row, c.column) != CellKind::Blank
+                        || sheet.structured_at(c.row, c.column).is_some()
+                        || sheet
+                            .formula_region(c.row, c.column)
+                            .is_some_and(|g| g.fixed())
+                        || engine
+                            .scenarios
+                            .iter()
+                            .any(|(&start, &span)| start != at && contains(span, c))
                         || engine.owners.get(&c).is_some_and(|&owner| owner != at)
                         || !sheet.is_anchor(c.row, c.column)
                         || sheet
@@ -302,9 +331,14 @@ impl<'a> Round<'a> {
             }
         }
         let before = engine.spills.get(&at).copied();
-        let after = (output.values.len() > 1
+        let after = (fixed
+            || output.values.len() > 1
             || !matches!(&output.values[0], Value::Error(_))
-                && engine.formulas[&at].as_ref().is_ok_and(array_result)
+                && (kind == Some(&FormulaKind::Dynamic)
+                    || engine.formulas[&at]
+                        .as_ref()
+                        .is_ok_and(Formula::array_result))
+                && sheet.structured_at(at.row, at.column).is_none()
                 && sheet.is_anchor(at.row, at.column)
                 && sheet
                     .cell(at.row, at.column)
@@ -360,33 +394,41 @@ impl<'a> Round<'a> {
     }
 }
 
-// A one-cell result loses its array shape in the scalar representation.
-fn array_result(formula: &Formula) -> bool {
-    let mut root = formula.root();
-    while let ExpressionKind::Group(inner) = formula.nodes()[root].kind {
-        root = inner;
+fn fit_array(output: &mut Output, area: CellRange, limit: usize) -> Result<(), EvalError> {
+    if output.rows == area.row_count && output.columns == area.column_count {
+        return Ok(());
     }
-    match &formula.nodes()[root].kind {
-        ExpressionKind::Array { .. }
-        | ExpressionKind::Unary {
-            operator: formula::Unary::Spill,
-            ..
-        } => true,
-        ExpressionKind::Call { name, .. } => matches!(
-            eval::function_name(name).as_str(),
-            "FILTER"
-                | "UNIQUE"
-                | "TAKE"
-                | "SORT"
-                | "SORTBY"
-                | "TRANSPOSE"
-                | "MINVERSE"
-                | "MMULT"
-                | "MUNIT"
-                | "SEQUENCE"
-        ),
-        _ => false,
+    let count = u64::from(area.row_count) * u64::from(area.column_count);
+    if count > limit as u64 {
+        return Err(EvalError::Limit);
     }
+    let mut values = Vec::new();
+    values
+        .try_reserve_exact(count as usize)
+        .map_err(|_| EvalError::Limit)?;
+    let mut text_bytes = 0usize;
+    for row in 0..area.row_count {
+        let r = if output.rows == 1 { 0 } else { row };
+        for column in 0..area.column_count {
+            let c = if output.columns == 1 { 0 } else { column };
+            if r >= output.rows || c >= output.columns {
+                values.push(Value::Error("#N/A".into()));
+                continue;
+            }
+            let value = &output.values[(r as usize) * output.columns as usize + c as usize];
+            if let Value::Text(text) | Value::Error(text) = value {
+                text_bytes = text_bytes.checked_add(text.len()).ok_or(EvalError::Limit)?;
+                if text_bytes > 256 * 1024 * 1024 {
+                    return Err(EvalError::Limit);
+                }
+            }
+            values.push(value.clone());
+        }
+    }
+    output.rows = area.row_count;
+    output.columns = area.column_count;
+    output.values = values;
+    Ok(())
 }
 
 fn rectangle(at: Address, rows: u32, columns: u32) -> CellRange {

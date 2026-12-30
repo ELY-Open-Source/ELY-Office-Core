@@ -43,7 +43,11 @@ pub(crate) fn set_cell(
     address: CellAddress,
     value: CellValue,
 ) -> Result<(), ModelError> {
-    if !sheet.is_anchor(address.row, address.column) {
+    if sheet
+        .formula_region(address.row, address.column)
+        .is_some_and(|group| group.fixed())
+        || !sheet.is_anchor(address.row, address.column)
+    {
         return Err(ModelError::InvalidCell(address));
     }
     match &value {
@@ -62,6 +66,74 @@ pub(crate) fn set_cell(
         .set_value(address.row, address.column, value)
         .map_err(error)?;
     crate::structured::on_set(model, address, sheet)
+}
+
+pub fn set_array_formula(
+    tx: &mut Transaction<'_>,
+    range: CellRange,
+    formula: &str,
+) -> Result<(), ModelError> {
+    let parsed = formula::parse(formula).map_err(|_| ModelError::InvalidFormula)?;
+    let source = if parsed.legacy_array() {
+        &formula[1..formula.len() - 1]
+    } else if formula.starts_with('=') {
+        formula
+    } else {
+        return Err(ModelError::InvalidFormula);
+    };
+    write_array(tx, range, Some(source))
+}
+
+pub fn clear_array_formula(tx: &mut Transaction<'_>, range: CellRange) -> Result<(), ModelError> {
+    write_array(tx, range, None)
+}
+
+fn write_array(
+    tx: &mut Transaction<'_>,
+    range: CellRange,
+    formula: Option<&str>,
+) -> Result<(), ModelError> {
+    use eoc_model::{FormulaKind, FormulaRegion};
+    let mut sheet = table(tx.model(), range.table)?.clone();
+    if !range.fits(&sheet) {
+        return Err(ModelError::InvalidRange(range));
+    }
+    let anchor = CellAddress {
+        table: range.table,
+        row: range.first_row,
+        column: range.first_column,
+    };
+    tx.model().check_edit_target(EditTarget::Cell(anchor))?;
+    if sheet
+        .pivots()
+        .iter()
+        .any(|p| crate::calculation::overlaps(p.output, range))
+    {
+        return Err(ModelError::InvalidRange(range));
+    }
+    let mut regions = sheet.formula_regions().to_vec();
+    let region = FormulaRegion {
+        rows: range.first_row..range.first_row + range.row_count,
+        columns: range.first_column..range.first_column + range.column_count,
+        kind: FormulaKind::Array,
+    };
+    if let Some(pos) = regions.iter().position(|g| *g == region) {
+        regions.remove(pos);
+    } else if formula.is_none() || sheet.formula_region(anchor.row, anchor.column).is_some() {
+        return Err(ModelError::InvalidRange(range));
+    }
+    sheet.set_formula_regions(regions.clone()).map_err(error)?;
+    let value = if let Some(source) = formula {
+        regions.push(region);
+        CellValue::Formula(source.into())
+    } else {
+        CellValue::Blank
+    };
+    sheet
+        .set_value(anchor.row, anchor.column, value)
+        .map_err(error)?;
+    sheet.set_formula_regions(regions).map_err(error)?;
+    tx.replace(range.table, Object::Table(sheet))
 }
 
 pub fn set_number_format(
@@ -153,7 +225,11 @@ pub fn fill(
     if u64::from(destination.row_count) * u64::from(destination.column_count) > cell_limit as u64 {
         return Err(ModelError::ResourceLimit);
     }
+    let groups = crate::remap::fill_groups(from, target, source, destination)?;
     let mut result = target.clone();
+    if !result.formula_regions().is_empty() {
+        result.set_formula_regions(Vec::new()).map_err(error)?;
+    }
     for i in 0..destination.row_count {
         for j in 0..destination.column_count {
             let (r, c) = (
@@ -213,6 +289,10 @@ pub fn fill(
                 .set_number_format(row, column, from.number_format(r, c).map(str::to_owned))
                 .map_err(error)?;
         }
+    }
+    if !groups.is_empty() {
+        result.set_formula_regions(groups).map_err(error)?;
+        crate::remap::validate_tables(tx.model(), destination.table, &result)?;
     }
     tx.replace(destination.table, Object::Table(result))
 }

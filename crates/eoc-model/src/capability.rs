@@ -196,7 +196,8 @@ impl Model {
             || self.check_pivot_output(cell).is_err()
         {
             Capability::ReadOnly
-        } else if matches!(self.object(cell.table)?,Object::Table(t) if !t.is_anchor(cell.row,cell.column))
+        } else if matches!(self.object(cell.table)?,Object::Table(t) if !t.is_anchor(cell.row,cell.column)
+            || t.formula_region(cell.row,cell.column).is_some_and(|g|g.fixed()))
         {
             Capability::Preserve
         } else {

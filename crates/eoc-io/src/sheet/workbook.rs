@@ -216,7 +216,8 @@ pub(crate) fn check_formulas(book: &Opc<'_>, path: &str, table: &Table) -> Resul
             if let Some(f) = child(cell, "f")? {
                 let source = table.formula(r, c).ok_or(Error::Unrepresentable)?;
                 if expected.next() != Some((r, c))
-                    || !formula_matches(source, f.text())
+                    || !(formula_matches(source, f.text())
+                        || super::group_write::matches_group(table, r, c, f))
                     || f.children().any(|n| !n.is_text())
                 {
                     return Err(Error::Unrepresentable);

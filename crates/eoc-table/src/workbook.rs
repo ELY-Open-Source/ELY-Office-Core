@@ -436,7 +436,8 @@ fn rewrite(
         crate::structured::map_templates(current, &mut updated, |source| {
             changed_formula(model, source, id, change)
         })?;
-        if let Some(sheet) = updated {
+        if let Some(mut sheet) = updated {
+            crate::remap::rewritten(current, &mut sheet)?;
             replacements.push((key, sheet));
         }
     }
