@@ -1,5 +1,6 @@
 mod doc;
 mod plain;
+mod ppt;
 mod rtf;
 mod xls;
 
@@ -62,6 +63,18 @@ pub(super) fn detect(data: &[u8]) -> Result<Option<ImportFormat>> {
         if cfb.is_stream("/EncryptionInfo") || cfb.is_stream("/EncryptedPackage") {
             return Err(Error::CredentialRequired);
         }
+        let current = cfb.is_stream("/Current User");
+        let presentation = cfb.is_stream("/PowerPoint Document");
+        if presentation || current {
+            if !presentation
+                || !current
+                || cfb.is_stream("/WordDocument")
+                || cfb.is_stream("/Workbook")
+            {
+                return Err(Error::InvalidPackage);
+            }
+            return Ok(Some(ImportFormat::Ppt));
+        }
         if cfb.is_stream("/Workbook") {
             if cfb.is_stream("/WordDocument") {
                 return Err(Error::InvalidPackage);
@@ -93,6 +106,10 @@ pub(super) fn probe(format: ImportFormat, data: &[u8]) -> Result<(&'static str, 
         ImportFormat::Xls => {
             crate::merge::xls::workbook(data)?;
             Ok(("Workbook", "application/vnd.ms-excel"))
+        }
+        ImportFormat::Ppt => {
+            ppt::probe(data)?;
+            Ok(("PowerPoint Document", "application/vnd.ms-powerpoint"))
         }
         ImportFormat::Doc => {
             doc::probe(data)?;
@@ -127,6 +144,7 @@ pub(super) fn read(
     let end = range.end;
     match format {
         ImportFormat::Doc => doc::read(bytes, range),
+        ImportFormat::Ppt => ppt::read(bytes, range),
         ImportFormat::Xls => xls::read(bytes, range),
         ImportFormat::Csv | ImportFormat::Tsv => Err(Error::InvalidRange),
         ImportFormat::Rtf => rtf::read(bytes, range),
@@ -136,6 +154,23 @@ pub(super) fn read(
     }
     .inspect_err(|code| {
         eprintln!("stage=import format={format:?} start={start} end={end} code={code:?}")
+    })
+}
+
+pub(super) fn shows(
+    bytes: &[u8],
+    previous: Option<&Model>,
+    batch: &Model,
+) -> Result<eoc_model::SlideNavigation> {
+    let pages: Vec<_> = previous
+        .into_iter()
+        .flat_map(Model::slides)
+        .chain(batch.slides())
+        .copied()
+        .collect();
+    Ok(eoc_model::SlideNavigation {
+        shows: ppt::custom_shows(bytes, &pages)?,
+        ..Default::default()
     })
 }
 
@@ -157,6 +192,9 @@ impl Package {
         end: usize,
         total: usize,
     ) -> Result<(Self, Document)> {
+        if end >= total && format == ImportFormat::Ppt {
+            model.record_slide_navigation(&shows(&imported.bytes, None, &model)?)?;
+        }
         if end < total {
             model.report(DiagnosticKind::Loading, Location::Document)?;
         }

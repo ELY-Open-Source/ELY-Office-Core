@@ -632,3 +632,115 @@ pub(super) fn rebase(
     crate::reference::rebase(&mut next.references, before, edits);
     Ok((next != ParagraphProperties::default()).then(|| Arc::new(next)))
 }
+
+pub fn format_number(format: NumberFormat, value: u32) -> Result<String, ModelError> {
+    if value == 0 || format == NumberFormat::Decimal {
+        return Ok(value.to_string());
+    }
+    if matches!(
+        format,
+        NumberFormat::UpperLetter | NumberFormat::LowerLetter
+    ) {
+        let first = if format == NumberFormat::UpperLetter {
+            b'A'
+        } else {
+            b'a'
+        };
+        let c = (first + ((value - 1) % 26) as u8) as char;
+        let repeats = value.div_ceil(26);
+        if repeats > 4096 {
+            return Err(ModelError::ResourceLimit);
+        }
+        return Ok(c.to_string().repeat(repeats as usize));
+    }
+    let mut result = String::new();
+    let mut left = value;
+    if left > 3_999_999 {
+        return Err(ModelError::ResourceLimit);
+    }
+    for (n, s) in [
+        (1000, "M"),
+        (900, "CM"),
+        (500, "D"),
+        (400, "CD"),
+        (100, "C"),
+        (90, "XC"),
+        (50, "L"),
+        (40, "XL"),
+        (10, "X"),
+        (9, "IX"),
+        (5, "V"),
+        (4, "IV"),
+        (1, "I"),
+    ] {
+        while left >= n {
+            result.push_str(s);
+            left -= n;
+        }
+    }
+    if format == NumberFormat::LowerRoman {
+        result.make_ascii_lowercase();
+    }
+    Ok(result)
+}
+
+impl Numbering {
+    pub fn next_label(
+        &self,
+        counts: &mut [Option<u32>; 9],
+        budget: &mut usize,
+    ) -> Result<String, ModelError> {
+        let level = usize::from(self.level);
+        if self.levels.len() > counts.len() {
+            return Err(ModelError::InvalidLocation);
+        }
+        let rule = self.levels.get(level).ok_or(ModelError::InvalidLocation)?;
+        counts[level] = Some(match (self.restart, counts[level]) {
+            (Some(value), _) => value,
+            (None, None) => rule.start,
+            (None, Some(n)) => n.checked_add(1).ok_or(ModelError::ResourceLimit)?,
+        });
+        for (i, child) in self.levels.iter().enumerate().skip(level + 1) {
+            if child.restart_after.unwrap_or(i as u8) == self.level + 1 {
+                counts[i] = None;
+            }
+        }
+        let mut result = String::new();
+        let mut append = |v: &str| -> Result<(), ModelError> {
+            *budget = budget
+                .checked_sub(v.len())
+                .ok_or(ModelError::ResourceLimit)?;
+            result
+                .try_reserve(v.len())
+                .map_err(|_| ModelError::ResourceLimit)?;
+            result.push_str(v);
+            Ok(())
+        };
+        if rule.marker == Marker::Bullet {
+            append(&rule.pattern)?;
+            return Ok(result);
+        }
+        let mut rest = rule.pattern.as_str();
+        while let Some((prefix, tail)) = rest.split_once('%') {
+            append(prefix)?;
+            if let Some(&digit @ b'1'..=b'9') = tail.as_bytes().first() {
+                let index = usize::from(digit - b'1');
+                if index <= level {
+                    let item = &self.levels[index];
+                    match item.marker {
+                        Marker::Bullet => append(&item.pattern)?,
+                        Marker::Number(kind) => {
+                            append(&format_number(kind, counts[index].unwrap_or(item.start))?)?
+                        }
+                    }
+                }
+                rest = &tail[1..];
+            } else {
+                append("%")?;
+                rest = tail;
+            }
+        }
+        append(rest)?;
+        Ok(result)
+    }
+}

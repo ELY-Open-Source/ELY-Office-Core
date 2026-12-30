@@ -67,8 +67,8 @@ pub(super) fn append(result: &mut Vec<TextFormat>, bytes: Range<usize>, format: 
     });
 }
 
-fn update(old: &[TextFormat], range: Range<usize>, format: Format) -> Vec<TextFormat> {
-    let clear = format == Format::default();
+fn update(old: &[TextFormat], range: &Range<usize>, format: &Format) -> Vec<TextFormat> {
+    let clear = *format == Format::default();
     let mut result = Vec::new();
     let mut cursor = range.start;
     for run in old {
@@ -76,23 +76,23 @@ fn update(old: &[TextFormat], range: Range<usize>, format: Format) -> Vec<TextFo
         if bytes.end <= range.start {
             append(&mut result, bytes.clone(), &run.format);
         } else if bytes.start >= range.end {
-            append(&mut result, cursor..range.end, &format);
+            append(&mut result, cursor..range.end, format);
             cursor = range.end;
             append(&mut result, bytes.clone(), &run.format);
         } else {
             let overlap = range.start.max(bytes.start)..range.end.min(bytes.end);
             append(&mut result, bytes.start..overlap.start, &run.format);
-            append(&mut result, cursor..overlap.start, &format);
+            append(&mut result, cursor..overlap.start, format);
             cursor = overlap.end;
             if !clear {
                 let mut combined = run.format.clone();
-                combined.overlay(&format);
+                combined.overlay(format);
                 append(&mut result, overlap, &combined);
             }
             append(&mut result, cursor..bytes.end, &run.format);
         }
     }
-    append(&mut result, cursor..range.end, &format);
+    append(&mut result, cursor..range.end, format);
     result
 }
 
@@ -251,9 +251,7 @@ impl Model {
         id: ObjectId,
         formats: &[TextFormat],
     ) -> Result<(), ModelError> {
-        let Object::Paragraph(text) = self.object(id)? else {
-            return Err(ModelError::InvalidLocation);
-        };
+        let text = EditTarget::Object(id).text(self)?;
         if !self.text_formats(id)?.is_empty() {
             return Err(ModelError::InvalidLocation);
         }
@@ -302,11 +300,23 @@ impl Model {
             self.paragraph_properties(id)?.check_content(id, &bytes)?;
             crate::review::check_format(&self.entry(id)?.revisions, &bytes)?;
         }
-        let result = update(self.text_formats(id)?, bytes, format);
-        self.objects
+        let result = update(self.text_formats(id)?, &bytes, &format);
+        let entry = self
+            .objects
             .get_mut(&id)
-            .ok_or(ModelError::MissingObject(id))?
-            .formats = (!result.is_empty()).then(|| result.into());
+            .ok_or(ModelError::MissingObject(id))?;
+        if let Some(design) = entry.box_design.as_mut()
+            && !design.theme_runs.is_empty()
+            && (format == Format::default()
+                || format.font_family.is_some()
+                || format.color_rgb.is_some())
+        {
+            Arc::make_mut(design).override_run(&bytes, &format);
+            if **design == crate::BoxDesign::default() {
+                entry.box_design = None;
+            }
+        }
+        entry.formats = (!result.is_empty()).then(|| result.into());
         Ok(())
     }
 }

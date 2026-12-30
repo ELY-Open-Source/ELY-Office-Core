@@ -377,3 +377,227 @@ fn empty_and_populated_batches_extend_baseline_save_point_and_both_history_stack
     assert_eq!(changed.model().order(), &[added, id]);
     Ok(())
 }
+
+#[test]
+fn slide_insert_hide_navigate_copy_remove_and_restore_remap_stable_references()
+-> Result<(), ModelError> {
+    use eoc_model::{CustomShow, SlideGuide, SlideSection, SlideSize};
+    let mut model = Model::default();
+    let first = model.begin_slide()?;
+    let button = model.insert(text("示例演示文本"))?;
+    let second = model.begin_slide()?;
+    let a = model.insert(drawing(Shape::Rectangle))?;
+    let b = model.insert(drawing(Shape::Ellipse))?;
+    let line = model.insert(drawing(Shape::Connector { start: a, end: b }))?;
+    let group = model.insert(drawing(Shape::Group(vec![a, b, line])))?;
+    let last = model.begin_slide()?;
+    model.set_slide_settings(second, settings(1))?;
+    model.set_slide_guides(second, vec![SlideGuide::Horizontal(256)])?;
+    model.set_slide_link(button, Some(second))?;
+    model.set_slide_link(group, Some(second))?;
+    let doc = Document::new(model)?;
+    let start = doc.snapshot()?;
+    let configured = doc.edit(start.version(), |tx| {
+        tx.set_slide_size(SlideSize {
+            width_emu: 6_858_000,
+            height_emu: 9_144_000,
+        })?;
+        tx.set_slide_hidden(second, true)?;
+        tx.set_slide_sections(vec![
+            SlideSection {
+                name: "A".into(),
+                first,
+            },
+            SlideSection {
+                name: "B".into(),
+                first: second,
+            },
+        ])?;
+        tx.set_custom_shows(vec![CustomShow {
+            name: "A".into(),
+            slides: vec![last, second, last],
+        }])?;
+        tx.duplicate_slide(second)?;
+        tx.insert_slide(0)?;
+        Ok(())
+    })?;
+    let after = configured.model();
+    let new = after.slides()[0];
+    let copy = after.slides()[3];
+    assert_eq!(after.slides(), [new, first, second, copy, last]);
+    assert!(after.slide_hidden(copy)?);
+    assert_eq!(after.slide_guides(copy)?, after.slide_guides(second)?);
+    assert_ne!(after.slide_settings(copy)?.timer.unwrap().id, 1);
+    let members = after.page_objects()?[&copy].clone();
+    let [x, y, edge, owner] = members[..] else {
+        panic!()
+    };
+    assert_eq!(after.slide_link(owner)?, Some(copy));
+    assert_eq!(
+        after.object(edge)?,
+        &drawing(Shape::Connector { start: x, end: y })
+    );
+    assert_eq!(
+        after.object(owner)?,
+        &drawing(Shape::Group(vec![x, y, edge]))
+    );
+    assert_eq!(after.copy_source(edge), Some(line));
+    assert_eq!(after.slide_source(copy), Some(second));
+    assert_eq!(
+        doc.edit(configured.version(), |tx| tx.remove_slide(second))
+            .err(),
+        Some(ModelError::SlideInUse {
+            target: second,
+            source: button
+        })
+    );
+    assert_eq!(doc.snapshot()?.version(), configured.version());
+    let changed = doc.edit(configured.version(), |tx| {
+        tx.set_slide_link(button, Some(copy))?;
+        tx.remove_slide(second)?;
+        tx.move_slide(copy, 0)
+    })?;
+    assert_eq!(changed.model().slide_link(button)?, Some(copy));
+    assert_eq!(changed.model().custom_shows()[0].slides, [last, last]);
+    assert_eq!(changed.model().slide_sections()[0].first, copy);
+    assert_eq!(changed.model().slides(), [copy, new, first, last]);
+    assert_eq!(changed.model().object(edge)?, after.object(edge)?);
+    let restored = doc.undo(changed.version())?;
+    assert_eq!(restored.model().custom_shows(), after.custom_shows());
+    assert_eq!(restored.model().slide_link(button)?, Some(second));
+    assert_eq!(restored.model().slides(), after.slides());
+    let initial = doc.undo(restored.version())?;
+    assert_eq!(initial.model().slides(), [first, second, last]);
+    assert!(initial.model().slide_size().is_none());
+    assert!(initial.model().custom_shows().is_empty());
+    assert_eq!(
+        doc.redo(initial.version())?.model().slides(),
+        after.slides()
+    );
+    Ok(())
+}
+
+#[test]
+fn cloned_chart_and_table_are_bound_to_the_same_new_page_and_comments_follow_it()
+-> Result<(), ModelError> {
+    use eoc_model::{
+        CellAddress, CellRange, Chart, ChartKind, Comment, CommentTarget, Series, Table,
+    };
+    let mut model = Model::default();
+    let first = model.begin_slide()?;
+    let tab = model.insert(Object::Table(Table::new(3, 2).unwrap()))?;
+    let range = CellRange {
+        table: tab,
+        first_row: 1,
+        first_column: 1,
+        row_count: 2,
+        column_count: 1,
+    };
+    let mut series = Series::new("基础系列".into(), ChartKind::Line, range);
+    series.categories = Some(CellRange {
+        first_column: 0,
+        ..range
+    });
+    series.name_cell = Some(CellAddress {
+        table: tab,
+        row: 0,
+        column: 1,
+    });
+    let chart = model.insert(Object::Chart(Chart::new(
+        "季度营收趋势".into(),
+        vec![series],
+    )))?;
+    model.record_comment(
+        Comment {
+            target: CommentTarget::Slide {
+                slide: first,
+                x_emu: 1,
+                y_emu: 2,
+            },
+            author: "A".into(),
+            created_unix_ms: 1,
+            text: "示例演示文本".into(),
+        },
+        Default::default(),
+    )?;
+    let copy = model.duplicate_slide(first)?;
+    let [table, copy_chart] = model.page_objects()?[&copy][..] else {
+        panic!()
+    };
+    assert_eq!(model.dependents(tab)?.collect::<Vec<_>>(), vec![chart]);
+    assert_eq!(
+        model.dependents(table)?.collect::<Vec<_>>(),
+        vec![copy_chart]
+    );
+    assert_eq!(
+        model
+            .object(copy_chart)?
+            .relations()
+            .map(|r| r.target())
+            .collect::<Vec<_>>(),
+        vec![table; 3]
+    );
+    assert_eq!(model.comments().count(), 2);
+    assert!(model.comments().any(|(_,comment)|matches!(comment.target,CommentTarget::Slide{slide,x_emu:1,y_emu:2} if slide==copy)));
+    Ok(())
+}
+
+#[test]
+fn invalid_navigation_does_not_publish_partial_settings_or_cross_document_targets()
+-> Result<(), ModelError> {
+    use eoc_model::{CustomShow, SlideSection, SlideSize};
+    let mut model = Model::default();
+    let a = model.begin_slide()?;
+    let button = model.insert(drawing(Shape::Rectangle))?;
+    let b = model.begin_slide()?;
+    let foreign = Model::default().begin_slide()?;
+    let doc = Document::new(model)?;
+    let start = doc.snapshot()?.version();
+    assert_eq!(
+        doc.edit(start, |tx| {
+            tx.set_slide_hidden(b, true)?;
+            tx.set_slide_link(button, Some(foreign))
+        })
+        .err(),
+        Some(ModelError::MissingSlide(foreign))
+    );
+    assert_eq!(
+        doc.edit(start, |tx| tx.set_slide_sections(vec![
+            SlideSection {
+                name: "A".into(),
+                first: b
+            },
+            SlideSection {
+                name: "B".into(),
+                first: a
+            }
+        ]))
+        .err(),
+        Some(ModelError::InvalidLocation)
+    );
+    assert_eq!(
+        doc.edit(start, |tx| tx.set_custom_shows(vec![
+            CustomShow {
+                name: "A".into(),
+                slides: vec![a]
+            },
+            CustomShow {
+                name: "a".into(),
+                slides: vec![b]
+            }
+        ]))
+        .err(),
+        Some(ModelError::NameConflict)
+    );
+    assert_eq!(
+        doc.edit(start, |tx| tx.set_slide_size(SlideSize {
+            width_emu: 0,
+            height_emu: 1
+        }))
+        .err(),
+        Some(ModelError::InvalidLocation)
+    );
+    assert_eq!(doc.snapshot()?.version(), start);
+    assert!(!doc.snapshot()?.model().slide_hidden(b)?);
+    Ok(())
+}

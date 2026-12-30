@@ -10,6 +10,10 @@ use super::{
 use crate::xml::{Edits, decode_uri, parse};
 use crate::{DocumentApp, Error, Parts, Result};
 
+mod author;
+pub(super) use author::{Names, attribute};
+pub(crate) use author::{read_navigation, read_properties, write_properties};
+
 #[cfg(test)]
 mod tests;
 

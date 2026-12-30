@@ -5,6 +5,8 @@ use crate::sheet::WORKSHEET;
 use crate::xml::{Edits, children, parse};
 use crate::{DocumentApp, Error, Input, Parts, Result};
 
+pub(super) mod structured;
+
 #[derive(Default)]
 struct Targets {
     editable: BTreeSet<String>,
@@ -71,6 +73,13 @@ fn references<'a>(
             .filter(|a| a.namespace() == Some(book.class.rel()))
         {
             if attr.name() == "embed" && verified_embeds.contains(&node.range().start) {
+                continue;
+            }
+            if attr.name() == "id"
+                && skip.contains(attr.value())
+                && book.input.app() == DocumentApp::Show
+                && structured::is_chart(node, book.class)
+            {
                 continue;
             }
             let p = book.class.presentation();
@@ -288,6 +297,7 @@ fn validate(book: &Opc<'_>, out: &Parts) -> Result<()> {
     let added = delta(&next, book, &after, &before)?;
     let table = book.input.app() == DocumentApp::Table;
     let pictures = super::picture::changes(book, &next, &before.editable)?;
+    let charts = structured::edited(book, &next, &before.editable)?;
     if types(book, &removed, old_template, &BTreeMap::new())?
         != types(&next, &added, new_template, &pictures.media)?
         || (table && relationships(book, &removed)? != relationships(&next, &added)?)
@@ -297,12 +307,12 @@ fn validate(book: &Opc<'_>, out: &Parts) -> Result<()> {
     let rel_path = relationship::path(book.main);
     let old_ids = removed.values().copied().collect();
     let new_ids = added.values().copied().collect();
-    let empty = BTreeSet::new();
     for path in book.parts.names() {
         if book.parts.unchanged(out, path)
             || path == TYPES
             || (table && path == rel_path)
             || pictures.rels.contains(path)
+            || charts.contains(path)
             || removed.contains_key(path)
         {
             continue;
@@ -313,15 +323,24 @@ fn validate(book: &Opc<'_>, out: &Parts) -> Result<()> {
         let old = parse(book.xml(path)?)?;
         let new = parse(next.xml(path)?)?;
         let (old_embeds, new_embeds) = pictures.verified_embeds(path, book, &next, &old, &new)?;
+        let (deleted_charts, added_charts) = structured::changes(book, &next, path, &old, &new)?;
         if references(
             &old,
             book,
-            if path == book.main { &old_ids } else { &empty },
+            if path == book.main {
+                &old_ids
+            } else {
+                &deleted_charts
+            },
             &old_embeds,
         ) != references(
             &new,
             &next,
-            if path == book.main { &new_ids } else { &empty },
+            if path == book.main {
+                &new_ids
+            } else {
+                &added_charts
+            },
             &new_embeds,
         ) {
             return Err(Error::Unrepresentable);

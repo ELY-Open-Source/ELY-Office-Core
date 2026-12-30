@@ -143,7 +143,7 @@ fn level(style: Node<'_, '_>, depth: usize) -> Result<ListLevel> {
     })
 }
 
-pub(super) fn read(style: Node<'_, '_>) -> Result<Arc<[ListLevel]>> {
+pub(in crate::odf) fn read(style: Node<'_, '_>) -> Result<Arc<[ListLevel]>> {
     if matches!(
         style.attribute((TEXT, "consecutive-numbering")),
         Some("1" | "true")
@@ -213,7 +213,7 @@ fn marker(level: &ListLevel, depth: usize) -> Result<(&'static str, String)> {
     }
 }
 
-pub(in crate::odf::word) fn xml(levels: &[ListLevel]) -> Result<String> {
+pub(in crate::odf) fn xml(levels: &[ListLevel]) -> Result<String> {
     let mut xml = String::new();
     for (index, level) in levels.iter().enumerate() {
         let depth = index + 1;

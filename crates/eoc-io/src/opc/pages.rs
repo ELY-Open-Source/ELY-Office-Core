@@ -6,6 +6,12 @@ use super::{NS, Opc, TYPES, relationship};
 use crate::xml::{Edits, children, parse};
 use crate::{DocumentApp, Error, Parts, Result};
 
+mod author;
+pub(crate) mod guides;
+mod navigation;
+pub(crate) use author::{converted, write_properties};
+pub(crate) use navigation::{read_navigation, read_properties};
+
 const SLIDE: &str = "application/vnd.openxmlformats-officedocument.presentationml.slide+xml";
 const RELS: &str = "application/vnd.openxmlformats-package.relationships+xml";
 
@@ -26,6 +32,15 @@ fn pages<'a, 'i>(book: &Opc<'_>, root: Node<'a, 'i>) -> Result<Vec<Page<'a, 'i>>
     let mut paths = BTreeSet::new();
     let mut pages = Vec::new();
     for node in root.descendants().filter(Node::is_element) {
+        if node.tag_name().namespace() == Some(navigation::P14)
+            && (node.tag_name().name() == "sectionLst"
+                || node.tag_name().name() == "sldId"
+                    && node
+                        .ancestors()
+                        .any(|a| a.has_tag_name((navigation::P14, "sectionLst"))))
+        {
+            continue;
+        }
         if node.tag_name().name() == "sectionLst"
             || node.tag_name().name() == "sldId" && node.tag_name().namespace() != Some(p)
         {

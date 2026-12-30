@@ -1,7 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
-use perennial::{OrdMap, Vector};
+use perennial::{OrdMap, OrdSet, Vector};
+
+mod arrange;
+mod design;
+mod pages;
+mod structured;
+pub use arrange::*;
+pub use design::*;
+pub use pages::*;
 
 use crate::{ChangeSet, Model, ModelError, NEXT_ID, ObjectId, allocate};
 
@@ -79,10 +87,19 @@ impl SlideId {
 
 #[derive(Clone, Default)]
 pub(super) struct Deck {
+    origin: Option<SlideId>,
     order: Vector<SlideId>,
     cache: Arc<OnceLock<Box<[SlideId]>>>,
     settings: OrdMap<SlideId, SlideSettings>,
     timers: OrdMap<u64, SlideId>,
+    guides: OrdMap<SlideId, Arc<[SlideGuide]>>,
+    design: Arc<SlideDesign>,
+    page_designs: OrdMap<SlideId, Arc<PageDesign>>,
+    hidden: OrdSet<SlideId>,
+    size: Option<SlideSize>,
+    sections: Arc<[SlideSection]>,
+    shows: Arc<[CustomShow]>,
+    sources: OrdMap<SlideId, SlideId>,
 }
 
 impl Deck {
@@ -97,6 +114,14 @@ impl Deck {
     pub(super) fn same_content(&self, other: &Self) -> bool {
         (self.order.ptr_eq(&other.order) || self.order == other.order)
             && self.settings == other.settings
+            && self.guides == other.guides
+            && self.design == other.design
+            && self.page_designs == other.page_designs
+            && self.hidden == other.hidden
+            && self.size == other.size
+            && self.sections == other.sections
+            && self.shows == other.shows
+            && self.sources == other.sources
     }
 
     fn edit_order(&mut self) -> &mut Vector<SlideId> {
@@ -123,6 +148,8 @@ impl Deck {
                 return Err(ModelError::DuplicateTimer(*id));
             }
         }
+        self.append_properties(chunk)?;
+        self.origin = self.origin.or(chunk.origin);
         self.settings = self.settings.clone().union(chunk.settings.clone());
         self.timers = self.timers.clone().union(chunk.timers.clone());
         self.edit_order().append(chunk.order.clone());
@@ -137,9 +164,14 @@ impl Model {
         }
         self.check_document_input()?;
         let id = SlideId::fresh()?;
+        self.deck.origin.get_or_insert(id);
         self.deck.edit_order().push_back(id);
         self.deck.settings.insert(id, SlideSettings::default());
         Ok(id)
+    }
+
+    pub fn same_presentation(&self, other: &Self) -> bool {
+        self.deck.origin.is_some() && self.deck.origin == other.deck.origin
     }
 
     pub fn slides(&self) -> &[SlideId] {
@@ -248,6 +280,7 @@ impl Model {
             order.extend(members);
         }
         *next.edit_order() = order;
+        next.deck.sort_sections();
         self.publish_deck(next)
     }
 
@@ -258,6 +291,13 @@ impl Model {
             return Err(ModelError::LastSlide);
         }
         self.comments.check_slide_removal(id)?;
+        if let Some((&source, _)) = self
+            .objects
+            .iter()
+            .find(|(_, item)| item.slide != Some(id) && item.slide_link == Some(id))
+        {
+            return Err(ModelError::SlideInUse { target: id, source });
+        }
         let removed: BTreeSet<_> = self
             .order
             .iter()
@@ -271,6 +311,7 @@ impl Model {
         }
         let mut next = self.fork();
         next.deck.edit_order().remove(position);
+        next.deck.remove_properties(id, position);
         if let Some(issues) = next.issues.get_mut(&None) {
             issues.retain(|issue| issue.source_slide != Some(id));
             if issues.is_empty() {
@@ -309,6 +350,7 @@ impl ChangeSet {
                 .diff(&new.settings)
                 .map(super::changes::changed_key),
         );
+        self.slide_property_changes(before, after);
         if old.order.ptr_eq(&new.order) {
             return;
         }

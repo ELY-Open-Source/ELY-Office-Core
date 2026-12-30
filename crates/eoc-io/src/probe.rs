@@ -20,6 +20,8 @@ impl Input {
         match self {
             Self::Import(ImportFormat::Doc) => "doc",
             Self::Import(ImportFormat::Xls) => "xls",
+            Self::Import(ImportFormat::Ppt) => "ppt",
+            Self::Slideshow(_) => "ppsx",
             Self::Import(ImportFormat::Rtf) => "rtf",
             Self::Import(ImportFormat::Txt) => "txt",
             Self::Import(ImportFormat::Csv) => "csv",
@@ -108,7 +110,10 @@ pub(super) fn inspect<'a>(
                     book.input,
                     book.main.to_owned(),
                     book.content_type.clone(),
-                    book.has_macros || book.signed || book.write_protected,
+                    book.has_macros
+                        || book.signed
+                        || book.write_protected
+                        || matches!(book.input, Input::Slideshow(_)),
                     Some(book),
                 )
             }

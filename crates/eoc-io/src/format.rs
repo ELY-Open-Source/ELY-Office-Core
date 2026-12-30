@@ -138,6 +138,7 @@ impl FileFormat {
 pub enum ImportFormat {
     Doc,
     Xls,
+    Ppt,
     Rtf,
     Txt,
     Csv,
@@ -149,6 +150,7 @@ pub enum Input {
     Import(ImportFormat),
     Document(FileFormat),
     Template(FileFormat),
+    Slideshow(Conformance),
     MacroEnabled(DocumentApp),
 }
 
@@ -157,6 +159,7 @@ impl Input {
         match self {
             Self::Document(format) | Self::Template(format) => format.app(),
             Self::MacroEnabled(app) => app,
+            Self::Slideshow(_) | Self::Import(ImportFormat::Ppt) => DocumentApp::Show,
             Self::Import(ImportFormat::Xls | ImportFormat::Csv | ImportFormat::Tsv) => {
                 DocumentApp::Table
             }

@@ -18,7 +18,7 @@ use crate::{Conformance, Error, Parts, Result};
 type Mapping = BTreeMap<ThemeColor, ThemeColor>;
 type Palette = BTreeMap<ThemeColor, [u8; 3]>;
 
-const SLOTS: [ThemeColor; 12] = [
+pub(crate) const SLOTS: [ThemeColor; 12] = [
     Dark1,
     Light1,
     Dark2,
@@ -60,7 +60,7 @@ pub(super) fn color(value: &str) -> Option<ThemeColor> {
     }
 }
 
-fn drawing_name(slot: ThemeColor) -> &'static str {
+pub(crate) fn drawing_name(slot: ThemeColor) -> &'static str {
     match slot {
         Dark1 => "dk1",
         Light1 => "lt1",
@@ -106,14 +106,14 @@ fn child<'a, 'i>(parent: Node<'a, 'i>, ns: &str, local: &str) -> Result<Node<'a,
     one(parent, ns, local)?.ok_or(Error::InvalidPackage)
 }
 
-struct Scheme<'a, 'i> {
+pub(crate) struct Scheme<'a, 'i> {
     slots: BTreeMap<ThemeColor, Node<'a, 'i>>,
     latin: [Node<'a, 'i>; 2],
     class: Conformance,
 }
 
 impl<'a, 'i> Scheme<'a, 'i> {
-    fn parse(root: Node<'a, 'i>, class: Conformance) -> Result<Self> {
+    pub(crate) fn parse(root: Node<'a, 'i>, class: Conformance) -> Result<Self> {
         let a = class.drawing();
         if !root.has_tag_name((a, "theme")) {
             return Err(Error::InvalidPackage);
@@ -149,7 +149,7 @@ impl<'a, 'i> Scheme<'a, 'i> {
         })
     }
 
-    fn theme(&self, map: &Mapping) -> Result<Theme> {
+    pub(crate) fn theme(&self, map: &Mapping) -> Result<Theme> {
         let face = |node: Node<'_, '_>| {
             node.attribute("typeface")
                 .map(str::to_owned)
@@ -167,7 +167,7 @@ impl<'a, 'i> Scheme<'a, 'i> {
         })
     }
 
-    fn update(&self, map: &Mapping, old: &Theme, new: &Theme) -> Result<String> {
+    pub(crate) fn update(&self, map: &Mapping, old: &Theme, new: &Theme) -> Result<String> {
         let mut edits = Edits::default();
         for (node, before, after) in [
             (self.latin[0], &old.major, &new.major),

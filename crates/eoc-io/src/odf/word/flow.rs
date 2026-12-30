@@ -9,8 +9,8 @@ use crate::odf::{STYLE, slides::scaled_emu, text::FO};
 use crate::xml::Edits;
 use crate::{Error, Result};
 
-pub(super) mod levels;
-pub(super) mod lists;
+pub(in crate::odf) mod levels;
+pub(in crate::odf) mod lists;
 
 pub(super) fn twips(value: &str) -> Result<i64> {
     let emu = scaled_emu(value.trim_ascii(), 1).map_err(|e| match e {
@@ -143,7 +143,7 @@ fn tabs(props: Node<'_, '_>) -> Result<Vec<TabStop>> {
     Ok(stops)
 }
 
-pub(super) fn read(props: Node<'_, '_>) -> Result<ParagraphFlow> {
+pub(in crate::odf) fn read(props: Node<'_, '_>) -> Result<ParagraphFlow> {
     let attr = |key| props.attribute((FO, key));
     let (page, column) = match attr("break-before") {
         None => (None, None),
@@ -216,13 +216,13 @@ fn tab_xml(stops: &[TabStop]) -> Result<String> {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct Value {
+pub(in crate::odf) struct Value {
     attrs: BTreeMap<(&'static str, &'static str), String>,
     tabs: String,
 }
 
 impl Value {
-    pub(super) fn new(flow: &ParagraphFlow, alignment: Option<&str>) -> Result<Self> {
+    pub(in crate::odf) fn new(flow: &ParagraphFlow, alignment: Option<&str>) -> Result<Self> {
         if flow.suppress_numbering
             || flow.before_lines.is_some()
             || flow.after_lines.is_some()
@@ -303,7 +303,7 @@ impl Value {
         })
     }
 
-    pub(super) fn xml(&self) -> String {
+    pub(in crate::odf) fn xml(&self) -> String {
         let mut result =
             format!(r#"<style:paragraph-properties xmlns:style="{STYLE}" xmlns:fo="{FO}""#);
         for (&(ns, key), value) in &self.attrs {

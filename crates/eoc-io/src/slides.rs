@@ -10,11 +10,15 @@ use crate::opc::{Builder, Opc};
 use crate::xml::{self, Edits, escape, parse};
 use crate::{Conformance, Error, Parts, Result};
 
+mod art;
+mod design;
 pub(crate) mod order;
 mod pictures;
 #[cfg(test)]
 mod roundtrip;
 mod shapes;
+pub(crate) mod structured;
+pub(crate) use art::complete as ordered_objects;
 
 const MIN_OFFSET: i64 = -27_273_042_329_600;
 const MAX_EMU: u64 = 27_273_042_316_900;
@@ -54,6 +58,8 @@ pub(crate) fn theme(a: &str) -> String {
     )
 }
 
+pub(crate) const EMPTY_TREE: &str = r#"<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree>"#;
+
 pub(crate) fn blank(b: &mut Builder) -> Result<()> {
     let main = "ppt/presentation.xml";
     let slide = "ppt/slides/slide1.xml";
@@ -64,7 +70,7 @@ pub(crate) fn blank(b: &mut Builder) -> Result<()> {
     let p = class.presentation();
     let r = class.rel();
     let mode = class.as_str();
-    let tree = r#"<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree>"#;
+    let tree = EMPTY_TREE;
     b.main(
         main,
         format!(
@@ -292,7 +298,7 @@ fn text(body: Node<'_, '_>, a: &str) -> Result<String> {
     text_with_fonts(body, a, &mut Vec::new())
 }
 
-fn broken_link(book: &Opc<'_>, path: &str, link: Node<'_, '_>) -> Result<bool> {
+pub(crate) fn broken_link(book: &Opc<'_>, path: &str, link: Node<'_, '_>) -> Result<bool> {
     if link.attribute("invalidUrl").is_some_and(|s| !s.is_empty()) {
         return Ok(true);
     }
@@ -321,6 +327,7 @@ fn diagnose(
     model: &mut Model,
 ) -> Result<()> {
     let a = book.class.drawing();
+    let line = object.is_some() && art::line::read(shape, book.class)?.is_some();
     let mut report = |kind, node: Node<'_, '_>| {
         model.report(
             kind,
@@ -338,7 +345,11 @@ fn diagnose(
         .descendants()
         .filter(|n| n.is_element() && xml::selected(*n))
     {
-        if object.is_some() && node.has_tag_name((a, "custGeom")) {
+        if object.is_some()
+            && !line
+            && node.has_tag_name((a, "custGeom"))
+            && !shape.has_tag_name((book.class.presentation(), "grpSp"))
+        {
             report(DiagnosticKind::UnsupportedObject, node)?;
         }
         if node.tag_name().namespace() != Some(a) {
@@ -349,7 +360,7 @@ fn diagnose(
                 report(DiagnosticKind::BrokenLink, node)?;
             }
             "spLocks" | "grpSpLocks" | "picLocks" | "graphicFrameLocks" | "cxnSpLocks"
-                if ["noTextEdit", "noSelect", "noMove", "noResize"]
+                if ["noTextEdit", "noSelect"]
                     .iter()
                     .any(|&name| matches!(node.attribute(name), Some("1" | "true")))
                     || (node.has_tag_name((a, "picLocks"))
@@ -398,16 +409,20 @@ pub(crate) fn read(
         }
         model.begin_slide()?;
         let part: Arc<str> = Arc::from(path);
-        for shape in xml::children(slide).filter(Node::is_element) {
-            if shape.has_tag_name((p, "nvGrpSpPr"))
-                || shape.has_tag_name((p, "grpSpPr"))
-                || shape.has_tag_name((p, "extLst"))
-            {
+        let mut graphics = art::Read::default();
+        let mut checks = Vec::new();
+        let mut protected = Vec::new();
+        for shape in art::order(slide, p)? {
+            if shape.has_tag_name((p, "graphicFrame")) {
+                let id = structured::read(book, &part, shape, model, remaining)?;
+                graphics.record(shape, book.class, model, id)?;
+                checks.push((shape, id));
                 continue;
             }
             if shape.has_tag_name((p, "pic")) {
                 let id = pictures::read(book, &part, shape, model, remaining, &mut images)?;
-                diagnose(book, &part, shape, id, model)?;
+                graphics.record(shape, book.class, model, id)?;
+                checks.push((shape, id));
                 continue;
             }
             let body = if shape.has_tag_name((p, "sp")) {
@@ -416,7 +431,9 @@ pub(crate) fn read(
                 None
             };
             let Some(body) = body else {
-                diagnose(book, &part, shape, None, model)?;
+                let id = graphics.insert(shape, book.class, model, remaining)?;
+                graphics.record(shape, book.class, model, id)?;
+                checks.push((shape, id));
                 continue;
             };
             let (left_emu, top_emu, width_emu, height_emu) = match bounds(shape, book.class)? {
@@ -448,20 +465,40 @@ pub(crate) fn read(
             }
             match text_target(body, book.class.drawing()) {
                 Ok(_) => {}
-                Err(Error::Unrepresentable) => model.report(
-                    DiagnosticKind::UnsupportedObject,
-                    Location::Source {
-                        part: Arc::clone(&part),
-                        bytes: body.range(),
-                        object: Some(id),
-                    },
-                )?,
+                Err(Error::Unrepresentable) if design::editable(body, book.class)? => {}
+                Err(Error::Unrepresentable) => protected.push((id, body.range())),
                 Err(error) => return Err(error),
             }
-            diagnose(book, &part, shape, Some(id), model)?;
+            graphics.record(shape, book.class, model, Some(id))?;
+            checks.push((shape, Some(id)));
+        }
+        graphics.finish(model)?;
+        for (id, bytes) in protected {
+            model.report(
+                DiagnosticKind::UnsupportedObject,
+                Location::Source {
+                    part: Arc::clone(&part),
+                    bytes,
+                    object: Some(id),
+                },
+            )?;
+        }
+        for (shape, id) in checks {
+            diagnose(book, &part, shape, id, model)?;
         }
     }
+    design::read(book, model, range.start)?;
     Ok(total)
+}
+
+pub(crate) fn write_design(
+    book: &Opc<'_>,
+    out: &mut Parts,
+    before: &Model,
+    after: &Model,
+) -> Result<()> {
+    art::attributes::write(out, before, after)?;
+    design::write(book, out, before, after)
 }
 
 fn shape_xml(
@@ -547,7 +584,25 @@ fn text_target<'a, 'i>(
     Ok((paragraph, Some(target)))
 }
 
-fn update(body: Node<'_, '_>, a: &str, value: &str, edits: &mut Edits) -> Result<()> {
+fn update(
+    body: Node<'_, '_>,
+    class: Conformance,
+    after: &Model,
+    id: ObjectId,
+    value: &str,
+    edits: &mut Edits,
+) -> Result<()> {
+    let a = class.drawing();
+    if value.contains('\n') {
+        return design::replace_body(body, class, after, id, edits);
+    }
+    match update_run(body, a, value, edits) {
+        Err(Error::Unrepresentable) => design::replace_body(body, class, after, id, edits),
+        result => result,
+    }
+}
+
+fn update_run(body: Node<'_, '_>, a: &str, value: &str, edits: &mut Edits) -> Result<()> {
     let (paragraph, target) = text_target(body, a)?;
     let value = escape(value)?;
     if let Some(target) = target {
@@ -571,7 +626,10 @@ pub(crate) fn write(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Par
     if before.order().is_empty()
         && let [id] = after.order()
         && let [path] = paths.as_slice()
-        && !pictures::is_picture(after, *id)
+        && before.slides() == after.slides()
+        && matches!(after.object(*id)?, Object::Drawing(Drawing{shape:Shape::TextBox(value),..}) if !value.contains('\n'))
+        && after.box_design(*id)?.is_none()
+        && after.text_formats(*id)?.is_empty()
     {
         let original = book.xml(path)?;
         let xml = parse(original)?;
@@ -602,14 +660,20 @@ pub(crate) fn write(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Par
         let slide = tree(&xml, p, "sld")?;
         let mut ids = layers.entries(index)?;
         let target = layers.layers(index)?;
-        if ids.iter().any(|&id| pictures::is_picture(before, id))
-            || target
-                .iter()
-                .any(|layer| pictures::is_picture(after, layer.id))
+        if ids.iter().any(|&id| !simple_box(before, id))
+            || target.iter().any(|layer| {
+                !simple_box(after, layer.id)
+                    || layer.source.is_none()
+                    || layer.source.is_some_and(|i| {
+                        crate::textbox(before, ids[i]).map(|v| v.0)
+                            != crate::textbox(after, layer.id).map(|v| v.0)
+                    })
+            })
         {
             pictures::Page {
                 book,
                 path: &path,
+                source: None,
                 slide,
                 before,
                 after,
@@ -644,7 +708,7 @@ pub(crate) fn write(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Par
                     if text(body, a)? != item.old {
                         return Err(Error::Unrepresentable);
                     }
-                    update(body, a, item.value, patch)?;
+                    update(body, book.class, after, item.id, item.value, patch)?;
                 }
                 Ok(())
             })?;
@@ -674,6 +738,119 @@ pub(crate) fn write(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Par
         }
     }
     Ok(())
+}
+
+fn simple_box(model: &Model, id: ObjectId) -> bool {
+    matches!(
+        model.object(id),
+        Ok(Object::Drawing(Drawing {
+            shape: Shape::TextBox(_),
+            ..
+        }))
+    )
+}
+
+fn new_box(class: Conformance, model: &Model, id: ObjectId, number: u32) -> Result<String> {
+    let (position, value) = textbox(model, id)?;
+    let xml = shape_xml(class, position, value, number, number as usize)?;
+    if !value.contains('\n')
+        && model.box_design(id)?.is_none()
+        && model.text_formats(id)?.is_empty()
+    {
+        return Ok(xml);
+    }
+    let doc = parse(&xml)?;
+    let mut edits = Edits::default();
+    let body = required(doc.root_element(), class.presentation(), "txBody")?;
+    edits.replace(body.range(), design::body(class, model, id)?);
+    edits.apply(&xml)
+}
+
+fn place(
+    shape: Node<'_, '_>,
+    class: Conformance,
+    position: Bounds,
+    edits: &mut Edits,
+) -> Result<()> {
+    if !valid_bounds(position) {
+        return Err(Error::Unrepresentable);
+    }
+    let a = class.drawing();
+    let props = required(shape, class.presentation(), "spPr")?;
+    let (x, y, cx, cy) = position;
+    if let Some(transform) = child(props, a, "xfrm")? {
+        let off = required(transform, a, "off")?;
+        let ext = required(transform, a, "ext")?;
+        for (node, key, value) in [
+            (off, "x", x),
+            (off, "y", y),
+            (ext, "cx", cx as i64),
+            (ext, "cy", cy as i64),
+        ] {
+            if node
+                .attribute(key)
+                .is_none_or(|v| v.parse::<i64>() != Ok(value))
+            {
+                crate::opc::picture::set_attribute(node, key, &value.to_string(), edits)?;
+            }
+        }
+    } else {
+        let content = format!(
+            r#"<a:xfrm xmlns:a="{a}"><a:off x="{x}" y="{y}"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm>"#
+        );
+        if let Some(first) = props.children().find(Node::is_element) {
+            let start = first.range().start;
+            edits.replace(start..start, content);
+        } else {
+            edits.append(props, content)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn write_added(
+    book: &Opc<'_>,
+    out: &mut Parts,
+    before: &Model,
+    after: &Model,
+    origin: Option<(eoc_model::SlideId, &str)>,
+    page: eoc_model::SlideId,
+    path: &str,
+) -> Result<()> {
+    let mut old = Vec::new();
+    let from = if let Some((source, path)) = origin {
+        let pages = before.page_objects()?;
+        old = order::roots(before, pages.get(&source).ok_or(Error::InvalidSlideIndex)?)?;
+        Some(path)
+    } else {
+        None
+    };
+    let positions: BTreeMap<_, _> = old.iter().copied().zip(0..).collect();
+    let pages = after.page_objects()?;
+    let current = order::roots(after, pages.get(&page).ok_or(Error::InvalidSlideIndex)?)?;
+    let mut known = BTreeSet::new();
+    let mut target = Vec::new();
+    for id in current {
+        let root = after.copy_source(id).unwrap_or(id);
+        let source = positions.get(&root).copied();
+        let copy = source.is_some() && !known.insert(root);
+        target.push(order::Layer { id, source, copy });
+    }
+    let source = out.text(path)?.to_owned();
+    let xml = parse(&source)?;
+    let slide = tree(&xml, book.class.presentation(), "sld")?;
+    let mut remaining = crate::MAX_EXPANDED_BYTES;
+    pictures::Page {
+        book,
+        path,
+        slide,
+        source: from,
+        before,
+        after,
+        ids: &old,
+        target: &target,
+    }
+    .write(out, &mut remaining)
 }
 
 #[cfg(test)]
@@ -726,7 +903,7 @@ mod tests {
         );
         let doc = parse(&input)?;
         let mut edits = Edits::default();
-        update(doc.root_element(), a, "修订后往返校验文本<&", &mut edits)?;
+        update_run(doc.root_element(), a, "修订后往返校验文本<&", &mut edits)?;
         let output = edits.apply(&input)?;
         assert_eq!(
             output,
@@ -746,7 +923,7 @@ mod tests {
             let input = format!(r#"<txBody xmlns="{a}"><bodyPr/>{paragraph}</txBody>"#);
             let doc = parse(&input)?;
             let mut edits = Edits::default();
-            update(doc.root_element(), a, "初版往返校验文本", &mut edits)?;
+            update_run(doc.root_element(), a, "初版往返校验文本", &mut edits)?;
             let output = edits.apply(&input)?;
             let reopened = parse(&output)?;
             let body = reopened.root_element();
@@ -759,7 +936,8 @@ mod tests {
     }
 
     #[test]
-    fn multiple_runs_are_preserved_before_the_caller_edits_the_text_box() -> Result<()> {
+    fn multiple_runs_with_a_field_are_preserved_before_the_caller_edits_the_text_box() -> Result<()>
+    {
         for class in [Conformance::Strict, Conformance::Transitional] {
             let mut parts = crate::opc::blank(crate::DocumentApp::Show, class)?;
             let path = paths(&Opc::open(&parts)?)?.remove(0);
@@ -775,7 +953,7 @@ mod tests {
             )?;
             let source = edits
                 .apply(slide)?
-                .replace("</a:p>", "<a:r><a:t>2</a:t></a:r></a:p>");
+                .replace("</a:p>", r#"<a:r><a:t>2</a:t></a:r><a:fld id="{0B5A183F-BEEA-4F16-B15B-D86FFF4BD345}" type="slidenum"/></a:p>"#);
             parts.set(&path, source.clone())?;
             let (package, document) = crate::Package::open(&parts.encode()?)?;
             let snapshot = document.snapshot()?;
@@ -824,7 +1002,7 @@ mod tests {
             let mut edits = Edits::default();
             assert_eq!(text(doc.root_element(), a)?, expected);
             assert_eq!(
-                update(doc.root_element(), a, "修订后往返校验文本", &mut edits),
+                update_run(doc.root_element(), a, "修订后往返校验文本", &mut edits),
                 Err(Error::Unrepresentable)
             );
             assert_eq!(edits.apply(&input)?, input);

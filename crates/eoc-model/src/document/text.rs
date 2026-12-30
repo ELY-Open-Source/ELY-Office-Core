@@ -377,6 +377,7 @@ impl Transaction<'_> {
         }
         if let Some(old) = diagnostics::text(&entry.object) {
             crate::formatting::rebase(&mut entry.formats, edits, old);
+            crate::slide::rebase_box(&mut entry.box_design, edits, old);
         }
         entry.properties = properties;
         entry.revisions = revisions;

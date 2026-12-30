@@ -8,6 +8,10 @@ use eoc_text::{Baseline, Fonts, LayoutError, LineBox, Paragraph, StyledRange, Te
 use tiny_skia::{FillRule, PathBuilder, Pixmap, Transform};
 use ttf_parser::{Face, GlyphId, OutlineBuilder, Tag};
 
+mod slide;
+pub(super) use slide::paint as paint_slide;
+pub use slide::{SlideTextLine, layout_slide_text};
+
 pub fn text_style(base: &TextStyle, format: &eoc_model::Format) -> TextStyle {
     let mut style = base.clone();
     if let Some(family) = &format.font_family {
@@ -101,6 +105,7 @@ fn highlights(
     line: &eoc_text::LineBox,
     value: &str,
     formats: &[TextFormat],
+    transform: Transform,
 ) -> Result<()> {
     let y = (line.offset as f64 * scale.y) as f32;
     let h = (line.thickness as f64 * scale.y) as f32;
@@ -141,7 +146,7 @@ fn highlights(
                 .ok_or(RenderError::InvalidGeometry)?;
             let mut fill = color([r, g, b, 255]);
             fill.anti_alias = false;
-            canvas.fill_rect(rect, &fill, Transform::identity(), None);
+            canvas.fill_rect(rect, &fill, transform, None);
         }
     }
     Ok(())
@@ -175,7 +180,7 @@ pub(super) fn draw(
             break;
         }
         if highlighted {
-            highlights(canvas, scale, &line, value, &formats)?;
+            highlights(canvas, scale, &line, value, &formats, Transform::identity())?;
         }
         let baseline = (line.offset as f64 + line.thickness as f64 * 0.8) * scale.y;
         draw_line(

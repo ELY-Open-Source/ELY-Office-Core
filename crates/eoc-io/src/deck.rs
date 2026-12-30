@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use eoc_model::{Model, SlideSettings};
+use eoc_model::{Model, ObjectId, SlideId, SlideNavigation, SlideSettings};
 
 use crate::{DocumentApp, Error, Package, Parts, Result, keep, odf, opc};
 
@@ -22,7 +22,82 @@ pub(super) fn bind(
     Ok(())
 }
 
+fn page_list(model: &Model, pages: &mut Vec<(SlideId, Vec<ObjectId>)>) -> Result<()> {
+    let mut groups = model.page_objects()?;
+    for &id in model.slides() {
+        let ids = groups.remove(&id).ok_or(Error::InvalidSlideIndex)?;
+        pages.push((
+            id,
+            crate::slides::ordered_objects(model, crate::slides::order::roots(model, &ids)?)?,
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn navigation(
+    parts: &Parts,
+    previous: Option<&Model>,
+    batch: &Model,
+) -> Result<SlideNavigation> {
+    let mut pages = Vec::new();
+    if let Some(old) = previous {
+        page_list(old, &mut pages)?;
+    }
+    page_list(batch, &mut pages)?;
+    if parts.contains(odf::MIME) {
+        odf::pages::read_navigation(parts, &pages)
+    } else {
+        opc::pages::read_navigation(parts, &pages)
+    }
+}
+
+pub(super) fn properties(
+    parts: &Parts,
+    model: &mut Model,
+    start: usize,
+    total: usize,
+) -> Result<()> {
+    if model.slides().is_empty() {
+        return Ok(());
+    }
+    if parts.contains(odf::MIME) {
+        odf::pages::read_properties(parts, model, start, total)
+    } else {
+        opc::pages::read_properties(parts, model, start, total)
+    }
+}
+
 impl Package {
+    pub fn edit_slideshow(&self) -> Result<(Self, eoc_model::Document)> {
+        let crate::Input::Slideshow(class) = self.input else {
+            return Err(Error::Unsupported);
+        };
+        if self.loader.is_some() {
+            return Err(Error::Incomplete);
+        }
+        self.check_show_comment()?;
+        let book = opc::Opc::open(&self.parts)?;
+        if book.has_macros || book.signed || book.write_protected {
+            return Err(Error::ReadOnly);
+        }
+        let format = crate::FileFormat::Pptx(class);
+        if self.protection.as_ref().is_some_and(|p| !p.allows(format)) {
+            return Err(Error::ProtectionRequired);
+        }
+        let mut out = self.parts.clone();
+        book.declare_document(&mut out)?;
+        let (mut copy, document) = Self::decode(out, None, None)?;
+        if copy.input != crate::Input::Document(format) || document.is_read_only() {
+            return Err(Error::Unrepresentable);
+        }
+        copy.protection = self.protection.clone();
+        eprintln!(
+            "stage=slideshow_edit class={class:?} pages={}",
+            copy.body.total
+        );
+        Ok((copy, document))
+    }
+
     pub fn check_show_comment(&self) -> Result<()> {
         if self.input.app() != DocumentApp::Show {
             return Err(Error::Unsupported);
@@ -35,19 +110,13 @@ impl Package {
             return Ok(());
         }
         let before = self.base.model();
-        let changed_order = before.slides() != after.slides();
-        if changed_order {
-            let indices: BTreeMap<_, _> = before.slides().iter().copied().zip(0..).collect();
-            let positions = after
-                .slides()
-                .iter()
-                .map(|id| indices.get(id).copied().ok_or(Error::InvalidSlideIndex))
-                .collect::<Result<Vec<_>>>()?;
-            if self.parts.contains(odf::MIME) {
-                odf::pages::reorder(out, &positions)?;
-            } else {
-                opc::pages::reorder(out, &positions)?;
-            }
+        if self.parts.contains(odf::MIME) {
+            odf::pages::write_properties(&self.parts, out, before, after)?;
+            odf::slides::design::write(&self.parts, out, before, after)?;
+        } else {
+            opc::pages::write_properties(&self.parts, out, before, after)?;
+            crate::slides::write_design(&opc::Opc::open(&self.parts)?, out, before, after)?;
+            opc::pages::guides::write(out, before, after)?;
         }
         self.write_show_comment(after, out)
     }
@@ -60,7 +129,7 @@ impl Package {
         let mut changed = changed_order && !foreign;
         for &id in after.slides() {
             let current = after.slide_settings(id)?;
-            if current != before.slide_settings(id)? {
+            if !changed_order && current != before.slide_settings(id)? {
                 changed = true;
             }
             if foreign && (current.score.is_some() || current.timer.is_some()) {

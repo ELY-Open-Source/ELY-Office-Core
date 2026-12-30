@@ -1,73 +1,39 @@
-use eoc_model::{Model, Object};
+use eoc_model::Model;
 
-use super::{CONTENT, blank, cm, text};
-use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, OdfVersion, Parts, Result, odf, textbox, xml};
+use super::{CONTENT, blank};
+use crate::{DocumentApp, Error, OdfVersion, Parts, Result, odf};
 
 pub(crate) fn build(model: &Model, version: OdfVersion) -> Result<Parts> {
-    let mut parts = odf::blank(DocumentApp::Show, version)?;
-    let (head, tail) = parts
+    crate::conversion::presentation::pages(model)?;
+    let mut template = odf::blank(DocumentApp::Show, version)?;
+    let (head, tail) = template
         .text(CONTENT)?
         .split_once(blank())
         .ok_or(Error::InvalidPackage)?;
-    let mut remaining = parts
-        .entries()
-        .filter(|part| part.name != CONTENT)
-        .try_fold(MAX_EXPANDED_BYTES, |left, part| {
-            left.checked_sub(part.size).ok_or(Error::Limit)
-        })?;
-    let mut content = String::new();
-    let mut append = |fragment: &str| -> Result<()> {
-        remaining = remaining.checked_sub(fragment.len()).ok_or(Error::Limit)?;
-        content
-            .try_reserve(fragment.len())
-            .map_err(|_| Error::Limit)?;
-        content.push_str(fragment);
-        Ok(())
-    };
-    append(head)?;
-    let mut decoded = MAX_EXPANDED_BYTES;
-    let mut objects = model.order().iter().copied().enumerate().peekable();
-    for (page, &slide) in model.slides().iter().enumerate() {
-        append(&format!(
-            r#"<draw:page draw:name="Slide {}" draw:master-page-name="Default">"#,
-            page + 1
-        ))?;
-        while let Some(&(index, id)) = objects.peek()
-            && model.slide_of(id)? == Some(slide)
-        {
-            let ((x, y, width, height), value) = textbox(model, id)?;
-            decoded = decoded
-                .checked_sub(size_of::<Object>())
-                .and_then(|left| left.checked_sub(value.len()))
-                .ok_or(Error::Limit)?;
-            append(&format!(
-                r#"<draw:frame draw:name="TextBox {}" svg:x="{}" svg:y="{}" svg:width="{}" svg:height="{}"><draw:text-box><text:p>"#,
-                index + 1,
-                cm(x.into()),
-                cm(y.into()),
-                cm(width.into()),
-                cm(height.into())
-            ))?;
-            append(&text::content(value, false)?)?;
-            append("</text:p></draw:text-box></draw:frame>")?;
-            objects.next();
-        }
-        append("</draw:page>")?;
+    if model.slides().is_empty() {
+        template.set(CONTENT, format!("{head}{tail}"))?;
+        return Ok(template);
     }
-    if objects.next().is_some() {
-        return Err(Error::Unrepresentable);
+    // Reserve the template's master but leave the first generated page name available.
+    let placeholder = blank().replace(r#" draw:name="Slide 1""#, "");
+    template.set(CONTENT, format!("{head}{placeholder}{tail}"))?;
+    let mut before = Model::default();
+    before.begin_slide()?;
+    let mut out = template.clone();
+    odf::pages::write_properties(&template, &mut out, &before, model)
+        .inspect_err(|code| eprintln!("stage=odp_convert_pages code={code:?}"))?;
+    if crate::conversion::presentation::styled(model)? {
+        super::design::write(&template, &mut out, &before, model)
+            .inspect_err(|code| eprintln!("stage=odp_convert_design code={code:?}"))?;
     }
-    append(tail)?;
-    xml::parse(&content)?;
-    parts.set(CONTENT, content)?;
-    Ok(parts)
+    Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{Conformance, FileFormat, Input, Package};
-    use eoc_model::{Capability, Drawing, Shape};
+    use eoc_model::{Capability, Drawing, Object, Shape};
 
     fn drawing(x: i64, shape: Shape) -> Object {
         Object::Drawing(Drawing {
@@ -163,13 +129,20 @@ mod tests {
             Err(Error::Unrepresentable)
         ));
         model.move_to(id, 1)?;
-        for shape in [Shape::Rectangle, Shape::TextBox("\r".into())] {
-            model.replace(id, drawing(2, shape))?;
-            assert!(matches!(
-                build(&model, OdfVersion::V1_3),
-                Err(Error::Unrepresentable)
-            ));
-        }
+        model.replace(id, drawing(2, Shape::Rectangle))?;
+        let saved = Package::open(&build(&model, OdfVersion::V1_3)?.encode()?)?
+            .1
+            .snapshot()?;
+        assert_eq!(saved.model().order().len(), 2);
+        assert_eq!(
+            saved.model().object(saved.model().order()[1])?,
+            model.object(id)?
+        );
+        model.replace(id, drawing(2, Shape::TextBox("\r".into())))?;
+        assert!(matches!(
+            build(&model, OdfVersion::V1_3),
+            Err(Error::Unrepresentable)
+        ));
         Ok(())
     }
 }

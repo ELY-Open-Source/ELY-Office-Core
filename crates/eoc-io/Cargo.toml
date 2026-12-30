@@ -12,6 +12,7 @@ eoc-model = { path = "../eoc-model" }
 eoc-table = { path = "../eoc-table" }
 cfb.workspace = true
 encoding_rs.workspace = true
+flate2.workspace = true
 msoffice-crypto.workspace = true
 odf-crypto.workspace = true
 quick-xml.workspace = true

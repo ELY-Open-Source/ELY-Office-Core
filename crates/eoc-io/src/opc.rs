@@ -1,4 +1,4 @@
-mod attach;
+pub(crate) mod attach;
 pub(crate) mod chain;
 mod table;
 pub(crate) use table::{attach_sheet_table, remove_sheet_table, unlink as unlink_part};
@@ -54,6 +54,10 @@ fn main_type(app: DocumentApp) -> &'static str {
 }
 
 fn identify(content: &str, class: Conformance) -> Result<Input> {
+    if content == "application/vnd.openxmlformats-officedocument.presentationml.slideshow.main+xml"
+    {
+        return Ok(Input::Slideshow(class));
+    }
     for (app, native, template, macros) in CONTENT_TYPES {
         if content == native {
             return Ok(Input::Document(app.ooxml(class)));
@@ -177,7 +181,7 @@ pub(crate) fn declaration<'a, 's>(root: Node<'a, 's>, main: &str) -> Result<Node
 pub(crate) struct Opc<'a> {
     pub(crate) class: Conformance,
     pub(crate) main: &'a str,
-    parts: &'a Parts,
+    pub(crate) parts: &'a Parts,
     pub(crate) links: Relations,
     pub(super) input: Input,
     pub(super) has_macros: bool,
@@ -404,23 +408,27 @@ impl<'a> Opc<'a> {
         }
     }
 
+    pub(super) fn declare_document(&self, out: &mut Parts) -> Result<()> {
+        let text = self.parts.text(TYPES)?;
+        let tree = parse(text)?;
+        let root = tree.root_element();
+        let node = declaration(root, self.main)?;
+        let mut edits = Edits::default();
+        let kind = main_type(self.input.app());
+        if node.has_tag_name((NS, "Override")) {
+            let attr = node
+                .attribute_node("ContentType")
+                .ok_or(Error::InvalidPackage)?;
+            edits.replace(attr.range_value(), kind.into());
+        } else {
+            edits.append(root, override_xml(self.main, kind)?)?;
+        }
+        out.set(TYPES, edits.apply(text)?)
+    }
+
     pub(super) fn write(&self, before: &Model, after: &Model, out: &mut Parts) -> Result<()> {
-        if let Input::Template(format) = self.input {
-            let text = self.parts.text(TYPES)?;
-            let tree = parse(text)?;
-            let root = tree.root_element();
-            let node = declaration(root, self.main)?;
-            let mut edits = Edits::default();
-            let kind = main_type(format.app());
-            if node.has_tag_name((NS, "Override")) {
-                let attr = node
-                    .attribute_node("ContentType")
-                    .ok_or(Error::InvalidPackage)?;
-                edits.replace(attr.range_value(), kind.into());
-            } else {
-                edits.append(root, override_xml(self.main, kind)?)?;
-            }
-            out.set(TYPES, edits.apply(text)?)?;
+        if matches!(self.input, Input::Template(_)) {
+            self.declare_document(out)?;
         }
         match self.input.app() {
             DocumentApp::Doc => word::write(self, before, after, out),
@@ -437,6 +445,17 @@ impl<'a> Opc<'a> {
         let mut verify_assets = structural;
         if !structural && self.input.app() != DocumentApp::Table {
             for &id in after.order() {
+                if self.input.app() == DocumentApp::Show
+                    && matches!(
+                        after.object(id)?,
+                        eoc_model::Object::Table(_) | eoc_model::Object::Chart(_)
+                    )
+                    && (before.object(id)? != after.object(id)?
+                        || before.slide_frame(id)? != after.slide_frame(id)?)
+                {
+                    verify_assets = true;
+                    break;
+                }
                 if let eoc_model::Object::Drawing(eoc_model::Drawing {
                     shape: eoc_model::Shape::Picture(_),
                     ..
@@ -480,7 +499,29 @@ impl<'a> Opc<'a> {
                     && !name.ends_with(".rels")
             })
             .collect();
+        let packages = if self.input.app() == DocumentApp::Show && !changed.is_empty() {
+            let mut targets = std::collections::BTreeSet::new();
+            for (from, links) in &self.links {
+                for edge in links
+                    .values()
+                    .filter(|edge| !edge.external && edge.matches(self.class, "package"))
+                {
+                    targets.insert(relationship::resolve(from, &edge.target)?);
+                }
+            }
+            targets
+        } else {
+            Default::default()
+        };
         for name in changed {
+            if packages.contains(name) {
+                let types = parse(self.parts.text(TYPES)?)?;
+                if declaration(types.root_element(), name)?.attribute("ContentType")
+                    == Some(crate::chart::BOOK)
+                {
+                    continue;
+                }
+            }
             let original = self.parts.text(name)?;
             let updated = out.text(name)?;
             if (original.contains("AlternateContent") || updated.contains("AlternateContent"))

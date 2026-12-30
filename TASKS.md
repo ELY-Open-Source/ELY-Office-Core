@@ -592,7 +592,14 @@
 
 ## 8. 演示文稿内核
 
-- [ ] 08.01 [L302–312](PRD.md#L302-L312) S01–S05 实现页面、母版、文字、对象和可编辑结构。验证稳定页 ID、嵌入工作簿和原件保留。实现 PPT、POTX、OTP、PPSX 导入。复验 04.06、05.03、05.06。
+- [x] 08.01 [L302–312](PRD.md#L302-L312) S01–S05 实现页面、母版、文字、对象和可编辑结构。验证稳定页 ID、嵌入工作簿和原件保留。实现 PPT、POTX、OTP、PPSX 导入。复验 04.06、05.03、05.06。
+  - [页面模型](crates/eoc-model/src/slide/pages.rs)按稳定页 ID 插入、隐藏、复制、移动和删除。页面复制重映射内部对象、组、连接线、图表数据源、批注、自链接、计时器。独立对象和副本各自保存。按 ID 维护分节起点、重复页自定义顺序和超链接。覆盖整稿及分批打开、旧快照、撤销、重做、重开。尺寸使用 EMU，宽高确定方向。
+  - [母版与版式](crates/eoc-model/src/slide/design.rs)逐属性合并主题、色板、母版、版式、占位符与页面覆盖，保留局部直接格式。按段落处理列表、缩进、制表位、分栏、旋转、边距、垂直对齐、自动缩小、适配形状及溢出。[文字绘制](crates/eoc-render/src/graphic/text/slide.rs)复用字形、编号和制表位。组合内连接点按投影绘制。08.04 复验备注、讲义和尺寸适配。
+  - [对象编辑](crates/eoc-model/src/slide/arrange.rs)覆盖多选、位置与尺寸锁、层序、分组、拆组、对齐、匹配尺寸、分布、旋转、裁剪、连接线、吸附和参考线。[辅助技术](crates/eoc/tests/slide_access.rs)按真实层序返回标题、名称、替代文字、组内隐藏与锁定、聚焦、成员投影边界及可见表格。图表隐藏底表不进入读序。首轮实测发现 ODP 复制将未引用组名 R1 改成 eoc4。现仅重绑页名、锚点和引用名，保留未引用的显示名。
+  - [原生结构](crates/eoc-io/src/slides/structured.rs)与 [ODP](crates/eoc-io/src/odf/slides/structured.rs) 共用表格、图表、嵌入数据源和图框。修改表格与系列后验证实际部件、显示缓存与重开数据。复杂图示不降为可编辑预览图片。两次修改相邻表格后，核对原始关系、图示与替代图字节。
+  - [二进制 PPT](crates/eoc-io/src/legacy/ppt.rs)沿当前编辑记录和持久对象目录读页、对象、文字、图像和几何。复用 CFB，压缩对象使用已有 flate2 的 zlib-rs 后端。导入另存及跨格式转换先列差异。验证 POTX、OTP 无目标新稿，PPSX 只读放映用 `edit_slideshow` 生成无路径 PPTX，原稿保持只读。独立宿主 `sdk.show_structure` 覆盖两种 PPTX 和四种 ODP，复验 04.06、05.03、05.06 的演示调用。
+  - 依据 [MS-PPTX 页面参考线](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-pptx/8337099d-6e28-412e-a45d-4c9710931d70)、[扩展参考线](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-pptx/9ca7eff3-ea78-4547-9aaf-c18ca5e8319a)、[ECMA-376](https://ecma-international.org/publications-and-standards/standards/ecma-376/) 和 [ODF 1.4 第 3 部分](https://docs.oasis-open.org/office/OpenDocument/v1.4/os/part3-schema/OpenDocument-v1.4-os-part3-schema.html)。PPTX 保留参考线编号和颜色，按每英寸 576 单位换算。ODP 的 `SnapLinesDrawing` 按百分之一毫米换算，参考 [Apache OpenOffice](https://github.com/apache/openoffice/blob/trunk/main/sd/source/ui/view/frmview.cxx#L413-L442) 及 [Calligra](https://github.com/KDE/calligra/blob/master/libs/flake/KoGuidesData.cpp#L142-L179)。ODP 未找到原生章节定义。对章节、冲突的共享参考线、不能无损表达的透明度或变换、未知依赖明确拒写。08.03 继续处理备注和批注，08.05 复验跨稿及复合变换。
+  - 实测代码树 `8a198ce6`。Windows x64 和 Linux x64、ARM64 运行 Rust 1.100.1。162 个测试程序，Windows 2,612 项、Linux 各 2,611 项。独立宿主 Windows 49 项、Linux 各 48 项，发行进程 Windows 三轮各 45 项、Linux 各 44 项。三端格式、Clippy、发行导入检查、175 项 Python 测试通过。回放 521 项中 59 通过、462 未接入。内核 61 项、含桌面 109 项未验证。审查后置。
 - [ ] 08.02 [L313–315](PRD.md#L313-L315) S06–S08 实现动画、切换、媒体编辑与预览。验证参数、撤销和未知效果保留。
 - [ ] 08.03 [L316–320](PRD.md#L316-L320) S09–S12 实现放映控制、审阅、双屏、范围输出和预检。验证对象定位与私密信息隔离。09.08、09.09 复验 S11 全量与范围输出。
 - [ ] 08.04 [L321–326](PRD.md#L321-L326) 解析尺寸、多母版、版式与占位符继承。验证局部覆盖、三种文字适配和重复保存。

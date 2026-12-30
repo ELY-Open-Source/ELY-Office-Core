@@ -585,7 +585,11 @@ pub(super) fn write(
             written = word::write(body, before, after, &mut edits, parts, out)?;
         }
         DocumentApp::Table => sheet::write(body, before, after, &mut edits, parts)?,
-        DocumentApp::Show if picture::present(before)? || picture::present(after)? => {
+        DocumentApp::Show
+            if picture::present(before)?
+                || picture::present(after)?
+                || slides::objects::needed(body, before, after)? =>
+        {
             let root = tree.root_element();
             let version = root
                 .attribute((OFFICE, "version"))

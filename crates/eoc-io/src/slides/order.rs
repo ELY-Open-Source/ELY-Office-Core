@@ -19,6 +19,9 @@ pub(crate) fn by_source<'a>(
     if after.slides().is_empty() {
         return Err(Error::Unrepresentable);
     }
+    if !before.slides().is_empty() && !before.same_presentation(after) {
+        return Err(Error::InvalidSlideIndex);
+    }
     let mut grouped = BTreeMap::new();
     for (index, &id) in after.slides().iter().enumerate() {
         grouped.insert(id, (index, Vec::new()));
@@ -42,10 +45,36 @@ pub(crate) fn by_source<'a>(
             removed.insert(index);
         }
     }
-    if !grouped.is_empty() {
-        return Err(Error::InvalidSlideIndex);
-    }
     Ok((std::borrow::Cow::Owned(ordered), removed))
+}
+
+pub(crate) fn visible(model: &Model, ids: &[ObjectId]) -> Result<Vec<ObjectId>> {
+    let mut layers = Vec::with_capacity(ids.len());
+    for &id in ids {
+        match model.object(id)? {
+            Object::Table(_) | Object::Chart(_) if model.slide_frame(id)?.is_none() => {}
+            _ => layers.push(id),
+        }
+    }
+    Ok(layers)
+}
+
+pub(crate) fn roots(model: &Model, ids: &[ObjectId]) -> Result<Vec<ObjectId>> {
+    let mut children = BTreeSet::new();
+    let mut layers = visible(model, ids)?;
+    for &id in &layers {
+        if let Object::Drawing(drawing) = model.object(id)?
+            && let Shape::Group(members) = &drawing.shape
+        {
+            for &member in members {
+                if !children.insert(member) {
+                    return Err(Error::Unrepresentable);
+                }
+            }
+        }
+    }
+    layers.retain(|id| !children.contains(id));
+    Ok(layers)
 }
 
 pub(crate) struct Layer {
@@ -66,31 +95,17 @@ impl Layers {
         let mut original = Vec::with_capacity(old.len());
         let mut current = Vec::with_capacity(old.len());
         for page in before.slides() {
-            let ids = old.remove(page).ok_or(Error::InvalidSlideIndex)?;
+            let ids = roots(before, &old.remove(page).ok_or(Error::InvalidSlideIndex)?)?;
             let positions: BTreeMap<_, _> = ids.iter().copied().zip(0..).collect();
             let mut layers = Vec::new();
-            for id in new.remove(page).into_iter().flatten() {
+            for id in roots(after, &new.remove(page).unwrap_or_default())? {
                 let origin = after.copy_source(id).unwrap_or(id);
                 let source = positions.get(&origin).copied();
-                let Object::Drawing(drawing) = after.object(id)? else {
-                    return Err(Error::Unrepresentable);
-                };
-                if after.object_style(id)?.is_some() {
-                    return Err(Error::Unrepresentable);
-                }
-                if source.is_some() {
-                    let Object::Drawing(was) = before.object(origin)? else {
-                        return Err(Error::Unrepresentable);
-                    };
-                    if !matches!(
-                        (&was.shape, &drawing.shape),
-                        (Shape::TextBox(_), Shape::TextBox(_))
-                            | (Shape::Picture(_), Shape::Picture(_))
-                    ) {
-                        return Err(Error::Unrepresentable);
-                    }
-                } else if !matches!(&drawing.shape, Shape::Picture(_) | Shape::TextBox(_))
-                    || before.object(origin).is_ok()
+                if after.object_style(id)?.is_some()
+                    || !matches!(
+                        after.object(id)?,
+                        Object::Drawing(_) | Object::Chart(_) | Object::Table(_)
+                    )
                 {
                     return Err(Error::Unrepresentable);
                 }
@@ -102,9 +117,6 @@ impl Layers {
             }
             original.push(ids);
             current.push(layers);
-        }
-        if !new.is_empty() {
-            return Err(Error::InvalidSlideIndex);
         }
         Ok(Self { original, current })
     }
@@ -125,6 +137,7 @@ impl Layers {
 }
 
 pub(crate) struct Placement<'a> {
+    pub id: ObjectId,
     pub source: usize,
     pub copy: bool,
     pub old: &'a str,
@@ -166,6 +179,7 @@ pub(crate) fn page<'a>(
         }
         structural |= copy || entries.len() != source;
         entries.push(Placement {
+            id,
             source,
             copy,
             old,

@@ -2,6 +2,7 @@ mod cells;
 pub(crate) use cells::same_formula;
 mod inspect;
 mod pivots;
+pub(crate) mod presentation;
 mod settings;
 pub(crate) use settings::{defer_xlsx, write_settings};
 pub(crate) mod sheets;
@@ -169,7 +170,13 @@ impl Package {
                 settings::stale_members(snapshot, &mut stale)?;
             }
         }
-        let materialized = if self.has_external_updates(snapshot)?
+        let materialized = if self.input == Input::Import(crate::ImportFormat::Ppt) {
+            presentation::imported(
+                snapshot,
+                matches!(target, FileFormat::Odp(_)),
+                &mut differences,
+            )?
+        } else if self.has_external_updates(snapshot)?
             || snapshot.calculated_cells().next().is_some()
             || snapshot.recalculate_on_load().is_some()
             || snapshot.pending_formulas().next().is_some()
@@ -330,7 +337,7 @@ impl Conversion<'_> {
         }
         let current = document.snapshot()?;
         let model = current.model();
-        if self.target.app() != DocumentApp::Table && !same_objects(self.model(), model)? {
+        if self.target.app() == DocumentApp::Doc && !same_objects(self.model(), model)? {
             return Err(Error::Unrepresentable);
         }
         match self.target.app() {
@@ -343,7 +350,14 @@ impl Conversion<'_> {
                 }
                 Ok(())
             }
-            DocumentApp::Show => package.check_show_comment(),
+            DocumentApp::Show => {
+                presentation::verify(
+                    self.model(),
+                    model,
+                    matches!(self.target, FileFormat::Odp(_)),
+                )?;
+                package.check_show_comment()
+            }
         }
     }
 }

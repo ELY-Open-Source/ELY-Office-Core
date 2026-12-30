@@ -1,7 +1,7 @@
-use eoc_model::{Capability, Drawing, Shape};
+use eoc_model::{Capability, Drawing, Object, Shape};
 
 use super::*;
-use crate::{FileFormat, Input, OdfVersion, Package, odf, slides};
+use crate::{FileFormat, Input, OdfVersion, Package, odf, slides, textbox};
 
 fn odp() -> Result<eoc_model::Snapshot> {
     let mut parts = odf::blank(DocumentApp::Show, OdfVersion::V1_4)?;
@@ -174,22 +174,35 @@ fn invalid_shapes_and_oversized_decks_are_refused() -> Result<()> {
     model.begin_slide()?;
     let id = model.insert(Object::Paragraph("EOC".into()))?;
     assert!(matches!(build(&model, class), Err(Error::Unrepresentable)));
-    for (left_emu, shape) in [
-        (0, Shape::Ellipse),
-        (i64::MIN, Shape::TextBox("EOC".into())),
-        (0, Shape::TextBox("\0".into())),
-    ] {
+    let mut drawing = Drawing {
+        left_emu: 0,
+        top_emu: 0,
+        width_emu: 1,
+        height_emu: 1,
+        shape: Shape::Ellipse,
+    };
+    model.replace(id, Object::Drawing(drawing.clone()))?;
+    let snapshot = Package::open(&build(&model, class)?.encode()?)?
+        .1
+        .snapshot()?;
+    let saved = snapshot.model();
+    assert_eq!(saved.order().len(), 1);
+    assert_eq!(saved.object(saved.order()[0])?, model.object(id)?);
+    drawing.shape = Shape::TextBox("\0".into());
+    model.replace(id, Object::Drawing(drawing))?;
+    assert!(matches!(build(&model, class), Err(Error::Unrepresentable)));
+    assert!(matches!(
         model.replace(
             id,
             Object::Drawing(Drawing {
-                left_emu,
+                left_emu: i64::MIN,
                 top_emu: 0,
                 width_emu: 1,
                 height_emu: 1,
-                shape,
-            }),
-        )?;
-        assert!(matches!(build(&model, class), Err(Error::Unrepresentable)));
-    }
+                shape: Shape::TextBox("EOC".into())
+            })
+        ),
+        Err(eoc_model::ModelError::InvalidLocation)
+    ));
     Ok(())
 }

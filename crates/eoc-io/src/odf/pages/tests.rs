@@ -83,7 +83,23 @@ fn whole_pages_follow_slide_identity_through_move_delete_and_undo() -> Result<()
         let restored = doc.undo(removed.version())?;
         check_output(&parts, &package.encode(&restored)?, version, &[3, 1, 2])?;
         let referenced = doc.edit(restored.version(), |tx| tx.remove_slide(ids[2]))?;
-        assert_eq!(package.encode(&referenced), Err(Error::Unrepresentable));
+        let encoded = package.encode(&referenced)?;
+        let out = Parts::read(&encoded)?;
+        assert!(
+            out.text(CONTENT)?
+                .contains(r#"<p:show p:name="m" p:pages="p1"/>"#)
+        );
+        let (_, reopened) = Package::open(&encoded)?;
+        let snapshot = reopened.snapshot()?;
+        let model = snapshot.model();
+        assert_eq!(model.slides().len(), 2);
+        assert_eq!(
+            model.custom_shows(),
+            &[eoc_model::CustomShow {
+                name: "m".into(),
+                slides: vec![model.slides()[0]],
+            }]
+        );
         check_output(&parts, &package.encode(&before)?, version, &[1, 2, 3])?;
     }
     Ok(())

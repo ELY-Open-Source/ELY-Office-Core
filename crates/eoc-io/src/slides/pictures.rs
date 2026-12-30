@@ -203,6 +203,7 @@ type Slot<'a, 'i> = (Node<'a, 'i>, Node<'a, 'i>);
 pub(super) struct Page<'a, 'i> {
     pub(super) book: &'a Opc<'i>,
     pub(super) path: &'a str,
+    pub(super) source: Option<&'a str>,
     pub(super) slide: Node<'a, 'i>,
     pub(super) before: &'a Model,
     pub(super) after: &'a Model,
@@ -211,16 +212,31 @@ pub(super) struct Page<'a, 'i> {
 }
 
 impl<'a, 'i> Page<'a, 'i> {
+    pub(super) fn from(&self) -> &str {
+        self.source.unwrap_or(self.path)
+    }
+
+    pub(super) fn slot(&self, shape: Node<'a, 'i>) -> Result<Option<Node<'a, 'i>>> {
+        let p = self.book.class.presentation();
+        if shape.has_tag_name((p, "sp"))
+            && let Some(body) = child(shape, p, "txBody")?
+        {
+            return Ok(Some(body));
+        }
+        if super::art::slot(shape, self.book.class)?
+            || shape.has_tag_name((p, "graphicFrame"))
+                && super::structured::supported(self.book, self.from(), shape)?
+        {
+            return Ok(Some(shape));
+        }
+        Ok(Source::parse(self.book, self.from(), shape)?.map(|source| source.blip))
+    }
+
     fn slots(&self) -> Result<Vec<Slot<'a, 'i>>> {
         let mut slots = Vec::new();
-        let p = self.book.class.presentation();
         for shape in xml::children(self.slide).filter(Node::is_element) {
-            if shape.has_tag_name((p, "sp")) {
-                if let Some(body) = child(shape, p, "txBody")? {
-                    slots.push((shape, body));
-                }
-            } else if let Some(source) = Source::parse(self.book, self.path, shape)? {
-                slots.push((shape, source.blip));
+            if let Some(body) = self.slot(shape)? {
+                slots.push((shape, body));
             }
         }
         if slots.len() != self.ids.len() {
@@ -237,13 +253,13 @@ impl<'a, 'i> Page<'a, 'i> {
         out: &mut Parts,
         edits: &mut Edits,
     ) -> Result<()> {
-        let source = Source::parse(self.book, self.path, shape)?.ok_or(Error::Unrepresentable)?;
+        let source = Source::parse(self.book, self.from(), shape)?.ok_or(Error::Unrepresentable)?;
         let (position, old) = drawing(self.before, original)?;
         let (new_position, image) = drawing(self.after, current)?;
         if position != source.position
             || source.crop != old.crop
             || source.alt_text() != old.alt_text
-            || picture::original(self.book, self.path, source.embed)? != old.data.bytes()
+            || picture::original(self.book, self.from(), source.embed)? != old.data.bytes()
         {
             return Err(Error::Unrepresentable);
         }
@@ -281,7 +297,7 @@ impl<'a, 'i> Page<'a, 'i> {
         Ok(())
     }
 
-    fn fragment(
+    pub(super) fn fragment(
         &self,
         layer: &Layer,
         slots: &[Slot<'_, '_>],
@@ -291,9 +307,16 @@ impl<'a, 'i> Page<'a, 'i> {
         let class = self.book.class;
         let Some(index) = layer.source else {
             let id = free.next().ok_or(Error::Limit)?;
+            if matches!(
+                self.after.object(layer.id)?,
+                Object::Chart(_) | Object::Table(_)
+            ) {
+                return super::structured::create(
+                    self.book, self.path, self.after, layer.id, id, out,
+                );
+            }
             if !is_picture(self.after, layer.id) {
-                let (position, value) = textbox(self.after, layer.id)?;
-                return super::shape_xml(class, position, value, id, id as usize);
+                return super::new_box(class, self.after, layer.id, id);
             }
             let (position, image) = drawing(self.after, layer.id)?;
             let link = picture::attach(self.book, out, self.path, &image.data)?;
@@ -301,11 +324,38 @@ impl<'a, 'i> Page<'a, 'i> {
         };
         let original = self.ids[index];
         let (shape, body) = slots[index];
+        if shape.has_tag_name((class.presentation(), "graphicFrame")) {
+            if layer.copy {
+                return Err(Error::Unrepresentable);
+            }
+            if let Some(from) = self.source {
+                return super::structured::duplicate(
+                    self.book,
+                    (from, self.path),
+                    shape,
+                    self.before,
+                    original,
+                    self.after,
+                    layer.id,
+                    out,
+                );
+            }
+            return super::structured::write(
+                self.book,
+                self.path,
+                shape,
+                self.before,
+                original,
+                self.after,
+                layer.id,
+                out,
+            );
+        }
         let mut edits = Edits::default();
         if layer.copy {
             shapes::copy(shape, class, free.next().ok_or(Error::Limit)?, &mut edits)?;
             for (_, _, link) in shapes::links(shape, class) {
-                self.book.check_copy_link(self.path, link)?;
+                self.book.check_copy_link(self.from(), link)?;
             }
         }
         if shape.has_tag_name((class.presentation(), "pic")) {
@@ -313,24 +363,44 @@ impl<'a, 'i> Page<'a, 'i> {
         } else {
             let (position, old) = textbox(self.before, original)?;
             let (new_position, value) = textbox(self.after, layer.id)?;
-            if position != new_position || text(body, class.drawing())? != old {
+            if position != new_position {
+                super::place(shape, class, new_position, &mut edits)?;
+            }
+            if text(body, class.drawing())? != old {
                 return Err(Error::Unrepresentable);
             }
             if old != value {
-                update(body, class.drawing(), value, &mut edits)?;
+                update(body, class, self.after, layer.id, value, &mut edits)?;
             }
         }
         edits.apply_node(shape)
     }
 
+    fn changed(&self, old: ObjectId, new: ObjectId) -> Result<bool> {
+        if matches!(
+            self.before.object(old)?,
+            Object::Chart(_) | Object::Table(_)
+        ) {
+            return Ok(self.source.is_some()
+                || super::structured::changed(self.before, old, self.after, new)?);
+        }
+        Ok(self.before.object(old)? != self.after.object(new)?)
+    }
+
     pub(super) fn write(&self, out: &mut Parts, remaining: &mut usize) -> Result<()> {
-        if self.ids.len() == self.target.len()
-            && self
-                .ids
-                .iter()
-                .zip(self.target)
-                .all(|(&id, item)| id == item.id && self.before.object(id) == self.after.object(id))
-        {
+        if super::art::write(self, out, remaining)? {
+            return Ok(());
+        }
+        let mut changed = self.ids.len() != self.target.len() || self.source.is_some();
+        if !changed {
+            for (&id, item) in self.ids.iter().zip(self.target) {
+                if id != item.id || self.changed(id, item.id)? {
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if !changed {
             return Ok(());
         }
         let slots = self.slots()?;
@@ -369,7 +439,7 @@ impl<'a, 'i> Page<'a, 'i> {
             };
             if let Some(index) = layer.source
                 && target.as_ref() == Some(&slots[index].0.range())
-                && self.before.object(self.ids[index])? == self.after.object(layer.id)?
+                && !self.changed(self.ids[index], layer.id)?
             {
                 continue;
             }

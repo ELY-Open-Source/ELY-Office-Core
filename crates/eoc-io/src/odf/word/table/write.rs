@@ -8,12 +8,12 @@ use super::*;
 use crate::xml::{Edits, escape};
 use text::FO;
 
-pub(in crate::odf::word) struct Writer {
+pub(in crate::odf) struct Writer {
     modern: bool,
     used: BTreeSet<String>,
     styles: BTreeMap<String, String>,
     next: usize,
-    additions: String,
+    pub(in crate::odf) additions: String,
     budget: usize,
 }
 
@@ -103,7 +103,7 @@ fn repeat(n: u32) -> String {
 }
 
 impl Writer {
-    pub(in crate::odf::word) fn new(root: Node<'_, '_>) -> Result<Self> {
+    pub(in crate::odf) fn new(root: Node<'_, '_>) -> Result<Self> {
         let mut used = BTreeSet::new();
         let mut styles = BTreeMap::new();
         let mut available = MAX_EXPANDED_BYTES;
@@ -371,7 +371,7 @@ impl Writer {
         push(xml, "</table:table>")
     }
 
-    pub(in crate::odf::word) fn write(
+    pub(in crate::odf) fn write(
         &mut self,
         table: &Table,
         original: Option<Node<'_, '_>>,

@@ -202,6 +202,15 @@ impl<'a> Session<'a> {
             .ok_or(FileError::Unsupported)
     }
 
+    pub fn edit_slideshow(&mut self, id: DocumentId) -> Result<DocumentId> {
+        let package = self.package(id)?;
+        if let Some(source) = &self.lookup(id)?.source {
+            package.check_source(source.file)?;
+        }
+        let (copy, document) = package.edit_slideshow()?;
+        Ok(self.attach(document, None, Some(copy))?)
+    }
+
     pub fn input(&self, id: DocumentId) -> Result<Input> {
         Ok(self.package(id)?.input())
     }

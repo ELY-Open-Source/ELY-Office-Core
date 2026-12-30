@@ -369,26 +369,29 @@ impl Package {
                     {
                         return Err(Error::Unrepresentable);
                     }
-                } else if table.document_layout().is_some() {
+                } else if table.document_layout().is_some()
+                    && (self.input.app() != DocumentApp::Show || after.slide_frame(id)?.is_none())
+                {
                     return Err(Error::Unrepresentable);
                 }
             }
             if (self.input.app() != DocumentApp::Doc || self.parts.contains("mimetype"))
                 && (after.picture_layer(id)?.is_some() || after.picture_anchor(id)?.is_some())
-                || after.drawing_style(id)?.is_some_and(|s| {
-                    self.input.app() != DocumentApp::Doc
-                        || self.parts.contains("mimetype")
-                        || !s.transform_only()
-                        || !matches!(
-                            after.object(id),
-                            Ok(Object::Drawing(eoc_model::Drawing {
-                                shape: eoc_model::Shape::Picture(_),
-                                ..
-                            }))
-                        )
-                })
+                || self.input.app() != DocumentApp::Show
+                    && after.drawing_style(id)?.is_some_and(|s| {
+                        self.input.app() != DocumentApp::Doc
+                            || self.parts.contains("mimetype")
+                            || !s.transform_only()
+                            || !matches!(
+                                after.object(id),
+                                Ok(Object::Drawing(eoc_model::Drawing {
+                                    shape: eoc_model::Shape::Picture(_),
+                                    ..
+                                }))
+                            )
+                    })
                 || (self.input.app() != DocumentApp::Doc && after.picture_layout(id)?.is_some())
-                || (self.input.app() != DocumentApp::Doc && !after.text_formats(id)?.is_empty())
+                || (self.input.app() == DocumentApp::Table && !after.text_formats(id)?.is_empty())
             {
                 return Err(Error::Unrepresentable);
             }

@@ -8,8 +8,8 @@ use crate::odf::{self, CONTENT, DRAW, TEXT, XLINK, embedded::Subdocuments};
 use crate::opc::{self, Opc};
 use crate::{DocumentApp, Error, Package, Parts, Result, encryption, word, xml};
 
-const CHART: &str = "application/vnd.openxmlformats-officedocument.drawingml.chart+xml";
-const BOOK: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+pub(crate) const CHART: &str = "application/vnd.openxmlformats-officedocument.drawingml.chart+xml";
+pub(crate) const BOOK: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 const ODF_CHART: &str = "application/vnd.oasis.opendocument.chart";
 
 struct Anchor {
@@ -146,7 +146,7 @@ fn check_unique(book: &Opc<'_>, paths: [&str; 2]) -> Result<()> {
     Ok(())
 }
 
-fn workbook(parts: &Parts, path: &str) -> Result<(String, String)> {
+pub(crate) fn workbook(parts: &Parts, path: &str) -> Result<(String, String)> {
     let book = Opc::open(parts)?;
     let chart = xml::parse(parts.text(path)?)?;
     let ns = ooxml::namespace(book.class);

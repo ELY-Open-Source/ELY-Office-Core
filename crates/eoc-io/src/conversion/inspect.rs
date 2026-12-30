@@ -31,7 +31,7 @@ pub(super) fn check(
     };
     let format = match package.input {
         Input::Document(format) | Input::Template(format) => format,
-        Input::MacroEnabled(_) => return Err(Error::ReadOnly),
+        Input::MacroEnabled(_) | Input::Slideshow(_) => return Err(Error::ReadOnly),
         Input::Import(_) => {
             let import = package.imported.as_ref().ok_or(Error::InvalidPackage)?;
             changes
@@ -527,7 +527,14 @@ fn slide(
                     && match a.name() {
                         "id" => true,
                         "name" if owner == "nvGrpSpPr" => a.value().is_empty(),
-                        "name" => a.value() == format!("TextBox {ordinal}"),
+                        "name" => {
+                            // The shape writer also numbers names by cNvPr.id after the root's ID 1.
+                            let number = *ordinal + 1;
+                            a.value() == format!("TextBox {ordinal}")
+                                || (a.value() == format!("TextBox {number}")
+                                    && xml::unqualified(node, "id")
+                                        .is_some_and(|id| id.value() == number.to_string()))
+                        }
                         _ => false,
                     }
             }),

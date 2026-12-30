@@ -3,7 +3,7 @@ use std::mem;
 use std::sync::Arc;
 
 use super::{Content, ContentId, Document, Snapshot, increment, publish};
-use crate::{Model, ModelError};
+use crate::{Model, ModelError, SlideNavigation};
 
 pub struct Loader {
     baseline: Snapshot,
@@ -25,7 +25,11 @@ fn history(contents: &[Content]) -> Result<Vec<Content>, ModelError> {
     Ok(copy)
 }
 
-fn merged(base: &Model, chunk: &Model) -> Result<Model, ModelError> {
+fn merged(
+    base: &Model,
+    chunk: &Model,
+    navigation: Option<&SlideNavigation>,
+) -> Result<Model, ModelError> {
     let mut model = base.fork();
     if !chunk.deck.is_empty() {
         if base.deck.is_empty() && !base.objects.is_empty() {
@@ -69,6 +73,9 @@ fn merged(base: &Model, chunk: &Model) -> Result<Model, ModelError> {
     }
     if !model.is_loading() {
         model.validate_revisions()?;
+        if let Some(navigation) = navigation {
+            model.record_slide_navigation(navigation)?;
+        }
     }
     Ok(model)
 }
@@ -91,10 +98,27 @@ fn refreshed(
 }
 
 impl Loader {
-    pub fn append(
+    pub fn append(&mut self, document: &Document, chunk: Model) -> Result<Snapshot, ModelError> {
+        self.append_batch(document, chunk, None)
+    }
+
+    pub fn append_slides(
+        &mut self,
+        document: &Document,
+        chunk: Model,
+        navigation: &SlideNavigation,
+    ) -> Result<Snapshot, ModelError> {
+        if chunk.is_loading() || chunk.deck.is_empty() || self.baseline.model().deck.is_empty() {
+            return Err(ModelError::InvalidLocation);
+        }
+        self.append_batch(document, chunk, Some(navigation))
+    }
+
+    fn append_batch(
         &mut self,
         document: &Document,
         mut chunk: Model,
+        navigation: Option<&SlideNavigation>,
     ) -> Result<Snapshot, ModelError> {
         chunk.join_style_keys(self.baseline.model())?;
         loop {
@@ -133,7 +157,7 @@ impl Loader {
                     if let Some(model) = roots.get(&content.id) {
                         content.model = Arc::clone(model);
                     } else {
-                        content.model = Arc::new(merged(&content.model, &chunk)?);
+                        content.model = Arc::new(merged(&content.model, &chunk, navigation)?);
                         roots.insert(content.id, Arc::clone(&content.model));
                     }
                 }

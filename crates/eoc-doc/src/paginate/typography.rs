@@ -1,10 +1,8 @@
-use std::collections::BTreeMap;
-
 use eoc_model::{
     Alignment, CharacterSpacingControl, EMU_PER_PT, GridKind, ListSuffix, Model, ParagraphFlow,
-    Section, TabAlignment, TabLeader,
+    Section,
 };
-use eoc_text::{Feature, Justification, Paragraph, StyledRange, TabStop, TextStyle};
+use eoc_text::{Feature, Justification, Paragraph, StyledRange, TextStyle};
 
 use super::{Pager, PaginationError, Result, emu, runs::Content};
 use crate::ListLabel;
@@ -44,29 +42,6 @@ pub(super) fn word_features(model: &Model, style: &mut TextStyle) {
         } else {
             style.features.push(Feature { tag, value: 0 });
         }
-    }
-}
-
-fn alignment(value: TabAlignment) -> Option<eoc_text::TabAlignment> {
-    use eoc_text::TabAlignment as Tab;
-    Some(match value {
-        TabAlignment::Start => Tab::Start,
-        TabAlignment::Center => Tab::Center,
-        TabAlignment::End => Tab::End,
-        TabAlignment::Decimal => Tab::Decimal('.'),
-        TabAlignment::Clear | TabAlignment::Bar => return None,
-    })
-}
-
-fn leader(value: TabLeader) -> eoc_text::TabLeader {
-    use eoc_text::TabLeader as Leader;
-    match value {
-        TabLeader::None => Leader::None,
-        TabLeader::Dots => Leader::Dots,
-        TabLeader::Dashes => Leader::Dashes,
-        TabLeader::Line => Leader::Line,
-        TabLeader::Heavy => Leader::Heavy,
-        TabLeader::MiddleDot => Leader::MiddleDot,
     }
 }
 
@@ -143,7 +118,7 @@ impl Pager<'_> {
         if p.tab_interval <= 0 {
             return Err(PaginationError::InvalidGeometry);
         }
-        let mut stops = BTreeMap::new();
+        let mut number_tab = None;
         if let Some(label) = label
             && label.suffix == ListSuffix::Tab
         {
@@ -156,32 +131,9 @@ impl Pager<'_> {
                     .model
                     .word_settings()
                     .enabled("doNotUseIndentAsNumberingTabStop");
-            if let Some(position) = explicit.or_else(|| hanging.then_some(label.indent)) {
-                stops.insert(
-                    position,
-                    TabStop {
-                        position: emu(position),
-                        alignment: eoc_text::TabAlignment::Start,
-                        leader: eoc_text::TabLeader::None,
-                    },
-                );
-            }
+            number_tab = explicit.or_else(|| hanging.then_some(label.indent));
         }
-        for tab in &flow.tabs {
-            if let Some(value) = alignment(tab.alignment) {
-                stops.insert(
-                    tab.position,
-                    TabStop {
-                        position: emu(tab.position),
-                        alignment: value,
-                        leader: leader(tab.leader),
-                    },
-                );
-            } else if tab.alignment == TabAlignment::Clear {
-                stops.remove(&tab.position);
-            }
-        }
-        p.tab_stops = stops.into_values().collect();
+        p.tab_stops = eoc_render::paragraph_tabs(flow, number_tab);
         Ok(p)
     }
 

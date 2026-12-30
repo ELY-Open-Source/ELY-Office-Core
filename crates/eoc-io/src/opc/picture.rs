@@ -85,7 +85,7 @@ pub(crate) fn attach(
     )
 }
 
-fn percentage(raw: &str) -> Result<u32> {
+pub(crate) fn percentage(raw: &str) -> Result<u32> {
     let value = raw.trim();
     let Some(value) = value.strip_suffix('%') else {
         return value.parse().map_err(|_| Error::Unsupported);
@@ -122,7 +122,7 @@ fn sides(crop: Crop) -> [(&'static str, u32); 4] {
     ]
 }
 
-fn measure(class: Conformance, value: u32) -> String {
+pub(crate) fn measure(class: Conformance, value: u32) -> String {
     match class {
         Conformance::Transitional => value.to_string(),
         Conformance::Strict => format!("{}.{:03}%", value / 1000, value % 1000),

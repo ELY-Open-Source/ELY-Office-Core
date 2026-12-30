@@ -18,12 +18,13 @@ mod direct;
 pub(super) mod language;
 mod lists;
 pub(super) use direct::Direct;
+pub(in crate::odf) use direct::checked_text;
 
 pub(super) fn text_properties(props: Node<'_, '_>) -> Result<Format> {
-    direct::format(props)
+    Ok(checked_text(props)?.0)
 }
 
-pub(super) fn alignment(props: Node<'_, '_>) -> Option<Alignment> {
+pub(in crate::odf) fn alignment(props: Node<'_, '_>) -> Option<Alignment> {
     match props.attribute((FO, "text-align"))? {
         "start" | "left" => Some(Alignment::Start),
         "end" | "right" => Some(Alignment::End),
@@ -129,7 +130,7 @@ fn prefix(node: Node<'_, '_>, namespace: &str, fallback: &str) -> (String, Strin
     (name, declaration)
 }
 
-pub(super) fn attributes(
+pub(in crate::odf) fn attributes(
     node: Node<'_, '_>,
     namespace: &str,
     fallback: &str,
@@ -184,7 +185,7 @@ fn heading(p: Node<'_, '_>, level: Option<NonZeroU32>, edits: &mut Edits) -> Res
     Ok(())
 }
 
-pub(super) fn align_name(value: Alignment) -> Result<&'static str> {
+pub(in crate::odf) fn align_name(value: Alignment) -> Result<&'static str> {
     Ok(match value {
         Alignment::Start => "start",
         Alignment::End => "end",
@@ -282,7 +283,7 @@ fn reusable_text(style: Node<'_, '_>) -> Option<TextAttributes> {
         .collect()
 }
 
-pub(super) fn text_attributes(format: &Format) -> Result<TextAttributes> {
+pub(in crate::odf) fn text_attributes(format: &Format) -> Result<TextAttributes> {
     if format.spacing.is_some()
         || format.width_percent.is_some()
         || format.position.is_some()
@@ -347,7 +348,7 @@ pub(super) fn text_attributes(format: &Format) -> Result<TextAttributes> {
     Ok(attributes)
 }
 
-pub(super) fn text_xml_attributes(attrs: &TextAttributes) -> Result<String> {
+pub(in crate::odf) fn text_xml_attributes(attrs: &TextAttributes) -> Result<String> {
     let mut result = String::new();
     if attrs.contains_key("text:display") {
         result.push_str(&format!(r#" xmlns:text="{TEXT}""#));

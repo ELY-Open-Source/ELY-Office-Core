@@ -15,6 +15,8 @@ use crate::{Error, MAX_EXPANDED_BYTES, Parts, Result};
 pub(in crate::odf) struct Changes {
     pub(in crate::odf) media: BTreeMap<String, PictureData>,
     pub(in crate::odf) formulas: BTreeMap<String, String>,
+    pub(in crate::odf) charts: BTreeMap<String, String>,
+    pub(in crate::odf) copied_charts: BTreeMap<String, String>,
     pub(in crate::odf) delta: BTreeMap<String, isize>,
 }
 
@@ -37,7 +39,10 @@ impl Changes {
                 .ok_or(Error::InvalidPackage)?;
             edits.replace(attr.range_value(), escape(mime)?);
         }
-        if !self.media.is_empty() || !self.formulas.is_empty() {
+        if !self.media.is_empty()
+            || !self.formulas.is_empty()
+            || self.charts.keys().any(|name| !before.contains(name))
+        {
             let mut entries = String::new();
             for (path, data) in &self.media {
                 let kind = ImageFormat::detect(data.bytes())?.media_type();
@@ -54,6 +59,7 @@ impl Changes {
                     r#"<manifest:file-entry xmlns:manifest="{MANIFEST}" manifest:full-path="{folder}" manifest:media-type="{kind}"/><manifest:file-entry xmlns:manifest="{MANIFEST}" manifest:full-path="{path}" manifest:media-type="text/xml"/>"#
                 ));
             }
+            self.chart_declarations(before, root, &mut entries)?;
             edits.append(root, entries)?;
         }
         edits.apply(source)
@@ -62,12 +68,14 @@ impl Changes {
 
 pub(in crate::odf) struct Writer<'a, 'i> {
     reader: Reader<'a, 'i>,
-    root: Node<'a, 'i>,
-    out: &'a mut Parts,
+    slide_source: Option<&'a Parts>,
+    pub(in crate::odf) root: Node<'a, 'i>,
+    pub(in crate::odf) out: &'a mut Parts,
     styles: clip::Styles,
-    changes: Changes,
+    tables: Option<crate::odf::word::table::Writer>,
+    pub(in crate::odf) changes: Changes,
     next_path: u32,
-    remaining: usize,
+    pub(in crate::odf) remaining: usize,
     read_budget: usize,
     has_base: bool,
 }
@@ -91,6 +99,14 @@ fn description(text: &str) -> Result<String> {
 }
 
 impl<'a, 'i> Writer<'a, 'i> {
+    pub(in crate::odf) fn parts(&self) -> &'a Parts {
+        self.slide_source.unwrap_or(self.reader.parts)
+    }
+
+    pub(in crate::odf) fn slide_source(&mut self, parts: &'a Parts) {
+        self.slide_source = Some(parts);
+    }
+
     pub(in crate::odf) fn new(
         parts: &'a Parts,
         out: &'a mut Parts,
@@ -104,9 +120,11 @@ impl<'a, 'i> Writer<'a, 'i> {
             })?;
         Ok(Self {
             reader: Reader::new(parts, root, styles)?,
+            slide_source: None,
             root,
             out,
             styles: clip::Styles::new(root, styles),
+            tables: None,
             changes: Changes::default(),
             next_path: 0,
             remaining,
@@ -119,6 +137,20 @@ impl<'a, 'i> Writer<'a, 'i> {
 
     pub(in crate::odf) fn source(&mut self, frame: Node<'_, '_>) -> Result<Option<Drawing>> {
         self.reader.read(frame, &mut self.read_budget)
+    }
+
+    pub(in crate::odf) fn slide_table(
+        &mut self,
+        table: &eoc_model::Table,
+        old: Option<Node<'_, '_>>,
+    ) -> Result<String> {
+        if self.tables.is_none() {
+            self.tables = Some(crate::odf::word::table::Writer::new(self.root)?);
+        }
+        self.tables
+            .as_mut()
+            .ok_or(Error::InvalidPackage)?
+            .write(table, old)
     }
 
     fn store(&mut self, data: &PictureData, format: ImageFormat) -> Result<String> {
@@ -221,6 +253,10 @@ impl<'a, 'i> Writer<'a, 'i> {
         Ok(())
     }
 
+    pub(in crate::odf) fn link_delta(&mut self, href: &str, count: isize) {
+        self.changes.record(href, None, count);
+    }
+
     pub(in crate::odf) fn remove(&mut self, frame: Node<'_, '_>) -> Result<()> {
         let image = image(frame)?;
         self.changes
@@ -297,16 +333,6 @@ impl<'a, 'i> Writer<'a, 'i> {
         edits: &mut Edits,
     ) -> Result<()> {
         let resized = (drawing.width_emu, drawing.height_emu) != (new.width_emu, new.height_emu);
-        if word.is_none()
-            && (
-                drawing.left_emu,
-                drawing.top_emu,
-                drawing.width_emu,
-                drawing.height_emu,
-            ) != (new.left_emu, new.top_emu, new.width_emu, new.height_emu)
-        {
-            return Err(Error::Unrepresentable);
-        }
         let old = picture(drawing)?;
         let next = picture(new)?;
         let node = image(frame)?;
@@ -385,8 +411,20 @@ impl<'a, 'i> Writer<'a, 'i> {
     }
 
     pub(in crate::odf) fn finish(mut self, edits: &mut Edits) -> Result<Changes> {
+        if let Some(tables) = self.tables.take() {
+            if tables.additions.len() > MAX_EXPANDED_BYTES.saturating_sub(self.styles.xml.len()) {
+                return Err(Error::Limit);
+            }
+            self.styles.xml.push_str(&tables.additions);
+        }
         self.write_styles(edits)?;
-        if !self.changes.media.is_empty() {
+        if !self.changes.media.is_empty()
+            || self
+                .changes
+                .charts
+                .keys()
+                .any(|path| !self.reader.parts.contains(path))
+        {
             let next = self
                 .changes
                 .manifest(self.reader.parts, self.out.text(MIME)?)?;

@@ -1,13 +1,13 @@
 pub(super) mod equations;
-mod flow;
+pub(super) mod flow;
 mod pictures;
-mod properties;
+pub(super) mod properties;
 mod references;
 mod review;
 pub(crate) mod runs;
 mod sections;
 mod styles;
-mod table;
+pub(in crate::odf) mod table;
 
 use std::ops::Range;
 use std::sync::Arc;

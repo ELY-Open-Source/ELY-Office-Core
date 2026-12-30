@@ -12,7 +12,7 @@ use crate::odf::{OFFICE, STYLE, TABLE, TEXT, text};
 use crate::sheet::{COLUMNS, ROWS};
 use crate::{Error, MAX_EXPANDED_BYTES, Result};
 
-pub(super) use write::Writer;
+pub(in crate::odf) use write::Writer;
 
 const COL_REPEAT: &str = "number-columns-repeated";
 const ROW_REPEAT: &str = "number-rows-repeated";
@@ -46,7 +46,7 @@ fn version(root: Node<'_, '_>) -> Result<bool> {
     }
 }
 
-pub(super) fn read(
+pub(in crate::odf) fn read(
     node: Node<'_, '_>,
     styles: Option<Node<'_, '_>>,
     remaining: &mut usize,

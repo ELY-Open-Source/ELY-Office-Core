@@ -103,6 +103,42 @@ fn blank_and_plain_native_edits_need_only_a_format_rewrite() -> Result<()> {
 }
 
 #[test]
+fn textbox_name_uses_only_the_ordinal_or_its_matching_allocated_id() -> Result<()> {
+    for class in [Strict, Conformance::Transitional] {
+        let (package, doc) = Package::create(FileFormat::Pptx(class))?;
+        let snapshot = doc.edit(doc.snapshot()?.version(), |tx| {
+            tx.insert(Object::Drawing(Drawing {
+                left_emu: 0,
+                top_emu: 0,
+                width_emu: 360000,
+                height_emu: 720000,
+                shape: Shape::TextBox(TEXT_VALUE.into()),
+            }))?;
+            Ok(())
+        })?;
+        let mut parts = Parts::read(&package.encode(&snapshot)?)?;
+        assert_eq!(inspect(&parts)?, []);
+        // The single-line insertion path uses the ordinal even though the root owns ID 1.
+        let ordinal = r#"name="TextBox 1""#;
+        let name = r#"name="TextBox 2""#;
+        let label = r#"name="TextBox 3""#;
+        substitute(&mut parts, PAGE, ordinal, name)?;
+        assert_eq!(inspect(&parts)?, []);
+        substitute(&mut parts, PAGE, name, label)?;
+        location(&parts, &inspect(&parts)?, PAGE, label, "name", Discard)?;
+        substitute(&mut parts, PAGE, label, name)?;
+        substitute(
+            &mut parts,
+            PAGE,
+            r#"id="2" name="TextBox 2""#,
+            r#"id="3" name="TextBox 2""#,
+        )?;
+        location(&parts, &inspect(&parts)?, PAGE, name, "name", Discard)?;
+    }
+    Ok(())
+}
+
+#[test]
 fn names_and_ordinary_hidden_states_are_retained_in_both_encodings() -> Result<()> {
     let mut model = Model::default();
     model.insert(Object::Table(Table::new(3, 2)?))?;

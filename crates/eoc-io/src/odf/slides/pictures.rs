@@ -1,8 +1,9 @@
 use std::collections::BTreeSet;
 
-use eoc_model::{Drawing, Model, Object, ObjectId, Shape};
+use eoc_model::{Drawing, Model, Object, ObjectId, Shape, SlideId};
 use roxmltree::Node;
 
+use super::objects;
 use super::{DR3D, DRAW, anchors, append, boxes, text_box, text_frame, units, update, write_boxes};
 use crate::odf::picture::Writer;
 use crate::slides::order::{self, Layer, Layers};
@@ -28,7 +29,11 @@ fn slots<'a, 'i>(
     writer: &mut Writer<'_, '_>,
 ) -> Result<Vec<Slot<'a, 'i>>> {
     let mut frames = Vec::with_capacity(ids.len());
-    for frame in page.children().filter(|n| n.has_tag_name((DRAW, "frame"))) {
+    for frame in page
+        .children()
+        .map(super::linked_frame)
+        .filter(|n| n.has_tag_name((DRAW, "frame")))
+    {
         let container = if let Some(text) = text_box(frame) {
             text
         } else if let Some(image) = writer.source(frame)? {
@@ -78,6 +83,86 @@ struct Pages<'a> {
     remaining: usize,
 }
 
+pub(in crate::odf) fn new_frames(
+    model: &Model,
+    page: SlideId,
+    writer: &mut Writer<'_, '_>,
+) -> Result<String> {
+    let mut xml = String::new();
+    let ids = model
+        .page_objects()?
+        .remove(&page)
+        .ok_or(Error::InvalidSlideIndex)?;
+    let roots = order::roots(model, &ids)?;
+    if objects::complex(None, model, roots.iter().copied())? {
+        return objects::native::new(model, &roots, writer);
+    }
+    for id in roots {
+        let value = insert(model, id, writer, None)?;
+        if value.len() > MAX_EXPANDED_BYTES.saturating_sub(xml.len()) {
+            return Err(Error::Limit);
+        }
+        xml.push_str(&value);
+    }
+    Ok(xml)
+}
+
+pub(in crate::odf) fn duplicate_frames(
+    page: Node<'_, '_>,
+    before: &Model,
+    source: SlideId,
+    after: &Model,
+    dest: SlideId,
+    edits: &mut Edits,
+    writer: &mut Writer<'_, '_>,
+) -> Result<()> {
+    let old = before
+        .page_objects()?
+        .remove(&source)
+        .ok_or(Error::InvalidSlideIndex)?;
+    let current = after
+        .page_objects()?
+        .remove(&dest)
+        .ok_or(Error::InvalidSlideIndex)?;
+    let old = order::roots(before, &old)?;
+    let current = order::roots(after, &current)?;
+    if objects::complex(Some(page), before, old.iter().copied())?
+        || objects::complex(None, after, current.iter().copied())?
+    {
+        return objects::native::write(
+            page,
+            (before, &old),
+            (after, &current),
+            writer,
+            edits,
+            &mut anchors::References::read(page)?,
+            true,
+        );
+    }
+    let positions: std::collections::BTreeMap<_, _> = old.iter().copied().zip(0..).collect();
+    let mut used = BTreeSet::new();
+    let mut layers = Vec::new();
+    let mut structural = false;
+    for id in current {
+        let source = after
+            .copy_source(id)
+            .and_then(|src| positions.get(&src).copied());
+        let copy = source.is_some_and(|i| !used.insert(i));
+        structural |= copy || source != Some(layers.len());
+        layers.push(Layer { id, source, copy });
+    }
+    structural |= layers.len() != old.len();
+    let mut pages = Pages {
+        before,
+        after,
+        anchors: structural
+            .then(|| anchors::References::read(page))
+            .transpose()?,
+        remaining: MAX_EXPANDED_BYTES,
+    };
+    pages.mixed(page, &old, &layers, writer, edits)
+}
+
 impl Pages<'_> {
     fn edit(
         &mut self,
@@ -95,6 +180,7 @@ impl Pages<'_> {
         }
         let old = drawing(self.before, original)?;
         let new = drawing(self.after, layer.id)?;
+        objects::patch_bounds(frame, old, new, local)?;
         match (&old.shape, &new.shape) {
             (Shape::Picture(_), Shape::Picture(_)) => {
                 if layer.copy {
@@ -105,11 +191,8 @@ impl Pages<'_> {
                 }
             }
             (Shape::TextBox(_), Shape::TextBox(_)) => {
-                let (bounds, old) = textbox(self.before, original)?;
-                let (new_bounds, value) = textbox(self.after, layer.id)?;
-                if bounds != new_bounds {
-                    return Err(Error::Unrepresentable);
-                }
+                let (_, old) = textbox(self.before, original)?;
+                let (_, value) = textbox(self.after, layer.id)?;
                 if old != value {
                     update(frame, content, old, value, local)?;
                 }
@@ -279,7 +362,34 @@ pub(in crate::odf) fn write(
         }
         let ids = layers.entries(index)?;
         let current = layers.layers(index)?;
+        if objects::complex(Some(page), before, ids.iter().copied())?
+            || objects::complex(None, after, current.iter().map(|layer| layer.id))?
+        {
+            if pages.anchors.is_none() {
+                pages.anchors = Some(anchors::References::read(body)?);
+            }
+            let roots = current.iter().map(|layer| layer.id).collect::<Vec<_>>();
+            let references = pages.anchors.as_mut().ok_or(Error::Unrepresentable)?;
+            objects::native::write(
+                page,
+                (before, ids),
+                (after, &roots),
+                writer,
+                edits,
+                references,
+                false,
+            )?;
+            continue;
+        }
         let mut mixed = current.iter().any(|layer| layer.source.is_none());
+        for layer in current {
+            if let Some(previous) = layer.source {
+                let old = drawing(before, ids[previous])?;
+                let new = drawing(after, layer.id)?;
+                mixed |= (old.left_emu, old.top_emu, old.width_emu, old.height_emu)
+                    != (new.left_emu, new.top_emu, new.width_emu, new.height_emu);
+            }
+        }
         for &id in ids {
             mixed |= matches!(drawing(before, id)?.shape, Shape::Picture(_));
         }

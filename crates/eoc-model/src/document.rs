@@ -238,10 +238,12 @@ impl Transaction<'_> {
         formats: &[crate::TextFormat],
     ) -> Result<(), ModelError> {
         self.0.check_edit_target(EditTarget::Object(id))?;
-        let props = self.0.paragraph_properties(id)?;
-        for run in formats {
-            props.check_content(id, &run.bytes)?;
-            crate::review::check_format(&self.model().entry(id)?.revisions, &run.bytes)?;
+        if matches!(self.0.object(id)?, Object::Paragraph(_)) {
+            let props = self.0.paragraph_properties(id)?;
+            for run in formats {
+                props.check_content(id, &run.bytes)?;
+                crate::review::check_format(&self.model().entry(id)?.revisions, &run.bytes)?;
+            }
         }
         self.0.record_text_formats(id, formats)
     }

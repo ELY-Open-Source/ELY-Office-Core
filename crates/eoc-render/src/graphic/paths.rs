@@ -243,12 +243,32 @@ fn endpoint(model: &Model, id: ObjectId, toward: Point) -> Result<Point> {
 impl Connector {
     pub(super) fn new(
         model: &Model,
-        a: ObjectId,
-        b: ObjectId,
+        id: ObjectId,
+        [a, b]: [ObjectId; 2],
         style: &DrawingStyle,
+        parent: Option<ObjectId>,
     ) -> Result<Self> {
-        let start = endpoint(model, a, bounds(drawing(model, b)?)?.center())?;
-        let end = endpoint(model, b, bounds(drawing(model, a)?)?.center())?;
+        let (start, end) = if model.slide_of(id)?.is_some() {
+            let mut points = model.connector_points(id)?;
+            if let Some(owner) = parent {
+                let transform = model.slide_geometry(owner)?;
+                let space = model.group_space(owner)?;
+                for point in &mut points {
+                    let [x, y] = transform.local_fraction(*point)?;
+                    *point = [
+                        space.left_emu as f64 + x * space.width_emu as f64,
+                        space.top_emu as f64 + y * space.height_emu as f64,
+                    ];
+                }
+            }
+            let [start, end] = points.map(|[x, y]| Point { x, y });
+            (start, end)
+        } else {
+            (
+                endpoint(model, a, bounds(drawing(model, b)?)?.center())?,
+                endpoint(model, b, bounds(drawing(model, a)?)?.center())?,
+            )
+        };
         let margin = style
             .stroke
             .map_or(EMU_PER_LOGICAL_PX as u64, |s| s.width_emu) as f64

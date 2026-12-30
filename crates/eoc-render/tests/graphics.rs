@@ -1,5 +1,7 @@
 #[path = "graphics/media.rs"]
 mod media;
+#[path = "graphics/slide.rs"]
+mod slide;
 
 use std::num::NonZeroU64;
 

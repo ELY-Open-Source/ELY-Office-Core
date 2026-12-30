@@ -4,7 +4,7 @@ mod fonts;
 use properties::styles;
 mod controls;
 mod flow;
-mod theme;
+pub(crate) mod theme;
 pub(crate) fn repeatable_numbering(node: Node<'_, '_>, w: &str) -> bool {
     node.has_tag_name((w, "numPr")) && flow::repeatable(node, w)
 }

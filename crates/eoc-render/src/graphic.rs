@@ -13,7 +13,7 @@ mod picture;
 mod shadow;
 mod text;
 pub(crate) use text::Outline;
-pub use text::{GlyphCanvas, styled_ranges, text_style};
+pub use text::{GlyphCanvas, SlideTextLine, layout_slide_text, styled_ranges, text_style};
 
 type Result<T> = std::result::Result<T, RenderError>;
 
@@ -169,13 +169,20 @@ impl<'a> Builder<'a> {
                     Ink::plain(),
                 ))
             }
-            Draw::Drawing { id, angle, rgba } => self.layer(id, angle, rgba, None, 0),
+            Draw::Drawing { id, angle, rgba } => self.layer(id, angle, rgba, None, 0, None),
             Draw::PicturePage {
                 id,
                 page_index,
                 angle,
                 opacity,
-            } => self.layer(id, angle, [255, 255, 255, opacity], Some(page_index), 0),
+            } => self.layer(
+                id,
+                angle,
+                [255, 255, 255, opacity],
+                Some(page_index),
+                0,
+                None,
+            ),
         }
     }
 
@@ -186,29 +193,58 @@ impl<'a> Builder<'a> {
         mut rgba: [u8; 4],
         page: Option<u32>,
         depth: u32,
+        parent: Option<ObjectId>,
     ) -> Result<(Command, Ink)> {
         if depth > 64 {
             return Err(RenderError::ResourceLimit);
         }
         let object = drawing(self.model, id)?;
         let shape = &object.shape;
+        if self.model.slide_of(id)?.is_some() && self.model.slide_object_settings(id)?.hidden {
+            rgba[3] = 0;
+        }
         if page.is_some() && !matches!(shape, Shape::Picture(_)) {
             return Err(RenderError::UnsupportedObject(id));
         }
+        let content = if self.model.slide_of(id)?.is_some() && matches!(shape, Shape::TextBox(_)) {
+            Some(self.model.effective_box(id)?)
+        } else {
+            None
+        };
+        let layout = content
+            .as_ref()
+            .filter(|b| !b.text().is_empty())
+            .map(|b| text::layout_slide_text(self.fonts, b))
+            .transpose()?;
         let default = DrawingStyle::default();
-        let style = self.model.drawing_style(id)?.unwrap_or(&default);
+        let style = content
+            .as_ref()
+            .map(|b| &b.style)
+            .or(self.model.drawing_style(id)?)
+            .unwrap_or(&default);
         let angle = angle
             .checked_add(style.angle)
             .ok_or(RenderError::InvalidGeometry)?;
         rgba[3] = multiply(rgba[3], style.opacity);
         let connector = if let Shape::Connector { start, end } = *shape {
-            Some(paths::Connector::new(self.model, start, end, style)?)
+            Some(paths::Connector::new(
+                self.model,
+                id,
+                [start, end],
+                style,
+                parent,
+            )?)
         } else {
             None
         };
         let bounds = match &connector {
             Some(edge) => edge.bounds,
-            None => bounds(object)?,
+            None => match &layout {
+                Some(layout) => {
+                    Rect::from_emu(object.left_emu, object.top_emu, layout.width, layout.height)?
+                }
+                None => bounds(object)?,
+            },
         };
         let mut command = Command {
             target: Target::Drawing(id),
@@ -241,7 +277,7 @@ impl<'a> Builder<'a> {
             paths::fill(&mut canvas, shape, style.fill.as_ref(), unit, base)?;
         }
         match shape {
-            Shape::Group(members) => self.group(&mut canvas, members, depth + 1)?,
+            Shape::Group(members) => self.group(&mut canvas, id, members, depth + 1)?,
             Shape::Picture(picture) => {
                 let decoded = picture::draw(&mut canvas, picture, page.unwrap_or(0), self.fonts)?;
                 if let Some(notice) = decoded {
@@ -249,7 +285,11 @@ impl<'a> Builder<'a> {
                 }
             }
             Shape::TextBox(value) => {
-                text::draw(&mut canvas, unit, self.fonts, self.model, id, value, base)?;
+                if let (Some(content), Some(layout)) = (&content, &layout) {
+                    text::paint_slide(&mut canvas, unit, self.fonts, content, layout, base)?;
+                } else if !value.is_empty() {
+                    text::draw(&mut canvas, unit, self.fonts, self.model, id, value, base)?;
+                }
             }
             Shape::Connector { .. } => {
                 connector
@@ -287,16 +327,32 @@ impl<'a> Builder<'a> {
         ))
     }
 
-    fn group(&mut self, canvas: &mut Pixmap, members: &[ObjectId], depth: u32) -> Result<()> {
+    fn group(
+        &mut self,
+        canvas: &mut Pixmap,
+        id: ObjectId,
+        members: &[ObjectId],
+        depth: u32,
+    ) -> Result<()> {
         let children = members
             .iter()
-            .map(|&id| self.layer(id, 0, [0, 0, 0, 255], None, depth))
+            .map(|&member| self.layer(member, 0, [0, 0, 0, 255], None, depth, Some(id)))
             .collect::<Result<Vec<_>>>()?;
-        let source = children
-            .iter()
-            .map(|(c, _)| c.rotated_bounds())
-            .reduce(union)
-            .ok_or(RenderError::InvalidGeometry)?;
+        let source = if self.model.slide_of(id)?.is_some() {
+            let space = self.model.group_space(id)?;
+            Rect::from_emu(
+                space.left_emu,
+                space.top_emu,
+                space.width_emu,
+                space.height_emu,
+            )?
+        } else {
+            children
+                .iter()
+                .map(|(c, _)| c.rotated_bounds())
+                .reduce(union)
+                .ok_or(RenderError::InvalidGeometry)?
+        };
         source.validate()?;
         let dx = (source.right - source.left) / f64::from(canvas.width());
         let dy = (source.bottom - source.top) / f64::from(canvas.height());

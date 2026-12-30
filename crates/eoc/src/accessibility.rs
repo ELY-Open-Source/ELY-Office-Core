@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroU32;
 
 use crate::model::{
-    CalculatedValue, CellAddress, DocumentId, ModelError, Object, ObjectId, Shape, SlideId,
-    Snapshot,
+    CalculatedValue, CellAddress, DocumentId, Model, ModelError, Object, ObjectId, PlaceholderKind,
+    Shape, SlideId, SlideObjectLayer, Snapshot,
 };
 use crate::render::{DeviceRect, DisplayList, FrameKey, Rect, RenderError, Target};
 use crate::{EditTarget, Session, TextRange, View, text};
@@ -56,6 +56,11 @@ pub struct SemanticNode {
     pub bounds: Vec<DeviceRect>,
     pub selected: bool,
     pub focused: bool,
+    /// Omitted from the presentation, including by a hidden page or enclosing group.
+    pub hidden: bool,
+    /// Effective geometry restrictions. Text actions follow the content permissions.
+    pub lock_position: bool,
+    pub lock_size: bool,
     pub actions: Vec<SemanticAction>,
 }
 
@@ -79,8 +84,29 @@ impl SemanticNode {
             bounds: Vec::new(),
             selected: false,
             focused: false,
+            hidden: false,
+            lock_position: false,
+            lock_size: false,
             actions: Vec::new(),
         }
+    }
+}
+
+fn chart_source(model: &Model, id: ObjectId) -> Result<bool, ModelError> {
+    Ok(!model.slides().is_empty()
+        && matches!(model.object(id)?, Object::Table(_))
+        && model.slide_of(id)?.is_some()
+        && model.slide_frame(id)?.is_none())
+}
+
+fn enclosing(first: DeviceRect, second: DeviceRect) -> DeviceRect {
+    let x = first.x.min(second.x);
+    let y = first.y.min(second.y);
+    DeviceRect {
+        x,
+        y,
+        width: (first.x + first.width).max(second.x + second.width) - x,
+        height: (first.y + first.height).max(second.y + second.height) - y,
     }
 }
 
@@ -93,13 +119,95 @@ struct Reader<'a> {
 }
 
 impl Reader<'_> {
-    fn include(&mut self, target: EditTarget) -> Result<(), ModelError> {
+    fn include(&mut self, target: EditTarget) -> Result<bool, ModelError> {
         target.check(self.snapshot.model())?;
+        if chart_source(self.snapshot.model(), target.object())? {
+            return Ok(false);
+        }
         if let EditTarget::Cell(at) = target {
             self.extra_cells
                 .entry(at.table)
                 .or_default()
                 .insert((at.row, at.column));
+        }
+        Ok(true)
+    }
+
+    fn slide(
+        &mut self,
+        slide: SlideId,
+        layers: &[SlideObjectLayer],
+        root: SemanticId,
+        nodes: &mut Vec<SemanticNode>,
+    ) -> Result<(), ModelError> {
+        let model = self.snapshot.model();
+        let page = nodes.len();
+        let mut node = SemanticNode::new(SemanticId::Slide(slide), Some(root), Role::Slide);
+        node.hidden = model.slide_hidden(slide)?;
+        nodes.push(node);
+        let mut groups = HashMap::new();
+        let mut members = Vec::new();
+        for layer in layers {
+            let id = layer.id;
+            if chart_source(model, id)? {
+                continue;
+            }
+            let (parent, hidden_group, derive_bounds) = match layer.parent {
+                Some(group) => *groups.get(&group).ok_or(ModelError::InvalidLocation)?,
+                None => (page, false, false),
+            };
+            let index = nodes.len();
+            let supplied = self.bounds.contains_key(&EditTarget::Object(id));
+            self.object(id, nodes[parent].id, nodes)?;
+            let settings = model.slide_object_settings(id)?;
+            if nodes[index].name.is_empty() {
+                nodes[index].name.clone_from(&settings.name);
+            }
+            let concealed = settings.hidden || hidden_group;
+            if nodes[index].role == Role::Group {
+                groups.insert(id, (index, concealed, !supplied));
+            }
+            if parent != page {
+                members.push((parent, index, derive_bounds));
+            }
+            let hidden = settings.hidden || nodes[parent].hidden;
+            let lock_position = settings.lock_position || nodes[parent].lock_position;
+            let lock_size = settings.lock_size || nodes[parent].lock_size;
+            for node in &mut nodes[index..] {
+                node.hidden = hidden;
+                node.lock_position = lock_position;
+                node.lock_size = lock_size;
+            }
+            if nodes[page].name.is_empty()
+                && nodes[index].role == Role::TextBox
+                && !concealed
+                && model
+                    .box_design(id)?
+                    .and_then(|d| d.placeholder)
+                    .is_some_and(|p| {
+                        matches!(
+                            p.kind,
+                            PlaceholderKind::Title | PlaceholderKind::CenterTitle
+                        )
+                    })
+            {
+                nodes[page].name = EditTarget::Object(id).text(model)?.trim().to_owned();
+            }
+        }
+        // Moving or resizing a group also moves or resizes its locked descendants.
+        for (parent, index, derive_bounds) in members.into_iter().rev() {
+            let (previous, current) = nodes.split_at_mut(index);
+            let group = &mut previous[parent];
+            let member = &current[0];
+            group.lock_position |= member.lock_position;
+            group.lock_size |= member.lock_size;
+            if derive_bounds && let Some(area) = member.bounds.iter().copied().reduce(enclosing) {
+                if let Some(first) = group.bounds.first_mut() {
+                    *first = enclosing(*first, area);
+                } else {
+                    group.bounds.push(area);
+                }
+            }
         }
         Ok(())
     }
@@ -217,24 +325,30 @@ impl Session<'_> {
         self.check_frame(view, key)?;
         let snapshot = self.checked_snapshot(key.version)?;
         let model = snapshot.model();
-        let selected: HashSet<_> = view.selected_targets().into_iter().collect();
-        let focus = view.selection.active().filter(|_| view.focused());
         let mut reader = Reader {
             snapshot: &snapshot,
-            focus,
+            focus: None,
             selected: HashSet::new(),
             bounds: HashMap::new(),
             extra_cells: BTreeMap::new(),
         };
-        for &target in &selected {
-            reader.include(target)?;
+        for target in view.selected_targets() {
+            if reader.include(target)? {
+                reader.selected.insert(target);
+            }
         }
-        reader.selected = selected;
+        reader.focus = view
+            .selection
+            .active()
+            .filter(|target| view.focused() && reader.selected.contains(target));
         for &(target, rect) in layout {
             rect.validate()?;
-            reader.include(target)?;
-            if let Some(area) = key.viewport.device_bounds(rect) {
-                reader.bounds.entry(target).or_default().push(area);
+            if reader.include(target)? {
+                reader
+                    .bounds
+                    .entry(target)
+                    .or_default()
+                    .extend(key.viewport.device_bounds(rect));
             }
         }
         let explicit: HashSet<_> = layout.iter().map(|&(target, _)| target).collect();
@@ -250,7 +364,7 @@ impl Session<'_> {
         }
         let root = SemanticId::Document(view.document());
         let mut document = SemanticNode::new(root, None, Role::Document);
-        document.focused = view.focused() && focus.is_none();
+        document.focused = view.focused() && reader.focus.is_none();
         document.bounds.push(DeviceRect {
             x: 0,
             y: 0,
@@ -258,22 +372,21 @@ impl Session<'_> {
             height: key.viewport.height(),
         });
         let mut nodes = vec![document];
-        let mut pages = HashMap::<SlideId, Vec<ObjectId>>::new();
-        for &id in model.order() {
-            if let Some(page) = model.slide_of(id)? {
-                pages.entry(page).or_default().push(id);
-            } else {
+        if model.slides().is_empty() {
+            for &id in model.order() {
                 reader.object(id, root, &mut nodes)?;
             }
-        }
-        for &id in model.slides() {
-            let slide = SemanticId::Slide(id);
-            nodes.push(SemanticNode::new(slide, Some(root), Role::Slide));
-            for object in pages.remove(&id).into_iter().flatten() {
-                reader.object(object, slide, &mut nodes)?;
+        } else {
+            let pages = model.slide_layers_by_page()?;
+            for &id in model.slides() {
+                let layers = pages.get(&id).ok_or(ModelError::MissingSlide(id))?;
+                reader.slide(id, layers, root, &mut nodes)?;
             }
         }
-        let selection = view.selection.resolve(&snapshot)?;
+        let mut selection = view.selection.resolve(&snapshot)?;
+        if !model.slides().is_empty() {
+            selection.retain(|range| reader.selected.contains(&range.target));
+        }
         self.check_frame(view, key)?;
         Ok(Semantics {
             frame: key,
@@ -289,6 +402,11 @@ impl Session<'_> {
         target: EditTarget,
     ) -> Result<(), RenderError> {
         self.check_frame(view, frame)?;
+        let snapshot = self.checked_snapshot(frame.version)?;
+        target.check(snapshot.model())?;
+        if chart_source(snapshot.model(), target.object())? {
+            return Err(RenderError::InvalidSelection);
+        }
         self.select_targets(view, frame.version, &[target])?;
         view.set_focused(true);
         Ok(())

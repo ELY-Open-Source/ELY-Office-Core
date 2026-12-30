@@ -49,6 +49,7 @@ pub struct LoadBatch {
     end: usize,
     pub(super) model: Model,
     pub(super) staged: Option<Parts>,
+    navigation: Option<eoc_model::SlideNavigation>,
     links: Vec<crate::external::Binding>,
     remaining: usize,
 }
@@ -101,6 +102,10 @@ impl Package {
                 .and_then(|()| crate::keep::decode(parts.comment(), total))
                 .inspect_err(|error| eprintln!("stage=show_comment_read code={error:?}"));
             crate::deck::bind(&mut model, 0, end.min(total), &records)?;
+            crate::deck::properties(&parts, &mut model, 0, total)?;
+            if end >= total {
+                model.record_slide_navigation(&crate::deck::navigation(&parts, None, &model)?)?;
+            }
             records
         } else {
             Ok(std::collections::BTreeMap::new())
@@ -255,8 +260,20 @@ impl Package {
         if total != self.body.total {
             return Err(Error::SourceChanged);
         }
+        let mut navigation = None;
         if self.input.app() == DocumentApp::Show {
             crate::deck::bind(&mut model, start, end, &self.show_settings)?;
+            if self.imported.is_none() {
+                crate::deck::properties(parts, &mut model, start, total)?;
+            }
+            if end == total {
+                let previous = Some(self.base.model());
+                navigation = Some(if let Some(imported) = &self.imported {
+                    crate::legacy::shows(&imported.bytes, previous, &model)?
+                } else {
+                    crate::deck::navigation(parts, previous, &model)?
+                });
+            }
         }
         let links = if end < total {
             model.report(DiagnosticKind::Loading, Location::Document)?;
@@ -272,6 +289,7 @@ impl Package {
             end,
             model,
             staged: None,
+            navigation,
             links,
             remaining,
         }))
@@ -285,7 +303,11 @@ impl Package {
             return Err(Error::StaleLoad);
         }
         let loader = self.loader.as_mut().ok_or(Error::StaleLoad)?;
-        self.base = loader.append(document, batch.model)?;
+        self.base = if let Some(navigation) = batch.navigation {
+            loader.append_slides(document, batch.model, &navigation)?
+        } else {
+            loader.append(document, batch.model)?
+        };
         if let Some(staged) = batch.staged {
             self.parts.publish(staged);
         } else {

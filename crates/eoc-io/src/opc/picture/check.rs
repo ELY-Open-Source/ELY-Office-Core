@@ -47,6 +47,20 @@ pub(in crate::opc) fn changes(
             }
             let link = links.get(id).ok_or(Error::Unrepresentable)?;
             let path = link.internal(from, next.parts)?;
+            if book.input.app() == DocumentApp::Show && link.matches(book.class, "chart") {
+                let source = crate::opc::verify::structured::addition(book, next, from, id, &path)?;
+                if changes
+                    .media
+                    .insert(path.clone(), crate::chart::CHART)
+                    .is_some()
+                    || changes.media.insert(source, crate::chart::BOOK).is_some()
+                    || !changes.rels.insert(relationship::path(&path))
+                {
+                    return Err(Error::Unrepresentable);
+                }
+                appended.push_str(&relationship_xml(book.class, id, &path, "chart")?);
+                continue;
+            }
             if !link.matches(book.class, "image")
                 || book.parts.contains(&path)
                 || next.parts.contains(&relationship::path(&path))

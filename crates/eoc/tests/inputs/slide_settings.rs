@@ -685,3 +685,69 @@ fn conversion_binds_show_records_to_the_reviewed_page_order() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn ppsx_requires_an_explicit_editable_pptx_copy_after_full_load() -> Result<()> {
+    for class in [Strict, Transitional] {
+        let format = Pptx(class);
+        let original = configured_deck(format)?;
+        let path = "[Content_Types].xml";
+        let change = part(&original, path)?.replace(
+            ".presentationml.presentation.main+xml",
+            ".presentationml.slideshow.main+xml",
+        );
+        assert!(change.contains(".slideshow.main+xml"));
+        let bytes = with_parts(&original, &[(path, change.as_bytes())])?;
+        let probe = eoc_io::probe(&bytes, Some("ppsx"))?;
+        assert_eq!(probe.input, Input::Slideshow(class));
+        assert!(probe.read_only && !probe.extension_conflict);
+        assert!(eoc_io::probe(&bytes, Some("pptx"))?.extension_conflict);
+        let mut session = Session::default();
+        let id = session.open_first_bytes(&bytes, 1)?;
+        assert_eq!(session.edit_slideshow(id).err(), Some(Error::Incomplete));
+        let batch = session.prepare_load(id, 2)?.ok_or(Error::Incomplete)?;
+        session.publish_load(id, batch)?;
+        let frozen = session.document(id)?;
+        let view = frozen.snapshot()?;
+        assert!(frozen.is_read_only());
+        assert_eq!(
+            frozen
+                .edit(view.version(), |tx| tx
+                    .remove_slide(view.model().slides()[0]))
+                .err(),
+            Some(ModelError::ReadOnly)
+        );
+        pages(&view, &[1, 2, 3])?;
+        assert_eq!(
+            session.encode(&view, SaveTarget::NewFile).err(),
+            Some(Error::ReadOnly)
+        );
+        let other = session.edit_slideshow(id)?;
+        assert_ne!(id, other);
+        assert_eq!(session.input(other)?, Input::Document(format));
+        assert_eq!(
+            session.edit_slideshow(other).err(),
+            Some(Error::Unsupported)
+        );
+        let doc = session.document(other)?;
+        assert!(!doc.is_read_only());
+        let initial = doc.snapshot()?;
+        pages(&initial, &[1, 2, 3])?;
+        assert_ne!(view.model().slides()[0], initial.model().slides()[0]);
+        let edited = doc.edit(initial.version(), |tx| {
+            tx.move_slide(initial.model().slides()[2], 0)
+        })?;
+        pages(&edited, &[3, 1, 2])?;
+        let saved = session.encode(&edited, SaveTarget::NewFile)?;
+        assert_eq!(
+            eoc_io::probe(&saved, Some("pptx"))?.input,
+            Input::Document(format)
+        );
+        let read = Package::open(&saved)?.1.snapshot()?;
+        pages(&read, &[3, 1, 2])?;
+        pages(&session.document(id)?.snapshot()?, &[1, 2, 3])?;
+        assert_eq!(session.input(id)?, Input::Slideshow(class));
+        assert_eq!(session.part(id, path)?, change.as_bytes());
+    }
+    Ok(())
+}

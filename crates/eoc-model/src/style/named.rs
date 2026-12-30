@@ -287,7 +287,7 @@ impl Model {
 }
 
 impl ParagraphFlow {
-    fn inherit(&mut self, parent: &Self) {
+    pub fn inherit(&mut self, parent: &Self) {
         self.start = self.start.or(parent.start);
         self.end = self.end.or(parent.end);
         self.first_line = self.first_line.or(parent.first_line);

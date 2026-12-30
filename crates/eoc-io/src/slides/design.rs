@@ -1,0 +1,264 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use eoc_model::{
+    Alignment, BoxDesign, BoxFit, BoxParagraph, BoxProperties, BoxThemeRun, BoxVertical,
+    DiagnosticKind, Fill, Format, LineSpacing, ListLevel, ListSuffix, Location, Marker, Model,
+    NumberFormat, Numbering, Object, ObjectId, PageDesign, ParagraphFlow, Placeholder,
+    PlaceholderKind, Shape, SlideDesign, SlideLayer, SlideLayout, SlideMaster, SlidePaint,
+    TabAlignment, TabLeader, TabStop, TextFormat, Theme, ThemeColor, ThemeFont,
+};
+use roxmltree::Node;
+
+use super::{child, paths, required, text, tree};
+use crate::opc::{
+    Opc,
+    picture::{measure, percentage, set_attribute},
+};
+use crate::word::theme::{SLOTS, Scheme, drawing_name};
+use crate::xml::{self, Edits, escape, parse};
+use crate::{Conformance, Error, Parts, Result};
+
+mod catalog;
+mod create;
+mod decode;
+mod encode;
+mod list;
+mod patch;
+mod save;
+#[cfg(test)]
+mod tests;
+
+fn numeric<T: std::str::FromStr>(node: Node<'_, '_>, name: &str) -> Result<Option<T>> {
+    node.attribute(name)
+        .map(|s| s.trim().parse().map_err(|_| Error::InvalidXml))
+        .transpose()
+}
+
+fn value<'a>(node: Node<'a, '_>) -> Result<&'a str> {
+    node.attribute("val").ok_or(Error::InvalidXml)
+}
+
+fn boolean(node: Node<'_, '_>, name: &str) -> Result<Option<bool>> {
+    node.attribute(name)
+        .map(|s| match s.trim() {
+            "1" | "true" => Ok(true),
+            "0" | "false" => Ok(false),
+            _ => Err(Error::InvalidXml),
+        })
+        .transpose()
+}
+
+fn identity() -> BTreeMap<ThemeColor, ThemeColor> {
+    SLOTS.into_iter().map(|slot| (slot, slot)).collect()
+}
+
+fn color_slot(s: &str) -> Option<ThemeColor> {
+    match s {
+        "tx1" => Some(ThemeColor::Dark1),
+        "bg1" => Some(ThemeColor::Light1),
+        "tx2" => Some(ThemeColor::Dark2),
+        "bg2" => Some(ThemeColor::Light2),
+        _ => SLOTS.into_iter().find(|&slot| drawing_name(slot) == s),
+    }
+}
+
+const ROLES: [(&str, PlaceholderKind); 16] = {
+    use PlaceholderKind::*;
+    [
+        ("title", Title),
+        ("ctrTitle", CenterTitle),
+        ("subTitle", Subtitle),
+        ("body", Body),
+        ("obj", Object),
+        ("pic", Picture),
+        ("tbl", Table),
+        ("chart", Chart),
+        ("dgm", Diagram),
+        ("media", Media),
+        ("clipArt", ClipArt),
+        ("hdr", Header),
+        ("ftr", Footer),
+        ("dt", Date),
+        ("sldNum", SlideNumber),
+        ("sldImg", SlideImage),
+    ]
+};
+
+fn placeholder_node<'a, 'i>(shape: Node<'a, 'i>, p: &str) -> Result<Option<Node<'a, 'i>>> {
+    let Some(nv) = child(shape, p, "nvSpPr")? else {
+        return Ok(None);
+    };
+    let Some(props) = child(nv, p, "nvPr")? else {
+        return Ok(None);
+    };
+    child(props, p, "ph")
+}
+
+fn placeholder(
+    shape: Node<'_, '_>,
+    p: &str,
+    layout: Option<&SlideLayout>,
+) -> Result<Option<Placeholder>> {
+    let Some(ph) = placeholder_node(shape, p)? else {
+        return Ok(None);
+    };
+    let idx = numeric(ph, "idx")?.unwrap_or(0);
+    let index = (idx != u32::MAX).then_some(idx);
+    let inherited = layout.and_then(|l| {
+        l.layer
+            .placeholders
+            .keys()
+            .find(|key| key.index == index && index.is_some())
+    });
+    let kind = if let Some(kind) = ph.attribute("type") {
+        ROLES
+            .iter()
+            .find(|(s, _)| *s == kind)
+            .map(|(_, role)| *role)
+            .ok_or(Error::InvalidXml)?
+    } else {
+        inherited.map_or(PlaceholderKind::Object, |key| key.kind)
+    };
+    Ok(Some(Placeholder { kind, index }))
+}
+
+type TextBoxNodes<'a, 'i> = (Node<'a, 'i>, Node<'a, 'i>);
+
+fn slots<'a, 'i>(root: Node<'a, 'i>, p: &str) -> Result<Vec<TextBoxNodes<'a, 'i>>> {
+    let mut result = Vec::new();
+    for parent in super::art::order(root, p)? {
+        if parent.has_tag_name((p, "sp"))
+            && let Some(body) = child(parent, p, "txBody")?
+        {
+            result.push((parent, body));
+        }
+    }
+    Ok(result)
+}
+
+fn text_ids(model: &Model, ids: &[ObjectId]) -> Result<Vec<ObjectId>> {
+    let mut result = Vec::new();
+    for id in super::art::complete(model, super::order::roots(model, ids)?)? {
+        if matches!(model.object(id)?, Object::Drawing(d) if matches!(d.shape, Shape::TextBox(_))) {
+            result.push(id);
+        }
+    }
+    Ok(result)
+}
+
+pub(super) fn read(book: &Opc<'_>, model: &mut Model, start: usize) -> Result<()> {
+    let active: Vec<_> = paths(book)?
+        .into_iter()
+        .skip(start)
+        .take(model.slides().len())
+        .collect();
+    if active.len() != model.slides().len() {
+        return Err(Error::InvalidSlideIndex);
+    }
+    let mut catalog = catalog::Catalog::load(book, &active)?;
+    model.set_slide_design(std::mem::take(&mut catalog.design))?;
+    for path in &catalog.incomplete {
+        let doc = parse(book.xml(path)?)?;
+        report(model, path, doc.root_element(), None)?;
+    }
+    let pages = model.page_objects()?;
+    let p = book.class.presentation();
+    for (index, path) in active.iter().enumerate() {
+        let page = model.slides()[index];
+        let doc = parse(book.xml(path)?)?;
+        let root = doc.root_element();
+        let layout = book.single_related(path, "slideLayout")?;
+        let mut decoder = catalog.page_reader(book.class, layout.as_deref(), root)?;
+        let layer = SlideLayer {
+            background: decoder.background(root)?,
+            ..SlideLayer::default()
+        };
+        model.set_page_design(
+            page,
+            PageDesign {
+                layout,
+                layer,
+                defaults: None,
+            },
+        )?;
+        if !decoder.complete {
+            report(model, path, root, None)?;
+        }
+        let objects = text_ids(model, &pages[&page])?;
+        let shapes = slots(tree(&doc, p, "sld")?, p)?;
+        if objects.len() != shapes.len() {
+            return Err(Error::InvalidSlideIndex);
+        }
+        let mut bound = BTreeSet::new();
+        for (id, (shape, body)) in objects.into_iter().zip(shapes) {
+            let key = placeholder(shape, p, model.slide_layout(page)?)?;
+            if let Some(index) = key.and_then(|k| k.index)
+                && !bound.insert(index)
+            {
+                return Err(Error::InvalidPackage);
+            }
+            decoder.complete = true;
+            let (mut design, formats) = decoder.body(body)?;
+            design.placeholder = key;
+            if text(body, book.class.drawing())? != crate::textbox(model, id)?.1 {
+                return Err(Error::InvalidPackage);
+            }
+            if !decoder.complete {
+                report(model, path, body, Some(id))?;
+            }
+            model.record_text_formats(id, &formats)?;
+            model.record_box_design(id, design)?;
+        }
+    }
+    Ok(())
+}
+
+fn report(
+    model: &mut Model,
+    path: &str,
+    node: Node<'_, '_>,
+    object: Option<ObjectId>,
+) -> Result<()> {
+    Ok(model.report(
+        DiagnosticKind::UnknownLayoutOption,
+        Location::Source {
+            part: Arc::from(path),
+            bytes: node.range(),
+            object,
+        },
+    )?)
+}
+
+pub(super) fn editable(body: Node<'_, '_>, class: Conformance) -> Result<bool> {
+    let mut decoder = decode::Decoder::new(class);
+    decoder.body(body)?;
+    Ok(decoder.complete && decode::safe(body, class))
+}
+
+pub(super) fn body(class: Conformance, model: &Model, id: ObjectId) -> Result<String> {
+    encode::body(class, model, id)
+}
+
+pub(super) fn replace_body(
+    node: Node<'_, '_>,
+    class: Conformance,
+    model: &Model,
+    id: ObjectId,
+    edits: &mut Edits,
+) -> Result<()> {
+    if !editable(node, class)? {
+        return Err(Error::Unrepresentable);
+    }
+    edits.replace(node.range(), body(class, model, id)?);
+    Ok(())
+}
+
+pub(super) fn write(
+    source: &Opc<'_>,
+    out: &mut Parts,
+    before: &Model,
+    after: &Model,
+) -> Result<()> {
+    save::write(source, out, before, after)
+}

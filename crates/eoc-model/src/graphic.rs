@@ -108,7 +108,7 @@ impl DrawingStyle {
             && self.opacity == u8::MAX
     }
 
-    fn validate(&self) -> Result<(), ModelError> {
+    pub(crate) fn validate(&self) -> Result<(), ModelError> {
         if let Some(path) = &self.clip {
             path.validate()?;
         }
@@ -145,6 +145,7 @@ impl Model {
             return Err(ModelError::InvalidLocation);
         }
         style.validate()?;
+        self.check_slide_rotation(id, &style)?;
         self.check_edit_target(EditTarget::Object(id))?;
         self.objects
             .get_mut(&id)
@@ -193,21 +194,30 @@ impl Model {
         slide: SlideId,
         drawing: Drawing,
     ) -> Result<ObjectId, ModelError> {
+        self.insert_slide_object(slide, Object::Drawing(drawing))
+    }
+
+    pub(crate) fn insert_slide_object(
+        &mut self,
+        slide: SlideId,
+        object: Object,
+    ) -> Result<ObjectId, ModelError> {
+        if Some(slide) == self.deck.last() {
+            return self.insert_at(object, Some(slide), self.order.len());
+        }
         let index = self
             .slides()
             .iter()
             .position(|id| *id == slide)
             .ok_or(ModelError::MissingSlide(slide))?;
         let mut at = self.order.len();
-        if Some(slide) != self.deck.last() {
-            let later: BTreeSet<_> = self.slides()[index + 1..].iter().copied().collect();
-            for (i, &id) in self.order().iter().enumerate() {
-                if self.slide_of(id)?.is_some_and(|s| later.contains(&s)) {
-                    at = i;
-                    break;
-                }
+        let later: BTreeSet<_> = self.slides()[index + 1..].iter().copied().collect();
+        for (i, &id) in self.order().iter().enumerate() {
+            if self.slide_of(id)?.is_some_and(|s| later.contains(&s)) {
+                at = i;
+                break;
             }
         }
-        self.insert_at(Object::Drawing(drawing), Some(slide), at)
+        self.insert_at(object, Some(slide), at)
     }
 }

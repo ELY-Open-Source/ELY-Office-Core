@@ -168,11 +168,16 @@ fn validate(
     app: DocumentApp,
     changes: Option<&Changes>,
 ) -> Result<()> {
-    let added = changes.map_or(0, |c| c.media.len() + c.formulas.len());
+    let added = match changes {
+        Some(c) => c.media.len() + c.formulas.len() + c.verify_charts(before, after, app)?,
+        None => 0,
+    };
     if after.entries().len() != before.entries().len() + added
         || before.names().any(|name| {
             !after.contains(name)
-                || (!matches!(name, MIME | INDEX | CONTENT) && !before.unchanged(after, name))
+                || (!matches!(name, MIME | INDEX | CONTENT)
+                    && !before.unchanged(after, name)
+                    && !changes.is_some_and(|c| c.charts.contains_key(name)))
         })
     {
         return Err(Error::Unrepresentable);

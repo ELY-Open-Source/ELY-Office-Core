@@ -16,7 +16,7 @@ pub use write::write_ooxml;
 const STRICT: &str = "http://purl.oclc.org/ooxml/drawingml/chart";
 const TRANSITIONAL: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
 
-pub(super) fn namespace(class: Conformance) -> &'static str {
+pub(crate) fn namespace(class: Conformance) -> &'static str {
     match class {
         Conformance::Strict => STRICT,
         Conformance::Transitional => TRANSITIONAL,

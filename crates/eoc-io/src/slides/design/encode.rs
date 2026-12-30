@@ -1,0 +1,399 @@
+use super::*;
+
+pub(super) fn attribute(s: &str) -> Result<String> {
+    Ok(escape(s)?.replace('\n', "&#10;").replace('\t', "&#9;"))
+}
+
+fn attr(out: &mut String, key: &str, value: impl std::fmt::Display) {
+    out.push_str(&format!(r#" {key}="{value}""#));
+}
+
+fn emu(twips: i32) -> i64 {
+    i64::from(twips) * eoc_model::EMU_PER_TWIP
+}
+
+pub(super) fn paint(value: &SlidePaint) -> Result<String> {
+    match value {
+        SlidePaint::None => Ok("<a:noFill/>".into()),
+        SlidePaint::Fill(Fill::Solid([r, g, b, 255])) => Ok(format!(
+            r#"<a:solidFill><a:srgbClr val="{r:02X}{g:02X}{b:02X}"/></a:solidFill>"#
+        )),
+        SlidePaint::Theme(slot) => Ok(format!(
+            r#"<a:solidFill><a:schemeClr val="{}"/></a:solidFill>"#,
+            drawing_name(*slot)
+        )),
+        _ => Err(Error::Unrepresentable),
+    }
+}
+
+fn run_properties(
+    name: &str,
+    format: &Format,
+    font: Option<ThemeFont>,
+    color: Option<ThemeColor>,
+) -> Result<String> {
+    if *format == Format::default() && font.is_none() && color.is_none() {
+        return Ok(String::new());
+    }
+    if (format.font_family.is_some() && font.is_some())
+        || (format.color_rgb.is_some() && color.is_some())
+        || format.width_percent.is_some()
+        || format.position.is_some()
+        || format.snap_to_grid.is_some()
+        || format.hidden.is_some()
+        || format.script.is_some()
+    {
+        return Err(Error::Unrepresentable);
+    }
+    let mut attrs = String::new();
+    if let Some(lang) = &format.language {
+        attr(&mut attrs, "lang", attribute(lang)?);
+    }
+    if let Some(size) = format.font_size_hundredths_pt {
+        if !(100..=400_000).contains(&size.get()) {
+            return Err(Error::Unrepresentable);
+        }
+        attr(&mut attrs, "sz", size);
+    }
+    for (tag, value) in [("b", format.bold), ("i", format.italic)] {
+        if let Some(v) = value {
+            attr(&mut attrs, tag, u8::from(v));
+        }
+    }
+    if let Some(v) = format.kern {
+        let size = v
+            .checked_mul(50)
+            .filter(|n| *n <= 400_000)
+            .ok_or(Error::Unrepresentable)?;
+        attr(&mut attrs, "kern", size);
+    }
+    if let Some(v) = format.spacing {
+        let space = v
+            .checked_mul(5)
+            .filter(|n| (-400_000..=400_000).contains(n))
+            .ok_or(Error::Unrepresentable)?;
+        attr(&mut attrs, "spc", space);
+    }
+    let mut inner = String::new();
+    if let Some([r, g, b]) = format.color_rgb {
+        inner.push_str(&paint(&SlidePaint::Fill(Fill::Solid([r, g, b, 255])))?);
+    } else if let Some(key) = color {
+        inner.push_str(&paint(&SlidePaint::Theme(key))?);
+    }
+    if let Some([r, g, b]) = format.highlight_rgb {
+        inner.push_str(&format!(
+            r#"<a:highlight><a:srgbClr val="{r:02X}{g:02X}{b:02X}"/></a:highlight>"#
+        ));
+    }
+    let family = format.font_family.as_deref().or(match font {
+        Some(ThemeFont::Major) => Some("+mj-lt"),
+        Some(ThemeFont::Minor) => Some("+mn-lt"),
+        None => None,
+    });
+    if let Some(s) = family {
+        if s.trim().is_empty() || (format.font_family.is_some() && s.starts_with('+')) {
+            return Err(Error::Unrepresentable);
+        }
+        inner.push_str(&format!(r#"<a:latin typeface="{}"/>"#, attribute(s)?));
+    }
+    Ok(format!("<a:{name}{attrs}>{inner}</a:{name}>"))
+}
+
+fn spacing(name: &str, twips: Option<u32>, pct: Option<u32>, class: Conformance) -> Result<String> {
+    let inner = match (twips, pct) {
+        (Some(v), None) => {
+            let points = v
+                .checked_mul(5)
+                .filter(|n| *n <= 158_400)
+                .ok_or(Error::Unrepresentable)?;
+            format!(r#"<a:spcPts val="{points}"/>"#)
+        }
+        (None, Some(v)) if v <= 13_201_000 => format!(r#"<a:spcPct val="{}"/>"#, measure(class, v)),
+        (None, None) => return Ok(String::new()),
+        _ => return Err(Error::Unrepresentable),
+    };
+    Ok(format!("<a:{name}>{inner}</a:{name}>"))
+}
+
+pub(super) fn paragraph(
+    name: &str,
+    p: &BoxParagraph,
+    class: Conformance,
+    depth: u8,
+) -> Result<String> {
+    let flow = &p.flow;
+    let supported = ParagraphFlow {
+        start: flow.start,
+        end: flow.end,
+        first_line: flow.first_line,
+        bidi: flow.bidi,
+        before: flow.before,
+        after: flow.after,
+        line: flow.line,
+        tabs: flow.tabs.clone(),
+        before_lines: flow.before_lines,
+        after_lines: flow.after_lines,
+        numbering: flow.numbering.clone(),
+        suppress_numbering: flow.suppress_numbering,
+        ..Default::default()
+    };
+    if *flow != supported
+        || (p.theme_color.is_some() && p.format.color_rgb.is_some())
+        || (p.theme_font.is_some() && p.format.font_family.is_some())
+    {
+        return Err(Error::Unrepresentable);
+    }
+    let mut attrs = String::new();
+    for (key, value) in [
+        ("marL", flow.start),
+        ("marR", flow.end),
+        ("indent", flow.first_line),
+    ] {
+        if let Some(n) = value {
+            if emu(n).unsigned_abs() > 51_206_400 || (n < 0 && key != "indent") {
+                return Err(Error::Unrepresentable);
+            }
+            attr(&mut attrs, key, emu(n));
+        }
+    }
+    if let Some(level) = p.level {
+        attr(&mut attrs, "lvl", level);
+    }
+    if let Some(rtl) = flow.bidi {
+        attr(&mut attrs, "rtl", u8::from(rtl));
+    }
+    if let Some(align) = p.alignment {
+        let rtl = flow.bidi == Some(true);
+        let name = match align {
+            Alignment::Start if rtl => "r",
+            Alignment::End if rtl => "l",
+            Alignment::Start => "l",
+            Alignment::End => "r",
+            Alignment::Center => "ctr",
+            Alignment::Justify => "just",
+            Alignment::Distribute => "dist",
+        };
+        attr(&mut attrs, "algn", name);
+    }
+    let mut inner = match flow.line {
+        Some(LineSpacing::Auto(value)) if u64::from(value) * 100_000 % 240 == 0 => {
+            let pct = u32::try_from(u64::from(value) * 100_000 / 240)
+                .map_err(|_| Error::Unrepresentable)?;
+            spacing("lnSpc", None, Some(pct), class)?
+        }
+        Some(LineSpacing::Exact(v)) => spacing("lnSpc", Some(v), None, class)?,
+        None => String::new(),
+        _ => return Err(Error::Unrepresentable),
+    };
+    for (key, twips, lines) in [
+        ("spcBef", flow.before, flow.before_lines),
+        ("spcAft", flow.after, flow.after_lines),
+    ] {
+        let pct = lines
+            .map(|v| {
+                u32::try_from(v)
+                    .ok()
+                    .and_then(|n| n.checked_mul(1_000))
+                    .ok_or(Error::Unrepresentable)
+            })
+            .transpose()?;
+        inner.push_str(&spacing(key, twips, pct, class)?);
+    }
+    inner.push_str(&list::bullet(flow, p.level.unwrap_or(depth))?);
+    if !flow.tabs.is_empty() {
+        inner.push_str("<a:tabLst>");
+        for tab in &flow.tabs {
+            if tab.leader != TabLeader::None {
+                return Err(Error::Unrepresentable);
+            }
+            let align = match tab.alignment {
+                TabAlignment::Start => "l",
+                TabAlignment::End => "r",
+                TabAlignment::Center => "ctr",
+                TabAlignment::Decimal => "dec",
+                _ => return Err(Error::Unrepresentable),
+            };
+            inner.push_str(&format!(
+                r#"<a:tab pos="{}" algn="{align}"/>"#,
+                emu(tab.position)
+            ));
+        }
+        inner.push_str("</a:tabLst>");
+    }
+    inner.push_str(&run_properties(
+        "defRPr",
+        &p.format,
+        p.theme_font,
+        p.theme_color,
+    )?);
+    Ok(format!("<a:{name}{attrs}>{inner}</a:{name}>"))
+}
+
+pub(super) fn levels(props: &BoxProperties, class: Conformance) -> Result<String> {
+    let mut out = String::new();
+    if props.paragraph != BoxParagraph::default() {
+        out.push_str(&paragraph("defPPr", &props.paragraph, class, 0)?);
+    }
+    for (&level, p) in &props.levels {
+        if level > 8 || *p == BoxParagraph::default() {
+            return Err(Error::Unrepresentable);
+        }
+        out.push_str(&paragraph(
+            &format!("lvl{}pPr", level + 1),
+            p,
+            class,
+            level,
+        )?);
+    }
+    Ok(out)
+}
+
+pub(super) fn body_properties(props: &BoxProperties, class: Conformance) -> Result<String> {
+    let mut attrs = String::new();
+    for (name, n) in ["tIns", "rIns", "bIns", "lIns"]
+        .into_iter()
+        .zip(props.margins)
+    {
+        if let Some(v) = n {
+            if v > i32::MAX as u64 {
+                return Err(Error::Unrepresentable);
+            }
+            attr(&mut attrs, name, v);
+        }
+    }
+    if let Some(v) = props.columns {
+        attr(&mut attrs, "numCol", v);
+    }
+    if let Some(v) = props.column_gap {
+        if v > 27_273_042_316_900 {
+            return Err(Error::Unrepresentable);
+        }
+        attr(&mut attrs, "spcCol", v);
+    }
+    if let Some(v) = props.rotation {
+        attr(&mut attrs, "rot", v);
+    }
+    if let Some(v) = props.wrap {
+        attr(&mut attrs, "wrap", if v { "square" } else { "none" });
+    }
+    if let Some(v) = props.vertical {
+        let name = match v {
+            BoxVertical::Top => "t",
+            BoxVertical::Center => "ctr",
+            BoxVertical::Bottom => "b",
+            BoxVertical::Justified => "just",
+            BoxVertical::Distributed => "dist",
+        };
+        attr(&mut attrs, "anchor", name);
+    }
+    let inner = match props.fit {
+        Some(BoxFit::None) => "<a:noAutofit/>".to_owned(),
+        Some(BoxFit::Shrink { minimum: 1_000 }) => "<a:normAutofit/>".to_owned(),
+        Some(BoxFit::Scaled {
+            scale,
+            line_reduction,
+        }) => format!(
+            r#"<a:normAutofit fontScale="{}" lnSpcReduction="{}"/>"#,
+            measure(class, scale),
+            measure(class, line_reduction)
+        ),
+        Some(BoxFit::ResizeShape) => "<a:spAutoFit/>".to_owned(),
+        None => String::new(),
+        _ => return Err(Error::Unrepresentable),
+    };
+    Ok(format!("<a:bodyPr{attrs}>{inner}</a:bodyPr>"))
+}
+
+pub(super) fn body(class: Conformance, model: &Model, id: ObjectId) -> Result<String> {
+    let fallback = BoxDesign::default();
+    let design = model.box_design(id)?.unwrap_or(&fallback);
+    if design.properties.fill.is_some() {
+        return Err(Error::Unrepresentable);
+    }
+    let text = crate::textbox(model, id)?.1;
+    let mut direct = model.text_formats(id)?;
+    let mut symbolic = design.theme_runs.as_slice();
+    let a = class.drawing();
+    let p = class.presentation();
+    let mut out = format!(r#"<p:txBody xmlns:p="{p}" xmlns:a="{a}">"#);
+    out.push_str(&body_properties(&design.properties, class)?);
+    let list = levels(&design.properties, class)?;
+    if !list.is_empty() {
+        out.push_str(&format!("<a:lstStyle>{list}</a:lstStyle>"));
+    }
+    let blank = Format::default();
+    let mut cursor = 0;
+    for (index, part) in text.split('\n').enumerate() {
+        let end = cursor + part.len();
+        out.push_str("<a:p>");
+        if let Some(props) = design.paragraphs.get(&(index as u32)) {
+            out.push_str(&paragraph("pPr", props, class, 0)?);
+        }
+        while cursor < end {
+            while direct.first().is_some_and(|v| v.bytes.end <= cursor) {
+                direct = &direct[1..];
+            }
+            while symbolic.first().is_some_and(|v| v.bytes.end <= cursor) {
+                symbolic = &symbolic[1..];
+            }
+            let mut to = end;
+            let mut format = &blank;
+            let mut font = None;
+            let mut color = None;
+            if let Some(run) = direct.first() {
+                if run.bytes.start <= cursor {
+                    to = to.min(run.bytes.end);
+                    format = &run.format;
+                } else {
+                    to = to.min(run.bytes.start);
+                }
+            }
+            if let Some(run) = symbolic.first() {
+                if run.bytes.start <= cursor {
+                    to = to.min(run.bytes.end);
+                    font = run.font;
+                    color = run.color;
+                } else {
+                    to = to.min(run.bytes.start);
+                }
+            }
+            out.push_str("<a:r>");
+            out.push_str(&run_properties("rPr", format, font, color)?);
+            out.push_str("<a:t>");
+            out.push_str(&escape(
+                text.get(cursor..to).ok_or(Error::Unrepresentable)?,
+            )?);
+            out.push_str("</a:t></a:r>");
+            cursor = to;
+            if out.len() > crate::MAX_EXPANDED_BYTES {
+                return Err(Error::Limit);
+            }
+        }
+        if part.is_empty() {
+            out.push_str("<a:r><a:t/></a:r>");
+        }
+        if end < text.len() {
+            while direct.first().is_some_and(|v| v.bytes.end <= end) {
+                direct = &direct[1..];
+            }
+            while symbolic.first().is_some_and(|v| v.bytes.end <= end) {
+                symbolic = &symbolic[1..];
+            }
+            let format = direct
+                .first()
+                .filter(|r| r.bytes.start <= end)
+                .map_or(&blank, |r| &r.format);
+            let theme = symbolic.first().filter(|r| r.bytes.start <= end);
+            out.push_str(&run_properties(
+                "endParaRPr",
+                format,
+                theme.and_then(|r| r.font),
+                theme.and_then(|r| r.color),
+            )?);
+        }
+        out.push_str("</a:p>");
+        cursor = end + 1;
+    }
+    out.push_str("</p:txBody>");
+    Ok(out)
+}

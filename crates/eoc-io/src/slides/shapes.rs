@@ -6,13 +6,9 @@ use super::{MC, order::Page, required};
 use crate::xml::{Edits, selected};
 use crate::{Conformance, Error, Result};
 
-fn properties<'a, 'i>(shape: Node<'a, 'i>, class: Conformance) -> Result<Node<'a, 'i>> {
+pub(super) fn properties<'a, 'i>(shape: Node<'a, 'i>, class: Conformance) -> Result<Node<'a, 'i>> {
     let p = class.presentation();
-    let name = if shape.has_tag_name((p, "pic")) {
-        "nvPicPr"
-    } else {
-        "nvSpPr"
-    };
+    let name = super::art::names(shape).0;
     required(required(shape, p, name)?, p, "cNvPr")
 }
 
@@ -20,7 +16,7 @@ fn number(value: &str) -> Result<u32> {
     value.trim().parse().map_err(|_| Error::Unrepresentable)
 }
 
-fn id(node: Node<'_, '_>) -> Result<u32> {
+pub(super) fn id(node: Node<'_, '_>) -> Result<u32> {
     number(node.attribute("id").ok_or(Error::Unrepresentable)?)
 }
 
@@ -35,7 +31,20 @@ fn verify_anchor(shape: Node<'_, '_>, class: Conformance, deleting: bool) -> Res
     let props = properties(shape, class)?;
     let p = class.presentation();
     let a = class.drawing();
+    let group = shape.has_tag_name((p, "grpSp"));
     for node in shape.descendants().filter(Node::is_element) {
+        if group
+            && node.ancestors().take_while(|n| *n != shape).any(|n| {
+                n.parent_element() == Some(shape)
+                    && n.tag_name().namespace() == Some(p)
+                    && matches!(
+                        n.tag_name().name(),
+                        "sp" | "pic" | "graphicFrame" | "grpSp" | "cxnSp"
+                    )
+            })
+        {
+            continue;
+        }
         if node.has_tag_name((MC, "AlternateContent"))
             || (!deleting && node.has_tag_name((p, "ph")))
             || (deleting && ![Some(p), Some(a)].contains(&node.tag_name().namespace()))
@@ -45,6 +54,9 @@ fn verify_anchor(shape: Node<'_, '_>, class: Conformance, deleting: bool) -> Res
         for attr in node.attributes() {
             if attr.namespace() == Some(class.rel())
                 || (node == props && attr.namespace().is_none() && attr.name() == "id")
+                || (attr.namespace().is_none()
+                    && attr.name() == "id"
+                    && (node.has_tag_name((a, "stCxn")) || node.has_tag_name((a, "endCxn"))))
             {
                 continue;
             }

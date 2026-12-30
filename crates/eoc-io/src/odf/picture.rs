@@ -32,7 +32,7 @@ pub(super) fn present(model: &Model) -> Result<bool> {
 }
 
 pub(super) struct Reader<'a, 'i> {
-    parts: &'a Parts,
+    pub(in crate::odf) parts: &'a Parts,
     graphics: GraphicStyles<'a, 'i>,
     manifest: BTreeMap<String, Option<String>>,
     cache: BTreeMap<String, PictureData>,

@@ -61,9 +61,7 @@ pub use placement::*;
 pub use reference::*;
 pub use review::*;
 pub use settings::*;
-pub use slide::{
-    Countdown, Scoreboard, SlideId, SlideSettings, TimerEnding, TimerSound, TimerSpot,
-};
+pub use slide::*;
 pub use style::{Format, NamedStyle, Script, Style, StyleKind, Theme, ThemeColor, ThemeFont};
 pub use table::*;
 pub use word::{CharacterSpacingControl, WordSettings};
@@ -135,6 +133,10 @@ pub enum ModelError {
     InvalidNumber(CellAddress),
     MissingObject(ObjectId),
     MissingSlide(SlideId),
+    SlideInUse {
+        target: SlideId,
+        source: ObjectId,
+    },
     LastSlide,
     InvalidSheetName,
     NameConflict,
@@ -180,6 +182,10 @@ struct Entry {
     revisions: Option<Arc<[Revision]>>,
     formats: Option<Arc<[TextFormat]>>,
     slide: Option<SlideId>,
+    slide_object: Option<Arc<SlideObjectSettings>>,
+    box_design: Option<Arc<BoxDesign>>,
+    slide_link: Option<SlideId>,
+    slide_frame: Option<SlideRect>,
     drawing_style: Option<Arc<DrawingStyle>>,
     picture_layout: Option<Arc<PictureLayout>>,
     picture_anchor: Option<(ObjectId, usize)>,
@@ -309,6 +315,7 @@ impl Model {
             });
         }
         if old != index {
+            self.check_slide_movement(id)?;
             let mut count = 1;
             if matches!(self.object(id)?, Object::Paragraph(_)) {
                 for &next in self.order.iter().skip(old + 1) {
@@ -374,6 +381,7 @@ impl Model {
         }
         if let Object::Drawing(drawing) = object {
             self.check_graphic(id, &drawing.shape, slide)?;
+            self.check_slide_relations(id, &drawing.shape, slide)?;
         }
         if let Object::Table(table) = object {
             table.check_annotations(self, id)?;
@@ -460,6 +468,10 @@ impl Model {
                 revisions: None,
                 formats: None,
                 slide,
+                slide_object: None,
+                box_design: None,
+                slide_link: None,
+                slide_frame: None,
                 drawing_style: None,
                 picture_layout: None,
                 picture_anchor: None,
@@ -477,6 +489,17 @@ impl Model {
     pub fn duplicate(&mut self, id: ObjectId) -> Result<ObjectId, ModelError> {
         let mut entry = self.entry(id)?.clone();
         self.check_copy(id)?;
+        if entry.slide.is_some()
+            && matches!(
+                entry.object.as_ref(),
+                Object::Drawing(Drawing {
+                    shape: Shape::Group(_),
+                    ..
+                })
+            )
+        {
+            return self.duplicate_slide_group(id);
+        }
         if let Some((owner, at)) = entry.picture_anchor {
             self.check_anchor_position(owner, at)?;
         }
@@ -541,6 +564,7 @@ impl Model {
         if previous.object.as_ref() == &object {
             return Ok(());
         }
+        self.check_slide_replacement(id, &object)?;
         self.validate(Some(id), &object, previous.slide)?;
         let picture_wrap = if let Object::Drawing(drawing) = &object
             && matches!(drawing.shape, Shape::Picture(_))
@@ -651,12 +675,33 @@ impl Model {
                 if entry.formats.is_some() {
                     formatting::rebase(&mut entry.formats, &[text_change(old, new)], old);
                 }
+                slide::rebase_box(&mut entry.box_design, &[text_change(old, new)], old);
             }
             (Some(_), Some(_)) => {}
             _ => {
                 entry.runs = runs::Runs::default();
                 entry.formats = None;
             }
+        }
+        if !matches!(
+            object,
+            Object::Drawing(Drawing {
+                shape: Shape::TextBox(_),
+                ..
+            })
+        ) {
+            entry.box_design = None;
+        }
+        if !matches!(
+            object,
+            Object::Drawing(Drawing {
+                shape: Shape::Group(_),
+                ..
+            })
+        ) && let Some(settings) = &mut entry.slide_object
+            && settings.child_space.is_some()
+        {
+            Arc::make_mut(settings).child_space = None;
         }
         if !matches!(object, Object::Drawing(_)) {
             entry.drawing_style = None;
@@ -668,6 +713,9 @@ impl Model {
         if matches!(picture_wrap, None | Some(WrapMode::Inline)) {
             entry.picture_layer = None;
         }
+        if !matches!(object, Object::Chart(_) | Object::Table(_)) {
+            entry.slide_frame = None;
+        }
         entry.properties = properties;
         entry.revisions = revisions;
         entry.object = Arc::new(object);
@@ -675,6 +723,7 @@ impl Model {
     }
 
     pub fn remove(&mut self, id: ObjectId) -> Result<Object, ModelError> {
+        self.check_slide_movement(id)?;
         if matches!(self.object(id)?, Object::Table(_)) {
             self.check_sheet_sources(id, None)?;
         }

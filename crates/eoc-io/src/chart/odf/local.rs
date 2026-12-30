@@ -297,7 +297,7 @@ fn read_table(node: Node<'_, '_>) -> Result<Table> {
     Ok(table)
 }
 
-pub(in crate::chart) fn open(xml: &str) -> Result<(Document, ObjectId)> {
+pub(crate) fn open(xml: &str) -> Result<(Document, ObjectId)> {
     let tree = parse(xml)?;
     let source = Source::new(tree.root_element())?;
     let mut model = Model::default();
@@ -743,7 +743,7 @@ impl Source<'_, '_> {
     }
 }
 
-pub(in crate::chart) fn write(original: &str, snapshot: &Snapshot, id: ObjectId) -> Result<String> {
+pub(crate) fn write(original: &str, snapshot: &Snapshot, id: ObjectId) -> Result<String> {
     let model = snapshot.model();
     model.check_save()?;
     let &[sheet, chart_id] = model.order() else {

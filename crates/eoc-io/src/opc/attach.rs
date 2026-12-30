@@ -41,7 +41,7 @@ pub(crate) fn attach_word_xml(
     attach_part(book, out, book.main, kind, "xml", &ty, xml.into_bytes())
 }
 
-pub(super) fn reserved_parts(book: &Opc<'_>, out: &Parts, types: Node<'_, '_>) -> BTreeSet<String> {
+pub(crate) fn reserved_parts(book: &Opc<'_>, out: &Parts, types: Node<'_, '_>) -> BTreeSet<String> {
     let mut names: BTreeSet<_> = out.names().map(str::to_ascii_lowercase).collect();
     for node in types
         .children()
@@ -63,7 +63,7 @@ pub(super) fn reserved_parts(book: &Opc<'_>, out: &Parts, types: Node<'_, '_>) -
     names
 }
 
-pub(super) fn relationship_xml(
+pub(crate) fn relationship_xml(
     class: Conformance,
     id: &str,
     path: &str,
@@ -82,7 +82,7 @@ pub(super) fn relationship_xml(
     ))
 }
 
-pub(super) fn append_relationships(parts: &Parts, path: &str, links: String) -> Result<String> {
+pub(crate) fn append_relationships(parts: &Parts, path: &str, links: String) -> Result<String> {
     if !parts.contains(path) {
         return Ok(format!(
             r#"<Relationships xmlns="{}">{links}</Relationships>"#,
@@ -95,7 +95,7 @@ pub(super) fn append_relationships(parts: &Parts, path: &str, links: String) -> 
     edits.apply(doc.input_text())
 }
 
-pub(super) fn reserved_ids(
+pub(crate) fn reserved_ids(
     out: &Parts,
     from: &str,
     rel: &str,
@@ -217,6 +217,13 @@ pub(crate) fn attach_part(
             "pivotTable" => "xl/pivotTables",
             "pivotCacheDefinition" | "pivotCacheRecords" => "xl/pivotCache",
             _ => "xl",
+        }
+    } else if book.input.app() == crate::DocumentApp::Show {
+        match kind {
+            "chart" => "ppt/charts",
+            "package" => "ppt/embeddings",
+            "slide" => "ppt/slides",
+            _ => return Err(Error::Unrepresentable),
         }
     } else {
         "word"

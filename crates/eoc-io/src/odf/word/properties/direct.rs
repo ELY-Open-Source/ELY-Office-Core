@@ -22,8 +22,9 @@ fn color(value: &str) -> Option<[u8; 3]> {
     Some([0, 2, 4].map(|i| u8::from_str_radix(&value[i..i + 2], 16).unwrap_or_default()))
 }
 
-pub(super) fn format(props: Node<'_, '_>) -> Result<Format> {
-    Ok(read_value(props)?.format)
+pub(in crate::odf) fn checked_text(props: Node<'_, '_>) -> Result<(Format, bool)> {
+    let local = read_value(props)?;
+    Ok((local.format, local.removable))
 }
 
 fn read_value(props: Node<'_, '_>) -> Result<Local> {

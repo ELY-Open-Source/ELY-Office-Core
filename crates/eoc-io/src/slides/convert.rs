@@ -1,9 +1,9 @@
-use eoc_model::{Model, Object};
+use eoc_model::Model;
 
-use super::{required, shape_xml, tree};
+use super::required;
 use crate::opc::{self, Opc, TYPES, relationship};
 use crate::xml::{Edits, children, parse};
-use crate::{Conformance, DocumentApp, Error, MAX_EXPANDED_BYTES, Parts, Result, textbox};
+use crate::{Conformance, DocumentApp, Error, MAX_EXPANDED_BYTES, Parts, Result};
 
 fn path(number: usize) -> String {
     format!("ppt/slides/slide{number}.xml")
@@ -70,64 +70,53 @@ fn index(blank: &Parts, out: &mut Parts, count: usize) -> Result<String> {
 }
 
 pub(crate) fn build(model: &Model, class: Conformance) -> Result<Parts> {
-    if model.has_styles() {
-        return Err(Error::Unrepresentable);
-    }
+    let pages = crate::conversion::presentation::pages(model)?;
     let blank = opc::blank(DocumentApp::Show, class)?;
     let mut out = blank.clone();
     let first = index(&blank, &mut out, model.slides().len())?;
     let layout = blank.text(&relationship::path(&first))?;
     let template = blank.text(&first)?;
     let doc = parse(template)?;
-    let p = class.presentation();
-    let group = tree(&doc, p, "sld")?;
-    let name = required(doc.root_element(), p, "cSld")?
+    let name = required(doc.root_element(), class.presentation(), "cSld")?
         .attribute_node("name")
         .ok_or(Error::InvalidPackage)?
         .range_value();
     let mut remaining = out.entries().try_fold(MAX_EXPANDED_BYTES, |left, part| {
         left.checked_sub(part.size).ok_or(Error::Limit)
     })?;
-    let mut decoded = MAX_EXPANDED_BYTES;
-    let mut pending = model.order();
-    for (index, &slide) in model.slides().iter().enumerate() {
-        let number = index + 1;
-        let title = format!("Slide {number}");
+    for number in 1..=model.slides().len() {
+        let mut page = template.to_owned();
+        page.replace_range(name.clone(), &format!("Slide {number}"));
         remaining = remaining
-            .checked_sub(template.len() - name.len() + title.len() + layout.len())
+            .checked_sub(page.len() + layout.len())
             .ok_or(Error::Limit)?;
-        let mut edits = Edits::default();
-        edits.replace(name.clone(), title);
-        let mut ordinal = 0;
-        while let Some((&id, rest)) = pending.split_first() {
-            if model.slide_of(id)? != Some(slide) {
-                break;
-            }
-            let (bounds, text) = textbox(model, id)?;
-            decoded = decoded
-                .checked_sub(size_of::<Object>())
-                .and_then(|left| left.checked_sub(text.len()))
-                .ok_or(Error::Limit)?;
-            if text.len() > remaining {
-                return Err(Error::Limit);
-            }
-            ordinal += 1;
-            // The root shape group in the blank slide owns ID 1.
-            let shape_id = u32::try_from(ordinal + 1).map_err(|_| Error::Limit)?;
-            let shape = shape_xml(class, bounds, text, shape_id, ordinal)?;
-            remaining = remaining.checked_sub(shape.len()).ok_or(Error::Limit)?;
-            edits.append(group, shape)?;
-            pending = rest;
-        }
         let target = path(number);
-        let xml = edits.apply(template)?;
-        parse(&xml)?;
-        out.add(&target, xml)?;
+        out.add(&target, page)?;
         out.add(&relationship::path(&target), layout.into())?;
     }
-    if !pending.is_empty() {
-        return Err(Error::Unrepresentable);
+    let source = out.clone();
+    let book = Opc::open(&source)?;
+    let before = Model::default();
+    for (index, &page) in model.slides().iter().enumerate() {
+        if pages[&page].is_empty() {
+            continue;
+        }
+        let target = path(index + 1);
+        super::write_added(&book, &mut out, &before, model, None, page, &target)
+            .inspect_err(|code| eprintln!("stage=pptx_convert_page page={index} code={code:?}"))?;
+        let length = out
+            .text(&target)?
+            .len()
+            .saturating_sub(source.text(&target)?.len());
+        remaining = remaining.checked_sub(length).ok_or(Error::Limit)?;
     }
+    opc::pages::converted(&mut out, model)?;
+    if crate::conversion::presentation::styled(model)? {
+        super::write_design(&book, &mut out, &before, model)
+    } else {
+        super::art::attributes::write(&mut out, &before, model)
+    }
+    .inspect_err(|code| eprintln!("stage=pptx_convert_design code={code:?}"))?;
     Ok(out)
 }
 

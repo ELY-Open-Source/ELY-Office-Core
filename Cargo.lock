@@ -514,6 +514,7 @@ dependencies = [
  "eoc-model",
  "eoc-render",
  "eoc-table",
+ "flate2",
  "msoffice-crypto",
  "odf-crypto",
  "quick-xml",

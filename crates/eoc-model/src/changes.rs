@@ -113,6 +113,9 @@ impl ChangeSet {
                             || precision_changed
                             || visible_changed;
                         if old.style != new.style
+                            || old.slide_object != new.slide_object
+                            || old.slide_link != new.slide_link
+                            || old.slide_frame != new.slide_frame
                             || a.document_layout() != b.document_layout()
                             || !a.same_sheet_settings(b)
                         {
@@ -216,6 +219,27 @@ impl ChangeSet {
     }
 
     pub(crate) fn propagate(&mut self, models: &[&Model]) {
+        if models.iter().any(|model| !model.deck.is_empty()) {
+            let mut roots: Vec<_> = self.invalidated.iter().copied().collect();
+            while let Some(id) = roots.pop() {
+                for model in models {
+                    if let Some(entry) = model.objects.get(&id)
+                        && entry.slide.is_some()
+                        && let Object::Drawing(crate::Drawing {
+                            shape: crate::Shape::Group(children),
+                            ..
+                        }) = &*entry.object
+                    {
+                        roots.extend(
+                            children
+                                .iter()
+                                .copied()
+                                .filter(|key| self.invalidated.insert(*key)),
+                        );
+                    }
+                }
+            }
+        }
         let mut pending: Vec<_> = self.invalidated.iter().map(|&id| (id, false)).collect();
         for address in &self.cells {
             if self.invalidated.insert(address.table) {

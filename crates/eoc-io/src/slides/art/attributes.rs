@@ -1,0 +1,284 @@
+use super::{child, names, order, property, required, write::complete};
+use crate::opc::{
+    Opc,
+    picture::{measure, set_attribute},
+};
+use crate::xml::{Edits, children, parse};
+use crate::{Conformance, Error, Parts, Result, slides};
+use eoc_model::{DrawingStyle, Fill, Model, Object, ObjectId, SlideObjectSettings};
+use roxmltree::Node;
+
+fn old_id(before: &Model, after: &Model, id: ObjectId) -> Option<ObjectId> {
+    if before.object(id).is_ok() {
+        Some(id)
+    } else {
+        after
+            .copy_source(id)
+            .filter(|&old| before.object(old).is_ok())
+    }
+}
+
+fn settings(
+    old: &SlideObjectSettings,
+    new: &SlideObjectSettings,
+    node: Node<'_, '_>,
+    class: Conformance,
+    edits: &mut Edits,
+) -> Result<()> {
+    let p = class.presentation();
+    let a = class.drawing();
+    let props = property(node, p)?.ok_or(Error::Unrepresentable)?;
+    if old.hidden != new.hidden {
+        set_attribute(props, "hidden", if new.hidden { "1" } else { "0" }, edits)?;
+    }
+    if old.name != new.name {
+        set_attribute(props, "name", &new.name, edits)?;
+    }
+    if (old.lock_position, old.lock_size) != (new.lock_position, new.lock_size) {
+        let (nv, sub, locks) = names(node);
+        let header = required(required(node, p, nv)?, p, sub)?;
+        let position = if new.lock_position { "1" } else { "0" };
+        let size = if new.lock_size { "1" } else { "0" };
+        if let Some(lock) = child(header, a, locks)? {
+            if new.lock_position != old.lock_position {
+                set_attribute(lock, "noMove", position, edits)?;
+            }
+            if new.lock_size != old.lock_size {
+                set_attribute(lock, "noResize", size, edits)?;
+            }
+        } else {
+            let text =
+                format!(r#"<a:{locks} xmlns:a="{a}" noMove="{position}" noResize="{size}"/>"#);
+            if let Some(first) = header.children().find(Node::is_element) {
+                let at = first.range().start;
+                edits.replace(at..at, text);
+            } else {
+                edits.append(header, text)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn solid(class: Conformance, [r, g, b, alpha]: [u8; 4]) -> String {
+    let a = class.drawing();
+    let value = if alpha == 255 {
+        String::new()
+    } else {
+        format!(
+            r#"<a:alpha val="{}"/>"#,
+            measure(class, (u32::from(alpha) * 100_000 + 127) / 255)
+        )
+    };
+    format!(
+        r#"<a:solidFill xmlns:a="{a}"><a:srgbClr val="{r:02X}{g:02X}{b:02X}">{value}</a:srgbClr></a:solidFill>"#
+    )
+}
+
+fn insert_before(
+    props: Node<'_, '_>,
+    a: &str,
+    keys: &[&str],
+    content: String,
+    edits: &mut Edits,
+) -> Result<()> {
+    if let Some(next) = children(props)
+        .find(|n| n.tag_name().namespace() == Some(a) && keys.contains(&n.tag_name().name()))
+    {
+        let at = next.range().start;
+        edits.replace(at..at, content);
+        Ok(())
+    } else {
+        edits.append(props, content)
+    }
+}
+
+fn paint(
+    old: &DrawingStyle,
+    new: &DrawingStyle,
+    node: Node<'_, '_>,
+    class: Conformance,
+    edits: &mut Edits,
+) -> Result<()> {
+    let (p, a) = (class.presentation(), class.drawing());
+    if old.opacity != new.opacity || old.shadow != new.shadow || old.clip != new.clip {
+        return Err(Error::Unrepresentable);
+    }
+    let group = node.has_tag_name((p, "grpSp"));
+    let props = required(node, p, if group { "grpSpPr" } else { "spPr" })?;
+    if (old.angle, old.flip_x, old.flip_y) != (new.angle, new.flip_x, new.flip_y) {
+        let xfrm = required(props, a, "xfrm")?;
+        if old.angle != new.angle {
+            set_attribute(xfrm, "rot", &new.angle.to_string(), edits)?;
+        }
+        for (key, was, now) in [
+            ("flipH", old.flip_x, new.flip_x),
+            ("flipV", old.flip_y, new.flip_y),
+        ] {
+            if was != now {
+                set_attribute(xfrm, key, if now { "1" } else { "0" }, edits)?;
+            }
+        }
+    }
+    if old.fill != new.fill {
+        let text = match new.fill {
+            None => format!(r#"<a:noFill xmlns:a="{a}"/>"#),
+            Some(Fill::Solid(value)) => solid(class, value),
+            _ => return Err(Error::Unrepresentable),
+        };
+        let mut fills = children(props).filter(|n| {
+            n.tag_name().namespace() == Some(a)
+                && matches!(
+                    n.tag_name().name(),
+                    "noFill" | "solidFill" | "gradFill" | "blipFill" | "pattFill" | "grpFill"
+                )
+        });
+        if let Some(fill) = fills.next() {
+            if fills.next().is_some()
+                || !matches!(fill.tag_name().name(), "noFill" | "solidFill")
+                || fill.descendants().any(|n| n.has_tag_name((a, "extLst")))
+            {
+                return Err(Error::Unrepresentable);
+            }
+            edits.replace(fill.range(), text);
+        } else {
+            insert_before(
+                props,
+                a,
+                &["ln", "effectLst", "effectDag", "scene3d", "sp3d", "extLst"],
+                text,
+                edits,
+            )?;
+        }
+    }
+    if old.stroke != new.stroke {
+        if group {
+            return Err(Error::Unrepresentable);
+        }
+        if let Some(line) = child(props, a, "ln")? {
+            match new.stroke {
+                Some(stroke) => {
+                    set_attribute(line, "w", &stroke.width_emu.to_string(), edits)?;
+                    let text = solid(class, stroke.rgba);
+                    if let Some(fill) = children(line).find(|n| {
+                        n.tag_name().namespace() == Some(a)
+                            && matches!(
+                                n.tag_name().name(),
+                                "noFill" | "solidFill" | "gradFill" | "pattFill"
+                            )
+                    }) {
+                        if !matches!(fill.tag_name().name(), "noFill" | "solidFill") {
+                            return Err(Error::Unrepresentable);
+                        }
+                        edits.replace(fill.range(), text);
+                    } else {
+                        insert_before(
+                            line,
+                            a,
+                            &[
+                                "prstDash", "custDash", "round", "bevel", "miter", "headEnd",
+                                "tailEnd", "extLst",
+                            ],
+                            text,
+                            edits,
+                        )?;
+                    }
+                }
+                None => {
+                    let fill = required(line, a, "solidFill")?;
+                    edits.replace(fill.range(), format!(r#"<a:noFill xmlns:a="{a}"/>"#));
+                }
+            }
+        } else if let Some(stroke) = new.stroke {
+            let text = format!(
+                r#"<a:ln xmlns:a="{a}" w="{}">{}</a:ln>"#,
+                stroke.width_emu,
+                solid(class, stroke.rgba)
+            );
+            insert_before(
+                props,
+                a,
+                &["effectLst", "effectDag", "scene3d", "sp3d", "extLst"],
+                text,
+                edits,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+pub(in crate::slides) fn write(out: &mut Parts, before: &Model, after: &Model) -> Result<()> {
+    let book = Opc::open(out)?;
+    let class = book.class;
+    let paths = slides::paths(&book)?;
+    if paths.len() != after.slides().len() {
+        return Err(Error::InvalidSlideIndex);
+    }
+    let pages = after.page_objects()?;
+    let default = SlideObjectSettings::default();
+    let normal = DrawingStyle::default();
+    for (&page, path) in after.slides().iter().zip(paths) {
+        let roots = slides::order::roots(after, &pages[&page])?;
+        let mut changes = Vec::new();
+        let ids = complete(after, roots)?;
+        for (i, &id) in ids.iter().enumerate() {
+            let previous = old_id(before, after, id);
+            let old = previous
+                .map(|old| before.slide_object_settings(old))
+                .transpose()?
+                .unwrap_or(&default);
+            let new = after.slide_object_settings(id)?;
+            let original = previous
+                .map(|old| before.drawing_style(old))
+                .transpose()?
+                .flatten()
+                .unwrap_or(&normal);
+            let style = after.drawing_style(id)?.unwrap_or(&normal);
+            if old != new || original != style {
+                changes.push((i, old, new, original, style));
+            }
+        }
+        if changes.is_empty() {
+            continue;
+        }
+        let book = Opc::open(out)?;
+        let doc = parse(book.xml(&path)?)?;
+        let tree = slides::tree(&doc, class.presentation(), "sld")?;
+        let reader = slides::pictures::Page {
+            book: &book,
+            path: &path,
+            source: None,
+            slide: tree,
+            before: after,
+            after,
+            ids: &[],
+            target: &[],
+        };
+        let mut nodes = Vec::new();
+        for node in order(tree, class.presentation())? {
+            if reader.slot(node)?.is_some() {
+                nodes.push(node);
+            }
+        }
+        if nodes.len() != ids.len() {
+            return Err(Error::Unrepresentable);
+        }
+        let mut edits = Edits::default();
+        for (index, old, new, original, style) in changes {
+            let node = nodes[index];
+            if old != new {
+                settings(old, new, node, class, &mut edits)?;
+            }
+            if original != style {
+                if !matches!(after.object(ids[index])?, Object::Drawing(_)) {
+                    return Err(Error::Unrepresentable);
+                }
+                paint(original, style, node, class, &mut edits)?;
+            }
+        }
+        let updated = edits.apply(doc.input_text())?;
+        parse(&updated)?;
+        out.set(&path, updated)?;
+    }
+    Ok(())
+}

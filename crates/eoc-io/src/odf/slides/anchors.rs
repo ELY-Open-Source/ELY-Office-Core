@@ -11,7 +11,7 @@ use crate::{Error, Result};
 const XML: &str = "http://www.w3.org/XML/1998/namespace";
 const SMIL: &str = "urn:oasis:names:tc:opendocument:xmlns:smil-compatible:1.0";
 
-pub(super) struct References {
+pub(in crate::odf) struct References {
     reserved: BTreeSet<String>,
     targets: BTreeSet<String>,
     events: BTreeSet<String>,
@@ -28,7 +28,7 @@ fn id<'a>(node: Node<'a, '_>) -> Result<Option<&'a str>> {
 }
 
 impl References {
-    pub(super) fn read(body: Node<'_, '_>) -> Result<Self> {
+    pub(in crate::odf) fn read(body: Node<'_, '_>) -> Result<Self> {
         let mut reserved = BTreeSet::new();
         let mut targets = BTreeSet::new();
         let mut events = BTreeSet::new();
@@ -93,7 +93,7 @@ impl References {
         })
     }
 
-    fn referenced(&self, id: &str) -> bool {
+    pub(in crate::odf) fn referenced(&self, id: &str) -> bool {
         let prefix = format!("{id}.");
         self.targets.contains(id)
             || self
@@ -183,6 +183,10 @@ impl References {
 
     pub(super) fn copy(&mut self, frame: Node<'_, '_>, edits: &mut Edits) -> Result<()> {
         verify(frame, false)?;
+        self.copy_anchors(frame, edits)
+    }
+
+    pub(super) fn copy_anchors(&mut self, frame: Node<'_, '_>, edits: &mut Edits) -> Result<()> {
         let fresh = loop {
             self.next = self.next.checked_add(1).ok_or(Error::Limit)?;
             let value = format!("eoc{}", self.next);

@@ -45,17 +45,14 @@ pub(in crate::odf::word) fn outer<'a, 'i>(p: Node<'a, 'i>) -> Option<Node<'a, 'i
         .last()
 }
 
-pub(in crate::odf::word) struct Lists<'a> {
+pub(in crate::odf) struct Lists<'a> {
     definitions: BTreeMap<&'a str, Option<Arc<[ListLevel]>>>,
     paragraphs: BTreeMap<&'a str, &'a str>,
     instances: BTreeMap<usize, Option<Arc<str>>>,
 }
 
 impl<'a> Lists<'a> {
-    pub(in crate::odf::word) fn new(
-        body: Node<'a, '_>,
-        sheet: Option<Node<'a, '_>>,
-    ) -> Result<Self> {
+    pub(in crate::odf) fn new(body: Node<'a, '_>, sheet: Option<Node<'a, '_>>) -> Result<Self> {
         let root = body.document().root_element();
         let mut definitions = BTreeMap::new();
         let mut paragraphs = BTreeMap::new();
@@ -95,33 +92,44 @@ impl<'a> Lists<'a> {
         let mut used = None;
         let mut next = 0;
         let mut previous: Option<(Option<&str>, Arc<str>)> = None;
-        for item in
-            word::blocks(body).filter(|n| n.has_tag_name((TEXT, "list")) && outer(*n) == Some(*n))
-        {
-            let style = item.attribute((TEXT, "style-name"));
-            let id = item.attribute((XML, "id"));
-            let continuing = matches!(
-                item.attribute((TEXT, "continue-numbering")),
-                Some("true" | "1")
-            );
-            let instance = if let Some(link) = item.attribute((TEXT, "continue-list")) {
-                aliases.get(link).cloned().flatten()
-            } else if continuing && previous.as_ref().is_some_and(|(name, _)| *name == style) {
-                previous.as_ref().map(|(_, instance)| Arc::clone(instance))
-            } else if let Some(name) = id {
-                Some(Arc::from(name))
-            } else {
-                let used = used.get_or_insert_with(|| reserved(root));
-                Some(Arc::from(fresh(used, &mut next)?))
-            };
-            if let Some(id) = id {
-                aliases
-                    .entry(id)
-                    .and_modify(|other| *other = None)
-                    .or_insert_with(|| instance.clone());
+        let presentation = body.has_tag_name((OFFICE, "presentation"));
+        let containers = std::iter::once(body).filter(|_| !presentation).chain(
+            body.descendants()
+                .take_while(|_| presentation)
+                .filter(|n| n.has_tag_name((crate::odf::DRAW, "text-box"))),
+        );
+        for container in containers {
+            if presentation {
+                previous = None;
             }
-            previous = instance.as_ref().map(|s| (style, Arc::clone(s)));
-            instances.insert(item.range().start, instance);
+            for item in word::blocks(container)
+                .filter(|n| n.has_tag_name((TEXT, "list")) && outer(*n) == Some(*n))
+            {
+                let style = item.attribute((TEXT, "style-name"));
+                let id = item.attribute((XML, "id"));
+                let continuing = matches!(
+                    item.attribute((TEXT, "continue-numbering")),
+                    Some("true" | "1")
+                );
+                let instance = if let Some(link) = item.attribute((TEXT, "continue-list")) {
+                    aliases.get(link).cloned().flatten()
+                } else if continuing && previous.as_ref().is_some_and(|(name, _)| *name == style) {
+                    previous.as_ref().map(|(_, instance)| Arc::clone(instance))
+                } else if let Some(name) = id {
+                    Some(Arc::from(name))
+                } else {
+                    let used = used.get_or_insert_with(|| reserved(root));
+                    Some(Arc::from(fresh(used, &mut next)?))
+                };
+                if let Some(id) = id {
+                    aliases
+                        .entry(id)
+                        .and_modify(|other| *other = None)
+                        .or_insert_with(|| instance.clone());
+                }
+                previous = instance.as_ref().map(|s| (style, Arc::clone(s)));
+                instances.insert(item.range().start, instance);
+            }
         }
         Ok(Self {
             definitions,
@@ -130,7 +138,7 @@ impl<'a> Lists<'a> {
         })
     }
 
-    pub(in crate::odf::word) fn read(&self, p: Node<'_, '_>) -> Result<Option<Numbering>> {
+    pub(in crate::odf) fn read(&self, p: Node<'_, '_>) -> Result<Option<Numbering>> {
         let Some(item) = p.parent_element() else {
             return Ok(None);
         };
