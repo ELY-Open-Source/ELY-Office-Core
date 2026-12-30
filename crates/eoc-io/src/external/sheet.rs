@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use roxmltree::Node;
@@ -17,6 +17,7 @@ const SPACE: (&str, &str) = ("http://www.w3.org/XML/1998/namespace", "space");
 
 #[derive(Eq, PartialEq)]
 pub(super) struct Anchor {
+    pub(super) index: String,
     class: Conformance,
     reference_id: String,
     path_id: String,
@@ -217,35 +218,63 @@ fn existing(book: Node<'_, '_>, class: Conformance) -> Result<Option<Arc<[u8]>>>
     Ok(cache(data, book, class)?.map(|s| Arc::from(s.into_bytes())))
 }
 
-pub(super) fn read(parts: &Parts, book: &Opc<'_>, out: &mut Vec<Candidate>) -> Result<()> {
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct WorkbookSource {
+    pub(crate) reference_id: String,
+    pub(crate) path_id: String,
+    pub(crate) part: String,
+    pub(crate) target: String,
+    pub(crate) alternate: bool,
+}
+
+/// Preserve the positional index even for DDE, OLE and unresolved entries.
+pub(crate) fn workbook_sources(book: &Opc<'_>) -> Result<Vec<Option<WorkbookSource>>> {
     let class = book.class;
-    let Some(links) = book.links.get(book.main) else {
-        return Ok(());
-    };
-    if !links.values().any(|r| r.matches(class, "externalLink")) {
-        return Ok(());
-    }
     let main = parse(book.xml(book.main)?)?;
+    let mut slots = Vec::<Option<WorkbookSource>>::new();
+    let mut resolved = BTreeMap::<String, usize>::new();
     let Some(list) = child(main.root_element(), "externalReferences")? else {
-        return Ok(());
+        return Ok(slots);
     };
-    let mut remaining = MAX_EXPANDED_BYTES;
-    let mut seen = BTreeSet::new();
+    let mut budget = MAX_EXPANDED_BYTES;
     for reference in children(list, "externalReference") {
+        budget = budget
+            .checked_sub(size_of::<Option<WorkbookSource>>())
+            .ok_or(Error::Limit)?;
+        slots.try_reserve(1).map_err(|_| Error::Limit)?;
+        slots.push(None);
         let Some(id) = reference.attribute((class.rel(), "id")) else {
             continue;
         };
-        let Some(link) = links
-            .get(id)
+        let Some(_) = book
+            .links
+            .get(book.main)
+            .and_then(|rels| rels.get(id))
             .filter(|r| !r.external && r.matches(class, "externalLink"))
         else {
             continue;
         };
-        let part = link.internal(book.main, parts)?;
-        if !seen.insert(part.clone()) {
+        let part = book.related(book.main, id, "externalLink")?;
+        if let Some(&previous) = resolved.get(&part) {
+            let Some(old) = slots[previous].as_mut() else {
+                continue;
+            };
+            budget = budget
+                .checked_sub(part.len() + id.len() + old.path_id.len() + old.target.len())
+                .ok_or(Error::Limit)?;
+            old.alternate = true;
+            let shared = WorkbookSource {
+                reference_id: id.into(),
+                part,
+                path_id: old.path_id.clone(),
+                target: old.target.clone(),
+                alternate: true,
+            };
+            *slots.last_mut().ok_or(Error::InvalidXml)? = Some(shared);
             continue;
         }
-        let doc = parse(parts.text(&part)?)?;
+        resolved.insert(part.clone(), slots.len() - 1);
+        let doc = parse(book.xml(&part)?)?;
         let Some(external) = external_book(doc.root_element(), class)? else {
             continue;
         };
@@ -260,6 +289,79 @@ pub(super) fn read(parts: &Parts, book: &Opc<'_>, out: &mut Vec<Candidate>) -> R
         else {
             continue;
         };
+        budget = budget
+            .checked_sub(part.len() + id.len() + path_id.len() + path.target.len())
+            .ok_or(Error::Limit)?;
+        let alternate = reference
+            .ancestors()
+            .chain(external.ancestors())
+            .any(|n| n.has_tag_name(ALTERNATE));
+        *slots.last_mut().ok_or(Error::InvalidXml)? = Some(WorkbookSource {
+            reference_id: id.into(),
+            path_id: path_id.into(),
+            part,
+            target: path.target.clone(),
+            alternate,
+        });
+    }
+    Ok(slots)
+}
+
+pub(crate) fn reset_workbook_cache(
+    source: &str,
+    class: Conformance,
+    path_id: &str,
+) -> Result<String> {
+    let doc = parse(source)?;
+    let root = doc.root_element();
+    let book = external_book(root, class)?.ok_or(Error::Unrepresentable)?;
+    require(
+        book.parent() == Some(root)
+            && book.attribute((class.rel(), "id")) == Some(path_id)
+            && book.attributes().len() == 1
+            && !book.descendants().any(|node| node.has_tag_name(ALTERNATE))
+            && book.children().filter(Node::is_element).all(|node| {
+                node.tag_name().namespace() == Some(class.sheet())
+                    && matches!(
+                        node.tag_name().name(),
+                        "sheetDataSet" | "sheetNames" | "definedNames"
+                    )
+            }),
+    )?;
+    let Some(data) = child(book, "sheetDataSet")? else {
+        return Ok(source.to_owned());
+    };
+    cache(data, book, class)?;
+    require(
+        !data
+            .descendants()
+            .any(|node| node.is_comment() || node.is_pi()),
+    )?;
+    let mut edits = Edits::default();
+    edits.replace(data.range(), String::new());
+    edits.apply(source)
+}
+
+pub(super) fn read(parts: &Parts, book: &Opc<'_>, out: &mut Vec<Candidate>) -> Result<()> {
+    let class = book.class;
+    let mut remaining = MAX_EXPANDED_BYTES;
+    let mut seen = BTreeSet::new();
+    for (position, source) in workbook_sources(book)?.into_iter().enumerate() {
+        let Some(WorkbookSource {
+            reference_id,
+            path_id,
+            part,
+            target,
+            alternate,
+        }) = source
+        else {
+            continue;
+        };
+        if !seen.insert(part.clone()) {
+            continue;
+        }
+        let doc = parse(parts.text(&part)?)?;
+        let external = external_book(doc.root_element(), class)?.ok_or(Error::InvalidXml)?;
         let cache = match existing(external, class) {
             Ok(cache) => cache,
             Err(code @ (Error::Unrepresentable | Error::InvalidXml)) => {
@@ -271,27 +373,30 @@ pub(super) fn read(parts: &Parts, book: &Opc<'_>, out: &mut Vec<Candidate>) -> R
             }
             Err(error) => return Err(error),
         };
+        let index = (position + 1).to_string();
         Candidate::reserve(
             out,
             &mut remaining,
             &[
-                path.target.len(),
+                target.len(),
                 part.len(),
-                id.len(),
+                reference_id.len(),
                 path_id.len(),
+                index.len(),
                 cache.as_ref().map_or(0, |v| v.len()),
             ],
         )?;
         out.push(Candidate {
-            source: path.target.clone(),
+            source: target,
             part,
             kind: ExternalKind::Workbook,
             cache,
             target: Target::Sheet(Anchor {
+                index,
                 class,
-                reference_id: id.to_owned(),
-                path_id: path_id.to_owned(),
-                alternate: reference.ancestors().any(|n| n.has_tag_name(ALTERNATE)),
+                reference_id,
+                path_id,
+                alternate,
             }),
         });
     }

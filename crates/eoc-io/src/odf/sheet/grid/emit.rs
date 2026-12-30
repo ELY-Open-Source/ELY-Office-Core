@@ -1,0 +1,353 @@
+use super::super::{can_split, set_attribute};
+use super::*;
+use styles::Writer;
+mod cells;
+
+fn segments(span: Range<u32>, points: &BTreeSet<u32>) -> impl Iterator<Item = Range<u32>> + '_ {
+    let end = span.end.max(span.start);
+    let mut start = span.start;
+    points
+        .range(start..end)
+        .copied()
+        .chain(std::iter::once(end))
+        .filter_map(move |edge| {
+            let segment = start..edge;
+            start = edge;
+            (!segment.is_empty()).then_some(segment)
+        })
+}
+
+fn count(key: &str, span: &Range<u32>) -> String {
+    if span.len() == 1 {
+        String::new()
+    } else {
+        format!(r#" table:{key}="{}""#, span.len())
+    }
+}
+
+fn repeat(node: Node<'_, '_>, key: &str, segment: &Range<u32>, edits: &mut Edits) -> Result<()> {
+    if !node.has_tag_name((TABLE, COLUMN)) && !can_split(node) {
+        return Err(Error::Unrepresentable);
+    }
+    if node.has_tag_name((TABLE, COLUMN))
+        && (node.children().any(|n| !n.is_text())
+            || node
+                .attributes()
+                .any(|a| a.namespace() != Some(TABLE) || a.name() == "id"))
+    {
+        return Err(Error::Unrepresentable);
+    }
+    let attr = node.attribute_node((TABLE, key)).ok_or(Error::InvalidXml)?;
+    set_attribute(node, attr, segment.len().to_string(), edits)
+}
+
+#[derive(Default)]
+struct Group {
+    open: Vec<bool>,
+    close: usize,
+}
+
+impl Group {
+    fn strip(sheet: Node<'_, '_>, spec: Axis, edits: &mut Edits) -> Result<()> {
+        if sheet
+            .lookup_namespace_uri(Some("eocg"))
+            .is_some_and(|uri| uri != TABLE)
+        {
+            return Err(Error::Unrepresentable);
+        }
+        for node in sheet.descendants().filter(|n| {
+            n.tag_name().namespace() == Some(TABLE)
+                && spec.groups.contains(&n.tag_name().name())
+                && n.ancestors()
+                    .skip(1)
+                    .take_while(|&n| n != sheet)
+                    .all(|n| n.has_tag_name((TABLE, spec.group)))
+        }) {
+            let parent = node.parent_element().ok_or(Error::InvalidXml)?;
+            if !node.has_tag_name((TABLE, spec.group))
+                || node
+                    .attributes()
+                    .any(|a| a.namespace() != Some(TABLE) || a.name() != "display")
+                || node.namespaces().any(|ns| {
+                    parent.lookup_namespace_uri(ns.name()) != Some(ns.uri())
+                        && !(ns.name() == Some("eocg") && ns.uri() == TABLE)
+                })
+                || node.children().any(|n| {
+                    !(n.has_tag_name((TABLE, spec.group))
+                        || n.has_tag_name((TABLE, spec.family))
+                        || n.is_text() && n.text().is_some_and(|s| s.trim().is_empty()))
+                })
+            {
+                return Err(Error::Unrepresentable);
+            }
+            let first = node.first_child().ok_or(Error::Unrepresentable)?;
+            let last = node.last_child().ok_or(Error::Unrepresentable)?;
+            edits.replace(node.range().start..first.range().start, String::new());
+            edits.replace(last.range().end..node.range().end, String::new());
+        }
+        Ok(())
+    }
+}
+
+struct Plan<'a> {
+    spec: Axis,
+    old: &'a GridTracks,
+    new: &'a GridTracks,
+    points: BTreeSet<u32>,
+    groups: BTreeMap<u32, Group>,
+    hidden: BTreeMap<u32, bool>,
+    visibility_changed: bool,
+    sizes: [BTreeMap<u32, u32>; 2],
+}
+
+impl<'a> Plan<'a> {
+    fn new(spec: Axis, old: &'a GridTracks, new: &'a GridTracks) -> Self {
+        let mut points = BTreeSet::new();
+        let mut groups = BTreeMap::<u32, Group>::new();
+        let mut hidden = BTreeMap::new();
+        let sizes = [old, new].map(|axis| axis.sizes().map(|(r, _)| (r.start, r.end)).collect());
+        if old.default_size() != new.default_size() || !old.sizes().eq(new.sizes()) {
+            for (span, _) in old.sizes().chain(new.sizes()) {
+                points.extend([span.start, span.end]);
+            }
+            if old.default_size() != new.default_size() {
+                points.insert(spec.limit);
+            }
+        }
+        let visibility_changed = !old.hidden().eq(new.hidden());
+        if visibility_changed {
+            for span in old.hidden().chain(new.hidden()) {
+                points.extend([span.start, span.end]);
+            }
+            for span in new.hidden() {
+                hidden.insert(span.start, true);
+                hidden.insert(span.end, false);
+            }
+        }
+        if !old.groups().eq(new.groups()) {
+            for (span, collapsed) in new.groups() {
+                points.extend([span.start, span.end]);
+                groups.entry(span.start).or_default().open.push(collapsed);
+                groups.entry(span.end).or_default().close += 1;
+            }
+        }
+        Self {
+            spec,
+            old,
+            new,
+            points,
+            groups,
+            hidden,
+            visibility_changed,
+            sizes,
+        }
+    }
+
+    fn group_start(&self, at: u32, out: &mut String) -> Result<()> {
+        if let Some(group) = self.groups.get(&at) {
+            let tag = self.spec.group;
+            for &collapsed in &group.open {
+                let show = !collapsed;
+                append(
+                    out,
+                    &format!(r#"<eocg:{tag} xmlns:eocg="{TABLE}" eocg:display="{show}">"#),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn group_end(&self, at: u32, out: &mut String) -> Result<()> {
+        if let Some(group) = self.groups.get(&at) {
+            for _ in 0..group.close {
+                append(out, &format!("</eocg:{}>", self.spec.group))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn track(
+        &self,
+        node: Option<Node<'_, '_>>,
+        at: u32,
+        styles: &mut Writer<'_, '_, '_>,
+        edits: &mut Edits,
+    ) -> Result<String> {
+        let mut attrs = String::new();
+        let previous = node.and_then(|n| n.attribute((TABLE, "visibility")));
+        let collapsed = previous == Some("collapse");
+        let hidden = self
+            .hidden
+            .range(..=at)
+            .next_back()
+            .is_some_and(|(_, &v)| v);
+        if hidden != collapsed && self.visibility_changed {
+            if let Some(node) = node {
+                if !matches!(previous, None | Some("visible" | "collapse")) {
+                    return Err(Error::Unrepresentable);
+                }
+                styles::attr(
+                    node,
+                    TABLE,
+                    "visibility",
+                    hidden.then_some("collapse"),
+                    edits,
+                )?;
+            } else if hidden {
+                attrs.push_str(r#" table:visibility="collapse""#);
+            }
+        }
+        let size = self.new.size(at);
+        let [was_explicit, explicit] = self.sizes.each_ref().map(|spans| {
+            spans
+                .range(..=at)
+                .next_back()
+                .is_some_and(|(_, &end)| at < end)
+        });
+        if size != self.old.size(at) || was_explicit != explicit {
+            let base = node.and_then(|n| n.attribute((TABLE, "style-name")));
+            let name = styles.track(self.spec.family, base, size, !explicit && size.is_some())?;
+            if let Some(node) = node {
+                styles::attr(node, TABLE, "style-name", Some(&name), edits)?;
+            } else {
+                attrs.push_str(&format!(r#" table:style-name="{name}""#));
+            }
+        }
+        Ok(attrs)
+    }
+
+    fn append_run(
+        &self,
+        node: Option<Node<'_, '_>>,
+        span: Range<u32>,
+        cells: &mut cells::Cells<'_>,
+        styles: &mut Writer<'_, '_, '_>,
+        xml: &mut String,
+    ) -> Result<()> {
+        let spec = self.spec;
+        for part in segments(span.clone(), &self.points) {
+            self.group_start(part.start, xml)?;
+            let mut local = Edits::default();
+            let attrs = self.track(node, part.start, styles, &mut local)?;
+            let tail = if spec.family == ROW {
+                cells.emit(node, part.start, styles, &mut local)?
+            } else {
+                String::new()
+            };
+            if let Some(node) = node {
+                if part != span {
+                    repeat(node, spec.repeat, &part, &mut local)?;
+                }
+                if !tail.is_empty() {
+                    local.append(node, tail)?;
+                }
+                append(xml, &local.apply_node(node)?)?;
+            } else {
+                let repeat = count(spec.repeat, &part);
+                if spec.family == ROW {
+                    let contents = if tail.is_empty() {
+                        "<table:table-cell/>"
+                    } else {
+                        &tail
+                    };
+                    append(
+                        xml,
+                        &format!(
+                            r#"<table:table-row xmlns:table="{TABLE}"{repeat}{attrs}>{contents}</table:table-row>"#
+                        ),
+                    )?;
+                } else {
+                    append(
+                        xml,
+                        &format!(r#"<table:table-column xmlns:table="{TABLE}"{repeat}{attrs}/>"#),
+                    )?;
+                }
+            }
+            self.group_end(part.end, xml)?;
+        }
+        Ok(())
+    }
+
+    fn emit(
+        &self,
+        sheet: Node<'_, '_>,
+        cells: &mut cells::Cells<'_>,
+        styles: &mut Writer<'_, '_, '_>,
+        edits: &mut Edits,
+    ) -> Result<()> {
+        let spec = self.spec;
+        if self.old == self.new && self.points.is_empty() {
+            return Ok(());
+        }
+        if !self.old.groups().eq(self.new.groups()) {
+            Group::strip(sheet, self.spec, edits)?;
+        }
+        let mut next = 0;
+        let mut last = None;
+        let mut remaining = MAX_EXPANDED_BYTES;
+        for node in axis(sheet, spec.family, spec.groups) {
+            let span = extent(node, spec.repeat, &mut next, spec.limit)?;
+            let mut xml = String::new();
+            self.append_run(Some(node), span, cells, styles, &mut xml)?;
+            if xml != node.document().input_text()[node.range()] {
+                remaining = remaining.checked_sub(xml.len()).ok_or(Error::Limit)?;
+                edits.replace(node.range(), xml);
+            }
+            last = node.ancestors().take_while(|&n| n != sheet).last();
+        }
+        let end = self.points.last().copied().unwrap_or_default();
+        if next < end {
+            let mut tail = String::new();
+            self.append_run(None, next..end, cells, styles, &mut tail)?;
+            let insert = last.map(|node| node.range().end).or_else(|| {
+                sheet
+                    .children()
+                    .find(|n| {
+                        n.has_tag_name((TABLE, "named-expressions"))
+                            || spec.family == COLUMN
+                                && (n.has_tag_name((TABLE, ROW))
+                                    || n.tag_name().namespace() == Some(TABLE)
+                                        && ROW_GROUPS.contains(&n.tag_name().name()))
+                    })
+                    .map(|n| n.range().start)
+            });
+            if let Some(at) = insert {
+                edits.replace(at..at, tail);
+            } else {
+                edits.append(sheet, tail)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn patch(
+    sheet: Node<'_, '_>,
+    old: &WorksheetGrid,
+    new: &WorksheetGrid,
+    styles: &mut Writer<'_, '_, '_>,
+    edits: &mut Edits,
+) -> Result<()> {
+    let mut cells = cells::Cells::new(sheet, old, new)?;
+    let mut columns = Plan::new(COLUMN_AXIS, &old.columns, &new.columns);
+    let width = cells.width();
+    if width > super::super::column_count(sheet)? {
+        columns.points.insert(width);
+    }
+    let mut rows = Plan::new(ROW_AXIS, &old.rows, &new.rows);
+    rows.points.extend(cells.rows());
+    columns.emit(sheet, &mut cells, styles, edits)?;
+    rows.emit(sheet, &mut cells, styles, edits)
+}
+
+pub(super) fn equivalent(
+    sheet: Node<'_, '_>,
+    expected: &WorksheetGrid,
+    actual: &WorksheetGrid,
+) -> Result<bool> {
+    Ok(expected.rows == actual.rows
+        && expected.columns == actual.columns
+        && expected.panes() == actual.panes()
+        && expected.rtl == actual.rtl
+        && cells::Cells::new(sheet, expected, actual)?.equivalent())
+}

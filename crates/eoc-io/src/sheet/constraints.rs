@@ -20,7 +20,9 @@ pub(super) fn flag(node: Node<'_, '_>, name: &str) -> Result<Option<bool>> {
 
 #[derive(Default)]
 pub(super) struct Formats<'a> {
-    unlocked: BTreeSet<u32>,
+    pub(super) unlocked: BTreeSet<u32>,
+    pub(super) wrapped: BTreeSet<u32>,
+    pub(super) directions: BTreeMap<u32, eoc_model::CellDirection>,
     families: Vec<Option<&'a str>>,
 }
 
@@ -42,6 +44,27 @@ pub(super) fn formats<'a>(styles: Option<Node<'a, '_>>) -> Result<Formats<'a>> {
                 && flag(protection, "locked")? == Some(false)
             {
                 result.unlocked.insert(index as u32);
+            }
+            if flag(format, "applyAlignment")? != Some(false)
+                && let Some(alignment) = child(format, "alignment")?
+            {
+                if flag(alignment, "wrapText")? == Some(true) {
+                    result.wrapped.insert(index as u32);
+                }
+                use eoc_model::CellDirection::*;
+                let direction = match (
+                    alignment.attribute("readingOrder"),
+                    alignment.attribute("textRotation"),
+                ) {
+                    (_, Some("90")) => Some(BottomToTop),
+                    (_, Some("180")) => Some(TopToBottom),
+                    (Some("2"), _) => Some(RightToLeft),
+                    (Some("1"), _) => Some(LeftToRight),
+                    _ => None,
+                };
+                if let Some(direction) = direction {
+                    result.directions.insert(index as u32, direction);
+                }
             }
             let face = format
                 .attribute("fontId")
@@ -66,19 +89,21 @@ fn allow(ranges: &mut OpenRanges, rows: Range<u32>, columns: Range<u32>) {
     ranges.entry(rows.end).or_default().push((columns, false));
 }
 
-fn public_ranges(sheet: Node<'_, '_>, ranges: &mut OpenRanges) -> Result<()> {
+pub(super) fn public_range(item: Node<'_, '_>) -> bool {
+    item.attributes()
+        .all(|a| a.namespace().is_none() && matches!(a.name(), "name" | "sqref"))
+        && !item.children().any(|n| {
+            n.is_element() || (n.is_text() && n.text().is_some_and(|s| !s.trim().is_empty()))
+        })
+}
+
+pub(super) fn public_ranges(
+    sheet: Node<'_, '_>,
+    mut emit: impl FnMut(Range<u32>, Range<u32>) -> Result<()>,
+) -> Result<()> {
     if let Some(list) = child(sheet, "protectedRanges")? {
         for item in children(list, "protectedRange") {
-            if [
-                "password",
-                "hashValue",
-                "algorithmName",
-                "saltValue",
-                "spinCount",
-            ]
-            .iter()
-            .any(|key| item.has_attribute(*key))
-            {
+            if !public_range(item) {
                 continue;
             }
             for value in item
@@ -87,7 +112,7 @@ fn public_ranges(sheet: Node<'_, '_>, ranges: &mut OpenRanges) -> Result<()> {
                 .split_ascii_whitespace()
             {
                 let (rows, columns) = area(value)?;
-                allow(ranges, rows, columns);
+                emit(rows, columns)?;
             }
         }
     }
@@ -174,19 +199,6 @@ fn report_merges(
         if protected {
             let cells = region(id, rows, columns);
             model.report(DiagnosticKind::ProtectedRegion, Location::Cells(cells))?;
-            continue;
-        }
-        if columns.len() > 1 {
-            let top = region(
-                id,
-                rows.start..rows.start + 1,
-                columns.start + 1..columns.end,
-            );
-            model.report(DiagnosticKind::UnsupportedObject, Location::Cells(top))?;
-        }
-        if rows.len() > 1 {
-            let lower = region(id, rows.start + 1..rows.end, columns);
-            model.report(DiagnosticKind::UnsupportedObject, Location::Cells(lower))?;
         }
     }
     Ok(())
@@ -209,7 +221,8 @@ fn report_cell(
         } else {
             cell
         };
-        if super::cache::ordinary(node)? {
+        let editable = super::cache::ordinary(node)?;
+        if editable {
             model.record_formula_cache(output, super::cache::cached(node)?)?;
         } else {
             model.report(DiagnosticKind::UnsupportedObject, Location::Cells(output))?;
@@ -219,7 +232,7 @@ fn report_cell(
             (None | Some("normal" | "array"), Some(text), None) if text.is_text() => text.text(),
             _ => None,
         };
-        formula::report(model, path, f, cell, value, false)?;
+        formula::report(model, path, f, cell, value, false, editable)?;
         return Ok(());
     }
     let unsupported = match editable_value(node, shared) {
@@ -246,10 +259,16 @@ pub(super) fn report(
         .map(|node| flag(node, "sheet"))
         .transpose()?
         .flatten()
-        == Some(true);
+        == Some(true)
+        && !model
+            .sheet(id)
+            .is_some_and(|s| s.protection == eoc_model::SheetProtection::Locked);
     let mut ranges = OpenRanges::new();
     if protected {
-        public_ranges(sheet, &mut ranges)?;
+        public_ranges(sheet, |rows, columns| {
+            allow(&mut ranges, rows, columns);
+            Ok(())
+        })?;
     }
     let data = child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
     for row in rows(data) {
@@ -280,14 +299,12 @@ pub(super) fn report(
             report_cell(model, region(id, r..r + 1, c..c + 1), path, node, shared)?;
         }
     }
-    let merges = child(sheet, "mergeCells")?;
-    let locked = if protected {
-        report_locked(model, id, ranges, merges.is_some())?
-    } else {
-        Vec::new()
-    };
-    if let Some(merged) = merges {
-        report_merges(model, id, merged, &locked)?;
+    if protected {
+        let merges = child(sheet, "mergeCells")?;
+        let locked = report_locked(model, id, ranges, merges.is_some())?;
+        if let Some(merged) = merges {
+            report_merges(model, id, merged, &locked)?;
+        }
     }
     Ok(())
 }

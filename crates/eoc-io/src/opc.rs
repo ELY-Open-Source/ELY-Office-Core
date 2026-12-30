@@ -1,5 +1,5 @@
 mod attach;
-pub(crate) use attach::{attach_word_hyperlinks, attach_word_xml};
+pub(crate) use attach::{attach_part, attach_word_hyperlinks, attach_word_xml};
 pub(crate) mod clean;
 mod fonts;
 pub(crate) mod pages;
@@ -427,7 +427,8 @@ impl<'a> Opc<'a> {
         if self.input.app() == DocumentApp::Show {
             slide_refs::check(self, out)?;
         }
-        let structural = before.order() != after.order();
+        let structural = before.order() != after.order()
+            || (self.input.app() == DocumentApp::Table && sheet::metadata_changed(before, after));
         let mut verify_assets = structural;
         if !structural && self.input.app() != DocumentApp::Table {
             for &id in after.order() {
@@ -454,6 +455,9 @@ impl<'a> Opc<'a> {
         }
         if self.input.app() == DocumentApp::Doc {
             word::write_structure(self, before, after, out)?;
+        } else if self.input.app() == DocumentApp::Table {
+            sheet::styles::write(before, after, out)?;
+            sheet::links::write(self, before, after, out)?;
         }
         Ok(())
     }

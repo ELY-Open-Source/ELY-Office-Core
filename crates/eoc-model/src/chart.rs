@@ -1,5 +1,8 @@
+use std::collections::BTreeSet;
+
 use crate::{
-    CalculatedValue, CellAddress, CellRange, ModelError, Object, ObjectId, Snapshot, Version,
+    CalculatedValue, CellAddress, CellKind, CellRange, CellValue, DiagnosticKind, Location, Model,
+    ModelError, Object, ObjectId, Relation, Snapshot, Version,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -140,11 +143,71 @@ fn count(range: CellRange) -> u64 {
     u64::from(range.row_count) * u64::from(range.column_count)
 }
 
+const POINT_LIMIT: u64 = 4_194_304;
+
+fn addresses(range: CellRange) -> impl Iterator<Item = CellAddress> {
+    (range.first_row..range.first_row + range.row_count).flat_map(move |row| {
+        (range.first_column..range.first_column + range.column_count).map(move |column| {
+            CellAddress {
+                table: range.table,
+                row,
+                column,
+            }
+        })
+    })
+}
+
+impl Model {
+    /// Keep embedded workbook formulas intact while allowing their results to be recalculated.
+    pub fn protect_chart_formulas(&mut self, id: ObjectId) -> Result<(), ModelError> {
+        let chart = self.object(id)?;
+        if !matches!(chart, Object::Chart(_)) {
+            return Err(ModelError::InvalidLocation);
+        }
+        let mut formulas = BTreeSet::new();
+        let mut remaining = POINT_LIMIT;
+        for relation in chart.relations() {
+            let Some(range) = relation.data_range() else {
+                continue;
+            };
+            if !matches!(relation, Relation::SeriesName { .. }) {
+                remaining = remaining
+                    .checked_sub(count(range))
+                    .ok_or(ModelError::ResourceLimit)?;
+            }
+            let Object::Table(table) = self.object(range.table)? else {
+                return Err(ModelError::InvalidRange(range));
+            };
+            if table.indexed_cells(CellKind::Formula).next().is_some() {
+                formulas.extend(
+                    addresses(range).filter(|at| table.formula(at.row, at.column).is_some()),
+                );
+            }
+        }
+        for cell in formulas {
+            let area = CellRange {
+                table: cell.table,
+                first_row: cell.row,
+                first_column: cell.column,
+                row_count: 1,
+                column_count: 1,
+            };
+            self.record_issue(
+                DiagnosticKind::UnsupportedObject,
+                Location::Cells(area),
+                true,
+            )?;
+        }
+        Ok(())
+    }
+}
+
 impl Snapshot {
     fn chart_text(
         &self,
         addr: CellAddress,
         bytes: &mut usize,
+        numeric: bool,
     ) -> Result<Option<String>, ModelError> {
         let mut copy = |s: &str| {
             *bytes = bytes
@@ -167,8 +230,16 @@ impl Snapshot {
                 CalculatedValue::Error(_) => return Err(ModelError::UnconfirmedCell(addr)),
             });
         }
-        if self.model().formula_cache.contains_key(&addr) {
+        if self.model().formula_cache.contains_key(&addr)
+            || table.formula(addr.row, addr.column).is_some()
+        {
             return Err(ModelError::UnconfirmedCell(addr));
+        }
+        if numeric
+            && table.cell_kind(addr.row, addr.column) == CellKind::Number
+            && let CellValue::Number(value) = table.value(addr.row, addr.column)
+        {
+            return Ok(Some(value.to_string()));
         }
         let Some(cell) = table.cell(addr.row, addr.column) else {
             return Ok(None);
@@ -192,14 +263,8 @@ impl Snapshot {
         let mut out = Vec::new();
         out.try_reserve_exact(count(range) as usize)
             .map_err(|_| ModelError::ResourceLimit)?;
-        for row in range.first_row..range.first_row + range.row_count {
-            for column in range.first_column..range.first_column + range.column_count {
-                out.push(value(CellAddress {
-                    table: range.table,
-                    row,
-                    column,
-                })?);
-            }
+        for cell in addresses(range) {
+            out.push(value(cell)?);
         }
         Ok(out)
     }
@@ -213,7 +278,7 @@ impl Snapshot {
             return Err(ModelError::InvalidChart);
         }
         let mut bytes = 256 * 1024 * 1024;
-        let mut remaining = 4_194_304u64;
+        let mut remaining = POINT_LIMIT;
         let mut data = Vec::new();
         for item in &chart.series {
             remaining = remaining
@@ -221,7 +286,8 @@ impl Snapshot {
                 .and_then(|n| n.checked_sub(item.categories.map_or(0, count)))
                 .ok_or(ModelError::ResourceLimit)?;
             let name = if let Some(cell) = item.name_cell {
-                self.chart_text(cell, &mut bytes)?.unwrap_or_default()
+                self.chart_text(cell, &mut bytes, false)?
+                    .unwrap_or_default()
             } else {
                 bytes = bytes
                     .checked_sub(item.name.len())
@@ -229,7 +295,7 @@ impl Snapshot {
                 item.name.clone()
             };
             let values = self.chart_column(item.values, |addr| {
-                self.chart_text(addr, &mut bytes)?
+                self.chart_text(addr, &mut bytes, true)?
                     .map(|s| number(&s, addr))
                     .transpose()
             })?;
@@ -237,7 +303,8 @@ impl Snapshot {
                 .categories
                 .map(|range| {
                     self.chart_column(range, |addr| {
-                        let text = self.chart_text(addr, &mut bytes)?;
+                        let text =
+                            self.chart_text(addr, &mut bytes, item.kind == ChartKind::Scatter)?;
                         if item.kind == ChartKind::Scatter
                             && let Some(x) = &text
                         {

@@ -1,0 +1,231 @@
+use crate::{formula, workbook::table};
+use eoc_model::{
+    Cell, CellAddress, CellRange, CellValue, EditTarget, ModelError, Object, ObjectId, Table,
+    TableError, Transaction, WorksheetGrid,
+};
+
+fn error(e: TableError) -> ModelError {
+    match e {
+        TableError::ResourceLimit => ModelError::ResourceLimit,
+        _ => ModelError::InvalidLocation,
+    }
+}
+
+pub fn set_value(
+    tx: &mut Transaction<'_>,
+    address: CellAddress,
+    value: CellValue,
+) -> Result<(), ModelError> {
+    tx.model().check_edit_target(EditTarget::Cell(address))?;
+    let mut sheet = table(tx.model(), address.table)?.clone();
+    if !sheet.is_anchor(address.row, address.column) {
+        return Err(ModelError::InvalidCell(address));
+    }
+    match &value {
+        CellValue::Formula(source) => {
+            if !source.starts_with('=') {
+                return Err(ModelError::InvalidFormula);
+            }
+            formula::parse(source).map_err(|_| ModelError::InvalidFormula)?;
+        }
+        CellValue::Number(value) if !value.is_finite() => {
+            return Err(ModelError::InvalidNumber(address));
+        }
+        _ => {}
+    }
+    sheet
+        .set_value(address.row, address.column, value)
+        .map_err(error)?;
+    tx.replace(address.table, Object::Table(sheet))
+}
+
+pub fn configure(
+    tx: &mut Transaction<'_>,
+    id: ObjectId,
+    apply: impl FnOnce(&mut WorksheetGrid) -> Result<(), TableError>,
+) -> Result<(), ModelError> {
+    let original = table(tx.model(), id)?;
+    let mut next = original.clone();
+    apply(next.grid_mut()).map_err(error)?;
+    if original.grid().is_none()
+        && next
+            .grid()
+            .is_some_and(|grid| grid == &WorksheetGrid::default())
+    {
+        return Ok(());
+    }
+    tx.replace(id, Object::Table(next))
+}
+
+pub fn merge(tx: &mut Transaction<'_>, range: CellRange) -> Result<(), ModelError> {
+    let sheet = table(tx.model(), range.table)?;
+    if !range.fits(sheet) {
+        return Err(ModelError::InvalidRange(range));
+    }
+    let first = (range.first_row, range.first_column);
+    let rows = range.first_row..range.first_row + range.row_count;
+    let cols = range.first_column..range.first_column + range.column_count;
+    for ((row, column), cell) in sheet.cells() {
+        if (row, column) != first
+            && rows.contains(&row)
+            && cols.contains(&column)
+            && (cell.style.is_some() || sheet.value(row, column) != CellValue::Blank)
+        {
+            return Err(ModelError::InvalidCell(CellAddress {
+                table: range.table,
+                row,
+                column,
+            }));
+        }
+    }
+    let mut next = sheet.clone();
+    next.merge(first.0, first.1, range.row_count, range.column_count)
+        .map_err(error)?;
+    tx.replace(range.table, Object::Table(next))
+}
+
+pub fn split(tx: &mut Transaction<'_>, anchor: CellAddress) -> Result<(), ModelError> {
+    let mut next = table(tx.model(), anchor.table)?.clone();
+    next.split(anchor.row, anchor.column)
+        .map_err(|_| ModelError::InvalidCell(anchor))?;
+    tx.replace(anchor.table, Object::Table(next))
+}
+
+pub fn fill(
+    tx: &mut Transaction<'_>,
+    source: CellRange,
+    destination: CellRange,
+    cell_limit: usize,
+) -> Result<(), ModelError> {
+    let from = table(tx.model(), source.table)?;
+    let target = table(tx.model(), destination.table)?;
+    for (range, sheet) in [(source, from), (destination, target)] {
+        if !range.fits(sheet) {
+            return Err(ModelError::InvalidRange(range));
+        }
+    }
+    if u64::from(destination.row_count) * u64::from(destination.column_count) > cell_limit as u64 {
+        return Err(ModelError::ResourceLimit);
+    }
+    let mut result = target.clone();
+    for i in 0..destination.row_count {
+        for j in 0..destination.column_count {
+            let (r, c) = (
+                source.first_row + i % source.row_count,
+                source.first_column + j % source.column_count,
+            );
+            let (row, column) = (destination.first_row + i, destination.first_column + j);
+            for (sheet, id, r, c) in [
+                (from, source.table, r, c),
+                (target, destination.table, row, column),
+            ] {
+                if !sheet.is_anchor(r, c)
+                    || sheet
+                        .cell(r, c)
+                        .is_some_and(|v| v.row_span != 1 || v.column_span != 1)
+                {
+                    return Err(ModelError::InvalidCell(CellAddress {
+                        table: id,
+                        row: r,
+                        column: c,
+                    }));
+                }
+            }
+            let at = CellAddress {
+                table: destination.table,
+                row,
+                column,
+            };
+            tx.model().check_edit_target(EditTarget::Cell(at))?;
+            let Some(cell) = from.cell(r, c) else {
+                result.remove(row, column);
+                continue;
+            };
+            let mut value = from.value(r, c);
+            let mut text = cell.text.clone();
+            if let CellValue::Formula(expr) = &mut value {
+                *expr = formula::shift(
+                    expr,
+                    i64::from(row) - i64::from(r),
+                    i64::from(column) - i64::from(c),
+                )
+                .map_err(|_| ModelError::InvalidFormula)?;
+                text.clear();
+            }
+            result
+                .set_typed(
+                    row,
+                    column,
+                    Cell {
+                        text,
+                        ..cell.clone()
+                    },
+                    value,
+                )
+                .map_err(error)?;
+        }
+    }
+    tx.replace(destination.table, Object::Table(result))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Axis {
+    Rows,
+    Columns,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Resize {
+    Insert,
+    Delete,
+}
+
+pub fn resize(
+    tx: &mut Transaction<'_>,
+    id: ObjectId,
+    axis: Axis,
+    at: u32,
+    count: u32,
+    op: Resize,
+) -> Result<(), ModelError> {
+    let sheet = table(tx.model(), id)?;
+    let rows = axis == Axis::Rows;
+    let length = if rows { sheet.rows() } else { sheet.columns() };
+    if count == 0 || at >= length || count > length - at {
+        return Err(ModelError::InvalidLocation);
+    }
+    let mut next = sheet.clone();
+    if op == Resize::Insert {
+        for ((row, column), cell) in sheet.cells() {
+            let (index, span) = if rows {
+                (row, cell.row_span)
+            } else {
+                (column, cell.column_span)
+            };
+            if index + span > length - count {
+                return Err(ModelError::InvalidCell(CellAddress {
+                    table: id,
+                    row,
+                    column,
+                }));
+            }
+        }
+    }
+    let (insert, remove) = match axis {
+        Axis::Rows => (Table::insert_rows as Edit, Table::delete_rows as Edit),
+        Axis::Columns => (Table::insert_columns as Edit, Table::delete_columns as Edit),
+    };
+    match op {
+        Resize::Insert => {
+            insert(&mut next, at, count).map_err(error)?;
+            remove(&mut next, length, count).map_err(error)?;
+        }
+        Resize::Delete => {
+            insert(&mut next, length, count).map_err(error)?;
+            remove(&mut next, at, count).map_err(error)?;
+        }
+    }
+    tx.replace(id, Object::Table(next))
+}
+
+type Edit = fn(&mut Table, u32, u32) -> Result<(), TableError>;

@@ -133,11 +133,12 @@ class Workspace(unittest.TestCase):
         self.assertIn("eoc-render", member_names)
         self.assertIn("eoc-text", member_names)
         self.assertIn("eoc-doc", member_names)
+        self.assertIn("eoc-table", member_names)
         self.assertIn("eoc-export", member_names)
         self.assertIn("eoc", member_names)
         self.assertIn("eoc-worker", member_names)
         build = (ROOT / "crates/eoc-worker/build.rs").read_text(encoding="utf-8")
-        for name in ("eoc-model", "eoc-io", "eoc-render", "eoc-text", "eoc-doc", "eoc-export", "eoc"):
+        for name in ("eoc-model", "eoc-io", "eoc-render", "eoc-text", "eoc-doc", "eoc-table", "eoc-export", "eoc"):
             for source in ("Cargo.toml", "src"):
                 self.assertIn(f'"../{name}/{source}"', build)
         for key in members:

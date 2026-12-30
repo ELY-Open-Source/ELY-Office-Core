@@ -36,7 +36,9 @@ pub(crate) fn bind(
         &bindings(model.order(), &source)?,
         Some((book.class, relation)),
     )?;
-    Ok(model.insert(Object::Chart(item))?)
+    let id = model.insert(Object::Chart(item))?;
+    model.protect_chart_formulas(id)?;
+    Ok(id)
 }
 
 pub fn read_embedded(

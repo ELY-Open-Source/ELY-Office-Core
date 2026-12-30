@@ -1,0 +1,486 @@
+use std::collections::BTreeMap;
+use std::ops::Range;
+
+use eoc_model::{CellRange, ObjectId};
+
+use super::lexer::{Kind, Scan, Syntax, scan};
+use super::reference::{name_char, name_start};
+use super::{
+    COLUMNS, Endpoint, ErrorKind, Formula, MAX_UNITS, ROWS, Reference, Result, Target, error,
+    limit, parse, quote_sheet, valid_sheet_name,
+};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AddressMode {
+    #[default]
+    Relative,
+    Absolute,
+    AbsoluteRow,
+    AbsoluteColumn,
+}
+
+impl AddressMode {
+    fn apply(self, point: &mut Endpoint) {
+        point.absolute_column =
+            point.column.is_some() && matches!(self, Self::Absolute | Self::AbsoluteColumn);
+        point.absolute_row =
+            point.row.is_some() && matches!(self, Self::Absolute | Self::AbsoluteRow);
+    }
+
+    fn cycle(point: &mut Endpoint) {
+        if !point.cell() {
+            if point.absolute_column || point.absolute_row {
+                Self::Relative.apply(point);
+            } else {
+                Self::Absolute.apply(point);
+            }
+            return;
+        }
+        let next = match (point.absolute_row, point.absolute_column) {
+            (false, false) => Self::Absolute,
+            (true, true) => Self::AbsoluteRow,
+            (true, false) => Self::AbsoluteColumn,
+            (false, true) => Self::Relative,
+        };
+        next.apply(point);
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Highlight {
+    pub reference: Reference,
+    /// An index into the host's reference palette. Repeated addresses share a slot.
+    pub color: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Parameter {
+    Number,
+    Digits,
+    Range,
+    Criteria,
+    SumRange,
+    AverageRange,
+    Test,
+    IfTrue,
+    IfFalse,
+    Value,
+    IfError,
+    LookupValue,
+    LookupRange,
+    ReturnRange,
+    IfMissing,
+    MatchMode,
+    SearchMode,
+    Table,
+    Column,
+    Row,
+    Area,
+    MatchType,
+    Reference,
+    Rows,
+    Columns,
+    Height,
+    Width,
+    Include,
+    IfEmpty,
+    Start,
+    Step,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParameterHint {
+    pub function: String,
+    pub bytes: Range<usize>,
+    pub argument: usize,
+    pub parameter: Option<Parameter>,
+    pub optional: Option<bool>,
+}
+
+fn parameter(name: &str, index: usize) -> Option<(Parameter, bool)> {
+    use Parameter::*;
+    let upper = name.to_ascii_uppercase();
+    let base = upper.strip_prefix("_XLFN.").unwrap_or(&upper);
+    let base = base.strip_prefix("_XLWS.").unwrap_or(base);
+    let (list, required): (&[Parameter], usize) = match base {
+        "SUM" | "AVERAGE" | "MIN" | "MAX" | "PRODUCT" => return Some((Number, index > 0)),
+        "COUNT" | "COUNTA" | "AND" | "OR" => return Some((Value, index > 0)),
+        "ROUND" | "ROUNDUP" | "ROUNDDOWN" => (&[Number, Digits], 2),
+        "SUMIF" => (&[Range, Criteria, SumRange], 2),
+        "AVERAGEIF" => (&[Range, Criteria, AverageRange], 2),
+        "COUNTIF" => (&[Range, Criteria], 2),
+        "SUMIFS" | "COUNTIFS" | "AVERAGEIFS" => {
+            let skip = usize::from(base != "COUNTIFS");
+            let p = if index < skip {
+                if base == "SUMIFS" {
+                    SumRange
+                } else {
+                    AverageRange
+                }
+            } else if (index - skip).is_multiple_of(2) {
+                Range
+            } else {
+                Criteria
+            };
+            return Some((p, index >= skip + 2));
+        }
+        "IF" => (&[Test, IfTrue, IfFalse], 2),
+        "IFERROR" | "IFNA" => (&[Value, IfError], 2),
+        "INDEX" => (&[Range, Row, Column, Area], 2),
+        "MATCH" => (&[LookupValue, LookupRange, MatchType], 2),
+        "VLOOKUP" => (&[LookupValue, Table, Column, MatchType], 3),
+        "HLOOKUP" => (&[LookupValue, Table, Row, MatchType], 3),
+        "XMATCH" => (&[LookupValue, LookupRange, MatchMode, SearchMode], 2),
+        "XLOOKUP" => (
+            &[
+                LookupValue,
+                LookupRange,
+                ReturnRange,
+                IfMissing,
+                MatchMode,
+                SearchMode,
+            ],
+            3,
+        ),
+        "OFFSET" => (&[Reference, Rows, Columns, Height, Width], 3),
+        "FILTER" => (&[Range, Include, IfEmpty], 2),
+        "SEQUENCE" => (&[Rows, Columns, Start, Step], 1),
+        _ => return None,
+    };
+    list.get(index).map(|&value| (value, index >= required))
+}
+
+fn boundary(source: &str, bytes: Range<usize>) -> Result<()> {
+    source
+        .get(bytes.clone())
+        .map(|_| ())
+        .ok_or_else(|| error(ErrorKind::InvalidPosition, bytes))
+}
+
+fn target_matches(reference: &Reference, selection: &Range<usize>) -> bool {
+    reference.bytes.start <= selection.start && selection.end <= reference.bytes.end
+}
+
+fn picked(range: CellRange, mode: AddressMode) -> Option<String> {
+    let bottom = range
+        .first_row
+        .checked_add(range.row_count.checked_sub(1)?)?;
+    let right = range
+        .first_column
+        .checked_add(range.column_count.checked_sub(1)?)?;
+    if bottom >= ROWS || right >= COLUMNS {
+        return None;
+    }
+    let whole_columns = range.row_count == ROWS;
+    let whole_rows = !whole_columns && range.column_count == COLUMNS;
+    let endpoint = |row, column| {
+        let mut point = Endpoint {
+            row: (!whole_columns).then_some(row),
+            column: (!whole_rows).then_some(column),
+            absolute_column: false,
+            absolute_row: false,
+        };
+        mode.apply(&mut point);
+        point
+    };
+    let mut out = String::new();
+    endpoint(range.first_row, range.first_column).write(&mut out);
+    if range.row_count > 1 || range.column_count > 1 {
+        out.push(':');
+        endpoint(bottom, right).write(&mut out);
+    }
+    Some(out)
+}
+
+/// A draft never mutates the workbook. The owner commits the validated formula in its transaction.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FormulaBar {
+    original: String,
+    source: String,
+    selection: Range<usize>,
+}
+
+impl FormulaBar {
+    pub fn new(source: &str) -> Result<Self> {
+        limit(source)?;
+        Ok(Self {
+            original: source.to_owned(),
+            source: source.to_owned(),
+            selection: source.len()..source.len(),
+        })
+    }
+
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    pub fn selection(&self) -> Range<usize> {
+        self.selection.clone()
+    }
+
+    pub fn select(&mut self, bytes: Range<usize>) -> Result<()> {
+        boundary(&self.source, bytes.clone())?;
+        self.selection = bytes;
+        Ok(())
+    }
+
+    pub fn replace(&mut self, bytes: Range<usize>, value: &str) -> Result<()> {
+        boundary(&self.source, bytes.clone())?;
+        if value.len() > MAX_UNITS * 3 {
+            return Err(error(ErrorKind::TooLong, bytes));
+        }
+        let mut source = self.source.clone();
+        source.replace_range(bytes.clone(), value);
+        limit(&source)?;
+        let end = bytes.start + value.len();
+        self.source = source;
+        self.selection = end..end;
+        Ok(())
+    }
+
+    pub fn insert(&mut self, value: &str) -> Result<()> {
+        self.replace(self.selection(), value)
+    }
+
+    pub fn cancel(&mut self) {
+        self.source.clone_from(&self.original);
+        self.selection = self.source.len()..self.source.len();
+    }
+
+    pub fn commit(&self) -> Result<Formula> {
+        if !self.source.starts_with('=') && !self.source.starts_with("{=") {
+            return Err(error(ErrorKind::MissingPrefix, 0..0));
+        }
+        parse(&self.source)
+    }
+
+    fn scan(&self) -> Scan {
+        // All mutations enforce the same input bound before publishing the draft.
+        scan(&self.source, Syntax::A1).unwrap()
+    }
+
+    pub fn highlights(&self) -> Vec<Highlight> {
+        let mut colors = BTreeMap::new();
+        let mut output = Vec::new();
+        for reference in self.scan().references {
+            let mut target = reference.target.clone();
+            match &mut target {
+                Target::Cells { first, last } => {
+                    AddressMode::Relative.apply(first);
+                    if let Some(last) = last {
+                        AddressMode::Relative.apply(last);
+                    }
+                }
+                Target::Name(name) => *name = name.to_lowercase(),
+                Target::Structured(data) => {
+                    for s in [
+                        &mut data.table,
+                        &mut data.first_column,
+                        &mut data.last_column,
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        *s = s.to_lowercase();
+                    }
+                }
+            }
+            let key = (
+                reference.workbook.clone(),
+                reference.sheet.as_deref().map(str::to_lowercase),
+                reference.end_sheet.as_deref().map(str::to_lowercase),
+                target,
+            );
+            let next = colors.len();
+            let color = *colors.entry(key).or_insert(next);
+            output.push(Highlight { reference, color });
+        }
+        output
+    }
+
+    pub fn reference_at(&self, byte: usize) -> Result<Reference> {
+        boundary(&self.source, byte..byte)?;
+        self.scan()
+            .references
+            .into_iter()
+            .find(|r| target_matches(r, &(byte..byte)))
+            .ok_or_else(|| error(ErrorKind::InvalidReference, byte..byte))
+    }
+
+    pub fn jump(&self, current: ObjectId, sheets: &[(ObjectId, &str)]) -> Result<Vec<CellRange>> {
+        self.reference_at(self.selection.start)?
+            .jump(current, sheets)
+    }
+
+    /// Selection is left on the inserted area so a second drag can replace the first.
+    pub fn pick(
+        &mut self,
+        current: ObjectId,
+        sheets: &[(ObjectId, &str)],
+        range: CellRange,
+        mode: AddressMode,
+    ) -> Result<()> {
+        let invalid = || error(ErrorKind::InvalidSheet, self.selection());
+        if !sheets.iter().any(|&(id, _)| id == current) {
+            return Err(invalid());
+        }
+        let sheet = sheets
+            .iter()
+            .find(|&&(id, _)| id == range.table)
+            .ok_or_else(invalid)?
+            .1;
+        if !valid_sheet_name(sheet) {
+            return Err(invalid());
+        }
+        let mut value = String::new();
+        if self.source.is_empty() {
+            value.push('=');
+        }
+        let begin = self.selection.start + value.len();
+        if range.table != current {
+            value.push_str(&quote_sheet(sheet));
+            value.push('!');
+        }
+        let address = picked(range, mode)
+            .ok_or_else(|| error(ErrorKind::InvalidReference, self.selection()))?;
+        value.push_str(&address);
+        let mut draft = self.clone();
+        draft.insert(&value)?;
+        draft.selection.start = begin;
+        let reference = draft.reference_at(begin)?;
+        if reference.bytes != draft.selection || reference.jump(current, sheets)? != [range] {
+            return Err(error(ErrorKind::InvalidReference, self.selection()));
+        }
+        *self = draft;
+        Ok(())
+    }
+
+    pub fn toggle_absolute(&mut self) -> Result<()> {
+        let selection = self.selection();
+        let reference = self.reference_at(selection.start)?;
+        let Target::Cells {
+            mut first,
+            mut last,
+        } = reference.target
+        else {
+            return Err(error(ErrorKind::InvalidReference, selection));
+        };
+        if !target_matches(&reference, &selection) {
+            return Err(error(ErrorKind::InvalidReference, selection));
+        }
+        let area = reference.target_bytes();
+        let colon = self.source[area.clone()]
+            .find(':')
+            .map(|at| area.start + at);
+        if colon.is_none_or(|split| selection.start <= split) {
+            AddressMode::cycle(&mut first);
+        }
+        if let Some(point) = &mut last
+            && colon.is_some_and(|split| selection.end > split)
+        {
+            AddressMode::cycle(point);
+        }
+        let mut value = String::new();
+        first.write(&mut value);
+        let first_end = area.start + value.len();
+        if let Some(point) = last {
+            value.push(':');
+            point.write(&mut value);
+        }
+        self.replace(area, &value)?;
+        if colon.is_some_and(|split| selection.end <= split) {
+            self.selection = first_end..first_end;
+        } else if !selection.is_empty() && colon.is_none_or(|split| selection.start <= split) {
+            self.selection.start = reference.bytes.start;
+        }
+        Ok(())
+    }
+
+    pub fn parameter_hint(&self) -> Option<ParameterHint> {
+        let mut stack: Vec<Option<(Range<usize>, usize)>> = Vec::new();
+        let mut function = None;
+        for token in self.scan().tokens {
+            if token.bytes.end > self.selection.start {
+                break;
+            }
+            match token.kind {
+                Kind::Function => function = Some(token.bytes),
+                Kind::Open => stack.push(function.take().map(|bytes| (bytes, 0))),
+                Kind::Array => stack.push(None),
+                Kind::Close | Kind::EndArray => {
+                    stack.pop()?;
+                }
+                Kind::Separator => {
+                    if let Some(Some((_, index))) = stack.last_mut() {
+                        *index += 1;
+                    }
+                }
+                _ => (),
+            }
+        }
+        let (bytes, argument) = stack.into_iter().rev().flatten().next()?;
+        let function = self.source[bytes.clone()].to_owned();
+        let hint = parameter(&function, argument);
+        Some(ParameterHint {
+            function,
+            bytes,
+            argument,
+            parameter: hint.map(|(p, _)| p),
+            optional: hint.map(|(_, optional)| optional),
+        })
+    }
+
+    fn prefix(&self) -> Option<Range<usize>> {
+        if !self.selection.is_empty() {
+            return None;
+        }
+        let end = self.selection.start;
+        let head = &self.source[..end];
+        let start = head.trim_end_matches(name_char).len();
+        if !head[start..].starts_with(name_start) || self.source[end..].starts_with(name_char) {
+            return None;
+        }
+        let scan = self.scan();
+        let token = scan.tokens.iter().find(|t| t.bytes == (start..end))?;
+        match token.kind {
+            Kind::Reference(id) if matches!(scan.references[id].target, Target::Name(_)) => {
+                Some(start..end)
+            }
+            Kind::Function => Some(start..end),
+            _ => None,
+        }
+    }
+
+    pub fn suggestions<'a>(&self, functions: &[&'a str]) -> Vec<&'a str> {
+        let Some(prefix) = self.prefix() else {
+            return Vec::new();
+        };
+        let text = &self.source[prefix];
+        functions
+            .iter()
+            .copied()
+            .filter(|name| {
+                name.get(..text.len())
+                    .is_some_and(|s| s.eq_ignore_ascii_case(text))
+                    && name.chars().all(name_char)
+                    && name.encode_utf16().count() <= 255
+            })
+            .collect()
+    }
+
+    pub fn complete(&mut self, name: &str, functions: &[&str]) -> Result<()> {
+        let invalid = || error(ErrorKind::InvalidCompletion, self.selection());
+        let prefix = self.prefix().ok_or_else(invalid)?;
+        if !self.suggestions(functions).contains(&name) {
+            return Err(invalid());
+        }
+        let caret = prefix.start + name.len() + 1;
+        if self.source[prefix.end..].starts_with('(') {
+            self.replace(prefix, name)?;
+        } else {
+            self.replace(prefix, &format!("{name}()"))?;
+        }
+        self.selection = caret..caret;
+        Ok(())
+    }
+}

@@ -1,17 +1,16 @@
 //! MS-XLS §§2.4.58, 2.4.265, 2.4.268 and 2.5.293–294.
 use super::{CONTINUE, Error, Records, Result, charge, check, dword, word};
 
-pub(super) fn sheet_name(data: &[u8]) -> Result<String> {
-    let [count, flags, chars @ ..] = data else {
-        return Err(Error::InvalidPackage);
-    };
-    let len = usize::from(*count);
-    check((1..=31).contains(&len))?;
-    let name = if flags & 1 == 0 {
-        check(chars.len() == len)?;
-        chars.iter().copied().map(char::from).collect()
+pub(super) fn characters(data: &mut &[u8], len: usize) -> Result<String> {
+    let (&flags, rest) = data.split_first().ok_or(Error::InvalidPackage)?;
+    let size = len
+        .checked_mul(1 + usize::from(flags & 1))
+        .ok_or(Error::Limit)?;
+    let (chars, tail) = rest.split_at_checked(size).ok_or(Error::InvalidPackage)?;
+    *data = tail;
+    if flags & 1 == 0 {
+        Ok(chars.iter().copied().map(char::from).collect())
     } else {
-        check(chars.len() == len * 2)?;
         char::decode_utf16(
             chars
                 .as_chunks::<2>()
@@ -21,8 +20,15 @@ pub(super) fn sheet_name(data: &[u8]) -> Result<String> {
                 .map(u16::from_le_bytes),
         )
         .collect::<std::result::Result<String, _>>()
-        .map_err(|_| Error::InvalidPackage)?
-    };
+        .map_err(|_| Error::InvalidPackage)
+    }
+}
+
+pub(super) fn sheet_name(data: &[u8]) -> Result<String> {
+    let (&count, mut rest) = data.split_first().ok_or(Error::InvalidPackage)?;
+    check((1..=31).contains(&count))?;
+    let name = characters(&mut rest, usize::from(count))?;
+    check(rest.is_empty())?;
     check(
         !name.starts_with('\'')
             && !name.ends_with('\'')

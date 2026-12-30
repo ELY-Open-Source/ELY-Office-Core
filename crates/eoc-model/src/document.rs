@@ -719,15 +719,20 @@ impl Document {
         mut changes: ChangeSet,
         kind: ChangeKind,
     ) -> Result<Snapshot, ModelError> {
-        base.model()
-            .check_changes(&content.model, &changes)
-            .inspect_err(|error| {
-                eprintln!(
-                    "stage=edit_check kind={kind:?} revision={} code={error:?}",
-                    base.version.revision
-                );
-            })?;
-        let inputs_changed = !changes.cells.is_empty()
+        let (from, to) = if kind == ChangeKind::Undo {
+            (content.model.as_ref(), base.model())
+        } else {
+            (base.model(), content.model.as_ref())
+        };
+        from.check_changes(to, &changes).inspect_err(|error| {
+            eprintln!(
+                "stage=edit_check kind={kind:?} revision={} code={error:?}",
+                base.version.revision
+            );
+        })?;
+        let inputs_changed = changes.workbook || changes.cells.iter().any(|cell|{
+            !matches!((base.model().object(cell.table),content.model.object(cell.table)),(Ok(Object::Table(old)),Ok(Object::Table(new))) if old.same_value(new,cell.row,cell.column))
+        })
             || !changes.external.is_empty()
             || changes
                 .removed
@@ -736,8 +741,14 @@ impl Document {
             || changes
                 .inserted
                 .iter()
-                .chain(&changes.updated)
-                .any(|id| matches!(content.model.object(*id), Ok(Object::Table(_))));
+                .any(|id| matches!(content.model.object(*id), Ok(Object::Table(_))))
+            || changes.updated.iter().any(|&id|{
+                match (base.model().object(id),content.model.object(id)){
+                    (Ok(Object::Table(a)),Ok(Object::Table(b)))=>a.rows()!=b.rows()||a.columns()!=b.columns(),
+                    (Ok(Object::Table(_)),_)|(_,Ok(Object::Table(_)))=>true,
+                    _=>false,
+                }
+            });
         let confirmed = if inputs_changed {
             if changes.external.is_empty() && !base.confirmed.is_empty() {
                 let expired =
@@ -753,7 +764,8 @@ impl Document {
         } else {
             base.confirmed.clone()
         };
-        let (external, results) = if changes.external.is_empty() {
+        let links_changed = base.model().workbook.links != content.model.workbook.links;
+        let (external, results) = if changes.external.is_empty() && !links_changed {
             (
                 base.version.external,
                 base.retained_results(&content.model, &changes),

@@ -2,6 +2,7 @@ mod drawing;
 mod office;
 pub(crate) use office::{decode_image_data, encode_image_data};
 mod sheet;
+pub(crate) use sheet::{WorkbookSource, reset_workbook_cache, workbook_sources};
 mod word;
 
 use std::sync::Arc;
@@ -60,6 +61,17 @@ enum Target {
 }
 
 impl Candidate {
+    fn source_at<'a>(&'a self, snapshot: &'a Snapshot) -> Option<&'a str> {
+        match &self.target {
+            Target::Sheet(anchor) => snapshot.model().workbook_link(&anchor.index),
+            _ => Some(&self.source),
+        }
+    }
+
+    fn current(&self, snapshot: &Snapshot) -> bool {
+        self.source_at(snapshot) == Some(self.source.as_str())
+    }
+
     fn reserve(out: &mut Vec<Self>, remaining: &mut usize, sizes: &[usize]) -> Result<()> {
         let slot = remaining
             .checked_sub(size_of::<Self>())
@@ -144,19 +156,25 @@ impl Package {
         if self.loader.is_some() || snapshot.version().external < self.base.version().external {
             return Err(Error::Incomplete);
         }
-        self.links
-            .iter()
-            .map(|item| {
-                let id = item.key.id();
-                Ok(ExternalLink {
-                    id,
-                    source: &item.link.source,
-                    part: &item.link.part,
-                    kind: item.link.kind,
-                    cache: snapshot.model().external(id)?,
-                })
-            })
-            .collect()
+        let mut visible = Vec::with_capacity(self.links.len());
+        for item in &self.links {
+            let Some(source) = item.link.source_at(snapshot) else {
+                continue;
+            };
+            let id = item.key.id();
+            visible.push(ExternalLink {
+                id,
+                source,
+                part: &item.link.part,
+                kind: item.link.kind,
+                cache: if source == item.link.source {
+                    snapshot.model().external(id)?
+                } else {
+                    None
+                },
+            });
+        }
+        Ok(visible)
     }
 
     pub fn authorize_external<'a>(
@@ -164,7 +182,8 @@ impl Package {
         document: &'a Document,
         id: ExternalId,
     ) -> Result<ExternalGrant<'a>> {
-        if document.snapshot()?.version().document != self.base.version().document {
+        let snapshot = document.snapshot()?;
+        if snapshot.version().document != self.base.version().document {
             return Err(ModelError::WrongDocument.into());
         }
         if self.loader.is_some() {
@@ -175,6 +194,9 @@ impl Package {
             .iter()
             .find(|binding| binding.key.id() == id)
             .ok_or(ModelError::WrongDocument)?;
+        if !binding.link.current(&snapshot) {
+            return Err(Error::SourceChanged);
+        }
         crate::opc::clean::check_external(&binding.link.source)?;
         eprintln!("stage=external_authorize kind={:?}", binding.link.kind);
         Ok(ExternalGrant {
@@ -186,6 +208,9 @@ impl Package {
 
     pub(super) fn has_external_updates(&self, snapshot: &Snapshot) -> Result<bool> {
         for binding in &self.links {
+            if !binding.link.current(snapshot) {
+                continue;
+            }
             if snapshot.model().external(binding.key.id())? != binding.link.cache.as_deref() {
                 return Ok(true);
             }
@@ -196,10 +221,13 @@ impl Package {
     pub(super) fn write_links(&self, snapshot: &Snapshot, out: &mut Parts) -> Result<()> {
         let mut updated = false;
         for binding in &self.links {
+            if !binding.link.current(snapshot) {
+                continue;
+            }
             let cache = snapshot.model().external(binding.key.id())?;
             if cache != binding.link.cache.as_deref() {
                 if !updated {
-                    self.verify_links(&self.base, out, None)?;
+                    self.verify_links(snapshot, out, None, true)?;
                 }
                 binding
                     .link
@@ -208,7 +236,7 @@ impl Package {
             }
         }
         if updated {
-            self.verify_links(snapshot, out, None)?;
+            self.verify_links(snapshot, out, None, false)?;
         }
         Ok(())
     }
@@ -218,18 +246,43 @@ impl Package {
         snapshot: &Snapshot,
         parts: &Parts,
         pending: Option<(ExternalId, &[u8])>,
+        base_cache: bool,
     ) -> Result<()> {
-        let actual = scan(parts)?;
-        if actual.len() != self.links.len() {
-            return Err(Error::Unrepresentable);
-        }
-        for (binding, current) in self.links.iter().zip(&actual) {
+        let mut actual = scan(parts)?.into_iter();
+        for binding in &self.links {
+            let Some(source) = binding.link.source_at(snapshot) else {
+                continue;
+            };
+            let current = actual.next().ok_or(Error::Unrepresentable)?;
+            if source != binding.link.source {
+                if current.source != source
+                    || current.target != binding.link.target
+                    || current.part != binding.link.part
+                    || current.kind != ExternalKind::Workbook
+                    || current.cache.is_some()
+                {
+                    return Err(Error::Unrepresentable);
+                }
+                continue;
+            }
             let id = binding.key.id();
             let expected = match pending {
                 Some((key, bytes)) if key == id => Some(bytes),
+                _ if base_cache => binding.link.cache.as_deref(),
                 _ => snapshot.model().external(id)?,
             };
-            if !binding.link.same_link(current) || current.cache.as_deref() != expected {
+            if !binding.link.same_link(&current) || current.cache.as_deref() != expected {
+                return Err(Error::Unrepresentable);
+            }
+        }
+        for link in actual {
+            let Target::Sheet(anchor) = &link.target else {
+                return Err(Error::Unrepresentable);
+            };
+            if self.base.model().workbook_link(&anchor.index).is_some()
+                || !link.current(snapshot)
+                || link.cache.is_some()
+            {
                 return Err(Error::Unrepresentable);
             }
         }
@@ -239,7 +292,11 @@ impl Package {
 
 impl ExternalGrant<'_> {
     pub fn notify_changed(&self) -> Result<ExternalNotice> {
-        let version = self.document.snapshot()?.version();
+        let snapshot = self.document.snapshot()?;
+        if !self.binding.link.current(&snapshot) {
+            return Err(Error::SourceChanged);
+        }
+        let version = snapshot.version();
         eprintln!(
             "stage=external_changed revision={} external={}",
             version.revision, version.external
@@ -268,7 +325,7 @@ impl ExternalGrant<'_> {
         if expected.document != actual.document {
             return Err(ModelError::WrongDocument.into());
         }
-        if expected != actual {
+        if expected != actual || !self.binding.link.current(&before) {
             return Err(Error::SourceChanged);
         }
         let id = self.binding.key.id();
@@ -276,11 +333,12 @@ impl ExternalGrant<'_> {
         before.model().check_external_input()?;
         if before.model().external(id)? != Some(bytes) {
             let mut candidate = self.package.output(&before)?;
-            self.package.verify_links(&before, &candidate, None)?;
+            self.package
+                .verify_links(&before, &candidate, None, false)?;
             self.binding.link.write(&mut candidate, bytes)?;
             candidate.check_size()?;
             self.package
-                .verify_links(&before, &candidate, Some((id, bytes)))?;
+                .verify_links(&before, &candidate, Some((id, bytes)), false)?;
         }
         let next = self
             .document

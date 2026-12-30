@@ -1,0 +1,190 @@
+//! Spreadsheet input and source-preserving references. All offsets are UTF-8 bytes.
+mod bar;
+mod lexer;
+mod open;
+mod parser;
+mod reference;
+mod structured;
+
+use std::ops::Range;
+
+pub use bar::{AddressMode, FormulaBar, Highlight, Parameter, ParameterHint};
+pub use eoc_model::valid_sheet_name;
+use eoc_model::{WORKSHEET_COLUMNS as COLUMNS, WORKSHEET_ROWS as ROWS};
+pub use open::{from_open_formula, to_open_formula};
+pub use reference::{Endpoint, Reference, Target, quote_sheet, shift, valid_name};
+pub use structured::{Item, Structured};
+
+const MAX_UNITS: usize = 8192;
+const MAX_FUNCTIONS: usize = 64;
+const MAX_ARGUMENTS: usize = 255;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorKind {
+    InvalidPosition,
+    TooLong,
+    TooManyArguments,
+    TooManyFunctions,
+    InvalidToken,
+    InvalidName,
+    InvalidSheet,
+    InvalidReference,
+    InvalidStructure,
+    InvalidNumber,
+    InvalidArray,
+    UnclosedString,
+    UnclosedGroup,
+    ExpectedExpression,
+    ExpectedOperator,
+    UnexpectedToken,
+    MissingPrefix,
+    InvalidCompletion,
+    Unrepresentable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormulaError {
+    pub kind: ErrorKind,
+    pub bytes: Range<usize>,
+}
+
+type Result<T> = std::result::Result<T, FormulaError>;
+
+fn error(kind: ErrorKind, bytes: Range<usize>) -> FormulaError {
+    FormulaError { kind, bytes }
+}
+
+fn limit(source: &str) -> Result<()> {
+    let mut remaining = MAX_UNITS;
+    for (at, ch) in source.char_indices() {
+        if ch.len_utf16() > remaining {
+            return Err(error(ErrorKind::TooLong, at..source.len()));
+        }
+        if (ch.is_control() && !matches!(ch, '\t' | '\n' | '\r'))
+            || matches!(ch, '\u{fffe}' | '\u{ffff}')
+        {
+            return Err(error(ErrorKind::InvalidToken, at..at + ch.len_utf8()));
+        }
+        remaining -= ch.len_utf16();
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unary {
+    Plus,
+    Minus,
+    Percent,
+    ImplicitIntersection,
+    Spill,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Binary {
+    Range,
+    Intersection,
+    Union,
+    Power,
+    Multiply,
+    Divide,
+    Add,
+    Subtract,
+    Concat,
+    Equal,
+    NotEqual,
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+}
+
+impl Binary {
+    fn reference(self) -> bool {
+        matches!(self, Self::Range | Self::Intersection | Self::Union)
+    }
+}
+
+pub type NodeId = usize;
+
+/// Child indices always precede the parent. A long arithmetic chain needs no recursive drop.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Expression {
+    pub bytes: Range<usize>,
+    pub kind: ExpressionKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExpressionKind {
+    /// Read the exact decimal literal from the source before applying workbook precision rules.
+    Number,
+    Text(String),
+    Boolean(bool),
+    Error(String),
+    Reference(usize),
+    Missing,
+    Group(NodeId),
+    Unary {
+        operator: Unary,
+        operand: NodeId,
+    },
+    Binary {
+        operator: Binary,
+        left: NodeId,
+        right: NodeId,
+    },
+    Call {
+        name: String,
+        arguments: Vec<NodeId>,
+    },
+    Invoke {
+        callee: NodeId,
+        arguments: Vec<NodeId>,
+    },
+    Array {
+        rows: usize,
+        columns: usize,
+        items: Vec<NodeId>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Formula {
+    source: String,
+    references: Vec<Reference>,
+    nodes: Vec<Expression>,
+    root: NodeId,
+    legacy_array: bool,
+}
+
+impl Formula {
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    pub fn root(&self) -> NodeId {
+        self.root
+    }
+
+    pub fn nodes(&self) -> &[Expression] {
+        &self.nodes
+    }
+
+    pub fn legacy_array(&self) -> bool {
+        self.legacy_array
+    }
+
+    /// Includes names and structured references, in source order. No external source is opened.
+    pub fn references(&self) -> &[Reference] {
+        &self.references
+    }
+
+    pub fn shifted(&self, rows: i64, columns: i64) -> Result<String> {
+        reference::shifted(self, rows, columns)
+    }
+}
+
+/// Accepts an A1 expression, its formula-bar form with '=', or the legacy '{=...}' array form.
+pub fn parse(source: &str) -> Result<Formula> {
+    let mut scan = lexer::scan(source, lexer::Syntax::A1)?;
+    parser::build(source, &mut scan)
+}

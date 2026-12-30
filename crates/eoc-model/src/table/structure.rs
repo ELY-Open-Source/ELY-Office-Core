@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use super::{Cell, CellLayout, Table, TableError, TableLayout, widths::reserve_widths};
+use super::{Cell, CellLayout, Data, Table, TableError, TableLayout, widths::reserve_widths};
 
 #[derive(Clone, Copy)]
 enum Axis {
@@ -145,10 +145,35 @@ impl Table {
                 next.layout = Some(Arc::new(projected));
             }
         }
+        if let Some(grid) = self.grid() {
+            let grid = grid.resized(
+                matches!(edit.axis, Axis::Row),
+                edit.at,
+                edit.count,
+                edit.insert,
+            )?;
+            grid.validate(rows, columns)?;
+            next.grid = Some(Arc::new(grid));
+        }
         for (key, cell) in self.cells() {
             let Some((target, span)) = edit.project(key, Some(cell)) else {
                 continue;
             };
+            if cell.is_merged()
+                && edit.project(key, None).is_none()
+                && let Some(grid) = self.grid()
+            {
+                let rows = target.0..target.0 + 1;
+                let columns = target.1..target.1 + 1;
+                let next_grid = next.grid_mut();
+                next_grid.set_locked(
+                    rows.clone(),
+                    columns.clone(),
+                    grid.is_locked(key.0, key.1),
+                )?;
+                next_grid.set_wrap(rows.clone(), columns.clone(), grid.is_wrapped(key.0, key.1))?;
+                next_grid.set_direction(rows, columns, grid.direction(key.0, key.1))?;
+            }
             let mut cell = cell.clone();
             match edit.axis {
                 Axis::Row => cell.row_span = span,
@@ -157,7 +182,11 @@ impl Table {
             if cell.is_merged() {
                 next.merged.insert(target);
             }
-            next.cells.insert(target, cell);
+            let data = self.cells.data(&key).ok_or(TableError::InvalidCell {
+                row: key.0,
+                column: key.1,
+            })?;
+            next.cells.insert(target, cell, data.clone());
         }
         *self = next;
         Ok(())
@@ -317,11 +346,24 @@ impl Table {
             let count = u32::try_from(text.split('\n').count()).map_err(|_| overflow)?;
             paragraphs = paragraphs.checked_add(count).ok_or(overflow)?;
         }
+        let data = if self
+            .cell(row, column)
+            .is_some_and(|c| c.text == merged.text)
+        {
+            self.cells
+                .data(&anchor)
+                .cloned()
+                .ok_or(TableError::InvalidCell { row, column })?
+        } else if merged.text.is_empty() {
+            Data::Blank
+        } else {
+            Data::Text
+        };
         for key in &keys {
             self.cells.remove(key);
             self.merged.remove(key);
         }
-        self.cells.insert(anchor, merged);
+        self.cells.insert(anchor, merged, data);
         self.merged.insert(anchor);
         if let Some(layout) = &mut self.layout
             && keys.iter().any(|key| layout.cells.contains_key(key))

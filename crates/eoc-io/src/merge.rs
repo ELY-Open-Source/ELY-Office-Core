@@ -1,5 +1,7 @@
 mod csv;
-mod xls;
+mod visibility;
+pub(crate) use visibility::{Axis, Projection, odf_visible};
+pub(crate) mod xls;
 
 use std::collections::BTreeSet;
 

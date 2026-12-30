@@ -1,0 +1,380 @@
+use eoc_model::{EMU_PER_LOGICAL_PX, EMU_PER_PT, WorksheetGrid};
+use roxmltree::Node;
+
+use super::outline::{Bands, Track, summary_after};
+use super::{
+    BEFORE_FORMAT, COLUMNS, ROWS, after, child, children, clear, column, column_emu, data, flag,
+    set_attribute,
+};
+use crate::sheet::rows;
+use crate::xml::Edits;
+use crate::{Error, MAX_EXPANDED_BYTES, Result};
+
+fn width(size: u64) -> Result<String> {
+    let pixel = EMU_PER_LOGICAL_PX as u64;
+    if !size.is_multiple_of(pixel) || size == 0 || size > 1792 * pixel {
+        return Err(Error::Unrepresentable);
+    }
+    let value = (((size / pixel) * 256) / 7) as f64 / 256.;
+    if column_emu(value)? != size {
+        return Err(Error::Unrepresentable);
+    }
+    Ok(value.to_string())
+}
+
+fn height(size: u64) -> Result<String> {
+    let value = (size as f64 / EMU_PER_PT as f64).to_string();
+    if data::height(&value)? != size {
+        return Err(Error::Unrepresentable);
+    }
+    Ok(value)
+}
+
+fn push(target: &mut String, text: &str) -> Result<()> {
+    if text.len() > MAX_EXPANDED_BYTES - target.len() {
+        return Err(Error::Limit);
+    }
+    target.try_reserve(text.len()).map_err(|_| Error::Limit)?;
+    target.push_str(text);
+    Ok(())
+}
+
+fn measure(size: u64, row: bool) -> Result<String> {
+    if row { height(size) } else { width(size) }
+}
+
+fn keys(row: bool) -> (&'static str, &'static str) {
+    if row {
+        ("ht", "customHeight")
+    } else {
+        ("width", "customWidth")
+    }
+}
+
+fn attributes(track: Track, row: bool) -> Result<String> {
+    let (key, custom) = keys(row);
+    let mut out = String::new();
+    if let Some(size) = track.size {
+        let value = measure(size, row)?;
+        out.push_str(&format!(r#" {key}="{value}" {custom}="1""#));
+    }
+    if track.hidden {
+        out.push_str(r#" hidden="1""#);
+    }
+    if track.level > 0 {
+        out.push_str(&format!(r#" outlineLevel="{}""#, track.level));
+    }
+    if track.collapsed {
+        out.push_str(r#" collapsed="1""#);
+    }
+    Ok(out)
+}
+
+fn update(node: Node<'_, '_>, row: bool, old: Track, new: Track, edits: &mut Edits) -> Result<()> {
+    let (key, custom) = keys(row);
+    let reveal_zero = old.hidden && !new.hidden && old.size.is_none() && node.has_attribute(key);
+    if old.size != new.size || reveal_zero {
+        if let Some(size) = new.size {
+            set_attribute(node, key, &measure(size, row)?, edits)?;
+            set_attribute(node, custom, "1", edits)?;
+        } else {
+            clear(node, key, edits);
+            clear(node, custom, edits);
+        }
+        if !row {
+            clear(node, "bestFit", edits);
+        }
+    }
+    for (key, a, b) in [
+        ("hidden", old.hidden, new.hidden),
+        ("collapsed", old.collapsed, new.collapsed),
+    ] {
+        if a != b {
+            set_attribute(node, key, if b { "1" } else { "0" }, edits)?;
+        }
+    }
+    if old.level != new.level {
+        if new.level == 0 {
+            clear(node, "outlineLevel", edits);
+        } else {
+            set_attribute(node, "outlineLevel", &new.level.to_string(), edits)?;
+        }
+    }
+    Ok(())
+}
+
+fn write_rows(
+    sheet: Node<'_, '_>,
+    ns: &str,
+    old: &Bands,
+    new: &Bands,
+    zero: bool,
+    edits: &mut Edits,
+) -> Result<()> {
+    let data = child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
+    let edges = new.boundaries().collect::<Vec<_>>();
+    let mut pending = edges
+        .windows(2)
+        .filter_map(|pair| {
+            let track = new.get(pair[0]);
+            let default = Track {
+                hidden: zero,
+                ..Track::default()
+            };
+            (track != default).then_some(pair[0]..pair[1])
+        })
+        .flatten()
+        .peekable();
+    let mut emit = |stop: u32| -> Result<String> {
+        let mut value = String::new();
+        while let Some(&r) = pending.peek()
+            && r <= stop
+        {
+            pending.next();
+            if r == stop {
+                break;
+            }
+            let track = new.get(r);
+            let attrs = attributes(track, true)?;
+            let visible = if zero && !track.hidden {
+                r#" hidden="0""#
+            } else {
+                ""
+            };
+            push(
+                &mut value,
+                &format!(r#"<row xmlns="{ns}" r="{}"{attrs}{visible}/>"#, r + 1),
+            )?;
+        }
+        Ok(value)
+    };
+    for item in rows(data) {
+        let (r, node) = item?;
+        let value = emit(r)?;
+        if !value.is_empty() {
+            if node.parent() != Some(data) {
+                return Err(Error::Unrepresentable);
+            }
+            let pos = node.range().start;
+            edits.replace(pos..pos, value);
+        }
+        let a = old.get(r);
+        let b = new.get(r);
+        if a != b {
+            update(node, true, a, b, edits)?;
+        }
+    }
+    let rest = emit(ROWS)?;
+    if !rest.is_empty() {
+        edits.append(data, rest)?;
+    }
+    Ok(())
+}
+
+fn write_columns(
+    sheet: Node<'_, '_>,
+    ns: &str,
+    old: &Bands,
+    new: &Bands,
+    edits: &mut Edits,
+) -> Result<()> {
+    let mut input = children(sheet, "cols")
+        .flat_map(|list| children(list, "col"))
+        .peekable();
+    let mut edges = old.boundaries().chain(new.boundaries()).collect::<Vec<_>>();
+    for list in children(sheet, "cols") {
+        for node in children(list, "col") {
+            let range = column(node)?;
+            edges.extend([range.start, range.end]);
+        }
+    }
+    edges.sort_unstable();
+    edges.dedup();
+    let mut pending = String::new();
+    let mut parts = String::new();
+    for pair in edges.windows(2) {
+        let (start, end) = (pair[0], pair[1]);
+        let a = old.get(start);
+        let b = new.get(start);
+        let node = input.peek().copied();
+        let span = node.map(column).transpose()?;
+        let Some((node, span)) = node.zip(span).filter(|(_, range)| range.contains(&start)) else {
+            if !b.is_empty() {
+                let attrs = attributes(b, false)?;
+                push(
+                    &mut pending,
+                    &format!(
+                        r#"<col xmlns="{ns}" min="{}" max="{end}"{attrs}/>"#,
+                        start + 1
+                    ),
+                )?;
+            }
+            continue;
+        };
+        if !pending.is_empty() {
+            let at = node.range().start;
+            edits.replace(at..at, std::mem::take(&mut pending));
+        }
+        if span.start == start && span.end == end {
+            if a != b {
+                update(node, false, a, b, edits)?;
+            }
+        } else {
+            if node.has_children()
+                || node.attributes().any(|a| {
+                    a.namespace().is_some()
+                        || !matches!(
+                            a.name(),
+                            "min"
+                                | "max"
+                                | "width"
+                                | "style"
+                                | "hidden"
+                                | "bestFit"
+                                | "customWidth"
+                                | "phonetic"
+                                | "outlineLevel"
+                                | "collapsed"
+                        )
+                })
+            {
+                return Err(Error::Unrepresentable);
+            }
+            let mut local = Edits::default();
+            set_attribute(node, "min", &(start + 1).to_string(), &mut local)?;
+            set_attribute(node, "max", &end.to_string(), &mut local)?;
+            update(node, false, a, b, &mut local)?;
+            push(&mut parts, &local.apply_node(node)?)?;
+            if span.end == end {
+                edits.replace(node.range(), std::mem::take(&mut parts));
+            }
+        }
+        if span.end == end {
+            input.next();
+        }
+    }
+    if !pending.is_empty() {
+        if let Some(last) = children(sheet, "cols").last() {
+            edits.append(last, pending)?;
+        } else {
+            after(
+                sheet,
+                &["sheetPr", "dimension", "sheetViews", "sheetFormatPr"],
+                format!(r#"<cols xmlns="{ns}">{pending}</cols>"#),
+                edits,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct Defaults {
+    rows: Option<Option<u64>>,
+    cols: Option<Option<u64>>,
+    row_depth: Option<u32>,
+    col_depth: Option<u32>,
+    zero: Option<bool>,
+}
+
+impl Defaults {
+    fn write(self, sheet: Node<'_, '_>, ns: &str, edits: &mut Edits) -> Result<()> {
+        let node = child(sheet, "sheetFormatPr")?;
+        let mut attrs = String::new();
+        let mut set = |key: &str, value: String| -> Result<()> {
+            if let Some(node) = node {
+                set_attribute(node, key, &value, edits)?;
+            } else {
+                attrs.push_str(&format!(r#" {key}="{value}""#));
+            }
+            Ok(())
+        };
+        if let Some(size) = self.rows {
+            set(
+                "defaultRowHeight",
+                height(size.unwrap_or(15 * EMU_PER_PT as u64))?,
+            )?;
+            set("customHeight", u8::from(size.is_some()).to_string())?;
+        }
+        if let Some(Some(size)) = self.cols {
+            set("defaultColWidth", width(size)?)?;
+        }
+        if let Some(n) = self.row_depth {
+            set("outlineLevelRow", n.to_string())?;
+        }
+        if let Some(n) = self.col_depth {
+            set("outlineLevelCol", n.to_string())?;
+        }
+        if let Some(zero) = self.zero {
+            set("zeroHeight", u8::from(zero).to_string())?;
+        }
+        if let Some(node) = node {
+            if self.cols == Some(None) {
+                clear(node, "defaultColWidth", edits);
+                clear(node, "baseColWidth", edits);
+            }
+        } else if !attrs.is_empty() {
+            if self.rows.is_none() {
+                attrs.push_str(r#" defaultRowHeight="15""#);
+            }
+            after(
+                sheet,
+                BEFORE_FORMAT,
+                format!(r#"<sheetFormatPr xmlns="{ns}"{attrs}/>"#),
+                edits,
+            )?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn write(
+    sheet: Node<'_, '_>,
+    ns: &str,
+    before: &WorksheetGrid,
+    grid: &WorksheetGrid,
+    edits: &mut Edits,
+) -> Result<()> {
+    let mut defaults = Defaults::default();
+    let mut axes = Vec::new();
+    for (row, a, b, limit) in [
+        (true, &before.rows, &grid.rows, ROWS),
+        (false, &before.columns, &grid.columns, COLUMNS),
+    ] {
+        if a == b {
+            continue;
+        }
+        let after = summary_after(sheet, row)?;
+        let old = Bands::new(a, after, limit)?;
+        let new = Bands::new(b, after, limit)?;
+        let size = (a.default_size() != b.default_size()).then_some(b.default_size());
+        let depth = (old.depth != new.depth).then_some(new.depth);
+        if row {
+            defaults.rows = size;
+            defaults.row_depth = depth;
+            let old_zero = child(sheet, "sheetFormatPr")?
+                .map(|n| flag(n, "zeroHeight"))
+                .transpose()?
+                .flatten()
+                .unwrap_or(false);
+            let zero = b.hidden().map(|r| r.len()).sum::<usize>() > ROWS as usize / 2;
+            defaults.zero = (zero != old_zero).then_some(zero);
+        } else {
+            defaults.cols = size;
+            defaults.col_depth = depth;
+        }
+        axes.push((row, old, new));
+    }
+    let zero = defaults
+        .zero
+        .unwrap_or(grid.rows.hidden().map(|r| r.len()).sum::<usize>() > ROWS as usize / 2);
+    defaults.write(sheet, ns, edits)?;
+    for (row, old, new) in axes {
+        if row {
+            write_rows(sheet, ns, &old, &new, zero, edits)?;
+        } else {
+            write_columns(sheet, ns, &old, &new, edits)?;
+        }
+    }
+    Ok(())
+}

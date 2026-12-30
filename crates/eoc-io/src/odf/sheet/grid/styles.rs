@@ -1,0 +1,470 @@
+use super::*;
+use crate::odf::STYLE;
+use crate::odf::slides::{cm, scaled_emu};
+use crate::odf::text::FO;
+use crate::xml::escape;
+
+type Index<'a, 'i> = BTreeMap<(&'a str, &'a str), Option<Node<'a, 'i>>>;
+pub(super) const DEFAULT_RUN: &str = "ecgDefaultSize_";
+
+#[derive(Default)]
+pub(in crate::odf::sheet) struct Catalog<'a, 'i> {
+    automatic: Index<'a, 'i>,
+    common: Index<'a, 'i>,
+    modern: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct CellStyle {
+    pub unlocked: bool,
+    pub wrap: bool,
+    pub direction: CellDirection,
+}
+
+impl<'a, 'i> Catalog<'a, 'i> {
+    pub(in crate::odf::sheet) fn new(root: Node<'a, 'i>, styles: Option<Node<'a, 'i>>) -> Self {
+        let mut result = Self {
+            modern: root.attribute((OFFICE, "version")) == Some("1.4"),
+            ..Self::default()
+        };
+        for (doc, container, index) in [
+            (Some(root), "automatic-styles", &mut result.automatic),
+            (styles, "styles", &mut result.common),
+        ] {
+            let Some(doc) = doc else { continue };
+            for node in doc
+                .children()
+                .filter(|n| n.has_tag_name((OFFICE, container)))
+                .flat_map(|n| n.children())
+            {
+                let Some(family) = node.attribute((STYLE, "family")) else {
+                    continue;
+                };
+                if !matches!(family, SHEET | ROW | COLUMN | CELL) {
+                    continue;
+                }
+                let name = if node.has_tag_name((STYLE, "default-style")) {
+                    ""
+                } else if node.has_tag_name((STYLE, "style"))
+                    && let Some(name) = node.attribute((STYLE, "name")).filter(|v| !v.is_empty())
+                {
+                    name
+                } else {
+                    continue;
+                };
+                index
+                    .entry((family, name))
+                    .and_modify(|n| *n = None)
+                    .or_insert(Some(node));
+            }
+        }
+        result
+    }
+
+    fn property(
+        &self,
+        family: &str,
+        name: Option<&str>,
+        ns: &str,
+        key: &str,
+    ) -> Result<Option<&'a str>> {
+        let mut next = name;
+        let mut depth = 0;
+        while let Some(name) = next {
+            let common = self.common.get(&(family, name));
+            let named = if depth == 0 {
+                self.automatic.get(&(family, name)).or(common)
+            } else {
+                common
+            };
+            let Some(named) = named else { break };
+            let style = named.ok_or(Error::InvalidPackage)?;
+            if let Some(value) = properties(style, family)?.and_then(|n| n.attribute((ns, key))) {
+                return Ok(Some(value));
+            }
+            next = style.attribute((STYLE, "parent-style-name"));
+            depth += 1;
+            if depth > 64 {
+                return Err(Error::Limit);
+            }
+        }
+        let Some(style) = self.common.get(&(family, "")) else {
+            return Ok(None);
+        };
+        Ok(properties(style.ok_or(Error::InvalidPackage)?, family)?
+            .and_then(|n| n.attribute((ns, key))))
+    }
+
+    pub(super) fn rtl(&self, node: Node<'_, '_>) -> Result<bool> {
+        Ok(matches!(
+            self.property(
+                SHEET,
+                node.attribute((TABLE, "style-name")),
+                STYLE,
+                "writing-mode"
+            )?,
+            Some("rl" | "rl-tb")
+        ))
+    }
+
+    pub(super) fn size(&self, family: &str, style: Option<&str>) -> Result<Option<u64>> {
+        let (key, _) = dimensions(family);
+        let Some(value) = self.property(family, style, STYLE, key)? else {
+            return Ok(None);
+        };
+        let size = scaled_emu(value.trim(), 1)?;
+        if size < 0 || size > i128::from(i64::MAX) {
+            return Err(Error::InvalidXml);
+        }
+        Ok((size > 0).then_some(size as u64))
+    }
+
+    // ODF 1.4 Part 3 §20.253 hides the cached value only for hidden-and-protected.
+    pub(in crate::odf::sheet) fn hidden(&self, name: Option<&str>) -> Result<bool> {
+        match self
+            .property(CELL, name, STYLE, "cell-protect")?
+            .map(str::trim)
+        {
+            Some("hidden-and-protected") => Ok(true),
+            None | Some("none") => Ok(false),
+            Some(s)
+                if !s.is_empty()
+                    && s.split_ascii_whitespace()
+                        .all(|v| matches!(v, "protected" | "formula-hidden")) =>
+            {
+                Ok(false)
+            }
+            _ => Err(Error::InvalidXml),
+        }
+    }
+
+    pub(super) fn cell(&self, name: Option<&str>) -> Result<CellStyle> {
+        let wrap = self.property(CELL, name, FO, "wrap-option")? == Some("wrap");
+        let unlocked = matches!(
+            self.property(CELL, name, STYLE, "cell-protect")?,
+            Some("none" | "formula-hidden")
+        );
+        let direction = if self.property(CELL, name, STYLE, "direction")? == Some("ttb") {
+            CellDirection::TopToBottom
+        } else {
+            match self.property(CELL, name, STYLE, "writing-mode")? {
+                Some("rl" | "rl-tb") => CellDirection::RightToLeft,
+                Some("tb" | "tb-rl" | "tb-lr" | "sideways-rl") => CellDirection::TopToBottom,
+                Some("sideways-lr") => CellDirection::BottomToTop,
+                _ => CellDirection::LeftToRight,
+            }
+        };
+        Ok(CellStyle {
+            unlocked,
+            wrap,
+            direction,
+        })
+    }
+}
+
+fn dimensions(family: &str) -> (&'static str, &'static str) {
+    if family == ROW {
+        ("row-height", "use-optimal-row-height")
+    } else {
+        ("column-width", "use-optimal-column-width")
+    }
+}
+
+fn tag(family: &str) -> &'static str {
+    match family {
+        ROW => "table-row-properties",
+        COLUMN => "table-column-properties",
+        CELL => "table-cell-properties",
+        _ => "table-properties",
+    }
+}
+
+fn properties<'a, 'i>(style: Node<'a, 'i>, family: &str) -> Result<Option<Node<'a, 'i>>> {
+    let mut matches = style
+        .children()
+        .filter(|n| n.has_tag_name((STYLE, tag(family))));
+    let first = matches.next();
+    if matches.next().is_some() {
+        return Err(Error::InvalidPackage);
+    }
+    Ok(first)
+}
+
+pub(super) fn attr(
+    node: Node<'_, '_>,
+    ns: &str,
+    key: &str,
+    value: Option<&str>,
+    edits: &mut Edits,
+) -> Result<()> {
+    if let Some(raw) = node.attribute_node((ns, key)) {
+        if let Some(value) = value {
+            edits.replace(raw.range_value(), escape(value)?);
+        } else {
+            edits.replace(raw.range(), String::new());
+        }
+    } else if let Some(value) = value {
+        let range = node.range();
+        let at = range.start
+            + node.document().input_text()[range]
+                .find([' ', '\n', '\r', '\t', '>', '/'])
+                .ok_or(Error::InvalidXml)?;
+        let mut extra = String::new();
+        let generated;
+        let prefix = if let Some(prefix) = node.lookup_prefix(ns) {
+            prefix
+        } else {
+            let prefix = match ns {
+                FO => "eocfo",
+                STYLE => "eocstyle",
+                TABLE => "eoctable",
+                _ => return Err(Error::Unrepresentable),
+            };
+            generated = format!("{prefix}-{key}");
+            if node.lookup_namespace_uri(Some(&generated)).is_some() {
+                return Err(Error::Unrepresentable);
+            }
+            extra = format!(r#" xmlns:{generated}="{ns}""#);
+            &generated
+        };
+        edits.replace(
+            at..at,
+            format!(r#"{extra} {prefix}:{key}="{}""#, escape(value)?),
+        );
+    }
+    Ok(())
+}
+
+type Change = (&'static str, &'static str, Option<String>);
+type Key = (&'static str, String, Vec<Change>, bool);
+
+pub(super) struct Writer<'r, 'a, 'i> {
+    catalog: &'r Catalog<'a, 'i>,
+    created: BTreeMap<Key, String>,
+    next: usize,
+    xml: String,
+}
+
+impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
+    pub(super) fn new(catalog: &'r Catalog<'a, 'i>) -> Self {
+        Self {
+            catalog,
+            created: BTreeMap::new(),
+            next: 0,
+            xml: String::new(),
+        }
+    }
+
+    pub(super) fn save(self, root: Node<'_, '_>, edits: &mut Edits) -> Result<()> {
+        if self.xml.is_empty() {
+            return Ok(());
+        }
+        if let Some(auto) = root
+            .children()
+            .find(|n| n.has_tag_name((OFFICE, "automatic-styles")))
+        {
+            edits.append(auto, self.xml)
+        } else {
+            let body = root
+                .children()
+                .find(|n| n.has_tag_name((OFFICE, "body")))
+                .ok_or(Error::InvalidPackage)?;
+            let start = body.range().start;
+            let xml = format!(
+                r#"<office:automatic-styles xmlns:office="{OFFICE}">{}</office:automatic-styles>"#,
+                self.xml
+            );
+            edits.replace(start..start, xml);
+            Ok(())
+        }
+    }
+
+    pub(super) fn sheet(
+        &mut self,
+        node: Node<'_, '_>,
+        rtl: Option<bool>,
+        visible: Option<bool>,
+    ) -> Result<String> {
+        let mut changes = Vec::new();
+        if let Some(rtl) = rtl {
+            let writing = if rtl { "rl-tb" } else { "lr-tb" };
+            changes.push((STYLE, "writing-mode", Some(writing.into())));
+        }
+        if let Some(display) = visible {
+            changes.push((TABLE, "display", Some(display.to_string())));
+        }
+        self.create(SHEET, node.attribute((TABLE, "style-name")), changes, false)
+    }
+
+    pub(super) fn track(
+        &mut self,
+        family: &'static str,
+        base: Option<&str>,
+        size: Option<u64>,
+        default_run: bool,
+    ) -> Result<String> {
+        let (key, optimal) = dimensions(family);
+        let mut changes = vec![(STYLE, key, size.map(|v| cm(i128::from(v))))];
+        if self
+            .catalog
+            .property(family, base, STYLE, optimal)?
+            .is_some()
+        {
+            changes.push((STYLE, optimal, size.map(|_| "false".into())));
+        }
+        if family == COLUMN
+            && self
+                .catalog
+                .property(family, base, STYLE, "rel-column-width")?
+                .is_some()
+        {
+            return Err(Error::Unrepresentable);
+        }
+        self.create(family, base, changes, default_run)
+    }
+
+    pub(super) fn cell(
+        &mut self,
+        base: Option<&str>,
+        old: CellStyle,
+        new: CellStyle,
+    ) -> Result<String> {
+        let mut changes = Vec::new();
+        if old.wrap != new.wrap {
+            let value = if new.wrap { "wrap" } else { "no-wrap" };
+            changes.push((FO, "wrap-option", Some(value.into())));
+        }
+        if old.unlocked != new.unlocked {
+            let value = match self.catalog.property(CELL, base, STYLE, "cell-protect")? {
+                Some("hidden-and-protected") => return Err(Error::Unrepresentable),
+                Some(
+                    "formula-hidden" | "protected formula-hidden" | "formula-hidden protected",
+                ) => {
+                    if new.unlocked {
+                        "formula-hidden"
+                    } else {
+                        "protected formula-hidden"
+                    }
+                }
+                None | Some("none" | "protected") => {
+                    if new.unlocked {
+                        "none"
+                    } else {
+                        "protected"
+                    }
+                }
+                _ => return Err(Error::Unrepresentable),
+            };
+            changes.push((STYLE, "cell-protect", Some(value.into())));
+        }
+        if old.direction != new.direction {
+            if self.catalog.property(CELL, base, STYLE, "direction")? == Some("ttb") {
+                changes.push((STYLE, "direction", Some("ltr".into())));
+            }
+            let value = match new.direction {
+                CellDirection::LeftToRight => "lr-tb",
+                CellDirection::RightToLeft => "rl-tb",
+                CellDirection::TopToBottom => "tb-rl",
+                CellDirection::BottomToTop if self.catalog.modern => "sideways-lr",
+                CellDirection::BottomToTop => return Err(Error::Unrepresentable),
+            };
+            changes.push((STYLE, "writing-mode", Some(value.into())));
+        }
+        self.create(CELL, base, changes, false)
+    }
+
+    fn create(
+        &mut self,
+        family: &'static str,
+        base: Option<&str>,
+        changes: Vec<Change>,
+        default_run: bool,
+    ) -> Result<String> {
+        let key = (
+            family,
+            base.unwrap_or_default().to_owned(),
+            changes,
+            default_run,
+        );
+        if let Some(name) = self.created.get(&key) {
+            return Ok(name.clone());
+        }
+        let name = loop {
+            self.next += 1;
+            let prefix = if default_run { DEFAULT_RUN } else { "ecg" };
+            let name = format!("{prefix}{}", self.next);
+            if !self
+                .catalog
+                .automatic
+                .contains_key(&(family, name.as_str()))
+                && !self.catalog.common.contains_key(&(family, name.as_str()))
+            {
+                break name;
+            }
+        };
+        let previous = base.and_then(|s| self.catalog.automatic.get(&(family, s)));
+        let xml = if let Some(previous) = previous {
+            let node = previous.ok_or(Error::Unrepresentable)?;
+            if node
+                .descendants()
+                .any(|n| n.is_element() && n.attributes().any(|a| a.name() == "id"))
+            {
+                return Err(Error::Unrepresentable);
+            }
+            let mut patch = Edits::default();
+            attr(node, STYLE, "name", Some(&name), &mut patch)?;
+            if let Some(props) = properties(node, family)? {
+                for (ns, k, value) in &key.2 {
+                    attr(props, ns, k, value.as_deref(), &mut patch)?;
+                }
+            } else {
+                let properties = attributes(family, &key.2)?;
+                if let Some(first) = node.first_element_child() {
+                    let at = first.range().start;
+                    patch.replace(at..at, properties);
+                } else {
+                    patch.append(node, properties)?;
+                }
+            }
+            patch.apply_node(node)?
+        } else {
+            let parent = if let Some(base) = base {
+                if !self.catalog.common.contains_key(&(family, base)) {
+                    return Err(Error::Unrepresentable);
+                }
+                format!(r#" style:parent-style-name="{}""#, escape(base)?)
+            } else {
+                String::new()
+            };
+            let props = attributes(family, &key.2)?;
+            format!(
+                r#"<style:style xmlns:style="{STYLE}" style:name="{name}" style:family="{family}"{parent}>{props}</style:style>"#
+            )
+        };
+        append(&mut self.xml, &xml)?;
+        self.created.insert(key, name.clone());
+        Ok(name)
+    }
+}
+
+fn attributes(family: &str, changes: &[Change]) -> Result<String> {
+    let mut xml = format!(
+        r#"<style:{} xmlns:style="{STYLE}" xmlns:fo="{FO}" xmlns:table="{TABLE}""#,
+        tag(family)
+    );
+    for (ns, key, value) in changes {
+        if let Some(value) = value {
+            let prefix = match *ns {
+                FO => "fo",
+                TABLE => "table",
+                _ => "style",
+            };
+            append(
+                &mut xml,
+                &format!(r#" {prefix}:{key}="{}""#, escape(value)?),
+            )?;
+        }
+    }
+    append(&mut xml, "/>")?;
+    Ok(xml)
+}

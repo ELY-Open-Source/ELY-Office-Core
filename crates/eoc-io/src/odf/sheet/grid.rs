@@ -1,0 +1,279 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+
+use eoc_model::{
+    CellDirection, GridPanes, GridTracks, Model, Object, SheetProtection, SheetVisibility, Table,
+    WorksheetGrid,
+};
+use roxmltree::Node;
+
+use super::{
+    COLUMN_GROUPS, COLUMN_REPEAT, COLUMNS, OFFICE, ROW_GROUPS, ROW_REPEAT, ROWS, TABLE, append,
+    axis, cells, extent,
+};
+use crate::odf::{CONTENT, STYLES, body, units};
+use crate::xml::{Edits, parse};
+use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, Parts, Result};
+
+mod emit;
+pub(super) mod merge;
+mod read;
+mod settings;
+pub(super) mod styles;
+#[cfg(test)]
+mod tests;
+
+const SHEET: &str = "table";
+const ROW: &str = "table-row";
+const COLUMN: &str = "table-column";
+const CELL: &str = "table-cell";
+const DEFAULT: &str = "default-cell-style-name";
+
+#[derive(Clone, Copy)]
+struct Axis {
+    family: &'static str,
+    repeat: &'static str,
+    groups: &'static [&'static str],
+    group: &'static str,
+    limit: u32,
+}
+
+const ROW_AXIS: Axis = Axis {
+    family: ROW,
+    repeat: ROW_REPEAT,
+    groups: ROW_GROUPS,
+    group: "table-row-group",
+    limit: ROWS,
+};
+const COLUMN_AXIS: Axis = Axis {
+    family: COLUMN,
+    repeat: COLUMN_REPEAT,
+    groups: COLUMN_GROUPS,
+    group: "table-column-group",
+    limit: COLUMNS,
+};
+
+#[derive(Default)]
+pub(in crate::odf) struct Reader<'a, 'i> {
+    catalog: styles::Catalog<'a, 'i>,
+    views: BTreeMap<String, settings::View>,
+}
+
+impl<'a, 'i> Reader<'a, 'i> {
+    pub(in crate::odf) fn new(
+        root: Node<'a, 'i>,
+        styles: Option<Node<'a, 'i>>,
+        parts: &Parts,
+    ) -> Result<Self> {
+        Ok(Self {
+            catalog: styles::Catalog::new(root, styles),
+            views: settings::read(parts)?,
+        })
+    }
+
+    pub(super) fn apply(
+        &self,
+        sheet: Node<'_, '_>,
+        table: &mut Table,
+        remaining: &mut usize,
+    ) -> Result<()> {
+        let view = sheet
+            .attribute((TABLE, "name"))
+            .and_then(|name| self.views.get(name))
+            .copied()
+            .unwrap_or_default();
+        let grid = read::load(sheet, &self.catalog, view, remaining)?;
+        if grid != WorksheetGrid::default() {
+            *table.grid_mut() = grid;
+        }
+        Ok(())
+    }
+}
+
+pub(in crate::odf) fn write(before: &Model, after: &Model, out: &mut Parts) -> Result<()> {
+    save(Some(before), after, out)
+}
+
+pub(super) fn convert(model: &Model, out: &mut Parts) -> Result<()> {
+    save(None, model, out)
+}
+
+fn save(before: Option<&Model>, model: &Model, out: &mut Parts) -> Result<()> {
+    let source = out.text(CONTENT)?;
+    let tree = parse(source)?;
+    let root = tree.root_element();
+    let version = root
+        .attribute((OFFICE, "version"))
+        .ok_or(Error::InvalidPackage)?;
+    let external = out
+        .contains(STYLES)
+        .then(|| crate::odf::styles(out, version))
+        .transpose()?;
+    let reader = Reader::new(root, external.as_ref().map(|doc| doc.root_element()), out)?;
+    let mut display = crate::conversion::sheets::table_styles(
+        root,
+        external.as_ref().map(|doc| doc.root_element()),
+    )?;
+    let mut styles = styles::Writer::new(&reader.catalog);
+    let mut edits = Edits::default();
+    let mut views = Vec::new();
+    let mut changed = BTreeSet::new();
+    let mut remaining = MAX_EXPANDED_BYTES;
+    let mut sheets = units(body(root, DocumentApp::Table)?, DocumentApp::Table);
+    let empty = WorksheetGrid::default();
+    for &id in model.order() {
+        let node = sheets.next().ok_or(Error::Unrepresentable)?;
+        let Object::Table(table) = model.object(id)? else {
+            return Err(Error::Unrepresentable);
+        };
+        let name = node.attribute((TABLE, "name")).unwrap_or_default();
+        let old_name = before
+            .and_then(|old| old.sheet(id))
+            .map(|s| s.name.as_str());
+        let old_view = old_name
+            .and_then(|previous| reader.views.get(previous))
+            .copied()
+            .unwrap_or_default();
+        let mut view = old_view;
+        let old = read::load(node, &reader.catalog, old_view, &mut remaining)?;
+        let new = table.grid().unwrap_or(&empty);
+        new.validate(ROWS, COLUMNS)?;
+        let mut visible = None;
+        if before.is_some()
+            && let Some(spec) = model.sheet(id)
+        {
+            if spec.visibility == SheetVisibility::VeryHidden {
+                return Err(Error::Unrepresentable);
+            }
+            if crate::conversion::sheets::ods_sheet(node, &mut display)?.visibility
+                != spec.visibility
+            {
+                visible = Some(spec.visibility == SheetVisibility::Visible);
+                styles::attr(node, TABLE, "display", None, &mut edits)?;
+            }
+        }
+        if old.rtl != new.rtl || visible.is_some() {
+            let name = styles.sheet(node, (old.rtl != new.rtl).then_some(new.rtl), visible)?;
+            styles::attr(node, TABLE, "style-name", Some(&name), &mut edits)?;
+        }
+        let previous = super::protection(node)?;
+        if previous != SheetProtection::None
+            && model.sheet(id).is_none()
+            && !matches!(before.map(|old| old.object(id)).transpose()?, Some(Object::Table(source)) if source == table)
+        {
+            return Err(Error::Unrepresentable);
+        }
+        let target = model.sheet(id).map_or(previous, |s| s.protection);
+        if previous != target
+            || visible.is_some()
+            || old != *new
+            || old_view != settings::View::default()
+        {
+            changed.insert(id);
+        }
+        if previous != target {
+            if matches!(previous, SheetProtection::Source)
+                || matches!(target, SheetProtection::Source)
+                || name.is_empty()
+                || node
+                    .attributes()
+                    .any(|a| a.name().starts_with("protection-key"))
+            {
+                return Err(Error::Unrepresentable);
+            }
+            styles::attr(
+                node,
+                TABLE,
+                "protected",
+                (target == SheetProtection::Locked).then_some("true"),
+                &mut edits,
+            )?;
+        }
+        if old != *new {
+            if previous == SheetProtection::Source {
+                return Err(Error::Unrepresentable);
+            }
+            emit::patch(node, &old, new, &mut styles, &mut edits)?;
+            if old.rows.default_size() != new.rows.default_size() {
+                view.rows = new.rows.default_size();
+            }
+            if old.columns.default_size() != new.columns.default_size() {
+                view.columns = new.columns.default_size();
+            }
+            view.panes = new.panes();
+        }
+        if old_view != view || old_name.is_some_and(|s| s != name && out.contains(settings::PATH)) {
+            if name.is_empty() {
+                return Err(Error::Unrepresentable);
+            }
+            views.push(settings::Change {
+                old: old_name.map(str::to_owned),
+                name: name.to_owned(),
+                before: old_view,
+                after: view,
+            });
+        }
+    }
+    if sheets.count() != 0 {
+        return Err(Error::Unrepresentable);
+    }
+    styles.save(root, &mut edits)?;
+    let content = edits.apply(source)?;
+    let version = version.to_owned();
+    if content != source {
+        parse(&content)?;
+        out.set(CONTENT, content)?;
+    }
+    settings::write(before, model, out, &version, views)?;
+    if !changed.is_empty() {
+        verify(model, out, &version, &changed, before.is_some())?;
+    }
+    Ok(())
+}
+
+fn verify(
+    model: &Model,
+    out: &Parts,
+    version: &str,
+    changed: &BTreeSet<eoc_model::ObjectId>,
+    native: bool,
+) -> Result<()> {
+    let tree = parse(out.text(CONTENT)?)?;
+    let root = tree.root_element();
+    let external = out
+        .contains(STYLES)
+        .then(|| crate::odf::styles(out, version))
+        .transpose()?;
+    let styles = external.as_ref().map(|doc| doc.root_element());
+    let reader = Reader::new(root, styles, out)?;
+    let mut display = crate::conversion::sheets::table_styles(root, styles)?;
+    let mut remaining = MAX_EXPANDED_BYTES;
+    let empty = WorksheetGrid::default();
+    for (node, &id) in units(body(root, DocumentApp::Table)?, DocumentApp::Table).zip(model.order())
+    {
+        if !changed.contains(&id) {
+            continue;
+        }
+        let Object::Table(table) = model.object(id)? else {
+            return Err(Error::Unrepresentable);
+        };
+        let view = node
+            .attribute((TABLE, "name"))
+            .and_then(|name| reader.views.get(name))
+            .copied()
+            .unwrap_or_default();
+        let actual = read::load(node, &reader.catalog, view, &mut remaining)?;
+        if !emit::equivalent(node, table.grid().unwrap_or(&empty), &actual)? {
+            return Err(Error::Unrepresentable);
+        }
+        if let Some(spec) = model.sheet(id)
+            && (super::protection(node)? != spec.protection
+                || native
+                    && crate::conversion::sheets::ods_sheet(node, &mut display)?.visibility
+                        != spec.visibility)
+        {
+            return Err(Error::Unrepresentable);
+        }
+    }
+    Ok(())
+}

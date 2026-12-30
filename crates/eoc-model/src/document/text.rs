@@ -292,7 +292,8 @@ impl Transaction<'_> {
         }
         next.push_str(&before[cursor..]);
         let moved = self.0.rebased_pictures(target.object(), before, edits)?;
-        if before == next
+        let text_changed = before != next;
+        if !text_changed
             && moved.is_empty()
             && (splices.is_empty()
                 || (self.model().text_edits(target.object()).is_none()
@@ -368,6 +369,9 @@ impl Transaction<'_> {
         entry.properties = properties;
         entry.revisions = revisions;
         entry.object = Arc::new(object);
+        if text_changed && let EditTarget::Cell(at) = target {
+            self.0.formula_cache.remove(&at);
+        }
         self.1
             .entry(target)
             .or_default()

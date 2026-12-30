@@ -194,7 +194,7 @@ impl Reader<'_> {
                     self.node(EditTarget::Cell(at), parent, Role::Cell { rows, columns })?;
                 cell.value = self
                     .snapshot
-                    .result(at)
+                    .confirmed_result(at)
                     .cloned()
                     .map(CellValue::Calculated)
                     .or_else(|| model.formula_cache(at).cloned().map(CellValue::Cached));

@@ -1,0 +1,146 @@
+use std::collections::BTreeMap;
+use std::ops::Range;
+
+use eoc_model::GridTracks;
+use eoc_render::{MAX_EMU, RenderError};
+
+use super::Result;
+
+#[derive(Clone, Copy)]
+struct Run {
+    first: u32,
+    end: u32,
+    ordinal: u32,
+    offset: u64,
+    end_emu: u64,
+    size: u64,
+}
+
+pub(super) struct Axis {
+    runs: Vec<Run>,
+    count: u32,
+    pub(super) extent: u64,
+}
+
+impl Axis {
+    pub(super) fn new(length: u32, tracks: &GridTracks, default_size: u64) -> Result<Self> {
+        if default_size == 0 || default_size > MAX_EMU {
+            return Err(RenderError::InvalidGrid);
+        }
+        let mut edges = BTreeMap::<u32, i64>::from([(0, 0), (length, 0)]);
+        for (range, _) in tracks.sizes() {
+            edges.entry(range.start).or_default();
+            edges.entry(range.end).or_default();
+        }
+        for range in tracks.hidden().chain(
+            tracks
+                .groups()
+                .filter_map(|(s, collapsed)| collapsed.then_some(s)),
+        ) {
+            *edges.entry(range.start).or_default() += 1;
+            *edges.entry(range.end).or_default() -= 1;
+        }
+        let mut runs = Vec::new();
+        runs.try_reserve(edges.len())
+            .map_err(|_| RenderError::ResourceLimit)?;
+        let mut first = 0;
+        let mut hidden = 0;
+        let mut count = 0;
+        let mut offset = 0_u64;
+        for (end, delta) in edges {
+            if hidden == 0 && end > first {
+                let size = tracks.size(first).unwrap_or(default_size);
+                let end_emu = u64::from(end - first)
+                    .checked_mul(size)
+                    .and_then(|v| offset.checked_add(v))
+                    .filter(|&v| v <= MAX_EMU)
+                    .ok_or(RenderError::InvalidGeometry)?;
+                runs.push(Run {
+                    first,
+                    end,
+                    ordinal: count,
+                    offset,
+                    end_emu,
+                    size,
+                });
+                count += end - first;
+                offset = end_emu;
+            }
+            first = end;
+            hidden += delta;
+        }
+        Ok(Self {
+            runs,
+            count,
+            extent: offset,
+        })
+    }
+
+    pub(super) fn edge(&self, index: u32) -> u64 {
+        let i = self.runs.partition_point(|run| run.end <= index);
+        self.runs.get(i).map_or(self.extent, |run| {
+            run.offset + u64::from(index.saturating_sub(run.first)) * run.size
+        })
+    }
+
+    fn ordinal(&self, coordinate: f64) -> u32 {
+        let i = self
+            .runs
+            .partition_point(|run| run.end_emu as f64 <= coordinate);
+        self.runs.get(i).map_or(self.count, |run| {
+            run.ordinal + ((coordinate as u64 - run.offset) / run.size) as u32
+        })
+    }
+
+    // Ordinals skip whole hidden ranges, including when prefetching in reverse.
+    pub(super) fn index(&self, ordinal: u32) -> u32 {
+        let i = self.runs.partition_point(|run| run.ordinal <= ordinal);
+        let run = self.runs[i - 1];
+        run.first + (ordinal - run.ordinal)
+    }
+
+    pub(super) fn hit(&self, coordinate: f64) -> Option<u32> {
+        if !(0.0..self.extent as f64).contains(&coordinate) {
+            return None;
+        }
+        Some(self.index(self.ordinal(coordinate)))
+    }
+
+    pub(super) fn window(&self, interval: Range<f64>, domain: Range<u32>) -> Window {
+        let at = |index| {
+            let i = self.runs.partition_point(|run| run.end <= index);
+            self.runs.get(i).map_or(self.count, |run| {
+                run.ordinal + index.saturating_sub(run.first)
+            })
+        };
+        let domain = at(domain.start)..at(domain.end);
+        let first = self.ordinal(interval.start).clamp(domain.start, domain.end);
+        let end = self
+            .ordinal(interval.end.next_down())
+            .saturating_add(1)
+            .clamp(first, domain.end);
+        Window {
+            visible: first..end,
+            domain,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Window {
+    pub(super) visible: Range<u32>,
+    domain: Range<u32>,
+}
+
+impl Window {
+    pub(super) fn expand(&self, count: u32) -> Range<u32> {
+        if self.visible.is_empty() {
+            return self.visible.clone();
+        }
+        self.visible
+            .start
+            .saturating_sub(count)
+            .max(self.domain.start)
+            ..self.visible.end.saturating_add(count).min(self.domain.end)
+    }
+}

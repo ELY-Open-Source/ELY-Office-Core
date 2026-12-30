@@ -19,7 +19,7 @@ pub struct CellRange {
 }
 
 impl CellRange {
-    pub(crate) fn fits(self, table: &Table) -> bool {
+    pub fn fits(self, table: &Table) -> bool {
         self.row_count > 0
             && self.column_count > 0
             && self

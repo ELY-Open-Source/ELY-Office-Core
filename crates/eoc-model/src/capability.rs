@@ -28,6 +28,7 @@ impl ChangeSet {
         !self.inserted.is_empty()
             || !self.removed.is_empty()
             || !self.reordered.is_empty()
+            || self.workbook
             || !self.slides.is_empty()
             || !self.styles.is_empty()
             || self.theme
@@ -59,6 +60,7 @@ impl ChangeSet {
                             };
                             a.rows() != b.rows()
                                 || a.columns() != b.columns()
+                                || a.grid() != b.grid()
                                 || a.document_layout() != b.document_layout()
                                 || self.table_cells(*id).any(|at| {
                                     layout(a.cell(at.row, at.column))
@@ -102,7 +104,7 @@ impl ChangeSet {
         if let (Object::Table(a), Object::Table(b)) = (
             before.objects[&id].object.as_ref(),
             after.objects[&id].object.as_ref(),
-        ) && a.document_layout() != b.document_layout()
+        ) && (a.document_layout() != b.document_layout() || a.grid() != b.grid())
         {
             return false;
         }
@@ -147,6 +149,7 @@ impl Model {
     }
 
     pub(super) fn check_copy(&self, id: ObjectId) -> Result<(), ModelError> {
+        self.check_sheet_copy(id)?;
         if let Some(issue) = self.object_restriction(id)? {
             return Err(issue.error());
         }
@@ -158,6 +161,11 @@ impl Model {
             crate::EditTarget::Object(id) => self.check_copy(id),
             crate::EditTarget::Cell(cell) => {
                 target.check(self)?;
+                self.check_locked_cell(cell)?;
+                if matches!(self.object(cell.table)?,Object::Table(t) if !t.is_anchor(cell.row,cell.column))
+                {
+                    return Err(ModelError::InvalidCell(cell));
+                }
                 let changes = ChangeSet::calculation(self, BTreeSet::from([cell]));
                 match self.restriction(self, &changes, false) {
                     Some(issue) => Err(issue.error()),
@@ -168,6 +176,9 @@ impl Model {
     }
 
     pub fn capability(&self, id: ObjectId) -> Result<Capability, ModelError> {
+        if self.workbook.locked.contains_key(&id) {
+            return Ok(Capability::ReadOnly);
+        }
         Ok(self
             .object_restriction(id)?
             .map_or(Capability::Editable, |d| d.level))
@@ -178,10 +189,18 @@ impl Model {
         {
             return Err(ModelError::InvalidCell(cell));
         }
+        let access = if self.check_locked_cell(cell).is_err() {
+            Capability::ReadOnly
+        } else if matches!(self.object(cell.table)?,Object::Table(t) if !t.is_anchor(cell.row,cell.column))
+        {
+            Capability::Preserve
+        } else {
+            Capability::Editable
+        };
         let changes = ChangeSet::calculation(self, BTreeSet::from([cell]));
         Ok(self
             .restriction(self, &changes, false)
-            .map_or(Capability::Editable, |d| d.level))
+            .map_or(access, |d| access.max(d.level)))
     }
 
     fn restriction(
@@ -273,6 +292,9 @@ impl Model {
     }
 
     pub(crate) fn check_calculation(&self, changes: &ChangeSet) -> Result<(), ModelError> {
+        for &cell in &changes.cells {
+            self.check_locked_cell(cell)?;
+        }
         if let Some(issue) = self.restriction(self, changes, true) {
             return Err(issue.error());
         }
@@ -284,6 +306,7 @@ impl Model {
         after: &Model,
         changes: &ChangeSet,
     ) -> Result<(), ModelError> {
+        self.check_sheet_changes(after, changes)?;
         let before = self.restriction(after, changes, false);
         let next = if std::ptr::eq(self, after) {
             None
@@ -295,7 +318,7 @@ impl Model {
         }
         // Comment overlays must respect the target's protection without invalidating calculations.
         for model in [self, after] {
-            if !model.issues.is_empty() {
+            if !model.issues.is_empty() || model.workbook != Default::default() {
                 for key in &changes.comments {
                     if let Some(comment) = model.comments.by_id.get(key) {
                         comment.target.check_permission(model)?;

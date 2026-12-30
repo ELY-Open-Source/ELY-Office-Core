@@ -278,35 +278,61 @@ fn confirmed_conversion_uses_the_calculated_snapshot_not_the_original_formula_ca
             row: 0,
             column: 0,
         };
-        let current = doc.publish_calculation(
-            doc.begin_calculation(initial.version())?,
-            [(cell, CalculatedValue::Number(3.0))],
-        )?;
+        let mut round = doc.begin_calculation(initial.version())?;
+        if matches!(format, Xlsx(_)) {
+            round.set_recalculate_on_load(true);
+        }
+        let current = doc.publish_calculation(round, [(cell, CalculatedValue::Number(3.0))])?;
         let target = match format {
             Xlsx(_) => Ods(OdfVersion::V1_4),
             Ods(_) => Xlsx(Strict),
             _ => unreachable!(),
         };
         let plan = session.plan_conversion(&current, target)?;
-        assert_eq!(plan.encode(), Err(Error::ConfirmationRequired));
-        assert!(
-            plan.differences()
-                .iter()
-                .any(|diff| diff.effect == eoc::ConversionEffect::LoseEditability)
-        );
+        let mut expected = vec![eoc::ConversionDifference {
+            subject: eoc::ConversionSubject::Format,
+            effect: eoc::ConversionEffect::Rewrite,
+        }];
+        if matches!(format, Xlsx(_)) {
+            expected.push(eoc::ConversionDifference {
+                subject: eoc::ConversionSubject::Recalculation,
+                effect: eoc::ConversionEffect::Discard,
+            });
+            assert_eq!(plan.encode(), Err(Error::ConfirmationRequired));
+        }
+        assert_eq!(plan.differences(), expected);
+        assert_eq!(plan.requires_confirmation(), matches!(format, Xlsx(_)));
         let later = doc.publish_calculation(
             doc.begin_calculation(current.version())?,
             [(cell, CalculatedValue::Number(7.0))],
         )?;
         assert_eq!(plan.snapshot().version(), current.version());
-        let output = plan.encode_confirmed()?;
+        let output = if plan.requires_confirmation() {
+            plan.encode_confirmed()?
+        } else {
+            plan.encode()?
+        };
         let (package, reopened) = Package::open(&output)?;
         assert_eq!(package.input(), Input::Document(target));
         let result = reopened.snapshot()?;
         let Object::Table(table) = result.model().object(result.model().order()[0])? else {
             return Err(Error::InvalidPackage);
         };
+        assert_eq!(table.formula(0, 0), Some("=1+2"));
         assert_eq!(table.cell(0, 0).unwrap().text, "3");
+        let at = CellAddress {
+            table: result.model().order()[0],
+            ..cell
+        };
+        assert_eq!(
+            result.model().formula_cache(at),
+            Some(&CalculatedValue::Number(3.0))
+        );
+        assert_eq!(
+            initial.model().formula_cache(cell),
+            Some(&CalculatedValue::Number(2.0))
+        );
+        assert_eq!(later.result(cell), Some(&CalculatedValue::Number(7.0)));
         assert_eq!(doc.snapshot()?.version(), later.version());
         assert!(doc.needs_write(&later)?);
     }

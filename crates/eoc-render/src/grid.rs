@@ -1,4 +1,5 @@
 use eoc_model::Table;
+use std::ops::Range;
 
 use crate::{MAX_EMU, Point, Rect, RenderError};
 
@@ -6,6 +7,12 @@ use crate::{MAX_EMU, Point, Rect, RenderError};
 pub struct Grid {
     rows: Vec<u64>,
     columns: Vec<u64>,
+    merges: MergeIndex,
+}
+
+/// Row-major merged rectangles shared by dense grids and sparse worksheet views.
+#[derive(Debug)]
+pub struct MergeIndex {
     merges: Vec<Merge>,
 }
 
@@ -56,12 +63,19 @@ impl Grid {
         }
         let rows = edges(row_heights_emu)?;
         let columns = edges(column_widths_emu)?;
+        Ok(Self {
+            rows,
+            columns,
+            merges: MergeIndex::new(table)?,
+        })
+    }
+}
+
+impl MergeIndex {
+    pub fn new(table: &Table) -> Result<Self, RenderError> {
         let mut merges = Vec::new();
         let mut max_row_end = 0;
-        for (anchor, cell) in table.cells() {
-            if cell.row_span == 1 && cell.column_span == 1 {
-                continue;
-            }
+        for (anchor, cell) in table.merged_cells() {
             let row_end = anchor.0 + cell.row_span;
             max_row_end = max_row_end.max(row_end);
             merges
@@ -74,11 +88,7 @@ impl Grid {
                 max_row_end,
             });
         }
-        Ok(Self {
-            rows,
-            columns,
-            merges,
-        })
+        Ok(Self { merges })
     }
 
     fn merged(&self, row: u32, column: u32) -> Option<&Merge> {
@@ -91,24 +101,35 @@ impl Grid {
             .find(|m| row < m.row_end && (m.anchor.1..m.column_end).contains(&column))
     }
 
+    pub fn anchor(&self, row: u32, column: u32) -> (u32, u32) {
+        self.merged(row, column).map_or((row, column), |m| m.anchor)
+    }
+
+    pub fn region(&self, row: u32, column: u32) -> Option<(Range<u32>, Range<u32>)> {
+        let m = self.merged(row, column)?;
+        Some((m.anchor.0..m.row_end, m.anchor.1..m.column_end))
+    }
+}
+
+impl Grid {
     pub fn hit(&self, point: Point) -> Option<(u32, u32)> {
         let row = locate(&self.rows, point.y)?;
         let column = locate(&self.columns, point.x)?;
-        Some(self.merged(row, column).map_or((row, column), |m| m.anchor))
+        Some(self.merges.anchor(row, column))
     }
 
     pub fn bounds(&self, row: u32, column: u32) -> Result<Option<Rect>, RenderError> {
         if row as usize >= self.rows.len() - 1 || column as usize >= self.columns.len() - 1 {
             return Err(RenderError::InvalidGrid);
         }
-        let ((top, left), bottom, right) = match self.merged(row, column) {
-            Some(m) => (m.anchor, m.row_end, m.column_end),
-            None => ((row, column), row + 1, column + 1),
-        };
-        let top = self.rows[top as usize];
-        let bottom = self.rows[bottom as usize];
-        let left = self.columns[left as usize];
-        let right = self.columns[right as usize];
+        let (rows, columns) = self
+            .merges
+            .region(row, column)
+            .unwrap_or((row..row + 1, column..column + 1));
+        let top = self.rows[rows.start as usize];
+        let bottom = self.rows[rows.end as usize];
+        let left = self.columns[columns.start as usize];
+        let right = self.columns[columns.end as usize];
         Ok((top < bottom && left < right).then_some(Rect {
             left: left as f64,
             top: top as f64,

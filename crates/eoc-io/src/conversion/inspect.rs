@@ -211,7 +211,7 @@ fn workbook(
         ("", "workbook") => part.container(node, |a| {
             a.namespace().is_none() && a.name() == "conformance"
         }),
-        ("workbook", "sheets" | "bookViews") => part.plain(node),
+        ("workbook", "sheets" | "bookViews" | "definedNames") => part.plain(node),
         ("bookViews", "workbookView") => part.container(node, |a| {
             a.namespace().is_none()
                 && matches!(a.name(), "activeTab" | "firstSheet")
@@ -221,6 +221,13 @@ fn workbook(
             a.namespace().is_none() && matches!(a.name(), "name" | "sheetId" | "state")
                 || a.namespace() == Some(class.rel()) && a.name() == "id"
         }),
+        ("definedNames", "definedName")
+            if node.children().all(|n| n.is_text()) && xml::selected(node) =>
+        {
+            part.attributes(node, |a| {
+                a.namespace().is_none() && matches!(a.name(), "name" | "localSheetId")
+            })
+        }
         (_, "definedName") => part.lost(node, LoseEditability),
         _ => part.lost(node, Discard),
     }
@@ -247,7 +254,7 @@ fn worksheet(
         }),
         ("row", "c") => {
             if let Some(kind) = node.attribute_node("t")
-                && matches!(kind.value(), "n" | "d" | "e" | "b")
+                && matches!(kind.value(), "d" | "e" | "b")
                 && !xml::children(node).any(|child| child.has_tag_name((class.sheet(), "v")))
             {
                 part.change(kind.range(), kind.name(), Flatten)?;
@@ -272,10 +279,27 @@ fn worksheet(
                             .map_err(|_| Error::InvalidXml)?,
                     );
                 }
-                Some("s" | "str") => {}
+                None | Some("s" | "str" | "n" | "b" | "e") => {}
                 _ => part.lost(node, Flatten)?,
             }
             part.attributes(node, space)
+        }
+        ("c", "f")
+            if xml::selected(node)
+                && sheet::cache::ordinary(xml::parent(node).ok_or(Error::InvalidXml)?)?
+                && node
+                    .text()
+                    .is_some_and(|source| eoc_table::formula::parse(source).is_ok()) =>
+        {
+            part.attributes(node, |a| {
+                a.namespace().is_none() && a.name() == "t" && a.value() == "normal"
+            })
+        }
+        ("worksheet", "mergeCells") => {
+            part.container(node, |a| a.namespace().is_none() && a.name() == "count")
+        }
+        ("mergeCells", "mergeCell") => {
+            part.container(node, |a| a.namespace().is_none() && a.name() == "ref")
         }
         (_, "f" | "formula" | "formula1" | "formula2") => part.lost(node, LoseEditability),
         (_, "mergeCell" | "hyperlink") => part.lost(node, Flatten),
@@ -659,7 +683,7 @@ fn manifest(part: &mut Markup<'_, '_>, node: Node<'_, '_>) -> Result<()> {
     }
 }
 
-fn odf_cell(part: &mut Markup<'_, '_>, cell: Node<'_, '_>) -> Result<()> {
+fn odf_cell(part: &mut Markup<'_, '_>, cell: Node<'_, '_>, merged: bool) -> Result<()> {
     let kind = cell.attribute((OFFICE, "value-type"));
     let key = match kind {
         Some("string") | None => "string-value",
@@ -670,9 +694,17 @@ fn odf_cell(part: &mut Markup<'_, '_>, cell: Node<'_, '_>) -> Result<()> {
         Some("error") => "error",
         _ => "",
     };
+    let formula = cell.has_attribute((TABLE, "formula"))
+        && odf::sheet::cache::eligible(cell, merged)?
+        && odf::sheet::typed_formula(cell).is_some();
     part.container(cell, |a| match (a.namespace(), a.name()) {
         (Some(TABLE), "number-columns-repeated") => true,
-        (Some(OFFICE), "value-type") => a.value() == "string",
+        (Some(TABLE), "number-rows-spanned" | "number-columns-spanned") => merged,
+        (Some(TABLE), "formula") => formula,
+        (Some(OFFICE), "value-type") => {
+            matches!(a.value(), "string" | "float" | "boolean" | "error" | "void")
+                && (!cell.has_attribute((TABLE, "formula")) || formula)
+        }
         (Some(OFFICE), name) => name == key,
         _ => false,
     })?;
@@ -732,7 +764,12 @@ fn used_table_styles<'a>(doc: &'a roxmltree::Document<'_>) -> BTreeSet<&'a str> 
     used
 }
 
-fn odf_table(part: &mut Markup<'_, '_>, node: Node<'_, '_>, used: &BTreeSet<&str>) -> Result<()> {
+fn odf_table(
+    part: &mut Markup<'_, '_>,
+    node: Node<'_, '_>,
+    used: &BTreeSet<&str>,
+    merged: bool,
+) -> Result<()> {
     let tag = node.tag_name();
     match (tag.namespace(), parent(node), tag.name()) {
         (Some(OFFICE), "document-content", "automatic-styles") => part.plain(node),
@@ -760,7 +797,10 @@ fn odf_table(part: &mut Markup<'_, '_>, node: Node<'_, '_>, used: &BTreeSet<&str
         (Some(TABLE), "table", "table-row") => part.container(node, |a| {
             a.namespace() == Some(TABLE) && a.name() == "number-rows-repeated"
         }),
-        (Some(TABLE), "table-row", "table-cell") => odf_cell(part, node),
+        (Some(TABLE), "table-row", "table-cell") => odf_cell(part, node, merged),
+        (Some(TABLE), "table-row", "covered-table-cell") if merged => part.container(node, |a| {
+            a.namespace() == Some(TABLE) && a.name() == "number-columns-repeated"
+        }),
         (Some(TABLE), _, "covered-table-cell") => part.lost(node, Flatten),
         (Some(TABLE), _, "named-range" | "named-expression") => part.lost(node, LoseEditability),
         _ => part.lost(node, Discard),
@@ -849,6 +889,7 @@ fn opendocument(
                 } else {
                     BTreeSet::new()
                 };
+                let mut merged = false;
                 report.scan_tree(path, &doc, |part, node| {
                     let tag = node.tag_name();
                     match (tag.namespace(), parent(node), tag.name()) {
@@ -862,7 +903,14 @@ fn opendocument(
                         (Some(TEXT), _, _) => odf_text(part, node, app),
                         _ => match app {
                             DocumentApp::Doc => part.lost(node, Discard),
-                            DocumentApp::Table => odf_table(part, node, &used),
+                            DocumentApp::Table => {
+                                if node.has_tag_name((TABLE, "table"))
+                                    && parent(node) == "spreadsheet"
+                                {
+                                    merged = odf::sheet::complete_merges(node)?;
+                                }
+                                odf_table(part, node, &used, merged)
+                            }
                             DocumentApp::Show => odf_slides(part, node, &mut page, &mut frame),
                         },
                     }

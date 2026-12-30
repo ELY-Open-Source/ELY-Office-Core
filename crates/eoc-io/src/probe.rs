@@ -19,6 +19,7 @@ impl Input {
         use FileFormat::{Docx, Odp, Ods, Odt, Pptx, Xlsx};
         match self {
             Self::Import(ImportFormat::Doc) => "doc",
+            Self::Import(ImportFormat::Xls) => "xls",
             Self::Import(ImportFormat::Rtf) => "rtf",
             Self::Import(ImportFormat::Txt) => "txt",
             Self::Document(Docx(_)) => "docx",

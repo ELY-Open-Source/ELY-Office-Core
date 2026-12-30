@@ -96,7 +96,7 @@ pub struct Diagnostic {
 }
 
 impl Diagnostic {
-    fn new(kind: DiagnosticKind, location: Location) -> Self {
+    pub(super) fn new(kind: DiagnosticKind, location: Location) -> Self {
         use Capability::*;
         use DiagnosticAction::*;
         use DiagnosticKind::*;
@@ -160,16 +160,19 @@ impl Model {
         if matches!(value,Some(crate::CalculatedValue::Number(x)) if !x.is_finite()) {
             return Err(ModelError::InvalidNumber(cell));
         }
-        self.record_issue(
-            DiagnosticKind::UnsupportedObject,
-            Location::Cells(range),
-            true,
-        )?;
+        if !matches!(self.object(cell.table)?,Object::Table(t) if t.formula(cell.row,cell.column).is_some())
+        {
+            self.record_issue(
+                DiagnosticKind::UnsupportedObject,
+                Location::Cells(range),
+                true,
+            )?;
+        }
         self.formula_cache.insert(cell, value);
         Ok(())
     }
 
-    fn record_issue(
+    pub(super) fn record_issue(
         &mut self,
         kind: DiagnosticKind,
         location: Location,
@@ -217,7 +220,10 @@ impl Model {
     }
 
     pub fn diagnostics(&self) -> impl Iterator<Item = &Diagnostic> {
-        self.issues.values().flat_map(|rows| rows.iter())
+        self.issues
+            .values()
+            .flat_map(|rows| rows.iter())
+            .chain(self.workbook.locked.values().flatten())
     }
 
     pub(super) fn copy_diagnostics(&mut self, id: ObjectId, copy: ObjectId) {

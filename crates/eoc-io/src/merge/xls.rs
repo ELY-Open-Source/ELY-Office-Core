@@ -1,5 +1,8 @@
 //! MS-XLS 12.2 §§2.1.4, 2.1.7.20 and 2.4.28. All offsets are relative to Workbook.
 mod cells;
+mod formula;
+mod grid;
+mod links;
 mod strings;
 #[cfg(test)]
 mod tests;
@@ -8,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read};
 
 use cfb::CompoundFile;
-use eoc_model::Table;
+use eoc_model::{SheetVisibility, Table};
 
 use crate::{Error, MAX_EXPANDED_BYTES, Result};
 
@@ -109,11 +112,26 @@ impl<'a> Records<'a> {
 }
 
 struct Sheet {
+    name: String,
     kind: u16,
-    selected: bool,
+    visibility: SheetVisibility,
 }
 
-fn workbook(bytes: &[u8]) -> Result<Vec<u8>> {
+#[derive(Default)]
+struct Globals<'a> {
+    sheets: Vec<Sheet>,
+    shared: Option<Vec<String>>,
+    links: links::Links<'a>,
+    formats: Vec<grid::Format>,
+}
+
+#[derive(Debug)]
+pub(crate) struct Workbook {
+    pub sheets: Vec<(String, SheetVisibility, Table)>,
+    pub names: Vec<(Option<usize>, String, String)>,
+}
+
+fn workbook_stream(bytes: &[u8]) -> Result<Vec<u8>> {
     if bytes.len() > MAX_EXPANDED_BYTES {
         return Err(Error::Limit);
     }
@@ -142,13 +160,26 @@ pub(super) fn read(bytes: &[u8], sheet: &str) -> Result<Table> {
     if sheet.is_empty() {
         return Err(Error::InvalidRange);
     }
-    let stream = workbook(bytes)?;
+    parse(bytes, Some(sheet))?
+        .sheets
+        .pop()
+        .map(|(_, _, table)| table)
+        .ok_or(Error::InvalidRange)
+}
+
+pub(crate) fn workbook(bytes: &[u8]) -> Result<Workbook> {
+    parse(bytes, None)
+}
+
+fn parse(bytes: &[u8], selected: Option<&str>) -> Result<Workbook> {
+    let stream = workbook_stream(bytes)?;
     let mut records = Records { rest: &stream };
     records.begin(0x0005)?;
     let mut remaining = MAX_EXPANDED_BYTES;
     let mut directory = BTreeMap::new();
     let mut names = BTreeSet::new();
-    let mut shared = None;
+    let mut globals = Globals::default();
+    let complete = selected.is_none();
     loop {
         match records.read()? {
             (EOF, _) => break,
@@ -156,8 +187,13 @@ pub(super) fn read(bytes: &[u8], sheet: &str) -> Result<Table> {
             (BOUND_SHEET, data) => {
                 let at = dword(data, 0)? as usize;
                 let flags = word(data, 4)?;
-                let state = flags & 3;
-                check(at < stream.len() && state != 3)?;
+                check(at < stream.len())?;
+                let visibility = match flags & 3 {
+                    0 => SheetVisibility::Visible,
+                    1 => SheetVisibility::Hidden,
+                    2 => SheetVisibility::VeryHidden,
+                    _ => return Err(Error::InvalidPackage),
+                };
                 let kind = match flags >> 8 {
                     0 => WORKSHEET,
                     1 => 0x0040,
@@ -166,31 +202,78 @@ pub(super) fn read(bytes: &[u8], sheet: &str) -> Result<Table> {
                     _ => return Err(Error::InvalidPackage),
                 };
                 let name = strings::sheet_name(&data[6..])?;
-                let selected = name == sheet && state == 0 && kind == WORKSHEET;
                 let key = name.to_uppercase();
                 charge(
                     &mut remaining,
-                    size_of::<String>() + size_of::<(usize, Sheet)>() + key.len(),
+                    size_of::<Sheet>()
+                        + size_of::<String>()
+                        + size_of::<(usize, usize)>()
+                        + name.len()
+                        + key.len(),
                 )?;
                 check(names.insert(key))?;
-                check(directory.insert(at, Sheet { kind, selected }).is_none())?;
+                check(directory.insert(at, globals.sheets.len()).is_none())?;
+                globals.sheets.push(Sheet {
+                    name,
+                    kind,
+                    visibility,
+                });
             }
             (SST, data) => {
-                check(shared.is_none())?;
-                shared = Some(strings::shared(data, &mut records, &mut remaining)?);
+                check(globals.shared.is_none())?;
+                globals.shared = Some(strings::shared(data, &mut records, &mut remaining)?);
+            }
+            (0x00e0, data) if complete => {
+                charge(&mut remaining, size_of::<grid::Format>())?;
+                globals.formats.push(grid::Format::parse(data)?);
+            }
+            (0x0012 | 0x0019, data) if complete => protection(data)?,
+            (0x005b, data) if complete => {
+                if word(data, 2)? != 0 {
+                    return Err(Error::ProtectionRequired);
+                }
+            }
+            (kind, data) if complete => {
+                globals
+                    .links
+                    .record(kind, data, &mut records, &mut remaining)?
             }
             _ => {}
         }
     }
     check(!directory.is_empty())?;
     drop(names);
-    let shared = shared.unwrap_or_default();
-    let mut result = None;
-    for (at, item) in directory {
+    if complete && globals.sheets.iter().any(|sheet| sheet.kind != WORKSHEET) {
+        return Err(Error::Unsupported);
+    }
+    if complete {
+        check(
+            globals
+                .sheets
+                .iter()
+                .any(|sheet| sheet.visibility == SheetVisibility::Visible),
+        )?;
+        globals.links.validate(&globals.sheets)?;
+    }
+    let names = globals.links.names(&globals.sheets, &mut remaining)?;
+    let mut tables = Vec::new();
+    // BoundSheet8 order is the tab order. Stream offsets only determine the physical read order.
+    for (at, index) in directory {
+        let item = &globals.sheets[index];
         check(at == stream.len() - records.rest.len())?;
         records.begin(item.kind)?;
+        let wanted = selected.is_none_or(|name| {
+            name == item.name
+                && item.visibility == SheetVisibility::Visible
+                && item.kind == WORKSHEET
+        });
         let mut flags = None;
-        let mut cells = cells::Reader::default();
+        let visible = if wanted && !complete {
+            grid::projection(&records, &mut remaining)?
+        } else {
+            crate::merge::Projection::default()
+        };
+        let mut cells = cells::Reader::new(complete, visible);
         loop {
             match records.read()? {
                 (EOF, _) => break,
@@ -199,22 +282,46 @@ pub(super) fn read(bytes: &[u8], sheet: &str) -> Result<Table> {
                 (WS_BOOL, data) if item.kind == WORKSHEET => {
                     check(flags.is_none() && data.len() == 2)?;
                     let bits = word(data, 0)?;
-                    if item.selected && bits & 0x10 != 0 {
-                        return Err(Error::InvalidRange);
+                    if wanted && bits & 0x10 != 0 {
+                        return Err(if complete {
+                            Error::Unsupported
+                        } else {
+                            Error::InvalidRange
+                        });
                     }
                     flags = Some(bits);
                 }
-                (kind, data) if item.selected => {
-                    cells.record(kind, data, &mut records, &shared, &mut remaining)?;
+                (kind, data) if wanted => {
+                    cells.record(kind, data, &mut records, &globals, &mut remaining)?;
                 }
                 _ => {}
             }
         }
         check(item.kind != WORKSHEET || flags.is_some())?;
-        if item.selected {
-            result = Some(cells.finish()?);
+        if wanted {
+            charge(&mut remaining, size_of::<(usize, Table)>())?;
+            tables.push((
+                index,
+                cells.finish(&mut remaining, flags.ok_or(Error::InvalidPackage)?)?,
+            ));
         }
     }
     check(records.rest.iter().all(|&b| b == 0))?;
-    result.ok_or(Error::InvalidRange)
+    tables.sort_unstable_by_key(|(index, _)| *index);
+    let sheets = tables
+        .into_iter()
+        .map(|(index, table)| {
+            let sheet = &mut globals.sheets[index];
+            (std::mem::take(&mut sheet.name), sheet.visibility, table)
+        })
+        .collect();
+    Ok(Workbook { sheets, names })
+}
+
+fn protection(data: &[u8]) -> Result<()> {
+    check(data.len() == 2 && word(data, 0)? <= 1)?;
+    if data[0] == 1 {
+        return Err(Error::ProtectionRequired);
+    }
+    Ok(())
 }

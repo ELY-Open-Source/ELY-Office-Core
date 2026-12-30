@@ -118,7 +118,31 @@ fn structural_edits_require_sheet_identity_and_unambiguous_anchors() -> Result<(
     for source in [
         base.replace("Sheet2", "Sheet1"),
         base.replace("Sheet2", "sheet1"),
-        base.replace("</o:spreadsheet>", "<t:named-expressions/></o:spreadsheet>"),
+        base.replace(r#" table:name="Sheet2""#, ""),
+    ] {
+        let doc = Document::new(load(&source)?)?;
+        let before = doc.snapshot()?;
+        let id = before.model().order()[1];
+        assert!(before.model().sheet(id).is_none());
+        assert!(matches!(
+            doc.edit(before.version(), |tx| tx.move_to(id, 0)),
+            Err(ModelError::Restricted {
+                level: Capability::Preserve,
+                reason: DiagnosticKind::UnsupportedObject,
+                object: None
+            })
+        ));
+        assert_eq!(doc.snapshot()?.version(), before.version());
+        let xml = parse(&source)?;
+        let root = xml.root_element();
+        let tabs: Vec<_> = units(root, DocumentApp::Table).collect();
+        assert_eq!(
+            structure::verify(root, &Parts::default(), &tabs, &Default::default()),
+            Err(Error::Unrepresentable)
+        );
+    }
+    for source in [
+        base.replace("</o:spreadsheet>", "<t:database-ranges/></o:spreadsheet>"),
         base.replace(
             "</table:table><table:table ",
             "</table:table><!--1--><table:table ",
@@ -144,6 +168,25 @@ fn structural_edits_require_sheet_identity_and_unambiguous_anchors() -> Result<(
             Err(Error::Unrepresentable)
         );
     }
+    let names = "<t:named-expressions/>";
+    let source = base.replace("</o:spreadsheet>", &format!("{names}</o:spreadsheet>"));
+    let doc = Document::new(load(&source)?)?;
+    let before = doc.snapshot()?;
+    let moved = doc.edit(before.version(), |tx| {
+        tx.move_to(before.model().order()[0], 1)
+    })?;
+    let mut edits = Edits::default();
+    write(
+        parse(&source)?.root_element(),
+        before.model(),
+        moved.model(),
+        &mut edits,
+        &Parts::default(),
+    )?;
+    let result = edits.apply(&source)?;
+    let reopened = load(&result)?;
+    assert_eq!(reopened.sheet(reopened.order()[0]).unwrap().name, "Sheet2");
+    assert_eq!(result.matches(names).count(), 1);
     Ok(())
 }
 
@@ -232,6 +275,7 @@ fn repeated_strings_in_grouped_rows_and_other_sheets_keep_their_values() -> Resu
     ));
     let model = load(&source)?;
     assert_eq!(model.order().len(), 2);
+    assert!(model.sheet(model.order()[1]).is_none());
     assert_eq!(sheet(&model, 1)?.cells().count(), 12);
     assert_eq!(sheet(&model, 1)?.cell(2, 2).unwrap().text, OLD);
     let value = format!(" {NEW}\t<&>\n ");
@@ -241,6 +285,8 @@ fn repeated_strings_in_grouped_rows_and_other_sheets_keep_their_values() -> Resu
         Ok(())
     })?;
     assert!(result.contains(blank()));
+    assert!(result.contains(r#"<t:table><t:table-column t:number-columns-repeated="4"/>"#));
+    assert_eq!(result.matches("table:name=").count(), 1);
     assert!(result.contains(r#"x:style-name="a""#));
     assert!(result.contains("&#9;&lt;&amp;&gt;&#10;"));
     assert_eq!(sheet(&load(&result)?, 1)?.cells().count(), 11);
@@ -270,7 +316,7 @@ fn self_closing_targets_and_nested_tables_do_not_shift_sheet_coordinates() -> Re
 }
 
 #[test]
-fn formulas_matrix_covered_cells_and_complex_content_block_overwrite() -> Result<()> {
+fn ordinary_formula_edits_leave_matrix_covered_cells_and_complex_content_protected() -> Result<()> {
     let source = book(&format!(
         r#"<t:table t:name="Sheet1" xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2">
         <t:table-column t:number-columns-repeated="8"/><t:table-row>
@@ -285,7 +331,13 @@ fn formulas_matrix_covered_cells_and_complex_content_block_overwrite() -> Result
     let node = units(tree.root_element(), DocumentApp::Table)
         .next()
         .ok_or(Error::InvalidPackage)?;
-    for col in 0..8 {
+    assert_eq!(old.formula(0, 5), Some("=1"));
+    let actual = edit(&source, 0, |t| put(t, 0, 5, NEW))?;
+    let changed = load(&actual)?;
+    assert_eq!(sheet(&changed, 0)?.value(0, 5), CellValue::Text(NEW.into()));
+    assert_eq!(actual.matches(r#"t:formula="of:=1""#).count(), 1);
+    assert!(actual.contains(r#"t:number-matrix-columns-spanned="2""#));
+    for col in [0, 1, 2, 3, 4, 6, 7] {
         let mut new = old.clone();
         put(&mut new, 0, col, NEW)?;
         let mut available = MAX_EXPANDED_BYTES;
@@ -319,8 +371,17 @@ fn repeated_protected_blanks_remain_sparse_and_leave_an_editable_column() -> Res
     let model = load(&source)?;
     let id = model.order()[0];
     assert_eq!(sheet(&model, 0)?.cells().count(), 0);
-    assert_eq!(model.diagnostics().count(), 1);
-    let issue = model.diagnostics().next().ok_or(Error::InvalidPackage)?;
+    assert_eq!(model.diagnostics().count(), 2);
+    assert!(
+        model
+            .diagnostics()
+            .any(|d| d.kind == DiagnosticKind::UnsupportedObject
+                && matches!(&d.location, Location::Source { object: None, .. }))
+    );
+    let issue = model
+        .diagnostics()
+        .find(|d| d.kind == DiagnosticKind::ProtectedRegion)
+        .ok_or(Error::InvalidPackage)?;
     assert_eq!(issue.kind, DiagnosticKind::ProtectedRegion);
     assert_eq!(
         issue.location,
@@ -336,6 +397,7 @@ fn repeated_protected_blanks_remain_sparse_and_leave_an_editable_column() -> Res
     ));
     let reopened = edit(&source, 0, |t| put(t, ROWS - 1, COLUMNS - 1, OLD))?;
     assert!(reopened.len() < 3000);
+    assert!(!reopened.contains(":name="));
     assert!(reopened.contains(r#"t:protected="1""#));
     Ok(())
 }
@@ -413,6 +475,7 @@ fn repeated_formula_references_and_spans_do_not_expand_blank_inputs() -> Result<
         }))
     ));
     let result = edit(&source, 0, |t| put(t, 2, 7, OLD))?;
+    assert!(!result.contains(":name="));
     assert!(result.contains(r#"t:formula="q:=SUM([.D2:.E3])+[.$G$4]""#));
     Ok(())
 }

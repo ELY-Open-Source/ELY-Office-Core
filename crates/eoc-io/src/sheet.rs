@@ -3,12 +3,18 @@ pub(crate) mod chart;
 mod constraints;
 pub(crate) mod convert;
 pub(crate) mod formula;
+pub(crate) use metadata::record as record_sheet;
+pub(crate) mod links;
+mod metadata;
 pub(crate) mod order;
 mod strings;
+pub(crate) mod styles;
 #[cfg(test)]
 mod tests;
+mod tracks;
+mod typed;
 mod update;
-mod workbook;
+pub(crate) mod workbook;
 
 use std::cell::OnceCell;
 use std::collections::BTreeSet;
@@ -27,6 +33,14 @@ pub(crate) const ROWS: u32 = 1_048_576;
 pub(crate) const COLUMNS: u32 = 16_384;
 pub(crate) const WORKSHEET: &str =
     "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml";
+
+pub(crate) fn column_emu(width: f64) -> Result<u64> {
+    if !width.is_finite() || width <= 0.0 || width > 256.0 {
+        return Err(Error::InvalidXml);
+    }
+    let pixels = ((width * 256.0 + 18.0) * 7.0 / 256.0).floor() as u64;
+    Ok(pixels * eoc_model::EMU_PER_LOGICAL_PX as u64)
+}
 
 pub(crate) fn blank(b: &mut Builder) -> Result<()> {
     let main = "xl/workbook.xml";
@@ -190,14 +204,27 @@ fn cells<'a, 'i>(
 }
 
 pub(crate) fn merge_table(book: &Opc<'_>, index: usize) -> Result<Table> {
-    let (_, paths) = worksheets(book)?;
+    let (workbook, paths) = worksheets(book)?;
     let ns = book.class.sheet();
     let path = paths.get(index).ok_or(Error::InvalidRange)?;
     let doc = xml::parse(book.xml(path)?)?;
     let sheet = root(&doc, ns, "worksheet")?;
-    if child(sheet, "mergeCells")?.is_some_and(|node| children(node, "mergeCell").next().is_some())
-    {
-        return Err(Error::Unrepresentable);
+    let visible = crate::merge::Projection::new(&tracks::geometry(sheet)?);
+    if let Some(list) = child(sheet, "mergeCells")? {
+        for node in children(list, "mergeCell") {
+            let (rows, columns) = area(node.attribute("ref").ok_or(Error::InvalidXml)?)?;
+            if visible.intersects(rows, columns) {
+                return Err(Error::Unrepresentable);
+            }
+        }
+    }
+    let mut pending = false;
+    if let Some(calc) = child(workbook.root_element(), "calcPr")? {
+        pending = constraints::flag(calc, "fullCalcOnLoad")? == Some(true)
+            || constraints::flag(calc, "calcCompleted")? == Some(false);
+    }
+    if let Some(calc) = child(sheet, "sheetCalcPr")? {
+        pending |= constraints::flag(calc, "fullCalcOnLoad")? == Some(true);
     }
     let strings = book
         .single_related(book.main, "sharedStrings")?
@@ -209,7 +236,7 @@ pub(crate) fn merge_table(book: &Opc<'_>, index: usize) -> Result<Table> {
         sheet,
         |index, limit| shared_value(&mut entries, index, limit),
         &mut remaining,
-        true,
+        Some((&visible, pending)),
     )
 }
 
@@ -217,23 +244,44 @@ fn read_table(
     sheet: Node<'_, '_>,
     mut shared: impl FnMut(usize, usize) -> Result<String>,
     remaining: &mut usize,
-    merge: bool,
+    merge: Option<(&crate::merge::Projection, bool)>,
 ) -> Result<Table> {
     let data = child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
     let mut table = Table::new(ROWS, COLUMNS)?;
     for row in rows(data) {
         let (r, row) = row?;
+        let target = match merge {
+            Some((visible, _)) => visible.rows.index(r),
+            None => Some(r),
+        };
         for cell in cells(row, r) {
             let (c, node) = cell?;
+            let Some(r) = target else { continue };
+            let c = if let Some((visible, _)) = merge {
+                let Some(index) = visible.columns.index(c) else {
+                    continue;
+                };
+                index
+            } else {
+                c
+            };
             *remaining = remaining
                 .checked_sub(size_of::<Cell>())
                 .ok_or(Error::Limit)?;
             let mut text = cell_text(node, &mut shared, *remaining)?;
-            if merge {
+            if let Some((_, pending)) = merge {
                 let kind = node.attribute("t").unwrap_or("n");
-                if kind == "e"
-                    || (child(node, "f")?.is_some()
-                        && (child(node, "v")?.is_none() || (kind != "str" && text.is_empty())))
+                if kind == "e" {
+                    return Err(Error::Unrepresentable);
+                }
+                if let Some(f) = child(node, "f")?
+                    && (pending
+                        || constraints::flag(f, "ca")? == Some(true)
+                        || child(node, "v")?.is_none()
+                        || !matches!(kind, "n" | "b" | "str" | "d")
+                        || (kind != "str" && text.is_empty())
+                        || (f.text().is_none_or(|s| s.trim().is_empty())
+                            && f.attribute("t") != Some("shared")))
                 {
                     return Err(Error::Unrepresentable);
                 }
@@ -244,13 +292,19 @@ fn read_table(
                 }
             }
             *remaining = remaining.checked_sub(text.len()).ok_or(Error::Limit)?;
-            table.set(
+            let value = if merge.is_some() {
+                eoc_model::CellValue::Text(text.clone())
+            } else {
+                typed::read(node, &text)?
+            };
+            table.set_typed(
                 r,
                 c,
                 Cell {
                     text,
                     ..Cell::default()
                 },
+                value,
             )?;
         }
     }
@@ -288,6 +342,17 @@ pub(crate) fn read_range(
     }
     let ns = book.class.sheet();
     let mut targets = None;
+    let root_node = workbook.root_element();
+    let tabs = children(
+        child(root_node, "sheets")?.ok_or(Error::InvalidXml)?,
+        "sheet",
+    )
+    .collect::<Vec<_>>();
+    let start = range.start;
+    if start == 0 {
+        links::read(book, model)?;
+    }
+    let mut loaded = Vec::new();
     let styles = book.styles()?;
     let formats = constraints::formats(styles.as_ref().map(Document::root_element))?;
     let strings = OnceCell::new();
@@ -296,7 +361,7 @@ pub(crate) fn read_range(
         let doc = xml::parse(book.xml(path)?)?;
         let sheet = root(&doc, ns, "worksheet")?;
         let mut available = *remaining;
-        let table = read_table(
+        let mut table = read_table(
             sheet,
             |index, available| {
                 if strings.get().is_none() {
@@ -309,10 +374,21 @@ pub(crate) fn read_range(
                 shared_value(&mut entries, index, available)
             },
             &mut available,
-            false,
+            None,
         )?;
         load_graphics(book, path, sheet)?;
+        tracks::read(sheet, &mut table, &formats)?;
+        typed::merges(sheet, &mut table)?;
         let id = model.insert(Object::Table(table))?;
+        loaded.push(id);
+        metadata::record(
+            model,
+            id,
+            book.main,
+            tabs[index],
+            crate::conversion::sheets::xlsx_sheet(tabs[index]),
+            tracks::protection(sheet)?,
+        )?;
         constraints::report(model, id, &mut available, path, sheet, &entries, &formats)?;
         if let Some(links) = child(sheet, "hyperlinks")? {
             let names = match &targets {
@@ -323,7 +399,19 @@ pub(crate) fn read_range(
         }
         *remaining = available;
     }
+    metadata::defined_names(root_node, model, start, &loaded, paths.len())?;
     Ok(paths.len())
+}
+
+pub(crate) fn metadata_changed(before: &Model, after: &Model) -> bool {
+    after.order().iter().any(|&id| {
+        let title = |model: &Model| {
+            model
+                .sheet(id)
+                .map(|tab| (tab.name.clone(), tab.visibility))
+        };
+        title(before) != title(after)
+    })
 }
 
 pub(crate) fn write(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Parts) -> Result<()> {
@@ -350,7 +438,7 @@ pub(crate) fn write_sheets(
         .transpose()?;
     let shared = shared_strings(strings.as_ref(), ns)?;
     let mut counts_changed = false;
-    let structural = original != current;
+    let structural = original != current || metadata_changed(before, after);
     let destinations = if structural {
         workbook::rewrite(
             book,
@@ -366,11 +454,9 @@ pub(crate) fn write_sheets(
     };
     let mut remaining = MAX_EXPANDED_BYTES;
     let mut bytes_left = MAX_EXPANDED_BYTES;
+    metadata::write_names(before, after, out, book.main)?;
     for ((index, path), &id) in destinations.iter().zip(current) {
-        let source_id = original[*index];
-        let (Object::Table(old), Object::Table(new)) =
-            (before.object(source_id)?, after.object(id)?)
-        else {
+        let Object::Table(new) = after.object(id)? else {
             return Err(Error::Unrepresentable);
         };
         if after.object_style(id)?.is_some() {
@@ -382,7 +468,32 @@ pub(crate) fn write_sheets(
                 .and_then(|v| v.checked_sub(cell.text.len()))
                 .ok_or(Error::Limit)?;
         }
-        if old != new || source_id != id {
+        let protection = after.sheet(id).map(|s| s.protection).unwrap_or_default();
+        let xml = if *index == usize::MAX {
+            let empty = Table::new(ROWS, COLUMNS)?;
+            let base = format!(r#"<worksheet xmlns="{ns}"><sheetData/></worksheet>"#);
+            let (xml, changed) = update::table(&base, ns, &empty, new, &shared)?;
+            counts_changed |= changed;
+            tracks::write(&empty, new, Default::default(), protection, ns, &xml)?
+        } else {
+            let source_id = *original.get(*index).ok_or(Error::InvalidPackage)?;
+            let Object::Table(old) = before.object(source_id)? else {
+                return Err(Error::Unrepresentable);
+            };
+            let old_protection = before
+                .sheet(source_id)
+                .map(|s| s.protection)
+                .unwrap_or_default();
+            let clear = source_id != id
+                || (before
+                    .sheet(source_id)
+                    .is_some_and(|s| s.visibility == eoc_model::SheetVisibility::Visible)
+                    && after
+                        .sheet(id)
+                        .is_some_and(|s| s.visibility != eoc_model::SheetVisibility::Visible));
+            if old == new && !clear && old_protection == protection {
+                continue;
+            }
             let original = book.xml(&paths[*index])?;
             let mut xml = if old != new {
                 let (changed, strings_changed) = update::table(original, ns, old, new, &shared)?;
@@ -391,15 +502,16 @@ pub(crate) fn write_sheets(
             } else {
                 original.to_owned()
             };
-            if source_id != id {
+            if clear {
                 xml = workbook::clear_selection(xml, ns)?;
             }
-            bytes_left = bytes_left.checked_sub(xml.len()).ok_or(Error::Limit)?;
-            if source_id == id {
-                out.set(path, xml)?;
-            } else {
-                out.add(path, xml)?;
-            }
+            tracks::write(old, new, old_protection, protection, ns, &xml)?
+        };
+        bytes_left = bytes_left.checked_sub(xml.len()).ok_or(Error::Limit)?;
+        if *index != usize::MAX && original[*index] == id {
+            out.set(path, xml)?;
+        } else {
+            out.add(path, xml)?;
         }
     }
     if counts_changed && let (Some(path), Some(strings)) = (source, strings) {

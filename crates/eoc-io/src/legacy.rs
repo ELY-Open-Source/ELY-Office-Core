@@ -1,6 +1,7 @@
 mod doc;
 mod plain;
 mod rtf;
+mod xls;
 
 use std::io::Cursor;
 use std::ops::Range;
@@ -24,6 +25,12 @@ pub(super) fn detect(data: &[u8]) -> Result<Option<ImportFormat>> {
         if cfb.is_stream("/EncryptionInfo") || cfb.is_stream("/EncryptedPackage") {
             return Err(Error::CredentialRequired);
         }
+        if cfb.is_stream("/Workbook") {
+            if cfb.is_stream("/WordDocument") {
+                return Err(Error::InvalidPackage);
+            }
+            return Ok(Some(ImportFormat::Xls));
+        }
         if !cfb.is_stream("/WordDocument") {
             return Err(Error::Unsupported);
         }
@@ -46,6 +53,10 @@ pub(super) fn detect(data: &[u8]) -> Result<Option<ImportFormat>> {
 
 pub(super) fn probe(format: ImportFormat, data: &[u8]) -> Result<(&'static str, &'static str)> {
     match format {
+        ImportFormat::Xls => {
+            crate::merge::xls::workbook(data)?;
+            Ok(("Workbook", "application/vnd.ms-excel"))
+        }
         ImportFormat::Doc => {
             doc::probe(data)?;
             Ok(("WordDocument", "application/msword"))
@@ -70,6 +81,7 @@ pub(super) fn read(
     let end = range.end;
     match format {
         ImportFormat::Doc => doc::read(bytes, range),
+        ImportFormat::Xls => xls::read(bytes, range),
         ImportFormat::Rtf => rtf::read(bytes, range),
         ImportFormat::Txt => {
             plain::read(bytes, range).map(|(model, total)| (model, Vec::new(), total))

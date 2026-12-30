@@ -88,6 +88,28 @@ fn static_inputs(model: &mut Model, cell: CellRange, value: &str, odf: bool) -> 
     Ok(found)
 }
 
+fn bound(model: &Model, value: &str, odf: bool) -> bool {
+    use eoc_table::formula::{self, ExpressionKind, Target};
+    let expression = if odf {
+        let Ok(source) = formula::from_open_formula(value) else {
+            return false;
+        };
+        formula::parse(&source)
+    } else {
+        formula::parse(value)
+    };
+    let Ok(parsed) = expression else {
+        return false;
+    };
+    if parsed.nodes().iter().any(|node|matches!(&node.kind,ExpressionKind::Call{name,..} if matches!(name.to_ascii_uppercase().as_str(),"INDIRECT"|"OFFSET"))){return false;}
+    parsed.references().iter().all(|r| {
+        if let Some(link) = &r.workbook {
+            return !odf && model.workbook_link(link).is_some();
+        }
+        !matches!(r.target, Target::Structured(_))
+    })
+}
+
 pub(crate) fn report(
     model: &mut Model,
     part: &str,
@@ -95,9 +117,10 @@ pub(crate) fn report(
     cell: CellRange,
     expression: Option<&str>,
     odf: bool,
+    editable: bool,
 ) -> Result<()> {
     if let Some(value) = expression
-        && static_inputs(model, cell, value, odf)?
+        && ((!editable && static_inputs(model, cell, value, odf)?) || bound(model, value, odf))
     {
         return Ok(());
     }

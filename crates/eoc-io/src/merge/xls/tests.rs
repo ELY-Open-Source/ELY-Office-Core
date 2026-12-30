@@ -1,3 +1,6 @@
+mod import;
+mod visible;
+
 use std::io::Write;
 
 use super::*;
@@ -193,7 +196,7 @@ fn continued_sst_switches_encoding_and_starts_a_new_string_at_a_record_boundary(
         cell(&mut rows, 0x00fd, i, 0, &u32::from(i).to_le_bytes());
     }
     let file = source(&[("Data", 0, plain(&rows))], &global)?;
-    assert!(workbook(&file)?.len() >= 4096);
+    assert!(workbook_stream(&file)?.len() >= 4096);
     let data = MergeData::worksheet(&file, "Data")?;
     assert_eq!(data.headers(), &[format!("{}形式", "1".repeat(8213))]);
     assert_eq!(data.record_count(), 2);
@@ -228,7 +231,7 @@ fn merge_book(groups: &[&[u8]]) -> Result<Vec<u8>> {
 fn only_cross_cell_merges_on_the_selected_tab_block_the_data_source() -> Result<()> {
     for range in [[0, 0, 0, 1], [1, 2, 0, 0], [0, 0, 0, 255], [0, 65535, 7, 7]] {
         let file = merge_book(&[&ranges(&[range])])?;
-        assert!(workbook(&file)?.len() < 4096);
+        assert!(workbook_stream(&file)?.len() < 4096);
         let data = MergeData::worksheet(&file, "Data")?;
         assert_eq!(data.headers(), &["A"]);
         assert_eq!(data.record_count(), 2);

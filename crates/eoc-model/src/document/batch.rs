@@ -107,7 +107,7 @@ impl<'a> Batch<'a> {
                     tables
                         .entry(at.table)
                         .or_insert_with(|| table.clone())
-                        .set(at.row, at.column, cell)
+                        .set_typed(at.row, at.column, cell, table.value(at.row, at.column))
                         .map_err(|_| ModelError::InvalidCell(at))?;
                 }
             }

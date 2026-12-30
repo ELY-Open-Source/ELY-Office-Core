@@ -1,18 +1,19 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use eoc_model::Model;
 use roxmltree::Node;
 
 use super::{Sheet, Visibility};
 use crate::odf::{self, OFFICE, STYLE, TABLE};
-use crate::sheet::{self, order};
-use crate::{
-    DocumentApp, Error, FileFormat, Input, MAX_EXPANDED_BYTES, Package, Parts, Result, opc, xml,
-};
+use crate::sheet;
+use crate::{DocumentApp, Error, FileFormat, Input, Package, Parts, Result, opc, xml};
 
 pub(super) fn read(package: &Package, model: &Model) -> Result<Vec<Sheet>> {
     let before = package.base.model();
     let (original, limit) = match package.input {
+        Input::Import(crate::ImportFormat::Xls) => {
+            return planned(before, model, 31);
+        }
         Input::Document(FileFormat::Xlsx(_)) | Input::Template(FileFormat::Xlsx(_)) => {
             (xlsx(&package.parts)?, 31)
         }
@@ -24,48 +25,42 @@ pub(super) fn read(package: &Package, model: &Model) -> Result<Vec<Sheet>> {
     if original.len() != before.order().len() {
         return Err(Error::InvalidPackage);
     }
-    // Native saves reserve every original name, even when its sheet was deleted.
-    let mut taken = BTreeSet::new();
-    for sheet in &original {
-        if sheet.name.is_empty() || !taken.insert(sheet.name.to_uppercase()) {
+    for (tab, &id) in original.iter().zip(before.order()) {
+        if before
+            .sheet(id)
+            .is_none_or(|source| source.name != tab.name || source.visibility != tab.visibility)
+        {
             return Err(Error::Unrepresentable);
         }
     }
-    let mut remaining = MAX_EXPANDED_BYTES;
-    order::sources(before, model)?
+    planned(before, model, limit)
+}
+
+fn planned(before: &Model, model: &Model, limit: usize) -> Result<Vec<Sheet>> {
+    Ok(sheet::workbook::sequence(before, model, limit)?
         .into_iter()
-        .zip(model.order())
-        .map(|(index, &id)| {
-            let source = &original[index];
-            let name = if before.order()[index] == id {
-                source.name.clone()
-            } else {
-                order::copy_name(&source.name, &mut taken, limit)?
-            };
-            remaining = remaining.checked_sub(name.len()).ok_or(Error::Limit)?;
-            Ok(Sheet {
-                name,
-                visibility: source.visibility,
-            })
+        .map(|tab| Sheet {
+            name: tab.name,
+            visibility: tab.visibility,
         })
-        .collect()
+        .collect())
 }
 
 pub(crate) fn xlsx(parts: &Parts) -> Result<Vec<Sheet>> {
     let (workbook, _) = sheet::worksheets(&opc::Opc::open(parts)?)?;
     let list = sheet::child(workbook.root_element(), "sheets")?.ok_or(Error::InvalidXml)?;
-    sheet::children(list, "sheet")
-        .map(|node| {
-            let name = sheet::decode_name(node.attribute("name").ok_or(Error::InvalidXml)?)?;
-            let visibility = match node.attribute("state") {
-                None | Some("visible") => Visibility::Visible,
-                Some("hidden") => Visibility::Hidden,
-                Some("veryHidden") => Visibility::VeryHidden,
-                _ => return Err(Error::InvalidXml),
-            };
-            Ok(Sheet { name, visibility })
-        })
-        .collect()
+    sheet::children(list, "sheet").map(xlsx_sheet).collect()
+}
+
+pub(crate) fn xlsx_sheet(node: Node<'_, '_>) -> Result<Sheet> {
+    let name = sheet::decode_name(node.attribute("name").ok_or(Error::InvalidXml)?)?;
+    let visibility = match node.attribute("state") {
+        None | Some("visible") => Visibility::Visible,
+        Some("hidden") => Visibility::Hidden,
+        Some("veryHidden") => Visibility::VeryHidden,
+        _ => return Err(Error::InvalidXml),
+    };
+    Ok(Sheet { name, visibility })
 }
 
 fn display(node: Node<'_, '_>) -> Result<Option<bool>> {
@@ -77,15 +72,18 @@ fn display(node: Node<'_, '_>) -> Result<Option<bool>> {
     }
 }
 
-enum Display<'a> {
+pub(crate) enum Display<'a> {
     Fixed(bool),
     Parent(&'a str),
     Resolving,
 }
 
-type Styles<'a> = BTreeMap<&'a str, Display<'a>>;
+pub(crate) type Styles<'a> = BTreeMap<&'a str, Display<'a>>;
 
-fn table_styles<'a, 'i>(root: Node<'a, 'i>, external: Option<Node<'a, 'i>>) -> Result<Styles<'a>> {
+pub(crate) fn table_styles<'a, 'i>(
+    root: Node<'a, 'i>,
+    external: Option<Node<'a, 'i>>,
+) -> Result<Styles<'a>> {
     let mut styles = Styles::new();
     let common = external
         .into_iter()
@@ -163,26 +161,28 @@ pub(crate) fn ods(parts: &Parts, version: &str) -> Result<Vec<Sheet>> {
         .transpose()?;
     let mut styles = table_styles(root, external.as_ref().map(|doc| doc.root_element()))?;
     odf::units(body, DocumentApp::Table)
-        .map(|node| {
-            let name = node
-                .attribute((TABLE, "name"))
-                .ok_or(Error::Unrepresentable)?;
-            let style = node.attribute((TABLE, "style-name"));
-            if style == Some("") {
-                return Err(Error::InvalidXml);
-            }
-            let direct = display(node)?.unwrap_or(true);
-            let visibility = if visible(style.unwrap_or(""), &mut styles)? && direct {
-                Visibility::Visible
-            } else {
-                Visibility::Hidden
-            };
-            Ok(Sheet {
-                name: name.to_owned(),
-                visibility,
-            })
-        })
+        .map(|node| ods_sheet(node, &mut styles))
         .collect()
+}
+
+pub(crate) fn ods_sheet<'a>(node: Node<'a, '_>, styles: &mut Styles<'a>) -> Result<Sheet> {
+    let name = node
+        .attribute((TABLE, "name"))
+        .ok_or(Error::Unrepresentable)?;
+    let style = node.attribute((TABLE, "style-name"));
+    if style == Some("") {
+        return Err(Error::InvalidXml);
+    }
+    let direct = display(node)?.unwrap_or(true);
+    let visibility = if visible(style.unwrap_or(""), styles)? && direct {
+        Visibility::Visible
+    } else {
+        Visibility::Hidden
+    };
+    Ok(Sheet {
+        name: name.to_owned(),
+        visibility,
+    })
 }
 
 #[cfg(test)]

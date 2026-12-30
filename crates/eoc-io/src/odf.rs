@@ -430,7 +430,7 @@ pub(super) fn read_range(
     let mut total = 0;
     let mut masters = BTreeSet::new();
     let has_styles = parts.contains(STYLES);
-    let mut needs_styles = false;
+    let mut needs_styles = app == DocumentApp::Table && has_styles;
     for node in units(body, app) {
         if range.contains(&total) {
             if app == DocumentApp::Show {
@@ -466,8 +466,23 @@ pub(super) fn read_range(
         DocumentApp::Doc => word::read(body, styles, range, model, remaining, parts)?,
         DocumentApp::Table => {
             let fonts = text::Fonts::new(root, styles);
+            let mut display = crate::conversion::sheets::table_styles(root, styles)?;
+            let grid = sheet::grid::Reader::new(root, styles, parts)?;
+            if range.start == 0 {
+                sheet::book::read_names(model, body, None)?;
+            }
             for node in units(body, app).take(range.end).skip(range.start) {
-                sheet::read(node, model, remaining, &fonts)?;
+                let id = sheet::read_with_grid(node, model, remaining, &fonts, &grid)?;
+                let spec = crate::conversion::sheets::ods_sheet(node, &mut display);
+                crate::sheet::record_sheet(
+                    model,
+                    id,
+                    CONTENT,
+                    node,
+                    spec,
+                    sheet::protection(node)?,
+                )?;
+                sheet::book::read_names(model, node, Some(id))?;
             }
         }
         DocumentApp::Show => slides::read(body, styles, range, model, remaining, parts)?,
@@ -562,6 +577,10 @@ pub(super) fn write(
         verify::pictures(parts, out, app, &changes)?;
     } else if before.order() != after.order() {
         verify::check(parts, out, app)?;
+    }
+    if app == DocumentApp::Table {
+        sheet::book::finish(before, after, out)?;
+        sheet::grid::write(before, after, out)?;
     }
     if app == DocumentApp::Doc {
         word::write_properties(

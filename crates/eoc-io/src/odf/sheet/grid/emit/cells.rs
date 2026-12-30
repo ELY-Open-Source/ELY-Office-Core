@@ -1,0 +1,231 @@
+use super::*;
+use styles::{CellStyle, Writer};
+
+#[derive(Clone, Copy)]
+struct Delta {
+    before: CellStyle,
+    after: CellStyle,
+}
+
+impl Delta {
+    fn new(bits: u8) -> Self {
+        let style = |n: u8| CellStyle {
+            wrap: n & 1 != 0,
+            unlocked: n & 2 != 0,
+            direction: match (n >> 2) & 3 {
+                1 => CellDirection::RightToLeft,
+                2 => CellDirection::TopToBottom,
+                3 => CellDirection::BottomToTop,
+                _ => CellDirection::LeftToRight,
+            },
+        };
+        Self {
+            before: style(bits),
+            after: style(bits >> 4),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Cells<'a> {
+    events: BTreeMap<u32, BTreeMap<u32, u8>>,
+    active: BTreeMap<u32, u8>,
+    changes: BTreeMap<u32, (u32, Delta)>,
+    breaks: BTreeSet<u32>,
+    defaults: BTreeMap<u32, Option<&'a str>>,
+    remaining: usize,
+}
+
+fn toggle(index: &mut BTreeMap<u32, u8>, edge: u32, value: u8) {
+    let current = index.entry(edge).or_default();
+    *current ^= value;
+    if *current == 0 {
+        index.remove(&edge);
+    }
+}
+
+impl<'a> Cells<'a> {
+    pub(super) fn new(
+        sheet: Node<'a, '_>,
+        old: &WorksheetGrid,
+        new: &WorksheetGrid,
+    ) -> Result<Self> {
+        let mut out = Self {
+            remaining: MAX_EXPANDED_BYTES / size_of::<(u32, u32)>(),
+            ..Self::default()
+        };
+        if old.wrapped().eq(new.wrapped())
+            && old.unlocked().eq(new.unlocked())
+            && old.directions().eq(new.directions())
+        {
+            return Ok(out);
+        }
+        // Each property is a set of non-overlapping rectangles, so corners suffice for a row sweep.
+        for (grid, shift) in [(old, 0), (new, 4)] {
+            let mut mark = |rows: Range<u32>, cols: Range<u32>, n: u8| -> Result<()> {
+                out.remaining = out.remaining.checked_sub(4).ok_or(Error::Limit)?;
+                for row in [rows.start, rows.end] {
+                    let edges = out.events.entry(row).or_default();
+                    toggle(edges, cols.start, n << shift);
+                    toggle(edges, cols.end, n << shift);
+                }
+                Ok(())
+            };
+            for (rows, cols) in grid.wrapped() {
+                mark(rows, cols, 1)?;
+            }
+            for (rows, cols) in grid.unlocked() {
+                mark(rows, cols, 2)?;
+            }
+            for (rows, cols, direction) in grid.directions() {
+                let code = match direction {
+                    CellDirection::LeftToRight => 0,
+                    CellDirection::RightToLeft => 4,
+                    CellDirection::TopToBottom => 8,
+                    CellDirection::BottomToTop => 12,
+                };
+                mark(rows, cols, code)?;
+            }
+        }
+        let mut next = 0;
+        let mut previous = None;
+        for column in axis(sheet, COLUMN, COLUMN_GROUPS) {
+            let span = extent(column, COLUMN_REPEAT, &mut next, COLUMNS)?;
+            let name = column.attribute((TABLE, DEFAULT));
+            if name != previous {
+                out.defaults.insert(span.start, name);
+                previous = name;
+            }
+        }
+        if previous.is_some() {
+            out.defaults.insert(next, None);
+        }
+        Ok(out)
+    }
+
+    pub(super) fn rows(&self) -> impl Iterator<Item = u32> + '_ {
+        self.events.keys().copied()
+    }
+
+    pub(super) fn equivalent(&self) -> bool {
+        self.events
+            .values()
+            .all(|edges| edges.values().all(|&bits| bits & 15 == bits >> 4))
+    }
+
+    pub(super) fn width(&self) -> u32 {
+        self.events
+            .values()
+            .filter_map(|edges| edges.keys().next_back())
+            .copied()
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn activate(&mut self, row: u32) -> Result<()> {
+        let Some(edges) = self.events.remove(&row) else {
+            return Ok(());
+        };
+        for (col, bits) in edges {
+            toggle(&mut self.active, col, bits);
+        }
+        self.changes.clear();
+        self.breaks.clear();
+        let mut previous = 0;
+        let mut value = 0u8;
+        self.remaining = self
+            .remaining
+            .checked_sub(self.active.len())
+            .ok_or(Error::Limit)?;
+        for (&col, &bits) in &self.active {
+            if value & 15 != value >> 4 {
+                self.changes.insert(previous, (col, Delta::new(value)));
+                self.breaks.extend([previous, col]);
+                self.breaks
+                    .extend(self.defaults.range(previous..col).map(|(&key, _)| key));
+            }
+            previous = col;
+            value ^= bits;
+        }
+        Ok(())
+    }
+
+    fn style(
+        &self,
+        row: Option<Node<'_, '_>>,
+        cell: Option<Node<'_, '_>>,
+        at: u32,
+        styles: &mut Writer<'_, '_, '_>,
+    ) -> Result<Option<String>> {
+        let Some((_, &(end, delta))) = self.changes.range(..=at).next_back() else {
+            return Ok(None);
+        };
+        if at >= end {
+            return Ok(None);
+        }
+        let base = cell
+            .and_then(|c| c.attribute((TABLE, "style-name")))
+            .or_else(|| row.and_then(|node| node.attribute((TABLE, DEFAULT))))
+            .or_else(|| {
+                self.defaults
+                    .range(..=at)
+                    .next_back()
+                    .and_then(|(_, name)| *name)
+            });
+        styles.cell(base, delta.before, delta.after).map(Some)
+    }
+
+    pub(super) fn emit(
+        &mut self,
+        row: Option<Node<'_, '_>>,
+        at: u32,
+        styles: &mut Writer<'_, '_, '_>,
+        edits: &mut Edits,
+    ) -> Result<String> {
+        self.activate(at)?;
+        let Some(&end) = self.breaks.last() else {
+            return Ok(String::new());
+        };
+        let mut next = 0;
+        if let Some(row) = row {
+            for cell in cells(row) {
+                let span = extent(cell, COLUMN_REPEAT, &mut next, COLUMNS)?;
+                if span.start >= end {
+                    break;
+                }
+                let mut xml = String::new();
+                let mut changed = false;
+                for segment in segments(span.clone(), &self.breaks) {
+                    let mut local = Edits::default();
+                    if segment != span {
+                        repeat(cell, COLUMN_REPEAT, &segment, &mut local)?;
+                        changed = true;
+                    }
+                    if let Some(name) = self.style(Some(row), Some(cell), segment.start, styles)? {
+                        styles::attr(cell, TABLE, "style-name", Some(&name), &mut local)?;
+                        changed = true;
+                    }
+                    if changed {
+                        append(&mut xml, &local.apply_node(cell)?)?;
+                    }
+                }
+                if changed {
+                    edits.replace(cell.range(), xml);
+                }
+            }
+        }
+        let mut tail = String::new();
+        for segment in segments(next..end, &self.breaks) {
+            let name = self.style(row, None, segment.start, styles)?;
+            let attr = name
+                .map(|s| format!(r#" table:style-name="{s}""#))
+                .unwrap_or_default();
+            let count = count(COLUMN_REPEAT, &segment);
+            append(
+                &mut tail,
+                &format!(r#"<table:table-cell xmlns:table="{TABLE}"{count}{attr}/>"#),
+            )?;
+        }
+        Ok(tail)
+    }
+}

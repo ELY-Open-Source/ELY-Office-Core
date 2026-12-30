@@ -46,21 +46,25 @@ fn independent(sheet: Node<'_, '_>) -> bool {
                     || COLUMN_GROUPS.contains(&tag.name())
                     || matches!(
                         tag.name(),
-                        "table-column" | "table-row" | "table-cell" | "covered-table-cell"
+                        "table-column"
+                            | "table-row"
+                            | "table-cell"
+                            | "covered-table-cell"
+                            | "named-expressions"
+                            | "named-expression"
+                            | "named-range"
                     )
             }
             Some(TEXT) => matches!(tag.name(), "p" | "span" | "s" | "line-break" | "tab"),
             _ => false,
         };
         simple
+            && (!n.has_attribute((TABLE, "formula")) || super::typed::formula(n).is_some())
             && n.attributes().all(|attr| {
                 matches!(attr.namespace(), Some(TABLE | TEXT | OFFICE))
                     && !matches!(
                         attr.name(),
-                        "id" | "formula"
-                            | "print-ranges"
-                            | "content-validation-name"
-                            | "template-name"
+                        "id" | "print-ranges" | "content-validation-name" | "template-name"
                     )
             })
     })
@@ -77,10 +81,13 @@ pub(super) fn verify(
         None | Some("false" | "0")
     ) || body.has_attribute((TABLE, "protection-key"))
         || body.children().filter(Node::is_element).any(|n| {
-            !n.has_tag_name((TABLE, "table")) && !n.has_tag_name((TABLE, "calculation-settings"))
+            !n.has_tag_name((TABLE, "table"))
+                && !n.has_tag_name((TABLE, "calculation-settings"))
+                && !n.has_tag_name((TABLE, "named-expressions"))
         })
         || parts.names().any(|name| {
-            name.ends_with(".xml") && !matches!(name, CONTENT | INDEX | STYLES | "meta.xml")
+            name.ends_with(".xml")
+                && !matches!(name, CONTENT | INDEX | STYLES | "meta.xml" | "settings.xml")
         })
     {
         return Err(Error::Unrepresentable);
@@ -101,16 +108,15 @@ pub(super) fn verify(
             .attribute((TABLE, "name"))
             .filter(|name| !name.is_empty())
             .ok_or(Error::Unrepresentable)?;
-        let visible = matches!(
-            sheet.attribute((TABLE, "display")),
-            None | Some("true" | "1")
-        ) && sheet
+        if sheet
             .attribute((TABLE, "style-name"))
-            .is_none_or(|s| known.get(s) == Some(&true));
+            .is_some_and(|name| !known.contains_key(name))
+        {
+            return Err(Error::Unrepresentable);
+        }
         if !names.insert(name.to_uppercase())
-            || (!visible && !unchanged.contains(&index))
-            || super::protected(sheet)?
-            || sheet.has_attribute((TABLE, "protection-key"))
+            || (!unchanged.contains(&index)
+                && (super::protected(sheet)? || sheet.has_attribute((TABLE, "protection-key"))))
             || !independent(sheet)
         {
             return Err(Error::Unrepresentable);

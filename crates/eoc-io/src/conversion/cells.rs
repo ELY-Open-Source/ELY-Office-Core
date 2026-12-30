@@ -1,18 +1,103 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use eoc_model::{Model, Object, Table};
+use eoc_model::{
+    CalculatedValue, CellAddress, CellKind, CellValue, Model, Object, ObjectId, Table,
+    WorksheetGrid,
+};
+use eoc_table::formula::{from_open_formula, to_open_formula};
 use roxmltree::Node;
 
 use crate::odf::{self, TABLE, sheet::positive};
 use crate::{DocumentApp, Error, FileFormat, Input, Package, Result, opc, sheet, xml};
 
-// Check normalized model values and the original merge spans separately.
-fn values(table: &Table) -> impl Iterator<Item = ((u32, u32), &str)> {
+// Worksheet strings, including empty strings, are distinct from unallocated and blank cells.
+fn values(table: &Table, worksheet: bool) -> impl Iterator<Item = (u32, u32)> + '_ {
     table
         .cells()
-        .filter(|(_, cell)| !cell.text.is_empty())
-        .map(|(address, cell)| (address, cell.text.as_str()))
+        .filter_map(move |((r, c), cell)| match table.cell_kind(r, c) {
+            CellKind::Blank => None,
+            CellKind::Text if !worksheet && cell.text.is_empty() => None,
+            _ => Some((r, c)),
+        })
+}
+
+fn same_formula(expected: &str, actual: &str, open: bool) -> bool {
+    expected == actual
+        || open
+            && to_open_formula(expected)
+                .and_then(|value| from_open_formula(&value))
+                .is_ok_and(|converted| converted == actual)
+}
+
+fn names(expected: &Model, actual: &Model, open: bool) -> Result<()> {
+    let ids: BTreeMap<_, _> = expected
+        .order()
+        .iter()
+        .copied()
+        .zip(actual.order().iter().copied())
+        .collect();
+    if expected.defined_names().count() != actual.defined_names().count()
+        || !expected.workbook_links().eq(actual.workbook_links())
+    {
+        return Err(Error::Unrepresentable);
+    }
+    for entry in expected.defined_names() {
+        let scope = entry
+            .sheet
+            .map(|old| ids.get(&old).copied().ok_or(Error::Unrepresentable))
+            .transpose()?;
+        let new = actual
+            .defined_name(scope, &entry.name)
+            .ok_or(Error::Unrepresentable)?;
+        if entry.name != new.name || !same_formula(&entry.formula, &new.formula, open) {
+            return Err(Error::Unrepresentable);
+        }
+    }
+    Ok(())
+}
+
+fn cache(model: &Model, id: ObjectId, row: u32, column: u32) -> Option<&CalculatedValue> {
+    model
+        .formula_cache(CellAddress {
+            table: id,
+            row,
+            column,
+        })
+        .filter(|v| !matches!(v, CalculatedValue::Blank))
+}
+
+fn same_cells(
+    before: (&Model, ObjectId, &Table),
+    after: (&Model, ObjectId, &Table),
+    open: bool,
+) -> bool {
+    let (expected, a, left) = before;
+    let (actual, b, right) = after;
+    let original = expected.sheet(a);
+    let default = WorksheetGrid::default();
+    if left.grid().unwrap_or(&default) != right.grid().unwrap_or(&default)
+        || original.is_some_and(|s| actual.sheet(b).is_none_or(|t| s.protection != t.protection))
+    {
+        return false;
+    }
+    let mut written = values(right, original.is_some());
+    for (r, c) in values(left, original.is_some()) {
+        if written.next() != Some((r, c)) {
+            return false;
+        }
+        let equal = match (left.value(r, c), right.value(r, c)) {
+            (CellValue::Number(v), CellValue::Number(w)) => v.to_bits() == w.to_bits(),
+            (CellValue::Formula(v), CellValue::Formula(w)) => {
+                same_formula(&v, &w, open) && cache(expected, a, r, c) == cache(actual, b, r, c)
+            }
+            (v, w) => v == w,
+        };
+        if !equal {
+            return false;
+        }
+    }
+    written.next().is_none()
 }
 
 // Removing each match detects duplicate merges in any order.
@@ -22,6 +107,8 @@ pub(super) fn verify(expected: &Model, actual: &Model, output: &Package) -> Resu
     if expected.order().len() != actual.order().len() {
         return Err(Error::Unrepresentable);
     }
+    let open = matches!(output.input(), Input::Document(FileFormat::Ods(_)));
+    names(expected, actual, open)?;
     let mut tables = expected.order().iter().zip(actual.order());
     let mut next = || -> Result<Merges> {
         let (&before, &after) = tables.next().ok_or(Error::Unrepresentable)?;
@@ -30,7 +117,7 @@ pub(super) fn verify(expected: &Model, actual: &Model, output: &Package) -> Resu
         else {
             return Err(Error::Unrepresentable);
         };
-        if !values(left).eq(values(right)) {
+        if !same_cells((expected, before, left), (actual, after, right), open) {
             return Err(Error::Unrepresentable);
         }
         Ok(left
@@ -104,13 +191,7 @@ fn toggle(corners: &mut BTreeSet<(u32, u32)>, rows: Range<u32>, columns: Range<u
 fn ods(tab: Node<'_, '_>, mut expected: Merges) -> Result<()> {
     let mut corners = BTreeSet::new();
     let mut r = 0u32;
-    for row in tab.children().filter(Node::is_element) {
-        if row.has_tag_name((TABLE, "table-column")) {
-            continue;
-        }
-        if !row.has_tag_name((TABLE, "table-row")) {
-            return Err(Error::Unrepresentable);
-        }
+    for row in odf::sheet::axis(tab, "table-row", odf::sheet::ROW_GROUPS) {
         let bottom = r
             .checked_add(positive(row, "number-rows-repeated")?)
             .ok_or(Error::Limit)?;
@@ -127,14 +208,12 @@ fn ods(tab: Node<'_, '_>, mut expected: Merges) -> Result<()> {
                 return Err(Error::Unrepresentable);
             }
             if cell.has_tag_name((TABLE, "covered-table-cell")) {
-                if cell
-                    .attributes()
-                    .any(|a| a.namespace() != Some(TABLE) || a.name() != "number-columns-repeated")
-                    || cell.children().any(|n| {
-                        n.is_element()
-                            || n.is_text() && n.text().is_some_and(|s| !s.trim().is_empty())
-                    })
-                {
+                if cell.attributes().any(|a| {
+                    a.namespace() != Some(TABLE)
+                        || !matches!(a.name(), "number-columns-repeated" | "style-name")
+                }) || cell.children().any(|n| {
+                    n.is_element() || n.is_text() && n.text().is_some_and(|s| !s.trim().is_empty())
+                }) {
                     return Err(Error::Unrepresentable);
                 }
                 toggle(&mut corners, r..bottom, c..right);

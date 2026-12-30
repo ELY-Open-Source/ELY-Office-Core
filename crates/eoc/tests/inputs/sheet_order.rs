@@ -10,6 +10,7 @@ fn reopen(bytes: &[u8], format: FileFormat, expected: &Snapshot) -> Result<()> {
     assert_eq!(loaded.order().len(), saved.order().len());
     for (&new, &old) in loaded.order().iter().zip(saved.order()) {
         assert_eq!(loaded.object(new)?, saved.object(old)?);
+        assert_eq!(loaded.sheet(new), saved.sheet(old));
     }
     session.close(id)?;
     Ok(())
@@ -75,18 +76,39 @@ pub(super) fn keep_hidden(bytes: &[u8], format: FileFormat) -> Result<Vec<u8>> {
     let saved = session.encode(&appended, SaveTarget::NewFile)?;
     reopen(&saved, format, &appended)?;
     let removed = doc.edit(appended.version(), |tx| tx.remove(hidden).map(drop))?;
-    assert_eq!(
-        session.encode(&removed, SaveTarget::NewFile),
-        Err(Error::Unrepresentable)
+    reopen(
+        &session.encode(&removed, SaveTarget::NewFile)?,
+        format,
+        &removed,
+    )?;
+    assert!(
+        removed
+            .model()
+            .order()
+            .iter()
+            .all(|&id| removed.model().sheet(id).unwrap().visibility
+                == eoc_model::SheetVisibility::Visible)
     );
     let undone = doc.undo(removed.version())?;
     let copied = doc.edit(undone.version(), |tx| {
         tx.duplicate(hidden)?;
         Ok(())
     })?;
+    reopen(
+        &session.encode(&copied, SaveTarget::NewFile)?,
+        format,
+        &copied,
+    )?;
+    let visibility = initial.model().sheet(hidden).unwrap().visibility;
+    assert_ne!(visibility, eoc_model::SheetVisibility::Visible);
     assert_eq!(
-        session.encode(&copied, SaveTarget::NewFile),
-        Err(Error::Unrepresentable)
+        copied
+            .model()
+            .order()
+            .iter()
+            .filter(|&&id| copied.model().sheet(id).unwrap().visibility == visibility)
+            .count(),
+        2
     );
     session.close(id)?;
     Ok(saved)

@@ -70,7 +70,14 @@ fn change(document: &eoc_model::Document, row: u32, column: u32) -> Result<()> {
         return Err(Error::InvalidPackage);
     };
     let mut update = original.clone();
-    set(&mut update, row, column, REVISED)?;
+    before
+        .model()
+        .check_edit_target(eoc_model::EditTarget::Cell(eoc_model::CellAddress {
+            table: id,
+            row,
+            column,
+        }))?;
+    update.set_value(row, column, eoc_model::CellValue::Text(REVISED.into()))?;
     document.edit(before.version(), |tx| tx.replace(id, Object::Table(update)))?;
     Ok(())
 }
@@ -176,8 +183,7 @@ fn workbook_order_copies_and_deletion_follow_ids_and_reindex_views() -> Result<(
 }
 
 #[test]
-fn sheet_reorder_refuses_hidden_or_ambiguous_references_but_preserves_them_on_cell_edit()
--> Result<()> {
+fn sheet_reorder_preserves_hidden_state_and_names_and_refuses_unknown_extensions() -> Result<()> {
     for (needle, replacement) in [
         (r#"sheetId="1""#, r#"sheetId="1" state="veryHidden""#),
         (
@@ -201,7 +207,22 @@ fn sheet_reorder_refuses_hidden_or_ambiguous_references_but_preserves_them_on_ce
         let moved = document.edit(edited.version(), |tx| {
             tx.move_to(edited.model().order()[1], 0)
         })?;
-        assert_eq!(package.encode(&moved), Err(Error::Unrepresentable));
+        if replacement.contains("extLst") {
+            assert_eq!(package.encode(&moved), Err(Error::Unrepresentable));
+            continue;
+        }
+        let (_, reopened) = crate::Package::open(&package.encode(&moved)?)?;
+        let snapshot = reopened.snapshot()?;
+        let model = snapshot.model();
+        let first = model.order()[0];
+        let tab = model.sheet(first).unwrap();
+        assert_eq!(tab.name, REVISED);
+        if replacement.contains("veryHidden") {
+            assert_eq!(tab.visibility, eoc_model::SheetVisibility::VeryHidden);
+        } else {
+            assert_eq!(model.defined_name(Some(first), "N").unwrap().formula, "=1");
+            assert!(model.defined_name(Some(model.order()[1]), "N").is_none());
+        }
     }
     Ok(())
 }
@@ -542,8 +563,6 @@ fn merged_anchor_stays_editable_while_formula_inputs_and_rich_strings_are_preser
         (0, 4),
         (0, 5),
         (0, 6),
-        (0, 9),
-        (4, 7),
     ] {
         assert!(matches!(
             change(&document, r, c),
@@ -555,6 +574,18 @@ fn merged_anchor_stays_editable_while_formula_inputs_and_rich_strings_are_preser
         ));
     }
     assert_eq!(document.snapshot()?.version(), before.version());
+    for (row, column) in [(0, 9), (4, 7)] {
+        let cell = eoc_model::CellAddress {
+            table: id,
+            row,
+            column,
+        };
+        assert_eq!(model.cell_capability(cell)?, Capability::Preserve);
+        assert_eq!(
+            change(&document, row, column),
+            Err(Error::Model(ModelError::InvalidCell(cell)))
+        );
+    }
     change(&document, 0, 7)?;
     change(&document, 2, 2)?;
     let edited = document.snapshot()?;
@@ -923,7 +954,7 @@ fn load(xml: &str, ns: &str) -> Result<Table> {
         root(&doc, ns, "worksheet")?,
         |_, _| Err(Error::InvalidPackage),
         &mut remaining,
-        false,
+        None,
     )
 }
 
@@ -1024,11 +1055,11 @@ fn shared_values_stay_independent_and_skip_phonetics() -> Result<()> {
     let input = xml::parse(&source)?;
     let sheet = root(&input, ns, "worksheet")?;
     assert_eq!(
-        read_table(sheet, &mut lookup, &mut (bytes - 1), false),
+        read_table(sheet, &mut lookup, &mut (bytes - 1), None),
         Err(Error::Limit)
     );
     let mut remaining = bytes;
-    let old = read_table(sheet, lookup, &mut remaining, false)?;
+    let old = read_table(sheet, lookup, &mut remaining, None)?;
     assert_eq!(remaining, 0);
     assert_eq!(old.cell(3, 1).unwrap().text, ORIGINAL);
     assert_eq!(old.cell(3, 3).unwrap().text, "😀&");
@@ -1046,7 +1077,7 @@ fn shared_values_stay_independent_and_skip_phonetics() -> Result<()> {
             root(&edited, ns, "worksheet")?,
             lookup,
             &mut remaining,
-            false
+            None
         )?,
         new
     );
@@ -1261,5 +1292,89 @@ fn shared_rich_runs_count_towards_the_expanded_sheet_limit() -> Result<()> {
         Err(Error::Limit)
     );
     assert_eq!(remaining, cost);
+    Ok(())
+}
+
+#[test]
+fn styled_blanks_under_a_merge_reappear_after_split_and_accept_a_typed_value() -> Result<()> {
+    use eoc_model::{CellAddress, CellValue};
+    for class in [Conformance::Strict, Conformance::Transitional] {
+        let mut input = indexed_book(
+            class,
+            r#"<c r="A1"><v>8.0</v></c><c r="B1" s="1"/><c r="C1"><f>A1+1</f></c>"#,
+            "",
+            "",
+        )?;
+        set_styles(
+            &mut input,
+            class,
+            r#"<cellXfs count="2"><xf/><xf applyAlignment="1"><alignment wrapText="1"/></xf></cellXfs>"#,
+        )?;
+        let path = "book/z.xml";
+        input.set(
+            path,
+            input.text(path)?.replace(
+                "</worksheet>",
+                r#"<mergeCells count="1"><mergeCell ref="A1:B1"/></mergeCells></worksheet>"#,
+            ),
+        )?;
+        let (package, doc) = crate::Package::open(&input.encode()?)?;
+        let before = doc.snapshot()?;
+        let t = before.model().order()[0];
+        let at = |column| CellAddress {
+            table: t,
+            row: 0,
+            column,
+        };
+        assert_eq!(before.model().cell_capability(at(1))?, Capability::Preserve);
+        assert_eq!(before.model().cell_capability(at(0))?, Capability::Editable);
+        let changed = doc.edit(before.version(), |tx| {
+            eoc_table::edit::set_value(tx, at(0), CellValue::Number(17.))?;
+            eoc_table::edit::split(tx, at(0))?;
+            eoc_table::edit::set_value(tx, at(1), CellValue::Boolean(false))
+        })?;
+        let bytes = package.encode(&changed)?;
+        let out = Parts::read(&bytes)?;
+        let xml = out.text(path)?;
+        assert!(!xml.contains("mergeCells"));
+        assert_eq!(xml.matches(r#"r="B1""#).count(), 1);
+        assert!(xml.contains(r#"s="1""#) && xml.contains("<f>A1+1</f>"));
+        let (_, reopened) = crate::Package::open(&bytes)?;
+        let loaded = reopened.snapshot()?;
+        let data = eoc_table::workbook::table(loaded.model(), loaded.model().order()[0])?;
+        assert_eq!(data.value(0, 0), CellValue::Number(17.));
+        assert_eq!(data.value(0, 1), CellValue::Boolean(false));
+        assert!(data.grid().unwrap().is_wrapped(0, 1));
+        let restored = doc.undo(changed.version())?;
+        assert_eq!(
+            Parts::read(&package.encode(&restored)?)?.text(path)?,
+            input.text(path)?
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn scalar_updates_choose_typed_numbers_and_leave_unmodified_lexical_values_intact() -> Result<()> {
+    use eoc_model::CellValue;
+    for class in [Conformance::Strict, Conformance::Transitional] {
+        let input = indexed_book(class, "<c><v>1</v></c><c><v>8.00</v></c>", "", "")?;
+        let (package, doc) = crate::Package::open(&input.encode()?)?;
+        let before = doc.snapshot()?;
+        let id = before.model().order()[0];
+        let mut values = eoc_table::workbook::table(before.model(), id)?.clone();
+        let cell = values.cell(0, 0).unwrap().clone();
+        values.set_typed(0, 0, cell, CellValue::Number(17.0))?;
+        let changed = doc.edit(before.version(), |tx| tx.replace(id, Object::Table(values)))?;
+        let bytes = package.encode(&changed)?;
+        let out = Parts::read(&bytes)?;
+        assert!(out.text("book/z.xml")?.contains("<v>8.00</v>"));
+        let (_, reopened) = crate::Package::open(&bytes)?;
+        let snapshot = reopened.snapshot()?;
+        assert_eq!(
+            eoc_table::workbook::table(snapshot.model(), snapshot.model().order()[0])?.value(0, 0),
+            CellValue::Number(17.)
+        );
+    }
     Ok(())
 }

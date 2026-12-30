@@ -20,6 +20,7 @@ pub struct ChangeSet {
     pub invalidated: BTreeSet<ObjectId>,
     pub styles: BTreeSet<StyleId>,
     pub theme: bool,
+    pub workbook: bool,
     pub slides: BTreeSet<SlideId>,
     pub comments: BTreeSet<CommentId>,
     pub external: BTreeSet<ExternalId>,
@@ -42,6 +43,7 @@ impl ChangeSet {
     pub fn between(before: &Model, after: &Model) -> Self {
         let mut changes = Self::default();
         changes.slide_changes(before, after);
+        changes.workbook = before.workbook != after.workbook;
         changes.comments.extend(
             before
                 .comments
@@ -79,7 +81,10 @@ impl ChangeSet {
                         && a.rows() == b.rows()
                         && a.columns() == b.columns()
                     {
-                        if old.style != new.style || a.document_layout() != b.document_layout() {
+                        if old.style != new.style
+                            || a.document_layout() != b.document_layout()
+                            || a.grid() != b.grid()
+                        {
                             changes.invalidated.insert(id);
                         }
                         changes.cells.extend(a.cells.diff(&b.cells).map(|change| {

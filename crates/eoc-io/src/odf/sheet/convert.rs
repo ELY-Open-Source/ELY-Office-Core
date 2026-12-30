@@ -1,8 +1,10 @@
 use std::collections::BTreeSet;
 
-use eoc_model::{Cell, Model, Object, Table};
+use eoc_model::{Cell, CellAddress, Model, Object, ObjectId, Table};
 
-use super::{COLUMNS, ROWS, append, append_attribute, blank, charge, text};
+use super::{
+    COLUMNS, OFFICE, ROWS, TABLE, TEXT, append, append_attribute, blank, charge, text, typed,
+};
 use crate::conversion::{Sheet, Visibility};
 use crate::odf::{self, CONTENT, STYLE};
 use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, OdfVersion, Parts, Result, xml};
@@ -18,12 +20,19 @@ fn repeat(out: &mut String, tag: &str, count: u32) -> Result<()> {
     }
 }
 
-fn write_cell(out: &mut String, cell: &Cell, remaining: &mut usize) -> Result<()> {
+fn write_cell(
+    out: &mut String,
+    cell: &Cell,
+    value: typed::Value<'_>,
+    allow_errors: bool,
+    remaining: &mut usize,
+) -> Result<()> {
     if cell.style.is_some() {
         return Err(Error::Unrepresentable);
     }
     charge(remaining, &cell.text, &[], 1, 1)?;
-    append(out, r#"<table:table-cell office:value-type="string""#)?;
+    append(out, "<table:table-cell")?;
+    append(out, &value.attributes(None, allow_errors)?)?;
     for (axis, span) in [("rows", cell.row_span), ("columns", cell.column_span)] {
         if span > 1 {
             append(out, &format!(r#" table:number-{axis}-spanned="{span}""#))?;
@@ -41,7 +50,43 @@ fn toggle<T: Ord + Copy>(set: &mut BTreeSet<T>, key: T) {
     }
 }
 
+#[cfg(test)]
 fn rows(out: &mut String, table: &Table, remaining: &mut usize) -> Result<()> {
+    write_rows(out, table, remaining, None, true)
+}
+
+pub(super) fn write_rows(
+    out: &mut String,
+    table: &Table,
+    remaining: &mut usize,
+    source: Option<(&Model, ObjectId)>,
+    allow_errors: bool,
+) -> Result<()> {
+    render_rows(
+        out,
+        table,
+        remaining,
+        source,
+        allow_errors,
+        source.is_none(),
+    )
+}
+
+pub(super) fn render_rows(
+    out: &mut String,
+    table: &Table,
+    remaining: &mut usize,
+    source: Option<(&Model, ObjectId)>,
+    allow_errors: bool,
+    detached: bool,
+) -> Result<()> {
+    let row_start = if detached {
+        format!(
+            r#"<table:table-row xmlns:table="{TABLE}" xmlns:office="{OFFICE}" xmlns:text="{TEXT}""#
+        )
+    } else {
+        "<table:table-row".to_owned()
+    };
     let mut cells = table.cells().peekable();
     let mut changes = BTreeSet::<(u32, u32)>::new();
     let mut edges = BTreeSet::new();
@@ -59,14 +104,12 @@ fn rows(out: &mut String, table: &Table, remaining: &mut usize) -> Result<()> {
             break;
         };
         let bottom = next.max(row + 1);
+        append(out, &row_start)?;
         if bottom == row + 1 {
-            append(out, "<table:table-row>")?;
+            append(out, ">")?;
         } else {
             let count = bottom - row;
-            append(
-                out,
-                &format!(r#"<table:table-row table:number-rows-repeated="{count}">"#),
-            )?;
+            append(out, &format!(r#" table:number-rows-repeated="{count}">"#))?;
         }
         let mut column = 0;
         let mut boundaries = edges.iter().copied();
@@ -75,7 +118,18 @@ fn rows(out: &mut String, table: &Table, remaining: &mut usize) -> Result<()> {
             let limit = left.unwrap_or(COLUMNS);
             while let Some(((_, c), cell)) = cells.next_if(|&((r, c), _)| r == row && c < limit) {
                 repeat(out, "table-cell", c - column)?;
-                write_cell(out, cell, remaining)?;
+                let cache = source.and_then(|(model, table)| {
+                    model.formula_cache(CellAddress {
+                        table,
+                        row,
+                        column: c,
+                    })
+                });
+                if let Some(formula) = table.formula(row, c) {
+                    *remaining = remaining.checked_sub(formula.len()).ok_or(Error::Limit)?;
+                }
+                let value = typed::Value::from_cell(table, row, c, cell, cache)?;
+                write_cell(out, cell, value, allow_errors, remaining)?;
                 column = c + cell.column_span;
                 if cell.row_span > 1 {
                     // Shared edges cancel because the model forbids overlapping merges.
@@ -100,10 +154,8 @@ fn rows(out: &mut String, table: &Table, remaining: &mut usize) -> Result<()> {
         row = bottom;
     }
     if row == 0 {
-        append(
-            out,
-            "<table:table-row><table:table-cell/></table:table-row>",
-        )?;
+        append(out, &row_start)?;
+        append(out, "><table:table-cell/></table:table-row>")?;
     }
     Ok(())
 }
@@ -161,12 +213,20 @@ pub(crate) fn build(model: &Model, version: OdfVersion, sheets: &[Sheet]) -> Res
         append_attribute(&mut content, &tab.name)?;
         append(&mut content, &format!(r#""{style}>"#))?;
         repeat(&mut content, "table-column", table.columns())?;
-        rows(&mut content, table, &mut remaining)?;
+        write_rows(
+            &mut content,
+            table,
+            &mut remaining,
+            Some((model, id)),
+            version.as_str() == "1.4",
+        )?;
         append(&mut content, "</table:table>")?;
     }
     append(&mut content, tail)?;
     xml::parse(&content)?;
     parts.set(CONTENT, content)?;
+    super::book::convert_names(model, &mut parts)?;
+    super::grid::convert(model, &mut parts)?;
     parts.entries().try_fold(MAX_EXPANDED_BYTES, |left, part| {
         left.checked_sub(part.size).ok_or(Error::Limit)
     })?;

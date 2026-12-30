@@ -14,7 +14,7 @@ use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, Parts, Result};
 
 type Updates<'a> = BTreeMap<u32, BTreeMap<u32, &'a CalculatedValue>>;
 
-pub(crate) fn ordinary(cell: Node<'_, '_>) -> Result<bool> {
+pub(crate) fn eligible(cell: Node<'_, '_>, complete: bool) -> Result<bool> {
     if !cell.has_tag_name((TABLE, "table-cell"))
         || cell
             .attribute((TABLE, "formula"))
@@ -40,13 +40,11 @@ pub(crate) fn ordinary(cell: Node<'_, '_>) -> Result<bool> {
     };
     if cell.attributes().any(|a| match a.namespace() {
         Some(OFFICE) => a.name() != "value-type" && Some(a.name()) != key,
-        Some(TABLE) => matches!(
-            a.name(),
-            "number-rows-spanned"
-                | "number-columns-spanned"
-                | "number-matrix-rows-spanned"
-                | "number-matrix-columns-spanned"
-        ),
+        Some(TABLE) => match a.name() {
+            "number-rows-spanned" | "number-columns-spanned" => !complete,
+            "number-matrix-rows-spanned" | "number-matrix-columns-spanned" => true,
+            _ => false,
+        },
         _ => matches!(a.name(), "formula" | "value-type"),
     }) {
         return Ok(false);
@@ -65,8 +63,16 @@ pub(crate) fn ordinary(cell: Node<'_, '_>) -> Result<bool> {
     Ok(true)
 }
 
-pub(crate) fn cached(cell: Node<'_, '_>) -> Result<Option<CalculatedValue>> {
-    if !ordinary(cell)? {
+#[cfg(test)]
+fn cached(cell: Node<'_, '_>) -> Result<Option<CalculatedValue>> {
+    cached_in_sheet(cell, false)
+}
+
+pub(super) fn cached_in_sheet(
+    cell: Node<'_, '_>,
+    complete: bool,
+) -> Result<Option<CalculatedValue>> {
+    if !eligible(cell, complete)? {
         return Ok(None);
     }
     let value = match cell.attribute((OFFICE, "value-type")) {
@@ -163,11 +169,12 @@ fn update(
     result: &CalculatedValue,
     edits: &mut Edits,
     remaining: &mut usize,
+    complete: bool,
 ) -> Result<()> {
-    if !ordinary(cell)? {
+    if !eligible(cell, complete)? {
         return Err(Error::Unrepresentable);
     }
-    if cached(cell)?.as_ref() == Some(result) {
+    if cached_in_sheet(cell, complete)?.as_ref() == Some(result) {
         return Ok(());
     }
     let number;
@@ -211,6 +218,7 @@ fn write_sheet(
     if protected(sheet)? {
         return Err(Error::Unrepresentable);
     }
+    let complete = super::merges::complete(sheet)?;
     let mut matched = 0;
     let mut next_row = 0;
     for row in axis(sheet, "table-row", ROW_GROUPS) {
@@ -219,6 +227,9 @@ fn write_sheet(
         for cell in cells(row) {
             let cols = extent(cell, COLUMN_REPEAT, &mut next_col, COLUMNS)?;
             spans(cell, &rows, &cols, |vertical, horizontal| {
+                if complete && super::merges::ordinary(cell) {
+                    return Ok(());
+                }
                 if updates
                     .range(vertical)
                     .any(|(_, row)| row.range(horizontal.clone()).next().is_some())
@@ -231,7 +242,7 @@ fn write_sheet(
                 .get(&rows.start)
                 .and_then(|row| row.get(&cols.start))
             {
-                update(cell, result, edits, remaining)?;
+                update(cell, result, edits, remaining, complete)?;
                 matched += 1;
             }
         }

@@ -33,6 +33,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         "../../rust-toolchain.toml",
         "../eoc-model/Cargo.toml",
         "../eoc-model/src",
+        "../eoc-table/Cargo.toml",
+        "../eoc-table/src",
         "../eoc-io/Cargo.toml",
         "../eoc-io/src",
         "../eoc-render/Cargo.toml",

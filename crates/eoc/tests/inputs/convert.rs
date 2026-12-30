@@ -204,7 +204,7 @@ fn reordered_sheet_copies_keep_their_source_names_and_edits_after_source_deletio
 }
 
 #[test]
-fn new_merged_cells_require_confirmation_and_reopen_as_preserved_ods_ranges() -> Result<()> {
+fn new_merged_cells_reopen_as_editable_ods_ranges_without_data_loss() -> Result<()> {
     let mut session = Session::default();
     let id = session.create(Xlsx(Strict))?;
     let document = session.document(id)?;
@@ -235,22 +235,21 @@ fn new_merged_cells_require_confirmation_and_reopen_as_preserved_ods_ranges() ->
         row_count: 2,
         column_count: 3,
     };
-    let loss = ConversionDifference {
-        subject: ConversionSubject::Diagnostic(Location::Cells(area)),
-        effect: ConversionEffect::LoseEditability,
-    };
-    assert_eq!(plan.differences(), &[REWRITE, loss]);
-    assert!(plan.requires_confirmation());
-    assert_eq!(plan.encode(), Err(Error::ConfirmationRequired));
-    let bytes = plan.encode_confirmed()?;
-    let opened = reopen(&bytes, target, Capability::Preserve)?;
-    check_contents(&opened, Table, Some(ORIGINAL))?;
+    assert_eq!(plan.differences(), &[REWRITE]);
+    assert!(!plan.requires_confirmation());
+    let bytes = plan.encode()?;
+    let opened = reopen(&bytes, target, Capability::Editable)?;
+    assert_eq!(opened.model().order().len(), 1);
+    assert_eq!(
+        opened.model().object(opened.model().order()[0])?,
+        edited.model().object(table)?
+    );
     let model = opened.model();
     let table = model.order()[0];
     let range = Location::Cells(CellRange { table, ..area });
-    assert!(model.diagnostics().any(|issue| issue.location == range));
+    assert!(!model.diagnostics().any(|issue| issue.location == range));
     for (row, column, expected) in [
-        (2, 1, Capability::Preserve),
+        (2, 1, Capability::Editable),
         (3, 3, Capability::Preserve),
         (3, 4, Capability::Editable),
     ] {

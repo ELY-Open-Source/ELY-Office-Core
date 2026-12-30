@@ -2,9 +2,9 @@ use super::{
     Result,
     paths::{Scale, color},
 };
-use crate::{EMU_PER_PT, RenderError};
+use crate::{DevicePoint, EMU_PER_PT, RenderError, Rotation};
 use eoc_model::{EditTarget, Model, ObjectId, Script, TextFormat};
-use eoc_text::{Baseline, Fonts, LayoutError, Paragraph, StyledRange, TextStyle};
+use eoc_text::{Baseline, Fonts, LayoutError, LineBox, Paragraph, StyledRange, TextStyle};
 use tiny_skia::{FillRule, PathBuilder, Pixmap, Transform};
 use ttf_parser::{Face, GlyphId, OutlineBuilder, Tag};
 
@@ -178,53 +178,138 @@ pub(super) fn draw(
             highlights(canvas, scale, &line, value, &formats)?;
         }
         let baseline = (line.offset as f64 + line.thickness as f64 * 0.8) * scale.y;
-        for cluster in line.clusters {
-            if cluster.glyphs.is_empty() {
-                continue;
+        draw_line(
+            canvas,
+            fonts,
+            &line,
+            &LinePaint {
+                origin: DevicePoint { x: 0., y: baseline },
+                scale: (scale.x, scale.y),
+                rotation: Rotation::new(0),
+                formats: &formats,
+                base,
+            },
+        )?;
+    }
+    Ok(())
+}
+
+/// A clipped transparent RGBA surface for already shaped horizontal lines.
+pub struct GlyphCanvas(Pixmap);
+
+impl GlyphCanvas {
+    pub const MAX_BYTES: usize = super::MAX_PIXEL_BYTES;
+
+    pub fn new(width: u32, height: u32, byte_limit: usize) -> Result<Self> {
+        if width == 0 || height == 0 {
+            return Err(RenderError::InvalidGeometry);
+        }
+        if u64::from(width) * u64::from(height) > (byte_limit.min(Self::MAX_BYTES) / 4) as u64 {
+            return Err(RenderError::ResourceLimit);
+        }
+        Pixmap::new(width, height)
+            .map(Self)
+            .ok_or(RenderError::ResourceLimit)
+    }
+
+    /// The baseline is in device pixels, the scale in pixels per EMU and the angle in 1/60000 degrees.
+    pub fn line(
+        &mut self,
+        fonts: &Fonts,
+        line: &LineBox,
+        origin: DevicePoint,
+        scale: f64,
+        angle: i32,
+        base: [u8; 4],
+    ) -> Result<()> {
+        if !origin.x.is_finite() || !origin.y.is_finite() || !scale.is_finite() || scale <= 0. {
+            return Err(RenderError::InvalidGeometry);
+        }
+        draw_line(
+            &mut self.0,
+            fonts,
+            line,
+            &LinePaint {
+                origin,
+                scale: (scale, scale),
+                rotation: Rotation::new(angle),
+                formats: &[],
+                base,
+            },
+        )
+    }
+
+    pub fn premultiplied_rgba(&self) -> &[u8] {
+        self.0.data()
+    }
+}
+
+struct LinePaint<'a> {
+    origin: DevicePoint,
+    scale: (f64, f64),
+    rotation: Rotation,
+    formats: &'a [TextFormat],
+    base: [u8; 4],
+}
+
+fn draw_line(
+    canvas: &mut Pixmap,
+    fonts: &Fonts,
+    line: &LineBox,
+    brush: &LinePaint<'_>,
+) -> Result<()> {
+    let (ux, uy) = brush.rotation.apply(1., 0., 0., 0.);
+    let (vx, vy) = brush.rotation.apply(0., 1., 0., 0.);
+    let (sx, sy) = brush.scale;
+    let formats = brush.formats;
+    for cluster in &line.clusters {
+        if cluster.glyphs.is_empty() {
+            continue;
+        }
+        let mut face = Face::parse(fonts.bytes(cluster.font)?, cluster.font.index)
+            .map_err(|_| LayoutError::InvalidFont)?;
+        for axis in cluster.axes.iter() {
+            face.set_variation(Tag::from_bytes(&axis.tag), axis.value)
+                .ok_or(LayoutError::InvalidStyle)?;
+        }
+        let horizontal = cluster.x_size_emu as f64 / f64::from(face.units_per_em());
+        let factor = cluster.size_emu as f64 / f64::from(face.units_per_em());
+        let idx = formats.partition_point(|range| range.bytes.end <= cluster.bytes.start);
+        let rgba = formats
+            .get(idx)
+            .filter(|range| range.bytes.contains(&cluster.bytes.start))
+            .and_then(|range| range.format.color_rgb)
+            .map_or(brush.base, |[r, g, b]| [r, g, b, 255]);
+        let paint = color(rgba);
+        let mut x = cluster.start as f64;
+        let mut y = 0.;
+        for glyph in &cluster.glyphs {
+            let mut path = Outline::default();
+            if face.outline_glyph(GlyphId(glyph.id), &mut path).is_some() {
+                let dx = (x + glyph.x_offset as f64) * sx;
+                let dy = -(y + glyph.y_offset as f64) * sy;
+                let transform = Transform::from_row(
+                    (ux * horizontal * sx) as f32,
+                    (uy * horizontal * sx) as f32,
+                    (-vx * factor * sy) as f32,
+                    (-vy * factor * sy) as f32,
+                    (brush.origin.x + ux * dx + vx * dy) as f32,
+                    (brush.origin.y + uy * dx + vy * dy) as f32,
+                );
+                let outline = path
+                    .0
+                    .finish()
+                    .ok_or(RenderError::UnsupportedGlyph(glyph.id))?;
+                canvas.fill_path(&outline, &paint, FillRule::Winding, transform, None);
+            } else if face
+                .glyph_raster_image(GlyphId(glyph.id), u16::MAX)
+                .is_some()
+                || face.glyph_svg_image(GlyphId(glyph.id)).is_some()
+            {
+                return Err(RenderError::UnsupportedGlyph(glyph.id));
             }
-            let mut face = Face::parse(fonts.bytes(cluster.font)?, cluster.font.index)
-                .map_err(|_| LayoutError::InvalidFont)?;
-            for axis in cluster.axes.iter() {
-                face.set_variation(Tag::from_bytes(&axis.tag), axis.value)
-                    .ok_or(LayoutError::InvalidStyle)?;
-            }
-            let horizontal = cluster.x_size_emu as f64 / f64::from(face.units_per_em());
-            let factor = cluster.size_emu as f64 / f64::from(face.units_per_em());
-            let idx = formats.partition_point(|range| range.bytes.end <= cluster.bytes.start);
-            let rgba = formats
-                .get(idx)
-                .filter(|range| range.bytes.contains(&cluster.bytes.start))
-                .and_then(|range| range.format.color_rgb)
-                .map_or(base, |[r, g, b]| [r, g, b, 255]);
-            let paint = color(rgba);
-            let mut x = cluster.start as f64;
-            let mut y = 0.;
-            for glyph in cluster.glyphs {
-                let mut path = Outline::default();
-                if face.outline_glyph(GlyphId(glyph.id), &mut path).is_some() {
-                    let transform = Transform::from_row(
-                        (horizontal * scale.x) as f32,
-                        0.,
-                        0.,
-                        -(factor * scale.y) as f32,
-                        ((x + glyph.x_offset as f64) * scale.x) as f32,
-                        (baseline - (y + glyph.y_offset as f64) * scale.y) as f32,
-                    );
-                    let outline = path
-                        .0
-                        .finish()
-                        .ok_or(RenderError::UnsupportedGlyph(glyph.id))?;
-                    canvas.fill_path(&outline, &paint, FillRule::Winding, transform, None);
-                } else if face
-                    .glyph_raster_image(GlyphId(glyph.id), u16::MAX)
-                    .is_some()
-                    || face.glyph_svg_image(GlyphId(glyph.id)).is_some()
-                {
-                    return Err(RenderError::UnsupportedGlyph(glyph.id));
-                }
-                x += glyph.x_advance as f64;
-                y += glyph.y_advance as f64;
-            }
+            x += glyph.x_advance as f64;
+            y += glyph.y_advance as f64;
         }
     }
     Ok(())

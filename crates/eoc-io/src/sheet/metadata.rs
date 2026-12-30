@@ -1,0 +1,211 @@
+use super::{child, children, number};
+use crate::{
+    Error, Parts, Result,
+    conversion::Sheet,
+    xml::{self, Edits, escape},
+};
+use eoc_model::{
+    DefinedName, DiagnosticKind, Location, Model, ModelError, ObjectId, SheetProtection, Worksheet,
+};
+use roxmltree::Node;
+use std::collections::BTreeMap;
+
+pub(crate) fn record(
+    model: &mut Model,
+    id: ObjectId,
+    part: &str,
+    node: Node<'_, '_>,
+    spec: Result<Sheet>,
+    protection: SheetProtection,
+) -> Result<()> {
+    match spec {
+        Ok(tab) if !tab.name.is_empty() && model.sheet_by_name(&tab.name).is_none() => {
+            model.set_sheet(
+                id,
+                Worksheet {
+                    name: tab.name,
+                    visibility: tab.visibility,
+                    protection,
+                },
+            )?;
+        }
+        Ok(_) | Err(Error::InvalidXml | Error::Unrepresentable) => {
+            if protection != SheetProtection::None {
+                model.report(DiagnosticKind::ProtectedRegion, Location::Object(id))?;
+            }
+            eprintln!("stage=sheet_properties object={id:?} code=Unrepresentable");
+            model.report(
+                DiagnosticKind::UnsupportedObject,
+                Location::Source {
+                    part: part.into(),
+                    bytes: node.range(),
+                    object: None,
+                },
+            )?;
+        }
+        Err(error) => return Err(error),
+    }
+    Ok(())
+}
+
+pub(super) fn defined_names(
+    root: Node<'_, '_>,
+    model: &mut Model,
+    start: usize,
+    loaded: &[ObjectId],
+    total: usize,
+) -> Result<()> {
+    let Some(list) = child(root, "definedNames")? else {
+        return Ok(());
+    };
+    for node in children(list, "definedName") {
+        let index = node
+            .attribute("localSheetId")
+            .map(number)
+            .transpose()?
+            .map(|i| i as usize);
+        let sheet = match index {
+            Some(i) if i >= total => return Err(Error::InvalidPackage),
+            Some(i) if i >= start && i - start < loaded.len() => Some(loaded[i - start]),
+            None if start == 0 => None,
+            _ => continue,
+        };
+        let name = super::decode_name(node.attribute("name").ok_or(Error::InvalidXml)?)?;
+        let expression = node.text().ok_or(Error::InvalidXml)?;
+        if name.trim().is_empty()
+            || expression.trim().is_empty()
+            || model.defined_name(sheet, &name).is_some()
+        {
+            return Err(Error::InvalidXml);
+        }
+        model.set_defined_name(DefinedName {
+            sheet,
+            name,
+            formula: format!("={expression}"),
+        })?;
+    }
+    Ok(())
+}
+
+pub(super) fn names_changed(before: &Model, after: &Model) -> bool {
+    !before.defined_names().eq(after.defined_names())
+        || (before.order() != after.order() && after.defined_names().any(|n| n.sheet.is_some()))
+}
+
+fn index(model: &Model, id: ObjectId) -> Result<usize> {
+    model
+        .order()
+        .iter()
+        .position(|key| *key == id)
+        .ok_or(Error::Model(ModelError::MissingObject(id)))
+}
+
+pub(super) fn definition(entry: &DefinedName, model: &Model, ns: &str) -> Result<String> {
+    let scope = entry
+        .sheet
+        .map(|id| index(model, id))
+        .transpose()?
+        .map(|i| format!(r#" localSheetId="{i}""#))
+        .unwrap_or_default();
+    let name = super::encode_name(&entry.name)?;
+    let body = escape(entry.formula.strip_prefix('=').ok_or(Error::InvalidXml)?)?;
+    Ok(format!(
+        r#"<definedName xmlns="{ns}" name="{name}"{scope}>{body}</definedName>"#
+    ))
+}
+
+pub(super) fn write_names(
+    before: &Model,
+    after: &Model,
+    parts: &mut Parts,
+    path: &str,
+) -> Result<()> {
+    if !names_changed(before, after) {
+        return Ok(());
+    }
+    let text = parts.text(path)?;
+    let xml = xml::parse(text)?;
+    let root = xml.root_element();
+    let ns = root.tag_name().namespace().ok_or(Error::InvalidXml)?;
+    let list = child(root, "definedNames")?;
+    let mut edits = Edits::default();
+    let mut pending: BTreeMap<_, _> = after
+        .defined_names()
+        .map(|n| ((n.sheet, n.name.to_uppercase()), n))
+        .collect();
+    if let Some(list) = list {
+        if list.parent() != Some(root) {
+            return Err(Error::Unrepresentable);
+        }
+        for item in children(list, "definedName") {
+            if item.parent() != Some(list) {
+                return Err(Error::Unrepresentable);
+            }
+            let scope = item.attribute("localSheetId").map(number).transpose()?;
+            let sheet = scope
+                .map(|n| {
+                    before
+                        .order()
+                        .get(n as usize)
+                        .copied()
+                        .ok_or(Error::InvalidXml)
+                })
+                .transpose()?;
+            let name = super::decode_name(item.attribute("name").ok_or(Error::InvalidXml)?)?;
+            let Some(new) = pending.remove(&(sheet, name.to_uppercase())) else {
+                edits.replace(item.range(), String::new());
+                continue;
+            };
+            if new.name != name {
+                let attr = item.attribute_node("name").ok_or(Error::InvalidXml)?;
+                edits.replace(attr.range_value(), super::encode_name(&new.name)?);
+            }
+            if let Some(id) = sheet {
+                let at = index(after, id)?;
+                if Some(at) != scope.map(|n| n as usize) {
+                    let attr = item
+                        .attribute_node("localSheetId")
+                        .ok_or(Error::InvalidXml)?;
+                    edits.replace(attr.range_value(), at.to_string());
+                }
+            }
+            let value = new.formula.strip_prefix('=').ok_or(Error::InvalidXml)?;
+            if Some(value) != item.text() {
+                if item.children().any(|n| !n.is_text()) {
+                    return Err(Error::Unrepresentable);
+                }
+                edits.set_inner(item, escape(value)?)?;
+            }
+        }
+    }
+    if !pending.is_empty() {
+        let mut items = String::new();
+        for definition_to_add in pending.values() {
+            let node = definition(definition_to_add, after, ns)?;
+            if items.len() + node.len() > crate::MAX_EXPANDED_BYTES {
+                return Err(Error::Limit);
+            }
+            items.push_str(&node);
+        }
+        if let Some(list) = list {
+            edits.append(list, items)?;
+        } else {
+            let mut anchor = child(root, "sheets")?.ok_or(Error::InvalidXml)?;
+            for name in ["functionGroups", "externalReferences"] {
+                if let Some(parent) = child(root, name)? {
+                    anchor = parent;
+                }
+            }
+            if anchor.parent() != Some(root) {
+                return Err(Error::Unrepresentable);
+            }
+            let end = anchor.range().end;
+            edits.replace(
+                end..end,
+                format!(r#"<definedNames xmlns="{ns}">{items}</definedNames>"#),
+            );
+        }
+    }
+    let updated = edits.apply(text)?;
+    parts.set(path, updated)
+}

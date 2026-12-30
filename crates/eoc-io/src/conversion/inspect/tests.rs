@@ -126,41 +126,41 @@ fn names_and_ordinary_hidden_states_are_retained_in_both_encodings() -> Result<(
 }
 
 #[test]
-fn xlsx_formulas_and_typed_cached_results_have_separate_locations() -> Result<()> {
+fn xlsx_typed_values_keep_their_types_and_dates_and_arrays_remain_located() -> Result<()> {
     let mut parts = opc::blank(DocumentApp::Table, Strict)?;
     let data = r#"<sheetData><row r="1">
 <c r="A1"><f>1+1</f><v>2</v></c><c r="B1" t="b"><v>1</v></c>
 <c r="C1" t="d"><v>2026-12-29</v></c><c r="D1" t="e"><v>#N/A</v></c>
-<c r="E1" t="str"><v>初版往返校验文本</v></c>
+<c r="E1" t="str"><v>初版往返校验文本</v></c><c r="F1"><f t="array" ref="F1">1+1</f><v>2</v></c>
 </row></sheetData>"#;
     substitute(&mut parts, TAB, "<sheetData/>", data)?;
     let changes = inspect(&parts)?;
-    location(&parts, &changes, TAB, "<f>1+1</f>", "f", LoseEditability)?;
-    for value in ["2", "1", "2026-12-29", "#N/A"] {
-        location(
-            &parts,
-            &changes,
-            TAB,
-            &format!("<v>{value}</v>"),
-            "v",
-            Flatten,
-        )?;
-    }
-    assert_eq!(changes.len(), 5);
+    location(
+        &parts,
+        &changes,
+        TAB,
+        r#"<f t="array" ref="F1">1+1</f>"#,
+        "f",
+        LoseEditability,
+    )?;
+    location(&parts, &changes, TAB, "<v>2026-12-29</v>", "v", Flatten)?;
+    assert_eq!(changes.len(), 2);
     Ok(())
 }
 
 #[test]
-fn ods_formulas_types_and_distinct_display_values_are_reported() -> Result<()> {
+fn ods_preserves_known_formulas_and_locates_unsupported_expressions_and_display_changes()
+-> Result<()> {
     let mut parts = odf::blank(DocumentApp::Table, V1_4Extended)?;
     let data = r#"<table:table-cell xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2"
 table:formula="of:=1+1" office:value-type="float" office:value="2"><text:p>2.00</text:p></table:table-cell>
-<table:table-cell office:value-type="string" office:string-value="初版往返校验文本"><text:p>初版往返校验文本</text:p></table:table-cell>"#;
+<table:table-cell office:value-type="string" office:string-value="初版往返校验文本"><text:p>初版往返校验文本</text:p></table:table-cell>
+<table:table-cell table:formula="u:=1+1" office:value-type="percentage" office:value="2"><text:p>2</text:p></table:table-cell>"#;
     substitute(&mut parts, odf::CONTENT, "<table:table-cell/>", data)?;
     let changes = inspect(&parts)?;
     for (raw, name, effect) in [
-        (r#"table:formula="of:=1+1""#, "formula", LoseEditability),
-        (r#"office:value-type="float""#, "value-type", Flatten),
+        (r#"table:formula="u:=1+1""#, "formula", LoseEditability),
+        (r#"office:value-type="percentage""#, "value-type", Flatten),
         ("<text:p>2.00</text:p>", "p", Discard),
     ] {
         location(&parts, &changes, odf::CONTENT, raw, name, effect)?;
@@ -322,10 +322,11 @@ fn worksheet_relationships_determine_which_data_is_projected() -> Result<()> {
         &mut parts,
         path,
         "<sheetData/>",
-        "<sheetData><row><c><v>2</v></c></row></sheetData>",
+        r#"<sheetData><row><c><v>2</v></c><c t="d"><v>2026-12-29</v></c></row></sheetData>"#,
     )?;
     let changes = inspect(&parts)?;
-    location(&parts, &changes, path, "<v>2</v>", "v", Flatten)
+    assert_eq!(changes.len(), 1);
+    location(&parts, &changes, path, "<v>2026-12-29</v>", "v", Flatten)
 }
 
 #[test]

@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use eoc_model::Model;
+use eoc_model::{CellKind, Model, SheetVisibility, Table, valid_sheet_name};
 use roxmltree::Node;
 
 use super::{WORKSHEET, child, children, number, order, root, strings, update};
@@ -47,6 +47,18 @@ fn check_sheet(book: &Opc<'_>, path: &str, parts: &Parts, fixed: bool) -> Result
         {
             continue;
         }
+        if fixed && n.has_tag_name((book.class.sheet(), "sheetProtection")) && !n.has_children() {
+            continue;
+        }
+        if n.has_tag_name((book.class.sheet(), "f"))
+            && (n.attribute("t").is_some_and(|kind| kind != "normal")
+                || n.attributes()
+                    .any(|a| !matches!(a.name(), "t" | "ca" | "bx"))
+                || n.text().is_none_or(str::is_empty)
+                || n.children().any(|n| !n.is_text()))
+        {
+            return Err(Error::Unrepresentable);
+        }
         if n.tag_name().namespace() != Some(book.class.sheet())
             || !matches!(
                 n.tag_name().name(),
@@ -66,7 +78,10 @@ fn check_sheet(book: &Opc<'_>, path: &str, parts: &Parts, fixed: bool) -> Result
                     | "sheetData"
                     | "row"
                     | "c"
+                    | "f"
                     | "v"
+                    | "mergeCells"
+                    | "mergeCell"
                     | "is"
                     | "t"
                     | "pageMargins"
@@ -84,6 +99,35 @@ fn check_sheet(book: &Opc<'_>, path: &str, parts: &Parts, fixed: bool) -> Result
         shared |= n.has_tag_name("c") && n.attribute("t") == Some("s");
     }
     Ok(shared)
+}
+
+pub(crate) fn check_formulas(book: &Opc<'_>, path: &str, table: &Table) -> Result<()> {
+    let doc = parse(book.xml(path)?)?;
+    let sheet = root(&doc, book.class.sheet(), "worksheet")?;
+    let data = child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
+    let mut expected = table.indexed_cells(CellKind::Formula);
+    for row in super::rows(data) {
+        let (r, row) = row?;
+        for cell in super::cells(row, r) {
+            let (c, cell) = cell?;
+            if let Some(f) = child(cell, "f")? {
+                let source = table
+                    .formula(r, c)
+                    .and_then(|s| s.strip_prefix('='))
+                    .ok_or(Error::Unrepresentable)?;
+                if expected.next() != Some((r, c))
+                    || f.text() != Some(source)
+                    || f.children().any(|n| !n.is_text())
+                {
+                    return Err(Error::Unrepresentable);
+                }
+            }
+        }
+    }
+    if expected.next().is_some() {
+        return Err(Error::Unrepresentable);
+    }
+    Ok(())
 }
 
 pub(super) fn clear_selection(source: String, ns: &str) -> Result<String> {
@@ -105,24 +149,120 @@ pub(super) fn clear_selection(source: String, ns: &str) -> Result<String> {
     }
 }
 
+pub(crate) struct Tab {
+    pub source: Option<usize>,
+    pub name: String,
+    pub visibility: SheetVisibility,
+}
+
+pub(crate) fn state(visibility: SheetVisibility) -> &'static str {
+    match visibility {
+        SheetVisibility::Visible => "visible",
+        SheetVisibility::Hidden => "hidden",
+        SheetVisibility::VeryHidden => "veryHidden",
+    }
+}
+
+pub(crate) fn plan(before: &Model, after: &Model) -> Result<Vec<Tab>> {
+    if after.order().len() > 65_534 {
+        return Err(Error::Limit);
+    }
+    let tabs = sequence(before, after, 31)?;
+    if !tabs
+        .iter()
+        .any(|tab| tab.visibility == SheetVisibility::Visible)
+        || tabs.iter().any(|tab| !valid_sheet_name(&tab.name))
+    {
+        return Err(Error::Unrepresentable);
+    }
+    Ok(tabs)
+}
+
+pub(crate) fn sequence(before: &Model, after: &Model, limit: usize) -> Result<Vec<Tab>> {
+    let mut original = BTreeMap::new();
+    let mut reserved = BTreeSet::new();
+    for (index, &id) in before.order().iter().enumerate() {
+        let tab = before.sheet(id).ok_or(Error::Unrepresentable)?;
+        original.insert(id, index);
+        reserved.insert(tab.name.to_uppercase());
+    }
+    let mut tabs = Vec::with_capacity(after.order().len());
+    for &id in after.order() {
+        let tab = after.sheet(id).ok_or(Error::Unrepresentable)?;
+        let root = after.copy_source(id).unwrap_or(id);
+        let source = original.get(&id).or_else(|| original.get(&root)).copied();
+        let auto =
+            !after.sheet_name_assigned(id) && !original.contains_key(&id) && source.is_some();
+        let name = if auto {
+            String::new()
+        } else {
+            reserved.insert(tab.name.to_uppercase());
+            tab.name.clone()
+        };
+        tabs.push(Tab {
+            source,
+            name,
+            visibility: tab.visibility,
+        });
+    }
+    let mut remaining = crate::MAX_EXPANDED_BYTES;
+    let mut names = BTreeSet::new();
+    for tab in &mut tabs {
+        if tab.name.is_empty() {
+            let index = tab.source.ok_or(Error::Unrepresentable)?;
+            let source = before
+                .sheet(before.order()[index])
+                .ok_or(Error::Unrepresentable)?;
+            tab.name = order::copy_name(&source.name, &mut reserved, limit)?;
+        }
+        remaining = remaining.checked_sub(tab.name.len()).ok_or(Error::Limit)?;
+        if !names.insert(tab.name.to_uppercase()) {
+            return Err(Error::Unrepresentable);
+        }
+    }
+    Ok(tabs)
+}
+
 fn views(main: Node<'_, '_>, before: &Model, after: &Model, edits: &mut Edits) -> Result<()> {
     let positions: BTreeMap<_, _> = after
         .order()
         .iter()
         .enumerate()
+        .filter(|&(_, &id)| {
+            after
+                .sheet(id)
+                .is_some_and(|tab| tab.visibility == SheetVisibility::Visible)
+        })
         .map(|(i, &id)| (id, i))
         .collect();
+    let first = positions
+        .values()
+        .copied()
+        .min()
+        .ok_or(Error::Unrepresentable)?;
+    let ns = main.tag_name().namespace().ok_or(Error::InvalidXml)?;
+    let views = child(main, "bookViews")?;
     for node in main.children().filter(Node::is_element) {
-        if node.tag_name().namespace() != main.tag_name().namespace() {
+        if node.tag_name().namespace() != Some(ns) {
             return Err(Error::Unrepresentable);
         }
         match node.tag_name().name() {
-            "fileVersion" | "workbookPr" | "sheets" | "calcPr" => {}
-            "definedNames" | "workbookProtection" if !node.children().any(|n| n.is_element()) => {}
+            "sheets" => {}
+            "fileVersion" | "workbookPr" | "calcPr" | "workbookProtection"
+                if !node.children().any(|n| n.is_element()) => {}
+            "definedNames" => {
+                for item in node.children().filter(Node::is_element) {
+                    if !item.has_tag_name((ns, "definedName"))
+                        || item.children().any(|n| !n.is_text())
+                    {
+                        return Err(Error::Unrepresentable);
+                    }
+                }
+            }
             "bookViews" => {
                 for view in node.children().filter(Node::is_element) {
-                    if !view.has_tag_name("workbookView")
-                        || view.tag_name().namespace() != main.tag_name().namespace()
+                    if !view.has_tag_name((ns, "workbookView"))
+                        || view.children().any(|n| n.is_element())
                     {
                         return Err(Error::Unrepresentable);
                     }
@@ -131,12 +271,7 @@ fn views(main: Node<'_, '_>, before: &Model, after: &Model, edits: &mut Edits) -
                         let old =
                             attr.map(|a| number(a.value())).transpose()?.unwrap_or(0) as usize;
                         let id = before.order().get(old).ok_or(Error::InvalidPackage)?;
-                        let Some(&target) = positions.get(id) else {
-                            if attr.is_some() {
-                                return Err(Error::Unrepresentable);
-                            }
-                            continue;
-                        };
+                        let target = positions.get(id).copied().unwrap_or(first);
                         if target != old {
                             if let Some(attr) = attr {
                                 edits.replace(attr.range_value(), target.to_string());
@@ -150,7 +285,70 @@ fn views(main: Node<'_, '_>, before: &Model, after: &Model, edits: &mut Edits) -
             _ => return Err(Error::Unrepresentable),
         }
     }
+    if first != 0 && views.is_none_or(|list| !list.children().any(|n| n.is_element())) {
+        let view =
+            format!(r#"<workbookView xmlns="{ns}" activeTab="{first}" firstSheet="{first}"/>"#);
+        if let Some(list) = views {
+            edits.append(list, view)?;
+        } else {
+            let at = child(main, "sheets")?
+                .ok_or(Error::InvalidXml)?
+                .range()
+                .start;
+            edits.replace(
+                at..at,
+                format!(r#"<bookViews xmlns="{ns}">{view}</bookViews>"#),
+            );
+        }
+    }
     Ok(())
+}
+
+fn tab_xml(
+    book: &Opc<'_>,
+    source: Option<Node<'_, '_>>,
+    tab: &Tab,
+    fresh: Option<(u32, String)>,
+) -> Result<String> {
+    let state = state(tab.visibility);
+    let Some(sheet) = source else {
+        let (number, link) = fresh.ok_or(Error::InvalidPackage)?;
+        return Ok(format!(
+            r#"<sheet xmlns="{}" xmlns:r="{}" name="{}" sheetId="{number}" state="{state}" r:id="{link}"/>"#,
+            book.class.sheet(),
+            book.class.rel(),
+            strings::encode(&tab.name)?
+        ));
+    };
+    let mut changes = Edits::default();
+    let old = sheet.attribute_node("name").ok_or(Error::InvalidXml)?;
+    if strings::decode(old.value())? != tab.name {
+        changes.replace(old.range_value(), strings::encode(&tab.name)?);
+    }
+    if let Some(attr) = sheet.attribute_node("state") {
+        if attr.value() != state {
+            changes.replace(attr.range_value(), state.to_owned());
+        }
+    } else if tab.visibility != SheetVisibility::Visible {
+        update::insert_attr(&mut changes, sheet, format!(r#" state="{state}""#))?;
+    }
+    if let Some((number, link)) = fresh {
+        changes.replace(
+            sheet
+                .attribute_node("sheetId")
+                .ok_or(Error::InvalidXml)?
+                .range_value(),
+            number.to_string(),
+        );
+        changes.replace(
+            sheet
+                .attribute_node((book.class.rel(), "id"))
+                .ok_or(Error::InvalidXml)?
+                .range_value(),
+            link,
+        );
+    }
+    changes.apply_node(sheet)
 }
 
 fn rel_id<'a>(node: Node<'a, '_>, book: &Opc<'_>) -> Result<&'a str> {
@@ -170,12 +368,14 @@ pub(super) fn rewrite(
     if structure_locked(main)? {
         return Err(Error::Unrepresentable);
     }
-    let sources = order::sources(before, after)?;
+    let tabs = plan(before, after)?;
     let mut edits = Edits::default();
     views(main, before, after, &mut edits)?;
     let list = child(main, "sheets")?.ok_or(Error::InvalidXml)?;
     let sheets: Vec<_> = children(list, "sheet").collect();
-    if list.parent() != Some(main)
+    if sheets.len() != before.order().len()
+        || sheets.len() != paths.len()
+        || list.parent() != Some(main)
         || list.children().filter(Node::is_element).count() != sheets.len()
     {
         return Err(Error::Unrepresentable);
@@ -212,13 +412,11 @@ pub(super) fn rewrite(
     let mut ids = BTreeSet::new();
     let mut shared = Vec::new();
     for (index, &sheet) in sheets.iter().enumerate() {
-        let visible = match sheet.attribute("state") {
-            None | Some("visible") => true,
-            Some("hidden" | "veryHidden") => false,
-            _ => return Err(Error::InvalidXml),
-        };
+        let original = before
+            .sheet(before.order()[index])
+            .ok_or(Error::Unrepresentable)?;
         if sheet.parent() != Some(list)
-            || (!visible && !unchanged.contains(&index))
+            || sheet.attribute("state").unwrap_or("visible") != state(original.visibility)
             || sheet.attributes().any(|attr| match attr.namespace() {
                 Some(ns) => ns != book.class.rel() || attr.name() != "id",
                 None => !matches!(attr.name(), "name" | "sheetId" | "state"),
@@ -231,7 +429,10 @@ pub(super) fn rewrite(
         }
         let name = strings::decode(sheet.attribute("name").ok_or(Error::InvalidXml)?)?;
         let number = number(sheet.attribute("sheetId").ok_or(Error::InvalidXml)?)?;
-        if name.encode_utf16().count() > 31 || number > 65_534 || !names.insert(name.to_uppercase())
+        if name != original.name
+            || !valid_sheet_name(&name)
+            || number > 65_534
+            || !names.insert(name.to_uppercase())
         {
             return Err(Error::InvalidPackage);
         }
@@ -265,14 +466,15 @@ pub(super) fn rewrite(
     let mut numbers = (1..=65_534u32).filter(|n| !ids.contains(n));
     let mut link_number = 0u32;
     let mut file_number = 0u32;
-    let replacements = sources.into_iter().zip(after.order()).map(|(index, &id)| {
-        let sheet = sheets[index];
-        let path = &paths[index];
-        if before.order()[index] == id {
+    let replacements = tabs.into_iter().zip(after.order()).map(|(tab, &id)| {
+        let index = tab.source.unwrap_or(usize::MAX);
+        let sheet = tab.source.map(|i| sheets[i]);
+        let path = tab.source.map_or(&paths[0], |i| &paths[i]);
+        if before.order().get(index) == Some(&id) {
             destinations.push((index, path.clone()));
-            return Ok(main.document().input_text()[sheet.range()].to_owned());
+            return tab_xml(book, sheet, &tab, None);
         }
-        *counts_changed |= shared[index];
+        *counts_changed |= tab.source.is_some_and(|i| shared[i]);
         let number = numbers.next().ok_or(Error::Limit)?;
         let link = loop {
             link_number = link_number.checked_add(1).ok_or(Error::Limit)?;
@@ -297,25 +499,7 @@ pub(super) fn rewrite(
         ));
         new_types.push_str(&opc::override_xml(&file, WORKSHEET)?);
         destinations.push((index, file));
-        let original = sheet.attribute_node("name").ok_or(Error::InvalidXml)?;
-        let name = order::copy_name(&strings::decode(original.value())?, &mut names, 31)?;
-        let mut copy = Edits::default();
-        copy.replace(original.range_value(), strings::encode(&name)?);
-        copy.replace(
-            sheet
-                .attribute_node("sheetId")
-                .ok_or(Error::InvalidXml)?
-                .range_value(),
-            number.to_string(),
-        );
-        copy.replace(
-            sheet
-                .attribute_node((book.class.rel(), "id"))
-                .ok_or(Error::InvalidXml)?
-                .range_value(),
-            link,
-        );
-        copy.apply_node(sheet)
+        tab_xml(book, sheet, &tab, Some((number, link)))
     });
     order::rewrite(&sheets, replacements, &mut edits)?;
     out.set(book.main, edits.apply(main.document().input_text())?)?;
@@ -327,3 +511,6 @@ pub(super) fn rewrite(
     out.set(opc::TYPES, type_edits.apply(types.input_text())?)?;
     Ok(destinations)
 }
+
+#[cfg(test)]
+mod tests;

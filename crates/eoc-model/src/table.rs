@@ -1,13 +1,20 @@
 mod document;
+mod grid;
+mod name;
 mod structure;
+mod values;
 mod widths;
 
 use std::sync::Arc;
 
-use perennial::{OrdMap, OrdSet};
+use perennial::OrdSet;
+use values::{Cells, Data};
 
 use crate::StyleId;
 pub use document::*;
+pub use grid::*;
+pub use name::valid_sheet_name;
+pub use values::{CellKind, CellValue};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Cell {
@@ -75,7 +82,8 @@ pub enum TableError {
 pub struct Table {
     rows: u32,
     columns: u32,
-    pub(crate) cells: OrdMap<(u32, u32), Cell>,
+    pub(crate) cells: Cells,
+    grid: Option<Arc<WorksheetGrid>>,
     pub(crate) merged: OrdSet<(u32, u32)>,
     layout: Option<Arc<TableLayout>>,
 }
@@ -88,7 +96,8 @@ impl Table {
         Ok(Self {
             rows,
             columns,
-            cells: OrdMap::new(),
+            cells: Cells::default(),
+            grid: None,
             merged: OrdSet::new(),
             layout: None,
         })
@@ -110,11 +119,33 @@ impl Table {
         if row >= self.rows || column >= self.columns {
             return false;
         }
-        self.cells.contains_key(&(row, column))
-            || !self.merged.range(..(row, column)).any(|&(r, c)| {
+        self.covering_anchor(row, column) == (row, column)
+    }
+
+    pub(crate) fn covering_anchor(&self, row: u32, column: u32) -> (u32, u32) {
+        if self.cell(row, column).is_some() {
+            return (row, column);
+        }
+        self.merged
+            .range(..(row, column))
+            .copied()
+            .find(|&(r, c)| {
                 let cell = &self.cells[&(r, c)];
                 r + cell.row_span > row && c <= column && c + cell.column_span > column
             })
+            .unwrap_or((row, column))
+    }
+
+    pub fn grid(&self) -> Option<&WorksheetGrid> {
+        self.grid.as_deref()
+    }
+
+    pub fn grid_mut(&mut self) -> &mut WorksheetGrid {
+        Arc::make_mut(self.grid.get_or_insert_with(Arc::default))
+    }
+
+    pub fn merged_cells(&self) -> impl Iterator<Item = ((u32, u32), &Cell)> {
+        self.merged.iter().map(|key| (*key, &self.cells[key]))
     }
 
     pub fn cells(&self) -> impl Iterator<Item = ((u32, u32), &Cell)> {
@@ -159,6 +190,39 @@ impl Table {
     }
 
     pub fn set(&mut self, row: u32, column: u32, cell: Cell) -> Result<(), TableError> {
+        let data = if self
+            .cell(row, column)
+            .is_some_and(|old| old.text == cell.text)
+        {
+            self.cells
+                .data(&(row, column))
+                .cloned()
+                .ok_or(TableError::InvalidCell { row, column })?
+        } else {
+            match self.cells.data(&(row, column)) {
+                None if cell.text.is_empty() => Data::Blank,
+                Some(Data::Number(_)) => cell
+                    .text
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|n| n.is_finite())
+                    .map_or(Data::Text, |n| Data::Number(n.to_bits())),
+                Some(Data::Boolean(_)) if matches!(cell.text.as_str(), "0" | "1") => {
+                    Data::Boolean(cell.text == "1")
+                }
+                _ => Data::Text,
+            }
+        };
+        self.set_data(row, column, cell, data)
+    }
+
+    fn set_data(
+        &mut self,
+        row: u32,
+        column: u32,
+        cell: Cell,
+        data: Data,
+    ) -> Result<(), TableError> {
         let (bottom, right) = self.bounds(row, column, cell.row_span, cell.column_span)?;
         let anchor = (row, column);
         if let Some(layout) = &self.layout
@@ -171,9 +235,7 @@ impl Table {
             && old.row_span == cell.row_span
             && old.column_span == cell.column_span
         {
-            if old != &cell {
-                self.cells.insert(anchor, cell);
-            }
+            self.cells.insert(anchor, cell, data);
             return Ok(());
         }
         let last = (bottom - 1, right - 1);
@@ -215,7 +277,7 @@ impl Table {
                 self.merged.remove(&anchor);
             }
         }
-        self.cells.insert(anchor, cell);
+        self.cells.insert(anchor, cell, data);
         Ok(())
     }
 }

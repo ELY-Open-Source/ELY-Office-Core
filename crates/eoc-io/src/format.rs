@@ -137,6 +137,7 @@ impl FileFormat {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ImportFormat {
     Doc,
+    Xls,
     Rtf,
     Txt,
 }
@@ -154,6 +155,7 @@ impl Input {
         match self {
             Self::Document(format) | Self::Template(format) => format.app(),
             Self::MacroEnabled(app) => app,
+            Self::Import(ImportFormat::Xls) => DocumentApp::Table,
             Self::Import(ImportFormat::Doc | ImportFormat::Rtf | ImportFormat::Txt) => {
                 DocumentApp::Doc
             }

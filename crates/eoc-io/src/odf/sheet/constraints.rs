@@ -6,7 +6,7 @@ use roxmltree::Node;
 
 use super::{
     COLUMN_REPEAT, COLUMNS, ROW_GROUPS, ROW_REPEAT, ROWS, TABLE, TEXT, axis, can_split, cells,
-    editable_paragraph, extent, protected, spans, text,
+    editable_content, extent, merges, protected, spans, text, typed,
 };
 use crate::odf::{CONTENT, DRAW, XLINK};
 use crate::sheet::{area, formula, region};
@@ -58,8 +58,13 @@ pub(super) fn expression<'a>(node: Node<'a, '_>, value: &'a str) -> Option<&'a s
     .then_some(body)
 }
 
-pub(super) fn report(model: &mut Model, id: ObjectId, sheet: Node<'_, '_>) -> Result<()> {
-    if protected(sheet)? {
+pub(super) fn report(
+    model: &mut Model,
+    id: ObjectId,
+    sheet: Node<'_, '_>,
+    complete: bool,
+) -> Result<()> {
+    if super::protection(sheet)? == eoc_model::SheetProtection::Source {
         model.report(DiagnosticKind::ProtectedRegion, Location::Object(id))?;
     }
     let targets = OnceCell::new();
@@ -80,25 +85,48 @@ pub(super) fn report(model: &mut Model, id: ObjectId, sheet: Node<'_, '_>) -> Re
             if node.descendants().any(|n| broken_link(n, &targets)) {
                 model.report(DiagnosticKind::BrokenLink, Location::Cells(cell))?;
             }
+            if complete && node.has_tag_name((TABLE, "covered-table-cell")) {
+                continue;
+            }
             let mut covered = false;
             spans(node, &rows, &cols, |vertical, horizontal| {
+                if complete && merges::ordinary(node) {
+                    return Ok(());
+                }
                 let span = region(id, vertical, horizontal);
                 model.report(DiagnosticKind::UnsupportedObject, Location::Cells(span))?;
                 covered = true;
                 Ok(())
             })?;
             if let Some(value) = node.attribute((TABLE, "formula")) {
-                formula::report(model, CONTENT, node, cell, expression(node, value), true)?;
-                if !covered && rows.len() == 1 && cols.len() == 1 && super::cache::ordinary(node)? {
-                    model.record_formula_cache(cell, super::cache::cached(node)?)?;
+                let editable = !covered
+                    && rows.len() == 1
+                    && cols.len() == 1
+                    && super::cache::eligible(node, complete)?
+                    && typed::formula(node).is_some();
+                formula::report(
+                    model,
+                    CONTENT,
+                    node,
+                    cell,
+                    expression(node, value),
+                    true,
+                    editable,
+                )?;
+                if editable {
+                    model.record_formula_cache(
+                        cell,
+                        super::cache::cached_in_sheet(node, complete)?,
+                    )?;
                     continue;
                 }
             }
-            let unsupported = match editable_paragraph(node) {
-                Ok(p) => p.is_some_and(|n| !text::editable(n)),
-                Err(Error::Unrepresentable) => true,
-                Err(error) => return Err(error),
-            };
+            let unsupported = !typed::scalar(node)
+                || match editable_content(node) {
+                    Ok(p) => p.is_some_and(|n| !text::editable(n)),
+                    Err(Error::Unrepresentable) => true,
+                    Err(error) => return Err(error),
+                };
             if !covered && (unsupported || (cols.len() > 1 && !can_split(node))) {
                 model.report(DiagnosticKind::UnsupportedObject, Location::Cells(cell))?;
             }

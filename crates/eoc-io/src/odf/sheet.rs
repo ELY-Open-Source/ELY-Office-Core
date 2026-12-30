@@ -1,9 +1,11 @@
 pub(crate) mod cache;
 pub(crate) mod convert;
+pub(crate) use merges::complete as complete_merges;
 use std::collections::BTreeMap;
 use std::ops::Range;
+pub(crate) use typed::formula as typed_formula;
 
-use eoc_model::{Cell, CellAddress, Model, Object, Table};
+use eoc_model::{Cell, CellAddress, CellValue, Model, Object, Table};
 use roxmltree::{Attribute, Node};
 
 use super::{OFFICE, TABLE, TEXT, text, units};
@@ -11,23 +13,29 @@ use crate::sheet::order;
 use crate::xml::{Edits, escape};
 use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, Parts, Result};
 
+pub(crate) mod book;
 mod constraints;
+pub(super) mod grid;
+mod merges;
 mod structure;
 #[cfg(test)]
 mod tests;
+mod typed;
+#[cfg(test)]
+mod typed_tests;
 
 const ROWS: u32 = 1_048_576;
 const COLUMNS: u32 = 16_384;
 const ROW_REPEAT: &str = "number-rows-repeated";
 const COLUMN_REPEAT: &str = "number-columns-repeated";
-const ROW_GROUPS: &[&str] = &["table-rows", "table-header-rows", "table-row-group"];
+pub(crate) const ROW_GROUPS: &[&str] = &["table-rows", "table-header-rows", "table-row-group"];
 const COLUMN_GROUPS: &[&str] = &[
     "table-columns",
     "table-header-columns",
     "table-column-group",
 ];
 
-type RowChanges<'a> = BTreeMap<u32, Option<&'a str>>;
+type RowChanges<'a> = BTreeMap<u32, Option<typed::Value<'a>>>;
 type Changes<'a> = BTreeMap<u32, RowChanges<'a>>;
 
 pub(super) fn blank() -> &'static str {
@@ -37,7 +45,7 @@ pub(super) fn blank() -> &'static str {
     )
 }
 
-fn axis<'a, 'i>(
+pub(crate) fn axis<'a, 'i>(
     table: Node<'a, 'i>,
     name: &'static str,
     groups: &'static [&'static str],
@@ -211,8 +219,19 @@ pub(crate) fn merge_table(parts: &Parts, index: usize) -> Result<Table> {
         .nth(index)
         .ok_or(Error::InvalidRange)?;
     let fonts = text::Fonts::new(root, None);
+    let protect = protected(sheet)?;
+    let external = if protect && parts.contains(super::STYLES) {
+        let version = root
+            .attribute((OFFICE, "version"))
+            .ok_or(Error::InvalidXml)?;
+        Some(super::styles(parts, version)?)
+    } else {
+        None
+    };
+    let catalog = protect
+        .then(|| grid::styles::Catalog::new(root, external.as_ref().map(|doc| doc.root_element())));
     let mut remaining = MAX_EXPANDED_BYTES;
-    read_table(sheet, &mut remaining, &fonts, true).map(|(table, _)| table)
+    read_table(sheet, &mut remaining, &fonts, true, catalog.as_ref()).map(|(table, _, _)| table)
 }
 
 type DeclaredFonts<'a> = Vec<(Range<u32>, Range<u32>, text::FontRanges<'a>)>;
@@ -222,16 +241,72 @@ fn read_table<'a>(
     remaining: &mut usize,
     fonts: &text::Fonts<'a, '_>,
     merge: bool,
-) -> Result<(Table, DeclaredFonts<'a>)> {
-    column_count(sheet)?;
+    protection: Option<&grid::styles::Catalog<'_, '_>>,
+) -> Result<(Table, DeclaredFonts<'a>, bool)> {
+    let mut hidden = crate::merge::Axis::default();
+    let mut concealed = crate::merge::Axis::default();
+    if merge {
+        let mut next = 0;
+        for col in axis(sheet, "table-column", COLUMN_GROUPS) {
+            let range = extent(col, COLUMN_REPEAT, &mut next, COLUMNS)?;
+            if !crate::merge::odf_visible(col, sheet)? {
+                hidden.hide(range);
+            } else if let Some(styles) = protection
+                && styles.hidden(col.attribute((TABLE, "default-cell-style-name")))?
+            {
+                concealed.hide(hidden.project(range));
+            }
+        }
+        if next < COLUMNS
+            && let Some(styles) = protection
+            && styles.hidden(None)?
+        {
+            concealed.hide(hidden.project(next..COLUMNS));
+        }
+    } else {
+        column_count(sheet)?;
+    }
     let mut table = Table::new(ROWS, COLUMNS)?;
+    let complete = !merge && merges::complete(sheet)?;
     let mut declared = Vec::new();
     let mut next_row = 0;
+    let mut skipped = 0;
     for row in axis(sheet, "table-row", ROW_GROUPS) {
         let rows = extent(row, ROW_REPEAT, &mut next_row, ROWS)?;
+        if merge && !crate::merge::odf_visible(row, sheet)? {
+            skipped += rows.end - rows.start;
+            continue;
+        }
+        let rows = rows.start - skipped..rows.end - skipped;
         let mut next_col = 0;
         for node in cells(row) {
             let cols = extent(node, COLUMN_REPEAT, &mut next_col, COLUMNS)?;
+            let cols = if merge { hidden.project(cols) } else { cols };
+            if cols.is_empty() {
+                continue;
+            }
+            // A protected value is blank at the same field position. Only hidden tracks shift fields.
+            let mut mask = None;
+            if let Some(styles) = protection {
+                if let Some(name) = node
+                    .attribute((TABLE, "style-name"))
+                    .or_else(|| row.attribute((TABLE, "default-cell-style-name")))
+                {
+                    if styles.hidden(Some(name))? {
+                        continue;
+                    }
+                } else {
+                    mask = Some(&concealed);
+                }
+            }
+            let cols = if let Some(axis) = mask {
+                axis.project(cols)
+            } else {
+                cols
+            };
+            if cols.is_empty() {
+                continue;
+            }
             let limit = (*remaining / rows.len() / cols.len()).saturating_sub(size_of::<Cell>());
             let mut spans = Vec::new();
             let kind = node.attribute((OFFICE, "value-type"));
@@ -240,14 +315,39 @@ fn read_table<'a>(
                     || positive(node, "number-rows-spanned")? != 1
                     || positive(node, "number-columns-spanned")? != 1
                     || kind == Some("error")
-                    || (node.has_attribute((TABLE, "formula"))
-                        && matches!(kind, None | Some("void"))))
+                    || node.attribute((TABLE, "formula")).is_some_and(|f| {
+                        f.trim().is_empty() || matches!(kind, None | Some("void"))
+                    }))
             {
                 return Err(Error::Unrepresentable);
             }
-            let Some(mut value) = cell_text(node, limit, fonts, &mut spans)? else {
+            if node.has_tag_name((TABLE, "covered-table-cell")) {
                 continue;
+            }
+            let single = rows.len() == 1 && cols.len() == 1;
+            let formula = if !merge && single {
+                typed::formula(node)
+            } else {
+                None
             };
+            let (row_span, column_span) = if complete {
+                (
+                    positive(node, "number-rows-spanned")?,
+                    positive(node, "number-columns-spanned")?,
+                )
+            } else {
+                (1, 1)
+            };
+            let projection = cell_text(node, limit, fonts, &mut spans)?;
+            if projection.is_none()
+                && formula.is_none()
+                && row_span == 1
+                && column_span == 1
+                && (merge || !single || kind != Some("void"))
+            {
+                continue;
+            }
+            let mut value = projection.unwrap_or_default();
             if merge {
                 match kind {
                     Some("boolean") => value = crate::merge::boolean(value.trim())?,
@@ -258,36 +358,66 @@ fn read_table<'a>(
                 }
             }
             charge(remaining, &value, &spans, rows.len(), cols.len())?;
+            let data = if let Some(source) = formula {
+                *remaining = remaining.checked_sub(source.len()).ok_or(Error::Limit)?;
+                CellValue::Formula(source)
+            } else if merge || node.has_attribute((TABLE, "formula")) {
+                CellValue::Text(value.clone())
+            } else {
+                typed::read(node, &value)?
+            };
+            if !merge
+                && !matches!(&data, CellValue::Text(_))
+                && let Some(display) = typed::projection(node, &value)
+            {
+                value = display.to_owned();
+            }
             if !merge && !spans.is_empty() {
                 declared.push((rows.clone(), cols.clone(), spans));
             }
             for r in rows.clone() {
                 for c in cols.clone() {
-                    table.set(
+                    let c = mask.map_or(c, |axis| axis.source(c));
+                    table.set_typed(
                         r,
                         c,
                         Cell {
                             text: value.clone(),
+                            row_span,
+                            column_span,
                             ..Cell::default()
                         },
+                        data.clone(),
                     )?;
                 }
             }
         }
     }
-    Ok((table, declared))
+    Ok((table, declared, complete))
 }
 
-pub(super) fn read(
+#[cfg(test)]
+fn read(
     sheet: Node<'_, '_>,
     model: &mut Model,
     remaining: &mut usize,
     fonts: &text::Fonts<'_, '_>,
-) -> Result<()> {
+) -> Result<eoc_model::ObjectId> {
+    read_with_grid(sheet, model, remaining, fonts, &grid::Reader::default())
+}
+
+pub(super) fn read_with_grid(
+    sheet: Node<'_, '_>,
+    model: &mut Model,
+    remaining: &mut usize,
+    fonts: &text::Fonts<'_, '_>,
+    grid: &grid::Reader<'_, '_>,
+) -> Result<eoc_model::ObjectId> {
     *remaining = remaining
         .checked_sub(size_of::<Object>())
         .ok_or(Error::Limit)?;
-    let (table, declared) = read_table(sheet, remaining, fonts, false)?;
+    let (mut table, declared, complete) = read_table(sheet, remaining, fonts, false, None)?;
+    grid.apply(sheet, &mut table, remaining)?;
     let id = model.insert(Object::Table(table))?;
     for (rows, cols, spans) in declared {
         for row in rows {
@@ -306,7 +436,24 @@ pub(super) fn read(
             }
         }
     }
-    constraints::report(model, id, sheet)
+    constraints::report(model, id, sheet, complete)?;
+    Ok(id)
+}
+
+pub(super) fn protection(node: Node<'_, '_>) -> Result<eoc_model::SheetProtection> {
+    use eoc_model::SheetProtection;
+    if !protected(node)? {
+        return Ok(SheetProtection::None);
+    }
+    if node.attribute((TABLE, "name")).is_none_or(str::is_empty)
+        || node.has_attribute((TABLE, "protect"))
+        || node
+            .attributes()
+            .any(|a| a.name().starts_with("protection-key"))
+    {
+        return Ok(SheetProtection::Source);
+    }
+    Ok(SheetProtection::Locked)
 }
 
 fn changes<'a>(old: &Table, new: &'a Table, remaining: &mut usize) -> Result<Changes<'a>> {
@@ -315,12 +462,16 @@ fn changes<'a>(old: &Table, new: &'a Table, remaining: &mut usize) -> Result<Cha
     }
     let mut changes = Changes::new();
     for ((r, c), cell) in new.cells() {
-        if cell.style.is_some() || cell.row_span != 1 || cell.column_span != 1 {
+        if cell.style.is_some() {
             return Err(Error::Unrepresentable);
         }
         charge(remaining, &cell.text, &[], 1, 1)?;
-        if old.cell(r, c) != Some(cell) {
-            changes.entry(r).or_default().insert(c, Some(&cell.text));
+        if let Some(source) = new.formula(r, c) {
+            *remaining = remaining.checked_sub(source.len()).ok_or(Error::Limit)?;
+        }
+        if old.cell(r, c) != Some(cell) || !typed::same(old, new, r, c) {
+            let value = typed::Value::from_cell(new, r, c, cell, None)?;
+            changes.entry(r).or_default().insert(c, Some(value));
         }
     }
     for ((r, c), _) in old.cells() {
@@ -391,6 +542,10 @@ fn editable_paragraph<'a, 'i>(cell: Node<'a, 'i>) -> Result<Option<Node<'a, 'i>>
     {
         return Err(Error::Unrepresentable);
     }
+    editable_content(cell)
+}
+
+fn editable_content<'a, 'i>(cell: Node<'a, 'i>) -> Result<Option<Node<'a, 'i>>> {
     let mut p = None;
     let mut extension = false;
     for child in cell.children().filter(Node::is_element) {
@@ -466,8 +621,10 @@ fn can_split(node: Node<'_, '_>) -> bool {
             && !n.has_attribute((TABLE, "formula"))
             && matches!(
                 (n.tag_name().namespace(), n.tag_name().name()),
-                (Some(TABLE), "table-row" | "table-cell")
-                    | (Some(TEXT), "p" | "span" | "s" | "line-break" | "tab")
+                (
+                    Some(TABLE),
+                    "table-row" | "table-cell" | "covered-table-cell"
+                ) | (Some(TEXT), "p" | "span" | "s" | "line-break" | "tab")
             )
     })
 }
@@ -514,7 +671,7 @@ pub(crate) fn split<T>(
     Ok(())
 }
 
-fn more_cells(first: u32, changes: &RowChanges<'_>) -> Result<String> {
+fn more_cells(first: u32, changes: &RowChanges<'_>, errors: bool) -> Result<String> {
     let mut xml = String::new();
     let mut next = first;
     for (&col, value) in changes.range(first..) {
@@ -528,11 +685,12 @@ fn more_cells(first: u32, changes: &RowChanges<'_>) -> Result<String> {
             )?;
         }
         let value = value.ok_or(Error::Unrepresentable)?;
-        let p = text::paragraph(value)?;
+        let attrs = value.attributes(None, errors)?;
+        let p = text::paragraph(value.text)?;
         append(
             &mut xml,
             &format!(
-                r#"<table:table-cell xmlns:table="{TABLE}" xmlns:office="{OFFICE}" office:value-type="string">{p}</table:table-cell>"#
+                r#"<table:table-cell xmlns:table="{TABLE}" xmlns:office="{OFFICE}"{attrs}>{p}</table:table-cell>"#
             ),
         )?;
         next = col + 1;
@@ -540,15 +698,20 @@ fn more_cells(first: u32, changes: &RowChanges<'_>) -> Result<String> {
     Ok(xml)
 }
 
-fn edit_row(row: Node<'_, '_>, changes: &RowChanges<'_>, edits: &mut Edits) -> Result<()> {
+fn edit_row(
+    row: Node<'_, '_>,
+    changes: &RowChanges<'_>,
+    edits: &mut Edits,
+    complete: bool,
+) -> Result<()> {
     let mut next = 0;
     for cell in cells(row) {
         let span = extent(cell, COLUMN_REPEAT, &mut next, COLUMNS)?;
         split(cell, COLUMN_REPEAT, span, changes, edits, |value, patch| {
-            edit_cell(cell, *value, patch)
+            typed::edit(cell, *value, patch, complete)
         })?;
     }
-    let tail = more_cells(next, changes)?;
+    let tail = more_cells(next, changes, typed::errors(row))?;
     if !tail.is_empty() {
         edits.append(row, tail)?;
     }
@@ -585,15 +748,19 @@ pub(crate) fn spans(
 }
 
 fn edit_sheet(sheet: Node<'_, '_>, changes: &Changes<'_>, edits: &mut Edits) -> Result<()> {
-    if protected(sheet)? {
+    if protection(sheet)? == eoc_model::SheetProtection::Source {
         return Err(Error::Unrepresentable);
     }
+    let complete = merges::complete(sheet)?;
     let mut next = 0;
     for row in axis(sheet, "table-row", ROW_GROUPS) {
         let rows = extent(row, ROW_REPEAT, &mut next, ROWS)?;
         let mut col = 0;
         for cell in cells(row) {
             let cols = extent(cell, COLUMN_REPEAT, &mut col, COLUMNS)?;
+            if complete && merges::ordinary(cell) {
+                continue;
+            }
             spans(cell, &rows, &cols, |vertical, horizontal| {
                 if changes
                     .range(vertical)
@@ -605,7 +772,7 @@ fn edit_sheet(sheet: Node<'_, '_>, changes: &Changes<'_>, edits: &mut Edits) -> 
             })?;
         }
         split(row, ROW_REPEAT, rows, changes, edits, |values, patch| {
-            edit_row(row, values, patch)
+            edit_row(row, values, patch, complete)
         })?;
     }
     let mut tail = String::new();
@@ -645,7 +812,7 @@ fn edit_sheet(sheet: Node<'_, '_>, changes: &Changes<'_>, edits: &mut Edits) -> 
             &mut tail,
             &format!(r#"<table:table-row xmlns:table="{TABLE}">"#),
         )?;
-        append(&mut tail, &more_cells(0, values)?)?;
+        append(&mut tail, &more_cells(0, values, typed::errors(sheet))?)?;
         append(&mut tail, "</table:table-row>")?;
         next = row + 1;
     }
@@ -675,7 +842,7 @@ pub(super) fn write(
         return Err(Error::InvalidPackage);
     }
     let mut remaining = MAX_EXPANDED_BYTES;
-    let mut patch = |index: usize, id, edits: &mut Edits| -> Result<()> {
+    let patch = |index: usize, id, edits: &mut Edits, remaining: &mut usize| -> Result<()> {
         let source = before.order()[index];
         let (Object::Table(old), Object::Table(new)) = (before.object(source)?, after.object(id)?)
         else {
@@ -684,36 +851,63 @@ pub(super) fn write(
         if after.object_style(id)?.is_some() {
             return Err(Error::Unrepresentable);
         }
-        remaining = remaining
+        *remaining = remaining
             .checked_sub(size_of::<Object>())
             .ok_or(Error::Limit)?;
-        let changed = changes(old, new, &mut remaining)?;
+        if !merges::same(old, new) {
+            return merges::replace(sheets[index], new, remaining, edits, (after, id));
+        }
+        let changed = changes(old, new, remaining)?;
         if !changed.is_empty() {
             edit_sheet(sheets[index], &changed, edits)?;
         }
         Ok(())
     };
-    if before.order() == after.order() {
+    if before.order() == after.order() && !crate::sheet::metadata_changed(before, after) {
         for (index, &id) in after.order().iter().enumerate() {
-            patch(index, id, edits)?;
+            patch(index, id, edits, &mut remaining)?;
         }
         return Ok(());
     }
-    let sources = order::sources(before, after)?;
     let unchanged = order::unchanged_positions(before, after)?;
     let mut names = structure::verify(body, parts, &sheets, &unchanged)?;
-    let replacements = sources.into_iter().zip(after.order()).map(|(index, &id)| {
+    let mut seen = std::collections::BTreeSet::new();
+    let sources = before
+        .order()
+        .iter()
+        .enumerate()
+        .map(|(i, &id)| (id, i))
+        .collect::<BTreeMap<_, _>>();
+    let replacements = after.order().iter().map(|&id| {
+        let tab = after.sheet(id).ok_or(Error::Unrepresentable)?;
+        let source = after.copy_source(id).unwrap_or(id);
+        let Some(&index) = sources.get(&source) else {
+            if !seen.insert(tab.name.to_uppercase()) {
+                return Err(Error::Unrepresentable);
+            }
+            return book::new_sheet(after, id, &mut remaining, typed::errors(body));
+        };
         let sheet = sheets[index];
         let mut local = Edits::default();
-        if before.order()[index] != id {
-            let name = sheet
-                .attribute_node((TABLE, "name"))
-                .ok_or(Error::InvalidPackage)?;
-            let copy = order::copy_name(name.value(), &mut names, usize::MAX)?;
-            set_attribute(sheet, name, escape(&copy)?, &mut local)?;
+        let attr = sheet
+            .attribute_node((TABLE, "name"))
+            .ok_or(Error::InvalidPackage)?;
+        let name = if id != source && !after.sheet_name_assigned(id) {
+            order::copy_name(attr.value(), &mut names, usize::MAX)?
+        } else {
+            tab.name.clone()
+        };
+        if !seen.insert(name.to_uppercase()) {
+            return Err(Error::Unrepresentable);
         }
-        patch(index, id, &mut local)?;
+        if attr.value() != name {
+            set_attribute(sheet, attr, escape(&name)?, &mut local)?;
+        }
+        patch(index, id, &mut local, &mut remaining)?;
         local.apply_node(sheet)
     });
+    if after.order().is_empty() {
+        return Err(Error::Unrepresentable);
+    }
     order::rewrite(&sheets, replacements, edits)
 }

@@ -1,0 +1,383 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+
+use eoc_model::{CellDirection, Model, Object, Table, WorksheetGrid};
+use roxmltree::Node;
+
+use super::constraints::{Formats, formats};
+use super::{COLUMNS, ROWS, cells, child, children, number, rows, tracks, update, worksheets};
+use crate::opc::{Opc, attach_part, picture::set_attribute};
+use crate::xml::{Edits, parse};
+use crate::{Error, MAX_EXPANDED_BYTES, Parts, Result};
+
+const MEDIA_TYPE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml";
+type Address = (u32, u32);
+
+// The parity of the two sets of non-overlapping rectangles gives just the changed cells.
+fn differences(
+    ranges: impl Iterator<Item = (Range<u32>, Range<u32>)>,
+    changes: &mut BTreeSet<Address>,
+) -> Result<()> {
+    let mut events = BTreeMap::<u32, Vec<Range<u32>>>::new();
+    for (r, c) in ranges {
+        events.entry(r.start).or_default().push(c.clone());
+        events.entry(r.end).or_default().push(c);
+    }
+    let mut edges = BTreeSet::<u32>::new();
+    let mut start = 0;
+    for (end, cols) in events {
+        let mut points = edges.iter();
+        while let Some(&left) = points.next() {
+            let &right = points.next().ok_or(Error::InvalidRange)?;
+            if u64::from(end - start) * u64::from(right - left) > (MAX_EXPANDED_BYTES / 96) as u64 {
+                return Err(Error::Limit);
+            }
+            for r in start..end {
+                for c in left..right {
+                    changes.insert((r, c));
+                    if changes.len() > MAX_EXPANDED_BYTES / 96 {
+                        return Err(Error::Limit);
+                    }
+                }
+            }
+        }
+        for c in cols {
+            for point in [c.start, c.end] {
+                if !edges.insert(point) {
+                    edges.remove(&point);
+                }
+            }
+        }
+        start = end;
+    }
+    Ok(())
+}
+
+fn changed(actual: &WorksheetGrid, wanted: &WorksheetGrid) -> Result<BTreeSet<Address>> {
+    let mut keys = BTreeSet::new();
+    differences(actual.wrapped().chain(wanted.wrapped()), &mut keys)?;
+    differences(actual.unlocked().chain(wanted.unlocked()), &mut keys)?;
+    for direction in [
+        CellDirection::RightToLeft,
+        CellDirection::TopToBottom,
+        CellDirection::BottomToTop,
+    ] {
+        differences(
+            actual
+                .directions()
+                .chain(wanted.directions())
+                .filter_map(|(r, c, v)| (v == direction).then_some((r, c))),
+            &mut keys,
+        )?;
+    }
+    Ok(keys)
+}
+
+fn fresh(ns: &str) -> String {
+    format!(
+        r#"<styleSheet xmlns="{ns}"><fonts count="1"><font/></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs></styleSheet>"#
+    )
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+struct Format {
+    index: u32,
+    wrap: bool,
+    reading: u8,
+    rotation: u8,
+    locked: bool,
+}
+
+fn direction(value: CellDirection) -> (u8, u8) {
+    match value {
+        CellDirection::LeftToRight => (0, 0),
+        CellDirection::RightToLeft => (2, 0),
+        CellDirection::BottomToTop => (0, 90),
+        CellDirection::TopToBottom => (0, 180),
+    }
+}
+
+impl Format {
+    fn for_cell(index: u32, grid: &WorksheetGrid, r: u32, c: u32) -> Self {
+        let (reading, rotation) = direction(grid.direction(r, c));
+        Self {
+            index,
+            wrap: grid.is_wrapped(r, c),
+            reading,
+            rotation,
+            locked: grid.is_locked(r, c),
+        }
+    }
+
+    fn existing(index: u32, formats: &Formats<'_>) -> Self {
+        let (reading, rotation) =
+            direction(formats.directions.get(&index).copied().unwrap_or_default());
+        Self {
+            index,
+            wrap: formats.wrapped.contains(&index),
+            reading,
+            rotation,
+            locked: !formats.unlocked.contains(&index),
+        }
+    }
+
+    fn encode(self, xf: Node<'_, '_>, old: Self, ns: &str) -> Result<String> {
+        let mut edits = Edits::default();
+        let mut extra = String::new();
+        let protection = child(xf, "protection")?;
+        if old.wrap != self.wrap || (old.reading, old.rotation) != (self.reading, self.rotation) {
+            set_attribute(xf, "applyAlignment", "1", &mut edits)?;
+            let wrap = u8::from(self.wrap);
+            if let Some(align) = child(xf, "alignment")? {
+                if align.parent() != Some(xf) {
+                    return Err(Error::Unrepresentable);
+                }
+                if old.wrap != self.wrap {
+                    set_attribute(align, "wrapText", &wrap.to_string(), &mut edits)?;
+                }
+                if (old.reading, old.rotation) != (self.reading, self.rotation) {
+                    set_attribute(align, "readingOrder", &self.reading.to_string(), &mut edits)?;
+                    set_attribute(
+                        align,
+                        "textRotation",
+                        &self.rotation.to_string(),
+                        &mut edits,
+                    )?;
+                }
+            } else {
+                let node = format!(
+                    r#"<alignment xmlns="{ns}" wrapText="{wrap}" readingOrder="{}" textRotation="{}"/>"#,
+                    self.reading, self.rotation
+                );
+                if let Some(at) = protection {
+                    let pos = at.range().start;
+                    edits.replace(pos..pos, node);
+                } else {
+                    extra.push_str(&node);
+                }
+            }
+        }
+        if old.locked != self.locked {
+            set_attribute(xf, "applyProtection", "1", &mut edits)?;
+            let locked = u8::from(self.locked);
+            if let Some(n) = protection {
+                if n.parent() != Some(xf) {
+                    return Err(Error::Unrepresentable);
+                }
+                set_attribute(n, "locked", &locked.to_string(), &mut edits)?;
+            } else {
+                extra.push_str(&format!(r#"<protection xmlns="{ns}" locked="{locked}"/>"#));
+            }
+        }
+        if !extra.is_empty() {
+            if let Some(ext) = child(xf, "extLst")? {
+                let pos = ext.range().start;
+                edits.replace(pos..pos, extra);
+            } else {
+                edits.append(xf, extra)?;
+            }
+        }
+        edits.apply_node(xf)
+    }
+}
+
+struct StyleList<'a, 'i> {
+    container: Option<Node<'a, 'i>>,
+    nodes: Vec<Node<'a, 'i>>,
+    added: BTreeMap<Format, u32>,
+    extra: String,
+    formats: Formats<'a>,
+    ns: &'a str,
+}
+
+impl StyleList<'_, '_> {
+    fn index(&mut self, format: Format) -> Result<u32> {
+        let base = Format::existing(format.index, &self.formats);
+        if format == base {
+            return Ok(base.index);
+        }
+        if let Some(&index) = self.added.get(&format) {
+            return Ok(index);
+        }
+        let xf = self
+            .nodes
+            .get(format.index as usize)
+            .ok_or(Error::Unrepresentable)?;
+        if xf.parent() != self.container {
+            return Err(Error::Unrepresentable);
+        }
+        let index = self.nodes.len() + self.added.len();
+        if index >= 65_490 {
+            return Err(Error::Limit);
+        }
+        let data = format.encode(*xf, base, self.ns)?;
+        if data.len() > MAX_EXPANDED_BYTES - self.extra.len() {
+            return Err(Error::Limit);
+        }
+        self.extra.push_str(&data);
+        self.added.insert(format, index as u32);
+        Ok(index as u32)
+    }
+
+    fn apply(&self) -> Result<String> {
+        let list = self.container.ok_or(Error::Unrepresentable)?;
+        let mut edits = Edits::default();
+        set_attribute(
+            list,
+            "count",
+            &(self.nodes.len() + self.added.len()).to_string(),
+            &mut edits,
+        )?;
+        edits.append(list, self.extra.clone())?;
+        edits.apply(list.document().input_text())
+    }
+}
+
+fn current(node: Node<'_, '_>, formats: &Formats<'_>) -> Result<WorksheetGrid> {
+    let mut table = Table::new(ROWS, COLUMNS)?;
+    tracks::read(node, &mut table, formats)?;
+    Ok(table.grid().cloned().unwrap_or_default())
+}
+
+fn patch(
+    source: &str,
+    old: Option<&Table>,
+    target: &Table,
+    styles: &mut StyleList<'_, '_>,
+) -> Result<Option<String>> {
+    let empty = WorksheetGrid::default();
+    let expected = target.grid().unwrap_or(&empty);
+    let doc = parse(source)?;
+    let sheet = doc.root_element();
+    let actual = current(sheet, &styles.formats)?;
+    let mut required = changed(&actual, expected)?;
+    let inherited = children(sheet, "cols")
+        .any(|list| children(list, "col").any(|col| col.has_attribute("style")))
+        || sheet.descendants().any(|node| {
+            node.has_tag_name((styles.ns, "row")) && node.has_attribute("customFormat")
+        });
+    if inherited {
+        for ((r, c), _) in target.cells() {
+            if old.is_none_or(|t| t.cell(r, c).is_none()) {
+                required.insert((r, c));
+            }
+        }
+    }
+    if required.is_empty() {
+        return Ok(None);
+    }
+    let text = update::blanks(sheet, styles.ns, &required)?;
+    let doc = parse(&text)?;
+    let sheet = doc.root_element();
+    let data = child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
+    let mut edits = Edits::default();
+    for row in rows(data) {
+        let (r, node) = row?;
+        for cell in cells(node, r) {
+            let (c, cell) = cell?;
+            if !required.remove(&(r, c)) {
+                continue;
+            }
+            let own = cell.attribute("s").map(number).transpose()?;
+            let index = if let Some(index) = own {
+                index
+            } else if old.is_none_or(|t| t.cell(r, c).is_none()) {
+                tracks::inherited_style(sheet, node, c)?.unwrap_or(0)
+            } else {
+                0
+            };
+            let mut wanted = Format::for_cell(index, expected, r, c);
+            if !wanted.locked && !actual.is_locked(r, c) {
+                wanted.locked = !styles.formats.unlocked.contains(&index);
+            }
+            let resolved = styles.index(wanted)?;
+            if resolved != own.unwrap_or(0) {
+                set_attribute(cell, "s", &resolved.to_string(), &mut edits)?;
+            }
+        }
+    }
+    if !required.is_empty() {
+        return Err(Error::Unrepresentable);
+    }
+    Ok(Some(edits.apply(&text)?))
+}
+
+pub(crate) fn write(before: &Model, after: &Model, out: &mut Parts) -> Result<()> {
+    let baseline = out.clone();
+    let book = Opc::open(&baseline)?;
+    let ns = book.class.sheet();
+    let (_, paths) = worksheets(&book)?;
+    if paths.len() != after.order().len() {
+        return Err(Error::InvalidPackage);
+    }
+    let path = book.single_related(book.main, "styles")?;
+    let default = fresh(ns);
+    let raw = match path.as_deref() {
+        Some(file) => baseline.text(file)?,
+        None => &default,
+    };
+    let tree = parse(raw)?;
+    let root = tree.root_element();
+    let container = child(root, "cellXfs")?;
+    let nodes = container
+        .into_iter()
+        .flat_map(|list| children(list, "xf"))
+        .collect();
+    let mut styles = StyleList {
+        container,
+        nodes,
+        added: BTreeMap::new(),
+        extra: String::new(),
+        formats: formats(Some(root))?,
+        ns,
+    };
+    let mut modified = Vec::new();
+    for (&id, file) in after.order().iter().zip(paths) {
+        let Object::Table(t) = after.object(id)? else {
+            return Err(Error::Unrepresentable);
+        };
+        let source = after.copy_source(id).unwrap_or(id);
+        let old = match before.object(source) {
+            Ok(Object::Table(t)) => Some(t),
+            Err(eoc_model::ModelError::MissingObject(_)) => None,
+            _ => return Err(Error::Unrepresentable),
+        };
+        if old == Some(t) {
+            continue;
+        }
+        if let Some(content) = patch(baseline.text(&file)?, old, t, &mut styles)? {
+            out.set(&file, content)?;
+            modified.push((file, t));
+        }
+    }
+    if !styles.added.is_empty() {
+        let xml = styles.apply()?;
+        if let Some(path) = path {
+            out.set(&path, xml)?;
+        } else {
+            attach_part(
+                &book,
+                out,
+                book.main,
+                "styles",
+                "xml",
+                MEDIA_TYPE,
+                xml.into_bytes(),
+            )?;
+        }
+    }
+    if !modified.is_empty() {
+        let check = Opc::open(out)?;
+        let tree = check.styles()?;
+        let formats = formats(tree.as_ref().map(roxmltree::Document::root_element))?;
+        let empty = WorksheetGrid::default();
+        for (file, table) in modified {
+            let xml = parse(out.text(&file)?)?;
+            let grid = current(xml.root_element(), &formats)?;
+            if !changed(&grid, table.grid().unwrap_or(&empty))?.is_empty() {
+                return Err(Error::Unrepresentable);
+            }
+        }
+    }
+    Ok(())
+}

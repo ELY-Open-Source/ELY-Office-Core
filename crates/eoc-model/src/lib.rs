@@ -23,6 +23,7 @@ mod slide;
 mod style;
 mod table;
 mod word;
+mod workbook;
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -61,6 +62,7 @@ pub use slide::{
 pub use style::{Format, NamedStyle, Script, Style, StyleKind, Theme, ThemeColor, ThemeFont};
 pub use table::*;
 pub use word::{CharacterSpacingControl, WordSettings};
+pub use workbook::*;
 
 pub const TWIPS_PER_INCH: i32 = 1440;
 pub const TWIPS_PER_LOGICAL_PX: i32 = 15;
@@ -127,6 +129,11 @@ pub enum ModelError {
     MissingObject(ObjectId),
     MissingSlide(SlideId),
     LastSlide,
+    InvalidSheetName,
+    NameConflict,
+    LastSheet,
+    InvalidFormula,
+    SheetInUse(ObjectId),
     DuplicateTimer(u64),
     InvalidTimer,
     MissingStyle(StyleId),
@@ -175,6 +182,7 @@ struct Entry {
 #[derive(Default)]
 pub struct Model {
     deck: slide::Deck,
+    workbook: workbook::Workbook,
     comments: comments::Comments,
     objects: OrdMap<ObjectId, Entry>,
     order: Vector<ObjectId>,
@@ -197,6 +205,7 @@ impl Model {
     fn same_content(&self, other: &Self) -> bool {
         self.objects == other.objects
             && self.deck.same_content(&other.deck)
+            && self.workbook == other.workbook
             && self.comments == other.comments
             && self.styles == other.styles
             && self.names == other.names
@@ -210,6 +219,7 @@ impl Model {
     pub(crate) fn fork(&self) -> Self {
         Self {
             deck: self.deck.clone(),
+            workbook: self.workbook.clone(),
             comments: self.comments.clone(),
             objects: self.objects.clone(),
             order: self.order.clone(),
@@ -338,6 +348,10 @@ impl Model {
             self.check_graphic(id, &drawing.shape, slide)?;
         }
         if let Object::Table(table) = object {
+            if let Some(grid) = table.grid() {
+                grid.validate(table.rows(), table.columns())
+                    .map_err(|_| ModelError::InvalidLocation)?;
+            }
             if let Some(id) = id
                 && let Object::Table(old) = self.object(id)?
             {
@@ -452,6 +466,23 @@ impl Model {
         self.objects.insert(copy, entry);
         self.edit_order().insert(position, copy);
         self.copy_diagnostics(id, copy);
+        self.workbook.duplicate_sheet(id, copy);
+        if !self.formula_cache.is_empty() {
+            let edge = |n| CellAddress {
+                table: id,
+                row: n,
+                column: n,
+            };
+            for (&cell, cache) in self.formula_cache.clone().range(edge(0)..=edge(u32::MAX)) {
+                self.formula_cache.insert(
+                    CellAddress {
+                        table: copy,
+                        ..cell
+                    },
+                    cache.clone(),
+                );
+            }
+        }
         Ok(copy)
     }
 
@@ -503,6 +534,47 @@ impl Model {
         {
             self.check_anchor_position(owner, at)?;
             self.incoming.remove(&(owner, id));
+        }
+        if !self.formula_cache.is_empty()
+            && let Object::Table(old) = self.object(id)?
+        {
+            let mut expired = Vec::new();
+            if let Object::Table(new) = &object {
+                for (row, column) in old.cells.diff(&new.cells).map(changes::changed_key) {
+                    let cell = CellAddress {
+                        table: id,
+                        row,
+                        column,
+                    };
+                    if !self.formula_cache.contains_key(&cell) {
+                        continue;
+                    }
+                    if old.formula(row, column).is_some()
+                        && old.formula(row, column) == new.formula(row, column)
+                        && old.cell(row, column).map(|c| &c.text)
+                            == new.cell(row, column).map(|c| &c.text)
+                    {
+                        continue;
+                    }
+                    if !old.same_value(new, row, column) {
+                        expired.push(cell);
+                    }
+                }
+            } else {
+                let edge = |n| CellAddress {
+                    table: id,
+                    row: n,
+                    column: n,
+                };
+                expired.extend(
+                    self.formula_cache
+                        .range(edge(0)..=edge(u32::MAX))
+                        .map(|(&cell, _)| cell),
+                );
+            }
+            for cell in expired {
+                self.formula_cache.remove(&cell);
+            }
         }
         self.rebase_fonts(id, &object);
         for &target in before.difference(&after) {
@@ -584,6 +656,7 @@ impl Model {
         }
         self.remove_fonts(id);
         self.issues.remove(&Some(id));
+        self.workbook.remove_sheet(id);
         if !self.formula_cache.is_empty() {
             let start = CellAddress {
                 table: id,

@@ -29,10 +29,11 @@
 - 正文域按缓存分页。显式修改用 `refresh_fields`。只算打印结果用 `paginate_for_print`，必须将返回的快照与页一起传递。通过 `PrintOptions` 分开控制显示隐藏文字、批注和打印修订。
 - 增量分页用 `Pagination::through` 确认物理页和相邻页。`previous_total` 仅供进度提示。用 `Session::point_page` 和 `selection_positions` 核对实际文本落点。最终输出前调 `finish` 和 `DocumentOutput::from_pagination` 核对快照与环境。打印私有域刷新另走打印路径。
 - [`eoc-doc`](crates/eoc-doc/src/spelling.rs) 拼写使用 `Spelling::bundled` 和 `SpellingCache::refresh_document`。词表来源与许可见 [清单](specs/spelling.toml)。仅在更新词表时运行 `python -B -X utf8 scripts/make_spelling.py`。宿主保存用户词典。Linux 发行宿主用 `tests/check_spelling_offline.py` 检查网络系统调用。
+- [`eoc-table`](crates/eoc-table/) 负责工作簿编辑、公式输入和网格。工作表元数据、名称和链接在 `eoc-model`。公式偏移按 UTF-8 字节。网格坐标从零开始，文件引用从 A1 开始。单元格按 64 行分块。用类型值执行运算，显示文本单独处理。
 - [`eoc-export`](crates/eoc-export/) 通过 `DocumentOutput` 持有快照、字体和物理页。预览用 `preview`，打印和 PDF 用同一个 `select` 结果。合并使用 `Session::mail_merge`，生成的记录不回写原文档。
 - 文档表格复用 `Table` 和 `TableLayout`，行列宽高用 twip。图片位置和轮廓经 `place_picture` 和 `text_intervals` 计算。输入与输出坐标见 `WrapContext`。引用定位用 `reference_index`，跳转与返回用 `Session::jump` 和 `go_back`。域更新传已确认的物理页和字段编号。
 - 跟踪修订用 `Document::track_text`、`track_move`、`track_format`。用 `review_text` 获取三种视图。用 `Document::review` 指定修订编号或整批决定。批注回复引用同一条讨论中更早的回复，未给序号表示直接回复根批注。保存前核验重开后的作者、时间、范围和回复关系。
-- [`eoc-io`](crates/eoc-io/) 读写 OOXML 和 ODF。导入 DOC、RTF 和 TXT，旧代码页使用 `encoding_rs` 0.8.42。导入文件没有原路径写回权。使用 `zip` 9.8.2 的 Stored 与 Deflate、`quick-xml` 0.41.0 的深度预检和 `roxmltree` 0.21.1 的原文范围。禁用 DTD。XML 最多嵌套 256 层。超过 64 层时在有界栈中解析，错误直接返回。随产物保留[第三方许可与声明](licenses/)。文档坐标换算常量由 `eoc-model` 统一提供。
+- [`eoc-io`](crates/eoc-io/) 读写 OOXML 和 ODF。导入 DOC、RTF、TXT 和 XLS，旧代码页使用 `encoding_rs` 0.8.42。导入文件没有原路径写回权。使用 `zip` 9.8.2 的 Stored 与 Deflate、`quick-xml` 0.41.0 的深度预检和 `roxmltree` 0.21.1 的原文范围。禁用 DTD。XML 最多嵌套 256 层。超过 64 层时在有界栈中解析，错误直接返回。随产物保留[第三方许可与声明](licenses/)。文档坐标换算常量由 `eoc-model` 统一提供。
 - 图表用 `Snapshot::chart_data` 取得同版源数据，未确认的公式不能用于绘制或编码。用 `Session::open_embedded_chart` 绑定 OOXML 图表、关系和工作簿。用 `encode_embedded_chart` 一次生成 XML 与工作簿，不能分开保存。文字文档用 `word_chart_count` 和 `open_word_chart` 按正文锚点取得图表子文档。用 `encode_with_word_charts` 同时提交父快照及要保存的图表快照。未提交的沿用原部件。坐标轴按物理 x、y 排列。横条图的 x 轴是数值轴。
 - 批注用 `Session::insert_comment`，正文绑定字节区间，备注绑定单元格，演示绑定页 ID 和 EMU 坐标。各应用按原格式保留锚点，不支持的输出须拒绝。
 - 用 `Session::create` 新建，用 `open` 借用文件或 `open_bytes` 读取内存包。用 `input` 查询输入类型和格式。模板不绑定原件。含宏文档只读。用 `encode` 从同一文档的快照生成原格式字节。原件编码要求绑定来源。编码不写文件，不更新保存点。文件提交由宿主或 CLI 的存储层负责。

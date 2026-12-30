@@ -1,0 +1,360 @@
+//! OpenDocument 1.3, Part 4 §§5.3–5.14. Both notations go through the same expression parser.
+use std::ops::Range;
+
+use super::lexer::{Kind, Syntax, quoted, scan};
+use super::reference::{Read, name_char};
+use super::{
+    Binary, Endpoint, ErrorKind, ExpressionKind, Formula, Reference, Result, Target, error, limit,
+    parser, quote_sheet, valid_name, valid_sheet_name,
+};
+
+fn single(source: &str, start: usize) -> Result<(String, usize)> {
+    let end = quoted(source, start, '\'')?;
+    Ok((source[start + 1..end - 1].replace("''", "'"), end))
+}
+
+fn locator(source: &str, start: usize) -> Result<(Option<String>, usize)> {
+    if source[start..].starts_with('.') {
+        return Ok((None, start + 1));
+    }
+    let pos = start + usize::from(source[start..].starts_with('$'));
+    let (name, end) = if source[pos..].starts_with('\'') {
+        single(source, pos)?
+    } else {
+        let stop = source[pos..]
+            .find(['.', ']', ' ', '#', '$', '\''])
+            .map_or(source.len(), |n| n + pos);
+        (source[pos..stop].to_owned(), stop)
+    };
+    if !source[end..].starts_with('.') || !valid_sheet_name(&name) {
+        return Err(error(ErrorKind::InvalidSheet, start..end));
+    }
+    Ok((Some(name), end + 1))
+}
+
+fn point(source: &str, pos: usize) -> Result<(Endpoint, usize)> {
+    let end = source.len()
+        - source[pos..]
+            .trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '$')
+            .len();
+    let point = Endpoint::parse(&source[pos..end])
+        .ok_or_else(|| error(ErrorKind::InvalidReference, pos..end))?;
+    Ok((point, end))
+}
+
+fn external(source: &str, start: usize) -> Result<(Option<String>, usize)> {
+    if source[start..].starts_with('\'') {
+        let (name, after) = single(source, start)?;
+        if source[after..].starts_with('#') {
+            if name.is_empty() || name.contains(['[', ']']) {
+                return Err(error(ErrorKind::Unrepresentable, start..after));
+            }
+            return Ok((Some(name), after + 1));
+        }
+    }
+    Ok((None, start))
+}
+
+fn area(source: &str, start: usize) -> Result<Read> {
+    if source[start..]
+        .get(..7)
+        .is_some_and(|s| s.eq_ignore_ascii_case("[#REF!]"))
+    {
+        return Ok(Read::Broken(start + 7));
+    }
+    let (workbook, pos) = external(source, start + 1)?;
+    let (sheet, pos) = locator(source, pos)?;
+    let (first, mut end) = point(source, pos)?;
+    let mut last = None;
+    let mut end_sheet = None;
+    if source[end..].starts_with(':') {
+        let (name, pos) = locator(source, end + 1)?;
+        let (second, stop) = point(source, pos)?;
+        if !first.matches(second) || (sheet.is_none() && name.is_some()) {
+            return Err(error(ErrorKind::InvalidReference, start..stop));
+        }
+        if name != sheet {
+            end_sheet = name;
+        }
+        last = Some(second);
+        end = stop;
+    }
+    if !source[end..].starts_with(']') || (last.is_none() && !first.cell()) {
+        return Err(error(ErrorKind::InvalidReference, start..end));
+    }
+    Ok(Read::Reference(Reference {
+        bytes: start..end + 1,
+        qualifier: None,
+        sheet,
+        end_sheet,
+        workbook,
+        target: Target::Cells { first, last },
+    }))
+}
+
+pub(super) fn reference(source: &str, start: usize) -> Result<Read> {
+    let tail = &source[start..];
+    if tail.starts_with('[') {
+        return area(source, start);
+    }
+    if tail.starts_with(|c: char| c == '.' || c.is_ascii_digit()) {
+        return Ok(Read::Other);
+    }
+    let (workbook, mut pos) = external(source, start)?;
+    let mut sheet = None;
+    if source[pos..].starts_with('\'') || source[pos..].starts_with("$'") {
+        (sheet, pos) = locator(source, pos)?;
+    }
+    let escaped = source[pos..].starts_with("$$");
+    if escaped {
+        pos += 2;
+    }
+    let (name, end) = if escaped && source[pos..].starts_with('\'') {
+        single(source, pos)?
+    } else {
+        let end = source.len() - source[pos..].trim_start_matches(name_char).len();
+        (source[pos..end].to_owned(), end)
+    };
+    if pos == start && source[end..].starts_with('(') {
+        if !name.starts_with(char::is_alphabetic) {
+            return Err(error(ErrorKind::InvalidName, start..end));
+        }
+        return Ok(Read::Other);
+    }
+    if !valid_name(&name) || (!escaped && !identifier(&name)) {
+        return Err(error(ErrorKind::InvalidName, pos..end));
+    }
+    Ok(Read::Reference(Reference {
+        bytes: start..end,
+        qualifier: None,
+        sheet,
+        end_sheet: None,
+        workbook,
+        target: Target::Name(name),
+    }))
+}
+
+fn identifier(name: &str) -> bool {
+    let body = name.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+    name.starts_with(char::is_alphabetic)
+        && name.chars().all(|c| c == '_' || c.is_alphanumeric())
+        && (body.is_empty() || !body.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn sheet_name(sheet: Option<&str>, out: &mut String) {
+    if let Some(name) = sheet {
+        out.push('$');
+        out.push_str(&quote_sheet(name));
+    }
+    out.push('.');
+}
+
+fn open_address(reference: &Reference, out: &mut String) -> Result<()> {
+    let unsupported = || error(ErrorKind::Unrepresentable, reference.bytes.clone());
+    if matches!(reference.target, Target::Cells { .. }) {
+        out.push('[');
+    }
+    if let Some(book) = &reference.workbook {
+        if book.bytes().all(|b| b.is_ascii_digit()) || book.contains([' ', '"', '#', '\\']) {
+            return Err(unsupported());
+        }
+        out.push_str(&quote_sheet(book));
+        out.push('#');
+    }
+    match &reference.target {
+        Target::Cells { first, last } => {
+            sheet_name(reference.sheet.as_deref(), out);
+            first.write(out);
+            if let Some(&last) = last
+                .as_ref()
+                .or_else(|| reference.end_sheet.as_ref().map(|_| first))
+            {
+                out.push(':');
+                sheet_name(reference.end_sheet.as_deref(), out);
+                last.write(out);
+            }
+            out.push(']');
+        }
+        Target::Name(name) => {
+            if reference.sheet.is_some() {
+                sheet_name(reference.sheet.as_deref(), out);
+            }
+            if identifier(name) {
+                out.push_str(name);
+            } else {
+                out.push_str("$$");
+                out.push_str(&quote_sheet(name));
+            }
+        }
+        Target::Structured(_) => return Err(unsupported()),
+    }
+    Ok(())
+}
+
+fn excel_address(reference: &Reference, out: &mut String) {
+    let mut qualifier = String::new();
+    if let Some(book) = &reference.workbook {
+        qualifier.push('[');
+        qualifier.push_str(book);
+        qualifier.push(']');
+    }
+    if let Some(name) = &reference.sheet {
+        qualifier.push_str(name);
+    }
+    if let Some(name) = &reference.end_sheet {
+        qualifier.push(':');
+        qualifier.push_str(name);
+    }
+    if !qualifier.is_empty() {
+        out.push_str(&quote_sheet(&qualifier));
+        out.push('!');
+    }
+    match &reference.target {
+        Target::Cells { first, last } => {
+            first.write(out);
+            if let Some(last) = last {
+                out.push(':');
+                last.write(out);
+            }
+        }
+        Target::Name(name) => out.push_str(name),
+        Target::Structured(_) => unreachable!(),
+    }
+}
+
+fn number(text: &str, out: &mut String) {
+    if text.starts_with('.') {
+        out.push('0');
+    }
+    if let Some((before, tail)) = text.split_once('.')
+        && (tail.is_empty() || tail.starts_with(['E', 'e']))
+    {
+        out.push_str(before);
+        out.push_str(".0");
+        out.push_str(tail);
+    } else {
+        out.push_str(text);
+    }
+}
+
+// In A1 a comma at the top of an argument separates arguments. Group a union there.
+fn unions(formula: &Formula) -> Vec<Range<usize>> {
+    let nodes = formula.nodes();
+    let mut grouped = vec![false; nodes.len()];
+    for node in nodes {
+        match node.kind {
+            ExpressionKind::Group(child) => grouped[child] = true,
+            ExpressionKind::Binary {
+                operator: Binary::Union,
+                left,
+                right,
+            } => {
+                grouped[left] = true;
+                grouped[right] = true;
+            }
+            _ => (),
+        }
+    }
+    nodes
+        .iter()
+        .zip(grouped)
+        .filter(|(node, grouped)| {
+            !*grouped
+                && matches!(
+                    node.kind,
+                    ExpressionKind::Binary {
+                        operator: Binary::Union,
+                        ..
+                    }
+                )
+        })
+        .map(|(node, _)| node.bytes.clone())
+        .collect()
+}
+
+fn translate(source: &str, syntax: Syntax) -> Result<String> {
+    let mut scan = scan(source, syntax)?;
+    let formula = parser::build(source, &mut scan)?;
+    let excel = syntax == Syntax::A1;
+    if formula.legacy_array() {
+        return Err(error(ErrorKind::Unrepresentable, 0..source.len()));
+    }
+    if let Some(invoke) = formula
+        .nodes()
+        .iter()
+        .find(|n| matches!(n.kind, ExpressionKind::Invoke { .. }))
+    {
+        return Err(error(ErrorKind::Unrepresentable, invoke.bytes.clone()));
+    }
+    let mut starts = vec![false; source.len() + 1];
+    let mut ends = vec![false; source.len() + 1];
+    if !excel {
+        for group in unions(&formula) {
+            starts[group.start] = true;
+            ends[group.end] = true;
+        }
+    }
+    let mut out = String::from(if excel { "of:=" } else { "=" });
+    let mut copied = if !excel && source.starts_with("of:=") {
+        4
+    } else {
+        usize::from(source.starts_with('='))
+    };
+    for token in scan.tokens {
+        let text = &source[token.bytes.clone()];
+        out.push_str(&source[copied..token.bytes.start]);
+        if starts[token.bytes.start] {
+            out.push('(');
+        }
+        match token.kind {
+            Kind::Reference(id) if excel => open_address(&formula.references()[id], &mut out)?,
+            Kind::Reference(id) => excel_address(&formula.references()[id], &mut out),
+            Kind::Binary(Binary::Intersection) => out.push(if excel { '!' } else { ' ' }),
+            Kind::Binary(Binary::Union) => out.push(if excel { '~' } else { ',' }),
+            Kind::Separator => out.push(if excel { ';' } else { ',' }),
+            Kind::EndRow => out.push(if excel { '|' } else { ';' }),
+            Kind::Number if excel => number(text, &mut out),
+            Kind::Boolean(value) => {
+                out.push_str(if value { "TRUE" } else { "FALSE" });
+                if excel {
+                    out.push_str("()");
+                }
+            }
+            Kind::Error
+                if text
+                    .to_ascii_uppercase()
+                    .trim_end_matches(']')
+                    .ends_with("#REF!") =>
+            {
+                out.push_str(if excel { "[#REF!]" } else { "#REF!" });
+            }
+            Kind::Implicit | Kind::Spill => {
+                return Err(error(ErrorKind::Unrepresentable, token.bytes));
+            }
+            Kind::Function
+                if excel
+                    && (!text.starts_with(char::is_alphabetic) || text.contains(['?', '\\'])) =>
+            {
+                return Err(error(ErrorKind::Unrepresentable, token.bytes));
+            }
+            _ => out.push_str(text),
+        }
+        if ends[token.bytes.end] {
+            out.push(')');
+        }
+        copied = token.bytes.end;
+    }
+    out.push_str(&source[copied..]);
+    limit(if excel { &out[4..] } else { &out })?;
+    Ok(out)
+}
+
+/// Translate a decoded ODF formula attribute or its expression body to A1 with a leading '='.
+pub fn from_open_formula(source: &str) -> Result<String> {
+    translate(source, Syntax::Open)
+}
+
+/// Return the unescaped ODF attribute value including the 'of:=' namespace prefix.
+pub fn to_open_formula(source: &str) -> Result<String> {
+    translate(source, Syntax::A1)
+}

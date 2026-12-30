@@ -38,6 +38,8 @@ mod region_permissions;
 mod save_plan;
 #[path = "inputs/sheet_choice.rs"]
 mod sheet_choice;
+#[path = "inputs/sheet_edit.rs"]
+mod sheet_edit;
 #[path = "inputs/sheet_order.rs"]
 mod sheet_order;
 #[path = "inputs/signature.rs"]

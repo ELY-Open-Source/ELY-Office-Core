@@ -46,12 +46,7 @@ pub struct ConversionDifference {
     pub effect: ConversionEffect,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Visibility {
-    Visible,
-    Hidden,
-    VeryHidden,
-}
+pub(crate) use eoc_model::SheetVisibility as Visibility;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Sheet {
@@ -159,25 +154,6 @@ impl Package {
             }
             if matches!(target, FileFormat::Ods(_)) {
                 for (tab, &id) in sheets.iter_mut().zip(model.order()) {
-                    let eoc_model::Object::Table(table) = model.object(id)? else {
-                        return Err(Error::Unrepresentable);
-                    };
-                    for ((row, column), cell) in table.cells() {
-                        if cell.row_span > 1 || cell.column_span > 1 {
-                            differences.push(ConversionDifference {
-                                subject: ConversionSubject::Diagnostic(Location::Cells(
-                                    eoc_model::CellRange {
-                                        table: id,
-                                        first_row: row,
-                                        first_column: column,
-                                        row_count: cell.row_span,
-                                        column_count: cell.column_span,
-                                    },
-                                )),
-                                effect: ConversionEffect::LoseEditability,
-                            });
-                        }
-                    }
                     if tab.visibility == Visibility::VeryHidden {
                         differences.push(ConversionDifference {
                             subject: ConversionSubject::SheetVisibility(id),

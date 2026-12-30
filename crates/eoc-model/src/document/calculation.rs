@@ -61,6 +61,10 @@ impl Snapshot {
         self.results.get(&cell)
     }
 
+    pub fn confirmed_result(&self, cell: CellAddress) -> Option<&CalculatedValue> {
+        self.result(cell).filter(|_| self.confirmed.contains(&cell))
+    }
+
     pub(super) fn refreshed(&self, external: u64, content: Content, added: Option<&Model>) -> Self {
         let cells = self.results.keys().copied().collect();
         let mut changes = ChangeSet::calculation(self.model(), cells);
@@ -117,12 +121,7 @@ impl Snapshot {
                 && new.columns() == old.columns()
             {
                 for cell in changes.cells.range(start..=end) {
-                    fn input(table: &crate::Table, cell: CellAddress) -> (&str, u32, u32) {
-                        table
-                            .cell(cell.row, cell.column)
-                            .map_or(("", 1, 1), |c| (c.text.as_str(), c.row_span, c.column_span))
-                    }
-                    if input(old, *cell) != input(new, *cell) {
+                    if !old.same_value(new, cell.row, cell.column) {
                         results.remove(cell);
                     }
                 }

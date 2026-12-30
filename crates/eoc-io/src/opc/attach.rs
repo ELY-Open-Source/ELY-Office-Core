@@ -200,7 +200,7 @@ pub(crate) fn attach_word_hyperlinks(
     Ok(result)
 }
 
-pub(super) fn attach_part(
+pub(crate) fn attach_part(
     book: &Opc<'_>,
     out: &mut Parts,
     from: &str,
@@ -211,6 +211,8 @@ pub(super) fn attach_part(
 ) -> Result<String> {
     let dir = if kind == "image" {
         super::picture::directory(book)?
+    } else if book.input.app() == crate::DocumentApp::Table {
+        "xl"
     } else {
         "word"
     };
@@ -236,7 +238,10 @@ pub(super) fn attach_part(
         .ok_or(Error::Limit)?;
     let path = (1..=u16::MAX)
         .map(|n| format!("{dir}/{kind}{n}.{extension}"))
-        .find(|path| !reserved.contains(path) && !reserved.contains(&relationship::path(path)))
+        .find(|path| {
+            !reserved.contains(&path.to_ascii_lowercase())
+                && !reserved.contains(&relationship::path(path).to_ascii_lowercase())
+        })
         .ok_or(Error::Limit)?;
     let links = append_relationships(out, &rels, relationship_xml(book.class, &id, &path, kind)?)?;
     let mut edits = Edits::default();

@@ -1,4 +1,4 @@
-use eoc_model::{Capability, Cell, CellAddress, Style};
+use eoc_model::{Capability, Cell, CellAddress, CellValue, Style};
 
 use super::*;
 use crate::{FileFormat, Input, OdfVersion, Package, sheet::worksheets};
@@ -148,10 +148,28 @@ fn covered_cells_stay_reserved_when_the_anchor_is_edited_and_saved() -> Result<(
             return Err(Error::InvalidPackage);
         };
         assert_eq!(sheet.cell(9, 26).unwrap().text, ORIGINAL);
-        let mut edited = sheet.clone();
-        edited.set(9, 26, text(REVISED))?;
-        let changed =
-            document.edit(opened.version(), |tx| tx.replace(id, Object::Table(edited)))?;
+        let edit = |row, column| {
+            let at = CellAddress {
+                table: id,
+                row,
+                column,
+            };
+            document.edit(opened.version(), |tx| {
+                eoc_table::edit::set_value(tx, at, CellValue::Text(REVISED.into()))
+            })
+        };
+        for (row, column) in [(9, 27), (10, 26), (ROWS - 1, COLUMNS - 1)] {
+            assert!(matches!(
+                edit(row, column),
+                Err(eoc_model::ModelError::InvalidCell(at)) if (at.table, at.row, at.column) == (id, row, column)
+            ));
+        }
+        let changed = edit(9, 26)?;
+        let anchor = eoc_table::workbook::table(changed.model(), id)?
+            .cell(9, 26)
+            .unwrap();
+        assert_eq!(anchor.text, REVISED);
+        assert_eq!((anchor.row_span, anchor.column_span), (2, 3));
         let (saved, reloaded) = Package::open(&package.encode(&changed)?)?;
         let snapshot = reloaded.snapshot()?;
         assert_eq!(

@@ -8,7 +8,9 @@ use super::{COLUMNS, ROWS, area, cells, child, children, root, rows};
 use crate::xml::{Edits, parse};
 use crate::{Error, MAX_EXPANDED_BYTES, Result};
 
-type Changes<'a> = BTreeMap<(u32, u32), Option<&'a str>>;
+use super::typed::{self, Value};
+
+type Changes<'a> = BTreeMap<(u32, u32), Option<Value<'a>>>;
 
 fn changes<'a>(old: &Table, new: &'a Table) -> Result<Changes<'a>> {
     if new.rows() != ROWS || new.columns() != COLUMNS {
@@ -16,11 +18,12 @@ fn changes<'a>(old: &Table, new: &'a Table) -> Result<Changes<'a>> {
     }
     let mut changes = BTreeMap::new();
     for ((row, col), cell) in new.cells() {
-        if cell.row_span != 1 || cell.column_span != 1 || cell.style.is_some() {
+        if cell.style.is_some() {
             return Err(Error::Unrepresentable);
         }
-        if old.cell(row, col) != Some(cell) {
-            changes.insert((row, col), Some(cell.text.as_str()));
+        let value = Value::at(new, row, col)?;
+        if old.cell(row, col).is_none() || Value::at(old, row, col)? != value {
+            changes.insert((row, col), Some(value));
         }
     }
     for (key, _) in old.cells() {
@@ -63,11 +66,11 @@ fn dimension(table: &Table) -> String {
     let mut left = COLUMNS;
     let mut bottom = 0;
     let mut right = 0;
-    for ((row, col), _) in table.cells() {
+    for ((row, col), cell) in table.cells() {
         top = top.min(row);
         left = left.min(col);
-        bottom = bottom.max(row);
-        right = right.max(col);
+        bottom = bottom.max(row + cell.row_span - 1);
+        right = right.max(col + cell.column_span - 1);
     }
     if top == ROWS {
         "A1".into()
@@ -97,13 +100,52 @@ fn inline(ns: &str, value: &str) -> Result<String> {
 fn replace_cell(
     edits: &mut Edits,
     cell: Node<'_, '_>,
-    new: Option<&str>,
+    new: Option<Value<'_>>,
     ns: &str,
     shared: &[Shared<'_, '_>],
 ) -> Result<bool> {
+    if super::cache::ordinary(cell)? {
+        let formula = child(cell, "f")?.ok_or(Error::InvalidXml)?;
+        let cache = child(cell, "v")?;
+        if cell.children().any(|n| {
+            n != formula
+                && Some(n) != cache
+                && !n.text().is_some_and(|s| n.is_text() && s.trim().is_empty())
+        }) || cache
+            .is_some_and(|v| v.attributes().len() != 0 || !v.children().all(|n| n.is_text()))
+        {
+            return Err(Error::Unrepresentable);
+        }
+        let Some(next) = new else {
+            if cell
+                .attributes()
+                .any(|a| a.namespace().is_some() || !matches!(a.name(), "r" | "t"))
+            {
+                return Err(Error::Unrepresentable);
+            }
+            edits.replace(cell.range(), String::new());
+            return Ok(false);
+        };
+        let (ty, xml) = next.encode(ns)?;
+        if cell.attribute("t").unwrap_or("n") != ty {
+            crate::opc::picture::set_attribute(cell, "t", ty, edits)?;
+        }
+        if let Some(node) = cache {
+            edits.replace(node.range(), String::new());
+        }
+        if let Value::Formula(expr) = next {
+            edits.set_inner(
+                formula,
+                crate::xml::escape(expr.strip_prefix('=').ok_or(Error::Unrepresentable)?)?,
+            )?;
+        } else {
+            edits.replace(formula.range(), xml);
+        }
+        return Ok(false);
+    }
     let old = editable_value(cell, shared)?;
     let kind = cell.attribute("t").unwrap_or("n");
-    let Some(text) = new else {
+    let Some(next) = new else {
         if cell
             .attributes()
             .any(|a| a.namespace().is_some() || !matches!(a.name(), "r" | "t"))
@@ -116,15 +158,46 @@ fn replace_cell(
             return Err(Error::Unrepresentable);
         }
         edits.replace(cell.range(), String::new());
-        return Ok(matches!(kind, "s" | "inlineStr" | "str"));
+        return Ok(kind == "s");
     };
-    if let Some(v) = old
-        && ((kind == "n" && text.parse::<f64>().is_ok_and(f64::is_finite))
-            || (kind == "b" && matches!(text, "0" | "1")))
-    {
-        edits.set_inner(v, encode(text)?)?;
-        return Ok(false);
-    }
+    let Value::Text(text) = next else {
+        if let Some(v) = old {
+            match (kind, &next) {
+                ("n", Value::Number(s)) => {
+                    edits.set_inner(v, s.to_string())?;
+                    return Ok(false);
+                }
+                ("e", Value::Error(s)) => {
+                    edits.set_inner(v, encode(s)?)?;
+                    return Ok(false);
+                }
+                ("b", Value::Boolean(b)) => {
+                    edits.set_inner(v, u8::from(*b).to_string())?;
+                    return Ok(false);
+                }
+                _ => {}
+            }
+        }
+        let (ty, body) = next.encode(ns)?;
+        if kind != ty {
+            if let Some(attr) = cell.attribute_node("t") {
+                edits.replace(attr.range_value(), ty.into());
+            } else {
+                insert_attr(edits, cell, format!(r#" t="{ty}""#))?;
+            }
+        }
+        if let Some(v) = old {
+            edits.replace(v.range(), body);
+        } else if !body.is_empty() {
+            if let Some(first) = crate::xml::children(cell).find(Node::is_element) {
+                let at = first.range().start;
+                edits.replace(at..at, body);
+            } else {
+                edits.append(cell, body)?;
+            }
+        }
+        return Ok(kind == "s");
+    };
     if kind == "inlineStr"
         && let Some(item) = old
         && let Some(t) = child(item, "t")?
@@ -154,7 +227,7 @@ fn replace_cell(
     } else {
         edits.append(cell, value)?;
     }
-    Ok(!matches!(kind, "inlineStr" | "str") || old.is_none())
+    Ok(kind == "s")
 }
 
 fn append(target: &mut String, text: &str) -> Result<()> {
@@ -176,10 +249,13 @@ fn new_cells(changes: &mut Changes<'_>, ns: &str, row: u32, stop: u32) -> Result
             return Err(Error::Unrepresentable);
         };
         let addr = reference(row, col);
-        let value = inline(ns, text)?;
+        let (ty, value) = match text {
+            Value::Text(s) => ("inlineStr", inline(ns, s)?),
+            _ => text.encode(ns)?,
+        };
         append(
             &mut cells,
-            &format!(r#"<c xmlns="{ns}" r="{addr}" t="inlineStr">{value}</c>"#),
+            &format!(r#"<c xmlns="{ns}" r="{addr}" t="{ty}">{value}</c>"#),
         )?;
     }
     Ok(cells)
@@ -217,7 +293,6 @@ fn update_row(
         if !inserted.is_empty() {
             let pos = cell.range().start;
             edits.replace(pos..pos, inserted);
-            counts_changed = true;
         }
         let changed = changes.remove(&(r, c));
         if deleted && changed != Some(None) && !cell.has_attribute("r") {
@@ -236,7 +311,6 @@ fn update_row(
         } else {
             edits.append(row, inserted)?;
         }
-        counts_changed = true;
     }
     Ok(counts_changed)
 }
@@ -248,17 +322,24 @@ pub(super) fn table(
     new: &Table,
     shared: &[Shared<'_, '_>],
 ) -> Result<(String, bool)> {
-    let mut changes = changes(old, new)?;
+    let changes = changes(old, new)?;
     let doc = parse(source)?;
     let sheet = root(&doc, ns, "worksheet")?;
     let data = child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
     if let Some(merges) = child(sheet, "mergeCells")? {
         for area in children(merges, "mergeCell") {
-            check_range(
-                &changes,
-                area.attribute("ref").ok_or(Error::InvalidXml)?,
-                true,
-            )?;
+            let range = area.attribute("ref").ok_or(Error::InvalidXml)?;
+            let (rows, cols) = super::area(range)?;
+            let anchor = |table: &Table| {
+                table
+                    .cell(rows.start, cols.start)
+                    .map(|c| (c.row_span, c.column_span))
+            };
+            if anchor(old) != Some((rows.end - rows.start, cols.end - cols.start))
+                || anchor(old) == anchor(new)
+            {
+                check_range(&changes, range, true)?;
+            }
         }
     }
     for f in data
@@ -270,13 +351,27 @@ pub(super) fn table(
         }
     }
     let mut edits = Edits::default();
-    let structural = changes
-        .iter()
-        .any(|(&(r, c), value)| value.is_none() || old.cell(r, c).is_none());
+    typed::update_merges(sheet, &mut edits, old, new, ns)?;
+    let structural = old.merged_cells().ne(new.merged_cells())
+        || changes
+            .iter()
+            .any(|(&(r, c), value)| value.is_none() || old.cell(r, c).is_none());
     if structural && let Some(dim) = child(sheet, "dimension")? {
         let attr = dim.attribute_node("ref").ok_or(Error::InvalidXml)?;
         edits.replace(attr.range(), format!(r#"ref="{}""#, dimension(new)));
     }
+    let counts_changed = write_data(data, ns, changes, shared, structural, &mut edits)?;
+    Ok((edits.apply(source)?, counts_changed))
+}
+
+fn write_data(
+    data: Node<'_, '_>,
+    ns: &str,
+    mut changes: Changes<'_>,
+    shared: &[Shared<'_, '_>],
+    structural: bool,
+    edits: &mut Edits,
+) -> Result<bool> {
     let mut counts_changed = false;
     for item in rows(data) {
         let (r, row) = item?;
@@ -287,19 +382,51 @@ pub(super) fn table(
         if !inserted.is_empty() {
             let pos = row.range().start;
             edits.replace(pos..pos, inserted);
-            counts_changed = true;
+        }
+        if structural
+            && !row.has_attribute("r")
+            && changes
+                .first_key_value()
+                .is_none_or(|(&(index, _), _)| index != r)
+        {
+            insert_attr(edits, row, format!(r#" r="{}""#, r + 1))?;
         }
         if changes
             .first_key_value()
             .is_some_and(|(&(index, _), _)| index == r)
         {
-            counts_changed |= update_row(&mut edits, row, r, ns, &mut changes, shared)?;
+            counts_changed |= update_row(edits, row, r, ns, &mut changes, shared)?;
         }
     }
     let inserted = new_rows(&mut changes, ns, ROWS)?;
     if !inserted.is_empty() {
         edits.append(data, inserted)?;
-        counts_changed = true;
     }
-    Ok((edits.apply(source)?, counts_changed))
+    Ok(counts_changed)
+}
+
+pub(super) fn blanks(
+    sheet: Node<'_, '_>,
+    ns: &str,
+    required: &std::collections::BTreeSet<(u32, u32)>,
+) -> Result<String> {
+    let data = child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
+    let mut changes = required
+        .iter()
+        .map(|&key| (key, Some(Value::Blank)))
+        .collect::<Changes<'_>>();
+    let mut edits = Edits::default();
+    for item in rows(data) {
+        let (row, node) = item?;
+        for cell in cells(node, row) {
+            changes.remove(&(row, cell?.0));
+        }
+    }
+    if !changes.is_empty() {
+        write_data(data, ns, changes, &[], true, &mut edits)?;
+        if let Some(dim) = child(sheet, "dimension")? {
+            edits.replace(dim.range(), String::new());
+        }
+    }
+    edits.apply(sheet.document().input_text())
 }

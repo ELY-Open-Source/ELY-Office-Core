@@ -1,15 +1,16 @@
 use std::io::{Cursor, Read, Write};
+use std::num::NonZeroU64;
 
 use eoc::model::{
-    Axes, Axis, CalculatedValue::Number, Cell, CellAddress, CellRange, Chart, ChartKind,
-    DataLabels, Document, LegendPosition, ModelError, Object, ObjectId, Series, SeriesData,
-    Snapshot, Table, Trendline,
+    Axes, Axis, CalculatedValue::Number, Capability, Cell, CellAddress, CellRange, CellValue,
+    Chart, ChartKind, DataLabels, Document, LegendPosition, ModelError, Object, ObjectId, Series,
+    SeriesData, Snapshot, Table, Trendline,
 };
 use eoc::{
     Conformance::{self, Strict, Transitional},
-    FileError,
+    EditTarget, FileError,
     FileFormat::Xlsx,
-    Input, OdfVersion, SaveTarget, Session, chart,
+    Input, Layout, OdfVersion, SaveTarget, SemanticAction, SemanticId, Session, chart,
 };
 use roxmltree::Node;
 use zip::write::SimpleFileOptions;
@@ -376,6 +377,31 @@ fn confirm(document: &Document, snapshot: &Snapshot, addr: CellAddress) -> Resul
     Ok(document.publish_calculation(round, [(addr, Number(8.))])?)
 }
 
+fn check_embedded_source(
+    session: &Session<'_>,
+    snapshot: &Snapshot,
+    formula: CellAddress,
+    expected: Option<eoc::CellValue>,
+) -> Result<()> {
+    let layout = Layout {
+        content_width_emu: NonZeroU64::new(5_334_000).unwrap(),
+        content_height_emu: NonZeroU64::new(2_857_500).unwrap(),
+    };
+    let mut view = session.attach_view(snapshot.version().document, layout)?;
+    let viewport = eoc::render::Viewport::new(320, 240, 1., 1.).unwrap();
+    let frame = session.frame(&mut view, viewport, &[]).unwrap();
+    let tree = session.semantics(&view, &frame, &[]).unwrap();
+    assert_eq!(tree.frame.version, snapshot.version());
+    let cell = tree
+        .nodes
+        .iter()
+        .find(|node| node.id == SemanticId::Target(EditTarget::Cell(formula)))
+        .unwrap();
+    assert_eq!(cell.value, expected);
+    assert!(!cell.actions.contains(&SemanticAction::ReplaceText));
+    Ok(())
+}
+
 #[test]
 fn embedded_formula_requires_confirmation_even_with_a_cached_value_or_prior_result() -> Result<()> {
     for class in [Strict, Transitional] {
@@ -389,12 +415,34 @@ fn embedded_formula_requires_confirmation_even_with_a_cached_value_or_prior_resu
             let before = document.snapshot()?;
             let sheet = before.model().order()[0];
             let formula = at(sheet, 1, 1);
+            assert_eq!(grid(&before, sheet)?.formula(1, 1), Some("=2*4"));
+            assert_eq!(
+                before.model().cell_capability(formula)?,
+                Capability::Preserve
+            );
+            assert_eq!(
+                before.model().cell_capability(at(sheet, 1, 0))?,
+                Capability::Editable
+            );
             assert_eq!(
                 before.model().formula_cache(formula),
                 cached.then_some(&Number(6.))
             );
             verify_unconfirmed(&session, &before, chart, formula);
+            check_embedded_source(
+                &session,
+                &before,
+                formula,
+                cached.then_some(eoc::CellValue::Cached(Number(6.))),
+            )?;
             let calculated = confirm(document, &before, formula)?;
+            assert_eq!(calculated.confirmed_result(formula), Some(&Number(8.)));
+            check_embedded_source(
+                &session,
+                &calculated,
+                formula,
+                Some(eoc::CellValue::Calculated(Number(8.))),
+            )?;
             let mut data = expected();
             data[0].values[0] = Some(8.);
             check_snapshot(&calculated, chart, &normalized(sheet), &data)?;
@@ -410,14 +458,43 @@ fn embedded_formula_requires_confirmation_even_with_a_cached_value_or_prior_resu
                     ..
                 })
             ));
-            assert_eq!(document.snapshot()?.version(), calculated.version());
+            let mut rewritten = grid(&calculated, sheet)?;
+            let same_display = rewritten.cell(1, 1).unwrap().clone();
+            rewritten.set_typed(1, 1, same_display, CellValue::Formula("=2*5".into()))?;
+            for denied in [
+                document.edit(calculated.version(), |tx| {
+                    tx.replace(sheet, Object::Table(rewritten))
+                }),
+                document.edit(calculated.version(), |tx| {
+                    tx.replace_utf8(EditTarget::Cell(formula), &[(0..0, "7")])
+                }),
+            ] {
+                assert!(matches!(
+                    denied,
+                    Err(ModelError::Restricted {
+                        reason: eoc::model::DiagnosticKind::UnsupportedObject,
+                        ..
+                    })
+                ));
+            }
+            let unchanged = document.snapshot()?;
+            assert_eq!(unchanged.version(), calculated.version());
+            assert_eq!(grid(&unchanged, sheet)?.formula(1, 1), Some("=2*4"));
+            assert_eq!(unchanged.confirmed_result(formula), Some(&Number(8.)));
             let mut table = grid(&calculated, sheet)?;
             table.set(1, 0, cell("Q0"))?;
             let edited = document.edit(calculated.version(), |tx| {
                 tx.replace(sheet, Object::Table(table))
             })?;
             assert_eq!(edited.result(formula), Some(&Number(8.)));
+            assert_eq!(edited.confirmed_result(formula), None);
             verify_unconfirmed(&session, &edited, chart, formula);
+            check_embedded_source(
+                &session,
+                &edited,
+                formula,
+                cached.then_some(eoc::CellValue::Cached(Number(6.))),
+            )?;
             let current = confirm(document, &edited, formula)?;
             let (updated, workbook) = session.encode_embedded_chart(&current, chart, REL)?;
             check_points(
@@ -444,9 +521,16 @@ fn embedded_formula_requires_confirmation_even_with_a_cached_value_or_prior_resu
             let reopened = session.document(next)?;
             let fresh = reopened.snapshot()?;
             let target = at(fresh.model().order()[0], 1, 1);
+            assert_eq!(fresh.model().cell_capability(target)?, Capability::Preserve);
             assert_eq!(fresh.model().formula_cache(target), Some(&Number(8.)));
             assert_eq!(fresh.result(target), None);
             verify_unconfirmed(&session, &fresh, rebound, target);
+            check_embedded_source(
+                &session,
+                &fresh,
+                target,
+                Some(eoc::CellValue::Cached(Number(8.))),
+            )?;
             let ready = confirm(reopened, &fresh, target)?;
             assert_eq!(
                 ready.chart_data(rebound)?.series,
@@ -460,6 +544,128 @@ fn embedded_formula_requires_confirmation_even_with_a_cached_value_or_prior_resu
 
 fn install(document: &Document, base: &Snapshot, id: ObjectId, chart: Chart) -> Result<Snapshot> {
     Ok(document.edit(base.version(), |tx| tx.replace(id, Object::Chart(chart)))?)
+}
+
+#[test]
+fn only_referenced_formulas_are_protected_in_an_embedded_workbook() -> Result<()> {
+    for class in [Strict, Transitional] {
+        let mut session = Session::default();
+        let (mut state, id) = create(&mut session, class)?;
+        let sheet = state.model().order()[0];
+        let (_, book) = session.encode_embedded_chart(&state, id, REL)?;
+        let source = formula_book(&book, true)?;
+        let standalone = session.open_bytes(&source)?;
+        let plain = session.document(standalone)?.snapshot()?;
+        let formula = at(plain.model().order()[0], 1, 1);
+        assert_eq!(
+            plain.model().cell_capability(formula)?,
+            Capability::Editable
+        );
+        for (name, categories) in [(true, false), (false, true), (false, false)] {
+            let mut series = Series::new(String::new(), ChartKind::Column, range(sheet, 2));
+            series.name_cell = name.then_some(at(sheet, 1, 1));
+            series.categories = categories.then_some(range(sheet, 1));
+            let item = Chart::new(TITLE.into(), vec![series]);
+            state = install(
+                session.document(state.version().document)?,
+                &state,
+                id,
+                item,
+            )?;
+            let (xml, _) = session.encode_embedded_chart(&state, id, REL)?;
+            let (key, chart) = session.open_embedded_chart(&xml, &source, REL)?;
+            let doc = session.document(key)?;
+            let loaded = doc.snapshot()?;
+            let sheet = loaded.model().order()[0];
+            let formula = at(sheet, 1, 1);
+            if name || categories {
+                assert_eq!(
+                    loaded.model().cell_capability(formula)?,
+                    Capability::Preserve
+                );
+                verify_unconfirmed(&session, &loaded, chart, formula);
+                let ready = confirm(doc, &loaded, formula)?;
+                let data = ready.chart_data(chart)?;
+                if name {
+                    assert_eq!(data.series[0].name, "8");
+                } else {
+                    assert_eq!(
+                        data.series[0].categories.as_ref().unwrap()[0].as_deref(),
+                        Some("8")
+                    );
+                }
+            } else {
+                assert_eq!(
+                    loaded.model().cell_capability(formula)?,
+                    Capability::Editable
+                );
+                let mut table = grid(&loaded, sheet)?;
+                table.set_value(1, 1, CellValue::Formula("=2*5".into()))?;
+                let edited = doc.edit(loaded.version(), |tx| {
+                    tx.replace(sheet, Object::Table(table))
+                })?;
+                assert_eq!(grid(&edited, sheet)?.formula(1, 1), Some("=2*5"));
+                assert_eq!(edited.model().formula_cache(formula), None);
+                assert_eq!(
+                    loaded.chart_data(chart)?.series,
+                    edited.chart_data(chart)?.series
+                );
+                let (updated, data) = session.encode_embedded_chart(&edited, chart, REL)?;
+                let (next, _) = session.open_embedded_chart(&updated, &data, REL)?;
+                let reopened = session.document(next)?.snapshot()?;
+                let source = reopened.model().order()[0];
+                assert_eq!(grid(&reopened, source)?.formula(1, 1), Some("=2*5"));
+                assert_eq!(reopened.model().formula_cache(at(source, 1, 1)), None);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn chart_sources_use_typed_numbers_and_confirm_uncached_formulas() -> Result<()> {
+    let mut session = Session::default();
+    let (initial, chart) = create(&mut session, Strict)?;
+    let doc = session.document(initial.version().document)?;
+    let sheet = initial.model().order()[0];
+    let formula = at(sheet, 1, 1);
+    let mut table = grid(&initial, sheet)?;
+    table.set_typed(1, 0, cell("6.00"), CellValue::Number(6.))?;
+    table.set_typed(1, 1, cell("6"), CellValue::Formula("=2*4".into()))?;
+    table.set_typed(1, 2, cell("2,50"), CellValue::Number(2.5))?;
+    table.set_typed(1, 3, cell("1,25"), CellValue::Number(1.25))?;
+    let updated = doc.edit(initial.version(), |tx| {
+        tx.replace(sheet, Object::Table(table))
+    })?;
+    assert_eq!(updated.model().formula_cache(formula), None);
+    assert_eq!(
+        updated.chart_data(chart),
+        Err(ModelError::UnconfirmedCell(formula))
+    );
+    let ready = confirm(doc, &updated, formula)?;
+    let data = ready.chart_data(chart)?;
+    assert_eq!(data.series[0].values[0], Some(8.));
+    assert_eq!(
+        data.series[0].categories.as_ref().unwrap()[0].as_deref(),
+        Some("6.00")
+    );
+    assert_eq!(data.series[1].values[0], Some(2.5));
+    assert_eq!(
+        data.series[2].categories.as_ref().unwrap()[0].as_deref(),
+        Some("1.25")
+    );
+    let mut table = grid(&ready, sheet)?;
+    table.set_typed(1, 1, cell("6"), CellValue::Formula("=2*5".into()))?;
+    let changed = doc.edit(ready.version(), |tx| {
+        tx.replace(sheet, Object::Table(table))
+    })?;
+    assert_eq!(changed.result(formula), None);
+    assert_eq!(
+        changed.chart_data(chart),
+        Err(ModelError::UnconfirmedCell(formula))
+    );
+    assert_eq!(ready.chart_data(chart)?, data);
+    Ok(())
 }
 
 fn verify_odf_data(xml: &str) {

@@ -86,9 +86,19 @@ fn xlsx_merge_references_match_each_anchor_once_even_when_empty() -> Result<()> 
     let list = r#"<mergeCells count="2"><mergeCell ref="AA10:AC11"/><mergeCell ref="C1:C3"/></mergeCells>"#;
     let open = |xml: &str| workbook(Conformance::Strict, "", xml);
     check(&model, open(list)?, Ok(()))?;
+    let duplicate = open(&list.replace("C1:C3", "AA10:AC11"))?;
+    assert!(matches!(
+        Package::open(&duplicate.encode()?),
+        Err(Error::InvalidXml)
+    ));
+    let (mut package, document) = Package::open(&open(list)?.encode()?)?;
+    package.parts = duplicate;
+    assert_eq!(
+        verify(&model, document.snapshot()?.model(), &package),
+        Err(Error::Unrepresentable)
+    );
     for bad in [
         String::new(),
-        list.replace("C1:C3", "AA10:AC11"),
         list.replace("C1:C3", "C1:C2"),
         list.replace("AA10:AC11", "AB10:AD11"),
         list.replace(r#"count="2""#, r#"count="3""#),

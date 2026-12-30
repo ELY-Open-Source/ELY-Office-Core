@@ -207,7 +207,15 @@ fn workbook_and_sheet_permissions_apply_independently() -> Result<()> {
             })
         );
         let changed = doc.edit(start.version(), |tx| tx.replace(table, replacement))?;
-        assert_eq!(changed.model().object(table)?, &object(Table, REVISED)?);
+        let Object::Table(after) = changed.model().object(table)? else {
+            return Err(Error::InvalidPackage);
+        };
+        let Object::Table(before) = start.model().object(table)? else {
+            return Err(Error::InvalidPackage);
+        };
+        assert_eq!(after.cells().count(), 1);
+        assert_eq!(after.cell(2, 1).unwrap().text, REVISED);
+        assert_eq!(after.grid(), before.grid());
         let reopened = reopen_sheet(&mut session, &bytes, &changed)?;
         check_cells(&reopened, &expected)?;
     }
@@ -256,10 +264,9 @@ fn editing_a_merged_anchor_requires_access_to_its_entire_range() -> Result<()> {
         let Object::Table(mut edited) = start.model().object(table)?.clone() else {
             return Err(Error::InvalidPackage);
         };
-        let mut cell = edited.cell(2, 1).unwrap().clone();
-        cell.text = REVISED.into();
-        edited.set(2, 3, cell.clone())?;
-        edited.set(2, 5, cell)?;
+        for column in [3, 5] {
+            edited.set_value(2, column, eoc_model::CellValue::Text(REVISED.into()))?;
+        }
         let changed = doc.edit(start.version(), |tx| {
             tx.replace(table, Object::Table(edited))
         })?;

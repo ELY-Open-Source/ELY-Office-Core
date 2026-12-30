@@ -1,0 +1,12 @@
+[package]
+name = "eoc-table"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+eoc-model = { path = "../eoc-model" }
+eoc-render = { path = "../eoc-render" }
+eoc-text = { path = "../eoc-text" }

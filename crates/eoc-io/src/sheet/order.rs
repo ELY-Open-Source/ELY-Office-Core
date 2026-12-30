@@ -1,30 +1,10 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use eoc_model::Model;
 use roxmltree::Node;
 
 use crate::xml::Edits;
 use crate::{Error, MAX_EXPANDED_BYTES, Result};
-
-pub(crate) fn sources(before: &Model, after: &Model) -> Result<Vec<usize>> {
-    if after.order().is_empty() {
-        return Err(Error::Unrepresentable);
-    }
-    let original: BTreeMap<_, _> = before
-        .order()
-        .iter()
-        .enumerate()
-        .map(|(i, &id)| (id, i))
-        .collect();
-    after
-        .order()
-        .iter()
-        .map(|&id| {
-            let source = after.copy_source(id).unwrap_or(id);
-            original.get(&source).copied().ok_or(Error::Unrepresentable)
-        })
-        .collect()
-}
 
 pub(crate) fn unchanged_positions(before: &Model, after: &Model) -> Result<BTreeSet<usize>> {
     let copied: BTreeSet<_> = after

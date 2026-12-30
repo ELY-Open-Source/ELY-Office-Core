@@ -1,0 +1,280 @@
+use std::ops::{Index, RangeInclusive};
+use std::sync::Arc;
+
+use perennial::ordmap::DiffItem;
+use perennial::{OrdMap, OrdSet};
+
+use super::{Cell, Table, TableError};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum CellValue {
+    Blank,
+    Text(String),
+    Number(f64),
+    Boolean(bool),
+    Error(String),
+    Formula(String),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum CellKind {
+    Blank,
+    Text,
+    Number,
+    Boolean,
+    Error,
+    Formula,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum Data {
+    Blank,
+    Text,
+    Number(u64),
+    Boolean(bool),
+    Error,
+    Formula(Arc<str>),
+}
+
+impl Data {
+    fn kind(&self) -> CellKind {
+        match self {
+            Self::Blank => CellKind::Blank,
+            Self::Text => CellKind::Text,
+            Self::Number(_) => CellKind::Number,
+            Self::Boolean(_) => CellKind::Boolean,
+            Self::Error => CellKind::Error,
+            Self::Formula(_) => CellKind::Formula,
+        }
+    }
+}
+
+type Key = (u32, u32);
+type CellDiff<'a> = DiffItem<'a, Key, Cell>;
+const BLOCK_ROWS: u32 = 64;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Entry {
+    cell: Cell,
+    data: Data,
+}
+
+// Row blocks retain ordered sparse anchors, including the text projections used by shared tables.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct Cells {
+    blocks: OrdMap<u32, OrdMap<Key, Entry>>,
+    kinds: OrdSet<(CellKind, Key)>,
+    formatted: OrdSet<Key>,
+}
+
+impl Index<&Key> for Cells {
+    type Output = Cell;
+
+    fn index(&self, key: &Key) -> &Cell {
+        &self.blocks[&(key.0 / BLOCK_ROWS)][key].cell
+    }
+}
+
+impl Cells {
+    #[cfg(test)]
+    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
+        self.blocks.ptr_eq(&other.blocks)
+    }
+
+    fn entry(&self, key: &Key) -> Option<&Entry> {
+        self.blocks.get(&(key.0 / BLOCK_ROWS))?.get(key)
+    }
+
+    pub(super) fn data(&self, key: &Key) -> Option<&Data> {
+        self.entry(key).map(|e| &e.data)
+    }
+
+    pub(super) fn get(&self, key: &Key) -> Option<&Cell> {
+        self.entry(key).map(|e| &e.cell)
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = (&Key, &Cell)> {
+        self.blocks
+            .values()
+            .flat_map(|block| block.iter().map(|(key, entry)| (key, &entry.cell)))
+    }
+
+    pub(super) fn range(&self, range: RangeInclusive<Key>) -> impl Iterator<Item = (&Key, &Cell)> {
+        self.blocks
+            .range(range.start().0 / BLOCK_ROWS..=range.end().0 / BLOCK_ROWS)
+            .flat_map(move |(_, block)| block.range(range.clone()).map(|(key, e)| (key, &e.cell)))
+    }
+
+    pub(super) fn insert(&mut self, key: Key, cell: Cell, data: Data) {
+        let block = key.0 / BLOCK_ROWS;
+        let kind = data.kind();
+        let formatted = cell.style.is_some();
+        let entry = Entry { cell, data };
+        if let Some(old) = self.entry(&key)
+            && *old == entry
+        {
+            return;
+        }
+        let old = if let Some(cells) = self.blocks.get_mut(&block) {
+            cells.insert(key, entry)
+        } else {
+            let mut cells = OrdMap::new();
+            cells.insert(key, entry);
+            self.blocks.insert(block, cells);
+            None
+        };
+        if old.as_ref().is_none_or(|e| e.data.kind() != kind) {
+            if let Some(entry) = old {
+                self.kinds.remove(&(entry.data.kind(), key));
+            }
+            self.kinds.insert((kind, key));
+        }
+        if formatted != self.formatted.contains(&key) {
+            if formatted {
+                self.formatted.insert(key);
+            } else {
+                self.formatted.remove(&key);
+            }
+        }
+    }
+
+    pub(super) fn remove(&mut self, key: &Key) -> Option<Cell> {
+        let block = key.0 / BLOCK_ROWS;
+        let cells = self.blocks.get_mut(&block)?;
+        let old = cells.remove(key)?;
+        if cells.is_empty() {
+            self.blocks.remove(&block);
+        }
+        self.kinds.remove(&(old.data.kind(), *key));
+        if old.cell.style.is_some() {
+            self.formatted.remove(key);
+        }
+        Some(old.cell)
+    }
+
+    pub(crate) fn diff<'a>(&'a self, other: &'a Self) -> impl Iterator<Item = CellDiff<'a>> {
+        self.blocks.diff(&other.blocks).flat_map(|change| {
+            let mut added = None;
+            let mut removed = None;
+            let mut updated = None;
+            match change {
+                DiffItem::Add(_, block) => added = Some(block),
+                DiffItem::Remove(_, block) => removed = Some(block),
+                DiffItem::Update {
+                    old: (_, a),
+                    new: (_, b),
+                } => updated = Some(a.diff(b)),
+            }
+            added
+                .into_iter()
+                .flat_map(|b| b.iter())
+                .map(|(k, e)| DiffItem::Add(k, &e.cell))
+                .chain(
+                    removed
+                        .into_iter()
+                        .flat_map(|b| b.iter())
+                        .map(|(k, e)| DiffItem::Remove(k, &e.cell)),
+                )
+                .chain(updated.into_iter().flatten().map(|change| match change {
+                    DiffItem::Add(k, e) => DiffItem::Add(k, &e.cell),
+                    DiffItem::Remove(k, e) => DiffItem::Remove(k, &e.cell),
+                    DiffItem::Update {
+                        old: (k, a),
+                        new: (l, b),
+                    } => DiffItem::Update {
+                        old: (k, &a.cell),
+                        new: (l, &b.cell),
+                    },
+                }))
+        })
+    }
+}
+
+impl Table {
+    pub(crate) fn same_value(&self, other: &Self, row: u32, column: u32) -> bool {
+        let key = (row, column);
+        fn input(t: &Table, key: (u32, u32)) -> (&Data, &str, u32, u32) {
+            match t.cells.entry(&key) {
+                Some(e) => (&e.data, &e.cell.text, e.cell.row_span, e.cell.column_span),
+                None => (&Data::Blank, "", 1, 1),
+            }
+        }
+        input(self, key) == input(other, key)
+    }
+
+    pub fn allocated_blocks(&self) -> usize {
+        self.cells.blocks.len()
+    }
+
+    pub fn indexed_cells(&self, kind: CellKind) -> impl Iterator<Item = (u32, u32)> {
+        self.cells
+            .kinds
+            .range((kind, (0, 0))..=(kind, (u32::MAX, u32::MAX)))
+            .map(|&(_, key)| key)
+    }
+
+    pub fn formatted_cells(&self) -> impl Iterator<Item = (u32, u32)> {
+        self.cells.formatted.iter().copied()
+    }
+
+    pub fn cell_kind(&self, row: u32, column: u32) -> CellKind {
+        self.cells
+            .data(&(row, column))
+            .map_or(CellKind::Blank, Data::kind)
+    }
+
+    pub fn formula(&self, row: u32, column: u32) -> Option<&str> {
+        match self.cells.data(&(row, column))? {
+            Data::Formula(source) => Some(source),
+            _ => None,
+        }
+    }
+
+    pub fn value(&self, row: u32, column: u32) -> CellValue {
+        let Some(entry) = self.cells.entry(&(row, column)) else {
+            return CellValue::Blank;
+        };
+        match &entry.data {
+            Data::Blank => CellValue::Blank,
+            Data::Text => CellValue::Text(entry.cell.text.clone()),
+            Data::Number(bits) => CellValue::Number(f64::from_bits(*bits)),
+            Data::Boolean(value) => CellValue::Boolean(*value),
+            Data::Error => CellValue::Error(entry.cell.text.clone()),
+            Data::Formula(source) => CellValue::Formula(source.to_string()),
+        }
+    }
+
+    pub fn set_value(&mut self, row: u32, column: u32, value: CellValue) -> Result<(), TableError> {
+        let mut cell = self.cell(row, column).cloned().unwrap_or_default();
+        cell.text = match &value {
+            CellValue::Blank | CellValue::Formula(_) => String::new(),
+            CellValue::Text(s) | CellValue::Error(s) => s.clone(),
+            CellValue::Number(number) => number.to_string(),
+            CellValue::Boolean(value) => if *value { "TRUE" } else { "FALSE" }.into(),
+        };
+        self.set_typed(row, column, cell, value)
+    }
+
+    pub fn set_typed(
+        &mut self,
+        row: u32,
+        column: u32,
+        cell: Cell,
+        value: CellValue,
+    ) -> Result<(), TableError> {
+        let data = match value {
+            CellValue::Blank if cell.text.is_empty() => Data::Blank,
+            CellValue::Text(text) if text == cell.text => Data::Text,
+            CellValue::Number(n) if n.is_finite() => Data::Number(n.to_bits()),
+            CellValue::Boolean(b) => Data::Boolean(b),
+            CellValue::Error(code) if code == cell.text && !code.is_empty() => Data::Error,
+            CellValue::Formula(source)
+                if source.starts_with('=') && !source[1..].trim().is_empty() =>
+            {
+                Data::Formula(source.into())
+            }
+            _ => return Err(TableError::InvalidCell { row, column }),
+        };
+        self.set_data(row, column, cell, data)
+    }
+}
