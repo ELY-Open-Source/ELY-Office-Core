@@ -1,4 +1,5 @@
 pub(crate) mod clean;
+pub(crate) mod embedded;
 mod fonts;
 pub(crate) mod pages;
 mod picture;
@@ -11,6 +12,9 @@ pub(super) use fonts::embedded_fonts;
 pub(crate) use text::{paragraph, read as read_text, set as set_text};
 mod verify;
 mod word;
+pub(crate) use word::{
+    protected as section_protected, runs, write_properties as write_word_properties,
+};
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -331,7 +335,18 @@ fn load_images(parts: &Parts, unit: Node<'_, '_>) -> Result<()> {
 
 fn uses_styles(unit: Node<'_, '_>) -> bool {
     let paragraph = unit.tag_name().namespace() == Some(TEXT);
+    if paragraph
+        && unit
+            .ancestors()
+            .skip(1)
+            .any(|n| n.has_tag_name((TEXT, "list")) || n.has_tag_name((TEXT, "numbered-paragraph")))
+    {
+        return true;
+    }
     unit.descendants().any(|node| {
+        if paragraph && node.has_tag_name((DRAW, "object")) {
+            return true;
+        }
         // An unnamed picture can inherit cropping and protection from the default graphic style.
         if paragraph
             && node.has_tag_name((DRAW, "frame"))

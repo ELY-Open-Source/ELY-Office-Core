@@ -83,7 +83,7 @@ fn ranges(body: Node<'_, '_>) -> Result<Vec<Range<usize>>> {
     Ok(ranges)
 }
 
-// A mixed paragraph and its retained drawings must travel as one unit.
+// A mixed paragraph and its retained inline objects must travel as one unit.
 pub(crate) fn check_anchors(
     before: &Model,
     after: &Model,
@@ -100,9 +100,9 @@ pub(crate) fn check_anchors(
         .enumerate()
         .map(|(n, &id)| (id, n))
         .collect();
-    for (&owner, pictures) in attached {
+    for (&owner, objects) in attached {
         let mut at = positions.get(&owner).copied();
-        for &id in pictures {
+        for &id in objects {
             let Some(&index) = positions.get(&id) else {
                 removed.insert(id);
                 changed.insert(owner);
@@ -113,11 +113,15 @@ pub(crate) fn check_anchors(
             }
             at = Some(index);
             if !matches!(
-                after.object(id)?,
-                Object::Drawing(eoc_model::Drawing {
-                    shape: eoc_model::Shape::Picture(_),
-                    ..
-                })
+                (before.object(id)?, after.object(id)?),
+                (Object::Equation(_), Object::Equation(_))
+                    | (
+                        Object::Drawing(_),
+                        Object::Drawing(eoc_model::Drawing {
+                            shape: eoc_model::Shape::Picture(_),
+                            ..
+                        })
+                    )
             ) || after.object_style(id)?.is_some()
                 || !after.text_formats(id)?.is_empty()
             {
@@ -164,7 +168,10 @@ pub(crate) fn write<'a, 'i, 'm>(
             || before.object(id)? != after.object(id)?
             || before.text_edits(id) != after.text_edits(id)
             || (matches!(before.object(id)?, Object::Paragraph(_))
-                && before.paragraph_format(id)? != after.paragraph_format(id)?)
+                && (before.paragraph_format(id)? != after.paragraph_format(id)?
+                    || before.object_style(id)? != after.object_style(id)?
+                    || before.paragraph_properties(id)?.characters
+                        != after.paragraph_properties(id)?.characters))
             || before.text_formats(id)? != after.text_formats(id)?)
     };
     let mut remaining = MAX_EXPANDED_BYTES;

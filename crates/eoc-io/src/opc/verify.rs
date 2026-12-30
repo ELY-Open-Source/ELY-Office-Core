@@ -155,7 +155,7 @@ fn types(
     book: &Opc<'_>,
     sheets: &BTreeMap<&str, &str>,
     template: Template,
-    media: &BTreeMap<String, &'static str>,
+    media: &BTreeMap<String, &str>,
 ) -> Result<String> {
     let doc = parse(book.xml(TYPES)?)?;
     let root = doc.root_element();
@@ -356,6 +356,9 @@ pub(super) fn check(book: &Opc<'_>, out: &Parts) -> Result<()> {
         _ => Error::Unrepresentable,
     })
 }
+
+mod structure;
+pub(crate) use structure::check_word_structure;
 
 #[cfg(test)]
 mod tests;

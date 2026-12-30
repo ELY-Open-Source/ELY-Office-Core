@@ -39,6 +39,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         "../eoc-render/src",
         "../eoc-text/Cargo.toml",
         "../eoc-text/src",
+        "../eoc-doc/Cargo.toml",
+        "../eoc-doc/src",
         "../eoc/Cargo.toml",
         "../eoc/src",
         "Cargo.toml",

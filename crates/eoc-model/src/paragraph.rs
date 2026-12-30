@@ -1,0 +1,540 @@
+use std::ops::Range;
+use std::sync::Arc;
+
+use crate::{Model, ModelError, Object, ObjectId, StyleId, Transaction};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineSpacing {
+    Auto(u32),
+    AtLeast(u32),
+    Exact(u32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabAlignment {
+    Start,
+    Center,
+    End,
+    Decimal,
+    Bar,
+    Clear,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TabLeader {
+    #[default]
+    None,
+    Dots,
+    Dashes,
+    Line,
+    Heavy,
+    MiddleDot,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TabStop {
+    pub position: i32,
+    pub alignment: TabAlignment,
+    pub leader: TabLeader,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum NumberFormat {
+    #[default]
+    Decimal,
+    UpperRoman,
+    LowerRoman,
+    UpperLetter,
+    LowerLetter,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Marker {
+    Bullet,
+    Number(NumberFormat),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ListSuffix {
+    #[default]
+    Tab,
+    Space,
+    Nothing,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ListLevel {
+    pub marker: Marker,
+    pub pattern: String,
+    pub start: u32,
+    /// One-based ancestor level, zero disables automatic restart.
+    pub restart_after: Option<u8>,
+    pub suffix: ListSuffix,
+    pub indent: i32,
+    pub first_line: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Numbering {
+    pub instance: String,
+    pub levels: Arc<[ListLevel]>,
+    pub level: u8,
+    pub restart: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Break {
+    Page,
+    Column,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ParagraphFlow {
+    pub start: Option<i32>,
+    pub end: Option<i32>,
+    pub first_line: Option<i32>,
+    pub before: Option<u32>,
+    pub after: Option<u32>,
+    /// Automatic line spacing uses 240ths of a line. Other distances are twips.
+    pub line: Option<LineSpacing>,
+    pub tabs: Vec<TabStop>,
+    pub numbering: Option<Numbering>,
+    pub page_break_before: Option<bool>,
+    pub column_break_before: Option<bool>,
+    pub keep_next: Option<bool>,
+    pub keep_lines: Option<bool>,
+    pub widow_control: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SectionBreak {
+    #[default]
+    NextPage,
+    Continuous,
+    OddPage,
+    EvenPage,
+    NextColumn,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Orientation {
+    #[default]
+    Portrait,
+    Landscape,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Column {
+    pub width: u32,
+    pub gap_after: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Page {
+    pub width: u32,
+    pub height: u32,
+    pub orientation: Orientation,
+    pub top: i32,
+    pub bottom: i32,
+    pub left: u32,
+    pub right: u32,
+    pub header: u32,
+    pub footer: u32,
+    pub gutter: u32,
+    pub mirror: bool,
+}
+
+impl Default for Page {
+    fn default() -> Self {
+        Self {
+            width: 11906,
+            height: 16838,
+            orientation: Orientation::Portrait,
+            top: 1440,
+            bottom: 1440,
+            left: 1440,
+            right: 1440,
+            header: 720,
+            footer: 720,
+            gutter: 0,
+            mirror: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Field {
+    Page,
+    NumPages,
+    Date,
+    Reference(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HeaderRun {
+    Text(String),
+    Field(Field),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HeaderFooter {
+    /// None links to the previous section. An empty run list explicitly unlinks.
+    pub odd: Option<Vec<HeaderRun>>,
+    pub even: Option<Vec<HeaderRun>>,
+    pub first: Option<Vec<HeaderRun>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Section {
+    pub start: SectionBreak,
+    pub page: Page,
+    pub columns: Vec<Column>,
+    pub separator: bool,
+    pub different_first: bool,
+    pub different_even: bool,
+    pub header: HeaderFooter,
+    pub footer: HeaderFooter,
+    pub number_format: NumberFormat,
+    pub number_start: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContentControl {
+    pub tag: String,
+    pub alias: Option<String>,
+    pub bytes: Range<usize>,
+    pub lock_content: bool,
+    pub lock_control: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CharacterStyle {
+    pub bytes: Range<usize>,
+    pub style: StyleId,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ParagraphProperties {
+    pub flow: ParagraphFlow,
+    /// Section attributes belong to the first paragraph in that section.
+    pub section: Option<Box<Section>>,
+    pub breaks: Vec<(usize, Break)>,
+    pub controls: Vec<ContentControl>,
+    pub characters: Vec<CharacterStyle>,
+}
+
+impl ParagraphFlow {
+    pub fn validate(&self) -> Result<(), ModelError> {
+        if (self.page_break_before == Some(true) && self.column_break_before == Some(true))
+            || matches!(
+                self.line,
+                Some(LineSpacing::Exact(0) | LineSpacing::Auto(0))
+            )
+            || self
+                .tabs
+                .windows(2)
+                .any(|pair| pair[0].position >= pair[1].position)
+        {
+            return Err(ModelError::InvalidLocation);
+        }
+        if let Some(number) = &self.numbering {
+            if number.instance.trim().is_empty()
+                || number.levels.len() > 9
+                || usize::from(number.level) >= number.levels.len()
+            {
+                return Err(ModelError::InvalidLocation);
+            }
+            for (index, level) in number.levels.iter().enumerate() {
+                if level
+                    .restart_after
+                    .is_some_and(|at| usize::from(at) > index)
+                {
+                    return Err(ModelError::InvalidLocation);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Page {
+    pub fn content_size(&self) -> Result<(u32, u32), ModelError> {
+        let width = self
+            .width
+            .checked_sub(self.left)
+            .and_then(|w| w.checked_sub(self.right))
+            .and_then(|w| w.checked_sub(self.gutter));
+        let height = self
+            .height
+            .checked_sub(self.top.unsigned_abs())
+            .and_then(|h| h.checked_sub(self.bottom.unsigned_abs()));
+        match (width, height) {
+            (Some(w), Some(h)) if w > 0 && h > 0 => Ok((w, h)),
+            _ => Err(ModelError::InvalidLocation),
+        }
+    }
+}
+
+impl Section {
+    pub fn validate(&self) -> Result<(), ModelError> {
+        let (width, _) = self.page.content_size()?;
+        let mut free = width;
+        for (i, c) in self.columns.iter().enumerate() {
+            if c.width == 0 {
+                return Err(ModelError::InvalidLocation);
+            }
+            let gap = if i + 1 == self.columns.len() {
+                0
+            } else {
+                c.gap_after
+            };
+            free = free
+                .checked_sub(c.width)
+                .and_then(|n| n.checked_sub(gap))
+                .ok_or(ModelError::InvalidLocation)?;
+        }
+        for part in [&self.header, &self.footer] {
+            for run in [&part.first, &part.even, &part.odd]
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                if let HeaderRun::Field(Field::Reference(name)) = run
+                    && name.trim().is_empty()
+                {
+                    return Err(ModelError::InvalidLocation);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl ParagraphProperties {
+    fn validate(&self, model: &Model, text: &str) -> Result<(), ModelError> {
+        self.flow.validate()?;
+        if let Some(section) = &self.section {
+            section.validate()?;
+        }
+        let mut end = 0;
+        for span in &self.characters {
+            if span.bytes.start < end
+                || span.bytes.is_empty()
+                || text.get(span.bytes.clone()).is_none()
+            {
+                return Err(ModelError::InvalidLocation);
+            }
+            if model
+                .named_style(span.style)?
+                .is_some_and(|n| n.kind != crate::StyleKind::Character)
+            {
+                return Err(ModelError::InvalidLocation);
+            }
+            end = span.bytes.end;
+        }
+        end = 0;
+        for control in &self.controls {
+            if control.bytes.start < end || text.get(control.bytes.clone()).is_none() {
+                return Err(ModelError::InvalidLocation);
+            }
+            end = control.bytes.end;
+        }
+        if self
+            .breaks
+            .iter()
+            .any(|(byte, _)| text.as_bytes().get(*byte) != Some(&b'\n'))
+            || self.breaks.windows(2).any(|pair| pair[0].0 >= pair[1].0)
+        {
+            return Err(ModelError::InvalidLocation);
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_content(
+        &self,
+        id: ObjectId,
+        bytes: &Range<usize>,
+    ) -> Result<(), ModelError> {
+        let start = self
+            .controls
+            .partition_point(|c| c.bytes.end <= bytes.start);
+        if self.controls[start..]
+            .iter()
+            .take_while(|c| c.bytes.start < bytes.end)
+            .any(|c| c.lock_content && !c.bytes.is_empty())
+        {
+            return Err(locked(id));
+        }
+        Ok(())
+    }
+
+    pub(super) fn locked(&self, id: ObjectId) -> Result<(), ModelError> {
+        if self
+            .controls
+            .iter()
+            .any(|c| c.lock_control || c.lock_content)
+        {
+            return Err(locked(id));
+        }
+        Ok(())
+    }
+}
+
+fn locked(id: ObjectId) -> ModelError {
+    ModelError::Restricted {
+        object: Some(id),
+        level: crate::Capability::Preserve,
+        reason: crate::DiagnosticKind::ProtectedRegion,
+    }
+}
+
+impl Model {
+    pub fn paragraph_properties(&self, id: ObjectId) -> Result<&ParagraphProperties, ModelError> {
+        static EMPTY: std::sync::LazyLock<ParagraphProperties> =
+            std::sync::LazyLock::new(ParagraphProperties::default);
+        let entry = self.entry(id)?;
+        if !matches!(entry.object.as_ref(), Object::Paragraph(_)) {
+            return Err(ModelError::InvalidLocation);
+        }
+        Ok(entry.properties.as_deref().unwrap_or(&EMPTY))
+    }
+
+    pub fn set_paragraph_properties(
+        &mut self,
+        id: ObjectId,
+        properties: ParagraphProperties,
+    ) -> Result<(), ModelError> {
+        let Object::Paragraph(text) = self.object(id)? else {
+            return Err(ModelError::InvalidLocation);
+        };
+        properties.validate(self, text)?;
+        let old = self.paragraph_properties(id)?;
+        if old == &properties {
+            return Ok(());
+        }
+        if old.characters != properties.characters || old.breaks != properties.breaks {
+            for control in old
+                .controls
+                .iter()
+                .filter(|c| c.lock_content && !c.bytes.is_empty())
+            {
+                let bytes = &control.bytes;
+                let inside = |props: &ParagraphProperties| {
+                    let first = props
+                        .characters
+                        .partition_point(|s| s.bytes.end <= bytes.start);
+                    props.characters[first..]
+                        .iter()
+                        .take_while(|s| s.bytes.start < bytes.end)
+                        .map(|s| {
+                            (
+                                s.bytes.start.max(bytes.start)..s.bytes.end.min(bytes.end),
+                                s.style,
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                };
+                let breaks = |props: &ParagraphProperties| {
+                    let first = props.breaks.partition_point(|(at, _)| *at < bytes.start);
+                    props.breaks[first..]
+                        .iter()
+                        .take_while(|(at, _)| *at < bytes.end)
+                        .copied()
+                        .collect::<Vec<_>>()
+                };
+                if inside(old) != inside(&properties) || breaks(old) != breaks(&properties) {
+                    return Err(locked(id));
+                }
+            }
+        }
+        if old.controls != properties.controls {
+            let mut remaining = properties.controls.iter();
+            for control in &old.controls {
+                if (control.lock_control || control.lock_content)
+                    && !remaining.any(|after| after == control)
+                {
+                    return Err(locked(id));
+                }
+            }
+        }
+        let entry = self
+            .objects
+            .get_mut(&id)
+            .ok_or(ModelError::MissingObject(id))?;
+        entry.properties =
+            (properties != ParagraphProperties::default()).then(|| Arc::new(properties));
+        Ok(())
+    }
+}
+
+impl Transaction<'_> {
+    pub fn set_paragraph_properties(
+        &mut self,
+        id: ObjectId,
+        properties: ParagraphProperties,
+    ) -> Result<(), ModelError> {
+        self.0.check_edit_target(crate::EditTarget::Object(id))?;
+        self.0.set_paragraph_properties(id, properties)
+    }
+}
+
+pub(super) fn rebase(
+    id: ObjectId,
+    old: &Option<Arc<ParagraphProperties>>,
+    before: &str,
+    after: &str,
+    edits: &[(Range<usize>, &str)],
+) -> Result<Option<Arc<ParagraphProperties>>, ModelError> {
+    let Some(props) = old else { return Ok(None) };
+    if props.characters.is_empty() && props.controls.is_empty() && props.breaks.is_empty() {
+        return Ok(old.clone());
+    }
+    for (range, value) in edits {
+        if &before[range.clone()] != *value {
+            props.check_content(id, range)?;
+        }
+    }
+    let mut next = (**props).clone();
+    let mut edge = crate::runs::map_edges(edits, before);
+    for span in &mut next.characters {
+        let start = if span.bytes.start == 0 {
+            0
+        } else {
+            edge(span.bytes.start)
+        };
+        span.bytes = start..edge(span.bytes.end);
+    }
+    next.characters.retain(|s| !s.bytes.is_empty());
+    let mut changes = edits
+        .iter()
+        .filter(|(r, value)| &before[r.clone()] != *value)
+        .peekable();
+    let mut removed = 0;
+    let mut inserted = 0;
+    next.breaks.retain_mut(|(at, _)| {
+        while let Some((r, value)) = changes.next_if(|(r, _)| r.end <= *at) {
+            removed += r.len();
+            inserted += value.len();
+        }
+        if changes.peek().is_some_and(|(r, _)| r.contains(at)) {
+            return false;
+        }
+        *at = *at - removed + inserted;
+        true
+    });
+    let mut edge = crate::runs::map_edges(edits, before);
+    for (i, control) in next.controls.iter_mut().enumerate() {
+        let bytes = control.bytes.clone();
+        let start = if bytes.start == 0 && (i == 0 || !before.is_empty()) {
+            0
+        } else {
+            edge(bytes.start)
+        };
+        let range = start..edge(bytes.end);
+        if control.lock_content && before[bytes] != after[range.clone()] {
+            return Err(locked(id));
+        }
+        control.bytes = range;
+    }
+    Ok((next != ParagraphProperties::default()).then(|| Arc::new(next)))
+}

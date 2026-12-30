@@ -5,10 +5,10 @@ use crate::{
 };
 
 pub(super) fn build(model: &Model, target: FileFormat) -> Result<Parts> {
-    if model.has_styles() || !model.slides().is_empty() {
+    if !model.slides().is_empty() {
         return Err(Error::Unrepresentable);
     }
-    match target {
+    let mut parts = match target {
         FileFormat::Docx(class) => write(
             model,
             opc::blank(DocumentApp::Doc, class)?,
@@ -24,7 +24,26 @@ pub(super) fn build(model: &Model, target: FileFormat) -> Result<Parts> {
             odf::paragraph,
         ),
         _ => Err(Error::Unsupported),
+    }?;
+    match target {
+        FileFormat::Docx(class) => {
+            let path = "word/document.xml";
+            let output = word::write_properties(parts.text(path)?, class, model, model.order())?;
+            parts.set(path, output)?;
+            let baseline = parts.clone();
+            let book = opc::Opc::open(&baseline)?;
+            word::write_structure(&book, &Model::default(), model, &mut parts)?;
+        }
+        FileFormat::Odt(_) => odf::write_word_properties(
+            &parts.clone(),
+            &Model::default(),
+            model,
+            &mut parts,
+            model.order(),
+        )?,
+        _ => return Err(Error::Unsupported),
     }
+    Ok(parts)
 }
 
 fn write(
@@ -60,11 +79,6 @@ fn write(
         let Object::Paragraph(value) = model.object(id)? else {
             return Err(Error::Unrepresentable);
         };
-        if !model.text_formats(id)?.is_empty()
-            || model.paragraph_format(id)? != eoc_model::ParagraphFormat::default()
-        {
-            return Err(Error::Unrepresentable);
-        }
         decoded = decoded
             .checked_sub(size_of::<Object>())
             .and_then(|left| left.checked_sub(value.len()))

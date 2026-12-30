@@ -294,7 +294,8 @@ impl Transaction<'_> {
         if before == next
             && (splices.is_empty()
                 || (self.model().text_edits(target.object()).is_none()
-                    && self.model().text_formats(target.object())?.is_empty()))
+                    && self.model().text_formats(target.object())?.is_empty()
+                    && self.model().entry(target.object())?.properties.is_none()))
         {
             return Ok(());
         }
@@ -321,6 +322,16 @@ impl Transaction<'_> {
             }
             _ => return Err(ModelError::InvalidLocation),
         };
+        let properties = match &object {
+            Object::Paragraph(after) => crate::paragraph::rebase(
+                id,
+                &self.model().entry(id)?.properties,
+                before,
+                after,
+                edits,
+            )?,
+            _ => None,
+        };
         self.0.rebase_comments(id, &object, |byte, affinity| {
             splices
                 .iter()
@@ -344,6 +355,7 @@ impl Transaction<'_> {
         if let Some(old) = diagnostics::text(&entry.object) {
             crate::formatting::rebase(&mut entry.formats, edits, old);
         }
+        entry.properties = properties;
         entry.object = Arc::new(object);
         self.1
             .entry(target)

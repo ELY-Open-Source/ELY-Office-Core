@@ -1,0 +1,238 @@
+//! ODF 1.4 Part 3 §§16.32–16.34, 17.19–17.20.
+use std::sync::Arc;
+
+use eoc_model::{ListLevel, ListSuffix, Marker, NumberFormat};
+use roxmltree::Node;
+
+use super::{points, signed};
+use crate::odf::{STYLE, TEXT, text::FO};
+use crate::xml::escape;
+use crate::{Error, Result};
+
+const NUMBERS: [(NumberFormat, &str); 5] = [
+    (NumberFormat::Decimal, "1"),
+    (NumberFormat::UpperRoman, "I"),
+    (NumberFormat::LowerRoman, "i"),
+    (NumberFormat::UpperLetter, "A"),
+    (NumberFormat::LowerLetter, "a"),
+];
+
+fn placeholders(depth: usize, count: usize) -> String {
+    (depth + 1 - count..=depth)
+        .map(|n| format!("%{n}"))
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+fn properties(style: Node<'_, '_>) -> Result<(ListSuffix, i32, i32)> {
+    let Some(props) = style
+        .children()
+        .find(|n| n.has_tag_name((STYLE, "list-level-properties")))
+    else {
+        return Ok((ListSuffix::Space, 0, 0));
+    };
+    let distance = |key| {
+        props
+            .attribute((TEXT, key))
+            .map(signed)
+            .transpose()
+            .map(Option::unwrap_or_default)
+    };
+    match props.attribute((TEXT, "list-level-position-and-space-mode")) {
+        None | Some("label-width-and-position") => {
+            let width = distance("min-label-width")?;
+            let indent = distance("space-before")?
+                .checked_add(width)
+                .ok_or(Error::Limit)?;
+            Ok((
+                ListSuffix::Space,
+                indent,
+                width.checked_neg().ok_or(Error::Limit)?,
+            ))
+        }
+        Some("label-alignment") => {
+            let align = props
+                .children()
+                .find(|n| n.has_tag_name((STYLE, "list-level-label-alignment")))
+                .ok_or(Error::Unsupported)?;
+            let indent = align
+                .attribute((FO, "margin-left"))
+                .map(signed)
+                .transpose()?
+                .unwrap_or_default();
+            let first = align
+                .attribute((FO, "text-indent"))
+                .map(signed)
+                .transpose()?
+                .unwrap_or_default();
+            let suffix = match align
+                .attribute((TEXT, "label-followed-by"))
+                .unwrap_or("listtab")
+            {
+                "listtab" => ListSuffix::Tab,
+                "space" => ListSuffix::Space,
+                "nothing" => ListSuffix::Nothing,
+                _ => return Err(Error::Unsupported),
+            };
+            Ok((suffix, indent, first))
+        }
+        _ => Err(Error::Unsupported),
+    }
+}
+
+fn level(style: Node<'_, '_>, depth: usize) -> Result<ListLevel> {
+    let prefix = style.attribute((STYLE, "num-prefix")).unwrap_or("");
+    let suffix = style.attribute((STYLE, "num-suffix")).unwrap_or("");
+    let (marker, pattern, start) = if style.has_tag_name((TEXT, "list-level-style-bullet")) {
+        let bullet = style
+            .attribute((TEXT, "bullet-char"))
+            .ok_or(Error::Unsupported)?;
+        if bullet.chars().count() != 1 {
+            return Err(Error::Unsupported);
+        }
+        (Marker::Bullet, format!("{prefix}{bullet}{suffix}"), 1)
+    } else if style.has_tag_name((TEXT, "list-level-style-number")) {
+        if matches!(
+            style.attribute((STYLE, "num-letter-sync")),
+            Some("true" | "1")
+        ) || style.has_attribute((STYLE, "num-list-format-name"))
+        {
+            return Err(Error::Unsupported);
+        }
+        let kind = style
+            .attribute((STYLE, "num-format"))
+            .ok_or(Error::Unsupported)?;
+        let format = NUMBERS
+            .iter()
+            .find(|(_, raw)| *raw == kind)
+            .map(|(f, _)| *f)
+            .ok_or(Error::Unsupported)?;
+        let count = style
+            .attribute((TEXT, "display-levels"))
+            .unwrap_or("1")
+            .parse::<usize>()
+            .map_err(|_| Error::Unsupported)?;
+        if count == 0 || count > depth {
+            return Err(Error::Unsupported);
+        }
+        let start = style
+            .attribute((TEXT, "start-value"))
+            .unwrap_or("1")
+            .parse::<u32>()
+            .map_err(|_| Error::Unsupported)?;
+        (
+            Marker::Number(format),
+            format!("{prefix}{}{suffix}", placeholders(depth, count)),
+            start,
+        )
+    } else {
+        return Err(Error::Unsupported);
+    };
+    let (suffix, indent, first_line) = properties(style)?;
+    Ok(ListLevel {
+        marker,
+        pattern,
+        start,
+        restart_after: None,
+        suffix,
+        indent,
+        first_line,
+    })
+}
+
+pub(super) fn read(style: Node<'_, '_>) -> Result<Arc<[ListLevel]>> {
+    if matches!(
+        style.attribute((TEXT, "consecutive-numbering")),
+        Some("1" | "true")
+    ) {
+        return Err(Error::Unsupported);
+    }
+    let mut levels = std::collections::BTreeMap::new();
+    for node in style.children().filter(Node::is_element) {
+        let depth = node
+            .attribute((TEXT, "level"))
+            .and_then(|s| s.parse::<usize>().ok())
+            .filter(|n| (1..=9).contains(n))
+            .ok_or(Error::Unsupported)?;
+        if levels.insert(depth, level(node, depth)?).is_some() {
+            return Err(Error::Unsupported);
+        }
+    }
+    if levels.is_empty()
+        || levels
+            .last_key_value()
+            .is_none_or(|(&n, _)| n != levels.len())
+    {
+        return Err(Error::Unsupported);
+    }
+    Ok(levels.into_values().collect::<Vec<_>>().into())
+}
+
+fn marker(level: &ListLevel, depth: usize) -> Result<(&'static str, String)> {
+    if level.restart_after.is_some() {
+        return Err(Error::Unrepresentable);
+    }
+    match level.marker {
+        Marker::Bullet => {
+            if level.pattern.chars().count() != 1 || level.start != 1 {
+                return Err(Error::Unrepresentable);
+            }
+            Ok((
+                "bullet",
+                format!(r#"text:bullet-char="{}""#, escape(&level.pattern)?),
+            ))
+        }
+        Marker::Number(format) => {
+            let code = NUMBERS
+                .iter()
+                .find(|(f, _)| *f == format)
+                .map(|(_, raw)| *raw)
+                .ok_or(Error::Unrepresentable)?;
+            for count in (1..=depth).rev() {
+                let token = placeholders(depth, count);
+                if let Some((prefix, suffix)) = level.pattern.split_once(&token)
+                    && !prefix.contains('%')
+                    && !suffix.contains('%')
+                {
+                    let prefix = escape(prefix)?;
+                    let suffix = escape(suffix)?;
+                    return Ok((
+                        "number",
+                        format!(
+                            r#"style:num-format="{code}" style:num-prefix="{prefix}" style:num-suffix="{suffix}" text:display-levels="{count}" text:start-value="{}""#,
+                            level.start
+                        ),
+                    ));
+                }
+            }
+            Err(Error::Unrepresentable)
+        }
+    }
+}
+
+pub(in crate::odf::word) fn xml(levels: &[ListLevel]) -> Result<String> {
+    let mut xml = String::new();
+    for (index, level) in levels.iter().enumerate() {
+        let depth = index + 1;
+        let (kind, attrs) = marker(level, depth)?;
+        let indent = points(level.indent);
+        let first = points(level.first_line);
+        let suffix = match level.suffix {
+            ListSuffix::Space => "space",
+            ListSuffix::Nothing => "nothing",
+            ListSuffix::Tab => "listtab",
+        };
+        let tab = if level.suffix == ListSuffix::Tab {
+            format!(r#" text:list-tab-stop-position="{indent}""#)
+        } else {
+            String::new()
+        };
+        xml.push_str(&format!(
+            r#"<text:list-level-style-{kind} text:level="{depth}" {attrs}><style:list-level-properties text:list-level-position-and-space-mode="label-alignment"><style:list-level-label-alignment text:label-followed-by="{suffix}"{tab} fo:margin-left="{indent}" fo:text-indent="{first}"/></style:list-level-properties></text:list-level-style-{kind}>"#
+        ));
+        if xml.len() > crate::MAX_EXPANDED_BYTES {
+            return Err(Error::Limit);
+        }
+    }
+    Ok(xml)
+}

@@ -139,6 +139,7 @@ fn text_overrides_preserve_entities_nested_styles_and_unknown_nodes() -> Result<
         italic: Some(true),
         color_rgb: Some([1, 2, 0xab]),
         font_size_hundredths_pt: NonZeroU32::new(1234),
+        ..Default::default()
     };
     let edited = doc.edit(before.version(), |tx| {
         tx.set_text_format(ids[0], 1..7, font.clone())?;
@@ -180,7 +181,14 @@ fn text_overrides_preserve_entities_nested_styles_and_unknown_nodes() -> Result<
     let ids = model.order();
     assert_eq!(paragraph(model, ids[0])?, "1234初6");
     assert_eq!(paragraph(model, ids[1])?, "12");
-    assert!(model.text_formats(ids[0])?.is_empty());
+    assert_eq!(
+        model.text_formats(ids[0])?,
+        edited.model().text_formats(edited.model().order()[0])?
+    );
+    assert_eq!(
+        model.text_formats(ids[1])?,
+        edited.model().text_formats(edited.model().order()[1])?
+    );
     let diagnostics = current.diagnostics(&Default::default())?;
     for (object, bytes, family) in [
         (ids[0], 0..1, "A"),
@@ -366,6 +374,153 @@ fn repeated_edits_reuse_exact_character_properties_after_reopening() -> Result<(
     })?;
     let (out, _) = Package::open(&copy.encode(&repeated)?)?;
     assert_eq!(out.part(CONTENT)?, copy.part(CONTENT)?);
+    Ok(())
+}
+
+#[test]
+fn clearing_middle_of_equal_runs_keeps_neighboring_entity_spelling_and_style_references()
+-> Result<()> {
+    let shared = r#"<s:style s:name="A" s:family="text"><s:text-properties f:font-weight="bold"/></s:style>"#;
+    let auto = format!(
+        r#"<office:automatic-styles xmlns:s="{STYLE}" xmlns:f="{FO}">{shared}</office:automatic-styles>"#
+    );
+    let a = r#"<t:span t:style-name='A'>&#65;</t:span>"#;
+    let b = r#"<t:span t:style-name='A'>&#x4E2D;</t:span>"#;
+    let c = r#"<t:span t:style-name='A'>&#67;</t:span>"#;
+    let body = format!("<t:p>{a}{b}{c}</t:p>");
+    let (package, doc) = open(&body, &auto)?;
+    let start = doc.snapshot()?;
+    let id = start.model().order()[0];
+    assert_eq!(
+        start.model().text_formats(id)?,
+        &[TextFormat {
+            bytes: 0..5,
+            format: bold()
+        }]
+    );
+    let edited = doc.edit(start.version(), |tx| {
+        tx.set_text_format(id, 1..4, Format::default())
+    })?;
+    let (copy, reopened) = Package::open(&package.encode(&edited)?)?;
+    let content = str::from_utf8(copy.part(CONTENT)?).unwrap();
+    assert!(content.contains(&auto));
+    assert!(content.contains(&format!("<t:p>{a}<t:span>&#x4E2D;</t:span>{c}</t:p>")));
+    let result = reopened.snapshot()?;
+    let id = result.model().order()[0];
+    assert_eq!(paragraph(result.model(), id)?, "A中C");
+    assert_eq!(
+        result.model().text_formats(id)?,
+        &[
+            TextFormat {
+                bytes: 0..1,
+                format: bold()
+            },
+            TextFormat {
+                bytes: 4..5,
+                format: bold()
+            },
+        ]
+    );
+    let next = reopened.edit(result.version(), |tx| tx.set_text_format(id, 1..4, bold()))?;
+    let (copy, reopened) = Package::open(&copy.encode(&next)?)?;
+    let content = str::from_utf8(copy.part(CONTENT)?).unwrap();
+    let tree = xml::parse(content)?;
+    assert_eq!(
+        tree.descendants()
+            .filter(|n| n.has_tag_name((TEXT, "span")))
+            .count(),
+        3
+    );
+    let restored = reopened.snapshot()?;
+    assert_eq!(
+        restored.model().text_formats(restored.model().order()[0])?,
+        &[TextFormat {
+            bytes: 0..5,
+            format: bold()
+        }]
+    );
+    Ok(())
+}
+
+#[test]
+fn clearing_direct_paragraph_text_and_editing_alignment_keeps_unmodeled_styles_on_a_private_copy()
+-> Result<()> {
+    let shared = r##"<s:style s:name="P" s:family="paragraph"><s:paragraph-properties f:text-align="center" f:margin-left="12pt"/><s:text-properties f:background-color="#123456" s:text-position="super" s:text-underline-style="solid"/></s:style>"##;
+    let auto = format!(
+        r#"<office:automatic-styles xmlns:s="{STYLE}" xmlns:f="{FO}">{shared}</office:automatic-styles>"#
+    );
+    let second = r#"<t:p t:style-name='P'>B</t:p>"#;
+    let body = format!(r#"<t:p t:style-name="P">A&#x4E2D;&#67;</t:p>{second}"#);
+    let (package, doc) = open(&body, &auto)?;
+    let base = doc.snapshot()?;
+    let p = base.model().order()[0];
+    let expected = Format {
+        script: Some(Script::Superscript),
+        highlight_rgb: Some([0x12, 0x34, 0x56]),
+        ..Format::default()
+    };
+    assert_eq!(
+        base.model().text_formats(p)?,
+        &[TextFormat {
+            bytes: 0..5,
+            format: expected.clone()
+        }]
+    );
+    let changed = doc.edit(base.version(), |tx| {
+        tx.set_text_format(p, 1..4, Format::default())?;
+        tx.set_paragraph_format(p, format(0, Some(Alignment::End)))
+    })?;
+    let (saved, doc) = Package::open(&package.encode(&changed)?)?;
+    let source = str::from_utf8(saved.part(CONTENT)?).unwrap();
+    assert!(source.contains(shared));
+    assert!(source.contains(second));
+    assert!(source.contains("&#x4E2D;"));
+    assert_eq!(
+        source.matches(r#"s:text-underline-style="solid""#).count(),
+        2
+    );
+    let result = doc.snapshot()?;
+    for (&old, &new) in changed.model().order().iter().zip(result.model().order()) {
+        assert_eq!(changed.model().object(old)?, result.model().object(new)?);
+        assert_eq!(
+            changed.model().paragraph_format(old)?,
+            result.model().paragraph_format(new)?
+        );
+        assert_eq!(
+            changed.model().paragraph_properties(old)?.flow,
+            result.model().paragraph_properties(new)?.flow
+        );
+        assert_eq!(
+            changed.model().text_formats(old)?,
+            result.model().text_formats(new)?
+        );
+    }
+    assert_eq!(
+        result.model().text_formats(result.model().order()[1])?,
+        &[TextFormat {
+            bytes: 0..1,
+            format: expected
+        }]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_conflicting_script_variant_cannot_be_dropped_implicitly() -> Result<()> {
+    let style = r#"<s:style s:name="A" s:family="text"><s:text-properties f:font-weight="bold" s:font-weight-asian="normal"/></s:style>"#;
+    let auto = format!(
+        r#"<office:automatic-styles xmlns:s="{STYLE}" xmlns:f="{FO}">{style}</office:automatic-styles>"#
+    );
+    let (package, doc) = open(r#"<t:p><t:span t:style-name="A">A中</t:span></t:p>"#, &auto)?;
+    let base = doc.snapshot()?;
+    let p = base.model().order()[0];
+    let cleared = doc.edit(base.version(), |tx| {
+        tx.set_text_format(p, 0..1, Format::default())
+    })?;
+    assert_eq!(package.encode(&cleared), Err(Error::Unrepresentable));
+    let undo = doc.undo(cleared.version())?;
+    let (copy, _) = Package::open(&package.encode(&undo)?)?;
+    assert_eq!(copy.part(CONTENT)?, package.part(CONTENT)?);
     Ok(())
 }
 

@@ -61,10 +61,10 @@ fn inspect_reports_signatures_without_decoding_paragraphs() -> Result<()> {
     assert!(!parts.loaded(signature));
     let mut model = Model::default();
     let mut left = 2 * size_of::<Object>() + FIRST.len() + NEXT.len();
-    for (range, expected) in [(0..1, FIRST), (2..usize::MAX, NEXT)] {
+    for (range, expected) in [(0..1, FIRST), (3..usize::MAX, NEXT)] {
         assert_eq!(
             read_range(&parts, DocumentApp::Doc, range, &mut model, &mut left)?,
-            3
+            4
         );
         let id = *model.order().last().unwrap();
         assert_eq!(model.object(id)?, &Object::Paragraph(expected.into()));
@@ -79,20 +79,22 @@ fn inspect_reports_signatures_without_decoding_paragraphs() -> Result<()> {
             &mut model,
             &mut left
         )?,
-        3
+        4
     );
     let mut left = MAX_EXPANDED_BYTES;
-    assert_eq!(
-        read_range(
-            &parts,
-            DocumentApp::Doc,
-            1..2,
-            &mut Model::default(),
-            &mut left
-        ),
-        Err(Error::InvalidXml)
-    );
-    assert!(!parts.loaded(signature));
+    for malformed in [1..2, 2..3] {
+        assert_eq!(
+            read_range(
+                &parts,
+                DocumentApp::Doc,
+                malformed,
+                &mut Model::default(),
+                &mut left
+            ),
+            Err(Error::InvalidXml)
+        );
+        assert!(!parts.loaded(signature));
+    }
     Ok(())
 }
 

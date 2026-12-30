@@ -20,7 +20,7 @@ const MIN_OFFSET: i64 = -27_273_042_329_600;
 const MAX_EMU: u64 = 27_273_042_316_900;
 const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 
-fn theme(a: &str) -> String {
+pub(crate) fn theme(a: &str) -> String {
     let colors = [
         ("dk1", "142F43"),
         ("lt1", "FFFFFF"),

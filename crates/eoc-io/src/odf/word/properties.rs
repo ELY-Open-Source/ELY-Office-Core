@@ -2,14 +2,35 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::ops::Range;
 
-use eoc_model::{Alignment, Format, Model, ModelError, ObjectId, ParagraphFormat, TextFormat};
+use eoc_model::{
+    Alignment, Format, Model, ModelError, ObjectId, ParagraphFlow, ParagraphFormat, Script,
+    TextFormat,
+};
 use roxmltree::Node;
 
-use super::{CONTENT, OFFICE, TEXT, paragraph, protected, runs, text, units};
+use super::{CONTENT, OFFICE, TEXT, flow, paragraph, protected, runs, text, units};
 use crate::odf::{self, STYLE, STYLES, SVG};
 use crate::xml::{self, Edits};
 use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, Parts, Result};
 use text::FO;
+
+mod direct;
+mod lists;
+pub(super) use direct::Direct;
+
+pub(super) fn text_properties(props: Node<'_, '_>) -> Format {
+    direct::format(props)
+}
+
+pub(super) fn alignment(props: Node<'_, '_>) -> Option<Alignment> {
+    match props.attribute((FO, "text-align"))? {
+        "start" | "left" => Some(Alignment::Start),
+        "end" | "right" => Some(Alignment::End),
+        "center" => Some(Alignment::Center),
+        "justify" => Some(Alignment::Justify),
+        _ => None,
+    }
+}
 
 pub(super) struct Paragraphs<'a, 'i> {
     automatic: BTreeMap<&'a str, Option<Node<'a, 'i>>>,
@@ -48,17 +69,22 @@ impl<'a, 'i> Paragraphs<'a, 'i> {
             .attribute((TEXT, "style-name"))
             .and_then(|name| self.automatic.get(name).copied().flatten())
             .and_then(|style| paragraph_properties(style).ok().flatten())
-            .and_then(|props| match props.attribute((FO, "text-align"))? {
-                "start" => Some(Alignment::Start),
-                "end" => Some(Alignment::End),
-                "center" => Some(Alignment::Center),
-                "justify" => Some(Alignment::Justify),
-                _ => None,
-            });
+            .and_then(alignment);
         ParagraphFormat {
             heading_level,
             alignment,
         }
+    }
+
+    pub(super) fn flow(&self, p: Node<'_, '_>) -> Result<ParagraphFlow> {
+        let Some(props) = p
+            .attribute((TEXT, "style-name"))
+            .and_then(|name| self.automatic.get(name).copied().flatten())
+            .and_then(|style| paragraph_properties(style).ok().flatten())
+        else {
+            return Ok(ParagraphFlow::default());
+        };
+        flow::read(props)
     }
 }
 
@@ -102,7 +128,7 @@ fn prefix(node: Node<'_, '_>, namespace: &str, fallback: &str) -> (String, Strin
     (name, declaration)
 }
 
-fn attributes(
+pub(super) fn attributes(
     node: Node<'_, '_>,
     namespace: &str,
     fallback: &str,
@@ -157,7 +183,7 @@ fn heading(p: Node<'_, '_>, level: Option<NonZeroU32>, edits: &mut Edits) -> Res
     Ok(())
 }
 
-fn align_name(value: Alignment) -> &'static str {
+pub(super) fn align_name(value: Alignment) -> &'static str {
     match value {
         Alignment::Start => "start",
         Alignment::End => "end",
@@ -175,10 +201,11 @@ fn simple_alignment(style: Node<'_, '_>, props: Node<'_, '_>) -> bool {
         && !props.has_children()
 }
 
-fn clone_paragraph_style(
+fn clone_style(
     style: Node<'_, '_>,
     name: &str,
-    alignment: Option<&str>,
+    paragraph: Option<(&flow::Value, &flow::Value)>,
+    clear: Option<&Format>,
 ) -> Result<String> {
     if style.descendants().filter(Node::is_element).any(|n| {
         n.tag_name().namespace() != Some(STYLE)
@@ -195,18 +222,22 @@ fn clone_paragraph_style(
     }
     let mut edits = Edits::default();
     attributes(style, STYLE, "style", &[("name", Some(name))], &mut edits)?;
-    if let Some(props) = paragraph_properties(style)? {
-        attributes(props, FO, "fo", &[("text-align", alignment)], &mut edits)?;
-    } else {
-        let value = alignment.ok_or(Error::Unrepresentable)?;
-        let props = format!(
-            r#"<style:paragraph-properties xmlns:style="{STYLE}" xmlns:fo="{FO}" fo:text-align="{value}"/>"#
-        );
-        if let Some(first) = style.first_element_child() {
-            let at = first.range().start;
-            edits.replace(at..at, props);
+    if let Some(old) = clear {
+        direct::clear(style, old, &mut edits)?;
+    }
+    if let Some((original, desired)) = paragraph
+        && original != desired
+    {
+        if let Some(props) = paragraph_properties(style)? {
+            desired.patch(original, props, &mut edits)?;
         } else {
-            edits.append(style, props)?;
+            let props = desired.xml();
+            if let Some(first) = style.first_element_child() {
+                let at = first.range().start;
+                edits.replace(at..at, props);
+            } else {
+                edits.append(style, props)?;
+            }
         }
     }
     edits.apply_node(style)
@@ -239,7 +270,7 @@ fn reusable_text(style: Node<'_, '_>) -> Option<TextAttributes> {
         .collect()
 }
 
-fn text_attributes(format: &Format) -> Result<TextAttributes> {
+pub(super) fn text_attributes(format: &Format) -> Result<TextAttributes> {
     let mut attributes = BTreeMap::new();
     let mut scripts = |key: &str, value: &str| {
         attributes.insert(format!("fo:{key}"), value.to_owned());
@@ -270,6 +301,20 @@ fn text_attributes(format: &Format) -> Result<TextAttributes> {
         attributes.insert("fo:color".into(), format!("#{r:02X}{g:02X}{b:02X}"));
         attributes.insert("style:use-window-font-color".into(), "false".into());
     }
+    if let Some([r, g, b]) = format.highlight_rgb {
+        attributes.insert(
+            "fo:background-color".into(),
+            format!("#{r:02X}{g:02X}{b:02X}"),
+        );
+    }
+    if let Some(script) = format.script {
+        let position = match script {
+            Script::Baseline => "0% 100%",
+            Script::Subscript => "sub",
+            Script::Superscript => "super",
+        };
+        attributes.insert("style:text-position".into(), position.into());
+    }
     Ok(attributes)
 }
 
@@ -278,22 +323,25 @@ fn charge(budget: &mut usize, size: usize) -> Result<()> {
     Ok(())
 }
 
-type AlignmentKey<'a> = (Option<&'a str>, Option<&'static str>);
+type ParagraphKey<'a> = (Option<&'a str>, flow::Value, bool);
 
-struct Styles<'a, 'i> {
+pub(super) struct Styles<'a, 'i> {
     root: Node<'a, 'i>,
     paragraphs: Paragraphs<'a, 'i>,
+    direct: Direct<'a, 'i>,
     common: BTreeMap<&'a str, bool>,
     reserved: BTreeSet<&'a str>,
     next: usize,
     text: BTreeMap<TextAttributes, String>,
-    aligned: BTreeMap<AlignmentKey<'a>, String>,
+    characters: BTreeMap<&'a str, Option<Node<'a, 'i>>>,
+    cleared: BTreeMap<usize, String>,
+    aligned: BTreeMap<ParagraphKey<'a>, String>,
     additions: String,
     budget: usize,
 }
 
 impl<'a, 'i> Styles<'a, 'i> {
-    fn new(root: Node<'a, 'i>, sheet: Option<Node<'a, 'i>>) -> Self {
+    pub(super) fn new(root: Node<'a, 'i>, sheet: Option<Node<'a, 'i>>) -> Self {
         let mut common = BTreeMap::new();
         let mut reserved = BTreeSet::new();
         let mut characters = BTreeMap::new();
@@ -335,20 +383,23 @@ impl<'a, 'i> Styles<'a, 'i> {
         Self {
             root,
             paragraphs: Paragraphs::new(root),
+            direct: Direct::new(root, sheet),
             common,
             reserved,
             next: 0,
             text: characters
-                .into_iter()
-                .filter_map(|(name, node)| Some((reusable_text(node?)?, name.to_owned())))
+                .iter()
+                .filter_map(|(&name, &node)| Some((reusable_text(node?)?, name.to_owned())))
                 .collect(),
+            characters,
+            cleared: BTreeMap::new(),
             aligned: BTreeMap::new(),
             additions: String::new(),
             budget: MAX_EXPANDED_BYTES,
         }
     }
 
-    fn name(&mut self) -> String {
+    pub(super) fn name(&mut self) -> String {
         loop {
             self.next += 1;
             let name = format!("EOC{}", self.next);
@@ -358,7 +409,7 @@ impl<'a, 'i> Styles<'a, 'i> {
         }
     }
 
-    fn add(&mut self, style: &str) -> Result<()> {
+    pub(super) fn add(&mut self, style: &str) -> Result<()> {
         charge(&mut self.budget, style.len())?;
         self.additions
             .try_reserve(style.len())
@@ -384,20 +435,68 @@ impl<'a, 'i> Styles<'a, 'i> {
         Ok(name)
     }
 
-    fn alignment(&mut self, p: Node<'a, 'i>, value: Option<Alignment>) -> Result<Option<String>> {
+    fn clear_span(&mut self, span: Node<'_, '_>, edits: &mut Edits) -> Result<()> {
+        if !span.has_tag_name((TEXT, "span"))
+            || span.has_attribute((TEXT, "class-names"))
+            || span.has_attribute((TEXT, "cond-style-name"))
+        {
+            return Err(Error::Unrepresentable);
+        }
+        if self.direct.removable(span) {
+            return attributes(span, TEXT, "text", &[("style-name", None)], edits);
+        }
+        let name = span
+            .attribute((TEXT, "style-name"))
+            .ok_or(Error::Unrepresentable)?;
+        let style = self
+            .characters
+            .get(name)
+            .copied()
+            .flatten()
+            .ok_or(Error::Unrepresentable)?;
+        let key = style.range().start;
+        let replacement = if let Some(name) = self.cleared.get(&key) {
+            name.clone()
+        } else {
+            let name = self.name();
+            self.add(&clone_style(
+                style,
+                &name,
+                None,
+                Some(self.direct.original(span)?),
+            )?)?;
+            self.cleared.insert(key, name.clone());
+            name
+        };
+        attributes(
+            span,
+            TEXT,
+            "text",
+            &[("style-name", Some(&replacement))],
+            edits,
+        )
+    }
+
+    fn paragraph_style(
+        &mut self,
+        p: Node<'a, 'i>,
+        old: &flow::Value,
+        desired: flow::Value,
+        clear: bool,
+    ) -> Result<Option<String>> {
         if p.has_attribute((TEXT, "class-names")) || p.has_attribute((TEXT, "cond-style-name")) {
             return Err(Error::Unrepresentable);
         }
         let source = p.attribute((TEXT, "style-name"));
-        let alignment = value.map(align_name);
-        let key = (source, alignment);
+        let key = (source, desired, clear);
         if let Some(name) = self.aligned.get(&key) {
             return Ok(Some(name.clone()));
         }
         let name = self.name();
         let style = if let Some(base) = source.and_then(|s| self.paragraphs.automatic.get(s)) {
             let base = base.ok_or(Error::Unrepresentable)?;
-            if alignment.is_none()
+            if !clear
+                && key.1 == flow::Value::default()
                 && let Some(props) = paragraph_properties(base)?
                 && simple_alignment(base, props)
             {
@@ -405,9 +504,9 @@ impl<'a, 'i> Styles<'a, 'i> {
                     .attribute((STYLE, "parent-style-name"))
                     .map(str::to_owned));
             }
-            clone_paragraph_style(base, &name, alignment)?
+            let stripped = clear.then(|| self.direct.original(p)).transpose()?;
+            clone_style(base, &name, Some((old, &key.1)), stripped)?
         } else {
-            let align = alignment.ok_or(Error::Unrepresentable)?;
             let parent = match source {
                 None => String::new(),
                 Some(name) if self.common.get(name) == Some(&true) => {
@@ -416,7 +515,8 @@ impl<'a, 'i> Styles<'a, 'i> {
                 Some(_) => return Err(Error::Unrepresentable),
             };
             format!(
-                r#"<style:style xmlns:style="{STYLE}" xmlns:fo="{FO}" style:name="{name}" style:family="paragraph"{parent}><style:paragraph-properties fo:text-align="{align}"/></style:style>"#
+                r#"<style:style xmlns:style="{STYLE}" style:name="{name}" style:family="paragraph"{parent}>{}</style:style>"#,
+                key.1.xml()
             )
         };
         self.add(&style)?;
@@ -424,7 +524,7 @@ impl<'a, 'i> Styles<'a, 'i> {
         Ok(Some(name))
     }
 
-    fn finish(self, edits: &mut Edits) -> Result<()> {
+    pub(super) fn finish(self, edits: &mut Edits) -> Result<()> {
         if self.additions.is_empty() {
             return Ok(());
         }
@@ -515,9 +615,9 @@ impl<'a> Cursor<'a> {
     }
 }
 
-struct Selected {
-    bytes: Range<usize>,
-    name: String,
+pub(super) struct Selected {
+    pub(super) bytes: Range<usize>,
+    pub(super) name: String,
 }
 
 fn fragment(value: &str, bytes: Range<usize>) -> Result<&str> {
@@ -536,15 +636,7 @@ fn patch_leaf(
         return Err(Error::Unrepresentable);
     }
     let parent = node.parent_element().ok_or(Error::InvalidXml)?;
-    let current = parent
-        .has_tag_name((TEXT, "span"))
-        .then(|| parent.attribute((TEXT, "style-name")))
-        .flatten();
-    let mut selected = selected
-        .iter()
-        .filter(|s| Some(s.name.as_str()) != current)
-        .peekable();
-    if selected.peek().is_none() {
+    if selected.is_empty() {
         return Ok(());
     }
     for (depth, ancestor) in parent
@@ -555,6 +647,22 @@ fn patch_leaf(
         if !ancestor.has_tag_name((TEXT, "span")) || depth >= 127 {
             return Err(Error::Unrepresentable);
         }
+    }
+    if let [span] = selected
+        && span.bytes.start <= bytes.start
+        && bytes.end <= span.bytes.end
+        && parent.has_tag_name((TEXT, "span"))
+        && parent.attributes().len() == 0
+        && parent.first_child() == Some(node)
+        && parent.last_child() == Some(node)
+    {
+        return attributes(
+            parent,
+            TEXT,
+            "text",
+            &[("style-name", Some(&span.name))],
+            edits,
+        );
     }
     let declare = parent.lookup_namespace_uri(Some("text")) != Some(TEXT);
     let ns = if declare {
@@ -617,7 +725,21 @@ fn patch_text(
     formats: &[TextFormat],
     styles: &mut Styles<'_, '_>,
     edits: &mut Edits,
-) -> Result<()> {
+) -> Result<bool> {
+    let mut clear = BTreeSet::new();
+    let changes = styles
+        .direct
+        .changes(p, value, formats, &mut styles.budget, &mut clear)?;
+    let clear_paragraph = clear.remove(&p.range().start);
+    if !clear.is_empty() {
+        for span in p.descendants().filter(|n| clear.contains(&n.range().start)) {
+            styles.clear_span(span, edits)?;
+        }
+    }
+    if changes.is_empty() {
+        return Ok(clear_paragraph);
+    }
+    let formats = &changes;
     let mut selected = Vec::new();
     selected
         .try_reserve_exact(formats.len())
@@ -633,20 +755,24 @@ fn patch_text(
             name: styles.character(&span.format)?,
         });
     }
+    wrap(p, value, &selected, &mut styles.budget, edits)?;
+    Ok(clear_paragraph)
+}
+
+pub(super) fn wrap(
+    p: Node<'_, '_>,
+    value: &str,
+    selected: &[Selected],
+    budget: &mut usize,
+    edits: &mut Edits,
+) -> Result<()> {
     let decoded = text::decode(p, value.len(), |node, _, _, bytes| {
         let bytes = bytes.start.min(value.len())..bytes.end.min(value.len());
         if !bytes.is_empty() {
             let first = selected.partition_point(|s| s.bytes.end <= bytes.start);
             let last = selected.partition_point(|s| s.bytes.start < bytes.end);
             if first < last {
-                patch_leaf(
-                    node,
-                    value,
-                    bytes,
-                    &selected[first..last],
-                    &mut styles.budget,
-                    edits,
-                )?;
+                patch_leaf(node, value, bytes, &selected[first..last], budget, edits)?;
             }
         }
         Ok(())
@@ -664,12 +790,24 @@ fn changed(before: &Model, after: &Model, id: ObjectId) -> Result<bool> {
         Err(ModelError::MissingObject(_)) => ParagraphFormat::default(),
         Err(error) => return Err(error.into()),
     };
-    Ok(old != after.paragraph_format(id)? || !after.text_formats(id)?.is_empty())
+    let formats = after.text_formats(id)?;
+    let props = after.paragraph_properties(id)?;
+    let baseline = before.paragraph_properties(origin).ok();
+    let flow_changed = baseline.map_or_else(
+        || props.flow != ParagraphFlow::default(),
+        |previous| previous.flow != props.flow,
+    );
+    Ok(flow_changed
+        || old != after.paragraph_format(id)?
+        || before.text_formats(origin).unwrap_or_default() != formats
+        || (!formats.is_empty() && before.object(origin).ok() != Some(after.object(id)?)))
 }
 
 fn patch_paragraph<'a, 'i>(
     p: Node<'a, 'i>,
     new: ParagraphFormat,
+    flow: &ParagraphFlow,
+    clear: bool,
     styles: &mut Styles<'a, 'i>,
     edits: &mut Edits,
 ) -> Result<()> {
@@ -682,25 +820,50 @@ fn patch_paragraph<'a, 'i>(
         level = new.heading_level.map(|n| n.to_string());
         changes.push(("outline-level", level.as_deref()));
     }
-    if old.alignment != new.alignment {
-        style = styles.alignment(p, new.alignment)?;
+    let previous = flow::Value::new(&styles.paragraphs.flow(p)?, old.alignment.map(align_name))?;
+    let desired = flow::Value::new(flow, new.alignment.map(align_name))?;
+    if previous != desired || clear {
+        style = styles.paragraph_style(p, &previous, desired, clear)?;
         changes.push(("style-name", style.as_deref()));
     }
     attributes(p, TEXT, "text", &changes, edits)
 }
 
-fn verify(source: &str, after: &Model, touched: &[usize], ids: &[ObjectId]) -> Result<()> {
+fn verify(
+    source: &str,
+    sheet: Option<Node<'_, '_>>,
+    after: &Model,
+    touched: &[usize],
+    ids: &[ObjectId],
+    renamed: &BTreeMap<usize, String>,
+) -> Result<()> {
     let doc = xml::parse(source)?;
     let root = doc.root_element();
     let paragraphs = Paragraphs::new(root);
+    let direct = Direct::new(root, sheet);
+    let mut budget = MAX_EXPANDED_BYTES;
     let body = odf::body(root, DocumentApp::Doc)?;
+    let lists = flow::lists::Lists::new(body, sheet)?;
     let mut targets = touched.iter().copied().peekable();
     for (index, p) in units(body).enumerate() {
         if targets.next_if_eq(&index).is_some() {
             let id = ids[index];
             let value = paragraph(after, id)?;
+            let mut flow = paragraphs.flow(p)?;
+            flow.numbering = lists.read(p)?;
+            let mut expected = after.paragraph_properties(id)?.flow.clone();
+            if let Some(name) = renamed.get(&index) {
+                expected
+                    .numbering
+                    .as_mut()
+                    .ok_or(Error::Unrepresentable)?
+                    .instance
+                    .clone_from(name);
+            }
             if paragraphs.read(p) != after.paragraph_format(id)?
+                || flow != expected
                 || text::read(p, value.len())? != value
+                || direct.read(p, value, &mut budget)? != after.text_formats(id)?
             {
                 return Err(Error::Unrepresentable);
             }
@@ -713,7 +876,7 @@ fn verify(source: &str, after: &Model, touched: &[usize], ids: &[ObjectId]) -> R
 }
 
 // Formatting ranges are relative to the document after all text and structural edits.
-pub(in crate::odf) fn write_properties(
+pub(crate) fn write_properties(
     parts: &Parts,
     before: &Model,
     after: &Model,
@@ -753,18 +916,39 @@ pub(in crate::odf) fn write_properties(
             return Err(Error::Unrepresentable);
         }
         let id = ids[index];
-        patch_paragraph(p, after.paragraph_format(id)?, &mut styles, &mut edits)?;
         let formats = after.text_formats(id)?;
-        if !formats.is_empty() {
-            patch_text(p, paragraph(after, id)?, formats, &mut styles, &mut edits)?;
-        }
+        let clear = patch_text(p, paragraph(after, id)?, formats, &mut styles, &mut edits)?;
+        patch_paragraph(
+            p,
+            after.paragraph_format(id)?,
+            &after.paragraph_properties(id)?.flow,
+            clear,
+            &mut styles,
+            &mut edits,
+        )?;
     }
     if targets.next().is_some() {
         return Err(Error::Unrepresentable);
     }
+    let renamed = lists::write(
+        body,
+        sheet.as_ref().map(|s| s.root_element()),
+        after,
+        ids,
+        &touched,
+        &mut styles,
+        &mut edits,
+    )?;
     styles.finish(&mut edits)?;
     let content = edits.apply(source)?;
-    verify(&content, after, &touched, ids)?;
+    verify(
+        &content,
+        sheet.as_ref().map(|s| s.root_element()),
+        after,
+        &touched,
+        ids,
+        &renamed,
+    )?;
     out.set(CONTENT, content)
 }
 

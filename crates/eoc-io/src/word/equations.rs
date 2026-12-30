@@ -1,0 +1,229 @@
+//! ECMA-376 Part 1 §§17.3.1.22, 22.1.2.77–79.
+use std::ops::Range;
+
+use eoc_model::{Equation, Model, Object, ObjectId};
+use roxmltree::Node;
+
+use super::{Inline, picture, prefix, whitespace, wrapper};
+use crate::math::{omml_namespace, read_omml_node, write_omml};
+use crate::xml::{self, Edits};
+use crate::{Conformance, Error, Result};
+
+pub(super) fn is_math(node: Node<'_, '_>) -> bool {
+    matches!(node.tag_name().name(), "oMath" | "oMathPara")
+        && [Conformance::Strict, Conformance::Transitional]
+            .into_iter()
+            .any(|class| node.tag_name().namespace() == Some(omml_namespace(class)))
+}
+
+fn charge(value: &Equation, remaining: &mut usize) -> Result<()> {
+    let extra = match value {
+        Equation::Atom(text) => text.len(),
+        Equation::Delimiter { open, close, .. } => open.len() + close.len(),
+        Equation::Matrix(rows) => rows.len() * size_of::<Vec<Equation>>(),
+        _ => 0,
+    };
+    *remaining = remaining
+        .checked_sub(size_of::<Equation>() + extra)
+        .ok_or(Error::Limit)?;
+    for child in value.children() {
+        charge(child, remaining)?;
+    }
+    Ok(())
+}
+
+// Justification belongs to the enclosing display paragraph and stays in its original XML.
+fn justified<'a, 'i>(node: Node<'a, 'i>, ns: &str) -> Option<Node<'a, 'i>> {
+    if !node.has_tag_name((ns, "oMathPara")) || node.attributes().len() != 0 {
+        return None;
+    }
+    let props = node.first_element_child()?;
+    let math = props.next_sibling_element()?;
+    let jc = props.first_element_child()?;
+    (props.has_tag_name((ns, "oMathParaPr"))
+        && props.attributes().len() == 0
+        && jc.has_tag_name((ns, "jc"))
+        && jc.attributes().len() == 1
+        && matches!(
+            jc.attribute((ns, "val")),
+            Some("left" | "right" | "center" | "centerGroup")
+        )
+        && jc.children().all(whitespace)
+        && props.children().all(|n| n == jc || whitespace(n))
+        && math.has_tag_name((ns, "oMath"))
+        && node
+            .children()
+            .all(|n| n == props || n == math || whitespace(n)))
+    .then_some(math)
+}
+
+pub(super) fn collect<'a, 'i>(
+    paragraph: Node<'a, 'i>,
+    class: Conformance,
+    fields: &[Range<usize>],
+    remaining: &mut usize,
+    items: &mut Vec<Inline<'a, 'i>>,
+) -> Result<()> {
+    let w = class.word();
+    for node in paragraph
+        .descendants()
+        .filter(|n| is_math(*n) && xml::selected(*n))
+    {
+        let field = fields.partition_point(|span| span.end <= node.range().start);
+        if fields
+            .get(field)
+            .is_some_and(|span| span.start < node.range().end)
+            || node.ancestors().any(wrapper)
+            || node
+                .ancestors()
+                .skip(1)
+                .take_while(|n| *n != paragraph)
+                .any(|parent| {
+                    parent.tag_name().namespace() != Some(w)
+                        || !matches!(
+                            parent.tag_name().name(),
+                            "hyperlink"
+                                | "sdt"
+                                | "sdtContent"
+                                | "smartTag"
+                                | "customXml"
+                                | "dir"
+                                | "bdo"
+                        )
+                })
+        {
+            continue;
+        }
+        let root = justified(node, omml_namespace(class)).unwrap_or(node);
+        match read_omml_node(root, class) {
+            Ok(value) => {
+                *remaining = remaining
+                    .checked_sub(size_of::<Object>())
+                    .ok_or(Error::Limit)?;
+                charge(&value, remaining)?;
+                items.push(Inline::Equation(node, value));
+            }
+            Err(Error::Unsupported) => {}
+            Err(other) => return Err(other),
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn bare_mixed(p: Node<'_, '_>, w: &str) -> bool {
+    p.attributes().len() == 0
+        && p.children().all(|n| {
+            whitespace(n)
+                || is_math(n)
+                || (n.has_tag_name((w, "r"))
+                    && n.attributes().len() == 0
+                    && n.children()
+                        .all(|c| whitespace(c) || c.has_tag_name((w, "drawing"))))
+        })
+}
+
+fn raw<'a, 'i>(node: Node<'a, 'i>) -> &'i str {
+    &node.document().input_text()[node.range()]
+}
+
+fn elements<'a, 'i>(node: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
+    node.children().filter(Node::is_element)
+}
+
+// Follow matching argument slots so unrelated runs retain their original prefixes and spelling.
+fn update(
+    source: Node<'_, '_>,
+    old: Node<'_, '_>,
+    new: Node<'_, '_>,
+    edits: &mut Edits,
+) -> Result<()> {
+    if raw(old) == raw(new) {
+        return Ok(());
+    }
+    if old.tag_name() == new.tag_name()
+        && old.first_element_child().is_some()
+        && old.attributes().len() == 0
+        && new.attributes().len() == 0
+        && elements(old)
+            .map(|n| n.tag_name())
+            .eq(elements(source).map(|n| n.tag_name()))
+        && elements(old).count() == elements(new).count()
+    {
+        for ((node, before), after) in elements(source).zip(elements(old)).zip(elements(new)) {
+            update(node, before, after, edits)?;
+        }
+        return Ok(());
+    }
+    if source.descendants().any(|n| n.is_comment()) {
+        return Err(Error::Unrepresentable);
+    }
+    let mut replacement = raw(new).to_owned();
+    let ns = new.tag_name().namespace().ok_or(Error::InvalidXml)?;
+    if new.parent_element().is_some()
+        && source
+            .parent_element()
+            .and_then(|n| n.lookup_namespace_uri(Some("m")))
+            != Some(ns)
+    {
+        replacement.insert_str(
+            "<m:".len() + new.tag_name().name().len(),
+            &format!(r#" xmlns:m="{ns}""#),
+        );
+    }
+    edits.replace(source.range(), replacement);
+    Ok(())
+}
+
+pub(super) fn patch(
+    node: Node<'_, '_>,
+    class: Conformance,
+    before: &Model,
+    source: ObjectId,
+    value: &Equation,
+    edits: &mut Edits,
+) -> Result<()> {
+    let Object::Equation(old) = before.object(source)? else {
+        return Err(Error::Unrepresentable);
+    };
+    if old == value {
+        return Ok(());
+    }
+    let ns = omml_namespace(class);
+    let math = if node.has_tag_name((ns, "oMathPara")) {
+        node.children()
+            .find(|n| n.has_tag_name((ns, "oMath")))
+            .ok_or(Error::InvalidPackage)?
+    } else {
+        node
+    };
+    let old_xml = write_omml(old, class)?;
+    let new_xml = write_omml(value, class)?;
+    let old_doc = xml::parse(&old_xml)?;
+    let new_doc = xml::parse(&new_xml)?;
+    update(math, old_doc.root_element(), new_doc.root_element(), edits)
+}
+
+pub(super) fn standalone(
+    body: Node<'_, '_>,
+    class: Conformance,
+    layout: &picture::Layout<'_, '_>,
+    before: &Model,
+    origin: Option<(ObjectId, Node<'_, '_>)>,
+    value: &Equation,
+) -> Result<String> {
+    if let Some((source, p)) = origin {
+        let node = layout
+            .equations
+            .get(&source)
+            .ok_or(Error::Unrepresentable)?;
+        let mut edits = Edits::default();
+        patch(*node, class, before, source, value, &mut edits)?;
+        return edits.apply_node(p);
+    }
+    let w = prefix(body, class.word())?;
+    let ns = omml_namespace(class);
+    let math = write_omml(value, class)?;
+    Ok(format!(
+        r#"<{w}p><m:oMathPara xmlns:m="{ns}">{math}</m:oMathPara></{w}p>"#
+    ))
+}

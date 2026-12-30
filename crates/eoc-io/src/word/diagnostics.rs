@@ -8,7 +8,7 @@ use roxmltree::Node;
 use crate::opc::Opc;
 use crate::{Error, Result, xml};
 
-pub(super) struct Index<'a> {
+pub(crate) struct Index<'a> {
     part: Arc<str>,
     bookmarks: BTreeSet<&'a str>,
     protected: bool,
@@ -88,11 +88,16 @@ fn independent_metadata(node: Node<'_, '_>, w: &str, rel: &str) -> bool {
 
 impl<'a> Index<'a> {
     pub(super) fn new(book: &Opc<'_>, body: Node<'a, '_>, model: &mut Model) -> Result<Self> {
-        let w = book.class.word();
-        let protected = protected(book)?;
-        if protected {
+        let index = Self::read(book, body)?;
+        if index.protected {
             model.report(DiagnosticKind::ProtectedStructure, Location::Document)?;
         }
+        Ok(index)
+    }
+
+    pub(crate) fn read(book: &Opc<'_>, body: Node<'a, '_>) -> Result<Self> {
+        let w = book.class.word();
+        let protected = protected(book)?;
         let mut bookmarks = BTreeSet::new();
         let mut permissions = BTreeMap::new();
         let mut exceptions = Vec::new();
@@ -151,13 +156,20 @@ impl<'a> Index<'a> {
         Ok(())
     }
 
-    fn protected_node(&self, node: Node<'_, '_>, w: &str) -> bool {
+    pub(crate) fn protected_node(&self, node: Node<'_, '_>, w: &str) -> bool {
         (self.protected
             && !self
                 .exceptions
                 .iter()
                 .any(|range| range.start <= node.range().start && node.range().end <= range.end))
-            || node.ancestors().skip(1).any(|n| locked(n, w))
+            || node.ancestors().skip(1).any(|n| {
+                locked(n, w)
+                    || n.has_tag_name((w, "sdt"))
+                        && xml::children(n)
+                            .filter(|c| c.has_tag_name((w, "sdtPr")))
+                            .flat_map(xml::children)
+                            .any(|c| c.has_tag_name((w, "dataBinding")))
+            })
     }
 
     pub(super) fn picture(
@@ -181,13 +193,26 @@ impl<'a> Index<'a> {
         Ok(())
     }
 
+    pub(super) fn equation(
+        &self,
+        model: &mut Model,
+        node: Node<'_, '_>,
+        w: &str,
+        id: ObjectId,
+    ) -> Result<()> {
+        if self.protected_node(node, w) {
+            self.report(model, DiagnosticKind::ProtectedRegion, node, Some(id))?;
+        }
+        Ok(())
+    }
+
     pub(super) fn paragraph(
         &self,
         book: &Opc<'_>,
         model: &mut Model,
         p: Node<'_, '_>,
         id: ObjectId,
-        frames: &[super::picture::Frame<'_, '_>],
+        objects: &[super::Inline<'_, '_>],
     ) -> Result<()> {
         let w = book.class.word();
         if self.protected_node(p, w) {
@@ -209,14 +234,16 @@ impl<'a> Index<'a> {
             {
                 continue;
             }
-            if node.has_tag_name((w, "drawing"))
-                && frames
-                    .binary_search_by_key(&node.range().start, |f| f.node.range().start)
+            if (node.has_tag_name((w, "drawing")) || super::equations::is_math(node))
+                && objects
+                    .binary_search_by_key(&node.range().start, |item| item.node().range().start)
                     .is_ok()
             {
                 continue;
             }
-            if node.has_tag_name((w, "hyperlink")) {
+            if super::equations::is_math(node) {
+                self.report(model, DiagnosticKind::UnsupportedObject, node, Some(id))?;
+            } else if node.has_tag_name((w, "hyperlink")) {
                 let broken = if let Some(rel) = node.attribute((book.class.rel(), "id")) {
                     book.broken_link(book.main, rel)
                         || book
@@ -229,16 +256,16 @@ impl<'a> Index<'a> {
                 if broken {
                     self.report(model, DiagnosticKind::BrokenLink, node, Some(id))?;
                 }
-            } else if locked(node, w) {
+            } else if locked(node, w) && parent != p {
                 self.report(model, DiagnosticKind::ProtectedRegion, node, Some(id))?;
             } else if node.tag_name().namespace() == Some(w)
                 && matches!(
                     node.tag_name().name(),
                     "ins" | "moveTo" | "del" | "moveFrom"
                 )
-                && node
-                    .descendants()
-                    .any(|n| n.has_tag_name((w, "r")) && xml::selected(n))
+                && node.descendants().any(|n| {
+                    (n.has_tag_name((w, "r")) || super::equations::is_math(n)) && xml::selected(n)
+                })
             {
                 self.report(model, DiagnosticKind::UnsupportedObject, node, Some(id))?;
             } else if unsupported(node, w) {

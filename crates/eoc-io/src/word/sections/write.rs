@@ -1,0 +1,427 @@
+use std::collections::BTreeMap;
+
+use eoc_model::{HeaderRun, Model, Object, ObjectId, Orientation, Section};
+use roxmltree::Node;
+
+use super::headers::{Catalog, SLOTS, Slot};
+use super::{Flags, Site, Source, one, page, source};
+use crate::opc::{self, Opc};
+use crate::xml::{self, Edits};
+use crate::{Error, MAX_EXPANDED_BYTES, Parts, Result};
+
+fn entries(model: &Model) -> Result<Vec<(ObjectId, &Section)>> {
+    let mut values = Vec::new();
+    for &id in model.order() {
+        if matches!(model.object(id)?, Object::Paragraph(_))
+            && let Some(section) = model.paragraph_properties(id)?.section.as_deref()
+        {
+            values.push((id, section));
+        }
+    }
+    Ok(values)
+}
+
+pub(in crate::word) fn write(
+    book: &Opc<'_>,
+    before: &Model,
+    after: &Model,
+    out: &mut Parts,
+) -> Result<()> {
+    let previous = entries(before)?;
+    let target = entries(after)?;
+    if previous == target && (target.is_empty() || before.order() == after.order()) {
+        return Ok(());
+    }
+    let flags = target
+        .first()
+        .map(|(_, section)| Flags::of(section))
+        .unwrap_or_default();
+    if target
+        .iter()
+        .any(|(_, section)| Flags::of(section) != flags)
+    {
+        return Err(Error::Unrepresentable);
+    }
+    let ids = super::super::paragraph_ids(book, out, after)?;
+    let text = out.text(book.main)?.to_owned();
+    let doc = xml::parse(&text)?;
+    let body = super::super::body(doc.root_element(), book.class)?;
+    let w = book.class.word();
+    let source = source(body, w)?;
+    if source.markers.len() != previous.len() && !(previous.is_empty() && source.empty_tail()) {
+        return Err(Error::Unrepresentable);
+    }
+    let original: BTreeMap<_, _> = previous
+        .into_iter()
+        .zip(&source.markers)
+        .map(|((id, section), &(_, node))| (id, (node, section)))
+        .collect();
+    let mut starts = Vec::new();
+    let mut next = target.into_iter().peekable();
+    for (index, &(_, id)) in ids.iter().enumerate() {
+        if let Some((_, section)) = next.next_if(|&(key, _)| key == id) {
+            starts.push((index, id, section));
+        }
+    }
+    if next.next().is_some() {
+        return Err(Error::Unrepresentable);
+    }
+    let mut initial = Section::default();
+    if starts.first().is_some_and(|entry| entry.0 != 0) {
+        initial.page.mirror = flags.mirror;
+        initial.different_even = flags.even;
+        starts.insert(0, (0, ids[0].1, &initial));
+    }
+    let mut output = BTreeMap::new();
+    let mut catalog = Catalog::new(book)?;
+    let mut budget = MAX_EXPANDED_BYTES;
+    for (index, &(_, id, section)) in starts.iter().enumerate() {
+        section.validate()?;
+        let site = match starts.get(index + 1) {
+            Some(&(pos, _, _)) => Site::Paragraph(ids[pos - 1].0),
+            None => Site::Body,
+        };
+        let parent = match site {
+            Site::Body => body,
+            Site::Paragraph(i) => {
+                let p = *source.paragraphs.get(i).ok_or(Error::Unrepresentable)?;
+                one(p, w, "pPr")?.unwrap_or(p)
+            }
+        };
+        let old = original.get(&id).copied();
+        let value = render(book, out, &mut catalog, parent, old, section)?;
+        budget = budget.checked_sub(value.len()).ok_or(Error::Limit)?;
+        output.insert(site, value);
+    }
+    let mut edits = Edits::default();
+    for &(site, node) in &source.markers {
+        let value = output.remove(&site).unwrap_or_default();
+        if text[node.range()] != value {
+            if node.parent_element() != xml::parent(node) {
+                return Err(Error::Unrepresentable);
+            }
+            edits.replace(node.range(), value);
+        }
+    }
+    for (site, value) in output {
+        install(&source, body, w, site, value, &mut edits)?;
+    }
+    let updated = edits.apply(&text)?;
+    if updated != text {
+        out.set(book.main, updated)?;
+    }
+    flags.write(book, out)
+}
+
+fn install(
+    source: &Source<'_, '_>,
+    body: Node<'_, '_>,
+    w: &str,
+    site: Site,
+    value: String,
+    edits: &mut Edits,
+) -> Result<()> {
+    let Site::Paragraph(index) = site else {
+        return edits.append(body, value);
+    };
+    let p = *source.paragraphs.get(index).ok_or(Error::Unrepresentable)?;
+    if let Some(properties) = one(p, w, "pPr")? {
+        if properties.parent_element() != Some(p) {
+            return Err(Error::Unrepresentable);
+        }
+        if let Some(change) = one(properties, w, "pPrChange")? {
+            let at = change.range().start;
+            edits.replace(at..at, value);
+        } else {
+            edits.append(properties, value)?;
+        }
+    } else {
+        let properties = format!(r#"<w:pPr xmlns:w="{w}">{value}</w:pPr>"#);
+        if let Some(first) = p.first_child() {
+            let at = first.range().start;
+            edits.replace(at..at, properties);
+        } else {
+            edits.append(p, properties)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn attributes(
+    node: Node<'_, '_>,
+    w: &str,
+    fields: &[(&str, Option<String>)],
+    edits: &mut Edits,
+) -> Result<()> {
+    let mut missing = Vec::new();
+    for (name, value) in fields {
+        match (node.attribute_node((w, *name)), value) {
+            (Some(attr), Some(new)) if new != attr.value() => {
+                edits.replace(attr.range_value(), xml::escape(new)?);
+            }
+            (Some(attr), None) => edits.replace(attr.range(), String::new()),
+            (None, Some(new)) => missing.push((name, new)),
+            _ => {}
+        }
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let mut prefix = node.lookup_prefix(w).unwrap_or_default().to_owned();
+    let mut extra = String::new();
+    if prefix.is_empty() {
+        prefix = "w".to_owned();
+        let mut index = 0;
+        while node.lookup_namespace_uri(Some(&prefix)).is_some() {
+            index += 1;
+            prefix = format!("w{index}");
+        }
+        extra.push_str(&format!(r#" xmlns:{prefix}="{w}""#));
+    }
+    for (key, value) in missing {
+        extra.push_str(&format!(r#" {prefix}:{key}="{}""#, xml::escape(value)?));
+    }
+    let raw = &node.document().input_text()[node.range()];
+    let offset = raw
+        .find([' ', '\t', '\r', '\n', '/', '>'])
+        .ok_or(Error::InvalidXml)?;
+    let at = node.range().start + offset;
+    edits.replace(at..at, extra);
+    Ok(())
+}
+
+const ORDER: &[&str] = &[
+    "headerReference",
+    "footerReference",
+    "footnotePr",
+    "endnotePr",
+    "type",
+    "pgSz",
+    "pgMar",
+    "paperSrc",
+    "pgBorders",
+    "lnNumType",
+    "pgNumType",
+    "cols",
+    "formProt",
+    "vAlign",
+    "noEndnote",
+    "titlePg",
+    "textDirection",
+    "bidi",
+    "rtlGutter",
+    "docGrid",
+    "printerSettings",
+    "sectPrChange",
+];
+
+struct Patch<'a, 'i> {
+    node: Node<'a, 'i>,
+    w: &'static str,
+    edits: Edits,
+    tail: String,
+}
+
+impl Patch<'_, '_> {
+    fn insert(&mut self, key: &str, child: String) -> Result<()> {
+        let at = ORDER
+            .iter()
+            .position(|&item| item == key)
+            .ok_or(Error::Unrepresentable)?;
+        let next = self.node.children().find(|node| {
+            let tag = node.tag_name();
+            tag.namespace() == Some(self.w) && ORDER[at + 1..].contains(&tag.name())
+        });
+        if let Some(next) = next {
+            let at = next.range().start;
+            self.edits.replace(at..at, child);
+        } else {
+            self.tail.push_str(&child);
+        }
+        Ok(())
+    }
+
+    fn leaf(&mut self, key: &str, fields: &[(&str, Option<String>)]) -> Result<()> {
+        if let Some(node) = one(self.node, self.w, key)? {
+            if node.parent_element() != Some(self.node) {
+                return Err(Error::Unrepresentable);
+            }
+            return attributes(node, self.w, fields, &mut self.edits);
+        }
+        let mut tag = format!(r#"<w:{key} xmlns:w="{}""#, self.w);
+        for (name, value) in fields {
+            if let Some(value) = value {
+                tag.push_str(&format!(r#" w:{name}="{}""#, xml::escape(value)?));
+            }
+        }
+        tag.push_str("/>");
+        self.insert(key, tag)
+    }
+
+    fn page(&mut self, old: Option<&Section>, section: &Section) -> Result<()> {
+        if old.is_none_or(|value| value.start != section.start) {
+            self.leaf(
+                "type",
+                &[("val", Some(page::break_name(section.start).into()))],
+            )?;
+        }
+        let page = section.page;
+        if old.is_none_or(|s| {
+            (s.page.width, s.page.height, s.page.orientation)
+                != (page.width, page.height, page.orientation)
+        }) {
+            let orientation = match page.orientation {
+                Orientation::Portrait => "portrait",
+                Orientation::Landscape => "landscape",
+            };
+            self.leaf(
+                "pgSz",
+                &[
+                    ("w", Some(page.width.to_string())),
+                    ("h", Some(page.height.to_string())),
+                    ("orient", Some(orientation.into())),
+                ],
+            )?;
+        }
+        let margins = |p: eoc_model::Page| {
+            (
+                p.top, p.right, p.bottom, p.left, p.header, p.footer, p.gutter,
+            )
+        };
+        if old.is_none_or(|s| margins(s.page) != margins(page)) {
+            self.leaf(
+                "pgMar",
+                &[
+                    ("top", Some(page.top.to_string())),
+                    ("right", Some(page.right.to_string())),
+                    ("bottom", Some(page.bottom.to_string())),
+                    ("left", Some(page.left.to_string())),
+                    ("header", Some(page.header.to_string())),
+                    ("footer", Some(page.footer.to_string())),
+                    ("gutter", Some(page.gutter.to_string())),
+                ],
+            )?;
+        }
+        if old.is_none_or(|s| {
+            s.number_format != section.number_format || s.number_start != section.number_start
+        }) {
+            self.leaf(
+                "pgNumType",
+                &[
+                    ("fmt", Some(page::format_name(section.number_format).into())),
+                    ("start", section.number_start.map(|n| n.to_string())),
+                ],
+            )?;
+        }
+        if old.is_none_or(|s| s.columns != section.columns || s.separator != section.separator) {
+            let value = page::columns_xml(section, self.w)?;
+            if let Some(cols) = one(self.node, self.w, "cols")? {
+                if cols.parent_element() != Some(self.node)
+                    || cols
+                        .children()
+                        .any(|n| !n.has_tag_name((self.w, "col")) && !super::super::whitespace(n))
+                    || cols.attributes().any(|a| {
+                        a.namespace() != Some(self.w)
+                            || !matches!(a.name(), "space" | "equalWidth" | "num" | "sep")
+                    })
+                {
+                    return Err(Error::Unrepresentable);
+                }
+                self.edits.replace(cols.range(), value);
+            } else {
+                self.insert("cols", value)?;
+            }
+        }
+        if old.is_none_or(|s| s.different_first != section.different_first) {
+            self.leaf(
+                "titlePg",
+                &[("val", Some(u8::from(section.different_first).to_string()))],
+            )?;
+        }
+        Ok(())
+    }
+
+    fn header(
+        &mut self,
+        book: &Opc<'_>,
+        out: &mut Parts,
+        catalog: &mut Catalog<'_>,
+        slot: Slot,
+        runs: Option<&[HeaderRun]>,
+    ) -> Result<()> {
+        let existing = slot.reference(self.node, self.w)?;
+        if let Some(original) = existing {
+            if original.parent_element() != Some(self.node) {
+                return Err(Error::Unrepresentable);
+            }
+            catalog.check_edit(book, original, slot)?;
+        }
+        let Some(runs) = runs else {
+            let node = existing.ok_or(Error::Unrepresentable)?;
+            self.edits.replace(node.range(), String::new());
+            return Ok(());
+        };
+        let id = opc::attach_word_xml(book, out, slot.kind, slot.xml(self.w, runs)?)?;
+        let rel = book.class.rel();
+        if let Some(reference) = existing {
+            let attr = reference
+                .attribute_node((rel, "id"))
+                .ok_or(Error::InvalidPackage)?;
+            self.edits.replace(attr.range_value(), xml::escape(&id)?);
+        } else {
+            let key = slot.tag();
+            let value = format!(
+                r#"<w:{key} xmlns:w="{}" xmlns:r="{rel}" w:type="{}" r:id="{}"/>"#,
+                self.w,
+                slot.variant,
+                xml::escape(&id)?
+            );
+            self.insert(key, value)?;
+        }
+        Ok(())
+    }
+}
+
+fn render(
+    book: &Opc<'_>,
+    out: &mut Parts,
+    catalog: &mut Catalog<'_>,
+    parent: Node<'_, '_>,
+    original: Option<(Node<'_, '_>, &Section)>,
+    section: &Section,
+) -> Result<String> {
+    let w = book.class.word();
+    let blank = format!(r#"<w:sectPr xmlns:w="{w}"/>"#);
+    let doc = xml::parse(&blank)?;
+    let (node, old) = match original {
+        Some((node, previous)) => {
+            let from = node.parent_element().ok_or(Error::InvalidPackage)?;
+            if from != parent
+                && from
+                    .namespaces()
+                    .any(|ns| parent.lookup_namespace_uri(ns.name()) != Some(ns.uri()))
+            {
+                return Err(Error::Unrepresentable);
+            }
+            (node, Some(previous))
+        }
+        None => (doc.root_element(), None),
+    };
+    let mut patch = Patch {
+        node,
+        w,
+        edits: Edits::default(),
+        tail: String::new(),
+    };
+    for slot in SLOTS {
+        let after = slot.runs(section);
+        if old.and_then(|s| slot.runs(s)) != after {
+            patch.header(book, out, catalog, slot, after)?;
+        }
+    }
+    patch.page(old, section)?;
+    if !patch.tail.is_empty() {
+        patch.edits.append(node, patch.tail)?;
+    }
+    patch.edits.apply_node(node)
+}

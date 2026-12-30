@@ -8,7 +8,7 @@ use crate::{Error, Result};
 #[cfg(test)]
 mod tests;
 
-const MATH: &str = "http://www.w3.org/1998/Math/MathML";
+pub(crate) const MATH: &str = "http://www.w3.org/1998/Math/MathML";
 const XML_LIMIT: usize = 8 * 1024 * 1024;
 const MAX_DEPTH: usize = 64;
 const MAX_ELEMENTS: usize = 3 * 65_536 + 1;
@@ -27,12 +27,21 @@ pub fn read_mathml(xml: &str) -> Result<Equation> {
         return Err(Error::Limit);
     }
     let tree = parse(xml)?;
-    let root = tree.root_element();
+    if tree.root().children().any(|n| n.is_pi()) {
+        return Err(Error::Unsupported);
+    }
+    read_mathml_node(tree.root_element())
+}
+
+pub(crate) fn read_mathml_node(root: Node<'_, '_>) -> Result<Equation> {
+    if root.range().len() > XML_LIMIT {
+        return Err(Error::Limit);
+    }
     if !root.has_tag_name((MATH, "math")) {
         return Err(Error::Unsupported);
     }
     let mut remaining = MAX_ELEMENTS;
-    for node in tree.descendants() {
+    for node in root.descendants() {
         if node.is_pi() {
             return Err(Error::Unsupported);
         }

@@ -110,6 +110,7 @@ fn partial_run_selection_keeps_entities_script_fonts_and_style_extensions() -> R
                     font_family: Some("B & C".into()),
                     font_size_hundredths_pt: NonZeroU32::new(1250),
                     color_rgb: Some([0, 165, 255]),
+                    ..Default::default()
                 },
             )
         })?;
@@ -335,13 +336,41 @@ fn unchanged_effective_properties_do_not_split_or_rewrite_runs() -> Result<()> {
 }
 
 #[test]
+fn format_inside_a_run_keeps_its_page_break() -> Result<()> {
+    let original = xml_document(
+        Strict,
+        r#"<w:p><w:r><w:t>123</w:t><w:br w:type="page"/></w:r></w:p>"#,
+    );
+    let (package, doc) = open(Strict, original)?;
+    let before = doc.snapshot()?;
+    let id = before.model().order()[0];
+    let edited = doc.edit(before.version(), |tx| {
+        tx.set_text_format(id, 1..2, font("A"))
+    })?;
+    let (next, reopened) = Package::open(&package.encode(&edited)?)?;
+    let snapshot = reopened.snapshot()?;
+    let id = snapshot.model().order()[0];
+    assert_eq!(
+        snapshot.model().paragraph_properties(id)?.breaks,
+        [(3, eoc_model::Break::Page)]
+    );
+    assert_eq!(model_text(snapshot.model(), id)?, "123\n");
+    assert!(
+        std::str::from_utf8(next.part(MAIN)?)
+            .unwrap()
+            .contains(r#"w:ascii="A""#)
+    );
+    Ok(())
+}
+
+#[test]
 fn ambiguous_runs_and_unrepresentable_values_refuse_encoding_and_undo_cleanly() -> Result<()> {
     for content in [
         r#"<w:r><w:rPr><w:rPrChange/></w:rPr><w:t>123</w:t></w:r>"#,
         r#"<w:r><w:rPr><w:rFonts/><w:rFonts/></w:rPr><w:t>123</w:t></w:r>"#,
         r#"<w:r><w:t>1<!--2-->23</w:t></w:r>"#,
         r#"<w:r x:id="1"><w:t>123</w:t></w:r>"#,
-        r#"<w:r><w:t>123</w:t><w:br w:type="page"/></w:r>"#,
+        r#"<w:r><w:t>123</w:t><w:br w:type="page" x:id="1"/></w:r>"#,
         r#"<w:smartTag><w:r><w:t>123</w:t></w:r></w:smartTag>"#,
     ] {
         let source = xml_document(Strict, &format!("<w:p>{content}</w:p>"));

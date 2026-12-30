@@ -210,3 +210,55 @@ fn text_boxes_draw_colored_shaped_outlines_with_explicit_fonts_and_fill() {
     assert_eq!(pixel(&tile, 0, 0), CLEAR);
     compare_tiles(&list, &tile, [9, 10]);
 }
+
+#[test]
+fn highlighted_script_runs_use_the_selected_fonts_offsets_and_own_only_their_cells() {
+    use eoc_model::Script;
+    let mut model = Model::default();
+    let id = insert(
+        &mut model,
+        Shape::TextBox("AAA".into()),
+        [1, 1, 64, 43],
+        filled(Fill::Solid(BLUE)),
+    );
+    for (i, script) in [Script::Superscript, Script::Baseline, Script::Subscript]
+        .into_iter()
+        .enumerate()
+    {
+        model
+            .set_text_format(
+                id,
+                i..i + 1,
+                Format {
+                    color_rgb: Some([255, 0, 0]),
+                    highlight_rgb: (i == 1).then_some([0, 255, 0]),
+                    script: Some(script),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    }
+    let (snapshot, layout, v, draw) = display(model, id);
+    let mut fonts = Fonts::default();
+    fonts
+        .add_embedded(Arc::from(
+            include_bytes!("../../../../tests/fixtures/fonts/Latn/font.ttf").as_slice(),
+        ))
+        .unwrap();
+    let list = DisplayList::with_fonts(&snapshot, 1, layout, v, &[draw], &mut fonts).unwrap();
+    let tile = full(&list);
+    let shade: Vec<_> = (1..64).filter(|&x| pixel(&tile, x, 1) == GREEN).collect();
+    assert!(shade.len() > 5);
+    let a = shade[0];
+    let b = *shade.last().unwrap();
+    assert!(a > 1 && b < 63);
+    assert_eq!(shade.len(), (b - a + 1) as usize);
+    let first_ink = |start, end| {
+        (1..42)
+            .find(|&y| (start..end).any(|x| pixel(&tile, x, y)[0] > 127))
+            .unwrap()
+    };
+    assert!(first_ink(1, a) < first_ink(b + 1, 64));
+    assert_eq!(pixel(&tile, 62, 1), BLUE);
+    compare_tiles(&list, &tile, [4, 6]);
+}

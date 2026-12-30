@@ -1,8 +1,8 @@
 use std::ops::Range;
 
 use eoc_text::{
-    Cluster, Feature, FontId, FontIssue, FontIssueKind, Fonts, LayoutError, Paragraph, Ruby,
-    StyledRange, TextLayout, TextStyle, boundaries,
+    Axis, Baseline, Cluster, Feature, FontId, FontIssue, FontIssueKind, Fonts, LayoutError,
+    Paragraph, Ruby, StyledRange, TextLayout, TextStyle, boundaries,
 };
 
 macro_rules! fixture {
@@ -694,5 +694,298 @@ fn style_ruby_and_hyphen_positions_must_respect_full_graphemes_and_input_order()
             fonts.layout(source, &base, &[], &options),
             Err(LayoutError::InvalidRange)
         );
+    }
+}
+
+fn table_offset(bytes: &[u8], tag: &[u8; 4]) -> usize {
+    let raw = ttf_parser::RawFace::parse(bytes, 0).unwrap();
+    let record = raw
+        .table_records
+        .into_iter()
+        .find(|t| t.tag.to_bytes() == *tag)
+        .unwrap();
+    record.offset as usize
+}
+
+#[test]
+fn script_ligatures_cache_the_effective_size_and_baseline_together() {
+    let mut fonts = Fonts::default();
+    add(&mut fonts, fixture!("Latn"));
+    let mut base = style("EOC-Latn");
+    let p = Paragraph::new(10_000, 1200);
+    assert_eq!(base.baseline, Baseline::Normal);
+    for (baseline, width, height, advance, offset) in [
+        (Baseline::Normal, 1000, 1000, 946, 0),
+        (Baseline::Super, 650, 600, 615, 350),
+        (Baseline::Sub, 650, 600, 615, -75),
+        (Baseline::Super, 650, 600, 615, 350),
+        (Baseline::Normal, 1000, 1000, 946, 0),
+    ] {
+        base.baseline = baseline;
+        let layout = fonts.layout("ffi", &base, &[], &p).unwrap();
+        check_mapping("ffi", &layout);
+        let line = &layout.lines[0];
+        assert_eq!(line.thickness, 1200);
+        assert_eq!(line.advance, advance);
+        assert_eq!(line.clusters.len(), 1);
+        let cluster = &line.clusters[0];
+        assert_eq!((cluster.x_size_emu, cluster.size_emu), (width, height));
+        assert_eq!(cluster.graphemes, 0..3);
+        assert_eq!(cluster.glyphs[0].id, 369);
+        assert_eq!(cluster.glyphs[0].x_advance, advance);
+        assert_eq!(cluster.glyphs[0].y_offset, offset);
+    }
+    assert_eq!(fonts.cache_entries(), 3);
+    let script = TextStyle {
+        baseline: Baseline::Sub,
+        ..base.clone()
+    };
+    let ranges = [0..1, 1..3].map(|bytes| StyledRange {
+        bytes,
+        style: script.clone(),
+    });
+    let joined = fonts.layout("ffi", &base, &ranges, &p).unwrap();
+    assert_eq!(ids(&joined.lines[0].clusters), [369]);
+    assert_eq!(fonts.cache_entries(), 3);
+    let ranges = [StyledRange {
+        bytes: 1..2,
+        style: script,
+    }];
+    let split = fonts.layout("ffi", &base, &ranges, &p).unwrap();
+    let clusters = &split.lines[0].clusters;
+    assert_eq!(ids(clusters), [71, 71, 74]);
+    assert_eq!(
+        clusters.iter().map(|c| c.size_emu).collect::<Vec<_>>(),
+        [1000, 600, 1000]
+    );
+    assert_eq!(clusters[1].glyphs[0].y_offset, -75);
+}
+
+#[test]
+fn combining_marks_use_the_fallback_faces_offsets_and_scaled_anchors() {
+    let mut latin = fixture!("Latn").to_vec();
+    let os = table_offset(&latin, b"OS/2");
+    latin[os + 22..os + 24].copy_from_slice(&(-19_i16).to_be_bytes());
+    latin[os + 24..os + 26].copy_from_slice(&401_i16.to_be_bytes());
+    let mut fonts = Fonts::default();
+    add(&mut fonts, fixture!("Jpan"));
+    let used = add(&mut fonts, &latin);
+    let text = "q\u{301}";
+    let mut base = style("EOC-Jpan");
+    base.families.push("EOC-Latn".into());
+    let p = Paragraph::new(10_000, 1200);
+    let normal = fonts.layout(text, &base, &[], &p).unwrap();
+    let original = &normal.lines[0].clusters[0].glyphs;
+    assert_eq!(original.len(), 2);
+    assert_eq!(original[1].x_offset, -35);
+    base.baseline = Baseline::Super;
+    let result = fonts.layout(text, &base, &[], &p).unwrap();
+    check_mapping(text, &result);
+    assert_eq!(result.issues[0].used, used);
+    assert_eq!(result.issues[0].kind, FontIssueKind::MissingGlyph);
+    let cluster = &result.lines[0].clusters[0];
+    assert_eq!(cluster.font, used);
+    assert_eq!(cluster.advance, 400);
+    let glyphs = &cluster.glyphs;
+    assert_eq!(glyphs.len(), 2);
+    assert_eq!((glyphs[0].x_offset, glyphs[0].y_offset), (-19, 401));
+    assert_eq!(glyphs[1].x_advance, 0);
+    assert_eq!(glyphs[1].x_offset, -19 - 23);
+    let mut small = style("EOC-Latn");
+    small.size_emu = 600;
+    let comparison = fonts.layout(text, &small, &[], &p).unwrap();
+    assert_eq!(
+        glyphs[1].y_offset,
+        401 + comparison.lines[0].clusters[0].glyphs[1].y_offset
+    );
+}
+
+#[test]
+fn script_size_and_shift_are_read_after_resolving_variable_axes() {
+    let mut data = fixture!("Latn").to_vec();
+    let mvar = table_offset(&data, b"MVAR");
+    assert_eq!(&data[mvar + 12..mvar + 16], b"stro");
+    assert_eq!(&data[mvar + 20..mvar + 24], b"xhgt");
+    // Reuse the fixture's variation rows, which add 10 and 17 at maximum weight.
+    data[mvar + 12..mvar + 16].copy_from_slice(b"spyo");
+    data[mvar + 20..mvar + 24].copy_from_slice(b"spys");
+    let mut fonts = Fonts::default();
+    add(&mut fonts, &data);
+    let mut base = style("EOC-Latn");
+    base.baseline = Baseline::Super;
+    let p = Paragraph::new(5000, 1200);
+    let default = fonts.layout("A", &base, &[], &p).unwrap();
+    let first = &default.lines[0].clusters[0];
+    assert_eq!((first.x_size_emu, first.size_emu), (650, 600));
+    assert_eq!((first.advance, first.glyphs[0].y_offset), (415, 350));
+    base.style.weight = 900;
+    let bold = fonts.layout("A", &base, &[], &p).unwrap();
+    let second = &bold.lines[0].clusters[0];
+    assert_eq!((second.x_size_emu, second.size_emu), (650, 617));
+    assert_eq!((second.advance, second.glyphs[0].y_offset), (472, 360));
+    base.axes.push(Axis {
+        tag: *b"wght",
+        value: 400.0,
+    });
+    assert_eq!(fonts.layout("A", &base, &[], &p).unwrap(), default);
+    assert_eq!(fonts.cache_entries(), 2);
+}
+
+#[test]
+fn script_hyphens_use_the_horizontal_em_for_breaks_and_keep_the_font_shift() {
+    let mut fonts = Fonts::default();
+    add(&mut fonts, fixture!("Jpan"));
+    let latin = add(&mut fonts, fixture!("Latn"));
+    let mut base = style("EOC-Jpan");
+    base.families.push("EOC-Latn".into());
+    base.baseline = Baseline::Sub;
+    for (text, end, supplied) in [("ab\u{ad}mm", 4, false), ("abmm", 2, true)] {
+        let mut p = Paragraph::new(365 + 400 + 209, 1200);
+        if supplied {
+            p.hyphens = vec![2];
+        }
+        let result = fonts.layout(text, &base, &[], &p).unwrap();
+        check_mapping(text, &result);
+        let first = &result.lines[0];
+        assert_eq!(first.bytes, 0..end);
+        assert_eq!(first.advance, p.limit);
+        assert!(first.hyphenated);
+        assert_eq!(ids(&first.clusters), [66, 67, 606]);
+        let cluster = first.clusters.last().unwrap();
+        assert_eq!(cluster.font, latin);
+        assert_eq!((cluster.x_size_emu, cluster.size_emu), (650, 600));
+        assert_eq!(cluster.advance, if supplied { 609 } else { 209 });
+        let hyphen = cluster.glyphs.last().unwrap();
+        assert_eq!((hyphen.x_advance, hyphen.y_offset), (209, -75));
+        p.limit -= 1;
+        let smaller = fonts.layout(text, &base, &[], &p).unwrap();
+        assert!(!smaller.lines[0].hyphenated);
+        assert_eq!(smaller.lines[0].bytes, 0..1);
+        p.limit = 5000;
+        let joined = fonts.layout(text, &base, &[], &p).unwrap();
+        assert_eq!(ids(&joined.lines[0].clusters), [66, 67, 78, 78]);
+        assert!(
+            joined.lines[0]
+                .clusters
+                .iter()
+                .all(|c| (c.x_size_emu, c.size_emu) == (650, 600))
+        );
+    }
+}
+
+#[test]
+fn vertical_upright_and_sideways_scripts_shift_towards_the_same_line_side() {
+    let mut fonts = Fonts::default();
+    let mut japanese = fixture!("Jpan").to_vec();
+    let os = table_offset(&japanese, b"OS/2");
+    japanese[os + 22..os + 24].copy_from_slice(&17_i16.to_be_bytes());
+    add(&mut fonts, &japanese);
+    add(&mut fonts, fixture!("Latn"));
+    let mut p = Paragraph::new(5000, 1200);
+    p.vertical = true;
+    let text = "日A";
+    let mut base = style("EOC-Jpan");
+    base.families.push("EOC-Latn".into());
+    let mut small = base.clone();
+    small.size_emu = 650;
+    let horizontal_em = fonts.layout(text, &small, &[], &p).unwrap();
+    let origin_x = horizontal_em.lines[0].clusters[0].glyphs[0].x_offset;
+    small.size_emu = 600;
+    let vertical_em = fonts.layout(text, &small, &[], &p).unwrap();
+    let origin_y = vertical_em.lines[0].clusters[0].glyphs[0].y_offset;
+    for (baseline, shift, incline) in [(Baseline::Super, 350, 17), (Baseline::Sub, -75, 0)] {
+        base.baseline = baseline;
+        let result = fonts.layout(text, &base, &[], &p).unwrap();
+        check_mapping(text, &result);
+        let line = &result.lines[0];
+        assert_eq!(line.advance, 600 + 415);
+        let upright = &line.clusters[0];
+        assert!(!upright.sideways);
+        assert_eq!((upright.x_size_emu, upright.size_emu), (650, 600));
+        let glyph = &upright.glyphs[0];
+        assert_eq!(glyph.y_advance, -600);
+        assert_eq!(glyph.x_offset, origin_x + shift);
+        assert_eq!(glyph.y_offset, origin_y - incline);
+        let rotated = &line.clusters[1];
+        assert!(rotated.sideways);
+        assert_eq!(rotated.start, 600);
+        assert_eq!(rotated.glyphs[0].x_advance, 415);
+        assert_eq!(rotated.glyphs[0].y_offset, shift);
+    }
+}
+
+#[test]
+fn script_metrics_distinguish_absent_invalid_sizes_and_zero_offsets() {
+    let p = Paragraph::new(5000, 1200);
+    for field in [None, Some((18, 0_i16)), Some((20, 0)), Some((20, -1))] {
+        let mut data = fixture!("Latn").to_vec();
+        let os = table_offset(&data, b"OS/2");
+        if let Some((at, value)) = field {
+            data[os + at..os + at + 2].copy_from_slice(&value.to_be_bytes());
+        } else {
+            let entry = data[12..]
+                .as_chunks::<16>()
+                .0
+                .iter()
+                .position(|e| &e[..4] == b"OS/2")
+                .unwrap();
+            data[12 + 16 * entry..16 + 16 * entry].copy_from_slice(b"OS/3");
+        }
+        let mut fonts = Fonts::default();
+        add(&mut fonts, &data);
+        let mut base = style("EOC-Latn");
+        let normal = fonts.layout("A", &base, &[], &p).unwrap();
+        base.baseline = Baseline::Super;
+        assert_eq!(
+            fonts.layout("A", &base, &[], &p),
+            Err(LayoutError::InvalidMetric)
+        );
+        assert_eq!(fonts.cache_entries(), 1);
+        base.baseline = Baseline::Normal;
+        assert_eq!(fonts.layout("A", &base, &[], &p).unwrap(), normal);
+    }
+    let mut data = fixture!("Latn").to_vec();
+    let os = table_offset(&data, b"OS/2");
+    data[os + 24..os + 26].fill(0);
+    let mut fonts = Fonts::default();
+    add(&mut fonts, &data);
+    let mut base = style("EOC-Latn");
+    base.baseline = Baseline::Super;
+    let layout = fonts.layout("A", &base, &[], &p).unwrap();
+    let cluster = &layout.lines[0].clusters[0];
+    assert_eq!((cluster.size_emu, cluster.glyphs[0].y_offset), (600, 0));
+}
+
+#[test]
+fn rtl_script_advances_use_the_same_rounded_em_as_the_outline() {
+    let mut fonts = Fonts::default();
+    add(&mut fonts, fixture!("Hebr"));
+    let mut base = style("EOC-Hebr");
+    base.size_emu = 1006;
+    base.baseline = Baseline::Super;
+    let p = Paragraph::new(5000, 1200);
+    // This fixture's default wght is 100 (588 units). At the requested 400, HVAR gives 632.
+    for (weight, units, advance) in [(100, 588, 385), (400, 632, 413)] {
+        base.style.weight = weight;
+        let normal = TextStyle {
+            size_emu: 1000,
+            baseline: Baseline::Normal,
+            ..base.clone()
+        };
+        let reference = fonts.layout("אא", &normal, &[], &p).unwrap();
+        assert_eq!(reference.lines[0].advance, units * 2);
+        let result = fonts.layout("אא", &base, &[], &p).unwrap();
+        check_mapping("אא", &result);
+        let line = &result.lines[0];
+        assert_eq!(line.clusters[0].bytes, 2..4);
+        assert_eq!(line.clusters[1].bytes, 0..2);
+        for cluster in &line.clusters {
+            assert!(cluster.rtl);
+            assert_eq!((cluster.x_size_emu, cluster.size_emu), (654, 604));
+            // With wght=100 the rounded em gives 385, whereas a single scaling pass gives 384.
+            assert_eq!(cluster.advance, advance);
+            assert_eq!(cluster.glyphs[0].y_offset, 352);
+        }
+        assert_eq!(line.advance, advance * 2);
     }
 }

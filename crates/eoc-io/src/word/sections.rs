@@ -1,0 +1,141 @@
+//! ECMA-376-1 §§17.6, 17.10, 17.15, 17.16. The XML marker ends a section, the model anchors its start.
+mod headers;
+mod page;
+mod settings;
+mod write;
+
+use eoc_model::{Model, ObjectId, Section};
+use roxmltree::Node;
+
+use self::settings::Flags;
+use crate::opc::Opc;
+use crate::{Error, MAX_EXPANDED_BYTES, Result, xml};
+
+pub(super) use page::measure;
+pub(super) use write::write;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Site {
+    Paragraph(usize),
+    Body,
+}
+
+struct Source<'a, 'i> {
+    paragraphs: Vec<Node<'a, 'i>>,
+    markers: Vec<(Site, Node<'a, 'i>)>,
+}
+
+impl Source<'_, '_> {
+    fn empty_tail(&self) -> bool {
+        matches!(self.markers.as_slice(), [(Site::Body, node)]
+            if node.attributes().len() == 0 && node.children().all(super::whitespace))
+    }
+}
+
+pub(super) fn one<'a, 'i>(
+    parent: Node<'a, 'i>,
+    w: &str,
+    key: &str,
+) -> Result<Option<Node<'a, 'i>>> {
+    let mut values = xml::children(parent).filter(|child| child.has_tag_name((w, key)));
+    let node = values.next();
+    if values.next().is_some() {
+        return Err(Error::InvalidPackage);
+    }
+    Ok(node)
+}
+
+pub(super) fn on(value: Option<&str>, default: bool) -> Result<bool> {
+    match value {
+        None => Ok(default),
+        Some("true" | "on" | "1") => Ok(true),
+        Some("false" | "off" | "0") => Ok(false),
+        _ => Err(Error::InvalidPackage),
+    }
+}
+
+fn flag(parent: Node<'_, '_>, w: &str, name: &str) -> Result<bool> {
+    match one(parent, w, name)? {
+        Some(node) => on(node.attribute((w, "val")), true),
+        None => Ok(false),
+    }
+}
+
+fn source<'a, 'i>(body: Node<'a, 'i>, w: &'static str) -> Result<Source<'a, 'i>> {
+    let mut paragraphs = Vec::new();
+    let mut markers = Vec::new();
+    for p in super::blocks(body, w).filter(|n| n.has_tag_name((w, "p"))) {
+        if let Some(properties) = one(p, w, "pPr")?
+            && let Some(section) = one(properties, w, "sectPr")?
+        {
+            markers.push((Site::Paragraph(paragraphs.len()), section));
+        }
+        paragraphs.push(p);
+    }
+    if let Some(last) = one(body, w, "sectPr")? {
+        markers.push((Site::Body, last));
+    }
+    Ok(Source {
+        paragraphs,
+        markers,
+    })
+}
+
+pub(super) fn read(
+    book: &Opc<'_>,
+    body: Node<'_, '_>,
+    w: &str,
+    paragraphs: &[(usize, ObjectId)],
+    model: &mut Model,
+) -> Result<()> {
+    if paragraphs.is_empty() || !body.document().input_text().contains("sectPr") {
+        return Ok(());
+    }
+    let source = source(body, book.class.word())?;
+    if source.markers.is_empty() {
+        return Ok(());
+    }
+    let flags = Flags::read(book)?;
+    if flags == Flags::default() && source.empty_tail() {
+        return Ok(());
+    }
+    let mut headers = headers::Catalog::new(book)?;
+    let mut remaining = MAX_EXPANDED_BYTES;
+    let mut start = 0;
+    let mut fields = None;
+    for (site, node) in source.markers {
+        let end = match site {
+            Site::Paragraph(index) => index + 1,
+            Site::Body => source.paragraphs.len(),
+        };
+        let position = paragraphs.partition_point(|(index, _)| *index < start);
+        let candidate = paragraphs.get(position).filter(|(index, _)| *index < end);
+        let previous = start;
+        start = end;
+        let Some(&(index, id)) = candidate else {
+            continue;
+        };
+        // An earlier batch may contain a normal paragraph or just standalone graphics.
+        let mut first = true;
+        for &p in &source.paragraphs[previous..index] {
+            let fields = fields.get_or_insert_with(|| super::runs::fields(body, w));
+            let objects = super::inline(p, book.class, fields, &mut remaining)?;
+            if !super::standalone(p, &objects) {
+                first = false;
+                break;
+            }
+        }
+        if !first {
+            continue;
+        }
+        remaining = remaining
+            .checked_sub(size_of::<Section>())
+            .ok_or(Error::Limit)?;
+        let mut section = page::read(node, w, flags)?;
+        headers.load(book, node, &mut section, &mut remaining)?;
+        let mut properties = model.paragraph_properties(id)?.clone();
+        properties.section = Some(Box::new(section));
+        model.set_paragraph_properties(id, properties)?;
+    }
+    Ok(())
+}

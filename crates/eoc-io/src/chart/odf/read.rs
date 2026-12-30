@@ -289,17 +289,29 @@ fn series<'a>(
 /// Read an ODF chart content.xml, binding references only to the supplied tables.
 pub fn read_odf(xml: &str, sheets: &[(ObjectId, &str)]) -> Result<Chart> {
     let tree = parse(xml)?;
-    let root = tree.root_element();
+    read_source(&tree, sheets, true)
+}
+
+pub(super) fn version(root: Node<'_, '_>) -> Result<OdfVersion> {
     if !root.has_tag_name((OFFICE, "document-content")) && !root.has_tag_name((OFFICE, "document"))
     {
         return Err(Error::Unsupported);
     }
-    let version = match root.attribute((OFFICE, "version")) {
-        Some("1.2") => OdfVersion::V1_2,
-        Some("1.3") => OdfVersion::V1_3,
-        Some("1.4") => OdfVersion::V1_4,
-        _ => return Err(Error::Unsupported),
-    };
+    match root.attribute((OFFICE, "version")) {
+        Some("1.2") => Ok(OdfVersion::V1_2),
+        Some("1.3") => Ok(OdfVersion::V1_3),
+        Some("1.4") => Ok(OdfVersion::V1_4),
+        _ => Err(Error::Unsupported),
+    }
+}
+
+pub(super) fn read_source(
+    tree: &roxmltree::Document<'_>,
+    sheets: &[(ObjectId, &str)],
+    cached_names: bool,
+) -> Result<Chart> {
+    let root = tree.root_element();
+    let version = version(root)?;
     let body = required(root, OFFICE, "body")?;
     let object = required(body, OFFICE, "chart")?;
     let node = required(object, CHART, "chart")?;
@@ -367,7 +379,7 @@ pub fn read_odf(xml: &str, sheets: &[(ObjectId, &str)]) -> Result<Chart> {
         return Err(Error::Unsupported);
     }
     chart.validate()?;
-    if let Some(table) = table {
+    if cached_names && let Some(table) = table {
         let headers = matches!(
             plot.attribute((CHART, "data-source-has-labels")),
             Some("row" | "both")

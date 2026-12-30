@@ -1,14 +1,17 @@
 use super::*;
 use crate::odf::{self, STYLES, slides::anchors};
 
-use eoc_model::{Drawing, Shape};
+use eoc_model::{Drawing, Equation, Shape};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(test)]
 mod tests;
 
 pub(super) fn is_frame(node: Node<'_, '_>) -> bool {
-    node.has_tag_name((DRAW, "frame")) && node.children().any(|n| n.has_tag_name((DRAW, "image")))
+    node.has_tag_name((DRAW, "frame"))
+        && node
+            .children()
+            .any(|n| n.has_tag_name((DRAW, "image")) || n.has_tag_name((DRAW, "object")))
 }
 
 pub(super) fn frames<'a, 'i>(p: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
@@ -30,11 +33,13 @@ pub(super) fn standalone(p: Node<'_, '_>, frame: Node<'_, '_>) -> bool {
 pub(super) fn insert(
     model: &mut Model,
     frame: Node<'_, '_>,
-    drawing: Drawing,
+    object: Object,
     reader: &picture::Reader<'_, '_>,
     blocked: bool,
 ) -> Result<()> {
-    let id = model.insert(Object::Drawing(drawing))?;
+    let preview = matches!(object, Object::Equation(_))
+        && frame.children().any(|n| n.has_tag_name((DRAW, "image")));
+    let id = model.insert(object)?;
     let mut report = |kind| {
         model.report(
             kind,
@@ -48,7 +53,7 @@ pub(super) fn insert(
     if protected(frame)? {
         report(DiagnosticKind::ProtectedRegion)?;
     }
-    if blocked {
+    if blocked || preview {
         report(DiagnosticKind::UnsupportedObject)?;
     }
     if let Some(kind) = reader.protection(frame) {
@@ -65,6 +70,13 @@ fn drawing(model: &Model, id: ObjectId) -> Result<&Drawing> {
         return Err(Error::Unrepresentable);
     }
     Ok(value)
+}
+
+fn equation(model: &Model, id: ObjectId) -> Result<&Equation> {
+    match model.object(id)? {
+        Object::Equation(value) if model.object_style(id)?.is_none() => Ok(value),
+        _ => Err(Error::Unrepresentable),
+    }
 }
 
 fn editable_image(p: Node<'_, '_>) -> bool {
@@ -94,6 +106,9 @@ pub(super) fn write(
         root,
         styles.as_ref().map(|doc| doc.root_element()),
     )?;
+    let mut formulas = equations::Reader::new(parts);
+    let mut formula_writer = equations::Writer::new(parts);
+    let mut remaining = crate::MAX_EXPANDED_BYTES;
     let mut original = Vec::new();
     let mut ids = before.order().iter().copied();
     let mut attached = BTreeMap::<ObjectId, Vec<ObjectId>>::new();
@@ -105,7 +120,12 @@ pub(super) fn write(
         let id = ids.next().ok_or(Error::InvalidPackage)?;
         let mut selected = Vec::new();
         for frame in frames(p) {
-            if let Some(object) = writer.source(frame)? {
+            let value = if equations::has_object(frame) {
+                formulas.read(frame, &mut remaining)?.map(Object::Equation)
+            } else {
+                writer.source(frame)?.map(Object::Drawing)
+            };
+            if let Some(object) = value {
                 selected.push((frame, object));
             }
         }
@@ -124,7 +144,7 @@ pub(super) fn write(
                 attached.entry(id).or_default().push(image);
                 image
             };
-            if drawing(before, image)? != &old {
+            if before.object(image)? != &old {
                 return Err(Error::Unrepresentable);
             }
             images.insert(image, frame);
@@ -166,8 +186,12 @@ pub(super) fn write(
             after.object(id),
             Err(eoc_model::ModelError::MissingObject(_))
         ) {
-            anchors::verify(frame, true)?;
-            writer.remove(frame)?;
+            if equations::has_object(frame) {
+                formula_writer.remove(frame)?;
+            } else {
+                anchors::verify(frame, true)?;
+                writer.remove(frame)?;
+            }
         }
     }
     let old = order::Sequence {
@@ -195,6 +219,7 @@ pub(super) fn write(
                         let image = writer.insert(drawing(after, id)?, true, None)?;
                         Ok(format!(r#"<text:p xmlns:text="{TEXT}">{image}</text:p>"#))
                     }
+                    Object::Equation(_) => formula_writer.insert(equation(after, id)?),
                     _ => Err(Error::Unrepresentable),
                 };
             };
@@ -208,14 +233,26 @@ pub(super) fn write(
                     {
                         return Err(Error::Unrepresentable);
                     }
-                    writer.copy(frame)?;
                 }
-                writer.update(
-                    frame,
-                    drawing(before, source)?,
-                    drawing(after, id)?,
-                    &mut local,
-                )?;
+                if equations::has_object(frame) {
+                    formula_writer.update(
+                        frame,
+                        equation(before, source)?,
+                        equation(after, id)?,
+                        source != id,
+                        &mut local,
+                    )?;
+                } else {
+                    if source != id {
+                        writer.copy(frame)?;
+                    }
+                    writer.update(
+                        frame,
+                        drawing(before, source)?,
+                        drawing(after, id)?,
+                        &mut local,
+                    )?;
+                }
             } else {
                 patch(before, after, source, id, node, &restricted, &mut local)?;
                 if let Some(members) = attached.get(&source) {
@@ -229,12 +266,22 @@ pub(super) fn write(
                             local.replace(frame.range(), String::new());
                         } else {
                             retained += 1;
-                            writer.update(
-                                frame,
-                                drawing(before, image)?,
-                                drawing(after, image)?,
-                                &mut local,
-                            )?;
+                            if equations::has_object(frame) {
+                                formula_writer.update(
+                                    frame,
+                                    equation(before, image)?,
+                                    equation(after, image)?,
+                                    false,
+                                    &mut local,
+                                )?;
+                            } else {
+                                writer.update(
+                                    frame,
+                                    drawing(before, image)?,
+                                    drawing(after, image)?,
+                                    &mut local,
+                                )?;
+                            }
                         }
                     }
                     if retained == 1
@@ -252,5 +299,6 @@ pub(super) fn write(
             local.apply_node(node)
         },
     )?;
-    Ok((writer.finish(edits)?, target))
+    let changes = writer.finish(edits)?;
+    Ok((formula_writer.finish(out, changes)?, target))
 }

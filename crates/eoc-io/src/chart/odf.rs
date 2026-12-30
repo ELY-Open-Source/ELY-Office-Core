@@ -1,5 +1,6 @@
 //! ODF 1.2 Part 1 and ODF 1.3/1.4 Part 3 §§11, 19, 20.
 mod cache;
+pub(in crate::chart) mod local;
 mod read;
 mod styles;
 #[cfg(test)]

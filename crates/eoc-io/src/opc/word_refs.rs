@@ -1,4 +1,6 @@
-use std::collections::BTreeMap;
+use crate::word;
+use eoc_model::{Model, ObjectId};
+use std::collections::{BTreeMap, BTreeSet};
 
 use roxmltree::Node;
 
@@ -64,7 +66,7 @@ fn reference(node: Node<'_, '_>, w: &str) -> bool {
         || node.has_attribute((w, "anchor"))
 }
 
-fn collect<'a>(root: Node<'a, '_>, w: &str) -> Result<References<'a>> {
+fn collect<'a>(root: Node<'a, '_>, w: &str, verified: &BTreeSet<usize>) -> Result<References<'a>> {
     let body = children(root)
         .find(|n| n.has_tag_name((w, "body")))
         .ok_or(Error::Unrepresentable)?;
@@ -78,6 +80,9 @@ fn collect<'a>(root: Node<'a, '_>, w: &str) -> Result<References<'a>> {
         .descendants()
         .filter(|n| n.tag_name().namespace() == Some(w) && selected(*n))
     {
+        if verified.contains(&node.range().start) {
+            continue;
+        }
         let name = node.tag_name().name();
         if name == "p" {
             for attribute in node
@@ -145,11 +150,80 @@ fn collect<'a>(root: Node<'a, '_>, w: &str) -> Result<References<'a>> {
     Ok(refs)
 }
 
-pub(super) fn check(book: &Opc<'_>, out: &Parts) -> Result<()> {
+fn numbering<'a>(
+    book: &Opc<'_>,
+    parts: &'a Parts,
+    body: Node<'a, 'a>,
+    model: &Model,
+) -> Result<BTreeMap<ObjectId, Node<'a, 'a>>> {
+    let mut ids = word::paragraph_ids(book, parts, model)?
+        .into_iter()
+        .peekable();
+    let w = book.class.word();
+    let mut values = BTreeMap::new();
+    for (i, p) in word::blocks(body, w)
+        .filter(|p| p.has_tag_name((w, "p")))
+        .enumerate()
+    {
+        let Some((_, id)) = ids.next_if(|(at, _)| *at == i) else {
+            continue;
+        };
+        let mut candidates = p
+            .children()
+            .filter(|n| n.has_tag_name((w, "pPr")))
+            .flat_map(|n| n.children())
+            .filter(|n| word::repeatable_numbering(*n, w));
+        if let Some(one) = candidates.next() {
+            if candidates.next().is_some() {
+                return Err(Error::Unrepresentable);
+            }
+            values.insert(id, one);
+        }
+    }
+    Ok(values)
+}
+
+pub(super) fn check(book: &Opc<'_>, out: &Parts, source: &Model, target: &Model) -> Result<()> {
     let w = book.class.word();
     let before = parse(book.xml(book.main)?)?;
     let after = parse(out.text(book.main)?)?;
-    if collect(before.root_element(), w)? != collect(after.root_element(), w)? {
+    let mut old = BTreeSet::new();
+    let mut new = BTreeSet::new();
+    if before.input_text().contains("numPr") && !source.order().is_empty() {
+        let origin = numbering(
+            book,
+            book.parts,
+            word::body(before.root_element(), book.class)?,
+            source,
+        )?;
+        let output = numbering(
+            book,
+            out,
+            word::body(after.root_element(), book.class)?,
+            target,
+        )?;
+        let mut known = BTreeMap::new();
+        for (id, node) in origin {
+            if source.paragraph_properties(id)?.flow.numbering.is_some() {
+                known.insert(id, &before.input_text()[node.range()]);
+                old.extend(node.descendants().map(|n| n.range().start));
+            }
+        }
+        for &id in target.order() {
+            let Some(raw) = known
+                .get(&id)
+                .or_else(|| target.copy_source(id).and_then(|source| known.get(&source)))
+            else {
+                continue;
+            };
+            let node = output.get(&id).ok_or(Error::Unrepresentable)?;
+            if &after.input_text()[node.range()] != *raw {
+                return Err(Error::Unrepresentable);
+            }
+            new.extend(node.descendants().map(|n| n.range().start));
+        }
+    }
+    if collect(before.root_element(), w, &old)? != collect(after.root_element(), w, &new)? {
         return Err(Error::Unrepresentable);
     }
     Ok(())

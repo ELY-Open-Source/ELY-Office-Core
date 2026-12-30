@@ -1,4 +1,5 @@
 use std::fs::File;
+use std::sync::Arc;
 
 use crate::{DocumentApp, Error, FileFormat, Input, Parts, Result, odf, opc};
 
@@ -13,9 +14,13 @@ pub struct Probe {
 
 impl Input {
     pub fn extension(self) -> &'static str {
+        use crate::ImportFormat;
         use DocumentApp::{Doc, Show, Table};
         use FileFormat::{Docx, Odp, Ods, Odt, Pptx, Xlsx};
         match self {
+            Self::Import(ImportFormat::Doc) => "doc",
+            Self::Import(ImportFormat::Rtf) => "rtf",
+            Self::Import(ImportFormat::Txt) => "txt",
             Self::Document(Docx(_)) => "docx",
             Self::Document(Xlsx(_)) => "xlsx",
             Self::Document(Pptx(_)) => "pptx",
@@ -39,15 +44,34 @@ pub fn probe(bytes: &[u8], extension: Option<&str>) -> Result<Probe> {
     if bytes.len() > crate::MAX_EXPANDED_BYTES {
         return Err(Error::Limit);
     }
-    inspect(&crate::encryption::unprotected(bytes.into())?, extension).map(|(probe, _)| probe)
+    identify(bytes.into(), extension)
 }
 
 pub fn probe_file(file: &File, extension: Option<&str>) -> Result<Probe> {
-    inspect(
-        &crate::encryption::unprotected(Parts::read_file(file)?)?,
-        extension,
-    )
-    .map(|(probe, _)| probe)
+    identify(Parts::read_file(file)?, extension)
+}
+
+fn conflict(input: Input, extension: Option<&str>) -> bool {
+    extension.is_some_and(|ext| {
+        !ext.strip_prefix('.')
+            .unwrap_or(ext)
+            .eq_ignore_ascii_case(input.extension())
+    })
+}
+
+fn identify(bytes: Arc<[u8]>, extension: Option<&str>) -> Result<Probe> {
+    if let Some(format) = crate::legacy::detect(&bytes)? {
+        let (main, mime) = crate::legacy::probe(format, &bytes)?;
+        let input = Input::Import(format);
+        return Ok(Probe {
+            input,
+            main_part: main.to_owned(),
+            content_type: mime.to_owned(),
+            read_only: false,
+            extension_conflict: conflict(input, extension),
+        });
+    }
+    inspect(&crate::encryption::unprotected(bytes)?, extension).map(|(probe, _)| probe)
 }
 
 pub(super) fn inspect<'a>(
@@ -78,11 +102,7 @@ pub(super) fn inspect<'a>(
             }
             _ => return Err(Error::InvalidPackage),
         };
-    let extension_conflict = extension.is_some_and(|ext| {
-        !ext.strip_prefix('.')
-            .unwrap_or(ext)
-            .eq_ignore_ascii_case(input.extension())
-    });
+    let extension_conflict = conflict(input, extension);
     Ok((
         Probe {
             input,

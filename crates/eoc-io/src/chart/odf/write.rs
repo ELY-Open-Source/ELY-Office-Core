@@ -183,7 +183,7 @@ impl Xml {
 }
 
 // ODF §20.72 rotates the logical axes while the model stores physical directions.
-fn logical(axes: &Axes, horizontal: bool) -> (&Axis, &Axis) {
+pub(super) fn logical(axes: &Axes, horizontal: bool) -> (&Axis, &Axis) {
     if horizontal {
         (&axes.y, &axes.x)
     } else {
@@ -191,11 +191,11 @@ fn logical(axes: &Axes, horizontal: bool) -> (&Axis, &Axis) {
     }
 }
 
-fn address(range: CellRange, sheets: &[(ObjectId, &str)]) -> Result<String> {
+pub(super) fn address(range: CellRange, sheets: &[(ObjectId, &str)]) -> Result<String> {
     escape(&reference(range, sheets, true)?)
 }
 
-fn class(kind: ChartKind) -> &'static str {
+pub(super) fn class(kind: ChartKind) -> &'static str {
     match kind {
         ChartKind::Column | ChartKind::Bar => "bar",
         ChartKind::Line => "line",
@@ -206,7 +206,7 @@ fn class(kind: ChartKind) -> &'static str {
     }
 }
 
-fn position(legend: LegendPosition) -> &'static str {
+pub(super) fn position(legend: LegendPosition) -> &'static str {
     match legend {
         LegendPosition::Left => "start",
         LegendPosition::Right => "end",

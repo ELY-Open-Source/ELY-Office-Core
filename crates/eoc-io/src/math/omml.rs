@@ -24,12 +24,28 @@ fn validate(eq: &Equation, invalid: Error) -> Result<()> {
     })
 }
 
+pub(crate) fn omml_namespace(class: Conformance) -> &'static str {
+    match class {
+        Conformance::Strict => STRICT,
+        Conformance::Transitional => TRANSITIONAL,
+    }
+}
+
 pub fn read_omml(xml: &str) -> Result<Equation> {
     let doc = parse(xml)?;
+    supported(!doc.root().children().any(|n| n.is_pi()))?;
     let root = doc.root_element();
-    let ns = root.tag_name().namespace().ok_or(Error::Unsupported)?;
-    supported(matches!(ns, STRICT | TRANSITIONAL))?;
-    for n in doc.descendants() {
+    let class = match root.tag_name().namespace() {
+        Some(STRICT) => Conformance::Strict,
+        Some(TRANSITIONAL) => Conformance::Transitional,
+        _ => return Err(Error::Unsupported),
+    };
+    read_omml_node(root, class)
+}
+
+pub(crate) fn read_omml_node(root: Node<'_, '_>, class: Conformance) -> Result<Equation> {
+    let ns = omml_namespace(class);
+    for n in root.descendants() {
         if n.is_element() {
             supported(n.tag_name().namespace() == Some(ns))?;
         } else if n.is_text()
@@ -390,10 +406,7 @@ impl Reader {
 
 pub fn write_omml(eq: &Equation, conformance: Conformance) -> Result<String> {
     validate(eq, Error::Unrepresentable)?;
-    let ns = match conformance {
-        Conformance::Strict => STRICT,
-        Conformance::Transitional => TRANSITIONAL,
-    };
+    let ns = omml_namespace(conformance);
     let mut out = format!(r#"<m:oMath xmlns:m="{ns}">"#);
     write_content(&mut out, eq)?;
     out.push_str("</m:oMath>");

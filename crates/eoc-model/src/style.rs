@@ -1,3 +1,6 @@
+mod named;
+pub use named::{NamedStyle, StyleKind, Theme, ThemeColor, ThemeFont};
+
 use std::num::NonZeroU32;
 
 use crate::{Model, ModelError, NEXT_ID, Object, StyleId, allocate};
@@ -8,6 +11,13 @@ pub struct Style {
     pub format: Format,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Script {
+    Baseline,
+    Subscript,
+    Superscript,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Format {
     pub bold: Option<bool>,
@@ -15,6 +25,8 @@ pub struct Format {
     pub font_family: Option<String>,
     pub font_size_hundredths_pt: Option<NonZeroU32>,
     pub color_rgb: Option<[u8; 3]>,
+    pub script: Option<Script>,
+    pub highlight_rgb: Option<[u8; 3]>,
 }
 
 impl Model {
@@ -31,6 +43,14 @@ impl Model {
         if self.style(id)? == &style {
             return Ok(());
         }
+        if let Some(meta) = self.named_style(id)?
+            && let Some(parent) = style.parent
+            && self
+                .named_style(parent)?
+                .is_none_or(|value| value.kind != meta.kind)
+        {
+            return Err(ModelError::InvalidLocation);
+        }
         let mut ancestor = style.parent;
         while let Some(parent) = ancestor {
             if parent == id {
@@ -45,11 +65,18 @@ impl Model {
     pub fn remove_style(&mut self, id: StyleId) -> Result<(), ModelError> {
         let referenced = self.objects.values().any(|entry| {
             entry.style == Some(id)
+                || entry
+                    .properties
+                    .as_ref()
+                    .is_some_and(|p| p.characters.iter().any(|s| s.style == id))
                 || matches!(entry.object.as_ref(), Object::Table(table)
                 if table.cells().any(|(_, cell)| cell.style == Some(id)))
         });
         if referenced || self.styles.values().any(|style| style.parent == Some(id)) {
             return Err(ModelError::StyleInUse(id));
+        }
+        if let Some(name) = self.names.remove(&id) {
+            self.style_keys.remove(&name.key);
         }
         self.styles
             .remove(&id)
@@ -71,6 +98,20 @@ impl Model {
         while let Some(next) = current {
             let style = self.style(next)?;
             let format = &style.format;
+            if let Some(meta) = self.names.get(&next)
+                && let Some(theme) = self.theme()
+            {
+                if resolved.font_family.is_none()
+                    && let Some(slot) = meta.theme_font
+                {
+                    resolved.font_family = Some(theme.font(slot).to_owned());
+                }
+                if resolved.color_rgb.is_none()
+                    && let Some(slot) = meta.theme_color
+                {
+                    resolved.color_rgb = theme.colors.get(&slot).copied();
+                }
+            }
             resolved.bold = resolved.bold.or(format.bold);
             resolved.italic = resolved.italic.or(format.italic);
             if resolved.font_family.is_none() {
@@ -80,6 +121,8 @@ impl Model {
                 .font_size_hundredths_pt
                 .or(format.font_size_hundredths_pt);
             resolved.color_rgb = resolved.color_rgb.or(format.color_rgb);
+            resolved.script = resolved.script.or(format.script);
+            resolved.highlight_rgb = resolved.highlight_rgb.or(format.highlight_rgb);
             current = style.parent;
         }
         Ok(resolved)

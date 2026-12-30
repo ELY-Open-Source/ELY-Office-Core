@@ -10,6 +10,7 @@ mod equation;
 mod formatting;
 mod graphic;
 mod object;
+mod paragraph;
 mod picture;
 mod runs;
 #[cfg(test)]
@@ -43,11 +44,12 @@ pub use equation::{Equation, MathOperator};
 pub use formatting::{Alignment, ParagraphFormat, TextFormat};
 pub use graphic::{ColorStop, DrawingStyle, Fill, Segment, Shadow, Stroke, VectorPath};
 pub use object::{CellRange, Drawing, Object, Relation, Shape};
+pub use paragraph::*;
 pub use picture::{Crop, Picture, PictureData};
 pub use slide::{
     Countdown, Scoreboard, SlideId, SlideSettings, TimerEnding, TimerSound, TimerSpot,
 };
-pub use style::{Format, Style};
+pub use style::{Format, NamedStyle, Script, Style, StyleKind, Theme, ThemeColor, ThemeFont};
 pub use table::{Cell, Table, TableError};
 
 pub const TWIPS_PER_INCH: i32 = 1440;
@@ -118,6 +120,7 @@ pub enum ModelError {
     DuplicateTimer(u64),
     InvalidTimer,
     MissingStyle(StyleId),
+    StyleConflict(StyleId),
     StyleCycle(StyleId),
     StyleInUse(StyleId),
     SelfReference(ObjectId),
@@ -149,6 +152,7 @@ struct Entry {
     source: Option<ObjectId>,
     runs: runs::Runs,
     paragraph: ParagraphFormat,
+    properties: Option<Arc<ParagraphProperties>>,
     formats: Option<Arc<[TextFormat]>>,
     slide: Option<SlideId>,
     drawing_style: Option<Arc<DrawingStyle>>,
@@ -163,6 +167,9 @@ pub struct Model {
     order_cache: Arc<OnceLock<Box<[ObjectId]>>>,
     incoming: OrdSet<(ObjectId, ObjectId)>,
     styles: OrdMap<StyleId, Style>,
+    names: OrdMap<StyleId, Arc<NamedStyle>>,
+    style_keys: OrdMap<String, StyleId>,
+    theme: Option<Arc<Theme>>,
     external: OrdMap<ExternalId, Option<Arc<[u8]>>>,
     formula_cache: OrdMap<CellAddress, Option<CalculatedValue>>,
     recalculate_on_load: Option<bool>,
@@ -176,6 +183,8 @@ impl Model {
             && self.deck.same_content(&other.deck)
             && self.comments == other.comments
             && self.styles == other.styles
+            && self.names == other.names
+            && self.theme == other.theme
             && self.external == other.external
             && (self.order.ptr_eq(&other.order) || self.order == other.order)
     }
@@ -189,6 +198,9 @@ impl Model {
             order_cache: Arc::clone(&self.order_cache),
             incoming: self.incoming.clone(),
             styles: self.styles.clone(),
+            names: self.names.clone(),
+            style_keys: self.style_keys.clone(),
+            theme: self.theme.clone(),
             external: self.external.clone(),
             formula_cache: self.formula_cache.clone(),
             recalculate_on_load: self.recalculate_on_load,
@@ -341,6 +353,7 @@ impl Model {
                 source: None,
                 runs: runs::Runs::default(),
                 paragraph: ParagraphFormat::default(),
+                properties: None,
                 formats: None,
                 slide,
                 drawing_style: None,
@@ -385,6 +398,17 @@ impl Model {
         self.validate(Some(id), &object, previous.slide)?;
         self.comments
             .check_object(id, Some((&previous.object, &object)))?;
+        let properties = match (previous.object.as_ref(), &object) {
+            (Object::Paragraph(old), Object::Paragraph(new)) => {
+                paragraph::rebase(id, &previous.properties, old, new, &[text_change(old, new)])?
+            }
+            _ => {
+                if let Some(props) = &previous.properties {
+                    props.locked(id)?;
+                }
+                None
+            }
+        };
         let before: BTreeSet<_> = previous.object.relations().map(Relation::target).collect();
         let after: BTreeSet<_> = object.relations().map(Relation::target).collect();
         self.rebase_fonts(id, &object);
@@ -420,6 +444,7 @@ impl Model {
         if !matches!(object, Object::Drawing(_)) {
             entry.drawing_style = None;
         }
+        entry.properties = properties;
         entry.object = Arc::new(object);
         Ok(())
     }
@@ -439,6 +464,9 @@ impl Model {
 
     fn detach(&mut self, id: ObjectId) -> Result<Arc<Object>, ModelError> {
         self.comments.check_object(id, None)?;
+        if let Some(props) = &self.entry(id)?.properties {
+            props.locked(id)?;
+        }
         let entry = self
             .objects
             .remove(&id)
@@ -467,8 +495,12 @@ impl Model {
     }
 
     pub fn set_style(&mut self, id: ObjectId, style: Option<StyleId>) -> Result<(), ModelError> {
-        if let Some(style) = style {
-            self.style(style)?;
+        if let Some(key) = style
+            && let Some(meta) = self.named_style(key)?
+            && (meta.kind != StyleKind::Paragraph
+                || !matches!(self.object(id)?, Object::Paragraph(_)))
+        {
+            return Err(ModelError::InvalidLocation);
         }
         if self.object_style(id)? == style {
             return Ok(());

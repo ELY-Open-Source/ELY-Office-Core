@@ -1,0 +1,316 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use crate::{
+    Model, ModelError, ObjectId, ParagraphFlow, ParagraphFormat, Style, StyleId, Transaction,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum StyleKind {
+    Paragraph,
+    Character,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThemeFont {
+    Major,
+    Minor,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ThemeColor {
+    Dark1,
+    Light1,
+    Dark2,
+    Light2,
+    Accent1,
+    Accent2,
+    Accent3,
+    Accent4,
+    Accent5,
+    Accent6,
+    Hyperlink,
+    FollowedHyperlink,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Theme {
+    pub major: String,
+    pub minor: String,
+    pub colors: BTreeMap<ThemeColor, [u8; 3]>,
+}
+
+impl Theme {
+    pub fn font(&self, slot: ThemeFont) -> &str {
+        match slot {
+            ThemeFont::Major => &self.major,
+            ThemeFont::Minor => &self.minor,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NamedStyle {
+    pub key: String,
+    pub name: String,
+    pub kind: StyleKind,
+    pub paragraph: ParagraphFormat,
+    pub flow: ParagraphFlow,
+    pub theme_font: Option<ThemeFont>,
+    pub theme_color: Option<ThemeColor>,
+}
+
+impl NamedStyle {
+    pub fn new(key: impl Into<String>, kind: StyleKind) -> Self {
+        let key = key.into();
+        Self {
+            name: key.clone(),
+            key,
+            kind,
+            paragraph: ParagraphFormat::default(),
+            flow: ParagraphFlow::default(),
+            theme_font: None,
+            theme_color: None,
+        }
+    }
+
+    fn check(
+        &self,
+        model: &Model,
+        style: &Style,
+        except: Option<StyleId>,
+    ) -> Result<(), ModelError> {
+        if self.key.trim().is_empty()
+            || self.name.trim().is_empty()
+            || self.kind == StyleKind::Character
+                && (self.paragraph != ParagraphFormat::default()
+                    || self.flow != ParagraphFlow::default())
+            || self.theme_font.is_some() && model.theme.is_none()
+            || self.theme_color.is_some_and(|slot| {
+                model
+                    .theme
+                    .as_ref()
+                    .is_none_or(|t| !t.colors.contains_key(&slot))
+            })
+        {
+            return Err(ModelError::InvalidLocation);
+        }
+        self.flow.validate()?;
+        if let Some(parent) = style.parent
+            && model
+                .named_style(parent)?
+                .is_none_or(|p| p.kind != self.kind)
+        {
+            return Err(ModelError::InvalidLocation);
+        }
+        if let Some(id) = model.style_by_key(&self.key)
+            && Some(id) != except
+        {
+            return Err(ModelError::StyleConflict(id));
+        }
+        Ok(())
+    }
+}
+
+impl Model {
+    pub(crate) fn join_style_keys(&mut self, base: &Model) -> Result<(), ModelError> {
+        if let (Some(old), Some(new)) = (&base.theme, &self.theme) {
+            if old != new {
+                return Err(ModelError::WrongDocument);
+            }
+            self.theme = None;
+        }
+        let mut ids = BTreeMap::new();
+        for (key, &id) in self.style_keys.iter() {
+            if let Some(existing) = base.style_by_key(key) {
+                if self.names.get(&id) != base.names.get(&existing) {
+                    return Err(ModelError::StyleConflict(existing));
+                }
+                ids.insert(id, existing);
+            }
+        }
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let remap = |id: &mut StyleId| {
+            if let Some(existing) = ids.get(id) {
+                *id = *existing;
+            }
+        };
+        for (key, mut style) in self.styles.clone() {
+            if let Some(parent) = &mut style.parent {
+                remap(parent);
+            }
+            if let Some(&existing) = ids.get(&key) {
+                if base.style(existing)? != &style {
+                    return Err(ModelError::StyleConflict(existing));
+                }
+                let name = self.names.remove(&key).ok_or(ModelError::InternalError)?;
+                self.style_keys.remove(&name.key);
+                self.styles.remove(&key);
+            } else {
+                self.styles.insert(key, style);
+            }
+        }
+        for &key in self.order.iter() {
+            let entry = self
+                .objects
+                .get_mut(&key)
+                .ok_or(ModelError::InternalError)?;
+            if let Some(style) = &mut entry.style {
+                remap(style);
+            }
+            if let Some(props) = &mut entry.properties {
+                for span in &mut Arc::make_mut(props).characters {
+                    remap(&mut span.style);
+                }
+            }
+            if let crate::Object::Table(t) = entry.object.as_ref()
+                && t.cells()
+                    .any(|(_, cell)| cell.style.is_some_and(|id| ids.contains_key(&id)))
+            {
+                return Err(ModelError::InvalidLocation);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn style_by_key(&self, key: &str) -> Option<StyleId> {
+        self.style_keys.get(key).copied()
+    }
+
+    pub fn style_ids(&self) -> impl Iterator<Item = StyleId> + '_ {
+        self.styles.keys().copied()
+    }
+
+    pub fn named_style(&self, id: StyleId) -> Result<Option<&NamedStyle>, ModelError> {
+        self.style(id)?;
+        Ok(self.names.get(&id).map(Arc::as_ref))
+    }
+
+    pub fn insert_named_style(
+        &mut self,
+        name: NamedStyle,
+        style: Style,
+    ) -> Result<StyleId, ModelError> {
+        name.check(self, &style, None)?;
+        let id = self.insert_style(style)?;
+        self.style_keys.insert(name.key.clone(), id);
+        self.names.insert(id, Arc::new(name));
+        Ok(id)
+    }
+
+    pub fn update_named_style(
+        &mut self,
+        id: StyleId,
+        name: NamedStyle,
+        style: Style,
+    ) -> Result<(), ModelError> {
+        let previous = self.named_style(id)?.ok_or(ModelError::InvalidLocation)?;
+        if previous.kind != name.kind || previous.key != name.key {
+            return Err(ModelError::InvalidLocation);
+        }
+        name.check(self, &style, Some(id))?;
+        self.update_style(id, style)?;
+        self.names.insert(id, Arc::new(name));
+        Ok(())
+    }
+
+    pub fn theme(&self) -> Option<&Theme> {
+        self.theme.as_deref()
+    }
+
+    pub fn set_theme(&mut self, theme: Theme) -> Result<(), ModelError> {
+        if theme.major.trim().is_empty()
+            || theme.minor.trim().is_empty()
+            || self.names.values().any(|n| {
+                n.theme_color
+                    .is_some_and(|slot| !theme.colors.contains_key(&slot))
+            })
+        {
+            return Err(ModelError::InvalidLocation);
+        }
+        self.theme = Some(Arc::new(theme));
+        Ok(())
+    }
+
+    pub(crate) fn inherited_paragraph(
+        &self,
+        id: StyleId,
+    ) -> Result<(ParagraphFormat, ParagraphFlow), ModelError> {
+        let mut format = ParagraphFormat::default();
+        let mut flow = ParagraphFlow::default();
+        let mut current = Some(id);
+        while let Some(key) = current {
+            if let Some(meta) = self.named_style(key)? {
+                format.heading_level = format.heading_level.or(meta.paragraph.heading_level);
+                format.alignment = format.alignment.or(meta.paragraph.alignment);
+                flow.inherit(&meta.flow);
+            }
+            current = self.style(key)?.parent;
+        }
+        Ok((format, flow))
+    }
+
+    pub fn resolved_paragraph(
+        &self,
+        id: ObjectId,
+    ) -> Result<(ParagraphFormat, ParagraphFlow), ModelError> {
+        let mut format = self.paragraph_format(id)?;
+        let mut flow = self.paragraph_properties(id)?.flow.clone();
+        if let Some(style) = self.object_style(id)? {
+            let (inherited, parent) = self.inherited_paragraph(style)?;
+            format.heading_level = format.heading_level.or(inherited.heading_level);
+            format.alignment = format.alignment.or(inherited.alignment);
+            flow.inherit(&parent);
+        }
+        Ok((format, flow))
+    }
+}
+
+impl ParagraphFlow {
+    fn inherit(&mut self, parent: &Self) {
+        self.start = self.start.or(parent.start);
+        self.end = self.end.or(parent.end);
+        self.first_line = self.first_line.or(parent.first_line);
+        self.before = self.before.or(parent.before);
+        self.after = self.after.or(parent.after);
+        self.line = self.line.or(parent.line);
+        if self.numbering.is_none() {
+            self.numbering.clone_from(&parent.numbering);
+        }
+        if self.page_break_before.is_none() && self.column_break_before.is_none() {
+            self.page_break_before = parent.page_break_before;
+            self.column_break_before = parent.column_break_before;
+        }
+        self.keep_next = self.keep_next.or(parent.keep_next);
+        self.keep_lines = self.keep_lines.or(parent.keep_lines);
+        self.widow_control = self.widow_control.or(parent.widow_control);
+        if !parent.tabs.is_empty() {
+            let mut tabs: BTreeMap<_, _> = parent.tabs.iter().map(|t| (t.position, *t)).collect();
+            tabs.extend(self.tabs.iter().map(|t| (t.position, *t)));
+            self.tabs = tabs.into_values().collect();
+        }
+    }
+}
+
+impl Transaction<'_> {
+    pub fn set_theme(&mut self, theme: Theme) -> Result<(), ModelError> {
+        self.0.set_theme(theme)
+    }
+    pub fn insert_named_style(
+        &mut self,
+        name: NamedStyle,
+        style: Style,
+    ) -> Result<StyleId, ModelError> {
+        self.0.insert_named_style(name, style)
+    }
+    pub fn update_named_style(
+        &mut self,
+        id: StyleId,
+        name: NamedStyle,
+        style: Style,
+    ) -> Result<(), ModelError> {
+        self.0.update_named_style(id, name, style)
+    }
+}

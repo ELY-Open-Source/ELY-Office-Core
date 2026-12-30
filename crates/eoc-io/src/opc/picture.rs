@@ -1,13 +1,12 @@
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use eoc_model::{Crop, PictureData};
 use eoc_render::{ImageFormat, check_picture, picture_data};
 use roxmltree::Node;
 
-use super::{NS, Opc, TYPES, declaration, override_xml, relationship};
+use super::{Opc, TYPES, declaration};
 use crate::xml::{Edits, escape, parse};
-use crate::{Conformance, DocumentApp, Error, MAX_EXPANDED_BYTES, Parts, Result};
+use crate::{Conformance, DocumentApp, Error, Parts, Result};
 
 mod check;
 pub(super) use check::changes;
@@ -60,57 +59,12 @@ pub(crate) fn single_embed<'a, 'i>(
     Some(id)
 }
 
-fn directory(book: &Opc<'_>) -> Result<&'static str> {
+pub(super) fn directory(book: &Opc<'_>) -> Result<&'static str> {
     match book.input.app() {
         DocumentApp::Show => Ok("ppt/media"),
         DocumentApp::Doc => Ok("word/media"),
         DocumentApp::Table => Err(Error::Unrepresentable),
     }
-}
-
-fn reserved_parts(book: &Opc<'_>, out: &Parts, types: Node<'_, '_>) -> BTreeSet<String> {
-    let mut names: BTreeSet<_> = out.names().map(str::to_ascii_lowercase).collect();
-    for node in types
-        .children()
-        .filter(|n| n.has_tag_name((NS, "Override")))
-    {
-        if let Some(path) = node.attribute("PartName") {
-            names.insert(path.trim_start_matches('/').to_ascii_lowercase());
-        }
-    }
-    // Adding a part must not accidentally repair an unrelated dangling reference.
-    for (from, links) in &book.links {
-        for link in links.values().filter(|link| !link.external) {
-            let target = link.target.split('#').next().unwrap_or_default();
-            if let Ok(name) = relationship::resolve(from, target) {
-                names.insert(name.to_ascii_lowercase());
-            }
-        }
-    }
-    names
-}
-
-fn relationship_xml(class: Conformance, id: &str, path: &str) -> Result<String> {
-    Ok(format!(
-        r#"<Relationship xmlns="{}" Id="{}" Type="{}/image" Target="/{}"/>"#,
-        relationship::NS,
-        escape(id)?,
-        class.rel(),
-        escape(path)?
-    ))
-}
-
-fn append_relationships(parts: &Parts, path: &str, links: String) -> Result<String> {
-    if !parts.contains(path) {
-        return Ok(format!(
-            r#"<Relationships xmlns="{}">{links}</Relationships>"#,
-            relationship::NS
-        ));
-    }
-    let doc = parse(parts.text(path)?)?;
-    let mut edits = Edits::default();
-    edits.append(doc.root_element(), links)?;
-    edits.apply(doc.input_text())
 }
 
 pub(crate) fn attach(
@@ -119,64 +73,16 @@ pub(crate) fn attach(
     from: &str,
     data: &PictureData,
 ) -> Result<String> {
-    let dir = directory(book)?;
-    let rels = relationship::path(from);
-    let extra = if out.contains(&rels) { 1 } else { 2 };
-    if out.entries().len() + extra > usize::from(u16::MAX) {
-        return Err(Error::Limit);
-    }
-    let mut remaining = MAX_EXPANDED_BYTES
-        .checked_sub(data.bytes().len())
-        .ok_or(Error::Limit)?;
-    for part in out.entries().filter(|p| p.name != TYPES && p.name != rels) {
-        remaining = remaining.checked_sub(part.size).ok_or(Error::Limit)?;
-    }
     let format = check_picture(data)?;
-    let types = parse(out.text(TYPES)?)?;
-    let root = types.root_element();
-    let reserved = reserved_parts(book, out, root);
-    let owner = parse(out.text(from)?)?;
-    let mut ids: BTreeSet<_> = owner
-        .descendants()
-        .flat_map(|node| node.attributes())
-        .filter(|attr| attr.namespace() == Some(book.class.rel()))
-        .map(|attr| attr.value().to_owned())
-        .collect();
-    if out.contains(&rels) {
-        let doc = parse(out.text(&rels)?)?;
-        for id in doc
-            .root_element()
-            .children()
-            .filter_map(|n| n.attribute("Id"))
-        {
-            ids.insert(id.into());
-        }
-    } else if reserved.contains(&rels.to_ascii_lowercase()) {
-        return Err(Error::Unrepresentable);
-    }
-    let id = (1..=u16::MAX)
-        .map(|n| format!("rIdImage{n}"))
-        .find(|id| !ids.contains(id))
-        .ok_or(Error::Limit)?;
-    let path = (1..=u16::MAX)
-        .map(|n| format!("{dir}/image{n}.{}", format.extension()))
-        .find(|path| !reserved.contains(path) && !reserved.contains(&relationship::path(path)))
-        .ok_or(Error::Limit)?;
-    let links = append_relationships(out, &rels, relationship_xml(book.class, &id, &path)?)?;
-    let mut edits = Edits::default();
-    edits.append(root, override_xml(&path, format.media_type())?)?;
-    let declarations = edits.apply(types.input_text())?;
-    if remaining < declarations.len() + links.len() {
-        return Err(Error::Limit);
-    }
-    out.add_bytes(&path, data.bytes().to_vec())?;
-    if out.contains(&rels) {
-        out.set(&rels, links)?;
-    } else {
-        out.add(&rels, links)?;
-    }
-    out.set(TYPES, declarations)?;
-    Ok(id)
+    super::attach::attach_part(
+        book,
+        out,
+        from,
+        "image",
+        format.extension(),
+        format.media_type(),
+        data.bytes().to_vec(),
+    )
 }
 
 fn percentage(raw: &str) -> Result<u32> {

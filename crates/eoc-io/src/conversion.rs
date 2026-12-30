@@ -27,6 +27,15 @@ pub enum ConversionSubject {
         name: String,
     },
     Diagnostic(Location),
+    Theme,
+    ContentControl {
+        object: ObjectId,
+        bytes: Range<usize>,
+    },
+    ManualBreak {
+        object: ObjectId,
+        byte: usize,
+    },
     SheetVisibility(ObjectId),
     Recalculation,
 }
@@ -92,6 +101,41 @@ impl Package {
             });
         }
         inspect::check(self, &mut differences)?;
+        if matches!(target, FileFormat::Odt(_)) {
+            if model.theme().is_some() {
+                differences.push(ConversionDifference {
+                    subject: ConversionSubject::Theme,
+                    effect: ConversionEffect::Flatten,
+                });
+            }
+            for &id in model.order() {
+                if !matches!(model.object(id)?, eoc_model::Object::Paragraph(_)) {
+                    continue;
+                }
+                let props = model.paragraph_properties(id)?;
+                for control in &props.controls {
+                    if control.lock_content || control.lock_control {
+                        return Err(Error::ReadOnly);
+                    }
+                    differences.push(ConversionDifference {
+                        subject: ConversionSubject::ContentControl {
+                            object: id,
+                            bytes: control.bytes.clone(),
+                        },
+                        effect: ConversionEffect::LoseEditability,
+                    });
+                }
+                for &(at, _) in &props.breaks {
+                    differences.push(ConversionDifference {
+                        subject: ConversionSubject::ManualBreak {
+                            object: id,
+                            byte: at,
+                        },
+                        effect: ConversionEffect::Flatten,
+                    });
+                }
+            }
+        }
         if snapshot.recalculate_on_load().is_some() {
             differences.push(ConversionDifference {
                 subject: ConversionSubject::Recalculation,

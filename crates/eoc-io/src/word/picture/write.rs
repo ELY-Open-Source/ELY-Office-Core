@@ -4,7 +4,7 @@ use eoc_model::{Model, ObjectId};
 
 use super::*;
 use crate::Parts;
-use crate::word::{blocks, order};
+use crate::word::{Inline, blocks, equations, order};
 use crate::xml::Edits;
 
 fn drawing(model: &Model, id: ObjectId) -> Result<(&Drawing, &Picture)> {
@@ -27,6 +27,7 @@ pub(in crate::word) struct Layout<'a, 'i> {
     changed: BTreeSet<ObjectId>,
     attached: BTreeMap<ObjectId, Vec<ObjectId>>,
     frames: BTreeMap<ObjectId, Frame<'a, 'i>>,
+    pub(in crate::word) equations: BTreeMap<ObjectId, Node<'a, 'i>>,
     removed: BTreeSet<ObjectId>,
     layers: BTreeMap<ObjectId, u32>,
 }
@@ -43,24 +44,36 @@ impl<'a, 'i> Layout<'a, 'i> {
         let w = class.word();
         let mut ids = before.order().iter().copied();
         let mut inline = BTreeSet::new();
+        let mut remaining = crate::MAX_EXPANDED_BYTES;
         for p in blocks(body, w).filter(|n| n.has_tag_name((w, "p"))) {
-            let frames = frames(p, class, fields)?;
+            let objects = crate::word::inline(p, class, fields, &mut remaining)?;
+            let single = crate::word::standalone(p, &objects);
             let id = ids.next().ok_or(Error::InvalidPackage)?;
             layout.original.push(id);
-            if standalone(p, &frames) {
-                drawing(before, id)?;
-                layout.frames.insert(id, frames[0]);
-                continue;
-            }
-            if !matches!(before.object(id)?, Object::Paragraph(_)) {
+            if !single && !matches!(before.object(id)?, Object::Paragraph(_)) {
                 return Err(Error::InvalidPackage);
             }
-            for frame in frames {
-                let image = ids.next().ok_or(Error::InvalidPackage)?;
-                drawing(before, image)?;
-                layout.frames.insert(image, frame);
-                inline.insert(image);
-                layout.attached.entry(id).or_default().push(image);
+            for item in objects {
+                let key = if single {
+                    id
+                } else {
+                    let child = ids.next().ok_or(Error::InvalidPackage)?;
+                    inline.insert(child);
+                    layout.attached.entry(id).or_default().push(child);
+                    child
+                };
+                match item {
+                    Inline::Picture(frame) => {
+                        drawing(before, key)?;
+                        layout.frames.insert(key, frame);
+                    }
+                    Inline::Equation(node, value) => {
+                        if before.object(key)? != &Object::Equation(value) {
+                            return Err(Error::InvalidPackage);
+                        }
+                        layout.equations.insert(key, node);
+                    }
+                }
             }
         }
         if ids.next().is_some() {
@@ -135,7 +148,7 @@ impl<'a, 'i> Layout<'a, 'i> {
     pub(in crate::word) fn repeatable(&self, index: usize) -> bool {
         self.original
             .get(index)
-            .is_some_and(|id| self.frames.contains_key(id))
+            .is_some_and(|id| self.frames.contains_key(id) || self.equations.contains_key(id))
     }
 }
 
@@ -206,35 +219,51 @@ impl<'a, 'b> Writer<'a, 'b> {
         &mut self,
         layout: &Layout<'_, '_>,
         owner: ObjectId,
+        paragraph: Node<'_, '_>,
         edits: &mut Edits,
     ) -> Result<()> {
-        let Some(images) = layout.attached.get(&owner) else {
+        let Some(items) = layout.attached.get(&owner) else {
             return Ok(());
         };
-        if images.len() > 1
-            && images
+        if items.len() > 1
+            && items
                 .iter()
                 .filter(|id| !layout.removed.contains(*id))
                 .count()
                 == 1
         {
-            let run = layout.frames[&images[0]]
-                .node
-                .parent_element()
-                .ok_or(Error::Unrepresentable)?;
-            let p = run.parent_element().ok_or(Error::Unrepresentable)?;
-            if bare_run(p, run)
-                && run
-                    .children()
-                    .filter(|n| !crate::word::whitespace(*n))
-                    .eq(images.iter().map(|id| layout.frames[id].node))
-            {
-                // Keep the empty text owner distinguishable from a standalone picture on reopen.
-                let prefix = crate::word::prefix(p, self.book.class.word())?;
-                edits.append(p, format!("<{prefix}r/>"))?;
+            let w = self.book.class.word();
+            let bare = if items.iter().any(|id| layout.equations.contains_key(id)) {
+                equations::bare_mixed(paragraph, w)
+            } else {
+                let run = layout.frames[&items[0]]
+                    .node
+                    .parent_element()
+                    .ok_or(Error::Unrepresentable)?;
+                bare_run(paragraph, run)
+                    && run
+                        .children()
+                        .filter(|n| !crate::word::whitespace(*n))
+                        .eq(items.iter().map(|id| layout.frames[id].node))
+            };
+            if bare {
+                // Keep the empty text owner distinguishable from a standalone object on reopen.
+                let prefix = crate::word::prefix(paragraph, w)?;
+                edits.append(paragraph, format!("<{prefix}r/>"))?;
             }
         }
-        for &id in images {
+        for &id in items {
+            if let Some(&node) = layout.equations.get(&id) {
+                if layout.removed.contains(&id) {
+                    edits.replace(node.range(), String::new());
+                } else {
+                    let Object::Equation(value) = self.after.object(id)? else {
+                        return Err(Error::Unrepresentable);
+                    };
+                    equations::patch(node, self.book.class, self.before, id, value, edits)?;
+                }
+                continue;
+            }
             let frame = layout.frames.get(&id).ok_or(Error::Unrepresentable)?;
             if layout.removed.contains(&id) {
                 edits.replace(frame.node.range(), String::new());

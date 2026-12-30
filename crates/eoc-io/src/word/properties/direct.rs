@@ -1,0 +1,210 @@
+use eoc_model::{CharacterStyle, Script, StyleId, StyleKind};
+
+use super::*;
+
+const PALETTE: [(&str, [u8; 3]); 16] = [
+    ("black", [0, 0, 0]),
+    ("blue", [0, 0, 255]),
+    ("cyan", [0, 255, 255]),
+    ("green", [0, 255, 0]),
+    ("magenta", [255, 0, 255]),
+    ("red", [255, 0, 0]),
+    ("yellow", [255, 255, 0]),
+    ("white", [255, 255, 255]),
+    ("darkBlue", [0, 0, 128]),
+    ("darkCyan", [0, 128, 128]),
+    ("darkGreen", [0, 128, 0]),
+    ("darkMagenta", [128, 0, 128]),
+    ("darkRed", [128, 0, 0]),
+    ("darkYellow", [128, 128, 0]),
+    ("darkGray", [128, 128, 128]),
+    ("lightGray", [192, 192, 192]),
+];
+
+fn rgb(value: &str) -> Option<[u8; 3]> {
+    if value.len() != 6 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let [_, r, g, b] = u32::from_str_radix(value, 16).ok()?.to_be_bytes();
+    Some([r, g, b])
+}
+
+pub(super) fn child<'a, 'i>(node: Node<'a, 'i>, w: &str, name: &str) -> Option<Node<'a, 'i>> {
+    xml::children(node).find(|n| n.has_tag_name((w, name)))
+}
+
+fn val<'a>(pr: Node<'a, '_>, w: &str, key: &str) -> Option<&'a str> {
+    child(pr, w, key)?.attribute((w, "val"))
+}
+
+pub(in crate::word) fn common_font<'a>(font: Node<'a, '_>, w: &str) -> Option<&'a str> {
+    let ascii = font.attribute((w, "ascii"))?;
+    if ascii.trim().is_empty()
+        || ["hAnsi", "eastAsia", "cs"]
+            .iter()
+            .any(|&k| font.attribute((w, k)) != Some(ascii))
+        || font
+            .attributes()
+            .any(|a| a.namespace() == Some(w) && a.name().to_ascii_lowercase().ends_with("theme"))
+    {
+        return None;
+    }
+    Some(ascii)
+}
+
+pub(in crate::word) fn run(pr: Node<'_, '_>, w: &str) -> Format {
+    let bit = |name| match child(pr, w, name)?.attribute((w, "val")) {
+        None | Some("true" | "1" | "on") => Some(true),
+        Some("false" | "0" | "off") => Some(false),
+        _ => None,
+    };
+    let family = child(pr, w, "rFonts")
+        .and_then(|font| common_font(font, w))
+        .map(str::to_owned);
+    let color_rgb = child(pr, w, "color")
+        .filter(|c| !c.has_attribute((w, "themeColor")))
+        .and_then(|c| c.attribute((w, "val")))
+        .and_then(rgb);
+    let size = val(pr, w, "sz")
+        .and_then(|s| s.trim_ascii().parse::<u32>().ok())
+        .filter(|s| (2..=3277).contains(s))
+        .and_then(|s| NonZeroU32::new(s * 50));
+    let highlight_rgb = match val(pr, w, "highlight") {
+        Some(name) => PALETTE.iter().find(|(s, _)| name == *s).map(|(_, c)| *c),
+        None => child(pr, w, "shd")
+            .filter(|s| {
+                s.attribute((w, "val")) == Some("clear") && !s.has_attribute((w, "themeFill"))
+            })
+            .and_then(|s| s.attribute((w, "fill")))
+            .and_then(rgb),
+    };
+    let script = match val(pr, w, "vertAlign") {
+        Some("baseline") => Some(Script::Baseline),
+        Some("superscript") => Some(Script::Superscript),
+        Some("subscript") => Some(Script::Subscript),
+        _ => None,
+    };
+    Format {
+        font_family: family,
+        font_size_hundredths_pt: size,
+        bold: bit("b"),
+        italic: bit("i"),
+        color_rgb,
+        script,
+        highlight_rgb,
+    }
+}
+
+pub(super) fn style(
+    model: &Model,
+    pr: Node<'_, '_>,
+    w: &str,
+    kind: StyleKind,
+) -> Result<Option<StyleId>> {
+    let tag = match kind {
+        StyleKind::Character => "rStyle",
+        StyleKind::Paragraph => "pStyle",
+    };
+    let Some(key) = val(pr, w, tag) else {
+        return Ok(None);
+    };
+    let Some(id) = model.style_by_key(key) else {
+        return Ok(None);
+    };
+    if model.named_style(id)?.is_some_and(|info| info.kind == kind) {
+        Ok(Some(id))
+    } else {
+        Ok(None)
+    }
+}
+
+pub(in crate::word) fn record(
+    model: &mut Model,
+    id: ObjectId,
+    p: Node<'_, '_>,
+    segments: &[Segment<'_, '_>],
+    w: &str,
+    default: Option<StyleId>,
+    budget: &mut usize,
+) -> Result<()> {
+    let paragraph = match child(p, w, "pPr") {
+        Some(pr) if child(pr, w, "pStyle").is_some() => style(model, pr, w, StyleKind::Paragraph)?,
+        _ => default,
+    };
+    if paragraph.is_some() {
+        model.set_style(id, paragraph)?;
+    }
+    let mut formatted = Vec::new();
+    let mut characters: Vec<CharacterStyle> = Vec::new();
+    for group in segments.chunk_by(|a, b| a.node.parent_element() == b.node.parent_element()) {
+        let bytes = group[0].bytes.start..group[group.len() - 1].bytes.end;
+        if bytes.is_empty() {
+            continue;
+        }
+        let Some(pr) = group[0]
+            .node
+            .parent_element()
+            .and_then(|r| child(r, w, "rPr"))
+        else {
+            continue;
+        };
+        if let Some(style) = style(model, pr, w, StyleKind::Character)? {
+            if let Some(previous) = characters.last_mut()
+                && previous.style == style
+                && previous.bytes.end == bytes.start
+            {
+                previous.bytes.end = bytes.end;
+            } else {
+                charge(budget, size_of::<CharacterStyle>())?;
+                characters.push(CharacterStyle {
+                    bytes: bytes.clone(),
+                    style,
+                });
+            }
+        }
+        let format = run(pr, w);
+        if format != Format::default() {
+            charge(
+                budget,
+                size_of::<TextFormat>() + format.font_family.as_ref().map_or(0, String::len),
+            )?;
+            formatted.push(TextFormat { bytes, format });
+        }
+    }
+    if !formatted.is_empty() {
+        model.record_text_formats(id, &formatted)?;
+    }
+    if !characters.is_empty() {
+        let mut props = model.paragraph_properties(id)?.clone();
+        props.characters = characters;
+        model.set_paragraph_properties(id, props)?;
+    }
+    Ok(())
+}
+
+pub(super) fn highlight(rgb: [u8; 3]) -> Property {
+    if let Some((name, _)) = PALETTE.iter().find(|(_, color)| *color == rgb) {
+        Property::set("highlight", *name)
+    } else {
+        let [r, g, b] = rgb;
+        Property::set("shd", format!("{r:02X}{g:02X}{b:02X}"))
+    }
+}
+
+pub(super) fn changes(old: &Format, new: &Format) -> Result<Vec<Property>> {
+    let mut result = Vec::new();
+    let previous = run_properties(old)?;
+    let mut target = run_properties(new)?;
+    for &name in RUN_ORDER {
+        let old = previous.iter().find(|p| p.name == name);
+        let new = target.iter_mut().find(|p| p.name == name);
+        if old.and_then(|p| p.value.as_ref()) == new.as_ref().and_then(|p| p.value.as_ref()) {
+            continue;
+        }
+        result.push(Property {
+            name,
+            value: new.and_then(|p| p.value.take()),
+        });
+    }
+    Ok(result)
+}

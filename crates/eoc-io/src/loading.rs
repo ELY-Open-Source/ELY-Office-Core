@@ -146,6 +146,7 @@ impl Package {
                 links,
                 parts,
                 protection: None,
+                imported: None,
                 source_cursor: std::sync::Mutex::new(()),
                 show_settings,
                 embedded_chart,
@@ -170,6 +171,9 @@ impl Package {
             .source_cursor
             .lock()
             .map_err(|_| Error::SourceLockPoisoned)?;
+        if let Some(imported) = &self.imported {
+            return Parts::check_bytes(file, &imported.bytes);
+        }
         match &self.protection {
             Some(protection) => protection.check_source(file),
             None => self.parts.check_source(file),
@@ -216,7 +220,12 @@ impl Package {
         let end = start.saturating_add(units).min(self.body.total);
         let mut remaining = self.remaining;
         let mut model = Model::default();
-        let total = if self.parts.contains(odf::MIME) {
+        let total = if let Input::Import(format) = self.input {
+            let imported = self.imported.as_ref().ok_or(Error::InvalidPackage)?;
+            let (chunk, _, count) = crate::legacy::read(format, &imported.bytes, start..end)?;
+            model = chunk;
+            Ok(count)
+        } else if self.parts.contains(odf::MIME) {
             odf::read_range(
                 &self.parts,
                 self.input.app(),
@@ -238,6 +247,8 @@ impl Package {
         }
         let links = if end < total {
             model.report(DiagnosticKind::Loading, Location::Document)?;
+            Vec::new()
+        } else if self.imported.is_some() {
             Vec::new()
         } else {
             crate::external::bind(&self.parts, &mut model)?

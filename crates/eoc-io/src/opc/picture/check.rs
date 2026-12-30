@@ -3,9 +3,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use eoc_render::ImageFormat;
 use roxmltree::{Document, Node};
 
-use super::{
-    Opc, TYPES, append_relationships, declaration, directory, read, relationship, relationship_xml,
-    single_embed,
+use super::{Opc, TYPES, declaration, directory, read, single_embed};
+use crate::opc::{
+    attach::{append_relationships, relationship_xml},
+    relationship,
 };
 use crate::xml::parse;
 use crate::{DocumentApp, Error, Result};
@@ -63,7 +64,7 @@ pub(in crate::opc) fn changes(
             {
                 return Err(Error::Unrepresentable);
             }
-            appended.push_str(&relationship_xml(book.class, id, &path)?);
+            appended.push_str(&relationship_xml(book.class, id, &path, "image")?);
             changes
                 .additions
                 .entry(from.clone())

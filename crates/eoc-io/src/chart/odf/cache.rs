@@ -9,8 +9,8 @@ use crate::odf::{OFFICE, TABLE, TEXT, paragraph, read_text, sheet::extent};
 use crate::sheet::{COLUMNS, ROWS};
 use crate::{Error, MAX_EXPANDED_BYTES, Result};
 
-const COLUMN_REPEAT: &str = "number-columns-repeated";
-const ROW_REPEAT: &str = "number-rows-repeated";
+pub(super) const COLUMN_REPEAT: &str = "number-columns-repeated";
+pub(super) const ROW_REPEAT: &str = "number-rows-repeated";
 
 fn string(out: &mut Xml, value: Option<&str>) -> Result<()> {
     let Some(text) = value else {
@@ -125,7 +125,7 @@ fn name(cell: Node<'_, '_>, limit: usize) -> Result<String> {
     Ok(value.to_owned())
 }
 
-fn cells<'a, 'i>(row: Node<'a, 'i>) -> Result<Vec<(Range<u32>, Node<'a, 'i>)>> {
+pub(super) fn cells<'a, 'i>(row: Node<'a, 'i>) -> Result<Vec<(Range<u32>, Node<'a, 'i>)>> {
     let mut next = 0;
     let mut result = Vec::new();
     for cell in row.children().filter(Node::is_element) {

@@ -19,6 +19,7 @@ pub struct ChangeSet {
     pub reordered: BTreeSet<ObjectId>,
     pub invalidated: BTreeSet<ObjectId>,
     pub styles: BTreeSet<StyleId>,
+    pub theme: bool,
     pub slides: BTreeSet<SlideId>,
     pub comments: BTreeSet<CommentId>,
     pub external: BTreeSet<ExternalId>,
@@ -88,7 +89,12 @@ impl ChangeSet {
                 }
             }
         }
-        let mut style_update = false;
+        changes.theme = before.theme != after.theme;
+        let mut style_update = changes.theme;
+        for change in before.names.diff(&after.names) {
+            style_update = true;
+            changes.styles.insert(changed_key(change));
+        }
         for change in before.styles.diff(&after.styles) {
             style_update |= matches!(change, DiffItem::Update { .. });
             changes.styles.insert(changed_key(change));
@@ -128,15 +134,21 @@ impl ChangeSet {
     fn invalidate_styles(&mut self, before: &Model, after: &Model) {
         let mut effective = BTreeMap::new();
         let mut changed = |id| {
-            *effective
-                .entry(id)
-                .or_insert_with(|| before.resolve_style(id) != after.resolve_style(id))
+            *effective.entry(id).or_insert_with(|| {
+                before.resolve_style(id) != after.resolve_style(id)
+                    || before.inherited_paragraph(id) != after.inherited_paragraph(id)
+            })
         };
         for (&id, entry) in after.objects.iter() {
             if self.invalidated.contains(&id) {
                 continue;
             }
-            if entry.style.is_some_and(&mut changed) {
+            if entry.style.is_some_and(&mut changed)
+                || entry
+                    .properties
+                    .as_ref()
+                    .is_some_and(|p| p.characters.iter().any(|s| changed(s.style)))
+            {
                 self.invalidated.insert(id);
             } else if let Object::Table(table) = entry.object.as_ref() {
                 for ((row, column), cell) in table.cells() {

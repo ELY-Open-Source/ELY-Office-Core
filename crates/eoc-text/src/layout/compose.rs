@@ -60,6 +60,8 @@ fn measure(
                 bytes: 0..data.len(),
                 glyphs: Vec::new(),
                 advance: 0,
+                size_emu: run.style.size_emu,
+                x_size_emu: run.style.size_emu,
             }])
         } else {
             fonts.shape(Request {
@@ -101,7 +103,8 @@ fn measure(
                 rtl,
                 sideways: run.sideways,
                 font: run.font,
-                size_emu: run.style.size_emu,
+                size_emu: part.size_emu,
+                x_size_emu: part.x_size_emu,
                 axes: axes.clone(),
                 glyphs: part.glyphs.clone(),
             });
@@ -290,6 +293,12 @@ pub(super) fn compose(
             let width = line.advances[logical];
             let base = &mut clusters[block.range.clone()];
             let start = pen;
+            if let Some(mark) = &block.hyphen {
+                // Also keep the effective em on a hidden soft hyphen.
+                let last = base.last_mut().ok_or(LayoutError::InvalidRange)?;
+                last.size_emu = mark.size_emu;
+                last.x_size_emu = mark.x_size_emu;
+            }
             let hyphen = if line.hyphenated && logical + 1 == line_units.len() {
                 Some(block.hyphen.take().ok_or(LayoutError::InvalidRange)?)
             } else {

@@ -7,7 +7,7 @@ use rustybuzz::{BufferFlags, Direction, Face, GlyphBuffer, Language, Script, Uni
 use ttf_parser::Tag;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::{Axis, Feature, FontId, Fonts, Glyph, LayoutError, TextStyle};
+use crate::{Axis, Baseline, Feature, FontId, Fonts, Glyph, LayoutError, TextStyle};
 
 #[cfg(test)]
 mod tests;
@@ -21,6 +21,8 @@ pub(crate) struct Shaped {
     pub bytes: Range<usize>,
     pub glyphs: Vec<Glyph>,
     pub advance: i64,
+    pub size_emu: i64,
+    pub x_size_emu: i64,
 }
 
 #[derive(Clone, Copy)]
@@ -47,11 +49,12 @@ struct Key {
     language: Language,
     direction: Direction,
     size_emu: i64,
+    baseline: Baseline,
 }
 
 impl Key {
     fn new(req: Request<'_>, axes: &[Axis]) -> Result<Self, LayoutError> {
-        if req.style.size_emu <= 0 {
+        if !(1..=i64::from(i32::MAX)).contains(&req.style.size_emu) {
             return Err(LayoutError::InvalidMetric);
         }
         // Keep both byte offsets and buffer length within rustybuzz's input bounds.
@@ -93,6 +96,7 @@ impl Key {
                 .map_err(|_| LayoutError::InvalidStyle)?,
             direction,
             size_emu: req.style.size_emu,
+            baseline: req.style.baseline,
         })
     }
 
@@ -149,12 +153,70 @@ impl Key {
             face.set_variation(Tag::from_bytes(&tag), f32::from_bits(bits))
                 .ok_or(LayoutError::InvalidFont)?;
         }
+        let metrics = self.metrics(&face)?;
         let output = rustybuzz::shape(&face, &self.features(&face), self.buffer()?);
-        self.clusters(output, face.units_per_em())
+        self.clusters(output, face.units_per_em(), metrics)
     }
 
-    fn clusters(&self, output: GlyphBuffer, units: i32) -> Result<Arc<[Shaped]>, LayoutError> {
-        let scale = |value| scale_metric(value, self.size_emu, units);
+    fn metrics(&self, face: &ttf_parser::Face<'_>) -> Result<Metrics, LayoutError> {
+        // Read OpenType OS/2 after applying the selected face's MVAR coordinates.
+        let script = match self.baseline {
+            Baseline::Normal => {
+                return Ok(Metrics {
+                    x_size: self.size_emu,
+                    y_size: self.size_emu,
+                    x_offset: 0,
+                    y_offset: 0,
+                });
+            }
+            Baseline::Super => face.superscript_metrics(),
+            Baseline::Sub => face.subscript_metrics(),
+        }
+        .ok_or(LayoutError::InvalidMetric)?;
+        let scale = |value: i16| {
+            scale_metric(
+                i32::from(value),
+                self.size_emu,
+                i32::from(face.units_per_em()),
+            )
+        };
+        // OS/2 recommends positive script sizes. A zero offset is a valid design choice.
+        let size = |value| {
+            let size = scale(value)?;
+            if !(1..=i64::from(i32::MAX)).contains(&size) {
+                return Err(LayoutError::InvalidMetric);
+            }
+            Ok(size)
+        };
+        let x = scale(script.x_offset)?;
+        let y = scale(script.y_offset)?;
+        let shift = if self.baseline == Baseline::Sub {
+            -y
+        } else {
+            y
+        };
+        // Upright vertical lines advance downwards, with their over side to the right.
+        let (x_offset, y_offset) = if self.direction == Direction::TopToBottom {
+            (shift, -x)
+        } else {
+            (x, shift)
+        };
+        Ok(Metrics {
+            x_size: size(script.x_size)?,
+            y_size: size(script.y_size)?,
+            x_offset,
+            y_offset,
+        })
+    }
+
+    fn clusters(
+        &self,
+        output: GlyphBuffer,
+        units: i32,
+        metrics: Metrics,
+    ) -> Result<Arc<[Shaped]>, LayoutError> {
+        let scale_x = |value| scale_metric(value, metrics.x_size, units);
+        let scale_y = |value| scale_metric(value, metrics.y_size, units);
         let infos = output.glyph_infos();
         let mut positions = output.glyph_positions().iter();
         let mut result = Vec::new();
@@ -166,10 +228,14 @@ impl Key {
                 let pos = positions.next().ok_or(LayoutError::InvalidFont)?;
                 let glyph = Glyph {
                     id: u16::try_from(info.glyph_id).map_err(|_| LayoutError::InvalidFont)?,
-                    x_advance: scale(pos.x_advance)?,
-                    y_advance: scale(pos.y_advance)?,
-                    x_offset: scale(pos.x_offset)?,
-                    y_offset: scale(pos.y_offset)?,
+                    x_advance: scale_x(pos.x_advance)?,
+                    y_advance: scale_y(pos.y_advance)?,
+                    x_offset: scale_x(pos.x_offset)?
+                        .checked_add(metrics.x_offset)
+                        .ok_or(LayoutError::InvalidMetric)?,
+                    y_offset: scale_y(pos.y_offset)?
+                        .checked_add(metrics.y_offset)
+                        .ok_or(LayoutError::InvalidMetric)?,
                 };
                 let delta = if self.direction == Direction::TopToBottom {
                     glyph.y_advance
@@ -185,6 +251,8 @@ impl Key {
                 bytes: start..self.text.len(),
                 glyphs,
                 advance: advance.checked_abs().ok_or(LayoutError::InvalidMetric)?,
+                size_emu: metrics.y_size,
+                x_size_emu: metrics.x_size,
             });
         }
         // Restore logical order without reversing the glyphs inside an RTL cluster.
@@ -208,6 +276,8 @@ impl Key {
                 bytes: 0..self.text.len(),
                 glyphs: Vec::new(),
                 advance: 0,
+                size_emu: metrics.y_size,
+                x_size_emu: metrics.x_size,
             });
         }
         Ok(result.into())
@@ -229,6 +299,13 @@ impl Key {
         }
         bytes
     }
+}
+
+struct Metrics {
+    x_size: i64,
+    y_size: i64,
+    x_offset: i64,
+    y_offset: i64,
 }
 
 // Round signed design coordinates symmetrically, with a wide intermediate for large EMU sizes.

@@ -31,12 +31,13 @@ pub use typeset::{Typeset, TypesetError};
 use std::collections::HashMap;
 use std::fs::File;
 
+pub use eoc_doc as doc;
 pub use eoc_io::{
     CheckProgress, CleanAction, CleanChange, Conformance, Conversion, ConversionDifference,
     ConversionEffect, ConversionSubject, DocumentApp, Encryption, Error as FileError,
-    ExternalGrant, ExternalKind, ExternalLink, ExternalNotice, FileFormat, Input, LoadBatch,
-    LoadProgress, MacroFreeCopy, OdfVersion, PartInfo, Probe, Progress, Repair, RepairedCopy,
-    SignatureImpact, chart, math, probe, probe_file, repair_copy,
+    ExternalGrant, ExternalKind, ExternalLink, ExternalNotice, FileFormat, ImportFormat, Input,
+    LoadBatch, LoadProgress, MacroFreeCopy, OdfVersion, PartInfo, Probe, Progress, Repair,
+    RepairedCopy, SignatureImpact, chart, math, probe, probe_file, repair_copy,
 };
 pub use eoc_model as model;
 pub use eoc_render as render;
@@ -55,6 +56,7 @@ struct OpenDocument<'a> {
     document: Document,
     source: Option<Source<'a>>,
     package: Option<eoc_io::Package>,
+    word_chart: Option<Box<eoc_io::chart::WordChart>>,
 }
 
 #[derive(Default)]
@@ -156,6 +158,7 @@ impl<'a> Session<'a> {
                 document,
                 source,
                 package,
+                word_chart: None,
             },
         );
         Ok(id)

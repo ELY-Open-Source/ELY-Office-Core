@@ -1,13 +1,24 @@
 pub(crate) mod diagnostics;
+mod equations;
 mod fonts;
+use properties::styles;
+mod controls;
+mod flow;
+mod theme;
+pub(crate) fn repeatable_numbering(node: Node<'_, '_>, w: &str) -> bool {
+    node.has_tag_name((w, "numPr")) && flow::repeatable(node, w)
+}
 pub(crate) mod order;
 mod picture;
 mod properties;
 mod runs;
+mod sections;
+
+pub(crate) use properties::write as write_properties;
 
 use std::ops::Range;
 
-use eoc_model::{Model, Object, ObjectId};
+use eoc_model::{Equation, Model, Object, ObjectId};
 use roxmltree::Node;
 
 use crate::opc::{Builder, Opc};
@@ -41,8 +52,16 @@ pub(crate) fn read(
     let fields = runs::fields(body, w);
     let mut images = std::collections::BTreeMap::new();
     let sheet = book.styles()?;
+    theme::read(book, model)?;
+    let default = styles::read(
+        sheet.as_ref().map(|d| d.root_element()),
+        w,
+        model,
+        remaining,
+    )?;
     let fonts = fonts::Styles::new(sheet.as_ref().map(|doc| doc.root_element()), w);
     let mut total: usize = 0;
+    let mut paragraphs = Vec::new();
     for p in blocks(body, w) {
         if !p.has_tag_name((w, "p")) {
             if range.contains(&total.saturating_sub(1)) {
@@ -52,29 +71,91 @@ pub(crate) fn read(
         }
         if range.contains(&total) {
             book.load_images(book.main, p)?;
-            let frames = picture::frames(p, book.class, &fields)?;
-            if !picture::standalone(p, &frames) {
+            let objects = inline(p, book.class, &fields, remaining)?;
+            if !standalone(p, &objects) {
                 let Paragraph { text, segments } = collect(p, w)?;
                 *remaining = remaining
                     .checked_sub(text.len() + size_of::<Object>())
                     .ok_or(Error::Limit)?;
                 let id = model.insert(Object::Paragraph(text))?;
+                paragraphs.push((total, id));
                 let format = properties::paragraph(p, w);
                 if format != Default::default() {
                     model.set_paragraph_format(id, format)?;
                 }
                 runs::record(model, id, &segments, remaining)?;
-                index.paragraph(book, model, p, id, &frames)?;
+                properties::record(model, id, p, &segments, w, default, remaining)?;
+                flow::read_breaks(&segments, w, model, id, remaining)?;
+                controls::read(p, &segments, w, id, model)?;
+                for ctl in &model.paragraph_properties(id)?.controls {
+                    *remaining = remaining
+                        .checked_sub(
+                            size_of::<eoc_model::ContentControl>()
+                                + ctl.tag.len()
+                                + ctl.alias.as_ref().map_or(0, String::len),
+                        )
+                        .ok_or(Error::Limit)?;
+                }
+                index.paragraph(book, model, p, id, &objects)?;
                 fonts.record(model, id, p, &segments, w)?;
             }
-            for frame in frames {
-                let id = model.insert(frame.read(book, &mut images, remaining)?)?;
-                index.picture(book, model, frame.node, id)?;
+            for item in objects {
+                match item {
+                    Inline::Picture(frame) => {
+                        let id = model.insert(frame.read(book, &mut images, remaining)?)?;
+                        index.picture(book, model, frame.node, id)?;
+                    }
+                    Inline::Equation(node, value) => {
+                        let id = model.insert(Object::Equation(value))?;
+                        index.equation(model, node, w, id)?;
+                    }
+                }
             }
         }
         total += 1;
     }
+    flow::read(book, body, w, &paragraphs, model)?;
+    sections::read(book, body, w, &paragraphs, model)?;
     Ok(total)
+}
+
+enum Inline<'a, 'i> {
+    Picture(picture::Frame<'a, 'i>),
+    Equation(Node<'a, 'i>, Equation),
+}
+
+impl<'a, 'i> Inline<'a, 'i> {
+    fn node(&self) -> Node<'a, 'i> {
+        match self {
+            Self::Picture(frame) => frame.node,
+            Self::Equation(node, _) => *node,
+        }
+    }
+}
+
+fn inline<'a, 'i>(
+    p: Node<'a, 'i>,
+    class: Conformance,
+    fields: &[Range<usize>],
+    remaining: &mut usize,
+) -> Result<Vec<Inline<'a, 'i>>> {
+    let mut items: Vec<_> = picture::frames(p, class, fields)?
+        .into_iter()
+        .map(Inline::Picture)
+        .collect();
+    equations::collect(p, class, fields, remaining, &mut items)?;
+    items.sort_unstable_by_key(|item| item.node().range().start);
+    Ok(items)
+}
+
+fn standalone(p: Node<'_, '_>, items: &[Inline<'_, '_>]) -> bool {
+    match items {
+        [Inline::Picture(frame)] => picture::standalone(p, std::slice::from_ref(frame)),
+        [Inline::Equation(node, _)] => {
+            p.attributes().len() == 0 && p.children().all(|n| n == *node || whitespace(n))
+        }
+        _ => false,
+    }
 }
 
 fn wrapper(node: Node<'_, '_>) -> bool {
@@ -86,7 +167,10 @@ fn wrapper(node: Node<'_, '_>) -> bool {
         )
 }
 
-fn blocks<'a, 'i>(body: Node<'a, 'i>, w: &'static str) -> impl Iterator<Item = Node<'a, 'i>> {
+pub(crate) fn blocks<'a, 'i>(
+    body: Node<'a, 'i>,
+    w: &'static str,
+) -> impl Iterator<Item = Node<'a, 'i>> {
     body.descendants().skip(1).filter(move |node| {
         if !node.is_element() || wrapper(*node) || !xml::selected(*node) {
             return false;
@@ -111,7 +195,44 @@ pub(crate) fn write(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Par
     Ok(())
 }
 
-fn body<'a, 'input>(root: Node<'a, 'input>, class: Conformance) -> Result<Node<'a, 'input>> {
+pub(crate) fn paragraph_ids(
+    book: &Opc<'_>,
+    out: &Parts,
+    after: &Model,
+) -> Result<Vec<(usize, ObjectId)>> {
+    let doc = xml::parse(out.text(book.main)?)?;
+    let body = body(doc.root_element(), book.class)?;
+    let fields = runs::fields(body, book.class.word());
+    let layout = picture::Layout::new(body, book.class, after, after, &fields)?;
+    let mut ids = Vec::new();
+    for (i, id) in layout.target.into_iter().enumerate() {
+        if matches!(after.object(id)?, Object::Paragraph(_)) {
+            ids.push((i, id));
+        }
+    }
+    Ok(ids)
+}
+
+pub(crate) fn write_structure(
+    book: &Opc<'_>,
+    before: &Model,
+    after: &Model,
+    out: &mut Parts,
+) -> Result<()> {
+    let initial = out.clone();
+    theme::write(book, before, after, out)?;
+    styles::write(book, before, after, out)?;
+    controls::write(book, before, after, out)?;
+    flow::write(book, before, after, out)?;
+    sections::write(book, before, after, out)?;
+    out.check_size()?;
+    crate::opc::check_word_structure(&initial, out)
+}
+
+pub(crate) fn body<'a, 'input>(
+    root: Node<'a, 'input>,
+    class: Conformance,
+) -> Result<Node<'a, 'input>> {
     let w = class.word();
     if !root.has_tag_name((w, "document"))
         || root
@@ -281,7 +402,12 @@ fn simple_content(node: Node<'_, '_>, w: &str) -> bool {
                 "tab" | "br" | "cr" | "softHyphen" | "noBreakHyphen"
             )
             && !node.has_children()
-            && node.attributes().len() == 0)
+            && node.attributes().all(|a| {
+                node.has_tag_name((w, "br"))
+                    && a.namespace() == Some(w)
+                    && a.name() == "type"
+                    && matches!(a.value(), "page" | "column" | "textWrapping")
+            }))
 }
 
 fn simple_run(node: Node<'_, '_>, w: &str) -> bool {
@@ -367,6 +493,20 @@ fn update(
     {
         return Err(Error::Unrepresentable);
     }
+    if old.is_empty()
+        && let Some(node) = xml::children(p).find(|c| c.has_tag_name((w, "sdt")))
+    {
+        let content = xml::children(node)
+            .find(|n| n.has_tag_name((w, "sdtContent")))
+            .ok_or(Error::Unrepresentable)?;
+        if !controls::editable(content, p, w)? {
+            return Err(Error::Unrepresentable);
+        }
+        if let Some(text) = content.descendants().find(|n| n.has_tag_name((w, "t"))) {
+            return set_text(text, w, new, edits);
+        }
+        return fill_empty(content, w, new, edits);
+    }
     if segments.is_empty() {
         return fill_empty(p, w, new, edits);
     }
@@ -408,7 +548,10 @@ fn update(
     let end = &segments[last];
     let run = xml::parent(start.node).ok_or(Error::InvalidXml)?;
     let parent = xml::parent(run).ok_or(Error::InvalidXml)?;
-    if parent != p && !(parent.has_tag_name((w, "hyperlink")) && xml::parent(parent) == Some(p)) {
+    if parent != p
+        && !controls::editable(parent, p, w)?
+        && !(parent.has_tag_name((w, "hyperlink")) && xml::parent(parent) == Some(p))
+    {
         return Err(Error::Unrepresentable);
     }
     if first != last {
@@ -443,6 +586,21 @@ fn repeatable(p: Node<'_, '_>, w: &str) -> bool {
         }
         if n.tag_name().namespace() != Some(w) {
             return false;
+        }
+        if let Some(parent) = n.parent_element() {
+            if parent.has_tag_name((w, "pPr")) && flow::repeatable(n, w) {
+                return true;
+            }
+            if matches!(parent.tag_name().name(), "tabs" | "numPr")
+                && parent
+                    .parent_element()
+                    .is_some_and(|pr| pr.has_tag_name((w, "pPr")))
+            {
+                return matches!(
+                    (parent.tag_name().name(), n.tag_name().name()),
+                    ("tabs", "tab") | ("numPr", "ilvl" | "numId")
+                );
+            }
         }
         match n.tag_name().name() {
             "t" | "br" | "cr" | "tab" | "noBreakHyphen" | "softHyphen" => simple_content(n, w),
@@ -497,7 +655,7 @@ fn encode(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Parts) -> Res
     let w = class.word();
     let mut edits = Edits::default();
     let structural = before.order() != after.order();
-    let mut format_changed = false;
+    let mut format_changed = std::collections::BTreeMap::new();
     let fields = runs::fields(body, w);
     let layout = picture::Layout::new(body, class, before, after, &fields)?;
     let mut pictures = picture::Writer::new(book, out, before, after, doc.root_element());
@@ -518,23 +676,24 @@ fn encode(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Parts) -> Res
         layout.updated(after),
         &mut edits,
         |origin, id| {
+            if let Object::Equation(value) = after.object(id)? {
+                return equations::standalone(body, class, &layout, before, origin, value);
+            }
             if matches!(after.object(id)?, Object::Drawing(_)) {
                 return pictures.standalone(&layout, origin, id);
             }
             let value = model_text(after, id)?;
-            let previous = match origin {
-                Some((source_id, _)) => before.paragraph_format(source_id)?,
-                None => Default::default(),
-            };
-            format_changed |=
-                previous != after.paragraph_format(id)? || !after.text_formats(id)?.is_empty();
+            let change = properties::difference(before, origin.map(|(id, _)| id), after, id)?;
+            if change.any() {
+                format_changed.insert(id, change);
+            }
             let Some((source_id, node)) = origin else {
                 return new_paragraph(&prefix(body, w)?, value);
             };
             let original = model_text(before, source_id)?;
             let ranges = after.text_edits(id);
             let mut local = Edits::default();
-            pictures.paragraph(&layout, source_id, &mut local)?;
+            pictures.paragraph(&layout, source_id, node, &mut local)?;
             if original == value && ranges.is_none_or(|runs| runs.iter().all(|(a, b)| a == b)) {
                 return local.apply_node(node);
             }
@@ -550,8 +709,8 @@ fn encode(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Parts) -> Res
         },
     )?;
     let text = edits.apply(source)?;
-    if format_changed {
-        properties::write(&text, class, after, &layout.target)
+    if !format_changed.is_empty() {
+        properties::write_changed(&text, class, after, &layout.target, Some(&format_changed))
     } else {
         Ok(text)
     }

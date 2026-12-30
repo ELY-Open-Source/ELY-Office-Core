@@ -219,6 +219,7 @@ pub(crate) fn glyph_line(
             continue;
         }
         let face = face(fonts, &cluster)?;
+        let horizontal = cluster.x_size_emu as f64 / f64::from(face.units_per_em());
         let factor = cluster.size_emu as f64 / f64::from(face.units_per_em());
         let mut pen_x = cluster.start as f64;
         let mut pen_y = 0.;
@@ -238,10 +239,10 @@ pub(crate) fn glyph_line(
                 .checked_sub(path_bytes(&path))
                 .ok_or(RenderError::ResourceLimit)?;
             let b = path.bounds();
-            left = left.min((x + f64::from(b.left()) * factor).floor() as i64);
+            left = left.min((x + f64::from(b.left()) * horizontal).floor() as i64);
             node.width = node
                 .width
-                .max((x + f64::from(b.right()) * factor).ceil() as i64);
+                .max((x + f64::from(b.right()) * horizontal).ceil() as i64);
             node.ascent = node
                 .ascent
                 .max((f64::from(b.bottom()) * factor - y).ceil() as i64);
@@ -252,7 +253,7 @@ pub(crate) fn glyph_line(
                 path,
                 x,
                 y,
-                sx: factor,
+                sx: horizontal,
                 sy: -factor,
             });
         }

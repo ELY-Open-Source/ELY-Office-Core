@@ -22,6 +22,7 @@ mod tiles;
 mod windows;
 #[path = "../../src/wire.rs"]
 mod wire;
+mod word;
 
 use std::collections::BTreeSet;
 use std::io::{self, Write};
@@ -89,6 +90,7 @@ const RUNS: &[(&str, Replay)] = &[
     ("sdk.picture_crop", |_, case| access::picture_crop(case)),
     ("sdk.font_pick", |_, case| fonts::font_pick(case)),
     ("sdk.vertical_hit", |_, case| fonts::vertical_hit(case)),
+    ("sdk.word_report", |_, case| word::report(case)),
     ("sdk.selection", |_, _| sdk::selection()),
     ("sdk.style_history", |_, case| sdk::style_history(case)),
     ("sdk.clipboard", |_, case| sdk::clipboard(case)),

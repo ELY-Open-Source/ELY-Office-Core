@@ -149,12 +149,36 @@ fn identical_text_and_insertions_at_style_boundaries_follow_actual_selection() -
 }
 
 #[test]
+fn replacing_an_explicit_page_break_removes_it_and_undo_restores_it() -> Result<()> {
+    let body = r#"<w:p><w:r><w:t>a</w:t></w:r><w:r><w:br w:type="page"/></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>b</w:t></w:r></w:p>"#;
+    let (package, doc) = open(Strict, body)?;
+    let start = doc.snapshot()?;
+    let id = start.model().order()[0];
+    assert_eq!(
+        start.model().paragraph_properties(id)?.breaks,
+        [(1, eoc_model::Break::Page)]
+    );
+    let edited = doc.edit(start.version(), |tx| {
+        tx.replace_utf8(EditTarget::Object(id), &[(0..3, "x")])
+    })?;
+    let (_, reopened) = Package::open(&package.encode(&edited)?)?;
+    let value = reopened.snapshot()?;
+    let key = value.model().order()[0];
+    assert_eq!(model_text(value.model(), key)?, "x");
+    assert!(value.model().paragraph_properties(key)?.breaks.is_empty());
+    let restored = doc.undo(edited.version())?;
+    let (copy, _) = Package::open(&package.encode(&restored)?)?;
+    assert_eq!(copy.part(MAIN)?, document(Strict, body).as_bytes());
+    Ok(())
+}
+
+#[test]
 fn cross_run_edits_cannot_discard_anchors_revision_metadata_or_special_breaks() -> Result<()> {
     for gap in [
         r#"<w:bookmarkStart w:name="X" w:id="1"/>"#,
         r#"<x:ref x:id="1"/>"#,
         "<w:r><w:instrText>FIELD</w:instrText></w:r>",
-        r#"<w:r><w:br w:type="page"/></w:r>"#,
+        r#"<w:r><w:br w:type="page" x:id="1"/></w:r>"#,
         "<w:r><w:rPr><w:rPrChange/></w:rPr></w:r>",
     ] {
         let body = format!(

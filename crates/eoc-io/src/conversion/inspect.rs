@@ -24,6 +24,14 @@ pub(super) fn check(package: &Package, changes: &mut Vec<ConversionDifference>) 
     let format = match package.input {
         Input::Document(format) | Input::Template(format) => format,
         Input::MacroEnabled(_) => return Err(Error::ReadOnly),
+        Input::Import(_) => {
+            let import = package.imported.as_ref().ok_or(Error::InvalidPackage)?;
+            changes
+                .try_reserve(import.differences.len())
+                .map_err(|_| Error::Limit)?;
+            changes.extend_from_slice(&import.differences);
+            return Ok(());
+        }
     };
     let parts = &package.parts;
     let app = format.app();

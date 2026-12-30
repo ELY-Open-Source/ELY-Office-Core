@@ -1,0 +1,307 @@
+//! ECMA-376-1 §17.9. The abstract levels are shared, counters belong to a numbering instance.
+mod write;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use eoc_model::{ListLevel, ListSuffix, Marker, NumberFormat, Numbering, ParagraphFlow};
+use roxmltree::Node;
+
+use super::paragraph::indentation;
+use crate::word::sections::{on, one};
+use crate::{Error, MAX_EXPANDED_BYTES, Result, xml};
+
+pub(super) use write::Writer;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Key {
+    pub id: u32,
+    pub level: u8,
+}
+
+fn integer(value: &str) -> Result<u32> {
+    value
+        .trim_ascii()
+        .parse()
+        .map_err(|_| Error::InvalidPackage)
+}
+
+fn id(node: Node<'_, '_>, w: &str, key: &str) -> Result<u32> {
+    integer(node.attribute((w, key)).ok_or(Error::InvalidPackage)?)
+}
+
+fn value<'a>(node: Node<'a, '_>, w: &str, key: &str) -> Result<Option<&'a str>> {
+    one(node, w, key)?
+        .map(|n| n.attribute((w, "val")).ok_or(Error::InvalidPackage))
+        .transpose()
+}
+
+fn number(node: Node<'_, '_>, w: &str, key: &str) -> Result<Option<u32>> {
+    value(node, w, key)?.map(integer).transpose()
+}
+
+fn index(level: u32) -> Result<u8> {
+    if level > 8 {
+        return Err(Error::InvalidPackage);
+    }
+    Ok(level as u8)
+}
+
+pub(super) fn key(node: Node<'_, '_>, w: &str) -> Result<Option<Key>> {
+    let Some(id) = number(node, w, "numId")?.filter(|&id| id != 0) else {
+        return Ok(None);
+    };
+    let level = index(number(node, w, "ilvl")?.unwrap_or_default())?;
+    Ok(Some(Key { id, level }))
+}
+
+fn level(node: Node<'_, '_>, w: &str, position: u8) -> Result<ListLevel> {
+    if one(node, w, "lvlPicBulletId")?.is_some()
+        || one(node, w, "isLgl")?
+            .map(|n| on(n.attribute((w, "val")), true))
+            .transpose()?
+            == Some(true)
+        || one(node, w, "numFmt")?.is_some_and(|n| n.has_attribute((w, "format")))
+    {
+        return Err(Error::Unsupported);
+    }
+    let marker = match value(node, w, "numFmt")?.unwrap_or("decimal") {
+        "decimal" => Marker::Number(NumberFormat::Decimal),
+        "upperRoman" => Marker::Number(NumberFormat::UpperRoman),
+        "lowerRoman" => Marker::Number(NumberFormat::LowerRoman),
+        "upperLetter" => Marker::Number(NumberFormat::UpperLetter),
+        "lowerLetter" => Marker::Number(NumberFormat::LowerLetter),
+        "bullet" => Marker::Bullet,
+        _ => return Err(Error::Unsupported),
+    };
+    let pattern = if let Some(text) = one(node, w, "lvlText")? {
+        let pattern = text.attribute((w, "val")).unwrap_or_default();
+        if pattern.is_empty() && on(text.attribute((w, "null")), false)? {
+            return Err(Error::Unsupported);
+        }
+        pattern.to_owned()
+    } else {
+        String::new()
+    };
+    let suffix = match value(node, w, "suff")?.unwrap_or("tab") {
+        "tab" => ListSuffix::Tab,
+        "space" => ListSuffix::Space,
+        "nothing" => ListSuffix::Nothing,
+        _ => return Err(Error::InvalidPackage),
+    };
+    let mut flow = ParagraphFlow::default();
+    if let Some(pr) = one(node, w, "pPr")?
+        && let Some(ind) = one(pr, w, "ind")?
+    {
+        indentation(ind, w, &mut flow)?;
+    }
+    let restart_after = number(node, w, "lvlRestart")?
+        .filter(|&n| n <= u32::from(position))
+        .map(|n| n as u8);
+    Ok(ListLevel {
+        marker,
+        pattern,
+        start: number(node, w, "start")?.unwrap_or_default(),
+        restart_after,
+        suffix,
+        indent: flow.start.unwrap_or_default(),
+        first_line: flow.first_line.unwrap_or_default(),
+    })
+}
+
+type Levels = Arc<[ListLevel]>;
+
+struct Instance<'a, 'i> {
+    node: Node<'a, 'i>,
+    base: u32,
+}
+
+struct Resolved {
+    instance: String,
+    levels: Levels,
+    starts: [Option<u32>; 9],
+    replaced: bool,
+}
+
+pub(super) struct Catalog<'a, 'i> {
+    root: Option<Node<'a, 'i>>,
+    w: &'static str,
+    templates: BTreeMap<u32, Node<'a, 'i>>,
+    instances: BTreeMap<u32, Instance<'a, 'i>>,
+    primary: BTreeMap<u32, Option<u32>>,
+    cache: BTreeMap<u32, Result<Resolved>>,
+    levels: BTreeMap<u32, Result<Levels>>,
+    seen: BTreeSet<Key>,
+    remaining: usize,
+}
+
+fn charge(budget: &mut usize, bytes: usize) -> Result<()> {
+    *budget = budget.checked_sub(bytes).ok_or(Error::Limit)?;
+    Ok(())
+}
+
+impl<'a, 'i> Catalog<'a, 'i> {
+    pub fn new(root: Option<Node<'a, 'i>>, w: &'static str) -> Result<Self> {
+        let mut result = Self {
+            root,
+            w,
+            templates: BTreeMap::new(),
+            instances: BTreeMap::new(),
+            primary: BTreeMap::new(),
+            cache: BTreeMap::new(),
+            levels: BTreeMap::new(),
+            seen: BTreeSet::new(),
+            remaining: MAX_EXPANDED_BYTES,
+        };
+        let Some(root) = root else { return Ok(result) };
+        if !root.has_tag_name((w, "numbering")) {
+            return Err(Error::InvalidPackage);
+        }
+        for node in xml::children(root) {
+            if node.has_tag_name((w, "abstractNum")) {
+                let index = id(node, w, "abstractNumId")?;
+                if result.templates.insert(index, node).is_some() {
+                    return Err(Error::InvalidPackage);
+                }
+            } else if node.has_tag_name((w, "num")) {
+                let index = id(node, w, "numId")?;
+                let base = number(node, w, "abstractNumId")?.ok_or(Error::InvalidPackage)?;
+                if result
+                    .instances
+                    .insert(index, Instance { node, base })
+                    .is_some()
+                {
+                    return Err(Error::InvalidPackage);
+                }
+                if !xml::children(node).any(|n| n.has_tag_name((w, "lvlOverride"))) {
+                    result
+                        .primary
+                        .entry(base)
+                        .and_modify(|entry| *entry = None)
+                        .or_insert(Some(index));
+                }
+            }
+        }
+        Ok(result)
+    }
+
+    fn template(node: Node<'_, '_>, w: &str) -> Result<Levels> {
+        if one(node, w, "numStyleLink")?.is_some() {
+            return Err(Error::Unsupported);
+        }
+        let mut levels = BTreeMap::new();
+        for item in xml::children(node).filter(|n| n.has_tag_name((w, "lvl"))) {
+            let i = index(id(item, w, "ilvl")?)?;
+            if levels.insert(i, level(item, w, i)?).is_some() {
+                return Err(Error::InvalidPackage);
+            }
+        }
+        if levels.keys().enumerate().any(|(i, &n)| usize::from(n) != i) {
+            return Err(Error::Unsupported);
+        }
+        Ok(levels.into_values().collect::<Vec<_>>().into())
+    }
+
+    fn resolve(&mut self, id_value: u32) -> Result<Resolved> {
+        let w = self.w;
+        let instance = self.instances.get(&id_value).ok_or(Error::InvalidPackage)?;
+        let template = *self
+            .templates
+            .get(&instance.base)
+            .ok_or(Error::InvalidPackage)?;
+        let mut levels = self
+            .levels
+            .entry(instance.base)
+            .or_insert_with(|| Self::template(template, w))
+            .clone()?;
+        let mut starts = [None; 9];
+        let mut custom = BTreeMap::new();
+        let mut overridden = [false; 9];
+        for item in xml::children(instance.node).filter(|n| n.has_tag_name((w, "lvlOverride"))) {
+            let i = index(id(item, w, "ilvl")?)?;
+            let slot = usize::from(i);
+            if std::mem::replace(&mut overridden[slot], true) {
+                return Err(Error::InvalidPackage);
+            }
+            starts[slot] = number(item, w, "startOverride")?;
+            if let Some(replacement) = one(item, w, "lvl")? {
+                custom.insert(slot, level(replacement, w, i)?);
+            }
+        }
+        let replaced = !custom.is_empty();
+        if replaced {
+            for item in levels.iter() {
+                charge(
+                    &mut self.remaining,
+                    size_of::<ListLevel>() + item.pattern.len(),
+                )?;
+            }
+            let mut all = levels.to_vec();
+            for (i, replacement) in custom {
+                if i > all.len() {
+                    return Err(Error::Unsupported);
+                }
+                if i == all.len() {
+                    all.push(replacement);
+                } else {
+                    all[i] = replacement;
+                }
+            }
+            levels = all.into();
+        }
+        let name = value(template, w, "name")?.filter(|s| !s.trim().is_empty());
+        let alias = match self.primary.get(&instance.base) {
+            Some(None) => None,
+            _ if replaced => None,
+            _ => name,
+        };
+        let label = if let Some(name) = alias {
+            charge(&mut self.remaining, name.len())?;
+            name.to_owned()
+        } else {
+            id_value.to_string()
+        };
+        Ok(Resolved {
+            instance: label,
+            levels,
+            starts,
+            replaced,
+        })
+    }
+
+    pub fn note(&mut self, key: Key) {
+        self.seen.insert(key);
+    }
+
+    pub fn bind(&mut self, key: Key) -> Result<Numbering> {
+        if !self.cache.contains_key(&key.id) {
+            let entry = self.resolve(key.id);
+            self.cache.insert(key.id, entry);
+        }
+        let source = self
+            .cache
+            .get(&key.id)
+            .ok_or(Error::InvalidPackage)?
+            .as_ref()
+            .map_err(|e| *e)?;
+        let level = usize::from(key.level);
+        if level >= source.levels.len() {
+            return Err(Error::InvalidPackage);
+        }
+        let restart = if self.seen.insert(key) {
+            source.starts[level]
+        } else {
+            None
+        };
+        charge(
+            &mut self.remaining,
+            source.instance.len() + size_of::<Numbering>(),
+        )?;
+        Ok(Numbering {
+            instance: source.instance.clone(),
+            levels: Arc::clone(&source.levels),
+            level: key.level,
+            restart,
+        })
+    }
+}

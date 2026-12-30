@@ -35,6 +35,8 @@ impl Format {
             .font_size_hundredths_pt
             .or(self.font_size_hundredths_pt);
         self.color_rgb = changes.color_rgb.or(self.color_rgb);
+        self.script = changes.script.or(self.script);
+        self.highlight_rgb = changes.highlight_rgb.or(self.highlight_rgb);
     }
 }
 
@@ -104,6 +106,72 @@ pub(super) fn rebase(
 }
 
 impl Model {
+    pub(super) fn styled_formats(
+        &self,
+        id: ObjectId,
+    ) -> Result<std::borrow::Cow<'_, [TextFormat]>, ModelError> {
+        let entry = self.entry(id)?;
+        let direct = self.text_formats(id)?;
+        let Some(spans) = entry
+            .properties
+            .as_ref()
+            .map(|p| &p.characters)
+            .filter(|s| !s.is_empty())
+        else {
+            return Ok(std::borrow::Cow::Borrowed(direct));
+        };
+        let mut result = Vec::new();
+        let mut overrides = direct.iter().peekable();
+        let mut cursor = 0;
+        for span in spans {
+            let style = self.resolve_style(span.style)?;
+            while let Some(run) = overrides.next_if(|run| run.bytes.end <= span.bytes.start) {
+                append(
+                    &mut result,
+                    cursor.max(run.bytes.start)..run.bytes.end,
+                    &run.format,
+                );
+            }
+            if let Some(run) = overrides
+                .peek()
+                .filter(|run| run.bytes.start < span.bytes.start)
+            {
+                append(
+                    &mut result,
+                    cursor.max(run.bytes.start)..span.bytes.start,
+                    &run.format,
+                );
+            }
+            cursor = span.bytes.start;
+            while let Some(run) = overrides
+                .peek()
+                .copied()
+                .filter(|run| run.bytes.start < span.bytes.end)
+            {
+                append(&mut result, cursor..run.bytes.start, &style);
+                let mut combined = style.clone();
+                combined.overlay(&run.format);
+                let end = run.bytes.end.min(span.bytes.end);
+                append(&mut result, cursor.max(run.bytes.start)..end, &combined);
+                cursor = end;
+                if end == span.bytes.end {
+                    break;
+                }
+                overrides.next();
+            }
+            append(&mut result, cursor..span.bytes.end, &style);
+            cursor = span.bytes.end;
+        }
+        for run in overrides {
+            append(
+                &mut result,
+                cursor.max(run.bytes.start)..run.bytes.end,
+                &run.format,
+            );
+        }
+        Ok(std::borrow::Cow::Owned(result))
+    }
+
     pub fn paragraph_format(&self, id: ObjectId) -> Result<ParagraphFormat, ModelError> {
         let entry = self.entry(id)?;
         if !matches!(entry.object.as_ref(), Object::Paragraph(_)) {
@@ -130,6 +198,45 @@ impl Model {
         Ok(self.entry(id)?.formats.as_deref().unwrap_or_default())
     }
 
+    /// Load ordered source runs, including format boundaries inside a grapheme cluster.
+    pub fn record_text_formats(
+        &mut self,
+        id: ObjectId,
+        formats: &[TextFormat],
+    ) -> Result<(), ModelError> {
+        let Object::Paragraph(text) = self.object(id)? else {
+            return Err(ModelError::InvalidLocation);
+        };
+        if !self.text_formats(id)?.is_empty() {
+            return Err(ModelError::InvalidLocation);
+        }
+        let mut result = Vec::new();
+        result
+            .try_reserve_exact(formats.len())
+            .map_err(|_| ModelError::ResourceLimit)?;
+        let mut end = 0;
+        for run in formats {
+            if run.bytes.start < end
+                || run.bytes.is_empty()
+                || text.get(run.bytes.clone()).is_none()
+                || run
+                    .format
+                    .font_family
+                    .as_ref()
+                    .is_some_and(|name| name.trim().is_empty())
+            {
+                return Err(ModelError::InvalidLocation);
+            }
+            end = run.bytes.end;
+            append(&mut result, run.bytes.clone(), &run.format);
+        }
+        self.objects
+            .get_mut(&id)
+            .ok_or(ModelError::MissingObject(id))?
+            .formats = (!result.is_empty()).then(|| result.into());
+        Ok(())
+    }
+
     /// Set the supplied fields, or clear all direct overrides with an empty format.
     pub fn set_text_format(
         &mut self,
@@ -151,6 +258,9 @@ impl Model {
             if !boundaries.any(|x| x == bytes.start) || !boundaries.any(|x| x == bytes.end) {
                 return Err(ModelError::InvalidLocation);
             }
+        }
+        if matches!(self.object(id)?, Object::Paragraph(_)) {
+            self.paragraph_properties(id)?.check_content(id, &bytes)?;
         }
         let result = update(self.text_formats(id)?, bytes, format);
         self.objects

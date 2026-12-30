@@ -164,7 +164,7 @@ fn validate(
     app: DocumentApp,
     changes: Option<&Changes>,
 ) -> Result<()> {
-    let added = changes.map_or(0, |c| c.media.len());
+    let added = changes.map_or(0, |c| c.media.len() + c.formulas.len());
     if after.entries().len() != before.entries().len() + added
         || before.names().any(|name| {
             !after.contains(name)
@@ -182,6 +182,17 @@ fn validate(
         return Err(Error::Unrepresentable);
     }
     if let Some(changes) = changes {
+        for (name, formula) in &changes.formulas {
+            if app != DocumentApp::Doc
+                || before.contains(name)
+                || !name.starts_with("Object")
+                || !name.ends_with("/content.xml")
+                || after.text(name)? != formula
+            {
+                return Err(Error::Unrepresentable);
+            }
+            crate::math::read_mathml(formula)?;
+        }
         for (name, media) in &changes.media {
             if before.contains(name)
                 || !name.starts_with("Pictures/")

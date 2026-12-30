@@ -148,7 +148,8 @@ impl Reader<'_> {
         let object = model.object(id)?;
         let role = match object {
             Object::Paragraph(_) => model
-                .paragraph_format(id)?
+                .resolved_paragraph(id)?
+                .0
                 .heading_level
                 .map_or(Role::Paragraph, Role::Heading),
             Object::Drawing(d) => match d.shape {

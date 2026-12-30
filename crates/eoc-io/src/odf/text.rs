@@ -162,7 +162,7 @@ pub(super) fn broken_link(node: Node<'_, '_>, targets: &BTreeSet<&str>) -> bool 
 
 pub(super) const FO: &str = "urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0";
 
-fn script(c: char) -> Option<usize> {
+pub(super) fn script(c: char) -> Option<usize> {
     match c as u32 {
         0x21..=0x9f
         | 0xa1..=0x4ff
@@ -213,13 +213,21 @@ pub(super) fn family(raw: &str) -> Option<&str> {
 
 pub(super) struct Fonts<'a, 'i> {
     styles: BTreeMap<(&'a str, &'a str), Node<'a, 'i>>,
+    common: BTreeMap<(&'a str, &'a str), Node<'a, 'i>>,
     faces: BTreeMap<&'a str, &'a str>,
 }
+
+const FAMILIES: [(&str, (&str, &str)); 3] = [
+    ("font-name", (FO, "font-family")),
+    ("font-name-asian", (STYLE, "font-family-asian")),
+    ("font-name-complex", (STYLE, "font-family-complex")),
+];
 
 impl<'a, 'i> Fonts<'a, 'i> {
     pub(super) fn new(root: Node<'a, 'i>, styles: Option<Node<'a, 'i>>) -> Self {
         let mut index = Self {
             styles: BTreeMap::new(),
+            common: BTreeMap::new(),
             faces: BTreeMap::new(),
         };
         for doc in styles.into_iter().chain([root]) {
@@ -248,6 +256,9 @@ impl<'a, 'i> Fonts<'a, 'i> {
                             && let Some(name) = style.attribute((STYLE, "name"))
                         {
                             index.styles.insert((kind, name), style);
+                            if container.has_tag_name((OFFICE, "styles")) {
+                                index.common.insert((kind, name), style);
+                            }
                         }
                     }
                 }
@@ -256,9 +267,44 @@ impl<'a, 'i> Fonts<'a, 'i> {
         index
     }
 
-    fn lookup(&self, node: Node<'_, '_>) -> Result<[Option<&'a str>; 3]> {
+    pub(super) fn face(&self, name: &str) -> Option<&'a str> {
+        self.faces.get(name).copied()
+    }
+
+    pub(super) fn uniform(&self, props: Node<'a, '_>) -> Option<&'a str> {
+        let mut result = None;
+        for (i, (key, raw)) in FAMILIES.into_iter().enumerate() {
+            let declared = if let Some(face) = props.attribute((STYLE, key)) {
+                self.face(face)?
+            } else if let Some(value) = props.attribute(raw) {
+                family(value)?
+            } else if i == 0 {
+                return None;
+            } else {
+                continue;
+            };
+            if declared.trim().is_empty() || result.is_some_and(|name| name != declared) {
+                return None;
+            }
+            result = Some(declared);
+        }
+        result
+    }
+
+    pub(super) fn by_script(&self, node: Node<'_, '_>) -> Result<[Option<&'a str>; 3]> {
+        Ok(self
+            .lookup(node, false)?
+            .map(|item| item.map(|(name, _)| name)))
+    }
+
+    fn lookup(
+        &self,
+        node: Node<'_, '_>,
+        word_source: bool,
+    ) -> Result<[Option<(&'a str, bool)>; 3]> {
         let mut names = [None; 3];
         let mut specified = [false; 3];
+        let mut overridden = [false; 3];
         for element in node.ancestors() {
             let tag = element.tag_name();
             let (namespace, kind) = match (tag.namespace(), tag.name()) {
@@ -280,29 +326,41 @@ impl<'a, 'i> Fonts<'a, 'i> {
                     .children()
                     .find(|n| n.has_tag_name((STYLE, "text-properties")))
                 {
-                    for (i, (name, raw)) in [
-                        ("font-name", (FO, "font-family")),
-                        ("font-name-asian", (STYLE, "font-family-asian")),
-                        ("font-name-complex", (STYLE, "font-family-complex")),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
+                    let mixed = self.uniform(props).is_none();
+                    let automatic = current
+                        .parent_element()
+                        .is_some_and(|p| p.has_tag_name((OFFICE, "automatic-styles")));
+                    for (i, (name, raw)) in FAMILIES.into_iter().enumerate() {
                         if specified[i] {
                             continue;
                         }
-                        if let Some(face) = props.attribute((STYLE, name)) {
-                            specified[i] = true;
-                            names[i] = self.faces.get(face).copied();
+                        let declared = if let Some(face) = props.attribute((STYLE, name)) {
+                            self.face(face)
                         } else if let Some(value) = props.attribute(raw) {
-                            specified[i] = true;
-                            names[i] = family(value);
+                            family(value)
+                        } else {
+                            continue;
+                        };
+                        // Preserve script-specific faces below a removable direct override.
+                        if word_source && automatic && !mixed && !element.has_tag_name((TEXT, "a"))
+                        {
+                            overridden[i] = true;
+                            continue;
+                        }
+                        specified[i] = true;
+                        let specific = mixed && (automatic || i != 0);
+                        if !overridden[i] || specific {
+                            names[i] = declared.map(|family| (family, specific));
                         }
                     }
                 }
                 style = current
                     .attribute((STYLE, "parent-style-name"))
-                    .and_then(|name| self.styles.get(&(kind, name)));
+                    .and_then(|name| {
+                        self.common
+                            .get(&(kind, name))
+                            .or_else(|| self.styles.get(&(kind, name)))
+                    });
             }
             if kind == "table-cell" || specified.into_iter().all(|v| v) {
                 break;
@@ -318,40 +376,57 @@ impl<'a, 'i> Fonts<'a, 'i> {
         text: &str,
         ranges: &mut FontRanges<'a>,
     ) -> Result<()> {
-        let names = self.lookup(parent)?;
-        if names.iter().all(Option::is_none) {
-            return Ok(());
-        }
-        for (offset, c) in text.char_indices() {
-            let Some(name) = script(c).and_then(|i| names[i]) else {
-                continue;
-            };
-            let at = start + offset;
-            if let Some((last, previous)) = ranges.last_mut()
-                && *previous == name
-                && last.end == at
-            {
-                last.end += c.len_utf8();
-            } else {
-                if ranges.len() >= MAX_EXPANDED_BYTES / size_of::<(Range<usize>, &str)>() {
-                    return Err(Error::Limit);
-                }
-                ranges.try_reserve(1).map_err(|_| Error::Limit)?;
-                ranges.push((at..at + c.len_utf8(), name));
-            }
-        }
-        Ok(())
+        let names = self.by_script(parent)?;
+        collect_ranges(names, start, text, ranges)
     }
 }
 
+fn collect_ranges<T: Copy + Eq>(
+    names: [Option<T>; 3],
+    start: usize,
+    text: &str,
+    ranges: &mut Vec<(Range<usize>, T)>,
+) -> Result<()> {
+    if names.iter().all(Option::is_none) {
+        return Ok(());
+    }
+    for (offset, c) in text.char_indices() {
+        let Some(name) = script(c).and_then(|i| names[i]) else {
+            continue;
+        };
+        let at = start + offset;
+        if let Some((last, previous)) = ranges.last_mut()
+            && *previous == name
+            && last.end == at
+        {
+            last.end += c.len_utf8();
+        } else {
+            if ranges.len() >= MAX_EXPANDED_BYTES / size_of::<(Range<usize>, T)>() {
+                return Err(Error::Limit);
+            }
+            ranges.try_reserve(1).map_err(|_| Error::Limit)?;
+            ranges.push((at..at + c.len_utf8(), name));
+        }
+    }
+    Ok(())
+}
+
 pub(super) type FontRanges<'a> = Vec<(Range<usize>, &'a str)>;
+pub(super) type WordFontRanges<'a> = Vec<(Range<usize>, (&'a str, bool))>;
 
 pub(super) fn read_with_ranges<'a>(
     p: Node<'_, '_>,
     limit: usize,
     fonts: &Fonts<'a, '_>,
 ) -> Result<(String, FontRanges<'a>)> {
-    read_with_nodes(p, limit, fonts, |_| Ok(()))
+    let mut ranges = FontRanges::new();
+    let text = decode(p, limit, |node, start, text, _| {
+        if node.is_text() && !text.is_empty() {
+            fonts.collect(node, start, text, &mut ranges)?;
+        }
+        Ok(())
+    })?;
+    Ok((text, ranges))
 }
 
 pub(super) fn read_with_nodes<'a>(
@@ -359,12 +434,11 @@ pub(super) fn read_with_nodes<'a>(
     limit: usize,
     fonts: &Fonts<'a, '_>,
     mut record: impl FnMut(Range<usize>) -> Result<()>,
-) -> Result<(String, FontRanges<'a>)> {
-    let mut ranges = FontRanges::new();
+) -> Result<(String, WordFontRanges<'a>)> {
+    let mut ranges = WordFontRanges::new();
     let text = decode(p, limit, |node, start, text, bytes| {
         if node.is_text() && !text.is_empty() {
-            let parent = node.parent_element().ok_or(Error::InvalidXml)?;
-            fonts.collect(parent, start, text, &mut ranges)?;
+            collect_ranges(fonts.lookup(node, true)?, start, text, &mut ranges)?;
         }
         record(bytes)
     })?;

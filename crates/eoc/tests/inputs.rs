@@ -12,6 +12,8 @@ mod external;
 mod find;
 #[path = "inputs/font_layout.rs"]
 mod font_layout;
+#[path = "inputs/legacy.rs"]
+mod legacy;
 #[path = "inputs/link_object.rs"]
 mod link_object;
 #[path = "inputs/link_odf.rs"]
@@ -793,7 +795,17 @@ fn refuse_cross_document_encodes_and_unsupported_content_without_mutation() -> R
             tx.insert(Object::Equation(eoc_model::Equation::Atom("1".into())))?;
             Ok(())
         })?;
-        assert_eq!(package.encode(&with_equation), Err(Error::Unrepresentable));
+        if matches!(format, Docx(_) | Odt(_)) {
+            let (_, reopened) = Package::open(&package.encode(&with_equation)?)?;
+            let snap = reopened.snapshot()?;
+            assert_eq!(
+                snap.model()
+                    .object(*snap.model().order().last().ok_or(Error::Unrepresentable)?)?,
+                &Object::Equation(eoc_model::Equation::Atom("1".into()))
+            );
+        } else {
+            assert_eq!(package.encode(&with_equation), Err(Error::Unrepresentable));
+        }
         assert_eq!(doc.snapshot()?.version(), with_equation.version());
         assert!(doc.is_modified()?);
         assert_eq!(doc.saved_revision()?, 0);

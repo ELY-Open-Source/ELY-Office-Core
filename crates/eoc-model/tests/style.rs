@@ -20,6 +20,7 @@ fn nearest_declared_property_wins_including_explicit_false() -> Result<(), Model
             font_family: Some("Calibri".into()),
             font_size_hundredths_pt: NonZeroU32::new(1050),
             color_rgb: Some([23, 45, 78]),
+            ..Default::default()
         },
     })?;
     let middle = model.insert_style(Style {
@@ -45,6 +46,7 @@ fn nearest_declared_property_wins_including_explicit_false() -> Result<(), Model
         font_family: Some("Cambria".into()),
         font_size_hundredths_pt: NonZeroU32::new(1050),
         color_rgb: Some([0, 0, 0]),
+        ..Default::default()
     };
     assert_eq!(model.resolve_style(leaf)?, expected);
     let mut changed = model.style(root)?.clone();

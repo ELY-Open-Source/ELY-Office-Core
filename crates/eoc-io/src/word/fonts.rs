@@ -18,15 +18,30 @@ fn declared(faces: &WordFonts) -> bool {
         || faces.complex.is_some()
 }
 
-fn apply_properties(faces: &mut WordFonts, properties: Node<'_, '_>, w: &str) {
+enum Layer {
+    Defaults,
+    Named,
+    Direct,
+}
+
+fn apply_properties(faces: &mut WordFonts, properties: Node<'_, '_>, w: &str, layer: Layer) {
     if let Some(fonts) = child(properties, w, "rFonts") {
+        let managed =
+            !matches!(layer, Layer::Defaults) && super::properties::common_font(fonts, w).is_some();
+        if managed && matches!(layer, Layer::Named) {
+            faces.inherit_missing = true;
+        }
         for (field, name, theme) in [
             (&mut faces.ascii, "ascii", "asciiTheme"),
             (&mut faces.ansi, "hAnsi", "hAnsiTheme"),
             (&mut faces.asian, "eastAsia", "eastAsiaTheme"),
             (&mut faces.complex, "cs", "cstheme"),
         ] {
-            if fonts.has_attribute((w, theme))
+            if managed && matches!(layer, Layer::Direct) {
+                continue;
+            }
+            if managed
+                || fonts.has_attribute((w, theme))
                 || (name == "cs" && fonts.has_attribute((w, "csTheme")))
             {
                 *field = None;
@@ -66,7 +81,7 @@ impl<'a, 'i> Styles<'a, 'i> {
                 .and_then(|n| child(n, w, "rPrDefault"))
                 .and_then(|n| child(n, w, "rPr"))
             {
-                apply_properties(&mut styles.defaults, properties, w);
+                apply_properties(&mut styles.defaults, properties, w, Layer::Defaults);
             }
             for node in children(root).filter(|n| n.has_tag_name((w, "style"))) {
                 if let (Some(kind), Some(id)) =
@@ -98,17 +113,23 @@ impl<'a, 'i> Styles<'a, 'i> {
         }
         for style in chain.into_iter().rev() {
             if let Some(properties) = child(style, w, "rPr") {
-                apply_properties(faces, properties, w);
+                apply_properties(faces, properties, w, Layer::Named);
             }
         }
         Ok(())
     }
 
-    fn run_fonts(&self, mut faces: WordFonts, run: Node<'_, '_>, w: &str) -> Result<WordFonts> {
+    fn run_fonts(
+        &self,
+        mut faces: WordFonts,
+        run: Node<'_, '_>,
+        w: &str,
+        layer: Layer,
+    ) -> Result<WordFonts> {
         if let Some(properties) = child(run, w, "rPr") {
             let style = child(properties, w, "rStyle").and_then(|n| n.attribute((w, "val")));
             self.apply(w, "character", style, &mut faces)?;
-            apply_properties(&mut faces, properties, w);
+            apply_properties(&mut faces, properties, w, layer);
         }
         Ok(faces)
     }
@@ -132,31 +153,23 @@ impl<'a, 'i> Styles<'a, 'i> {
                 None => child(p, w, "r"),
             };
             if let Some(run) = run {
-                paragraph = self.run_fonts(paragraph, run, w)?;
+                paragraph = self.run_fonts(paragraph, run, w, Layer::Defaults)?;
             }
             if declared(&paragraph) {
                 model.record_word_fonts(id, 0..0, paragraph)?;
             }
             return Ok(());
         }
-        let mut recorded = false;
         for group in segments.chunk_by(|a, b| parent(a.node) == parent(b.node)) {
             let bytes = group[0].bytes.start..group[group.len() - 1].bytes.end;
             if bytes.is_empty() {
                 continue;
             }
             let run = parent(group[0].node).ok_or(Error::InvalidXml)?;
-            let faces = self.run_fonts(paragraph.clone(), run, w)?;
-            if !recorded {
-                if !declared(&faces) {
-                    continue;
-                }
-                if bytes.start > 0 {
-                    model.record_word_fonts(id, 0..bytes.start, WordFonts::default())?;
-                }
-                recorded = true;
+            let faces = self.run_fonts(paragraph.clone(), run, w, Layer::Direct)?;
+            if declared(&faces) {
+                model.record_word_fonts(id, bytes, faces)?;
             }
-            model.record_word_fonts(id, bytes, faces)?;
         }
         Ok(())
     }

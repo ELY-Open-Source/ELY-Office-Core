@@ -1,3 +1,5 @@
+mod attach;
+pub(crate) use attach::attach_word_xml;
 pub(crate) mod clean;
 mod fonts;
 pub(crate) mod pages;
@@ -8,6 +10,7 @@ mod sheet_refs;
 mod slide_refs;
 pub(crate) mod triggers;
 mod verify;
+pub(crate) use verify::check_word_structure;
 mod word_refs;
 
 use std::collections::BTreeMap;
@@ -440,10 +443,13 @@ impl<'a> Opc<'a> {
         }
         if structural {
             match self.input.app() {
-                DocumentApp::Doc => word_refs::check(self, out)?,
+                DocumentApp::Doc => word_refs::check(self, out, before, after)?,
                 DocumentApp::Table => sheet_refs::check(self, out, before, after)?,
                 DocumentApp::Show => {}
             }
+        }
+        if self.input.app() == DocumentApp::Doc {
+            word::write_structure(self, before, after, out)?;
         }
         Ok(())
     }

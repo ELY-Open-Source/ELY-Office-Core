@@ -37,6 +37,14 @@ fn merged(base: &Model, chunk: &Model) -> Result<Model, ModelError> {
     }
     model.objects = model.objects.union(chunk.objects.clone());
     model.styles = model.styles.union(chunk.styles.clone());
+    model.names = model.names.union(chunk.names.clone());
+    model.style_keys = model.style_keys.union(chunk.style_keys.clone());
+    if model.theme.is_none() {
+        model.theme = chunk.theme.clone();
+    }
+    if model.style_keys.len() != model.names.len() {
+        return Err(ModelError::WrongDocument);
+    }
     model.external = model.external.union(chunk.external.clone());
     if model.objects.len() - base.objects.len() != chunk.objects.len()
         || model.styles.len() - base.styles.len() != chunk.styles.len()
@@ -72,7 +80,12 @@ fn refreshed(
 }
 
 impl Loader {
-    pub fn append(&mut self, document: &Document, chunk: Model) -> Result<Snapshot, ModelError> {
+    pub fn append(
+        &mut self,
+        document: &Document,
+        mut chunk: Model,
+    ) -> Result<Snapshot, ModelError> {
+        chunk.join_style_keys(self.baseline.model())?;
         loop {
             let (current, mut saved, saved_revision, mut undo, mut redo) = {
                 let state = document.state()?;

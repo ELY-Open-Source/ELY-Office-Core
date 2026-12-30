@@ -1,11 +1,15 @@
+pub(super) mod equations;
+mod flow;
 mod pictures;
 mod properties;
-mod runs;
+pub(crate) mod runs;
+mod sections;
+mod styles;
 
 use std::ops::Range;
 use std::sync::Arc;
 
-use eoc_model::{DiagnosticKind, Location, Model, Object, ObjectId};
+use eoc_model::{DiagnosticKind, Location, Model, Object, ObjectId, ParagraphProperties};
 use roxmltree::Node;
 
 use super::{CONTENT, DRAW, OFFICE, SVG, TABLE, TEXT, XLINK, picture, text};
@@ -13,15 +17,41 @@ use crate::word::order;
 use crate::xml::Edits;
 use crate::{Error, Parts, Result};
 
-pub(super) use properties::write_properties;
+fn paragraph_ids(ids: &[ObjectId], after: &Model) -> Result<Vec<(usize, ObjectId)>> {
+    let mut result = Vec::new();
+    for (index, &id) in ids.iter().enumerate() {
+        if matches!(after.object(id)?, Object::Paragraph(_)) {
+            result.try_reserve(1).map_err(|_| Error::Limit)?;
+            result.push((index, id));
+        }
+    }
+    Ok(result)
+}
+
+pub(crate) fn write_properties(
+    parts: &Parts,
+    before: &Model,
+    after: &Model,
+    out: &mut Parts,
+    ids: &[ObjectId],
+) -> Result<()> {
+    let paragraphs = paragraph_ids(ids, after)?;
+    styles::write(before, after, out, &paragraphs)?;
+    properties::write_properties(&out.clone(), before, after, out, ids)?;
+    sections::write(parts, before, after, out, &paragraphs)?;
+    styles::verify(out, after, &paragraphs)
+}
 
 fn blocks<'a, 'i>(body: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
     body.descendants().skip(1).filter(move |n| {
         n.is_element()
-            && n.ancestors()
-                .skip(1)
-                .take_while(|a| *a != body)
-                .all(|a| a.has_tag_name((TEXT, "section")))
+            && n.ancestors().skip(1).take_while(|a| *a != body).all(|a| {
+                a.tag_name().namespace() == Some(TEXT)
+                    && matches!(
+                        a.tag_name().name(),
+                        "section" | "list" | "list-item" | "list-header" | "numbered-paragraph"
+                    )
+            })
     })
 }
 
@@ -45,7 +75,7 @@ fn unsupported(n: Node<'_, '_>) -> bool {
     }
 }
 
-fn protected(p: Node<'_, '_>) -> Result<bool> {
+pub(crate) fn protected(p: Node<'_, '_>) -> Result<bool> {
     for section in p.ancestors().filter(|n| n.has_tag_name((TEXT, "section"))) {
         match section.attribute((TEXT, "protected")) {
             Some("true" | "1") => return Ok(true),
@@ -65,8 +95,10 @@ pub(super) fn read(
     parts: &Parts,
 ) -> Result<()> {
     let mut reader = picture::Reader::new(parts, body.document().root_element(), styles)?;
-    let fonts = text::Fonts::new(body.document().root_element(), styles);
+    let mut formulas = equations::Reader::new(parts);
     let paragraphs = properties::Paragraphs::new(body.document().root_element());
+    let direct = properties::Direct::new(body.document().root_element(), styles);
+    let lists = flow::lists::Lists::new(body, styles)?;
     let targets = text::internal_targets(body);
     let restricted = runs::restricted(body);
     let part: Arc<str> = Arc::from(CONTENT);
@@ -76,6 +108,8 @@ pub(super) fn read(
         object,
     };
     let mut index: usize = 0;
+    let mut loaded = Vec::new();
+    let mut fonts = Vec::new();
     for p in blocks(body) {
         if !is_paragraph(p) {
             if range.contains(&index.saturating_sub(1)) && unsupported(p) {
@@ -88,16 +122,21 @@ pub(super) fn read(
             continue;
         }
         let blocked = runs::intersects(&restricted, p);
-        let mut images = Vec::new();
+        let mut objects = Vec::new();
         for frame in pictures::frames(p) {
-            if let Some(drawing) = reader.read(frame, remaining)? {
-                images.push((frame, drawing));
+            let value = if equations::has_object(frame) {
+                formulas.read(frame, remaining)?.map(Object::Equation)
+            } else {
+                reader.read(frame, remaining)?.map(Object::Drawing)
+            };
+            if let Some(value) = value {
+                objects.push((frame, value));
             }
         }
-        let standalone = images.len() == 1 && pictures::standalone(p, images[0].0);
+        let standalone = objects.len() == 1 && pictures::standalone(p, objects[0].0);
         if standalone {
-            let (frame, drawing) = images.pop().ok_or(Error::InvalidPackage)?;
-            pictures::insert(model, frame, drawing, &reader, blocked)?;
+            let (frame, object) = objects.pop().ok_or(Error::InvalidPackage)?;
+            pictures::insert(model, frame, object, &reader, blocked)?;
             continue;
         }
         let limit = remaining
@@ -105,7 +144,7 @@ pub(super) fn read(
             .ok_or(Error::Limit)?;
         let styled = !blocked && runs::supported(p);
         let mut leaves = Vec::new();
-        let (value, ranges) = text::read_with_nodes(p, limit, &fonts, |bytes| {
+        let (value, ranges) = text::read_with_nodes(p, limit, &direct.fonts, |bytes| {
             if styled && !bytes.is_empty() {
                 leaves.try_reserve(1).map_err(|_| Error::Limit)?;
                 leaves.push(bytes);
@@ -130,10 +169,42 @@ pub(super) fn read(
         } else {
             false
         };
+        let formats = direct.read(p, &value, remaining)?;
         let id = model.insert(Object::Paragraph(value))?;
+        loaded.try_reserve(1).map_err(|_| Error::Limit)?;
+        loaded.push((p, id));
+        if !formats.is_empty() {
+            model.record_text_formats(id, &formats)?;
+        }
         let format = paragraphs.read(p);
         if format != Default::default() {
             model.set_paragraph_format(id, format)?;
+        }
+        match paragraphs.flow(p).and_then(|mut props| {
+            props.numbering = lists.read(p)?;
+            Ok(props)
+        }) {
+            Ok(flow) if flow != Default::default() => {
+                *remaining = remaining
+                    .checked_sub(
+                        size_of::<ParagraphProperties>()
+                            + flow.numbering.as_ref().map_or(0, |n| n.instance.len())
+                            + flow.tabs.len() * size_of::<eoc_model::TabStop>(),
+                    )
+                    .ok_or(Error::Limit)?;
+                model.set_paragraph_properties(
+                    id,
+                    ParagraphProperties {
+                        flow,
+                        ..Default::default()
+                    },
+                )?;
+            }
+            Ok(_) => {}
+            Err(Error::Unsupported) => {
+                model.report(DiagnosticKind::UnsupportedObject, location(p, Some(id)))?
+            }
+            Err(error) => return Err(error),
         }
         if leaves.len() > 1 || (!plain && styled && !leaves.is_empty()) {
             *remaining = remaining
@@ -141,8 +212,12 @@ pub(super) fn read(
                 .ok_or(Error::Limit)?;
             model.record_text_runs(id, &leaves)?;
         }
-        for (bytes, family) in ranges {
-            model.record_font(id, bytes, family)?;
+        if !ranges.is_empty() {
+            *remaining = remaining
+                .checked_sub(std::mem::size_of_val(ranges.as_slice()))
+                .ok_or(Error::Limit)?;
+            fonts.try_reserve(1).map_err(|_| Error::Limit)?;
+            fonts.push((id, ranges));
         }
         if protected(p)? {
             model.report(DiagnosticKind::ProtectedRegion, location(p, Some(id)))?;
@@ -159,8 +234,8 @@ pub(super) fn read(
             {
                 model.report(DiagnosticKind::BrokenLink, location(node, Some(id)))?;
             } else if unsupported(node)
-                && !editable
-                && !images
+                && (!editable || node.has_tag_name((DRAW, "object")))
+                && !objects
                     .iter()
                     .any(|(frame, _)| node.parent_element() == Some(*frame))
             {
@@ -171,8 +246,53 @@ pub(super) fn read(
         if !opaque && !editable {
             model.report(DiagnosticKind::UnsupportedObject, location(p, Some(id)))?;
         }
-        for (frame, drawing) in images {
-            pictures::insert(model, frame, drawing, &reader, blocked)?;
+        for (frame, object) in objects {
+            pictures::insert(model, frame, object, &reader, blocked)?;
+        }
+    }
+    if styles.is_some() || !parts.contains(super::STYLES) {
+        styles::read(
+            body.document().root_element(),
+            styles,
+            &loaded,
+            model,
+            remaining,
+        )?;
+        sections::read(parts, &loaded, model)?;
+    }
+    for (id, ranges) in fonts {
+        record_fonts(model, id, ranges, remaining)?;
+    }
+    Ok(())
+}
+
+// A font already owned by a direct or named style must follow later edits to that style.
+fn record_fonts(
+    model: &mut Model,
+    id: ObjectId,
+    ranges: text::WordFontRanges<'_>,
+    remaining: &mut usize,
+) -> Result<()> {
+    let formats = model.layout_formats(eoc_model::EditTarget::Object(id))?;
+    for (range, (family, specific)) in ranges {
+        let mut start = range.start;
+        let first = formats.partition_point(|span| span.bytes.end <= range.start);
+        for run in formats[first..]
+            .iter()
+            .take_while(|run| run.bytes.start < range.end)
+        {
+            if specific || run.format.font_family.as_deref() != Some(family) {
+                continue;
+            }
+            if start < run.bytes.start {
+                *remaining = remaining.checked_sub(family.len()).ok_or(Error::Limit)?;
+                model.record_font(id, start..run.bytes.start, family)?;
+            }
+            start = run.bytes.end.min(range.end);
+        }
+        if start < range.end {
+            *remaining = remaining.checked_sub(family.len()).ok_or(Error::Limit)?;
+            model.record_font(id, start..range.end, family)?;
         }
     }
     Ok(())
@@ -300,7 +420,11 @@ pub(super) fn write(
     parts: &Parts,
     out: &mut Parts,
 ) -> Result<Option<(picture::Changes, Vec<ObjectId>)>> {
-    if picture::present(before)? || picture::present(after)? {
+    if picture::present(before)?
+        || picture::present(after)?
+        || equations::present(before)
+        || equations::present(after)
+    {
         return pictures::write(body, before, after, edits, parts, out).map(Some);
     }
     let structural = before.order() != after.order();

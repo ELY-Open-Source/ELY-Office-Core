@@ -10,6 +10,7 @@ publish.workspace = true
 eoc-render = { path = "../eoc-render" }
 eoc-model = { path = "../eoc-model" }
 cfb.workspace = true
+encoding_rs.workspace = true
 msoffice-crypto.workspace = true
 odf-crypto.workspace = true
 quick-xml.workspace = true

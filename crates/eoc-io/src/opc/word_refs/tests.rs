@@ -13,7 +13,12 @@ fn compare(before: &str, after: &str) -> Result<()> {
         input.set(main, source.replace("<w:p/>", before))?;
         let mut out = input.clone();
         out.set(main, source.replace("<w:p/>", after))?;
-        check(&Opc::open(&input)?, &out)?;
+        check(
+            &Opc::open(&input)?,
+            &out,
+            &Model::default(),
+            &Model::default(),
+        )?;
     }
     Ok(())
 }

@@ -19,6 +19,43 @@ fn face(name: &str) -> Format {
 }
 
 #[test]
+fn imported_formats_validate_all_ranges_before_binding_any_run() -> Result<(), ModelError> {
+    let mut model = Model::default();
+    let id = model.insert(Object::Paragraph("x\u{301}字y".into()))?;
+    for bad in [
+        vec![span(0..1, face("A")), span(0..3, face("B"))],
+        vec![span(0..2, face("A"))],
+        vec![span(0..1, face("A")), span(3..6, face(" "))],
+        vec![span(3..3, face("A"))],
+        vec![span(3..8, face("A"))],
+    ] {
+        assert_eq!(
+            model.record_text_formats(id, &bad),
+            Err(ModelError::InvalidLocation)
+        );
+        assert!(model.text_formats(id)?.is_empty());
+    }
+    model.record_text_formats(
+        id,
+        &[
+            span(0..1, face("A")),
+            span(1..3, face("B")),
+            span(3..6, face("B")),
+            span(6..7, Format::default()),
+        ],
+    )?;
+    assert_eq!(
+        model.text_formats(id)?,
+        [span(0..1, face("A")), span(1..6, face("B"))]
+    );
+    assert_eq!(
+        model.record_text_formats(id, &[]),
+        Err(ModelError::InvalidLocation)
+    );
+    Ok(())
+}
+
+#[test]
 fn word_slots_follow_characters_flags_and_language_hints() -> Result<(), ModelError> {
     let mut model = Model::default();
     let id = model.insert(Object::Paragraph("Aé中בبé“".into()))?;

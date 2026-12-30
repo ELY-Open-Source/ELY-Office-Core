@@ -1,4 +1,6 @@
 mod embedded;
+mod word;
+pub use word::WordChart;
 mod odf;
 mod ooxml;
 #[cfg(test)]

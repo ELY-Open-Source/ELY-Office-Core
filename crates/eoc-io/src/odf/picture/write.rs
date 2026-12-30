@@ -12,11 +12,12 @@ use crate::{Error, MAX_EXPANDED_BYTES, Parts, Result};
 #[derive(Default)]
 pub(in crate::odf) struct Changes {
     pub(in crate::odf) media: BTreeMap<String, PictureData>,
+    pub(in crate::odf) formulas: BTreeMap<String, String>,
     pub(in crate::odf) delta: BTreeMap<String, isize>,
 }
 
 impl Changes {
-    fn record(&mut self, xml: &str, href: Option<&str>, count: isize) {
+    pub(in crate::odf) fn record(&mut self, xml: &str, href: Option<&str>, count: isize) {
         for value in [Some(xml), href].into_iter().flatten() {
             *self.delta.entry(value.to_owned()).or_default() += count;
         }
@@ -34,12 +35,21 @@ impl Changes {
                 .ok_or(Error::InvalidPackage)?;
             edits.replace(attr.range_value(), escape(mime)?);
         }
-        if !self.media.is_empty() {
+        if !self.media.is_empty() || !self.formulas.is_empty() {
             let mut entries = String::new();
             for (path, data) in &self.media {
                 let kind = ImageFormat::detect(data.bytes())?.media_type();
                 entries.push_str(&format!(
                     r#"<manifest:file-entry xmlns:manifest="{MANIFEST}" manifest:full-path="{path}" manifest:media-type="{kind}"/>"#
+                ));
+            }
+            for path in self.formulas.keys() {
+                let folder = path
+                    .strip_suffix("content.xml")
+                    .ok_or(Error::Unrepresentable)?;
+                let kind = crate::odf::word::equations::MIME;
+                entries.push_str(&format!(
+                    r#"<manifest:file-entry xmlns:manifest="{MANIFEST}" manifest:full-path="{folder}" manifest:media-type="{kind}"/><manifest:file-entry xmlns:manifest="{MANIFEST}" manifest:full-path="{path}" manifest:media-type="text/xml"/>"#
                 ));
             }
             edits.append(root, entries)?;

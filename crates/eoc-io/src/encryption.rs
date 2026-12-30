@@ -9,7 +9,7 @@ use zeroize::Zeroizing;
 
 use crate::{Error, FileFormat, MAX_EXPANDED_BYTES, Package, Parts, Result, xml};
 
-const CFB: &[u8] = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1";
+pub(super) const CFB: &[u8] = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Encryption {
@@ -133,6 +133,9 @@ impl Package {
             return Err(Error::InvalidRange);
         }
         let Some(credential) = credential else {
+            if let Some(format) = crate::legacy::detect(&data)? {
+                return Self::open_import(format, data, first);
+            }
             return Self::decode(unprotected(data)?, first, None);
         };
         if credential.is_empty() {

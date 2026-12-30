@@ -31,6 +31,8 @@ pub struct SelectionFormat {
     pub font_family: Mixed<String>,
     pub font_size_hundredths_pt: Mixed<NonZeroU32>,
     pub color_rgb: Mixed<[u8; 3]>,
+    pub highlight_rgb: Mixed<[u8; 3]>,
+    pub script: Mixed<crate::model::Script>,
 }
 
 impl From<Format> for SelectionFormat {
@@ -41,6 +43,8 @@ impl From<Format> for SelectionFormat {
             font_family: Mixed::Uniform(format.font_family),
             font_size_hundredths_pt: Mixed::Uniform(format.font_size_hundredths_pt),
             color_rgb: Mixed::Uniform(format.color_rgb),
+            highlight_rgb: Mixed::Uniform(format.highlight_rgb),
+            script: Mixed::Uniform(format.script),
         }
     }
 }
@@ -109,6 +113,8 @@ impl Session<'_> {
                 .font_size_hundredths_pt
                 .include(format.font_size_hundredths_pt);
             current.color_rgb.include(format.color_rgb);
+            current.highlight_rgb.include(format.highlight_rgb);
+            current.script.include(format.script);
         }
         result.ok_or(ModelError::InvalidLocation)
     }

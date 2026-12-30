@@ -24,6 +24,7 @@ fn compares_each_resolved_property_including_explicit_false_and_unset() -> Resul
         font_family: Some("Sans".into()),
         font_size_hundredths_pt: NonZeroU32::new(1200),
         color_rgb: Some([10, 20, 30]),
+        ..Default::default()
     };
     let base = model.insert_style(Style {
         parent: None,

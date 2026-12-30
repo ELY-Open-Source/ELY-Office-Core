@@ -201,7 +201,9 @@ pub(super) fn write(
         }
         let run = xml::parent(segment.node).ok_or(Error::InvalidXml)?;
         let parent = xml::parent(run).ok_or(Error::InvalidXml)?;
-        if parent != p && !(parent.has_tag_name((w, "hyperlink")) && xml::parent(parent) == Some(p))
+        if parent != p
+            && !super::controls::editable(parent, p, w)?
+            && !(parent.has_tag_name((w, "hyperlink")) && xml::parent(parent) == Some(p))
         {
             return Err(Error::Unrepresentable);
         }

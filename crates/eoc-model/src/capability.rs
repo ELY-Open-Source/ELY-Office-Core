@@ -30,13 +30,17 @@ impl ChangeSet {
             || !self.reordered.is_empty()
             || !self.slides.is_empty()
             || !self.styles.is_empty()
+            || self.theme
             || self.updated.iter().any(|id| {
                 let old = &before.objects[id];
                 let new = &after.objects[id];
                 old.style != new.style
                     || old.drawing_style != new.drawing_style
+                    || old.properties.as_deref().and_then(|p| p.section.as_deref())
+                        != new.properties.as_deref().and_then(|p| p.section.as_deref())
                     || match (old.object.as_ref(), new.object.as_ref()) {
-                        (Object::Paragraph(_), Object::Paragraph(_)) => false,
+                        (Object::Paragraph(_), Object::Paragraph(_))
+                        | (Object::Equation(_), Object::Equation(_)) => false,
                         (Object::Table(a), Object::Table(b)) => {
                             let layout = |cell: Option<&crate::Cell>| {
                                 cell.map_or((1, 1, None), |c| (c.row_span, c.column_span, c.style))
@@ -173,6 +177,7 @@ impl Model {
         let intact = std::cell::LazyCell::new(|| {
             !changes.slides.is_empty()
                 && changes.styles.is_empty()
+                && !changes.theme
                 && changes.updated.is_empty()
                 && self.intact_slide_objects(other)
         });

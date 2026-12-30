@@ -1,3 +1,9 @@
+mod direct;
+pub(super) mod styles;
+pub(super) use direct::{common_font, record};
+
+use eoc_model::{CharacterStyle, Script, StyleId, StyleKind};
+use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
 use eoc_model::{Alignment, Format, Model, Object, ObjectId, ParagraphFormat, TextFormat};
@@ -82,6 +88,7 @@ impl Property {
 
     fn keys(&self) -> &'static [&'static str] {
         match self.name {
+            "shd" => &["fill"],
             "rFonts" => &["ascii", "hAnsi", "eastAsia", "cs"],
             _ => &["val"],
         }
@@ -121,10 +128,11 @@ impl Property {
             return Err(Error::Unrepresentable);
         }
         let Some(value) = &self.value else {
-            if node
-                .attributes()
-                .any(|a| a.namespace() != Some(w) || a.name() != "val")
-            {
+            if node.attributes().any(|a| {
+                a.namespace() != Some(w)
+                    || !(self.keys().contains(&a.name())
+                        || self.name == "shd" && a.name() == "val" && a.value() == "clear")
+            }) {
                 return Err(Error::Unrepresentable);
             }
             edits.replace(node.range(), String::new());
@@ -166,6 +174,9 @@ impl Property {
         for &key in self.keys() {
             result.push_str(&format!(r#" {name}:{key}="{value}""#));
         }
+        if self.name == "shd" {
+            result.push_str(&format!(r#" {name}:val="clear""#));
+        }
         result.push_str("/>");
         Ok(result)
     }
@@ -173,6 +184,32 @@ impl Property {
 
 // Insert missing properties in schema order without moving existing children.
 const PARAGRAPH_ORDER: &[&str] = &[
+    "pStyle",
+    "keepNext",
+    "keepLines",
+    "pageBreakBefore",
+    "framePr",
+    "widowControl",
+    "numPr",
+    "suppressLineNumbers",
+    "pBdr",
+    "shd",
+    "tabs",
+    "suppressAutoHyphens",
+    "kinsoku",
+    "wordWrap",
+    "overflowPunct",
+    "topLinePunct",
+    "autoSpaceDE",
+    "autoSpaceDN",
+    "bidi",
+    "adjustRightInd",
+    "snapToGrid",
+    "spacing",
+    "ind",
+    "contextualSpacing",
+    "mirrorIndents",
+    "suppressOverlap",
     "jc",
     "textDirection",
     "textAlignment",
@@ -185,6 +222,7 @@ const PARAGRAPH_ORDER: &[&str] = &[
     "pPrChange",
 ];
 const RUN_ORDER: &[&str] = &[
+    "rStyle",
     "rFonts",
     "b",
     "bCs",
@@ -235,7 +273,9 @@ fn render(
 ) -> Result<String> {
     let mut tail = String::new();
     let mut edits = Edits::default();
-    let order = if name == "pPr" {
+    let order = if name == "style" {
+        styles::ORDER
+    } else if name == "pPr" {
         PARAGRAPH_ORDER
     } else {
         RUN_ORDER
@@ -244,6 +284,9 @@ fn render(
         if let Some(pr) = existing {
             if let Some(child) = unique(pr, w, property.name)? {
                 property.update(child, w, &mut edits)?;
+                continue;
+            }
+            if property.value.is_none() {
                 continue;
             }
             let pos = order
@@ -260,7 +303,9 @@ fn render(
                 continue;
             }
         }
-        tail.push_str(&property.create(existing.unwrap_or(parent), w)?);
+        if property.value.is_some() {
+            tail.push_str(&property.create(existing.unwrap_or(parent), w)?);
+        }
     }
     if let Some(pr) = existing {
         if !tail.is_empty() {
@@ -273,13 +318,7 @@ fn render(
     }
 }
 
-fn patch_paragraph(
-    p: Node<'_, '_>,
-    w: &str,
-    old: ParagraphFormat,
-    new: ParagraphFormat,
-    edits: &mut Edits,
-) -> Result<()> {
+fn paragraph_changes(old: ParagraphFormat, new: ParagraphFormat) -> Result<Vec<Property>> {
     let mut changes = Vec::new();
     if old.alignment != new.alignment {
         let value = new.alignment.map(|v| {
@@ -301,6 +340,29 @@ fn patch_paragraph(
             name: "outlineLvl",
             value: new.heading_level.map(|level| (level.get() - 1).to_string()),
         });
+    }
+    Ok(changes)
+}
+
+fn patch_paragraph(
+    p: Node<'_, '_>,
+    w: &str,
+    new: ParagraphFormat,
+    style: Option<Option<String>>,
+    edits: &mut Edits,
+) -> Result<()> {
+    let mut changes = paragraph_changes(paragraph(p, w), new)?;
+    if let Some(value) = style {
+        changes.insert(
+            0,
+            Property {
+                name: "pStyle",
+                value,
+            },
+        );
+    }
+    if changes.is_empty() {
+        return Ok(());
     }
     let existing = unique(p, w, "pPr")?;
     let updated = render(p, existing, w, "pPr", &changes)?;
@@ -342,6 +404,19 @@ fn run_properties(format: &Format) -> Result<Vec<Property>> {
             changes.push(Property::set(name, half_points.to_string()));
         }
     }
+    if let Some(rgb) = format.highlight_rgb {
+        changes.push(direct::highlight(rgb));
+    }
+    if let Some(script) = format.script {
+        changes.push(Property::set(
+            "vertAlign",
+            match script {
+                Script::Baseline => "baseline",
+                Script::Superscript => "superscript",
+                Script::Subscript => "subscript",
+            },
+        ));
+    }
     Ok(changes)
 }
 
@@ -373,9 +448,9 @@ fn charge(budget: &mut usize, count: usize) -> Result<()> {
     Ok(())
 }
 
-struct Split {
-    at: usize,
-    properties: String,
+pub(super) struct Split {
+    pub(super) at: usize,
+    pub(super) properties: String,
 }
 
 fn split_text(
@@ -454,11 +529,26 @@ fn split_text(
     Ok(output)
 }
 
+struct SpanSource<'a> {
+    model: &'a Model,
+    formats: &'a [TextFormat],
+    characters: &'a [CharacterStyle],
+}
+
+fn named(model: &Model, id: StyleId) -> Result<String> {
+    Ok(model
+        .named_style(id)?
+        .ok_or(Error::Unrepresentable)?
+        .key
+        .clone())
+}
+
 fn patch_run(
+    p: Node<'_, '_>,
     run: Node<'_, '_>,
     w: &str,
     segments: &[Segment<'_, '_>],
-    formats: &[TextFormat],
+    source: &SpanSource<'_>,
     budget: &mut usize,
     edits: &mut Edits,
 ) -> Result<()> {
@@ -485,18 +575,68 @@ fn patch_run(
         }
         Ok(())
     };
-    let mut cursor = start;
-    for span in formats {
-        if cursor < span.bytes.start {
-            transition(cursor, original)?;
+    let current = pr.map(|pr| direct::run(pr, w)).unwrap_or_default();
+    let current_style = pr
+        .map(|pr| direct::style(source.model, pr, w, StyleKind::Character))
+        .transpose()?
+        .flatten();
+    let mut at = start;
+    while at < end {
+        let mut next = end;
+        let format = source
+            .formats
+            .get(source.formats.partition_point(|f| f.bytes.end <= at))
+            .filter(|f| {
+                if f.bytes.start > at {
+                    next = next.min(f.bytes.start);
+                    false
+                } else {
+                    next = next.min(f.bytes.end);
+                    true
+                }
+            });
+        let style = source
+            .characters
+            .get(source.characters.partition_point(|c| c.bytes.end <= at))
+            .filter(|c| {
+                if c.bytes.start > at {
+                    next = next.min(c.bytes.start);
+                    false
+                } else {
+                    next = next.min(c.bytes.end);
+                    true
+                }
+            })
+            .map(|c| c.style);
+        let empty = Format::default();
+        let target = format.map_or(&empty, |f| &f.format);
+        if &current == target && style == current_style {
+            transition(at, original)?;
+        } else {
+            let mut changes = direct::changes(&current, target)?;
+            if current_style != style {
+                changes.insert(
+                    0,
+                    Property {
+                        name: "rStyle",
+                        value: style.map(|id| named(source.model, id)).transpose()?,
+                    },
+                );
+            }
+            let text = render(run, pr, w, "rPr", &changes)?;
+            transition(at, &text)?;
         }
-        let changes = run_properties(&span.format)?;
-        let next = render(run, pr, w, "rPr", &changes)?;
-        transition(span.bytes.start.max(start), &next)?;
-        cursor = span.bytes.end.min(end);
+        at = next;
     }
-    if cursor < end {
-        transition(cursor, original)?;
+    if splits.is_empty() {
+        return Ok(());
+    }
+    let parent = run.parent_element().ok_or(Error::InvalidXml)?;
+    if !(parent == p
+        || super::controls::editable(parent, p, w)?
+        || parent.has_tag_name((w, "hyperlink")) && parent.parent_element() == Some(p))
+    {
+        return Err(Error::Unrepresentable);
     }
     let mut splits = splits.as_slice();
     if let Some(first) = splits.first().filter(|s| s.at == start) {
@@ -508,6 +648,17 @@ fn patch_run(
         edits.replace(pr.map_or(at..at, |n| n.range()), first.properties.clone());
         splits = &splits[1..];
     }
+    split_run(run, w, segments, splits, budget, edits)
+}
+
+pub(super) fn split_run(
+    run: Node<'_, '_>,
+    w: &str,
+    segments: &[Segment<'_, '_>],
+    mut splits: &[Split],
+    budget: &mut usize,
+    edits: &mut Edits,
+) -> Result<()> {
     if splits.is_empty() {
         return Ok(());
     }
@@ -553,12 +704,17 @@ fn patch_text(
     p: Node<'_, '_>,
     w: &str,
     text: &str,
-    formats: &[TextFormat],
+    source: &SpanSource<'_>,
     budget: &mut usize,
     edits: &mut Edits,
 ) -> Result<()> {
     let paragraph = collect(p, w)?;
-    if paragraph.text != text || formats.last().is_some_and(|f| f.bytes.end > text.len()) {
+    if paragraph.text != text
+        || source
+            .formats
+            .last()
+            .is_some_and(|f| f.bytes.end > text.len())
+    {
         return Err(Error::Unrepresentable);
     }
     for group in paragraph
@@ -570,30 +726,68 @@ fn patch_text(
         if start == end {
             continue;
         }
-        let first = formats.partition_point(|f| f.bytes.end <= start);
-        let last = formats.partition_point(|f| f.bytes.start < end);
-        if first == last {
-            continue;
-        }
         let run = group[0].node.parent_element().ok_or(Error::InvalidXml)?;
-        let parent = run.parent_element().ok_or(Error::InvalidXml)?;
-        if !run.has_tag_name((w, "r"))
-            || !(parent == p
-                || (parent.has_tag_name((w, "hyperlink")) && parent.parent_element() == Some(p)))
-        {
+        if !run.has_tag_name((w, "r")) {
             return Err(Error::Unrepresentable);
         }
-        patch_run(run, w, group, &formats[first..last], budget, edits)?;
+        patch_run(p, run, w, group, source, budget, edits)?;
     }
     Ok(())
 }
 
+pub(super) struct Difference {
+    paragraph: bool,
+    style: bool,
+    text: bool,
+}
+impl Difference {
+    pub(super) fn any(&self) -> bool {
+        self.paragraph || self.style || self.text
+    }
+}
+
+pub(super) fn difference(
+    before: &Model,
+    source: Option<ObjectId>,
+    after: &Model,
+    id: ObjectId,
+) -> Result<Difference> {
+    let format = after.paragraph_format(id)?;
+    let style = after.object_style(id)?;
+    let runs = after.text_formats(id)?;
+    let characters = &after.paragraph_properties(id)?.characters;
+    Ok(if let Some(original) = source {
+        Difference {
+            paragraph: before.paragraph_format(original)? != format,
+            style: before.object_style(original)? != style,
+            text: before.text_formats(original)? != runs
+                || before.paragraph_properties(original)?.characters != *characters,
+        }
+    } else {
+        Difference {
+            paragraph: format != ParagraphFormat::default(),
+            style: style.is_some(),
+            text: !runs.is_empty() || !characters.is_empty(),
+        }
+    })
+}
+
 // Formatting ranges refer to the text after all replacements, including inserted runs.
-pub(super) fn write(
+pub(crate) fn write(
     source: &str,
     class: Conformance,
     model: &Model,
     units: &[ObjectId],
+) -> Result<String> {
+    write_changed(source, class, model, units, None)
+}
+
+pub(super) fn write_changed(
+    source: &str,
+    class: Conformance,
+    model: &Model,
+    units: &[ObjectId],
+    changes: Option<&BTreeMap<ObjectId, Difference>>,
 ) -> Result<String> {
     let document = xml::parse(source)?;
     let body = super::body(document.root_element(), class)?;
@@ -604,15 +798,22 @@ pub(super) fn write(
     let mut budget = MAX_EXPANDED_BYTES;
     for &id in units {
         let p = paragraphs.next().ok_or(Error::Unrepresentable)?;
-        if matches!(model.object(id)?, Object::Drawing(_)) {
+        if matches!(model.object(id)?, Object::Drawing(_) | Object::Equation(_)) {
             continue;
         }
-        let old = paragraph(p, w);
-        let new = model.paragraph_format(id)?;
-        let formats = model.text_formats(id)?;
-        if old == new && formats.is_empty() {
-            continue;
-        }
+        let new_entry;
+        let diff = if let Some(changed) = changes {
+            let Some(entry) = changed.get(&id) else {
+                continue;
+            };
+            entry
+        } else {
+            new_entry = difference(&Model::default(), None, model, id)?;
+            if !new_entry.any() {
+                continue;
+            }
+            &new_entry
+        };
         let index = fields.partition_point(|range| range.end <= p.range().start);
         if fields
             .get(index)
@@ -638,15 +839,30 @@ pub(super) fn write(
         {
             return Err(Error::Unrepresentable);
         }
-        if old != new {
-            patch_paragraph(p, w, old, new, &mut edits)?;
+        if diff.paragraph || diff.style {
+            let style = if diff.style {
+                Some(
+                    model
+                        .object_style(id)?
+                        .map(|id| named(model, id))
+                        .transpose()?,
+                )
+            } else {
+                None
+            };
+            patch_paragraph(p, w, model.paragraph_format(id)?, style, &mut edits)?;
         }
-        if !formats.is_empty() {
+        if diff.text {
+            let spans = SpanSource {
+                model,
+                formats: model.text_formats(id)?,
+                characters: &model.paragraph_properties(id)?.characters,
+            };
             patch_text(
                 p,
                 w,
                 model_text(model, id)?,
-                formats,
+                &spans,
                 &mut budget,
                 &mut edits,
             )?;

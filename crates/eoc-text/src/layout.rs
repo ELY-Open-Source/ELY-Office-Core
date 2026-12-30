@@ -23,11 +23,20 @@ pub struct Feature {
     pub value: u32,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Baseline {
+    #[default]
+    Normal,
+    Super,
+    Sub,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextStyle {
     pub families: Vec<String>,
     pub style: FontStyle,
     pub size_emu: i64,
+    pub baseline: Baseline,
     pub language: String,
     pub script: Option<[u8; 4]>,
     pub axes: Vec<Axis>,
@@ -40,6 +49,7 @@ impl Default for TextStyle {
             families: Vec::new(),
             style: FontStyle::default(),
             size_emu: 152_400,
+            baseline: Baseline::Normal,
             language: "und".into(),
             script: None,
             axes: Vec::new(),
@@ -165,7 +175,10 @@ pub struct Cluster {
     pub rtl: bool,
     pub sideways: bool,
     pub font: FontId,
+    /// Effective vertical em after applying the selected face's script metrics.
     pub size_emu: i64,
+    /// Effective horizontal em in glyph coordinates, before sideways rotation.
+    pub x_size_emu: i64,
     pub axes: std::sync::Arc<[Axis]>,
     pub glyphs: Vec<Glyph>,
 }

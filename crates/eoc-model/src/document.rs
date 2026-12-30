@@ -194,6 +194,19 @@ impl Transaction<'_> {
         self.0.set_paragraph_format(id, format)
     }
 
+    pub fn record_text_formats(
+        &mut self,
+        id: ObjectId,
+        formats: &[crate::TextFormat],
+    ) -> Result<(), ModelError> {
+        self.0.check_edit_target(EditTarget::Object(id))?;
+        let props = self.0.paragraph_properties(id)?;
+        for run in formats {
+            props.check_content(id, &run.bytes)?;
+        }
+        self.0.record_text_formats(id, formats)
+    }
+
     pub fn set_text_format(
         &mut self,
         id: ObjectId,
@@ -348,6 +361,7 @@ impl Document {
             || !model.objects.is_empty()
             || !model.deck.is_empty()
             || !model.styles.is_empty()
+            || model.theme.is_some()
             || !model.external.is_empty()
             || !model.issues.is_empty()
         {

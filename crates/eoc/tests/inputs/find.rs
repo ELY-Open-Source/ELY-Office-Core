@@ -284,6 +284,7 @@ fn docx_direct_formatting_and_paragraph_properties_share_one_undo_step() -> Resu
             font_family: Some("C".into()),
             font_size_hundredths_pt: NonZeroU32::new(1200),
             color_rgb: Some([0xc6, 0, 0]),
+            ..Default::default()
         },
     };
     let initial = [("A", "X初"), ("B", "版Y")];
@@ -334,7 +335,10 @@ fn docx_direct_formatting_and_paragraph_properties_share_one_undo_step() -> Resu
         let opened = session.document(reopened)?.snapshot()?;
         let object = check_runs(&opened, &formatted)?;
         assert_eq!(opened.model().paragraph_format(object)?, paragraph);
-        assert!(opened.model().text_formats(object)?.is_empty());
+        assert_eq!(
+            opened.model().text_formats(object)?,
+            std::slice::from_ref(&selection)
+        );
     }
     Ok(())
 }

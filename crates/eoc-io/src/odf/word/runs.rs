@@ -28,7 +28,7 @@ pub(super) fn supported(p: Node<'_, '_>) -> bool {
 }
 
 // A tracked change or a named annotation can cover paragraphs without any local marker.
-pub(super) fn restricted(body: Node<'_, '_>) -> Vec<Range<usize>> {
+pub(crate) fn restricted(body: Node<'_, '_>) -> Vec<Range<usize>> {
     let xml = body.document().input_text();
     if !xml.contains("change-") && !xml.contains("annotation-end") {
         return Vec::new();
@@ -75,7 +75,7 @@ pub(super) fn restricted(body: Node<'_, '_>) -> Vec<Range<usize>> {
     merged
 }
 
-pub(super) fn intersects(spans: &[Range<usize>], p: Node<'_, '_>) -> bool {
+pub(crate) fn intersects(spans: &[Range<usize>], p: Node<'_, '_>) -> bool {
     let bytes = p.range();
     let index = spans.partition_point(|r| r.end <= bytes.start);
     spans.get(index).is_some_and(|r| r.start < bytes.end)

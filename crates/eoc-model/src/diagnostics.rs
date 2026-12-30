@@ -284,6 +284,7 @@ pub struct WordFonts {
     pub ansi: Option<Arc<str>>,
     pub asian: Option<Arc<str>>,
     pub complex: Option<Arc<str>>,
+    pub inherit_missing: bool,
     pub hint_asian: bool,
     pub chinese: bool,
     pub cs: bool,
@@ -581,9 +582,11 @@ fn run_at<'a>(
     inherited: Option<&'a str>,
     runs: Option<&'a Vector<FontRun>>,
     formats: &'a [TextFormat],
+    explicit: &'a [TextFormat],
 ) -> impl FnMut(usize, char) -> (Option<&'a str>, Option<&'a Format>) + 'a {
     let mut overrides = formats.iter().peekable();
     let mut source = runs.into_iter().flatten().peekable();
+    let mut direct_fonts = explicit.iter().peekable();
     move |at, ch| {
         while overrides.next_if(|s| s.bytes.end <= at).is_some() {}
         while source.next_if(|s| s.bytes.end <= at).is_some() {}
@@ -592,15 +595,24 @@ fn run_at<'a>(
             .copied()
             .filter(|s| s.bytes.start <= at)
             .map(|s| &s.format);
-        let family = if let Some(name) = direct.and_then(|f| f.font_family.as_deref()) {
-            Some(name)
-        } else if let Some(run) = source.peek().copied().filter(|s| s.bytes.start <= at) {
-            match &run.source {
-                FontSource::Single(name) => Some(name.as_ref()),
-                FontSource::Word(faces) => faces.family(ch),
-            }
+        let raw = source.peek().copied().filter(|s| s.bytes.start <= at);
+        let styled = direct.and_then(|f| f.font_family.as_deref());
+        let family = if let Some(run) = raw {
+            while direct_fonts.next_if(|s| s.bytes.end <= at).is_some() {}
+            direct_fonts
+                .peek()
+                .copied()
+                .filter(|s| s.bytes.start <= at)
+                .and_then(|s| s.format.font_family.as_deref())
+                .or_else(|| match &run.source {
+                    FontSource::Single(name) => Some(name.as_ref()),
+                    FontSource::Word(faces) if faces.inherit_missing => {
+                        faces.family(ch).or(styled).or(inherited)
+                    }
+                    FontSource::Word(faces) => faces.family(ch),
+                })
         } else {
-            inherited
+            styled.or(inherited)
         };
         (family, direct)
     }
@@ -615,6 +627,8 @@ fn effective(inherited: &Format, direct: &Format, family: Option<&str>) -> Forma
         bold: direct.bold.or(inherited.bold),
         italic: direct.italic.or(inherited.italic),
         color_rgb: direct.color_rgb.or(inherited.color_rgb),
+        script: direct.script.or(inherited.script),
+        highlight_rgb: direct.highlight_rgb.or(inherited.highlight_rgb),
     }
 }
 
@@ -632,8 +646,9 @@ impl Model {
             .map(|s| self.resolve_style(s))
             .transpose()?
             .unwrap_or_default();
+        let styled = self.styled_formats(id)?;
         let (cell, formats) = match target {
-            EditTarget::Object(_) => (None, entry.formats.as_deref().unwrap_or_default()),
+            EditTarget::Object(_) => (None, styled.as_ref()),
             EditTarget::Cell(address) => {
                 let Object::Table(table) = entry.object.as_ref() else {
                     return Err(ModelError::InvalidCell(address));
@@ -664,7 +679,12 @@ impl Model {
             }
             return Ok(result);
         }
-        let mut resolve = run_at(inherited.font_family.as_deref(), runs, formats);
+        let mut resolve = run_at(
+            inherited.font_family.as_deref(),
+            runs,
+            formats,
+            self.text_formats(id)?,
+        );
         let mut active: Option<(Option<&str>, Option<&Format>)> = None;
         let mut start = 0;
         let points = value
@@ -706,7 +726,7 @@ fn check_runs<'a>(
     text: &str,
     inherited: Option<&'a str>,
     runs: Option<&'a Vector<FontRun>>,
-    formats: &'a [TextFormat],
+    (formats, explicit): (&'a [TextFormat], &'a [TextFormat]),
     locate: impl Fn(Range<usize>, Arc<str>) -> Location,
 ) {
     let mut start = 0;
@@ -724,7 +744,7 @@ fn check_runs<'a>(
     if runs.is_none() && !formats.iter().any(|f| f.format.font_family.is_some()) {
         switch(0, inherited);
     } else {
-        let mut resolve = run_at(inherited, runs, formats);
+        let mut resolve = run_at(inherited, runs, formats, explicit);
         for (at, ch) in text.char_indices() {
             switch(at, resolve(at, ch).0);
         }
@@ -758,7 +778,7 @@ impl Snapshot {
                     s,
                     inherited.as_deref(),
                     model.fonts.get(&(id, None)),
-                    model.text_formats(id)?,
+                    (&model.styled_formats(id)?, model.text_formats(id)?),
                     locate,
                 );
             } else if let Object::Table(table) = entry.object.as_ref() {
@@ -779,7 +799,7 @@ impl Snapshot {
                         &cell.text,
                         explicit.as_deref().or(inherited.as_deref()),
                         model.fonts.get(&(id, Some((row, column)))),
-                        &[],
+                        (&[], &[]),
                         |bytes, family| Location::CellText {
                             cell: cell_id,
                             bytes,

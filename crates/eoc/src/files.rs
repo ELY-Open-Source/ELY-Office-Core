@@ -21,6 +21,74 @@ impl<'a> Session<'a> {
         Ok(self.attach(document, None, Some(package))?)
     }
 
+    pub fn create_from_template(
+        &mut self,
+        format: FileFormat,
+        template: eoc_doc::Template<'_>,
+    ) -> Result<DocumentId> {
+        if format.app() != eoc_io::DocumentApp::Doc {
+            return Err(FileError::Unsupported);
+        }
+        let (package, document) = Package::create(format)?;
+        let edited = document.edit(document.snapshot()?.version(), |tx| {
+            eoc_doc::apply_template(tx, template)
+        })?;
+        self.open_bytes(&package.encode(&edited)?)
+    }
+
+    pub fn word_chart_count(&self, parent: DocumentId) -> Result<usize> {
+        self.package(parent)?.word_chart_count()
+    }
+
+    pub fn open_word_chart(
+        &mut self,
+        parent: DocumentId,
+        index: usize,
+    ) -> Result<(DocumentId, eoc_model::ObjectId)> {
+        let (chart, document, id) =
+            self.package(parent)?
+                .open_word_chart(index)
+                .inspect_err(|code| {
+                    eprintln!("stage=word_chart_open parent={parent:?} index={index} code={code:?}")
+                })?;
+        let child = self.attach(document, None, None)?;
+        self.documents
+            .get_mut(&child)
+            .ok_or(eoc_model::ModelError::WrongDocument)?
+            .word_chart = Some(Box::new(chart));
+        Ok((child, id))
+    }
+
+    pub fn encode_with_word_charts(
+        &self,
+        snapshot: &Snapshot,
+        target: SaveTarget,
+        charts: &[&Snapshot],
+    ) -> Result<Vec<u8>> {
+        let (_, package) = self.save_source(snapshot, target)?;
+        let mut pairs = Vec::new();
+        pairs
+            .try_reserve_exact(charts.len())
+            .map_err(|_| FileError::Limit)?;
+        for &data in charts {
+            let doc = self.lookup(data.version().document)?;
+            let chart = doc
+                .word_chart
+                .as_deref()
+                .ok_or(eoc_model::ModelError::WrongDocument)?;
+            pairs.push((chart, data));
+        }
+        package
+            .encode_with_word_charts(snapshot, &pairs)
+            .inspect_err(|code| {
+                eprintln!(
+                    "stage=word_chart_save revision={} charts={} code={code:?}",
+                    snapshot.version().revision,
+                    charts.len()
+                )
+            })
+    }
+
     pub fn open_embedded_chart(
         &mut self,
         chart: &str,
@@ -66,7 +134,8 @@ impl<'a> Session<'a> {
         source: Source<'a>,
         (package, document): (Package, eoc_model::Document),
     ) -> Result<DocumentId> {
-        let owner = (!matches!(package.input(), Input::Template(_))).then_some(source);
+        let owner =
+            (!matches!(package.input(), Input::Template(_) | Input::Import(_))).then_some(source);
         Ok(self.attach(document, owner, Some(package))?)
     }
 

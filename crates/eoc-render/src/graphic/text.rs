@@ -3,8 +3,8 @@ use super::{
     paths::{Scale, color},
 };
 use crate::{EMU_PER_PT, RenderError};
-use eoc_model::{EditTarget, Model, ObjectId, TextFormat};
-use eoc_text::{Fonts, LayoutError, Paragraph, StyledRange, TextStyle};
+use eoc_model::{EditTarget, Model, ObjectId, Script, TextFormat};
+use eoc_text::{Baseline, Fonts, LayoutError, Paragraph, StyledRange, TextStyle};
 use tiny_skia::{FillRule, PathBuilder, Pixmap, Transform};
 use ttf_parser::{Face, GlyphId, OutlineBuilder, Tag};
 
@@ -18,6 +18,13 @@ pub fn styled_ranges(base: &TextStyle, formats: Vec<TextFormat>) -> Vec<StyledRa
         }
         if let Some(size) = format.font_size_hundredths_pt {
             style.size_emu = i64::from(size.get()) * (EMU_PER_PT / 100);
+        }
+        if let Some(script) = format.script {
+            style.baseline = match script {
+                Script::Baseline => Baseline::Normal,
+                Script::Superscript => Baseline::Super,
+                Script::Subscript => Baseline::Sub,
+            };
         }
         if let Some(bold) = format.bold {
             style.style.weight = if bold { 700 } else { 400 };
@@ -66,6 +73,58 @@ impl OutlineBuilder for Outline {
     }
 }
 
+fn highlights(
+    canvas: &mut Pixmap,
+    scale: Scale,
+    line: &eoc_text::LineBox,
+    value: &str,
+    formats: &[TextFormat],
+) -> Result<()> {
+    let y = (line.offset as f64 * scale.y) as f32;
+    let h = (line.thickness as f64 * scale.y) as f32;
+    for cluster in &line.clusters {
+        if cluster.advance <= 0 || cluster.graphemes.is_empty() {
+            continue;
+        }
+        let start = formats.partition_point(|span| span.bytes.end <= cluster.bytes.start);
+        let relevant = &formats[start..];
+        if !relevant
+            .iter()
+            .take_while(|s| s.bytes.start < cluster.bytes.end)
+            .any(|s| s.format.highlight_rgb.is_some())
+        {
+            continue;
+        }
+        for edge in
+            eoc_text::boundaries(&value[cluster.bytes.clone()]).take(cluster.graphemes.len())
+        {
+            let at = cluster.bytes.start + edge.utf8;
+            let index = relevant.partition_point(|span| span.bytes.end <= at);
+            let Some([r, g, b]) = relevant
+                .get(index)
+                .filter(|s| s.bytes.contains(&at))
+                .and_then(|s| s.format.highlight_rgb)
+            else {
+                continue;
+            };
+            let count = cluster.graphemes.len();
+            let position = if cluster.rtl {
+                count - 1 - edge.grapheme
+            } else {
+                edge.grapheme
+            };
+            let width = cluster.advance as f64 * scale.x / count as f64;
+            let x = cluster.start as f64 * scale.x + position as f64 * width;
+            let rect = tiny_skia::Rect::from_xywh(x as f32, y, width as f32, h)
+                .ok_or(RenderError::InvalidGeometry)?;
+            let mut fill = color([r, g, b, 255]);
+            fill.anti_alias = false;
+            canvas.fill_rect(rect, &fill, Transform::identity(), None);
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn draw(
     canvas: &mut Pixmap,
     scale: Scale,
@@ -88,9 +147,13 @@ pub(super) fn draw(
         .unwrap_or(style.size_emu);
     let paragraph = Paragraph::new(scale.width as i64, max_size * 6 / 5);
     let layout = fonts.layout(value, &style, &ranges, &paragraph)?;
+    let highlighted = formats.iter().any(|s| s.format.highlight_rgb.is_some());
     for line in layout.lines {
         if line.offset as f64 >= scale.height {
             break;
+        }
+        if highlighted {
+            highlights(canvas, scale, &line, value, &formats)?;
         }
         let baseline = (line.offset as f64 + line.thickness as f64 * 0.8) * scale.y;
         for cluster in line.clusters {
@@ -103,6 +166,7 @@ pub(super) fn draw(
                 face.set_variation(Tag::from_bytes(&axis.tag), axis.value)
                     .ok_or(LayoutError::InvalidStyle)?;
             }
+            let horizontal = cluster.x_size_emu as f64 / f64::from(face.units_per_em());
             let factor = cluster.size_emu as f64 / f64::from(face.units_per_em());
             let idx = formats.partition_point(|range| range.bytes.end <= cluster.bytes.start);
             let rgba = formats
@@ -117,7 +181,7 @@ pub(super) fn draw(
                 let mut path = Outline::default();
                 if face.outline_glyph(GlyphId(glyph.id), &mut path).is_some() {
                     let transform = Transform::from_row(
-                        (factor * scale.x) as f32,
+                        (horizontal * scale.x) as f32,
                         0.,
                         0.,
                         -(factor * scale.y) as f32,

@@ -8,6 +8,7 @@ mod encryption;
 mod external;
 mod format;
 mod keep;
+mod legacy;
 mod loading;
 pub mod math;
 mod odf;
@@ -26,7 +27,7 @@ pub use conversion::{Conversion, ConversionDifference, ConversionEffect, Convers
 pub use encryption::Encryption;
 use eoc_model::{Document, Model, ModelError, Object, ObjectId, Shape, Snapshot, TableError};
 pub use external::{ExternalGrant, ExternalKind, ExternalLink, ExternalNotice};
-pub use format::{Conformance, DocumentApp, FileFormat, Input, OdfVersion};
+pub use format::{Conformance, DocumentApp, FileFormat, ImportFormat, Input, OdfVersion};
 pub use loading::{CheckProgress, LoadBatch, LoadProgress, Progress};
 pub use parts::PartInfo;
 use parts::Parts;
@@ -114,6 +115,7 @@ pub struct Package {
     links: Vec<external::Binding>,
     parts: Parts,
     protection: Option<std::sync::Arc<encryption::Protection>>,
+    imported: Option<legacy::Import>,
     source_cursor: std::sync::Mutex<()>,
     embedded_chart: Option<ObjectId>,
     show_settings: Result<std::collections::BTreeMap<usize, eoc_model::SlideSettings>>,
@@ -146,6 +148,9 @@ impl Package {
     }
 
     pub fn embedded_fonts(&self) -> Result<Vec<(String, &[u8])>> {
+        if self.imported.is_some() {
+            return Ok(Vec::new());
+        }
         if self.parts.contains("mimetype") {
             odf::embedded_fonts(&self.parts)
         } else {
@@ -158,6 +163,11 @@ impl Package {
     }
 
     pub fn encode(&self, snapshot: &Snapshot) -> Result<Vec<u8>> {
+        if self.imported.is_some() {
+            return self
+                .plan_conversion(snapshot, self.input.app().default_format())?
+                .encode();
+        }
         self.output(snapshot)
             .and_then(|parts| parts.encode())
             .and_then(|bytes| encryption::protect(self.protection.as_deref(), bytes))
@@ -204,14 +214,35 @@ impl Package {
                 return Err(Error::Unrepresentable);
             }
         }
-        if after.has_styles() {
+        if self.input.app() != DocumentApp::Doc && (after.has_styles() || after.theme().is_some()) {
             return Err(Error::Unrepresentable);
+        }
+        for key in after.style_ids() {
+            if after.named_style(key)?.is_none() {
+                return Err(Error::Unrepresentable);
+            }
+        }
+        if self.parts.contains("mimetype") && self.input.app() == DocumentApp::Doc {
+            if after.theme().is_some() {
+                return Err(Error::Unrepresentable);
+            }
+            for &id in after.order() {
+                if matches!(after.object(id)?, eoc_model::Object::Paragraph(_)) {
+                    let props = after.paragraph_properties(id)?;
+                    if !props.breaks.is_empty() || !props.controls.is_empty() {
+                        return Err(Error::Unrepresentable);
+                    }
+                }
+            }
         }
         Ok(())
     }
 
     fn output(&self, snapshot: &Snapshot) -> Result<Parts> {
         self.check_output(snapshot)?;
+        if self.imported.is_some() {
+            return Err(Error::NeedsNewFile);
+        }
         let before = self.base.model();
         let after = snapshot.model();
         let mut out = self.parts.clone();
