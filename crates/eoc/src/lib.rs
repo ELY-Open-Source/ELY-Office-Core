@@ -40,7 +40,8 @@ pub use eoc_io::{
     ConversionEffect, ConversionSubject, DocumentApp, Encryption, Error as FileError,
     ExternalGrant, ExternalKind, ExternalLink, ExternalNotice, FileFormat, ImportFormat, Input,
     LoadBatch, LoadProgress, MacroFreeCopy, MergeData, OdfVersion, PartInfo, Probe, Progress,
-    Repair, RepairedCopy, SignatureImpact, chart, delimited, math, probe, probe_file, repair_copy,
+    Repair, RepairedCopy, SignatureImpact, StreamPeaks, StreamPhase, StreamProgress, chart,
+    delimited, math, probe, probe_file, repair_copy,
 };
 pub use eoc_model as model;
 pub use eoc_render as render;

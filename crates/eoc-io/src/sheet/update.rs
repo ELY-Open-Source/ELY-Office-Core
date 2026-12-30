@@ -261,6 +261,9 @@ fn new_cells(changes: &mut Changes<'_>, ns: &str, row: u32, stop: u32) -> Result
         && r == row
         && col < stop
     {
+        if changes.len().is_multiple_of(512) {
+            crate::stream::checkpoint()?;
+        }
         let Some((_, Some(text))) = changes.pop_first() else {
             return Err(Error::Unrepresentable);
         };

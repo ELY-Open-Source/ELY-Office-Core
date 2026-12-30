@@ -11,8 +11,8 @@ struct Region<T> {
     max_end: u32,
 }
 
-impl<T: Copy + Eq> Regions<T> {
-    pub(super) fn get(&self, row: u32, column: u32) -> Option<T> {
+impl<T: Clone + Eq> Regions<T> {
+    pub(super) fn get(&self, row: u32, column: u32) -> Option<&T> {
         let end = self.0.partition_point(|b| b.rows.start <= row);
         let mut blocks = &self.0[..end];
         while let Some((last, rest)) = blocks.split_last() {
@@ -21,7 +21,7 @@ impl<T: Copy + Eq> Regions<T> {
             }
             if rest.last().is_none_or(|b| b.rows.start != last.rows.start) {
                 if row < last.rows.end && last.columns.contains(&column) {
-                    return Some(last.value);
+                    return Some(&last.value);
                 }
                 blocks = rest;
                 continue;
@@ -34,17 +34,17 @@ impl<T: Copy + Eq> Regions<T> {
                 && b.columns.start <= column
                 && row < b.rows.end
             {
-                return Some(b.value);
+                return Some(&b.value);
             }
             blocks = prior;
         }
         None
     }
 
-    pub(super) fn iter(&self) -> impl Iterator<Item = (Range<u32>, Range<u32>, T)> + '_ {
+    pub(super) fn iter(&self) -> impl Iterator<Item = (Range<u32>, Range<u32>, &T)> + '_ {
         self.0
             .iter()
-            .map(|b| (b.rows.clone(), b.columns.clone(), b.value))
+            .map(|b| (b.rows.clone(), b.columns.clone(), &b.value))
     }
 
     pub(super) fn fits(&self, rows: u32, columns: u32) -> bool {
@@ -160,7 +160,7 @@ impl<T: Copy + Eq> Regions<T> {
                 result.0.push(Region {
                     rows: r,
                     columns: c,
-                    value: old,
+                    value: old.clone(),
                     max_end: 0,
                 });
                 continue;
@@ -180,7 +180,7 @@ impl<T: Copy + Eq> Regions<T> {
                     result.0.push(Region {
                         rows,
                         columns,
-                        value: old,
+                        value: old.clone(),
                         max_end: 0,
                     });
                 }
@@ -232,7 +232,7 @@ impl<T: Copy + Eq> Regions<T> {
             next.0.push(Region {
                 rows,
                 columns,
-                value,
+                value: value.clone(),
                 max_end: 0,
             });
         }
@@ -256,7 +256,7 @@ impl<T: Copy + Eq> Regions<T> {
                     next.0.push(Region {
                         rows,
                         columns,
-                        value: *left,
+                        value: (*left).clone(),
                         max_end: 0,
                     });
                 }

@@ -1,4 +1,5 @@
 mod attach;
+pub(crate) mod chain;
 mod table;
 pub(crate) use table::{attach_sheet_table, remove_sheet_table, unlink as unlink_part};
 pub(crate) mod pivot;

@@ -22,6 +22,7 @@ mod review;
 mod sheet;
 mod signature;
 mod slides;
+mod stream;
 mod timestamp;
 mod word;
 mod xml;
@@ -38,11 +39,13 @@ pub use parts::PartInfo;
 use parts::Parts;
 pub use probe::{Probe, probe, probe_file};
 pub use repair::{Repair, RepairedCopy, repair_copy};
+pub use stream::{StreamPeaks, StreamPhase, StreamProgress};
 
 const MAX_EXPANDED_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
+    Cancelled,
     CredentialRequired,
     InvalidCredential,
     Integrity,
@@ -421,14 +424,16 @@ impl Package {
         }
         let before = self.base.model();
         let after = snapshot.model();
-        let mut out = self.parts.clone();
+        let staged = stream::stage(&self.parts, snapshot)?;
+        let source = staged.as_ref().unwrap_or(&self.parts);
+        let mut out = source.clone();
         if snapshot.content_id() != self.base.content_id()
             || !matches!(self.input, Input::Document(_))
         {
-            if self.parts.contains("mimetype") {
-                odf::write(self.input, &self.parts, before, after, &mut out)?;
+            if source.contains("mimetype") {
+                odf::write(self.input, source, before, after, &mut out)?;
             } else {
-                opc::Opc::open(&self.parts)?.write(before, after, &mut out)?;
+                opc::Opc::open(source)?.write(before, after, &mut out)?;
             }
             self.write_deck(after, &mut out)?;
         }

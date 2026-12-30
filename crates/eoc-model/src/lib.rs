@@ -202,6 +202,7 @@ pub struct Model {
     document_language: Option<Arc<str>>,
     external: OrdMap<ExternalId, Option<Arc<[u8]>>>,
     formula_cache: OrdMap<CellAddress, Option<CalculatedValue>>,
+    calculation_chain: Option<Arc<[CellAddress]>>,
     issues: OrdMap<Option<ObjectId>, Vector<Diagnostic>>,
     fonts: OrdMap<diagnostics::FontKey, Vector<diagnostics::FontRun>>,
 }
@@ -238,9 +239,28 @@ impl Model {
             document_language: self.document_language.clone(),
             external: self.external.clone(),
             formula_cache: self.formula_cache.clone(),
+            calculation_chain: self.calculation_chain.clone(),
             issues: self.issues.clone(),
             fonts: self.fonts.clone(),
         }
+    }
+
+    pub fn calculation_chain(&self) -> &[CellAddress] {
+        self.calculation_chain.as_deref().unwrap_or_default()
+    }
+
+    pub fn record_calculation_chain(&mut self, hints: Vec<CellAddress>) -> Result<(), ModelError> {
+        let mut seen = BTreeSet::new();
+        for &cell in &hints {
+            if !seen.insert(cell)
+                || self.sheet(cell.table).is_none()
+                || !matches!(self.object(cell.table)?,Object::Table(table) if table.formula(cell.row,cell.column).is_some())
+            {
+                return Err(ModelError::InvalidCell(cell));
+            }
+        }
+        self.calculation_chain = (!hints.is_empty()).then(|| hints.into());
+        Ok(())
     }
 
     pub fn record_external(
@@ -265,6 +285,7 @@ impl Model {
     }
 
     fn edit_order(&mut self) -> &mut Vector<ObjectId> {
+        self.calculation_chain = None;
         if let Some(cache) = Arc::get_mut(&mut self.order_cache) {
             cache.take();
         } else {
@@ -602,6 +623,7 @@ impl Model {
                 self.formula_cache.remove(&cell);
             }
         }
+        self.calculation_chain = None;
         self.rebase_fonts(id, &object);
         for &target in before.difference(&after) {
             self.incoming.remove(&(target, id));

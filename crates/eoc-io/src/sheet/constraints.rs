@@ -20,7 +20,12 @@ pub(super) fn flag(node: Node<'_, '_>, name: &str) -> Result<Option<bool>> {
 
 #[derive(Default)]
 pub(super) struct Formats<'a> {
-    pub(super) numbers: super::styles::Numbers,
+    pub(super) numbers: super::styles::Numbers<'a>,
+    xfs: Vec<Node<'a, 'a>>,
+    parents: Vec<Node<'a, 'a>>,
+    fonts: Vec<Node<'a, 'a>>,
+    font_values: BTreeMap<u32, (Option<&'a str>, bool)>,
+    loaded: Vec<bool>,
     pub(super) unlocked: BTreeSet<u32>,
     pub(super) wrapped: BTreeSet<u32>,
     pub(super) bold: BTreeSet<u32>,
@@ -35,75 +40,120 @@ pub(super) fn formats<'a>(styles: Option<Node<'a, '_>>) -> Result<Formats<'a>> {
         return Ok(result);
     };
     result.numbers = super::styles::Numbers::read(styles)?;
-    let mut fonts = Vec::new();
-    if let Some(list) = child(styles, "fonts")? {
-        for font in children(list, "font") {
-            let bold = match child(font, "b")? {
-                Some(b) => flag(b, "val")?.unwrap_or(true),
-                None => false,
-            };
-            fonts.push((super::strings::font_name(font, "name")?, bold));
+    let list = |key, item| -> Result<Vec<Node<'a, 'a>>> {
+        Ok(child(styles, key)?
+            .into_iter()
+            .flat_map(|n| children(n, item))
+            .collect())
+    };
+    result.fonts = list("fonts", "font")?;
+    result.parents = list("cellStyleXfs", "xf")?;
+    result.xfs = list("cellXfs", "xf")?;
+    let len = result.xfs.len();
+    result.faces.resize(len, 0);
+    result.families.resize(len, None);
+    result.loaded.resize(len, false);
+    Ok(result)
+}
+
+impl Formats<'_> {
+    pub(super) fn load(&mut self, sheet: Node<'_, '_>) -> Result<()> {
+        self.decode(0)?;
+        for cols in children(sheet, "cols") {
+            for col in children(cols, "col") {
+                if let Some(style) = col.attribute("style") {
+                    self.decode(number(style)?)?;
+                }
+            }
         }
+        let data = child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
+        for row in rows(data) {
+            let (r, node) = row?;
+            if let Some(style) = super::tracks::row_style(node)? {
+                self.decode(style)?;
+            }
+            for item in cells(node, r) {
+                if let Some(style) = item?.1.attribute("s") {
+                    self.decode(number(style)?)?;
+                }
+            }
+        }
+        Ok(())
     }
-    let parents = child(styles, "cellStyleXfs")?
-        .into_iter()
-        .flat_map(|n| children(n, "xf"))
-        .collect::<Vec<_>>();
-    if let Some(formats) = child(styles, "cellXfs")? {
-        for (index, format) in children(formats, "xf").enumerate() {
-            if flag(format, "applyProtection")? == Some(true)
-                && let Some(protection) = child(format, "protection")?
-                && flag(protection, "locked")? == Some(false)
-            {
-                result.unlocked.insert(index as u32);
+
+    fn decode(&mut self, key: u32) -> Result<()> {
+        let index = key as usize;
+        let Some(&format) = self.xfs.get(index) else {
+            return Ok(());
+        };
+        if self.loaded[index] {
+            return Ok(());
+        }
+        self.numbers.load(key)?;
+        if flag(format, "applyProtection")? == Some(true)
+            && let Some(protection) = child(format, "protection")?
+            && flag(protection, "locked")? == Some(false)
+        {
+            self.unlocked.insert(key);
+        }
+        if flag(format, "applyAlignment")? != Some(false)
+            && let Some(alignment) = child(format, "alignment")?
+        {
+            if flag(alignment, "wrapText")? == Some(true) {
+                self.wrapped.insert(key);
             }
-            if flag(format, "applyAlignment")? != Some(false)
-                && let Some(alignment) = child(format, "alignment")?
-            {
-                if flag(alignment, "wrapText")? == Some(true) {
-                    result.wrapped.insert(index as u32);
-                }
-                use eoc_model::CellDirection::*;
-                let direction = match (
-                    alignment.attribute("readingOrder"),
-                    alignment.attribute("textRotation"),
-                ) {
-                    (_, Some("90")) => Some(BottomToTop),
-                    (_, Some("180")) => Some(TopToBottom),
-                    (Some("2"), _) => Some(RightToLeft),
-                    (Some("1"), _) => Some(LeftToRight),
-                    _ => None,
-                };
-                if let Some(direction) = direction {
-                    result.directions.insert(index as u32, direction);
-                }
-            }
-            let inherited =
-                flag(format, "applyFont")? == Some(false) || !format.has_attribute("fontId");
-            let source = if inherited {
-                let parent = format
-                    .attribute("xfId")
-                    .map(number)
-                    .transpose()?
-                    .unwrap_or(0);
-                parents.get(parent as usize).copied()
-            } else {
-                Some(format)
+            use eoc_model::CellDirection::*;
+            let direction = match (
+                alignment.attribute("readingOrder"),
+                alignment.attribute("textRotation"),
+            ) {
+                (_, Some("90")) => Some(BottomToTop),
+                (_, Some("180")) => Some(TopToBottom),
+                (Some("2"), _) => Some(RightToLeft),
+                (Some("1"), _) => Some(LeftToRight),
+                _ => None,
             };
-            let id = source
-                .and_then(|n| n.attribute("fontId"))
+            if let Some(direction) = direction {
+                self.directions.insert(key, direction);
+            }
+        }
+        let inherited =
+            flag(format, "applyFont")? == Some(false) || !format.has_attribute("fontId");
+        let source = if inherited {
+            let parent = format
+                .attribute("xfId")
                 .map(number)
                 .transpose()?
                 .unwrap_or(0);
-            result.faces.push(id);
-            let (face, bold) = fonts.get(id as usize).copied().unwrap_or_default();
+            self.parents.get(parent as usize).copied()
+        } else {
+            Some(format)
+        };
+        let id = source
+            .and_then(|n| n.attribute("fontId"))
+            .map(number)
+            .transpose()?
+            .unwrap_or(0);
+        self.faces[index] = id;
+        if let Some(&font) = self.fonts.get(id as usize) {
+            let &(face, bold) = match self.font_values.entry(id) {
+                std::collections::btree_map::Entry::Vacant(v) => {
+                    let bold = match child(font, "b")? {
+                        Some(b) => flag(b, "val")?.unwrap_or(true),
+                        None => false,
+                    };
+                    &*v.insert((super::strings::font_name(font, "name")?, bold))
+                }
+                std::collections::btree_map::Entry::Occupied(v) => &*v.into_mut(),
+            };
             if bold {
-                result.bold.insert(index as u32);
+                self.bold.insert(key);
             }
-            result.families.push(face);
+            self.families[index] = face;
         }
+        self.loaded[index] = true;
+        Ok(())
     }
-    Ok(result)
 }
 
 type OpenRanges = BTreeMap<u32, Vec<(Range<u32>, bool)>>;

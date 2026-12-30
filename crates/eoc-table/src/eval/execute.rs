@@ -195,7 +195,7 @@ impl Engine<'_> {
                         values.push(value);
                         continue;
                     }
-                    self.resolve(&code.references()[*index], sheet, false)?
+                    self.resolve(&code.bound_reference(*index), sheet, false)?
                 }
                 (Enter, Expr::Group(child)) => {
                     work.push(Node(*child, Enter));

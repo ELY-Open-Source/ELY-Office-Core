@@ -3,9 +3,20 @@ use crate::odf::STYLE;
 use crate::odf::slides::{cm, scaled_emu};
 use crate::odf::text::FO;
 use crate::xml::escape;
+use std::cell::OnceCell;
 
-type Index<'a, 'i> = BTreeMap<(&'a str, &'a str), Option<Node<'a, 'i>>>;
+type Index<'a, 'i> = BTreeMap<(&'a str, &'a str), Declaration<'a, 'i>>;
 pub(super) const DEFAULT_RUN: &str = "ecgDefaultSize_";
+
+struct Declaration<'a, 'i> {
+    node: Option<Node<'a, 'i>>,
+    visual: OnceCell<Result<CellStyle>>,
+}
+
+struct NumberStyle<'a, 'i> {
+    node: Node<'a, 'i>,
+    code: OnceCell<Option<String>>,
+}
 
 #[derive(Default)]
 pub(in crate::odf::sheet) struct Catalog<'a, 'i> {
@@ -14,7 +25,7 @@ pub(in crate::odf::sheet) struct Catalog<'a, 'i> {
     modern: bool,
     pub(in crate::odf::sheet) has_maps: bool,
     since_13: bool,
-    pub(super) numbers: BTreeMap<&'a str, Option<String>>,
+    numbers: BTreeMap<&'a str, Option<NumberStyle<'a, 'i>>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -26,7 +37,10 @@ pub(super) struct CellStyle {
 }
 
 impl<'a, 'i> Catalog<'a, 'i> {
-    pub(in crate::odf::sheet) fn new(root: Node<'a, 'i>, styles: Option<Node<'a, 'i>>) -> Self {
+    pub(in crate::odf::sheet) fn new(
+        root: Node<'a, 'i>,
+        styles: Option<Node<'a, 'i>>,
+    ) -> Result<Self> {
         let mut result = Self {
             modern: root.attribute((OFFICE, "version")) == Some("1.4"),
             since_13: matches!(root.attribute((OFFICE, "version")), Some("1.3" | "1.4")),
@@ -37,11 +51,13 @@ impl<'a, 'i> Catalog<'a, 'i> {
             (styles, "styles", &mut result.common),
         ] {
             let Some(doc) = doc else { continue };
-            for node in doc
+            for (step, node) in doc
                 .children()
                 .filter(|n| n.has_tag_name((OFFICE, container)))
                 .flat_map(|n| n.children())
+                .enumerate()
             {
+                checkpoint(step)?;
                 if node.tag_name().namespace() == Some(numbers::NS)
                     && node.tag_name().name().ends_with("-style")
                     && let Some(name) = node.attribute((STYLE, "name"))
@@ -50,7 +66,12 @@ impl<'a, 'i> Catalog<'a, 'i> {
                         .numbers
                         .entry(name)
                         .and_modify(|code| *code = None)
-                        .or_insert_with(|| numbers::decode(node));
+                        .or_insert_with(|| {
+                            Some(NumberStyle {
+                                node,
+                                code: OnceCell::new(),
+                            })
+                        });
                     continue;
                 }
                 let Some(family) = node.attribute((STYLE, "family")) else {
@@ -72,11 +93,14 @@ impl<'a, 'i> Catalog<'a, 'i> {
                     family == CELL && node.children().any(|n| n.has_tag_name((STYLE, "map")));
                 index
                     .entry((family, name))
-                    .and_modify(|n| *n = None)
-                    .or_insert(Some(node));
+                    .and_modify(|style| style.node = None)
+                    .or_insert_with(|| Declaration {
+                        node: Some(node),
+                        visual: OnceCell::new(),
+                    });
             }
         }
-        result
+        Ok(result)
     }
 
     pub(super) fn property(
@@ -103,12 +127,16 @@ impl<'a, 'i> Catalog<'a, 'i> {
     pub(in crate::odf::sheet) fn common_cell(&self, name: &str) -> Result<Option<Node<'a, 'i>>> {
         self.common
             .get(&(CELL, name))
-            .map(|n| n.ok_or(Error::InvalidPackage))
+            .map(|entry| entry.node.ok_or(Error::InvalidPackage))
             .transpose()
     }
 
     pub(in crate::odf::sheet) fn taken(&self, name: &str) -> bool {
         self.automatic.contains_key(&(CELL, name)) || self.common.contains_key(&(CELL, name))
+    }
+
+    pub(super) fn has_numbers(&self) -> bool {
+        !self.numbers.is_empty()
     }
 
     pub(super) fn number(&self, name: Option<&str>) -> Result<Option<&str>> {
@@ -118,10 +146,15 @@ impl<'a, 'i> Catalog<'a, 'i> {
         match data {
             None => Ok(None),
             Some(name) => {
-                let code = self
+                let style = self
                     .numbers
                     .get(name)
-                    .and_then(Option::as_deref)
+                    .and_then(Option::as_ref)
+                    .ok_or(Error::Unsupported)?;
+                let code = style
+                    .code
+                    .get_or_init(|| numbers::decode(style.node))
+                    .as_deref()
                     .ok_or(Error::Unsupported)?;
                 Ok((!code.is_empty()).then_some(code))
             }
@@ -144,7 +177,7 @@ impl<'a, 'i> Catalog<'a, 'i> {
                 common
             };
             let Some(named) = named else { break };
-            let style = named.ok_or(Error::InvalidPackage)?;
+            let style = named.node.ok_or(Error::InvalidPackage)?;
             if let Some(value) = property(style)? {
                 return Ok(Some(value));
             }
@@ -157,7 +190,7 @@ impl<'a, 'i> Catalog<'a, 'i> {
         let Some(style) = self.common.get(&(family, "")) else {
             return Ok(None);
         };
-        property(style.ok_or(Error::InvalidPackage)?)
+        property(style.node.ok_or(Error::InvalidPackage)?)
     }
 
     pub(super) fn rtl(&self, node: Node<'_, '_>) -> Result<bool> {
@@ -204,6 +237,20 @@ impl<'a, 'i> Catalog<'a, 'i> {
     }
 
     pub(super) fn cell(&self, name: Option<&str>) -> Result<CellStyle> {
+        let entry = name
+            .and_then(|name| {
+                self.automatic
+                    .get(&(CELL, name))
+                    .or_else(|| self.common.get(&(CELL, name)))
+            })
+            .or_else(|| self.common.get(&(CELL, "")));
+        let Some(entry) = entry else {
+            return Ok(CellStyle::default());
+        };
+        *entry.visual.get_or_init(|| self.resolve_cell(name))
+    }
+
+    fn resolve_cell(&self, name: Option<&str>) -> Result<CellStyle> {
         let wrap = self.property(CELL, name, FO, "wrap-option")? == Some("wrap");
         let unlocked = matches!(
             self.property(CELL, name, STYLE, "cell-protect")?,
@@ -576,7 +623,7 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
         };
         let previous = base.and_then(|s| self.catalog.automatic.get(&(family, s)));
         let xml = if let Some(previous) = previous {
-            let node = previous.ok_or(Error::Unrepresentable)?;
+            let node = previous.node.ok_or(Error::Unrepresentable)?;
             if node
                 .descendants()
                 .any(|n| n.is_element() && n.attributes().any(|a| a.name() == "id"))
@@ -686,4 +733,45 @@ fn attributes(family: &str, changes: &[Change]) -> Result<String> {
     }
     append(&mut xml, "/>")?;
     Ok(xml)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numeric_definitions_decode_only_on_first_use_and_cache_unsupported_results() -> Result<()> {
+        let source = format!(
+            r#"<o:document-content xmlns:o="{OFFICE}" xmlns:s="{STYLE}" xmlns:n="{}">
+                <o:automatic-styles>
+                    <n:number-style s:name="N1"><n:number n:decimal-places="2"/></n:number-style>
+                    <n:number-style s:name="N2"><n:number n:decimal-places="3"/></n:number-style>
+                    <n:number-style s:name="N3"><n:number/><s:map/></n:number-style>
+                    <s:style s:name="C1" s:family="table-cell" s:data-style-name="N1">
+                        <s:table-cell-properties s:cell-protect="none"/>
+                    </s:style>
+                    <s:style s:name="C3" s:family="table-cell" s:data-style-name="N3"/>
+                </o:automatic-styles>
+            </o:document-content>"#,
+            numbers::NS
+        );
+        let doc = parse(&source)?;
+        let catalog = Catalog::new(doc.root_element(), None)?;
+        let cached = |name: &str| catalog.numbers[name].as_ref().unwrap().code.get();
+        let visual = &catalog.automatic[&(CELL, "C1")].visual;
+        assert!(visual.get().is_none());
+        let cell = catalog.cell(Some("C1"))?;
+        assert!(cell.unlocked);
+        assert_eq!(visual.get(), Some(&Ok(cell)));
+        assert_eq!(catalog.cell(Some("C1"))?, cell);
+        assert!(catalog.automatic[&(CELL, "C3")].visual.get().is_none());
+        assert!(cached("N1").is_none());
+        assert_eq!(catalog.number(Some("C1"))?, Some("0.00"));
+        assert_eq!(cached("N1").unwrap().as_deref(), Some("0.00"));
+        assert!(cached("N3").is_none());
+        assert_eq!(catalog.number(Some("C3")), Err(Error::Unsupported));
+        assert_eq!(cached("N3"), Some(&None));
+        assert!(cached("N2").is_none());
+        Ok(())
+    }
 }

@@ -299,6 +299,10 @@ impl Table {
                 )?;
                 next_grid.set_bold(rows.clone(), columns.clone(), grid.is_bold(key.0, key.1))?;
                 next_grid.set_wrap(rows.clone(), columns.clone(), grid.is_wrapped(key.0, key.1))?;
+                let original = grid.number_format(key.0, key.1);
+                if next_grid.number_format(target.0, target.1) != original {
+                    next_grid.set_number_format(rows.clone(), columns.clone(), original)?;
+                }
                 next_grid.set_direction(rows, columns, grid.direction(key.0, key.1))?;
             }
             let mut cell = cell.clone();

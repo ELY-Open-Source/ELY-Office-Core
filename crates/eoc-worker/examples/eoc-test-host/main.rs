@@ -23,6 +23,7 @@ mod table_calculation;
 mod table_collaboration;
 mod table_exchange;
 mod table_organization;
+mod table_sparse;
 mod tiles;
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -111,6 +112,7 @@ const RUNS: &[(&str, Replay)] = &[
     ("sdk.table_workbook", |_, case| table::run(case)),
     ("sdk.table_functions", |_, case| functions::run(case)),
     ("sdk.table_arrays", |_, case| table_arrays::run(case)),
+    ("sdk.table_sparse", |_, case| table_sparse::run(case)),
     ("sdk.table_precision", |_, case| precision::run(case)),
     ("sdk.table_exchange", |_, case| table_exchange::run(case)),
     ("sdk.table_comments", |_, case| {

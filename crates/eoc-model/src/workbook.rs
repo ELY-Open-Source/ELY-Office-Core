@@ -258,6 +258,7 @@ impl Model {
             None
         };
         self.workbook.set(id, sheet)?;
+        self.calculation_chain = None;
         if let Some(issues) = locked {
             self.workbook.locked.insert(id, issues);
         } else {
@@ -330,6 +331,7 @@ impl Model {
         self.workbook
             .names
             .insert((value.sheet, value.name.to_uppercase()), value);
+        self.calculation_chain = None;
         Ok(())
     }
 
@@ -498,6 +500,7 @@ impl Transaction<'_> {
             .remove(&key)
             .ok_or(ModelError::InvalidLocation)?;
         self.0.workbook.hidden_names.remove(&key);
+        self.0.calculation_chain = None;
         Ok(old)
     }
 

@@ -8,6 +8,9 @@ use crate::format::DateSystem;
 use crate::formula::Binary;
 use crate::organize::wildcard;
 
+mod index;
+pub(in crate::eval) use index::Indexes;
+
 pub(super) struct Criterion {
     op: Binary,
     expected: Value,
@@ -80,6 +83,15 @@ impl Criterion {
         actual: &Value,
         numeric_blanks: bool,
     ) -> Result<bool> {
+        self.test(actual, numeric_blanks, |steps| engine.steps(steps))
+    }
+
+    fn test(
+        &self,
+        actual: &Value,
+        numeric_blanks: bool,
+        mut charge: impl FnMut(usize) -> Result<()>,
+    ) -> Result<bool> {
         use Value::*;
         let unequal = self.op == Binary::NotEqual;
         let equality = matches!(self.op, Binary::Equal | Binary::NotEqual);
@@ -105,7 +117,7 @@ impl Criterion {
                         .max(1)
                         .checked_mul(target.len())
                         .ok_or(EvalError::Limit)?;
-                    engine.steps(cost.div_ceil(64))?;
+                    charge(cost.div_ceil(64))?;
                     wildcard(&s.to_uppercase(), target) != unequal
                 } else if self.prefix {
                     s.to_uppercase().starts_with(target.as_str())
@@ -186,14 +198,21 @@ impl Conditional {
     fn insert(&mut self, engine: &mut Engine<'_>, input: Operand) -> Result<usize> {
         if let Operand::Areas(areas) = &input
             && let Some(index) = self.inputs.iter().position(
-                |existing| matches!(existing, Series::Cells { area, .. } if *area == areas[0]),
+                |existing| matches!(existing, Series::Cells { area, .. } | Series::Indexed { area, .. } if *area == areas[0]),
             )
         {
             return Ok(index);
         }
         let index = self.inputs.len();
-        self.inputs.push(Series::new(engine, input)?);
+        self.inputs.push(Series::conditional(engine, input)?);
         Ok(index)
+    }
+
+    fn sources(&self) -> &[Series] {
+        match self.result {
+            Some(index) => std::slice::from_ref(&self.inputs[index]),
+            None => &self.inputs,
+        }
     }
 }
 
@@ -276,11 +295,12 @@ impl Engine<'_> {
                 None => 0,
             });
         }
-        let sources = match calculation.result {
-            Some(index) => std::slice::from_ref(&calculation.inputs[index]),
-            None => &calculation.inputs,
-        };
-        let keys = Series::positions(self, sources)?;
+        if output.single()
+            && let Some(value) = calculation.indexed(self)?
+        {
+            return Ok(Operand::Scalar(value));
+        }
+        let keys = Series::positions(self, calculation.sources())?;
         let mut grid = self.grid(output)?;
         let work = keys
             .len()

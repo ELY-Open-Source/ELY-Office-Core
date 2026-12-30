@@ -1,3 +1,4 @@
+mod columns;
 mod numbers;
 pub(super) use numbers::Numbers;
 pub(crate) use numbers::builtin;
@@ -356,10 +357,11 @@ impl StyleList<'_, '_> {
     }
 }
 
-fn current(node: Node<'_, '_>, formats: &Formats<'_>) -> Result<WorksheetGrid> {
+fn current(node: Node<'_, '_>, formats: &mut Formats<'_>) -> Result<Table> {
+    formats.load(node)?;
     let mut table = Table::new(ROWS, COLUMNS)?;
     tracks::read(node, &mut table, formats)?;
-    Ok(table.grid().cloned().unwrap_or_default())
+    Ok(table)
 }
 
 fn patch(
@@ -372,20 +374,32 @@ fn patch(
     let expected = target.grid().unwrap_or(&empty);
     let doc = parse(source)?;
     let sheet = doc.root_element();
-    let actual = current(sheet, &styles.formats)?;
-    let mut required = changed(&actual, expected)?;
-    for ((r, c), code) in target.number_formats() {
-        if old.and_then(|s| s.number_format(r, c)) != Some(code) {
-            required.insert((r, c));
-        }
+    let mut observed = current(sheet, &mut styles.formats)?;
+    let columns = columns::changes(sheet, observed.grid().unwrap_or(&empty), expected, styles)?;
+    if !columns.is_empty() {
+        let preview = tracks::style_columns(sheet, styles.ns, &columns)?;
+        let xf = styles.apply()?;
+        let tree = parse(&xf)?;
+        let mut projected = formats(Some(tree.root_element()))?;
+        observed = current(parse(&preview)?.root_element(), &mut projected)?;
     }
-    if let Some(old) = old {
-        for (pos, _) in old.number_formats() {
-            if target.cell(pos.0, pos.1).is_some() && target.number_format(pos.0, pos.1).is_none() {
-                required.insert(pos);
+    let actual = observed.grid().unwrap_or(&empty);
+    let mut required = changed(actual, expected)?;
+    observed
+        .number_format_changes(target, MAX_EXPANDED_BYTES, |rs, cs, _| {
+            let max = MAX_EXPANDED_BYTES / 96;
+            if rs.len().saturating_mul(cs.len()) > max.saturating_sub(required.len()) {
+                return Err(eoc_model::TableError::ResourceLimit);
             }
-        }
-    }
+            for row in rs {
+                required.extend(cs.clone().map(|c| (row, c)));
+            }
+            Ok(())
+        })
+        .map_err(|e| match e {
+            eoc_model::TableError::ResourceLimit => Error::Limit,
+            _ => Error::Table(e),
+        })?;
     let inherited = children(sheet, "cols")
         .any(|list| children(list, "col").any(|col| col.has_attribute("style")))
         || sheet.descendants().any(|node| {
@@ -399,7 +413,11 @@ fn patch(
         }
     }
     if required.is_empty() {
-        return Ok(None);
+        return if columns.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(tracks::style_columns(sheet, styles.ns, &columns)?))
+        };
     }
     let text = update::blanks(sheet, styles.ns, &required)?;
     let doc = parse(&text)?;
@@ -423,7 +441,12 @@ fn patch(
             };
             let mut wanted = Format::for_cell(index, expected, r, c);
             let code = target.number_format(r, c);
-            wanted.number = if code == old.and_then(|source| source.number_format(r, c)) {
+            wanted.number = if code
+                == styles
+                    .formats
+                    .numbers
+                    .code(styles.formats.numbers.id(index))
+            {
                 styles.formats.numbers.id(index)
             } else {
                 styles.numbers.resolve(&styles.formats.numbers, code)?
@@ -440,7 +463,11 @@ fn patch(
     if !required.is_empty() {
         return Err(Error::Unrepresentable);
     }
-    Ok(Some(edits.apply(&text)?))
+    let mut text = edits.apply(&text)?;
+    if !columns.is_empty() {
+        text = tracks::style_columns(parse(&text)?.root_element(), styles.ns, &columns)?;
+    }
+    Ok(Some(text))
 }
 
 pub(crate) fn write(before: &Model, after: &Model, out: &mut Parts) -> Result<()> {
@@ -518,29 +545,16 @@ pub(crate) fn write(before: &Model, after: &Model, out: &mut Parts) -> Result<()
     if !modified.is_empty() {
         let check = Opc::open(out)?;
         let tree = check.styles()?;
-        let formats = formats(tree.as_ref().map(roxmltree::Document::root_element))?;
+        let mut formats = formats(tree.as_ref().map(roxmltree::Document::root_element))?;
         let empty = WorksheetGrid::default();
         for (file, table) in modified {
             let xml = parse(out.text(&file)?)?;
-            let grid = current(xml.root_element(), &formats)?;
-            let data = child(xml.root_element(), "sheetData")?.ok_or(Error::InvalidXml)?;
-            let mut expected = table.number_formats().collect::<BTreeMap<_, _>>();
-            for item in rows(data) {
-                let (r, n) = item?;
-                for col in cells(n, r) {
-                    let (c, cell) = col?;
-                    if let Some(code) = expected.remove(&(r, c)) {
-                        let index = cell.attribute("s").map(number).transpose()?.unwrap_or(0);
-                        if formats.numbers.code(formats.numbers.id(index)) != Some(code) {
-                            return Err(Error::Unrepresentable);
-                        }
-                    }
-                }
-            }
-            if !expected.is_empty() {
+            let check = current(xml.root_element(), &mut formats)?;
+            let grid = check.grid().unwrap_or(&empty);
+            if !check.same_number_formats(table, MAX_EXPANDED_BYTES)? {
                 return Err(Error::Unrepresentable);
             }
-            if !changed(&grid, table.grid().unwrap_or(&empty))?.is_empty() {
+            if !changed(grid, table.grid().unwrap_or(&empty))?.is_empty() {
                 return Err(Error::Unrepresentable);
             }
         }

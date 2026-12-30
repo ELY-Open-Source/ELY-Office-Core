@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::ops::{Index, Range, RangeInclusive};
 use std::sync::Arc;
 
@@ -224,7 +225,175 @@ impl Cells {
     }
 }
 
+pub(super) fn validate_code(row: u32, column: u32, code: &str) -> Result<(), TableError> {
+    if code.is_empty() || code.contains('\0') {
+        return Err(TableError::InvalidCell { row, column });
+    }
+    if code.encode_utf16().take(255).count() == 255 {
+        return Err(TableError::ResourceLimit);
+    }
+    Ok(())
+}
+
+// Each layer is disjoint. Touching edges cancel even when the source rectangles differ.
+type Edges = [usize; 4];
+
+struct FormatSweep<'a> {
+    codes: Vec<&'a str>,
+    index: BTreeMap<&'a str, usize>,
+    events: BTreeMap<Key, Edges>,
+    remaining: usize,
+}
+
+impl<'a> FormatSweep<'a> {
+    fn mark(
+        &mut self,
+        rows: Range<u32>,
+        cols: Range<u32>,
+        layer: usize,
+        code: &'a str,
+    ) -> Result<(), TableError> {
+        let id = if let Some(&id) = self.index.get(code) {
+            id
+        } else {
+            self.remaining = self
+                .remaining
+                .checked_sub(size_of::<(&str, &str, usize)>())
+                .ok_or(TableError::ResourceLimit)?;
+            let id = self.codes.len();
+            self.index.insert(code, id);
+            self.codes.push(code);
+            id
+        };
+        for row in [rows.start, rows.end] {
+            for col in [cols.start, cols.end] {
+                let key = (row, col);
+                let edges = match self.events.entry(key) {
+                    std::collections::btree_map::Entry::Vacant(slot) => {
+                        self.remaining = self
+                            .remaining
+                            .checked_sub(size_of::<(Key, Edges)>())
+                            .ok_or(TableError::ResourceLimit)?;
+                        slot.insert([0; 4])
+                    }
+                    std::collections::btree_map::Entry::Occupied(slot) => slot.into_mut(),
+                };
+                edges[layer] ^= id;
+                if *edges == [0; 4] {
+                    self.events.remove(&key);
+                    self.remaining += size_of::<(Key, Edges)>();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn collect(before: &'a Table, after: &'a Table, max_bytes: usize) -> Result<Self, TableError> {
+        let mut sweep = Self {
+            codes: vec![""],
+            index: BTreeMap::new(),
+            events: BTreeMap::new(),
+            remaining: max_bytes,
+        };
+        for (table, layer) in [(before, 0), (after, 2)] {
+            if let Some(grid) = table.grid() {
+                for (rows, cols, code) in grid.number_format_ranges() {
+                    sweep.mark(rows, cols, layer, code)?;
+                }
+            }
+            for ((row, col), code) in table.number_formats() {
+                sweep.mark(row..row + 1, col..col + 1, layer + 1, code)?;
+            }
+        }
+        Ok(sweep)
+    }
+
+    fn visit(
+        self,
+        mut work: usize,
+        mut emit: impl FnMut(Range<u32>, Range<u32>, Option<&str>) -> Result<bool, TableError>,
+    ) -> Result<bool, TableError> {
+        let mut active = BTreeMap::new();
+        let mut events = self.events.into_iter().peekable();
+        while let Some(((row, col), change)) = events.next() {
+            let entry = active.entry(col).or_insert([0; 4]);
+            toggle(entry, change);
+            if *entry == [0; 4] {
+                active.remove(&col);
+            }
+            let Some(&((next, _), _)) = events.peek() else {
+                break;
+            };
+            if next == row {
+                continue;
+            }
+            work = work
+                .checked_sub(active.len())
+                .ok_or(TableError::ResourceLimit)?;
+            let mut left = 0;
+            let mut values = [0; 4];
+            for (&right, &change) in &active {
+                let [base, cell, inherited, explicit] = values;
+                let old = if cell == 0 { base } else { cell };
+                let target = if explicit == 0 { inherited } else { explicit };
+                if target != old && left < right {
+                    let code = self.codes.get(target).ok_or(TableError::InvalidLayout)?;
+                    if !emit(row..next, left..right, (target != 0).then_some(*code))? {
+                        return Ok(false);
+                    }
+                }
+                toggle(&mut values, change);
+                left = right;
+            }
+        }
+        if !active.is_empty() {
+            return Err(TableError::InvalidLayout);
+        }
+        Ok(true)
+    }
+}
+
+fn toggle(values: &mut Edges, other: Edges) {
+    for (value, change) in values.iter_mut().zip(other) {
+        *value ^= change;
+    }
+}
+
 impl Table {
+    pub fn same_number_formats(&self, other: &Self, max_bytes: usize) -> Result<bool, TableError> {
+        if self.number_formats().eq(other.number_formats())
+            && self
+                .grid()
+                .into_iter()
+                .flat_map(super::WorksheetGrid::number_format_ranges)
+                .eq(other
+                    .grid()
+                    .into_iter()
+                    .flat_map(super::WorksheetGrid::number_format_ranges))
+        {
+            return Ok(true);
+        }
+        FormatSweep::collect(self, other, max_bytes)?
+            .visit(max_bytes / size_of::<u32>(), |_, _, _| Ok(false))
+    }
+
+    /// Report disjoint row bands and the target code. None clears a previous code.
+    pub fn number_format_changes(
+        &self,
+        target: &Self,
+        max_bytes: usize,
+        mut emit: impl FnMut(Range<u32>, Range<u32>, Option<&str>) -> Result<(), TableError>,
+    ) -> Result<(), TableError> {
+        FormatSweep::collect(self, target, max_bytes)?.visit(
+            max_bytes / size_of::<u32>(),
+            |rows, cols, code| {
+                emit(rows, cols, code)?;
+                Ok(true)
+            },
+        )?;
+        Ok(())
+    }
+
     pub fn same_value(&self, other: &Self, row: u32, column: u32) -> bool {
         let key = (row, column);
         fn input(t: &Table, key: (u32, u32)) -> (&Data, &str, u32, u32) {
@@ -300,12 +469,21 @@ impl Table {
     }
 
     pub fn number_format(&self, row: u32, column: u32) -> Option<&str> {
-        self.cells.entry(&(row, column))?.number_format.as_deref()
+        self.cells
+            .entry(&(row, column))
+            .and_then(|entry| entry.number_format.as_deref())
+            .or_else(|| self.grid()?.number_format(row, column))
     }
 
+    /// Explicit single-cell codes. The grid exposes inherited areas without expanding them.
     pub fn number_formats(&self) -> impl Iterator<Item = ((u32, u32), &str)> {
-        self.formatted_cells()
-            .filter_map(|(r, c)| self.number_format(r, c).map(|code| ((r, c), code)))
+        self.formatted_cells().filter_map(|key| {
+            self.cells
+                .entry(&key)?
+                .number_format
+                .as_deref()
+                .map(|code| (key, code))
+        })
     }
 
     /// Retain the source code independently of its value. Parsing is a worksheet operation.
@@ -317,17 +495,23 @@ impl Table {
     ) -> Result<(), TableError> {
         self.check_anchor(row, column)?;
         if let Some(s) = &code {
-            if s.is_empty() || s.contains('\0') {
-                return Err(TableError::InvalidCell { row, column });
-            }
-            if s.encode_utf16().take(255).count() == 255 {
-                return Err(TableError::ResourceLimit);
-            }
-        }
-        if self.number_format(row, column) == code.as_deref() {
-            return Ok(());
+            validate_code(row, column, s)?;
+        } else if self
+            .grid()
+            .is_some_and(|grid| grid.number_format(row, column).is_some())
+        {
+            self.grid_mut()
+                .set_number_format(row..row + 1, column..column + 1, None)?;
         }
         let key = (row, column);
+        if self
+            .cells
+            .entry(&key)
+            .and_then(|entry| entry.number_format.as_deref())
+            == code.as_deref()
+        {
+            return Ok(());
+        }
         if let Some(entry) = self
             .cells
             .blocks

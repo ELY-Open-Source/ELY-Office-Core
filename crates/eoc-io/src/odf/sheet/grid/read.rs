@@ -26,7 +26,8 @@ fn tracks<'a>(
     let mut groups = BTreeMap::<usize, (Range<u32>, bool)>::new();
     let mut next = 0;
     values.set_default_size(default.or(catalog.size(spec.family, None)?))?;
-    for node in axis(sheet, spec.family, spec.groups) {
+    for (step, node) in axis(sheet, spec.family, spec.groups).enumerate() {
+        checkpoint(step)?;
         let span = extent(node, spec.repeat, &mut next, spec.limit)?;
         match node.attribute((TABLE, "visibility")) {
             Some("collapse") => {
@@ -84,7 +85,7 @@ fn tracks<'a>(
     Ok(Tracks { values, defaults })
 }
 
-fn push<T: Eq>(runs: &mut Vec<(Range<u32>, T)>, span: Range<u32>, value: T) {
+pub(super) fn push<T: Eq>(runs: &mut Vec<(Range<u32>, T)>, span: Range<u32>, value: T) {
     if let Some((last, previous)) = runs.last_mut()
         && *previous == value
         && last.end == span.start
@@ -167,7 +168,8 @@ impl Defaults<'_, '_> {
         };
         let mut col = 0;
         if let Some(row) = row {
-            for cell in cells(row) {
+            for (step, cell) in cells(row).enumerate() {
+                checkpoint(step + 1)?;
                 let span = extent(cell, COLUMN_REPEAT, &mut col, COLUMNS)?;
                 record(span, cell.attribute((TABLE, "style-name")))?;
             }
@@ -201,7 +203,12 @@ pub(super) fn load(
     let mut next = 0;
     let mut start = 0;
     let mut pending = Runs::default();
-    for row in axis(sheet, ROW, ROW_GROUPS).map(Some).chain([None]) {
+    for (step, row) in axis(sheet, ROW, ROW_GROUPS)
+        .map(Some)
+        .chain([None])
+        .enumerate()
+    {
+        checkpoint(step)?;
         let top = next;
         if let Some(row) = row {
             extent(row, ROW_REPEAT, &mut next, ROWS)?;

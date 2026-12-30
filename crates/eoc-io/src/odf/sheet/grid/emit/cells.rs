@@ -72,9 +72,9 @@ impl<'a> Cells<'a> {
         for row in out.bindings.rows() {
             out.events.entry(row).or_default();
         }
-        for &(row, _) in out.formats.keys() {
+        for (step, row) in out.formats.rows().enumerate() {
+            checkpoint(step + 1)?;
             out.events.entry(row).or_default();
-            out.events.entry(row + 1).or_default();
         }
         // Each property is a set of non-overlapping rectangles, so corners suffice for a row sweep.
         for (grid, shift) in [(old, 0), (new, 5)] {
@@ -111,7 +111,8 @@ impl<'a> Cells<'a> {
         }
         let mut next = 0;
         let mut previous = None;
-        for column in axis(sheet, COLUMN, COLUMN_GROUPS) {
+        for (step, column) in axis(sheet, COLUMN, COLUMN_GROUPS).enumerate() {
+            checkpoint(step + 1)?;
             let span = extent(column, COLUMN_REPEAT, &mut next, COLUMNS)?;
             let name = column.attribute((TABLE, DEFAULT));
             if name != previous {
@@ -140,8 +141,7 @@ impl<'a> Cells<'a> {
             .values()
             .filter_map(|edges| edges.keys().next_back())
             .copied()
-            .chain(self.formats.keys().map(|&(_, col)| col + 1))
-            .chain([self.bindings.width()])
+            .chain([self.bindings.width(), self.formats.width()])
             .max()
             .unwrap_or(0)
     }
@@ -165,8 +165,10 @@ impl<'a> Cells<'a> {
             self.breaks.insert(col);
             start = Some(col);
         }
-        for (&(_, col), _) in self.formats.range((row, 0)..=(row, u32::MAX)) {
-            self.breaks.extend([col, col + 1]);
+        for (span, _) in self.formats.active(row) {
+            self.breaks.extend([span.start, span.end]);
+            self.breaks
+                .extend(self.defaults.range(span.clone()).map(|(&key, _)| key));
         }
         let mut previous = 0;
         let mut value = 0u16;
@@ -199,7 +201,7 @@ impl<'a> Cells<'a> {
             .range(..=at)
             .next_back()
             .and_then(|(_, &(end, delta))| (at < end).then_some(delta));
-        let code = self.formats.get(&(self.current, at)).map(String::as_str);
+        let code = self.formats.code(self.current, at);
         let maps = self.bindings.maps(at);
         if delta.is_none() && code.is_none() && maps.is_none() {
             return Ok(None);
@@ -232,7 +234,8 @@ impl<'a> Cells<'a> {
         };
         let mut next = 0;
         if let Some(row) = row {
-            for cell in cells(row) {
+            for (step, cell) in cells(row).enumerate() {
+                checkpoint(step + 1)?;
                 let span = extent(cell, COLUMN_REPEAT, &mut next, COLUMNS)?;
                 if span.start >= end {
                     break;
@@ -263,7 +266,8 @@ impl<'a> Cells<'a> {
             }
         }
         let mut tail = String::new();
-        for segment in segments(next..end, &self.breaks) {
+        for (step, segment) in segments(next..end, &self.breaks).enumerate() {
+            checkpoint(step + 1)?;
             let name = self.style(row, None, segment.start, styles)?;
             let mut attr = name
                 .map(|s| format!(r#" table:style-name="{s}""#))

@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::sync::atomic::AtomicBool;
 
 use eoc_model::{Calculation, FormulaKind};
@@ -16,6 +17,7 @@ pub(super) struct Round<'a> {
     pub cycles: Vec<Cycle>,
     todo: BTreeSet<Address>,
     resizes: usize,
+    scans: RefCell<eval::Scans>,
 }
 
 impl<'a> Round<'a> {
@@ -36,6 +38,7 @@ impl<'a> Round<'a> {
             cycles: Vec::new(),
             todo: BTreeSet::new(),
             resizes: 0,
+            scans: RefCell::default(),
         }
     }
 
@@ -130,6 +133,8 @@ impl<'a> Round<'a> {
             failures: self.failures,
             cycles: self.cycles,
             rebuilt: false,
+            scans: self.scans.into_inner().stats,
+            expanded: std::mem::take(&mut engine.expanded),
         })
     }
 
@@ -246,10 +251,15 @@ impl<'a> Round<'a> {
                 .ok_or(ModelError::InvalidCell(at))?
                 .as_ref()
                 .map_err(|_| EvalError::Model(ModelError::InvalidCell(at)))?;
-            eval::evaluate_in(
+            let mut scans = self.scans.borrow_mut();
+            eval::evaluate_scanned(
                 formula,
                 at,
-                (self.base.model(), Some(self.base)),
+                (
+                    self.base.model(),
+                    Some(self.base),
+                    provisional.is_empty().then_some(&mut *scans),
+                ),
                 self.context,
                 |cell| self.read(engine, cell, provisional),
                 |cell| engine.spills.get(&cell).copied(),
@@ -346,6 +356,7 @@ impl<'a> Round<'a> {
         .then_some(range);
         let mut touched = BTreeSet::new();
         if before != after {
+            self.scans.get_mut().resize(before, after);
             self.resizes += 1;
             if self.resizes > engine.formulas.len().saturating_mul(4).max(32) {
                 return Err(Error::UnstableSpill);

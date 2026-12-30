@@ -44,7 +44,8 @@ pub struct LoadBatch {
     document: DocumentId,
     start: usize,
     end: usize,
-    model: Model,
+    pub(super) model: Model,
+    pub(super) staged: Option<Parts>,
     links: Vec<crate::external::Binding>,
     remaining: usize,
 }
@@ -203,6 +204,10 @@ impl Package {
     }
 
     pub fn prepare_load(&self, units: usize) -> Result<Option<LoadBatch>> {
+        self.prepare_from(units, &self.parts)
+    }
+
+    pub(super) fn prepare_from(&self, units: usize, parts: &Parts) -> Result<Option<LoadBatch>> {
         if units == 0 {
             return Err(Error::InvalidRange);
         }
@@ -218,16 +223,16 @@ impl Package {
             let (chunk, _, count) = crate::legacy::read(format, &imported.bytes, start..end)?;
             model = chunk;
             Ok(count)
-        } else if self.parts.contains(odf::MIME) {
+        } else if parts.contains(odf::MIME) {
             odf::read_range(
-                &self.parts,
+                parts,
                 self.input.app(),
                 start..end,
                 &mut model,
                 &mut remaining,
             )
         } else {
-            crate::opc::Opc::open(&self.parts)?.read_range(start..end, &mut model, &mut remaining)
+            crate::opc::Opc::open(parts)?.read_range(start..end, &mut model, &mut remaining)
         }
         .inspect_err(|code| {
             eprintln!("stage=load_prepare start={start} end={end} code={code:?}")
@@ -244,13 +249,14 @@ impl Package {
         } else if self.imported.is_some() {
             Vec::new()
         } else {
-            crate::external::bind(&self.parts, &mut model)?
+            crate::external::bind(parts, &mut model)?
         };
         Ok(Some(LoadBatch {
             document: self.base.version().document,
             start,
             end,
             model,
+            staged: None,
             links,
             remaining,
         }))
@@ -265,6 +271,11 @@ impl Package {
         }
         let loader = self.loader.as_mut().ok_or(Error::StaleLoad)?;
         self.base = loader.append(document, batch.model)?;
+        if let Some(staged) = batch.staged {
+            self.parts.publish(staged);
+        } else {
+            self.parts.workbook_bytes = None;
+        }
         self.body.loaded = batch.end;
         self.remaining = batch.remaining;
         self.links = batch.links;

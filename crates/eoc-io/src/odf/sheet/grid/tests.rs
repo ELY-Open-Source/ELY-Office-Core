@@ -217,7 +217,7 @@ fn source_locks_and_nonrepeatable_extensions_are_never_removed() -> Result<()> {
             node,
             &old,
             &new,
-            BTreeMap::new(),
+            numbers::Formats::default(),
             rules::Bindings::default(),
             &mut writer,
             &mut edits

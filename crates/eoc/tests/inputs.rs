@@ -156,6 +156,8 @@ mod word_table_styles;
 mod xlsx_arrays;
 #[path = "inputs/xlsx_groups.rs"]
 mod xlsx_groups;
+#[path = "inputs/xlsx_sparse.rs"]
+mod xlsx_sparse;
 
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 

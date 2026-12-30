@@ -1,4 +1,5 @@
 mod conditional;
+pub(super) use conditional::Indexes;
 mod database;
 mod range;
 mod statistics;
@@ -9,7 +10,7 @@ use super::{
 };
 use statistics::{Moments, ordered, permut};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Function {
     Sum,
     Squares,

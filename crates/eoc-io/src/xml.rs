@@ -9,7 +9,7 @@ use std::ops::Range;
 
 use roxmltree::{Document, Node, ParsingOptions};
 
-use crate::{Error, MAX_EXPANDED_BYTES, Result};
+use crate::{Error, MAX_EXPANDED_BYTES, Result, stream};
 
 const MAX_DEPTH: usize = 256;
 
@@ -27,11 +27,16 @@ pub(super) fn check_depth(text: &str) -> Result<usize> {
     let mut reader = Reader::from_str(text);
     let mut depth = 0usize;
     let mut peak = 0usize;
+    let mut next = stream::BLOCK as u64;
     loop {
         let event = reader.read_event().map_err(|_| {
             eprintln!("stage=xml_scan offset={}", reader.error_position());
             Error::InvalidXml
         })?;
+        if reader.buffer_position() >= next {
+            stream::decoded(0)?;
+            next = reader.buffer_position() + stream::BLOCK as u64;
+        }
         match event {
             Event::Start(_) | Event::Empty(_) if depth == MAX_DEPTH => {
                 eprintln!(
@@ -72,6 +77,7 @@ pub(crate) fn parse(text: &str) -> Result<Document<'_>> {
         return Err(Error::Limit);
     }
     let depth = check_depth(text)?;
+    stream::decoded(0)?;
     let parse = || {
         Document::parse_with_options(
             text,
@@ -109,6 +115,9 @@ pub(crate) fn parse(text: &str) -> Result<Document<'_>> {
             _ => Error::InvalidXml,
         }
     })?;
+    if text.len() >= stream::BLOCK {
+        stream::decoded(0)?;
+    }
     if text.contains("AlternateContent")
         || text.contains("MustUnderstand")
         || text.contains("Choice")
@@ -149,6 +158,7 @@ pub(crate) fn broken_fragment(fragment: &str, targets: &BTreeSet<&str>) -> bool 
 pub(crate) fn escape(s: &str) -> Result<String> {
     let mut out = String::new();
     out.try_reserve(s.len()).map_err(|_| Error::Limit)?;
+    let mut next = stream::BLOCK;
     for c in s.chars() {
         match c {
             '&' => out.push_str("&amp;"),
@@ -163,12 +173,29 @@ pub(crate) fn escape(s: &str) -> Result<String> {
         if out.len() > MAX_EXPANDED_BYTES {
             return Err(Error::Limit);
         }
+        if out.len() >= next {
+            stream::checkpoint()?;
+            next = out.len() + stream::BLOCK;
+        }
     }
     Ok(out)
 }
 
 #[derive(Default)]
 pub(crate) struct Edits(Vec<(Range<usize>, String)>);
+
+fn copy_xml(out: &mut String, mut source: &str) -> Result<()> {
+    if source.len() >= stream::BLOCK && stream::active() {
+        while source.len() >= stream::BLOCK {
+            let (block, tail) = source.split_at(source.floor_char_boundary(stream::BLOCK));
+            out.push_str(block);
+            stream::checkpoint()?;
+            source = tail;
+        }
+    }
+    out.push_str(source);
+    Ok(())
+}
 
 impl Edits {
     pub(crate) fn replace(&mut self, range: Range<usize>, replacement: String) {
@@ -236,10 +263,16 @@ impl Edits {
     }
 
     pub(crate) fn apply(mut self, source: &str) -> Result<String> {
+        if self.0.len() >= 1024 {
+            stream::checkpoint()?;
+        }
         self.0.sort_by_key(|(span, _)| (span.start, span.end));
         let mut cursor = 0;
         let mut len = source.len();
-        for (span, value) in &self.0 {
+        for (i, (span, value)) in self.0.iter().enumerate() {
+            if (i + 1).is_multiple_of(1024) {
+                stream::checkpoint()?;
+            }
             if cursor > span.start || source.get(span.clone()).is_none() {
                 return Err(Error::Unrepresentable);
             }
@@ -254,12 +287,17 @@ impl Edits {
         let mut out = String::new();
         out.try_reserve_exact(len).map_err(|_| Error::Limit)?;
         cursor = 0;
+        let mut next = stream::BLOCK;
         for (span, value) in self.0 {
-            out.push_str(&source[cursor..span.start]);
-            out.push_str(&value);
+            copy_xml(&mut out, &source[cursor..span.start])?;
+            copy_xml(&mut out, &value)?;
+            if out.len() >= next {
+                stream::checkpoint()?;
+                next = out.len() + stream::BLOCK;
+            }
             cursor = span.end;
         }
-        out.push_str(&source[cursor..]);
+        copy_xml(&mut out, &source[cursor..])?;
         Ok(out)
     }
 }

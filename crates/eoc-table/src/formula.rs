@@ -10,6 +10,7 @@ mod structured;
 pub use storage::to_excel_formula;
 
 use std::ops::Range;
+use std::sync::Arc;
 
 pub use bar::{AddressMode, FormulaBar, Highlight, Parameter, ParameterHint};
 pub use eoc_model::valid_sheet_name;
@@ -176,6 +177,12 @@ pub enum ExpressionKind {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Formula {
+    code: Arc<Program>,
+    offset: (i64, i64),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Program {
     source: String,
     references: Vec<Reference>,
     nodes: Vec<Expression>,
@@ -213,24 +220,24 @@ impl Formula {
     }
 
     pub fn source(&self) -> &str {
-        &self.source
+        &self.code.source
     }
 
     pub fn root(&self) -> NodeId {
-        self.root
+        self.code.root
     }
 
     pub fn nodes(&self) -> &[Expression] {
-        &self.nodes
+        &self.code.nodes
     }
 
     pub fn legacy_array(&self) -> bool {
-        self.legacy_array
+        self.code.legacy_array
     }
 
     /// Includes names and structured references, in source order. No external source is opened.
     pub fn references(&self) -> &[Reference] {
-        &self.references
+        &self.code.references
     }
 
     pub fn shifted(&self, rows: i64, columns: i64) -> Result<String> {

@@ -200,8 +200,10 @@ fn same_cells(
         || !same_groups(before, after, open)
         || left.filters() != right.filters()
         || !left.print_settings().equivalent(right.print_settings())
-        || !left.number_formats().eq(right.number_formats())
-        || left.grid().unwrap_or(&default) != right.grid().unwrap_or(&default)
+        || !left
+            .grid()
+            .unwrap_or(&default)
+            .same_layout(right.grid().unwrap_or(&default))
         || original.is_some_and(|s| actual.sheet(b).is_none_or(|t| s.protection != t.protection))
     {
         return false;
@@ -247,7 +249,9 @@ pub(super) fn verify(expected: &Model, actual: &Model, output: &Package) -> Resu
         if !left.annotations().sparklines.is_empty() || !right.annotations().sparklines.is_empty() {
             return Err(Error::Unrepresentable);
         }
-        if !same_cells((expected, before, left), (actual, after, right), open) {
+        if !left.same_number_formats(right, crate::MAX_EXPANDED_BYTES)?
+            || !same_cells((expected, before, left), (actual, after, right), open)
+        {
             return Err(Error::Unrepresentable);
         }
         let merges = left

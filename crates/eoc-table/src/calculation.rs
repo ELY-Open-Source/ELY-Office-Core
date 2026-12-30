@@ -1,7 +1,9 @@
+mod dependencies;
 mod index;
 mod round;
 mod scenario;
 mod schedule;
+pub use dependencies::{Expansion, stale_caches};
 pub use scenario::DataTable;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -80,6 +82,8 @@ pub struct Report {
     pub failures: BTreeMap<Address, Failure>,
     pub cycles: Vec<Cycle>,
     pub rebuilt: bool,
+    pub scans: crate::eval::ScanStats,
+    pub expanded: BTreeMap<Expansion, usize>,
 }
 
 fn contains(range: CellRange, at: Address) -> bool {
@@ -118,11 +122,15 @@ fn members(region: CellRange) -> impl Iterator<Item = Address> {
 pub struct Calculator {
     pub mode_override: Option<Mode>,
     pub iteration: Option<Iteration>,
-    version: Option<Version>,
+    previous: Option<Snapshot>,
+    expanded: BTreeMap<Expansion, usize>,
     scenario_document: Option<eoc_model::DocumentId>,
     temporary_tables: BTreeSet<Address>,
     scenarios: BTreeMap<Address, CellRange>,
     formulas: BTreeMap<Address, Result<Formula, FormulaError>>,
+    fill_buffer: String,
+    parsed: usize,
+    reused: usize,
     index: Index,
     dirty: BTreeSet<Address>,
     volatile: BTreeSet<Address>,
@@ -171,108 +179,6 @@ fn index_group_inputs(model: &Model, index: &mut Index, at: Address) -> Result<(
         index.set(at, inputs);
     }
     Ok(())
-}
-
-pub fn stale_caches(before: &Model, snapshot: &Snapshot) -> Result<BTreeSet<Address>, ModelError> {
-    let model = snapshot.model();
-    let mut cached = BTreeSet::new();
-    let mut owners = BTreeMap::new();
-    for at in model.cached_formula_cells() {
-        if model.sheet(at.table).is_none() || snapshot.confirmed_result(at).is_some() {
-            continue;
-        }
-        if table(model, at.table)?.formula(at.row, at.column).is_none() {
-            let Some(owner) = group_anchor(model, at)? else {
-                continue;
-            };
-            owners.insert(at, owner);
-        }
-        cached.insert(at);
-    }
-    if cached.is_empty() {
-        return Ok(cached);
-    }
-    let old = before.calculation_settings();
-    let settings = model.calculation_settings();
-    if old.date_system != settings.date_system
-        || old.full_precision != settings.full_precision
-        || old.iterate != settings.iterate
-        || settings.iterate
-            && (old.iterate_count != settings.iterate_count
-                || old.iterate_delta != settings.iterate_delta)
-    {
-        return Ok(cached);
-    }
-    let changes = eoc_model::ChangeSet::between(before, model);
-    let structural = changes.workbook
-        || changes.inserted.iter().any(|id| model.sheet(*id).is_some())
-        || changes.removed.iter().any(|id| before.sheet(*id).is_some())
-        || !changes.reordered.is_empty();
-    let external = !changes.external.is_empty();
-    let mut changed = Vec::new();
-    let mut affected = BTreeSet::new();
-    for cell in changes.cells {
-        if before.sheet(cell.table).is_none() || model.sheet(cell.table).is_none() {
-            continue;
-        }
-        let previous = table(before, cell.table)?;
-        let sheet = table(model, cell.table)?;
-        if !settings.full_precision
-            && previous.number_format(cell.row, cell.column)
-                != sheet.number_format(cell.row, cell.column)
-        {
-            affected.insert(cell);
-        }
-        if !previous.same_value(sheet, cell.row, cell.column) || affected.contains(&cell) {
-            if let Some(anchor) = group_anchor(model, cell)? {
-                affected.insert(anchor);
-            }
-            changed.push(cell);
-        }
-    }
-    if changed.is_empty() && !structural && !external {
-        return Ok(BTreeSet::new());
-    }
-    let mut graph = Calculator::default();
-    for &id in model
-        .order()
-        .iter()
-        .filter(|&&id| model.sheet(id).is_some())
-    {
-        let sheet = table(model, id)?;
-        for (row, column) in sheet.indexed_cells(CellKind::Formula) {
-            let cell = Address {
-                table: id,
-                row,
-                column,
-            };
-            graph.install(
-                model,
-                cell,
-                sheet
-                    .formula(row, column)
-                    .ok_or(ModelError::InvalidCell(cell))?,
-            );
-            index_group_inputs(model, &mut graph.index, cell)?;
-            let unbound = match &graph.formulas[&cell] {
-                Err(_) => true,
-                Ok(tree) => tree.references().iter().any(|r| {
-                    structural
-                        || r.workbook.is_some() && external
-                        || !matches!(r.target, formula::Target::Cells { .. })
-                }),
-            };
-            if unbound || graph.volatile.contains(&cell) {
-                affected.insert(cell);
-            }
-        }
-    }
-    for cell in changed {
-        graph.index.users(cell, &mut affected);
-    }
-    let expired = graph.invalidate(affected);
-    cached.retain(|cell| expired.contains(owners.get(cell).unwrap_or(cell)));
-    Ok(cached)
 }
 
 pub(crate) fn preview(
@@ -327,7 +233,7 @@ impl Calculator {
         }
         self.temporary_tables.insert(anchor);
         self.scenarios.insert(anchor, area);
-        self.version = None;
+        self.previous = None;
         Ok(())
     }
 
@@ -381,34 +287,85 @@ impl Calculator {
             return Err(ModelError::InvalidLocation.into());
         }
         let calculation = doc.begin_calculation(expected)?;
+        self.parsed = 0;
+        self.reused = 0;
         let rebuilt = self.sync(&snapshot, command, cancel)?;
-        self.version = None;
         let roots = self.plan(command, &snapshot);
         let result = Round::new(&snapshot, &context, command, cancel)
             .run(self, doc, calculation, roots)
             .inspect_err(|e| {
                 eprintln!("stage=calculate revision={} error={e:?}", expected.revision)
             })?;
-        self.version = Some(result.snapshot.version());
+        self.previous = Some(result.snapshot.clone());
         eprintln!(
-            "stage=calculate revision={} round={} rebuilt={rebuilt} evaluated={} failed={} pending={} cycles={}",
+            "stage=calculate revision={} round={} rebuilt={rebuilt} evaluated={} failed={} pending={} cycles={} parsed={} reused={} expanded={:?}",
             expected.revision,
             result.snapshot.version().calculation,
             result.evaluated.len(),
             result.failures.len(),
             self.dirty.len(),
-            result.cycles.len()
+            result.cycles.len(),
+            self.parsed,
+            self.reused,
+            result.expanded
         );
         Ok(Report { rebuilt, ..result })
     }
 
+    fn adjacent_formula(&mut self, cell: Address, source: &str) -> Option<Formula> {
+        let near = [
+            cell.row.checked_sub(1).map(|row| Address { row, ..cell }),
+            cell.column
+                .checked_sub(1)
+                .map(|column| Address { column, ..cell }),
+            Some(Address {
+                row: cell.row + 1,
+                ..cell
+            }),
+            Some(Address {
+                column: cell.column + 1,
+                ..cell
+            }),
+        ];
+        for neighbor in near.into_iter().flatten() {
+            if let Some(Ok(code)) = self.formulas.get(&neighbor)
+                && !self.volatile.contains(&neighbor)
+                && let Some(copy) = code.filled(
+                    source,
+                    i64::from(cell.row) - i64::from(neighbor.row),
+                    i64::from(cell.column) - i64::from(neighbor.column),
+                    &mut self.fill_buffer,
+                )
+            {
+                return Some(copy);
+            }
+        }
+        None
+    }
+
     fn install(&mut self, model: &Model, cell: Address, source: &str) {
-        let parsed = formula::parse(source);
+        let binding = self.bind(model, cell, source);
+        self.index.set(cell, binding.areas);
+    }
+
+    fn bind<'m>(
+        &mut self,
+        model: &'m Model,
+        cell: Address,
+        source: &str,
+    ) -> dependencies::Binding<'m> {
+        let parsed = if let Some(code) = self.adjacent_formula(cell, source) {
+            self.reused += 1;
+            Ok(code)
+        } else {
+            self.parsed += 1;
+            formula::parse(source)
+        };
         if self.scenarios.contains_key(&cell) && !self.temporary_tables.contains(&cell) {
             self.tables.insert(cell);
             self.volatile.insert(cell);
         }
-        if let Ok(formula) = &parsed {
+        let binding = if let Ok(formula) = &parsed {
             if eval::volatile(formula, cell, model) {
                 self.volatile.insert(cell);
             }
@@ -417,33 +374,13 @@ impl Calculator {
                 self.tables.insert(cell);
                 self.volatile.insert(cell);
             }
-            let mut ranges = Vec::new();
-            for reference in formula.references() {
-                if reference.workbook.is_some() {
-                    continue;
-                }
-                if reference.end_sheet.is_some() {
-                    let sheets: Vec<_> = model
-                        .order()
-                        .iter()
-                        .filter_map(|&id| model.sheet(id).map(|s| (id, s.name.as_str())))
-                        .collect();
-                    if let Ok(items) = reference.jump(cell.table, &sheets) {
-                        ranges.extend(items);
-                    }
-                } else if let Some(id) = reference
-                    .sheet
-                    .as_deref()
-                    .map_or(Some(cell.table), |name| model.sheet_by_name(name))
-                    && let Some(range) = reference.range(id)
-                {
-                    ranges.push(range);
-                }
-            }
-            self.index.set(cell, ranges);
-        }
+            dependencies::Binding::read(model, cell, formula)
+        } else {
+            dependencies::Binding::default()
+        };
         self.formulas.insert(cell, parsed);
         self.dirty.insert(cell);
+        binding
     }
 
     fn sync(
@@ -453,7 +390,8 @@ impl Calculator {
         cancel: &AtomicBool,
     ) -> Result<bool, Error> {
         let current = snapshot.version();
-        let prior = self.version.take();
+        let previous = self.previous.take();
+        self.expanded.clear();
         if self
             .scenario_document
             .is_some_and(|id| id != current.document)
@@ -462,25 +400,19 @@ impl Calculator {
             self.temporary_tables.clear();
             self.scenarios.clear();
         }
-        if prior == Some(current) && command != Command::Rebuild {
-            return Ok(false);
-        }
         let model = snapshot.model();
-        let changes = snapshot.changes();
-        let rebuild = command == Command::Rebuild
-            || prior != Some(snapshot.previous_version())
-            || prior.is_none_or(|v| {
-                v.external != current.external || v.calculation != current.calculation
-            })
-            || changes.workbook
-            || !changes.reordered.is_empty()
-            || !changes.removed.is_empty()
-            || !changes.inserted.is_empty()
-            || changes.updated.iter().any(|id| {
-                model.sheet(*id).is_some()
-                    && changes.invalidated.contains(id)
-                    && !changes.cells.iter().any(|c| c.table == *id)
-            });
+        let mut expansion = None;
+        let mut rebuild = true;
+        if let Some(prior) = previous.as_ref()
+            && prior.version().document == current.document
+            && command != Command::Rebuild
+        {
+            if prior.version() == current {
+                return Ok(false);
+            }
+            expansion = self.refresh(prior, snapshot, cancel)?;
+            rebuild = expansion.is_some();
+        }
         if rebuild {
             self.scenarios
                 .retain(|at, _| self.temporary_tables.contains(at));
@@ -499,6 +431,21 @@ impl Calculator {
             {
                 let sheet = table(model, id)?;
                 self.restore_scenarios(id, sheet, cancel)?;
+            }
+            for &cell in model.calculation_chain() {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(Error::Cancelled);
+                }
+                if let Some(source) = table(model, cell.table)?.formula(cell.row, cell.column) {
+                    self.install(model, cell, source);
+                }
+            }
+            for &id in model
+                .order()
+                .iter()
+                .filter(|&&id| model.sheet(id).is_some())
+            {
+                let sheet = table(model, id)?;
                 for (row, column) in sheet.indexed_cells(CellKind::Formula) {
                     if cancel.load(Ordering::Relaxed) {
                         return Err(Error::Cancelled);
@@ -508,6 +455,9 @@ impl Calculator {
                         row,
                         column,
                     };
+                    if self.formulas.contains_key(&cell) {
+                        continue;
+                    }
                     self.install(
                         model,
                         cell,
@@ -517,38 +467,18 @@ impl Calculator {
                     );
                 }
             }
-        } else {
-            let mut affected = BTreeSet::new();
-            for &cell in &changes.cells {
-                if model.sheet(cell.table).is_none() {
-                    continue;
-                }
-                if let Some(&owner) = self.owners.get(&cell) {
-                    affected.insert(owner);
-                }
-                self.index.users(cell, &mut affected);
-                if self.formulas.remove(&cell).is_some() {
-                    self.index.clear(cell);
-                    self.volatile.remove(&cell);
-                    self.tables.remove(&cell);
-                    self.dirty.remove(&cell);
-                }
-                if let Some(source) = table(model, cell.table)?.formula(cell.row, cell.column) {
-                    self.install(model, cell, source);
-                    affected.insert(cell);
-                }
+            if let Some(reason) = expansion {
+                self.expanded.insert(reason, self.formulas.len());
             }
-            self.invalidate(affected);
         }
         self.scenarios.retain(|cell, _| self.tables.contains(cell));
         self.temporary_tables
             .retain(|at| self.scenarios.contains_key(at));
-        self.spills.clear();
-        self.owners.clear();
         for (anchor, range) in snapshot.spills() {
-            self.spills.insert(anchor, range);
-            self.owners
-                .extend(members(range).skip(1).map(|c| (c, anchor)));
+            if self.spills.insert(anchor, range) != Some(range) {
+                self.owners
+                    .extend(members(range).skip(1).map(|c| (c, anchor)));
+            }
         }
         Ok(rebuild)
     }
@@ -562,9 +492,7 @@ impl Calculator {
             self.dirty.insert(at);
             self.index.users(at, &mut todo);
             if let Some(&span) = self.spills.get(&at) {
-                for cell in members(span).skip(1) {
-                    self.index.users(cell, &mut todo);
-                }
+                self.index.users_in(span, &mut todo);
             }
         }
         seen
@@ -630,3 +558,6 @@ impl Calculator {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,4 +1,4 @@
-use eoc_io::{FileFormat, Input, Package, Result};
+use eoc_io::{FileFormat, Input, Package, Result, StreamProgress};
 use eoc_model::{DocumentId, Snapshot};
 
 use crate::{FileError, LoadBatch, LoadProgress, PartInfo, Session, Source};
@@ -119,6 +119,26 @@ impl<'a> Session<'a> {
         Ok(self.attach(document, None, Some(package))?)
     }
 
+    pub fn open_workbook_bytes(
+        &mut self,
+        data: &[u8],
+        first: Option<usize>,
+        observe: impl FnMut(StreamProgress) -> bool + 'static,
+    ) -> Result<DocumentId> {
+        let (package, document) = Package::open_workbook(data, first, observe)?;
+        Ok(self.attach(document, None, Some(package))?)
+    }
+
+    pub fn open_workbook(
+        &mut self,
+        source: Source<'a>,
+        first: Option<usize>,
+        observe: impl FnMut(StreamProgress) -> bool + 'static,
+    ) -> Result<DocumentId> {
+        let opened = Package::open_workbook_file(source.file, source.credential, first, observe)?;
+        self.attach_source(source, opened)
+    }
+
     pub fn open_encrypted_bytes(&mut self, data: &[u8], credential: &[u8]) -> Result<DocumentId> {
         let (package, document) = Package::open_bytes(data, Some(credential), None)?;
         Ok(self.attach(document, None, Some(package))?)
@@ -190,6 +210,15 @@ impl<'a> Session<'a> {
 
     pub fn prepare_load(&self, id: DocumentId, units: usize) -> Result<Option<LoadBatch>> {
         self.package(id)?.prepare_load(units)
+    }
+
+    pub fn prepare_workbook_load(
+        &self,
+        id: DocumentId,
+        units: usize,
+        observe: impl FnMut(StreamProgress) -> bool + 'static,
+    ) -> Result<Option<LoadBatch>> {
+        self.package(id)?.prepare_workbook_load(units, observe)
     }
 
     pub fn publish_load(&mut self, id: DocumentId, batch: LoadBatch) -> Result<()> {
@@ -276,6 +305,17 @@ impl<'a> Session<'a> {
 
     pub fn encode(&self, snapshot: &Snapshot, target: SaveTarget) -> Result<Vec<u8>> {
         self.save_source(snapshot, target)?.1.encode(snapshot)
+    }
+
+    pub fn encode_workbook(
+        &self,
+        snapshot: &Snapshot,
+        target: SaveTarget,
+        observe: impl FnMut(StreamProgress) -> bool + 'static,
+    ) -> Result<Vec<u8>> {
+        self.save_source(snapshot, target)?
+            .1
+            .encode_workbook(snapshot, observe)
     }
 
     fn save_source(

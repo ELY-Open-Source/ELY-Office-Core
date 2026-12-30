@@ -3,9 +3,10 @@ use std::io::{Cursor, Read};
 use zip::ZipArchive;
 
 use super::{Parts, tail, validate_entry};
-use crate::{Error, MAX_EXPANDED_BYTES, Result};
+use crate::{Error, MAX_EXPANDED_BYTES, Result, stream};
 
 pub(super) fn verify(parts: &Parts, bytes: &[u8]) -> Result<()> {
+    stream::verify()?;
     if bytes.len() > MAX_EXPANDED_BYTES {
         return Err(Error::Limit);
     }
@@ -22,7 +23,7 @@ pub(super) fn verify(parts: &Parts, bytes: &[u8]) -> Result<()> {
 
     // Header validation and equal counts make the name comparison order-independent.
     let mut remaining = MAX_EXPANDED_BYTES;
-    let mut buffer = [0u8; 64 * 1024];
+    let mut buffer = [0u8; stream::BLOCK];
     for index in 0..zip.len() {
         let mut file = zip.by_index(index)?;
         let name = validate_entry(&file)?;
@@ -38,10 +39,14 @@ pub(super) fn verify(parts: &Parts, bytes: &[u8]) -> Result<()> {
             if read != chunk {
                 return Err(Error::InvalidPackage);
             }
+            stream::verify()?;
         }
         // The ZIP reader validates the CRC on a nonempty read at EOF, even for directories.
         if file.read(&mut buffer[..1])? != 0 {
             return Err(Error::InvalidPackage);
+        }
+        if expected.is_empty() {
+            stream::verify()?;
         }
     }
     Ok(())

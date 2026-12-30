@@ -1,6 +1,7 @@
 mod arrays;
 mod matrix;
 mod search;
+pub(super) use search::Indexes;
 
 use super::{
     CellAddress, CellRange, Engine, EvalError, Grid, Operand, Result, Shape, Value, scalar, single,
@@ -109,24 +110,30 @@ enum Key {
 
 impl Key {
     fn new(engine: &mut Engine<'_>, value: &Value) -> Checked<Self> {
-        Ok(match value {
+        let key = Self::of(value);
+        engine.charge(key.bytes())?;
+        Ok(key)
+    }
+
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Text(s) | Self::Error(s) => s.len(),
+            _ => 0,
+        }
+    }
+
+    fn of(value: &Value) -> Self {
+        match value {
             Value::Blank => Self::Blank,
             Value::Boolean(b) => Self::Boolean(*b),
-            Value::Text(s) => {
-                let key = s.to_uppercase();
-                engine.charge(key.len())?;
-                Self::Text(key)
-            }
-            Value::Error(s) => {
-                engine.charge(s.len())?;
-                Self::Error(s.clone())
-            }
+            Value::Text(s) => Self::Text(s.to_uppercase()),
+            Value::Error(s) => Self::Error(s.clone()),
             Value::Number(n) => {
                 // Flip the sign bit for positives and reverse all bits for negative doubles.
                 let bits = if *n == 0.0 { 0 } else { n.to_bits() };
                 Self::Number(if *n < 0.0 { !bits } else { bits ^ (1 << 63) })
             }
-        })
+        }
     }
 }
 

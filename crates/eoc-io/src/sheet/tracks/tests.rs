@@ -78,13 +78,14 @@ fn allocated_cells_use_their_own_xf_and_unallocated_cells_inherit_row_then_colum
             <xf><alignment textRotation="90"/></xf><xf><alignment textRotation="180"/></xf></cellXfs></styleSheet>"#
         );
         let doc = xml::parse(&styles)?;
-        let formats = constraints::formats(Some(doc.root_element()))?;
+        let mut formats = constraints::formats(Some(doc.root_element()))?;
         let text = format!(
             r#"<worksheet xmlns="{ns}"><cols><col min="2" max="5" style="1" width="12"/></cols>
             <sheetData><row r="1"><c r="C1"/><c r="D1" s="2"/></row>
             <row r="3" s="3" customFormat="true"><c r="C3" s="1"/><c r="D3" s="0"/></row>
             <row r="4" s="3" customFormat="0"/></sheetData></worksheet>"#
         );
+        formats.load(xml::parse(&text)?.root_element())?;
         let table = load(&text, &formats)?;
         let grid = table.grid().unwrap();
         assert_eq!(grid.direction(0, 1), CellDirection::RightToLeft);

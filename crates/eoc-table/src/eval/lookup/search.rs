@@ -3,7 +3,10 @@ use std::collections::HashMap;
 
 use super::*;
 
-#[derive(Clone, Copy)]
+mod index;
+pub(in crate::eval) use index::Indexes;
+
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
 struct Mode {
     // -1 accepts the closest smaller value, 1 the closest greater, 2 a wildcard.
     kind: i64,
@@ -41,10 +44,20 @@ impl Mode {
     }
 }
 
+#[derive(Clone)]
 enum Hit {
     Position(u32),
     Missing,
     Error(Value),
+}
+
+fn wildcard_work(input: &str, pattern: &str) -> usize {
+    let bytes = if pattern.contains('*') {
+        input.len().saturating_mul(pattern.len())
+    } else {
+        input.len().saturating_add(pattern.len())
+    };
+    bytes.div_ceil(32)
 }
 
 struct Keys<'a> {
@@ -54,6 +67,7 @@ struct Keys<'a> {
     area: Option<CellRange>,
     occupied: Option<Vec<CellAddress>>,
     cache: HashMap<u32, Key>,
+    cursor: Option<index::Cursor>,
 }
 
 impl<'a> Keys<'a> {
@@ -70,6 +84,7 @@ impl<'a> Keys<'a> {
             shape.rows
         };
         let mut occupied = None;
+        let mut cursor = None;
         let area = if let Operand::Areas(areas) = source {
             let mut range = areas[0];
             if horizontal {
@@ -78,8 +93,12 @@ impl<'a> Keys<'a> {
                 range.column_count = 1;
             }
             engine.dependency(range)?;
-            if !binary && use_sparse_index(engine, count) {
-                occupied = Some(engine.populated(range)?);
+            if !binary {
+                let sparse = use_sparse_index(engine, count);
+                cursor = index::Cursor::new(engine, range, count, sparse)?;
+                if sparse && cursor.is_none() {
+                    occupied = Some(engine.populated(range)?);
+                }
             }
             Some(range)
         } else {
@@ -92,6 +111,7 @@ impl<'a> Keys<'a> {
             area,
             occupied,
             cache: HashMap::new(),
+            cursor,
         })
     }
 
@@ -168,6 +188,9 @@ impl<'a> Keys<'a> {
             return Ok(Hit::Error(value.clone()));
         }
         let needle = Key::new(engine, value)?;
+        if let Some(cursor) = &mut self.cursor {
+            return Ok(cursor.lookup(engine, &needle, mode)?);
+        }
         if mode.binary() {
             return self.binary(engine, &needle, mode);
         }
@@ -198,12 +221,7 @@ impl<'a> Keys<'a> {
                 && let (Key::Text(input), Key::Text(pattern)) = (key, &needle)
                 && pattern.contains(['*', '?', '~'])
             {
-                let work = if pattern.contains('*') {
-                    input.len().saturating_mul(pattern.len())
-                } else {
-                    input.len().saturating_add(pattern.len())
-                };
-                engine.steps(work.div_ceil(32))?;
+                engine.steps(wildcard_work(input, pattern))?;
                 if crate::organize::wildcard(input, pattern) {
                     return Ok(Hit::Position(index));
                 }

@@ -182,7 +182,10 @@ pub(crate) fn rows<'a, 'i>(
     data: Node<'a, 'i>,
 ) -> impl Iterator<Item = Result<(u32, Node<'a, 'i>)>> {
     let mut next = 0;
-    children(data, "row").map(move |row| {
+    children(data, "row").enumerate().map(move |(step, row)| {
+        if step % 128 == 127 {
+            crate::stream::checkpoint()?;
+        }
         let index = if let Some(value) = row.attribute("r") {
             row_index(value)?
         } else if let Some(value) = children(row, "c").find_map(|c| c.attribute("r")) {
@@ -203,7 +206,10 @@ pub(crate) fn cells<'a, 'i>(
     index: u32,
 ) -> impl Iterator<Item = Result<(u32, Node<'a, 'i>)>> {
     let mut next = 0;
-    children(row, "c").map(move |cell| {
+    children(row, "c").enumerate().map(move |(step, cell)| {
+        if step % 512 == 511 {
+            crate::stream::checkpoint()?;
+        }
         let (r, col) = cell
             .attribute("r")
             .map(address)
@@ -375,7 +381,7 @@ pub(crate) fn read_range(
     let mut annotated = Vec::new();
     let mut notes = notes::Reader::default();
     let styles = book.styles()?;
-    let formats = constraints::formats(styles.as_ref().map(Document::root_element))?;
+    let mut formats = constraints::formats(styles.as_ref().map(Document::root_element))?;
     let dxfs = annotations::Differentials::read(styles.as_ref().map(Document::root_element))?;
     let metadata = dynamic::Metadata::read(book)?;
     let strings = OnceCell::new();
@@ -401,6 +407,7 @@ pub(crate) fn read_range(
             model.calculation_settings().date_system,
         )?;
         load_graphics(book, path, sheet)?;
+        formats.load(sheet)?;
         tracks::read(sheet, &mut table, &formats)?;
         typed::merges(sheet, &mut table)?;
         filters::worksheet(sheet, &mut table)?;
@@ -449,6 +456,18 @@ pub(crate) fn read_range(
         )?;
     }
     pivot::read(book, model, &loaded, &paths, start, remaining)?;
+    if start == 0 && loaded.len() == tabs.len() {
+        let hints = crate::opc::chain::hints(book, &tabs, &loaded, model)?;
+        *remaining = remaining
+            .checked_sub(
+                hints
+                    .len()
+                    .checked_mul(size_of::<eoc_model::CellAddress>())
+                    .ok_or(Error::Limit)?,
+            )
+            .ok_or(Error::Limit)?;
+        model.record_calculation_chain(hints)?;
+    }
     Ok(paths.len())
 }
 
@@ -592,7 +611,10 @@ pub(crate) fn write_sheets(
         if after.object_style(id)?.is_some() {
             return Err(Error::Unrepresentable);
         }
-        for (_, cell) in new.cells() {
+        for (step, (_, cell)) in new.cells().enumerate() {
+            if step % 512 == 511 {
+                crate::stream::checkpoint()?;
+            }
             remaining = remaining
                 .checked_sub(size_of::<Cell>())
                 .and_then(|v| v.checked_sub(cell.text.len()))

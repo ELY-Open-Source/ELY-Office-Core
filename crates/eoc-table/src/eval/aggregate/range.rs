@@ -1,7 +1,11 @@
+use std::collections::HashSet;
+use std::sync::Arc;
+
 use super::{
     Accumulator, CellAddress, CellRange, Engine, EvalError, Function, Grid, Operand, Result, Shape,
     Value, product,
 };
+use crate::eval::scans::{Cost, Source, payload};
 
 // Sparse ranges retain their full shape and read a cell only after its earlier predicates match.
 pub(super) enum Series {
@@ -9,6 +13,11 @@ pub(super) enum Series {
         area: CellRange,
         addresses: Vec<CellAddress>,
         cache: Vec<Option<Value>>,
+    },
+    Indexed {
+        area: CellRange,
+        data: Arc<Source>,
+        seen: HashSet<usize>,
     },
     Array(Grid),
 }
@@ -27,6 +36,25 @@ fn offset(area: CellRange, cell: CellAddress) -> u64 {
 }
 
 impl Series {
+    pub(super) fn conditional(engine: &mut Engine<'_>, arg: Operand) -> Result<Self> {
+        if let Operand::Areas(areas) = &arg
+            && let [area] = areas.as_slice()
+            && !Shape::of(*area).single()
+            && let Some(data) = engine.source_index(*area)
+        {
+            engine.dependency(*area)?;
+            engine.charge(
+                data.cells.len() * (size_of::<CellAddress>() + size_of::<Option<Value>>()),
+            )?;
+            return Ok(Self::Indexed {
+                area: *area,
+                data,
+                seen: HashSet::new(),
+            });
+        }
+        Self::new(engine, arg)
+    }
+
     pub(super) fn new(engine: &mut Engine<'_>, arg: Operand) -> Result<Self> {
         if let Operand::Areas(areas) = &arg
             && let [area] = areas.as_slice()
@@ -54,13 +82,28 @@ impl Series {
 
     pub(super) fn shape(&self) -> Shape {
         match self {
-            Self::Cells { area, .. } => Shape::of(*area),
+            Self::Cells { area, .. } | Self::Indexed { area, .. } => Shape::of(*area),
             Self::Array(grid) => grid.shape,
         }
     }
 
     pub(super) fn value(&mut self, engine: &mut Engine<'_>, index: u64) -> Result<&Value> {
         match self {
+            Self::Indexed { data, seen, .. } => {
+                let Ok(slot) = data.cells.binary_search_by_key(&index, |item| item.0) else {
+                    return Ok(&Value::Blank);
+                };
+                let value = &data.cells[slot].1;
+                if seen.insert(slot) {
+                    Cost {
+                        reads: 1,
+                        bytes: payload(value),
+                        steps: 0,
+                    }
+                    .spend(engine)?;
+                }
+                Ok(value)
+            }
             Self::Cells {
                 area,
                 addresses,
@@ -87,6 +130,11 @@ impl Series {
                 Self::Cells { addresses, .. } => {
                     count = count.checked_add(addresses.len()).ok_or(EvalError::Limit)?;
                 }
+                Self::Indexed { data, .. } => {
+                    count = count
+                        .checked_add(data.cells.len())
+                        .ok_or(EvalError::Limit)?;
+                }
                 Self::Array(grid) => {
                     let count = grid.values.len();
                     engine.charge(
@@ -107,11 +155,12 @@ impl Series {
         keys.try_reserve_exact(count)
             .map_err(|_| EvalError::Limit)?;
         for input in inputs {
-            if let Self::Cells {
-                area, addresses, ..
-            } = input
-            {
-                keys.extend(addresses.iter().map(|&at| offset(*area, at)));
+            match input {
+                Self::Cells {
+                    area, addresses, ..
+                } => keys.extend(addresses.iter().map(|&at| offset(*area, at))),
+                Self::Indexed { data, .. } => keys.extend(data.cells.iter().map(|item| item.0)),
+                Self::Array(_) => unreachable!(),
             }
         }
         if !keys.is_sorted() {

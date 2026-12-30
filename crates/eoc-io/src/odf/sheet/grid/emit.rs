@@ -235,7 +235,8 @@ impl<'a> Plan<'a> {
         xml: &mut String,
     ) -> Result<()> {
         let spec = self.spec;
-        for part in segments(span.clone(), &self.points) {
+        for (step, part) in segments(span.clone(), &self.points).enumerate() {
+            checkpoint(step + 1)?;
             self.group_start(part.start, xml)?;
             let mut local = Edits::default();
             let attrs = self.track(node, part.start, styles, &mut local)?;
@@ -295,7 +296,8 @@ impl<'a> Plan<'a> {
         let mut next = 0;
         let mut last = None;
         let mut remaining = MAX_EXPANDED_BYTES;
-        for node in axis(sheet, spec.family, spec.groups) {
+        for (step, node) in axis(sheet, spec.family, spec.groups).enumerate() {
+            checkpoint(step)?;
             let span = extent(node, spec.repeat, &mut next, spec.limit)?;
             let mut xml = String::new();
             self.append_run(Some(node), span, cells, styles, &mut xml)?;
@@ -365,7 +367,7 @@ pub(super) fn equivalent(
             sheet,
             expected,
             actual,
-            BTreeMap::new(),
+            numbers::Formats::default(),
             rules::Bindings::default(),
         )?
         .equivalent())

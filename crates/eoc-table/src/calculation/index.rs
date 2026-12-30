@@ -63,6 +63,22 @@ impl Index {
         self.by_formula.get(&at).map_or(&[], Vec::as_slice)
     }
 
+    pub fn users_in(&self, area: CellRange, users: &mut BTreeSet<Address>) {
+        let size = u64::from(area.row_count) * u64::from(area.column_count);
+        if size <= self.by_formula.len().min(32) as u64 {
+            for cell in super::members(area) {
+                self.users(cell, users);
+            }
+            return;
+        }
+        users.extend(self.by_formula.iter().filter_map(|(&cell, ranges)| {
+            ranges
+                .iter()
+                .any(|&r| super::overlaps(area, r))
+                .then_some(cell)
+        }));
+    }
+
     pub fn clear(&mut self, at: Address) {
         if let Some(ranges) = self.by_formula.remove(&at) {
             for range in ranges {

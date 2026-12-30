@@ -20,6 +20,9 @@ pub(super) fn shared_strings<'a, 'i>(
     };
     let mut items = Vec::new();
     for item in children(root(doc, ns, "sst")?, "si") {
+        if items.len() % 512 == 511 {
+            crate::stream::checkpoint()?;
+        }
         if items.len() == MAX_EXPANDED_BYTES / size_of::<Shared<'_, '_>>() {
             return Err(Error::Limit);
         }

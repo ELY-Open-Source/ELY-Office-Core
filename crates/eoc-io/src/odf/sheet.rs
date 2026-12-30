@@ -103,7 +103,8 @@ pub(crate) fn extent(
 
 fn column_count(sheet: Node<'_, '_>) -> Result<u32> {
     let mut columns = 0;
-    for col in axis(sheet, "table-column", COLUMN_GROUPS) {
+    for (step, col) in axis(sheet, "table-column", COLUMN_GROUPS).enumerate() {
+        grid::checkpoint(step)?;
         extent(col, COLUMN_REPEAT, &mut columns, COLUMNS)?;
     }
     Ok(columns)
@@ -238,7 +239,8 @@ pub(crate) fn merge_table(parts: &Parts, index: usize) -> Result<Table> {
         None
     };
     let catalog = protect
-        .then(|| grid::styles::Catalog::new(root, external.as_ref().map(|doc| doc.root_element())));
+        .then(|| grid::styles::Catalog::new(root, external.as_ref().map(|doc| doc.root_element())))
+        .transpose()?;
     let mut remaining = MAX_EXPANDED_BYTES;
     read_table(
         sheet,
@@ -265,7 +267,8 @@ fn read_table<'a>(
     let mut concealed = crate::merge::Axis::default();
     if merge {
         let mut next = 0;
-        for col in axis(sheet, "table-column", COLUMN_GROUPS) {
+        for (step, col) in axis(sheet, "table-column", COLUMN_GROUPS).enumerate() {
+            grid::checkpoint(step)?;
             let range = extent(col, COLUMN_REPEAT, &mut next, COLUMNS)?;
             if !crate::merge::odf_visible(col, sheet)? {
                 hidden.hide(range);
@@ -289,7 +292,9 @@ fn read_table<'a>(
     let mut declared = Vec::new();
     let mut next_row = 0;
     let mut skipped = 0;
-    for row in axis(sheet, "table-row", ROW_GROUPS) {
+    let mut processed = 0;
+    for (step, row) in axis(sheet, "table-row", ROW_GROUPS).enumerate() {
+        grid::checkpoint(step)?;
         let rows = extent(row, ROW_REPEAT, &mut next_row, ROWS)?;
         if merge && !crate::merge::odf_visible(row, sheet)? {
             skipped += rows.end - rows.start;
@@ -297,7 +302,8 @@ fn read_table<'a>(
         }
         let rows = rows.start - skipped..rows.end - skipped;
         let mut next_col = 0;
-        for node in cells(row) {
+        for (position, node) in cells(row).enumerate() {
+            grid::checkpoint(position + 1)?;
             let cols = extent(node, COLUMN_REPEAT, &mut next_col, COLUMNS)?;
             let cols = if merge { hidden.project(cols) } else { cols };
             if cols.is_empty() {
@@ -395,6 +401,8 @@ fn read_table<'a>(
             }
             for r in rows.clone() {
                 for c in cols.clone() {
+                    processed += 1;
+                    grid::checkpoint(processed)?;
                     let c = mask.map_or(c, |axis| axis.source(c));
                     table.set_typed(
                         r,
@@ -448,7 +456,8 @@ pub(super) fn read_with_grid(
     let cached = matrix::read(sheet, &mut table, remaining, grid.epoch())?;
     let trials = scenario::read(sheet, &mut table, remaining, grid.epoch())?;
     let id = model.insert(Object::Table(table))?;
-    for ((row, column), value) in cached.into_iter().chain(trials) {
+    for (step, ((row, column), value)) in cached.into_iter().chain(trials).enumerate() {
+        grid::checkpoint(step)?;
         model.record_formula_cache(
             crate::sheet::region(id, row..row + 1, column..column + 1),
             Some(value),
@@ -456,9 +465,12 @@ pub(super) fn read_with_grid(
     }
     grid.read_print(sheet, id, model, remaining)?;
     notes::read(sheet, id, model, parents, remaining)?;
+    let mut processed = 0;
     for (rows, cols, spans) in declared {
         for row in rows {
             for column in cols.clone() {
+                processed += 1;
+                grid::checkpoint(processed)?;
                 if matches!(model.object(id)?, Object::Table(tab)
                     if tab.cell_kind(row, column) == eoc_model::CellKind::Blank
                         && tab.formula_region(row,column).is_some())
@@ -504,7 +516,8 @@ fn changes<'a>(old: &Table, new: &'a Table, remaining: &mut usize) -> Result<Cha
         return Err(Error::Unrepresentable);
     }
     let mut changes = Changes::new();
-    for ((r, c), cell) in new.cells() {
+    for (step, ((r, c), cell)) in new.cells().enumerate() {
+        grid::checkpoint(step)?;
         if cell.style.is_some() {
             return Err(Error::Unrepresentable);
         }
@@ -519,7 +532,8 @@ fn changes<'a>(old: &Table, new: &'a Table, remaining: &mut usize) -> Result<Cha
             changes.entry(r).or_default().insert(c, Some(value));
         }
     }
-    for ((r, c), _) in old.cells() {
+    for (step, ((r, c), _)) in old.cells().enumerate() {
+        grid::checkpoint(step)?;
         if new.cell(r, c).is_none() {
             changes.entry(r).or_default().insert(c, None);
         }
@@ -709,7 +723,8 @@ pub(crate) fn split<T>(
         Ok(())
     };
     let mut next = span.start;
-    for (&at, value) in hits {
+    for (step, (&at, value)) in hits.enumerate() {
+        grid::checkpoint(step + 1)?;
         emit(at - next, None)?;
         emit(1, Some(value))?;
         next = at + 1;
@@ -722,7 +737,8 @@ pub(crate) fn split<T>(
 fn more_cells(first: u32, changes: &RowChanges<'_>, errors: bool) -> Result<String> {
     let mut xml = String::new();
     let mut next = first;
-    for (&col, value) in changes.range(first..) {
+    for (step, (&col, value)) in changes.range(first..).enumerate() {
+        grid::checkpoint(step + 1)?;
         if col > next {
             let gap = col - next;
             append(
@@ -755,7 +771,8 @@ fn edit_row(
     system: eoc_table::format::DateSystem,
 ) -> Result<()> {
     let mut next = 0;
-    for cell in cells(row) {
+    for (step, cell) in cells(row).enumerate() {
+        grid::checkpoint(step + 1)?;
         let span = extent(cell, COLUMN_REPEAT, &mut next, COLUMNS)?;
         let trial = scenario::member(source.0, source.1, span.start);
         split(cell, COLUMN_REPEAT, span, changes, edits, |value, patch| {
@@ -810,10 +827,12 @@ fn edit_sheet(
     }
     let complete = merges::complete(sheet)?;
     let mut next = 0;
-    for row in axis(sheet, "table-row", ROW_GROUPS) {
+    for (step, row) in axis(sheet, "table-row", ROW_GROUPS).enumerate() {
+        grid::checkpoint(step)?;
         let rows = extent(row, ROW_REPEAT, &mut next, ROWS)?;
         let mut col = 0;
-        for cell in cells(row) {
+        for (position, cell) in cells(row).enumerate() {
+            grid::checkpoint(position + 1)?;
             let cols = extent(cell, COLUMN_REPEAT, &mut col, COLUMNS)?;
             if complete && merges::ordinary(cell)
                 || matrix::present(cell)
@@ -873,7 +892,8 @@ fn extend_sheet<T>(
             tail = extra;
         }
     }
-    for (&row, values) in changes.range(next..) {
+    for (step, (&row, values)) in changes.range(next..).enumerate() {
+        grid::checkpoint(step + 1)?;
         if row > next {
             let gap = row - next;
             append(

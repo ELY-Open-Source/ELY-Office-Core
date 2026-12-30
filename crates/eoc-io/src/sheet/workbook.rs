@@ -514,7 +514,10 @@ pub(super) fn rewrite(
             .attribute("Type")
             .and_then(|s| s.strip_prefix(book.class.rel()))
             .ok_or(Error::Unrepresentable)?;
-        if !matches!(kind, "/worksheet" | "/styles" | "/sharedStrings" | "/theme") {
+        if !matches!(
+            kind,
+            "/worksheet" | "/styles" | "/sharedStrings" | "/theme" | "/calcChain"
+        ) {
             return Err(Error::Unrepresentable);
         }
         if kind == "/worksheet" {

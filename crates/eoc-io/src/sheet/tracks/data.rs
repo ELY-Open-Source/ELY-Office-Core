@@ -71,16 +71,18 @@ fn track(node: Node<'_, '_>, range: Range<u32>, tracks: &mut GridTracks, row: bo
 }
 
 #[derive(Clone, Copy, Eq, PartialEq, Default)]
-struct Effects {
+struct Effects<'a> {
+    code: Option<&'a str>,
     wrap: bool,
     bold: bool,
     unlocked: bool,
     direction: CellDirection,
 }
 
-impl Effects {
-    fn get(formats: &Formats<'_>, s: u32) -> Self {
+impl<'a> Effects<'a> {
+    fn get(formats: &'a Formats<'_>, s: u32) -> Self {
         Self {
+            code: formats.numbers.code(formats.numbers.id(s)),
             wrap: formats.wrapped.contains(&s),
             bold: formats.bold.contains(&s),
             unlocked: formats.unlocked.contains(&s),
@@ -99,6 +101,9 @@ impl Effects {
             return Ok(());
         }
         *budget = budget.checked_sub(1).ok_or(Error::Limit)?;
+        if self.code.is_some() {
+            grid.set_number_format(rows.clone(), cols.clone(), self.code)?;
+        }
         if self.bold {
             grid.set_bold(rows.clone(), cols.clone(), true)?;
         }
@@ -116,14 +121,14 @@ impl Effects {
 }
 
 #[derive(Default)]
-struct Styles {
-    columns: Vec<(Range<u32>, Effects)>,
+struct Styles<'a> {
+    columns: Vec<(Range<u32>, Effects<'a>)>,
     first: u32,
     budget: usize,
 }
 
-impl Styles {
-    fn push(&mut self, range: Range<u32>, value: Effects) {
+impl<'a> Styles<'a> {
+    fn push(&mut self, range: Range<u32>, value: Effects<'a>) {
         if range.is_empty() {
             return;
         }
@@ -150,7 +155,7 @@ impl Styles {
     fn row(
         &mut self,
         grid: &mut WorksheetGrid,
-        formats: &Formats<'_>,
+        formats: &'a Formats<'_>,
         r: u32,
         node: Node<'_, '_>,
     ) -> Result<()> {
@@ -158,7 +163,7 @@ impl Styles {
         let mut exceptions = Vec::<(u32, Effects)>::new();
         for cell in cells(node, r) {
             let (c, cell) = cell?;
-            let value = Effects::get(
+            let mut value = Effects::get(
                 formats,
                 cell.attribute("s").map(number).transpose()?.unwrap_or(0),
             );
@@ -166,6 +171,7 @@ impl Styles {
                 let at = self.columns.partition_point(|(range, _)| range.end <= c);
                 self.columns[at].1
             });
+            value.code = value.code.and(inherited.code);
             if value != inherited {
                 exceptions.push((c, value));
             }

@@ -3,6 +3,7 @@ mod data;
 mod locks;
 mod outline;
 mod save;
+pub(super) use save::style_columns;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -18,7 +19,7 @@ use crate::opc::picture::set_attribute;
 use crate::xml::{self, Edits};
 use crate::{Error, Result};
 
-fn column(node: Node<'_, '_>) -> Result<Range<u32>> {
+pub(super) fn column(node: Node<'_, '_>) -> Result<Range<u32>> {
     let first = number(node.attribute("min").ok_or(Error::InvalidXml)?)?;
     let end = number(node.attribute("max").ok_or(Error::InvalidXml)?)?;
     if first == 0 || end < first || end > COLUMNS {
@@ -27,7 +28,7 @@ fn column(node: Node<'_, '_>) -> Result<Range<u32>> {
     Ok(first - 1..end)
 }
 
-fn row_style(row: Node<'_, '_>) -> Result<Option<u32>> {
+pub(super) fn row_style(row: Node<'_, '_>) -> Result<Option<u32>> {
     let index = row.attribute("s").map(number).transpose()?;
     Ok((flag(row, "customFormat")? == Some(true)).then_some(index.unwrap_or(0)))
 }
@@ -61,15 +62,13 @@ pub(super) fn geometry(sheet: Node<'_, '_>) -> Result<WorksheetGrid> {
 
 pub(super) fn read(sheet: Node<'_, '_>, table: &mut Table, formats: &Formats<'_>) -> Result<()> {
     let mut grid = data::read(sheet, Some(formats))?;
-    if table.cells().next().is_some() {
-        formats.numbers.assign(sheet, table)?;
-    }
     view::read(sheet, &mut grid)?;
     constraints::public_ranges(sheet, |rows, cols| Ok(grid.set_locked(rows, cols, false)?))?;
     grid.validate(table.rows(), table.columns())?;
     if grid != WorksheetGrid::default() || table.grid().is_some() {
         *table.grid_mut() = grid;
     }
+    formats.numbers.assign(sheet, table)?;
     Ok(())
 }
 

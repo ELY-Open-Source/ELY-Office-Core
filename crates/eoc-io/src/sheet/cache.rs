@@ -302,6 +302,9 @@ pub(crate) fn write(
     if !updates.is_empty() || !spills.is_empty() {
         return Err(Error::Unrepresentable);
     }
+    if !std::ptr::eq(before, snapshot.model()) {
+        crate::opc::chain::discard(&book, &mut out)?;
+    }
     out.entries().try_fold(MAX_EXPANDED_BYTES, |left, part| {
         left.checked_sub(part.size).ok_or(Error::Limit)
     })?;

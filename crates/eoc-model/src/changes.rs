@@ -96,11 +96,21 @@ impl ChangeSet {
                             .ne(after_rows.into_iter().flat_map(|r| r.hidden()))
                             || before_rows
                                 .into_iter()
+                                .flat_map(|r| r.filtered())
+                                .ne(after_rows.into_iter().flat_map(|r| r.filtered()))
+                            || before_rows
+                                .into_iter()
                                 .flat_map(|r| r.groups())
                                 .ne(after_rows.into_iter().flat_map(|r| r.groups()));
+                        let precision_changed = !after.calculation_settings().full_precision
+                            && a.grid()
+                                .into_iter()
+                                .flat_map(|g| g.number_format_ranges())
+                                .ne(b.grid().into_iter().flat_map(|g| g.number_format_ranges()));
                         changes.workbook |= a.structured_tables() != b.structured_tables()
                             || a.formula_regions() != b.formula_regions()
                             || a.filters() != b.filters()
+                            || precision_changed
                             || visible_changed;
                         if old.style != new.style
                             || a.document_layout() != b.document_layout()
@@ -149,6 +159,14 @@ impl ChangeSet {
                     changes.reordered.insert(b);
                     changes.invalidated.insert(b);
                 }
+            }
+            // Reordering a middle sheet changes the membership of a 3-D reference.
+            if !changes.reordered.is_empty() && !changes.workbook {
+                changes.workbook = before
+                    .order
+                    .iter()
+                    .filter(|id| before.sheet(**id).is_some())
+                    .ne(after.order.iter().filter(|id| after.sheet(**id).is_some()));
             }
         }
         changes.propagate(&[before, after]);

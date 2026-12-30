@@ -21,7 +21,7 @@ fn cell(table: ObjectId, column: u32) -> CellAddress {
     }
 }
 
-fn style_path(bytes: &[u8]) -> Result<String> {
+pub(super) fn style_path(bytes: &[u8]) -> Result<String> {
     let mut archive = ZipArchive::new(Cursor::new(bytes))?;
     for i in 0..archive.len() {
         let mut file = archive.by_index(i)?;

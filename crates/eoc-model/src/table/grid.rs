@@ -5,6 +5,7 @@ mod tracks;
 use super::{CellDirection, TableError};
 use regions::Regions;
 use std::ops::Range;
+use std::sync::Arc;
 pub use tracks::GridTracks;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -32,9 +33,22 @@ pub struct WorksheetGrid {
     wrapped: Regions<()>,
     bold: Regions<()>,
     directions: Regions<CellDirection>,
+    numbers: Regions<Arc<str>>,
 }
 
 impl WorksheetGrid {
+    /// Effective numbers may be stored on individual cells or on the grid.
+    pub fn same_layout(&self, other: &Self) -> bool {
+        self.rows == other.rows
+            && self.columns == other.columns
+            && self.rtl == other.rtl
+            && self.panes == other.panes
+            && self.unlocked == other.unlocked
+            && self.wrapped == other.wrapped
+            && self.bold == other.bold
+            && self.directions == other.directions
+    }
+
     pub fn panes(&self) -> GridPanes {
         self.panes
     }
@@ -76,7 +90,7 @@ impl WorksheetGrid {
     pub fn unlocked(&self) -> impl Iterator<Item = (Range<u32>, Range<u32>)> + '_ {
         self.unlocked
             .iter()
-            .map(|(rows, columns, ())| (rows, columns))
+            .map(|(rows, columns, _)| (rows, columns))
     }
 
     pub fn is_bold(&self, row: u32, column: u32) -> bool {
@@ -93,7 +107,7 @@ impl WorksheetGrid {
     }
 
     pub fn bold_ranges(&self) -> impl Iterator<Item = (Range<u32>, Range<u32>)> + '_ {
-        self.bold.iter().map(|(r, c, ())| (r, c))
+        self.bold.iter().map(|(r, c, _)| (r, c))
     }
 
     pub fn is_wrapped(&self, row: u32, column: u32) -> bool {
@@ -112,11 +126,14 @@ impl WorksheetGrid {
     pub fn wrapped(&self) -> impl Iterator<Item = (Range<u32>, Range<u32>)> + '_ {
         self.wrapped
             .iter()
-            .map(|(rows, columns, ())| (rows, columns))
+            .map(|(rows, columns, _)| (rows, columns))
     }
 
     pub fn direction(&self, row: u32, column: u32) -> CellDirection {
-        self.directions.get(row, column).unwrap_or_default()
+        self.directions
+            .get(row, column)
+            .copied()
+            .unwrap_or_default()
     }
 
     pub fn set_direction(
@@ -133,7 +150,34 @@ impl WorksheetGrid {
     }
 
     pub fn directions(&self) -> impl Iterator<Item = (Range<u32>, Range<u32>, CellDirection)> + '_ {
-        self.directions.iter()
+        self.directions
+            .iter()
+            .map(|(r, c, &direction)| (r, c, direction))
+    }
+
+    /// Inherited codes cover empty tracks as well as cells with values.
+    pub fn number_format(&self, row: u32, column: u32) -> Option<&str> {
+        self.numbers.get(row, column).map(AsRef::as_ref)
+    }
+
+    pub fn set_number_format(
+        &mut self,
+        rows: Range<u32>,
+        columns: Range<u32>,
+        code: Option<&str>,
+    ) -> Result<(), TableError> {
+        if let Some(s) = code {
+            super::values::validate_code(rows.start, columns.start, s)?;
+        }
+        self.numbers.set(rows, columns, code.map(Arc::from))
+    }
+
+    pub fn number_format_ranges(
+        &self,
+    ) -> impl Iterator<Item = (Range<u32>, Range<u32>, &str)> + '_ {
+        self.numbers
+            .iter()
+            .map(|(rows, cols, code)| (rows, cols, code.as_ref()))
     }
 
     pub fn validate(&self, rows: u32, columns: u32) -> Result<(), TableError> {
@@ -154,6 +198,7 @@ impl WorksheetGrid {
             || !self.wrapped.fits(rows, columns)
             || !self.bold.fits(rows, columns)
             || !self.directions.fits(rows, columns)
+            || !self.numbers.fits(rows, columns)
         {
             return Err(TableError::InvalidLayout);
         }
@@ -192,6 +237,7 @@ impl WorksheetGrid {
             wrapped: self.wrapped.resized(rows, edit)?,
             bold: self.bold.resized(rows, edit)?,
             directions: self.directions.resized(rows, edit)?,
+            numbers: self.numbers.resized(rows, edit)?,
         };
         if let GridPanes::Frozen {
             rows: top,

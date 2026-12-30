@@ -92,15 +92,22 @@ pub(crate) fn unlink(out: &mut Parts, from: &str, id: &str) -> Result<()> {
 }
 
 pub(super) fn incoming(out: &Parts, path: &str) -> Result<Vec<(String, String)>> {
+    incoming_links(&relationship::read(out)?, path)
+}
+
+pub(super) fn incoming_links(
+    relations: &relationship::Relations,
+    path: &str,
+) -> Result<Vec<(String, String)>> {
     let mut links = Vec::new();
-    for (from, entries) in relationship::read(out)? {
+    for (from, entries) in relations {
         for (id, rel) in entries {
             if !rel.external {
                 let target = rel.target.split('#').next().ok_or(Error::InvalidPackage)?;
                 if !target.is_empty()
-                    && relationship::resolve(&from, target)?.eq_ignore_ascii_case(path)
+                    && relationship::resolve(from, target)?.eq_ignore_ascii_case(path)
                 {
-                    links.push((from.clone(), id));
+                    links.push((from.clone(), id.clone()));
                 }
             }
         }

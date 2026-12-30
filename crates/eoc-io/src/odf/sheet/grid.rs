@@ -33,6 +33,13 @@ const COLUMN: &str = "table-column";
 const CELL: &str = "table-cell";
 const DEFAULT: &str = "default-cell-style-name";
 
+pub(super) fn checkpoint(step: usize) -> Result<()> {
+    if step.is_multiple_of(256) {
+        crate::stream::checkpoint()?;
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy)]
 struct Axis {
     family: &'static str,
@@ -72,7 +79,7 @@ impl<'a, 'i> Reader<'a, 'i> {
         parts: &Parts,
     ) -> Result<Self> {
         Ok(Self {
-            catalog: styles::Catalog::new(root, styles),
+            catalog: styles::Catalog::new(root, styles)?,
             pages: print::Pages::new(styles)?,
             views: settings::read(parts)?,
             system: Some(super::dates::epoch(root)?),
@@ -121,12 +128,10 @@ impl<'a, 'i> Reader<'a, 'i> {
             .and_then(|name| self.views.get(name))
             .copied()
             .unwrap_or_default();
-        let grid = read::load(sheet, &self.catalog, view, remaining)?;
+        let mut grid = read::load(sheet, &self.catalog, view, remaining)?;
+        numbers::read(sheet, &self.catalog, Some(table), &mut grid, remaining)?;
         if grid != WorksheetGrid::default() {
             *table.grid_mut() = grid;
-        }
-        for ((row, col), code) in numbers::read(sheet, &self.catalog, remaining)? {
-            table.set_number_format(row, col, Some(code))?;
         }
         Ok(())
     }
@@ -171,6 +176,7 @@ fn save(before: Option<&Model>, model: &Model, out: &mut Parts) -> Result<()> {
     let mut sheets = units(body, DocumentApp::Table);
     let empty = WorksheetGrid::default();
     for &id in model.order() {
+        crate::stream::checkpoint()?;
         let node = sheets.next().ok_or(Error::Unrepresentable)?;
         let Object::Table(table) = model.object(id)? else {
             return Err(Error::Unrepresentable);
@@ -195,6 +201,7 @@ fn save(before: Option<&Model>, model: &Model, out: &mut Parts) -> Result<()> {
         let bindings = rules.sheet(node, old_rules, model, id)?;
         let new = table.grid().unwrap_or(&empty);
         new.validate(ROWS, COLUMNS)?;
+        let grid_changed = !old.same_layout(new);
         let mut visible = None;
         if before.is_some()
             && let Some(spec) = model.sheet(id)
@@ -223,7 +230,7 @@ fn save(before: Option<&Model>, model: &Model, out: &mut Parts) -> Result<()> {
         let target = model.sheet(id).map_or(previous, |s| s.protection);
         if previous != target
             || visible.is_some()
-            || old != *new
+            || grid_changed
             || !formats.is_empty()
             || old_rules != new_rules
             || old_view != settings::View::default()
@@ -248,7 +255,7 @@ fn save(before: Option<&Model>, model: &Model, out: &mut Parts) -> Result<()> {
                 &mut edits,
             )?;
         }
-        if old != *new || !formats.is_empty() || !bindings.is_empty() {
+        if grid_changed || !formats.is_empty() || !bindings.is_empty() {
             if previous == SheetProtection::Source {
                 return Err(Error::Unrepresentable);
             }
@@ -320,6 +327,7 @@ fn verify(
     let empty = WorksheetGrid::default();
     for (node, &id) in units(body(root, DocumentApp::Table)?, DocumentApp::Table).zip(model.order())
     {
+        crate::stream::checkpoint()?;
         if !changed.contains(&id) {
             continue;
         }

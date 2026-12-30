@@ -129,7 +129,8 @@ impl Endpoint {
             if self.absolute_row {
                 out.push('$');
             }
-            out.push_str(&(row + 1).to_string());
+            use std::fmt::Write;
+            write!(out, "{}", row + 1).expect("writing into a String");
         }
     }
 
@@ -337,8 +338,15 @@ pub fn shift(source: &str, rows: i64, columns: i64) -> Result<String> {
 }
 
 pub(super) fn shifted(formula: &Formula, rows: i64, columns: i64) -> Result<String> {
+    let mut out = String::with_capacity(formula.source().len());
+    write_shifted(formula, rows, columns, &mut out);
+    limit(&out)?;
+    Ok(out)
+}
+
+fn write_shifted(formula: &Formula, rows: i64, columns: i64, out: &mut String) -> bool {
     let source = formula.source();
-    let mut out = String::with_capacity(source.len());
+    let mut valid = true;
     let mut copied = 0;
     for reference in formula.references() {
         let Target::Cells { first, last } = reference.target else {
@@ -354,18 +362,67 @@ pub(super) fn shifted(formula: &Formula, rows: i64, columns: i64) -> Result<Stri
         {
             let area = reference.target_bytes();
             out.push_str(&source[copied..area.start]);
-            a.write(&mut out);
+            a.write(out);
             if let Some(b) = b {
                 out.push(':');
-                b.write(&mut out);
+                b.write(out);
             }
         } else {
             out.push_str(&source[copied..reference.bytes.start]);
+            valid = false;
             out.push_str("#REF!");
         }
         copied = reference.bytes.end;
     }
     out.push_str(&source[copied..]);
-    limit(&out)?;
-    Ok(out)
+    valid
+}
+
+impl Formula {
+    pub(crate) fn filled(
+        &self,
+        source: &str,
+        row_delta: i64,
+        column_delta: i64,
+        scratch: &mut String,
+    ) -> Option<Self> {
+        if self.source() == source {
+            return Some(Self {
+                code: self.code.clone(),
+                offset: (0, 0),
+            });
+        }
+        let rows = self.offset.0 + row_delta;
+        let columns = self.offset.1 + column_delta;
+        scratch.clear();
+        if !write_shifted(self, rows, columns, scratch)
+            || scratch != source
+            || limit(source).is_err()
+        {
+            return None;
+        }
+        Some(Self {
+            code: self.code.clone(),
+            offset: (rows, columns),
+        })
+    }
+
+    pub(crate) fn bound_reference(&self, index: usize) -> std::borrow::Cow<'_, Reference> {
+        use std::borrow::Cow;
+        let template = &self.references()[index];
+        let (rows, cols) = self.offset;
+        if (rows, cols) == (0, 0) {
+            return Cow::Borrowed(template);
+        }
+        let Target::Cells { first, last } = template.target else {
+            return Cow::Borrowed(template);
+        };
+        let shift = |point: Endpoint| point.shifted(rows, cols).expect("validated fill offset");
+        let mut bound = template.clone();
+        bound.target = Target::Cells {
+            first: shift(first),
+            last: last.map(shift),
+        };
+        Cow::Owned(bound)
+    }
 }

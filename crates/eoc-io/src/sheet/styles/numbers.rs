@@ -44,19 +44,20 @@ pub(crate) fn builtin(id: u32) -> Option<&'static str> {
 }
 
 #[derive(Default)]
-pub(in crate::sheet) struct Numbers {
+pub(in crate::sheet) struct Numbers<'a> {
+    raw: BTreeMap<u32, &'a str>,
     custom: BTreeMap<u32, String>,
     ids: Vec<u32>,
 }
 
-impl Numbers {
-    pub(in crate::sheet) fn read(styles: Node<'_, '_>) -> Result<Self> {
+impl<'a> Numbers<'a> {
+    pub(in crate::sheet) fn read(styles: Node<'a, '_>) -> Result<Self> {
         let mut codes = Self::default();
         if let Some(list) = child(styles, "numFmts")? {
             for item in children(list, "numFmt") {
                 let id = number(item.attribute("numFmtId").ok_or(Error::InvalidXml)?)?;
-                let code = strings::decode(item.attribute("formatCode").ok_or(Error::InvalidXml)?)?;
-                if code.is_empty() || codes.custom.insert(id, code).is_some() {
+                let code = item.attribute("formatCode").ok_or(Error::InvalidXml)?;
+                if codes.raw.insert(id, code).is_some() {
                     return Err(Error::InvalidXml);
                 }
             }
@@ -75,11 +76,25 @@ impl Numbers {
         Ok(codes)
     }
 
-    pub(super) fn id(&self, index: u32) -> u32 {
+    pub(in crate::sheet) fn load(&mut self, index: u32) -> Result<()> {
+        let id = self.id(index);
+        if let Some(&raw) = self.raw.get(&id)
+            && let std::collections::btree_map::Entry::Vacant(entry) = self.custom.entry(id)
+        {
+            let code = strings::decode(raw)?;
+            if code.is_empty() {
+                return Err(Error::InvalidXml);
+            }
+            entry.insert(code);
+        }
+        Ok(())
+    }
+
+    pub(in crate::sheet) fn id(&self, index: u32) -> u32 {
         self.ids.get(index as usize).copied().unwrap_or(0)
     }
 
-    pub(super) fn code(&self, id: u32) -> Option<&str> {
+    pub(in crate::sheet) fn code(&self, id: u32) -> Option<&str> {
         self.custom
             .get(&id)
             .map(String::as_str)
@@ -97,7 +112,9 @@ impl Numbers {
             for entry in cells(node, r) {
                 let (c, cell) = entry?;
                 let index = cell.attribute("s").map(number).transpose()?.unwrap_or(0);
-                if let Some(code) = self.code(self.id(index)) {
+                if let Some(code) = self.code(self.id(index))
+                    && table.number_format(r, c) != Some(code)
+                {
                     budget = budget.checked_sub(code.len()).ok_or(Error::Limit)?;
                     table.set_number_format(r, c, Some(code.to_owned()))?;
                 }
@@ -114,7 +131,7 @@ pub(super) struct Added {
 }
 
 impl Added {
-    pub(super) fn resolve(&mut self, known: &Numbers, code: Option<&str>) -> Result<u32> {
+    pub(super) fn resolve(&mut self, known: &Numbers<'_>, code: Option<&str>) -> Result<u32> {
         let Some(code) = code else { return Ok(0) };
         if let Some(&id) = self.ids.get(code) {
             return Ok(id);
@@ -122,11 +139,13 @@ impl Added {
         if let Some((&id, _)) = known.custom.iter().find(|(_, v)| v.as_str() == code) {
             return Ok(id);
         }
-        if let Some(id) = (1..=49).find(|&id| known.code(id) == Some(code)) {
+        if let Some(id) =
+            (1..=49).find(|&id| !known.raw.contains_key(&id) && known.code(id) == Some(code))
+        {
             return Ok(id);
         }
         self.next = self.next.max(164);
-        while known.custom.contains_key(&self.next) || known.ids.contains(&self.next) {
+        while known.raw.contains_key(&self.next) || known.ids.contains(&self.next) {
             self.next = self.next.checked_add(1).ok_or(Error::Limit)?;
         }
         if self.next > u16::MAX.into() {

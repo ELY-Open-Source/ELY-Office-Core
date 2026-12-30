@@ -97,6 +97,11 @@ fn dependent_parts(book: &Opc<'_>, names: &BTreeSet<&str>, ids: &BTreeSet<u32>) 
             ) {
                 continue;
             }
+            if from == book.main && link.matches(book.class, "calcChain") {
+                // The cache writer removes only the workbook's dedicated calculation chain.
+                super::chain::check_removal(book)?;
+                continue;
+            }
             let path = link.internal(from, book.parts)?;
             if !seen.insert(path.clone()) {
                 continue;

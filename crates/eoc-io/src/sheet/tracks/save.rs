@@ -171,17 +171,30 @@ fn write_rows(
     Ok(())
 }
 
+pub(in crate::sheet) fn style_columns(
+    sheet: Node<'_, '_>,
+    ns: &str,
+    styles: &[(u32, Option<u32>)],
+) -> Result<String> {
+    let mut edits = Edits::default();
+    let bands = Bands::new(&eoc_model::GridTracks::default(), true, COLUMNS)?;
+    write_columns(sheet, ns, &bands, &bands, styles, &mut edits)?;
+    edits.apply(sheet.document().input_text())
+}
+
 fn write_columns(
     sheet: Node<'_, '_>,
     ns: &str,
     old: &Bands,
     new: &Bands,
+    styles: &[(u32, Option<u32>)],
     edits: &mut Edits,
 ) -> Result<()> {
     let mut input = children(sheet, "cols")
         .flat_map(|list| children(list, "col"))
         .peekable();
     let mut edges = old.boundaries().chain(new.boundaries()).collect::<Vec<_>>();
+    edges.extend(styles.iter().map(|item| item.0));
     for list in children(sheet, "cols") {
         for node in children(list, "col") {
             let range = column(node)?;
@@ -196,11 +209,18 @@ fn write_columns(
         let (start, end) = (pair[0], pair[1]);
         let a = old.get(start);
         let b = new.get(start);
+        let style = styles
+            .partition_point(|(col, _)| *col <= start)
+            .checked_sub(1)
+            .and_then(|i| styles[i].1);
         let node = input.peek().copied();
         let span = node.map(column).transpose()?;
         let Some((node, span)) = node.zip(span).filter(|(_, range)| range.contains(&start)) else {
-            if !b.is_empty() {
-                let attrs = attributes(b, false)?;
+            if !b.is_empty() || style.is_some() {
+                let mut attrs = attributes(b, false)?;
+                if let Some(id) = style {
+                    attrs.push_str(&format!(r#" style="{id}""#));
+                }
                 push(
                     &mut pending,
                     &format!(
@@ -216,6 +236,9 @@ fn write_columns(
             edits.replace(at..at, std::mem::take(&mut pending));
         }
         if span.start == start && span.end == end {
+            if let Some(id) = style {
+                set_attribute(node, "style", &id.to_string(), edits)?;
+            }
             if a != b {
                 update(node, false, a, b, edits)?;
             }
@@ -243,6 +266,9 @@ fn write_columns(
             let mut local = Edits::default();
             set_attribute(node, "min", &(start + 1).to_string(), &mut local)?;
             set_attribute(node, "max", &end.to_string(), &mut local)?;
+            if let Some(id) = style {
+                set_attribute(node, "style", &id.to_string(), &mut local)?;
+            }
             update(node, false, a, b, &mut local)?;
             push(&mut parts, &local.apply_node(node)?)?;
             if span.end == end {
@@ -373,7 +399,7 @@ pub(super) fn write(
         if row {
             write_rows(sheet, ns, &old, &new, zero, edits)?;
         } else {
-            write_columns(sheet, ns, &old, &new, edits)?;
+            write_columns(sheet, ns, &old, &new, &[], edits)?;
         }
     }
     Ok(())

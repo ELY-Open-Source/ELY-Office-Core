@@ -36,6 +36,7 @@
 - [函数清单](specs/functions.tsv)与[宿主函数对应表](tests/functions/baseline.tsv)按测试用例绑定。增改函数时同步求值、参数提示、两种存储表示和逐行实测。使用 `Calculator` 确认结果，缓存只供展示。外部工作簿须经授权刷新，`Snapshot::linked_sheets` 仅返回当前快照已授权的数据。
 - 工作簿日期制和计算选项由 `Model::calculation_settings` 提供。显示与计算共用 `eoc_model::format`，表格仍由 `eoc_table::format` 导出。关闭全精度前由 `Snapshot::preview_display_precision` 列出影响，用户确认后在原版本调用 `confirm`，过期时重新预览。
 - 数组和共享公式按 `Table` 的公式区域与实际成员校验。固定范围走 `edit::set_array_formula`，连续填充走 `edit::fill`，模拟运算表用 `DataTable::from_sheet`、`insert` 和 `remove`。溢出从格保留计算结果归属，禁止将它们写成用户常量。
+- 工作簿分批读写使用 `open_workbook`、`prepare_workbook_load`、`encode_workbook`。进度回调返回 `true` 请求取消。`StreamPeaks` 按有效数据字节统计。整列格式用稀疏范围，显式单格覆盖。在同一个 `Calculator` 上沿用快照和依赖，`Report.expanded` 记录扩大原因与规模，`Report.scans` 记录本轮索引读取。
 - 每份工作簿复用 `eoc_table::calculation::Calculator`。传快照版本、`Command`、时间和种子。读取 `Snapshot::confirmed_result`，用 `pending_formulas` 区分未确认结果。批量移动和排序用 `remap`。数值输出指定 `Locale` 和 `DateSystem`。
 - [`eoc-export`](crates/eoc-export/) 通过 `DocumentOutput` 持有快照、字体和物理页。预览用 `preview`，打印和 PDF 用同一个 `select` 结果。合并使用 `Session::mail_merge`，生成的记录不回写原文档。
 - 文档表格复用 `Table` 和 `TableLayout`，行列宽高用 twip。图片位置和轮廓经 `place_picture` 和 `text_intervals` 计算。输入与输出坐标见 `WrapContext`。引用定位用 `reference_index`，跳转与返回用 `Session::jump` 和 `go_back`。域更新传已确认的物理页和字段编号。

@@ -766,6 +766,127 @@ fn shared_item_is_decoded_only_when_referenced() -> Result<()> {
 }
 
 #[test]
+fn malformed_shared_run_is_deferred_and_failed_batches_keep_prior_edits_and_progress() -> Result<()>
+{
+    let strings = r#"<si><t>_x0031_初</t></si><si><r><t>1</t></r><r><t>_xDC00_</t></r></si>
+        <si><t>_x005F_xD800_</t></si>"#;
+    let first = r#"<c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>2</v></c>"#;
+    let later = r#"<c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c>"#;
+    for class in [Conformance::Strict, Conformance::Transitional] {
+        let data = indexed_book(class, first, later, strings)?.encode()?;
+        let (package, document) = crate::Package::open_workbook(&data, Some(1), |_| false)?;
+        let progress = package.load_progress();
+        assert_eq!((progress.body.loaded, progress.body.total), (1, 2));
+        assert!(package.parts.loaded(STRINGS));
+        assert!(!package.parts.loaded("book/b.xml"));
+        let initial = document.snapshot()?;
+        let id = initial.model().order()[0];
+        let Object::Table(table) = initial.model().object(id)? else {
+            return Err(Error::InvalidPackage);
+        };
+        assert_eq!(table.cell(0, 0).unwrap().text, "1初");
+        assert_eq!(table.cell(0, 1).unwrap().text, "_xD800_");
+        change(&document, 0, 2)?;
+        let edited = document.snapshot()?;
+        for _ in 0..2 {
+            assert!(matches!(
+                package.prepare_workbook_load(1, |_| false),
+                Err(Error::InvalidXml)
+            ));
+            assert_eq!(package.load_progress(), progress);
+            assert!(!package.parts.loaded("book/b.xml"));
+            let state = document.snapshot()?;
+            assert_eq!(state.version(), edited.version());
+            assert_eq!(state.model().order(), [id]);
+            let Object::Table(table) = state.model().object(id)? else {
+                return Err(Error::InvalidPackage);
+            };
+            assert_eq!(table.cell(0, 2).unwrap().text, REVISED);
+            assert_eq!(package.encode(&state), Err(Error::Incomplete));
+        }
+        assert!(matches!(
+            crate::Package::open_workbook(&data, None, |_| false),
+            Err(Error::InvalidXml)
+        ));
+    }
+    Ok(())
+}
+
+fn check_shared_faces(model: &Model, id: ObjectId, split: u32) -> Result<()> {
+    let Object::Table(table) = model.object(id)? else {
+        return Err(Error::InvalidPackage);
+    };
+    for column in 0..2 {
+        let at = eoc_model::CellAddress {
+            table: id,
+            row: 0,
+            column,
+        };
+        assert_eq!(table.cell(0, column).unwrap().text, "1初");
+        assert_eq!(model.cell_capability(at)?, Capability::Preserve);
+        let runs = model.layout_formats(eoc_model::EditTarget::Cell(at))?;
+        let faces = runs
+            .iter()
+            .map(|r| (r.bytes.clone(), r.format.font_family.as_deref()))
+            .collect::<Vec<_>>();
+        if column == split {
+            assert_eq!(faces, [(0..1, Some("B")), (1..4, Some("C"))]);
+        } else {
+            assert_eq!(faces, [(0..4, Some("A"))]);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn identical_visible_shared_text_keeps_distinct_indexes_and_runs_across_batch_publication()
+-> Result<()> {
+    let strings = r#"<si><r><rPr><rFont val="A"/><b/></rPr><t>_x0031_初</t></r></si>
+        <si><r><rPr><rFont val="B"/><vertAlign val="superscript"/></rPr><t>1</t></r>
+        <r><rPr><rFont val="C"/><vertAlign val="subscript"/></rPr><t>初</t></r></si>
+        <si><t>_xD800_</t></si>"#;
+    let indexed = r#"<c r="A1" t="s"><v>1</v></c><c r="B1" t="s"><v>0</v></c>"#;
+    let first = format!(r#"{indexed}<c r="C1" t="inlineStr"><is><t>{ORIGINAL}</t></is></c>"#);
+    let second = r#"<c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c>"#;
+    for class in [Conformance::Strict, Conformance::Transitional] {
+        let source = indexed_book(class, &first, second, strings)?;
+        let (mut package, document) =
+            crate::Package::open_workbook(&source.encode()?, Some(1), |_| false)?;
+        let initial = document.snapshot()?;
+        let id = initial.model().order()[0];
+        check_shared_faces(initial.model(), id, 0)?;
+        let progress = package.load_progress();
+        let batch = package
+            .prepare_workbook_load(1, |_| false)?
+            .ok_or(Error::Incomplete)?;
+        assert_eq!(package.load_progress(), progress);
+        assert!(!package.parts.loaded("book/b.xml"));
+        change(&document, 0, 2)?;
+        package.publish_load(&document, batch)?;
+        assert_eq!(package.load_progress().body.loaded, 2);
+        assert!(package.parts.loaded("book/b.xml"));
+        let merged = document.snapshot()?;
+        assert_eq!(merged.model().order()[0], id);
+        let bytes = package.encode_workbook(&merged, |_| false)?;
+        let (saved, reopened) = crate::Package::open_workbook(&bytes, None, |_| false)?;
+        assert_eq!(saved.part(STRINGS)?, source.bytes(STRINGS)?);
+        assert_eq!(saved.part("book/b.xml")?, source.bytes("book/b.xml")?);
+        assert!(saved.parts.text("book/z.xml")?.contains(indexed));
+        for snapshot in [merged, reopened.snapshot()?] {
+            let model = snapshot.model();
+            assert_eq!(model.order().len(), 2);
+            check_shared_faces(model, model.order()[0], 0)?;
+            check_shared_faces(model, model.order()[1], 1)?;
+            let Object::Table(table) = model.object(model.order()[0])? else {
+                return Err(Error::InvalidPackage);
+            };
+            assert_eq!(table.cell(0, 2).unwrap().text, REVISED);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn shared_text_charges_each_cell_across_full_and_incremental_loads() -> Result<()> {
     let cell = r#"<c t="s"><v>0</v></c>"#;
     let strings = format!("<si><t>{ORIGINAL}</t></si><si><t>_xD800_</t></si>");

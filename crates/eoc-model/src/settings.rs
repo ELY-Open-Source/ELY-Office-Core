@@ -106,7 +106,10 @@ impl Snapshot {
                 return Err(ModelError::InvalidLocation);
             };
             formulas += sheet.indexed_cells(CellKind::Formula).count();
-            for ((row, column), code) in sheet.number_formats() {
+            for (row, column) in sheet.indexed_cells(CellKind::Number) {
+                let Some(code) = sheet.number_format(row, column) else {
+                    continue;
+                };
                 if let CellValue::Number(original) = sheet.value(row, column) {
                     let address = CellAddress { table, row, column };
                     let stored = displayed(address, code, original)?;
@@ -191,7 +194,10 @@ impl Model {
                 None
             };
             let mut result = None;
-            for ((row, column), code) in sheet.number_formats() {
+            for (row, column) in sheet.indexed_cells(CellKind::Number) {
+                let Some(code) = sheet.number_format(row, column) else {
+                    continue;
+                };
                 if previous.is_some_and(|old| {
                     old.same_value(sheet, row, column)
                         && old.number_format(row, column) == Some(code)

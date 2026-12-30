@@ -8,6 +8,9 @@ mod lookup;
 mod ordinary;
 mod reference;
 mod scalar;
+mod scans;
+pub use scans::ScanStats;
+pub(crate) use scans::Scans;
 mod special;
 #[cfg(test)]
 mod tests;
@@ -67,6 +70,7 @@ struct Engine<'a> {
     read: &'a mut dyn FnMut(CellAddress) -> Result<Value>,
     spill: &'a mut dyn FnMut(CellAddress) -> Option<CellRange>,
     occupied: &'a mut dyn FnMut(CellRange) -> Result<Vec<CellAddress>>,
+    scans: Option<&'a mut Scans>,
     seen: HashSet<CellRange>,
     probed: HashMap<CellAddress, Value>,
     dependencies: Vec<CellRange>,
@@ -219,6 +223,26 @@ pub(crate) fn evaluate_in(
     at: CellAddress,
     (model, snapshot): (&Model, Option<&eoc_model::Snapshot>),
     context: &Context,
+    read: impl FnMut(CellAddress) -> Result<Value>,
+    spill: impl FnMut(CellAddress) -> Option<CellRange>,
+    occupied: impl FnMut(CellRange) -> Result<Vec<CellAddress>>,
+) -> Result<Output> {
+    evaluate_scanned(
+        formula,
+        at,
+        (model, snapshot, None),
+        context,
+        read,
+        spill,
+        occupied,
+    )
+}
+
+pub(crate) fn evaluate_scanned(
+    formula: &Formula,
+    at: CellAddress,
+    (model, snapshot, scans): (&Model, Option<&eoc_model::Snapshot>, Option<&mut Scans>),
+    context: &Context,
     mut read: impl FnMut(CellAddress) -> Result<Value>,
     mut spill: impl FnMut(CellAddress) -> Option<CellRange>,
     mut occupied: impl FnMut(CellRange) -> Result<Vec<CellAddress>>,
@@ -238,6 +262,7 @@ pub(crate) fn evaluate_in(
         read: &mut read,
         spill: &mut spill,
         occupied: &mut occupied,
+        scans,
         seen: HashSet::new(),
         probed: HashMap::new(),
         dependencies: Vec::new(),
