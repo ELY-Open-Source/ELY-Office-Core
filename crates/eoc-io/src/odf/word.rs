@@ -108,7 +108,7 @@ pub(super) fn read(
     let mut formulas = equations::Reader::new(parts);
     let review = review::Reader::new(body, styles)?;
     let paragraphs = properties::Paragraphs::new(body.document().root_element());
-    let direct = properties::Direct::new(body.document().root_element(), styles);
+    let direct = properties::Direct::new(body.document().root_element(), styles)?;
     let lists = flow::lists::Lists::new(body, styles)?;
     let targets = text::internal_targets(body);
     let restricted = runs::restricted(body);

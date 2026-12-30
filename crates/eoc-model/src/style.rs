@@ -28,6 +28,7 @@ pub struct Format {
     pub bold: Option<bool>,
     pub italic: Option<bool>,
     pub hidden: Option<bool>,
+    pub language: Option<String>,
     pub font_family: Option<String>,
     pub font_size_hundredths_pt: Option<NonZeroU32>,
     pub color_rgb: Option<[u8; 3]>,
@@ -100,8 +101,8 @@ impl Model {
 
     pub fn resolve_style(&self, id: StyleId) -> Result<Format, ModelError> {
         let inherited = self.style_level(id)?;
-        if let Some(settings) = self.word_settings.as_deref() {
-            let mut format = settings.default_format.clone();
+        if self.has_word_settings() || self.document_language.is_some() {
+            let mut format = self.default_text_format();
             format.overlay(&inherited);
             Ok(format)
         } else {
@@ -137,6 +138,9 @@ impl Model {
             resolved.bold = resolved.bold.or(format.bold);
             resolved.italic = resolved.italic.or(format.italic);
             resolved.hidden = resolved.hidden.or(format.hidden);
+            if resolved.language.is_none() {
+                resolved.language.clone_from(&format.language);
+            }
             if resolved.font_family.is_none() {
                 resolved.font_family.clone_from(&format.font_family);
             }

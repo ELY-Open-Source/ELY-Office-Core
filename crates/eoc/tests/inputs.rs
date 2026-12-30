@@ -54,6 +54,8 @@ mod slide_scenario;
 mod slide_settings;
 #[path = "inputs/slide_tail.rs"]
 mod slide_tail;
+#[path = "inputs/spelling.rs"]
+mod spelling;
 #[path = "inputs/word_choice.rs"]
 mod word_choice;
 #[path = "inputs/word_layout.rs"]

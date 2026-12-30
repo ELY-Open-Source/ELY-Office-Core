@@ -69,7 +69,8 @@ def main():
     check_compiler(target, "1.100.1")
     run("cargo", "--version")
     for pattern in (
-        "test_workspace*.py", "test_baseline*.py", "test_replay*.py", "test_format*.py", "test_scenario_inputs.py",
+        "test_workspace*.py", "test_baseline*.py", "test_replay*.py", "test_format*.py",
+        "test_scenario_inputs.py", "test_spelling_resources.py",
     ):
         run(sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", "-p", pattern)
     options = ["--workspace", "--locked", "--target", target]

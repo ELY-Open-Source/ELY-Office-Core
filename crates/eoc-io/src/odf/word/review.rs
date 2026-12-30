@@ -183,7 +183,8 @@ impl<'a, 'i> Reader<'a, 'i> {
         let direct = counts
             .values()
             .any(|v| v[2] != 0)
-            .then(|| properties::Direct::new(root, styles));
+            .then(|| properties::Direct::new(root, styles))
+            .transpose()?;
         Ok(Self {
             regions,
             counts,

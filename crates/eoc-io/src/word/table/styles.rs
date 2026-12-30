@@ -346,9 +346,9 @@ impl Rules {
     pub fn text(&self, mask: u16, remaining: &mut usize) -> Result<Text> {
         let mut result = Text::default();
         for (_, layer) in self.layers(mask) {
-            if let Some(name) = &layer.text.format.font_family {
-                *remaining = remaining.checked_sub(name.len()).ok_or(Error::Limit)?;
-            }
+            *remaining = remaining
+                .checked_sub(crate::word::properties::format_bytes(&layer.text.format))
+                .ok_or(Error::Limit)?;
             result.apply(&layer.text);
         }
         Ok(result)

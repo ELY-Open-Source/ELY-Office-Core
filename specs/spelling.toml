@@ -1,0 +1,92 @@
+[source]
+engine = "crates/eoc-doc/src/spelling.rs"
+engine_license = "MIT"
+root = "crates/eoc-doc/resources/spelling"
+version = "92f7c7b7943e0f51d29a267cb5f402d5ed78f28b"
+archive = "https://codeload.github.com/en-wl/wordlist/zip/92f7c7b7943e0f51d29a267cb5f402d5ed78f28b"
+sha256 = "cbb7778646f2fbbc09319cd85054b49a8fab938946767746a612ce63471b9174"
+license = "licenses/esdb-92f7c7b/Copyright"
+license_sha256 = "9101b00a7d504f925073d1360c4745c58bd76329f163542ab01fb8de710ad96a"
+redistribution = ["ESDB", "COCA"]
+generate = "python -B -X utf8 scripts/make_spelling.py"
+database = "python -B -X utf8 combine.py create-db scowl.db"
+transform = ["utf8", "lf", "single_latin_word", "distinct", "sort_code_points", "shared_intersection", "96_words_per_line"]
+mapping = "https://github.com/LibreOffice/dictionaries/blob/9925407d67e752a75cff6a1b2d7b713b7ef0380c/en/dictionaries.xcu"
+mapping_sha256 = "98eb8d10fa40e69b23e36465c972f806e629a0f305f7e61b3cfb5d3fba10c403"
+
+[common]
+file = "common.txt"
+count = 105888
+sha256 = "68765cc7631a0bad6c697a2a3d373a262a07e96ffa1d9def025db07b57d2933c"
+
+[supplement]
+tag = "en-ZA"
+file = "south-africa.txt"
+origin = "ELY Office Core"
+license = "LICENSE"
+sha256 = "28de14200a3af555759f031ffa7b7597b99100cf6fc409826b6c6b4812550f52"
+checks = [
+    "https://www.gcis.gov.za/guidelines/website/writing-web-write-your-audience",
+    "https://files.su.ac.za/public/su-international/documents/2025-09/guide-living-stellenbosch-international-students.pdf#page=35",
+    "https://www.dirco.gov.za/wp-content/uploads/2023/01/ubuntu_issue12_compressed.pdf#page=44",
+]
+
+[[dictionary]]
+tag = "en-US"
+regions = ["en-US", "en-IL", "en-PH"]
+command = "python -B -X utf8 scowl word-list 60 A 1"
+input_sha256 = "166f6a65dd6eaf7eaa261d71483b1f17c2836898c12604822a0994315a227fa1"
+file = "en-US.txt"
+count = 3257
+sha256 = "38e2763944a97b81e19f6487822b9f6aa6158a352305e30584cea10be4f0b091"
+total = 109145
+words_sha256 = "166f6a65dd6eaf7eaa261d71483b1f17c2836898c12604822a0994315a227fa1"
+extra = []
+
+[[dictionary]]
+tag = "en-GB"
+regions = ["en-GB", "en-BS", "en-BZ", "en-GH", "en-IE", "en-IN", "en-JM", "en-NZ", "en-TT"]
+command = "python -B -X utf8 scowl word-list 60 B 1"
+input_sha256 = "58aa6423b8954f2521293da54c63658e176afa092a80272a219f5e6e5a693045"
+file = "en-GB.txt"
+count = 2894
+sha256 = "93acf053c8c228ed430bb9499fbefeda3a4325ec836e387a715fa3c9bf870963"
+total = 108782
+words_sha256 = "58aa6423b8954f2521293da54c63658e176afa092a80272a219f5e6e5a693045"
+extra = []
+
+[[dictionary]]
+tag = "en-CA"
+regions = ["en-CA"]
+command = "python -B -X utf8 scowl word-list 60 C 1"
+input_sha256 = "39e19cf0f2b8c09541d38111dc13474669b248e555abe5ac864cb181bc9d0313"
+file = "en-CA.txt"
+count = 2888
+sha256 = "46c2941fcbd95618145d10aa21db851c5e43b5f99c80ecb1d3a30ad41317a285"
+total = 108776
+words_sha256 = "39e19cf0f2b8c09541d38111dc13474669b248e555abe5ac864cb181bc9d0313"
+extra = []
+
+[[dictionary]]
+tag = "en-AU"
+regions = ["en-AU"]
+command = "python -B -X utf8 scowl word-list 60 D 1"
+input_sha256 = "98b1b7fe15af4b87beed0b2d4b66de9d873be9bf7a4b0eeec810b5bf91d39c2a"
+file = "en-AU.txt"
+count = 3412
+sha256 = "69318c63976f7f2ecbdaf3d04f6607e96ee74dcb38beda66525318fc5590314e"
+total = 109300
+words_sha256 = "98b1b7fe15af4b87beed0b2d4b66de9d873be9bf7a4b0eeec810b5bf91d39c2a"
+extra = ["AU"]
+
+[[dictionary]]
+tag = "en-ZA"
+regions = ["en-ZA", "en-MW", "en-NA", "en-ZW"]
+command = "python -B -X utf8 scowl word-list 60 B 1 --regions="
+input_sha256 = "1dd0e11dabb9d34794bc0ba73fc5c4b4477af88e751c23981a6c3417c170aaf7"
+file = "en-ZA.txt"
+count = 2932
+sha256 = "eb361fda9d44c7e89b95834f43b7e533c4f6685cf427b31fece437aabddf8724"
+total = 108820
+words_sha256 = "5f64865f32cb51782720f8d92e32d2695f724071d54dbd7449069b6127b8c2dc"
+extra = ["south-africa.txt"]

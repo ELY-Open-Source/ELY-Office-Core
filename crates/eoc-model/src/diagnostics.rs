@@ -669,7 +669,7 @@ impl Model {
             .style
             .map(|s| self.resolve_style(s))
             .transpose()?
-            .unwrap_or_else(|| self.word_settings().default_format.clone());
+            .unwrap_or_else(|| self.default_text_format());
         let styled = self.styled_formats(id, direct)?;
         let (cell, formats) = match target {
             EditTarget::Object(_) => (None, styled.as_ref()),

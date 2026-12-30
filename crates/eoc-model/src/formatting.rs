@@ -32,6 +32,9 @@ impl Format {
         self.position = changes.position.or(self.position);
         self.kern = changes.kern.or(self.kern);
         self.snap_to_grid = changes.snap_to_grid.or(self.snap_to_grid);
+        if changes.language.is_some() {
+            self.language.clone_from(&changes.language);
+        }
         if let Some(name) = &changes.font_family {
             self.font_family = Some(name.clone());
         }
@@ -278,6 +281,10 @@ impl Model {
     ) -> Result<(), ModelError> {
         let text = EditTarget::Object(id).text(self)?;
         if bytes.is_empty()
+            || format
+                .language
+                .as_ref()
+                .is_some_and(|tag| tag.trim().is_empty())
             || format
                 .font_family
                 .as_ref()

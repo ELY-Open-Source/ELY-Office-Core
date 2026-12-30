@@ -196,7 +196,7 @@ pub(super) fn patch<'a, 'i>(
         before,
         after,
         catalog,
-        styles: Styles::new(root, Some(sheet)),
+        styles: Styles::new(root, Some(sheet))?,
         aliases: BTreeMap::new(),
         remaining: MAX_EXPANDED_BYTES,
     };

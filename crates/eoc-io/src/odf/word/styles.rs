@@ -196,7 +196,7 @@ impl<'a, 'i> Catalog<'a, 'i> {
         }
         let mut format = Format::default();
         if let Some(props) = child(node, STYLE, "text-properties")? {
-            format = properties::text_properties(props);
+            format = properties::text_properties(props)?;
             if let Some(face) = props.attribute((STYLE, "font-name"))
                 && let Some(family) = self.faces.get(face)
             {
@@ -235,6 +235,7 @@ impl<'a, 'i> Catalog<'a, 'i> {
                     + meta.key.len() * 2
                     + meta.name.len()
                     + format.font_family.as_ref().map_or(0, String::len)
+                    + format.language.as_ref().map_or(0, String::len)
                     + meta.flow.tabs.len() * size_of::<eoc_model::TabStop>();
                 *remaining = remaining.checked_sub(cost).ok_or(Error::Limit)?;
                 parent = Some(model.insert_named_style(meta, Style { parent, format })?);
@@ -301,6 +302,22 @@ pub(super) fn read(
     remaining: &mut usize,
 ) -> Result<()> {
     let Some(sheet) = sheet else { return Ok(()) };
+    if let Some(styles) = child(sheet, OFFICE, "styles")? {
+        let mut defaults = styles.children().filter(|node| {
+            node.has_tag_name((STYLE, "default-style"))
+                && node.attribute((STYLE, "family")) == Some("paragraph")
+        });
+        if let Some(default) = defaults.next()
+            && let Some(props) = child(default, STYLE, "text-properties")?
+            && let Some(tag) = properties::language::read(props)?
+        {
+            *remaining = remaining.checked_sub(tag.len()).ok_or(Error::Limit)?;
+            model.set_document_language(Some(tag))?;
+        }
+        if defaults.next().is_some() {
+            return Err(Error::InvalidPackage);
+        }
+    }
     let catalog = Catalog::new(root, Some(sheet))?;
     catalog.install(model, remaining)?;
     for &(p, id) in paragraphs {

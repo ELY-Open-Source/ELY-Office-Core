@@ -747,6 +747,12 @@ fn repeatable(p: Node<'_, '_>, w: &str) -> bool {
             | "color" | "sz" | "szCs" | "strike" | "highlight" | "vertAlign" | "vanish" => n
                 .attributes()
                 .all(|a| a.namespace() == Some(w) && a.name() == "val"),
+            "lang" => {
+                !n.has_children()
+                    && n.attributes().all(|a| {
+                        a.namespace() == Some(w) && matches!(a.name(), "val" | "eastAsia" | "bidi")
+                    })
+            }
             "rFonts" => n.attributes().all(|a| {
                 a.namespace() == Some(w)
                     && matches!(

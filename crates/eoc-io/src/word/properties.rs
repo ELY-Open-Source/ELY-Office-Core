@@ -125,11 +125,26 @@ impl Property {
         }
     }
 
+    fn escaped(&self) -> Result<String> {
+        let value = self.value.as_deref().ok_or(Error::Unrepresentable)?;
+        if self.name == "lang" && (value.is_empty() || value.contains(char::is_whitespace)) {
+            return Err(Error::Unrepresentable);
+        }
+        xml::escape(value)
+    }
+
     fn update(&self, node: Node<'_, '_>, w: &str, edits: &mut Edits) -> Result<()> {
         if !node.children().all(whitespace) {
             return Err(Error::Unrepresentable);
         }
         let Some(value) = &self.value else {
+            if self.name == "lang" && node.attributes().len() > 1 {
+                let val = node
+                    .attribute_node((w, "val"))
+                    .ok_or(Error::Unrepresentable)?;
+                edits.replace(val.range(), String::new());
+                return Ok(());
+            }
             if node.attributes().any(|a| {
                 a.namespace() != Some(w)
                     || !(self.keys().contains(&a.name())
@@ -147,7 +162,7 @@ impl Property {
             if self.same(attr.as_ref().map(|a| a.value()), value) {
                 continue;
             }
-            let escaped = xml::escape(value)?;
+            let escaped = self.escaped()?;
             if let Some(attr) = attr {
                 edits.replace(attr.range_value(), escaped);
             } else {
@@ -170,7 +185,7 @@ impl Property {
     }
 
     fn create(&self, parent: Node<'_, '_>, w: &str) -> Result<String> {
-        let value = xml::escape(self.value.as_deref().ok_or(Error::Unrepresentable)?)?;
+        let value = self.escaped()?;
         let (name, declaration) = attr_prefix(parent, w);
         let mut result = format!("<{}{}{declaration}", prefix(parent, w)?, self.name);
         for &key in self.keys() {
@@ -506,6 +521,9 @@ fn run_properties(format: &Format) -> Result<Vec<Property>> {
             },
         ));
     }
+    if let Some(language) = &format.language {
+        changes.push(Property::set("lang", language));
+    }
     Ok(changes)
 }
 
@@ -535,6 +553,11 @@ fn space_header(node: Node<'_, '_>, header: &str) -> Result<String> {
 fn charge(budget: &mut usize, count: usize) -> Result<()> {
     *budget = budget.checked_sub(count).ok_or(Error::Limit)?;
     Ok(())
+}
+
+pub(super) fn format_bytes(format: &Format) -> usize {
+    format.font_family.as_ref().map_or(0, String::len)
+        + format.language.as_ref().map_or(0, String::len)
 }
 
 pub(super) struct Split {

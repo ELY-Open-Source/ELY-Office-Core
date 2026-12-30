@@ -526,9 +526,9 @@ pub(super) fn paragraph(
         {
             return Err(Error::Unsupported);
         }
-        if let Some(name) = &text.format.font_family {
-            *remaining = remaining.checked_sub(name.len()).ok_or(Error::Limit)?;
-        }
+        *remaining = remaining
+            .checked_sub(word::properties::format_bytes(&text.format))
+            .ok_or(Error::Limit)?;
         let mut format = text.format.clone();
         if let Some(pr) = one(run, w, "rPr")? {
             container(
@@ -552,9 +552,11 @@ pub(super) fn paragraph(
                     "highlight",
                     "shd",
                     "vertAlign",
+                    "lang",
                 ],
             )?;
             leaf(pr, w, "vanish", &["val"])?;
+            leaf(pr, w, "lang", &["val"])?;
             for (primary, complex) in [("b", "bCs"), ("i", "iCs")] {
                 if one(pr, w, complex)?.is_some()
                     && (one(pr, w, primary)?.is_none()

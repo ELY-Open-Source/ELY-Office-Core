@@ -185,6 +185,7 @@ pub struct Model {
     style_keys: OrdMap<String, StyleId>,
     theme: Option<Arc<Theme>>,
     word_settings: Option<Arc<WordSettings>>,
+    document_language: Option<Arc<str>>,
     external: OrdMap<ExternalId, Option<Arc<[u8]>>>,
     formula_cache: OrdMap<CellAddress, Option<CalculatedValue>>,
     recalculate_on_load: Option<bool>,
@@ -201,6 +202,7 @@ impl Model {
             && self.names == other.names
             && self.theme == other.theme
             && self.word_settings == other.word_settings
+            && self.document_language == other.document_language
             && self.external == other.external
             && (self.order.ptr_eq(&other.order) || self.order == other.order)
     }
@@ -218,6 +220,7 @@ impl Model {
             style_keys: self.style_keys.clone(),
             theme: self.theme.clone(),
             word_settings: self.word_settings.clone(),
+            document_language: self.document_language.clone(),
             external: self.external.clone(),
             formula_cache: self.formula_cache.clone(),
             recalculate_on_load: self.recalculate_on_load,

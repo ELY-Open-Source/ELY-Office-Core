@@ -36,6 +36,26 @@ fn single(text: &str) -> Result<Table> {
 }
 
 #[test]
+fn cell_run_languages_can_only_be_rebuilt_when_all_declarations_are_represented() -> Result<()> {
+    let row = r#"<w:tr><w:tc><w:p><w:r><w:rPr><w:lang w:val="en-GB"/></w:rPr><w:t>colour</w:t></w:r></w:p></w:tc></w:tr>"#;
+    for class in CLASSES {
+        let table = decode(&document(row, class), class)?;
+        let layout = table.document_layout().unwrap();
+        assert_eq!(
+            layout.cells[&(0, 0)].format.language.as_deref(),
+            Some("en-GB")
+        );
+        assert_eq!(decode(&write(&table, class)?, class)?, table);
+        let other = row.replace("<w:lang ", r#"<w:lang w:eastAsia="zh-CN" "#);
+        assert_eq!(
+            decode(&document(&other, class), class),
+            Err(Error::Unsupported)
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn fixed_contract_grid_preserves_header_body_and_nonbreaking_row_dimensions() -> Result<()> {
     for class in CLASSES {
         let mut raw = String::from(

@@ -360,7 +360,7 @@ pub(super) fn prepare(
     {
         pending.local_extension = Some(local.name().unwrap_or("loext").to_owned());
     }
-    let mut styles = properties::Styles::new(root, sheet);
+    let mut styles = properties::Styles::new(root, sheet)?;
     let mut edits = Edits::default();
     let mut names = Names::new(root);
     let mut additions = String::new();

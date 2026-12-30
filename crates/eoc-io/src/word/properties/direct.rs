@@ -99,6 +99,9 @@ pub(in crate::word) fn run(pr: Node<'_, '_>, w: &str) -> Result<Format> {
     let family = child(pr, w, "rFonts")
         .and_then(|font| common_font(font, w))
         .map(str::to_owned);
+    let language = one(pr, w, "lang")?
+        .and_then(|lang| lang.attribute((w, "val")))
+        .map(str::to_owned);
     let color_rgb = child(pr, w, "color")
         .filter(|c| !c.has_attribute((w, "themeColor")))
         .and_then(|c| c.attribute((w, "val")))
@@ -132,6 +135,7 @@ pub(in crate::word) fn run(pr: Node<'_, '_>, w: &str) -> Result<Format> {
         position,
         kern,
         width_percent,
+        language,
         snap_to_grid: bit("snapToGrid")?,
         font_family: family,
         font_size_hundredths_pt: size,
@@ -213,10 +217,7 @@ pub(in crate::word) fn record(
         }
         let format = run(pr, w)?;
         if format != Format::default() {
-            charge(
-                budget,
-                size_of::<TextFormat>() + format.font_family.as_ref().map_or(0, String::len),
-            )?;
+            charge(budget, size_of::<TextFormat>() + format_bytes(&format))?;
             formatted.push(TextFormat { bytes, format });
         }
     }
@@ -229,6 +230,7 @@ pub(in crate::word) fn record(
         .transpose()?
         .unwrap_or_default();
     if mark != Format::default() || !characters.is_empty() {
+        charge(budget, format_bytes(&mark))?;
         let mut props = model.paragraph_properties(id)?.clone();
         props.mark = mark;
         props.characters = characters;

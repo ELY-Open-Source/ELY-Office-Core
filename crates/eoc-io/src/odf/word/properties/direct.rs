@@ -10,6 +10,7 @@ struct Local {
 
 pub(in crate::odf::word) struct Direct<'a, 'i> {
     styles: BTreeMap<&'a str, BTreeMap<&'a str, Option<Local>>>,
+    character_languages: BTreeSet<&'a str>,
     pub(in crate::odf::word) fonts: text::Fonts<'a, 'i>,
 }
 
@@ -21,16 +22,22 @@ fn color(value: &str) -> Option<[u8; 3]> {
     Some([0, 2, 4].map(|i| u8::from_str_radix(&value[i..i + 2], 16).unwrap_or_default()))
 }
 
-pub(super) fn format(props: Node<'_, '_>) -> Format {
-    read_value(props).format
+pub(super) fn format(props: Node<'_, '_>) -> Result<Format> {
+    Ok(read_value(props)?.format)
 }
 
-fn read_value(props: Node<'_, '_>) -> Local {
-    let mut format = Format::default();
+fn read_value(props: Node<'_, '_>) -> Result<Local> {
+    let mut format = Format {
+        language: language::read(props)?,
+        ..Format::default()
+    };
     let mut removable = true;
     for attr in props.attributes() {
         let value = attr.value().trim_ascii();
         let known = match (attr.namespace(), attr.name()) {
+            (Some(FO), "language" | "country" | "script") | (Some(STYLE), "rfc-language-tag") => {
+                true
+            }
             (Some(FO), "font-family") => {
                 format.font_family = text::family(value)
                     .filter(|s| !s.trim().is_empty())
@@ -109,10 +116,10 @@ fn read_value(props: Node<'_, '_>) -> Local {
         };
         removable &= known;
     }
-    Local { format, removable }
+    Ok(Local { format, removable })
 }
 
-fn inherit(target: &mut Format, other: &Format) {
+fn inherit(target: &mut Format, other: &Format, language: bool) {
     target.bold = target.bold.or(other.bold);
     target.italic = target.italic.or(other.italic);
     target.hidden = target.hidden.or(other.hidden);
@@ -125,10 +132,14 @@ fn inherit(target: &mut Format, other: &Format) {
     if target.font_family.is_none() {
         target.font_family.clone_from(&other.font_family);
     }
+    if language && target.language.is_none() {
+        target.language.clone_from(&other.language);
+    }
 }
 
 fn drops(old: &Format, new: &Format) -> bool {
     (old.font_family.is_some() && new.font_family.is_none())
+        || (old.language.is_some() && new.language.is_none())
         || (old.font_size_hundredths_pt.is_some() && new.font_size_hundredths_pt.is_none())
         || (old.bold.is_some() && new.bold.is_none())
         || (old.italic.is_some() && new.italic.is_none())
@@ -148,6 +159,9 @@ pub(super) fn clear(style: Node<'_, '_>, old: &Format, edits: &mut Edits) -> Res
         return Err(Error::Unrepresentable);
     }
     let mut keys = text_attributes(old)?;
+    if old.language.is_some() {
+        language::source(props, &mut keys);
+    }
     if old.hidden.is_some() && hidden_condition(props) {
         keys.insert("text:condition".into(), String::new());
     }
@@ -226,7 +240,9 @@ fn append(
     } else {
         charge(
             budget,
-            size_of::<TextFormat>() + format.font_family.as_ref().map_or(0, String::len),
+            size_of::<TextFormat>()
+                + format.font_family.as_ref().map_or(0, String::len)
+                + format.language.as_ref().map_or(0, String::len),
         )?;
         result.try_reserve(1).map_err(|_| Error::Limit)?;
         result.push(TextFormat {
@@ -238,9 +254,13 @@ fn append(
 }
 
 impl<'a, 'i> Direct<'a, 'i> {
-    pub(in crate::odf::word) fn new(root: Node<'a, 'i>, sheet: Option<Node<'a, 'i>>) -> Self {
+    pub(in crate::odf::word) fn new(
+        root: Node<'a, 'i>,
+        sheet: Option<Node<'a, 'i>>,
+    ) -> Result<Self> {
         let mut result = Self {
             styles: BTreeMap::new(),
+            character_languages: BTreeSet::new(),
             fonts: text::Fonts::new(root, sheet),
         };
         for style in root
@@ -255,15 +275,21 @@ impl<'a, 'i> Direct<'a, 'i> {
             let Some(name) = style.attribute((STYLE, "name")) else {
                 continue;
             };
-            let local = style
+            let mut props = style
                 .children()
-                .find(|n| n.has_tag_name((STYLE, "text-properties")))
-                .map(|props| {
-                    let mut local = read_value(props);
+                .filter(|n| n.has_tag_name((STYLE, "text-properties")));
+            let local = props
+                .next()
+                .map(|props| -> Result<Local> {
+                    let mut local = read_value(props)?;
                     local.format.font_family = result.fonts.uniform(props).map(str::to_owned);
                     local.removable &= family == "text" && reusable_text(style).is_some();
-                    local
-                });
+                    Ok(local)
+                })
+                .transpose()?;
+            if props.next().is_some() {
+                return Err(Error::InvalidPackage);
+            }
             result
                 .styles
                 .entry(family)
@@ -272,7 +298,16 @@ impl<'a, 'i> Direct<'a, 'i> {
                 .and_modify(|old| *old = None)
                 .or_insert(local);
         }
-        result
+        if result
+            .styles
+            .values()
+            .flat_map(|styles| styles.values())
+            .flatten()
+            .any(|local| local.format.language.is_some())
+        {
+            result.character_languages = language::character_styles(root, sheet);
+        }
+        Ok(result)
     }
 
     fn local(&self, node: Node<'_, '_>) -> Option<&Local> {
@@ -317,14 +352,23 @@ impl<'a, 'i> Direct<'a, 'i> {
         }
         let decoded = text::decode(p, value.len(), |node, _, _, bytes| {
             let mut format = Format::default();
+            let mut language = true;
             for current in node.ancestors().skip(1) {
                 if !skip.contains(&current.range().start)
                     && let Some(local) = self.local(current)
                 {
-                    inherit(&mut format, &local.format);
+                    inherit(&mut format, &local.format, language);
                 }
                 if current == p {
                     break;
+                }
+                if !self.character_languages.is_empty()
+                    && (current.has_tag_name((TEXT, "span")) || current.has_tag_name((TEXT, "a")))
+                    && current
+                        .attribute((TEXT, "style-name"))
+                        .is_some_and(|name| self.character_languages.contains(name))
+                {
+                    language = false;
                 }
             }
             let bytes = bytes.start.min(value.len())..bytes.end.min(value.len());

@@ -56,6 +56,7 @@ fn direct(pr: Node<'_, '_>, w: &str, allow_change: bool) -> Result<Format> {
             "b" => format.bold.is_some(),
             "i" => format.italic.is_some(),
             "vanish" => format.hidden.is_some(),
+            "lang" => format.language.is_some(),
             "bCs" => {
                 Some(crate::word::sections::on(value, true).map_err(|_| Error::Unsupported)?)
                     == format.bold
@@ -193,7 +194,7 @@ fn push_format(
     }
     charge(
         budget,
-        size_of::<TextFormat>() + format.font_family.as_ref().map_or(0, String::len),
+        size_of::<TextFormat>() + properties::format_bytes(&format),
     )?;
     formats.push(TextFormat { bytes, format });
     Ok(())

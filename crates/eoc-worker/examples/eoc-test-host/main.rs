@@ -99,6 +99,7 @@ const RUNS: &[(&str, Replay)] = &[
     ("sdk.word_merge", |_, case| word::merge::run(case)),
     ("sdk.word_report", |_, case| word::report(case)),
     ("sdk.word_review", |_, case| word::review::run(case)),
+    ("sdk.word_spelling", |_, case| word::spelling::run(case)),
     ("sdk.selection", |_, _| sdk::selection()),
     ("sdk.style_history", |_, case| sdk::style_history(case)),
     ("sdk.clipboard", |_, case| sdk::clipboard(case)),

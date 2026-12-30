@@ -15,10 +15,11 @@ use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, Parts, Result};
 use text::FO;
 
 mod direct;
+pub(super) mod language;
 mod lists;
 pub(super) use direct::Direct;
 
-pub(super) fn text_properties(props: Node<'_, '_>) -> Format {
+pub(super) fn text_properties(props: Node<'_, '_>) -> Result<Format> {
     direct::format(props)
 }
 
@@ -340,6 +341,9 @@ pub(super) fn text_attributes(format: &Format) -> Result<TextAttributes> {
         };
         attributes.insert("style:text-position".into(), position.into());
     }
+    if let Some(tag) = format.language.as_deref() {
+        language::write(tag, &mut attributes)?;
+    }
     Ok(attributes)
 }
 
@@ -377,7 +381,7 @@ pub(super) struct Styles<'a, 'i> {
 }
 
 impl<'a, 'i> Styles<'a, 'i> {
-    pub(super) fn new(root: Node<'a, 'i>, sheet: Option<Node<'a, 'i>>) -> Self {
+    pub(super) fn new(root: Node<'a, 'i>, sheet: Option<Node<'a, 'i>>) -> Result<Self> {
         let mut common = BTreeMap::new();
         let mut reserved = BTreeSet::new();
         let mut characters = BTreeMap::new();
@@ -416,10 +420,10 @@ impl<'a, 'i> Styles<'a, 'i> {
                 }
             }
         }
-        Self {
+        Ok(Self {
             root,
             paragraphs: Paragraphs::new(root),
-            direct: Direct::new(root, sheet),
+            direct: Direct::new(root, sheet)?,
             common,
             reserved,
             next: 0,
@@ -432,7 +436,7 @@ impl<'a, 'i> Styles<'a, 'i> {
             aligned: BTreeMap::new(),
             additions: String::new(),
             budget: MAX_EXPANDED_BYTES,
-        }
+        })
     }
 
     pub(super) fn name(&mut self) -> String {
@@ -829,10 +833,12 @@ fn changed(before: &Model, after: &Model, id: ObjectId) -> Result<bool> {
         || props.flow != ParagraphFlow::default(),
         |previous| previous.flow != props.flow,
     );
+    let previous = baseline.map_or(&[][..], |props| props.characters.as_slice());
     Ok(flow_changed
         || old != after.paragraph_format(id)?
         || before.text_formats(origin).unwrap_or_default() != formats
-        || (!formats.is_empty() && before.object(origin).ok() != Some(after.object(id)?)))
+        || (!formats.is_empty() && before.object(origin).ok() != Some(after.object(id)?))
+        || language::covered(before, previous)? != language::covered(after, &props.characters)?)
 }
 
 fn patch_paragraph<'a, 'i>(
@@ -875,7 +881,7 @@ fn verify(
     let doc = xml::parse(source)?;
     let root = doc.root_element();
     let paragraphs = Paragraphs::new(root);
-    let direct = Direct::new(root, sheet);
+    let direct = Direct::new(root, sheet)?;
     let mut budget = MAX_EXPANDED_BYTES;
     let body = odf::body(root, DocumentApp::Doc)?;
     let lists = flow::lists::Lists::new(body, sheet)?;
@@ -940,7 +946,7 @@ pub(crate) fn write_properties(
     };
     let body = odf::body(root, DocumentApp::Doc)?;
     let restricted = runs::restricted(body);
-    let mut styles = Styles::new(root, sheet.as_ref().map(|s| s.root_element()));
+    let mut styles = Styles::new(root, sheet.as_ref().map(|s| s.root_element()))?;
     let mut edits = Edits::default();
     let mut targets = touched.iter().copied().peekable();
     for (index, p) in units(body).enumerate() {

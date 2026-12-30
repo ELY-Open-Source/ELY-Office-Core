@@ -64,31 +64,86 @@ pub(super) fn parts(word: &str) -> impl Iterator<Item = Range<usize>> + '_ {
 pub(super) struct Word {
     pub(super) folded: String,
     pub(super) spelling: String,
+    signature: u64,
+}
+
+const LENGTH_SHIFT: u32 = 56;
+const COUNTS: u64 = (1 << LENGTH_SHIFT) - 1;
+
+// Two bits per letter (one occurrence, at least two) and a saturated character count.
+fn signature(folded: &str) -> u64 {
+    let mut counts = 0_u64;
+    let mut length = 0_u8;
+    for c in folded.chars() {
+        let slot = match c {
+            'a'..='z' => c as u32 - 'a' as u32,
+            '\'' => 26,
+            '-' => 27,
+            _ => c as u32 % 28,
+        };
+        let bit = 1_u64 << slot;
+        counts |= bit | ((counts & bit) << 28);
+        length = length.saturating_add(1);
+    }
+    counts | (u64::from(length) << LENGTH_SHIFT)
 }
 
 impl Word {
     pub(super) fn new(word: &str) -> Self {
-        let spelling: String = word
-            .chars()
-            .filter(|&c| c != '\u{ad}')
-            .map(|c| {
-                if apostrophe(c) {
-                    '\''
-                } else if hyphen(c) {
-                    '-'
-                } else {
-                    c
-                }
-            })
-            .collect();
+        let spelling = if word.is_ascii() {
+            word.to_owned()
+        } else {
+            word.chars()
+                .filter(|&c| c != '\u{ad}')
+                .map(|c| {
+                    if apostrophe(c) {
+                        '\''
+                    } else if hyphen(c) {
+                        '-'
+                    } else {
+                        c
+                    }
+                })
+                .collect()
+        };
+        let folded = spelling.to_lowercase();
         Self {
-            folded: spelling.to_lowercase(),
+            signature: signature(&folded),
+            folded,
             spelling,
         }
     }
 
+    pub(super) fn candidate_difference(
+        &self,
+        input: &Self,
+        length: usize,
+        radius: usize,
+    ) -> Option<usize> {
+        let mut size = (self.signature >> LENGTH_SHIFT) as usize;
+        if size == usize::from(u8::MAX) {
+            size = self.folded.chars().count();
+        }
+        let difference = size.abs_diff(length);
+        if difference > radius {
+            return None;
+        }
+        let (shorter, longer) = if size < length {
+            (self, input)
+        } else {
+            (input, self)
+        };
+        // Length changes consume one edit each. Only the remaining edits can remove letters from the shorter word.
+        let missing = (shorter.signature & !longer.signature & COUNTS).count_ones() as usize;
+        let extra = (longer.signature & !shorter.signature & COUNTS).count_ones() as usize;
+        (missing <= radius - difference && extra <= radius).then_some(difference)
+    }
+
     pub(super) fn entry(word: &str, line: usize) -> Result<Self, SpellingError> {
-        if ranges(word).next() != Some(0..word.len()) {
+        if word.is_empty()
+            || !word.bytes().all(|b| b.is_ascii_alphabetic())
+                && ranges(word).next() != Some(0..word.len())
+        {
             return Err(SpellingError::InvalidEntry { line });
         }
         Ok(Self::new(word))
@@ -121,11 +176,30 @@ impl Words {
                 words.push(Word::entry(line, index + 1)?);
             }
         }
+        Self::sorted(words)
+    }
+
+    pub(super) fn packed(input: &str) -> Result<Self, SpellingError> {
+        let mut words = Vec::new();
+        for (index, row) in input.lines().enumerate() {
+            let line = index + 1;
+            for (column, word) in row.split(' ').enumerate() {
+                if column >= 96 {
+                    return Err(SpellingError::InvalidEntry { line });
+                }
+                words.push(Word::entry(word, line)?);
+            }
+        }
+        Self::sorted(words)
+    }
+
+    fn sorted(mut words: Vec<Word>) -> Result<Self, SpellingError> {
         if words.is_empty() {
             return Err(SpellingError::EmptyDictionary);
         }
         words.sort_unstable();
         words.dedup();
+        words.shrink_to_fit();
         Ok(Self(words))
     }
 
@@ -160,5 +234,37 @@ impl Words {
         };
         self.0.remove(index);
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packed_rows_validate_width_spacing_and_physical_line_numbers() -> Result<(), SpellingError> {
+        let row = ["the"; 96].join(" ");
+        let list = Words::packed(&format!("{row}\r\nwith dog's the\r\n"))?;
+        assert_eq!(list.entries().len(), 3);
+        assert!(list.contains(&Word::new("Dog’s")));
+        for invalid in [" wit", "wit ", "wit  the", "wit\tthe", "wit the/A", ""] {
+            assert!(matches!(
+                Words::packed(&format!("{row}\n{invalid}\n")),
+                Err(SpellingError::InvalidEntry { line: 2 })
+            ));
+        }
+        assert!(matches!(
+            Words::packed(&format!("the\nwit\n{row} dog")),
+            Err(SpellingError::InvalidEntry { line: 3 })
+        ));
+        assert!(matches!(
+            Words::packed(""),
+            Err(SpellingError::EmptyDictionary)
+        ));
+        assert!(matches!(
+            Words::parse("wit the"),
+            Err(SpellingError::InvalidEntry { line: 1 })
+        ));
+        Ok(())
     }
 }

@@ -177,7 +177,9 @@ fn paragraph_mark_format_changes_leave_the_unmanaged_word_children_intact() -> R
         let mut props = original.model().paragraph_properties(id)?.clone();
         assert_eq!(props.mark.italic, Some(true));
         assert_eq!(props.mark.font_size_hundredths_pt, NonZeroU32::new(1200));
+        assert_eq!(props.mark.language.as_deref(), Some("en-US"));
         let mark = Format {
+            language: props.mark.language.clone(),
             italic: Some(false),
             font_size_hundredths_pt: NonZeroU32::new(1600),
             spacing: Some(-2),

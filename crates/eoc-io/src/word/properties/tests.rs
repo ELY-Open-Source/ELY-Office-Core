@@ -1,3 +1,5 @@
+mod language;
+
 use eoc_model::{DiagnosticKind, Document, EditTarget, Location, ModelError, Object};
 
 use super::*;

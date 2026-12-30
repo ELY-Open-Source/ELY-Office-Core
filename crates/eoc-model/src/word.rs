@@ -38,6 +38,28 @@ impl WordSettings {
 }
 
 impl Model {
+    pub fn document_language(&self) -> Option<&str> {
+        self.document_language
+            .as_deref()
+            .or_else(|| self.word_settings().default_format.language.as_deref())
+    }
+
+    pub(crate) fn default_text_format(&self) -> Format {
+        let mut format = self.word_settings().default_format.clone();
+        if let Some(tag) = &self.document_language {
+            format.language = Some(tag.to_string());
+        }
+        format
+    }
+
+    pub fn set_document_language(&mut self, language: Option<String>) -> Result<(), ModelError> {
+        if language.as_deref().is_some_and(|tag| tag.trim().is_empty()) {
+            return Err(ModelError::InvalidLocation);
+        }
+        self.document_language = language.map(Arc::from);
+        Ok(())
+    }
+
     pub fn has_word_settings(&self) -> bool {
         self.word_settings.is_some()
     }

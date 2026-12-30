@@ -80,7 +80,10 @@ fn create(meta: &NamedStyle, style: &Style, parent: Option<&str>) -> Result<Stri
 }
 
 fn edit_format(props: Node<'_, '_>, old: &Format, new: &Format, edits: &mut Edits) -> Result<()> {
-    let left = text_attributes(old)?;
+    let mut left = text_attributes(old)?;
+    if old.language != new.language {
+        properties::language::source(props, &mut left);
+    }
     let right = text_attributes(new)?;
     let keys: BTreeSet<_> = left.keys().chain(right.keys()).collect();
     for (ns, prefix) in properties::TEXT_NAMESPACES {
