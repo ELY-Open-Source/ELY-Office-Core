@@ -1,11 +1,18 @@
+mod conditional;
+mod database;
+mod range;
+mod statistics;
+
 use super::{
-    CellAddress, CellRange, Engine, EvalError, ModelError, Operand, Result, Shape, Value, scalar,
-    start,
+    CellAddress, CellRange, Engine, EvalError, Grid, ModelError, Operand, Result, Shape, Value,
+    scalar, start, table,
 };
+use statistics::{Moments, ordered, permut};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Function {
     Sum,
+    Squares,
     Average,
     Min,
     Max,
@@ -18,46 +25,73 @@ enum Function {
     PopulationVariance,
     And,
     Or,
+    Median,
+    Mode,
+    Rank(u8),
+}
+
+impl Function {
+    fn numbered(code: u8) -> Self {
+        use Function::*;
+        match code {
+            1 => Average,
+            2 => Count,
+            3 => CountA,
+            4 => Max,
+            5 => Min,
+            6 => Product,
+            7 => SampleDeviation,
+            8 => PopulationDeviation,
+            9 => Sum,
+            10 => SampleVariance,
+            11 => PopulationVariance,
+            12 => Median,
+            13 => Mode,
+            _ => Rank(code),
+        }
+    }
 }
 
 struct Accumulator {
     function: Function,
-    count: usize,
+    count: u64,
     result: f64,
     correction: f64,
-    manually_hidden: Option<bool>,
+    moments: Moments,
+    items: Vec<f64>,
 }
 
 impl Accumulator {
-    fn new(name: &str) -> Result<Self> {
-        use Function::*;
-        let function = match name {
-            "SUM" => Sum,
-            "AVERAGE" => Average,
-            "MIN" => Min,
-            "MAX" => Max,
-            "COUNT" => Count,
-            "AND" => And,
-            "OR" => Or,
-            _ => return Err(EvalError::Unsupported(name.into())),
-        };
-        Ok(Self::with_function(function, None))
-    }
-
-    fn with_function(function: Function, manually_hidden: Option<bool>) -> Self {
+    fn new(function: Function) -> Self {
         Self {
             function,
             count: 0,
             result: 0.0,
             correction: 0.0,
-            manually_hidden,
+            moments: Moments::default(),
+            items: Vec::new(),
         }
+    }
+
+    fn add(&mut self, n: f64) -> scalar::Scalar<()> {
+        let sum = self.result + n;
+        if !sum.is_finite() {
+            return Err(scalar::error("#NUM!"));
+        }
+        // Preserve the rounding residual in source order, including cancellation.
+        self.correction += if self.result.abs() >= n.abs() {
+            (self.result - sum) + n
+        } else {
+            (n - sum) + self.result
+        };
+        self.result = sum;
+        Ok(())
     }
 
     fn push(&mut self, value: &Value, direct: bool) -> scalar::Scalar<()> {
         use Function::*;
         if self.function == CountA {
-            self.count += usize::from(!matches!(value, Value::Blank));
+            self.count += u64::from(!matches!(value, Value::Blank));
             return Ok(());
         }
         if self.function == Count {
@@ -86,32 +120,20 @@ impl Accumulator {
             Min | Max | Product if self.count == 0 => self.result = n,
             Min => self.result = self.result.min(n),
             Max => self.result = self.result.max(n),
-            Product => self.result *= n,
+            Product => self.result = product(self.result, n)?,
             SampleDeviation | PopulationDeviation | SampleVariance | PopulationVariance => {
-                let delta = n - self.result;
-                self.result += delta / (self.count + 1) as f64;
-                self.correction += delta * (n - self.result);
+                self.moments.record(n, self.count);
             }
-            Sum | Average => {
-                // Accumulate the rounding residual in the same order as the source range.
-                let sum = self.result + n;
-                if !sum.is_finite() {
-                    return Err(scalar::error("#NUM!"));
-                }
-                self.correction += if self.result.abs() >= n.abs() {
-                    (self.result - sum) + n
-                } else {
-                    (n - sum) + self.result
-                };
-                self.result = sum;
-            }
+            Sum | Average => self.add(n)?,
+            Squares => self.add(product(n, n)?)?,
+            Median | Mode | Rank(_) => self.items.push(n),
             _ => unreachable!(),
         }
         self.count += 1;
         Ok(())
     }
 
-    fn finish(self) -> Value {
+    fn finish(&self) -> Value {
         use Function::*;
         match self.function {
             Count | CountA => Value::Number(self.count as f64),
@@ -120,142 +142,222 @@ impl Accumulator {
             And => Value::Boolean(self.result == self.count as f64),
             Or => Value::Boolean(self.result > 0.0),
             Average => scalar::number((self.result + self.correction) / self.count as f64),
-            Sum => scalar::number(self.result + self.correction),
+            Sum | Squares => scalar::number(self.result + self.correction),
             Min | Max | Product => scalar::number(self.result),
             SampleDeviation | PopulationDeviation | SampleVariance | PopulationVariance => {
-                let lost = usize::from(matches!(self.function, SampleDeviation | SampleVariance));
-                if self.count <= lost {
-                    return scalar::error("#DIV/0!");
-                }
-                let variance = self.correction / (self.count - lost) as f64;
-                if matches!(self.function, SampleDeviation | PopulationDeviation) {
-                    scalar::number(variance.sqrt())
-                } else {
-                    scalar::number(variance)
-                }
+                self.moments.finish(self.function, self.count)
             }
+            Median | Mode | Rank(_) => unreachable!(),
         }
     }
 }
 
-fn contains(area: CellRange, cell: CellAddress) -> bool {
-    area.table == cell.table
-        && (area.first_row..area.first_row + area.row_count).contains(&cell.row)
-        && (area.first_column..area.first_column + area.column_count).contains(&cell.column)
+fn product(left: f64, right: f64) -> scalar::Scalar<f64> {
+    match scalar::number(left * right) {
+        Value::Number(n) => Ok(n),
+        error => Err(error),
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Skip {
+    filtered: bool,
+    hidden: bool,
+    errors: bool,
+    nested: bool,
+}
+
+fn code(value: Value) -> scalar::Scalar<u8> {
+    let n = scalar::numeric(&value)?;
+    if n.fract() != 0.0 || !(0.0..=255.0).contains(&n) {
+        return Err(scalar::error("#VALUE!"));
+    }
+    Ok(n as u8)
 }
 
 impl Engine<'_> {
     pub(super) fn subtotal(&mut self, args: Vec<Operand>) -> Result<Operand> {
-        use Function::*;
         let mut args = args.into_iter();
-        let code = match scalar::numeric(&self.scalar(args.next().ok_or(EvalError::Limit)?)?) {
-            Ok(n)
-                if n.fract() == 0.0
-                    && ((1.0..=11.0).contains(&n) || (101.0..=111.0).contains(&n)) =>
-            {
-                n as usize
-            }
+        let number = match code(self.scalar(args.next().ok_or(EvalError::Limit)?)?) {
+            Ok(n @ (1..=11 | 101..=111)) => n,
             Ok(_) => return Ok(Operand::error("#VALUE!")),
             Err(e) => return Ok(Operand::Scalar(e)),
         };
-        let functions = [
-            Average,
-            Count,
-            CountA,
-            Max,
-            Min,
-            Product,
-            SampleDeviation,
-            PopulationDeviation,
-            Sum,
-            SampleVariance,
-            PopulationVariance,
-        ];
-        let mut acc = Accumulator::with_function(functions[code % 100 - 1], Some(code > 100));
+        let skip = Skip {
+            filtered: true,
+            hidden: number > 100,
+            nested: true,
+            errors: false,
+        };
+        let mut acc = Accumulator::new(Function::numbered(number % 100));
         for arg in args {
             let area = match arg {
                 Operand::Areas(areas) if areas.len() == 1 => areas[0],
                 Operand::Scalar(e @ Value::Error(_)) => return Ok(Operand::Scalar(e)),
                 _ => return Ok(Operand::error("#VALUE!")),
             };
-            if let Some(error) = self.aggregate_area(area, &mut acc)? {
+            if let Some(error) = self.aggregate_area(area, &mut acc, skip)? {
                 return Ok(Operand::Scalar(error));
             }
         }
         Ok(Operand::Scalar(acc.finish()))
     }
 
-    fn aggregate_cell(
-        &mut self,
-        cell: CellAddress,
-        acc: &mut Accumulator,
-    ) -> Result<Option<Value>> {
-        if let Some(hidden) = acc.manually_hidden {
-            let sheet = super::table(self.model, cell.table)?;
-            if sheet.is_filtered_out(cell.row)
-                || hidden && sheet.grid().is_some_and(|g| g.rows.is_hidden(cell.row))
-            {
-                return Ok(None);
-            }
-            if let Some(code) = sheet.formula(cell.row, cell.column)
-                && code
-                    .as_bytes()
-                    .windows(8)
-                    .any(|s| s.eq_ignore_ascii_case(b"SUBTOTAL"))
-            {
-                self.steps(code.len())?;
-                let parsed = crate::formula::parse(code).map_err(|_| ModelError::InvalidFormula)?;
-                if parsed.nodes().iter().any(|e| matches!(&e.kind, super::Expr::Call { name, .. } if super::call::function(name) == "SUBTOTAL")) {
-                    return Ok(None);
-                }
-            }
+    fn nested_aggregate(&mut self, cell: CellAddress, skip: Skip) -> Result<bool> {
+        let sheet = self.sheet_values(cell.table)?;
+        if skip.filtered && sheet.is_filtered_out(cell.row)
+            || skip.hidden && sheet.grid().is_some_and(|g| g.rows.is_hidden(cell.row))
+        {
+            return Ok(true);
         }
-        Ok(acc.push(&self.value(cell)?, false).err())
+        let Some(source) = sheet.formula(cell.row, cell.column).filter(|_| skip.nested) else {
+            return Ok(false);
+        };
+        if !source
+            .as_bytes()
+            .windows(8)
+            .any(|s| s.eq_ignore_ascii_case(b"SUBTOTAL"))
+            && !source
+                .as_bytes()
+                .windows(9)
+                .any(|s| s.eq_ignore_ascii_case(b"AGGREGATE"))
+        {
+            return Ok(false);
+        }
+        self.steps(source.len())?;
+        let tree = crate::formula::parse(source).map_err(|_| ModelError::InvalidFormula)?;
+        Ok(tree.nodes().iter().any(|node| {
+            matches!(&node.kind, super::Expr::Call { name, .. }
+                if matches!(super::call::function(name).as_str(), "SUBTOTAL" | "AGGREGATE"))
+        }))
     }
 
-    fn aggregate_area(&mut self, area: CellRange, acc: &mut Accumulator) -> Result<Option<Value>> {
-        self.dependency(area)?;
-        if Shape::of(area).single() {
-            return self.aggregate_cell(start(area), acc);
-        }
-        let mut addresses = (self.occupied)(area)?;
-        if addresses.len() > self.context.cell_limit {
-            return Err(EvalError::Limit);
-        }
-        self.charge(
-            addresses
-                .len()
-                .checked_mul(size_of::<CellAddress>())
-                .ok_or(EvalError::Limit)?,
-        )?;
-        if !addresses.is_sorted() {
-            addresses.sort_unstable();
-        }
-        addresses.dedup();
+    fn aggregate_area(
+        &mut self,
+        area: CellRange,
+        acc: &mut Accumulator,
+        skip: Skip,
+    ) -> Result<Option<Value>> {
+        let addresses = self.aggregate_keys(area)?;
+        self.reserve_ordered(acc, addresses.len())?;
         for cell in addresses {
-            if !contains(area, cell) {
-                return Err(ModelError::InvalidCell(cell).into());
+            if (skip.filtered || skip.hidden || skip.nested) && self.nested_aggregate(cell, skip)? {
+                continue;
             }
-            if let Some(error) = self.aggregate_cell(cell, acc)? {
+            let value = self.value(cell)?;
+            if skip.errors && matches!(value, Value::Error(_)) {
+                continue;
+            }
+            if let Err(error) = acc.push(&value, false) {
                 return Ok(Some(error));
             }
         }
         Ok(None)
     }
 
-    pub(super) fn aggregate(&mut self, name: &str, args: Vec<Operand>) -> Result<Operand> {
-        let mut acc = Accumulator::new(name)?;
+    fn aggregate_keys(&mut self, area: CellRange) -> Result<Vec<CellAddress>> {
+        if Shape::of(area).single() {
+            self.dependency(area)?;
+            Ok(vec![start(area)])
+        } else {
+            self.populated(area)
+        }
+    }
+
+    fn reserve_ordered(&mut self, acc: &mut Accumulator, count: usize) -> Result<()> {
+        if matches!(
+            acc.function,
+            Function::Median | Function::Mode | Function::Rank(_)
+        ) {
+            self.charge(
+                count
+                    .checked_mul(size_of::<f64>())
+                    .ok_or(EvalError::Limit)?,
+            )?;
+            acc.items.try_reserve(count).map_err(|_| EvalError::Limit)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn aggregate(&mut self, name: &str, mut args: Vec<Operand>) -> Result<Operand> {
+        use Function::*;
+        // These functions ignore errors inside references and arrays but propagate direct errors.
+        let mut skip = Skip {
+            errors: matches!(name, "SUMSQ" | "STDEV" | "STDEV.S"),
+            ..Skip::default()
+        };
+        let mut k = None;
+        let function = match name {
+            "SUM" => Sum,
+            "AVERAGE" => Average,
+            "MIN" => Min,
+            "MAX" => Max,
+            "COUNT" => Count,
+            "COUNTA" => CountA,
+            "AND" => And,
+            "OR" => Or,
+            "PRODUCT" => Product,
+            "SUMSQ" => Squares,
+            "STDEV" | "STDEV.S" => SampleDeviation,
+            "MEDIAN" => Median,
+            "LARGE" => {
+                k = args.pop();
+                Rank(14)
+            }
+            "PERMUT" => return self.map_scalars(args, permut),
+            "SUMPRODUCT" => return self.sum_product(args),
+            "SUMIF" | "SUMIFS" | "COUNTIF" | "COUNTIFS" | "AVERAGEIF" | "AVERAGEIFS" | "MAXIFS"
+            | "MINIFS" => return self.aggregate_if(name, args),
+            "DSUM" | "DAVERAGE" | "DCOUNT" | "DCOUNTA" | "DMAX" | "DMIN" | "DPRODUCT" | "DGET"
+            | "DSTDEV" | "DSTDEVP" | "DVAR" | "DVARP" => return self.database(name, args),
+            "AGGREGATE" => {
+                let number = match code(self.scalar(args.remove(0))?) {
+                    Ok(n @ 1..=19) => n,
+                    Ok(_) => return Ok(Operand::error("#VALUE!")),
+                    Err(e) => return Ok(Operand::Scalar(e)),
+                };
+                let options = match code(self.scalar(args.remove(0))?) {
+                    Ok(n @ 0..=7) => n,
+                    Ok(_) => return Ok(Operand::error("#VALUE!")),
+                    Err(e) => return Ok(Operand::Scalar(e)),
+                };
+                skip = Skip {
+                    filtered: true,
+                    hidden: options & 1 != 0,
+                    errors: options & 2 != 0,
+                    nested: options < 4,
+                };
+                if number >= 14 {
+                    if args.len() != 2 || matches!(args.last(), Some(Operand::Missing)) {
+                        return Ok(Operand::error("#VALUE!"));
+                    }
+                    k = args.pop();
+                }
+                Function::numbered(number)
+            }
+            _ => return Err(EvalError::Unsupported(name.into())),
+        };
+        let mut acc = Accumulator::new(function);
         for arg in args {
             let result = match arg {
                 Operand::Missing => acc.push(&Value::Number(0.0), true),
-                Operand::Scalar(value) => acc.push(&value, true),
-                Operand::Array(grid) => grid
-                    .values
-                    .iter()
-                    .try_for_each(|value| acc.push(value, false)),
+                Operand::Scalar(value) => {
+                    self.reserve_ordered(&mut acc, 1)?;
+                    acc.push(&value, true)
+                }
+                Operand::Array(grid) => {
+                    self.reserve_ordered(&mut acc, grid.values.len())?;
+                    grid.values
+                        .iter()
+                        .filter(|value| !skip.errors || !matches!(value, Value::Error(_)))
+                        .try_for_each(|value| acc.push(value, false))
+                }
                 Operand::Areas(areas) => {
+                    if matches!(name, "AGGREGATE" | "LARGE") && areas.len() != 1 {
+                        return Ok(Operand::error("#VALUE!"));
+                    }
                     for area in areas {
-                        if let Some(error) = self.aggregate_area(area, &mut acc)? {
+                        if let Some(error) = self.aggregate_area(area, &mut acc, skip)? {
                             return Ok(Operand::Scalar(error));
                         }
                     }
@@ -265,6 +367,9 @@ impl Engine<'_> {
             if let Err(error) = result {
                 return Ok(Operand::Scalar(error));
             }
+        }
+        if matches!(function, Median | Mode | Rank(_)) {
+            return ordered(self, function, acc.items, k);
         }
         Ok(Operand::Scalar(acc.finish()))
     }

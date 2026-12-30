@@ -6,6 +6,7 @@ mod access;
 mod common;
 mod editing;
 mod fonts;
+mod functions;
 mod history;
 mod instance;
 #[path = "../../src/launch.rs"]
@@ -106,6 +107,7 @@ const RUNS: &[(&str, Replay)] = &[
     ("sdk.word_review", |_, case| word::review::run(case)),
     ("sdk.word_spelling", |_, case| word::spelling::run(case)),
     ("sdk.table_workbook", |_, case| table::run(case)),
+    ("sdk.table_functions", |_, case| functions::run(case)),
     ("sdk.table_exchange", |_, case| table_exchange::run(case)),
     ("sdk.table_comments", |_, case| {
         table_collaboration::comments(case)

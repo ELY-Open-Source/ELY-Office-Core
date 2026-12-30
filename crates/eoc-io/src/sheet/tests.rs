@@ -605,8 +605,11 @@ fn merged_anchor_stays_editable_while_formula_inputs_and_rich_strings_are_preser
 
 #[test]
 fn unresolved_expression_reports_exact_source_and_blocks_writes() -> Result<()> {
-    for expr in ["INDIRECT(B2)", "[1]Rates!$A$1", "A1+OFFSET(A2,1,1)"] {
-        let formula = format!("<f>{expr}</f>");
+    for formula in [
+        r#"<f t="array" ref="A1:B1">INDIRECT(B2)</f>"#,
+        "<f>[1]Rates!$A$1</f>",
+        r#"<f t="array" ref="A1:B1">A1+OFFSET(A2,1,1)</f>"#,
+    ] {
         let parts = indexed_book(Conformance::Strict, &format!("<c>{formula}</c>"), "", "")?;
         let model = first_sheet(&parts)?;
         assert!(
@@ -651,7 +654,12 @@ fn unresolved_expression_reports_exact_source_and_blocks_writes() -> Result<()> 
 
 #[test]
 fn later_unresolved_dependencies_keep_first_sheet_edits_and_prevent_save() -> Result<()> {
-    let parts = indexed_book(Conformance::Strict, "", "<c><f>INDIRECT(B2)</f></c>", "")?;
+    let parts = indexed_book(
+        Conformance::Strict,
+        "",
+        r#"<c><f t="array" ref="A1:B1">INDIRECT(B2)</f></c>"#,
+        "",
+    )?;
     let (mut package, document) = crate::Package::open_first_bytes(&parts.encode()?, 1)?;
     let first = document.snapshot()?.model().order()[0];
     let batch = package.prepare_load(1)?.ok_or(Error::Incomplete)?;
@@ -1375,6 +1383,71 @@ fn scalar_updates_choose_typed_numbers_and_leave_unmodified_lexical_values_intac
             eoc_table::workbook::table(snapshot.model(), snapshot.model().order()[0])?.value(0, 0),
             CellValue::Number(17.)
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn editable_dynamic_addresses_bind_during_calculation_and_follow_edits() -> Result<()> {
+    use eoc_model::{CalculatedValue as Value, CellAddress, CellValue};
+    use eoc_table::{
+        calculation::{Calculator, Command},
+        edit::set_value,
+        eval::Context,
+    };
+    let data = r#"<c><f>INDIRECT(B1)</f><v>999</v></c><c t="str"><v>C1</v></c><c><v>2</v></c><c><v>7</v></c><c><f>OFFSET(C1,0,F1)</f><v>999</v></c><c><v>1</v></c>"#;
+    for class in [Conformance::Strict, Conformance::Transitional] {
+        let source = indexed_book(class, data, "", "")?.encode()?;
+        let (pkg, doc) = crate::Package::open(&source)?;
+        let base = doc.snapshot()?;
+        let table = base.model().order()[0];
+        let cell = |column| CellAddress {
+            table,
+            row: 0,
+            column,
+        };
+        let context = Context {
+            now: 45123.,
+            seed: 57,
+            cell_limit: 64,
+        };
+        let mut calc = Calculator::default();
+        let first = calc
+            .calculate(&doc, base.version(), Command::Full, context)
+            .unwrap();
+        assert!(first.failures.is_empty(), "{:?}", first.failures);
+        assert_eq!(
+            first.snapshot.confirmed_result(cell(0)),
+            Some(&Value::Number(2.))
+        );
+        assert_eq!(
+            first.snapshot.confirmed_result(cell(4)),
+            Some(&Value::Number(7.))
+        );
+        let edited = doc.edit(first.snapshot.version(), |tx| {
+            set_value(tx, cell(1), CellValue::Text("D1".into()))?;
+            set_value(tx, cell(5), CellValue::Number(0.))
+        })?;
+        let next = calc
+            .calculate(&doc, edited.version(), Command::Edit, context)
+            .unwrap();
+        assert!(next.failures.is_empty());
+        let (_, loaded) = crate::Package::open(&pkg.encode(&next.snapshot)?)?;
+        let saved = loaded.snapshot()?;
+        for (column, number) in [(0, 7.), (4, 2.)] {
+            let target = CellAddress {
+                table: saved.model().order()[0],
+                ..cell(column)
+            };
+            assert_eq!(
+                next.snapshot.confirmed_result(cell(column)),
+                Some(&Value::Number(number))
+            );
+            assert_eq!(
+                saved.model().formula_cache(target),
+                Some(&Value::Number(number))
+            );
+        }
     }
     Ok(())
 }

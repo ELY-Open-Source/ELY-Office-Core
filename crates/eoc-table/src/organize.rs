@@ -6,7 +6,7 @@ pub use filter::{
     FILTER_DATABASE, apply_filter, clear_filter, filter_database, read_filter_visibility,
     reapply_filters,
 };
-pub(crate) use filter::{is_database, resize_filters, sync_database};
+pub(crate) use filter::{is_database, resize_filters, sync_database, wildcard};
 pub use paste::{Paste, PasteOptions, paste_special};
 pub use text::{
     Find, RecordEnding, SearchIn, SplitOptions, delimited_row, find, replace_all, split_columns,

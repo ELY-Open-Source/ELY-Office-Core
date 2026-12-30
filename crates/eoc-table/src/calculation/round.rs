@@ -1,6 +1,6 @@
 use std::sync::atomic::AtomicBool;
 
-use eoc_model::{Calculation, CellValue};
+use eoc_model::Calculation;
 
 use super::*;
 use crate::eval::{EvalError, Output};
@@ -167,18 +167,7 @@ impl<'a> Round<'a> {
                 .cloned()
                 .ok_or(EvalError::Model(ModelError::InvalidCell(cell)));
         }
-        Ok(
-            match table(model, cell.table)?.value(cell.row, cell.column) {
-                CellValue::Number(n) => Value::Number(n),
-                CellValue::Text(s) => Value::Text(s),
-                CellValue::Boolean(b) => Value::Boolean(b),
-                CellValue::Error(e) => Value::Error(e),
-                CellValue::Blank => Value::Blank,
-                CellValue::Formula(_) => {
-                    return Err(EvalError::Model(ModelError::InvalidCell(cell)));
-                }
-            },
-        )
+        eval::stored(table(model, cell.table)?, cell)
     }
 
     pub(super) fn occupied(
@@ -242,11 +231,10 @@ impl<'a> Round<'a> {
             .ok_or(ModelError::InvalidCell(at))?
             .as_ref()
             .map_err(|_| EvalError::Model(ModelError::InvalidCell(at)))?;
-        let model = self.base.model();
-        eval::evaluate(
+        eval::evaluate_in(
             formula,
             at,
-            model,
+            (self.base.model(), Some(self.base)),
             self.context,
             |cell| self.read(engine, cell, provisional),
             |cell| engine.spills.get(&cell).copied(),
@@ -301,23 +289,10 @@ impl<'a> Round<'a> {
             }
         }
         let before = engine.spills.get(&at).copied();
-        let dynamic = engine.formulas[&at].as_ref().is_ok_and(|formula| {
-            match &formula.nodes()[formula.root()].kind {
-                ExpressionKind::Array { .. }
-                | ExpressionKind::Unary {
-                    operator: formula::Unary::Spill,
-                    ..
-                } => true,
-                ExpressionKind::Call { name, .. } => name
-                    .rsplit('.')
-                    .next()
-                    .is_some_and(|f| f.eq_ignore_ascii_case("SEQUENCE")),
-                _ => false,
-            }
-        });
         let after = (output.values.len() > 1
-            || dynamic
-                && !matches!(&output.values[0],Value::Error(s) if s=="#SPILL!")
+            || !matches!(&output.values[0], Value::Error(_))
+                && engine.formulas[&at].as_ref().is_ok_and(array_result)
+                && sheet.is_anchor(at.row, at.column)
                 && sheet
                     .cell(at.row, at.column)
                     .is_none_or(|c| c.row_span == 1 && c.column_span == 1))
@@ -369,6 +344,35 @@ impl<'a> Round<'a> {
             },
             _ => true,
         }
+    }
+}
+
+// A one-cell result loses its array shape in the scalar representation.
+fn array_result(formula: &Formula) -> bool {
+    let mut root = formula.root();
+    while let ExpressionKind::Group(inner) = formula.nodes()[root].kind {
+        root = inner;
+    }
+    match &formula.nodes()[root].kind {
+        ExpressionKind::Array { .. }
+        | ExpressionKind::Unary {
+            operator: formula::Unary::Spill,
+            ..
+        } => true,
+        ExpressionKind::Call { name, .. } => matches!(
+            eval::function_name(name).as_str(),
+            "FILTER"
+                | "UNIQUE"
+                | "TAKE"
+                | "SORT"
+                | "SORTBY"
+                | "TRANSPOSE"
+                | "MINVERSE"
+                | "MMULT"
+                | "MUNIT"
+                | "SEQUENCE"
+        ),
+        _ => false,
     }
 }
 

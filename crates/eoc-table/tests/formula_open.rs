@@ -50,7 +50,8 @@ fn nonportable_constructs_and_bad_offsets_are_reported() {
         "=@A1",
         "=[1]S!A1",
         "{=SUM(A1)}",
-        "=_xlfn.FILTER(A:A,B:B)",
+        "=_xlfn.UNKNOWN(A:A,B:B)",
+        "=LAMBDA(x,x+1)",
     ] {
         assert_eq!(
             to_open_formula(source).unwrap_err().kind,
@@ -73,4 +74,43 @@ fn nonportable_constructs_and_bad_offsets_are_reported() {
     let e = from_open_formula(source).unwrap_err();
     assert_eq!(e.kind, ErrorKind::InvalidReference);
     assert_eq!(&source[e.bytes], "$A$0");
+}
+
+#[test]
+fn extension_prefixes_and_bound_parameters_only_affect_their_tokens() {
+    for (excel, open, plain) in [
+        (
+            "=_xlfn.FILTER(A:A,B:B)",
+            "of:=COM.MICROSOFT.FILTER([.A:.A];[.B:.B])",
+            "=FILTER(A:A,B:B)",
+        ),
+        (
+            "=_xlfn._xlws.SORT(A1:B4)",
+            "of:=COM.MICROSOFT.SORT([.A1:.B4])",
+            "=SORT(A1:B4)",
+        ),
+        (
+            "=_xlfn.LET(_xlpm.x,2,_xlpm.y,_xlpm.x+1,_xlpm.y)",
+            "of:=COM.MICROSOFT.LET(x;2;y;x+1;y)",
+            "=LET(x,2,y,x+1,y)",
+        ),
+        (
+            r#"=_xlfn.IFNA(_xlfn.STDEV.S(A:A),"COM.MICROSOFT.LET(")"#,
+            r#"of:=IFNA(STDEV([.A:.A]);"COM.MICROSOFT.LET(")"#,
+            r#"=IFNA(STDEV(A:A),"COM.MICROSOFT.LET(")"#,
+        ),
+        ("=_xlfn.MUNIT(2)", "of:=MUNIT(2)", "=MUNIT(2)"),
+        (
+            "=COM.MICROSOFT.X_UNKNOWN(1)",
+            "of:=COM.MICROSOFT.X_UNKNOWN(1)",
+            "=COM.MICROSOFT.X_UNKNOWN(1)",
+        ),
+    ] {
+        assert_eq!(to_open_formula(excel).unwrap(), open);
+        assert_eq!(from_open_formula(open).unwrap(), plain);
+    }
+    assert_eq!(
+        to_open_formula("=_xlfn.LET(_xlpm.x,1,_xlpm.x)+_xlpm.x").unwrap(),
+        "of:=COM.MICROSOFT.LET(x;1;x)+$$'_xlpm.x'"
+    );
 }

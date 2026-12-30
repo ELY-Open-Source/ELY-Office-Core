@@ -4,7 +4,9 @@ mod lexer;
 mod open;
 mod parser;
 mod reference;
+mod storage;
 mod structured;
+pub use storage::to_excel_formula;
 
 use std::ops::Range;
 
@@ -14,6 +16,30 @@ use eoc_model::{WORKSHEET_COLUMNS as COLUMNS, WORKSHEET_ROWS as ROWS};
 pub use open::{from_open_formula, to_open_formula};
 pub use reference::{Endpoint, Reference, Target, quote_sheet, shift, valid_name};
 pub use structured::{Item, Structured};
+
+pub(crate) fn microsoft_extension(name: &str) -> bool {
+    matches!(
+        name,
+        "AGGREGATE"
+            | "CONCAT"
+            | "FILTER"
+            | "IFNA"
+            | "IFS"
+            | "LET"
+            | "MAXIFS"
+            | "MINIFS"
+            | "MUNIT"
+            | "SEQUENCE"
+            | "SORT"
+            | "SORTBY"
+            | "STDEV.S"
+            | "SWITCH"
+            | "TAKE"
+            | "UNIQUE"
+            | "XLOOKUP"
+            | "XMATCH"
+    )
+}
 
 const MAX_UNITS: usize = 8192;
 const MAX_FUNCTIONS: usize = 64;

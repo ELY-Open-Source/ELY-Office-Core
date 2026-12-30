@@ -141,13 +141,19 @@ fn ordinary_values_and_unrepresentable_results_never_replace_any_part() -> Resul
     ] {
         let mut out = one_row(&format!("{first}{bad}"))?;
         let original = out.clone();
-        assert_eq!(write(&mut out, &changed), Err(Error::Unrepresentable));
+        assert_eq!(
+            write(&mut out, changed.model(), &changed),
+            Err(Error::Unrepresentable)
+        );
         assert!(original.names().all(|name| original.unchanged(&out, name)));
     }
     for value in [Blank, Text("\0".into()), Text("\r".into())] {
         let mut out = parts.clone();
         let result = publish(&doc, [(0, 0, 1, value)])?;
-        assert_eq!(write(&mut out, &result), Err(Error::Unrepresentable));
+        assert_eq!(
+            write(&mut out, result.model(), &result),
+            Err(Error::Unrepresentable)
+        );
         assert!(parts.names().all(|name| parts.unchanged(&out, name)));
     }
     Ok(())
@@ -181,7 +187,10 @@ fn string_caches_are_never_guessed_or_written_as_formula_errors() -> Result<()> 
         assert_eq!(changed.calculated_cells().count(), 2);
         assert_eq!(package.encode(&changed), Err(Error::Unrepresentable));
         let mut out = parts.clone();
-        assert_eq!(write(&mut out, &changed), Err(Error::Unrepresentable));
+        assert_eq!(
+            write(&mut out, changed.model(), &changed),
+            Err(Error::Unrepresentable)
+        );
         assert!(parts.names().all(|name| parts.unchanged(&out, name)));
         let corrected = publish(&doc, [(0, 0, 1, text)])?;
         assert_eq!(corrected.calculated_cells().count(), 1);
@@ -294,7 +303,7 @@ fn an_earlier_span_or_repeated_row_cannot_share_a_cache_target() -> Result<()> {
     ] {
         let mut out = book(OdfVersion::V1_3, &tables)?;
         let before = out.clone();
-        assert_eq!(write(&mut out, &changed), Err(Error::Unrepresentable));
+        assert_eq!(write(&mut out,changed.model(),&changed), Err(Error::Unrepresentable));
         assert!(before.unchanged(&out, CONTENT));
     }
     Ok(())

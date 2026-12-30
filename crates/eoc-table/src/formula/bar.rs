@@ -3,7 +3,7 @@ use std::ops::Range;
 
 use eoc_model::{CellRange, ObjectId};
 
-use super::lexer::{Kind, Scan, Syntax, scan};
+use super::lexer::{Kind, Scan, Syntax, Token, scan};
 use super::reference::{name_char, name_start};
 use super::{
     COLUMNS, Endpoint, ErrorKind, Formula, MAX_UNITS, ROWS, Reference, Result, Target, error,
@@ -86,6 +86,60 @@ pub enum Parameter {
     IfEmpty,
     Start,
     Step,
+    End,
+    Name,
+    Calculation,
+    NameOrCalculation,
+    CaseValue,
+    CaseResult,
+    DefaultValue,
+    Index,
+    SortKey,
+    Order,
+    ByColumn,
+    ExactlyOnce,
+    MaxRange,
+    MinRange,
+    FunctionNumber,
+    Options,
+    Rank,
+    Percentile,
+    Quartile,
+    Field,
+    Size,
+    Divisor,
+    Chosen,
+    ReferenceStyle,
+    Text,
+    Length,
+    FormatCode,
+    Location,
+    Label,
+    Year,
+    Month,
+    Day,
+    Months,
+    Unit,
+    FromUnit,
+    ToUnit,
+    Hex,
+    Rate,
+    Periods,
+    PresentValue,
+    FutureValue,
+    PaymentType,
+    CashFlows,
+    Dates,
+    Guess,
+    Connection,
+    Member,
+    Server,
+    Topic,
+    Item,
+    Mode,
+    SourceLanguage,
+    TargetLanguage,
+    Url,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,25 +151,57 @@ pub struct ParameterHint {
     pub optional: Option<bool>,
 }
 
-fn parameter(name: &str, index: usize) -> Option<(Parameter, bool)> {
+// Only separators owned by this call determine the final calculation or default argument.
+fn argument_count(tokens: &[Token]) -> Option<usize> {
+    let mut nesting = 0_usize;
+    let mut count = 1;
+    for token in tokens {
+        match token.kind {
+            Kind::Open | Kind::Array => nesting += 1,
+            Kind::Close if nesting == 0 => return Some(count),
+            Kind::EndArray | Kind::Close => nesting = nesting.checked_sub(1)?,
+            Kind::Separator if nesting == 0 => count += 1,
+            _ => (),
+        }
+    }
+    None
+}
+
+fn parameter(
+    name: &str,
+    index: usize,
+    source: &str,
+    tokens: &[Token],
+) -> Option<(Parameter, bool)> {
     use Parameter::*;
-    let upper = name.to_ascii_uppercase();
-    let base = upper.strip_prefix("_XLFN.").unwrap_or(&upper);
-    let base = base.strip_prefix("_XLWS.").unwrap_or(base);
-    let (list, required): (&[Parameter], usize) = match base {
-        "SUM" | "AVERAGE" | "MIN" | "MAX" | "PRODUCT" => return Some((Number, index > 0)),
+    if index >= super::MAX_ARGUMENTS {
+        return None;
+    }
+    let base = crate::eval::function_name(name);
+    let (list, required): (&[Parameter], usize) = match base.as_str() {
+        "SUM" | "AVERAGE" | "MIN" | "MAX" | "PRODUCT" | "MEDIAN" | "STDEV" | "STDEV.S"
+        | "SUMSQ" => return Some((Number, index > 0)),
         "COUNT" | "COUNTA" | "AND" | "OR" => return Some((Value, index > 0)),
+        "SUMPRODUCT" => return Some((Range, index > 0)),
+        "LOG10" => (&[Number], 1),
+        "MOD" => (&[Number, Divisor], 2),
+        "PERMUT" => (&[Number, Chosen], 2),
+        "LARGE" => (&[Range, Rank], 2),
         "ROUND" | "ROUNDUP" | "ROUNDDOWN" => (&[Number, Digits], 2),
         "SUMIF" => (&[Range, Criteria, SumRange], 2),
         "AVERAGEIF" => (&[Range, Criteria, AverageRange], 2),
         "COUNTIF" => (&[Range, Criteria], 2),
-        "SUMIFS" | "COUNTIFS" | "AVERAGEIFS" => {
+        "SUMIFS" | "COUNTIFS" | "AVERAGEIFS" | "MAXIFS" | "MINIFS" => {
+            if base == "COUNTIFS" && index >= 254 {
+                return None;
+            }
             let skip = usize::from(base != "COUNTIFS");
             let p = if index < skip {
-                if base == "SUMIFS" {
-                    SumRange
-                } else {
-                    AverageRange
+                match base.as_str() {
+                    "SUMIFS" => SumRange,
+                    "MAXIFS" => MaxRange,
+                    "MINIFS" => MinRange,
+                    _ => AverageRange,
                 }
             } else if (index - skip).is_multiple_of(2) {
                 Range
@@ -124,8 +210,101 @@ fn parameter(name: &str, index: usize) -> Option<(Parameter, bool)> {
             };
             return Some((p, index >= skip + 2));
         }
+        "SUBTOTAL" => {
+            return Some((
+                if index == 0 {
+                    FunctionNumber
+                } else {
+                    Reference
+                },
+                index >= 2,
+            ));
+        }
+        "AGGREGATE" => {
+            let rank = match tokens {
+                [
+                    Token {
+                        kind: Kind::Number,
+                        bytes,
+                    },
+                    Token {
+                        kind: Kind::Separator,
+                        ..
+                    },
+                    ..,
+                ] => {
+                    match source[bytes.clone()]
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|n| n.fract() == 0.0)
+                        .map(|n| n as u8)
+                    {
+                        Some(14 | 15) => Some(Rank),
+                        Some(16 | 18) => Some(Percentile),
+                        Some(17 | 19) => Some(Quartile),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            return match (index, rank) {
+                (0, _) => Some((FunctionNumber, false)),
+                (1, _) => Some((Options, false)),
+                (2, Some(_)) => Some((Range, false)),
+                (3, Some(p)) => Some((p, false)),
+                (_, Some(_)) => None,
+                _ => Some((Reference, index >= 3)),
+            };
+        }
+        "DSUM" | "DCOUNT" | "DCOUNTA" | "DAVERAGE" | "DMAX" | "DMIN" | "DPRODUCT" | "DGET"
+        | "DSTDEV" | "DSTDEVP" | "DVAR" | "DVARP" => (&[Table, Field, Criteria], 3),
+        "NOT" | "ISBLANK" | "ISREF" => (&[Value], 1),
         "IF" => (&[Test, IfTrue, IfFalse], 2),
         "IFERROR" | "IFNA" => (&[Value, IfError], 2),
+        "IFS" => {
+            return (index < 254).then_some((
+                if index.is_multiple_of(2) {
+                    Test
+                } else {
+                    IfTrue
+                },
+                index >= 2,
+            ));
+        }
+        "CHOOSE" => return Some((if index == 0 { Index } else { Value }, index >= 2)),
+        "SWITCH" => {
+            let p = match index {
+                0 => Value,
+                254.. => return None,
+                i if i.is_multiple_of(2) => CaseResult,
+                253 => DefaultValue,
+                i if i >= 3 && argument_count(tokens) == Some(i + 1) => DefaultValue,
+                _ => CaseValue,
+            };
+            return Some((p, index >= 3));
+        }
+        "LET" => {
+            return match index {
+                0 => Some((Name, false)),
+                252 => Some((Calculation, false)),
+                253.. => None,
+                i if !i.is_multiple_of(2) => Some((Value, i > 1)),
+                i => Some(match argument_count(tokens) {
+                    Some(count) if count == i + 1 => (Calculation, false),
+                    Some(_) => (Name, true),
+                    None => (NameOrCalculation, false),
+                }),
+            };
+        }
+        "LAMBDA" => {
+            return match (index, argument_count(tokens)) {
+                (254.., _) => None,
+                (253, _) => Some((Calculation, false)),
+                (i, Some(count)) if count == i + 1 => Some((Calculation, false)),
+                (_, Some(_)) => Some((Name, true)),
+                (_, None) => Some((NameOrCalculation, false)),
+            };
+        }
         "INDEX" => (&[Range, Row, Column, Area], 2),
         "MATCH" => (&[LookupValue, LookupRange, MatchType], 2),
         "VLOOKUP" => (&[LookupValue, Table, Column, MatchType], 3),
@@ -143,8 +322,46 @@ fn parameter(name: &str, index: usize) -> Option<(Parameter, bool)> {
             3,
         ),
         "OFFSET" => (&[Reference, Rows, Columns, Height, Width], 3),
+        "INDIRECT" => (&[Reference, ReferenceStyle], 1),
+        "ROW" | "COLUMN" => (&[Reference], 0),
+        "ROWS" | "COLUMNS" | "TRANSPOSE" | "MDETERM" | "MINVERSE" => (&[Range], 1),
+        "MMULT" => (&[Range, Range], 2),
+        "MUNIT" => (&[Size], 1),
         "FILTER" => (&[Range, Include, IfEmpty], 2),
         "SEQUENCE" => (&[Rows, Columns, Start, Step], 1),
+        "SORT" => (&[Range, Index, Order, ByColumn], 1),
+        "SORTBY" => {
+            let p = match index {
+                0 => Range,
+                i if i.is_multiple_of(2) => Order,
+                _ => SortKey,
+            };
+            return Some((p, index >= 2));
+        }
+        "UNIQUE" => (&[Range, ByColumn, ExactlyOnce], 1),
+        "TAKE" => (&[Range, Rows, Columns], 2),
+        "CONCAT" => return (index < 254).then_some((Text, index > 0)),
+        "LEN" => (&[Text], 1),
+        "LEFT" => (&[Text, Length], 1),
+        "TEXT" => (&[Value, FormatCode], 2),
+        "HYPERLINK" => (&[Location, Label], 1),
+        "DATE" => (&[Year, Month, Day], 3),
+        "DATEDIF" => (&[Start, End, Unit], 3),
+        "EDATE" => (&[Start, Months], 2),
+        "DEC2HEX" => (&[Number, Digits], 1),
+        "HEX2DEC" => (&[Hex], 1),
+        "CONVERT" => (&[Number, FromUnit, ToUnit], 3),
+        "DELTA" => (&[Number, Number], 1),
+        "GESTEP" => (&[Number, Step], 1),
+        "NPV" => return Some((if index == 0 { Rate } else { Value }, index >= 2)),
+        "IRR" => (&[CashFlows, Guess], 1),
+        "XIRR" => (&[CashFlows, Dates, Guess], 2),
+        "XNPV" => (&[Rate, CashFlows, Dates], 3),
+        "PMT" => (&[Rate, Periods, PresentValue, FutureValue, PaymentType], 3),
+        "CUBEVALUE" => return Some((if index == 0 { Connection } else { Member }, index > 0)),
+        "DDE" => (&[Server, Topic, Item, Mode], 3),
+        "TRANSLATE" => (&[Text, SourceLanguage, TargetLanguage], 1),
+        "WEBSERVICE" => (&[Url], 1),
         _ => return None,
     };
     list.get(index).map(|&value| (value, index >= required))
@@ -397,30 +614,31 @@ impl FormulaBar {
     }
 
     pub fn parameter_hint(&self) -> Option<ParameterHint> {
-        let mut stack: Vec<Option<(Range<usize>, usize)>> = Vec::new();
+        let mut stack = Vec::new();
         let mut function = None;
-        for token in self.scan().tokens {
+        let scan = self.scan();
+        for (i, token) in scan.tokens.iter().enumerate() {
             if token.bytes.end > self.selection.start {
                 break;
             }
             match token.kind {
-                Kind::Function => function = Some(token.bytes),
-                Kind::Open => stack.push(function.take().map(|bytes| (bytes, 0))),
+                Kind::Function => function = Some(token.bytes.clone()),
+                Kind::Open => stack.push(function.take().map(|bytes| (bytes, 0, i + 1))),
                 Kind::Array => stack.push(None),
                 Kind::Close | Kind::EndArray => {
                     stack.pop()?;
                 }
                 Kind::Separator => {
-                    if let Some(Some((_, index))) = stack.last_mut() {
+                    if let Some(Some((_, index, _))) = stack.last_mut() {
                         *index += 1;
                     }
                 }
                 _ => (),
             }
         }
-        let (bytes, argument) = stack.into_iter().rev().flatten().next()?;
+        let (bytes, argument, start) = stack.into_iter().rev().flatten().next()?;
         let function = self.source[bytes.clone()].to_owned();
-        let hint = parameter(&function, argument);
+        let hint = parameter(&function, argument, &self.source, &scan.tokens[start..]);
         Some(ParameterHint {
             function,
             bytes,

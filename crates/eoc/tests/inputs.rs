@@ -14,6 +14,16 @@ mod external;
 mod find;
 #[path = "inputs/font_layout.rs"]
 mod font_layout;
+#[path = "inputs/formula_booleans.rs"]
+mod formula_booleans;
+#[path = "inputs/function_caches.rs"]
+mod function_caches;
+#[path = "inputs/function_perf.rs"]
+mod function_perf;
+#[path = "inputs/functions_ods.rs"]
+mod functions_ods;
+#[path = "inputs/functions_xlsx.rs"]
+mod functions_xlsx;
 #[path = "inputs/grid_bold.rs"]
 mod grid_bold;
 #[path = "inputs/legacy.rs"]

@@ -1,26 +1,55 @@
 use super::{
     CellRange, Engine, EvalError, ObjectId, Operand, Result, Shape, Value, reference::Load, scalar,
-    table,
 };
 
-pub(super) fn function(name: &str) -> String {
+pub(crate) fn function(name: &str) -> String {
     let upper = name.to_ascii_uppercase();
     let bare = upper.strip_prefix("_XLFN.").unwrap_or(&upper);
-    bare.strip_prefix("_XLWS.").unwrap_or(bare).to_owned()
+    let bare = bare.strip_prefix("_XLWS.").unwrap_or(bare);
+    let bare = bare
+        .strip_prefix("COM.MICROSOFT.")
+        .filter(|n| crate::formula::microsoft_extension(n))
+        .unwrap_or(bare);
+    bare.to_owned()
 }
 
 pub(super) fn arity(name: &str, count: usize) -> Result<bool> {
     Ok(match name {
-        "NOW" | "TODAY" | "RAND" | "TRUE" | "FALSE" => count == 0,
-        "IF" => (2..=3).contains(&count),
-        "IFERROR" => count == 2,
-        "SUM" | "MIN" | "MAX" | "COUNT" => true,
-        "SUBTOTAL" => (2..=255).contains(&count),
-        "AVERAGE" | "AND" | "OR" => count > 0,
-        "NOT" => count == 1,
-        "OFFSET" => (3..=5).contains(&count),
-        "INDIRECT" => (1..=2).contains(&count),
-        "SEQUENCE" => (1..=4).contains(&count),
+        "NOW" | "TODAY" | "RAND" | "TRUE" | "FALSE" | "PI" | "NA" => count == 0,
+        "IF" | "FILTER" | "TAKE" | "MATCH" | "SUMIF" | "AVERAGEIF" | "XIRR" => {
+            (2..=3).contains(&count)
+        }
+        "IFERROR" | "IFNA" | "ROUND" | "MOD" | "TEXT" | "COUNTIF" | "PERMUT" | "LARGE"
+        | "EDATE" | "MMULT" => count == 2,
+        "SUM" | "MIN" | "MAX" | "COUNT" | "COUNTA" => count <= 255,
+        "SUBTOTAL" | "CHOOSE" | "NPV" | "SORTBY" => (2..=255).contains(&count),
+        "AVERAGE" | "AND" | "OR" | "PRODUCT" | "SUMSQ" | "SUMPRODUCT" | "MEDIAN" | "STDEV"
+        | "STDEV.S" => (1..=255).contains(&count),
+        "NOT" | "ISBLANK" | "ISREF" | "LOG10" | "LEN" | "HEX2DEC" | "ROWS" | "COLUMNS"
+        | "TRANSPOSE" | "MDETERM" | "MINVERSE" | "MUNIT" => count == 1,
+        "OFFSET" | "PMT" => (3..=5).contains(&count),
+        "INDIRECT" | "LEFT" | "HYPERLINK" | "IRR" | "DELTA" | "GESTEP" | "DEC2HEX" => {
+            (1..=2).contains(&count)
+        }
+        "SEQUENCE" | "SORT" => (1..=4).contains(&count),
+        "UNIQUE" => (1..=3).contains(&count),
+        "CONCAT" => (1..=254).contains(&count),
+        "IFS" | "COUNTIFS" => (2..=254).contains(&count) && count.is_multiple_of(2),
+        "SWITCH" => (3..=254).contains(&count),
+        "LET" => (3..=253).contains(&count) && !count.is_multiple_of(2),
+        "LAMBDA" => (1..=254).contains(&count),
+        "SUMIFS" | "AVERAGEIFS" | "MAXIFS" | "MINIFS" => {
+            (3..=255).contains(&count) && !count.is_multiple_of(2)
+        }
+        "AGGREGATE" => (3..=255).contains(&count),
+        "DATE" | "DATEDIF" | "CONVERT" | "XNPV" | "DSUM" | "DAVERAGE" | "DCOUNT" | "DCOUNTA"
+        | "DMAX" | "DMIN" | "DPRODUCT" | "DGET" | "DSTDEV" | "DSTDEVP" | "DVAR" | "DVARP" => {
+            count == 3
+        }
+        "INDEX" | "XMATCH" => (2..=4).contains(&count),
+        "VLOOKUP" => (3..=4).contains(&count),
+        "XLOOKUP" => (3..=6).contains(&count),
+        "ROW" | "COLUMN" => count <= 1,
         _ => return Err(EvalError::Unsupported(name.to_owned())),
     })
 }
@@ -84,6 +113,15 @@ impl Engine<'_> {
             }
             "SEQUENCE" => self.sequence(args)?,
             "SUBTOTAL" => self.subtotal(args)?,
+            "PI" | "NA" | "ROUND" | "MOD" | "LOG10" | "ISBLANK" | "LEN" | "LEFT" | "TEXT"
+            | "CONCAT" | "HYPERLINK" => self.ordinary(name, args)?,
+            "NPV" | "IRR" | "XIRR" | "XNPV" | "PMT" | "DATE" | "DATEDIF" | "EDATE" | "CONVERT"
+            | "DELTA" | "GESTEP" | "HEX2DEC" | "DEC2HEX" => self.special(name, args)?,
+            "INDEX" | "MATCH" | "VLOOKUP" | "XLOOKUP" | "XMATCH" | "ROW" | "COLUMN" | "ROWS"
+            | "COLUMNS" | "ISREF" | "FILTER" | "SORT" | "SORTBY" | "UNIQUE" | "TAKE"
+            | "TRANSPOSE" | "MMULT" | "MDETERM" | "MINVERSE" | "MUNIT" => {
+                self.lookup(name, args)?
+            }
             _ => self.aggregate(name, args)?,
         };
         Ok(Load::Done(value))
@@ -143,7 +181,7 @@ impl Engine<'_> {
             row_count,
             column_count,
         };
-        if area.fits(table(self.model, area.table)?) {
+        if area.fits(self.sheet_values(area.table)?) {
             Ok(Operand::area(area))
         } else {
             Ok(Operand::error("#REF!"))

@@ -1,5 +1,7 @@
 mod batch;
 mod calculation;
+mod linked;
+pub use linked::LinkedSheet;
 mod loader;
 pub(crate) mod text;
 mod typing;
@@ -68,6 +70,7 @@ pub struct Snapshot {
     spills: OrdMap<CellAddress, crate::CellRange>,
     pending: OrdSet<CellAddress>,
     pub(crate) confirmed: OrdSet<CellAddress>,
+    linked: OrdMap<crate::ExternalId, Arc<linked::Book>>,
     recalculate_on_load: Option<bool>,
     changes: Arc<ChangeSet>,
 }
@@ -330,6 +333,7 @@ impl Document {
             spills: OrdMap::new(),
             pending: OrdSet::new(),
             confirmed: OrdSet::new(),
+            linked: OrdMap::new(),
             recalculate_on_load: None,
             changes: Arc::default(),
         };
@@ -467,6 +471,7 @@ impl Document {
             spills: base.spills,
             pending: base.pending,
             confirmed: OrdSet::new(),
+            linked: OrdMap::new(),
             recalculate_on_load: base.recalculate_on_load,
         };
         let mut state = self.empty_for_restore()?;
@@ -589,10 +594,37 @@ impl Document {
         key: &ExternalKey,
         value: Arc<[u8]>,
     ) -> Result<Snapshot, ModelError> {
-        let (base, saved) = self.edit_base(expected)?;
-        if base.model().external(key.id())? == Some(value.as_ref()) {
+        self.update_input(expected, key, value, None)
+    }
+
+    fn update_input(
+        &self,
+        expected: Version,
+        key: &ExternalKey,
+        value: Arc<[u8]>,
+        book: Option<linked::Book>,
+    ) -> Result<Snapshot, ModelError> {
+        let (mut base, saved) = self.edit_base(expected)?;
+        let unchanged = base.model().external(key.id())? == Some(value.as_ref());
+        if unchanged {
             base.model().check_external_input()?;
-            return Ok(self.checked(expected)?.current.clone());
+            if book.is_none() || base.linked.contains_key(&key.id()) {
+                return Ok(self.checked(expected)?.current.clone());
+            }
+        }
+        if let Some(book) = book {
+            if base.model().workbook_link(&book.index).is_none() {
+                return Err(ModelError::InvalidLocation);
+            }
+            base.linked.insert(key.id(), Arc::new(book));
+        } else {
+            base.linked.remove(&key.id());
+        }
+        if unchanged {
+            let mut next =
+                base.refreshed(increment(expected.external)?, base.content.clone(), None);
+            next.linked = base.linked;
+            return Ok(publish(self.checked(expected)?, next));
         }
         let revision = increment(expected.revision)?;
         let mut model = base.model().fork();
@@ -776,6 +808,14 @@ impl Document {
             base.confirmed.clone()
         };
         let links_changed = base.model().workbook.links != content.model.workbook.links;
+        let mut linked = base.linked.clone();
+        if links_changed {
+            linked.clear();
+        } else if kind != ChangeKind::Edit {
+            for key in &changes.external {
+                linked.remove(key);
+            }
+        }
         let (external, mut results) = if changes.external.is_empty() && !links_changed {
             (
                 base.version.external,
@@ -808,6 +848,7 @@ impl Document {
             content,
             results,
             confirmed,
+            linked,
             recalculate_on_load: base.recalculate_on_load,
             changes: Arc::new(changes),
         })

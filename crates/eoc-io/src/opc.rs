@@ -423,7 +423,8 @@ impl<'a> Opc<'a> {
         }
         match self.input.app() {
             DocumentApp::Doc => word::write(self, before, after, out),
-            DocumentApp::Table => sheet::write(self, before, after, out),
+            DocumentApp::Table => sheet::write(self, before, after, out)
+                .inspect_err(|code| eprintln!("stage=worksheet_write code={code:?}")),
             DocumentApp::Show => slides::write(self, before, after, out),
         }?;
         self.sync_alternates(out)?;
@@ -452,7 +453,8 @@ impl<'a> Opc<'a> {
         if structural {
             match self.input.app() {
                 DocumentApp::Doc => word_refs::check(self, out, before, after)?,
-                DocumentApp::Table => sheet_refs::check(self, out, before, after)?,
+                DocumentApp::Table => sheet_refs::check(self, out, before, after)
+                    .inspect_err(|code| eprintln!("stage=worksheet_references code={code:?}"))?,
                 DocumentApp::Show => {}
             }
         }

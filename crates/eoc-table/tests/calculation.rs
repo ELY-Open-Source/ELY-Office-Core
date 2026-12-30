@@ -517,3 +517,46 @@ fn results_of_overlapping_spills_are_ordered_and_released_without_deleting_input
     assert!(after.snapshot.spill(b).is_none());
     assert_eq!(after.snapshot.spill(second), Some(area(second, 1, 3)));
 }
+
+#[test]
+fn indirect_distinguishes_an_unbound_index_from_a_link_awaiting_refresh() {
+    let (doc, [a, b]) = book();
+    let source = r#"=INDIRECT("[1]Sheet1!A1")"#;
+    let snapshot = edit(&doc, [(a, formula(source)), (b, formula("=IFERROR(A1,2)"))]);
+    let mut calc = Calculator::default();
+    let absent = run(&mut calc, &doc, Command::Full);
+    assert!(absent.failures.is_empty());
+    assert_eq!(
+        absent.snapshot.confirmed_result(a),
+        Some(&V::Error("#REF!".into()))
+    );
+    number(&absent.snapshot, b, 2.);
+    assert_eq!(
+        snapshot.version().revision,
+        absent.snapshot.version().revision
+    );
+    let bound = doc
+        .edit(absent.snapshot.version(), |tx| {
+            tx.set_workbook_link("1", "Book.xlsx")
+        })
+        .unwrap();
+    assert_eq!(bound.confirmed_result(a), None);
+    let pending = run(&mut calc, &doc, Command::Full);
+    assert_eq!(
+        pending.failures.get(&a),
+        Some(&Failure::Unsupported("[]".into()))
+    );
+    for at in [a, b] {
+        assert_eq!(pending.snapshot.confirmed_result(at), None);
+    }
+    doc.edit(pending.snapshot.version(), |tx| {
+        tx.remove_workbook_link("1").map(drop)
+    })
+    .unwrap();
+    let removed = run(&mut calc, &doc, Command::Full);
+    assert_eq!(
+        removed.snapshot.confirmed_result(a),
+        Some(&V::Error("#REF!".into()))
+    );
+    number(&removed.snapshot, b, 2.);
+}

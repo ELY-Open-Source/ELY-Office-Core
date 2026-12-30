@@ -135,7 +135,12 @@ fn flag_only_edits_preserve_calculation_settings_and_workbook_order() -> Result<
             let original = parts.clone();
             let (_, doc) = Package::open(&parts.encode()?)?;
             let changes = publish(&doc, [], Some(enabled))?;
-            write(&mut parts, &changes)?;
+            write(
+                &mut parts,
+                changes.model(),
+                &changes,
+                changes.model().order(),
+            )?;
             assert_eq!(
                 parts.text(MAIN)?,
                 original.text(MAIN)?.replace(before, &after)
@@ -270,7 +275,10 @@ fn only_supported_error_codes_are_written_as_ordinary_errors() -> Result<()> {
         let updates = [(0, Number(1.0)), (1, CalculatedValue::Error(code.into()))];
         let changed = publish(&doc, updates, Some(true))?;
         let mut out = parts.clone();
-        assert_eq!(write(&mut out, &changed), Err(Error::Unrepresentable));
+        assert_eq!(
+            write(&mut out, changed.model(), &changed, changed.model().order()),
+            Err(Error::Unrepresentable)
+        );
         assert!(parts.names().all(|name| parts.unchanged(&out, name)));
     }
     Ok(())
@@ -341,13 +349,19 @@ fn missing_or_ambiguous_targets_leave_every_part_unchanged() -> Result<()> {
     ] {
         let mut out = workbook(class, &format!("{first}{invalid}"), "")?;
         let original = out.clone();
-        assert_eq!(write(&mut out, &changes), Err(Error::Unrepresentable));
+        assert_eq!(
+            write(&mut out, changes.model(), &changes, changes.model().order()),
+            Err(Error::Unrepresentable)
+        );
         assert!(original.names().all(|name| original.unchanged(&out, name)));
     }
     for value in [Blank, Text("1".repeat(32_768))] {
         let changes = publish(&doc, [(1, value)], Some(true))?;
         let mut out = source.clone();
-        assert_eq!(write(&mut out, &changes), Err(Error::Unrepresentable));
+        assert_eq!(
+            write(&mut out, changes.model(), &changes, changes.model().order()),
+            Err(Error::Unrepresentable)
+        );
         assert!(source.names().all(|name| source.unchanged(&out, name)));
     }
     Ok(())
@@ -396,7 +410,15 @@ fn workbook_relationship_order_and_sparse_coordinates_select_the_updated_sheets(
         let mut damaged = input.clone();
         damaged.set(last, input.text(last)?.replace("XFD1048576", "XFD1048575"))?;
         let before = damaged.clone();
-        assert_eq!(write(&mut damaged, &result), Err(Error::Unrepresentable));
+        assert_eq!(
+            write(
+                &mut damaged,
+                result.model(),
+                &result,
+                result.model().order()
+            ),
+            Err(Error::Unrepresentable)
+        );
         assert!(before.names().all(|name| before.unchanged(&damaged, name)));
     }
     Ok(())
@@ -415,10 +437,23 @@ fn equivalent_alternate_values_move_together_and_divergent_values_fail() -> Resu
         let (_, doc) = Package::open(&parts.encode()?)?;
         let changes = publish(&doc, [(0, Number(3.0))], None)?;
         if old == 1 {
-            write(&mut parts, &changes)?;
+            write(
+                &mut parts,
+                changes.model(),
+                &changes,
+                changes.model().order(),
+            )?;
             assert_eq!(parts.text(SHEET)?.matches("<v>3</v>").count(), 2);
         } else {
-            assert_eq!(write(&mut parts, &changes), Err(Error::Unrepresentable));
+            assert_eq!(
+                write(
+                    &mut parts,
+                    changes.model(),
+                    &changes,
+                    changes.model().order()
+                ),
+                Err(Error::Unrepresentable)
+            );
             assert!(original.unchanged(&parts, SHEET));
         }
     }

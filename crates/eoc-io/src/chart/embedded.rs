@@ -121,7 +121,7 @@ fn encode(
     sheet::write_sheets(&book, before, after, &mut out, original, tables)?;
     sheet::chart::numbers(&book, &mut out, tables, before, after, chart)?;
     book.sync_alternates(&mut out)?;
-    sheet::cache::write_sheets(&mut out, snapshot, tables)?;
+    sheet::cache::write(&mut out, before, snapshot, tables)?;
     workbook.write_links(snapshot, &mut out)?;
     Ok((xml, out.encode()?))
 }

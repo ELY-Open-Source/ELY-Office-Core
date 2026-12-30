@@ -222,3 +222,273 @@ fn invalid_utf8_positions_and_non_reference_pick_locations_are_atomic() {
         .unwrap();
     assert_eq!(bar.source(), "=A$1");
 }
+
+fn draft_parameter(name: &str, index: usize) -> (Option<Parameter>, Option<bool>) {
+    let input = format!("={name}({}", "1,".repeat(index));
+    let bar = FormulaBar::new(&input).unwrap();
+    let hint = bar.parameter_hint().unwrap();
+    assert_eq!(hint.argument, index, "{input}");
+    assert_eq!(hint.function, name);
+    assert_eq!(&input[hint.bytes], name);
+    (hint.parameter, hint.optional)
+}
+
+#[test]
+fn catalog_parameters_are_identical_under_storage_prefixes() {
+    let catalog = include_str!("../../../specs/functions.tsv");
+    for row in catalog.lines().skip(1) {
+        let fields: Vec<_> = row.split('\t').collect();
+        let (name, arguments) = (fields[0], fields[4]);
+        for spelling in [name, fields[10], fields[11]] {
+            if spelling == "-" {
+                continue;
+            }
+            if arguments == "-" {
+                assert_eq!(draft_parameter(spelling, 0), (None, None), "{spelling}");
+                continue;
+            }
+            if name == "LAMBDA" {
+                assert_eq!(
+                    draft_parameter(spelling, 0),
+                    (Some(Parameter::NameOrCalculation), Some(false))
+                );
+                continue;
+            }
+            for (i, arg) in arguments.split(',').take_while(|s| *s != "...").enumerate() {
+                let expected = draft_parameter(name, i);
+                assert!(expected.0.is_some(), "{name} {arg}");
+                assert_eq!(expected.1, Some(arg.starts_with('[')), "{name} {arg}");
+                assert_eq!(draft_parameter(spelling, i), expected, "{spelling} {arg}");
+            }
+        }
+    }
+}
+
+#[test]
+fn parameter_roles_include_finance_database_engineering_and_legacy_spellings() {
+    use Parameter::*;
+    let signatures: &[(&str, &[Parameter], usize)] = &[
+        (
+            "PMT",
+            &[Rate, Periods, PresentValue, FutureValue, PaymentType],
+            3,
+        ),
+        ("IRR", &[CashFlows, Guess], 1),
+        ("XIRR", &[CashFlows, Dates, Guess], 2),
+        ("XNPV", &[Rate, CashFlows, Dates], 3),
+        ("DATEDIF", &[Start, End, Unit], 3),
+        ("DATE", &[Year, Month, Day], 3),
+        ("EDATE", &[Start, Months], 2),
+        ("DSUM", &[Table, Field, Criteria], 3),
+        ("CONVERT", &[Number, FromUnit, ToUnit], 3),
+        ("DEC2HEX", &[Number, Digits], 1),
+        ("TEXT", &[Value, FormatCode], 2),
+        ("INDIRECT", &[Reference, ReferenceStyle], 1),
+        ("ROWS", &[Range], 1),
+        ("ROW", &[Reference], 0),
+        ("UNIQUE", &[Range, ByColumn, ExactlyOnce], 1),
+        ("SORT", &[Range, Index, Order, ByColumn], 1),
+        ("MUNIT", &[Size], 1),
+        ("MMULT", &[Range, Range], 2),
+        ("ROUNDUP", &[Number, Digits], 2),
+        ("ROUNDDOWN", &[Number, Digits], 2),
+        ("HLOOKUP", &[LookupValue, Table, Row, MatchType], 3),
+        ("DDE", &[Server, Topic, Item, Mode], 3),
+        (
+            "_xlfn.TRANSLATE",
+            &[Text, SourceLanguage, TargetLanguage],
+            1,
+        ),
+    ];
+    for &(name, roles, required) in signatures {
+        for (i, &role) in roles.iter().enumerate() {
+            assert_eq!(
+                draft_parameter(name, i),
+                (Some(role), Some(i >= required)),
+                "{name} {i}"
+            );
+        }
+        assert_eq!(draft_parameter(name, roles.len()), (None, None), "{name}");
+    }
+    for name in ["EOC", "COM.MICROSOFT.SUM", "_xlfn.EOC", "_xlfn._xlws.EOC"] {
+        assert_eq!(draft_parameter(name, 1), (None, None));
+    }
+}
+
+#[test]
+fn optional_pairs_variadic_limits_and_aggregate_selector_keep_their_roles() {
+    use Parameter::*;
+    for (name, i, role, optional) in [
+        ("SUM", 0, Number, false),
+        ("SUM", 254, Number, true),
+        ("NPV", 0, Rate, false),
+        ("NPV", 1, Value, false),
+        ("NPV", 2, Value, true),
+        ("CUBEVALUE", 0, Connection, false),
+        ("CUBEVALUE", 1, Member, true),
+        ("SUMIFS", 0, SumRange, false),
+        ("MAXIFS", 0, MaxRange, false),
+        ("MINIFS", 0, MinRange, false),
+        ("AVERAGEIFS", 0, AverageRange, false),
+        ("AVERAGEIFS", 2, Criteria, false),
+        ("SUMIFS", 3, Range, true),
+        ("SUMIFS", 254, Criteria, true),
+        ("COUNTIFS", 2, Range, true),
+        ("COUNTIFS", 253, Criteria, true),
+        ("IFS", 0, Test, false),
+        ("IFS", 1, IfTrue, false),
+        ("IFS", 2, Test, true),
+        ("IFS", 253, IfTrue, true),
+        ("SUBTOTAL", 0, FunctionNumber, false),
+        ("SUBTOTAL", 1, Reference, false),
+        ("SUBTOTAL", 2, Reference, true),
+        ("SORTBY", 1, SortKey, false),
+        ("SORTBY", 2, Order, true),
+        ("SORTBY", 3, SortKey, true),
+        ("AGGREGATE", 0, FunctionNumber, false),
+        ("AGGREGATE", 1, Options, false),
+        ("AGGREGATE", 2, Reference, false),
+        ("AGGREGATE", 3, Reference, true),
+        ("LET", 252, Calculation, false),
+        ("LAMBDA", 253, Calculation, false),
+        ("SWITCH", 253, DefaultValue, true),
+    ] {
+        assert_eq!(
+            draft_parameter(name, i),
+            (Some(role), Some(optional)),
+            "{name} {i}"
+        );
+    }
+    for (name, limit) in [
+        ("SUM", 255),
+        ("COUNTIFS", 254),
+        ("CONCAT", 254),
+        ("LET", 253),
+        ("LAMBDA", 254),
+        ("SWITCH", 254),
+    ] {
+        assert_eq!(draft_parameter(name, limit), (None, None), "{name}");
+    }
+    for (code, expected) in [
+        ("14", Rank),
+        ("15", Rank),
+        ("16", Percentile),
+        ("17", Quartile),
+        ("18", Percentile),
+        ("19", Quartile),
+        ("1.4E1", Rank),
+        ("19.0", Quartile),
+    ] {
+        let mut bar = FormulaBar::new(&format!("=AGGREGATE({code},6,")).unwrap();
+        assert_eq!(bar.parameter_hint().unwrap().parameter, Some(Range));
+        bar.insert("A1:A3,").unwrap();
+        let hint = bar.parameter_hint().unwrap();
+        assert_eq!(
+            (hint.parameter, hint.optional),
+            (Some(expected), Some(false))
+        );
+        bar.insert("1,").unwrap();
+        assert_eq!(bar.parameter_hint().unwrap().parameter, None);
+    }
+}
+
+#[test]
+fn local_names_and_default_values_depend_on_the_enclosing_argument_count() {
+    use Parameter::*;
+    for (source, focus, name, argument, parameter, optional) in [
+        ("=LET(x,1,y,SUM({1,2;3,4}),x+y)", "y,", "LET", 2, Name, true),
+        (
+            "=LET(x,1,y,SUM({1,2;3,4}),x+y)",
+            "SUM(",
+            "LET",
+            3,
+            Value,
+            true,
+        ),
+        (
+            "=LET(x,1,y,SUM({1,2;3,4}),x+y)",
+            "x+y",
+            "LET",
+            4,
+            Calculation,
+            false,
+        ),
+        ("=LET(x,1,x+1)", "x+1", "LET", 2, Calculation, false),
+        (
+            "=LAMBDA(x,y,IF(x,y,{1,2}))(1,2)",
+            "x,y",
+            "LAMBDA",
+            0,
+            Name,
+            true,
+        ),
+        (
+            "=LAMBDA(x,y,IF(x,y,{1,2}))(1,2)",
+            "y,IF",
+            "LAMBDA",
+            1,
+            Name,
+            true,
+        ),
+        (
+            "=LAMBDA(x,y,IF(x,y,{1,2}))(1,2)",
+            "IF(",
+            "LAMBDA",
+            2,
+            Calculation,
+            false,
+        ),
+        ("=LAMBDA(123)()", "123", "LAMBDA", 0, Calculation, false),
+        ("=SWITCH(A1,1,2,3,4)", "3,4", "SWITCH", 3, CaseValue, true),
+        ("=SWITCH(A1,1,2,3,4)", "4)", "SWITCH", 4, CaseResult, true),
+        (
+            r#"=SWITCH(A1,1,2,"形式,形势")"#,
+            "形式",
+            "SWITCH",
+            3,
+            DefaultValue,
+            true,
+        ),
+        (
+            r#"=IF(1,"形式",_xLfN._XlWs.SoRt(A1:B2,2,-1,0))"#,
+            "-1",
+            "_xLfN._XlWs.SoRt",
+            2,
+            Order,
+            true,
+        ),
+        (
+            r#"=IF(1,"形势",COM.MICROSOFT.LET(x,3,x+1))"#,
+            "x+1",
+            "COM.MICROSOFT.LET",
+            2,
+            Calculation,
+            false,
+        ),
+    ] {
+        let mut bar = FormulaBar::new(source).unwrap();
+        let start = source.find(focus).unwrap();
+        bar.select(start..start).unwrap();
+        let hint = bar.parameter_hint().unwrap();
+        assert_eq!(hint.function, name, "{source}");
+        let offset = source.find(name).unwrap();
+        assert_eq!(hint.bytes, offset..offset + name.len(), "{source}");
+        assert_eq!(hint.argument, argument, "{source}");
+        assert_eq!(
+            (hint.parameter, hint.optional),
+            (Some(parameter), Some(optional)),
+            "{source}"
+        );
+        assert_eq!(bar.source(), source);
+        assert_eq!(bar.selection(), start..start);
+    }
+    let mut bar = FormulaBar::new("=LET(x,1,").unwrap();
+    let end = bar.selection().start;
+    assert_eq!(
+        bar.parameter_hint().unwrap().parameter,
+        Some(NameOrCalculation)
+    );
+    bar.insert("x+1)").unwrap();
+    bar.select(end..end).unwrap();
+    assert_eq!(bar.parameter_hint().unwrap().parameter, Some(Calculation));
+}

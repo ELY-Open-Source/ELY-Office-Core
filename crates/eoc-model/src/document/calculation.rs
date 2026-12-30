@@ -207,6 +207,11 @@ impl Snapshot {
             results: OrdMap::new(),
             spills: OrdMap::new(),
             confirmed: Default::default(),
+            linked: if added.is_some() {
+                self.linked.clone()
+            } else {
+                OrdMap::new()
+            },
             recalculate_on_load: self.recalculate_on_load,
             changes: Arc::new(changes),
         }
@@ -381,6 +386,7 @@ impl Document {
             spills,
             pending,
             confirmed,
+            linked: base.linked.clone(),
             recalculate_on_load: calculation.recalculate_on_load,
             changes: Arc::new(ChangeSet::calculation(base.model(), changed)),
         };

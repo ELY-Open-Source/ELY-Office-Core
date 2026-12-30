@@ -126,18 +126,18 @@ fn replace_cell(
             edits.replace(cell.range(), String::new());
             return Ok(false);
         };
-        let (ty, xml) = next.encode(ns)?;
+        let (ty, xml) = match &next {
+            Value::Formula(source) => ("n", typed::formula_xml(source)?),
+            other => other.encode(ns)?,
+        };
         if cell.attribute("t").unwrap_or("n") != ty {
             crate::opc::picture::set_attribute(cell, "t", ty, edits)?;
         }
         if let Some(node) = cache {
             edits.replace(node.range(), String::new());
         }
-        if let Value::Formula(expr) = next {
-            edits.set_inner(
-                formula,
-                crate::xml::escape(expr.strip_prefix('=').ok_or(Error::Unrepresentable)?)?,
-            )?;
+        if matches!(next, Value::Formula(_)) {
+            edits.set_inner(formula, xml)?;
         } else {
             edits.replace(formula.range(), xml);
         }

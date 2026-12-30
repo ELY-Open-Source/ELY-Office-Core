@@ -1,17 +1,20 @@
-use std::borrow::Cow;
-use std::collections::HashSet;
+mod branches;
+mod locals;
 
 use super::{
     Engine, EvalError, Expr, Formula, Grid, ObjectId, Operand, Result, Shape, Value, call,
     reference::Load, scalar,
 };
 use crate::formula::NodeId;
+use Item::Data;
+use branches::{Cases, Selection};
+use locals::{Closure, Frame, Item, identifier, parameters};
+use std::borrow::Cow;
+use std::collections::HashSet;
 
 struct Program<'a> {
     sheet: ObjectId,
-    name: Option<String>,
     formula: Cow<'a, Formula>,
-    seed: u64,
 }
 
 enum Phase {
@@ -22,28 +25,34 @@ enum Phase {
 
 enum Task {
     Node(NodeId, Phase),
-    EndName(bool),
-    Select(Condition),
+    Restore(Frame),
+    EndName(Frame, String, bool),
+    Bind(NodeId, usize),
+    Invoke(NodeId),
+    ApplyLambda(Closure, u64),
+    Select(Selection, usize),
+    Compare(Cases),
+    MultiLookup(Grid, Vec<usize>),
 }
 
-struct Condition {
-    input: Grid,
-    if_error: bool,
-    take_true: bool,
-    take_false: bool,
+fn pop(values: &mut Vec<Item>) -> Result<Operand> {
+    values.pop().map(Item::data).ok_or(EvalError::Limit)
 }
 
-fn pop(values: &mut Vec<Operand>) -> Result<Operand> {
-    values.pop().ok_or(EvalError::Limit)
-}
-
-fn split(values: &mut Vec<Operand>, count: usize) -> Result<Vec<Operand>> {
-    let at = values.len().checked_sub(count).ok_or(EvalError::Limit)?;
-    Ok(values.split_off(at))
+fn split(values: &mut Vec<Item>, count: usize) -> Result<Vec<Operand>> {
+    let start = values.len().checked_sub(count).ok_or(EvalError::Limit)?;
+    Ok(values.drain(start..).map(Item::data).collect())
 }
 
 fn push(work: &mut Vec<Task>, ids: &[NodeId]) {
     work.extend(ids.iter().rev().map(|&id| Task::Node(id, Phase::Enter)));
+}
+
+fn args(code: &Formula, id: NodeId) -> Result<&[NodeId]> {
+    match &code.nodes()[id].kind {
+        Expr::Call { arguments, .. } | Expr::Invoke { arguments, .. } => Ok(arguments),
+        _ => Err(EvalError::Limit),
+    }
 }
 
 impl Engine<'_> {
@@ -52,37 +61,117 @@ impl Engine<'_> {
         use Task::*;
         let mut programs = vec![Program {
             sheet: self.at.table,
-            name: None,
             formula: Cow::Borrowed(formula),
-            seed: self.context.seed,
         }];
+        let mut frame = Frame {
+            program: 0,
+            locals: None,
+            seed: self.context.seed,
+            depth: 0,
+        };
+        let mut bindings = Vec::new();
         let mut names = HashSet::new();
         let mut work = vec![Node(formula.root(), Enter)];
         let mut values = Vec::new();
         while let Some(task) = work.pop() {
             self.steps(1)?;
+            let program = &programs[frame.program];
+            let sheet = program.sheet;
+            let code = &program.formula;
             let (id, phase) = match task {
-                EndName(indirect) => {
-                    let last = programs.pop().ok_or(EvalError::Limit)?;
-                    names.remove(&(last.sheet, last.name.ok_or(EvalError::Limit)?));
-                    if indirect && !matches!(values.last(), Some(Operand::Areas(_))) {
+                Restore(previous) => {
+                    frame = previous;
+                    continue;
+                }
+                EndName(previous, name, indirect) => {
+                    names.remove(&(sheet, name));
+                    frame = previous;
+                    if indirect && !matches!(values.last(), Some(Data(Operand::Areas(_)))) {
                         pop(&mut values)?;
-                        values.push(Operand::error("#REF!"));
+                        values.push(Data(Operand::error("#REF!")));
                     }
                     continue;
                 }
-                Select(test) => {
-                    let result = self.choose(test, &mut values)?;
-                    values.push(result);
+                Bind(id, i) => {
+                    let arguments = args(code, id)?;
+                    let name = identifier(code, arguments[i]).ok_or(EvalError::Limit)?;
+                    let value = values.pop().ok_or(EvalError::Limit)?;
+                    self.bind(&mut frame, &mut bindings, name, value)?;
+                    if i + 3 < arguments.len() {
+                        work.push(Bind(id, i + 2));
+                        work.push(Node(arguments[i + 3], Enter));
+                    } else {
+                        work.push(Node(arguments[i + 2], Enter));
+                    }
+                    continue;
+                }
+                Invoke(id) => {
+                    let arguments = args(code, id)?;
+                    let closure = match values.pop().ok_or(EvalError::Limit)? {
+                        Item::Lambda(f) => f,
+                        Data(Operand::Scalar(err @ Value::Error(_))) => {
+                            values.push(Data(Operand::Scalar(err)));
+                            continue;
+                        }
+                        Data(_) => {
+                            values.push(Data(Operand::error("#VALUE!")));
+                            continue;
+                        }
+                    };
+                    let definition = &programs[closure.frame.program].formula;
+                    if args(definition, closure.lambda)?.len() != arguments.len() + 1 {
+                        values.push(Data(Operand::error("#VALUE!")));
+                    } else if frame.depth >= 253 {
+                        values.push(Data(Operand::error("#NUM!")));
+                    } else {
+                        let site = call::position(frame.seed, code.nodes()[id].bytes.start as u64);
+                        work.push(ApplyLambda(closure, site));
+                        push(&mut work, arguments);
+                    }
+                    continue;
+                }
+                ApplyLambda(closure, site) => {
+                    let definition = &programs[closure.frame.program].formula;
+                    let (body, params) = args(definition, closure.lambda)?
+                        .split_last()
+                        .ok_or(EvalError::Limit)?;
+                    let first = values
+                        .len()
+                        .checked_sub(params.len())
+                        .ok_or(EvalError::Limit)?;
+                    work.push(Restore(frame));
+                    frame = Frame {
+                        seed: site,
+                        depth: frame.depth + 1,
+                        ..closure.frame
+                    };
+                    for (&param, value) in params.iter().zip(values.drain(first..)) {
+                        let name = identifier(definition, param).ok_or(EvalError::Limit)?;
+                        self.bind(&mut frame, &mut bindings, name, value)?;
+                    }
+                    work.push(Node(*body, Enter));
+                    continue;
+                }
+                Select(s, n) => {
+                    let output = self.select(s, n, &mut values)?;
+                    values.push(Data(output));
+                    continue;
+                }
+                Compare(case) => {
+                    let arguments = args(code, case.call)?;
+                    let input = self.materialize(pop(&mut values)?)?;
+                    self.compare(case, arguments, input, &mut values, &mut work)?;
+                    continue;
+                }
+                MultiLookup(grid, missing) => {
+                    let fallback = pop(&mut values)?;
+                    values.push(Data(self.fill_lookup(grid, missing, fallback)?));
                     continue;
                 }
                 Node(id, phase) => (id, phase),
             };
-            let program = programs.last().ok_or(EvalError::Limit)?;
-            let sheet = program.sheet;
-            let code = &program.formula;
             let node = &code.nodes()[id];
-            let site = call::position(program.seed, node.bytes.start as u64);
+            let site = call::position(frame.seed, node.bytes.start as u64);
             let mut indirect = false;
             let next = match (phase, &node.kind) {
                 (Enter, Expr::Number) => {
@@ -98,6 +187,12 @@ impl Engine<'_> {
                 (Enter, Expr::Boolean(b)) => Load::Done(Operand::Scalar(Value::Boolean(*b))),
                 (Enter, Expr::Missing) => Load::Done(Operand::Missing),
                 (Enter, Expr::Reference(index)) => {
+                    if let Some(name) = identifier(code, id)
+                        && let Some(value) = self.local(frame, &bindings, name)?
+                    {
+                        values.push(value);
+                        continue;
+                    }
                     self.resolve(&code.references()[*index], sheet, false)?
                 }
                 (Enter, Expr::Group(child)) => {
@@ -122,21 +217,66 @@ impl Engine<'_> {
                     push(&mut work, items);
                     continue;
                 }
-                (Enter, Expr::Call { name, arguments }) => {
-                    let name = call::function(name);
-                    if !call::arity(&name, arguments.len())? {
-                        values.push(Operand::error("#VALUE!"));
-                    } else if matches!(name.as_str(), "IF" | "IFERROR") {
-                        work.push(Node(id, Check));
-                        work.push(Node(arguments[0], Enter));
-                    } else {
-                        work.push(Node(id, Apply));
-                        push(&mut work, arguments);
-                    }
+
+                (Enter, Expr::Invoke { callee, .. }) => {
+                    work.push(Invoke(id));
+                    work.push(Node(*callee, Enter));
                     continue;
                 }
-                (Enter, Expr::Invoke { .. }) => {
-                    return Err(EvalError::Unsupported("LAMBDA".into()));
+                (Enter, Expr::Call { name, arguments }) => {
+                    if let Some(value) = self.local(frame, &bindings, name)? {
+                        values.push(value);
+                        work.push(Invoke(id));
+                        continue;
+                    }
+                    let standard = call::function(name);
+                    match call::arity(&standard, arguments.len()) {
+                        Ok(false) => {
+                            values.push(Data(Operand::error("#VALUE!")));
+                            continue;
+                        }
+                        Err(e) => {
+                            let Some(loaded) = self.named_call(sheet, name)? else {
+                                return Err(e);
+                            };
+                            work.push(Invoke(id));
+                            loaded
+                        }
+                        Ok(true) => {
+                            match standard.as_str() {
+                                "LET" | "LAMBDA" => {
+                                    let lambda = standard == "LAMBDA";
+                                    if !parameters(code, arguments, lambda) {
+                                        values.push(Data(Operand::error("#VALUE!")));
+                                    } else if lambda {
+                                        values.push(Item::Lambda(Closure { frame, lambda: id }));
+                                    } else {
+                                        work.push(Restore(frame));
+                                        work.push(Bind(id, 0));
+                                        work.push(Node(arguments[1], Enter));
+                                    }
+                                }
+                                "IF" | "IFERROR" | "IFNA" | "IFS" | "SWITCH" | "CHOOSE" => {
+                                    work.push(Node(id, Check));
+                                    work.push(Node(arguments[0], Enter));
+                                }
+                                "XLOOKUP" if arguments.len() >= 4 => {
+                                    work.push(Node(id, Check));
+                                    push(&mut work, &arguments[4..]);
+                                    push(&mut work, &arguments[..3]);
+                                }
+                                "FILTER" if arguments.len() == 3 => {
+                                    work.push(Node(id, Check));
+                                    push(&mut work, &arguments[..2]);
+                                }
+                                _ => {
+                                    work.push(Node(id, Apply));
+                                    push(&mut work, arguments);
+                                }
+                            }
+                            continue;
+                        }
+                    }
                 }
                 (Apply, Expr::Unary { operator, .. }) => {
                     Load::Done(self.unary(*operator, pop(&mut values)?)?)
@@ -169,36 +309,70 @@ impl Engine<'_> {
                     indirect = name == "INDIRECT";
                     self.call(&name, split(&mut values, arguments.len())?, sheet, site)?
                 }
+
                 (Check, Expr::Call { name, arguments }) => {
-                    self.branch(
-                        call::function(name) == "IFERROR",
-                        arguments,
-                        &mut values,
-                        &mut work,
-                    )?;
+                    let name = call::function(name);
+                    if name == "XLOOKUP" || name == "FILTER" {
+                        let operands = split(&mut values, arguments.len() - 1)?;
+                        let i = if name == "XLOOKUP" { 3 } else { 2 };
+                        let omitted = matches!(code.nodes()[arguments[i]].kind, Expr::Missing);
+                        let mut missing = Vec::new();
+                        let found = if i == 3 {
+                            self.xlookup(operands, (!omitted).then_some(&mut missing))?
+                        } else {
+                            self.filter(operands)?
+                        };
+                        if !missing.is_empty() {
+                            let Some(Operand::Array(grid)) = found else {
+                                return Err(EvalError::Limit);
+                            };
+                            work.push(MultiLookup(grid, missing));
+                            work.push(Node(arguments[i], Enter));
+                        } else if let Some(item) = found {
+                            values.push(Data(item));
+                        } else if omitted {
+                            values.push(Data(Operand::error(if i == 3 {
+                                "#N/A"
+                            } else {
+                                "#CALC!"
+                            })));
+                        } else {
+                            work.push(Node(arguments[i], Enter));
+                        }
+                    } else {
+                        self.branch(id, &name, arguments, &mut values, &mut work)?;
+                    }
                     continue;
                 }
                 _ => return Err(EvalError::Limit),
             };
             match next {
-                Load::Done(result) => values.push(result),
+                Load::Done(result) => values.push(Data(result)),
                 Load::Name {
                     sheet,
                     name,
                     formula,
                 } => {
                     if !names.insert((sheet, name.clone())) {
-                        values.push(Operand::error(if indirect { "#REF!" } else { "#NAME?" }));
+                        values.push(Data(Operand::error(if indirect {
+                            "#REF!"
+                        } else {
+                            "#NAME?"
+                        })));
                         continue;
                     }
                     self.charge(std::mem::size_of_val(formula.nodes()))?;
-                    work.push(EndName(indirect));
+                    work.push(EndName(frame, name, indirect));
                     work.push(Node(formula.root(), Enter));
+                    frame = Frame {
+                        program: programs.len(),
+                        locals: None,
+                        seed: site,
+                        depth: frame.depth,
+                    };
                     programs.push(Program {
                         sheet,
-                        name: Some(name),
                         formula: Cow::Owned(formula),
-                        seed: site,
                     });
                 }
             }
@@ -207,80 +381,5 @@ impl Engine<'_> {
             return Err(EvalError::Limit);
         }
         pop(&mut values)
-    }
-
-    fn branch(
-        &mut self,
-        if_error: bool,
-        args: &[NodeId],
-        values: &mut Vec<Operand>,
-        work: &mut Vec<Task>,
-    ) -> Result<()> {
-        let mut input = self.materialize(pop(values)?)?;
-        if !if_error {
-            for value in &mut input.values {
-                *value = scalar::logical(value).map_or_else(|error| error, Value::Boolean);
-            }
-        }
-        let take_true = !if_error && input.values.contains(&Value::Boolean(true));
-        let needs_false = if if_error {
-            input.values.iter().any(|v| matches!(v, Value::Error(_)))
-        } else {
-            input.values.contains(&Value::Boolean(false))
-        };
-        let fallback = args
-            .get(if if_error { 1 } else { 2 })
-            .copied()
-            .filter(|_| needs_false);
-        if !input.shape.single() {
-            work.push(Task::Select(Condition {
-                input,
-                if_error,
-                take_true,
-                take_false: fallback.is_some(),
-            }));
-        } else if !take_true && fallback.is_none() {
-            values.push(input.result());
-            return Ok(());
-        }
-        if let Some(other) = fallback {
-            work.push(Task::Node(other, Phase::Enter));
-        }
-        if take_true {
-            work.push(Task::Node(args[1], Phase::Enter));
-        }
-        Ok(())
-    }
-
-    fn choose(&mut self, test: Condition, values: &mut Vec<Operand>) -> Result<Operand> {
-        let no = if test.take_false {
-            pop(values)?
-        } else {
-            Operand::Scalar(Value::Boolean(false))
-        };
-        let yes = if test.take_true {
-            pop(values)?
-        } else {
-            Operand::Missing
-        };
-        let shape = test.input.shape.join(yes.shape()).join(no.shape());
-        let mut output = self.grid(shape)?;
-        for row in 0..shape.rows {
-            for col in 0..shape.columns {
-                let value = match test.input.get(row, col) {
-                    None => scalar::error("#N/A"),
-                    Some(Value::Error(_)) if test.if_error => self.selected(&no, row, col)?,
-                    Some(value) if test.if_error => value.clone(),
-                    Some(Value::Boolean(true)) => self.selected(&yes, row, col)?,
-                    Some(Value::Boolean(false)) => self.selected(&no, row, col)?,
-                    Some(error) => error.clone(),
-                };
-                if let Value::Text(s) | Value::Error(s) = &value {
-                    self.charge(s.len())?;
-                }
-                output.values.push(value);
-            }
-        }
-        Ok(output.result())
     }
 }

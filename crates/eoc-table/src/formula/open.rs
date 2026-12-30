@@ -272,6 +272,37 @@ fn unions(formula: &Formula) -> Vec<Range<usize>> {
         .collect()
 }
 
+fn function(text: &str, excel: bool, bytes: Range<usize>, out: &mut String) -> Result<()> {
+    let upper = text.to_ascii_uppercase();
+    if !excel {
+        if let Some(name) = upper
+            .strip_prefix("COM.MICROSOFT.")
+            .filter(|name| super::microsoft_extension(name))
+        {
+            out.push_str(name);
+        } else {
+            out.push_str(text);
+        }
+        return Ok(());
+    }
+    let name = upper.strip_prefix("_XLFN.").unwrap_or(&upper);
+    let name = name.strip_prefix("_XLWS.").unwrap_or(name);
+    match name {
+        "LAMBDA" => return Err(error(ErrorKind::Unrepresentable, bytes)),
+        "STDEV.S" => out.push_str("STDEV"),
+        "IFNA" | "MUNIT" => out.push_str(name),
+        _ if super::microsoft_extension(name) => {
+            out.push_str("COM.MICROSOFT.");
+            out.push_str(name);
+        }
+        _ if !text.starts_with(char::is_alphabetic) || text.contains(['?', '\\']) => {
+            return Err(error(ErrorKind::Unrepresentable, bytes));
+        }
+        _ => out.push_str(text),
+    }
+    Ok(())
+}
+
 fn translate(source: &str, syntax: Syntax) -> Result<String> {
     let mut scan = scan(source, syntax)?;
     let formula = parser::build(source, &mut scan)?;
@@ -286,6 +317,11 @@ fn translate(source: &str, syntax: Syntax) -> Result<String> {
     {
         return Err(error(ErrorKind::Unrepresentable, invoke.bytes.clone()));
     }
+    let tagged = if excel && source.to_ascii_lowercase().contains("_xlpm.") {
+        super::storage::tagged_parameters(&formula)?
+    } else {
+        Default::default()
+    };
     let mut starts = vec![false; source.len() + 1];
     let mut ends = vec![false; source.len() + 1];
     if !excel {
@@ -307,6 +343,15 @@ fn translate(source: &str, syntax: Syntax) -> Result<String> {
             out.push('(');
         }
         match token.kind {
+            Kind::Reference(_) if tagged.contains(&token.bytes.start) => {
+                let (_, name) = text
+                    .split_once('.')
+                    .ok_or_else(|| error(ErrorKind::InvalidName, token.bytes.clone()))?;
+                if !identifier(name) {
+                    return Err(error(ErrorKind::Unrepresentable, token.bytes));
+                }
+                out.push_str(name);
+            }
             Kind::Reference(id) if excel => open_address(&formula.references()[id], &mut out)?,
             Kind::Reference(id) => excel_address(&formula.references()[id], &mut out),
             Kind::Binary(Binary::Intersection) => out.push(if excel { '!' } else { ' ' }),
@@ -331,12 +376,7 @@ fn translate(source: &str, syntax: Syntax) -> Result<String> {
             Kind::Implicit | Kind::Spill => {
                 return Err(error(ErrorKind::Unrepresentable, token.bytes));
             }
-            Kind::Function
-                if excel
-                    && (!text.starts_with(char::is_alphabetic) || text.contains(['?', '\\'])) =>
-            {
-                return Err(error(ErrorKind::Unrepresentable, token.bytes));
-            }
+            Kind::Function => function(text, excel, token.bytes.clone(), &mut out)?,
             _ => out.push_str(text),
         }
         if ends[token.bytes.end] {

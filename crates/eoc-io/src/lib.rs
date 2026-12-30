@@ -432,19 +432,21 @@ impl Package {
             }
             self.write_deck(after, &mut out)?;
         }
-        if snapshot.calculated_cells().next().is_some()
+        if self.input.app() == DocumentApp::Table && snapshot.content_id() != self.base.content_id()
+            || snapshot.calculated_cells().next().is_some()
             || snapshot.recalculate_on_load().is_some()
             || snapshot.spills().next().is_some()
             || snapshot.pending_formulas().next().is_some()
         {
             match self.input {
                 Input::Document(FileFormat::Xlsx(_)) | Input::Template(FileFormat::Xlsx(_)) => {
-                    sheet::cache::write(&mut out, snapshot)?
+                    sheet::cache::write(&mut out, before, snapshot, after.order())
+                        .inspect_err(|code| eprintln!("stage=worksheet_cache code={code:?}"))?
                 }
                 Input::Document(FileFormat::Ods(_)) | Input::Template(FileFormat::Ods(_))
                     if snapshot.recalculate_on_load().is_none() =>
                 {
-                    odf::sheet::cache::write(&mut out, snapshot)?
+                    odf::sheet::cache::write(&mut out, before, snapshot)?
                 }
                 _ => return Err(Error::Unrepresentable),
             }

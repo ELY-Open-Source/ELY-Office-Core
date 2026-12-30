@@ -88,7 +88,7 @@ fn static_inputs(model: &mut Model, cell: CellRange, value: &str, odf: bool) -> 
     Ok(found)
 }
 
-fn bound(model: &Model, value: &str, odf: bool) -> bool {
+fn bound(model: &Model, value: &str, odf: bool, editable: bool) -> bool {
     use eoc_table::formula::{self, ExpressionKind, Target};
     let expression = if odf {
         let Ok(source) = formula::from_open_formula(value) else {
@@ -101,7 +101,16 @@ fn bound(model: &Model, value: &str, odf: bool) -> bool {
     let Ok(parsed) = expression else {
         return false;
     };
-    if parsed.nodes().iter().any(|node|matches!(&node.kind,ExpressionKind::Call{name,..} if matches!(name.to_ascii_uppercase().as_str(),"INDIRECT"|"OFFSET"))){return false;}
+    if !editable
+        && parsed.nodes().iter().any(|node| {
+            let ExpressionKind::Call { name, .. } = &node.kind else {
+                return false;
+            };
+            matches!(name.to_ascii_uppercase().as_str(), "INDIRECT" | "OFFSET")
+        })
+    {
+        return false;
+    }
     parsed.references().iter().all(|r| {
         if let Some(link) = &r.workbook {
             return !odf && model.workbook_link(link).is_some();
@@ -120,7 +129,8 @@ pub(crate) fn report(
     editable: bool,
 ) -> Result<()> {
     if let Some(value) = expression
-        && ((!editable && static_inputs(model, cell, value, odf)?) || bound(model, value, odf))
+        && ((!editable && static_inputs(model, cell, value, odf)?)
+            || bound(model, value, odf, editable))
     {
         return Ok(());
     }

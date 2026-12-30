@@ -7,6 +7,18 @@ use crate::{
     xml::{self, Edits},
 };
 
+pub(super) fn formula_xml(source: &str) -> Result<String> {
+    let stored;
+    let formula = if source.contains('(') {
+        stored =
+            eoc_table::formula::to_excel_formula(source).map_err(|_| Error::Unrepresentable)?;
+        stored.as_str()
+    } else {
+        source
+    };
+    xml::escape(formula.strip_prefix('=').ok_or(Error::InvalidXml)?)
+}
+
 pub(super) fn read(node: Node<'_, '_>, text: &str) -> Result<CellValue> {
     if let Some(f) = child(node, "f")?
         && let Some(source) = f.text().filter(|s| !s.trim().is_empty())
@@ -189,13 +201,7 @@ impl<'a> Value<'a> {
             }
             Self::Boolean(b) => ("b", format!(r#"<v xmlns="{ns}">{}</v>"#, u8::from(*b))),
             Self::Error(s) => ("e", format!(r#"<v xmlns="{ns}">{}</v>"#, xml::escape(s)?)),
-            Self::Formula(s) => (
-                "n",
-                format!(
-                    r#"<f xmlns="{ns}">{}</f>"#,
-                    xml::escape(s.strip_prefix('=').ok_or(Error::InvalidXml)?)?
-                ),
-            ),
+            Self::Formula(s) => ("n", format!(r#"<f xmlns="{ns}">{}</f>"#, formula_xml(s)?)),
         })
     }
 }

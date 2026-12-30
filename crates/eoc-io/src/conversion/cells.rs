@@ -5,7 +5,7 @@ use eoc_model::{
     CalculatedValue, CellAddress, CellKind, CellValue, Model, Object, ObjectId, Table,
     WorksheetGrid,
 };
-use eoc_table::formula::{from_open_formula, to_open_formula};
+use eoc_table::formula::{from_open_formula, to_excel_formula, to_open_formula};
 use roxmltree::Node;
 
 use crate::odf::{self, TABLE, sheet::positive};
@@ -24,6 +24,7 @@ fn values(table: &Table, worksheet: bool) -> impl Iterator<Item = (u32, u32)> + 
 
 pub(crate) fn same_formula(expected: &str, actual: &str, open: bool) -> bool {
     expected == actual
+        || !open && to_excel_formula(expected).is_ok_and(|stored| stored == actual)
         || open
             && to_open_formula(expected)
                 .and_then(|value| from_open_formula(&value))

@@ -20,7 +20,7 @@ enum Token {
     Many,
 }
 
-fn wildcard(input: &str, mask: &str) -> bool {
+pub(crate) fn wildcard(input: &str, mask: &str) -> bool {
     let mut tokens = Vec::new();
     let mut pattern = mask.chars().peekable();
     while let Some(ch) = pattern.next() {

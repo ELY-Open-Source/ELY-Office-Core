@@ -266,13 +266,20 @@ fn write_sheet(
     Ok(())
 }
 
-pub(crate) fn write(parts: &mut Parts, snapshot: &Snapshot) -> Result<()> {
+pub(crate) fn write(
+    parts: &mut Parts,
+    before: &eoc_model::Model,
+    snapshot: &Snapshot,
+) -> Result<()> {
     crate::sheet::cache::require_scalar(snapshot)?;
     if snapshot.recalculate_on_load().is_some() {
         return Err(Error::Unrepresentable);
     }
     let mut updates = BTreeMap::<ObjectId, Updates<'_>>::new();
-    for at in snapshot.pending_formulas() {
+    for at in snapshot
+        .pending_formulas()
+        .chain(eoc_table::calculation::stale_caches(before, snapshot)?)
+    {
         if snapshot.model().formula_cache(at).is_some() {
             updates
                 .entry(at.table)

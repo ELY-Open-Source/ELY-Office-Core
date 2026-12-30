@@ -225,7 +225,7 @@ impl Cells {
 }
 
 impl Table {
-    pub(crate) fn same_value(&self, other: &Self, row: u32, column: u32) -> bool {
+    pub fn same_value(&self, other: &Self, row: u32, column: u32) -> bool {
         let key = (row, column);
         fn input(t: &Table, key: (u32, u32)) -> (&Data, &str, u32, u32) {
             match t.cells.entry(&key) {

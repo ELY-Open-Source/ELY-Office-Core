@@ -227,10 +227,6 @@ fn set_sheet(
     apply(out, path, source, edits)
 }
 
-pub(crate) fn write(parts: &mut Parts, snapshot: &Snapshot) -> Result<()> {
-    write_sheets(parts, snapshot, snapshot.model().order())
-}
-
 // Scalar cache values cannot encode spill ownership or the clearing of previous members.
 pub(crate) fn require_scalar(snapshot: &Snapshot) -> Result<()> {
     if snapshot
@@ -242,14 +238,17 @@ pub(crate) fn require_scalar(snapshot: &Snapshot) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn write_sheets(
+pub(crate) fn write(
     parts: &mut Parts,
+    before: &eoc_model::Model,
     snapshot: &Snapshot,
     order: &[ObjectId],
 ) -> Result<()> {
     require_scalar(snapshot)?;
     let mut updates = BTreeMap::<ObjectId, Updates<'_>>::new();
-    let mut recalculate = if snapshot.pending_formulas().next().is_some() {
+    let mut recalculate = if snapshot.pending_formulas().next().is_some()
+        || !eoc_table::calculation::stale_caches(before, snapshot)?.is_empty()
+    {
         Some(true)
     } else {
         snapshot.recalculate_on_load()

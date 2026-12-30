@@ -32,13 +32,14 @@ impl Shape {
         self.rows == 1 && self.columns == 1
     }
 
-    fn index(self, row: u32, column: u32) -> Option<usize> {
+    pub(super) fn index(self, row: u32, column: u32) -> Option<usize> {
         let r = if self.rows == 1 { 0 } else { row };
         let c = if self.columns == 1 { 0 } else { column };
         (r < self.rows && c < self.columns).then(|| r as usize * self.columns as usize + c as usize)
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Grid {
     pub shape: Shape,
     pub values: Vec<Value>,
@@ -65,6 +66,7 @@ impl Grid {
     }
 }
 
+#[derive(Clone)]
 pub(super) enum Operand {
     Missing,
     Scalar(Value),
@@ -199,6 +201,34 @@ impl Engine<'_> {
         } else {
             Ok(operand.into_scalar())
         }
+    }
+
+    pub(super) fn map_scalars(
+        &mut self,
+        args: Vec<Operand>,
+        mut apply: impl FnMut(&[Value]) -> Value,
+    ) -> Result<Operand> {
+        let mut grids = Vec::with_capacity(args.len());
+        let mut shape = Shape::ONE;
+        for arg in args {
+            let grid = match arg {
+                Operand::Missing => Grid::one(Value::Blank),
+                other => self.materialize(other)?,
+            };
+            shape = shape.join(grid.shape);
+            grids.push(grid);
+        }
+        let mut inputs = Vec::with_capacity(grids.len());
+        self.generate(shape, |row, col| {
+            inputs.clear();
+            for grid in &grids {
+                let Some(value) = grid.get(row, col) else {
+                    return scalar::error("#N/A");
+                };
+                inputs.push(value.clone());
+            }
+            apply(&inputs)
+        })
     }
 
     pub(super) fn unary(&mut self, op: Unary, input: Operand) -> Result<Operand> {

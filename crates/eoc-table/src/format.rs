@@ -9,6 +9,7 @@ mod parse;
 use eoc_model::CalculatedValue;
 
 pub use calendar::DateSystem;
+pub(crate) use decimal::round_number;
 pub use decimal::{general, parse_number};
 pub use locale::Locale;
 pub use parse::Token;

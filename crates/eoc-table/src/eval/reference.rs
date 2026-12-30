@@ -33,10 +33,13 @@ fn definition<'a>(
         Some(title) => model.sheet_by_name(title)?,
         None => local,
     };
-    let entry = model
+    entry(model, sheet, name).map(|n| (sheet, n))
+}
+
+fn entry<'a>(model: &'a Model, sheet: ObjectId, name: &str) -> Option<&'a DefinedName> {
+    model
         .defined_name(Some(sheet), name)
-        .or_else(|| model.defined_name(None, name))?;
-    Some((sheet, entry))
+        .or_else(|| model.defined_name(None, name))
 }
 
 /// Traverse definitions iteratively. A graph too large to verify must never be treated as stable.
@@ -57,10 +60,17 @@ pub fn volatile(formula: &Formula, at: CellAddress, model: &Model) -> bool {
         }) {
             return true;
         }
-        for target in tree.references() {
-            let Some((owner, name)) = definition(model, sheet, target) else {
-                continue;
+        let references = tree
+            .references()
+            .iter()
+            .filter_map(|target| definition(model, sheet, target));
+        let calls = tree.nodes().iter().filter_map(|node| {
+            let Expr::Call { name, .. } = &node.kind else {
+                return None;
             };
+            entry(model, sheet, name).map(|f| (sheet, f))
+        });
+        for (owner, name) in references.chain(calls) {
             if !seen.insert((owner, name.name.as_str())) {
                 continue;
             }
@@ -78,6 +88,61 @@ pub fn volatile(formula: &Formula, at: CellAddress, model: &Model) -> bool {
 }
 
 impl Engine<'_> {
+    pub(super) fn named_call(&mut self, sheet: ObjectId, name: &str) -> Result<Option<Load>> {
+        entry(self.model, sheet, name)
+            .map(|item| self.load_name(sheet, item))
+            .transpose()
+    }
+
+    fn load_name(&mut self, sheet: ObjectId, name: &DefinedName) -> Result<Load> {
+        self.source = self
+            .source
+            .checked_sub(name.formula.len())
+            .ok_or(EvalError::Limit)?;
+        let formula = formula::parse(&name.formula).map_err(|_| ModelError::InvalidFormula)?;
+        Ok(Load::Name {
+            sheet,
+            name: name.name.clone(),
+            formula,
+        })
+    }
+
+    fn external_reference(&mut self, reference: &Reference, index: &str) -> Result<Load> {
+        let invalid = || Load::Done(Operand::error("#REF!"));
+        let missing = || EvalError::Unsupported("[]".to_owned());
+        let Some(first) = &reference.sheet else {
+            return Ok(invalid());
+        };
+        let sheets = self
+            .snapshot
+            .and_then(|s| s.linked_sheets(index))
+            .ok_or_else(missing)?;
+        self.steps(sheets.len())?;
+        let find = |name: &str| {
+            let upper = name.to_uppercase();
+            sheets.iter().position(|s| s.name.to_uppercase() == upper)
+        };
+        let Some(a) = find(first) else {
+            return Ok(invalid());
+        };
+        let Some(b) = find(reference.end_sheet.as_ref().unwrap_or(first)) else {
+            return Ok(invalid());
+        };
+        let mut areas = Vec::new();
+        for sheet in &sheets[a.min(b)..=a.max(b)] {
+            let t = sheet.values.as_ref().ok_or_else(missing)?;
+            let Some(area) = reference.range(sheet.id) else {
+                return Ok(invalid());
+            };
+            if !area.fits(t) {
+                return Ok(invalid());
+            }
+            self.linked.insert(sheet.id, t);
+            areas.push(area);
+        }
+        Ok(Load::Done(Operand::Areas(areas)))
+    }
+
     pub(super) fn resolve(
         &mut self,
         reference: &Reference,
@@ -85,12 +150,11 @@ impl Engine<'_> {
         indirect: bool,
     ) -> Result<Load> {
         let invalid = || Load::Done(Operand::error("#REF!"));
-        if reference.workbook.is_some() {
-            return if indirect {
-                Ok(invalid())
-            } else {
-                Err(EvalError::Unsupported("[]".into()))
-            };
+        if let Some(index) = &reference.workbook {
+            if indirect && self.model.workbook_link(index).is_none() {
+                return Ok(invalid());
+            }
+            return self.external_reference(reference, index);
         }
         let first = match &reference.sheet {
             Some(s) => match self.model.sheet_by_name(s) {
@@ -115,17 +179,7 @@ impl Engine<'_> {
                         Load::Done(Operand::error("#NAME?"))
                     });
                 };
-                self.source = self
-                    .source
-                    .checked_sub(name.formula.len())
-                    .ok_or(EvalError::Limit)?;
-                let formula =
-                    formula::parse(&name.formula).map_err(|_| ModelError::InvalidFormula)?;
-                return Ok(Load::Name {
-                    sheet,
-                    name: name.name.clone(),
-                    formula,
-                });
+                return self.load_name(sheet, name);
             }
             Target::Structured(s) => {
                 self.steps(self.model.order().len())?;

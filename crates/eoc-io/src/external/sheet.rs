@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use eoc_model::{CellValue, Table, WORKSHEET_COLUMNS, WORKSHEET_ROWS};
 use roxmltree::Node;
 
 use super::{Candidate, ExternalKind, Target};
@@ -54,7 +55,7 @@ fn number(node: Node<'_, '_>, name: &str) -> Result<u32> {
     text.parse().map_err(|_| Error::Unrepresentable)
 }
 
-fn date(text: &str) -> Result<()> {
+fn date(text: &str) -> Result<f64> {
     fn digits(s: &str, len: usize) -> Result<u16> {
         require(s.len() == len && s.bytes().all(|b| b.is_ascii_digit()))?;
         s.parse().map_err(|_| Error::Unrepresentable)
@@ -79,6 +80,10 @@ fn date(text: &str) -> Result<()> {
             && (1..=last).contains(&day)
             && fields.next().is_none(),
     )?;
+    let serial = eoc_table::format::DateSystem::Excel1900
+        .serial(i32::from(year), month as u8, day as u8)
+        .map_err(|_| Error::Unrepresentable)?;
+    let mut seconds = 0.0;
     if let Some(time) = time {
         let time = time.strip_suffix('Z').unwrap_or(time);
         let clock = if let Some((clock, fraction)) = time.split_once('.') {
@@ -88,14 +93,20 @@ fn date(text: &str) -> Result<()> {
             time
         };
         let mut fields = clock.split(':');
+        let hours = digits(fields.next().unwrap_or_default(), 2)?;
+        let minutes = digits(fields.next().unwrap_or_default(), 2)?;
         require(
-            digits(fields.next().unwrap_or_default(), 2)? < 24
-                && digits(fields.next().unwrap_or_default(), 2)? < 60
+            hours < 24
+                && minutes < 60
                 && digits(fields.next().unwrap_or_default(), 2)? < 60
                 && fields.next().is_none(),
         )?;
+        let (_, last) = time.rsplit_once(':').ok_or(Error::Unrepresentable)?;
+        seconds = f64::from(hours) * 3600.0
+            + f64::from(minutes) * 60.0
+            + last.parse::<f64>().map_err(|_| Error::Unrepresentable)?;
     }
-    Ok(())
+    Ok(serial as f64 + seconds / 86400.0)
 }
 
 fn value(node: Node<'_, '_>, kind: &str, out: &mut String) -> Result<()> {
@@ -401,6 +412,57 @@ pub(super) fn read(parts: &Parts, book: &Opc<'_>, out: &mut Vec<Candidate>) -> R
         });
     }
     Ok(())
+}
+
+pub(super) fn inputs(
+    parts: &Parts,
+    part: &str,
+    anchor: &Anchor,
+    bytes: &[u8],
+) -> Result<Vec<(String, Option<Table>)>> {
+    let source = parse(parts.text(part)?)?;
+    let book = external_book(source.root_element(), anchor.class)?.ok_or(Error::InvalidXml)?;
+    let Some(names) = child(book, "sheetNames")? else {
+        return Ok(Vec::new());
+    };
+    let mut sheets = Vec::new();
+    for name in children(names, "sheetName") {
+        let title = decode_name(name.attribute("val").ok_or(Error::Unrepresentable)?)?;
+        sheets.push((title, None));
+    }
+    let input = parse(str::from_utf8(bytes).map_err(|_| Error::Unrepresentable)?)?;
+    for data in elements(input.root_element(), "sheetData") {
+        let data = data?;
+        if matches!(data.attribute("refreshError"), Some("1" | "true")) {
+            continue;
+        }
+        let id = number(data, "sheetId")? as usize;
+        let entry = sheets.get_mut(id).ok_or(Error::Unrepresentable)?;
+        let mut sheet = Table::new(WORKSHEET_ROWS, WORKSHEET_COLUMNS).map_err(|_| Error::Limit)?;
+        for row in elements(data, "row") {
+            for cell in elements(row?, "cell") {
+                let cell = cell?;
+                let Some(v) = child(cell, "v")? else {
+                    continue;
+                };
+                let text = v.text().unwrap_or_default();
+                let value = match cell.attribute("t").unwrap_or("n") {
+                    "n" => CellValue::Number(text.parse().map_err(|_| Error::Unrepresentable)?),
+                    "str" => CellValue::Text(decode_name(text)?),
+                    "b" => CellValue::Boolean(text == "1"),
+                    "d" => CellValue::Number(date(text)?),
+                    "e" => CellValue::Error(text.to_owned()),
+                    _ => return Err(Error::Unrepresentable),
+                };
+                let (r, c) = area(cell.attribute("r").ok_or(Error::Unrepresentable)?)?;
+                sheet
+                    .set_value(r.start, c.start, value)
+                    .map_err(|_| Error::Unrepresentable)?;
+            }
+        }
+        entry.1 = Some(sheet);
+    }
+    Ok(sheets)
 }
 
 pub(super) fn write(parts: &mut Parts, part: &str, anchor: &Anchor, value: &[u8]) -> Result<()> {

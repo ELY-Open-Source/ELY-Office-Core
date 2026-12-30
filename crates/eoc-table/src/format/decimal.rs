@@ -84,6 +84,22 @@ pub fn parse_number(source: &str, locale: Locale) -> Result<f64> {
     Ok(if negative { -number } else { number })
 }
 
+pub(crate) fn round_number(value: f64, places: i32) -> Result<f64> {
+    let mut decimal = Decimal::new(value, 0)?;
+    decimal.round(decimal.point.saturating_add(places));
+    if decimal.digits.is_empty() {
+        return Ok(0.0);
+    }
+    let power = decimal.point - decimal.digits.len() as i32;
+    let rounded = format!("{}e{power}", decimal.digits)
+        .parse::<f64>()
+        .map_err(|_| FormatError::Overflow)?;
+    if !rounded.is_finite() {
+        return Err(FormatError::Overflow);
+    }
+    Ok(rounded.copysign(value))
+}
+
 // Decimal placement keeps percentages, thousands scaling and ties out of binary arithmetic.
 pub(super) struct Decimal {
     digits: String,

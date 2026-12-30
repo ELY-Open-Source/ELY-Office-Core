@@ -44,7 +44,7 @@ pub use diagnostics::{
 };
 pub use document::{
     Affinity, BatchEdit, CalculatedValue, Calculation, ChangeKind, ContentId, Document, DocumentId,
-    EditTarget, Loader, Snapshot, TextAnchor, Transaction, Typing, Version,
+    EditTarget, LinkedSheet, Loader, Snapshot, TextAnchor, Transaction, Typing, Version,
 };
 pub use equation::{Equation, MathOperator};
 pub use formatting::{Alignment, ParagraphFormat, TextFormat};

@@ -2,9 +2,13 @@
 mod aggregate;
 mod array;
 mod call;
+pub(crate) use call::function as function_name;
 mod execute;
+mod lookup;
+mod ordinary;
 mod reference;
 mod scalar;
+mod special;
 #[cfg(test)]
 mod tests;
 
@@ -56,6 +60,8 @@ const MAX_SOURCE: usize = 4 * 1024 * 1024;
 
 struct Engine<'a> {
     model: &'a Model,
+    snapshot: Option<&'a eoc_model::Snapshot>,
+    linked: HashMap<ObjectId, &'a Table>,
     at: CellAddress,
     context: &'a Context,
     read: &'a mut dyn FnMut(CellAddress) -> Result<Value>,
@@ -64,6 +70,7 @@ struct Engine<'a> {
     seen: HashSet<CellRange>,
     probed: HashMap<CellAddress, Value>,
     dependencies: Vec<CellRange>,
+    evaluating_criteria: bool,
     reads: usize,
     bytes: usize,
     source: usize,
@@ -95,7 +102,7 @@ fn table(model: &Model, sheet: ObjectId) -> Result<&Table> {
     }
 }
 
-impl Engine<'_> {
+impl<'a> Engine<'a> {
     fn charge(&mut self, bytes: usize) -> Result<()> {
         self.bytes = self.bytes.checked_sub(bytes).ok_or(EvalError::Limit)?;
         Ok(())
@@ -106,7 +113,17 @@ impl Engine<'_> {
         Ok(())
     }
 
+    fn sheet_values(&self, id: ObjectId) -> Result<&'a Table> {
+        match self.linked.get(&id) {
+            Some(t) => Ok(*t),
+            None => table(self.model, id),
+        }
+    }
+
     fn dependency(&mut self, area: CellRange) -> Result<()> {
+        if self.linked.contains_key(&area.table) {
+            return Ok(());
+        }
         if self.seen.insert(area) {
             self.charge(3 * size_of::<CellRange>())?;
             self.dependencies.push(area);
@@ -114,12 +131,53 @@ impl Engine<'_> {
         Ok(())
     }
 
+    fn populated(&mut self, area: CellRange) -> Result<Vec<CellAddress>> {
+        self.dependency(area)?;
+        let mut cells = if let Some(t) = self.linked.get(&area.table) {
+            t.cells_in(
+                area.first_row..area.first_row + area.row_count,
+                area.first_column..area.first_column + area.column_count,
+            )
+            .take(self.context.cell_limit.saturating_add(1))
+            .map(|((row, column), _)| CellAddress {
+                table: area.table,
+                row,
+                column,
+            })
+            .collect()
+        } else {
+            (self.occupied)(area)?
+        };
+        if cells.len() > self.context.cell_limit {
+            return Err(EvalError::Limit);
+        }
+        self.charge(std::mem::size_of_val(cells.as_slice()))?;
+        if !cells.is_sorted() {
+            cells.sort_unstable();
+        }
+        cells.dedup();
+        for &cell in &cells {
+            if cell.table != area.table
+                || !(area.first_row..area.first_row + area.row_count).contains(&cell.row)
+                || !(area.first_column..area.first_column + area.column_count)
+                    .contains(&cell.column)
+            {
+                return Err(ModelError::InvalidCell(cell).into());
+            }
+        }
+        Ok(cells)
+    }
+
     fn value(&mut self, address: CellAddress) -> Result<Value> {
         let value = if let Some(value) = self.probed.get(&address) {
             value.clone()
         } else {
             self.reads = self.reads.checked_sub(1).ok_or(EvalError::Limit)?;
-            (self.read)(address)?
+            if let Some(t) = self.linked.get(&address.table) {
+                stored(t, address)?
+            } else {
+                (self.read)(address)?
+            }
         };
         match value {
             Value::Number(n) => return Ok(scalar::number(n)),
@@ -130,12 +188,36 @@ impl Engine<'_> {
     }
 }
 
+pub(crate) fn stored(t: &Table, cell: CellAddress) -> Result<Value> {
+    use eoc_model::CellValue;
+    Ok(match t.value(cell.row, cell.column) {
+        CellValue::Number(n) => Value::Number(n),
+        CellValue::Text(s) => Value::Text(s),
+        CellValue::Boolean(b) => Value::Boolean(b),
+        CellValue::Error(e) => Value::Error(e),
+        CellValue::Blank => Value::Blank,
+        CellValue::Formula(_) => return Err(ModelError::InvalidCell(cell).into()),
+    })
+}
+
 /// The sparse index must include formula cells and currently occupied spill coordinates.
 /// The reader supplies workbook values or requests scheduling with EvalError::Pending.
 pub fn evaluate(
     formula: &Formula,
     at: CellAddress,
     model: &Model,
+    context: &Context,
+    read: impl FnMut(CellAddress) -> Result<Value>,
+    spill: impl FnMut(CellAddress) -> Option<CellRange>,
+    occupied: impl FnMut(CellRange) -> Result<Vec<CellAddress>>,
+) -> Result<Output> {
+    evaluate_in(formula, at, (model, None), context, read, spill, occupied)
+}
+
+pub(crate) fn evaluate_in(
+    formula: &Formula,
+    at: CellAddress,
+    (model, snapshot): (&Model, Option<&eoc_model::Snapshot>),
     context: &Context,
     mut read: impl FnMut(CellAddress) -> Result<Value>,
     mut spill: impl FnMut(CellAddress) -> Option<CellRange>,
@@ -149,6 +231,8 @@ pub fn evaluate(
     }
     let mut engine = Engine {
         model,
+        snapshot,
+        linked: HashMap::new(),
         at,
         context,
         read: &mut read,
@@ -157,6 +241,7 @@ pub fn evaluate(
         seen: HashSet::new(),
         probed: HashMap::new(),
         dependencies: Vec::new(),
+        evaluating_criteria: false,
         reads: context.cell_limit,
         bytes: MAX_BYTES,
         source: MAX_SOURCE,

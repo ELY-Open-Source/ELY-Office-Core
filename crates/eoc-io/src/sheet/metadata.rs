@@ -2,7 +2,7 @@ use super::{child, children, number, print_names};
 use crate::{
     Error, Parts, Result,
     conversion::Sheet,
-    xml::{self, Edits, escape},
+    xml::{self, Edits},
 };
 use eoc_model::{
     DefinedName, DiagnosticKind, Location, Model, ModelError, ObjectId, SheetProtection, Worksheet,
@@ -126,7 +126,7 @@ pub(super) fn definition(entry: &DefinedName, model: &Model, ns: &str) -> Result
     } else {
         ""
     };
-    let body = escape(entry.formula.strip_prefix('=').ok_or(Error::InvalidXml)?)?;
+    let body = super::typed::formula_xml(&entry.formula)?;
     Ok(format!(
         r#"<definedName xmlns="{ns}" name="{name}"{scope}{hidden}>{body}</definedName>"#
     ))
@@ -219,12 +219,12 @@ pub(super) fn write_names(
                     continue;
                 }
             }
-            let value = new.formula.strip_prefix('=').ok_or(Error::InvalidXml)?;
-            if print_names::text(item, &name)? != value {
+            let original = print_names::text(item, &name)?;
+            if !super::workbook::formula_matches(&new.formula, Some(&original)) {
                 if item.children().any(|n| !n.is_text()) {
                     return Err(Error::Unrepresentable);
                 }
-                edits.set_inner(item, escape(value)?)?;
+                edits.set_inner(item, super::typed::formula_xml(&new.formula)?)?;
             }
         }
     }

@@ -136,6 +136,92 @@ pub struct Calculator {
     owners: BTreeMap<Address, Address>,
 }
 
+pub fn stale_caches(before: &Model, snapshot: &Snapshot) -> Result<BTreeSet<Address>, ModelError> {
+    let model = snapshot.model();
+    let mut cached = BTreeSet::new();
+    for &id in model
+        .order()
+        .iter()
+        .filter(|&&id| model.sheet(id).is_some())
+    {
+        for (row, column) in table(model, id)?.indexed_cells(CellKind::Formula) {
+            let at = Address {
+                table: id,
+                row,
+                column,
+            };
+            if model.formula_cache(at).is_some() && snapshot.confirmed_result(at).is_none() {
+                cached.insert(at);
+            }
+        }
+    }
+    if cached.is_empty() {
+        return Ok(cached);
+    }
+    let changes = eoc_model::ChangeSet::between(before, model);
+    let structural = changes.workbook
+        || changes.inserted.iter().any(|id| model.sheet(*id).is_some())
+        || changes.removed.iter().any(|id| before.sheet(*id).is_some())
+        || !changes.reordered.is_empty();
+    let external = !changes.external.is_empty();
+    let mut changed = Vec::new();
+    for cell in changes.cells {
+        if before.sheet(cell.table).is_some()
+            && model.sheet(cell.table).is_some()
+            && !table(before, cell.table)?.same_value(
+                table(model, cell.table)?,
+                cell.row,
+                cell.column,
+            )
+        {
+            changed.push(cell);
+        }
+    }
+    if changed.is_empty() && !structural && !external {
+        return Ok(BTreeSet::new());
+    }
+    let mut graph = Calculator::default();
+    let mut affected = BTreeSet::new();
+    for &id in model
+        .order()
+        .iter()
+        .filter(|&&id| model.sheet(id).is_some())
+    {
+        let sheet = table(model, id)?;
+        for (row, column) in sheet.indexed_cells(CellKind::Formula) {
+            let cell = Address {
+                table: id,
+                row,
+                column,
+            };
+            graph.install(
+                model,
+                cell,
+                sheet
+                    .formula(row, column)
+                    .ok_or(ModelError::InvalidCell(cell))?,
+            );
+            let unbound = match &graph.formulas[&cell] {
+                Err(_) => true,
+                Ok(tree) => tree.references().iter().any(|r| {
+                    structural
+                        || r.workbook.is_some() && external
+                        || !matches!(r.target, formula::Target::Cells { .. })
+                }),
+            };
+            if unbound || graph.volatile.contains(&cell) {
+                affected.insert(cell);
+            }
+        }
+    }
+    for cell in changed {
+        graph.index.users(cell, &mut affected);
+    }
+    let expired = graph.invalidate(affected);
+    cached.retain(|cell| expired.contains(cell));
+    Ok(cached)
+}
+
 pub(crate) fn preview(
     snapshot: &Snapshot,
     range: CellRange,

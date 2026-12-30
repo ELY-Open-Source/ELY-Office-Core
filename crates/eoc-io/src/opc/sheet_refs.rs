@@ -137,11 +137,46 @@ fn check_formula(
         return Ok(());
     }
     let parsed = formula::parse(value).map_err(|_| Error::Unrepresentable)?;
-    if parsed.nodes().iter().any(|node| {
-        matches!(&node.kind, formula::ExpressionKind::Call { name, .. }
-            if name.rsplit('.').next().is_some_and(|n|n.eq_ignore_ascii_case("INDIRECT")))
-    }) {
-        return Err(Error::Unrepresentable);
+    for node in parsed.nodes() {
+        let formula::ExpressionKind::Call { name, arguments } = &node.kind else {
+            continue;
+        };
+        if !name
+            .rsplit('.')
+            .next()
+            .is_some_and(|n| n.eq_ignore_ascii_case("INDIRECT"))
+        {
+            continue;
+        }
+        let [id] = arguments.as_slice() else {
+            return Err(Error::Unrepresentable);
+        };
+        let formula::ExpressionKind::Text(text) = &parsed.nodes()[*id].kind else {
+            return Err(Error::Unrepresentable);
+        };
+        let address = formula::parse(text).map_err(|_| Error::Unrepresentable)?;
+        let formula::ExpressionKind::Reference(index) = address.nodes()[address.root()].kind else {
+            return Err(Error::Unrepresentable);
+        };
+        let reference = &address.references()[index];
+        if text.starts_with('=')
+            || reference.workbook.is_some()
+            || reference.end_sheet.is_some()
+            || !matches!(reference.target, formula::Target::Cells { .. })
+        {
+            return Err(Error::Unrepresentable);
+        }
+        if let Some(sheet) = &reference.sheet {
+            let target = written
+                .get(&sheet.to_uppercase())
+                .copied()
+                .ok_or(Error::Unrepresentable)?;
+            if Some(target) != after.sheet_by_name(sheet)
+                || previous.is_some() && Some(target) != before.sheet_by_name(sheet)
+            {
+                return Err(Error::Unrepresentable);
+            }
+        }
     }
     let unchanged = previous == Some(value);
     let mut original = BTreeSet::new();
@@ -221,7 +256,7 @@ fn bindings(
                 .defined_name(scope, &name)
                 .ok_or(Error::Unrepresentable)?;
             if entry.name != name
-                || item.text() != entry.formula.strip_prefix('=')
+                || !sheet::workbook::formula_matches(&entry.formula, item.text())
                 || item.children().any(|n| !n.is_text())
                 || !scopes.insert((scope, name))
             {

@@ -1,3 +1,5 @@
+#[path = "link_workbook/functions.rs"]
+mod functions;
 use super::*;
 use eoc::{ExternalKind, SavePlan};
 

@@ -249,10 +249,10 @@ impl Trials<'_, '_> {
                 }
                 round.read(engine, cell, &values)
             };
-            let trial = eval::evaluate(
+            let trial = eval::evaluate_in(
                 parsed,
                 at,
-                round.base.model(),
+                (round.base.model(), Some(round.base)),
                 round.context,
                 read,
                 |cell| engine.spills.get(&cell).copied(),

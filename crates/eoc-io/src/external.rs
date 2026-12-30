@@ -340,9 +340,20 @@ impl ExternalGrant<'_> {
             self.package
                 .verify_links(&before, &candidate, Some((id, bytes)), false)?;
         }
-        let next = self
-            .document
-            .update_external(expected, &self.binding.key, Arc::from(bytes))?;
+        let link = &self.binding.link;
+        let next = if let Target::Sheet(anchor) = &link.target {
+            let sheets = sheet::inputs(&self.package.parts, &link.part, anchor, bytes)?;
+            self.document.update_workbook(
+                expected,
+                &self.binding.key,
+                Arc::from(bytes),
+                &anchor.index,
+                sheets,
+            )?
+        } else {
+            self.document
+                .update_external(expected, &self.binding.key, Arc::from(bytes))?
+        };
         eprintln!(
             "stage=external_update revision={} external={}",
             next.version().revision,

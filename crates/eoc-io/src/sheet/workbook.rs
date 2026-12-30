@@ -197,6 +197,13 @@ fn check_sheet(
     Ok(shared)
 }
 
+pub(crate) fn formula_matches(source: &str, body: Option<&str>) -> bool {
+    let Some(text) = body else { return false };
+    source.strip_prefix('=') == Some(text)
+        || eoc_table::formula::to_excel_formula(source)
+            .is_ok_and(|stored| stored.strip_prefix('=') == Some(text))
+}
+
 pub(crate) fn check_formulas(book: &Opc<'_>, path: &str, table: &Table) -> Result<()> {
     let doc = parse(book.xml(path)?)?;
     let sheet = root(&doc, book.class.sheet(), "worksheet")?;
@@ -207,12 +214,9 @@ pub(crate) fn check_formulas(book: &Opc<'_>, path: &str, table: &Table) -> Resul
         for cell in super::cells(row, r) {
             let (c, cell) = cell?;
             if let Some(f) = child(cell, "f")? {
-                let source = table
-                    .formula(r, c)
-                    .and_then(|s| s.strip_prefix('='))
-                    .ok_or(Error::Unrepresentable)?;
+                let source = table.formula(r, c).ok_or(Error::Unrepresentable)?;
                 if expected.next() != Some((r, c))
-                    || f.text() != Some(source)
+                    || !formula_matches(source, f.text())
                     || f.children().any(|n| !n.is_text())
                 {
                     return Err(Error::Unrepresentable);
