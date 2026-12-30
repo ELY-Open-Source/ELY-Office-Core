@@ -548,11 +548,13 @@ pub(super) fn paragraph(
                     "position",
                     "kern",
                     "snapToGrid",
+                    "vanish",
                     "highlight",
                     "shd",
                     "vertAlign",
                 ],
             )?;
+            leaf(pr, w, "vanish", &["val"])?;
             for (primary, complex) in [("b", "bCs"), ("i", "iCs")] {
                 if one(pr, w, complex)?.is_some()
                     && (one(pr, w, primary)?.is_none()

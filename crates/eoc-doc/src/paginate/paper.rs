@@ -1,11 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use eoc_model::{
-    Alignment, Field, HeaderRun, Object, ObjectId, ReferenceKind, Section, SectionBreak,
-};
+use eoc_model::{Alignment, Object, ObjectId, ReferenceKind, Section, SectionBreak};
 
 use super::{OutputPage, Pager, PaginationError, Result, emu, runs::Content};
-use crate::{PageContext, ReviewView, page_layout, review_text};
+use crate::pages::{Value, value};
+use crate::{PageContext, page_layout};
 
 impl Pager<'_> {
     pub(super) fn new_page(&mut self) -> Result<()> {
@@ -13,6 +12,13 @@ impl Pager<'_> {
             self.close_region(true)?;
             self.flush_notes(true)?;
         }
+        self.append_sheet()?;
+        self.begin_region(emu(self.layout.body_y.start), 0);
+        self.pictures.clear();
+        self.continue_notes()
+    }
+
+    pub(super) fn append_sheet(&mut self) -> Result<()> {
         self.charge(size_of::<OutputPage>())?;
         let physical =
             u32::try_from(self.pages.len() + 1).map_err(|_| PaginationError::ResourceLimit)?;
@@ -28,14 +34,19 @@ impl Pager<'_> {
             width: emu(page.width),
             height: emu(page.height),
             lines: Vec::new(),
+            review_area: super::review::area(
+                &self.section,
+                physical,
+                self.comments,
+                self.options.review_view(),
+            ),
+            balloons: Vec::new(),
             rects: Vec::new(),
             images: Vec::new(),
             equations: Vec::new(),
             marker_printer_fallbacks: Vec::new(),
         });
-        self.begin_region(emu(self.layout.body_y.start), 0);
-        self.pictures.clear();
-        self.continue_notes()
+        Ok(())
     }
 
     pub(super) fn next_column(&mut self) -> Result<()> {
@@ -88,6 +99,7 @@ impl Pager<'_> {
             {
                 self.new_page()?;
                 self.page().parity_blank = true;
+                self.page().review_area = None;
             }
         }
         self.owner = Some(id);
@@ -150,11 +162,11 @@ impl Pager<'_> {
                         continue;
                     };
                     for run in runs {
-                        match run {
-                            HeaderRun::Field(Field::Reference(name)) => {
-                                names.insert(name.as_str());
+                        match value(run)? {
+                            Value::Reference(name) => {
+                                names.insert(name);
                             }
-                            HeaderRun::Field(Field::Date) if self.options.date.is_empty() => {
+                            Value::Date if self.options.date.is_empty() => {
                                 return Err(PaginationError::MissingDate(source));
                             }
                             _ => {}
@@ -173,7 +185,7 @@ impl Pager<'_> {
             return Ok(values);
         }
         for &id in self.model.order() {
-            let Object::Paragraph(text) = self.model.object(id)? else {
+            let Object::Paragraph(_) = self.model.object(id)? else {
                 continue;
             };
             let mut projected = None;
@@ -184,30 +196,19 @@ impl Pager<'_> {
                 if !names.contains(name.as_str()) {
                     continue;
                 }
-                let bytes = &reference.bytes;
-                let value = if self.options.review == ReviewView::Final {
-                    text[bytes.clone()].to_owned()
-                } else {
-                    if projected.is_none() {
-                        projected = Some(review_text(self.model, id, self.options.review)?);
-                    }
-                    let view = projected.as_ref().ok_or(PaginationError::InvalidGeometry)?;
-                    let mut value = String::new();
-                    for span in &view.spans {
-                        if span.bytes.is_empty() {
-                            continue;
-                        }
-                        if span.source.is_empty() && bytes.contains(&span.source.start) {
-                            value.push_str(&view.text[span.bytes.clone()]);
-                        } else if span.source.start < bytes.end && span.source.end > bytes.start {
-                            let start =
-                                span.bytes.start + bytes.start.saturating_sub(span.source.start);
-                            let end = span.bytes.end - span.source.end.saturating_sub(bytes.end);
-                            value.push_str(&view.text[start..end]);
-                        }
-                    }
-                    value
-                };
+                if projected.is_none() {
+                    projected = Some(Content::paragraph(
+                        self.model,
+                        id,
+                        self.options,
+                        None,
+                        None,
+                    )?);
+                }
+                let value = projected
+                    .as_ref()
+                    .ok_or(PaginationError::InvalidGeometry)?
+                    .bookmark(&reference.bytes);
                 if values.insert(name.clone(), value).is_some() {
                     return Err(PaginationError::Unsupported(id));
                 }
@@ -218,11 +219,17 @@ impl Pager<'_> {
 
     pub(super) fn running_text(&mut self) -> Result<()> {
         let fields = self.references()?;
+        let mut end = 0;
         for index in 0..self.pages.len() {
             let Some(owner) = self.pages[index].section else {
                 continue;
             };
             let physical = self.pages[index].physical;
+            // A shared page belongs to its opening section. Both sections count that page.
+            if index >= end {
+                end =
+                    index + self.pages[index..].partition_point(|page| page.section == Some(owner));
+            }
             let text = crate::pages::page_details(
                 !self.pages[index].parity_blank,
                 self.model,
@@ -234,6 +241,7 @@ impl Pager<'_> {
                     date: &self.options.date,
                     references: &fields,
                 },
+                Some(self.pages[end - 1].physical),
             )?;
             self.pages[index].displayed = text.displayed;
             self.pages[index].in_section = text.in_section;

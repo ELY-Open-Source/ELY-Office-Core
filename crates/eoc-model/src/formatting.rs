@@ -37,6 +37,7 @@ impl Format {
         }
         self.bold = changes.bold.or(self.bold);
         self.italic = changes.italic.or(self.italic);
+        self.hidden = changes.hidden.or(self.hidden);
         self.font_size_hundredths_pt = changes
             .font_size_hundredths_pt
             .or(self.font_size_hundredths_pt);
@@ -111,13 +112,32 @@ pub(super) fn rebase(
     *formats = (!result.is_empty()).then(|| result.into());
 }
 
+pub(super) fn validate_formats(text: &str, formats: &[TextFormat]) -> Result<(), ModelError> {
+    let mut end = 0;
+    for run in formats {
+        if run.bytes.start < end
+            || run.bytes.is_empty()
+            || text.get(run.bytes.clone()).is_none()
+            || run
+                .format
+                .font_family
+                .as_ref()
+                .is_some_and(|name| name.trim().is_empty())
+        {
+            return Err(ModelError::InvalidLocation);
+        }
+        end = run.bytes.end;
+    }
+    Ok(())
+}
+
 impl Model {
-    pub(super) fn styled_formats(
+    pub(super) fn styled_formats<'a>(
         &self,
         id: ObjectId,
-    ) -> Result<std::borrow::Cow<'_, [TextFormat]>, ModelError> {
+        direct: &'a [TextFormat],
+    ) -> Result<std::borrow::Cow<'a, [TextFormat]>, ModelError> {
         let entry = self.entry(id)?;
-        let direct = self.text_formats(id)?;
         let Some(spans) = entry
             .properties
             .as_ref()
@@ -147,6 +167,7 @@ impl Model {
                     };
                 style.bold = toggle(defaults.bold, paragraph.bold, style.bold);
                 style.italic = toggle(defaults.italic, paragraph.italic, style.italic);
+                style.hidden = toggle(defaults.hidden, paragraph.hidden, style.hidden);
             }
             while let Some(run) = overrides.next_if(|run| run.bytes.end <= span.bytes.start) {
                 append(
@@ -233,24 +254,12 @@ impl Model {
         if !self.text_formats(id)?.is_empty() {
             return Err(ModelError::InvalidLocation);
         }
+        validate_formats(text, formats)?;
         let mut result = Vec::new();
         result
             .try_reserve_exact(formats.len())
             .map_err(|_| ModelError::ResourceLimit)?;
-        let mut end = 0;
         for run in formats {
-            if run.bytes.start < end
-                || run.bytes.is_empty()
-                || text.get(run.bytes.clone()).is_none()
-                || run
-                    .format
-                    .font_family
-                    .as_ref()
-                    .is_some_and(|name| name.trim().is_empty())
-            {
-                return Err(ModelError::InvalidLocation);
-            }
-            end = run.bytes.end;
             append(&mut result, run.bytes.clone(), &run.format);
         }
         self.objects

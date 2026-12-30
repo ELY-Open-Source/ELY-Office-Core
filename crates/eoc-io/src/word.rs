@@ -346,6 +346,7 @@ fn xml_space(c: char) -> bool {
 
 fn collect<'a, 'input>(p: Node<'a, 'input>, w: &str) -> Result<Paragraph<'a, 'input>> {
     let mut paragraph = Paragraph::default();
+    let mut instructions = Vec::new();
     for run in p
         .descendants()
         .filter(|n| n.has_tag_name((w, "r")) && xml::selected(*n))
@@ -371,6 +372,35 @@ fn collect<'a, 'input>(p: Node<'a, 'input>, w: &str) -> Result<Paragraph<'a, 'in
             continue;
         }
         for node in xml::children(run).filter(|n| n.tag_name().namespace() == Some(w)) {
+            if node.tag_name().name() == "fldChar" {
+                match node.attribute((w, "fldCharType")) {
+                    Some("begin") => {
+                        if instructions.len() == 64 {
+                            return Err(Error::Limit);
+                        }
+                        instructions.push(true);
+                    }
+                    Some("separate") => {
+                        if let Some(state) = instructions.last_mut() {
+                            *state = false;
+                        }
+                    }
+                    Some("end") => {
+                        instructions.pop();
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            if instructions.contains(&true)
+                && (instructions.last() == Some(&false)
+                    || run
+                        .ancestors()
+                        .take_while(|n| *n != p)
+                        .any(|n| n.has_tag_name((w, "fldSimple"))))
+            {
+                continue;
+            }
             let start = paragraph.text.len();
             match node.tag_name().name() {
                 "t" => {
@@ -714,7 +744,7 @@ fn repeatable(p: Node<'_, '_>, w: &str) -> bool {
             "t" | "br" | "cr" | "tab" | "noBreakHyphen" | "softHyphen" => simple_content(n, w),
             "p" | "r" | "pPr" | "rPr" => n.attributes().len() == 0,
             "pStyle" | "rStyle" | "jc" | "outlineLvl" | "b" | "i" | "u" | "bCs" | "iCs"
-            | "color" | "sz" | "szCs" | "strike" | "highlight" | "vertAlign" => n
+            | "color" | "sz" | "szCs" | "strike" | "highlight" | "vertAlign" | "vanish" => n
                 .attributes()
                 .all(|a| a.namespace() == Some(w) && a.name() == "val"),
             "rFonts" => n.attributes().all(|a| {

@@ -478,7 +478,14 @@
   - Linux x64 用 PyMuPDF 1.28.2 独立复读 `dd5038ba` 的八种图像变换，64 个采样一致。两页 4,786 字节表格提取 H、A 后为 B。4 倍光栅化时表头 Form 与 Type 3 文字有 363 个通道不同。24 倍边界相同，墨量归一化绝对差 0.3254%，重心差 0.0054 pt。无修复提示。此后仅改注释、测试与宿主构造。没有桌面 Word 和实物打印对照。
   - 实测树 `8ab72552`。跨机归档 SHA-256 `a97f2a79f854da5157f30f16e692ef2d40abe1e1ab97fa75acc20baf5326f32b`。Rust 1.100.1 工作区 99 个测试程序。Linux x64、arm64 和 Mac arm64 各 1,601 项，独立宿主各 32 项，发行进程各 44 项。Windows x64 为 1,602、33 和三轮各 45 项，无传输错误。四端格式、Clippy、发行检查和 Python 168 项通过。回放 505 项，43 通过，462 未接入。内核 61 项、含桌面 109 项未验证，验收命令各返回 1。
   - 清理后 Linux x64 余 180.76 GB。Omarchy 根分区原有 25.08 GB 只读，数据盘余 376.21 GB。Mac arm64 清理后余 106.16 GB。Intel 转译通过格式和 Clippy，分批测试降至 101.37 GB 时触发空间保护并停止。核对远端项目只余 67 MiB 工具链，系统盘余 101.71 GB。该转译测试未完成。原生 Intel 以推送后 CI 为准。审查后置。
-- [ ] 06.06 [L237–239](PRD.md#L237-L239) 实现域更新、锁定、目录和审阅输出。验证总页数变化、视图切换和重开。
+- [x] 06.06 [L237–239](PRD.md#L237-L239) 实现域更新、锁定、目录和审阅输出。验证总页数变化、视图切换和重开。
+  - [域求值](crates/eoc-doc/src/references/refresh.rs)分开普通分页、更新目录页码、重建目录、选择更新和打印私有副本。先排当前缓存，再按每行源区间和节起点得到真实物理页。更新后重排，逐轮核对原文和目标。稳定后正式更新只发布一个事务。打印私有副本不改保存点或历史。循环或超过 16 轮按冲突段和域号返回 Unstable，阻止生成输出。阈值是本项假设。
+  - [正文](crates/eoc-doc/src/references/update.rs)区分页号、总页数、节页数、书签原文、书签页码、序列与目录。更新目录保留嵌套页码引用的书签、链接、锁定与待更新标志。目录收缩后重定位后续选中域。审阅和隐藏投影同样应用于书签和标题。报错定位断开的引用。外部指令不联网。
+  - [DOCX](crates/eoc-io/src/word/references/)对照[域字符](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.fieldchar)和[数字开关](https://support.microsoft.com/en-us/word/format-field-results)。单段简单域、嵌套结果、指令、样式和锁定状态经 Strict、Transitional 保存重开。嵌套深度上限 64。跨段结构和不能解释的嵌套指令按原文保护，不宣称支持重写。页眉页脚按域出现次序保持空结果和独立缓存。
+  - ODT 读写按 [1.2 §19.501](https://docs.oasis-open.org/office/v1.2/os/OpenDocument-v1.2-os-part1.html#attribute-style_num-letter-sync)、[1.3 §19.505](https://docs.oasis-open.org/office/OpenDocument/v1.3/os/part3-schema/OpenDocument-v1.3-os-part3-schema.html#attribute-style_num-letter-sync)、[1.4 §19.505](https://docs.oasis-open.org/office/OpenDocument/v1.4/os/part3-schema/OpenDocument-v1.4-os-part3-schema.html#attribute-style_num-letter-sync)区别字母计数。Z、AA、BB 在前两版用 false，在 1.4 和扩展版用 true。非对应序列原样保护。无法无损表示的复杂页眉和域状态拒绝编码。
+  - [审阅投影](crates/eoc-doc/src/paginate/review.rs)处理原文、终稿、标记、打印修订及隐藏文字。批注占外侧页边，随镜像页翻转，长回复续页，绘制修订条。切换不接受或拒绝修订。PDF 和打印使用同版页与快照，验证 99→100 页、目录和引用、批注续页、隐藏链接和错误输出拒绝。没有桌面 Word 或物理打印机对照。
+  - 实测树 `30a94204`。跨机归档 SHA-256 `33537e41d6a99c669730173b7de8401e9c63cac35588a0bb7b67eee445ae2680`。Rust 1.100.1 工作区 102 个测试程序。Linux x64、arm64 各 1,659 项，独立宿主 33 项，发行进程 44 项。Windows x64 为 1,660、34 和三轮各 45 项。三端格式、Clippy、发行检查和 Python 168 项通过。独立宿主增加 `sdk.word_fields`。回放 506 项，44 通过，462 未接入。内核 61 项、含桌面 109 项未验证，验收命令各返回 1。
+  - Linux x64 清理后余 179.75 GB。Omarchy 根分区原有 25.08 GB 只读，数据盘清理后余 376.21 GB。Mac 系统盘余 102.83 GB，项目内仅余 67 MiB 工具链。两种原生 Mac 留给推送后的 CI 验证。审查后置。 上一项 06.05 的[五架构原生 CI](https://github.com/ELY-Open-Source/ELY-Office-Core/actions/runs/52675188533)均已通过。
 - [ ] 06.07 [L240–247](PRD.md#L240-L247) 建立分页检查点、跨页失效与收敛判断。验证估算位置禁编辑、冲突可定位及增量与清缓存全排一致。
 - [ ] 06.08 [L248–253](PRD.md#L248-L253) 实现离线拼写、建议、忽略与用户词典。验证五种英语变体、18 个区域标识、局部更新和无网络请求。引入前执行 15.04 的词表许可和来源检查。
 

@@ -27,6 +27,7 @@ pub struct Format {
     pub snap_to_grid: Option<bool>,
     pub bold: Option<bool>,
     pub italic: Option<bool>,
+    pub hidden: Option<bool>,
     pub font_family: Option<String>,
     pub font_size_hundredths_pt: Option<NonZeroU32>,
     pub color_rgb: Option<[u8; 3]>,
@@ -135,6 +136,7 @@ impl Model {
             resolved.snap_to_grid = resolved.snap_to_grid.or(format.snap_to_grid);
             resolved.bold = resolved.bold.or(format.bold);
             resolved.italic = resolved.italic.or(format.italic);
+            resolved.hidden = resolved.hidden.or(format.hidden);
             if resolved.font_family.is_none() {
                 resolved.font_family.clone_from(&format.font_family);
             }

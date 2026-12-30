@@ -107,7 +107,12 @@ pub(super) fn raw_offset(raw: &str, decoded: &str, byte: usize) -> Option<usize>
     Some(offset)
 }
 
-fn patch_text(node: Node<'_, '_>, old: &str, new: &str, edits: &mut Edits) -> Result<bool> {
+pub(super) fn patch_text(
+    node: Node<'_, '_>,
+    old: &str,
+    new: &str,
+    edits: &mut Edits,
+) -> Result<bool> {
     let Some(text) = node.first_child().filter(|n| n.is_text()) else {
         return Ok(false);
     };
@@ -137,7 +142,13 @@ fn patch_text(node: Node<'_, '_>, old: &str, new: &str, edits: &mut Edits) -> Re
     Ok(true)
 }
 
-fn replace(node: Node<'_, '_>, w: &str, old: &str, new: &str, edits: &mut Edits) -> Result<()> {
+pub(super) fn replace(
+    node: Node<'_, '_>,
+    w: &str,
+    old: &str,
+    new: &str,
+    edits: &mut Edits,
+) -> Result<()> {
     if node.has_tag_name((w, "t")) {
         if patch_text(node, old, new, edits)? {
             return Ok(());

@@ -15,7 +15,7 @@ use crate::{Error, MAX_EXPANDED_BYTES, Result, xml};
 pub(super) use notes::footnote_columns;
 pub(super) use page::measure;
 pub(super) use settings::read_settings;
-pub(super) use write::write;
+pub(super) use write::{attributes, write};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Site {

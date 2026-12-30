@@ -90,6 +90,7 @@ const RUNS: &[(&str, Replay)] = &[
     ("sdk.picture_crop", |_, case| access::picture_crop(case)),
     ("sdk.font_pick", |_, case| fonts::font_pick(case)),
     ("sdk.vertical_hit", |_, case| fonts::vertical_hit(case)),
+    ("sdk.word_fields", |_, case| word::fields::run(case)),
     ("sdk.word_layout", |_, case| word::layout::run(case)),
     ("sdk.word_pagination", |_, case| word::pagination::run(case)),
     ("sdk.word_merge", |_, case| word::merge::run(case)),

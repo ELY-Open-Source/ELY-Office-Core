@@ -6,6 +6,8 @@ mod read;
 mod tests;
 mod write;
 
+pub(super) use field::{encoding_for_version, read_number};
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use eoc_model::{
@@ -73,7 +75,10 @@ fn same(a: &TextReference, b: &TextReference) -> bool {
     a.bytes == b.bytes
         && match (&a.kind, &b.kind) {
             (ReferenceKind::Field(x), ReferenceKind::Field(y)) => {
-                x.code() == y.code() && x.locked == y.locked && x.dirty == y.dirty
+                x.code() == y.code()
+                    && field::number(x) == field::number(y)
+                    && x.locked == y.locked
+                    && x.dirty == y.dirty
             }
             (x, y) => x == y,
         }

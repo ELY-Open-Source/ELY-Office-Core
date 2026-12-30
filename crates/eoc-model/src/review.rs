@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, btree_map};
 use std::ops::Range;
 use std::sync::Arc;
 
+use crate::formatting::validate_formats;
 use crate::{
     Entry, Model, ModelError, NEXT_ID, Object, ObjectId, TextFormat, allocate,
     document::text::boundaries,
@@ -58,25 +59,6 @@ fn paragraph(model: &Model, id: ObjectId) -> Result<&str, ModelError> {
         Object::Paragraph(text) if model.slide_of(id)?.is_none() => Ok(text),
         _ => Err(ModelError::InvalidLocation),
     }
-}
-
-fn validate_formats(text: &str, formats: &[TextFormat]) -> Result<(), ModelError> {
-    let mut end = 0;
-    for run in formats {
-        if run.bytes.start < end
-            || run.bytes.is_empty()
-            || text.get(run.bytes.clone()).is_none()
-            || run
-                .format
-                .font_family
-                .as_ref()
-                .is_some_and(|name| name.trim().is_empty())
-        {
-            return Err(ModelError::InvalidLocation);
-        }
-        end = run.bytes.end;
-    }
-    Ok(())
 }
 
 fn metadata(author: &str, time: Option<i64>) -> Result<(), ModelError> {

@@ -96,6 +96,7 @@ pub(in crate::paginate) fn insert(
                 display,
                 source: piece.source.map(|start| start + offset),
                 mark: piece.mark,
+                revision: piece.revision,
             });
         });
     }
@@ -121,6 +122,7 @@ pub(in crate::paginate) fn insert(
             display: mark.display.clone(),
             source: None,
             mark: None,
+            revision: None,
         });
         let Some(base) = citation_style else { continue };
         let at = mark.at.saturating_sub(1);

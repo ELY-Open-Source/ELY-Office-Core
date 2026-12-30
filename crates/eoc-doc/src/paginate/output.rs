@@ -1,12 +1,19 @@
 use std::ops::Range;
 
-use eoc_model::Alignment;
+use eoc_model::{Alignment, RevisionId};
 use eoc_text::{Cluster, Glyph, LineBox};
 
 use super::{
     Pager, PaginationError, PrintedLine, PrintedRect, Result,
     runs::{Content, Mark, Measured, issues_at},
 };
+
+struct Group {
+    delta: Option<i64>,
+    color: [u8; 3],
+    revision: Option<RevisionId>,
+    clusters: Vec<Cluster>,
+}
 
 // The line breaker preserves the caret advances of hanging spaces beyond the column.
 pub(super) fn fits(text: &str, line: &LineBox, width: i64) -> bool {
@@ -95,7 +102,7 @@ impl Pager<'_> {
                 || line.metrics.descent > line.thickness - line.ascent);
         let mut clusters = std::mem::take(&mut line.clusters);
         clusters.sort_unstable_by_key(|c| c.bytes.start);
-        let mut groups: Vec<(Option<i64>, [u8; 3], Vec<Cluster>)> = Vec::new();
+        let mut groups: Vec<Group> = Vec::new();
         let mut cursor = line.bytes.start;
         let mut notdef = None;
         for cluster in clusters {
@@ -158,6 +165,7 @@ impl Pager<'_> {
                 notdef = Some(key);
             }
             let mark = piece.and_then(|p| p.mark);
+            let revision = piece.and_then(|p| p.revision).map(|(id, _)| id);
             let color = match mark {
                 Some(Mark::Insert) => [0, 67, 156],
                 Some(Mark::Delete) => [175, 24, 39],
@@ -196,14 +204,23 @@ impl Pager<'_> {
                 }
             }
             self.charge(size_of::<Cluster>() + cluster.glyphs.len() * size_of::<Glyph>())?;
-            if let Some((shift, ink, group)) = groups.last_mut()
-                && *shift == delta
-                && *ink == color
-                && group.last().is_some_and(|last| last.bytes.end == at)
+            if let Some(group) = groups.last_mut()
+                && group.delta == delta
+                && group.color == color
+                && group.revision == revision
+                && group
+                    .clusters
+                    .last()
+                    .is_some_and(|last| last.bytes.end == at)
             {
-                group.push(cluster);
+                group.clusters.push(cluster);
             } else {
-                groups.push((delta, color, vec![cluster]));
+                groups.push(Group {
+                    delta,
+                    color,
+                    revision,
+                    clusters: vec![cluster],
+                });
             }
         }
         if cursor != line.bytes.end {
@@ -212,16 +229,32 @@ impl Pager<'_> {
         if groups.is_empty() && !line.bytes.is_empty() {
             line.bytes.end = line.bytes.start;
             line.graphemes.end = line.graphemes.start;
-            groups.push((None, content.color, Vec::new()));
+            groups.push(Group {
+                delta: None,
+                color: content.color,
+                revision: None,
+                clusters: Vec::new(),
+            });
         }
         if groups.is_empty() {
             let shift = content
                 .pieces
                 .last()
                 .and_then(|p| p.source.map(|s| s as i64 - p.display.start as i64));
-            groups.push((shift, content.color, Vec::new()));
+            groups.push(Group {
+                delta: shift,
+                color: content.color,
+                revision: None,
+                clusters: Vec::new(),
+            });
         }
-        for (delta, color, mut group) in groups {
+        for Group {
+            delta,
+            color,
+            revision,
+            clusters: mut group,
+        } in groups
+        {
             let mut part = line.clone();
             let left = group.iter().map(|c| c.start).min().unwrap_or(0);
             if let (Some(first), Some(last)) = (group.first(), group.last()) {
@@ -260,6 +293,7 @@ impl Pager<'_> {
             self.charge(size_of::<PrintedLine>() + size_of_val(issues.as_slice()))?;
             self.pages[page].lines.push(PrintedLine {
                 object: content.object,
+                revision,
                 cell: None,
                 path: Vec::new(),
                 repeated: false,

@@ -246,6 +246,15 @@ fn clone_style(
 
 type TextAttributes = BTreeMap<String, String>;
 
+pub(super) const TEXT_NAMESPACES: [(&str, &str); 3] =
+    [(FO, "fo"), (STYLE, "style"), (TEXT, "text")];
+
+// ODF 1.2 §20.416 and 1.3/1.4 §20.426 define only the constant condition "none".
+pub(super) fn hidden_condition(props: Node<'_, '_>) -> bool {
+    props.attribute((TEXT, "display")).map(str::trim_ascii) == Some("condition")
+        && props.attribute((TEXT, "condition")).map(str::trim_ascii) == Some("none")
+}
+
 fn reusable_text(style: Node<'_, '_>) -> Option<TextAttributes> {
     let props = style.first_element_child()?;
     if style.attributes().len() != 2
@@ -264,6 +273,7 @@ fn reusable_text(style: Node<'_, '_>) -> Option<TextAttributes> {
             let prefix = match attr.namespace()? {
                 STYLE => "style",
                 FO => "fo",
+                TEXT => "text",
                 _ => return None,
             };
             Some((format!("{prefix}:{}", attr.name()), attr.value().to_owned()))
@@ -306,6 +316,12 @@ pub(super) fn text_attributes(format: &Format) -> Result<TextAttributes> {
     if let Some(italic) = format.italic {
         scripts("font-style", if italic { "italic" } else { "normal" });
     }
+    if let Some(hidden) = format.hidden {
+        attributes.insert(
+            "text:display".into(),
+            if hidden { "none" } else { "true" }.into(),
+        );
+    }
     if let Some([r, g, b]) = format.color_rgb {
         attributes.insert("fo:color".into(), format!("#{r:02X}{g:02X}{b:02X}"));
         attributes.insert("style:use-window-font-color".into(), "false".into());
@@ -325,6 +341,17 @@ pub(super) fn text_attributes(format: &Format) -> Result<TextAttributes> {
         attributes.insert("style:text-position".into(), position.into());
     }
     Ok(attributes)
+}
+
+pub(super) fn text_xml_attributes(attrs: &TextAttributes) -> Result<String> {
+    let mut result = String::new();
+    if attrs.contains_key("text:display") {
+        result.push_str(&format!(r#" xmlns:text="{TEXT}""#));
+    }
+    for (key, value) in attrs {
+        result.push_str(&format!(r#" {key}="{}""#, xml::escape(value)?));
+    }
+    Ok(result)
 }
 
 fn charge(budget: &mut usize, size: usize) -> Result<()> {
@@ -434,11 +461,7 @@ impl<'a, 'i> Styles<'a, 'i> {
             return Ok(name.clone());
         }
         let name = self.name();
-        let mut properties = String::new();
-        for (key, value) in &attrs {
-            let escaped = xml::escape(value)?;
-            properties.push_str(&format!(r#" {key}="{escaped}""#));
-        }
+        let properties = text_xml_attributes(&attrs)?;
         self.add(&format!(r#"<style:style xmlns:style="{STYLE}" xmlns:fo="{FO}" style:name="{name}" style:family="text"><style:text-properties{properties}/></style:style>"#))?;
         self.text.insert(attrs, name.clone());
         Ok(name)

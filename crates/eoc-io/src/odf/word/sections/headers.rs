@@ -1,6 +1,7 @@
-use eoc_model::{Field, HeaderFooter, HeaderRun, Section};
+use eoc_model::{BodyField, Field, FieldCode, HeaderFooter, HeaderRun, Section};
 use roxmltree::Node;
 
+use super::super::references::{encoding_for_version, read_number};
 use super::child;
 use crate::odf::{STYLE, TEXT, text};
 use crate::{Error, MAX_EXPANDED_BYTES, Result, xml};
@@ -10,24 +11,75 @@ fn charge(remaining: &mut usize, count: usize) -> Result<()> {
     Ok(())
 }
 
-fn field(node: Node<'_, '_>) -> Result<Option<Field>> {
-    if node.tag_name().namespace() != Some(TEXT)
-        || matches!(node.attribute((TEXT, "fixed")), Some("true" | "1"))
-    {
+fn field(node: Node<'_, '_>, remaining: usize) -> Result<Option<Field>> {
+    if node.tag_name().namespace() != Some(TEXT) {
         return Ok(None);
     }
-    Ok(Some(match node.tag_name().name() {
-        "page-number" => Field::Page,
-        "page-count" => Field::NumPages,
-        "date" => Field::Date,
+    let tag = node.tag_name().name();
+    if !matches!(
+        tag,
+        "page-number" | "page-count" | "date" | "bookmark-ref" | "reference-ref"
+    ) {
+        return Ok(None);
+    }
+    let locked = match node.attribute((TEXT, "fixed")) {
+        Some("true" | "1") => true,
+        None | Some("false" | "0") => false,
+        _ => return Err(Error::InvalidPackage),
+    };
+    let (default, command) = match tag {
+        "page-number" => {
+            if !matches!(
+                node.attribute((TEXT, "select-page")),
+                None | Some("current")
+            ) || !matches!(node.attribute((TEXT, "page-adjust")), None | Some("0"))
+            {
+                return Err(Error::Unsupported);
+            }
+            (Field::Page, "PAGE")
+        }
+        "page-count" => (Field::NumPages, "NUMPAGES"),
+        "date" => (Field::Date, "DATE"),
         "bookmark-ref" | "reference-ref" => {
+            if locked {
+                return Ok(None);
+            }
             let name = node
                 .attribute((TEXT, "ref-name"))
                 .filter(|s| !s.is_empty())
                 .ok_or(Error::InvalidPackage)?;
-            Field::Reference(name.into())
+            return Ok(Some(Field::Reference(name.into())));
         }
         _ => return Ok(None),
+    };
+    let mut instruction = command.to_owned();
+    if tag != "date" {
+        read_number(node, &mut instruction)?;
+    }
+    if !locked && instruction == command {
+        return Ok(Some(default));
+    }
+    let mut result = String::new();
+    for child in node.children() {
+        if child.is_element() {
+            return Err(Error::Unsupported);
+        }
+        if child.is_text() {
+            let value = child.text().unwrap_or_default();
+            if value.len() > remaining - result.len() {
+                return Err(Error::Limit);
+            }
+            result.push_str(value);
+        }
+    }
+    Ok(Some(Field::Stored {
+        field: BodyField {
+            instruction,
+            locked,
+            dirty: false,
+        },
+        result,
+        complex: false,
     }))
 }
 
@@ -67,10 +119,15 @@ fn content(holder: Node<'_, '_>, runs: &mut Vec<HeaderRun>, remaining: &mut usiz
             buffer.push(' ');
             space = false;
         }
-        if let Some(value) = field(item)? {
+        if let Some(value) = field(item, *remaining)? {
             flush(runs, &mut buffer, remaining)?;
             let cost = match &value {
                 Field::Reference(name) => name.len(),
+                Field::Stored { field, result, .. } => field
+                    .instruction
+                    .len()
+                    .checked_add(result.len())
+                    .ok_or(Error::Limit)?,
                 _ => 0,
             };
             charge(remaining, size_of::<HeaderRun>() + cost)?;
@@ -155,7 +212,32 @@ pub(super) fn read(
     Ok(())
 }
 
-fn write_slot(name: &str, runs: Option<&[HeaderRun]>) -> Result<String> {
+fn stored(field: &BodyField, result: &str, version: &str) -> Result<String> {
+    if field.dirty || !field.locked && field.number_format().is_none() {
+        return Err(Error::Unrepresentable);
+    }
+    let (tag, mut attrs) = match field.code() {
+        Some(FieldCode::Page) => ("page-number", r#" text:select-page="current""#.to_owned()),
+        Some(FieldCode::NumPages) if !field.locked => ("page-count", String::new()),
+        None if field.locked && field.instruction == "DATE" => ("date", String::new()),
+        _ => return Err(Error::Unrepresentable),
+    };
+    if field.locked {
+        attrs.push_str(r#" text:fixed="true""#);
+    }
+    if let Some((format, sync)) = encoding_for_version(field, version)? {
+        attrs.push_str(&format!(r#" style:num-format="{format}""#));
+        if let Some(sync) = sync {
+            attrs.push_str(&format!(r#" style:num-letter-sync="{sync}""#));
+        }
+    }
+    Ok(format!(
+        r#"<text:{tag}{attrs}>{}</text:{tag}>"#,
+        xml::escape(result)?
+    ))
+}
+
+fn write_slot(name: &str, runs: Option<&[HeaderRun]>, version: &str) -> Result<String> {
     let Some(runs) = runs else {
         return Ok(format!(r#"<style:{name} style:display="false"/>"#));
     };
@@ -171,6 +253,16 @@ fn write_slot(name: &str, runs: Option<&[HeaderRun]>) -> Result<String> {
                 result.push_str(r#"<text:page-number text:select-page="current"/>"#);
             }
             HeaderRun::Field(Field::NumPages) => result.push_str("<text:page-count/>"),
+            HeaderRun::Field(Field::Stored {
+                field,
+                result: cached,
+                complex: false,
+            }) => {
+                result.push_str(&stored(field, cached, version)?);
+            }
+            HeaderRun::Field(Field::SectionPages | Field::Stored { complex: true, .. }) => {
+                return Err(Error::Unrepresentable);
+            }
             HeaderRun::Field(Field::Date) => result.push_str("<text:date/>"),
             HeaderRun::Field(Field::Reference(name)) => result.push_str(&format!(
                 r#"<text:bookmark-ref text:ref-name="{}" text:reference-format="text"/>"#,
@@ -192,7 +284,13 @@ pub(super) enum Pages {
     Rest,
 }
 
-fn write_part(key: &str, part: &HeaderFooter, section: &Section, pages: Pages) -> Result<String> {
+fn write_part(
+    key: &str,
+    part: &HeaderFooter,
+    section: &Section,
+    pages: Pages,
+    version: &str,
+) -> Result<String> {
     if !section.different_even && part.even.is_some()
         || !section.different_first && part.first.is_some()
     {
@@ -200,7 +298,7 @@ fn write_part(key: &str, part: &HeaderFooter, section: &Section, pages: Pages) -
     }
     if pages == Pages::First {
         return match &part.first {
-            Some(runs) => write_slot(key, Some(runs)),
+            Some(runs) => write_slot(key, Some(runs), version),
             None => Ok(String::new()),
         };
     }
@@ -208,12 +306,20 @@ fn write_part(key: &str, part: &HeaderFooter, section: &Section, pages: Pages) -
     if part.odd.is_none() && !section.different_even && !first {
         return Ok(String::new());
     }
-    let mut result = write_slot(key, part.odd.as_deref())?;
+    let mut result = write_slot(key, part.odd.as_deref(), version)?;
     if section.different_even {
-        result.push_str(&write_slot(&format!("{key}-left"), part.even.as_deref())?);
+        result.push_str(&write_slot(
+            &format!("{key}-left"),
+            part.even.as_deref(),
+            version,
+        )?);
     }
     if first {
-        result.push_str(&write_slot(&format!("{key}-first"), part.first.as_deref())?);
+        result.push_str(&write_slot(
+            &format!("{key}-first"),
+            part.first.as_deref(),
+            version,
+        )?);
     }
     Ok(result)
 }
@@ -224,13 +330,14 @@ pub(super) fn xml(
     layout: &str,
     next: Option<&str>,
     pages: Pages,
+    version: &str,
 ) -> Result<String> {
     let following = next
         .map(|n| format!(r#" style:next-style-name="{n}""#))
         .unwrap_or_default();
     Ok(format!(
         r#"<style:master-page xmlns:style="{STYLE}" xmlns:text="{TEXT}" style:name="{name}" style:page-layout-name="{layout}"{following}>{}{}</style:master-page>"#,
-        write_part("header", &section.header, section, pages)?,
-        write_part("footer", &section.footer, section, pages)?,
+        write_part("header", &section.header, section, pages, version)?,
+        write_part("footer", &section.footer, section, pages, version)?,
     ))
 }

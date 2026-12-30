@@ -1,4 +1,5 @@
 use super::*;
+use fields::Form;
 
 fn allowed(node: Node<'_, '_>, w: &str, rel: Option<&str>) -> bool {
     if whitespace(node) || crate::word::simple_content(node, w) {
@@ -13,7 +14,8 @@ fn allowed(node: Node<'_, '_>, w: &str, rel: Option<&str>) -> bool {
         "bookmarkStart" => &["name", "id"],
         "bookmarkEnd" => &["id"],
         "fldSimple" => &["instr", "fldLock", "dirty"],
-        "fldChar" => &["fldCharType", "fldLock", "dirty"],
+        "fldChar" if fields::opening(node, w) => &["fldCharType", "fldLock", "dirty"],
+        "fldChar" => &["fldCharType"],
         "footnoteReference" | "endnoteReference" => &["id", "customMarkFollows"],
         "instrText" => {
             return node
@@ -144,7 +146,8 @@ struct Output<'a> {
     budget: &'a mut usize,
     declaration: String,
     rel: &'a str,
-    complex: bool,
+    forms: BTreeMap<usize, Form<'a>>,
+    default: Form<'a>,
 }
 
 impl Output<'_> {
@@ -208,9 +211,14 @@ impl Output<'_> {
                     ""
                 };
                 let dirty = if field.dirty { r#" w:dirty="1""# } else { "" };
-                if self.complex {
+                if let Form::Complex(original) =
+                    self.forms.get(&index).copied().unwrap_or(self.default)
+                {
+                    let runs = original.map(str::to_owned).unwrap_or_else(|| format!(
+                        r#"<w:r{ns}><w:instrText xml:space="preserve">{instruction}</w:instrText></w:r>"#
+                    ));
                     format!(
-                        r#"<w:r{ns}><w:fldChar w:fldCharType="begin"{locked}{dirty}/></w:r><w:r{ns}><w:instrText xml:space="preserve">{instruction}</w:instrText></w:r><w:r{ns}><w:fldChar w:fldCharType="separate"/></w:r>"#
+                        r#"<w:r{ns}><w:fldChar w:fldCharType="begin"{locked}{dirty}/></w:r>{runs}<w:r{ns}><w:fldChar w:fldCharType="separate"/></w:r>"#
                     )
                 } else {
                     format!(r#"<w:fldSimple{ns} w:instr="{instruction}"{locked}{dirty}>"#)
@@ -235,10 +243,17 @@ impl Output<'_> {
                 ))
             }
             ReferenceKind::Hyperlink(_) => self.append("</w:hyperlink>"),
-            ReferenceKind::Field(_) if self.complex => self.append(&format!(
-                r#"<w:r{}><w:fldChar w:fldCharType="end"/></w:r>"#,
-                self.declaration
-            )),
+            ReferenceKind::Field(_)
+                if matches!(
+                    self.forms.get(&index).copied().unwrap_or(self.default),
+                    Form::Complex(_)
+                ) =>
+            {
+                self.append(&format!(
+                    r#"<w:r{}><w:fldChar w:fldCharType="end"/></w:r>"#,
+                    self.declaration
+                ))
+            }
             ReferenceKind::Field(_) => self.append("</w:fldSimple>"),
             _ => Ok(()),
         }
@@ -259,6 +274,7 @@ pub(super) fn render(
     book: &Opc<'_>,
     p: Node<'_, '_>,
     text: &str,
+    old: &[TextReference],
     refs: &[TextReference],
     bindings: &Bindings<'_>,
     budget: &mut usize,
@@ -288,10 +304,16 @@ pub(super) fn render(
             format!(r#" xmlns:w="{w}""#)
         },
         rel: book.class.rel(),
-        complex: p.descendants().any(|n| n.has_tag_name((w, "fldChar")))
+        forms: fields::forms(p, w, old, refs)?,
+        default: if p.descendants().any(|n| n.has_tag_name((w, "fldChar")))
             || refs
                 .iter()
-                .any(|r| matches!(r.kind, ReferenceKind::Hyperlink(_))),
+                .any(|r| matches!(r.kind, ReferenceKind::Hyperlink(_)))
+        {
+            Form::Complex(None)
+        } else {
+            Form::Simple
+        },
     };
     if let Some(pr) = p
         .first_element_child()

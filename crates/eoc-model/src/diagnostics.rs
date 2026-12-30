@@ -639,6 +639,27 @@ impl Model {
     // The returned declarations are owned. Font substitution belongs to the consuming layout.
     pub fn layout_formats(&self, target: EditTarget) -> Result<Vec<TextFormat>, ModelError> {
         let value = target.text(self)?;
+        self.resolve_layout_formats(target, value, self.text_formats(target.object())?)
+    }
+
+    /// Resolve the current text using the supplied direct runs in place of stored overrides.
+    pub fn layout_formats_with_direct(
+        &self,
+        id: ObjectId,
+        direct: &[TextFormat],
+    ) -> Result<Vec<TextFormat>, ModelError> {
+        let target = EditTarget::Object(id);
+        let value = target.text(self)?;
+        crate::formatting::validate_formats(value, direct)?;
+        self.resolve_layout_formats(target, value, direct)
+    }
+
+    fn resolve_layout_formats(
+        &self,
+        target: EditTarget,
+        value: &str,
+        direct: &[TextFormat],
+    ) -> Result<Vec<TextFormat>, ModelError> {
         if value.is_empty() {
             return Ok(Vec::new());
         }
@@ -649,7 +670,7 @@ impl Model {
             .map(|s| self.resolve_style(s))
             .transpose()?
             .unwrap_or_else(|| self.word_settings().default_format.clone());
-        let styled = self.styled_formats(id)?;
+        let styled = self.styled_formats(id, direct)?;
         let (cell, formats) = match target {
             EditTarget::Object(_) => (None, styled.as_ref()),
             EditTarget::Cell(address) => {
@@ -693,7 +714,7 @@ impl Model {
             inherited.font_family.as_deref(),
             runs,
             formats,
-            self.text_formats(id)?,
+            direct,
         );
         let mut active: Option<(Option<&str>, Option<&Format>)> = None;
         let mut start = 0;
@@ -778,6 +799,7 @@ impl Snapshot {
                 .and_then(|s| s.font_family)
                 .or_else(|| model.word_settings().default_format.font_family.clone());
             if let Some(s) = text(&entry.object) {
+                let direct = model.text_formats(id)?;
                 let locate = |bytes, family| Location::Text {
                     object: id,
                     bytes,
@@ -789,7 +811,7 @@ impl Snapshot {
                     s,
                     (inherited.as_deref(), model.theme()),
                     model.fonts.get(&(id, None)),
-                    (&model.styled_formats(id)?, model.text_formats(id)?),
+                    (&model.styled_formats(id, direct)?, direct),
                     locate,
                 );
             } else if let Object::Table(table) = entry.object.as_ref() {

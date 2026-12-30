@@ -137,6 +137,7 @@ pub(in crate::word) fn run(pr: Node<'_, '_>, w: &str) -> Result<Format> {
         font_size_hundredths_pt: size,
         bold: bit("b")?,
         italic: bit("i")?,
+        hidden: bit("vanish")?,
         color_rgb,
         script,
         highlight_rgb,

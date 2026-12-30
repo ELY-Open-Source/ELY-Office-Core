@@ -287,17 +287,21 @@ fn content(
                 let cache = new.get(bytes.clone()).ok_or(Error::Unrepresentable)?;
                 let key = sequence_ref.take();
                 let xml = if let Some(s) = original
-                    && entry.kind == s.value.kind
+                    && let ReferenceKind::Field(before) = &s.value.kind
+                    && before.code() == field.code()
                     && (!s.node.has_tag_name((TEXT, "sequence"))
                         || key == s.node.attribute((TEXT, "ref-name")))
                 {
-                    if old.get(s.value.bytes.clone()) == Some(cache) {
-                        raw(s.node).to_owned()
-                    } else {
-                        let mut edits = Edits::default();
-                        edits.set_inner(s.node, escape(cache)?)?;
-                        edits.apply_node(s.node)?
-                    }
+                    let mut edits = Edits::default();
+                    field::patch(
+                        s.node,
+                        before,
+                        field,
+                        old.get(s.value.bytes.clone()),
+                        cache,
+                        &mut edits,
+                    )?;
+                    edits.apply_node(s.node)?
                 } else {
                     fields.render(field, cache, key)?
                 };
@@ -393,15 +397,24 @@ fn localized(
                         value,
                         &mut edits,
                     )?;
-                } else if s.value.kind != r.kind {
+                } else if let ReferenceKind::Field(before) = &s.value.kind
+                    && before.code() == field.code()
+                {
+                    field::patch(
+                        s.node,
+                        before,
+                        field,
+                        old.get(s.value.bytes.clone()),
+                        value,
+                        &mut edits,
+                    )?;
+                } else {
                     if s.node.has_tag_name((TEXT, "sequence"))
                         && s.node.has_attribute((TEXT, "ref-name"))
                     {
                         return Ok(None);
                     }
                     edits.replace(s.node.range(), fields.render(field, value, None)?);
-                } else if old.get(s.value.bytes.clone()) != Some(value) {
-                    edits.set_inner(s.node, escape(value)?)?;
                 }
             }
             continue;
@@ -469,6 +482,16 @@ pub(super) fn paragraph(
     fields: &mut field::Catalog<'_, '_>,
     budget: &mut usize,
 ) -> Result<String> {
+    let mut field_end = 0;
+    for reference in refs
+        .iter()
+        .filter(|r| matches!(r.kind, ReferenceKind::Field(_)))
+    {
+        if reference.bytes.start < field_end {
+            return Err(Error::Unrepresentable);
+        }
+        field_end = reference.bytes.end;
+    }
     let source = read::scan(p, old, budget)?;
     if let Some(xml) = localized(p, old, new, refs, &source, fields)? {
         return Ok(xml);

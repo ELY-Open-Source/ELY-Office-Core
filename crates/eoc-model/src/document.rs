@@ -94,6 +94,33 @@ impl Snapshot {
     pub fn changes(&self) -> &ChangeSet {
         &self.changes
     }
+
+    /// Lay out a private edit without giving it a version that can be saved as the original.
+    pub fn preview_edit(
+        &self,
+        apply: impl FnOnce(&mut Transaction<'_>) -> Result<(), ModelError>,
+    ) -> Result<Self, ModelError> {
+        self.model().check_complete()?;
+        let mut model = self.model().fork();
+        apply(&mut Transaction(&mut model, &mut text::Edits::new()))?;
+        let changes = ChangeSet::between(self.model(), &model);
+        if changes.is_empty() {
+            return Ok(self.clone());
+        }
+        let document = DocumentId(allocate(&NEXT_ID)?);
+        let content = Content {
+            typing: None,
+            paths: text::Paths::new(),
+            id: ContentId {
+                document,
+                generation: 0,
+            },
+            model: Arc::new(model),
+        };
+        let mut output = Document::prepare_edit(self, 0, content, changes, ChangeKind::Edit)?;
+        output.version.document = document;
+        Ok(output)
+    }
 }
 
 struct State {

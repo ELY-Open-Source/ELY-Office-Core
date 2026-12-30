@@ -55,6 +55,7 @@ fn direct(pr: Node<'_, '_>, w: &str, allow_change: bool) -> Result<Format> {
         let supported = match key {
             "b" => format.bold.is_some(),
             "i" => format.italic.is_some(),
+            "vanish" => format.hidden.is_some(),
             "bCs" => {
                 Some(crate::word::sections::on(value, true).map_err(|_| Error::Unsupported)?)
                     == format.bold

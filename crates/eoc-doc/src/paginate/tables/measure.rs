@@ -215,6 +215,7 @@ impl Pager<'_> {
                         self.model.layout_formats(EditTarget::Cell(address))?,
                     );
                 }
+                content.filter_hidden(self.options.show_hidden)?;
                 self.character_grid(&mut content, &self.section)?;
                 let mut widths = if layout.fixed {
                     [1; 3]

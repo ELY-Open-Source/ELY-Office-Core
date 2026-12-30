@@ -6,8 +6,8 @@ use std::num::NonZeroU64;
 use std::ops::RangeInclusive;
 
 use eoc_doc::{
-    FieldError, OutputPage, PaginationError, PrintOptions, ReviewView, Statistics, paginate,
-    statistics,
+    FieldError, OutputPage, PaginationError, PrintOptions, ReviewView, Statistics,
+    paginate_for_print, statistics,
 };
 use eoc_model::{ModelError, Snapshot};
 use eoc_text::Fonts;
@@ -66,12 +66,18 @@ impl<'a> DocumentOutput<'a> {
         fonts: &'a mut Fonts,
         options: &PrintOptions,
     ) -> Result<Self, OutputError> {
-        let pages = paginate(snapshot, fonts, options)
+        let (snapshot, pages) = paginate_for_print(snapshot, fonts, options)
             .inspect_err(|code| {
                 let revision = snapshot.version().revision;
                 match code {
                     PaginationError::Field(FieldError::MissingReference { section, .. }) => {
                         eprintln!("stage=paginate revision={revision} code=MissingReference section={section:?}")
+                    }
+                    PaginationError::Reference(eoc_doc::ReferenceError::MissingBookmark{field,..}) => {
+                        eprintln!("stage=paginate revision={revision} code=MissingBookmark field={field:?}")
+                    }
+                    PaginationError::Reference(eoc_doc::ReferenceError::DuplicateBookmark{first,duplicate,..}) => {
+                        eprintln!("stage=paginate revision={revision} code=DuplicateBookmark first={first:?} duplicate={duplicate:?}")
                     }
                     _ => eprintln!("stage=paginate revision={revision} code={code:?}"),
                 }
@@ -123,9 +129,9 @@ impl<'a> DocumentOutput<'a> {
         };
         Ok(Self {
             metrics,
-            snapshot: snapshot.clone(),
+            snapshot,
             fonts,
-            review: options.review,
+            review: options.review_view(),
             pages,
         })
     }

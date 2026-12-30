@@ -61,6 +61,16 @@ fn read_value(props: Node<'_, '_>) -> Local {
                 };
                 format.italic.is_some()
             }
+            (Some(TEXT), "display") => {
+                format.hidden = match value {
+                    "none" => Some(true),
+                    "true" => Some(false),
+                    "condition" if hidden_condition(props) => Some(true),
+                    _ => None,
+                };
+                format.hidden.is_some()
+            }
+            (Some(TEXT), "condition") => hidden_condition(props),
             (Some(FO), "color")
                 if props.attribute((STYLE, "use-window-font-color")) != Some("true") =>
             {
@@ -105,6 +115,7 @@ fn read_value(props: Node<'_, '_>) -> Local {
 fn inherit(target: &mut Format, other: &Format) {
     target.bold = target.bold.or(other.bold);
     target.italic = target.italic.or(other.italic);
+    target.hidden = target.hidden.or(other.hidden);
     target.color_rgb = target.color_rgb.or(other.color_rgb);
     target.highlight_rgb = target.highlight_rgb.or(other.highlight_rgb);
     target.script = target.script.or(other.script);
@@ -121,6 +132,7 @@ fn drops(old: &Format, new: &Format) -> bool {
         || (old.font_size_hundredths_pt.is_some() && new.font_size_hundredths_pt.is_none())
         || (old.bold.is_some() && new.bold.is_none())
         || (old.italic.is_some() && new.italic.is_none())
+        || (old.hidden.is_some() && new.hidden.is_none())
         || (old.color_rgb.is_some() && new.color_rgb.is_none())
         || (old.highlight_rgb.is_some() && new.highlight_rgb.is_none())
         || (old.script.is_some() && new.script.is_none())
@@ -136,6 +148,9 @@ pub(super) fn clear(style: Node<'_, '_>, old: &Format, edits: &mut Edits) -> Res
         return Err(Error::Unrepresentable);
     }
     let mut keys = text_attributes(old)?;
+    if old.hidden.is_some() && hidden_condition(props) {
+        keys.insert("text:condition".into(), String::new());
+    }
     if old.font_family.is_some() {
         for name in ["font-name", "font-name-asian", "font-name-complex"] {
             keys.insert(format!("style:{name}"), String::new());
@@ -146,6 +161,7 @@ pub(super) fn clear(style: Node<'_, '_>, old: &Format, edits: &mut Edits) -> Res
         let prefix = match attr.namespace() {
             Some(FO) => "fo",
             Some(STYLE) => "style",
+            Some(TEXT) => "text",
             _ => continue,
         };
         let key = attr.name();
@@ -174,7 +190,7 @@ pub(super) fn clear(style: Node<'_, '_>, old: &Format, edits: &mut Edits) -> Res
         edits.replace(props.range(), String::new());
         return Ok(());
     }
-    for (ns, prefix) in [(FO, "fo"), (STYLE, "style")] {
+    for (ns, prefix) in TEXT_NAMESPACES {
         let changes: Vec<_> = keys
             .keys()
             .filter_map(|key| {

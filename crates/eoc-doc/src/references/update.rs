@@ -6,8 +6,11 @@ use eoc_model::{
 
 use super::{
     FieldId, FieldPages, Heading, ReferenceError, ReferenceIndex, ReferenceTarget,
-    edit::{self, Replacements},
-    field, reference_index,
+    contents::{Rows, page_value},
+    edit::{self, Contents, Replacement, Replacements},
+    field,
+    pages::Layout,
+    reference_index,
 };
 use crate::{ListLabel, list_labels};
 
@@ -20,7 +23,11 @@ pub enum FieldUpdate {
     PageNumbers,
 }
 
-fn headings(index: &ReferenceIndex, first: u8, last: u8) -> impl Iterator<Item = &Heading> {
+pub(super) fn headings(
+    index: &ReferenceIndex,
+    first: u8,
+    last: u8,
+) -> impl Iterator<Item = &Heading> {
     let levels = u32::from(first)..=u32::from(last);
     index
         .outline
@@ -31,7 +38,7 @@ fn headings(index: &ReferenceIndex, first: u8, last: u8) -> impl Iterator<Item =
 fn page_numbers(
     model: &Model,
     index: &ReferenceIndex,
-    pages: &FieldPages<'_>,
+    pages: &Layout<'_>,
     selected: &BTreeSet<FieldId>,
 ) -> Result<Replacements, ReferenceError> {
     let mut remaining = MAX_RESULTS;
@@ -50,20 +57,31 @@ fn page_numbers(
         let mut at = source.bytes.start;
         let rows = text[source.bytes.clone()].split_terminator('\n');
         let mut entries = headings(index, first, last);
-        let changes = pending.entry(id).or_default();
-        for row in rows {
+        let nested = Rows::collect(model, index, id)?;
+        pending.entry(id).or_default();
+        for (line_no, row) in rows.enumerate() {
             let heading = entries.next().ok_or(ReferenceError::InvalidContents(id))?;
             let line = row.strip_suffix('\r').unwrap_or(row);
             let (_, old) = line
                 .rsplit_once('\t')
                 .ok_or(ReferenceError::InvalidContents(id))?;
-            let value = index.page_label(pages, id, heading.target.paragraph)?;
+            let link = nested.link(line_no);
+            let value = page_value(model, index, pages, id, &heading.target, link)?;
+            if let Some(child) = link
+                && !field(model, child)?.1.locked
+            {
+                pending.entry(child).or_default();
+            }
             if value != old {
                 let end = at + line.len();
                 remaining = remaining
                     .checked_sub(value.len())
                     .ok_or(ModelError::ResourceLimit)?;
-                changes.push((end - old.len()..end, value));
+                pending
+                    .entry(id)
+                    .or_default()
+                    .edits
+                    .push((end - old.len()..end, value));
             }
             at += row.len() + 1;
         }
@@ -100,11 +118,12 @@ fn append(
 struct Evaluation<'a> {
     model: &'a Model,
     index: &'a ReferenceIndex,
-    pages: &'a FieldPages<'a>,
+    pages: &'a Layout<'a>,
     selected: &'a BTreeSet<FieldId>,
     labels: BTreeMap<ObjectId, ListLabel>,
     active: BTreeSet<FieldId>,
     results: BTreeMap<FieldId, String>,
+    contents_edits: BTreeMap<FieldId, Contents>,
     remaining: usize,
 }
 
@@ -117,6 +136,14 @@ impl Evaluation<'_> {
     ) -> Result<(), ReferenceError> {
         let paragraph = target.paragraph;
         let text = EditTarget::Object(paragraph).text(self.model)?;
+        let projected = self.pages.visible.get(&paragraph);
+        let fragment = |bytes: std::ops::Range<usize>| -> std::borrow::Cow<'_, str> {
+            if let Some(view) = projected {
+                std::borrow::Cow::Owned(view.bookmark(&bytes))
+            } else {
+                std::borrow::Cow::Borrowed(&text[bytes])
+            }
+        };
         let mut cursor = target.bytes.start;
         let first = FieldId {
             paragraph,
@@ -133,7 +160,7 @@ impl Evaluation<'_> {
             if bytes.start > target.bytes.end {
                 break;
             }
-            if bytes.start < target.bytes.start
+            if bytes.start < cursor
                 || bytes.end > target.bytes.end
                 || (bytes.is_empty()
                     && bytes.start == target.bytes.end
@@ -144,17 +171,19 @@ impl Evaluation<'_> {
             }
             append(
                 out,
-                &text[cursor..bytes.start],
+                &fragment(cursor..bytes.start),
                 &mut self.remaining,
                 heading,
             )?;
-            self.calculate(id)?;
-            append(out, &self.results[&id], &mut self.remaining, heading)?;
+            if bytes.is_empty() || projected.is_none() || !fragment(bytes.clone()).is_empty() {
+                self.calculate(id)?;
+                append(out, &self.results[&id], &mut self.remaining, heading)?;
+            }
             cursor = bytes.end;
         }
         append(
             out,
-            &text[cursor..target.bytes.end],
+            &fragment(cursor..target.bytes.end),
             &mut self.remaining,
             heading,
         )?;
@@ -170,10 +199,20 @@ impl Evaluation<'_> {
         pages: bool,
     ) -> Result<(), ReferenceError> {
         let index = self.index;
-        for (line, heading) in headings(index, first, last).enumerate() {
+        let headings: Vec<_> = headings(index, first, last).collect();
+        let mut contents = Contents::default();
+        let rows = Rows::collect(self.model, index, id)?.for_rebuild(
+            self.model,
+            index,
+            id,
+            &headings,
+            &mut contents,
+        )?;
+        for (line, heading) in headings.into_iter().enumerate() {
             if line != 0 {
                 append(out, "\n", &mut self.remaining, false)?;
             }
+            let start = out.len();
             let paragraph = heading.target.paragraph;
             if let Some(label) = self.labels.get(&paragraph) {
                 let suffix = match label.suffix {
@@ -186,10 +225,22 @@ impl Evaluation<'_> {
             }
             self.source(out, &heading.target, true)?;
             if pages {
-                let value = index.page_label(self.pages, id, paragraph)?;
+                let value = page_value(
+                    self.model,
+                    index,
+                    self.pages,
+                    id,
+                    &heading.target,
+                    rows.link(line),
+                )?;
                 append(out, "\t", &mut self.remaining, false)?;
+                let at = out.len();
                 append(out, &value, &mut self.remaining, false)?;
+                rows.remap(line, start..out.len(), at..out.len(), &mut contents);
             }
+        }
+        if !contents.removed.is_empty() {
+            self.contents_edits.insert(id, contents);
         }
         Ok(())
     }
@@ -202,11 +253,17 @@ impl Evaluation<'_> {
             append(out, key, &mut self.remaining, false)?;
             let mut unique = BTreeMap::new();
             for target in targets {
-                let page = self.pages.physical(id, target.paragraph)?;
-                unique.entry(page).or_insert(target.paragraph);
+                let page = self.pages.at(id, target.paragraph, target.bytes.start)?;
+                unique.entry(page).or_insert(target);
             }
-            for (i, &paragraph) in unique.values().enumerate() {
-                let value = self.index.page_label(self.pages, id, paragraph)?;
+            for (i, target) in unique.values().enumerate() {
+                let value = self.index.page_label(
+                    self.pages,
+                    id,
+                    target.paragraph,
+                    target.bytes.start,
+                    None,
+                )?;
                 append(
                     out,
                     if i == 0 { "\t" } else { ", " },
@@ -230,17 +287,20 @@ impl Evaluation<'_> {
             return Err(ModelError::ResourceLimit.into());
         }
         let index = self.index;
-        let (_, body) = field(self.model, id)?;
+        let (entry, body) = field(self.model, id)?;
+        let format = body.number_format();
         let code = body.code().ok_or(ReferenceError::InvalidField(id))?;
         let mut out = String::new();
         match code {
             FieldCode::Merge(_) => return Err(ReferenceError::InvalidField(id)),
             FieldCode::Page => {
-                let value = index.page_label(self.pages, id, id.paragraph)?;
+                let value =
+                    index.page_label(self.pages, id, id.paragraph, entry.bytes.start, format)?;
                 append(&mut out, &value, &mut self.remaining, false)?;
             }
             FieldCode::NumPages | FieldCode::SectionPages => {
-                let value = index.page_count(self.pages, id, code == FieldCode::SectionPages)?;
+                let value =
+                    index.page_count(self.pages, id, code == FieldCode::SectionPages, format)?;
                 append(&mut out, &value, &mut self.remaining, false)?;
             }
             FieldCode::Reference(name) | FieldCode::PageReference(name) => {
@@ -253,7 +313,13 @@ impl Evaluation<'_> {
                             name: name.into(),
                         })?;
                 if matches!(code, FieldCode::PageReference(_)) {
-                    let value = index.page_label(self.pages, id, target.paragraph)?;
+                    let value = index.page_label(
+                        self.pages,
+                        id,
+                        target.paragraph,
+                        target.bytes.start,
+                        format,
+                    )?;
                     append(&mut out, &value, &mut self.remaining, false)?;
                 } else {
                     self.source(&mut out, target, false)?;
@@ -261,7 +327,8 @@ impl Evaluation<'_> {
             }
             FieldCode::Sequence { .. } => {
                 let value = index.sequences[&id].ok_or(ReferenceError::InvalidSequence(id))?;
-                append(&mut out, &value.to_string(), &mut self.remaining, false)?;
+                let label = crate::lists::number(format.unwrap_or_default(), value)?;
+                append(&mut out, &label, &mut self.remaining, false)?;
             }
             FieldCode::TableOfContents { first, last, pages } => {
                 self.contents(&mut out, id, first, last, pages)?
@@ -284,18 +351,53 @@ pub fn update_fields(
 ) -> Result<Snapshot, ReferenceError> {
     let model = snapshot.model();
     let index = reference_index(model)?;
+    let pending = evaluate(model, &index, selected, &Layout::supplied(*pages), mode)?;
+    edit::apply(document, snapshot, pending)
+}
+
+pub(super) fn evaluate(
+    model: &Model,
+    index: &ReferenceIndex,
+    selected: &[FieldId],
+    pages: &Layout<'_>,
+    mode: FieldUpdate,
+) -> Result<Replacements, ReferenceError> {
     let mut chosen = BTreeSet::new();
     let mut needs_labels = false;
     for &id in selected {
         let (_, body) = field(model, id)?;
-        if !body.locked {
+        if !index.locked(model, id)? {
             needs_labels |= matches!(body.code(), Some(FieldCode::TableOfContents { .. }));
             chosen.insert(id);
         }
     }
     if mode == FieldUpdate::PageNumbers {
-        let pending = page_numbers(model, &index, pages, &chosen)?;
-        return edit::apply(document, snapshot, pending);
+        return page_numbers(model, index, pages, &chosen);
+    }
+    for &child in index.parents.keys() {
+        if !field(model, child)?.1.locked {
+            continue;
+        }
+        let mut next = child;
+        while let Some(parent) = index.parents.get(&next) {
+            if !matches!(
+                field(model, *parent)?.1.code(),
+                Some(FieldCode::TableOfContents { pages: true, .. })
+            ) {
+                chosen.remove(parent);
+            }
+            next = *parent;
+        }
+    }
+    for (child, parent) in &index.parents {
+        if chosen.contains(parent)
+            && matches!(
+                field(model, *parent)?.1.code(),
+                Some(FieldCode::TableOfContents { .. })
+            )
+        {
+            chosen.remove(child);
+        }
     }
     let labels = if needs_labels {
         list_labels(model)?
@@ -307,12 +409,13 @@ pub fn update_fields(
     };
     let mut evaluation = Evaluation {
         model,
-        index: &index,
+        index,
         pages,
         selected: &chosen,
         labels,
         active: BTreeSet::new(),
         results: BTreeMap::new(),
+        contents_edits: BTreeMap::new(),
         remaining: MAX_RESULTS,
     };
     for &id in &chosen {
@@ -321,9 +424,15 @@ pub fn update_fields(
     let mut pending = Replacements::new();
     for (id, value) in evaluation.results {
         let (reference, _) = field(model, id)?;
-        pending.insert(id, vec![(reference.bytes.clone(), value)]);
+        pending.insert(
+            id,
+            Replacement {
+                edits: vec![(reference.bytes.clone(), value)],
+                contents: evaluation.contents_edits.remove(&id),
+            },
+        );
     }
-    edit::apply(document, snapshot, pending)
+    Ok(pending)
 }
 
 /// Return each required column once, in document order.
@@ -331,10 +440,11 @@ pub fn merge_fields(model: &Model) -> Result<Vec<&str>, ReferenceError> {
     model.check_complete()?;
     let mut names = Vec::new();
     let mut seen = BTreeSet::new();
-    for id in reference_index(model)?.fields {
+    let index = reference_index(model)?;
+    for &id in &index.fields {
         let (_, body) = field(model, id)?;
         if let Some(FieldCode::Merge(name)) = body.code() {
-            if body.locked {
+            if index.locked(model, id)? {
                 return Err(ReferenceError::LockedField(id));
             }
             if seen.insert(name) {
@@ -356,12 +466,13 @@ pub fn fill_merge_fields(
     let mut pending = Replacements::new();
     let mut used = BTreeSet::new();
     let mut remaining = MAX_RESULTS;
-    for id in reference_index(model)?.fields {
+    let index = reference_index(model)?;
+    for &id in &index.fields {
         let (entry, body) = field(model, id)?;
         let Some(FieldCode::Merge(name)) = body.code() else {
             continue;
         };
-        if body.locked {
+        if index.locked(model, id)? {
             return Err(ReferenceError::LockedField(id));
         }
         let value = *values
@@ -371,7 +482,13 @@ pub fn fill_merge_fields(
         remaining = remaining
             .checked_sub(value.len())
             .ok_or(ModelError::ResourceLimit)?;
-        pending.insert(id, vec![(entry.bytes.clone(), value.to_owned())]);
+        pending.insert(
+            id,
+            Replacement {
+                edits: vec![(entry.bytes.clone(), value.to_owned())],
+                contents: None,
+            },
+        );
     }
     if pending.is_empty() || used.len() != values.len() {
         return Err(ReferenceError::InvalidMergeMapping);

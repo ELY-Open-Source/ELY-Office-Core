@@ -185,8 +185,15 @@ impl Default for Page {
 pub enum Field {
     Page,
     NumPages,
+    SectionPages,
     Date,
     Reference(String),
+    /// Preserve the source instruction and result independently of the calculated page text.
+    Stored {
+        field: crate::BodyField,
+        result: String,
+        complex: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -348,10 +355,25 @@ impl Section {
                 .flatten()
                 .flatten()
             {
-                if let HeaderRun::Field(Field::Reference(name)) = run
-                    && name.trim().is_empty()
-                {
-                    return Err(ModelError::InvalidLocation);
+                match run {
+                    HeaderRun::Field(Field::Reference(name)) if name.trim().is_empty() => {
+                        return Err(ModelError::InvalidLocation);
+                    }
+                    HeaderRun::Field(Field::Stored { field, .. })
+                        if !field.instruction.trim().eq_ignore_ascii_case("DATE")
+                            && !matches!(
+                                field.code(),
+                                Some(
+                                    crate::FieldCode::Page
+                                        | crate::FieldCode::NumPages
+                                        | crate::FieldCode::SectionPages
+                                        | crate::FieldCode::Reference(_)
+                                )
+                            ) =>
+                    {
+                        return Err(ModelError::InvalidLocation);
+                    }
+                    _ => {}
                 }
             }
         }

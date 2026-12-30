@@ -132,7 +132,12 @@ fn editable_kinds(
             {
                 return false;
             }
-        } else if left.kind != right.kind {
+        } else if left.kind != right.kind
+            && !matches!(
+                (&left.kind, &right.kind),
+                (ReferenceKind::Field(_), ReferenceKind::Field(_))
+            )
+        {
             return false;
         }
     }
@@ -178,36 +183,35 @@ fn local(
             continue;
         }
         let (range, inserted) = eoc_model::text_change(current, next);
-        let at = start + range.start;
-        let index = parsed.segments.partition_point(|s| s.bytes.end <= at);
-        let segment = parsed
-            .segments
-            .get(index)
-            .filter(|s| s.bytes.start >= start && s.bytes.end <= a)
-            .or_else(|| index.checked_sub(1).and_then(|i| parsed.segments.get(i)));
-        let Some(s) = segment else { return Ok(false) };
-        if s.bytes.start > at
-            || s.bytes.start < start
-            || s.bytes.end < start + range.end
-            || s.bytes.end > a
-            || !s.node.has_tag_name((w, "t"))
-            || s.node.ancestors().take_while(|n| *n != p).any(|n| {
-                n.tag_name().namespace() != Some(w)
-                    || !matches!(n.tag_name().name(), "t" | "r" | "fldSimple" | "hyperlink")
-            })
+        let index = parsed.segments.partition_point(|s| s.bytes.end <= start);
+        let count = changes.len();
+        for s in parsed.segments[index..]
+            .iter()
+            .take_while(|s| s.bytes.start < a)
         {
+            if s.bytes.start < start || s.bytes.end > a {
+                return Ok(false);
+            }
+            let span = s.bytes.start - start..s.bytes.end - start;
+            let Some(value) = fields::splice(current, span, &range, inserted) else {
+                continue;
+            };
+            if s.node.ancestors().skip(1).take_while(|n| *n != p).any(|n| {
+                n.tag_name().namespace() != Some(w)
+                    || !matches!(n.tag_name().name(), "r" | "fldSimple" | "hyperlink")
+            }) {
+                return Ok(false);
+            }
+            changes.push((s, value));
+        }
+        if changes.len() == count {
             return Ok(false);
         }
-        let mut value = parsed.text[s.bytes.clone()].to_owned();
-        value.replace_range(
-            at - s.bytes.start..start + range.end - s.bytes.start,
-            inserted,
-        );
-        changes.push((s.node, value));
     }
-    for (node, value) in changes {
-        crate::word::set_text(node, w, &value, edits)?;
+    for (s, value) in changes {
+        crate::word::runs::replace(s.node, w, &parsed.text[s.bytes.clone()], &value, edits)?;
     }
+    fields::patch(p, w, old, new, edits)?;
     Ok(true)
 }
 
@@ -247,7 +251,10 @@ fn verify(
         {
             return Err(Error::Unrepresentable);
         }
-        if previous(before, id)?.iter().any(merge::field) {
+        if previous(before, id)?
+            .iter()
+            .any(|r| matches!(r.kind, ReferenceKind::Field(_)))
+        {
             merge::verify(&actual.segments, book.class.word(), model, id)?;
         }
     }
@@ -320,7 +327,7 @@ pub(in crate::word) fn write(
         {
             continue;
         }
-        let content = emit::render(book, p, text, new, &bindings, &mut budget)?;
+        let content = emit::render(book, p, text, &current, new, &bindings, &mut budget)?;
         edits.set_inner(p, content)?;
     }
     let result = edits.apply(source)?;

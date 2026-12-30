@@ -1,17 +1,14 @@
 use std::collections::BTreeMap;
 
-use eoc_model::{
-    Alignment, CommentTarget, Drawing, EditTarget, Object, ObjectId, ParagraphFlow, Shape,
-};
+use eoc_model::{Alignment, Drawing, EditTarget, Object, ObjectId, ParagraphFlow, Shape};
 
 use super::{Pager, PaginationError, Result, emu, runs::Content};
 use crate::{ListLabel, list_labels};
 
-struct Body<'a> {
+struct Body {
     inline: BTreeMap<ObjectId, Vec<(usize, ObjectId)>>,
     anchors: BTreeMap<ObjectId, Vec<(usize, ObjectId)>>,
     labels: BTreeMap<ObjectId, ListLabel>,
-    comments: BTreeMap<ObjectId, Vec<(&'a str, &'a str)>>,
 }
 
 impl Pager<'_> {
@@ -30,6 +27,10 @@ impl Pager<'_> {
             &self.options.default_style,
             self.model.layout_formats(EditTarget::Object(id))?,
         );
+        let visible = content.filter_hidden(self.options.show_hidden)?;
+        if content.text.is_empty() && !text.is_empty() {
+            return Ok(());
+        }
         let (lines, required) = self.fixed_lines(&content, width, Alignment::Start, None)?;
         let oversized = required > height
             || lines
@@ -51,15 +52,25 @@ impl Pager<'_> {
             let h = line.line.thickness;
             if h > bottom - y || !super::output::fits(&content.text, &line.line, width) {
                 let start = line.line.bytes.start;
-                if start < text.len() {
+                let mut overflow = |bytes| {
                     self.charge(size_of::<super::BodyOverflow>())?;
                     self.page().overflow.push(super::BodyOverflow {
                         object: id,
                         cell: None,
                         path: Vec::new(),
-                        bytes: start..text.len(),
+                        bytes,
                         cause: super::OverflowCause::TextBox,
                     });
+                    Ok::<_, PaginationError>(())
+                };
+                if visible.is_empty() && start < text.len() {
+                    overflow(start..text.len())?;
+                }
+                for range in &visible {
+                    let offset = start.saturating_sub(range.start);
+                    if offset < range.original.len() {
+                        overflow(range.original.start + offset..range.original.end)?;
+                    }
                 }
                 break;
             }
@@ -76,7 +87,7 @@ impl Pager<'_> {
         self.fixed_end(fixed)
     }
 
-    fn object(&mut self, id: ObjectId, context: &Body<'_>) -> Result<()> {
+    fn object(&mut self, id: ObjectId, context: &Body) -> Result<()> {
         let model = self.model;
         match model.object(id)? {
             Object::Paragraph(_) => {
@@ -85,8 +96,7 @@ impl Pager<'_> {
                 let mut content = Content::paragraph(
                     model,
                     id,
-                    &self.options.default_style,
-                    self.options.review,
+                    self.options,
                     label,
                     flow.numbering
                         .as_ref()
@@ -122,21 +132,6 @@ impl Pager<'_> {
             Object::Equation(value) => self.equation(id, value)?,
             Object::Chart(_) => return Err(PaginationError::Unsupported(id)),
         }
-        if let Some(thread) = context.comments.get(&id) {
-            let first_line = self.first_line;
-            for (author, text) in thread {
-                let mut note = Content::plain(id, &format!("{author}\t{text}"));
-                note.color = [66, 77, 102];
-                self.block(
-                    &mut note,
-                    &ParagraphFlow::default(),
-                    Alignment::Start,
-                    None,
-                    &[],
-                )?;
-            }
-            self.first_line = first_line;
-        }
         Ok(())
     }
 
@@ -161,7 +156,7 @@ impl Pager<'_> {
         Ok(end)
     }
 
-    fn group(&mut self, ids: &[ObjectId], context: &Body<'_>) -> Result<()> {
+    fn group(&mut self, ids: &[ObjectId], context: &Body) -> Result<()> {
         let origin = (self.pages.len(), self.column);
         let saved = (ids.len() > 1 && self.y > self.region.top).then(|| self.save_position());
         let balancing = ids.len() > 1 && self.column_bottom() < emu(self.layout.body_y.end);
@@ -188,7 +183,7 @@ impl Pager<'_> {
         Ok(())
     }
 
-    fn fill_section(&mut self, ids: &[ObjectId], context: &Body<'_>, last: bool) -> Result<()> {
+    fn fill_section(&mut self, ids: &[ObjectId], context: &Body, last: bool) -> Result<()> {
         let balance =
             self.layout.columns.len() > 1 && !self.model.word_settings().enabled("noColumnBalance");
         let mut resume = balance.then(|| (self.save_position(), ids));
@@ -243,7 +238,7 @@ impl Pager<'_> {
         Ok(())
     }
 
-    fn refill(&mut self, mut ids: &[ObjectId], context: &Body<'_>, last: bool) -> Result<()> {
+    fn refill(&mut self, mut ids: &[ObjectId], context: &Body, last: bool) -> Result<()> {
         while !ids.is_empty() {
             let end = self.group_end(ids)?;
             self.group(&ids[..end], context)?;
@@ -254,21 +249,6 @@ impl Pager<'_> {
 
     pub(super) fn body(&mut self) -> Result<()> {
         let model = self.model;
-        let mut comments: BTreeMap<_, Vec<_>> = BTreeMap::new();
-        if self.options.comments {
-            for (id, comment) in model.comments() {
-                let object = match comment.target {
-                    CommentTarget::Text { paragraph, .. } => paragraph,
-                    CommentTarget::Cell(cell) => cell.table,
-                    CommentTarget::Slide { .. } => return Err(PaginationError::InvalidGeometry),
-                };
-                let list = comments.entry(object).or_default();
-                list.push((comment.author.as_str(), comment.text.as_str()));
-                for reply in &model.comment_thread(id)?.replies {
-                    list.push((reply.author.as_str(), reply.text.as_str()));
-                }
-            }
-        }
         let mut anchors = BTreeMap::<_, Vec<_>>::new();
         let mut inline = BTreeMap::<_, Vec<_>>::new();
         let mut ids = Vec::new();
@@ -307,7 +287,6 @@ impl Pager<'_> {
                 .into_iter()
                 .map(|label| (label.paragraph, label))
                 .collect(),
-            comments,
         };
         let mut start = 0;
         for (index, &id) in ids.iter().enumerate() {
@@ -316,7 +295,9 @@ impl Pager<'_> {
                 && let Some(section) = model.paragraph_properties(id)?.section.as_deref()
             {
                 self.fill_section(&ids[start..index], &context, false)?;
-                self.section(id, section)?;
+                let mut section = section.clone();
+                super::review::reserve(&mut section, self.comments, self.options.review_view())?;
+                self.section(id, &section)?;
                 start = index;
             }
         }

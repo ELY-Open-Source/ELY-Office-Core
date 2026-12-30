@@ -3,12 +3,24 @@ use std::ops::Range;
 
 use eoc_model::{
     Document, EditTarget, FieldCode, Model, ModelError, ObjectId, ReferenceKind, Snapshot,
-    TextReference,
+    TextReference, Transaction,
 };
 
 use super::{FieldId, ReferenceError};
 
-pub(super) type Replacements = BTreeMap<FieldId, Vec<(Range<usize>, String)>>;
+pub(super) type Replacements = BTreeMap<FieldId, Replacement>;
+
+#[derive(Default)]
+pub(super) struct Replacement {
+    pub edits: Vec<(Range<usize>, String)>,
+    pub contents: Option<Contents>,
+}
+
+#[derive(Default)]
+pub(super) struct Contents {
+    pub removed: BTreeSet<usize>,
+    pub added: Vec<TextReference>,
+}
 
 struct Change {
     field: FieldId,
@@ -16,9 +28,11 @@ struct Change {
     end: usize,
 }
 
-struct ParagraphEdit {
-    paragraph: ObjectId,
-    text: Vec<(Range<usize>, String)>,
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct ParagraphEdit {
+    pub paragraph: ObjectId,
+    pub text: Vec<(Range<usize>, String)>,
+    pub relocated: BTreeMap<usize, usize>,
     references: Vec<TextReference>,
 }
 
@@ -56,8 +70,10 @@ fn prepare(
     let before = EditTarget::Object(paragraph).text(model)?;
     let mut references = model.paragraph_properties(paragraph)?.references.clone();
     let mut text: Vec<(Range<usize>, String)> = Vec::new();
-    let mut changes = Vec::new();
+    let mut changes: Vec<Change> = Vec::new();
     let mut binding = false;
+    let mut removed_refs = BTreeSet::new();
+    let mut added_refs = Vec::new();
     let mut removed = 0;
     let mut inserted = 0usize;
     for (index, reference) in references.iter_mut().enumerate() {
@@ -65,15 +81,33 @@ fn prepare(
             continue;
         };
         let field = FieldId { paragraph, index };
-        let start = reference.bytes.start - removed + inserted;
-        if let Some(edits) = pending.remove(&field) {
+        if let Some(replacement) = pending.remove(&field) {
+            if let Some(contents) = replacement.contents {
+                let at = boundary(&changes, reference.bytes.start, index, true)?;
+                removed_refs.extend(contents.removed);
+                for mut item in contents.added {
+                    item.bytes = at + item.bytes.start..at + item.bytes.end;
+                    added_refs.push(item);
+                }
+            }
             if matches!(body.code(), Some(FieldCode::Merge(_))) {
                 binding = true;
             }
             body.dirty = false;
-            for (old, value) in edits {
+            for (old, value) in replacement.edits {
                 if before[old.clone()] == value {
                     continue;
+                }
+                if let Some(previous) = changes.last()
+                    && previous.old.end > old.start
+                {
+                    if previous.old == old && text.last().is_some_and(|(_, v)| v == &value) {
+                        continue;
+                    }
+                    return Err(ReferenceError::Overlap {
+                        field: previous.field,
+                        reference: index,
+                    });
                 }
                 removed += old.len();
                 inserted = inserted
@@ -101,15 +135,15 @@ fn prepare(
                 }
             }
         }
-        reference.bytes = start..reference.bytes.end - removed + inserted;
     }
     for (index, reference) in references.iter_mut().enumerate() {
-        if matches!(reference.kind, ReferenceKind::Field(_)) {
+        if removed_refs.contains(&index) {
             continue;
         }
         let old = &reference.bytes;
         let start = boundary(&changes, old.start, index, true)?;
-        let end = boundary(&changes, old.end, index, old.is_empty())?;
+        let own = usize::from(matches!(reference.kind, ReferenceKind::Field(_)));
+        let end = boundary(&changes, old.end, index + own, old.is_empty())?;
         if start == end && matches!(reference.kind, ReferenceKind::Hyperlink(_)) {
             let change = changes
                 .iter()
@@ -122,25 +156,44 @@ fn prepare(
         }
         reference.bytes = start..end;
     }
-    if binding {
-        references.retain(|r| {
-            !matches!(&r.kind, ReferenceKind::Field(field)
-            if matches!(field.code(), Some(FieldCode::Merge(_))))
-        });
-    }
-    references.sort_by_key(|reference| reference.bytes.start);
+    let mut ordered: Vec<_> = references
+        .into_iter()
+        .enumerate()
+        .filter(|(i, r)| {
+            !removed_refs.contains(i)
+                && !(binding
+                    && matches!(&r.kind,
+            ReferenceKind::Field(field) if matches!(field.code(),Some(FieldCode::Merge(_)))))
+        })
+        .map(|(id, reference)| (Some(id), reference))
+        .chain(added_refs.into_iter().map(|entry| (None, entry)))
+        .collect();
+    ordered.sort_by_key(|(_, reference)| reference.bytes.start);
+    let mut relocated = BTreeMap::new();
+    let references = ordered
+        .into_iter()
+        .enumerate()
+        .map(|(to, (from, reference))| {
+            if let Some(from) = from
+                && matches!(reference.kind, ReferenceKind::Field(_))
+            {
+                relocated.insert(from, to);
+            }
+            reference
+        })
+        .collect();
     Ok(ParagraphEdit {
         paragraph,
         text,
+        relocated,
         references,
     })
 }
 
-pub(super) fn apply(
-    document: &Document,
+pub(super) fn plan(
     snapshot: &Snapshot,
     mut pending: Replacements,
-) -> Result<Snapshot, ReferenceError> {
+) -> Result<Vec<ParagraphEdit>, ReferenceError> {
     let paragraphs: BTreeSet<_> = pending.keys().map(|id| id.paragraph).collect();
     let mut prepared = Vec::new();
     for id in paragraphs {
@@ -154,24 +207,38 @@ pub(super) fn apply(
     if let Some((&id, _)) = pending.first_key_value() {
         return Err(ReferenceError::InvalidField(id));
     }
+    Ok(prepared)
+}
+
+pub(super) fn write(
+    tx: &mut Transaction<'_>,
+    prepared: &[ParagraphEdit],
+) -> Result<(), ModelError> {
+    for edit in prepared {
+        let id = edit.paragraph;
+        if !edit.text.is_empty() {
+            let ranges: Vec<_> = edit
+                .text
+                .iter()
+                .map(|(r, v)| (r.clone(), v.as_str()))
+                .collect();
+            tx.replace_utf8(EditTarget::Object(id), &ranges)?;
+        }
+        let mut properties = tx.model().paragraph_properties(id)?.clone();
+        properties.references.clone_from(&edit.references);
+        tx.set_paragraph_properties(id, properties)?;
+    }
+    Ok(())
+}
+
+pub(super) fn apply(
+    document: &Document,
+    snapshot: &Snapshot,
+    pending: Replacements,
+) -> Result<Snapshot, ReferenceError> {
+    let prepared = plan(snapshot, pending)?;
     if prepared.is_empty() {
         return Ok(document.checked_snapshot(snapshot.version())?);
     }
-    Ok(document.edit(snapshot.version(), |tx| {
-        for edit in prepared {
-            let id = edit.paragraph;
-            if !edit.text.is_empty() {
-                let ranges: Vec<_> = edit
-                    .text
-                    .iter()
-                    .map(|(r, v)| (r.clone(), v.as_str()))
-                    .collect();
-                tx.replace_utf8(EditTarget::Object(id), &ranges)?;
-            }
-            let mut properties = tx.model().paragraph_properties(id)?.clone();
-            properties.references = edit.references;
-            tx.set_paragraph_properties(id, properties)?;
-        }
-        Ok(())
-    })?)
+    Ok(document.edit(snapshot.version(), |tx| write(tx, &prepared))?)
 }

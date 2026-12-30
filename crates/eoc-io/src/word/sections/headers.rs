@@ -1,6 +1,9 @@
-use std::collections::BTreeMap;
+#[cfg(test)]
+mod tests;
 
-use eoc_model::{Field, HeaderFooter, HeaderRun, Section};
+use std::collections::{BTreeMap, VecDeque};
+
+use eoc_model::{BodyField, Field, FieldCode, HeaderFooter, HeaderRun, Section};
 use roxmltree::{Document, Node};
 
 use crate::opc::{self, Opc};
@@ -100,33 +103,60 @@ impl Slot {
         Ok(found)
     }
 
-    pub(super) fn xml(self, w: &str, runs: &[HeaderRun]) -> Result<String> {
+    fn xml(self, w: &str, runs: &[HeaderRun], original: Option<&Parsed>) -> Result<String> {
+        let mut saved = BTreeMap::<String, VecDeque<Option<&Source>>>::new();
+        if let Some(part) = original
+            && !part.sources.is_empty()
+        {
+            let mut sources = part.sources.iter().peekable();
+            for (index, previous) in part.runs.iter().enumerate() {
+                let HeaderRun::Field(previous) = previous else {
+                    continue;
+                };
+                if matches!(previous, Field::Stored { .. }) {
+                    continue;
+                }
+                // Even an empty generated occurrence occupies its position among equal fields.
+                saved
+                    .entry(instruction(previous)?)
+                    .or_default()
+                    .push_back(sources.next_if(|source| source.index == index));
+            }
+        }
         let root = self.root();
         let mut result = format!(r#"<w:{root} xmlns:w="{w}"><w:p>"#);
         for run in runs {
             match run {
-                HeaderRun::Text(text) => {
-                    result.push_str("<w:r>");
-                    if text.is_empty() {
-                        result.push_str("<w:t/>");
-                    } else {
-                        result.push_str(&super::super::content("w:", text)?);
-                    }
-                    result.push_str("</w:r>");
+                HeaderRun::Text(text) => write_run(&mut result, text)?,
+                HeaderRun::Field(Field::Stored {
+                    field,
+                    result: cached,
+                    complex,
+                }) => {
+                    write_field(
+                        &mut result,
+                        &field.instruction,
+                        cached,
+                        *complex,
+                        Some(field),
+                    )?;
                 }
                 HeaderRun::Field(field) => {
-                    let instruction = match field {
-                        Field::Page => "PAGE".to_owned(),
-                        Field::NumPages => "NUMPAGES".to_owned(),
-                        Field::Date => "DATE".to_owned(),
-                        Field::Reference(name) if reference_name(name) => {
-                            format!("REF {}", xml::escape(name)?)
-                        }
-                        _ => return Err(Error::Unrepresentable),
-                    };
-                    result.push_str(&format!(
-                        r#"<w:fldSimple w:instr=" {instruction} " w:dirty="true"/>"#
-                    ));
+                    let name = instruction(field)?;
+                    if let Some(Some(source)) = saved.get_mut(&name).and_then(VecDeque::pop_front) {
+                        write_field(
+                            &mut result,
+                            &source.instruction,
+                            &source.result,
+                            source.complex,
+                            None,
+                        )?;
+                    } else {
+                        let name = xml::escape(&name)?;
+                        result.push_str(&format!(
+                            r#"<w:fldSimple w:instr=" {name} " w:dirty="true"/>"#
+                        ));
+                    }
                 }
             }
             if result.len() > MAX_EXPANDED_BYTES {
@@ -138,9 +168,70 @@ impl Slot {
     }
 }
 
+fn instruction(field: &Field) -> Result<String> {
+    Ok(match field {
+        Field::Page => "PAGE".to_owned(),
+        Field::NumPages => "NUMPAGES".to_owned(),
+        Field::SectionPages => "SECTIONPAGES".to_owned(),
+        Field::Date => "DATE".to_owned(),
+        Field::Reference(name) if reference_name(name) => format!("REF {name}"),
+        _ => return Err(Error::Unrepresentable),
+    })
+}
+
+fn write_run(xml: &mut String, text: &str) -> Result<()> {
+    xml.push_str("<w:r>");
+    if text.is_empty() {
+        xml.push_str("<w:t/>");
+    } else {
+        xml.push_str(&super::super::content("w:", text)?);
+    }
+    xml.push_str("</w:r>");
+    Ok(())
+}
+
+fn write_field(
+    xml: &mut String,
+    instruction: &str,
+    cached: &str,
+    complex: bool,
+    state: Option<&BodyField>,
+) -> Result<()> {
+    let flags = state.map_or_else(String::new, |field| {
+        format!(r#" w:fldLock="{}" w:dirty="{}""#, field.locked, field.dirty)
+    });
+    let code = xml::escape(instruction)?;
+    if complex {
+        xml.push_str(&format!(
+            r#"<w:r><w:fldChar w:fldCharType="begin"{flags}/></w:r><w:r><w:instrText xml:space="preserve">{code}</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>"#
+        ));
+        if !cached.is_empty() {
+            write_run(xml, cached)?;
+        }
+        xml.push_str(r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#);
+    } else {
+        let code = code.replace('\n', "&#10;").replace('\t', "&#9;");
+        xml.push_str(&format!(r#"<w:fldSimple w:instr="{code}"{flags}>"#));
+        if !cached.is_empty() {
+            write_run(xml, cached)?;
+        }
+        xml.push_str("</w:fldSimple>");
+    }
+    Ok(())
+}
+
+// Plain fields keep their legacy model shape. Retain the source when adjacent runs change.
+struct Source {
+    index: usize,
+    instruction: String,
+    result: String,
+    complex: bool,
+}
+
 struct Parsed {
     root: &'static str,
     runs: Vec<HeaderRun>,
+    sources: Vec<Source>,
     editable: bool,
     cost: usize,
 }
@@ -196,6 +287,20 @@ impl<'a> Catalog<'a> {
         Ok(())
     }
 
+    pub(super) fn xml(
+        &mut self,
+        book: &Opc<'_>,
+        existing: Option<Node<'_, '_>>,
+        slot: Slot,
+        runs: &[HeaderRun],
+    ) -> Result<String> {
+        let original = match existing {
+            Some(node) => Some(self.get(book, node, slot)?),
+            None => None,
+        };
+        slot.xml(book.class.word(), runs, original)
+    }
+
     pub(super) fn load(
         &mut self,
         book: &Opc<'_>,
@@ -221,23 +326,36 @@ fn reference_name(name: &str) -> bool {
             .any(|c| c.is_whitespace() || matches!(c, '\\' | '"'))
 }
 
-fn field(instruction: &str) -> Option<Field> {
-    let mut words = instruction.split_whitespace();
-    let command = words.next()?;
-    if command.eq_ignore_ascii_case("PAGE") {
-        Some(Field::Page)
-    } else if command.eq_ignore_ascii_case("NUMPAGES") {
-        Some(Field::NumPages)
-    } else if command.eq_ignore_ascii_case("DATE") {
-        Some(Field::Date)
-    } else if command.eq_ignore_ascii_case("REF") {
-        let mut name = words.next()?;
-        if let Some(quoted) = name.strip_prefix('"') {
-            name = quoted.strip_suffix('"')?;
-        }
-        reference_name(name).then(|| Field::Reference(name.to_owned()))
-    } else {
-        None
+fn plain(field: &BodyField) -> Option<Field> {
+    if field.instruction.trim().eq_ignore_ascii_case("DATE") {
+        return Some(Field::Date);
+    }
+    match field.code()? {
+        FieldCode::Page => Some(Field::Page),
+        FieldCode::NumPages => Some(Field::NumPages),
+        FieldCode::SectionPages => Some(Field::SectionPages),
+        FieldCode::Reference(name) => Some(Field::Reference(name.to_owned())),
+        _ => None,
+    }
+}
+
+#[derive(Default)]
+struct Flags {
+    locked: Option<bool>,
+    dirty: Option<bool>,
+}
+
+impl Flags {
+    fn read(node: Node<'_, '_>, w: &str) -> Result<Self> {
+        let read = |name| {
+            node.attribute((w, name))
+                .map(|s| super::on(Some(s), false))
+                .transpose()
+        };
+        Ok(Self {
+            locked: read("fldLock")?,
+            dirty: read("dirty")?,
+        })
     }
 }
 
@@ -245,12 +363,15 @@ fn field(instruction: &str) -> Option<Field> {
 struct Complex {
     instruction: String,
     result: String,
+    flags: Flags,
     separated: bool,
+    nested_instruction: bool,
 }
 
 struct Parser {
     runs: Vec<HeaderRun>,
     fields: Vec<Complex>,
+    sources: Vec<Source>,
     editable: bool,
 }
 
@@ -259,33 +380,93 @@ impl Parser {
         if let Some(code) = self.fields.last_mut() {
             if code.separated {
                 code.result.push_str(&value);
+            } else if !value.is_empty() {
+                self.editable = false;
+                code.nested_instruction = true;
             }
         } else {
             self.runs.push(HeaderRun::Text(value));
         }
     }
 
-    fn finish_field(&mut self, instruction: &str, result: String) {
-        if let Some(value) = field(instruction)
+    fn finish_field(&mut self, item: Complex, complex: bool) {
+        let Complex {
+            instruction: raw,
+            result,
+            flags,
+            nested_instruction,
+            ..
+        } = item;
+        let field = BodyField {
+            instruction: raw,
+            locked: flags.locked.unwrap_or(false),
+            dirty: flags.dirty.unwrap_or(false),
+        };
+        if let Some(value) = plain(&field)
+            && !nested_instruction
             && self.fields.is_empty()
         {
-            self.editable &= !instruction.contains('\\');
-            self.runs.push(HeaderRun::Field(value));
+            if flags.locked.is_none()
+                && !field.instruction.contains('\\')
+                && let Ok(command) = instruction(&value)
+            {
+                if flags.dirty.is_none() {
+                    self.sources.push(Source {
+                        index: self.runs.len(),
+                        instruction: field.instruction,
+                        result,
+                        complex,
+                    });
+                    self.runs.push(HeaderRun::Field(value));
+                    return;
+                }
+                if field.dirty
+                    && !complex
+                    && result.is_empty()
+                    && field.instruction == format!(" {command} ")
+                {
+                    self.runs.push(HeaderRun::Field(value));
+                    return;
+                }
+            }
+            self.runs.push(HeaderRun::Field(Field::Stored {
+                field,
+                result,
+                complex,
+            }));
         } else {
             self.editable = false;
+            if let Some(outer) = self.fields.last_mut()
+                && !outer.separated
+            {
+                outer.nested_instruction = true;
+            }
             if !result.is_empty() {
                 self.text(result);
             }
         }
     }
 
-    fn marker(&mut self, kind: &str) -> Result<()> {
+    fn marker(&mut self, node: Node<'_, '_>, w: &str) -> Result<()> {
+        let flags = Flags::read(node, w)?;
+        let kind = node
+            .attribute((w, "fldCharType"))
+            .ok_or(Error::InvalidPackage)?;
+        self.editable &= node.first_element_child().is_none()
+            && node.attributes().all(|a| {
+                a.namespace() == Some(w)
+                    && (a.name() == "fldCharType"
+                        || kind == "begin" && matches!(a.name(), "fldLock" | "dirty"))
+            });
         match kind {
             "begin" => {
                 if self.fields.len() >= 256 {
                     return Err(Error::Limit);
                 }
-                self.fields.push(Complex::default());
+                self.fields.push(Complex {
+                    flags,
+                    ..Complex::default()
+                });
             }
             "separate" => {
                 let top = self.fields.last_mut().ok_or(Error::InvalidPackage)?;
@@ -296,7 +477,7 @@ impl Parser {
             }
             "end" => {
                 let top = self.fields.pop().ok_or(Error::InvalidPackage)?;
-                self.finish_field(&top.instruction, top.result);
+                self.finish_field(top, true);
             }
             _ => return Err(Error::InvalidPackage),
         }
@@ -304,11 +485,15 @@ impl Parser {
     }
 
     fn run(&mut self, run: Node<'_, '_>, w: &str) -> Result<()> {
+        self.editable &= run.attributes().len() == 0;
         let mut text: Option<String> = None;
         for child in xml::children(run).filter(Node::is_element) {
             if child.tag_name().namespace() != Some(w) {
                 self.editable = false;
                 continue;
+            }
+            if !child.has_tag_name((w, "fldChar")) {
+                self.editable &= plain_content(child, w);
             }
             match child.tag_name().name() {
                 "fldChar" | "instrText" => {
@@ -316,12 +501,12 @@ impl Parser {
                         self.text(value);
                     }
                     if child.has_tag_name((w, "fldChar")) {
-                        let kind = child
-                            .attribute((w, "fldCharType"))
-                            .ok_or(Error::InvalidPackage)?;
-                        self.marker(kind)?;
+                        self.marker(child, w)?;
                     } else {
                         let field = self.fields.last_mut().ok_or(Error::InvalidPackage)?;
+                        if field.separated {
+                            return Err(Error::InvalidPackage);
+                        }
                         field.instruction.push_str(child.text().unwrap_or_default());
                     }
                 }
@@ -348,13 +533,32 @@ impl Parser {
     }
 
     fn paragraph(&mut self, p: Node<'_, '_>, w: &str) -> Result<()> {
+        self.editable &= p.attributes().len() == 0;
         for child in xml::children(p).filter(Node::is_element) {
             if child.has_tag_name((w, "r")) {
                 self.run(child, w)?;
             } else if child.has_tag_name((w, "fldSimple")) {
                 let instruction = child.attribute((w, "instr")).ok_or(Error::InvalidPackage)?;
+                self.editable &= child.attributes().all(|a| {
+                    a.namespace() == Some(w) && matches!(a.name(), "instr" | "fldLock" | "dirty")
+                }) && child.children().filter(Node::is_element).all(|run| {
+                    run.has_tag_name((w, "r"))
+                        && run.attributes().len() == 0
+                        && run
+                            .children()
+                            .filter(Node::is_element)
+                            .all(|n| !n.has_tag_name((w, "instrText")) && plain_content(n, w))
+                });
                 let result = super::super::collect(child, w)?.text;
-                self.finish_field(instruction, result);
+                self.finish_field(
+                    Complex {
+                        instruction: instruction.into(),
+                        flags: Flags::read(child, w)?,
+                        result,
+                        ..Complex::default()
+                    },
+                    false,
+                );
             } else {
                 self.editable = false;
                 let text = super::super::collect(child, w)?.text;
@@ -367,6 +571,18 @@ impl Parser {
     }
 }
 
+fn plain_content(node: Node<'_, '_>, w: &str) -> bool {
+    node.tag_name().namespace() == Some(w)
+        && node.first_element_child().is_none()
+        && match node.tag_name().name() {
+            "t" | "instrText" => node.attributes().all(|a| {
+                (a.namespace(), a.name()) == (Some(super::super::SPACE.0), super::super::SPACE.1)
+            }),
+            "tab" | "br" | "cr" | "softHyphen" | "noBreakHyphen" => node.attributes().len() == 0,
+            _ => false,
+        }
+}
+
 fn parse(root: Node<'_, '_>, w: &str, tag: &'static str) -> Result<Parsed> {
     if !root.has_tag_name((w, tag)) {
         return Err(Error::InvalidPackage);
@@ -374,7 +590,8 @@ fn parse(root: Node<'_, '_>, w: &str, tag: &'static str) -> Result<Parsed> {
     let mut parser = Parser {
         runs: Vec::new(),
         fields: Vec::new(),
-        editable: true,
+        sources: Vec::new(),
+        editable: root.attributes().len() == 0,
     };
     let mut paragraphs = 0;
     for child in xml::children(root).filter(Node::is_element) {
@@ -395,6 +612,11 @@ fn parse(root: Node<'_, '_>, w: &str, tag: &'static str) -> Result<Parsed> {
     let cost = parser.runs.iter().try_fold(0usize, |used, run| {
         let bytes = match run {
             HeaderRun::Text(text) | HeaderRun::Field(Field::Reference(text)) => text.len(),
+            HeaderRun::Field(Field::Stored { field, result, .. }) => field
+                .instruction
+                .len()
+                .checked_add(result.len())
+                .ok_or(Error::Limit)?,
             _ => 0,
         };
         used.checked_add(size_of::<HeaderRun>() + bytes)
@@ -403,6 +625,7 @@ fn parse(root: Node<'_, '_>, w: &str, tag: &'static str) -> Result<Parsed> {
     Ok(Parsed {
         root: tag,
         runs: parser.runs,
+        sources: parser.sources,
         editable: parser.editable,
         cost,
     })

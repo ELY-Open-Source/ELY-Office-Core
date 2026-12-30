@@ -28,6 +28,7 @@ impl<T: PartialEq> Mixed<T> {
 pub struct SelectionFormat {
     pub bold: Mixed<bool>,
     pub italic: Mixed<bool>,
+    pub hidden: Mixed<bool>,
     pub font_family: Mixed<String>,
     pub font_size_hundredths_pt: Mixed<NonZeroU32>,
     pub color_rgb: Mixed<[u8; 3]>,
@@ -40,6 +41,7 @@ impl From<Format> for SelectionFormat {
         Self {
             bold: Mixed::Uniform(format.bold),
             italic: Mixed::Uniform(format.italic),
+            hidden: Mixed::Uniform(format.hidden),
             font_family: Mixed::Uniform(format.font_family),
             font_size_hundredths_pt: Mixed::Uniform(format.font_size_hundredths_pt),
             color_rgb: Mixed::Uniform(format.color_rgb),
@@ -108,6 +110,7 @@ impl Session<'_> {
             };
             current.bold.include(format.bold);
             current.italic.include(format.italic);
+            current.hidden.include(format.hidden);
             current.font_family.include(format.font_family);
             current
                 .font_size_hundredths_pt

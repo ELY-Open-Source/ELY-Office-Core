@@ -58,6 +58,8 @@ fn sample(style: DrawingStyle, crop: Crop, x: i64, y: i64) -> (Snapshot, OutputP
         height: 100 * PT,
         images: vec![image],
         overflow: Vec::new(),
+        review_area: None,
+        balloons: Vec::new(),
         lines: Vec::new(),
         rects: Vec::new(),
         equations: Vec::new(),

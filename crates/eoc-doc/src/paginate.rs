@@ -6,7 +6,9 @@ mod hyphens;
 mod notes;
 mod output;
 mod paper;
+mod review;
 mod runs;
+pub(crate) use runs::Content;
 mod spacing;
 mod tables;
 mod typography;
@@ -18,12 +20,16 @@ use std::sync::Arc;
 use eoc_model::{EMU_PER_TWIP, Model, ModelError, Object, ObjectId, Section, Snapshot, TableError};
 use eoc_text::{Fonts, LayoutError, LineBox, TextStyle};
 
-use crate::{FieldError, PageLayout, PlacedPicture, ReviewView, page_layout};
+use crate::{FieldError, PageLayout, PlacedPicture, ReviewView, WrapRect, page_layout};
 
 #[derive(Clone, Debug)]
 pub struct PrintOptions {
     pub review: ReviewView,
     pub comments: bool,
+    pub show_hidden: bool,
+    /// Include revision markup in this output without changing the current view.
+    pub print_revisions: bool,
+    pub update_fields: bool,
     pub show_full_content: bool,
     pub default_style: TextStyle,
     pub date: String,
@@ -37,6 +43,9 @@ impl Default for PrintOptions {
         Self {
             review: ReviewView::Final,
             comments: false,
+            show_hidden: false,
+            print_revisions: false,
+            update_fields: false,
             show_full_content: false,
             default_style: TextStyle::default(),
             date: String::new(),
@@ -46,9 +55,21 @@ impl Default for PrintOptions {
     }
 }
 
+impl PrintOptions {
+    pub fn review_view(&self) -> ReviewView {
+        if self.print_revisions {
+            ReviewView::Markup
+        } else {
+            self.review
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct PrintedLine {
     pub object: ObjectId,
+    /// Marked revision or the origin of deleted text in the original view.
+    pub revision: Option<eoc_model::RevisionId>,
     pub cell: Option<eoc_model::CellAddress>,
     /// Nested table index, row and column at each level below the outer cell.
     pub path: Vec<(usize, u32, u32)>,
@@ -116,6 +137,18 @@ pub struct BodyOverflow {
     pub cause: OverflowCause,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PrintedBalloon {
+    pub comment: eoc_model::CommentId,
+    /// Zero-based reply number. None identifies the thread root.
+    pub reply: Option<usize>,
+    /// Half-open range in this page's lines, including continuations on this page only.
+    pub lines: Range<usize>,
+    pub bounds: WrapRect,
+    pub anchor_page: u32,
+    pub anchor: WrapRect,
+}
+
 /// Page-local EMUs measured from the top left, with physical page numbers starting at one.
 #[derive(Clone, Debug)]
 pub struct OutputPage {
@@ -128,6 +161,8 @@ pub struct OutputPage {
     pub width: i64,
     pub height: i64,
     pub lines: Vec<PrintedLine>,
+    pub review_area: Option<WrapRect>,
+    pub balloons: Vec<PrintedBalloon>,
     pub rects: Vec<PrintedRect>,
     pub images: Vec<PrintedImage>,
     pub equations: Vec<PrintedEquation>,
@@ -140,6 +175,7 @@ pub enum PaginationError {
     Model(ModelError),
     Layout(LayoutError),
     Field(FieldError),
+    Reference(crate::ReferenceError),
     Table(TableError),
     Render {
         object: ObjectId,
@@ -200,6 +236,7 @@ struct Pager<'a> {
     model: &'a Model,
     fonts: &'a mut Fonts,
     options: &'a PrintOptions,
+    comments: bool,
     pages: Vec<OutputPage>,
     section: Section,
     owner: Option<ObjectId>,
@@ -261,6 +298,16 @@ pub fn paginate(
     fonts: &mut Fonts,
     options: &PrintOptions,
 ) -> std::result::Result<Vec<OutputPage>, PaginationError> {
+    paginate_sections(snapshot, fonts, options).map(|(pages, _)| pages)
+}
+
+pub(crate) type SectionPages = (Vec<OutputPage>, BTreeMap<ObjectId, u32>);
+
+pub(crate) fn paginate_sections(
+    snapshot: &Snapshot,
+    fonts: &mut Fonts,
+    options: &PrintOptions,
+) -> std::result::Result<SectionPages, PaginationError> {
     let model = snapshot.model();
     model.check_complete()?;
     let options = &crate::metrics::effective(options, model);
@@ -279,10 +326,13 @@ pub fn paginate(
             break;
         }
     }
+    let comments = review::comments_visible(model, options)?;
+    review::reserve(&mut section, comments, options.review_view())?;
     let mut pager = Pager {
         model,
         fonts,
         options,
+        comments,
         pages: Vec::new(),
         layout: page_layout(&section, 1)?,
         section,
@@ -309,10 +359,11 @@ pub fn paginate(
     pager.flush_notes(true)?;
     pager.align_columns()?;
     pager.order_images()?;
+    pager.review_output()?;
     pager.running_text()?;
     for page in &mut pager.pages {
         page.marker_printer_fallbacks.sort_unstable();
         page.marker_printer_fallbacks.dedup();
     }
-    Ok(pager.pages)
+    Ok((pager.pages, pager.starts))
 }

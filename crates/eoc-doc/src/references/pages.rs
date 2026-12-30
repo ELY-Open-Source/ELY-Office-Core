@@ -1,9 +1,9 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, ops::Range};
 
 use eoc_model::{NumberFormat, ObjectId, Section, SectionBreak};
 
 use super::{FieldId, ReferenceError, ReferenceIndex};
-use crate::{lists::number, pages::displayed};
+use crate::{OutputPage, lists::number, pages::displayed};
 
 #[derive(Clone, Copy, Debug)]
 pub struct FieldPages<'a> {
@@ -12,7 +12,105 @@ pub struct FieldPages<'a> {
     pub pages: &'a BTreeMap<ObjectId, u32>,
 }
 
-impl FieldPages<'_> {
+pub(super) struct Layout<'a> {
+    pages: FieldPages<'a>,
+    spans: BTreeMap<ObjectId, Vec<(Range<usize>, u32)>>,
+    output: Option<&'a [OutputPage]>,
+    pub visible: BTreeMap<ObjectId, crate::paginate::Content>,
+}
+
+impl<'a> Layout<'a> {
+    pub fn supplied(pages: FieldPages<'a>) -> Self {
+        Self {
+            pages,
+            spans: BTreeMap::new(),
+            output: None,
+            visible: BTreeMap::new(),
+        }
+    }
+
+    pub fn measured(
+        output: &'a [OutputPage],
+        starts: &'a BTreeMap<ObjectId, u32>,
+    ) -> Result<Self, ReferenceError> {
+        let total =
+            u32::try_from(output.len()).map_err(|_| eoc_model::ModelError::ResourceLimit)?;
+        let mut layout = Self::supplied(FieldPages {
+            total,
+            pages: starts,
+        });
+        layout.output = Some(output);
+        for page in output {
+            for line in &page.lines {
+                if let Some(range) = &line.source
+                    && !line.repeated
+                    && line.cell.is_none()
+                {
+                    layout
+                        .spans
+                        .entry(line.object)
+                        .or_default()
+                        .push((range.clone(), page.physical));
+                }
+            }
+        }
+        for spans in layout.spans.values_mut() {
+            spans.sort_by_key(|(range, _)| range.start);
+        }
+        Ok(layout)
+    }
+
+    pub fn project(
+        &mut self,
+        model: &eoc_model::Model,
+        options: &crate::PrintOptions,
+        index: &ReferenceIndex,
+        selected: &[FieldId],
+    ) -> Result<(), crate::PaginationError> {
+        let mut targets = std::collections::BTreeSet::new();
+        for &id in selected {
+            if index.locked(model, id)? {
+                continue;
+            }
+            match super::field(model, id)?.1.code() {
+                Some(eoc_model::FieldCode::Reference(_)) => {
+                    if let Some(target) = index.destinations.get(&id) {
+                        targets.insert(target.paragraph);
+                    }
+                }
+                Some(eoc_model::FieldCode::TableOfContents { first, last, .. }) => {
+                    targets.extend(
+                        super::update::headings(index, first, last).map(|h| h.target.paragraph),
+                    );
+                }
+                _ => {}
+            }
+        }
+        for id in targets {
+            let projection = crate::paginate::Content::paragraph(model, id, options, None, None)?;
+            let original = eoc_model::EditTarget::Object(id).text(model)?;
+            if projection.bookmark(&(0..original.len())) != original
+                || !model.revisions(id)?.is_empty()
+            {
+                self.visible.insert(id, projection);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn at(
+        &self,
+        field: FieldId,
+        paragraph: ObjectId,
+        byte: usize,
+    ) -> Result<u32, ReferenceError> {
+        if let Some(spans) = self.spans.get(&paragraph) {
+            let next = spans.partition_point(|(range, _)| range.start <= byte);
+            return Ok(spans[next.saturating_sub(1)].1);
+        }
+        self.physical(field, paragraph)
+    }
+
     pub(super) fn physical(
         &self,
         field: FieldId,
@@ -20,9 +118,10 @@ impl FieldPages<'_> {
     ) -> Result<u32, ReferenceError> {
         let &page = self
             .pages
+            .pages
             .get(&paragraph)
             .ok_or(ReferenceError::MissingPage { field, paragraph })?;
-        if page == 0 || page > self.total {
+        if page == 0 || page > self.pages.total {
             return Err(ReferenceError::InvalidPage { field, paragraph });
         }
         Ok(page)
@@ -66,7 +165,7 @@ impl ReferenceIndex {
 
     fn first_page(
         &self,
-        pages: &FieldPages<'_>,
+        pages: &Layout<'_>,
         field: FieldId,
         section: usize,
     ) -> Result<u32, ReferenceError> {
@@ -79,11 +178,13 @@ impl ReferenceIndex {
 
     pub(super) fn page_label(
         &self,
-        pages: &FieldPages<'_>,
+        pages: &Layout<'_>,
         field: FieldId,
         paragraph: ObjectId,
+        byte: usize,
+        format: Option<NumberFormat>,
     ) -> Result<String, ReferenceError> {
-        let physical = pages.physical(field, paragraph)?;
+        let physical = pages.at(field, paragraph, byte)?;
         let current = self.locations[&paragraph];
         let section = &self.sections[current];
         let (restart, start) = section.restart;
@@ -92,14 +193,20 @@ impl ReferenceIndex {
         if physical < first || first < origin {
             return Err(ReferenceError::InvalidPage { field, paragraph });
         }
-        Ok(displayed(section.format, start, origin, physical)?)
+        Ok(displayed(
+            format.unwrap_or(section.format),
+            start,
+            origin,
+            physical,
+        )?)
     }
 
     pub(super) fn page_count(
         &self,
-        pages: &FieldPages<'_>,
+        pages: &Layout<'_>,
         field: FieldId,
         in_section: bool,
+        format: Option<NumberFormat>,
     ) -> Result<String, ReferenceError> {
         let paragraph = field.paragraph;
         let current = self.locations[&paragraph];
@@ -107,20 +214,27 @@ impl ReferenceIndex {
             let first = self.first_page(pages, field, current)?;
             let last = if let Some(next) = self.sections.get(current + 1) {
                 let page = pages.physical(field, next.paragraph)?;
-                if next.shared { page } else { page - 1 }
+                let shared = match pages.output {
+                    Some(output) => output[page as usize - 1].section != Some(next.paragraph),
+                    None => next.shared,
+                };
+                if shared { page } else { page - 1 }
             } else {
-                pages.total
+                pages.pages.total
             };
             if last < first {
                 return Err(ReferenceError::InvalidPage { field, paragraph });
             }
             last - first + 1
         } else {
-            pages.total
+            pages.pages.total
         };
         if count == 0 {
             return Err(ReferenceError::InvalidPage { field, paragraph });
         }
-        Ok(number(self.sections[current].format, count)?)
+        Ok(number(
+            format.unwrap_or(self.sections[current].format),
+            count,
+        )?)
     }
 }

@@ -147,7 +147,7 @@ fn install(
     Ok(())
 }
 
-pub(super) fn attributes(
+pub(in crate::word) fn attributes(
     node: Node<'_, '_>,
     w: &str,
     fields: &[(&str, Option<String>)],
@@ -407,7 +407,12 @@ impl Patch<'_, '_> {
             self.edits.replace(node.range(), String::new());
             return Ok(());
         };
-        let id = opc::attach_word_xml(book, out, slot.kind, slot.xml(self.w, runs)?)?;
+        let id = opc::attach_word_xml(
+            book,
+            out,
+            slot.kind,
+            catalog.xml(book, existing, slot, runs)?,
+        )?;
         let rel = book.class.rel();
         if let Some(reference) = existing {
             let attr = reference

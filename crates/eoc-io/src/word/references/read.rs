@@ -111,6 +111,7 @@ fn relevant(n: Node<'_, '_>, w: &str) -> bool {
 
 struct Complex<'a, 'i> {
     start: Node<'a, 'i>,
+    simple: Option<Node<'a, 'i>>,
     begin: usize,
     result: bool,
     instruction: String,
@@ -161,9 +162,14 @@ impl<'input> Reader<'input> {
                 Ok(())
             }
             Err(Error::Unsupported) => {
-                if p.descendants()
-                    .any(|n| note_kind(n, w).is_some() && xml::selected(n))
-                {
+                if p.descendants().any(|n| {
+                    (note_kind(n, w).is_some()
+                        || n.has_tag_name((w, "fldSimple"))
+                            && !n
+                                .descendants()
+                                .any(|r| r.has_tag_name((w, "r")) && xml::selected(r)))
+                        && xml::selected(n)
+                }) {
                     model.report(DiagnosticKind::UnsupportedObject, Location::Object(id))?;
                 }
                 Ok(())
@@ -182,12 +188,23 @@ impl<'input> Reader<'input> {
         let w = book.class.word();
         let mut items = Vec::new();
         let mut marks = BTreeMap::new();
-        let mut active: Option<Complex<'_, '_>> = None;
+        let mut active = Vec::<Complex<'_, '_>>::new();
         for n in p.descendants().filter(|n| relevant(*n, w)) {
-            if n.ancestors().skip(1).take_while(|a| *a != p).any(|a| {
-                a.tag_name().namespace() != Some(w)
-                    || !matches!(a.tag_name().name(), "r" | "hyperlink" | "fldSimple")
-            }) {
+            let mut simple = None;
+            let mut depth = active.len();
+            for parent in n.ancestors().skip(1).take_while(|a| *a != p) {
+                if parent.has_tag_name((w, "fldSimple")) {
+                    simple.get_or_insert(parent);
+                    depth += 1;
+                } else if !parent.has_tag_name((w, "r")) && !parent.has_tag_name((w, "hyperlink")) {
+                    return Err(Error::Unsupported);
+                }
+            }
+            let opening = fields::opening(n, w);
+            if opening && depth >= 64 {
+                return Err(Error::Limit);
+            }
+            if opening && active.last().is_some_and(|f| !f.result) {
                 return Err(Error::Unsupported);
             }
             let at = edge(segments, n.range().start);
@@ -216,7 +233,7 @@ impl<'input> Reader<'input> {
                     let note = self.notes.read(book, n, kind, remaining)?;
                     (n, at..at, note)
                 }
-                "fldSimple" if active.is_none() => {
+                "fldSimple" => {
                     let code = n.attribute((w, "instr")).ok_or(Error::Unsupported)?;
                     let range = at..end;
                     let kind = field(n, w, code.into(), &range, remaining)?;
@@ -224,9 +241,10 @@ impl<'input> Reader<'input> {
                 }
                 "fldChar" if n.children().all(whitespace) => {
                     match n.attribute((w, "fldCharType")) {
-                        Some("begin") if active.is_none() => {
-                            active = Some(Complex {
+                        Some("begin") => {
+                            active.push(Complex {
                                 start: n,
+                                simple,
                                 begin: at,
                                 result: false,
                                 instruction: String::new(),
@@ -234,16 +252,18 @@ impl<'input> Reader<'input> {
                             continue;
                         }
                         Some("separate") => {
-                            let code = active.as_mut().ok_or(Error::Unsupported)?;
-                            if code.result || code.begin != at {
+                            let code = active.last_mut().ok_or(Error::Unsupported)?;
+                            if code.simple != simple || code.result || code.begin != at {
                                 return Err(Error::Unsupported);
                             }
                             code.result = true;
                             continue;
                         }
                         Some("end") => {
-                            let code = active.take().ok_or(Error::Unsupported)?;
-                            if !code.result && code.begin != at {
+                            let code = active.pop().ok_or(Error::Unsupported)?;
+                            if code.simple != simple
+                                || !code.result && (code.begin != at || depth > 1)
+                            {
                                 return Err(Error::Unsupported);
                             }
                             let range = code.begin..at;
@@ -255,8 +275,8 @@ impl<'input> Reader<'input> {
                 }
                 "instrText" => {
                     let code = active
-                        .as_mut()
-                        .filter(|f| !f.result)
+                        .last_mut()
+                        .filter(|f| !f.result && f.simple == simple)
                         .ok_or(Error::Unsupported)?;
                     for text in n.children() {
                         if !text.is_text() {
@@ -275,7 +295,7 @@ impl<'input> Reader<'input> {
             charge(remaining, size_of::<TextReference>())?;
             items.push((source.range().start, TextReference { bytes, kind }));
         }
-        if active.is_some() || !marks.is_empty() {
+        if !active.is_empty() || !marks.is_empty() {
             return Err(Error::Unsupported);
         }
         items.sort_unstable_by_key(|(source, _)| *source);

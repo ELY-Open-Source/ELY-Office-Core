@@ -112,7 +112,7 @@ impl Property {
 
     fn same(&self, old: Option<&str>, value: &str) -> bool {
         match self.name {
-            "b" | "bCs" | "i" | "iCs" => match old {
+            "b" | "bCs" | "i" | "iCs" | "vanish" => match old {
                 Some("1" | "true" | "on") | None => value == "1",
                 Some("0" | "false" | "off") => value == "0",
                 _ => false,
@@ -460,6 +460,9 @@ fn run_properties(format: &Format) -> Result<Vec<Property>> {
     }
     if let Some(value) = format.snap_to_grid {
         changes.push(Property::set("snapToGrid", if value { "1" } else { "0" }));
+    }
+    if let Some(value) = format.hidden {
+        changes.push(Property::set("vanish", if value { "1" } else { "0" }));
     }
     if let Some([r, g, b]) = format.color_rgb {
         changes.push(Property::set("color", format!("{r:02X}{g:02X}{b:02X}")));

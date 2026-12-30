@@ -1,3 +1,5 @@
+mod numbers;
+
 use eoc_model::{Capability, Object, ParagraphProperties};
 
 use super::*;

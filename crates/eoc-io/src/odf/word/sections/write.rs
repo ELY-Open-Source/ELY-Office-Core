@@ -78,8 +78,14 @@ impl Additions {
             let next = self.name("Master")?;
             let following = self.name("Layout")?;
             let first = if split { Pages::First } else { Pages::Rest };
-            self.masters
-                .push_str(&headers::xml(section, &name, &layout, Some(&next), first)?);
+            self.masters.push_str(&headers::xml(
+                section,
+                &name,
+                &layout,
+                Some(&next),
+                first,
+                version,
+            )?);
             self.layouts
                 .push_str(&page::xml(section, &following, version, true)?);
             self.masters.push_str(&headers::xml(
@@ -88,10 +94,17 @@ impl Additions {
                 &following,
                 None,
                 Pages::Rest,
+                version,
             )?);
         } else {
-            self.masters
-                .push_str(&headers::xml(section, &name, &layout, None, Pages::All)?);
+            self.masters.push_str(&headers::xml(
+                section,
+                &name,
+                &layout,
+                None,
+                Pages::All,
+                version,
+            )?);
         }
         if self.layouts.len() + self.masters.len() > MAX_EXPANDED_BYTES {
             return Err(Error::Limit);

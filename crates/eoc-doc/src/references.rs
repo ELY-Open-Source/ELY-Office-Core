@@ -1,5 +1,7 @@
+mod contents;
 mod edit;
 mod pages;
+mod refresh;
 mod update;
 
 use std::collections::BTreeMap;
@@ -11,6 +13,7 @@ use eoc_model::{
 };
 
 pub use pages::FieldPages;
+pub use refresh::{FieldCommand, paginate_for_print, refresh_fields};
 pub use update::{FieldUpdate, fill_merge_fields, merge_fields, update_fields};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -42,6 +45,7 @@ pub enum ReferenceError {
     InvalidContents(FieldId),
     InvalidSequence(FieldId),
     Circular(FieldId),
+    Unstable(FieldId),
     DuplicateBookmark {
         name: String,
         first: ReferenceTarget,
@@ -81,6 +85,7 @@ pub struct ReferenceIndex {
     pub footnotes: Vec<ReferenceTarget>,
     pub endnotes: Vec<ReferenceTarget>,
     pub fields: Vec<FieldId>,
+    pub parents: BTreeMap<FieldId, FieldId>,
     pub destinations: BTreeMap<FieldId, ReferenceTarget>,
     sequences: BTreeMap<FieldId, Option<u32>>,
     sections: Vec<pages::SectionStart>,
@@ -88,6 +93,18 @@ pub struct ReferenceIndex {
 }
 
 impl ReferenceIndex {
+    fn locked(&self, model: &Model, mut id: FieldId) -> Result<bool, ReferenceError> {
+        loop {
+            if field(model, id)?.1.locked {
+                return Ok(true);
+            }
+            let Some(parent) = self.parents.get(&id) else {
+                return Ok(false);
+            };
+            id = *parent;
+        }
+    }
+
     pub fn internal_link(&self, link: &str) -> Option<&ReferenceTarget> {
         self.bookmarks.get(link.strip_prefix('#')?)
     }
@@ -157,6 +174,7 @@ pub fn reference_index(model: &Model) -> Result<ReferenceIndex, ReferenceError> 
                 },
             });
         }
+        let mut parents = Vec::new();
         for (index, reference) in props.references.iter().enumerate() {
             let target = ReferenceTarget {
                 paragraph,
@@ -187,6 +205,16 @@ pub fn reference_index(model: &Model) -> Result<ReferenceIndex, ReferenceError> 
                 }
                 ReferenceKind::Field(body) => {
                     let id = FieldId { paragraph, index };
+                    while parents
+                        .last()
+                        .is_some_and(|&(end, _)| reference.bytes.start >= end)
+                    {
+                        parents.pop();
+                    }
+                    if let Some(&(_, parent)) = parents.last() {
+                        result.parents.insert(id, parent);
+                    }
+                    parents.push((reference.bytes.end, id));
                     result.fields.push(id);
                     match body.code().ok_or(ReferenceError::InvalidField(id))? {
                         FieldCode::Reference(name) | FieldCode::PageReference(name) => {

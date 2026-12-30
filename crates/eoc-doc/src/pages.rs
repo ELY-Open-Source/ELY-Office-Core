@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use eoc_model::{Field, HeaderFooter, HeaderRun, Model, ModelError, Object, ObjectId, Section};
+use eoc_model::{
+    Field, FieldCode, HeaderFooter, HeaderRun, Model, ModelError, NumberFormat, Object, ObjectId,
+    Section, SectionBreak,
+};
 
 use crate::lists::number;
 
@@ -82,10 +85,47 @@ impl From<ModelError> for FieldError {
     }
 }
 
-fn resolve<'a>(
-    sections: &[(ObjectId, &'a Section)],
+pub(super) enum Value<'a> {
+    Literal(&'a str),
+    Date,
+    Page(Option<NumberFormat>),
+    Total(Option<NumberFormat>),
+    Section(Option<NumberFormat>),
+    Reference(&'a str),
+}
+
+pub(super) fn value(run: &HeaderRun) -> Result<Value<'_>, ModelError> {
+    Ok(match run {
+        HeaderRun::Text(text) => Value::Literal(text),
+        HeaderRun::Field(Field::Page) => Value::Page(None),
+        HeaderRun::Field(Field::NumPages) => Value::Total(None),
+        HeaderRun::Field(Field::SectionPages) => Value::Section(None),
+        HeaderRun::Field(Field::Reference(name)) => Value::Reference(name),
+        HeaderRun::Field(Field::Date) => Value::Date,
+        HeaderRun::Field(Field::Stored { field, result, .. }) => {
+            if field.locked {
+                Value::Literal(result)
+            } else if field.instruction.trim().eq_ignore_ascii_case("DATE") {
+                Value::Date
+            } else {
+                match field.code() {
+                    Some(FieldCode::Page) => Value::Page(field.number_format()),
+                    Some(FieldCode::NumPages) => Value::Total(field.number_format()),
+                    Some(FieldCode::SectionPages) => Value::Section(field.number_format()),
+                    Some(FieldCode::Reference(name)) => Value::Reference(name),
+                    _ => return Err(ModelError::InvalidLocation),
+                }
+            }
+        }
+    })
+}
+
+fn resolve(
+    sections: &[(ObjectId, &Section)],
     page: &PageText,
     context: &PageContext<'_>,
+    ordinal: u32,
+    section_count: &impl Fn() -> Result<u32, FieldError>,
     part: impl Fn(&Section) -> &HeaderFooter,
 ) -> Result<String, FieldError> {
     let (_, current) = sections.last().ok_or(ModelError::InvalidLocation)?;
@@ -93,7 +133,7 @@ fn resolve<'a>(
     let even = page.physical.is_multiple_of(2) && current.different_even;
     let mut result = String::new();
     for &(owner, section) in sections.iter().rev() {
-        let source: &'a HeaderFooter = part(section);
+        let source = part(section);
         let runs = if first {
             &source.first
         } else if even {
@@ -102,21 +142,26 @@ fn resolve<'a>(
             &source.odd
         };
         let Some(runs) = runs else { continue };
-        let total = number(current.number_format, context.total)?;
         for run in runs {
-            let text = match run {
-                HeaderRun::Text(s) => s,
-                HeaderRun::Field(Field::Date) => context.date,
-                HeaderRun::Field(Field::Page) => &page.displayed,
-                HeaderRun::Field(Field::NumPages) => &total,
-                HeaderRun::Field(Field::Reference(name)) => context
-                    .references
-                    .get(name)
-                    .ok_or_else(|| FieldError::MissingReference {
-                        section: owner,
-                        name: name.clone(),
+            let text =
+                match value(run)? {
+                    Value::Literal(text) => text,
+                    Value::Date => context.date,
+                    Value::Page(None) => &page.displayed,
+                    Value::Page(Some(format)) => &number(format, ordinal)?,
+                    Value::Total(format) => {
+                        &number(format.unwrap_or(current.number_format), context.total)?
+                    }
+                    Value::Section(format) => {
+                        &number(format.unwrap_or(current.number_format), section_count()?)?
+                    }
+                    Value::Reference(name) => context.references.get(name).ok_or_else(|| {
+                        FieldError::MissingReference {
+                            section: owner,
+                            name: name.to_owned(),
+                        }
                     })?,
-            };
+                };
             result
                 .try_reserve(text.len())
                 .map_err(|_| ModelError::ResourceLimit)?;
@@ -127,19 +172,52 @@ fn resolve<'a>(
     Ok(result)
 }
 
+fn page_number(number_start: u32, origin: u32, physical: u32) -> Result<u32, ModelError> {
+    let offset = physical
+        .checked_sub(origin)
+        .ok_or(ModelError::InvalidLocation)?;
+    number_start
+        .checked_add(offset)
+        .ok_or(ModelError::ResourceLimit)
+}
+
 pub(crate) fn displayed(
-    format: eoc_model::NumberFormat,
+    format: NumberFormat,
     number_start: u32,
     origin: u32,
     physical: u32,
 ) -> Result<String, ModelError> {
-    let offset = physical
-        .checked_sub(origin)
-        .ok_or(ModelError::InvalidLocation)?;
-    let value = number_start
-        .checked_add(offset)
-        .ok_or(ModelError::ResourceLimit)?;
-    number(format, value)
+    number(format, page_number(number_start, origin, physical)?)
+}
+
+// Callers supplying only starts have no measured page owners for continuous sections.
+fn supplied_end(
+    model: &Model,
+    following: &[ObjectId],
+    section: &Section,
+    context: &PageContext<'_>,
+) -> Result<u32, FieldError> {
+    for &id in following {
+        if !matches!(model.object(id)?, Object::Paragraph(_)) {
+            continue;
+        }
+        if let Some(next) = model.paragraph_properties(id)?.section.as_deref() {
+            let start = *context
+                .starts
+                .get(&id)
+                .ok_or(FieldError::MissingStart(id))?;
+            if start == 0 || start > context.total {
+                return Err(ModelError::InvalidLocation.into());
+            }
+            let shared = next.page == section.page
+                && (next.start == SectionBreak::Continuous
+                    || next.start == SectionBreak::NextColumn
+                        && next.columns == section.columns
+                        && section.columns.len() > 1);
+            return Ok(if shared { start } else { start - 1 });
+        }
+    }
+    Ok(context.total)
 }
 
 pub fn page_text(
@@ -147,7 +225,7 @@ pub fn page_text(
     paragraph: ObjectId,
     context: &PageContext<'_>,
 ) -> Result<PageText, FieldError> {
-    page_details(true, model, paragraph, context)
+    page_details(true, model, paragraph, context, None)
 }
 
 pub(super) fn page_details(
@@ -155,6 +233,7 @@ pub(super) fn page_details(
     model: &Model,
     paragraph: ObjectId,
     context: &PageContext<'_>,
+    measured_end: Option<u32>,
 ) -> Result<PageText, FieldError> {
     let physical = context.physical;
     if physical == 0 || physical > context.total {
@@ -166,7 +245,8 @@ pub(super) fn page_details(
     let mut origin = 1;
     let mut physical_start = 1;
     let mut number_start = 1;
-    for &id in model.order() {
+    let mut objects = model.order().iter();
+    for &id in objects.by_ref() {
         if !matches!(model.object(id)?, Object::Paragraph(_)) {
             continue;
         }
@@ -199,17 +279,37 @@ pub(super) fn page_details(
         }
     }
     let (_, section) = sections.last().ok_or(ModelError::InvalidLocation)?;
+    let ordinal = page_number(number_start, origin, physical)?;
     let mut page = PageText {
         physical,
         in_section: physical - physical_start + 1,
-        displayed: displayed(section.number_format, number_start, origin, physical)?,
+        displayed: number(section.number_format, ordinal)?,
         header: String::new(),
         footer: String::new(),
     };
     if !running {
         return Ok(page);
     }
-    page.header = resolve(&sections, &page, context, |s| &s.header)?;
-    page.footer = resolve(&sections, &page, context, |s| &s.footer)?;
+    let count = std::cell::OnceCell::new();
+    let section_count = || {
+        count
+            .get_or_init(|| {
+                let end = match measured_end {
+                    Some(end) => end,
+                    None => supplied_end(model, objects.as_slice(), section, context)?,
+                };
+                if end < physical || end > context.total {
+                    return Err(FieldError::Model(ModelError::InvalidLocation));
+                }
+                Ok(end - physical_start + 1)
+            })
+            .clone()
+    };
+    page.header = resolve(&sections, &page, context, ordinal, &section_count, |s| {
+        &s.header
+    })?;
+    page.footer = resolve(&sections, &page, context, ordinal, &section_count, |s| {
+        &s.footer
+    })?;
     Ok(page)
 }

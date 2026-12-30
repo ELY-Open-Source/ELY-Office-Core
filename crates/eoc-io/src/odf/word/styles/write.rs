@@ -7,9 +7,7 @@ fn text_xml(format: &Format) -> Result<String> {
         return Ok(String::new());
     }
     let mut result = format!(r#"<style:text-properties xmlns:style="{STYLE}" xmlns:fo="{FO}""#);
-    for (key, value) in text_attributes(format)? {
-        result.push_str(&format!(r#" {key}="{}""#, xml::escape(&value)?));
-    }
+    result.push_str(&properties::text_xml_attributes(&text_attributes(format)?)?);
     result.push_str("/>");
     Ok(result)
 }
@@ -85,8 +83,16 @@ fn edit_format(props: Node<'_, '_>, old: &Format, new: &Format, edits: &mut Edit
     let left = text_attributes(old)?;
     let right = text_attributes(new)?;
     let keys: BTreeSet<_> = left.keys().chain(right.keys()).collect();
-    for (ns, prefix) in [(FO, "fo"), (STYLE, "style")] {
+    for (ns, prefix) in properties::TEXT_NAMESPACES {
         let mut changes = Vec::new();
+        if ns == TEXT && old.hidden != new.hidden {
+            if old.hidden.is_none() && props.has_attribute((TEXT, "display")) {
+                return Err(Error::Unrepresentable);
+            }
+            if properties::hidden_condition(props) {
+                changes.push(("condition", None));
+            }
+        }
         for &key in &keys {
             let (name, local) = key.split_once(':').ok_or(Error::Unrepresentable)?;
             if name == prefix && left.get(key) != right.get(key) {

@@ -3,13 +3,14 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use eoc_model::{
-    Break, EditTarget, ListLevel, ListSuffix, Model, ObjectId, RevisionKind, TextFormat,
+    Break, EditTarget, Format, ListLevel, ListSuffix, Model, ObjectId, RevisionId, RevisionKind,
+    TextFormat,
 };
 use eoc_text::{
     Cluster, Feature, FontIssue, Glyph, LineBox, Paragraph, StyledRange, TextLayout, TextStyle,
 };
 
-use super::{Pager, PaginationError, Result, typography::word_features};
+use super::{Pager, PaginationError, PrintOptions, Result, typography::word_features};
 use crate::{ListLabel, ReviewView, review_text};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -23,26 +24,28 @@ pub(super) struct Piece {
     pub display: Range<usize>,
     pub source: Option<usize>,
     pub mark: Option<Mark>,
+    /// Revision ID and its anchor in final text, including zero-length deletions.
+    pub revision: Option<(RevisionId, usize)>,
 }
 
-pub(super) struct Content {
-    pub object: ObjectId,
-    pub text: Arc<str>,
-    pub formats: Vec<TextFormat>,
-    pub pieces: Vec<Piece>,
-    pub breaks: BTreeMap<usize, Break>,
-    pub color: [u8; 3],
-    pub rtl: Option<bool>,
-    pub styles: Vec<StyledRange>,
-    pub mark_style: Option<TextStyle>,
-    pub marker: Option<(eoc_text::LineMetrics, Option<eoc_text::FontId>)>,
-    pub exact: bool,
-    pub char_pitch: Option<i64>,
-    pub hyphens: Vec<usize>,
-    pub hyphens_missing: bool,
-    pub inline: Vec<(ObjectId, eoc_text::InlineBox)>,
-    pub note_marks: Vec<super::notes::Anchor>,
-    pub note_page: usize,
+pub(crate) struct Content {
+    pub(super) object: ObjectId,
+    pub(super) text: Arc<str>,
+    pub(super) formats: Vec<TextFormat>,
+    pub(super) pieces: Vec<Piece>,
+    pub(super) breaks: BTreeMap<usize, Break>,
+    pub(super) color: [u8; 3],
+    pub(super) rtl: Option<bool>,
+    pub(super) styles: Vec<StyledRange>,
+    pub(super) mark_style: Option<TextStyle>,
+    pub(super) marker: Option<(eoc_text::LineMetrics, Option<eoc_text::FontId>)>,
+    pub(super) exact: bool,
+    pub(super) char_pitch: Option<i64>,
+    pub(super) hyphens: Vec<usize>,
+    pub(super) hyphens_missing: bool,
+    pub(super) inline: Vec<(ObjectId, eoc_text::InlineBox)>,
+    pub(super) note_marks: Vec<super::notes::Anchor>,
+    pub(super) note_page: usize,
 }
 
 fn copy(
@@ -50,7 +53,20 @@ fn copy(
     formats: &[TextFormat],
     source: Range<usize>,
     destination: usize,
+    inherited: Option<&Format>,
 ) {
+    let mut cursor = destination;
+    let gap = |result: &mut Vec<TextFormat>, bytes: Range<usize>| {
+        if !bytes.is_empty()
+            && let Some(format) = inherited
+            && format != &Format::default()
+        {
+            result.push(TextFormat {
+                bytes,
+                format: format.clone(),
+            });
+        }
+    };
     let first = formats.partition_point(|run| run.bytes.end <= source.start);
     for run in formats[first..]
         .iter()
@@ -58,11 +74,16 @@ fn copy(
     {
         let a = run.bytes.start.max(source.start) - source.start;
         let b = run.bytes.end.min(source.end) - source.start;
+        gap(result, cursor..destination + a);
+        let mut format = inherited.cloned().unwrap_or_default();
+        format.overlay(&run.format);
+        cursor = destination + b;
         result.push(TextFormat {
-            bytes: destination + a..destination + b,
-            format: run.format.clone(),
+            bytes: destination + a..cursor,
+            format,
         });
     }
+    gap(result, cursor..destination + source.len());
 }
 
 impl Content {
@@ -96,12 +117,20 @@ impl Content {
     pub fn paragraph(
         model: &Model,
         id: ObjectId,
-        base: &TextStyle,
-        view: ReviewView,
+        options: &PrintOptions,
         label: Option<&ListLabel>,
         level: Option<&ListLevel>,
     ) -> Result<Self> {
+        let base = &options.default_style;
+        let view = options.review_view();
         let projected = review_text(model, id, view)?;
+        let inherited = model
+            .object_style(id)?
+            .map(|style| model.resolve_style(style))
+            .transpose()?;
+        let inherited = inherited
+            .as_ref()
+            .unwrap_or(&model.word_settings().default_format);
         let mut value = String::new();
         if let Some(label) = label {
             value.push_str(&label.text);
@@ -113,7 +142,28 @@ impl Content {
         }
         let prefix = value.len();
         value.push_str(&projected.text);
-        let resolved = model.layout_formats(EditTarget::Object(id))?;
+        let resolved = if view == ReviewView::Original
+            && model
+                .revisions(id)?
+                .iter()
+                .any(|r| matches!(r.kind, RevisionKind::Formatting { .. }))
+        {
+            let mut direct = Vec::new();
+            for span in &projected.spans {
+                if !span.bytes.is_empty() && !span.source.is_empty() {
+                    copy(
+                        &mut direct,
+                        &projected.formats,
+                        span.bytes.clone(),
+                        span.source.start,
+                        None,
+                    );
+                }
+            }
+            model.layout_formats_with_direct(id, &direct)?
+        } else {
+            model.layout_formats(EditTarget::Object(id))?
+        };
         let mut result = Self::plain(id, &value);
         let mut formats = Vec::new();
         let props = model.paragraph_properties(id)?;
@@ -134,18 +184,22 @@ impl Content {
             }
             let display = prefix + span.bytes.start..prefix + span.bytes.end;
             let source = (span.bytes.len() == span.source.len()).then_some(span.source.start);
-            if source.is_none()
-                || view == ReviewView::Original
-                    && matches!(kind, Some(RevisionKind::Formatting { .. }))
-            {
+            if source.is_none() {
                 copy(
                     &mut formats,
                     &projected.formats,
                     span.bytes.clone(),
                     display.start,
+                    Some(inherited),
                 );
             } else {
-                copy(&mut formats, &resolved, span.source.clone(), display.start);
+                copy(
+                    &mut formats,
+                    &resolved,
+                    span.source.clone(),
+                    display.start,
+                    None,
+                );
             }
             let mark = if view == ReviewView::Markup {
                 kind.map(|kind| match kind {
@@ -156,6 +210,10 @@ impl Content {
             } else {
                 None
             };
+            let revision = span
+                .revision
+                .filter(|_| mark.is_some() || source.is_none())
+                .map(|id| (id, span.source.start));
             if let Some(start) = source {
                 let first = props.breaks.partition_point(|(at, _)| *at < start);
                 for &(at, kind) in props.breaks[first..]
@@ -167,6 +225,7 @@ impl Content {
             }
             if let Some(last) = result.pieces.last_mut()
                 && last.mark == mark
+                && last.revision == revision
                 && last.display.end == display.start
                 && last.source.map(|s| s + last.display.len()) == source
             {
@@ -176,6 +235,7 @@ impl Content {
                     display,
                     source,
                     mark,
+                    revision,
                 });
             }
         }
@@ -184,16 +244,10 @@ impl Content {
                 display: prefix..prefix,
                 source: Some(0),
                 mark: None,
+                revision: None,
             });
         }
         result.styled(base, formats);
-        let inherited = model
-            .object_style(id)?
-            .map(|style| model.resolve_style(style))
-            .transpose()?;
-        let inherited = inherited
-            .as_ref()
-            .unwrap_or(&model.word_settings().default_format);
         let mark = eoc_render::text_style(&eoc_render::text_style(base, inherited), &props.mark);
         if prefix > 0
             && let Some(level) = level
@@ -209,6 +263,7 @@ impl Content {
                 );
             }
             let mut format = level.format.clone();
+            format.hidden = format.hidden.or(props.mark.hidden).or(inherited.hidden);
             format.color_rgb = format
                 .color_rgb
                 .or(props.mark.color_rgb)
@@ -226,6 +281,7 @@ impl Content {
             );
         }
         result.mark_style = Some(mark);
+        result.filter_hidden(options.show_hidden)?;
         Ok(result)
     }
 

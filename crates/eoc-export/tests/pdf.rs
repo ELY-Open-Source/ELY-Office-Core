@@ -1,3 +1,6 @@
+#[path = "pdf/review.rs"]
+mod review;
+
 use std::collections::BTreeMap;
 
 use eoc_doc::{OutputPage, PrintOptions, ReviewView};

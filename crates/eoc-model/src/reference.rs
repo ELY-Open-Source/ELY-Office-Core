@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use crate::ModelError;
+use crate::{ModelError, NumberFormat};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TextReference {
@@ -98,6 +98,14 @@ fn token<'a>(source: &mut &'a str) -> Option<&'a str> {
 
 impl BodyField {
     pub fn code(&self) -> Option<FieldCode<'_>> {
+        self.parse().map(|(code, _)| code)
+    }
+
+    pub fn number_format(&self) -> Option<NumberFormat> {
+        self.parse()?.1
+    }
+
+    fn parse(&self) -> Option<(FieldCode<'_>, Option<NumberFormat>)> {
         let mut source = self.instruction.trim();
         let command = token(&mut source)?;
         let mut code = match command.to_ascii_uppercase().as_str() {
@@ -119,19 +127,43 @@ impl BodyField {
             "INDEX" => FieldCode::Index,
             _ => return None,
         };
+        let mut number = None;
         let mut action_set = false;
         let mut levels_set = false;
         while !source.trim().is_empty() {
             let switch = token(&mut source)?;
             match (&mut code, switch) {
-                (field, "\\*") => {
-                    let format = token(&mut source)?;
-                    if !(format.eq_ignore_ascii_case("MERGEFORMAT")
-                        || (matches!(field, FieldCode::Sequence { .. })
-                            && format.eq_ignore_ascii_case("ARABIC")))
+                (field, switch) if switch.starts_with("\\*") => {
+                    let format = if switch == "\\*" {
+                        token(&mut source)?
+                    } else {
+                        &switch[2..]
+                    };
+                    if format.eq_ignore_ascii_case("MERGEFORMAT")
+                        || format.eq_ignore_ascii_case("CHARFORMAT")
+                    {
+                        continue;
+                    }
+                    if number.is_some()
+                        || !matches!(
+                            field,
+                            FieldCode::Page
+                                | FieldCode::PageReference(_)
+                                | FieldCode::NumPages
+                                | FieldCode::SectionPages
+                                | FieldCode::Sequence { .. }
+                        )
                     {
                         return None;
                     }
+                    number = Some(match format {
+                        v if v.eq_ignore_ascii_case("Arabic") => NumberFormat::Decimal,
+                        "ROMAN" => NumberFormat::UpperRoman,
+                        "roman" => NumberFormat::LowerRoman,
+                        "ALPHABETIC" => NumberFormat::UpperLetter,
+                        "alphabetic" => NumberFormat::LowerLetter,
+                        _ => return None,
+                    });
                 }
                 (FieldCode::Reference(_) | FieldCode::PageReference(_), "\\h") => {}
                 (FieldCode::TableOfContents { .. }, "\\h" | "\\z" | "\\u") => {}
@@ -158,13 +190,13 @@ impl BodyField {
                 _ => return None,
             }
         }
-        Some(code)
+        Some((code, number))
     }
 }
 
 pub(super) fn validate(references: &[TextReference], text: &str) -> Result<(), ModelError> {
     let mut position = 0;
-    let mut field_end = 0;
+    let mut ends = Vec::new();
     let mut link_end = 0;
     for reference in references {
         let bytes = &reference.bytes;
@@ -189,9 +221,17 @@ pub(super) fn validate(references: &[TextReference], text: &str) -> Result<(), M
             }
             ReferenceKind::IndexEntry(key) => bytes.is_empty() && name(key),
             ReferenceKind::Field(field) => {
-                let valid = position >= field_end && field.code().is_some();
-                field_end = bytes.end;
-                valid
+                while ends.last().is_some_and(|end| position >= *end) {
+                    ends.pop();
+                }
+                if ends.len() == 64 {
+                    return Err(ModelError::ResourceLimit);
+                }
+                if ends.last().is_some_and(|end| bytes.end > *end) {
+                    return Err(ModelError::InvalidLocation);
+                }
+                ends.push(bytes.end);
+                field.code().is_some()
             }
         };
         if !valid {

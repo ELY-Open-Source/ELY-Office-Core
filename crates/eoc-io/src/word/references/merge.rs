@@ -39,7 +39,7 @@ pub(in crate::word) fn implicit_formats(
         .paragraph_properties(old)?
         .references
         .iter()
-        .any(field)
+        .any(|r| matches!(r.kind, ReferenceKind::Field(_)))
         || before.paragraph_format(old)? != after.paragraph_format(id)?
         || before.paragraph_properties(old)?.mark != after.paragraph_properties(id)?.mark
         || before.object_style(old)? != after.object_style(id)?

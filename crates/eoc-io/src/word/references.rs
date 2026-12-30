@@ -1,5 +1,6 @@
 //! ECMA-376-1 §§17.11, 17.13.6 and 17.16. All ranges refer to visible paragraph UTF-8.
 mod emit;
+mod fields;
 mod merge;
 mod notes;
 mod read;
@@ -65,12 +66,7 @@ pub(super) fn defer(before: &Model, id: ObjectId, p: Node<'_, '_>, w: &str) -> R
     if refs.is_empty() {
         return Ok(false);
     }
-    if refs.iter().any(|r| {
-        matches!(
-            r.kind,
-            ReferenceKind::Field(_) | ReferenceKind::IndexEntry(_)
-        )
-    }) {
+    if refs.iter().any(fields::control) {
         return Ok(true);
     }
     if let [

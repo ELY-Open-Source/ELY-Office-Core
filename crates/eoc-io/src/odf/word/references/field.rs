@@ -1,7 +1,124 @@
 use super::*;
+use eoc_model::NumberFormat;
 
 const OF: &str = "urn:oasis:names:tc:opendocument:xmlns:of:1.2";
 const WRITER: &str = "http://openoffice.org/2004/writer";
+
+const NUMBERS: [(NumberFormat, &str, &str); 5] = [
+    (NumberFormat::Decimal, "1", "Arabic"),
+    (NumberFormat::UpperRoman, "I", "ROMAN"),
+    (NumberFormat::LowerRoman, "i", "roman"),
+    (NumberFormat::UpperLetter, "A", "ALPHABETIC"),
+    (NumberFormat::LowerLetter, "a", "alphabetic"),
+];
+
+// Repeated letters (AA, BB) use false in ODF 1.2 §19.501 and 1.3 §19.505, true in 1.4 §19.505.
+fn synchronized(version: &str) -> bool {
+    version == "1.4"
+}
+
+pub(super) fn number(field: &BodyField) -> Option<NumberFormat> {
+    field.number_format().or_else(|| {
+        matches!(field.code(), Some(FieldCode::Sequence { .. })).then_some(NumberFormat::Decimal)
+    })
+}
+
+pub(in crate::odf::word) fn read_number(
+    node: Node<'_, '_>,
+    instruction: &mut String,
+) -> Result<()> {
+    let format = node.attribute((STYLE, "num-format"));
+    if let Some(sync) = node.attribute((STYLE, "num-letter-sync")) {
+        let value = match sync {
+            "1" | "true" => true,
+            "0" | "false" => false,
+            _ => return Err(Error::Unsupported),
+        };
+        let version = node
+            .document()
+            .root_element()
+            .attribute((OFFICE, "version"))
+            .ok_or(Error::Unsupported)?;
+        if !matches!(format, Some("a" | "A")) || value != synchronized(version) {
+            return Err(Error::Unsupported);
+        }
+    }
+    let Some(format) = format else { return Ok(()) };
+    let (_, _, name) = NUMBERS
+        .iter()
+        .find(|(_, odf, _)| *odf == format)
+        .ok_or(Error::Unsupported)?;
+    if format != "1" || !node.has_tag_name((TEXT, "sequence")) {
+        instruction.push_str(r" \* ");
+        instruction.push_str(name);
+    }
+    Ok(())
+}
+
+fn encoding(field: &BodyField, node: Node<'_, '_>) -> Result<Option<(&'static str, Option<bool>)>> {
+    let version = node
+        .document()
+        .root_element()
+        .attribute((OFFICE, "version"))
+        .ok_or(Error::Unrepresentable)?;
+    encoding_for_version(field, version)
+}
+
+pub(in crate::odf::word) fn encoding_for_version(
+    field: &BodyField,
+    version: &str,
+) -> Result<Option<(&'static str, Option<bool>)>> {
+    let Some(number) = number(field) else {
+        return Ok(None);
+    };
+    if !matches!(
+        field.code(),
+        Some(FieldCode::Page | FieldCode::NumPages | FieldCode::Sequence { .. })
+    ) {
+        return Err(Error::Unrepresentable);
+    }
+    let (_, format, _) = NUMBERS
+        .into_iter()
+        .find(|(v, _, _)| *v == number)
+        .ok_or(Error::Unrepresentable)?;
+    Ok(Some((
+        format,
+        matches!(format, "a" | "A").then(|| synchronized(version)),
+    )))
+}
+
+pub(super) fn patch(
+    node: Node<'_, '_>,
+    before: &BodyField,
+    after: &BodyField,
+    old: Option<&str>,
+    value: &str,
+    edits: &mut Edits,
+) -> Result<()> {
+    if after.dirty || after.locked {
+        return Err(Error::Unrepresentable);
+    }
+    if number(before) != number(after) {
+        let (format, sync) = match encoding(after, node)? {
+            Some((format, sync)) => (Some(format), sync.map(|v| if v { "true" } else { "false" })),
+            None => (None, None),
+        };
+        crate::odf::word::properties::attributes(
+            node,
+            STYLE,
+            "style",
+            &[("num-format", format), ("num-letter-sync", sync)],
+            edits,
+        )?;
+    }
+    if old != Some(value) {
+        if value.contains(['\n', '\r', '\t']) {
+            return Err(Error::Unrepresentable);
+        }
+        edits.set_inner(node, escape(value)?)?;
+    }
+    Ok(())
+}
 
 fn sequence(node: Node<'_, '_>) -> Result<String> {
     attributes(
@@ -64,15 +181,7 @@ fn sequence(node: Node<'_, '_>) -> Result<String> {
 }
 
 pub(super) fn read(node: Node<'_, '_>) -> Result<BodyField> {
-    if !matches!(node.attribute((STYLE, "num-format")), None | Some("1"))
-        || !matches!(
-            node.attribute((STYLE, "num-letter-sync")),
-            None | Some("false" | "0")
-        )
-    {
-        return Err(Error::Unsupported);
-    }
-    let instruction = match node.tag_name().name() {
+    let mut instruction = match node.tag_name().name() {
         "page-number" => {
             attributes(
                 node,
@@ -118,6 +227,7 @@ pub(super) fn read(node: Node<'_, '_>) -> Result<BodyField> {
         "sequence" => sequence(node)?,
         _ => return Err(Error::Unsupported),
     };
+    read_number(node, &mut instruction)?;
     let field = BodyField {
         instruction,
         locked: false,
@@ -196,7 +306,7 @@ impl<'a, 'i> Catalog<'a, 'i> {
             return Err(Error::Unrepresentable);
         }
         let code = field.code().ok_or(Error::Unrepresentable)?;
-        let (tag, attrs) = match code {
+        let (tag, mut attrs) = match code {
             FieldCode::Page => ("page-number", r#" text:select-page="current""#.to_owned()),
             FieldCode::NumPages => ("page-count", String::new()),
             FieldCode::Reference(name) | FieldCode::PageReference(name) => {
@@ -234,7 +344,7 @@ impl<'a, 'i> Catalog<'a, 'i> {
                     SequenceAction::RestartAt(_) => return Err(Error::Unrepresentable),
                 };
                 let mut attrs = format!(
-                    r#" xmlns:style="{STYLE}" xmlns:of="{OF}" text:name="{}" text:formula="of:={}" style:num-format="1""#,
+                    r#" xmlns:of="{OF}" text:name="{}" text:formula="of:={}""#,
                     escape(name)?,
                     escape(&expr)?
                 );
@@ -250,6 +360,14 @@ impl<'a, 'i> Catalog<'a, 'i> {
                 return Err(Error::Unrepresentable);
             }
         };
+        if let Some((format, sync)) = encoding(field, self.body)? {
+            attrs.push_str(&format!(
+                r#" xmlns:style="{STYLE}" style:num-format="{format}""#
+            ));
+            if let Some(sync) = sync {
+                attrs.push_str(&format!(r#" style:num-letter-sync="{sync}""#));
+            }
+        }
         Ok(format!(
             r#"<text:{tag} xmlns:text="{TEXT}"{attrs}>{}</text:{tag}>"#,
             escape(text)?
