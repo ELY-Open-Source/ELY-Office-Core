@@ -7,7 +7,7 @@ use crate::registry;
 
 pub(crate) enum Buffer {
     Bytes(Vec<u8>),
-    Tile(CpuTile),
+    Tile(Box<CpuTile>),
 }
 
 impl Buffer {

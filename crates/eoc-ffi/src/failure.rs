@@ -4,7 +4,7 @@ use std::fmt::Debug;
 use std::mem;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use eoc::model::{ModelError, ObjectId, TableError};
+use eoc::model::{ModelError, ObjectId, TableError, memory::MemoryError};
 use eoc::render::{ImageError, RenderError};
 use eoc::table::calculation;
 use eoc::text::LayoutError;
@@ -189,10 +189,25 @@ fn key(area: &str, error: &impl Debug) -> String {
     name
 }
 
+impl From<MemoryError> for Failure {
+    fn from(error: MemoryError) -> Self {
+        let status = match error {
+            MemoryError::InvalidLimits => EOC_INVALID_ARGUMENT,
+            _ => EOC_RESOURCE_LIMIT,
+        };
+        let failure = Self::new(status, key("memory", &error));
+        match error {
+            MemoryError::Limit(exceeded) => failure.versions(exceeded.limit, exceeded.after),
+            _ => failure,
+        }
+    }
+}
+
 impl From<ModelError> for Failure {
     fn from(error: ModelError) -> Self {
         use ModelError as E;
         let status = match error {
+            E::Memory(error) => return error.into(),
             E::IdExhausted | E::VersionExhausted | E::ResourceLimit => EOC_RESOURCE_LIMIT,
             E::Cancelled => EOC_CANCELLED,
             E::InternalError => EOC_INTERNAL_ERROR,
@@ -208,6 +223,7 @@ impl From<ModelError> for Failure {
             | E::NameConflict
             | E::StyleConflict(_)
             | E::CommentInUse(_)
+            | E::CustomShowInUse(_)
             | E::SlideInUse { .. }
             | E::SheetInUse(_)
             | E::StyleInUse(_)
@@ -226,7 +242,10 @@ impl From<ModelError> for Failure {
             | E::DuplicateCell(cell)
             | E::InvalidNumber(cell) => failure.at(cell.table, cell.row, cell.column),
             E::InvalidRange(range) => failure.at(range.table, range.first_row, range.first_column),
-            E::MissingObject(id) | E::SheetInUse(id) | E::SelfReference(id) => failure.at(id, 0, 0),
+            E::MissingObject(id)
+            | E::SheetInUse(id)
+            | E::CustomShowInUse(id)
+            | E::SelfReference(id) => failure.at(id, 0, 0),
             E::Restricted {
                 object: Some(id), ..
             }
@@ -253,6 +272,7 @@ impl From<ImageError> for Failure {
     fn from(error: ImageError) -> Self {
         let status = match error {
             ImageError::Font(error) => return error.into(),
+            ImageError::Memory(error) => return error.into(),
             ImageError::Unsupported | ImageError::ExternalContent => EOC_UNSUPPORTED,
             ImageError::ResourceLimit => EOC_RESOURCE_LIMIT,
             ImageError::InvalidPage => EOC_INVALID_ARGUMENT,
@@ -265,6 +285,7 @@ impl From<ImageError> for Failure {
 impl From<LayoutError> for Failure {
     fn from(error: LayoutError) -> Self {
         let status = match error {
+            LayoutError::Memory(error) => return error.into(),
             LayoutError::Io(_) => EOC_IO_ERROR,
             LayoutError::ResourceLimit => EOC_RESOURCE_LIMIT,
             LayoutError::MissingFont => EOC_UNSUPPORTED,
@@ -282,6 +303,7 @@ impl From<RenderError> for Failure {
             RenderError::Model(error) => return error.into(),
             RenderError::Image(error) => return error.into(),
             RenderError::Layout(error) => return error.into(),
+            RenderError::Memory(error) => return error.into(),
             RenderError::StaleFrame => EOC_STALE_REVISION,
             RenderError::ResourceLimit => EOC_RESOURCE_LIMIT,
             RenderError::UnsupportedGlyph(_) | RenderError::UnsupportedObject(_) => EOC_UNSUPPORTED,
@@ -313,6 +335,7 @@ impl From<FileError> for Failure {
             E::Model(error) => return error.into(),
             E::Table(error) => return error.into(),
             E::Image(error) => return error.into(),
+            E::Memory(error) => return error.into(),
             E::Cancelled => EOC_CANCELLED,
             E::CredentialRequired => EOC_PASSWORD_REQUIRED,
             E::InvalidCredential => EOC_INVALID_PASSWORD,
@@ -322,7 +345,7 @@ impl From<FileError> for Failure {
             | E::InvalidPackage
             | E::InvalidShowComment
             | E::InvalidSlideIndex => EOC_CORRUPT,
-            E::Unsupported => EOC_UNSUPPORTED,
+            E::Unsupported | E::UnsupportedTransition(_) => EOC_UNSUPPORTED,
             E::Unrepresentable | E::ConfirmationRequired => EOC_LOSSY_SAVE,
             E::Limit | E::ShowCommentLimit => EOC_RESOURCE_LIMIT,
             E::ReadOnly | E::NeedsNewFile => EOC_READ_ONLY,
@@ -379,6 +402,14 @@ impl From<::eoc_worker::Error> for Failure {
             E::StaleRevision => EOC_STALE_REVISION,
             E::Conflict => EOC_CONFLICT,
             E::ResourceLimit => EOC_RESOURCE_LIMIT,
+            E::PasswordRequired => EOC_PASSWORD_REQUIRED,
+            E::InvalidPassword => EOC_INVALID_PASSWORD,
+            E::ProtectionUnavailable => EOC_PROTECTION_UNAVAILABLE,
+            E::ReadOnly => EOC_READ_ONLY,
+            E::CalculationFailed => EOC_CALCULATION_FAILED,
+            E::LossySave => EOC_LOSSY_SAVE,
+            E::Cancelled => EOC_CANCELLED,
+            E::DeviceLost => EOC_DEVICE_LOST,
             E::Random(_) | E::InternalError => EOC_INTERNAL_ERROR,
         };
         Self::new(status, name)
@@ -387,6 +418,8 @@ impl From<::eoc_worker::Error> for Failure {
 
 #[cfg(test)]
 mod tests {
+    use eoc::model::memory::{Category, Exceeded, Quota};
+
     use super::*;
 
     #[test]
@@ -417,6 +450,29 @@ mod tests {
         assert_eq!(
             Failure::from(FileError::CredentialRequired).key,
             "file.credential_required"
+        );
+        let limit = MemoryError::Limit(Exceeded {
+            quota: Quota::Process,
+            category: Category::Model,
+            limit: 10,
+            before: 8,
+            after: 12,
+        });
+        for failure in [
+            Failure::from(limit),
+            FileError::Model(ModelError::Memory(limit)).into(),
+        ] {
+            assert_eq!(failure.key, "memory.limit");
+            let error = failure.describe();
+            assert_eq!(
+                (error.status, error.expected, error.actual),
+                (EOC_RESOURCE_LIMIT, 10, 12)
+            );
+        }
+        let locked = Failure::from(::eoc_worker::Error::ReadOnly);
+        assert_eq!(
+            (locked.status, locked.key.as_str()),
+            (EOC_READ_ONLY, "worker.read_only")
         );
         let unknown = Failure::from(::eoc_worker::Error::CommitUnknown);
         assert_eq!(

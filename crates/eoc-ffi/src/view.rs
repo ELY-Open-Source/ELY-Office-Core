@@ -427,7 +427,7 @@ pub unsafe extern "C" fn eoc_frame_paint(
             .paint(area, frame.tile_bytes)
             .map_err(|error: RenderError| Failure::from(error))?;
         let info = describe_tile(&painted);
-        buffer.write(registry::insert_buffer(Buffer::Tile(painted))?);
+        buffer.write(registry::insert_buffer(Buffer::Tile(Box::new(painted)))?);
         output.write(info);
         Ok(())
     })
