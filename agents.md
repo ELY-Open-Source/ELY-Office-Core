@@ -58,6 +58,10 @@
 - 动画起点用 `AnimationClock` 计算。文件时间树由 `slides/animation/tree.rs` 换算。新增影响画面的步骤状态须同时写入 `Mark` 和 `record.rs` 的 `digest`。
 - 跨稿粘贴用 `Session::paste_slides`，先用 `preview_slide_paste` 逐项展示 `losses`。拆分组合用 `Transaction::split_groups`。粘贴期间保持来源文档打开。
 - 暂停或翻页时把 `Turn::passed` 交给 `Show::pass_bookmarks`。
+- 分步动画每次翻页或恢复后先调 `Show::measure`，再取帧。
+- 恢复点由 `Autosave::poll` 的请求触发，用 `Session::capture_recovery` 和 `RecoveryLog::write` 写入，结果转为 `RecoveryOutcome` 回传。提交前调 `RecoveryLog::begin_write`，提交后调 `finish_write`。进程退出后先取 `Store::branches`，再逐份 `inspect`，用 `Storage::resolution` 核对提交。分批加载完成后调 `restore_recovery`。恢复目录须在本地磁盘。格式变更时递增 `FORMAT_VERSION`。
+- 命令行在 `crates/eoc-cli`，只调用公开 SDK。改子命令后运行 `python -B tests/run_cli.py <eoc>`。
+- 经套接字传送的描述符须留到对方应答后再关闭。macOS 会销毁传送途中的套接字。
 - 可访问 PDF 用 `pdf_with`，宿主展示 `PdfReport`。禁止嵌入的字体用 `with_embeddable_fonts` 替换。
 - 范围输出用 `plan_slide_range`、`plan_sheet_range`、`plan_document_range`。先展示依赖与差异，确认后写新文件。
 - 像素、扫描和聚合循环走 `eoc_render::simd::Kernels`。测试用 `Kernels::force` 指定路径。`unsafe` 只写在 `simd`。新增路径须与标量逐项比对。
@@ -71,7 +75,7 @@
 - [`eoc-io`](crates/eoc-io/) 读写 OOXML 和 ODF。导入 DOC、RTF、TXT 和 XLS，旧代码页使用 `encoding_rs` 0.8.42。导入文件没有原路径写回权。使用 `zip` 9.8.2 的 Stored 与 Deflate、`quick-xml` 0.41.0 的深度预检和 `roxmltree` 0.21.1 的原文范围。禁用 DTD。XML 最多嵌套 256 层。超过 64 层时在有界栈中解析，错误直接返回。随产物保留[第三方许可与声明](licenses/)。文档坐标换算常量由 `eoc-model` 统一提供。
 - 图表用 `Snapshot::chart_data` 取得同版源数据，未确认的公式不能用于绘制或编码。用 `Session::open_embedded_chart` 绑定 OOXML 图表、关系和工作簿。用 `encode_embedded_chart` 一次生成 XML 与工作簿，不能分开保存。文字文档用 `word_chart_count` 和 `open_word_chart` 按正文锚点取得图表子文档。用 `encode_with_word_charts` 同时提交父快照及要保存的图表快照。未提交的沿用原部件。坐标轴按物理 x、y 排列。横条图的 x 轴是数值轴。
 - 批注用 `Session::insert_comment`，正文绑定字节区间，备注绑定单元格，演示绑定页 ID 和 EMU 坐标。各应用按原格式保留锚点，不支持的输出须拒绝。
-- 用 `Session::create` 新建，用 `open` 借用文件或 `open_bytes` 读取内存包。用 `input` 查询输入类型和格式。模板不绑定原件。含宏文档只读。用 `encode` 从同一文档的快照生成原格式字节。原件编码要求绑定来源。编码不写文件，不更新保存点。文件提交由宿主或 CLI 的存储层负责。
+- 用 `Session::create` 新建，用 `open` 借用文件或 `open_bytes` 读取内存包。用 `input` 查询输入类型和格式。模板不绑定原件。含宏文档只读。用 `encode` 从同一文档的快照生成原格式字节。原件编码要求绑定来源。编码不写文件，不更新保存点。文件提交用 `eoc::storage::Storage`。按 `plan_write` 或 `plan_output`、`begin_write`、`commit`、`finish_write` 顺序调用。启动时先 `resolve`，结果交给宿主后 `acknowledge`。`CommitUnknown` 只能经 `query` 核实，不得重试覆盖。
 - 原路径保存用 `Session::prepare_save`。返回 `SavePlan::Unchanged` 时保持原件和时间不变。`SaveTarget::NewFile` 强制编码。跨格式用 `plan_conversion` 核对快照与差异，默认调用 `encode`。仅在用户确认该计划后用 `encode_confirmed` 写到新文件。
 - 外链按原始来源、所在部件和引用编号分开。用 `Session::external_links` 读指定快照，`cache=None` 表示未解析。宿主取得用户授权后调用 `authorize_external`。来源变更只调 `notify_changed`。授权更新用 `update` 传预期版本和宿主提供的内容，内核不访问 URI。显示缓存以同一快照的 `ExternalLink` 为准。字段与表格的源对象在重开后反映写回值。
 - 图片和链接对象接收预览图字节。DOCX 文本字段和 ODT 文本节接收 UTF-8，XLSX 外部工作簿接收显式默认命名空间的规范 `sheetDataSet`，ODS 表来源接收 UTF-8 TSV。缺少定位依据、变更影响其他来源或写回校验失败时拒绝更新。
