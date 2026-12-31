@@ -1,0 +1,251 @@
+use eoc_model::{
+    AnimationBuild, AnimationStart, DiagnosticKind, Location, MediaSource, Model, ObjectId,
+    ShowAction, ShowKind, ShowPages, SlideAnimation, SlideId, SlideTransition, Snapshot,
+    TransitionEffect,
+};
+
+use super::{ConversionDifference, ConversionEffect, ConversionSubject};
+use crate::{DocumentApp, Error, FileFormat, Input, Package, Result};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShowConflictKind {
+    UnknownTransition,
+    /// Saving in place never swaps the effect. A conversion lists it as a difference instead.
+    Morph,
+    /// OpenDocument stores one click rule for the whole presentation.
+    MixedAdvanceClick,
+    /// Position in the page's animation list.
+    Animation(usize),
+    CustomShowAction,
+    /// An online or missing file has no address that a new package may carry.
+    MediaSource,
+    Kiosk,
+    Scrollbar,
+    PageRange,
+    Pause,
+    AnimationsOff,
+    NarrationOff,
+    SourceMarkup(DiagnosticKind),
+}
+
+/// Something the target format cannot store, so encoding to it is refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShowConflict {
+    pub slide: Option<SlideId>,
+    pub object: Option<ObjectId>,
+    pub source: Option<Location>,
+    pub kind: ShowConflictKind,
+}
+
+fn exact(value: f64, scale: f64) -> bool {
+    let scaled = value * scale;
+    scaled.round() / scale == value && (0. ..=f64::from(u32::MAX)).contains(&scaled)
+}
+
+fn expressible(item: &SlideAnimation, odp: bool) -> bool {
+    if odp {
+        // These characters end or split a SMIL marker reference.
+        if let AnimationStart::Bookmark { name, .. } = &item.start
+            && (name != name.trim() || name.contains([';', '(', ')', '\r', '\n', '\t']))
+        {
+            return false;
+        }
+        return !matches!(
+            item.build,
+            AnimationBuild::ListLevel(_) | AnimationBuild::Series(_) | AnimationBuild::Category(_)
+        );
+    }
+    item.repeat.is_none_or(|n| exact(n, 1000.))
+        && exact(item.accelerate, 100_000.)
+        && exact(item.decelerate, 100_000.)
+}
+
+fn setup(model: &Model, odp: bool, add: &mut impl FnMut(ShowConflictKind)) {
+    use ShowConflictKind::*;
+    let setup = model.show_setup();
+    if !odp {
+        if setup.pause_ms != 0 {
+            add(Pause);
+        }
+        return;
+    }
+    match setup.kind {
+        ShowKind::Kiosk { .. } => add(Kiosk),
+        ShowKind::Window { scrollbar: true } => add(Scrollbar),
+        _ => {}
+    }
+    if let ShowPages::Range {
+        last: Some(last), ..
+    } = setup.pages
+        && last as usize != model.slides().len()
+    {
+        add(PageRange);
+    }
+    if !setup.animations {
+        add(AnimationsOff);
+    }
+    if !setup.narration {
+        add(NarrationOff);
+    }
+}
+
+fn pages(
+    model: &Model,
+    odp: bool,
+    converts: bool,
+    foreign: bool,
+    found: &mut Vec<ShowConflict>,
+) -> Result<()> {
+    use ShowConflictKind::{
+        Animation, CustomShowAction, MixedAdvanceClick, Morph, UnknownTransition,
+    };
+    let mut rule = None;
+    for &slide in model.slides() {
+        let transition = model.slide_transition(slide)?;
+        let mut add = |object, kind| {
+            found.push(ShowConflict {
+                slide: Some(slide),
+                object,
+                source: None,
+                kind,
+            })
+        };
+        if foreign && transition.effect == TransitionEffect::Unknown {
+            add(None, UnknownTransition);
+        }
+        if odp && !converts && matches!(transition.effect, TransitionEffect::Morph(_)) {
+            add(None, Morph);
+        }
+        if odp && *rule.get_or_insert(transition.advance_click) != transition.advance_click {
+            add(None, MixedAdvanceClick);
+        }
+        for (index, item) in model.slide_animations(slide)?.iter().enumerate() {
+            if !expressible(item, odp) {
+                add(Some(item.target), Animation(index));
+            }
+        }
+    }
+    for &id in model.order() {
+        let mut add = |kind| -> Result<()> {
+            found.push(ShowConflict {
+                slide: model.slide_of(id)?,
+                object: Some(id),
+                source: None,
+                kind,
+            });
+            Ok(())
+        };
+        if odp && let Some(ShowAction::Custom { .. }) = model.show_action(id)? {
+            add(CustomShowAction)?;
+        }
+        if converts
+            && let Some(media) = model.slide_media(id)?
+            && matches!(
+                media.source,
+                MediaSource::Online(_) | MediaSource::Missing(_)
+            )
+        {
+            add(ShowConflictKind::MediaSource)?;
+        }
+    }
+    Ok(())
+}
+
+/// ODF has no Morph. PowerPoint's own fallback for other readers is a smooth fade.
+pub(super) fn without_morph(
+    source: &Snapshot,
+    materialized: Option<Snapshot>,
+    differences: &mut Vec<ConversionDifference>,
+) -> Result<Option<Snapshot>> {
+    let morphs = |model: &Model| -> Result<Vec<(SlideId, SlideTransition)>> {
+        let mut found = Vec::new();
+        for &slide in model.slides() {
+            let transition = *model.slide_transition(slide)?;
+            if matches!(transition.effect, TransitionEffect::Morph(_)) {
+                found.push((slide, transition));
+            }
+        }
+        Ok(found)
+    };
+    let listed = morphs(source.model())?;
+    if listed.is_empty() {
+        return Ok(materialized);
+    }
+    differences.extend(listed.iter().map(|&(slide, _)| ConversionDifference {
+        subject: ConversionSubject::Transition(slide),
+        effect: ConversionEffect::Flatten,
+    }));
+    let base = materialized.as_ref().unwrap_or(source);
+    let pages = morphs(base.model())?;
+    let output = base.preview_edit(|tx| {
+        for (slide, transition) in pages {
+            tx.set_slide_transition(
+                slide,
+                SlideTransition {
+                    effect: TransitionEffect::FadeSmoothly,
+                    ..transition
+                },
+            )?;
+        }
+        Ok(())
+    })?;
+    Ok(Some(output))
+}
+
+impl Package {
+    /// Lists every transition, animation, action and show option that `target` cannot hold.
+    pub fn show_conflicts(
+        &self,
+        snapshot: &Snapshot,
+        target: FileFormat,
+    ) -> Result<Vec<ShowConflict>> {
+        if self.input.app() != DocumentApp::Show || target.app() != DocumentApp::Show {
+            return Err(Error::Unsupported);
+        }
+        self.check_output(snapshot)?;
+        let model = snapshot.model();
+        let odp = matches!(target, FileFormat::Odp(_));
+        let converts = !matches!(
+            self.input,
+            Input::Document(format) | Input::Template(format) if format == target
+        );
+        // An import lists its unknown effects as conversion differences and drops them.
+        let foreign = converts && !matches!(self.input, Input::Import(_));
+        let mut found = Vec::new();
+        setup(model, odp, &mut |kind| {
+            found.push(ShowConflict {
+                slide: None,
+                object: None,
+                source: None,
+                kind,
+            })
+        });
+        pages(model, odp, converts, foreign, &mut found)?;
+        if converts {
+            for issue in model.diagnostics() {
+                if matches!(
+                    issue.kind,
+                    DiagnosticKind::UnknownLayoutOption | DiagnosticKind::UnresolvedDependency
+                ) {
+                    let object = issue.location.object();
+                    let owner = object.map(|id| model.slide_of(id)).transpose()?.flatten();
+                    found.push(ShowConflict {
+                        slide: owner.or(issue.source_slide),
+                        object,
+                        source: Some(issue.location.clone()),
+                        kind: ShowConflictKind::SourceMarkup(issue.kind),
+                    });
+                }
+            }
+        }
+        eprintln!(
+            "stage=show_conflicts revision={} target={target:?} conflicts={}",
+            snapshot.version().revision,
+            found.len()
+        );
+        Ok(found)
+    }
+}
+
+#[cfg(test)]
+mod tests;

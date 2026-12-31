@@ -2,16 +2,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use eoc_model::{CustomShow, Model, SlideId, SlideSize};
+use eoc_model::{CustomShow, Model, SlideId, SlideSize, SlideTransition};
 
 use super::drawing::{self, Anchors};
 use super::images::Images;
 use super::records::{Directory, Record, u16_at, u32_at, unicode};
+use super::show::{self, Click};
 use super::text::{self, Body};
 use super::{ConversionEffect, Error, Result, Work, emu, unique};
 use Error::InvalidPackage as Invalid;
 
 pub(super) type Palette = [[u8; 3]; 8];
+
+/// Click actions by position in the object order of the whole file.
+pub(super) type Clicks = Vec<(usize, Click)>;
 
 struct Document<'a> {
     size: SlideSize,
@@ -68,6 +72,8 @@ impl<'a> Document<'a> {
                 (0xff0, 1) => unique(&mut masters, child)?,
                 (0xff0, 0) => unique(&mut slides, child)?,
                 (0x410, _) => unique(&mut shows, child)?,
+                (0x401, _) => work.mark(child, ConversionEffect::Rewrite)?,
+                (0x409, _) => show::mark_links(child, work)?,
                 _ => work.discard(child)?,
             }
         }
@@ -152,6 +158,7 @@ struct Page<'a> {
     master: u32,
     inherit: bool,
     hidden: bool,
+    transition: SlideTransition,
     palette: Option<Palette>,
 }
 
@@ -181,8 +188,8 @@ impl<'a> Page<'a> {
                 0x3ef => return Err(Invalid),
                 0x3f9 => {
                     child.fixed(0, 16)?;
-                    unique(&mut hidden, child.body[10] & 4 != 0)?;
-                    work.mark(child, ConversionEffect::Rewrite)?;
+                    let transition = show::transition(child, record.kind == 0x3ee, work)?;
+                    unique(&mut hidden, (child.body[10] & 4 != 0, transition))?;
                 }
                 0x40c => unique(&mut drawing, child)?,
                 0x7f0 if child.instance == 1 => {
@@ -200,11 +207,13 @@ impl<'a> Page<'a> {
                 _ => work.discard(child)?,
             }
         }
+        let (hidden, transition) = hidden.unwrap_or_default();
         Ok(Self {
             drawing: drawing.ok_or(Invalid)?,
             master,
             inherit: master != 0 && flags & 2 != 0,
-            hidden: hidden.unwrap_or(false),
+            hidden,
+            transition,
             palette,
         })
     }
@@ -243,34 +252,46 @@ fn masters(slides: Vec<Slide<'_>>, work: &mut Work) -> Result<BTreeMap<u32, Mast
     Ok(masters)
 }
 
-pub(super) fn custom_shows(
+pub(super) fn slide_ids(
     directory: &Directory<'_>,
     pages: &[SlideId],
     work: &mut Work,
-) -> Result<Vec<CustomShow>> {
+) -> Result<BTreeMap<u32, SlideId>> {
     let mut slides = None;
+    for child in directory.get(1)?.children() {
+        work.count()?;
+        let child = child?;
+        if (child.kind, child.instance) == (0xff0, 0) {
+            unique(&mut slides, child)?;
+        }
+    }
+    let slides = list(directory, slides, false, &mut BTreeSet::new(), work)?;
+    if slides.len() != pages.len() {
+        return Err(Error::InvalidRange);
+    }
+    Ok(slides
+        .into_iter()
+        .map(|s| s.id)
+        .zip(pages.iter().copied())
+        .collect())
+}
+
+pub(super) fn custom_shows(
+    directory: &Directory<'_>,
+    ids: &BTreeMap<u32, SlideId>,
+    work: &mut Work,
+) -> Result<Vec<CustomShow>> {
     let mut record = None;
     for child in directory.get(1)?.children() {
         work.count()?;
         let child = child?;
-        match (child.kind, child.instance) {
-            (0xff0, 0) => unique(&mut slides, child)?,
-            (0x410, _) => unique(&mut record, child)?,
-            _ => {}
+        if child.kind == 0x410 {
+            unique(&mut record, child)?;
         }
     }
     let Some(record) = record else {
         return Ok(Vec::new());
     };
-    let slides = list(directory, slides, false, &mut BTreeSet::new(), work)?;
-    if slides.len() != pages.len() {
-        return Err(Error::InvalidRange);
-    }
-    let ids: BTreeMap<_, _> = slides
-        .into_iter()
-        .map(|s| s.id)
-        .zip(pages.iter().copied())
-        .collect();
     record.header(15, 0)?;
     let mut shows = Vec::new();
     for show in record.children() {
@@ -329,7 +350,7 @@ pub(super) fn load(
     pictures: &[u8],
     range: Range<usize>,
     work: &mut Work,
-) -> Result<(Model, usize)> {
+) -> Result<(Model, usize, Clicks)> {
     let mut doc = Document::parse(directory.get(1)?, pictures, work)?;
     let mut model = Model::default();
     let mut used = BTreeSet::from([1]);
@@ -337,6 +358,7 @@ pub(super) fn load(
     let slides = list(directory, doc.slides, false, &mut used, work)?;
     let total = slides.len();
     let mut first = true;
+    let mut clicks = Vec::new();
     for (index, mut slide) in slides.into_iter().enumerate() {
         let selected = range.contains(&index);
         if !selected && !work.report {
@@ -366,6 +388,7 @@ pub(super) fn load(
                 first = false;
             }
             model.set_slide_hidden(id, page.hidden)?;
+            model.record_slide_transition(id, page.transition)?;
         }
         let mut target = drawing::Page {
             model: selected.then_some(&mut model),
@@ -374,6 +397,7 @@ pub(super) fn load(
             fonts: &doc.fonts,
             images: &mut doc.images,
             outlines: &mut slide.outlines,
+            clicks: &mut clicks,
             work,
         };
         target.read(page.drawing)?;
@@ -387,5 +411,5 @@ pub(super) fn load(
         }
         doc.images.finish(work)?;
     }
-    Ok((model, total))
+    Ok((model, total, clicks))
 }

@@ -29,8 +29,8 @@ mod xml;
 
 pub use clean::{CleanAction, CleanChange, MacroFreeCopy, SignatureImpact};
 pub use conversion::{
-    Conversion, ConversionDifference, ConversionEffect, ConversionSubject, SlideDependency,
-    SlideDependencyKind, SlideRange, SlideRangeOptions,
+    Conversion, ConversionDifference, ConversionEffect, ConversionSubject, ShowConflict,
+    ShowConflictKind, SlideDependency, SlideDependencyKind, SlideRange, SlideRangeOptions,
 };
 pub use encryption::Encryption;
 use eoc_model::{Document, Model, ModelError, Object, ObjectId, Shape, Snapshot, TableError};

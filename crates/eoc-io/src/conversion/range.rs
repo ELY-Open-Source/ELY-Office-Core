@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::{DocumentApp, Error, FileFormat, Input, Package, Result, encryption};
 use eoc_model::{
     CommentTarget, DiagnosticKind, MediaSource, MediaTrack, Model, ModelError, Object, ObjectId,
-    Shape, SlideId, SlideRect, SlideSettings, Snapshot,
+    Shape, ShowAction, SlideId, SlideRect, SlideSettings, Snapshot,
 };
 
 use super::presentation;
@@ -21,6 +21,7 @@ pub struct SlideRangeOptions {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SlideDependencyKind {
     LinkedSlide(SlideId),
+    CustomShow,
     HiddenContent,
     OriginalImage,
     ExternalMedia,
@@ -31,6 +32,8 @@ pub enum SlideDependencyKind {
     OriginalMarkup(DiagnosticKind),
     UnsupportedComment,
     UnknownTransition,
+    /// The target format has no Morph.
+    MorphTransition,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,6 +130,18 @@ fn dependencies(
                 kind: UnknownTransition,
             });
         }
+        if matches!(target, FileFormat::Odp(_))
+            && matches!(
+                model.slide_transition(slide)?.effect,
+                eoc_model::TransitionEffect::Morph(_)
+            )
+        {
+            deps.push(SlideDependency {
+                slide,
+                object: None,
+                kind: MorphTransition,
+            });
+        }
         if let Some(eoc_model::TransitionSound::Play { source, .. }) = model.slide_sound(slide)? {
             let kind = match source {
                 MediaSource::Missing(_) => Some(MissingMedia),
@@ -155,6 +170,9 @@ fn dependencies(
                 && !selected.contains(&dst)
             {
                 add(LinkedSlide(dst));
+            }
+            if let Some(ShowAction::Custom { .. }) = model.show_action(id)? {
+                add(CustomShow);
             }
             let mut hidden = model.slide_object_settings(id)?.hidden;
             match model.object(id)? {
@@ -323,7 +341,7 @@ impl SlideRange<'_> {
         let model = self.snapshot.model();
         let keep = self.slides.iter().copied().collect::<BTreeSet<_>>();
         let filtered = self.snapshot.preview_edit(|tx| {
-            tx.set_custom_shows(Vec::new())?;
+            tx.set_show_setup(Default::default())?;
             tx.set_slide_sections(Vec::new())?;
             for (id, comment) in model.comments() {
                 let CommentTarget::Slide { slide, .. } = comment.target else {
@@ -334,6 +352,7 @@ impl SlideRange<'_> {
                 }
             }
             tx.retain_slides(&self.slides)?;
+            tx.set_custom_shows(Vec::new())?;
             let mut layouts = BTreeSet::new();
             for &id in &self.slides {
                 tx.set_slide_settings(id, SlideSettings::default())?;

@@ -3,6 +3,7 @@ mod deck;
 mod drawing;
 mod images;
 mod records;
+mod show;
 #[cfg(test)]
 mod tests;
 mod text;
@@ -11,7 +12,7 @@ use std::io::{Cursor, Read};
 use std::ops::Range;
 
 use cfb::CompoundFile;
-use eoc_model::{CustomShow, Model, SlideId};
+use eoc_model::{Model, SlideNavigation};
 
 use self::records::{Directory, Record};
 use crate::{
@@ -54,10 +55,34 @@ pub(super) fn probe(bytes: &[u8]) -> Result<()> {
     Directory::parse(&document, edit).map(drop)
 }
 
-pub(super) fn custom_shows(bytes: &[u8], pages: &[SlideId]) -> Result<Vec<CustomShow>> {
-    let (_, document, edit) = source(bytes)?;
+/// Binds the finished pages of an import to its custom shows, show options and click actions.
+pub(super) fn navigation(bytes: &[u8], models: &[&Model]) -> Result<SlideNavigation> {
+    let (mut file, document, edit) = source(bytes)?;
     let directory = Directory::parse(&document, edit)?;
-    deck::custom_shows(&directory, pages, &mut Work::new(false))
+    let pages: Vec<_> = models.iter().flat_map(|m| m.slides()).copied().collect();
+    let mut work = Work::new(false);
+    let slides = deck::slide_ids(&directory, &pages, &mut work)?;
+    let mut result = SlideNavigation {
+        shows: deck::custom_shows(&directory, &slides, &mut work)?,
+        ..Default::default()
+    };
+    show::setup(&directory, pages.len(), &mut result)?;
+    if show::interactive(&document) {
+        let pictures = pictures(&mut file, document.len())?;
+        // Reading every page again yields the same object order as the published batches.
+        let (_, _, clicks) = deck::load(&directory, &pictures, 0..usize::MAX, &mut work)?;
+        let objects: Vec<_> = models.iter().flat_map(|m| m.order()).copied().collect();
+        show::bind(&directory, clicks, &objects, &slides, &mut result)?;
+    }
+    Ok(result)
+}
+
+fn pictures(file: &mut Container<'_>, used: usize) -> Result<Vec<u8>> {
+    if file.is_stream(PICTURES) {
+        stream(file, PICTURES, MAX_EXPANDED_BYTES - used)
+    } else {
+        Ok(Vec::new())
+    }
 }
 
 pub(super) fn read(
@@ -87,12 +112,8 @@ pub(super) fn read(
             }
         }
     }
-    let pictures = if file.is_stream(PICTURES) {
-        stream(&mut file, PICTURES, MAX_EXPANDED_BYTES - document.len())?
-    } else {
-        Vec::new()
-    };
-    let (model, count) = deck::load(&directory, &pictures, range, &mut work)?;
+    let pictures = pictures(&mut file, document.len())?;
+    let (model, count, _) = deck::load(&directory, &pictures, range, &mut work)?;
     Ok((model, work.losses, count))
 }
 

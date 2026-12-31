@@ -1524,12 +1524,11 @@ fn first_slide_loads_design_and_poster_but_defers_playback_and_embedded_workbook
         "view/m.xml",
         "view/t.xml",
         "view/poster.svg",
+        "entry/opts.xml",
     ] {
         assert!(loaded(path), "{path}");
     }
-    for path in ["view/data.xlsx", "view/clip.mp4", "entry/opts.xml"] {
-        assert!(!loaded(path), "{path}");
-    }
+    assert!(!loaded("view/data.xlsx") && !loaded("view/clip.mp4"));
     let progress = session.load_progress(id)?;
     assert_eq!(progress.page_count, CheckProgress::Complete);
     assert_eq!(progress.search, CheckProgress::Pending);

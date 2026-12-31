@@ -9,6 +9,7 @@ use crate::{DocumentApp, Error, Parts, Result};
 mod author;
 pub(crate) mod guides;
 mod navigation;
+mod show;
 pub(crate) use author::{converted, write_properties};
 pub(crate) use navigation::{read_navigation, read_properties};
 

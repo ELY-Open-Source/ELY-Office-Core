@@ -125,6 +125,7 @@ impl ChangeSet {
                         if old.style != new.style
                             || old.slide_object != new.slide_object
                             || old.slide_link != new.slide_link
+                            || old.show_action != new.show_action
                             || old.slide_frame != new.slide_frame
                             || old.slide_media != new.slide_media
                             || a.document_layout() != b.document_layout()

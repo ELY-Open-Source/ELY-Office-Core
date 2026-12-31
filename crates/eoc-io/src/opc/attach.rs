@@ -227,7 +227,7 @@ pub(crate) fn attach_part(
             "notesMaster" => "ppt/notesMasters",
             "themeOverride" => "ppt/theme",
             "comments" => "ppt/comments",
-            "commentAuthors" => "ppt",
+            "commentAuthors" | "presProps" => "ppt",
             _ => return Err(Error::Unrepresentable),
         }
     } else {

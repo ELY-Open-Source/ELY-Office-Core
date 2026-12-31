@@ -343,6 +343,16 @@ impl<'a> Session<'a> {
             .plan_slide_range(snapshot, slides, target, options)
     }
 
+    /// What `target` cannot store. Show this list before a conversion that would be refused.
+    pub fn show_conflicts(
+        &self,
+        snapshot: &Snapshot,
+        target: FileFormat,
+    ) -> Result<Vec<crate::ShowConflict>> {
+        self.package(snapshot.version().document)?
+            .show_conflicts(snapshot, target)
+    }
+
     pub fn plan_conversion(
         &self,
         snapshot: &Snapshot,

@@ -13,6 +13,7 @@ use self::properties::Properties;
 use super::deck::Palette;
 use super::images::Images;
 use super::records::{Record, u16_at, u32_at};
+use super::show::Click;
 use super::text::{self, Body};
 use super::{ConversionEffect, Error, Result, Work, emu, unique};
 use Error::InvalidPackage as Invalid;
@@ -122,6 +123,7 @@ struct Item<'a> {
     space: Option<SlideRect>,
     textbox: Option<Record<'a>>,
     placeholder: Option<Placeholder>,
+    click: Option<Click>,
 }
 
 impl<'a> Item<'a> {
@@ -156,6 +158,7 @@ impl<'a> Item<'a> {
         let id = u32_at(shape.body, 0)?;
         let flags = u32_at(shape.body, 4)?;
         let mut role = None;
+        let mut click = None;
         if let Some(data) = data {
             data.header(15, 0)?;
             for field in data.children() {
@@ -164,6 +167,8 @@ impl<'a> Item<'a> {
                 if field.kind == 0xbc3 {
                     unique(&mut role, placeholder(field)?)?;
                     work.mark(field, ConversionEffect::Rewrite)?;
+                } else if field.kind == 0xff2 && field.instance == 0 {
+                    unique(&mut click, Click::parse(field, work)?)?;
                 } else {
                     work.discard(field)?;
                 }
@@ -179,6 +184,7 @@ impl<'a> Item<'a> {
             space,
             textbox,
             placeholder: role.flatten(),
+            click: click.flatten(),
         })
     }
 
@@ -223,6 +229,7 @@ pub(super) struct Page<'a, 'outlines, 'images> {
     pub fonts: &'a [String],
     pub images: &'a mut Images<'images>,
     pub outlines: &'a mut [Body<'outlines>],
+    pub clicks: &'a mut Vec<(usize, Click)>,
     pub work: &'a mut Work,
 }
 
@@ -382,6 +389,9 @@ impl Page<'_, '_, '_> {
             height_emu: bounds.height_emu,
             shape,
         }))?;
+        if let Some(click) = &item.click {
+            self.clicks.push((model.order().len() - 1, click.clone()));
+        }
         if style != DrawingStyle::default() {
             model.set_drawing_style(id, style)?;
         }

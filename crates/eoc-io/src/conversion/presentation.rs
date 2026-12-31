@@ -388,10 +388,26 @@ pub(super) fn imported(
             edits.push((id, next, runs));
         }
     }
-    if edits.is_empty() {
+    // The importer already listed each unknown effect with its source range.
+    let unknown: Vec<_> = source
+        .model()
+        .slides()
+        .iter()
+        .copied()
+        .filter(|&id| {
+            source
+                .model()
+                .slide_transition(id)
+                .is_ok_and(|t| t.effect == eoc_model::TransitionEffect::Unknown)
+        })
+        .collect();
+    if edits.is_empty() && unknown.is_empty() {
         return Ok(None);
     }
     let materialized = source.preview_edit(|tx| {
+        for id in unknown {
+            tx.discard_unknown_transition(id)?;
+        }
         for (id, design, runs) in edits {
             if let Some((len, runs)) = runs {
                 tx.set_text_format(id, 0..len, Default::default())?;
@@ -488,6 +504,10 @@ fn navigation(old: &Model, new: &Model, pages: &BTreeMap<SlideId, SlideId>) -> R
                     .eq(b.slides.iter().map(Some)),
         )?;
     }
+    require(
+        old.show_setup()
+            .equivalent(new.show_setup(), old.slides().len() as u32),
+    )?;
     require(old.slide_sections().len() == new.slide_sections().len())?;
     for (a, b) in old.slide_sections().iter().zip(new.slide_sections()) {
         require(a.name == b.name && pages.get(&a.first) == Some(&b.first))?;
@@ -658,7 +678,8 @@ impl Frames<'_> {
         require(
             old.slide_link(id)?
                 .and_then(|slide| self.pages.get(&slide).copied())
-                == new.slide_link(copy)?,
+                == new.slide_link(copy)?
+                && old.show_action(id)? == new.show_action(copy)?,
         )?;
         let first = old.slide_object_settings(id)?;
         let second = new.slide_object_settings(copy)?;

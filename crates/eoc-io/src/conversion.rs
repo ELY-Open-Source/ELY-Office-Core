@@ -8,6 +8,8 @@ pub(crate) mod presentation;
 mod settings;
 pub(crate) use settings::{defer_xlsx, write_settings};
 pub(crate) mod sheets;
+mod show;
+pub use show::{ShowConflict, ShowConflictKind};
 mod text;
 
 use std::ops::Range;
@@ -45,6 +47,8 @@ pub enum ConversionSubject {
     },
     SheetVisibility(ObjectId),
     PivotCache(eoc_model::CellAddress),
+    /// The effect into this slide. Its duration and advance rules are kept.
+    Transition(eoc_model::SlideId),
     CalculationSetting(&'static str),
     Recalculation,
 }
@@ -95,9 +99,6 @@ impl Package {
                     return Err(Error::Unrepresentable);
                 }
             }
-        }
-        if matches!(target, FileFormat::Odp(_)) {
-            odf::slides::transition::check(model)?;
         }
         let mut differences = vec![ConversionDifference {
             subject: ConversionSubject::Format,
@@ -218,6 +219,11 @@ impl Package {
             self.materialize_media(snapshot)?
         } else {
             None
+        };
+        let materialized = if matches!(target, FileFormat::Odp(_)) {
+            show::without_morph(snapshot, materialized, &mut differences)?
+        } else {
+            materialized
         };
         let mut sheets = Vec::new();
         if target.app() == DocumentApp::Table {

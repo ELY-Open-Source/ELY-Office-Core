@@ -74,6 +74,7 @@ impl From<ModelError> for Error {
 
 type Result<T> = std::result::Result<T, Error>;
 
+#[derive(Clone)]
 struct Cue {
     group: usize,
     offset: Option<u64>,
@@ -83,6 +84,7 @@ struct Cue {
     motion: Option<Motion>,
 }
 
+#[derive(Clone)]
 pub struct Timeline {
     source: Snapshot,
     slide: SlideId,
@@ -194,6 +196,21 @@ impl Timeline {
         })
     }
 
+    /// Shows the page as authored when playback leaves animations out.
+    pub fn still(snapshot: &Snapshot, slide: SlideId) -> Result<Self> {
+        let model = snapshot.model();
+        Ok(Self {
+            source: snapshot.clone(),
+            slide,
+            size: model.slide_size().ok_or(Error::MissingSize)?,
+            display: model.slide_display(slide)?,
+            fields: model.slide_fields(slide)?.into(),
+            groups: Vec::new(),
+            cues: Vec::new(),
+            time: 0,
+        })
+    }
+
     pub fn version(&self) -> Version {
         self.source.version()
     }
@@ -222,6 +239,26 @@ impl Timeline {
         elapsed_ms: u64,
         cancel: &mut impl FnMut() -> bool,
     ) -> Result<Frame> {
+        self.sample_groups(&self.groups, elapsed_ms, cancel)
+    }
+
+    /// The page as it appears before any click, however early that click came.
+    pub fn opening(&self) -> Result<Frame> {
+        let items = self.source.model().slide_animations(self.slide)?;
+        let groups: Vec<_> = self
+            .groups
+            .iter()
+            .map(|group| Group::new(group.first, &items[group.first].start))
+            .collect();
+        self.sample_groups(&groups, 0, &mut || false)
+    }
+
+    fn sample_groups(
+        &self,
+        groups: &[Group],
+        elapsed_ms: u64,
+        cancel: &mut impl FnMut() -> bool,
+    ) -> Result<Frame> {
         if cancel() {
             return Err(Error::Cancelled);
         }
@@ -238,7 +275,7 @@ impl Timeline {
                     .or_insert_with(Mix::default)
                     .prepare(&item.effect);
             }
-            if let Some(phase) = self.groups[cue.group].phase(cue, item, elapsed_ms) {
+            if let Some(phase) = groups[cue.group].phase(cue, item, elapsed_ms) {
                 active.push((phase.stamp(cue.offset), index, phase));
             }
         }

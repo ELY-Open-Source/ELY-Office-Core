@@ -131,6 +131,7 @@ impl Tracks {
         if show.version()? != self.snapshot.version() {
             return Err(eoc_model::ModelError::WrongDocument.into());
         }
+        self.narration &= show.setup()?.narration;
         let mut turn = Turn::default();
         for cue in show.take_media_cues()? {
             match cue {

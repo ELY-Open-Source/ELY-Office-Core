@@ -244,6 +244,7 @@ impl Transaction<'_> {
                 next.check_slide_movement(id)?;
                 if next.drawing_style(id)?.is_some_and(|s| !s.transform_only())
                     || next.entry(id)?.slide_link.is_some()
+                    || next.entry(id)?.show_action.is_some()
                 {
                     return Err(ModelError::InvalidLocation);
                 }

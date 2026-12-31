@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use super::{Deck, SlideId, arrange};
+use super::{Deck, ShowAction, ShowSetup, SlideId, arrange};
 use crate::{
-    ChangeSet, CommentTarget, EditTarget, Model, ModelError, NEXT_ID, Object, ObjectId,
-    Transaction, allocate, changes::changed_key,
+    ChangeSet, CommentTarget, DiagnosticKind, EditTarget, Location, Model, ModelError, NEXT_ID,
+    Object, ObjectId, Transaction, allocate, changes::changed_key,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,6 +30,9 @@ pub struct SlideNavigation {
     pub sections: Vec<SlideSection>,
     pub shows: Vec<CustomShow>,
     pub links: BTreeMap<ObjectId, SlideId>,
+    pub actions: BTreeMap<ObjectId, ShowAction>,
+    pub setup: ShowSetup,
+    pub invalid: Vec<Location>,
 }
 
 impl Deck {
@@ -37,7 +40,10 @@ impl Deck {
         if self.size.is_some() && chunk.size.is_some() && self.size != chunk.size {
             return Err(ModelError::WrongDocument);
         }
-        if !chunk.sections.is_empty() || !chunk.shows.is_empty() {
+        if !chunk.sections.is_empty()
+            || !chunk.shows.is_empty()
+            || *chunk.show != ShowSetup::default()
+        {
             return Err(ModelError::WrongDocument);
         }
         if self.design != chunk.design && *chunk.design != Default::default() {
@@ -155,7 +161,7 @@ impl ChangeSet {
         }
         self.slides
             .extend(a.notes_layouts.diff(&b.notes_layouts).map(changed_key));
-        if all || a.sections != b.sections || a.shows != b.shows {
+        if all || a.sections != b.sections || a.shows != b.shows || a.show != b.show {
             self.slides.extend(b.order.iter().copied());
         }
         self.slides
@@ -194,10 +200,7 @@ impl Model {
         &mut self,
         navigation: &SlideNavigation,
     ) -> Result<(), ModelError> {
-        if navigation.links.is_empty()
-            && navigation.sections.is_empty()
-            && navigation.shows.is_empty()
-        {
+        if navigation == &SlideNavigation::default() {
             return Ok(());
         }
         if self.deck.is_empty() || !self.deck.sections.is_empty() || !self.deck.shows.is_empty() {
@@ -206,6 +209,10 @@ impl Model {
         let mut copy = self.fork();
         copy.set_slide_sections(navigation.sections.clone())?;
         copy.set_custom_shows(navigation.shows.clone())?;
+        copy.set_show_setup(navigation.setup.clone())?;
+        for location in &navigation.invalid {
+            copy.report(DiagnosticKind::InvalidAction, location.clone())?;
+        }
         for (&id, &page) in &navigation.links {
             copy.slide_settings(page)?;
             let entry = copy
@@ -217,6 +224,17 @@ impl Model {
             }
             entry.slide_link = Some(page);
         }
+        for (&id, action) in &navigation.actions {
+            let entry = copy
+                .objects
+                .get_mut(&id)
+                .ok_or(ModelError::MissingObject(id))?;
+            if entry.slide.is_none() || entry.slide_link.is_some() {
+                return Err(ModelError::InvalidLocation);
+            }
+            entry.show_action = Some(Arc::new(action.clone()));
+        }
+        copy.check_shows_used(copy.custom_shows(), &BTreeSet::new())?;
         *self = copy;
         Ok(())
     }
@@ -267,10 +285,14 @@ impl Model {
             self.slide_settings(id)?;
         }
         self.check_edit_target(EditTarget::Object(object))?;
-        self.objects
+        let entry = self
+            .objects
             .get_mut(&object)
-            .ok_or(ModelError::MissingObject(object))?
-            .slide_link = target;
+            .ok_or(ModelError::MissingObject(object))?;
+        if target.is_some() {
+            entry.show_action = None;
+        }
+        entry.slide_link = target;
         Ok(())
     }
 
@@ -310,7 +332,9 @@ impl Model {
                 self.slide_settings(page)?;
             }
         }
+        self.check_shows_used(&shows, &BTreeSet::new())?;
         self.deck.shows = shows.into();
+        self.deck.trim_show();
         Ok(())
     }
 

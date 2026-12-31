@@ -162,6 +162,9 @@ fn link_delta(
         .filter(|n| n.has_tag_name((PRESENTATION, "event-listener")))
         .chain((item.node != item.frame).then_some(item.node));
     if let Some(link) = links.next() {
+        if model.show_action(id)?.is_some() {
+            return check(link != item.node && links.next().is_none());
+        }
         check(model.slide_link(id)?.is_some() && links.next().is_none())?;
         let href = link
             .attribute((XLINK, "href"))

@@ -3,6 +3,8 @@ use crate::timeline::{Part, Pose};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Transition {
+    /// The page entry, as in `ShowState::visit`. A Morph plan stays valid for one visit.
+    pub visit: u64,
     pub from: SlideId,
     pub effect: eoc_model::TransitionEffect,
     pub duration_ms: u32,
@@ -68,19 +70,18 @@ pub struct Presenter<'a> {
 
 impl Playback {
     fn sample(&self) -> Result<Option<Frame>> {
-        let at = self.page_time()?;
-        Ok(self
-            .timeline
-            .as_ref()
-            .map(|time| time.sample(at))
-            .transpose()?)
+        let Some(timeline) = &self.timeline else {
+            return Ok(None);
+        };
+        // A click during the transition takes effect once the page has arrived.
+        Ok(Some(match self.shown_ms(self.elapsed)? {
+            Some(at) => timeline.sample(at)?,
+            None => timeline.opening()?,
+        }))
     }
 
     fn entrance(&self) -> Result<Option<Transition>> {
-        let Some(from) = self.previous else {
-            return Ok(None);
-        };
-        let Some(transition) = self.transition()? else {
+        let (Some(left), Some(transition)) = (&self.left, self.transition()?) else {
             return Ok(None);
         };
         let Some(duration_ms) = transition.effective_duration_ms() else {
@@ -91,7 +92,8 @@ impl Playback {
             return Ok(None);
         }
         Ok(Some(Transition {
-            from,
+            visit: self.visit,
+            from: left.page(),
             effect: transition.effect,
             duration_ms,
             progress_ms: at as u32,
@@ -100,6 +102,19 @@ impl Playback {
 }
 
 impl Show {
+    /// The last frame of the page being left and the first of the page arriving, while both show.
+    /// They stay the same for one `Transition::visit`, so `morph::Morph` needs one plan per visit.
+    pub fn transition_frames(&self) -> Result<Option<[Frame; 2]>> {
+        let state = self.state()?;
+        if state.entrance()?.is_none() {
+            return Ok(None);
+        }
+        let (Some(left), Some(timeline)) = (&state.left, &state.timeline) else {
+            return Ok(None);
+        };
+        Ok(Some([left.frame()?, timeline.opening()?]))
+    }
+
     pub fn audience(&self, target: u64) -> Result<(Surface, Audience)> {
         let state = self.state()?;
         if state.outputs.is_none_or(|t| t.audience != target) {
@@ -147,10 +162,7 @@ impl Show {
                 }
             }
         }
-        let next = match state.route.next(model)? {
-            None => None,
-            Some(pos) => Some(Timeline::new(&state.snapshot, pos.slide)?.sample(0)?),
-        };
+        let next = state.upcoming()?;
         Ok((
             state.surface(target, Role::Presenter),
             Presenter {

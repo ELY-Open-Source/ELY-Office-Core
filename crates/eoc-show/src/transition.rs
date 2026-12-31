@@ -1,5 +1,5 @@
 use eoc_model::{SlideTransition, TransitionEffect};
-use eoc_render::CpuTile;
+use eoc_render::{CpuTile, Target};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreviewError {
@@ -8,6 +8,8 @@ pub enum PreviewError {
     UnknownEffect,
     /// Morph samples objects through `morph::Morph` instead of two finished frames.
     NeedsObjects,
+    /// A caret, selection, comment or handle was drawn into a frame.
+    Private(Target),
     Limit,
 }
 
@@ -52,6 +54,9 @@ pub fn preview_until(
     use TransitionEffect::*;
     if cancelled() {
         return Err(PreviewError::Cancelled);
+    }
+    if let Some(mark) = from.overlay().or(to.overlay()) {
+        return Err(PreviewError::Private(mark));
     }
     let (first, last) = (from.key(), to.key());
     let area = from.area();

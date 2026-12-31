@@ -162,16 +162,8 @@ pub(super) fn shows(
     previous: Option<&Model>,
     batch: &Model,
 ) -> Result<eoc_model::SlideNavigation> {
-    let pages: Vec<_> = previous
-        .into_iter()
-        .flat_map(Model::slides)
-        .chain(batch.slides())
-        .copied()
-        .collect();
-    Ok(eoc_model::SlideNavigation {
-        shows: ppt::custom_shows(bytes, &pages)?,
-        ..Default::default()
-    })
+    let models: Vec<_> = previous.into_iter().chain([batch]).collect();
+    ppt::navigation(bytes, &models)
 }
 
 impl Package {

@@ -90,9 +90,9 @@ pub use eoc_io::{
     ConversionEffect, ConversionSubject, DocumentApp, Encryption, Error as FileError,
     ExternalGrant, ExternalKind, ExternalLink, ExternalNotice, FileFormat, ImportFormat, Input,
     LoadBatch, LoadProgress, MacroFreeCopy, MergeData, OdfVersion, PartInfo, Probe, Progress,
-    Repair, RepairedCopy, SignatureImpact, SlideDependency, SlideDependencyKind, SlideRange,
-    SlideRangeOptions, StreamPeaks, StreamPhase, StreamProgress, chart, delimited, math, probe,
-    probe_file, repair_copy,
+    Repair, RepairedCopy, ShowConflict, ShowConflictKind, SignatureImpact, SlideDependency,
+    SlideDependencyKind, SlideRange, SlideRangeOptions, StreamPeaks, StreamPhase, StreamProgress,
+    chart, delimited, math, probe, probe_file, repair_copy,
 };
 pub use eoc_model as model;
 pub use eoc_render as render;

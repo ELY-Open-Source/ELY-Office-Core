@@ -135,6 +135,221 @@ fn same(a: &Show, b: &Show) -> Result<(), Error> {
     Ok(())
 }
 
+fn same_route(a: &Show, b: &Show) -> Result<(), Error> {
+    same(a, b)?;
+    assert_eq!(a.setup()?, b.setup()?);
+    assert_eq!(a.returning()?, b.returning()?);
+    assert_eq!(a.next_turn_ms()?, b.next_turn_ms()?);
+    let (x, y) = (a.describe()?, b.describe()?);
+    assert_eq!((x.visit, x.next, x.timeline), (y.visit, y.next, y.timeline));
+    let shown = a.presenter(1)?.1.next.map(|frame| frame.slide);
+    assert_eq!(x.next, shown);
+    assert_eq!(a.transition_frames()?, b.transition_frames()?);
+    Ok(())
+}
+
+const TRIP: &str = "trip-7F";
+
+fn looping() -> Result<Deck, ModelError> {
+    let mut deck = deck()?;
+    let [a, _, c] = deck.pages;
+    deck.model.set_custom_shows(vec![
+        CustomShow {
+            name: "other".into(),
+            slides: vec![a],
+        },
+        CustomShow {
+            name: TRIP.into(),
+            slides: vec![c, a, c],
+        },
+    ])?;
+    deck.model.set_show_setup(ShowSetup {
+        repeat: true,
+        pause_ms: 200,
+        ..Default::default()
+    })?;
+    Ok(deck)
+}
+
+fn trip() -> ShowAction {
+    ShowAction::Custom {
+        name: TRIP.into(),
+        returns: true,
+    }
+}
+
+#[test]
+fn a_linked_show_returns_and_a_loop_continues_from_every_cut() -> Result<(), Error> {
+    let deck = looping()?;
+    let [a, _, c] = deck.pages;
+    let snapshot = Document::new(deck.model)?.snapshot()?;
+    let trip = trip();
+    let script = [
+        (50, Command::Advance),
+        (150, Command::Action(&trip)),
+        (400, Command::Tick),
+        (700, Command::Advance),
+        (720, Command::Advance),
+        (800, Command::Action(&trip)),
+        (900, Command::Action(&ShowAction::LastViewed)),
+        (950, Command::Return),
+        (990, Command::Tick),
+        (1_000, Command::Return),
+        (1_050, Command::Tick),
+        (1_100, Command::NextPage),
+        (1_350, Command::Tick),
+        (1_999, Command::Tick),
+        (2_000, Command::Tick),
+        (2_000, Command::Advance),
+        (2_199, Command::Tick),
+        (2_200, Command::Tick),
+        (2_300, Command::NextPage),
+        (9_000, Command::Tick),
+        (9_100, Command::Action(&ShowAction::End)),
+        (9_900, Command::Tick),
+        (10_000, Command::PreviousPage),
+        (10_100, Command::PreviousPage),
+    ];
+    let mut path = Vec::new();
+    for cut in 0..script.len() {
+        let mut original = begin(&snapshot)?;
+        for &(at, command) in &script[..=cut] {
+            original.command(command, at)?;
+        }
+        path.push((original.current()?, original.returning()?));
+        let now = 5_000_000 + script[cut].0;
+        let mut copy = reload(&snapshot, &original.checkpoint(&[])?, now)?.show;
+        copy.command(Command::Bind(SCREENS), now)?;
+        copy.command(Command::Resume, now)?;
+        same_route(&original, &copy)?;
+        for &(at, command) in &script[cut + 1..] {
+            assert_eq!(
+                original.command(command, at),
+                copy.command(command, 5_000_000 + at),
+                "cut {cut} at {at}"
+            );
+            same_route(&original, &copy)?;
+        }
+    }
+    let first = [
+        (Some(a), 0),
+        (Some(c), 1),
+        (Some(c), 1),
+        (Some(a), 1),
+        (Some(a), 1),
+        (Some(c), 2),
+        (Some(a), 2),
+        (Some(a), 1),
+        (Some(a), 1),
+        (Some(a), 0),
+        (Some(a), 0),
+        (Some(c), 0),
+        (Some(c), 0),
+        (Some(c), 0),
+        (None, 0),
+        (None, 0),
+        (None, 0),
+        (Some(a), 0),
+    ];
+    assert_eq!(path[..first.len()], first);
+    assert_eq!(path[20..22], [(None, 0), (None, 0)], "a closed show stays");
+    Ok(())
+}
+
+#[test]
+fn a_route_record_names_no_show_and_refuses_a_changed_route() -> Result<(), Error> {
+    let deck = looping()?;
+    let [a, _, c] = deck.pages;
+    let doc = Document::new(deck.model)?;
+    let snapshot = doc.snapshot()?;
+    let trip = trip();
+    let mut show = begin(&snapshot)?;
+    show.command(Command::Action(&trip), 100)?;
+    show.command(Command::Tick, 200)?;
+    let record = show.checkpoint(&[])?;
+    let bytes = record.encode();
+    assert!(!bytes.windows(TRIP.len()).any(|w| w == TRIP.as_bytes()));
+
+    type Edit = Box<dyn Fn(&mut Transaction<'_>) -> Result<(), ModelError>>;
+    let push = *snapshot.model().slide_transition(c)?;
+    let edits: [Edit; 4] = [
+        Box::new(move |tx| {
+            tx.set_slide_transition(
+                c,
+                SlideTransition {
+                    effect: TransitionEffect::PushUp,
+                    ..push
+                },
+            )
+        }),
+        Box::new(move |tx| tx.set_slide_link(deck.first, Some(c))),
+        Box::new(move |tx| tx.set_show_action(deck.first, Some(ShowAction::End))),
+        Box::new(move |tx| {
+            tx.set_custom_shows(vec![CustomShow {
+                name: TRIP.into(),
+                slides: vec![a, c],
+            }])
+        }),
+    ];
+    for edit in edits {
+        let changed = snapshot.preview_edit(|tx| edit(tx))?;
+        assert_eq!(
+            Show::restore(&changed, &record, 0).err(),
+            Some(Error::WrongCheckpoint)
+        );
+    }
+    // The options of the running show come from its record.
+    let plain = snapshot.preview_edit(|tx| tx.set_show_setup(ShowSetup::default()))?;
+    let resumed = Show::restore(&plain, &record, 0)?.show;
+    assert_eq!(resumed.setup()?, show.setup()?);
+    Ok(())
+}
+
+#[test]
+fn a_forged_record_is_refused_or_harmless() -> Result<(), Error> {
+    let snapshot = Document::new(looping()?.model)?.snapshot()?;
+    let trip = trip();
+    let mut show = begin(&snapshot)?;
+    show.command(Command::Advance, 50)?;
+    show.command(Command::Action(&trip), 100)?;
+    show.command(Command::Tick, 200)?;
+    let bytes = show.checkpoint(&[])?.encode();
+    let words = bytes.len() / 8 - 1;
+    let mut refused = 0;
+    for word in 1..words {
+        for value in [0, 1, 2, 7, u64::MAX] {
+            let mut bad = bytes.clone();
+            bad[word * 8..][..8].copy_from_slice(&value.to_le_bytes());
+            let sum = bad[..words * 8]
+                .iter()
+                .fold(0xcbf2_9ce4_8422_2325, |sum: u64, &byte| {
+                    (sum ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+                });
+            bad[words * 8..].copy_from_slice(&sum.to_le_bytes());
+            let restored = Checkpoint::decode(&bad)
+                .ok()
+                .and_then(|record| Show::restore(&snapshot, &record, 0).ok());
+            let Some(Restored { mut show, .. }) = restored else {
+                refused += 1;
+                continue;
+            };
+            for command in [
+                Command::Bind(SCREENS),
+                Command::Resume,
+                Command::Tick,
+                Command::Return,
+                Command::NextPage,
+                Command::PreviousPage,
+            ] {
+                let _ = show.command(command, 10);
+            }
+            let _ = (show.audience(2), show.transition_frames());
+        }
+    }
+    assert!(refused > words);
+    Ok(())
+}
+
 #[test]
 fn a_restored_show_matches_the_original_through_every_later_step() -> Result<(), Error> {
     let deck = deck()?;

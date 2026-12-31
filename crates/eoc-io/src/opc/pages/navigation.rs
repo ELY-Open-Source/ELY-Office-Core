@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use eoc_model::{CustomShow, Model, ObjectId, SlideId, SlideNavigation, SlideSection, SlideSize};
+use eoc_model::{
+    CustomShow, Model, ObjectId, ShowAction, SlideId, SlideNavigation, SlideSection, SlideSize,
+};
 use roxmltree::Node;
 
 use super::super::{Opc, attach, picture::set_attribute, relationship};
@@ -11,7 +13,11 @@ pub(super) const P14: &str = "http://schemas.microsoft.com/office/powerpoint/201
 const SECTIONS: &str = "{521415D9-36F7-43E2-AB2F-B90AF26B5E84}";
 const JUMP: &str = "ppaction://hlinksldjump";
 
-fn one<'a, 'i>(node: Node<'a, 'i>, ns: &str, name: &str) -> Result<Option<Node<'a, 'i>>> {
+pub(super) fn one<'a, 'i>(
+    node: Node<'a, 'i>,
+    ns: &str,
+    name: &str,
+) -> Result<Option<Node<'a, 'i>>> {
     let mut hits = children(node).filter(|n| n.has_tag_name((ns, name)));
     let first = hits.next();
     if hits.next().is_some() {
@@ -24,7 +30,7 @@ fn required<'a, 'i>(node: Node<'a, 'i>, ns: &str, name: &str) -> Result<Node<'a,
     one(node, ns, name)?.ok_or(Error::InvalidXml)
 }
 
-fn number(node: Node<'_, '_>, attr: &str) -> Result<u32> {
+pub(super) fn number(node: Node<'_, '_>, attr: &str) -> Result<u32> {
     node.attribute(attr)
         .ok_or(Error::InvalidXml)?
         .parse()
@@ -148,6 +154,7 @@ pub(crate) fn read_navigation(
     let p = book.class.presentation();
     let r = book.class.rel();
     let mut nav = SlideNavigation::default();
+    let mut names = BTreeMap::new();
     let paths = slides::paths(&book)?;
     if paths.len() != pages.len() {
         return Err(Error::InvalidSlideIndex);
@@ -172,10 +179,12 @@ pub(crate) fn read_navigation(
     if let Some(lst) = one(root, p, "custShowLst")? {
         let mut used = BTreeSet::new();
         for item in children(lst).filter(|n| n.has_tag_name((p, "custShow"))) {
-            if !used.insert(number(item, "id")?) {
+            let id = number(item, "id")?;
+            if !used.insert(id) {
                 return Err(Error::InvalidPackage);
             }
             let name = item.attribute("name").ok_or(Error::InvalidXml)?.to_owned();
+            names.insert(id, name.clone());
             let list = required(item, p, "sldLst")?;
             let mut slides = Vec::new();
             for page in children(list).filter(|n| n.has_tag_name((p, "sld"))) {
@@ -218,11 +227,7 @@ pub(crate) fn read_navigation(
         .zip(pages.iter().map(|v| v.0))
         .collect();
     for (path, (_, objects)) in paths.iter().zip(pages) {
-        if !book
-            .links
-            .get(path)
-            .is_some_and(|edges| edges.values().any(|edge| edge.matches(book.class, "slide")))
-        {
+        if !book.xml(path)?.contains("ppaction://") {
             continue;
         }
         let slide = parse(book.xml(path)?)?;
@@ -231,8 +236,15 @@ pub(crate) fn read_navigation(
             continue;
         }
         for (prop, &id) in props.into_iter().zip(objects) {
-            if let Some(link) = one(prop, book.class.drawing(), "hlinkClick")?
-                && link.attribute("action") == Some(JUMP)
+            let Some(link) = one(prop, book.class.drawing(), "hlinkClick")? else {
+                continue;
+            };
+            if let Some(action) = link
+                .attribute("action")
+                .and_then(|value| super::show::action(value, &names))
+            {
+                nav.actions.insert(id, action);
+            } else if link.attribute("action") == Some(JUMP)
                 && let Some(rel) = link.attribute((r, "id"))
                 && !slides::broken_link(&book, path, link)?
             {
@@ -243,6 +255,7 @@ pub(crate) fn read_navigation(
             }
         }
     }
+    super::show::read(&book, &names, &mut nav)?;
     Ok(nav)
 }
 
@@ -360,18 +373,6 @@ pub(super) fn shows(
         }
         text.push_str("</p:custShowLst>");
     }
-    if !old.is_empty() {
-        for path in crate::slides::paths(book)? {
-            let page = parse(book.xml(&path)?)?;
-            if page
-                .descendants()
-                .filter_map(|n| n.attribute("action"))
-                .any(|a| a.starts_with("ppaction://customshow"))
-            {
-                return Err(Error::Unrepresentable);
-            }
-        }
-    }
     if let Some(list) = previous {
         edits.replace(list.range(), text);
     } else if !text.is_empty() {
@@ -483,10 +484,24 @@ pub(super) fn sections(
     Ok(())
 }
 
+#[derive(PartialEq)]
+enum Click<'a> {
+    Page(SlideId),
+    Show(&'a ShowAction),
+}
+
+fn click(model: &Model, id: ObjectId) -> Result<Option<Click<'_>>> {
+    Ok(match model.slide_link(id)? {
+        Some(page) => Some(Click::Page(page)),
+        None => model.show_action(id)?.map(Click::Show),
+    })
+}
+
 pub(super) fn links(
     out: &mut Parts,
     path: &str,
     targets: &BTreeMap<SlideId, String>,
+    shows: &BTreeMap<String, u32>,
     before: &Model,
     after: &Model,
     ids: &[ObjectId],
@@ -494,14 +509,14 @@ pub(super) fn links(
     let mut desired = Vec::new();
     let mut change = false;
     for id in crate::slides::ordered_objects(after, crate::slides::order::roots(after, ids)?)? {
-        let to = after.slide_link(id)?;
+        let to = click(after, id)?;
         let source = if before.object(id).is_ok() {
             id
         } else {
             after.copy_source(id).unwrap_or(id)
         };
         let old = if before.object(source).is_ok() {
-            before.slide_link(source)?
+            click(before, source)?
         } else {
             None
         };
@@ -539,36 +554,48 @@ pub(super) fn links(
         }
         let previous = one(prop, a, "hlinkClick")?;
         if let Some(link) = previous {
-            if link.attribute("action") != Some(JUMP) {
+            let current = link.attribute("action").ok_or(Error::Unrepresentable)?;
+            if old.is_none() || current != JUMP && !super::show::native(current) {
                 return Err(Error::Unrepresentable);
             }
-            let id = link.attribute((r, "id")).ok_or(Error::InvalidXml)?;
             if slides::broken_link(&book, path, link)? {
                 return Err(Error::Unrepresentable);
             }
-            deleted.insert(id.to_owned());
+            let id = link.attribute((r, "id")).unwrap_or("");
+            if !id.is_empty() {
+                deleted.insert(id.to_owned());
+            }
         }
-        if let Some(page) = to {
-            let target = targets.get(&page).ok_or(Error::InvalidSlideIndex)?;
-            let id = match destinations.entry(page) {
-                std::collections::btree_map::Entry::Vacant(entry) => {
-                    let id = free.next().ok_or(Error::Limit)?;
-                    new_links
-                        .push_str(&attach::relationship_xml(book.class, &id, target, "slide")?);
-                    entry.insert(id)
+        if let Some(to) = to {
+            let (id, action) = match to {
+                Click::Show(action) => (String::new(), super::show::encode(action, shows)?),
+                Click::Page(page) => {
+                    let target = targets.get(&page).ok_or(Error::InvalidSlideIndex)?;
+                    let id = match destinations.entry(page) {
+                        std::collections::btree_map::Entry::Vacant(entry) => {
+                            let id = free.next().ok_or(Error::Limit)?;
+                            new_links.push_str(&attach::relationship_xml(
+                                book.class, &id, target, "slide",
+                            )?);
+                            entry.insert(id)
+                        }
+                        std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                    };
+                    (id.clone(), JUMP.to_owned())
                 }
-                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
             };
             if let Some(node) = previous {
-                edits.replace(
-                    node.attribute_node((r, "id"))
-                        .ok_or(Error::InvalidXml)?
-                        .range_value(),
-                    id.clone(),
-                );
+                set_attribute(node, "action", &action, &mut edits)?;
+                if let Some(link) = node.attribute_node((r, "id")) {
+                    edits.replace(link.range_value(), id);
+                } else {
+                    let prefix = node.lookup_prefix(r).ok_or(Error::Unrepresentable)?;
+                    set_attribute(node, &format!("{prefix}:id"), &id, &mut edits)?;
+                }
             } else {
                 let link = format!(
-                    r#"<a:hlinkClick xmlns:a="{a}" xmlns:r="{r}" r:id="{id}" action="{JUMP}"/>"#
+                    r#"<a:hlinkClick xmlns:a="{a}" xmlns:r="{r}" r:id="{id}" action="{}"/>"#,
+                    escape(&action)?
                 );
                 if let Some(first) = prop.children().find(Node::is_element) {
                     let at = first.range().start;

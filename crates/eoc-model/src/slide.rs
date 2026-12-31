@@ -10,6 +10,7 @@ mod media;
 mod pages;
 mod paper;
 mod resize;
+mod show;
 mod structured;
 mod transition;
 pub use animation::*;
@@ -19,6 +20,7 @@ pub use media::*;
 pub use pages::*;
 pub use paper::*;
 pub use resize::*;
+pub use show::*;
 pub use transition::*;
 
 use crate::{ChangeSet, Model, ModelError, NEXT_ID, ObjectId, allocate};
@@ -117,6 +119,7 @@ pub(super) struct Deck {
     notes_layouts: OrdMap<SlideId, Arc<SlidePaper>>,
     sections: Arc<[SlideSection]>,
     shows: Arc<[CustomShow]>,
+    show: Arc<ShowSetup>,
     sources: OrdMap<SlideId, SlideId>,
 }
 
@@ -150,6 +153,7 @@ impl Deck {
             && self.notes_layouts == other.notes_layouts
             && self.sections == other.sections
             && self.shows == other.shows
+            && self.show == other.show
             && self.sources == other.sources
     }
 
@@ -346,6 +350,7 @@ impl Model {
         }
         let mut next = self.without_slides(&BTreeSet::from([id]))?;
         next.deck.edit_order().remove(position);
+        next.deck.trim_show();
         if self.objects.len() != next.objects.len() {
             *next.edit_order() = self
                 .order
@@ -380,6 +385,7 @@ impl Model {
         }
         let mut next = self.fork();
         next.deck.remove_properties(deleted)?;
+        self.check_shows_used(next.custom_shows(), deleted)?;
         if let Some(issues) = next.issues.get_mut(&None) {
             issues.retain(|issue| issue.source_slide.is_none_or(|id| !deleted.contains(&id)));
             if issues.is_empty() {
@@ -419,6 +425,7 @@ impl crate::Transaction<'_> {
             .collect();
         let mut next = model.without_slides(&deleted)?;
         *next.deck.edit_order() = ids.iter().copied().collect();
+        next.deck.trim_show();
         model.publish_reordered(next)
     }
 }

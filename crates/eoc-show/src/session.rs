@@ -4,11 +4,12 @@ use std::sync::Arc;
 use crate::timeline::{self, Frame, Timeline, Trigger};
 use eoc_model::{
     Comment, CommentId, CommentTarget, CommentThread, Countdown, Model, ModelError, ObjectId,
-    SlideId, SlideTransition, Snapshot, Version,
+    ShowAction, ShowSetup, SlideId, SlideTransition, Snapshot, Version,
 };
 
 mod countdown;
 mod cues;
+mod navigation;
 mod output;
 mod record;
 mod score;
@@ -17,6 +18,7 @@ mod state;
 use countdown::Clock;
 pub use countdown::{Bell, Timer};
 pub use cues::MediaCue;
+use navigation::{Caller, Left, Position, Route};
 pub use output::{Audience, AudiencePage, Overlay, Presenter, Review, Transition};
 pub use record::{Checkpoint, CheckpointError, Restored};
 use score::Feed;
@@ -46,6 +48,7 @@ pub enum Error {
     /// The pages differ from those the checkpoint was made on.
     WrongCheckpoint,
     Paused,
+    Restricted,
     Ended,
     Exited,
     Limit,
@@ -97,6 +100,8 @@ pub enum Command<'a> {
     PreviousStep,
     PreviousPage,
     Jump(SlideId),
+    Action(&'a ShowAction),
+    Return,
     Object(ObjectId),
     Bookmark { media: ObjectId, name: &'a str },
     Black(bool),
@@ -112,6 +117,25 @@ pub enum Command<'a> {
     Exit,
 }
 
+impl Command<'_> {
+    // A kiosk answers only authored links, its own clock and the operator's display and exit.
+    fn kiosk(&self) -> bool {
+        matches!(
+            self,
+            Self::Tick
+                | Self::Resume
+                | Self::Object(_)
+                | Self::Bookmark { .. }
+                | Self::ToggleTimer
+                | Self::ResetTimer
+                | Self::FocusTimer(_)
+                | Self::Detach
+                | Self::Bind(_)
+                | Self::Exit
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
     Playing,
@@ -120,105 +144,21 @@ pub enum Status {
     Exited,
 }
 
-#[derive(Clone, Copy)]
-struct Position {
-    index: usize,
-    slide: SlideId,
-}
-
-struct Route {
-    order: Vec<SlideId>,
-    current: Option<Position>,
-    history: Vec<Position>,
-}
-
-impl Route {
-    fn new(model: &Model, start: Start<'_>) -> Result<Self> {
-        let order = match start {
-            Start::Custom(name) => model
-                .custom_shows()
-                .iter()
-                .find(|show| show.name == name)
-                .ok_or(Error::UnknownShow)?
-                .slides
-                .clone(),
-            _ => model.slides().to_vec(),
-        };
-        let mut route = Self {
-            order,
-            current: None,
-            history: Vec::new(),
-        };
-        route.current = Some(match start {
-            Start::Current(slide) => {
-                model.slide_settings(slide)?;
-                Position {
-                    index: route
-                        .order
-                        .iter()
-                        .position(|&id| id == slide)
-                        .ok_or(Error::WrongPage)?,
-                    slide,
-                }
-            }
-            _ => route
-                .visible(model, 0..route.order.len())?
-                .ok_or(Error::NoPages)?,
-        });
-        Ok(route)
-    }
-
-    fn visible(
-        &self,
-        model: &Model,
-        indices: impl Iterator<Item = usize>,
-    ) -> Result<Option<Position>> {
-        for index in indices {
-            let slide = self.order[index];
-            if !model.slide_hidden(slide)? {
-                return Ok(Some(Position { slide, index }));
-            }
-        }
-        Ok(None)
-    }
-
-    fn next(&self, model: &Model) -> Result<Option<Position>> {
-        let Some(current) = self.current else {
-            return Ok(None);
-        };
-        self.visible(model, current.index + 1..self.order.len())
-    }
-
-    fn previous(&self, model: &Model) -> Result<Option<Position>> {
-        if let Some(&last) = self.history.last() {
-            return Ok(Some(last));
-        }
-        let end = self.current.map_or(self.order.len(), |p| p.index);
-        self.visible(model, (0..end).rev())
-    }
-
-    fn jump(&self, model: &Model, slide: SlideId) -> Result<Position> {
-        model.slide_settings(slide)?;
-        let index = self
-            .order
-            .iter()
-            .position(|&p| p == slide)
-            .or_else(|| self.current.map(|p| p.index))
-            .ok_or(Error::WrongPage)?;
-        Ok(Position { index, slide })
-    }
-}
-
 struct Playback {
     snapshot: Snapshot,
+    setup: ShowSetup,
     mode: Mode,
     outputs: Option<Targets>,
     route: Route,
     timeline: Option<Timeline>,
-    previous: Option<SlideId>,
+    /// The page the running transition comes from.
+    left: Option<Left>,
     last_ms: u64,
     elapsed: u64,
     entered: u64,
+    touched: u64,
+    /// Counts page entries.
+    visit: u64,
     auto_at: Option<u64>,
     paused: bool,
     interrupted: bool,
@@ -234,7 +174,6 @@ struct Playback {
     /// Older frames may show scores that are no longer allowed.
     withdrawn: u64,
     media: cues::Cues,
-    visit: u64,
 }
 
 pub struct Show {
@@ -250,20 +189,36 @@ impl Show {
         targets: Targets,
         now_ms: u64,
     ) -> Result<Self> {
+        let setup = snapshot.model().show_setup().clone();
+        Self::with_setup(snapshot, start, setup, mode, targets, now_ms)
+    }
+
+    /// Overrides the saved show options for this session only.
+    pub fn with_setup(
+        snapshot: &Snapshot,
+        start: Start<'_>,
+        setup: ShowSetup,
+        mode: Mode,
+        targets: Targets,
+        now_ms: u64,
+    ) -> Result<Self> {
         snapshot.model().check_complete()?;
-        let route = Route::new(snapshot.model(), start)?;
+        let route = Route::new(snapshot.model(), start, &setup)?;
         let page = route.current.ok_or(Error::NoPages)?.slide;
-        let timeline = Timeline::new(snapshot, page)?;
+        let narration = setup.narration;
         let mut state = Playback {
             snapshot: snapshot.clone(),
+            setup,
             mode,
             outputs: Some(targets.isolated()),
             route,
-            timeline: Some(timeline),
-            previous: None,
+            timeline: None,
+            left: None,
             last_ms: now_ms,
             elapsed: 0,
             entered: 0,
+            touched: 0,
+            visit: 1,
             auto_at: None,
             paused: false,
             interrupted: false,
@@ -277,9 +232,9 @@ impl Show {
             lost: None,
             generation: 0,
             withdrawn: 0,
-            media: cues::Cues::new(snapshot.model(), page)?,
-            visit: 1,
+            media: cues::Cues::new(snapshot.model(), page, narration)?,
         };
+        state.timeline = Some(state.open(page)?);
         state.schedule()?;
         eprintln!(
             "stage=show_start revision={} mode={mode:?} slide={page:?}",
@@ -357,40 +312,8 @@ impl Playback {
         self.route.current.map(|p| p.slide)
     }
 
-    fn change(&mut self, next: Option<Position>, at: u64, back: bool) -> Result<()> {
-        let mut timeline = next
-            .map(|p| Timeline::new(&self.snapshot, p.slide))
-            .transpose()?;
-        let clicks = cues::clicks(self.model(), next.map(|p| p.slide))?;
-        if back {
-            if let Some(time) = &mut timeline {
-                time.finish_main_sequence()?;
-            }
-            self.route.history.pop();
-        } else if let Some(current) = self.route.current {
-            self.route
-                .history
-                .try_reserve(1)
-                .map_err(|_| Error::Limit)?;
-            self.route.history.push(current);
-        }
-        self.previous = if back { None } else { self.page() };
-        self.route.current = next;
-        self.visit = self.visit.checked_add(1).ok_or(Error::Limit)?;
-        self.media.turn(self.page(), clicks, back);
-        self.entered = at;
-        self.auto_at = None;
-        self.timeline = timeline;
-        self.laser = None;
-        eprintln!(
-            "stage=show_turn slide={:?} elapsed_ms={at} reverse={back}",
-            self.page()
-        );
-        Ok(())
-    }
-
     fn transition(&self) -> Result<Option<SlideTransition>> {
-        if self.previous.is_none() {
+        if self.left.is_none() {
             return Ok(None);
         }
         self.page()
@@ -412,33 +335,12 @@ impl Playback {
     }
 
     fn page_time(&self) -> Result<u64> {
-        Ok((self.elapsed - self.entered).saturating_sub(self.duration()?))
+        Ok(self.shown_ms(self.elapsed)?.unwrap_or(0))
     }
 
-    fn schedule(&mut self) -> Result<bool> {
-        let mut advanced = false;
-        while let (Some(page), Some(timeline)) = (self.page(), &self.timeline) {
-            let Some(wait) = self.model().slide_transition(page)?.advance_after_ms else {
-                break;
-            };
-            let Some(end) = timeline.timed_end_ms()? else {
-                break;
-            };
-            let due = self
-                .entered
-                .checked_add(self.duration()?)
-                .and_then(|t| t.checked_add(end))
-                .and_then(|t| t.checked_add(u64::from(wait)))
-                .ok_or(Error::Limit)?;
-            if self.elapsed < due {
-                break;
-            }
-            let next = self.route.next(self.model())?;
-            self.change(next, due, false)?;
-            self.auto_at = Some(due);
-            advanced = true;
-        }
-        Ok(advanced)
+    /// Time on the page once its transition has ended. None while the transition still runs.
+    fn shown_ms(&self, at: u64) -> Result<Option<u64>> {
+        Ok((at - self.entered).checked_sub(self.duration()?))
     }
 
     fn apply(&mut self, command: Command<'_>, now: u64) -> Result<bool> {
@@ -474,6 +376,13 @@ impl Playback {
         }
         match command {
             Command::Tick => return Ok(!self.paused && delta > 0 || due),
+            _ if self.kiosk() && !command.kiosk() => {
+                return if command == Command::Advance {
+                    Ok(false)
+                } else {
+                    Err(Error::Restricted)
+                };
+            }
             Command::Resume => {
                 if self.outputs.is_none() {
                     return Err(Error::WrongDisplay);
@@ -513,6 +422,7 @@ impl Playback {
                 command,
                 Command::Advance
                     | Command::NextPage
+                    | Command::Action(_)
                     | Command::Object(_)
                     | Command::Bookmark { .. }
             )
@@ -520,6 +430,7 @@ impl Playback {
             self.auto_at = None;
             return Ok(true);
         }
+        self.touched = self.elapsed;
         match command {
             Command::PreviousPage | Command::PreviousStep => {
                 let time = self.page_time()?;
@@ -532,42 +443,41 @@ impl Playback {
                 {
                     return Ok(true);
                 }
-                let Some(previous) = self.route.previous(self.model())? else {
-                    return Ok(false);
-                };
-                self.change(Some(previous), self.elapsed, true)?;
+                return self.previous_page();
             }
             Command::Jump(slide) => {
-                let pos = self.route.jump(self.model(), slide)?;
-                self.change(Some(pos), self.elapsed, false)?;
+                self.go_to(slide)?;
             }
+            Command::Action(action) => return self.perform(action),
+            Command::Return => return self.leave_custom(),
             Command::NextPage | Command::Advance => {
-                let page = self.page().ok_or(Error::Ended)?;
-                if command == Command::Advance {
+                if command == Command::Advance
+                    && let Some(page) = self.page()
+                {
                     if self.trigger(Trigger::Advance)? || self.media.advance() {
                         return Ok(true);
                     }
-                    if !self.model().slide_transition(page)?.on_click() {
+                    if !self.click_turns(page)? {
                         let time = self.page_time()?;
                         let timeline = self.timeline.as_mut().ok_or(Error::Ended)?;
                         return Ok(timeline.release(time)?);
                     }
                 }
-                self.change(self.route.next(self.model())?, self.elapsed, false)?;
+                self.next_page()?;
             }
             Command::Object(id) => {
                 self.check_target(id)?;
                 if self.trigger(Trigger::Object(id))? {
                     return Ok(true);
                 }
-                let Some(page) = self.model().slide_link(id)? else {
+                if let Some(page) = self.model().slide_link(id)? {
+                    self.go_to(page)?;
+                    return Ok(true);
+                }
+                let Some(action) = self.model().show_action(id)?.cloned() else {
                     return Ok(false);
                 };
-                self.change(
-                    Some(self.route.jump(self.model(), page)?),
-                    self.elapsed,
-                    false,
-                )?;
+                return self.perform(&action);
             }
             Command::Bookmark { media, name } => {
                 self.check_target(media)?;

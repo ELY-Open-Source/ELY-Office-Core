@@ -1,0 +1,600 @@
+use eoc_model::{
+    AnimationEffect, CustomShow, Document, Drawing, Shape, ShowSetup, SlideTransition, Snapshot,
+    Transaction,
+};
+
+use super::*;
+use crate::{Conformance, OdfVersion, Parts, odf, opc};
+
+const CLASSES: [Conformance; 2] = [Conformance::Strict, Conformance::Transitional];
+const VERSIONS: [OdfVersion; 4] = [
+    OdfVersion::V1_2,
+    OdfVersion::V1_3,
+    OdfVersion::V1_4,
+    OdfVersion::V1_4Extended,
+];
+const RELATIVE: [ShowAction; 6] = [
+    ShowAction::Next,
+    ShowAction::Previous,
+    ShowAction::First,
+    ShowAction::Last,
+    ShowAction::LastViewed,
+    ShowAction::End,
+];
+
+fn custom(returns: bool) -> ShowAction {
+    ShowAction::Custom {
+        name: "A & B".into(),
+        returns,
+    }
+}
+
+type Edited<T> = std::result::Result<T, eoc_model::ModelError>;
+
+fn shapes(tx: &mut Transaction<'_>, page: SlideId, count: i64) -> Edited<Vec<ObjectId>> {
+    (0..count)
+        .map(|i| {
+            tx.insert_on_slide(
+                page,
+                Drawing {
+                    left_emu: i * 200_000,
+                    top_emu: 100_000,
+                    width_emu: 100_000,
+                    height_emu: 100_000,
+                    shape: if i % 2 == 0 {
+                        Shape::Rectangle
+                    } else {
+                        Shape::TextBox(format!("{i}"))
+                    },
+                },
+            )
+        })
+        .collect()
+}
+
+fn draft(format: FileFormat, count: i64) -> Result<(Package, Document, Snapshot)> {
+    let (package, doc) = Package::create(format)?;
+    let first = doc.snapshot()?;
+    let page = first.model().slides()[0];
+    let state = doc.edit(first.version(), |tx| {
+        let two = tx.insert_slide(1)?;
+        tx.insert_slide(2)?;
+        shapes(tx, page, count)?;
+        tx.set_custom_shows(vec![CustomShow {
+            name: "A & B".into(),
+            slides: vec![two, page, two],
+        }])
+    })?;
+    Ok((package, doc, state))
+}
+
+fn actions(model: &Model) -> Result<Vec<Option<ShowAction>>> {
+    let mut found = Vec::new();
+    for &id in model.order() {
+        found.push(model.show_action(id)?.cloned());
+    }
+    Ok(found)
+}
+
+fn kinds(found: &[ShowConflict]) -> Vec<ShowConflictKind> {
+    found.iter().map(|c| c.kind).collect()
+}
+
+fn slideshow(bytes: &[u8]) -> Result<Vec<u8>> {
+    let mut parts = Parts::read(bytes)?;
+    let types = parts.text(opc::TYPES)?.replace(
+        ".presentationml.presentation.main+xml",
+        ".presentationml.slideshow.main+xml",
+    );
+    parts.set(opc::TYPES, types)?;
+    parts.encode()
+}
+
+#[test]
+fn pptx_and_ppsx_keep_show_options_and_every_action_through_repeated_saves() -> Result<()> {
+    for class in CLASSES {
+        let (package, doc, state) = draft(FileFormat::Pptx(class), 8)?;
+        let mut wanted: Vec<_> = RELATIVE.into_iter().map(Some).collect();
+        wanted.extend([Some(custom(true)), Some(custom(false))]);
+        let setup = ShowSetup {
+            kind: ShowKind::Kiosk { restart_ms: 7000 },
+            pages: ShowPages::Custom("A & B".into()),
+            timings: false,
+            narration: false,
+            ..Default::default()
+        };
+        let state = doc.edit(state.version(), |tx| {
+            for (&id, action) in state.model().order().iter().zip(&wanted) {
+                tx.set_show_action(id, action.clone())?;
+            }
+            tx.set_show_setup(setup.clone())
+        })?;
+        let bytes = package.encode(&state)?;
+        let (_, reopened) = Package::open(&bytes)?;
+        let loaded = reopened.snapshot()?;
+        assert_eq!(actions(loaded.model())?, wanted);
+        assert_eq!(loaded.model().show_setup(), &setup);
+        assert_eq!(loaded.model().diagnostics().count(), 0);
+
+        let (show, frozen) = Package::open(&slideshow(&bytes)?)?;
+        assert_eq!(show.input(), Input::Slideshow(class));
+        assert_eq!(actions(frozen.snapshot()?.model())?, wanted);
+        assert_eq!(frozen.snapshot()?.model().show_setup(), &setup);
+        let (copy, doc) = show.edit_slideshow()?;
+        let state = doc.snapshot()?;
+        let order = state.model().order().to_vec();
+        let last = state.model().slides()[2];
+        let next = ShowSetup {
+            kind: ShowKind::Window { scrollbar: true },
+            pages: ShowPages::Range {
+                first: 2,
+                last: Some(3),
+            },
+            repeat: true,
+            ..Default::default()
+        };
+        let edited = doc.edit(state.version(), |tx| {
+            tx.set_slide_link(order[0], Some(last))?;
+            tx.set_show_action(order[1], None)?;
+            tx.set_show_action(order[6], Some(ShowAction::End))?;
+            tx.set_show_action(order[7], Some(ShowAction::Next))?;
+            tx.set_custom_shows(Vec::new())?;
+            tx.set_show_setup(next.clone())
+        })?;
+        let (package, doc) = Package::open(&copy.encode(&edited)?)?;
+        let state = doc.snapshot()?;
+        let model = state.model();
+        assert_eq!(model.show_setup(), &next);
+        assert_eq!(model.slide_link(model.order()[0])?, Some(model.slides()[2]));
+        assert_eq!(model.show_action(model.order()[1])?, None);
+        assert_eq!(model.show_action(model.order()[6])?, Some(&ShowAction::End));
+        let back = doc.edit(state.version(), |tx| {
+            tx.set_show_action(model.order()[0], Some(ShowAction::First))
+        })?;
+        let (_, doc) = Package::open(&package.encode(&back)?)?;
+        let state = doc.snapshot()?;
+        let id = state.model().order()[0];
+        assert_eq!(state.model().show_action(id)?, Some(&ShowAction::First));
+    }
+    Ok(())
+}
+
+#[test]
+fn unmodelled_show_properties_and_text_links_survive_or_block_the_save() -> Result<()> {
+    let class = Conformance::Transitional;
+    let (p, a) = (class.presentation(), class.drawing());
+    let (package, doc, state) = draft(FileFormat::Pptx(class), 2)?;
+    let state = doc.edit(state.version(), |tx| {
+        tx.set_show_setup(ShowSetup {
+            repeat: true,
+            ..Default::default()
+        })
+    })?;
+    let mut parts = Parts::read(&package.encode(&state)?)?;
+    let path = "ppt/presProps1.xml";
+    let pen = format!(r#"<p:penClr><a:srgbClr xmlns:a="{a}" val="123456"/></p:penClr>"#);
+    let props = format!(
+        r#"<p:presentationPr xmlns:p="{p}"><p:showPr loop="1">{pen}</p:showPr></p:presentationPr>"#
+    );
+    parts.set(path, props)?;
+    let slide = "ppt/slides/slide1.xml";
+    let run = r#"<a:rPr><a:hlinkClick xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="" action="ppaction://customshow?id=0&amp;return=true"/></a:rPr>"#;
+    let text = parts.text(slide)?;
+    let at = text.find("<a:t>1").ok_or(Error::InvalidXml)?;
+    let old = text[..at].rfind("<a:r>").ok_or(Error::InvalidXml)? + 5;
+    let text = format!("{}{run}{}", &text[..old], &text[at..]);
+    parts.set(slide, text)?;
+    let (package, doc) = Package::open(&parts.encode()?)?;
+    let state = doc.snapshot()?;
+    assert!(state.model().show_setup().repeat && !state.model().show_setup().narration);
+    let edited = doc.edit(state.version(), |tx| {
+        tx.set_show_setup(ShowSetup {
+            kind: ShowKind::Window { scrollbar: false },
+            ..Default::default()
+        })
+    })?;
+    let saved = Parts::read(&package.encode(&edited)?)?;
+    let xml = saved.text(path)?;
+    assert!(xml.contains(&pen) && xml.contains(r#"showScrollbar="0""#));
+    assert!(xml.find("sldAll") < xml.find("penClr"));
+    let removed = doc.edit(edited.version(), |tx| tx.set_custom_shows(Vec::new()))?;
+    assert_eq!(package.encode(&removed).err(), Some(Error::Unrepresentable));
+    let paused = doc.edit(removed.version(), |tx| {
+        tx.set_show_setup(ShowSetup {
+            repeat: true,
+            pause_ms: 5,
+            ..Default::default()
+        })
+    })?;
+    let found = package.show_conflicts(&paused, FileFormat::Pptx(class))?;
+    assert_eq!(kinds(&found), [ShowConflictKind::Pause]);
+    assert_eq!(package.encode(&paused).err(), Some(Error::Unrepresentable));
+
+    let xml = parts
+        .text(path)?
+        .replace(&pen, &format!(r#"<p:sldRg st="2" end="9"/>{pen}"#));
+    parts.set(path, xml)?;
+    let (_, doc) = Package::open(&parts.encode()?)?;
+    let state = doc.snapshot()?;
+    assert_eq!(state.model().show_setup().pages, ShowPages::All);
+    assert!(state.model().diagnostics().any(|d| {
+        d.kind == DiagnosticKind::InvalidAction
+            && matches!(&d.location, Location::Source { part, .. } if &**part == path)
+    }));
+    Ok(())
+}
+
+#[test]
+fn every_odp_version_keeps_its_own_show_options_and_click_listeners() -> Result<()> {
+    for version in VERSIONS {
+        let (package, doc, state) = draft(FileFormat::Odp(version), 6)?;
+        let setup = ShowSetup {
+            kind: ShowKind::Window { scrollbar: false },
+            pages: ShowPages::Range {
+                first: 2,
+                last: None,
+            },
+            repeat: true,
+            pause_ms: 1250,
+            timings: false,
+            ..Default::default()
+        };
+        let state = doc.edit(state.version(), |tx| {
+            for (&id, action) in state.model().order().iter().zip(RELATIVE) {
+                tx.set_show_action(id, Some(action))?;
+            }
+            tx.set_show_setup(setup.clone())
+        })?;
+        let bytes = package.encode(&state)?;
+        let xml = Parts::read(&bytes)?.text(odf::CONTENT)?.to_owned();
+        assert!(xml.contains(r#"endless="true""#) && xml.contains(r#""PT1.250S""#));
+        assert_eq!(xml.matches("event-listener ").count(), 6);
+        let (package, doc) = Package::open(&bytes)?;
+        let state = doc.snapshot()?;
+        let model = state.model();
+        assert_eq!(actions(model)?, RELATIVE.map(Some));
+        assert_eq!(model.show_setup(), &setup);
+        assert_eq!(model.diagnostics().count(), 0);
+        let (order, pages) = (model.order().to_vec(), model.slides().to_vec());
+        let edited = doc.edit(state.version(), |tx| {
+            tx.set_slide_link(order[0], Some(pages[2]))?;
+            tx.set_slide_link(order[1], Some(pages[1]))?;
+            tx.set_show_action(order[2], None)?;
+            tx.set_show_setup(ShowSetup {
+                pages: ShowPages::Custom("A & B".into()),
+                ..Default::default()
+            })
+        })?;
+        let (package, doc) = Package::open(&package.encode(&edited)?)?;
+        let state = doc.snapshot()?;
+        let model = state.model();
+        let order = model.order().to_vec();
+        assert_eq!(model.slide_link(order[0])?, Some(model.slides()[2]));
+        assert_eq!(model.slide_link(order[1])?, Some(model.slides()[1]));
+        assert_eq!(model.show_action(order[2])?, None);
+        assert_eq!(model.show_setup().pages, ShowPages::Custom("A & B".into()));
+        assert!(model.show_setup().timings && !model.show_setup().repeat);
+        let linked = doc.edit(state.version(), |tx| {
+            tx.set_slide_link(order[3], Some(model.slides()[0]))?;
+            tx.set_show_action(order[0], Some(ShowAction::End))
+        })?;
+        let (package, doc) = Package::open(&package.encode(&linked)?)?;
+        let state = doc.snapshot()?;
+        let order = state.model().order().to_vec();
+        assert_eq!(state.model().show_action(order[0])?, Some(&ShowAction::End));
+        let unlinked = doc.edit(state.version(), |tx| {
+            tx.set_slide_link(order[2], Some(state.model().slides()[0]))
+        })?;
+        let (package, doc) = Package::open(&package.encode(&unlinked)?)?;
+        let state = doc.snapshot()?;
+        let id = state.model().order()[2];
+        let swapped = doc.edit(state.version(), |tx| {
+            tx.set_show_action(id, Some(ShowAction::Next))
+        })?;
+        let (_, doc) = Package::open(&package.encode(&swapped)?)?;
+        let state = doc.snapshot()?;
+        let id = state.model().order()[2];
+        assert_eq!(state.model().show_action(id)?, Some(&ShowAction::Next));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_start_page_follows_its_number_when_pages_are_inserted_before_it() -> Result<()> {
+    let format = FileFormat::Odp(OdfVersion::V1_4);
+    let (package, doc, state) = draft(format, 0)?;
+    let state = doc.edit(state.version(), |tx| {
+        tx.set_show_setup(ShowSetup {
+            pages: ShowPages::Range {
+                first: 2,
+                last: None,
+            },
+            ..Default::default()
+        })
+    })?;
+    let (package, doc) = Package::open(&package.encode(&state)?)?;
+    let state = doc.snapshot()?;
+    let grown = doc.edit(state.version(), |tx| tx.insert_slide(0).map(drop))?;
+    let (_, doc) = Package::open(&package.encode(&grown)?)?;
+    assert_eq!(
+        doc.snapshot()?.model().show_setup().pages,
+        ShowPages::Range {
+            first: 2,
+            last: None
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn conversion_conflicts_name_each_page_and_object_and_clear_once_fixed() -> Result<()> {
+    use ShowConflictKind::*;
+    let odp = FileFormat::Odp(OdfVersion::V1_4);
+    for class in CLASSES {
+        let pptx = FileFormat::Pptx(class);
+        let (package, doc, state) = draft(pptx, 2)?;
+        let ids = state.model().order().to_vec();
+        let pages = state.model().slides().to_vec();
+        let level = SlideAnimation {
+            build: AnimationBuild::ListLevel(0),
+            ..SlideAnimation::new(ids[1], AnimationEffect::Appear)
+        };
+        let clean = doc.edit(state.version(), |tx| {
+            tx.set_show_action(ids[0], Some(ShowAction::LastViewed))?;
+            tx.set_show_setup(ShowSetup {
+                repeat: true,
+                timings: false,
+                pages: ShowPages::Range {
+                    first: 2,
+                    last: Some(3),
+                },
+                ..Default::default()
+            })
+        })?;
+        assert_eq!(package.show_conflicts(&clean, odp)?, []);
+        let mixed = doc.edit(clean.version(), |tx| {
+            tx.set_show_action(ids[1], Some(custom(true)))?;
+            tx.set_slide_animations(pages[0], vec![level])?;
+            tx.set_slide_transition(
+                pages[2],
+                SlideTransition {
+                    advance_click: Some(false),
+                    ..Default::default()
+                },
+            )?;
+            tx.set_show_setup(ShowSetup {
+                kind: ShowKind::Kiosk { restart_ms: 1 },
+                pages: ShowPages::Range {
+                    first: 1,
+                    last: Some(2),
+                },
+                animations: false,
+                narration: false,
+                ..Default::default()
+            })
+        })?;
+        let found = package.show_conflicts(&mixed, odp)?;
+        assert_eq!(
+            kinds(&found),
+            [
+                Kiosk,
+                PageRange,
+                AnimationsOff,
+                NarrationOff,
+                Animation(0),
+                MixedAdvanceClick,
+                CustomShowAction
+            ]
+        );
+        assert_eq!(
+            (found[4].slide, found[4].object),
+            (Some(pages[0]), Some(ids[1]))
+        );
+        assert_eq!(found[5].slide, Some(pages[2]));
+        assert_eq!(
+            (found[6].slide, found[6].object),
+            (Some(pages[0]), Some(ids[1]))
+        );
+        assert_eq!(
+            package
+                .plan_conversion(&mixed, odp)?
+                .encode_confirmed()
+                .err(),
+            Some(Error::Unrepresentable)
+        );
+        let bytes = package.plan_conversion(&clean, odp)?.encode_confirmed()?;
+        let (package, doc) = Package::open(&bytes)?;
+        let state = doc.snapshot()?;
+        let model = state.model();
+        assert!(model.show_setup().equivalent(clean.model().show_setup(), 3));
+        assert_eq!(actions(model)?, [Some(ShowAction::LastViewed), None]);
+        let back = package.plan_conversion(&state, pptx)?.encode_confirmed()?;
+        let (_, doc) = Package::open(&back)?;
+        let state = doc.snapshot()?;
+        assert_eq!(state.model().show_setup(), clean.model().show_setup());
+        assert_eq!(
+            actions(state.model())?,
+            [Some(ShowAction::LastViewed), None]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unknown_effect_blocks_conversion_and_reports_its_source_range() -> Result<()> {
+    let class = Conformance::Transitional;
+    let mut parts = opc::blank(DocumentApp::Show, class)?;
+    let path = "ppt/slides/slide1.xml";
+    let xml = parts.text(path)?.replace(
+        "</p:sld>",
+        r#"<p:transition><p:wheel spokes="4"/></p:transition></p:sld>"#,
+    );
+    parts.set(path, xml)?;
+    let (package, doc) = Package::open(&parts.encode()?)?;
+    let state = doc.snapshot()?;
+    let target = FileFormat::Odp(OdfVersion::V1_4);
+    let found = package.show_conflicts(&state, target)?;
+    assert_eq!(found.len(), 2);
+    let page = Some(state.model().slides()[0]);
+    assert!(found.iter().all(|c| c.slide == page));
+    let Some(Location::Source { part, bytes, .. }) = &found[1].source else {
+        panic!()
+    };
+    assert!(parts.text(part)?[bytes.clone()].starts_with("<p:transition"));
+    assert_eq!(
+        package.plan_conversion(&state, target).err(),
+        Some(Error::ReadOnly)
+    );
+    let own = package.show_conflicts(&state, FileFormat::Pptx(class))?;
+    assert_eq!(own, []);
+    Ok(())
+}
+
+#[test]
+fn a_page_range_reports_custom_show_links_and_drops_show_options() -> Result<()> {
+    use crate::{SlideDependencyKind, SlideRangeOptions};
+    let format = FileFormat::Pptx(Conformance::Transitional);
+    let (package, doc, state) = draft(format, 2)?;
+    let ids = state.model().order().to_vec();
+    let pages = state.model().slides().to_vec();
+    let state = doc.edit(state.version(), |tx| {
+        tx.set_show_action(ids[0], Some(custom(true)))?;
+        tx.set_show_action(ids[1], Some(ShowAction::Next))?;
+        tx.set_show_setup(ShowSetup {
+            kind: ShowKind::Kiosk { restart_ms: 9 },
+            pages: ShowPages::Custom("A & B".into()),
+            ..Default::default()
+        })
+    })?;
+    let options = SlideRangeOptions::default();
+    let range = package.plan_slide_range(&state, &pages[..1], format, options)?;
+    let kinds: Vec<_> = range.dependencies().iter().map(|d| d.kind).collect();
+    assert_eq!(kinds, [SlideDependencyKind::CustomShow]);
+    let bytes = package
+        .plan_slide_range(&state, &pages[1..], format, options)?
+        .encode()?;
+    let (_, doc) = Package::open(&bytes)?;
+    let state = doc.snapshot()?;
+    assert_eq!(state.model().show_setup(), &ShowSetup::default());
+    assert!(state.model().custom_shows().is_empty());
+    Ok(())
+}
+
+#[test]
+fn each_animation_and_media_limit_is_listed_exactly_when_its_writer_refuses() -> Result<()> {
+    use eoc_model::{MediaBookmark, MediaKind, SlideMedia};
+    let pptx = FileFormat::Pptx(Conformance::Transitional);
+    let odp = FileFormat::Odp(OdfVersion::V1_4);
+    let drawing = Drawing {
+        left_emu: 0,
+        top_emu: 0,
+        width_emu: 100_000,
+        height_emu: 100_000,
+        shape: Shape::Rectangle,
+    };
+    for (name, allowed) in [("part one", true), ("a;b", false), ("a(b)", false)] {
+        let (package, doc, state) = draft(pptx, 1)?;
+        let page = state.model().slides()[0];
+        let target = state.model().order()[0];
+        let state = doc.edit(state.version(), |tx| {
+            let mut media =
+                SlideMedia::new(MediaKind::Video, MediaSource::Relative("1.mp4".into()));
+            media.bookmarks.push(MediaBookmark {
+                name: name.into(),
+                position_ms: 10,
+            });
+            let media = tx.insert_slide_media(page, drawing.clone(), media)?;
+            let item = SlideAnimation {
+                start: AnimationStart::Bookmark {
+                    media,
+                    name: name.into(),
+                },
+                ..SlideAnimation::new(target, AnimationEffect::Appear)
+            };
+            tx.set_slide_animations(page, vec![item])
+        })?;
+        assert_eq!(package.show_conflicts(&state, pptx)?, []);
+        let found = package.show_conflicts(&state, odp)?;
+        let saved = package.plan_conversion(&state, odp)?.encode_confirmed();
+        if allowed {
+            assert_eq!(found, []);
+            saved?;
+        } else {
+            assert_eq!(kinds(&found), [ShowConflictKind::Animation(0)]);
+            assert_eq!(saved.err(), Some(Error::Unrepresentable));
+        }
+    }
+
+    let (package, doc, state) = draft(pptx, 1)?;
+    let page = state.model().slides()[0];
+    let target = state.model().order()[0];
+    let state = doc.edit(state.version(), |tx| {
+        let item = SlideAnimation {
+            repeat: Some(1. / 3.),
+            ..SlideAnimation::new(target, AnimationEffect::FadeIn)
+        };
+        tx.set_slide_animations(page, vec![item])
+    })?;
+    let found = package.show_conflicts(&state, pptx)?;
+    assert_eq!(kinds(&found), [ShowConflictKind::Animation(0)]);
+    assert_eq!(package.encode(&state).err(), Some(Error::Unrepresentable));
+
+    let (package, doc, state) = draft(pptx, 0)?;
+    let page = state.model().slides()[0];
+    let state = doc.edit(state.version(), |tx| {
+        let media = SlideMedia::new(MediaKind::Video, MediaSource::Relative("1.mp4".into()));
+        tx.insert_slide_media(page, drawing, media).map(drop)
+    })?;
+    assert_eq!(package.show_conflicts(&state, odp)?, []);
+    let mut parts = Parts::read(&package.encode(&state)?)?;
+    let rels = "ppt/slides/_rels/slide1.xml.rels";
+    let xml = parts
+        .text(rels)?
+        .replace("\"1.mp4\"", "\"https://example.invalid/1.mp4\"");
+    parts.set(rels, xml)?;
+    let (package, doc) = Package::open(&parts.encode()?)?;
+    let state = doc.snapshot()?;
+    let object = state.model().order()[0];
+    let media = state
+        .model()
+        .slide_media(object)?
+        .ok_or(Error::InvalidPackage)?;
+    assert!(matches!(media.source, MediaSource::Online(_)));
+    assert_eq!(package.show_conflicts(&state, pptx)?, []);
+    let found = package.show_conflicts(&state, odp)?;
+    assert_eq!(kinds(&found), [ShowConflictKind::MediaSource]);
+    assert_eq!(found[0].object, Some(object));
+    assert_eq!(
+        package
+            .plan_conversion(&state, odp)?
+            .encode_confirmed()
+            .err(),
+        Some(Error::Unrepresentable)
+    );
+    Ok(())
+}
+
+#[test]
+fn show_options_are_read_with_the_last_batch_and_not_for_the_first_slide() -> Result<()> {
+    let (package, doc, state) = draft(FileFormat::Pptx(Conformance::Transitional), 1)?;
+    let setup = ShowSetup {
+        repeat: true,
+        pages: ShowPages::Custom("A & B".into()),
+        ..Default::default()
+    };
+    let state = doc.edit(state.version(), |tx| tx.set_show_setup(setup.clone()))?;
+    let bytes = package.encode(&state)?;
+    let (mut package, doc) = Package::open_first_bytes(&bytes, 1)?;
+    let read = |package: &Package| {
+        let mut parts = package.parts();
+        parts.any(|part| part.name == "ppt/presProps1.xml" && part.loaded)
+    };
+    assert!(!read(&package));
+    assert_eq!(doc.snapshot()?.model().show_setup(), &ShowSetup::default());
+    while let Some(batch) = package.prepare_load(1)? {
+        package.publish_load(&doc, batch)?;
+    }
+    assert!(read(&package));
+    assert_eq!(doc.snapshot()?.model().show_setup(), &setup);
+    Ok(())
+}

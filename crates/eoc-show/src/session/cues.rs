@@ -1,4 +1,4 @@
-use eoc_model::{MediaStart, Model, ObjectId, SlideId};
+use eoc_model::{MediaStart, MediaTrack, Model, ObjectId, SlideId};
 
 use super::{Error, Result};
 
@@ -20,16 +20,21 @@ pub(super) struct Cues {
     events: Vec<MediaCue>,
 }
 
-pub(super) fn clicks(model: &Model, page: Option<SlideId>) -> Result<Vec<ObjectId>> {
+pub(super) fn clicks(
+    model: &Model,
+    page: Option<SlideId>,
+    narration: bool,
+) -> Result<Vec<ObjectId>> {
     let mut clicks = Vec::new();
     let Some(page) = page else {
         return Ok(clicks);
     };
     for &id in model.order() {
         if model.slide_of(id)? == Some(page)
-            && model
-                .slide_media(id)?
-                .is_some_and(|media| media.start == MediaStart::InSequence)
+            && model.slide_media(id)?.is_some_and(|media| {
+                media.start == MediaStart::InSequence
+                    && (narration || media.track != MediaTrack::Narration)
+            })
             && model.slide_object_visible(id)?
         {
             clicks.push(id);
@@ -39,9 +44,9 @@ pub(super) fn clicks(model: &Model, page: Option<SlideId>) -> Result<Vec<ObjectI
 }
 
 impl Cues {
-    pub fn new(model: &Model, page: SlideId) -> Result<Self> {
+    pub fn new(model: &Model, page: SlideId, narration: bool) -> Result<Self> {
         Ok(Self {
-            clicks: clicks(model, Some(page))?,
+            clicks: clicks(model, Some(page), narration)?,
             done: 0,
             events: vec![MediaCue::Turn {
                 page: Some(page),
@@ -51,8 +56,13 @@ impl Cues {
     }
 
     /// Nothing is started again. The tracks get their players back from the checkpoint.
-    pub fn restore(model: &Model, page: Option<SlideId>, done: usize) -> Result<Self> {
-        let clicks = clicks(model, page)?;
+    pub fn restore(
+        model: &Model,
+        page: Option<SlideId>,
+        narration: bool,
+        done: usize,
+    ) -> Result<Self> {
+        let clicks = clicks(model, page, narration)?;
         if done > clicks.len() {
             return Err(Error::InvalidCheckpoint);
         }
@@ -71,6 +81,12 @@ impl Cues {
         self.done = if reverse { clicks.len() } else { 0 };
         self.clicks = clicks;
         self.events.push(MediaCue::Turn { page, reverse });
+    }
+
+    /// Goes back to a page as it was left. Nothing on it starts by itself again.
+    pub fn come_back(&mut self, page: SlideId, clicks: Vec<ObjectId>, done: usize) {
+        self.turn(Some(page), clicks, true);
+        self.done = done;
     }
 
     pub fn advance(&mut self) -> bool {

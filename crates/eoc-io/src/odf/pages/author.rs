@@ -1,4 +1,6 @@
-use eoc_model::{CustomShow, Model, ObjectId, SlideId, SlideNavigation, SlideSize};
+use eoc_model::{
+    CustomShow, Model, ModelError, ObjectId, ShowAction, SlideId, SlideNavigation, SlideSize,
+};
 
 use super::*;
 use crate::odf::{STYLE, picture, slides};
@@ -8,6 +10,7 @@ mod copy;
 mod guides;
 mod layout;
 mod navigation;
+mod show;
 #[cfg(test)]
 mod tests;
 
@@ -126,15 +129,28 @@ pub(crate) fn read_properties(
     Ok(())
 }
 
-fn change_links(before: &Model, after: &Model) -> Result<BTreeMap<ObjectId, Option<SlideId>>> {
+#[derive(Clone, PartialEq)]
+enum Click {
+    Page(SlideId),
+    Show(ShowAction),
+}
+
+fn click(model: &Model, id: ObjectId) -> std::result::Result<Option<Click>, ModelError> {
+    Ok(match model.slide_link(id)? {
+        Some(page) => Some(Click::Page(page)),
+        None => model.show_action(id)?.cloned().map(Click::Show),
+    })
+}
+
+fn change_links(before: &Model, after: &Model) -> Result<BTreeMap<ObjectId, Option<Click>>> {
     let mut changed = BTreeMap::new();
     for &id in after.order() {
-        let link = after.slide_link(id)?;
-        let old = match before.slide_link(id) {
+        let link = click(after, id)?;
+        let old = match click(before, id) {
             Ok(target) => target,
-            Err(eoc_model::ModelError::MissingObject(_)) => after
+            Err(ModelError::MissingObject(_)) => after
                 .copy_source(id)
-                .and_then(|source| before.slide_link(source).ok())
+                .and_then(|source| click(before, source).ok())
                 .flatten(),
             Err(error) => return Err(error.into()),
         };
@@ -151,6 +167,11 @@ pub(crate) fn write_properties(
     before: &Model,
     after: &Model,
 ) -> Result<()> {
+    write_pages(source, parts, before, after)?;
+    show::write(parts, before, after)
+}
+
+fn write_pages(source: &Parts, parts: &mut Parts, before: &Model, after: &Model) -> Result<()> {
     require(after.slide_sections().is_empty())?;
     let reordered = before.slides() != after.slides();
     let shows = before.custom_shows() != after.custom_shows();

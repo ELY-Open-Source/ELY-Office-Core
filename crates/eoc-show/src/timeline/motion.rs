@@ -3,12 +3,14 @@ use eoc_model::{Segment, VectorPath};
 
 type Point = [f64; 2];
 
+#[derive(Clone)]
 struct Edge {
     from: Point,
     to: Point,
     end: f64,
 }
 
+#[derive(Clone)]
 pub(super) struct Motion {
     edges: Vec<Edge>,
     last: Point,

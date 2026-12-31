@@ -1,9 +1,11 @@
 use std::io::Write;
 use std::sync::Arc;
 
-use eoc_model::{Alignment, Drawing, Fill, Object, PlaceholderKind, Shape, SlideSize};
+use eoc_model::{Alignment, CustomShow, Drawing, Fill, Object, PlaceholderKind, Shape, SlideSize};
 
 use super::*;
+
+mod show;
 
 fn word(bytes: &mut [u8], pos: usize, value: u16) {
     bytes[pos..pos + 2].copy_from_slice(&value.to_le_bytes());
@@ -419,16 +421,13 @@ fn current_edit_resolves_only_live_slides_and_binds_batched_custom_shows() -> Re
     assert!(next_losses.is_empty());
     let pages = [one.slides()[0], two.slides()[0]];
     assert_eq!(
-        custom_shows(&bytes, &pages)?,
+        navigation(&bytes, &[&one, &two])?.shows,
         vec![CustomShow {
             name: "ABC".into(),
             slides: vec![pages[1], pages[0], pages[1]]
         }]
     );
-    assert_eq!(
-        custom_shows(&bytes, &pages[..1]).err(),
-        Some(Error::InvalidRange)
-    );
+    assert_eq!(navigation(&bytes, &[&one]).err(), Some(Error::InvalidRange));
     dword(&mut sample.current, 16, sample.first as u32);
     let (old, _, old_count) = read(&sample.pack()?, 0..3)?;
     assert_eq!(old_count, 3);

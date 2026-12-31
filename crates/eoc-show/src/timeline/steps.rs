@@ -5,6 +5,7 @@ use super::{Cue, Error, Result, Timeline, Trigger, sample};
 /// Later stamps win: the instant, then the step, then the time inside the step.
 pub(super) type Stamp = (u64, usize, u64);
 
+#[derive(Clone)]
 pub(super) struct Group {
     pub(super) first: usize,
     pub(super) main: bool,
@@ -211,20 +212,25 @@ impl Timeline {
 
     /// The last scheduled main effect, excluding independent interactive sequences.
     pub fn main_end_ms(&self) -> Result<Option<u64>> {
-        self.last_end(false)
+        self.last_end(false, false)
     }
 
     /// Like `main_end_ms`, but effects that repeat without an end do not hold back a page turn.
     pub fn timed_end_ms(&self) -> Result<Option<u64>> {
-        self.last_end(true)
+        self.last_end(true, false)
     }
 
-    fn last_end(&self, skip_endless: bool) -> Result<Option<u64>> {
+    /// Like `timed_end_ms` where nobody can click, so steps that wait for a click never run.
+    pub fn unattended_end_ms(&self) -> Result<Option<u64>> {
+        self.last_end(true, true)
+    }
+
+    fn last_end(&self, skip_endless: bool, skip_waiting: bool) -> Result<Option<u64>> {
         let items = self.source.model().slide_animations(self.slide)?;
         let mut last = 0;
         for (cue, item) in self.cues.iter().zip(items) {
             let group = &self.groups[cue.group];
-            if !group.main {
+            if !group.main || skip_waiting && group.at_ms.is_none() {
                 continue;
             }
             if group.completed {

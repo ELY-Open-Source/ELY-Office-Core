@@ -182,12 +182,15 @@ pub(crate) fn write_properties(
     before: &Model,
     after: &Model,
 ) -> Result<()> {
-    properties(source, out, before, after, false)
+    properties(source, out, before, after, false)?;
+    super::show::write(out, before, after)
 }
 
 pub(crate) fn converted(out: &mut Parts, after: &Model) -> Result<()> {
     // Conversion already allocated every page and its layout in display order.
-    properties(&out.clone(), out, &Model::default(), after, true)
+    let before = Model::default();
+    properties(&out.clone(), out, &before, after, true)?;
+    super::show::write(out, &before, after)
 }
 
 fn properties(
@@ -213,7 +216,9 @@ fn properties(
     if !local && !sections && !shows && !size && !setup {
         for &id in after.order() {
             if after.slide_link(id)?.is_some()
-                || (before.object(id).is_ok() && before.slide_link(id)?.is_some())
+                || after.show_action(id)?.is_some()
+                || (before.object(id).is_ok()
+                    && (before.slide_link(id)?.is_some() || before.show_action(id)?.is_some()))
             {
                 local = true;
                 break;
@@ -228,7 +233,6 @@ fn properties(
     if order {
         pages.append(&book, out, before, after)?;
     }
-    let groups = after.page_objects()?;
     for &page in after.slides() {
         let path = pages.paths.get(&page).ok_or(Error::InvalidSlideIndex)?;
         let old = if before.slides().contains(&page) {
@@ -247,7 +251,6 @@ fn properties(
         {
             navigation::visibility(out, path, hidden)?;
         }
-        navigation::links(out, path, &pages.paths, before, after, &groups[&page])?;
     }
     if size || sections || shows || setup {
         let updated = Opc::open(out)?;
@@ -269,6 +272,15 @@ fn properties(
             navigation::sections(&updated, after, &pages.numbers, &mut edits)?;
         }
         out.set(book.main, edits.apply(updated.xml(book.main)?)?)?;
+    }
+    let groups = after.page_objects()?;
+    let ids = super::show::ids(&Opc::open(out)?)?;
+    for &page in after.slides() {
+        let path = pages.paths.get(&page).ok_or(Error::InvalidSlideIndex)?;
+        navigation::links(out, path, &pages.paths, &ids, before, after, &groups[&page])?;
+    }
+    if shows {
+        super::show::check_removed(&book, out)?;
     }
     if order {
         let indices = after

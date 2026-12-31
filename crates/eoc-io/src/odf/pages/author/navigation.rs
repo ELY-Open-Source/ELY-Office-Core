@@ -1,7 +1,8 @@
-use super::*;
 use std::fmt::Write;
 
-const SCRIPT: &str = "urn:oasis:names:tc:opendocument:xmlns:script:1.0";
+use super::show::SCRIPT;
+use super::*;
+use eoc_model::Location;
 
 pub(super) fn fragment(value: &str) -> Result<Option<String>> {
     let Some(("" | CONTENT | "./content.xml", name)) = value.split_once('#') else {
@@ -57,7 +58,8 @@ fn action<'a, 'i>(frame: Node<'a, 'i>) -> Result<Option<Node<'a, 'i>>> {
         .flat_map(|n| n.children())
         .filter(|n| n.has_tag_name((PRESENTATION, "event-listener")))
     {
-        if listener.attribute((PRESENTATION, "action")) == Some("show")
+        if (listener.attribute((PRESENTATION, "action")) == Some("show")
+            || show::action(listener).is_some())
             && listener
                 .attribute((SCRIPT, "event-name"))
                 .is_none_or(|name| name.rsplit(':').next() == Some("click"))
@@ -140,6 +142,7 @@ pub(crate) fn read_navigation(
                 .collect::<Result<Vec<_>>>()?;
             result.shows.push(CustomShow { name, slides });
         }
+        show::read(settings, &pages, &mut result)?;
     }
     if !pages.iter().any(|page| {
         page.descendants().any(|n| {
@@ -160,7 +163,22 @@ pub(crate) fn read_navigation(
             .into_iter()
             .zip(objects)
         {
-            if let Some(node) = action(frame)?
+            let node = match action(frame) {
+                Ok(node) => node,
+                // Two click actions on one shape have no single meaning.
+                Err(Error::Unrepresentable) => {
+                    result.invalid.push(Location::Source {
+                        part: CONTENT.into(),
+                        bytes: frame.range(),
+                        object: Some(id),
+                    });
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            if let Some(action) = node.and_then(show::action) {
+                result.actions.insert(id, action);
+            } else if let Some(node) = node
                 && let Some(key) = internal(node)?
                 && let Some(&Some(to)) = targets.get(key.as_str())
             {
@@ -245,27 +263,33 @@ pub(super) fn shows(
     }
 }
 
+fn unwrap(node: Node<'_, '_>, frame: Node<'_, '_>, next: String, edits: &mut Edits) -> Result<()> {
+    require(node.attributes().all(|a| {
+        a.namespace() == Some(XLINK) && matches!(a.name(), "href" | "type" | "show" | "actuate")
+    }))?;
+    require(
+        node.children()
+            .all(|n| n == frame || n.is_text() && n.text().is_none_or(|s| s.trim().is_empty())),
+    )?;
+    let parent = node.parent_element().ok_or(Error::InvalidPackage)?;
+    let raw = &frame.document().input_text()[frame.range()];
+    for binding in node.namespaces() {
+        if parent.lookup_namespace_uri(binding.name()) != Some(binding.uri()) {
+            require(
+                binding
+                    .name()
+                    .is_some_and(|p| !raw.contains(&format!("{p}:"))),
+            )?;
+        }
+    }
+    edits.replace(node.range(), next);
+    Ok(())
+}
+
 fn unlink(node: Node<'_, '_>, frame: Node<'_, '_>, edits: &mut Edits) -> Result<()> {
     if node.has_tag_name((DRAW, "a")) {
-        require(node.attributes().all(|a| {
-            a.namespace() == Some(XLINK) && matches!(a.name(), "href" | "type" | "show" | "actuate")
-        }))?;
-        require(
-            node.children()
-                .all(|n| n == frame || n.is_text() && n.text().is_none_or(|s| s.trim().is_empty())),
-        )?;
-        let parent = node.parent_element().ok_or(Error::InvalidPackage)?;
-        let raw = &frame.document().input_text()[frame.range()];
-        for binding in node.namespaces() {
-            if parent.lookup_namespace_uri(binding.name()) != Some(binding.uri()) {
-                require(
-                    binding
-                        .name()
-                        .is_some_and(|p| !raw.contains(&format!("{p}:"))),
-                )?;
-            }
-        }
-        edits.replace(node.range(), raw.to_owned());
+        let raw = frame.document().input_text()[frame.range()].to_owned();
+        unwrap(node, frame, raw, edits)?;
     } else {
         require(
             !node.has_children()
@@ -291,7 +315,7 @@ fn unlink(node: Node<'_, '_>, frame: Node<'_, '_>, edits: &mut Edits) -> Result<
 pub(super) fn links(
     page: Node<'_, '_>,
     objects: &[ObjectId],
-    changes: &BTreeMap<ObjectId, Option<SlideId>>,
+    changes: &BTreeMap<ObjectId, Option<Click>>,
     pages: &BTreeMap<SlideId, String>,
     reader: &mut picture::Reader<'_, '_>,
     edits: &mut Edits,
@@ -303,35 +327,59 @@ pub(super) fn links(
         .into_iter()
         .zip(objects)
     {
-        let Some(&target) = changes.get(id) else {
+        let Some(target) = changes.get(id) else {
             continue;
         };
         let node = action(frame)?;
+        let shown = node.is_some_and(|node| show::action(node).is_some());
         let current = node.map(internal).transpose()?.flatten();
-        if let Some(id) = target {
-            let name = pages.get(&id).ok_or(Error::InvalidSlideIndex)?;
-            if current.as_deref() == Some(name.as_str()) {
-                continue;
+        require(node.is_none() || shown || current.is_some())?;
+        match target {
+            None => {
+                if let Some(node) = node {
+                    unlink(node, frame, edits)?;
+                }
             }
-            let href = uri(name)?;
-            if let Some(node) = node {
-                require(current.is_some())?;
-                attribute(node, XLINK, "href", &href, edits)?;
-            } else {
-                require(
-                    !frame
-                        .children()
-                        .any(|n| n.has_tag_name((OFFICE, "event-listeners"))),
-                )?;
-                require(!frame.ancestors().any(|n| n.has_attribute((XML, "base"))))?;
-                let start = frame.range().start;
-                let end = frame.range().end;
-                edits.replace(start..start, format!(r#"<eocd:a xmlns:eocd="{DRAW}" xmlns:eocx="{XLINK}" eocx:type="simple" eocx:href="{href}">"#));
-                edits.replace(end..end, "</eocd:a>".into());
+            Some(Click::Show(action)) => {
+                let listener = show::listener(action)?;
+                match node {
+                    Some(node) if node.has_tag_name((DRAW, "a")) => {
+                        let mut inner = Edits::default();
+                        show::attach(frame, listener, &mut inner)?;
+                        unwrap(node, frame, inner.apply_node(frame)?, edits)?;
+                    }
+                    Some(node) => edits.replace(node.range(), listener),
+                    None => show::attach(frame, listener, edits)?,
+                }
             }
-        } else if let Some(node) = node {
-            require(current.is_some())?;
-            unlink(node, frame, edits)?;
+            Some(Click::Page(id)) => {
+                let name = pages.get(id).ok_or(Error::InvalidSlideIndex)?;
+                if current.as_deref() == Some(name.as_str()) {
+                    continue;
+                }
+                let href = uri(name)?;
+                match node {
+                    Some(node) if shown => edits.replace(
+                        node.range(),
+                        format!(
+                            r#"<p:event-listener xmlns:p="{PRESENTATION}" xmlns:s="{SCRIPT}" xmlns:dom="http://www.w3.org/2001/xml-events" xmlns:x="{XLINK}" s:event-name="dom:click" p:action="show" x:type="simple" x:href="{href}"/>"#
+                        ),
+                    ),
+                    Some(node) => attribute(node, XLINK, "href", &href, edits)?,
+                    None => {
+                        require(
+                            !frame
+                                .children()
+                                .any(|n| n.has_tag_name((OFFICE, "event-listeners"))),
+                        )?;
+                        require(!frame.ancestors().any(|n| n.has_attribute((XML, "base"))))?;
+                        let start = frame.range().start;
+                        let end = frame.range().end;
+                        edits.replace(start..start, format!(r#"<eocd:a xmlns:eocd="{DRAW}" xmlns:eocx="{XLINK}" eocx:type="simple" eocx:href="{href}">"#));
+                        edits.replace(end..end, "</eocd:a>".into());
+                    }
+                }
+            }
         }
     }
     Ok(())

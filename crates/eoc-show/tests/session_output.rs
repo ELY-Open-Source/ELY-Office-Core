@@ -13,6 +13,7 @@ use eoc_show::session::{
     Start, Status, Surface, Targets,
 };
 use eoc_show::timeline::Part;
+use eoc_show::transition::{self, PreviewError};
 
 const SCREENS: Targets = Targets {
     audience: 2,
@@ -216,6 +217,24 @@ fn layered_pixels_leave_only_through_the_current_audience_surface() -> Result<()
         assert_eq!(
             paint(&surface, &audience, &[Layer::Static(&marked)]).unwrap_err(),
             PictureError::Private(Target::Overlay(deck.back, role))
+        );
+        let clean = tile(&snapshot, view(), &[fill(deck.back, BLUE)]);
+        let push = SlideTransition {
+            effect: TransitionEffect::PushLeft,
+            duration_ms: Some(100),
+            ..Default::default()
+        };
+        for (from, to) in [(&marked, &clean), (&clean, &marked)] {
+            for at in [0, 50, 100] {
+                assert_eq!(
+                    transition::preview(&push, from, to, at),
+                    Err(PreviewError::Private(Target::Overlay(deck.back, role)))
+                );
+            }
+        }
+        assert_eq!(
+            transition::preview(&push, &clean, &clean, 100).unwrap(),
+            clean.pixels()
         );
     }
 

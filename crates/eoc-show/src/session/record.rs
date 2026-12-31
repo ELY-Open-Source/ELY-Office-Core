@@ -1,9 +1,12 @@
 //! A record of progress through one presentation. Pages and objects are stored by position.
+use std::collections::VecDeque;
+
 use super::*;
 use crate::media::{Player, Point, State};
 use crate::timeline::{Mark, Step};
 use eoc_model::{
-    AnimationBuild, AnimationClock, AnimationEffect, AnimationStart, Object, Shape, SlideAnimation,
+    AnimationBuild, AnimationClock, AnimationEffect, AnimationStart, Object, Shape, ShowKind,
+    ShowPages, SlideAnimation, TransitionEffect,
 };
 
 const MAGIC: &[u8; 8] = b"EOCSHOW1";
@@ -22,17 +25,63 @@ struct ClockMark {
     started: Option<u64>,
 }
 
+type Place = (u64, u64);
+
+/// Page choices are kept by position. A custom show is its place in the list, never its name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PagesMark {
+    All,
+    Range(u64, Option<u64>),
+    Custom(u64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SetupMark {
+    kind: ShowKind,
+    pages: PagesMark,
+    repeat: bool,
+    pause_ms: u32,
+    timings: bool,
+    animations: bool,
+    narration: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LeftMark {
+    page: u64,
+    spent: Option<u64>,
+    timeline: Mark,
+}
+
+/// The page that a custom show returns to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CallerMark {
+    order: Vec<u64>,
+    at: Place,
+    history: Vec<Place>,
+    left: LeftMark,
+    clicked: u64,
+}
+
 /// Holds no document text, path, score or display. It resumes only on matching pages.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checkpoint {
     digest: u64,
     mode: Mode,
+    setup: SetupMark,
+    /// The pages a loop starts over with. `order` differs inside a custom show.
+    home: Vec<u64>,
     order: Vec<u64>,
-    current: Option<(u64, u64)>,
-    history: Vec<(u64, u64)>,
-    previous: Option<u64>,
+    current: Option<Place>,
+    history: Vec<Place>,
+    callers: Vec<CallerMark>,
+    viewed: Option<u64>,
+    closed: bool,
+    left: Option<LeftMark>,
     elapsed: u64,
     entered: u64,
+    touched: u64,
+    visit: u64,
     auto_at: Option<u64>,
     playing: bool,
     black: bool,
@@ -142,24 +191,56 @@ impl Digest {
     }
 }
 
-/// Covers page order, text, notes, steps, timing and media, which all survive saving and reopening.
+/// Covers page order, custom shows, links, text, notes, steps, transitions and media, which all survive saving and reopening.
 fn digest(model: &Model) -> Result<u64> {
     let objects: BTreeMap<_, _> = (0..).zip(model.order()).map(|(i, &id)| (id, i)).collect();
     let place = |id: &ObjectId| objects.get(id).copied().ok_or(Error::WrongPage);
+    let numbers: BTreeMap<_, _> = (0..).zip(model.slides()).map(|(i, &id)| (id, i)).collect();
+    let at = |id: &SlideId| numbers.get(id).copied().ok_or(Error::WrongPage);
     let pages = model.page_objects()?;
     let mut sum = Digest::new();
+    sum.number(model.custom_shows().len() as u64);
+    for show in model.custom_shows() {
+        sum.text(&show.name);
+        sum.number(show.slides.len() as u64);
+        for page in &show.slides {
+            sum.number(at(page)?);
+        }
+    }
     sum.number(model.slides().len() as u64);
     for (slide, members) in model.slides().iter().map(|id| (*id, &pages[id])) {
         sum.number(model.slide_hidden(slide)?.into());
         sum.text(model.slide_notes(slide)?);
         sum.option(model.slide_settings(slide)?.timer.map(|t| t.seconds));
         let transition = model.slide_transition(slide)?;
+        sum.number(match transition.effect {
+            TransitionEffect::Unknown => 0,
+            TransitionEffect::Morph(mode) => 1 + mode as u64,
+            effect => TransitionEffect::PRESETS
+                .iter()
+                .position(|preset| *preset == effect)
+                .map_or(4, |index| 5 + index as u64),
+        });
         sum.option(transition.effective_duration_ms().map(u64::from));
         sum.option(transition.advance_after_ms.map(u64::from));
         sum.number(transition.on_click().into());
         sum.number(members.len() as u64);
         for &id in members {
             sum.object(model.object(id)?);
+            sum.option(model.slide_link(id)?.as_ref().map(&at).transpose()?);
+            match model.show_action(id)? {
+                None => sum.number(0),
+                Some(ShowAction::Next) => sum.number(1),
+                Some(ShowAction::Previous) => sum.number(2),
+                Some(ShowAction::First) => sum.number(3),
+                Some(ShowAction::Last) => sum.number(4),
+                Some(ShowAction::LastViewed) => sum.number(5),
+                Some(ShowAction::End) => sum.number(6),
+                Some(ShowAction::Custom { name, returns }) => {
+                    sum.number(7 + u64::from(*returns));
+                    sum.text(name);
+                }
+            }
             let media = model.slide_media(id)?;
             sum.option(media.map(|media| media.trim_start_ms));
             sum.option(media.map(|media| media.start as u64));
@@ -215,9 +296,60 @@ impl Writer {
         }
     }
 
-    fn pair(&mut self, &(a, b): &(u64, u64)) {
+    fn pair(&mut self, &(a, b): &Place) {
         self.number(a);
         self.number(b);
+    }
+
+    fn setup(&mut self, setup: &SetupMark) {
+        match setup.kind {
+            ShowKind::Presenter => self.number(0),
+            ShowKind::Window { scrollbar } => self.number(1 + u64::from(scrollbar)),
+            ShowKind::Kiosk { restart_ms } => {
+                self.number(3);
+                self.number(restart_ms.into());
+            }
+        }
+        match setup.pages {
+            PagesMark::All => self.number(0),
+            PagesMark::Range(first, last) => {
+                self.number(1);
+                self.number(first);
+                self.option(last);
+            }
+            PagesMark::Custom(index) => {
+                self.number(2);
+                self.number(index);
+            }
+        }
+        self.number(setup.pause_ms.into());
+        for flag in [
+            setup.repeat,
+            setup.timings,
+            setup.animations,
+            setup.narration,
+        ] {
+            self.number(flag.into());
+        }
+    }
+
+    fn timeline(&mut self, mark: &Mark) {
+        self.number(mark.time);
+        self.list(&mark.steps, |out, step| {
+            out.option(step.at_ms);
+            out.option(step.seek_ms);
+            out.list(step.click.as_slice(), |out, &(at, next)| {
+                out.number(at);
+                out.option(next.map(|index| index as u64));
+            });
+            out.number(step.completed.into());
+        });
+    }
+
+    fn left(&mut self, left: &LeftMark) {
+        self.number(left.page);
+        self.option(left.spent);
+        self.timeline(&left.timeline);
     }
 }
 
@@ -257,8 +389,58 @@ impl Reader<'_> {
         (0..count).map(|_| read(self)).collect()
     }
 
-    fn pair(&mut self) -> Read<(u64, u64)> {
+    fn pair(&mut self) -> Read<Place> {
         Ok((self.number()?, self.number()?))
+    }
+
+    fn setup(&mut self) -> Read<SetupMark> {
+        let kind = match self.number()? {
+            0 => ShowKind::Presenter,
+            1 => ShowKind::Window { scrollbar: false },
+            2 => ShowKind::Window { scrollbar: true },
+            3 => ShowKind::Kiosk {
+                restart_ms: self.small()?,
+            },
+            _ => return Err(CheckpointError::Damaged),
+        };
+        let pages = match self.number()? {
+            0 => PagesMark::All,
+            1 => PagesMark::Range(self.number()?, self.option(Self::number)?),
+            2 => PagesMark::Custom(self.number()?),
+            _ => return Err(CheckpointError::Damaged),
+        };
+        Ok(SetupMark {
+            kind,
+            pages,
+            pause_ms: self.small()?,
+            repeat: self.flag()?,
+            timings: self.flag()?,
+            animations: self.flag()?,
+            narration: self.flag()?,
+        })
+    }
+
+    fn timeline(&mut self) -> Read<Mark> {
+        Ok(Mark {
+            time: self.number()?,
+            steps: self.list(|input| {
+                Ok(Step {
+                    at_ms: input.option(Self::number)?,
+                    seek_ms: input.option(Self::number)?,
+                    click: input
+                        .option(|input| Ok((input.number()?, input.option(Self::small)?)))?,
+                    completed: input.flag()?,
+                })
+            })?,
+        })
+    }
+
+    fn left(&mut self) -> Read<LeftMark> {
+        Ok(LeftMark {
+            page: self.number()?,
+            spent: self.option(Self::number)?,
+            timeline: self.timeline()?,
+        })
     }
 }
 
@@ -276,27 +458,29 @@ impl Checkpoint {
             Mode::Fullscreen => 0,
             Mode::Window => 1,
         });
+        out.setup(&self.setup);
+        out.list(&self.home, |out, &page| out.number(page));
         out.list(&self.order, |out, &page| out.number(page));
         out.list(self.current.as_slice(), Writer::pair);
         out.list(&self.history, Writer::pair);
-        out.option(self.previous);
+        out.list(&self.callers, |out, caller| {
+            out.list(&caller.order, |out, &page| out.number(page));
+            out.pair(&caller.at);
+            out.list(&caller.history, Writer::pair);
+            out.left(&caller.left);
+            out.number(caller.clicked);
+        });
+        out.option(self.viewed);
+        out.number(self.closed.into());
+        out.list(self.left.as_slice(), Writer::left);
         out.number(self.elapsed);
         out.number(self.entered);
+        out.number(self.touched);
+        out.number(self.visit);
         out.option(self.auto_at);
         out.number(self.playing.into());
         out.number(self.black.into());
-        out.list(self.timeline.as_slice(), |out, mark| {
-            out.number(mark.time);
-            out.list(&mark.steps, |out, step| {
-                out.option(step.at_ms);
-                out.option(step.seek_ms);
-                out.list(step.click.as_slice(), |out, &(at, next)| {
-                    out.number(at);
-                    out.option(next.map(|index| index as u64));
-                });
-                out.number(step.completed.into());
-            });
-        });
+        out.list(self.timeline.as_slice(), Writer::timeline);
         out.list(&self.clocks, |out, clock| {
             out.number(clock.page);
             out.number(clock.spent);
@@ -354,30 +538,31 @@ impl Checkpoint {
                 1 => Mode::Window,
                 _ => return Err(CheckpointError::Damaged),
             },
+            setup: input.setup()?,
+            home: input.list(Reader::number)?,
             order: input.list(Reader::number)?,
             current: input.option(Reader::pair)?,
             history: input.list(Reader::pair)?,
-            previous: input.option(Reader::number)?,
+            callers: input.list(|input| {
+                Ok(CallerMark {
+                    order: input.list(Reader::number)?,
+                    at: input.pair()?,
+                    history: input.list(Reader::pair)?,
+                    left: input.left()?,
+                    clicked: input.number()?,
+                })
+            })?,
+            viewed: input.option(Reader::number)?,
+            closed: input.flag()?,
+            left: input.option(Reader::left)?,
             elapsed: input.number()?,
             entered: input.number()?,
+            touched: input.number()?,
+            visit: input.number()?,
             auto_at: input.option(Reader::number)?,
             playing: input.flag()?,
             black: input.flag()?,
-            timeline: input.option(|input| {
-                Ok(Mark {
-                    time: input.number()?,
-                    steps: input.list(|input| {
-                        Ok(Step {
-                            at_ms: input.option(Reader::number)?,
-                            seek_ms: input.option(Reader::number)?,
-                            click: input.option(|input| {
-                                Ok((input.number()?, input.option(Reader::small)?))
-                            })?,
-                            completed: input.flag()?,
-                        })
-                    })?,
-                })
-            })?,
+            timeline: input.option(Reader::timeline)?,
             clocks: input.list(|input| {
                 Ok(ClockMark {
                     page: input.number()?,
@@ -432,6 +617,123 @@ fn item<T: Copy>(items: &[T], index: u64) -> Result<T> {
         .ok_or(Error::InvalidCheckpoint)
 }
 
+/// Turns recorded positions back into the pages of one model.
+struct Pages<'a> {
+    snapshot: &'a Snapshot,
+    animations: bool,
+}
+
+impl Pages<'_> {
+    fn slide(&self, index: u64) -> Result<SlideId> {
+        item(self.snapshot.model().slides(), index)
+    }
+
+    fn order(&self, pages: &[u64]) -> Result<Arc<[SlideId]>> {
+        pages.iter().map(|&page| self.slide(page)).collect()
+    }
+
+    fn place(&self, order: &[SlideId], &(index, page): &Place) -> Result<Position> {
+        item(order, index)?;
+        Ok(Position {
+            index: index as usize,
+            slide: self.slide(page)?,
+        })
+    }
+
+    fn history(&self, order: &[SlideId], places: &[Place]) -> Result<VecDeque<Position>> {
+        places.iter().map(|at| self.place(order, at)).collect()
+    }
+
+    fn timeline(&self, slide: SlideId, mark: &Mark, spent: u64) -> Result<Timeline> {
+        let mut timeline = navigation::open(self.snapshot, slide, self.animations)?;
+        if mark.time > spent {
+            return Err(Error::InvalidCheckpoint);
+        }
+        timeline
+            .recall(mark)
+            .map_err(|_| Error::InvalidCheckpoint)?;
+        Ok(timeline)
+    }
+
+    fn left(&self, mark: &LeftMark) -> Result<Left> {
+        let slide = self.slide(mark.page)?;
+        Ok(Left {
+            timeline: self.timeline(slide, &mark.timeline, mark.spent.unwrap_or(0))?,
+            spent: mark.spent,
+        })
+    }
+
+    fn caller(&self, mark: &CallerMark, narration: bool) -> Result<Caller> {
+        let order = self.order(&mark.order)?;
+        let position = self.place(&order, &mark.at)?;
+        let left = self.left(&mark.left)?;
+        let clicks = cues::clicks(self.snapshot.model(), Some(position.slide), narration)?;
+        let clicked = usize::try_from(mark.clicked).map_err(|_| Error::InvalidCheckpoint)?;
+        if left.page() != position.slide || clicked > clicks.len() {
+            return Err(Error::InvalidCheckpoint);
+        }
+        Ok(Caller {
+            history: self.history(&order, &mark.history)?,
+            order,
+            position,
+            left,
+            clicked,
+        })
+    }
+
+    fn setup(&self, mark: &SetupMark) -> Result<ShowSetup> {
+        let model = self.snapshot.model();
+        let small = |n: u64| u32::try_from(n).map_err(|_| Error::InvalidCheckpoint);
+        Ok(ShowSetup {
+            kind: mark.kind,
+            pages: match mark.pages {
+                PagesMark::All => ShowPages::All,
+                PagesMark::Range(first, last) => ShowPages::Range {
+                    first: small(first)?,
+                    last: last.map(small).transpose()?,
+                },
+                PagesMark::Custom(index) => ShowPages::Custom(
+                    usize::try_from(index)
+                        .ok()
+                        .and_then(|index| model.custom_shows().get(index))
+                        .ok_or(Error::InvalidCheckpoint)?
+                        .name
+                        .clone(),
+                ),
+            },
+            repeat: mark.repeat,
+            pause_ms: mark.pause_ms,
+            timings: mark.timings,
+            animations: mark.animations,
+            narration: mark.narration,
+        })
+    }
+}
+
+fn setup_mark(model: &Model, setup: &ShowSetup) -> Result<SetupMark> {
+    Ok(SetupMark {
+        kind: setup.kind,
+        pages: match &setup.pages {
+            ShowPages::All => PagesMark::All,
+            ShowPages::Range { first, last } => {
+                PagesMark::Range((*first).into(), last.map(u64::from))
+            }
+            ShowPages::Custom(name) => PagesMark::Custom(
+                model
+                    .custom_shows()
+                    .iter()
+                    .position(|show| show.name == *name)
+                    .ok_or(Error::UnknownShow)? as u64,
+            ),
+        },
+        repeat: setup.repeat,
+        pause_ms: setup.pause_ms,
+        timings: setup.timings,
+        animations: setup.animations,
+        narration: setup.narration,
+    })
+}
+
 impl Show {
     /// Players are read, never changed. Pass every player the show still holds, as in
     /// `Tracks::players`, after the tracks have followed the last command.
@@ -441,6 +743,15 @@ impl Show {
         let pages: BTreeMap<_, _> = (0..).zip(model.slides()).map(|(i, &id)| (id, i)).collect();
         let page = |id: &SlideId| pages.get(id).copied().ok_or(Error::WrongPage);
         let place = |at: &Position| Ok::<_, Error>((at.index as u64, page(&at.slide)?));
+        let order = |pages: &[SlideId]| pages.iter().map(page).collect::<Result<Vec<_>>>();
+        let places = |items: &VecDeque<Position>| items.iter().map(place).collect::<Result<_>>();
+        let left = |left: &Left| {
+            Ok::<_, Error>(LeftMark {
+                page: page(&left.page())?,
+                spent: left.spent,
+                timeline: left.timeline.mark(),
+            })
+        };
         let mut clocks = Vec::new();
         for id in model.slides() {
             if let Some(timer) = model.slide_settings(*id)?.timer
@@ -465,17 +776,32 @@ impl Show {
         Ok(Checkpoint {
             digest: digest(model)?,
             mode: state.mode,
-            order: state.route.order.iter().map(page).collect::<Result<_>>()?,
+            setup: setup_mark(model, &state.setup)?,
+            home: order(&state.route.home)?,
+            order: order(&state.route.order)?,
             current: state.route.current.as_ref().map(place).transpose()?,
-            history: state
+            history: places(&state.route.history)?,
+            callers: state
                 .route
-                .history
+                .callers
                 .iter()
-                .map(place)
+                .map(|caller| {
+                    Ok(CallerMark {
+                        order: order(&caller.order)?,
+                        at: place(&caller.position)?,
+                        history: places(&caller.history)?,
+                        left: left(&caller.left)?,
+                        clicked: caller.clicked as u64,
+                    })
+                })
                 .collect::<Result<_>>()?,
-            previous: state.previous.as_ref().map(page).transpose()?,
+            viewed: state.route.viewed.as_ref().map(page).transpose()?,
+            closed: state.route.closed,
+            left: state.left.as_ref().map(left).transpose()?,
             elapsed: state.elapsed,
             entered: state.entered,
+            touched: state.touched,
+            visit: state.visit,
             auto_at: state.auto_at,
             playing: !state.paused || state.interrupted,
             black: state.black,
@@ -500,23 +826,30 @@ impl Show {
             return Err(Error::WrongCheckpoint);
         }
         let slides = model.slides();
-        let order = record
-            .order
-            .iter()
-            .map(|&index| item(slides, index))
-            .collect::<Result<Vec<_>>>()?;
-        let place = |&(index, page): &(u64, u64)| {
-            item(&order, index)?;
-            Ok::<_, Error>(Position {
-                index: index as usize,
-                slide: item(slides, page)?,
-            })
+        let pages = Pages {
+            snapshot,
+            animations: record.setup.animations,
         };
-        let current = record.current.as_ref().map(place).transpose()?;
-        let history = record.history.iter().map(place).collect::<Result<_>>()?;
+        let setup = pages.setup(&record.setup)?;
+        let order = pages.order(&record.order)?;
+        let current = record
+            .current
+            .as_ref()
+            .map(|at| pages.place(&order, at))
+            .transpose()?;
+        let callers = record
+            .callers
+            .iter()
+            .map(|mark| pages.caller(mark, setup.narration))
+            .collect::<Result<Vec<_>>>()?;
         let elapsed = record.elapsed;
         if record.entered > elapsed
+            || record.touched > elapsed
+            || callers
+                .iter()
+                .any(|caller| caller.left.spent.is_some_and(|spent| spent > elapsed))
             || record.auto_at.is_some_and(|at| at > elapsed)
+            || record.closed && current.is_some()
             || current.is_some() != record.timeline.is_some()
         {
             return Err(Error::InvalidCheckpoint);
@@ -543,15 +876,27 @@ impl Show {
             mode: record.mode,
             outputs: None,
             route: Route {
-                order,
+                home: pages.order(&record.home)?,
                 current,
-                history,
+                history: pages.history(&order, &record.history)?,
+                order,
+                callers,
+                viewed: record.viewed.map(|page| pages.slide(page)).transpose()?,
+                repeats: setup.repeats(),
+                rests: setup.pause_ms > 0,
+                closed: record.closed,
             },
             timeline: None,
-            previous: record.previous.map(|page| item(slides, page)).transpose()?,
+            left: record
+                .left
+                .as_ref()
+                .map(|mark| pages.left(mark))
+                .transpose()?,
             last_ms: now_ms,
             elapsed,
             entered: record.entered,
+            touched: record.touched,
+            visit: record.visit,
             auto_at: record.auto_at,
             paused: true,
             interrupted: record.playing,
@@ -569,22 +914,16 @@ impl Show {
             lost: None,
             generation: 0,
             withdrawn: 0,
-            visit: 1,
             media: cues::Cues::restore(
                 model,
                 current.map(|at| at.slide),
+                setup.narration,
                 usize::try_from(record.clicked).map_err(|_| Error::InvalidCheckpoint)?,
             )?,
+            setup,
         };
         if let (Some(at), Some(mark)) = (current, &record.timeline) {
-            let mut timeline = Timeline::new(snapshot, at.slide)?;
-            if mark.time > state.page_time()? {
-                return Err(Error::InvalidCheckpoint);
-            }
-            timeline
-                .recall(mark)
-                .map_err(|_| Error::InvalidCheckpoint)?;
-            state.timeline = Some(timeline);
+            state.timeline = Some(pages.timeline(at.slide, mark, state.page_time()?)?);
         }
         let media = record
             .media

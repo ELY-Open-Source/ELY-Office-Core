@@ -72,7 +72,7 @@ impl Show {
             status: self.status(),
             visit: state.visit,
             current: state.page(),
-            next: state.route.next(state.model())?.map(|p| p.slide),
+            next: state.next_slide()?,
             timeline,
             elapsed_ms: state.elapsed,
             black: state.black,

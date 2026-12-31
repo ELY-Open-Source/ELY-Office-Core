@@ -2,7 +2,10 @@ use eoc_model::{MorphMode, SlideTransition, TransitionEffect, TransitionSpeed};
 
 use super::super::tests::{CLASSES, sample, values};
 use super::{MC, P14, P159};
-use crate::{Error, FileFormat, Input, OdfVersion, Package, Parts, Result};
+use crate::{
+    ConversionDifference, ConversionEffect, ConversionSubject, Error, FileFormat, Input,
+    OdfVersion, Package, Parts, Result, ShowConflictKind, SlideDependency, SlideDependencyKind,
+};
 
 const PATH: &str = "ppt/slides/slide1.xml";
 const MODES: [(MorphMode, &str); 3] = [
@@ -192,16 +195,74 @@ fn odp_output_names_the_slide_whose_morph_it_refuses() -> Result<()> {
     for class in CLASSES {
         let (package, doc) = Package::create(FileFormat::Pptx(class))?;
         let start = doc.snapshot()?;
+        let timed = SlideTransition {
+            advance_after_ms: Some(1500),
+            ..morph(MorphMode::Character, Some(700))
+        };
+        // OpenDocument keeps one click rule for all slides.
+        let plain = SlideTransition {
+            advance_click: Some(false),
+            ..Default::default()
+        };
+        let first = start.model().slides()[0];
         let edited = doc.edit(start.version(), |tx| {
             let second = tx.insert_slide(1)?;
-            tx.set_slide_transition(second, morph(MorphMode::Object, None))
+            let third = tx.insert_slide(2)?;
+            let last = tx.insert_slide(3)?;
+            tx.set_slide_transition(first, plain)?;
+            tx.set_slide_transition(third, plain)?;
+            tx.set_slide_transition(second, morph(MorphMode::Object, None))?;
+            tx.set_slide_transition(last, timed)
         })?;
-        let second = edited.model().slides()[1];
+        let pages = edited.model().slides().to_vec();
+        let plan = package.plan_conversion(&edited, odp)?;
+        let named: Vec<_> = plan
+            .differences()
+            .iter()
+            .filter(|d| matches!(d.subject, ConversionSubject::Transition(_)))
+            .cloned()
+            .collect();
+        let expected = [pages[1], pages[3]].map(|slide| ConversionDifference {
+            subject: ConversionSubject::Transition(slide),
+            effect: ConversionEffect::Flatten,
+        });
+        assert_eq!(named, expected);
+        assert!(plan.requires_confirmation());
+        assert_eq!(plan.encode().err(), Some(Error::ConfirmationRequired));
+        let (_, saved) = Package::open(&plan.encode_confirmed()?)?;
+        let saved = saved.snapshot()?;
+        let transition = |index: usize| {
+            let model = saved.model();
+            model.slide_transition(model.slides()[index]).copied()
+        };
         assert_eq!(
-            package.plan_conversion(&edited, odp).err(),
-            Some(Error::UnsupportedTransition(second))
+            transition(1)?,
+            SlideTransition {
+                effect: TransitionEffect::FadeSmoothly,
+                ..morph(MorphMode::Object, None)
+            }
         );
+        assert_eq!((transition(0)?, transition(2)?), (plain, plain));
+        assert_eq!(
+            transition(3)?,
+            SlideTransition {
+                effect: TransitionEffect::FadeSmoothly,
+                ..timed
+            }
+        );
+        assert_eq!(package.show_conflicts(&edited, odp)?, []);
+        let range = package.plan_slide_range(&edited, &pages[2..], odp, Default::default())?;
+        assert_eq!(
+            range.dependencies(),
+            [SlideDependency {
+                slide: pages[3],
+                object: None,
+                kind: SlideDependencyKind::MorphTransition,
+            }]
+        );
+        assert_eq!(range.encode().err(), Some(Error::Unrepresentable));
         assert_eq!(doc.snapshot()?.version(), edited.version());
+        assert_eq!(edited.model().slide_transition(pages[3])?, &timed);
     }
     let (package, doc) = Package::create(odp)?;
     let start = doc.snapshot()?;
@@ -212,6 +273,12 @@ fn odp_output_names_the_slide_whose_morph_it_refuses() -> Result<()> {
     assert_eq!(
         package.encode(&edited).err(),
         Some(Error::UnsupportedTransition(page))
+    );
+    let found = package.show_conflicts(&edited, odp)?;
+    assert_eq!(found.len(), 1);
+    assert_eq!(
+        (found[0].slide, found[0].kind),
+        (Some(page), ShowConflictKind::Morph)
     );
     let restored = doc.undo(edited.version())?;
     package.encode(&restored)?;

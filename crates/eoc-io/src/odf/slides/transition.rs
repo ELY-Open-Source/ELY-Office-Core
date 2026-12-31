@@ -89,7 +89,7 @@ fn integer(input: &str) -> Option<u32> {
     input.parse().ok()
 }
 
-pub(super) fn duration(input: &str) -> Option<u32> {
+pub(in crate::odf) fn duration(input: &str) -> Option<u32> {
     let mut rest = input.trim().strip_prefix('P')?;
     let days = if let Some((d, r)) = rest.split_once('D') {
         rest = r;

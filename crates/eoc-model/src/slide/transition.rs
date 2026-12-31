@@ -134,6 +134,23 @@ impl Transaction<'_> {
         self.0.record_slide_transition(id, value)
     }
 
+    /// Replaces an unknown effect with none and keeps the page's advance rules.
+    pub fn discard_unknown_transition(&mut self, id: SlideId) -> Result<(), ModelError> {
+        let current = *self.0.slide_transition(id)?;
+        if current.effect != TransitionEffect::Unknown {
+            return Ok(());
+        }
+        self.0.record_slide_transition(
+            id,
+            SlideTransition {
+                effect: TransitionEffect::None,
+                duration_ms: None,
+                speed: None,
+                ..current
+            },
+        )
+    }
+
     pub fn set_all_slide_transitions(&mut self, value: SlideTransition) -> Result<(), ModelError> {
         self.0.check_document_input()?;
         self.0.check_complete()?;
