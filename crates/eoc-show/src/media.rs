@@ -3,8 +3,10 @@ use std::sync::Arc;
 use eoc_model::{MediaSource, ObjectId, SlideId, SlideMedia, Snapshot, Version};
 
 mod caption;
+mod recall;
 use caption::Captions;
 pub use caption::Cue;
+pub use recall::Point;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failure {

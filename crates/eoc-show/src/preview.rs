@@ -1,5 +1,7 @@
 //! Composites independent premultiplied RGBA8 layers from one sampled slide timeline.
-use eoc_model::{ObjectId, SlideRect};
+use std::collections::BTreeMap;
+
+use eoc_model::{ObjectId, SlideRect, Version};
 use eoc_render::{CpuTile, DevicePoint, DeviceRect, Point, Rect, Viewport};
 
 use crate::timeline::{Frame, Part, Pose};
@@ -19,7 +21,7 @@ pub enum Layer<'a> {
 }
 
 impl<'a> Layer<'a> {
-    fn tile(&self) -> &'a CpuTile {
+    pub(crate) fn tile(&self) -> &'a CpuTile {
         match self {
             Self::Static(tile) | Self::Animated { tile, .. } => tile,
         }
@@ -36,6 +38,7 @@ pub enum Error {
 }
 
 type Result<T> = std::result::Result<T, Error>;
+type Poses = BTreeMap<(ObjectId, Part), Pose>;
 
 struct Transform {
     bounds: SlideRect,
@@ -54,11 +57,11 @@ fn valid(pose: Pose) -> bool {
 }
 
 impl Transform {
-    fn new(frame: &Frame, target: &(ObjectId, Part), bounds: SlideRect) -> Result<Self> {
-        let pose = *frame.layers.get(target).ok_or(Error::MissingPose)?;
+    fn new(poses: &Poses, target: &(ObjectId, Part), bounds: SlideRect) -> Result<Self> {
+        let pose = *poses.get(target).ok_or(Error::MissingPose)?;
         let whole = match &target.1 {
             Part::Object => None,
-            _ => frame.layers.get(&(target.0, Part::Object)).copied(),
+            _ => poses.get(&(target.0, Part::Object)).copied(),
         };
         if !valid(pose) || whole.is_some_and(|value| !valid(value)) {
             return Err(Error::InvalidGeometry);
@@ -147,7 +150,7 @@ fn check(cancelled: &mut dyn FnMut() -> bool) -> Result<()> {
 }
 
 fn paint(
-    frame: &Frame,
+    poses: &Poses,
     layer: &Layer<'_>,
     output: &mut [[u8; 4]],
     cancelled: &mut dyn FnMut() -> bool,
@@ -159,7 +162,7 @@ fn paint(
     let (extent, transform, opacity) = match layer {
         Layer::Static(_) => (area, None, 1.),
         Layer::Animated { target, bounds, .. } => {
-            let projection = Transform::new(frame, target, *bounds)?;
+            let projection = Transform::new(poses, target, *bounds)?;
             let Some(extent) = projection.extent(viewport)? else {
                 return Ok(());
             };
@@ -214,6 +217,15 @@ pub fn compose_until(
     layers: &[Layer<'_>],
     cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<Vec<u8>> {
+    stack(frame.version, &frame.layers, layers, cancelled)
+}
+
+pub(crate) fn stack(
+    version: Version,
+    poses: &Poses,
+    layers: &[Layer<'_>],
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Result<Vec<u8>> {
     check(cancelled)?;
     let first = layers
         .first()
@@ -225,7 +237,7 @@ pub fn compose_until(
             check(cancelled)?;
         }
         let key = layer.tile().key();
-        if key.version != frame.version
+        if key.version != version
             || key.resources != first.resources
             || key.layout != first.layout
             || key.viewport != first.viewport
@@ -233,8 +245,18 @@ pub fn compose_until(
             return Err(Error::IncompatibleFrames);
         }
     }
-    let bytes = (first.viewport.width() as usize)
-        .checked_mul(first.viewport.height() as usize)
+    let mut output = blank(first.viewport, cancelled)?;
+    for layer in layers {
+        check(cancelled)?;
+        paint(poses, layer, output.as_chunks_mut::<4>().0, cancelled)?;
+    }
+    check(cancelled)?;
+    Ok(output)
+}
+
+pub(crate) fn blank(viewport: Viewport, cancelled: &mut dyn FnMut() -> bool) -> Result<Vec<u8>> {
+    let bytes = (viewport.width() as usize)
+        .checked_mul(viewport.height() as usize)
         .and_then(|n| n.checked_mul(4))
         .filter(|&n| n <= MAX_BYTES)
         .ok_or(Error::Limit)?;
@@ -244,10 +266,5 @@ pub fn compose_until(
         check(cancelled)?;
         output.resize((output.len() + 1024 * 1024).min(bytes), 0);
     }
-    for layer in layers {
-        check(cancelled)?;
-        paint(frame, layer, output.as_chunks_mut::<4>().0, cancelled)?;
-    }
-    check(cancelled)?;
     Ok(output)
 }

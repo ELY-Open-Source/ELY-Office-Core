@@ -2,7 +2,7 @@ use super::{GridCell, GridLayout, GridView, Result, panes::intersect};
 use crate::format::{FormatError, Formatted, NumberFormat, ValueKind};
 use eoc_model::{
     CalculatedValue, CellAddress, CellDirection, CellValue, ConditionalStyle, EditTarget, Format,
-    Model, Table, TextFormat, Version,
+    Model, Snapshot, Table, TextFormat, Version,
 };
 use eoc_render::{
     DevicePoint, DeviceRect, EMU_PER_LOGICAL_PX, GlyphCanvas, MAX_EMU, RenderError, styled_ranges,
@@ -280,32 +280,46 @@ pub(crate) fn natural_width(
     .map_err(|_| RenderError::InvalidGeometry)
 }
 
+pub(crate) fn shown_value(
+    snapshot: &Snapshot,
+    table: &Table,
+    at: CellAddress,
+    locale: crate::format::Locale,
+    date_system: crate::format::DateSystem,
+) -> Result<Formatted> {
+    let (r, c) = (at.row, at.column);
+    let cached = snapshot
+        .result(at)
+        .or_else(|| snapshot.model().formula_cache(at));
+    let input;
+    let value = if let Some(result) = cached {
+        result
+    } else {
+        input = match table.value(r, c) {
+            CellValue::Blank => return Ok(Formatted::new(ValueKind::Blank)),
+            CellValue::Boolean(b) => CalculatedValue::Boolean(b),
+            CellValue::Error(e) => CalculatedValue::Error(e),
+            CellValue::Number(n) => CalculatedValue::Number(n),
+            CellValue::Text(text) => CalculatedValue::Text(text),
+            CellValue::Formula(_) => match table.cell(r, c) {
+                Some(item) if !item.text.is_empty() => CalculatedValue::Text(item.text.clone()),
+                _ => return Ok(Formatted::new(ValueKind::Blank)),
+            },
+        };
+        &input
+    };
+    display(table, at, value, locale, date_system)
+}
+
 impl GridLayout<'_> {
     fn value(&self, cell: &GridCell) -> Result<Formatted> {
-        let at = cell.address;
-        let (r, c) = (at.row, at.column);
-        let cached = self
-            .snapshot
-            .result(at)
-            .or_else(|| self.snapshot.model().formula_cache(at));
-        let input;
-        let value = if let Some(result) = cached {
-            result
-        } else {
-            input = match self.table.value(r, c) {
-                CellValue::Blank => return Ok(Formatted::new(ValueKind::Blank)),
-                CellValue::Boolean(b) => CalculatedValue::Boolean(b),
-                CellValue::Error(e) => CalculatedValue::Error(e),
-                CellValue::Number(n) => CalculatedValue::Number(n),
-                CellValue::Text(text) => CalculatedValue::Text(text),
-                CellValue::Formula(_) => match self.table.cell(r, c) {
-                    Some(item) if !item.text.is_empty() => CalculatedValue::Text(item.text.clone()),
-                    _ => return Ok(Formatted::new(ValueKind::Blank)),
-                },
-            };
-            &input
-        };
-        display(self.table, at, value, self.locale, self.date_system)
+        shown_value(
+            self.snapshot,
+            self.table,
+            cell.address,
+            self.locale,
+            self.date_system,
+        )
     }
 
     /// Width-independent text and its stored or calculated type. Includes unexpanded fill metadata.

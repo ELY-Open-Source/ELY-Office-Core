@@ -1,27 +1,6 @@
 use super::*;
 use crate::timeline::{Part, Pose};
 
-#[derive(Clone, Debug)]
-pub struct Surface {
-    stamp: Arc<()>,
-    target: u64,
-}
-
-impl Surface {
-    pub fn target(&self) -> u64 {
-        self.target
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Timer {
-    pub remaining_ms: u64,
-    pub running: bool,
-    pub spot: eoc_model::TimerSpot,
-    pub at: Option<[f32; 2]>,
-    pub ahead: bool,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Transition {
     pub from: SlideId,
@@ -38,8 +17,27 @@ pub struct AudiencePage {
     pub fields: Arc<[(eoc_model::SlideRect, eoc_model::ResolvedBox)]>,
     pub layers: BTreeMap<(ObjectId, Part), Pose>,
     pub pointer: Option<[f32; 2]>,
+    pub scores: Option<Scores>,
     pub countdown: Option<Timer>,
     pub transition: Option<Transition>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Overlay<'a> {
+    Scores(&'a Scores),
+    Countdown(Timer),
+    Pointer([f32; 2]),
+}
+
+impl AudiencePage {
+    /// Everything the host draws above the slide, back to front.
+    pub fn overlays(&self) -> impl Iterator<Item = Overlay<'_>> {
+        self.scores
+            .iter()
+            .map(Overlay::Scores)
+            .chain(self.countdown.map(Overlay::Countdown))
+            .chain(self.pointer.map(Overlay::Pointer))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -62,35 +60,13 @@ pub struct Presenter<'a> {
     pub next: Option<Frame>,
     pub notes: &'a str,
     pub comments: Vec<Review<'a>>,
+    pub scores: Option<ScoreSource<'a>>,
     pub elapsed_ms: u64,
     pub paused: bool,
     pub black: bool,
 }
 
 impl Playback {
-    fn surface(&self, target: u64) -> Surface {
-        Surface {
-            stamp: Arc::clone(&self.surface),
-            target,
-        }
-    }
-
-    fn countdown(&self, slide: SlideId) -> Result<Option<Timer>> {
-        let Some(timer) = self.model().slide_settings(slide)?.timer else {
-            return Ok(None);
-        };
-        let clock = self.clocks.get(&timer.id);
-        let spent = clock.map_or(0, |c| c.spent(self.elapsed));
-        let remaining_ms = (timer.seconds * 1000).saturating_sub(spent);
-        Ok(Some(Timer {
-            remaining_ms,
-            running: !self.paused && remaining_ms > 0 && clock.is_some_and(|c| c.started.is_some()),
-            at: timer.at,
-            ahead: timer.ahead,
-            spot: timer.spot,
-        }))
-    }
-
     fn sample(&self) -> Result<Option<Frame>> {
         let at = self.page_time()?;
         Ok(self
@@ -124,14 +100,6 @@ impl Playback {
 }
 
 impl Show {
-    pub fn accepts(&self, surface: &Surface, target: u64) -> bool {
-        self.live.as_ref().is_some_and(|s| {
-            s.outputs.is_some()
-                && target == surface.target
-                && Arc::ptr_eq(&s.surface, &surface.stamp)
-        })
-    }
-
     pub fn audience(&self, target: u64) -> Result<(Surface, Audience)> {
         let state = self.state()?;
         if state.outputs.is_none_or(|t| t.audience != target) {
@@ -147,13 +115,14 @@ impl Show {
                 fields: frame.fields,
                 layers: frame.layers,
                 pointer: state.laser,
+                scores: state.scores(frame.slide),
                 countdown: state.countdown(frame.slide)?,
                 transition: state.entrance()?,
             })
         } else {
             Audience::End
         };
-        Ok((state.surface(target), output))
+        Ok((state.surface(target, Role::Audience), output))
     }
 
     pub fn presenter(&self, target: u64) -> Result<(Surface, Presenter<'_>)> {
@@ -164,8 +133,10 @@ impl Show {
         let model = state.model();
         let mut notes = "";
         let mut comments = Vec::new();
+        let mut scores = None;
         if let Some(page) = state.page() {
             notes = model.slide_notes(page)?;
+            scores = state.score_source(page)?;
             for (id, comment) in model.comments() {
                 if matches!(comment.target, CommentTarget::Slide{slide,..} if slide==page) {
                     comments.push(Review {
@@ -181,12 +152,13 @@ impl Show {
             Some(pos) => Some(Timeline::new(&state.snapshot, pos.slide)?.sample(0)?),
         };
         Ok((
-            state.surface(target),
+            state.surface(target, Role::Presenter),
             Presenter {
                 current: state.sample()?,
                 next,
                 notes,
                 comments,
+                scores,
                 elapsed_ms: state.elapsed,
                 paused: state.paused,
                 black: state.black,

@@ -16,7 +16,7 @@ use eoc_render::{
     DevicePoint, DeviceRect, EMU_PER_LOGICAL_PX, MergeIndex, Point, Rect, RenderError, Viewport,
 };
 pub use paint::GridTile;
-pub(crate) use paint::natural_width;
+pub(crate) use paint::{natural_width, shown_value};
 use panes::Pane;
 
 type Result<T> = std::result::Result<T, RenderError>;

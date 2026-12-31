@@ -8,9 +8,11 @@ use eoc_model::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
+mod mark;
 mod motion;
 mod sample;
 
+pub(crate) use mark::Mark;
 use motion::Motion;
 pub use sample::Pose;
 

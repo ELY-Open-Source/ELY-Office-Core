@@ -1,11 +1,12 @@
 use std::ops::Range;
 
-use crate::{DeviceRect, DisplayList, FrameKey, RenderError};
+use crate::{DeviceRect, DisplayList, FrameKey, RenderError, Target};
 
 #[derive(Debug)]
 pub struct CpuTile {
     key: FrameKey,
     area: DeviceRect,
+    overlay: Option<Target>,
     pixels: Vec<[u8; 4]>,
 }
 
@@ -20,6 +21,11 @@ impl CpuTile {
 
     pub fn area(&self) -> DeviceRect {
         self.area
+    }
+
+    /// The first editing or review mark in the painted list, whether or not it reached this area.
+    pub fn overlay(&self) -> Option<Target> {
+        self.overlay
     }
 
     pub fn stride(&self) -> usize {
@@ -108,6 +114,11 @@ impl DisplayList {
         Ok(CpuTile {
             key: self.key,
             area,
+            overlay: self
+                .commands
+                .iter()
+                .map(|command| command.target)
+                .find(|target| matches!(target, Target::Overlay(..))),
             pixels,
         })
     }

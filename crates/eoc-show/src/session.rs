@@ -7,8 +7,21 @@ use eoc_model::{
     SlideId, SlideTransition, Snapshot, Version,
 };
 
+mod countdown;
 mod output;
-pub use output::{Audience, AudiencePage, Presenter, Review, Surface, Timer, Transition};
+mod record;
+mod score;
+mod screen;
+use countdown::Clock;
+pub use countdown::{Bell, Timer};
+pub use output::{Audience, AudiencePage, Overlay, Presenter, Review, Transition};
+pub use record::{Checkpoint, CheckpointError, Restored};
+use score::Feed;
+pub use score::{
+    MAX_SCORE_COLUMNS, MAX_SCORE_ROWS, ScorePlace, ScoreReport, ScoreRequest, ScoreSource,
+    ScoreState, Scores,
+};
+pub use screen::{Cover, Picture, PictureError, Role, Stale, Surface};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
@@ -21,6 +34,13 @@ pub enum Error {
     WrongPage,
     WrongDisplay,
     NoTimer,
+    NoScoreboard,
+    Unauthorized,
+    InvalidScores,
+    StaleScores,
+    InvalidCheckpoint,
+    /// The pages differ from those the checkpoint was made on.
+    WrongCheckpoint,
     Paused,
     Ended,
     Exited,
@@ -79,6 +99,8 @@ pub enum Command<'a> {
     Pointer(Option<[f32; 2]>),
     ToggleTimer,
     ResetTimer,
+    FocusTimer(bool),
+    PlaceScores(ScorePlace),
     Pause,
     Resume,
     Detach,
@@ -183,32 +205,6 @@ impl Route {
     }
 }
 
-#[derive(Default)]
-struct Clock {
-    spent: u64,
-    started: Option<u64>,
-}
-impl Clock {
-    fn spent(&self, elapsed: u64) -> u64 {
-        self.spent.saturating_add(
-            self.started
-                .map_or(0, |start| elapsed.saturating_sub(start)),
-        )
-    }
-    fn toggle(&mut self, elapsed: u64, settings: Countdown) {
-        let spent = self.spent(elapsed);
-        if spent >= settings.seconds * 1000 {
-            self.spent = 0;
-            self.started = Some(elapsed);
-        } else if self.started.is_some() {
-            self.spent = spent;
-            self.started = None;
-        } else {
-            self.started = Some(elapsed);
-        }
-    }
-}
-
 struct Playback {
     snapshot: Snapshot,
     mode: Mode,
@@ -221,10 +217,18 @@ struct Playback {
     entered: u64,
     auto_at: Option<u64>,
     paused: bool,
+    interrupted: bool,
     black: bool,
     laser: Option<[f32; 2]>,
     clocks: BTreeMap<u64, Clock>,
-    surface: Arc<()>,
+    place: ScorePlace,
+    focus: BTreeMap<SlideId, bool>,
+    feeds: BTreeMap<SlideId, Feed>,
+    binding: Arc<()>,
+    lost: Option<Arc<()>>,
+    generation: u64,
+    /// Older frames may show scores that are no longer allowed.
+    withdrawn: u64,
 }
 
 pub struct Show {
@@ -255,10 +259,17 @@ impl Show {
             entered: 0,
             auto_at: None,
             paused: false,
+            interrupted: false,
             black: false,
             laser: None,
             clocks: BTreeMap::new(),
-            surface: Arc::new(()),
+            place: ScorePlace::default(),
+            focus: BTreeMap::new(),
+            feeds: BTreeMap::new(),
+            binding: Arc::new(()),
+            lost: None,
+            generation: 0,
+            withdrawn: 0,
         };
         state.schedule()?;
         eprintln!(
@@ -311,7 +322,7 @@ impl Show {
         let elapsed = state.elapsed;
         let result = state.apply(command, now_ms);
         if result != Ok(false) || elapsed != state.elapsed {
-            state.surface = Arc::new(());
+            state.renew()?;
         }
         result
             .inspect_err(|code| eprintln!("stage=show_input page={:?} code={code:?}", state.page()))
@@ -321,6 +332,10 @@ impl Show {
 impl Playback {
     fn model(&self) -> &Model {
         self.snapshot.model()
+    }
+    fn renew(&mut self) -> Result<()> {
+        self.generation = self.generation.checked_add(1).ok_or(Error::Limit)?;
+        Ok(())
     }
     fn page(&self) -> Option<SlideId> {
         self.route.current.map(|p| p.slide)
@@ -409,10 +424,12 @@ impl Playback {
 
     fn apply(&mut self, command: Command<'_>, now: u64) -> Result<bool> {
         if matches!(command, Command::Detach | Command::Bind(_)) {
-            self.outputs = None;
+            self.revoke();
             self.laser = None;
+            self.interrupted |= !self.paused;
             if now < self.last_ms {
                 self.paused = true;
+                self.collect_bells()?;
                 return Err(Error::InvalidTime);
             }
             let delta = now - self.last_ms;
@@ -423,6 +440,7 @@ impl Playback {
                 self.elapsed = self.elapsed.checked_add(delta).ok_or(Error::Limit)?;
                 self.schedule()?;
             }
+            self.collect_bells()?;
             if let Command::Bind(targets) = command {
                 self.outputs = Some(targets.isolated());
             }
@@ -443,15 +461,29 @@ impl Playback {
                 }
                 let changed = self.paused;
                 self.paused = false;
+                self.interrupted = false;
                 return Ok(changed || delta > 0);
             }
             Command::Pause => {
                 let changed = !self.paused;
                 self.paused = true;
+                self.interrupted = false;
                 return Ok(changed);
             }
             Command::Black(value) => {
                 self.black = value;
+                return Ok(true);
+            }
+            Command::PlaceScores(place) => {
+                self.place = place;
+                return Ok(true);
+            }
+            Command::FocusTimer(ahead) => {
+                let page = self.page().ok_or(Error::Ended)?;
+                if self.model().slide_settings(page)?.timer.is_none() {
+                    return Err(Error::NoTimer);
+                }
+                self.focus.insert(page, ahead);
                 return Ok(true);
             }
             _ if self.paused => return Err(Error::Paused),

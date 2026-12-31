@@ -1,0 +1,354 @@
+use eoc_model::*;
+use eoc_show::media::{self, Failure, Player, State};
+use eoc_show::session::{
+    Audience, AudiencePage, Checkpoint, CheckpointError, Command, Error, Mode, Restored,
+    ScorePlace, ScoreReport, Show, Start, Status, Targets,
+};
+
+const MP4: &[u8] = include_bytes!("../../../tests/fixtures/sync.mp4");
+const NOTE: &str = "note-7F";
+const SCREENS: Targets = Targets {
+    audience: 2,
+    presenter: Some(1),
+};
+
+struct Deck {
+    model: Model,
+    pages: [SlideId; 3],
+    first: ObjectId,
+    second: ObjectId,
+    movie: ObjectId,
+}
+
+fn deck() -> Result<Deck, ModelError> {
+    let mut model = Model::default();
+    let pages = [
+        model.begin_slide()?,
+        model.begin_slide()?,
+        model.begin_slide()?,
+    ];
+    let [a, b, c] = pages;
+    model.set_slide_size(SlideSize {
+        width_emu: 12_192_000,
+        height_emu: 6_858_000,
+    })?;
+    let mut add = |page| {
+        model.insert_on_slide(
+            page,
+            Drawing {
+                left_emu: 0,
+                top_emu: 0,
+                width_emu: 640_000,
+                height_emu: 360_000,
+                shape: Shape::Rectangle,
+            },
+        )
+    };
+    let first = add(a)?;
+    let second = add(a)?;
+    let movie = add(c)?;
+    let mut video = SlideMedia::new(
+        MediaKind::Video,
+        MediaSource::Embedded {
+            mime: "video/mp4".into(),
+            bytes: MP4.into(),
+        },
+    );
+    video.duration_ms = Some(2000);
+    video.bookmarks = vec![MediaBookmark {
+        name: "M".into(),
+        position_ms: 300,
+    }];
+    model.record_slide_media(movie, video)?;
+    model.set_slide_hidden(b, true)?;
+    model.set_slide_notes(a, NOTE.into())?;
+    model.set_slide_animations(
+        a,
+        vec![
+            SlideAnimation {
+                duration_ms: 400,
+                ..SlideAnimation::new(first, AnimationEffect::FadeIn)
+            },
+            SlideAnimation {
+                start: AnimationStart::Object(second),
+                duration_ms: 700,
+                ..SlideAnimation::new(second, AnimationEffect::FadeOut)
+            },
+        ],
+    )?;
+    model.record_slide_transition(
+        c,
+        SlideTransition {
+            effect: TransitionEffect::PushLeft,
+            duration_ms: Some(500),
+            advance_after_ms: Some(400),
+            ..Default::default()
+        },
+    )?;
+    model.set_slide_settings(
+        a,
+        SlideSettings {
+            score: Some(Scoreboard {
+                path: Some("book-7F.xlsx".into()),
+                name: "book-7F".into(),
+                sheet: "S".into(),
+            }),
+            timer: Some(Countdown {
+                id: 5,
+                seconds: 60,
+                spot: TimerSpot::Top,
+                at: None,
+                ahead: true,
+                ending: TimerEnding::Flash,
+                sound: TimerSound::Bell,
+            }),
+        },
+    )?;
+    Ok(Deck {
+        model,
+        pages,
+        first,
+        second,
+        movie,
+    })
+}
+
+fn begin(snapshot: &Snapshot) -> Result<Show, Error> {
+    Show::new(snapshot, Start::Beginning, Mode::Fullscreen, SCREENS, 0)
+}
+
+fn reload(snapshot: &Snapshot, record: &Checkpoint, now: u64) -> Result<Restored, Error> {
+    let bytes = record.encode();
+    let decoded = Checkpoint::decode(&bytes).unwrap();
+    assert_eq!(&decoded, record);
+    Show::restore(snapshot, &decoded, now)
+}
+
+fn same(a: &Show, b: &Show) -> Result<(), Error> {
+    assert_eq!(a.status(), b.status());
+    assert_eq!(a.current()?, b.current()?);
+    assert_eq!(a.elapsed_ms()?, b.elapsed_ms()?);
+    assert_eq!(a.audience(2)?.1, b.audience(2)?.1);
+    let (a, b) = (a.presenter(1)?.1, b.presenter(1)?.1);
+    assert_eq!((a.current, a.next), (b.current, b.next));
+    Ok(())
+}
+
+#[test]
+fn a_restored_show_matches_the_original_through_every_later_step() -> Result<(), Error> {
+    let deck = deck()?;
+    let [a, b, _] = deck.pages;
+    let snapshot = Document::new(deck.model)?.snapshot()?;
+    let script = [
+        (0, Command::ToggleTimer),
+        (100, Command::Advance),
+        (300, Command::Object(deck.second)),
+        (600, Command::Black(true)),
+        (700, Command::Tick),
+        (800, Command::Black(false)),
+        (900, Command::Advance),
+        (1_100, Command::Tick),
+        (1_700, Command::PreviousStep),
+        (1_800, Command::PreviousStep),
+        (1_900, Command::Jump(b)),
+        (2_100, Command::PreviousPage),
+        (2_200, Command::PlaceScores(ScorePlace::Corner)),
+        (2_300, Command::FocusTimer(false)),
+        (59_900, Command::Tick),
+        (60_100, Command::Tick),
+        (60_200, Command::NextPage),
+        (60_300, Command::NextPage),
+        (60_400, Command::PreviousPage),
+        (60_900, Command::Tick),
+        (61_100, Command::PreviousPage),
+        (61_500, Command::Tick),
+        (61_500, Command::Advance),
+        (61_600, Command::Jump(a)),
+        (61_700, Command::Pause),
+        (61_800, Command::Tick),
+        (61_900, Command::Resume),
+        (62_000, Command::Tick),
+    ];
+    let mut rang = 0;
+    for cut in 0..script.len() {
+        let mut original = begin(&snapshot)?;
+        for &(at, command) in &script[..=cut] {
+            original.command(command, at)?;
+            original.ring()?;
+        }
+        const SHIFT: u64 = 7_000_000;
+        let now = SHIFT + script[cut].0;
+        let playing = original.status() != Status::Paused;
+        let mut copy = reload(&snapshot, &original.checkpoint(&[])?, now)?.show;
+        assert_eq!(copy.status(), Status::Paused);
+        assert_eq!(copy.targets()?, None);
+        assert_eq!(copy.audience(2).unwrap_err(), Error::WrongDisplay);
+        assert_eq!(copy.interrupted()?, playing);
+        assert_eq!(copy.ring()?, []);
+        copy.command(Command::Bind(SCREENS), now)?;
+        if playing {
+            copy.command(Command::Resume, now)?;
+        }
+        same(&original, &copy)?;
+        for &(at, command) in &script[cut + 1..] {
+            assert_eq!(
+                original.command(command, at),
+                copy.command(command, SHIFT + at),
+                "cut {cut} at {at}"
+            );
+            let bells = original.ring()?;
+            rang += bells.len();
+            assert_eq!(bells, copy.ring()?, "cut {cut} at {at}");
+            same(&original, &copy)?;
+        }
+    }
+    assert!(rang > 0);
+    Ok(())
+}
+
+#[test]
+fn the_refresh_rate_does_not_change_the_state_at_a_given_time() -> Result<(), Error> {
+    let deck = deck()?;
+    let snapshot = Document::new(deck.model)?.snapshot()?;
+    let run = |step: u64| {
+        let mut show = begin(&snapshot)?;
+        let mut now = 0;
+        for (at, command) in [
+            (0, Command::ToggleTimer),
+            (130, Command::Advance),
+            (250, Command::Object(deck.second)),
+            (900, Command::NextPage),
+            (1_111, Command::Tick),
+        ] {
+            while now + step < at {
+                now += step;
+                show.command(Command::Tick, now)?;
+            }
+            show.command(command, at)?;
+            now = at;
+        }
+        Ok::<_, Error>(show)
+    };
+    let reference = run(10_000)?;
+    for step in [7, 16, 33, 41] {
+        same(&reference, &run(step)?)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_record_fits_only_matching_pages_and_holds_no_text() -> Result<(), Error> {
+    let source = deck()?;
+    let doc = Document::new(source.model)?;
+    let snapshot = doc.snapshot()?;
+    let mut show = begin(&snapshot)?;
+    show.allow_scores(source.pages[0])?;
+    let request = show.request_scores(source.pages[0])?;
+    let rows = vec![vec!["score-7F".into()]];
+    show.report_scores(
+        &request,
+        ScoreReport::Rows {
+            rows,
+            settled: true,
+        },
+    )?;
+    show.command(Command::Advance, 100)?;
+    show.command(Command::Tick, 250)?;
+    let record = show.checkpoint(&[])?;
+    let bytes = record.encode();
+    for private in [NOTE, "book-7F", "score-7F"] {
+        assert!(
+            !bytes
+                .windows(private.len())
+                .any(|w| w == private.as_bytes())
+        );
+    }
+
+    // The same pages in another process have other identifiers.
+    let twin = deck()?;
+    let other = Document::new(twin.model)?.snapshot()?;
+    let mut copy = reload(&other, &record, 0)?.show;
+    copy.command(Command::Bind(SCREENS), 0)?;
+    let page = |show: &Show| match show.audience(2).unwrap().1 {
+        Audience::Slide(page) => page,
+        output => panic!("{output:?}"),
+    };
+    let (old, new) = (page(&show), page(&copy));
+    assert_eq!(new.slide, twin.pages[0]);
+    assert_eq!(new.scores, None, "permission is not restored");
+    let pose = |page: &AudiencePage, id| {
+        let layer = page.layers.iter().find(|((object, _), _)| *object == id);
+        *layer.unwrap().1
+    };
+    assert_eq!(pose(&old, source.first), pose(&new, twin.first));
+    assert!((0.01..0.99).contains(&pose(&new, twin.first).opacity));
+
+    let edited = doc.edit(snapshot.version(), |tx| {
+        tx.set_slide_notes(source.pages[2], "changed".into())
+    })?;
+    assert_eq!(
+        Show::restore(&edited, &record, 0).err(),
+        Some(Error::WrongCheckpoint)
+    );
+    for at in 0..bytes.len() {
+        let mut bad = bytes.clone();
+        bad[at] ^= 0x40;
+        let expected = if at < 8 {
+            CheckpointError::UnknownFormat
+        } else {
+            CheckpointError::Damaged
+        };
+        assert_eq!(Checkpoint::decode(&bad), Err(expected), "byte {at}");
+        assert!(Checkpoint::decode(&bytes[..at]).is_err(), "length {at}");
+    }
+    Ok(())
+}
+
+#[test]
+fn media_returns_to_its_position_without_playing_or_counting_bookmarks() -> Result<(), Error> {
+    let deck = deck()?;
+    let snapshot = Document::new(deck.model)?.snapshot()?;
+    let mut show = begin(&snapshot)?;
+    show.command(Command::NextPage, 10)?;
+    let open = || Player::open(&snapshot, deck.pages[2], deck.movie, 2000, None).unwrap();
+    let mut player = open();
+    player.command(media::Command::Play, 0).unwrap();
+    let passed = player.command(media::Command::Tick, 450).unwrap();
+    assert_eq!(passed.crossings.len(), 1);
+    let stale = player.request();
+    let restored = reload(&snapshot, &show.checkpoint(&[&player])?, 0)?;
+    let [(id, point)] = restored.media[..] else {
+        panic!("{:?}", restored.media)
+    };
+    assert_eq!((id, point.position_ms), (deck.movie, 450));
+    assert_eq!(point.state, State::Playing);
+
+    let mut fresh = open();
+    fresh.recall(point, 9_000).unwrap();
+    let status = fresh.status();
+    assert_eq!((status.state, status.position_ms), (State::Paused, 450));
+    assert_eq!(status.gain, 0.);
+    assert!(fresh.presentation_offset_us(&stale, 450_000, 0).is_err());
+    let quiet = fresh.command(media::Command::Tick, 9_500).unwrap();
+    assert_eq!((quiet.position_ms, quiet.crossings.len()), (450, 0));
+    let resumed = fresh.command(media::Command::Play, 9_500).unwrap();
+    assert!(resumed.crossings.is_empty());
+    let later = fresh.command(media::Command::Tick, 9_600).unwrap();
+    assert_eq!((later.position_ms, later.crossings.len()), (550, 0));
+
+    let past = media::Point {
+        position_ms: 2_001,
+        ..point
+    };
+    let before = fresh.status();
+    assert_eq!(
+        fresh.recall(past, 10_000).unwrap_err().reason,
+        Failure::InvalidTime
+    );
+    assert_eq!(fresh.status(), before);
+    let request = fresh.request();
+    fresh.fail(&request, Failure::DeviceUnavailable).unwrap();
+    assert_eq!(fresh.point().state, State::Paused);
+    assert_eq!(fresh.point().position_ms, 550);
+    Ok(())
+}

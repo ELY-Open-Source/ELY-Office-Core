@@ -11,6 +11,7 @@ pub mod pivot;
 pub mod print;
 pub mod remap;
 pub mod rules;
+pub mod score;
 pub mod script;
 pub mod structured;
 pub mod workbook;
