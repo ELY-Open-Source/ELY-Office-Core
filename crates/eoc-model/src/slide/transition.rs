@@ -3,6 +3,13 @@ use std::sync::{Arc, LazyLock};
 use super::SlideId;
 use crate::{Model, ModelError, Transaction};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MorphMode {
+    Object,
+    Word,
+    Character,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TransitionEffect {
     #[default]
@@ -16,6 +23,7 @@ pub enum TransitionEffect {
     WipeRight,
     SplitVerticalOut,
     Dissolve,
+    Morph(MorphMode),
     Unknown,
 }
 

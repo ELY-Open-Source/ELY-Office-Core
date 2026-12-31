@@ -73,7 +73,9 @@ fn effect(values: &mut Values, kind: TransitionEffect) -> Result<()> {
         TransitionEffect::WipeRight => ("barWipe", "leftToRight", false, false),
         TransitionEffect::SplitVerticalOut => ("barnDoorWipe", "vertical", false, false),
         TransitionEffect::Dissolve => ("dissolve", "", false, false),
-        TransitionEffect::Unknown => return Err(Error::Unrepresentable),
+        TransitionEffect::Morph(_) | TransitionEffect::Unknown => {
+            return Err(Error::Unrepresentable);
+        }
     };
     values.insert((SMIL, "type"), Some(name.into()));
     values.insert((SMIL, "subtype"), (!sub.is_empty()).then(|| sub.into()));

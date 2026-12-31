@@ -96,6 +96,9 @@ impl Package {
                 }
             }
         }
+        if matches!(target, FileFormat::Odp(_)) {
+            odf::slides::transition::check(model)?;
+        }
         let mut differences = vec![ConversionDifference {
             subject: ConversionSubject::Format,
             effect: ConversionEffect::Rewrite,

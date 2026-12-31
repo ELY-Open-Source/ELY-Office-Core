@@ -11,6 +11,7 @@ use crate::{Error, Parts, Result};
 
 #[cfg(test)]
 mod convert;
+mod morph;
 mod patch;
 #[cfg(test)]
 mod tests;
@@ -78,6 +79,13 @@ fn effect(node: Node<'_, '_>, p: &str) -> Result<TransitionEffect> {
         Err(error) => return Err(error),
     };
     use TransitionEffect::*;
+    if let Some(mode) = morph::read(child) {
+        return Ok(if morph::guarded(node) {
+            Morph(mode)
+        } else {
+            Unknown
+        });
+    }
     if child.tag_name().namespace() != Some(p) || child.first_element_child().is_some() {
         return Ok(Unknown);
     }
@@ -180,7 +188,8 @@ fn slot<'a, 'i>(root: Node<'a, 'i>, p: &str) -> Result<Slot<'a, 'i>> {
                     writable &= choices == 1
                         && branch.attribute("Requires").is_some_and(|list| {
                             list.split_ascii_whitespace().all(|prefix| {
-                                branch.lookup_namespace_uri(Some(prefix)) == Some(P14)
+                                [Some(P14), Some(morph::P159)]
+                                    .contains(&branch.lookup_namespace_uri(Some(prefix)))
                             })
                         });
                 }
@@ -196,7 +205,13 @@ fn slot<'a, 'i>(root: Node<'a, 'i>, p: &str) -> Result<Slot<'a, 'i>> {
                 value = decode(primary, p)?;
                 for &other in &branches[1..] {
                     let fallback = decode(other, p)?;
-                    if fallback.effect != value.effect
+                    let same = match value.effect {
+                        TransitionEffect::Morph(_) => {
+                            !matches!(fallback.effect, TransitionEffect::Morph(_))
+                        }
+                        effect => fallback.effect == effect,
+                    };
+                    if !same
                         || fallback.advance_click != value.advance_click
                         || fallback.advance_after_ms != value.advance_after_ms
                     {
@@ -278,7 +293,7 @@ pub(crate) fn write(out: &mut Parts, before: &Model, after: &Model) -> Result<()
         if entry.value == next {
             continue;
         }
-        let xml = patch::update(doc.root_element(), p, &entry, next)?;
+        let xml = morph::update(doc.root_element(), p, &entry, next)?;
         let saved = parse(&xml)?;
         if slot(saved.root_element(), p)?.value != next {
             return Err(Error::Unrepresentable);

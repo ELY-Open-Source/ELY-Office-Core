@@ -61,6 +61,8 @@ pub enum Error {
     InvalidPackage,
     Unsupported,
     Unrepresentable,
+    /// The target format has no equivalent of this slide's transition.
+    UnsupportedTransition(eoc_model::SlideId),
     Limit,
     ReadOnly,
     NeedsNewFile,
@@ -68,7 +70,10 @@ pub enum Error {
     SourceChanged,
     SourceLockPoisoned,
     InvalidRange,
-    InvalidTextCell { row: u32, column: u32 },
+    InvalidTextCell {
+        row: u32,
+        column: u32,
+    },
     StaleLoad,
     Incomplete,
     Io(std::io::ErrorKind),

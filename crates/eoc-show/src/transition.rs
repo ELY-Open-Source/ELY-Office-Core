@@ -6,10 +6,12 @@ pub enum PreviewError {
     Cancelled,
     IncompatibleFrames,
     UnknownEffect,
+    /// Morph samples objects through `morph::Morph` instead of two finished frames.
+    NeedsObjects,
     Limit,
 }
 
-fn blend(a: [u8; 4], b: [u8; 4], at: u64, total: u64) -> [u8; 4] {
+pub(crate) fn blend(a: [u8; 4], b: [u8; 4], at: u64, total: u64) -> [u8; 4] {
     std::array::from_fn(|i| {
         ((u64::from(a[i]) * (total - at) + u64::from(b[i]) * at + total / 2) / total) as u8
     })
@@ -64,6 +66,9 @@ pub fn preview_until(
         || area.height != first.viewport.height()
     {
         return Err(PreviewError::IncompatibleFrames);
+    }
+    if matches!(transition.effect, Morph(_)) {
+        return Err(PreviewError::NeedsObjects);
     }
     let total = u64::from(
         transition
@@ -137,6 +142,7 @@ pub fn preview_until(
                         old[i]
                     }
                 }
+                Morph(_) => return Err(PreviewError::NeedsObjects),
                 Unknown => return Err(PreviewError::UnknownEffect),
             }
         };

@@ -23,7 +23,7 @@ fn element(p: &str, effect: TransitionEffect) -> Result<String> {
         WipeRight => ("wipe", r#" dir="r""#),
         SplitVerticalOut => ("split", r#" orient="vert" dir="out""#),
         Dissolve => ("dissolve", ""),
-        Unknown => return Err(Error::Unrepresentable),
+        Morph(_) | Unknown => return Err(Error::Unrepresentable),
     };
     Ok(format!(r#"<p:{tag} xmlns:p="{p}"{flags}/>"#))
 }
@@ -67,7 +67,12 @@ fn optional(
     Ok(())
 }
 
-fn prefix(node: Node<'_, '_>, namespace: &str, base: &str, edits: &mut Edits) -> Result<String> {
+pub(super) fn prefix(
+    node: Node<'_, '_>,
+    namespace: &str,
+    base: &str,
+    edits: &mut Edits,
+) -> Result<String> {
     if let Some(prefix) = node.lookup_prefix(namespace) {
         return Ok(prefix.to_owned());
     }
@@ -121,7 +126,7 @@ fn clean(child: Node<'_, '_>) -> bool {
             .all(|n| n.is_text() && n.text().is_none_or(|t| t.trim().is_empty()))
 }
 
-fn change_effect(
+pub(super) fn change_effect(
     node: Node<'_, '_>,
     p: &str,
     effect: TransitionEffect,

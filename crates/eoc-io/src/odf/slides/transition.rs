@@ -345,6 +345,19 @@ pub(crate) fn read(parts: &Parts, model: &mut Model, start: usize) -> Result<()>
     Ok(())
 }
 
+/// ODF 1.4 and SMIL 2.0 define no transition that matches objects between pages.
+pub(crate) fn check(model: &Model) -> Result<()> {
+    for &id in model.slides() {
+        if matches!(
+            model.slide_transition(id)?.effect,
+            TransitionEffect::Morph(_)
+        ) {
+            return Err(Error::UnsupportedTransition(id));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn write(out: &mut Parts, before: &Model, after: &Model) -> Result<()> {
     if before.slides() == after.slides()
         && after
@@ -354,6 +367,7 @@ pub(crate) fn write(out: &mut Parts, before: &Model, after: &Model) -> Result<()
     {
         return Ok(());
     }
+    check(after)?;
     let source = out.text(CONTENT)?;
     let data = parse(source)?;
     let root = data.root_element();

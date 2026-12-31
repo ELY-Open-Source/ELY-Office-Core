@@ -230,7 +230,23 @@ impl GlyphCanvas {
         angle: i32,
         base: [u8; 4],
     ) -> Result<()> {
-        if !origin.x.is_finite() || !origin.y.is_finite() || !scale.is_finite() || scale <= 0. {
+        self.stretched_line(fonts, line, origin, [scale; 2], angle, base)
+    }
+
+    /// Like `line`, with separate scales along the horizontal and vertical canvas axes.
+    pub fn stretched_line(
+        &mut self,
+        fonts: &Fonts,
+        line: &LineBox,
+        origin: DevicePoint,
+        scale: [f64; 2],
+        angle: i32,
+        base: [u8; 4],
+    ) -> Result<()> {
+        if !origin.x.is_finite()
+            || !origin.y.is_finite()
+            || scale.iter().any(|s| !s.is_finite() || *s <= 0.)
+        {
             return Err(RenderError::InvalidGeometry);
         }
         draw_line(
@@ -239,7 +255,7 @@ impl GlyphCanvas {
             line,
             &LinePaint {
                 origin,
-                scale: (scale, scale),
+                scale: (scale[0], scale[1]),
                 rotation: Rotation::new(angle),
                 formats: &[],
                 base,
