@@ -866,6 +866,17 @@
    "LICENSE-APACHE": "alternative"
   }
  },
+ "hayro-syntax-0.10.0": {
+  "checksum": "c55fe29b7de834c2dd0f248c06ac6f2d67e6943ddfecfc409bdba7d58fdc4f9e",
+  "declared": "Apache-2.0 OR MIT",
+  "concluded": "MIT",
+  "texts": {
+   "LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac"
+  },
+  "others": {
+   "LICENSE-APACHE": "alternative"
+  }
+ },
  "hmac-0.13.0": {
   "checksum": "6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f",
   "declared": "MIT OR Apache-2.0",
