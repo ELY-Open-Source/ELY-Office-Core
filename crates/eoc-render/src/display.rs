@@ -32,6 +32,35 @@ pub enum Overlay {
     DragHandle(u8),
 }
 
+/// A piece of an object that an animation can move or show on its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Part {
+    Object,
+    /// The shape's fill and outline without its text.
+    Background,
+    /// UTF-8 bytes of the presented text. An empty range is an empty paragraph.
+    Text {
+        start: usize,
+        end: usize,
+    },
+    ChartFrame,
+    Series(u32),
+    Category(u32),
+    Point {
+        series: u32,
+        category: u32,
+    },
+}
+
+impl From<std::ops::Range<usize>> for Part {
+    fn from(bytes: std::ops::Range<usize>) -> Self {
+        Self::Text {
+            start: bytes.start,
+            end: bytes.end,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
     Drawing(ObjectId),
@@ -42,6 +71,13 @@ pub enum Target {
 pub enum Draw {
     Drawing {
         id: ObjectId,
+        angle: i32,
+        rgba: [u8; 4],
+    },
+    /// One animation part, at the place it takes in the whole object.
+    Part {
+        id: ObjectId,
+        part: Part,
         angle: i32,
         rgba: [u8; 4],
     },
@@ -91,7 +127,8 @@ impl Command {
         self.rgba
     }
 
-    pub(crate) fn rotated_bounds(&self) -> Rect {
+    /// The drawn area on the slide after rotation, including a shadow.
+    pub fn rotated_bounds(&self) -> Rect {
         let center = self.bounds.center();
         let corners = self.coverage.corners().map(|p| match self.place {
             Some([place, _]) => place.apply([p.x, p.y]).into(),
@@ -169,7 +206,7 @@ impl DisplayList {
     ) -> Result<Self, RenderError> {
         let mut commands = Vec::new();
         let mut inks = Vec::new();
-        let mut builder = Builder::new(snapshot.model(), fonts, viewport);
+        let mut builder = Builder::new(snapshot, fonts, viewport);
         inks.try_reserve_exact(draws.len())
             .map_err(|_| RenderError::ResourceLimit)?;
         commands

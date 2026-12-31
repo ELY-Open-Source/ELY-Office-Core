@@ -18,6 +18,7 @@ pub struct AudiencePage {
     pub display: eoc_model::SlideDisplay,
     pub fields: Arc<[(eoc_model::SlideRect, eoc_model::ResolvedBox)]>,
     pub layers: BTreeMap<(ObjectId, Part), Pose>,
+    pub steps: crate::timeline::Steps,
     pub pointer: Option<[f32; 2]>,
     pub scores: Option<Scores>,
     pub countdown: Option<Timer>,
@@ -102,6 +103,24 @@ impl Playback {
 }
 
 impl Show {
+    /// Call after each page change or restore, before taking frames, as `Timeline::measure` does.
+    /// Surfaces taken earlier become stale.
+    pub fn measure(
+        &mut self,
+        layout: eoc_render::Layout,
+        viewport: eoc_render::Viewport,
+        fonts: &mut eoc_text::Fonts,
+    ) -> Result<()> {
+        let state = self.live.as_mut().ok_or(Error::Exited)?;
+        if let Some(timeline) = &mut state.timeline {
+            timeline
+                .measure(layout, viewport, fonts)
+                .map_err(Error::Render)?;
+            state.renew()?;
+        }
+        Ok(())
+    }
+
     /// The last frame of the page being left and the first of the page arriving, while both show.
     /// They stay the same for one `Transition::visit`, so `morph::Morph` needs one plan per visit.
     pub fn transition_frames(&self) -> Result<Option<[Frame; 2]>> {
@@ -129,6 +148,7 @@ impl Show {
                 display: frame.display,
                 fields: frame.fields,
                 layers: frame.layers,
+                steps: frame.steps,
                 pointer: state.laser,
                 scores: state.scores(frame.slide),
                 countdown: state.countdown(frame.slide)?,

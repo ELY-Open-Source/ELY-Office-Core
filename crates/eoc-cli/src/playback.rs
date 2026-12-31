@@ -134,6 +134,7 @@ fn frame(show: &Show, page: AudiencePage) -> Result<Frame> {
         display: page.display,
         fields: page.fields,
         layers: page.layers,
+        steps: page.steps,
     })
 }
 
@@ -142,8 +143,10 @@ fn layer(places: &Places<'_>, (id, part): &(ObjectId, Part), pose: &Pose) -> Val
         Part::Object => json!("object"),
         Part::Background => json!("background"),
         Part::Text { start, end } => json!({ "bytes": [start, end] }),
+        Part::ChartFrame => json!("chart_frame"),
         Part::Series(index) => json!({ "series": index }),
         Part::Category(index) => json!({ "category": index }),
+        Part::Point { series, category } => json!({ "series": series, "category": category }),
     };
     json!({
         "at": places.object(*id),

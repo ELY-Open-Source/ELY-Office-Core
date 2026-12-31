@@ -449,39 +449,52 @@ impl Painter<'_> {
         let morph = self.morph;
         let frame = &morph.frames[side];
         let viewport = self.viewport;
-        let list = DisplayList::with_fonts(
-            &morph.snapshot,
-            0,
-            morph.layout,
-            viewport,
-            &[Draw::Drawing {
+        let geometry = morph.snapshot.model().slide_geometry(id)?;
+        let bounds = geometry.visible_bounds.unwrap_or(geometry.bounds);
+        let mut parts = frame.steps.parts(id).collect::<Vec<_>>();
+        let animated = !parts.is_empty();
+        if !animated {
+            parts.push(Target::Object);
+        }
+        let mut tiles = Vec::with_capacity(parts.len());
+        for part in parts {
+            self.check()?;
+            let draw = Draw::Part {
                 id,
+                part,
                 angle: 0,
                 rgba: BLACK,
-            }],
-            self.fonts,
-        )?;
-        let tile = list.paint(
-            DeviceRect {
-                x: 0,
-                y: 0,
-                width: viewport.width(),
-                height: viewport.height(),
-            },
-            MAX_BYTES,
-        )?;
-        let target = (id, Target::Object);
-        let layer = if frame.layers.contains_key(&target) {
-            let geometry = morph.snapshot.model().slide_geometry(id)?;
-            Layer::Animated {
-                tile: &tile,
-                target,
-                bounds: geometry.visible_bounds.unwrap_or(geometry.bounds),
+            };
+            let list = DisplayList::with_fonts(
+                &morph.snapshot,
+                0,
+                morph.layout,
+                viewport,
+                &[draw],
+                self.fonts,
+            )?;
+            if let Some(area) = list.commands()[0].device_bounds(viewport) {
+                tiles.push((part, list.paint(area, MAX_BYTES)?));
             }
-        } else {
-            Layer::Static(&tile)
-        };
-        let painted = preview::compose_until(frame, &[layer], &mut *self.cancelled)?;
+        }
+        if tiles.is_empty() {
+            return Ok(());
+        }
+        let layers = tiles
+            .iter()
+            .map(|(part, tile)| {
+                if animated {
+                    Layer::Animated {
+                        tile,
+                        target: (id, *part),
+                        bounds,
+                    }
+                } else {
+                    Layer::Static(tile)
+                }
+            })
+            .collect::<Vec<_>>();
+        let painted = preview::compose_until(frame, &layers, &mut *self.cancelled)?;
         Kernels::active().blend(out.as_flattened_mut(), &painted);
         Ok(())
     }

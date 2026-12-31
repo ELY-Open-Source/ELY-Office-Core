@@ -700,6 +700,12 @@ impl Model {
         for &target in after.difference(&before) {
             self.incoming.insert((target, id));
         }
+        self.retarget_text(id, &object, None)?;
+        match &object {
+            Object::Chart(next) => self.retarget_chart(id, next)?,
+            Object::Table(next) => self.retarget_data(id, next)?,
+            _ => {}
+        }
         let entry = self
             .objects
             .get_mut(&id)

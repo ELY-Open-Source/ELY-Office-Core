@@ -23,6 +23,8 @@ pub(super) struct Run {
 #[derive(Debug, Default)]
 pub(super) struct Runs {
     pub text: String,
+    /// One glyph belongs to hidden and to visible text.
+    pub divided: bool,
     pub runs: Vec<Run>,
 }
 
@@ -71,6 +73,8 @@ impl Runs {
         let size = [layout.width, layout.height];
         let center = size.map(|v| v as f64 / 2.);
         let mut runs = Vec::new();
+        let mut divided = false;
+        let covered = |at: usize| hidden.iter().any(|h| h.contains(&at) || *h == (at..at));
         for (index, row) in SlideTextLine::positioned(layout, content)?
             .into_iter()
             .enumerate()
@@ -85,7 +89,12 @@ impl Runs {
                 } else {
                     start + cluster.bytes.start..start + cluster.bytes.end
                 };
-                if cluster.glyphs.is_empty() || hidden.iter().any(|h| h.contains(&bytes.start)) {
+                if cluster.glyphs.is_empty() {
+                    continue;
+                }
+                let first = covered(bytes.start);
+                divided |= bytes.clone().skip(1).any(|at| covered(at) != first);
+                if first {
                     continue;
                 }
                 let format = if row.label {
@@ -135,7 +144,14 @@ impl Runs {
             }
         }
         let text = content.text().to_owned();
-        Ok((Self { text, runs }, size))
+        Ok((
+            Self {
+                text,
+                divided,
+                runs,
+            },
+            size,
+        ))
     }
 
     /// Runs grouped into units in text order, with the characters that identify each unit.

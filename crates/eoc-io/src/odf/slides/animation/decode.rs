@@ -3,7 +3,8 @@ use super::*;
 use common::{check, end_at, flag, number, reversed};
 use tree::{Begin, Level, Position, Role, Schedule};
 
-type Targets<'a> = BTreeMap<&'a str, (ObjectId, Build)>;
+/// The object, the part and the number of paragraphs an ID stands for.
+type Targets<'a> = BTreeMap<&'a str, (ObjectId, Build, u32)>;
 
 pub(super) struct Scan<'a, 'i> {
     pub effects: Vec<(Node<'a, 'i>, EffectNode)>,
@@ -13,13 +14,18 @@ pub(super) struct Scan<'a, 'i> {
 fn targets<'a>(frames: &[Frame<'a, '_>]) -> Result<Targets<'a>> {
     let mut keys = BTreeMap::new();
     for &(frame, id) in frames {
+        let rows = paragraphs(frame);
+        let count = rows.len().try_into().map_err(|_| Error::Limit)?;
         if let Some(name) = key(frame)? {
-            check(keys.insert(name, (id, Build::Whole)).is_none())?;
+            check(keys.insert(name, (id, Build::Whole, count)).is_none())?;
         }
-        for (i, n) in paragraphs(frame).into_iter().enumerate() {
+        for (i, n) in rows.into_iter().enumerate() {
             if let Some(name) = key(n)? {
                 let index = i.try_into().map_err(|_| Error::Limit)?;
-                check(keys.insert(name, (id, Build::Paragraph(index))).is_none())?;
+                check(
+                    keys.insert(name, (id, Build::Paragraph(index), 1))
+                        .is_none(),
+                )?;
             }
         }
     }
@@ -114,7 +120,7 @@ fn begin<'a>(raw: &'a str, targets: &Targets<'_>, sequence: Option<&str>) -> Res
     // SMIL 2.0 §10.3.1 media-marker-value is a complete event, not a syncbase with an offset.
     if let Some((id, mark)) = raw.split_once(".marker(") {
         let name = mark.strip_suffix(')').ok_or(Error::Unrepresentable)?.trim();
-        let &(media, build) = targets.get(id).ok_or(Error::Unrepresentable)?;
+        let &(media, build, _) = targets.get(id).ok_or(Error::Unrepresentable)?;
         check(build == Build::Whole && !name.is_empty() && !name.contains([';', '(', ')']))?;
         let name = name.to_owned();
         return Ok(Begin::Input(Start::Bookmark { media, name }, 0));
@@ -128,7 +134,7 @@ fn begin<'a>(raw: &'a str, targets: &Targets<'_>, sequence: Option<&str>) -> Res
     };
     let offset = u64::from(offset);
     if let Some(id) = event.strip_suffix(".click") {
-        let &(target, build) = targets.get(id).ok_or(Error::Unrepresentable)?;
+        let &(target, build, _) = targets.get(id).ok_or(Error::Unrepresentable)?;
         check(build == Build::Whole)?;
         Ok(Begin::Input(Start::Object(target), offset))
     } else if let Some(id) = event.strip_suffix(".begin") {
@@ -300,6 +306,7 @@ fn decode(n: Node<'_, '_>, targets: &Targets<'_>, begin: u64) -> Result<EffectNo
     let direction = direction(n, &effect)?;
     let mut bound = None;
     let mut background = false;
+    let mut text = false;
     let mut ms = None;
     let mut actions = 0;
     for item in n.descendants().filter(Node::is_element) {
@@ -336,9 +343,8 @@ fn decode(n: Node<'_, '_>, targets: &Targets<'_>, begin: u64) -> Result<EffectNo
         }
         if let Some(sub) = item.attribute((ANIM, "sub-item")) {
             check(matches!(sub, "background" | "text" | "whole"))?;
-            if sub == "background" {
-                background = true;
-            }
+            background |= sub == "background";
+            text |= sub == "text";
         }
         check(
             item == n
@@ -347,9 +353,9 @@ fn decode(n: Node<'_, '_>, targets: &Targets<'_>, begin: u64) -> Result<EffectNo
                     .all(|key| !item.has_attribute((SMIL, *key))),
         )?;
     }
-    check(actions > 0)?;
+    check(actions > 0 && !(background && text))?;
     let key = bound.ok_or(Error::Unrepresentable)?;
-    let &(target, mut build) = targets.get(key).ok_or(Error::Unrepresentable)?;
+    let &(target, mut build, count) = targets.get(key).ok_or(Error::Unrepresentable)?;
     let mut result = EffectNode::new(target, effect);
     result.direction = direction;
     result.duration_ms = n
@@ -390,14 +396,16 @@ fn decode(n: Node<'_, '_>, targets: &Targets<'_>, begin: u64) -> Result<EffectNo
         result.exit = exit;
     }
     if n.has_tag_name((ANIM, "iterate")) {
-        check(!background && build == Build::Whole)?;
-        build = match n
+        check(!background)?;
+        let step = n
             .attribute((ANIM, "iterate-type"))
-            .unwrap_or("by-paragraph")
-        {
-            "by-paragraph" => Build::Paragraphs,
-            "by-word" => Build::Words,
-            "by-letter" => Build::Characters,
+            .unwrap_or("by-paragraph");
+        (build, result.split) = match (build, step) {
+            (Build::Whole, "by-paragraph") => (Build::Paragraphs, Split::None),
+            (Build::Whole, "by-word") => (Build::Words, Split::None),
+            (Build::Whole, "by-letter") => (Build::Characters, Split::None),
+            (Build::Paragraph(_), "by-word") => (build, Split::Words),
+            (Build::Paragraph(_), "by-letter") => (build, Split::Characters),
             _ => return Err(Error::Unrepresentable),
         };
         result.interval_ms = n
@@ -405,6 +413,9 @@ fn decode(n: Node<'_, '_>, targets: &Targets<'_>, begin: u64) -> Result<EffectNo
             .map(millis)
             .transpose()?
             .unwrap_or(0);
+    } else if text && build == Build::Whole {
+        let last = count.checked_sub(1).ok_or(Error::Unrepresentable)?;
+        build = Build::block(0, last);
     }
     if background {
         check(build == Build::Whole)?;

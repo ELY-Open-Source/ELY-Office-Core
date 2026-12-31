@@ -14,11 +14,16 @@ pub struct Pose {
     pub clip: [f64; 4],
 }
 
+/// The instant of a change, and the effect that made it among all that act at that instant.
+pub(super) type Change = (Stamp, usize);
+
 /// One value per animated property. A later effect replaces the value of the same property.
 pub(super) struct Mix {
     before: Option<bool>,
     visible: Option<bool>,
-    stamp: Stamp,
+    changed: Change,
+    /// The position of the effect that is being applied.
+    pub(super) turn: usize,
     fade: f64,
     blink: bool,
     zoom: f64,
@@ -33,7 +38,8 @@ impl Default for Mix {
         Self {
             before: None,
             visible: None,
-            stamp: (0, 0, 0),
+            changed: ((0, 0, 0), 0),
+            turn: 0,
             fade: 1.,
             blink: false,
             zoom: 1.,
@@ -103,10 +109,16 @@ impl Mix {
     }
 
     pub(super) fn show(&mut self, visible: bool, stamp: Stamp) {
-        if stamp >= self.stamp {
+        if stamp >= self.changed.0 {
             self.visible = Some(visible);
-            self.stamp = stamp;
+            self.changed = (stamp, self.turn);
         }
+    }
+
+    /// Whether the content starts visible, and the last change of that.
+    pub(super) fn visibility(&self) -> (bool, Option<(Change, bool)>) {
+        let last = self.visible.map(|visible| (self.changed, visible));
+        (self.before.unwrap_or(true), last)
     }
 
     pub(super) fn pose(self) -> Pose {
@@ -123,9 +135,8 @@ impl Mix {
         &mut self,
         item: &SlideAnimation,
         cue: &Cue,
-        size: SlideSize,
-        t: f64,
-        done: bool,
+        (bounds, size): (SlideRect, SlideSize),
+        (t, done): (f64, bool),
         [begin, end]: [Stamp; 2],
     ) {
         use AnimationEffect::*;
@@ -164,8 +175,8 @@ impl Mix {
                     self.fade = extent;
                 }
                 let page = [size.width_emu as f64, size.height_emu as f64];
-                let xy = [cue.bounds.left_emu as f64, cue.bounds.top_emu as f64];
-                let wh = [cue.bounds.width_emu as f64, cue.bounds.height_emu as f64];
+                let xy = [bounds.left_emu as f64, bounds.top_emu as f64];
+                let wh = [bounds.width_emu as f64, bounds.height_emu as f64];
                 for (axis, dir) in [x, y].into_iter().enumerate() {
                     let sign = if entering { -dir } else { dir };
                     let delta = if dir == 0. {
@@ -208,7 +219,7 @@ impl Pose {
 
     /// Like `unproject`, but only a partial clip limits the result.
     /// Members of an unclipped group can move outside its resting bounds.
-    pub(super) fn reach(&self, bounds: SlideRect, point: [f64; 2]) -> Option<[f64; 2]> {
+    pub(crate) fn reach(&self, bounds: SlideRect, point: [f64; 2]) -> Option<[f64; 2]> {
         if self.clip == [0., 0., 1., 1.] {
             self.locate(bounds, point)
         } else {

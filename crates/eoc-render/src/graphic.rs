@@ -5,15 +5,20 @@ use crate::{
     Command, Draw, EMU_PER_LOGICAL_PX, ImageNotice, Point, Rect, RenderError, Target, Viewport,
 };
 use eoc_model::memory::{self, Category};
-use eoc_model::{Drawing, DrawingStyle, Model, Object, ObjectId, ResolvedBox, Shape, SlideRect};
+use eoc_model::{
+    Drawing, DrawingStyle, Model, Object, ObjectId, ResolvedBox, Shape, SlideRect, Snapshot,
+};
 use eoc_text::Fonts;
 use tiny_skia::Pixmap;
 
 mod hit;
+mod part;
 mod paths;
 pub use hit::{SlideHit, SlideHitMap, SlideRegion};
 pub use paths::gradient_color;
 mod picture;
+use crate::display::Part;
+use part::Choice;
 mod shadow;
 mod surface;
 mod text;
@@ -135,7 +140,10 @@ impl Ink {
 }
 
 pub(crate) struct Builder<'a> {
+    snapshot: &'a Snapshot,
     model: &'a Model,
+    text: Option<part::TextLayout>,
+    plot: Option<(ObjectId, crate::chart::ChartLayout)>,
     fonts: &'a mut Fonts,
     scale: f64,
     remaining: usize,
@@ -286,9 +294,12 @@ fn grown(rect: Rect, by: f64) -> Rect {
 }
 
 impl<'a> Builder<'a> {
-    pub(crate) fn new(model: &'a Model, fonts: &'a mut Fonts, viewport: Viewport) -> Self {
+    pub(crate) fn new(snapshot: &'a Snapshot, fonts: &'a mut Fonts, viewport: Viewport) -> Self {
         Self {
-            model,
+            snapshot,
+            model: snapshot.model(),
+            text: None,
+            plot: None,
             fonts,
             scale: viewport.ratio() / EMU_PER_LOGICAL_PX as f64,
             remaining: MAX_PIXEL_BYTES,
@@ -321,12 +332,32 @@ impl<'a> Builder<'a> {
                 ))
             }
             Draw::Drawing { id, angle, rgba } => self.top(id, angle, rgba, None),
+            Draw::Part {
+                id,
+                part,
+                angle,
+                rgba,
+            } => {
+                if matches!(self.model.object(id)?, Object::Chart(_)) {
+                    return self.chart(id, part, angle, rgba);
+                }
+                let layer = self.top(id, angle, rgba, Some(Choice::Part(part)))?;
+                Ok(match part {
+                    Part::Text { .. } => self.cropped(layer),
+                    _ => layer,
+                })
+            }
             Draw::PicturePage {
                 id,
                 page_index,
                 angle,
                 opacity,
-            } => self.top(id, angle, [255, 255, 255, opacity], Some(page_index)),
+            } => self.top(
+                id,
+                angle,
+                [255, 255, 255, opacity],
+                Some(Choice::Page(page_index)),
+            ),
         }
     }
 
@@ -336,7 +367,7 @@ impl<'a> Builder<'a> {
         id: ObjectId,
         angle: i32,
         mut rgba: [u8; 4],
-        page: Option<u32>,
+        choice: Option<Choice>,
     ) -> Result<(Command, Ink)> {
         let model = self.model;
         let parent = if model.slide_of(id)?.is_some() {
@@ -359,9 +390,9 @@ impl<'a> Builder<'a> {
         }
         let connector = matches!(drawing(model, id)?.shape, Shape::Connector { .. });
         if parent.is_none() || connector {
-            return self.layer(id, angle, rgba, page, 0, None);
+            return self.layer(id, angle, rgba, choice, 0, None);
         }
-        let (mut command, ink) = self.layer(id, 0, rgba, page, 0, parent)?;
+        let (mut command, ink) = self.layer(id, 0, rgba, choice, 0, parent)?;
         let bounds = command.bounds;
         let place = model
             .slide_transform(id)?
@@ -377,7 +408,7 @@ impl<'a> Builder<'a> {
         id: ObjectId,
         angle: i32,
         mut rgba: [u8; 4],
-        page: Option<u32>,
+        choice: Option<Choice>,
         depth: u32,
         parent: Option<ObjectId>,
     ) -> Result<(Command, Ink)> {
@@ -391,6 +422,11 @@ impl<'a> Builder<'a> {
         if slide && !self.model.slide_object_visible(id)? {
             rgba[3] = 0;
         }
+        let (page, part) = match choice {
+            Some(Choice::Page(page)) => (Some(page), Part::Object),
+            Some(Choice::Part(part)) => (None, part),
+            None => (None, Part::Object),
+        };
         if page.is_some() && !matches!(shape, Shape::Picture(_)) {
             return Err(RenderError::UnsupportedObject(id));
         }
@@ -400,10 +436,21 @@ impl<'a> Builder<'a> {
             [1.; 2]
         };
         let (content, rows) = if slide && matches!(shape, Shape::TextBox(_)) {
-            let (content, rows) = slide_text(self.model, self.fonts, id, zoom)?;
+            let (content, rows) = self.placed_text(id, part, zoom)?;
             (Some(content), rows)
         } else {
             (None, None)
+        };
+        let range = match part {
+            Part::Object | Part::Background => None,
+            Part::Text { start, end }
+                if content
+                    .as_ref()
+                    .is_some_and(|b| b.text().get(start..end).is_some()) =>
+            {
+                Some(start..end)
+            }
+            _ => return Err(RenderError::UnsupportedObject(id)),
         };
         let default = DrawingStyle::default();
         let style = content
@@ -550,7 +597,8 @@ impl<'a> Builder<'a> {
         let unit = paths::Scale::new(width, height, bounds).at(surface.origin());
         let [r, g, b, _] = rgba;
         let base = [r, g, b, 255];
-        if style.fill.is_some()
+        if part.paints_body()
+            && style.fill.is_some()
             && matches!(
                 shape,
                 Shape::TextBox(_) | Shape::Picture(_) | Shape::Group(_)
@@ -582,6 +630,7 @@ impl<'a> Builder<'a> {
                     self.notices.push((id, notice));
                 }
             }
+            Shape::TextBox(_) if part == Part::Background => {}
             Shape::TextBox(value) => {
                 if let (Some(content), Some(([w, h], rows))) = (&content, &rows) {
                     let size = Rect::from_emu(0, 0, *w, *h)?;
@@ -593,11 +642,21 @@ impl<'a> Builder<'a> {
                         let mut layer = surface.canvas()?;
                         let right = f64::from(surface.pads[2]);
                         let unit = paths::Scale::new(width, height, size).at([right, top]);
-                        text::paint_slide(&mut layer, unit, self.fonts, content, rows, base)?;
+                        text::paint_slide(
+                            &mut layer, unit, self.fonts, content, rows, base, range,
+                        )?;
                         stamp(&mut canvas, &layer, [0, 0], true);
                     } else {
                         let unit = paths::Scale::new(width, height, size).at([left, top]);
-                        text::paint_slide(&mut canvas, unit, self.fonts, content, rows, base)?;
+                        text::paint_slide(
+                            &mut canvas,
+                            unit,
+                            self.fonts,
+                            content,
+                            rows,
+                            base,
+                            range,
+                        )?;
                     }
                 } else if !value.is_empty() && !slide {
                     text::draw(&mut canvas, unit, self.fonts, self.model, id, value, base)?;
@@ -612,7 +671,10 @@ impl<'a> Builder<'a> {
                 paths::fill(&mut canvas, shape, style.fill.as_ref(), unit, base)?
             }
         }
-        if !edge && let Some(stroke) = style.stroke {
+        if part.paints_body()
+            && !edge
+            && let Some(stroke) = style.stroke
+        {
             paths::outline(&mut canvas, shape, unit, stroke)?;
         }
         if let Some(clip) = &style.clip {
@@ -621,7 +683,9 @@ impl<'a> Builder<'a> {
         let center = bounds.center();
         let area = mirror(surface.area, center, flips);
         command.coverage = area;
-        let shadow = if let Some(effect) = style.shadow {
+        // Text on a filled or outlined shape lies inside the shadow that its body casts.
+        let casts = part.paints_body() || style.fill.is_none() && style.stroke.is_none();
+        let shadow = if let Some(effect) = style.shadow.filter(|_| casts) {
             let mut mask = shadow::Mask::new(&canvas, surface.area, effect, &mut self.remaining)?;
             mask.flip(center, flips);
             command.coverage = union(area, mask.bounds);

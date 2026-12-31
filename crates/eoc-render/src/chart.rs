@@ -2,13 +2,14 @@
 
 mod axes;
 mod paint;
+mod part;
 mod series;
 #[cfg(test)]
 mod tests;
 mod text;
 mod trend;
 
-use crate::{EMU_PER_LOGICAL_PX, ImagePage, Point, Rect, RenderError, image, styled_ranges};
+use crate::{EMU_PER_LOGICAL_PX, ImagePage, Part, Point, Rect, RenderError, image, styled_ranges};
 use eoc_model::memory::{Category, claim};
 use eoc_model::{Chart, ChartData, ChartKind, ModelError, Object, ObjectId, Snapshot, TextFormat};
 use eoc_text::{FontIssue, Fonts, LayoutError, TextStyle};
@@ -50,6 +51,8 @@ pub struct ChartLayout {
     points: Vec<ChartPoint>,
     labels: Vec<ChartLabel>,
     marks: Vec<Mark>,
+    /// Legend keys come first and stay with the frame.
+    frame_marks: usize,
     layout_bytes: usize,
 }
 
@@ -119,6 +122,16 @@ impl ChartLayout {
         &self,
         width: u32,
         height: u32,
+        checkpoint: impl FnMut() -> std::result::Result<(), E>,
+    ) -> std::result::Result<ImagePage, E> {
+        self.paint_selected(Part::Object, width, height, checkpoint)
+    }
+
+    fn paint_selected<E: From<RenderError>>(
+        &self,
+        part: Part,
+        width: u32,
+        height: u32,
         mut checkpoint: impl FnMut() -> std::result::Result<(), E>,
     ) -> std::result::Result<ImagePage, E> {
         checkpoint()?;
@@ -129,16 +142,22 @@ impl ChartLayout {
             width as f32 / self.width as f32,
             height as f32 / self.height as f32,
         );
-        canvas.fill(Color::WHITE);
+        if matches!(part, Part::Object | Part::ChartFrame) {
+            canvas.fill(Color::WHITE);
+        }
         for (index, mark) in self.marks.iter().enumerate() {
             if index.is_multiple_of(64) {
                 checkpoint()?;
             }
-            mark.draw(&mut canvas, scale)?;
+            if self.paints_mark(part, index) {
+                mark.draw(&mut canvas, scale)?;
+            }
         }
         for label in &self.labels {
             checkpoint()?;
-            label.draw(&mut canvas, scale);
+            if self.paints_label(part, label.kind) {
+                label.draw(&mut canvas, scale);
+            }
         }
         checkpoint()?;
         Ok(ImagePage {
@@ -175,7 +194,27 @@ impl Builder<'_> {
 
     fn mark(&mut self, shape: Shape, rgba: [u8; 4], hit: Option<ChartHit>) -> Result<()> {
         self.reserve(size_of::<Mark>())?;
-        self.marks.push(Mark { shape, rgba, hit });
+        self.marks.push(Mark {
+            shape,
+            rgba,
+            hit,
+            step: hit.and_then(|hit| hit.point),
+        });
+        Ok(())
+    }
+
+    /// A line or area between two points appears with the later one.
+    fn segment(&mut self, shape: Shape, rgba: [u8; 4], series: usize, step: usize) -> Result<()> {
+        self.reserve(size_of::<Mark>())?;
+        self.marks.push(Mark {
+            shape,
+            rgba,
+            hit: Some(ChartHit {
+                series,
+                point: None,
+            }),
+            step: Some(step),
+        });
         Ok(())
     }
 }
@@ -275,6 +314,7 @@ pub fn layout(
         remaining: image::MAX_PIXEL_BYTES,
     };
     builder.heading_and_legend(round)?;
+    let frame_marks = builder.marks.len();
     if round {
         builder.sectors()?;
     } else {
@@ -298,6 +338,7 @@ pub fn layout(
         points,
         labels,
         marks,
+        frame_marks,
         layout_bytes: image::MAX_PIXEL_BYTES - remaining,
     })
 }

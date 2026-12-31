@@ -114,18 +114,11 @@ impl Builder<'_> {
             let axes = self.axes[usize::from(source.secondary)].ok_or_else(invalid)?;
             let mut rgba = palette(series);
             rgba[3] = 118;
-            for pair in prepared[series].values.windows(2) {
+            for (at, pair) in prepared[series].values.windows(2).enumerate() {
                 if let [Some(a), Some(b)] = pair {
                     let area = [*a, *b, Point { x: b.x, y: 0. }, Point { x: a.x, y: 0. }];
                     let vertices = area.map(|p| axes.observation(plot, p));
-                    self.mark(
-                        Shape::Area(vertices),
-                        rgba,
-                        Some(ChartHit {
-                            series,
-                            point: None,
-                        }),
-                    )?;
+                    self.segment(Shape::Area(vertices), rgba, series, at + 1)?;
                 }
             }
         }
@@ -146,11 +139,11 @@ impl Builder<'_> {
             });
             let mut rgba = palette(series);
             if matches!(source.kind, ChartKind::Line | ChartKind::Area) {
-                for pair in row.values.windows(2) {
+                for (at, pair) in row.values.windows(2).enumerate() {
                     if let [Some(a), Some(b)] = pair {
                         let segment =
                             Shape::Line(axes.observation(plot, *a), axes.observation(plot, *b), 2.);
-                        self.mark(segment, rgba, hit)?;
+                        self.segment(segment, rgba, series, at + 1)?;
                     }
                 }
             }

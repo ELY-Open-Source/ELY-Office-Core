@@ -345,7 +345,9 @@ impl From<FileError> for Failure {
             | E::InvalidPackage
             | E::InvalidShowComment
             | E::InvalidSlideIndex => EOC_CORRUPT,
-            E::Unsupported | E::UnsupportedTransition(_) => EOC_UNSUPPORTED,
+            E::Unsupported | E::UnsupportedTransition(_) | E::UnsupportedAnimation(_) => {
+                EOC_UNSUPPORTED
+            }
             E::Unrepresentable | E::ConfirmationRequired => EOC_LOSSY_SAVE,
             E::Limit | E::ShowCommentLimit => EOC_RESOURCE_LIMIT,
             E::ReadOnly | E::NeedsNewFile => EOC_READ_ONLY,

@@ -72,6 +72,8 @@ pub enum Error {
     Unrepresentable,
     /// The target format has no equivalent of this slide's transition.
     UnsupportedTransition(eoc_model::SlideId),
+    /// The target format has no equivalent of an animation target on this slide.
+    UnsupportedAnimation(eoc_model::SlideId),
     Limit,
     ReadOnly,
     NeedsNewFile,

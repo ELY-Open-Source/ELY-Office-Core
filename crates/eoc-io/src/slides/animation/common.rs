@@ -1,5 +1,5 @@
 use super::*;
-use eoc_model::{DiagnosticKind, Location};
+use eoc_model::{DiagnosticKind, EditTarget, Location};
 use std::sync::Arc;
 
 pub(crate) fn report(
@@ -144,22 +144,36 @@ fn split(mut effects: &[EffectNode], joined: impl Fn(&EffectNode) -> bool) -> Ve
     result
 }
 
+/// A character range is stored in UTF-16 units, so it goes stale whenever its text changes.
+fn retyped(before: &Model, after: &Model, page: SlideId) -> bool {
+    let Ok(effects) = after.slide_animations(page) else {
+        return false;
+    };
+    let text = |model, id| EditTarget::Object(id).text(model).ok();
+    effects
+        .iter()
+        .chain(before.slide_animations(page).unwrap_or_default())
+        .filter(|event| matches!(event.build, Build::TextRange { .. }))
+        .any(|event| text(before, event.target) != text(after, event.target))
+}
+
 fn stripped(before: &Model, after: &Model, page: SlideId) -> Result<bool> {
     let Ok(current) = after.slide_animations(page) else {
         return Ok(false);
     };
     let original = before.slide_animations(page)?;
     // Bind removed targets and marker names against the source model while they are still resolvable.
-    Ok(original != current
-        && original
-            .iter()
-            .any(|event| event.validate(after, page).is_err()))
+    Ok(!original.is_empty() && retyped(before, after, page)
+        || original != current
+            && original
+                .iter()
+                .any(|event| event.validate(after, page).is_err()))
 }
 
 fn changed(before: &Model, after: &Model, page: SlideId) -> Result<bool> {
     let current = after.slide_animations(page)?;
     if let Ok(old) = before.slide_animations(page) {
-        return Ok(old != current);
+        return Ok(old != current || retyped(before, after, page));
     }
     if !current.is_empty() {
         return Ok(true);

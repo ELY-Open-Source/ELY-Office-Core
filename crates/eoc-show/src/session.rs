@@ -35,6 +35,7 @@ pub use state::{ClickGroup, ShowId, ShowState, TimelineState};
 pub enum Error {
     Model(ModelError),
     Timeline(timeline::Error),
+    Render(eoc_render::RenderError),
     NoPages,
     UnknownShow,
     InvalidTime,

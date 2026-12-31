@@ -17,6 +17,7 @@ use crate::opc::{
 use crate::xml::{Edits, escape, parse};
 use crate::{Conformance, Error, Parts, Result};
 
+mod builds;
 pub(crate) mod common;
 mod decode;
 mod encode;

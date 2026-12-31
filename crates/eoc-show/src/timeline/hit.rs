@@ -27,25 +27,33 @@ impl Frame {
         bounds: SlideRect,
         at: [f64; 2],
     ) -> Option<[f64; 2]> {
-        let single = |part| match self.layers.get(&(id, part)) {
-            Some(pose) => pose.reach(bounds, at),
-            None => Some(at),
+        let through = |part: Part| {
+            let around = self.steps.around(&self.layers, (id, part))?;
+            around.into_iter().try_fold(at, |at, (_, pose, own)| {
+                pose.reach(own.unwrap_or(bounds), at)
+            })
         };
-        match region {
-            SlideRegion::Object => single(Part::Object),
-            SlideRegion::Body => single(Part::Background),
-            SlideRegion::Text(bytes) => {
-                let mut parts = self
-                    .layers
-                    .range((id, Part::from(0..0))..(id, Part::from(bytes.end..0)))
-                    .filter(|((_, part), _)| {
-                        matches!(part, Part::Text { end, .. } if *end > bytes.start)
-                    })
-                    .peekable();
-                if parts.peek().is_none() {
-                    return Some(at);
+        let parts = self.steps.parts(id).collect::<Vec<_>>();
+        match (region, parts.as_slice()) {
+            (_, []) => Some(at),
+            // An object in one piece carries its members along and moves its regions only once.
+            (SlideRegion::Object, &[part]) => through(part),
+            (_, [_]) | (SlideRegion::Object, _) => Some(at),
+            (SlideRegion::Body, _) if parts.contains(&Part::Background) => {
+                through(Part::Background)
+            }
+            (SlideRegion::Body, _) => parts.into_iter().find_map(through),
+            (SlideRegion::Text(bytes), _) => {
+                let empty = Part::from(bytes.start..bytes.start);
+                if parts.contains(&empty) {
+                    return through(empty);
                 }
-                parts.find_map(|(_, pose)| pose.reach(bounds, at))
+                parts
+                    .into_iter()
+                    .filter(|part| {
+                        matches!(*part, Part::Text { start, end } if start < bytes.end && end > bytes.start)
+                    })
+                    .find_map(through)
             }
         }
     }

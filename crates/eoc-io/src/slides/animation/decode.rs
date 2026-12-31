@@ -3,7 +3,6 @@ use common::{check, end_at, flag, number, reversed};
 use tree::{Begin, Level, Position, Role, Schedule};
 
 type Targets = BTreeMap<u32, ObjectId>;
-type Builds<'a, 'i> = BTreeMap<(u32, u32), Node<'a, 'i>>;
 
 pub(super) struct Scan<'a, 'i> {
     pub effects: Vec<(Node<'a, 'i>, EffectNode)>,
@@ -96,87 +95,6 @@ fn guide(motion: Node<'_, '_>, p: &str) -> Result<MotionGuide> {
             .transpose()?,
         points: motion.attribute("ptsTypes").unwrap_or_default().to_owned(),
     })
-}
-
-fn build_target(target: Node<'_, '_>, class: Conformance) -> Result<Build> {
-    let p = class.presentation();
-    let mut children = target.children().filter(Node::is_element);
-    let Some(detail) = children.next() else {
-        return Ok(Build::Whole);
-    };
-    check(children.next().is_none())?;
-    if detail.has_tag_name((p, "bg")) {
-        return Ok(Build::Background);
-    }
-    if detail.has_tag_name((p, "txEl")) {
-        let range = required(detail, p, "pRg")?;
-        let first = number(attr(range, "st")?)?;
-        check(first == number::<u32>(attr(range, "end")?)?)?;
-        return Ok(Build::Paragraph(first));
-    }
-    if detail.has_tag_name((p, "graphicEl")) {
-        let chart = required(detail, class.drawing(), "chart")?;
-        return match attr(chart, "bldStep")? {
-            "series" => Ok(Build::Series(number(attr(chart, "seriesIdx")?)?)),
-            "category" => Ok(Build::Category(number(attr(chart, "categoryIdx")?)?)),
-            _ => Err(Error::Unrepresentable),
-        };
-    }
-    if detail.has_tag_name((p, "oleChartEl")) {
-        let index = number(attr(detail, "lvl")?)?;
-        return match attr(detail, "type")? {
-            "series" => Ok(Build::Series(index)),
-            "category" => Ok(Build::Category(index)),
-            _ => Err(Error::Unrepresentable),
-        };
-    }
-    Err(Error::Unrepresentable)
-}
-
-fn text_steps(
-    n: Node<'_, '_>,
-    p: &str,
-    bld: Option<Node<'_, '_>>,
-    event: &mut EffectNode,
-) -> Result<()> {
-    if let Some(iter) = child(n, p, "iterate")? {
-        check(event.build == Build::Whole && !flag(iter.attribute("backwards"))?)?;
-        event.build = match iter.attribute("type").unwrap_or("el") {
-            "el" => Build::Paragraphs,
-            "wd" => Build::Words,
-            "lt" => Build::Characters,
-            _ => return Err(Error::Unrepresentable),
-        };
-        event.interval_ms = if let Some(time) = child(iter, p, "tmAbs")? {
-            number(attr(time, "val")?)?
-        } else {
-            let scale = percentage(attr(required(iter, p, "tmPct")?, "val")?)?;
-            let raw = u64::from(scale) * u64::from(event.duration_ms);
-            check(raw.is_multiple_of(100_000))?;
-            u32::try_from(raw / 100_000).map_err(|_| Error::Limit)?
-        };
-    }
-    if let Some(bld) = bld {
-        match bld.attribute("build") {
-            None | Some("whole" | "allAtOnce") => {}
-            Some("p" | "byParagraph")
-                if matches!(event.build, Build::Whole | Build::Paragraphs) =>
-            {
-                event.build = if let Some(level) = bld.attribute("bldLvl") {
-                    Build::ListLevel(
-                        number::<u8>(level)?
-                            .checked_sub(1)
-                            .ok_or(Error::Unrepresentable)?,
-                    )
-                } else {
-                    Build::Paragraphs
-                };
-            }
-            Some("p" | "byParagraph") if matches!(event.build, Build::Paragraph(_)) => {}
-            _ => return Err(Error::Unrepresentable),
-        }
-    }
-    Ok(())
 }
 
 fn trigger(node: Node<'_, '_>, p: &str, shapes: &Targets) -> Result<Option<Start>> {
@@ -442,8 +360,9 @@ fn read(
     n: Node<'_, '_>,
     class: Conformance,
     shapes: &Targets,
-    builds: &Builds<'_, '_>,
+    entries: &builds::Entries<'_, '_>,
     begin: u64,
+    model: &Model,
 ) -> Result<EffectNode> {
     let p = class.presentation();
     let (effect, direction) = preset(n, p)?;
@@ -462,10 +381,9 @@ fn read(
         let b = required(action, p, "cBhvr")?;
         let ct = required(b, p, "cTn")?;
         let shape = required(required(b, p, "tgtEl")?, p, "spTgt")?;
-        let binding = (
-            number::<u32>(attr(shape, "spid")?)?,
-            build_target(shape, class)?,
-        );
+        let spid = number::<u32>(attr(shape, "spid")?)?;
+        let id = *shapes.get(&spid).ok_or(Error::Unrepresentable)?;
+        let binding = (spid, id, builds::read_target(model, id, shape, class)?);
         check(target.replace(binding).is_none_or(|old| old == binding))?;
         check(
             !ct.has_attribute("repeatCount")
@@ -491,8 +409,7 @@ fn read(
             ))?;
         }
     }
-    let (spid, build) = target.ok_or(Error::Unrepresentable)?;
-    let id = *shapes.get(&spid).ok_or(Error::Unrepresentable)?;
+    let (spid, id, build) = target.ok_or(Error::Unrepresentable)?;
     let mut event = EffectNode::new(id, effect);
     event.direction = direction;
     event.build = build;
@@ -538,12 +455,12 @@ fn read(
         };
     }
     ending(n, p, begin, &mut event)?;
-    let bld = n
+    let listed = n
         .attribute("grpId")
         .map(number::<u32>)
         .transpose()?
-        .and_then(|group| builds.get(&(spid, group)).copied());
-    text_steps(n, p, bld, &mut event)?;
+        .and_then(|group| entries.get(&(spid, group)).copied());
+    builds::read_steps(n, class, listed, &mut event)?;
     Ok(event)
 }
 
@@ -567,21 +484,12 @@ pub(super) fn scan<'a, 'i>(
     let p = class.presentation();
     let mut effects = Vec::new();
     let mut unsupported = Vec::new();
-    let mut builds = BTreeMap::new();
-    for b in node.descendants().filter(|b| b.has_tag_name((p, "bldP"))) {
-        if let (Some(key), Some(group)) = (b.attribute("spid"), b.attribute("grpId"))
-            && let (Ok(key), Ok(group)) = (key.parse(), group.parse())
-            && builds.insert((key, group), b).is_none()
-        {
-            continue;
-        }
-        unsupported.push(b);
-    }
+    let entries = builds::collect(node, p, &mut unsupported);
     let mut schedule = Schedule::default();
     for n in node.descendants().filter(|&n| candidate(n, p)) {
         let at = n.range().start;
         let result = position(n, p, shapes).and_then(|position| {
-            let mut value = read(n, class, shapes, &builds, position.offset()?)?;
+            let mut value = read(n, class, shapes, &entries, position.offset()?, model)?;
             let slot = schedule.lower(&position, &mut value)?;
             let value = common::validated(model, page, value)?;
             schedule.place(slot, n.attribute("id"), at, model, &value)?;

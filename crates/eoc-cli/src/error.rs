@@ -351,6 +351,7 @@ impl From<FileError> for Failure {
             Unsupported
             | Unrepresentable
             | UnsupportedTransition(_)
+            | UnsupportedAnimation(_)
             | Incomplete
             | InvalidTextCell { .. } => Code::Unsupported,
         };

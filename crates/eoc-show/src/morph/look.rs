@@ -150,6 +150,9 @@ impl Look {
                 })
                 .collect();
             (text, size) = Runs::new(fonts, &content, &ranges)?;
+            if text.divided {
+                return Err(Obstacle::Finished(Reason::Animation));
+            }
         }
         let scaled = [rect.width_emu, rect.height_emu] != own;
         if size != own {
@@ -190,6 +193,7 @@ impl Look {
         }
         if hidden.contains(&Target::Background) {
             look.fill = CLEAR;
+            look.stroke = None;
             look.shadow = None;
         }
         look.text = text.into();

@@ -367,6 +367,7 @@ impl Transaction<'_> {
             diagnostics::rebase_edits(&mut fonts, key, edits, old, length == 0);
             self.0.fonts = fonts;
         }
+        self.0.retarget_text(id, &object, Some(edits))?;
         let entry = self
             .0
             .objects

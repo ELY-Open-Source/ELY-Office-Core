@@ -7,6 +7,8 @@ pub struct Mark {
     pub shape: Shape,
     pub rgba: [u8; 4],
     pub hit: Option<ChartHit>,
+    /// The point that completes this mark, if it is not drawn from all points.
+    pub step: Option<usize>,
 }
 
 #[derive(Debug)]

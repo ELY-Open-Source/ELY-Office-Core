@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use eoc_model::{
@@ -12,6 +13,7 @@ use super::{
 };
 
 mod ink;
+mod part;
 mod position;
 pub use ink::SlideTextInk;
 pub use position::PositionedSlideLine;
@@ -318,7 +320,7 @@ impl super::GlyphCanvas {
         let bounds = crate::Rect::from_emu(0, 0, layout.width, layout.height)?;
         let scale = Scale::new(self.0.width(), self.0.height(), bounds);
         let rows = SlideTextLine::positioned(layout, content)?;
-        paint(&mut self.0, scale, fonts, content, &rows, base)
+        paint(&mut self.0, scale, fonts, content, &rows, base, None)
     }
 }
 
@@ -329,6 +331,7 @@ pub(in crate::graphic) fn paint(
     content: &ResolvedBox,
     rows: &[PositionedSlideLine],
     base: [u8; 4],
+    range: Option<std::ops::Range<usize>>,
 ) -> Result<()> {
     let center = scale.center();
     for row in rows {
@@ -337,6 +340,26 @@ pub(in crate::graphic) fn paint(
             .paragraphs
             .get(row.paragraph)
             .ok_or(RenderError::InvalidGeometry)?;
+        let text = content
+            .text()
+            .get(p.bytes.clone())
+            .ok_or(RenderError::InvalidGeometry)?;
+        if row
+            .line
+            .clusters
+            .iter()
+            .any(|c| !row.label && text.get(c.bytes.clone()).is_none())
+        {
+            return Err(RenderError::InvalidGeometry);
+        }
+        let mut row = Cow::Borrowed(row);
+        let shared = match &range {
+            Some(range) => part::select(row.to_mut(), p, text, range),
+            None => Vec::new(),
+        };
+        if row.line.clusters.is_empty() && shared.is_empty() {
+            continue;
+        }
         let line = &row.line;
         let left = scale.origin[0] + row.x as f64 * scale.x;
         let top = scale.origin[1] + row.y as f64 * scale.y;
@@ -359,27 +382,30 @@ pub(in crate::graphic) fn paint(
             {
                 brush.base = [r, g, b, 255];
             }
-        } else if !p.formats.is_empty() {
-            let text = content
-                .text()
-                .get(p.bytes.clone())
-                .ok_or(RenderError::InvalidGeometry)?;
-            if line
-                .clusters
-                .iter()
-                .any(|c| text.get(c.bytes.clone()).is_none())
-            {
-                return Err(RenderError::InvalidGeometry);
-            }
-            let (ux, uy) = rotation.apply(1., 0., 0., 0.);
-            let (vx, vy) = rotation.apply(0., 1., 0., 0.);
-            let (dx, dy) = rotation.apply(left, top, center.0, center.1);
-            let transform = tiny_skia::Transform::from_row(
-                ux as f32, uy as f32, vx as f32, vy as f32, dx as f32, dy as f32,
-            );
-            highlights(canvas, scale, line, text, &p.formats, transform)?;
         }
-        draw_line(canvas, fonts, line, &brush)?;
+        let (ux, uy) = rotation.apply(1., 0., 0., 0.);
+        let (vx, vy) = rotation.apply(0., 1., 0., 0.);
+        let (dx, dy) = rotation.apply(left, top, center.0, center.1);
+        let transform = tiny_skia::Transform::from_row(
+            ux as f32, uy as f32, vx as f32, vy as f32, dx as f32, dy as f32,
+        );
+        let draw = |canvas: &mut Pixmap, line: &LineBox| {
+            if !brush.formats.is_empty() {
+                highlights(canvas, scale, line, text, brush.formats, transform)?;
+            }
+            draw_line(canvas, fonts, line, &brush)
+        };
+        draw(canvas, line)?;
+        for shared in shared {
+            let mut whole =
+                Pixmap::new(canvas.width(), canvas.height()).ok_or(RenderError::ResourceLimit)?;
+            let fragment = LineBox {
+                clusters: vec![shared.cluster.clone()],
+                ..line.clone()
+            };
+            draw(&mut whole, &fragment)?;
+            shared.copy(&whole, canvas, scale, transform)?;
+        }
     }
     Ok(())
 }

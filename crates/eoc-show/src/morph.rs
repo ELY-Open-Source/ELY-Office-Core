@@ -160,8 +160,24 @@ struct Collector<'a> {
     leaves: Vec<Leaf>,
 }
 
+/// What the effects of one object leave to be drawn.
+enum State {
+    Hidden,
+    /// The poses move the whole object. The hidden parts are missing from it.
+    Placed {
+        poses: Vec<Pose>,
+        hidden: Vec<Target>,
+    },
+    /// Single parts are moved, scaled, clipped or half transparent.
+    Apart,
+}
+
 fn still(pose: &Pose) -> bool {
     pose.scale == 1. && pose.clip == [0., 0., 1., 1.]
+}
+
+fn plain(pose: &Pose) -> bool {
+    still(pose) && pose.opacity == 1. && pose.offset_emu == [0., 0.]
 }
 
 fn gone(pose: &Pose) -> bool {
@@ -173,8 +189,52 @@ fn gone(pose: &Pose) -> bool {
 }
 
 impl Collector<'_> {
-    fn pose(&self, id: ObjectId) -> Option<&Pose> {
-        self.frame.layers.get(&(id, Target::Object))
+    fn state(&self, id: ObjectId) -> Result<State> {
+        let parts = self.frame.steps.parts(id).collect::<Vec<_>>();
+        let mut hidden = Vec::new();
+        let mut shown = Vec::new();
+        for &part in &parts {
+            let around = self
+                .frame
+                .steps
+                .around(&self.frame.layers, (id, part))
+                .ok_or(Error::IncompatibleFrames)?;
+            if around.iter().any(|(_, pose, _)| gone(pose)) {
+                hidden.push(part);
+            } else {
+                shown.push(around);
+            }
+        }
+        if parts.len() < 2 {
+            return Ok(match shown.pop() {
+                None if !parts.is_empty() => State::Hidden,
+                around => State::Placed {
+                    poses: around
+                        .into_iter()
+                        .flatten()
+                        .map(|(_, pose, _)| pose)
+                        .collect(),
+                    hidden,
+                },
+            });
+        }
+        let Some(first) = shown.first() else {
+            return Ok(State::Hidden);
+        };
+        let outer = |unit: Target| unit == Target::Object;
+        if shown
+            .iter()
+            .flatten()
+            .any(|(unit, pose, _)| !outer(*unit) && !plain(pose))
+        {
+            return Ok(State::Apart);
+        }
+        let poses = first
+            .iter()
+            .filter(|(unit, ..)| outer(*unit))
+            .map(|(_, pose, _)| *pose)
+            .collect();
+        Ok(State::Placed { poses, hidden })
     }
 
     fn report(&mut self, object: ObjectId, reason: Reason) {
@@ -216,16 +276,20 @@ impl Collector<'_> {
     }
 
     fn structured(&mut self, id: ObjectId, frame: SlideRect) -> Result<()> {
-        let pose = self.pose(id).copied();
-        let partial =
-            self.frame.layers.iter().any(|((target, part), pose)| {
-                *target == id && *part != Target::Object && gone(pose)
-            });
-        if partial {
-            self.report(id, Reason::Animation);
-            return Ok(());
-        }
-        if pose.is_some_and(|p| p.clip != [0., 0., 1., 1.]) {
+        let poses = match self.state(id)? {
+            State::Hidden => return Ok(()),
+            State::Placed { poses, hidden } if hidden.is_empty() => poses,
+            _ => {
+                self.report(id, Reason::Animation);
+                let node = self.node(id, Vec::new(), true)?;
+                self.leaves.push(Leaf {
+                    node,
+                    ink: Some(Ink::Original(id, self.side)),
+                });
+                return Ok(());
+            }
+        };
+        if poses.iter().any(|p| p.clip != [0., 0., 1., 1.]) {
             self.report(id, Reason::Animation);
         }
         let body = if matches!(self.snapshot.model().object(id)?, Object::Chart(_)) {
@@ -247,8 +311,8 @@ impl Collector<'_> {
             Body::Table(id)
         };
         let mut look = Look::plain(frame, body);
-        if let Some(pose) = pose {
-            look.pose(&pose);
+        for pose in &poses {
+            look.pose(pose);
         }
         let node = self.node(id, Vec::new(), true)?;
         self.leaves.push(Leaf {
@@ -258,26 +322,14 @@ impl Collector<'_> {
         Ok(())
     }
 
-    fn look(&mut self, id: ObjectId) -> std::result::Result<Look, Obstacle> {
-        let hidden = self
-            .frame
-            .layers
-            .iter()
-            .filter(|((target, _), pose)| *target == id && gone(pose))
-            .map(|((_, part), _)| part.clone())
-            .collect::<Vec<_>>();
-        Look::new(self.snapshot.model(), self.fonts, id, &hidden)
-    }
-
     fn members(
         &mut self,
         layers: &[eoc_model::SlideObjectLayer],
-        root: Option<Pose>,
     ) -> std::result::Result<(), Obstacle> {
         let model = self.snapshot.model();
         let mut owners: Vec<(usize, usize, Vec<Pose>)> = Vec::new();
         let mut skip = None;
-        for (index, layer) in layers.iter().enumerate() {
+        for layer in layers {
             if skip.is_some_and(|depth| depth < layer.depth) {
                 continue;
             }
@@ -286,21 +338,21 @@ impl Collector<'_> {
                 owners.pop();
             }
             let mut poses = owners.last().map(|o| o.2.clone()).unwrap_or_default();
-            let own = if index == 0 {
-                root
-            } else {
-                self.pose(layer.id).copied()
-            };
-            if !model.slide_object_visible(layer.id)? || own.as_ref().is_some_and(gone) {
+            if !model.slide_object_visible(layer.id)? {
                 skip = Some(layer.depth);
                 continue;
             }
-            if let Some(pose) = own {
-                if !still(&pose) {
-                    return Err(Obstacle::Finished(Reason::Animation));
+            let hidden = match self.state(layer.id)? {
+                State::Hidden => {
+                    skip = Some(layer.depth);
+                    continue;
                 }
-                poses.push(pose);
-            }
+                State::Placed { poses: own, hidden } if own.iter().all(still) => {
+                    poses.extend(own);
+                    hidden
+                }
+                _ => return Err(Obstacle::Finished(Reason::Animation)),
+            };
             let ancestors = owners.iter().map(|o| o.1).collect();
             let Object::Drawing(drawing) = model.object(layer.id)? else {
                 return Err(Error::UnsupportedObject(layer.id).into());
@@ -317,7 +369,7 @@ impl Collector<'_> {
                 owners.push((layer.depth, self.leaves.len(), poses));
                 None
             } else {
-                let mut look = self.look(layer.id)?;
+                let mut look = Look::new(model, self.fonts, layer.id, &hidden)?;
                 for pose in &poses {
                     look.pose(pose);
                 }
@@ -337,8 +389,7 @@ impl Collector<'_> {
                 return Err(Error::Cancelled);
             }
             let id = span[0].id;
-            let pose = self.pose(id).copied();
-            if !model.slide_object_visible(id)? || pose.as_ref().is_some_and(gone) {
+            if !model.slide_object_visible(id)? {
                 continue;
             }
             if !matches!(model.object(id)?, Object::Drawing(_)) {
@@ -350,7 +401,7 @@ impl Collector<'_> {
                 continue;
             }
             let start = self.leaves.len();
-            match self.members(span, pose) {
+            match self.members(span) {
                 Ok(()) => {}
                 Err(Obstacle::Error(error)) => return Err(error),
                 Err(Obstacle::Finished(reason)) => {

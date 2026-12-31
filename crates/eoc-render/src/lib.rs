@@ -21,7 +21,7 @@ use std::num::NonZeroU64;
 
 pub use caret::{CaretLine, Flow};
 pub use cpu::{CpuTile, Layer};
-pub use display::{Command, DisplayList, Draw, FrameKey, Overlay, Target};
+pub use display::{Command, DisplayList, Draw, FrameKey, Overlay, Part, Target};
 pub use geometry::{
     DEFAULT_TILE_TWIPS, DevicePoint, DeviceRect, EMU_PER_LOGICAL_PX, EMU_PER_PT, EMU_PER_TWIP,
     MAX_EMU, Point, Rect, Rotation, TWIPS_PER_INCH, TWIPS_PER_LOGICAL_PX,

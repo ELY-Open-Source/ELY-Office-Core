@@ -2,12 +2,13 @@ use super::*;
 use common::{check, interactive, push, reversed, vector};
 use tree::blocks;
 
-pub(super) struct Writer {
+pub(super) struct Writer<'m> {
+    model: &'m Model,
     class: Conformance,
     shapes: BTreeMap<ObjectId, u32>,
     next_id: u32,
     next_group: u32,
-    pub(super) builds: String,
+    pub(super) builds: builds::Builds,
 }
 
 fn direction(value: Direction) -> u8 {
@@ -90,33 +91,9 @@ fn guide(class: Conformance, value: &MotionGuide) -> Result<(String, String)> {
     Ok((attrs, center))
 }
 
-fn iterate(value: Build, ms: u32) -> String {
-    let name = match value {
-        Build::Paragraphs => "el",
-        Build::Words => "wd",
-        Build::Characters => "lt",
-        _ => return String::new(),
-    };
-    format!(r#"<p:iterate type="{name}"><p:tmAbs val="{ms}"/></p:iterate>"#)
-}
-
-fn target(id: u32, build: Build) -> String {
-    let inside = match build {
-        Build::Background => "<p:bg/>".to_owned(),
-        Build::Paragraph(row) => format!(r#"<p:txEl><p:pRg st="{row}" end="{row}"/></p:txEl>"#),
-        Build::Series(series) => format!(
-            r#"<p:graphicEl><a:chart bldStep="series" seriesIdx="{series}"/></p:graphicEl>"#
-        ),
-        Build::Category(category) => format!(
-            r#"<p:graphicEl><a:chart bldStep="category" categoryIdx="{category}"/></p:graphicEl>"#
-        ),
-        _ => String::new(),
-    };
-    format!(r#"<p:tgtEl><p:spTgt spid="{id}">{inside}</p:spTgt></p:tgtEl>"#)
-}
-
-impl Writer {
+impl<'m> Writer<'m> {
     pub(super) fn new(
+        model: &'m Model,
         node: Node<'_, '_>,
         class: Conformance,
         shapes: BTreeMap<u32, ObjectId>,
@@ -142,11 +119,12 @@ impl Writer {
             }
         }
         Ok(Self {
+            model,
             class,
             shapes: shapes.into_iter().map(|(key, id)| (id, key)).collect(),
             next_id,
             next_group,
-            builds: String::new(),
+            builds: builds::Builds::default(),
         })
     }
 
@@ -295,13 +273,14 @@ impl Writer {
 
     fn event(&mut self, value: &EffectNode, delay: u64) -> Result<String> {
         let id = self.id()?;
-        let group = self.next_group;
-        self.next_group = group.checked_add(1).ok_or(Error::Limit)?;
         let spid = *self
             .shapes
             .get(&value.target)
             .ok_or(Error::Unrepresentable)?;
         let (class, code, sub) = preset(value);
+        let group =
+            self.builds
+                .group(self.model, value, spid, (class, code), &mut self.next_group)?;
         let subtype = if sub == 0 {
             String::new()
         } else {
@@ -333,8 +312,8 @@ impl Writer {
         let reverse = u8::from(value.auto_reverse);
         let accel = measure(self.class, ratio(value.accelerate, 100_000)?);
         let decel = measure(self.class, ratio(value.decelerate, 100_000)?);
-        let each = iterate(value.build, value.interval_ms);
-        let target = target(spid, value.build);
+        let each = builds::iterate(value);
+        let target = builds::target(self.model, value.target, spid, value.build)?;
         let duration = value.duration_ms;
         let actions = self.actions(value, &target)?;
         let post = match value.exit {
@@ -344,25 +323,6 @@ impl Writer {
             ))?,
             End::HideOnClick => self.hide(&target, "nextClick", "")?,
         };
-        let paragraph = match value.build {
-            Build::ListLevel(level) => {
-                Some(format!(r#"build="p" bldLvl="{}""#, u32::from(level) + 1))
-            }
-            Build::Paragraphs => Some(r#"build="p""#.into()),
-            Build::Characters | Build::Words | Build::Paragraph(_) => {
-                Some(r#"build="allAtOnce""#.into())
-            }
-            _ => None,
-        };
-        if let Some(attrs) = paragraph {
-            push(
-                &mut self.builds,
-                &format!(
-                    r#"<p:bldP xmlns:p="{}" spid="{spid}" grpId="{group}" {attrs}/>"#,
-                    self.class.presentation()
-                ),
-            )?;
-        }
         Ok(format!(
             r#"<p:par><p:cTn id="{id}" presetClass="{class}" presetID="{code}"{subtype} grpId="{group}" nodeType="{mode}" fill="{fill}" dur="{duration}" repeatCount="{repeat}"{limit} autoRev="{reverse}" accel="{accel}" decel="{decel}"><p:stCondLst><p:cond delay="{delay}"/></p:stCondLst>{ending}{each}<p:childTnLst>{actions}</p:childTnLst>{post}</p:cTn></p:par>"#
         ))
@@ -370,15 +330,10 @@ impl Writer {
 
     /// Writes one click step. Main steps that take no click begin with the main sequence.
     /// One main step, or a whole interactive sequence with all its steps.
-    pub(super) fn group(
-        &mut self,
-        model: &Model,
-        group: &[EffectNode],
-        main: Option<u32>,
-    ) -> Result<String> {
+    pub(super) fn group(&mut self, group: &[EffectNode], main: Option<u32>) -> Result<String> {
         let mut body = String::new();
         for step in common::steps(group) {
-            let step = self.step(model, step, main)?;
+            let step = self.step(step, main)?;
             push(&mut body, &step)?;
         }
         let start = &group[0].start;
@@ -387,10 +342,12 @@ impl Writer {
         }
         let p = self.class.presentation();
         let target = match start {
-            Start::Object(id) => target(
+            Start::Object(id) => builds::target(
+                self.model,
+                *id,
                 *self.shapes.get(id).ok_or(Error::Unrepresentable)?,
                 Build::Whole,
-            ),
+            )?,
             Start::Bookmark { media, name } => {
                 let id = self.shapes.get(media).ok_or(Error::Unrepresentable)?;
                 let value = escape(name)?;
@@ -416,10 +373,10 @@ impl Writer {
         ))
     }
 
-    fn step(&mut self, model: &Model, group: &[EffectNode], main: Option<u32>) -> Result<String> {
+    fn step(&mut self, group: &[EffectNode], main: Option<u32>) -> Result<String> {
         let root = self.id()?;
         let mut body = String::new();
-        for (begin, effects) in blocks(model, group)? {
+        for (begin, effects) in blocks(self.model, group)? {
             let id = self.id()?;
             let begin = begin.map_or_else(|| "indefinite".to_owned(), |ms| ms.to_string());
             push(

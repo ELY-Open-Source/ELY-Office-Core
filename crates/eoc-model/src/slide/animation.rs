@@ -3,17 +3,19 @@ use std::ops::Range;
 
 use super::{BoxDesign, SlideId};
 use crate::{
-    ChangeSet, EditTarget, Model, ModelError, Object, ObjectId, Shape, SlideSize, Transaction,
-    VectorPath,
+    ChangeSet, EditTarget, Model, ModelError, ObjectId, SlideSize, Transaction, VectorPath,
 };
 
 mod branch;
 mod path;
 mod schedule;
+mod targets;
+mod units;
 
 pub use branch::{AnimationBranch, AnimationNext, AnimationRestart};
 pub use path::{MotionGuide, MotionOrigin};
 pub use schedule::{AnimationClock, AnimationCue};
+pub use targets::{AnimationFailure, AnimationFault};
 
 type Result<T> = std::result::Result<T, ModelError>;
 
@@ -130,9 +132,32 @@ pub enum AnimationBuild {
     Words,
     Characters,
     Paragraph(u32),
+    /// The last paragraph is included and follows the first.
+    ParagraphRange {
+        first: u32,
+        last: u32,
+    },
+    /// UTF-8 bytes of the object's own text, on grapheme boundaries.
+    TextRange {
+        start: u32,
+        end: u32,
+    },
     ListLevel(u8),
+    /// The axes, grid lines, titles and legend behind the data.
+    ChartFrame,
     Series(u32),
     Category(u32),
+    /// An edit removed the content. It cannot be published until the effect is changed or removed.
+    Missing,
+}
+
+/// How a paragraph, list level or text range is divided when its text appears in steps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AnimationSplit {
+    #[default]
+    None,
+    Words,
+    Characters,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -154,7 +179,10 @@ pub struct SlideAnimation {
     pub auto_reverse: bool,
     pub exit: AnimationEnd,
     pub build: AnimationBuild,
+    pub split: AnimationSplit,
     pub interval_ms: u32,
+    /// Steps start from the last unit.
+    pub backwards: bool,
     pub accelerate: f64,
     pub decelerate: f64,
     pub motion: MotionGuide,
@@ -176,7 +204,9 @@ impl SlideAnimation {
             auto_reverse: false,
             exit: AnimationEnd::Hold,
             build: AnimationBuild::Whole,
+            split: AnimationSplit::None,
             interval_ms: 0,
+            backwards: false,
             accelerate: 0.,
             decelerate: 0.,
             motion: MotionGuide::default(),
@@ -197,16 +227,7 @@ impl SlideAnimation {
     }
 
     pub fn validate(&self, model: &Model, slide: SlideId) -> Result<()> {
-        let check = |id| {
-            if model.slide_of(id)? != Some(slide) {
-                return Err(ModelError::InvalidAnimation);
-            }
-            match model.object(id)? {
-                Object::Drawing(_) => Ok(()),
-                Object::Chart(_) | Object::Table(_) if model.slide_frame(id)?.is_some() => Ok(()),
-                _ => Err(ModelError::InvalidAnimation),
-            }
-        };
+        let check = |id| Self::on_page(model, id, slide);
         check(self.target)?;
         match &self.start {
             AnimationStart::Object(id) => check(*id)?,
@@ -260,40 +281,18 @@ impl SlideAnimation {
             return Err(ModelError::InvalidAnimation);
         }
         use AnimationBuild::*;
-        if self.interval_ms != 0 && !matches!(self.build, Paragraphs | Words | Characters) {
+        if (self.interval_ms != 0 || self.backwards) && !self.stepped()
+            || self.split != AnimationSplit::None
+                && !matches!(
+                    self.build,
+                    Paragraph(_) | ParagraphRange { .. } | TextRange { .. } | ListLevel(_)
+                )
+        {
             return Err(ModelError::InvalidAnimation);
         }
-        let valid = match self.build {
-            Whole | Background => true,
-            Series(index) => {
-                matches!(model.object(self.target)?,Object::Chart(c) if (index as usize)<c.series.len())
-            }
-            Category(index) => matches!(model.object(self.target)?,Object::Chart(c)
-                if c.series.iter().any(|s| index<s.values.row_count.max(s.values.column_count))),
-            Paragraph(index) => {
-                if let Object::Drawing(d) = model.object(self.target)?
-                    && let Shape::TextBox(value) = &d.shape
-                {
-                    paragraph_starts(model.box_design(self.target)?, value.split('\n'))
-                        .nth(index as usize)
-                        .is_some()
-                } else {
-                    false
-                }
-            }
-            ListLevel(level) => {
-                level < 9
-                    && model
-                        .effective_box(self.target)?
-                        .paragraphs
-                        .iter()
-                        .any(|p| p.level == level)
-            }
-            Paragraphs | Words | Characters => {
-                matches!(model.object(self.target)?,Object::Drawing(d) if matches!(d.shape,Shape::TextBox(_)))
-            }
-        };
-        valid.then_some(()).ok_or(ModelError::InvalidAnimation)
+        self.part_exists(model)?
+            .then_some(())
+            .ok_or(ModelError::InvalidAnimation)
     }
 }
 

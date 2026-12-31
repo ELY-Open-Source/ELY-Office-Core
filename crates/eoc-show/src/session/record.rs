@@ -5,8 +5,8 @@ use super::*;
 use crate::media::{Player, Point, State};
 use crate::timeline::{Mark, Step};
 use eoc_model::{
-    AnimationBranch, AnimationBuild, AnimationClock, AnimationEffect, AnimationStart, Object,
-    Shape, ShowKind, ShowPages, SlideAnimation, TransitionEffect,
+    AnimationBranch, AnimationBuild, AnimationClock, AnimationEffect, AnimationSplit,
+    AnimationStart, Object, Shape, ShowKind, ShowPages, SlideAnimation, TransitionEffect,
 };
 
 const MAGIC: &[u8; 8] = b"EOCSHOW1";
@@ -128,6 +128,34 @@ impl Digest {
         self.bytes(text.as_bytes());
     }
 
+    fn steps(&mut self, build: AnimationBuild, split: AnimationSplit, backwards: bool) {
+        use AnimationBuild::*;
+        let (kind, first, last) = match build {
+            Whole => (1, 0, 0),
+            Background => (2, 0, 0),
+            Paragraphs => (3, 0, 0),
+            Words => (4, 0, 0),
+            Characters => (5, 0, 0),
+            Paragraph(at) => (6, at, at),
+            ParagraphRange { first, last } => (7, first, last),
+            TextRange { start, end } => (8, start, end),
+            ListLevel(level) => (9, level.into(), 0),
+            ChartFrame => (10, 0, 0),
+            Series(at) => (11, at, 0),
+            Category(at) => (12, at, 0),
+            Missing => (13, 0, 0),
+        };
+        for value in [kind, first, last] {
+            self.number(value.into());
+        }
+        self.number(match split {
+            AnimationSplit::None => 0,
+            AnimationSplit::Words => 1,
+            AnimationSplit::Characters => 2,
+        });
+        self.number(backwards.into());
+    }
+
     fn object(&mut self, object: &Object) {
         match object {
             Object::Paragraph(text) => {
@@ -180,19 +208,7 @@ impl Digest {
         self.number(item.interval_ms.into());
         self.number(item.accelerate.to_bits());
         self.number(item.decelerate.to_bits());
-        let (kind, index) = match item.build {
-            AnimationBuild::Whole => (0, 0),
-            AnimationBuild::Background => (1, 0),
-            AnimationBuild::Paragraphs => (2, 0),
-            AnimationBuild::Words => (3, 0),
-            AnimationBuild::Characters => (4, 0),
-            AnimationBuild::Paragraph(index) => (5, index),
-            AnimationBuild::ListLevel(level) => (6, level.into()),
-            AnimationBuild::Series(index) => (7, index),
-            AnimationBuild::Category(index) => (8, index),
-        };
-        self.number(kind);
-        self.number(index.into());
+        self.steps(item.build, item.split, item.backwards);
     }
 }
 

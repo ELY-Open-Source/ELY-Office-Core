@@ -2,15 +2,16 @@ use std::collections::BTreeMap;
 use std::num::{NonZeroU32, NonZeroU64};
 
 use eoc_model::{
-    AnimationEffect, BoxDesign, CellRange, CellValue, Chart, ChartKind, Crop, Document, Drawing,
-    DrawingStyle, EMU_PER_LOGICAL_PX as PX, Fill, Model, MorphMode, Object, ObjectId, PageDesign,
-    Picture, Segment, Series, Shadow, Shape, SlideAnimation, SlideId, SlideLayer,
-    SlideObjectSettings, SlidePaint, SlideRect, SlideSize, SlideTransition, Snapshot, Stroke,
-    Table, TransitionEffect, VectorPath,
+    AnimationBuild, AnimationEffect, AnimationStart, BoxDesign, CellRange, CellValue, Chart,
+    ChartKind, Crop, Document, Drawing, DrawingStyle, EMU_PER_LOGICAL_PX as PX, Fill, Model,
+    MorphMode, Object, ObjectId, PageDesign, Picture, Segment, Series, Shadow, Shape,
+    SlideAnimation, SlideId, SlideLayer, SlideObjectSettings, SlidePaint, SlideRect, SlideSize,
+    SlideTransition, Snapshot, Stroke, Table, TransitionEffect, VectorPath,
 };
 use eoc_render::{DeviceRect, DisplayList, Draw, ImagePage, Layout, Viewport, picture_data};
 use eoc_show::morph::{Error, Issue, Morph, Reason};
-use eoc_show::timeline::Timeline;
+use eoc_show::preview::{Layer, compose};
+use eoc_show::timeline::{Frame, Timeline};
 use eoc_show::transition::{PreviewError, preview};
 use eoc_text::Fonts;
 
@@ -897,4 +898,178 @@ fn stale_frames_bad_progress_and_cancellation_return_no_pixels() {
         preview(&transition, &tile, &tile, 0),
         Err(PreviewError::NeedsObjects)
     );
+}
+
+/// One object through the ordinary slide show, painted part by part.
+fn shown(snapshot: &Snapshot, fonts: &mut Fonts, frame: &Frame, id: ObjectId) -> Vec<u8> {
+    let model = snapshot.model();
+    let bounds = resting(model, id);
+    let size = |n: u32| NonZeroU64::new(u64::from(n) * PX as u64).unwrap();
+    let layout = Layout {
+        content_width_emu: size(W),
+        content_height_emu: size(H),
+    };
+    let area = DeviceRect {
+        x: 0,
+        y: 0,
+        width: W,
+        height: H,
+    };
+    let tiles: Vec<_> = frame
+        .steps
+        .parts(id)
+        .map(|part| {
+            let draw = Draw::Part {
+                id,
+                part,
+                angle: 0,
+                rgba: [0, 0, 0, 255],
+            };
+            let list =
+                DisplayList::with_fonts(snapshot, 0, layout, view(), &[draw], fonts).unwrap();
+            (part, list.paint(area, usize::MAX).unwrap())
+        })
+        .collect();
+    let layers: Vec<_> = tiles
+        .iter()
+        .map(|(part, tile)| Layer::Animated {
+            tile,
+            target: (id, *part),
+            bounds,
+        })
+        .collect();
+    compose(frame, &layers).unwrap()
+}
+
+fn auto(id: ObjectId, effect: AnimationEffect, build: AnimationBuild) -> SlideAnimation {
+    SlideAnimation {
+        start: AnimationStart::WithPrevious,
+        duration_ms: 100,
+        build,
+        ..SlideAnimation::new(id, effect)
+    }
+}
+
+#[test]
+fn a_morph_starts_from_the_parts_that_the_effects_left_visible() {
+    use AnimationBuild::*;
+    use AnimationEffect::*;
+    let text = |build| move |id| vec![auto(id, Disappear, build)];
+    type Effects = Box<dyn Fn(ObjectId) -> Vec<SlideAnimation>>;
+    // The flag tells whether the finished object is needed instead of interpolation.
+    let cases: [(Effects, bool, bool); 7] = [
+        (Box::new(text(Paragraph(0))), false, true),
+        (Box::new(text(TextRange { start: 3, end: 5 })), false, true),
+        (Box::new(text(Background)), false, true),
+        (Box::new(text(Whole)), false, false),
+        // The smaller entrance shows its paragraph although the whole object has left.
+        (
+            Box::new(|id| {
+                vec![
+                    auto(id, Disappear, Whole),
+                    SlideAnimation {
+                        delay_ms: 200,
+                        ..auto(id, Appear, Paragraph(1))
+                    },
+                ]
+            }),
+            false,
+            true,
+        ),
+        (
+            Box::new(|id| vec![auto(id, GrowShrink, Paragraph(1))]),
+            true,
+            true,
+        ),
+        (
+            Box::new(|id| vec![auto(id, Path("M 0 0 L .1 .2 E".into()), Paragraph(0))]),
+            true,
+            true,
+        ),
+    ];
+    for (index, (effects, finished, visible)) in cases.iter().enumerate() {
+        let (mut model, pages) = deck();
+        let a = textbox(&mut model, pages[0], [0, 0, 120, 50], "HH MM\nMM", 12);
+        paint(&mut model, a, [200, 220, 240, 255]);
+        let b = textbox(&mut model, pages[1], [0, 0, 120, 50], "HH MM\nMM", 12);
+        paint(&mut model, b, [200, 220, 240, 255]);
+        model.set_slide_animations(pages[0], effects(a)).unwrap();
+        let snapshot = snap(model);
+        let mut fonts = fonts();
+        let from = Timeline::new(&snapshot, pages[0])
+            .unwrap()
+            .sample(1000)
+            .unwrap();
+        let to = Timeline::new(&snapshot, pages[1])
+            .unwrap()
+            .sample(0)
+            .unwrap();
+        let morph = Morph::new(&snapshot, &mut fonts, &from, &to, MorphMode::Word).unwrap();
+        let partly = morph.issues().contains(&Issue {
+            object: a,
+            other: None,
+            reason: Reason::Animation,
+        });
+        assert_eq!(partly, *finished, "case {index}");
+        assert_eq!(!morph.pairs().is_empty(), *visible, "case {index}");
+        let start = shown(&snapshot, &mut fonts, &from, a);
+        assert_eq!(ink(&start) > 0, *visible, "case {index}");
+        near(&sample(&morph, &mut fonts, 0.), &start, 3);
+        let end = page(&snapshot, &mut fonts, pages[1]);
+        near(&sample(&morph, &mut fonts, 1.), &end, 3);
+    }
+}
+
+#[test]
+fn a_partly_built_chart_keeps_its_visible_steps_in_a_morph() {
+    let (mut model, pages) = deck();
+    let mut data = Table::new(3, 2).unwrap();
+    for row in 0..3 {
+        for column in 0..2 {
+            let value = CellValue::Number(f64::from(row + column + 1));
+            data.set_value(row, column, value).unwrap();
+        }
+    }
+    let source = model.insert(Object::Table(data)).unwrap();
+    let series = [0, 1].map(|first_column| {
+        let values = CellRange {
+            table: source,
+            first_row: 0,
+            first_column,
+            row_count: 3,
+            column_count: 1,
+        };
+        Series::new(String::new(), ChartKind::Column, values)
+    });
+    let chart = Object::Chart(Chart::new(String::new(), series.into()));
+    let plot = model
+        .insert_slide_structure(pages[0], rect([0, 0, 60, 60]), chart)
+        .unwrap();
+    let hide = auto(plot, AnimationEffect::Disappear, AnimationBuild::Series(1));
+    model.set_slide_animations(pages[0], vec![hide]).unwrap();
+    let snapshot = snap(model);
+    let mut fonts = fonts();
+    let from = Timeline::new(&snapshot, pages[0])
+        .unwrap()
+        .sample(1000)
+        .unwrap();
+    let to = Timeline::new(&snapshot, pages[1])
+        .unwrap()
+        .sample(0)
+        .unwrap();
+    let morph = Morph::new(&snapshot, &mut fonts, &from, &to, MorphMode::Object).unwrap();
+    assert!(morph.issues().contains(&Issue {
+        object: plot,
+        other: None,
+        reason: Reason::Animation,
+    }));
+    let start = shown(&snapshot, &mut fonts, &from, plot);
+    assert!(ink(&start) > 0);
+    near(&sample(&morph, &mut fonts, 0.), &start, 2);
+    assert_eq!(ink(&sample(&morph, &mut fonts, 1.)), 0);
+}
+
+fn resting(model: &Model, id: ObjectId) -> SlideRect {
+    let geometry = model.slide_geometry(id).unwrap();
+    geometry.visible_bounds.unwrap_or(geometry.bounds)
 }

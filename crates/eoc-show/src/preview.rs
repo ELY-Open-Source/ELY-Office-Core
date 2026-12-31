@@ -5,7 +5,7 @@ use eoc_model::{ObjectId, SlideId, SlideRect, Version};
 use eoc_render::{CpuTile, DevicePoint, DeviceRect, Point, Rect, Viewport, simd::Kernels};
 
 use crate::media::video::VideoFrame;
-use crate::timeline::{Frame, Part, Pose};
+use crate::timeline::{Frame, Part, Pose, Steps};
 use crate::transition::over;
 
 mod job;
@@ -46,12 +46,23 @@ pub enum Error {
 }
 
 type Result<T> = std::result::Result<T, Error>;
-type Poses = BTreeMap<(ObjectId, Part), Pose>;
+pub(crate) type Poses = BTreeMap<(ObjectId, Part), Pose>;
+
+/// The sampled effects of one slide.
+#[derive(Clone, Copy)]
+pub(crate) struct Scene<'a> {
+    pub poses: &'a Poses,
+    pub steps: &'a Steps,
+}
+
+struct Layered {
+    pose: Pose,
+    bounds: SlideRect,
+}
 
 struct Transform {
-    bounds: SlideRect,
-    outer: Pose,
-    inner: Option<Pose>,
+    /// From the whole object inwards. A part without effects has none.
+    poses: Vec<Layered>,
 }
 
 fn valid(pose: Pose) -> bool {
@@ -65,52 +76,75 @@ fn valid(pose: Pose) -> bool {
 }
 
 impl Transform {
-    fn new(poses: &Poses, target: &(ObjectId, Part), bounds: SlideRect) -> Result<Self> {
-        let pose = *poses.get(target).ok_or(Error::MissingPose)?;
-        let whole = match &target.1 {
-            Part::Object => None,
-            _ => poses.get(&(target.0, Part::Object)).copied(),
-        };
-        if !valid(pose) || whole.is_some_and(|value| !valid(value)) {
-            return Err(Error::InvalidGeometry);
-        }
-        Ok(Self {
-            bounds,
-            outer: whole.unwrap_or(pose),
-            inner: whole.map(|_| pose),
-        })
+    fn new(scene: Scene<'_>, target: (ObjectId, Part), bounds: SlideRect) -> Result<Self> {
+        let poses = scene
+            .steps
+            .around(scene.poses, target)
+            .ok_or(Error::MissingPose)?
+            .into_iter()
+            .map(|(_, pose, own)| {
+                valid(pose)
+                    .then_some(Layered {
+                        pose,
+                        bounds: own.unwrap_or(bounds),
+                    })
+                    .ok_or(Error::InvalidGeometry)
+            })
+            .collect::<Result<_>>()?;
+        Ok(Self { poses })
     }
 
     fn opacity(&self) -> f64 {
-        self.outer.opacity * self.inner.map_or(1., |p| p.opacity)
+        self.poses.iter().map(|layer| layer.pose.opacity).product()
     }
 
-    fn extent(&self, viewport: Viewport) -> Result<Option<DeviceRect>> {
-        let b = self.bounds;
-        let rect = Rect::from_emu(b.left_emu, b.top_emu, b.width_emu, b.height_emu)
-            .map_err(|_| Error::InvalidGeometry)?;
-        let hidden = |pose: Pose| {
-            !pose.visible
+    /// Where content of the given resting area can appear.
+    /// Only a partial clip ends at the bounds, as text and members may overhang them.
+    fn extent(&self, mut area: Rect, viewport: Viewport) -> Result<Option<DeviceRect>> {
+        for Layered { pose, bounds: b } in self.poses.iter().rev() {
+            let rect = Rect::from_emu(b.left_emu, b.top_emu, b.width_emu, b.height_emu)
+                .map_err(|_| Error::InvalidGeometry)?;
+            let [left, top, right, bottom] = pose.clip;
+            if !pose.visible
                 || pose.scale == 0.
                 || pose.opacity == 0.
-                || pose.clip[0] == pose.clip[2]
-                || pose.clip[1] == pose.clip[3]
-        };
-        if hidden(self.outer) || self.inner.is_some_and(hidden) {
-            return Ok(None);
+                || left == right
+                || top == bottom
+            {
+                return Ok(None);
+            }
+            let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
+            if pose.clip != [0., 0., 1., 1.] {
+                area = Rect {
+                    left: area.left.max(rect.left + left * width),
+                    top: area.top.max(rect.top + top * height),
+                    right: area.right.min(rect.left + right * width),
+                    bottom: area.bottom.min(rect.top + bottom * height),
+                };
+                if area.left >= area.right || area.top >= area.bottom {
+                    return Ok(None);
+                }
+            }
+            let [dx, dy] = pose.offset_emu;
+            let place = |v: f64, center: f64, by: f64| (v - center) * pose.scale + center + by;
+            let x = |v| place(v, rect.left.midpoint(rect.right), dx);
+            let y = |v| place(v, rect.top.midpoint(rect.bottom), dy);
+            area = Rect {
+                left: x(area.left),
+                top: y(area.top),
+                right: x(area.right),
+                bottom: y(area.bottom),
+            };
         }
-        // The outer clip bounds all inner steps. The exact clip is tested at the pixel center.
-        let [x, y] = self.outer.offset_emu;
-        let dx = (self.outer.scale - 1.) * b.width_emu as f64 * 0.5;
-        let dy = (self.outer.scale - 1.) * b.height_emu as f64 * 0.5;
-        let projected = Rect {
-            left: rect.left + x - dx,
-            right: rect.right + x + dx,
-            top: rect.top + y - dy,
-            bottom: rect.bottom + y + dy,
-        };
-        projected.validate().map_err(|_| Error::InvalidGeometry)?;
-        Ok(viewport.device_bounds(projected))
+        area.validate().map_err(|_| Error::InvalidGeometry)?;
+        Ok(viewport.device_bounds(area))
+    }
+
+    fn local(&self, mut point: [f64; 2]) -> Option<[f64; 2]> {
+        for Layered { pose, bounds } in &self.poses {
+            point = pose.reach(*bounds, point)?;
+        }
+        Some(point)
     }
 
     fn source(&self, viewport: Viewport, x: u32, y: u32) -> Result<Option<DevicePoint>> {
@@ -120,15 +154,9 @@ impl Transform {
                 y: f64::from(y) + 0.5,
             })
             .map_err(|_| Error::InvalidGeometry)?;
-        let Some(mut local) = self.outer.unproject(self.bounds, [point.x, point.y]) else {
+        let Some(local) = self.local([point.x, point.y]) else {
             return Ok(None);
         };
-        if let Some(pose) = self.inner {
-            let Some(original) = pose.unproject(self.bounds, local) else {
-                return Ok(None);
-            };
-            local = original;
-        }
         viewport
             .project(Point {
                 x: local[0],
@@ -157,24 +185,58 @@ fn check(cancelled: &mut dyn FnMut() -> bool) -> Result<()> {
     }
 }
 
+/// The slide area under a tile.
+fn resting(area: DeviceRect, viewport: Viewport) -> Result<Rect> {
+    let corner = |x: u32, y: u32| {
+        let at = DevicePoint {
+            x: f64::from(x),
+            y: f64::from(y),
+        };
+        viewport.unproject(at).map_err(|_| Error::InvalidGeometry)
+    };
+    let (right, bottom) = (area.x + area.width, area.y + area.height);
+    let first = corner(area.x, area.y)?;
+    let mut rect = Rect {
+        left: first.x,
+        top: first.y,
+        right: first.x,
+        bottom: first.y,
+    };
+    for at in [
+        corner(right, area.y)?,
+        corner(right, bottom)?,
+        corner(area.x, bottom)?,
+    ] {
+        rect.left = rect.left.min(at.x);
+        rect.top = rect.top.min(at.y);
+        rect.right = rect.right.max(at.x);
+        rect.bottom = rect.bottom.max(at.y);
+    }
+    Ok(rect)
+}
+
 fn paint_video(
-    poses: &Poses,
+    scene: Scene<'_>,
     video: &VideoFrame<'_>,
     viewport: Viewport,
     output: &mut [[u8; 4]],
     cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<()> {
-    let target = (video.object(), Part::Object);
-    let transform = if video.full_screen() || !poses.contains_key(&target) {
-        Transform {
-            bounds: video.bounds(),
-            outer: Pose::initial(false),
-            inner: None,
-        }
-    } else {
-        Transform::new(poses, &target, video.bounds())?
+    // A media object is painted in one piece, whichever part its effects name.
+    let part = scene.steps.parts(video.object()).next();
+    let transform = match part.filter(|_| !video.full_screen()) {
+        Some(part) => Transform::new(scene, (video.object(), part), video.bounds())?,
+        None => Transform {
+            poses: vec![Layered {
+                pose: Pose::initial(false),
+                bounds: video.bounds(),
+            }],
+        },
     };
-    let Some(area) = transform.extent(viewport)? else {
+    let b = video.bounds();
+    let bounds = Rect::from_emu(b.left_emu, b.top_emu, b.width_emu, b.height_emu)
+        .map_err(|_| Error::InvalidGeometry)?;
+    let Some(area) = transform.extent(bounds, viewport)? else {
         return Ok(());
     };
     let opacity = transform.opacity() * video.opacity();
@@ -190,8 +252,7 @@ fn paint_video(
                 })
                 .map_err(|_| Error::InvalidGeometry)?;
             let Some(front) = transform
-                .outer
-                .unproject(transform.bounds, [point.x, point.y])
+                .local([point.x, point.y])
                 .and_then(|at| video.sample(at))
             else {
                 continue;
@@ -205,7 +266,7 @@ fn paint_video(
 }
 
 fn paint(
-    poses: &Poses,
+    scene: Scene<'_>,
     viewport: Viewport,
     layer: &Layer<'_>,
     output: &mut [[u8; 4]],
@@ -213,15 +274,21 @@ fn paint(
 ) -> Result<()> {
     let tile = match layer {
         Layer::Static(tile) | Layer::Animated { tile, .. } => tile,
-        Layer::Video(video) => return paint_video(poses, video, viewport, output, cancelled),
+        Layer::Video(video) => return paint_video(scene, video, viewport, output, cancelled),
     };
     let area = tile.area();
     let pixels = tile.pixels().as_chunks::<4>().0;
     let (extent, transform, opacity) = match layer {
         Layer::Static(_) | Layer::Video(_) => (area, None, 1.),
         Layer::Animated { target, bounds, .. } => {
-            let projection = Transform::new(poses, target, *bounds)?;
-            let Some(extent) = projection.extent(viewport)? else {
+            let projection = Transform::new(scene, *target, *bounds)?;
+            // A part without effects stays exactly where its tile is.
+            let extent = if projection.poses.is_empty() {
+                Some(area)
+            } else {
+                projection.extent(resting(area, viewport)?, viewport)?
+            };
+            let Some(extent) = extent else {
                 return Ok(());
             };
             let opacity = projection.opacity();
@@ -285,13 +352,17 @@ pub fn compose_until(
     layers: &[Layer<'_>],
     cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<Vec<u8>> {
-    stack(frame.version, frame.slide, &frame.layers, layers, cancelled)
+    let scene = Scene {
+        poses: &frame.layers,
+        steps: &frame.steps,
+    };
+    stack(frame.version, frame.slide, scene, layers, cancelled)
 }
 
 pub(crate) fn stack(
     version: Version,
     slide: SlideId,
-    poses: &Poses,
+    scene: Scene<'_>,
     layers: &[Layer<'_>],
     cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<Vec<u8>> {
@@ -326,7 +397,7 @@ pub(crate) fn stack(
     for layer in layers {
         check(cancelled)?;
         paint(
-            poses,
+            scene,
             first.viewport,
             layer,
             output.as_chunks_mut::<4>().0,

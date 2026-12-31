@@ -388,6 +388,7 @@ impl Model {
         }
         design.check_ranges(text)?;
         design.validate(self.slide_theme(page)?)?;
+        self.retarget_breaks(id, &design)?;
         self.objects
             .get_mut(&id)
             .ok_or(ModelError::MissingObject(id))?

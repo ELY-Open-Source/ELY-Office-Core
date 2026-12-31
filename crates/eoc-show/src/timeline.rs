@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
-use std::ops::Range;
 use std::sync::Arc;
 
 use eoc_model::{
-    AnimationBranch, AnimationBuild, AnimationClock, AnimationEffect, AnimationEnd, AnimationStart,
-    ModelError, Object, ObjectId, SlideAnimation, SlideId, SlideRect, SlideSize, Snapshot,
-    VectorPath, Version,
+    AnimationBranch, AnimationClock, AnimationEffect, AnimationEnd, AnimationStart, ModelError,
+    Object, ObjectId, SlideId, SlideRect, SlideSize, Snapshot, VectorPath, Version,
 };
+
+pub use eoc_render::Part;
 
 mod activate;
 mod hit;
@@ -14,6 +14,7 @@ mod mark;
 mod motion;
 mod sample;
 mod steps;
+mod targets;
 
 pub use activate::Action;
 pub(crate) use mark::{Mark, Step};
@@ -22,24 +23,7 @@ use sample::Mix;
 pub use sample::Pose;
 use steps::Group;
 pub(crate) use steps::Passes;
-
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Part {
-    Object,
-    Background,
-    Text { start: usize, end: usize },
-    Series(u32),
-    Category(u32),
-}
-
-impl From<Range<usize>> for Part {
-    fn from(bytes: Range<usize>) -> Self {
-        Self::Text {
-            start: bytes.start,
-            end: bytes.end,
-        }
-    }
-}
+pub use targets::Steps;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Frame {
@@ -50,6 +34,7 @@ pub struct Frame {
     pub display: eoc_model::SlideDisplay,
     pub fields: Arc<[(SlideRect, eoc_model::ResolvedBox)]>,
     pub layers: BTreeMap<(ObjectId, Part), Pose>,
+    pub steps: Steps,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,6 +82,7 @@ pub struct Timeline {
     fields: Arc<[(SlideRect, eoc_model::ResolvedBox)]>,
     groups: Vec<Group>,
     cues: Vec<Cue>,
+    steps: Steps,
     time: u64,
 }
 
@@ -105,43 +91,6 @@ fn placed(error: ModelError) -> Error {
         ModelError::ResourceLimit => Error::Limit,
         other => Error::Model(other),
     }
-}
-
-fn parts(snapshot: &Snapshot, item: &SlideAnimation, remaining: &mut usize) -> Result<Vec<Part>> {
-    if !snapshot.model().slide_object_visible(item.target)? {
-        return Ok(Vec::new());
-    }
-    let mut units = Vec::new();
-    let mut put = |part| {
-        *remaining = remaining.checked_sub(1).ok_or(Error::Limit)?;
-        units.push(part);
-        Ok::<_, Error>(())
-    };
-    use AnimationBuild::*;
-    match item.build {
-        Whole => put(Part::Object)?,
-        Background => put(Part::Background)?,
-        Category(i) => put(Part::Category(i))?,
-        Series(i) => put(Part::Series(i))?,
-        build @ (Paragraphs | Paragraph(_) | ListLevel(_)) => {
-            let paragraphs = snapshot.model().animation_paragraphs(item.target)?;
-            for (i, (bytes, level)) in paragraphs.enumerate() {
-                if build == Paragraphs || build == Paragraph(i as u32) || build == ListLevel(level)
-                {
-                    put(bytes.into())?;
-                }
-            }
-        }
-        build @ (Words | Characters) => {
-            for bytes in snapshot
-                .model()
-                .animation_text(item.target, build == Words)?
-            {
-                put(bytes.into())?;
-            }
-        }
-    }
-    Ok(units)
 }
 
 impl Timeline {
@@ -157,7 +106,7 @@ impl Timeline {
         let mut remaining = 1_000_000;
         for (index, item) in animations.iter().enumerate() {
             item.validate(model, slide)?;
-            let units = parts(snapshot, item, &mut remaining)?;
+            let units = targets::units(snapshot, item, &mut remaining)?;
             let cue = clock.place(item, units.len()).map_err(placed)?;
             if cue.step == groups.len() {
                 let step = groups.len();
@@ -200,6 +149,7 @@ impl Timeline {
                 motion,
             });
         }
+        let steps = Steps::new(snapshot, animations, &cues, &mut remaining)?;
         Ok(Self {
             source: snapshot.clone(),
             slide,
@@ -208,6 +158,7 @@ impl Timeline {
             fields: model.slide_fields(slide)?.into(),
             groups,
             cues,
+            steps,
             time: 0,
         })
     }
@@ -223,6 +174,7 @@ impl Timeline {
             fields: model.slide_fields(slide)?.into(),
             groups: Vec::new(),
             cues: Vec::new(),
+            steps: Steps::default(),
             time: 0,
         })
     }
@@ -287,7 +239,7 @@ impl Timeline {
                     return Err(Error::Cancelled);
                 }
                 mixes
-                    .entry((item.target, unit.clone()))
+                    .entry((item.target, *unit))
                     .or_insert_with(Mix::default)
                     .prepare(&item.effect);
             }
@@ -296,7 +248,7 @@ impl Timeline {
             }
         }
         active.sort_unstable_by_key(|&(stamp, index, _)| (stamp, index));
-        for (_, index, phase) in active {
+        for (turn, (_, index, phase)) in active.into_iter().enumerate() {
             let (cue, item) = (&self.cues[index], &items[index]);
             for (i, unit) in cue.units.iter().enumerate() {
                 if i % 256 == 0 && cancel() {
@@ -306,20 +258,20 @@ impl Timeline {
                 let Some((progress, done)) = phase.progress(item, shift) else {
                     continue;
                 };
-                let mix = mixes
-                    .entry((item.target, unit.clone()))
-                    .or_insert_with(Mix::default);
+                let key = (item.target, *unit);
+                let mix = mixes.entry(key).or_insert_with(Mix::default);
+                mix.turn = turn;
                 let begin = cue.offset.map(|at| at.saturating_add(shift));
                 let end = begin
                     .zip(item.active_ms())
                     .map(|(a, b)| a.saturating_add(b));
                 if !(done && item.exit == AnimationEnd::Reset) {
+                    let bounds = self.steps.bounds(key).unwrap_or(cue.bounds);
                     mix.apply(
                         item,
                         cue,
-                        self.size,
-                        progress,
-                        done,
+                        (bounds, self.size),
+                        (progress, done),
                         [phase.stamp(begin), phase.stamp(end)],
                     );
                 }
@@ -328,6 +280,10 @@ impl Timeline {
                 }
             }
         }
+        let visibility = mixes
+            .iter()
+            .map(|(&key, mix)| (key, mix.visibility()))
+            .collect();
         let layers = mixes
             .into_iter()
             .map(|(key, mix)| (key, mix.pose()))
@@ -340,6 +296,7 @@ impl Timeline {
             display: self.display,
             fields: self.fields.clone(),
             layers,
+            steps: self.steps.resolve(&visibility),
         })
     }
 }

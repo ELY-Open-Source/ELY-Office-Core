@@ -1,6 +1,6 @@
 use eoc_model::{AnimationStart, ObjectId, ShowAction, SlideId};
 
-use super::{Part, Result, Timeline, Trigger};
+use super::{Result, Timeline, Trigger};
 
 /// What activating an object does, before any plain advance.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,16 +19,13 @@ impl Timeline {
     /// None leaves the input to a plain advance.
     pub fn activate(&mut self, id: ObjectId, at_ms: u64) -> Result<Option<(ObjectId, Action)>> {
         let model = self.source.model();
-        let layers = self.sample(at_ms)?.layers;
+        let frame = self.sample(at_ms)?;
         let mut chain = vec![id];
         while let Some(owner) = model.group_parent(chain[chain.len() - 1])? {
             chain.push(owner);
         }
         for &id in &chain {
-            let pose = layers.get(&(id, Part::Object));
-            if !model.slide_object_visible(id)?
-                || pose.is_some_and(|p| !p.visible || p.opacity <= 0. || p.scale <= 0.)
-            {
+            if !model.slide_object_visible(id)? || !frame.shows(id) {
                 return Ok(None);
             }
         }

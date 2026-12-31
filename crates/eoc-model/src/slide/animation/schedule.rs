@@ -1,9 +1,5 @@
-use std::ops::Range;
-
-use unicode_segmentation::UnicodeSegmentation;
-
-use super::{AnimationBuild, AnimationStart, Result, SlideAnimation};
-use crate::{Model, ModelError, ObjectId};
+use super::{AnimationStart, Result, SlideAnimation};
+use crate::ModelError;
 
 /// One effect placed on the clock of the click step that contains it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,40 +104,5 @@ impl SlideAnimation {
         self.active_ms()
             .map(|active| active.checked_add(steps).ok_or(ModelError::ResourceLimit))
             .transpose()
-    }
-}
-
-impl Model {
-    /// Byte ranges of the words or grapheme clusters that a text build plays one by one.
-    pub fn animation_text(&self, target: ObjectId, words: bool) -> Result<Vec<Range<usize>>> {
-        let resolved = self.presented_box(target)?;
-        let mut units = Vec::new();
-        for paragraph in &resolved.paragraphs {
-            let offset = paragraph.bytes.start;
-            let value = &resolved.text()[paragraph.bytes.clone()];
-            let place = |(at, part): (usize, &str)| offset + at..offset + at + part.len();
-            if words {
-                units.extend(
-                    value
-                        .split_word_bound_indices()
-                        .filter(|(_, part)| !part.trim().is_empty())
-                        .map(place),
-                );
-            } else {
-                units.extend(value.grapheme_indices(true).map(place));
-            }
-        }
-        Ok(units)
-    }
-
-    /// How many units one effect plays with its interval between them.
-    pub fn animation_units(&self, item: &SlideAnimation) -> Result<usize> {
-        match item.build {
-            AnimationBuild::Paragraphs => Ok(self.animation_paragraphs(item.target)?.count()),
-            build @ (AnimationBuild::Words | AnimationBuild::Characters) => Ok(self
-                .animation_text(item.target, build == AnimationBuild::Words)?
-                .len()),
-            _ => Ok(1),
-        }
     }
 }

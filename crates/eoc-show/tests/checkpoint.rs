@@ -981,3 +981,65 @@ fn tracks_continue_after_a_rebuild() -> Result<(), Error> {
     }
     Ok(())
 }
+
+#[test]
+fn a_checkpoint_refuses_pages_whose_effects_have_other_targets() -> Result<(), Error> {
+    let mut deck = deck()?;
+    let page = deck.pages[0];
+    let text = deck.model.insert_on_slide(
+        page,
+        Drawing {
+            left_emu: 0,
+            top_emu: 0,
+            width_emu: 640_000,
+            height_emu: 360_000,
+            shape: Shape::TextBox("ab cd\nef\ngh".into()),
+        },
+    )?;
+    let base = SlideAnimation {
+        build: AnimationBuild::Paragraph(0),
+        split: AnimationSplit::Words,
+        interval_ms: 50,
+        ..SlideAnimation::new(text, AnimationEffect::Appear)
+    };
+    deck.model.set_slide_animations(page, vec![base.clone()])?;
+    let doc = Document::new(deck.model)?;
+    let snapshot = doc.snapshot()?;
+    let record = begin(&snapshot)?.checkpoint(&[])?;
+    assert!(reload(&snapshot, &record, 0).is_ok());
+    let build = |build| SlideAnimation {
+        build,
+        ..base.clone()
+    };
+    for changed in [
+        build(AnimationBuild::Paragraph(1)),
+        build(AnimationBuild::ParagraphRange { first: 0, last: 1 }),
+        build(AnimationBuild::ParagraphRange { first: 0, last: 2 }),
+        build(AnimationBuild::TextRange { start: 0, end: 2 }),
+        build(AnimationBuild::ListLevel(0)),
+        SlideAnimation {
+            split: AnimationSplit::Characters,
+            ..base.clone()
+        },
+        SlideAnimation {
+            backwards: true,
+            ..base.clone()
+        },
+        SlideAnimation {
+            interval_ms: 60,
+            ..base.clone()
+        },
+    ] {
+        let edited = doc.edit(doc.snapshot()?.version(), |tx| {
+            tx.replace_animation(page, 0, changed.clone())
+        })?;
+        assert_eq!(
+            reload(&edited, &record, 0).err(),
+            Some(Error::WrongCheckpoint),
+            "{changed:?}"
+        );
+        let undone = doc.undo(edited.version())?;
+        assert!(reload(&undone, &record, 0).is_ok());
+    }
+    Ok(())
+}

@@ -335,7 +335,7 @@ fn stale_resources_invalid_geometry_limits_and_cancellation_do_not_return_partia
             &frame,
             &[Layer::Animated {
                 tile: &tile,
-                target: target.clone(),
+                target,
                 bounds
             }]
         ),

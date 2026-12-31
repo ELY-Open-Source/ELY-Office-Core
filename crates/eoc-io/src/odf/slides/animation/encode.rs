@@ -158,10 +158,18 @@ impl<'a, 'i, 'w> Writer<'a, 'i, 'w> {
             Build::Paragraph(index) => *paragraphs(frame)
                 .get(index as usize)
                 .ok_or(Error::Unrepresentable)?,
-            Build::ListLevel(_) | Build::Category(_) | Build::Series(_) => {
-                return Err(Error::Unrepresentable);
+            // Only the text of the whole shape has a name, not a run of its paragraphs.
+            Build::ParagraphRange { first: 0, last }
+                if paragraphs(frame).len() == last as usize + 1 =>
+            {
+                frame
             }
-            _ => frame,
+            Build::Whole
+            | Build::Background
+            | Build::Paragraphs
+            | Build::Words
+            | Build::Characters => frame,
+            _ => return Err(Error::Unrepresentable),
         };
         let range = node.range();
         if let Some(value) = key(node)? {
@@ -219,15 +227,19 @@ impl<'a, 'i, 'w> Writer<'a, 'i, 'w> {
         };
         let accel = value.accelerate;
         let decel = value.decelerate;
-        let step = match value.build {
-            Build::Paragraphs => Some("by-paragraph"),
-            Build::Words => Some("by-word"),
-            Build::Characters => Some("by-letter"),
-            _ => None,
+        check(!value.backwards)?;
+        let step = match (value.build, value.split) {
+            (Build::Paragraphs, _) => Some("by-paragraph"),
+            (Build::Words, _) | (Build::Paragraph(_), Split::Words) => Some("by-word"),
+            (Build::Characters, _) | (Build::Paragraph(_), Split::Characters) => Some("by-letter"),
+            (_, Split::None) => None,
+            _ => return Err(Error::Unrepresentable),
         };
         let mut target = format!(r#"smil:targetElement="{shape}""#);
         if value.build == Build::Background {
             target.push_str(r#" anim:sub-item="background""#);
+        } else if matches!(value.build, Build::ParagraphRange { .. }) {
+            target.push_str(r#" anim:sub-item="text""#);
         }
         let (element, attrs) = if let Some(step) = step {
             let ms = value.interval_ms;

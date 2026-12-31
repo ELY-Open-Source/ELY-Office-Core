@@ -102,7 +102,11 @@ impl Surface {
                         return Err(PictureError::WrongViewport);
                     }
                 }
-                preview::stack(self.version, page.slide, &page.layers, layers, cancelled)?
+                let scene = preview::Scene {
+                    poses: &page.layers,
+                    steps: &page.steps,
+                };
+                preview::stack(self.version, page.slide, scene, layers, cancelled)?
             }
         };
         for pixel in pixels.as_chunks_mut::<4>().0 {

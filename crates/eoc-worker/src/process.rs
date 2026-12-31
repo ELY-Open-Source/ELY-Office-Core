@@ -139,7 +139,7 @@ fn file_refusal(error: FileError, model: Option<&Model>) -> Refusal {
                 place: Some(Place::Cell { row, column }),
             };
         }
-        FileError::UnsupportedTransition(id) => {
+        FileError::UnsupportedTransition(id) | FileError::UnsupportedAnimation(id) => {
             return Refusal {
                 error: Error::Unsupported,
                 ..model_refusal(ModelError::MissingSlide(id), model)
