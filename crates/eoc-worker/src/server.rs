@@ -637,30 +637,38 @@ mod tests {
         let session = bench.session(2);
         let document = bench.send(create(session, 1)).document;
         let (host, worker) = pair();
-        thread::scope(|scope| {
+        // Every check waits until the sender has ended, since a failed one would leave it waiting.
+        let (accepted, refused, insert) = thread::scope(|scope| {
             let (hub, link) = (&bench.hub, bench.link);
             let sender = scope.spawn(move || send(hub, worker, link));
             let mut accepted = 0;
-            let error = loop {
+            let refused = loop {
                 let mut frame = Frame::new(Op::Sync, accepted + 1, 9);
                 frame.session = session;
                 if let Err(error) = hub.accept(frame) {
-                    break error;
+                    break Some(error);
                 }
                 accepted += 1;
-                assert!(accepted < 100_000);
                 while let Some(job) = hub.try_job().unwrap() {
                     step(hub, &mut bench.process, job).unwrap();
                 }
+                if accepted == 1 {
+                    // A sender that starts late must not make the first window look like the limit.
+                    hub.drain().unwrap();
+                }
+                if accepted == 100_000 {
+                    break None;
+                }
             };
-            assert!(matches!(error, Error::ResourceLimit));
-            assert!(accepted > u64::from(crate::MAX_IN_FLIGHT));
-            let insert = edit(Op::InsertAtom, session, document, 2, 0, b"x");
-            assert!(matches!(hub.accept(insert), Err(Error::ResourceLimit)));
+            let insert = hub.accept(edit(Op::InsertAtom, session, document, 2, 0, b"x"));
             host.close().unwrap();
             hub.disconnect().unwrap();
             sender.join().unwrap();
+            (accepted, refused, insert)
         });
+        assert!(matches!(refused, Some(Error::ResourceLimit)));
+        assert!(accepted > u64::from(crate::MAX_IN_FLIGHT));
+        assert!(matches!(insert, Err(Error::ResourceLimit)));
     }
 
     #[test]
