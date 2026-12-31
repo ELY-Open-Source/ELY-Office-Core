@@ -53,6 +53,8 @@
 - 工作进程写入用 `submit`、`wait`、`confirm`，断线后先 `reconnect` 再查 `outcome`，不自动重发。画面用 `Surface` 和 `refresh`，只读资源用 `share`，事件用 `next_event`，收到 `Snapshot` 时整体替换状态。
 - 幻灯片对象的坐标用 `Model::slide_transform`，点选用 `SlideHitMap`，放映点选用 `timeline::Frame::hit`。动画图块和 `Pose::unproject` 传 `visible_bounds`，无可见内容时传 `bounds`。
 - 放映媒体用 `media::tracks::Tracks`。每次 `Show` 命令后调用 `follow`，按 `Turn` 开停解码。输出时间戳经 `report` 回送。断点用 `players` 与 `checkpoint` 保存，重建用 `Tracks::restore` 和 `recall`。另存前用 `moved_slide_media` 核对相对链接。
+- 放映输入用 `Show::input`，点击传当前页的 `SlideHitMap`。返回 `Media` 时调用 `Tracks::toggle`。`Tracks` 每次返回的状态交给 `pass_bookmarks` 一次。缩略图与下一页预览用 `preview::Job`。
+- 内核性能驱动在 `eoc-worker` 的 `eoc-bench` 示例目标。先用 `freeze` 登记摘要，再用 `run` 写入新记录。未冻结的运行只算演练。
 - 动画起点用 `AnimationClock` 计算。文件时间树由 `slides/animation/tree.rs` 换算。新增影响画面的步骤状态须同时写入 `Mark` 和 `record.rs` 的 `digest`。
 - 每份工作簿复用 `eoc_table::calculation::Calculator`。传快照版本、`Command`、时间和种子。读取 `Snapshot::confirmed_result`，用 `pending_formulas` 区分未确认结果。批量移动和排序用 `remap`。数值输出指定 `Locale` 和 `DateSystem`。
 - [`eoc-export`](crates/eoc-export/) 通过 `DocumentOutput` 持有快照、字体和物理页。预览用 `preview`，打印和 PDF 用同一个 `select` 结果。合并使用 `Session::mail_merge`，生成的记录不回写原文档。
