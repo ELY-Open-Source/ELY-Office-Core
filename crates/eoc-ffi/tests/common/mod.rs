@@ -94,10 +94,11 @@ pub fn builds() -> &'static Builds {
     })
 }
 
-/// An empty directory of this test process.
+/// An empty directory of this test process, beside it so that clients start from the same disk.
 pub fn scratch(name: &str) -> PathBuf {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("eoc-ffi-{}-{name}", std::process::id()));
+    let folder = std::env::current_exe()
+        .unwrap()
+        .with_file_name(format!("eoc-ffi-{}-{name}", std::process::id()));
     if folder.exists() {
         fs::remove_dir_all(&folder).unwrap();
     }

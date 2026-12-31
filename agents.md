@@ -111,7 +111,11 @@
 
 ### Windows
 
-在指定开发机的 `Z:\Documents\Github\Rust\ElyOfficeCore` 下使用 `cargo`、`target`、`tmp`。仓库根的 `target` 是指向该网络盘对应目录的符号链接。每个构建进程先从仓库根运行以下检查。链接缺失或不匹配时停止。该版 Cargo 忽略 `CARGO_TARGET_DIR`。网络盘不支持跨检出复用所用的 junction。
+编译中间产物放在指定开发机的 `Z:\Documents\Github\Rust\ElyOfficeCore`，使用其中的 `cargo` 和 `tmp`。Cargo 将中间产物写入 `CARGO_HOME\targets`，只将最终程序写入 `target`。仓库根的 `target` 是本地目录 `.tools\run\main` 的符号链接。
+
+禁止从网络盘运行程序。2026-12-31 从共享直接运行 `eoc-worker.exe` 使系统蓝屏。`cargo test` 和 `cargo run` 经 [运行器](scripts/run_local.py) 先拷贝到本地再执行，用完删除。测试须从自身所在目录或 `CARGO_BIN_EXE_*` 启动其他程序，不从 `CARGO_TARGET_TMPDIR` 启动。
+
+每个构建进程先从仓库根运行以下检查。链接缺失或不匹配时停止。该版 Cargo 忽略 `CARGO_TARGET_DIR`。网络盘不支持跨检出复用所用的 junction。
 
 ```powershell
 $ErrorActionPreference='Stop'
@@ -124,9 +128,9 @@ $env:CARGO_INCREMENTAL='0'
 $env:CARGO_PROFILE_DEV_DEBUG='0'
 $env:CARGO_PROFILE_TEST_DEBUG='0'
 $env:CARGO_FORK_AUTO_UPDATE='0'
-$share=(Get-PSDrive -Name Z -PSProvider FileSystem).DisplayRoot
-$destination=Join-Path $share 'Documents\Github\Rust\ElyOfficeCore\target'
-$target=(Get-Item -LiteralPath .\target -Force)
+$env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER="python -B $PWD\scripts\run_local.py"
+$destination=Join-Path $PWD '.tools\run\main'
+$target=Get-Item -LiteralPath .\target -Force
 if ($target.LinkType -ne 'SymbolicLink' -or $target.LinkTarget -ne $destination -or -not (Test-Path -LiteralPath $destination -PathType Container)) {throw $target.FullName}
 if ((cargo --version) -notmatch 'huacnlee/cargo') {throw (Get-Command cargo).Source}
 ```
