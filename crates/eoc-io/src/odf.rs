@@ -8,7 +8,7 @@ pub(crate) mod slides;
 #[cfg(test)]
 mod tests;
 mod text;
-pub(super) use fonts::embedded_fonts;
+pub(super) use fonts::{embedded_families, embedded_fonts};
 pub(crate) use text::{paragraph, read as read_text, set as set_text};
 mod verify;
 mod word;

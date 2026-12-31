@@ -12,6 +12,7 @@ mod navigation;
 mod show;
 pub(crate) use author::{converted, write_properties};
 pub(crate) use navigation::{read_navigation, read_properties};
+pub(crate) use show::{holds, native as show_action};
 
 const SLIDE: &str = "application/vnd.openxmlformats-officedocument.presentationml.slide+xml";
 const RELS: &str = "application/vnd.openxmlformats-package.relationships+xml";

@@ -124,6 +124,17 @@ pub(super) fn load(book: &Opc<'_>, model: &mut Model, paths: &[String]) -> Resul
     Ok(())
 }
 
+/// Guides that a page takes from its master and layout, before those of the presentation.
+pub(crate) fn inherited(parts: &Parts, layout: &str) -> Result<Vec<SlideGuide>> {
+    let book = Opc::open(parts)?;
+    let mut guides = match book.single_related(layout, "slideMaster")? {
+        Some(master) => read(&book, &master, MASTER)?,
+        None => Vec::new(),
+    };
+    guides.extend(read(&book, layout, LAYOUT)?);
+    Ok(guides)
+}
+
 fn update(book: &Opc<'_>, path: &str, uri: &str, target: &[SlideGuide]) -> Result<String> {
     let doc = parse(book.xml(path)?)?;
     let root = doc.root_element();

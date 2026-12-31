@@ -8,6 +8,7 @@ pub mod delimited;
 mod encryption;
 mod external;
 mod format;
+mod graft;
 mod keep;
 mod legacy;
 mod loading;
@@ -36,6 +37,7 @@ pub use encryption::Encryption;
 use eoc_model::{Document, Model, ModelError, Object, ObjectId, Shape, Snapshot, TableError};
 pub use external::{ExternalGrant, ExternalKind, ExternalLink, ExternalNotice};
 pub use format::{Conformance, DocumentApp, FileFormat, ImportFormat, Input, OdfVersion};
+pub use graft::SlidePasteTarget;
 pub use loading::{CheckProgress, LoadBatch, LoadProgress, Progress};
 pub use merge::MergeData;
 pub use parts::PartInfo;
@@ -136,6 +138,7 @@ pub struct Package {
     imported: Option<legacy::Import>,
     source_cursor: std::sync::Mutex<()>,
     embedded_chart: Option<ObjectId>,
+    grafts: std::sync::Mutex<Vec<graft::Graft>>,
     show_settings: Result<std::collections::BTreeMap<usize, eoc_model::SlideSettings>>,
     body: Progress,
     remaining: usize,
@@ -441,22 +444,15 @@ impl Package {
         }
         let before = self.base.model();
         let after = snapshot.model();
-        let mut staged = stream::stage(&self.parts, snapshot)?;
-        if self.input.app() == DocumentApp::Show && snapshot.content_id() != self.base.content_id()
-        {
-            let prepared = staged.get_or_insert_with(|| self.parts.clone());
-            if prepared.contains(odf::MIME) {
-                odf::slides::animation::prepare(prepared, before, after)?;
-            } else {
-                slides::animation::prepare(prepared, before, after)?;
-            }
-        }
+        let staged = stream::stage(&self.parts, snapshot)?;
         let source = staged.as_ref().unwrap_or(&self.parts);
         let mut out = source.clone();
         if snapshot.content_id() != self.base.content_id()
             || !matches!(self.input, Input::Document(_))
         {
-            if source.contains("mimetype") {
+            if self.input.app() == DocumentApp::Show {
+                out = self.write_model(after, &self.grafts()?)?;
+            } else if source.contains("mimetype") {
                 odf::write(self.input, source, before, after, &mut out)
                     .inspect_err(|code| eprintln!("stage=odf_write code={code:?}"))?;
             } else {
@@ -464,7 +460,6 @@ impl Package {
                     .write(before, after, &mut out)
                     .inspect_err(|code| eprintln!("stage=opc_write code={code:?}"))?;
             }
-            self.write_deck(source, after, &mut out)?;
         }
         if self.input.app() == DocumentApp::Table && snapshot.content_id() != self.base.content_id()
             || snapshot.calculated_cells().next().is_some()

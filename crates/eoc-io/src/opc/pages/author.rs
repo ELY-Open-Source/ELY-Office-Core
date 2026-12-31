@@ -232,6 +232,7 @@ fn properties(
     let mut pages = Pages::read(&book, if prepared { after } else { before })?;
     if order {
         pages.append(&book, out, before, after)?;
+        crate::graft::retarget(out, &pages.paths, before, after)?;
     }
     for &page in after.slides() {
         let path = pages.paths.get(&page).ok_or(Error::InvalidSlideIndex)?;

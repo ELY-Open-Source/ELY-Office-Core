@@ -37,6 +37,8 @@ pub(crate) struct Parts {
     moves: Arc<std::sync::Mutex<BTreeMap<String, eoc_model::RevisionId>>>,
     comment: Arc<[u8]>,
     pub(super) workbook_bytes: Option<usize>,
+    /// For each paste, the source pages and their copies.
+    pub(super) pasted: Arc<[BTreeMap<eoc_model::SlideId, eoc_model::SlideId>]>,
 }
 
 impl From<ZipError> for Error {
@@ -251,6 +253,7 @@ impl Parts {
             archive: Some(zip),
             moves: Default::default(),
             workbook_bytes: None,
+            pasted: Arc::default(),
         })
     }
 

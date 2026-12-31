@@ -12,6 +12,7 @@ mod paper;
 mod resize;
 mod show;
 mod structured;
+mod transfer;
 mod transition;
 pub use animation::*;
 pub use arrange::*;
@@ -21,6 +22,7 @@ pub use pages::*;
 pub use paper::*;
 pub use resize::*;
 pub use show::*;
+pub use transfer::*;
 pub use transition::*;
 
 use crate::{ChangeSet, Model, ModelError, NEXT_ID, ObjectId, allocate};

@@ -20,6 +20,8 @@ use crate::{Bounds, DocumentApp, Error, MAX_EXPANDED_BYTES, Result, textbox};
 mod actions;
 pub(super) mod anchors;
 pub(crate) mod design;
+mod foreign;
+pub(crate) use foreign::{decorated, unmodelled};
 pub(super) mod objects;
 pub(super) mod pictures;
 mod structured;

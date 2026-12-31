@@ -21,6 +21,20 @@ fn type_of<'a>(types: Node<'a, '_>, name: &str) -> Result<&'a str> {
 }
 
 impl<'a> Opc<'a> {
+    /// Names only. PowerPoint stores the files in an encoding that is not supported.
+    pub(crate) fn embedded_families(&self) -> Result<BTreeSet<String>> {
+        let p = self.class.presentation();
+        let doc = parse(self.xml(self.main)?)?;
+        Ok(doc
+            .descendants()
+            .filter(|n| n.has_tag_name((p, "embeddedFont")))
+            .flat_map(children)
+            .filter(|n| n.has_tag_name((p, "font")))
+            .filter_map(|n| n.attribute("typeface"))
+            .map(str::to_owned)
+            .collect())
+    }
+
     pub(crate) fn embedded_fonts(&self) -> Result<Vec<(String, &'a [u8])>> {
         let table;
         let (from, ns, tag, styles) = match self.input.app() {

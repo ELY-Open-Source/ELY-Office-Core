@@ -19,7 +19,7 @@ mod parts;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use parts::{copy_private, remove_private};
+pub(crate) use parts::{copy_private, private, remove_private};
 const MODERN: &str = "http://schemas.microsoft.com/office/2018/10/relationships/comments";
 const EOC: &str = "urn:elyoffice:presentation:review:1";
 

@@ -368,7 +368,8 @@ impl Model {
             }
         }
         for id in &changes.removed {
-            if let Some(page) = previous.entry(*id)?.slide {
+            // An undo reports the objects of the newer model as removed.
+            if let Some(page) = previous.entry(*id).or_else(|_| self.entry(*id))?.slide {
                 pages.insert(page);
             }
         }

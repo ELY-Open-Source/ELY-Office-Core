@@ -9,6 +9,7 @@ mod settings;
 pub(crate) use settings::{defer_xlsx, write_settings};
 pub(crate) mod sheets;
 mod show;
+pub(crate) use show::expressible;
 pub use show::{ShowConflict, ShowConflictKind};
 mod text;
 
@@ -119,6 +120,12 @@ impl Package {
             });
         }
         inspect::check(self, &mut differences, matches!(target, FileFormat::Ods(_)))?;
+        for path in self.pasted_parts(model)? {
+            differences.push(ConversionDifference {
+                subject: ConversionSubject::Part(path),
+                effect: ConversionEffect::Discard,
+            });
+        }
         if matches!(target, FileFormat::Odt(_)) {
             if model.theme().is_some() {
                 differences.push(ConversionDifference {

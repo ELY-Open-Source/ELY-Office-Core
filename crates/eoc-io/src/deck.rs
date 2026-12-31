@@ -119,11 +119,13 @@ impl Package {
         self.show_settings.as_ref().map(|_| ()).map_err(|e| *e)
     }
 
-    pub(super) fn write_deck(&self, source: &Parts, after: &Model, out: &mut Parts) -> Result<()> {
-        if self.input.app() != DocumentApp::Show {
-            return Ok(());
-        }
-        let before = self.base.model();
+    pub(super) fn write_deck(
+        &self,
+        source: &Parts,
+        before: &Model,
+        after: &Model,
+        out: &mut Parts,
+    ) -> Result<()> {
         if source.contains(odf::MIME) {
             odf::pages::write_properties(source, out, before, after)
                 .inspect_err(|code| eprintln!("stage=odf_pages_write_properties code={code:?}"))?;

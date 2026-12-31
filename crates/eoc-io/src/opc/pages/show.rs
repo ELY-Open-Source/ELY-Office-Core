@@ -29,7 +29,15 @@ fn custom(value: &str) -> Option<(u32, bool)> {
     Some((short.unwrap_or(id).parse().ok()?, short.is_some()))
 }
 
-pub(super) fn native(value: &str) -> bool {
+/// Whether an action opens a custom show that this presentation defines.
+pub(crate) fn holds(book: &Opc<'_>, value: &str) -> Result<bool> {
+    let Some((id, _)) = custom(value) else {
+        return Ok(false);
+    };
+    Ok(ids(book)?.into_values().any(|known| known == id))
+}
+
+pub(crate) fn native(value: &str) -> bool {
     custom(value).is_some()
         || value
             .strip_prefix(JUMP)

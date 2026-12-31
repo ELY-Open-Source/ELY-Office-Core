@@ -82,6 +82,28 @@ fn font<'a>(parts: &'a Parts, entry: Node<'_, '_>, path: &str) -> Result<&'a [u8
     Ok(data)
 }
 
+/// Names only. The font files may use an encoding that is not supported.
+pub(crate) fn embedded_families(parts: &Parts) -> Result<BTreeSet<String>> {
+    let mut families = BTreeSet::new();
+    for name in [CONTENT, STYLES] {
+        if !parts.contains(name) {
+            continue;
+        }
+        let doc = parse(parts.text(name)?)?;
+        families.extend(
+            doc.descendants()
+                .filter(|n| {
+                    n.has_tag_name((STYLE, "font-face"))
+                        && n.descendants()
+                            .any(|uri| uri.has_tag_name((SVG, "font-face-uri")))
+                })
+                .filter_map(|n| n.attribute((SVG, "font-family")).and_then(text::family))
+                .map(str::to_owned),
+        );
+    }
+    Ok(families)
+}
+
 pub(crate) fn embedded_fonts(parts: &Parts) -> Result<Vec<(String, &[u8])>> {
     let content = parse(parts.text(CONTENT)?)?;
     let root = content.root_element();

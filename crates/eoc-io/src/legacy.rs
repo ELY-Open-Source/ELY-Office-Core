@@ -209,6 +209,7 @@ impl Package {
                 source_cursor: std::sync::Mutex::new(()),
                 show_settings: Ok(Default::default()),
                 embedded_chart: None,
+                grafts: Default::default(),
                 body: Progress {
                     loaded: end.min(total),
                     total,

@@ -131,6 +131,9 @@ impl Session<'_> {
             }
             _ => {}
         }
+        if action == Action::Paste && self.pastes_object(view) {
+            return Ok(Available);
+        }
         let targets = view.selected_targets();
         if targets.is_empty() {
             return Ok(Disabled(DisabledReason::NoSelection));
@@ -196,7 +199,7 @@ impl Session<'_> {
         Ok(self.outcome(view, snapshot))
     }
 
-    fn outcome(&self, view: &View, snapshot: Snapshot) -> EditOutcome {
+    pub(crate) fn outcome(&self, view: &View, snapshot: Snapshot) -> EditOutcome {
         EditOutcome {
             actions: self.action_states(view, snapshot.version()),
             snapshot,

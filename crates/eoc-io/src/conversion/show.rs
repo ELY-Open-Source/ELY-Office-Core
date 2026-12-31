@@ -42,7 +42,7 @@ fn exact(value: f64, scale: f64) -> bool {
     scaled.round() / scale == value && (0. ..=f64::from(u32::MAX)).contains(&scaled)
 }
 
-fn expressible(item: &SlideAnimation, odp: bool) -> bool {
+pub(crate) fn expressible(item: &SlideAnimation, odp: bool) -> bool {
     if odp {
         // These characters end or split a SMIL marker reference.
         if let AnimationStart::Bookmark { name, .. } = &item.start

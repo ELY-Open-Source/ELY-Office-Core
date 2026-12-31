@@ -69,6 +69,11 @@ fn details(book: &Opc<'_>, link: &Relation) -> Option<(&'static str, &'static st
     }
 }
 
+/// Notes and comments belong to one page and are never shared.
+pub(crate) fn private(book: &Opc<'_>, link: &Relation) -> bool {
+    details(book, link).is_some()
+}
+
 pub(crate) fn remove_private(
     book: &Opc<'_>,
     owner: &str,

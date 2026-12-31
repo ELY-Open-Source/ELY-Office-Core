@@ -164,6 +164,7 @@ impl Package {
                 source_cursor: std::sync::Mutex::new(()),
                 show_settings,
                 embedded_chart,
+                grafts: Default::default(),
                 body,
                 remaining,
                 loader: (end < total).then_some(loader),
