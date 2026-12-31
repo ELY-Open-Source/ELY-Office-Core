@@ -1,4 +1,14 @@
 use super::*;
+
+fn encode(
+    snapshot: &Snapshot,
+    fonts: &Fonts,
+    pages: &[&OutputPage],
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Result<Vec<u8>> {
+    super::encode(snapshot, fonts, pages, &PdfOptions::default(), cancelled).map(|file| file.bytes)
+}
+
 use eoc_model::{Crop, Document, Drawing, Model, Object, Picture, Shape};
 use eoc_render::picture_data;
 use eoc_text::{Paragraph, TextStyle};

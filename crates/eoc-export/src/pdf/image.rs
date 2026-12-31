@@ -297,19 +297,18 @@ fn pixels(
     out.stream(&format!("{base} /ColorSpace /DeviceRGB{mask}"), &rgb)
 }
 
-pub(super) struct Placed<'a> {
+pub(super) struct Placed {
     pub(super) id: Id,
-    pub(super) alt: &'a str,
     pub(super) commands: String,
 }
 
-pub(super) fn place<'a>(
+pub(super) fn place(
     out: &mut Writer<'_>,
-    model: &'a Model,
+    model: &Model,
     fonts: &Fonts,
     page: &OutputPage,
     image: &PrintedImage,
-) -> Result<Option<Placed<'a>>> {
+) -> Result<Option<Placed>> {
     let default = DrawingStyle::default();
     let style = model.drawing_style(image.object)?.unwrap_or(&default);
     place_in(
@@ -323,26 +322,21 @@ pub(super) fn place<'a>(
     )
 }
 
-pub(super) fn place_in<'a>(
+pub(super) fn place_in(
     out: &mut Writer<'_>,
-    model: &'a Model,
+    model: &Model,
     fonts: &Fonts,
     physical: u32,
     dimensions: [i64; 2],
     image: &PrintedImage,
     style: &DrawingStyle,
-) -> Result<Option<Placed<'a>>> {
+) -> Result<Option<Placed>> {
     out.check()?;
     let object = image.object;
     let Object::Drawing(drawing) = model.object(object)? else {
         return Err(PdfError::Unsupported(object));
     };
-    let Shape::Picture(Picture {
-        data,
-        crop,
-        alt_text,
-    }) = &drawing.shape
-    else {
+    let Shape::Picture(Picture { data, crop, .. }) = &drawing.shape else {
         return Err(PdfError::Unsupported(object));
     };
     if image.width <= 0 || image.height <= 0 {
@@ -414,9 +408,5 @@ pub(super) fn place_in<'a>(
     let id = pixels(out, decoded.page, &x, &y, &visible)?;
     let [a, b, c, d, e, f] = transform.matrix(&x, &y, extent[1]).map(points);
     let commands = format!("q\n{clip}{a} {b} {c} {d} {e} {f} cm\n/Im{id} Do\nQ\n");
-    Ok(Some(Placed {
-        id,
-        alt: alt_text,
-        commands,
-    }))
+    Ok(Some(Placed { id, commands }))
 }

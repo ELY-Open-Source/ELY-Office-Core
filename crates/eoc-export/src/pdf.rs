@@ -2,7 +2,10 @@
 mod equation;
 mod font;
 mod image;
+mod metadata;
 mod navigation;
+mod shaped;
+pub(crate) mod sheet;
 pub(crate) mod show;
 mod tags;
 mod writer;
@@ -10,14 +13,21 @@ mod writer;
 #[cfg(test)]
 mod tests;
 
+use crate::structure::{
+    Key, Node, TreeError,
+    document::{LineTags, Tagged, build},
+};
 use eoc_doc::{OutputPage, PrintedImage, PrintedLine, PrintedRect};
 use eoc_model::{EMU_PER_PT, ModelError, ObjectId, Snapshot};
 use eoc_render::ImageError;
 use eoc_text::{FontId, Fonts, LayoutError};
 use font::Subsets;
+pub(crate) use font::permitted_face;
+pub use metadata::{PdfFile, PdfOptions, PdfProperties, PdfReport, PdfTime};
 use navigation::Navigation;
 use std::collections::BTreeSet;
 use std::fmt::Write;
+use std::ops::Range;
 use tags::Tags;
 use writer::{Id, Writer, pt, real, unicode};
 
@@ -26,6 +36,10 @@ pub enum PdfError {
     Cancelled,
     ResourceLimit,
     InvalidStructure,
+    /// The requested document language is not a BCP 47 tag.
+    InvalidLanguage,
+    /// A property has a character or date with no PDF representation.
+    InvalidProperty,
     InvalidPage(u32),
     InvalidText(ObjectId),
     Unsupported(ObjectId),
@@ -50,6 +64,16 @@ pub enum PdfError {
 impl From<ModelError> for PdfError {
     fn from(error: ModelError) -> Self {
         Self::Model(error)
+    }
+}
+
+impl From<TreeError> for PdfError {
+    fn from(error: TreeError) -> Self {
+        match error {
+            TreeError::Cancelled => Self::Cancelled,
+            TreeError::Limit => Self::ResourceLimit,
+            TreeError::Model(error) => Self::Model(error),
+        }
     }
 }
 
@@ -101,16 +125,10 @@ impl Page {
         })
     }
 
-    fn begin(
-        &mut self,
-        out: &mut Writer<'_>,
-        tags: &mut Tags,
-        role: &str,
-        alt: &str,
-    ) -> Result<()> {
+    fn begin(&mut self, out: &mut Writer<'_>, tags: &mut Tags, node: Node, key: Key) -> Result<()> {
         let index = self.parents.len();
-        self.parents
-            .push(tags.mark(out, self.id, index, role, alt)?);
+        let (id, role) = tags.mark(out, self.id, index, node, key)?;
+        self.parents.push(id);
         writeln!(self.content, "/{role} << /MCID {index} >> BDC")?;
         Ok(())
     }
@@ -145,16 +163,21 @@ impl Page {
         snapshot: &Snapshot,
         fonts: &Fonts,
         source: &OutputPage,
-        image: &PrintedImage,
-    ) -> Result<()> {
+        (image, (node, key)): (&PrintedImage, (Node, Key)),
+    ) -> Result<bool> {
         let Some(placed) = image::place(out, snapshot.model(), fonts, source, image)? else {
-            return Ok(());
+            return Ok(false);
         };
         write!(self.images, " /Im{} {} 0 R", placed.id, placed.id)?;
-        self.begin(out, tags, "Figure", placed.alt)?;
+        let [left, right] =
+            [image.bounds.left, image.bounds.right].map(|x| x.clamp(0, source.width));
+        let [top, bottom] =
+            [image.bounds.top, image.bounds.bottom].map(|y| y.clamp(0, source.height));
+        tags.bounds(node, self.height, [left, top, right - left, bottom - top]);
+        self.begin(out, tags, node, key)?;
         self.content.push_str(&placed.commands);
         self.content.push_str("EMC\n");
-        Ok(())
+        Ok(true)
     }
 
     fn text(
@@ -164,6 +187,7 @@ impl Page {
         subsets: &mut Subsets<'_>,
         source: &OutputPage,
         item: &PrintedLine,
+        role: &LineTags,
     ) -> Result<()> {
         let line = &item.line;
         let invalid = PdfError::InvalidText(item.object);
@@ -187,18 +211,90 @@ impl Page {
                 Err(invalid)
             };
         }
-        if item.repeated {
-            // ISO 32000-1 §14.8.2.2. Only the first occurrence belongs to the reading order.
-            self.content
-                .push_str("/Artifact << /Type /Pagination /Subtype /Header >> BDC\n");
-        } else {
-            self.begin(out, tags, "P", "")?;
-        }
         if item.clip {
             let (bottom, top) = self.line_band(item)?;
             if bottom < 0 || top > self.height {
                 return Err(invalid);
             }
+        }
+        let rtl = line.clusters.iter().any(|c| c.rtl);
+        let segments = match role {
+            LineTags::Repeated => {
+                // ISO 32000-1 §14.8.2.2. Only the first occurrence belongs to the reading order.
+                self.content
+                    .push_str("/Artifact << /Type /Pagination /Subtype /Header >> BDC\n");
+                self.run(out, subsets, source, item, 0..line.clusters.len(), None)?;
+                self.content.push_str("EMC\n");
+                return Ok(());
+            }
+            LineTags::Running { header } => {
+                let kind = if *header { "Header" } else { "Footer" };
+                writeln!(
+                    self.content,
+                    "/Artifact << /Type /Pagination /Subtype /{kind} >> BDC"
+                )?;
+                let actual = rtl.then_some(value);
+                self.run(out, subsets, source, item, 0..line.clusters.len(), actual)?;
+                self.content.push_str("EMC\n");
+                return Ok(());
+            }
+            LineTags::Content(segments) => segments,
+        };
+        let mut next = 0;
+        for segment in segments {
+            if segment.clusters.start != next {
+                return Err(PdfError::InvalidStructure);
+            }
+            next = segment.clusters.end;
+        }
+        if next != line.clusters.len() {
+            return Err(PdfError::InvalidStructure);
+        }
+        // One replacement text covers the visual line even when a link divides it.
+        let divided = rtl && segments.len() > 1;
+        if divided {
+            writeln!(
+                self.content,
+                "/Span << /ActualText <{}> >> BDC",
+                unicode(value, true)?
+            )?;
+        }
+        for segment in segments {
+            self.begin(out, tags, segment.node, segment.key)?;
+            if let Some(language) = &segment.language {
+                writeln!(self.content, "/Span << /Lang ({language}) >> BDC")?;
+            }
+            let actual = (rtl && !divided).then_some(value);
+            self.run(out, subsets, source, item, segment.clusters.clone(), actual)?;
+            if segment.language.is_some() {
+                self.content.push_str("EMC\n");
+            }
+            self.content.push_str("EMC\n");
+        }
+        if divided {
+            self.content.push_str("EMC\n");
+        }
+        Ok(())
+    }
+
+    fn run(
+        &mut self,
+        out: &mut Writer<'_>,
+        subsets: &mut Subsets<'_>,
+        source: &OutputPage,
+        item: &PrintedLine,
+        clusters: Range<usize>,
+        actual: Option<&str>,
+    ) -> Result<()> {
+        let line = &item.line;
+        let invalid = PdfError::InvalidText(item.object);
+        let whole = clusters.end == line.clusters.len();
+        let mut cursor = match clusters.start.checked_sub(1) {
+            Some(previous) => line.clusters[previous].bytes.end,
+            None => line.bytes.start,
+        };
+        if item.clip {
+            let (bottom, _) = self.line_band(item)?;
             // Clip vertically across the entire line, including overhangs between styled runs.
             writeln!(
                 self.content,
@@ -209,8 +305,7 @@ impl Page {
             )?;
         }
         self.content.push_str(&color(item.color));
-        let rtl = !item.repeated && line.clusters.iter().any(|c| c.rtl);
-        if rtl {
+        if let Some(value) = actual {
             writeln!(
                 self.content,
                 "/Span << /ActualText <{}> >> BDC",
@@ -222,8 +317,7 @@ impl Page {
         }
         let mut current = None;
         let y = pt(self.height - item.baseline);
-        let mut cursor = line.bytes.start;
-        for (index, cluster) in line.clusters.iter().enumerate() {
+        for (index, cluster) in line.clusters[clusters].iter().enumerate() {
             if index.is_multiple_of(128) {
                 out.check()?;
             }
@@ -267,19 +361,18 @@ impl Page {
                 code.byte
             )?;
         }
-        if cursor != line.bytes.end {
+        if whole && cursor != line.bytes.end {
             return Err(invalid);
         }
         if !item.repeated {
             self.content.push_str("ET\n");
         }
-        if rtl {
+        if actual.is_some() {
             self.content.push_str("EMC\n");
         }
         if item.clip {
             self.content.push_str("Q\n");
         }
-        self.content.push_str("EMC\n");
         Ok(())
     }
 
@@ -325,78 +418,140 @@ impl Page {
     }
 }
 
+/// The page tree and the catalog that every kind of document ends with.
+struct Book {
+    catalog: Id,
+    tree: Id,
+    kids: String,
+    count: usize,
+    outline: String,
+    /// Printed figures without alternative text, in paint order.
+    missing: Vec<ObjectId>,
+}
+
+impl Book {
+    fn new(out: &mut Writer<'_>) -> Result<Self> {
+        Ok(Self {
+            catalog: out.reserve()?,
+            tree: out.reserve()?,
+            kids: String::new(),
+            count: 0,
+            outline: String::new(),
+            missing: Vec::new(),
+        })
+    }
+
+    fn add(&mut self, page: &Page) -> Result<()> {
+        write!(self.kids, " {} 0 R", page.id)?;
+        self.count += 1;
+        Ok(())
+    }
+
+    fn finish(
+        self,
+        mut out: Writer<'_>,
+        tags: Tags,
+        options: &PdfOptions,
+        language: Option<&str>,
+    ) -> Result<PdfFile> {
+        let Self {
+            catalog,
+            tree,
+            kids,
+            count,
+            outline,
+            missing,
+        } = self;
+        let structure = tags.finish(&mut out)?;
+        let entries = metadata::write(&mut out, &options.properties, language)?;
+        out.object(
+            tree,
+            &format!("<< /Type /Pages /Kids [{kids} ] /Count {count} >>"),
+        )?;
+        out.object(catalog, &format!(
+            "<< /Type /Catalog /Pages {tree} 0 R /MarkInfo << /Marked true >> /StructTreeRoot {structure} 0 R{outline}{} >>",
+            entries.catalog
+        ))?;
+        let title = options.properties.title.as_deref().unwrap_or_default();
+        Ok(PdfFile {
+            bytes: out.finish(catalog, entries.info)?,
+            report: PdfReport {
+                missing_title: title.trim().is_empty(),
+                missing_language: language.is_none(),
+                missing_alternatives: missing,
+            },
+        })
+    }
+}
+
 pub(super) fn encode(
     snapshot: &Snapshot,
     fonts: &Fonts,
     pages: &[&OutputPage],
+    options: &PdfOptions,
     cancelled: &mut dyn FnMut() -> bool,
-) -> Result<Vec<u8>> {
+) -> Result<PdfFile> {
     let mut out = Writer::new(cancelled)?;
     if pages.is_empty() {
         return Err(PdfError::InvalidStructure);
     }
-    let catalog = out.reserve()?;
-    let tree = out.reserve()?;
+    let model = snapshot.model();
+    let language = options.language(model)?;
+    let Tagged {
+        tree: content,
+        pages: roles,
+        links,
+        headings,
+    } = build(model, pages, language.clone(), out.cancelled())?;
+    let mut book = Book::new(&mut out)?;
     let mut subsets = Subsets::new(fonts);
-    let mut tags = Tags::new(&mut out)?;
-    let mut navigation = Navigation::new(snapshot.model());
-    let order = equation::order(&mut out, snapshot.model(), pages)?;
-    let mut kids = String::new();
-    for &source in pages {
+    let mut tags = Tags::new(&mut out, content)?;
+    let mut navigation = Navigation::new(model, links, headings);
+    let order = equation::order(&mut out, model, pages)?;
+    for (&source, roles) in pages.iter().zip(&roles) {
         out.check()?;
         let mut page = Page::new(&mut out, source)?;
-        write!(kids, " {} 0 R", page.id)?;
-        for image in source.images.iter().filter(|p| p.behind) {
-            page.image(&mut out, &mut tags, snapshot, fonts, source, image)?;
-        }
+        book.add(&page)?;
+        let mut images = |behind, page: &mut Page, out: &mut Writer<'_>, tags: &mut Tags| {
+            for (image, &role) in source
+                .images
+                .iter()
+                .zip(&roles.images)
+                .filter(|(image, _)| image.behind == behind)
+            {
+                if page.image(out, tags, snapshot, fonts, source, (image, role))?
+                    && tags.tree.get(role.0).alt.is_none()
+                {
+                    book.missing.push(image.object);
+                }
+            }
+            Ok::<_, PdfError>(())
+        };
+        images(true, &mut page, &mut out, &mut tags)?;
         for rect in &source.rects {
             out.check()?;
             page.rectangle(source, rect)?;
         }
-        let mut equations = source.equations.iter().peekable();
-        for line in &source.lines {
+        let mut equations = source.equations.iter().zip(&roles.equations).peekable();
+        for (line, role) in source.lines.iter().zip(&roles.lines) {
             out.check()?;
-            while let Some(item) =
-                equations.next_if(|item| order.get(&item.object) < order.get(&line.object))
+            while let Some((item, &role)) =
+                equations.next_if(|(item, _)| order.get(&item.object) < order.get(&line.object))
             {
-                page.equation(
-                    &mut out,
-                    &mut tags,
-                    &mut subsets,
-                    source,
-                    item,
-                    snapshot.model(),
-                )?;
+                page.equation(&mut out, &mut tags, &mut subsets, source, item, role)?;
             }
-            page.text(&mut out, &mut tags, &mut subsets, source, line)?;
+            page.text(&mut out, &mut tags, &mut subsets, source, line, role)?;
             if !line.repeated {
                 navigation.line(&mut out, &mut tags, &mut page, line)?;
             }
         }
-        for item in equations {
-            page.equation(
-                &mut out,
-                &mut tags,
-                &mut subsets,
-                source,
-                item,
-                snapshot.model(),
-            )?;
+        for (item, &role) in equations {
+            page.equation(&mut out, &mut tags, &mut subsets, source, item, role)?;
         }
-        for image in source.images.iter().filter(|p| !p.behind) {
-            page.image(&mut out, &mut tags, snapshot, fonts, source, image)?;
-        }
-        page.write(&mut out, &mut tags, tree, source.width)?;
+        images(false, &mut page, &mut out, &mut tags)?;
+        page.write(&mut out, &mut tags, book.tree, source.width)?;
     }
     subsets.write(&mut out)?;
-    let links = navigation.write(&mut out)?;
-    let structure = tags.finish(&mut out)?;
-    out.object(
-        tree,
-        &format!("<< /Type /Pages /Kids [{kids} ] /Count {} >>", pages.len()),
-    )?;
-    out.object(catalog, &format!(
-        "<< /Type /Catalog /Pages {tree} 0 R /MarkInfo << /Marked true >> /StructTreeRoot {structure} 0 R{links} >>"
-    ))?;
-    out.finish(catalog)
+    book.outline = navigation.write(&mut out)?;
+    book.finish(out, tags, options, language.as_deref())
 }

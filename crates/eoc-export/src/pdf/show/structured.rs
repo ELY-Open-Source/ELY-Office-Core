@@ -1,5 +1,7 @@
 use super::*;
 use crate::show::structured::{Content, Grid, Plot, Structured};
+use crate::structure::Role;
+use eoc_model::Object;
 use eoc_render::{
     Point,
     chart::{Mark, Shape, arc_segments},
@@ -32,8 +34,11 @@ impl Painter<'_, '_> {
     pub(super) fn structured(
         &mut self,
         page: &mut Page,
+        source: &Output<'_>,
         item: &Item,
         data: &Structured,
+        parent: Node,
+        bounds: [i64; 4],
     ) -> Result<()> {
         let rect = item.bounds;
         writeln!(
@@ -45,7 +50,10 @@ impl Painter<'_, '_> {
             pt(rect.height_emu as i64)
         )?;
         match &data.0 {
-            Content::Table(grid) => self.table(page, grid)?,
+            Content::Table(grid) => {
+                let cells = self.cells(parent, source, item.id, grid)?;
+                self.table(page, grid, &cells)?;
+            }
             Content::Chart(plot) => {
                 let [w, h] = plot.size;
                 writeln!(
@@ -54,14 +62,31 @@ impl Painter<'_, '_> {
                     points(rect.width_emu as f64 / f64::from(w)),
                     points(rect.height_emu as f64 / f64::from(h))
                 )?;
-                self.chart(page, plot)?;
+                let key = self.next_key();
+                let figure = self.tags.tree.add(parent, Role::Figure, key)?;
+                let Object::Chart(chart) = source.snapshot.model().object(item.id)? else {
+                    return Err(PdfError::Unsupported(item.id));
+                };
+                if chart.title.trim().is_empty() {
+                    self.missing.push(item.id);
+                } else {
+                    self.tags.tree.get_mut(figure).alt = Some(chart.title.clone());
+                }
+                self.tags.bounds(figure, page.height, bounds);
+                self.chart(page, plot, figure)?;
             }
         }
         page.content.push_str("Q\n");
         Ok(())
     }
 
-    fn table(&mut self, page: &mut Page, grid: &Grid) -> Result<()> {
+    fn table(
+        &mut self,
+        page: &mut Page,
+        grid: &Grid,
+        cells: &BTreeMap<(u32, u32), Node>,
+    ) -> Result<()> {
+        let mut current = None;
         if !grid.bands.is_empty() {
             page.content.push_str("/Artifact BMC\n");
             for (i, band) in grid.bands.iter().enumerate() {
@@ -83,8 +108,17 @@ impl Painter<'_, '_> {
         }
         for label in &grid.labels {
             let row = &label.line;
+            let cell = *cells.get(&label.cell).ok_or(PdfError::InvalidStructure)?;
+            let node = match current {
+                Some((owner, node)) if owner == cell => node,
+                _ => {
+                    let key = self.next_key();
+                    self.tags.tree.add(cell, Role::Paragraph, key)?
+                }
+            };
+            current = Some((cell, node));
             if label.angle == 0 {
-                self.line(page, row, &[])?;
+                self.line(page, row, &[], Some(node))?;
             } else {
                 let s = label.angle.signum();
                 writeln!(
@@ -101,16 +135,17 @@ impl Painter<'_, '_> {
                     text: row.text.clone(),
                     line: row.line.clone(),
                 };
-                self.line(page, &local, &[])?;
+                self.line(page, &local, &[], Some(node))?;
                 page.content.push_str("Q\n");
             }
         }
         Ok(())
     }
 
-    fn chart(&mut self, page: &mut Page, plot: &Plot) -> Result<()> {
+    fn chart(&mut self, page: &mut Page, plot: &Plot, figure: Node) -> Result<()> {
         let [w, h] = plot.size;
-        writeln!(page.content, "/Artifact BMC\n1 1 1 rg 0 0 {w} {h} re f")?;
+        page.begin(&mut self.out, &mut self.tags, figure, (0, 0))?;
+        writeln!(page.content, "1 1 1 rg 0 0 {w} {h} re f")?;
         for (i, mark) in plot.layout.marks().iter().enumerate() {
             if i.is_multiple_of(64) {
                 self.out.check()?;
@@ -120,6 +155,8 @@ impl Painter<'_, '_> {
         page.content.push_str("EMC\n");
         for label in plot.layout.labels() {
             let text: Arc<str> = label.text.as_str().into();
+            let key = self.next_key();
+            let node = self.tags.tree.add(figure, Role::Paragraph, key)?;
             let [r, g, b, a] = label.rgba;
             for (line, origin, scale) in label.lines() {
                 if line.clusters.is_empty() {
@@ -140,7 +177,7 @@ impl Painter<'_, '_> {
                     text: text.clone(),
                     line: line.clone(),
                 };
-                self.line(page, &local, &[])?;
+                self.line(page, &local, &[], Some(node))?;
                 page.content.push_str("Q\n");
             }
         }

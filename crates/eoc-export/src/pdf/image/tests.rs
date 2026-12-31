@@ -1,4 +1,5 @@
 use super::*;
+use crate::PdfOptions;
 use eoc_doc::WrapRect;
 use eoc_model::{Document, Drawing, Snapshot};
 use eoc_render::picture_data;
@@ -71,7 +72,14 @@ fn sample(style: DrawingStyle, crop: Crop, x: i64, y: i64) -> (Snapshot, OutputP
 }
 
 fn encode(snapshot: &Snapshot, page: &OutputPage) -> Result<Vec<u8>> {
-    super::super::encode(snapshot, &Fonts::default(), &[page], &mut || false)
+    super::super::encode(
+        snapshot,
+        &Fonts::default(),
+        &[page],
+        &PdfOptions::default(),
+        &mut || false,
+    )
+    .map(|file| file.bytes)
 }
 
 fn contains(output: &[u8], bytes: &[u8]) -> bool {

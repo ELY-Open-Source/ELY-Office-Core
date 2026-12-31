@@ -229,13 +229,9 @@ fn failures_in_one_item_leave_the_others_complete_and_publish_nothing_of_their_o
         Outcome::Failed { cause: Cause::Output(PageError::Io(e)), cleanup: None }
             if e.kind() == io::ErrorKind::StorageFull
     ));
-    assert!(matches!(
-        outcomes[4],
-        Outcome::Failed {
-            cause: Cause::Output(PageError::UnsupportedFormat),
-            ..
-        }
-    ));
+    let pdf = &disk.published[&(4, 0)];
+    assert_eq!((receipt(4).files, receipt(4).bytes), (1, pdf.len() as u64));
+    assert!(pdf.starts_with(b"%PDF-1.7") && pdf.ends_with(b"%%EOF\n"));
     assert!(matches!(
         outcomes[5],
         Outcome::Failed {
@@ -243,7 +239,7 @@ fn failures_in_one_item_leave_the_others_complete_and_publish_nothing_of_their_o
             cleanup: None
         }
     ));
-    for index in [1, 3, 4, 5] {
+    for index in [1, 3, 5] {
         assert!(published(&disk, index).is_empty());
     }
     assert_eq!(receipt(6).files, 4);

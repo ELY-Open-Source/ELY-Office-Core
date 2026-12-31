@@ -1,22 +1,26 @@
 #![forbid(unsafe_code)]
 
 pub mod batch;
+mod embedding;
 pub mod image;
 mod pdf;
 pub mod print;
 pub mod sheet;
 pub mod show;
+mod structure;
+pub mod text;
 
 use std::num::NonZeroU64;
 use std::ops::RangeInclusive;
 
+pub use embedding::{EmbeddingReport, ReplacedFont};
 use eoc_doc::{
     FieldError, OutputPage, PaginationError, PrintOptions, ReviewView, Statistics,
     paginate_for_print, statistics,
 };
 use eoc_model::{ModelError, Snapshot};
 use eoc_text::Fonts;
-pub use pdf::PdfError;
+pub use pdf::{PdfError, PdfFile, PdfOptions, PdfProperties, PdfReport, PdfTime};
 
 #[derive(Debug)]
 pub enum OutputError {
@@ -265,12 +269,23 @@ impl PrintJob<'_> {
     }
 
     pub fn pdf(&self, cancelled: &mut dyn FnMut() -> bool) -> Result<Vec<u8>, PdfError> {
-        pdf::encode(self.snapshot, self.fonts, &self.pages, cancelled).inspect_err(|code| {
-            eprintln!(
-                "stage=pdf revision={} pages={} code={code:?}",
-                self.snapshot.version().revision,
-                self.pages.len()
-            );
-        })
+        Ok(self.pdf_with(&PdfOptions::default(), cancelled)?.bytes)
+    }
+
+    /// The report lists what is still missing for assistive technology.
+    pub fn pdf_with(
+        &self,
+        options: &PdfOptions,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<PdfFile, PdfError> {
+        pdf::encode(self.snapshot, self.fonts, &self.pages, options, cancelled).inspect_err(
+            |code| {
+                eprintln!(
+                    "stage=pdf revision={} pages={} code={code:?}",
+                    self.snapshot.version().revision,
+                    self.pages.len()
+                );
+            },
+        )
     }
 }

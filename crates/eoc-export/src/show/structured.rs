@@ -1,7 +1,7 @@
 use super::{Error, LIMIT, Line, Result, charge, checkpoint, layout};
 use eoc_model::{Object, ObjectId, SlideRect, Snapshot};
 use eoc_render::{EMU_PER_LOGICAL_PX, ImagePage, chart};
-use eoc_text::{FontIssue, Fonts, TextStyle};
+use eoc_text::{FontIssue, Fonts, LineBox, TextStyle};
 
 mod cells;
 mod image;
@@ -30,6 +30,8 @@ pub(crate) struct Band {
 }
 
 pub(crate) struct Caption {
+    /// Row and column of the owning cell.
+    pub cell: (u32, u32),
     pub line: Line,
     pub angle: i32,
 }
@@ -75,6 +77,23 @@ impl Structured {
             }
             _ => return Err(Error::UnsupportedObject(id)),
         }))
+    }
+
+    pub(super) fn visit_lines(&self, visit: &mut dyn FnMut(&LineBox, i64, i64)) {
+        match &self.0 {
+            Content::Table(grid) => {
+                for label in &grid.labels {
+                    visit(&label.line.line, label.line.x, label.line.baseline);
+                }
+            }
+            Content::Chart(plot) => {
+                for label in plot.layout.labels() {
+                    for (line, origin, _) in label.lines() {
+                        visit(line, origin.x.round() as i64, origin.y.round() as i64);
+                    }
+                }
+            }
+        }
     }
 
     pub(super) fn image(

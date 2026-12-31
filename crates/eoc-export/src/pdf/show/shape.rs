@@ -1,4 +1,4 @@
-use super::*;
+use super::{content::Body, *};
 use crate::show::gradient::Gradient;
 use eoc_model::{Fill, Segment, Stroke, VectorPath};
 use eoc_render::{EMU_PER_LOGICAL_PX, Rotation};
@@ -137,6 +137,7 @@ impl Painter<'_, '_> {
         lines: &[crate::show::scene::Row],
         dimensions: [u64; 2],
         opacity: u8,
+        mut body: Option<Body>,
     ) -> Result<()> {
         for group in lines.chunk_by(|a, b| a.rotation == b.rotation) {
             page.content.push_str("q\n");
@@ -146,7 +147,11 @@ impl Painter<'_, '_> {
             }
             self.opacity(page, opacity)?;
             for row in group {
-                self.line(page, &row.data, &row.formats)?;
+                let node = match &mut body {
+                    Some(body) => Some(self.row_node(body, row)?),
+                    None => None,
+                };
+                self.line(page, &row.data, &row.formats, node)?;
             }
             page.content.push_str("Q\n");
         }
@@ -171,7 +176,7 @@ impl Painter<'_, '_> {
         Ok(())
     }
 
-    pub(super) fn shape(&mut self, page: &mut Page, item: &Item) -> Result<()> {
+    pub(super) fn shape(&mut self, page: &mut Page, item: &Item, body: Body) -> Result<()> {
         let style = &item.style;
         let invalid = PdfError::Unsupported(item.id);
         if style.shadow.is_some() {
@@ -243,7 +248,7 @@ impl Painter<'_, '_> {
             if mirrored {
                 writeln!(page.content, "q -1 0 0 1 {} 0 cm", pt(b.width_emu as i64))?;
             }
-            self.rows(page, lines, dimensions, style.opacity)?;
+            self.rows(page, lines, dimensions, style.opacity, Some(body))?;
             if mirrored {
                 page.content.push_str("Q\n");
             }

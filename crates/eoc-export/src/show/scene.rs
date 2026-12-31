@@ -2,8 +2,8 @@ use std::collections::btree_map::Entry;
 
 use super::*;
 use eoc_model::{
-    DrawingStyle, Fill, MediaKind, Object, ResolvedBox, Shape, SlideGeometry, SlideObjectLayer,
-    TextFormat, VectorPath,
+    DrawingStyle, Fill, MediaKind, Numbering, Object, ResolvedBox, Shape, SlideGeometry,
+    SlideObjectLayer, TextFormat, VectorPath,
 };
 use eoc_render::{Rotation, SlideTextLine, layout_slide_text};
 use eoc_text::{FontId, FontIssueKind};
@@ -49,6 +49,9 @@ pub(crate) struct Row {
     pub data: Line,
     pub rotation: i32,
     pub formats: Arc<[TextFormat]>,
+    pub paragraph: usize,
+    pub label: bool,
+    pub numbering: Option<Arc<Numbering>>,
 }
 
 pub(crate) fn format_at(formats: &[TextFormat], at: usize) -> Option<&eoc_model::Format> {
@@ -179,6 +182,7 @@ fn text(
             value,
             Arc::<[TextFormat]>::from(p.formats.clone()),
             Arc::<str>::from(label),
+            p.flow.numbering.clone().map(Arc::new),
         ));
     }
     let layout = layout_slide_text(fonts, content)?;
@@ -195,7 +199,8 @@ fn text(
             checkpoint(cancelled)?;
         }
         let p = &content.paragraphs[row.paragraph];
-        let (text, formats, label) = &parts[row.paragraph];
+        let paragraph = row.paragraph;
+        let (text, formats, label, numbering) = &parts[paragraph];
         let line = row.line;
         layout::check_line(&line, remaining)?;
         let x = row.x;
@@ -218,6 +223,9 @@ fn text(
                 },
                 rotation: row.rotation,
                 formats: Arc::default(),
+                paragraph,
+                label: true,
+                numbering: numbering.clone(),
             });
             continue;
         }
@@ -231,6 +239,9 @@ fn text(
             },
             rotation: row.rotation,
             formats: formats.clone(),
+            paragraph,
+            label: false,
+            numbering: numbering.clone(),
         };
         issues_for(fonts, p.bytes.start, &row, issues, &mut checked)?;
         lines.push(row);

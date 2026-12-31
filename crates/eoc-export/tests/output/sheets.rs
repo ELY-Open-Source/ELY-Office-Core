@@ -129,10 +129,8 @@ fn text_runs_over_empty_cells_and_numbers_never_lose_digits_silently() {
     assert!(inked(64..128, 0..20) && inked(64..90, 20..40));
     assert!(!inked(110..320, 20..40));
     assert!(!inked(128..160, 40..60) && inked(180..192, 40..60));
-    assert!(matches!(
-        set.pdf(&mut || false),
-        Err(PageError::UnsupportedFormat)
-    ));
+    let file = set.pdf(&mut || false).unwrap();
+    assert!(file.starts_with(b"%PDF-1.7") && file.ends_with(b"%%EOF\n"));
 }
 
 #[test]

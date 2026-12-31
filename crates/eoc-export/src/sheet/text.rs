@@ -26,6 +26,16 @@ pub enum Newline {
     Cr,
 }
 
+impl Newline {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CrLf => "\r\n",
+            Self::Lf => "\n",
+            Self::Cr => "\r",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct TextOptions {
     pub dialect: Dialect,
@@ -485,11 +495,7 @@ pub fn export_text(
         dangerous_fields: 0,
     };
 
-    let newline = match options.newline {
-        Newline::CrLf => "\r\n",
-        Newline::Lf => "\n",
-        Newline::Cr => "\r",
-    };
+    let newline = options.newline.as_str();
     let mut code = [0; 4];
     let separator: &str = dialect.delimiter.encode_utf8(&mut code);
     let encoding = dialect.encoding;

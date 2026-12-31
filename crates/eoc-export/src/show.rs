@@ -2,8 +2,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::PdfError;
 use crate::image::{Format, LIMIT, PageError, PageImage, PixelLayout, Resolution};
+use crate::{PdfError, PdfFile, PdfOptions};
 use eoc_model::memory::{MemoryError, Room, collect, on_behalf};
 use eoc_model::{
     CommentTarget, DiagnosticKind, Model, ModelError, ObjectId, SlideId, SlideRect, SlideSize,
@@ -312,6 +312,36 @@ impl<'a> Output<'a> {
         &self.pages
     }
 
+    /// Every shaped line on one sheet with its paint origin inside its own box.
+    pub(crate) fn visit_lines(&self, page: &Page, visit: &mut dyn FnMut(&LineBox, i64, i64)) {
+        let mut lines = |items: &[Line]| {
+            for item in items {
+                visit(&item.line, item.x, item.baseline);
+            }
+        };
+        lines(&page.header);
+        for items in page.annotations.values() {
+            lines(items);
+        }
+        lines(&page.footer);
+        for scene in page.slides.iter().map(|p| &self.scenes[&p.slide]) {
+            for row in scene.fields.iter().flat_map(|field| &field.lines) {
+                visit(&row.data.line, row.data.x, row.data.baseline);
+            }
+            for item in &scene.items {
+                match &item.ink {
+                    scene::Ink::Text { lines } => {
+                        for row in lines {
+                            visit(&row.data.line, row.data.x, row.data.baseline);
+                        }
+                    }
+                    scene::Ink::Structured(data) => data.visit_lines(visit),
+                    _ => {}
+                }
+            }
+        }
+    }
+
     pub fn snapshot(&self) -> &Snapshot {
         self.snapshot
     }
@@ -346,7 +376,16 @@ impl<'a> Output<'a> {
     }
 
     pub fn pdf(&self, cancelled: &mut dyn FnMut() -> bool) -> Result<Vec<u8>> {
-        Ok(crate::pdf::show::encode(self, cancelled)?)
+        Ok(self.pdf_with(&PdfOptions::default(), cancelled)?.bytes)
+    }
+
+    /// The report lists what is still missing for assistive technology.
+    pub fn pdf_with(
+        &self,
+        options: &PdfOptions,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<PdfFile> {
+        Ok(crate::pdf::show::encode(self, options, cancelled)?)
     }
 
     /// Zero-based physical page index. Background and output use straight sRGB RGBA8.

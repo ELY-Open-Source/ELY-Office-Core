@@ -36,8 +36,6 @@ pub enum PageError {
     InvalidQuality,
     /// The format has no alpha channel for the requested background.
     Transparency,
-    /// The page set has no writer for this format.
-    UnsupportedFormat,
     Limit,
     Memory(MemoryError),
     Cancelled,
@@ -514,7 +512,7 @@ impl<'a> PageSet<'a> {
         match &self.source {
             Source::Document(job) => Ok(job.pdf(cancelled)?),
             Source::Slides(pages) => Ok(pages.output.pdf(cancelled)?),
-            Source::Sheets(_) => Err(PageError::UnsupportedFormat),
+            Source::Sheets(pages) => Ok(pages.pdf(cancelled)?),
         }
     }
 }

@@ -1,11 +1,16 @@
+use super::shaped::{Shaped, spoken};
 use super::*;
 use crate::show::{
     Line, Output, Page as Sheet, Placement,
     scene::{Ink, Item, format_at},
 };
-use eoc_model::{SlideId, SlideSize, TextFormat};
+use crate::structure::{Role, Tree};
+use content::Body;
+use eoc_model::{Object, Shape, SlideId, SlideSize, TextFormat};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
+mod content;
 mod gradient;
 mod shape;
 mod structured;
@@ -17,6 +22,12 @@ struct Painter<'a, 'f> {
     alpha: BTreeSet<u8>,
     shadings: String,
     destinations: BTreeMap<SlideId, String>,
+    names: BTreeMap<SlideId, String>,
+    base: Option<Arc<str>>,
+    sections: BTreeMap<SlideId, Node>,
+    annotations: BTreeMap<SlideId, (Arc<str>, usize, Node)>,
+    sequence: usize,
+    missing: Vec<ObjectId>,
 }
 
 fn points(emu: f64) -> String {
@@ -95,65 +106,45 @@ impl Painter<'_, '_> {
         Ok(())
     }
 
-    fn line(&mut self, page: &mut Page, data: &Line, formats: &[TextFormat]) -> Result<()> {
-        let line = &data.line;
-        let value = data
-            .text
-            .get(line.bytes.clone())
-            .ok_or(PdfError::InvalidStructure)?;
-        if value.is_empty() {
+    /// Text without an element belongs to the page layout, not to the slide content.
+    fn line(
+        &mut self,
+        page: &mut Page,
+        data: &Line,
+        formats: &[TextFormat],
+        node: Option<Node>,
+    ) -> Result<()> {
+        let shaped = Shaped {
+            text: &data.text,
+            line: &data.line,
+            x: data.x,
+            baseline: data.baseline,
+            color: data.color,
+            formats,
+            issues: &[],
+        };
+        let Some(value) = shaped.value()? else {
             return Ok(());
-        }
-        if line.clusters.is_empty()
-            || !line.ruby.is_empty()
-            || line.clusters.iter().any(|c| c.sideways)
-        {
-            return Err(PdfError::InvalidStructure);
-        }
+        };
         self.out.check()?;
         if !formats.is_empty() {
             highlights(page, data, formats)?;
         }
-        page.begin(&mut self.out, &mut self.tags, "P", "")?;
-        writeln!(
-            page.content,
-            "/Span << /ActualText <{}> >> BDC\nBT",
-            unicode(value, true)?
-        )?;
-        let mut previous = None;
-        let mut rgb = None;
-        let y = pt(data.baseline);
-        for (i, c) in line.clusters.iter().enumerate() {
-            if i.is_multiple_of(128) {
-                self.out.check()?;
+        let own = match node {
+            Some(node) => {
+                let key = self.next_key();
+                page.begin(&mut self.out, &mut self.tags, node, key)?;
+                let language = self.tags.tree.get(node).language.clone();
+                language.or_else(|| self.base.clone())
             }
-            let text = data
-                .text
-                .get(c.bytes.clone())
-                .ok_or(PdfError::InvalidStructure)?;
-            let code = self.subsets.code(&mut self.out, c, text, &[])?;
-            let ink = format_at(formats, c.bytes.start)
-                .and_then(|f| f.color_rgb)
-                .unwrap_or(data.color);
-            if rgb != Some(ink) {
-                rgb = Some(ink);
-                page.content.push_str(&color(ink));
+            None => {
+                page.content
+                    .push_str("/Artifact << /Type /Pagination >> BDC\n");
+                self.base.clone()
             }
-            if previous != Some(code.font) {
-                previous = Some(code.font);
-                page.fonts.insert(code.font);
-                writeln!(page.content, "/F{} 1 Tf", code.font)?;
-            }
-            writeln!(
-                page.content,
-                "{} 0 0 {} {} {y} Tm <{:02X}> Tj",
-                pt(c.x_size_emu),
-                pt(-c.size_emu),
-                pt(data.x + c.start),
-                code.byte
-            )?;
-        }
-        page.content.push_str("ET\nEMC\nEMC\n");
+        };
+        shaped.paint(&mut self.out, &mut self.subsets, page, value, own.as_ref())?;
+        page.content.push_str("EMC\n");
         Ok(())
     }
 
@@ -163,6 +154,8 @@ impl Painter<'_, '_> {
         source: &Output<'_>,
         physical: u32,
         item: &Item,
+        parent: Node,
+        area: [i64; 4],
     ) -> Result<()> {
         let bounds = item.bounds;
         let (x, y) = (bounds.left_emu, bounds.top_emu);
@@ -197,12 +190,25 @@ impl Painter<'_, '_> {
             return Ok(());
         };
         write!(page.images, " /Im{} {} 0 R", placed.id, placed.id)?;
-        let alt = if model.slide_media(item.id)?.is_some() {
-            ""
-        } else {
-            placed.alt
+        let key = self.next_key();
+        let figure = self.tags.tree.add(parent, Role::Figure, key)?;
+        // A poster frame carries the media name here, not a description of the picture.
+        let alt = match model.object(item.id)? {
+            Object::Drawing(drawing) if model.slide_media(item.id)?.is_none() => {
+                match &drawing.shape {
+                    Shape::Picture(picture) => picture.alt_text.trim(),
+                    _ => "",
+                }
+            }
+            _ => "",
         };
-        page.begin(&mut self.out, &mut self.tags, "Figure", alt)?;
+        if alt.is_empty() {
+            self.missing.push(item.id);
+        } else {
+            self.tags.tree.get_mut(figure).alt = Some(alt.to_owned());
+        }
+        self.tags.bounds(figure, page.height, area);
+        page.begin(&mut self.out, &mut self.tags, figure, (0, 0))?;
         writeln!(
             page.content,
             "q 1 0 0 -1 0 {} cm",
@@ -220,8 +226,14 @@ impl Painter<'_, '_> {
         source: &Output<'_>,
         position: Placement,
         item: &Item,
+        node: Node,
     ) -> Result<()> {
-        let Some(destination) = item.link.and_then(|id| self.destinations.get(&id)) else {
+        let Some(target) = item.link else {
+            return Ok(());
+        };
+        let (Some(destination), Some(name)) =
+            (self.destinations.get(&target), self.names.get(&target))
+        else {
             return Ok(());
         };
         let rect = if matches!(item.ink, Ink::Structured(_)) {
@@ -248,9 +260,10 @@ impl Painter<'_, '_> {
             return Err(PdfError::UnsupportedLink(item.id));
         }
         let annotation = self.out.reserve()?;
-        let parent = self.tags.link(&mut self.out, page.id, annotation)?;
+        let parent = self.tags.link(&mut self.out, page.id, node, annotation)?;
         self.out.object(annotation,&format!(
-            "<< /Type /Annot /Subtype /Link /Rect [{x1} {y1} {x2} {y2}] /Border [0 0 0] /Dest {destination} /StructParent {parent} >>"
+            "<< /Type /Annot /Subtype /Link /Rect [{x1} {y1} {x2} {y2}] /Border [0 0 0] /Dest {destination} /StructParent {parent} /F 4 /Contents <{}> >>",
+            unicode(name, true)?
         ))?;
         write!(page.annotations, " {annotation} 0 R")?;
         Ok(())
@@ -287,11 +300,12 @@ impl Painter<'_, '_> {
             self.background(page, sheet.size, [r, g, b, 255])?;
         }
         for line in &sheet.header {
-            self.line(page, line, &[])?;
+            self.line(page, line, &[], None)?;
         }
         for &position in &sheet.slides {
             self.out.check()?;
             let scene = &source.scenes[&position.slide];
+            let section = self.section(position.slide)?;
             let rect = position.bounds;
             let [w, h] = size(source.size);
             writeln!(
@@ -325,23 +339,38 @@ impl Painter<'_, '_> {
                 if let Some(fill) = &field.content.style.fill {
                     self.surface(page, size, fill, physical)?;
                 }
-                self.rows(page, &field.lines, [b.width_emu, b.height_emu], 255)?;
+                self.rows(page, &field.lines, [b.width_emu, b.height_emu], 255, None)?;
                 page.content.push_str("Q\n");
             }
             for item in &scene.items {
                 self.out.check()?;
+                let area = content::placed(position, source.size, item.bounds);
+                let linked = item
+                    .link
+                    .is_some_and(|id| self.destinations.contains_key(&id));
+                let parent = if linked {
+                    let key = self.next_key();
+                    self.tags.tree.add(section, Role::Link, key)?
+                } else {
+                    section
+                };
                 match &item.ink {
-                    Ink::Picture => self.image(page, source, physical, item)?,
-                    Ink::Structured(data) => self.structured(page, item, data)?,
+                    Ink::Picture => self.image(page, source, physical, item, parent, area)?,
+                    Ink::Structured(data) => {
+                        self.structured(page, source, item, data, parent, area)?;
+                    }
                     Ink::Group => {}
-                    _ => self.shape(page, item)?,
+                    _ => {
+                        let level = content::heading(content::placeholder(source, item.id)?);
+                        self.shape(page, item, Body::new(parent, level))?;
+                    }
                 }
-                self.link(page, source, position, item)?;
+                self.link(page, source, position, item, parent)?;
             }
             page.content.push_str("Q\n");
             if let Some(lines) = sheet.annotations.get(&position.slide) {
                 for line in lines {
-                    self.line(page, line, &[])?;
+                    self.annotation(page, position.slide, line)?;
                 }
             }
         }
@@ -351,11 +380,11 @@ impl Painter<'_, '_> {
                 continue;
             }
             for line in lines {
-                self.line(page, line, &[])?;
+                self.annotation(page, *id, line)?;
             }
         }
         for line in &sheet.footer {
-            self.line(page, line, &[])?;
+            self.line(page, line, &[], None)?;
         }
         page.content.push_str("Q\n");
         if !self.shadings.is_empty() {
@@ -378,67 +407,46 @@ impl Painter<'_, '_> {
     }
 }
 
-fn outlines(out: &mut Writer<'_>, pages: &[Page]) -> Result<Id> {
-    let root = out.reserve()?;
-    let ids = pages
-        .iter()
-        .map(|_| out.reserve())
-        .collect::<Result<Vec<_>>>()?;
-    for (i, page) in pages.iter().enumerate() {
-        out.check()?;
-        let mut links = String::new();
-        if i > 0 {
-            write!(links, " /Prev {} 0 R", ids[i - 1])?;
-        }
-        if let Some(next) = ids.get(i + 1) {
-            write!(links, " /Next {next} 0 R")?;
-        }
-        out.object(
-            ids[i],
-            &format!(
-                "<< /Title ({}) /Parent {root} 0 R{links} /Dest [{} 0 R /Fit] >>",
-                i + 1,
-                page.id
-            ),
-        )?;
-    }
-    let first = ids.first().ok_or(PdfError::InvalidStructure)?;
-    let last = ids.last().ok_or(PdfError::InvalidStructure)?;
-    out.object(
-        root,
-        &format!(
-            "<< /Type /Outlines /First {first} 0 R /Last {last} 0 R /Count {} >>",
-            ids.len()
-        ),
-    )?;
-    Ok(root)
-}
-
-pub(crate) fn encode(source: &Output<'_>, cancelled: &mut dyn FnMut() -> bool) -> Result<Vec<u8>> {
+pub(crate) fn encode(
+    source: &Output<'_>,
+    options: &PdfOptions,
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Result<PdfFile> {
     let mut out = Writer::new(cancelled)?;
-    let catalog = out.reserve()?;
-    let tree = out.reserve()?;
-    let tags = Tags::new(&mut out)?;
+    let base = options.language(source.snapshot.model())?;
+    let mut book = Book::new(&mut out)?;
+    let tags = Tags::new(&mut out, Tree::new())?;
     let mut destinations = BTreeMap::new();
+    let mut names = BTreeMap::new();
+    let mut entries = Vec::new();
     let mut pages = Vec::new();
-    let mut kids = String::new();
     for (i, sheet) in source.pages.iter().enumerate() {
         out.check()?;
         let [w, h] = size(sheet.size);
         let physical = u32::try_from(i + 1).map_err(|_| PdfError::ResourceLimit)?;
         let page = Page::dimensions(&mut out, physical, w, h)?;
-        write!(kids, " {} 0 R", page.id)?;
+        book.add(&page)?;
+        let mut heading = None;
         for position in &sheet.slides {
             let x = pt(position.bounds.left_emu);
             let y = pt(h - position.bounds.top_emu);
-            destinations.insert(
-                position.slide,
-                format!("[{} 0 R /XYZ {x} {y} null]", page.id),
-            );
+            let destination = format!("[{} 0 R /XYZ {x} {y} null]", page.id);
+            let title = content::title(source, &source.scenes[&position.slide])?;
+            let name = title.unwrap_or_else(|| physical.to_string());
+            if heading.is_none() {
+                heading = Some(name.clone());
+            }
+            names.insert(position.slide, name);
+            destinations.insert(position.slide, destination);
         }
+        entries.push(navigation::Bookmark {
+            title: heading.unwrap_or_else(|| physical.to_string()),
+            destination: format!("[{} 0 R /Fit]", page.id),
+            level: 1,
+        });
         pages.push(page);
     }
-    let outline = outlines(&mut out, &pages)?;
+    book.outline = navigation::outline(&mut out, entries)?;
     let mut painter = Painter {
         out,
         tags,
@@ -446,28 +454,24 @@ pub(crate) fn encode(source: &Output<'_>, cancelled: &mut dyn FnMut() -> bool) -
         alpha: BTreeSet::new(),
         shadings: String::new(),
         destinations,
+        names,
+        base: base.clone(),
+        sections: BTreeMap::new(),
+        annotations: BTreeMap::new(),
+        sequence: 0,
+        missing: Vec::new(),
     };
     for (i, (sheet, mut page)) in source.pages.iter().zip(pages).enumerate() {
         painter.paint(&mut page, source, sheet, (i + 1) as u32)?;
         page.write(
             &mut painter.out,
             &mut painter.tags,
-            tree,
+            book.tree,
             sheet.size.width_emu as i64,
         )?;
     }
     let mut out = painter.out;
     painter.subsets.write(&mut out)?;
-    let structure = painter.tags.finish(&mut out)?;
-    out.object(
-        tree,
-        &format!(
-            "<< /Type /Pages /Kids [{kids} ] /Count {} >>",
-            source.pages.len()
-        ),
-    )?;
-    out.object(catalog,&format!(
-        "<< /Type /Catalog /Pages {tree} 0 R /Outlines {outline} 0 R /MarkInfo << /Marked true >> /StructTreeRoot {structure} 0 R >>"
-    ))?;
-    out.finish(catalog)
+    book.missing = painter.missing;
+    book.finish(out, painter.tags, options, base.as_deref())
 }

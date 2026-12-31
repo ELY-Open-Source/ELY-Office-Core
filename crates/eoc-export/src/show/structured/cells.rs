@@ -348,6 +348,7 @@ impl Builder<'_> {
                     color,
                 };
                 self.output.labels.push(Caption {
+                    cell: (r, c),
                     line,
                     angle: rotation,
                 });

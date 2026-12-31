@@ -3,7 +3,7 @@ use eoc_model::EMU_PER_PT;
 use std::fmt::Write;
 
 pub(super) type Id = usize;
-pub(super) const MAX_STRING_BYTES: usize = 32_767;
+const MAX_STRING_BYTES: usize = 32_767;
 
 pub(super) fn real(value: f64) -> String {
     let mut text = format!("{value:.7}");
@@ -50,6 +50,10 @@ impl<'a> Writer<'a> {
         };
         out.check()?;
         Ok(out)
+    }
+
+    pub(super) fn cancelled(&mut self) -> &mut dyn FnMut() -> bool {
+        self.cancelled
     }
 
     pub(super) fn check(&mut self) -> Result<()> {
@@ -116,7 +120,7 @@ impl<'a> Writer<'a> {
         Ok(id)
     }
 
-    pub(super) fn finish(mut self, root: Id) -> Result<Vec<u8>> {
+    pub(super) fn finish(mut self, root: Id, info: Option<Id>) -> Result<Vec<u8>> {
         self.check()?;
         let first = self.bytes.len();
         let size = self.offsets.len();
@@ -131,9 +135,12 @@ impl<'a> Writer<'a> {
             }
             self.push(format!("{offset:010} 00000 n \n").as_bytes())?;
         }
+        let info = info.map_or(String::new(), |id| format!(" /Info {id} 0 R"));
         self.push(
-            format!("trailer\n<< /Size {size} /Root {root} 0 R >>\nstartxref\n{first}\n%%EOF\n")
-                .as_bytes(),
+            format!(
+                "trailer\n<< /Size {size} /Root {root} 0 R{info} >>\nstartxref\n{first}\n%%EOF\n"
+            )
+            .as_bytes(),
         )?;
         self.check()?;
         Ok(self.bytes)

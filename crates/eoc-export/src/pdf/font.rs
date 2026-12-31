@@ -1,6 +1,6 @@
 mod outline;
 
-use super::{Id, PdfError, Result, Writer, unicode};
+use super::{Id, PdfError, Result, Writer, real, unicode};
 use eoc_render::math::MathPath;
 use eoc_text::{Axis, Cluster, FontId, FontIssue, FontIssueKind, Fonts, LayoutError};
 use outline::Bounds;
@@ -46,6 +46,8 @@ struct Character {
 
 struct Subset {
     id: Id,
+    /// ISO 32000-1 Table 122 entries shared by every subset of one face.
+    descriptor: String,
     bounds: Bounds,
     characters: Vec<Character>,
 }
@@ -84,24 +86,40 @@ impl Subset {
             write!(names, " /g{code}")?;
             write!(widths, " {}", item.width)?;
         }
-        out.object(self.id, &format!(
-            "<< /Type /Font /Subtype /Type3 /FontBBox [{}] /FontMatrix [0.001 0 0 0.001 0 0] \
+        let name = format!("EOC{}", self.id);
+        let descriptor = out.reserve()?;
+        out.object(
+            descriptor,
+            &format!(
+                "<< /Type /FontDescriptor /FontName /{name} /FontBBox [{}]{} >>",
+                self.bounds.array(),
+                self.descriptor
+            ),
+        )?;
+        out.object(
+            self.id,
+            &format!(
+                "<< /Type /Font /Subtype /Type3 /FontBBox [{}] /FontMatrix [0.001 0 0 0.001 0 0] \
              /CharProcs <<{procs} >> /Encoding << /Type /Encoding /Differences [1{names}] >> \
-             /FirstChar 1 /LastChar {} /Widths [{widths} ] /Resources << >> /ToUnicode {map} 0 R >>",
-            self.bounds.array(), self.characters.len()
-        ))
+             /FirstChar 1 /LastChar {} /Widths [{widths} ] /Resources << >> /ToUnicode {map} 0 R \
+             /Name /{name} /FontDescriptor {descriptor} 0 R >>",
+                self.bounds.array(),
+                self.characters.len()
+            ),
+        )
     }
 }
 
 struct Instance<'a> {
     face: Face<'a>,
+    descriptor: String,
     visible_notdef: bool,
     codes: BTreeMap<Symbol, Code>,
     artifacts: BTreeMap<Symbol, Option<Id>>,
     subsets: Vec<Subset>,
 }
 
-fn permitted_face(fonts: &Fonts, id: FontId) -> Result<Face<'_>> {
+pub(crate) fn permitted_face(fonts: &Fonts, id: FontId) -> Result<Face<'_>> {
     let invalid = |source| PdfError::Font { font: id, source };
     let face = Face::parse(fonts.bytes(id).map_err(invalid)?, id.index)
         .map_err(|_| invalid(LayoutError::InvalidFont))?;
@@ -132,8 +150,22 @@ impl<'a> Instance<'a> {
             face.set_variation(Tag::from_bytes(&axis.tag), axis.value)
                 .ok_or_else(|| invalid(LayoutError::InvalidStyle))?;
         }
+        let family = info
+            .names
+            .first()
+            .map(|name| unicode(name, true))
+            .transpose()?
+            .map_or(String::new(), |name| format!(" /FontFamily <{name}>"));
+        let descriptor = format!(
+            "{family} /Flags {} /ItalicAngle {} /FontWeight {}",
+            4 | u32::from(face.is_monospaced()) | u32::from(info.style.italic) << 6,
+            real(f64::from(face.italic_angle())),
+            // PDF weights are multiples of one hundred.
+            (info.style.weight + 50).clamp(100, 900) / 100 * 100
+        );
         Ok(Self {
             face,
+            descriptor,
             visible_notdef: false,
             codes: BTreeMap::new(),
             artifacts: BTreeMap::new(),
@@ -161,6 +193,7 @@ impl<'a> Instance<'a> {
         {
             self.subsets.push(Subset {
                 id: out.reserve()?,
+                descriptor: self.descriptor.clone(),
                 bounds: Bounds::default(),
                 characters: Vec::new(),
             });

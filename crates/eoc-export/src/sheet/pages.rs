@@ -2,18 +2,18 @@
 use eoc_model::memory::Scope;
 use eoc_model::{
     CalculatedValue, CellAddress, CellDirection, CellKind, CellRange, ConditionalStyle,
-    DiagnosticKind, Location, ObjectId, Table, TextFormat, Version,
+    DiagnosticKind, Location, ObjectId, Snapshot, Table, TextFormat, Version,
 };
 use eoc_render::{DevicePoint, GlyphCanvas, ImagePage};
 use eoc_table::format::{DateSystem, Formatted, NumberFormat, ValueKind, general, round_number};
 use eoc_table::grid::{CELL_INSET, CellFrame, CellText, shape_cell};
-use eoc_table::print::PrintRect;
+use eoc_table::print::{PrintPage, PrintRect};
 use eoc_table::workbook::table;
 use eoc_text::{FontIssue, Fonts, LineBox, TextStyle};
 
 use super::{PrintedCell, PrintedPage, SheetError, SheetOutput, value};
-use crate::PageSelection;
 use crate::image::{PageError, Resolution, Result, checkpoint, snap};
+use crate::{PageSelection, PdfError, PdfFile, PdfOptions};
 
 const QUARTER: i32 = 90 * 60_000;
 
@@ -47,6 +47,8 @@ pub struct PlacedPage {
     pub sheet: ObjectId,
     pub width: u64,
     pub height: u64,
+    /// The print range behind this page, including its repeated titles.
+    pub source: PrintPage,
     /// Cell fills followed by text highlights, in paint order.
     pub fills: Vec<(PrintRect, [u8; 3])>,
     pub texts: Vec<PlacedText>,
@@ -54,7 +56,7 @@ pub struct PlacedPage {
 
 /// Selected pages of one or more worksheets from a single snapshot.
 pub struct SheetPages<'a> {
-    version: Version,
+    snapshot: Snapshot,
     scope: Option<Scope>,
     fonts: &'a Fonts,
     pages: Vec<PlacedPage>,
@@ -131,11 +133,11 @@ impl<'a> SheetPages<'a> {
         cancelled: &mut dyn FnMut() -> bool,
     ) -> Result<Self> {
         checkpoint(cancelled)?;
-        let source = &outputs
+        let snapshot = &outputs
             .first()
             .ok_or(crate::OutputError::EmptySelection)?
             .snapshot;
-        let version = source.version();
+        let version = snapshot.version();
         if outputs.iter().any(|o| o.snapshot.version() != version) {
             return Err(SheetError::MixedVersions.into());
         }
@@ -183,8 +185,8 @@ impl<'a> SheetPages<'a> {
             ..
         } = placer;
         Ok(Self {
-            version,
-            scope: source.scope(),
+            snapshot: snapshot.clone(),
+            scope: snapshot.scope(),
             fonts,
             pages,
             issues,
@@ -194,7 +196,11 @@ impl<'a> SheetPages<'a> {
     }
 
     pub fn version(&self) -> Version {
-        self.version
+        self.snapshot.version()
+    }
+
+    pub fn snapshot(&self) -> &Snapshot {
+        &self.snapshot
     }
 
     pub(crate) fn scope(&self) -> Option<&Scope> {
@@ -220,6 +226,28 @@ impl<'a> SheetPages<'a> {
 
     pub fn omissions(&self) -> &[Location] {
         &self.omissions
+    }
+
+    pub fn pdf(
+        &self,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> std::result::Result<Vec<u8>, PdfError> {
+        Ok(self.pdf_with(&PdfOptions::default(), cancelled)?.bytes)
+    }
+
+    /// The report lists what is still missing for assistive technology.
+    pub fn pdf_with(
+        &self,
+        options: &PdfOptions,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> std::result::Result<PdfFile, PdfError> {
+        crate::pdf::sheet::encode(self, options, cancelled).inspect_err(|code| {
+            eprintln!(
+                "stage=pdf version={:?} pages={} code={code:?}",
+                self.version(),
+                self.pages.len()
+            );
+        })
     }
 
     pub(crate) fn render(
@@ -294,6 +322,7 @@ impl Placer<'_, '_> {
             sheet: output.sheet,
             width: source.page.width,
             height: source.page.height,
+            source: source.page.clone(),
             fills: source
                 .cells
                 .iter()
