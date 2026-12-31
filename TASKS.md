@@ -613,14 +613,15 @@
   - [静态输出](crates/eoc-export/src/show.rs)按选页排版，支持 PDF、RGBA、PNG、备注页与讲义。指定纸张、页眉页脚、每版页数、排布和手动分页。长备注续页。保留可见表格与图表。视频取海报裁剪后的像素。09.08、09.09 继续核对静态输出、打印与范围依赖。
   - 独立宿主 `sdk.show_session` 在两种 PPTX 和四种 ODP 复演断屏重绑、表面作废、缺失媒体定位和选页输出。首轮发现新增幻灯片批注时旧断言未含所属页面。现按完整变更集核对页与批注。
   - 实测代码树 `6ba6e23b`。Windows x64 和 Linux x64、ARM64 运行 Rust 1.100.1。177 个测试程序，Windows 2,761 项、Linux 各 2,760 项。独立宿主 Windows 51 项、Linux 各 50 项，发行进程 Windows 三轮各 45 项、Linux 各 44 项。三端格式、Clippy、发行导入检查、175 项 Python 测试通过。回放 523 项中 61 通过、462 未接入。内核 61 项、含桌面 109 项未验证。审查后置。
-- [~] 08.04 [L321–326](PRD.md#L321-L326) 解析尺寸、多母版、版式与占位符继承。验证局部覆盖、三种文字适配和重复保存。
+- [x] 08.04 [L321–326](PRD.md#L321-L326) 解析尺寸、多母版、版式与占位符继承。验证局部覆盖、三种文字适配和重复保存。
   - [页面设置](crates/eoc-model/src/slide/paper.rs)区分原页宽高、起始页码和备注纸张。[尺寸预览](crates/eoc-model/src/slide/resize.rs)使用源快照，按页和对象或继承字段报告原有、新增越界。适应与填充按页中心等比变换。共边先算边界再取整，保留至少 1 EMU。屏幕适配单独投影，保留原稿换行。
   - [继承求值](crates/eoc-model/src/slide/design/inheritance.rs)按主题、母版、版式、页面和对象取值。保留色板、字体覆盖、背景、母版图形、占位符动画开关和字段可见性。按 [MS-OI29500](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/3ec954b2-37a6-41da-8973-04a592c91fb2)以 idx 匹配幻灯片占位符，以类型匹配备注。无对应槽位时保留原编号和几何。重新应用版式与重置局部格式分别记录历史。编辑提示不进入放映和静态输出。
   - [文本适配](crates/eoc-render/src/graphic/text/slide.rs)保留设计字号，分别处理固定框、缩字与行距、扩框。分开核对主题字体、脚本、语言、段落级别、编号、缩进、制表、竖排、文字旋转、双向文字、分栏与手动换行。放映和编辑共用物理段落范围，手动换行不增加动画步骤。保留不支持样式的原文和保护诊断。
   - [PPTX](crates/eoc-io/src/opc/pages/navigation.rs)按 [MS-OE376](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oe376/76016a6d-35f9-47cc-8fc3-8d47ba713bbb)核对起始编号。[ODP](crates/eoc-io/src/odf/pages/author/layout.rs)按首张母版读取编号。换页只在需要时复制相关版式。[ODF 1.4 §19.203](https://docs.oasis-open.org/office/OpenDocument/v1.4/os/part3-schema/OpenDocument-v1.4-os-part3-schema.html)区分随页更新的备注缩略图与讲义预览顺序。核对 1.2、1.3、1.4 的 [Relax NG](https://docs.oasis-open.org/office/OpenDocument/v1.4/os/schemas/OpenDocument-v1.4-schema.rng)，编号可省略。混合时未查到缺号排序规则，暂按 XML 顺序填入未占用位置，拒绝重复显式编号。
   - 6 项选页回归失败，定位到生成 ODP 时遗漏 PPTX 备注母版的正文及缩略图位置。两端写出母版和局部框，保留重开校验。[选页实包](crates/eoc/tests/slide_range/notes.rs)改变两轮页序，检查未选页内容隔离、纸张、正文、备注和链接。跨格式无法保留的纸张或字段拒绝输出。新增测试读取 ZIP 时发现文件名仍借用条目，现先取得独立文件名。
   - 独立宿主 `sdk.show_design` 覆盖两种 PPTX 和四种 ODP 的设置、适应、填充、页码、留边及失败历史。主参考应用、桌面接管和实际双屏未验证。
-  - 代码树 `4b97a316` 在 Windows x64、Linux x64、Linux arm64 和 macOS arm64 通过格式检查与 Clippy，175 项 Python 测试在 Windows 通过。树 `f96920ba` 的专项测试中，macOS arm64 通过 13 项选页与页面设置测试，Linux arm64 通过 77 项格式测试。四端全量 Rust 测试、发行进程、回放和最低版本复测未完成，留待统一验证。审查后置。
+  - 实测代码树 `4b97a316`，Rust 1.100.1。Linux x64、Linux arm64 和 macOS arm64 各通过 193 个测试程序 2,850 项、独立宿主 51 项、发行进程 44 项、175 项 Python 测试、格式、Clippy 和发行导入检查，无警告。Windows x64 由提交 `d92b934` 的 [公开 CI](https://github.com/ELY-Open-Source/ELY-Office-Core/actions/runs/52862697795) 验证，1.100.1 和 1.100.0 各通过 2,851 项和独立宿主 52 项，代码与实测树相同，只差 TASKS.md。各端回放 524 项中 62 通过、462 未接入。
+  - Windows 发行进程连续三轮未跑，留待统一验证。该 CI 的 macOS arm64 作业首次未分配到运行器，已重跑。审查后置。
 - [ ] 08.05 [L327–330](PRD.md#L327-L330) 合成嵌套变换，跨稿复制并重映射引用。验证层序、命中、实例隔离和截断分类。
 - [ ] 08.06 [L331–337](PRD.md#L331-L337) 实现 14 项动画预设、时间树、并行和分步目标。逐项编辑、预览、放映、撤销并往返。
 - [ ] 08.07 [L338–341](PRD.md#L338-L341) 实现路径、缓动、对象与书签触发。验证输入消费、静音缩略图和统一时间轴回放。
