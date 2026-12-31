@@ -39,6 +39,7 @@ class Workspace(unittest.TestCase):
             if (LIBRARIES | {"bin", "custom-build"}).intersection(target["kind"]):
                 source = target.get("src_path", "").replace("\\", "/")
                 self.assertNotIn("/examples/eoc-test-host/", "/" + source, name)
+                self.assertNotIn("/examples/eoc-bench/", "/" + source, name)
         if name in BINARIES:
             binaries = [t["name"] for t in targets if "bin" in t["kind"]]
             self.assertIn(BINARIES[name], binaries, name)

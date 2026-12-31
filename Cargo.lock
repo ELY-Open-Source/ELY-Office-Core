@@ -597,6 +597,7 @@ dependencies = [
  "getrandom",
  "libc",
  "serde_json",
+ "sha2",
  "windows-sys",
 ]
 

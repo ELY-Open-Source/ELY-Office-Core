@@ -17,6 +17,7 @@ sys.path.pop(0)
 CLIENT = "crates/eoc-worker/src/client.rs"
 LAUNCH = "crates/eoc-worker/src/launch.rs"
 HOST = "crates/eoc-worker/examples/eoc-test-host/"
+BENCH = "crates/eoc-worker/examples/eoc-bench/"
 SHOW_CODEC = "crates/eoc-io/src/keep.rs"
 DEV = {name for name, row in baseline("wire.csv", "tag").items() if row["dev_only"] == "1"}
 
@@ -142,8 +143,9 @@ class WorkspaceBoundary(unittest.TestCase):
         crates = ROOT / "crates"
         paths = [*crates.glob("*/build.rs"), *crates.glob("*/src/**/*.rs"), *crates.glob("*/examples/**/*.rs")]
         files = {p.relative_to(ROOT).as_posix(): p.read_text(encoding="utf-8") for p in paths}
-        self.assertIn(HOST + "main.rs", files)
-        product = dict(product_sources({p: text for p, text in files.items() if not p.startswith(HOST)}))
+        for host in (HOST, BENCH):
+            self.assertIn(host + "main.rs", files)
+        product = dict(product_sources({p: text for p, text in files.items() if not p.startswith((HOST, BENCH))}))
         self.assertTrue({LAUNCH, CLIENT, "crates/eoc-worker/build.rs"} <= product.keys())
         self.assertEqual(DEV, {"RUN_MACRO", "DELETE_READ", "TIMED_WAITS"})
         for path, text in product.items():
