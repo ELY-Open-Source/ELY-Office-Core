@@ -44,6 +44,29 @@ impl Write for Channel {
     }
 }
 
+/// A private pair. macOS would otherwise end a C host with SIGPIPE when it writes to a lost worker.
+pub(super) fn pair() -> io::Result<(UnixStream, UnixStream)> {
+    let pair = UnixStream::pair()?;
+    #[cfg(target_os = "macos")]
+    for socket in [&pair.0, &pair.1] {
+        let on: libc::c_int = 1;
+        // SAFETY: The option value is a live integer and its real size is passed.
+        let set = unsafe {
+            libc::setsockopt(
+                socket.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_NOSIGPIPE,
+                (&raw const on).cast(),
+                mem::size_of_val(&on) as libc::socklen_t,
+            )
+        };
+        if set != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(pair)
+}
+
 fn private_socket(descriptor: OwnedFd, parent_pid: u32) -> io::Result<UnixStream> {
     // SAFETY: getppid is thread-safe, has no pointer arguments and returns an initialized pid.
     let parent = unsafe { libc::getppid() };

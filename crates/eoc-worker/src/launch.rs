@@ -22,7 +22,7 @@ use std::os::{fd::OwnedFd, unix::net::UnixStream};
 
 #[cfg(unix)]
 fn pair(_: [u8; 16]) -> std::io::Result<(Channel, Stdio)> {
-    let (host, worker) = UnixStream::pair()?;
+    let (host, worker) = crate::unix::pair()?;
     Ok((Channel::new(host)?, Stdio::from(OwnedFd::from(worker))))
 }
 
@@ -49,7 +49,7 @@ pub(super) fn prepare(program: &Path) -> Result<(Command, Channel, Key), Error> 
     command.env_clear().stdin(Stdio::piped()).stdout(stdout);
     #[cfg(unix)]
     let socket = {
-        let (socket, stdin) = UnixStream::pair()?;
+        let (socket, stdin) = crate::unix::pair()?;
         command.stdin(OwnedFd::from(stdin));
         socket
     };
@@ -112,7 +112,7 @@ impl Lifeline {
         #[cfg(unix)]
         {
             let _ = child;
-            let (host, passed) = UnixStream::pair()?;
+            let (host, passed) = crate::unix::pair()?;
             crate::unix::grant(&self.input, key.to_le_bytes(), &passed)?;
             Ok(Reopened {
                 channel: Channel::new(host)?,
