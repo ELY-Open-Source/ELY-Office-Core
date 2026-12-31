@@ -271,7 +271,12 @@ impl<'a> Session<'a> {
             return Err(FileError::NeedsNewFile);
         }
         let target = doc.file.target.ok_or(FileError::Unsupported)?;
-        if crate::Fingerprint::read(current)? != target.fingerprint {
+        let read = || crate::Fingerprint::read(current);
+        let found = match &doc.package {
+            Some(package) => package.with_cursor(read)?,
+            None => read(),
+        };
+        if found? != target.fingerprint {
             return Err(FileError::SourceChanged);
         }
         Ok(())

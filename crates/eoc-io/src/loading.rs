@@ -218,11 +218,18 @@ impl Package {
     }
 
     pub fn check_source(&self, file: &File) -> Result<()> {
+        self.with_cursor(|| {
+            Parts::check_bytes(file, &self.source_bytes().ok_or(Error::NeedsNewFile)?)
+        })?
+    }
+
+    /// Run a read of the source file while nothing else moves its cursor.
+    pub fn with_cursor<T>(&self, read: impl FnOnce() -> T) -> Result<T> {
         let _cursor = self
             .source_cursor
             .lock()
             .map_err(|_| Error::SourceLockPoisoned)?;
-        Parts::check_bytes(file, &self.source_bytes().ok_or(Error::NeedsNewFile)?)
+        Ok(read())
     }
 
     /// The exact bytes this package was opened from, still encrypted if the file was.
