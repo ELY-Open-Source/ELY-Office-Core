@@ -29,6 +29,9 @@ checks = [
     "https://www.gcis.gov.za/guidelines/website/writing-web-write-your-audience",
     "https://files.su.ac.za/public/su-international/documents/2025-09/guide-living-stellenbosch-international-students.pdf#page=35",
     "https://www.dirco.gov.za/wp-content/uploads/2023/01/ubuntu_issue12_compressed.pdf#page=44",
+    "https://www.gov.za/documents/constitution/chapter-1-founding-provisions",
+    "https://www.gov.za/about-sa/geography-and-climate",
+    "https://www.gov.za/about-sa/south-africas-provinces",
 ]
 
 [[dictionary]]

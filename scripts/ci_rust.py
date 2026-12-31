@@ -70,7 +70,7 @@ def main():
     run("cargo", "--version")
     for pattern in (
         "test_workspace*.py", "test_baseline*.py", "test_replay*.py", "test_format*.py",
-        "test_scenario_inputs.py", "test_spelling_resources.py",
+        "test_scenario_inputs.py", "test_spelling_resources.py", "test_licenses.py",
     ):
         run(sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", "-p", pattern)
     options = ["--workspace", "--locked", "--target", target]
@@ -87,6 +87,9 @@ def main():
     programs = release_programs(result.stdout)
     for executable in programs.values():
         check_imports(executable)
+    run(sys.executable, "-B", "scripts/licenses.py", "update", "--check")
+    shipped = [part for name, path in programs.items() if name != "eoc-test-host" for part in ("--binary", path)]
+    run(sys.executable, "-B", "scripts/licenses.py", "write", tools / "sbom", "--target", target, *shipped)
     run(sys.executable, "-B", "tests/run_replay.py", programs["eoc-test-host"], programs["eoc-worker"])
     run("rustup", "toolchain", "install", "1.100.0", "--profile", "minimal", "--no-self-update")
     os.environ["RUSTUP_TOOLCHAIN"] = "1.100.0"

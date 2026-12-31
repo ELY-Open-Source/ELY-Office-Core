@@ -122,6 +122,7 @@ def check_imports(executable):
     violations = [name for name in names if forbidden(name)]
     if violations:
         raise ValueError((executable, violations))
+    return names
 
 
 def release_programs(output):

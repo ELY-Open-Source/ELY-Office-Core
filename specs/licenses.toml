@@ -1,0 +1,179 @@
+permitted = [
+    "MIT", "MIT-0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "Unicode-3.0", "Unicode-DFS-2016",
+    "Apache-2.0", "Apache-2.0 WITH LLVM-exception",
+]
+test_only = ["OFL-1.1"]
+targets = [
+    "x86_64-pc-windows-msvc", "aarch64-apple-darwin", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu",
+]
+
+# Files in published archives that need a decision: texts to ship, and texts for parts that are not compiled.
+[[text]]
+package = "harfrust-0.16.2"
+file = "LICENSE-UNICODE"
+license = "Unicode-3.0"
+
+[[text]]
+package = "libm-0.2.16"
+file = "LICENSE.txt"
+license = "MIT"
+
+[[text]]
+package = "msoffice-crypto-0.1.1"
+file = "NOTICE"
+license = "BSD-3-Clause"
+
+[[text]]
+package = "regex-syntax-0.8.12"
+file = "src/unicode_tables/LICENSE-UNICODE"
+license = "Unicode-DFS-2016"
+
+[[text]]
+package = "rustybuzz-0.20.1"
+file = "scripts/ms-use/COPYING"
+license = "MIT"
+
+[[unused]]
+package = "tiff-0.11.3"
+file = "tests/COPYRIGHT"
+
+[[unused]]
+package = "ttf-parser-0.25.1"
+file = "tests/fonts/colr_1_LICENSE"
+
+[[upstream]]
+package = "perennial-0.1.0"
+file = "LICENSE-MIT"
+url = "https://github.com/Avarok-Cybersecurity/perennial/blob/24965dc6ce5fa2db85ff1fd249dc63b9cbd61980/LICENSE-MIT"
+sha256 = "b1919069bdd26147c90fcb6795feb340f3324c224438e17132584bef17543a22"
+
+[[upstream]]
+package = "perennial-0.1.0"
+file = "NOTICE"
+url = "https://github.com/Avarok-Cybersecurity/perennial/blob/24965dc6ce5fa2db85ff1fd249dc63b9cbd61980/NOTICE"
+sha256 = "29fc451e68225363aa24f815e074448b567bd12888d3fd1c4e97785edd251e59"
+
+[toolchain]
+license = "MIT AND (Apache-2.0 WITH LLVM-exception) AND Unicode-3.0 AND Zlib"
+sha256 = "626556344c12679d7cab2c1aa2ce80de01937b62c2c88c62f0650a469be18799"
+unlinked = ["fortanix-sgx-abi-0.6.1"]
+
+[[system]]
+targets = ["x86_64-pc-windows-msvc"]
+library = '(kernel32|ntdll|advapi32|bcryptprimitives|vcruntime140(_1)?|api-ms-win-(core|crt)-[a-z0-9-]+)\.dll'
+provider = "Microsoft Corporation"
+
+[[system]]
+targets = ["aarch64-apple-darwin"]
+library = '/usr/lib/lib(System\.B|iconv\.2)\.dylib'
+provider = "Apple Inc."
+
+[[system]]
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+library = '(libc\.so\.6|libm\.so\.6|libdl\.so\.2|libpthread\.so\.0|ld-linux-(x86-64\.so\.2|aarch64\.so\.1))'
+provider = "GNU C Library"
+
+[[system]]
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+library = 'libgcc_s\.so\.1'
+provider = "GNU Compiler Collection"
+
+[[resource]]
+file = "tests/fixtures/analysis.xlsx"
+sha256 = "f860d9960414a7098497c52ce265ba901229c2d81b90349324e0c8dbbee84299"
+generator = "tests/make_scenarios.py"
+source = "ELY Office Core"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/sync.mp4"
+sha256 = "70e2d9552f8000fcd0cfa43db65aeb7c2c6aabbcb2d5b3e7768e83758d6d4c9c"
+generator = "FFmpeg 9.1"
+source = "ELY Office Core"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/fonts/Arab/font.ttf"
+sha256 = "8a69f40926e476370324b5b704806b88461dc145e8521eec8a897109a1cf494b"
+generator = "tests/make_font_samples.py"
+source = "https://github.com/google/fonts/blob/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/notosansarabic/NotoSansArabic[wdth,wght].ttf"
+license = "OFL-1.1"
+text = "tests/fixtures/fonts/Arab/OFL.txt"
+text_sha256 = "07fc70bfeb985cc1a87a8587d0a0c80bab11c86c9dc3fd95b6f0cb332f983e96"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/fonts/Deva/font.ttf"
+sha256 = "503bd453805811ee23cf7346213c008254adbda277f0fea44adf6caffa12746b"
+generator = "tests/make_font_samples.py"
+source = "https://github.com/google/fonts/blob/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/notosansdevanagari/NotoSansDevanagari[wdth,wght].ttf"
+license = "OFL-1.1"
+text = "tests/fixtures/fonts/Deva/OFL.txt"
+text_sha256 = "a216f6f8d85c7228093e0ee5e258d9d377e6671f68acb4db1930b29583d0f331"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/fonts/Hans/font.ttf"
+sha256 = "00a1a3eec173158fc45d395fa10b38525501cf65a0ad5576f2a2c2c9aa837947"
+generator = "tests/make_font_samples.py"
+source = "https://github.com/google/fonts/blob/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/notosanssc/NotoSansSC[wght].ttf"
+license = "OFL-1.1"
+text = "tests/fixtures/fonts/Hans/OFL.txt"
+text_sha256 = "1c05c68c34f9708415aada51f17e1b0092d2cea709bf4a94cd38114f9e73d7d9"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/fonts/Hant/font.ttf"
+sha256 = "71ddcdf381e105bbfba121ec2f4871c9496b8e58b4bccc770b0fe10de10e96e6"
+generator = "tests/make_font_samples.py"
+source = "https://github.com/google/fonts/blob/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/notosanstc/NotoSansTC[wght].ttf"
+license = "OFL-1.1"
+text = "tests/fixtures/fonts/Hant/OFL.txt"
+text_sha256 = "1c05c68c34f9708415aada51f17e1b0092d2cea709bf4a94cd38114f9e73d7d9"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/fonts/Hebr/font.ttf"
+sha256 = "75694af1eca59464b74f9f88b89a0868650c588ca8f66d1a2c51a0ca2ee13cae"
+generator = "tests/make_font_samples.py"
+source = "https://github.com/google/fonts/blob/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/notosanshebrew/NotoSansHebrew[wdth,wght].ttf"
+license = "OFL-1.1"
+text = "tests/fixtures/fonts/Hebr/OFL.txt"
+text_sha256 = "9b9fe028b5ba74d231659a1bbaf0ed09b11e759d1ca6a070999e16d151616b47"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/fonts/Jpan/font.ttf"
+sha256 = "1cebf52333cf80eb675b113f4a5a45e79c9a69500770eb51baffd167e9f7d498"
+generator = "tests/make_font_samples.py"
+source = "https://github.com/google/fonts/blob/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/notosansjp/NotoSansJP[wght].ttf"
+license = "OFL-1.1"
+text = "tests/fixtures/fonts/Jpan/OFL.txt"
+text_sha256 = "1c05c68c34f9708415aada51f17e1b0092d2cea709bf4a94cd38114f9e73d7d9"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/fonts/Kore/font.ttf"
+sha256 = "f32c63efc15e8aaa5bdc5d226bfa50c53263b784d89ecd8741561204816ac7fe"
+generator = "tests/make_font_samples.py"
+source = "https://github.com/google/fonts/blob/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/notosanskr/NotoSansKR[wght].ttf"
+license = "OFL-1.1"
+text = "tests/fixtures/fonts/Kore/OFL.txt"
+text_sha256 = "1c05c68c34f9708415aada51f17e1b0092d2cea709bf4a94cd38114f9e73d7d9"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/fonts/Latn/font.ttf"
+sha256 = "97dcddc1cb72800e6d37315e9e46486f8f5b929c181f0ad8a4904a90387dcf03"
+generator = "tests/make_font_samples.py"
+source = "https://github.com/google/fonts/blob/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/notosans/NotoSans[wdth,wght].ttf"
+license = "OFL-1.1"
+text = "tests/fixtures/fonts/Latn/OFL.txt"
+text_sha256 = "cee9892f9f0cc8fe882c9e9537ee6a89621d86ee7ceaf70b02e2b2b1c25c061a"
+shipped = false
