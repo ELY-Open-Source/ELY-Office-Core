@@ -18,7 +18,7 @@ pub(in crate::eval) struct Indexes {
 }
 
 #[derive(Eq, PartialEq, Hash)]
-struct Signature {
+pub(super) struct Signature {
     locale: super::Locale,
     inputs: Vec<CellRange>,
     tests: Vec<(usize, Rule)>,
@@ -146,6 +146,17 @@ struct Groups {
 }
 
 impl Groups {
+    fn single(base: Cost, acc: Accumulator, cost: Cost) -> Self {
+        Self {
+            base,
+            children: BTreeMap::new(),
+            nodes: vec![Group {
+                cost,
+                result: Some(Ok(acc)),
+            }],
+        }
+    }
+
     fn answer(&self, keys: Vec<Key>, function: Function) -> (Value, Cost) {
         let mut node = 0;
         let mut cost = self.nodes[0].cost;
@@ -244,6 +255,15 @@ impl Builder<'_> {
             acc.count += count;
         }
         Some(())
+    }
+}
+
+impl Signature {
+    /// Every test keeps its exact argument, so one pass answers the whole signature.
+    pub(super) fn fixed(&self) -> bool {
+        self.tests
+            .iter()
+            .all(|(_, rule)| matches!(rule, Rule::Fixed(_)))
     }
 }
 
@@ -361,6 +381,7 @@ impl Conditional {
         ) {
             return Ok(None);
         }
+        let columns = self.columns(scans, &signature, &tests);
         let remaining = scans.available();
         let before = engine.bytes;
         let indices = Series::positions(engine, self.sources())?;
@@ -376,7 +397,13 @@ impl Conditional {
             bytes: before - engine.bytes,
             steps,
         };
-        let built = self.build(engine, &signature, &tests, &indices, base, remaining);
+        let filtered = columns
+            .filter(|_| remaining >= size_of::<Group>())
+            .and_then(|columns| self.filter(engine, &columns, &tests));
+        let built = match filtered {
+            Some((acc, cost)) => Some((Groups::single(base, acc, cost), size_of::<Group>())),
+            None => self.build(engine, &signature, &tests, &indices, base, remaining),
+        };
         engine.checkpoint()?;
         let scans = engine.scans.as_deref_mut().ok_or(EvalError::Limit)?;
         if let Some((groups, bytes)) = built

@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use crate::{DeviceRect, DisplayList, FrameKey, RenderError, Target};
+use crate::{DeviceRect, DisplayList, FrameKey, RenderError, Target, simd::Kernels};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Layer {
@@ -89,18 +89,6 @@ fn clip(area: DeviceRect, bounds: DeviceRect) -> Option<(Range<u32>, Range<u32>)
     Some((x, y))
 }
 
-pub(crate) fn source_over(dst: &mut [u8; 4], [r, g, b, a]: [u8; 4]) {
-    if a == 255 {
-        *dst = [r, g, b, a];
-        return;
-    }
-    let alpha = u16::from(a);
-    for (channel, src) in dst.iter_mut().zip([r, g, b, 255]) {
-        let value = u16::from(src) * alpha + u16::from(*channel) * (255 - alpha);
-        *channel = ((value + 127) / 255) as u8;
-    }
-}
-
 impl DisplayList {
     pub fn paint(&self, area: DeviceRect, byte_limit: usize) -> Result<CpuTile, RenderError> {
         self.paint_layer(area, byte_limit, Layer::All)
@@ -114,6 +102,7 @@ impl DisplayList {
     ) -> Result<CpuTile, RenderError> {
         let viewport = self.key.viewport;
         let mut pixels = allocate(area, viewport.width(), viewport.height(), byte_limit)?;
+        let kernels = Kernels::active();
         for (command, ink) in self.commands.iter().zip(&self.inks) {
             if !layer.includes(command.target) {
                 continue;
@@ -132,13 +121,10 @@ impl DisplayList {
                 let offset = (y - area.y) as usize * area.width as usize + left;
                 let row = &mut pixels[offset..offset + columns.len()];
                 let center_y = f64::from(y) + 0.5;
-                for (x, pixel) in columns.clone().zip(row) {
-                    ink.paint(
-                        command,
-                        viewport.sample(f64::from(x) + 0.5, center_y),
-                        pixel,
-                    );
-                }
+                ink.paint(&kernels, command, row, |index| {
+                    let x = columns.start + index as u32;
+                    viewport.sample(f64::from(x) + 0.5, center_y)
+                });
             }
         }
         Ok(CpuTile {
@@ -169,6 +155,7 @@ mod tests {
 
     #[test]
     fn straight_rgba_layers_composite_into_premultiplied_channels() {
+        let source_over = |pixel: &mut [u8; 4], ink: [u8; 4]| Kernels::active().cover(pixel, &ink);
         let mut pixel = [0; 4];
         source_over(&mut pixel, [255, 127, 1, 128]);
         assert_eq!(pixel, [128, 64, 1, 128]);

@@ -1,5 +1,5 @@
 use super::*;
-use eoc_render::{DevicePoint, GlyphCanvas};
+use eoc_render::{DevicePoint, GlyphCanvas, simd::Kernels};
 
 fn pixels(value: i64, extent: i64, size: u32) -> usize {
     let factor = u128::from(size);
@@ -62,22 +62,14 @@ impl Grid {
                 )?;
             }
             let glyphs = canvas.premultiplied_rgba();
+            let kernels = Kernels::active();
             for (dst, src) in rgba
                 .chunks_mut(4 * 1_048_576)
                 .zip(glyphs.chunks(4 * 1_048_576))
             {
                 checkpoint(cancelled)?;
-                for (pixel, ink) in dst
-                    .as_chunks_mut::<4>()
-                    .0
-                    .iter_mut()
-                    .zip(src.as_chunks::<4>().0)
-                {
-                    if ink[3] != 0 {
-                        bitmap::blend(pixel, ink);
-                    }
-                }
-                bitmap::straight(dst);
+                kernels.blend(dst, src);
+                kernels.straighten(dst);
             }
         }
         Ok(ImagePage {

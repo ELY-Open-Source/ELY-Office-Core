@@ -1,3 +1,4 @@
+use eoc_render::simd::Kernels;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};
@@ -384,7 +385,10 @@ impl Parts {
     }
 
     pub(crate) fn text(&self, name: &str) -> Result<&str> {
-        str::from_utf8(self.bytes(name)?).map_err(|_| Error::Unsupported)
+        let bytes = self.bytes(name)?;
+        Kernels::active()
+            .utf8(bytes)
+            .map_err(|_| Error::Unsupported)
     }
 
     pub(crate) fn add(&mut self, name: &str, text: String) -> Result<()> {

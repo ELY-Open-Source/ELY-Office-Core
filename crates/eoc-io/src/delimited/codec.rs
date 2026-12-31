@@ -2,6 +2,7 @@ use std::borrow::Cow;
 
 use crate::{Error, MAX_EXPANDED_BYTES, Result, legacy::code_page};
 use encoding_rs::{DecoderResult, EncoderResult};
+use eoc_render::simd::Kernels;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Default)]
 pub enum Encoding {
@@ -69,7 +70,8 @@ impl Encoding {
 
     fn decode_fragment(self, mut bytes: &[u8]) -> Result<Cow<'_, str>> {
         if self == Self::Utf8 || (self == Self::Latin1 && bytes.is_ascii()) {
-            return std::str::from_utf8(bytes)
+            return Kernels::active()
+                .utf8(bytes)
                 .map(Cow::Borrowed)
                 .map_err(|_| Error::InvalidPackage);
         }

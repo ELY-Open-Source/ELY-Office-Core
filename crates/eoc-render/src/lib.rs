@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod caret;
 pub mod chart;
@@ -9,6 +9,8 @@ mod graphic;
 mod grid;
 mod image;
 pub mod math;
+#[allow(unsafe_code)]
+pub mod simd;
 mod tabs;
 mod viewport;
 pub use tabs::paragraph_tabs;

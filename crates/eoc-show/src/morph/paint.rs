@@ -6,7 +6,7 @@ use eoc_model::{
 };
 use eoc_render::{
     DevicePoint, DeviceRect, DisplayList, Draw, GlyphCanvas, ImagePage, Rect, RenderError,
-    Rotation, Viewport,
+    Rotation, Viewport, simd::Kernels,
 };
 use eoc_text::Fonts;
 
@@ -41,11 +41,12 @@ struct Texture {
 
 impl From<&ImagePage> for Texture {
     fn from(image: &ImagePage) -> Self {
-        let source = image.rgba.as_chunks::<4>().0;
+        let mut pixels = image.rgba.as_chunks::<4>().0.to_vec();
+        Kernels::active().premultiply(pixels.as_flattened_mut());
         Self {
             width: image.width,
             height: image.height,
-            pixels: source.iter().map(|&p| premultiply(p)).collect(),
+            pixels,
         }
     }
 }
@@ -63,11 +64,6 @@ fn blank(width: u32, height: u32) -> Result<Vec<Pixel>> {
 
 fn dim(pixel: Pixel, opacity: f64) -> Pixel {
     pixel.map(|v| (f64::from(v) * opacity).round() as u8)
-}
-
-fn premultiply([r, g, b, a]: Pixel) -> Pixel {
-    let scale = |v: u8| ((u16::from(v) * u16::from(a) + 127) / 255) as u8;
-    [scale(r), scale(g), scale(b), a]
 }
 
 fn mix(from: &[Pixel], to: &[Pixel], t: f64) -> impl Iterator<Item = Pixel> {
@@ -196,11 +192,10 @@ impl Painter<'_> {
         };
         let tile = list.paint(area, MAX_BYTES)?;
         let width = area.width as usize;
-        for (row, source) in tile.pixels().as_chunks::<4>().0.chunks(width).enumerate() {
+        let kernels = Kernels::active();
+        for (row, source) in tile.pixels().chunks(width * 4).enumerate() {
             let start = (area.y as usize + row) * viewport.width() as usize + area.x as usize;
-            for (pixel, &front) in out[start..start + width].iter_mut().zip(source) {
-                *pixel = over(front, *pixel);
-            }
+            kernels.blend(out[start..start + width].as_flattened_mut(), source);
         }
         Ok(())
     }
@@ -326,9 +321,7 @@ impl Painter<'_> {
             self.draw(item, local, &mut pixels)?;
         }
         for layer in text {
-            for (pixel, &front) in pixels.iter_mut().zip(layer) {
-                *pixel = over(front, *pixel);
-            }
+            Kernels::active().blend(pixels.as_flattened_mut(), layer.as_flattened());
         }
         if look.stroke.is_some_and(|s| s.rgba[3] > 0) {
             body.stroke = look.stroke;
@@ -489,9 +482,7 @@ impl Painter<'_> {
             Layer::Static(&tile)
         };
         let painted = preview::compose_until(frame, &[layer], &mut *self.cancelled)?;
-        for (pixel, &front) in out.iter_mut().zip(painted.as_chunks::<4>().0) {
-            *pixel = over(front, *pixel);
-        }
+        Kernels::active().blend(out.as_flattened_mut(), &painted);
         Ok(())
     }
 

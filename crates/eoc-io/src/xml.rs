@@ -10,6 +10,7 @@ use std::ops::Range;
 use roxmltree::{Document, Node, ParsingOptions};
 
 use crate::{Error, MAX_EXPANDED_BYTES, Result, stream};
+use eoc_render::simd::{Kernels, digits};
 
 pub const MAX_DEPTH: usize = 256;
 
@@ -65,7 +66,12 @@ pub(super) fn check_depth(text: &str) -> Result<usize> {
 }
 
 pub(crate) fn finite_number(text: &str) -> Result<f64> {
-    let number = text.trim().parse::<f64>().map_err(|_| Error::InvalidXml)?;
+    let text = text.trim();
+    // Converting the exact integer rounds once, to the value the decimal parser gives.
+    if let Some(whole) = digits(text.as_bytes()) {
+        return Ok(whole as f64);
+    }
+    let number = text.parse::<f64>().map_err(|_| Error::InvalidXml)?;
     if !number.is_finite() {
         return Err(Error::InvalidXml);
     }
@@ -159,16 +165,35 @@ pub(crate) fn escape(s: &str) -> Result<String> {
     let mut out = String::new();
     out.try_reserve(s.len()).map_err(|_| Error::Limit)?;
     let mut next = stream::BLOCK;
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&apos;"),
-            '\r' => out.push_str("&#13;"),
-            '\t' | '\n' | ' '..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'.. => out.push(c),
-            _ => return Err(Error::Unrepresentable),
+    let kernels = Kernels::active();
+    let mut rest = s;
+    while !rest.is_empty() {
+        // A run ends at the character that reaches the next checkpoint or passes the limit.
+        let end = next.min(MAX_EXPANDED_BYTES + 1) - out.len();
+        let window = &rest[..rest.ceil_char_boundary(end)];
+        let run = &window[..kernels.xml_run(window)];
+        out.push_str(run);
+        rest = &rest[run.len()..];
+        let special = if run.len() < window.len() {
+            rest.chars().next()
+        } else {
+            None
+        };
+        rest = &rest[special.map_or(0, char::len_utf8)..];
+        match special {
+            None => {}
+            Some(c) => match c {
+                '&' => out.push_str("&amp;"),
+                '<' => out.push_str("&lt;"),
+                '>' => out.push_str("&gt;"),
+                '"' => out.push_str("&quot;"),
+                '\'' => out.push_str("&apos;"),
+                '\r' => out.push_str("&#13;"),
+                '\t' | '\n' | ' '..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'.. => {
+                    out.push(c)
+                }
+                _ => return Err(Error::Unrepresentable),
+            },
         }
         if out.len() > MAX_EXPANDED_BYTES {
             return Err(Error::Limit);
@@ -354,6 +379,76 @@ mod tests {
             Some("<&\r")
         );
         Ok(())
+    }
+
+    #[test]
+    fn escaping_keeps_each_character_and_the_first_error() -> Result<()> {
+        let expected = |text: &str| -> Option<String> {
+            text.chars()
+                .map(|c| match c {
+                    '&' => Some("&amp;".to_owned()),
+                    '<' => Some("&lt;".to_owned()),
+                    '>' => Some("&gt;".to_owned()),
+                    '"' => Some("&quot;".to_owned()),
+                    '\'' => Some("&apos;".to_owned()),
+                    '\r' => Some("&#13;".to_owned()),
+                    '\0'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' => None,
+                    '\u{fffe}' | '\u{ffff}' => None,
+                    c => Some(c.to_string()),
+                })
+                .collect()
+        };
+        let plain = "x\u{4ef7}".repeat(20);
+        for c in (0..0x11_0000).filter_map(char::from_u32) {
+            if c > '\u{3000}'
+                && !(c as u32).is_multiple_of(13)
+                && !(0xef00..0x1_0100).contains(&(c as u32))
+            {
+                continue;
+            }
+            let text = format!("{plain}{c}tail");
+            assert_eq!(escape(&text).ok(), expected(&text), "{c:?}");
+        }
+        let long = format!("{}&\u{ff0c}", "\u{4ef7}a".repeat(stream::BLOCK / 4 - 1)).repeat(5);
+        assert_eq!(Some(escape(&long)?), expected(&long));
+        let full = "a".repeat(MAX_EXPANDED_BYTES);
+        assert_eq!(escape(&full)?.len(), MAX_EXPANDED_BYTES);
+        assert_eq!(escape(&(full + "a\0")), Err(Error::Limit));
+        Ok(())
+    }
+
+    #[test]
+    fn numbers_keep_every_bit_of_the_decimal_parser() {
+        for text in [
+            "0",
+            "00",
+            "7",
+            "0042",
+            "9007199254740993",
+            "9999999999999999",
+            "0000000000000001",
+            "12345678901234567",
+            "-0",
+            "-12",
+            "+3",
+            "1.5",
+            "1e3",
+            ".5",
+            "5.",
+            " 42\n",
+        ] {
+            let expected = text.trim().parse::<f64>().unwrap();
+            assert_eq!(
+                finite_number(text).unwrap().to_bits(),
+                expected.to_bits(),
+                "{text}"
+            );
+        }
+        for text in [
+            "", " ", "1 2", "12a", "1/2", "1:2", "\u{ff11}", "inf", "NaN", "1e999",
+        ] {
+            assert_eq!(finite_number(text), Err(Error::InvalidXml), "{text}");
+        }
     }
 
     #[test]

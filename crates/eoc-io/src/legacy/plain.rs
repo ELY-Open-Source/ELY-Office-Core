@@ -1,6 +1,7 @@
 use std::ops::Range;
 
 use eoc_model::{Model, Object};
+use eoc_render::simd::Kernels;
 
 use crate::{Error, MAX_EXPANDED_BYTES, Result};
 
@@ -10,10 +11,10 @@ pub(super) fn read(data: &[u8], range: Range<usize>) -> Result<(Model, usize)> {
         [0xfe, 0xff, rest @ ..] => utf16(rest, range, u16::from_be_bytes),
         _ => {
             let bytes = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
-            let text = str::from_utf8(bytes).map_err(|error| {
+            let text = Kernels::active().utf8(bytes).map_err(|error| {
                 eprintln!(
                     "stage=txt_decode encoding=utf8 offset={}",
-                    error.valid_up_to()
+                    error.valid_up_to
                 );
                 Error::InvalidPackage
             })?;

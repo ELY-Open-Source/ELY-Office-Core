@@ -8,6 +8,7 @@ use crate::format::Locale;
 use crate::formula::Binary;
 use crate::organize::wildcard;
 
+mod filter;
 mod index;
 pub(in crate::eval) use index::Indexes;
 

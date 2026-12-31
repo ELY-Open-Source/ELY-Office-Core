@@ -84,6 +84,9 @@ def main():
     result = subprocess.run(command, stdout=subprocess.PIPE, encoding="utf-8")
     print(result.stdout, end="", flush=True)
     result.check_returncode()
+    release = ["--release", "--locked", "--target", target]
+    run("cargo", "test", *release, "-p", "eoc-render", "--lib", "simd", "--", "--nocapture")
+    run("cargo", "test", *release, "-p", "eoc", "--test", "simd", "--", "--nocapture")
     programs = release_programs(result.stdout)
     for executable in programs.values():
         check_imports(executable)

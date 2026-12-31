@@ -2,6 +2,7 @@
 use tiny_skia::{FilterQuality, PixmapPaint};
 
 use super::*;
+use crate::simd::Kernels;
 
 const SRCCOPY: u32 = 0x00cc_0020;
 
@@ -177,7 +178,7 @@ impl<'a> Bitmap<'a> {
         })
     }
 
-    fn pixel(&self, line: Record<'_>, x: usize, alpha: bool) -> Result<[u8; 4]> {
+    fn pixel(&self, line: Record<'_>, x: usize) -> Result<[u8; 4]> {
         let [b, g, r] = match self.bpp {
             1 | 4 | 8 => {
                 let bit = x * self.bpp;
@@ -191,12 +192,6 @@ impl<'a> Bitmap<'a> {
                 [expand(word), expand(word >> 5), expand(word >> 10)]
             }
             24 => line.bytes(x * 3)?,
-            32 if alpha => {
-                let [b, g, r, a] = line.bytes(x * 4)?;
-                require(r <= a && g <= a && b <= a)?;
-                return Ok([r, g, b, a]);
-            }
-            32 => line.bytes(x * 4)?,
             _ => return Err(Unsupported),
         };
         Ok([r, g, b, 255])
@@ -226,6 +221,7 @@ impl<'a> Bitmap<'a> {
         let (scale_x, scale_y) = transform.get_scale();
         support(c.state.stretch >= 3 || (scale_x >= 1.0 && scale_y >= 1.0))?;
         let mut source = pixmap(width as u32, height as u32)?;
+        let kernels = Kernels::active();
         for (y, row) in source.data_mut().chunks_exact_mut(width * 4).enumerate() {
             let row_index = if self.top_down {
                 top + y
@@ -233,8 +229,19 @@ impl<'a> Bitmap<'a> {
                 self.height - 1 - top - y
             };
             let line = bits.slice(row_index * self.stride, self.stride)?;
+            if self.bpp == 32 {
+                row.copy_from_slice(line.slice(left * 4, width * 4)?.0);
+                let colors = row.as_chunks_mut::<4>().0;
+                if t.alpha {
+                    require(colors.iter().all(|&[b, g, r, a]| b.max(g).max(r) <= a))?;
+                } else {
+                    colors.iter_mut().for_each(|color| color[3] = 255);
+                }
+                kernels.swap_red_blue(row);
+                continue;
+            }
             for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                *pixel = self.pixel(line, left + x, t.alpha)?;
+                *pixel = self.pixel(line, left + x)?;
             }
         }
         let paint = PixmapPaint {

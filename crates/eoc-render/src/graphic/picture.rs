@@ -1,5 +1,7 @@
 use super::{Result, multiply};
-use crate::{ImageError, ImageFormat, ImageNotice, decode_image_with_fonts, image::svg};
+use crate::{
+    ImageError, ImageFormat, ImageNotice, decode_image_with_fonts, image::svg, simd::Kernels,
+};
 use eoc_model::{Crop, Picture};
 use eoc_text::Fonts;
 use tiny_skia::Pixmap;
@@ -49,12 +51,8 @@ pub(super) fn draw(
     let cols = sample(crop.left(), crop.right(), page.width, canvas.width());
     let rows = sample(crop.top(), crop.bottom(), page.height, canvas.height());
     let stride = page.width as usize;
-    let src = page.rgba.as_chunks_mut::<4>().0;
-    for [r, g, b, a] in src.iter_mut() {
-        *r = multiply(*r, *a);
-        *g = multiply(*g, *a);
-        *b = multiply(*b, *a);
-    }
+    Kernels::active().premultiply(&mut page.rgba);
+    let src = page.rgba.as_chunks::<4>().0;
     let out = canvas.data_mut().as_chunks_mut::<4>().0;
     for (row, (top, bottom, dy)) in out.chunks_exact_mut(width).zip(rows) {
         for (dst, (left, right, dx)) in row.iter_mut().zip(cols.clone()) {

@@ -1,6 +1,6 @@
 //! Read-only indexes for a single calculation round. Speculative work never spends a formula's read budget.
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::calculation::overlaps;
 use eoc_model::CellKind;
@@ -52,10 +52,45 @@ impl Scans {
         self.used += bytes;
         true
     }
+
+    /// The values as one column, or None when any cell is not a number or memory is short.
+    pub(super) fn numbers<'s>(&mut self, source: &'s Source) -> Option<&'s [f64]> {
+        let column = source.numbers.get_or_init(|| {
+            let number = |cell: &(u64, Value)| match cell.1 {
+                Value::Number(n) => Some(n),
+                _ => None,
+            };
+            if !source.cells.iter().all(|cell| number(cell).is_some())
+                || !self.reserve(source.cells.len() * size_of::<f64>())
+            {
+                return None;
+            }
+            let mut column = Vec::new();
+            column.try_reserve_exact(source.cells.len()).ok()?;
+            column.extend(source.cells.iter().filter_map(number));
+            Some(column)
+        });
+        column.as_deref()
+    }
 }
 
 pub(super) struct Source {
     pub cells: Vec<(u64, Value)>,
+    numbers: OnceLock<Option<Vec<f64>>>,
+}
+
+impl Source {
+    /// Equal lengths starting at zero without gaps, or equal offsets.
+    pub fn aligned(&self, other: &Self) -> bool {
+        let packed = |s: &Self| {
+            s.cells
+                .last()
+                .is_none_or(|c| c.0 + 1 == s.cells.len() as u64)
+        };
+        self.cells.len() == other.cells.len()
+            && (packed(self) && packed(other)
+                || self.cells.iter().zip(&other.cells).all(|(a, b)| a.0 == b.0))
+    }
 }
 
 pub(super) fn payload(value: &Value) -> usize {
@@ -144,6 +179,7 @@ impl Engine<'_> {
             }
             cells.push((offset, value));
         }
-        Some((Source { cells }, bytes))
+        let numbers = OnceLock::new();
+        Some((Source { cells, numbers }, bytes))
     }
 }

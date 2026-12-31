@@ -547,12 +547,14 @@ dependencies = [
  "eoc-text",
  "gif",
  "image",
+ "libc",
  "png",
  "resvg",
  "roxmltree",
  "tiff",
  "tiny-skia",
  "ttf-parser",
+ "windows-sys",
 ]
 
 [[package]]

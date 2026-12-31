@@ -1,7 +1,8 @@
 use super::*;
-use std::iter::Peekable;
 use std::ops::Range;
 use std::str::Chars;
+
+use eoc_render::simd::Kernels;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SearchIn {
@@ -187,8 +188,20 @@ pub enum RecordEnding {
     Cr,
 }
 
+fn next_if(chars: &mut Chars<'_>, expected: char) -> bool {
+    let matched = chars.as_str().starts_with(expected);
+    if matched {
+        chars.next();
+    }
+    matched
+}
+
+fn first_byte(ch: char) -> u8 {
+    ch.encode_utf8(&mut [0; 4]).as_bytes()[0]
+}
+
 pub fn delimited_row(
-    chars: &mut Peekable<Chars<'_>>,
+    chars: &mut Chars<'_>,
     delimiter: char,
     quote: Option<char>,
     ending: RecordEnding,
@@ -200,6 +213,9 @@ pub fn delimited_row(
     {
         return Err(ModelError::InvalidLocation);
     }
+    let kernels = Kernels::active();
+    let mark = quote.map_or(0, first_byte);
+    let plain = [first_byte(delimiter), mark, b'\r', b'\n', 0];
     let mut fields = Vec::new();
     loop {
         if fields.len() == max_columns {
@@ -207,25 +223,35 @@ pub fn delimited_row(
         }
         let mut text = String::new();
         if delimiter != ' ' && quote.is_some_and(|q| q != ' ') {
-            while chars.next_if_eq(&' ').is_some() {
+            while next_if(chars, ' ') {
                 if text.len() == remaining {
                     return Err(ModelError::ResourceLimit);
                 }
                 text.push(' ');
             }
         }
-        let mut quoted = quote.is_some_and(|q| chars.next_if_eq(&q).is_some());
+        let mut quoted = quote.is_some_and(|q| next_if(chars, q));
         if quoted {
             text.clear();
         }
         let mut closed = false;
         let more = loop {
+            if !closed {
+                let rest = chars.as_str();
+                let stops = if quoted { &[mark, 0, 0, 0, 0] } else { &plain };
+                let (run, tail) = rest.split_at(kernels.find_any(rest.as_bytes(), stops));
+                if run.len() > remaining.saturating_sub(text.len()) {
+                    return Err(ModelError::ResourceLimit);
+                }
+                text.push_str(run);
+                *chars = tail.chars();
+            }
             match chars.next() {
                 None if quoted => return Err(ModelError::InvalidLocation),
                 None => break false,
                 Some('\0') => return Err(ModelError::InvalidLocation),
                 Some(c) if quoted && Some(c) == quote => {
-                    if chars.next_if_eq(&c).is_some() {
+                    if next_if(chars, c) {
                         text.push(c);
                     } else {
                         quoted = false;
@@ -236,11 +262,9 @@ pub fn delimited_row(
                 Some(c) if c == delimiter => break true,
                 Some(c @ ('\n' | '\r')) => {
                     let actual = match c {
-                        '\r' if chars.next_if_eq(&'\n').is_some() => RecordEnding::CrLf,
+                        '\r' if next_if(chars, '\n') => RecordEnding::CrLf,
                         '\r' => RecordEnding::Cr,
-                        '\n' if ending == RecordEnding::Any
-                            && chars.next_if_eq(&'\r').is_some() =>
-                        {
+                        '\n' if ending == RecordEnding::Any && next_if(chars, '\r') => {
                             RecordEnding::Any
                         }
                         _ => RecordEnding::Lf,
@@ -295,7 +319,7 @@ pub fn split_columns(
         let input = cell(range, range.first_row + i, range.first_column);
         let v = value(source, from, input)?;
         let fields = if let CellValue::Text(text) = v {
-            let mut chars = text.chars().peekable();
+            let mut chars = text.chars();
             let fields = delimited_row(
                 &mut chars,
                 options.delimiter,
@@ -304,7 +328,7 @@ pub fn split_columns(
                 remaining,
                 text.len(),
             )?;
-            if chars.peek().is_some() {
+            if !chars.as_str().is_empty() {
                 return Err(ModelError::InvalidCell(input));
             }
             fields.into_iter().map(CellValue::Text).collect::<Vec<_>>()

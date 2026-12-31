@@ -1,5 +1,5 @@
 use eoc_model::{SlideTransition, TransitionEffect};
-use eoc_render::{CpuTile, Target};
+use eoc_render::{CpuTile, Target, simd::Kernels};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreviewError {
@@ -24,6 +24,31 @@ pub(crate) fn over(front: [u8; 4], back: [u8; 4]) -> [u8; 4] {
     std::array::from_fn(|i| {
         front[i].saturating_add(((u16::from(back[i]) * weight + 127) / 255) as u8)
     })
+}
+
+// Moves one frame horizontally over the other, which is already in the result.
+fn slide_over(
+    effect: TransitionEffect,
+    (old, new): (&[[u8; 4]], &[[u8; 4]]),
+    (width, dx): (usize, usize),
+    result: &mut [u8],
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Result<(), PreviewError> {
+    let kernels = Kernels::active();
+    for (y, row) in result.chunks_exact_mut(width * 4).enumerate() {
+        if y.is_multiple_of(64) && cancelled() {
+            return Err(PreviewError::Cancelled);
+        }
+        let line = y * width..(y + 1) * width;
+        if effect == TransitionEffect::CoverLeft {
+            let front = new[line][..dx].as_flattened();
+            kernels.blend(&mut row[(width - dx) * 4..], front);
+        } else {
+            let front = old[line][dx..].as_flattened();
+            kernels.blend(&mut row[..(width - dx) * 4], front);
+        }
+    }
+    Ok(())
 }
 
 fn threshold(index: usize) -> u64 {
@@ -121,9 +146,7 @@ pub fn preview_until(
                 PushLeft => old[i + dx],
                 PushUp if i + dy * width >= old.len() => new[i + dy * width - old.len()],
                 PushUp => old[i + dy * width],
-                CoverLeft if x + dx >= width => over(new[i + dx - width], old[i]),
                 CoverLeft => old[i],
-                UncoverLeft if x + dx < width => over(old[i + dx], new[i]),
                 UncoverLeft => new[i],
                 WipeRight => {
                     if x < dx {
@@ -152,6 +175,16 @@ pub fn preview_until(
             }
         };
         result.extend_from_slice(&pixel);
+    }
+    if at != 0 && at != total && matches!(transition.effect, CoverLeft | UncoverLeft) {
+        let frames = (old, new);
+        slide_over(
+            transition.effect,
+            frames,
+            (width, dx),
+            &mut result,
+            cancelled,
+        )?;
     }
     if cancelled() {
         return Err(PreviewError::Cancelled);

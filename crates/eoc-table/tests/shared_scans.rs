@@ -616,3 +616,76 @@ fn whole_column_lookups_and_two_key_sums_read_three_sparse_sources_once_per_roun
     let unchanged = run(&mut calc, &doc, Command::Recalculate);
     assert_eq!(unchanged.scans, eval::ScanStats::default());
 }
+
+#[test]
+fn whole_number_columns_filter_like_single_cells() {
+    let near = |steps: i64| f64::from_bits(100f64.to_bits().wrapping_add_signed(steps));
+    let edges = [
+        100.0,
+        near(1),
+        near(-1),
+        near(40),
+        near(127),
+        near(-127),
+        near(128),
+        near(129),
+        near(-129),
+        -100.0,
+        -near(1),
+        -near(-60),
+        0.0,
+        1e-300,
+        5e9,
+        -7e12,
+        0.1,
+        1e300,
+    ];
+    let mut sources = Vec::new();
+    for target in ["100", "-100", "0", "1E-300", "5000000000"] {
+        for op in ["=", "<>", "<", "<=", ">", ">="] {
+            let test = format!("A1:A5000,\"{op}{target}\"");
+            sources.push(format!("=COUNTIF({test})"));
+            sources.push(format!("=SUMIFS(B1:B5000,{test},C1:C5000,\"<>3\")"));
+            sources.push(format!("=AVERAGEIFS(C1:C5000,{test})"));
+            sources.push(format!("=MAXIFS(B1:B5000,{test},A1:A5000,\"<1E299\")"));
+            sources.push(format!("=MINIFS(A1:A5000,{test})"));
+        }
+    }
+    sources.push("=SUMIFS(D1:D5000,A1:A5000,\">0\")".into());
+    sources.push("=COUNTIFS(A1:A6000,\"<>100\",C1:C6000,\"<5\")".into());
+    type Variant = fn(u32, u32) -> bool;
+    let variants: [Variant; 4] = [
+        |_, _| true,
+        |row, _| row % 3 != 1,
+        |row, column| (row, column) != (4321, 1),
+        |row, _| row < 65,
+    ];
+    for (index, keep) in variants.into_iter().enumerate() {
+        let data = (0..5000u32).flat_map(|row| {
+            [
+                edges[(row * 7 % 18) as usize],
+                f64::from(row) * 4e6,
+                f64::from(row % 9),
+                f64::from(row) * 0.1,
+            ]
+            .into_iter()
+            .enumerate()
+            .filter(move |&(column, _)| keep(row, column as u32))
+            .map(move |(column, n)| (row, column as u32, Input::Number(n)))
+        });
+        let (doc, id) = book(data, &sources);
+        if index == 3 {
+            let state = doc.snapshot().unwrap();
+            doc.edit(state.version(), |tx| {
+                let mut grid = table(state.model(), id).unwrap().clone();
+                grid.set_value(7, 1, text("note")).unwrap();
+                grid.set_value(9, 0, Input::Error("#N/A".into())).unwrap();
+                tx.replace(id, Object::Table(grid))
+            })
+            .unwrap();
+        }
+        let mut calc = Calculator::default();
+        run(&mut calc, &doc, Command::Full);
+        equivalent(&calc, &doc.snapshot().unwrap());
+    }
+}

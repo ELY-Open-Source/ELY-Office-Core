@@ -3,6 +3,7 @@ use super::*;
 use eoc_model::Fill;
 use eoc_render::{
     DevicePoint, DeviceRect, DisplayList, Draw, EMU_PER_LOGICAL_PX, GlyphCanvas, Layout, Viewport,
+    simd::Kernels,
 };
 use std::num::NonZeroU64;
 
@@ -28,27 +29,9 @@ fn rect(bounds: SlideRect, dpi: Resolution) -> Result<DeviceRect> {
     })
 }
 
-fn premultiply([r, g, b, a]: [u8; 4]) -> [u8; 4] {
-    let scale = |v: u8| ((u16::from(v) * u16::from(a) + 127) / 255) as u8;
-    [scale(r), scale(g), scale(b), a]
-}
-
-pub(super) fn blend(dst: &mut [u8], src: &[u8]) {
-    let rest = 255 - u16::from(src[3]);
-    for (d, s) in dst.iter_mut().zip(src) {
-        *d = s.saturating_add(((u16::from(*d) * rest + 127) / 255) as u8);
-    }
-}
-
-pub(super) fn straight(rgba: &mut [u8]) {
-    for pixel in rgba.as_chunks_mut::<4>().0 {
-        let a = u16::from(pixel[3]);
-        if a != 0 && a != 255 {
-            for value in &mut pixel[..3] {
-                *value = ((u16::from(*value) * 255 + a / 2) / a).min(255) as u8;
-            }
-        }
-    }
+fn premultiply(mut rgba: [u8; 4]) -> [u8; 4] {
+    Kernels::active().premultiply(&mut rgba);
+    rgba
 }
 
 fn background(
@@ -62,26 +45,27 @@ fn background(
     let height = area.height as usize;
     let dx = size.width_emu as f64 / width as f64;
     let dy = size.height_emu as f64 / height as f64;
-    let solid = if let Fill::Solid(value) = fill {
-        Some(premultiply(*value))
-    } else {
-        None
-    };
     let gradient = Gradient::new(fill, [size.width_emu, size.height_emu]);
+    let mut ink = Vec::new();
+    ink.try_reserve_exact(width).map_err(|_| Error::Limit)?;
+    match (fill, &gradient) {
+        (_, Some(_)) => ink.resize(width, [0; 4]),
+        (Fill::Solid(value), None) => ink.resize(width, premultiply(*value)),
+        _ => return Err(Error::InvalidLayout),
+    }
+    let kernels = Kernels::active();
     for y in 0..height {
         if y.is_multiple_of(64) {
             checkpoint(cancelled)?;
         }
         let at = ((area.y as usize + y) * page.width as usize + area.x as usize) * 4;
-        let row = &mut page.rgba[at..at + width * 4];
-        for (x, dst) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let bg = if let Some(g) = &gradient {
-                premultiply(g.sample((x as f64 + 0.5) * dx, (y as f64 + 0.5) * dy)?)
-            } else {
-                solid.ok_or(Error::InvalidLayout)?
-            };
-            blend(dst, &bg);
+        if let Some(g) = &gradient {
+            for (x, color) in ink.iter_mut().enumerate() {
+                *color = g.sample((x as f64 + 0.5) * dx, (y as f64 + 0.5) * dy)?;
+            }
+            kernels.premultiply(ink.as_flattened_mut());
         }
+        kernels.blend(&mut page.rgba[at..at + width * 4], ink.as_flattened());
     }
     Ok(())
 }
@@ -95,6 +79,7 @@ fn drawing_tiles(
     let DeviceRect { width, height, .. } = area;
     let stride = width as usize * 4;
     let band = (1_048_576 / width).clamp(1, 128);
+    let kernels = Kernels::active();
     for y in (0..height).step_by(band as usize) {
         checkpoint(cancelled)?;
         let tile = list.paint(
@@ -108,15 +93,7 @@ fn drawing_tiles(
         )?;
         for (i, src) in tile.pixels().chunks(stride).enumerate() {
             let at = (((area.y + y) as usize + i) * page.width as usize + area.x as usize) * 4;
-            let row = &mut page.rgba[at..at + stride];
-            for (dst, pixel) in row
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .zip(src.as_chunks::<4>().0)
-            {
-                blend(dst, pixel);
-            }
+            kernels.blend(&mut page.rgba[at..at + stride], src);
         }
     }
     Ok(())
@@ -158,7 +135,7 @@ fn structure(
         width,
         height,
     } = subrect(area, size, item.bounds)?;
-    let image = data.image(fonts, width, height, cancelled)?;
+    let mut image = data.image(fonts, width, height, cancelled)?;
     let stride = width as usize * 4;
     if image.width != width
         || image.height != height
@@ -166,20 +143,14 @@ fn structure(
     {
         return Err(Error::InvalidLayout);
     }
-    for (row, src) in image.rgba.chunks(stride).enumerate() {
+    let kernels = Kernels::active();
+    for (row, src) in image.rgba.chunks_mut(stride).enumerate() {
         if row.is_multiple_of(128) {
             checkpoint(cancelled)?;
         }
         let at = ((y as usize + row) * page.width as usize + x as usize) * 4;
-        let dst = &mut page.rgba[at..at + stride];
-        for (dst, pixel) in dst
-            .as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .zip(src.as_chunks::<4>().0)
-        {
-            blend(dst, &premultiply(*pixel));
-        }
+        kernels.premultiply(src);
+        kernels.blend(&mut page.rgba[at..at + stride], src);
     }
     Ok(())
 }
@@ -224,14 +195,7 @@ fn slide(
                 checkpoint(cancelled)?;
             }
             let at = ((dst.y as usize + y) * page.width as usize + dst.x as usize) * 4;
-            for (pixel, src) in page.rgba[at..at + stride]
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .zip(row.as_chunks::<4>().0)
-            {
-                blend(pixel, src);
-            }
+            Kernels::active().blend(&mut page.rgba[at..at + stride], row);
         }
     }
     let mut draws = Vec::new();
@@ -335,19 +299,11 @@ pub(super) fn render(
                 [r, g, b, 255],
             )?;
         }
-        for (dst, src) in image
-            .rgba
-            .as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .zip(canvas.premultiplied_rgba().as_chunks::<4>().0)
-        {
-            blend(dst, src);
-        }
+        Kernels::active().blend(&mut image.rgba, canvas.premultiplied_rgba());
     }
     for pixels in image.rgba.chunks_mut(4 * 1_048_576) {
         checkpoint(cancelled)?;
-        straight(pixels);
+        Kernels::active().straighten(pixels);
     }
     checkpoint(cancelled)?;
     Ok(image)

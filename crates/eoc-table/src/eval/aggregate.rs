@@ -9,6 +9,7 @@ use super::{
     scalar, start, table,
 };
 use crate::format::Locale;
+use eoc_render::simd::Kernels;
 use statistics::{Moments, ordered, permut};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -162,6 +163,37 @@ impl Accumulator {
             _ => unreachable!(),
         }
         self.count += 1;
+        Ok(())
+    }
+
+    /// Same result, first error and rounding as pushing each number in order.
+    fn extend(&mut self, kernels: &Kernels, values: &[f64]) -> scalar::Scalar<()> {
+        use Function::*;
+        match self.function {
+            Count | CountA => {
+                self.count += values.len() as u64;
+                return Ok(());
+            }
+            Sum | Average => {
+                if let Some(total) = kernels.exact_sum(values, self.result) {
+                    self.result = total;
+                    self.count += values.len() as u64;
+                    return Ok(());
+                }
+            }
+            Min | Max => {
+                if let Some((low, high)) = kernels.extremes(values) {
+                    let found = if self.function == Min { low } else { high };
+                    self.push(&Value::Number(found), false)?;
+                    self.count += values.len() as u64 - 1;
+                    return Ok(());
+                }
+            }
+            _ => {}
+        }
+        for &n in values {
+            self.push(&Value::Number(n), false)?;
+        }
         Ok(())
     }
 
@@ -378,8 +410,22 @@ impl Engine<'_> {
                 }
                 Operand::Array(grid) => {
                     self.reserve_ordered(&mut acc, grid.values.len())?;
+                    let kernels = Kernels::active();
+                    let mut numbers = [0.0; super::CANCEL_BATCH];
                     for chunk in grid.values.chunks(super::CANCEL_BATCH) {
                         self.checkpoint()?;
+                        let mut count = 0;
+                        for (slot, value) in numbers.iter_mut().zip(chunk) {
+                            let Value::Number(n) = value else { break };
+                            *slot = *n;
+                            count += 1;
+                        }
+                        if count == chunk.len() {
+                            if let Err(error) = acc.extend(&kernels, &numbers[..count]) {
+                                return Ok(Operand::Scalar(error));
+                            }
+                            continue;
+                        }
                         for value in chunk {
                             if skip.errors && matches!(value, Value::Error(_)) {
                                 continue;

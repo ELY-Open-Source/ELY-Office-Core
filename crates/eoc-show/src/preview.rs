@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 
 use eoc_model::{ObjectId, SlideId, SlideRect, Version};
-use eoc_render::{CpuTile, DevicePoint, DeviceRect, Point, Rect, Viewport};
+use eoc_render::{CpuTile, DevicePoint, DeviceRect, Point, Rect, Viewport, simd::Kernels};
 
 use crate::media::video::VideoFrame;
 use crate::timeline::{Frame, Part, Pose};
@@ -12,6 +12,7 @@ mod job;
 pub use job::{Job, JobError, View};
 
 const MAX_BYTES: usize = 256 * 1024 * 1024;
+const CANCEL_BATCH: usize = 4096;
 
 #[derive(Clone, Debug)]
 pub enum Layer<'a> {
@@ -179,7 +180,7 @@ fn paint_video(
     let opacity = transform.opacity() * video.opacity();
     for (index, y) in (area.y..area.y + area.height).enumerate() {
         for (column, x) in (area.x..area.x + area.width).enumerate() {
-            if (index * area.width as usize + column).is_multiple_of(4096) {
+            if (index * area.width as usize + column).is_multiple_of(CANCEL_BATCH) {
                 check(cancelled)?;
             }
             let point = viewport
@@ -227,24 +228,34 @@ fn paint(
             (extent, Some(projection), opacity)
         }
     };
+    let kernels = Kernels::active();
     for (row_index, y) in (extent.y..extent.y + extent.height).enumerate() {
         let start = y as usize * viewport.width() as usize + extent.x as usize;
         let offset = row_index * extent.width as usize;
         let row = &mut output[start..start + extent.width as usize];
+        let Some(transform) = &transform else {
+            let mut column = 0;
+            while column < row.len() {
+                let at = offset + column;
+                if at.is_multiple_of(CANCEL_BATCH) {
+                    check(cancelled)?;
+                }
+                let end = row.len().min(column + CANCEL_BATCH - at % CANCEL_BATCH);
+                let front = pixels[at..offset + end].as_flattened();
+                kernels.blend(row[column..end].as_flattened_mut(), front);
+                column = end;
+            }
+            continue;
+        };
         for (column, destination) in row.iter_mut().enumerate() {
-            if (offset + column).is_multiple_of(4096) {
+            if (offset + column).is_multiple_of(CANCEL_BATCH) {
                 check(cancelled)?;
             }
-            let index = if let Some(t) = &transform {
-                let Some(point) = t.source(viewport, extent.x + column as u32, y)? else {
-                    continue;
-                };
-                let Some(source) = source_index(area, point) else {
-                    continue;
-                };
-                source
-            } else {
-                offset + column
+            let Some(point) = transform.source(viewport, extent.x + column as u32, y)? else {
+                continue;
+            };
+            let Some(index) = source_index(area, point) else {
+                continue;
             };
             let mut front = pixels[index];
             if front[3] == 0 {

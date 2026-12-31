@@ -1,6 +1,6 @@
-use crate::cpu::source_over;
 use crate::geometry::Rotation;
 use crate::image::MAX_PIXEL_BYTES;
+use crate::simd::Kernels;
 use crate::{
     Command, Draw, EMU_PER_LOGICAL_PX, ImageNotice, Point, Rect, RenderError, Target, Viewport,
 };
@@ -23,6 +23,7 @@ pub use text::{
 };
 
 type Result<T> = std::result::Result<T, RenderError>;
+const PAINT_BATCH: usize = 256;
 
 #[derive(Debug)]
 pub(crate) struct Ink {
@@ -106,16 +107,28 @@ impl Ink {
         color
     }
 
-    pub(crate) fn paint(&self, command: &Command, point: Point, dst: &mut [u8; 4]) {
-        if let Some(shadow) = &self.shadow {
-            source_over(
-                dst,
-                shadow.at(command.local(point), self.flips, command.rgba[3]),
-            );
-        }
-        let color = self.color(command, point);
-        if color[3] != 0 {
-            source_over(dst, color);
+    pub(crate) fn paint(
+        &self,
+        kernels: &Kernels,
+        command: &Command,
+        row: &mut [[u8; 4]],
+        point: impl Fn(usize) -> Point,
+    ) {
+        let mut colors = [[0; 4]; PAINT_BATCH];
+        for (batch, dst) in row.chunks_mut(PAINT_BATCH).enumerate() {
+            let first = batch * PAINT_BATCH;
+            let colors = &mut colors[..dst.len()];
+            if let Some(shadow) = &self.shadow {
+                for (index, color) in colors.iter_mut().enumerate() {
+                    let at = command.local(point(first + index));
+                    *color = shadow.at(at, self.flips, command.rgba[3]);
+                }
+                kernels.cover(dst.as_flattened_mut(), colors.as_flattened());
+            }
+            for (index, color) in colors.iter_mut().enumerate() {
+                *color = self.color(command, point(first + index));
+            }
+            kernels.cover(dst.as_flattened_mut(), colors.as_flattened());
         }
     }
 }
@@ -652,6 +665,7 @@ fn group(
     let (left, top) = (space.left - x * dx, space.top - y * dy);
     let width = canvas.width() as usize;
     let pixels = canvas.data_mut().as_chunks_mut::<4>().0;
+    let kernels = Kernels::active();
     for (command, ink) in children {
         if command.rgba[3] == 0 {
             continue;
@@ -662,13 +676,14 @@ fn group(
         let y0 = ((area.top - top) / dy).floor() as usize;
         let y1 = (((area.bottom - top) / dy).ceil() as usize).min(pixels.len() / width);
         for y in y0..y1 {
-            for x in x0..x1 {
-                let at = Point {
-                    x: left + (x as f64 + 0.5) * dx,
-                    y: top + (y as f64 + 0.5) * dy,
-                };
-                ink.paint(&command, at, &mut pixels[y * width + x]);
-            }
+            let line = &mut pixels[y * width..(y + 1) * width];
+            let Some(row) = line.get_mut(x0..x1) else {
+                continue;
+            };
+            ink.paint(&kernels, &command, row, |index| Point {
+                x: left + ((x0 + index) as f64 + 0.5) * dx,
+                y: top + (y as f64 + 0.5) * dy,
+            });
         }
     }
     Ok(())

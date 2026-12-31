@@ -1,4 +1,4 @@
-use super::{Error, LIMIT, Line, Result, bitmap, charge, checkpoint, layout};
+use super::{Error, LIMIT, Line, Result, charge, checkpoint, layout};
 use eoc_model::{Object, ObjectId, SlideRect, Snapshot};
 use eoc_render::{EMU_PER_LOGICAL_PX, ImagePage, chart};
 use eoc_text::{FontIssue, Fonts, TextStyle};

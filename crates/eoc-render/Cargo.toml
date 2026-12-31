@@ -17,3 +17,9 @@ ttf-parser.workspace = true
 roxmltree.workspace = true
 eoc-text = { path = "../eoc-text" }
 eoc-model = { path = "../eoc-model" }
+
+[target.'cfg(unix)'.dev-dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_Memory"] }

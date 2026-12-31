@@ -5,8 +5,8 @@ use eoc_model::{
     Model, Snapshot, Table, TextFormat, Version,
 };
 use eoc_render::{
-    DevicePoint, DeviceRect, EMU_PER_LOGICAL_PX, GlyphCanvas, MAX_EMU, RenderError, styled_ranges,
-    text_style,
+    DevicePoint, DeviceRect, EMU_PER_LOGICAL_PX, GlyphCanvas, MAX_EMU, RenderError, simd::Kernels,
+    styled_ranges, text_style,
 };
 use eoc_text::{Fonts, Paragraph, StyledRange, TextLayout, TextStyle};
 use std::sync::LazyLock;
@@ -72,22 +72,9 @@ impl GridTile {
 
     fn composite(&mut self, area: DeviceRect, ink: &GlyphCanvas) {
         let stride = area.width as usize * 4;
+        let kernels = Kernels::active();
         for (y, source) in ink.premultiplied_rgba().chunks_exact(stride).enumerate() {
-            for (src, dst) in source
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .zip(self.row(area, y as u32))
-            {
-                if src[3] == 0 {
-                    continue;
-                }
-                let inverse = 255 - u16::from(src[3]);
-                for i in 0..3 {
-                    dst[i] = (u16::from(src[i]) + (u16::from(dst[i]) * inverse + 127) / 255)
-                        .min(255) as u8;
-                }
-            }
+            kernels.blend(self.row(area, y as u32).as_flattened_mut(), source);
         }
     }
 }

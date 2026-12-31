@@ -145,9 +145,9 @@ fn scan(
     mut record: impl FnMut(u32, Vec<String>) -> Result<()>,
 ) -> Result<u32> {
     dialect.validate()?;
-    let mut chars = text.chars().peekable();
+    let mut chars = text.chars();
     let mut row = 0;
-    while chars.peek().is_some() {
+    while !chars.as_str().is_empty() {
         if row >= ROWS {
             return Err(Error::Limit);
         }
