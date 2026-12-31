@@ -327,7 +327,10 @@ pub fn exports(library: &Path, archive: bool) -> BTreeSet<String> {
 pub fn exports(library: &Path, archive: bool) -> BTreeSet<String> {
     let mut command = Command::new("nm");
     command.arg("-g");
-    if !archive && !cfg!(target_os = "macos") {
+    if cfg!(target_os = "macos") {
+        // The standard library carries bitcode of a newer LLVM than Apple's reader accepts.
+        command.arg("--no-llvm-bc");
+    } else if !archive {
         command.arg("-D");
     }
     let listed = checked(command.arg(library));
