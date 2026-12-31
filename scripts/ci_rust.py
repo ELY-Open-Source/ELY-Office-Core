@@ -71,6 +71,7 @@ def main():
     for pattern in (
         "test_workspace*.py", "test_baseline*.py", "test_replay*.py", "test_format*.py",
         "test_scenario_inputs.py", "test_spelling_resources.py", "test_licenses.py",
+        "test_bench_[mw]*.py", "test_bench_sheets.py",
     ):
         run(sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", "-p", pattern)
     options = ["--workspace", "--locked", "--target", target]
