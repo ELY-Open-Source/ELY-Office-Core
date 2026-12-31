@@ -11,7 +11,9 @@ use super::{
     TextStyle, draw_line, highlights, styled_ranges, text_style,
 };
 
+mod ink;
 mod position;
+pub use ink::SlideTextInk;
 pub use position::PositionedSlideLine;
 
 #[derive(Clone, Debug, PartialEq)]

@@ -10,7 +10,7 @@ use ttf_parser::{Face, GlyphId, OutlineBuilder, Tag};
 
 mod slide;
 pub(super) use slide::paint as paint_slide;
-pub use slide::{PositionedSlideLine, SlideTextLine, layout_slide_text};
+pub use slide::{PositionedSlideLine, SlideTextInk, SlideTextLine, layout_slide_text};
 
 pub fn text_style(base: &TextStyle, format: &eoc_model::Format) -> TextStyle {
     let mut style = base.clone();

@@ -24,8 +24,8 @@ pub use geometry::{
     MAX_EMU, Point, Rect, Rotation, TWIPS_PER_INCH, TWIPS_PER_LOGICAL_PX,
 };
 pub use graphic::{
-    GlyphCanvas, PositionedSlideLine, SlideHit, SlideHitMap, SlideRegion, SlideTextLine,
-    gradient_color, layout_slide_text, styled_ranges, text_style,
+    GlyphCanvas, PositionedSlideLine, SlideHit, SlideHitMap, SlideRegion, SlideTextInk,
+    SlideTextLine, gradient_color, layout_slide_text, styled_ranges, text_style,
 };
 pub use grid::{Grid, MergeIndex};
 pub use image::{

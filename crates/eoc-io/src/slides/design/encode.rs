@@ -308,6 +308,21 @@ pub(super) fn body_properties(props: &BoxProperties, class: Conformance) -> Resu
     if let Some(v) = props.wrap {
         attr(&mut attrs, "wrap", if v { "square" } else { "none" });
     }
+    if let Some(v) = props.vertical_overflow {
+        let name = match v {
+            BoxOverflow::Visible => "overflow",
+            BoxOverflow::Clip => "clip",
+            BoxOverflow::Ellipsis => "ellipsis",
+        };
+        attr(&mut attrs, "vertOverflow", name);
+    }
+    if let Some(v) = props.clip_horizontal {
+        attr(
+            &mut attrs,
+            "horzOverflow",
+            if v { "clip" } else { "overflow" },
+        );
+    }
     if let Some(v) = props.vertical {
         let name = match v {
             BoxVertical::Top => "t",

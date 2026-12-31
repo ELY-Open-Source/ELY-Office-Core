@@ -88,6 +88,14 @@ fn graphic(p: &BoxProperties) -> Result<String> {
         let option = if wrap { "wrap" } else { "no-wrap" };
         attrs.push_str(&format!(r#" fo:wrap-option="{option}""#));
     }
+    match (p.vertical_overflow, p.clip_horizontal) {
+        (Some(BoxOverflow::Clip), Some(true)) => {
+            attrs.push_str(r#" style:overflow-behavior="clip""#);
+        }
+        // ODF has no value that turns clipping off. save::check_overflow rejects a lost override.
+        (None | Some(BoxOverflow::Visible), None | Some(false)) => {}
+        _ => return Err(Error::Unrepresentable),
+    }
     if let Some(fit) = p.fit {
         let (grow, shrink) = match fit {
             BoxFit::ResizeShape => (true, false),

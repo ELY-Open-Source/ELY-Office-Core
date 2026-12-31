@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 use eoc_model::{
-    Alignment, BoxDesign, BoxParagraph, BoxProperties, Drawing, Format, Location, Model, Object,
-    ObjectId, PageDesign, ResolvedParagraph, Shape, SlideDesign, SlideId, SlideLayout, SlideMaster,
-    SlidePaint, SlidePaper, Snapshot, TextFormat, Theme, ThemeColor,
+    Alignment, BoxDesign, BoxOverflow, BoxParagraph, BoxProperties, Drawing, Format, Location,
+    Model, Object, ObjectId, PageDesign, ResolvedParagraph, Shape, SlideDesign, SlideId,
+    SlideLayout, SlideMaster, SlidePaint, SlidePaper, Snapshot, TextFormat, Theme, ThemeColor,
 };
 
 use super::{ConversionDifference, ConversionEffect, ConversionSubject};
@@ -609,7 +609,9 @@ impl Frames<'_> {
                 && left.rtl_columns == right.rtl_columns
                 && left.rotation == right.rotation
                 && left.fit == right.fit
-                && left.wrap == right.wrap,
+                && left.wrap == right.wrap
+                && left.vertical_overflow == right.vertical_overflow
+                && left.clip_horizontal == right.clip_horizontal,
         )?;
         if left.paragraphs != right.paragraphs {
             let a = old.slide_of(id)?.ok_or(Error::Unrepresentable)?;
@@ -693,7 +695,17 @@ impl Frames<'_> {
                     || first.child_space == second.child_space),
         )?;
         require(old.text_formats(id)? == new.text_formats(copy)?)?;
-        if old.box_design(id)? != new.box_design(copy)? {
+        let mut design = old.box_design(id)?.cloned();
+        if self.odp
+            && let Some(local) = &mut design
+        {
+            // ODF leaves unclipped overflow unstated. Frames::text compares the effective values.
+            let p = &mut local.properties;
+            p.vertical_overflow = p.vertical_overflow.filter(|v| *v != BoxOverflow::Visible);
+            p.clip_horizontal = p.clip_horizontal.filter(|clip| *clip);
+        }
+        let design = design.filter(|d| *d != BoxDesign::default());
+        if design.as_ref() != new.box_design(copy)? {
             require(
                 self.odp
                     && !old.slide_design().themes.is_empty()

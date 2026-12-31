@@ -103,6 +103,11 @@ fn graphic(props: Node<'_, '_>, out: &mut BoxProperties) -> Result<()> {
             _ => return Err(Error::Unsupported),
         });
     }
+    // ODF 1.4 part 3 §20.327. A drawing page has no following page to receive a new frame.
+    if props.attribute((STYLE, "overflow-behavior")) == Some("clip") {
+        out.vertical_overflow = Some(BoxOverflow::Clip);
+        out.clip_horizontal = Some(true);
+    }
     let grow = props
         .attribute((DRAW, "auto-grow-height"))
         .map(flag)

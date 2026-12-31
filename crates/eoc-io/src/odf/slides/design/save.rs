@@ -432,6 +432,29 @@ impl Changes<'_, '_> {
     }
 }
 
+fn check_overflow(model: &Model) -> Result<()> {
+    let design = model.slide_design();
+    let clips = |p: &BoxProperties| {
+        p.vertical_overflow == Some(BoxOverflow::Clip) || p.clip_horizontal == Some(true)
+    };
+    let shows = |p: &BoxProperties| {
+        p.vertical_overflow == Some(BoxOverflow::Visible) || p.clip_horizontal == Some(false)
+    };
+    let shared = [&design.defaults]
+        .into_iter()
+        .chain(design.masters.values().map(|m| &m.layer))
+        .chain(design.layouts.values().map(|l| &l.layer))
+        .flat_map(|layer| layer.placeholders.values().chain([&layer.text]))
+        .collect::<Vec<_>>();
+    if shared.iter().any(|p| clips(p)) {
+        check(!shared.iter().any(|p| shows(p)))?;
+        for &id in model.order() {
+            check(!model.box_design(id)?.is_some_and(|d| shows(&d.properties)))?;
+        }
+    }
+    Ok(())
+}
+
 fn render(out: &Parts, before: &Model, after: &Model) -> Result<(String, Option<String>)> {
     let source = out.text(CONTENT)?;
     let document = parse(source)?;
@@ -514,6 +537,7 @@ pub(crate) fn write(_parts: &Parts, out: &mut Parts, before: &Model, after: &Mod
     if !changed(before, after)? {
         return Ok(());
     }
+    check_overflow(after)?;
     let (content, modified) = render(out, before, after)?;
     if let Some(xml) = modified
         && xml != out.text(STYLES)?

@@ -687,6 +687,14 @@ impl Model {
     }
 
     pub fn slide_fields(&self, page: SlideId) -> Result<Vec<(SlideRect, ResolvedBox)>> {
+        let fields = self.slide_fields_by_kind(page)?;
+        Ok(fields.into_iter().map(|(_, r, b)| (r, b)).collect())
+    }
+
+    pub fn slide_fields_by_kind(
+        &self,
+        page: SlideId,
+    ) -> Result<Vec<(PlaceholderKind, SlideRect, ResolvedBox)>> {
         let objects = self.objects.iter().filter_map(|(&id, entry)| {
             (entry.slide == Some(page) && entry.box_design.is_some()).then_some(id)
         });
@@ -708,7 +716,7 @@ impl Model {
                 ..Default::default()
             };
             let content = self.resolve_slide_box(page, None, &source, Some(&design))?;
-            result.push((frame, content));
+            result.push((key.kind, frame, content));
         }
         Ok(result)
     }
@@ -750,6 +758,8 @@ impl Model {
             rotation: 0,
             fit: Default::default(),
             wrap: true,
+            vertical_overflow: Default::default(),
+            clip_horizontal: false,
             paragraphs: Vec::new(),
         };
         for p in &layers {
@@ -764,6 +774,9 @@ impl Model {
             properties.rotation = p.rotation.unwrap_or(properties.rotation);
             properties.fit = p.fit.unwrap_or(properties.fit);
             properties.wrap = p.wrap.unwrap_or(properties.wrap);
+            properties.vertical_overflow =
+                p.vertical_overflow.unwrap_or(properties.vertical_overflow);
+            properties.clip_horizontal = p.clip_horizontal.unwrap_or(properties.clip_horizontal);
         }
         if style.fill.is_none()
             && let Some(fill) = layers.iter().rev().find_map(|p| p.fill.as_ref())

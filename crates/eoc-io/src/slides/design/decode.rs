@@ -238,6 +238,22 @@ impl Decoder {
             None => None,
             _ => return Err(Error::InvalidXml),
         };
+        out.vertical_overflow = match n.attribute("vertOverflow") {
+            Some("overflow") => Some(BoxOverflow::Visible),
+            Some("clip") => Some(BoxOverflow::Clip),
+            Some("ellipsis") => {
+                self.complete = false;
+                Some(BoxOverflow::Ellipsis)
+            }
+            None => None,
+            _ => return Err(Error::InvalidXml),
+        };
+        out.clip_horizontal = match n.attribute("horzOverflow") {
+            Some("overflow") => Some(false),
+            Some("clip") => Some(true),
+            None => None,
+            _ => return Err(Error::InvalidXml),
+        };
         out.vertical = match n.attribute("anchor") {
             Some("t") => Some(BoxVertical::Top),
             Some("ctr") => Some(BoxVertical::Center),
@@ -418,8 +434,19 @@ pub(super) fn safe(root: Node<'_, '_>, class: Conformance) -> bool {
                 "masterClrMapping" => &[],
                 "overrideClrMapping" => MAP,
                 "bodyPr" => &[
-                    "numCol", "spcCol", "lIns", "rIns", "tIns", "bIns", "rot", "anchor", "wrap",
-                    "vert", "rtlCol",
+                    "numCol",
+                    "spcCol",
+                    "lIns",
+                    "rIns",
+                    "tIns",
+                    "bIns",
+                    "rot",
+                    "anchor",
+                    "wrap",
+                    "vert",
+                    "rtlCol",
+                    "vertOverflow",
+                    "horzOverflow",
                 ],
                 "normAutofit" => &["fontScale", "lnSpcReduction"],
                 "defPPr" | "pPr" | "lvl1pPr" | "lvl2pPr" | "lvl3pPr" | "lvl4pPr" | "lvl5pPr"

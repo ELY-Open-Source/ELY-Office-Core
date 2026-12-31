@@ -174,6 +174,17 @@ pub struct BoxProperties {
     pub rotation: Option<i32>,
     pub fit: Option<BoxFit>,
     pub wrap: Option<bool>,
+    pub vertical_overflow: Option<BoxOverflow>,
+    pub clip_horizontal: Option<bool>,
+}
+
+/// What the source asks for when text passes the top or bottom of its box.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BoxOverflow {
+    #[default]
+    Visible,
+    Clip,
+    Ellipsis,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -270,6 +281,8 @@ pub struct ResolvedBox {
     pub rotation: i32,
     pub fit: BoxFit,
     pub wrap: bool,
+    pub vertical_overflow: BoxOverflow,
+    pub clip_horizontal: bool,
     pub paragraphs: Vec<ResolvedParagraph>,
 }
 

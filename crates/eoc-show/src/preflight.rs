@@ -6,6 +6,13 @@ use eoc_model::{
     TransitionEffect, Version,
 };
 
+mod area;
+mod visibility;
+pub use visibility::{
+    Boundary, Cause, Extent, Finding, HiddenText, Reference, ReferenceCheck, ReferenceRange,
+    VisibilityError, inspect_visibility,
+};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     MissingFont,

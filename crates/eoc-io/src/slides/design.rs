@@ -2,12 +2,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use eoc_model::{
-    Alignment, BoxDesign, BoxFit, BoxFont, BoxParagraph, BoxProperties, BoxThemeRun, BoxVertical,
-    BoxWriting, DiagnosticKind, Fill, Format, LineSpacing, ListLevel, ListSuffix, Location, Marker,
-    Model, NumberFormat, Numbering, Object, ObjectId, PageDesign, ParagraphFlow, Placeholder,
-    PlaceholderKind, Shape, SlideColorMap, SlideDesign, SlideFonts, SlideLayer, SlideLayout,
-    SlideMaster, SlidePaint, SlideRect, TabAlignment, TabLeader, TabStop, TextFormat, Theme,
-    ThemeColor, ThemeFont,
+    Alignment, BoxDesign, BoxFit, BoxFont, BoxOverflow, BoxParagraph, BoxProperties, BoxThemeRun,
+    BoxVertical, BoxWriting, DiagnosticKind, Fill, Format, LineSpacing, ListLevel, ListSuffix,
+    Location, Marker, Model, NumberFormat, Numbering, Object, ObjectId, PageDesign, ParagraphFlow,
+    Placeholder, PlaceholderKind, Shape, SlideColorMap, SlideDesign, SlideFonts, SlideLayer,
+    SlideLayout, SlideMaster, SlidePaint, SlideRect, TabAlignment, TabLeader, TabStop, TextFormat,
+    Theme, ThemeColor, ThemeFont,
 };
 use roxmltree::Node;
 
