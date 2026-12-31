@@ -83,9 +83,18 @@ pub(super) fn identify(child: &mut Child, key: Key) -> Result<Lifeline, Error> {
     Ok(Lifeline { input })
 }
 
+/// The host's end of a new link.
+pub(super) struct Reopened {
+    pub channel: Channel,
+    pub key: u128,
+    /// macOS can destroy a socket in transit once the sender closes it, so it stays open until the child answers.
+    #[cfg(unix)]
+    pub passed: UnixStream,
+}
+
 impl Lifeline {
     /// Hands the running child one end of a new link and returns the other end with its key.
-    pub(super) fn reopen(&mut self, child: &Child) -> Result<(Channel, u128), Error> {
+    pub(super) fn reopen(&mut self, child: &Child) -> Result<Reopened, Error> {
         let key = random_id()?;
         #[cfg(windows)]
         {
@@ -95,14 +104,21 @@ impl Lifeline {
             message[..16].copy_from_slice(&key.to_le_bytes());
             message[16..].copy_from_slice(&handle.to_le_bytes());
             self.input.write_all(&message)?;
-            Ok((Channel::new(server)?, key))
+            Ok(Reopened {
+                channel: Channel::new(server)?,
+                key,
+            })
         }
         #[cfg(unix)]
         {
             let _ = child;
-            let (host, worker) = UnixStream::pair()?;
-            crate::unix::grant(&self.input, key.to_le_bytes(), &worker)?;
-            Ok((Channel::new(host)?, key))
+            let (host, passed) = UnixStream::pair()?;
+            crate::unix::grant(&self.input, key.to_le_bytes(), &passed)?;
+            Ok(Reopened {
+                channel: Channel::new(host)?,
+                key,
+                passed,
+            })
         }
     }
 }

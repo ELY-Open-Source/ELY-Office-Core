@@ -180,8 +180,8 @@ mod tests {
         let (host, worker) = UnixStream::pair()?;
         let (mut server, client) = UnixStream::pair()?;
         grant(&host, [7; KEY_BYTES], &client)?;
-        drop(client);
         let (mut adopted, key) = adopt(&worker, parent)?.unwrap();
+        drop(client);
         assert_eq!(key, [7; KEY_BYTES]);
         server.write_all(&[1, 2, 3])?;
         let mut data = [0; 3];

@@ -268,8 +268,8 @@ impl Worker {
         }
         self.link.close()?;
         let lifeline = self.lifeline.as_mut().ok_or(Error::InvalidHandle)?;
-        let (channel, key) = lifeline.reopen(&self.child)?;
-        let link = Owner::open(channel)?;
+        let next = lifeline.reopen(&self.child)?;
+        let link = Owner::open(next.channel)?;
         let old = std::mem::replace(&mut self.link, link);
         // Results kept by the worker may follow its greeting at once.
         self.link
@@ -283,7 +283,15 @@ impl Worker {
                 self.link.expect(&sent.frame, answer)?;
             }
         }
-        let (generation, agreed) = greet(&self.link, Op::Resume, key, self.generation, self.offer)?;
+        let (generation, agreed) = greet(
+            &self.link,
+            Op::Resume,
+            next.key,
+            self.generation,
+            self.offer,
+        )?;
+        #[cfg(unix)]
+        drop(next.passed);
         if generation != self.generation || agreed != self.handshake {
             return Err(Error::Corrupt);
         }
