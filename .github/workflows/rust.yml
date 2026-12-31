@@ -28,7 +28,7 @@ jobs:
             sha256: 2b3d75ad820ff5968b0a817e7973ab2d94338662b6231d1746abf0edb4d53766
     name: ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     env:
       EOC_TARGET: ${{ matrix.target }}
       CARGO_SHA256: ${{ matrix.sha256 }}
