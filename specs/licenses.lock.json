@@ -22,6 +22,17 @@
    "LICENSE-APACHE": "alternative"
   }
  },
+ "aead-0.6.1": {
+  "checksum": "1973cfbc1a2daf9cf550e74e1f088c28e7f7d8c1e1418fb6c9dc5184b7e84c99",
+  "declared": "MIT OR Apache-2.0",
+  "concluded": "MIT",
+  "texts": {
+   "LICENSE-MIT": "33b32a251d445c5c03a634e64c53314c55540fc367fabdd45d9b6c8f260c028c"
+  },
+  "others": {
+   "LICENSE-APACHE": "alternative"
+  }
+ },
  "aes-0.8.4": {
   "checksum": "b169f7a6d4742236a0a00c541b845991d0ac43e546831af1249753ab4c3aa3a0",
   "declared": "MIT OR Apache-2.0",
@@ -39,6 +50,17 @@
   "concluded": "MIT",
   "texts": {
    "LICENSE-MIT": "25f77efa393854f7c15eaf6a2589a2071db2d7337642742763adb12bdecf0445"
+  },
+  "others": {
+   "LICENSE-APACHE": "alternative"
+  }
+ },
+ "aes-gcm-0.11.1": {
+  "checksum": "7f2b8006a0c83f52b62ba44a97b58bf76fe2f70a329e588f67f89691d93d498f",
+  "declared": "Apache-2.0 OR MIT",
+  "concluded": "MIT",
+  "texts": {
+   "LICENSE-MIT": "b8c6939380a400f53e11923d50fcc4dd2fa1ba8339fd9d04cda38a0251b6c9b0"
   },
   "others": {
    "LICENSE-APACHE": "alternative"
@@ -526,6 +548,17 @@
   "concluded": "MIT",
   "texts": {
    "LICENSE-MIT": "d2e7ec5355c96eeade56b09187ceb48a6a30299da3ce7531a66d3d11405ab963"
+  },
+  "others": {
+   "LICENSE-APACHE": "alternative"
+  }
+ },
+ "ctr-0.10.1": {
+  "checksum": "baaca1c4b237092596f64d571e9db6ce4109c4ef9742e27590f1709594461f21",
+  "declared": "MIT OR Apache-2.0",
+  "concluded": "MIT",
+  "texts": {
+   "LICENSE-MIT": "63af4bea227c94d021e99427f6ca3a4b8efddadcca93ab6130f708cf6138cf68"
   },
   "others": {
    "LICENSE-APACHE": "alternative"

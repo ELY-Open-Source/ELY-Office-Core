@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, Weak};
 use crate::model::{
     ContentId, DiagnosticKind, DocumentId, ModelError, Snapshot, UnwrittenCalculation, Version,
 };
+use crate::storage::Bound;
 use crate::{EditTarget, FileError, SaveTarget, Session, WorkbookSaveError};
 
 static NEXT_SAVE: AtomicU64 = AtomicU64::new(1);
@@ -164,7 +165,7 @@ struct ActiveSave {
 
 #[derive(Default)]
 pub(super) struct FileRecord {
-    target: Option<FileTarget>,
+    pub(super) target: Option<FileTarget>,
     write_denied: bool,
     conflict: bool,
     failure: Option<WorkbookSaveError>,
@@ -233,7 +234,7 @@ impl Session<'_> {
         let state = open.document.save_state()?;
         let access = if open.document.is_read_only() {
             Access::ReadOnly
-        } else if open.source.is_none() || open.file.write_denied {
+        } else if (open.source.is_none() && open.bound.is_none()) || open.file.write_denied {
             Access::NewFile
         } else {
             Access::Original
@@ -405,6 +406,28 @@ impl Session<'_> {
         id: SaveId,
         outcome: SaveOutcome,
     ) -> Result<SaveReport, SaveStateError> {
+        self.settle_save(document, id, outcome, None)
+    }
+
+    pub(super) fn saving_version(
+        &self,
+        document: DocumentId,
+        id: SaveId,
+    ) -> Result<Version, SaveStateError> {
+        let saving = self.lookup(document)?.file.saving.as_ref();
+        saving
+            .filter(|save| save.id == id)
+            .map(|save| save.snapshot.version())
+            .ok_or(SaveStateError::UnknownSave)
+    }
+
+    pub(super) fn settle_save(
+        &mut self,
+        document: DocumentId,
+        id: SaveId,
+        outcome: SaveOutcome,
+        bound: Option<Bound>,
+    ) -> Result<SaveReport, SaveStateError> {
         let open = self
             .documents
             .get_mut(&document)
@@ -418,6 +441,7 @@ impl Session<'_> {
         match outcome {
             SaveOutcome::Committed(target) => {
                 record.target = Some(target);
+                open.bound = bound;
                 record.write_denied = false;
                 record.conflict = false;
                 open.document.record_commit(&save.snapshot)?;

@@ -12,8 +12,8 @@ use eoc::table::edit;
 use eoc::table::eval::Context;
 use eoc::text::TextStyle;
 use eoc::{
-    ActionState, Conformance, ContentFingerprint, ConversionEffect, ConversionSubject, DocumentApp,
-    EventFeed, EventKind, ExportError, FileError, FileFormat, OdfVersion, OpenOptions,
+    ActionState, Conformance, ConversionEffect, ConversionSubject, DocumentApp, EventFeed,
+    EventKind, ExportError, FileError, FileFormat, Fingerprint, OdfVersion, OpenOptions,
     OutputTarget, QueryError, Queue, ReviewItem, SavePlan, SaveTarget, Session, Source, TaskError,
 };
 
@@ -333,7 +333,7 @@ fn storage_returns_written_revision_fingerprint_differences_and_refusals() {
     let SavePlan::Write(bytes) = &written.content else {
         panic!("nothing to write")
     };
-    assert_eq!(written.fingerprint, Some(ContentFingerprint::of(bytes)));
+    assert_eq!(written.fingerprint, Some(Fingerprint::of(bytes)));
     assert_eq!(written.held_bytes(), bytes.len() as u64);
     let mut reopened = Session::default();
     let copy = reopened.open_bytes(bytes).unwrap();
@@ -410,7 +410,7 @@ fn storage_returns_written_revision_fingerprint_differences_and_refusals() {
     let pdf = export(1..=1).unwrap();
     assert!(pdf.bytes.starts_with(b"%PDF-"));
     assert_eq!((pdf.version, &pdf.pages[..]), (later.version(), &[1][..]));
-    assert_eq!(pdf.fingerprint, ContentFingerprint::of(&pdf.bytes));
+    assert_eq!(pdf.fingerprint, Fingerprint::of(&pdf.bytes));
     assert!(matches!(
         export(9..=9),
         Err(TaskError::Failed(ExportError::Output(_)))

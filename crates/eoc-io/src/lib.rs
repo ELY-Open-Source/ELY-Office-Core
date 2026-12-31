@@ -19,6 +19,7 @@ mod opc;
 mod output;
 mod parts;
 mod probe;
+pub mod recovery;
 mod repair;
 mod review;
 mod sheet;
@@ -27,6 +28,7 @@ mod slides;
 mod stream;
 mod timestamp;
 mod word;
+mod written;
 mod xml;
 
 pub use clean::{CleanAction, CleanChange, MacroFreeCopy, SignatureImpact};

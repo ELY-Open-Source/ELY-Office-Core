@@ -2,7 +2,6 @@ use std::fs::File;
 use std::sync::Arc;
 
 use eoc_io::{Package, Result};
-use sha2::{Digest, Sha256};
 
 use crate::doc::PrintOptions;
 use crate::documents::file_error;
@@ -10,10 +9,11 @@ use crate::export::{DocumentOutput, OutputError, PageSelection, PaginationMetric
 use crate::files::{check_formulas, check_target};
 use crate::model::memory::{Category, Charge, Priority, Scope};
 use crate::model::{Document, Snapshot, Version};
+use crate::storage::Bound;
 use crate::text::Fonts;
 use crate::{
-    ConversionDifference, Engine, EngineError, FileError, FileFormat, Queue, Reservation, SavePlan,
-    SaveTarget, Session, Task, TaskContext, TaskError,
+    ConversionDifference, Engine, EngineError, FileError, FileFormat, Fingerprint, Queue,
+    Reservation, SavePlan, SaveTarget, Session, Task, TaskContext, TaskError,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,16 +26,6 @@ pub enum OutputTarget {
         /// The user has accepted the differences listed in the plan.
         confirmed: bool,
     },
-}
-
-/// SHA-256 of the exact output bytes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct ContentFingerprint(pub [u8; 32]);
-
-impl ContentFingerprint {
-    pub fn of(bytes: &[u8]) -> Self {
-        Self(Sha256::digest(bytes).into())
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,6 +43,7 @@ pub struct OutputPlan {
 pub struct OutputJob {
     document: Arc<Document>,
     package: Arc<Package>,
+    bound: Option<Bound>,
     source: Option<Arc<File>>,
     snapshot: Snapshot,
     target: OutputTarget,
@@ -62,8 +53,9 @@ pub struct EncodedOutput {
     pub plan: OutputPlan,
     pub content: SavePlan,
     /// Absent when nothing needs to be written.
-    pub fingerprint: Option<ContentFingerprint>,
-    memory: Option<Reservation>,
+    pub fingerprint: Option<Fingerprint>,
+    pub(crate) snapshot: Snapshot,
+    pub(crate) memory: Option<Reservation>,
 }
 
 impl EncodedOutput {
@@ -89,6 +81,7 @@ impl OutputJob {
         check_target(
             &self.document,
             &self.package,
+            self.bound.as_ref(),
             self.source.as_deref(),
             &self.snapshot,
             self.file_target(),
@@ -153,7 +146,7 @@ pub enum ExportError {
 pub struct PdfOutput {
     pub version: Version,
     pub bytes: Vec<u8>,
-    pub fingerprint: ContentFingerprint,
+    pub fingerprint: Fingerprint,
     /// Physical page numbers in output order.
     pub pages: Vec<u32>,
     pub metrics: PaginationMetrics,
@@ -184,7 +177,7 @@ impl Engine {
         })
     }
 
-    /// Encode in memory. The host or storage layer writes the bytes and then calls `mark_saved`.
+    /// Encode in memory. `Session::plan_output` hands the result to `Storage` without encoding again.
     pub fn encode_output(
         &self,
         queue: Queue,
@@ -199,7 +192,7 @@ impl Engine {
             let (fingerprint, memory) = match &content {
                 SavePlan::Unchanged => (None, None),
                 SavePlan::Write(bytes) => (
-                    Some(ContentFingerprint::of(bytes)),
+                    Some(Fingerprint::of(bytes)),
                     Some(context.hold(result_room(&scope, bytes)?)),
                 ),
             };
@@ -207,6 +200,7 @@ impl Engine {
                 plan,
                 content,
                 fingerprint,
+                snapshot: job.snapshot,
                 memory,
             })
         })
@@ -238,7 +232,7 @@ impl Engine {
             context.progress(pages.len() as u64, Some(pages.len() as u64));
             Ok(PdfOutput {
                 version: snapshot.version(),
-                fingerprint: ContentFingerprint::of(&bytes),
+                fingerprint: Fingerprint::of(&bytes),
                 memory: context.hold(result_room(&scope, &bytes)?),
                 metrics: laid_out.metrics().clone(),
                 pages,
@@ -257,7 +251,12 @@ impl Session<'_> {
         if body.loaded < body.total {
             return Err(FileError::Incomplete);
         }
+        let bound = match target {
+            OutputTarget::Original => opened.bound.clone(),
+            _ => None,
+        };
         let source = match (target, &opened.source) {
+            _ if bound.is_some() => None,
             (OutputTarget::Original, None) => return Err(FileError::NeedsNewFile),
             (OutputTarget::Original, Some(source)) => {
                 let file = source
@@ -271,6 +270,7 @@ impl Session<'_> {
         Ok(OutputJob {
             document: Arc::clone(&opened.document),
             package: Arc::clone(package),
+            bound,
             source,
             snapshot: snapshot.clone(),
             target,

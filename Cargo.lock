@@ -15,6 +15,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5a7de6b57eacbfc41e2b56113b8ddc1e884ec7f65c10f8613d90923444f195bc"
 
 [[package]]
+name = "aead"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1973cfbc1a2daf9cf550e74e1f088c28e7f7d8c1e1418fb6c9dc5184b7e84c99"
+dependencies = [
+ "crypto-common 0.2.2",
+ "inout 0.2.6",
+]
+
+[[package]]
 name = "aes"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -35,6 +45,21 @@ dependencies = [
  "cipher 0.5.3",
  "cpubits",
  "cpufeatures 0.3.2",
+ "zeroize",
+]
+
+[[package]]
+name = "aes-gcm"
+version = "0.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f2b8006a0c83f52b62ba44a97b58bf76fe2f70a329e588f67f89691d93d498f"
+dependencies = [
+ "aead",
+ "aes 0.9.4",
+ "cipher 0.5.3",
+ "ctr 0.10.1",
+ "ctutils",
+ "ghash",
  "zeroize",
 ]
 
@@ -408,6 +433,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctr"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "baaca1c4b237092596f64d571e9db6ce4109c4ef9742e27590f1709594461f21"
+dependencies = [
+ "cipher 0.5.3",
+]
+
+[[package]]
 name = "ctutils"
 version = "0.4.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -476,10 +510,13 @@ dependencies = [
  "eoc-show",
  "eoc-table",
  "eoc-text",
+ "getrandom",
+ "libc",
  "msoffice-crypto",
  "odf-crypto",
  "roxmltree",
  "sha2",
+ "windows-sys",
  "zeroize",
  "zip",
 ]
@@ -543,18 +580,23 @@ dependencies = [
 name = "eoc-io"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
+ "argon2",
  "cfb",
  "encoding_rs",
  "eoc-model",
  "eoc-render",
  "eoc-table",
  "flate2",
+ "getrandom",
+ "hmac",
  "msoffice-crypto",
  "odf-crypto",
  "quick-xml",
  "roxmltree",
  "serde",
  "serde_json",
+ "sha2",
  "zeroize",
  "zip",
 ]
@@ -1089,7 +1131,7 @@ dependencies = [
  "cbc 0.1.2",
  "cfb-mode",
  "crc32fast",
- "ctr",
+ "ctr 0.9.2",
  "flate2",
  "getrandom",
  "ghash",

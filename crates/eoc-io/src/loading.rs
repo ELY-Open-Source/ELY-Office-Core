@@ -1,9 +1,7 @@
-use std::collections::BTreeSet;
 use std::fs::File;
+use std::sync::Arc;
 
-use eoc_model::{
-    CellAddress, DiagnosticKind, Document, DocumentId, Location, Model, ModelError, Snapshot,
-};
+use eoc_model::{DiagnosticKind, Document, DocumentId, Location, Model, ModelError, Snapshot};
 
 use crate::{
     DocumentApp, Error, Input, MAX_EXPANDED_BYTES, Package, PartInfo, Parts, Result, odf, probe,
@@ -54,6 +52,9 @@ pub struct LoadBatch {
     remaining: usize,
 }
 
+/// Completes a model that has been read in full, before it is published.
+type Prepare<'a> = &'a mut dyn FnMut(&mut Model) -> Result<()>;
+
 impl Package {
     pub fn open_first_bytes(bytes: &[u8], units: usize) -> Result<(Self, Document)> {
         Self::open_bytes(bytes, None, Some(units))
@@ -70,14 +71,14 @@ impl Package {
         first: Option<usize>,
         embedded: Option<(&str, &str)>,
     ) -> Result<(Self, Document)> {
-        Self::decode_with_pending(parts, first, embedded, None)
+        Self::decode_with(parts, first, embedded, None)
     }
 
-    pub(super) fn decode_with_pending(
+    pub(super) fn decode_with(
         parts: Parts,
         first: Option<usize>,
         embedded: Option<(&str, &str)>,
-        pending: Option<(&Snapshot, &BTreeSet<CellAddress>)>,
+        prepare: Option<Prepare<'_>>,
     ) -> Result<(Self, Document)> {
         if first == Some(0) {
             return Err(Error::InvalidRange);
@@ -147,8 +148,8 @@ impl Package {
             loaded: end.min(total),
             total,
         };
-        if let Some((source, expired)) = pending {
-            crate::conversion::defer_xlsx(source, expired, &mut model)?;
+        if let Some(prepare) = prepare {
+            prepare(&mut model)?;
         }
         let (document, loader) = Document::begin_load(model, probe.read_only)?;
         let base = document.snapshot()?;
@@ -221,12 +222,17 @@ impl Package {
             .source_cursor
             .lock()
             .map_err(|_| Error::SourceLockPoisoned)?;
+        Parts::check_bytes(file, &self.source_bytes().ok_or(Error::NeedsNewFile)?)
+    }
+
+    /// The exact bytes this package was opened from, still encrypted if the file was.
+    pub fn source_bytes(&self) -> Option<Arc<[u8]>> {
         if let Some(imported) = &self.imported {
-            return Parts::check_bytes(file, &imported.bytes);
+            return Some(imported.bytes.clone());
         }
         match &self.protection {
-            Some(protection) => protection.check_source(file),
-            None => self.parts.check_source(file),
+            Some(protection) => Some(protection.source_bytes()),
+            None => self.parts.source_bytes(),
         }
     }
 

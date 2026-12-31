@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::xml::{escape, parse};
 use crate::{Conformance, Error, Parts, Result};
@@ -93,6 +93,18 @@ pub(super) fn read(parts: &Parts) -> Result<Relations> {
         }
     }
     Ok(all)
+}
+
+pub(crate) fn broken(parts: &Parts) -> Result<BTreeSet<(String, String)>> {
+    let mut found = BTreeSet::new();
+    for (from, links) in read(parts)? {
+        for (id, link) in links {
+            if link.broken_link(&from, parts) {
+                found.insert((from.clone(), id));
+            }
+        }
+    }
+    Ok(found)
 }
 
 impl Relation {

@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::mem;
 
+use eoc::recovery::BranchId;
+
 use crate::{
     Checkpoint, Command, DocumentApp, DocumentHandle, DocumentState, Error, IdlePool, IdleStart,
     MAX_ATOM_BYTES, MAX_ATOMS, SessionHandle, Worker, local_handshake,
@@ -48,6 +50,8 @@ pub struct Affected {
     pub cancelled: Vec<Ticket>,
     pub unknown: Option<Ticket>,
     pub isolated: bool,
+    /// Where the persistent recovery points of this session are.
+    pub recovery: Option<BranchId>,
 }
 
 #[derive(Clone, Copy)]
@@ -94,6 +98,7 @@ struct Record {
     queue: VecDeque<Request>,
     issued: u64,
     interruption: Interruption,
+    recovery: Option<BranchId>,
 }
 
 impl Record {
@@ -229,6 +234,13 @@ impl<'a> Instance<'a> {
 
     pub fn last_commit(&self, key: SessionKey) -> Result<Option<Ticket>, Error> {
         Ok(self.record(key)?.committed)
+    }
+
+    /// Keep the branch of a session's recovery points here, where a lost process cannot take it along.
+    pub fn bind_recovery(&mut self, key: SessionKey, branch: BranchId) -> Result<(), Error> {
+        let record = self.sessions.get_mut(&key).ok_or(Error::InvalidHandle)?;
+        record.recovery = Some(branch);
+        Ok(())
     }
 
     pub fn enqueue(
@@ -400,6 +412,7 @@ impl<'a> Instance<'a> {
                 cancelled: record.cancel(),
                 unknown: unknown.filter(|ticket| ticket.session == key),
                 isolated: record.interruption == Interruption::Isolated,
+                recovery: record.recovery,
             });
         }
         if let Some(key) = cause

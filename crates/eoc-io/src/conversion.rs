@@ -11,7 +11,7 @@ pub use range::{
 };
 pub(crate) mod presentation;
 mod settings;
-pub(crate) use settings::{defer_xlsx, write_settings};
+pub(crate) use settings::write_settings;
 pub(crate) mod sheets;
 mod show;
 pub(crate) use show::expressible;
@@ -217,12 +217,9 @@ impl Package {
                     self.input,
                     Input::Document(FileFormat::Ods(_)) | Input::Template(FileFormat::Ods(_))
                 );
-            let (_, document) = Package::decode_with_pending(
-                parts,
-                None,
-                None,
-                ods_to_xlsx.then_some((snapshot, &stale)),
-            )?;
+            let mut defer = |model: &mut Model| settings::defer_xlsx(snapshot, &stale, model);
+            let (_, document) =
+                Package::decode_with(parts, None, None, ods_to_xlsx.then_some(&mut defer))?;
             if ods_to_xlsx {
                 pivots::restore(model, &document)?;
             }

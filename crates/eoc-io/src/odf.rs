@@ -156,6 +156,37 @@ fn optional_entry<'a, 's>(root: Node<'a, 's>, path: &str) -> Result<Option<Node<
     Ok(item)
 }
 
+pub(crate) fn manifest_defects(
+    parts: &Parts,
+) -> Result<std::collections::BTreeSet<(String, String)>> {
+    let index = parse(parts.text(INDEX)?)?;
+    let mut found = std::collections::BTreeSet::new();
+    let mut listed = std::collections::BTreeSet::new();
+    for entry in index
+        .root_element()
+        .children()
+        .filter(|n| n.has_tag_name((MANIFEST, "file-entry")))
+    {
+        let path = entry
+            .attribute((MANIFEST, "full-path"))
+            .ok_or(Error::InvalidPackage)?;
+        listed.insert(path);
+        if !path.ends_with('/') && !parts.contains(path) {
+            found.insert(("manifest".to_owned(), path.to_owned()));
+        }
+    }
+    for name in parts.names() {
+        if name != MIME
+            && !name.starts_with("META-INF/")
+            && !name.ends_with('/')
+            && !listed.contains(name)
+        {
+            found.insert(("part".to_owned(), name.to_owned()));
+        }
+    }
+    Ok(found)
+}
+
 pub(crate) fn body<'a, 's>(root: Node<'a, 's>, app: DocumentApp) -> Result<Node<'a, 's>> {
     let mut bodies = root.children().filter(|n| n.has_tag_name((OFFICE, "body")));
     let mut values = bodies

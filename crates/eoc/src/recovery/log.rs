@@ -1,0 +1,859 @@
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File};
+use std::io;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use eoc_io::recovery::{RecoveryContent, RecoverySecret, Vault};
+
+use super::blocks::{ENTRY, Index, PackWriter, WRITE_BUFFER, numbered, split};
+use super::format::{self, BlockId, CursorRange, Manifest, SaveIntent, Saves, Table};
+use super::retention::{self, Limits, Retention};
+use super::{
+    BRANCH, Branch, BranchId, Error, OWNER, Origin, PACKS, POINT, POINTS, PointRef, READERS, SAVES,
+    Store, close_branch, files, remove_closed, try_lock,
+};
+use crate::model::memory::{Category, Charge, Priority, Scope};
+use crate::model::{DocumentId, ModelError, Snapshot, Version};
+use crate::show::session::Checkpoint;
+use crate::storage::{CommitError, OperationId, Receipt, Resolution, Write, durable};
+use crate::{Autosave, EditTarget, Running, Session, View, WriteProgress};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Step {
+    Create,
+    Blocks,
+    Point,
+    Saves,
+    Retain,
+    Close,
+}
+
+/// When the request for one point arose, on the caller's monotonic clock.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Schedule {
+    /// The oldest edit that no save and no valid point covers.
+    pub first_edit_ms: u64,
+    pub due_ms: u64,
+    pub queued_ms: u64,
+}
+
+impl Schedule {
+    /// The times the scheduler already keeps for the request it started.
+    pub fn of(running: &Running) -> Self {
+        let due_ms = running.request.deadline_ms;
+        Self {
+            first_edit_ms: due_ms.saturating_sub(Autosave::RECOVERY_INTERVAL_MS),
+            due_ms,
+            queued_ms: running.requested_at_ms,
+        }
+    }
+}
+
+/// Supplied by the caller. None of these may call the log, which is locked while it writes.
+#[derive(Clone, Copy)]
+pub struct Hooks<'a> {
+    /// The clock of `Schedule`.
+    pub monotonic_ms: &'a dyn Fn() -> u64,
+    /// Milliseconds since the Unix epoch, shown to the user and used for retention.
+    pub wall_ms: &'a dyn Fn() -> u64,
+    /// Bytes of the document examined so far. The point is durable only when `write` returns.
+    pub progress: &'a dyn Fn(WriteProgress),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PointKind {
+    /// The first point of a branch, which writes the independent base data.
+    Base,
+    Increment,
+}
+
+/// Proof that one point is complete on disk, with the measurements of section 9.2.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Written {
+    pub point: PointRef,
+    pub version: Version,
+    pub kind: PointKind,
+    pub schedule: Schedule,
+    pub started_ms: u64,
+    pub durable_ms: u64,
+    /// Bytes this point added, including its manifest.
+    pub new_bytes: u64,
+    pub new_blocks: usize,
+    pub reused_blocks: usize,
+    /// Largest size of the branch while this point was written.
+    pub peak_bytes: u64,
+    pub stored_bytes: u64,
+    /// False when the platform offers no flush for directory entries.
+    pub names_synced: bool,
+    pub retention: Retention,
+}
+
+impl Written {
+    pub fn lateness_ms(&self) -> u64 {
+        self.durable_ms.saturating_sub(self.schedule.due_ms)
+    }
+
+    pub fn exposure_ms(&self) -> u64 {
+        self.durable_ms.saturating_sub(self.schedule.first_edit_ms)
+    }
+}
+
+/// One version ready to be written, detached from the session that produced it.
+pub struct Capture {
+    branch: BranchId,
+    version: Version,
+    saved_revision: u64,
+    had_history: bool,
+    typing: bool,
+    content: Arc<RecoveryContent>,
+    objects: u32,
+    cursor: Vec<CursorRange>,
+    show: Vec<u8>,
+}
+
+impl Capture {
+    /// Keep the progress of a running show with this version. It holds no document text.
+    pub fn with_show(mut self, show: &Checkpoint) -> Self {
+        self.show = show.encode();
+        self
+    }
+
+    pub fn version(&self) -> Version {
+        self.version
+    }
+}
+
+struct Disk {
+    room: Charge,
+    _owner: File,
+    vault: Vault,
+    index: Index,
+}
+
+struct Last {
+    sequence: u64,
+    version: Version,
+    streams: HashMap<String, Vec<BlockId>>,
+    content: Arc<RecoveryContent>,
+}
+
+struct State {
+    disk: Option<Disk>,
+    next: u64,
+    points: Vec<(u64, u64)>,
+    last: Option<Last>,
+    saves: Saves,
+    closed: bool,
+}
+
+/// Writes the recovery points of one open document. Nothing is created before the first point.
+pub struct RecoveryLog {
+    store: Store,
+    document: DocumentId,
+    branch: BranchId,
+    app: crate::DocumentApp,
+    origin: Option<Origin>,
+    parent: Option<PointRef>,
+    limits: Limits,
+    secret: RecoverySecret,
+    scope: Scope,
+    closing: AtomicBool,
+    state: Mutex<State>,
+}
+
+fn at(step: Step) -> impl Fn(io::Error) -> Error {
+    move |error| {
+        eprintln!("stage=recovery step={step:?} code={error:?}");
+        Error::Io {
+            step,
+            kind: error.kind(),
+        }
+    }
+}
+
+fn cursor(
+    session: &Session<'_>,
+    view: &View,
+    snapshot: &Snapshot,
+) -> Result<Vec<CursorRange>, ModelError> {
+    let order = snapshot.model().order();
+    let locate = |target: EditTarget, text| {
+        let index = order.iter().position(|&id| id == target.object());
+        index
+            .and_then(|index| u32::try_from(index).ok())
+            .map(|object| CursorRange {
+                object,
+                cell: match target {
+                    EditTarget::Cell(at) => Some((at.row, at.column)),
+                    EditTarget::Object(_) => None,
+                },
+                text,
+            })
+    };
+    let ranges = session.text_ranges(view)?;
+    let found: Option<Vec<_>> = if ranges.is_empty() {
+        view.selected_targets()
+            .into_iter()
+            .map(|target| locate(target, None))
+            .collect()
+    } else {
+        ranges
+            .into_iter()
+            .map(|r| locate(r.target, Some((r.anchor.utf8 as u64, r.focus.utf8 as u64))))
+            .collect()
+    };
+    Ok(found.unwrap_or_default())
+}
+
+impl Session<'_> {
+    /// Open the recovery branch of a document. Pass `parent` for a document that was itself recovered.
+    pub fn start_recovery(
+        &self,
+        id: DocumentId,
+        store: &Store,
+        origin: Option<Origin>,
+        parent: Option<PointRef>,
+        limits: Limits,
+    ) -> Result<RecoveryLog, Error> {
+        let package = self.package(id)?;
+        Ok(RecoveryLog {
+            store: store.clone(),
+            document: id,
+            branch: BranchId::new()?,
+            app: package.input().app(),
+            origin,
+            parent,
+            limits,
+            secret: package.recovery_secret(),
+            scope: self.lookup(id)?.account.scope(Priority::Essential),
+            closing: AtomicBool::new(false),
+            state: Mutex::new(State {
+                disk: None,
+                next: 1,
+                points: Vec::new(),
+                last: None,
+                saves: Saves::default(),
+                closed: false,
+            }),
+        })
+    }
+
+    /// `None` when a save already holds this content.
+    pub fn capture_recovery(
+        &self,
+        log: &RecoveryLog,
+        snapshot: &Snapshot,
+        view: Option<&View>,
+    ) -> Result<Option<Capture>, Error> {
+        let version = snapshot.version();
+        if version.document != log.document
+            || view.is_some_and(|view| view.document() != log.document)
+        {
+            return Err(Error::WrongDocument);
+        }
+        let document = self.document(log.document)?;
+        match document.needs_write(snapshot) {
+            Ok(true) => {}
+            Ok(false)
+            | Err(ModelError::StaleRevision { .. } | ModelError::StaleCalculation { .. }) => {
+                return Ok(None);
+            }
+            Err(error) => return Err(error.into()),
+        }
+        let earlier = log.earlier()?;
+        let package = self.package(log.document)?;
+        let content = self.commit(log.document, || {
+            package.capture_recovery(snapshot, earlier.as_deref())
+        })?;
+        let current = document.snapshot()?.version() == version;
+        let (cursor, had_history) = if current {
+            let cursor = view
+                .map(|view| cursor(self, view, snapshot))
+                .transpose()?
+                .unwrap_or_default();
+            (
+                cursor,
+                document.can_undo(version)? || document.can_redo(version)?,
+            )
+        } else {
+            (Vec::new(), version.revision > 0)
+        };
+        Ok(Some(Capture {
+            branch: log.branch,
+            version,
+            saved_revision: document.saved_revision()?,
+            had_history,
+            typing: !self.file_state(log.document)?.inputs.is_empty(),
+            content: Arc::new(content),
+            objects: u32::try_from(snapshot.model().order().len())
+                .map_err(|_| Error::InternalError)?,
+            cursor,
+            show: Vec::new(),
+        }))
+    }
+
+    /// End the branch of a document whose content is in its file. Refused while anything is unsaved.
+    pub fn finish_recovery(&self, log: &RecoveryLog) -> Result<(), Error> {
+        let document = self.document(log.document)?;
+        let revision = document.snapshot()?.version().revision;
+        if document.is_modified()? {
+            return Err(Error::Unsaved { revision });
+        }
+        log.end(
+            |state| {
+                if state.saves.open.is_empty() {
+                    Ok(())
+                } else {
+                    Err(Error::Unsaved { revision })
+                }
+            },
+            true,
+        )
+    }
+}
+
+fn age(version: Version) -> (u64, u64, u64) {
+    (version.revision, version.calculation, version.external)
+}
+
+struct Stored {
+    room: Charge,
+    blocks: Vec<BlockId>,
+    streams: HashMap<String, Vec<BlockId>>,
+    table: Vec<(String, Vec<u32>)>,
+    pack: Option<PackWriter>,
+    new_blocks: usize,
+    reused_blocks: usize,
+}
+
+impl RecoveryLog {
+    pub fn branch(&self) -> BranchId {
+        self.branch
+    }
+
+    pub fn document(&self) -> DocumentId {
+        self.document
+    }
+
+    pub fn parent(&self) -> Option<PointRef> {
+        self.parent
+    }
+
+    fn state(&self) -> Result<MutexGuard<'_, State>, Error> {
+        let state = self.state.lock().map_err(|_| Error::InternalError)?;
+        if state.closed {
+            return Err(Error::Closed);
+        }
+        Ok(state)
+    }
+
+    fn earlier(&self) -> Result<Option<Arc<RecoveryContent>>, Error> {
+        Ok(self.state()?.last.as_ref().map(|l| Arc::clone(&l.content)))
+    }
+
+    /// The last version that is complete on disk.
+    pub fn last_point(&self) -> Result<Option<(PointRef, Version)>, Error> {
+        Ok(self.state()?.last.as_ref().map(|last| {
+            let point = PointRef {
+                branch: self.branch,
+                sequence: last.sequence,
+            };
+            (point, last.version)
+        }))
+    }
+
+    fn directory(&self) -> PathBuf {
+        self.store.directory(self.branch)
+    }
+
+    fn check(&self, cancel: &AtomicBool) -> Result<(), Error> {
+        if self.closing.load(Ordering::Acquire) {
+            return Err(Error::Closed);
+        }
+        if cancel.load(Ordering::Acquire) {
+            return Err(Error::Cancelled);
+        }
+        Ok(())
+    }
+
+    fn create(&self, saves: &Saves, wall_ms: u64) -> Result<Disk, Error> {
+        let (vault, wrap) = self.secret.create()?;
+        let step = at(Step::Create);
+        let directory = self.directory();
+        if !directory.try_exists().map_err(&step)? {
+            files::create_directory(&directory).map_err(&step)?;
+        }
+        let owner = try_lock(&directory.join(OWNER))
+            .map_err(&step)?
+            .ok_or(Error::InUse)?;
+        drop(try_lock(&directory.join(READERS)).map_err(&step)?);
+        for part in [POINTS, PACKS] {
+            let path = directory.join(part);
+            if !path.try_exists().map_err(&step)? {
+                files::create_directory(&path).map_err(&step)?;
+            }
+        }
+        if *saves != Saves::default() {
+            files::replace(&directory.join(SAVES), &saves.encode()).map_err(&step)?;
+        }
+        let header = Branch {
+            id: self.branch,
+            created_ms: wall_ms,
+            app: self.app,
+            origin: self.origin.clone(),
+            parent: self.parent,
+            protected: wrap.is_some(),
+        };
+        files::replace(
+            &directory.join(BRANCH),
+            &format::encode_branch(&header, wrap.as_ref()),
+        )
+        .map_err(&step)?;
+        durable::directory(&self.store.root).map_err(&step)?;
+        Ok(Disk {
+            room: self.scope.record(Category::TemporaryDisk, 0),
+            _owner: owner,
+            vault,
+            index: Index::default(),
+        })
+    }
+
+    fn store_blocks(
+        &self,
+        disk: &Disk,
+        last: Option<&Last>,
+        capture: &Capture,
+        progress: &dyn Fn(WriteProgress),
+        cancel: &AtomicBool,
+    ) -> Result<Stored, Error> {
+        let mut out = Stored {
+            room: self.scope.record(Category::TemporaryDisk, 0),
+            blocks: Vec::new(),
+            streams: HashMap::new(),
+            table: Vec::new(),
+            pack: None,
+            new_blocks: 0,
+            reused_blocks: 0,
+        };
+        let result = self.fill(disk, last, capture, (progress, cancel), &mut out);
+        if let Err(error) = result {
+            if let Some(pack) = out.pack
+                && let Err(cleanup) = pack.discard()
+            {
+                eprintln!("stage=recovery_discard code={cleanup:?}");
+            }
+            return Err(error);
+        }
+        Ok(out)
+    }
+
+    fn fill(
+        &self,
+        disk: &Disk,
+        last: Option<&Last>,
+        capture: &Capture,
+        (progress, cancel): (&dyn Fn(WriteProgress), &AtomicBool),
+        out: &mut Stored,
+    ) -> Result<(), Error> {
+        let packs = self.directory().join(PACKS);
+        let step = at(Step::Blocks);
+        let mut fresh = HashSet::new();
+        let streams = capture.content.streams()?;
+        let total = streams.iter().map(|stream| stream.bytes.len() as u64).sum();
+        let mut written = 0;
+        progress(WriteProgress { written, total });
+        for stream in streams {
+            self.check(cancel)?;
+            let same = last
+                .filter(|last| capture.content.shares(&last.content, &stream.name))
+                .and_then(|last| last.streams.get(&stream.name))
+                .filter(|ids| ids.iter().all(|id| disk.index.contains(id)));
+            let ids = if let Some(ids) = same {
+                out.reused_blocks += ids.len();
+                ids.clone()
+            } else {
+                let mut ids = Vec::new();
+                for data in split(stream.bytes) {
+                    self.check(cancel)?;
+                    let id = disk.vault.name(data);
+                    if disk.index.contains(&id) || !fresh.insert(id) {
+                        out.reused_blocks += 1;
+                    } else {
+                        let sealed = disk.vault.seal(&id, data)?;
+                        let size = (sealed.len() + ENTRY) as u64;
+                        out.room
+                            .merge(self.scope.reserve(Category::TemporaryDisk, size)?);
+                        let pack = match &mut out.pack {
+                            Some(pack) => pack,
+                            None => out.pack.insert(
+                                PackWriter::create(&packs, disk.index.next_pack())
+                                    .map_err(&step)?,
+                            ),
+                        };
+                        pack.append(id, &sealed).map_err(&step)?;
+                        out.new_blocks += 1;
+                        if let Some(limit) = self.limits.bytes
+                            && pack.len > limit
+                        {
+                            return Err(Error::Capacity {
+                                needed: pack.len,
+                                limit,
+                            });
+                        }
+                    }
+                    ids.push(id);
+                }
+                ids
+            };
+            out.streams.insert(stream.name, ids);
+            written += stream.bytes.len() as u64;
+            progress(WriteProgress { written, total });
+        }
+        let mut positions = HashMap::new();
+        let mut table: Vec<_> = out.streams.iter().collect();
+        table.sort_unstable_by_key(|&(name, _)| name);
+        for (name, ids) in table {
+            let mut places = Vec::with_capacity(ids.len());
+            for id in ids {
+                let next = u32::try_from(out.blocks.len()).map_err(|_| Error::InternalError)?;
+                let place = *positions.entry(*id).or_insert_with(|| {
+                    out.blocks.push(*id);
+                    next
+                });
+                places.push(place);
+            }
+            out.table.push((name.clone(), places));
+        }
+        Ok(())
+    }
+
+    /// Write one point. Closing or cancelling works until the finished manifest gets its name.
+    pub fn write(
+        &self,
+        capture: &Capture,
+        schedule: Schedule,
+        hooks: Hooks<'_>,
+        cancel: &AtomicBool,
+    ) -> Result<Written, Error> {
+        if capture.branch != self.branch {
+            return Err(Error::WrongDocument);
+        }
+        let mut state = self.state()?;
+        self.check(cancel)?;
+        if let Some(last) = &state.last
+            && age(last.version) >= age(capture.version)
+        {
+            return Err(Error::Superseded {
+                revision: last.version.revision,
+            });
+        }
+        let _buffers = self.scope.reserve(Category::Scratch, WRITE_BUFFER)?;
+        let started_ms = (hooks.monotonic_ms)();
+        let wall_ms = (hooks.wall_ms)();
+        let state = &mut *state;
+        let kind = if state.last.is_some() {
+            PointKind::Increment
+        } else {
+            PointKind::Base
+        };
+        let disk = match &mut state.disk {
+            Some(disk) => disk,
+            None => state.disk.insert(self.create(&state.saves, wall_ms)?),
+        };
+        let directory = self.directory();
+        let packs = directory.join(PACKS);
+        disk.index.drop_missing(&packs);
+        let mut stored =
+            self.store_blocks(disk, state.last.as_ref(), capture, hooks.progress, cancel)?;
+        let mut new_bytes = stored.pack.as_ref().map_or(0, |pack| pack.len);
+
+        let manifest = Manifest {
+            sequence: state.next,
+            created_ms: wall_ms,
+            revision: capture.version.revision,
+            calculation: capture.version.calculation,
+            saved_revision: capture.saved_revision,
+            had_history: capture.had_history,
+            converted: !capture.content.conversion().is_empty(),
+            typing: capture.typing,
+            blocks: std::mem::take(&mut stored.blocks),
+        };
+        let table = Table {
+            objects: capture.objects,
+            cursor: capture.cursor.clone(),
+            show: capture.show.clone(),
+            streams: std::mem::take(&mut stored.table),
+        };
+        let finished = disk
+            .vault
+            .seal(&manifest.context(), &table.encode())
+            .map_err(Error::from)
+            .map(|sealed| manifest.encode(&sealed))
+            .and_then(|encoded| {
+                if let Some(limit) = self.limits.bytes {
+                    let needed =
+                        disk.index.bytes_for(&manifest.blocks) + new_bytes + encoded.len() as u64;
+                    if needed > limit {
+                        return Err(Error::Capacity { needed, limit });
+                    }
+                }
+                self.check(cancel)?;
+                Ok(encoded)
+            });
+        let encoded = match finished {
+            Ok(encoded) => encoded,
+            Err(error) => {
+                if let Some(pack) = stored.pack {
+                    pack.discard().map_err(at(Step::Blocks))?;
+                }
+                return Err(error);
+            }
+        };
+        if let Some(pack) = stored.pack {
+            pack.publish(&mut disk.index).map_err(at(Step::Blocks))?;
+        }
+        disk.room.merge(stored.room);
+        new_bytes += encoded.len() as u64;
+        let step = at(Step::Point);
+        let path = directory
+            .join(POINTS)
+            .join(format!("{:016x}.{POINT}", manifest.sequence));
+        let temporary = path.with_extension("tmp");
+        files::stage(&temporary, &encoded).map_err(&step)?;
+        if let Err(error) = self.check(cancel) {
+            files::remove(&temporary).map_err(&step)?;
+            return Err(error);
+        }
+        let names_synced = files::publish(&temporary, &path).map_err(&step)?;
+        let durable_ms = (hooks.monotonic_ms)();
+
+        let sequence = manifest.sequence;
+        state.next += 1;
+        state.points.push((sequence, wall_ms));
+        state.last = Some(Last {
+            sequence,
+            version: capture.version,
+            streams: stored.streams,
+            content: Arc::clone(&capture.content),
+        });
+        if kind == PointKind::Base {
+            self.retire_parent();
+        }
+        let mut manifests = manifest_bytes(&directory).unwrap_or_default();
+        let peak_bytes = disk.index.bytes() + manifests;
+        let retention = self.retain(disk, &mut state.points, wall_ms, sequence, peak_bytes);
+        if retention.removed_points > 0 {
+            manifests = manifest_bytes(&directory).unwrap_or_default();
+        }
+        let stored_bytes = disk.index.bytes() + manifests;
+        disk.room.adjust(stored_bytes);
+        let written = Written {
+            point: PointRef {
+                branch: self.branch,
+                sequence,
+            },
+            version: capture.version,
+            kind,
+            schedule,
+            started_ms,
+            durable_ms,
+            new_bytes,
+            new_blocks: stored.new_blocks,
+            reused_blocks: stored.reused_blocks,
+            peak_bytes,
+            stored_bytes,
+            names_synced,
+            retention,
+        };
+        eprintln!(
+            "stage=recovery_point branch={} sequence={sequence} kind={kind:?} revision={} due={} queued={} started={started_ms} durable={durable_ms} bytes={new_bytes} blocks={} reused={} stored={}",
+            self.branch,
+            capture.version.revision,
+            schedule.due_ms,
+            schedule.queued_ms,
+            written.new_blocks,
+            written.reused_blocks,
+            written.stored_bytes
+        );
+        Ok(written)
+    }
+
+    // A point is already durable here, so a failure to tidy up is reported but does not undo it.
+    fn retain(
+        &self,
+        disk: &mut Disk,
+        points: &mut Vec<(u64, u64)>,
+        wall_ms: u64,
+        keep: u64,
+        stored: u64,
+    ) -> Retention {
+        let due = points.len() > self.limits.points.max(1)
+            || self.limits.bytes.is_some_and(|limit| stored > limit)
+            || points.iter().any(|&(sequence, created)| {
+                sequence != keep && self.limits.expired(created, wall_ms)
+            });
+        if !due {
+            return Retention::default();
+        }
+        let directory = self.directory();
+        let result = retention::apply(&directory, &self.limits, wall_ms, keep).and_then(|done| {
+            disk.index = Index::scan(&directory.join(PACKS))?;
+            let left: HashSet<u64> = numbered(&directory.join(POINTS), POINT)?
+                .into_iter()
+                .collect();
+            points.retain(|(sequence, _)| left.contains(sequence));
+            Ok(done)
+        });
+        result.unwrap_or_else(|error| {
+            eprintln!(
+                "stage=recovery_retain branch={} code={error:?}",
+                self.branch
+            );
+            Retention {
+                failure: Some(error.kind()),
+                ..Retention::default()
+            }
+        })
+    }
+
+    // The recovered copy now stands on its own, so the branch it came from is not offered again.
+    fn retire_parent(&self) {
+        let Some(parent) = self.parent else {
+            return;
+        };
+        let directory = self.store.directory(parent.branch);
+        let result = close_branch(&directory).and_then(|()| {
+            if directory.try_exists()? {
+                remove_closed(&directory)?;
+            }
+            Ok(())
+        });
+        if let Err(error) = result {
+            eprintln!(
+                "stage=recovery_retire branch={} code={error:?}",
+                parent.branch
+            );
+        }
+    }
+
+    fn write_saves(&self, state: &State) -> Result<(), Error> {
+        if state.disk.is_some() {
+            files::replace(&self.directory().join(SAVES), &state.saves.encode())
+                .map_err(at(Step::Saves))?;
+        }
+        Ok(())
+    }
+
+    /// Note a save before `Storage::commit`. False for a write that does not move the save point.
+    pub fn begin_write(&self, write: &Write) -> Result<bool, Error> {
+        if write.version().document != self.document {
+            return Err(Error::WrongDocument);
+        }
+        let Some(intent) = SaveIntent::of(write) else {
+            return Ok(false);
+        };
+        self.begin_save(intent).map(|()| true)
+    }
+
+    /// Settle a noted save with its commit result. This also works after the document was closed.
+    pub fn finish_write(
+        &self,
+        operation: OperationId,
+        result: &Result<Receipt, CommitError>,
+    ) -> Result<(), Error> {
+        let resolution = match result {
+            Ok(_) => Resolution::Committed,
+            Err(CommitError::CommitUnknown { .. } | CommitError::InternalError) => {
+                Resolution::Unknown
+            }
+            Err(_) => Resolution::NotCommitted,
+        };
+        self.settle_save(operation, resolution)
+    }
+
+    pub fn begin_save(&self, intent: SaveIntent) -> Result<(), Error> {
+        let mut state = self.state()?;
+        state
+            .saves
+            .open
+            .retain(|save| save.operation != intent.operation);
+        state.saves.open.push(intent);
+        let written = self.write_saves(&state);
+        if written.is_err() {
+            state.saves.open.pop();
+        }
+        written
+    }
+
+    pub fn settle_save(&self, operation: OperationId, result: Resolution) -> Result<(), Error> {
+        let mut state = self.state()?;
+        let position = state
+            .saves
+            .open
+            .iter()
+            .position(|save| save.operation == operation)
+            .ok_or(Error::UnknownSave)?;
+        match result {
+            Resolution::Unknown => return Ok(()),
+            Resolution::NotCommitted => {
+                state.saves.open.remove(position);
+            }
+            Resolution::Committed => {
+                let save = state.saves.open.remove(position);
+                state.saves.committed = Some(save);
+            }
+        }
+        self.write_saves(&state)
+    }
+
+    fn end(&self, check: impl Fn(&State) -> Result<(), Error>, close: bool) -> Result<(), Error> {
+        self.closing.store(true, Ordering::Release);
+        // Waits for a write that has reached its commit, and stops every earlier one.
+        let mut state = self.state()?;
+        if let Err(error) = check(&state) {
+            self.closing.store(false, Ordering::Release);
+            return Err(error);
+        }
+        let directory = self.directory();
+        if close {
+            let step = at(Step::Close);
+            if state.disk.is_some() {
+                close_branch(&directory).map_err(&step)?;
+            }
+            if let Some(parent) = self.parent {
+                close_branch(&self.store.directory(parent.branch)).map_err(&step)?;
+            }
+        }
+        state.closed = true;
+        state.last = None;
+        let had_disk = state.disk.take().is_some();
+        drop(state);
+        if close {
+            if had_disk {
+                remove_closed(&directory).map_err(at(Step::Close))?;
+            }
+            self.retire_parent();
+        }
+        Ok(())
+    }
+
+    /// Stop writing and keep the points for a later recovery.
+    pub fn release(&self) -> Result<(), Error> {
+        self.end(|_| Ok(()), false)
+    }
+
+    /// Give up the unsaved content on the user's explicit decision. It is not offered again.
+    pub fn discard(&self) -> Result<(), Error> {
+        self.end(|_| Ok(()), true)
+    }
+}
+
+fn manifest_bytes(directory: &std::path::Path) -> io::Result<u64> {
+    let mut total = 0;
+    for entry in fs::read_dir(directory.join(POINTS))? {
+        total += entry?.metadata()?.len();
+    }
+    Ok(total)
+}

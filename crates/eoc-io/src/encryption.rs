@@ -49,6 +49,33 @@ pub(super) fn unprotected(data: Arc<[u8]>) -> Result<Parts> {
 }
 
 impl Protection {
+    pub(super) fn restore(original: Arc<[u8]>, credential: &[u8]) -> Result<Self> {
+        let text = str::from_utf8(credential).map_err(|_| Error::InvalidCredential)?;
+        let encryption = if original.starts_with(CFB) {
+            drop(Zeroizing::new(ooxml::open(&original, text)?));
+            Encryption::OfficeAgile
+        } else {
+            let (plain, can_save) = odf::open(&original, text)?;
+            drop(Zeroizing::new(plain));
+            Encryption::OpenDocument { can_save }
+        };
+        let held = memory::hold(memory::Category::Package, &original)?;
+        Ok(Self {
+            _held: held,
+            original,
+            password: Zeroizing::new(text.to_owned()),
+            encryption,
+        })
+    }
+
+    pub(super) fn original(&self) -> &[u8] {
+        &self.original
+    }
+
+    pub(super) fn credential(&self) -> &[u8] {
+        self.password.as_bytes()
+    }
+
     pub(super) fn writable(&self) -> bool {
         !matches!(
             self.encryption,
@@ -56,8 +83,8 @@ impl Protection {
         )
     }
 
-    pub(super) fn check_source(&self, file: &File) -> Result<()> {
-        Parts::check_bytes(file, &self.original)
+    pub(super) fn source_bytes(&self) -> Arc<[u8]> {
+        self.original.clone()
     }
 
     pub(super) fn allows(&self, format: FileFormat) -> bool {
@@ -81,14 +108,28 @@ impl Protection {
         if sealed.len() > MAX_EXPANDED_BYTES {
             return Err(Error::Limit);
         }
-        let decoded = Zeroizing::new(match self.encryption {
-            Encryption::OfficeAgile => ooxml::open(&sealed, password)?,
-            Encryption::OpenDocument { .. } => odf::open(&sealed, password)?.0,
-        });
-        if decoded.as_slice() != bytes {
+        if self.unseal(&sealed)?.as_slice() != bytes {
             return Err(Error::Integrity);
         }
         Ok(sealed)
+    }
+
+    fn unseal(&self, sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+        let password = self.password.as_str();
+        Ok(Zeroizing::new(match self.encryption {
+            Encryption::OfficeAgile => ooxml::open(sealed, password)?,
+            Encryption::OpenDocument { .. } => odf::open(sealed, password)?.0,
+        }))
+    }
+
+    pub(super) fn open_sealed(&self, sealed: &[u8]) -> Result<Parts> {
+        let office = sealed.starts_with(CFB);
+        if office != matches!(self.encryption, Encryption::OfficeAgile)
+            || (!office && !odf_encrypted(&Parts::index(sealed.into())?)?)
+        {
+            return Err(Error::ProtectionRequired);
+        }
+        unprotected(self.unseal(sealed)?.as_slice().into())
     }
 }
 

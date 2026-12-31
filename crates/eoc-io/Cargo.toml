@@ -10,13 +10,18 @@ publish.workspace = true
 eoc-render = { path = "../eoc-render" }
 eoc-model = { path = "../eoc-model" }
 eoc-table = { path = "../eoc-table" }
+aes-gcm.workspace = true
+argon2.workspace = true
 cfb.workspace = true
 encoding_rs.workspace = true
 flate2.workspace = true
+getrandom.workspace = true
+hmac.workspace = true
 msoffice-crypto.workspace = true
 odf-crypto.workspace = true
 quick-xml.workspace = true
 roxmltree.workspace = true
+sha2.workspace = true
 zeroize.workspace = true
 serde.workspace = true
 serde_json.workspace = true

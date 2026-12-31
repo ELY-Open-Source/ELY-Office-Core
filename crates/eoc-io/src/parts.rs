@@ -224,15 +224,8 @@ impl Parts {
         })
     }
 
-    pub(crate) fn check_source(&self, file: &File) -> Result<()> {
-        let bytes = self
-            .archive
-            .as_ref()
-            .ok_or(Error::NeedsNewFile)?
-            .clone()
-            .into_inner()
-            .into_inner();
-        Self::check_bytes(file, &bytes)
+    pub(crate) fn source_bytes(&self) -> Option<Arc<[u8]>> {
+        Some(self.archive.as_ref()?.clone().into_inner().into_inner())
     }
 
     pub(crate) fn check_bytes(file: &File, bytes: &[u8]) -> Result<()> {

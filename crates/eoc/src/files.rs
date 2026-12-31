@@ -9,7 +9,8 @@ use eoc_model::{CellAddress, CellKind, Document, DocumentId, ModelError, Snapsho
 use eoc_table::calculation::{self, Calculator, Command, Failure, Mode, Report};
 use eoc_table::eval::Context;
 
-use crate::{FileError, LoadBatch, LoadProgress, PartInfo, Session, Source};
+use crate::storage::Bound;
+use crate::{FileError, FileTarget, LoadBatch, LoadProgress, PartInfo, Session, Source};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SaveTarget {
@@ -197,7 +198,18 @@ impl<'a> Session<'a> {
     ) -> Result<DocumentId> {
         let owner =
             (!matches!(package.input(), Input::Template(_) | Input::Import(_))).then_some(source);
-        Ok(self.attach(account, document, owner, Some(package))?)
+        let target = match &owner {
+            Some(source) => {
+                let content = package.source_bytes().ok_or(FileError::NeedsNewFile)?;
+                Some(FileTarget::opened(source.file, &content)?)
+            }
+            None => None,
+        };
+        let id = self.attach(account, document, owner, Some(package))?;
+        if let Some(target) = target {
+            self.set_file_target(id, target)?;
+        }
+        Ok(id)
     }
 
     pub fn open_first_bytes(&mut self, data: &[u8], units: usize) -> Result<DocumentId> {
@@ -255,10 +267,14 @@ impl<'a> Session<'a> {
 
     pub fn check_source(&self, id: DocumentId, current: &std::fs::File) -> Result<()> {
         let doc = self.lookup(id)?;
-        if doc.source.is_none() {
+        if doc.source.is_none() && doc.bound.is_none() {
             return Err(FileError::NeedsNewFile);
         }
-        self.package(id)?.check_source(current)
+        let target = doc.file.target.ok_or(FileError::Unsupported)?;
+        if crate::Fingerprint::read(current)? != target.fingerprint {
+            return Err(FileError::SourceChanged);
+        }
+        Ok(())
     }
 
     pub fn load_progress(&self, id: DocumentId) -> Result<LoadProgress> {
@@ -518,7 +534,14 @@ impl<'a> Session<'a> {
         let doc = self.lookup(snapshot.version().document)?;
         let package = doc.package.as_deref().ok_or(FileError::Unsupported)?;
         let file = doc.source.as_ref().map(|source| source.file);
-        check_target(&doc.document, package, file, snapshot, target)?;
+        check_target(
+            &doc.document,
+            package,
+            doc.bound.as_ref(),
+            file,
+            snapshot,
+            target,
+        )?;
         Ok((&doc.document, package))
     }
 }
@@ -526,6 +549,7 @@ impl<'a> Session<'a> {
 pub(crate) fn check_target(
     document: &Document,
     package: &Package,
+    bound: Option<&Bound>,
     source: Option<&File>,
     snapshot: &Snapshot,
     target: SaveTarget,
@@ -534,7 +558,11 @@ pub(crate) fn check_target(
         return Err(FileError::ReadOnly);
     }
     if target == SaveTarget::Original {
-        package.check_source(source.ok_or(FileError::NeedsNewFile)?)?;
+        // After a commit the document lives in the written file, not behind the handle it came from.
+        match bound {
+            Some(bound) => bound.check()?,
+            None => package.check_source(source.ok_or(FileError::NeedsNewFile)?)?,
+        }
         if package.input().app() == DocumentApp::Table {
             document.checked_snapshot(snapshot.version())?;
         }

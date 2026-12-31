@@ -4,6 +4,7 @@ mod calculation;
 mod linked;
 pub use linked::LinkedSheet;
 mod loader;
+mod recovery;
 mod save;
 pub(crate) mod text;
 mod typing;

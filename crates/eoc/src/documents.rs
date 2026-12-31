@@ -169,7 +169,7 @@ impl<'a> Session<'a> {
             } else {
                 ActionState::Available
             },
-            has_source: opened.source.is_some(),
+            has_source: opened.source.is_some() || opened.bound.is_some(),
             encryption: package.and_then(Package::encryption),
             loading: package.map(Package::load_progress),
             diagnostics: snapshot.model().diagnostics().cloned().collect(),

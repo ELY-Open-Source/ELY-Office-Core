@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod accessibility;
 mod actions;
@@ -22,8 +22,10 @@ mod objects;
 mod output;
 mod pointer;
 mod query;
+pub mod recovery;
 mod selection;
 mod slides;
+pub mod storage;
 mod task;
 mod view;
 
@@ -62,9 +64,7 @@ pub use media::{
 };
 pub use memory::Reservation;
 pub use merge::{MailMerge, MergeError, MergeFile, RecordSelection};
-pub use output::{
-    ContentFingerprint, EncodedOutput, ExportError, OutputJob, OutputPlan, OutputTarget, PdfOutput,
-};
+pub use output::{EncodedOutput, ExportError, OutputJob, OutputPlan, OutputTarget, PdfOutput};
 pub use query::{
     Dependencies, LaidOut, PageBounds, PageContent, QueryError, Region, RegionCell, ReviewItem,
     Versioned,
@@ -120,6 +120,7 @@ pub struct Source<'a> {
 struct OpenDocument<'a> {
     document: Arc<Document>,
     source: Option<Source<'a>>,
+    bound: Option<storage::Bound>,
     package: Option<Arc<eoc_io::Package>>,
     word_chart: Option<Box<eoc_io::chart::WordChart>>,
     account: Account,
@@ -232,6 +233,7 @@ impl<'a> Session<'a> {
             OpenDocument {
                 document: Arc::new(document),
                 source,
+                bound: None,
                 package: package.map(Arc::new),
                 word_chart: None,
                 account,

@@ -87,13 +87,14 @@ fn write(session: &Session<'_>, id: DocumentId, value: &str) -> Result<Snapshot>
 
 #[test]
 fn an_edit_made_during_a_save_stays_unsaved() -> Result {
-    docx(|file, _| {
+    docx(|file, path| {
         let mut session = Session::default();
         let id = open(&mut session, file)?;
         let opened = session.file_state(id)?;
         assert_eq!(opened.phase, FilePhase::Ready);
         assert_eq!(opened.access, Access::Original);
-        assert_eq!(opened.target, None);
+        let measured = opened.target.unwrap().fingerprint;
+        assert_eq!(measured, Fingerprint::of(&fs::read(path).unwrap()));
         assert!(!opened.is_modified());
 
         let first = write(&session, id, "1")?;
