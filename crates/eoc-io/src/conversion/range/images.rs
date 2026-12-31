@@ -33,6 +33,11 @@ pub(super) fn original(model: &Model, id: ObjectId, picture: &Picture) -> Result
         item = group;
     }
 
+    Ok(!clean(picture)?)
+}
+
+/// True when the file holds one frame and nothing besides its pixels.
+pub(super) fn clean(picture: &Picture) -> Result<bool> {
     let data = picture.data.bytes();
     // The raster decoder returns the first animation frame. Inspect the whole container before copying it.
     let clean = match ImageFormat::detect(data)? {
@@ -43,13 +48,13 @@ pub(super) fn original(model: &Model, id: ObjectId, picture: &Picture) -> Result
         ImageFormat::Bmp => bmp(data),
         ImageFormat::Tiff => {
             if eoc_render::decode_picture(&picture.data)?.page_count != 1 {
-                return Ok(true);
+                return Ok(false);
             }
             tiff(data)
         }
         ImageFormat::Svg | ImageFormat::Emf | ImageFormat::Wmf => None,
     };
-    Ok(clean.is_none())
+    Ok(clean.is_some())
 }
 
 fn png(data: &[u8]) -> Option<()> {

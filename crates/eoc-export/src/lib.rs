@@ -5,6 +5,7 @@ mod embedding;
 pub mod image;
 mod pdf;
 pub mod print;
+mod range;
 pub mod sheet;
 pub mod show;
 mod structure;
@@ -30,6 +31,8 @@ pub enum OutputError {
         first: eoc_doc::BodyOverflow,
     },
     InvalidRange,
+    /// Editable copies hold final text, so page breaks must be measured without markup.
+    ReviewMarkup,
     EmptySelection,
     Limit,
 }

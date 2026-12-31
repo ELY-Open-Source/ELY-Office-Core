@@ -90,12 +90,16 @@ pub use eoc_doc as doc;
 pub use eoc_export as export;
 pub use eoc_io::{
     CheckProgress, CleanAction, CleanChange, Conformance, Conversion, ConversionDifference,
-    ConversionEffect, ConversionSubject, DocumentApp, Encryption, Error as FileError,
-    ExternalGrant, ExternalKind, ExternalLink, ExternalNotice, FileFormat, ImportFormat, Input,
-    LoadBatch, LoadProgress, MacroFreeCopy, MergeData, OdfVersion, PartInfo, Probe, Progress,
-    Repair, RepairedCopy, ShowConflict, ShowConflictKind, SignatureImpact, SlideDependency,
-    SlideDependencyKind, SlidePasteTarget, SlideRange, SlideRangeOptions, StreamPeaks, StreamPhase,
-    StreamProgress, chart, delimited, math, probe, probe_file, repair_copy,
+    ConversionEffect, ConversionSubject, DocumentApp, DocumentContent, DocumentDependency,
+    DocumentDependencyKind, DocumentOmission, DocumentPart, DocumentRange, DocumentRangeOptions,
+    DocumentSelection, Encryption, Error as FileError, ExternalGrant, ExternalKind, ExternalLink,
+    ExternalNotice, FileFormat, ImportFormat, Input, LoadBatch, LoadProgress, MacroFreeCopy,
+    MergeData, NotePages, OdfVersion, PartInfo, Probe, Progress, Repair, RepairedCopy,
+    SectionPages, SheetDependency, SheetDependencyKind, SheetOmission, SheetRange,
+    SheetRangeOptions, ShowConflict, ShowConflictKind, SignatureImpact, SlideDependency,
+    SlideDependencyKind, SlideOmission, SlidePasteTarget, SlideRange, SlideRangeOptions, SplitCell,
+    StreamPeaks, StreamPhase, StreamProgress, chart, delimited, math, probe, probe_file,
+    repair_copy,
 };
 pub use eoc_model as model;
 pub use eoc_render as render;

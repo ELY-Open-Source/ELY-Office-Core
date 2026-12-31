@@ -15,8 +15,12 @@ use eoc::{
 };
 use zip::ZipArchive;
 
+#[path = "slide_range/copies.rs"]
+mod copies;
 #[path = "slide_range/notes.rs"]
 mod notes;
+#[path = "range_support/scan.rs"]
+mod scan;
 
 const FORMATS: [FileFormat; 6] = [
     Pptx(Strict),

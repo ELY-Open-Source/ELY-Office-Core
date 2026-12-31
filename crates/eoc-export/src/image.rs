@@ -367,8 +367,8 @@ struct Slides<'a> {
 
 enum Source<'a> {
     Document(PrintJob<'a>),
-    Sheets(SheetPages<'a>),
-    Slides(Slides<'a>),
+    Sheets(Box<SheetPages<'a>>),
+    Slides(Box<Slides<'a>>),
 }
 
 /// Selected pages of one snapshot. Preview, image, print and PDF all read these same pages.
@@ -392,7 +392,7 @@ impl<'a> PageSet<'a> {
     }
 
     pub fn sheets(pages: SheetPages<'a>) -> Result<Self> {
-        Self::new(Source::Sheets(pages))
+        Self::new(Source::Sheets(Box::new(pages)))
     }
 
     pub fn slides(mut output: show::Output<'a>, selection: &PageSelection) -> Result<Self> {
@@ -400,7 +400,7 @@ impl<'a> PageSet<'a> {
         let picks = selection.indices((1..=total).collect::<Vec<_>>().into_iter())?;
         output.retain(&picks);
         let physical = picks.into_iter().map(|i| i as u32 + 1).collect();
-        Self::new(Source::Slides(Slides { output, physical }))
+        Self::new(Source::Slides(Box::new(Slides { output, physical })))
     }
 
     pub(crate) fn id(&self) -> u64 {

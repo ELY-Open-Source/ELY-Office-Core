@@ -370,6 +370,28 @@ impl<'a> Session<'a> {
             .show_conflicts(snapshot, target)
     }
 
+    pub fn plan_document_range(
+        &self,
+        snapshot: &Snapshot,
+        selection: crate::DocumentSelection,
+        target: FileFormat,
+        options: crate::DocumentRangeOptions,
+    ) -> Result<crate::DocumentRange<'_>> {
+        self.package(snapshot.version().document)?
+            .plan_document_range(snapshot, selection, target, options)
+    }
+
+    pub fn plan_sheet_range(
+        &self,
+        snapshot: &Snapshot,
+        ranges: &[crate::model::CellRange],
+        target: FileFormat,
+        options: crate::SheetRangeOptions,
+    ) -> Result<crate::SheetRange<'_>> {
+        self.package(snapshot.version().document)?
+            .plan_sheet_range(snapshot, ranges, target, options)
+    }
+
     pub fn plan_conversion(
         &self,
         snapshot: &Snapshot,

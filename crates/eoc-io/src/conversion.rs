@@ -3,7 +3,12 @@ pub(crate) use cells::same_formula;
 mod inspect;
 mod pivots;
 mod range;
-pub use range::{SlideDependency, SlideDependencyKind, SlideRange, SlideRangeOptions};
+pub use range::{
+    DocumentContent, DocumentDependency, DocumentDependencyKind, DocumentOmission, DocumentPart,
+    DocumentRange, DocumentRangeOptions, DocumentSelection, NotePages, SectionPages,
+    SheetDependency, SheetDependencyKind, SheetOmission, SheetRange, SheetRangeOptions,
+    SlideDependency, SlideDependencyKind, SlideOmission, SlideRange, SlideRangeOptions, SplitCell,
+};
 pub(crate) mod presentation;
 mod settings;
 pub(crate) use settings::{defer_xlsx, write_settings};

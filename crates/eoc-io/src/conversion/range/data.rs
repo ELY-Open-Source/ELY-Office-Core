@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use eoc_model::{
-    CalculatedValue, CellAddress, CellKind, CellRange, CellValue, EditTarget, Model, Object,
-    ObjectId, Relation, SheetVisibility, SlideId, Table,
+    CalculatedValue, CellAddress, CellKind, CellRange, CellValue, DateSystem, EditTarget, Model,
+    Object, ObjectId, Relation, SheetVisibility, SlideId, Table,
     format::{Locale, NumberFormat, Token},
 };
 
@@ -93,14 +93,18 @@ fn masked(model: &Model, table: &Table, row: u32, column: u32, code: &str) -> bo
         CellValue::Blank | CellValue::Error(_) | CellValue::Boolean(_) => return false,
         CellValue::Formula(_) => return true,
     };
-    let system = model.calculation_settings().date_system;
+    veiled(model.calculation_settings().date_system, &value, code)
+}
+
+// A code can print other text than the stored value, or nothing at all.
+pub(super) fn veiled(system: DateSystem, value: &CalculatedValue, code: &str) -> bool {
     let Ok(format) = NumberFormat::parse(code) else {
         return true;
     };
-    match format.render(&value, Locale::default(), system) {
+    match format.render(value, Locale::default(), system) {
         Ok(visible) => match value {
-            CalculatedValue::Text(s) => !visible.text.contains(&s),
-            CalculatedValue::Number(n) => visible.text.trim().is_empty() || !numeric(&format, n),
+            CalculatedValue::Text(s) => !visible.text.contains(s.as_str()),
+            CalculatedValue::Number(n) => visible.text.trim().is_empty() || !numeric(&format, *n),
             _ => true,
         },
         Err(_) => true,

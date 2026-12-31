@@ -31,8 +31,12 @@ mod xml;
 
 pub use clean::{CleanAction, CleanChange, MacroFreeCopy, SignatureImpact};
 pub use conversion::{
-    Conversion, ConversionDifference, ConversionEffect, ConversionSubject, ShowConflict,
-    ShowConflictKind, SlideDependency, SlideDependencyKind, SlideRange, SlideRangeOptions,
+    Conversion, ConversionDifference, ConversionEffect, ConversionSubject, DocumentContent,
+    DocumentDependency, DocumentDependencyKind, DocumentOmission, DocumentPart, DocumentRange,
+    DocumentRangeOptions, DocumentSelection, NotePages, SectionPages, SheetDependency,
+    SheetDependencyKind, SheetOmission, SheetRange, SheetRangeOptions, ShowConflict,
+    ShowConflictKind, SlideDependency, SlideDependencyKind, SlideOmission, SlideRange,
+    SlideRangeOptions, SplitCell,
 };
 pub use encryption::Encryption;
 use eoc_model::memory::MemoryError;
