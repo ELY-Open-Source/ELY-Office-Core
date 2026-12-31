@@ -631,6 +631,10 @@
   - 未完成。放映会话尚未提供离开页末帧与目标页首帧，A35 未测。ODP 转换只报首处，未逐项列出。表格只移动和交叉淡化。渐变与图案插值、连接线、竖排文字和缩放组合内文字已写未测。
   - Microsoft 未公布默认匹配、缓动与层序规则，现用自定规则和线性进度。未与 PowerPoint 成品对照，性能未测。
 - [ ] 08.09 [L352–364](PRD.md#L352-L364) 实现授权媒体源、控制、音轨、字幕、书签和故障定位。验证离线解码契约、时钟、定位及回调代次。
+  - [音轨](crates/eoc-show/src/media/tracks.rs)区分页内媒体、旁白、跨页音频与切换声。离页停止页内媒体，跨页音频按页数、停止动作或放映结束终止。暂停、定位、换设备后旧请求作废。书签区分越过、跳过和回放。故障返回页、对象或切换声与原因。
+  - [切换声](crates/eoc-model/src/slide/media/sound.rs)在两种 PPTX 和四种 ODP 往返。[视频画面](crates/eoc-show/src/media/video.rs)按对象层级、裁剪和姿态合成。[恢复](crates/eoc-show/src/media/recall.rs)保存音量、静音、书签、剩余页数和已启动的点击媒体。ODP 相对链接按 [ODF 1.4 第 2 部分](https://docs.oasis-open.org/office/OpenDocument/v1.4/os/part2-packages/OpenDocument-v1.4-os-part2-packages.html) §3.7 解析。
+  - 未完成。自动媒体在翻页时起播，未计延时和切换时长。点击媒体排在全部动画点击之后，未按文件次序交错。PPTX 的暂停与停止效果只保留不执行。动画和链接附带的声音未建模。另存未调用 `moved_slide_media`，且不含切换声链接。`format::inspect` 未接入打开和预检。恢复不含切换声。
+  - 真实解码、出声、音画同步、非关键帧定位、各平台编码清单、PowerPoint 与其他 ODF 应用互通未验证。
 - [ ] 08.10 [L365–372](PRD.md#L365-L372) 实现放映快照、会话恢复、双屏重绑和分层输出。验证黑屏、暂停、退出、倒计时与授权计分板。
   - [恢复记录](crates/eoc-show/src/session/record.rs)保存放映路径、页、点击组、触发分支、时钟、媒体位置和返回栈，不含正文、路径和计分值。恢复后保持暂停，无输出目标和计分授权，不补响过期铃声。[输出](crates/eoc-show/src/session/screen.rs)按绑定、目标、代次和版本拒绝旧画面，含光标、选区、批注或手柄的图块不能进入观众画面。
   - [计分板](crates/eoc-table/src/score.rs)只读一张已授权的可见工作表，跳过隐藏行列，上限 20 行 8 列，超出则拒绝。返回等待、实时、已变化或失联。两份文档均不变。
