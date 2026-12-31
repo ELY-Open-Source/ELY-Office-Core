@@ -1,5 +1,6 @@
 use super::*;
 use common::{check, interactive, push, reversed, vector};
+use tree::blocks;
 
 pub(super) struct Writer {
     class: Conformance,
@@ -59,20 +60,6 @@ fn ratio(value: f64, scale: u32) -> Result<u32> {
     let encoded = (value * f64::from(scale)).round();
     check(encoded >= 0. && encoded <= f64::from(u32::MAX) && encoded / f64::from(scale) == value)?;
     Ok(encoded as u32)
-}
-
-fn condition(value: &Start, ms: u32, previous: Option<u32>) -> String {
-    match (previous, value) {
-        (Some(id), Start::WithPrevious | Start::AfterPrevious) => {
-            let event = if matches!(value, Start::WithPrevious) {
-                "onBegin"
-            } else {
-                "onEnd"
-            };
-            format!(r#"<p:cond evt="{event}" delay="{ms}"><p:tn val="{id}"/></p:cond>"#)
-        }
-        _ => format!(r#"<p:cond delay="{ms}"/>"#),
-    }
 }
 
 fn iterate(value: Build, ms: u32) -> String {
@@ -179,6 +166,13 @@ impl Writer {
         ))
     }
 
+    fn hide(&mut self, target: &str, relation: &str, begin: &str) -> Result<String> {
+        let id = self.id()?;
+        Ok(format!(
+            r#"<p:subTnLst><p:set><p:cBhvr><p:cTn id="{id}" dur="1" fill="hold" display="0" masterRel="{relation}" afterEffect="1">{begin}</p:cTn>{target}<p:attrNameLst><p:attrName>style.visibility</p:attrName></p:attrNameLst></p:cBhvr><p:to><p:strVal val="hidden"/></p:to></p:set></p:subTnLst>"#
+        ))
+    }
+
     fn actions(&mut self, event: &EffectNode, target: &str) -> Result<String> {
         use Effect::*;
         let duration = event.duration_ms;
@@ -237,15 +231,17 @@ impl Writer {
                 actions.push_str(&format!(r#"<p:animMotion origin="layout" path="{path}" pathEditMode="relative">{b}</p:animMotion>"#));
             }
             ZoomIn | ZoomOut | GrowShrink => {
-                let (start, end) = match event.effect {
-                    ZoomIn => (0, 100_000),
-                    ZoomOut => (100_000, 0),
-                    _ => (100_000, 150_000),
-                };
-                let from = measure(self.class, start);
-                let to = measure(self.class, end);
                 let b = self.behavior(target, duration, HOLD, "", 0)?;
-                actions.push_str(&format!(r#"<p:animScale>{b}<p:from x="{from}" y="{from}"/><p:to x="{to}" y="{to}"/></p:animScale>"#));
+                let point = |name: &str, value| {
+                    let scale = measure(self.class, value);
+                    format!(r#"<p:{name} x="{scale}" y="{scale}"/>"#)
+                };
+                let scale = match event.effect {
+                    ZoomIn => point("from", 0) + &point("to", 100_000),
+                    ZoomOut => point("from", 100_000) + &point("to", 0),
+                    _ => point("by", 150_000),
+                };
+                actions.push_str(&format!("<p:animScale>{b}{scale}</p:animScale>"));
             }
             Blink => actions.push_str(&self.set(
                 target,
@@ -266,7 +262,7 @@ impl Writer {
         Ok(actions)
     }
 
-    fn event(&mut self, value: &EffectNode, previous: Option<u32>) -> Result<(u32, String)> {
+    fn event(&mut self, value: &EffectNode, delay: u64) -> Result<String> {
         let id = self.id()?;
         let group = self.next_group;
         self.next_group = group.checked_add(1).ok_or(Error::Limit)?;
@@ -281,7 +277,7 @@ impl Writer {
             format!(r#" presetSubtype="{sub}""#)
         };
         let mode = match value.start {
-            Start::WithPrevious => "withEffect",
+            Start::WithPrevious | Start::WithBlock => "withEffect",
             Start::AfterPrevious => "afterEffect",
             _ => "clickEffect",
         };
@@ -295,25 +291,27 @@ impl Writer {
             .map(|v| ratio(v, 1000).map(|n| n.to_string()))
             .transpose()?
             .unwrap_or_else(|| "indefinite".into());
+        let limit = value
+            .repeat_for_ms
+            .map_or_else(String::new, |ms| format!(r#" repeatDur="{ms}""#));
+        let ending = if value.stop_on_click {
+            r#"<p:endCondLst><p:cond evt="onNext" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:endCondLst>"#
+        } else {
+            ""
+        };
         let reverse = u8::from(value.auto_reverse);
         let accel = measure(self.class, ratio(value.accelerate, 100_000)?);
         let decel = measure(self.class, ratio(value.decelerate, 100_000)?);
-        let condition = condition(&value.start, value.delay_ms, previous);
         let each = iterate(value.build, value.interval_ms);
         let target = target(spid, value.build);
         let duration = value.duration_ms;
         let actions = self.actions(value, &target)?;
-        let post = if value.exit == End::Hide {
-            let set = self.set(
-                &target,
-                false,
-                1,
-                0,
-                r#"fill="hold" afterEffect="1" masterRel="sameClick""#,
-            )?;
-            format!("<p:subTnLst>{set}</p:subTnLst>")
-        } else {
-            String::new()
+        let post = match value.exit {
+            End::Hold | End::Reset => String::new(),
+            End::Hide => self.hide(&target, "sameClick", &format!(
+                r#"<p:stCondLst><p:cond evt="end" delay="0"><p:tn val="{id}"/></p:cond></p:stCondLst>"#
+            ))?,
+            End::HideOnClick => self.hide(&target, "nextClick", "")?,
         };
         let paragraph = match value.build {
             Build::ListLevel(level) => {
@@ -334,33 +332,50 @@ impl Writer {
                 ),
             )?;
         }
-        Ok((
-            id,
-            format!(
-                r#"<p:par><p:cTn id="{id}" presetClass="{class}" presetID="{code}"{subtype} grpId="{group}" nodeType="{mode}" fill="{fill}" dur="{duration}" repeatCount="{repeat}" autoRev="{reverse}" accel="{accel}" decel="{decel}"><p:stCondLst>{condition}</p:stCondLst>{each}<p:childTnLst>{actions}</p:childTnLst>{post}</p:cTn></p:par>"#
-            ),
+        Ok(format!(
+            r#"<p:par><p:cTn id="{id}" presetClass="{class}" presetID="{code}"{subtype} grpId="{group}" nodeType="{mode}" fill="{fill}" dur="{duration}" repeatCount="{repeat}"{limit} autoRev="{reverse}" accel="{accel}" decel="{decel}"><p:stCondLst><p:cond delay="{delay}"/></p:stCondLst>{ending}{each}<p:childTnLst>{actions}</p:childTnLst>{post}</p:cTn></p:par>"#
         ))
     }
 
-    pub(super) fn group(&mut self, group: &[EffectNode]) -> Result<String> {
+    /// Writes one click step. Main steps that take no click begin with the main sequence.
+    pub(super) fn group(
+        &mut self,
+        model: &Model,
+        group: &[EffectNode],
+        main: Option<u32>,
+    ) -> Result<String> {
         let root = self.id()?;
         let mut body = String::new();
-        let mut prev = None;
-        for event in group {
-            let (id, part) = self.event(event, prev)?;
-            push(&mut body, &part)?;
-            prev = Some(id);
+        for (begin, effects) in blocks(model, group)? {
+            let id = self.id()?;
+            let begin = begin.map_or_else(|| "indefinite".to_owned(), |ms| ms.to_string());
+            push(
+                &mut body,
+                &format!(
+                    r#"<p:par><p:cTn id="{id}" fill="hold"><p:stCondLst><p:cond delay="{begin}"/></p:stCondLst><p:childTnLst>"#
+                ),
+            )?;
+            for (event, delay) in effects {
+                let part = self.event(event, delay)?;
+                push(&mut body, &part)?;
+            }
+            push(&mut body, "</p:childTnLst></p:cTn></p:par>")?;
         }
         let start = &group[0].start;
-        let delay = if matches!(start, Start::Click) {
-            "indefinite"
+        let condition = if interactive(start) {
+            r#"<p:cond delay="0"/>"#.to_owned()
+        } else if matches!(start, Start::Click) {
+            r#"<p:cond delay="indefinite"/>"#.to_owned()
         } else {
-            "0"
+            let main = main.ok_or(Error::Unrepresentable)?;
+            format!(
+                r#"<p:cond delay="indefinite"/><p:cond evt="onBegin" delay="0"><p:tn val="{main}"/></p:cond>"#
+            )
         };
         let p = self.class.presentation();
         let a = self.class.drawing();
         let wrapper = format!(
-            r#"<p:par xmlns:p="{p}" xmlns:a="{a}"><p:cTn id="{root}" fill="hold"><p:stCondLst><p:cond delay="{delay}"/></p:stCondLst><p:childTnLst>{body}</p:childTnLst></p:cTn></p:par>"#
+            r#"<p:par xmlns:p="{p}" xmlns:a="{a}"><p:cTn id="{root}" fill="hold"><p:stCondLst>{condition}</p:stCondLst><p:childTnLst>{body}</p:childTnLst></p:cTn></p:par>"#
         );
         if !interactive(start) {
             return Ok(wrapper);
@@ -380,16 +395,22 @@ impl Writer {
             _ => return Err(Error::Unrepresentable),
         };
         let id = self.id()?;
+        let next = if matches!(start, Start::Object(_)) {
+            format!(
+                r#"<p:nextCondLst><p:cond evt="onClick" delay="0">{target}</p:cond></p:nextCondLst>"#
+            )
+        } else {
+            String::new()
+        };
         Ok(format!(
-            r#"<p:seq xmlns:p="{p}" concurrent="1" nextAc="seek"><p:cTn id="{id}" restart="whenNotActive" fill="hold" nodeType="interactiveSeq"><p:stCondLst><p:cond evt="onClick" delay="0">{target}</p:cond></p:stCondLst><p:childTnLst>{wrapper}</p:childTnLst></p:cTn></p:seq>"#
+            r#"<p:seq xmlns:p="{p}" concurrent="1" nextAc="seek"><p:cTn id="{id}" restart="whenNotActive" fill="hold" evtFilter="cancelBubble" nodeType="interactiveSeq"><p:stCondLst><p:cond evt="onClick" delay="0">{target}</p:cond></p:stCondLst><p:endSync evt="end" delay="0"><p:rtn val="all"/></p:endSync><p:childTnLst>{wrapper}</p:childTnLst></p:cTn>{next}</p:seq>"#
         ))
     }
 
-    pub(super) fn main(&mut self, s: &str) -> Result<String> {
-        let id = self.id()?;
+    pub(super) fn main(&self, id: u32, s: &str) -> String {
         let p = self.class.presentation();
-        Ok(format!(
+        format!(
             r#"<p:seq xmlns:p="{p}" concurrent="1" nextAc="seek"><p:cTn id="{id}" dur="indefinite" nodeType="mainSeq"><p:childTnLst>{s}</p:childTnLst></p:cTn><p:prevCondLst><p:cond evt="onPrev" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:prevCondLst><p:nextCondLst><p:cond evt="onNext" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:nextCondLst></p:seq>"#
-        ))
+        )
     }
 }

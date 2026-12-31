@@ -10,7 +10,7 @@ use roxmltree::Node;
 
 use super::{ANIM, PRESENTATION, design, objects, text_box};
 use crate::odf::{self, CONTENT, DRAW, STYLES, SVG, units};
-use crate::slides::animation::common;
+use crate::slides::animation::{common, tree};
 use crate::xml::{Edits, escape, parse};
 use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, Parts, Result};
 

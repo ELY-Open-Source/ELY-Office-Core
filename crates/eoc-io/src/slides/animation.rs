@@ -22,6 +22,7 @@ mod encode;
 mod save;
 #[cfg(test)]
 pub(crate) mod tests;
+pub(crate) mod tree;
 
 pub(super) use save::{fallback, sync};
 pub(crate) use save::{prepare, write};

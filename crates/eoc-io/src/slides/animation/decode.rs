@@ -1,5 +1,6 @@
 use super::*;
-use common::{check, flag, number, reversed};
+use common::{check, end_at, flag, number, reversed};
+use tree::{Begin, Level, Position, Role, Schedule};
 
 type Targets = BTreeMap<u32, ObjectId>;
 type Builds<'a, 'i> = BTreeMap<(u32, u32), Node<'a, 'i>>;
@@ -154,12 +155,6 @@ fn text_steps(
     Ok(())
 }
 
-fn condition<'a, 'i>(n: Node<'a, 'i>, p: &str) -> Result<Option<Node<'a, 'i>>> {
-    child(n, p, "stCondLst")?
-        .map(|list| required(list, p, "cond"))
-        .transpose()
-}
-
 fn trigger(node: Node<'_, '_>, p: &str, shapes: &Targets) -> Result<Option<Start>> {
     let Some(el) = child(node, p, "tgtEl")? else {
         return Ok(None);
@@ -185,61 +180,175 @@ fn trigger(node: Node<'_, '_>, p: &str, shapes: &Targets) -> Result<Option<Start
     Ok(None)
 }
 
-fn begin(
-    n: Node<'_, '_>,
+fn begins<'a>(
+    n: Node<'a, '_>,
     p: &str,
     shapes: &Targets,
-    previous: Option<&str>,
-) -> Result<(Start, u32)> {
-    let mut start = match n.attribute("nodeType") {
-        Some("clickEffect") => Start::Click,
-        Some("withEffect") => Start::WithPrevious,
-        Some("afterEffect") => Start::AfterPrevious,
-        None => Start::Click,
-        _ => return Err(Error::Unrepresentable),
+    sequence: Option<&str>,
+) -> Result<Vec<Begin<'a>>> {
+    let Some(list) = child(n, p, "stCondLst")? else {
+        return Ok(Vec::new());
     };
-    let mut delay = 0u32;
-    let mut interactive = false;
-    for parent in n.ancestors().filter(|n| n.has_tag_name((p, "cTn"))) {
-        let kind = parent.attribute("nodeType");
-        if matches!(kind, Some("tmRoot" | "mainSeq")) {
-            break;
-        }
-        if parent != n && matches!(kind, Some("clickEffect" | "afterEffect" | "withEffect")) {
-            return Err(Error::Unrepresentable);
-        }
-        interactive |= kind == Some("interactiveSeq");
-        let Some(cond) = condition(parent, p)? else {
-            continue;
+    let mut result = Vec::new();
+    for cond in list.children().filter(Node::is_element) {
+        check(cond.has_tag_name((p, "cond")))?;
+        let input = trigger(cond, p, shapes)?;
+        let node = child(cond, p, "tn")?;
+        let event = cond.attribute("evt");
+        let ms = match cond.attribute("delay") {
+            Some("indefinite") => {
+                check(input.is_none() && node.is_none())?;
+                result.push(Begin::Waiting);
+                continue;
+            }
+            value => number::<u32>(value.unwrap_or("0"))?.into(),
         };
-        if let Some(value) = trigger(cond, p, shapes)?
-            && (parent == n || matches!(start, Start::Click))
-        {
-            start = value;
-        }
-        if let Some(time) = cond.attribute("delay")
-            && time != "indefinite"
-        {
-            delay = delay
-                .checked_add(number::<u32>(time)?)
-                .ok_or(Error::Limit)?;
-        }
-        if let Some(target) = child(cond, p, "tn")? {
-            check(previous == target.attribute("val"))?;
-            start = match cond.attribute("evt") {
-                Some("onBegin" | "begin") => Start::WithPrevious,
-                Some("onEnd" | "end") => Start::AfterPrevious,
+        result.push(if let Some(node) = node {
+            check(input.is_none())?;
+            let key = attr(node, "val")?;
+            match event {
+                Some("onBegin" | "begin") if sequence == Some(key) => Begin::Entry(ms),
+                Some("onBegin" | "begin") => Begin::WithNode(key, ms),
+                Some("onEnd" | "end") => Begin::AfterNode(key, ms),
                 _ => return Err(Error::Unrepresentable),
-            };
+            }
+        } else if let Some(start) = input {
+            Begin::Input(start, ms)
         } else {
             check(matches!(
-                cond.attribute("evt"),
+                event,
                 None | Some("onClick" | "onNext" | "onBegin" | "begin")
             ))?;
+            Begin::Offset(ms)
+        });
+    }
+    Ok(result)
+}
+
+/// A container whose own timing would change the effects inside it cannot be flattened.
+fn container(n: Node<'_, '_>, p: &str) -> Result<()> {
+    check(
+        !candidate(n, p)
+            && !["repeatDur", "spd", "accel", "decel"]
+                .iter()
+                .any(|key| n.has_attribute(*key))
+            && matches!(n.attribute("repeatCount"), None | Some("1000"))
+            && matches!(n.attribute("dur"), None | Some("indefinite"))
+            && n.attribute("fill") != Some("remove")
+            && !flag(n.attribute("autoRev"))?
+            && ["endCondLst", "endSync", "iterate", "subTnLst"]
+                .iter()
+                .all(|name| !n.children().any(|c| c.has_tag_name((p, *name)))),
+    )
+}
+
+fn preceding(n: Node<'_, '_>, p: &str) -> Result<Option<std::ops::Range<usize>>> {
+    let item = n.parent_element().ok_or(Error::Unrepresentable)?;
+    let time = item
+        .parent_element()
+        .filter(|list| list.has_tag_name((p, "childTnLst")))
+        .and_then(|list| list.parent_element());
+    let Some(time) = time else {
+        return Ok(None);
+    };
+    if matches!(
+        time.attribute("nodeType"),
+        Some("tmRoot" | "mainSeq" | "interactiveSeq")
+    ) {
+        return Ok(None);
+    }
+    let parent = time.parent_element().ok_or(Error::Unrepresentable)?;
+    check(!parent.has_tag_name((p, "excl")))?;
+    if !parent.has_tag_name((p, "seq")) {
+        return Ok(None);
+    }
+    Ok(item
+        .prev_siblings()
+        .skip(1)
+        .find(Node::is_element)
+        .map(|n| n.range()))
+}
+
+fn outward<'a, 'i>(n: Node<'a, 'i>, p: &str) -> (Vec<Node<'a, 'i>>, Option<Node<'a, 'i>>) {
+    let mut levels = Vec::new();
+    for time in n.ancestors().filter(|n| n.has_tag_name((p, "cTn"))) {
+        match time.attribute("nodeType") {
+            Some("tmRoot") => break,
+            Some("mainSeq" | "interactiveSeq") => return (levels, Some(time)),
+            _ => levels.push(time),
         }
     }
-    check(!interactive || !matches!(start, Start::Click))?;
-    Ok((start, delay))
+    (levels, None)
+}
+
+fn position<'a>(n: Node<'a, '_>, p: &str, shapes: &Targets) -> Result<Position<'a>> {
+    let role = match n.attribute("nodeType") {
+        Some("clickEffect") | None => Role::Click,
+        Some("withEffect") => Role::With,
+        Some("afterEffect") => Role::After,
+        _ => return Err(Error::Unrepresentable),
+    };
+    let (times, sequence) = outward(n, p);
+    let interactive = sequence.is_some_and(|s| s.attribute("nodeType") == Some("interactiveSeq"));
+    let main = sequence.and_then(|s| s.attribute("id"));
+    let mut levels = Vec::new();
+    for time in times {
+        if time != n {
+            container(time, p)?;
+        }
+        levels.push(Level {
+            at: time.range().start,
+            begin: begins(time, p, shapes, main)?,
+            after: preceding(time, p)?,
+        });
+    }
+    let sequence = match sequence.filter(|_| interactive) {
+        Some(time) => begins(time, p, shapes, main)?,
+        None => Vec::new(),
+    };
+    Ok(Position {
+        role,
+        interactive,
+        sequence,
+        levels,
+    })
+}
+
+fn ending(n: Node<'_, '_>, p: &str, begin: u64, event: &mut EffectNode) -> Result<()> {
+    let Some(list) = child(n, p, "endCondLst")? else {
+        return Ok(());
+    };
+    for cond in list.children().filter(Node::is_element) {
+        check(cond.has_tag_name((p, "cond")) && child(cond, p, "tn")?.is_none())?;
+        let ms = number::<u32>(cond.attribute("delay").unwrap_or("0"))?;
+        match child(cond, p, "tgtEl")? {
+            Some(target) => {
+                check(
+                    child(target, p, "sldTgt")?.is_some()
+                        && matches!(cond.attribute("evt"), Some("onNext" | "onClick"))
+                        && ms == 0,
+                )?;
+                event.stop_on_click = true;
+            }
+            None => {
+                check(!cond.has_attribute("evt"))?;
+                end_at(event, begin, ms.into())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn half_more(action: Node<'_, '_>, p: &str) -> Result<bool> {
+    let scale = |name| -> Result<Option<(u32, u32)>> {
+        child(action, p, name)?
+            .map(|n| Ok((percentage(attr(n, "x")?)?, percentage(attr(n, "y")?)?)))
+            .transpose()
+    };
+    let grown = Some((150_000, 150_000));
+    let (from, to, by) = (scale("from")?, scale("to")?, scale("by")?);
+    Ok(matches!(from, None | Some((100_000, 100_000)))
+        && (to == grown && by.is_none() || to.is_none() && by == grown))
 }
 
 fn read(
@@ -247,7 +356,7 @@ fn read(
     class: Conformance,
     shapes: &Targets,
     builds: &Builds<'_, '_>,
-    previous: Option<&str>,
+    begin: u64,
 ) -> Result<EffectNode> {
     let p = class.presentation();
     let (effect, direction) = preset(n, p)?;
@@ -271,8 +380,22 @@ fn read(
             build_target(shape, class)?,
         );
         check(target.replace(binding).is_none_or(|old| old == binding))?;
+        check(
+            !ct.has_attribute("repeatCount")
+                && !ct.has_attribute("repeatDur")
+                && !flag(ct.attribute("autoRev"))?,
+        )?;
+        let offset = match begins(ct, p, shapes, None)?.as_slice() {
+            [] => 0,
+            [Begin::Offset(ms)] => *ms,
+            _ => return Err(Error::Unrepresentable),
+        };
         let time = number::<u32>(ct.attribute("dur").unwrap_or("0"))?;
-        duration = duration.max(time);
+        let end = u32::try_from(offset + u64::from(time)).map_err(|_| Error::Limit)?;
+        duration = duration.max(end);
+        if effect == Effect::GrowShrink && action.has_tag_name((p, "animScale")) {
+            check(half_more(action, p)?)?;
+        }
         behavior_count += 1;
         if let Some(filter) = action.attribute("filter") {
             check(matches!(
@@ -290,14 +413,13 @@ fn read(
         None | Some("indefinite") => duration,
         Some(v) => number(v)?,
     };
-    check(
-        behavior_count != 0
-            && !n.has_attribute("repeatDur")
-            && !n.has_attribute("spd")
-            && child(n, p, "endCondLst")?.is_none()
-            && child(n, p, "endSync")?.is_none(),
-    )?;
+    check(behavior_count != 0 && !n.has_attribute("spd") && child(n, p, "endSync")?.is_none())?;
+    event.repeat_for_ms = match n.attribute("repeatDur") {
+        None | Some("indefinite") => None,
+        Some(ms) => Some(number(ms)?),
+    };
     event.repeat = match n.attribute("repeatCount") {
+        None if n.has_attribute("repeatDur") => None,
         None => Some(1.),
         Some("indefinite") => None,
         Some(s) => Some(f64::from(number::<u32>(s)?) / 1000.),
@@ -314,15 +436,18 @@ fn read(
         let set = required(post, p, "set")?;
         let after = required(required(set, p, "cBhvr")?, p, "cTn")?;
         check(
-            after.attribute("masterRel") == Some("sameClick")
-                && flag(after.attribute("afterEffect"))?
+            flag(after.attribute("afterEffect"))?
                 && required(required(set, p, "to")?, p, "strVal")?.attribute("val")
                     == Some("hidden")
                 && post.children().filter(Node::is_element).count() == 1,
         )?;
-        event.exit = End::Hide;
+        event.exit = match after.attribute("masterRel") {
+            Some("sameClick") => End::Hide,
+            Some("nextClick") => End::HideOnClick,
+            _ => return Err(Error::Unrepresentable),
+        };
     }
-    (event.start, event.delay_ms) = begin(n, p, shapes, previous)?;
+    ending(n, p, begin, &mut event)?;
     let bld = n
         .attribute("grpId")
         .map(number::<u32>)
@@ -362,26 +487,24 @@ pub(super) fn scan<'a, 'i>(
         }
         unsupported.push(b);
     }
-    let mut previous = None;
-    let mut unresolved = false;
+    let mut schedule = Schedule::default();
     for n in node.descendants().filter(|&n| candidate(n, p)) {
-        match read(n, class, shapes, &builds, previous).and_then(|value| {
-            check(
-                !unresolved || !matches!(value.start, Start::AfterPrevious | Start::WithPrevious),
-            )?;
-            common::validated(model, page, value)
-        }) {
-            Ok(value) => {
-                unresolved = false;
-                effects.push((n, value));
-            }
+        let at = n.range().start;
+        let result = position(n, p, shapes).and_then(|position| {
+            let mut value = read(n, class, shapes, &builds, position.offset()?)?;
+            let slot = schedule.lower(&position, &mut value)?;
+            let value = common::validated(model, page, value)?;
+            schedule.place(slot, n.attribute("id"), at, model, &value)?;
+            Ok(value)
+        });
+        match result {
+            Ok(value) => effects.push((n, value)),
             Err(Error::Limit) => return Err(Error::Limit),
             Err(_) => {
-                unresolved = true;
+                schedule.fail(outward(n, p).0.last().map(|step| step.range().start));
                 unsupported.push(n);
             }
         }
-        previous = n.attribute("id");
     }
     for item in node.descendants().filter(|n| {
         n.tag_name().namespace() == Some(p)

@@ -303,3 +303,93 @@ fn media_markers_keep_their_names_when_copied_and_unknown_names_remain_opaque() 
     }
     Ok(())
 }
+
+#[test]
+fn native_blocks_entry_and_next_click_conditions_follow_the_stored_begins() -> Result<()> {
+    for version in VERSIONS {
+        let mut parts = sample(FileFormat::Odp(version), |text, shape| {
+            vec![
+                EffectNode::new(text, Effect::FadeIn),
+                EffectNode::new(shape, Effect::FadeIn),
+            ]
+        })?;
+        let source = parts.text(CONTENT)?;
+        let doc = parse(source)?;
+        let page = doc
+            .descendants()
+            .find(|n| n.has_tag_name((DRAW, "page")))
+            .unwrap();
+        let ids = page
+            .children()
+            .filter_map(|n| n.attribute((XML, "id")))
+            .collect::<Vec<_>>();
+        let &[text, shape] = ids.as_slice() else {
+            panic!()
+        };
+        let old = page
+            .children()
+            .find(|n| n.has_tag_name((ANIM, "par")))
+            .unwrap();
+        let fade = |id: &str, role: &str, begin: &str, extra: &str| {
+            format!(
+                r#"<anim:par smil:begin="{begin}" smil:fill="hold" presentation:node-type="{role}" presentation:preset-class="entrance" presentation:preset-id="ooo-entrance-fade-in"{extra}><anim:set smil:begin="0s" smil:dur="0.001s" smil:fill="hold" smil:targetElement="{id}" smil:attributeName="visibility" smil:to="visible"/><anim:transitionFilter smil:dur="0.5s" smil:targetElement="{id}" smil:type="fade" smil:subtype="crossfade"/></anim:par>"#
+            )
+        };
+        let tree = format!(
+            r#"<anim:par xmlns:anim="{ANIM}" xmlns:smil="{SMIL}" xmlns:presentation="{PRESENTATION}" smil:begin="page.begin" smil:dur="indefinite" smil:restart="never" presentation:node-type="timing-root"><anim:seq xml:id="main" smil:dur="indefinite" presentation:node-type="main-sequence"><anim:par smil:begin="indefinite;main.begin"><anim:par smil:begin="0s">{}{}</anim:par><anim:par smil:begin="1.7s">{}</anim:par></anim:par><anim:par smil:begin="next"><anim:par smil:begin="0s">{}</anim:par></anim:par></anim:seq></anim:par>"#,
+            fade(text, "with-previous", "1s", ""),
+            fade(shape, "with-previous", "0.2s", ""),
+            fade(text, "after-previous", "0s", ""),
+            fade(
+                shape,
+                "on-click",
+                "0s",
+                r#" smil:repeatCount="indefinite" smil:end="next""#
+            ),
+        );
+        let native = format!(
+            "{}{tree}{}",
+            &source[..old.range().start],
+            &source[old.range().end..]
+        );
+        parts.set(CONTENT, native.clone())?;
+        let (pkg, doc) = Package::open(&parts.encode()?)?;
+        let state = doc.snapshot()?;
+        let model = state.model();
+        let &[text, shape] = model.order() else {
+            panic!()
+        };
+        let node = |target, start, delay_ms| EffectNode {
+            start,
+            delay_ms,
+            ..EffectNode::new(target, Effect::FadeIn)
+        };
+        let mut expected = vec![
+            node(text, Start::WithPrevious, 1000),
+            node(shape, Start::WithBlock, 200),
+            node(text, Start::AfterPrevious, 1000),
+            node(shape, Start::Click, 0),
+        ];
+        expected[3].repeat = None;
+        expected[3].stop_on_click = true;
+        let page = model.slides()[0];
+        assert_eq!(model.slide_animations(page)?, expected);
+        assert_eq!(Parts::read(&pkg.encode(&state)?)?.text(CONTENT)?, native);
+        expected[1].duration_ms = 900;
+        let edited = doc.edit(state.version(), |tx| {
+            tx.replace_animation(page, 1, expected[1].clone())
+        })?;
+        let (_, doc) = Package::open(&pkg.encode(&edited)?)?;
+        let saved = doc.snapshot()?;
+        let model = saved.model();
+        let ids = [text, shape]
+            .into_iter()
+            .zip(model.order().iter().copied())
+            .collect();
+        for item in &mut expected {
+            *item = item.rebound(&ids)?;
+        }
+        assert_eq!(model.slide_animations(model.slides()[0])?, expected);
+    }
+    Ok(())
+}

@@ -8,6 +8,9 @@ use crate::{
 };
 
 mod path;
+mod schedule;
+
+pub use schedule::{AnimationClock, AnimationCue};
 
 type Result<T> = std::result::Result<T, ModelError>;
 
@@ -97,9 +100,14 @@ pub enum AnimationDirection {
 pub enum AnimationStart {
     Click,
     WithPrevious,
+    /// Shares the delay origin of the previous effect, so it can begin before that effect.
+    WithBlock,
     AfterPrevious,
     Object(ObjectId),
-    Bookmark { media: ObjectId, name: String },
+    Bookmark {
+        media: ObjectId,
+        name: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,6 +115,8 @@ pub enum AnimationEnd {
     Hold,
     Reset,
     Hide,
+    /// Stays visible until the next click after it started.
+    HideOnClick,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,6 +142,10 @@ pub struct SlideAnimation {
     pub duration_ms: u32,
     /// None repeats until stopped.
     pub repeat: Option<f64>,
+    /// Stops repeating at this active time even when the count is not reached.
+    pub repeat_for_ms: Option<u32>,
+    /// The next click ends the effect.
+    pub stop_on_click: bool,
     pub auto_reverse: bool,
     pub exit: AnimationEnd,
     pub build: AnimationBuild,
@@ -150,6 +164,8 @@ impl SlideAnimation {
             delay_ms: 0,
             duration_ms: 500,
             repeat: Some(1.),
+            repeat_for_ms: None,
+            stop_on_click: false,
             auto_reverse: false,
             exit: AnimationEnd::Hold,
             build: AnimationBuild::Whole,
@@ -204,6 +220,7 @@ impl SlideAnimation {
                 !n.is_finite() || n <= 0. || n * f64::from(self.duration_ms) * 2. >= u64::MAX as f64
             })
             || (self.repeat.is_none() && self.duration_ms == 0)
+            || self.repeat_for_ms == Some(0)
         {
             return Err(ModelError::InvalidAnimation);
         }

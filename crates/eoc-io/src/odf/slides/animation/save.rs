@@ -1,6 +1,7 @@
 use super::*;
 use common::{check, groups, interactive, push};
 use odf::pages::Names;
+use tree::ordered;
 
 pub(crate) fn equivalent(x: &EffectNode, y: &EffectNode) -> bool {
     if let (Effect::Path(a), Effect::Path(b)) = (&x.effect, &y.effect) {
@@ -67,7 +68,12 @@ fn known(n: Node<'_, '_>, ids: &BTreeSet<usize>) -> bool {
             (attr.namespace(), attr.name()),
             (
                 Some(PRESENTATION),
-                "node-type" | "preset-id" | "preset-class" | "preset-sub-type" | "group-id"
+                "node-type"
+                    | "preset-id"
+                    | "preset-class"
+                    | "preset-sub-type"
+                    | "group-id"
+                    | "master-element"
             ) | (Some(XML), "id")
                 | (
                     Some(ANIM),
@@ -83,6 +89,8 @@ fn known(n: Node<'_, '_>, ids: &BTreeSet<usize>) -> bool {
                         | "fill"
                         | "fillDefault"
                         | "repeatCount"
+                        | "repeatDur"
+                        | "end"
                         | "autoReverse"
                         | "accelerate"
                         | "decelerate"
@@ -154,6 +162,7 @@ fn detached(page: Node<'_, '_>, cuts: &[Node<'_, '_>]) -> Result<()> {
 }
 
 fn rewrite<'a, 'i>(
+    model: &Model,
     page: Node<'a, 'i>,
     frames: &[Frame<'_, '_>],
     scan: decode::Scan<'a, 'i>,
@@ -209,7 +218,7 @@ fn rewrite<'a, 'i>(
                 continue;
             }
             check(safe(node, &ids, &unsupported))?;
-            changes.push((node, writer.group(group)?));
+            changes.push((node, writer.group(model, group)?));
         }
     } else {
         let mut sections = BTreeMap::new();
@@ -230,17 +239,45 @@ fn rewrite<'a, 'i>(
                 changes.push((item, String::new()));
             }
         }
-        let mut xml = String::new();
-        for block in writer.sequences(desired)? {
-            push(&mut xml, &block)?;
+        let holder = root.unwrap_or(page);
+        let (main, branches) =
+            groups.split_at(groups.partition_point(|group| !interactive(&group[0].start)));
+        let kept = holder.children().find(|n| {
+            sequence(*n)
+                && n.attribute((PRESENTATION, "node-type")) == Some("main-sequence")
+                && !changes.iter().any(|(cut, _)| cut == n)
+        });
+        let mut xml = writer.steps(model, main)?;
+        if let Some(seq) = kept.filter(|_| !main.is_empty()) {
+            if let Some((_, content)) = changes
+                .iter_mut()
+                .find(|(n, _)| n.parent_element() == Some(seq))
+            {
+                *content = xml;
+            } else {
+                writer.append(seq, xml)?;
+            }
+            xml = String::new();
+        } else if !main.is_empty() {
+            xml = encode::sequence("main-sequence", &xml);
         }
+        let entries = xml.len();
+        push(&mut xml, &writer.steps(model, branches)?)?;
         if !xml.is_empty() {
-            if let Some((n, content)) = changes.first_mut()
-                && n.parent_element() == Some(root.unwrap_or(page))
+            if let Some((_, content)) = changes
+                .iter_mut()
+                .find(|(n, _)| n.parent_element() == Some(holder))
             {
                 *content = xml;
             } else if let Some(root) = root {
-                edits.append(root, xml)?;
+                let tail = xml.split_off(entries);
+                if let Some(first) = root.children().find(Node::is_element) {
+                    let at = first.range().start;
+                    edits.replace(at..at, xml);
+                    edits.append(root, tail)?;
+                } else {
+                    edits.append(root, xml + &tail)?;
+                }
             } else {
                 super::super::append(
                     page,
@@ -258,6 +295,13 @@ fn rewrite<'a, 'i>(
         edits.replace(n.range(), value);
     }
     Ok(())
+}
+
+fn desired(model: &Model, slide: SlideId, strip: bool) -> Result<Vec<EffectNode>> {
+    if strip {
+        return Ok(Vec::new());
+    }
+    ordered(model, model.slide_animations(slide)?)
 }
 
 fn update(parts: &mut Parts, before: &Model, after: &Model, strip: bool) -> Result<()> {
@@ -280,14 +324,10 @@ fn update(parts: &mut Parts, before: &Model, after: &Model, strip: bool) -> Resu
             if !changed.contains(&slide) {
                 continue;
             }
-            let desired = if strip {
-                &[]
-            } else {
-                model.slide_animations(slide)?
-            };
+            let desired = desired(model, slide, strip)?;
             let frames = frames(parts, page, model, &pages[&slide])?;
             let scan = decode::scan(page, &frames, model, slide)?;
-            rewrite(page, &frames, scan, &mut names, desired, &mut edits)?;
+            rewrite(model, page, &frames, scan, &mut names, &desired, &mut edits)?;
         }
     }
     let output = edits.apply(source)?;
@@ -300,11 +340,7 @@ fn update(parts: &mut Parts, before: &Model, after: &Model, strip: bool) -> Resu
             if !changed.contains(&slide) {
                 continue;
             }
-            let desired = if strip {
-                &[]
-            } else {
-                model.slide_animations(slide)?
-            };
+            let desired = desired(model, slide, strip)?;
             let frames = frames(parts, page, model, &pages[&slide])?;
             let actual = decode::scan(page, &frames, model, slide)?;
             check(
@@ -312,7 +348,7 @@ fn update(parts: &mut Parts, before: &Model, after: &Model, strip: bool) -> Resu
                     && actual
                         .effects
                         .iter()
-                        .zip(desired)
+                        .zip(&desired)
                         .all(|((_, a), b)| equivalent(a, b)),
             )?;
         }

@@ -146,6 +146,10 @@ impl<'a, 'i, 'w> Writer<'a, 'i, 'w> {
         }
     }
 
+    pub(super) fn append(&mut self, node: Node<'_, '_>, value: String) -> Result<()> {
+        self.edits.append(node, value)
+    }
+
     fn bind(&mut self, id: ObjectId, build: Build) -> Result<String> {
         let frame = *self.frames.get(&id).ok_or(Error::Unrepresentable)?;
         let node = match build {
@@ -175,7 +179,7 @@ impl<'a, 'i, 'w> Writer<'a, 'i, 'w> {
         Ok(name)
     }
 
-    fn event(&mut self, value: &EffectNode, previous: Option<&str>) -> Result<(String, String)> {
+    fn event(&mut self, value: &EffectNode, delay: u64) -> Result<String> {
         let id = self.names.fresh("eocTime")?;
         let shape = self.bind(value.target, value.build)?;
         let class = class(&value.effect);
@@ -189,15 +193,9 @@ impl<'a, 'i, 'w> Writer<'a, 'i, 'w> {
             .map(|d| subtype(d, value.effect.entrance()))
             .unwrap_or_default();
         let kind = match value.start {
-            Start::WithPrevious => "with-previous",
+            Start::WithPrevious | Start::WithBlock => "with-previous",
             Start::AfterPrevious => "after-previous",
             _ => "on-click",
-        };
-        let delay = value.delay_ms;
-        let begin = match (previous, &value.start) {
-            (Some(key), Start::WithPrevious) => format!("{key}.begin+{delay}ms"),
-            (Some(key), Start::AfterPrevious) => format!("{key}.end+{delay}ms"),
-            _ => format!("{delay}ms"),
         };
         let duration = value.duration_ms;
         let fill = if value.exit == End::Reset {
@@ -209,6 +207,14 @@ impl<'a, 'i, 'w> Writer<'a, 'i, 'w> {
         let repeat = value
             .repeat
             .map_or_else(|| "indefinite".to_owned(), |n| n.to_string());
+        let limit = value
+            .repeat_for_ms
+            .map_or_else(String::new, |ms| format!(r#" smil:repeatDur="{ms}ms""#));
+        let ending = if value.stop_on_click {
+            r#" smil:end="next""#
+        } else {
+            ""
+        };
         let accel = value.accelerate;
         let decel = value.decelerate;
         let step = match value.build {
@@ -234,26 +240,33 @@ impl<'a, 'i, 'w> Writer<'a, 'i, 'w> {
             ("par", String::new())
         };
         let actions = effects(value, if step.is_some() { "" } else { &target })?;
-        let post = if value.exit == End::Hide {
-            format!(
-                r#"<anim:set {target} smil:begin="{id}.end" smil:dur="1ms" smil:fill="hold" smil:attributeName="visibility" smil:to="hidden"/>"#
-            )
-        } else {
-            String::new()
+        let hidden =
+            r#"smil:dur="1ms" smil:fill="hold" smil:attributeName="visibility" smil:to="hidden""#;
+        let post = match value.exit {
+            End::Hold | End::Reset => String::new(),
+            End::Hide => format!(r#"<anim:set {target} smil:begin="{id}.end" {hidden}/>"#),
+            End::HideOnClick => format!(
+                r#"<anim:set {target} smil:begin="next" presentation:master-element="{id}" {hidden}/>"#
+            ),
         };
-        let value = format!(
-            r#"<anim:{element} xml:id="{id}" presentation:node-type="{kind}" presentation:preset-class="{class}"{preset}{subtype}{attrs} smil:begin="{begin}" smil:dur="{duration}ms" smil:fill="{fill}" smil:repeatCount="{repeat}" smil:autoReverse="{reverse}" smil:accelerate="{accel}" smil:decelerate="{decel}">{actions}</anim:{element}>{post}"#
-        );
-        Ok((id, value))
+        Ok(format!(
+            r#"<anim:{element} xml:id="{id}" presentation:node-type="{kind}" presentation:preset-class="{class}"{preset}{subtype}{attrs} smil:begin="{delay}ms" smil:dur="{duration}ms" smil:fill="{fill}" smil:repeatCount="{repeat}"{limit}{ending} smil:autoReverse="{reverse}" smil:accelerate="{accel}" smil:decelerate="{decel}">{actions}</anim:{element}>{post}"#
+        ))
     }
 
-    pub(super) fn group(&mut self, group: &[EffectNode]) -> Result<String> {
+    pub(super) fn group(&mut self, model: &Model, group: &[EffectNode]) -> Result<String> {
         let mut events = String::new();
-        let mut previous = None;
-        for value in group {
-            let (key, content) = self.event(value, previous.as_deref())?;
-            push(&mut events, &content)?;
-            previous = Some(key);
+        for (begin, effects) in tree::blocks(model, group)? {
+            let begin = begin.map_or_else(|| "indefinite".to_owned(), |ms| format!("{ms}ms"));
+            push(
+                &mut events,
+                &format!(r#"<anim:par smil:begin="{begin}" smil:fill="hold">"#),
+            )?;
+            for (value, delay) in effects {
+                let content = self.event(value, delay)?;
+                push(&mut events, &content)?;
+            }
+            push(&mut events, "</anim:par>")?;
         }
         let start = &group[0].start;
         let begin = match start {
@@ -270,7 +283,7 @@ impl<'a, 'i, 'w> Writer<'a, 'i, 'w> {
                     escape(name)?
                 )
             }
-            Start::Click => "indefinite".into(),
+            Start::Click => "next".into(),
             _ => "0s".into(),
         };
         let result = format!(
@@ -282,28 +295,16 @@ impl<'a, 'i, 'w> Writer<'a, 'i, 'w> {
         Ok(sequence("interactive-sequence", &result))
     }
 
-    pub(super) fn sequences(&mut self, values: &[EffectNode]) -> Result<Vec<String>> {
-        let mut main = String::new();
-        let mut result = Vec::new();
-        for group in common::groups(values) {
-            if interactive(&group[0].start) {
-                if !main.is_empty() {
-                    result.push(sequence("main-sequence", &main));
-                    main.clear();
-                }
-                result.push(self.group(group)?);
-            } else {
-                push(&mut main, &self.group(group)?)?;
-            }
-        }
-        if !main.is_empty() {
-            result.push(sequence("main-sequence", &main));
+    pub(super) fn steps(&mut self, model: &Model, groups: &[&[EffectNode]]) -> Result<String> {
+        let mut result = String::new();
+        for group in groups {
+            push(&mut result, &self.group(model, group)?)?;
         }
         Ok(result)
     }
 }
 
-fn sequence(kind: &str, body: &str) -> String {
+pub(super) fn sequence(kind: &str, body: &str) -> String {
     format!(
         r#"<anim:seq xmlns:anim="{ANIM}" xmlns:smil="{SMIL}" xmlns:presentation="{PRESENTATION}" xmlns:svg="{SVG}" presentation:node-type="{kind}">{body}</anim:seq>"#
     )

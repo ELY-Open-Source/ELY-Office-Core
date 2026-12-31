@@ -421,7 +421,7 @@ impl Playback {
             let Some(wait) = self.model().slide_transition(page)?.advance_after_ms else {
                 break;
             };
-            let Some(end) = timeline.main_end_ms()? else {
+            let Some(end) = timeline.timed_end_ms()? else {
                 break;
             };
             let due = self
@@ -548,7 +548,9 @@ impl Playback {
                         return Ok(true);
                     }
                     if !self.model().slide_transition(page)?.on_click() {
-                        return Ok(false);
+                        let time = self.page_time()?;
+                        let timeline = self.timeline.as_mut().ok_or(Error::Ended)?;
+                        return Ok(timeline.release(time)?);
                     }
                 }
                 self.change(self.route.next(self.model())?, self.elapsed, false)?;

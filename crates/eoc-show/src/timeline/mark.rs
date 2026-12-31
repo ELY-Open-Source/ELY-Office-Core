@@ -1,33 +1,72 @@
 use super::{Error, Result, Timeline};
 
-/// Which groups have started or finished, without the page they belong to.
+/// The progress of one step, as in `Group`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Step {
+    pub at_ms: Option<u64>,
+    pub seek_ms: Option<u64>,
+    pub click: Option<(u64, Option<usize>)>,
+    pub completed: bool,
+}
+
+/// Which steps have started or finished, without the page they belong to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Mark {
     pub time: u64,
-    pub groups: Vec<(Option<u64>, bool)>,
+    pub steps: Vec<Step>,
+}
+
+impl Mark {
+    fn fits(&self, timeline: &Timeline) -> bool {
+        self.steps.len() == timeline.groups.len()
+            && self
+                .steps
+                .iter()
+                .zip(&timeline.groups)
+                .all(|(step, group)| {
+                    let Some(at) = step.at_ms else {
+                        return step.seek_ms.is_none() && step.click.is_none() && !step.completed;
+                    };
+                    let within = |ms: u64| (at..=self.time).contains(&ms);
+                    within(at)
+                        && step.seek_ms.is_none_or(|ms| group.main && within(ms))
+                        && step.click.is_none_or(|(ms, next)| {
+                            within(ms)
+                                && next.is_none_or(|next| {
+                                    self.steps.get(next).is_some_and(|n| n.at_ms == Some(ms))
+                                })
+                        })
+                })
+    }
 }
 
 impl Timeline {
     pub(crate) fn mark(&self) -> Mark {
         Mark {
             time: self.time,
-            groups: self.groups.iter().map(|g| (g.at_ms, g.completed)).collect(),
+            steps: self
+                .groups
+                .iter()
+                .map(|group| Step {
+                    at_ms: group.at_ms,
+                    seek_ms: group.seek_ms,
+                    click: group.click,
+                    completed: group.completed,
+                })
+                .collect(),
         }
     }
 
     /// Sets the visible state directly. No trigger runs again.
     pub(crate) fn recall(&mut self, mark: &Mark) -> Result<()> {
-        if mark.groups.len() != self.groups.len()
-            || mark
-                .groups
-                .iter()
-                .any(|&(at, completed)| at.map_or(completed, |at| at > mark.time))
-        {
+        if !mark.fits(self) {
             return Err(Error::InvalidTime);
         }
-        for (group, &(at_ms, completed)) in self.groups.iter_mut().zip(&mark.groups) {
-            group.at_ms = at_ms;
-            group.completed = completed;
+        for (group, step) in self.groups.iter_mut().zip(&mark.steps) {
+            group.at_ms = step.at_ms;
+            group.seek_ms = step.seek_ms;
+            group.click = step.click;
+            group.completed = step.completed;
         }
         self.time = mark.time;
         Ok(())

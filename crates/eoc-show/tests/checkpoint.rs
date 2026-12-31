@@ -170,9 +170,124 @@ fn a_restored_show_matches_the_original_through_every_later_step() -> Result<(),
         (61_900, Command::Resume),
         (62_000, Command::Tick),
     ];
+    assert!(follows(&snapshot, &script)? > 0);
+
+    let (snapshot, button) = steps()?;
+    let script = [
+        (120, Command::Tick),
+        (250, Command::Advance),
+        (300, Command::Advance),
+        (420, Command::Object(button)),
+        (500, Command::PreviousStep),
+        (640, Command::Tick),
+        (700, Command::Advance),
+        (760, Command::Object(button)),
+        (900, Command::Advance),
+        (950, Command::Advance),
+        (1_000, Command::PreviousStep),
+        (1_100, Command::PreviousStep),
+        (1_300, Command::Pause),
+        (1_400, Command::Resume),
+        (2_900, Command::Advance),
+        (3_000, Command::Advance),
+        (3_100, Command::Advance),
+        (3_200, Command::NextPage),
+        (3_300, Command::PreviousPage),
+        (3_400, Command::PreviousStep),
+        (3_500, Command::Object(button)),
+        (3_600, Command::Tick),
+    ];
+    follows(&snapshot, &script)?;
+    Ok(())
+}
+
+/// A page with endless, blocked, hidden, reset, reversed and branch effects.
+fn steps() -> Result<(Snapshot, ObjectId), Error> {
+    use AnimationStart::*;
+    let mut deck = deck()?;
+    let (first, second) = (deck.first, deck.second);
+    let item = |target, effect, start| SlideAnimation {
+        start,
+        duration_ms: 400,
+        ..SlideAnimation::new(target, effect)
+    };
+    let mut items = vec![
+        item(first, AnimationEffect::GrowShrink, WithPrevious),
+        item(second, AnimationEffect::Blink, AfterPrevious),
+        item(second, AnimationEffect::Appear, Click),
+        item(first, AnimationEffect::FadeIn, WithBlock),
+        item(first, AnimationEffect::FlyOut, AfterPrevious),
+        item(second, AnimationEffect::ZoomOut, Click),
+        item(first, AnimationEffect::Appear, Click),
+        item(first, AnimationEffect::GrowShrink, Object(second)),
+    ];
+    items[0].repeat = None;
+    items[0].stop_on_click = true;
+    items[2].delay_ms = 90;
+    items[2].exit = AnimationEnd::HideOnClick;
+    items[4].exit = AnimationEnd::Reset;
+    items[5].auto_reverse = true;
+    items[5].repeat = None;
+    items[5].repeat_for_ms = Some(1_100);
+    items[6].exit = AnimationEnd::HideOnClick;
+    items[7].repeat = None;
+    items[7].stop_on_click = true;
+    deck.model.set_slide_animations(deck.pages[0], items)?;
+    deck.model.record_slide_transition(
+        deck.pages[0],
+        SlideTransition {
+            advance_click: Some(false),
+            ..Default::default()
+        },
+    )?;
+    Ok((Document::new(deck.model)?.snapshot()?, second))
+}
+
+#[test]
+fn every_timing_input_that_changes_playback_refuses_an_older_record() -> Result<(), Error> {
+    let source = deck()?;
+    let page = source.pages[0];
+    let doc = Document::new(source.model)?;
+    let base = doc.snapshot()?;
+    let record = begin(&base)?.checkpoint(&[])?;
+    let changes: [fn(&mut SlideAnimation); 12] = [
+        |item| item.effect = AnimationEffect::WipeIn,
+        |item| item.repeat = None,
+        |item| item.repeat = Some(2.5),
+        |item| item.repeat_for_ms = Some(300),
+        |item| item.stop_on_click = true,
+        |item| item.auto_reverse = true,
+        |item| item.exit = AnimationEnd::Hide,
+        |item| item.exit = AnimationEnd::HideOnClick,
+        |item| item.exit = AnimationEnd::Reset,
+        |item| item.build = AnimationBuild::Background,
+        |item| item.accelerate = 0.5,
+        |item| item.start = AnimationStart::WithPrevious,
+    ];
+    for (index, change) in changes.into_iter().enumerate() {
+        let mut item = base.model().slide_animations(page)?[0].clone();
+        change(&mut item);
+        let version = doc.snapshot()?.version();
+        let edited = doc.edit(version, |tx| tx.replace_animation(page, 0, item))?;
+        assert_eq!(
+            Show::restore(&edited, &record, 0).err(),
+            Some(Error::WrongCheckpoint),
+            "change {index}"
+        );
+    }
+    let mut item = base.model().slide_animations(page)?[0].clone();
+    item.stop_on_click = false;
+    let version = doc.snapshot()?.version();
+    let same = doc.edit(version, |tx| tx.replace_animation(page, 0, item))?;
+    assert!(Show::restore(&same, &record, 0).is_ok());
+    Ok(())
+}
+
+/// Restores after every command and compares each later step. Returns the bells that rang.
+fn follows(snapshot: &Snapshot, script: &[(u64, Command<'_>)]) -> Result<usize, Error> {
     let mut rang = 0;
     for cut in 0..script.len() {
-        let mut original = begin(&snapshot)?;
+        let mut original = begin(snapshot)?;
         for &(at, command) in &script[..=cut] {
             original.command(command, at)?;
             original.ring()?;
@@ -180,7 +295,7 @@ fn a_restored_show_matches_the_original_through_every_later_step() -> Result<(),
         const SHIFT: u64 = 7_000_000;
         let now = SHIFT + script[cut].0;
         let playing = original.status() != Status::Paused;
-        let mut copy = reload(&snapshot, &original.checkpoint(&[])?, now)?.show;
+        let mut copy = reload(snapshot, &original.checkpoint(&[])?, now)?.show;
         assert_eq!(copy.status(), Status::Paused);
         assert_eq!(copy.targets()?, None);
         assert_eq!(copy.audience(2).unwrap_err(), Error::WrongDisplay);
@@ -203,8 +318,7 @@ fn a_restored_show_matches_the_original_through_every_later_step() -> Result<(),
             same(&original, &copy)?;
         }
     }
-    assert!(rang > 0);
-    Ok(())
+    Ok(rang)
 }
 
 #[test]

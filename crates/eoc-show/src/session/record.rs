@@ -1,8 +1,10 @@
 //! A record of progress through one presentation. Pages and objects are stored by position.
 use super::*;
 use crate::media::{Player, Point, State};
-use crate::timeline::Mark;
-use eoc_model::{AnimationStart, Object, Shape};
+use crate::timeline::{Mark, Step};
+use eoc_model::{
+    AnimationBuild, AnimationClock, AnimationEffect, AnimationStart, Object, Shape, SlideAnimation,
+};
 
 const MAGIC: &[u8; 8] = b"EOCSHOW1";
 const WORD: usize = size_of::<u64>();
@@ -101,6 +103,43 @@ impl Digest {
             }
         }
     }
+
+    fn effect(&mut self, item: &SlideAnimation) {
+        match &item.effect {
+            // ODF stores a path without the end mark of PresentationML.
+            AnimationEffect::Path(path) => {
+                self.text(path.trim_end().trim_end_matches(['E', 'e']).trim_end());
+            }
+            effect => self.option(
+                (0..)
+                    .zip(AnimationEffect::PRESETS)
+                    .find(|(_, preset)| preset == effect)
+                    .map(|(index, _)| index),
+            ),
+        }
+        self.option(item.direction.map(|direction| direction as u64));
+        self.option(item.repeat.map(f64::to_bits));
+        self.option(item.repeat_for_ms.map(u64::from));
+        self.number(item.stop_on_click.into());
+        self.number(item.auto_reverse.into());
+        self.number(item.exit as u64);
+        self.number(item.interval_ms.into());
+        self.number(item.accelerate.to_bits());
+        self.number(item.decelerate.to_bits());
+        let (kind, index) = match item.build {
+            AnimationBuild::Whole => (0, 0),
+            AnimationBuild::Background => (1, 0),
+            AnimationBuild::Paragraphs => (2, 0),
+            AnimationBuild::Words => (3, 0),
+            AnimationBuild::Characters => (4, 0),
+            AnimationBuild::Paragraph(index) => (5, index),
+            AnimationBuild::ListLevel(level) => (6, level.into()),
+            AnimationBuild::Series(index) => (7, index),
+            AnimationBuild::Category(index) => (8, index),
+        };
+        self.number(kind);
+        self.number(index.into());
+    }
 }
 
 /// Covers page order, text, notes, steps, timing and media, which all survive saving and reopening.
@@ -127,13 +166,17 @@ fn digest(model: &Model) -> Result<u64> {
         }
         let animations = model.slide_animations(slide)?;
         sum.number(animations.len() as u64);
+        let mut clock = AnimationClock::default();
         for item in animations {
+            let cue = clock.place(item, model.animation_units(item)?)?;
             sum.number(place(&item.target)?);
-            sum.number(item.delay_ms.into());
+            sum.effect(item);
+            // Saving may restate the start mode, but not the begin inside the block.
+            sum.number(cue.offset_ms);
             sum.number(item.duration_ms.into());
             match &item.start {
                 AnimationStart::Click => sum.number(1),
-                AnimationStart::WithPrevious => sum.number(2),
+                AnimationStart::WithPrevious | AnimationStart::WithBlock => sum.number(2),
                 AnimationStart::AfterPrevious => sum.number(3),
                 AnimationStart::Object(id) => {
                     sum.number(4);
@@ -244,9 +287,14 @@ impl Checkpoint {
         out.number(self.black.into());
         out.list(self.timeline.as_slice(), |out, mark| {
             out.number(mark.time);
-            out.list(&mark.groups, |out, &(at, completed)| {
-                out.option(at);
-                out.number(completed.into());
+            out.list(&mark.steps, |out, step| {
+                out.option(step.at_ms);
+                out.option(step.seek_ms);
+                out.list(step.click.as_slice(), |out, &(at, next)| {
+                    out.number(at);
+                    out.option(next.map(|index| index as u64));
+                });
+                out.number(step.completed.into());
             });
         });
         out.list(&self.clocks, |out, clock| {
@@ -318,8 +366,16 @@ impl Checkpoint {
             timeline: input.option(|input| {
                 Ok(Mark {
                     time: input.number()?,
-                    groups: input
-                        .list(|input| Ok((input.option(Reader::number)?, input.flag()?)))?,
+                    steps: input.list(|input| {
+                        Ok(Step {
+                            at_ms: input.option(Reader::number)?,
+                            seek_ms: input.option(Reader::number)?,
+                            click: input.option(|input| {
+                                Ok((input.number()?, input.option(Reader::small)?))
+                            })?,
+                            completed: input.flag()?,
+                        })
+                    })?,
                 })
             })?,
             clocks: input.list(|input| {

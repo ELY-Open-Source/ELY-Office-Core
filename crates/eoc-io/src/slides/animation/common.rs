@@ -27,6 +27,24 @@ pub(crate) fn check(ok: bool) -> Result<()> {
     }
 }
 
+pub(crate) fn timed<T>(result: std::result::Result<T, eoc_model::ModelError>) -> Result<T> {
+    result.map_err(|error| match error {
+        eoc_model::ModelError::ResourceLimit => Error::Limit,
+        other => Error::Model(other),
+    })
+}
+
+/// Shortens the active time to an end offset measured from the same origin as the begin.
+pub(crate) fn end_at(event: &mut EffectNode, begin: u64, end: u64) -> Result<()> {
+    let limit = end
+        .checked_sub(begin)
+        .filter(|&ms| ms > 0)
+        .ok_or(Error::Unrepresentable)?;
+    let limit = u32::try_from(limit).map_err(|_| Error::Limit)?;
+    event.repeat_for_ms = Some(event.repeat_for_ms.map_or(limit, |old| old.min(limit)));
+    Ok(())
+}
+
 pub(crate) fn validated(model: &Model, page: SlideId, event: EffectNode) -> Result<EffectNode> {
     match event.validate(model, page) {
         Ok(()) => Ok(event),
@@ -76,7 +94,7 @@ pub(crate) fn vector(direction: Option<Direction>) -> (i32, i32) {
 }
 
 pub(crate) fn interactive(start: &Start) -> bool {
-    matches!(start, Start::Object(_) | Start::Bookmark { .. })
+    !start.main()
 }
 
 pub(crate) fn groups(mut effects: &[EffectNode]) -> Vec<&[EffectNode]> {
@@ -84,7 +102,7 @@ pub(crate) fn groups(mut effects: &[EffectNode]) -> Vec<&[EffectNode]> {
     while !effects.is_empty() {
         let len = 1 + effects[1..]
             .iter()
-            .take_while(|a| matches!(a.start, Start::WithPrevious | Start::AfterPrevious))
+            .take_while(|a| a.start.follows())
             .count();
         let (group, next) = effects.split_at(len);
         result.push(group);

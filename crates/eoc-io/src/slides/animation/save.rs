@@ -1,6 +1,7 @@
 use super::*;
 use common::{check, groups, interactive, number, push};
 use encode::Writer;
+use tree::ordered;
 
 fn list<'a, 'i>(timing: Node<'a, 'i>, p: &str) -> Result<Option<Node<'a, 'i>>> {
     let Some(times) = child(timing, p, "tnLst")? else {
@@ -21,24 +22,74 @@ fn root(class: Conformance, id: u32, content: &str) -> String {
     )
 }
 
-fn sequences(writer: &mut Writer, values: &[EffectNode]) -> Result<String> {
-    let mut main = String::new();
+fn steps(
+    writer: &mut Writer,
+    model: &Model,
+    groups: &[&[EffectNode]],
+    main: Option<u32>,
+) -> Result<String> {
     let mut result = String::new();
-    for group in groups(values) {
-        if interactive(&group[0].start) {
-            if !main.is_empty() {
-                push(&mut result, &writer.main(&main)?)?;
-                main.clear();
-            }
-            push(&mut result, &writer.group(group)?)?;
-        } else {
-            push(&mut main, &writer.group(group)?)?;
-        }
-    }
-    if !main.is_empty() {
-        push(&mut result, &writer.main(&main)?)?;
+    for group in groups {
+        push(&mut result, &writer.group(model, group, main)?)?;
     }
     Ok(result)
+}
+
+fn sequences(writer: &mut Writer, model: &Model, values: &[EffectNode]) -> Result<String> {
+    let groups = groups(values);
+    let (main, branches) =
+        groups.split_at(groups.partition_point(|group| !interactive(&group[0].start)));
+    let mut result = String::new();
+    if !main.is_empty() {
+        let id = writer.id()?;
+        let body = steps(writer, model, main, Some(id))?;
+        push(&mut result, &writer.main(id, &body))?;
+    }
+    push(&mut result, &steps(writer, model, branches, None)?)?;
+    Ok(result)
+}
+
+fn main_id(slot: Node<'_, '_>, p: &str) -> Result<Option<u32>> {
+    slot.ancestors()
+        .find(|n| n.has_tag_name((p, "cTn")) && n.attribute("nodeType") == Some("mainSeq"))
+        .and_then(|n| n.attribute("id"))
+        .map(number)
+        .transpose()
+}
+
+/// Whether removing the cut nodes leaves no timing content on the slide.
+fn vacated(
+    timing: Node<'_, '_>,
+    root: Node<'_, '_>,
+    p: &str,
+    cuts: &[Node<'_, '_>],
+    builds: &BTreeSet<(u32, u32)>,
+) -> Result<bool> {
+    if !root
+        .children()
+        .filter(Node::is_element)
+        .all(|n| cuts.contains(&n))
+    {
+        return Ok(false);
+    }
+    for part in timing.children().filter(Node::is_element) {
+        if part.has_tag_name((p, "bldLst")) {
+            for item in part.children().filter(Node::is_element) {
+                let (Some(shape), Some(group)) = (item.attribute("spid"), item.attribute("grpId"))
+                else {
+                    return Ok(false);
+                };
+                if !item.has_tag_name((p, "bldP"))
+                    || !builds.contains(&(number(shape)?, number(group)?))
+                {
+                    return Ok(false);
+                }
+            }
+        } else if !part.has_tag_name((p, "tnLst")) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn known(n: Node<'_, '_>, p: &str, a: &str, ids: &BTreeSet<usize>) -> bool {
@@ -97,58 +148,66 @@ fn known(n: Node<'_, '_>, p: &str, a: &str, ids: &BTreeSet<usize>) -> bool {
                 | "nextCondLst"
                 | "sldTgt"
                 | "bldP"
+                | "endCondLst"
+                | "endSync"
+                | "rtn"
         ))
         || n.has_tag_name((a, "chart"))
         || n.has_tag_name((P14, "bmkTgt"));
     supported
         && n.attributes().all(|v| {
             v.namespace().is_none()
-                && matches!(
-                    v.name(),
-                    "id" | "dur"
-                        | "fill"
-                        | "evt"
-                        | "delay"
-                        | "nodeType"
-                        | "presetClass"
-                        | "presetID"
-                        | "presetSubtype"
-                        | "grpId"
-                        | "accel"
-                        | "decel"
-                        | "autoRev"
-                        | "repeatCount"
-                        | "spid"
-                        | "transition"
-                        | "filter"
-                        | "val"
-                        | "type"
-                        | "st"
-                        | "end"
-                        | "bldStep"
-                        | "seriesIdx"
-                        | "categoryIdx"
-                        | "lvl"
-                        | "bmkName"
-                        | "afterEffect"
-                        | "masterRel"
-                        | "origin"
-                        | "path"
-                        | "pathEditMode"
-                        | "x"
-                        | "y"
-                        | "additive"
-                        | "calcmode"
-                        | "valueType"
-                        | "tm"
-                        | "from"
-                        | "to"
-                        | "concurrent"
-                        | "nextAc"
-                        | "restart"
-                        | "build"
-                        | "bldLvl"
-                )
+                && (v.name() == "animBg" && matches!(n.attribute("build"), None | Some("whole"))
+                    || matches!(
+                        v.name(),
+                        "id" | "dur"
+                            | "repeatDur"
+                            | "evtFilter"
+                            | "display"
+                            | "override"
+                            | "fill"
+                            | "evt"
+                            | "delay"
+                            | "nodeType"
+                            | "presetClass"
+                            | "presetID"
+                            | "presetSubtype"
+                            | "grpId"
+                            | "accel"
+                            | "decel"
+                            | "autoRev"
+                            | "repeatCount"
+                            | "spid"
+                            | "transition"
+                            | "filter"
+                            | "val"
+                            | "type"
+                            | "st"
+                            | "end"
+                            | "bldStep"
+                            | "seriesIdx"
+                            | "categoryIdx"
+                            | "lvl"
+                            | "bmkName"
+                            | "afterEffect"
+                            | "masterRel"
+                            | "origin"
+                            | "path"
+                            | "pathEditMode"
+                            | "x"
+                            | "y"
+                            | "additive"
+                            | "calcmode"
+                            | "valueType"
+                            | "tm"
+                            | "from"
+                            | "to"
+                            | "concurrent"
+                            | "nextAc"
+                            | "restart"
+                            | "build"
+                            | "bldLvl"
+                    ))
         })
 }
 
@@ -197,6 +256,7 @@ fn fragment<'a, 'i>(node: Node<'a, 'i>, p: &str, root: Node<'a, 'i>) -> Result<N
 }
 
 fn rewrite<'a, 'i>(
+    model: &Model,
     timing: Node<'a, 'i>,
     class: Conformance,
     targets: BTreeMap<u32, ObjectId>,
@@ -227,8 +287,9 @@ fn rewrite<'a, 'i>(
         let groups = groups(desired);
         let same_slots = slots.len() == groups.len()
             && slots.iter().zip(&groups).all(|(slot, group)| {
-                let inter = slot.has_tag_name((p, "seq"));
-                inter == interactive(&group[0].start)
+                let branch = slot.has_tag_name((p, "seq"));
+                branch == interactive(&group[0].start)
+                    && (branch || slot.parent_element() != Some(root))
             });
         let mut cuts = Vec::new();
         if same_slots {
@@ -238,7 +299,8 @@ fn rewrite<'a, 'i>(
                 }
                 check(safe(slot, class, &valid))?;
                 cuts.push(slot);
-                edits.replace(slot.range(), writer.group(group)?);
+                let main = main_id(slot, p)?;
+                edits.replace(slot.range(), writer.group(model, group, main)?);
             }
         } else {
             let mut sections = BTreeMap::new();
@@ -259,30 +321,63 @@ fn rewrite<'a, 'i>(
                     cuts.push(slot);
                 }
             }
-            let added = sequences(&mut writer, desired)?;
-            let first = cuts
-                .first()
-                .copied()
-                .filter(|n| n.parent_element() == Some(root));
+            let mut old = (BTreeSet::new(), BTreeSet::new());
             for &cut in &cuts {
-                edits.replace(
-                    cut.range(),
-                    if Some(cut) == first {
-                        added.clone()
-                    } else {
-                        String::new()
-                    },
-                );
+                take_removed(cut, p, &mut old.0, &mut old.1)?;
             }
-            if first.is_none() && !added.is_empty() {
+            if desired.is_empty() && vacated(timing, root, p, &cuts, &old.1)? {
+                let whole = timing
+                    .ancestors()
+                    .find(|n| n.has_tag_name((MC, "AlternateContent")))
+                    .unwrap_or(timing);
+                edits.replace(whole.range(), String::new());
+                return Ok(());
+            }
+            for &cut in &cuts {
+                edits.replace(cut.range(), String::new());
+            }
+            let (main, branches) =
+                groups.split_at(groups.partition_point(|group| !interactive(&group[0].start)));
+            let mut tail = String::new();
+            if !main.is_empty() {
+                let kept = root
+                    .children()
+                    .filter(|n| n.has_tag_name((p, "seq")) && !cuts.contains(n))
+                    .filter_map(|n| child(n, p, "cTn").transpose())
+                    .find(|n| {
+                        n.as_ref()
+                            .map_or(true, |n| n.attribute("nodeType") == Some("mainSeq"))
+                    })
+                    .transpose()?;
+                if let Some(time) = kept {
+                    let list = required(time, p, "childTnLst")?;
+                    let body = steps(&mut writer, model, main, main_id(time, p)?)?;
+                    if let Some(cut) = cuts.iter().find(|n| n.parent_element() == Some(list)) {
+                        edits.replace(cut.range().start..cut.range().start, body);
+                    } else {
+                        edits.append(list, body)?;
+                    }
+                } else {
+                    let id = writer.id()?;
+                    let body = steps(&mut writer, model, main, Some(id))?;
+                    let body = writer.main(id, &body);
+                    if let Some(first) = root.children().find(Node::is_element) {
+                        edits.replace(first.range().start..first.range().start, body);
+                    } else {
+                        tail = body;
+                    }
+                }
+            }
+            push(&mut tail, &steps(&mut writer, model, branches, None)?)?;
+            if !tail.is_empty() {
                 if let Some(media) = root
                     .children()
                     .find(|n| n.has_tag_name((p, "video")) || n.has_tag_name((p, "audio")))
                 {
                     let start = media.range().start;
-                    edits.replace(start..start, added);
+                    edits.replace(start..start, tail);
                 } else {
-                    edits.append(root, added)?;
+                    edits.append(root, tail)?;
                 }
             }
         }
@@ -302,7 +397,7 @@ fn rewrite<'a, 'i>(
         }
     } else {
         check(scan.effects.is_empty())?;
-        let content = sequences(&mut writer, desired)?;
+        let content = sequences(&mut writer, model, desired)?;
         let value = root(class, writer.id()?, &content);
         if let Some(list) = child(timing, p, "tnLst")? {
             check(!list.children().any(|n| n.is_element()))?;
@@ -339,6 +434,7 @@ fn rewrite<'a, 'i>(
 }
 
 fn create(
+    model: &Model,
     class: Conformance,
     targets: BTreeMap<u32, ObjectId>,
     page: Node<'_, '_>,
@@ -351,7 +447,7 @@ fn create(
     let p = class.presentation();
     let mut writer = Writer::new(page, class, targets)?;
     let id = writer.id()?;
-    let body = root(class, id, &sequences(&mut writer, desired)?);
+    let body = root(class, id, &sequences(&mut writer, model, desired)?);
     let builds = if writer.builds.is_empty() {
         String::new()
     } else {
@@ -430,10 +526,11 @@ fn update(out: &mut Parts, before: &Model, after: &Model, strip: bool) -> Result
             continue;
         }
         let desired = if strip {
-            &[]
+            Vec::new()
         } else {
-            model.slide_animations(page)?
+            ordered(model, model.slide_animations(page)?)?
         };
+        let desired = desired.as_slice();
         let book = Opc::open(out)?;
         let doc = parse(book.xml(&path)?)?;
         let slide = doc.root_element();
@@ -456,9 +553,9 @@ fn update(out: &mut Parts, before: &Model, after: &Model, strip: bool) -> Result
                         && fallback(time, p)? == doc.input_text()[backup.range()],
                 )?;
             }
-            rewrite(time, class, targets, scan, desired, &mut edits)?;
+            rewrite(model, time, class, targets, scan, desired, &mut edits)?;
         } else {
-            create(class, targets, slide, desired, &mut edits)?;
+            create(model, class, targets, slide, desired, &mut edits)?;
         }
         let result = sync(edits.apply(doc.input_text())?, p)?;
         let saved = parse(&result)?;

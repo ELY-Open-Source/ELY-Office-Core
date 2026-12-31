@@ -730,10 +730,10 @@ pub(super) fn verify(old: &Model, new: &Model, odp: bool) -> Result<()> {
     require(frames.objects.len() == old.order().len())?;
     verify_review(old, new, &frames.pages)?;
     for (&source, &saved) in &frames.pages {
-        let left = old.slide_animations(source)?;
-        let right = new.slide_animations(saved)?;
+        let left = crate::slides::animation::tree::ordered(old, old.slide_animations(source)?)?;
+        let right = crate::slides::animation::tree::ordered(new, new.slide_animations(saved)?)?;
         require(left.len() == right.len())?;
-        for (a, b) in left.iter().zip(right) {
+        for (a, b) in left.iter().zip(&right) {
             require(crate::odf::slides::animation::equivalent(
                 &a.rebound(&frames.objects)?,
                 b,

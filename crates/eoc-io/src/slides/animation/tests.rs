@@ -2,6 +2,8 @@ use super::*;
 use crate::{FileFormat, Input, Package};
 use eoc_model::{Drawing, Shape};
 
+mod steps;
+
 const PATH: &str = "ppt/slides/slide1.xml";
 const CLASSES: [Conformance; 2] = [Conformance::Strict, Conformance::Transitional];
 

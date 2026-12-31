@@ -1,6 +1,7 @@
 use super::super::transition::{clock, duration, page_filter};
 use super::*;
-use common::{check, flag, number, reversed};
+use common::{check, end_at, flag, number, reversed};
+use tree::{Begin, Level, Position, Role, Schedule};
 
 type Targets<'a> = BTreeMap<&'a str, (ObjectId, Build)>;
 
@@ -93,69 +94,136 @@ fn millis(input: &str) -> Result<u32> {
         .ok_or(Error::Unrepresentable)
 }
 
-fn timing(n: Node<'_, '_>, targets: &Targets<'_>, previous: Option<&str>) -> Result<(Start, u32)> {
-    let mut start = match n.attribute((PRESENTATION, "node-type")) {
-        Some("with-previous") => Start::WithPrevious,
-        Some("after-previous") => Start::AfterPrevious,
-        Some("on-click") | None | Some("default") => Start::Click,
-        _ => return Err(Error::Unrepresentable),
+fn begins<'a>(
+    n: Node<'a, '_>,
+    targets: &Targets<'_>,
+    sequence: Option<&str>,
+) -> Result<Vec<Begin<'a>>> {
+    let Some(raw) = n.attribute((SMIL, "begin")) else {
+        return Ok(Vec::new());
     };
-    let mut delay = 0u32;
-    let mut interactive = false;
-    for container in n
+    raw.split(';')
+        .map(|value| begin(value.trim(), targets, sequence))
+        .collect()
+}
+
+fn begin<'a>(raw: &'a str, targets: &Targets<'_>, sequence: Option<&str>) -> Result<Begin<'a>> {
+    if raw == "next" || raw == "indefinite" {
+        return Ok(Begin::Waiting);
+    }
+    // SMIL 2.0 §10.3.1 media-marker-value is a complete event, not a syncbase with an offset.
+    if let Some((id, mark)) = raw.split_once(".marker(") {
+        let name = mark.strip_suffix(')').ok_or(Error::Unrepresentable)?.trim();
+        let &(media, build) = targets.get(id).ok_or(Error::Unrepresentable)?;
+        check(build == Build::Whole && !name.is_empty() && !name.contains([';', '(', ')']))?;
+        let name = name.to_owned();
+        return Ok(Begin::Input(Start::Bookmark { media, name }, 0));
+    }
+    let (event, offset) = if let Some((event, offset)) = raw.split_once('+') {
+        (event.trim_end(), millis(offset.trim_start())?)
+    } else if let Ok(offset) = millis(raw) {
+        ("", offset)
+    } else {
+        (raw, 0)
+    };
+    let offset = u64::from(offset);
+    if let Some(id) = event.strip_suffix(".click") {
+        let &(target, build) = targets.get(id).ok_or(Error::Unrepresentable)?;
+        check(build == Build::Whole)?;
+        Ok(Begin::Input(Start::Object(target), offset))
+    } else if let Some(id) = event.strip_suffix(".begin") {
+        Ok(if sequence == Some(id) {
+            Begin::Entry(offset)
+        } else {
+            Begin::WithNode(id, offset)
+        })
+    } else if let Some(id) = event.strip_suffix(".end") {
+        Ok(Begin::AfterNode(id, offset))
+    } else {
+        check(event.is_empty())?;
+        Ok(Begin::Offset(offset))
+    }
+}
+
+/// A container whose own timing would change the effects inside it cannot be flattened.
+fn container(n: Node<'_, '_>) -> Result<()> {
+    check(
+        !candidate(n)
+            && matches!(n.tag_name().name(), "par" | "seq")
+            && ["repeatDur", "end", "accelerate", "decelerate"]
+                .iter()
+                .all(|key| !n.has_attribute((SMIL, *key)))
+            && matches!(n.attribute((SMIL, "repeatCount")), None | Some("1"))
+            && matches!(n.attribute((SMIL, "dur")), None | Some("indefinite"))
+            && n.attribute((SMIL, "fill")) != Some("remove")
+            && !flag(n.attribute((SMIL, "autoReverse")))?,
+    )
+}
+
+fn sequence(n: Node<'_, '_>) -> bool {
+    matches!(
+        n.attribute((PRESENTATION, "node-type")),
+        Some("main-sequence" | "interactive-sequence")
+    )
+}
+
+fn outward<'a, 'i>(n: Node<'a, 'i>) -> (Vec<Node<'a, 'i>>, Option<Node<'a, 'i>>) {
+    let mut levels = Vec::new();
+    for item in n
         .ancestors()
         .take_while(|n| n.tag_name().namespace() == Some(ANIM))
     {
-        let kind = container.attribute((PRESENTATION, "node-type"));
-        if matches!(kind, Some("timing-root" | "main-sequence")) {
+        if sequence(item) {
+            return (levels, Some(item));
+        }
+        if item.attribute((PRESENTATION, "node-type")) == Some("timing-root") {
             break;
         }
-        interactive |= kind == Some("interactive-sequence");
-        let Some(raw) = container.attribute((SMIL, "begin")).map(str::trim) else {
-            continue;
-        };
-        if raw == "next" || raw == "indefinite" {
-            continue;
-        }
-        // SMIL 2.0 §10.3.1 media-marker-value is a complete event, not a syncbase with an offset.
-        if let Some((id, mark)) = raw.split_once(".marker(") {
-            let name = mark.strip_suffix(')').ok_or(Error::Unrepresentable)?.trim();
-            let &(media, build) = targets.get(id).ok_or(Error::Unrepresentable)?;
-            check(build == Build::Whole && !name.is_empty() && !name.contains([';', '(', ')']))?;
-            if n == container || matches!(start, Start::Click) {
-                start = Start::Bookmark {
-                    media,
-                    name: name.to_owned(),
-                };
-            }
-            continue;
-        }
-        let (event, offset) = if let Some((event, offset)) = raw.split_once('+') {
-            (event.trim_end(), millis(offset.trim_start())?)
-        } else if let Ok(offset) = millis(raw) {
-            ("", offset)
-        } else {
-            (raw, 0)
-        };
-        if let Some(id) = event.strip_suffix(".click") {
-            let &(obj, build) = targets.get(id).ok_or(Error::Unrepresentable)?;
-            check(build == Build::Whole)?;
-            if n == container || matches!(start, Start::Click) {
-                start = Start::Object(obj);
-            }
-        } else if let Some(id) = event.strip_suffix(".begin") {
-            check(previous == Some(id))?;
-            start = Start::WithPrevious;
-        } else if let Some(id) = event.strip_suffix(".end") {
-            check(previous == Some(id))?;
-            start = Start::AfterPrevious;
-        } else {
-            check(event.is_empty() || event == "next")?;
-        }
-        delay = delay.checked_add(offset).ok_or(Error::Limit)?;
+        levels.push(item);
     }
-    check(!interactive || !matches!(start, Start::Click))?;
-    Ok((start, delay))
+    (levels, None)
+}
+
+fn position<'a>(n: Node<'a, '_>, targets: &Targets<'_>) -> Result<Position<'a>> {
+    let role = match n.attribute((PRESENTATION, "node-type")) {
+        Some("on-click" | "default") | None => Role::Click,
+        Some("with-previous") => Role::With,
+        Some("after-previous") => Role::After,
+        _ => return Err(Error::Unrepresentable),
+    };
+    let (items, owner) = outward(n);
+    let interactive = owner
+        .is_some_and(|s| s.attribute((PRESENTATION, "node-type")) == Some("interactive-sequence"));
+    let main = owner.and_then(identifier);
+    let mut levels = Vec::new();
+    for item in items {
+        if item != n {
+            container(item)?;
+        }
+        let serial = item
+            .parent_element()
+            .is_some_and(|p| p.has_tag_name((ANIM, "seq")) && !sequence(p));
+        levels.push(Level {
+            at: item.range().start,
+            begin: begins(item, targets, main)?,
+            after: item
+                .prev_siblings()
+                .skip(1)
+                .find(Node::is_element)
+                .filter(|_| serial)
+                .map(|n| n.range()),
+        });
+    }
+    let sequence = match owner.filter(|_| interactive) {
+        Some(item) => begins(item, targets, main)?,
+        None => Vec::new(),
+    };
+    Ok(Position {
+        role,
+        interactive,
+        sequence,
+        levels,
+    })
 }
 
 fn identifier<'a>(node: Node<'a, '_>) -> Option<&'a str> {
@@ -163,23 +231,28 @@ fn identifier<'a>(node: Node<'a, '_>) -> Option<&'a str> {
         .or_else(|| node.attribute((ANIM, "id")))
 }
 
-fn post<'a, 'i>(n: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
+fn post<'a, 'i>(n: Node<'a, 'i>) -> Option<(Node<'a, 'i>, End)> {
     let id = identifier(n)?;
-    n.next_siblings()
+    let node = n
+        .next_siblings()
         .skip(1)
         .find(Node::is_element)
         .filter(|node| {
             node.has_tag_name((ANIM, "set"))
                 && node.attribute((SMIL, "attributeName")) == Some("visibility")
                 && node.attribute((SMIL, "to")) == Some("hidden")
-                && node
-                    .attribute((SMIL, "begin"))
-                    .and_then(|s| s.strip_suffix(".end"))
-                    == Some(id)
-        })
+        })?;
+    let begin = node.attribute((SMIL, "begin"))?.trim();
+    if begin.strip_suffix(".end") == Some(id) {
+        Some((node, End::Hide))
+    } else if begin == "next" && node.attribute((PRESENTATION, "master-element")) == Some(id) {
+        Some((node, End::HideOnClick))
+    } else {
+        None
+    }
 }
 
-fn decode(n: Node<'_, '_>, targets: &Targets<'_>, previous: Option<&str>) -> Result<EffectNode> {
+fn decode(n: Node<'_, '_>, targets: &Targets<'_>, begin: u64) -> Result<EffectNode> {
     let effect = identify(n)?;
     let direction = direction(n, &effect)?;
     let mut bound = None;
@@ -195,8 +268,21 @@ fn decode(n: Node<'_, '_>, targets: &Targets<'_>, previous: Option<&str>) -> Res
             ))?;
             actions += 1;
             if let Some(time) = item.attribute((SMIL, "dur")) {
-                let value = millis(time)?;
+                let offset = match begins(item, targets, None)?.as_slice() {
+                    [Begin::Offset(ms)] if item != n => *ms,
+                    [] => 0,
+                    _ if item == n => 0,
+                    _ => return Err(Error::Unrepresentable),
+                };
+                let value =
+                    u32::try_from(offset + u64::from(millis(time)?)).map_err(|_| Error::Limit)?;
                 ms = Some(ms.unwrap_or(0).max(value));
+            }
+            if effect == Effect::GrowShrink
+                && item.has_tag_name((ANIM, "animateTransform"))
+                && let Some(to) = item.attribute((SMIL, "to"))
+            {
+                check(to.split(',').map(str::trim).eq(["1.5", "1.5"]))?;
             }
             if let Some(kind) = item.attribute((SMIL, "type")) {
                 check(matches!(kind, "fade" | "barWipe"))?;
@@ -211,14 +297,18 @@ fn decode(n: Node<'_, '_>, targets: &Targets<'_>, previous: Option<&str>) -> Res
                 background = true;
             }
         }
-        check(!item.has_attribute((SMIL, "repeatDur")) && !item.has_attribute((SMIL, "end")))?;
+        check(
+            item == n
+                || ["repeatDur", "repeatCount", "autoReverse", "end"]
+                    .iter()
+                    .all(|key| !item.has_attribute((SMIL, *key))),
+        )?;
     }
     check(actions > 0)?;
     let key = bound.ok_or(Error::Unrepresentable)?;
     let &(target, mut build) = targets.get(key).ok_or(Error::Unrepresentable)?;
     let mut result = EffectNode::new(target, effect);
     result.direction = direction;
-    (result.start, result.delay_ms) = timing(n, targets, previous)?;
     result.duration_ms = n
         .attribute((SMIL, "dur"))
         .map(millis)
@@ -226,7 +316,12 @@ fn decode(n: Node<'_, '_>, targets: &Targets<'_>, previous: Option<&str>) -> Res
         .or(ms)
         .ok_or(Error::Unrepresentable)?;
     result.auto_reverse = flag(n.attribute((SMIL, "autoReverse")))?;
+    result.repeat_for_ms = match n.attribute((SMIL, "repeatDur")) {
+        None | Some("indefinite") => None,
+        Some(value) => Some(millis(value)?),
+    };
     result.repeat = match n.attribute((SMIL, "repeatCount")) {
+        None if n.has_attribute((SMIL, "repeatDur")) => None,
         None => Some(1.),
         Some("indefinite") => None,
         Some(v) => Some(number(v)?),
@@ -242,9 +337,14 @@ fn decode(n: Node<'_, '_>, targets: &Targets<'_>, previous: Option<&str>) -> Res
         Some("freeze" | "hold" | "auto" | "default") | None => End::Hold,
         _ => return Err(Error::Unrepresentable),
     };
-    if let Some(hide) = post(n) {
+    match n.attribute((SMIL, "end")).map(str::trim) {
+        None => {}
+        Some("next") => result.stop_on_click = true,
+        Some(value) => end_at(&mut result, begin, millis(value)?.into())?,
+    }
+    if let Some((hide, exit)) = post(n) {
         check(hide.attribute((SMIL, "targetElement")) == Some(key))?;
-        result.exit = End::Hide;
+        result.exit = exit;
     }
     if n.has_tag_name((ANIM, "iterate")) {
         check(!background && build == Build::Whole)?;
@@ -291,8 +391,7 @@ pub(super) fn scan<'a, 'i>(
     let targets = targets(frames)?;
     let mut effects = Vec::new();
     let mut unsupported = Vec::new();
-    let mut previous = None;
-    let mut unresolved = false;
+    let mut schedule = Schedule::default();
     let mut posts = BTreeSet::new();
     for root in page.children().filter(Node::is_element) {
         if root.has_tag_name((PRESENTATION, "animations")) {
@@ -304,27 +403,27 @@ pub(super) fn scan<'a, 'i>(
         }
         for n in root.descendants().filter(Node::is_element) {
             if candidate(n) {
-                match decode(n, &targets, previous).and_then(|value| {
-                    check(
-                        !unresolved
-                            || !matches!(value.start, Start::AfterPrevious | Start::WithPrevious),
-                    )?;
-                    common::validated(model, slide, value)
-                }) {
+                let result = position(n, &targets).and_then(|position| {
+                    let mut value = decode(n, &targets, position.offset()?)?;
+                    let slot = schedule.lower(&position, &mut value)?;
+                    let value = common::validated(model, slide, value)?;
+                    let at = n.range().start;
+                    schedule.place(slot, identifier(n), at, model, &value)?;
+                    Ok(value)
+                });
+                match result {
                     Ok(value) => {
-                        unresolved = false;
-                        if let Some(extra) = post(n) {
+                        if let Some((extra, _)) = post(n) {
                             posts.insert(extra.range().start);
                         }
                         effects.push((n, value));
                     }
                     Err(Error::Limit) => return Err(Error::Limit),
                     Err(_) => {
-                        unresolved = true;
+                        schedule.fail(outward(n).0.last().map(|step| step.range().start));
                         unsupported.push(n);
                     }
                 }
-                previous = identifier(n);
             } else if n.tag_name().namespace() == Some(ANIM)
                 && matches!(
                     n.tag_name().name(),
