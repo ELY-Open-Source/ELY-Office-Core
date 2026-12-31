@@ -16,7 +16,7 @@ pub enum Layer<'a> {
     Animated {
         tile: &'a CpuTile,
         target: (ObjectId, Part),
-        /// The original slide coordinates used by Pose::unproject for this object.
+        /// The object's resting `visible_bounds`, or its `bounds` when it has no ink.
         bounds: SlideRect,
     },
     /// A decoded picture at the stacking position of its media object.

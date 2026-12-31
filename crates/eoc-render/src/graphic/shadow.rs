@@ -1,4 +1,4 @@
-use super::{Point, Rect, RenderError, Result, multiply, pixel};
+use super::{Point, Rect, RenderError, Result, mirror, multiply, pixel};
 use eoc_model::Shadow;
 use tiny_skia::Pixmap;
 
@@ -84,6 +84,11 @@ impl Mask {
             opacity,
             color: effect.rgba,
         })
+    }
+
+    // The offset turns and flips with the shape, as in the model's shadow bounds.
+    pub(super) fn flip(&mut self, center: Point, flips: [bool; 2]) {
+        self.bounds = mirror(self.bounds, center, flips);
     }
 
     pub(super) fn at(&self, at: Point, flips: [bool; 2], opacity: u8) -> [u8; 4] {

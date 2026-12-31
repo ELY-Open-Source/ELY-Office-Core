@@ -52,7 +52,7 @@ impl<'a> VideoFrame<'a> {
             width,
             height,
             crop,
-            bounds: geometry.bounds,
+            bounds: geometry.visible_bounds.unwrap_or(geometry.bounds),
             corners: geometry.corners_emu,
             opacity: model
                 .drawing_style(object)?

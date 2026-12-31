@@ -11,3 +11,6 @@ eoc-model = { path = "../eoc-model" }
 eoc-render = { path = "../eoc-render" }
 eoc-text = { path = "../eoc-text" }
 unicode-segmentation.workspace = true
+
+[dev-dependencies]
+eoc-text = { path = "../eoc-text" }

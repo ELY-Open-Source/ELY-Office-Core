@@ -315,7 +315,8 @@ impl super::GlyphCanvas {
     ) -> Result<()> {
         let bounds = crate::Rect::from_emu(0, 0, layout.width, layout.height)?;
         let scale = Scale::new(self.0.width(), self.0.height(), bounds);
-        paint(&mut self.0, scale, fonts, content, layout, base)
+        let rows = SlideTextLine::positioned(layout, content)?;
+        paint(&mut self.0, scale, fonts, content, &rows, base)
     }
 }
 
@@ -324,22 +325,19 @@ pub(in crate::graphic) fn paint(
     scale: Scale,
     fonts: &Fonts,
     content: &ResolvedBox,
-    layout: BoxLayout<SlideTextLine>,
+    rows: &[PositionedSlideLine],
     base: [u8; 4],
 ) -> Result<()> {
-    let center = (
-        f64::from(canvas.width()) * 0.5,
-        f64::from(canvas.height()) * 0.5,
-    );
-    for row in SlideTextLine::positioned(layout, content)? {
+    let center = scale.center();
+    for row in rows {
         let rotation = Rotation::new(row.rotation);
         let p = content
             .paragraphs
             .get(row.paragraph)
             .ok_or(RenderError::InvalidGeometry)?;
         let line = &row.line;
-        let left = row.x as f64 * scale.x;
-        let top = row.y as f64 * scale.y;
+        let left = scale.origin[0] + row.x as f64 * scale.x;
+        let top = scale.origin[1] + row.y as f64 * scale.y;
         let (x, y) = rotation.apply(left, top + line.ascent as f64 * scale.y, center.0, center.1);
         let mut brush = LinePaint {
             origin: DevicePoint { x, y },

@@ -468,7 +468,13 @@ fn crop_flip_opacity_outline_and_shadow_are_interpolated() {
     // The mirrored object passes through zero width.
     assert_eq!(at(&half, 80, 20), CLEAR);
     let quarter = sample(&morph, &mut fonts, 0.25);
-    assert_eq!(at(&quarter, 69, 20), CLEAR);
+    // The outline fades in at its full width of four pixels, centered on the edge at 70.
+    assert_eq!(at(&quarter, 67, 20), CLEAR);
+    for x in [68, 69] {
+        let [r, g, b, alpha] = at(&quarter, x, 20);
+        assert_eq!([r, g, b], [0, 0, alpha]);
+        assert!((47..=49).contains(&alpha));
+    }
     let [r, _, _, alpha] = at(&quarter, 80, 20);
     assert_eq!(r, alpha);
     assert!((190..=193).contains(&alpha));

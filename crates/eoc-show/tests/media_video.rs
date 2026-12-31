@@ -2,14 +2,14 @@ use std::num::NonZeroU64;
 
 use eoc_model::{
     AnimationEffect, Crop, Document, Drawing, MediaKind, MediaSource, Model, ModelError, Object,
-    ObjectId, Picture, PictureData, Shape, SlideAnimation, SlideMedia, SlideSize, Snapshot,
+    ObjectId, Picture, PictureData, Shadow, Shape, SlideAnimation, SlideMedia, SlideSize, Snapshot,
 };
 use eoc_render::{
     CpuTile, DeviceRect, DisplayList, Draw, EMU_PER_LOGICAL_PX as PX, Layout, Viewport,
 };
 use eoc_show::media::video::VideoFrame;
 use eoc_show::preview::{Error, Layer, compose};
-use eoc_show::timeline::{Timeline, Trigger};
+use eoc_show::timeline::{Part, Timeline, Trigger};
 
 const RED: [u8; 4] = [255, 0, 0, 255];
 const GREEN: [u8; 4] = [0, 255, 0, 255];
@@ -181,4 +181,34 @@ fn a_rotated_or_flipped_object_turns_its_video() {
     let top = tile(&turned, marker);
     let output = compose(&time, &[Layer::Video(&frame), Layer::Static(&top)]).unwrap();
     assert_eq!(row(&output, 0)[..4], [GREEN, GREEN, RED, BLUE]);
+}
+
+#[test]
+fn a_scaled_video_shrinks_toward_the_center_of_its_object_and_shadow() {
+    let (snapshot, video, marker) = page(Crop::default(), true);
+    let shaded = snapshot
+        .preview_edit(|tx| {
+            let mut style = tx
+                .model()
+                .drawing_style(video)?
+                .cloned()
+                .unwrap_or_default();
+            style.shadow = Some(Shadow {
+                offset_emu: [4 * PX, 0],
+                blur_emu: 0,
+                rgba: BLUE,
+            });
+            tx.set_drawing_style(video, style)
+        })
+        .unwrap();
+    let pixels = [RED; 8].concat();
+    let video_frame = VideoFrame::new(&shaded, video, 4, 2, &pixels).unwrap();
+    let mut time = Timeline::new(&shaded, shaded.model().slides()[0]).unwrap();
+    assert!(time.trigger(Trigger::Advance, 0).unwrap());
+    let mut frame = time.sample(5000).unwrap();
+    frame.layers.get_mut(&(video, Part::Object)).unwrap().scale = 0.5;
+    let top = tile(&shaded, marker);
+    let output = compose(&frame, &[Layer::Video(&video_frame), Layer::Static(&top)]).unwrap();
+    assert_eq!(row(&output, 1)[..4], [CLEAR, CLEAR, RED, BLUE]);
+    assert_eq!(row(&output, 0)[..4], [CLEAR, CLEAR, CLEAR, BLUE]);
 }

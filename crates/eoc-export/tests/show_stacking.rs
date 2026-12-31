@@ -1,0 +1,399 @@
+use std::fmt::Write;
+
+use eoc_export::show::{Options, Output};
+use eoc_model::{
+    BorderStyle, Cell, CellAddress, CellBorder, CellLayout, CellRange, CellValue, Chart, ChartKind,
+    Document, Drawing, DrawingStyle, EMU_PER_LOGICAL_PX as PX, Fill, Model, Object, ObjectId,
+    Series, Shape, SlideId, SlideObjectSettings, SlideRect, SlideSize, Snapshot, Stroke, Table,
+    TableLayout, VerticalAlign,
+};
+use eoc_render::{ImagePage, SlideHitMap, chart, chart::LabelKind};
+use eoc_text::{Fonts, TextStyle};
+
+const RED: [u8; 4] = [203, 18, 47, 255];
+const BLUE: [u8; 4] = [14, 83, 216, 255];
+const GREEN: [u8; 4] = [17, 176, 83, 255];
+const WHITE: [u8; 4] = [255; 4];
+
+fn fonts() -> Fonts {
+    let mut fonts = Fonts::default();
+    fonts
+        .add_embedded(
+            include_bytes!("../../../tests/fixtures/fonts/Latn/font.ttf")
+                .as_slice()
+                .into(),
+        )
+        .unwrap();
+    fonts
+}
+
+fn rect(x: i64, y: i64, w: i64, h: i64) -> SlideRect {
+    SlideRect {
+        left_emu: x * PX,
+        top_emu: y * PX,
+        width_emu: (w * PX) as u64,
+        height_emu: (h * PX) as u64,
+    }
+}
+
+fn deck() -> (Model, SlideId) {
+    let mut model = Model::default();
+    let slide = model.begin_slide().unwrap();
+    model
+        .set_slide_size(SlideSize {
+            width_emu: (600 * PX) as u64,
+            height_emu: (320 * PX) as u64,
+        })
+        .unwrap();
+    (model, slide)
+}
+
+fn add(
+    model: &mut Model,
+    slide: SlideId,
+    at: SlideRect,
+    shape: Shape,
+    style: DrawingStyle,
+) -> ObjectId {
+    let id = model
+        .insert_on_slide(
+            slide,
+            Drawing {
+                left_emu: at.left_emu,
+                top_emu: at.top_emu,
+                width_emu: at.width_emu,
+                height_emu: at.height_emu,
+                shape,
+            },
+        )
+        .unwrap();
+    model.set_drawing_style(id, style).unwrap();
+    id
+}
+
+fn solid(rgba: [u8; 4]) -> DrawingStyle {
+    DrawingStyle {
+        fill: Some(Fill::Solid(rgba)),
+        ..Default::default()
+    }
+}
+
+fn snapshot(model: Model) -> Snapshot {
+    Document::new(model).unwrap().snapshot().unwrap()
+}
+
+fn image(snapshot: &Snapshot, slide: SlideId) -> ImagePage {
+    let mut fonts = fonts();
+    Output::new(snapshot, &[slide], &mut fonts, &Options::default())
+        .unwrap()
+        .image(0, 96, [0; 4], &mut || false)
+        .unwrap()
+}
+
+fn pdf(snapshot: &Snapshot, slide: SlideId) -> String {
+    let mut fonts = fonts();
+    let output = Output::new(snapshot, &[slide], &mut fonts, &Options::default()).unwrap();
+    String::from_utf8_lossy(&output.pdf(&mut || false).unwrap()).into_owned()
+}
+
+fn pixel(image: &ImagePage, x: u32, y: u32) -> [u8; 4] {
+    image.rgba.as_chunks::<4>().0[(y * image.width + x) as usize]
+}
+
+fn unicode(text: &str) -> String {
+    let mut out = String::from("FEFF");
+    for unit in text.encode_utf16() {
+        write!(out, "{unit:04X}").unwrap();
+    }
+    out
+}
+
+#[test]
+fn a_merged_cell_has_only_outer_borders_and_keeps_text_inside_its_insets() {
+    for vertical in [VerticalAlign::Top, VerticalAlign::Bottom] {
+        let (mut model, slide) = deck();
+        let mut table = Table::new(2, 3).unwrap();
+        table
+            .set(
+                0,
+                0,
+                Cell {
+                    text: "EOC".into(),
+                    row_span: 2,
+                    column_span: 2,
+                    style: None,
+                },
+            )
+            .unwrap();
+        let mut layout = TableLayout::default();
+        layout.cells.insert(
+            (0, 0),
+            CellLayout {
+                fill: Some([RED[0], RED[1], RED[2]]),
+                // Top 10, right 20, bottom 15 and left 30 logical pixels.
+                margins: [Some(150), Some(300), Some(225), Some(450)],
+                vertical,
+                borders: [Some(CellBorder {
+                    width_eighth_pt: 24,
+                    style: BorderStyle::Single,
+                    color: [GREEN[0], GREEN[1], GREEN[2]],
+                }); 4],
+                ..Default::default()
+            },
+        );
+        table.set_document_layout(layout).unwrap();
+        model
+            .insert_slide_structure(slide, rect(10, 10, 210, 100), Object::Table(table))
+            .unwrap();
+        let page = image(&snapshot(model), slide);
+        // The outer half of a border at the table edge is outside the frame.
+        for (x, y) in [(11, 60), (80, 11), (149, 60), (151, 60), (80, 109)] {
+            assert_eq!(pixel(&page, x, y), GREEN, "{x} {y}");
+        }
+        assert_eq!(pixel(&page, 153, 60), [0; 4]);
+        let mut ink = Vec::new();
+        for y in 12..108 {
+            for x in 12..148 {
+                let color = pixel(&page, x, y);
+                assert_ne!(color, GREEN, "{x} {y}");
+                if color != RED {
+                    ink.push((x, y));
+                }
+            }
+        }
+        assert!(ink.len() > 20);
+        assert!(
+            ink.iter()
+                .all(|(x, y)| (39..=130).contains(x) && (19..=95).contains(y))
+        );
+        let top = ink.iter().map(|p| p.1).min().unwrap();
+        assert_eq!(top < 50, vertical == VerticalAlign::Top);
+    }
+}
+
+#[test]
+fn chart_labels_legend_and_axes_stack_with_shapes_and_share_the_slide_hit() {
+    let (mut model, slide) = deck();
+    let below = add(
+        &mut model,
+        slide,
+        rect(80, 20, 100, 100),
+        Shape::Rectangle,
+        solid(RED),
+    );
+    let mut data = Table::new(4, 2).unwrap();
+    data.set_value(0, 1, CellValue::Text("ABC".into())).unwrap();
+    for (row, n) in [(1, 2.), (2, 6.), (3, 4.)] {
+        data.set_value(row, 0, CellValue::Text(row.to_string()))
+            .unwrap();
+        data.set_value(row, 1, CellValue::Number(n)).unwrap();
+    }
+    let source = model.insert(Object::Table(data)).unwrap();
+    let range = |first_column| CellRange {
+        table: source,
+        first_row: 1,
+        first_column,
+        row_count: 3,
+        column_count: 1,
+    };
+    let mut series = Series::new(String::new(), ChartKind::Column, range(1));
+    series.name_cell = Some(CellAddress {
+        table: source,
+        row: 0,
+        column: 1,
+    });
+    series.categories = Some(range(0));
+    series.labels.value = true;
+    let mut spec = Chart::new("123".into(), vec![series]);
+    spec.primary.x.title = "EOC".into();
+    spec.primary.y.title = "CBA".into();
+    let id = model
+        .insert_slide_structure(slide, rect(100, 40, 420, 260), Object::Chart(spec))
+        .unwrap();
+    let document = Document::new(model).unwrap();
+    let plain = document.snapshot().unwrap();
+    let layout = chart::layout(&plain, id, &mut fonts(), &TextStyle::default(), 420, 260).unwrap();
+    let before = image(&plain, slide);
+    assert_eq!(pixel(&before, 90, 30), RED);
+    assert_eq!(pixel(&before, 102, 42), WHITE);
+
+    let area = |label: &chart::ChartLabel| {
+        let b = label.bounds;
+        (
+            100 + b.left.floor() as u32..100 + b.right.ceil() as u32,
+            40 + b.top.floor() as u32..40 + b.bottom.ceil() as u32,
+        )
+    };
+    let mut kinds = [0; 6];
+    for label in layout.labels() {
+        let slot = match label.kind {
+            LabelKind::Title => 0,
+            LabelKind::AxisTitle { x, .. } => 1 + usize::from(x),
+            LabelKind::Tick { .. } => 3,
+            LabelKind::Legend(_) => 4,
+            LabelKind::Data(_) => 5,
+        };
+        kinds[slot] += 1;
+        let (columns, rows) = area(label);
+        assert!(columns.end <= 520 && rows.end <= 300, "{:?}", label.kind);
+        assert!(
+            rows.clone()
+                .any(|y| columns.clone().any(|x| pixel(&before, x, y) != WHITE)),
+            "{:?}",
+            label.kind
+        );
+    }
+    assert!(kinds.iter().all(|n| *n > 0), "{kinds:?}");
+
+    let legend = layout
+        .labels()
+        .iter()
+        .find(|l| matches!(l.kind, LabelKind::Legend(_)))
+        .unwrap();
+    let (columns, rows) = area(legend);
+    let cover = rect(
+        columns.start.into(),
+        rows.start.into(),
+        columns.len() as i64,
+        rows.len() as i64,
+    );
+    let covered = document
+        .edit(plain.version(), |tx| {
+            let cover = tx.insert_on_slide(
+                slide,
+                Drawing {
+                    left_emu: cover.left_emu,
+                    top_emu: cover.top_emu,
+                    width_emu: cover.width_emu,
+                    height_emu: cover.height_emu,
+                    shape: Shape::Rectangle,
+                },
+            )?;
+            tx.set_drawing_style(cover, solid(BLUE))
+        })
+        .unwrap();
+    let after = image(&covered, slide);
+    for y in 0..after.height {
+        for x in 0..after.width {
+            let expected = if columns.contains(&x) && rows.contains(&y) {
+                BLUE
+            } else {
+                pixel(&before, x, y)
+            };
+            assert_eq!(pixel(&after, x, y), expected, "{x} {y}");
+        }
+    }
+
+    let at = [
+        (f64::from(columns.start) + columns.len() as f64 / 2.) * PX as f64,
+        (f64::from(rows.start) + rows.len() as f64 / 2.) * PX as f64,
+    ];
+    let find = |state: &Snapshot, at| {
+        SlideHitMap::new(state, slide, &mut fonts())
+            .unwrap()
+            .hit(at, 0.)
+            .unwrap()
+            .unwrap()
+    };
+    let hit = find(&plain, at);
+    assert_eq!(hit.id, id);
+    let [x, y] = hit.local_emu.map(|v| v / PX as f64);
+    let LabelKind::Legend(target) = legend.kind else {
+        unreachable!()
+    };
+    assert_eq!(layout.hit_test(x, y), Some(target));
+    assert_ne!(find(&covered, at).id, id);
+    assert_eq!(find(&plain, [90.5 * PX as f64, 30.5 * PX as f64]).id, below);
+
+    // The chart stays vector text in the PDF, also below another shape.
+    let text = pdf(&covered, slide);
+    for value in ["123", "ABC", "EOC", "CBA"] {
+        assert!(text.contains(&unicode(value)), "{value}");
+    }
+    assert!(!text.contains("/Subtype /Image"));
+}
+
+#[test]
+fn mirrored_and_group_scaled_text_stays_editable_text_in_both_outputs() {
+    let build = |flip_x: bool, scaled: bool| {
+        let (mut model, slide) = deck();
+        let frame = rect(50, 50, 200, 80);
+        let own = if scaled { rect(0, 0, 100, 40) } else { frame };
+        let text = add(
+            &mut model,
+            slide,
+            own,
+            Shape::TextBox("EOC".into()),
+            DrawingStyle::default(),
+        );
+        let group = add(
+            &mut model,
+            slide,
+            frame,
+            Shape::Group(vec![text]),
+            DrawingStyle {
+                flip_x,
+                ..Default::default()
+            },
+        );
+        model
+            .set_slide_object_settings(
+                group,
+                SlideObjectSettings {
+                    child_space: Some(own),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        (snapshot(model), slide)
+    };
+    let (plain, page) = build(false, false);
+    let reference = image(&plain, page);
+    assert!(reference.rgba.iter().any(|v| *v != 0));
+    for (flip_x, scaled) in [(true, false), (false, true), (true, true)] {
+        let (state, page) = build(flip_x, scaled);
+        assert!(
+            image(&state, page).rgba == reference.rgba,
+            "{flip_x} {scaled}"
+        );
+        let text = pdf(&state, page);
+        assert!(text.contains(&unicode("EOC")));
+        assert!(!text.contains("/Subtype /Image"));
+        // The frame is mirrored about its center and the text is mirrored back inside it.
+        assert_eq!(text.contains("q -1 0 0 1 150 0 cm"), flip_x);
+    }
+}
+
+#[test]
+fn a_thick_stroke_reaches_outside_the_frame_in_pixels_and_vectors() {
+    let (mut model, slide) = deck();
+    add(
+        &mut model,
+        slide,
+        rect(50, 50, 100, 60),
+        Shape::Rectangle,
+        DrawingStyle {
+            stroke: Some(Stroke {
+                width_emu: (12 * PX) as u64,
+                rgba: BLUE,
+            }),
+            ..solid(RED)
+        },
+    );
+    let state = snapshot(model);
+    let page = image(&state, slide);
+    for (x, y, color) in [
+        (43, 80, [0; 4]),
+        (45, 80, BLUE),
+        (54, 80, BLUE),
+        (57, 80, RED),
+        (154, 80, BLUE),
+        (100, 114, BLUE),
+    ] {
+        assert_eq!(pixel(&page, x, y), color, "{x} {y}");
+    }
+    let text = pdf(&state, slide);
+    // Only the page itself clips.
+    assert_eq!(text.matches(" re W n").count(), 1);
+    assert!(text.contains(" 9 w\n"));
+}

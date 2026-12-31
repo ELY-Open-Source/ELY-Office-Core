@@ -4,11 +4,13 @@ use crate::image::MAX_PIXEL_BYTES;
 use crate::{
     Command, Draw, EMU_PER_LOGICAL_PX, ImageNotice, Point, Rect, RenderError, Target, Viewport,
 };
-use eoc_model::{Drawing, DrawingStyle, Model, Object, ObjectId, Shape};
+use eoc_model::{Drawing, DrawingStyle, Model, Object, ObjectId, ResolvedBox, Shape, SlideRect};
 use eoc_text::Fonts;
 use tiny_skia::Pixmap;
 
+mod hit;
 mod paths;
+pub use hit::{SlideHit, SlideHitMap, SlideRegion};
 pub use paths::gradient_color;
 mod picture;
 mod shadow;
@@ -25,8 +27,28 @@ pub(crate) struct Ink {
     texture: Option<Vec<u8>>,
     width: u32,
     height: u32,
+    // Where the texture lies after the flips, before the turn. It can exceed the object's frame.
+    area: Rect,
     shadow: Option<shadow::Mask>,
     flips: [bool; 2],
+}
+
+fn mirror(rect: Rect, center: Point, flips: [bool; 2]) -> Rect {
+    let axis = |low: f64, high: f64, middle: f64, flip: bool| {
+        if flip {
+            (2. * middle - high, 2. * middle - low)
+        } else {
+            (low, high)
+        }
+    };
+    let (left, right) = axis(rect.left, rect.right, center.x, flips[0]);
+    let (top, bottom) = axis(rect.top, rect.bottom, center.y, flips[1]);
+    Rect {
+        left,
+        top,
+        right,
+        bottom,
+    }
 }
 
 fn multiply(a: u8, b: u8) -> u8 {
@@ -43,11 +65,12 @@ fn pixel(u: f64, size: u32, flip: bool) -> usize {
 }
 
 impl Ink {
-    fn plain() -> Self {
+    fn plain(area: Rect) -> Self {
         Self {
             texture: None,
             width: 0,
             height: 0,
+            area,
             shadow: None,
             flips: [false; 2],
         }
@@ -62,17 +85,17 @@ impl Ink {
             };
         };
         let at = command.local(point);
-        let bounds = command.bounds;
-        if !bounds.contains(at) {
+        let area = self.area;
+        if !area.contains(at) {
             return [0; 4];
         }
         let x = pixel(
-            (at.x - bounds.left) / (bounds.right - bounds.left),
+            (at.x - area.left) / (area.right - area.left),
             self.width,
             self.flips[0],
         );
         let y = pixel(
-            (at.y - bounds.top) / (bounds.bottom - bounds.top),
+            (at.y - area.top) / (area.bottom - area.top),
             self.height,
             self.flips[1],
         );
@@ -121,6 +144,27 @@ fn union(a: Rect, b: Rect) -> Rect {
     }
 }
 
+type PlacedText = ([u64; 2], Vec<PositionedSlideLine>);
+
+// A scaled group enlarges the box. The type size stays and line breaking follows the new size.
+fn slide_text(
+    model: &Model,
+    fonts: &mut Fonts,
+    id: ObjectId,
+    zoom: [f64; 2],
+) -> Result<(ResolvedBox, Option<PlacedText>)> {
+    let mut content = model.presented_box(id)?;
+    content.width = (content.width as f64 * zoom[0]).round().max(1.) as u64;
+    content.height = (content.height as f64 * zoom[1]).round().max(1.) as u64;
+    if content.text().is_empty() {
+        return Ok((content, None));
+    }
+    let layout = text::layout_slide_text(fonts, &content)?;
+    let size = [layout.width, layout.height];
+    let rows = SlideTextLine::positioned(layout, &content)?;
+    Ok((content, Some((size, rows))))
+}
+
 fn drawing(model: &Model, id: ObjectId) -> Result<&Drawing> {
     let Object::Drawing(value) = model.object(id)? else {
         return Err(RenderError::UnsupportedObject(id));
@@ -128,14 +172,100 @@ fn drawing(model: &Model, id: ObjectId) -> Result<&Drawing> {
     Ok(value)
 }
 
-fn local_size(bounds: Rect, scale: f64, remaining: &mut usize) -> Result<(u32, u32)> {
-    let width = ((bounds.right - bounds.left) * scale).ceil().max(1.) as u32;
-    let height = ((bounds.bottom - bounds.top) * scale).ceil().max(1.) as u32;
-    let bytes = crate::image::pixel_bytes(width, height).map_err(|_| RenderError::ResourceLimit)?;
-    *remaining = remaining
-        .checked_sub(bytes)
-        .ok_or(RenderError::ResourceLimit)?;
-    Ok((width, height))
+// Whole pixels added around the frame keep its own pixel grid in place.
+struct Surface {
+    width: u32,
+    height: u32,
+    pads: [u32; 4],
+    area: Rect,
+}
+
+impl Surface {
+    fn new(bounds: Rect, ink: Rect, scale: [f64; 2], remaining: &mut usize) -> Result<Self> {
+        let width = ((bounds.right - bounds.left) * scale[0]).ceil().max(1.) as u32;
+        let height = ((bounds.bottom - bounds.top) * scale[1]).ceil().max(1.) as u32;
+        let dx = (bounds.right - bounds.left) / f64::from(width);
+        let dy = (bounds.bottom - bounds.top) / f64::from(height);
+        let pads = [
+            (bounds.left - ink.left) / dx,
+            (bounds.top - ink.top) / dy,
+            (ink.right - bounds.right) / dx,
+            (ink.bottom - bounds.bottom) / dy,
+        ]
+        .map(|n| (n - 1e-6).ceil().max(0.) as u32);
+        let [left, top, right, bottom] = pads;
+        let total = |size: u32, low: u32, high: u32| {
+            size.checked_add(low)
+                .and_then(|n| n.checked_add(high))
+                .ok_or(RenderError::ResourceLimit)
+        };
+        let surface = Self {
+            width: total(width, left, right)?,
+            height: total(height, top, bottom)?,
+            pads,
+            area: Rect {
+                left: bounds.left - f64::from(left) * dx,
+                top: bounds.top - f64::from(top) * dy,
+                right: bounds.right + f64::from(right) * dx,
+                bottom: bounds.bottom + f64::from(bottom) * dy,
+            },
+        };
+        surface.charge(remaining)?;
+        Ok(surface)
+    }
+
+    fn charge(&self, remaining: &mut usize) -> Result<()> {
+        let bytes = crate::image::pixel_bytes(self.width, self.height)
+            .map_err(|_| RenderError::ResourceLimit)?;
+        *remaining = remaining
+            .checked_sub(bytes)
+            .ok_or(RenderError::ResourceLimit)?;
+        Ok(())
+    }
+
+    fn canvas(&self) -> Result<Pixmap> {
+        Pixmap::new(self.width, self.height).ok_or(RenderError::ResourceLimit)
+    }
+
+    fn body(&self) -> (u32, u32) {
+        let [left, top, right, bottom] = self.pads;
+        (self.width - left - right, self.height - top - bottom)
+    }
+
+    fn origin(&self) -> [f64; 2] {
+        [f64::from(self.pads[0]), f64::from(self.pads[1])]
+    }
+}
+
+fn stamp(canvas: &mut Pixmap, source: &Pixmap, [left, top]: [u32; 2], mirrored: bool) {
+    let stride = canvas.width() as usize;
+    let columns = source.width() as usize;
+    let output = canvas.data_mut().as_chunks_mut::<4>().0;
+    for (y, row) in source
+        .data()
+        .as_chunks::<4>()
+        .0
+        .chunks_exact(columns)
+        .enumerate()
+    {
+        let start = (top as usize + y) * stride + left as usize;
+        for (x, pixel) in output[start..start + columns].iter_mut().enumerate() {
+            let front = row[if mirrored { columns - 1 - x } else { x }];
+            let rest = 255 - front[3];
+            for (out, value) in pixel.iter_mut().zip(front) {
+                *out = value + multiply(*out, rest);
+            }
+        }
+    }
+}
+
+fn grown(rect: Rect, by: f64) -> Rect {
+    Rect {
+        left: rect.left - by,
+        top: rect.top - by,
+        right: rect.right + by,
+        bottom: rect.bottom + by,
+    }
 }
 
 impl<'a> Builder<'a> {
@@ -168,25 +298,61 @@ impl<'a> Builder<'a> {
                         angle: 0,
                         rgba,
                         rotation: Rotation::new(0),
+                        place: None,
                     },
-                    Ink::plain(),
+                    Ink::plain(bounds),
                 ))
             }
-            Draw::Drawing { id, angle, rgba } => self.layer(id, angle, rgba, None, 0, None),
+            Draw::Drawing { id, angle, rgba } => self.top(id, angle, rgba, None),
             Draw::PicturePage {
                 id,
                 page_index,
                 angle,
                 opacity,
-            } => self.layer(
-                id,
-                angle,
-                [255, 255, 255, opacity],
-                Some(page_index),
-                0,
-                None,
-            ),
+            } => self.top(id, angle, [255, 255, 255, opacity], Some(page_index)),
         }
+    }
+
+    // A group member can be drawn on its own, for example while only it is animated.
+    fn top(
+        &mut self,
+        id: ObjectId,
+        angle: i32,
+        mut rgba: [u8; 4],
+        page: Option<u32>,
+    ) -> Result<(Command, Ink)> {
+        let model = self.model;
+        let parent = if model.slide_of(id)?.is_some() {
+            model.group_parent(id)?
+        } else {
+            None
+        };
+        let mut owner = parent;
+        while let Some(group) = owner {
+            if !model.slide_object_visible(group)? {
+                rgba[3] = 0;
+            }
+            if let Some(style) = model.drawing_style(group)? {
+                if style.clip.is_some() {
+                    return Err(RenderError::UnsupportedObject(id));
+                }
+                rgba[3] = multiply(rgba[3], style.opacity);
+            }
+            owner = model.group_parent(group)?;
+        }
+        let connector = matches!(drawing(model, id)?.shape, Shape::Connector { .. });
+        if parent.is_none() || connector {
+            return self.layer(id, angle, rgba, page, 0, None);
+        }
+        let (mut command, ink) = self.layer(id, 0, rgba, page, 0, parent)?;
+        let bounds = command.bounds;
+        let place = model
+            .slide_transform(id)?
+            .from_corner([bounds.left, bounds.top]);
+        let center = bounds.center();
+        let place = place.turned(angle, place.apply([center.x, center.y]));
+        command.place = Some([place, place.inverse()?]);
+        Ok((command, ink))
     }
 
     fn layer(
@@ -203,30 +369,37 @@ impl<'a> Builder<'a> {
         }
         let object = drawing(self.model, id)?;
         let shape = &object.shape;
-        if self.model.slide_of(id)?.is_some() && !self.model.slide_object_visible(id)? {
+        let slide = self.model.slide_of(id)?.is_some();
+        let edge = matches!(shape, Shape::Connector { .. });
+        if slide && !self.model.slide_object_visible(id)? {
             rgba[3] = 0;
         }
         if page.is_some() && !matches!(shape, Shape::Picture(_)) {
             return Err(RenderError::UnsupportedObject(id));
         }
-        let content = if self.model.slide_of(id)?.is_some() && matches!(shape, Shape::TextBox(_)) {
-            Some(self.model.presented_box(id)?)
+        let zoom = if slide {
+            self.model.slide_zoom(id)?
         } else {
-            None
+            [1.; 2]
         };
-        let layout = content
-            .as_ref()
-            .filter(|b| !b.text().is_empty())
-            .map(|b| text::layout_slide_text(self.fonts, b))
-            .transpose()?;
+        let (content, rows) = if slide && matches!(shape, Shape::TextBox(_)) {
+            let (content, rows) = slide_text(self.model, self.fonts, id, zoom)?;
+            (Some(content), rows)
+        } else {
+            (None, None)
+        };
         let default = DrawingStyle::default();
         let style = content
             .as_ref()
             .map(|b| &b.style)
             .or(self.model.drawing_style(id)?)
             .unwrap_or(&default);
+        // The composed transform of a member drawn on its own already holds its turn and flips.
+        // A connector on a slide is defined by its end points alone.
+        let stored = !(depth == 0 && parent.is_some() || slide && edge);
+        let flips = [stored && style.flip_x, stored && style.flip_y];
         let angle = angle
-            .checked_add(style.angle)
+            .checked_add(if stored { style.angle } else { 0 })
             .ok_or(RenderError::InvalidGeometry)?;
         rgba[3] = multiply(rgba[3], style.opacity);
         let connector = if let Shape::Connector { start, end } = *shape {
@@ -236,18 +409,26 @@ impl<'a> Builder<'a> {
                 [start, end],
                 style,
                 parent,
+                if parent.is_none() {
+                    zoom[0].min(zoom[1])
+                } else {
+                    1.
+                },
             )?)
         } else {
             None
         };
-        let bounds = match &connector {
-            Some(edge) => edge.bounds,
-            None => match &layout {
-                Some(layout) => {
-                    Rect::from_emu(object.left_emu, object.top_emu, layout.width, layout.height)?
-                }
-                None => bounds(object)?,
-            },
+        let bounds = match (&connector, &rows, &content) {
+            (Some(edge), ..) => edge.bounds,
+            (None, Some(([w, h], _)), Some(content))
+                if (*w, *h) != (content.width, content.height) =>
+            {
+                let size = |v: u64, zoom: f64| (v as f64 / zoom).round().max(1.) as u64;
+                let rect =
+                    SlideRect::from(object).resized(style, size(*w, zoom[0]), size(*h, zoom[1]))?;
+                Rect::from_emu(rect.left_emu, rect.top_emu, rect.width_emu, rect.height_emu)?
+            }
+            _ => bounds(object)?,
         };
         let mut command = Command {
             target: Target::Drawing(id),
@@ -257,6 +438,7 @@ impl<'a> Builder<'a> {
             angle,
             rgba,
             rotation: Rotation::new(angle),
+            place: None,
         };
         if matches!(shape, Shape::Rectangle | Shape::Ellipse)
             && style.stroke.is_none()
@@ -264,11 +446,89 @@ impl<'a> Builder<'a> {
             && style.fill.is_none()
             && style.shadow.is_none()
         {
-            return Ok((command, Ink::plain()));
+            return Ok((command, Ink::plain(bounds)));
         }
-        let (width, height) = local_size(bounds, self.scale, &mut self.remaining)?;
-        let mut canvas = Pixmap::new(width, height).ok_or(RenderError::ResourceLimit)?;
-        let unit = paths::Scale::new(width, height, bounds);
+        let mirrored = rows.is_some() && self.model.slide_transform(id)?.mirrored();
+        let children = if let Shape::Group(members) = shape {
+            self.members(id, members, depth + 1)?
+        } else {
+            Vec::new()
+        };
+        let mut area = bounds;
+        let mut source = None;
+        if slide {
+            match shape {
+                Shape::Path(path) => {
+                    if let Some([l, t, r, b]) = path.hull() {
+                        area = union(
+                            area,
+                            Rect {
+                                left: bounds.left + l as f64,
+                                top: bounds.top + t as f64,
+                                right: bounds.left + r as f64,
+                                bottom: bounds.top + b as f64,
+                            },
+                        );
+                    }
+                }
+                Shape::Group(_) => {
+                    let space = self.model.group_space(id)?;
+                    let inner = Rect::from_emu(
+                        space.left_emu,
+                        space.top_emu,
+                        space.width_emu,
+                        space.height_emu,
+                    )?;
+                    let sx = (bounds.right - bounds.left) / (inner.right - inner.left);
+                    let sy = (bounds.bottom - bounds.top) / (inner.bottom - inner.top);
+                    for (command, _) in children.iter().filter(|(c, _)| c.rgba[3] != 0) {
+                        let r = command.rotated_bounds();
+                        area = union(
+                            area,
+                            Rect {
+                                left: bounds.left + (r.left - inner.left) * sx,
+                                top: bounds.top + (r.top - inner.top) * sy,
+                                right: bounds.left + (r.right - inner.left) * sx,
+                                bottom: bounds.top + (r.bottom - inner.top) * sy,
+                            },
+                        );
+                    }
+                    source = Some(inner);
+                }
+                _ => {}
+            }
+            if let Some((size, rows)) = &rows {
+                for [x, y] in rows.iter().filter_map(|row| row.corners(*size)).flatten() {
+                    let x = if mirrored { size[0] as f64 - x } else { x };
+                    let (x, y) = (bounds.left + x / zoom[0], bounds.top + y / zoom[1]);
+                    area = Rect {
+                        left: area.left.min(x),
+                        top: area.top.min(y),
+                        right: area.right.max(x),
+                        bottom: area.bottom.max(y),
+                    };
+                }
+            }
+            if let Some(stroke) = style.stroke.filter(|_| !edge) {
+                // Mitred path joins reach up to four half widths.
+                let joins = if matches!(shape, Shape::Path(_)) {
+                    4.
+                } else {
+                    1.
+                };
+                area = grown(area, stroke.width_emu as f64 / 2. * joins);
+            }
+            area.validate()?;
+        }
+        let surface = Surface::new(
+            bounds,
+            area,
+            zoom.map(|v| v * self.scale),
+            &mut self.remaining,
+        )?;
+        let (width, height) = surface.body();
+        let mut canvas = surface.canvas()?;
+        let unit = paths::Scale::new(width, height, bounds).at(surface.origin());
         let [r, g, b, _] = rgba;
         let base = [r, g, b, 255];
         if style.fill.is_some()
@@ -280,17 +540,38 @@ impl<'a> Builder<'a> {
             paths::fill(&mut canvas, shape, style.fill.as_ref(), unit, base)?;
         }
         match shape {
-            Shape::Group(members) => self.group(&mut canvas, id, members, depth + 1)?,
+            Shape::Group(_) => group(&mut canvas, &surface, source, children)?,
             Shape::Picture(picture) => {
-                let decoded = picture::draw(&mut canvas, picture, page.unwrap_or(0), self.fonts)?;
-                if let Some(notice) = decoded {
+                let page = page.unwrap_or(0);
+                let notice = if surface.pads == [0; 4] {
+                    picture::draw(&mut canvas, picture, page, self.fonts)?
+                } else {
+                    let mut body = Pixmap::new(width, height).ok_or(RenderError::ResourceLimit)?;
+                    let notice = picture::draw(&mut body, picture, page, self.fonts)?;
+                    let [left, top, ..] = surface.pads;
+                    stamp(&mut canvas, &body, [left, top], false);
+                    notice
+                };
+                if let Some(notice) = notice {
                     self.notices.push((id, notice));
                 }
             }
             Shape::TextBox(value) => {
-                if let (Some(content), Some(layout)) = (&content, layout) {
-                    text::paint_slide(&mut canvas, unit, self.fonts, content, layout, base)?;
-                } else if !value.is_empty() {
+                if let (Some(content), Some(([w, h], rows))) = (&content, &rows) {
+                    let size = Rect::from_emu(0, 0, *w, *h)?;
+                    let [left, top] = surface.origin();
+                    if mirrored {
+                        surface.charge(&mut self.remaining)?;
+                        let mut layer = surface.canvas()?;
+                        let right = f64::from(surface.pads[2]);
+                        let unit = paths::Scale::new(width, height, size).at([right, top]);
+                        text::paint_slide(&mut layer, unit, self.fonts, content, rows, base)?;
+                        stamp(&mut canvas, &layer, [0, 0], true);
+                    } else {
+                        let unit = paths::Scale::new(width, height, size).at([left, top]);
+                        text::paint_slide(&mut canvas, unit, self.fonts, content, rows, base)?;
+                    }
+                } else if !value.is_empty() && !slide {
                     text::draw(&mut canvas, unit, self.fonts, self.model, id, value, base)?;
                 }
             }
@@ -303,17 +584,19 @@ impl<'a> Builder<'a> {
                 paths::fill(&mut canvas, shape, style.fill.as_ref(), unit, base)?
             }
         }
-        if !matches!(shape, Shape::Connector { .. })
-            && let Some(stroke) = style.stroke
-        {
+        if !edge && let Some(stroke) = style.stroke {
             paths::outline(&mut canvas, shape, unit, stroke)?;
         }
         if let Some(clip) = &style.clip {
             paths::clip(&mut canvas, clip, unit)?;
         }
+        let center = bounds.center();
+        let area = mirror(surface.area, center, flips);
+        command.coverage = area;
         let shadow = if let Some(effect) = style.shadow {
-            let mask = shadow::Mask::new(&canvas, bounds, effect, &mut self.remaining)?;
-            command.coverage = union(bounds, mask.bounds);
+            let mut mask = shadow::Mask::new(&canvas, surface.area, effect, &mut self.remaining)?;
+            mask.flip(center, flips);
+            command.coverage = union(area, mask.bounds);
             Some(mask)
         } else {
             None
@@ -322,61 +605,69 @@ impl<'a> Builder<'a> {
             command,
             Ink {
                 texture: Some(canvas.take_demultiplied()),
-                width,
-                height,
+                width: surface.width,
+                height: surface.height,
+                area,
                 shadow,
-                flips: [style.flip_x, style.flip_y],
+                flips,
             },
         ))
     }
 
-    fn group(
+    fn members(
         &mut self,
-        canvas: &mut Pixmap,
         id: ObjectId,
         members: &[ObjectId],
         depth: u32,
-    ) -> Result<()> {
-        let children = members
+    ) -> Result<Vec<(Command, Ink)>> {
+        members
             .iter()
             .map(|&member| self.layer(member, 0, [0, 0, 0, 255], None, depth, Some(id)))
-            .collect::<Result<Vec<_>>>()?;
-        let source = if self.model.slide_of(id)?.is_some() {
-            let space = self.model.group_space(id)?;
-            Rect::from_emu(
-                space.left_emu,
-                space.top_emu,
-                space.width_emu,
-                space.height_emu,
-            )?
-        } else {
-            children
-                .iter()
-                .map(|(c, _)| c.rotated_bounds())
-                .reduce(union)
-                .ok_or(RenderError::InvalidGeometry)?
-        };
-        source.validate()?;
-        let dx = (source.right - source.left) / f64::from(canvas.width());
-        let dy = (source.bottom - source.top) / f64::from(canvas.height());
-        let width = canvas.width() as usize;
-        let pixels = canvas.data_mut().as_chunks_mut::<4>().0;
-        for (command, ink) in children {
-            let area = command.rotated_bounds();
-            let x0 = ((area.left - source.left) / dx).floor() as usize;
-            let x1 = (((area.right - source.left) / dx).ceil() as usize).min(width);
-            let y0 = ((area.top - source.top) / dy).floor() as usize;
-            let y1 = (((area.bottom - source.top) / dy).ceil() as usize).min(pixels.len() / width);
-            for y in y0..y1 {
-                for x in x0..x1 {
-                    let at = Point {
-                        x: source.left + (x as f64 + 0.5) * dx,
-                        y: source.top + (y as f64 + 0.5) * dy,
-                    };
-                    ink.paint(&command, at, &mut pixels[y * width + x]);
-                }
+            .collect()
+    }
+}
+
+// Members are drawn in their own space, which the group's body maps onto its frame.
+fn group(
+    canvas: &mut Pixmap,
+    surface: &Surface,
+    space: Option<Rect>,
+    children: Vec<(Command, Ink)>,
+) -> Result<()> {
+    let space = match space {
+        Some(space) => space,
+        None => children
+            .iter()
+            .map(|(c, _)| c.rotated_bounds())
+            .reduce(union)
+            .ok_or(RenderError::InvalidGeometry)?,
+    };
+    space.validate()?;
+    let (body_width, body_height) = surface.body();
+    let dx = (space.right - space.left) / f64::from(body_width);
+    let dy = (space.bottom - space.top) / f64::from(body_height);
+    let [x, y] = surface.origin();
+    let (left, top) = (space.left - x * dx, space.top - y * dy);
+    let width = canvas.width() as usize;
+    let pixels = canvas.data_mut().as_chunks_mut::<4>().0;
+    for (command, ink) in children {
+        if command.rgba[3] == 0 {
+            continue;
+        }
+        let area = command.rotated_bounds();
+        let x0 = ((area.left - left) / dx).floor() as usize;
+        let x1 = (((area.right - left) / dx).ceil() as usize).min(width);
+        let y0 = ((area.top - top) / dy).floor() as usize;
+        let y1 = (((area.bottom - top) / dy).ceil() as usize).min(pixels.len() / width);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let at = Point {
+                    x: left + (x as f64 + 0.5) * dx,
+                    y: top + (y as f64 + 0.5) * dy,
+                };
+                ink.paint(&command, at, &mut pixels[y * width + x]);
             }
         }
-        Ok(())
     }
+    Ok(())
 }

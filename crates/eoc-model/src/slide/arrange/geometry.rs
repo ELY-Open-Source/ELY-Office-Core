@@ -1,6 +1,6 @@
 use super::*;
 
-type Point = [f64; 2];
+pub(super) type Point = [f64; 2];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SlideRect {
@@ -14,7 +14,12 @@ pub struct SlideRect {
 pub struct SlideGeometry {
     // Top left, top right, bottom right and bottom left in the object's own direction.
     pub corners_emu: [Point; 4],
+    /// The same order for a text box, in reading direction even when the shape is mirrored.
+    pub text_corners_emu: Option<[Point; 4]>,
+    /// The whole source picture, of which `corners_emu` is the part left by the crop.
+    pub picture_corners_emu: Option<[Point; 4]>,
     pub bounds: SlideRect,
+    /// Painted area with strokes, shadows and members that reach outside their group.
     pub visible_bounds: Option<SlideRect>,
     pub shadow_bounds: Option<SlideRect>,
 }
@@ -73,6 +78,23 @@ impl SlideRect {
         }
     }
 
+    /// A new size that keeps the object's own top left corner in place on the slide.
+    pub fn resized(self, style: &DrawingStyle, width_emu: u64, height_emu: u64) -> Result<Self> {
+        let frame = Frame::new(self, Some(style))?;
+        let corner = frame.at([-0.5, -0.5]);
+        let sx = width_emu as f64 / self.width_emu as f64;
+        let sy = height_emu as f64 / self.height_emu as f64;
+        let center = apply(corner, frame.x, frame.y, [sx / 2., sy / 2.]);
+        let rect = Self {
+            left_emu: emu(center[0] - width_emu as f64 / 2.)?,
+            top_emu: emu(center[1] - height_emu as f64 / 2.)?,
+            width_emu,
+            height_emu,
+        };
+        rect.validate()?;
+        Ok(rect)
+    }
+
     pub(super) fn center(self) -> Point {
         [
             self.left_emu as f64 + self.width_emu as f64 * 0.5,
@@ -112,8 +134,15 @@ impl SlideRect {
         let extent = |axis: usize| -> Result<(i64, u64)> {
             let (mut min, mut max) = (LIMIT, -LIMIT);
             for p in points {
-                min = min.min(emu(p[axis].floor())?);
-                max = max.max(emu(p[axis].ceil())?);
+                // Rounding noise from composed transforms must not add a whole EMU.
+                let whole = p[axis].round();
+                let at = if (p[axis] - whole).abs() < 1e-6 {
+                    whole
+                } else {
+                    p[axis]
+                };
+                min = min.min(emu(at.floor())?);
+                max = max.max(emu(at.ceil())?);
             }
             if min > max {
                 return Err(ModelError::InvalidLocation);
@@ -135,20 +164,20 @@ impl SlideRect {
 
 // A transformed unit square. Keep the full linear map until the last group is applied.
 #[derive(Clone, Copy)]
-struct Frame {
+pub(super) struct Frame {
     center: Point,
-    x: Point,
-    y: Point,
+    pub(super) x: Point,
+    pub(super) y: Point,
 }
 
-fn apply(center: Point, x: Point, y: Point, at: Point) -> Point {
+pub(super) fn apply(center: Point, x: Point, y: Point, at: Point) -> Point {
     [
         center[0] + x[0] * at[0] + y[0] * at[1],
         center[1] + x[1] * at[0] + y[1] * at[1],
     ]
 }
 
-fn inverse(x: Point, y: Point, p: Point) -> Result<Point> {
+pub(super) fn inverse(x: Point, y: Point, p: Point) -> Result<Point> {
     let det = x[0] * y[1] - y[0] * x[1];
     if !det.is_finite() || det == 0. {
         return Err(ModelError::InvalidLocation);
@@ -194,23 +223,41 @@ impl Frame {
         }
     }
 
-    fn corners(self) -> [Point; 4] {
-        [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]]
-            .map(|ratio| apply(self.center, self.x, self.y, ratio))
+    /// A position in halves of the size around the center.
+    pub(super) fn at(self, ratio: Point) -> Point {
+        apply(self.center, self.x, self.y, ratio)
     }
 
-    fn shadow(self, rect: SlideRect, shadow: crate::Shadow) -> Result<SlideRect> {
-        let pos = [
-            shadow.offset_emu[0] as f64 / rect.width_emu as f64,
-            shadow.offset_emu[1] as f64 / rect.height_emu as f64,
-        ];
-        let padding = 2. * shadow.blur_emu as f64;
-        let frame = Self {
-            center: apply(self.center, self.x, self.y, pos),
-            x: self.x.map(|v| v * (1. + padding / rect.width_emu as f64)),
-            y: self.y.map(|v| v * (1. + padding / rect.height_emu as f64)),
+    fn corners(self) -> [Point; 4] {
+        [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]].map(|ratio| self.at(ratio))
+    }
+
+    // Text reads left to right however the shape is flipped, and a vertical flip turns it over.
+    fn text(self) -> Self {
+        let mirrored = self.x[0] * self.y[1] < self.x[1] * self.y[0];
+        Self {
+            x: self.x.map(|v| if mirrored { -v } else { v }),
+            ..self
+        }
+    }
+
+    fn uncropped(self, crop: Crop) -> [Point; 4] {
+        let axis = |start: u32, end: u32| {
+            let kept = f64::from(Crop::SCALE - start - end);
+            [-0.5 - f64::from(start) / kept, 0.5 + f64::from(end) / kept]
         };
-        SlideRect::around(&frame.corners())
+        let [l, r] = axis(crop.left(), crop.right());
+        let [t, b] = axis(crop.top(), crop.bottom());
+        [[l, t], [r, t], [r, b], [l, b]].map(|ratio| self.at(ratio))
+    }
+
+    // Slide bounds of a left, top, right and bottom area in the object's own coordinates.
+    pub(super) fn cover(self, rect: SlideRect, [l, t, r, b]: [f64; 4]) -> Result<SlideRect> {
+        let size = [rect.width_emu as f64, rect.height_emu as f64];
+        SlideRect::around(
+            &[[l, t], [r, t], [r, b], [l, b]]
+                .map(|[x, y]| self.at([x / size[0] - 0.5, y / size[1] - 0.5])),
+        )
     }
 
     fn endpoint(self, other: Point, ellipse: bool) -> Result<Point> {
@@ -246,8 +293,17 @@ impl SlideGeometry {
 }
 
 impl Model {
+    pub(super) fn local_rect(&self, id: ObjectId) -> Result<SlideRect> {
+        match self.object(id)? {
+            Object::Table(_) | Object::Chart(_) => {
+                self.slide_frame(id)?.ok_or(ModelError::InvalidLocation)
+            }
+            _ => Ok(self.slide_drawing(id)?.into()),
+        }
+    }
+
     fn local_frame(&self, id: ObjectId) -> Result<Frame> {
-        Frame::new(self.slide_drawing(id)?.into(), self.drawing_style(id)?)
+        Frame::new(self.local_rect(id)?, self.drawing_style(id)?)
     }
 
     pub fn group_space(&self, id: ObjectId) -> Result<SlideRect> {
@@ -265,7 +321,7 @@ impl Model {
         bounds.ok_or(ModelError::InvalidLocation)
     }
 
-    fn world_frame(&self, id: ObjectId) -> Result<(Frame, bool, [bool; 2])> {
+    pub(super) fn world_frame(&self, id: ObjectId) -> Result<(Frame, bool, [bool; 2])> {
         let mut frame = self.local_frame(id)?;
         let mut current = id;
         let mut visible = true;
@@ -288,28 +344,57 @@ impl Model {
         Ok((frame, visible, flips))
     }
 
-    pub fn slide_geometry(&self, id: ObjectId) -> Result<SlideGeometry> {
-        let drawing = self.slide_drawing(id)?;
-        let (mut frame, visible, _) = self.world_frame(id)?;
-        let style = self.drawing_style(id)?;
-        let rect = if matches!(drawing.shape, Shape::Connector { .. }) {
+    // A connector follows its end points and ignores the frame and turn it was stored with.
+    pub(super) fn placed(&self, id: ObjectId) -> Result<(Frame, SlideRect, bool)> {
+        let (frame, visible, _) = self.world_frame(id)?;
+        if matches!(
+            self.object(id)?,
+            Object::Drawing(Drawing {
+                shape: Shape::Connector { .. },
+                ..
+            })
+        ) {
             let bounds = SlideRect::around(&self.connector_points(id)?)?;
-            frame = Frame::new(bounds, None)?;
-            bounds
-        } else {
-            SlideRect::from(drawing)
+            return Ok((Frame::new(bounds, None)?, bounds, visible));
+        }
+        Ok((frame, self.local_rect(id)?, visible))
+    }
+
+    pub fn slide_geometry(&self, id: ObjectId) -> Result<SlideGeometry> {
+        let (frame, rect, visible) = self.placed(id)?;
+        let shape = match self.object(id)? {
+            Object::Drawing(drawing) => Some(&drawing.shape),
+            _ => None,
         };
-        let corners_emu = frame.corners();
-        let bounds = SlideRect::around(&corners_emu)?;
+        let style = self.drawing_style(id)?;
         let shadow_bounds = style
             .and_then(|s| s.shadow)
             .filter(|s| visible && s.rgba[3] > 0)
-            .map(|s| frame.shadow(rect, s))
+            .map(|s| {
+                let [l, t, r, b] =
+                    outline::painted(shape.unwrap_or(&Shape::Rectangle), style, rect);
+                let [x, y] = s.offset_emu.map(|v| v as f64);
+                let blur = s.blur_emu as f64;
+                frame.cover(
+                    rect,
+                    [l + x - blur, t + y - blur, r + x + blur, b + y + blur],
+                )
+            })
             .transpose()?;
+        let visible_bounds = self
+            .ink_bounds(id)?
+            .map(|ink| shadow_bounds.map_or(ink, |shadow| shadow.union(ink)));
+        let corners_emu = frame.corners();
         Ok(SlideGeometry {
             corners_emu,
-            bounds,
-            visible_bounds: visible.then(|| shadow_bounds.map_or(bounds, |s| s.union(bounds))),
+            text_corners_emu: matches!(shape, Some(Shape::TextBox(_)))
+                .then(|| frame.text().corners()),
+            picture_corners_emu: match shape {
+                Some(Shape::Picture(picture)) => Some(frame.uncropped(picture.crop)),
+                _ => None,
+            },
+            bounds: SlideRect::around(&corners_emu)?,
+            visible_bounds,
             shadow_bounds,
         })
     }

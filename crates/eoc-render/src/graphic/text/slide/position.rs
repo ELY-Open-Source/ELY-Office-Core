@@ -1,4 +1,8 @@
-use super::{BoxLayout, BoxWriting, LineBox, RenderError, ResolvedBox, Result, SlideTextLine};
+use std::ops::Range;
+
+use super::{
+    BoxLayout, BoxWriting, LineBox, RenderError, ResolvedBox, Result, Rotation, SlideTextLine,
+};
 
 const QUARTER: i32 = 90 * 60_000;
 
@@ -11,6 +15,27 @@ pub struct PositionedSlideLine {
     pub y: i64,
     pub rotation: i32,
     pub line: LineBox,
+}
+
+impl PositionedSlideLine {
+    /// Corners of the inked advance in a box of the given size, after the row's own turn.
+    pub fn corners(&self, size: [u64; 2]) -> Option<[[f64; 2]; 4]> {
+        let clusters = || self.line.clusters.iter().filter(|c| c.advance > 0);
+        let start = clusters().map(|c| c.start).min()?;
+        let end = clusters().map(|c| c.start + c.advance).max()?;
+        Some(self.span_corners(start..end, size))
+    }
+
+    /// The same for one advance span of the row, measured from its origin.
+    pub fn span_corners(&self, span: Range<i64>, [width, height]: [u64; 2]) -> [[f64; 2]; 4] {
+        let (left, right) = ((self.x + span.start) as f64, (self.x + span.end) as f64);
+        let (top, bottom) = (self.y as f64, (self.y + self.line.thickness) as f64);
+        let turn = Rotation::new(self.rotation);
+        [[left, top], [right, top], [right, bottom], [left, bottom]].map(|[x, y]| {
+            turn.apply(x, y, width as f64 / 2., height as f64 / 2.)
+                .into()
+        })
+    }
 }
 
 fn distance(v: i128) -> Result<i64> {

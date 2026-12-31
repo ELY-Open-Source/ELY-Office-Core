@@ -11,6 +11,8 @@ pub(super) struct Scale {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+    /// Pixels before the object's top left corner.
+    pub origin: [f64; 2],
 }
 
 impl Scale {
@@ -22,14 +24,29 @@ impl Scale {
             y: f64::from(height) / h,
             width: w,
             height: h,
+            origin: [0.; 2],
         }
+    }
+
+    pub(super) fn at(self, origin: [f64; 2]) -> Self {
+        Self { origin, ..self }
+    }
+
+    pub(super) fn center(&self) -> (f64, f64) {
+        (
+            self.origin[0] + self.width * self.x * 0.5,
+            self.origin[1] + self.height * self.y * 0.5,
+        )
     }
 
     fn xy(&self, [x, y]: [i64; 2]) -> Result<(f32, f32)> {
         if x.unsigned_abs() > MAX_EMU || y.unsigned_abs() > MAX_EMU {
             return Err(RenderError::InvalidGeometry);
         }
-        Ok(((x as f64 * self.x) as f32, (y as f64 * self.y) as f32))
+        Ok((
+            (self.origin[0] + x as f64 * self.x) as f32,
+            (self.origin[1] + y as f64 * self.y) as f32,
+        ))
     }
 
     fn path(self, p: &VectorPath) -> Result<(Path, FillRule)> {
@@ -66,10 +83,14 @@ impl Scale {
         Ok((b.finish().ok_or(RenderError::InvalidGeometry)?, rule))
     }
 
-    fn geometry(self, canvas: &Pixmap, shape: &Shape) -> Result<(Path, FillRule)> {
-        let rect =
-            tiny_skia::Rect::from_xywh(0., 0., canvas.width() as f32, canvas.height() as f32)
-                .ok_or(RenderError::InvalidGeometry)?;
+    fn geometry(self, shape: &Shape) -> Result<(Path, FillRule)> {
+        let rect = tiny_skia::Rect::from_xywh(
+            self.origin[0] as f32,
+            self.origin[1] as f32,
+            (self.width * self.x) as f32,
+            (self.height * self.y) as f32,
+        )
+        .ok_or(RenderError::InvalidGeometry)?;
         match shape {
             Shape::Path(p) => self.path(p),
             Shape::Ellipse => Ok((
@@ -118,7 +139,7 @@ pub(super) fn fill(
     scale: Scale,
     base: [u8; 4],
 ) -> Result<()> {
-    let (path, rule) = scale.geometry(canvas, shape)?;
+    let (path, rule) = scale.geometry(shape)?;
     let Some(fill) = fill else {
         canvas.fill_path(&path, &color(base), rule, Transform::identity(), None);
         return Ok(());
@@ -141,8 +162,8 @@ pub(super) fn fill(
         if alpha == 0 {
             continue;
         }
-        let x = ((i % width) as f64 + 0.5) / scale.x;
-        let y = ((i / width) as f64 + 0.5) / scale.y;
+        let x = ((i % width) as f64 + 0.5 - scale.origin[0]) / scale.x;
+        let y = ((i / width) as f64 + 0.5 - scale.origin[1]) / scale.y;
         let [r, g, b, a] = match fill {
             Fill::Solid(rgba) => *rgba,
             Fill::Linear { stops, .. } => {
@@ -164,8 +185,8 @@ pub(super) fn fill(
                 foreground,
                 background,
             } => {
-                let col = (x / *unit_emu as f64) as usize % 8;
-                let row = (y / *unit_emu as f64) as usize % 8;
+                let cell = |v: f64| ((v / *unit_emu as f64).floor() as i64).rem_euclid(8) as usize;
+                let (col, row) = (cell(x), cell(y));
                 if rows[row] & (128 >> col) != 0 {
                     *foreground
                 } else {
@@ -185,19 +206,23 @@ pub(super) fn outline(
     scale: Scale,
     stroke: Stroke,
 ) -> Result<()> {
-    let (path, _) = scale.geometry(canvas, shape)?;
+    let (path, _) = scale.geometry(shape)?;
     line(canvas, &path, scale, stroke)
+}
+
+pub(super) fn line_style(width: f32) -> tiny_skia::Stroke {
+    tiny_skia::Stroke {
+        width,
+        line_cap: tiny_skia::LineCap::Round,
+        ..Default::default()
+    }
 }
 
 fn line(canvas: &mut Pixmap, path: &Path, scale: Scale, stroke: Stroke) -> Result<()> {
     if stroke.width_emu > MAX_EMU {
         return Err(RenderError::InvalidGeometry);
     }
-    let stroke_style = tiny_skia::Stroke {
-        width: (stroke.width_emu as f64 * scale.x.min(scale.y)) as f32,
-        line_cap: tiny_skia::LineCap::Round,
-        ..Default::default()
-    };
+    let stroke_style = line_style((stroke.width_emu as f64 * scale.x.min(scale.y)) as f32);
     canvas.stroke_path(
         path,
         &color(stroke.rgba),
@@ -221,6 +246,7 @@ pub(super) struct Connector {
     start: Point,
     end: Point,
     stroke: Option<Stroke>,
+    zoom: f64,
 }
 
 fn endpoint(model: &Model, id: ObjectId, toward: Point) -> Result<Point> {
@@ -255,6 +281,7 @@ impl Connector {
         [a, b]: [ObjectId; 2],
         style: &DrawingStyle,
         parent: Option<ObjectId>,
+        zoom: f64,
     ) -> Result<Self> {
         let (start, end) = if model.slide_of(id)?.is_some() {
             let mut points = model.connector_points(id)?;
@@ -280,6 +307,7 @@ impl Connector {
         let margin = style
             .stroke
             .map_or(EMU_PER_LOGICAL_PX as u64, |s| s.width_emu) as f64
+            * zoom
             / 2.;
         let bounds = Rect {
             left: start.x.min(end.x) - margin,
@@ -293,6 +321,7 @@ impl Connector {
             end,
             bounds,
             stroke: style.stroke,
+            zoom,
         })
     }
 
@@ -315,7 +344,11 @@ impl Connector {
         line(
             canvas,
             &b.finish().ok_or(RenderError::InvalidGeometry)?,
-            scale,
+            Scale {
+                x: scale.x * self.zoom,
+                y: scale.y * self.zoom,
+                ..scale
+            },
             stroke,
         )
     }

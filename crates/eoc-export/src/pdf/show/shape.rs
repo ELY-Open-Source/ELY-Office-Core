@@ -197,12 +197,6 @@ impl Painter<'_, '_> {
             style.angle,
             [style.flip_x, style.flip_y],
         )?;
-        writeln!(
-            page.content,
-            "0 0 {} {} re W n",
-            pt(b.width_emu as i64),
-            pt(b.height_emu as i64)
-        )?;
         if let Some(clip) = &style.clip {
             if matches!(item.ink, Ink::Text { .. }) {
                 return Err(invalid);
@@ -245,7 +239,14 @@ impl Painter<'_, '_> {
             page.content.push_str("Q\nEMC\n");
         }
         if let Ink::Text { lines } = &item.ink {
+            let mirrored = style.flip_x != style.flip_y;
+            if mirrored {
+                writeln!(page.content, "q -1 0 0 1 {} 0 cm", pt(b.width_emu as i64))?;
+            }
             self.rows(page, lines, dimensions, style.opacity)?;
+            if mirrored {
+                page.content.push_str("Q\n");
+            }
         }
         if let Some(stroke) = style.stroke {
             self.stroke(page, item, stroke)?;

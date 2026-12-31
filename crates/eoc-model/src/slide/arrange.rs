@@ -11,9 +11,11 @@ mod edit;
 mod geometry;
 mod layers;
 mod locks;
+mod outline;
 
 pub(super) use geometry::scale_local_by;
 pub use geometry::{SlideGeometry, SlideRect};
+pub use outline::SlideTransform;
 
 type Result<T> = std::result::Result<T, ModelError>;
 
@@ -230,7 +232,7 @@ impl Model {
         }
     }
 
-    fn group_parent(&self, id: ObjectId) -> Result<Option<ObjectId>> {
+    pub fn group_parent(&self, id: ObjectId) -> Result<Option<ObjectId>> {
         let mut owner = None;
         for source in self.dependents(id)? {
             if matches!(

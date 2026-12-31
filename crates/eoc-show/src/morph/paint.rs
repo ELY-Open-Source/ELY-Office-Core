@@ -479,10 +479,11 @@ impl Painter<'_> {
         )?;
         let target = (id, Target::Object);
         let layer = if frame.layers.contains_key(&target) {
+            let geometry = morph.snapshot.model().slide_geometry(id)?;
             Layer::Animated {
                 tile: &tile,
                 target,
-                bounds: morph.snapshot.model().slide_geometry(id)?.bounds,
+                bounds: geometry.visible_bounds.unwrap_or(geometry.bounds),
             }
         } else {
             Layer::Static(&tile)

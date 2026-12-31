@@ -7,6 +7,7 @@ use eoc_model::{
     Object, ObjectId, SlideAnimation, SlideId, SlideRect, SlideSize, Snapshot, VectorPath, Version,
 };
 
+mod hit;
 mod mark;
 mod motion;
 mod sample;
@@ -61,6 +62,8 @@ pub enum Error {
     Cancelled,
     Limit,
     MissingSize,
+    WrongFrame,
+    InvalidPoint,
 }
 
 impl From<ModelError> for Error {
@@ -155,12 +158,14 @@ impl Timeline {
             let rect = match bounds.entry(item.target) {
                 std::collections::btree_map::Entry::Occupied(entry) => *entry.get(),
                 std::collections::btree_map::Entry::Vacant(entry) => {
-                    let rect = match model.object(item.target)? {
-                        Object::Drawing(_) => model.slide_geometry(item.target)?.bounds,
-                        _ => model
+                    if !matches!(model.object(item.target)?, Object::Drawing(_)) {
+                        model
                             .slide_frame(item.target)?
-                            .ok_or(ModelError::InvalidAnimation)?,
-                    };
+                            .ok_or(ModelError::InvalidAnimation)?;
+                    }
+                    // Strokes, shadows and overhanging members move with the object.
+                    let geometry = model.slide_geometry(item.target)?;
+                    let rect = geometry.visible_bounds.unwrap_or(geometry.bounds);
                     *entry.insert(rect)
                 }
             };

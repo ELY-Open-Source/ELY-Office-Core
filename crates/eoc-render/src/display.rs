@@ -2,7 +2,7 @@ use crate::ImageNotice;
 use crate::geometry::Rotation;
 use crate::graphic::{Builder, Ink};
 use crate::{DevicePoint, DeviceRect, Layout, Point, Rect, RenderError, Viewport};
-use eoc_model::{ModelError, ObjectId, Snapshot, Version};
+use eoc_model::{ModelError, ObjectId, SlideTransform, Snapshot, Version};
 use eoc_text::Fonts;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -61,16 +61,23 @@ pub enum Draw {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Command {
     pub target: Target,
+    /// In document coordinates, or in the group's child space for a member drawn on its own.
     pub bounds: Rect,
     pub ellipse: bool,
     pub angle: i32,
     pub(crate) rgba: [u8; 4],
     pub(crate) rotation: Rotation,
     pub(crate) coverage: Rect,
+    // The composed group transform and its inverse for a member drawn on its own.
+    pub(crate) place: Option<[SlideTransform; 2]>,
 }
 
 impl Command {
     pub(crate) fn local(&self, point: Point) -> Point {
+        if let Some([_, inverse]) = self.place {
+            let [x, y] = inverse.apply([point.x, point.y]);
+            return Point { x, y };
+        }
         let center = self.bounds.center();
         let (x, y) = self
             .rotation
@@ -85,10 +92,10 @@ impl Command {
 
     pub(crate) fn rotated_bounds(&self) -> Rect {
         let center = self.bounds.center();
-        let corners = self
-            .coverage
-            .corners()
-            .map(|p| self.rotation.apply(p.x, p.y, center.x, center.y));
+        let corners = self.coverage.corners().map(|p| match self.place {
+            Some([place, _]) => place.apply([p.x, p.y]).into(),
+            None => self.rotation.apply(p.x, p.y, center.x, center.y),
+        });
         Rect {
             left: corners.iter().map(|p| p.0).fold(f64::INFINITY, f64::min),
             top: corners.iter().map(|p| p.1).fold(f64::INFINITY, f64::min),

@@ -426,7 +426,12 @@ pub(super) fn read(
             }
             Shape::Rectangle => {}
             Shape::Ellipse => item.ink = Ink::Ellipse,
-            Shape::Connector { .. } => item.ink = Ink::Connector(model.connector_points(id)?),
+            Shape::Connector { .. } => {
+                item.style.angle = 0;
+                item.style.flip_x = false;
+                item.style.flip_y = false;
+                item.ink = Ink::Connector(model.connector_points(id)?);
+            }
             Shape::Path(path) => {
                 charge(remaining, std::mem::size_of_val(path.segments.as_slice()))?;
                 item.ink = Ink::Path(path);
@@ -434,6 +439,9 @@ pub(super) fn read(
             Shape::Picture(_) => item.ink = Ink::Picture,
             Shape::TextBox(_) => {
                 let mut content = model.presented_box(id)?;
+                let frame = item.bounds;
+                content.width = frame.width_emu;
+                content.height = frame.height_emu;
                 if item.style.fill.is_none() {
                     item.style.fill = content.style.fill.take();
                 }
@@ -447,16 +455,25 @@ pub(super) fn read(
                     cancelled,
                 )?;
                 item.ink = Ink::Text { lines };
-                if layer.parent.is_some()
-                    && (item.bounds.width_emu != original.width_emu
-                        || item.bounds.height_emu != original.height_emu)
-                {
-                    return Err(Error::UnsupportedObject(id));
+                let (width, height) = (item.bounds.width_emu, item.bounds.height_emu);
+                if (width, height) != (frame.width_emu, frame.height_emu) {
+                    if layer.parent.is_some() {
+                        return Err(Error::UnsupportedObject(id));
+                    }
+                    item.bounds = frame.resized(&item.style, width, height)?;
                 }
-                if visible.left_emu < 0
-                    || visible.top_emu < 0
-                    || right > size.width_emu as i64
-                    || bottom > size.height_emu as i64
+                // A stroke or shadow may leave the page. The text frame may not.
+                let area = geometry.bounds;
+                if area.left_emu < 0
+                    || area.top_emu < 0
+                    || area
+                        .left_emu
+                        .checked_add_unsigned(area.width_emu)
+                        .is_none_or(|v| v > size.width_emu as i64)
+                    || area
+                        .top_emu
+                        .checked_add_unsigned(area.height_emu)
+                        .is_none_or(|v| v > size.height_emu as i64)
                     || item
                         .bounds
                         .left_emu

@@ -206,8 +206,17 @@ impl Pose {
         }
     }
 
-    /// Converts a current slide point to the object's original coordinate system.
-    pub fn unproject(&self, bounds: SlideRect, point: [f64; 2]) -> Option<[f64; 2]> {
+    /// Like `unproject`, but only a partial clip limits the result.
+    /// Members of an unclipped group can move outside its resting bounds.
+    pub(super) fn reach(&self, bounds: SlideRect, point: [f64; 2]) -> Option<[f64; 2]> {
+        if self.clip == [0., 0., 1., 1.] {
+            self.locate(bounds, point)
+        } else {
+            self.unproject(bounds, point)
+        }
+    }
+
+    fn locate(&self, bounds: SlideRect, point: [f64; 2]) -> Option<[f64; 2]> {
         if !self.visible || self.opacity <= 0. || self.scale <= 0. {
             return None;
         }
@@ -217,14 +226,24 @@ impl Pose {
         for axis in 0..2 {
             let center = low[axis] + 0.5 * span[axis];
             let value = (point[axis] - self.offset_emu[axis] - center) / self.scale + center;
-            if !value.is_finite()
-                || value < low[axis] + self.clip[axis] * span[axis]
-                || value >= low[axis] + self.clip[2 + axis] * span[axis]
-            {
+            if !value.is_finite() {
                 return None;
             }
             projected[axis] = value;
         }
         Some(projected)
+    }
+
+    /// Converts a current slide point to the object's original coordinate system.
+    pub fn unproject(&self, bounds: SlideRect, point: [f64; 2]) -> Option<[f64; 2]> {
+        let low = [bounds.left_emu as f64, bounds.top_emu as f64];
+        let span = [bounds.width_emu as f64, bounds.height_emu as f64];
+        self.locate(bounds, point).filter(|at| {
+            (0..2).all(|axis| {
+                (low[axis] + self.clip[axis] * span[axis]
+                    ..low[axis] + self.clip[2 + axis] * span[axis])
+                    .contains(&at[axis])
+            })
+        })
     }
 }
