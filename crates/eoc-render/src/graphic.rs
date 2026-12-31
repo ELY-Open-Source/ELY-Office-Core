@@ -4,6 +4,7 @@ use crate::simd::Kernels;
 use crate::{
     Command, Draw, EMU_PER_LOGICAL_PX, ImageNotice, Point, Rect, RenderError, Target, Viewport,
 };
+use eoc_model::memory::{self, Category};
 use eoc_model::{Drawing, DrawingStyle, Model, Object, ObjectId, ResolvedBox, Shape, SlideRect};
 use eoc_text::Fonts;
 use tiny_skia::Pixmap;
@@ -235,6 +236,7 @@ impl Surface {
         *remaining = remaining
             .checked_sub(bytes)
             .ok_or(RenderError::ResourceLimit)?;
+        memory::claim(Category::Tiles, bytes as u64)?;
         Ok(())
     }
 
@@ -464,10 +466,12 @@ impl<'a> Builder<'a> {
             return Ok((command, Ink::plain(bounds)));
         }
         let mirrored = rows.is_some() && self.model.slide_transform(id)?.mirrored();
-        let children = if let Shape::Group(members) = shape {
-            self.members(id, members, depth + 1)?
+        // The children's textures are only needed until they are composed into this one.
+        let (children, composed) = if let Shape::Group(members) = shape {
+            let (children, room) = memory::collect(|| self.members(id, members, depth + 1));
+            (children?, room)
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
         let mut area = bounds;
         let mut source = None;
@@ -555,12 +559,19 @@ impl<'a> Builder<'a> {
             paths::fill(&mut canvas, shape, style.fill.as_ref(), unit, base)?;
         }
         match shape {
-            Shape::Group(_) => group(&mut canvas, &surface, source, children)?,
+            Shape::Group(_) => {
+                group(&mut canvas, &surface, source, children)?;
+                drop(composed);
+            }
             Shape::Picture(picture) => {
                 let page = page.unwrap_or(0);
                 let notice = if surface.pads == [0; 4] {
                     picture::draw(&mut canvas, picture, page, self.fonts)?
                 } else {
+                    let _room = memory::reserve(
+                        Category::Scratch,
+                        u64::from(width) * u64::from(height) * 4,
+                    )?;
                     let mut body = Pixmap::new(width, height).ok_or(RenderError::ResourceLimit)?;
                     let notice = picture::draw(&mut body, picture, page, self.fonts)?;
                     let [left, top, ..] = surface.pads;
@@ -576,7 +587,9 @@ impl<'a> Builder<'a> {
                     let size = Rect::from_emu(0, 0, *w, *h)?;
                     let [left, top] = surface.origin();
                     if mirrored {
-                        surface.charge(&mut self.remaining)?;
+                        let (charged, _room) =
+                            memory::collect(|| surface.charge(&mut self.remaining));
+                        charged?;
                         let mut layer = surface.canvas()?;
                         let right = f64::from(surface.pads[2]);
                         let unit = paths::Scale::new(width, height, size).at([right, top]);

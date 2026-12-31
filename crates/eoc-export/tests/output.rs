@@ -129,5 +129,6 @@ fn raster(width: u32, height: u32, layout: PixelLayout, pixels: Vec<u8>) -> Page
         background: [255; 4],
         layout,
         pixels,
+        room: Default::default(),
     }
 }

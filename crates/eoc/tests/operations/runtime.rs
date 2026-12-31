@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::sync::mpsc;
 use std::time::Duration;
 
+use eoc::model::memory::{Category, Exceeded, MemoryError, Quota};
 use eoc::{
     DocumentApp, EngineError, Feature, FontSource, InstructionSet, Limits, Queue, RenderBackend,
     SaveTarget, Session, Support, SupportReason, TaskError, TaskState,
@@ -170,7 +171,16 @@ fn tasks_report_queue_progress_time_usage_and_one_final_state() {
             context.reserve(limit + 1).map(drop)
         })
         .unwrap();
-    assert_eq!(greedy.wait(), Err(TaskError::ResourceLimit));
+    assert_eq!(
+        greedy.wait(),
+        Err(TaskError::Memory(MemoryError::Limit(Exceeded {
+            quota: Quota::Process,
+            category: Category::Scratch,
+            limit,
+            before: 0,
+            after: limit + 1,
+        })))
+    );
 
     // The only worker waits for work queued behind it and closes its own engine.
     let engine = std::sync::Arc::new(engine);

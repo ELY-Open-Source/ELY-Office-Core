@@ -2,6 +2,7 @@ use crate::ImageNotice;
 use crate::geometry::Rotation;
 use crate::graphic::{Builder, Ink};
 use crate::{DevicePoint, DeviceRect, Layout, Point, Rect, RenderError, Viewport};
+use eoc_model::memory::{self, Charge, Priority, Scope};
 use eoc_model::{ModelError, ObjectId, SlideTransform, Snapshot, Version};
 use eoc_text::Fonts;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -135,6 +136,9 @@ pub struct DisplayList {
     pub(crate) commands: Vec<Command>,
     pub(crate) inks: Vec<Ink>,
     notices: Vec<(ObjectId, ImageNotice)>,
+    // Tiles painted later belong to the document that this frame shows.
+    pub(crate) scope: Option<Scope>,
+    _room: Vec<Charge>,
 }
 
 impl DisplayList {
@@ -171,11 +175,15 @@ impl DisplayList {
         commands
             .try_reserve_exact(draws.len())
             .map_err(|_| RenderError::ResourceLimit)?;
-        for &draw in draws {
-            let (command, ink) = builder.prepare(draw)?;
-            commands.push(command);
-            inks.push(ink);
-        }
+        let (prepared, room) = memory::collect(|| {
+            for &draw in draws {
+                let (command, ink) = builder.prepare(draw)?;
+                commands.push(command);
+                inks.push(ink);
+            }
+            Ok::<_, RenderError>(())
+        });
+        prepared?;
         let generation = NEXT_FRAME
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .map_err(|_| ModelError::VersionExhausted)?;
@@ -191,6 +199,9 @@ impl DisplayList {
             commands,
             inks,
             notices: builder.notices,
+            scope: memory::current()
+                .map(|scope| scope.for_document().with_priority(Priority::Ordinary)),
+            _room: room,
         })
     }
 

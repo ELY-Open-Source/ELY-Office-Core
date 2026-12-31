@@ -7,6 +7,8 @@ use crate::itemize::Analysis;
 use crate::{Axis, FontId, FontStyle, Fonts};
 use std::ops::Range;
 
+use eoc_model::memory::MemoryError;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LayoutError {
     InvalidRange,
@@ -17,6 +19,13 @@ pub enum LayoutError {
     FontChanged,
     Io(std::io::ErrorKind),
     ResourceLimit,
+    Memory(MemoryError),
+}
+
+impl From<MemoryError> for LayoutError {
+    fn from(error: MemoryError) -> Self {
+        Self::Memory(error)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

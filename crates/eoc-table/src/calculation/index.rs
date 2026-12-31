@@ -8,6 +8,7 @@ use super::contains;
 pub(super) struct Index {
     by_input: BTreeMap<Bucket, BTreeMap<Address, Vec<CellRange>>>,
     by_formula: BTreeMap<Address, Vec<CellRange>>,
+    ranges: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -59,6 +60,13 @@ fn buckets(range: CellRange, mut visit: impl FnMut(Bucket)) {
 }
 
 impl Index {
+    /// Each range is kept with its formula and in at least one bucket.
+    pub fn bytes(&self) -> usize {
+        let entry = size_of::<(Address, Vec<CellRange>)>();
+        self.by_formula.len() * entry
+            + self.ranges * (2 * size_of::<CellRange>() + size_of::<Bucket>() + entry)
+    }
+
     pub fn inputs(&self, at: Address) -> &[CellRange] {
         self.by_formula.get(&at).map_or(&[], Vec::as_slice)
     }
@@ -81,6 +89,7 @@ impl Index {
 
     pub fn clear(&mut self, at: Address) {
         if let Some(ranges) = self.by_formula.remove(&at) {
+            self.ranges -= ranges.len();
             for range in ranges {
                 buckets(range, |key| {
                     if let Some(users) = self.by_input.get_mut(&key) {
@@ -109,6 +118,7 @@ impl Index {
                     .push(range);
             });
         }
+        self.ranges += ranges.len();
         self.by_formula.insert(at, ranges);
     }
 

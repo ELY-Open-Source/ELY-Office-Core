@@ -5,6 +5,7 @@ mod face;
 mod fonts;
 mod itemize;
 mod layout;
+mod memory;
 mod printer;
 pub use printer::{PrinterFace, PrinterMetrics};
 pub mod search;

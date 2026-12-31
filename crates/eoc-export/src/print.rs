@@ -1,6 +1,7 @@
 //! Sheet sides for a device described entirely by the host. Nothing here asks for a printer.
 use std::num::NonZeroU32;
 
+use eoc_model::memory::{Category, Room, collect, on_behalf, vector};
 use eoc_render::{DeviceRect, ImagePage, MAX_EMU};
 
 use crate::image::{
@@ -277,6 +278,17 @@ impl PrintPlan {
         dpi: u32,
         cancelled: &mut dyn FnMut() -> bool,
     ) -> Result<SideImage, PageError> {
+        let scope = pages.scope();
+        on_behalf(scope.as_ref(), || self.side(pages, side, dpi, cancelled))
+    }
+
+    fn side(
+        &self,
+        pages: &mut PageSet<'_>,
+        side: &Side,
+        dpi: u32,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<SideImage, PageError> {
         checkpoint(cancelled)?;
         if pages.id() != self.pages {
             return Err(PrintError::StalePages.into());
@@ -315,10 +327,7 @@ impl PrintPlan {
         if bytes > LIMIT {
             return Err(PageError::Limit);
         }
-        let mut pixels = Vec::new();
-        pixels
-            .try_reserve_exact(bytes)
-            .map_err(|_| PageError::Limit)?;
+        let (mut pixels, room) = vector(Category::Tiles, bytes)?;
         pixels.resize(bytes, 255);
         let mut image = PageImage {
             width,
@@ -327,13 +336,16 @@ impl PrintPlan {
             background: [255; 4],
             layout,
             pixels,
+            room: Room(room),
         };
         let mut clipped = false;
         if let Some((index, placement)) = side.page {
             let scaled = resolution
                 .scaled(placement.scale)
                 .ok_or(PageError::InvalidResolution)?;
-            let page = pages.rgba(index, scaled, [255; 4], cancelled)?;
+            // The page is only needed until it lies on the paper.
+            let (page, _room) = collect(|| pages.rgba(index, scaled, [255; 4], cancelled));
+            let page = page?;
             let origin =
                 [placement.x, placement.y].map(|v| (v as f64 * resolution.scale()).round() as i64);
             let turn = placement.turned.then_some(self.ticket.turn);

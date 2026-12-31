@@ -221,6 +221,7 @@ pub(super) fn dimensions(bytes: &[u8]) -> Result<(u32, u32), ImageError> {
 pub(super) fn decode(bytes: &[u8], fonts: &Fonts) -> Result<ImagePage, ImageError> {
     let tree = parse(bytes, Some(fonts))?;
     let (width, height) = size(&tree)?;
+    super::claim_pixels(width, height)?;
     let mut pixmap = Pixmap::new(width, height).ok_or(ImageError::ResourceLimit)?;
     let scale = Transform::from_scale(
         width as f32 / tree.size().width(),

@@ -321,3 +321,31 @@ fn an_idle_process_that_exited_after_self_check_is_never_adopted() -> Result<(),
     assert_eq!(pool.ready_pid(Doc)?, None);
     pool.reclaim(Reclaim::Logout)
 }
+
+#[test]
+fn a_short_host_ledger_retires_idle_workers_and_allows_them_again() -> Result<(), Error> {
+    use eoc::model::memory::{Ledger, Limits, ProcessKind};
+
+    let ledger = Ledger::new(Limits {
+        process: 1000,
+        high: 900,
+        low: 500,
+        recovery_interval: Duration::ZERO,
+        reclaim_timeout: Duration::from_secs(60),
+        ..Limits::default()
+    })
+    .unwrap();
+    let pool = IdlePool::new(program(), 16 * GIB, &[Doc], None)?;
+    pool.follow(&ledger);
+    ready(&pool, Doc)?;
+    let active = ledger.process(ProcessKind::Active);
+    active.report(899);
+    assert!(pool.ready_pid(Doc)?.is_some());
+    active.report(900);
+    assert_eq!(pool.ready_pid(Doc)?, None);
+    assert!(pool.login(Doc, local_handshake())?.is_none());
+    active.report(100);
+    while ledger.pressure().is_some() {}
+    ready(&pool, Doc)?;
+    pool.reclaim(Reclaim::Logout)
+}

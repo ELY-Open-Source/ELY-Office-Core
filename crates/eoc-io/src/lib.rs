@@ -16,6 +16,7 @@ pub mod math;
 mod merge;
 mod odf;
 mod opc;
+mod output;
 mod parts;
 mod probe;
 mod repair;
@@ -34,6 +35,7 @@ pub use conversion::{
     ShowConflictKind, SlideDependency, SlideDependencyKind, SlideRange, SlideRangeOptions,
 };
 pub use encryption::Encryption;
+use eoc_model::memory::MemoryError;
 use eoc_model::{Document, Model, ModelError, Object, ObjectId, Shape, Snapshot, TableError};
 pub use external::{ExternalGrant, ExternalKind, ExternalLink, ExternalNotice};
 pub use format::{Conformance, DocumentApp, FileFormat, ImportFormat, Input, OdfVersion};
@@ -83,6 +85,13 @@ pub enum Error {
     Model(ModelError),
     Table(TableError),
     Image(eoc_render::ImageError),
+    Memory(MemoryError),
+}
+
+impl From<MemoryError> for Error {
+    fn from(value: MemoryError) -> Self {
+        Self::Memory(value)
+    }
 }
 
 impl From<eoc_render::ImageError> for Error {

@@ -1,5 +1,7 @@
 use std::ops::Range;
 
+use eoc_model::memory::{Category, Charge, Scope, on_behalf, vector};
+
 use crate::{DeviceRect, DisplayList, FrameKey, RenderError, Target, simd::Kernels};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -26,6 +28,7 @@ pub struct CpuTile {
     area: DeviceRect,
     overlay: Option<Target>,
     pixels: Vec<[u8; 4]>,
+    room: Charge,
 }
 
 impl CpuTile {
@@ -35,6 +38,11 @@ impl CpuTile {
 
     pub fn key(&self) -> FrameKey {
         self.key
+    }
+
+    /// Move the charge for the pixels to a token that is released separately.
+    pub fn take_charge(&mut self) -> Charge {
+        std::mem::take(&mut self.room)
     }
 
     pub fn area(&self) -> DeviceRect {
@@ -60,7 +68,8 @@ fn allocate(
     width: u32,
     height: u32,
     byte_limit: usize,
-) -> Result<Vec<[u8; 4]>, RenderError> {
+    scope: Option<&Scope>,
+) -> Result<(Vec<[u8; 4]>, Charge), RenderError> {
     if area.width == 0
         || area.height == 0
         || area.x.checked_add(area.width).is_none_or(|x| x > width)
@@ -72,12 +81,9 @@ fn allocate(
         .checked_mul(area.height as usize)
         .filter(|&n| n <= byte_limit / 4)
         .ok_or(RenderError::ResourceLimit)?;
-    let mut pixels = Vec::new();
-    pixels
-        .try_reserve_exact(count)
-        .map_err(|_| RenderError::ResourceLimit)?;
+    let (mut pixels, room) = on_behalf(scope, || vector(Category::Tiles, count))?;
     pixels.resize(count, [0; 4]);
-    Ok(pixels)
+    Ok((pixels, room))
 }
 
 fn clip(area: DeviceRect, bounds: DeviceRect) -> Option<(Range<u32>, Range<u32>)> {
@@ -101,7 +107,13 @@ impl DisplayList {
         layer: Layer,
     ) -> Result<CpuTile, RenderError> {
         let viewport = self.key.viewport;
-        let mut pixels = allocate(area, viewport.width(), viewport.height(), byte_limit)?;
+        let (mut pixels, room) = allocate(
+            area,
+            viewport.width(),
+            viewport.height(),
+            byte_limit,
+            self.scope.as_ref(),
+        )?;
         let kernels = Kernels::active();
         for (command, ink) in self.commands.iter().zip(&self.inks) {
             if !layer.includes(command.target) {
@@ -136,6 +148,7 @@ impl DisplayList {
                 .map(|command| command.target)
                 .find(|target| matches!(target, Target::Overlay(..))),
             pixels,
+            room,
         })
     }
 }
@@ -170,15 +183,15 @@ mod tests {
     #[test]
     fn transparent_storage_uses_only_the_requested_pixels() {
         let area = rect(7, 3, 3, 2);
-        let pixels = allocate(area, 10, 5, 24).unwrap();
+        let (pixels, _) = allocate(area, 10, 5, 24, None).unwrap();
         assert_eq!(pixels.as_flattened(), &[0; 24]);
         assert!(matches!(
-            allocate(area, 10, 5, 23),
+            allocate(area, 10, 5, 23, None),
             Err(RenderError::ResourceLimit)
         ));
         let max = u32::MAX;
         assert!(matches!(
-            allocate(rect(0, 0, max, max), max, max, usize::MAX),
+            allocate(rect(0, 0, max, max), max, max, usize::MAX, None),
             Err(RenderError::ResourceLimit)
         ));
     }
@@ -194,7 +207,7 @@ mod tests {
             rect(0, u32::MAX, 1, 1),
         ] {
             assert!(matches!(
-                allocate(area, 10, 5, 0),
+                allocate(area, 10, 5, 0, None),
                 Err(RenderError::InvalidTile)
             ));
         }

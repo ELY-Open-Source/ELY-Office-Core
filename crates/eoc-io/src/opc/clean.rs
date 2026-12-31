@@ -580,7 +580,7 @@ fn cleaned(parts: &Parts) -> Result<Option<(Parts, bool)>> {
 
 pub(crate) fn clean(parts: &mut Parts) -> Result<bool> {
     if let Some((out, active)) = cleaned(parts).map_err(|err| match err {
-        Error::Limit => err,
+        Error::Limit | Error::Memory(_) => err,
         _ => Error::Unrepresentable,
     })? {
         *parts = out;

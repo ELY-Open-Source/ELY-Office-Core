@@ -3,6 +3,7 @@ use std::mem::{size_of, size_of_val};
 use std::ops::Range;
 use std::sync::Arc;
 
+use eoc_model::memory::{Category, Charge};
 use rustybuzz::{BufferFlags, Direction, Face, GlyphBuffer, Language, Script, UnicodeBuffer};
 use ttf_parser::Tag;
 use unicode_segmentation::UnicodeSegmentation;
@@ -361,6 +362,7 @@ pub(crate) struct Cache {
     entries: HashMap<Arc<Key>, Arc<[Shaped]>>,
     order: VecDeque<(Arc<Key>, usize)>,
     bytes: usize,
+    charge: Charge,
 }
 
 impl Cache {
@@ -391,6 +393,7 @@ impl Cache {
             self.bytes -= *cost;
             false
         });
+        self.charge.shrink(self.bytes as u64);
     }
 }
 
@@ -418,7 +421,7 @@ impl Fonts {
     }
 
     pub fn cache_entries(&self) -> usize {
-        self.cache.entries.len()
+        self.cache.lock().entries.len()
     }
 
     pub(crate) fn shape(&mut self, req: Request<'_>) -> Result<Arc<[Shaped]>, LayoutError> {
@@ -426,11 +429,23 @@ impl Fonts {
             .info(req.font)?
             .resolve_axes(req.style.style, &req.style.axes)?;
         let key = Key::new(req, &axes)?;
-        if let Some(hit) = self.cache.entries.get(&key) {
+        let scope = self.scope().cloned();
+        if let Some(hit) = self.cache.lock().entries.get(&key) {
             return Ok(hit.clone());
         }
         let output = key.shape(self.bytes(req.font)?)?;
-        self.cache.insert(key, output.clone(), CACHE_BYTES);
+        // The result is complete either way. Under pressure it is returned without being kept.
+        let charge = match scope {
+            Some(scope) => scope.optional(Category::Fonts, key.cost(&output) as u64),
+            None => Some(Charge::default()),
+        };
+        if let Some(charge) = charge {
+            let mut cache = self.cache.lock();
+            cache.insert(key, output.clone(), CACHE_BYTES);
+            cache.charge.merge(charge);
+            let bytes = cache.bytes as u64;
+            cache.charge.shrink(bytes);
+        }
         Ok(output)
     }
 }

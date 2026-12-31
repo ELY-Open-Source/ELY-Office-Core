@@ -1,4 +1,5 @@
 mod batch;
+mod books;
 mod calculation;
 mod linked;
 pub use linked::LinkedSheet;
@@ -17,10 +18,11 @@ pub use loader::Loader;
 pub use save::{SaveState, UnwrittenCalculation};
 
 use std::mem;
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
 use perennial::{OrdMap, OrdSet};
 
+use crate::memory::{Category, Charge, Priority};
 use crate::{
     CellAddress, ChangeSet, DiagnosticKind, ExternalKey, Location, Model, ModelError, NEXT_ID,
     Object, ObjectId, SlideId, SlideSettings, Style, StyleId, allocate,
@@ -60,6 +62,7 @@ struct Content {
     paths: text::Paths,
     id: ContentId,
     model: Arc<Model>,
+    held: books::Held,
 }
 
 #[derive(Clone)]
@@ -77,6 +80,8 @@ pub struct Snapshot {
     linked: OrdMap<crate::ExternalId, Arc<linked::Book>>,
     recalculate_on_load: Option<bool>,
     changes: Arc<ChangeSet>,
+    // Set when a newer calculation replaces results that this snapshot still shows.
+    lease: Arc<OnceLock<Charge>>,
 }
 
 impl Snapshot {
@@ -126,6 +131,7 @@ impl Snapshot {
                 generation: 0,
             },
             model: Arc::new(model),
+            held: books::Held::default(),
         };
         let mut output = Document::prepare_edit(self, 0, content, changes, ChangeKind::Edit)?;
         output.version.document = document;
@@ -148,9 +154,14 @@ struct State {
     computing: Weak<calculation::Computing>,
 }
 
-fn publish(mut state: MutexGuard<'_, State>, next: Snapshot) -> Snapshot {
+fn publish(state: MutexGuard<'_, State>, next: Snapshot) -> Snapshot {
+    publish_with(state, next, Charge::default())
+}
+
+fn publish_with(mut state: MutexGuard<'_, State>, next: Snapshot, room: Charge) -> Snapshot {
     state.computing = Weak::new();
     let previous = mem::replace(&mut state.current, next.clone());
+    next.content.held.publish_results(&previous, &next, room);
     drop(state);
     drop(previous);
     next
@@ -336,6 +347,7 @@ impl Document {
                 generation: 0,
             },
             model: Arc::new(model),
+            held: books::Held::default(),
         };
         let current = Snapshot {
             version,
@@ -351,6 +363,7 @@ impl Document {
             linked: OrdMap::new(),
             recalculate_on_load: None,
             changes: Arc::default(),
+            lease: Arc::default(),
         };
         Ok(Self {
             read_only,
@@ -467,12 +480,24 @@ impl Document {
                     generation: index as u64 + 1,
                 },
                 model: Arc::new(model.fork()),
+                held: base.content.held.next(),
             };
             if index < cursor {
                 undo.push(mem::replace(&mut content, prefix));
             } else {
                 redo.push(prefix);
             }
+        }
+        let changes = ChangeSet::between(base.model(), &content.model);
+        let growth =
+            base.content
+                .held
+                .grow(base.model(), &content.model, &changes, Priority::Essential)?;
+        let mut before = &content.model;
+        for step in &redo {
+            let added = ChangeSet::between(before, &step.model);
+            step.held.retain_redo(before, &step.model, &added)?;
+            before = &step.model;
         }
         redo.reverse();
         let next = Snapshot {
@@ -482,7 +507,8 @@ impl Document {
             },
             previous: base.version,
             kind: ChangeKind::Restore,
-            changes: Arc::new(ChangeSet::between(base.model(), &content.model)),
+            changes: Arc::new(changes),
+            lease: Arc::default(),
             content,
             results: base.results,
             spills: base.spills,
@@ -494,6 +520,10 @@ impl Document {
             recalculate_on_load: base.recalculate_on_load,
         };
         let mut state = self.empty_for_restore()?;
+        if let Some(growth) = growth {
+            let current = &state.current.content.held;
+            current.supersede(&next.content.held, growth, Category::Undo);
+        }
         state.undo = undo;
         state.redo = redo;
         Ok(publish(state, next))
@@ -715,15 +745,25 @@ impl Document {
                     generation: revision,
                 },
                 model: Arc::new(model),
+                held: base.content.held.next(),
             }
         };
         let mut next = Self::prepare_edit(&base, revision, content, changes, ChangeKind::Edit)?;
+        let held = &base.content.held;
+        let growth = held.grow(
+            base.model(),
+            next.model(),
+            &next.changes,
+            Priority::Ordinary,
+        )?;
         let mut state = self.checked(base.version)?;
         if next.changes.is_empty() {
             next.content.typing = state.current.content.typing;
             return Ok(publish(state, next));
         }
+        let mut category = Category::Snapshot;
         if !state.record_input(&mut next, input) {
+            category = Category::Undo;
             state
                 .undo
                 .try_reserve(1)
@@ -731,7 +771,13 @@ impl Document {
             let previous = state.current.content.clone();
             state.undo.push(previous);
         }
+        if let Some(growth) = growth {
+            held.supersede(&next.content.held, growth, category);
+        }
         let discarded = mem::take(&mut state.redo);
+        for step in &discarded {
+            step.held.retag(Category::Snapshot);
+        }
         let next = publish(state, next);
         drop(discarded);
         Ok(next)
@@ -767,6 +813,8 @@ impl Document {
             };
             let revision = increment(expected.revision)?;
             let changes = ChangeSet::between(base.model(), &target.model);
+            let held = &base.content.held;
+            let growth = held.travel(base.model(), &target.model, &changes);
             let next = Self::prepare_edit(&base, revision, target, changes, kind)?;
             let mut state = self.checked(expected)?;
             if state.saved_revision != saved_revision {
@@ -780,6 +828,9 @@ impl Document {
             };
             to.try_reserve(1).map_err(|_| ModelError::ResourceLimit)?;
             from.pop().ok_or(error)?;
+            if let Some(growth) = growth {
+                held.supersede(&next.content.held, growth, Category::Undo);
+            }
             to.push(base.content);
             return Ok(publish(state, next));
         }
@@ -899,6 +950,7 @@ impl Document {
             linked,
             recalculate_on_load,
             changes: Arc::new(changes),
+            lease: Arc::default(),
         })
     }
 }

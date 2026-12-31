@@ -3,6 +3,7 @@ use super::{
     paths::{Scale, color},
 };
 use crate::{DevicePoint, EMU_PER_PT, RenderError, Rotation};
+use eoc_model::memory::{Category, Charge, reserve};
 use eoc_model::{EditTarget, Model, ObjectId, Script, TextFormat};
 use eoc_text::{Baseline, Fonts, LayoutError, LineBox, Paragraph, StyledRange, TextStyle};
 use tiny_skia::{FillRule, PathBuilder, Pixmap, Transform};
@@ -203,7 +204,7 @@ pub(super) fn draw(
 }
 
 /// A clipped transparent RGBA surface for already shaped horizontal lines.
-pub struct GlyphCanvas(pub(super) Pixmap);
+pub struct GlyphCanvas(pub(super) Pixmap, pub(super) Charge);
 
 impl GlyphCanvas {
     pub const MAX_BYTES: usize = super::MAX_PIXEL_BYTES;
@@ -215,9 +216,9 @@ impl GlyphCanvas {
         if u64::from(width) * u64::from(height) > (byte_limit.min(Self::MAX_BYTES) / 4) as u64 {
             return Err(RenderError::ResourceLimit);
         }
-        Pixmap::new(width, height)
-            .map(Self)
-            .ok_or(RenderError::ResourceLimit)
+        let room = reserve(Category::Tiles, u64::from(width) * u64::from(height) * 4)?;
+        let pixels = Pixmap::new(width, height).ok_or(RenderError::ResourceLimit)?;
+        Ok(Self(pixels, room))
     }
 
     /// The baseline is in device pixels, the scale in pixels per EMU and the angle in 1/60000 degrees.

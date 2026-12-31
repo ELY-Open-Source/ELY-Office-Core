@@ -6,6 +6,7 @@ pub(crate) use document::snap;
 use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use eoc_model::memory::{MemoryError, Room, Scope, collect, on_behalf};
 use eoc_model::{ObjectId, Version};
 use eoc_render::{ImagePage, RenderError};
 
@@ -38,8 +39,15 @@ pub enum PageError {
     /// The page set has no writer for this format.
     UnsupportedFormat,
     Limit,
+    Memory(MemoryError),
     Cancelled,
     Io(std::io::Error),
+}
+
+impl From<MemoryError> for PageError {
+    fn from(error: MemoryError) -> Self {
+        Self::Memory(error)
+    }
 }
 
 impl From<OutputError> for PageError {
@@ -63,6 +71,7 @@ impl From<show::Error> for PageError {
         match error {
             show::Error::Cancelled => Self::Cancelled,
             show::Error::Limit => Self::Limit,
+            show::Error::Memory(error) => Self::Memory(error),
             show::Error::InvalidResolution => Self::InvalidResolution,
             _ => Self::Show(error),
         }
@@ -83,6 +92,7 @@ impl From<RenderError> for PageError {
     fn from(error: RenderError) -> Self {
         match error {
             RenderError::ResourceLimit => Self::Limit,
+            RenderError::Memory(error) => Self::Memory(error),
             _ => Self::Render(error),
         }
     }
@@ -218,6 +228,8 @@ pub struct PageImage {
     pub layout: PixelLayout,
     /// Rows from the top without padding.
     pub pixels: Vec<u8>,
+    /// The charge for the pixels. The default is for pixels that the caller owns.
+    pub room: Room,
 }
 
 impl PageImage {
@@ -264,6 +276,7 @@ impl PageImage {
             background: options.background,
             layout,
             pixels: rgba,
+            room: Room::default(),
         })
     }
 }
@@ -396,6 +409,14 @@ impl<'a> PageSet<'a> {
         self.id
     }
 
+    pub(crate) fn scope(&self) -> Option<Scope> {
+        match &self.source {
+            Source::Document(job) => job.snapshot().scope(),
+            Source::Sheets(pages) => pages.scope().cloned(),
+            Source::Slides(pages) => pages.output.snapshot().scope(),
+        }
+    }
+
     pub fn version(&self) -> Version {
         match &self.source {
             Source::Document(job) => job.snapshot().version(),
@@ -471,16 +492,22 @@ impl<'a> PageSet<'a> {
         cancelled: &mut dyn FnMut() -> bool,
     ) -> Result<PageImage> {
         let resolution = Resolution::dpi(options.dpi).ok_or(PageError::InvalidResolution)?;
-        let page = self
-            .rgba(index, resolution, options.background, cancelled)
-            .inspect_err(|error| {
+        let scope = self.scope();
+        on_behalf(scope.as_ref(), || {
+            let (page, claims) =
+                collect(|| self.rgba(index, resolution, options.background, cancelled));
+            let page = page.inspect_err(|error| {
                 eprintln!(
                     "stage=page_image version={:?} page={index} dpi={} code={error:?}",
                     self.version(),
                     options.dpi
                 );
             })?;
-        PageImage::new(page, options, cancelled)
+            let mut image = PageImage::new(page, options, cancelled)?;
+            image.room = Room::from(claims);
+            image.room.0.shrink(image.pixels.capacity() as u64);
+            Ok(image)
+        })
     }
 
     pub fn pdf(&self, cancelled: &mut dyn FnMut() -> bool) -> Result<Vec<u8>> {

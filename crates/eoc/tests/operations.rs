@@ -1,5 +1,7 @@
 #[path = "operations/content.rs"]
 mod content;
+#[path = "operations/memory.rs"]
+mod memory;
 #[path = "operations/playback.rs"]
 mod playback;
 #[path = "operations/runtime.rs"]

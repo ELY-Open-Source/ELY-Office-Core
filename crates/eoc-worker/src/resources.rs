@@ -2,6 +2,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
 
+use eoc::model::memory::{self, Category, Charge, Scope, Shared};
+
 use crate::Error;
 use crate::codec::{Body, Fields};
 
@@ -37,13 +39,47 @@ impl ResourceRef {
 struct Resource {
     generation: u64,
     data: Arc<[u8]>,
+    held: Option<Shared>,
+}
+
+/// The bytes one reference names, charged for as long as they are read.
+#[derive(Debug)]
+pub(super) struct Part {
+    pub data: Arc<[u8]>,
+    _held: Option<Shared>,
+    _copy: Charge,
+}
+
+impl std::ops::Deref for Part {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.data
+    }
 }
 
 /// Finished, immutable uploads. Every lookup names the owning session.
 #[derive(Default)]
-pub(super) struct Resources(HashMap<u128, BTreeMap<u64, Resource>>);
+pub(super) struct Resources {
+    owned: HashMap<u128, BTreeMap<u64, Resource>>,
+    scope: Option<Scope>,
+}
 
 impl Resources {
+    pub(super) fn new(scope: Scope) -> Self {
+        Self {
+            owned: HashMap::new(),
+            scope: Some(scope),
+        }
+    }
+
+    fn reserve(&self, size: usize) -> Result<Charge, Error> {
+        let scope = self.scope.as_ref();
+        Ok(memory::on_behalf(scope, || {
+            memory::reserve(Category::Scratch, size as u64)
+        })?)
+    }
+
     /// Reports whether the exact resource is already held, or refuses the offer.
     pub(super) fn offer(
         &self,
@@ -58,7 +94,7 @@ impl Resources {
         if size > MAX_RESOURCE_BYTES {
             return Err(Error::ResourceLimit);
         }
-        let Some(owned) = self.0.get(&session) else {
+        let Some(owned) = self.owned.get(&session) else {
             return Ok(false);
         };
         let held = owned.get(&id);
@@ -93,23 +129,32 @@ impl Resources {
         session: u128,
         id: u64,
         generation: u64,
-        data: Vec<u8>,
+        data: impl AsRef<[u8]>,
     ) -> Result<(), Error> {
+        let data = data.as_ref();
         if !self.offer(session, id, generation, data.len())? {
-            self.0.entry(session).or_default().insert(
+            // The upload and the shared copy exist side by side while the copy is made.
+            let copy = self.reserve(data.len())?;
+            let data: Arc<[u8]> = data.into();
+            drop(copy);
+            let held = memory::on_behalf(self.scope.as_ref(), || {
+                memory::hold(Category::SharedMemory, &data)
+            })?;
+            self.owned.entry(session).or_default().insert(
                 id,
                 Resource {
                     generation,
-                    data: data.into(),
+                    data,
+                    held,
                 },
             );
         }
         Ok(())
     }
 
-    pub(super) fn get(&self, session: u128, wanted: &ResourceRef) -> Result<Arc<[u8]>, Error> {
+    pub(super) fn get(&self, session: u128, wanted: &ResourceRef) -> Result<Part, Error> {
         let held = self
-            .0
+            .owned
             .get(&session)
             .and_then(|owned| owned.get(&wanted.id))
             .ok_or(Error::InvalidHandle)?;
@@ -124,14 +169,23 @@ impl Resources {
             .filter(|part| !part.is_empty())
             .ok_or(Error::Corrupt)?;
         Ok(if part.len() == held.data.len() {
-            Arc::clone(&held.data)
+            Part {
+                data: Arc::clone(&held.data),
+                _held: held.held.clone(),
+                _copy: Charge::default(),
+            }
         } else {
-            part.into()
+            let copy = self.reserve(part.len())?;
+            Part {
+                data: part.into(),
+                _held: None,
+                _copy: copy,
+            }
         })
     }
 
     pub(super) fn withdraw(&mut self, session: u128, id: u64, generation: u64) {
-        if let Some(owned) = self.0.get_mut(&session)
+        if let Some(owned) = self.owned.get_mut(&session)
             && owned
                 .get(&id)
                 .is_some_and(|resource| resource.generation == generation)
@@ -141,7 +195,7 @@ impl Resources {
     }
 
     pub(super) fn close_session(&mut self, session: u128) {
-        self.0.remove(&session);
+        self.owned.remove(&session);
     }
 }
 

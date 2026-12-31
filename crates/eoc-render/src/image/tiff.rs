@@ -7,6 +7,7 @@ mod tests;
 use std::io::Cursor;
 
 use ::image::{ImageFormat, ImageReader};
+use eoc_model::memory::{self, Category};
 use tiff::TiffError;
 use tiff::decoder::{ChunkType, Decoder};
 use tiff::tags::{CompressionMethod, Tag};
@@ -123,8 +124,8 @@ impl Canvas {
             _ => return Err(InvalidData),
         };
         let len = pixel_bytes(width, height)?;
-        let mut rgba = Vec::new();
-        rgba.try_reserve_exact(len).map_err(|_| ResourceLimit)?;
+        let (mut rgba, room) = memory::scratch(Category::Decode, len)?;
+        memory::pledge(room);
         rgba.resize(len, 0);
         Ok(Self {
             image: ImagePage {
@@ -169,6 +170,7 @@ pub(super) fn decode(data: &[u8], page: u32) -> Result<(ImagePage, u32), ImageEr
     let planes = reader.image_buffer_layout()?.planes;
     let mut canvas = Canvas::new(width, height, orientation)?;
     let mut buffer = Vec::new();
+    let mut _room = memory::Charge::default();
     for unit in 0..units {
         let left = unit % columns * chunk_width;
         let top = unit / columns * chunk_height;
@@ -182,9 +184,9 @@ pub(super) fn decode(data: &[u8], page: u32) -> Result<(ImagePage, u32), ImageEr
             .checked_mul(planes)
             .filter(|&n| n <= MAX_PIXEL_BYTES)
             .ok_or(ResourceLimit)?;
-        buffer
-            .try_reserve_exact(len.saturating_sub(buffer.len()))
-            .map_err(|_| ResourceLimit)?;
+        if len > buffer.capacity() {
+            (buffer, _room) = memory::vector(Category::Scratch, len)?;
+        }
         buffer.resize(len, 0);
         for (plane, bytes) in buffer.chunks_exact_mut(stride).enumerate() {
             let index = unit as usize + plane * units as usize;

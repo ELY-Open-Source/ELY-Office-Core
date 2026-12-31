@@ -7,6 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+eoc-model = { path = "../eoc-model" }
 rustybuzz.workspace = true
 ttf-parser.workspace = true
 unicode-bidi.workspace = true

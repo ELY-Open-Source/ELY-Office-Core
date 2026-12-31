@@ -4,7 +4,9 @@ use std::sync::Arc;
 use eoc_io::{Package, Result};
 use zeroize::Zeroizing;
 
-use crate::model::{Diagnostic, Document, DocumentId, Version};
+use crate::memory::admit;
+use crate::model::memory::{Account, Ledger};
+use crate::model::{Diagnostic, Document, DocumentId, ModelError, Version};
 use crate::{
     ActionState, DocumentApp, Encryption, Engine, EngineError, FileError, Input, LoadProgress,
     Queue, Session, Source, Task, TaskContext, TaskError,
@@ -34,6 +36,7 @@ impl OpenOptions {
 
 /// A parsed document that no session owns yet.
 pub struct Opened {
+    account: Account,
     package: Package,
     document: Document,
 }
@@ -68,22 +71,33 @@ impl DocumentInfo {
 pub(crate) fn file_error(error: FileError) -> TaskError<FileError> {
     match error {
         FileError::Cancelled => TaskError::Cancelled,
+        FileError::Memory(error) | FileError::Model(ModelError::Memory(error)) => {
+            TaskError::Memory(error)
+        }
         error => TaskError::Failed(error),
     }
 }
 
 fn opened(
     context: &TaskContext,
-    bytes: u64,
+    ledger: &Ledger,
     read: impl FnOnce() -> Result<(Package, Document)>,
 ) -> std::result::Result<Opened, TaskError<FileError>> {
     context.check()?;
-    let _input = context.reserve(bytes)?;
-    let (package, document) = read().map_err(file_error)?;
+    let (account, (package, document)) = admit(ledger, |account| {
+        let (package, document) = read()?;
+        document.set_account(account)?;
+        Ok((package, document))
+    })
+    .map_err(file_error)?;
     context.check()?;
     let body = package.load_progress().body;
     context.progress(body.loaded as u64, Some(body.total as u64));
-    Ok(Opened { package, document })
+    Ok(Opened {
+        account,
+        package,
+        document,
+    })
 }
 
 impl Engine {
@@ -94,8 +108,10 @@ impl Engine {
         data: Arc<[u8]>,
         options: OpenOptions,
     ) -> std::result::Result<Task<Opened, FileError>, EngineError> {
+        let ledger = self.ledger().clone();
         self.submit(queue, move |context| {
-            opened(context, data.len() as u64, || {
+            let _input = context.reserve(data.len() as u64)?;
+            opened(context, &ledger, || {
                 Package::open_bytes(&data, options.credential(), options.first_units)
             })
         })
@@ -107,12 +123,9 @@ impl Engine {
         file: File,
         options: OpenOptions,
     ) -> std::result::Result<Task<Opened, FileError>, EngineError> {
+        let ledger = self.ledger().clone();
         self.submit(queue, move |context| {
-            let size = file
-                .metadata()
-                .map_err(|error| TaskError::Failed(FileError::Io(error.kind())))?
-                .len();
-            opened(context, size, || {
+            opened(context, &ledger, || {
                 Package::open_source(&file, options.credential(), options.first_units)
             })
         })
@@ -126,10 +139,14 @@ impl<'a> Session<'a> {
         opened: Opened,
         source: Option<Source<'a>>,
     ) -> Result<DocumentId> {
-        let Opened { package, document } = opened;
+        let Opened {
+            account,
+            package,
+            document,
+        } = opened;
         match source {
-            Some(source) => self.attach_source(source, (package, document)),
-            None => Ok(self.attach(document, None, Some(package))?),
+            Some(source) => self.attach_source(source, (account, (package, document))),
+            None => Ok(self.attach(account, document, None, Some(package))?),
         }
     }
 

@@ -216,6 +216,11 @@ impl PivotCache {
         })
     }
 
+    pub(crate) fn bytes(&self) -> usize {
+        let fields: usize = self.fields.iter().map(|s| size_of_val(s) + s.len()).sum();
+        size_of::<Self>() + fields + self.records.as_deref().map_or(0, size_of_val)
+    }
+
     pub fn available(&self) -> bool {
         self.records.is_some()
     }

@@ -95,6 +95,35 @@ impl Cells {
         self.entry(key).map(|e| &e.cell)
     }
 
+    fn entry_bytes(entry: &Entry) -> usize {
+        let formula = match &entry.data {
+            Data::Formula(source) => source.len(),
+            _ => 0,
+        };
+        size_of::<(Key, Entry)>()
+            + entry.cell.text.len()
+            + formula
+            + entry.number_format.as_ref().map_or(0, |code| code.len())
+    }
+
+    pub(super) fn total_bytes(&self) -> usize {
+        self.blocks
+            .values()
+            .flat_map(|block| block.values())
+            .map(Self::entry_bytes)
+            .sum()
+    }
+
+    pub(super) fn changed_bytes(&self, other: &Self) -> usize {
+        self.diff(other)
+            .filter_map(|change| match change {
+                DiffItem::Add(key, _) | DiffItem::Remove(key, _) => self.entry(key),
+                DiffItem::Update { old: (key, _), .. } => self.entry(key),
+            })
+            .map(Self::entry_bytes)
+            .sum()
+    }
+
     pub(super) fn iter(&self) -> impl Iterator<Item = (&Key, &Cell)> {
         self.blocks
             .values()

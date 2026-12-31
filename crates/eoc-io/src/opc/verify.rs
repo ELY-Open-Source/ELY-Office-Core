@@ -371,7 +371,7 @@ fn validate(book: &Opc<'_>, out: &Parts) -> Result<()> {
 
 pub(super) fn check(book: &Opc<'_>, out: &Parts) -> Result<()> {
     validate(book, out).map_err(|err| match err {
-        Error::Limit => err,
+        Error::Limit | Error::Memory(_) => err,
         _ => Error::Unrepresentable,
     })
 }

@@ -9,6 +9,7 @@ mod tests;
 
 use crate::{ImagePage, MAX_EMU, RenderError, image};
 use eoc_model::Equation;
+use eoc_model::memory::{Category, claim};
 use eoc_text::{FontId, FontIssue, Fonts, TextStyle};
 use font::Metrics;
 pub(crate) use font::{GlyphLine, glyph_line};
@@ -95,7 +96,8 @@ impl MathLayout {
         if width == 0 || height == 0 {
             return Err(RenderError::InvalidGeometry);
         }
-        image::pixel_bytes(width, height).map_err(|_| RenderError::ResourceLimit)?;
+        let bytes = image::pixel_bytes(width, height).map_err(|_| RenderError::ResourceLimit)?;
+        claim(Category::Tiles, bytes as u64)?;
         let mut canvas = Pixmap::new(width, height).ok_or(RenderError::ResourceLimit)?;
         let scale = (
             f64::from(width) / self.width_emu() as f64,

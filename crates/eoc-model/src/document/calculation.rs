@@ -437,6 +437,7 @@ impl Snapshot {
             },
             recalculate_on_load: self.recalculate_on_load,
             changes: Arc::new(changes),
+            lease: Arc::default(),
         }
     }
 
@@ -690,6 +691,7 @@ impl Document {
             linked: base.linked.clone(),
             recalculate_on_load: calculation.recalculate_on_load,
             changes: Arc::new(ChangeSet::calculation(base.model(), changed)),
+            lease: Arc::default(),
         };
         checkpoint()?;
         base.model()
@@ -700,9 +702,11 @@ impl Document {
                     base.version.revision, calculation.round
                 );
             })?;
+        let held = &base.content.held;
+        let room = held.results_room(base.results.len(), next.results.len())?;
         let state = self.check_round(&calculation)?;
         checkpoint()?;
-        Ok(publish(state, next))
+        Ok(super::publish_with(state, next, room))
     }
 
     pub fn invalidate_external(&self, expected: Version) -> Result<Snapshot, ModelError> {

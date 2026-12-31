@@ -223,6 +223,17 @@ impl Formula {
         &self.code.source
     }
 
+    /// Bytes that only this copy holds. Filled copies share one parsed program.
+    pub(crate) fn own_bytes(&self) -> usize {
+        if Arc::strong_count(&self.code) > 1 {
+            return 0;
+        }
+        size_of::<Program>()
+            + self.code.source.len()
+            + size_of_val(self.code.references.as_slice())
+            + size_of_val(self.code.nodes.as_slice())
+    }
+
     pub fn root(&self) -> NodeId {
         self.code.root
     }

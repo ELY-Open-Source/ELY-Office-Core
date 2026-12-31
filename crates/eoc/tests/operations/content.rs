@@ -58,10 +58,12 @@ fn documents_open_in_a_task_and_report_type_revision_permission_and_events() {
         .open_bytes(Queue::Interactive, bytes.clone(), OpenOptions::default())
         .unwrap();
     let opened = task.wait().unwrap();
-    assert_eq!(engine.usage().memory_bytes, 0);
+    let held = engine.usage().memory_bytes;
+    assert!(held > bytes.len() as u64);
     let probe = eoc::probe(&bytes, Some("docx")).unwrap();
     assert_eq!(opened.input(), probe.input);
     let id = session.attach_opened(opened, None).unwrap();
+    assert_eq!(engine.usage().memory_bytes, held);
     assert!(session.document_ids().eq([id]));
     let info = session.document_info(id).unwrap();
     assert_eq!(info.app(), Some(DocumentApp::Doc));
@@ -320,6 +322,7 @@ fn storage_returns_written_revision_fingerprint_differences_and_refusals() {
             tx.set_paragraph_properties(controlled, properties)
         })
         .unwrap();
+    let before = engine.usage().memory_bytes;
     let written = engine
         .encode_output(Queue::Standard, job)
         .unwrap()
@@ -336,8 +339,9 @@ fn storage_returns_written_revision_fingerprint_differences_and_refusals() {
     let copy = reopened.open_bytes(bytes).unwrap();
     let copy = reopened.document(copy).unwrap().snapshot().unwrap();
     assert_eq!(copy.model().order().len(), edited.model().order().len());
+    assert_eq!(engine.usage().memory_bytes, before + bytes.len() as u64);
     drop(written);
-    assert_eq!(engine.usage().memory_bytes, 0);
+    assert_eq!(engine.usage().memory_bytes, before);
 
     let odt = FileFormat::Odt(OdfVersion::V1_4);
     let convert = |confirmed| OutputTarget::Convert {

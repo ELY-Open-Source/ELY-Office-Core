@@ -6,8 +6,9 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 
-use super::{Memory, Outcome, Queue, Record, Task, TaskContext, TaskError, TaskId, TaskState};
+use super::{Outcome, Queue, Record, Task, TaskContext, TaskError, TaskId, TaskState};
 use crate::EngineError;
+use crate::model::memory::{Ledger, Priority};
 
 const FAIR_TURN: u64 = 4;
 
@@ -64,7 +65,7 @@ impl Queues {
 pub(crate) struct Pool {
     parallelism: NonZeroUsize,
     capacity: usize,
-    pub(crate) memory: Arc<Memory>,
+    pub(crate) ledger: Ledger,
     queues: Mutex<Queues>,
     ready: Condvar,
 }
@@ -76,11 +77,11 @@ pub(crate) struct Load {
 }
 
 impl Pool {
-    pub fn new(parallelism: NonZeroUsize, capacity: usize, memory_bytes: u64) -> Self {
+    pub fn new(parallelism: NonZeroUsize, capacity: usize, ledger: Ledger) -> Self {
         Self {
             parallelism,
             capacity,
-            memory: Arc::new(Memory::new(memory_bytes)),
+            ledger,
             queues: Mutex::default(),
             ready: Condvar::new(),
         }
@@ -109,7 +110,8 @@ impl Pool {
         queue: Queue,
         work: impl FnOnce(&TaskContext) -> Result<T, TaskError<E>> + Send + 'static,
     ) -> Result<Task<T, E>, EngineError> {
-        let record = Arc::new(Record::new(queue).ok_or(EngineError::ResourceLimit)?);
+        let record =
+            Arc::new(Record::new(queue, self.ledger.task(None)).ok_or(EngineError::ResourceLimit)?);
         let outcome: Outcome<T, E> = Arc::default();
         let slot = Arc::clone(&outcome);
         let entry = Entry {
@@ -185,11 +187,13 @@ impl Pool {
         let Entry { record, run } = entry;
         let context = TaskContext {
             record: Arc::clone(&record),
-            memory: Arc::clone(&self.memory),
         };
         record.start();
         RUNNING.with_borrow_mut(|ids| ids.push(record.id));
-        let state = run(&context);
+        let state = record
+            .account
+            .scope(Priority::Ordinary)
+            .enter(|| run(&context));
         RUNNING.with_borrow_mut(Vec::pop);
         self.queues().running.retain(|r| r.id != record.id);
         record.finish(state);

@@ -203,7 +203,7 @@ impl Package {
                 read_only: false,
                 base,
                 links: Vec::new(),
-                parts: Parts::default(),
+                parts: Parts::holding(&imported.bytes)?,
                 protection: None,
                 imported: Some(imported),
                 source_cursor: std::sync::Mutex::new(()),

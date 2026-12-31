@@ -307,6 +307,7 @@ fn serve(lifeline: Lifeline, channel: Channel, key: u128) -> Result<Status, Erro
         first == Op::Batch,
         background,
         Arc::clone(&hub.resources),
+        hub.memory.clone(),
     );
     hub.activate(process.generation)?;
     reply.hello = Some(agreed);
@@ -385,6 +386,8 @@ pub fn run() -> ExitCode {
 mod tests {
     use super::*;
     use crate::MAX_ATOM_BYTES;
+    use crate::wire::CHUNK_BYTES;
+    use eoc::model::memory::Category;
 
     #[test]
     fn handshake_requires_the_bootstrap_key_and_clean_initial_state() {
@@ -448,7 +451,14 @@ mod tests {
             let link = hub.connect(Op::Start, local).unwrap();
             hub.activate(9).unwrap();
             let resources = Arc::clone(&hub.resources);
-            let process = Process::new(9, local.features, false, None, resources);
+            let process = Process::new(
+                9,
+                local.features,
+                false,
+                None,
+                resources,
+                hub.memory.clone(),
+            );
             Self { hub, process, link }
         }
 
@@ -688,5 +698,118 @@ mod tests {
             chunk.payload.resize(8 + size, 1);
             assert!(matches!(bench.hub.accept(chunk), Err(Error::Corrupt)));
         }
+    }
+
+    fn body(op: Op, lane: (u128, u64), request: u64, values: &[u64]) -> Frame {
+        let mut frame = Frame::new(op, request, 9);
+        (frame.session, frame.document) = lane;
+        for value in values {
+            frame.payload.extend(value.to_le_bytes());
+        }
+        frame
+    }
+
+    #[test]
+    fn uploads_pictures_and_queues_are_charged_once_and_all_returned() {
+        let mut bench = Bench::new();
+        let memory = bench.hub.memory.clone();
+        let total = |category| memory.usage().category(category);
+        let font = include_bytes!("../../../tests/fixtures/fonts/Latn/font.ttf");
+        let size = font.len() as u64;
+        let idle = memory.usage().bytes;
+        let session = bench.session(2);
+        let document = bench.send(create(session, 1)).document;
+        let lane = (session, document);
+        for (request, text) in [(2, b"x"), (3, b"y")] {
+            let insert = edit(
+                Op::InsertAtom,
+                session,
+                document,
+                request,
+                request - 2,
+                text,
+            );
+            assert_eq!(bench.send(insert).status, Status::Success);
+        }
+
+        // The room is reserved with the offer, before any byte arrives.
+        let offer = body(Op::Share, (session, 0), 1, &[7, 1, size]);
+        bench.hub.accept(offer).unwrap();
+        assert_eq!(total(Category::SharedMemory), size);
+        let mut offset = 0;
+        for part in font.chunks(CHUNK_BYTES) {
+            bench.hub.next_output(bench.link).unwrap().unwrap();
+            let mut chunk = body(Op::Chunk, (session, 0), 1, &[offset]);
+            chunk.payload.extend(part);
+            offset += part.len() as u64;
+            bench.hub.accept(chunk).unwrap();
+        }
+        let shared = bench.hub.next_output(bench.link).unwrap().unwrap();
+        assert_eq!((shared.op, shared.status), (Op::Share, Status::Success));
+        assert_eq!(total(Category::SharedMemory), size);
+        let attach = body(Op::AttachFont, lane, 4, &[7, 1, 0, size]);
+        assert_eq!(bench.send(attach).status, Status::Success);
+        // The document's fonts use the same allocation.
+        assert_eq!(total(Category::SharedMemory), size);
+        let usage = memory.usage();
+        let block = usage.blocks.iter().find(|b| b.bytes == size).unwrap();
+        assert_eq!(block.holders.len(), 2);
+
+        let (width, height) = (320, 200);
+        let pixels = width * height * 4;
+        let mut render = |request, scroll| {
+            let values = [5, 2, 0, 0, width, height, 1_f64.to_bits(), scroll];
+            let reply = bench.send(body(Op::Render, lane, request, &values));
+            assert_eq!(reply.status, Status::Success);
+            while total(Category::Queue) > 0 {
+                bench.hub.next_output(bench.link).unwrap().unwrap();
+            }
+        };
+        render(2, 0);
+        // The stream sends the held picture itself, so it is not charged again.
+        assert_eq!(total(Category::SharedMemory), size + pixels);
+        assert_eq!(total(Category::Tiles), 0);
+        let held = memory.usage().documents[0].bytes;
+        assert!(held >= pixels);
+        render(3, 8);
+        assert_eq!(total(Category::SharedMemory), size + 2 * pixels);
+
+        bench
+            .hub
+            .accept(body(Op::Withdraw, (session, 0), 0, &[7, 1]))
+            .unwrap();
+        assert_eq!(total(Category::SharedMemory), size + 2 * pixels);
+        let mut close = Frame::new(Op::CloseSession, 3, 9);
+        close.session = session;
+        assert_eq!(bench.send(close).status, Status::Success);
+        assert_eq!(memory.usage().bytes, idle);
+        assert!(memory.usage().documents.is_empty() && memory.usage().blocks.is_empty());
+    }
+
+    #[test]
+    fn an_upload_or_picture_without_room_is_refused_and_the_session_goes_on() {
+        use eoc::model::memory::Limits;
+
+        let mut bench = Bench::new();
+        let memory = bench.hub.memory.clone();
+        let session = bench.session(2);
+        let document = bench.send(create(session, 1)).document;
+        let used = memory.usage().bytes;
+        let room = used + 100_000;
+        memory
+            .set_limits(Limits {
+                process: room,
+                high: room,
+                low: used + 1,
+                ..Limits::default()
+            })
+            .unwrap();
+        let offer = body(Op::Share, (session, 0), 1, &[7, 1, 200_000]);
+        assert_eq!(bench.send(offer).status, Status::ResourceLimit);
+        let values = [5, 0, 0, 0, 320, 200, 1_f64.to_bits(), 0];
+        let picture = bench.send(body(Op::Render, (session, document), 2, &values));
+        assert_eq!(picture.status, Status::ResourceLimit);
+        assert_eq!(memory.usage().bytes, used);
+        assert_eq!(bench.count(session, document, 3).status, Status::Success);
     }
 }

@@ -580,6 +580,7 @@ dependencies = [
 name = "eoc-text"
 version = "0.1.0"
 dependencies = [
+ "eoc-model",
  "regex",
  "rustybuzz",
  "sha2",

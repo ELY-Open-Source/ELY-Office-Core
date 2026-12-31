@@ -1,6 +1,7 @@
 use super::gradient::Gradient;
 use super::*;
 use eoc_model::Fill;
+use eoc_model::memory::{self, Category};
 use eoc_render::{
     DevicePoint, DeviceRect, DisplayList, Draw, EMU_PER_LOGICAL_PX, GlyphCanvas, Layout, Viewport,
     simd::Kernels,
@@ -135,7 +136,8 @@ fn structure(
         width,
         height,
     } = subrect(area, size, item.bounds)?;
-    let mut image = data.image(fonts, width, height, cancelled)?;
+    let (image, _room) = memory::collect(|| data.image(fonts, width, height, cancelled));
+    let mut image = image?;
     let stride = width as usize * 4;
     if image.width != width
         || image.height != height
@@ -256,9 +258,8 @@ pub(super) fn render(
     let initial = page
         .background
         .map_or_else(|| premultiply(background), |[r, g, b]| [r, g, b, 255]);
-    let mut rgba = Vec::new();
-    rgba.try_reserve_exact(count as usize * 4)
-        .map_err(|_| Error::Limit)?;
+    let (mut rgba, room) = memory::vector(Category::Tiles, count as usize * 4)?;
+    memory::pledge(room);
     for i in 0..count {
         if i.is_multiple_of(1_048_576) {
             checkpoint(cancelled)?;

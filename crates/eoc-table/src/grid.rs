@@ -185,7 +185,11 @@ impl GridView {
             .as_ref()
             .map(|selection| Selection::new(table, selection.anchor, selection.focus))
             .transpose()?;
-        layout.collect(grid, selection.as_ref(), self.prefetch, self.cell_limit)?;
+        let calm = snapshot
+            .scope()
+            .is_none_or(|scope| scope.ledger().allows_prefetch());
+        let prefetch = if calm { self.prefetch } else { 0 };
+        layout.collect(grid, selection.as_ref(), prefetch, self.cell_limit)?;
         if table
             .annotations()
             .rules

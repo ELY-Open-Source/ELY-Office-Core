@@ -2,11 +2,13 @@ use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
 
+use eoc::model::memory::{self, Category, Priority};
 use eoc::model::{CellAddress, DocumentId, Model, ModelError, ObjectId, Snapshot};
 use eoc::render::{EMU_PER_LOGICAL_PX, ImageError, RenderError};
 use eoc::text::{Fonts, LayoutError, TextStyle};
 use eoc::{FileError, Layout, Session};
 
+use crate::block::Block;
 use crate::codec::{Body, Fields, encode_place};
 use crate::edits::{self, model_error};
 use crate::events::{Event, EventKind, MAX_DOCUMENTS, Warning};
@@ -14,7 +16,7 @@ use crate::frames::{CLOSE_VIEW, Change, DOCUMENT_VIEWS, FrameInfo, Frames, pixel
 use crate::launch::random_id;
 use crate::playback::{PlayCommand, Playback};
 use crate::priority::Background;
-use crate::resources::{ResourceRef, Resources};
+use crate::resources::{Part, ResourceRef, Resources};
 use crate::wire::{Class, Frame, Op, Status};
 use crate::{
     Checkpoint, Command, DocumentSummary, Error, Handshake, Inputs, MAX_ATOM_BYTES, MAX_ATOMS,
@@ -27,13 +29,19 @@ struct Opened {
     font_changes: u64,
     views: BTreeMap<u64, Frames>,
     playback: Option<Playback>,
+    scope: Option<memory::Scope>,
 }
 
 impl Opened {
-    fn new(id: DocumentId) -> Self {
+    fn new(id: DocumentId, scope: Option<memory::Scope>) -> Self {
+        let fonts = Fonts::default();
+        if let Some(scope) = &scope {
+            fonts.set_scope(scope);
+        }
         Self {
             id,
-            fonts: Fonts::default(),
+            scope,
+            fonts,
             font_changes: 0,
             views: BTreeMap::new(),
             playback: None,
@@ -41,7 +49,6 @@ impl Opened {
     }
 }
 
-#[derive(Default)]
 struct Access {
     session: Session<'static>,
     documents: BTreeMap<u64, Opened>,
@@ -54,6 +61,7 @@ pub(super) struct Process {
     pub batch: bool,
     pub features: u64,
     pub resources: Arc<Mutex<Resources>>,
+    memory: memory::Ledger,
     opened_session: bool,
     created_document: bool,
     next_document: u64,
@@ -64,7 +72,7 @@ pub(super) struct Process {
 /// What a request produces besides its answer.
 #[derive(Default)]
 pub(super) struct Output {
-    pub stream: Option<Arc<Vec<u8>>>,
+    pub stream: Option<Arc<Block>>,
     pub events: Vec<Event>,
 }
 
@@ -141,7 +149,9 @@ fn file_refusal(error: FileError, model: Option<&Model>) -> Refusal {
         FileError::CredentialRequired => Error::PasswordRequired,
         FileError::InvalidCredential => Error::InvalidPassword,
         FileError::ProtectionRequired => Error::ProtectionUnavailable,
-        FileError::Limit | FileError::ShowCommentLimit => Error::ResourceLimit,
+        FileError::Limit | FileError::ShowCommentLimit | FileError::Memory(_) => {
+            Error::ResourceLimit
+        }
         FileError::Unsupported | FileError::Unrepresentable => Error::Unsupported,
         FileError::ReadOnly => Error::ReadOnly,
         FileError::NeedsNewFile | FileError::ConfirmationRequired => Error::LossySave,
@@ -149,7 +159,7 @@ fn file_refusal(error: FileError, model: Option<&Model>) -> Refusal {
         FileError::ShowCommentConflict | FileError::Incomplete => Error::Conflict,
         FileError::SourceLockPoisoned => Error::InternalError,
         FileError::Io(kind) => Error::Io(kind.into()),
-        FileError::Image(ImageError::ResourceLimit) => Error::ResourceLimit,
+        FileError::Image(ImageError::ResourceLimit | ImageError::Memory(_)) => Error::ResourceLimit,
         FileError::Image(ImageError::Unsupported) => Error::Unsupported,
         FileError::Integrity
         | FileError::InvalidXml
@@ -165,7 +175,7 @@ fn file_refusal(error: FileError, model: Option<&Model>) -> Refusal {
 
 fn font_error(error: LayoutError) -> Error {
     match error {
-        LayoutError::ResourceLimit => Error::ResourceLimit,
+        LayoutError::ResourceLimit | LayoutError::Memory(_) => Error::ResourceLimit,
         LayoutError::Io(kind) => Error::Io(kind.into()),
         LayoutError::MissingFont => Error::Unsupported,
         LayoutError::FontChanged => Error::StaleRevision,
@@ -180,7 +190,7 @@ fn render_refusal(error: RenderError, model: &Model, object: ObjectId) -> Refusa
     let error = match error {
         RenderError::Model(error) => return model_refusal(error, Some(model)),
         RenderError::Layout(error) => font_error(error),
-        RenderError::ResourceLimit => Error::ResourceLimit,
+        RenderError::ResourceLimit | RenderError::Memory(_) => Error::ResourceLimit,
         RenderError::UnsupportedObject(_) | RenderError::UnsupportedGlyph(_) => Error::Unsupported,
         RenderError::StaleFrame => Error::StaleRevision,
         _ => {
@@ -353,9 +363,9 @@ fn paint(
             continue;
         }
         substituted |= !line.font_issues().is_empty();
-        let image = line
-            .paint(columns as u32, rows as u32, [0, 0, 0, 255])
-            .map_err(refuse)?;
+        let (image, _room) =
+            memory::collect(|| line.paint(columns as u32, rows as u32, [0, 0, 0, 255]));
+        let image = image.map_err(refuse)?;
         let visible = width.min(image.width) as usize * 4;
         for (row, source) in image
             .rgba
@@ -379,6 +389,7 @@ impl Process {
         batch: bool,
         background: Option<Background>,
         resources: Arc<Mutex<Resources>>,
+        memory: memory::Ledger,
     ) -> Self {
         Self {
             generation,
@@ -386,6 +397,7 @@ impl Process {
             batch,
             features,
             resources,
+            memory,
             opened_session: false,
             created_document: false,
             next_document: 0,
@@ -433,7 +445,7 @@ impl Process {
         Ok(())
     }
 
-    fn resource(&self, session: u128, fields: &mut Fields<'_>) -> Result<Arc<[u8]>> {
+    fn resource(&self, session: u128, fields: &mut Fields<'_>) -> Result<Part> {
         self.require(Handshake::RESOURCES)?;
         let wanted = ResourceRef::decode(fields)?;
         let held = self.resources.lock().map_err(|_| Error::InternalError)?;
@@ -454,7 +466,11 @@ impl Process {
         self.sessions
             .try_reserve(1)
             .map_err(|_| Error::ResourceLimit)?;
-        self.sessions.insert(token, Access::default());
+        let access = Access {
+            session: Session::with_ledger(self.memory.clone()),
+            documents: BTreeMap::new(),
+        };
+        self.sessions.insert(token, access);
         self.opened_session = true;
         Ok(token)
     }
@@ -513,7 +529,12 @@ impl Process {
                 },
             });
         }
-        access.documents.insert(number, Opened::new(id));
+        let scope = access
+            .session
+            .document(id)
+            .and_then(|document| document.scope())
+            .map_err(model_error)?;
+        access.documents.insert(number, Opened::new(id, scope));
         self.next_document = number;
         self.created_document = true;
         Ok(number)
@@ -533,7 +554,10 @@ impl Process {
             .document(opened.id)
             .and_then(|document| document.snapshot())
             .map_err(model_error)?;
-        opened.fonts.add_embedded(data).map_err(font_error)?;
+        opened
+            .fonts
+            .add_embedded(Arc::clone(&data.data))
+            .map_err(font_error)?;
         opened.font_changes += 1;
         output.events.push(Event {
             document: frame.document,
@@ -591,18 +615,25 @@ impl Process {
         if !opened.views.contains_key(&view) && opened.views.len() >= DOCUMENT_VIEWS {
             return Err(Error::ResourceLimit.into());
         }
-        let mut pixels = opened.views.entry(view).or_default().buffer(bytes)?;
-        let painted = paint(
-            session,
-            opened,
-            &snapshot,
-            (width, height),
-            scale,
-            scroll,
-            &mut pixels,
-        );
+        let scope = opened.scope.clone();
+        let mut pixels = opened
+            .views
+            .entry(view)
+            .or_insert_with(|| Frames::new(scope.clone()))
+            .buffer(bytes)?;
+        let painted = memory::on_behalf(scope.as_ref(), || {
+            paint(
+                session,
+                opened,
+                &snapshot,
+                (width, height),
+                scale,
+                scroll,
+                &mut pixels,
+            )
+        });
         let resources = opened.font_changes;
-        let frames = opened.views.entry(view).or_default();
+        let frames = opened.views.get_mut(&view).ok_or(Error::InternalError)?;
         let substituted = match painted {
             Ok(substituted) => substituted,
             Err(refusal) => {
@@ -647,6 +678,11 @@ impl Process {
             .session
             .encode(&snapshot, eoc::SaveTarget::NewFile)
             .map_err(|error| file_refusal(error, Some(snapshot.model())))?;
+        // A copy of unsaved work may use the reserve on its way out.
+        let scope = snapshot
+            .scope()
+            .map(|scope| scope.with_priority(Priority::Essential));
+        let data = Block::adopt(scope.as_ref(), Category::Queue, data)?;
         let reply = Body::default()
             .u64(revision)
             .u64(data.len() as u64)
@@ -705,7 +741,10 @@ impl Process {
             .playback
             .as_ref()
             .ok_or(Error::InvalidHandle)?;
-        let data = playback.media_bytes(instance, generation)?.to_vec();
+        let source = playback.media_bytes(instance, generation)?;
+        let scope = access.documents[&frame.document].scope.as_ref();
+        let mut data = Block::with_capacity(scope, Category::Queue, source.len())?;
+        data.append(source);
         let reply = Body::default()
             .u64(generation)
             .u64(data.len() as u64)

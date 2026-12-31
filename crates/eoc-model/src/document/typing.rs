@@ -89,6 +89,7 @@ impl State {
         };
         let split = |current: &mut super::Content| {
             let mut boundary = saved.content.clone();
+            boundary.held.retag(crate::memory::Category::Undo);
             if let Some(run) = current.typing.as_mut() {
                 boundary.typing = Some(Run {
                     first: run.first,

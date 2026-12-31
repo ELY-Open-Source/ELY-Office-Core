@@ -18,7 +18,8 @@ const COPY_ONLY: TextActions = TextActions {
 fn open(document: Document) -> Result<(Session<'static>, View, Version), ModelError> {
     let mut session = Session::default();
     let version = document.snapshot()?.version();
-    let id = session.attach(document, None, None)?;
+    let account = session.ledger().document();
+    let id = session.attach(account, document, None, None)?;
     let layout = Layout {
         content_width_emu: NonZeroU64::new(914_400).unwrap(),
         content_height_emu: NonZeroU64::new(685_800).unwrap(),

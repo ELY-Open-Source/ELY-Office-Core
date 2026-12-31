@@ -10,6 +10,7 @@ mod equation;
 pub mod format;
 mod formatting;
 mod graphic;
+pub mod memory;
 mod notes;
 mod object;
 mod paragraph;
@@ -95,6 +96,7 @@ pub enum ModelError {
     IdExhausted,
     VersionExhausted,
     ResourceLimit,
+    Memory(memory::MemoryError),
     Cancelled,
     InternalError,
     WrongDocument,
@@ -166,6 +168,12 @@ pub enum ModelError {
         index: usize,
         len: usize,
     },
+}
+
+impl From<memory::MemoryError> for ModelError {
+    fn from(error: memory::MemoryError) -> Self {
+        Self::Memory(error)
+    }
 }
 
 // IDs must not alias across documents or after a removal.

@@ -1,4 +1,5 @@
 use eoc_model::PictureData;
+use eoc_model::memory::{Category, MemoryError, Room, claim, collect, recycle};
 use std::sync::Arc;
 
 mod metafile;
@@ -17,6 +18,13 @@ pub enum ImageError {
     ExternalContent,
     DimensionMismatch,
     Font(eoc_text::LayoutError),
+    Memory(MemoryError),
+}
+
+impl From<MemoryError> for ImageError {
+    fn from(error: MemoryError) -> Self {
+        Self::Memory(error)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,9 +124,15 @@ pub struct DecodedImage {
     pub page: ImagePage,
     pub page_index: u32,
     pub page_count: u32,
+    room: Room,
 }
 
 impl DecodedImage {
+    /// The next picture of the same task may decode into this buffer.
+    pub(crate) fn recycle(self) {
+        recycle(self.page.rgba, self.room.0);
+    }
+
     pub fn notice(&self) -> Option<ImageNotice> {
         (self.page_count > 1).then(|| ImageNotice::PageSubset {
             current: self.page_index + 1,
@@ -138,6 +152,13 @@ pub(crate) fn pixel_bytes(width: u32, height: u32) -> Result<usize, ImageError> 
     Ok(pixels as usize * 4)
 }
 
+/// Check the dimensions and reserve their RGBA8 pixels for the decode in progress.
+fn claim_pixels(width: u32, height: u32) -> Result<usize, ImageError> {
+    let len = pixel_bytes(width, height)?;
+    claim(Category::Decode, len as u64)?;
+    Ok(len)
+}
+
 pub fn decode_image(data: &[u8], page_index: u32) -> Result<DecodedImage, ImageError> {
     decode_image_with_fonts(data, page_index, &eoc_text::Fonts::default())
 }
@@ -151,13 +172,18 @@ pub fn decode_image_with_fonts(
         return Err(ImageError::ResourceLimit);
     }
     let format = ImageFormat::detect(data)?;
-    let (page, page_count) = match format {
-        ImageFormat::Tiff => tiff::decode(data, page_index)?,
-        _ if page_index != 0 => return Err(ImageError::InvalidPage),
-        ImageFormat::Emf | ImageFormat::Wmf => (metafile::decode(data, format)?, 1),
-        ImageFormat::Svg => (svg::decode(data, fonts)?, 1),
-        _ => (raster::decode(data, format)?, 1),
-    };
+    let (decoded, claims) = collect(|| {
+        Ok(match format {
+            ImageFormat::Tiff => tiff::decode(data, page_index)?,
+            _ if page_index != 0 => return Err(ImageError::InvalidPage),
+            ImageFormat::Emf | ImageFormat::Wmf => (metafile::decode(data, format)?, 1),
+            ImageFormat::Svg => (svg::decode(data, fonts)?, 1),
+            _ => (raster::decode(data, format)?, 1),
+        })
+    });
+    let (page, page_count) = decoded?;
+    let mut room = Room::from(claims);
+    room.0.shrink(page.rgba.capacity() as u64);
     if page_index >= page_count || page.rgba.len() != pixel_bytes(page.width, page.height)? {
         return Err(ImageError::InvalidData);
     }
@@ -166,6 +192,7 @@ pub fn decode_image_with_fonts(
         page,
         page_index,
         page_count,
+        room,
     })
 }
 

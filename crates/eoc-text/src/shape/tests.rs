@@ -249,7 +249,7 @@ fn cache_keys_separate_inputs_and_removal_evicts_only_one_face() {
     assert!(Arc::ptr_eq(&kept, &fonts.shape(other).unwrap()));
     assert!(fonts.remove(arab));
     assert_eq!(fonts.cache_entries(), 0);
-    assert_eq!(fonts.cache.bytes, 0);
+    assert_eq!(fonts.cache.lock().bytes, 0);
 }
 
 #[test]

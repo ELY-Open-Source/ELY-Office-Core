@@ -1,5 +1,6 @@
 #![deny(unsafe_code)]
 
+mod block;
 mod client;
 mod codec;
 mod edits;
@@ -29,6 +30,8 @@ mod windows;
 mod wire;
 
 use std::io;
+
+use eoc::model::memory::MemoryError;
 
 pub use client::{DocumentHandle, Outcome, SessionHandle, Timings, Worker, WriteTicket};
 pub use eoc::{DocumentApp, Handshake};
@@ -126,6 +129,13 @@ pub enum Error {
 impl From<io::Error> for Error {
     fn from(error: io::Error) -> Self {
         Self::Io(error)
+    }
+}
+
+// The ledger has logged the quota and the sizes. The wire carries the code alone.
+impl From<MemoryError> for Error {
+    fn from(_: MemoryError) -> Self {
+        Self::ResourceLimit
     }
 }
 

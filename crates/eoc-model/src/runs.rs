@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use crate::{Model, ModelError, Object, ObjectId};
 
-type Run = (Range<usize>, Range<usize>);
+pub(crate) type Run = (Range<usize>, Range<usize>);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Runs(Option<Arc<[Run]>>);
@@ -43,6 +43,10 @@ impl Model {
 }
 
 impl Runs {
+    pub(crate) fn ranges(&self) -> &[Run] {
+        self.0.as_deref().unwrap_or_default()
+    }
+
     pub(crate) fn rebase(&mut self, edits: &[(Range<usize>, &str)], before: &str) {
         let Some(runs) = self.0.as_mut() else { return };
         let mut edge = map_edges(edits, before);

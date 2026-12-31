@@ -16,6 +16,7 @@ mod handshake;
 mod ime;
 mod keys;
 mod media;
+mod memory;
 mod merge;
 mod objects;
 mod output;
@@ -59,6 +60,7 @@ pub use media::{
     CaptionTrack, DecoderOffer, DeviceState, MediaPlayback, MediaReport, MediaResource,
     MediaSupport, MediaToken,
 };
+pub use memory::Reservation;
 pub use merge::{MailMerge, MergeError, MergeFile, RecordSelection};
 pub use output::{
     ContentFingerprint, EncodedOutput, ExportError, OutputJob, OutputPlan, OutputTarget, PdfOutput,
@@ -68,8 +70,8 @@ pub use query::{
     Versioned,
 };
 pub use task::{
-    Canceller, Queue, Reservation, Subscription, Task, TaskContext, TaskError, TaskId,
-    TaskProgress, TaskState, TaskStatus, TaskUsage,
+    Canceller, Queue, Subscription, Task, TaskContext, TaskError, TaskId, TaskProgress, TaskState,
+    TaskStatus, TaskUsage,
 };
 mod typeset;
 pub use pointer::TextLine;
@@ -101,6 +103,7 @@ pub use eoc_show as show;
 pub use eoc_table as table;
 pub use files::{SavePlan, SaveTarget, WorkbookSaveError};
 pub use handshake::{Handshake, NegotiationError};
+use model::memory::{Account, Ledger};
 use model::{Document, DocumentId, Model, ModelError, ObjectId, Snapshot};
 pub use render::Layout;
 use render::{DevicePoint, DisplayList, Draw, FrameKey, RenderError, Target, Viewport};
@@ -115,6 +118,7 @@ struct OpenDocument<'a> {
     source: Option<Source<'a>>,
     package: Option<Arc<eoc_io::Package>>,
     word_chart: Option<Box<eoc_io::chart::WordChart>>,
+    account: Account,
     file: file_state::FileRecord,
 }
 
@@ -124,6 +128,8 @@ pub struct Session<'a> {
     closed: HashSet<DocumentId>,
     clipboard: Option<(Snapshot, ObjectId)>,
     resources: u64,
+    ledger: Ledger,
+    releases: memory::Releases,
 }
 
 pub struct View {
@@ -201,16 +207,19 @@ impl<'a> Session<'a> {
         model: Model,
         source: Option<Source<'a>>,
     ) -> Result<DocumentId, ModelError> {
-        self.attach(Document::new(model)?, source, None)
+        let account = self.ledger.document();
+        self.attach(account, Document::new(model)?, source, None)
     }
 
     fn attach(
         &mut self,
+        account: Account,
         document: Document,
         source: Option<Source<'a>>,
         package: Option<eoc_io::Package>,
     ) -> Result<DocumentId, ModelError> {
         let id = document.snapshot()?.version().document;
+        document.set_account(&account)?;
         self.documents
             .try_reserve(1)
             .map_err(|_| ModelError::ResourceLimit)?;
@@ -221,6 +230,7 @@ impl<'a> Session<'a> {
                 source,
                 package: package.map(Arc::new),
                 word_chart: None,
+                account,
                 file: file_state::FileRecord::default(),
             },
         );
@@ -271,7 +281,8 @@ impl<'a> Session<'a> {
         self.closed
             .try_reserve(1)
             .map_err(|_| ModelError::ResourceLimit)?;
-        self.documents
+        let closed = self
+            .documents
             .remove(&id)
             .ok_or(ModelError::WrongDocument)?;
         self.closed.insert(id);
@@ -280,6 +291,7 @@ impl<'a> Session<'a> {
         {
             self.clipboard = None;
         }
+        self.releases.release(closed);
         Ok(())
     }
 
@@ -365,14 +377,16 @@ impl<'a> Session<'a> {
         fonts: &mut text::Fonts,
     ) -> Result<DisplayList, RenderError> {
         let bound = self.bind_view(view)?;
-        let list = DisplayList::with_fonts(
-            bound.snapshot(),
-            bound.resources,
-            bound.layout,
-            viewport,
-            draws,
-            fonts,
-        )?;
+        let list = self.work(view.document, || {
+            DisplayList::with_fonts(
+                bound.snapshot(),
+                bound.resources,
+                bound.layout,
+                viewport,
+                draws,
+                fonts,
+            )
+        })?;
         view.frame = Some(list.key());
         Ok(list)
     }

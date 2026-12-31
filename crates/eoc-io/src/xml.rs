@@ -7,6 +7,7 @@ pub(crate) use mce::{children, parent, selected};
 use std::collections::BTreeSet;
 use std::ops::Range;
 
+use eoc_model::memory;
 use roxmltree::{Document, Node, ParsingOptions};
 
 use crate::{Error, MAX_EXPANDED_BYTES, Result, stream};
@@ -78,12 +79,30 @@ pub(crate) fn finite_number(text: &str) -> Result<f64> {
     Ok(number)
 }
 
+// Upper bounds from the markup, at the approximate size of one roxmltree 0.21.1 record each.
+fn tree_bytes(text: &str) -> u64 {
+    if memory::current().is_none() {
+        return 0;
+    }
+    let (nodes, attributes) = text
+        .bytes()
+        .fold((0u64, 0u64), |(nodes, attributes), byte| {
+            (
+                nodes + u64::from(byte == b'<'),
+                attributes + u64::from(byte == b'='),
+            )
+        });
+    (nodes * 2 + 1) * 72 + attributes * 56
+}
+
 pub(crate) fn parse(text: &str) -> Result<Document<'_>> {
     if text.len() > MAX_EXPANDED_BYTES {
         return Err(Error::Limit);
     }
     let depth = check_depth(text)?;
     stream::decoded(0)?;
+    // The tree is checked here and is not charged afterwards.
+    let _room = memory::reserve(memory::Category::Scratch, tree_bytes(text))?;
     let parse = || {
         Document::parse_with_options(
             text,

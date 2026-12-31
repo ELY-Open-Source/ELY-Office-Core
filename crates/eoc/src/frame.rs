@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::model::memory::Priority;
 use crate::model::{ChangeSet, DocumentId, ModelError, ObjectId, Snapshot};
 use crate::render::{
     CpuTile, DeviceRect, DisplayList, Draw, EMU_PER_LOGICAL_PX, FrameKey, Layer, Layout,
@@ -321,17 +322,19 @@ impl Engine {
                     .collect();
             }
             let total = Some(areas.len() as u64);
+            let document = request.frame.snapshot.scope();
+            let scope = context.scope_on(document.as_ref(), Priority::Ordinary);
             let mut tiles = Vec::new();
             for (done, area) in areas.into_iter().enumerate() {
                 context.check()?;
                 context.progress(done as u64, total);
-                let bytes = u64::from(area.width) * u64::from(area.height) * 4;
-                let memory = context.reserve(bytes)?;
-                let pixels = request
-                    .frame
-                    .list
-                    .paint_layer(area, limit, request.layer)
-                    .map_err(TaskError::Failed)?;
+                let mut pixels = scope
+                    .enter(|| request.frame.list.paint_layer(area, limit, request.layer))
+                    .map_err(|error| match error {
+                        RenderError::Memory(error) => TaskError::Memory(error),
+                        error => TaskError::Failed(error),
+                    })?;
+                let memory = context.hold(pixels.take_charge());
                 let id = NEXT_TOKEN
                     .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
                     .map_err(|_| TaskError::ResourceLimit)?;
@@ -391,14 +394,16 @@ impl Session<'_> {
         let side = |length: f64, max: u32| ((length * zoom).round() as u32).clamp(1, max.max(1));
         let viewport = Viewport::new(side(width, max_width), side(height, max_height), zoom, 1.0)?;
         let bound = self.bind(id, layout)?;
-        let list = DisplayList::with_fonts(
-            bound.snapshot(),
-            bound.resources(),
-            layout,
-            viewport,
-            draws,
-            fonts,
-        )?;
+        let list = self.work(id, || {
+            DisplayList::with_fonts(
+                bound.snapshot(),
+                bound.resources(),
+                layout,
+                viewport,
+                draws,
+                fonts,
+            )
+        })?;
         Ok(Frame {
             list,
             snapshot: bound.snapshot().clone(),

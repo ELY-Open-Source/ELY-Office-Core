@@ -41,9 +41,9 @@ pub(super) fn draw(
     if index != 0 {
         crate::check_picture(data)?;
     }
-    let image = decode_image_with_fonts(data.bytes(), index, fonts)?;
+    let mut image = decode_image_with_fonts(data.bytes(), index, fonts)?;
     let notice = image.notice();
-    let mut page = image.page;
+    let page = &mut image.page;
     if index == 0 && (page.width, page.height) != (data.width_px(), data.height_px()) {
         return Err(ImageError::DimensionMismatch.into());
     }
@@ -72,5 +72,6 @@ pub(super) fn draw(
             }
         }
     }
+    image.recycle();
     Ok(notice)
 }

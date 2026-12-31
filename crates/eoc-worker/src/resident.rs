@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
+use eoc::model::memory;
+
 use crate::{DocumentApp, Error, Handshake, Start, Worker, local_handshake};
 
 const GIB: u64 = 1 << 30;
@@ -87,6 +89,20 @@ impl Registry {
 
 pub struct IdlePool(Arc<Registry>);
 
+impl memory::Reclaim for Registry {
+    fn reclaim(self: Arc<Self>) {
+        if let Err(error) = IdlePool(self).reclaim(Reclaim::MemoryPressure) {
+            eprintln!("stage=idle_pressure error={error:?}");
+        }
+    }
+
+    fn restore(self: Arc<Self>) {
+        if let Err(error) = IdlePool(self).clear_pressure() {
+            eprintln!("stage=idle_restore error={error:?}");
+        }
+    }
+}
+
 pub(super) struct Opening {
     pool: Weak<Registry>,
     app: DocumentApp,
@@ -170,6 +186,12 @@ impl Drop for IdleStart {
 }
 
 impl IdlePool {
+    /// Retire the idle workers when this host ledger runs short, and allow them again afterwards.
+    pub fn follow(&self, ledger: &memory::Ledger) {
+        let pool: Arc<dyn memory::Reclaim> = self.0.clone();
+        ledger.on_pressure(memory::Stage::IdleProcesses, None, Arc::downgrade(&pool));
+    }
+
     pub fn new(
         program: &Path,
         memory_bytes: u64,

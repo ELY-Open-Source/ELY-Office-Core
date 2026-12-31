@@ -1,4 +1,5 @@
 //! Worksheet text placed once in page EMUs, so every resolution shows the same characters.
+use eoc_model::memory::Scope;
 use eoc_model::{
     CalculatedValue, CellAddress, CellDirection, CellKind, CellRange, ConditionalStyle,
     DiagnosticKind, Location, ObjectId, Table, TextFormat, Version,
@@ -54,6 +55,7 @@ pub struct PlacedPage {
 /// Selected pages of one or more worksheets from a single snapshot.
 pub struct SheetPages<'a> {
     version: Version,
+    scope: Option<Scope>,
     fonts: &'a Fonts,
     pages: Vec<PlacedPage>,
     issues: Vec<(CellAddress, FontIssue)>,
@@ -129,11 +131,11 @@ impl<'a> SheetPages<'a> {
         cancelled: &mut dyn FnMut() -> bool,
     ) -> Result<Self> {
         checkpoint(cancelled)?;
-        let version = outputs
+        let source = &outputs
             .first()
             .ok_or(crate::OutputError::EmptySelection)?
-            .snapshot
-            .version();
+            .snapshot;
+        let version = source.version();
         if outputs.iter().any(|o| o.snapshot.version() != version) {
             return Err(SheetError::MixedVersions.into());
         }
@@ -182,6 +184,7 @@ impl<'a> SheetPages<'a> {
         } = placer;
         Ok(Self {
             version,
+            scope: source.scope(),
             fonts,
             pages,
             issues,
@@ -192,6 +195,10 @@ impl<'a> SheetPages<'a> {
 
     pub fn version(&self) -> Version {
         self.version
+    }
+
+    pub(crate) fn scope(&self) -> Option<&Scope> {
+        self.scope.as_ref()
     }
 
     pub fn fonts(&self) -> &Fonts {

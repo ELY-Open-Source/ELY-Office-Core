@@ -1,4 +1,5 @@
 use super::*;
+use eoc_model::memory::{self, Category};
 use eoc_render::{DevicePoint, GlyphCanvas, simd::Kernels};
 
 fn pixels(value: i64, extent: i64, size: u32) -> usize {
@@ -17,9 +18,8 @@ impl Grid {
     ) -> Result<ImagePage> {
         let [w, h] = self.size;
         let count = width as usize * height as usize;
-        let mut rgba = Vec::new();
-        rgba.try_reserve_exact(count * 4)
-            .map_err(|_| Error::Limit)?;
+        let (mut rgba, room) = memory::vector(Category::Tiles, count * 4)?;
+        memory::pledge(room);
         rgba.resize(count * 4, 0);
         for band in &self.bands {
             checkpoint(cancelled)?;

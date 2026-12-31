@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use crate::PdfError;
 use crate::image::{Format, LIMIT, PageError, PageImage, PixelLayout, Resolution};
+use eoc_model::memory::{MemoryError, Room, collect, on_behalf};
 use eoc_model::{
     CommentTarget, DiagnosticKind, Model, ModelError, ObjectId, SlideId, SlideRect, SlideSize,
     Snapshot,
@@ -96,7 +97,14 @@ pub enum Error {
     TextOverflow(ObjectId),
     MissingGlyph,
     Limit,
+    Memory(MemoryError),
     Cancelled,
+}
+
+impl From<MemoryError> for Error {
+    fn from(value: MemoryError) -> Self {
+        Self::Memory(value)
+    }
 }
 
 impl From<ModelError> for Error {
@@ -113,7 +121,10 @@ impl From<LayoutError> for Error {
 
 impl From<RenderError> for Error {
     fn from(value: RenderError) -> Self {
-        Self::Render(value)
+        match value {
+            RenderError::Memory(error) => Self::Memory(error),
+            _ => Self::Render(value),
+        }
     }
 }
 
@@ -384,11 +395,15 @@ impl<'a> Output<'a> {
         background: [u8; 4],
         cancelled: &mut dyn FnMut() -> bool,
     ) -> Result<Vec<u8>> {
+        let scope = self.snapshot.scope();
+        let (page, claims) = on_behalf(scope.as_ref(), || {
+            collect(|| self.image(index, dpi, background, cancelled))
+        });
         let ImagePage {
             width,
             height,
             rgba,
-        } = self.image(index, dpi, background, cancelled)?;
+        } = page?;
         let page = PageImage {
             width,
             height,
@@ -396,6 +411,7 @@ impl<'a> Output<'a> {
             background,
             layout: PixelLayout::Rgba,
             pixels: rgba,
+            room: Room::from(claims),
         };
         let mut data = Vec::new();
         page.encode(Format::Png, &mut data, cancelled)

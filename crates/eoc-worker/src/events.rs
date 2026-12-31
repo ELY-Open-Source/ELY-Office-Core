@@ -263,6 +263,10 @@ impl Journal {
         !self.queue.is_empty()
     }
 
+    pub(super) fn bytes(&self) -> usize {
+        self.queue.len() * size_of::<Event>()
+    }
+
     pub(super) fn publish(&mut self, mut event: Event) {
         self.queue.retain(|earlier| !event.absorb(earlier));
         if self.queue.len() >= EVENT_LIMIT {

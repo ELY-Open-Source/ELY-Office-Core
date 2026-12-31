@@ -2,7 +2,10 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
+use eoc::model::memory::{Category, Scope};
+
 use crate::Error;
+use crate::block::Block;
 use crate::codec::{Body, Fields};
 use crate::wire::{CONTROL_BYTES, MAX_FRAME_BYTES};
 
@@ -149,52 +152,63 @@ pub(super) fn pixel_bytes(width: u32, height: u32) -> Result<usize, Error> {
 struct Picture {
     width: u32,
     height: u32,
-    pixels: Arc<Vec<u8>>,
+    pixels: Arc<Block>,
 }
 
 pub(super) struct Change {
     pub base: Option<u64>,
     pub areas: Vec<Area>,
-    pub data: Arc<Vec<u8>>,
+    pub data: Arc<Block>,
 }
 
 /// The pictures of one view that the host has not released.
 #[derive(Default)]
 pub(super) struct Frames {
     held: BTreeMap<u64, Picture>,
-    free: Vec<Arc<Vec<u8>>>,
+    free: Vec<Arc<Block>>,
+    scope: Option<Scope>,
 }
 
 impl Frames {
+    /// The document of the view pays for its pictures.
+    pub(super) fn new(scope: Option<Scope>) -> Self {
+        Self {
+            scope,
+            ..Self::default()
+        }
+    }
+
     /// Returns cleared memory that neither the host nor an unfinished stream still uses.
-    pub(super) fn buffer(&mut self, bytes: usize) -> Result<Vec<u8>, Error> {
+    pub(super) fn buffer(&mut self, bytes: usize) -> Result<Block, Error> {
         if self.held.len() >= VIEW_FRAMES {
             return Err(Error::ResourceLimit);
         }
-        let mut buffer = match self
+        let idle = self
             .free
             .iter()
             .position(|buffer| Arc::strong_count(buffer) == 1)
-        {
-            Some(index) => {
-                Arc::try_unwrap(self.free.swap_remove(index)).map_err(|_| Error::InternalError)?
-            }
-            None => Vec::new(),
+            .and_then(|index| Arc::into_inner(self.free.swap_remove(index)))
+            .filter(|buffer| buffer.capacity() >= bytes);
+        let mut buffer = match idle {
+            Some(buffer) => buffer,
+            None => Block::with_capacity(self.scope.as_ref(), Category::SharedMemory, bytes)?,
         };
-        buffer.clear();
-        buffer
-            .try_reserve_exact(bytes)
-            .map_err(|_| Error::ResourceLimit)?;
-        buffer.resize(bytes, 0);
+        buffer.zero(bytes);
         Ok(buffer)
     }
 
-    pub(super) fn recycle(&mut self, buffer: Vec<u8>) {
+    pub(super) fn recycle(&mut self, buffer: Block) {
         self.keep(Arc::new(buffer));
     }
 
-    fn keep(&mut self, buffer: Arc<Vec<u8>>) {
-        if self.free.len() < VIEW_FRAMES {
+    fn keep(&mut self, buffer: Arc<Block>) {
+        let calm = self
+            .scope
+            .as_ref()
+            .is_none_or(|scope| scope.ledger().pressure().is_none());
+        if !calm {
+            self.free.clear();
+        } else if self.free.len() < VIEW_FRAMES {
             self.free.push(buffer);
         }
     }
@@ -205,20 +219,19 @@ impl Frames {
         frame: u64,
         base: Option<u64>,
         (width, height): (u32, u32),
-        pixels: Vec<u8>,
+        pixels: impl Into<Block>,
     ) -> Result<Change, Error> {
-        let pixels = Arc::new(pixels);
+        let pixels = Arc::new(pixels.into());
         let change = base
             .and_then(|id| Some((id, self.held.get(&id)?)))
             .filter(|(_, old)| old.width == width && old.height == height)
             .and_then(|(id, old)| Some((id, damage(&old.pixels, &pixels, width, height)?)));
         let output = match change {
             Some((id, areas)) => {
-                let mut data = Vec::new();
-                data.try_reserve_exact(areas.iter().map(|area| area.bytes()).sum())
-                    .map_err(|_| Error::ResourceLimit)?;
+                let size = areas.iter().map(|area| area.bytes()).sum();
+                let mut data = Block::with_capacity(self.scope.as_ref(), Category::Queue, size)?;
                 for range in areas.iter().flat_map(|area| area.rows(width)) {
-                    data.extend_from_slice(&pixels[range]);
+                    data.append(&pixels[range]);
                 }
                 Change {
                     base: Some(id),

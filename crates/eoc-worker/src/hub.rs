@@ -1,6 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
+use eoc::model::memory::{self, Category, Charge, Priority};
+
+use crate::block::Block;
 use crate::codec::{Body, Fields};
 use crate::ledger::{Admission, Ledger, Lookup};
 use crate::outbox::{Outbox, SESSION_STREAMS, STREAM_WINDOW, StreamKey, credit, credit_frame};
@@ -32,7 +35,7 @@ struct Upload {
     id: u64,
     generation: u64,
     size: usize,
-    data: Vec<u8>,
+    data: Block,
     credit: u64,
 }
 
@@ -46,7 +49,8 @@ struct State {
     /// Counts links. Answers to reads are dropped when their link is gone.
     link: u64,
     jobs: VecDeque<Job>,
-    queued_bytes: u64,
+    /// The requests in `jobs`, which are bounded by the window.
+    queued: Charge,
     owed: BTreeSet<Lane>,
     last_query: u64,
     ledgers: HashMap<u128, Ledger>,
@@ -60,6 +64,8 @@ pub(super) struct Hub {
     work: Condvar,
     output: Condvar,
     pub resources: Arc<Mutex<Resources>>,
+    /// Every document, picture and queue of this process is charged here.
+    pub memory: memory::Ledger,
 }
 
 fn answer(request: &Frame, status: Status) -> Frame {
@@ -80,12 +86,12 @@ impl State {
     }
 
     fn enqueue(&mut self, request: Arc<Frame>) -> Result<(), Error> {
-        let bytes = self.queued_bytes + request.size() as u64;
+        let bytes = self.queued.bytes() + request.size() as u64;
         if bytes > REQUEST_WINDOW {
             return Err(Error::ResourceLimit);
         }
         self.jobs.try_reserve(1).map_err(|_| Error::ResourceLimit)?;
-        self.queued_bytes = bytes;
+        self.queued.adjust(bytes);
         self.jobs.push_back(Job::Run {
             request,
             link: self.link,
@@ -153,7 +159,8 @@ impl State {
             let Some(Job::Run { request, .. }) = self.jobs.remove(index) else {
                 return Err(Error::InternalError);
             };
-            self.queued_bytes -= request.size() as u64;
+            self.queued
+                .adjust(self.queued.bytes() - request.size() as u64);
             let reply = answer(&request, Status::Cancelled);
             if lane.write {
                 self.ledgers
@@ -185,17 +192,19 @@ impl State {
 
 impl Hub {
     pub(super) fn new() -> Self {
+        let memory = memory::Ledger::default();
+        let scope = memory.scope(Priority::Ordinary);
         Self {
             state: Mutex::new(State {
                 generation: 0,
                 agreed: None,
                 greeting: None,
-                outbox: Outbox::default(),
+                outbox: Outbox::new(&scope),
                 linked: false,
                 writing: false,
                 link: 0,
                 jobs: VecDeque::new(),
-                queued_bytes: 0,
+                queued: scope.record(Category::Queue, 0),
                 owed: BTreeSet::new(),
                 last_query: 0,
                 ledgers: HashMap::new(),
@@ -204,7 +213,8 @@ impl Hub {
             }),
             work: Condvar::new(),
             output: Condvar::new(),
-            resources: Arc::default(),
+            resources: Arc::new(Mutex::new(Resources::new(scope))),
+            memory,
         }
     }
 
@@ -292,7 +302,8 @@ impl Hub {
             }
             _ => true,
         });
-        state.queued_bytes -= freed;
+        let left = state.queued.bytes() - freed;
+        state.queued.adjust(left);
         state.jobs.push_back(Job::LinkLost);
         self.work.notify_all();
         self.output.notify_all();
@@ -397,14 +408,20 @@ impl Hub {
             .uploads
             .range((frame.session, 0)..=(frame.session, u64::MAX))
             .count();
-        let mut data = Vec::new();
-        let status = match offer {
-            Ok(true) => Status::Success,
-            Err(error) => Status::of(&error),
-            Ok(false) if active >= SESSION_STREAMS || data.try_reserve_exact(size).is_err() => {
-                Status::ResourceLimit
+        let room = offer.and_then(|held| {
+            if held {
+                return Ok(None);
             }
-            Ok(false) => {
+            if active >= SESSION_STREAMS {
+                return Err(Error::ResourceLimit);
+            }
+            let scope = self.memory.scope(Priority::Ordinary);
+            Block::with_capacity(Some(&scope), Category::SharedMemory, size).map(Some)
+        });
+        let status = match room {
+            Ok(None) => Status::Success,
+            Err(error) => Status::of(&error),
+            Ok(Some(data)) => {
                 let key = (frame.session, frame.request);
                 state.uploads.insert(
                     key,
@@ -446,7 +463,7 @@ impl Hub {
         {
             return Err(Error::Corrupt);
         }
-        upload.data.extend_from_slice(bytes);
+        upload.data.append(bytes);
         if upload.data.len() < upload.size {
             let credit = credit_frame(state.generation, key, bytes.len() as u64);
             state.outbox.notice(credit);
@@ -457,7 +474,7 @@ impl Hub {
             .resources
             .lock()
             .map_err(|_| Error::InternalError)?
-            .store(frame.session, upload.id, upload.generation, upload.data);
+            .store(frame.session, upload.id, upload.generation, &upload.data);
         let mut reply = Frame::new(Op::Share, frame.request, state.generation);
         reply.session = frame.session;
         reply.status = stored
@@ -478,7 +495,8 @@ impl Hub {
             }
             if let Some(job) = state.jobs.pop_front() {
                 if let Job::Run { request, .. } = &job {
-                    state.queued_bytes -= request.size() as u64;
+                    let left = state.queued.bytes() - request.size() as u64;
+                    state.queued.adjust(left);
                 }
                 return Ok(job);
             }

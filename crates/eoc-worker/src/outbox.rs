@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
+use eoc::model::memory::{Category, Charge, Scope};
+
 use crate::Error;
 use crate::codec::Body;
 use crate::events::{Event, Journal};
@@ -14,8 +16,11 @@ pub(super) const LINK_STREAMS: usize = 64;
 /// The session and the request that asked for the bytes.
 pub(super) type StreamKey = (u128, u64);
 
+/// A charged block of the worker, or the bytes a caller of the host side keeps.
+pub(super) type Bytes = Arc<dyn AsRef<[u8]> + Send + Sync>;
+
 struct Outgoing {
-    data: Arc<Vec<u8>>,
+    data: Bytes,
     sent: usize,
     credit: u64,
 }
@@ -30,6 +35,9 @@ pub(super) struct Outbox {
     bulk: BTreeMap<StreamKey, Outgoing>,
     last_stream: Option<StreamKey>,
     last_journal: Option<u128>,
+    frame_bytes: usize,
+    // Answers and events already exist and must reach the host, so they are recorded, not refused.
+    room: Charge,
 }
 
 fn after<K: Copy + Ord, V>(
@@ -49,12 +57,34 @@ fn after<K: Copy + Ord, V>(
 }
 
 impl Outbox {
+    pub(super) fn new(scope: &Scope) -> Self {
+        Self {
+            room: scope.record(Category::Queue, 0),
+            ..Self::default()
+        }
+    }
+
+    fn settle(&mut self) {
+        let events: usize = self.journals.values().map(Journal::bytes).sum();
+        self.room.adjust((self.frame_bytes + events) as u64);
+    }
+
+    fn push(&mut self, frame: Frame, first: bool) {
+        self.frame_bytes += frame.size();
+        if first {
+            self.notices.push_back(frame);
+        } else {
+            self.control.push_back(frame);
+        }
+        self.settle();
+    }
+
     pub(super) fn set_generation(&mut self, generation: u128) {
         self.generation = generation;
     }
 
     pub(super) fn reply(&mut self, frame: Frame) {
-        self.control.push_back(frame);
+        self.push(frame, false);
     }
 
     /// Credit and confirmations merge and go first. Other notices stay behind their request.
@@ -67,7 +97,7 @@ impl Outbox {
         match frame.op {
             Op::Confirm => match self.notices.iter_mut().find(merges) {
                 Some(waiting) => waiting.request = waiting.request.max(frame.request),
-                None => self.notices.push_back(frame),
+                None => self.push(frame, true),
             },
             Op::Credit => match self.notices.iter_mut().find(merges) {
                 Some(waiting) => {
@@ -77,9 +107,9 @@ impl Outbox {
                         .sum();
                     waiting.payload = Body::default().u64(sum).finish();
                 }
-                None => self.notices.push_back(frame),
+                None => self.push(frame, true),
             },
-            _ => self.control.push_back(frame),
+            _ => self.push(frame, false),
         }
     }
 
@@ -91,20 +121,24 @@ impl Outbox {
         if let Some(journal) = self.journals.get_mut(&session) {
             journal.publish(event);
         }
+        self.settle();
     }
 
     /// Drops the unsent events a snapshot replaces and returns the number it stands at.
     pub(super) fn rebase(&mut self, session: u128) -> Result<u64, Error> {
-        Ok(self
+        let number = self
             .journals
             .get_mut(&session)
             .ok_or(Error::InvalidHandle)?
-            .rebase())
+            .rebase();
+        self.settle();
+        Ok(number)
     }
 
     pub(super) fn close_session(&mut self, session: u128) {
         self.journals.remove(&session);
         self.bulk.retain(|&(owner, _), _| owner != session);
+        self.settle();
     }
 
     pub(super) fn check_stream(&self, session: u128) -> Result<(), Error> {
@@ -115,8 +149,8 @@ impl Outbox {
         Ok(())
     }
 
-    pub(super) fn stream(&mut self, key: StreamKey, data: Arc<Vec<u8>>, credit: u64) {
-        if !data.is_empty() {
+    pub(super) fn stream(&mut self, key: StreamKey, data: Bytes, credit: u64) {
+        if !(*data).as_ref().is_empty() {
             self.bulk.insert(
                 key,
                 Outgoing {
@@ -147,7 +181,8 @@ impl Outbox {
     fn chunk(&mut self) -> Option<Frame> {
         let key = after(&self.bulk, self.last_stream, |stream| stream.credit > 0)?;
         let stream = self.bulk.get_mut(&key)?;
-        let size = (stream.data.len() - stream.sent)
+        let data = (*stream.data).as_ref();
+        let size = (data.len() - stream.sent)
             .min(CHUNK_BYTES)
             .min(usize::try_from(stream.credit).unwrap_or(CHUNK_BYTES));
         let end = stream.sent + size;
@@ -155,12 +190,13 @@ impl Outbox {
         frame.session = key.0;
         frame.payload = Body::default()
             .u64(stream.sent as u64)
-            .bytes(&stream.data[stream.sent..end])
+            .bytes(&data[stream.sent..end])
             .finish();
+        let done = end == data.len();
         stream.sent = end;
         stream.credit -= size as u64;
         self.last_stream = Some(key);
-        if end == stream.data.len() {
+        if done {
             self.bulk.remove(&key);
         }
         Some(frame)
@@ -178,11 +214,20 @@ impl Outbox {
     }
 
     pub(super) fn next(&mut self) -> Option<Frame> {
-        self.notices
+        if let Some(frame) = self
+            .notices
             .pop_front()
             .or_else(|| self.control.pop_front())
-            .or_else(|| self.event())
-            .or_else(|| self.chunk())
+        {
+            self.frame_bytes -= frame.size();
+            self.settle();
+            return Some(frame);
+        }
+        if let Some(frame) = self.event() {
+            self.settle();
+            return Some(frame);
+        }
+        self.chunk()
     }
 
     pub(super) fn idle(&self) -> bool {
@@ -198,6 +243,8 @@ impl Outbox {
         for journal in self.journals.values_mut() {
             journal.rebase();
         }
+        self.frame_bytes = 0;
+        self.settle();
     }
 }
 
@@ -228,8 +275,8 @@ mod tests {
     fn a_stream_without_credit_stops_while_others_and_control_continue() {
         let mut outbox = Outbox::default();
         let data = Arc::new(vec![1; 10 * CHUNK_BYTES]);
-        outbox.stream((1, 1), Arc::clone(&data), STREAM_WINDOW);
-        outbox.stream((2, 2), Arc::clone(&data), STREAM_WINDOW);
+        outbox.stream((1, 1), data.clone(), STREAM_WINDOW);
+        outbox.stream((2, 2), data.clone(), STREAM_WINDOW);
         let mut order = Vec::new();
         for _ in 0..8 {
             order.push(outbox.next().unwrap().session);
@@ -261,13 +308,13 @@ mod tests {
         let data = Arc::new(vec![1; 9]);
         for request in 1..=SESSION_STREAMS as u64 {
             outbox.check_stream(1).unwrap();
-            outbox.stream((1, request), Arc::clone(&data), 0);
+            outbox.stream((1, request), data.clone(), 0);
         }
         assert!(matches!(outbox.check_stream(1), Err(Error::ResourceLimit)));
         outbox.check_stream(2).unwrap();
         for session in 2..=(LINK_STREAMS / SESSION_STREAMS) as u128 {
             for request in 1..=SESSION_STREAMS as u64 {
-                outbox.stream((session, request), Arc::clone(&data), 0);
+                outbox.stream((session, request), data.clone(), 0);
             }
         }
         assert!(matches!(

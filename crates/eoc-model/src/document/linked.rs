@@ -1,4 +1,5 @@
 use super::{Document, ExternalKey, ModelError, Snapshot, Version};
+use crate::memory::{Category, Charge, Cost};
 use crate::{
     CellKind, NEXT_ID, ObjectId, Table, WORKSHEET_COLUMNS, WORKSHEET_ROWS, allocate,
     valid_sheet_name,
@@ -9,6 +10,7 @@ use std::sync::Arc;
 pub(super) struct Book {
     pub index: String,
     sheets: Vec<LinkedSheet>,
+    _charge: Charge,
 }
 
 pub struct LinkedSheet {
@@ -57,6 +59,15 @@ impl Document {
                 values,
             });
         }
+        let mut cost = Cost::default();
+        for sheet in &inputs {
+            cost.add(size_of_val(sheet) + sheet.name.len());
+            if let Some(values) = &sheet.values {
+                values.cost(None, &mut cost);
+            }
+        }
+        let current = self.checked_snapshot(expected)?;
+        let charge = current.content.held.reserve(Category::Model, cost.bytes)?;
         self.update_input(
             expected,
             key,
@@ -64,6 +75,7 @@ impl Document {
             Some(Book {
                 index: index.to_owned(),
                 sheets: inputs,
+                _charge: charge,
             }),
         )
     }

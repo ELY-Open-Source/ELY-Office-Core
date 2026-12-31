@@ -9,6 +9,8 @@ use tiny_skia::{
     FillRule, IntSize, LineCap, LineJoin, Mask, Path, PathBuilder, Pixmap, Point, Rect, Transform,
 };
 
+use eoc_model::memory::{Category, pledge, scratch};
+
 use super::{ImageError, ImageFormat, ImagePage, pixel_bytes};
 use ImageError::{InvalidData, ResourceLimit, Unsupported};
 
@@ -341,8 +343,8 @@ struct Canvas {
 fn pixmap(width: u32, height: u32) -> Result<Pixmap> {
     let len = pixel_bytes(width, height)?;
     let size = IntSize::from_wh(width, height).ok_or(InvalidData)?;
-    let mut data = Vec::new();
-    data.try_reserve_exact(len).map_err(|_| ResourceLimit)?;
+    let (mut data, room) = scratch(Category::Decode, len)?;
+    pledge(room);
     data.resize(len, 0);
     Pixmap::from_vec(data, size).ok_or(ResourceLimit)
 }

@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use eoc_io::{DocumentApp, FileFormat, Input, Package, Result, StreamProgress};
+use eoc_model::memory::Account;
 use eoc_model::{CellAddress, CellKind, Document, DocumentId, ModelError, Snapshot, Version};
 use eoc_table::calculation::{self, Calculator, Command, Failure, Mode, Report};
 use eoc_table::eval::Context;
@@ -44,8 +45,8 @@ impl From<ModelError> for WorkbookSaveError {
 
 impl<'a> Session<'a> {
     pub fn create(&mut self, format: FileFormat) -> Result<DocumentId> {
-        let (package, document) = Package::create(format)?;
-        Ok(self.attach(document, None, Some(package))?)
+        let (account, (package, document)) = self.admit(|| Package::create(format))?;
+        Ok(self.attach(account, document, None, Some(package))?)
     }
 
     pub fn create_from_template(
@@ -72,13 +73,13 @@ impl<'a> Session<'a> {
         parent: DocumentId,
         index: usize,
     ) -> Result<(DocumentId, eoc_model::ObjectId)> {
-        let (chart, document, id) =
-            self.package(parent)?
-                .open_word_chart(index)
-                .inspect_err(|code| {
-                    eprintln!("stage=word_chart_open parent={parent:?} index={index} code={code:?}")
-                })?;
-        let child = self.attach(document, None, None)?;
+        let package = self.package(parent)?;
+        let (account, (chart, document, id)) = self
+            .admit(|| package.open_word_chart(index))
+            .inspect_err(|code| {
+                eprintln!("stage=word_chart_open parent={parent:?} index={index} code={code:?}")
+            })?;
+        let child = self.attach(account, document, None, None)?;
         self.documents
             .get_mut(&child)
             .ok_or(eoc_model::ModelError::WrongDocument)?
@@ -105,8 +106,8 @@ impl<'a> Session<'a> {
                 .ok_or(eoc_model::ModelError::WrongDocument)?;
             pairs.push((chart, data));
         }
-        package
-            .encode_with_word_charts(snapshot, &pairs)
+        let id = snapshot.version().document;
+        self.commit(id, || package.encode_with_word_charts(snapshot, &pairs))
             .inspect_err(|code| {
                 eprintln!(
                     "stage=word_chart_save revision={} charts={} code={code:?}",
@@ -122,8 +123,9 @@ impl<'a> Session<'a> {
         workbook: &[u8],
         relation: &str,
     ) -> Result<(DocumentId, eoc_model::ObjectId)> {
-        let (package, document, id) = eoc_io::chart::read_embedded(chart, workbook, relation)?;
-        Ok((self.attach(document, None, Some(package))?, id))
+        let (account, (package, document, id)) =
+            self.admit(|| eoc_io::chart::read_embedded(chart, workbook, relation))?;
+        Ok((self.attach(account, document, None, Some(package))?, id))
     }
 
     pub fn encode_embedded_chart(
@@ -133,17 +135,19 @@ impl<'a> Session<'a> {
         relation: &str,
     ) -> Result<(String, Vec<u8>)> {
         let (_, book) = self.save_source(snapshot, SaveTarget::NewFile)?;
-        eoc_io::chart::write_embedded(book, snapshot, id, relation)
+        self.commit(snapshot.version().document, || {
+            eoc_io::chart::write_embedded(book, snapshot, id, relation)
+        })
     }
 
     pub fn import_delimited(&mut self, preview: crate::delimited::Preview) -> Result<DocumentId> {
-        let (package, document) = preview.open()?;
-        Ok(self.attach(document, None, Some(package))?)
+        let (account, (package, document)) = self.admit(|| preview.open())?;
+        Ok(self.attach(account, document, None, Some(package))?)
     }
 
     pub fn open_bytes(&mut self, data: &[u8]) -> Result<DocumentId> {
-        let (package, document) = Package::open(data)?;
-        Ok(self.attach(document, None, Some(package))?)
+        let (account, (package, document)) = self.admit(|| Package::open(data))?;
+        Ok(self.attach(account, document, None, Some(package))?)
     }
 
     pub fn open_workbook_bytes(
@@ -152,8 +156,9 @@ impl<'a> Session<'a> {
         first: Option<usize>,
         observe: impl FnMut(StreamProgress) -> bool + 'static,
     ) -> Result<DocumentId> {
-        let (package, document) = Package::open_workbook(data, first, observe)?;
-        Ok(self.attach(document, None, Some(package))?)
+        let (account, (package, document)) =
+            self.admit(|| Package::open_workbook(data, first, observe))?;
+        Ok(self.attach(account, document, None, Some(package))?)
     }
 
     pub fn open_workbook(
@@ -162,38 +167,43 @@ impl<'a> Session<'a> {
         first: Option<usize>,
         observe: impl FnMut(StreamProgress) -> bool + 'static,
     ) -> Result<DocumentId> {
-        let opened = Package::open_workbook_file(source.file, source.credential, first, observe)?;
+        let opened = self.admit(|| {
+            Package::open_workbook_file(source.file, source.credential, first, observe)
+        })?;
         self.attach_source(source, opened)
     }
 
     pub fn open_encrypted_bytes(&mut self, data: &[u8], credential: &[u8]) -> Result<DocumentId> {
-        let (package, document) = Package::open_bytes(data, Some(credential), None)?;
-        Ok(self.attach(document, None, Some(package))?)
+        let (account, (package, document)) =
+            self.admit(|| Package::open_bytes(data, Some(credential), None))?;
+        Ok(self.attach(account, document, None, Some(package))?)
     }
 
     pub fn open(&mut self, source: Source<'a>) -> Result<DocumentId> {
-        let opened = Package::open_source(source.file, source.credential, None)?;
+        let opened = self.admit(|| Package::open_source(source.file, source.credential, None))?;
         self.attach_source(source, opened)
     }
 
     pub fn open_first(&mut self, source: Source<'a>, units: usize) -> Result<DocumentId> {
-        let opened = Package::open_source(source.file, source.credential, Some(units))?;
+        let opened =
+            self.admit(|| Package::open_source(source.file, source.credential, Some(units)))?;
         self.attach_source(source, opened)
     }
 
     pub(crate) fn attach_source(
         &mut self,
         source: Source<'a>,
-        (package, document): (Package, eoc_model::Document),
+        (account, (package, document)): (Account, (Package, eoc_model::Document)),
     ) -> Result<DocumentId> {
         let owner =
             (!matches!(package.input(), Input::Template(_) | Input::Import(_))).then_some(source);
-        Ok(self.attach(document, owner, Some(package))?)
+        Ok(self.attach(account, document, owner, Some(package))?)
     }
 
     pub fn open_first_bytes(&mut self, data: &[u8], units: usize) -> Result<DocumentId> {
-        let (package, document) = Package::open_first_bytes(data, units)?;
-        Ok(self.attach(document, None, Some(package))?)
+        let (account, (package, document)) =
+            self.admit(|| Package::open_first_bytes(data, units))?;
+        Ok(self.attach(account, document, None, Some(package))?)
     }
 
     pub(crate) fn package(&self, id: DocumentId) -> Result<&Package> {
@@ -208,8 +218,8 @@ impl<'a> Session<'a> {
         if let Some(source) = &self.lookup(id)?.source {
             package.check_source(source.file)?;
         }
-        let (copy, document) = package.edit_slideshow()?;
-        Ok(self.attach(document, None, Some(copy))?)
+        let (account, (copy, document)) = self.admit(|| package.edit_slideshow())?;
+        Ok(self.attach(account, document, None, Some(copy))?)
     }
 
     pub fn input(&self, id: DocumentId) -> Result<Input> {
@@ -225,7 +235,8 @@ impl<'a> Session<'a> {
     }
 
     pub fn part(&self, id: DocumentId, name: &str) -> Result<&[u8]> {
-        self.package(id)?.part(name)
+        let package = self.package(id)?;
+        self.work(id, || package.part(name))
     }
 
     pub fn slide_media(
@@ -233,8 +244,9 @@ impl<'a> Session<'a> {
         snapshot: &Snapshot,
         id: eoc_model::ObjectId,
     ) -> Result<Option<eoc_model::SlideMedia>> {
-        self.package(snapshot.version().document)?
-            .slide_media(snapshot, id)
+        let document = snapshot.version().document;
+        let package = self.package(document)?;
+        self.work(document, || package.slide_media(snapshot, id))
     }
 
     pub fn check_show_comment(&self, id: DocumentId) -> Result<()> {
@@ -254,7 +266,9 @@ impl<'a> Session<'a> {
     }
 
     pub fn prepare_load(&self, id: DocumentId, units: usize) -> Result<Option<LoadBatch>> {
-        self.package(id)?.prepare_load(units)
+        let package = self.package(id)?;
+        let units = self.lookup(id)?.account.ledger().batch(units);
+        self.work(id, || package.prepare_load(units))
     }
 
     pub fn prepare_workbook_load(
@@ -263,7 +277,9 @@ impl<'a> Session<'a> {
         units: usize,
         observe: impl FnMut(StreamProgress) -> bool + 'static,
     ) -> Result<Option<LoadBatch>> {
-        self.package(id)?.prepare_workbook_load(units, observe)
+        let package = self.package(id)?;
+        let units = self.lookup(id)?.account.ledger().batch(units);
+        self.work(id, || package.prepare_workbook_load(units, observe))
     }
 
     pub fn publish_load(&mut self, id: DocumentId, batch: LoadBatch) -> Result<()> {
@@ -328,8 +344,9 @@ impl<'a> Session<'a> {
         if let Some(source) = &doc.source {
             package.check_source(source.file)?;
         }
-        let (copy, document) = package.open_unsigned_copy(impact, confirmed)?;
-        Ok(self.attach(document, None, Some(copy))?)
+        let (account, (copy, document)) =
+            self.admit(|| package.open_unsigned_copy(impact, confirmed))?;
+        Ok(self.attach(account, document, None, Some(copy))?)
     }
 
     pub fn plan_slide_range(
@@ -383,8 +400,10 @@ impl<'a> Session<'a> {
             _ => return Err(FileError::Unsupported.into()),
         };
         package.check_output(&snapshot)?;
-        let report = calculator
-            .calculate_until(document, expected, Command::Save, context, &cancel)
+        let report = self
+            .commit(expected.document, || {
+                calculator.calculate_until(document, expected, Command::Save, context, &cancel)
+            })
             .map_err(WorkbookSaveError::Calculation)?;
         if !report.failures.is_empty() {
             return Err(WorkbookSaveError::Failed(report.failures));
@@ -404,7 +423,9 @@ impl<'a> Session<'a> {
         let writing = target == SaveTarget::NewFile || document.needs_write(current)?;
         let plan = if writing {
             let stop = cancel.clone();
-            let bytes = package.encode_workbook(current, move |_| stop.load(Ordering::Acquire))?;
+            let bytes = self.commit(expected.document, || {
+                package.encode_workbook(current, move |_| stop.load(Ordering::Acquire))
+            })?;
             SavePlan::Write(bytes)
         } else {
             SavePlan::Unchanged
@@ -460,7 +481,7 @@ impl<'a> Session<'a> {
         if target == SaveTarget::Original {
             check_formulas(package, snapshot)?;
         }
-        let bytes = encode(package)?;
+        let bytes = self.commit(snapshot.version().document, || encode(package))?;
         if target == SaveTarget::Original && package.input().app() == DocumentApp::Table {
             self.save_source(snapshot, target)?;
         }

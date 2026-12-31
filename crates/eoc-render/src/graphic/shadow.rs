@@ -1,5 +1,6 @@
 use super::{Point, Rect, RenderError, Result, mirror, multiply, pixel};
 use eoc_model::Shadow;
+use eoc_model::memory::{self, Category};
 use tiny_skia::Pixmap;
 
 #[derive(Debug)]
@@ -51,6 +52,7 @@ impl Mask {
         *remaining = remaining
             .checked_sub(count)
             .ok_or(RenderError::ResourceLimit)?;
+        memory::claim(Category::Tiles, count as u64)?;
         let [x, y] = effect.offset_emu.map(|n| n as f64);
         let dx = f64::from(rx) * sx;
         let dy = f64::from(ry) * sy;
@@ -73,6 +75,7 @@ impl Mask {
             }
         }
         if rx > 0 || ry > 0 {
+            let _room = memory::reserve(Category::Scratch, count as u64)?;
             let mut scratch = vec![0; count];
             blur(&opacity, &mut scratch, width as usize, rx as usize);
             blur(&scratch, &mut opacity, height as usize, ry as usize);

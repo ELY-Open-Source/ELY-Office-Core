@@ -1,13 +1,13 @@
-mod memory;
 mod pool;
 
-pub(crate) use memory::Memory;
-pub use memory::Reservation;
 pub(crate) use pool::Pool;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
+
+use crate::Reservation;
+use crate::model::memory::{self, Category, Charge, MemoryError, Priority, Scope};
 
 static NEXT_TASK: AtomicU64 = AtomicU64::new(1);
 
@@ -69,6 +69,8 @@ pub enum TaskError<E> {
     Failed(E),
     Cancelled,
     ResourceLimit,
+    /// Names the quota, the category and the sizes around the refused request.
+    Memory(MemoryError),
     /// The task panicked. Nothing it had left uncommitted was published.
     InternalError,
     /// A task cannot wait for itself.
@@ -78,7 +80,6 @@ pub enum TaskError<E> {
 struct Progressing {
     state: TaskState,
     progress: TaskProgress,
-    usage: TaskUsage,
     started: Option<Instant>,
     finished: Option<Instant>,
     changes: u64,
@@ -89,12 +90,13 @@ pub(crate) struct Record {
     queue: Queue,
     submitted: Instant,
     cancel: Arc<AtomicBool>,
+    account: memory::Task,
     live: Mutex<Progressing>,
     changed: Condvar,
 }
 
 impl Record {
-    fn new(queue: Queue) -> Option<Self> {
+    fn new(queue: Queue, account: memory::Task) -> Option<Self> {
         let id = NEXT_TASK
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .ok()?;
@@ -103,10 +105,10 @@ impl Record {
             queue,
             submitted: Instant::now(),
             cancel: Arc::default(),
+            account,
             live: Mutex::new(Progressing {
                 state: TaskState::Queued,
                 progress: TaskProgress::default(),
-                usage: TaskUsage::default(),
                 started: None,
                 finished: None,
                 changes: 0,
@@ -136,6 +138,10 @@ impl Record {
     }
 
     fn finish(&self, state: TaskState) {
+        self.account.release_scratch();
+        if state == TaskState::Cancelled {
+            self.account.cancel();
+        }
         self.update(|live| {
             live.state = state;
             live.finished = Some(Instant::now());
@@ -151,6 +157,11 @@ impl Record {
         );
     }
 
+    /// Report that the task's memory use changed.
+    pub(crate) fn touch(&self) {
+        self.update(|_| {});
+    }
+
     fn describe(&self, live: &Progressing) -> TaskStatus {
         let end = live.finished.unwrap_or_else(Instant::now);
         TaskStatus {
@@ -161,7 +172,13 @@ impl Record {
             progress: live.progress,
             waited: live.started.unwrap_or(end) - self.submitted,
             ran: live.started.map_or(Duration::ZERO, |start| end - start),
-            usage: live.usage,
+            usage: self
+                .account
+                .usage()
+                .map_or_else(TaskUsage::default, |usage| TaskUsage {
+                    held_bytes: usage.bytes,
+                    peak_bytes: usage.peak,
+                }),
         }
     }
 
@@ -173,7 +190,6 @@ impl Record {
 /// What a running task sees of its own handle.
 pub struct TaskContext {
     record: Arc<Record>,
-    memory: Arc<Memory>,
 }
 
 impl TaskContext {
@@ -201,9 +217,24 @@ impl TaskContext {
             .update(|live| live.progress = TaskProgress { done, total });
     }
 
-    /// Count bytes against the engine limit until the reservation is dropped.
+    /// Count bytes against the engine's ledger until the reservation is dropped.
     pub fn reserve<E>(&self, bytes: u64) -> Result<Reservation, TaskError<E>> {
-        Reservation::new(&self.memory, &self.record, bytes).ok_or(TaskError::ResourceLimit)
+        let scope = self.record.account.scope(Priority::Ordinary);
+        let charge = scope
+            .reserve(Category::Scratch, bytes)
+            .map_err(TaskError::Memory)?;
+        Ok(self.hold(charge))
+    }
+
+    /// Report the release of a charge as a change of this task.
+    pub(crate) fn hold(&self, charge: Charge) -> Reservation {
+        self.record.touch();
+        Reservation::new(charge, &self.record)
+    }
+
+    /// Charge work to this task, and to its document when both use the same ledger.
+    pub(crate) fn scope_on(&self, document: Option<&Scope>, priority: Priority) -> Scope {
+        self.record.account.scope_on(document, priority)
     }
 }
 

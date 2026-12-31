@@ -1,6 +1,7 @@
 use std::ops::Range;
 
 use crate::model::ModelError;
+use crate::model::memory::Priority;
 use crate::render::{
     CaretLine, DevicePoint, DisplayList, EMU_PER_LOGICAL_PX, Flow, FrameKey, Point, Rect,
     RenderError, styled_ranges,
@@ -61,12 +62,16 @@ impl Session<'_> {
         id: crate::model::DocumentId,
         fonts: &mut Fonts,
     ) -> Result<(), TypesetError> {
-        if let Some(package) = &self.lookup(id)?.package {
-            for (family, data) in package.embedded_fonts().map_err(TypesetError::File)? {
-                fonts.add_embedded_as(&family, data.into())?;
+        let opened = self.lookup(id)?;
+        fonts.set_scope(&opened.account.scope(Priority::Ordinary));
+        self.work(id, || {
+            if let Some(package) = &opened.package {
+                for (family, data) in package.embedded_fonts().map_err(TypesetError::File)? {
+                    fonts.add_embedded_as(&family, data.into())?;
+                }
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     /// Origin is the top left for rows or the top right for vertical columns, in document EMUs.

@@ -337,7 +337,8 @@ fn read_only_documents_allow_inspection_but_reject_writes() -> Result<(), ModelE
     let mut model = Model::default();
     let p = EditTarget::Object(model.insert(Object::Paragraph("a".into()))?);
     let mut session = Session::default();
-    let id = session.attach(Document::new_read_only(model)?, None, None)?;
+    let account = session.ledger().document();
+    let id = session.attach(account, Document::new_read_only(model)?, None, None)?;
     let doc = session.document(id)?;
     let version = doc.snapshot()?.version();
     assert_eq!(

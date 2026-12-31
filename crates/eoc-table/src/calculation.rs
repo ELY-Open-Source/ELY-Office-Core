@@ -1,5 +1,6 @@
 mod dependencies;
 mod index;
+mod memory;
 mod parallel;
 pub use parallel::BlockStats;
 mod round;
@@ -11,6 +12,7 @@ pub use scenario::DataTable;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use eoc_model::memory::Charge;
 use eoc_model::{
     CalculatedValue as Value, CellAddress as Address, CellKind, CellRange, Document, FormulaKind,
     Model, ModelError, Snapshot, Version,
@@ -146,6 +148,9 @@ pub struct Calculator {
     fill_buffer: String,
     parsed: usize,
     reused: usize,
+    // Parsed programs, each counted once.
+    trees: usize,
+    room: Charge,
     index: Index,
     dirty: BTreeSet<Address>,
     volatile: BTreeSet<Address>,
@@ -313,7 +318,14 @@ impl Calculator {
         let calculation = doc.begin_calculation(expected)?;
         self.parsed = 0;
         self.reused = 0;
-        let rebuilt = self.sync(&snapshot, command, cancel, locale)?;
+        let rebuilt = self
+            .sync(&snapshot, command, cancel, locale)
+            .and_then(|rebuilt| self.settle(&snapshot).map(|()| rebuilt))
+            .inspect_err(|error| {
+                if matches!(error, Error::Model(ModelError::Memory(_))) {
+                    self.release();
+                }
+            })?;
         let mode = self.mode(&snapshot, command);
         let manual_save = command == Command::Save && mode == Mode::Manual;
         if rebuilt && manual_save {
@@ -377,6 +389,7 @@ impl Calculator {
             result.blocks,
             result.expanded
         );
+        self.trim(&snapshot);
         Ok(Report { rebuilt, ..result })
     }
 
@@ -446,7 +459,9 @@ impl Calculator {
         } else {
             dependencies::Binding::default()
         };
-        self.formulas.insert(cell, parsed);
+        self.trees += parsed.as_ref().map_or(0, Formula::own_bytes);
+        let old = self.formulas.insert(cell, parsed);
+        self.trees -= old.and_then(|f| f.ok()).map_or(0, |f| f.own_bytes());
         self.dirty.insert(cell);
         binding
     }
@@ -488,18 +503,9 @@ impl Calculator {
         if rebuild {
             self.scenarios
                 .retain(|at, _| self.temporary_tables.contains(at));
-            *self = Self {
-                mode_override: self.mode_override,
-                parallelism: self.parallelism,
-                iteration: self.iteration,
-                locale_override: self.locale_override,
-                locale,
-                previous_iteration: self.iteration,
-                scenario_document: self.scenario_document,
-                temporary_tables: std::mem::take(&mut self.temporary_tables),
-                scenarios: std::mem::take(&mut self.scenarios),
-                ..Self::default()
-            };
+            self.reset();
+            self.locale = locale;
+            self.previous_iteration = self.iteration;
             for &id in model
                 .order()
                 .iter()
@@ -514,6 +520,7 @@ impl Calculator {
                 }
                 if let Some(source) = table(model, cell.table)?.formula(cell.row, cell.column) {
                     self.install(model, cell, source);
+                    self.settle_block(snapshot)?;
                 }
             }
             for &id in model
@@ -541,6 +548,7 @@ impl Calculator {
                             .formula(row, column)
                             .ok_or(ModelError::InvalidCell(cell))?,
                     );
+                    self.settle_block(snapshot)?;
                 }
             }
             if let Some(reason) = expansion {

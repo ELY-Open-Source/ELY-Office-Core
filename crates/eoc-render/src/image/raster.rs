@@ -7,9 +7,12 @@ mod tests;
 use std::io::Cursor;
 
 use ::image::codecs::{jpeg::JpegDecoder, webp::WebPDecoder};
-use ::image::{DynamicImage, ImageDecoder, Limits};
+use ::image::metadata::Orientation;
+use ::image::{ColorType, DynamicImage, ImageDecoder, Limits, RgbaImage};
 
-use super::{ImageError, ImageFormat, ImagePage, MAX_PIXEL_BYTES, pixel_bytes};
+use eoc_model::memory::{Category, pledge, reserve, scratch};
+
+use super::{ImageError, ImageFormat, ImagePage, MAX_PIXEL_BYTES, claim_pixels, pixel_bytes};
 
 pub(super) fn decode(data: &[u8], format: ImageFormat) -> Result<ImagePage, ImageError> {
     if data.len() > MAX_PIXEL_BYTES {
@@ -67,7 +70,44 @@ fn pixels(mut decoder: impl ImageDecoder) -> Result<ImagePage, ImageError> {
     limits.reserve(decoder.total_bytes()).map_err(codec_error)?;
     decoder.set_limits(limits).map_err(codec_error)?;
     let orientation = decoder.orientation().map_err(codec_error)?;
-    let mut image = DynamicImage::from_decoder(decoder).map_err(codec_error)?;
+    let len = pixel_bytes(width, height)?;
+    let rgba = match decoder.color_type() {
+        ColorType::Rgba8 => {
+            let mut page = canvas(width, height)?;
+            decoder.read_image(&mut page.rgba).map_err(codec_error)?;
+            page.rgba
+        }
+        ColorType::Rgb8 => {
+            let mut page = canvas(width, height)?;
+            let packed = len / 4 * 3;
+            decoder
+                .read_image(&mut page.rgba[..packed])
+                .map_err(codec_error)?;
+            // The packed pixels share the canvas allocation. Expand from the far end.
+            for index in (0..len / 4).rev() {
+                let [r, g, b] = field(&page.rgba, index * 3)?;
+                page.rgba[index * 4..index * 4 + 4].copy_from_slice(&[r, g, b, 255]);
+            }
+            page.rgba
+        }
+        _ => {
+            let _native = reserve(Category::Scratch, decoder.total_bytes())?;
+            claim_pixels(width, height)?;
+            let image = DynamicImage::from_decoder(decoder).map_err(codec_error)?;
+            image.into_rgba8().into_raw()
+        }
+    };
+    if orientation == Orientation::NoTransforms {
+        return Ok(ImagePage {
+            width,
+            height,
+            rgba,
+        });
+    }
+    // Quarter turns write into a second buffer.
+    let _turned = reserve(Category::Scratch, len as u64)?;
+    let upright = RgbaImage::from_raw(width, height, rgba).ok_or(ImageError::InvalidData)?;
+    let mut image = DynamicImage::ImageRgba8(upright);
     image.apply_orientation(orientation);
     let rgba = image.into_rgba8();
     Ok(ImagePage {
@@ -94,9 +134,8 @@ fn field<const N: usize>(data: &[u8], offset: usize) -> Result<[u8; N], ImageErr
 
 fn canvas(width: u32, height: u32) -> Result<ImagePage, ImageError> {
     let len = pixel_bytes(width, height)?;
-    let mut rgba = Vec::new();
-    rgba.try_reserve_exact(len)
-        .map_err(|_| ImageError::ResourceLimit)?;
+    let (mut rgba, room) = scratch(Category::Decode, len)?;
+    pledge(room);
     rgba.resize(len, 0);
     Ok(ImagePage {
         width,

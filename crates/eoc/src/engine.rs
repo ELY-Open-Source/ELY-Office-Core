@@ -10,6 +10,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use crate::model::DocumentId;
+use crate::model::memory::{self, Ledger};
 use crate::task::Pool;
 use crate::text::Fonts;
 use crate::{Queue, Session, Task, TaskContext, TaskError, TypesetError};
@@ -28,7 +29,7 @@ pub struct Limits {
     /// Threads that may run EOC work at the same time.
     pub parallelism: NonZeroUsize,
     pub queued_tasks: usize,
-    /// Bytes that running tasks and unreleased results may hold together.
+    /// Process quota of the engine's ledger, shared with every session that uses it.
     pub memory_bytes: u64,
     /// Pixel bytes of a single tile.
     pub tile_bytes: usize,
@@ -88,13 +89,16 @@ impl Engine {
         if limits.queued_tasks == 0 || limits.memory_bytes == 0 || limits.tile_bytes == 0 {
             return Err(EngineError::InvalidLimit);
         }
+        let ledger = Ledger::new(memory::Limits {
+            process: limits.memory_bytes,
+            high: limits.memory_bytes,
+            low: (limits.memory_bytes / 4 * 3).max(1),
+            ..memory::Limits::default()
+        })
+        .map_err(|_| EngineError::InvalidLimit)?;
         Ok(Self {
             limits,
-            pool: Arc::new(Pool::new(
-                limits.parallelism,
-                limits.queued_tasks,
-                limits.memory_bytes,
-            )),
+            pool: Arc::new(Pool::new(limits.parallelism, limits.queued_tasks, ledger)),
             fonts: Arc::default(),
         })
     }
@@ -104,7 +108,7 @@ impl Engine {
             version: env!("CARGO_PKG_VERSION"),
             instructions: Instructions::detect(),
             backend: RenderBackend::Cpu,
-            limits: self.limits,
+            limits: self.limits(),
             input_limits: InputLimits {
                 expanded_bytes: eoc_io::MAX_EXPANDED_BYTES,
                 xml_depth: eoc_io::MAX_XML_DEPTH,
@@ -114,7 +118,20 @@ impl Engine {
     }
 
     pub fn limits(&self) -> Limits {
-        self.limits
+        Limits {
+            memory_bytes: self.ledger().limits().process,
+            ..self.limits
+        }
+    }
+
+    /// The one account of this engine. Set quotas, watermarks and the reserve here.
+    pub fn ledger(&self) -> &Ledger {
+        &self.pool.ledger
+    }
+
+    /// A session whose documents are charged to this engine's ledger.
+    pub fn session<'a>(&self) -> Session<'a> {
+        Session::with_ledger(self.ledger().clone())
     }
 
     pub fn support(&self, feature: Feature) -> Support {
@@ -127,12 +144,13 @@ impl Engine {
 
     pub fn usage(&self) -> EngineUsage {
         let load = self.pool.load();
+        let memory = self.ledger().usage();
         EngineUsage {
             threads: load.threads,
             running_tasks: load.running,
             queued_tasks: load.queued,
-            memory_bytes: self.pool.memory.used(),
-            peak_memory_bytes: self.pool.memory.peak(),
+            memory_bytes: memory.bytes,
+            peak_memory_bytes: memory.peak,
         }
     }
 

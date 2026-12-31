@@ -3,6 +3,7 @@ use super::{MAX_PIXEL_BYTES, Result, paths::color, picture, text::GlyphCanvas};
 use crate::math::MathLayout;
 use crate::{DevicePoint, DeviceRect, ImagePage, Rect, RenderError, Rotation};
 use eoc_model::Picture;
+use eoc_model::memory::pledge;
 use eoc_text::Fonts;
 use tiny_skia::{Color, FilterQuality, Paint, Pattern, PixmapPaint, SpreadMode, Transform};
 
@@ -146,8 +147,9 @@ impl GlyphCanvas {
         Ok(())
     }
 
-    /// Straight sRGB RGBA8.
+    /// Straight sRGB RGBA8. The charge goes to the closest `memory::collect`.
     pub fn into_image(self) -> ImagePage {
+        pledge(self.1);
         ImagePage {
             width: self.0.width(),
             height: self.0.height(),

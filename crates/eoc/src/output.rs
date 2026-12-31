@@ -8,6 +8,7 @@ use crate::doc::PrintOptions;
 use crate::documents::file_error;
 use crate::export::{DocumentOutput, OutputError, PageSelection, PaginationMetrics, PdfError};
 use crate::files::{check_formulas, check_target};
+use crate::model::memory::{Category, Charge, Priority, Scope};
 use crate::model::{Document, Snapshot, Version};
 use crate::text::Fonts;
 use crate::{
@@ -66,7 +67,7 @@ pub struct EncodedOutput {
 }
 
 impl EncodedOutput {
-    /// Bytes charged to the engine while this output is held.
+    /// Bytes charged to the engine's ledger while this output is held.
     pub fn held_bytes(&self) -> u64 {
         self.memory.as_ref().map_or(0, Reservation::bytes)
     }
@@ -165,6 +166,12 @@ impl PdfOutput {
     }
 }
 
+fn result_room<E>(scope: &Scope, bytes: &[u8]) -> std::result::Result<Charge, TaskError<E>> {
+    scope
+        .reserve(Category::Scratch, bytes.len() as u64)
+        .map_err(TaskError::Memory)
+}
+
 impl Engine {
     pub fn preflight_output(
         &self,
@@ -185,13 +192,15 @@ impl Engine {
     ) -> std::result::Result<Task<EncodedOutput, FileError>, EngineError> {
         self.submit(queue, move |context| {
             context.check()?;
-            let (plan, content) = job.encode().map_err(file_error)?;
+            // A save may use the reserve, so a full ledger cannot strand unsaved edits.
+            let scope = context.scope_on(job.snapshot.scope().as_ref(), Priority::Essential);
+            let (plan, content) = scope.enter(|| job.encode()).map_err(file_error)?;
             context.check()?;
             let (fingerprint, memory) = match &content {
                 SavePlan::Unchanged => (None, None),
                 SavePlan::Write(bytes) => (
                     Some(ContentFingerprint::of(bytes)),
-                    Some(context.reserve(bytes.len() as u64)?),
+                    Some(context.hold(result_room(&scope, bytes)?)),
                 ),
             };
             Ok(EncodedOutput {
@@ -214,6 +223,7 @@ impl Engine {
     ) -> std::result::Result<Task<PdfOutput, ExportError>, EngineError> {
         self.submit(queue, move |context: &TaskContext| {
             context.check()?;
+            let scope = context.scope_on(snapshot.scope().as_ref(), Priority::Ordinary);
             let output = |error| TaskError::Failed(ExportError::Output(error));
             let laid_out = DocumentOutput::new(&snapshot, &mut fonts, &options).map_err(output)?;
             let print = laid_out.select(&selection).map_err(output)?;
@@ -229,7 +239,7 @@ impl Engine {
             Ok(PdfOutput {
                 version: snapshot.version(),
                 fingerprint: ContentFingerprint::of(&bytes),
-                memory: context.reserve(bytes.len() as u64)?,
+                memory: context.hold(result_room(&scope, &bytes)?),
                 metrics: laid_out.metrics().clone(),
                 pages,
                 bytes,

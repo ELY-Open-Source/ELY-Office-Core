@@ -1,8 +1,9 @@
 mod notdef;
 
 use crate::face::name_key;
-use crate::shape::Cache;
+use crate::memory::{FontData, Store, held, hold};
 use crate::{FaceInfo, FontStyle, LayoutError};
+use eoc_model::memory::{Category, Scope};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
@@ -43,7 +44,9 @@ impl fmt::Debug for FontEnvironment {
 
 struct Source {
     path: Option<PathBuf>,
-    data: OnceLock<Arc<[u8]>>,
+    data: OnceLock<FontData>,
+    // Copies of a font set share this file, so the set that registered it pays for its bytes.
+    home: Option<Scope>,
 }
 
 #[derive(Clone)]
@@ -61,7 +64,8 @@ pub struct Fonts {
     records: BTreeMap<FontId, Record>,
     registered: OnceLock<RegisteredFaces>,
     aliases: Arc<HashMap<String, String>>,
-    pub(crate) cache: Cache,
+    pub(crate) cache: Arc<Store>,
+    pub(crate) home: OnceLock<Scope>,
 }
 
 #[derive(Debug, Default)]
@@ -96,12 +100,16 @@ fn select_cmap(table: cmap::Table<'_>) -> Result<(u16, bool), LayoutError> {
     Err(LayoutError::InvalidFont)
 }
 
-fn read(path: &Path) -> Result<Arc<[u8]>, LayoutError> {
+fn read(path: &Path, scope: Option<&Scope>) -> Result<Arc<[u8]>, LayoutError> {
     let file = fs::File::open(path)?;
     let size = file.metadata()?.len();
     if size > FILE_BYTES {
         return Err(LayoutError::ResourceLimit);
     }
+    // The buffer and its shared copy exist side by side while the copy is made.
+    let _room = scope
+        .map(|scope| scope.reserve(Category::Scratch, size * 2))
+        .transpose()?;
     let mut data = Vec::new();
     data.try_reserve_exact(size as usize)
         .map_err(|_| LayoutError::ResourceLimit)?;
@@ -125,7 +133,8 @@ impl Fonts {
             records: self.records.clone(),
             registered: self.registered.clone(),
             aliases: self.aliases.clone(),
-            cache: Cache::default(),
+            cache: Arc::default(),
+            home: OnceLock::new(),
         }
     }
 
@@ -160,7 +169,7 @@ impl Fonts {
 
     pub fn load_file(&mut self, path: &Path) -> Result<Vec<FontId>, LayoutError> {
         let path = path.canonicalize()?;
-        self.register(read(&path)?, Some(path), None)
+        self.register(read(&path, self.scope())?, Some(path), None)
     }
 
     fn register(
@@ -178,6 +187,7 @@ impl Fonts {
         }
         let digest = Sha256::digest(&bytes).into();
         let source = Arc::new(Source {
+            home: self.scope().cloned(),
             data: OnceLock::new(),
             path,
         });
@@ -228,7 +238,7 @@ impl Fonts {
         } else {
             source
                 .data
-                .set(bytes)
+                .set(hold(source.home.as_ref(), digest, bytes)?)
                 .map_err(|_| LayoutError::InvalidFont)?;
         }
         let family = declared.map(name_key);
@@ -283,13 +293,19 @@ impl Fonts {
             .ok_or(LayoutError::MissingFont)?
             .source;
         if let Some(data) = source.data.get() {
-            return Ok(data);
+            return Ok(&data.0);
         }
-        let data = read(source.path.as_deref().ok_or(LayoutError::InvalidFont)?)?;
+        let home = source.home.as_ref();
+        if let Some(data) = held(home, id.digest) {
+            return Ok(&source.data.get_or_init(|| data).0);
+        }
+        let path = source.path.as_deref().ok_or(LayoutError::InvalidFont)?;
+        let data = read(path, home)?;
         if <[u8; 32]>::from(Sha256::digest(&data)) != id.digest {
             return Err(LayoutError::FontChanged);
         }
-        Ok(source.data.get_or_init(|| data))
+        let data = hold(home, id.digest, data)?;
+        Ok(&source.data.get_or_init(|| data).0)
     }
 
     pub fn faces(&self) -> impl Iterator<Item = (FontId, &FaceInfo)> {
@@ -301,7 +317,7 @@ impl Fonts {
             return false;
         }
         self.registered.take();
-        self.cache.remove(id);
+        self.cache.lock().remove(id);
         true
     }
 

@@ -81,8 +81,8 @@ pub(super) fn render(
 
 impl Page<'_> {
     fn failed(&self, object: ObjectId, source: RenderError) -> PageError {
-        if source == RenderError::ResourceLimit {
-            return PageError::Limit;
+        if matches!(source, RenderError::ResourceLimit | RenderError::Memory(_)) {
+            return source.into();
         }
         PageError::Object {
             physical: self.source.physical,

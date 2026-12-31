@@ -4,6 +4,7 @@ use std::fs::File;
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::sync::{Arc, OnceLock};
 
+use eoc_model::memory::{self, Category, Charge, MemoryError, Shared};
 use zip::result::ZipError;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
@@ -26,9 +27,29 @@ enum Entry {
     Source {
         index: usize,
         size: usize,
-        content: OnceLock<Result<Vec<u8>>>,
+        content: OnceLock<Result<Payload>>,
     },
-    Memory(Vec<u8>),
+    Memory(Payload),
+}
+
+struct Payload {
+    bytes: Vec<u8>,
+    _room: Charge,
+}
+
+impl Payload {
+    fn new(bytes: Vec<u8>) -> Result<Self> {
+        let room = memory::reserve(Category::Package, bytes.capacity() as u64)?;
+        Ok(Self { bytes, _room: room })
+    }
+}
+
+impl std::ops::Deref for Payload {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.bytes
+    }
 }
 
 #[derive(Clone, Default)]
@@ -40,6 +61,8 @@ pub(crate) struct Parts {
     pub(super) workbook_bytes: Option<usize>,
     /// For each paste, the source pages and their copies.
     pub(super) pasted: Arc<[BTreeMap<eoc_model::SlideId, eoc_model::SlideId>]>,
+    // The archive bytes and their directory, shared by every copy of this package.
+    _source: Arc<(Option<Shared>, Charge)>,
 }
 
 impl From<ZipError> for Error {
@@ -49,7 +72,7 @@ impl From<ZipError> for Error {
             | ZipError::CompressionMethodNotSupported(_)
             | ZipError::InvalidPassword => Error::Unsupported,
             ZipError::DecompressedSizeLimitExceeded { .. } => Error::Limit,
-            ZipError::Io(e) => Error::Io(e.kind()),
+            ZipError::Io(e) => e.into(),
             _ => Error::InvalidPackage,
         }
     }
@@ -57,7 +80,10 @@ impl From<ZipError> for Error {
 
 impl From<std::io::Error> for Error {
     fn from(error: std::io::Error) -> Self {
-        Error::Io(error.kind())
+        let refused = error
+            .get_ref()
+            .and_then(|e| e.downcast_ref::<MemoryError>());
+        refused.map_or(Error::Io(error.kind()), |&e| Error::Memory(e))
     }
 }
 
@@ -132,22 +158,23 @@ fn with_source<T>(mut file: &File, read: impl FnOnce(&File, usize) -> Result<T>)
 fn read_payload(
     file: &mut impl Read,
     size: usize,
+    category: Category,
     report: fn(usize) -> Result<()>,
-) -> Result<Vec<u8>> {
-    let mut data = Vec::new();
-    data.try_reserve_exact(size).map_err(|_| Error::Limit)?;
+) -> Result<(Vec<u8>, Charge)> {
+    let (mut data, room) = memory::vector(category, size)?;
     while data.len() < size {
         let start = data.len();
         data.resize((start + stream::BLOCK).min(size), 0);
         file.read_exact(&mut data[start..])?;
         report(data.len() - start)?;
     }
-    Ok(data)
+    Ok((data, room))
 }
 
-fn inflate(mut archive: Archive, index: usize, size: usize) -> Result<Vec<u8>> {
+fn inflate(mut archive: Archive, index: usize, size: usize) -> Result<Payload> {
     let mut file = archive.by_index(index)?;
-    let data = read_payload(&mut file, size, stream::decoded).map_err(|e| match e {
+    let loaded = read_payload(&mut file, size, Category::Package, stream::decoded);
+    let (bytes, room) = loaded.map_err(|e| match e {
         Error::Io(std::io::ErrorKind::UnexpectedEof) => Error::InvalidPackage,
         other => other,
     })?;
@@ -158,10 +185,19 @@ fn inflate(mut archive: Archive, index: usize, size: usize) -> Result<Vec<u8>> {
     if size == 0 {
         stream::decoded(0)?;
     }
-    Ok(data)
+    Ok(Payload { bytes, _room: room })
 }
 
 impl Parts {
+    /// An import has no parts of its own, but its source bytes are held for as long.
+    pub(crate) fn holding(bytes: &[u8]) -> Result<Self> {
+        let held = memory::hold(Category::Package, bytes)?;
+        Ok(Self {
+            _source: Arc::new((held, Charge::default())),
+            ..Self::default()
+        })
+    }
+
     pub(crate) fn move_revision(&self, name: &str) -> Result<eoc_model::RevisionId> {
         if name.is_empty() {
             return Err(Error::InvalidXml);
@@ -180,7 +216,10 @@ impl Parts {
             if size > MAX_EXPANDED_BYTES {
                 return Err(Error::Limit);
             }
-            let bytes = read_payload(&mut file, size, |_| stream::index(0))?;
+            // The read buffer and the shared copy exist side by side while the copy is made.
+            let _copy = memory::reserve(Category::Scratch, size as u64)?;
+            let (bytes, _room) =
+                read_payload(&mut file, size, Category::Scratch, |_| stream::index(0))?;
             Ok(bytes.into())
         })
     }
@@ -217,10 +256,14 @@ impl Parts {
         if bytes.len() > MAX_EXPANDED_BYTES {
             return Err(Error::Limit);
         }
-        Self::index(bytes.into())
+        let room = memory::reserve(Category::Scratch, bytes.len() as u64)?;
+        let data = bytes.into();
+        drop(room);
+        Self::index(data)
     }
 
     pub(crate) fn index(bytes: Arc<[u8]>) -> Result<Self> {
+        let held = memory::hold(Category::Package, &bytes)?;
         let mut zip = ZipArchive::new(Cursor::new(bytes))?;
         if zip.len() > 65_535 {
             return Err(Error::Limit);
@@ -248,7 +291,9 @@ impl Parts {
             }
         }
         stream::package(index_bytes, 0)?;
+        let directory = memory::reserve(Category::Index, index_bytes as u64)?;
         Ok(Self {
+            _source: Arc::new((held, directory)),
             files,
             comment: Arc::from(zip.comment()),
             archive: Some(zip),
@@ -367,11 +412,21 @@ impl Parts {
                     })
                 };
                 // Never publish an interrupted read or call the observer under a OnceLock initializer.
-                if content.get().is_none() && stream::active() {
-                    let complete = load()?;
-                    let _ = content.set(Ok(complete));
+                if content.get().is_none() {
+                    let loaded = load();
+                    match loaded {
+                        // Room can be found later, so a refused read must stay retryable.
+                        Err(error @ Error::Memory(_)) => return Err(error),
+                        Err(error) if stream::active() => return Err(error),
+                        _ => {}
+                    }
+                    let _ = content.set(loaded);
                 }
-                content.get_or_init(load).as_deref().map_err(|&error| error)
+                content
+                    .get()
+                    .ok_or(Error::InvalidPackage)?
+                    .as_deref()
+                    .map_err(|&error| error)
             }
         }
     }
@@ -399,8 +454,10 @@ impl Parts {
         if self.contains(name) || !valid_path(name) {
             return Err(Error::InvalidPackage);
         }
-        self.files
-            .insert(name.to_owned(), Arc::new(Entry::Memory(bytes)));
+        self.files.insert(
+            name.to_owned(),
+            Arc::new(Entry::Memory(Payload::new(bytes)?)),
+        );
         Ok(())
     }
 
@@ -424,7 +481,7 @@ impl Parts {
 
     pub(crate) fn set_bytes(&mut self, name: &str, bytes: Vec<u8>) -> Result<()> {
         let data = self.files.get_mut(name).ok_or(Error::InvalidPackage)?;
-        *data = Arc::new(Entry::Memory(bytes));
+        *data = Arc::new(Entry::Memory(Payload::new(bytes)?));
         Ok(())
     }
 
@@ -459,7 +516,7 @@ impl Parts {
         self.check_size()?;
         self.observe()?;
         stream::encoded(0)?;
-        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        let mut zip = ZipWriter::new(crate::output::Output::default());
         let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
         let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
         zip.set_raw_comment(self.comment().into())?;
@@ -478,12 +535,12 @@ impl Parts {
                 write_payload(&mut zip, data)?;
             }
         }
-        let bytes = zip.finish()?.into_inner();
-        if bytes.len() > MAX_EXPANDED_BYTES {
+        let output = zip.finish()?;
+        if output.bytes().len() > MAX_EXPANDED_BYTES {
             return Err(Error::Limit);
         }
-        fidelity::verify(self, &bytes)?;
-        Ok(bytes)
+        fidelity::verify(self, output.bytes())?;
+        Ok(output.into_bytes())
     }
 }
 

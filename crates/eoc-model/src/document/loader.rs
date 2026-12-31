@@ -121,6 +121,7 @@ impl Loader {
         navigation: Option<&SlideNavigation>,
     ) -> Result<Snapshot, ModelError> {
         chunk.join_style_keys(self.baseline.model())?;
+        let growth = self.baseline.content.held.append(&chunk)?;
         loop {
             let (current, mut saved, saved_revision, mut undo, mut redo) = {
                 let state = document.state()?;
@@ -174,6 +175,9 @@ impl Loader {
             mem::swap(&mut state.undo, &mut undo);
             mem::swap(&mut state.redo, &mut redo);
             mem::swap(&mut state.saved, &mut saved);
+            if let Some(growth) = growth {
+                next.content.held.extend(growth);
+            }
             state.saved_external = external;
             publish(state, next);
             self.baseline = baseline;

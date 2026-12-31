@@ -9,6 +9,7 @@ mod text;
 mod trend;
 
 use crate::{EMU_PER_LOGICAL_PX, ImagePage, Point, Rect, RenderError, image, styled_ranges};
+use eoc_model::memory::{Category, claim};
 use eoc_model::{Chart, ChartData, ChartKind, ModelError, Object, ObjectId, Snapshot, TextFormat};
 use eoc_text::{FontIssue, Fonts, LayoutError, TextStyle};
 pub use paint::{Mark, Shape, arc_segments};
@@ -121,7 +122,8 @@ impl ChartLayout {
         mut checkpoint: impl FnMut() -> std::result::Result<(), E>,
     ) -> std::result::Result<ImagePage, E> {
         checkpoint()?;
-        image::pixel_bytes(width, height).map_err(|_| RenderError::ResourceLimit)?;
+        let bytes = image::pixel_bytes(width, height).map_err(|_| RenderError::ResourceLimit)?;
+        claim(Category::Tiles, bytes as u64).map_err(RenderError::Memory)?;
         let mut canvas = Pixmap::new(width, height).ok_or(RenderError::ResourceLimit)?;
         let scale = Transform::from_scale(
             width as f32 / self.width as f32,

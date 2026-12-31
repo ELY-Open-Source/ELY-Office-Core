@@ -5,6 +5,7 @@ use std::fs::File;
 use std::sync::Arc;
 
 use eoc_model::Document;
+use eoc_model::memory;
 use zeroize::Zeroizing;
 
 use crate::{Error, FileFormat, MAX_EXPANDED_BYTES, Package, Parts, Result, xml};
@@ -21,6 +22,7 @@ pub(super) struct Protection {
     original: Arc<[u8]>,
     password: Zeroizing<String>,
     encryption: Encryption,
+    _held: Option<memory::Shared>,
 }
 
 fn odf_encrypted(parts: &Parts) -> Result<bool> {
@@ -146,7 +148,9 @@ impl Package {
             .inspect_err(|error| {
                 eprintln!("stage=protected_open code={error:?}");
             })?;
+        let held = memory::hold(memory::Category::Package, &data)?;
         package.protection = Some(Arc::new(Protection {
+            _held: held,
             original: data,
             password: Zeroizing::new(password.to_owned()),
             encryption,

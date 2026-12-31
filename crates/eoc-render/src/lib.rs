@@ -15,6 +15,7 @@ mod tabs;
 mod viewport;
 pub use tabs::paragraph_tabs;
 
+use eoc_model::memory::MemoryError;
 use eoc_model::{ModelError, ObjectId};
 use std::num::NonZeroU64;
 
@@ -55,6 +56,13 @@ pub enum RenderError {
     UnsupportedObject(ObjectId),
     StaleFrame,
     ResourceLimit,
+    Memory(MemoryError),
+}
+
+impl From<MemoryError> for RenderError {
+    fn from(error: MemoryError) -> Self {
+        Self::Memory(error)
+    }
 }
 
 impl From<eoc_text::LayoutError> for RenderError {

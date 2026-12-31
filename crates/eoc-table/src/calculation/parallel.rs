@@ -111,6 +111,10 @@ impl Round<'_> {
                 .map_err(|e| Error::Thread(e.kind()))?
                 .get(),
         };
+        let threads = match self.base.scope() {
+            Some(scope) => scope.ledger().batch(threads),
+            None => threads,
+        };
         let mut next = Vec::new();
         let mut outputs = Vec::new();
         let mut scratch = Buffer::default();

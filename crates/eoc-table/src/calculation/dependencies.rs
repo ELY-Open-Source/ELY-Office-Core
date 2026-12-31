@@ -22,7 +22,8 @@ pub enum Expansion {
 
 impl Calculator {
     fn unbind(&mut self, at: Address) {
-        if self.formulas.remove(&at).is_some() {
+        if let Some(old) = self.formulas.remove(&at) {
+            self.trees -= old.as_ref().map_or(0, Formula::own_bytes);
             self.index.clear(at);
             self.volatile.remove(&at);
             self.tables.remove(&at);
