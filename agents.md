@@ -130,6 +130,8 @@ df -Pk / .
 
 联网准备依赖用 `cargo fetch --locked`。工作区检查要读取所有目标的依赖。断网构建用 `--frozen` 并设 `CARGO_NET_OFFLINE=true`。依赖包须匹配锁文件摘要。
 
+增改依赖或资源后运行 `python -B -X utf8 scripts/licenses.py update`，再运行 `check`。许可政策与例外见 [licenses.toml](specs/licenses.toml)。发行时用 `write` 生成 SPDX 与第三方声明。
+
 ```text
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features --locked --target <target> -- -D warnings
