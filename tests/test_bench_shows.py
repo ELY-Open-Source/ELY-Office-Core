@@ -191,7 +191,9 @@ class BenchShows(unittest.TestCase):
         self.assertEqual(numbers, list(range(360)))
         flash = decode("-vf", "crop=128:64:1600:32,scale=1:1:flags=area", "-f", "rawvideo", "-pix_fmt", "gray")
         self.assertEqual([i for i, b in enumerate(flash) if b > 100], [i for i in range(360) if i % 15 < 3])
-        pcm = struct.unpack("<576000h", decode("-f", "s16le", "-ac", "1"))
+        sound = decode("-f", "s16le", "-ac", "1")
+        self.assertIn(len(sound) // 2 - 576000, range(1024), "FFmpeg may keep the padding of the last AAC frame")
+        pcm = struct.unpack("<576000h", sound[:1152000])
         starts, quiet = [], 0
         for i, value in enumerate(pcm):
             if abs(value) > 2200:
