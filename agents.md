@@ -4,7 +4,7 @@
 
 - EOC 是离线 Rust 内核。无窗口，不依赖 GPUI。用公开规范、宿主行为和自制样本核对。开发、构建与发行不引入 LibreOffice 源码、定制补丁或运行依赖。
 - 内核与桌面分开验收。宿主 v0.1.23 已增加 Linux arm64 桌面包。两套记录均覆盖 Windows x86_64、macOS arm64、Linux x86_64 与 arm64。不支持 macOS x86_64。Linux arm64 单独核对三类编辑的测试宿主与真实桌面发行包。
-- 记录原生、跨编译、虚拟机与缺测。测试通过不能代替正式验收。只在隔离环境运行对照或来源审查。
+- 记录原生、跨编译、虚拟机与缺测。测试通过不能代替正式验收。正式对照与来源审查只在隔离环境运行。Windows 开发机 的 Microsoft 365 只用于开发演练，经用户允许，只打开本项目生成的文件。
 
 ## Rust 工作区
 
@@ -56,6 +56,14 @@
 - 放映输入用 `Show::input`，点击传当前页的 `SlideHitMap`。返回 `Media` 时调用 `Tracks::toggle`。`Tracks` 每次返回的状态交给 `pass_bookmarks` 一次。缩略图与下一页预览用 `preview::Job`。
 - 内核性能驱动在 `eoc-worker` 的 `eoc-bench` 示例目标。先用 `freeze` 登记摘要，再用 `run` 写入新记录。未冻结的运行只算演练。
 - 动画起点用 `AnimationClock` 计算。文件时间树由 `slides/animation/tree.rs` 换算。新增影响画面的步骤状态须同时写入 `Mark` 和 `record.rs` 的 `digest`。
+- 跨稿粘贴用 `Session::paste_slides`，先用 `preview_slide_paste` 逐项展示 `losses`。拆分组合用 `Transaction::split_groups`。粘贴期间保持来源文档打开。
+- 暂停或翻页时把 `Turn::passed` 交给 `Show::pass_bookmarks`。
+- 可访问 PDF 用 `pdf_with`，宿主展示 `PdfReport`。禁止嵌入的字体用 `with_embeddable_fonts` 替换。
+- 范围输出用 `plan_slide_range`、`plan_sheet_range`、`plan_document_range`。先展示依赖与差异，确认后写新文件。
+- 像素、扫描和聚合循环走 `eoc_render::simd::Kernels`。测试用 `Kernels::force` 指定路径。`unsafe` 只写在 `simd`。新增路径须与标量逐项比对。
+- 内存额度用 `eoc_model::memory` 的 `Ledger`。分配前预留，预留随数据一起释放。新增缓存须登记类别和回收次序。
+- C 接口改动须同步 `include/eoc.h` 与 `src/abi.rs`。`tests/c/v1_0/eoc.h` 是冻结的 1.0 头文件，不修改。
+- 性能输入用 `python -B bench/make.py` 生成到 `bench/out`，不提交。改生成器后用 `--freeze` 更新清单。
 - 每份工作簿复用 `eoc_table::calculation::Calculator`。传快照版本、`Command`、时间和种子。读取 `Snapshot::confirmed_result`，用 `pending_formulas` 区分未确认结果。批量移动和排序用 `remap`。数值输出指定 `Locale` 和 `DateSystem`。
 - [`eoc-export`](crates/eoc-export/) 通过 `DocumentOutput` 持有快照、字体和物理页。预览用 `preview`，打印和 PDF 用同一个 `select` 结果。合并使用 `Session::mail_merge`，生成的记录不回写原文档。
 - 文档表格复用 `Table` 和 `TableLayout`，行列宽高用 twip。图片位置和轮廓经 `place_picture` 和 `text_intervals` 计算。输入与输出坐标见 `WrapContext`。引用定位用 `reference_index`，跳转与返回用 `Session::jump` 和 `go_back`。域更新传已确认的物理页和字段编号。
