@@ -627,6 +627,60 @@ fn started_triggers_and_bookmarks_are_restored_without_running_again() -> Result
 }
 
 #[test]
+fn a_half_played_sequence_is_restored_at_its_step_and_only_with_its_rules() -> Result<(), Error> {
+    let mut deck = deck()?;
+    let (first, second) = (deck.first, deck.second);
+    let page = deck.pages[0];
+    let step = |effect, branch| SlideAnimation {
+        start: AnimationStart::Object(second),
+        branch,
+        duration_ms: 400,
+        ..SlideAnimation::new(first, effect)
+    };
+    let items = vec![
+        step(AnimationEffect::GrowShrink, AnimationBranch::Standard),
+        step(AnimationEffect::Blink, AnimationBranch::Continued),
+        step(AnimationEffect::FadeOut, AnimationBranch::Continued),
+    ];
+    deck.model.set_slide_animations(page, items)?;
+    let doc = Document::new(deck.model)?;
+    let base = doc.snapshot()?;
+    let click = Command::Object(second);
+    let script = [
+        (50, click),
+        (150, click),
+        (300, Command::Tick),
+        (700, click),
+        (800, click),
+        (900, click),
+        (1_000, Command::Tick),
+        (1_100, click),
+    ];
+    follows(&base, &script)?;
+    let record = begin(&base)?.checkpoint(&[])?;
+    let rules = |restart, next| AnimationBranch::Custom { restart, next };
+    for (index, branch) in [
+        (0, rules(AnimationRestart::Never, AnimationNext::Seek)),
+        (
+            0,
+            rules(AnimationRestart::WhenNotActive, AnimationNext::Keep),
+        ),
+        (1, AnimationBranch::Standard),
+    ] {
+        let mut item = base.model().slide_animations(page)?[index].clone();
+        item.branch = branch;
+        let version = doc.snapshot()?.version();
+        let edited = doc.edit(version, |tx| tx.replace_animation(page, index, item))?;
+        assert_eq!(
+            Show::restore(&edited, &record, 0).err(),
+            Some(Error::WrongCheckpoint)
+        );
+        doc.undo(edited.version())?;
+    }
+    Ok(())
+}
+
+#[test]
 fn another_path_origin_refuses_an_older_record() -> Result<(), Error> {
     let mut source = deck()?;
     let page = source.pages[0];

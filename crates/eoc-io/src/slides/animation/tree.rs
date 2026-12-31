@@ -34,7 +34,10 @@ pub(crate) struct Level<'a> {
 /// The containers from one effect outwards to its click step.
 pub(crate) struct Position<'a> {
     pub role: Role,
-    pub interactive: bool,
+    /// Where the interactive sequence around it stands in the file.
+    pub branch: Option<usize>,
+    /// How that sequence, or an input of the effect's own, restarts and advances.
+    pub rules: Option<(Restart, Next)>,
     pub sequence: Vec<Begin<'a>>,
     pub levels: Vec<Level<'a>>,
 }
@@ -49,6 +52,7 @@ pub(crate) struct Slot {
     step: usize,
     skew: i128,
     first: bool,
+    branch: Option<(usize, Start)>,
 }
 
 #[derive(Default)]
@@ -59,6 +63,9 @@ pub(crate) struct Schedule<'a> {
     skew: i128,
     stepped: bool,
     broken: Option<usize>,
+    /// The interactive sequence read last, with the start of its first step.
+    branch: Option<(usize, Start)>,
+    lost: Option<usize>,
     marks: Vec<Mark<'a>>,
 }
 
@@ -124,7 +131,7 @@ impl Position<'_> {
                 Begin::WithNode(..) | Begin::AfterNode(..) => return Err(Error::Unrepresentable),
             }
         }
-        check(input.is_some() || !self.interactive)?;
+        check(input.is_some() || self.branch.is_none())?;
         let automatic = entry || !waiting && self.role != Role::Click;
         let start = match input {
             Some(start) => start.clone(),
@@ -137,6 +144,42 @@ impl Position<'_> {
 }
 
 impl<'a> Schedule<'a> {
+    fn open(&self, position: &Position<'_>, event: &mut EffectNode) -> Result<Slot> {
+        let mut slot = Slot {
+            step: 0,
+            skew: 0,
+            first: true,
+            branch: None,
+        };
+        if event.start.main() {
+            return Ok(slot);
+        }
+        let later = match (&self.branch, position.branch) {
+            (Some((at, start)), Some(branch)) if *at == branch => {
+                // A later step that needs no further input would run by itself.
+                let step = position.levels.last().ok_or(Error::Unrepresentable)?;
+                check(
+                    *start == event.start
+                        && step
+                            .begin
+                            .iter()
+                            .any(|begin| matches!(begin, Begin::Waiting | Begin::Input(..))),
+                )?;
+                true
+            }
+            _ => false,
+        };
+        let (restart, next) = position.rules.ok_or(Error::Unrepresentable)?;
+        check(!later || next != Next::Ignore)?;
+        event.branch = if later {
+            Branch::Continued
+        } else {
+            event.start.branch(restart, next)
+        };
+        slot.branch = position.branch.map(|at| (at, event.start.clone()));
+        Ok(slot)
+    }
+
     fn mark(&self, key: &str) -> Result<&AnimationCue> {
         self.marks
             .iter()
@@ -184,13 +227,14 @@ impl<'a> Schedule<'a> {
             .split_first()
             .ok_or(Error::Unrepresentable)?;
         let own = position.offset()?;
+        check(position.branch.is_none() || self.lost != position.branch)?;
         if let [Begin::Input(start, _)] = effect.begin.as_slice() {
             event.start = start.clone();
             event.delay_ms = delay(own)?;
+            let slot = self.open(position, event)?;
             return Ok(Slot {
                 step: effect.at,
-                skew: 0,
-                first: true,
+                ..slot
             });
         }
         let step = position.step()?;
@@ -218,11 +262,8 @@ impl<'a> Schedule<'a> {
             event.start = start;
             let own = if outer.is_empty() { 0 } else { own };
             event.delay_ms = delay(add(at, own)?)?;
-            return Ok(Slot {
-                step,
-                skew: 0,
-                first: true,
-            });
+            let slot = self.open(position, event)?;
+            return Ok(Slot { step, ..slot });
         }
         let last = self.clock.previous().ok_or(Error::Unrepresentable)?;
         let mut skew = self.skew;
@@ -273,6 +314,7 @@ impl<'a> Schedule<'a> {
             step,
             skew,
             first: false,
+            branch: None,
         })
     }
 
@@ -287,6 +329,7 @@ impl<'a> Schedule<'a> {
         if slot.first {
             self.marks.clear();
             self.stepped = false;
+            self.branch = slot.branch;
         }
         self.step = Some(slot.step);
         self.skew = slot.skew;
@@ -296,9 +339,10 @@ impl<'a> Schedule<'a> {
         Ok(())
     }
 
-    /// Later effects of the same step depend on one that cannot be read.
-    pub(crate) fn fail(&mut self, step: Option<usize>) {
+    /// Later effects of the same step or sequence depend on one that cannot be read.
+    pub(crate) fn fail(&mut self, step: Option<usize>, sequence: Option<usize>) {
         self.broken = step;
+        self.lost = sequence;
     }
 }
 
@@ -324,7 +368,7 @@ pub(crate) fn blocks<'a>(model: &Model, group: &'a [EffectNode]) -> Result<Vec<B
 
 /// The order files can hold: main steps first, then interactive sequences.
 pub(crate) fn ordered(model: &Model, effects: &[EffectNode]) -> Result<Vec<EffectNode>> {
-    let groups = common::groups(effects);
+    let groups = common::steps(effects);
     let (main, branches): (Vec<_>, Vec<_>) =
         groups.into_iter().partition(|group| group[0].start.main());
     let mut result = [main, branches].concat().concat();

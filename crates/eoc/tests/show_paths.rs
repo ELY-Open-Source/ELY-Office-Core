@@ -191,6 +191,7 @@ fn an_unknown_effect_is_listed_by_preflight_and_kept_when_another_effect_changes
             .find(|issue| issue.kind() == Kind::UnsupportedObject)
             .unwrap();
         assert_eq!(issue.slide(), page);
+        assert_eq!(issue.effect(), Some("exit 999"));
         let Location::Source { part, bytes, .. } = issue.location() else {
             panic!()
         };

@@ -19,24 +19,20 @@ pub(crate) struct Mark {
 impl Mark {
     fn fits(&self, timeline: &Timeline) -> bool {
         self.steps.len() == timeline.groups.len()
-            && self
-                .steps
-                .iter()
-                .zip(&timeline.groups)
-                .all(|(step, group)| {
-                    let Some(at) = step.at_ms else {
-                        return step.seek_ms.is_none() && step.click.is_none() && !step.completed;
-                    };
-                    let within = |ms: u64| (at..=self.time).contains(&ms);
-                    within(at)
-                        && step.seek_ms.is_none_or(|ms| group.main && within(ms))
-                        && step.click.is_none_or(|(ms, next)| {
-                            within(ms)
-                                && next.is_none_or(|next| {
-                                    self.steps.get(next).is_some_and(|n| n.at_ms == Some(ms))
-                                })
-                        })
-                })
+            && self.steps.iter().all(|step| {
+                let Some(at) = step.at_ms else {
+                    return step.seek_ms.is_none() && step.click.is_none() && !step.completed;
+                };
+                let within = |ms: u64| (at..=self.time).contains(&ms);
+                within(at)
+                    && step.seek_ms.is_none_or(within)
+                    && step.click.is_none_or(|(ms, next)| {
+                        within(ms)
+                            && next.is_none_or(|next| {
+                                self.steps.get(next).is_some_and(|n| n.at_ms == Some(ms))
+                            })
+                    })
+            })
     }
 }
 

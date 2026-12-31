@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use eoc_model::{
     AnimationBuild as Build, AnimationDirection as Direction, AnimationEffect as Effect,
-    AnimationEnd as End, AnimationStart as Start, Model, MotionGuide, MotionOrigin, ObjectId,
-    SlideAnimation as EffectNode, SlideId,
+    AnimationEnd as End, AnimationRestart as Restart, AnimationStart as Start, Model, MotionGuide,
+    MotionOrigin, ObjectId, SlideAnimation as EffectNode, SlideId,
 };
 use roxmltree::Node;
 

@@ -234,6 +234,8 @@ pub struct Crossing {
     pub replayed: u64,
     /// Time since the last of these passes.
     pub ago_ms: u64,
+    /// Time between two passes, which is the length of one loop.
+    pub every_ms: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -410,13 +412,17 @@ impl Player {
         self.held || self.reel.state() == State::Playing
     }
 
-    fn hold(&mut self, paused: bool, now_ms: u64) -> Result<()> {
-        if paused && self.reel.state() == State::Playing {
-            self.command(Command::Pause, now_ms)?;
-            self.held = true;
+    /// The status holds bookmarks passed on the way. None means that nothing had to change.
+    fn hold(&mut self, paused: bool, now_ms: u64) -> Result<Option<Status>> {
+        let command = if paused && self.reel.state() == State::Playing {
+            Command::Pause
         } else if !paused && self.held {
-            self.command(Command::Play, now_ms)?;
-        }
-        Ok(())
+            Command::Play
+        } else {
+            return Ok(None);
+        };
+        let status = self.command(command, now_ms)?;
+        self.held = paused;
+        Ok(Some(status))
     }
 }

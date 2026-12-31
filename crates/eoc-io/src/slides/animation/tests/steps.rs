@@ -391,3 +391,87 @@ fn mixed_branches_are_saved_after_one_main_sequence_in_every_format() -> Result<
     }
     Ok(())
 }
+
+fn sequence(restart: &str, seq: &str, next: &str, input: &str, steps: &str) -> String {
+    format!(
+        r#"<p:seq{seq}><p:cTn id="40"{restart} fill="hold" evtFilter="cancelBubble" nodeType="interactiveSeq"><p:stCondLst>{input}</p:stCondLst><p:endSync evt="end" delay="0"><p:rtn val="all"/></p:endSync><p:childTnLst>{steps}</p:childTnLst></p:cTn>{next}</p:seq>"#
+    )
+}
+
+#[test]
+fn interactive_sequences_keep_their_steps_restart_and_next_action() -> Result<()> {
+    use eoc_model::{AnimationNext::*, AnimationRestart::*};
+    const SEEK: &str = r#" concurrent="1" nextAc="seek""#;
+    const QUIET: &str = r#" restart="whenNotActive""#;
+    for class in CLASSES {
+        let (empty, [text, shape]) = page(class)?;
+        let bytes = empty.encode()?;
+        let input = format!(
+            r#"<p:cond evt="onClick" delay="0"><p:tgtEl><p:spTgt spid="{shape}"/></p:tgtEl></p:cond>"#
+        );
+        let other = input.replace(&format!(r#"spid="{shape}""#), &format!(r#"spid="{text}""#));
+        let step = |id: u32, begin: &str| {
+            let effect = entrance(id + 2, &text, "clickEffect", 0, 400);
+            par(id, &at(begin), &par(id + 1, &at("0"), &effect))
+        };
+        let one = step(50, "0");
+        let two = one.clone() + &step(60, "indefinite");
+        let next = format!("<p:nextCondLst>{input}</p:nextCondLst>");
+        for (restart, seq, next, steps, rules) in [
+            (QUIET, SEEK, next.as_str(), &two, (WhenNotActive, Seek)),
+            // MS-OI29500 names always as the default.
+            ("", SEEK, &next, &two, (Always, Seek)),
+            (r#" restart="never""#, SEEK, &next, &two, (Never, Seek)),
+            (
+                QUIET,
+                r#" concurrent="1""#,
+                &next,
+                &two,
+                (WhenNotActive, Keep),
+            ),
+            (QUIET, SEEK, "", &one, (WhenNotActive, Ignore)),
+        ] {
+            let mut parts = Parts::read(&bytes)?;
+            let body = sequence(restart, seq, next, &input, steps);
+            let original = install(&mut parts, class, &body, "")?;
+            let (package, doc, state) = open(&parts)?;
+            assert_eq!(state.model().diagnostics().count(), 0);
+            let mut found = effects(&state)?;
+            assert_eq!(found[0].branch_rules(), rules);
+            assert_eq!(found.len(), if steps == &two { 2 } else { 1 });
+            assert!(found[1..].iter().all(|n| n.branch == Branch::Continued));
+            assert_eq!(Parts::read(&package.encode(&state)?)?.text(PATH)?, original);
+            found[0].duration_ms = 900;
+            let page = state.model().slides()[0];
+            let edited = doc.edit(state.version(), |tx| {
+                tx.replace_animation(page, 0, found[0].clone())
+            })?;
+            let saved = Parts::read(&package.encode(&edited)?)?;
+            assert_eq!(reread(&saved, &state)?, found);
+            check_tree(saved.text(PATH)?, class)?;
+        }
+        let foreign = format!("<p:nextCondLst>{other}</p:nextCondLst>");
+        for (restart, seq, next, steps, lost) in [
+            // Advancing by another object, a running step cut halfway, an unknown value.
+            (QUIET, SEEK, foreign.as_str(), &one, 1),
+            (QUIET, "", &next, &one, 1),
+            (r#" restart="EOC""#, SEEK, &next, &two, 2),
+            // The second step can never be reached.
+            (QUIET, SEEK, "", &two, 1),
+        ] {
+            let mut parts = Parts::read(&bytes)?;
+            let body = sequence(restart, seq, next, &input, steps);
+            let original = install(&mut parts, class, &body, "")?;
+            let (package, _, state) = open(&parts)?;
+            let issues: Vec<_> = state.model().diagnostics().collect();
+            assert_eq!(issues.len(), lost);
+            assert!(
+                issues
+                    .iter()
+                    .all(|d| d.effect.as_deref() == Some("entr 10"))
+            );
+            assert_eq!(Parts::read(&package.encode(&state)?)?.text(PATH)?, original);
+        }
+    }
+    Ok(())
+}

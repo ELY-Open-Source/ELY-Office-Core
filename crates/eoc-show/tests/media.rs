@@ -74,6 +74,7 @@ fn presentation_clock_clips_both_streams_and_discards_stale_callbacks() -> Resul
             count: 1,
             replayed: 0,
             ago_ms: 0,
+            every_ms: 1500,
         }]
     );
     assert_eq!(start.gain, 0.);
@@ -111,6 +112,7 @@ fn presentation_clock_clips_both_streams_and_discards_stale_callbacks() -> Resul
             count: 1,
             replayed: 0,
             ago_ms: 50,
+            every_ms: 1500,
         }]
     );
     assert_eq!(p.command(Tick, 8000)?.position_ms, 300);
@@ -161,6 +163,7 @@ fn skipped_loops_count_bookmarks_without_emitting_trimmed_markers() -> Result<()
                 count: laps + 1,
                 replayed: laps,
                 ago_ms: 0,
+                every_ms: 1500,
             },
             Crossing {
                 bookmark: 3,
@@ -168,6 +171,7 @@ fn skipped_loops_count_bookmarks_without_emitting_trimmed_markers() -> Result<()
                 count: laps,
                 replayed: laps - 1,
                 ago_ms: 250,
+                every_ms: 1500,
             },
             Crossing {
                 bookmark: 1,
@@ -175,6 +179,7 @@ fn skipped_loops_count_bookmarks_without_emitting_trimmed_markers() -> Result<()
                 count: laps,
                 replayed: laps,
                 ago_ms: 150,
+                every_ms: 1500,
             },
         ]
     );
@@ -195,6 +200,7 @@ fn skipped_loops_count_bookmarks_without_emitting_trimmed_markers() -> Result<()
                 count: 1,
                 replayed: 1,
                 ago_ms: 100,
+                every_ms: 1500,
             },
             Crossing {
                 bookmark: 1,
@@ -202,6 +208,7 @@ fn skipped_loops_count_bookmarks_without_emitting_trimmed_markers() -> Result<()
                 count: 1,
                 replayed: 1,
                 ago_ms: 0,
+                every_ms: 1500,
             },
         ]
     );
@@ -360,6 +367,7 @@ fn seeking_separates_skipped_played_and_replayed_bookmarks() -> Result<(), Error
             count: 1,
             replayed: 0,
             ago_ms: 0,
+            every_ms: 1500,
         }]
     );
     assert!(p.command(Tick, 60)?.crossings.is_empty());

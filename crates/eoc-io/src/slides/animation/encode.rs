@@ -369,12 +369,54 @@ impl Writer {
     }
 
     /// Writes one click step. Main steps that take no click begin with the main sequence.
+    /// One main step, or a whole interactive sequence with all its steps.
     pub(super) fn group(
         &mut self,
         model: &Model,
         group: &[EffectNode],
         main: Option<u32>,
     ) -> Result<String> {
+        let mut body = String::new();
+        for step in common::steps(group) {
+            let step = self.step(model, step, main)?;
+            push(&mut body, &step)?;
+        }
+        let start = &group[0].start;
+        if !interactive(start) {
+            return Ok(body);
+        }
+        let p = self.class.presentation();
+        let target = match start {
+            Start::Object(id) => target(
+                *self.shapes.get(id).ok_or(Error::Unrepresentable)?,
+                Build::Whole,
+            ),
+            Start::Bookmark { media, name } => {
+                let id = self.shapes.get(media).ok_or(Error::Unrepresentable)?;
+                let value = escape(name)?;
+                format!(
+                    r#"<p:tgtEl><p14:bmkTgt xmlns:p14="{P14}" spid="{id}" bmkName="{value}"/></p:tgtEl>"#
+                )
+            }
+            _ => return Err(Error::Unrepresentable),
+        };
+        let id = self.id()?;
+        let (restart, next) = group[0].branch_rules();
+        let restart = common::restart_name(restart);
+        let action = if next == Next::Keep { "none" } else { "seek" };
+        let next = if next == Next::Ignore {
+            String::new()
+        } else {
+            format!(
+                r#"<p:nextCondLst><p:cond evt="onClick" delay="0">{target}</p:cond></p:nextCondLst>"#
+            )
+        };
+        Ok(format!(
+            r#"<p:seq xmlns:p="{p}" concurrent="1" nextAc="{action}"><p:cTn id="{id}" restart="{restart}" fill="hold" evtFilter="cancelBubble" nodeType="interactiveSeq"><p:stCondLst><p:cond evt="onClick" delay="0">{target}</p:cond></p:stCondLst><p:endSync evt="end" delay="0"><p:rtn val="all"/></p:endSync><p:childTnLst>{body}</p:childTnLst></p:cTn>{next}</p:seq>"#
+        ))
+    }
+
+    fn step(&mut self, model: &Model, group: &[EffectNode], main: Option<u32>) -> Result<String> {
         let root = self.id()?;
         let mut body = String::new();
         for (begin, effects) in blocks(model, group)? {
@@ -394,7 +436,12 @@ impl Writer {
         }
         let start = &group[0].start;
         let condition = if interactive(start) {
-            r#"<p:cond delay="0"/>"#.to_owned()
+            let begin = if group[0].branch == Branch::Continued {
+                "indefinite"
+            } else {
+                "0"
+            };
+            format!(r#"<p:cond delay="{begin}"/>"#)
         } else if matches!(start, Start::Click) {
             r#"<p:cond delay="indefinite"/>"#.to_owned()
         } else {
@@ -405,36 +452,8 @@ impl Writer {
         };
         let p = self.class.presentation();
         let a = self.class.drawing();
-        let wrapper = format!(
-            r#"<p:par xmlns:p="{p}" xmlns:a="{a}"><p:cTn id="{root}" fill="hold"><p:stCondLst>{condition}</p:stCondLst><p:childTnLst>{body}</p:childTnLst></p:cTn></p:par>"#
-        );
-        if !interactive(start) {
-            return Ok(wrapper);
-        }
-        let target = match start {
-            Start::Object(id) => target(
-                *self.shapes.get(id).ok_or(Error::Unrepresentable)?,
-                Build::Whole,
-            ),
-            Start::Bookmark { media, name } => {
-                let id = self.shapes.get(media).ok_or(Error::Unrepresentable)?;
-                let value = escape(name)?;
-                format!(
-                    r#"<p:tgtEl><p14:bmkTgt xmlns:p14="{P14}" spid="{id}" bmkName="{value}"/></p:tgtEl>"#
-                )
-            }
-            _ => return Err(Error::Unrepresentable),
-        };
-        let id = self.id()?;
-        let next = if matches!(start, Start::Object(_)) {
-            format!(
-                r#"<p:nextCondLst><p:cond evt="onClick" delay="0">{target}</p:cond></p:nextCondLst>"#
-            )
-        } else {
-            String::new()
-        };
         Ok(format!(
-            r#"<p:seq xmlns:p="{p}" concurrent="1" nextAc="seek"><p:cTn id="{id}" restart="whenNotActive" fill="hold" evtFilter="cancelBubble" nodeType="interactiveSeq"><p:stCondLst><p:cond evt="onClick" delay="0">{target}</p:cond></p:stCondLst><p:endSync evt="end" delay="0"><p:rtn val="all"/></p:endSync><p:childTnLst>{wrapper}</p:childTnLst></p:cTn>{next}</p:seq>"#
+            r#"<p:par xmlns:p="{p}" xmlns:a="{a}"><p:cTn id="{root}" fill="hold"><p:stCondLst>{condition}</p:stCondLst><p:childTnLst>{body}</p:childTnLst></p:cTn></p:par>"#
         ))
     }
 

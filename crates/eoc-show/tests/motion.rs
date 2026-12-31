@@ -225,18 +225,3 @@ fn only_the_topmost_object_answers_and_a_hidden_one_does_not() -> Result<(), Err
     assert_eq!(timeline.activate(ellipse, 400)?, action);
     Ok(())
 }
-
-#[test]
-fn a_repeated_trigger_restarts_its_effects() -> Result<(), Error> {
-    let (mut m, slide) = page()?;
-    let id = m.insert_on_slide(slide, drawing([0, 0, 500_000, 500_000], Shape::Rectangle))?;
-    let mut item = path(id, "M 0 0 L 0.5 0 E");
-    item.start = AnimationStart::Object(id);
-    m.set_slide_animations(slide, vec![item])?;
-    let mut timeline = Timeline::new(&Document::new(m)?.snapshot()?, slide)?;
-    assert!(timeline.trigger(Trigger::Object(id), 0)?);
-    near(at(&timeline, id, 500), [25e5, 0.]);
-    assert!(timeline.trigger(Trigger::Object(id), 500)?);
-    near(at(&timeline, id, 600), [5e5, 0.]);
-    Ok(())
-}

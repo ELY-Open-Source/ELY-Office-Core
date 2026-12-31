@@ -1,6 +1,6 @@
 use super::*;
 use crate::media::{Status, Voice};
-use crate::timeline::Action;
+use crate::timeline::{Action, Passes};
 use eoc_render::SlideHitMap;
 
 /// Keys sent by a keyboard or by a presentation remote, which reports itself as a keyboard.
@@ -122,18 +122,16 @@ impl Playback {
     }
 
     fn pass(&mut self, reached: &[(Voice, Status)]) -> Result<bool> {
-        let Some(page) = self.page() else {
-            return Ok(false);
-        };
         let model = self.snapshot.model();
-        let mut passes = Vec::new();
+        let entered_ago = self.elapsed - self.entered;
+        let left = self.left.as_ref().map(Left::page);
+        let mut here = Vec::new();
+        let mut before = Vec::new();
         for (voice, status) in reached {
             let &Voice::Object(media) = voice else {
                 continue;
             };
-            if model.slide_of(media)? != Some(page) {
-                continue;
-            }
+            let page = model.slide_of(media)?;
             let marks = &model
                 .slide_media(media)?
                 .ok_or(ModelError::InvalidMedia)?
@@ -142,17 +140,39 @@ impl Playback {
                 let mark = marks
                     .get(crossing.bookmark)
                     .ok_or(ModelError::InvalidMedia)?;
-                passes.push((crossing.ago_ms, media, mark.name.as_str()));
+                let mut passes = Passes {
+                    event: Trigger::Bookmark {
+                        media,
+                        name: &mark.name,
+                    },
+                    count: crossing.count,
+                    ago_ms: crossing.ago_ms,
+                    every_ms: crossing.every_ms,
+                };
+                if page == self.page() && crossing.ago_ms <= entered_ago {
+                    here.push(passes);
+                } else if page == left && crossing.ago_ms >= entered_ago {
+                    passes.ago_ms -= entered_ago;
+                    before.push(passes);
+                }
             }
         }
-        passes.sort_by_key(|&(ago, ..)| std::cmp::Reverse(ago));
         let now = self.page_time()?;
-        let timeline = self.timeline.as_mut().ok_or(Error::Ended)?;
-        let mut started = false;
-        for (ago, media, name) in passes {
-            started |= timeline.trigger_past(Trigger::Bookmark { media, name }, now, ago)?;
+        let mut answered = match &mut self.timeline {
+            Some(timeline) => timeline.pass(&here, now)?,
+            None => false,
+        };
+        if let Some(left) = &mut self.left
+            && let Some(spent) = left.spent
+        {
+            // A custom show that returns keeps its own copy of the page it was opened from.
+            let caller = self.route.callers.last_mut().map(|caller| &mut caller.left);
+            let caller = caller.filter(|c| c.page() == left.page() && c.spent == Some(spent));
+            for page in [Some(left), caller].into_iter().flatten() {
+                answered |= page.timeline.pass(&before, spent)?;
+            }
         }
-        Ok(started)
+        Ok(answered)
     }
 }
 
@@ -193,18 +213,21 @@ impl Show {
             .inspect_err(|code| eprintln!("stage=show_input page={:?} code={code:?}", state.page()))
     }
 
-    /// Starts the effects bound to the bookmarks that media on this page has just passed.
+    /// Hands over bookmarks that media has passed, to the page they belong to: this one, or the
+    /// one just left.
     ///
-    /// Pass every status that `Tracks::play`, `tick`, `toggle`, `command` or `report` returned
-    /// at `now_ms`, once. A bookmark passed several times restarts its effects from the last
-    /// pass. Skipped bookmarks start nothing, and no click is spent.
+    /// Pass `Turn::passed` and every status that `Tracks::play`, `recall`, `tick`, `toggle`,
+    /// `command` or `report` returned at `now_ms`, once. Each pass counts at the moment it
+    /// happened and follows the restart rule of its effects. Skipped bookmarks start nothing,
+    /// and no click is spent. True when the page has effects bound to one of them.
+    /// Do this before drawing, because it can still change the last frame of the page left.
     pub fn pass_bookmarks(&mut self, reached: &[(Voice, Status)], now_ms: u64) -> Result<bool> {
         self.command(Command::Tick, now_ms)?;
         let state = self.live.as_mut().ok_or(Error::Exited)?;
-        let started = state.pass(reached)?;
-        if started {
+        let answered = state.pass(reached)?;
+        if answered {
             state.renew()?;
         }
-        Ok(started)
+        Ok(answered)
     }
 }

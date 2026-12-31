@@ -56,14 +56,4 @@ impl Timeline {
         }
         Ok(source.map(|id| (id, Action::Trigger)))
     }
-
-    /// Starts an effect at the moment its cause happened, but never before the last event.
-    pub(crate) fn trigger_past(
-        &mut self,
-        event: Trigger<'_>,
-        now_ms: u64,
-        ago_ms: u64,
-    ) -> Result<bool> {
-        self.trigger(event, now_ms.saturating_sub(ago_ms).max(self.time))
-    }
 }

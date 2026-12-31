@@ -5,8 +5,8 @@ use super::*;
 use crate::media::{Player, Point, State};
 use crate::timeline::{Mark, Step};
 use eoc_model::{
-    AnimationBuild, AnimationClock, AnimationEffect, AnimationStart, Object, Shape, ShowKind,
-    ShowPages, SlideAnimation, TransitionEffect,
+    AnimationBranch, AnimationBuild, AnimationClock, AnimationEffect, AnimationStart, Object,
+    Shape, ShowKind, ShowPages, SlideAnimation, TransitionEffect,
 };
 
 const MAGIC: &[u8; 8] = b"EOCSHOW1";
@@ -168,6 +168,10 @@ impl Digest {
             ),
         }
         self.option(item.direction.map(|direction| direction as u64));
+        let (restart, next) = item.branch_rules();
+        self.number((item.branch == AnimationBranch::Continued).into());
+        self.number(restart as u64);
+        self.number(next as u64);
         self.option(item.repeat.map(f64::to_bits));
         self.option(item.repeat_for_ms.map(u64::from));
         self.number(item.stop_on_click.into());

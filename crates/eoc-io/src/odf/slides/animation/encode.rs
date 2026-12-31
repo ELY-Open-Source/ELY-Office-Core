@@ -256,7 +256,23 @@ impl<'a, 'i, 'w> Writer<'a, 'i, 'w> {
         ))
     }
 
+    /// One main step, or a whole interactive sequence with all its steps.
     pub(super) fn group(&mut self, model: &Model, group: &[EffectNode]) -> Result<String> {
+        let mut body = String::new();
+        for step in common::steps(group) {
+            let step = self.step(model, step)?;
+            push(&mut body, &step)?;
+        }
+        if !interactive(&group[0].start) {
+            return Ok(body);
+        }
+        let (restart, next) = group[0].branch_rules();
+        check(next == group[0].start.usual_next())?;
+        let restart = format!(r#" smil:restart="{}""#, common::restart_name(restart));
+        Ok(sequence("interactive-sequence", &restart, &body))
+    }
+
+    fn step(&mut self, model: &Model, group: &[EffectNode]) -> Result<String> {
         let mut events = String::new();
         for (begin, effects) in tree::blocks(model, group)? {
             let begin = begin.map_or_else(|| "indefinite".to_owned(), |ms| format!("{ms}ms"));
@@ -288,13 +304,9 @@ impl<'a, 'i, 'w> Writer<'a, 'i, 'w> {
             Start::Click => "next".into(),
             _ => "0s".into(),
         };
-        let result = format!(
+        Ok(format!(
             r#"<anim:par xmlns:anim="{ANIM}" xmlns:smil="{SMIL}" xmlns:presentation="{PRESENTATION}" xmlns:svg="{SVG}" smil:begin="{begin}" smil:fill="hold">{events}</anim:par>"#
-        );
-        if !interactive(start) {
-            return Ok(result);
-        }
-        Ok(sequence("interactive-sequence", &result))
+        ))
     }
 
     pub(super) fn steps(&mut self, model: &Model, groups: &[&[EffectNode]]) -> Result<String> {
@@ -306,8 +318,8 @@ impl<'a, 'i, 'w> Writer<'a, 'i, 'w> {
     }
 }
 
-pub(super) fn sequence(kind: &str, body: &str) -> String {
+pub(super) fn sequence(kind: &str, extra: &str, body: &str) -> String {
     format!(
-        r#"<anim:seq xmlns:anim="{ANIM}" xmlns:smil="{SMIL}" xmlns:presentation="{PRESENTATION}" xmlns:svg="{SVG}" presentation:node-type="{kind}">{body}</anim:seq>"#
+        r#"<anim:seq xmlns:anim="{ANIM}" xmlns:smil="{SMIL}" xmlns:presentation="{PRESENTATION}" xmlns:svg="{SVG}" presentation:node-type="{kind}"{extra}>{body}</anim:seq>"#
     )
 }

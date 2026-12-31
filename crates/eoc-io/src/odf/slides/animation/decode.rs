@@ -184,6 +184,28 @@ fn outward<'a, 'i>(n: Node<'a, 'i>) -> (Vec<Node<'a, 'i>>, Option<Node<'a, 'i>>)
     (levels, None)
 }
 
+fn inputs(begins: &[Begin<'_>]) -> bool {
+    begins.iter().any(|begin| matches!(begin, Begin::Input(..)))
+}
+
+/// SMIL 2.0 §10.3.1: an unset value comes from restartDefault, which is inherited and
+/// finally "always".
+fn restart(nodes: &[Option<Node<'_, '_>>]) -> Result<Restart> {
+    let stated = nodes
+        .iter()
+        .flatten()
+        .filter_map(|n| n.attribute((SMIL, "restart")))
+        .find(|value| *value != "default");
+    let inherited = || {
+        let nearest = nodes.iter().flatten().next()?;
+        nearest
+            .ancestors()
+            .filter_map(|n| n.attribute((SMIL, "restartDefault")))
+            .find(|value| *value != "inherit")
+    };
+    common::restart(stated.or_else(inherited).unwrap_or("always"))
+}
+
 fn position<'a>(n: Node<'a, '_>, targets: &Targets<'_>) -> Result<Position<'a>> {
     let role = match n.attribute((PRESENTATION, "node-type")) {
         Some("on-click" | "default") | None => Role::Click,
@@ -192,10 +214,11 @@ fn position<'a>(n: Node<'a, '_>, targets: &Targets<'_>) -> Result<Position<'a>> 
         _ => return Err(Error::Unrepresentable),
     };
     let (items, owner) = outward(n);
-    let interactive = owner
-        .is_some_and(|s| s.attribute((PRESENTATION, "node-type")) == Some("interactive-sequence"));
+    let branch =
+        owner.filter(|s| s.attribute((PRESENTATION, "node-type")) == Some("interactive-sequence"));
     let main = owner.and_then(identifier);
     let mut levels = Vec::new();
+    let mut own = None;
     for item in items {
         if item != n {
             container(item)?;
@@ -203,9 +226,13 @@ fn position<'a>(n: Node<'a, '_>, targets: &Targets<'_>) -> Result<Position<'a>> 
         let serial = item
             .parent_element()
             .is_some_and(|p| p.has_tag_name((ANIM, "seq")) && !sequence(p));
+        let begin = begins(item, targets, main)?;
+        if own.is_none() && inputs(&begin) {
+            own = Some(item);
+        }
         levels.push(Level {
             at: item.range().start,
-            begin: begins(item, targets, main)?,
+            begin,
             after: item
                 .prev_siblings()
                 .skip(1)
@@ -214,13 +241,29 @@ fn position<'a>(n: Node<'a, '_>, targets: &Targets<'_>) -> Result<Position<'a>> 
                 .map(|n| n.range()),
         });
     }
-    let sequence = match owner.filter(|_| interactive) {
+    let sequence = match branch {
         Some(item) => begins(item, targets, main)?,
         None => Vec::new(),
     };
+    let rules = if own.is_some() || inputs(&sequence) {
+        // ODF has no next action, so the usual one of the start applies.
+        let start = levels
+            .iter()
+            .flat_map(|level| &level.begin)
+            .chain(&sequence);
+        let start = start.into_iter().find_map(|begin| match begin {
+            Begin::Input(start, _) => Some(start),
+            _ => None,
+        });
+        let start = start.ok_or(Error::Unrepresentable)?;
+        Some((restart(&[branch, own])?, start.usual_next()))
+    } else {
+        None
+    };
     Ok(Position {
         role,
-        interactive,
+        branch: branch.map(|item| item.range().start),
+        rules,
         sequence,
         levels,
     })
@@ -420,7 +463,11 @@ pub(super) fn scan<'a, 'i>(
                     }
                     Err(Error::Limit) => return Err(Error::Limit),
                     Err(_) => {
-                        schedule.fail(outward(n).0.last().map(|step| step.range().start));
+                        let (levels, sequence) = outward(n);
+                        schedule.fail(
+                            levels.last().map(|step| step.range().start),
+                            sequence.map(|item| item.range().start),
+                        );
                         unsupported.push(n);
                     }
                 }

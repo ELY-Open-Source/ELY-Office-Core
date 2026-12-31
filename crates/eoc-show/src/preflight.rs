@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use crate::media::{Failure, LocalMedia, Player};
 use eoc_model::{
@@ -33,6 +34,7 @@ pub struct Issue {
     slide: SlideId,
     location: Location,
     kind: Kind,
+    effect: Option<Arc<str>>,
 }
 
 impl Issue {
@@ -47,6 +49,10 @@ impl Issue {
     }
     pub fn kind(&self) -> Kind {
         self.kind
+    }
+    /// The preset the file states for an animation effect that cannot be played as authored.
+    pub fn effect(&self) -> Option<&str> {
+        self.effect.as_deref()
     }
 }
 
@@ -104,12 +110,13 @@ pub fn inspect(
         }
     }
     let mut by_page = BTreeMap::<SlideId, Vec<Issue>>::new();
-    let mut record = |slide, location, kind| {
+    let mut record = |slide, location, kind, effect| {
         by_page.entry(slide).or_default().push(Issue {
             version,
             slide,
             location,
             kind,
+            effect,
         });
     };
     for issue in snapshot.diagnostics(fonts)? {
@@ -142,16 +149,16 @@ pub fn inspect(
             .or(issue.source_slide)
         {
             model.slide_settings(page)?;
-            record(page, issue.location, kind);
+            record(page, issue.location, kind, issue.effect);
         } else if object.is_none() {
             for &page in model.slides() {
-                record(page, issue.location.clone(), kind);
+                record(page, issue.location.clone(), kind, issue.effect.clone());
             }
         }
     }
     for &slide in model.slides() {
         if model.slide_transition(slide)?.effect == TransitionEffect::Unknown {
-            record(slide, Location::Document, Kind::UnsupportedObject);
+            record(slide, Location::Document, Kind::UnsupportedObject, None);
         }
         if model
             .slide_settings(slide)?
@@ -159,7 +166,7 @@ pub fn inspect(
             .as_ref()
             .is_some_and(|score| score.path.is_some())
         {
-            record(slide, Location::Document, Kind::ExternalReference);
+            record(slide, Location::Document, Kind::ExternalReference, None);
         }
     }
     for &id in model.order() {
@@ -171,7 +178,7 @@ pub fn inspect(
             media.source,
             MediaSource::Relative(_) | MediaSource::Absolute(_) | MediaSource::Online(_)
         ) {
-            record(slide, Location::Object(id), Kind::ExternalReference);
+            record(slide, Location::Object(id), Kind::ExternalReference, None);
         }
         let kind = match (&media.source, probes.get(&id)) {
             (MediaSource::Missing(_), _) | (_, Some(Err(Failure::Missing))) => Kind::MissingMedia,
@@ -180,7 +187,7 @@ pub fn inspect(
             (_, Some(Ok(()))) => continue,
             (_, None) => Kind::UncheckedMedia,
         };
-        record(slide, Location::Object(id), kind);
+        record(slide, Location::Object(id), kind, None);
     }
     let issues = model
         .slides()

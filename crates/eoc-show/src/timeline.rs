@@ -3,8 +3,9 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use eoc_model::{
-    AnimationBuild, AnimationClock, AnimationEffect, AnimationEnd, AnimationStart, ModelError,
-    Object, ObjectId, SlideAnimation, SlideId, SlideRect, SlideSize, Snapshot, VectorPath, Version,
+    AnimationBranch, AnimationBuild, AnimationClock, AnimationEffect, AnimationEnd, AnimationStart,
+    ModelError, Object, ObjectId, SlideAnimation, SlideId, SlideRect, SlideSize, Snapshot,
+    VectorPath, Version,
 };
 
 mod activate;
@@ -20,6 +21,7 @@ use motion::Motion;
 use sample::Mix;
 pub use sample::Pose;
 use steps::Group;
+pub(crate) use steps::Passes;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Part {
@@ -148,6 +150,7 @@ impl Timeline {
         let animations = model.slide_animations(slide)?;
         let size = model.slide_size().ok_or(Error::MissingSize)?;
         let mut groups = Vec::new();
+        let mut open = None;
         let mut cues = Vec::with_capacity(animations.len());
         let mut clock = AnimationClock::default();
         let mut bounds = BTreeMap::new();
@@ -157,7 +160,15 @@ impl Timeline {
             let units = parts(snapshot, item, &mut remaining)?;
             let cue = clock.place(item, units.len()).map_err(placed)?;
             if cue.step == groups.len() {
-                groups.push(Group::new(index, &item.start));
+                let step = groups.len();
+                let head = match open {
+                    Some(head) if item.branch == AnimationBranch::Continued => head,
+                    _ => step,
+                };
+                if !item.start.main() {
+                    open = Some(head);
+                }
+                groups.push(Group::new(index, head, &item.start));
             }
             let rect = match bounds.entry(item.target) {
                 std::collections::btree_map::Entry::Occupied(entry) => *entry.get(),
@@ -253,7 +264,7 @@ impl Timeline {
         let groups: Vec<_> = self
             .groups
             .iter()
-            .map(|group| Group::new(group.first, &items[group.first].start))
+            .map(|group| Group::new(group.first, group.head, &items[group.first].start))
             .collect();
         self.sample_groups(&groups, 0, &mut || false)
     }

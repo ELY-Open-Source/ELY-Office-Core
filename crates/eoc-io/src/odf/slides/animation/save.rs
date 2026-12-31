@@ -111,6 +111,7 @@ fn known(n: Node<'_, '_>, ids: &BTreeSet<usize>) -> bool {
                         | "additive"
                         | "calcMode"
                         | "restart"
+                        | "restartDefault"
                 )
         )
     })
@@ -265,7 +266,7 @@ fn rewrite<'a, 'i>(
             }
             xml = String::new();
         } else if !main.is_empty() {
-            xml = encode::sequence("main-sequence", &xml);
+            xml = encode::sequence("main-sequence", "", &xml);
         }
         let entries = xml.len();
         push(&mut xml, &writer.steps(model, branches)?)?;

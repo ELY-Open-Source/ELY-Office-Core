@@ -8,15 +8,22 @@ pub(crate) fn report(
     path: &str,
     node: Node<'_, '_>,
 ) -> Result<()> {
-    Ok(model.report_slide(
-        page,
-        DiagnosticKind::UnsupportedObject,
-        Location::Source {
-            part: Arc::from(path),
-            bytes: node.range(),
-            object: None,
-        },
-    )?)
+    let location = Location::Source {
+        part: Arc::from(path),
+        bytes: node.range(),
+        object: None,
+    };
+    let preset = node.attribute((crate::odf::slides::PRESENTATION, "preset-id"));
+    // PresentationML numbers its presets inside a class and has no names for them.
+    let numbered = node
+        .attribute("presetClass")
+        .zip(node.attribute("presetID"))
+        .map(|(class, id)| format!("{class} {id}"));
+    match preset.or(numbered.as_deref()) {
+        Some(effect) => model.report_slide_effect(page, location, effect)?,
+        None => model.report_slide(page, DiagnosticKind::UnsupportedObject, location)?,
+    }
+    Ok(())
 }
 
 pub(crate) fn check(ok: bool) -> Result<()> {
@@ -50,6 +57,23 @@ pub(crate) fn validated(model: &Model, page: SlideId, event: EffectNode) -> Resu
         Ok(()) => Ok(event),
         Err(eoc_model::ModelError::ResourceLimit) => Err(Error::Limit),
         Err(_) => Err(Error::Unsupported),
+    }
+}
+
+pub(crate) fn restart(value: &str) -> Result<Restart> {
+    match value {
+        "always" => Ok(Restart::Always),
+        "whenNotActive" => Ok(Restart::WhenNotActive),
+        "never" => Ok(Restart::Never),
+        _ => Err(Error::Unrepresentable),
+    }
+}
+
+pub(crate) fn restart_name(value: Restart) -> &'static str {
+    match value {
+        Restart::Always => "always",
+        Restart::WhenNotActive => "whenNotActive",
+        Restart::Never => "never",
     }
 }
 
@@ -97,13 +121,22 @@ pub(crate) fn interactive(start: &Start) -> bool {
     !start.main()
 }
 
-pub(crate) fn groups(mut effects: &[EffectNode]) -> Vec<&[EffectNode]> {
+/// Effects that begin with one click or one other input.
+pub(crate) fn steps(effects: &[EffectNode]) -> Vec<&[EffectNode]> {
+    split(effects, |item| item.start.follows())
+}
+
+/// Main steps and whole interactive sequences, as files store them side by side.
+pub(crate) fn groups(effects: &[EffectNode]) -> Vec<&[EffectNode]> {
+    split(effects, |item| {
+        item.start.follows() || item.branch == Branch::Continued
+    })
+}
+
+fn split(mut effects: &[EffectNode], joined: impl Fn(&EffectNode) -> bool) -> Vec<&[EffectNode]> {
     let mut result = Vec::new();
     while !effects.is_empty() {
-        let len = 1 + effects[1..]
-            .iter()
-            .take_while(|a| a.start.follows())
-            .count();
+        let len = 1 + effects[1..].iter().take_while(|item| joined(item)).count();
         let (group, next) = effects.split_at(len);
         result.push(group);
         effects = next;

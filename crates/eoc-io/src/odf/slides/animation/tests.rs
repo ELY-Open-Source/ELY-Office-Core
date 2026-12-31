@@ -1,6 +1,7 @@
 use super::*;
 use crate::slides::animation::tests::{presets, roundtrip, sample};
 use crate::{FileFormat, OdfVersion, Package};
+use eoc_model::AnimationBranch as Branch;
 
 const VERSIONS: [OdfVersion; 4] = [
     OdfVersion::V1_2,
@@ -152,7 +153,8 @@ fn unknown_preset_and_page_transition_remain_separate_when_an_effect_changes() -
             [EffectNode::new(model.order()[0], Effect::FadeIn)]
         );
         assert!(model.diagnostics().any(|d|d.kind==eoc_model::DiagnosticKind::UnsupportedObject && d.source_slide==Some(page)
-            && matches!(&d.location,eoc_model::Location::Source{part,bytes,object:None} if part.as_ref()==CONTENT && original[bytes.clone()]==unknown)));
+            && matches!(&d.location,eoc_model::Location::Source{part,bytes,object:None} if part.as_ref()==CONTENT && original[bytes.clone()]==unknown)
+            && d.effect.as_deref()==Some("EOC1")));
         let mut expected =
             EffectNode::new(model.order()[0], Effect::Path("M 0 0 l 0.2 0.4 E".into()));
         expected.delay_ms = 250;
@@ -391,5 +393,72 @@ fn native_blocks_entry_and_next_click_conditions_follow_the_stored_begins() -> R
         }
         assert_eq!(model.slide_animations(model.slides()[0])?, expected);
     }
+    Ok(())
+}
+
+#[test]
+fn restart_and_later_steps_follow_the_file() -> Result<()> {
+    use Restart::*;
+    let format = FileFormat::Odp(OdfVersion::V1_4);
+    let steps = |text, shape| {
+        let on = |effect, branch| EffectNode {
+            start: Start::Object(shape),
+            branch,
+            ..EffectNode::new(text, effect)
+        };
+        vec![
+            on(Effect::FadeIn, Branch::Standard),
+            on(Effect::Blink, Branch::Continued),
+        ]
+    };
+    let mut parts = sample(format, steps)?;
+    let source = parts.text(CONTENT)?.to_owned();
+    const RULE: &str = r#" smil:restart="whenNotActive""#;
+    assert_eq!(source.matches(RULE).count(), 1);
+    assert_eq!(source.matches(r#""interactive-sequence""#).count(), 1);
+    let custom = |restart, start: &Start| start.branch(restart, start.usual_next());
+    for (stated, restart) in [
+        (RULE, WhenNotActive),
+        ("", Always),
+        (r#" smil:restart="never""#, Never),
+        (r#" smil:restartDefault="never""#, Never),
+        (
+            r#" smil:restart="default" smil:restartDefault="whenNotActive""#,
+            WhenNotActive,
+        ),
+    ] {
+        let native = source.replace(RULE, stated);
+        parts.set(CONTENT, native.clone())?;
+        let (pkg, doc) = Package::open(&parts.encode()?)?;
+        let state = doc.snapshot()?;
+        let model = state.model();
+        let (page, order) = (model.slides()[0], model.order());
+        let mut expected = steps(order[0], order[1]);
+        expected[0].branch = custom(restart, &expected[0].start);
+        assert_eq!(model.slide_animations(page)?, expected, "{stated}");
+        assert_eq!(Parts::read(&pkg.encode(&state)?)?.text(CONTENT)?, native);
+        expected[1].duration_ms = 900;
+        let edited = doc.edit(state.version(), |tx| {
+            tx.replace_animation(page, 1, expected[1].clone())
+        })?;
+        let (_, doc) = Package::open(&pkg.encode(&edited)?)?;
+        let saved = doc.snapshot()?;
+        let items = saved.model().slide_animations(saved.model().slides()[0])?;
+        assert_eq!(items[0].branch, expected[0].branch);
+        assert_eq!(
+            (items[1].branch, items[1].duration_ms),
+            (Branch::Continued, 900)
+        );
+    }
+    // ODF cannot say that a running step plays on, so the file is not written differently.
+    let refused = sample(format, |text, shape| {
+        let mut items = steps(text, shape);
+        items[0].branch = Branch::Custom {
+            restart: WhenNotActive,
+            next: eoc_model::AnimationNext::Keep,
+        };
+        items
+    });
+    assert!(refused.is_err());
     Ok(())
 }

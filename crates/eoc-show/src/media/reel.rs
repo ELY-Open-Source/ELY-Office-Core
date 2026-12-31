@@ -153,6 +153,7 @@ impl Reel {
                     first_cycle: self.cycle + u64::from(!ahead),
                     replayed: count - u64::from(first),
                     ago_ms: since.saturating_add(late_ms),
+                    every_ms: self.end_ms - start,
                 });
             }
         }

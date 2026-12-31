@@ -91,6 +91,9 @@ pub struct Diagnostic {
     pub kind: DiagnosticKind,
     pub location: Location,
     pub source_slide: Option<crate::SlideId>,
+    /// The preset that the file states for an animation effect, such as an ODF preset-id or
+    /// the class and number of PresentationML.
+    pub effect: Option<Arc<str>>,
     pub impact: Impact,
     pub level: Capability,
     pub actions: &'static [DiagnosticAction],
@@ -134,6 +137,7 @@ impl Diagnostic {
             kind,
             location,
             source_slide: None,
+            effect: None,
             level,
             impact,
             actions,
@@ -221,7 +225,7 @@ impl Model {
         location: Location,
         formula_output: bool,
     ) -> Result<(), ModelError> {
-        self.locate_issue(kind, location, formula_output, None)
+        self.locate_issue(kind, location, formula_output, None, None)
     }
 
     pub fn report_slide(
@@ -229,6 +233,27 @@ impl Model {
         page: crate::SlideId,
         kind: DiagnosticKind,
         location: Location,
+    ) -> Result<(), ModelError> {
+        self.report_on_slide(page, kind, location, None)
+    }
+
+    /// Records an animation effect that is kept but cannot be played as authored.
+    pub fn report_slide_effect(
+        &mut self,
+        page: crate::SlideId,
+        location: Location,
+        effect: &str,
+    ) -> Result<(), ModelError> {
+        let kind = DiagnosticKind::UnsupportedObject;
+        self.report_on_slide(page, kind, location, Some(effect.into()))
+    }
+
+    fn report_on_slide(
+        &mut self,
+        page: crate::SlideId,
+        kind: DiagnosticKind,
+        location: Location,
+        effect: Option<Arc<str>>,
     ) -> Result<(), ModelError> {
         self.slide_settings(page)?;
         if !matches!(location, Location::Source { .. }) {
@@ -239,7 +264,7 @@ impl Model {
         {
             return Err(ModelError::InvalidLocation);
         }
-        self.locate_issue(kind, location, false, Some(page))
+        self.locate_issue(kind, location, false, Some(page), effect)
     }
 
     fn locate_issue(
@@ -248,6 +273,7 @@ impl Model {
         location: Location,
         formula_output: bool,
         page: Option<crate::SlideId>,
+        effect: Option<Arc<str>>,
     ) -> Result<(), ModelError> {
         use DiagnosticKind::*;
         let key = location.object();
@@ -277,6 +303,7 @@ impl Model {
         }
         let mut issue = Diagnostic::new(kind, location);
         issue.formula_output = formula_output;
+        issue.effect = effect;
         if matches!(issue.location, Location::Source { .. }) {
             issue.source_slide = match key {
                 Some(id) => self.entry(id)?.slide,

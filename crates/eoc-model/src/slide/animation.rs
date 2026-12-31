@@ -7,9 +7,11 @@ use crate::{
     VectorPath,
 };
 
+mod branch;
 mod path;
 mod schedule;
 
+pub use branch::{AnimationBranch, AnimationNext, AnimationRestart};
 pub use path::{MotionGuide, MotionOrigin};
 pub use schedule::{AnimationClock, AnimationCue};
 
@@ -139,6 +141,8 @@ pub struct SlideAnimation {
     pub effect: AnimationEffect,
     pub direction: Option<AnimationDirection>,
     pub start: AnimationStart,
+    /// Anything but the default needs a start on an object or a bookmark.
+    pub branch: AnimationBranch,
     pub delay_ms: u32,
     pub duration_ms: u32,
     /// None repeats until stopped.
@@ -163,6 +167,7 @@ impl SlideAnimation {
             effect,
             direction: None,
             start: AnimationStart::Click,
+            branch: AnimationBranch::Standard,
             delay_ms: 0,
             duration_ms: 500,
             repeat: Some(1.),
@@ -224,6 +229,7 @@ impl SlideAnimation {
             })
             || (self.repeat.is_none() && self.duration_ms == 0)
             || self.repeat_for_ms == Some(0)
+            || self.branch != AnimationBranch::Standard && self.start.main()
         {
             return Err(ModelError::InvalidAnimation);
         }
@@ -317,8 +323,9 @@ impl Model {
     pub fn set_slide_animations(
         &mut self,
         slide: SlideId,
-        items: Vec<SlideAnimation>,
+        mut items: Vec<SlideAnimation>,
     ) -> Result<()> {
+        branch::settle(&mut items);
         self.slide_settings(slide)?;
         self.check_document_input()?;
         for item in &items {

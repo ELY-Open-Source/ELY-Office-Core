@@ -1,6 +1,6 @@
 use eoc_model::{
-    AnimationBuild, AnimationStart, DiagnosticKind, Location, MediaSource, Model, ObjectId,
-    ShowAction, ShowKind, ShowPages, SlideAnimation, SlideId, SlideTransition, Snapshot,
+    AnimationBuild, AnimationStart, DiagnosticKind, Location, MediaSource, Model, MotionOrigin,
+    ObjectId, ShowAction, ShowKind, ShowPages, SlideAnimation, SlideId, SlideTransition, Snapshot,
     TransitionEffect,
 };
 
@@ -48,6 +48,10 @@ pub(crate) fn expressible(item: &SlideAnimation, odp: bool) -> bool {
         if let AnimationStart::Bookmark { name, .. } = &item.start
             && (name != name.trim() || name.contains([';', '(', ')', '\r', '\n', '\t']))
         {
+            return false;
+        }
+        let placed = item.motion.origin == MotionOrigin::Parent || item.motion.fixed;
+        if placed || !item.start.main() && item.branch_rules().1 != item.start.usual_next() {
             return false;
         }
         return !matches!(

@@ -210,9 +210,18 @@ fn begins<'a>(
     shapes: &Targets,
     sequence: Option<&str>,
 ) -> Result<Vec<Begin<'a>>> {
-    let Some(list) = child(n, p, "stCondLst")? else {
-        return Ok(Vec::new());
-    };
+    match child(n, p, "stCondLst")? {
+        Some(list) => conditions(list, p, shapes, sequence),
+        None => Ok(Vec::new()),
+    }
+}
+
+fn conditions<'a>(
+    list: Node<'a, '_>,
+    p: &str,
+    shapes: &Targets,
+    sequence: Option<&str>,
+) -> Result<Vec<Begin<'a>>> {
     let mut result = Vec::new();
     for cond in list.children().filter(Node::is_element) {
         check(cond.has_tag_name((p, "cond")))?;
@@ -305,6 +314,42 @@ fn outward<'a, 'i>(n: Node<'a, 'i>, p: &str) -> (Vec<Node<'a, 'i>>, Option<Node<
     (levels, None)
 }
 
+fn input<'a>(begins: &'a [Begin<'_>]) -> Option<&'a Start> {
+    begins.iter().find_map(|begin| match begin {
+        Begin::Input(start, _) => Some(start),
+        _ => None,
+    })
+}
+
+// MS-OI29500 §19.5.33(d) supplies the default.
+fn restart(time: Node<'_, '_>) -> Result<Restart> {
+    common::restart(time.attribute("restart").unwrap_or("always"))
+}
+
+/// ECMA-376 Part 1 §19.5.65 for an interactive sequence that advances on its own input.
+fn rules(time: Node<'_, '_>, p: &str, shapes: &Targets, start: &Start) -> Result<(Restart, Next)> {
+    let restart = restart(time)?;
+    let seq = time
+        .parent_element()
+        .filter(|n| n.has_tag_name((p, "seq")))
+        .ok_or(Error::Unrepresentable)?;
+    let inputs = match child(seq, p, "nextCondLst")? {
+        Some(list) => conditions(list, p, shapes, None)?,
+        None => Vec::new(),
+    };
+    let next = match inputs.as_slice() {
+        [] => Next::Ignore,
+        [Begin::Input(next, 0)] if next == start => match seq.attribute("nextAc") {
+            Some("seek") => Next::Seek,
+            // Without concurrency the running step would stop halfway.
+            None | Some("none") if flag(seq.attribute("concurrent"))? => Next::Keep,
+            _ => return Err(Error::Unrepresentable),
+        },
+        _ => return Err(Error::Unrepresentable),
+    };
+    Ok((restart, next))
+}
+
 fn position<'a>(n: Node<'a, '_>, p: &str, shapes: &Targets) -> Result<Position<'a>> {
     let role = match n.attribute("nodeType") {
         Some("clickEffect") | None => Role::Click,
@@ -313,7 +358,7 @@ fn position<'a>(n: Node<'a, '_>, p: &str, shapes: &Targets) -> Result<Position<'
         _ => return Err(Error::Unrepresentable),
     };
     let (times, sequence) = outward(n, p);
-    let interactive = sequence.is_some_and(|s| s.attribute("nodeType") == Some("interactiveSeq"));
+    let branch = sequence.filter(|s| s.attribute("nodeType") == Some("interactiveSeq"));
     let main = sequence.and_then(|s| s.attribute("id"));
     let mut levels = Vec::new();
     for time in times {
@@ -326,13 +371,31 @@ fn position<'a>(n: Node<'a, '_>, p: &str, shapes: &Targets) -> Result<Position<'
             after: preceding(time, p)?,
         });
     }
-    let sequence = match sequence.filter(|_| interactive) {
+    let sequence = match branch {
         Some(time) => begins(time, p, shapes, main)?,
         None => Vec::new(),
     };
+    let own = levels
+        .iter()
+        .zip(outward(n, p).0)
+        .find(|(level, _)| input(&level.begin).is_some());
+    let rules = match (branch, own) {
+        (Some(time), own) => {
+            let start = input(&sequence).or(own.and_then(|(level, _)| input(&level.begin)));
+            Some(rules(
+                time,
+                p,
+                shapes,
+                start.ok_or(Error::Unrepresentable)?,
+            )?)
+        }
+        (None, Some((_, time))) => Some((restart(time)?, Next::Ignore)),
+        (None, None) => None,
+    };
     Ok(Position {
         role,
-        interactive,
+        branch: branch.map(|time| time.range().start),
+        rules,
         sequence,
         levels,
     })
@@ -536,7 +599,11 @@ pub(super) fn scan<'a, 'i>(
             }
             Err(Error::Limit) => return Err(Error::Limit),
             Err(_) => {
-                schedule.fail(outward(n, p).0.last().map(|step| step.range().start));
+                let (levels, sequence) = outward(n, p);
+                schedule.fail(
+                    levels.last().map(|step| step.range().start),
+                    sequence.map(|time| time.range().start),
+                );
                 unsupported.push(n);
             }
         }

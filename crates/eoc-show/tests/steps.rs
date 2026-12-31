@@ -299,10 +299,13 @@ fn later_effects_replace_a_property_and_finished_exits_leave_nothing_behind() ->
     assert!(timeline.trigger(Trigger::Object(b), 10)?);
     assert!(timeline.trigger(Trigger::Advance, 20)?);
     assert!(!pose(&timeline, 20, a)?.visible);
+    // The branch is still active, so this click only takes its effect to the end.
     assert!(timeline.trigger(Trigger::Object(b), 30)?);
-    assert!(pose(&timeline, 30, a)?.visible);
+    assert!(!pose(&timeline, 30, a)?.visible);
+    assert!(timeline.trigger(Trigger::Object(b), 31)?);
+    assert!(pose(&timeline, 31, a)?.visible);
     timeline.finish_main_sequence()?;
-    assert_eq!(pose(&timeline, 30, b)?.opacity, 1.);
+    assert_eq!(pose(&timeline, 31, b)?.opacity, 1.);
     Ok(())
 }
 

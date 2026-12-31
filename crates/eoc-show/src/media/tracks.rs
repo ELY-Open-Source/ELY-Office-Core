@@ -11,12 +11,38 @@ use crate::session::{self, MediaCue, Show};
 type Result<T> = std::result::Result<T, Fault>;
 
 /// What the host has to open and start after following the show.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Turn {
     pub start: Vec<ObjectId>,
     /// The sound of the transition into the current page.
     pub sound: bool,
     pub stopped: Vec<Voice>,
+    /// Bookmarks that stopped or paused media passed since its last tick, for
+    /// `Show::pass_bookmarks`.
+    pub passed: Vec<(Voice, Status)>,
+}
+
+impl Turn {
+    /// Takes note of what a track still played before it ended here.
+    fn stop(&mut self, id: ObjectId, mut player: Player, now_ms: u64) -> session::Result<()> {
+        let status = player.command(Command::Tick, now_ms).map_err(refused)?;
+        self.pass(id, status);
+        self.stopped.push(Voice::Object(id));
+        Ok(())
+    }
+
+    fn pass(&mut self, id: ObjectId, status: Status) {
+        if !status.crossings.is_empty() {
+            self.passed.push((Voice::Object(id), status));
+        }
+    }
+}
+
+fn refused(error: Error) -> session::Error {
+    match error.reason {
+        Failure::InvalidTime => session::Error::InvalidTime,
+        _ => session::Error::Limit,
+    }
 }
 
 struct Sound {
@@ -92,8 +118,8 @@ impl Tracks {
             return Err(player.error(Failure::Stale).into());
         }
         player.recall(point, now_ms)?;
-        player.hold(self.paused, now_ms)?;
-        let status = player.status();
+        let status = player.hold(self.paused, now_ms)?;
+        let status = status.unwrap_or_else(|| player.status());
         self.entries.insert(player.object(), player);
         Ok(status)
     }
@@ -137,28 +163,27 @@ impl Tracks {
             match cue {
                 MediaCue::Turn { page, reverse } => {
                     turn.start.clear();
-                    self.turn(page, reverse, &mut turn)?;
+                    self.turn(page, reverse, now_ms, &mut turn)?;
                 }
                 MediaCue::Start(id) => {
                     if !self.entries.get(&id).is_some_and(Player::running) {
                         // The click sequence plays from the start, even after a manual pause.
-                        if self.entries.remove(&id).is_some() {
-                            turn.stopped.push(Voice::Object(id));
+                        if let Some(player) = self.entries.remove(&id) {
+                            turn.stop(id, player, now_ms)?;
                         }
                         turn.start.push(id);
                     }
                 }
                 MediaCue::Stop(id) => {
                     turn.start.retain(|item| *item != id);
-                    if self.entries.remove(&id).is_some() {
-                        turn.stopped.push(Voice::Object(id));
+                    if let Some(player) = self.entries.remove(&id) {
+                        turn.stop(id, player, now_ms)?;
                     }
                 }
             }
         }
         turn.sound = self.sound_due;
-        self.set_paused(show.status() == session::Status::Paused, now_ms)
-            .map_err(|_| session::Error::Limit)?;
+        self.set_paused(show.status() == session::Status::Paused, now_ms, &mut turn)?;
         Ok(turn)
     }
 
@@ -166,9 +191,13 @@ impl Tracks {
         &mut self,
         page: Option<SlideId>,
         reverse: bool,
+        now_ms: u64,
         turn: &mut Turn,
     ) -> session::Result<()> {
         let Some(page) = page else {
+            for (id, player) in std::mem::take(&mut self.entries) {
+                turn.stop(id, player, now_ms)?;
+            }
             turn.stopped.extend(self.clear());
             return Ok(());
         };
@@ -190,16 +219,17 @@ impl Tracks {
         }
         let silence = action == Some(&TransitionSound::Stop);
         self.sound_due = matches!(action, Some(TransitionSound::Play { .. }));
-        self.entries.retain(|&id, player| {
+        for (id, mut player) in std::mem::take(&mut self.entries) {
             player.pages_left = player.pages_left.saturating_sub(1);
             let keep = player.pages_left > 0
                 && !silence
                 && matches!(player.reel.state(), State::Playing | State::Paused);
-            if !keep {
-                turn.stopped.push(Voice::Object(id));
+            if keep {
+                self.entries.insert(id, player);
+            } else {
+                turn.stop(id, player, now_ms)?;
             }
-            keep
-        });
+        }
         if action.is_some() && self.sound.take().is_some() {
             turn.stopped.push(Voice::Transition);
         }
@@ -209,13 +239,15 @@ impl Tracks {
         Ok(())
     }
 
-    fn set_paused(&mut self, paused: bool, now_ms: u64) -> Result<()> {
+    fn set_paused(&mut self, paused: bool, now_ms: u64, turn: &mut Turn) -> session::Result<()> {
         if self.paused == paused {
             return Ok(());
         }
         self.paused = paused;
-        for player in self.entries.values_mut() {
-            player.hold(paused, now_ms)?;
+        for (&id, player) in &mut self.entries {
+            if let Some(status) = player.hold(paused, now_ms).map_err(refused)? {
+                turn.pass(id, status);
+            }
         }
         if let Some(sound) = &mut self.sound {
             let command = if paused {
@@ -229,7 +261,7 @@ impl Tracks {
             sound
                 .reel
                 .command(command, now_ms)
-                .map_err(|reason| transition(sound.page, reason))?;
+                .map_err(|_| session::Error::Limit)?;
         }
         Ok(())
     }
