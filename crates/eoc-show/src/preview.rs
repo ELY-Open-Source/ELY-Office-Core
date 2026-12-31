@@ -1,9 +1,10 @@
 //! Composites independent premultiplied RGBA8 layers from one sampled slide timeline.
 use std::collections::BTreeMap;
 
-use eoc_model::{ObjectId, SlideRect, Version};
+use eoc_model::{ObjectId, SlideId, SlideRect, Version};
 use eoc_render::{CpuTile, DevicePoint, DeviceRect, Point, Rect, Viewport};
 
+use crate::media::video::VideoFrame;
 use crate::timeline::{Frame, Part, Pose};
 use crate::transition::over;
 
@@ -18,12 +19,15 @@ pub enum Layer<'a> {
         /// The original slide coordinates used by Pose::unproject for this object.
         bounds: SlideRect,
     },
+    /// A decoded picture at the stacking position of its media object.
+    Video(&'a VideoFrame<'a>),
 }
 
 impl<'a> Layer<'a> {
-    pub(crate) fn tile(&self) -> &'a CpuTile {
+    pub(crate) fn tile(&self) -> Option<&'a CpuTile> {
         match self {
-            Self::Static(tile) | Self::Animated { tile, .. } => tile,
+            Self::Static(tile) | Self::Animated { tile, .. } => Some(tile),
+            Self::Video(_) => None,
         }
     }
 }
@@ -149,18 +153,68 @@ fn check(cancelled: &mut dyn FnMut() -> bool) -> Result<()> {
     }
 }
 
+fn paint_video(
+    poses: &Poses,
+    video: &VideoFrame<'_>,
+    viewport: Viewport,
+    output: &mut [[u8; 4]],
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Result<()> {
+    let target = (video.object(), Part::Object);
+    let transform = if video.full_screen() || !poses.contains_key(&target) {
+        Transform {
+            bounds: video.bounds(),
+            outer: Pose::initial(false),
+            inner: None,
+        }
+    } else {
+        Transform::new(poses, &target, video.bounds())?
+    };
+    let Some(area) = transform.extent(viewport)? else {
+        return Ok(());
+    };
+    let opacity = transform.opacity() * video.opacity();
+    for (index, y) in (area.y..area.y + area.height).enumerate() {
+        for (column, x) in (area.x..area.x + area.width).enumerate() {
+            if (index * area.width as usize + column).is_multiple_of(4096) {
+                check(cancelled)?;
+            }
+            let point = viewport
+                .unproject(DevicePoint {
+                    x: f64::from(x) + 0.5,
+                    y: f64::from(y) + 0.5,
+                })
+                .map_err(|_| Error::InvalidGeometry)?;
+            let Some(front) = transform
+                .outer
+                .unproject(transform.bounds, [point.x, point.y])
+                .and_then(|at| video.sample(at))
+            else {
+                continue;
+            };
+            let front = front.map(|value| (f64::from(value) * opacity).round() as u8);
+            let destination = &mut output[y as usize * viewport.width() as usize + x as usize];
+            *destination = over(front, *destination);
+        }
+    }
+    Ok(())
+}
+
 fn paint(
     poses: &Poses,
+    viewport: Viewport,
     layer: &Layer<'_>,
     output: &mut [[u8; 4]],
     cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<()> {
-    let tile = layer.tile();
-    let viewport = tile.key().viewport;
+    let tile = match layer {
+        Layer::Static(tile) | Layer::Animated { tile, .. } => tile,
+        Layer::Video(video) => return paint_video(poses, video, viewport, output, cancelled),
+    };
     let area = tile.area();
     let pixels = tile.pixels().as_chunks::<4>().0;
     let (extent, transform, opacity) = match layer {
-        Layer::Static(_) => (area, None, 1.),
+        Layer::Static(_) | Layer::Video(_) => (area, None, 1.),
         Layer::Animated { target, bounds, .. } => {
             let projection = Transform::new(poses, target, *bounds)?;
             let Some(extent) = projection.extent(viewport)? else {
@@ -217,26 +271,35 @@ pub fn compose_until(
     layers: &[Layer<'_>],
     cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<Vec<u8>> {
-    stack(frame.version, &frame.layers, layers, cancelled)
+    stack(frame.version, frame.slide, &frame.layers, layers, cancelled)
 }
 
 pub(crate) fn stack(
     version: Version,
+    slide: SlideId,
     poses: &Poses,
     layers: &[Layer<'_>],
     cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<Vec<u8>> {
     check(cancelled)?;
     let first = layers
-        .first()
+        .iter()
+        .find_map(Layer::tile)
         .ok_or(Error::IncompatibleFrames)?
-        .tile()
         .key();
     for (i, layer) in layers.iter().enumerate() {
         if i.is_multiple_of(256) {
             check(cancelled)?;
         }
-        let key = layer.tile().key();
+        let Some(tile) = layer.tile() else {
+            if let Layer::Video(video) = layer
+                && (video.version() != version || video.page() != slide)
+            {
+                return Err(Error::IncompatibleFrames);
+            }
+            continue;
+        };
+        let key = tile.key();
         if key.version != version
             || key.resources != first.resources
             || key.layout != first.layout
@@ -248,7 +311,13 @@ pub(crate) fn stack(
     let mut output = blank(first.viewport, cancelled)?;
     for layer in layers {
         check(cancelled)?;
-        paint(poses, layer, output.as_chunks_mut::<4>().0, cancelled)?;
+        paint(
+            poses,
+            first.viewport,
+            layer,
+            output.as_chunks_mut::<4>().0,
+            cancelled,
+        )?;
     }
     check(cancelled)?;
     Ok(output)

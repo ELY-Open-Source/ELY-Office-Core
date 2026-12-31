@@ -27,7 +27,7 @@ fn both_media_tracks_and_the_poster_survive_edits_in_all_profiles() -> Result<()
         assert!(placeholder(
             second.parent_element().ok_or(Error::InvalidXml)?
         ));
-        assert_eq!(second.attribute((XLINK, "href")), Some("../ABC.mp3"));
+        assert_eq!(second.attribute((XLINK, "href")), Some("../../ABC.mp3"));
         let path = first.attribute((XLINK, "href")).ok_or(Error::InvalidXml)?;
         let captions = params::collect(first)?;
         let track = captions["EOC.Caption.0"];

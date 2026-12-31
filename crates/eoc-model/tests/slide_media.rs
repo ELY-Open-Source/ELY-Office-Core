@@ -1,6 +1,7 @@
 use eoc_model::{
     Crop, Document, Drawing, MediaBookmark, MediaCaption, MediaKind, MediaSource, MediaStart,
     MediaTrack, Model, ModelError, Object, Picture, PictureData, Shape, SlideMedia,
+    TransitionSound,
 };
 
 fn drawing(shape: Shape) -> Drawing {
@@ -202,5 +203,87 @@ fn imported_addresses_are_inert_and_invalid_edits_do_not_change_the_snapshot()
     assert_eq!(doc.snapshot()?.model().slide_media(id)?, Some(&old));
     let new = doc.edit(start.version(), |tx| tx.set_slide_media(id, Some(video()?)))?;
     assert_eq!(new.model().slide_media(id)?, Some(&video()?));
+    Ok(())
+}
+
+#[test]
+fn moving_the_document_lists_relative_links_and_rebasing_keeps_their_file() -> Result<(), ModelError>
+{
+    let mut model = Model::default();
+    let page = model.begin_slide()?;
+    let place = |link: &str| -> Result<SlideMedia, ModelError> {
+        Ok(SlideMedia::new(
+            MediaKind::Audio,
+            MediaSource::local(link.into())?,
+        ))
+    };
+    let mut ids = Vec::new();
+    for link in ["../ABC.mp3", "C:/ABC.mp3", "A/B.mp3"] {
+        ids.push(model.insert_slide_media(page, drawing(Shape::Rectangle), place(link)?)?);
+    }
+    let (from, to) = (r"c:\Show\One\A.pptx", "C:/Show/Two/A.pptx");
+    let moved = model.moved_slide_media(from, to)?;
+    assert_eq!(moved.len(), 1);
+    assert_eq!((moved[0].slide, moved[0].object), (page, ids[2]));
+    assert_eq!(moved[0].before, "C:/Show/One/A/B.mp3");
+    assert_eq!(moved[0].after, "C:/Show/Two/A/B.mp3");
+    assert_eq!(model.moved_slide_media(from, "D:/A.pptx")?.len(), 2);
+    let source = &model
+        .slide_media(ids[2])?
+        .ok_or(ModelError::InvalidMedia)?
+        .source;
+    let kept = source.rebased(from, to)?;
+    assert_eq!(kept, MediaSource::Relative("../One/A/B.mp3".into()));
+    assert_eq!(kept.resolved(to)?, source.resolved(from)?);
+    assert_eq!(
+        source.rebased(from, "//EOC/Share/A.pptx")?,
+        MediaSource::Absolute("C:/Show/One/A/B.mp3".into())
+    );
+    assert_eq!(
+        source.resolved("Show/A.pptx"),
+        Err(ModelError::InvalidMedia)
+    );
+    Ok(())
+}
+
+#[test]
+fn transition_sounds_follow_copies_removal_and_history() -> Result<(), ModelError> {
+    let mut model = Model::default();
+    let page = model.begin_slide()?;
+    let doc = Document::new(model)?;
+    let sound = TransitionSound::Play {
+        name: "EOC".into(),
+        source: MediaSource::Embedded {
+            mime: "audio/wav".into(),
+            bytes: [1u8].as_slice().into(),
+        },
+        looped: true,
+    };
+    let start = doc.snapshot()?;
+    let set = doc.edit(start.version(), |tx| {
+        tx.set_slide_sound(page, Some(sound.clone()))
+    })?;
+    assert!(set.changes().slides.contains(&page));
+    let two = doc.edit(set.version(), |tx| tx.duplicate_slide(page).map(|_| ()))?;
+    let copy = two.model().slides()[1];
+    assert_eq!(two.model().slide_sound(copy)?, Some(&sound));
+    let stop = doc.edit(two.version(), |tx| {
+        tx.set_slide_sound(copy, Some(TransitionSound::Stop))
+    })?;
+    assert_eq!(stop.model().slide_sound(page)?, Some(&sound));
+    let video = TransitionSound::Play {
+        name: String::new(),
+        source: MediaSource::Embedded {
+            mime: "video/mp4".into(),
+            bytes: [1u8].as_slice().into(),
+        },
+        looped: false,
+    };
+    assert!(matches!(
+        doc.edit(stop.version(), |tx| tx.set_slide_sound(page, Some(video))),
+        Err(ModelError::InvalidMedia)
+    ));
+    let undone = doc.undo(stop.version())?;
+    assert_eq!(undone.model().slide_sound(copy)?, Some(&sound));
     Ok(())
 }

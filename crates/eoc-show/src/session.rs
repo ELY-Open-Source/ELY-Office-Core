@@ -8,12 +8,14 @@ use eoc_model::{
 };
 
 mod countdown;
+mod cues;
 mod output;
 mod record;
 mod score;
 mod screen;
 use countdown::Clock;
 pub use countdown::{Bell, Timer};
+pub use cues::MediaCue;
 pub use output::{Audience, AudiencePage, Overlay, Presenter, Review, Transition};
 pub use record::{Checkpoint, CheckpointError, Restored};
 use score::Feed;
@@ -229,6 +231,7 @@ struct Playback {
     generation: u64,
     /// Older frames may show scores that are no longer allowed.
     withdrawn: u64,
+    media: cues::Cues,
 }
 
 pub struct Show {
@@ -270,6 +273,7 @@ impl Show {
             lost: None,
             generation: 0,
             withdrawn: 0,
+            media: cues::Cues::new(snapshot.model(), page)?,
         };
         state.schedule()?;
         eprintln!(
@@ -303,6 +307,10 @@ impl Show {
     }
     pub fn current(&self) -> Result<Option<SlideId>> {
         Ok(self.state()?.page())
+    }
+    /// Hands over what the media tracks have to follow, oldest first.
+    pub fn take_media_cues(&mut self) -> Result<Vec<MediaCue>> {
+        Ok(self.live.as_mut().ok_or(Error::Exited)?.media.take())
     }
     pub fn elapsed_ms(&self) -> Result<u64> {
         Ok(self.state()?.elapsed)
@@ -345,6 +353,7 @@ impl Playback {
         let mut timeline = next
             .map(|p| Timeline::new(&self.snapshot, p.slide))
             .transpose()?;
+        let clicks = cues::clicks(self.model(), next.map(|p| p.slide))?;
         if back {
             if let Some(time) = &mut timeline {
                 time.finish_main_sequence()?;
@@ -359,6 +368,7 @@ impl Playback {
         }
         self.previous = if back { None } else { self.page() };
         self.route.current = next;
+        self.media.turn(self.page(), clicks, back);
         self.entered = at;
         self.auto_at = None;
         self.timeline = timeline;
@@ -504,6 +514,9 @@ impl Playback {
         match command {
             Command::PreviousPage | Command::PreviousStep => {
                 let time = self.page_time()?;
+                if command == Command::PreviousStep && self.media.withdraw() {
+                    return Ok(true);
+                }
                 if command == Command::PreviousStep
                     && let Some(timeline) = &mut self.timeline
                     && timeline.previous_step(time)?
@@ -522,7 +535,7 @@ impl Playback {
             Command::NextPage | Command::Advance => {
                 let page = self.page().ok_or(Error::Ended)?;
                 if command == Command::Advance {
-                    if self.trigger(Trigger::Advance)? {
+                    if self.trigger(Trigger::Advance)? || self.media.advance() {
                         return Ok(true);
                     }
                     if !self.model().slide_transition(page)?.on_click() {

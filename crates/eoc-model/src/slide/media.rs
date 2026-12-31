@@ -9,6 +9,11 @@ use crate::{
     comments::valid_text,
 };
 
+mod link;
+mod sound;
+pub use link::MovedMedia;
+pub use sound::TransitionSound;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MediaKind {
     Audio,

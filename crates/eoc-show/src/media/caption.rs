@@ -9,6 +9,53 @@ pub struct Cue {
     pub settings: String,
 }
 
+fn reference(name: &str) -> Option<char> {
+    match name {
+        "amp" => Some('&'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "nbsp" => Some('\u{a0}'),
+        "lrm" => Some('\u{200e}'),
+        "rlm" => Some('\u{200f}'),
+        _ => {
+            let digits = name.strip_prefix('#')?;
+            let code = match digits.strip_prefix(['x', 'X']) {
+                Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+                None => digits.parse().ok()?,
+            };
+            char::from_u32(code).filter(|c| *c != '\0')
+        }
+    }
+}
+
+impl Cue {
+    /// The words to show, without WebVTT tags and with character references resolved.
+    pub fn plain_text(&self) -> String {
+        let mut output = String::with_capacity(self.text.len());
+        let mut rest = self.text.as_str();
+        while let Some(at) = rest.find(['<', '&']) {
+            output.push_str(&rest[..at]);
+            rest = &rest[at..];
+            if rest.starts_with('<') {
+                rest = rest.find('>').map_or("", |end| &rest[end + 1..]);
+                continue;
+            }
+            let found = rest
+                .find(';')
+                .and_then(|end| Some((reference(&rest[1..end])?, end)));
+            if let Some((value, end)) = found {
+                output.push(value);
+                rest = &rest[end + 1..];
+            } else {
+                output.push('&');
+                rest = &rest[1..];
+            }
+        }
+        output.push_str(rest);
+        output
+    }
+}
+
 pub(super) struct Captions {
     cues: Vec<Cue>,
     latest: Vec<u64>,
@@ -105,15 +152,12 @@ impl Captions {
                 continue;
             }
             let value = cue(&block).ok_or(invalid)?;
-            if cues
-                .last()
-                .is_some_and(|last: &Cue| last.start_ms > value.start_ms)
-            {
-                return Err(invalid);
-            }
-            latest.push(value.end_ms.max(latest.last().copied().unwrap_or(0)));
             cues.push(value);
             block.clear();
+        }
+        cues.sort_by_key(|cue: &Cue| (cue.start_ms, std::cmp::Reverse(cue.end_ms)));
+        for cue in &cues {
+            latest.push(cue.end_ms.max(latest.last().copied().unwrap_or(0)));
         }
         Ok(Self { cues, latest })
     }

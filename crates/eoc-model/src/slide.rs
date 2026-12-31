@@ -102,6 +102,7 @@ pub(super) struct Deck {
     cache: Arc<OnceLock<Box<[SlideId]>>>,
     settings: OrdMap<SlideId, SlideSettings>,
     transitions: OrdMap<SlideId, Arc<SlideTransition>>,
+    sounds: OrdMap<SlideId, Arc<TransitionSound>>,
     notes: OrdMap<SlideId, Arc<str>>,
     animations: OrdMap<SlideId, Arc<[SlideAnimation]>>,
     timers: OrdMap<u64, SlideId>,
@@ -136,6 +137,7 @@ impl Deck {
         (self.order.ptr_eq(&other.order) || self.order == other.order)
             && self.settings == other.settings
             && self.transitions == other.transitions
+            && self.sounds == other.sounds
             && self.animations == other.animations
             && self.guides == other.guides
             && self.design == other.design

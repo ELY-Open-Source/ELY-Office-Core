@@ -1,7 +1,7 @@
 use super::*;
 use eoc_model::{Drawing, Object, ObjectId, Shape};
 
-struct Files {
+pub(in crate::odf::slides) struct Files {
     used: BTreeSet<String>,
     serial: usize,
     declarations: String,
@@ -9,7 +9,11 @@ struct Files {
 }
 
 impl Files {
-    fn new(parts: &Parts, root: Node<'_, '_>, types: &Types<'_>) -> Self {
+    pub(in crate::odf::slides) fn new(
+        parts: &Parts,
+        root: Node<'_, '_>,
+        types: &Types<'_>,
+    ) -> Self {
         let used = parts
             .names()
             .chain(types.keys().copied())
@@ -30,22 +34,79 @@ impl Files {
     }
 
     fn store(&mut self, out: &mut Parts, mime: &str, bytes: &[u8]) -> Result<String> {
+        let ext = assets::suffix(mime);
+        let name = self.fresh(&format!(".{ext}"))?;
+        self.put(out, mime, bytes, name)
+    }
+
+    fn fresh(&mut self, tail: &str) -> Result<String> {
+        loop {
+            self.serial = self.serial.checked_add(1).ok_or(Error::Limit)?;
+            let name = format!("Media/eoc{}{tail}", self.serial);
+            if self.used.insert(name.to_ascii_lowercase()) {
+                return Ok(name);
+            }
+        }
+    }
+
+    pub(in crate::odf::slides) fn store_named(
+        &mut self,
+        out: &mut Parts,
+        mime: &str,
+        bytes: &[u8],
+        name: &str,
+    ) -> Result<String> {
+        if name.is_empty() {
+            return self.store(out, mime, bytes);
+        }
+        if matches!(name, "." | "..")
+            || name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|', '#', '%'])
+            || name.chars().any(char::is_control)
+        {
+            return Err(Error::Unrepresentable);
+        }
+        let path = format!("Media/{name}");
+        let path = if out.contains(&path) && out.bytes(&path)? == bytes {
+            return Ok(path);
+        } else if self.used.insert(path.to_ascii_lowercase()) {
+            path
+        } else {
+            self.fresh(&format!("/{name}"))?
+        };
+        self.put(out, mime, bytes, path)
+    }
+
+    pub(in crate::odf::slides) fn declare(
+        self,
+        manifest: &roxmltree::Document<'_>,
+        out: &mut Parts,
+    ) -> Result<()> {
+        if self.declarations.is_empty() {
+            return Ok(());
+        }
+        let mut edits = Edits::default();
+        edits.append(manifest.root_element(), self.declarations)?;
+        out.set(INDEX, edits.apply(manifest.input_text())?)
+    }
+
+    fn put(&mut self, out: &mut Parts, mime: &str, bytes: &[u8], name: String) -> Result<String> {
         self.remaining = self
             .remaining
             .checked_sub(bytes.len())
             .ok_or(Error::Limit)?;
-        let ext = assets::suffix(mime);
-        let name = loop {
-            self.serial = self.serial.checked_add(1).ok_or(Error::Limit)?;
-            let name = format!("Media/eoc{}.{ext}", self.serial);
-            if self.used.insert(name.to_ascii_lowercase()) {
-                break name;
-            }
-        };
         self.declarations.push_str(&format!(r#"<manifest:file-entry xmlns:manifest="{MANIFEST}" manifest:full-path="{name}" manifest:media-type="{}"/>"#,escape(mime)?));
         out.add_bytes(&name, bytes.to_vec())?;
         Ok(name)
     }
+}
+
+pub(in crate::odf::slides) fn linked(source: &MediaSource) -> Result<String> {
+    let target = assets::link(source)?;
+    Ok(if matches!(source, MediaSource::Relative(_)) {
+        format!("../{target}")
+    } else {
+        target.to_owned()
+    })
 }
 
 fn rename(frame: Node<'_, '_>, to: &str, edits: &mut Edits) -> Result<()> {
@@ -172,13 +233,13 @@ fn patch(
         }
         (mime.as_str(), files.store(out, mime, bytes)?)
     } else {
-        let target = assets::link(&media.source)?;
-        if let Some(name) = odf::image_path(target)?
+        let target = linked(&media.source)?;
+        if let Some(name) = odf::image_path(&target)?
             && out.contains(&name)
         {
             return Err(Error::Unrepresentable);
         }
-        (GENERIC, target.to_owned())
+        (GENERIC, target)
     };
     let prior = existing
         .map(params::collect)
@@ -335,11 +396,7 @@ pub(crate) fn write(out: &mut Parts, before: &Model, after: &Model) -> Result<()
         }
     }
     staged.set(CONTENT, edits.apply(doc.input_text())?)?;
-    if !files.declarations.is_empty() {
-        let mut edits = Edits::default();
-        edits.append(manifest.root_element(), files.declarations)?;
-        staged.set(INDEX, edits.apply(manifest.input_text())?)?;
-    }
+    files.declare(&manifest, &mut staged)?;
     verify(&staged, after, changed)?;
     *out = staged;
     Ok(())

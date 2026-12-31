@@ -94,7 +94,7 @@ impl Surface {
                 if page.transition.is_some() {
                     return Err(PictureError::InTransition);
                 }
-                for tile in layers.iter().map(Layer::tile) {
+                for tile in layers.iter().filter_map(Layer::tile) {
                     if let Some(mark) = tile.overlay() {
                         return Err(PictureError::Private(mark));
                     }
@@ -102,7 +102,7 @@ impl Surface {
                         return Err(PictureError::WrongViewport);
                     }
                 }
-                preview::stack(self.version, &page.layers, layers, cancelled)?
+                preview::stack(self.version, page.slide, &page.layers, layers, cancelled)?
             }
         };
         for pixel in pixels.as_chunks_mut::<4>().0 {

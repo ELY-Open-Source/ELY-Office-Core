@@ -65,6 +65,7 @@ pub(super) fn properties(
         odf::pages::read_properties(parts, model, start, total)?;
         odf::slides::media::read(parts, model, start, defer)?;
         odf::slides::transition::read(parts, model, start)?;
+        odf::slides::transition::sound::read(parts, model, start)?;
         odf::slides::animation::read(parts, model, start)?;
         odf::slides::review::read(parts, model, start).inspect_err(|code| {
             eprintln!("stage=odf_slides_review_read start={start} code={code:?}")
@@ -73,6 +74,7 @@ pub(super) fn properties(
         opc::pages::read_properties(parts, model, start, total)?;
         crate::slides::media::read(parts, model, start, defer)?;
         crate::slides::transition::read(parts, model, start)?;
+        crate::slides::media::sound::read(parts, model, start)?;
         crate::slides::animation::read(parts, model, start)?;
         crate::slides::review::read(parts, model, start)
             .inspect_err(|code| eprintln!("stage=slides_review_read start={start} code={code:?}"))
@@ -133,6 +135,8 @@ impl Package {
                 .inspect_err(|code| eprintln!("stage=odf_slides_media_write code={code:?}"))?;
             odf::slides::transition::write(out, before, after)
                 .inspect_err(|code| eprintln!("stage=odf_slides_transition_write code={code:?}"))?;
+            odf::slides::transition::sound::write(out, before, after)
+                .inspect_err(|code| eprintln!("stage=odf_slides_sound_write code={code:?}"))?;
             odf::slides::animation::write(out, before, after)
                 .inspect_err(|code| eprintln!("stage=odf_slides_animation_write code={code:?}"))?;
             odf::slides::review::write(out, before, after)
@@ -146,6 +150,8 @@ impl Package {
                 .inspect_err(|code| eprintln!("stage=slides_media_write code={code:?}"))?;
             crate::slides::transition::write(out, before, after)
                 .inspect_err(|code| eprintln!("stage=slides_transition_write code={code:?}"))?;
+            crate::slides::media::sound::write(out, before, after)
+                .inspect_err(|code| eprintln!("stage=slides_sound_write code={code:?}"))?;
             crate::slides::animation::write(out, before, after)
                 .inspect_err(|code| eprintln!("stage=slides_animation_write code={code:?}"))?;
             crate::slides::review::write(out, before, after)

@@ -38,6 +38,8 @@ pub struct Checkpoint {
     clocks: Vec<ClockMark>,
     place: ScorePlace,
     focus: Vec<(u64, bool)>,
+    /// Media in the click order that this page has already started.
+    clicked: u64,
     media: Vec<(u64, Point)>,
 }
 
@@ -119,7 +121,9 @@ fn digest(model: &Model) -> Result<u64> {
         sum.number(members.len() as u64);
         for &id in members {
             sum.object(model.object(id)?);
-            sum.option(model.slide_media(id)?.map(|media| media.trim_start_ms));
+            let media = model.slide_media(id)?;
+            sum.option(media.map(|media| media.trim_start_ms));
+            sum.option(media.map(|media| media.start as u64));
         }
         let animations = model.slide_animations(slide)?;
         sum.number(animations.len() as u64);
@@ -183,6 +187,10 @@ impl Reader<'_> {
         let (word, rest) = self.0.split_first().ok_or(CheckpointError::Damaged)?;
         self.0 = rest;
         Ok(u64::from_le_bytes(*word))
+    }
+
+    fn small<T: TryFrom<u64>>(&mut self) -> Read<T> {
+        T::try_from(self.number()?).map_err(|_| CheckpointError::Damaged)
     }
 
     fn flag(&mut self) -> Read<bool> {
@@ -256,6 +264,7 @@ impl Checkpoint {
             out.number(page);
             out.number(ahead.into());
         });
+        out.number(self.clicked);
         out.list(&self.media, |out, (object, point)| {
             out.number(*object);
             out.number(match point.state {
@@ -265,8 +274,13 @@ impl Checkpoint {
                 State::Ended => 3,
             });
             out.number(point.position_ms);
+            out.number(point.pending_ms);
+            out.list(&point.passed, |out, &index| out.number(index as u64));
             out.number(point.cycle);
             out.option(point.caption.map(|n| n as u64));
+            out.number(point.volume.into());
+            out.number(point.mute.into());
+            out.number(point.pages_left.into());
         });
         let sum = checksum(&out.0);
         out.number(sum);
@@ -323,6 +337,7 @@ impl Checkpoint {
                 _ => return Err(CheckpointError::Damaged),
             },
             focus: input.list(|input| Ok((input.number()?, input.flag()?)))?,
+            clicked: input.number()?,
             media: input.list(|input| {
                 Ok((
                     input.number()?,
@@ -335,12 +350,13 @@ impl Checkpoint {
                             _ => return Err(CheckpointError::Damaged),
                         },
                         position_ms: input.number()?,
+                        pending_ms: input.number()?,
+                        passed: input.list(Reader::small)?,
                         cycle: input.number()?,
-                        caption: input
-                            .option(Reader::number)?
-                            .map(usize::try_from)
-                            .transpose()
-                            .map_err(|_| CheckpointError::Damaged)?,
+                        caption: input.option(Reader::small)?,
+                        volume: input.small()?,
+                        mute: input.flag()?,
+                        pages_left: input.small()?,
                     },
                 ))
             })?,
@@ -361,7 +377,8 @@ fn item<T: Copy>(items: &[T], index: u64) -> Result<T> {
 }
 
 impl Show {
-    /// Players are read, never changed. Pass every player the show still holds.
+    /// Players are read, never changed. Pass every player the show still holds, as in
+    /// `Tracks::players`, after the tracks have followed the last command.
     pub fn checkpoint(&self, players: &[&Player]) -> Result<Checkpoint> {
         let state = self.state()?;
         let model = state.model();
@@ -414,6 +431,7 @@ impl Show {
                 .iter()
                 .map(|(id, &ahead)| Ok((page(id)?, ahead)))
                 .collect::<Result<_>>()?,
+            clicked: state.media.done() as u64,
             media,
         })
     }
@@ -495,6 +513,11 @@ impl Show {
             lost: None,
             generation: 0,
             withdrawn: 0,
+            media: cues::Cues::restore(
+                model,
+                current.map(|at| at.slide),
+                usize::try_from(record.clicked).map_err(|_| Error::InvalidCheckpoint)?,
+            )?,
         };
         if let (Some(at), Some(mark)) = (current, &record.timeline) {
             let mut timeline = Timeline::new(snapshot, at.slide)?;
@@ -509,10 +532,10 @@ impl Show {
         let media = record
             .media
             .iter()
-            .map(|&(index, point)| {
-                let id = item(model.order(), index)?;
+            .map(|(index, point)| {
+                let id = item(model.order(), *index)?;
                 model.slide_media(id)?.ok_or(Error::InvalidCheckpoint)?;
-                Ok((id, point))
+                Ok((id, point.clone()))
             })
             .collect::<Result<_>>()?;
         eprintln!(

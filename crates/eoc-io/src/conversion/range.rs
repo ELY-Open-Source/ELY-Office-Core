@@ -127,6 +127,22 @@ fn dependencies(
                 kind: UnknownTransition,
             });
         }
+        if let Some(eoc_model::TransitionSound::Play { source, .. }) = model.slide_sound(slide)? {
+            let kind = match source {
+                MediaSource::Missing(_) => Some(MissingMedia),
+                MediaSource::Online(_) | MediaSource::Absolute(_) | MediaSource::Relative(_) => {
+                    Some(ExternalMedia)
+                }
+                MediaSource::Embedded { .. } | MediaSource::Part { .. } => None,
+            };
+            if let Some(kind) = kind {
+                deps.push(SlideDependency {
+                    slide,
+                    object: None,
+                    kind,
+                });
+            }
+        }
         for &id in objects {
             let mut add = |kind| {
                 deps.push(SlideDependency {

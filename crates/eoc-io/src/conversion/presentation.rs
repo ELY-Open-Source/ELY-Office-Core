@@ -497,6 +497,10 @@ fn navigation(old: &Model, new: &Model, pages: &BTreeMap<SlideId, SlideId>) -> R
             old.slide_settings(source)? == new.slide_settings(saved)?
                 && old.slide_notes(source)? == new.slide_notes(saved)?
                 && old.slide_transition(source)? == new.slide_transition(saved)?
+                && crate::odf::slides::transition::sound::same(
+                    old.slide_sound(source)?,
+                    new.slide_sound(saved)?,
+                )
                 && old.slide_hidden(source)? == new.slide_hidden(saved)?
                 && old.slide_guides(source)? == new.slide_guides(saved)?,
         )?;

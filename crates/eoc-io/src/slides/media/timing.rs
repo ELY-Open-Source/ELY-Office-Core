@@ -14,6 +14,8 @@ pub(super) struct Timeline<'a, 'i> {
     timing: Option<Node<'a, 'i>>,
     entries: BTreeMap<u32, Nodes<'a, 'i>>,
     next: u32,
+    /// Pause and stop effects that stay in the file but are not played.
+    pub(super) ignored: Vec<Node<'a, 'i>>,
 }
 
 fn target(node: Node<'_, '_>, p: &str) -> Result<Option<u32>> {
@@ -84,6 +86,7 @@ impl<'a, 'i> Timeline<'a, 'i> {
         let timing = super::super::animation::timing(root, p)?;
         let mut entries = BTreeMap::<u32, Nodes<'a, 'i>>::new();
         let mut next = 0;
+        let mut ignored = Vec::new();
         if let Some(times) = timing {
             for node in times.descendants().filter(|n| {
                 n.tag_name().namespace() == Some(p) && xml::selected(*n) == xml::selected(times)
@@ -104,6 +107,8 @@ impl<'a, 'i> Timeline<'a, 'i> {
                     "cmd" => {
                         if let Some((id, start)) = call(node, p)? {
                             entries.entry(id).or_default().calls.push((start, node));
+                        } else {
+                            ignored.push(node);
                         }
                     }
                     _ => {}
@@ -116,6 +121,7 @@ impl<'a, 'i> Timeline<'a, 'i> {
             timing,
             entries,
             next,
+            ignored,
         })
     }
 

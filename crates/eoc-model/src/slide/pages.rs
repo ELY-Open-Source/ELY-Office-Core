@@ -65,6 +65,7 @@ impl Deck {
         self.page_designs = self.page_designs.clone().union(chunk.page_designs.clone());
         self.guides = self.guides.clone().union(chunk.guides.clone());
         self.transitions = self.transitions.clone().union(chunk.transitions.clone());
+        self.sounds = self.sounds.clone().union(chunk.sounds.clone());
         self.notes = self.notes.clone().union(chunk.notes.clone());
         self.animations = self.animations.clone().union(chunk.animations.clone());
         self.sources = self.sources.clone().union(chunk.sources.clone());
@@ -92,6 +93,7 @@ impl Deck {
             }
             self.page_designs.remove(&id);
             self.transitions.remove(&id);
+            self.sounds.remove(&id);
             self.notes.remove(&id);
             self.notes_layouts.remove(&id);
             self.animations.remove(&id);
@@ -162,6 +164,8 @@ impl ChangeSet {
             .extend(a.guides.diff(&b.guides).map(changed_key));
         self.slides
             .extend(a.transitions.diff(&b.transitions).map(changed_key));
+        self.slides
+            .extend(a.sounds.diff(&b.sounds).map(changed_key));
         self.slides.extend(a.notes.diff(&b.notes).map(changed_key));
         self.slides
             .extend(a.animations.diff(&b.animations).map(changed_key));
@@ -462,6 +466,9 @@ impl Model {
         }
         if let Some(transition) = self.deck.transitions.get(&page) {
             copy.deck.transitions.insert(dest, transition.clone());
+        }
+        if let Some(sound) = self.deck.sounds.get(&page) {
+            copy.deck.sounds.insert(dest, sound.clone());
         }
         if let Some(layout) = self.deck.notes_layouts.get(&page) {
             copy.deck.notes_layouts.insert(dest, layout.clone());

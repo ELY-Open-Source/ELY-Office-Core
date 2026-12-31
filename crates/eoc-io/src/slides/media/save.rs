@@ -1,6 +1,9 @@
 use super::super::animation;
 use super::*;
+use eoc_model::SlideId;
 use metadata::Track;
+
+pub(crate) mod sound;
 
 struct Files {
     reserved: BTreeSet<String>,

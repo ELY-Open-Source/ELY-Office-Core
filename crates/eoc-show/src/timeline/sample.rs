@@ -58,7 +58,7 @@ fn direction(d: Option<AnimationDirection>) -> [f64; 2] {
 }
 
 impl Pose {
-    pub(super) fn initial(hidden: bool) -> Self {
+    pub(crate) fn initial(hidden: bool) -> Self {
         Self {
             visible: !hidden,
             opacity: 1.,

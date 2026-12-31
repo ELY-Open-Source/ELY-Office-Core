@@ -19,6 +19,7 @@ mod save;
 mod tests;
 
 pub(crate) use save::write;
+pub(super) use save::{Files, linked};
 
 const XML: &str = "http://www.w3.org/XML/1998/namespace";
 const GENERIC: &str = "application/vnd.sun.star.media";
@@ -83,7 +84,7 @@ pub(super) fn placeholder(frame: Node<'_, '_>) -> bool {
         && super::geometry(frame).is_ok()
 }
 
-fn entries<'a>(root: Node<'a, '_>) -> BTreeMap<&'a str, Option<&'a str>> {
+pub(super) fn entries<'a>(root: Node<'a, '_>) -> BTreeMap<&'a str, Option<&'a str>> {
     let mut result = BTreeMap::new();
     for n in root
         .children()
@@ -99,9 +100,9 @@ fn entries<'a>(root: Node<'a, '_>) -> BTreeMap<&'a str, Option<&'a str>> {
     result
 }
 
-type Types<'a> = BTreeMap<&'a str, Option<&'a str>>;
+pub(super) type Types<'a> = BTreeMap<&'a str, Option<&'a str>>;
 
-fn source(
+pub(super) fn source(
     href: &str,
     external: bool,
     types: &Types<'_>,
@@ -132,7 +133,9 @@ fn source(
             return Ok(MediaSource::Missing(href.into()));
         }
     }
-    Ok(MediaSource::from_link(href.into())?)
+    // ODF 1.4 Part 2 §3.7 resolves the first ../ against the folder that holds the package.
+    let link = href.strip_prefix("../").unwrap_or(href);
+    Ok(MediaSource::from_link(link.into())?)
 }
 
 fn decode(plugin: Node<'_, '_>, types: &Types<'_>, data: &mut Resources<'_>) -> Result<SlideMedia> {

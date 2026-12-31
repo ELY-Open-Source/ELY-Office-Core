@@ -2,7 +2,7 @@ use eoc_model::{
     Document, Drawing, MediaBookmark, MediaCaption, MediaKind, MediaSource, Model, ModelError,
     ObjectId, Shape, SlideId, SlideMedia,
 };
-use eoc_show::media::{Command::*, Crossing, Error, Failure, LocalMedia, Player, State};
+use eoc_show::media::{Command::*, Crossing, Error, Failure, Feedback, LocalMedia, Player, State};
 
 const MP4: &[u8] = include_bytes!("../../../tests/fixtures/sync.mp4");
 const VTT: &str = "\u{feff}WEBVTT\r\n\r\nNOTE EOC\r\n\r\nA\r\n00:00.100 --> 00:00.400 line:90%\r\n形式\r\n\r\n00:00:00.250 --> 00:00:00.300\r\n形势\r\n";
@@ -71,7 +71,8 @@ fn presentation_clock_clips_both_streams_and_discards_stale_callbacks() -> Resul
         [Crossing {
             bookmark: 1,
             first_cycle: 0,
-            count: 1
+            count: 1,
+            replayed: 0,
         }]
     );
     assert_eq!(start.gain, 0.);
@@ -106,7 +107,8 @@ fn presentation_clock_clips_both_streams_and_discards_stale_callbacks() -> Resul
         [Crossing {
             bookmark: 2,
             first_cycle: 0,
-            count: 1
+            count: 1,
+            replayed: 0,
         }]
     );
     assert_eq!(p.command(Tick, 8000)?.position_ms, 300);
@@ -154,17 +156,20 @@ fn skipped_loops_count_bookmarks_without_emitting_trimmed_markers() -> Result<()
             Crossing {
                 bookmark: 2,
                 first_cycle: 0,
-                count: laps + 1
+                count: laps + 1,
+                replayed: laps,
             },
             Crossing {
                 bookmark: 3,
                 first_cycle: 0,
-                count: laps
+                count: laps,
+                replayed: laps - 1,
             },
             Crossing {
                 bookmark: 1,
                 first_cycle: 1,
-                count: laps
+                count: laps,
+                replayed: laps,
             },
         ]
     );
@@ -182,12 +187,14 @@ fn skipped_loops_count_bookmarks_without_emitting_trimmed_markers() -> Result<()
             Crossing {
                 bookmark: 3,
                 first_cycle: laps,
-                count: 1
+                count: 1,
+                replayed: 1,
             },
             Crossing {
                 bookmark: 1,
                 first_cycle: laps + 1,
-                count: 1
+                count: 1,
+                replayed: 1,
             },
         ]
     );
@@ -329,5 +336,124 @@ fn invalid_commands_are_atomic_and_decoder_errors_identify_the_target() -> Resul
     let end = p.command(Tick, 2300)?;
     assert_eq!((end.state, end.position_ms), (State::Ended, 100));
     assert_eq!(end.crossings.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn seeking_separates_skipped_played_and_replayed_bookmarks() -> Result<(), Error> {
+    let mut p = play(clip())?;
+    p.command(Play, 0)?;
+    let ahead = p.command(Seek(1500), 50)?;
+    assert_eq!(ahead.skipped, [2]);
+    assert_eq!(
+        ahead.crossings,
+        [Crossing {
+            bookmark: 3,
+            first_cycle: 0,
+            count: 1,
+            replayed: 0,
+        }]
+    );
+    assert!(p.command(Tick, 60)?.crossings.is_empty());
+    let back = p.command(Seek(200), 60)?;
+    assert!(back.skipped.is_empty() && back.crossings.is_empty());
+    let end = p.command(Tick, 5000)?;
+    assert_eq!(end.state, State::Ended);
+    assert_eq!(
+        end.crossings
+            .iter()
+            .map(|c| (c.bookmark, c.count, c.replayed))
+            .collect::<Vec<_>>(),
+        [(2, 1, 0), (3, 1, 1)]
+    );
+    assert_eq!(p.command(Play, 5000)?.crossings[0].replayed, 0);
+    Ok(())
+}
+
+#[test]
+fn output_timestamps_lead_the_position_and_buffering_holds_it() -> Result<(), Error> {
+    let mut p = play(clip())?;
+    p.command(Play, 0)?;
+    let req = p.request();
+    let at = |ms: i64| Feedback::Presented {
+        pts_us: 7_000_000 + ms * 1000,
+        origin_us: 7_000_000,
+    };
+    let late = p.report(&req, at(260), 200)?;
+    assert_eq!(late.position_ms, 260);
+    assert_eq!(late.crossings.len(), 1);
+    assert_eq!(
+        p.presentation_offset_us(&req, 7_250_000, 7_000_000)?,
+        Some(-10_000)
+    );
+    assert!(p.report(&req, at(240), 200)?.crossings.is_empty());
+    assert!(p.command(Tick, 220)?.crossings.is_empty());
+    let held = p.report(&req, Feedback::Buffering, 220)?;
+    assert_eq!(
+        (held.position_ms, held.gain, held.buffering),
+        (260, 0., true)
+    );
+    assert_eq!(p.command(Tick, 9000)?.position_ms, 260);
+    let resumed = p.report(&req, at(260), 9000)?;
+    assert_eq!((resumed.position_ms, resumed.buffering), (260, false));
+    assert_eq!(p.command(Tick, 9100)?.position_ms, 360);
+    for outside in [99, 1601] {
+        assert_eq!(
+            p.report(&req, at(outside), 9100).unwrap_err().reason,
+            Failure::InvalidTime
+        );
+    }
+    p.command(Reopen, 9100)?;
+    assert_eq!(p.status().position_ms, 360);
+    assert_eq!(p.request().position_ms(), 360);
+    assert_eq!(
+        p.report(&req, at(360), 9100).unwrap_err().reason,
+        Failure::Stale
+    );
+    Ok(())
+}
+
+#[test]
+fn volume_and_mute_change_only_this_playback_and_a_lost_device_can_come_back() -> Result<(), Error>
+{
+    let (doc, page, id) = deck(clip()).unwrap();
+    let snapshot = doc.snapshot().unwrap();
+    let mut p = Player::open(&snapshot, page, id, 2000, None)?;
+    p.command(Play, 0)?;
+    p.command(Volume(100_000), 200)?;
+    assert_eq!(p.status().gain, 1.);
+    assert_eq!(p.command(Mute(true), 200)?.gain, 0.);
+    assert_eq!(p.command(Mute(false), 200)?.gain, 1.);
+    assert_eq!(
+        p.command(Volume(100_001), 200).unwrap_err().reason,
+        Failure::InvalidVolume
+    );
+    assert_eq!(snapshot.model().slide_media(id).unwrap(), Some(&clip()));
+    p.fail(&p.request(), Failure::DeviceUnavailable)?;
+    assert_eq!(
+        p.command(Play, 300).unwrap_err().reason,
+        Failure::DeviceUnavailable
+    );
+    assert_eq!(p.command(Reopen, 900)?.state, State::Paused);
+    let back = p.command(Play, 900)?;
+    assert_eq!((back.state, back.position_ms), (State::Playing, 300));
+    Ok(())
+}
+
+#[test]
+fn cue_text_drops_tags_and_overlapping_cues_may_arrive_out_of_order() -> Result<(), Error> {
+    let mut m = clip();
+    let text = "WEBVTT\n\n00:00.300 --> 00:00.900\n<v EOC>1 &lt; 2</v> &amp;&#x5b57;&bad; &\n\n00:00.100 --> 00:00.350\n<i.a>A<00:00.200>B</i>\n";
+    m.captions[0].webvtt = text.as_bytes().into();
+    let mut p = play(m)?;
+    p.command(Play, 0)?;
+    let texts = |p: &Player| p.captions().map(|c| c.plain_text()).collect::<Vec<_>>();
+    assert_eq!(texts(&p), ["AB"]);
+    p.command(Tick, 220)?;
+    assert_eq!(texts(&p), ["AB", "1 < 2 &\u{5b57}&bad; &"]);
+    assert_eq!(
+        p.captions().nth(1).unwrap().text,
+        "<v EOC>1 &lt; 2</v> &amp;&#x5b57;&bad; &"
+    );
     Ok(())
 }

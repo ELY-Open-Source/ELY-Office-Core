@@ -828,3 +828,51 @@ fn cropped_or_trimmed_sources_and_both_sides_of_a_split_soundtrack_are_identifie
     assert_eq!(doc.snapshot().unwrap().version(), source.version());
     assert!(doc.needs_write(&source).unwrap());
 }
+
+#[test]
+fn a_linked_transition_sound_is_reported_for_its_selected_page_only() {
+    use eoc::model::TransitionSound;
+    let mut session = Session::default();
+    let id = session.create(Odp(V1_4)).unwrap();
+    let doc = session.document(id).unwrap();
+    let initial = doc.snapshot().unwrap();
+    let a = initial.model().slides()[0];
+    let source = doc
+        .edit(initial.version(), |tx| {
+            tx.insert_on_slide(a, drawing(TEXT[0]))?;
+            tx.set_slide_sound(
+                a,
+                Some(TransitionSound::Play {
+                    name: String::new(),
+                    source: MediaSource::local("EOC.wav".into())?,
+                    looped: false,
+                }),
+            )?;
+            let b = tx.insert_slide(1)?;
+            tx.insert_on_slide(b, drawing(TEXT[1]))?;
+            Ok(())
+        })
+        .unwrap();
+    let b = source.model().slides()[1];
+    let plan = session
+        .plan_slide_range(&source, &[a, b], Odp(V1_4), Default::default())
+        .unwrap();
+    assert_eq!(
+        plan.dependencies(),
+        [SlideDependency {
+            slide: a,
+            object: None,
+            kind: SlideDependencyKind::ExternalMedia,
+        }]
+    );
+    assert_eq!(plan.encode(), Err(FileError::Unrepresentable));
+    let clean = session
+        .plan_slide_range(&source, &[b], Odp(V1_4), Default::default())
+        .unwrap();
+    assert!(clean.dependencies().is_empty());
+    let (_, _, copy) = open(&clean.encode().unwrap(), Odp(V1_4));
+    assert_eq!(
+        copy.model().slide_sound(copy.model().slides()[0]).unwrap(),
+        None
+    );
+}

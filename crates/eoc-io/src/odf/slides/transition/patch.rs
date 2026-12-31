@@ -118,7 +118,10 @@ fn adjust_filter(
     if let Some(node) = active {
         return set(node, &changes, edits);
     }
-    let filter = encoded("anim:transitionFilter", &changes)?;
+    before_timing(page, encoded("anim:transitionFilter", &changes)?, edits)
+}
+
+pub(super) fn before_timing(page: Node<'_, '_>, value: String, edits: &mut Edits) -> Result<()> {
     let boundary = page.children().find(|node| {
         node.tag_name().namespace() == Some(ANIM)
             || node.has_tag_name((PRESENTATION, "animations"))
@@ -127,10 +130,10 @@ fn adjust_filter(
     });
     if let Some(child) = boundary {
         let pos = child.range().start;
-        edits.replace(pos..pos, filter);
+        edits.replace(pos..pos, value);
         Ok(())
     } else {
-        edits.append(page, filter)
+        edits.append(page, value)
     }
 }
 
@@ -192,7 +195,7 @@ fn changes(
     Ok(values)
 }
 
-fn clone_style(
+pub(super) fn clone_style(
     catalog: &Catalog<'_, '_>,
     old: &str,
     name: &str,

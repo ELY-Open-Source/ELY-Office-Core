@@ -163,7 +163,12 @@ pub(super) fn change_effect(
     Ok(())
 }
 
-fn insert(root: Node<'_, '_>, p: &str, text: String, edits: &mut Edits) -> Result<()> {
+pub(in crate::slides) fn insert(
+    root: Node<'_, '_>,
+    p: &str,
+    text: String,
+    edits: &mut Edits,
+) -> Result<()> {
     for child in root.children().filter(Node::is_element) {
         let trailing =
             |n: Node<'_, '_>| n.has_tag_name((p, "timing")) || n.has_tag_name((p, "extLst"));

@@ -29,7 +29,7 @@ mod timing;
 
 use assets::{Resources, escape};
 pub(super) use save::detach_copy;
-pub(crate) use save::write;
+pub(crate) use save::{sound, write};
 
 const P14: &str = "http://schemas.microsoft.com/office/powerpoint/2010/main";
 const P17: &str = "http://schemas.microsoft.com/office/powerpoint/2017/3/main";
@@ -315,6 +315,9 @@ pub(crate) fn read(parts: &Parts, model: &mut Model, start: usize, defer: bool) 
             Err(err) => return Err(err),
         };
         let time = timing::Timeline::new(root, book.class)?;
+        for &node in &time.ignored {
+            super::animation::common::report(model, slide, path, node)?;
+        }
         for shape in candidates {
             if !has_media(shape, book.class) {
                 continue;

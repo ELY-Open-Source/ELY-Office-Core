@@ -13,6 +13,7 @@ use crate::{Error, Parts, Result};
 mod convert;
 mod morph;
 mod patch;
+pub(super) use patch::insert;
 #[cfg(test)]
 mod tests;
 

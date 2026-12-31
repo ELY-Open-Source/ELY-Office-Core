@@ -535,9 +535,14 @@ pub(crate) fn linked_media(format: FileFormat) -> Result<()> {
         crate::odf::CONTENT.into()
     };
     let remote = "https://example.invalid/ABC.mp3";
+    let native = if matches!(format, FileFormat::Pptx(_)) {
+        "../ABC.mp3"
+    } else {
+        "../../ABC.mp3"
+    };
     let source = parts.text(&rel)?;
-    assert!(source.contains("../ABC.mp3"));
-    parts.set(&rel, source.replace("../ABC.mp3", remote))?;
+    assert!(source.contains(&format!("\"{native}\"")));
+    parts.set(&rel, source.replace(native, remote))?;
     let (pkg, doc) = Package::open(&parts.encode()?)?;
     let initial = doc.snapshot()?;
     let &[one, two] = initial.model().order() else {

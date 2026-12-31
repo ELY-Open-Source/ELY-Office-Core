@@ -129,6 +129,7 @@ pub(crate) fn build(model: &Model, version: OdfVersion) -> Result<Parts> {
         .inspect_err(|code| eprintln!("stage=odp_convert_layout code={code:?}"))?;
     super::media::write(&mut out, &before, model)?;
     super::transition::write(&mut out, &before, model)?;
+    super::transition::sound::write(&mut out, &before, model)?;
     super::animation::write(&mut out, &before, model)?;
     write_notes_frames(&mut out, model)
         .inspect_err(|code| eprintln!("stage=odp_convert_notes_frames code={code:?}"))?;

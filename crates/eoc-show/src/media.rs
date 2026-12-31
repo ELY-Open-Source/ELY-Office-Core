@@ -1,12 +1,17 @@
 use std::sync::Arc;
 
-use eoc_model::{MediaSource, ObjectId, SlideId, SlideMedia, Snapshot, Version};
+use eoc_model::{MediaSource, ObjectId, SlideId, SlideMedia, Snapshot, TransitionSound, Version};
 
 mod caption;
+pub mod format;
 mod recall;
+mod reel;
+pub mod tracks;
+pub mod video;
 use caption::Captions;
 pub use caption::Cue;
 pub use recall::Point;
+use reel::Reel;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failure {
@@ -18,6 +23,7 @@ pub enum Failure {
     DeviceUnavailable,
     Caption,
     InvalidTime,
+    InvalidVolume,
     Stale,
 }
 
@@ -28,7 +34,50 @@ pub struct Error {
     pub reason: Failure,
 }
 
+/// The object that owns a track, or the sound of the transition into a page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Voice {
+    Object(ObjectId),
+    Transition,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fault {
+    /// None only for an object that is not on any slide of the show.
+    pub page: Option<SlideId>,
+    pub voice: Voice,
+    pub reason: Failure,
+}
+
+impl From<Error> for Fault {
+    fn from(value: Error) -> Self {
+        Self {
+            page: Some(value.page),
+            voice: Voice::Object(value.object),
+            reason: value.reason,
+        }
+    }
+}
+
 type Result<T> = std::result::Result<T, Error>;
+
+fn bytes(
+    snapshot: &Snapshot,
+    page: SlideId,
+    voice: Voice,
+    source: &MediaSource,
+    local: Option<&LocalMedia>,
+) -> std::result::Result<Arc<[u8]>, Failure> {
+    match source {
+        MediaSource::Embedded { bytes, .. } => Ok(bytes.clone()),
+        MediaSource::Missing(_) => Err(Failure::Missing),
+        MediaSource::Online(_) => Err(Failure::Online),
+        MediaSource::Absolute(_) | MediaSource::Relative(_) | MediaSource::Part { .. } => local
+            .filter(|grant| grant.grants(snapshot, page, voice))
+            .map(|grant| grant.data.clone())
+            .ok_or(Failure::Unauthorized),
+    }
+}
 
 fn source(snapshot: &Snapshot, page: SlideId, object: ObjectId) -> Result<&SlideMedia> {
     let missing = Error {
@@ -48,7 +97,8 @@ fn source(snapshot: &Snapshot, page: SlideId, object: ObjectId) -> Result<&Slide
 
 pub struct LocalMedia {
     version: Version,
-    object: ObjectId,
+    page: SlideId,
+    voice: Voice,
     data: Arc<[u8]>,
 }
 
@@ -80,9 +130,48 @@ impl LocalMedia {
         }
         Ok(Self {
             version: snapshot.version(),
-            object,
+            page,
+            voice: Voice::Object(object),
             data,
         })
+    }
+
+    /// Grants the linked sound of a slide transition.
+    pub fn authorize_sound(
+        snapshot: &Snapshot,
+        page: SlideId,
+        data: Arc<[u8]>,
+    ) -> std::result::Result<Self, Fault> {
+        let fault = |reason| Fault {
+            page: Some(page),
+            voice: Voice::Transition,
+            reason,
+        };
+        let sound = snapshot
+            .model()
+            .slide_sound(page)
+            .map_err(|_| fault(Failure::Missing))?;
+        match sound {
+            Some(TransitionSound::Play {
+                source: MediaSource::Absolute(_) | MediaSource::Relative(_),
+                ..
+            }) => {}
+            Some(TransitionSound::Play { .. }) => return Err(fault(Failure::Unauthorized)),
+            _ => return Err(fault(Failure::Missing)),
+        }
+        if data.is_empty() {
+            return Err(fault(Failure::Corrupt));
+        }
+        Ok(Self {
+            version: snapshot.version(),
+            page,
+            voice: Voice::Transition,
+            data,
+        })
+    }
+
+    fn grants(&self, snapshot: &Snapshot, page: SlideId, voice: Voice) -> bool {
+        self.version == snapshot.version() && self.page == page && self.voice == voice
     }
 }
 
@@ -103,6 +192,7 @@ pub struct Request {
 }
 
 impl Request {
+    /// Decode from an earlier sync point if needed. Output before this position is discarded.
     pub fn position_ms(&self) -> u64 {
         self.position_ms
     }
@@ -118,7 +208,21 @@ pub enum Command {
     Pause,
     Stop,
     Seek(u64),
+    /// Thousandths of a percent, for this playback only.
+    Volume(u32),
+    Mute(bool),
+    /// Voids earlier requests after a device or decoder change and keeps the position.
+    Reopen,
     Tick,
+}
+
+/// What the host's decoder and output device report for one request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Feedback {
+    /// The media position stands still until output resumes.
+    Buffering,
+    /// The timestamp leaving the output device now, with the origin shared by both streams.
+    Presented { pts_us: i64, origin_us: i64 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,6 +230,8 @@ pub struct Crossing {
     pub bookmark: usize,
     pub count: u64,
     pub first_cycle: u64,
+    /// How many of these passes repeat a bookmark already passed since playback started.
+    pub replayed: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -135,21 +241,22 @@ pub struct Status {
     pub cycle: u64,
     pub gain: f64,
     pub visible: bool,
+    pub full_screen: bool,
+    pub buffering: bool,
     pub crossings: Vec<Crossing>,
+    /// Bookmarks jumped over by a seek. They were not played.
+    pub skipped: Vec<usize>,
 }
 
 pub struct Player {
+    version: Version,
     page: SlideId,
     object: ObjectId,
-    media: SlideMedia,
-    data: Arc<[u8]>,
     captions: Option<Captions>,
-    request: Arc<()>,
-    end_ms: u64,
-    last_ms: u64,
-    position_ms: u64,
-    cycle: u64,
-    state: State,
+    reel: Reel,
+    pages_left: u32,
+    /// Waits for the show and plays on once it resumes.
+    held: bool,
 }
 
 impl Player {
@@ -176,47 +283,33 @@ impl Player {
             reason,
         };
         let media = source(snapshot, page, object)?;
-        let data = match &media.source {
-            MediaSource::Embedded { bytes, .. } => bytes.clone(),
-            MediaSource::Missing(_) => return Err(error(Failure::Missing)),
-            MediaSource::Online(_) => return Err(error(Failure::Online)),
-            MediaSource::Absolute(_) | MediaSource::Relative(_) | MediaSource::Part { .. } => {
-                let grant = local.ok_or_else(|| error(Failure::Unauthorized))?;
-                if grant.version != snapshot.version() || grant.object != object {
-                    return Err(error(Failure::Unauthorized));
-                }
-                grant.data.clone()
-            }
-        };
+        let data =
+            bytes(snapshot, page, Voice::Object(object), &media.source, local).map_err(error)?;
         let duration_ms = probe(media.kind, &data).map_err(error)?;
-        let end_ms = media
-            .clip_end(duration_ms)
-            .map_err(|_| error(Failure::Corrupt))?;
         let captions = media
             .selected_caption
             .map(|i| Captions::parse(&media.captions[i].webvtt))
             .transpose()
             .map_err(error)?;
         Ok(Self {
+            version: snapshot.version(),
             page,
             object,
-            media: media.clone(),
-            data,
             captions,
-            request: Arc::new(()),
-            end_ms,
-            last_ms: 0,
-            position_ms: media.trim_start_ms,
-            cycle: 0,
-            state: State::Stopped,
+            reel: Reel::new(media.clone(), data, duration_ms).map_err(error)?,
+            pages_left: recall::pages(media.track),
+            held: false,
         })
     }
 
+    pub fn version(&self) -> Version {
+        self.version
+    }
     pub fn data(&self) -> &[u8] {
-        &self.data
+        &self.reel.data
     }
     pub fn media(&self) -> &SlideMedia {
-        &self.media
+        &self.reel.media
     }
     pub fn page(&self) -> SlideId {
         self.page
@@ -229,6 +322,7 @@ impl Player {
         self.captions = track
             .map(|index| {
                 let caption = self
+                    .reel
                     .media
                     .captions
                     .get(index)
@@ -236,23 +330,19 @@ impl Player {
                 Captions::parse(&caption.webvtt).map_err(|reason| self.error(reason))
             })
             .transpose()?;
-        self.media.selected_caption = track;
+        self.reel.media.selected_caption = track;
         Ok(())
     }
 
     pub fn captions(&self) -> impl Iterator<Item = &Cue> {
         self.captions
             .iter()
-            .filter(|_| matches!(self.state, State::Playing | State::Paused))
-            .flat_map(|track| track.at(self.position_ms))
+            .filter(|_| matches!(self.reel.state(), State::Playing | State::Paused))
+            .flat_map(|track| track.at(self.reel.position_ms()))
     }
 
     pub fn request(&self) -> Request {
-        Request {
-            token: self.request.clone(),
-            position_ms: self.position_ms,
-            end_ms: self.end_ms,
-        }
+        self.reel.request()
     }
 
     fn error(&self, reason: Failure) -> Error {
@@ -263,17 +353,11 @@ impl Player {
         }
     }
 
-    fn current(&self, request: &Request) -> Result<()> {
-        if !Arc::ptr_eq(&request.token, &self.request) {
-            return Err(self.error(Failure::Stale));
-        }
-        Ok(())
-    }
-
     pub fn fail(&mut self, request: &Request, reason: Failure) -> Result<Error> {
-        self.current(request)?;
-        self.state = State::Failed(reason);
-        self.request = Arc::new(());
+        self.reel
+            .fail(request, reason)
+            .map_err(|code| self.error(code))?;
+        self.held = false;
         eprintln!(
             "stage=show_media page={:?} object={:?} code={reason:?}",
             self.page, self.object
@@ -288,167 +372,44 @@ impl Player {
         pts_us: i64,
         origin_us: i64,
     ) -> Result<Option<i64>> {
-        self.current(request)?;
-        if self.state != State::Playing {
-            return Ok(None);
-        }
-        let source_us = i128::from(pts_us) - i128::from(origin_us);
-        if source_us < i128::from(request.position_ms) * 1000
-            || source_us >= i128::from(self.end_ms) * 1000
-        {
-            return Ok(None);
-        }
-        let difference = source_us - i128::from(self.position_ms) * 1000;
-        i64::try_from(difference)
-            .map(Some)
-            .map_err(|_| self.error(Failure::InvalidTime))
+        self.reel
+            .offset_us(request, pts_us, origin_us)
+            .map_err(|code| self.error(code))
     }
 
     pub fn status(&self) -> Status {
-        let m = &self.media;
-        let mut gain = if m.mute || self.state != State::Playing {
-            0.
-        } else {
-            f64::from(m.volume) / 100_000.
-        };
-        let elapsed = self.position_ms - m.trim_start_ms;
-        let remaining = self.end_ms - self.position_ms;
-        if elapsed < m.fade_in_ms {
-            gain *= elapsed as f64 / m.fade_in_ms as f64;
-        }
-        if remaining < m.fade_out_ms {
-            gain *= remaining as f64 / m.fade_out_ms as f64;
-        }
-        Status {
-            state: self.state,
-            position_ms: self.position_ms,
-            cycle: self.cycle,
-            gain,
-            visible: !m.hide_when_idle || matches!(self.state, State::Playing | State::Paused),
-            crossings: Vec::new(),
-        }
+        self.reel.status()
     }
 
-    fn advance(&mut self, now_ms: u64) -> Result<Vec<Crossing>> {
-        let elapsed = now_ms
-            .checked_sub(self.last_ms)
-            .ok_or_else(|| self.error(Failure::InvalidTime))?;
-        let mut crossings = Vec::new();
-        if self.state == State::Playing && elapsed != 0 {
-            let start = self.media.trim_start_ms;
-            let length = self.end_ms - start;
-            let past = self.end_ms - self.position_ms;
-            let turns = if elapsed >= past && self.media.loop_playback {
-                1 + (elapsed - past) / length
-            } else {
-                0
-            };
-            let next = if turns > 0 {
-                start + (elapsed - past) % length
-            } else if elapsed >= past {
-                self.end_ms
-            } else {
-                self.position_ms + elapsed
-            };
-            let cycle = self
-                .cycle
-                .checked_add(turns)
-                .ok_or_else(|| self.error(Failure::InvalidTime))?;
-            for (i, mark) in self.media.bookmarks.iter().enumerate() {
-                let at = mark.position_ms;
-                if at < start || at >= self.end_ms {
-                    continue;
-                }
-                let after = at > self.position_ms;
-                let count = if turns == 0 {
-                    u64::from(after && at <= next)
-                } else {
-                    turns - 1 + u64::from(after) + u64::from(at <= next)
-                };
-                if count != 0 {
-                    crossings.push(Crossing {
-                        bookmark: i,
-                        count,
-                        first_cycle: self.cycle + u64::from(!after),
-                    });
-                }
-            }
-            self.cycle = cycle;
-            self.position_ms = next;
-            if turns > 0 || next == self.end_ms {
-                self.request = Arc::new(())
-            }
-            if next == self.end_ms {
-                self.state = State::Ended;
-                if self.media.rewind {
-                    self.position_ms = start;
-                }
-            }
-        }
-        self.last_ms = now_ms;
-        Ok(crossings)
+    /// Corrects the media position from the output device, which leads both streams.
+    pub fn report(&mut self, request: &Request, feedback: Feedback, now_ms: u64) -> Result<Status> {
+        self.reel
+            .report(request, feedback, now_ms)
+            .map_err(|code| self.error(code))
     }
 
     pub fn command(&mut self, command: Command, now_ms: u64) -> Result<Status> {
-        let start = self.media.trim_start_ms;
-        if let Command::Seek(at) = command
-            && !(start..self.end_ms).contains(&at)
-        {
-            return Err(self.error(Failure::InvalidTime));
+        let status = self
+            .reel
+            .command(command, now_ms)
+            .map_err(|code| self.error(code))?;
+        if matches!(command, Command::Play | Command::Pause | Command::Stop) {
+            self.held = false;
         }
-        if let State::Failed(reason) = self.state
-            && !matches!(command, Command::Stop | Command::Tick)
-        {
-            return Err(self.error(reason));
-        }
-        let mut crossings = self.advance(now_ms)?;
-        match command {
-            Command::Play if self.state != State::Playing => {
-                if self.state == State::Ended {
-                    self.position_ms = start;
-                    self.cycle = 0;
-                }
-                if self.state != State::Paused && self.position_ms == start {
-                    for (index, mark) in self.media.bookmarks.iter().enumerate() {
-                        if mark.position_ms == start {
-                            crossings.push(Crossing {
-                                bookmark: index,
-                                count: 1,
-                                first_cycle: self.cycle,
-                            });
-                        }
-                    }
-                }
-                self.state = State::Playing;
-                self.request = Arc::new(());
-            }
-            Command::Pause if self.state == State::Playing => {
-                self.state = State::Paused;
-                self.request = Arc::new(());
-            }
-            Command::Stop => {
-                self.state = State::Stopped;
-                self.position_ms = start;
-                self.cycle = 0;
-                self.request = Arc::new(());
-            }
-            Command::Seek(at) => {
-                self.position_ms = at;
-                if self.state != State::Playing {
-                    self.state = State::Paused;
-                }
-                self.request = Arc::new(());
-            }
-            _ => {}
-        }
-        crossings.sort_by_key(|entry| {
-            (
-                entry.first_cycle,
-                self.media.bookmarks[entry.bookmark].position_ms,
-            )
-        });
-        let mut status = self.status();
-        status.crossings = crossings;
         Ok(status)
+    }
+
+    fn running(&self) -> bool {
+        self.held || self.reel.state() == State::Playing
+    }
+
+    fn hold(&mut self, paused: bool, now_ms: u64) -> Result<()> {
+        if paused && self.reel.state() == State::Playing {
+            self.command(Command::Pause, now_ms)?;
+            self.held = true;
+        } else if !paused && self.held {
+            self.command(Command::Play, now_ms)?;
+        }
+        Ok(())
     }
 }

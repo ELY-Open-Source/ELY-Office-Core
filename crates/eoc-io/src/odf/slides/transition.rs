@@ -13,6 +13,7 @@ use crate::xml::parse;
 use crate::{DocumentApp, Error, Parts, Result};
 
 mod patch;
+pub(crate) mod sound;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -29,9 +30,10 @@ fn one<'a, 'i>(node: Node<'a, 'i>, namespace: &str, tag: &str) -> Result<Option<
 }
 
 pub(super) fn page_filter(page: Node<'_, '_>, node: Node<'_, '_>) -> bool {
-    if !node.has_tag_name((ANIM, "transitionFilter")) {
-        return false;
-    }
+    node.has_tag_name((ANIM, "transitionFilter")) && page_entry(page, node)
+}
+
+fn page_entry(page: Node<'_, '_>, node: Node<'_, '_>) -> bool {
     let matches_page = |id: &str| {
         page.attribute((XML, "id")) == Some(id) || page.attribute((DRAW, "id")) == Some(id)
     };
@@ -203,7 +205,7 @@ impl<'a, 'i> Catalog<'a, 'i> {
         })
     }
 
-    fn parse(&self, page: Node<'a, 'i>) -> Result<Parsed<'a, 'i>> {
+    fn properties(&self, page: Node<'a, 'i>) -> Result<Vec<Node<'a, 'i>>> {
         let mut name = page.attribute((DRAW, "style-name")).unwrap_or("");
         let mut seen = BTreeSet::new();
         let mut properties = Vec::new();
@@ -219,6 +221,11 @@ impl<'a, 'i> Catalog<'a, 'i> {
             }
             name = style.attribute((STYLE, "parent-style-name")).unwrap_or("");
         }
+        Ok(properties)
+    }
+
+    fn parse(&self, page: Node<'a, 'i>) -> Result<Parsed<'a, 'i>> {
+        let properties = self.properties(page)?;
         let attr = |ns: &str, key: &str| properties.iter().find_map(|n| n.attribute((ns, key)));
         let mut filters = page.descendants().filter(|n| page_filter(page, *n));
         let filter = filters.next();

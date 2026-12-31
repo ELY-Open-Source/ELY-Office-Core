@@ -1,5 +1,6 @@
 use eoc_model::*;
-use eoc_show::media::{self, Failure, Player, State};
+use eoc_show::media::tracks::{Tracks, Turn};
+use eoc_show::media::{self, Failure, Player, State, Voice};
 use eoc_show::session::{
     Audience, AudiencePage, Checkpoint, CheckpointError, Command, Error, Mode, Restored,
     ScorePlace, ScoreReport, Show, Start, Status, Targets,
@@ -317,7 +318,7 @@ fn media_returns_to_its_position_without_playing_or_counting_bookmarks() -> Resu
     assert_eq!(passed.crossings.len(), 1);
     let stale = player.request();
     let restored = reload(&snapshot, &show.checkpoint(&[&player])?, 0)?;
-    let [(id, point)] = restored.media[..] else {
+    let [(id, ref point)] = restored.media[..] else {
         panic!("{:?}", restored.media)
     };
     assert_eq!((id, point.position_ms), (deck.movie, 450));
@@ -338,17 +339,153 @@ fn media_returns_to_its_position_without_playing_or_counting_bookmarks() -> Resu
 
     let past = media::Point {
         position_ms: 2_001,
-        ..point
+        ..point.clone()
+    };
+    let pages = media::Point {
+        pages_left: 2,
+        ..point.clone()
+    };
+    let marks = media::Point {
+        passed: vec![1],
+        ..point.clone()
+    };
+    let loud = media::Point {
+        volume: 100_001,
+        ..point.clone()
     };
     let before = fresh.status();
-    assert_eq!(
-        fresh.recall(past, 10_000).unwrap_err().reason,
-        Failure::InvalidTime
-    );
-    assert_eq!(fresh.status(), before);
+    for (bad, reason) in [
+        (past, Failure::InvalidTime),
+        (pages, Failure::InvalidTime),
+        (marks, Failure::InvalidTime),
+        (loud, Failure::InvalidVolume),
+    ] {
+        assert_eq!(fresh.recall(&bad, 10_000).unwrap_err().reason, reason);
+        assert_eq!(fresh.status(), before);
+    }
     let request = fresh.request();
     fresh.fail(&request, Failure::DeviceUnavailable).unwrap();
     assert_eq!(fresh.point().state, State::Paused);
     assert_eq!(fresh.point().position_ms, 550);
+    tracks_continue_after_a_rebuild()
+}
+
+fn tracks_continue_after_a_rebuild() -> Result<(), Error> {
+    let mut deck = deck()?;
+    let [first, hidden, last] = deck.pages;
+    let movie = deck.movie;
+    let mut clip = deck.model.slide_media(movie)?.unwrap().clone();
+    clip.start = MediaStart::InSequence;
+    deck.model.set_slide_media(movie, Some(clip))?;
+    deck.model
+        .record_slide_transition(last, SlideTransition::default())?;
+    let music = deck.model.insert_on_slide(
+        first,
+        Drawing {
+            left_emu: 0,
+            top_emu: 0,
+            width_emu: 640_000,
+            height_emu: 360_000,
+            shape: Shape::Rectangle,
+        },
+    )?;
+    let mut sound = SlideMedia::new(
+        MediaKind::Audio,
+        MediaSource::Embedded {
+            mime: "audio/wav".into(),
+            bytes: [1u8].as_slice().into(),
+        },
+    );
+    sound.start = MediaStart::Automatic;
+    sound.track = MediaTrack::Across(2);
+    sound.bookmarks = vec![MediaBookmark {
+        name: "M".into(),
+        position_ms: 100,
+    }];
+    deck.model.record_slide_media(music, sound)?;
+    let snapshot = Document::new(deck.model)?.snapshot()?;
+    let open = |id| {
+        let page = snapshot.model().slide_of(id).unwrap().unwrap();
+        Player::open(&snapshot, page, id, 2000, None).unwrap()
+    };
+
+    let mut show = begin(&snapshot)?;
+    let mut tracks = Tracks::new(&snapshot, 0);
+    assert_eq!(tracks.follow(&mut show, 0)?.start, [music]);
+    tracks.play(open(music), 0).unwrap();
+    tracks
+        .command(music, media::Command::Volume(50_000), 200)
+        .unwrap();
+    show.command(Command::NextPage, 300)?;
+    assert_eq!(tracks.follow(&mut show, 300)?.stopped, []);
+    show.command(Command::Advance, 400)?;
+    assert_eq!(tracks.follow(&mut show, 400)?.start, [movie]);
+    tracks.play(open(movie), 400).unwrap();
+    tracks
+        .command(movie, media::Command::Mute(true), 400)
+        .unwrap();
+    let stale = tracks.request(Voice::Object(music)).unwrap();
+    show.command(Command::Detach, 500)?;
+    tracks.follow(&mut show, 500)?;
+    let players: Vec<_> = tracks.players().collect();
+    let record = show.checkpoint(&players)?;
+
+    for (command, page) in [
+        (Command::Jump(hidden), Some(hidden)),
+        (Command::Advance, None),
+    ] {
+        let Restored { mut show, media } = reload(&snapshot, &record, 9_000)?;
+        let ids: Vec<_> = media.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, [movie, music]);
+        assert_eq!(media[1].1.passed, [0]);
+        assert_eq!(media[1].1.pages_left, 1);
+        let mut tracks = Tracks::restore(&snapshot, &show, 9_000)?;
+        for (id, point) in &media {
+            assert_eq!(point.state, State::Playing);
+            let status = tracks.recall(open(*id), point, 9_000).unwrap();
+            assert_eq!((status.state, status.gain), (State::Paused, 0.));
+            assert!(tracks.recall(open(*id), point, 9_000).is_err());
+        }
+        assert_eq!(tracks.follow(&mut show, 9_100)?, Turn::default());
+        for (_, status) in tracks.tick(9_200).unwrap() {
+            assert_eq!(status.state, State::Paused);
+            assert!(status.crossings.is_empty());
+        }
+        assert_eq!(
+            tracks
+                .presentation_offset_us(Voice::Object(music), &stale, 500_000, 0)
+                .unwrap_err()
+                .reason,
+            Failure::Stale
+        );
+        // A second loss before the show resumes keeps both tracks waiting.
+        let players: Vec<_> = tracks.players().collect();
+        assert_eq!(show.checkpoint(&players)?, record);
+
+        show.command(Command::Bind(SCREENS), 9_300)?;
+        show.command(Command::Resume, 9_300)?;
+        assert_eq!(tracks.follow(&mut show, 9_300)?, Turn::default());
+        let playing: Vec<_> = tracks
+            .tick(9_400)
+            .unwrap()
+            .into_iter()
+            .map(|(voice, s)| {
+                assert!(s.crossings.is_empty());
+                (voice, s.state, s.position_ms, s.gain)
+            })
+            .collect();
+        assert_eq!(
+            playing,
+            [
+                (Voice::Object(movie), State::Playing, 200, 0.),
+                (Voice::Object(music), State::Playing, 600, 0.5),
+            ]
+        );
+        show.command(command, 9_500)?;
+        let turn = tracks.follow(&mut show, 9_500)?;
+        assert_eq!(show.current()?, page);
+        assert_eq!(turn.start, []);
+        assert_eq!(turn.stopped, [Voice::Object(movie), Voice::Object(music)]);
+    }
     Ok(())
 }
