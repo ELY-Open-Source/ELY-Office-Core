@@ -77,10 +77,11 @@ def main():
     options = ["--workspace", "--locked", "--target", target]
     run("cargo", "fmt", "--all", "--check")
     run("cargo", "clippy", *options, "--all-targets", "--all-features", "--", "-D", "warnings")
-    run("cargo", "test", *options, "--all-features", "--no-fail-fast")
+    run("cargo", "test", *options, "--all-features")
     example = ["--example", "eoc-test-host"]
     run("cargo", "test", *options, *example)
-    command = ["cargo", "build", *options, "--release", "--lib", "--bins", *example, "--message-format=json"]
+    command = ["cargo", "build", *options, "--release", "--lib", "--bins", *example,
+               "--example", "entry-client", "--message-format=json"]
     print("+", *command, flush=True)
     result = subprocess.run(command, stdout=subprocess.PIPE, encoding="utf-8")
     print(result.stdout, end="", flush=True)
@@ -95,10 +96,12 @@ def main():
     shipped = [part for name, path in programs.items() if name != "eoc-test-host" for part in ("--binary", path)]
     run(sys.executable, "-B", "scripts/licenses.py", "write", tools / "sbom", "--target", target, *shipped)
     run(sys.executable, "-B", "tests/run_replay.py", programs["eoc-test-host"], programs["eoc-worker"])
+    host = programs["eoc-test-host"]
+    run(sys.executable, "-B", "tests/run_cli.py", programs["eoc"], host.with_name("entry-client" + host.suffix))
     run("rustup", "toolchain", "install", "1.100.0", "--profile", "minimal", "--no-self-update")
     os.environ["RUSTUP_TOOLCHAIN"] = "1.100.0"
     check_compiler(target, "1.100.0")
-    run("cargo", "test", *options, "--all-features", "--no-fail-fast")
+    run("cargo", "test", *options, "--all-features")
     run("cargo", "test", *options, *example)
 
 

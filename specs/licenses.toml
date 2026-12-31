@@ -89,6 +89,36 @@ text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
 shipped = false
 
 [[resource]]
+file = "tests/fixtures/entries/locked.docx"
+sha256 = "421edd7c834da9e11422943b62c83cf21c7da15406d5cb4c1652cdd788add63a"
+generator = "tests/fixtures/entries.py"
+source = "ELY Office Core"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/entries/order.docx"
+sha256 = "c9e98d81b06c196c14a7007232a73434f4839b8ff81967b95319200d50ca0b33"
+generator = "tests/fixtures/entries.py"
+source = "ELY Office Core"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/entries/region.xlsx"
+sha256 = "72f47f0c9fd87a2ca8d8f850087aa4aa979bf58568e25522638e86554fb8749d"
+generator = "tests/fixtures/entries.py"
+source = "ELY Office Core"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
 file = "tests/fixtures/sync.mp4"
 sha256 = "70e2d9552f8000fcd0cfa43db65aeb7c2c6aabbcb2d5b3e7768e83758d6d4c9c"
 generator = "FFmpeg 9.1"

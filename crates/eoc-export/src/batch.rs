@@ -1,13 +1,14 @@
 //! Output of many files. Each item succeeds, fails or stops on its own.
 use std::io::{self, Write};
+use std::ops::Range;
 
-use eoc_doc::{Pagination, PrintOptions};
+use eoc_doc::{OutputPage, Pagination, PrintOptions};
 use eoc_model::{CellAddress, Location, ObjectId, SheetVisibility, SlideId, Snapshot, Version};
 use eoc_table::eval::Context;
 use eoc_table::format::Locale;
 use eoc_text::{FontIssue, Fonts};
 
-use crate::image::{Format, ImageOptions, PageError, PageSet};
+use crate::image::{Format, ImageOptions, PageError, PageInfo, PageSet};
 use crate::print::{PrintPlan, Ticket};
 use crate::sheet::{SheetOptions, SheetOutput, SheetPages};
 use crate::{DocumentOutput, PageSelection, PaginationMetrics, show};
@@ -134,6 +135,13 @@ pub enum Notice {
     Omitted(Location),
     CellFont(CellAddress, FontIssue),
     SlideFont(FontIssue),
+    DocumentFont {
+        physical: u32,
+        object: ObjectId,
+        /// UTF-8 range in the stored paragraph. None for generated text such as list labels.
+        bytes: Option<Range<usize>>,
+        issue: FontIssue,
+    },
     /// A link of this object leads outside the output.
     OmittedLink(ObjectId),
 }
@@ -141,6 +149,8 @@ pub enum Notice {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Receipt {
     pub version: Version,
+    /// Selected one-based physical pages.
+    pub pages: Vec<u32>,
     pub files: u64,
     pub bytes: u64,
     pub notices: Vec<Notice>,
@@ -289,6 +299,7 @@ fn one<S: Sink, E>(
         item: index,
         receipt: Receipt {
             version: item.snapshot.version(),
+            pages: Vec::new(),
             files: 0,
             bytes: 0,
             notices: Vec::new(),
@@ -343,7 +354,9 @@ impl<S: Sink> Job<'_, '_, S> {
                         .notices
                         .push(Notice::Metrics(output.metrics().clone()));
                 }
-                self.pages(PageSet::document(&output, &selection)?, &target)
+                let pages = PageSet::document(&output, &selection)?;
+                self.document_fonts(output.preview(), &pages.pages());
+                self.pages(pages, &target)
             }
             Content::Workbook {
                 sheets,
@@ -443,7 +456,30 @@ impl<S: Sink> Job<'_, '_, S> {
         )?)
     }
 
+    fn document_fonts(&mut self, pages: &[OutputPage], selected: &[PageInfo]) {
+        let mut selected = selected.iter().map(|info| info.physical).peekable();
+        for page in pages {
+            if selected.next_if_eq(&page.physical).is_none() {
+                continue;
+            }
+            for line in page.lines.iter().filter(|line| !line.repeated) {
+                let start = line.line.bytes.start;
+                let notices = line.issues.iter().map(|issue| Notice::DocumentFont {
+                    physical: page.physical,
+                    object: line.object,
+                    bytes: line.source.as_ref().map(|source| {
+                        source.start + issue.bytes.start - start
+                            ..source.start + issue.bytes.end - start
+                    }),
+                    issue: issue.clone(),
+                });
+                self.receipt.notices.extend(notices);
+            }
+        }
+    }
+
     fn pages(&mut self, mut pages: PageSet<'_>, target: &Target) -> Result<(), Fault<S::Error>> {
+        self.receipt.pages = pages.pages().iter().map(|info| info.physical).collect();
         match target {
             Target::Pdf => {
                 self.monitor.enter(Stage::Encoding)?;

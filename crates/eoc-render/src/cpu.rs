@@ -96,6 +96,36 @@ fn clip(area: DeviceRect, bounds: DeviceRect) -> Option<(Range<u32>, Range<u32>)
 }
 
 impl DisplayList {
+    /// Bind premultiplied RGBA8 pixels drawn elsewhere to this frame, so they compose with its tiles.
+    pub fn tile(&self, area: DeviceRect, source: &[u8]) -> Result<CpuTile, RenderError> {
+        let viewport = self.key.viewport;
+        let (mut pixels, room) = allocate(
+            area,
+            viewport.width(),
+            viewport.height(),
+            source.len(),
+            self.scope.as_ref(),
+        )?;
+        if pixels.as_flattened().len() != source.len() {
+            return Err(RenderError::InvalidTile);
+        }
+        pixels.as_flattened_mut().copy_from_slice(source);
+        Ok(CpuTile {
+            key: self.key,
+            area,
+            overlay: self.overlay(),
+            pixels,
+            room,
+        })
+    }
+
+    fn overlay(&self) -> Option<Target> {
+        self.commands
+            .iter()
+            .map(|command| command.target)
+            .find(|target| matches!(target, Target::Overlay(..)))
+    }
+
     pub fn paint(&self, area: DeviceRect, byte_limit: usize) -> Result<CpuTile, RenderError> {
         self.paint_layer(area, byte_limit, Layer::All)
     }
@@ -142,11 +172,7 @@ impl DisplayList {
         Ok(CpuTile {
             key: self.key,
             area,
-            overlay: self
-                .commands
-                .iter()
-                .map(|command| command.target)
-                .find(|target| matches!(target, Target::Overlay(..))),
+            overlay: self.overlay(),
             pixels,
             room,
         })
@@ -178,6 +204,29 @@ mod tests {
         assert_eq!(pixel, [64, 160, 0, 192]);
         source_over(&mut pixel, [255, 17, 23, 255]);
         assert_eq!(pixel, [255, 17, 23, 255]);
+    }
+
+    #[test]
+    fn outside_pixels_must_fill_their_tile_exactly() {
+        let document = eoc_model::Document::new(eoc_model::Model::default()).unwrap();
+        let side = std::num::NonZeroU64::new(1).unwrap();
+        let layout = crate::Layout {
+            content_width_emu: side,
+            content_height_emu: side,
+        };
+        let viewport = crate::Viewport::new(4, 2, 1., 1.).unwrap();
+        let snapshot = document.snapshot().unwrap();
+        let list = DisplayList::new(&snapshot, 0, layout, viewport, &[]).unwrap();
+        let area = rect(2, 0, 2, 1);
+        let tile = list.tile(area, &[1, 2, 3, 4, 5, 6, 7, 8]).unwrap();
+        assert_eq!((tile.key(), tile.area()), (list.key(), area));
+        assert_eq!(tile.pixels(), [1, 2, 3, 4, 5, 6, 7, 8]);
+        for (area, bytes) in [(area, 12), (area, 9), (rect(3, 0, 2, 1), 8)] {
+            let error = list.tile(area, &vec![0; bytes]).unwrap_err();
+            assert_eq!(error, RenderError::InvalidTile);
+        }
+        let short = list.tile(area, &[0; 4]).unwrap_err();
+        assert_eq!(short, RenderError::ResourceLimit);
     }
 
     #[test]

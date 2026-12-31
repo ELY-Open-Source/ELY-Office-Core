@@ -1,0 +1,218 @@
+use std::collections::HashMap;
+use std::ops::Range;
+
+use eoc::doc::{ReferenceIndex, reference_index};
+use eoc::model::{
+    CellAddress, CellRange, Diagnostic, Drawing, Location, Model, Object, ObjectId, Shape, SlideId,
+    Snapshot,
+};
+use serde_json::{Map, Value, json};
+
+use crate::error::{Failure, Site};
+
+/// Names a document's objects by their position in the opened source, which manifests also use.
+pub struct Places<'a> {
+    pub model: &'a Model,
+    objects: HashMap<ObjectId, usize>,
+    slides: HashMap<SlideId, usize>,
+}
+
+pub fn cell_name(row: u32, column: u32) -> String {
+    let mut letters = Vec::new();
+    let mut rest = column + 1;
+    while rest > 0 {
+        letters.push(b'A' + ((rest - 1) % 26) as u8);
+        rest = (rest - 1) / 26;
+    }
+    letters.reverse();
+    format!("{}{}", String::from_utf8_lossy(&letters), row + 1)
+}
+
+pub fn range_name(range: CellRange) -> String {
+    let first = cell_name(range.first_row, range.first_column);
+    let last = cell_name(
+        range.first_row + range.row_count - 1,
+        range.first_column + range.column_count - 1,
+    );
+    if first == last {
+        first
+    } else {
+        format!("{first}:{last}")
+    }
+}
+
+pub fn kind(object: &Object) -> &'static str {
+    match object {
+        Object::Paragraph(_) => "paragraph",
+        Object::Table(_) => "table",
+        Object::Chart(_) => "chart",
+        Object::Equation(_) => "equation",
+        Object::Drawing(Drawing { shape, .. }) => match shape {
+            Shape::Rectangle => "rectangle",
+            Shape::Ellipse => "ellipse",
+            Shape::Path(_) => "path",
+            Shape::Group(_) => "group",
+            Shape::TextBox(_) => "text_box",
+            Shape::Picture(_) => "picture",
+            Shape::Connector { .. } => "connector",
+        },
+    }
+}
+
+pub fn bytes(range: &Range<usize>) -> Value {
+    json!([range.start, range.end])
+}
+
+impl<'a> Places<'a> {
+    pub fn new(snapshot: &'a Snapshot) -> Self {
+        let model = snapshot.model();
+        Self {
+            model,
+            objects: model
+                .order()
+                .iter()
+                .enumerate()
+                .map(|(index, &id)| (id, index))
+                .collect(),
+            slides: model
+                .slides()
+                .iter()
+                .enumerate()
+                .map(|(index, &id)| (id, index + 1))
+                .collect(),
+        }
+    }
+
+    pub fn slide(&self, id: SlideId) -> Option<usize> {
+        self.slides.get(&id).copied()
+    }
+
+    fn object_map(&self, id: ObjectId) -> Map<String, Value> {
+        let mut map = Map::new();
+        if let Some(&index) = self.objects.get(&id) {
+            map.insert("object".into(), index.into());
+        }
+        if let Ok(object) = self.model.object(id) {
+            map.insert("kind".into(), kind(object).into());
+        }
+        if let Some(sheet) = self.model.sheet(id) {
+            map.insert("sheet".into(), sheet.name.as_str().into());
+        }
+        if let Ok(Some(slide)) = self.model.slide_of(id) {
+            map.insert("slide".into(), self.slide(slide).into());
+        }
+        map
+    }
+
+    pub fn object(&self, id: ObjectId) -> Value {
+        self.object_map(id).into()
+    }
+
+    pub fn cell(&self, at: CellAddress) -> Value {
+        let mut map = self.object_map(at.table);
+        map.insert("cell".into(), cell_name(at.row, at.column).into());
+        map.into()
+    }
+
+    pub fn site(&self, site: Site) -> Value {
+        match site {
+            Site::Object(id) => self.object(id),
+            Site::Cell(at) => self.cell(at),
+            Site::Place(location) => self.location(&location),
+        }
+    }
+
+    pub fn location(&self, location: &Location) -> Value {
+        let mut map = location
+            .object()
+            .map_or_else(Map::new, |id| self.object_map(id));
+        match location {
+            Location::Document | Location::Object(_) => {}
+            Location::Cells(range) => {
+                map.insert("range".into(), range_name(*range).into());
+            }
+            Location::CellText {
+                cell,
+                bytes: range,
+                family,
+            } => {
+                map.insert("cell".into(), cell_name(cell.row, cell.column).into());
+                map.insert("bytes".into(), bytes(range));
+                map.insert("family".into(), family.as_ref().into());
+            }
+            Location::Text {
+                bytes: range,
+                family,
+                ..
+            } => {
+                map.insert("bytes".into(), bytes(range));
+                map.insert("family".into(), family.as_ref().into());
+            }
+            Location::Source {
+                part, bytes: range, ..
+            } => {
+                map.insert("part".into(), part.as_ref().into());
+                map.insert("source_bytes".into(), bytes(range));
+            }
+        }
+        map.into()
+    }
+
+    pub fn diagnostic(&self, issue: &Diagnostic) -> Value {
+        json!({
+            "kind": format!("{:?}", issue.kind),
+            "location": self.location(&issue.location),
+            "slide": issue.source_slide.and_then(|id| self.slide(id)),
+            "impact": format!("{:?}", issue.impact),
+            "level": format!("{:?}", issue.level),
+            "actions": issue.actions.iter().map(|a| format!("{a:?}")).collect::<Vec<_>>(),
+            "blocks_save": issue.blocks_save,
+        })
+    }
+
+    pub fn diagnostics(&self) -> Vec<Value> {
+        self.model
+            .diagnostics()
+            .map(|d| self.diagnostic(d))
+            .collect()
+    }
+
+    /// Add the source position of the object a failure names.
+    pub fn locate(&self, failure: Failure) -> Failure {
+        match failure.site.clone() {
+            Some(site) => {
+                let location = self.site(site);
+                failure.with("location", location)
+            }
+            None => failure,
+        }
+    }
+}
+
+/// Bookmarks of a text document, empty for the other applications.
+pub fn bookmarks(model: &Model) -> Result<ReferenceIndex, Failure> {
+    if model.slides().is_empty() && !model.order().iter().any(|&id| model.sheet(id).is_some()) {
+        Ok(reference_index(model)?)
+    } else {
+        Ok(ReferenceIndex::default())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn columns_continue_after_z() {
+        for (column, name) in [
+            (0, "A3"),
+            (25, "Z3"),
+            (26, "AA3"),
+            (701, "ZZ3"),
+            (702, "AAA3"),
+            (16_383, "XFD3"),
+        ] {
+            assert_eq!(cell_name(2, column), name);
+        }
+    }
+}

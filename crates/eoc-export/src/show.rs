@@ -13,6 +13,8 @@ use eoc_render::{ImagePage, RenderError};
 use eoc_text::{FontIssue, Fonts, LayoutError, LineBox, TextStyle};
 
 mod bitmap;
+mod frame;
+pub use frame::{Entrance, FrameError};
 pub(crate) mod gradient;
 mod layout;
 pub(crate) mod scene;

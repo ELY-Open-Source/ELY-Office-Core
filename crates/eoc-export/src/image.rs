@@ -247,7 +247,7 @@ impl PageImage {
         encode::write(self, format, out, cancelled)
     }
 
-    fn new(
+    pub(crate) fn new(
         page: ImagePage,
         options: &ImageOptions,
         cancelled: &mut dyn FnMut() -> bool,

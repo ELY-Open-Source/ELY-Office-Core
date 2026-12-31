@@ -20,6 +20,7 @@ HOST = "crates/eoc-worker/examples/eoc-test-host/"
 BENCH = "crates/eoc-worker/examples/eoc-bench/"
 SHOW_CODEC = "crates/eoc-io/src/keep.rs"
 FFI = "crates/eoc-ffi/src/"
+CLI = "crates/eoc-cli/src/"
 DEV = {name for name, row in baseline("wire.csv", "tag").items() if row["dev_only"] == "1"}
 
 LEGACY = re.compile(r"\.uno:|\b(?:" + "|".join(sorted(DEV)) + r")\b", re.I)
@@ -134,7 +135,7 @@ def source_issues(path, text):
     for token in sorted(set(LEGACY.findall(text)).union(*(LEGACY.findall(value) for value in literals))):
         yield "legacy", token
     restricted = {"eoc_test_host"}
-    if path != SHOW_CODEC:
+    if path != SHOW_CODEC and not path.startswith(CLI):
         restricted.add("serde_json")
     for name in restricted:
         if re.search(rf"\b{name}::|\b(?:use|extern crate)\s+{name}\b", code):
@@ -163,7 +164,7 @@ class WorkspaceBoundary(unittest.TestCase):
         for host in (HOST, BENCH):
             self.assertIn(host + "main.rs", files)
         product = dict(product_sources({p: text for p, text in files.items() if not p.startswith((HOST, BENCH))}))
-        self.assertTrue({LAUNCH, CLIENT, "crates/eoc-worker/build.rs"} <= product.keys())
+        self.assertTrue({LAUNCH, CLIENT, "crates/eoc-worker/build.rs", CLI + "main.rs"} <= product.keys())
         self.assertEqual(DEV, {"RUN_MACRO", "DELETE_READ", "TIMED_WAITS"})
         for path, text in product.items():
             with self.subTest(path=path):
@@ -279,6 +280,16 @@ class WorkspaceBoundary(unittest.TestCase):
         self.assertTrue(list(source_issues("crates/eoc-worker/src/main.rs", source)))
         self.assertTrue(list(source_issues(SHOW_CODEC, "use eoc_test_host::Case;")))
         self.assertTrue(list(source_issues(SHOW_CODEC, 'include_bytes!("tests/replay/active.tsv");')))
+
+    def test_command_line_may_use_json_but_not_start_programs_or_connect(self):
+        self.assertEqual(list(source_issues(CLI + "strict.rs", "use serde_json::Value;")), [])
+        self.assertTrue(list(source_issues("crates/eoc-cli/build.rs", "use serde_json::Value;")))
+        for line in (
+            "use eoc_test_host::Case;", "std::process::Command::new(path).spawn()",
+            "TcpStream::connect(endpoint);", 'include_bytes!("../../tests/fixtures/entries/order.docx");',
+        ):
+            with self.subTest(line=line):
+                self.assertTrue(list(source_issues(CLI + "main.rs", line)))
 
     def test_document_content_local_ipc_and_native_system_calls(self):
         for line in (

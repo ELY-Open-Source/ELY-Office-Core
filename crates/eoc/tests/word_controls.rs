@@ -425,3 +425,48 @@ fn locked_breaks_are_imported_before_control_locks_apply() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn a_bookmark_around_a_locked_control_is_imported_before_its_lock_applies() -> Result<()> {
+    use eoc_model::ReferenceKind;
+    let source = include_bytes!("../../../tests/fixtures/entries/locked.docx");
+    let mark = r#"<p><r><t>1</t></r><bookmarkStart d:id="2" d:name="Approved"/><sdt><sdtPr><tag d:val="x"/><lock d:val="contentLocked"/></sdtPr><sdtContent><r><t>1250</t></r></sdtContent></sdt><bookmarkEnd d:id="2"/></p><p><r><t>1</t></r></p>"#;
+    for (bytes, locked, free, start) in [
+        (source.to_vec(), 1, 0, 0),
+        (fixture(Conformance::Strict, mark)?, 0, 1, 1),
+        (fixture(Conformance::Transitional, mark)?, 0, 1, 1),
+    ] {
+        let (package, doc) = Package::open(&bytes)?;
+        let base = doc.snapshot()?;
+        let [locked, free] = [locked, free].map(|i| base.model().order()[i]);
+        let properties = base.model().paragraph_properties(locked)?.clone();
+        assert!(properties.controls[0].lock_content);
+        let [reference] = properties.references.as_slice() else {
+            panic!("{:?}", properties.references);
+        };
+        assert_eq!(reference.kind, ReferenceKind::Bookmark("Approved".into()));
+        assert_eq!(reference.bytes, start..start + 4);
+
+        let mut moved = properties.clone();
+        moved.references.clear();
+        for result in [
+            doc.edit(base.version(), |tx| {
+                tx.set_paragraph_properties(locked, moved)
+            }),
+            doc.edit(base.version(), |tx| {
+                tx.replace_utf8(EditTarget::Object(locked), &[(start..start + 1, "2")])
+            }),
+        ] {
+            assert!(matches!(result.err(), Some(ModelError::Restricted { .. })));
+        }
+        let edited = doc.edit(base.version(), |tx| {
+            tx.replace_utf8(EditTarget::Object(free), &[(0..1, "3")])
+        })?;
+        let (_, again) = Package::open(&package.encode(&edited)?)?;
+        let copy = again.snapshot()?;
+        let position = base.model().order().iter().position(|&id| id == locked);
+        let id = copy.model().order()[position.unwrap()];
+        assert_eq!(copy.model().paragraph_properties(id)?, &properties);
+    }
+    Ok(())
+}

@@ -12,6 +12,7 @@ eoc-table = { path = "../eoc-table" }
 eoc-doc = { path = "../eoc-doc" }
 eoc-model = { path = "../eoc-model" }
 eoc-render = { path = "../eoc-render" }
+eoc-show = { path = "../eoc-show" }
 eoc-text = { path = "../eoc-text" }
 ttf-parser.workspace = true
 png.workspace = true

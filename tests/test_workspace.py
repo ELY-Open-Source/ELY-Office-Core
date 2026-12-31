@@ -70,7 +70,7 @@ class Workspace(unittest.TestCase):
         self.assertFalse(forbidden(name), path)
         self.assertNotEqual(name.replace("-", "_"), "eoc_test_host", path)
         if name.replace("-", "_") == "serde_json":
-            self.assertEqual(path[-2:], ("eoc-io", "serde_json"), path)
+            self.assertIn(path[-2:], (("eoc-io", "serde_json"), ("eoc-cli", "serde_json")), path)
 
     def assert_crate_name(self, name, path, package):
         if package["name"] == "msoffice-crypto":
@@ -134,6 +134,22 @@ class Workspace(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(AssertionError):
                 self.assert_dependencies(members, packages, {**edges, "io": [codec | change]})
 
+    def test_command_line_reads_and_writes_json_without_lending_it_to_the_sdk(self):
+        packages = {"cli": crate("eoc-cli"), "sdk": crate("eoc"), "json": crate("serde_json")}
+        normal = [{"kind": None}]
+        codec = {"pkg": "json", "name": "serde_json", "dep_kinds": normal}
+        sdk = {"pkg": "sdk", "name": "eoc", "dep_kinds": normal}
+        edges = {"cli": [sdk, codec], "sdk": [], "json": []}
+        members = {"cli", "sdk"}
+        self.assert_dependencies(members, packages, edges)
+        with self.assertRaises(AssertionError):
+            self.assert_dependencies(members, packages, {**edges, "sdk": [codec]})
+        with self.assertRaises(AssertionError):
+            self.assert_dependencies(members, packages, {**edges, "cli": [codec | {"name": "alias"}]})
+        packages["cli"] = crate("eoc-worker")
+        with self.assertRaises(AssertionError):
+            self.assert_dependencies(members, packages, edges)
+
     def test_locked_workspace(self):
         version = subprocess.check_output(["cargo", "--version"], cwd=ROOT, encoding="utf-8")
         self.assertIn("huacnlee/cargo", version)
@@ -154,6 +170,7 @@ class Workspace(unittest.TestCase):
         self.assertIn("eoc", member_names)
         self.assertIn("eoc-worker", member_names)
         self.assertIn("eoc-ffi", member_names)
+        self.assertIn("eoc-cli", member_names)
         build = (ROOT / "crates/eoc-worker/build.rs").read_text(encoding="utf-8")
         for name in ("eoc-model", "eoc-io", "eoc-render", "eoc-text", "eoc-doc", "eoc-table", "eoc-show", "eoc-export", "eoc"):
             for source in ("Cargo.toml", "src"):
@@ -319,16 +336,19 @@ class ReleaseImports(unittest.TestCase):
 
         worker = ROOT / "1" / "eoc-worker"
         cli = ROOT / "2" / "eoc"
-        valid = artifact("eoc-worker", str(worker))
+        product = [artifact("eoc-worker", str(worker)), artifact("eoc", str(cli))]
+        valid = "\n".join(product)
+        both = {"eoc-worker": worker, "eoc": cli}
         library = artifact("eoc", None, "lib")
-        messages = [library, valid, artifact("eoc", str(cli)), '{"reason":"build-finished","success":true}']
-        self.assertEqual(release_programs("\n".join(messages)), {"eoc-worker": worker, "eoc": cli})
-        self.assertEqual(release_programs(valid), {"eoc-worker": worker})
+        messages = [library, valid, '{"reason":"build-finished","success":true}']
+        self.assertEqual(release_programs("\n".join(messages)), both)
+        self.assertEqual(release_programs(valid), both)
         host = ROOT / "3" / "examples" / "eoc-test-host"
         example = artifact("eoc-test-host", str(host), "example")
-        self.assertEqual(release_programs(valid + "\n" + example), {"eoc-worker": worker, "eoc-test-host": host})
-        self.assertEqual(release_programs(valid + "\n" + artifact("eoc-test-host", str(host))), {"eoc-worker": worker})
+        self.assertEqual(release_programs(valid + "\n" + example), both | {"eoc-test-host": host})
+        self.assertEqual(release_programs(valid + "\n" + artifact("eoc-test-host", str(host))), both)
         for invalid in (
+            *product, product[0] + "\n" + artifact("eoc", str(cli), debug=True),
             artifact("eoc-worker", str(worker), debug=True),
             artifact("eoc-worker", str(worker), test=True),
             valid + "\n" + artifact("eoc-test-host", str(host), "example", debug=True),

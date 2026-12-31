@@ -126,7 +126,9 @@ class Changes(unittest.TestCase):
         self.assert_change(f"licenses/{key}/NOTICE", lambda raw: b"notice\n", ("unrecorded_file", key))
         self.assert_change("licenses/added-1.0.0/LICENSE", lambda raw: MIT, ("stale_folder", "added-1.0.0"))
         self.assert_change("LICENSE", lambda raw: APACHE, ("own_license", "LICENSE"),
-                           *((kind, name) for name in ("tests/fixtures/analysis.xlsx", "tests/fixtures/sync.mp4")
+                           *((kind, name) for name in ("tests/fixtures/analysis.xlsx", "tests/fixtures/sync.mp4",
+                                                       "tests/fixtures/entries/locked.docx", "tests/fixtures/entries/order.docx",
+                                                       "tests/fixtures/entries/region.xlsx")
                              for kind in ("text_mismatch",)))
         nested = "regex-syntax-0.8.12"
         self.assert_change(f"licenses/{nested}/src/unicode_tables/LICENSE-UNICODE", lambda raw: None,

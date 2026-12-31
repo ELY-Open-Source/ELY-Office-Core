@@ -1,0 +1,14 @@
+case	source	expected_revision	id	op	target	from	to
+edit	order.docx	0	1	replace_text	OrderNo	R-17	R-18
+edit	order.docx	0	2	save_copy	order.docx	-	-
+edit	order.docx	0	3	export_pdf	order.pdf	-	-
+stale	order.docx	1	1	replace_text	OrderNo	R-17	R-18
+stale	order.docx	1	2	save_copy	order.docx	-	-
+stale	order.docx	1	3	export_pdf	order.pdf	-	-
+rollback	locked.docx	0	1	replace_text	OrderNo	R-17	R-18
+rollback	locked.docx	0	2	replace_text	Approved	1250	1350
+rollback	locked.docx	0	3	save_copy	locked.docx	-	-
+region	region.xlsx	0	1	set_range	Data!B2:C3	-	25|=A2*B2;35|=A3*B3+1
+region	region.xlsx	0	2	save_copy	region.xlsx	-	-
+loss	order.docx	0	1	convert	order.odt	-	-
+convert	region.xlsx	0	1	convert	region.ods	-	-

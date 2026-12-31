@@ -8,7 +8,7 @@ use eoc_render::{
 };
 use std::num::NonZeroU64;
 
-fn pixels(value: u64, dpi: Resolution) -> Result<u32> {
+pub(super) fn pixels(value: u64, dpi: Resolution) -> Result<u32> {
     dpi.pixels(value).ok_or(Error::Limit)
 }
 
@@ -30,7 +30,7 @@ fn rect(bounds: SlideRect, dpi: Resolution) -> Result<DeviceRect> {
     })
 }
 
-fn premultiply(mut rgba: [u8; 4]) -> [u8; 4] {
+pub(super) fn premultiply(mut rgba: [u8; 4]) -> [u8; 4] {
     Kernels::active().premultiply(&mut rgba);
     rgba
 }
@@ -100,7 +100,7 @@ fn drawing_tiles(
     Ok(())
 }
 
-fn subrect(area: DeviceRect, size: SlideSize, rect: SlideRect) -> Result<DeviceRect> {
+pub(super) fn subrect(area: DeviceRect, size: SlideSize, rect: SlideRect) -> Result<DeviceRect> {
     let axis = |start: i64, span: u64, full: u64, pixels: u32| {
         let edge = |value: u64| ((value * u64::from(pixels) + full / 2) / full) as u32;
         let x = edge(start as u64);
@@ -157,40 +157,51 @@ fn structure(
     Ok(())
 }
 
-fn slide(
-    output: &mut Output<'_>,
+/// The part of a slide's scene to draw, in its original order.
+pub(super) struct Scenery<'a> {
+    pub snapshot: &'a Snapshot,
+    pub size: SlideSize,
+    pub background: Option<&'a Fill>,
+    pub fields: &'a [scene::Field],
+    pub roots: &'a [scene::Root],
+    pub items: &'a [scene::Item],
+}
+
+pub(super) fn scenery(
+    scene: &Scenery<'_>,
+    fonts: &mut Fonts,
     page: &mut ImagePage,
-    position: Placement,
+    bounds: SlideRect,
     dpi: Resolution,
     cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<()> {
     checkpoint(cancelled)?;
-    let area = rect(position.bounds, dpi)?;
+    let size = scene.size;
+    let area = rect(bounds, dpi)?;
     let DeviceRect { width, height, .. } = area;
-    let scene = &output.scenes[&position.slide];
     let layout = Layout {
-        content_width_emu: NonZeroU64::new(output.size.width_emu).ok_or(Error::InvalidLayout)?,
-        content_height_emu: NonZeroU64::new(output.size.height_emu).ok_or(Error::InvalidLayout)?,
+        content_width_emu: NonZeroU64::new(size.width_emu).ok_or(Error::InvalidLayout)?,
+        content_height_emu: NonZeroU64::new(size.height_emu).ok_or(Error::InvalidLayout)?,
     };
-    let scale = (f64::from(width) / output.size.width_emu as f64)
-        .min(f64::from(height) / output.size.height_emu as f64);
+    let scale =
+        (f64::from(width) / size.width_emu as f64).min(f64::from(height) / size.height_emu as f64);
     let viewport = Viewport::new(width, height, scale * EMU_PER_LOGICAL_PX as f64, 1.)?;
-    if let Some(fill) = &scene.background {
-        background(page, area, output.size, fill, cancelled)?;
+    if let Some(fill) = scene.background {
+        background(page, area, size, fill, cancelled)?;
     }
-    for field in &scene.fields {
+    for field in scene.fields {
         checkpoint(cancelled)?;
-        let dst = subrect(area, output.size, field.bounds)?;
-        let size = SlideSize {
+        let dst = subrect(area, size, field.bounds)?;
+        let field_size = SlideSize {
             width_emu: field.bounds.width_emu,
             height_emu: field.bounds.height_emu,
         };
         if let Some(fill) = &field.content.style.fill {
-            background(page, dst, size, fill, cancelled)?;
+            background(page, dst, field_size, fill, cancelled)?;
         }
         let mut canvas = GlyphCanvas::new(dst.width, dst.height, LIMIT)?;
-        let layout = eoc_render::layout_slide_text(output.fonts, &field.content)?;
-        canvas.slide_text(output.fonts, &field.content, layout, [0, 0, 0, 255])?;
+        let layout = eoc_render::layout_slide_text(fonts, &field.content)?;
+        canvas.slide_text(fonts, &field.content, layout, [0, 0, 0, 255])?;
         let stride = dst.width as usize * 4;
         for (y, row) in canvas.premultiplied_rgba().chunks_exact(stride).enumerate() {
             if y.is_multiple_of(128) {
@@ -213,30 +224,17 @@ fn slide(
             roots.next();
         }
         if !draws.is_empty() {
-            let list = DisplayList::with_fonts(
-                output.snapshot,
-                0,
-                layout,
-                viewport,
-                &draws,
-                output.fonts,
-            )?;
+            let list = DisplayList::with_fonts(scene.snapshot, 0, layout, viewport, &draws, fonts)?;
             drawing_tiles(&list, page, area, cancelled)?;
             draws.clear();
         }
         if let Some(scene::Root::Structured(index)) = roots.next() {
-            structure(
-                page,
-                area,
-                output.size,
-                &scene.items[*index],
-                output.fonts,
-                cancelled,
-            )?;
+            structure(page, area, size, &scene.items[*index], fonts, cancelled)?;
         }
     }
     Ok(())
 }
+
 pub(super) fn render(
     output: &mut Output<'_>,
     index: usize,
@@ -273,7 +271,23 @@ pub(super) fn render(
     };
     for i in 0..page.slides.len() {
         let position = output.pages[index].slides[i];
-        slide(output, &mut image, position, dpi, cancelled)?;
+        let scene = &output.scenes[&position.slide];
+        let whole = Scenery {
+            snapshot: output.snapshot,
+            size: output.size,
+            background: scene.background.as_ref(),
+            fields: &scene.fields,
+            roots: &scene.roots,
+            items: &scene.items,
+        };
+        scenery(
+            &whole,
+            output.fonts,
+            &mut image,
+            position.bounds,
+            dpi,
+            cancelled,
+        )?;
     }
     let page = &output.pages[index];
     let mut lines = page

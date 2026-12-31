@@ -1,0 +1,7 @@
+case	code	action	revision	files
+edit	Ok	-	1	order.docx|order.pdf
+stale	StaleRevision	1	0	-
+rollback	ReadOnly	2	0	-
+region	Ok	-	1	region.xlsx
+loss	LossySave	1	0	-
+convert	Ok	-	0	region.ods

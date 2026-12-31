@@ -154,8 +154,9 @@ pub(crate) fn read(
                 }
             }
             if let Some((id, segments)) = owner {
-                controls::read(p, &segments, w, id, model)?;
+                // Content locks reject later reference changes, including those of the source itself.
                 refs.read(book, p, &segments, id, model, remaining)?;
+                controls::read(p, &segments, w, id, model)?;
                 review.read(book, p, &segments, id, model, remaining)?;
                 for ctl in &model.paragraph_properties(id)?.controls {
                     *remaining = remaining

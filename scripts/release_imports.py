@@ -144,8 +144,9 @@ def release_programs(output):
         if not path or not Path(path).is_absolute() or name in programs:
             raise ValueError((name, path))
         programs[name] = Path(path)
-    if "eoc-worker" not in programs:
-        raise ValueError(("eoc-worker", programs))
+    missing = set(BINARIES.values()) - programs.keys()
+    if missing:
+        raise ValueError((sorted(missing), programs))
     return programs
 
 
