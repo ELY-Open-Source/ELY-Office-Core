@@ -699,6 +699,7 @@ impl Document {
         input: Input,
     ) -> Result<Snapshot, ModelError> {
         model.store_precision(base.model())?;
+        model.hold_fixed_paths(base.model())?;
         let changes = ChangeSet::between(base.model(), &model);
         let paths = text::paths(&base, &model, edits);
         let content = if changes.is_empty() {

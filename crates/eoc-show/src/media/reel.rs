@@ -127,7 +127,7 @@ impl Reel {
         }
     }
 
-    fn count(&mut self, next: u64, turns: u64, crossings: &mut Vec<Crossing>) {
+    fn count(&mut self, next: u64, turns: u64, late_ms: u64, crossings: &mut Vec<Crossing>) {
         let start = self.media.trim_start_ms;
         for (bookmark, mark) in self.media.bookmarks.iter().enumerate() {
             let at = mark.position_ms;
@@ -142,11 +142,17 @@ impl Reel {
             };
             if count != 0 {
                 let first = self.passed.insert(bookmark);
+                let since = if at <= next {
+                    next - at
+                } else {
+                    self.end_ms - at + next - start
+                };
                 crossings.push(Crossing {
                     bookmark,
                     count,
                     first_cycle: self.cycle + u64::from(!ahead),
                     replayed: count - u64::from(first),
+                    ago_ms: since.saturating_add(late_ms),
                 });
             }
         }
@@ -176,7 +182,12 @@ impl Reel {
             self.position_ms + elapsed
         };
         let cycle = self.cycle.checked_add(turns).ok_or(Failure::InvalidTime)?;
-        self.count(next, turns, crossings);
+        let late = if turns == 0 {
+            elapsed.saturating_sub(past)
+        } else {
+            0
+        };
+        self.count(next, turns, late, crossings);
         self.cycle = cycle;
         self.position_ms = next;
         if turns > 0 {
@@ -270,7 +281,7 @@ impl Reel {
                     self.cycle = 0;
                     self.passed.clear();
                 }
-                self.count(self.position_ms, 0, &mut crossings);
+                self.count(self.position_ms, 0, 0, &mut crossings);
                 self.state = State::Playing;
                 self.renew();
             }
@@ -300,7 +311,7 @@ impl Reel {
                 self.position_ms = at;
                 self.pending_ms = at;
                 if self.state == State::Playing {
-                    self.count(at, 0, &mut crossings);
+                    self.count(at, 0, 0, &mut crossings);
                 } else {
                     self.state = State::Paused;
                 }

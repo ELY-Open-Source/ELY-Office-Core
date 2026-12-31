@@ -25,12 +25,10 @@ fn midpoint(a: Point, b: Point) -> Point {
     [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5]
 }
 
-fn point([x, y]: [i64; 2]) -> Point {
-    [x as f64, y as f64]
-}
-
 impl Motion {
-    pub(super) fn new(path: VectorPath) -> Result<Self> {
+    /// The offset turns path coordinates into displacements of the object.
+    pub(super) fn new(path: VectorPath, offset: Point) -> Result<Self> {
+        let point = |[x, y]: [i64; 2]| [x as f64 + offset[0], y as f64 + offset[1]];
         let mut motion = Self {
             edges: Vec::new(),
             last: [0., 0.],

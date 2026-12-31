@@ -10,6 +10,12 @@ pub(crate) fn equivalent(x: &EffectNode, y: &EffectNode) -> bool {
         }
         let mut value = x.clone();
         value.effect = y.effect.clone();
+        // Authoring hints have no ODF counterpart and do not affect playback.
+        value.motion = MotionGuide {
+            origin: x.motion.origin,
+            fixed: x.motion.fixed,
+            ..y.motion.clone()
+        };
         value == *y
     } else {
         x == y

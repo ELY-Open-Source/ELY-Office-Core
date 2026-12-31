@@ -9,6 +9,7 @@ use eoc_model::{
 
 mod countdown;
 mod cues;
+mod input;
 mod navigation;
 mod output;
 mod record;
@@ -18,6 +19,7 @@ mod state;
 use countdown::Clock;
 pub use countdown::{Bell, Timer};
 pub use cues::MediaCue;
+pub use input::{Click, Input, Key, Response};
 use navigation::{Caller, Left, Position, Route};
 pub use output::{Audience, AudiencePage, Overlay, Presenter, Review, Transition};
 pub use record::{Checkpoint, CheckpointError, Restored};
@@ -102,8 +104,12 @@ pub enum Command<'a> {
     Jump(SlideId),
     Action(&'a ShowAction),
     Return,
+    /// Like `Input::Activate`, which also names a media object that has to be toggled.
     Object(ObjectId),
-    Bookmark { media: ObjectId, name: &'a str },
+    Bookmark {
+        media: ObjectId,
+        name: &'a str,
+    },
     Black(bool),
     Pointer(Option<[f32; 2]>),
     ToggleTimer,
@@ -470,18 +476,7 @@ impl Playback {
                 self.next_page()?;
             }
             Command::Object(id) => {
-                self.check_target(id)?;
-                if self.trigger(Trigger::Object(id))? {
-                    return Ok(true);
-                }
-                if let Some(page) = self.model().slide_link(id)? {
-                    self.go_to(page)?;
-                    return Ok(true);
-                }
-                let Some(action) = self.model().show_action(id)?.cloned() else {
-                    return Ok(false);
-                };
-                return self.perform(&action);
+                return Ok(self.activate(id)? != Response::Ignored);
             }
             Command::Bookmark { media, name } => {
                 self.check_target(media)?;

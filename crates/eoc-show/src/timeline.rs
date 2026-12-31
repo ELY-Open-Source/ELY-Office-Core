@@ -7,12 +7,14 @@ use eoc_model::{
     Object, ObjectId, SlideAnimation, SlideId, SlideRect, SlideSize, Snapshot, VectorPath, Version,
 };
 
+mod activate;
 mod hit;
 mod mark;
 mod motion;
 mod sample;
 mod steps;
 
+pub use activate::Action;
 pub(crate) use mark::{Mark, Step};
 use motion::Motion;
 use sample::Mix;
@@ -172,7 +174,10 @@ impl Timeline {
                 }
             };
             let motion = match &item.effect {
-                AnimationEffect::Path(path) => Some(Motion::new(VectorPath::motion(path, size)?)?),
+                AnimationEffect::Path(path) => Some(Motion::new(
+                    VectorPath::motion(path, size)?,
+                    model.motion_offset(item.target, item.motion.origin)?,
+                )?),
                 _ => None,
             };
             cues.push(Cue {

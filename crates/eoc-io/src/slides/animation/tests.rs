@@ -409,3 +409,119 @@ fn native_nested_click_group_keeps_unknown_effects_and_their_source_positions() 
     }
     Ok(())
 }
+
+#[test]
+fn path_origin_edit_mode_and_powerpoint_hints_survive_an_edit() -> Result<()> {
+    for class in CLASSES {
+        let mut path = Effect::Path("M 0 0 L 0.25 0 E".into());
+        let mut parts = sample(FileFormat::Pptx(class), |target, _| {
+            vec![EffectNode::new(target, path.clone())]
+        })?;
+        let hints = r#"ptsTypes="AA" rAng="5400000"><p:cBhvr"#;
+        let source = parts.text(PATH)?;
+        let authored = source
+            .replacen(
+                r#"origin="layout" pathEditMode="relative"><p:cBhvr"#,
+                hints,
+                1,
+            )
+            .replacen(
+                "</p:animMotion>",
+                &format!(
+                    r#"<p:rCtr x="-{}" y="{}"/></p:animMotion>"#,
+                    measure(class, 1979),
+                    measure(class, 12500)
+                ),
+                1,
+            );
+        assert_ne!(authored, source);
+        parts.set(PATH, authored)?;
+        let (pkg, doc) = Package::open(&parts.encode()?)?;
+        let state = doc.snapshot()?;
+        let page = state.model().slides()[0];
+        let mut item = state.model().slide_animations(page)?[0].clone();
+        // An absent origin means the parent, an absent edit mode means relative.
+        assert_eq!(
+            item.motion,
+            MotionGuide {
+                origin: MotionOrigin::Parent,
+                fixed: false,
+                angle: 5_400_000,
+                center: Some([-1979, 12500]),
+                points: "AA".into(),
+            }
+        );
+        path = path.reversed_path().map_err(Error::from)?;
+        item.effect = path;
+        item.motion.fixed = true;
+        item.decelerate = 0.25;
+        let next = doc.edit(state.version(), |tx| {
+            tx.replace_animation(page, 0, item.clone())
+        })?;
+        let (_, saved) = Package::open(&pkg.encode(&next)?)?;
+        let saved = saved.snapshot()?;
+        let model = saved.model();
+        item.target = model.order()[0];
+        assert_eq!(model.slide_animations(model.slides()[0])?, [item.clone()]);
+        let mut target = sample(FileFormat::Odp(crate::OdfVersion::V1_4), |_, _| vec![])?;
+        let (_, blank) = Package::open(&target.encode()?)?;
+        let blank = blank.snapshot()?;
+        // ODF has no equivalent placement, so the page is refused instead of moved.
+        assert!(matches!(
+            crate::odf::slides::animation::write(&mut target, blank.model(), model),
+            Err(Error::Unrepresentable)
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_bounce_plays_as_a_plain_path_and_is_reported_as_not_reproduced() -> Result<()> {
+    for class in CLASSES {
+        let mut parts = sample(FileFormat::Pptx(class), |target, _| {
+            vec![EffectNode::new(
+                target,
+                Effect::Path("M 0 0 L 0.25 0 E".into()),
+            )]
+        })?;
+        let source = parts.text(PATH)?.to_owned();
+        let doc = parse(&source)?;
+        let p = class.presentation();
+        let node = timing(doc.root_element(), p)?.unwrap();
+        let plain = &source[node.range()];
+        let bounce = plain.replacen(
+            r#" presetClass="path""#,
+            &format!(r#" xmlns:p14="{P14}" p14:presetBounceEnd="40000" presetClass="path""#),
+            1,
+        );
+        assert_ne!(bounce, plain);
+        let wrapped = format!(
+            r#"<mc:AlternateContent xmlns:mc="{MC}" xmlns:p14="{P14}"><mc:Choice Requires="p14">{bounce}</mc:Choice><mc:Fallback>{plain}</mc:Fallback></mc:AlternateContent>"#
+        );
+        let original = source.replacen(plain, &wrapped, 1);
+        parts.set(PATH, original.clone())?;
+        let (pkg, doc) = Package::open(&parts.encode()?)?;
+        let state = doc.snapshot()?;
+        let model = state.model();
+        let page = model.slides()[0];
+        assert_eq!(model.slide_animations(page)?.len(), 1);
+        let issue = model
+            .diagnostics()
+            .find(|d| d.kind == eoc_model::DiagnosticKind::UnsupportedObject)
+            .unwrap();
+        assert_eq!(issue.source_slide, Some(page));
+        assert!(
+            matches!(&issue.location, eoc_model::Location::Source { part, bytes, .. }
+            if part.as_ref() == PATH && original[bytes.clone()].contains("presetBounceEnd"))
+        );
+        assert_eq!(Parts::read(&pkg.encode(&state)?)?.text(PATH)?, original);
+        // Rewriting the effect would drop the bounce.
+        let edited = doc.edit(state.version(), |tx| {
+            let mut item = tx.model().slide_animations(page)?[0].clone();
+            item.duration_ms = 900;
+            tx.replace_animation(page, 0, item)
+        })?;
+        assert!(matches!(pkg.encode(&edited), Err(Error::Unrepresentable)));
+    }
+    Ok(())
+}

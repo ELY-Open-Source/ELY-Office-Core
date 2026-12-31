@@ -54,11 +54,7 @@ fn preset(n: Node<'_, '_>, p: &str) -> Result<(Effect, Option<Direction>)> {
                 .descendants()
                 .filter(|n| n.has_tag_name((p, "animMotion")));
             let motion = motions.next().ok_or(Error::Unrepresentable)?;
-            check(
-                motions.next().is_none()
-                    && matches!(motion.attribute("origin"), None | Some("layout"))
-                    && matches!(motion.attribute("pathEditMode"), None | Some("relative")),
-            )?;
+            check(motions.next().is_none())?;
             Path(attr(motion, "path")?.to_owned())
         }
         _ => return Err(Error::Unrepresentable),
@@ -72,6 +68,34 @@ fn preset(n: Node<'_, '_>, p: &str) -> Result<(Effect, Option<Direction>)> {
         }
     }
     Ok((effect, direction))
+}
+
+fn signed(raw: &str) -> Result<i32> {
+    let raw = raw.trim();
+    let (sign, size) = raw.strip_prefix('-').map_or((1, raw), |rest| (-1, rest));
+    let size = i32::try_from(percentage(size)?).map_err(|_| Error::Unrepresentable)?;
+    Ok(sign * size)
+}
+
+// MS-OI29500 §19.5.4 supplies the defaults that ECMA-376 leaves open.
+fn guide(motion: Node<'_, '_>, p: &str) -> Result<MotionGuide> {
+    Ok(MotionGuide {
+        origin: match motion.attribute("origin") {
+            None | Some("parent") => MotionOrigin::Parent,
+            Some("layout") => MotionOrigin::Layout,
+            _ => return Err(Error::Unrepresentable),
+        },
+        fixed: match motion.attribute("pathEditMode") {
+            None | Some("relative") => false,
+            Some("fixed") => true,
+            _ => return Err(Error::Unrepresentable),
+        },
+        angle: number(motion.attribute("rAng").unwrap_or("0"))?,
+        center: child(motion, p, "rCtr")?
+            .map(|at| Ok::<_, Error>([signed(attr(at, "x")?)?, signed(attr(at, "y")?)?]))
+            .transpose()?,
+        points: motion.attribute("ptsTypes").unwrap_or_default().to_owned(),
+    })
 }
 
 fn build_target(target: Node<'_, '_>, class: Conformance) -> Result<Build> {
@@ -409,6 +433,9 @@ fn read(
     let mut event = EffectNode::new(id, effect);
     event.direction = direction;
     event.build = build;
+    if matches!(event.effect, Effect::Path(_)) {
+        event.motion = guide(required(body, p, "animMotion")?, p)?;
+    }
     event.duration_ms = match n.attribute("dur") {
         None | Some("indefinite") => duration,
         Some(v) => number(v)?,
@@ -498,7 +525,15 @@ pub(super) fn scan<'a, 'i>(
             Ok(value)
         });
         match result {
-            Ok(value) => effects.push((n, value)),
+            Ok(value) => {
+                // MS-PPTX bounce attributes are played without their bounce.
+                if n.descendants()
+                    .any(|item| item.attributes().any(|a| a.namespace() == Some(P14)))
+                {
+                    unsupported.push(n);
+                }
+                effects.push((n, value));
+            }
             Err(Error::Limit) => return Err(Error::Limit),
             Err(_) => {
                 schedule.fail(outward(n, p).0.last().map(|step| step.range().start));

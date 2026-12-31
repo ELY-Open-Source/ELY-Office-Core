@@ -86,6 +86,8 @@ fn effects(value: &EffectNode, target: &str) -> Result<String> {
             result.push_str(&format!(r#"<anim:animateTransform {common} svg:type="scale" smil:from="{from}" smil:to="{to}"/>"#));
         }
         Path(path) => {
+            // SMIL defines only the "default" origin, and ODF has no path edit mode.
+            check(value.motion.origin == MotionOrigin::Layout && !value.motion.fixed)?;
             let path = escape(super::path(path))?;
             result.push_str(&format!(
                 r#"<anim:animateMotion {common} svg:path="{path}"/>"#

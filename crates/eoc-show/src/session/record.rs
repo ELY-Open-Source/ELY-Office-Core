@@ -158,6 +158,7 @@ impl Digest {
             // ODF stores a path without the end mark of PresentationML.
             AnimationEffect::Path(path) => {
                 self.text(path.trim_end().trim_end_matches(['E', 'e']).trim_end());
+                self.number(item.motion.origin as u64);
             }
             effect => self.option(
                 (0..)

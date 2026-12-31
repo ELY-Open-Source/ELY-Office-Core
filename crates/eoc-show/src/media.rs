@@ -232,6 +232,8 @@ pub struct Crossing {
     pub first_cycle: u64,
     /// How many of these passes repeat a bookmark already passed since playback started.
     pub replayed: u64,
+    /// Time since the last of these passes.
+    pub ago_ms: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]

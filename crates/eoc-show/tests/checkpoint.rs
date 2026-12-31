@@ -536,6 +536,115 @@ fn follows(snapshot: &Snapshot, script: &[(u64, Command<'_>)]) -> Result<usize, 
     Ok(rang)
 }
 
+/// A bookmark reveals an object whose own trigger enlarges the movie.
+fn branches() -> Result<(Snapshot, Deck, ObjectId), Error> {
+    let mut deck = deck()?;
+    let last = deck.pages[2];
+    let shape = Drawing {
+        left_emu: 0,
+        top_emu: 720_000,
+        width_emu: 640_000,
+        height_emu: 360_000,
+        shape: Shape::Rectangle,
+    };
+    let note = deck.model.insert_on_slide(last, shape)?;
+    let item = |target, effect, start| SlideAnimation {
+        start,
+        duration_ms: 400,
+        ..SlideAnimation::new(target, effect)
+    };
+    let mark = AnimationStart::Bookmark {
+        media: deck.movie,
+        name: "M".into(),
+    };
+    deck.model.set_slide_animations(
+        last,
+        vec![
+            item(note, AnimationEffect::FadeIn, mark),
+            item(
+                deck.movie,
+                AnimationEffect::GrowShrink,
+                AnimationStart::Object(note),
+            ),
+            item(note, AnimationEffect::FadeOut, AnimationStart::Click),
+        ],
+    )?;
+    deck.model
+        .record_slide_transition(last, SlideTransition::default())?;
+    let snapshot = Document::new(std::mem::take(&mut deck.model))?.snapshot()?;
+    Ok((snapshot, deck, note))
+}
+
+#[test]
+fn started_triggers_and_bookmarks_are_restored_without_running_again() -> Result<(), Error> {
+    let (snapshot, deck, note) = branches()?;
+    let (last, movie) = (deck.pages[2], deck.movie);
+    let mark = Command::Bookmark {
+        media: movie,
+        name: "M",
+    };
+    let script = [
+        (10, Command::Jump(last)),
+        (100, mark),
+        (250, Command::Tick),
+        (300, Command::Object(note)),
+        (450, Command::Tick),
+        (700, Command::Advance),
+        (800, Command::PreviousStep),
+        (900, mark),
+        (1_000, Command::Object(note)),
+        (1_100, Command::Tick),
+    ];
+    follows(&snapshot, &script)?;
+
+    let mut show = begin(&snapshot)?;
+    let mut tracks = Tracks::new(&snapshot, 0);
+    show.command(Command::Jump(last), 0)?;
+    tracks.follow(&mut show, 0)?;
+    let open = || Player::open(&snapshot, last, movie, 2000, None).unwrap();
+    tracks.play(open(), 0).unwrap();
+    let reached = tracks.tick(400).unwrap();
+    assert!(show.pass_bookmarks(&reached, 400)?);
+    let players: Vec<_> = tracks.players().collect();
+    let Restored {
+        show: mut copy,
+        media,
+    } = reload(&snapshot, &show.checkpoint(&players)?, 9_000)?;
+    let mut again = Tracks::restore(&snapshot, &copy, 9_000)?;
+    again.recall(open(), &media[0].1, 9_000).unwrap();
+    copy.command(Command::Bind(SCREENS), 9_000)?;
+    copy.command(Command::Resume, 9_000)?;
+    assert_eq!(again.follow(&mut copy, 9_000)?, Turn::default());
+    same(&show, &copy)?;
+    for ms in [50, 200, 900] {
+        let old = tracks.tick(400 + ms).unwrap();
+        let new = again.tick(9_000 + ms).unwrap();
+        assert!(!show.pass_bookmarks(&old, 400 + ms)?);
+        assert!(!copy.pass_bookmarks(&new, 9_000 + ms)?);
+        same(&show, &copy)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn another_path_origin_refuses_an_older_record() -> Result<(), Error> {
+    let mut source = deck()?;
+    let page = source.pages[0];
+    let line = AnimationEffect::Path("M 0 0 L 0.1 0 E".into());
+    let mut item = SlideAnimation::new(source.first, line);
+    source
+        .model
+        .set_slide_animations(page, vec![item.clone()])?;
+    let doc = Document::new(source.model)?;
+    let base = doc.snapshot()?;
+    let record = begin(&base)?.checkpoint(&[])?;
+    item.motion.origin = MotionOrigin::Parent;
+    let edited = doc.edit(base.version(), |tx| tx.replace_animation(page, 0, item))?;
+    let restored = Show::restore(&edited, &record, 0);
+    assert_eq!(restored.err(), Some(Error::WrongCheckpoint));
+    Ok(())
+}
+
 #[test]
 fn the_refresh_rate_does_not_change_the_state_at_a_given_time() -> Result<(), Error> {
     let deck = deck()?;

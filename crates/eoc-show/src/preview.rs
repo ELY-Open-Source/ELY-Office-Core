@@ -8,6 +8,9 @@ use crate::media::video::VideoFrame;
 use crate::timeline::{Frame, Part, Pose};
 use crate::transition::over;
 
+mod job;
+pub use job::{Job, JobError, View};
+
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Clone, Debug)]

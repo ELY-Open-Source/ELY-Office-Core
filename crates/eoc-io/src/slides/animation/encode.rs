@@ -62,6 +62,34 @@ fn ratio(value: f64, scale: u32) -> Result<u32> {
     Ok(encoded as u32)
 }
 
+fn signed(class: Conformance, value: i32) -> String {
+    let sign = if value < 0 { "-" } else { "" };
+    format!("{sign}{}", measure(class, value.unsigned_abs()))
+}
+
+fn guide(class: Conformance, value: &MotionGuide) -> Result<(String, String)> {
+    let origin = match value.origin {
+        MotionOrigin::Layout => "layout",
+        MotionOrigin::Parent => "parent",
+    };
+    let mode = if value.fixed { "fixed" } else { "relative" };
+    let mut attrs = format!(r#"origin="{origin}" pathEditMode="{mode}""#);
+    if value.angle != 0 {
+        attrs.push_str(&format!(r#" rAng="{}""#, value.angle));
+    }
+    if !value.points.is_empty() {
+        attrs.push_str(&format!(r#" ptsTypes="{}""#, escape(&value.points)?));
+    }
+    let center = value.center.map_or_else(String::new, |[x, y]| {
+        format!(
+            r#"<p:rCtr x="{}" y="{}"/>"#,
+            signed(class, x),
+            signed(class, y)
+        )
+    });
+    Ok((attrs, center))
+}
+
 fn iterate(value: Build, ms: u32) -> String {
     let name = match value {
         Build::Paragraphs => "el",
@@ -228,7 +256,10 @@ impl Writer {
                     }
                 };
                 let b = self.behavior(target, duration, HOLD, "", 0)?;
-                actions.push_str(&format!(r#"<p:animMotion origin="layout" path="{path}" pathEditMode="relative">{b}</p:animMotion>"#));
+                let (attrs, center) = guide(self.class, &event.motion)?;
+                actions.push_str(&format!(
+                    r#"<p:animMotion path="{path}" {attrs}>{b}{center}</p:animMotion>"#
+                ));
             }
             ZoomIn | ZoomOut | GrowShrink => {
                 let b = self.behavior(target, duration, HOLD, "", 0)?;

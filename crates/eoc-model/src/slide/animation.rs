@@ -10,6 +10,7 @@ use crate::{
 mod path;
 mod schedule;
 
+pub use path::{MotionGuide, MotionOrigin};
 pub use schedule::{AnimationClock, AnimationCue};
 
 type Result<T> = std::result::Result<T, ModelError>;
@@ -152,6 +153,7 @@ pub struct SlideAnimation {
     pub interval_ms: u32,
     pub accelerate: f64,
     pub decelerate: f64,
+    pub motion: MotionGuide,
 }
 
 impl SlideAnimation {
@@ -172,6 +174,7 @@ impl SlideAnimation {
             interval_ms: 0,
             accelerate: 0.,
             decelerate: 0.,
+            motion: MotionGuide::default(),
         }
     }
 
@@ -247,6 +250,8 @@ impl SlideAnimation {
                     height_emu: 1,
                 }),
             )?;
+        } else if self.motion != MotionGuide::default() {
+            return Err(ModelError::InvalidAnimation);
         }
         use AnimationBuild::*;
         if self.interval_ms != 0 && !matches!(self.build, Paragraphs | Words | Characters) {
