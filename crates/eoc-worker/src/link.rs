@@ -42,6 +42,7 @@ impl Fault {
 }
 
 /// The bytes that go with a request, apart from its frames.
+#[derive(Clone)]
 pub(super) enum Bulk {
     None,
     Download,

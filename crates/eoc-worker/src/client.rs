@@ -389,6 +389,17 @@ impl Worker {
         })
     }
 
+    /// Sends a query, on a new link if the old one broke after the last check.
+    fn request(&mut self, frame: Frame, bulk: Bulk) -> Result<Lane, Error> {
+        match self.query(frame.clone(), bulk.clone()) {
+            Err(Error::Io(_)) => {
+                self.connected(frame.op)?;
+                self.query(frame, bulk)
+            }
+            result => result,
+        }
+    }
+
     fn query(&mut self, mut frame: Frame, bulk: Bulk) -> Result<Lane, Error> {
         self.check_alive()?;
         let number = self.last_query.checked_add(1).ok_or(Error::ResourceLimit)?;
@@ -399,7 +410,18 @@ impl Worker {
         Ok(lane)
     }
 
-    fn issue(&mut self, mut frame: Frame) -> Result<WriteTicket, Error> {
+    fn issue(&mut self, frame: Frame) -> Result<WriteTicket, Error> {
+        match self.enqueue(frame.clone()) {
+            // The link broke after the last check. Nothing was queued, so this is no second attempt.
+            Err(Error::Io(_)) => {
+                self.connected(frame.op)?;
+                self.enqueue(frame)
+            }
+            result => result,
+        }
+    }
+
+    fn enqueue(&mut self, mut frame: Frame) -> Result<WriteTicket, Error> {
         self.check_alive()?;
         let owner = frame.lane().session;
         let writes = self.writes.get_mut(&owner).ok_or(Error::InvalidHandle)?;
@@ -523,7 +545,7 @@ impl Worker {
     fn read(&mut self, frame: Frame, bulk: Bulk) -> Result<Frame, Refusal> {
         let op = frame.op;
         self.connected(op)?;
-        let lane = self.query(frame, bulk)?;
+        let lane = self.request(frame, bulk)?;
         match self.answer(op, lane) {
             Ok(reply) => refuse(self.check_reply(op, lane, reply)?),
             Err(error) => {
@@ -817,7 +839,7 @@ impl Worker {
         let payload = Body::default().u64(id).u64(generation).u64(size).finish();
         self.connected(Op::Share)?;
         let frame = self.frame(Op::Share, token, 0, payload);
-        let lane = self.query(frame, Bulk::Upload(Arc::clone(data)))?;
+        let lane = self.request(frame, Bulk::Upload(Arc::clone(data)))?;
         let reply = self.link.wait(lane);
         self.link.end_upload(lane)?;
         self.check_reply(Op::Share, lane, reply?)?.status.check()?;
