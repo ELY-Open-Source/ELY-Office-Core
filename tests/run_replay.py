@@ -24,14 +24,17 @@ def check_product(image):
         raise ValueError("empty_image")
     folded = image.lower()
     harmless = {found.start() + found[0].index(b"soffice") for found in HARMLESS.finditer(image)}
+    problems = set()
     for token in tokens:
         for encoding in ("ascii", "utf-16-le"):
             needle = token.lower().encode(encoding)
             offset = folded.find(needle)
             while offset >= 0:
                 if token != "soffice" or encoding != "ascii" or offset not in harmless:
-                    raise ValueError((token, encoding))
+                    problems.add((token, encoding, image[max(0, offset - 48):offset + len(needle) + 48]))
                 offset = folded.find(needle, offset + len(needle))
+    if problems:
+        raise ValueError((len(problems), sorted(problems)[:20]))
 
 
 def invoke(host, expected, *args):
