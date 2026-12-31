@@ -43,8 +43,9 @@ use parts::Parts;
 pub use probe::{Probe, probe, probe_file};
 pub use repair::{Repair, RepairedCopy, repair_copy};
 pub use stream::{StreamPeaks, StreamPhase, StreamProgress};
+pub use xml::MAX_DEPTH as MAX_XML_DEPTH;
 
-const MAX_EXPANDED_BYTES: usize = 256 * 1024 * 1024;
+pub const MAX_EXPANDED_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {

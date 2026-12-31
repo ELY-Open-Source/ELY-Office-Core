@@ -237,6 +237,18 @@ impl Timeline {
         self.slide
     }
 
+    /// Started and total click groups of the main sequence.
+    pub fn click_groups(&self) -> Result<(usize, usize)> {
+        let items = self.source.model().slide_animations(self.slide)?;
+        let clicks = self
+            .groups
+            .iter()
+            .filter(|group| items[group.first].start == AnimationStart::Click);
+        Ok(clicks.fold((0, 0), |(started, total), group| {
+            (started + usize::from(group.at_ms.is_some()), total + 1)
+        }))
+    }
+
     pub fn trigger(&mut self, event: Trigger<'_>, at_ms: u64) -> Result<bool> {
         if at_ms < self.time {
             return Err(Error::InvalidTime);

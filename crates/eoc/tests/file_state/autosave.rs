@@ -1,6 +1,6 @@
 use eoc::{
-    Autosave, AutosaveAction as Action, AutosaveError as Error, PauseReason, RecoveryOutcome,
-    Request, SaveId, Task, WriteProgress,
+    Autosave, AutosaveAction as Action, AutosaveError as Error, AutosaveTask, PauseReason,
+    RecoveryOutcome, Request, SaveId, WriteProgress,
 };
 
 use super::*;
@@ -40,7 +40,7 @@ fn recovery_requests_merge_and_keep_the_earliest_deadline() -> Result {
         assert_eq!(auto.next_due_ms(), Some(11_000));
         assert!(poll(&mut auto, &session, id, 10_999).is_empty());
         let first = started(&poll(&mut auto, &session, id, 11_000));
-        assert_eq!(first.task, Task::Recovery);
+        assert_eq!(first.task, AutosaveTask::Recovery);
         assert_eq!(first.version, latest.version());
         assert_eq!(first.content, latest.content_id());
         assert_eq!(first.deadline_ms, 11_000);
@@ -170,7 +170,7 @@ fn an_edit_during_an_autosave_is_timed_from_its_own_start() -> Result {
         poll(&mut auto, &session, id, 0);
         assert_eq!(auto.next_due_ms(), Some(5_000));
         let request = started(&poll(&mut auto, &session, id, 5_000));
-        assert_eq!(request.task, Task::Save);
+        assert_eq!(request.task, AutosaveTask::Save);
         assert_eq!(request.version, first.version());
         let save = session.begin_save(&first, SaveTarget::Original)?;
         let second = write(&session, id, "2")?;
@@ -220,7 +220,7 @@ fn risk_pauses_autosave_while_recovery_continues() -> Result {
         auto.finish_save(save.id, SaveOutcome::Cancelled, 3_100)
             .unwrap();
         let recovery = started(&poll(&mut auto, &session, id, 10_000));
-        assert_eq!(recovery.task, Task::Recovery);
+        assert_eq!(recovery.task, AutosaveTask::Recovery);
         auto.finish_recovery(recovery.id, RecoveryOutcome::Written, 10_100)
             .unwrap();
         assert_eq!(
@@ -232,7 +232,7 @@ fn risk_pauses_autosave_while_recovery_continues() -> Result {
         assert!(poll(&mut auto, &session, id, 20_000).is_empty());
         auto.resume(&session.file_state(id)?).unwrap();
         let save = started(&poll(&mut auto, &session, id, 20_000));
-        assert_eq!(save.task, Task::Save);
+        assert_eq!(save.task, AutosaveTask::Save);
 
         session.set_target_writable(id, false)?;
         assert_eq!(
@@ -287,7 +287,7 @@ fn a_save_result_decides_between_pausing_and_retrying() -> Result {
             if reason.is_some() {
                 assert!(next.is_empty());
             } else {
-                assert_eq!(started(&next).task, Task::Save);
+                assert_eq!(started(&next).task, AutosaveTask::Save);
             }
             Ok(())
         })?;

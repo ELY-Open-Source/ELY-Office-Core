@@ -117,6 +117,31 @@ impl Viewport {
         self.height
     }
 
+    pub fn zoom(self) -> f64 {
+        self.zoom
+    }
+    pub fn scroll(self) -> Point {
+        self.scroll
+    }
+    pub fn frozen(self) -> Point {
+        self.frozen
+    }
+    pub fn is_rotated(self) -> bool {
+        self.rotation != Rotation::new(0)
+    }
+
+    /// Change the zoom and keep the scroll, frozen panes, direction and rotation.
+    pub fn with_zoom(self, zoom: f64) -> Result<Self, RenderError> {
+        Self {
+            scroll: self.scroll,
+            frozen: self.frozen,
+            rtl: self.rtl,
+            rotation: self.rotation,
+            ..Self::new(self.width, self.height, zoom, self.system_scale)?
+        }
+        .checked()
+    }
+
     pub(crate) fn ratio(self) -> f64 {
         self.zoom * self.system_scale
     }

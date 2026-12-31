@@ -13,6 +13,7 @@ mod output;
 mod record;
 mod score;
 mod screen;
+mod state;
 use countdown::Clock;
 pub use countdown::{Bell, Timer};
 pub use cues::MediaCue;
@@ -24,6 +25,7 @@ pub use score::{
     ScoreState, Scores,
 };
 pub use screen::{Cover, Picture, PictureError, Role, Stale, Surface};
+pub use state::{ClickGroup, ShowId, ShowState, TimelineState};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
@@ -232,9 +234,11 @@ struct Playback {
     /// Older frames may show scores that are no longer allowed.
     withdrawn: u64,
     media: cues::Cues,
+    visit: u64,
 }
 
 pub struct Show {
+    id: ShowId,
     live: Option<Playback>,
 }
 
@@ -274,13 +278,17 @@ impl Show {
             generation: 0,
             withdrawn: 0,
             media: cues::Cues::new(snapshot.model(), page)?,
+            visit: 1,
         };
         state.schedule()?;
         eprintln!(
             "stage=show_start revision={} mode={mode:?} slide={page:?}",
             snapshot.version().revision
         );
-        Ok(Self { live: Some(state) })
+        Ok(Self {
+            id: ShowId::new()?,
+            live: Some(state),
+        })
     }
 
     fn state(&self) -> Result<&Playback> {
@@ -368,6 +376,7 @@ impl Playback {
         }
         self.previous = if back { None } else { self.page() };
         self.route.current = next;
+        self.visit = self.visit.checked_add(1).ok_or(Error::Limit)?;
         self.media.turn(self.page(), clicks, back);
         self.entered = at;
         self.auto_at = None;

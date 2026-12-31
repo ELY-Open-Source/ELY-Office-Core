@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
+use std::fs::File;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use eoc_io::{DocumentApp, FileFormat, Input, Package, Result, StreamProgress};
-use eoc_model::{CellAddress, CellKind, DocumentId, ModelError, Snapshot, Version};
+use eoc_model::{CellAddress, CellKind, Document, DocumentId, ModelError, Snapshot, Version};
 use eoc_table::calculation::{self, Calculator, Command, Failure, Mode, Report};
 use eoc_table::eval::Context;
 
@@ -180,7 +181,7 @@ impl<'a> Session<'a> {
         self.attach_source(source, opened)
     }
 
-    fn attach_source(
+    pub(crate) fn attach_source(
         &mut self,
         source: Source<'a>,
         (package, document): (Package, eoc_model::Document),
@@ -195,10 +196,10 @@ impl<'a> Session<'a> {
         Ok(self.attach(document, None, Some(package))?)
     }
 
-    fn package(&self, id: DocumentId) -> Result<&Package> {
+    pub(crate) fn package(&self, id: DocumentId) -> Result<&Package> {
         self.lookup(id)?
             .package
-            .as_ref()
+            .as_deref()
             .ok_or(FileError::Unsupported)
     }
 
@@ -270,10 +271,9 @@ impl<'a> Session<'a> {
             .documents
             .get_mut(&id)
             .ok_or(eoc_model::ModelError::WrongDocument)?;
-        let result = doc
-            .package
-            .as_mut()
-            .ok_or(FileError::Unsupported)?
+        // An output job shares only a fully loaded package, which has no batch left to publish.
+        let result = Arc::get_mut(doc.package.as_mut().ok_or(FileError::Unsupported)?)
+            .ok_or(FileError::StaleLoad)?
             .publish_load(&doc.document, batch);
         doc.file.record_load(result);
         result
@@ -447,26 +447,13 @@ impl<'a> Session<'a> {
         package: &Package,
         encode: impl FnOnce(&Package) -> Result<Vec<u8>>,
     ) -> Result<Vec<u8>> {
-        if target != SaveTarget::Original || package.input().app() != DocumentApp::Table {
-            return encode(package);
-        }
-        package.check_output(snapshot)?;
-        let model = snapshot.model();
-        for &table in model
-            .order()
-            .iter()
-            .filter(|&&id| model.sheet(id).is_some())
-        {
-            let sheet = eoc_table::workbook::table(model, table)?;
-            for (row, column) in sheet.indexed_cells(CellKind::Formula) {
-                let cell = CellAddress { table, row, column };
-                if snapshot.confirmed_result(cell).is_none() {
-                    return Err(ModelError::UnconfirmedCell(cell).into());
-                }
-            }
+        if target == SaveTarget::Original {
+            check_formulas(package, snapshot)?;
         }
         let bytes = encode(package)?;
-        self.save_source(snapshot, target)?;
+        if target == SaveTarget::Original && package.input().app() == DocumentApp::Table {
+            self.save_source(snapshot, target)?;
+        }
         Ok(bytes)
     }
 
@@ -476,17 +463,50 @@ impl<'a> Session<'a> {
         target: SaveTarget,
     ) -> Result<(&eoc_model::Document, &Package)> {
         let doc = self.lookup(snapshot.version().document)?;
-        let package = doc.package.as_ref().ok_or(FileError::Unsupported)?;
-        if doc.document.is_read_only() {
-            return Err(FileError::ReadOnly);
-        }
-        if target == SaveTarget::Original {
-            let source = doc.source.as_ref().ok_or(FileError::NeedsNewFile)?;
-            package.check_source(source.file)?;
-            if package.input().app() == DocumentApp::Table {
-                doc.document.checked_snapshot(snapshot.version())?;
-            }
-        }
+        let package = doc.package.as_deref().ok_or(FileError::Unsupported)?;
+        let file = doc.source.as_ref().map(|source| source.file);
+        check_target(&doc.document, package, file, snapshot, target)?;
         Ok((&doc.document, package))
     }
+}
+
+pub(crate) fn check_target(
+    document: &Document,
+    package: &Package,
+    source: Option<&File>,
+    snapshot: &Snapshot,
+    target: SaveTarget,
+) -> Result<()> {
+    if document.is_read_only() {
+        return Err(FileError::ReadOnly);
+    }
+    if target == SaveTarget::Original {
+        package.check_source(source.ok_or(FileError::NeedsNewFile)?)?;
+        if package.input().app() == DocumentApp::Table {
+            document.checked_snapshot(snapshot.version())?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn check_formulas(package: &Package, snapshot: &Snapshot) -> Result<()> {
+    if package.input().app() != DocumentApp::Table {
+        return Ok(());
+    }
+    package.check_output(snapshot)?;
+    let model = snapshot.model();
+    for &table in model
+        .order()
+        .iter()
+        .filter(|&&id| model.sheet(id).is_some())
+    {
+        let sheet = eoc_table::workbook::table(model, table)?;
+        for (row, column) in sheet.indexed_cells(CellKind::Formula) {
+            let cell = CellAddress { table, row, column };
+            if snapshot.confirmed_result(cell).is_none() {
+                return Err(ModelError::UnconfirmedCell(cell).into());
+            }
+        }
+    }
+    Ok(())
 }

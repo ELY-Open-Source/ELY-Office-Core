@@ -6,7 +6,7 @@ mod raster;
 pub(crate) mod svg;
 mod tiff;
 
-pub(crate) const MAX_PIXEL_BYTES: usize = 256 * 1024 * 1024;
+pub const MAX_PIXEL_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImageError {

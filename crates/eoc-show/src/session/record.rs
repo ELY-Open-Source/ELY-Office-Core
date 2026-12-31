@@ -513,6 +513,7 @@ impl Show {
             lost: None,
             generation: 0,
             withdrawn: 0,
+            visit: 1,
             media: cues::Cues::restore(
                 model,
                 current.map(|at| at.slide),
@@ -544,7 +545,10 @@ impl Show {
             state.page()
         );
         Ok(Restored {
-            show: Self { live: Some(state) },
+            show: Self {
+                id: ShowId::new()?,
+                live: Some(state),
+            },
             media,
         })
     }

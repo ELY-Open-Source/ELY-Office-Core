@@ -1,0 +1,161 @@
+use std::fs::File;
+use std::sync::Arc;
+
+use eoc_io::{Package, Result};
+use zeroize::Zeroizing;
+
+use crate::model::{Diagnostic, Document, DocumentId, Version};
+use crate::{
+    ActionState, DocumentApp, Encryption, Engine, EngineError, FileError, Input, LoadProgress,
+    Queue, Session, Source, Task, TaskContext, TaskError,
+};
+
+/// A credential for work that outlives the caller's buffer. It is cleared on drop.
+pub struct Credential(Zeroizing<Vec<u8>>);
+
+impl Credential {
+    pub fn new(bytes: Vec<u8>) -> Self {
+        Self(Zeroizing::new(bytes))
+    }
+}
+
+#[derive(Default)]
+pub struct OpenOptions {
+    pub credential: Option<Credential>,
+    /// Paragraphs, sheets or slides to read before returning. `None` reads the whole body.
+    pub first_units: Option<usize>,
+}
+
+impl OpenOptions {
+    fn credential(&self) -> Option<&[u8]> {
+        self.credential.as_ref().map(|c| c.0.as_slice())
+    }
+}
+
+/// A parsed document that no session owns yet.
+pub struct Opened {
+    package: Package,
+    document: Document,
+}
+
+impl Opened {
+    pub fn input(&self) -> Input {
+        self.package.input()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DocumentInfo {
+    pub version: Version,
+    /// `None` for a document built from a model instead of a file format.
+    pub input: Option<Input>,
+    pub saved_revision: u64,
+    pub modified: bool,
+    pub edit: ActionState,
+    /// An original file is bound and can be the save target.
+    pub has_source: bool,
+    pub encryption: Option<Encryption>,
+    pub loading: Option<LoadProgress>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl DocumentInfo {
+    pub fn app(&self) -> Option<DocumentApp> {
+        self.input.map(Input::app)
+    }
+}
+
+pub(crate) fn file_error(error: FileError) -> TaskError<FileError> {
+    match error {
+        FileError::Cancelled => TaskError::Cancelled,
+        error => TaskError::Failed(error),
+    }
+}
+
+fn opened(
+    context: &TaskContext,
+    bytes: u64,
+    read: impl FnOnce() -> Result<(Package, Document)>,
+) -> std::result::Result<Opened, TaskError<FileError>> {
+    context.check()?;
+    let _input = context.reserve(bytes)?;
+    let (package, document) = read().map_err(file_error)?;
+    context.check()?;
+    let body = package.load_progress().body;
+    context.progress(body.loaded as u64, Some(body.total as u64));
+    Ok(Opened { package, document })
+}
+
+impl Engine {
+    /// Parse without borrowing a session. Finish with `Session::attach_opened`.
+    pub fn open_bytes(
+        &self,
+        queue: Queue,
+        data: Arc<[u8]>,
+        options: OpenOptions,
+    ) -> std::result::Result<Task<Opened, FileError>, EngineError> {
+        self.submit(queue, move |context| {
+            opened(context, data.len() as u64, || {
+                Package::open_bytes(&data, options.credential(), options.first_units)
+            })
+        })
+    }
+
+    pub fn open_file(
+        &self,
+        queue: Queue,
+        file: File,
+        options: OpenOptions,
+    ) -> std::result::Result<Task<Opened, FileError>, EngineError> {
+        self.submit(queue, move |context| {
+            let size = file
+                .metadata()
+                .map_err(|error| TaskError::Failed(FileError::Io(error.kind())))?
+                .len();
+            opened(context, size, || {
+                Package::open_source(&file, options.credential(), options.first_units)
+            })
+        })
+    }
+}
+
+impl<'a> Session<'a> {
+    /// `source` binds the original file. A handle to other content is rejected when saving.
+    pub fn attach_opened(
+        &mut self,
+        opened: Opened,
+        source: Option<Source<'a>>,
+    ) -> Result<DocumentId> {
+        let Opened { package, document } = opened;
+        match source {
+            Some(source) => self.attach_source(source, (package, document)),
+            None => Ok(self.attach(document, None, Some(package))?),
+        }
+    }
+
+    pub fn document_ids(&self) -> impl ExactSizeIterator<Item = DocumentId> {
+        self.documents.keys().copied()
+    }
+
+    pub fn document_info(&self, id: DocumentId) -> Result<DocumentInfo> {
+        let opened = self.lookup(id)?;
+        let document = &opened.document;
+        let snapshot = document.snapshot()?;
+        let package = opened.package.as_deref();
+        Ok(DocumentInfo {
+            version: snapshot.version(),
+            input: package.map(Package::input),
+            saved_revision: document.saved_revision()?,
+            modified: document.is_modified()?,
+            edit: if document.is_read_only() {
+                ActionState::ReadOnly
+            } else {
+                ActionState::Available
+            },
+            has_source: opened.source.is_some(),
+            encryption: package.and_then(Package::encryption),
+            loading: package.map(Package::load_progress),
+            diagnostics: snapshot.model().diagnostics().cloned().collect(),
+        })
+    }
+}

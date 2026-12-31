@@ -353,6 +353,11 @@ impl Player {
         }
     }
 
+    /// False once a command, a loop or a failure has replaced this request.
+    pub fn accepts(&self, request: &Request) -> bool {
+        self.reel.current(request).is_ok()
+    }
+
     pub fn fail(&mut self, request: &Request, reason: Failure) -> Result<Error> {
         self.reel
             .fail(request, reason)

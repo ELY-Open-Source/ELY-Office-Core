@@ -11,7 +11,7 @@ use roxmltree::{Document, Node, ParsingOptions};
 
 use crate::{Error, MAX_EXPANDED_BYTES, Result, stream};
 
-const MAX_DEPTH: usize = 256;
+pub const MAX_DEPTH: usize = 256;
 
 pub(crate) fn unqualified<'a, 'i>(
     node: Node<'a, 'i>,

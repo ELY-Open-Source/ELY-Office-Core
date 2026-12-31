@@ -479,6 +479,8 @@ dependencies = [
  "msoffice-crypto",
  "odf-crypto",
  "roxmltree",
+ "sha2",
+ "zeroize",
  "zip",
 ]
 

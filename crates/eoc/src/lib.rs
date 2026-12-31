@@ -1,37 +1,75 @@
 #![forbid(unsafe_code)]
 
 mod accessibility;
+mod actions;
 mod autosave;
+mod documents;
 mod drag;
+mod engine;
+mod events;
 mod file_state;
 mod files;
 mod find;
 mod format;
+mod frame;
 mod handshake;
 mod ime;
 mod keys;
+mod media;
 mod merge;
 mod objects;
+mod output;
 mod pointer;
+mod query;
 mod selection;
+mod task;
+mod view;
 
 pub use accessibility::{CellValue, Role, SemanticAction, SemanticId, SemanticNode, Semantics};
+pub use actions::{Action, ActionState, DisabledReason, EditCommand, EditOutcome};
 pub use autosave::{
     Action as AutosaveAction, Autosave, Error as AutosaveError, PauseReason, RecoveryOutcome,
-    Request, RequestId, Running, Status as AutosaveStatus, Task, Waiting, WriteProgress, Written,
+    Request, RequestId, Running, Status as AutosaveStatus, Task as AutosaveTask, Waiting,
+    WriteProgress, Written,
 };
+pub use documents::{Credential, DocumentInfo, OpenOptions, Opened};
 pub use drag::DrawingDrag;
+pub use engine::{
+    Engine, EngineError, EngineInfo, EngineUsage, Feature, FontSource, FontSourceReport,
+    FormatSupport, InputLimits, InstructionSet, Instructions, Limits, RenderBackend, Support,
+    SupportReason,
+};
 pub use eoc_model::{Affinity, EditTarget, TextAnchor};
 pub use eoc_text as text;
+pub use events::{Event, EventFeed, EventKind};
 pub use file_state::{
     Access, FileIdentity, FilePhase, FileState, FileTarget, Fingerprint, InputBuffer, InputKind,
     PendingInput, SaveId, SaveOutcome, SaveReport, SaveStateError,
 };
 pub use find::{FindError, FindScope};
 pub use format::{Mixed, SelectionFormat};
+pub use frame::{
+    ColorSpace, Frame, Invalidation, PixelFormat, PixelInfo, ReleaseToken, RenderArea,
+    RenderRequest, Rendered, RepaintReason, Tile,
+};
 pub use ime::CompositionId;
 pub use keys::{DeleteDirection, TextActions};
+pub use media::{
+    CaptionTrack, DecoderOffer, DeviceState, MediaPlayback, MediaReport, MediaResource,
+    MediaSupport, MediaToken,
+};
 pub use merge::{MailMerge, MergeError, MergeFile, RecordSelection};
+pub use output::{
+    ContentFingerprint, EncodedOutput, ExportError, OutputJob, OutputPlan, OutputTarget, PdfOutput,
+};
+pub use query::{
+    Dependencies, LaidOut, PageBounds, PageContent, QueryError, Region, RegionCell, ReviewItem,
+    Versioned,
+};
+pub use task::{
+    Canceller, Queue, Reservation, Subscription, Task, TaskContext, TaskError, TaskId,
+    TaskProgress, TaskState, TaskStatus, TaskUsage,
+};
 mod typeset;
 pub use pointer::TextLine;
 use selection::Selection;
@@ -39,9 +77,11 @@ pub use selection::{DropAction, SelectMode, TextRange};
 pub use text::search::{Direction, Search, SearchError, SearchOptions};
 pub use text::{Boundary, Movement, Position};
 pub use typeset::{Typeset, TypesetError};
+pub use view::{CompositionState, SelectionGeometry, ViewState};
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
+use std::sync::Arc;
 
 pub use eoc_doc as doc;
 pub use eoc_export as export;
@@ -70,9 +110,9 @@ pub struct Source<'a> {
 }
 
 struct OpenDocument<'a> {
-    document: Document,
+    document: Arc<Document>,
     source: Option<Source<'a>>,
-    package: Option<eoc_io::Package>,
+    package: Option<Arc<eoc_io::Package>>,
     word_chart: Option<Box<eoc_io::chart::WordChart>>,
     file: file_state::FileRecord,
 }
@@ -88,6 +128,7 @@ pub struct Session<'a> {
 pub struct View {
     document: DocumentId,
     layout: Layout,
+    viewport: Option<Viewport>,
     selection: Selection,
     navigation: Vec<Selection>,
     typing: model::Typing,
@@ -175,9 +216,9 @@ impl<'a> Session<'a> {
         self.documents.insert(
             id,
             OpenDocument {
-                document,
+                document: Arc::new(document),
                 source,
-                package,
+                package: package.map(Arc::new),
                 word_chart: None,
                 file: file_state::FileRecord::default(),
             },
@@ -191,6 +232,11 @@ impl<'a> Session<'a> {
 
     pub fn document(&self, id: DocumentId) -> Result<&Document, ModelError> {
         Ok(&self.lookup(id)?.document)
+    }
+
+    /// A handle for work that outlives this borrow. Closing the document does not revoke it.
+    pub fn shared_document(&self, id: DocumentId) -> Result<Arc<Document>, ModelError> {
+        Ok(Arc::clone(&self.lookup(id)?.document))
     }
 
     pub fn insert_comment(
@@ -258,6 +304,7 @@ impl<'a> Session<'a> {
         Ok(View {
             document: id,
             layout,
+            viewport: None,
             navigation: Vec::new(),
             selection: Selection::Targets {
                 fixed: Vec::new(),

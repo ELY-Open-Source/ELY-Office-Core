@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use crate::model::ModelError;
 use crate::render::{
     CaretLine, DevicePoint, DisplayList, EMU_PER_LOGICAL_PX, Flow, FrameKey, Point, Rect,
@@ -50,12 +52,21 @@ pub struct Typeset {
 impl Session<'_> {
     pub fn document_fonts(&self, id: crate::model::DocumentId) -> Result<Fonts, TypesetError> {
         let mut fonts = Fonts::default();
+        self.add_embedded_fonts(id, &mut fonts)?;
+        Ok(fonts)
+    }
+
+    pub(crate) fn add_embedded_fonts(
+        &self,
+        id: crate::model::DocumentId,
+        fonts: &mut Fonts,
+    ) -> Result<(), TypesetError> {
         if let Some(package) = &self.lookup(id)?.package {
             for (family, data) in package.embedded_fonts().map_err(TypesetError::File)? {
                 fonts.add_embedded_as(&family, data.into())?;
             }
         }
-        Ok(fonts)
+        Ok(())
     }
 
     /// Origin is the top left for rows or the top right for vertical columns, in document EMUs.
@@ -325,6 +336,61 @@ impl Typeset {
         fragment
             .line
             .caret(grapheme - fragment.first, EMU_PER_LOGICAL_PX as f64)
+    }
+
+    /// Document rectangles covering a grapheme range, merged along each line.
+    pub fn selection_rects(
+        &self,
+        session: &Session<'_>,
+        view: &View,
+        frame: &DisplayList,
+        graphemes: Range<usize>,
+    ) -> Result<Vec<Rect>, RenderError> {
+        self.check(session, view, frame)?;
+        let mut rects = Vec::new();
+        for (index, line) in self.layout.lines.iter().enumerate() {
+            let mut spans = Vec::new();
+            for cluster in line.clusters.iter().filter(|c| c.advance > 0) {
+                let start = cluster.graphemes.start.max(graphemes.start);
+                let end = cluster.graphemes.end.min(graphemes.end);
+                if start >= end {
+                    continue;
+                }
+                let count = cluster.graphemes.len() as f64;
+                let part = |at: usize| {
+                    let share = (at - cluster.graphemes.start) as f64 / count;
+                    let share = if cluster.rtl { 1. - share } else { share };
+                    cluster.start as f64 + cluster.advance as f64 * share
+                };
+                let (a, b) = (part(start), part(end));
+                spans.push((a.min(b), a.max(b)));
+            }
+            spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+            spans.dedup_by(|next, last| {
+                let joined = next.0 <= last.1;
+                if joined {
+                    last.1 = last.1.max(next.1);
+                }
+                joined
+            });
+            for (start, end) in spans {
+                let bounds = self.bounds[index].1;
+                rects.push(if self.layout.vertical {
+                    Rect {
+                        top: self.origin.y + start,
+                        bottom: self.origin.y + end,
+                        ..bounds
+                    }
+                } else {
+                    Rect {
+                        left: self.origin.x + start,
+                        right: self.origin.x + end,
+                        ..bounds
+                    }
+                });
+            }
+        }
+        Ok(rects)
     }
 
     pub fn candidate_rect(

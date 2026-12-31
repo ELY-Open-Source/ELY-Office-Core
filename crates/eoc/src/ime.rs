@@ -19,6 +19,14 @@ impl View {
         self.composition.as_ref().map(|c| c.buffer.text())
     }
 
+    pub(super) fn composition_state(&self) -> Option<crate::CompositionState> {
+        self.composition.as_ref().map(|c| crate::CompositionState {
+            id: c.id,
+            version: c.buffer.version(),
+            preedit: c.buffer.text().to_owned(),
+        })
+    }
+
     fn composition(&self, id: CompositionId) -> Result<&Composition, ModelError> {
         self.composition
             .as_ref()

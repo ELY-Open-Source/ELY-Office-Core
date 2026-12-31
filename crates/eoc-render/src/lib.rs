@@ -17,7 +17,7 @@ use eoc_model::{ModelError, ObjectId};
 use std::num::NonZeroU64;
 
 pub use caret::{CaretLine, Flow};
-pub use cpu::CpuTile;
+pub use cpu::{CpuTile, Layer};
 pub use display::{Command, DisplayList, Draw, FrameKey, Overlay, Target};
 pub use geometry::{
     DEFAULT_TILE_TWIPS, DevicePoint, DeviceRect, EMU_PER_LOGICAL_PX, EMU_PER_PT, EMU_PER_TWIP,
@@ -29,8 +29,8 @@ pub use graphic::{
 };
 pub use grid::{Grid, MergeIndex};
 pub use image::{
-    DecodedImage, ImageError, ImageFormat, ImageNotice, ImagePage, check_picture, decode_image,
-    decode_image_with_fonts, decode_picture, picture_data,
+    DecodedImage, ImageError, ImageFormat, ImageNotice, ImagePage, MAX_PIXEL_BYTES, check_picture,
+    decode_image, decode_image_with_fonts, decode_picture, picture_data,
 };
 pub use viewport::Viewport;
 

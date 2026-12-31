@@ -252,6 +252,11 @@ impl Calculator {
         Ok(())
     }
 
+    /// The document version described by the current dependency index.
+    pub fn version(&self) -> Option<Version> {
+        self.previous.as_ref().map(Snapshot::version)
+    }
+
     pub fn dependencies(&self, cell: Address) -> &[CellRange] {
         self.index.inputs(cell)
     }

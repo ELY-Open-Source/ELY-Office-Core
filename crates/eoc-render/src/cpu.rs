@@ -2,6 +2,24 @@ use std::ops::Range;
 
 use crate::{DeviceRect, DisplayList, FrameKey, RenderError, Target};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Layer {
+    #[default]
+    All,
+    Content,
+    Overlay,
+}
+
+impl Layer {
+    fn includes(self, target: Target) -> bool {
+        match self {
+            Self::All => true,
+            Self::Content => matches!(target, Target::Drawing(_)),
+            Self::Overlay => matches!(target, Target::Overlay(..)),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct CpuTile {
     key: FrameKey,
@@ -85,9 +103,21 @@ pub(crate) fn source_over(dst: &mut [u8; 4], [r, g, b, a]: [u8; 4]) {
 
 impl DisplayList {
     pub fn paint(&self, area: DeviceRect, byte_limit: usize) -> Result<CpuTile, RenderError> {
+        self.paint_layer(area, byte_limit, Layer::All)
+    }
+
+    pub fn paint_layer(
+        &self,
+        area: DeviceRect,
+        byte_limit: usize,
+        layer: Layer,
+    ) -> Result<CpuTile, RenderError> {
         let viewport = self.key.viewport;
         let mut pixels = allocate(area, viewport.width(), viewport.height(), byte_limit)?;
         for (command, ink) in self.commands.iter().zip(&self.inks) {
+            if !layer.includes(command.target) {
+                continue;
+            }
             let Some(bounds) = command.device_bounds(viewport) else {
                 continue;
             };

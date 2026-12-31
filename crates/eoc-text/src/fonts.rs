@@ -46,10 +46,11 @@ struct Source {
     data: OnceLock<Arc<[u8]>>,
 }
 
+#[derive(Clone)]
 struct Record {
     info: FaceInfo,
     source: Arc<Source>,
-    cmap: Box<[u8]>,
+    cmap: Arc<[u8]>,
     subtable: u16,
     symbol: bool,
     names: FamilyNames,
@@ -118,6 +119,16 @@ impl From<std::io::Error> for LayoutError {
 }
 
 impl Fonts {
+    /// Copy the registered faces and aliases with an empty shaping cache.
+    pub fn fork(&self) -> Self {
+        Self {
+            records: self.records.clone(),
+            registered: self.registered.clone(),
+            aliases: self.aliases.clone(),
+            cache: Cache::default(),
+        }
+    }
+
     /// Capture all registered faces and aliases, including unnamed fallback candidates.
     pub fn environment(&self) -> FontEnvironment {
         let faces = self.registered.get_or_init(|| {
