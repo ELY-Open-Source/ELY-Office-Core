@@ -40,6 +40,7 @@
 - `Calculator.parallelism` 缺省取可用并行度，按独立块限制线程，设为 1 可比对单线程。`Report.blocks` 记录本轮分块与读取。`calculate_until` 的取消标志贯穿求值和发布。固定 `Context` 与地区、迭代选项可复现同一工作簿的计算。
 - 工作簿保存用 `Session::prepare_workbook_save` 显式传版本、目标、计算器、上下文和取消标志。检查 `WorkbookSaveError` 的失败位置。用 `Document::calculation_state` 查询计算中状态，按快照用 `checked_result` 读取确认结果。保存计划需完成写入后才确认保存点。
 - 保存用 `Session::begin_save` 与 `finish_save` 记录实际结果，状态读 `Session::file_state`。自动保存与恢复请求由 `Autosave::poll` 按宿主传入的单调时钟给出，在编辑、保存开始、任务结果和 `next_due_ms` 到时各调用一次。
+- 后台操作用 `Engine` 提交，返回 `Task`。结果按版本核对后再发布。释放 `Tile` 和 `EncodedOutput` 后才归还内存额度。事件用 `EventFeed::poll` 读取，收到 `Resynchronize` 时用快照整体替换。自动保存的任务类型导出为 `AutosaveTask`。
 - 演示页按 `SlideId` 维护页序、分节、自定义放映和动作。`slide_layers_by_page` 一次取得全稿组层级。用 `effective_box` 与 `layout_slide_text` 处理文字覆盖和版式。嵌入图表底表与可见表格按 `slide_frame` 区分。PPSX 用 `Session::edit_slideshow` 转入新文档。二进制 PPT 导入用 `cfb` 和 `flate2` 1.2.0，压缩后端沿用 `zlib-rs`。
 - 放映使用 `eoc-show`，SDK 经 `eoc::show` 导出。`Timeline` 从只读快照按页取样，`preview::compose` 按输入顺序合成图块。`media::Player` 不打开路径或网络。宿主按版本和对象授权本地字节，回送呈现时间戳与原始请求。
 - 演示稿用 `SlideSetup` 管理起始页码与备注纸张。用 `Snapshot::preview_slide_resize` 比较原有和新增越界，按页和 `SlideOverflowTarget` 定位对象或继承字段。事务用 `resize_slides` 改稿。放映用 `SlideSize::fit_screen` 投影到屏幕。
