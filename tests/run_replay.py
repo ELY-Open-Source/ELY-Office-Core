@@ -11,8 +11,8 @@ from replay import FIELDS, ROOT, TABLES, baseline
 HEADER = "\t".join([*FIELDS, "status", "stage", "code"])
 
 
-# The compiler packs literals together, so one ending in "s" can precede an OOXML or ODF name.
-HARMLESS = re.compile(rb"\x00msoffice_crypto\.[0-9a-f]{16}-cgu\.[0-9]{1,3}(?=\x00)|Cs[0-9A-Za-z]{1,13}_15msoffice_crypto"
+# Literals are packed together, so one ending in "s" can precede an OOXML or ODF name. Mach-O cuts shared symbol prefixes.
+HARMLESS = re.compile(rb"\x00msoffice_crypto\.[0-9a-f]{16}-cgu\.[0-9]{1,3}(?=\x00)|[0-9A-Za-z]{4,16}_15msoffice_crypto"
                          rb"|[/\\]msoffice-crypto-[0-9]+\.[0-9]+\.[0-9]+[/\\]src[/\\]|soffice(?:Document|:[a-z])")
 
 
