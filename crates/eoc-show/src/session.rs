@@ -275,6 +275,10 @@ impl Show {
     pub fn take_media_cues(&mut self) -> Result<Vec<MediaCue>> {
         Ok(self.live.as_mut().ok_or(Error::Exited)?.media.take())
     }
+    /// Counts page entries, so entering the same page again is told apart from staying on it.
+    pub fn visit(&self) -> Result<u64> {
+        Ok(self.state()?.visit)
+    }
     pub fn elapsed_ms(&self) -> Result<u64> {
         Ok(self.state()?.elapsed)
     }

@@ -1,10 +1,12 @@
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::Path;
 use std::process::{self, Child, Command, Stdio};
 
 use crate::Error;
+#[cfg(unix)]
+use crate::unix::Channel;
 #[cfg(windows)]
-use crate::windows::pair;
+use crate::windows::{Channel, pair};
 
 pub(super) fn random_id() -> Result<u128, Error> {
     let mut bytes = [0; 16];
@@ -16,34 +18,91 @@ pub(super) fn random_id() -> Result<u128, Error> {
 }
 
 #[cfg(unix)]
-fn pair(_: [u8; 16]) -> std::io::Result<(std::os::unix::net::UnixStream, Stdio)> {
-    use std::os::fd::OwnedFd;
-    use std::os::unix::net::UnixStream;
+use std::os::{fd::OwnedFd, unix::net::UnixStream};
 
+#[cfg(unix)]
+fn pair(_: [u8; 16]) -> std::io::Result<(Channel, Stdio)> {
     let (host, worker) = UnixStream::pair()?;
-    Ok((host, Stdio::from(OwnedFd::from(worker))))
+    Ok((Channel::new(host)?, Stdio::from(OwnedFd::from(worker))))
 }
 
-pub(super) fn prepare(
-    program: &Path,
-) -> Result<(Command, impl Read + Write + Send + 'static, u128), Error> {
+/// The key of the first link and, on Unix, the host's end of the private bootstrap stream.
+pub(super) struct Key {
+    pub value: u128,
+    #[cfg(unix)]
+    socket: UnixStream,
+}
+
+/// The private stream to the child that stays open to replace a lost link.
+pub(super) struct Lifeline {
+    #[cfg(windows)]
+    input: process::ChildStdin,
+    #[cfg(unix)]
+    input: UnixStream,
+}
+
+pub(super) fn prepare(program: &Path) -> Result<(Command, Channel, Key), Error> {
     let program = program.canonicalize()?;
-    let key = random_id()?;
+    let value = random_id()?;
     let (channel, stdout) = pair(random_id()?.to_le_bytes())?;
     let mut command = Command::new(program);
     command.env_clear().stdin(Stdio::piped()).stdout(stdout);
+    #[cfg(unix)]
+    let socket = {
+        let (socket, stdin) = UnixStream::pair()?;
+        command.stdin(OwnedFd::from(stdin));
+        socket
+    };
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         use windows_sys::Win32::System::Threading::DETACHED_PROCESS;
         command.creation_flags(DETACHED_PROCESS);
     }
-    Ok((command, channel, key))
+    Ok((
+        command,
+        channel,
+        Key {
+            value,
+            #[cfg(unix)]
+            socket,
+        },
+    ))
 }
 
-pub(super) fn identify(child: &mut Child, key: u128) -> Result<(), Error> {
+pub(super) fn identify(child: &mut Child, key: Key) -> Result<Lifeline, Error> {
+    #[cfg(windows)]
     let mut input = child.stdin.take().ok_or(Error::InternalError)?;
+    #[cfg(unix)]
+    let mut input = {
+        let _ = child;
+        key.socket
+    };
     input.write_all(&process::id().to_le_bytes())?;
-    input.write_all(&key.to_le_bytes())?;
-    Ok(())
+    input.write_all(&key.value.to_le_bytes())?;
+    Ok(Lifeline { input })
+}
+
+impl Lifeline {
+    /// Hands the running child one end of a new link and returns the other end with its key.
+    pub(super) fn reopen(&mut self, child: &Child) -> Result<(Channel, u128), Error> {
+        let key = random_id()?;
+        #[cfg(windows)]
+        {
+            let (server, client) = crate::windows::endpoints(random_id()?.to_le_bytes())?;
+            let handle = crate::windows::grant(child, &client)?;
+            let mut message = [0; 24];
+            message[..16].copy_from_slice(&key.to_le_bytes());
+            message[16..].copy_from_slice(&handle.to_le_bytes());
+            self.input.write_all(&message)?;
+            Ok((Channel::new(server)?, key))
+        }
+        #[cfg(unix)]
+        {
+            let _ = child;
+            let (host, worker) = UnixStream::pair()?;
+            crate::unix::grant(&self.input, key.to_le_bytes(), &worker)?;
+            Ok((Channel::new(host)?, key))
+        }
+    }
 }

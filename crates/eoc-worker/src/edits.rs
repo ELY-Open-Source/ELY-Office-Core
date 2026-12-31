@@ -1,13 +1,23 @@
 use eoc::model::{Document, Equation, ModelError, Object, Snapshot};
 
 use crate::{
-    BATCH_ATOMS, BATCH_REVISIONS, Checkpoint, Command, DocumentState, Error, MAX_ATOM_BYTES,
-    MAX_ATOMS,
+    BATCH_ATOMS, BATCH_REVISIONS, Checkpoint, Command, DocumentState, Error, Inputs,
+    MAX_ATOM_BYTES, MAX_ATOMS,
 };
 
-fn model_error(error: ModelError) -> Error {
+pub(super) fn model_error(error: ModelError) -> Error {
     match error {
-        ModelError::StaleRevision { .. } => Error::StaleRevision,
+        ModelError::StaleRevision { .. }
+        | ModelError::StaleCalculation { .. }
+        | ModelError::StaleExternal { .. } => Error::StaleRevision,
+        ModelError::Cancelled => Error::Cancelled,
+        ModelError::ReadOnly | ModelError::Restricted { .. } => Error::ReadOnly,
+        ModelError::UnconfirmedCell(_) => Error::CalculationFailed,
+        ModelError::WrongDocument
+        | ModelError::MissingObject(_)
+        | ModelError::MissingSlide(_)
+        | ModelError::MissingComment(_)
+        | ModelError::MissingStyle(_) => Error::InvalidHandle,
         ModelError::NothingToUndo | ModelError::NothingToRedo => Error::Conflict,
         ModelError::IdExhausted | ModelError::VersionExhausted | ModelError::ResourceLimit => {
             Error::ResourceLimit
@@ -27,7 +37,7 @@ fn state(snapshot: &Snapshot) -> Result<DocumentState, Error> {
         Some(&id) => {
             let Object::Equation(Equation::Atom(value)) = model.object(id).map_err(model_error)?
             else {
-                return Err(Error::InternalError);
+                return Err(Error::Unsupported);
             };
             Some(value.clone())
         }
@@ -49,6 +59,17 @@ pub(super) fn check_insert(value: &str, count: usize, limit: usize) -> Result<()
     Ok(())
 }
 
+/// Refuses a write whose values were read from another calculation or other linked books.
+pub(super) fn check_inputs(document: &Document, inputs: Option<Inputs>) -> Result<(), Error> {
+    let version = document.snapshot().map_err(model_error)?.version();
+    if inputs.is_some_and(|read| {
+        read.calculation != version.calculation || read.external != version.external
+    }) {
+        return Err(Error::StaleRevision);
+    }
+    Ok(())
+}
+
 pub(super) fn execute(
     document: &Document,
     expected: u64,
@@ -60,11 +81,13 @@ pub(super) fn execute(
     if expected != version.revision {
         return Err(Error::StaleRevision);
     }
+    // Content this protocol cannot describe is refused before anything changes.
+    let current = state(&base)?;
     if batch && expected >= BATCH_REVISIONS && !matches!(command, Command::Inspect) {
         return Err(Error::ResourceLimit);
     }
     let next = match command {
-        Command::Inspect => return state(&base),
+        Command::Inspect => return Ok(current),
         Command::InsertAtom(value) => {
             let limit = if batch { BATCH_ATOMS } else { MAX_ATOMS };
             check_insert(value, base.model().order().len(), limit)?;
@@ -153,6 +176,34 @@ mod tests {
                 ..inserted
             }
         );
+    }
+
+    #[test]
+    fn a_write_names_the_calculation_and_the_linked_book_it_read() {
+        let mut model = Model::default();
+        let key = model.record_external(None).unwrap();
+        let doc = Document::new(model).unwrap();
+        let read = |snapshot: &Snapshot| Inputs {
+            calculation: snapshot.version().calculation,
+            external: snapshot.version().external,
+        };
+        let first = doc.snapshot().unwrap();
+        check_inputs(&doc, Some(read(&first))).unwrap();
+        let linked = doc
+            .update_external(first.version(), &key, vec![1].into())
+            .unwrap();
+        assert_ne!(read(&linked).external, read(&first).external);
+        let round = doc.begin_calculation(linked.version()).unwrap();
+        let computed = doc.publish_calculation(round, []).unwrap();
+        assert_ne!(read(&computed).calculation, read(&linked).calculation);
+        for old in [&first, &linked] {
+            assert!(matches!(
+                check_inputs(&doc, Some(read(old))),
+                Err(Error::StaleRevision)
+            ));
+        }
+        check_inputs(&doc, Some(read(&computed))).unwrap();
+        check_inputs(&doc, None).unwrap();
     }
 
     #[test]

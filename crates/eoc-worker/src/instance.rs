@@ -21,6 +21,12 @@ pub struct Ticket {
     sequence: u64,
 }
 
+impl SessionKey {
+    pub fn number(self) -> u64 {
+        self.number
+    }
+}
+
 impl Ticket {
     pub fn session(self) -> SessionKey {
         self.session
@@ -30,6 +36,8 @@ impl Ticket {
 #[derive(Debug)]
 pub struct Completion {
     pub ticket: Ticket,
+    /// The revision the request named.
+    pub expected: u64,
     pub result: Result<DocumentState, Error>,
 }
 
@@ -295,9 +303,13 @@ impl<'a> Instance<'a> {
         if !record.queue.is_empty() {
             self.ready.push_back(key);
         }
-        let ticket = request.ticket;
+        let (ticket, expected) = (request.ticket, request.expected);
         let result = self.dispatch(request);
-        Ok(Some(Completion { ticket, result }))
+        Ok(Some(Completion {
+            ticket,
+            expected,
+            result,
+        }))
     }
 
     fn dispatch(&mut self, request: Request) -> Result<DocumentState, Error> {

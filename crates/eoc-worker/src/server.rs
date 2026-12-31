@@ -1,141 +1,22 @@
-use std::collections::HashMap;
-use std::io::{self, IsTerminal, Read, Write};
+use std::io::{self, IsTerminal, Read};
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::thread;
 use std::time::Instant;
 
-use eoc::model::{Document, DocumentId, Equation, Model, ModelError, Object};
+use eoc::model::{Equation, Model, ModelError, Object};
 use eoc::{NegotiationError, Session};
 
+use crate::hub::{End, Hub, Job};
 use crate::launch::random_id;
 use crate::priority::Background;
+use crate::process::{Output, Process};
 #[cfg(unix)]
-use crate::unix::inherited;
-use crate::wire::{Frame, MAX_FRAME_BYTES, Op, Status, take};
-use crate::{
-    Checkpoint, Command, Error, Handshake, MAX_ATOM_BYTES, MAX_ATOMS, edits, local_handshake,
-};
-
-#[derive(Default)]
-struct Access {
-    session: Session<'static>,
-    documents: HashMap<u64, DocumentId>,
-}
-
-struct Process {
-    generation: u128,
-    background: Option<Background>,
-    batch: bool,
-    opened_session: bool,
-    created_document: bool,
-    features: u64,
-    last_request: u64,
-    sessions: HashMap<u128, Access>,
-}
-
-fn edit_status(error: Error) -> Status {
-    match error {
-        Error::StaleRevision => Status::StaleRevision,
-        Error::Conflict => Status::Conflict,
-        Error::ResourceLimit => Status::ResourceLimit,
-        Error::InvalidHandle => Status::InvalidHandle,
-        Error::Corrupt => Status::Corrupt,
-        Error::Unsupported => Status::Unsupported,
-        Error::Unauthorized => Status::Unauthorized,
-        _ => Status::InternalError,
-    }
-}
-
-fn atom(bytes: &[u8]) -> Result<String, Status> {
-    if bytes.len() > MAX_ATOM_BYTES {
-        return Err(Status::ResourceLimit);
-    }
-    let text = std::str::from_utf8(bytes).map_err(|_| Status::Corrupt)?;
-    let mut value = String::new();
-    value
-        .try_reserve_exact(text.len())
-        .map_err(|_| Status::ResourceLimit)?;
-    value.push_str(text);
-    Ok(value)
-}
-
-fn read_size(bytes: &mut &[u8]) -> Result<usize, Status> {
-    Ok(usize::from(u16::from_le_bytes(
-        take(bytes).map_err(|_| Status::Corrupt)?,
-    )))
-}
-
-fn decode_checkpoint(revision: u64, mut bytes: &[u8]) -> Result<Checkpoint, Status> {
-    let cursor = read_size(&mut bytes)?;
-    let count = read_size(&mut bytes)?;
-    if count > MAX_ATOMS {
-        return Err(Status::ResourceLimit);
-    }
-    if cursor > count {
-        return Err(Status::Corrupt);
-    }
-    let mut atoms = Vec::new();
-    atoms
-        .try_reserve_exact(count)
-        .map_err(|_| Status::ResourceLimit)?;
-    for _ in 0..count {
-        let size = read_size(&mut bytes)?;
-        if size == 0 {
-            return Err(Status::Corrupt);
-        }
-        let (value, rest) = bytes.split_at_checked(size).ok_or(Status::Corrupt)?;
-        atoms.push(atom(value)?);
-        bytes = rest;
-    }
-    if !bytes.is_empty() {
-        return Err(Status::Corrupt);
-    }
-    Ok(Checkpoint {
-        revision,
-        cursor,
-        atoms,
-    })
-}
-
-fn edit(document: &Document, frame: &Frame, batch: bool) -> Result<Vec<u8>, Status> {
-    let mut input = frame.payload.as_slice();
-    let revision = u64::from_le_bytes(take(&mut input).map_err(|_| Status::Corrupt)?);
-    let mut output = Vec::new();
-    output
-        .try_reserve_exact(10 + MAX_ATOM_BYTES)
-        .map_err(|_| Status::ResourceLimit)?;
-    let state = if frame.op == Op::Restore {
-        if batch {
-            return Err(Status::Unsupported);
-        }
-        let checkpoint = decode_checkpoint(revision, input)?;
-        edits::restore(document, &checkpoint)
-    } else {
-        let command = match frame.op {
-            Op::InsertAtom => Command::InsertAtom(atom(input)?),
-            Op::Undo if input.is_empty() => Command::Undo,
-            Op::Redo if input.is_empty() => Command::Redo,
-            Op::Inspect if input.is_empty() => Command::Inspect,
-            _ => return Err(Status::Corrupt),
-        };
-        edits::execute(document, revision, &command, batch)
-    }
-    .map_err(edit_status)?;
-    output.extend_from_slice(&state.revision.to_le_bytes());
-    output.extend_from_slice(&(state.count as u16).to_le_bytes());
-    if let Some(last) = state.last {
-        output.extend_from_slice(last.as_bytes());
-    }
-    Ok(output)
-}
-
-fn model_status(error: ModelError) -> Status {
-    eprintln!("stage=model error={error:?}");
-    match error {
-        ModelError::WrongDocument => Status::InvalidHandle,
-        ModelError::ResourceLimit | ModelError::IdExhausted => Status::ResourceLimit,
-        _ => Status::InternalError,
-    }
-}
+use crate::unix::{self, Channel};
+#[cfg(windows)]
+use crate::windows::{self, Channel};
+use crate::wire::{Frame, MAX_FRAME_BYTES, Op, Status};
+use crate::{Error, Handshake, local_handshake};
 
 fn self_check() -> Result<(), ModelError> {
     let mut session = Session::default();
@@ -166,228 +47,315 @@ fn negotiate(request: &Frame, key: u128) -> Result<Handshake, Status> {
     if !request.op.greeting()
         || request.request != 1
         || request.status != Status::Success
-        || request.generation != 0
+        || (request.generation != 0) != (request.op == Op::Resume)
         || request.document != 0
     {
         return Err(Status::Corrupt);
     }
     let offer = request.hello.ok_or(Status::Corrupt)?;
-    let agreed = local_handshake().negotiate(offer).map_err(|e| match e {
+    let local = local_handshake();
+    let agreed = local.negotiate(offer).map_err(|e| match e {
         NegotiationError::VersionMismatch => Status::VersionMismatch,
         NegotiationError::ResourceLimit => Status::ResourceLimit,
     })?;
-    if agreed.max_message_bytes < MAX_FRAME_BYTES as u32 {
+    if agreed.max_message_bytes < MAX_FRAME_BYTES as u32
+        || agreed.max_in_flight_bytes < local.max_in_flight_bytes
+    {
         return Err(Status::ResourceLimit);
     }
-    if request.op == Op::Standby && agreed.features & Handshake::TAKEOVER == 0 {
-        return Err(Status::Unsupported);
-    }
-    if request.op == Op::Batch && agreed.features & Handshake::BATCH == 0 {
+    let required = match request.op {
+        Op::Standby => Handshake::TAKEOVER,
+        Op::Batch => Handshake::BATCH,
+        Op::Resume => Handshake::RECONNECT,
+        _ => 0,
+    };
+    if agreed.features & required != required {
         return Err(Status::Unsupported);
     }
     Ok(agreed)
 }
 
-fn priority_error(error: io::Error) -> Status {
-    eprintln!(
-        "stage=priority kind={:?} os={:?}",
-        error.kind(),
-        error.raw_os_error()
-    );
-    Status::InternalError
+/// Checks a later link against the process it claims to continue.
+fn resume(request: &Frame, key: u128, hub: &Hub) -> Result<Handshake, Status> {
+    let agreed = negotiate(request, key)?;
+    let (generation, first) = hub.session_terms().map_err(|_| Status::InternalError)?;
+    if request.op != Op::Resume {
+        return Err(Status::Corrupt);
+    }
+    if generation == 0 || request.generation != generation {
+        return Err(Status::InvalidHandle);
+    }
+    if first != Some(agreed) {
+        return Err(Status::VersionMismatch);
+    }
+    Ok(agreed)
 }
 
-fn initialize(first: &Frame, key: u128) -> Result<(Handshake, Option<Background>), Status> {
-    let agreed = negotiate(first, key)?;
-    let background = if first.op == Op::Standby {
-        Some(Background::enter().map_err(priority_error)?)
+fn initialize(first: Op) -> Result<Option<Background>, Status> {
+    let background = if first == Op::Standby {
+        Some(Background::enter().map_err(|error| {
+            eprintln!(
+                "stage=priority kind={:?} os={:?}",
+                error.kind(),
+                error.raw_os_error()
+            );
+            Status::InternalError
+        })?)
     } else {
         None
     };
-    self_check().map_err(model_status)?;
-    Ok((agreed, background))
+    self_check().map_err(|error| {
+        eprintln!("stage=model error={error:?}");
+        Status::InternalError
+    })?;
+    Ok(background)
 }
 
-impl Process {
-    fn handle(&mut self, frame: &Frame, reply: &mut Frame) -> Result<(), Status> {
-        if frame.generation != self.generation {
-            return Err(Status::InvalidHandle);
-        }
-        if self.last_request.checked_add(1) != Some(frame.request) {
-            return Err(Status::Conflict);
-        }
-        self.last_request = frame.request;
-        let needs_document = frame.op == Op::CloseDocument || frame.op.edits();
-        let needs_session =
-            needs_document || matches!(frame.op, Op::NewDocument | Op::CloseSession);
-        if frame.status != Status::Success
-            || frame.op.greeting()
-            || (frame.session != 0) != needs_session
-            || (frame.document != 0) != needs_document
+/// The private stream from the parent. It outlives every link and brings replacements.
+struct Lifeline {
+    parent: u32,
+    #[cfg(unix)]
+    socket: std::os::unix::net::UnixStream,
+}
+
+impl Lifeline {
+    fn next(&mut self) -> io::Result<Option<(Channel, u128)>> {
+        #[cfg(windows)]
         {
-            return Err(Status::Corrupt);
-        }
-        if frame.op == Op::Shutdown {
-            self.sessions.clear();
-            return Ok(());
-        }
-        if frame.op == Op::Takeover {
-            let background = self.background.as_ref().ok_or(Status::Conflict)?;
-            background.restore().map_err(priority_error)?;
-            self.background = None;
-            return Ok(());
-        }
-        if self.background.is_some() {
-            return Err(Status::Conflict);
-        }
-        if self.features & Handshake::SESSIONS == 0 {
-            return Err(Status::Unsupported);
-        }
-        match frame.op {
-            Op::OpenSession => {
-                if self.batch && self.opened_session {
-                    return Err(Status::ResourceLimit);
-                }
-                let token = random_id().map_err(|error| {
-                    eprintln!("stage=session_key error={error:?}");
-                    Status::InternalError
-                })?;
-                if self.sessions.contains_key(&token) {
-                    return Err(Status::InternalError);
-                }
-                self.sessions
-                    .try_reserve(1)
-                    .map_err(|_| Status::ResourceLimit)?;
-                self.sessions.insert(token, Access::default());
-                self.opened_session = true;
-                reply.session = token;
+            let mut message = [0; 24];
+            match io::stdin().lock().read_exact(&mut message) {
+                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+                result => result?,
             }
-            Op::CloseSession => {
-                self.sessions
-                    .remove(&frame.session)
-                    .ok_or(Status::InvalidHandle)?;
-            }
-            Op::NewDocument | Op::CloseDocument => {
-                if self.features & Handshake::BLANK_DOCUMENTS == 0 {
-                    return Err(Status::Unsupported);
-                }
-                let access = self
-                    .sessions
-                    .get_mut(&frame.session)
-                    .ok_or(Status::InvalidHandle)?;
-                if frame.op == Op::NewDocument {
-                    if self.batch && self.created_document {
-                        return Err(Status::ResourceLimit);
-                    }
-                    access
-                        .documents
-                        .try_reserve(1)
-                        .map_err(|_| Status::ResourceLimit)?;
-                    let id = access
-                        .session
-                        .add_document(Model::default(), None)
-                        .map_err(model_status)?;
-                    access.documents.insert(frame.request, id);
-                    self.created_document = true;
-                    reply.document = frame.request;
-                } else {
-                    let id = access
-                        .documents
-                        .get(&frame.document)
-                        .ok_or(Status::InvalidHandle)?;
-                    access.session.close(*id).map_err(model_status)?;
-                    access.documents.remove(&frame.document);
-                }
-            }
-            op if op.edits() => {
-                if self.features & Handshake::DOCUMENT_EDITS == 0 {
-                    return Err(Status::Unsupported);
-                }
-                let access = self
-                    .sessions
-                    .get(&frame.session)
-                    .ok_or(Status::InvalidHandle)?;
-                let id = access
-                    .documents
-                    .get(&frame.document)
-                    .ok_or(Status::InvalidHandle)?;
-                let document = access.session.document(*id).map_err(model_status)?;
-                reply.payload = edit(document, frame, self.batch)?;
-            }
-            _ => return Err(Status::Corrupt),
+            let (key, handle) = message.split_at(16);
+            let word = |bytes: &[u8]| {
+                <[u8; 8]>::try_from(bytes).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))
+            };
+            let channel = windows::adopt(u64::from_le_bytes(word(handle)?), self.parent)?;
+            let key = u128::from(u64::from_le_bytes(word(&key[8..])?)) << 64
+                | u128::from(u64::from_le_bytes(word(&key[..8])?));
+            Ok(Some((channel, key)))
         }
-        Ok(())
+        #[cfg(unix)]
+        Ok(unix::adopt(&self.socket, self.parent)?
+            .map(|(channel, key)| (channel, u128::from_le_bytes(key))))
     }
 }
 
-fn serve(mut channel: impl Read + Write, key: u128) -> Result<Status, Error> {
-    let started = Instant::now();
-    let first = Frame::read(&mut channel, true)?;
-    let mut response = Frame::new(first.op, first.request, 0);
-    let (agreed, background) = match initialize(&first, key) {
-        Ok(hello) => hello,
+enum Ending {
+    /// The host may bring another link.
+    Lost(Error),
+    /// The greeting was refused and answered.
+    Refused(Status),
+}
+
+fn send(hub: &Hub, mut channel: Channel, link: u64) {
+    while let Ok(Some(frame)) = hub.next_output(link) {
+        if let Err(error) = frame.write(&mut channel) {
+            eprintln!("stage=send op={:?} error={error:?}", frame.op);
+            return;
+        }
+    }
+}
+
+/// Serves one link until it ends. An error means the host broke the protocol.
+fn receive(hub: &Arc<Hub>, mut channel: Channel, key: u128, first: bool) -> Result<Ending, Error> {
+    let greeting = match Frame::read(&mut channel, true) {
+        Err(error @ Error::Io(_)) => return Ok(Ending::Lost(error)),
+        result => result?,
+    };
+    let checked = if first {
+        match greeting.op {
+            Op::Resume => Err(Status::Corrupt),
+            _ => negotiate(&greeting, key),
+        }
+    } else {
+        resume(&greeting, key, hub)
+    };
+    let mut reply = Frame::new(greeting.op, greeting.request, 0);
+    let agreed = match checked {
+        Ok(agreed) => agreed,
         Err(status) => {
-            response.status = status;
-            response.hello = Some(local_handshake());
-            response.write(&mut channel)?;
+            reply.status = status;
+            reply.hello = Some(local_handshake());
+            reply.write(&mut channel)?;
+            return Ok(Ending::Refused(status));
+        }
+    };
+    let output = channel.try_clone()?;
+    let link = if first {
+        hub.connect(greeting.op, agreed)?
+    } else {
+        reply.hello = Some(agreed);
+        reply.generation = greeting.generation;
+        hub.reconnect(reply)?
+    };
+    let sender = thread::Builder::new().name("eoc-send".into()).spawn({
+        let hub = Arc::clone(hub);
+        move || send(&hub, output, link)
+    })?;
+    let ending = loop {
+        match Frame::read(&mut channel, false) {
+            Ok(frame) => hub.accept(frame)?,
+            Err(error @ Error::Io(_)) => break Ending::Lost(error),
+            Err(error) => return Err(error),
+        }
+    };
+    hub.disconnect()?;
+    sender.join().map_err(|_| Error::InternalError)?;
+    Ok(ending)
+}
+
+fn listen(hub: &Arc<Hub>, mut lifeline: Lifeline, channel: Channel, key: u128) -> End {
+    let mut link = (channel, key);
+    let mut first = true;
+    loop {
+        let lost = match receive(hub, link.0, link.1, first) {
+            Ok(Ending::Lost(error)) => error,
+            Ok(Ending::Refused(status)) if first => return End::Refused(status),
+            Ok(Ending::Refused(status)) => {
+                eprintln!("stage=resume status={status:?}");
+                Error::Io(io::ErrorKind::ConnectionReset.into())
+            }
+            Err(error) => return error.into(),
+        };
+        if hub
+            .session_terms()
+            .is_ok_and(|(generation, _)| generation == 0)
+        {
+            return lost.into();
+        }
+        link = match lifeline.next() {
+            Ok(Some(next)) => next,
+            Ok(None) => return lost.into(),
+            Err(error) => return Error::Io(error).into(),
+        };
+        first = false;
+    }
+}
+
+/// Runs one job. Returns the final status once the host asked the worker to stop.
+fn step(hub: &Hub, process: &mut Process, job: Job) -> Result<Option<Status>, Error> {
+    let (request, link) = match job {
+        Job::Run { request, link } => (request, link),
+        Job::Release(frame) => {
+            process.release(&frame)?;
+            return Ok(None);
+        }
+        Job::LinkLost => {
+            process.forget_frames();
+            return Ok(None);
+        }
+    };
+    let mut reply = Frame::new(request.op, request.request, process.generation);
+    if !matches!(request.op, Op::OpenSession | Op::CloseSession) {
+        reply.session = request.session;
+        reply.document = request.document;
+    }
+    let mut output = Output::default();
+    let result = process.handle(&request, &mut reply, &mut output);
+    let status = hub.finish(&request, link, result, reply, output)?;
+    if status != Status::Success {
+        eprintln!("stage={:?} status={status:?}", request.op);
+    } else if request.op == Op::Shutdown {
+        hub.drain()?;
+        return Ok(Some(status));
+    }
+    Ok(None)
+}
+
+fn execute(hub: &Hub, process: &mut Process) -> Result<Status, Error> {
+    loop {
+        if let Some(status) = step(hub, process, hub.next_job()?)? {
+            return Ok(status);
+        }
+    }
+}
+
+fn serve(lifeline: Lifeline, channel: Channel, key: u128) -> Result<Status, Error> {
+    let started = Instant::now();
+    let hub = Arc::new(Hub::new());
+    // Started before the idle priority is entered, so only this thread runs in the background.
+    thread::Builder::new().name("eoc-receive".into()).spawn({
+        let hub = Arc::clone(&hub);
+        move || {
+            let end = listen(&hub, lifeline, channel, key);
+            hub.stop(end);
+        }
+    })?;
+    let first = match hub.wait_greeting() {
+        Ok(greeting) => greeting,
+        Err(End::Refused(status)) => return Ok(status),
+        Err(End::Failed(error)) => return Err(error),
+    };
+    let (_, agreed) = hub.session_terms()?;
+    let agreed = agreed.ok_or(Error::InternalError)?;
+    let mut reply = Frame::new(first, 1, 0);
+    let background = match initialize(first) {
+        Ok(background) => background,
+        Err(status) => {
+            reply.status = status;
+            reply.hello = Some(local_handshake());
+            hub.reply(reply)?;
+            hub.drain()?;
             return Ok(status);
         }
     };
-    let mut process = Process {
-        generation: random_id()?,
-        features: agreed.features,
+    let mut process = Process::new(
+        random_id()?,
+        agreed.features,
+        first == Op::Batch,
         background,
-        batch: first.op == Op::Batch,
-        opened_session: false,
-        created_document: false,
-        last_request: first.request,
-        sessions: HashMap::new(),
-    };
-    response.hello = Some(agreed);
-    response.generation = process.generation;
-    response.write(&mut channel)?;
+        Arc::clone(&hub.resources),
+    );
+    hub.activate(process.generation)?;
+    reply.hello = Some(agreed);
+    reply.generation = process.generation;
     eprintln!("stage=ready elapsed_us={}", started.elapsed().as_micros());
-    loop {
-        let frame = Frame::read(&mut channel, false)?;
-        let mut reply = Frame::new(frame.op, frame.request, process.generation);
-        if frame.op.edits() {
-            reply.session = frame.session;
-            reply.document = frame.document;
-        }
-        if let Err(status) = process.handle(&frame, &mut reply) {
-            reply.status = status;
-        }
-        reply.write(&mut channel)?;
-        if reply.status != Status::Success {
-            eprintln!("stage={:?} status={:?}", frame.op, reply.status);
-        } else if frame.op == Op::Shutdown {
-            return Ok(Status::Success);
-        }
-    }
+    hub.reply(reply)?;
+    execute(&hub, &mut process)
 }
 
 #[cfg(windows)]
-fn inherited(parent_pid: u32) -> io::Result<std::fs::File> {
+fn inherited(parent_pid: u32) -> io::Result<Channel> {
     use std::fs::File;
     use std::os::windows::io::AsHandle;
 
     let client = File::from(io::stdout().as_handle().try_clone_to_owned()?);
-    crate::windows::verify_client(&client, parent_pid)?;
-    Ok(client)
+    windows::verify_client(&client, parent_pid)?;
+    Channel::new(client)
 }
 
 fn bootstrap() -> Result<Status, Error> {
     if std::env::args_os().len() != 1 || io::stdin().is_terminal() || io::stdout().is_terminal() {
         return Err(Error::Unauthorized);
     }
+    #[cfg(windows)]
     let mut input = io::stdin().lock();
+    #[cfg(unix)]
+    let mut input = {
+        use std::os::fd::AsFd;
+        unix::socket(io::stdin().as_fd().try_clone_to_owned()?)?
+    };
     let mut pid = [0; 4];
     let mut key = [0; 16];
     input.read_exact(&mut pid)?;
     input.read_exact(&mut key)?;
-    drop(input);
-    let channel = inherited(u32::from_le_bytes(pid))?;
-    serve(channel, u128::from_le_bytes(key))
+    let parent = u32::from_le_bytes(pid);
+    #[cfg(windows)]
+    let (lifeline, channel) = {
+        drop(input);
+        (Lifeline { parent }, inherited(parent)?)
+    };
+    #[cfg(unix)]
+    let (lifeline, channel) = (
+        Lifeline {
+            parent,
+            socket: input,
+        },
+        unix::inherited(parent)?,
+    );
+    serve(lifeline, channel, u128::from_le_bytes(key))
 }
 
 pub fn run() -> ExitCode {
@@ -403,6 +371,7 @@ pub fn run() -> ExitCode {
         }
         Err(Error::Unauthorized) => Status::Unauthorized,
         Err(Error::Corrupt) => Status::Corrupt,
+        Err(Error::ResourceLimit) => Status::ResourceLimit,
         Err(error) => {
             eprintln!("stage=bootstrap error={error:?}");
             Status::InternalError
@@ -415,6 +384,7 @@ pub fn run() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::MAX_ATOM_BYTES;
 
     #[test]
     fn handshake_requires_the_bootstrap_key_and_clean_initial_state() {
@@ -435,69 +405,139 @@ mod tests {
         request.request = 1;
         request.status = Status::Unauthorized;
         assert_eq!(negotiate(&request, 42), Err(Status::Corrupt));
+        request.status = Status::Success;
+        request.op = Op::Resume;
+        assert_eq!(negotiate(&request, 42), Err(Status::Corrupt));
     }
 
-    fn active_process() -> Process {
-        Process {
-            generation: 9,
-            background: None,
-            batch: false,
-            opened_session: true,
-            created_document: false,
-            features: local_handshake().features,
-            last_request: 1,
-            sessions: HashMap::from([(7, Access::default())]),
+    #[test]
+    fn a_later_link_must_name_the_running_process_and_the_agreed_terms() {
+        let local = local_handshake();
+        let hub = Hub::new();
+        let mut request = Frame::new(Op::Resume, 1, 9);
+        request.session = 42;
+        request.hello = Some(local);
+        assert_eq!(resume(&request, 42, &hub), Err(Status::InvalidHandle));
+        hub.connect(Op::Start, local).unwrap();
+        hub.activate(9).unwrap();
+        assert_eq!(resume(&request, 42, &hub), Ok(local));
+        assert_eq!(resume(&request, 41, &hub), Err(Status::Unauthorized));
+        request.generation = 8;
+        assert_eq!(resume(&request, 42, &hub), Err(Status::InvalidHandle));
+        request.generation = 9;
+        let mut fewer = local;
+        fewer.features &= !Handshake::EVENTS;
+        request.hello = Some(fewer);
+        assert_eq!(resume(&request, 42, &hub), Err(Status::VersionMismatch));
+        let mut old = local;
+        old.protocol = 1;
+        request.hello = Some(old);
+        assert_eq!(resume(&request, 42, &hub), Err(Status::VersionMismatch));
+    }
+
+    struct Bench {
+        hub: Hub,
+        process: Process,
+        link: u64,
+    }
+
+    impl Bench {
+        fn new() -> Self {
+            let local = local_handshake();
+            let hub = Hub::new();
+            let link = hub.connect(Op::Start, local).unwrap();
+            hub.activate(9).unwrap();
+            let resources = Arc::clone(&hub.resources);
+            let process = Process::new(9, local.features, false, None, resources);
+            Self { hub, process, link }
         }
+
+        fn send(&mut self, frame: Frame) -> Frame {
+            self.hub.accept(frame).unwrap();
+            self.run();
+            loop {
+                let next = self.hub.next_output(self.link).unwrap().unwrap();
+                if next.op != Op::Event {
+                    return next;
+                }
+            }
+        }
+
+        fn run(&mut self) {
+            while let Some(job) = self.hub.try_job().unwrap() {
+                step(&self.hub, &mut self.process, job).unwrap();
+            }
+        }
+
+        fn session(&mut self, request: u64) -> u128 {
+            let reply = self.send(Frame::new(Op::OpenSession, request, 9));
+            assert_eq!(reply.status, Status::Success);
+            reply.session
+        }
+
+        fn count(&mut self, session: u128, document: u64, request: u64) -> Frame {
+            self.send(edit(Op::Inspect, session, document, request, 0, &[]))
+        }
+    }
+
+    fn edit(
+        op: Op,
+        session: u128,
+        document: u64,
+        request: u64,
+        revision: u64,
+        tail: &[u8],
+    ) -> Frame {
+        let mut frame = Frame::new(op, request, 9);
+        frame.session = session;
+        frame.document = document;
+        frame.payload = revision.to_le_bytes().to_vec();
+        if op != Op::Restore {
+            frame.payload.extend([0; 24]);
+        }
+        frame.payload.extend(tail);
+        frame
+    }
+
+    fn create(session: u128, request: u64) -> Frame {
+        let mut frame = Frame::new(Op::NewDocument, request, 9);
+        frame.session = session;
+        frame
     }
 
     #[test]
     fn invalid_requests_never_create_documents_or_revoke_access() {
-        let mut process = active_process();
-        let mut create = Frame::new(Op::NewDocument, 2, 8);
-        create.session = 7;
-        let mut reply = Frame::new(create.op, 2, 9);
-        assert_eq!(
-            process.handle(&create, &mut reply),
-            Err(Status::InvalidHandle)
-        );
-        assert_eq!(process.last_request, 1);
-        create.generation = 9;
-        create.session = 6;
-        assert_eq!(
-            process.handle(&create, &mut reply),
-            Err(Status::InvalidHandle)
-        );
-        assert_eq!(reply.document, 0);
-        assert!(process.sessions[&7].documents.is_empty());
-        create.session = 7;
-        create.request = 4;
-        assert_eq!(process.handle(&create, &mut reply), Err(Status::Conflict));
-        create.request = 3;
-        reply.request = 3;
-        process.handle(&create, &mut reply).unwrap();
-        assert_eq!(reply.document, 3);
-        assert_eq!(process.handle(&create, &mut reply), Err(Status::Conflict));
-        let mut close = Frame::new(Op::CloseSession, 3, 9);
-        close.session = 7;
-        assert_eq!(process.handle(&close, &mut reply), Err(Status::Conflict));
-        close.request = 4;
-        close.document = 3;
-        assert_eq!(process.handle(&close, &mut reply), Err(Status::Corrupt));
-        let access = &process.sessions[&7];
-        assert_eq!(access.documents.len(), 1);
-        assert!(access.session.document(access.documents[&3]).is_ok());
+        let mut bench = Bench::new();
+        let session = bench.session(2);
+        let mut foreign = create(session, 1);
+        foreign.generation = 8;
+        assert_eq!(bench.send(foreign).status, Status::InvalidHandle);
+        let reply = bench.send(create(session ^ 1, 1));
+        assert_eq!((reply.status, reply.document), (Status::InvalidHandle, 0));
+        assert_eq!(bench.send(create(session, 2)).status, Status::Conflict);
+        let reply = bench.send(create(session, 1));
+        assert_eq!((reply.status, reply.document), (Status::Success, 1));
+        let again = bench.send(create(session, 1));
+        assert_eq!((again.status, again.document), (Status::Success, 1));
+        let mut close = Frame::new(Op::CloseSession, 2, 9);
+        close.session = session;
+        assert_eq!(bench.send(close.clone()).status, Status::Conflict);
+        close.request = 3;
+        close.document = 1;
+        assert_eq!(bench.send(close).status, Status::Corrupt);
+        assert_eq!(bench.count(session, 1, 1).status, Status::Success);
+        assert_eq!(bench.count(session, 2, 2).status, Status::InvalidHandle);
     }
 
     #[test]
     fn malformed_edits_never_mutate_or_reuse_an_accepted_request_number() {
-        let mut process = active_process();
-        let mut create = Frame::new(Op::NewDocument, 2, 9);
-        create.session = 7;
-        let mut reply = Frame::new(create.op, 2, 9);
-        process.handle(&create, &mut reply).unwrap();
-        let document = reply.document;
+        let mut bench = Bench::new();
+        let session = bench.session(2);
+        let document = bench.send(create(session, 1)).document;
+        let untouched = bench.count(session, document, 1).payload;
+        let mut number = 1;
         for (op, tail, rejection) in [
-            (Op::Inspect, vec![1], Status::Corrupt),
+            (Op::Undo, vec![1], Status::Corrupt),
             (Op::InsertAtom, vec![0xff], Status::Corrupt),
             (
                 Op::InsertAtom,
@@ -510,27 +550,135 @@ mod tests {
             (Op::Restore, vec![0, 0, 1, 0, 0, 0], Status::Corrupt),
             (Op::Restore, vec![0, 0, 1, 0, 2, 0, 42], Status::Corrupt),
         ] {
-            let mut frame = Frame::new(op, process.last_request + 1, process.generation);
-            frame.session = 7;
-            frame.document = document;
-            frame.payload = 0_u64.to_le_bytes().to_vec();
-            frame.payload.extend(tail);
-            let mut reply = Frame::new(op, frame.request, frame.generation);
-            assert_eq!(process.handle(&frame, &mut reply), Err(rejection));
+            number += 1;
+            let reply = bench.send(edit(op, session, document, number, 0, &tail));
+            assert_eq!(reply.status, rejection);
             assert!(reply.payload.is_empty());
-            frame.op = Op::InsertAtom;
-            frame.payload.truncate(8);
-            frame.payload.push(b'x');
-            assert_eq!(process.handle(&frame, &mut reply), Err(Status::Conflict));
+            let reused = edit(Op::InsertAtom, session, document, number, 0, b"x");
+            assert_eq!(bench.send(reused).status, Status::Conflict);
         }
-        let access = &process.sessions[&7];
-        let current = access
-            .session
-            .document(access.documents[&document])
-            .unwrap()
-            .snapshot()
-            .unwrap();
-        assert_eq!(current.version().revision, 0);
-        assert!(current.model().order().is_empty());
+        let reply = bench.send(edit(Op::Inspect, session, document, 2, 0, &[1]));
+        assert_eq!(reply.status, Status::Corrupt);
+        assert_eq!(bench.count(session, document, 2).status, Status::Conflict);
+        assert_eq!(bench.count(session, document, 3).payload, untouched);
+    }
+
+    #[test]
+    fn a_repeated_write_answers_once_more_without_running_again() {
+        let mut bench = Bench::new();
+        let session = bench.session(2);
+        let document = bench.send(create(session, 1)).document;
+        let insert = edit(Op::InsertAtom, session, document, 2, 0, b"x");
+        let first = bench.send(insert.clone());
+        assert_eq!(first.status, Status::Success);
+        let second = bench.send(insert.clone());
+        assert_eq!(second.payload, first.payload);
+        let mut state = edit(Op::Inspect, session, document, 1, 1, &[]);
+        assert_eq!(bench.send(state.clone()).payload, first.payload);
+        let mut confirm = Frame::new(Op::Confirm, 2, 9);
+        confirm.session = session;
+        bench.hub.accept(confirm).unwrap();
+        let expired = bench.send(insert);
+        assert_eq!(expired.status, Status::CommitUnknown);
+        state.request = 2;
+        assert_eq!(bench.send(state).payload, first.payload);
+    }
+
+    #[test]
+    fn a_waiting_write_can_be_cancelled_and_keeps_that_result() {
+        let mut bench = Bench::new();
+        let session = bench.session(2);
+        let document = bench.send(create(session, 1)).document;
+        let insert = edit(Op::InsertAtom, session, document, 2, 0, b"x");
+        bench.hub.accept(insert.clone()).unwrap();
+        let mut cancel = Frame::new(Op::Cancel, 2, 9);
+        cancel.session = session;
+        cancel.payload = 1_u64.to_le_bytes().to_vec();
+        bench.hub.accept(cancel).unwrap();
+        bench.run();
+        let reply = bench.hub.next_output(bench.link).unwrap().unwrap();
+        assert_eq!(
+            (reply.op, reply.status),
+            (Op::InsertAtom, Status::Cancelled)
+        );
+        assert_eq!(bench.send(insert).status, Status::Cancelled);
+        assert_eq!(bench.count(session, document, 1).status, Status::Success);
+    }
+
+    #[test]
+    fn a_host_that_exceeds_the_agreed_window_ends_the_worker() {
+        let mut bench = Bench::new();
+        let session = bench.session(2);
+        let document = bench.send(create(session, 1)).document;
+        for request in 1..=u64::from(crate::MAX_IN_FLIGHT) {
+            let frame = edit(Op::Inspect, session, document, request, 0, &[]);
+            bench.hub.accept(frame).unwrap();
+        }
+        let extra = edit(Op::Inspect, session, document, 99, 0, &[]);
+        assert!(matches!(bench.hub.accept(extra), Err(Error::ResourceLimit)));
+    }
+
+    #[cfg(windows)]
+    fn pair() -> (Channel, Channel) {
+        let name = random_id().unwrap().to_le_bytes();
+        let (host, worker) = windows::endpoints(name).unwrap();
+        (Channel::new(host).unwrap(), Channel::new(worker).unwrap())
+    }
+
+    #[cfg(unix)]
+    fn pair() -> (Channel, Channel) {
+        let (host, worker) = std::os::unix::net::UnixStream::pair().unwrap();
+        (Channel::new(host).unwrap(), Channel::new(worker).unwrap())
+    }
+
+    #[test]
+    fn a_host_that_reads_nothing_reaches_a_limit_instead_of_growing_queues() {
+        let mut bench = Bench::new();
+        let session = bench.session(2);
+        let document = bench.send(create(session, 1)).document;
+        let (host, worker) = pair();
+        thread::scope(|scope| {
+            let (hub, link) = (&bench.hub, bench.link);
+            let sender = scope.spawn(move || send(hub, worker, link));
+            let mut accepted = 0;
+            let error = loop {
+                let mut frame = Frame::new(Op::Sync, accepted + 1, 9);
+                frame.session = session;
+                if let Err(error) = hub.accept(frame) {
+                    break error;
+                }
+                accepted += 1;
+                assert!(accepted < 100_000);
+                while let Some(job) = hub.try_job().unwrap() {
+                    step(hub, &mut bench.process, job).unwrap();
+                }
+            };
+            assert!(matches!(error, Error::ResourceLimit));
+            assert!(accepted > u64::from(crate::MAX_IN_FLIGHT));
+            let insert = edit(Op::InsertAtom, session, document, 2, 0, b"x");
+            assert!(matches!(hub.accept(insert), Err(Error::ResourceLimit)));
+            host.close().unwrap();
+            hub.disconnect().unwrap();
+            sender.join().unwrap();
+        });
+    }
+
+    #[test]
+    fn an_upload_past_its_credit_or_out_of_order_ends_the_worker() {
+        for (offset, size) in [(0_u64, 5 * 32 * 1024), (1, 8), (0, 0)] {
+            let mut bench = Bench::new();
+            let session = bench.session(2);
+            let mut offer = Frame::new(Op::Share, 1, 9);
+            offer.session = session;
+            for value in [7_u64, 1, 6 * 32 * 1024] {
+                offer.payload.extend(value.to_le_bytes());
+            }
+            bench.hub.accept(offer).unwrap();
+            let mut chunk = Frame::new(Op::Chunk, 1, 9);
+            chunk.session = session;
+            chunk.payload = offset.to_le_bytes().to_vec();
+            chunk.payload.resize(8 + size, 1);
+            assert!(matches!(bench.hub.accept(chunk), Err(Error::Corrupt)));
+        }
     }
 }

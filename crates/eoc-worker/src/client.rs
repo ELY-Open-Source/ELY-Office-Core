@@ -1,16 +1,28 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::process::Child;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
-use std::thread::{self, JoinHandle};
+use std::sync::Arc;
+use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::codec::{Body, Fields, decode_place};
+use crate::frames::CLOSE_VIEW;
+use crate::launch::Lifeline;
+use crate::ledger::LEDGER_LIMIT;
+use crate::link::{Bulk, Link, Next, Owner, TIMEOUT, Transfer, cancel_frame};
+use crate::playback::PlayCommand;
+use crate::process::Refusal;
 use crate::resident::Opening;
-use crate::wire::{Frame, MAX_FRAME_BYTES, Op, Status, take};
+use crate::resources::ResourceRef;
+use crate::wire::{Class, Frame, Lane, MAX_FRAME_BYTES, Op, Status, take};
 use crate::{
-    Checkpoint, Command, DocumentState, Error, Handshake, MAX_ATOM_BYTES, MAX_ATOMS, Start, launch,
+    Checkpoint, Command, Delivery, DocumentState, Error, Failure, FrameInfo, FrameUpdate,
+    Handshake, Inputs, MAX_ATOM_BYTES, MAX_ATOMS, MAX_RESOURCE_BYTES, PlaybackState,
+    SessionSnapshot, Start, Subject, Surface, ViewRequest, launch,
 };
 
-const TIMEOUT: Duration = Duration::from_secs(10);
+/// Waits of `TIMEOUT` that work on a whole document may take, with a sign of life in between.
+const LENGTHY_ROUNDS: usize = 30;
 
 fn decode_state(mut bytes: &[u8]) -> Result<DocumentState, Error> {
     let revision = u64::from_le_bytes(take(&mut bytes).map_err(|_| Error::Corrupt)?);
@@ -79,6 +91,34 @@ pub struct DocumentHandle {
     document: u64,
 }
 
+impl DocumentHandle {
+    /// The number events and snapshots use for this document.
+    pub fn number(self) -> u64 {
+        self.document
+    }
+}
+
+/// One submitted write. It stays valid until the write is confirmed or the process ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct WriteTicket {
+    generation: u128,
+    session: u128,
+    number: u64,
+    serial: u64,
+}
+
+#[derive(Debug)]
+pub enum Outcome {
+    /// Accepted and not finished.
+    Pending,
+    /// The one result of this write, however often it was sent.
+    Finished(Result<DocumentState, Error>),
+    /// The worker never accepted it, so nothing changed.
+    NotReceived,
+    /// The process restarted or the result was already confirmed. The write must not be repeated.
+    Unknown,
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Timings {
     pub launch: Duration,
@@ -86,13 +126,46 @@ pub struct Timings {
     pub replenishment: Option<Duration>,
 }
 
+struct Sent {
+    serial: u64,
+    frame: Frame,
+}
+
+/// The host's side of one write numbering.
+#[derive(Default)]
+struct Writes {
+    issued: u64,
+    /// Settled numbers above the confirmed prefix.
+    settled: BTreeSet<u64>,
+    confirmed: u64,
+    sent: BTreeMap<u64, Sent>,
+    /// Writes a broken link lost before the worker accepted them.
+    unreceived: BTreeMap<u64, Frame>,
+}
+
+impl Writes {
+    fn settle(&mut self, number: u64) -> Option<u64> {
+        self.sent.remove(&number);
+        self.settled.insert(number);
+        let before = self.confirmed;
+        while self.settled.remove(&(self.confirmed + 1)) {
+            self.confirmed += 1;
+        }
+        (self.confirmed != before).then_some(self.confirmed)
+    }
+}
+
 pub struct Worker {
     child: Child,
-    requests: Option<SyncSender<Frame>>,
-    replies: Receiver<Result<Frame, Error>>,
-    pump: Option<JoinHandle<()>>,
+    lifeline: Option<Lifeline>,
+    link: Owner,
+    alive: bool,
     generation: u128,
-    last_request: u64,
+    last_query: u64,
+    last_serial: u64,
+    /// Session 0 numbers the writes of the process itself.
+    writes: HashMap<u128, Writes>,
+    offer: Handshake,
     handshake: Handshake,
     timings: Timings,
     pub(super) opening: Option<Opening>,
@@ -101,70 +174,49 @@ pub struct Worker {
 impl Worker {
     pub fn start(program: &Path, start: Start, offer: Handshake) -> Result<Self, Error> {
         let began = Instant::now();
-        let (mut command, mut channel, key) = launch::prepare(program)?;
-        let (requests, incoming) = mpsc::sync_channel::<Frame>(1);
-        let (outgoing, replies) = mpsc::sync_channel(1);
-        let pump = thread::Builder::new()
-            .name("eoc-control".into())
-            .spawn(move || {
-                for frame in incoming {
-                    let result = frame
-                        .write(&mut channel)
-                        .and_then(|()| Frame::read(&mut channel, frame.op.greeting()));
-                    let failed = result.is_err();
-                    if outgoing.send(result).is_err() || failed {
-                        break;
-                    }
-                }
-            })?;
+        let (mut command, channel, key) = launch::prepare(program)?;
+        let secret = key.value;
+        let link = Owner::open(channel)?;
         let launch = Instant::now();
         let child = command.spawn()?;
         drop(command);
         let mut worker = Self {
             child,
-            requests: Some(requests),
-            replies,
-            pump: Some(pump),
+            lifeline: None,
+            link,
+            alive: true,
             generation: 0,
-            last_request: 1,
+            last_query: 0,
+            last_serial: 0,
+            writes: HashMap::from([(
+                0,
+                Writes {
+                    issued: 1,
+                    confirmed: 1,
+                    ..Writes::default()
+                },
+            )]),
+            offer,
             handshake: offer,
             timings: Timings::default(),
             opening: None,
         };
-        launch::identify(&mut worker.child, key)?;
+
+        worker.lifeline = Some(launch::identify(&mut worker.child, key)?);
 
         let op = match start {
             Start::OnDemand => Op::Start,
             Start::Idle | Start::Replenish => Op::Standby,
             Start::Batch => Op::Batch,
         };
-        let mut first = Frame::new(op, 1, 0);
-        first.session = key;
-        first.hello = Some(offer);
-        let ready = worker.exchange(first)?;
-        let actual = ready.hello.ok_or(Error::Corrupt)?;
-        if ready.session != 0 || ready.document != 0 {
-            return Err(Error::Corrupt);
-        }
-        if ready.status != Status::Success && ready.generation != 0 {
-            return Err(Error::Corrupt);
-        }
-        if ready.status == Status::VersionMismatch {
-            return Err(Error::VersionMismatch {
-                expected: offer,
-                actual,
-            });
-        }
-        ready.status.check()?;
-        if ready.generation == 0
-            || crate::local_handshake().negotiate(offer) != Ok(actual)
-            || actual.max_message_bytes < MAX_FRAME_BYTES as u32
-            || (op == Op::Standby && actual.features & Handshake::TAKEOVER == 0)
+        let (generation, actual) = greet(&worker.link, op, secret, 0, offer)?;
+        if (op == Op::Standby && actual.features & Handshake::TAKEOVER == 0)
             || (op == Op::Batch && actual.features & Handshake::BATCH == 0)
         {
             return Err(Error::Corrupt);
         }
-        worker.generation = ready.generation;
+        worker.link.activate(generation, actual.max_in_flight)?;
+        worker.generation = generation;
         worker.handshake = actual;
         worker.timings.launch = launch.elapsed();
         if start == Start::Replenish {
@@ -193,142 +245,388 @@ impl Worker {
         self.timings
     }
 
-    fn exchange(&mut self, frame: Frame) -> Result<Frame, Error> {
-        let (op, request) = (frame.op, frame.request);
-        self.requests
-            .as_ref()
-            .ok_or(Error::InvalidHandle)?
-            .send(frame)
-            .map_err(|_| Error::InternalError)?;
-        let reply = self.replies.recv_timeout(TIMEOUT).map_err(|e| match e {
-            RecvTimeoutError::Timeout => Error::Timeout,
-            RecvTimeoutError::Disconnected => Error::InternalError,
-        })??;
-        if reply.op != op || reply.request != request {
+    /// Breaks the link and leaves the process and its documents running.
+    pub fn disconnect(&mut self) -> Result<(), Error> {
+        self.link.close()
+    }
+
+    /// Links to the same process again and settles open writes. Nothing is sent a second time.
+    pub fn reconnect(&mut self) -> Result<(), Error> {
+        let result = self.relink();
+        if result.is_err() {
+            self.link.close()?;
+        }
+        result
+    }
+
+    fn relink(&mut self) -> Result<(), Error> {
+        if !self.alive || self.exited()? {
+            return Err(Error::InvalidHandle);
+        }
+        if self.handshake.features & Handshake::RECONNECT == 0 {
+            return Err(Error::Unsupported);
+        }
+        self.link.close()?;
+        let lifeline = self.lifeline.as_mut().ok_or(Error::InvalidHandle)?;
+        let (channel, key) = lifeline.reopen(&self.child)?;
+        let link = Owner::open(channel)?;
+        let old = std::mem::replace(&mut self.link, link);
+        // Results kept by the worker may follow its greeting at once.
+        self.link
+            .activate(self.generation, self.handshake.max_in_flight)?;
+        for (&session, writes) in &self.writes {
+            if session != 0 {
+                self.link.open_feed(session, true)?;
+            }
+            for sent in writes.sent.values() {
+                let answer = old.take_answer(sent.frame.lane())?;
+                self.link.expect(&sent.frame, answer)?;
+            }
+        }
+        let (generation, agreed) = greet(&self.link, Op::Resume, key, self.generation, self.offer)?;
+        if generation != self.generation || agreed != self.handshake {
             return Err(Error::Corrupt);
         }
-        Ok(reply)
+        let sessions: Vec<_> = self.writes.keys().copied().collect();
+        for session in sessions {
+            self.reconcile(session)?;
+        }
+        eprintln!("stage=reconnected pid={}", self.pid());
+        Ok(())
     }
 
-    fn control(&mut self, op: Op, session: u128, document: u64) -> Result<Frame, Error> {
-        self.request(op, session, document, Vec::new())
+    fn reconcile(&mut self, session: u128) -> Result<(), Error> {
+        let accepted = match self.lookup(session, 0) {
+            // The close was applied and only its answer was lost.
+            Err(Error::InvalidHandle) if session != 0 => return Ok(()),
+            result => result?.0,
+        };
+        let writes = self.writes.get_mut(&session).ok_or(Error::InternalError)?;
+        writes.unreceived.clear();
+        for (_, sent) in writes.sent.split_off(&accepted.saturating_add(1)) {
+            self.link.take_answer(sent.frame.lane())?;
+            writes.unreceived.insert(sent.serial, sent.frame);
+        }
+        writes.issued = accepted;
+        if writes.confirmed != 0 {
+            let mut frame = Frame::new(Op::Confirm, writes.confirmed, self.generation);
+            frame.session = session;
+            self.link.notice(frame)?;
+        }
+        let open: Vec<_> = writes.sent.values().map(|sent| sent.frame.lane()).collect();
+        for lane in open {
+            if self.link.answered(lane)? {
+                continue;
+            }
+            match self.lookup(session, lane.request)?.1 {
+                Known::Pending => {}
+                Known::Finished(reply) => {
+                    let sent = &self.writes[&session].sent[&lane.request];
+                    self.link.expect(&sent.frame, Some(reply))?;
+                }
+                Known::Missing | Known::Expired => return Err(Error::Corrupt),
+            }
+        }
+        Ok(())
     }
 
-    fn exchange_failure(&mut self, op: Op, id: u64, error: Error) -> Error {
+    /// Asks what became of a write without sending it again.
+    fn lookup(&mut self, session: u128, number: u64) -> Result<(u64, Known), Error> {
+        let mut frame = Frame::new(Op::Outcome, 0, self.generation);
+        frame.session = session;
+        frame.payload = Body::default().u64(number).finish();
+        let lane = self.query(frame, Bulk::None)?;
+        let reply = self.link.wait(lane)?;
+        reply.status.check()?;
+        let mut fields = Fields(&reply.payload);
+        let accepted = fields.u64()?;
+        let known = match fields.u64()? {
+            0 => Known::Missing,
+            1 => Known::Pending,
+            2 => {
+                let status = u8::try_from(fields.u64()?).map_err(|_| Error::Corrupt)?;
+                let sent = self
+                    .writes
+                    .get(&session)
+                    .and_then(|writes| writes.sent.get(&number))
+                    .ok_or(Error::Corrupt)?;
+                let mut first = Frame::new(sent.frame.op, number, self.generation);
+                first.status = Status::decode(status)?;
+                first.document = fields.u64()?;
+                first.session =
+                    u128::from_le_bytes(take(&mut fields.0).map_err(|_| Error::Corrupt)?);
+                first.payload = fields.0.to_vec();
+                return Ok((accepted, Known::Finished(first)));
+            }
+            3 => Known::Expired,
+            _ => return Err(Error::Corrupt),
+        };
+        fields.end()?;
+        Ok((accepted, known))
+    }
+
+    fn check_alive(&self) -> Result<(), Error> {
+        self.alive.then_some(()).ok_or(Error::InvalidHandle)
+    }
+
+    /// Replaces a broken link before anything new is sent on it.
+    fn connected(&mut self, op: Op) -> Result<(), Error> {
+        self.check_alive()?;
+        let Some(error) = self.link.broken()? else {
+            return Ok(());
+        };
+        self.reconnect().map_err(|cause| {
+            eprintln!("stage=reconnect op={op:?} error={cause:?}");
+            self.abandon(op, 0, error)
+        })
+    }
+
+    fn query(&mut self, mut frame: Frame, bulk: Bulk) -> Result<Lane, Error> {
+        self.check_alive()?;
+        let number = self.last_query.checked_add(1).ok_or(Error::ResourceLimit)?;
+        frame.request = number;
+        let lane = frame.lane();
+        self.link.begin(frame, bulk)?;
+        self.last_query = number;
+        Ok(lane)
+    }
+
+    fn issue(&mut self, mut frame: Frame) -> Result<WriteTicket, Error> {
+        self.check_alive()?;
+        let owner = frame.lane().session;
+        let writes = self.writes.get_mut(&owner).ok_or(Error::InvalidHandle)?;
+        if writes.issued - writes.confirmed >= LEDGER_LIMIT as u64 {
+            return Err(Error::ResourceLimit);
+        }
+        let number = writes.issued.checked_add(1).ok_or(Error::ResourceLimit)?;
+        let serial = self
+            .last_serial
+            .checked_add(1)
+            .ok_or(Error::ResourceLimit)?;
+        frame.request = number;
+        self.link.begin(frame.clone(), Bulk::None)?;
+        writes.issued = number;
+        writes.sent.insert(number, Sent { serial, frame });
+        self.last_serial = serial;
+        Ok(WriteTicket {
+            generation: self.generation,
+            session: owner,
+            number,
+            serial,
+        })
+    }
+
+    fn sent(&self, ticket: WriteTicket) -> Result<&Sent, Error> {
+        if ticket.generation != self.generation || !self.alive {
+            return Err(Error::CommitUnknown);
+        }
+        self.writes
+            .get(&ticket.session)
+            .and_then(|writes| writes.sent.get(&ticket.number))
+            .filter(|sent| sent.serial == ticket.serial)
+            .ok_or(Error::CommitUnknown)
+    }
+
+    fn unreceived(&self, ticket: WriteTicket) -> Option<&Frame> {
+        if ticket.generation != self.generation {
+            return None;
+        }
+        self.writes
+            .get(&ticket.session)?
+            .unreceived
+            .get(&ticket.serial)
+    }
+
+    /// Waits for an answer. Work on whole documents may take long while the worker still replies.
+    fn answer(&mut self, op: Op, lane: Lane) -> Result<Frame, Error> {
+        for _ in 1..if op.lengthy() { LENGTHY_ROUNDS } else { 1 } {
+            match self.link.wait(lane) {
+                Err(Error::Timeout) => self.lookup(0, 0)?,
+                result => return result,
+            };
+        }
+        self.link.wait(lane)
+    }
+
+    /// Waits for the answer of one write. A lost link is replaced once and then asked.
+    fn collect(&mut self, ticket: WriteTicket) -> Result<Frame, Error> {
+        let sent = self.sent(ticket)?;
+        let (op, lane) = (sent.frame.op, sent.frame.lane());
+        let error = match self.answer(op, lane) {
+            Ok(reply) => return self.check_reply(op, lane, reply),
+            Err(error) => error,
+        };
+        if matches!(error, Error::Corrupt) {
+            return Err(self.abandon(op, lane.request, error));
+        }
+        if let Err(cause) = self.reconnect() {
+            eprintln!("stage=reconnect op={op:?} error={cause:?}");
+            return Err(self.abandon(op, lane.request, error));
+        }
+        if self.unreceived(ticket).is_some() {
+            return Err(error);
+        }
+        match self.answer(op, lane) {
+            Ok(reply) => self.check_reply(op, lane, reply),
+            Err(error) => Err(self.abandon(op, lane.request, error)),
+        }
+    }
+
+    /// Ends a process whose answers can no longer be trusted.
+    fn abandon(&mut self, op: Op, request: u64, error: Error) -> Error {
         if let Err(cleanup) = self.terminate() {
             eprintln!("stage=reap error={cleanup:?}");
         }
-        eprintln!("stage=exchange op={op:?} request={id} error={error:?}");
-        if op.edits() && op != Op::Inspect {
+        eprintln!("stage=exchange op={op:?} request={request} error={error:?}");
+        let changes_document =
+            op.class() == Class::Session && !matches!(op, Op::NewDocument | Op::CloseDocument);
+        if changes_document {
             Error::CommitUnknown
         } else {
             error
         }
     }
 
-    fn request(
-        &mut self,
-        op: Op,
-        session: u128,
-        document: u64,
-        payload: Vec<u8>,
-    ) -> Result<Frame, Error> {
-        if self.requests.is_none() {
-            return Err(Error::InvalidHandle);
+    fn check_reply(&mut self, op: Op, lane: Lane, reply: Frame) -> Result<Frame, Error> {
+        let ok = reply.status == Status::Success;
+        let creates = ok && matches!(op, Op::NewDocument | Op::OpenResource);
+        let valid = reply.op == op
+            && reply.status != Status::VersionMismatch
+            && if op.class() == Class::Process {
+                (reply.session != 0) == (ok && op == Op::OpenSession) && reply.document == 0
+            } else {
+                reply.session == lane.session
+                    && (reply.document != 0) == (creates || op.needs_document())
+            };
+        if !valid {
+            return Err(self.abandon(op, lane.request, Error::Corrupt));
         }
-        let id = self
-            .last_request
-            .checked_add(1)
-            .ok_or(Error::ResourceLimit)?;
-        let mut frame = Frame::new(op, id, self.generation);
+        Ok(reply)
+    }
+
+    fn write(&mut self, frame: Frame) -> Result<Frame, Refusal> {
+        self.connected(frame.op)?;
+        let ticket = self.issue(frame)?;
+        let reply = self.collect(ticket)?;
+        self.settle(ticket)?;
+        refuse(reply)
+    }
+
+    fn read(&mut self, frame: Frame, bulk: Bulk) -> Result<Frame, Refusal> {
+        let op = frame.op;
+        self.connected(op)?;
+        let lane = self.query(frame, bulk)?;
+        match self.answer(op, lane) {
+            Ok(reply) => refuse(self.check_reply(op, lane, reply)?),
+            Err(error) => {
+                let broken = matches!(error, Error::Corrupt) || self.reconnect().is_err();
+                Err(if broken {
+                    self.abandon(op, lane.request, error)
+                } else {
+                    error
+                }
+                .into())
+            }
+        }
+    }
+
+    fn settle(&mut self, ticket: WriteTicket) -> Result<(), Error> {
+        let writes = self
+            .writes
+            .get_mut(&ticket.session)
+            .ok_or(Error::InvalidHandle)?;
+        if let Some(prefix) = writes.settle(ticket.number) {
+            let mut frame = Frame::new(Op::Confirm, prefix, self.generation);
+            frame.session = ticket.session;
+            // The next link repeats a confirmation that was lost.
+            if let Err(error) = self.link.notice(frame) {
+                eprintln!("stage=confirm request={prefix} error={error:?}");
+            }
+        }
+        Ok(())
+    }
+
+    fn frame(&self, op: Op, session: u128, document: u64, payload: Vec<u8>) -> Frame {
+        let mut frame = Frame::new(op, 0, self.generation);
         frame.session = session;
         frame.document = document;
         frame.payload = payload;
-        let result = self.exchange(frame).and_then(|reply| {
-            let ok = reply.status == Status::Success;
-            if reply.generation != self.generation || reply.status == Status::VersionMismatch {
-                return Err(Error::Corrupt);
-            }
-            if op.edits() {
-                if reply.session != session || reply.document != document {
-                    return Err(Error::Corrupt);
-                }
-            } else if (reply.session != 0) != (ok && op == Op::OpenSession)
-                || reply.document != if ok && op == Op::NewDocument { id } else { 0 }
-            {
-                return Err(Error::Corrupt);
-            }
-            Ok(reply)
-        });
-        let reply = result.map_err(|error| self.exchange_failure(op, id, error))?;
-        self.last_request = id;
-        reply.status.check()?;
-        Ok(reply)
+        frame
     }
 
     pub fn takeover(&mut self) -> Result<(), Error> {
         let began = Instant::now();
-        self.control(Op::Takeover, 0, 0)?;
+        let frame = self.frame(Op::Takeover, 0, 0, Vec::new());
+        self.write(frame).map_err(|refusal| refusal.error)?;
         self.timings.takeover = Some(began.elapsed());
         Ok(())
     }
 
     pub fn open_session(&mut self) -> Result<SessionHandle, Error> {
-        let reply = self.control(Op::OpenSession, 0, 0)?;
+        let frame = self.frame(Op::OpenSession, 0, 0, Vec::new());
+        let token = self.write(frame).map_err(|refusal| refusal.error)?.session;
+        self.writes.insert(token, Writes::default());
+        self.link.open_feed(token, false)?;
         Ok(SessionHandle {
             generation: self.generation,
-            token: reply.session,
+            token,
         })
     }
 
     fn authorize(&self, session: SessionHandle) -> Result<u128, Error> {
-        if session.generation != self.generation || session.token == 0 {
+        self.check_alive()?;
+        if session.generation != self.generation
+            || session.token == 0
+            || !self.writes.contains_key(&session.token)
+        {
             return Err(Error::InvalidHandle);
         }
         Ok(session.token)
     }
 
+    fn target(
+        &self,
+        session: SessionHandle,
+        document: DocumentHandle,
+    ) -> Result<(u128, u64), Error> {
+        if document.generation != self.generation || document.document == 0 {
+            return Err(Error::InvalidHandle);
+        }
+        Ok((self.authorize(session)?, document.document))
+    }
+
     pub fn new_document(&mut self, session: SessionHandle) -> Result<DocumentHandle, Error> {
-        let reply = self.control(Op::NewDocument, self.authorize(session)?, 0)?;
+        let frame = self.frame(Op::NewDocument, self.authorize(session)?, 0, Vec::new());
+        let reply = self.write(frame).map_err(|refusal| refusal.error)?;
         Ok(DocumentHandle {
             generation: self.generation,
             document: reply.document,
         })
     }
 
-    fn edit(
-        &mut self,
-        session: SessionHandle,
-        document: DocumentHandle,
-        op: Op,
-        revision: u64,
-        payload: Vec<u8>,
-    ) -> Result<DocumentState, Error> {
-        if document.generation != self.generation || document.document == 0 {
-            return Err(Error::InvalidHandle);
-        }
-        let token = self.authorize(session)?;
-        let reply = self.request(op, token, document.document, payload)?;
+    fn state(&mut self, op: Op, request: &Frame, reply: &Frame) -> Result<DocumentState, Error> {
+        let revision = Fields(&request.payload).u64()?;
         let expected = if matches!(op, Op::Inspect | Op::Restore) {
             Some(revision)
         } else {
             revision.checked_add(1)
         };
-        let state = decode_state(&reply.payload)
-            .map_err(|error| self.exchange_failure(op, reply.request, error))?;
-        if Some(state.revision) != expected {
-            return Err(self.exchange_failure(op, reply.request, Error::Corrupt));
-        }
-        Ok(state)
+        decode_state(&reply.payload)
+            .and_then(|state| {
+                (Some(state.revision) == expected)
+                    .then_some(state)
+                    .ok_or(Error::Corrupt)
+            })
+            .map_err(|error| self.abandon(op, reply.request, error))
     }
 
-    pub fn execute(
-        &mut self,
-        session: SessionHandle,
-        document: DocumentHandle,
+    fn command_frame(
+        &self,
+        (session, document): (u128, u64),
         expected: u64,
         command: &Command,
-    ) -> Result<DocumentState, Error> {
+        inputs: Option<Inputs>,
+    ) -> Result<Frame, Error> {
         let (op, atom) = match command {
             Command::InsertAtom(atom) => (Op::InsertAtom, atom.as_str()),
             Command::Undo => (Op::Undo, ""),
@@ -338,13 +636,129 @@ impl Worker {
         if atom.len() > MAX_ATOM_BYTES {
             return Err(Error::ResourceLimit);
         }
-        let mut payload = Vec::new();
-        payload
-            .try_reserve_exact(8 + atom.len())
-            .map_err(|_| Error::ResourceLimit)?;
-        payload.extend_from_slice(&expected.to_le_bytes());
-        payload.extend_from_slice(atom.as_bytes());
-        self.edit(session, document, op, expected, payload)
+        let payload = Body::default()
+            .u64(expected)
+            .u64(u64::from(inputs.is_some()))
+            .u64(inputs.map_or(0, |inputs| inputs.calculation))
+            .u64(inputs.map_or(0, |inputs| inputs.external))
+            .bytes(atom.as_bytes())
+            .finish();
+        Ok(self.frame(op, session, document, payload))
+    }
+
+    pub fn execute(
+        &mut self,
+        session: SessionHandle,
+        document: DocumentHandle,
+        expected: u64,
+        command: &Command,
+    ) -> Result<DocumentState, Error> {
+        let target = self.target(session, document)?;
+        let frame = self.command_frame(target, expected, command, None)?;
+        let request = frame.clone();
+        let reply = if *command == Command::Inspect {
+            self.read(frame, Bulk::None)
+        } else {
+            self.write(frame)
+        }
+        .map_err(|refusal| refusal.error)?;
+        self.state(request.op, &request, &reply)
+    }
+
+    /// Sends a write without waiting. `inputs` names the results it was computed from.
+    pub fn submit(
+        &mut self,
+        session: SessionHandle,
+        document: DocumentHandle,
+        expected: u64,
+        command: &Command,
+        inputs: Option<Inputs>,
+    ) -> Result<WriteTicket, Error> {
+        if *command == Command::Inspect {
+            return Err(Error::Unsupported);
+        }
+        let target = self.target(session, document)?;
+        let frame = self.command_frame(target, expected, command, inputs)?;
+        self.connected(frame.op)?;
+        self.issue(frame)
+    }
+
+    /// Waits for a submitted write. Its result stays available until it is confirmed.
+    pub fn wait(&mut self, ticket: WriteTicket) -> Result<DocumentState, Error> {
+        if self.unreceived(ticket).is_some() {
+            return Err(Error::Io(std::io::ErrorKind::ConnectionReset.into()));
+        }
+        let request = self.sent(ticket)?.frame.clone();
+        let reply = self.collect(ticket)?;
+        self.link.expect(&request, Some(reply.clone()))?;
+        reply.status.check()?;
+        self.state(request.op, &request, &reply)
+    }
+
+    /// Reports what the worker knows about a write. It never runs the write.
+    pub fn outcome(&mut self, ticket: WriteTicket) -> Result<Outcome, Error> {
+        if self.unreceived(ticket).is_some() {
+            return Ok(Outcome::NotReceived);
+        }
+        let request = match self.sent(ticket) {
+            Ok(sent) => sent.frame.clone(),
+            Err(_) => return Ok(Outcome::Unknown),
+        };
+        let known = loop {
+            if self.connected(request.op).is_err() {
+                return Ok(Outcome::Unknown);
+            }
+            if self.unreceived(ticket).is_some() {
+                return Ok(Outcome::NotReceived);
+            }
+            match self.lookup(ticket.session, ticket.number) {
+                Ok((_, known)) => break known,
+                // The link broke during the question, so it is asked again on the next one.
+                Err(Error::Io(_)) => {}
+                Err(error) => return Err(error),
+            }
+        };
+        Ok(match known {
+            Known::Missing => Outcome::NotReceived,
+            Known::Pending => Outcome::Pending,
+            Known::Expired => Outcome::Unknown,
+            Known::Finished(reply) => Outcome::Finished(match reply.status.check() {
+                Ok(()) => Ok(self.state(request.op, &request, &reply)?),
+                Err(error) => Err(error),
+            }),
+        })
+    }
+
+    /// Sends the same write again. Only one the worker never accepted gets a new ticket.
+    pub fn resend(&mut self, ticket: WriteTicket) -> Result<WriteTicket, Error> {
+        self.connected(Op::Outcome)?;
+        if let Some(frame) = self.unreceived(ticket).cloned() {
+            let next = self.issue(frame)?;
+            if let Some(writes) = self.writes.get_mut(&ticket.session) {
+                writes.unreceived.remove(&ticket.serial);
+            }
+            return Ok(next);
+        }
+        let frame = self.sent(ticket)?.frame.clone();
+        self.link.take_answer(frame.lane())?;
+        self.link.begin(frame, Bulk::None)?;
+        Ok(ticket)
+    }
+
+    /// Asks the worker to drop a write it has not started. Waiting tells how it ended.
+    pub fn cancel(&mut self, ticket: WriteTicket) -> Result<(), Error> {
+        let lane = self.sent(ticket)?.frame.lane();
+        self.link.notice(cancel_frame(self.generation, lane))
+    }
+
+    /// Lets the worker forget the result. The ticket expires and cannot be sent again.
+    pub fn confirm(&mut self, ticket: WriteTicket) -> Result<(), Error> {
+        let lane = self.sent(ticket)?.frame.lane();
+        if !self.link.answered(lane)? {
+            return Err(Error::Conflict);
+        }
+        self.link.take_answer(lane)?;
+        self.settle(ticket)
     }
 
     pub fn restore(
@@ -353,13 +767,11 @@ impl Worker {
         document: DocumentHandle,
         snapshot: &Checkpoint,
     ) -> Result<DocumentState, Error> {
-        self.edit(
-            session,
-            document,
-            Op::Restore,
-            snapshot.revision,
-            encode_checkpoint(snapshot)?,
-        )
+        let (token, number) = self.target(session, document)?;
+        let frame = self.frame(Op::Restore, token, number, encode_checkpoint(snapshot)?);
+        let request = frame.clone();
+        let reply = self.write(frame).map_err(|refusal| refusal.error)?;
+        self.state(Op::Restore, &request, &reply)
     }
 
     pub fn close_document(
@@ -367,37 +779,272 @@ impl Worker {
         session: SessionHandle,
         document: DocumentHandle,
     ) -> Result<(), Error> {
-        if document.generation != self.generation {
-            return Err(Error::InvalidHandle);
-        }
-        self.control(
-            Op::CloseDocument,
-            self.authorize(session)?,
-            document.document,
-        )?;
+        let (token, number) = self.target(session, document)?;
+        let frame = self.frame(Op::CloseDocument, token, number, Vec::new());
+        self.write(frame).map_err(|refusal| refusal.error)?;
         Ok(())
     }
 
     pub fn close_session(&mut self, session: SessionHandle) -> Result<(), Error> {
-        self.control(Op::CloseSession, self.authorize(session)?, 0)?;
+        let token = self.authorize(session)?;
+        let frame = self.frame(Op::CloseSession, token, 0, Vec::new());
+        self.write(frame).map_err(|refusal| refusal.error)?;
+        self.writes.remove(&token);
+        self.link.close_session(token)
+    }
+
+    /// Gives a session read-only bytes. A number and generation it already holds is not sent.
+    pub fn share(
+        &mut self,
+        session: SessionHandle,
+        id: u64,
+        generation: u64,
+        data: &Arc<Vec<u8>>,
+    ) -> Result<ResourceRef, Error> {
+        let token = self.authorize(session)?;
+        if data.len() > MAX_RESOURCE_BYTES {
+            return Err(Error::ResourceLimit);
+        }
+        let size = data.len() as u64;
+        let payload = Body::default().u64(id).u64(generation).u64(size).finish();
+        self.connected(Op::Share)?;
+        let frame = self.frame(Op::Share, token, 0, payload);
+        let lane = self.query(frame, Bulk::Upload(Arc::clone(data)))?;
+        let reply = self.link.wait(lane);
+        self.link.end_upload(lane)?;
+        self.check_reply(Op::Share, lane, reply?)?.status.check()?;
+        Ok(ResourceRef {
+            id,
+            generation,
+            range: 0..size,
+        })
+    }
+
+    /// Lets the worker drop shared bytes. Documents that already use them keep their copy.
+    pub fn withdraw(
+        &mut self,
+        session: SessionHandle,
+        id: u64,
+        generation: u64,
+    ) -> Result<(), Error> {
+        let payload = Body::default().u64(id).u64(generation).finish();
+        let frame = self.frame(Op::Withdraw, self.authorize(session)?, 0, payload);
+        self.connected(Op::Withdraw)?;
+        self.link.notice(frame)
+    }
+
+    pub fn open_document(
+        &mut self,
+        session: SessionHandle,
+        source: &ResourceRef,
+    ) -> Result<DocumentHandle, Failure> {
+        let payload = source.encode(Body::default()).finish();
+        let frame = self.frame(Op::OpenResource, self.authorize(session)?, 0, payload);
+        let reply = self
+            .write(frame)
+            .map_err(|refusal| locate(refusal, None, None))?;
+        Ok(DocumentHandle {
+            generation: self.generation,
+            document: reply.document,
+        })
+    }
+
+    pub fn attach_font(
+        &mut self,
+        session: SessionHandle,
+        document: DocumentHandle,
+        font: &ResourceRef,
+    ) -> Result<(), Failure> {
+        let (token, number) = self.target(session, document)?;
+        let payload = font.encode(Body::default()).finish();
+        let frame = self.frame(Op::AttachFont, token, number, payload);
+        self.write(frame)
+            .map_err(|refusal| locate(refusal, Some(number), None))?;
         Ok(())
     }
 
-    fn join_pump(&mut self) -> Result<(), Error> {
-        self.requests.take();
-        if let Some(pump) = self.pump.take() {
-            pump.join().map_err(|_| Error::InternalError)?;
+    /// Asks for a picture of a view. `surface` says which picture the host already has.
+    pub fn render(
+        &mut self,
+        session: SessionHandle,
+        document: DocumentHandle,
+        request: &ViewRequest,
+        surface: &Surface,
+    ) -> Result<FrameUpdate, Failure> {
+        if self.handshake.pixel_formats & Handshake::RGBA8 == 0 {
+            return Err(Error::Unsupported.into());
         }
-        Ok(())
+        let (token, number) = self.target(session, document)?;
+        let base = surface.base(&self.link, request.view);
+        let payload = Body::default()
+            .u64(request.view)
+            .u64(request.revision)
+            .option(base)
+            .u64(u64::from(request.width))
+            .u64(u64::from(request.height))
+            .u64(request.scale.to_bits())
+            .u64(u64::from(request.scroll))
+            .finish();
+        let frame = self.frame(Op::Render, token, number, payload);
+        let reply = self
+            .read(frame, Bulk::Download)
+            .map_err(|refusal| locate(refusal, Some(number), Some(request.revision)))?;
+        let info = FrameInfo::decode(&reply.payload)
+            .map_err(|error| self.abandon(Op::Render, reply.request, error))?;
+        if info.view != request.view
+            || info.revision != request.revision
+            || (info.width, info.height) != (request.width, request.height)
+            || info.base.is_some() && info.base != base
+        {
+            return Err(self
+                .abandon(Op::Render, reply.request, Error::Corrupt)
+                .into());
+        }
+        Ok(FrameUpdate::new(
+            self.link.share(),
+            self.generation,
+            (token, number, reply.request),
+            info,
+        )?)
+    }
+
+    /// Brings a surface up to date, asking for the whole view when its base is gone.
+    pub fn refresh(
+        &mut self,
+        session: SessionHandle,
+        document: DocumentHandle,
+        request: &ViewRequest,
+        surface: &mut Surface,
+    ) -> Result<(), Failure> {
+        let update = self.render(session, document, request, surface)?;
+        surface.apply(update)
+    }
+
+    /// Frees a view with every picture the worker keeps for it.
+    pub fn close_view(
+        &mut self,
+        session: SessionHandle,
+        document: DocumentHandle,
+        view: u64,
+    ) -> Result<(), Error> {
+        let (token, number) = self.target(session, document)?;
+        self.connected(Op::Release)?;
+        let payload = Body::default().u64(view).u64(CLOSE_VIEW).finish();
+        self.link
+            .notice(self.frame(Op::Release, token, number, payload))
+    }
+
+    fn download(
+        &mut self,
+        op: Op,
+        (token, number): (u128, u64),
+        payload: Vec<u8>,
+        revision: Option<u64>,
+    ) -> Result<Transfer, Failure> {
+        let tag = Fields(&payload).u64()?;
+        let expected = if op == Op::Media {
+            Fields(&payload[8..]).u64()?
+        } else {
+            tag
+        };
+        let frame = self.frame(op, token, number, payload);
+        let reply = self
+            .read(frame, Bulk::Download)
+            .map_err(|refusal| locate(refusal, Some(number), revision))?;
+        let mut fields = Fields(&reply.payload);
+        let total = match (fields.u64()?, fields.u64()?) {
+            (same, total) if same == expected => total,
+            _ => return Err(self.abandon(op, reply.request, Error::Corrupt).into()),
+        };
+        Ok(Transfer::new(
+            self.link.share(),
+            self.generation,
+            (token, reply.request),
+            total,
+        )?)
+    }
+
+    /// Writes the document in its own format at exactly this revision.
+    pub fn export(
+        &mut self,
+        session: SessionHandle,
+        document: DocumentHandle,
+        revision: u64,
+    ) -> Result<Transfer, Failure> {
+        let target = self.target(session, document)?;
+        let payload = Body::default().u64(revision).finish();
+        self.download(Op::Export, target, payload, Some(revision))
+    }
+
+    /// Fetches the bytes of a media instance while its playback generation is current.
+    pub fn media(
+        &mut self,
+        session: SessionHandle,
+        document: DocumentHandle,
+        instance: u64,
+        generation: u64,
+    ) -> Result<Transfer, Failure> {
+        let target = self.target(session, document)?;
+        let payload = Body::default().u64(instance).u64(generation).finish();
+        self.download(Op::Media, target, payload, None)
+    }
+
+    /// Runs one playback step at most once and returns the state after it.
+    pub fn play(
+        &mut self,
+        session: SessionHandle,
+        document: DocumentHandle,
+        revision: u64,
+        now_ms: u64,
+        command: PlayCommand,
+    ) -> Result<PlaybackState, Failure> {
+        let (token, number) = self.target(session, document)?;
+        let payload = command
+            .encode(Body::default().u64(now_ms).u64(revision))
+            .finish();
+        let reply = self
+            .write(self.frame(Op::Play, token, number, payload))
+            .map_err(|refusal| locate(refusal, Some(number), Some(revision)))?;
+        let mut fields = Fields(&reply.payload);
+        PlaybackState::decode(&mut fields)
+            .and_then(|state| fields.end().map(|()| state))
+            .map_err(|error| self.abandon(Op::Play, reply.request, error).into())
+    }
+
+    /// Returns the next event of a session, or its full state after events were lost.
+    pub fn next_event(
+        &mut self,
+        session: SessionHandle,
+        timeout: Duration,
+    ) -> Result<Option<Delivery>, Error> {
+        if self.handshake.features & Handshake::EVENTS == 0 {
+            return Err(Error::Unsupported);
+        }
+        let token = self.authorize(session)?;
+        Ok(match self.link.next_event(token, timeout)? {
+            Next::Nothing => None,
+            Next::Disconnected => Some(Delivery::Disconnected),
+            Next::Event(sequence, event) => Some(Delivery::Event { sequence, event }),
+            Next::Lost => {
+                let frame = self.frame(Op::Sync, token, 0, Vec::new());
+                let reply = self
+                    .read(frame, Bulk::None)
+                    .map_err(|refusal| refusal.error)?;
+                let snapshot = SessionSnapshot::decode(&reply.payload)
+                    .map_err(|error| self.abandon(Op::Sync, reply.request, error))?;
+                Some(Delivery::Snapshot(snapshot))
+            }
+        })
     }
 
     pub(super) fn terminate(&mut self) -> Result<(), Error> {
+        self.alive = false;
         let exited = self.child.try_wait()?;
         if exited.is_none() {
             self.child.kill()?;
             self.child.wait()?;
         }
-        self.join_pump()?;
+        self.link.close()?;
         if let Some(status) = exited {
             eprintln!("stage=worker_exit pid={} status={status}", self.pid());
         }
@@ -405,11 +1052,13 @@ impl Worker {
     }
 
     pub fn shutdown(mut self) -> Result<(), Error> {
-        self.control(Op::Shutdown, 0, 0)?;
+        let frame = self.frame(Op::Shutdown, 0, 0, Vec::new());
+        self.write(frame).map_err(|refusal| refusal.error)?;
         let began = Instant::now();
         loop {
             if let Some(status) = self.child.try_wait()? {
-                self.join_pump()?;
+                self.alive = false;
+                self.link.close()?;
                 return if status.success() {
                     Ok(())
                 } else {
@@ -424,9 +1073,72 @@ impl Worker {
     }
 }
 
+enum Known {
+    Missing,
+    Pending,
+    Finished(Frame),
+    Expired,
+}
+
+fn refuse(reply: Frame) -> Result<Frame, Refusal> {
+    match reply.status.check() {
+        Ok(()) => Ok(reply),
+        Err(error) => Err(Refusal {
+            error,
+            place: if reply.op.locates() {
+                decode_place(&reply)?
+            } else {
+                None
+            },
+        }),
+    }
+}
+
+fn locate(refusal: Refusal, document: Option<u64>, revision: Option<u64>) -> Failure {
+    refusal.error.at(Subject {
+        document,
+        revision,
+        place: refusal.place,
+    })
+}
+
+fn greet(
+    link: &Link,
+    op: Op,
+    key: u128,
+    generation: u128,
+    offer: Handshake,
+) -> Result<(u128, Handshake), Error> {
+    let mut first = Frame::new(op, 1, generation);
+    first.session = key;
+    first.hello = Some(offer);
+    let ready = link.greet(first)?;
+    let actual = ready.hello.ok_or(Error::Corrupt)?;
+    if ready.op != op || ready.request != 1 || ready.session != 0 || ready.document != 0 {
+        return Err(Error::Corrupt);
+    }
+    if ready.status != Status::Success && ready.generation != 0 {
+        return Err(Error::Corrupt);
+    }
+    if ready.status == Status::VersionMismatch {
+        return Err(Error::VersionMismatch {
+            expected: offer,
+            actual,
+        });
+    }
+    ready.status.check()?;
+    if ready.generation == 0
+        || crate::local_handshake().negotiate(offer) != Ok(actual)
+        || actual.max_message_bytes < MAX_FRAME_BYTES as u32
+    {
+        return Err(Error::Corrupt);
+    }
+    Ok((ready.generation, actual))
+}
+
 impl Drop for Worker {
     fn drop(&mut self) {
-        if self.pump.is_some()
+        if self.alive
             && let Err(error) = self.terminate()
         {
             eprintln!("stage=reap error={error:?}");

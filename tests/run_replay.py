@@ -11,7 +11,9 @@ from replay import FIELDS, ROOT, TABLES, baseline
 HEADER = "\t".join([*FIELDS, "status", "stage", "code"])
 
 
-CRYPTO_UNIT = re.compile(rb"\x00msoffice_crypto\.[0-9a-f]{16}-cgu\.[0-9]{1,3}\x00")
+# The compiler packs literals together, so one ending in "s" can precede an OOXML or ODF name.
+HARMLESS = re.compile(rb"\x00msoffice_crypto\.[0-9a-f]{16}-cgu\.[0-9]{1,3}(?=\x00)|Cs[0-9A-Za-z]{1,13}_15msoffice_crypto"
+                         rb"|[/\\]msoffice-crypto-[0-9]+\.[0-9]+\.[0-9]+[/\\]src[/\\]|soffice(?:Document|:[a-z])")
 
 
 def check_product(image):
@@ -21,13 +23,13 @@ def check_product(image):
     if not image:
         raise ValueError("empty_image")
     folded = image.lower()
+    harmless = {found.start() + found[0].index(b"soffice") for found in HARMLESS.finditer(image)}
     for token in tokens:
         for encoding in ("ascii", "utf-16-le"):
             needle = token.lower().encode(encoding)
             offset = folded.find(needle)
             while offset >= 0:
-                if (token != "soffice" or encoding != "ascii" or offset < 2
-                        or not CRYPTO_UNIT.match(image, offset - 2)):
+                if token != "soffice" or encoding != "ascii" or offset not in harmless:
                     raise ValueError((token, encoding))
                 offset = folded.find(needle, offset + len(needle))
 

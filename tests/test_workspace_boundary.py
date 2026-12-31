@@ -181,11 +181,18 @@ class WorkspaceBoundary(unittest.TestCase):
 
     def test_crypto_compilation_unit_is_distinct_from_an_office_program(self):
         unit = b"\0msoffice_crypto.aaaabbbbccccdddd-cgu.01\0"
+        symbol = b"_RNvNtCs9d8pRq2AbCd_15msoffice_crypto7decrypt"
         check_product(unit + unit.replace(b".01", b".02"))
+        path = b"/registry/src/index/msoffice-crypto-0.1.1/src/cfb.rs"
+        check_product(unit + symbol + path + path.replace(b"/", b"\\"))
+        check_product(b"_rels/.relsofficeDocument\0text:sofficeDocument" + b"stylesoffice:document-styles")
         for image in (
             b"soffice.exe\0" + unit, unit + b"SOFFICE", unit + "soffice".encode("utf-16-le"),
             b"\0msoffice_crypto.dll\0", b"msoffice_crypto", b"\0msoffice_crypto.fake-cgu.0\0",
             unit[:-1] + b".exe\0", unit + b"\0libsofficeapp.so", b"x" + unit[1:],
+            symbol + b"\0soffice", b"_15msoffice_crypto", symbol.replace(b"msoffice", b"xsoffice"),
+            b"soffice --headless", b"/usr/bin/soffice\0", b"soffice:8100", b"sofficedocument",
+            b"msoffice-crypto", path.replace(b"/src/cfb", b"/soffice"), path.replace(b"/msoffice", b"/soffice"),
         ):
             with self.subTest(image=image), self.assertRaises(ValueError):
                 check_product(image)

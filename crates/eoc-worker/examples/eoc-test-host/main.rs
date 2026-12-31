@@ -9,6 +9,8 @@ mod fonts;
 mod functions;
 mod history;
 mod instance;
+// The probes reuse the worker's own frames and only part of what these modules offer.
+#[allow(dead_code)]
 #[path = "../../src/launch.rs"]
 mod launch;
 mod panes;
@@ -31,10 +33,15 @@ mod table_parallel;
 mod table_save;
 mod table_sparse;
 mod tiles;
+#[cfg(unix)]
+#[allow(unsafe_code, dead_code)]
+#[path = "../../src/unix.rs"]
+mod unix;
 #[cfg(windows)]
-#[allow(unsafe_code)]
+#[allow(unsafe_code, dead_code)]
 #[path = "../../src/windows.rs"]
 mod windows;
+#[allow(dead_code)]
 #[path = "../../src/wire.rs"]
 mod wire;
 mod word;

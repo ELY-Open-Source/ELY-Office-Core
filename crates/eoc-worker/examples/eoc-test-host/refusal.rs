@@ -71,10 +71,10 @@ fn send(mut channel: impl Read + Write, key: u128, case: &Case, control: bool) -
     let open = Frame::new(Op::OpenSession, 2, ready.generation);
     let session = exchange(&mut channel, open)?.session;
     check(session != 0, "session", "empty")?;
-    let mut new = Frame::new(Op::NewDocument, 3, ready.generation);
+    let mut new = Frame::new(Op::NewDocument, 1, ready.generation);
     new.session = session;
     let document = exchange(&mut channel, new)?.document;
-    check(document == 3, "document", "id")?;
+    check(document == 1, "document", "id")?;
     let mut bytes = old_frame(case, document)?;
     if control {
         let tag = bytes[4];
@@ -123,13 +123,14 @@ fn wait(mut child: Child) -> Result<Output, Failure> {
 
 fn reject(program: &Path, case: &Case, control: bool) -> Outcome {
     let (mut command, channel, key) = launch::prepare(program)?;
+    let secret = key.value;
     let mut child = command.stderr(Stdio::piped()).spawn()?;
     drop(command);
     let identified = launch::identify(&mut child, key);
     let output = thread::scope(|scope| {
         let sender = scope.spawn(move || {
-            identified?;
-            send(channel, key, case, control)
+            let _lifeline = identified?;
+            send(channel, secret, case, control)
         });
         let result = wait(child);
         let sent = sender

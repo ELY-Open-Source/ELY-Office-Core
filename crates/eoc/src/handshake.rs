@@ -22,6 +22,14 @@ impl Handshake {
     pub const TAKEOVER: u64 = 1 << 2;
     pub const DOCUMENT_EDITS: u64 = 1 << 3;
     pub const BATCH: u64 = 1 << 4;
+    pub const RECONNECT: u64 = 1 << 5;
+    pub const RESOURCES: u64 = 1 << 6;
+    pub const FRAMES: u64 = 1 << 7;
+    pub const EVENTS: u64 = 1 << 8;
+    pub const PLAYBACK: u64 = 1 << 9;
+
+    /// Premultiplied sRGB, eight bits per channel in R, G, B, A order.
+    pub const RGBA8: u32 = 1;
 
     pub fn negotiate(self, peer: Self) -> Result<Self, NegotiationError> {
         if self.protocol != peer.protocol || self.build != peer.build {

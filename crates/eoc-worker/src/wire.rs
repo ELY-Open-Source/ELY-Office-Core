@@ -5,6 +5,7 @@ use crate::{Error, Handshake, MAX_ATOM_BYTES, MAX_ATOMS};
 pub(super) const CONTROL_BYTES: usize = 54;
 pub(super) const HELLO_BYTES: usize = CONTROL_BYTES + 39;
 pub(super) const MAX_FRAME_BYTES: usize = CONTROL_BYTES + 12 + MAX_ATOMS * (2 + MAX_ATOM_BYTES);
+pub(super) const CHUNK_BYTES: usize = 32 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
@@ -23,6 +24,45 @@ pub(super) enum Op {
     Redo,
     Inspect,
     Restore,
+    Resume,
+    Outcome,
+    Confirm,
+    Cancel,
+    Credit,
+    Release,
+    Chunk,
+    Event,
+    Sync,
+    Share,
+    Withdraw,
+    OpenResource,
+    AttachFont,
+    Render,
+    Export,
+    Play,
+    Media,
+}
+
+/// Whose numbering a request follows, and whether a repeat may run again.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Class {
+    Greeting,
+    /// At most once, numbered per process.
+    Process,
+    /// At most once, numbered per session.
+    Session,
+    /// Read only, numbered per process generation and never repeated.
+    Query,
+    /// One way.
+    Notice,
+}
+
+/// The identity of one request. Its answer, cancellation and stream name the same lane.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub(super) struct Lane {
+    pub write: bool,
+    pub session: u128,
+    pub request: u64,
 }
 
 impl Op {
@@ -43,6 +83,23 @@ impl Op {
             Redo,
             Inspect,
             Restore,
+            Resume,
+            Outcome,
+            Confirm,
+            Cancel,
+            Credit,
+            Release,
+            Chunk,
+            Event,
+            Sync,
+            Share,
+            Withdraw,
+            OpenResource,
+            AttachFont,
+            Render,
+            Export,
+            Play,
+            Media,
         ]
         .into_iter()
         .find(|op| *op as u8 == value)
@@ -50,7 +107,69 @@ impl Op {
     }
 
     pub(super) fn greeting(self) -> bool {
-        matches!(self, Self::Start | Self::Standby | Self::Batch)
+        self.class() == Class::Greeting
+    }
+
+    pub(super) fn class(self) -> Class {
+        use Op::*;
+        match self {
+            Start | Standby | Batch | Resume => Class::Greeting,
+            Takeover | OpenSession | CloseSession | Shutdown => Class::Process,
+            NewDocument | CloseDocument | InsertAtom | Undo | Redo | Restore | OpenResource
+            | AttachFont | Play => Class::Session,
+            Inspect | Outcome | Sync | Share | Render | Export | Media => Class::Query,
+            Confirm | Cancel | Credit | Release | Chunk | Event | Withdraw => Class::Notice,
+        }
+    }
+
+    /// Requests of protocol 1 keep their bare refusals and empty bodies.
+    fn carries(self) -> bool {
+        use Op::*;
+        !matches!(
+            self,
+            Start
+                | Standby
+                | Batch
+                | Resume
+                | Takeover
+                | OpenSession
+                | CloseSession
+                | Shutdown
+                | NewDocument
+                | CloseDocument
+                | Confirm
+        )
+    }
+
+    pub(super) fn needs_document(self) -> bool {
+        use Op::*;
+        self.edits()
+            || matches!(
+                self,
+                CloseDocument | AttachFont | Render | Export | Play | Media | Release
+            )
+    }
+
+    pub(super) fn needs_session(self) -> bool {
+        use Op::*;
+        self.needs_document()
+            || matches!(
+                self,
+                CloseSession | NewDocument | OpenResource | Sync | Share | Withdraw
+            )
+    }
+
+    pub(super) fn lengthy(self) -> bool {
+        self.locates() || matches!(self, Self::Restore | Self::Shutdown)
+    }
+
+    /// Refusals of these requests name the place that caused them.
+    pub(super) fn locates(self) -> bool {
+        use Op::*;
+        matches!(
+            self,
+            OpenResource | AttachFont | Render | Export | Play | Media
+        )
     }
 
     pub(super) fn edits(self) -> bool {
@@ -74,10 +193,20 @@ pub(super) enum Status {
     Unsupported,
     Corrupt,
     StaleRevision = 11,
+    PasswordRequired,
+    InvalidPassword,
+    ProtectionUnavailable,
+    ReadOnly,
+    CommitUnknown,
+    CalculationFailed,
+    LossySave,
+    Cancelled,
+    DeviceLost,
+    IoError,
 }
 
 impl Status {
-    fn decode(value: u8) -> Result<Self, Error> {
+    pub(super) fn decode(value: u8) -> Result<Self, Error> {
         use Status::*;
         [
             Success,
@@ -90,10 +219,44 @@ impl Status {
             Unsupported,
             Corrupt,
             StaleRevision,
+            PasswordRequired,
+            InvalidPassword,
+            ProtectionUnavailable,
+            ReadOnly,
+            CommitUnknown,
+            CalculationFailed,
+            LossySave,
+            Cancelled,
+            DeviceLost,
+            IoError,
         ]
         .into_iter()
         .find(|status| *status as u8 == value)
         .ok_or(Error::Corrupt)
+    }
+
+    pub(super) fn of(error: &Error) -> Self {
+        match error {
+            Error::Io(_) | Error::Timeout => Self::IoError,
+            Error::Random(_) | Error::InternalError | Error::Exit(_) => Self::InternalError,
+            Error::Corrupt => Self::Corrupt,
+            Error::VersionMismatch { .. } => Self::VersionMismatch,
+            Error::Unauthorized => Self::Unauthorized,
+            Error::InvalidHandle => Self::InvalidHandle,
+            Error::Unsupported => Self::Unsupported,
+            Error::StaleRevision => Self::StaleRevision,
+            Error::CommitUnknown => Self::CommitUnknown,
+            Error::Conflict => Self::Conflict,
+            Error::ResourceLimit => Self::ResourceLimit,
+            Error::PasswordRequired => Self::PasswordRequired,
+            Error::InvalidPassword => Self::InvalidPassword,
+            Error::ProtectionUnavailable => Self::ProtectionUnavailable,
+            Error::ReadOnly => Self::ReadOnly,
+            Error::CalculationFailed => Self::CalculationFailed,
+            Error::LossySave => Self::LossySave,
+            Error::Cancelled => Self::Cancelled,
+            Error::DeviceLost => Self::DeviceLost,
+        }
     }
 
     pub(super) fn check(self) -> Result<(), Error> {
@@ -106,11 +269,22 @@ impl Status {
             Self::InternalError => Error::InternalError,
             Self::Unsupported => Error::Unsupported,
             Self::StaleRevision => Error::StaleRevision,
+            Self::PasswordRequired => Error::PasswordRequired,
+            Self::InvalidPassword => Error::InvalidPassword,
+            Self::ProtectionUnavailable => Error::ProtectionUnavailable,
+            Self::ReadOnly => Error::ReadOnly,
+            Self::CommitUnknown => Error::CommitUnknown,
+            Self::CalculationFailed => Error::CalculationFailed,
+            Self::LossySave => Error::LossySave,
+            Self::Cancelled => Error::Cancelled,
+            Self::DeviceLost => Error::DeviceLost,
+            Self::IoError => Error::Io(io::ErrorKind::Other.into()),
             Self::Corrupt | Self::VersionMismatch => Error::Corrupt,
         })
     }
 }
 
+#[derive(Clone, Debug)]
 pub(super) struct Frame {
     pub op: Op,
     pub status: Status,
@@ -142,15 +316,31 @@ impl Frame {
         }
     }
 
-    fn check_size(&self, size: usize) -> Result<(), Error> {
-        if self.op.edits() && self.status == Status::Success {
-            if !(8..=MAX_FRAME_BYTES - CONTROL_BYTES).contains(&size) {
-                return Err(Error::Corrupt);
-            }
-        } else if size != 0 {
-            return Err(Error::Corrupt);
+    pub(super) fn lane(&self) -> Lane {
+        let write = matches!(self.op.class(), Class::Process | Class::Session);
+        Lane {
+            write,
+            session: if self.op.class() == Class::Process {
+                0
+            } else {
+                self.session
+            },
+            request: self.request,
         }
-        Ok(())
+    }
+
+    pub(super) fn size(&self) -> usize {
+        CONTROL_BYTES + self.payload.len()
+    }
+
+    fn check_size(&self, size: usize) -> Result<(), Error> {
+        let body = (8..=MAX_FRAME_BYTES - CONTROL_BYTES).contains(&size);
+        let valid = if self.op.edits() && self.status == Status::Success {
+            body
+        } else {
+            size == 0 || (body && self.op.carries() && !self.op.edits())
+        };
+        valid.then_some(()).ok_or(Error::Corrupt)
     }
 
     pub(super) fn write(&self, output: &mut impl Write) -> Result<(), Error> {
@@ -251,6 +441,16 @@ impl Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retired_codes_stay_unassigned() {
+        for code in [8, 9, 10, 44, 45] {
+            assert!(matches!(Op::decode(code), Err(Error::Corrupt)));
+        }
+        for code in [9, 10] {
+            assert!(matches!(Status::decode(code), Err(Error::Corrupt)));
+        }
+    }
 
     fn sample(op: Op) -> Frame {
         Frame {
