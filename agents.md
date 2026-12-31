@@ -45,6 +45,7 @@
 - 演示稿用 `SlideSetup` 管理起始页码与备注纸张。用 `Snapshot::preview_slide_resize` 比较原有和新增越界，按页和 `SlideOverflowTarget` 定位对象或继承字段。事务用 `resize_slides` 改稿。放映用 `SlideSize::fit_screen` 投影到屏幕。
 - 用 `effective_slide_theme`、`effective_slide_fonts` 与 `slide_display` 读取继承结果。模型复用工作区的 `unicode-script`。重新应用版式调用 `reapply_layout`，清除局部格式调用 `reset_box_format`。用 `presented_box` 和 `slide_fields` 取放映与输出内容。动画段号按物理段落计算，手动换行保留在原段。
 - 放映用 `eoc::show::session::Show`。宿主按输出目标取帧并在提交前调用 `accepts`。断开先 `Detach`，确认屏幕后 `Bind` 和 `Resume`。可编辑范围用 `Session::plan_slide_range` 检查依赖。静态输出用 `eoc_export::show::Output`，两者绑定源快照。
+- 放映恢复用 `Show::checkpoint` 与 `Show::restore`，恢复后先 `Bind` 再 `Resume`。观众画面经 `Surface::picture` 合成，用 `Show::take` 取出。计分板用 `eoc_table::score::Grant` 读取，经 `allow_scores` 授权后由 `report_scores` 提交。
 - 每份工作簿复用 `eoc_table::calculation::Calculator`。传快照版本、`Command`、时间和种子。读取 `Snapshot::confirmed_result`，用 `pending_formulas` 区分未确认结果。批量移动和排序用 `remap`。数值输出指定 `Locale` 和 `DateSystem`。
 - [`eoc-export`](crates/eoc-export/) 通过 `DocumentOutput` 持有快照、字体和物理页。预览用 `preview`，打印和 PDF 用同一个 `select` 结果。合并使用 `Session::mail_merge`，生成的记录不回写原文档。
 - 文档表格复用 `Table` 和 `TableLayout`，行列宽高用 twip。图片位置和轮廓经 `place_picture` 和 `text_intervals` 计算。输入与输出坐标见 `WrapContext`。引用定位用 `reference_index`，跳转与返回用 `Session::jump` 和 `go_back`。域更新传已确认的物理页和字段编号。
