@@ -92,7 +92,7 @@ pub(super) struct Link {
     state: Mutex<State>,
     output: Condvar,
     input: Condvar,
-    channel: Channel,
+    channel: Mutex<Option<Channel>>,
     threads: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -200,7 +200,7 @@ impl Link {
             }),
             output: Condvar::new(),
             input: Condvar::new(),
-            channel,
+            channel: Mutex::new(Some(channel)),
             threads: Mutex::default(),
         });
         for (name, run) in [
@@ -294,7 +294,9 @@ impl Link {
     /// Breaks the connection and waits for both threads. Later calls have no effect.
     pub(super) fn close(&self) -> Result<(), Error> {
         self.fail(Fault::Io(io::ErrorKind::NotConnected));
-        self.channel.close()?;
+        if let Some(channel) = &*self.channel.lock().map_err(|_| Error::InternalError)? {
+            channel.close()?;
+        }
         let threads: Vec<_> = self
             .threads
             .lock()
@@ -304,6 +306,11 @@ impl Link {
         for thread in threads {
             thread.join().map_err(|_| Error::InternalError)?;
         }
+        // macOS wakes a worker blocked in a write only when the last handle is gone.
+        self.channel
+            .lock()
+            .map_err(|_| Error::InternalError)?
+            .take();
         Ok(())
     }
 
