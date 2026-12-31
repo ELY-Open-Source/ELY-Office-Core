@@ -77,7 +77,7 @@ def main():
     options = ["--workspace", "--locked", "--target", target]
     run("cargo", "fmt", "--all", "--check")
     run("cargo", "clippy", *options, "--all-targets", "--all-features", "--", "-D", "warnings")
-    run("cargo", "test", *options, "--all-features")
+    run("cargo", "test", *options, "--all-features", "--no-fail-fast")
     example = ["--example", "eoc-test-host"]
     run("cargo", "test", *options, *example)
     command = ["cargo", "build", *options, "--release", "--lib", "--bins", *example, "--message-format=json"]
@@ -98,7 +98,7 @@ def main():
     run("rustup", "toolchain", "install", "1.100.0", "--profile", "minimal", "--no-self-update")
     os.environ["RUSTUP_TOOLCHAIN"] = "1.100.0"
     check_compiler(target, "1.100.0")
-    run("cargo", "test", *options, "--all-features")
+    run("cargo", "test", *options, "--all-features", "--no-fail-fast")
     run("cargo", "test", *options, *example)
 
 
