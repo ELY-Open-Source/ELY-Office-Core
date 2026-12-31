@@ -307,6 +307,20 @@ impl Snapshot {
         })
     }
 
+    pub(super) fn results_differ(
+        &self,
+        saved: &Model,
+        results: &OrdMap<CellAddress, CalculatedValue>,
+    ) -> bool {
+        if self.results.ptr_eq(results) {
+            return false;
+        }
+        let previous = results.iter().filter_map(|(cell, value)| {
+            saved.changed_cache(*cell, value).then_some((*cell, value))
+        });
+        !self.calculated_cells().eq(previous)
+    }
+
     pub fn results_in(
         &self,
         table: crate::ObjectId,

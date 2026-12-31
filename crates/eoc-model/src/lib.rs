@@ -46,8 +46,8 @@ pub use diagnostics::{
 };
 pub use document::{
     Affinity, BatchEdit, CalculatedValue, Calculation, CalculationState, ChangeKind, ContentId,
-    Document, DocumentId, EditTarget, LinkedSheet, Loader, Snapshot, TextAnchor, Transaction,
-    Typing, Version,
+    Document, DocumentId, EditTarget, LinkedSheet, Loader, SaveState, Snapshot, TextAnchor,
+    Transaction, Typing, UnwrittenCalculation, Version,
 };
 pub use equation::{Equation, MathOperator};
 pub use format::DateSystem;

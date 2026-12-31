@@ -174,6 +174,7 @@ impl Loader {
             mem::swap(&mut state.undo, &mut undo);
             mem::swap(&mut state.redo, &mut redo);
             mem::swap(&mut state.saved, &mut saved);
+            state.saved_external = external;
             publish(state, next);
             self.baseline = baseline;
             return Ok(self.baseline.clone());

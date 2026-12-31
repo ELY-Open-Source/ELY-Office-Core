@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 
 mod accessibility;
+mod autosave;
 mod drag;
+mod file_state;
 mod files;
 mod find;
 mod format;
@@ -14,9 +16,17 @@ mod pointer;
 mod selection;
 
 pub use accessibility::{CellValue, Role, SemanticAction, SemanticId, SemanticNode, Semantics};
+pub use autosave::{
+    Action as AutosaveAction, Autosave, Error as AutosaveError, PauseReason, RecoveryOutcome,
+    Request, RequestId, Running, Status as AutosaveStatus, Task, Waiting, WriteProgress, Written,
+};
 pub use drag::DrawingDrag;
 pub use eoc_model::{Affinity, EditTarget, TextAnchor};
 pub use eoc_text as text;
+pub use file_state::{
+    Access, FileIdentity, FilePhase, FileState, FileTarget, Fingerprint, InputBuffer, InputKind,
+    PendingInput, SaveId, SaveOutcome, SaveReport, SaveStateError,
+};
 pub use find::{FindError, FindScope};
 pub use format::{Mixed, SelectionFormat};
 pub use ime::CompositionId;
@@ -30,7 +40,7 @@ pub use text::search::{Direction, Search, SearchError, SearchOptions};
 pub use text::{Boundary, Movement, Position};
 pub use typeset::{Typeset, TypesetError};
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 
 pub use eoc_doc as doc;
@@ -64,11 +74,13 @@ struct OpenDocument<'a> {
     source: Option<Source<'a>>,
     package: Option<eoc_io::Package>,
     word_chart: Option<Box<eoc_io::chart::WordChart>>,
+    file: file_state::FileRecord,
 }
 
 #[derive(Default)]
 pub struct Session<'a> {
     documents: HashMap<DocumentId, OpenDocument<'a>>,
+    closed: HashSet<DocumentId>,
     clipboard: Option<(Snapshot, ObjectId)>,
     resources: u64,
 }
@@ -167,6 +179,7 @@ impl<'a> Session<'a> {
                 source,
                 package,
                 word_chart: None,
+                file: file_state::FileRecord::default(),
             },
         );
         Ok(id)
@@ -208,9 +221,13 @@ impl<'a> Session<'a> {
     }
 
     pub fn close(&mut self, id: DocumentId) -> Result<(), ModelError> {
+        self.closed
+            .try_reserve(1)
+            .map_err(|_| ModelError::ResourceLimit)?;
         self.documents
             .remove(&id)
             .ok_or(ModelError::WrongDocument)?;
+        self.closed.insert(id);
         if let Some((snapshot, _)) = &self.clipboard
             && snapshot.version().document == id
         {

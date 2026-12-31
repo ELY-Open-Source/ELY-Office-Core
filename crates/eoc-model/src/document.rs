@@ -3,6 +3,7 @@ mod calculation;
 mod linked;
 pub use linked::LinkedSheet;
 mod loader;
+mod save;
 pub(crate) mod text;
 mod typing;
 pub use batch::BatchEdit;
@@ -13,6 +14,7 @@ pub use typing::Typing;
 mod tests;
 pub use calculation::{CalculatedValue, Calculation, CalculationState};
 pub use loader::Loader;
+pub use save::{SaveState, UnwrittenCalculation};
 
 use std::mem;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
@@ -138,6 +140,7 @@ struct State {
     saved: Content,
     saved_revision: u64,
     saved_calculation: u64,
+    saved_external: u64,
     saved_recalculate_on_load: Option<bool>,
     saved_pending: OrdSet<CellAddress>,
     saved_results: OrdMap<CellAddress, CalculatedValue>,
@@ -358,6 +361,7 @@ impl Document {
                 saved: content,
                 saved_revision: 0,
                 saved_calculation: 0,
+                saved_external: 0,
                 saved_recalculate_on_load: None,
                 saved_pending: OrdSet::new(),
                 saved_results: OrdMap::new(),
@@ -514,14 +518,20 @@ impl Document {
         Ok(self.state()?.saved_revision)
     }
 
-    fn check_save_version(state: &State, saved: &Snapshot) -> Result<(), ModelError> {
+    fn check_save_version(
+        state: &State,
+        saved: &Snapshot,
+        oldest_external: u64,
+    ) -> Result<(), ModelError> {
         if saved.version.document != state.current.version.document {
             return Err(ModelError::WrongDocument);
         }
-        if saved.version.external != state.current.version.external {
+        let external = saved.version.external;
+        let newest = state.current.version.external;
+        if external < oldest_external || external > newest {
             return Err(ModelError::StaleExternal {
-                expected: saved.version.external,
-                actual: state.current.version.external,
+                expected: external,
+                actual: newest,
             });
         }
         if saved.version.revision < state.saved_revision {
@@ -542,7 +552,7 @@ impl Document {
     pub fn needs_write(&self, snapshot: &Snapshot) -> Result<bool, ModelError> {
         let (saved, results) = {
             let state = self.state()?;
-            Self::check_save_version(&state, snapshot)?;
+            Self::check_save_version(&state, snapshot, state.current.version.external)?;
             if state.saved_recalculate_on_load != snapshot.recalculate_on_load
                 || state.saved_pending != snapshot.pending
             {
@@ -553,23 +563,22 @@ impl Document {
         if snapshot.content_id() != saved.id && !snapshot.model().same_content(&saved.model) {
             return Ok(true);
         }
-        if snapshot.results.ptr_eq(&results) {
-            return Ok(false);
-        }
-        let previous = results.iter().filter_map(|(cell, value)| {
-            saved
-                .model
-                .changed_cache(*cell, value)
-                .then_some((*cell, value))
-        });
-        Ok(!snapshot.calculated_cells().eq(previous))
+        Ok(snapshot.results_differ(&saved.model, &results))
     }
 
     pub fn mark_saved(&self, saved: &Snapshot) -> Result<(), ModelError> {
+        self.move_save_point(saved, |state| state.current.version.external)
+    }
+
+    fn move_save_point(
+        &self,
+        saved: &Snapshot,
+        oldest_external: fn(&State) -> u64,
+    ) -> Result<(), ModelError> {
         self.require_write()?;
         let permission = saved.model().check_save();
         let mut state = self.state()?;
-        Self::check_save_version(&state, saved)?;
+        Self::check_save_version(&state, saved, oldest_external(&state))?;
         permission?;
         let mut matches_current = false;
         while state.current.content.typing.is_some()
@@ -579,7 +588,7 @@ impl Document {
             drop(state);
             let same = current.model().same_content(saved.model());
             state = self.state()?;
-            Self::check_save_version(&state, saved)?;
+            Self::check_save_version(&state, saved, oldest_external(&state))?;
             if state.current.version == current.version {
                 matches_current = same;
                 break;
@@ -590,6 +599,7 @@ impl Document {
             run.closed = true;
         }
         state.saved_calculation = saved.version.calculation;
+        state.saved_external = saved.version.external;
         state.saved_recalculate_on_load = saved.recalculate_on_load;
         state.saved_pending = saved.pending.clone();
         let old_results = mem::replace(&mut state.saved_results, saved.results.clone());

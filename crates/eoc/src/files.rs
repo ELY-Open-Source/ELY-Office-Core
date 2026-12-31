@@ -21,7 +21,7 @@ pub enum SavePlan {
     Write(Vec<u8>),
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WorkbookSaveError {
     File(FileError),
     Calculation(calculation::Error),
@@ -270,10 +270,13 @@ impl<'a> Session<'a> {
             .documents
             .get_mut(&id)
             .ok_or(eoc_model::ModelError::WrongDocument)?;
-        doc.package
+        let result = doc
+            .package
             .as_mut()
             .ok_or(FileError::Unsupported)?
-            .publish_load(&doc.document, batch)
+            .publish_load(&doc.document, batch);
+        doc.file.record_load(result);
+        result
     }
 
     pub fn external_links<'b>(

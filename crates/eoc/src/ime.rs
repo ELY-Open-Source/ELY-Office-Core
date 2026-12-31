@@ -1,5 +1,6 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::file_state::{InputBuffer, InputKind};
 use crate::model::{ModelError, Snapshot, Version};
 use crate::{Boundary, EditTarget, Session, View};
 
@@ -10,13 +11,12 @@ pub struct CompositionId(u64);
 
 pub(super) struct Composition {
     id: CompositionId,
-    version: Version,
-    preedit: String,
+    buffer: InputBuffer,
 }
 
 impl View {
     pub fn preedit(&self) -> Option<&str> {
-        self.composition.as_ref().map(|c| c.preedit.as_str())
+        self.composition.as_ref().map(|c| c.buffer.text())
     }
 
     fn composition(&self, id: CompositionId) -> Result<&Composition, ModelError> {
@@ -51,12 +51,9 @@ impl Session<'_> {
                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
                 .map_err(|_| ModelError::IdExhausted)?,
         );
+        let buffer = self.track_input(expected, range.target, InputKind::Composition, "")?;
         view.typing = crate::model::Typing::default();
-        view.composition = Some(Composition {
-            id,
-            version: expected,
-            preedit: String::new(),
-        });
+        view.composition = Some(Composition { id, buffer });
         view.frame = None;
         Ok(id)
     }
@@ -69,13 +66,13 @@ impl Session<'_> {
     ) -> Result<(), ModelError> {
         let active = view.composition(id)?;
         self.document(view.document)?
-            .checked_snapshot(active.version)?;
-        if active.preedit != preedit {
+            .checked_snapshot(active.buffer.version())?;
+        if active.buffer.text() != preedit {
             let state = view
                 .composition
                 .as_mut()
                 .ok_or(ModelError::StaleComposition)?;
-            preedit.clone_into(&mut state.preedit);
+            state.buffer.set_text(preedit);
             view.frame = None;
         }
         Ok(())
@@ -89,7 +86,7 @@ impl Session<'_> {
         let active = view.composition(id)?;
         let snapshot = self
             .document(view.document)?
-            .checked_snapshot(active.version)?;
+            .checked_snapshot(active.buffer.version())?;
         let ranges = view.selection.resolve(&snapshot)?;
         let [range] = ranges.as_slice() else {
             return Err(ModelError::InvalidLocation);
@@ -115,7 +112,7 @@ impl Session<'_> {
         id: CompositionId,
         committed: &str,
     ) -> Result<Snapshot, ModelError> {
-        let expected = view.composition(id)?.version;
+        let expected = view.composition(id)?.buffer.version();
         self.replace_ranges(view, expected, &[committed])
             .inspect_err(|error| {
                 eprintln!(
