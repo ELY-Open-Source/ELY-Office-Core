@@ -14,3 +14,5 @@ eoc-model = { path = "../eoc-model" }
 eoc-render = { path = "../eoc-render" }
 eoc-text = { path = "../eoc-text" }
 ttf-parser.workspace = true
+png.workspace = true
+image.workspace = true

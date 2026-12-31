@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 
+pub mod batch;
+pub mod image;
 mod pdf;
+pub mod print;
 pub mod sheet;
 pub mod show;
 

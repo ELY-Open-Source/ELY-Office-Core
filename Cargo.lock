@@ -505,6 +505,8 @@ dependencies = [
  "eoc-render",
  "eoc-table",
  "eoc-text",
+ "image",
+ "png",
  "ttf-parser",
 ]
 

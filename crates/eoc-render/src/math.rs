@@ -101,7 +101,14 @@ impl MathLayout {
             f64::from(width) / self.width_emu() as f64,
             f64::from(height) / self.height_emu() as f64,
         );
-        self.root.draw(&mut canvas, scale, 0, self.baseline_emu());
+        self.root.draw(
+            &mut canvas,
+            &Paint::default(),
+            Transform::identity(),
+            scale,
+            0,
+            self.baseline_emu(),
+        );
         // Apply tint once to the combined coverage, including intersections of rules and glyphs.
         let mut bytes = canvas.take();
         for pixel in bytes.as_chunks_mut::<4>().0 {
@@ -116,6 +123,19 @@ impl MathLayout {
             height,
             rgba: bytes,
         })
+    }
+}
+
+impl MathLayout {
+    pub(crate) fn draw(
+        &self,
+        canvas: &mut Pixmap,
+        paint: &Paint<'_>,
+        place: Transform,
+        scale: f64,
+    ) {
+        self.root
+            .draw(canvas, paint, place, (scale, scale), 0, self.baseline_emu());
     }
 }
 
@@ -166,21 +186,35 @@ impl Node {
         self.ascent + self.descent
     }
 
-    fn draw(&self, canvas: &mut Pixmap, scale: (f64, f64), left: i64, baseline: i64) {
-        let paint = Paint::default();
-        let origin = Transform::from_row(
+    fn draw(
+        &self,
+        canvas: &mut Pixmap,
+        paint: &Paint<'_>,
+        place: Transform,
+        scale: (f64, f64),
+        left: i64,
+        baseline: i64,
+    ) {
+        let origin = place.pre_concat(Transform::from_row(
             scale.0 as f32,
             0.,
             0.,
             scale.1 as f32,
             (left as f64 * scale.0) as f32,
             (baseline as f64 * scale.1) as f32,
-        );
+        ));
         for ink in &self.ink {
-            ink.draw(canvas, &paint, origin);
+            ink.draw(canvas, paint, origin);
         }
         for child in &self.children {
-            child.draw(canvas, scale, left + child.x, baseline + child.y);
+            child.draw(
+                canvas,
+                paint,
+                place,
+                scale,
+                left + child.x,
+                baseline + child.y,
+            );
         }
     }
 }

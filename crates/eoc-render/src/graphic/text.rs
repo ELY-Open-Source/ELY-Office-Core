@@ -203,7 +203,7 @@ pub(super) fn draw(
 }
 
 /// A clipped transparent RGBA surface for already shaped horizontal lines.
-pub struct GlyphCanvas(Pixmap);
+pub struct GlyphCanvas(pub(super) Pixmap);
 
 impl GlyphCanvas {
     pub const MAX_BYTES: usize = super::MAX_PIXEL_BYTES;
@@ -243,6 +243,21 @@ impl GlyphCanvas {
         angle: i32,
         base: [u8; 4],
     ) -> Result<()> {
+        self.styled_line(fonts, line, origin, scale, angle, base, &[])
+    }
+
+    /// Sorted runs index the shaped text. A run without a color uses the base.
+    #[expect(clippy::too_many_arguments)]
+    pub fn styled_line(
+        &mut self,
+        fonts: &Fonts,
+        line: &LineBox,
+        origin: DevicePoint,
+        scale: [f64; 2],
+        angle: i32,
+        base: [u8; 4],
+        formats: &[TextFormat],
+    ) -> Result<()> {
         if !origin.x.is_finite()
             || !origin.y.is_finite()
             || scale.iter().any(|s| !s.is_finite() || *s <= 0.)
@@ -257,7 +272,7 @@ impl GlyphCanvas {
                 origin,
                 scale: (scale[0], scale[1]),
                 rotation: Rotation::new(angle),
-                formats: &[],
+                formats,
                 base,
             },
         )

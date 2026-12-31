@@ -6,14 +6,11 @@ use eoc_render::{
 };
 use std::num::NonZeroU64;
 
-const INCH: u64 = 914_400;
-
-fn pixels(value: u64, dpi: u32) -> Result<u32> {
-    let px = (value * u64::from(dpi) + INCH / 2) / INCH;
-    u32::try_from(px).map_err(|_| Error::Limit)
+fn pixels(value: u64, dpi: Resolution) -> Result<u32> {
+    dpi.pixels(value).ok_or(Error::Limit)
 }
 
-fn rect(bounds: SlideRect, dpi: u32) -> Result<DeviceRect> {
+fn rect(bounds: SlideRect, dpi: Resolution) -> Result<DeviceRect> {
     let left = u64::try_from(bounds.left_emu).map_err(|_| Error::InvalidLayout)?;
     let top = u64::try_from(bounds.top_emu).map_err(|_| Error::InvalidLayout)?;
     let x = pixels(left, dpi)?;
@@ -191,7 +188,7 @@ fn slide(
     output: &mut Output<'_>,
     page: &mut ImagePage,
     position: Placement,
-    dpi: u32,
+    dpi: Resolution,
     cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<()> {
     checkpoint(cancelled)?;
@@ -277,14 +274,11 @@ fn slide(
 pub(super) fn render(
     output: &mut Output<'_>,
     index: usize,
-    dpi: u32,
+    dpi: Resolution,
     background: [u8; 4],
     cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<ImagePage> {
     checkpoint(cancelled)?;
-    if dpi == 0 {
-        return Err(Error::InvalidResolution);
-    }
     let page = output.pages.get(index).ok_or(Error::InvalidRange)?;
     let width = pixels(page.size.width_emu, dpi)?;
     let height = pixels(page.size.height_emu, dpi)?;
@@ -325,7 +319,7 @@ pub(super) fn render(
         .peekable();
     if lines.peek().is_some() {
         let mut canvas = GlyphCanvas::new(width, height, LIMIT)?;
-        let scale = f64::from(dpi) / INCH as f64;
+        let scale = dpi.scale();
         for line in lines {
             checkpoint(cancelled)?;
             let [r, g, b] = line.color;

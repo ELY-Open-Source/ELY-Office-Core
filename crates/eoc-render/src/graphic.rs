@@ -14,6 +14,7 @@ pub use hit::{SlideHit, SlideHitMap, SlideRegion};
 pub use paths::gradient_color;
 mod picture;
 mod shadow;
+mod surface;
 mod text;
 pub(crate) use text::Outline;
 pub use text::{

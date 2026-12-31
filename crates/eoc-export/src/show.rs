@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::PdfError;
+use crate::image::{Format, LIMIT, PageError, PageImage, PixelLayout, Resolution};
 use eoc_model::{
     CommentTarget, DiagnosticKind, Model, ModelError, ObjectId, SlideId, SlideRect, SlideSize,
     Snapshot,
@@ -13,11 +14,8 @@ use eoc_text::{FontIssue, Fonts, LayoutError, LineBox, TextStyle};
 mod bitmap;
 pub(crate) mod gradient;
 mod layout;
-mod png;
 pub(crate) mod scene;
 pub(crate) mod structured;
-
-const LIMIT: usize = 256 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Order {
@@ -348,7 +346,35 @@ impl<'a> Output<'a> {
         background: [u8; 4],
         cancelled: &mut dyn FnMut() -> bool,
     ) -> Result<ImagePage> {
-        bitmap::render(self, index, dpi, background, cancelled)
+        let resolution = Resolution::dpi(dpi).ok_or(Error::InvalidResolution)?;
+        self.render(index, resolution, background, cancelled)
+    }
+
+    pub(crate) fn render(
+        &mut self,
+        index: usize,
+        resolution: Resolution,
+        background: [u8; 4],
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<ImagePage> {
+        bitmap::render(self, index, resolution, background, cancelled)
+    }
+
+    /// Drop unselected pages together with the slides only they show.
+    pub(crate) fn retain(&mut self, picks: &[usize]) {
+        let mut index = 0;
+        let mut kept = picks.iter().copied().peekable();
+        self.pages.retain(|_| {
+            index += 1;
+            kept.next_if_eq(&(index - 1)).is_some()
+        });
+        let placed: BTreeSet<_> = self
+            .pages
+            .iter()
+            .flat_map(|page| &page.slides)
+            .map(|p| p.slide)
+            .collect();
+        self.scenes.retain(|id, _| placed.contains(id));
     }
 
     pub fn png(
@@ -358,7 +384,25 @@ impl<'a> Output<'a> {
         background: [u8; 4],
         cancelled: &mut dyn FnMut() -> bool,
     ) -> Result<Vec<u8>> {
-        let image = self.image(index, dpi, background, cancelled)?;
-        png::encode(image, dpi, cancelled)
+        let ImagePage {
+            width,
+            height,
+            rgba,
+        } = self.image(index, dpi, background, cancelled)?;
+        let page = PageImage {
+            width,
+            height,
+            dpi,
+            background,
+            layout: PixelLayout::Rgba,
+            pixels: rgba,
+        };
+        let mut data = Vec::new();
+        page.encode(Format::Png, &mut data, cancelled)
+            .map_err(|error| match error {
+                PageError::Cancelled => Error::Cancelled,
+                _ => Error::Limit,
+            })?;
+        Ok(data)
     }
 }

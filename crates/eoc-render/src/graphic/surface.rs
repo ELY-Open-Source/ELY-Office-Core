@@ -1,0 +1,157 @@
+//! Finished page surfaces shared by image export, preview and print.
+use super::{MAX_PIXEL_BYTES, Result, paths::color, picture, text::GlyphCanvas};
+use crate::math::MathLayout;
+use crate::{DevicePoint, DeviceRect, ImagePage, Rect, RenderError, Rotation};
+use eoc_model::Picture;
+use eoc_text::Fonts;
+use tiny_skia::{Color, FilterQuality, Paint, Pattern, PixmapPaint, SpreadMode, Transform};
+
+const QUARTER: i32 = 90 * 60_000;
+
+impl GlyphCanvas {
+    /// The background is straight sRGB RGBA8.
+    pub fn filled(width: u32, height: u32, [r, g, b, a]: [u8; 4]) -> Result<Self> {
+        let mut canvas = Self::new(width, height, MAX_PIXEL_BYTES)?;
+        canvas.0.fill(Color::from_rgba8(r, g, b, a));
+        Ok(canvas)
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        (self.0.width(), self.0.height())
+    }
+
+    pub fn fill(&mut self, area: DeviceRect, [r, g, b]: [u8; 3]) -> Result<()> {
+        let rect = tiny_skia::Rect::from_xywh(
+            area.x as f32,
+            area.y as f32,
+            area.width as f32,
+            area.height as f32,
+        )
+        .ok_or(RenderError::InvalidGeometry)?;
+        let mut paint = color([r, g, b, 255]);
+        paint.anti_alias = false;
+        self.0.fill_rect(rect, &paint, Transform::identity(), None);
+        Ok(())
+    }
+
+    /// Composite another surface with its top left at a whole device pixel.
+    pub fn place(&mut self, source: &Self, x: u32, y: u32) -> Result<()> {
+        let at = |v| i32::try_from(v).map_err(|_| RenderError::InvalidGeometry);
+        self.0.draw_pixmap(
+            at(x)?,
+            at(y)?,
+            source.0.as_ref(),
+            &PixmapPaint::default(),
+            Transform::identity(),
+            None,
+        );
+        Ok(())
+    }
+
+    /// Fit the cropped picture into an unrotated device frame, then flip and turn it about the center.
+    pub fn picture(
+        &mut self,
+        picture: &Picture,
+        frame: Rect,
+        angle: i32,
+        flips: [bool; 2],
+        fonts: &Fonts,
+    ) -> Result<()> {
+        frame.validate()?;
+        let size = [frame.right - frame.left, frame.bottom - frame.top];
+        let center = frame.center();
+        let mut origin = [center.x, center.y];
+        let aligned = angle % QUARTER == 0;
+        let turned = aligned && angle / QUARTER % 2 != 0;
+        let mut placed = size;
+        if aligned {
+            // Snap the visible edges, so unrotated pixels are copied without a second filter.
+            for i in 0..2 {
+                let half = size[if turned { 1 - i } else { i }] * 0.5;
+                let start = (origin[i] - half).round();
+                let extent = ((origin[i] + half).round() - start).max(1.);
+                origin[i] = start + extent * 0.5;
+                placed[if turned { 1 - i } else { i }] = extent;
+            }
+        }
+        let (sin, cos) = {
+            let (cos, sin) = Rotation::new(angle).apply(1., 0., 0., 0.);
+            (sin, cos)
+        };
+        let reach = [
+            (placed[0] * cos.abs() + placed[1] * sin.abs()) * 0.5,
+            (placed[0] * sin.abs() + placed[1] * cos.abs()) * 0.5,
+        ];
+        let page = [f64::from(self.0.width()), f64::from(self.0.height())];
+        if (0..2).any(|i| origin[i] + reach[i] <= 0. || origin[i] - reach[i] >= page[i]) {
+            return Ok(());
+        }
+        let [width, height] = placed.map(|v| v.ceil() as u32);
+        let mut source = Self::new(width, height, MAX_PIXEL_BYTES)?;
+        picture::draw(&mut source.0, picture, 0, fonts)?;
+        let sx = placed[0] / f64::from(width) * if flips[0] { -1. } else { 1. };
+        let sy = placed[1] / f64::from(height) * if flips[1] { -1. } else { 1. };
+        let right = [cos * sx, sin * sx];
+        let down = [-sin * sy, cos * sy];
+        let offset: [f64; 2] = std::array::from_fn(|i| {
+            origin[i] - right[i] * f64::from(width) * 0.5 - down[i] * f64::from(height) * 0.5
+        });
+        let transform = Transform::from_row(
+            right[0] as f32,
+            right[1] as f32,
+            down[0] as f32,
+            down[1] as f32,
+            offset[0] as f32,
+            offset[1] as f32,
+        );
+        let quality = if aligned {
+            FilterQuality::Nearest
+        } else {
+            FilterQuality::Bilinear
+        };
+        let paint = Paint {
+            shader: Pattern::new(
+                source.0.as_ref(),
+                SpreadMode::Pad,
+                quality,
+                1.,
+                Transform::identity(),
+            ),
+            anti_alias: !aligned,
+            ..Paint::default()
+        };
+        let area = tiny_skia::Rect::from_xywh(0., 0., width as f32, height as f32)
+            .ok_or(RenderError::InvalidGeometry)?;
+        self.0.fill_rect(area, &paint, transform, None);
+        Ok(())
+    }
+
+    /// The origin is the top left of the formula in device pixels, the scale in pixels per EMU.
+    pub fn equation(
+        &mut self,
+        layout: &MathLayout,
+        origin: DevicePoint,
+        scale: f64,
+        [r, g, b]: [u8; 3],
+    ) -> Result<()> {
+        if !origin.x.is_finite() || !origin.y.is_finite() || !scale.is_finite() || scale <= 0. {
+            return Err(RenderError::InvalidGeometry);
+        }
+        layout.draw(
+            &mut self.0,
+            &color([r, g, b, 255]),
+            Transform::from_translate(origin.x as f32, origin.y as f32),
+            scale,
+        );
+        Ok(())
+    }
+
+    /// Straight sRGB RGBA8.
+    pub fn into_image(self) -> ImagePage {
+        ImagePage {
+            width: self.0.width(),
+            height: self.0.height(),
+            rgba: self.0.take_demultiplied(),
+        }
+    }
+}

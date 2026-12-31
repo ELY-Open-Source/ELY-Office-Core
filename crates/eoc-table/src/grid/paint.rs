@@ -11,8 +11,10 @@ use eoc_render::{
 use eoc_text::{Fonts, Paragraph, StyledRange, TextLayout, TextStyle};
 use std::sync::LazyLock;
 
-const INSET: i64 = 2 * EMU_PER_LOGICAL_PX;
+/// Padding between a cell edge and its text.
+pub const CELL_INSET: i64 = 2 * EMU_PER_LOGICAL_PX;
 const QUARTER: i32 = 90 * 60_000;
+const INK: [u8; 3] = [27, 33, 43];
 
 #[derive(Debug)]
 pub struct GridTile {
@@ -90,10 +92,25 @@ impl GridTile {
     }
 }
 
-struct CellText {
-    value: Formatted,
-    layout: TextLayout,
-    rgba: [u8; 4],
+/// One cell's shaped text, independent of the view or page that asked for it.
+pub struct CellText {
+    /// The displayed string, including measured fills.
+    pub value: Formatted,
+    pub layout: TextLayout,
+    /// The cell's explicit color. None leaves the default ink to the surface.
+    pub color: Option<[u8; 3]>,
+    pub format: Format,
+    /// Character runs of the stored text. Empty when the displayed string differs from it.
+    pub runs: Vec<TextFormat>,
+}
+
+pub struct CellFrame<'a> {
+    pub address: CellAddress,
+    pub conditional: Option<&'a ConditionalStyle>,
+    pub wrap: bool,
+    pub direction: CellDirection,
+    /// The unscaled cell size along the text line.
+    pub extent: i64,
 }
 
 fn format_error(error: FormatError) -> RenderError {
@@ -274,7 +291,7 @@ pub(crate) fn natural_width(
     };
     u64::try_from(
         advance
-            .checked_add(2 * INSET)
+            .checked_add(2 * CELL_INSET)
             .ok_or(RenderError::InvalidGeometry)?,
     )
     .map_err(|_| RenderError::InvalidGeometry)
@@ -311,6 +328,81 @@ pub(crate) fn shown_value(
     display(table, at, value, locale, date_system)
 }
 
+/// Shape a formatted value with the cell's fonts, fills and wrapping. The table owns the address.
+pub fn shape_cell(
+    model: &Model,
+    table: &Table,
+    cell: &CellFrame<'_>,
+    mut value: Formatted,
+    fonts: &mut Fonts,
+    style: &TextStyle,
+) -> Result<Option<CellText>> {
+    if value.text.is_empty() && value.fill.is_none() {
+        return Ok(None);
+    }
+    let source = EditTarget::Cell(cell.address).text(model)?;
+    let (base, formats) = cell_styles(model, table, cell.address, cell.conditional)?;
+    let color = cell
+        .conditional
+        .and_then(|s| s.font.color_rgb)
+        .or_else(|| value.color.and_then(|c| c.default_rgb()))
+        .or(base.color_rgb);
+    let width = (cell.extent - 2 * CELL_INSET).max(1);
+    let rtl = cell.direction == CellDirection::RightToLeft;
+    // Original byte ranges are only valid when projection leaves the text unchanged.
+    let projected;
+    let mut runs = Vec::new();
+    let (style, ranges) = if source == value.text
+        && value.padding.is_empty()
+        && value.fill.is_none()
+        && (!formats.is_empty() || cell.conditional.is_none())
+    {
+        runs = formats;
+        (style, styled_ranges(style, runs.clone()))
+    } else {
+        projected = text_style(style, &base);
+        let mut measure = Paragraph::new(MAX_EMU as i64, projected.size_emu);
+        measure.rtl = Some(rtl);
+        if value.fill.is_some() {
+            let mut failure = None;
+            let filled = value.fit(width, |s| {
+                match measured_width(fonts, s, &projected, &measure) {
+                    Ok(w) => w,
+                    Err(error) => {
+                        failure = Some(error);
+                        -1
+                    }
+                }
+            });
+            if let Some(error) = failure {
+                return Err(error);
+            }
+            filled.map_err(format_error)?;
+        }
+        if value.text.is_empty() {
+            return Ok(None);
+        }
+        let padding = padding_ranges(&value, fonts, &projected, &measure)?;
+        (&projected, padding)
+    };
+    let size = ranges
+        .iter()
+        .map(|run| run.style.size_emu)
+        .max()
+        .unwrap_or(style.size_emu);
+    let line_height = size.checked_mul(6).ok_or(RenderError::InvalidGeometry)? / 5;
+    let mut paragraph = Paragraph::new(if cell.wrap { width } else { MAX_EMU as i64 }, line_height);
+    paragraph.rtl = Some(rtl);
+    let layout = fonts.layout(&value.text, style, &ranges, &paragraph)?;
+    Ok(Some(CellText {
+        layout,
+        color,
+        value,
+        format: base,
+        runs,
+    }))
+}
+
 impl GridLayout<'_> {
     fn value(&self, cell: &GridCell) -> Result<Formatted> {
         shown_value(
@@ -333,79 +425,27 @@ impl GridLayout<'_> {
         fonts: &mut Fonts,
         style: &TextStyle,
     ) -> Result<Option<CellText>> {
-        let mut value = self.value(cell)?;
-        if value.text.is_empty() && value.fill.is_none() {
-            return Ok(None);
-        }
-        let model = self.snapshot.model();
-        let source = EditTarget::Cell(cell.address).text(model)?;
-        let (base, formats) =
-            cell_styles(model, self.table, cell.address, cell.conditional.as_deref())?;
-        let [r, g, b] = cell
-            .conditional
-            .as_ref()
-            .and_then(|s| s.font.color_rgb)
-            .or_else(|| value.color.and_then(|c| c.default_rgb()))
-            .or(base.color_rgb)
-            .unwrap_or([27, 33, 43]);
-        let rgba = [r, g, b, 255];
         let extent = match cell.direction {
             CellDirection::TopToBottom | CellDirection::BottomToTop => {
                 cell.bounds.bottom - cell.bounds.top
             }
             _ => cell.bounds.right - cell.bounds.left,
         };
-        let width = (extent as i64 - 2 * INSET).max(1);
-        let rtl = cell.direction == CellDirection::RightToLeft;
-        // Original byte ranges are only valid when projection leaves the text unchanged.
-        let projected;
-        let (style, ranges) = if source == value.text
-            && value.padding.is_empty()
-            && value.fill.is_none()
-            && (!formats.is_empty() || cell.conditional.is_none())
-        {
-            (style, styled_ranges(style, formats))
-        } else {
-            projected = text_style(style, &base);
-            let mut measure = Paragraph::new(MAX_EMU as i64, projected.size_emu);
-            measure.rtl = Some(rtl);
-            if value.fill.is_some() {
-                let mut failure = None;
-                let filled = value.fit(width, |s| {
-                    match measured_width(fonts, s, &projected, &measure) {
-                        Ok(w) => w,
-                        Err(error) => {
-                            failure = Some(error);
-                            -1
-                        }
-                    }
-                });
-                if let Some(error) = failure {
-                    return Err(error);
-                }
-                filled.map_err(format_error)?;
-            }
-            if value.text.is_empty() {
-                return Ok(None);
-            }
-            let padding = padding_ranges(&value, fonts, &projected, &measure)?;
-            (&projected, padding)
+        let frame = CellFrame {
+            address: cell.address,
+            conditional: cell.conditional.as_deref(),
+            wrap: cell.wrap,
+            direction: cell.direction,
+            extent: extent as i64,
         };
-        let size = ranges
-            .iter()
-            .map(|run| run.style.size_emu)
-            .max()
-            .unwrap_or(style.size_emu);
-        let line_height = size.checked_mul(6).ok_or(RenderError::InvalidGeometry)? / 5;
-        let mut paragraph =
-            Paragraph::new(if cell.wrap { width } else { MAX_EMU as i64 }, line_height);
-        paragraph.rtl = Some(rtl);
-        let layout = fonts.layout(&value.text, style, &ranges, &paragraph)?;
-        Ok(Some(CellText {
-            layout,
-            rgba,
-            value,
-        }))
+        shape_cell(
+            self.snapshot.model(),
+            self.table,
+            &frame,
+            self.value(cell)?,
+            fonts,
+            style,
+        )
     }
 
     /// Line and cluster byte offsets refer to the returned string, including measured fills.
@@ -467,7 +507,7 @@ impl GridLayout<'_> {
             area,
             pixels,
         };
-        let pad = INSET as f64 * self.scale;
+        let pad = CELL_INSET as f64 * self.scale;
         for cell in &self.visible {
             let Some(clip) = intersect(cell.clip, area) else {
                 continue;
@@ -477,6 +517,7 @@ impl GridLayout<'_> {
             let Some(text) = self.shape(cell, fonts, style)? else {
                 continue;
             };
+            let [red, green, blue] = text.color.unwrap_or(INK);
             let mut ink = GlyphCanvas::new(clip.width, clip.height, byte_limit)?;
             for line in &text.layout.lines {
                 let baseline = (line.offset as f64 + line.ascent as f64) * self.scale;
@@ -494,7 +535,14 @@ impl GridLayout<'_> {
                     x: x - f64::from(clip.x),
                     y: y - f64::from(clip.y),
                 };
-                ink.line(fonts, line, origin, self.scale, angle, text.rgba)?;
+                ink.line(
+                    fonts,
+                    line,
+                    origin,
+                    self.scale,
+                    angle,
+                    [red, green, blue, 255],
+                )?;
             }
             tile.composite(clip, &ink);
         }

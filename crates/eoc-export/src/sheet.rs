@@ -1,15 +1,17 @@
+mod pages;
 mod text;
+pub use pages::{PlacedPage, PlacedText, SheetOptions, SheetPages};
 pub use text::{
     FormulaOutput, Newline, PrefixPolicy, TextExport, TextOptions, TextReport, export_text,
 };
 
 use eoc_model::{
-    CalculatedValue, CellAddress, CellKind, CellValue, ConditionalStyle, ModelError, ObjectId,
-    SheetVisibility, Snapshot, StyleId, Table, Version,
+    CalculatedValue, CellAddress, CellKind, CellValue, ConditionalStyle, Location, ModelError,
+    ObjectId, SheetVisibility, Snapshot, StyleId, Table, Version,
 };
 use eoc_table::eval::Context;
 use eoc_table::format::{DateSystem, FormatError, Formatted, Locale, NumberFormat};
-use eoc_table::print::{PrintPage, PrintRect, paginate};
+use eoc_table::print::{PrintPage, PrintPlan, PrintRect, paginate};
 use eoc_table::rules::{Evaluator, RuleError};
 use eoc_table::workbook::table;
 
@@ -25,6 +27,10 @@ pub enum SheetError {
     Prefix(CellAddress),
     Quoting(CellAddress),
     HiddenSheet(ObjectId),
+    Text(CellAddress, eoc_render::RenderError),
+    /// Content on a selected page that has no printed form.
+    Unsupported(Location),
+    MixedVersions,
     InvalidArea,
     Limit,
     Cancelled,
@@ -91,6 +97,8 @@ pub struct PrintedPage {
 pub struct SheetOutput {
     snapshot: Snapshot,
     sheet: ObjectId,
+    locale: Locale,
+    layout: PrintPlan,
     pages: Vec<PrintedPage>,
 }
 
@@ -190,6 +198,8 @@ impl SheetOutput {
         Ok(Self {
             snapshot: snapshot.clone(),
             sheet,
+            locale,
+            layout,
             pages,
         })
     }

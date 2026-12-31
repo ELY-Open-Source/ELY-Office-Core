@@ -1,0 +1,524 @@
+//! Output of many files. Each item succeeds, fails or stops on its own.
+use std::io::{self, Write};
+
+use eoc_doc::{Pagination, PrintOptions};
+use eoc_model::{CellAddress, Location, ObjectId, SheetVisibility, SlideId, Snapshot, Version};
+use eoc_table::eval::Context;
+use eoc_table::format::Locale;
+use eoc_text::{FontIssue, Fonts};
+
+use crate::image::{Format, ImageOptions, PageError, PageSet};
+use crate::print::{PrintPlan, Ticket};
+use crate::sheet::{SheetOptions, SheetOutput, SheetPages};
+use crate::{DocumentOutput, PageSelection, PaginationMetrics, show};
+
+/// Pages laid out between two cancellation checks.
+const PAGE_STEP: u32 = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Document,
+    /// One-based physical page.
+    Page(u32),
+    Side {
+        sheet: u64,
+        back: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct File {
+    pub item: usize,
+    pub part: Part,
+}
+
+/// Host storage. Files of an item stay unpublished until `commit` accepts all of them.
+pub trait Sink {
+    type Stream: Write;
+    type Error;
+
+    fn open(&mut self, file: File) -> Result<Self::Stream, Self::Error>;
+
+    /// The file is complete. Flush it, but keep it unpublished.
+    fn close(&mut self, stream: Self::Stream) -> Result<(), Self::Error>;
+
+    /// Publish every closed file of the item. An error leaves the outcome to the sink.
+    fn commit(&mut self, item: usize) -> Result<(), Self::Error>;
+
+    /// Remove every file of the item. Its open stream has already been dropped.
+    fn discard(&mut self, item: usize) -> Result<(), Self::Error>;
+}
+
+pub enum Content {
+    Document {
+        options: PrintOptions,
+    },
+    Workbook {
+        /// Empty selects every visible worksheet in tab order.
+        sheets: Vec<ObjectId>,
+        locale: Locale,
+        context: Context,
+        page_limit: usize,
+        options: SheetOptions,
+    },
+    Slides {
+        slides: Vec<SlideId>,
+        options: show::Options,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target {
+    Pdf,
+    Images {
+        options: ImageOptions,
+        format: Format,
+    },
+    /// One image for each sheet side of the ticket.
+    Print {
+        ticket: Ticket,
+        dpi: u32,
+        format: Format,
+    },
+}
+
+pub struct Item {
+    pub snapshot: Snapshot,
+    pub fonts: Fonts,
+    pub content: Content,
+    pub selection: PageSelection,
+    pub target: Target,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Loading,
+    Layout {
+        pages: u32,
+    },
+    Encoding,
+    /// Finished files of a known total.
+    Files {
+        done: u64,
+        total: u64,
+    },
+    Committing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Progress {
+    pub item: usize,
+    pub items: usize,
+    pub stage: Stage,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Signal {
+    Continue,
+    CancelItem,
+    CancelAll,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Notice {
+    Metrics(PaginationMetrics),
+    /// The device cannot mark part of this side's page.
+    ClippedSide {
+        sheet: u64,
+        back: bool,
+    },
+    TruncatedCell {
+        physical: u32,
+        cell: CellAddress,
+    },
+    Omitted(Location),
+    CellFont(CellAddress, FontIssue),
+    SlideFont(FontIssue),
+    /// A link of this object leads outside the output.
+    OmittedLink(ObjectId),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Receipt {
+    pub version: Version,
+    pub files: u64,
+    pub bytes: u64,
+    pub notices: Vec<Notice>,
+}
+
+#[derive(Debug)]
+pub enum Cause<E, X> {
+    Load(E),
+    Output(PageError),
+    Sink(X),
+    /// The sink alone knows whether the files were published.
+    Commit(X),
+}
+
+#[derive(Debug)]
+pub enum Outcome<E, X> {
+    Written(Receipt),
+    /// A cleanup error means unfinished files may remain in the sink.
+    Failed {
+        cause: Cause<E, X>,
+        cleanup: Option<X>,
+    },
+    Cancelled {
+        cleanup: Option<X>,
+    },
+}
+
+enum Fault<X> {
+    Output(PageError),
+    Sink(X),
+}
+
+impl<X, T: Into<PageError>> From<T> for Fault<X> {
+    fn from(error: T) -> Self {
+        Self::Output(error.into())
+    }
+}
+
+struct Monitor<'a> {
+    poll: &'a mut dyn FnMut(Progress) -> Signal,
+    progress: Progress,
+    signal: Signal,
+}
+
+impl Monitor<'_> {
+    fn stopped(&mut self) -> bool {
+        if self.signal == Signal::Continue {
+            self.signal = (self.poll)(self.progress);
+        }
+        self.signal != Signal::Continue
+    }
+
+    fn enter(&mut self, stage: Stage) -> Result<(), PageError> {
+        self.progress.stage = stage;
+        if self.stopped() {
+            Err(PageError::Cancelled)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+struct Counter<'a, W> {
+    out: &'a mut W,
+    bytes: u64,
+}
+
+impl<W: Write> Write for Counter<'_, W> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let count = self.out.write(data)?;
+        self.bytes += count as u64;
+        Ok(count)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
+    }
+}
+
+struct Job<'a, 'b, S> {
+    item: usize,
+    sink: &'a mut S,
+    monitor: &'a mut Monitor<'b>,
+    receipt: Receipt,
+}
+
+/// Load, lay out and write one item at a time. The result has one outcome for each item, in order.
+pub fn run<S: Sink, E>(
+    items: usize,
+    mut load: impl FnMut(usize) -> Result<Item, E>,
+    sink: &mut S,
+    poll: &mut dyn FnMut(Progress) -> Signal,
+) -> Vec<Outcome<E, S::Error>> {
+    let mut monitor = Monitor {
+        poll,
+        progress: Progress {
+            item: 0,
+            items,
+            stage: Stage::Loading,
+        },
+        signal: Signal::Continue,
+    };
+    let mut outcomes = Vec::with_capacity(items);
+    for index in 0..items {
+        if monitor.signal != Signal::CancelAll {
+            monitor.signal = Signal::Continue;
+            monitor.progress.item = index;
+        }
+        let outcome = one(index, &mut load, sink, &mut monitor);
+        if let Outcome::Failed { cause, cleanup } = &outcome {
+            let code = match cause {
+                Cause::Load(_) => "Load".to_owned(),
+                Cause::Output(error) => format!("{error:?}"),
+                Cause::Sink(_) => "Sink".to_owned(),
+                Cause::Commit(_) => "Commit".to_owned(),
+            };
+            eprintln!(
+                "stage=batch item={index} code={code} uncleaned={}",
+                cleanup.is_some()
+            );
+        }
+        outcomes.push(outcome);
+    }
+    outcomes
+}
+
+fn one<S: Sink, E>(
+    index: usize,
+    load: &mut impl FnMut(usize) -> Result<Item, E>,
+    sink: &mut S,
+    monitor: &mut Monitor<'_>,
+) -> Outcome<E, S::Error> {
+    if monitor.enter(Stage::Loading).is_err() {
+        return Outcome::Cancelled { cleanup: None };
+    }
+    let item = match load(index) {
+        Ok(item) => item,
+        Err(error) => {
+            return Outcome::Failed {
+                cause: Cause::Load(error),
+                cleanup: None,
+            };
+        }
+    };
+    let mut job = Job {
+        item: index,
+        receipt: Receipt {
+            version: item.snapshot.version(),
+            files: 0,
+            bytes: 0,
+            notices: Vec::new(),
+        },
+        sink,
+        monitor,
+    };
+    let result = job
+        .write(item)
+        .and_then(|()| Ok(job.monitor.enter(Stage::Committing)?));
+    let Job { sink, receipt, .. } = job;
+    match result {
+        Ok(()) => match sink.commit(index) {
+            Ok(()) => Outcome::Written(receipt),
+            Err(error) => Outcome::Failed {
+                cause: Cause::Commit(error),
+                cleanup: None,
+            },
+        },
+        Err(fault) => {
+            let cleanup = sink.discard(index).err();
+            match fault {
+                Fault::Output(PageError::Cancelled) => Outcome::Cancelled { cleanup },
+                Fault::Output(error) => Outcome::Failed {
+                    cause: Cause::Output(error),
+                    cleanup,
+                },
+                Fault::Sink(error) => Outcome::Failed {
+                    cause: Cause::Sink(error),
+                    cleanup,
+                },
+            }
+        }
+    }
+}
+
+impl<S: Sink> Job<'_, '_, S> {
+    fn write(&mut self, item: Item) -> Result<(), Fault<S::Error>> {
+        let Item {
+            snapshot,
+            mut fonts,
+            content,
+            selection,
+            target,
+        } = item;
+        self.monitor.enter(Stage::Layout { pages: 0 })?;
+        match content {
+            Content::Document { options } => {
+                let output = self.document(&snapshot, &mut fonts, &options)?;
+                if output.metrics() != &PaginationMetrics::Document {
+                    self.receipt
+                        .notices
+                        .push(Notice::Metrics(output.metrics().clone()));
+                }
+                self.pages(PageSet::document(&output, &selection)?, &target)
+            }
+            Content::Workbook {
+                sheets,
+                locale,
+                context,
+                page_limit,
+                options,
+            } => {
+                let sheets = if sheets.is_empty() {
+                    let model = snapshot.model();
+                    let visible = |id: &&ObjectId| {
+                        model
+                            .sheet(**id)
+                            .is_none_or(|s| s.visibility == SheetVisibility::Visible)
+                    };
+                    model.order().iter().filter(visible).copied().collect()
+                } else {
+                    sheets
+                };
+                let mut outputs = Vec::new();
+                let mut count = 0;
+                for sheet in sheets {
+                    self.monitor.enter(Stage::Layout { pages: count })?;
+                    let output = SheetOutput::new(
+                        &snapshot,
+                        sheet,
+                        locale,
+                        &context,
+                        page_limit.saturating_sub(count as usize),
+                        &mut || self.monitor.stopped(),
+                    )?;
+                    count = u32::try_from(output.preview().len())
+                        .ok()
+                        .and_then(|n| count.checked_add(n))
+                        .ok_or(PageError::Limit)?;
+                    outputs.push(output);
+                }
+                self.monitor.enter(Stage::Layout { pages: count })?;
+                let pages =
+                    SheetPages::new(&outputs, &mut fonts, &options, &selection, &mut || {
+                        self.monitor.stopped()
+                    })?;
+                let notices = &mut self.receipt.notices;
+                notices.extend(pages.omissions().iter().cloned().map(Notice::Omitted));
+                notices.extend(
+                    pages
+                        .truncated()
+                        .iter()
+                        .map(|&(physical, cell)| Notice::TruncatedCell { physical, cell }),
+                );
+                notices.extend(
+                    pages
+                        .font_issues()
+                        .iter()
+                        .map(|(cell, issue)| Notice::CellFont(*cell, issue.clone())),
+                );
+                self.pages(PageSet::sheets(pages)?, &target)
+            }
+            Content::Slides { slides, options } => {
+                let output =
+                    show::Output::new_until(&snapshot, &slides, &mut fonts, &options, &mut || {
+                        self.monitor.stopped()
+                    })?;
+                let notices = &mut self.receipt.notices;
+                notices.extend(output.font_issues().iter().cloned().map(Notice::SlideFont));
+                notices.extend(output.omitted_links().map(Notice::OmittedLink));
+                self.pages(PageSet::slides(output, &selection)?, &target)
+            }
+        }
+    }
+
+    fn document<'f>(
+        &mut self,
+        snapshot: &Snapshot,
+        fonts: &'f mut Fonts,
+        options: &PrintOptions,
+    ) -> Result<DocumentOutput<'f>, PageError> {
+        if options.update_fields {
+            return Ok(DocumentOutput::new(snapshot, fonts, options)?);
+        }
+        let mut layout = Pagination::default();
+        let mut through = PAGE_STEP;
+        loop {
+            let progress = layout
+                .through(snapshot, fonts, options, through)
+                .map_err(crate::OutputError::Pagination)?;
+            self.monitor.enter(Stage::Layout {
+                pages: progress.confirmed,
+            })?;
+            if progress.total.is_some() {
+                break;
+            }
+            through = progress.confirmed.saturating_add(PAGE_STEP);
+        }
+        Ok(DocumentOutput::from_pagination(
+            &layout, snapshot, fonts, options,
+        )?)
+    }
+
+    fn pages(&mut self, mut pages: PageSet<'_>, target: &Target) -> Result<(), Fault<S::Error>> {
+        match target {
+            Target::Pdf => {
+                self.monitor.enter(Stage::Encoding)?;
+                let data = pages.pdf(&mut || self.monitor.stopped())?;
+                self.file(Part::Document, |out, _| {
+                    out.write_all(&data).map_err(PageError::Io)
+                })
+            }
+            Target::Images { options, format } => {
+                let infos = pages.pages();
+                let total = infos.len() as u64;
+                for (index, info) in infos.iter().enumerate() {
+                    self.monitor.enter(Stage::Files {
+                        done: index as u64,
+                        total,
+                    })?;
+                    let image = pages.image(index, options, &mut || self.monitor.stopped())?;
+                    self.file(Part::Page(info.physical), |out, monitor| {
+                        image.encode(*format, out, &mut || monitor.stopped())
+                    })?;
+                }
+                Ok(())
+            }
+            Target::Print {
+                ticket,
+                dpi,
+                format,
+            } => {
+                let two_sided = ticket.duplex != crate::print::Duplex::Simplex;
+                let plan = PrintPlan::new(&pages, ticket.clone())?;
+                let total = plan.sheet_count() * if two_sided { 2 } else { 1 };
+                for (index, side) in plan.sides().enumerate() {
+                    self.monitor.enter(Stage::Files {
+                        done: index as u64,
+                        total,
+                    })?;
+                    let output =
+                        plan.render(&mut pages, &side, *dpi, &mut || self.monitor.stopped())?;
+                    if output.clipped {
+                        self.receipt.notices.push(Notice::ClippedSide {
+                            sheet: side.sheet,
+                            back: side.back,
+                        });
+                    }
+                    let part = Part::Side {
+                        sheet: side.sheet,
+                        back: side.back,
+                    };
+                    self.file(part, |out, monitor| {
+                        output.image.encode(*format, out, &mut || monitor.stopped())
+                    })?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn file(
+        &mut self,
+        part: Part,
+        body: impl FnOnce(&mut dyn Write, &mut Monitor<'_>) -> Result<(), PageError>,
+    ) -> Result<(), Fault<S::Error>> {
+        let file = File {
+            item: self.item,
+            part,
+        };
+        let mut stream = self.sink.open(file).map_err(Fault::Sink)?;
+        let mut counter = Counter {
+            out: &mut stream,
+            bytes: 0,
+        };
+        body(&mut counter, self.monitor)?;
+        self.receipt.bytes += counter.bytes;
+        self.sink.close(stream).map_err(Fault::Sink)?;
+        self.receipt.files += 1;
+        Ok(())
+    }
+}
