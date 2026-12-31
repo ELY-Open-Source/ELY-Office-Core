@@ -1,0 +1,21 @@
+[package]
+name = "eoc-ffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[dependencies]
+eoc = { path = "../eoc" }
+eoc-worker = { path = "../eoc-worker" }
+getrandom.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+msoffice-crypto.workspace = true
+regex.workspace = true
+serde_json.workspace = true

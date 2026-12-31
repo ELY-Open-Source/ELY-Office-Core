@@ -77,6 +77,12 @@ pub const EMU_PER_LOGICAL_PX: i64 = TWIPS_PER_LOGICAL_PX as i64 * EMU_PER_TWIP;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ObjectId(u64);
 
+impl ObjectId {
+    pub fn value(self) -> u64 {
+        self.0
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct StyleId(u64);
 
@@ -366,6 +372,11 @@ impl Model {
 
     fn entry(&self, id: ObjectId) -> Result<&Entry, ModelError> {
         self.objects.get(&id).ok_or(ModelError::MissingObject(id))
+    }
+
+    pub fn object_id(&self, value: u64) -> Result<ObjectId, ModelError> {
+        let id = ObjectId(value);
+        self.entry(id).map(|_| id)
     }
 
     pub fn object(&self, id: ObjectId) -> Result<&Object, ModelError> {

@@ -50,6 +50,20 @@ class Workspace(unittest.TestCase):
         if name not in BINARIES or libraries:
             self.assertEqual(libraries, [name.replace("-", "_")], name)
 
+    def assert_ffi(self, packages, members):
+        ffi = next(packages[key] for key in members if packages[key]["name"] == "eoc-ffi")
+        libraries = [t for t in ffi["targets"] if LIBRARIES.intersection(t["kind"])]
+        self.assertEqual([set(t["kind"]) for t in libraries], [{"lib", "cdylib", "staticlib"}])
+        normal = {d["name"] for d in ffi["dependencies"] if d["kind"] is None}
+        self.assertEqual(normal, {"eoc", "eoc-worker", "getrandom", "zeroize"})
+        self.assertFalse([d["name"] for d in ffi["dependencies"] if d["kind"] == "build"])
+        for key in members:
+            package = packages[key]
+            self.assertNotIn("eoc-ffi", {d["name"] for d in package["dependencies"]}, package["name"])
+            if package["name"] != "eoc-ffi":
+                kinds = {kind for t in package["targets"] for kind in t["kind"]}
+                self.assertFalse(kinds & {"cdylib", "staticlib"}, package["name"])
+
     def assert_release_name(self, name, path):
         if name != path[-1]:
             path += (name,)
@@ -139,12 +153,14 @@ class Workspace(unittest.TestCase):
         self.assertIn("eoc-export", member_names)
         self.assertIn("eoc", member_names)
         self.assertIn("eoc-worker", member_names)
+        self.assertIn("eoc-ffi", member_names)
         build = (ROOT / "crates/eoc-worker/build.rs").read_text(encoding="utf-8")
         for name in ("eoc-model", "eoc-io", "eoc-render", "eoc-text", "eoc-doc", "eoc-table", "eoc-show", "eoc-export", "eoc"):
             for source in ("Cargo.toml", "src"):
                 self.assertIn(f'"../{name}/{source}"', build)
         for key in members:
             self.assert_product(packages[key])
+        self.assert_ffi(packages, members)
         lock = tomllib.loads((ROOT / "Cargo.lock").read_text(encoding="utf-8"))
         self.assertEqual(
             [p.get("checksum") for p in lock["package"] if p["name"] == "msoffice-crypto"],
@@ -177,6 +193,27 @@ class Workspace(unittest.TestCase):
             self.assert_product(program)
             with self.subTest(name=name), self.assertRaises(AssertionError):
                 self.assert_product({**program, "targets": [{"kind": ["bin"], "name": "worker"}]})
+
+    def test_only_the_c_interface_builds_native_libraries(self):
+        def member(name, kinds, dependencies=()):
+            return {
+                "name": name, "targets": [{"name": name.replace("-", "_"), "kind": list(kinds)}],
+                "dependencies": [{"name": dep, "kind": kind} for dep, kind in dependencies],
+            }
+
+        kinds = ("lib", "cdylib", "staticlib")
+        needs = tuple((name, None) for name in ("eoc", "eoc-worker", "getrandom", "zeroize"))
+        valid = {"ffi": member("eoc-ffi", kinds, needs + (("regex", "dev"),)), "sdk": member("eoc", ("lib",))}
+        self.assert_ffi(valid, set(valid))
+        for change in (
+            {"ffi": member("eoc-ffi", ("lib", "cdylib"), needs)},
+            {"ffi": member("eoc-ffi", kinds, needs + (("eoc-io", None),))},
+            {"ffi": member("eoc-ffi", kinds, needs + (("cc", "build"),))},
+            {"sdk": member("eoc", ("lib", "cdylib"))},
+            {"sdk": member("eoc", ("lib",), (("eoc-ffi", None),))},
+        ):
+            with self.subTest(change=change), self.assertRaises(AssertionError):
+                self.assert_ffi({**valid, **change}, set(valid))
 
     def test_renamed_transitive_and_conditional_dependencies(self):
         packages = {"sdk": crate("eoc"), "model": crate("eoc-model"), "middle": crate("helper")}

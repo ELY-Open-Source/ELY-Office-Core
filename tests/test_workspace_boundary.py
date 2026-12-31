@@ -19,6 +19,7 @@ LAUNCH = "crates/eoc-worker/src/launch.rs"
 HOST = "crates/eoc-worker/examples/eoc-test-host/"
 BENCH = "crates/eoc-worker/examples/eoc-bench/"
 SHOW_CODEC = "crates/eoc-io/src/keep.rs"
+FFI = "crates/eoc-ffi/src/"
 DEV = {name for name, row in baseline("wire.csv", "tag").items() if row["dev_only"] == "1"}
 
 LEGACY = re.compile(r"\.uno:|\b(?:" + "|".join(sorted(DEV)) + r")\b", re.I)
@@ -88,7 +89,23 @@ def denied_link(name):
     return forbidden(name) or forbidden(re.sub(r"(?i)\.lib$", "", name) + ".dll")
 
 
+def ffi_issues(path, text):
+    code, literals = surfaces(text)
+    exports = re.findall(r"#\s*\[\s*unsafe\s*\(\s*no_mangle\s*\)\s*\]\s*(pub (?:unsafe )?extern \"\d+\" fn (\w+))?", code)
+    if exports and not path.startswith(FFI):
+        yield "export", path
+    for signature, name in exports:
+        if not name.startswith("eoc_"):
+            yield "export_name", name or "unknown"
+    if re.search(r"\bexport_name\b|\blink_section\b|\bglobal_allocator\b|\bpanic::set_hook\b", code):
+        yield "host_state", path
+    if path.startswith(FFI):
+        for name in sorted(set(re.findall(r"(?<!\w)(eoc_(?:model|io|text|doc|table|show|render|export))::", code))):
+            yield "internal_crate", name
+
+
 def source_issues(path, text):
+    yield from ffi_issues(path, text)
     code, literals = surfaces(text)
     if path == LAUNCH:
         compact = re.sub(r"\s+", "", code)
@@ -198,6 +215,21 @@ class WorkspaceBoundary(unittest.TestCase):
         ):
             with self.subTest(image=image), self.assertRaises(ValueError):
                 check_product(image)
+
+    def test_c_exports_are_prefixed_and_confined_to_one_crate(self):
+        export = '#[unsafe(no_mangle)]\npub unsafe extern "C" fn eoc_open(x: u32) -> i32 { 0 }'
+        path = FFI + "lib.rs"
+        self.assertEqual(list(source_issues(path, export)), [])
+        self.assertEqual(list(source_issues(path, "use eoc::model::Model; ::eoc_worker::run();")), [])
+        self.assertTrue(list(source_issues("crates/eoc/src/lib.rs", export)))
+        for code in (
+            export.replace("eoc_open", "open"), "#[unsafe(no_mangle)]\npub static VALUE: u32 = 1;",
+            '#[unsafe(export_name = "open")]\npub extern "C" fn eoc_open() {}',
+            "#[global_allocator]\nstatic A: System = System;", "std::panic::set_hook(hook);",
+            "use eoc_model::Model;",
+        ):
+            with self.subTest(code=code):
+                self.assertTrue(list(source_issues(path, code)))
 
     def test_legacy_names_are_confined_to_tests(self):
         files = {

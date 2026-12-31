@@ -512,6 +512,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "eoc-ffi"
+version = "0.1.0"
+dependencies = [
+ "eoc",
+ "eoc-worker",
+ "getrandom",
+ "msoffice-crypto",
+ "regex",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "eoc-io"
 version = "0.1.0"
 dependencies = [
