@@ -48,6 +48,9 @@
 - 放映用 `eoc::show::session::Show`。宿主按输出目标取帧并在提交前调用 `accepts`。断开先 `Detach`，确认屏幕后 `Bind` 和 `Resume`。可编辑范围用 `Session::plan_slide_range` 检查依赖。静态输出用 `eoc_export::show::Output`，两者绑定源快照。
 - 放映恢复用 `Show::checkpoint` 与 `Show::restore`，恢复后先 `Bind` 再 `Resume`。观众画面经 `Surface::picture` 合成，用 `Show::take` 取出。计分板用 `eoc_table::score::Grant` 读取，经 `allow_scores` 授权后由 `report_scores` 提交。
 - 平滑切换用 `eoc::show::morph::Morph`，传离开页末帧与目标页首帧。按 `issues` 显示未能插值的对象和原因，按 `tables` 提供表格图像。`transition::preview` 不接受 Morph。ODP 以 `UnsupportedTransition` 拒绝。
+- 放映选项用 `set_show_setup`，动作用 `set_show_action`。跨格式保存前先列出 `show_conflicts`。平滑切换每个 `visit` 用 `transition_frames` 建一次计划。放映前另用 `preflight::inspect_visibility` 检查裁剪、越界与遮挡，参考应用的溢出只经 `ReferenceCheck` 传入。
+- 逐页图片、打印与批量输出共用 `eoc_export::image::PageSet`。设备参数由宿主经 `print::Ticket` 传入，预览与作业用同一 `PrintPlan`。批量用 `batch::run`，宿主在 `Sink::commit` 中发布整项文件。
+- 工作进程写入用 `submit`、`wait`、`confirm`，断线后先 `reconnect` 再查 `outcome`，不自动重发。画面用 `Surface` 和 `refresh`，只读资源用 `share`，事件用 `next_event`，收到 `Snapshot` 时整体替换状态。
 - 幻灯片对象的坐标用 `Model::slide_transform`，点选用 `SlideHitMap`，放映点选用 `timeline::Frame::hit`。动画图块和 `Pose::unproject` 传 `visible_bounds`，无可见内容时传 `bounds`。
 - 放映媒体用 `media::tracks::Tracks`。每次 `Show` 命令后调用 `follow`，按 `Turn` 开停解码。输出时间戳经 `report` 回送。断点用 `players` 与 `checkpoint` 保存，重建用 `Tracks::restore` 和 `recall`。另存前用 `moved_slide_media` 核对相对链接。
 - 动画起点用 `AnimationClock` 计算。文件时间树由 `slides/animation/tree.rs` 换算。新增影响画面的步骤状态须同时写入 `Mark` 和 `record.rs` 的 `digest`。
