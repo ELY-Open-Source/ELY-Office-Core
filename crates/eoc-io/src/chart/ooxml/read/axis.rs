@@ -35,9 +35,9 @@ fn scalar(value: Option<f64>) -> Result<Option<Scalar>> {
         .transpose()
 }
 
-fn tick(fields: &mut Fields<'_, '_, '_>, tag: &str, missing: &str) -> Result<TickMark> {
+fn tick(fields: &mut Fields<'_, '_, '_>, tag: &str) -> Result<TickMark> {
     Ok(
-        match fields.optional_val(tag, "cross")?.unwrap_or(missing) {
+        match fields.optional_val(tag, "cross")?.unwrap_or("cross") {
             "none" => TickMark::None,
             "in" => TickMark::Inside,
             "out" => TickMark::Outside,
@@ -60,7 +60,7 @@ fn unit(fields: &mut Fields<'_, '_, '_>, tag: &str) -> Result<Option<TimeUnit>> 
 }
 
 fn display_unit(scope: Scope<'_>, node: Node<'_, '_>) -> Result<Option<f64>> {
-    let mut fields = scope.chart(node)?;
+    let mut fields = scope.chart(node);
     let value = if let Some(custom) = fields.optional_number("custUnit")? {
         custom
     } else {
@@ -78,7 +78,7 @@ fn display_unit(scope: Scope<'_>, node: Node<'_, '_>) -> Result<Option<f64>> {
 }
 
 fn scaling(scope: Scope<'_>, node: Node<'_, '_>, scale: &mut AxisScale) -> Result<bool> {
-    let mut fields = scope.chart(node)?;
+    let mut fields = scope.chart(node);
     scale.log_base = scalar(fields.optional_number("logBase")?)?;
     let reversed = match fields.optional_val("orientation", "minMax")? {
         Some("maxMin") => true,
@@ -103,7 +103,7 @@ pub(super) fn read(
         "dateAx" => "dateAx",
         _ => return Err(scope.refuse(node)),
     };
-    let mut fields = scope.chart(node)?;
+    let mut fields = scope.chart(node);
     let mut look = AxisLook::default();
     let id = fields.number("axId")?;
     let scale = fields.require("scaling")?;
@@ -123,7 +123,7 @@ pub(super) fn read(
         ("minorGridlines", &mut look.minor_grid),
     ] {
         if let Some(node) = fields.take(tag) {
-            let mut inner = scope.chart(node)?;
+            let mut inner = scope.chart(node);
             *grid = Some(scope.shape(inner.take("spPr"))?.line.unwrap_or_default());
             inner.end()?;
         }
@@ -134,9 +134,9 @@ pub(super) fn read(
         look.title = title;
     }
     look.number_format = scope.number_format(&mut fields)?;
-    // Office 2007 leaves out the elements that say this. The standard defines no such case.
-    look.major_tick = tick(&mut fields, "majorTickMark", "out")?;
-    look.minor_tick = tick(&mut fields, "minorTickMark", "none")?;
+    // PowerPoint draws crossing marks of both kinds when the elements are missing.
+    look.major_tick = tick(&mut fields, "majorTickMark")?;
+    look.minor_tick = tick(&mut fields, "minorTickMark")?;
     look.labels = match fields.optional_val("tickLblPos", "nextTo")? {
         None | Some("nextTo") => TickLabels::NextToAxis,
         Some("low") => TickLabels::Low,

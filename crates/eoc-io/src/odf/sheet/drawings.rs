@@ -53,6 +53,11 @@ impl<'a, 'i> Reader<'a, 'i> {
         )
     }
 
+    fn holds_chart(&self, node: Node<'_, '_>) -> bool {
+        let mut objects = node.children().filter(|n| n.has_tag_name((DRAW, "object")));
+        objects.any(|object| slides::chart_source(self.parts, object).is_ok())
+    }
+
     fn graphic(
         &mut self,
         node: Node<'_, '_>,
@@ -153,6 +158,8 @@ impl<'a, 'i> Reader<'a, 'i> {
             name,
             alt_text,
             anchor,
+            references: Vec::new(),
+            untracked: graphic == SheetGraphic::Unsupported && self.holds_chart(node),
             graphic,
             theme: None,
             partial,

@@ -58,6 +58,9 @@ def prepare(target):
         os.environ[key] = str(tools / "tmp")
     os.environ["CARGO_HOME"] = str(tools / "cargo")
     os.environ["CARGO_FORK_AUTO_UPDATE"] = "0"
+    # The runner for Linux x64 has 14 GB of free disk, which debug symbols alone can fill.
+    for key in ("CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG", "CARGO_INCREMENTAL"):
+        os.environ[key] = "0"
     binary = tools / "bin" / ("cargo.exe" if os.name == "nt" else "cargo")
     payload = download_cargo(target, os.environ["CARGO_SHA256"])
     with binary.open("xb") as f:
@@ -117,6 +120,7 @@ def main():
     run(sys.executable, "-B", "tests/run_replay.py", programs["eoc-test-host"], programs["eoc-worker"])
     host = programs["eoc-test-host"]
     run(sys.executable, "-B", "tests/run_cli.py", programs["eoc"], host.with_name("entry-client" + host.suffix))
+    run("cargo", "clean")
     run("rustup", "toolchain", "install", "1.100.0", "--profile", "minimal", "--no-self-update")
     os.environ["RUSTUP_TOOLCHAIN"] = "1.100.0"
     check_compiler(target, "1.100.0")

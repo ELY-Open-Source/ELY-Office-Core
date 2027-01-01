@@ -127,8 +127,10 @@ fn the_worker_cannot_start_programs_or_touch_paths_even_next_to_a_granted_file()
     let attempt = |worker: &mut Worker| -> Result {
         for probe in &probes {
             let result = worker.probe(session, probe)?;
+            // Windows Server 2025 blocks the child process without setting an error code.
+            let silent = cfg!(windows) && matches!(probe, Probe::Spawn(_));
             assert!(
-                matches!(result, Attempt::Denied(code) if DENIED.contains(&code)),
+                matches!(result, Attempt::Denied(code) if DENIED.contains(&code) || silent && code == 0),
                 "{probe:?} {result:?}"
             );
         }

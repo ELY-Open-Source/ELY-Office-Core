@@ -281,7 +281,8 @@ fn independent_column_part_resolves_crossed_axis_ids_and_inherited_labels() -> R
     expected.look.rounded = true;
     expected.look.title.automatic = true;
     for axis in [&mut expected.primary.x, &mut expected.primary.y] {
-        axis.look.major_tick = TickMark::Outside;
+        axis.look.major_tick = TickMark::Cross;
+        axis.look.minor_tick = TickMark::Cross;
     }
     assert_eq!(read_ooxml(&xml, &sheets)?, expected);
     Ok(())
@@ -304,7 +305,6 @@ fn unsafe_references_corrupt_caches_and_uneditable_features_fail_closed() -> Res
         ("11.5", "NaN"),
         (r#"<c:pt idx="2"><c:v>16"#, r#"<c:pt idx="0"><c:v>16"#),
         (r#"<c:pt idx="2"><c:v>16"#, r#"<c:pt idx="3"><c:v>16"#),
-        ("</c:ser>", "</c:ser><c:unknown/>"),
         (r#"<c:crossAx val="2"/>"#, r#"<c:crossAx val="1"/>"#),
         (r#"<c:axPos val="l"/>"#, r#"<c:axPos val="t"/>"#),
         ("<c:catAx>", "<c:valAx>"),
@@ -323,6 +323,16 @@ fn unsafe_references_corrupt_caches_and_uneditable_features_fail_closed() -> Res
         assert!(read_ooxml(&bad, &sheets).is_err(), "{from}");
     }
     assert_eq!(read_ooxml(&xml, &sheets)?, chart);
+    // An option of a later version does not hide the chart.
+    for (from, to) in [
+        ("</c:ser>", "</c:ser><c:unknown/>"),
+        ("<c:ser>", r#"<c:ser later="1">"#),
+        ("<c:plotArea>", r#"<c:plotArea><u:x xmlns:u="urn:1"/>"#),
+    ] {
+        let later = xml.replacen(from, to, 1);
+        assert_ne!(later, xml);
+        assert_eq!(read_ooxml(&later, &sheets)?, chart, "{to}");
+    }
     assert_eq!(
         write_ooxml(&snapshot, id, &sheets, Strict, Some("")),
         Err(Error::Unrepresentable)

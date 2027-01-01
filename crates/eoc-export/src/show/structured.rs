@@ -64,11 +64,8 @@ impl Structured {
                 charge(remaining, size_of::<Plot>() + layout.layout_bytes())?;
                 for label in layout.labels() {
                     for (line, _, _) in label.lines() {
-                        layout::check_line(line, remaining)?;
+                        layout::charge_line(line, remaining)?;
                     }
-                }
-                for (_, issue) in layout.font_issues() {
-                    issues.push(issue.clone());
                 }
                 Content::Chart(Box::new(Plot {
                     layout,
@@ -77,6 +74,13 @@ impl Structured {
             }
             _ => return Err(Error::UnsupportedObject(id)),
         }))
+    }
+
+    pub(super) fn chart(&self) -> Option<&chart::ChartLayout> {
+        match &self.0 {
+            Content::Chart(plot) => Some(&plot.layout),
+            Content::Table(_) => None,
+        }
     }
 
     pub(super) fn visit_lines(&self, visit: &mut dyn FnMut(&LineBox, i64, i64)) {

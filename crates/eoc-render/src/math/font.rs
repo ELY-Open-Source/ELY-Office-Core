@@ -134,14 +134,16 @@ pub(super) fn sizes(
     Ok((styles, sizes.map(|em| Metrics::new(&face, em))))
 }
 
-pub(super) fn outline(face: &Face<'_>, glyph: u16) -> Result<Path> {
+fn shape(face: &Face<'_>, glyph: u16) -> Option<Path> {
     let mut outline = Outline::default();
-    if glyph == 0 || face.outline_glyph(GlyphId(glyph), &mut outline).is_none() {
-        return Err(RenderError::UnsupportedGlyph(glyph));
-    }
-    outline
-        .0
-        .finish()
+    face.outline_glyph(GlyphId(glyph), &mut outline)?;
+    outline.0.finish()
+}
+
+pub(super) fn outline(face: &Face<'_>, glyph: u16) -> Result<Path> {
+    Some(glyph)
+        .filter(|&glyph| glyph != 0)
+        .and_then(|glyph| shape(face, glyph))
         .ok_or(RenderError::UnsupportedGlyph(glyph))
 }
 
@@ -178,7 +180,7 @@ impl Builder<'_> {
         let Some(line) = text.lines.into_iter().next() else {
             return Ok(());
         };
-        let line = glyph_line(self.fonts, value, line, &mut self.remaining)?;
+        let line = glyph_line(self.fonts, value, line, false, &mut self.remaining)?;
         node.width = line.width;
         node.ascent = line.ascent;
         node.descent = line.descent;
@@ -203,10 +205,12 @@ impl GlyphLine {
     }
 }
 
+/// With `boxes`, a missing character takes the box of its font. The caller reports it.
 pub(crate) fn glyph_line(
     fonts: &Fonts,
     value: &str,
     line: LineBox,
+    boxes: bool,
     remaining: &mut usize,
 ) -> Result<GlyphLine> {
     let mut node = GlyphLine {
@@ -232,6 +236,10 @@ pub(crate) fn glyph_line(
             pen_x += glyph.x_advance as f64;
             pen_y += glyph.y_advance as f64;
             let path = match outline(&face, glyph.id) {
+                Err(_) if boxes && glyph.id == 0 => match shape(&face, 0) {
+                    Some(path) => path,
+                    None => continue,
+                },
                 Err(_) if space && glyph.id != 0 => continue,
                 result => result?,
             };

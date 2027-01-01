@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use eoc_model::{
     AnchorAlign, Drawing, EMU_PER_TWIP, HorizontalOrigin, ModelError, PictureLayout, Section,
-    VerticalOrigin, WrapMode, WrapSide,
+    Shape, SlideRect, VerticalOrigin, WrapMode, WrapSide,
 };
 
 use crate::page_layout;
@@ -198,12 +198,24 @@ pub fn place_picture(
     context: &WrapContext<'_>,
     placed: &[PlacedPicture],
 ) -> Result<PlacedPicture, ModelError> {
-    layout.validate(drawing)?;
+    if !matches!(drawing.shape, Shape::Picture(_)) {
+        return Err(ModelError::InvalidLocation);
+    }
+    place_frame(drawing.into(), layout, context, placed)
+}
+
+pub(crate) fn place_frame(
+    frame: SlideRect,
+    layout: &PictureLayout,
+    context: &WrapContext<'_>,
+    placed: &[PlacedPicture],
+) -> Result<PlacedPicture, ModelError> {
+    layout.validate_frame(frame)?;
     if placed.len() >= MAX_PICTURES || context.section.columns.len() > 65_536 {
         return Err(ModelError::ResourceLimit);
     }
-    if drawing.width_emu == 0
-        || drawing.height_emu == 0
+    if frame.width_emu == 0
+        || frame.height_emu == 0
         || context.character.start > context.character.end
         || context.paragraph.start > context.paragraph.end
         || context.line.is_empty()
@@ -211,8 +223,8 @@ pub fn place_picture(
     {
         return Err(ModelError::InvalidLocation);
     }
-    let width = i64::try_from(drawing.width_emu).map_err(|_| ModelError::ResourceLimit)?;
-    let height = i64::try_from(drawing.height_emu).map_err(|_| ModelError::ResourceLimit)?;
+    let width = i64::try_from(frame.width_emu).map_err(|_| ModelError::ResourceLimit)?;
+    let height = i64::try_from(frame.height_emu).map_err(|_| ModelError::ResourceLimit)?;
     let (dx, dy) = box_delta(width, height, context.style)?;
     let visible_width = coordinate(i128::from(width) + 2 * i128::from(dx))?;
     let visible_height = coordinate(i128::from(height) + 2 * i128::from(dy))?;
@@ -254,9 +266,9 @@ pub fn place_picture(
         };
         let even = context.physical.is_multiple_of(2);
         let mut x =
-            position(horizontal, drawing.left_emu, width, layout.align_x, even) - i128::from(dx);
+            position(horizontal, frame.left_emu, width, layout.align_x, even) - i128::from(dx);
         let mut y =
-            position(vertical, drawing.top_emu, height, layout.align_y, even) - i128::from(dy);
+            position(vertical, frame.top_emu, height, layout.align_y, even) - i128::from(dy);
         if let Some(limit) = cell {
             x = fit(x, visible_width, limit.left, limit.right)?;
             y = fit(y, visible_height, limit.top, limit.bottom)?;

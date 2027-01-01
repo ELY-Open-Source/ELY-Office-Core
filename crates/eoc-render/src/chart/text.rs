@@ -132,7 +132,13 @@ impl Builder<'_> {
             for cluster in &shaped_line.clusters {
                 self.reserve(size_of_val(cluster.glyphs.as_slice()))?;
             }
-            let line = glyph_line(self.fonts, &text, shaped_line.clone(), &mut self.remaining)?;
+            let line = glyph_line(
+                self.fonts,
+                &text,
+                shaped_line.clone(),
+                true,
+                &mut self.remaining,
+            )?;
             let line_height = (line.ascent + line.descent) as f64;
             let step = (line_height + size * 0.12).max(size);
             let baseline = height + line.ascent as f64 + (step - line_height) * 0.5;

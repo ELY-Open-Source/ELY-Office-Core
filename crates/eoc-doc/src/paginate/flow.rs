@@ -2,19 +2,20 @@ use std::collections::VecDeque;
 use std::ops::Range;
 
 use eoc_model::{
-    Alignment, Break, Drawing, Equation, LineSpacing, Object, ObjectId, ParagraphFlow,
-    PictureLayout, StyleId, TabAlignment, VerticalOrigin, WrapMode,
+    Alignment, Break, Equation, LineSpacing, Object, ObjectId, ParagraphFlow, SlideRect, StyleId,
+    TabAlignment, VerticalOrigin, WrapMode,
 };
 
 use super::{
     Pager, PaginationError, PrintedEquation, PrintedImage, PrintedRect, Result,
-    anchors::Anchors,
+    anchors::{Anchors, framed},
     emu,
     output::fits,
     runs::{Content, Measured},
     spacing::{Previous, height, line_pitch, natural, set_height},
 };
-use crate::{ListLabel, WrapContext, place_picture, text_intervals};
+use crate::wrap::place_frame;
+use crate::{ListLabel, WrapContext, text_intervals};
 
 pub(super) struct Continuation {
     content: Content,
@@ -597,9 +598,8 @@ impl Pager<'_> {
         Ok(())
     }
 
-    pub(super) fn picture(&mut self, object: ObjectId, drawing: &Drawing) -> Result<()> {
-        let default = PictureLayout::for_drawing(drawing);
-        let layout = self.model.picture_layout(object)?.unwrap_or(&default);
+    pub(super) fn picture(&mut self, object: ObjectId) -> Result<()> {
+        let (frame, layout) = framed(self.model, object)?;
         let inline = layout.wrap == WrapMode::Inline;
         let (line, baseline) = if !inline
             && matches!(
@@ -612,7 +612,7 @@ impl Pager<'_> {
         } else {
             let (metrics, fallback) = if inline {
                 self.flush_gap();
-                let item = self.inline_metrics(object, drawing, layout, 0)?;
+                let item = self.inline_metrics(object, frame, &layout, 0)?;
                 (
                     eoc_text::LineMetrics {
                         ascent: item.ascent,
@@ -636,9 +636,9 @@ impl Pager<'_> {
         };
         let x = self.horizontal();
         let end = line.end;
-        let placed = place_picture(
-            drawing,
-            layout,
+        let placed = place_frame(
+            frame,
+            &layout,
             &WrapContext {
                 section: &self.section,
                 style: self.model.drawing_style(object)?,
@@ -652,13 +652,13 @@ impl Pager<'_> {
             },
             &self.pictures,
         )?;
-        if super::anchors::leaves_page(layout, &placed, self.page().height)
+        if super::anchors::leaves_page(&layout, &placed, self.page().height)
             && self.y > self.vertical().start
         {
             self.next_column()?;
-            return self.picture(object, drawing);
+            return self.picture(object);
         }
-        self.record_image(object, drawing, placed)?;
+        self.record_image(object, frame, placed)?;
         if inline {
             self.y = end;
         }
@@ -668,7 +668,7 @@ impl Pager<'_> {
     pub(super) fn record_image(
         &mut self,
         object: ObjectId,
-        drawing: &Drawing,
+        frame: SlideRect,
         placed: crate::PlacedPicture,
     ) -> Result<()> {
         let inline = placed.wrap == WrapMode::Inline;
@@ -687,9 +687,8 @@ impl Pager<'_> {
             object,
             x: placed.origin.0,
             y: placed.origin.1,
-            width: i64::try_from(drawing.width_emu).map_err(|_| PaginationError::ResourceLimit)?,
-            height: i64::try_from(drawing.height_emu)
-                .map_err(|_| PaginationError::ResourceLimit)?,
+            width: i64::try_from(frame.width_emu).map_err(|_| PaginationError::ResourceLimit)?,
+            height: i64::try_from(frame.height_emu).map_err(|_| PaginationError::ResourceLimit)?,
             behind: placed.wrap == WrapMode::Behind,
             bounds,
         });

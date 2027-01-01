@@ -411,6 +411,7 @@ impl<'a> Output<'a> {
         self.snapshot
     }
 
+    /// Text of slides, tables and annotations. Charts are in `chart_issues`.
     pub fn font_issues(&self) -> &[FontIssue] {
         &self.issues
     }
@@ -432,6 +433,19 @@ impl<'a> Output<'a> {
                 && shown(issue)
                 && slide.is_some_and(|id| self.scenes.contains_key(&id))
                 && object.is_none_or(|id| model.slide_object_visible(id).unwrap_or(true))
+        })
+    }
+
+    /// Chart labels that miss a font or a character. The issue counts bytes of the label.
+    pub fn chart_issues(&self) -> impl Iterator<Item = (ObjectId, &str, &FontIssue)> {
+        let items = self.scenes.values().flat_map(|scene| &scene.items);
+        let charts = items.filter_map(|item| match &item.ink {
+            scene::Ink::Structured(data) => Some((item.id, data.chart()?)),
+            _ => None,
+        });
+        charts.flat_map(|(id, layout)| {
+            let issues = layout.font_issues();
+            issues.map(move |(label, issue)| (id, label.text.as_str(), issue))
         })
     }
 

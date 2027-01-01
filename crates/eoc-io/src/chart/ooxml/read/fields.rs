@@ -3,7 +3,7 @@ use std::ops::Range;
 
 use roxmltree::Node;
 
-use crate::chart::ooxml::namespace;
+use crate::chart::ooxml::{namespace, order};
 use crate::{Conformance, Error, Result};
 
 const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
@@ -94,25 +94,19 @@ impl<'n> Scope<'n> {
         }
     }
 
-    /// The children of a chart element that has no attributes of its own.
-    pub fn chart<'a, 'i>(self, parent: Node<'a, 'i>) -> Result<Fields<'n, 'a, 'i>> {
-        self.support(
-            parent,
-            parent.attributes().all(|a| a.namespace() == Some(MC)),
-        )?;
-        Ok(Fields {
-            scope: self,
-            ns: namespace(self.class),
-            next: parent.first_element_child(),
-        })
+    /// The children of a chart element. Attributes that no schema gives it are left in the file.
+    pub fn chart<'a, 'i>(self, parent: Node<'a, 'i>) -> Fields<'n, 'a, 'i> {
+        if parent.attributes().any(|a| a.namespace() != Some(MC)) {
+            self.note(parent, true);
+        }
+        self.data(parent)
     }
 
     /// The children of a DrawingML element. The caller looks at the attributes.
     pub fn drawing<'a, 'i>(self, parent: Node<'a, 'i>) -> Fields<'n, 'a, 'i> {
         Fields {
-            scope: self,
             ns: self.class.drawing(),
-            next: parent.first_element_child(),
+            ..self.data(parent)
         }
     }
 
@@ -121,24 +115,21 @@ impl<'n> Scope<'n> {
         Fields {
             scope: self,
             ns: namespace(self.class),
+            parent: parent.tag_name().name(),
             next: parent.first_element_child(),
         }
     }
 
     pub fn val<'a>(self, node: Node<'a, '_>, default: Option<&'a str>) -> Result<&'a str> {
-        self.support(node, node.first_element_child().is_none())?;
-        if node.attributes().len() == 0 {
-            return default.ok_or(Error::InvalidXml);
+        let others = node.attributes().len() - usize::from(node.has_attribute("val"));
+        if others > 0 || node.first_element_child().is_some() {
+            self.note(node, true);
         }
-        self.support(node, node.attributes().len() == 1)?;
-        node.attribute("val").ok_or(Error::InvalidXml)
+        node.attribute("val").or(default).ok_or(Error::InvalidXml)
     }
 
     pub fn text(self, node: Node<'_, '_>) -> Result<String> {
-        self.support(
-            node,
-            node.attributes().len() == 0 && node.first_element_child().is_none(),
-        )?;
+        self.support(node, node.first_element_child().is_none())?;
         Ok(content(node))
     }
 }
@@ -158,15 +149,30 @@ pub(super) fn boolean(value: &str) -> Result<bool> {
     }
 }
 
-/// Direct children in schema order. A child that nobody asked for refuses the chart.
+/// Direct children in schema order. A child that no schema knows stays in the file and is noted.
+/// A known child that nobody asked for refuses the chart.
 pub(super) struct Fields<'n, 'a, 'i> {
     pub scope: Scope<'n>,
     ns: &'static str,
+    parent: &'a str,
     next: Option<Node<'a, 'i>>,
 }
 
 impl<'n, 'a, 'i> Fields<'n, 'a, 'i> {
-    pub fn peek(&self) -> Option<Node<'a, 'i>> {
+    fn skip_unknown(&mut self) {
+        while let Some(node) = self.next
+            && !(node.tag_name().namespace() == Some(self.ns)
+                && order::known(self.parent, node.tag_name().name()))
+        {
+            // `fallback` has read this one.
+            let silent = self.repeated(node, "style").is_some();
+            self.scope.note(node, !silent);
+            self.advance();
+        }
+    }
+
+    pub fn peek(&mut self) -> Option<Node<'a, 'i>> {
+        self.skip_unknown();
         self.next
     }
 
@@ -175,31 +181,25 @@ impl<'n, 'a, 'i> Fields<'n, 'a, 'i> {
     }
 
     pub fn take(&mut self, tag: &str) -> Option<Node<'a, 'i>> {
-        while let Some(node) = self.next
-            && node.has_tag_name((MC, "AlternateContent"))
-        {
-            self.scope.note(node, true);
-            self.advance();
-        }
-        let node = self.next.filter(|n| n.has_tag_name((self.ns, tag)))?;
+        let node = self.peek().filter(|n| n.has_tag_name((self.ns, tag)))?;
         self.advance();
         Some(node)
     }
 
-    /// The first fallback element of alternate content that only repeats a newer version.
-    pub fn fallback(&mut self, tag: &str) -> Option<Node<'a, 'i>> {
-        let node = self.next?;
-        if !node.has_tag_name((MC, "AlternateContent")) {
-            return None;
-        }
-        let found = node
-            .children()
-            .find(|n| n.has_tag_name((MC, "Fallback")))?
+    fn repeated(&self, node: Node<'a, 'i>, tag: &str) -> Option<Node<'a, 'i>> {
+        node.children()
+            .find(|n| {
+                n.has_tag_name((MC, "Fallback")) && node.has_tag_name((MC, "AlternateContent"))
+            })?
             .first_element_child()
-            .filter(|n| n.has_tag_name((self.ns, tag)))?;
-        self.scope.note(node, false);
-        self.advance();
-        Some(found)
+            .filter(|n| n.has_tag_name((self.ns, tag)))
+    }
+
+    /// An element that alternate content among the children repeats for older programs.
+    pub fn fallback(&self, tag: &str) -> Option<Node<'a, 'i>> {
+        self.next?
+            .next_siblings()
+            .find_map(|node| self.repeated(node, tag))
     }
 
     pub fn require(&mut self, tag: &str) -> Result<Node<'a, 'i>> {
@@ -209,8 +209,8 @@ impl<'n, 'a, 'i> Fields<'n, 'a, 'i> {
         })
     }
 
-    pub fn end(self) -> Result<()> {
-        match self.next {
+    pub fn end(mut self) -> Result<()> {
+        match self.peek() {
             Some(node) => Err(self.scope.refuse(node)),
             None => Ok(()),
         }

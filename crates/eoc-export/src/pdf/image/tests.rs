@@ -1,7 +1,7 @@
 use super::*;
 use crate::PdfOptions;
 use eoc_doc::WrapRect;
-use eoc_model::{Document, Drawing, Snapshot};
+use eoc_model::{Document, Drawing, EMU_PER_PT, Snapshot};
 use eoc_render::picture_data;
 const PT: i64 = EMU_PER_PT;
 

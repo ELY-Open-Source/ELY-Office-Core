@@ -59,6 +59,7 @@ impl Waiting {
         }
         Ok(Settlement {
             tables,
+            drawings: Vec::new(),
             issues: issues(model)
                 .filter(|issue| !self.issues.contains(issue))
                 .collect(),
@@ -74,7 +75,12 @@ pub(crate) fn workbook(
     if parts.contains(odf::MIME) {
         let doc = crate::xml::parse(parts.text(odf::CONTENT)?)?;
         let body = odf::body(doc.root_element(), DocumentApp::Table)?;
-        return odf::sheet::settle(body, model, remaining);
+        let mut settlement = odf::sheet::settle(body, model, remaining)?;
+        settlement.drawings = odf::late_drawings(parts, model, remaining)?;
+        return Ok(settlement);
     }
-    sheet::settle(&opc::Opc::open(parts)?, model, remaining)
+    let book = opc::Opc::open(parts)?;
+    let mut settlement = sheet::settle(&book, model, remaining)?;
+    settlement.drawings = sheet::late_drawings(&book, model, remaining)?;
+    Ok(settlement)
 }

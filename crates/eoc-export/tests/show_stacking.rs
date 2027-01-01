@@ -397,3 +397,34 @@ fn a_thick_stroke_reaches_outside_the_frame_in_pixels_and_vectors() {
     assert_eq!(text.matches(" re W n").count(), 1);
     assert!(text.contains(" 9 w\n"));
 }
+
+// PowerPoint 16.0.20625 prints such a title with a box for each missing character.
+#[test]
+fn a_missing_character_in_a_chart_label_is_printed_and_reported() {
+    let (mut model, slide) = deck();
+    let mut data = Table::new(1, 1).unwrap();
+    data.set_value(0, 0, CellValue::Number(2.)).unwrap();
+    let table = model.insert(Object::Table(data)).unwrap();
+    let values = CellRange {
+        table,
+        first_row: 0,
+        first_column: 0,
+        row_count: 1,
+        column_count: 1,
+    };
+    let series = Series::new("A".into(), ChartKind::Column, values);
+    let chart = Object::Chart(Chart::new("AB形".into(), vec![series]));
+    let id = model
+        .insert_slide_structure(slide, rect(100, 40, 420, 260), chart)
+        .unwrap();
+    let snapshot = snapshot(model);
+    let mut fonts = fonts();
+    let output = Output::new(&snapshot, &[slide], &mut fonts, &Options::default()).unwrap();
+    let found: Vec<_> = output
+        .chart_issues()
+        .map(|(at, label, issue)| (at, label, &label[issue.bytes.clone()]))
+        .collect();
+    assert_eq!(found, [(id, "AB形", "形")]);
+    let pdf = output.pdf(&mut || false).unwrap();
+    assert!(String::from_utf8_lossy(&pdf).contains(&unicode("AB形")));
+}

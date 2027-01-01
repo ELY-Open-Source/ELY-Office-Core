@@ -1,4 +1,4 @@
-use eoc_model::{CellRange, Chart, Model, ModelError, Object, SeriesData, Snapshot, Table};
+use eoc_model::{Chart, Model, ModelError, Object, SeriesData, Snapshot, Table};
 
 use super::*;
 use crate::sheet::region;
@@ -64,7 +64,8 @@ fn retarget(
     let doc = xml::parse(source)?;
     let c = chart::namespace(class);
     let mut edits = Edits::default();
-    for node in doc.descendants().filter(|n| n.has_tag_name((c, "f"))) {
+    let formulas = doc.descendants().filter(|n| n.has_tag_name((c, "f")));
+    for node in formulas.filter(|n| links::modelled(*n, c)) {
         let text = node.text().ok_or(Error::Unrepresentable)?;
         let range =
             chart::parse_reference(text.trim(), was, false).map_err(|_| Error::Unrepresentable)?;
@@ -113,12 +114,9 @@ fn names(model: &Model) -> Vec<(ObjectId, &str)> {
         .collect()
 }
 
-fn plotted(model: &Model, id: ObjectId) -> Option<&Table> {
+fn drawn(model: &Model, id: ObjectId) -> Option<&Table> {
     match model.object(id) {
-        Ok(Object::Table(table)) => Some(table).filter(|table| {
-            let mut drawings = table.drawings().iter();
-            drawings.any(|d| matches!(d.graphic, SheetGraphic::Chart(_)))
-        }),
+        Ok(Object::Table(table)) => Some(table).filter(|table| !table.drawings().is_empty()),
         _ => None,
     }
 }
@@ -131,7 +129,7 @@ pub(crate) fn charts(
     out: &mut Parts,
 ) -> Result<()> {
     let (old, new) = (before.model(), after.model());
-    if !old.order().iter().any(|&id| plotted(old, id).is_some()) {
+    if !old.order().iter().any(|&id| drawn(old, id).is_some()) {
         return Ok(());
     }
     let book = Opc::open(source)?;
@@ -139,7 +137,7 @@ pub(crate) fn charts(
     let (was, now) = (names(old), names(new));
     for (&id, path) in old.order().iter().zip(&paths) {
         // A removed worksheet takes its charts with it.
-        let (Some(first), Some(second)) = (plotted(old, id), plotted(new, id)) else {
+        let (Some(first), Some(second)) = (drawn(old, id), drawn(new, id)) else {
             continue;
         };
         let frame = Blocks::split(book.xml(path)?, List::Rows)?.frame();
@@ -154,27 +152,37 @@ pub(crate) fn charts(
             return Err(Error::Unrepresentable);
         }
         for ((_, _, object), (a, b)) in nodes.iter().zip(drawings.0.iter().zip(drawings.1)) {
-            let (SheetGraphic::Chart(a), SheetGraphic::Chart(b)) = (&a.graphic, &b.graphic) else {
+            let Some(path) = chart_part(&book, &part, *object)? else {
                 continue;
             };
-            let (known, data) = (points(before, a)?, points(after, b)?);
-            if a == b && was == now && (data.is_none() || known == data) {
-                continue;
-            }
-            let path = chart_part(&book, &part, *object)?.ok_or(Error::Unrepresentable)?;
             let text = book.xml(&path)?;
-            let updated = match &data {
-                Some(data) => {
-                    let target = chart::Target {
-                        before: &was,
-                        sheets: &now,
-                        class: book.class,
-                        relation: None,
-                    };
-                    chart::patch(text, (a, known.as_deref()), (b, data), &target)?
-                }
-                None => retarget(text, book.class, [a, b], [&was, &now])?,
+            let mut updated = text.to_owned();
+            let charts = match (&a.graphic, &b.graphic) {
+                (SheetGraphic::Chart(a), SheetGraphic::Chart(b)) => Some((a, b)),
+                _ => None,
             };
+            if a.references != b.references || was != now {
+                let references = [&a.references[..], &b.references[..]];
+                let drawn = charts.is_some();
+                updated = links::follow(text, book.class, drawn, references, [&was, &now])?;
+            }
+            if let Some((a, b)) = charts {
+                let (known, data) = (points(before, a)?, points(after, b)?);
+                if a != b || was != now || (data.is_some() && known != data) {
+                    updated = match &data {
+                        Some(data) => {
+                            let target = chart::Target {
+                                before: &was,
+                                sheets: &now,
+                                class: book.class,
+                                relation: None,
+                            };
+                            chart::patch(&updated, (a, known.as_deref()), (b, data), &target)?
+                        }
+                        None => retarget(&updated, book.class, [a, b], [&was, &now])?,
+                    };
+                }
+            }
             if updated != text {
                 save(&book, &path, updated, out)?;
             }
@@ -210,6 +218,7 @@ pub(in crate::sheet) fn write(
         let moved = SheetDrawing {
             anchor: before.anchor,
             graphic: before.graphic.clone(),
+            references: before.references.clone(),
             ..after.clone()
         };
         if moved != *before {

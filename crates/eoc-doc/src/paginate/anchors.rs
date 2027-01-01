@@ -1,14 +1,32 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
 
-use eoc_model::{Drawing, Object, ObjectId, PictureLayout, VerticalOrigin, WrapMode};
+use eoc_model::{
+    Model, Object, ObjectId, PictureLayout, Shape, SlideRect, VerticalOrigin, WrapMode,
+};
 use eoc_text::LineBox;
 
 use super::{
     Pager, PaginationError, PrintedImage, Result,
     runs::{Content, Measured},
 };
-use crate::{PlacedPicture, WrapContext, place_picture};
+use crate::wrap::place_frame;
+use crate::{PlacedPicture, WrapContext};
+
+/// The frame and wrapping of an object that stands in the text.
+pub(super) fn framed(model: &Model, id: ObjectId) -> Result<(SlideRect, Cow<'_, PictureLayout>)> {
+    match model.object(id)? {
+        Object::Drawing(drawing) if matches!(drawing.shape, Shape::Picture(_)) => {
+            let layout = match model.picture_layout(id)? {
+                Some(layout) => Cow::Borrowed(layout),
+                None => Cow::Owned(PictureLayout::for_drawing(drawing)),
+            };
+            Ok((drawing.into(), layout))
+        }
+        _ => Err(PaginationError::InvalidGeometry),
+    }
+}
 
 pub(super) struct Anchors {
     display: Vec<(usize, ObjectId)>,
@@ -100,11 +118,7 @@ impl Anchors {
             .get_or_insert((self.next, pager.y > body.start));
         while self.due(measured, lines.len() == 1) {
             let (at, id) = self.display[self.next];
-            let Object::Drawing(drawing) = pager.model.object(id)? else {
-                return Err(PaginationError::InvalidGeometry);
-            };
-            let default = PictureLayout::for_drawing(drawing);
-            let layout = pager.model.picture_layout(id)?.unwrap_or(&default);
+            let (frame, layout) = framed(pager.model, id)?;
             let character =
                 if let Some(cluster) = measured.clusters.iter().find(|c| c.bytes.contains(&at)) {
                     let start = x + cluster.start;
@@ -119,9 +133,9 @@ impl Anchors {
                         });
                     end..end
                 };
-            let placed = place_picture(
-                drawing,
-                layout,
+            let placed = place_frame(
+                frame,
+                &layout,
                 &WrapContext {
                     section: &pager.section,
                     style: pager.model.drawing_style(id)?,
@@ -135,12 +149,12 @@ impl Anchors {
                 },
                 &pager.pictures,
             )?;
-            if leaves_page(layout, &placed, pager.page().height)
+            if leaves_page(&layout, &placed, pager.page().height)
                 && self.tentative.is_some_and(|(_, retry)| retry)
             {
                 return Ok(false);
             }
-            pager.record_image(id, drawing, placed)?;
+            pager.record_image(id, frame, placed)?;
             self.next += 1;
         }
         Ok(true)
@@ -161,12 +175,12 @@ impl Pager<'_> {
     pub(super) fn inline_metrics(
         &self,
         id: ObjectId,
-        drawing: &Drawing,
+        frame: SlideRect,
         layout: &PictureLayout,
         byte: usize,
     ) -> Result<eoc_text::InlineBox> {
-        let w = i64::try_from(drawing.width_emu).map_err(|_| PaginationError::ResourceLimit)?;
-        let h = i64::try_from(drawing.height_emu).map_err(|_| PaginationError::ResourceLimit)?;
+        let w = i64::try_from(frame.width_emu).map_err(|_| PaginationError::ResourceLimit)?;
+        let h = i64::try_from(frame.height_emu).map_err(|_| PaginationError::ResourceLimit)?;
         let (dx, dy) = crate::wrap::box_delta(w, h, self.model.drawing_style(id)?)?;
         let [top, right, bottom, left] = layout.distances.map(i64::from);
         let extent = |length: i64, delta: i64, padding: i64| {
@@ -194,9 +208,7 @@ impl Pager<'_> {
         let mut inline = Vec::with_capacity(ids.len());
         let mut previous = 0;
         for (index, (at, id)) in anchors.display.into_iter().enumerate() {
-            let Object::Drawing(drawing) = self.model.object(id)? else {
-                return Err(PaginationError::InvalidGeometry);
-            };
+            let (frame, layout) = framed(self.model, id)?;
             self.charge(size_of::<eoc_text::InlineBox>() + size_of::<super::runs::Piece>())?;
             text.push_str(
                 content
@@ -205,9 +217,7 @@ impl Pager<'_> {
                     .ok_or(PaginationError::InvalidGeometry)?,
             );
             let byte = text.len();
-            let default = PictureLayout::for_drawing(drawing);
-            let layout = self.model.picture_layout(id)?.unwrap_or(&default);
-            let metrics = self.inline_metrics(id, drawing, layout, byte)?;
+            let metrics = self.inline_metrics(id, frame, &layout, byte)?;
             text.push('\u{fffc}');
             inline.push((id, metrics));
             marks.push(super::notes::Anchor {
@@ -231,14 +241,10 @@ impl Pager<'_> {
         line: Range<i64>,
         baseline: i64,
     ) -> Result<()> {
-        let Object::Drawing(drawing) = self.model.object(id)? else {
-            return Err(PaginationError::InvalidGeometry);
-        };
-        let default = PictureLayout::for_drawing(drawing);
-        let layout = self.model.picture_layout(id)?.unwrap_or(&default);
-        let placed = place_picture(
-            drawing,
-            layout,
+        let (frame, layout) = framed(self.model, id)?;
+        let placed = place_frame(
+            frame,
+            &layout,
             &WrapContext {
                 section: &self.section,
                 style: self.model.drawing_style(id)?,
@@ -252,7 +258,7 @@ impl Pager<'_> {
             },
             &self.pictures,
         )?;
-        self.record_image(id, drawing, placed)
+        self.record_image(id, frame, placed)
     }
 
     pub(super) fn order_images(&mut self) -> Result<()> {

@@ -52,6 +52,12 @@ fn cards() -> Vec<Card> {
             )
         }
         .unwrap();
+        // Virtual machines offer D3D11 cards without D3D12, so there is no device to share.
+        let open = D3d11Link::open_device(device.as_ref().unwrap(), &Options::default());
+        if matches!(open, Err(GpuError::NoAdapter)) {
+            println!("NOT RUN: card {index} has no D3D12");
+            continue;
+        }
         cards.push(Card {
             name: String::from_utf16_lossy(&description.Description)
                 .trim_end_matches('\0')

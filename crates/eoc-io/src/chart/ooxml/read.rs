@@ -70,12 +70,13 @@ fn read_root(
     }
     let mut look = ChartLook::default();
     let mut language = None;
-    let mut space = scope.chart(root)?;
+    let mut space = scope.chart(root);
+    let repeated = space.fallback("style");
     look.dates_1904 = space.flag("date1904")?.unwrap_or(false);
     space.leave("lang", false);
     // A missing element stands for rounded corners. §21.2.2.159.
     look.rounded = space.flag("roundedCorners")?.unwrap_or(true);
-    let style = space.fallback("style").or_else(|| space.take("style"));
+    let style = space.take("style").or(repeated);
     if let Some(node) = style {
         look.style = Some(parsed(scope.val(node, None)?)?).filter(|&style: &u8| style != 2);
         if look.style.is_some() {
@@ -86,7 +87,7 @@ fn read_root(
     for tag in ["pivotSource", "protection"] {
         space.leave(tag, false);
     }
-    let mut chart = scope.chart(space.require("chart")?)?;
+    let mut chart = scope.chart(space.require("chart")?);
     let title = shape::title(&mut chart, &mut language)?;
     let deleted = chart.flag("autoTitleDeleted")?.unwrap_or(false);
     let mut heading = String::new();
@@ -171,7 +172,7 @@ fn legend(
     let Some(node) = parent.take("legend") else {
         return Ok(None);
     };
-    let mut fields = scope.chart(node)?;
+    let mut fields = scope.chart(node);
     let pos = match fields.optional_val("legendPos", "r")?.unwrap_or("r") {
         "l" => LegendPosition::Left,
         "r" => LegendPosition::Right,
@@ -181,7 +182,7 @@ fn legend(
         _ => return Err(Error::InvalidXml),
     };
     while let Some(node) = fields.take("legendEntry") {
-        let mut entry = scope.chart(node)?;
+        let mut entry = scope.chart(node);
         let index = entry.number("idx")?;
         if entry.flag("delete")?.unwrap_or(false) {
             look.hidden.push(index);
@@ -230,7 +231,7 @@ impl Reader<'_, '_> {
         language: &mut Option<String>,
     ) -> Result<(Vec<Series>, [eoc_model::Axes; 2])> {
         let scope = self.scope;
-        let mut fields = scope.chart(node)?;
+        let mut fields = scope.chart(node);
         fields.layout();
         let mut plots = Vec::new();
         while let Some(node) = fields
@@ -267,7 +268,7 @@ impl Reader<'_, '_> {
 
     fn plot<'a, 'i>(&mut self, node: Node<'a, 'i>, look: &mut ChartLook) -> Result<Plot<'a, 'i>> {
         let scope = self.scope;
-        let mut fields = scope.chart(node)?;
+        let mut fields = scope.chart(node);
         let mut stack = Stacking::None;
         let mut connected = false;
         let mut markers = true;
@@ -404,10 +405,13 @@ impl Reader<'_, '_> {
             let slot = usize::from(secondary);
             if matches!(plot.kind, ChartKind::Column | ChartKind::Bar) {
                 let known = (look.gap_width[slot], look.overlap[slot]);
-                let other = std::mem::replace(&mut bars[slot], true);
-                scope.support(plot.node, !other || known == (plot.gap, plot.overlap))?;
-                look.gap_width[slot] = plot.gap;
-                look.overlap[slot] = plot.overlap;
+                if !std::mem::replace(&mut bars[slot], true) {
+                    look.gap_width[slot] = plot.gap;
+                    look.overlap[slot] = plot.overlap;
+                } else if known != (plot.gap, plot.overlap) {
+                    // One axis pair has one spacing here, and that of the first bars is drawn.
+                    scope.note(plot.node, true);
+                }
             }
             look.vary_colors = look.vary_colors.or(plot.vary);
             for (index, order, mut series) in plot.series {

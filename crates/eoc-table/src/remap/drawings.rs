@@ -1,5 +1,8 @@
 //! Anchors and chart ranges of worksheet drawings after rows, columns or cells move.
-use eoc_model::{CellRange, Chart, DrawingAnchor, DrawingFollow, Model, ModelError, SheetGraphic};
+use eoc_model::{
+    Capability, CellRange, Chart, DiagnosticKind, DrawingAnchor, DrawingFollow, Model, ModelError,
+    SheetGraphic,
+};
 
 use super::{Axis, Change, Resize, Result, Tables, error, first, pending, single, table};
 use crate::grid::{Axis as Tracks, DEFAULT_COLUMN_WIDTH, DEFAULT_ROW_HEIGHT};
@@ -121,6 +124,16 @@ impl Change<'_> {
             for drawing in &mut drawings {
                 if let SheetGraphic::Chart(chart) = &mut drawing.graphic {
                     self.shown_chart(chart)?;
+                }
+                if drawing.untracked {
+                    return Err(ModelError::Restricted {
+                        object: Some(id),
+                        level: Capability::Preserve,
+                        reason: DiagnosticKind::UnsupportedObject,
+                    });
+                }
+                for range in &mut drawing.references {
+                    *range = self.shown_range(*range)?;
                 }
             }
             if let Self::Structure {

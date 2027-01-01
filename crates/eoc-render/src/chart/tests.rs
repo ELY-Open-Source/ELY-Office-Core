@@ -490,7 +490,7 @@ fn resolved_object_style_affects_label_outlines_and_color() -> Result<()> {
 }
 
 #[test]
-fn unconfirmed_cells_missing_glyphs_and_bad_domains_are_errors() -> Result<()> {
+fn unconfirmed_cells_and_bad_domains_are_errors_and_a_missing_glyph_is_reported() -> Result<()> {
     let mut values = VALUES;
     values[1][1] = "=1";
     let (doc, id, source) = document(values, ChartKind::Column, |_, _| {});
@@ -503,11 +503,17 @@ fn unconfirmed_cells_missing_glyphs_and_bad_domains_are_errors() -> Result<()> {
         draw(&doc, id).unwrap_err(),
         RenderError::Model(ModelError::UnconfirmedCell(address))
     );
+    // PowerPoint 16.0.20625 draws a box for a missing character and keeps the chart.
     let (doc, id, _) = document(VALUES, ChartKind::Column, |c, _| c.title = "一".into());
-    assert_eq!(
-        draw(&doc, id).unwrap_err(),
-        RenderError::UnsupportedGlyph(0)
-    );
+    let chart = draw(&doc, id)?;
+    let missing: Vec<_> = chart
+        .font_issues()
+        .map(|(label, issue)| &label.text[issue.bytes.clone()])
+        .collect();
+    assert_eq!(missing, ["一"]);
+    let title = chart.labels().iter().find(|l| l.text == "一").unwrap();
+    assert!(title.bounds.left < title.bounds.right);
+    chart.paint()?;
     let snapshot = doc.snapshot()?;
     assert_eq!(
         layout(

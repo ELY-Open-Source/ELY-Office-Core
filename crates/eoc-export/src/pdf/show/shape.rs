@@ -1,6 +1,7 @@
 use super::{content::Body, *};
+use crate::pdf::vector::path;
 use crate::show::gradient::Gradient;
-use eoc_model::{Fill, Segment, Stroke, VectorPath};
+use eoc_model::{Fill, Stroke};
 use eoc_render::{EMU_PER_LOGICAL_PX, Rotation};
 
 fn transform(
@@ -25,54 +26,6 @@ fn transform(
         real(c),
         real(d)
     )?;
-    Ok(())
-}
-
-fn path(page: &mut Page, source: &VectorPath, out: &mut Writer<'_>) -> Result<()> {
-    let mut last = [0i64; 2];
-    for (i, &segment) in source.segments.iter().enumerate() {
-        if i.is_multiple_of(128) {
-            out.check()?;
-        }
-        match segment {
-            Segment::Move([x, y]) => {
-                writeln!(page.content, "{} {} m", pt(x), pt(y))?;
-                last = [x, y];
-            }
-            Segment::Line([x, y]) => {
-                writeln!(page.content, "{} {} l", pt(x), pt(y))?;
-                last = [x, y];
-            }
-            Segment::Quadratic([cx, cy], [x, y]) => {
-                let control = |p: i64, q: i64| points((p as f64 + 2. * q as f64) / 3.);
-                writeln!(
-                    page.content,
-                    "{} {} {} {} {} {} c",
-                    control(last[0], cx),
-                    control(last[1], cy),
-                    control(x, cx),
-                    control(y, cy),
-                    pt(x),
-                    pt(y)
-                )?;
-                last = [x, y];
-            }
-            Segment::Cubic([a, b], [c, d], [x, y]) => {
-                writeln!(
-                    page.content,
-                    "{} {} {} {} {} {} c",
-                    pt(a),
-                    pt(b),
-                    pt(c),
-                    pt(d),
-                    pt(x),
-                    pt(y)
-                )?;
-                last = [x, y];
-            }
-            Segment::Close => page.content.push_str("h\n"),
-        }
-    }
     Ok(())
 }
 
@@ -145,7 +98,7 @@ impl Painter<'_, '_> {
             if rotation != 0 {
                 transform(page, [0, 0], dimensions, rotation, [false, false])?;
             }
-            self.opacity(page, opacity)?;
+            self.paints.opacity(page, opacity)?;
             for row in group {
                 let node = match &mut body {
                     Some(body) => Some(self.row_node(body, row)?),
@@ -164,7 +117,7 @@ impl Painter<'_, '_> {
             return Ok(());
         }
         page.content.push_str("/Artifact BMC\nq\n");
-        self.opacity(page, multiply(item.style.opacity, a))?;
+        self.paints.opacity(page, multiply(item.style.opacity, a))?;
         let [r, g, b] = [r, g, b].map(|v| real(f64::from(v) / 255.));
         writeln!(
             page.content,
@@ -227,14 +180,15 @@ impl Painter<'_, '_> {
             page.content.push_str("/Artifact BMC\nq\n");
             let even = matches!(&item.ink,Ink::Path(v) if v.even_odd);
             if let Fill::Solid([r, g, b, a]) = *fill {
-                self.opacity(page, multiply(a, style.opacity))?;
+                self.paints.opacity(page, multiply(a, style.opacity))?;
                 page.content.push_str(&color([r, g, b]));
                 geometry(page, item, &mut self.out)?;
                 page.content.push_str(if even { "f*\n" } else { "f\n" });
             } else {
                 geometry(page, item, &mut self.out)?;
                 page.content.push_str(if even { "W* n\n" } else { "W n\n" });
-                self.gradient(
+                self.paints.gradient(
+                    &mut self.out,
                     page,
                     Gradient::new(fill, dimensions).ok_or(invalid)?,
                     style.opacity,

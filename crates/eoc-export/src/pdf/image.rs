@@ -1,6 +1,6 @@
-use super::{Id, PdfError, Result, Writer, real};
+use super::{Id, PdfError, Result, Writer, points};
 use eoc_doc::{OutputPage, PrintedImage};
-use eoc_model::{Crop, DrawingStyle, EMU_PER_PT, Model, Object, Picture, Shape};
+use eoc_model::{Crop, DrawingStyle, Model, Object, Picture, Shape};
 use eoc_render::{ImageError, ImagePage, Rotation, decode_image_with_fonts};
 use eoc_text::Fonts;
 use std::fmt::Write;
@@ -10,10 +10,6 @@ use std::ops::Range;
 mod tests;
 
 type Point = [f64; 2];
-
-fn points(emu: f64) -> String {
-    real(emu / EMU_PER_PT as f64)
-}
 
 struct Transform {
     origin: Point,
@@ -361,14 +357,28 @@ pub(super) fn place_in(
     image: &PrintedImage,
     style: &DrawingStyle,
 ) -> Result<Option<Placed>> {
-    out.check()?;
     let object = image.object;
     let Object::Drawing(drawing) = model.object(object)? else {
         return Err(PdfError::Unsupported(object));
     };
-    let Shape::Picture(Picture { data, crop, .. }) = &drawing.shape else {
+    let Shape::Picture(source) = &drawing.shape else {
         return Err(PdfError::Unsupported(object));
     };
+    picture(out, source, fonts, physical, dimensions, image, style)
+}
+
+/// `image` gives the place and the object that errors name.
+pub(super) fn picture(
+    out: &mut Writer<'_>,
+    Picture { data, crop, .. }: &Picture,
+    fonts: &Fonts,
+    physical: u32,
+    dimensions: [i64; 2],
+    image: &PrintedImage,
+    style: &DrawingStyle,
+) -> Result<Option<Placed>> {
+    out.check()?;
+    let object = image.object;
     if image.width <= 0 || image.height <= 0 {
         return Err(PdfError::InvalidPage(physical));
     }

@@ -1,14 +1,10 @@
 //! Cell fills and borders as vector content. Coordinates point down in page EMUs.
 use super::*;
-use crate::pdf::show::gradient::function;
+use crate::pdf::gradient::function;
 use eoc_model::{BorderLine, CellFill, ColorStop, FillPattern, GradientStop, LineStyle};
 use eoc_render::{
     CellArea, CellLine, EMU_PER_LOGICAL_PX, LineRun, Rect, dash_lengths, pattern_bits, relief,
 };
-
-fn points(emu: f64) -> String {
-    real(emu / EMU_PER_PT as f64)
-}
 
 fn clip(content: &mut String, rect: &Rect, operator: &str) -> Result<()> {
     writeln!(
@@ -22,7 +18,7 @@ fn clip(content: &mut String, rect: &Rect, operator: &str) -> Result<()> {
     Ok(())
 }
 
-fn stroke_color([r, g, b]: [u8; 3]) -> String {
+pub(super) fn stroke_color([r, g, b]: [u8; 3]) -> String {
     let [r, g, b] = [r, g, b].map(|v| real(f64::from(v) / 255.));
     format!("{r} {g} {b} RG\n")
 }

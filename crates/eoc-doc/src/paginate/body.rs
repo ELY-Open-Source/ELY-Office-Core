@@ -137,7 +137,7 @@ impl Pager<'_> {
                     return Err(PaginationError::Unsupported(id));
                 }
                 match &drawing.shape {
-                    Shape::Picture(_) => self.picture(id, drawing)?,
+                    Shape::Picture(_) => self.picture(id)?,
                     Shape::TextBox(text) => self.text_box(id, drawing, text)?,
                     _ => return Err(PaginationError::Unsupported(id)),
                 }
@@ -312,13 +312,7 @@ impl Body {
         let mut ids = Vec::new();
         for &id in model.order() {
             if let Some((paragraph, at)) = model.picture_anchor(id)? {
-                let Object::Drawing(drawing) = model.object(id)? else {
-                    return Err(PaginationError::InvalidGeometry);
-                };
-                let mode = model.picture_layout(id)?.map_or_else(
-                    || eoc_model::PictureLayout::for_drawing(drawing).wrap,
-                    |layout| layout.wrap,
-                );
+                let mode = super::anchors::framed(model, id)?.1.wrap;
                 if model
                     .drawing_style(id)?
                     .is_some_and(|s| !s.transform_only())

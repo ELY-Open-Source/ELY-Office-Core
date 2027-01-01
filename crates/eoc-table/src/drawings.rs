@@ -1,10 +1,10 @@
 //! Worksheet drawings at their anchors, shared by the grid and the printed page.
 use eoc_model::{
-    CellPoint, CellRange, Drawing, DrawingAnchor, DrawingStyle, Fill, Object, ObjectId, Segment,
-    Shape, SheetDrawing, SheetGraphic, Snapshot, Table, VectorPath,
+    CellPoint, CellRange, Drawing, DrawingAnchor, DrawingStyle, Fill, Object, ObjectId, Picture,
+    Segment, Shape, SheetDrawing, SheetGraphic, Snapshot, Stroke, Table, VectorPath,
 };
 use eoc_render::{DeviceRect, EMU_PER_LOGICAL_PX, GlyphCanvas, Rect, RenderError, Rotation, chart};
-use eoc_text::{Fonts, TextStyle};
+use eoc_text::{FontIssue, Fonts, TextStyle};
 
 use crate::grid::Axis;
 
@@ -80,7 +80,30 @@ pub(crate) fn cells(
 
 enum Ink {
     Shapes([u64; 2], Vec<(Drawing, DrawingStyle)>),
-    Chart(Box<chart::ChartLayout>),
+    Chart(Box<chart::ChartLayout>, [u32; 2]),
+}
+
+/// One part of a drawing, in the units of the frame it was asked for.
+pub enum Piece<'a> {
+    /// The layout stretches from its own size to the frame.
+    Chart {
+        layout: &'a chart::ChartLayout,
+        size: [u32; 2],
+        frame: Rect,
+    },
+    Picture {
+        picture: &'a Picture,
+        frame: Rect,
+        angle: i32,
+        flips: [bool; 2],
+    },
+    /// EMUs from `origin`, which still need the scale of the line widths.
+    Path {
+        path: VectorPath,
+        fill: Option<[u8; 4]>,
+        stroke: Option<Stroke>,
+        origin: [f64; 2],
+    },
 }
 
 /// A drawing whose chart data and text are settled, so every surface shows the same one.
@@ -109,10 +132,79 @@ impl Artwork {
                 })?;
                 let id = id.ok_or(RenderError::InvalidGrid)?;
                 let [w, h] = size.map(|v| (v / EMU_PER_LOGICAL_PX as f64).round().max(1.) as u32);
-                Ink::Chart(Box::new(chart::layout(&state, id, fonts, style, w, h)?))
+                let layout = chart::layout(&state, id, fonts, style, w, h)?;
+                Ink::Chart(Box::new(layout), [w, h])
             }
             SheetGraphic::Unsupported => return Err(RenderError::InvalidGrid),
         }))
+    }
+
+    /// Chart labels that miss a font or a character. The issue counts bytes of the label.
+    pub fn label_issues(&self) -> impl Iterator<Item = (&str, &FontIssue)> {
+        let layout = match &self.0 {
+            Ink::Chart(layout, _) => Some(layout),
+            Ink::Shapes(..) => None,
+        };
+        layout.into_iter().flat_map(|layout| {
+            let issues = layout.font_issues();
+            issues.map(|(label, issue)| (label.text.as_str(), issue))
+        })
+    }
+
+    /// From back to front. `scale` is the number of frame units per EMU of a line width.
+    pub fn pieces(&self, frame: Rect, scale: f64) -> Vec<Piece<'_>> {
+        let (extent, items) = match &self.0 {
+            Ink::Chart(layout, size) => {
+                return vec![Piece::Chart {
+                    layout,
+                    size: *size,
+                    frame,
+                }];
+            }
+            Ink::Shapes(extent, items) => (extent, items),
+        };
+        let zoom = [
+            (frame.right - frame.left) / extent[0] as f64,
+            (frame.bottom - frame.top) / extent[1] as f64,
+        ];
+        let mut pieces = Vec::new();
+        for (drawing, style) in items {
+            let left = frame.left + drawing.left_emu as f64 * zoom[0];
+            let top = frame.top + drawing.top_emu as f64 * zoom[1];
+            let picture = match &drawing.shape {
+                Shape::Picture(picture) => Some(picture),
+                _ => None,
+            };
+            if let Some(picture) = picture {
+                pieces.push(Piece::Picture {
+                    picture,
+                    frame: Rect {
+                        left,
+                        top,
+                        right: left + drawing.width_emu as f64 * zoom[0],
+                        bottom: top + drawing.height_emu as f64 * zoom[1],
+                    },
+                    angle: style.angle,
+                    flips: [style.flip_x, style.flip_y],
+                });
+            }
+            let Some(path) = outline(drawing) else {
+                continue;
+            };
+            let fill = match &style.fill {
+                Some(Fill::Solid(rgba)) if picture.is_none() => Some(*rgba),
+                _ => None,
+            };
+            if fill.is_some() || style.stroke.is_some() {
+                pieces.push(Piece::Path {
+                    path: turned(&path, drawing, style, zoom, scale),
+                    fill,
+                    stroke: style.stroke,
+                    origin: [left, top],
+                });
+            }
+        }
+        pieces
     }
 
     /// `frame` is in canvas pixels, `scale` in pixels per EMU of a line width.
@@ -123,49 +215,31 @@ impl Artwork {
         scale: f64,
         fonts: &Fonts,
     ) -> Result<()> {
-        match &self.0 {
-            Ink::Chart(layout) => {
-                let snap = |v: f64| v.round();
-                let (left, top) = (snap(frame.left), snap(frame.top));
-                let width = (snap(frame.right) - left).max(1.);
-                let height = (snap(frame.bottom) - top).max(1.);
-                let page =
-                    layout.paint_until(width as u32, height as u32, || Ok::<_, RenderError>(()))?;
-                canvas.image(&page, [left as i64, top as i64])
-            }
-            Ink::Shapes(extent, items) => {
-                let zoom = [
-                    (frame.right - frame.left) / extent[0] as f64,
-                    (frame.bottom - frame.top) / extent[1] as f64,
-                ];
-                for (drawing, style) in items {
-                    let left = frame.left + drawing.left_emu as f64 * zoom[0];
-                    let top = frame.top + drawing.top_emu as f64 * zoom[1];
-                    let place = Rect {
-                        left,
-                        top,
-                        right: left + drawing.width_emu as f64 * zoom[0],
-                        bottom: top + drawing.height_emu as f64 * zoom[1],
-                    };
-                    if let Shape::Picture(picture) = &drawing.shape {
-                        let flips = [style.flip_x, style.flip_y];
-                        canvas.picture(picture, place, style.angle, flips, fonts)?;
-                    }
-                    let Some(path) = outline(drawing) else {
-                        continue;
-                    };
-                    let path = turned(&path, drawing, style, zoom, scale);
-                    let fill = match &style.fill {
-                        Some(Fill::Solid(rgba)) if !matches!(drawing.shape, Shape::Picture(_)) => {
-                            Some(*rgba)
-                        }
-                        _ => None,
-                    };
-                    canvas.path(&path, fill, style.stroke, [place.left, place.top], scale)?;
+        for piece in self.pieces(frame, scale) {
+            match piece {
+                Piece::Chart { layout, frame, .. } => {
+                    let (left, top) = (frame.left.round(), frame.top.round());
+                    let width = (frame.right.round() - left).max(1.);
+                    let height = (frame.bottom.round() - top).max(1.);
+                    let page = layout
+                        .paint_until(width as u32, height as u32, || Ok::<_, RenderError>(()))?;
+                    canvas.image(&page, [left as i64, top as i64])?;
                 }
-                Ok(())
+                Piece::Picture {
+                    picture,
+                    frame,
+                    angle,
+                    flips,
+                } => canvas.picture(picture, frame, angle, flips, fonts)?,
+                Piece::Path {
+                    path,
+                    fill,
+                    stroke,
+                    origin,
+                } => canvas.path(&path, fill, stroke, origin, scale)?,
             }
         }
+        Ok(())
     }
 }
 

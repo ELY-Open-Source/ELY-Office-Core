@@ -2,6 +2,7 @@
 use std::io::{Cursor, Read, Write};
 
 use eoc::export::PageSelection;
+use eoc::export::batch::{self, Notice, Signal};
 use eoc::export::image::{Format, ImageOptions, PageError, PageImage, PageSet, PixelLayout};
 use eoc::export::sheet::{SheetError, SheetOptions, SheetOutput, SheetPages};
 use eoc::model::{
@@ -468,7 +469,12 @@ fn drawings_reach_the_grid_and_the_page_at_the_same_place() -> Result<()> {
         assert_eq!(pages.omissions(), std::slice::from_ref(&cloud));
         let pdf = pages.pdf(&mut || false).unwrap();
         let pdf = String::from_utf8_lossy(&pdf);
-        assert!(pdf.contains("/Figure") && pdf.matches("/Subtype /Image").count() >= 3);
+        // Only the photo is an image. The chart keeps its axis labels as text.
+        assert!(
+            pdf.contains("/Figure") && pdf.contains("<FEFF0033>"),
+            "{format:?}"
+        );
+        assert_eq!(pdf.matches("/Subtype /Image").count(), 1, "{format:?}");
         let mut set = PageSet::sheets(pages).unwrap();
         let options = ImageOptions {
             dpi: 96,
@@ -542,8 +548,8 @@ fn a_page_shows_only_the_part_of_a_drawing_in_its_own_cells() -> Result<()> {
 }
 
 #[test]
-fn an_edit_keeps_every_drawing_part_and_a_batched_load_lists_a_chart_of_another_batch() -> Result<()>
-{
+fn an_edit_keeps_every_drawing_part_and_a_batched_load_completes_a_chart_of_another_batch()
+-> Result<()> {
     for (format, bytes) in sources() {
         let mut session = Session::default();
         let file = session.open_bytes(&bytes)?;
@@ -591,12 +597,38 @@ fn an_edit_keeps_every_drawing_part_and_a_batched_load_lists_a_chart_of_another_
             session.publish_load(file, batch)?;
         }
         let loaded = session.document(file)?.snapshot()?;
-        // The chart shows the second worksheet, which its own batch did not contain.
-        let (charts, mut rest) = shown(&loaded);
-        assert_eq!(charts, 0);
-        let lost = rest.iter().position(|d| d.name == "Chart").unwrap();
-        assert_eq!(rest.remove(lost).graphic, SheetGraphic::Unsupported);
-        assert_eq!(rest, shown(&before).1, "{format:?}");
+        // The chart shows the second worksheet, which came with a later batch.
+        assert_eq!(shown(&loaded), shown(&before), "{format:?}");
+        assert_eq!(plotted(&loaded), plotted(&before));
+
+        // An edit made before that batch and its undo both keep the chart.
+        let mut session = Session::default();
+        let file = session.open_first_bytes(&bytes, 1)?;
+        let start = session.document(file)?.snapshot()?;
+        let waiting = table(&start)
+            .drawings()
+            .iter()
+            .find(|d| d.name == "Chart")
+            .unwrap();
+        assert!(waiting.untracked && waiting.graphic == SheetGraphic::Unsupported);
+        let at = CellAddress {
+            table: start.model().order()[0],
+            row: 40,
+            column: 1,
+        };
+        let early = session.document(file)?.edit(start.version(), |tx| {
+            edit::set_value(tx, at, CellValue::Number(5.))
+        });
+        while let Some(batch) = session.prepare_load(file, 1)? {
+            session.publish_load(file, batch)?;
+        }
+        let doc = session.document(file)?;
+        let now = doc.snapshot()?;
+        assert_eq!(plotted(&now), plotted(&before));
+        if early.is_ok() {
+            assert_eq!(table(&now).value(40, 1), CellValue::Number(5.));
+            assert_eq!(plotted(&doc.undo(now.version())?), plotted(&before));
+        }
     }
     Ok(())
 }
@@ -1043,5 +1075,234 @@ fn a_chart_over_an_unconfirmed_formula_moves_its_ranges_and_keeps_its_points() -
     let expected = original.replace("$A$1:$A$3", "$A$3:$A$5");
     assert_ne!(expected, original);
     assert_eq!(part(&saved, path), expected);
+    Ok(())
+}
+
+/// The chart part with error bars from cells and a linked title, or as a kind without a drawn form.
+fn linked_chart(bytes: &[u8], drawn: bool, title: &str) -> Vec<u8> {
+    let path = "xl/charts/chart1.xml";
+    let plain = part(bytes, path);
+    let source = plain.split_once("<c:val>").unwrap().1;
+    let formula = source.split_once("<c:f>").unwrap().1;
+    let formula = formula.split_once("</c:f>").unwrap().0;
+    let side =
+        |side: &str| format!("<c:{side}><c:numRef><c:f>{formula}</c:f></c:numRef></c:{side}>");
+    let bars = format!(
+        r#"<c:errBars><c:errBarType val="both"/><c:errValType val="cust"/>{}{}</c:errBars><c:val>"#,
+        side("plus"),
+        side("minus")
+    );
+    let title =
+        format!("<c:chart><c:title><c:tx><c:strRef><c:f>{title}</c:f></c:strRef></c:tx></c:title>");
+    let mut xml = plain
+        .replacen("<c:val>", &bars, 1)
+        .replacen("<c:chart>", &title, 1);
+    if !drawn {
+        xml = xml.replace("c:barChart>", "c:bar3DChart>");
+    }
+    assert_ne!(xml, plain);
+    with_parts(bytes, &[(path, xml.as_bytes())])
+}
+
+#[test]
+fn every_reference_of_a_chart_part_follows_its_cells_even_without_a_drawn_form() -> Result<()> {
+    use edit::{Axis, Resize};
+    let path = "xl/charts/chart1.xml";
+    for class in [Conformance::Strict, Conformance::Transitional] {
+        for drawn in [true, false] {
+            let bytes = linked_chart(&xlsx(class), drawn, "(Data!$C$2,Data!$C$5:$C$6)");
+            let original = part(&bytes, path);
+            let mut session = Session::default();
+            let file = session.open_bytes(&bytes)?;
+            let doc = session.document(file)?;
+            let before = doc.snapshot()?;
+            let [front, data] = [before.model().order()[0], before.model().order()[1]];
+            let chart = |state: &Snapshot| {
+                let all = table(state).drawings();
+                all.iter().find(|d| d.name == "Chart").unwrap().clone()
+            };
+            let shown = chart(&before);
+            assert_eq!(shown.graphic != SheetGraphic::Unsupported, drawn);
+            assert!(!shown.untracked);
+            assert_eq!(shown.references.len(), if drawn { 4 } else { 5 });
+
+            let state = doc.edit(before.version(), |tx| {
+                edit::resize(tx, data, Axis::Rows, 1, 2, Resize::Insert)
+            })?;
+            let saved = session.encode(&state, SaveTarget::NewFile)?;
+            let moved = part(&saved, path);
+            assert_eq!(original.matches("$A$1:$A$3").count(), 3);
+            assert_eq!(
+                moved.matches("$A$1:$A$5").count(),
+                3,
+                "{class:?} {drawn} {moved}"
+            );
+            assert!(
+                moved.contains("$C$4,") && moved.contains("$C$7:$C$8)"),
+                "{moved}"
+            );
+
+            // The rows in front of the chart change no reference, and the part keeps its bytes.
+            let other = doc.edit(state.version(), |tx| {
+                edit::resize(tx, front, Axis::Rows, 30, 1, Resize::Insert)
+            })?;
+            let saved = session.encode(&other, SaveTarget::NewFile)?;
+            assert_eq!(part(&saved, path), moved);
+
+            let mut again = Session::default();
+            let file = again.open_bytes(&saved)?;
+            let reopened = again.document(file)?.snapshot()?;
+            assert_eq!(chart(&reopened).references.len(), shown.references.len());
+
+            // The chart still needs the worksheet, drawn or not.
+            let removed = doc.edit(other.version(), |tx| tx.remove(data).map(drop));
+            assert!(matches!(removed, Err(ModelError::ObjectInUse { .. })));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_reference_that_cannot_be_followed_keeps_rows_in_place() -> Result<()> {
+    use edit::{Axis, Resize};
+    let blank = xlsx(Conformance::Transitional);
+    for (title, free) in [
+        ("Data!$C$2:$C$X", false),
+        ("Lost!$A$1", false),
+        ("[1]Data!$C$2", true),
+        ("Total", true),
+    ] {
+        let bytes = linked_chart(&blank, true, title);
+        let mut session = Session::default();
+        let file = session.open_bytes(&bytes)?;
+        let doc = session.document(file)?;
+        let before = doc.snapshot()?;
+        let [front, data] = [before.model().order()[0], before.model().order()[1]];
+        let result = doc.edit(before.version(), |tx| {
+            edit::resize(tx, data, Axis::Rows, 1, 1, Resize::Insert)
+        });
+        if free {
+            let saved = session.encode(&result?, SaveTarget::NewFile)?;
+            assert!(part(&saved, "xl/charts/chart1.xml").contains(title));
+        } else {
+            assert!(
+                matches!(result, Err(ModelError::Restricted { object: Some(id), .. }) if id == front),
+                "{title}"
+            );
+            // Editing values stays possible.
+            let at = CellAddress {
+                table: data,
+                row: 0,
+                column: 0,
+            };
+            doc.edit(before.version(), |tx| {
+                edit::set_value(tx, at, CellValue::Number(4.))
+            })?;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct Shelf(Vec<u8>);
+
+impl batch::Sink for Shelf {
+    type Stream = Vec<u8>;
+    type Error = ();
+
+    fn open(&mut self, _: batch::File) -> std::result::Result<Vec<u8>, ()> {
+        Ok(Vec::new())
+    }
+
+    fn close(&mut self, stream: Vec<u8>) -> std::result::Result<(), ()> {
+        self.0 = stream;
+        Ok(())
+    }
+
+    fn commit(&mut self, _: usize) -> std::result::Result<(), ()> {
+        Ok(())
+    }
+
+    fn discard(&mut self, _: usize) -> std::result::Result<(), ()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_missing_character_in_a_chart_label_is_printed_and_named_with_sheet_and_chart() -> Result<()> {
+    let mut session = Session::default();
+    let file = session.open_bytes(&xlsx(Conformance::Transitional))?;
+    let doc = session.document(file)?;
+    let state = doc.snapshot()?;
+    let front = state.model().order()[0];
+    let mut cells = table(&state).clone();
+    let mut drawings = cells.drawings().to_vec();
+    let own = drawings.iter_mut().find(|d| d.name == "Chart").unwrap();
+    let SheetGraphic::Chart(chart) = &mut own.graphic else {
+        panic!()
+    };
+    chart.title = "AB形".into();
+    cells.set_drawings(drawings).unwrap();
+    let state = doc.edit(state.version(), |tx| {
+        tx.replace(front, Object::Table(cells))
+    })?;
+    for target in [
+        batch::Target::Pdf,
+        batch::Target::Images {
+            options: ImageOptions {
+                dpi: 48,
+                ..Default::default()
+            },
+            format: Format::Png,
+        },
+    ] {
+        let mut shelf = Shelf::default();
+        let load = |_| {
+            Ok::<_, ()>(batch::Item {
+                snapshot: state.clone(),
+                fonts: fonts(),
+                content: batch::Content::Workbook {
+                    sheets: vec![front],
+                    locale: Locale::EnUs,
+                    context: CONTEXT,
+                    page_limit: 8,
+                    options: SheetOptions {
+                        style: style(),
+                        allow_omissions: true,
+                        ..Default::default()
+                    },
+                },
+                selection: PageSelection::default(),
+                target: target.clone(),
+            })
+        };
+        let outcomes = batch::run(1, load, &mut shelf, &mut |_| Signal::Continue);
+        let [batch::Outcome::Written(receipt)] = outcomes.as_slice() else {
+            panic!("{outcomes:?}")
+        };
+        let found: Vec<_> = receipt
+            .notices
+            .iter()
+            .filter_map(|notice| match notice {
+                Notice::ChartFont {
+                    place: Location::Cells(cells),
+                    chart,
+                    label,
+                    issue,
+                } => Some((
+                    cells.table,
+                    chart.as_str(),
+                    label.as_str(),
+                    &label[issue.bytes.clone()],
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(found, [(front, "Chart", "AB形", "形")], "{target:?}");
+        if target == batch::Target::Pdf {
+            let pdf = String::from_utf8_lossy(&shelf.0);
+            assert!(pdf.contains("<FEFF004100425F62>"));
+        }
+    }
     Ok(())
 }

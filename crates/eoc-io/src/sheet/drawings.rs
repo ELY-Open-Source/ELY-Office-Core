@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use eoc_model::{
-    CellPoint, Drawing, DrawingAnchor, DrawingFollow, DrawingStyle, Fill, ObjectId, Picture,
-    PictureData, Segment, Shape, SheetDrawing, SheetGraphic, Stroke, VectorPath,
+    CellPoint, CellRange, Drawing, DrawingAnchor, DrawingFollow, DrawingStyle, Fill, ObjectId,
+    Picture, PictureData, Segment, Shape, SheetDrawing, SheetGraphic, Stroke, VectorPath,
 };
 use roxmltree::Node;
 
@@ -14,6 +14,7 @@ use crate::opc::{Opc, picture};
 use crate::word::theme::{SLOTS, Scheme, Swatches};
 use crate::{Conformance, Error, Result, chart, xml};
 
+mod links;
 mod write;
 pub(crate) use write::charts;
 pub(super) use write::write;
@@ -594,28 +595,63 @@ fn placed<'a, 'i>(root: Node<'a, 'i>, x: &str) -> Result<Vec<Placed<'a, 'i>>> {
     Ok(found)
 }
 
-/// The chart of a frame, and whether some of it has no drawn form.
+struct Framed {
+    graphic: SheetGraphic,
+    /// Some of it has no drawn form.
+    partial: bool,
+    references: Vec<CellRange>,
+    untracked: bool,
+}
+
+/// The chart of a frame and the cells it names.
 fn chart(
     book: &Opc<'_>,
     path: &str,
     frame: Node<'_, '_>,
     sheets: &[(ObjectId, &str)],
     remaining: &mut usize,
-) -> Result<(SheetGraphic, bool)> {
+) -> Result<Framed> {
+    let mut framed = Framed {
+        graphic: SheetGraphic::Unsupported,
+        partial: false,
+        references: Vec::new(),
+        untracked: false,
+    };
     let Some(part) = chart_part(book, path, frame)? else {
-        return Ok((SheetGraphic::Unsupported, false));
+        return Ok(framed);
     };
     let source = book.xml(&part)?;
     let notes = chart::Notes::default();
+    // Only the first chart of a group is known, so the cells of the others cannot be followed.
+    let c = chart::namespace(book.class);
+    let several = frame
+        .descendants()
+        .filter(|n| n.has_tag_name((c, "chart")))
+        .count()
+        > 1;
     match chart::read_bound(source, sheets, None, &notes) {
         Ok(chart) => {
             *remaining = remaining.checked_sub(source.len()).ok_or(Error::Limit)?;
-            Ok((SheetGraphic::Chart(chart), !notes.visible().is_empty()))
+            framed.graphic = SheetGraphic::Chart(chart);
+            framed.partial = !notes.visible().is_empty();
         }
-        Err(error) if error.interrupted() => Err(error),
+        Err(error) if error.interrupted() => return Err(error),
         // A chart with another meaning counts as not drawn as a whole.
-        Err(_) => Ok((SheetGraphic::Unsupported, false)),
+        Err(_) => {}
     }
+    let drawn = matches!(framed.graphic, SheetGraphic::Chart(_));
+    match xml::parse(source) {
+        Ok(doc) => {
+            let found = links::read(doc.root_element(), book.class, drawn, sheets);
+            (framed.references, framed.untracked) = (found.0, found.1 || several);
+        }
+        Err(error) if error.interrupted() => return Err(error),
+        Err(_) => framed.untracked = true,
+    }
+    *remaining = remaining
+        .checked_sub(size_of_val(framed.references.as_slice()))
+        .ok_or(Error::Limit)?;
+    Ok(framed)
 }
 
 /// Every drawing of a worksheet, in the order they are stacked.
@@ -675,10 +711,14 @@ pub(super) fn read(
                 .to_owned()
         };
         let partial;
+        let mut references = Vec::new();
+        let mut untracked = false;
         let graphic = if object.has_tag_name((x, "graphicFrame")) {
-            let (graphic, missing) = chart(book, &part, object, sheets, remaining)?;
-            partial = missing;
-            graphic
+            let framed = chart(book, &part, object, sheets, remaining)?;
+            partial = framed.partial;
+            references = framed.references;
+            untracked = framed.untracked;
+            framed.graphic
         } else {
             let mut reader = Reader {
                 book,
@@ -735,6 +775,8 @@ pub(super) fn read(
             theme: chart_theme
                 .clone()
                 .filter(|_| matches!(graphic, SheetGraphic::Chart(_))),
+            references,
+            untracked,
             follow,
             graphic,
             partial,

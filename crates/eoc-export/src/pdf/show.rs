@@ -1,4 +1,5 @@
 use super::shaped::{Shaped, spoken};
+use super::vector::{Brush, Paints};
 use super::*;
 use crate::show::{
     Line, Output, Page as Sheet, Placement,
@@ -12,7 +13,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 mod content;
-pub(super) mod gradient;
 mod shape;
 mod structured;
 
@@ -20,8 +20,7 @@ struct Painter<'a, 'f> {
     out: Writer<'a>,
     tags: Tags,
     subsets: Subsets<'f>,
-    alpha: BTreeSet<u8>,
-    shadings: String,
+    paints: Paints,
     destinations: BTreeMap<SlideId, String>,
     names: BTreeMap<SlideId, String>,
     base: Option<Arc<str>>,
@@ -29,10 +28,6 @@ struct Painter<'a, 'f> {
     annotations: BTreeMap<SlideId, (Arc<str>, usize, Node)>,
     sequence: usize,
     missing: Vec<ObjectId>,
-}
-
-fn points(emu: f64) -> String {
-    real(emu / EMU_PER_PT as f64)
 }
 
 fn size(value: SlideSize) -> [i64; 2] {
@@ -85,15 +80,19 @@ fn highlights(page: &mut Page, data: &Line, formats: &[TextFormat]) -> Result<()
     Ok(())
 }
 
-impl Painter<'_, '_> {
-    fn opacity(&mut self, page: &mut Page, value: u8) -> Result<()> {
-        if value != 255 {
-            self.alpha.insert(value);
-            writeln!(page.content, "/A{value} gs")?;
+impl<'a, 'f> Painter<'a, 'f> {
+    fn brush(&mut self) -> Brush<'_, 'a, 'f> {
+        Brush {
+            out: &mut self.out,
+            tags: &mut self.tags,
+            subsets: &mut self.subsets,
+            paints: &mut self.paints,
+            base: self.base.as_ref(),
         }
-        Ok(())
     }
+}
 
+impl Painter<'_, '_> {
     fn background(
         &mut self,
         page: &mut Page,
@@ -102,7 +101,7 @@ impl Painter<'_, '_> {
     ) -> Result<()> {
         let [w, h] = size(dimensions).map(pt);
         page.content.push_str("/Artifact BMC\nq\n");
-        self.opacity(page, a)?;
+        self.paints.opacity(page, a)?;
         writeln!(page.content, "{}0 0 {w} {h} re f\nQ\nEMC", color([r, g, b]))?;
         Ok(())
     }
@@ -226,7 +225,7 @@ impl Painter<'_, '_> {
             "q 1 0 0 -1 0 {} cm",
             pt(source.size.height_emu as i64)
         )?;
-        self.opacity(page, item.style.opacity)?;
+        self.paints.opacity(page, item.style.opacity)?;
         page.content.push_str(&placed.commands);
         page.content.push_str("Q\nEMC\n");
         Ok(())
@@ -295,7 +294,8 @@ impl Painter<'_, '_> {
         let paint = crate::show::gradient::Gradient::new(fill, [size.width_emu, size.height_emu])
             .ok_or(invalid)?;
         page.content.push_str("/Artifact BMC\nq\n");
-        self.gradient(page, paint, 255, invalid)?;
+        self.paints
+            .gradient(&mut self.out, page, paint, 255, invalid)?;
         page.content.push_str("Q\nEMC\n");
         Ok(())
     }
@@ -399,23 +399,7 @@ impl Painter<'_, '_> {
             self.line(page, line, &[], None)?;
         }
         page.content.push_str("Q\n");
-        if !self.shadings.is_empty() {
-            write!(page.graphics, " /Shading <<{} >>", self.shadings)?;
-            self.shadings.clear();
-        }
-        if !self.alpha.is_empty() {
-            page.graphics.push_str(" /ExtGState <<");
-            for opacity in &self.alpha {
-                let v = real(f64::from(*opacity) / 255.);
-                write!(
-                    page.graphics,
-                    " /A{opacity} << /Type /ExtGState /ca {v} /CA {v} >>"
-                )?;
-            }
-            page.graphics.push_str(" >>");
-            self.alpha.clear();
-        }
-        Ok(())
+        self.paints.finish(page)
     }
 }
 
@@ -463,8 +447,7 @@ pub(crate) fn encode(
         out,
         tags,
         subsets: Subsets::new(source.fonts),
-        alpha: BTreeSet::new(),
-        shadings: String::new(),
+        paints: Paints::default(),
         destinations,
         names,
         base: base.clone(),

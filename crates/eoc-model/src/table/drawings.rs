@@ -57,6 +57,10 @@ pub struct SheetDrawing {
     pub graphic: SheetGraphic,
     /// The colors and fonts that a chart refers to.
     pub theme: Option<Arc<Theme>>,
+    /// Cells that a chart names outside its series, or all of them when it has no drawn form.
+    pub references: Vec<CellRange>,
+    /// The chart names cells in a way that cannot follow them, so rows and columns stay in place.
+    pub untracked: bool,
     /// Some of its text or effects have no drawn form.
     pub partial: bool,
     /// Shown on screen.
@@ -82,7 +86,11 @@ impl SheetDrawing {
             SheetGraphic::Chart(chart) => size_of_val(chart.series.as_slice()),
             SheetGraphic::Unsupported => 0,
         };
-        size_of::<Self>() + self.name.len() + self.alt_text.len() + graphic
+        size_of::<Self>()
+            + self.name.len()
+            + self.alt_text.len()
+            + size_of_val(self.references.as_slice())
+            + graphic
     }
 }
 
@@ -92,8 +100,12 @@ impl Table {
         self.drawings.as_deref().unwrap_or_default()
     }
 
-    /// Cells that the charts above this worksheet show.
+    /// Cells that the charts above this worksheet show or name.
     pub fn plotted_ranges(&self) -> impl Iterator<Item = CellRange> + '_ {
+        let named = self
+            .drawings()
+            .iter()
+            .flat_map(|d| d.references.iter().copied());
         self.drawings()
             .iter()
             .filter_map(|drawing| match &drawing.graphic {
@@ -112,6 +124,7 @@ impl Table {
                 [Some(series.values), series.categories, name]
             })
             .flatten()
+            .chain(named)
     }
 
     pub fn set_drawings(&mut self, drawings: Vec<SheetDrawing>) -> Result<(), TableError> {

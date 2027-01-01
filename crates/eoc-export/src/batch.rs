@@ -4,7 +4,8 @@ use std::ops::Range;
 
 use eoc_doc::{OutputPage, Pagination, PrintOptions};
 use eoc_model::{
-    CellAddress, Diagnostic, Location, ObjectId, SheetVisibility, SlideId, Snapshot, Version,
+    CellAddress, Diagnostic, Location, Object, ObjectId, SheetVisibility, SlideId, Snapshot,
+    Version,
 };
 use eoc_table::eval::Context;
 use eoc_table::format::Locale;
@@ -137,6 +138,15 @@ pub enum Notice {
     Omitted(Location),
     CellFont(CellAddress, FontIssue),
     SlideFont(FontIssue),
+    ChartFont {
+        /// The chart on a slide, or the cells below it on a worksheet.
+        place: Location,
+        /// Name of the drawing on a worksheet, title of the chart on a slide.
+        chart: String,
+        label: String,
+        /// UTF-8 range in the label.
+        issue: FontIssue,
+    },
     DocumentFont {
         physical: u32,
         object: ObjectId,
@@ -423,6 +433,14 @@ impl<S: Sink> Job<'_, '_, S> {
                         .iter()
                         .map(|(cell, issue)| Notice::CellFont(*cell, issue.clone())),
                 );
+                notices.extend(pages.drawing_issues().map(|(drawing, label, issue)| {
+                    Notice::ChartFont {
+                        place: Location::Cells(drawing.cells),
+                        chart: drawing.name.clone(),
+                        label: label.to_owned(),
+                        issue: issue.clone(),
+                    }
+                }));
                 self.pages(PageSet::sheets(pages)?, &target)
             }
             Content::Slides { slides, options } => {
@@ -432,6 +450,19 @@ impl<S: Sink> Job<'_, '_, S> {
                     })?;
                 let notices = &mut self.receipt.notices;
                 notices.extend(output.font_issues().iter().cloned().map(Notice::SlideFont));
+                for (id, label, issue) in output.chart_issues() {
+                    let Object::Chart(chart) =
+                        snapshot.model().object(id).map_err(show::Error::Model)?
+                    else {
+                        return Err(show::Error::UnsupportedObject(id).into());
+                    };
+                    notices.push(Notice::ChartFont {
+                        place: Location::Object(id),
+                        chart: chart.title.clone(),
+                        label: label.to_owned(),
+                        issue: issue.clone(),
+                    });
+                }
                 notices.extend(output.omitted_links().map(Notice::OmittedLink));
                 notices.extend(output.unread().cloned().map(Notice::Unread));
                 notices.extend(output.overflowing_text().map(Notice::OverflowingText));

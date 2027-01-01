@@ -284,6 +284,20 @@ impl Names {
                     value["location"] = places.cell(*cell);
                     value
                 }
+                Notice::ChartFont {
+                    place,
+                    chart,
+                    label,
+                    issue,
+                } => {
+                    let mut value = self.font(issue);
+                    let mut location = places.location(place);
+                    location["chart"] = chart.as_str().into();
+                    value["location"] = location;
+                    value["label"] = label.as_str().into();
+                    value["characters"] = label.get(issue.bytes.clone()).into();
+                    value
+                }
                 Notice::DocumentFont {
                     physical,
                     object,

@@ -559,7 +559,7 @@ fn missing_elements_have_one_stated_meaning() -> Result<()> {
     let values = &chart.primary.x.look;
     assert_eq!(
         (values.major_tick, values.minor_tick),
-        (TickMark::Outside, TickMark::None)
+        (TickMark::Cross, TickMark::Cross)
     );
     assert!(chart.look.rounded && chart.look.title.automatic);
     assert_eq!(chart.look.blanks, Blanks::Gap);
@@ -612,13 +612,47 @@ fn every_stored_setting_survives_a_new_package_in_both_namespaces() -> Result<()
 }
 
 #[test]
+fn an_unknown_option_is_reported_and_kept_and_does_not_hide_the_chart() -> Result<()> {
+    let option = r#"<c:unknown val="3"/>"#;
+    let foreign = r#"<u:mark xmlns:u="urn:later"><u:deep/></u:mark>"#;
+    let changed = COMBO
+        .replacen(
+            r#"<c:barDir val="col"/>"#,
+            &format!(r#"<c:barDir val="col"/>{option}"#),
+            1,
+        )
+        .replacen("<c:plotArea>", &format!("<c:plotArea>{foreign}"), 1);
+    let bytes = deck(&changed)?;
+    let open = Open::new(&bytes)?;
+    let plain = Open::new(&deck(COMBO)?)?;
+    let table = plain.chart().series[0].values.table;
+    assert_eq!(on(open.chart(), table), plain.chart());
+    let (_, xml) = chart_part(&bytes);
+    let reported = open.reported(&xml);
+    for place in [option, foreign] {
+        assert!(
+            reported.iter().any(|markup| markup == place),
+            "{reported:?}"
+        );
+    }
+    assert_eq!(open.draw().points().len(), plain.draw().points().len());
+    let saved = open.save(|chart| {
+        chart.title = "Edited".into();
+        chart.series[0].stacking = Stacking::Percent;
+        chart.series[1].stacking = Stacking::Percent;
+    })?;
+    let (_, xml) = chart_part(&saved);
+    assert!(xml.contains(option) && xml.contains(foreign));
+    assert_eq!(
+        Open::new(&saved)?.chart().series[0].stacking,
+        Stacking::Percent
+    );
+    Ok(())
+}
+
+#[test]
 fn a_chart_with_another_meaning_stays_as_it_is_and_says_where() -> Result<()> {
     for (from, to, place) in [
-        (
-            "<c:barDir val=\"col\"/>",
-            "<c:barDir val=\"col\"/><c:unknown/>",
-            "<c:unknown/>",
-        ),
         ("c:lineChart", "c:line3DChart", "<c:line3DChart>"),
         (
             "<c:catAx><c:axId val=\"111111111\"/>",

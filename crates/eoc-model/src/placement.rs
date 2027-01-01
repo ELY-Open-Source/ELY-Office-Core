@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::{
-    DiagnosticKind, Drawing, EditTarget, Model, ModelError, Object, ObjectId, Shape, Transaction,
+    DiagnosticKind, Drawing, EditTarget, Model, ModelError, Object, ObjectId, Shape, SlideRect,
+    Transaction,
 };
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -102,15 +103,21 @@ impl PictureLayout {
     }
 
     pub fn validate(&self, drawing: &Drawing) -> Result<(), ModelError> {
-        if !matches!(drawing.shape, Shape::Picture(_))
-            || (self.align_x.is_some() && drawing.left_emu != 0)
-            || (self.align_y.is_some() && drawing.top_emu != 0)
+        if !matches!(drawing.shape, Shape::Picture(_)) {
+            return Err(ModelError::InvalidLocation);
+        }
+        self.validate_frame(drawing.into())
+    }
+
+    pub fn validate_frame(&self, frame: SlideRect) -> Result<(), ModelError> {
+        if (self.align_x.is_some() && frame.left_emu != 0)
+            || (self.align_y.is_some() && frame.top_emu != 0)
         {
             return Err(ModelError::InvalidLocation);
         }
         if self.wrap == WrapMode::Inline
-            && (drawing.left_emu != 0
-                || drawing.top_emu != 0
+            && (frame.left_emu != 0
+                || frame.top_emu != 0
                 || self.horizontal != HorizontalOrigin::Page
                 || self.vertical != VerticalOrigin::Page
                 || self.align_x.is_some()

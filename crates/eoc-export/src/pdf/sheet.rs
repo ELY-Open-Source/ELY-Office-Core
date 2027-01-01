@@ -1,7 +1,8 @@
 //! Worksheet pages. One table for each printed area, continued over all of its pages.
 use super::shaped::{Shaped, spoken};
+use super::vector::{Brush, Paints};
 use super::*;
-use crate::sheet::{MarkKind, PlacedDrawing, PlacedMark, PlacedPage, PlacedText, SheetPages};
+use crate::sheet::{MarkKind, PlacedMark, PlacedPage, PlacedText, SheetPages};
 use crate::structure::{Role, Tree};
 use eoc_model::{CellAddress, FillPattern, Model, Table};
 use eoc_render::{MergeIndex, Rotation};
@@ -11,6 +12,7 @@ use eoc_text::FontIssue;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+mod drawing;
 mod scene;
 
 /// The worksheet and the index of its print area.
@@ -139,6 +141,7 @@ struct Painter<'a, 'f> {
     out: Writer<'a>,
     tags: Tags,
     subsets: Subsets<'f>,
+    paints: Paints,
     base: Option<Arc<str>>,
     issues: BTreeMap<CellAddress, Vec<FontIssue>>,
     tiles: BTreeMap<TileKey, Id>,
@@ -212,57 +215,6 @@ impl Painter<'_, '_> {
         Ok(())
     }
 
-    /// Drawings become images at 300 pixels per inch.
-    fn drawing(
-        &mut self,
-        page: &mut Page,
-        source: &PlacedPage,
-        item: &PlacedDrawing,
-        index: usize,
-        area: &mut Area,
-    ) -> Result<()> {
-        let scale = 300. / 914_400.;
-        let raster = item
-            .raster(scale, source.source.percent, self.subsets.fonts())
-            .map_err(|error| {
-                eprintln!("stage=pdf_drawing at={:?} code={error:?}", item.cells);
-                PdfError::ResourceLimit
-            })?;
-        let Some((canvas, corner)) = raster else {
-            return Ok(());
-        };
-        let (width, height) = canvas.size();
-        let id = image::surface(&mut self.out, &canvas.into_image())?;
-        write!(page.images, " /Im{id} {id} 0 R")?;
-        let emu = |v: u32| (f64::from(v) / scale).round() as i64;
-        let ([x, y], w, h) = (corner.map(emu), emu(width), emu(height));
-        let key = (
-            item.cells.first_row,
-            item.cells.first_column,
-            item.name.clone(),
-        );
-        if area.figures.insert(key) {
-            let node = self.tags.tree.add(area.section, Role::Figure, (index, 0))?;
-            let alt = [&item.alt_text, &item.name]
-                .into_iter()
-                .find(|text| !text.is_empty());
-            self.tags.tree.get_mut(node).alt = alt.cloned();
-            self.tags.bounds(node, page.height, [x, y, w, h]);
-            page.begin(&mut self.out, &mut self.tags, node, (0, 0))?;
-        } else {
-            page.content.push_str("/Artifact BMC\n");
-        }
-        writeln!(
-            page.content,
-            "q {} 0 0 {} {} {} cm /Im{id} Do Q\nEMC",
-            pt(w),
-            pt(-h),
-            pt(x),
-            pt(y + h)
-        )?;
-        Ok(())
-    }
-
     // ISO 32000-1 §14.8.2.2. Running text and headings are not part of the content.
     fn mark(&mut self, page: &mut Page, mark: &PlacedMark) -> Result<()> {
         page.content.push_str(match mark.kind {
@@ -327,7 +279,7 @@ impl Painter<'_, '_> {
             self.mark(page, mark)?;
         }
         page.content.push_str("Q\n");
-        Ok(())
+        self.paints.finish(page)
     }
 }
 
@@ -374,6 +326,7 @@ pub(crate) fn encode(
         tags: Tags::new(&mut out, tree)?,
         out,
         subsets: Subsets::new(source.fonts()),
+        paints: Paints::default(),
         base,
         issues,
         tiles: BTreeMap::new(),

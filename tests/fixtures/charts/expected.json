@@ -207,13 +207,15 @@
         "ReversePlotOrder": true
       },
       "ask": [
-        "MajorTickMark and MinorTickMark without their elements. EOC reads outside and none",
         "ChartArea.RoundedCorners without roundedCorners. EOC reads true",
         "DisplayBlanksAs without dispBlanksAs. EOC reads a gap",
         "HasTitle of a single series without autoTitleDeleted. EOC shows the series name",
         "Whether points vary in color without varyColors. EOC reads no",
         "GapWidth and Overlap without their elements. EOC keeps its own spacing for the first and reads 0 for the second"
-      ]
+      ],
+      "answered": {
+        "MajorTickMark and MinorTickMark without their elements": "xlTickMarkCross for both. PowerPoint 16.0.20625.20254 draws crossing marks on slide 5 of bench S1/01, whose chart has neither element"
+      }
     }
   },
   "after an edit": {

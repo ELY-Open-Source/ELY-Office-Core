@@ -7,7 +7,7 @@ use perennial::Vector;
 use super::{Content, ContentId, Document, Snapshot, increment, publish};
 use crate::{
     DiagnosticKind, Location, Model, ModelError, Object, ObjectId, PivotTable, SheetAnnotations,
-    SlideNavigation,
+    SheetDrawing, SheetGraphic, SlideNavigation,
 };
 
 pub struct Loader {
@@ -26,6 +26,8 @@ pub struct SettledTable {
 #[derive(Default)]
 pub struct Settlement {
     pub tables: Vec<SettledTable>,
+    /// Drawings of worksheets whose charts waited for a name.
+    pub drawings: Vec<(ObjectId, Vec<SheetDrawing>)>,
     pub issues: Vec<(DiagnosticKind, Location)>,
 }
 
@@ -81,8 +83,45 @@ impl Model {
             self.clear_unresolved(item.table);
             self.replace(item.table, Object::Table(table))?;
         }
+        for (id, complete) in &settlement.drawings {
+            self.settle_drawings(*id, complete)?;
+        }
         for (kind, location) in &settlement.issues {
             self.report(*kind, location.clone())?;
+        }
+        Ok(())
+    }
+
+    /// Edits made while loading stay, so only a chart that still waits is completed.
+    fn settle_drawings(
+        &mut self,
+        id: ObjectId,
+        complete: &[SheetDrawing],
+    ) -> Result<(), ModelError> {
+        // This version may have removed the worksheet or some of its drawings.
+        let Ok(Object::Table(table)) = self.object(id) else {
+            return Ok(());
+        };
+        if table.drawings().len() != complete.len() {
+            return Ok(());
+        }
+        let mut next = table.drawings().to_vec();
+        for (own, full) in next.iter_mut().zip(complete) {
+            let waits = own.graphic == SheetGraphic::Unsupported;
+            if own.untracked && own.name == full.name && (waits || own.graphic == full.graphic) {
+                own.graphic.clone_from(&full.graphic);
+                own.theme.clone_from(&full.theme);
+                own.references.clone_from(&full.references);
+                own.partial = full.partial;
+                own.untracked = full.untracked;
+            }
+        }
+        if next != table.drawings() {
+            let mut table = table.clone();
+            table
+                .set_drawings(next)
+                .map_err(|_| ModelError::InvalidLocation)?;
+            self.replace(id, Object::Table(table))?;
         }
         Ok(())
     }
@@ -180,6 +219,14 @@ fn refreshed(
                 changes.updated.insert(item.table);
             }
             changes.invalidated.insert(item.table);
+        }
+    }
+    if !settlement.drawings.is_empty() {
+        let changes = Arc::get_mut(&mut next.changes).ok_or(ModelError::InternalError)?;
+        for (id, _) in &settlement.drawings {
+            if !changes.inserted.contains(id) {
+                changes.updated.insert(*id);
+            }
         }
     }
     if !chunk.deck.is_empty() || !chunk.comments.by_id.is_empty() {

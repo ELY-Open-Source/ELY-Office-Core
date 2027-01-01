@@ -471,8 +471,8 @@ fn load_graphics(book: &Opc<'_>, path: &str, sheet: Node<'_, '_>) -> Result<()> 
     Ok(())
 }
 
-/// `loaded` begins at the worksheet `start` of the file. A chart binds only to worksheets of its own
-/// batch, because a batch cannot see the others. It stays listed without a drawn form otherwise.
+/// `loaded` begins at the worksheet `start` of the file. A chart binds to worksheets of its own batch.
+/// `settle_drawings` completes one that shows cells of another batch.
 pub(crate) fn load_drawings(
     model: &mut Model,
     start: usize,
@@ -502,6 +502,51 @@ pub(crate) fn load_drawings(
         model.replace(id, Object::Table(table))?;
     }
     Ok(())
+}
+
+pub(crate) type SettledDrawings = Vec<(ObjectId, Vec<eoc_model::SheetDrawing>)>;
+
+/// Reads the charts again that named a worksheet loaded later, now with every name.
+pub(crate) fn settle_drawings(
+    model: &Model,
+    mut read: impl FnMut(usize, &[(ObjectId, &str)], &mut usize) -> Result<Vec<eoc_model::SheetDrawing>>,
+    remaining: &mut usize,
+) -> Result<SettledDrawings> {
+    let waits = |id| match model.object(id) {
+        Ok(Object::Table(table)) => table.drawings().iter().any(|d| d.untracked),
+        _ => false,
+    };
+    let mut settled = Vec::new();
+    if !model.order().iter().any(|&id| waits(id)) {
+        return Ok(settled);
+    }
+    let order = model.order().iter();
+    let sheets: Vec<_> = order
+        .filter_map(|&id| Some((id, model.sheet(id)?.name.as_str())))
+        .collect();
+    for (index, &id) in model.order().iter().enumerate() {
+        if waits(id) {
+            settled.push((id, read(index, &sheets, remaining)?));
+        }
+    }
+    Ok(settled)
+}
+
+pub(crate) fn late_drawings(
+    book: &Opc<'_>,
+    model: &Model,
+    remaining: &mut usize,
+) -> Result<SettledDrawings> {
+    let (_, paths) = worksheets(book)?;
+    let mut pictures = std::collections::BTreeMap::new();
+    let read = |index: usize, sheets: &[(ObjectId, &str)], remaining: &mut usize| {
+        let path = paths.get(index).ok_or(Error::SourceChanged)?;
+        let frame = Blocks::split(book.xml(path)?, List::Rows)?.frame();
+        let doc = xml::parse(&frame)?;
+        let sheet = root(&doc, book.class.sheet(), "worksheet")?;
+        drawings::read(book, path, sheet, sheets, &mut pictures, remaining)
+    };
+    settle_drawings(model, read, remaining)
 }
 
 /// `frame` is the worksheet without its rows. Places count in the whole part.

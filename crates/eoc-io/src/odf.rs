@@ -600,6 +600,32 @@ pub(super) fn read_range(
     Ok(total)
 }
 
+/// See `sheet::settle_drawings`.
+pub(super) fn late_drawings(
+    parts: &Parts,
+    model: &Model,
+    remaining: &mut usize,
+) -> Result<crate::sheet::SettledDrawings> {
+    let tree = parse(parts.text(CONTENT)?)?;
+    let root = tree.root_element();
+    let body = body(root, DocumentApp::Table)?;
+    let version = root
+        .attribute((OFFICE, "version"))
+        .ok_or(Error::InvalidPackage)?;
+    let styles = parts
+        .contains(STYLES)
+        .then(|| styles(parts, version))
+        .transpose()?;
+    let styles = styles.as_ref().map(Document::root_element);
+    let mut drawings = sheet::drawings::Reader::new(parts, root, styles)?;
+    let tabs: Vec<_> = units(body, DocumentApp::Table).collect();
+    let read = |index: usize, sheets: &[(eoc_model::ObjectId, &str)], remaining: &mut usize| {
+        let tab = tabs.get(index).ok_or(Error::SourceChanged)?;
+        drawings.read(*tab, sheets, remaining)
+    };
+    crate::sheet::settle_drawings(model, read, remaining)
+}
+
 #[cfg(test)]
 fn read_all(body: Node<'_, '_>, app: DocumentApp, model: &mut Model) -> Result<()> {
     let mut parts = blank(app, OdfVersion::V1_4)?;

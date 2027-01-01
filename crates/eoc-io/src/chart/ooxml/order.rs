@@ -69,6 +69,11 @@ fn sequence(parent: &str) -> Option<&'static str> {
             "ln fill effectLst effectDag highlight uLnTx uLn uFillTx uFill latin ea cs sym \
              hlinkClick hlinkMouseOver rtl extLst"
         }
+        "numRef" | "strRef" => "f numCache strCache extLst",
+        "numCache" | "strCache" => "formatCode ptCount pt extLst",
+        "cat" | "val" | "xVal" | "yVal" => "multiLvlStrRef strLit strRef numRef numLit",
+        "r" | "fld" => "rPr pPr t",
+        "gradFill" => "gsLst lin path tileRect",
         _ => return None,
     })
 }
@@ -93,6 +98,11 @@ pub(super) fn rank(parent: &str, child: &str) -> Option<usize> {
     sequence(parent)?
         .split_ascii_whitespace()
         .position(|name| name == child)
+}
+
+/// Whether the schemas have this child. Parents without a list here allow every name.
+pub(super) fn known(parent: &str, child: &str) -> bool {
+    rank(parent, child).is_some() || parent != "plotArea" && sequence(parent).is_none()
 }
 
 /// Whether the schema allows only one of two different children.

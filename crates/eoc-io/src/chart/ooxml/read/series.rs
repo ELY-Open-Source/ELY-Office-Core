@@ -111,7 +111,7 @@ fn shared(fields: &mut Fields<'_, '_, '_>) -> Result<(Shown, LabelLook)> {
 }
 
 fn single(scope: Scope<'_>, node: Node<'_, '_>) -> Result<Single> {
-    let mut fields = scope.chart(node)?;
+    let mut fields = scope.chart(node);
     let index = fields.number("idx")?;
     if fields.flag("delete")?.unwrap_or(false) {
         fields.extensions();
@@ -128,7 +128,7 @@ fn single(scope: Scope<'_>, node: Node<'_, '_>) -> Result<Single> {
     let mut text = None;
     let mut typed = None;
     if let Some(node) = fields.take("tx") {
-        let mut tx = scope.chart(node)?;
+        let mut tx = scope.chart(node);
         if let Some(rich) = tx.take("rich") {
             let (value, look) = scope.rich(rich, &mut None)?;
             text = Some(value);
@@ -159,7 +159,7 @@ fn labels(parent: &mut Fields<'_, '_, '_>) -> Result<Option<Labels>> {
     let Some(node) = parent.take("dLbls") else {
         return Ok(None);
     };
-    let mut fields = scope.chart(node)?;
+    let mut fields = scope.chart(node);
     let mut result = Labels::default();
     while let Some(node) = fields.take("dLbl") {
         result.points.push(single(scope, node)?);
@@ -184,7 +184,7 @@ fn labels(parent: &mut Fields<'_, '_, '_>) -> Result<Option<Labels>> {
 }
 
 fn marker(scope: Scope<'_>, node: Node<'_, '_>) -> Result<ChartMarker> {
-    let mut fields = scope.chart(node)?;
+    let mut fields = scope.chart(node);
     let symbol = match fields.take("symbol") {
         Some(node) => match scope.val(node, None)? {
             "auto" => None,
@@ -218,7 +218,7 @@ fn marker(scope: Scope<'_>, node: Node<'_, '_>) -> Result<ChartMarker> {
 }
 
 fn point(scope: Scope<'_>, node: Node<'_, '_>) -> Result<(u32, PointLook)> {
-    let mut fields = scope.chart(node)?;
+    let mut fields = scope.chart(node);
     let index = fields.number("idx")?;
     let mut look = PointLook::default();
     fields.leave("invertIfNegative", false);
@@ -235,7 +235,7 @@ fn point(scope: Scope<'_>, node: Node<'_, '_>) -> Result<(u32, PointLook)> {
 }
 
 fn trendline(scope: Scope<'_>, node: Node<'_, '_>, series: &mut Series) -> Result<()> {
-    let mut fields = scope.chart(node)?;
+    let mut fields = scope.chart(node);
     series.look.trend_name = fields
         .take("name")
         .map(|n| decode_name(&content(n)))
@@ -275,7 +275,7 @@ fn cache(
     numeric: bool,
     count: u32,
 ) -> Result<Option<String>> {
-    let mut fields = scope.chart(node)?;
+    let mut fields = scope.chart(node);
     if numeric {
         fields.take("formatCode");
     }
@@ -294,7 +294,7 @@ fn cache(
         if index >= stored || !seen.insert(index) {
             return Err(Error::InvalidXml);
         }
-        let mut point = scope.drawing(pt);
+        let mut point = scope.data(pt);
         let node = point.peek().ok_or(Error::InvalidXml)?;
         point.advance();
         point.end()?;
@@ -320,7 +320,7 @@ impl Reader<'_, '_> {
         name: bool,
     ) -> Result<(CellRange, Option<String>)> {
         let scope = self.scope;
-        let mut fields = scope.chart(node)?;
+        let mut fields = scope.chart(node);
         let formula = scope.text(fields.require("f")?)?;
         let range = parse_reference(&formula, self.sheets, false)?;
         if range.row_count > 1 && range.column_count > 1 {
@@ -352,7 +352,7 @@ impl Reader<'_, '_> {
         let Some(node) = parent.take("tx") else {
             return Ok((String::new(), None));
         };
-        let mut fields = self.scope.chart(node)?;
+        let mut fields = self.scope.chart(node);
         let result = if let Some(literal) = fields.take("v") {
             (decode_name(&self.scope.text(literal)?)?, None)
         } else {
@@ -370,7 +370,7 @@ impl Reader<'_, '_> {
 
     /// Values are numbers. Categories may be either and follow the cells.
     fn source(&mut self, node: Node<'_, '_>, values: bool) -> Result<CellRange> {
-        let mut fields = self.scope.chart(node)?;
+        let mut fields = self.scope.chart(node);
         let text = if values { None } else { fields.take("strRef") };
         let (source, numeric) = match text {
             Some(source) => (source, false),
@@ -386,7 +386,7 @@ impl Reader<'_, '_> {
         kind: ChartKind,
     ) -> Result<(u32, u32, Series, Option<Labels>)> {
         let scope = self.scope;
-        let mut fields = scope.chart(node)?;
+        let mut fields = scope.chart(node);
         let index = fields.number("idx")?;
         let order = fields.number("order")?;
         let (name, name_cell) = self.name(&mut fields)?;

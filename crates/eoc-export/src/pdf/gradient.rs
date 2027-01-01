@@ -1,3 +1,4 @@
+use super::vector::Paints;
 use super::*;
 use crate::show::gradient::{Axis, Gradient};
 use eoc_model::ColorStop;
@@ -8,7 +9,7 @@ fn triplet(stop: &ColorStop) -> String {
 }
 
 // ISO 32000-1 §7.10.4. Stitch adjacent ramps, extending the end colours to 0 and 1.
-pub(in crate::pdf) fn function(
+pub(super) fn function(
     out: &mut Writer<'_>,
     stops: &[ColorStop],
     unsupported: PdfError,
@@ -61,9 +62,10 @@ pub(in crate::pdf) fn function(
     ))
 }
 
-impl Painter<'_, '_> {
+impl Paints {
     pub(super) fn gradient(
         &mut self,
+        out: &mut Writer<'_>,
         page: &mut Page,
         fill: Gradient<'_>,
         opacity: u8,
@@ -80,14 +82,14 @@ impl Painter<'_, '_> {
                 (3, format!("{x} {y} 0 {x} {y} {}", points(radius)))
             }
         };
-        let function = function(&mut self.out, fill.stops, unsupported)?;
+        let function = function(out, fill.stops, unsupported)?;
         let alpha = fill.stops.first().ok_or(unsupported)?.rgba[3];
         self.opacity(
             page,
             ((u16::from(opacity) * u16::from(alpha) + 127) / 255) as u8,
         )?;
-        let id = self.out.reserve()?;
-        self.out.object(id,&format!(
+        let id = out.reserve()?;
+        out.object(id,&format!(
             "<< /ShadingType {kind} /ColorSpace /DeviceRGB /Coords [{coords}] /Function {function} /Extend [true true] >>"
         ))?;
         write!(self.shadings, " /S{id} {id} 0 R")?;

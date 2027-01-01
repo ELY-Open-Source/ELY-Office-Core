@@ -405,13 +405,13 @@ pub(super) fn title(
     let Some(node) = parent.take("title") else {
         return Ok(None);
     };
-    let mut fields = scope.chart(node)?;
+    let mut fields = scope.chart(node);
     let mut look = TitleLook::default();
     let mut text = String::new();
     let mut run = None;
     match fields.take("tx") {
         Some(node) => {
-            let mut tx = scope.chart(node)?;
+            let mut tx = scope.chart(node);
             if let Some(node) = tx.take("rich") {
                 let (value, props) = scope.rich(node, language)?;
                 text = value;

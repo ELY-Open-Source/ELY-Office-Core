@@ -2,7 +2,7 @@
 mod banner;
 pub use banner::{BannerValues, MarkKind, PlacedMark};
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use eoc_model::memory::Scope;
@@ -11,7 +11,7 @@ use eoc_model::{
     DiagnosticKind, DrawingAnchor, Location, ObjectId, Snapshot, Table, TextFormat, Version,
 };
 use eoc_render::{CellScene, CellSurface, DevicePoint, GlyphCanvas, ImagePage, Rect, Rotation};
-use eoc_table::drawings::{Artwork, reach};
+use eoc_table::drawings::{Artwork, Piece, reach};
 use eoc_table::format::{DateSystem, Formatted, NumberFormat, ValueKind, general, round_number};
 use eoc_table::grid::{
     CellFrame, CellText, TextFrame, centered_columns, is_empty, place, shape_cell,
@@ -105,6 +105,19 @@ impl PartialEq for PlacedDrawing {
 }
 
 impl PlacedDrawing {
+    /// The visible area and the pieces behind it in page EMUs, or nothing outside the clip.
+    pub(crate) fn pieces(&self, percent: u16) -> Option<(Rect, Vec<Piece<'_>>)> {
+        let (reach, clip) = (&self.reach, &self.clip);
+        let area = Rect {
+            left: reach.left.max(clip.left).max(0.),
+            top: reach.top.max(clip.top).max(0.),
+            right: reach.right.min(clip.right),
+            bottom: reach.bottom.min(clip.bottom),
+        };
+        (area.left < area.right && area.top < area.bottom)
+            .then(|| (area, self.art.pieces(self.frame, f64::from(percent) / 100.)))
+    }
+
     /// The visible part at this many pixels per EMU, with its top left in whole pixels.
     pub(crate) fn raster(
         &self,
@@ -340,6 +353,19 @@ impl<'a> SheetPages<'a> {
             let issues = page.marks.iter().flat_map(|mark| &mark.issues);
             issues.map(move |issue| (page.physical, issue))
         })
+    }
+
+    /// Charts on these pages with the labels that miss a font or a character, each chart once.
+    pub fn drawing_issues(&self) -> impl Iterator<Item = (&PlacedDrawing, &str, &FontIssue)> {
+        let mut seen = BTreeSet::new();
+        self.pages
+            .iter()
+            .flat_map(|page| &page.drawings)
+            .filter(move |drawing| seen.insert(Arc::as_ptr(&drawing.art)))
+            .flat_map(|drawing| {
+                let issues = drawing.art.label_issues();
+                issues.map(move |(label, issue)| (drawing, label, issue))
+            })
     }
 
     /// Physical pages and cells whose text does not fit, including numbers replaced by hash signs.

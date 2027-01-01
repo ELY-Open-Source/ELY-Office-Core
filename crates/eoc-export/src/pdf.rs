@@ -1,6 +1,7 @@
 //! ISO 32000-1:2008. Output consumes the selected, already positioned print instructions.
 mod equation;
 mod font;
+mod gradient;
 mod image;
 mod metadata;
 mod navigation;
@@ -8,6 +9,7 @@ mod shaped;
 pub(crate) mod sheet;
 pub(crate) mod show;
 mod tags;
+mod vector;
 mod writer;
 
 #[cfg(test)]
@@ -88,6 +90,10 @@ type Result<T> = std::result::Result<T, PdfError>;
 fn color([r, g, b]: [u8; 3]) -> String {
     let component = |value: u8| real(f64::from(value) / 255.0);
     format!("{} {} {} rg\n", component(r), component(g), component(b))
+}
+
+fn points(emu: f64) -> String {
+    real(emu / EMU_PER_PT as f64)
 }
 
 struct Page {
