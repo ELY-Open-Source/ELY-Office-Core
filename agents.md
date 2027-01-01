@@ -3,6 +3,7 @@
 按 [TASKS.md](TASKS.md) 首个未完成项执行。只改本项目。ElyOffice 仅作只读参考。产品边界与验收范围见 [PRD §1.3](PRD.md#L45-L52) 和[验收记录](docs/acceptance.md)。
 
 - EOC 是离线 Rust 内核。无窗口，不依赖 GPUI。用公开规范、宿主行为和自制样本核对。开发、构建与发行不引入 LibreOffice 源码、定制补丁或运行依赖。
+- 先与 Microsoft Office 完全一致，再做性能优化。以 Office 实测答案为准，不放宽阈值。Excel 的全部函数、图表和可交互对象优先，见 TASKS 07.12–07.16。
 - 内核与桌面分开验收。宿主 v0.1.23 已增加 Linux arm64 桌面包。两套记录均覆盖 Windows x86_64、macOS arm64、Linux x86_64 与 arm64。不支持 macOS x86_64。Linux arm64 单独核对三类编辑的测试宿主与真实桌面发行包。
 - 记录原生、跨编译、虚拟机与缺测。测试通过不能代替正式验收。正式对照与来源审查只在隔离环境运行。Windows 开发机 的 Microsoft 365 只用于开发演练，经用户允许，只打开本项目生成的文件。
 
