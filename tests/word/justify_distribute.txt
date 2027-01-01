@@ -5,3 +5,5 @@ ECMA-376-1 17.18.44: distribute adds the same pitch to every character, on the l
 <w:p><w:pPr><w:jc w:val="distribute"/></w:pPr><w:r><w:t xml:space="preserve">one two</w:t></w:r></w:p>
 === lines
 1 | 36.00 | 36.00:o | 73.66:n | 111.48:e | 148.65:  | 182.17:t | 216.91:w | 256.74:o
+=== word 16.0.20625
+1 | 36.00 | 36.00:one  | 182.50:two

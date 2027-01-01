@@ -227,6 +227,8 @@ pub struct Paragraph {
     /// mark stays in the fallback font of the text before it, and without `kinsoku` marks may leave
     /// ideographs but never a word.
     pub slide: bool,
+    /// Take ascent and descent of a font as Word does, not as the font states them.
+    pub word_metrics: bool,
     /// Plain starting tabs relative to the line origin.
     pub tabs: Vec<i64>,
     pub tab_stops: Vec<TabStop>,
@@ -243,6 +245,8 @@ pub struct Paragraph {
     pub top_line_punct: bool,
     pub printer: Option<std::sync::Arc<crate::PrinterMetrics>>,
     pub justify: Justification,
+    /// Narrow the spaces of a justified line for one more word, as Word does from mode 15 on.
+    pub squeeze_spaces: bool,
     /// Justify lines that end in a manual break, except the last line.
     pub justify_hard_breaks: bool,
     pub kinsoku: bool,
@@ -265,6 +269,7 @@ impl Paragraph {
             vertical: false,
             upright: false,
             slide: false,
+            word_metrics: false,
             tabs: Vec::new(),
             tab_stops: Vec::new(),
             tab_origin: 0,
@@ -277,6 +282,7 @@ impl Paragraph {
             top_line_punct: false,
             printer: None,
             justify: Justification::None,
+            squeeze_spaces: false,
             justify_hard_breaks: false,
             kinsoku: true,
             hanging: false,
@@ -415,19 +421,25 @@ fn special(c: char) -> bool {
 
 impl Fonts {
     pub fn style_metrics(&mut self, style: &TextStyle) -> Result<LineMetrics, LayoutError> {
-        Ok(self.style_metrics_for_printer(style, None)?.0)
+        Ok(self.style_metrics_for_printer(style, None, false)?.0)
     }
 
+    /// `word` is the setting of the same name in `Paragraph`.
     pub fn style_metrics_for_printer(
         &mut self,
         style: &TextStyle,
         printer: Option<&crate::PrinterMetrics>,
+        word: bool,
     ) -> Result<(LineMetrics, Option<FontId>), LayoutError> {
         style.validate()?;
         let candidates = self.ranked(&style.families, style.style);
         let &(font, _) = candidates.first().ok_or(LayoutError::MissingFont)?;
         let axes = self.info(font)?.resolve_axes(style.style, &style.axes)?;
-        let metrics = self.run_metrics(font, style, false, &axes)?;
+        let mut metrics = self.run_metrics(font, style, false, &axes)?;
+        if word {
+            let size = metrics.y_size;
+            self.info(font)?.word_metrics(&mut metrics.line, size)?;
+        }
         let Some(printer) = printer else {
             return Ok((metrics.line, None));
         };

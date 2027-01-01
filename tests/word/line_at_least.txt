@@ -9,3 +9,7 @@ ECMA-376-1 17.18.48: atLeast keeps the taller of the stated and the natural heig
 1 | 36.00 | 36.00:one
 1 | 56.00 | 36.00:two
 1 | 72.34 | 36.00:three
+=== word 16.0.20625
+1 | 39.50 | 36.02:one
+1 | 56.00 | 36.02:two
+1 | 72.50 | 36.02:three

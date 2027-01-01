@@ -29,7 +29,7 @@ pub(super) fn verify(parts: &Parts, bytes: &[u8]) -> Result<()> {
         let name = validate_entry(&file)?;
         let size = usize::try_from(file.size()).map_err(|_| Error::Limit)?;
         remaining = remaining.checked_sub(size).ok_or(Error::Limit)?;
-        let expected = parts.bytes(name)?;
+        let expected = parts.stored_bytes(name)?;
         if size != expected.len() {
             return Err(Error::InvalidPackage);
         }

@@ -57,6 +57,9 @@ pub(crate) fn list(book: &Opc<'_>, sheet: &str) -> Result<Vec<PartsRef>> {
         if !seen.insert(path.clone()) {
             return Err(Error::InvalidPackage);
         }
+        if book.parts.absent(&path) {
+            continue;
+        }
         table::check(book, &path, TABLE, "pivotTableDefinition")?;
         let xml = parse(book.xml(&path)?)?;
         let cache_id = cache_id(xml.root_element())?;
@@ -75,7 +78,8 @@ pub(crate) fn list(book: &Opc<'_>, sheet: &str) -> Result<Vec<PartsRef>> {
             .as_deref()
             .map(|r| book.related(&definition, r, RECORDS))
             .transpose()?;
-        if book.single_related(&definition, RECORDS)? != records {
+        if !book.parts.absent(&definition) && book.single_related(&definition, RECORDS)? != records
+        {
             return Err(Error::InvalidPackage);
         }
         if let Some(records) = &records {

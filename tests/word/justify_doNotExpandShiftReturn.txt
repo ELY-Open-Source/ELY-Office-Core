@@ -6,3 +6,6 @@ ECMA-376-1 17.15.3.5: doNotExpandShiftReturn leaves a line that ends in a soft l
 === lines
 1 | 36.00 | 36.00:one two three\n
 1 | 52.34 | 36.00:four five
+=== word 16.0.20625
+1 | 36.00 | 36.00:one  | 60.50:two  | 84.50:three\nfour 
+1 | 52.50 | 63.00:five

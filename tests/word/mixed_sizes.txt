@@ -7,3 +7,6 @@ ECMA-376-1 17.3.1.33: a line is as tall as its tallest run and all runs share a 
 === lines
 1 | 36.00/61.66 | 36.00:small  | 69.01:big
 1 | 68.69 | 36.00:next
+=== word 16.0.20625
+1 | 36.00 | 36.02:small  | 69.14:big
+1 | 68.50 | 36.02:next

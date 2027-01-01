@@ -1,0 +1,17 @@
+ECMA-376-1 17.3.1.6 and 17.3.1.13: in a right-to-left paragraph start is the right edge, and spaces at a line end take no room.
+=== settings
+<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>
+=== body
+<w:p><w:pPr><w:bidi/><w:jc w:val="start"/></w:pPr><w:r><w:t xml:space="preserve">The quick brown fox jumps over the lazy dog while it rains</w:t></w:r></w:p>
+<w:p><w:pPr><w:bidi/><w:jc w:val="end"/></w:pPr><w:r><w:t xml:space="preserve">The quick brown fox jumps over the lazy dog while it rains</w:t></w:r></w:p>
+<w:p><w:pPr><w:bidi/><w:jc w:val="center"/></w:pPr><w:r><w:t xml:space="preserve">The quick brown fox jumps over the lazy dog while it rains</w:t></w:r></w:p>
+<w:p><w:pPr><w:bidi/><w:jc w:val="both"/></w:pPr><w:r><w:t xml:space="preserve">The quick brown fox jumps over the lazy dog while it rains</w:t></w:r></w:p>
+=== word 16.0.20625
+1 | 36.00 | 37.10:The  | 61.12:quick  | 94.31:brown  | 133.86:fox  | 154.74:jumps  | 192.65:over  | 220.84:the  | 242.44:lazy 
+1 | 52.50 | 167.59:dog  | 192.75:while  | 225.75:it  | 236.30:rains
+1 | 68.50 | 36.14:The  | 60.16:quick  | 93.35:brown  | 132.90:fox  | 153.78:jumps  | 191.69:over  | 219.88:the  | 241.48:lazy 
+1 | 85.00 | 36.14:dog  | 61.31:while  | 94.31:it  | 104.86:rains
+1 | 101.50 | 36.62:The  | 60.64:quick  | 93.83:brown  | 133.38:fox  | 154.26:jumps  | 192.17:over  | 220.36:the  | 241.96:lazy 
+1 | 118.00 | 101.93:dog  | 127.09:while  | 160.09:it  | 170.64:rains
+1 | 134.00 | 36.14:The  | 60.24:quick  | 93.56:brown  | 133.26:fox  | 154.24:jumps  | 192.35:over  | 220.66:the  | 242.36:lazy 
+1 | 150.50 | 167.59:dog  | 192.75:while  | 225.75:it  | 236.30:rains

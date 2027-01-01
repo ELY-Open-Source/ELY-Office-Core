@@ -5,3 +5,5 @@ ECMA-376-1 17.18.84: text after a centre tab is centred on the stop and text aft
 <w:p><w:pPr><w:tabs><w:tab w:val="center" w:pos="2000"/><w:tab w:val="right" w:pos="4200"/></w:tabs></w:pPr><w:r><w:t xml:space="preserve">a</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t xml:space="preserve">middle</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t xml:space="preserve">end</w:t></w:r></w:p>
 === lines
 1 | 36.00 | 36.00:a\t | 116.53:middle\t | 224.44:end
+=== word 16.0.20625
+1 | 36.00 | 36.02:a\t | 116.57:middle\t | 224.50:end

@@ -2805,3 +2805,49 @@ license = "MIT"
 text = "LICENSE"
 text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
 shipped = false
+
+[[data]]
+files = "crates/eoc/tests/missing/*.tsv"
+source = "ELY Office Core, answers of Microsoft Office for files of this project"
+license = "MIT"
+shipped = false
+
+[[resource]]
+file = "crates/eoc/tests/missing/book.xlsx"
+sha256 = "8dacca146c1b5f5570340c30fce45ad17bf2862f6722d27453d8d71166aa5879"
+generator = "bench/office/missing_parts.py"
+source = "Microsoft Office 16.0.20625, file made by bench/office/missing_parts.ps1"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "crates/eoc/tests/missing/deck.pptx"
+sha256 = "b75a1e937508151d949a78aeba2abae6faae9a4f51beafe1169c16cf3087e858"
+generator = "bench/office/missing_parts.py"
+source = "Microsoft Office 16.0.20625, file made by bench/office/missing_parts.ps1"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "crates/eoc/tests/missing/doc.docx"
+sha256 = "c787558df82c79dadfe93e0666b658b049a71444babe843edd13f4438ac42c23"
+generator = "bench/office/missing_parts.py"
+source = "Microsoft Office 16.0.20625, file made by bench/office/missing_parts.ps1"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "crates/eoc-io/src/opc/missing.png"
+sha256 = "a860e69db7e031d39df95ca2f15e464d15581db67b8a7eaa1b85b4e8696f2b74"
+generator = "bench/office/missing_parts.py"
+source = "Drawn by the script"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = true

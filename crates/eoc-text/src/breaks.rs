@@ -273,6 +273,65 @@ impl Plan<'_> {
         })
     }
 
+    /// Width of the text, width of the spaces in it and their number, without spaces at the end.
+    fn content(&self, range: Range<usize>) -> [i128; 3] {
+        let (mut x, mut spaces, mut count) = (0, 0, 0);
+        let mut found = [0; 3];
+        for i in range.clone() {
+            let rule = &self.rules[i];
+            let advance = i128::from(self.units[i].advance);
+            x += advance
+                + if i > range.start {
+                    i128::from(rule.gap)
+                } else {
+                    0
+                };
+            if rule.width == Width::Space {
+                spaces += advance;
+                count += 1;
+            } else if rule.width != Width::Zero {
+                found = [x, spaces, count];
+            }
+        }
+        found
+    }
+
+    /// The end of a justified line that takes one more word than fits. Measured in Word: no space gives up
+    /// more than a quarter of its width, or more than half of what it would gain without the word.
+    fn squeezed(&self, start: usize, end: usize) -> Option<usize> {
+        let p = self.paragraph;
+        if !p.squeeze_spaces || p.justify != crate::Justification::Justify {
+            return None;
+        }
+        let ends = |&i: &usize| {
+            matches!(
+                self.rules[i].edge,
+                Edge::Allowed | Edge::Hyphen | Edge::Required
+            )
+        };
+        let next = (end..self.units.len()).find(ends)? + 1;
+        // What Word does at a paragraph end, with tabs or with East Asian text has not been measured.
+        let plain = |i: usize| {
+            let text = &self.text[self.units[i].bytes.clone()];
+            matches!(
+                self.rules[i].width,
+                Width::Fixed | Width::Punctuation | Width::Space
+            ) && !text.chars().any(spacing::east)
+        };
+        if next == self.units.len()
+            || self.rules[next - 1].edge != Edge::Allowed
+            || !(start..next).all(plain)
+        {
+            return None;
+        }
+        let limit = i128::from(p.limit);
+        let [short, _, few] = self.content(start..end);
+        let [long, spaces, many] = self.content(start..next);
+        let missing = long - limit;
+        let fits = missing > 0 && 4 * missing <= spaces;
+        (fits && 2 * missing * few <= (limit - short) * many).then_some(next)
+    }
+
     fn line_end(&self, start: usize) -> Result<usize, LayoutError> {
         let limit = i128::from(self.paragraph.limit);
         let mut preferred = None;
@@ -295,7 +354,8 @@ impl Plan<'_> {
             if ink > limit
                 && let Some(end) = preferred.or(emergency)
             {
-                return Ok(end);
+                let more = preferred.and_then(|end| self.squeezed(start, end));
+                return Ok(more.unwrap_or(end));
             }
             if rule.edge == Edge::Required {
                 return Ok(i + 1);

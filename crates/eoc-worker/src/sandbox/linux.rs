@@ -217,10 +217,13 @@ fn statistics() -> Option<&'static File> {
 pub(crate) fn confine() -> io::Result<()> {
     statistics().ok_or(io::ErrorKind::Unsupported)?;
     limit(libc::RLIMIT_CORE, 0)?;
-    limit(
-        libc::RLIMIT_DATA,
-        Quota::MemoryBytes.platform_default() + COMMIT_RESERVE,
-    )?;
+    // The shadow memory of a sanitizer counts as data and is far larger than any limit.
+    if !cfg!(sanitizer) {
+        limit(
+            libc::RLIMIT_DATA,
+            Quota::MemoryBytes.platform_default() + COMMIT_RESERVE,
+        )?;
+    }
     for option in [(libc::PR_SET_NO_NEW_PRIVS, 1), (libc::PR_SET_DUMPABLE, 0)] {
         // SAFETY: Both options take plain integers.
         done(unsafe { libc::prctl(option.0, option.1 as libc::c_ulong, 0, 0, 0) }.into())?;
@@ -248,6 +251,9 @@ pub(crate) fn confine() -> io::Result<()> {
 
 /// Private data and stacks. A failed read counts as an exhausted quota.
 pub(crate) fn memory() -> u64 {
+    if cfg!(sanitizer) {
+        return 0;
+    }
     let read = || -> Option<u64> {
         let mut text = [0; 128];
         let length = statistics()?.read_at(&mut text, 0).ok()?;

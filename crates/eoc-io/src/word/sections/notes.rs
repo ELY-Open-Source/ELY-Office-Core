@@ -31,15 +31,9 @@ fn value<'a>(node: Node<'a, '_>, w: &str, key: &str) -> Result<Option<&'a str>> 
 }
 
 fn numbering(node: Node<'_, '_>, w: &str) -> Result<NoteNumbering> {
-    let format = match value(node, w, "numFmt")? {
-        None => None,
-        Some("decimal") => Some(NumberFormat::Decimal),
-        Some("upperRoman") => Some(NumberFormat::UpperRoman),
-        Some("lowerRoman") => Some(NumberFormat::LowerRoman),
-        Some("upperLetter") => Some(NumberFormat::UpperLetter),
-        Some("lowerLetter") => Some(NumberFormat::LowerLetter),
-        Some(_) => return Err(Error::Unsupported),
-    };
+    let format = value(node, w, "numFmt")?
+        .map(|name| NumberFormat::from_word(name).ok_or(Error::Unsupported))
+        .transpose()?;
     let start = value(node, w, "numStart")?
         .map(|raw| raw.trim_ascii().parse().map_err(|_| Error::InvalidPackage))
         .transpose()?;

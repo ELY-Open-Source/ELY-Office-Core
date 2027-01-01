@@ -9,3 +9,6 @@ ECMA-376-1 17.9.23 and 17.9.28: the number starts at the hanging position and it
 === lines
 1 | 36.00 | 54.00:1.\t | 72.00:first item
 1 | 52.34 | 54.00:2.\t | 72.00:second
+=== word 16.0.20625
+1 | 36.00 | 54.00:first  | 79.50:item
+1 | 52.50 | 54.00:second

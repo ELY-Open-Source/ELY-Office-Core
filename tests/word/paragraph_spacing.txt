@@ -9,3 +9,7 @@ ECMA-376-1 17.3.1.33: the larger of the spacing after and the spacing before sep
 1 | 36.00 | 36.00:one
 1 | 64.34 | 36.00:two
 1 | 90.69 | 36.00:three
+=== word 16.0.20625
+1 | 36.00 | 36.02:one
+1 | 64.50 | 36.02:two
+1 | 90.50 | 36.02:three

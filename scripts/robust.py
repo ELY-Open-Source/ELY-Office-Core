@@ -178,12 +178,15 @@ def miri(options):
     if os.name == "nt":
         print("not run: eoc-io and eoc-table, whose Miri command line exceeds the Windows limit", flush=True)
         return
+    # encoding_rs asks an x86 processor for its features in assembly, which Miri cannot interpret.
+    arm = ["--target", "aarch64-unknown-linux-gnu"]
     for tests in (
-        ["-p", "eoc-io", "--lib", "legacy::rtf::tests"],
-        ["-p", "eoc-io", "--lib", "legacy::doc::tests"],
+        [*arm, "-p", "eoc-io", "--lib", "legacy::rtf::tests"],
+        [*arm, "-p", "eoc-io", "--lib", "legacy::doc::tests"],
         ["-p", "eoc-table", "--test", "formula", "--test", "formula_open", "--test", "formula_operators"],
     ):
-        check(run([*base, *tests], MIRIFLAGS=flags))
+        # The DOC tests build files whose folders carry the time of their creation.
+        check(run([*base, *tests], MIRIFLAGS=f"{flags} -Zmiri-disable-isolation"))
 
 
 # MSVC ships the AddressSanitizer runtime as a DLL. The worker starts with an empty environment,
@@ -212,7 +215,7 @@ def windows_runtime(target):
 def sanitized(options, name, tests, **settings):
     cargo, target = checking_cargo(options.install)
     require_host(name, target)
-    flags = [f"-Zsanitizer={name}", *(windows_runtime(target) if os.name == "nt" else [])]
+    flags = [f"-Zsanitizer={name}", "--cfg", "sanitizer", *(windows_runtime(target) if os.name == "nt" else [])]
     build = [*cargo, "test", "--locked", "--target", target, "--target-dir", f"target/{name}"]
     if name == "thread":
         build.append("-Zbuild-std")

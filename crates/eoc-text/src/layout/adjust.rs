@@ -81,10 +81,15 @@ fn kana(fonts: &Fonts, c: &Cluster, vertical: bool) -> Result<[i64; 2], LayoutEr
 }
 
 pub(super) fn printer(
+    fonts: &Fonts,
     c: &mut Cluster,
     metrics: &mut LineMetrics,
     p: &Paragraph,
 ) -> Result<(), LayoutError> {
+    // Stacked text has not been measured in Word.
+    if p.word_metrics && !p.vertical {
+        fonts.info(c.font)?.word_metrics(metrics, c.size_emu)?;
+    }
     if let Some(printer) = &p.printer {
         printer.apply(c, metrics)?;
     }

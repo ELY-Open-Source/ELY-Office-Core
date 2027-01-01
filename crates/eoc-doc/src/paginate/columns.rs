@@ -45,6 +45,15 @@ impl Cursor {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum Begins {
+    #[default]
+    Flow,
+    /// A break in or before the paragraph that follows.
+    OwnBreak,
+    Section,
+}
+
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Region {
     pub top: i64,
@@ -52,6 +61,8 @@ pub(super) struct Region {
     separated_to: i64,
     start: Cursor,
     pub(super) active: bool,
+    /// What brought the text to the top of this page or column.
+    pub(super) begins: Begins,
 }
 
 #[derive(Clone, PartialEq)]
@@ -153,10 +164,23 @@ impl Pager<'_> {
             separated_to: top,
             start: Cursor::at(self.page()),
             active: true,
+            begins: Begins::Flow,
         };
         self.y = top;
         self.column = column;
         self.previous = None;
+    }
+
+    /// Word drops the space before a paragraph at the top of a page or column. It stays where a section
+    /// begins and, before mode 15, after a break of the paragraph itself.
+    pub(super) fn drops_space_before(&self) -> bool {
+        self.model.has_word_settings()
+            && self.y == self.region.top
+            && match self.region.begins {
+                Begins::Section => false,
+                Begins::OwnBreak => self.model.word_settings().mode() == 15,
+                Begins::Flow => true,
+            }
     }
 
     pub(super) fn close_column(&mut self) -> Result<()> {
@@ -189,6 +213,7 @@ impl Pager<'_> {
         self.previous = None;
         self.y = self.region.top;
         self.region.start = Cursor::at(self.page());
+        self.region.begins = Begins::Flow;
     }
 
     pub(super) fn close_region(&mut self, end_of_page: bool) -> Result<()> {

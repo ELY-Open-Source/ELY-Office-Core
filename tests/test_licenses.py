@@ -80,12 +80,17 @@ class Changes(unittest.TestCase):
         cls.root = Path(cls.folder.name)
         for name in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "LICENSE"):
             shutil.copyfile(ROOT / name, cls.root / name)
-        tables = tomllib.loads((ROOT / "specs/licenses.toml").read_text("utf-8"))["data"]
+        policy = tomllib.loads((ROOT / "specs/licenses.toml").read_text("utf-8"))
+        tables = policy["data"]
         folders = {Path(row["files"]).parent.as_posix() for row in tables} - {"specs"}
         folders = {name for name in folders if not name.startswith("tests/fixtures/")}
         for name in ("licenses", "specs", "tests/fixtures", "crates/eoc-doc/resources",
                      "crates/eoc/tests/robust/corpus", *sorted(folders)):
             shutil.copytree(ROOT / name, cls.root / name, ignore=shutil.ignore_patterns("__pycache__"))
+        for name in (row["file"] for row in policy["resource"]):
+            if not (cls.root / name).exists():
+                (cls.root / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / name, cls.root / name)
         cls.locked = licenses.Inventory(cls.root).locked
 
     def registered(self, field, value):

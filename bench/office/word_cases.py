@@ -29,6 +29,11 @@ def sections(path):
     return found
 
 
+def layouts():
+    """The cases themselves, not the answers in other folders."""
+    return sorted(path for folder in (".", "aligned", "unread") for path in (CASES / folder).glob("*.txt"))
+
+
 def parts(case):
     for part in (CASES / "parts.xml").read_text("utf8").split("=== ")[1:]:
         name, _, body = part.partition("\n")
@@ -65,7 +70,7 @@ def build(folder):
         links += f'<Relationship Id="f{number}" Type="{R}/font" Target="fonts/font{number}.odttf"/>'
     rels = 'xmlns="http://schemas.openxmlformats.org/package/2006/relationships"'
     names = []
-    for path in sorted(CASES.rglob("*.txt")):
+    for path in layouts():
         target = folder / f"{path.stem}.docx"
         with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
             for name, body in parts(sections(path)):
@@ -120,7 +125,7 @@ def answer(record, words):
 
 
 def freeze(folder):
-    for path in sorted(CASES.rglob("*.txt")):
+    for path in layouts():
         source = folder / f"{path.stem}.docx.json"
         if not source.is_file():
             print("no answer:", path.stem)

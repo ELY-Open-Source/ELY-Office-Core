@@ -7,3 +7,5 @@ ECMA-376-1 17.6.5: charSpace 8192 adds 2 points to the pitch of every character.
 <w:p><w:r><w:t xml:space="preserve">一二三四五</w:t></w:r></w:p>
 === lines
 1 | 36.00 | 36.00:一 | 50.00:二 | 64.00:三 | 78.00:四 | 92.00:五
+=== word 16.0.20625
+1 | 38.00 | 36.00:一 | 50.00:二 | 64.00:三 | 78.00:四 | 92.00:五

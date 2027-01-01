@@ -6,3 +6,6 @@ ECMA-376-1 17.15.3.5: a justified line that ends in a soft line break is expande
 === lines
 1 | 36.00 | 36.00:one  | 135.09:two  | 233.76:three\n
 1 | 52.34 | 36.00:four five
+=== word 16.0.20625
+1 | 36.00 | 36.00:one  | 135.00:two  | 234.00:three\nfour 
+1 | 52.50 | 63.00:five

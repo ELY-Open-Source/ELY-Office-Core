@@ -1,0 +1,18 @@
+ECMA-376-1 17.3.1.33: the spacing of lines and the spacing of paragraphs add up, as in the default style of a new document.
+=== settings
+<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>
+=== body
+<w:p><w:pPr><w:spacing w:after="160" w:line="278" w:lineRule="auto"/></w:pPr><w:r><w:t xml:space="preserve">one</w:t></w:r></w:p>
+<w:p><w:pPr><w:spacing w:after="120" w:line="278" w:lineRule="auto"/></w:pPr><w:r><w:t xml:space="preserve">two</w:t></w:r></w:p>
+<w:p><w:pPr><w:spacing w:before="200" w:line="480" w:lineRule="auto"/></w:pPr><w:r><w:t xml:space="preserve">three</w:t></w:r></w:p>
+<w:p><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:r><w:t xml:space="preserve">four</w:t></w:r></w:p>
+=== lines
+1 | 36.00 | 36.00:one
+1 | 62.93 | 36.00:two
+1 | 91.86 | 36.00:three
+1 | 124.55 | 36.00:four
+=== word 16.0.20625
+1 | 36.00 | 36.02:one
+1 | 63.00 | 36.02:two
+1 | 92.00 | 36.02:three
+1 | 124.50 | 36.02:four

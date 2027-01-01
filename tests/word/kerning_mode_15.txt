@@ -9,3 +9,7 @@ MS-DOCX 2.3.3: without enableOpenTypeFeatures EOC assumes that modes 14 and 15 d
 1 | 36.00 | 36.00:A | 43.67:V | 50.87:A
 1 | 52.34 | 36.00:A | 43.67:V | 50.87:A
 1 | 68.69 | 36.00:A | 43.67:V | 50.87:A
+=== word 16.0.20625
+1 | 36.00 | 36.02:AVA
+1 | 52.50 | 36.02:AVA
+1 | 68.50 | 36.02:AVA

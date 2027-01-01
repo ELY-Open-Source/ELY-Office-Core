@@ -36,6 +36,42 @@ pub(super) struct Lists {
     named: HashMap<String, usize>,
 }
 
+/// The nearest counter style of CSS, and whether it counts as Word does.
+pub(super) fn counter_style(format: NumberFormat) -> (&'static str, bool) {
+    use NumberFormat::*;
+    match format {
+        Decimal | HalfWidth => ("decimal", true),
+        UpperRoman => ("upper-roman", true),
+        LowerRoman => ("lower-roman", true),
+        UpperLetter => ("upper-alpha", true),
+        LowerLetter => ("lower-alpha", true),
+        Ordinal | CardinalText | OrdinalText | Hex | NumberInDash | FullWidth | FullWidthOther
+        | Circled | CircledChinese | FullStop | Parenthesis => ("decimal", false),
+        DecimalZero => ("decimal-leading-zero", true),
+        IdeographParenthesis | ChineseCounting => ("simp-chinese-informal", false),
+        ChineseCountingThousand => ("simp-chinese-informal", true),
+        ChineseLegal => ("simp-chinese-formal", true),
+        TaiwaneseCounting => ("trad-chinese-informal", false),
+        TaiwaneseCountingThousand => ("trad-chinese-informal", true),
+        TaiwaneseDigital | KoreanDigitalHanja => ("cjk-decimal", false),
+        TraditionalLegal => ("trad-chinese-formal", true),
+        IdeographDigital => ("cjk-decimal", true),
+        HeavenlyStem | StemBranch => ("cjk-heavenly-stem", false),
+        EarthlyBranch => ("cjk-earthly-branch", false),
+        JapaneseCounting => ("japanese-informal", true),
+        JapaneseLegal => ("japanese-formal", true),
+        Aiueo => ("katakana", false),
+        AiueoFullWidth => ("katakana", true),
+        Iroha => ("katakana-iroha", false),
+        IrohaFullWidth => ("katakana-iroha", true),
+        KoreanDigital | KoreanCounting | KoreanLegal => ("korean-hangul-formal", false),
+        Ganada => ("hangul", false),
+        Chosung => ("hangul-consonant", false),
+        ThaiNumbers => ("thai", true),
+        HindiNumbers => ("devanagari", true),
+    }
+}
+
 /// What a list mark looks like, from `type` or `list-style-type`. `None` shows no mark at all.
 pub(super) fn kind(name: &str, ordered: bool) -> Option<std::result::Result<Marker, Marker>> {
     use NumberFormat::{Decimal, LowerLetter, LowerRoman, UpperLetter, UpperRoman};
@@ -49,9 +85,16 @@ pub(super) fn kind(name: &str, ordered: bool) -> Option<std::result::Result<Mark
         "disc" | "circle" | "square" => Marker::Bullet,
         "" if ordered => Marker::Number(Decimal),
         "" => Marker::Bullet,
+        _ if let Some(&format) = counted(name) => Marker::Number(format),
         _ if ordered => return Some(Err(Marker::Number(Decimal))),
         _ => return Some(Err(Marker::Bullet)),
     }))
+}
+
+fn counted(name: &str) -> Option<&'static NumberFormat> {
+    NumberFormat::ALL
+        .iter()
+        .find(|&&format| counter_style(format) == (name, true))
 }
 
 pub(super) fn level(marker: Marker, name: &str, depth: usize, start: u32) -> Level {

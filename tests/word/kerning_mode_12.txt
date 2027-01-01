@@ -9,3 +9,7 @@ ECMA-376-1 17.3.2.19: pairs are kerned when the font size reaches the kern thres
 1 | 36.00 | 36.00:A | 43.19:V | 49.91:A
 1 | 52.34 | 36.00:A | 43.67:V | 50.87:A
 1 | 68.69 | 36.00:A | 43.67:V | 50.87:A
+=== word 16.0.20625
+1 | 36.00 | 36.02:AVA
+1 | 52.50 | 36.02:AVA
+1 | 68.50 | 36.02:AVA

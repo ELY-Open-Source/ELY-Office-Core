@@ -6,3 +6,5 @@ ECMA-376-4 14.8.3.38 leaves open whether a final page break at the end of the do
 === lines
 1 | 36.00 | 36.00:one\n
 2 | 36.00 | 36.00:
+=== word 16.0.20625
+1 | 36.00 | 36.02:one\n

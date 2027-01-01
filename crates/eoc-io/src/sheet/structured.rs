@@ -4,8 +4,8 @@ mod write;
 use std::collections::BTreeSet;
 
 use eoc_model::{
-    Model, Object, StructuredColumn, StructuredTable, Table, TableAppearance, TableTotal,
-    TotalFunction,
+    CellValue, Model, Object, StructuredColumn, StructuredTable, Table, TableAppearance,
+    TableTotal, TotalFunction,
 };
 use roxmltree::Node;
 
@@ -173,6 +173,7 @@ pub(super) fn read(
     };
     let mut seen = BTreeSet::new();
     let mut tables = Vec::new();
+    let mut absent = 0;
     for link in children(parts, "tablePart") {
         let rid = link
             .attribute((book.class.rel(), "id"))
@@ -180,6 +181,10 @@ pub(super) fn read(
         let part = book.related(path, rid, "table")?;
         if !seen.insert(part.clone()) {
             return Err(Error::InvalidPackage);
+        }
+        if book.parts.absent(&part) {
+            absent += 1;
+            continue;
         }
         let source = book.xml(&part)?;
         *remaining = remaining.checked_sub(source.len()).ok_or(Error::Limit)?;
@@ -198,7 +203,22 @@ pub(super) fn read(
         }
         tables.push(t);
     }
-    count(parts, tables.len())?;
+    count(parts, tables.len() + absent)?;
+    let texts = book.single_related(book.main, "sharedStrings")?;
+    if texts.is_some_and(|path| book.parts.absent(&path)) {
+        // The tables still know the headings that the missing texts held.
+        for t in tables.iter().filter(|t| t.header) {
+            for (column, heading) in t.column_range().zip(&t.columns) {
+                let mut cell = table
+                    .cell(t.rows.start, column)
+                    .cloned()
+                    .unwrap_or_default();
+                cell.text.clone_from(&heading.name);
+                let value = CellValue::Text(heading.name.clone());
+                table.set_typed(t.rows.start, column, cell, value)?;
+            }
+        }
+    }
     table.set_structured_tables(tables)?;
     Ok(())
 }

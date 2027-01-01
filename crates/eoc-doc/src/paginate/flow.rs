@@ -9,6 +9,7 @@ use eoc_model::{
 use super::{
     Pager, PaginationError, PrintedEquation, PrintedImage, PrintedRect, Result,
     anchors::{Anchors, framed},
+    columns::Begins,
     emu,
     output::fits,
     runs::{Content, Measured},
@@ -143,8 +144,10 @@ impl Pager<'_> {
         if self.y > self.vertical().start || self.column != 0 {
             if flow.page_break_before == Some(true) {
                 self.new_page()?;
+                self.region.begins = Begins::OwnBreak;
             } else if flow.column_break_before == Some(true) {
                 self.next_column()?;
+                self.region.begins = Begins::OwnBreak;
             }
         }
         self.prepare_notes(&mut content)?;
@@ -168,7 +171,11 @@ impl Pager<'_> {
         content.marker = Some(marker);
         let estimate = height(self.model, marker.0, flow.line, grid, false)?.0;
         let anchors = Anchors::new(&content, pictures);
-        let postpone = content.breaks.get(&0) == Some(&Break::Page);
+        let postpone = match content.breaks.get(&0) {
+            Some(Break::Page) => true,
+            Some(Break::Column) => self.model.has_word_settings(),
+            None => false,
+        };
         Ok(Continuation {
             content,
             anchors,
@@ -327,13 +334,11 @@ impl Pager<'_> {
             let dimensions = height(self.model, line.metrics, flow.line, grid, at_top)?;
             let h = dimensions.0;
             let single = natural(line.metrics)?;
-            let leading = (h - single).max(0);
-            let gap = if state.use_before {
+            let gap = if state.use_before && !self.drops_space_before() {
                 self.gap(
                     state.style,
                     contextual,
                     self.space(flow, true, single, state.mark_size)?,
-                    leading,
                 )
             } else {
                 0
@@ -457,7 +462,7 @@ impl Pager<'_> {
                 return Err(PaginationError::Overflow(id));
             }
             if state.anchors.due(line, state.lines.len() == 1) {
-                let x = super::output::aligned_x(&band, line.advance, align, content.rtl);
+                let x = super::output::aligned_x(&band, (&content.text, line), align, content.rtl);
                 let top = self.y + gap;
                 if state
                     .anchors
@@ -528,6 +533,7 @@ impl Pager<'_> {
                     self.previous = None;
                     return Ok(());
                 }
+                self.region.begins = Begins::OwnBreak;
             }
             if let Some(next) = state.lines.front() {
                 state.estimate = next.line.thickness;
@@ -536,7 +542,6 @@ impl Pager<'_> {
                     style: state.style,
                     after,
                     contextual,
-                    leading,
                 });
                 return Ok(());
             }

@@ -9,3 +9,7 @@ ECMA-376-1 17.18.87: an autofit column grows to its longest unbreakable content 
 1 | 36.00 | 41.00:unbreakable
 1 | 36.00 | *:x
 1 | 52.34 | 36.00:end
+=== word 16.0.20625
+1 | 36.00 | 41.06:unbreakable
+1 | 36.00 | 122.21:x
+1 | 52.50 | 36.02:end

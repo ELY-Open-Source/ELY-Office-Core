@@ -1,0 +1,14 @@
+# Word 16.0.20625, PDF. font | units per em, Windows ascent, Windows descent, size, first baseline below the margin, distance of two lines in pt
+Malgun Gothic | 2048 2229 495 72 92.78 124.44
+Microsoft JhengHei | 2048 2203 521 72 91.94 124.44
+Microsoft YaHei | 2048 2167 536 72 90.38 123.48
+Microsoft YaHei UI | 2048 2080 521 72 86.90 118.80
+MS Gothic | 256 220 36 72 72.62 93.36
+SimSun | 256 220 36 72 72.62 93.36
+NSimSun | 256 220 36 72 72.62 93.36
+Yu Gothic | 2048 2017 619 72 84.86 120.36
+DengXian | 2048 1659 475 72 69.62 97.44
+DengXian Light | 2048 1659 475 72 69.62 97.44
+FangSong | 256 220 36 72 72.62 93.36
+KaiTi | 256 220 36 72 72.62 93.36
+SimHei | 256 220 36 72 72.62 93.36

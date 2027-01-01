@@ -5,3 +5,5 @@ ECMA-376-4 14.8.3.31: a hanging indent is a tab stop for the first line of an un
 <w:p><w:pPr><w:ind w:left="1440" w:hanging="1440"/></w:pPr><w:r><w:t xml:space="preserve">ab</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t xml:space="preserve">cd</w:t></w:r></w:p>
 === lines
 1 | 36.00 | 36.00:ab\t | 108.00:cd
+=== word 16.0.20625
+1 | 36.00 | 36.02:ab\t | 108.05:cd

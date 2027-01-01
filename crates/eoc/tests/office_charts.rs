@@ -956,3 +956,38 @@ fn the_cases_for_office_are_the_ones_that_were_frozen() {
         assert!(expected.contains(&digest));
     }
 }
+
+/// The data sheet that PowerPoint 16.0.20625 adds to a chart is a table whose first heading is one space.
+#[test]
+fn a_deck_with_the_chart_that_powerpoint_inserts_opens_and_saves() -> Result<()> {
+    let bytes = include_bytes!("missing/deck.pptx");
+    let (package, document) = Package::open(bytes)?;
+    let start = document.snapshot()?;
+    let sorted = |bytes: &[u8]| {
+        let mut parts = parts(bytes);
+        parts.sort();
+        parts
+    };
+    assert!(sorted(&package.encode(&start)?) == sorted(bytes));
+    let data = |snapshot: &Snapshot| {
+        let model = snapshot.model();
+        let chart = model.order().iter().find_map(|&id| match model.object(id) {
+            Ok(Object::Chart(chart)) => Some(chart),
+            _ => None,
+        });
+        let id = chart.unwrap().series[0].values.table;
+        let Ok(Object::Table(table)) = model.object(id) else {
+            panic!("the data of a chart is a table");
+        };
+        (id, table.clone())
+    };
+    let (id, mut table) = data(&start);
+    assert_eq!(table.structured_tables()[0].columns[0].name, " ");
+    table.set_value(1, 1, CellValue::Number(9.0))?;
+    let edited = document.edit(start.version(), |tx| tx.replace(id, Object::Table(table)))?;
+    let (_, reopened) = Package::open(&package.encode(&edited)?)?;
+    let (_, saved) = data(&reopened.snapshot()?);
+    assert_eq!(saved.cell(1, 1).unwrap().text, "9");
+    assert_eq!(saved.structured_tables()[0].columns.len(), 4);
+    Ok(())
+}

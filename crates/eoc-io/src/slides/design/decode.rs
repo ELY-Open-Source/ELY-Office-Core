@@ -475,9 +475,23 @@ impl Decoder {
 }
 
 pub(super) fn safe(root: Node<'_, '_>, class: Conformance) -> bool {
+    safe_but(root, class, None, |_, _| false)
+}
+
+/// Accepts everything inside `mark`, and the attributes that `kept` names.
+pub(super) fn safe_but(
+    root: Node<'_, '_>,
+    class: Conformance,
+    mark: Option<Node<'_, '_>>,
+    kept: impl Fn(Node<'_, '_>, &str) -> bool,
+) -> bool {
     let a = class.drawing();
     let p = class.presentation();
+    let inside = |n: Node<'_, '_>| mark.is_some_and(|m| n.ancestors().any(|up| up.id() == m.id()));
     root.descendants().all(|n| {
+        if inside(n) {
+            return true;
+        }
         if n.is_text() {
             return n
                 .parent()
@@ -564,7 +578,8 @@ pub(super) fn safe(root: Node<'_, '_>, class: Conformance) -> bool {
         } else {
             return false;
         };
-        n.attributes()
-            .all(|attr| attr.namespace().is_none() && attrs.contains(&attr.name()))
+        n.attributes().all(|attr| {
+            attr.namespace().is_none() && (attrs.contains(&attr.name()) || kept(n, attr.name()))
+        })
     })
 }

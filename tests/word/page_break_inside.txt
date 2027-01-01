@@ -8,3 +8,6 @@ ECMA-376-1 17.3.3.1: text after a page break goes on at the top of the next page
 1 | 36.00 | 36.00:one\n
 2 | 36.00 | 36.00:two
 2 | 52.34 | 36.00:three
+=== word 16.0.20625
+1 | 36.00 | 36.00:one\ntwo
+2 | 52.50 | 36.00:three

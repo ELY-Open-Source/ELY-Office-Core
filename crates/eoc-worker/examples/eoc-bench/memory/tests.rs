@@ -143,10 +143,20 @@ fn allocate_on_request() {
     println!("ready");
     io::stdin().read_exact(&mut go).unwrap();
     let block = std::hint::black_box(vec![1_u8; SIZE]);
-    // Linux counts processor time in steps of 10 ms.
-    let begun = Instant::now();
-    while begun.elapsed() < Duration::from_millis(100) {
-        std::hint::black_box(&block);
+    // A busy machine gives little processor time per second, so the time used counts, not the time passed.
+    let me = std::process::id();
+    let own = group(me)
+        .unwrap()
+        .into_iter()
+        .find(|p| p.pid == me)
+        .unwrap();
+    let spent = || usage(own).unwrap().unwrap().cpu_nanos;
+    let (begun, before) = (Instant::now(), spent());
+    while spent() < before + 50_000_000 {
+        assert!(
+            begun.elapsed() < Duration::from_secs(60),
+            "no processor time"
+        );
     }
     println!("allocated");
     io::stdin().read_exact(&mut go).unwrap();

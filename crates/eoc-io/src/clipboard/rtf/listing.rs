@@ -6,6 +6,57 @@ use eoc_model::{Marker, NumberFormat};
 
 use super::super::lists::{Level, Lists, from_text};
 
+/// The code of a number format, MSONFC in MS-OSHARED 2.2.1.3.
+pub(super) fn code(format: NumberFormat) -> i32 {
+    use NumberFormat::*;
+    match format {
+        Decimal => 0,
+        UpperRoman => 1,
+        LowerRoman => 2,
+        UpperLetter => 3,
+        LowerLetter => 4,
+        Ordinal => 5,
+        CardinalText => 6,
+        OrdinalText => 7,
+        Hex => 8,
+        IdeographDigital => 10,
+        JapaneseCounting => 11,
+        Aiueo => 12,
+        Iroha => 13,
+        FullWidth => 14,
+        HalfWidth => 15,
+        JapaneseLegal => 16,
+        Circled => 18,
+        FullWidthOther => 19,
+        AiueoFullWidth => 20,
+        IrohaFullWidth => 21,
+        DecimalZero => 22,
+        Ganada => 24,
+        Chosung => 25,
+        FullStop => 26,
+        Parenthesis => 27,
+        CircledChinese => 28,
+        IdeographParenthesis => 29,
+        HeavenlyStem => 30,
+        EarthlyBranch => 31,
+        StemBranch => 32,
+        TaiwaneseCounting => 33,
+        TraditionalLegal => 34,
+        TaiwaneseCountingThousand => 35,
+        TaiwaneseDigital => 36,
+        ChineseCounting => 37,
+        ChineseLegal => 38,
+        ChineseCountingThousand => 39,
+        KoreanDigital => 41,
+        KoreanCounting => 42,
+        KoreanLegal => 43,
+        KoreanDigitalHanja => 44,
+        HindiNumbers => 51,
+        ThaiNumbers => 54,
+        NumberInDash => 57,
+    }
+}
+
 const LEVELS: usize = 9;
 const MAX_TEXT: usize = 256;
 
@@ -179,10 +230,6 @@ impl Rule {
             }
         }
         let format = match self.format {
-            1 => NumberFormat::UpperRoman,
-            2 => NumberFormat::LowerRoman,
-            3 => NumberFormat::UpperLetter,
-            4 => NumberFormat::LowerLetter,
             23 => {
                 let bullet = from_text(&pattern, depth);
                 return match bullet.marker {
@@ -194,7 +241,10 @@ impl Rule {
                     },
                 };
             }
-            _ => NumberFormat::Decimal,
+            number => {
+                let known = NumberFormat::ALL.iter().find(|&&f| code(f) == number);
+                known.copied().unwrap_or_default()
+            }
         };
         Level {
             marker: Marker::Number(format),

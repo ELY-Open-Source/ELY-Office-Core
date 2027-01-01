@@ -159,6 +159,9 @@ pub(crate) fn workbook(book: &Opc<'_>, path: &str) -> Result<(String, String)> {
         .ok_or(Error::Unsupported)?
         .attribute((book.class.rel(), "id"))
         .ok_or(Error::InvalidXml)?;
+    if book.lacks(path, id) {
+        return Err(Error::Unsupported);
+    }
     let source = book.related(path, id, "package")?;
     for (name, mime) in [(path, CHART), (source.as_str(), BOOK)] {
         if book.declared_type(name)? != mime {

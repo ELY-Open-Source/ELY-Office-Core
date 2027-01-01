@@ -80,6 +80,45 @@ fn number_tab(pr: Node<'_, '_>, w: &str) -> Result<Option<i32>> {
     Ok(tab)
 }
 
+/// Whether the label has only characters that take the font for Latin text. Symbols count as such.
+fn western(marker: Marker, pattern: &str) -> bool {
+    use NumberFormat as F;
+    let number = match marker {
+        Marker::Bullet => true,
+        Marker::Number(format) => matches!(
+            format,
+            F::Decimal
+                | F::UpperRoman
+                | F::LowerRoman
+                | F::UpperLetter
+                | F::LowerLetter
+                | F::Ordinal
+                | F::CardinalText
+                | F::OrdinalText
+                | F::Hex
+                | F::DecimalZero
+                | F::NumberInDash
+                | F::HalfWidth
+        ),
+    };
+    number
+        && pattern
+            .chars()
+            .all(|c| c < '\u{2e80}' || matches!(c, '\u{f000}'..='\u{f0ff}'))
+}
+
+/// Word names only these two slots for the bullets and numbers it offers.
+fn label_font(run: Node<'_, '_>, w: &str) -> Option<String> {
+    let fonts = one(run, w, "rFonts").ok().flatten()?;
+    let name = |slot| {
+        fonts
+            .attribute((w, slot))
+            .filter(|name| !name.trim().is_empty())
+    };
+    let family = name("ascii")?;
+    (name("hAnsi") == Some(family)).then(|| family.to_owned())
+}
+
 fn level(node: Node<'_, '_>, w: &str, position: u8) -> Result<ListLevel> {
     if one(node, w, "lvlPicBulletId")?.is_some()
         || one(node, w, "isLgl")?
@@ -91,13 +130,8 @@ fn level(node: Node<'_, '_>, w: &str, position: u8) -> Result<ListLevel> {
         return Err(Error::Unsupported);
     }
     let marker = match value(node, w, "numFmt")?.unwrap_or("decimal") {
-        "decimal" => Marker::Number(NumberFormat::Decimal),
-        "upperRoman" => Marker::Number(NumberFormat::UpperRoman),
-        "lowerRoman" => Marker::Number(NumberFormat::LowerRoman),
-        "upperLetter" => Marker::Number(NumberFormat::UpperLetter),
-        "lowerLetter" => Marker::Number(NumberFormat::LowerLetter),
         "bullet" => Marker::Bullet,
-        _ => return Err(Error::Unsupported),
+        name => Marker::Number(NumberFormat::from_word(name).ok_or(Error::Unsupported)?),
     };
     let pattern = if let Some(text) = one(node, w, "lvlText")? {
         let pattern = text.attribute((w, "val")).unwrap_or_default();
@@ -121,10 +155,14 @@ fn level(node: Node<'_, '_>, w: &str, position: u8) -> Result<ListLevel> {
         Some("end" | "right") => Some(Alignment::End),
         _ => return Err(Error::Unsupported),
     };
-    let format = one(node, w, "rPr")?
+    let run = one(node, w, "rPr")?;
+    let mut format = run
         .map(|pr| read_format(pr, w))
         .transpose()?
         .unwrap_or_default();
+    if format.font_family.is_none() && western(marker, &pattern) {
+        format.font_family = run.and_then(|pr| label_font(pr, w));
+    }
     let mut flow = ParagraphFlow::default();
     let mut tab = None;
     if let Some(pr) = one(node, w, "pPr")? {

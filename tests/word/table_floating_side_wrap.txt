@@ -11,3 +11,10 @@ ECMA-376-1 17.4.57: text wraps beside a floating table at the stated distance an
 1 | 68.69 | 36.00:dog while seven wizards mix five dozen 
 1 | 85.03 | 36.00:jugs of liquor for a very big banquet 
 1 | 101.38 | 36.00:near the river.
+=== word 16.0.20625
+1 | 36.00 | 41.00:float
+1 | 36.00 | 147.00:The  | 170.50:quick  | 204.00:brown  | 243.50:fox 
+1 | 52.50 | 147.00:jumps  | 184.50:over  | 213.00:the  | 234.50:lazy 
+1 | 68.50 | 36.00:dog  | 61.00:while  | 94.00:seven  | 130.00:wizards  | 176.00:mix  | 200.00:five  | 223.00:dozen 
+1 | 85.00 | 36.00:jugs  | 63.00:of  | 77.50:liquor  | 113.50:for  | 133.00:a  | 143.00:very  | 170.00:big  | 191.00:banquet 
+1 | 101.00 | 36.00:near  | 65.00:the  | 86.50:river.

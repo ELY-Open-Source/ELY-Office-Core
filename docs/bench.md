@@ -134,7 +134,7 @@ python -B bench/office/word_compare.py word eoc
 
 `schema_check.ps1` 用 ECMA-376 第 4 部分的 XSD 检查文件夹内 DOCX 的主要部件。[schema_inputs.tsv](../bench/office/schema_inputs.tsv) 列出故意写错的测试输入，其余结果按写出缺陷处理。
 
-[tests/word](../tests/word) 每个文件是一种普通文档的版式用例，写明规范条款、设置、正文和每行位置，由 `cargo test -p eoc --test word_reference` 核对。`word_cases.py build` 把用例写成内嵌字体的 DOCX，`word_cases.py freeze` 把 Word 的回答连同构建号存回用例文件。单元格内的横向位置只有 Word 的 PDF 能给出，读取时另加 `-Pdf`。[tests/word/unread](../tests/word/unread) 是模型还放不下的内容：Word 会印出，EOC 的输出必须拒绝并列出位置。
+[tests/word](../tests/word) 每个文件是一种普通文档的版式用例，写明规范条款、设置、正文和每行位置，由 `cargo test -p eoc --test word_reference` 核对。`word_cases.py build` 把用例写成内嵌字体的 DOCX，`word_cases.py freeze` 把 Word 的回答连同构建号存回用例文件。单元格内的横向位置只有 Word 的 PDF 能给出，读取时另加 `-Pdf`。[tests/word/unread](../tests/word/unread) 是模型还放不下的内容：Word 会印出，EOC 的输出必须拒绝并列出位置。[tests/word/aligned](../tests/word/aligned) 比对 Word PDF 中的横向位置，容差取自 `specs/layout-thresholds.toml`。[tests/word/numbers](../tests/word/numbers) 是 Word 对每种编号格式写出的文字，由 `word_numbers.py build`、`word_numbers.ps1` 和 `word_numbers.py freeze` 取得，由 `cargo test -p eoc-model numbers` 核对。
 
 ```sh
 python -B bench/office/word_cases.py build cases

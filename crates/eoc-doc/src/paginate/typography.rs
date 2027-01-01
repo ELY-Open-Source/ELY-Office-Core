@@ -77,9 +77,10 @@ impl Pager<'_> {
         style: &TextStyle,
     ) -> Result<(eoc_text::LineMetrics, Option<eoc_text::FontId>)> {
         let style = self.mark_fonts(style);
+        let word = self.model.has_word_settings();
         Ok(self
             .fonts
-            .style_metrics_for_printer(&style, self.options.printer.as_deref())?)
+            .style_metrics_for_printer(&style, self.options.printer.as_deref(), word)?)
     }
 
     /// Splits text without a declared family by the script fonts of the document.
@@ -170,6 +171,7 @@ impl Pager<'_> {
         let word = self.model.has_word_settings();
         let mut p = Paragraph::new(width, self.options.default_style.size_emu);
         p.printer = self.options.printer.clone();
+        p.word_metrics = word;
         p.rtl = flow.bidi;
         p.kinsoku = flow.kinsoku.unwrap_or(true);
         p.hanging = flow.overflow_punct.unwrap_or(word)
@@ -185,6 +187,7 @@ impl Pager<'_> {
             settings.character_spacing_control,
             Some(CharacterSpacingControl::CompressPunctuationAndJapaneseKana)
         );
+        p.squeeze_spaces = word && settings.mode() == 15;
         p.justify = match align {
             Alignment::Distribute => Justification::Distribute,
             Alignment::Justify => Justification::Justify,

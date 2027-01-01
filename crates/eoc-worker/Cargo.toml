@@ -10,6 +10,10 @@ publish.workspace = true
 # Test request that tries forbidden actions inside the worker. Never enable it for a release.
 isolation-probe = []
 
+[lints.rust]
+# Set by scripts/robust.py for address and thread checks only.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(sanitizer)"] }
+
 [[test]]
 name = "isolation"
 required-features = ["isolation-probe"]

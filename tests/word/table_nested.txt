@@ -15,3 +15,10 @@ ECMA-376-1 17.4.37: a nested table starts at the text edge of its cell and its r
 1 | 52.34 | 136.00:ner
 1 | 68.69 | 91.00:low
 1 | 85.03 | 36.00:end
+=== word 16.0.20625
+1 | 36.00 | 41.06:a
+1 | 36.00 | 90.98:top
+1 | 52.50 | 96.05:in
+1 | 52.50 | 136.01:ner
+1 | 68.50 | 90.98:low
+1 | 85.00 | 36.02:end

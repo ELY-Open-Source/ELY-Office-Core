@@ -77,7 +77,7 @@ impl Package {
     }
 
     pub(super) fn decode_with(
-        parts: Parts,
+        mut parts: Parts,
         first: Option<usize>,
         embedded: Option<crate::chart::Embedding<'_>>,
         prepare: Option<Prepare<'_>>,
@@ -85,6 +85,7 @@ impl Package {
         if first == Some(0) {
             return Err(Error::InvalidRange);
         }
+        crate::opc::missing::fill(&mut parts)?;
         let mut model = Model::default();
         let end = first.unwrap_or(usize::MAX);
         let (probe, book) = probe::inspect(&parts, None)?;
@@ -95,7 +96,12 @@ impl Package {
             MAX_EXPANDED_BYTES
         };
         let total = match &book {
-            Some(book) => book.read_range(0..end, &mut model, &mut remaining)?,
+            Some(book) => {
+                crate::opc::missing::report_document(book, &mut model)?;
+                let total = book.read_range(0..end, &mut model, &mut remaining)?;
+                crate::opc::missing::report_pages(book, &mut model, 0)?;
+                total
+            }
             None => odf::read_range(
                 &parts,
                 probe.input.app(),
@@ -324,6 +330,10 @@ impl Package {
             Ok(count)
         } else if let Some(book) = &book {
             book.read_range(start..end, &mut model, &mut remaining)
+                .and_then(|total| {
+                    crate::opc::missing::report_pages(book, &mut model, start)?;
+                    Ok(total)
+                })
         } else {
             odf::read_range(
                 parts,

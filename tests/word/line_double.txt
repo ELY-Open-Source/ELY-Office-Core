@@ -8,3 +8,8 @@ ECMA-376-1 17.3.1.33: line 480 with lineRule auto is twice the single line heigh
 1 | 68.69 | 36.00:dog while seven wizards mix five dozen 
 1 | 101.38 | 36.00:jugs of liquor for a very big banquet 
 1 | 134.06 | 36.00:near the river.
+=== word 16.0.20625
+1 | 36.00 | 36.02:The  | 60.04:quick  | 93.23:brown  | 132.78:fox  | 153.66:jumps  | 191.57:over  | 219.76:the  | 241.36:lazy 
+1 | 68.50 | 36.02:dog  | 61.19:while  | 94.19:seven  | 130.04:wizards  | 176.10:mix  | 199.96:five  | 223.10:dozen 
+1 | 101.50 | 36.02:jugs  | 62.87:of  | 77.39:liquor  | 113.60:for  | 133.03:a  | 142.88:very  | 169.87:big  | 190.97:banquet 
+1 | 134.00 | 36.02:near  | 64.94:the  | 86.54:river.

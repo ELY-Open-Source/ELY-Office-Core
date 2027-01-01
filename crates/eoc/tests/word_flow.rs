@@ -578,6 +578,37 @@ fn conflicting_pasted_levels_are_separated_without_rewriting_the_original_list()
     Ok(())
 }
 
+/// Word names two of the four font slots for its own bullets.
+#[test]
+fn a_bullet_keeps_the_symbol_font_that_word_names_for_it() -> Result<()> {
+    let body = format!("<p><pPr>{REFERENCE}</pPr><r><t>1</t></r></p><p/>");
+    let fonts = |slots: &str| {
+        DEFINITIONS
+            .replace("upperLetter", "bullet")
+            .replace("%1.%2)", "\u{f0b7}")
+            .replace(
+                "</q:pPr></q:lvl></q:lvlOverride>",
+                &format!("</q:pPr><q:rPr><q:rFonts {slots}/></q:rPr></q:lvl></q:lvlOverride>"),
+            )
+    };
+    for (slots, family) in [
+        (
+            r#"q:ascii="Symbol" q:hAnsi="Symbol" q:hint="default""#,
+            Some("Symbol"),
+        ),
+        (r#"q:ascii="Symbol" q:hAnsi="Arial""#, None),
+    ] {
+        let input = fixture(Transitional, &body, &fonts(slots))?;
+        let mut session = Session::default();
+        let id = session.open_bytes(&input)?;
+        let snapshot = session.document(id)?.snapshot()?;
+        let list = properties_at(&snapshot, 0)?.flow.numbering.clone().unwrap();
+        assert_eq!(list.levels[1].marker, Marker::Bullet);
+        assert_eq!(list.levels[1].format.font_family.as_deref(), family);
+    }
+    Ok(())
+}
+
 #[test]
 fn malformed_references_and_unknown_marker_formats_never_become_decimal_lists() -> Result<()> {
     let body = format!("<p><pPr>{REFERENCE}</pPr><r><t>1</t></r></p><p/>");
@@ -594,11 +625,7 @@ fn malformed_references_and_unknown_marker_formats_never_become_decimal_lists() 
                 Err(FileError::InvalidPackage)
             ));
         }
-        let input = fixture(
-            class,
-            &body,
-            &DEFINITIONS.replace("upperLetter", "ordinalText"),
-        )?;
+        let input = fixture(class, &body, &DEFINITIONS.replace("upperLetter", "hebrew1"))?;
         let mut session = Session::default();
         let id = session.open_bytes(&input)?;
         let doc = session.document(id)?;

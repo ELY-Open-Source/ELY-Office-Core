@@ -81,6 +81,10 @@ fn region(ch: char) -> Region {
     }
 }
 
+pub(super) fn east(ch: char) -> bool {
+    region(ch) == Region::East
+}
+
 pub(crate) fn western(ch: char) -> bool {
     matches!(region(ch), Region::Latin | Region::Number)
 }
@@ -154,12 +158,18 @@ pub(crate) fn justify(
         return Ok(());
     };
     let extra = p.limit - line.advances[..=end].iter().sum::<i64>();
-    if extra <= 0 {
+    if extra == 0 || extra < 0 && !p.squeeze_spaces {
         return Ok(());
     }
     let mut slots: Vec<usize> = Vec::new();
     if p.justify == Justification::Justify {
         slots.extend((first..end).filter(|&i| at(i) == " "));
+    }
+    if extra < 0 {
+        let spaces: i64 = slots.iter().map(|&i| line.advances[i]).sum();
+        if -extra * 4 > spaces {
+            return Ok(());
+        }
     }
     if slots.is_empty() {
         for pair in order.windows(2) {

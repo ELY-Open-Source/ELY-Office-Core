@@ -7,3 +7,6 @@ ECMA-376-4 14.8.3.38: a paragraph whose last content is a page break ends on tha
 === lines
 1 | 36.00 | 36.00:one\n
 2 | 36.00 | 36.00:two
+=== word 16.0.20625
+1 | 36.00 | 36.02:one\n
+2 | 36.00 | 36.02:two

@@ -13,7 +13,6 @@ pub(super) struct Previous {
     pub style: Option<StyleId>,
     pub after: i64,
     pub contextual: bool,
-    pub leading: i64,
 }
 
 fn scale(value: i64, factor: i64, divisor: i64) -> Result<i64> {
@@ -47,6 +46,7 @@ pub(super) fn height(
     page_top: bool,
 ) -> Result<(i64, i64)> {
     let single = natural(metrics)?;
+    let word = model.has_word_settings();
     let suppress = page_top
         && (model.word_settings().enabled("suppressTopSpacing")
             || matches!(line, Some(LineSpacing::AtLeast(_)))
@@ -74,24 +74,44 @@ pub(super) fn height(
             }
         }
         Some(LineSpacing::AtLeast(n)) => {
-            fitted(if suppress { single } else { single.max(emu(n)) })?
+            let least = if suppress { 0 } else { emu(n) };
+            if word {
+                // The given height itself is not fitted to the grid.
+                fitted(single)?.max(least)
+            } else {
+                fitted(single.max(least))?
+            }
         }
-        Some(LineSpacing::Auto(n)) => scale(fitted(single)?, i64::from(n), 240)?.max(1),
+        // Word does not press a line on a grid below one step of it.
+        Some(LineSpacing::Auto(n)) => {
+            let least = pitch.filter(|_| word).unwrap_or(1);
+            scale(fitted(single)?, i64::from(n), 240)?.max(least)
+        }
         None => fitted(single)?,
     };
     if actual <= 0 {
         return Err(PaginationError::InvalidGeometry);
     }
-    let leading = actual - metrics.ascent - metrics.descent;
-    let below = matches!(line, Some(LineSpacing::Exact(_)))
-        && model.word_settings().enabled("noExtraLineSpacing");
-    let above = match leading {
-        ..0 => leading,
-        _ if below => 0,
-        _ => leading / 2,
+    // Measured in Word for three fonts, every kind of line spacing and modes 12 and 15.
+    let extra = actual - single;
+    let ascent = match line {
+        _ if !word => {
+            let leading = extra + metrics.line_gap;
+            metrics.ascent + if leading < 0 { leading } else { leading / 2 }
+        }
+        Some(LineSpacing::Exact(_))
+            if extra >= 0 && model.word_settings().enabled("noExtraLineSpacing") =>
+        {
+            metrics.ascent
+        }
+        // The same share for every font.
+        Some(LineSpacing::Exact(_)) => scale(actual, 4, 5)?,
+        _ if pitch.is_some() => metrics.ascent + extra / 2,
+        Some(LineSpacing::AtLeast(_)) => metrics.ascent + extra,
+        Some(LineSpacing::Auto(n)) if extra < 0 => scale(metrics.ascent, i64::from(n), 240)?,
+        Some(LineSpacing::Auto(_)) | None => metrics.ascent,
     };
-    let ascent = (metrics.ascent + above).max(0);
-    Ok((actual, ascent))
+    Ok((actual, ascent.max(0)))
 }
 
 pub(super) fn set_height(line: &mut LineBox, dimensions: (i64, i64)) {
@@ -128,20 +148,15 @@ impl Pager<'_> {
         Ok(emu(twips.unwrap_or(0)))
     }
 
-    pub(super) fn gap(
-        &self,
-        style: Option<StyleId>,
-        contextual: bool,
-        before: i64,
-        leading: i64,
-    ) -> i64 {
+    /// The larger of the two spacings. Word adds it to the full height of the lines around it,
+    /// in every compatibility mode and for every line spacing.
+    pub(super) fn gap(&self, style: Option<StyleId>, contextual: bool, before: i64) -> i64 {
         let Some(previous) = self.previous else {
             return before;
         };
         if !self.model.has_word_settings() && !contextual && !previous.contextual {
             return previous.after.saturating_add(before);
         }
-        let extra = leading.max(previous.leading);
         // MS-DOC sprmPFContextualSpacing omits the affected margin before comparing the pair.
         if self.model.word_settings().mode() == 11 && previous.style == style {
             let top = if contextual { 0 } else { before };
@@ -150,9 +165,9 @@ impl Pager<'_> {
             } else {
                 previous.after
             };
-            return top.max(bottom).saturating_sub(extra).max(0);
+            return top.max(bottom);
         }
-        let mut space = previous.after.max(before).max(extra);
+        let mut space = previous.after.max(before);
         if previous.style == style {
             if previous.contextual {
                 space = space.saturating_sub(previous.after);
@@ -161,7 +176,7 @@ impl Pager<'_> {
                 space = space.saturating_sub(before);
             }
         }
-        space.saturating_sub(extra).max(0)
+        space.max(0)
     }
 
     pub(super) fn flush_gap(&mut self) {

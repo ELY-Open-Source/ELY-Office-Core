@@ -125,6 +125,8 @@ pub(crate) fn numbering(level: &ListLevel) -> &'static str {
         Marker::Number(NumberFormat::LowerRoman) => "LowerRoman",
         Marker::Number(NumberFormat::UpperLetter) => "UpperAlpha",
         Marker::Number(NumberFormat::LowerLetter) => "LowerAlpha",
+        // The other formats have no name in PDF. The label itself is in the text.
+        Marker::Number(_) => "None",
         Marker::Bullet => match level.pattern.as_str() {
             "o" | "○" | "◦" => "Circle",
             "■" | "▪" | "□" | "\u{f0a7}" => "Square",

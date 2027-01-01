@@ -17,6 +17,9 @@ mod tests;
 pub(crate) fn read(book: &Opc<'_>, from: &str, id: &str) -> Result<PictureData> {
     let path = book.related(from, id, "image")?;
     let bytes = book.parts.bytes(&path)?;
+    if book.parts.absent(&path) {
+        return Ok(stored_picture(Arc::from(bytes))?);
+    }
     let format = ImageFormat::detect(bytes)?;
     let kind = book.declared_type(&path)?;
     if !kind.eq_ignore_ascii_case(format.media_type())

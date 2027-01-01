@@ -1,8 +1,11 @@
 mod common;
 
+use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::time::Instant;
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use common::stop_own_child;
 use eoc_worker::Command::{InsertAtom, Inspect, Redo, Undo};
@@ -452,4 +455,64 @@ fn the_interface_thread_is_refused_before_a_request_is_sent() -> Result<(), Erro
     let state = worker.execute(session, document, 0, &Inspect)?;
     assert_eq!((state.revision, state.count), (0, 0));
     worker.shutdown()
+}
+
+const HOST: &str = "EOC_TEST_LOST_HOST";
+
+/// The host part of the next test. It breaks its link and waits to be stopped.
+#[test]
+#[ignore = "run by a_worker_whose_link_broke_ends_when_the_host_goes_away"]
+fn lost_host() {
+    if std::env::var_os(HOST).is_none() {
+        return;
+    }
+    let mut worker = Worker::start(executable(), Start::OnDemand, local_handshake()).unwrap();
+    let session = worker.open_session().unwrap();
+    let document = worker.new_document(session).unwrap();
+    worker.disconnect().unwrap();
+    // The worker outlives the link with its document.
+    worker.reconnect().unwrap();
+    worker.close_document(session, document).unwrap();
+    worker.new_document(session).unwrap();
+    worker.disconnect().unwrap();
+    thread::sleep(Duration::from_millis(200));
+    eprintln!("link=broken");
+    thread::sleep(Duration::from_secs(600));
+}
+
+#[test]
+fn a_worker_whose_link_broke_ends_when_the_host_goes_away() -> std::io::Result<()> {
+    let mut host = Command::new(std::env::current_exe()?)
+        .args(["lost_host", "--exact", "--ignored", "--nocapture"])
+        .env(HOST, "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    // The worker writes to the error output of its host, which therefore stays open as long as either lives.
+    let mut lines = BufReader::new(host.stderr.take().unwrap()).lines();
+    let mut log = Vec::new();
+    for line in lines.by_ref() {
+        log.push(line?);
+        if log.last().is_some_and(|line| line == "link=broken") {
+            break;
+        }
+    }
+    assert_eq!(
+        log.last().map(String::as_str),
+        Some("link=broken"),
+        "{log:?}"
+    );
+    host.kill()?;
+    host.wait()?;
+    let (sender, ended) = mpsc::channel();
+    thread::spawn(move || sender.send(lines.collect::<Result<Vec<_>, _>>()));
+    let rest = ended
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the worker outlives its host")?;
+    // Windows ends the process with its host. Elsewhere it leaves by itself and names the reason.
+    if cfg!(unix) {
+        assert!(rest.iter().any(|line| line.starts_with("stage=transport ") || line.starts_with("stage=exit ")), "{rest:?}");
+    }
+    Ok(())
 }

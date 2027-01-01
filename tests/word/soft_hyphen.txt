@@ -6,3 +6,6 @@ ECMA-376-1 17.3.3.29: a soft hyphen allows a break and is drawn only there.
 === lines
 1 | 36.00 | 36.00:The quick brown fox jumps over extra­
 1 | 52.34 | 36.00:ordinary dog
+=== word 16.0.20625
+1 | 36.00 | 36.00:The  | 60.00:quick  | 93.00:brown  | 132.50:fox  | 153.50:jumps  | 191.50:over  | 220.00:extra­ordinary 
+1 | 52.50 | 87.00:dog

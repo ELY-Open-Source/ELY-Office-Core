@@ -416,10 +416,16 @@ impl Package {
         }
         for &id in after.order() {
             if let eoc_model::Object::Table(table) = after.object(id)? {
-                if (!table.annotations().is_empty()
-                    || !table.structured_tables().is_empty()
-                    || !table.pivots().is_empty()
-                    || !table.filters().is_empty())
+                // The data of a chart on a slide is saved with its workbook.
+                let data = matches!(
+                    self.input,
+                    Input::Document(FileFormat::Pptx(_)) | Input::Template(FileFormat::Pptx(_))
+                ) && after.slide_frame(id)?.is_none();
+                if !data
+                    && (!table.annotations().is_empty()
+                        || !table.structured_tables().is_empty()
+                        || !table.pivots().is_empty()
+                        || !table.filters().is_empty())
                     && !matches!(
                         self.input,
                         Input::Document(FileFormat::Xlsx(_)) | Input::Template(FileFormat::Xlsx(_))

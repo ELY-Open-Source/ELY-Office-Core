@@ -202,7 +202,7 @@ pub(super) fn shared_value(shared: &[Shared], index: usize, remaining: usize) ->
     Ok(text.to_owned())
 }
 
-pub(super) fn kind<'a>(cell: Node<'a, '_>) -> &'a str {
+pub(crate) fn kind<'a>(cell: Node<'a, '_>) -> &'a str {
     xml::unqualified(cell, "t").map_or("n", |attr| attr.value())
 }
 

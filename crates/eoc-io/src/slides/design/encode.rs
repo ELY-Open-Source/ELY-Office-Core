@@ -391,7 +391,22 @@ pub(super) fn body_properties(props: &BoxProperties, class: Conformance) -> Resu
     Ok(format!("<a:bodyPr{attrs}>{inner}</a:bodyPr>"))
 }
 
-pub(super) fn body(class: Conformance, model: &Model, id: ObjectId) -> Result<String> {
+/// Adds attributes to run properties that may be empty.
+fn flagged(name: &str, markup: String, value: &str) -> String {
+    let open = format!("<a:{name}");
+    match markup.strip_prefix(&open) {
+        _ if value.is_empty() => markup,
+        Some(rest) => format!("{open}{value}{rest}"),
+        None => format!("{open}{value}/>"),
+    }
+}
+
+pub(super) fn body(
+    class: Conformance,
+    model: &Model,
+    id: ObjectId,
+    kept: &keep::Kept,
+) -> Result<String> {
     let fallback = BoxDesign::default();
     let design = model.box_design(id)?.unwrap_or(&fallback);
     let text = crate::textbox(model, id)?.1;
@@ -406,6 +421,7 @@ pub(super) fn body(class: Conformance, model: &Model, id: ObjectId) -> Result<St
         out.push_str(&format!("<a:lstStyle>{list}</a:lstStyle>"));
     }
     let blank = Format::default();
+    let mut flags = kept.runs.as_slice();
     let mut cursor = 0;
     for (index, part) in text.split('\n').enumerate() {
         let end = cursor + part.len();
@@ -422,7 +438,19 @@ pub(super) fn body(class: Conformance, model: &Model, id: ObjectId) -> Result<St
             while symbolic.first().is_some_and(|v| v.bytes.end <= cursor) {
                 symbolic = &symbolic[1..];
             }
+            while flags.first().is_some_and(|v| v.0.end <= cursor) {
+                flags = &flags[1..];
+            }
             let mut to = end;
+            let mut flag = "";
+            if let Some((bytes, value)) = flags.first() {
+                if bytes.start <= cursor {
+                    to = to.min(bytes.end);
+                    flag = value;
+                } else {
+                    to = to.min(bytes.start);
+                }
+            }
             let mut format = &blank;
             let mut font = None;
             let mut color = None;
@@ -446,7 +474,8 @@ pub(super) fn body(class: Conformance, model: &Model, id: ObjectId) -> Result<St
                 }
             }
             out.push_str("<a:r>");
-            out.push_str(&run_properties("rPr", format, font, color, extra, class)?);
+            let props = run_properties("rPr", format, font, color, extra, class)?;
+            out.push_str(&flagged("rPr", props, flag));
             out.push_str("<a:t>");
             out.push_str(&escape(
                 text.get(cursor..to).ok_or(Error::Unrepresentable)?,
@@ -473,8 +502,9 @@ pub(super) fn body(class: Conformance, model: &Model, id: ObjectId) -> Result<St
                 .filter(|r| r.bytes.start <= end)
                 .map_or(&blank, |r| &r.format);
             let theme = symbolic.first().filter(|r| r.bytes.start <= end);
+            let name = if soft { "rPr" } else { "endParaRPr" };
             let style = run_properties(
-                if soft { "rPr" } else { "endParaRPr" },
+                name,
                 format,
                 theme.and_then(|r| r.font),
                 theme.and_then(|r| r.color),
@@ -484,6 +514,11 @@ pub(super) fn body(class: Conformance, model: &Model, id: ObjectId) -> Result<St
                 ],
                 class,
             )?;
+            while flags.first().is_some_and(|v| v.0.end <= end) {
+                flags = &flags[1..];
+            }
+            let flag = flags.first().filter(|v| v.0.start <= end);
+            let style = flagged(name, style, flag.map_or("", |v| v.1.as_str()));
             if soft {
                 if style.is_empty() {
                     out.push_str("<a:br/>");
@@ -493,6 +528,8 @@ pub(super) fn body(class: Conformance, model: &Model, id: ObjectId) -> Result<St
             } else {
                 out.push_str(&style);
             }
+        } else {
+            out.push_str(&kept.ending);
         }
         if !soft {
             out.push_str("</a:p>");

@@ -2,7 +2,7 @@
 
 use eoc_model::{
     Alignment, BoxDesign, BoxParagraph, CellValue, Clip, ClipContent, Document, Drawing, Location,
-    Model, Object, ObjectId, Shape,
+    Marker, Model, NumberFormat, Object, ObjectId, Shape,
 };
 
 use super::*;
@@ -274,6 +274,41 @@ fn slides_give_their_text_tables_and_pictures_and_lose_their_places() {
             .unwrap()
             .is_none()
     );
+}
+
+#[test]
+fn every_number_format_survives_rtf_and_is_kept_or_named_in_html() {
+    let rtf = br"{\rtf1{\*\listtable{\list{\listlevel\levelnfc0\levelnfcn0\levelstartat3{\leveltext\'02\'00.;}{\levelnumbers\'01;}}\listid1}}{\*\listoverridetable{\listoverride\listid1\listoverridecount0\ls1}}\pard\ls1 a\par}";
+    let listed: Found = read_rtf(rtf).unwrap().unwrap().into();
+    let properties = listed
+        .model()
+        .paragraph_properties(listed.order[0])
+        .unwrap();
+    for &format in NumberFormat::ALL {
+        let mut properties = properties.clone();
+        let numbering = properties.flow.numbering.as_mut().unwrap();
+        let mut levels = numbering.levels.to_vec();
+        levels[0].marker = Marker::Number(format);
+        numbering.levels = levels.into();
+        let mut model = Model::default();
+        let id = model.insert(Object::Paragraph("a".into())).unwrap();
+        model.set_paragraph_properties(id, properties).unwrap();
+        let first = Found {
+            clip: clip(model, &[(id, None)]),
+            order: vec![id],
+            losses: Vec::new(),
+        };
+        let [(html, lost), (rtf, none)] = both(&first.clip);
+        let flow = &rtf.model().paragraph_properties(rtf.order[0]).unwrap().flow;
+        let marker = flow.numbering.as_ref().unwrap().levels[0].marker;
+        assert_eq!((marker, none.len()), (Marker::Number(format), 0));
+        assert_eq!(labels(&rtf), labels(&first), "{format:?}");
+        if lost.is_empty() {
+            assert_eq!(labels(&html), labels(&first), "{format:?}");
+        } else {
+            assert_eq!(lost[0].effect, ConversionEffect::Rewrite);
+        }
+    }
 }
 
 /// Long input of one kind must not take time or memory beyond its length.

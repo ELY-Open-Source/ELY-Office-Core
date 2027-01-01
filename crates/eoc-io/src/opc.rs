@@ -6,6 +6,7 @@ pub(crate) mod pivot;
 pub(crate) use attach::{attach_part, attach_word_hyperlinks, attach_word_xml};
 pub(crate) mod clean;
 pub(crate) mod fonts;
+pub(crate) mod missing;
 pub(crate) mod pages;
 pub(crate) mod picture;
 pub(crate) mod relationship;
@@ -260,12 +261,8 @@ impl<'a> Opc<'a> {
             let class = [Conformance::Transitional, Conformance::Strict]
                 .into_iter()
                 .find(|&class| rel.matches(class, "officeDocument"));
-            if rel.external && class.is_none() {
-                continue;
-            }
-            let target = rel.internal("", parts)?;
             if let Some(class) = class
-                && main.replace((class, target)).is_some()
+                && main.replace((class, rel.internal("", parts)?)).is_some()
             {
                 return Err(Error::InvalidPackage);
             }
@@ -354,6 +351,14 @@ impl<'a> Opc<'a> {
             .filter(|link| !link.broken_link(from, self.parts))
             .map(|_| ())
             .ok_or(Error::Unrepresentable)
+    }
+
+    /// True when the relationship is there and its part is not.
+    pub(crate) fn lacks(&self, from: &str, id: &str) -> bool {
+        self.links
+            .get(from)
+            .and_then(|links| links.get(id))
+            .is_some_and(|link| link.broken_link(from, self.parts))
     }
 
     pub(crate) fn broken_link(&self, from: &str, id: &str) -> bool {

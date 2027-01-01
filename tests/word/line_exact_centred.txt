@@ -1,9 +1,12 @@
-ECMA-376-4 14.8.3.28: a line in an exact height above its own height is centred in it.
+Word puts the baseline at 80 % of an exact line height, whatever the font. Measured, no clause states it.
 === settings
 <w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>
 === body
 <w:p><w:pPr><w:spacing w:line="640" w:lineRule="exact"/></w:pPr><w:r><w:t xml:space="preserve">one</w:t></w:r></w:p>
 <w:p><w:r><w:t xml:space="preserve">two</w:t></w:r></w:p>
 === lines
-1 | 36.00/56.66 | 36.00:one
+1 | 36.00/61.60 | 36.00:one
 1 | 68.00/80.83 | 36.00:two
+=== word 16.0.20625
+1 | 36.00 | 36.02:one
+1 | 68.00 | 36.02:two

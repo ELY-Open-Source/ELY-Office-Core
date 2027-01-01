@@ -28,13 +28,15 @@ fn fallback_runs_report_actual_fonts_and_use_their_metrics_across_color_fragment
     }
     let opts = options();
     let result = paginate(&Document::new(model)?.snapshot()?, &mut fonts, &opts)?;
-    let mut metrics = fonts.style_metrics(&opts.default_style)?;
+    let mut metrics = fonts
+        .style_metrics_for_printer(&opts.default_style, None, true)?
+        .0;
     let style = TextStyle {
         families: vec![fonts.info(hans)?.names[0].clone()],
         size_emu: 18 * eoc_model::EMU_PER_PT,
         ..TextStyle::default()
     };
-    metrics.include(fonts.style_metrics(&style)?);
+    metrics.include(fonts.style_metrics_for_printer(&style, None, true)?.0);
     let lines = &result[0].lines;
     assert_eq!(lines.len(), 4);
     for line in lines {

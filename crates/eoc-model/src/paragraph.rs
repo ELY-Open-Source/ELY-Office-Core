@@ -1,7 +1,10 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use crate::{Alignment, Format, Model, ModelError, Object, ObjectId, StyleId, Transaction};
+use crate::{
+    Alignment, Format, Model, ModelError, NumberFormat, Object, ObjectId, StyleId, Transaction,
+    format_number,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineSpacing {
@@ -36,16 +39,6 @@ pub struct TabStop {
     pub position: i32,
     pub alignment: TabAlignment,
     pub leader: TabLeader,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub enum NumberFormat {
-    #[default]
-    Decimal,
-    UpperRoman,
-    LowerRoman,
-    UpperLetter,
-    LowerLetter,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -637,57 +630,6 @@ pub(super) fn rebase(
     }
     crate::reference::rebase(&mut next.references, before, edits);
     Ok((next != ParagraphProperties::default()).then(|| Arc::new(next)))
-}
-
-pub fn format_number(format: NumberFormat, value: u32) -> Result<String, ModelError> {
-    if value == 0 || format == NumberFormat::Decimal {
-        return Ok(value.to_string());
-    }
-    if matches!(
-        format,
-        NumberFormat::UpperLetter | NumberFormat::LowerLetter
-    ) {
-        let first = if format == NumberFormat::UpperLetter {
-            b'A'
-        } else {
-            b'a'
-        };
-        let c = (first + ((value - 1) % 26) as u8) as char;
-        let repeats = value.div_ceil(26);
-        if repeats > 4096 {
-            return Err(ModelError::ResourceLimit);
-        }
-        return Ok(c.to_string().repeat(repeats as usize));
-    }
-    let mut result = String::new();
-    let mut left = value;
-    if left > 3_999_999 {
-        return Err(ModelError::ResourceLimit);
-    }
-    for (n, s) in [
-        (1000, "M"),
-        (900, "CM"),
-        (500, "D"),
-        (400, "CD"),
-        (100, "C"),
-        (90, "XC"),
-        (50, "L"),
-        (40, "XL"),
-        (10, "X"),
-        (9, "IX"),
-        (5, "V"),
-        (4, "IV"),
-        (1, "I"),
-    ] {
-        while left >= n {
-            result.push_str(s);
-            left -= n;
-        }
-    }
-    if format == NumberFormat::LowerRoman {
-        result.make_ascii_lowercase();
-    }
-    Ok(result)
 }
 
 impl Numbering {

@@ -13,3 +13,8 @@ ECMA-376-1 17.6.5: each line takes one grid line of 20 points. Exact heights and
 1 | 56.00 | 36.00:two
 1 | 72.34 | 36.00:three
 1 | 97.34 | 36.00:four
+=== word 16.0.20625
+1 | 38.00 | 36.02:one
+1 | 56.00 | 36.02:two
+1 | 72.50 | 36.02:three
+1 | 99.50 | 36.02:four

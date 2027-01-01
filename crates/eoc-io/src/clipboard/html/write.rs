@@ -7,13 +7,13 @@ use std::fmt::Write;
 
 use eoc_model::{
     Alignment, BorderStyle, CellLayout, Clip, ClipContent, ClipPart, Drawing, Format, LineSpacing,
-    Location, Marker, Model, NumberFormat, Numbering, ObjectId, ParagraphFlow, ParagraphFormat,
-    Script, Shape, Table, TableLayout, VerticalAlign,
+    Location, Marker, Model, Numbering, ObjectId, ParagraphFlow, ParagraphFormat, Script, Shape,
+    Table, TableLayout, VerticalAlign,
 };
 use eoc_render::ImageFormat;
 
 use super::super::blocks::{Block, Piece, Text, blocks, cell_format};
-use super::super::{Html, slides};
+use super::super::{Html, lists::counter_style, slides};
 use crate::{
     ConversionDifference, ConversionEffect, ConversionSubject, Error, MAX_EXPANDED_BYTES, Result,
 };
@@ -321,7 +321,9 @@ impl Writer<'_> {
         let rule = &numbering.levels[level];
         let plain = match rule.marker {
             Marker::Bullet => bullet(&rule.pattern).is_some(),
-            Marker::Number(_) => rule.pattern == format!("%{}.", level + 1),
+            Marker::Number(format) => {
+                counter_style(format).1 && rule.pattern == format!("%{}.", level + 1)
+            }
         };
         let place = (numbering.instance.clone(), numbering.level);
         if !plain && self.reported.insert(place) {
@@ -341,16 +343,7 @@ impl Writer<'_> {
             let rule = &numbering.levels[self.lists.len()];
             let (tag, kind) = match rule.marker {
                 Marker::Bullet => ("ul", bullet(&rule.pattern).unwrap_or("disc")),
-                Marker::Number(format) => (
-                    "ol",
-                    match format {
-                        NumberFormat::Decimal => "decimal",
-                        NumberFormat::UpperRoman => "upper-roman",
-                        NumberFormat::LowerRoman => "lower-roman",
-                        NumberFormat::UpperLetter => "upper-alpha",
-                        NumberFormat::LowerLetter => "lower-alpha",
-                    },
-                ),
+                Marker::Number(format) => ("ol", counter_style(format).0),
             };
             let _ = write!(
                 self.html,

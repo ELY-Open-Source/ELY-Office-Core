@@ -437,9 +437,11 @@ impl Pager<'_> {
                 );
                 let (marker, missing) = match fallback {
                     None => {
-                        let marker = self
-                            .fonts
-                            .style_metrics_for_printer(&style, paragraph.printer.as_deref())?;
+                        let marker = self.fonts.style_metrics_for_printer(
+                            &style,
+                            paragraph.printer.as_deref(),
+                            paragraph.word_metrics,
+                        )?;
                         fallback = Some(marker);
                         marker
                     }

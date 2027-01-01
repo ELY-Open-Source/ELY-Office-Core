@@ -33,22 +33,25 @@ const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 
 pub(crate) fn theme(a: &str) -> String {
     let colors = [
-        ("dk1", "142F43"),
-        ("lt1", "FFFFFF"),
-        ("dk2", "1C435E"),
-        ("lt2", "EDF4F7"),
-        ("accent1", "00756B"),
-        ("accent2", "D56442"),
-        ("accent3", "204F84"),
-        ("accent4", "765CBA"),
-        ("accent5", "D1A629"),
-        ("accent6", "638E2F"),
-        ("hlink", "155CAD"),
-        ("folHlink", "68478A"),
-    ]
-    .map(|(key, color)| format!(r#"<a:{key}><a:srgbClr val="{color}"/></a:{key}>"#))
-    .concat();
-    let fonts = r#"<a:latin typeface="Arial"/><a:ea typeface=""/><a:cs typeface=""/>"#;
+        "142F43", "FFFFFF", "1C435E", "EDF4F7", "00756B", "D56442", "204F84", "765CBA", "D1A629",
+        "638E2F", "155CAD", "68478A",
+    ];
+    theme_with(a, "EOC", &colors, ["Arial"; 2])
+}
+
+pub(crate) fn theme_with(a: &str, name: &str, colors: &[&str; 12], faces: [&str; 2]) -> String {
+    const SLOTS: [&str; 12] = [
+        "dk1", "lt1", "dk2", "lt2", "accent1", "accent2", "accent3", "accent4", "accent5",
+        "accent6", "hlink", "folHlink",
+    ];
+    let colors: String = SLOTS
+        .iter()
+        .zip(colors)
+        .map(|(key, color)| format!(r#"<a:{key}><a:srgbClr val="{color}"/></a:{key}>"#))
+        .collect();
+    let [major, minor] = faces.map(|face| {
+        format!(r#"<a:latin typeface="{face}"/><a:ea typeface=""/><a:cs typeface=""/>"#)
+    });
     let fill = r#"<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>"#;
     let lines = [6350, 12700, 19050]
         .map(|width| format!(r#"<a:ln w="{width}">{fill}</a:ln>"#))
@@ -56,15 +59,17 @@ pub(crate) fn theme(a: &str) -> String {
     let fills = fill.repeat(3);
     let effects = "<a:effectStyle><a:effectLst/></a:effectStyle>".repeat(3);
     format!(
-        r#"<a:theme xmlns:a="{a}" name="EOC"><a:themeElements>
-<a:clrScheme name="EOC">{colors}</a:clrScheme>
-<a:fontScheme name="EOC"><a:majorFont>{fonts}</a:majorFont><a:minorFont>{fonts}</a:minorFont></a:fontScheme>
-<a:fmtScheme name="EOC"><a:fillStyleLst>{fills}</a:fillStyleLst><a:lnStyleLst>{lines}</a:lnStyleLst>
+        r#"<a:theme xmlns:a="{a}" name="{name}"><a:themeElements>
+<a:clrScheme name="{name}">{colors}</a:clrScheme>
+<a:fontScheme name="{name}"><a:majorFont>{major}</a:majorFont><a:minorFont>{minor}</a:minorFont></a:fontScheme>
+<a:fmtScheme name="{name}"><a:fillStyleLst>{fills}</a:fillStyleLst><a:lnStyleLst>{lines}</a:lnStyleLst>
 <a:effectStyleLst>{effects}</a:effectStyleLst><a:bgFillStyleLst>{fills}</a:bgFillStyleLst></a:fmtScheme>
 </a:themeElements></a:theme>"#
     )
 }
 
+pub(crate) const COLOR_MAP: &str = r#"<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3"
+accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>"#;
 pub(crate) const EMPTY_TREE: &str = r#"<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree>"#;
 
 pub(crate) fn blank(b: &mut Builder) -> Result<()> {
@@ -78,6 +83,7 @@ pub(crate) fn blank(b: &mut Builder) -> Result<()> {
     let r = class.rel();
     let mode = class.as_str();
     let tree = EMPTY_TREE;
+    let map = COLOR_MAP;
     b.main(
         main,
         format!(
@@ -98,8 +104,7 @@ pub(crate) fn blank(b: &mut Builder) -> Result<()> {
         "application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml",
         format!(
             r#"<p:sldMaster xmlns:p="{p}" xmlns:r="{r}"><p:cSld>{tree}</p:cSld>
-<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3"
-accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>
+{map}
 <p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst>
 </p:sldMaster>"#
         ),

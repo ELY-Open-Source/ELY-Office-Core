@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use eoc_model::{Alignment, Format, ListLevel, ListSuffix, Marker, NumberFormat, Numbering};
+use eoc_model::{Alignment, Format, ListLevel, ListSuffix, Marker, Numbering};
 use roxmltree::Node;
 
 use super::{Catalog, Key, charge};
@@ -19,11 +19,7 @@ fn attribute(value: &str) -> Result<String> {
 fn render_level(index: usize, level: &ListLevel, style: Option<&str>, w: &str) -> Result<String> {
     let marker = match level.marker {
         Marker::Bullet => "bullet",
-        Marker::Number(NumberFormat::Decimal) => "decimal",
-        Marker::Number(NumberFormat::UpperRoman) => "upperRoman",
-        Marker::Number(NumberFormat::LowerRoman) => "lowerRoman",
-        Marker::Number(NumberFormat::UpperLetter) => "upperLetter",
-        Marker::Number(NumberFormat::LowerLetter) => "lowerLetter",
+        Marker::Number(format) => format.word(),
     };
     let suffix = match level.suffix {
         ListSuffix::Tab => "tab",

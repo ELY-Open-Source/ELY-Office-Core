@@ -13,3 +13,8 @@ ECMA-376-1 17.3.1.9: contextualSpacing drops the space between paragraphs of one
 1 | 57.34 | 36.00:one
 1 | 73.69 | 36.00:two
 1 | 100.03 | 36.00:three
+=== word 16.0.20625
+1 | 36.00 | 36.02:zero
+1 | 57.00 | 36.02:one
+1 | 73.50 | 36.02:two
+1 | 100.00 | 36.02:three

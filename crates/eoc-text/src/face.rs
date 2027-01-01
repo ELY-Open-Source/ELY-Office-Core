@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use ttf_parser::{Face, PlatformId, Style, Tag, name::Name, name_id};
 
-use crate::LayoutError;
+use crate::{LayoutError, LineMetrics, shape::scale_metric};
 
 #[cfg(test)]
 mod tests;
@@ -72,6 +72,43 @@ pub struct FaceInfo {
     pub revision: i32,
     /// The PostScript name, which tells one face from all others but its own versions.
     pub(crate) identity: Option<String>,
+    /// What Word adds to the ascent and descent of this face, and the units of its em.
+    word: [i32; 3],
+}
+
+/// Ascent and descent of a line in Word for an East Asian font, in hundredths of font units.
+/// Measured for 13 fonts, see tests/word/fonts/line_heights.txt.
+fn east_asian_line(above: i32, below: i32) -> [i32; 2] {
+    let half = 15 * (above + below);
+    [100 * above + half, 100 * below + half]
+}
+
+/// Ascent and descent of a line in Word, in hundredths of font units. The line gap stands above the text.
+fn word_line(face: &Face<'_>) -> [i32; 2] {
+    let tables = face.tables();
+    let plain = [face.ascender(), face.descender(), face.line_gap()].map(i32::from);
+    let Some(os2) = tables.os2 else {
+        return [100 * (plain[0] + plain[2].max(0)), -100 * plain[1]];
+    };
+    let above = i32::from(os2.windows_ascender());
+    let below = -i32::from(os2.windows_descender());
+    if east_asian(face) {
+        return east_asian_line(above, below);
+    }
+    if os2.use_typographic_metrics() {
+        return [100 * (plain[0] + plain[2].max(0)), -100 * plain[1]];
+    }
+    // Only the part of the gap that the Windows height does not hold already is added.
+    let hhea = tables.hhea;
+    let full = i32::from(hhea.ascender) - i32::from(hhea.descender) + i32::from(hhea.line_gap);
+    [100 * (above + (full - above - below).max(0)), 100 * below]
+}
+
+/// Whether OS/2 names one of the code pages 932, 936, 949, 950 or 1361.
+fn east_asian(face: &Face<'_>) -> bool {
+    let table = face.raw_face().table(ttf_parser::Tag::from_bytes(b"OS/2"));
+    let pages = table.and_then(|os2| os2.get(78..82)?.first_chunk::<4>());
+    pages.is_some_and(|bytes| (u32::from_be_bytes(*bytes) >> 17) & 0x1f != 0)
 }
 
 pub(crate) fn name_key(name: &str) -> String {
@@ -223,7 +260,31 @@ impl FaceInfo {
             oblique,
             revision,
             identity,
+            word: {
+                let [above, below] = word_line(face);
+                [
+                    above - 100 * i32::from(face.ascender()),
+                    below + 100 * i32::from(face.descender()),
+                    100 * i32::from(face.units_per_em()),
+                ]
+            },
         })
+    }
+
+    /// Turns the plain metrics of a run in this face into those that Word gives its line.
+    pub(crate) fn word_metrics(
+        &self,
+        line: &mut LineMetrics,
+        size_emu: i64,
+    ) -> Result<(), LayoutError> {
+        let [above, below, units] = self.word;
+        let add = |now: i64, more| -> Result<i64, LayoutError> {
+            Ok((now + scale_metric(more, size_emu, units)?).max(0))
+        };
+        line.ascent = add(line.ascent, above)?;
+        line.descent = add(line.descent, below)?;
+        line.line_gap = 0;
+        Ok(())
     }
 
     fn axis(&self, tag: [u8; 4]) -> Option<AxisRange> {

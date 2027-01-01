@@ -1,0 +1,80 @@
+# Microsoft Excel, Word and PowerPoint 16.0.20625 with the file as it is (-) or without the named part.
+# file, part, what Office does (repairs: opens only with its repair), what it then shows, what EOC shows where that differs
+book	-	opens	Data:chart+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10
+book	docProps/app.xml	opens	Data:chart+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10
+book	docProps/core.xml	opens	Data:chart+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10
+book	xl/calcChain.xml	opens	Data:chart+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10
+book	xl/charts/chart1.xml	refuses		Data:box+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10
+book	xl/comments1.xml	opens	Data:chart+picture+shape/0/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10
+book	xl/drawings/drawing1.xml	repairs	Data:-/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10
+book	xl/drawings/vmlDrawing1.vml	repairs	Data:chart+picture+shape/0/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10	Data:chart+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10
+book	xl/media/image1.png	opens	Data:chart+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10
+book	xl/pivotCache/pivotCacheDefinition1.xml	refuses		Data:chart+picture+shape/1/0/0 Pivot:-/0/0/0 List:-/0/0/1 A2=A D1=10
+book	xl/pivotCache/pivotCacheRecords1.xml	opens	Data:chart+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10	Data:chart+picture+shape/1/0/0 Pivot:-/0/0/0 List:-/0/0/1 A2=A D1=10
+book	xl/pivotTables/pivotTable1.xml	repairs	Data:chart+picture+shape/1/0/0 Pivot:-/0/0/0 List:-/0/0/1 A2=A D1=10
+book	xl/sharedStrings.xml	repairs	Data:chart+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2= D1=10
+book	xl/styles.xml	repairs	Data:chart+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10
+book	xl/tables/table1.xml	refuses		Data:chart+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/0 A2=A D1=10
+book	xl/theme/theme1.xml	opens	Data:chart+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10
+book	xl/worksheets/sheet1.xml	repairs	Data:-/0/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2= D1=	Data:-/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2= D1=
+book	xl/worksheets/sheet2.xml	repairs	Data:chart+picture+shape/1/0/0 Pivot:-/0/0/0 List:-/0/0/1 A2=A D1=10	Data:chart+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10
+book	xl/worksheets/sheet3.xml	repairs	Data:chart+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/0 A2=A D1=10
+deck	-	opens	[title+picture+shape/1/note text] [title+chart/0/]
+deck	docProps/app.xml	opens	[title+picture+shape/1/note text] [title+chart/0/]
+deck	docProps/core.xml	opens	[title+picture+shape/1/note text] [title+chart/0/]
+deck	docProps/thumbnail.jpeg	opens	[title+picture+shape/1/note text] [title+chart/0/]
+deck	ppt/authors.xml	refuses		[title+picture+shape/0/note text] [title+chart/0/]
+deck	ppt/charts/chart1.xml	refuses		[title+picture+shape/1/note text] [title+box/0/]
+deck	ppt/charts/colors1.xml	refuses		[title+picture+shape/1/note text] [title+chart/0/]
+deck	ppt/charts/style1.xml	refuses		[title+picture+shape/1/note text] [title+chart/0/]
+deck	ppt/comments/modernComment_100_200CB369.xml	refuses		[title+picture+shape/0/note text] [title+chart/0/]
+deck	ppt/embeddings/Microsoft_Excel_Worksheet.xlsx	refuses		[title+picture+shape/1/note text] [title+box/0/]
+deck	ppt/media/image1.png	opens	[title+picture+shape/1/note text] [title+chart/0/]
+deck	ppt/notesMasters/notesMaster1.xml	refuses		[title+picture+shape/1/note text] [title+chart/0/]
+deck	ppt/notesSlides/notesSlide1.xml	refuses		[title+picture+shape/1/] [title+chart/0/]
+deck	ppt/presProps.xml	refuses		[title+picture+shape/1/note text] [title+chart/0/]
+deck	ppt/slideLayouts/slideLayout1.xml	refuses		[title+picture+shape/1/note text] [title+chart/0/]
+deck	ppt/slideLayouts/slideLayout10.xml	refuses		[title+picture+shape/1/note text] [title+chart/0/]
+deck	ppt/slideLayouts/slideLayout11.xml	refuses		[title+picture+shape/1/note text] [title+chart/0/]
+deck	ppt/slideLayouts/slideLayout2.xml	refuses		[title+picture+shape/1/note text] [title+chart/0/]
+deck	ppt/slideLayouts/slideLayout3.xml	refuses		[title+picture+shape/1/note text] [title+chart/0/]
+deck	ppt/slideLayouts/slideLayout4.xml	refuses		[title+picture+shape/1/note text] [title+chart/0/]
+deck	ppt/slideLayouts/slideLayout5.xml	refuses		[title+picture+shape/1/note text] [title+chart/0/]
+deck	ppt/slideLayouts/slideLayout6.xml	refuses		[title+picture+shape/1/note text] [title+chart/0/]
+deck	ppt/slideLayouts/slideLayout7.xml	refuses		[title+picture+shape/1/note text] [title+chart/0/]
+deck	ppt/slideLayouts/slideLayout8.xml	refuses		[title+picture+shape/1/note text] [title+chart/0/]
+deck	ppt/slideLayouts/slideLayout9.xml	refuses		[title+picture+shape/1/note text] [title+chart/0/]
+deck	ppt/slideMasters/slideMaster1.xml	refuses		[title+picture+shape/1/note text] [title+chart/0/]
+deck	ppt/slides/slide1.xml	refuses		[/1/note text] [title+chart/0/]
+deck	ppt/slides/slide2.xml	refuses		[title+picture+shape/1/note text] [/0/]
+deck	ppt/tableStyles.xml	refuses		[title+picture+shape/1/note text] [title+chart/0/]
+deck	ppt/theme/theme1.xml	refuses		[title+picture+shape/1/note text] [title+chart/0/]
+deck	ppt/theme/theme2.xml	refuses		[title+picture+shape/1/note text] [title+chart/0/]
+deck	ppt/viewProps.xml	refuses		[title+picture+shape/1/note text] [title+chart/0/]
+doc	-	opens	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box head=head text list=1.
+doc	docProps/app.xml	opens	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box head=head text list=1.
+doc	docProps/core.xml	opens	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box head=head text list=1.
+doc	word/charts/chart1.xml	refuses		paragraphs=5 remarks=1 notes=1 picture+box head=head text list=1.
+doc	word/charts/colors1.xml	refuses		paragraphs=5 remarks=1 notes=1 picture+box head=head text list=1.
+doc	word/charts/style1.xml	refuses		paragraphs=5 remarks=1 notes=1 picture+box head=head text list=1.
+doc	word/comments.xml	repairs	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=0 notes=1 picture+box head=head text list=1.
+doc	word/commentsExtended.xml	opens	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box head=head text list=1.
+doc	word/commentsExtensible.xml	opens	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box head=head text list=1.
+doc	word/commentsIds.xml	opens	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box head=head text list=1.
+doc	word/embeddings/Microsoft_Excel_Worksheet.xlsx	refuses		paragraphs=5 remarks=1 notes=1 picture+box head=head text list=1.
+doc	word/endnotes.xml	repairs	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box head=head text list=1.
+doc	word/fontTable.xml	opens	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box head=head text list=1.
+doc	word/footer1.xml	repairs	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box head=head text list=1.
+doc	word/footer2.xml	repairs	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box head=head text list=1.
+doc	word/footer3.xml	repairs	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box head=head text list=1.
+doc	word/footnotes.xml	repairs	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box head=head text list=1.
+doc	word/header1.xml	repairs	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box head=head text list=1.
+doc	word/header2.xml	repairs	paragraphs=5 remarks=1 notes=1 picture+chart head= list=1.	paragraphs=5 remarks=1 notes=1 picture+box head= list=1.
+doc	word/header3.xml	repairs	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box head=head text list=1.
+doc	word/media/image1.png	opens	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box head=head text list=1.
+doc	word/numbering.xml	opens	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box head=head text list=1.
+doc	word/people.xml	opens	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box head=head text list=1.
+doc	word/settings.xml	opens	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box head=head text list=1.
+doc	word/styles.xml	opens	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box head=head text list=1.
+doc	word/theme/theme1.xml	repairs	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box head=head text list=1.
+doc	word/webSettings.xml	opens	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box head=head text list=1.

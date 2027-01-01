@@ -1,0 +1,17 @@
+ECMA-376-1 17.6.5: with a grid of 18 pt a line takes a whole step, times its line spacing, but never less than one step.
+=== settings
+<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>
+=== section
+<w:pgSz w:w="6000" w:h="6000"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="360" w:footer="360" w:gutter="0"/><w:docGrid w:type="lines" w:linePitch="360"/>
+=== body
+<w:p><w:pPr><w:spacing w:after="160" w:line="278" w:lineRule="auto"/></w:pPr><w:r><w:t xml:space="preserve">one</w:t></w:r></w:p>
+<w:p><w:pPr><w:spacing w:after="0" w:line="200" w:lineRule="auto"/></w:pPr><w:r><w:t xml:space="preserve">two</w:t></w:r></w:p>
+<w:p><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:r><w:t xml:space="preserve">three</w:t></w:r></w:p>
+=== lines
+1 | 36.00 | 36.00:one
+1 | 64.85 | 36.00:two
+1 | 82.85 | 36.00:three
+=== word 16.0.20625
+1 | 38.50 | 36.02:one
+1 | 66.00 | 36.02:two
+1 | 84.00 | 36.02:three

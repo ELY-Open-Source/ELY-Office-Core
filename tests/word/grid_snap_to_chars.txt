@@ -7,3 +7,5 @@ ECMA-376-1 17.6.5: Latin text is centred in the grid units it needs and East Asi
 <w:p><w:r><w:t xml:space="preserve">一二Latn三</w:t></w:r></w:p>
 === lines
 1 | 36.00 | *:一 | *:二 | 65.62:Latn | *:三
+=== word 16.0.20625
+1 | 38.00 | 36.00:一 | 50.50:二Latn | 93.00:三

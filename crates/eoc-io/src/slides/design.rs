@@ -27,6 +27,7 @@ mod decode;
 mod encode;
 mod frames;
 pub(super) use frames::layout_bounds;
+mod keep;
 mod list;
 mod overrides;
 pub(super) mod paper;
@@ -278,11 +279,11 @@ fn report(
 pub(super) fn editable(body: Node<'_, '_>, class: Conformance) -> Result<bool> {
     let mut decoder = decode::Decoder::new(class);
     decoder.body(body)?;
-    Ok(decoder.complete && decode::safe(body, class))
+    Ok(decoder.complete && keep::safe(body, class)?)
 }
 
 pub(super) fn body(class: Conformance, model: &Model, id: ObjectId) -> Result<String> {
-    encode::body(class, model, id)
+    encode::body(class, model, id, &keep::Kept::default())
 }
 
 pub(super) fn replace_body(
@@ -295,7 +296,9 @@ pub(super) fn replace_body(
     if !editable(node, class)? {
         return Err(Error::Unrepresentable);
     }
-    edits.replace(node.range(), body(class, model, id)?);
+    let kept = keep::Kept::read(node, class, crate::textbox(model, id)?.1)?;
+    let body = encode::body(class, model, id, &kept)?;
+    edits.replace(node.range(), kept.fonts(body)?);
     Ok(())
 }
 

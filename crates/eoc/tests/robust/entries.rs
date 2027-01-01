@@ -132,6 +132,10 @@ pub const ENTRIES: &[(&str, Cover)] = &[
         Targets(&["pptx", "potx", "ppsx", "pptm"]),
     ),
     (
+        "eoc-io/src/slides/design/keep.rs::read",
+        Exempt("reads a text body of an opened package again when an edit of it is saved"),
+    ),
+    (
         "eoc-io/src/slides/media/assets.rs::load",
         Exempt("returns a named part of a container already read"),
     ),
@@ -167,6 +171,10 @@ pub const ENTRIES: &[(&str, Cover)] = &[
         Targets(&["number-format"]),
     ),
     ("eoc-model/src/lib.rs::record_external", Exempt(TYPED)),
+    (
+        "eoc-model/src/numbers.rs::from_word",
+        Exempt("compares the whole name with a fixed list"),
+    ),
     ("eoc-model/src/picture.rs::new", Exempt(TYPED)),
     (
         "eoc-model/src/slide/animation/formula.rs::parse",

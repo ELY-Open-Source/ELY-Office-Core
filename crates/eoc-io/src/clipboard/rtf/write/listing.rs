@@ -2,8 +2,9 @@ use std::collections::HashMap;
 use std::fmt::Write;
 use std::sync::Arc;
 
-use eoc_model::{ListLevel, ListSuffix, Marker, NumberFormat, Numbering};
+use eoc_model::{ListLevel, ListSuffix, Marker, Numbering};
 
+use super::super::listing::code;
 use super::escape;
 use crate::Result;
 
@@ -90,12 +91,10 @@ impl List {
 fn level(rule: &ListLevel, start: u32, out: &mut String) {
     let code = match rule.marker {
         Marker::Bullet => 23,
-        Marker::Number(NumberFormat::Decimal) => 0,
-        Marker::Number(NumberFormat::UpperRoman) => 1,
-        Marker::Number(NumberFormat::LowerRoman) => 2,
-        Marker::Number(NumberFormat::UpperLetter) => 3,
-        Marker::Number(NumberFormat::LowerLetter) => 4,
+        Marker::Number(format) => code(format),
     };
+    // Word gives older programs plain numbers for the formats that they do not know.
+    let old = if code > 52 && code != 57 { 0 } else { code };
     let follow = match rule.suffix {
         ListSuffix::Tab => 0,
         ListSuffix::Space => 1,
@@ -103,7 +102,7 @@ fn level(rule: &ListLevel, start: u32, out: &mut String) {
     };
     let _ = write!(
         out,
-        "{{\\listlevel\\levelnfc{code}\\levelnfcn{code}\\levelstartat{start}\\levelfollow{follow}{{\\leveltext"
+        "{{\\listlevel\\levelnfc{old}\\levelnfcn{code}\\levelstartat{start}\\levelfollow{follow}{{\\leveltext"
     );
     let (mut text, mut places, mut length) = (String::new(), String::new(), 0u8);
     let mut chars = rule.pattern.chars().peekable();

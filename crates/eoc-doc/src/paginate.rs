@@ -435,6 +435,7 @@ impl<'a> Pager<'a> {
             pager.starts.insert(first, 1);
         }
         pager.new_page()?;
+        pager.region.begins = columns::Begins::Section;
         Ok(pager)
     }
 }

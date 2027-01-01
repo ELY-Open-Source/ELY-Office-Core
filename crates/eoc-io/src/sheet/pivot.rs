@@ -169,6 +169,10 @@ impl Reader<'_, '_> {
         node: Node<'_, '_>,
         output: CellRange,
     ) -> Result<PivotTable> {
+        let lacks = |part: &String| self.book.parts.absent(part);
+        if lacks(&parts.definition) || parts.records.as_ref().is_some_and(lacks) {
+            return Err(Error::Unsupported);
+        }
         if !self.caches.contains_key(&parts.definition) {
             let bound = cache::read(self.book, model, parts, self.system, self.remaining)?;
             self.caches.insert(parts.definition.clone(), bound);

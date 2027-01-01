@@ -193,7 +193,7 @@ fn measure(
                 small: run.small,
             };
             let mut metrics = part.metrics;
-            adjust::printer(&mut cluster, &mut metrics, p)?;
+            adjust::printer(fonts, &mut cluster, &mut metrics, p)?;
             adjust::snap(fonts, &mut cluster, p)?;
             result
                 .hints
@@ -289,7 +289,7 @@ fn blocks(
             mark.x_size_emu = part.x_size_emu;
             mark.printer_fallback = false;
             let mut metrics = part.metrics;
-            adjust::printer(&mut mark, &mut metrics, p)?;
+            adjust::printer(fonts, &mut mark, &mut metrics, p)?;
             Some(Box::new(Hyphen { mark, metrics }))
         } else {
             None
@@ -421,7 +421,11 @@ pub(super) fn compose(
         let mut has_inline = false;
         if line_blocks.is_empty() && fonts.faces().next().is_some() {
             natural = fonts
-                .style_metrics_for_printer(style, p.printer.as_deref())?
+                .style_metrics_for_printer(
+                    style,
+                    p.printer.as_deref(),
+                    p.word_metrics && !p.vertical,
+                )?
                 .0;
         }
         let count = line_blocks.iter().map(|b| b.range.len()).sum();

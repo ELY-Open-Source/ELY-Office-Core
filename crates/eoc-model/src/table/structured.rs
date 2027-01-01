@@ -134,7 +134,7 @@ impl StructuredTable {
             if column.id == 0
                 || !ids.insert(column.id)
                 || !names.insert(column.name.to_uppercase())
-                || column.name.trim().is_empty()
+                || column.name.is_empty()
                 || column.name.contains('\0')
                 || column.name.encode_utf16().take(256).count() > 255
                 || column.calculated.as_deref().is_some_and(invalid_formula)

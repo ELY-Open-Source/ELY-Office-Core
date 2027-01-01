@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use eoc_model::{Alignment, Object, ObjectId, ReferenceKind, Section, SectionBreak, Shared};
 
-use super::{OutputPage, Pager, PaginationError, Result, emu, runs::Content};
+use super::{OutputPage, Pager, PaginationError, Result, columns::Begins, emu, runs::Content};
 use crate::pages::{Sections, Value, page_details, value};
 use crate::{PageContext, PageText, page_layout};
 
@@ -96,6 +96,13 @@ impl Pager<'_> {
             }
         }
         self.balance = None;
+        // The spacing of the paragraphs around it goes on over a continuous break.
+        let previous = self.previous.filter(|_| {
+            share
+                && !next_column
+                && self.model.has_word_settings()
+                && self.layout.columns.len() == 1
+        });
         if !share {
             let odd = (self.pages.len() + 1) % 2 == 1;
             if section.start == SectionBreak::OddPage && !odd
@@ -117,10 +124,12 @@ impl Pager<'_> {
             self.layout = layout;
             if !next_column {
                 self.begin_region(occupied, 0);
+                self.previous = previous;
             }
         } else {
             self.new_page()?;
         }
+        self.region.begins = Begins::Section;
         self.starts.insert(id, self.pages.len() as u32);
         Ok(())
     }

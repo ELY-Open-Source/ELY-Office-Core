@@ -170,12 +170,8 @@ pub(super) fn read(node: Node<'_, '_>, w: &str, flags: Flags) -> Result<Section>
     if let Some(num) = one(node, w, "pgNumType")? {
         section.number_start = num.attribute((w, "start")).map(integer).transpose()?;
         section.number_format = match num.attribute((w, "fmt")) {
-            Some("decimal") | None => NumberFormat::Decimal,
-            Some("lowerRoman") => NumberFormat::LowerRoman,
-            Some("upperRoman") => NumberFormat::UpperRoman,
-            Some("lowerLetter") => NumberFormat::LowerLetter,
-            Some("upperLetter") => NumberFormat::UpperLetter,
-            _ => return Err(Error::Unsupported),
+            Some(name) => NumberFormat::from_word(name).ok_or(Error::Unsupported)?,
+            None => NumberFormat::Decimal,
         };
     }
     if let Some(cols) = one(node, w, "cols")? {
@@ -197,13 +193,7 @@ pub(super) fn break_name(value: SectionBreak) -> &'static str {
 }
 
 pub(super) fn format_name(value: NumberFormat) -> &'static str {
-    match value {
-        NumberFormat::Decimal => "decimal",
-        NumberFormat::UpperRoman => "upperRoman",
-        NumberFormat::LowerRoman => "lowerRoman",
-        NumberFormat::UpperLetter => "upperLetter",
-        NumberFormat::LowerLetter => "lowerLetter",
-    }
+    value.word()
 }
 
 pub(super) fn columns_xml(section: &Section, w: &str) -> Result<String> {

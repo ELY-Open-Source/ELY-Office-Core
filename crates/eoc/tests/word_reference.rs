@@ -16,6 +16,8 @@ const FONTS: [&[u8]; 2] = [
     include_bytes!("../../../tests/fixtures/fonts/Hans/font.ttf"),
 ];
 const TOLERANCE: f64 = 0.06;
+/// `geometry.within_pt` of specs/layout-thresholds.toml, from PRD 13.3.
+const WITHIN: f64 = 0.5;
 
 /// A word or tab field, or a whole line, with its left edge in points.
 #[derive(Clone, Debug, PartialEq)]
@@ -275,6 +277,71 @@ fn lines_follow_the_stated_rules() {
         }
     }
     assert!(report.is_empty(), "\n{report}");
+}
+
+/// A space is 3 pt wide here, so the limit of the project tells a line with its last space from one without.
+#[test]
+fn aligned_lines_stand_where_word_prints_them() {
+    let cases = cases(&folder().join("aligned"));
+    assert!(!cases.is_empty());
+    let mut report = String::new();
+    for case in cases {
+        let found = lines(&laid_out(&package(&case)).unwrap());
+        assert!(!case.word.is_empty(), "{} has no answer", case.name);
+        let same = found.len() == case.word.len()
+            && case.word.iter().zip(&found).all(|(word, line)| {
+                let first = |line: &Line| line.pieces.first().and_then(|piece| piece.x);
+                let text: String = line.pieces.iter().map(|p| p.text.as_str()).collect();
+                let wanted: String = word.pieces.iter().map(|p| p.text.as_str()).collect();
+                let near = first(word).zip(first(line));
+                text.trim_end() == wanted.trim_end()
+                    && near.is_some_and(|(a, b)| (a - b).abs() <= WITHIN)
+            });
+        if !same {
+            write!(
+                report,
+                "## {}\nWord\n{}found\n{}",
+                case.name,
+                show(&case.word),
+                show(&found)
+            )
+            .unwrap();
+        }
+    }
+    assert!(report.is_empty(), "\n{report}");
+}
+
+/// Hebrew letters have no rule yet. Their labels must not vanish from the pages without a word.
+#[test]
+fn output_refuses_lists_whose_numbers_it_cannot_write() {
+    let mut case = read(&folder().join("numbered_list_chinese.txt"));
+    let numbering = case.parts.iter_mut();
+    let (_, numbering) = numbering
+        .into_iter()
+        .find(|(name, _)| name == "word/numbering.xml")
+        .unwrap();
+    *numbering = numbering.replace("chineseCounting", "hebrew1");
+    let (_, _, snapshot, mut fonts) = open(&package(&case));
+    let output = DocumentOutput::new(&snapshot, &mut fonts, &PrintOptions::default()).unwrap();
+    let Err(OutputError::Unread(items)) = output.select(&PageSelection::default()) else {
+        panic!("printed without list numbers");
+    };
+    assert!(items.iter().all(|item| item.kind == UnreadKind::Text));
+    let parts: Vec<_> = items.iter().map(|item| &*item.part).collect();
+    assert_eq!(
+        parts
+            .iter()
+            .filter(|part| **part == "word/document.xml")
+            .count(),
+        5
+    );
+    assert_eq!(
+        parts
+            .iter()
+            .filter(|part| **part == "word/styles.xml")
+            .count(),
+        1
+    );
 }
 
 /// Cells whose paragraphs differ are not in the model yet. Word prints their text, so no output may leave it out.

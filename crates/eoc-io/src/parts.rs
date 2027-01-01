@@ -67,6 +67,13 @@ impl std::ops::Deref for Payload {
     }
 }
 
+/// What is read in the place of a part that the file lacks or has in another form. An edit of the part ends this.
+#[derive(Clone)]
+struct StandIn {
+    shown: Arc<Entry>,
+    stored: Option<Arc<Entry>>,
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Parts {
     files: BTreeMap<String, Arc<Entry>>,
@@ -76,6 +83,8 @@ pub(crate) struct Parts {
     pub(super) workbook_bytes: Option<usize>,
     /// For each paste, the source pages and their copies.
     pub(super) pasted: Arc<[BTreeMap<eoc_model::SlideId, eoc_model::SlideId>]>,
+    pub(crate) gaps: Arc<[crate::opc::missing::Gap]>,
+    stand_ins: BTreeMap<String, StandIn>,
     // The archive bytes and their directory, shared by every copy of this package.
     _source: Arc<(Option<Shared>, Charge)>,
 }
@@ -255,6 +264,38 @@ fn inflate(mut archive: Archive, index: usize, size: usize) -> Result<Payload> {
     Ok(payload)
 }
 
+/// The parts that the package has.
+struct Entries<'a> {
+    files: std::collections::btree_map::Iter<'a, String, Arc<Entry>>,
+    left: usize,
+    parts: &'a Parts,
+}
+
+impl<'a> Iterator for Entries<'a> {
+    type Item = PartInfo<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let parts = self.parts;
+        let (name, entry) = self
+            .files
+            .find_map(|(name, _)| Some((name, parts.stored(name)?)))?;
+        self.left -= 1;
+        let (size, loaded) = match entry.as_ref() {
+            Entry::Source { size, content, .. } => {
+                (*size, content.get().is_some_and(Result::is_ok))
+            }
+            Entry::Memory(bytes) => (bytes.len(), true),
+        };
+        Some(PartInfo { name, size, loaded })
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.left, Some(self.left))
+    }
+}
+
+impl ExactSizeIterator for Entries<'_> {}
+
 impl Parts {
     /// An import has no parts of its own, but its source bytes are held for as long.
     pub(crate) fn holding(bytes: &[u8]) -> Result<Self> {
@@ -362,6 +403,8 @@ impl Parts {
             moves: Default::default(),
             workbook_bytes: None,
             pasted: Arc::default(),
+            gaps: Arc::default(),
+            stand_ins: BTreeMap::new(),
         })
     }
 
@@ -427,6 +470,40 @@ impl Parts {
         self.workbook_bytes = staged.workbook_bytes;
     }
 
+    /// Reads in the place of a part but is not written with the package.
+    pub(crate) fn stand_in(&mut self, name: &str, bytes: Vec<u8>) -> Result<()> {
+        let stored = self.files.remove(name);
+        self.add_bytes(name, bytes)?;
+        if let Some(shown) = self.files.get(name) {
+            let shown = shown.clone();
+            self.stand_ins
+                .insert(name.to_owned(), StandIn { shown, stored });
+        }
+        Ok(())
+    }
+
+    fn standing_in(&self, name: &str) -> Option<&StandIn> {
+        self.stand_ins.get(name).filter(|item| {
+            self.files
+                .get(name)
+                .is_some_and(|entry| Arc::ptr_eq(entry, &item.shown))
+        })
+    }
+
+    /// True for a part that the package names and lacks.
+    pub(crate) fn absent(&self, name: &str) -> bool {
+        self.standing_in(name)
+            .is_some_and(|item| item.stored.is_none())
+    }
+
+    /// The part as it is written, without regard to a stand-in.
+    fn stored(&self, name: &str) -> Option<&Arc<Entry>> {
+        match self.standing_in(name) {
+            Some(item) => item.stored.as_ref(),
+            None => self.files.get(name),
+        }
+    }
+
     pub(crate) fn contains(&self, name: &str) -> bool {
         self.files.contains_key(name)
     }
@@ -448,15 +525,12 @@ impl Parts {
     }
 
     pub(crate) fn entries(&self) -> impl ExactSizeIterator<Item = PartInfo<'_>> {
-        self.files.iter().map(|(name, entry)| {
-            let (size, loaded) = match entry.as_ref() {
-                Entry::Source { size, content, .. } => {
-                    (*size, content.get().is_some_and(Result::is_ok))
-                }
-                Entry::Memory(bytes) => (bytes.len(), true),
-            };
-            PartInfo { name, size, loaded }
-        })
+        let absent = self.stand_ins.keys().filter(|name| self.absent(name));
+        Entries {
+            left: self.files.len() - absent.count(),
+            files: self.files.iter(),
+            parts: self,
+        }
     }
 
     /// Looks into a part without keeping it, so that it still counts as not loaded.
@@ -475,7 +549,15 @@ impl Parts {
     }
 
     pub(crate) fn bytes(&self, name: &str) -> Result<&[u8]> {
-        match self.files.get(name).ok_or(Error::InvalidPackage)?.as_ref() {
+        self.payload(self.files.get(name))
+    }
+
+    fn stored_bytes(&self, name: &str) -> Result<&[u8]> {
+        self.payload(self.stored(name))
+    }
+
+    fn payload<'a>(&'a self, entry: Option<&'a Arc<Entry>>) -> Result<&'a [u8]> {
+        match entry.ok_or(Error::InvalidPackage)?.as_ref() {
             Entry::Memory(data) => Ok(data),
             Entry::Source {
                 index,
@@ -616,8 +698,9 @@ impl Parts {
             zip.start_file("mimetype", stored)?;
             write_payload(&mut zip, mime)?;
         }
-        for name in self.names().filter(|name| *name != "mimetype") {
-            let data = self.bytes(name)?;
+        let named = |name: &&str| *name != "mimetype" && !self.absent(name);
+        for name in self.names().filter(named) {
+            let data = self.stored_bytes(name)?;
             if name.ends_with('/') {
                 zip.add_directory(name, stored)?;
                 stream::encoded(0)?;

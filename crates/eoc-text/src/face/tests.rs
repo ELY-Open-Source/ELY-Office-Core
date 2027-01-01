@@ -17,7 +17,32 @@ fn face(style: FontStyle, axes: &[AxisRange]) -> FaceInfo {
         oblique: None,
         revision: 0,
         identity: None,
+        word: [0, 0, 1],
     }
+}
+
+#[test]
+fn east_asian_lines_are_as_high_as_in_word() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/word/fonts/line_heights.txt"
+    );
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut seen = 0;
+    for line in text.lines().filter(|line| !line.starts_with('#')) {
+        let (name, values) = line.split_once(" | ").unwrap();
+        let values: Vec<f64> = values.split(' ').map(|v| v.parse().unwrap()).collect();
+        let [units, above, below, size, ascent, height] = values[..] else {
+            panic!("{line}");
+        };
+        let scale = |v: i32| f64::from(v) / 100. / units * size;
+        let [up, down] = east_asian_line(above as i32, below as i32).map(scale);
+        // Word rounds to its own grid, by at most a quarter of a point at this size.
+        assert!((up - ascent).abs() < 0.25, "{name}: {up} for {ascent}");
+        assert!((up + down - height).abs() < 0.25, "{name}: {}", up + down);
+        seen += 1;
+    }
+    assert_eq!(seen, 13);
 }
 
 fn range(tag: [u8; 4], min: f32, default: f32, max: f32) -> AxisRange {

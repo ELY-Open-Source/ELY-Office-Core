@@ -1,0 +1,23 @@
+In Word the top of a page drops the space before a paragraph. It stays where the document or a section begins. Measured, no clause states it.
+=== settings
+<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>
+=== body
+<w:p><w:pPr><w:spacing w:before="360"/></w:pPr><w:r><w:t xml:space="preserve">first</w:t></w:r></w:p>
+<w:p><w:pPr><w:pageBreakBefore/><w:spacing w:before="360"/></w:pPr><w:r><w:t xml:space="preserve">own break before</w:t></w:r></w:p>
+<w:p><w:pPr><w:spacing w:before="360"/></w:pPr><w:r><w:br w:type="page"/></w:r><w:r><w:t xml:space="preserve">break inside</w:t></w:r></w:p>
+<w:p><w:pPr><w:spacing w:after="200"/><w:sectPr><w:type w:val="nextPage"/><w:pgSz w:w="6000" w:h="6000"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="360" w:footer="360" w:gutter="0"/></w:sectPr></w:pPr><w:r><w:t>ends a section</w:t></w:r></w:p>
+<w:p><w:pPr><w:spacing w:before="360"/></w:pPr><w:r><w:t xml:space="preserve">new section</w:t></w:r></w:p>
+=== lines
+1 | 54.00 | 36.00:first
+2 | 36.00 | 36.00:own break before
+2 | 52.34 | 36.00:\n
+3 | 36.00 | 36.00:break inside
+3 | 52.34 | 36.00:ends a section
+4 | 54.00 | 36.00:new section
+=== word 16.0.20625
+1 | 54.00 | 36.02:first
+2 | 36.00 | 36.02:own  | 63.24:break  | 98.51:before
+2 | 52.50 | 36.02:\nbreak 
+3 | 36.00 | 71.29:inside
+3 | 52.50 | 36.02:ends  | 66.48:a  | 76.33:section\n
+4 | 44.00 | 36.02:new  | 62.76:section

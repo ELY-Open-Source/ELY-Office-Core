@@ -74,7 +74,7 @@ impl Leaders {
         tab.glyphs.clone_from(&part.glyphs);
         tab.advance = part.advance;
         let mut metrics = part.metrics;
-        adjust::printer(tab, &mut metrics, paragraph)?;
+        adjust::printer(fonts, tab, &mut metrics, paragraph)?;
         if tab.advance <= 0 || tab.glyphs.is_empty() || tab.glyphs.iter().any(|g| g.id == 0) {
             return Err(LayoutError::InvalidFont);
         }

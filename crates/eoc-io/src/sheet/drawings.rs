@@ -19,7 +19,7 @@ mod write;
 pub(crate) use write::charts;
 pub(super) use write::write;
 
-fn namespace(class: Conformance) -> &'static str {
+pub(crate) fn namespace(class: Conformance) -> &'static str {
     match class {
         Conformance::Strict => "http://purl.oclc.org/ooxml/drawingml/spreadsheetDrawing",
         Conformance::Transitional => {

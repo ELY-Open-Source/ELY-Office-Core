@@ -7,3 +7,6 @@ ECMA-376-4 14.8.3.28: noExtraLineSpacing places all additional spacing below the
 === lines
 1 | 36.00/48.83 | 36.00:one
 1 | 68.00/80.83 | 36.00:two
+=== word 16.0.20625
+1 | 36.00 | 36.02:one
+1 | 68.00 | 36.02:two

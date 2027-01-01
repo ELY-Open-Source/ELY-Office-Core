@@ -15,42 +15,50 @@ struct Group {
     clusters: Range<usize>,
 }
 
-// The line breaker preserves the caret advances of hanging spaces beyond the column.
+/// The part of a line that counts for its place. Word lets spaces at the end of a line hang outside it.
+/// The line breaker keeps their caret advances, which stand before the text in a right-to-left paragraph.
+fn extent(text: &str, line: &LineBox) -> Range<i64> {
+    let content = text.get(line.bytes.clone()).unwrap_or_default();
+    let content = content.trim_end_matches(eoc_text::is_hard_break);
+    let end = line.bytes.start + content.trim_end_matches(' ').len();
+    let mut found: Option<Range<i64>> = None;
+    for cluster in line.clusters.iter().filter(|c| c.bytes.start < end) {
+        let stop = cluster.start + cluster.advance;
+        found = Some(match found {
+            Some(all) => all.start.min(cluster.start)..all.end.max(stop),
+            None => cluster.start..stop,
+        });
+    }
+    found.unwrap_or(0..0)
+}
+
 pub(super) fn fits(text: &str, line: &LineBox, width: i64) -> bool {
     let width = width.saturating_add(line.hanging);
-    line.advance <= width
-        || line.clusters.iter().all(|cluster| {
-            cluster.advance == 0
-                || cluster.start + cluster.advance <= width
-                || &text[cluster.bytes.clone()] == " "
-        })
+    let content = extent(text, line);
+    line.advance <= width || content.end - content.start <= width
 }
 
 pub(super) fn aligned_x(
     band: &Range<i64>,
-    advance: i64,
+    (text, line): (&str, &LineBox),
     align: Alignment,
     rtl: Option<bool>,
 ) -> i64 {
-    let spare = (band.end - band.start - advance).max(0);
-    band.start
-        + match align {
-            Alignment::End => {
-                if rtl == Some(true) {
-                    0
-                } else {
-                    spare
-                }
-            }
-            Alignment::Center => spare / 2,
-            Alignment::Start | Alignment::Justify | Alignment::Distribute => {
-                if rtl == Some(true) {
-                    spare
-                } else {
-                    0
-                }
-            }
-        }
+    let rtl = rtl == Some(true);
+    let width = band.end - band.start;
+    let mut content = extent(text, line);
+    // Word counts the spaces that end a right-to-left paragraph.
+    if rtl && line.bytes.end == text.len() && line.advance <= width {
+        content = 0..line.advance;
+    }
+    let spare = (width - (content.end - content.start)).max(0);
+    let before = match align {
+        Alignment::Center => spare / 2,
+        Alignment::End if !rtl => spare,
+        Alignment::Start | Alignment::Justify | Alignment::Distribute if rtl => spare,
+        Alignment::End | Alignment::Start | Alignment::Justify | Alignment::Distribute => 0,
+    };
+    band.start + before - content.start
 }
 
 impl Pager<'_> {
@@ -105,7 +113,7 @@ impl Pager<'_> {
         {
             return Err(PaginationError::Overflow(content.object));
         }
-        let x = aligned_x(&band, line.advance, align, content.rtl);
+        let x = aligned_x(&band, (&content.text, &line), align, content.rtl);
         let baseline = y + line.ascent;
         let clip = content.exact
             && (line.metrics.ascent > line.ascent

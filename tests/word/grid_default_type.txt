@@ -9,3 +9,6 @@ ECMA-376-1 17.6.5: a grid without a type does not change the lines.
 === lines
 1 | 36.00 | 36.00:one
 1 | 52.34 | 36.00:two
+=== word 16.0.20625
+1 | 36.00 | 36.02:one
+1 | 52.50 | 36.02:two

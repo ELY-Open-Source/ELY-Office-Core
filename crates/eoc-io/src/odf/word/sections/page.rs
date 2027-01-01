@@ -233,6 +233,7 @@ pub(super) fn xml(section: &Section, name: &str, version: &str, regular: bool) -
         NumberFormat::LowerRoman => "i",
         NumberFormat::UpperLetter => "A",
         NumberFormat::LowerLetter => "a",
+        _ => return Err(Error::Unrepresentable),
     };
     let start = if regular { None } else { section.number_start };
     let number = start

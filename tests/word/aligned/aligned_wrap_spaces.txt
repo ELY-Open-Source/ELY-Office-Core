@@ -1,0 +1,11 @@
+ECMA-376-1 17.3.1.13: spaces at the end of a wrapped line take no room when the line is aligned.
+=== settings
+<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>
+=== body
+<w:p><w:pPr><w:jc w:val="end"/></w:pPr><w:r><w:t xml:space="preserve">The quick brown fox jumps over the lazy   dog while it rains.</w:t></w:r></w:p>
+<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:t xml:space="preserve">The quick brown fox jumps over the lazy   dog while it rains.</w:t></w:r></w:p>
+=== word 16.0.20625
+1 | 36.00 | 36.98:The  | 61.00:quick  | 94.19:brown  | 133.74:fox  | 154.62:jumps  | 192.53:over  | 220.72:the  | 242.32:lazy  | 266.00:  | 269.00: 
+1 | 52.50 | 164.23:dog  | 189.39:while  | 222.39:it  | 232.94:rains.
+1 | 68.50 | 36.50:The  | 60.52:quick  | 93.71:brown  | 133.26:fox  | 154.14:jumps  | 192.05:over  | 220.24:the  | 241.84:lazy  | 266.00:  | 269.00: 
+1 | 85.00 | 100.13:dog  | 125.29:while  | 158.29:it  | 168.84:rains.

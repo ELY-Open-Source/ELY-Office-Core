@@ -1,5 +1,5 @@
 //! Styles and direct paragraphs share the same numbering instances and abstract definitions.
-use eoc_model::{NamedStyle, StyleKind};
+use eoc_model::{NamedStyle, StyleId, StyleKind};
 
 use super::numbering::Writer;
 use super::*;
@@ -30,13 +30,17 @@ fn paragraph_styles<'a, 'i>(
     })
 }
 
+/// A paragraph style whose list cannot be read, with the place of the list.
+pub(super) type Lost = (StyleId, Arc<str>, Range<usize>);
+
 pub(super) fn read(
     book: &Opc<'_>,
     root: Option<Node<'_, '_>>,
     model: &mut Model,
     catalog: &mut Catalog<'_, '_>,
-) -> Result<()> {
-    let Some(root) = root else { return Ok(()) };
+) -> Result<Vec<Lost>> {
+    let mut lost = Vec::new();
+    let Some(root) = root else { return Ok(lost) };
     let w = book.class.word();
     let mut path = None;
     for (name, node) in paragraph_styles(root, w) {
@@ -57,10 +61,12 @@ pub(super) fn read(
                         .ok_or(Error::InvalidPackage)?;
                     path = Some(Arc::<str>::from(source));
                 }
+                let part = path.as_ref().ok_or(Error::InvalidPackage)?;
+                lost.push((id, Arc::clone(part), num.range()));
                 model.report(
                     DiagnosticKind::UnsupportedObject,
                     Location::Source {
-                        part: Arc::clone(path.as_ref().ok_or(Error::InvalidPackage)?),
+                        part: Arc::clone(part),
                         bytes: num.range(),
                         object: None,
                     },
@@ -73,7 +79,7 @@ pub(super) fn read(
         meta.flow.numbering = Some(list);
         model.update_named_style(id, meta, model.style(id)?.clone())?;
     }
-    Ok(())
+    Ok(lost)
 }
 
 fn binding_changed(before: &Model, name: &NamedStyle) -> Result<bool> {

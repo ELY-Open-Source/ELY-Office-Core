@@ -7,3 +7,6 @@ ECMA-376-1 17.18.44: center and end place the line without its trailing space.
 === lines
 1 | 36.00 | 132.00:centre
 1 | 52.34 | 236.82:right
+=== word 16.0.20625
+1 | 36.00 | 132.05:centre
+1 | 52.50 | 236.86:right

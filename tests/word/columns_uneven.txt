@@ -14,3 +14,9 @@ ECMA-376-1 17.6.4: columns take their own widths and spaces.
 1 | 36.00 | 194.00:beta 
 1 | 52.34 | 194.00:gamma 
 1 | 68.69 | 194.00:delta
+=== word 16.0.20625
+1 | 36.00 | 36.00:alpha  | 70.50:beta  | 99.00:gamma  | 145.00:delta
+1 | 52.50 | 36.00:left
+1 | 68.50 | 36.00:beta 
+1 | 52.50 | 194.00:gamma 
+1 | 68.50 | 194.00:delta

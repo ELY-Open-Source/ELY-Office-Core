@@ -5,3 +5,5 @@ ECMA-376-1 17.3.2.35: spacing adds its pitch to every character.
 <w:p><w:r><w:rPr><w:spacing w:val="36"/></w:rPr><w:t xml:space="preserve">abc</w:t></w:r></w:p>
 === lines
 1 | 36.00 | 36.00:a | 44.53:b | 53.71:c
+=== word 16.0.20625
+1 | 36.00 | 36.00:abc

@@ -5,3 +5,5 @@ ECMA-376-1 17.15.1.25: automatic stops every defaultTabStop follow the last cust
 <w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="900"/></w:tabs></w:pPr><w:r><w:t xml:space="preserve">a</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t xml:space="preserve">b</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t xml:space="preserve">c</w:t></w:r></w:p>
 === lines
 1 | 36.00 | 36.00:a\t | 81.00:b\t | 96.00:c
+=== word 16.0.20625
+1 | 36.00 | 36.02:a\t | 81.02:b\t | 96.05:c

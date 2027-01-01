@@ -226,13 +226,13 @@ fn unstated_insets_have_the_size_of_powerpoint_and_follow_a_resized_slide() {
     }
 }
 
-/// PowerPoint writes settings such as kumimoji that EOC keeps without reading them.
+/// PowerPoint writes settings such as text outlines that EOC keeps without reading them.
 /// Such text is drawn and exported, its source stays as it is, and a lossy rewrite is refused.
 #[test]
 fn text_with_unread_settings_is_exported_and_kept() {
     let bytes = rewrite(decks::text(), |name, text| {
         if name.starts_with("ppt/slides/slide") {
-            let run = r#"<a:r><a:rPr lang="en-US" dirty="0" kumimoji="1"/><a:t>"#;
+            let run = r#"<a:r><a:rPr lang="en-US"><a:ln w="12700"/></a:rPr><a:t>"#;
             text.replace("<a:r><a:t>", run)
         } else {
             text
@@ -611,4 +611,75 @@ fn text_that_a_format_does_not_hold_is_converted_and_pasted_with_named_losses() 
         })
         .unwrap();
     assert!(session.encode(&underlined, SaveTarget::NewFile).is_err());
+}
+
+/// Flags of runs, details of fonts and the last paragraph mark are not in the model. Text that has
+/// them is editable, and they stay with the words they belong to.
+#[test]
+fn settings_outside_the_model_stay_when_text_of_several_runs_is_edited() {
+    let font =
+        r#"<a:latin typeface="Arial" panose="020B0604020202020204" pitchFamily="34" charset="0"/>"#;
+    let end = r#"<a:endParaRPr lang="en-US" sz="2000" dirty="0"><a:ln w="9525"><a:noFill/></a:ln></a:endParaRPr>"#;
+    let paragraphs = format!(
+        concat!(
+            r#"<a:p><a:r><a:rPr lang="en-US" b="1" dirty="0">{font}</a:rPr><a:t>Bold</a:t></a:r>"#,
+            r#"<a:r><a:rPr lang="en-US" dirty="0" err="1"/><a:t> wrod</a:t></a:r>"#,
+            r#"<a:endParaRPr lang="en-US" noProof="1"/></a:p>"#,
+            r#"<a:p><a:r><a:rPr kumimoji="1" lang="ja-JP"/><a:t>last</a:t></a:r>{end}</a:p>"#
+        ),
+        font = font,
+        end = end
+    );
+    let bytes = rewrite(decks::text(), |name, text| {
+        if name != "ppt/slides/slide1.xml" {
+            return text;
+        }
+        let from = text.find("<a:p>").unwrap();
+        let to = text.find("</p:txBody>").unwrap();
+        format!("{}{paragraphs}{}", &text[..from], &text[to..])
+    });
+    let mut session = Session::default();
+    let id = session.open_bytes(&bytes).unwrap();
+    let document = session.document(id).unwrap();
+    let state = document.snapshot().unwrap();
+    let model = state.model();
+    let text = model.slide_layers(model.slides()[0]).unwrap()[0].id;
+    assert_eq!(model.capability(text).unwrap(), Capability::Editable);
+    let target = EditTarget::Object(text);
+    assert_eq!(target.text(model).unwrap(), "Bold wrod\nlast");
+    let edited = document
+        .edit(state.version(), |tx| {
+            tx.replace_utf8(target, &[(4..4, "er")])?;
+            let italic = Format {
+                italic: Some(true),
+                ..Format::default()
+            };
+            tx.set_text_format(text, 12..16, italic)
+        })
+        .unwrap();
+    let saved = session.encode(&edited, SaveTarget::NewFile).unwrap();
+    let mut slide = String::new();
+    rewrite(saved.clone(), |name, text| {
+        if name == "ppt/slides/slide1.xml" {
+            slide = text.clone();
+        }
+        text
+    });
+    for part in [font, end, r#"err="1""#, r#"kumimoji="1""#, r#"noProof="1""#] {
+        assert_eq!(slide.matches(part).count(), 1, "{part}\n{slide}");
+    }
+    let run = |words: &str| {
+        let at = slide.find(&format!("<a:t>{words}</a:t>")).expect(words);
+        &slide[slide[..at].rfind("<a:r>").unwrap()..at]
+    };
+    assert!(run("Bolder").contains(r#"dirty="0""#) && !run("Bolder").contains("err="));
+    assert!(run(" wrod").contains(r#"err="1""#));
+    assert!(run("last").contains(r#"kumimoji="1""#) && run("last").contains(r#"i="1""#));
+    let id = session.open_bytes(&saved).unwrap();
+    let again = session.document(id).unwrap().snapshot().unwrap();
+    let model = again.model();
+    let text = model.slide_layers(model.slides()[0]).unwrap()[0].id;
+    assert_eq!(model.capability(text).unwrap(), Capability::Editable);
+    let target = EditTarget::Object(text);
+    assert_eq!(target.text(model).unwrap(), "Bolder wrod\nlast");
 }

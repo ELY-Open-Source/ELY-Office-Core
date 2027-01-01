@@ -125,7 +125,18 @@ pub fn inspect(
             DiagnosticKind::MissingFont => Kind::MissingFont,
             DiagnosticKind::MissingGlyph => Kind::MissingGlyph,
             DiagnosticKind::ExternalReference => Kind::ExternalReference,
-            DiagnosticKind::InvalidAction | DiagnosticKind::BrokenLink => Kind::InvalidAction,
+            DiagnosticKind::BrokenLink => match &issue.location {
+                Location::Object(_) => Kind::MissingMedia,
+                // A part that the file lacks is named by its relationship. Only pages are checked here.
+                Location::Source { part, .. } if part.ends_with(".rels") => {
+                    if issue.source_slide.is_none() {
+                        continue;
+                    }
+                    Kind::MissingMedia
+                }
+                _ => Kind::InvalidAction,
+            },
+            DiagnosticKind::InvalidAction => Kind::InvalidAction,
             DiagnosticKind::UnsupportedObject if issue.impact == Impact::LayoutMayDiffer => {
                 Kind::UnknownLayout
             }

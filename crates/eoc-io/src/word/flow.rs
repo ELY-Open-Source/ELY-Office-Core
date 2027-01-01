@@ -3,9 +3,13 @@ mod numbering;
 mod paragraph;
 mod style_numbers;
 
+use std::ops::Range;
 use std::sync::Arc;
 
-use eoc_model::{Break, DiagnosticKind, Location, Model, ObjectId, ParagraphFlow};
+use eoc_model::{
+    Break, DiagnosticKind, Location, Model, ObjectId, ParagraphFlow, UnreadContent, UnreadKind,
+    UnreadPlace,
+};
 use roxmltree::{Document, Node};
 
 use self::numbering::Catalog;
@@ -21,6 +25,23 @@ fn definitions<'a>(book: &Opc<'a>) -> Result<Option<Document<'a>>> {
     book.single_related(book.main, "numbering")?
         .map(|path| xml::parse(book.xml(&path)?))
         .transpose()
+}
+
+/// The label of a list is text of the page, so no output may leave it out without saying so.
+fn record_label(
+    model: &mut Model,
+    id: ObjectId,
+    part: &Arc<str>,
+    bytes: Range<usize>,
+) -> Result<()> {
+    Ok(model.record_unread(UnreadContent {
+        kind: UnreadKind::Text,
+        place: UnreadPlace::Inside(id),
+        part: Arc::clone(part),
+        bytes,
+        size: [0; 2],
+        flows: false,
+    })?)
 }
 
 fn kind(node: Node<'_, '_>, w: &str) -> Result<Option<Break>> {
@@ -84,7 +105,7 @@ pub(super) fn read(
 ) -> Result<()> {
     let doc = definitions(book)?;
     let mut catalog = Catalog::new(doc.as_ref().map(Document::root_element), book.class.word())?;
-    style_numbers::read(book, styles, model, &mut catalog)?;
+    let lost = style_numbers::read(book, styles, model, &mut catalog)?;
     if paragraphs.is_empty() {
         return Ok(());
     }
@@ -114,14 +135,17 @@ pub(super) fn read(
         if let (Some(node), Some(key)) = (num, key) {
             match catalog.bind(key) {
                 Ok(number) => flow.numbering = Some(number),
-                Err(Error::Unsupported) => model.report(
-                    DiagnosticKind::UnsupportedObject,
-                    Location::Source {
-                        part: Arc::clone(&part),
-                        bytes: node.range(),
-                        object: Some(id),
-                    },
-                )?,
+                Err(Error::Unsupported) => {
+                    model.report(
+                        DiagnosticKind::UnsupportedObject,
+                        Location::Source {
+                            part: Arc::clone(&part),
+                            bytes: node.range(),
+                            object: Some(id),
+                        },
+                    )?;
+                    record_label(model, id, &part, node.range())?;
+                }
                 Err(error) => return Err(error),
             }
         }
@@ -145,6 +169,20 @@ pub(super) fn read(
                     },
                 )?,
                 Err(error) => return Err(error),
+            }
+        }
+        if num.is_none() && !lost.is_empty() {
+            let mut style = model.object_style(id)?;
+            while let Some(key) = style {
+                if let Some((_, part, bytes)) = lost.iter().find(|(id, _, _)| *id == key) {
+                    record_label(model, id, part, bytes.clone())?;
+                    break;
+                }
+                let own = model.named_style(key)?.map(|name| &name.flow);
+                if own.is_some_and(|f| f.numbering.is_some() || f.suppress_numbering) {
+                    break;
+                }
+                style = model.style(key)?.parent;
             }
         }
         if flow != ParagraphFlow::default() {
