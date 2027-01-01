@@ -160,6 +160,9 @@ impl Model {
             for line in lines {
                 next.connector_points(line)?;
             }
+            for &copy in copies.values() {
+                next.place_media_call(copy)?;
+            }
             Ok(copies[&id])
         })
     }

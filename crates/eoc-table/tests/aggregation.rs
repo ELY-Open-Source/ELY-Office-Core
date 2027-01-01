@@ -214,7 +214,8 @@ fn scalar_coercion_is_distinct_from_values_in_arrays_and_ranges() {
             ("=AND(A3:A5)", "#VALUE!"),
             ("=OR(TRUE,#N/A)", "#N/A"),
             ("=AND(FALSE,#REF!)", "#REF!"),
-            ("=SUM(A:A,#REF!)", "#N/A"),
+            ("=SUM(A:A,#REF!)", "#REF!"),
+            ("=SUM(A:A,1E308,1E308)", "#N/A"),
             ("=PRODUCT(A6:A7)", "#N/A"),
             ("=SUMPRODUCT(A1:A3,B1:B2)", "#VALUE!"),
             ("=SUMPRODUCT(B6:B7,A6:A7)", "#N/A"),
@@ -235,11 +236,12 @@ fn rank_statistics_avoid_overflow_and_expand_the_requested_order() {
                 1.,
             ),
             ("=_xlfn.STDEV.S({1,3,5})", 2.),
-            ("=STDEV.S(-1E200,1E200)", 2.0_f64.sqrt() * 1e200),
+            ("=STDEV.S(-1E150,1E150)", 2.0_f64.sqrt() * 1e150),
             ("=MEDIAN(1E308,1E308)", 1e308),
             ("=MEDIAN({2,1,2,5,8})", 2.),
             ("=PERMUT(5.9,2.9)", 20.),
             ("=PERMUT(9,0)", 1.),
+            ("=PERMUT(0,0)", 1.),
         ],
     );
     errors(
@@ -252,7 +254,8 @@ fn rank_statistics_avoid_overflow_and_expand_the_requested_order() {
             ("=LARGE({1,2},0)", "#NUM!"),
             ("=PERMUT(1,2)", "#NUM!"),
             ("=PERMUT(200,171)", "#NUM!"),
-            ("=PERMUT(0,0)", "#NUM!"),
+            ("=PERMUT(0,1)", "#NUM!"),
+            ("=STDEV.S(-1E200,1E200)", "#NUM!"),
             (r#"=PERMUT("A",2)"#, "#VALUE!"),
         ],
     );
@@ -315,14 +318,15 @@ fn conditional_aggregates_pair_rows_by_offset_and_ignore_unmatched_errors() {
             (r#"=MAXIFS(B1:B10,A1:A10,"Z")"#, 0.),
             (r#"=MINIFS(B1:B10,A1:A10,"Z")"#, 0.),
             (r#"=COUNTIF(A1:A10,"A?")"#, 3.),
-            (r#"=COUNTIF(A1:A10,"<>")"#, 8.),
+            (r#"=COUNTIF(A1:A10,"<>")"#, 9.),
             (r#"=COUNTIF(A1:A10,"")"#, 2.),
             (r##"=COUNTIF(B1:B10,"#N/A")"##, 1.),
             ("=COUNTIF(A1:A10,9)", 2.),
             ("=COUNTIF(C1:C10,D1)", 1.),
             ("=COUNTIF(C1:C10,TRUE)", 1.),
-            ("=AVERAGEIFS(B1:B10,C1:C10,0)", 5.5),
-            ("=SUMIFS(C1:C10,A1:A10,9)", 1.),
+            ("=AVERAGEIFS(B1:B10,C1:C10,0)", 1.),
+            ("=MAXIFS(B1:B10,C1:C10,#REF!)", 0.),
+            ("=SUMIFS(C1:C10,A1:A10,9)", 0.),
             (r#"=COUNTIFS(A1:A10,"A*",C1:C10,">1")"#, 4.),
             (r#"=SUMIF(C1:C10,">1")"#, 15.),
             (r#"=AVERAGEIF(C1:C10,">1")"#, 3.),
@@ -336,7 +340,6 @@ fn conditional_aggregates_pair_rows_by_offset_and_ignore_unmatched_errors() {
             (r#"=AVERAGEIFS(B1:B10,A1:A10,"Z")"#, "#DIV/0!"),
             (r#"=SUMIFS(B1:B9,A1:A10,"A")"#, "#VALUE!"),
             (r#"=COUNTIFS(A1:A10,"A",B1:B2,0)"#, "#VALUE!"),
-            ("=MAXIFS(B1:B10,C1:C10,#REF!)", "#REF!"),
             ("=COUNTIF(#REF!,#N/A)", "#REF!"),
             ("=SUMIF(A1:A10,1,XFD1048576)", "#REF!"),
         ],
@@ -486,7 +489,7 @@ fn date_criteria_share_the_formula_calendar_including_serial_sixty() {
 }
 
 #[test]
-fn sumsq_and_sample_deviation_distinguish_direct_errors_from_range_and_array_errors() {
+fn sumsq_and_sample_deviation_return_typed_errors_before_those_of_ranges_and_arrays() {
     let model = book([
         (0, 0, V::Number(1.)),
         (1, 0, V::Error("#N/A".into())),
@@ -495,8 +498,15 @@ fn sumsq_and_sample_deviation_distinguish_direct_errors_from_range_and_array_err
         (4, 0, V::Number(5.)),
     ]);
     for (function, n) in [("SUMSQ", 35.), ("STDEV", 2.), ("STDEV.S", 2.)] {
-        for data in ["A1:A5", "A1,A2,A3,A4,A5", "{1,#N/A,3,#REF!,5}"] {
+        for data in ["A1,A3,A5", "{1,3,5}"] {
             check(&model, &format!("={function}({data})"), Number(n));
+        }
+        for data in ["A1:A5", "A1,A2,A3,A4,A5", "{1,#N/A,3,#REF!,5}"] {
+            check(
+                &model,
+                &format!("={function}({data})"),
+                Error("#N/A".into()),
+            );
         }
         check(
             &model,

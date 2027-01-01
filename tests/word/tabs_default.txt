@@ -1,0 +1,7 @@
+ECMA-376-1 17.15.1.25: automatic stops every defaultTabStop follow the last custom stop.
+=== settings
+<w:defaultTabStop w:val="400"/><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>
+=== body
+<w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="900"/></w:tabs></w:pPr><w:r><w:t xml:space="preserve">a</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t xml:space="preserve">b</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t xml:space="preserve">c</w:t></w:r></w:p>
+=== lines
+1 | 36.00 | 36.00:a\t | 81.00:b\t | 96.00:c

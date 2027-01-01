@@ -5,6 +5,51 @@ use roxmltree::Node;
 use crate::word::{sections::on, whitespace};
 use crate::{Error, Result};
 
+/// Options that change lines or pages and that the layout does not carry out.
+fn unsupported(name: &str) -> bool {
+    matches!(
+        name,
+        "alignTablesRowByRow"
+            | "allowSpaceOfSameStyleInTable"
+            | "applyBreakingRules"
+            | "autofitToFirstFixedWidthCell"
+            | "autoSpaceLikeWord95"
+            | "balanceSingleByteDoubleByteWidth"
+            | "cachedColBalance"
+            | "displayHangulFixedWidth"
+            | "doNotAutofitConstrainedTables"
+            | "doNotBreakConstrainedForcedTable"
+            | "doNotBreakWrappedTables"
+            | "doNotSnapToGridInCell"
+            | "doNotSuppressIndentation"
+            | "doNotUseEastAsianBreakRules"
+            | "doNotVertAlignCellWithSp"
+            | "doNotVertAlignInTxbx"
+            | "footnoteLayoutLikeWW8"
+            | "forgetLastTabAlignment"
+            | "growAutofit"
+            | "layoutRawTableWidth"
+            | "layoutTableRowsApart"
+            | "lineWrapLikeWord6"
+            | "mwSmallCaps"
+            | "noLeading"
+            | "noSpaceRaiseLower"
+            | "shapeLayoutLikeWW8"
+            | "spaceForUL"
+            | "spacingInWholePoints"
+            | "subFontBySize"
+            | "suppressBottomSpacing"
+            | "suppressTopSpacingWP"
+            | "truncateFontHeightsLikeWP6"
+            | "useAltKinsokuLineBreakRules"
+            | "useAnsiKerningPairs"
+            | "useWord97LineBreakRules"
+            | "wpJustification"
+            | "wpSpaceWidth"
+            | "wrapTrailSpaces"
+    )
+}
+
 // CT_Compat has independent on/off properties in addition to namespaced compatSetting values.
 fn switch(name: &str) -> bool {
     matches!(
@@ -127,6 +172,9 @@ pub(super) fn read(settings: &mut WordSettings, node: Node<'_, '_>, w: &str) -> 
             .is_some()
         {
             return Err(Error::InvalidPackage);
+        }
+        if value && unsupported(name) {
+            return Ok(false);
         }
         &["val"]
     } else {

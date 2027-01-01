@@ -8,6 +8,7 @@ use crate::documents::file_error;
 use crate::export::{DocumentOutput, OutputError, PageSelection, PaginationMetrics, PdfError};
 use crate::files::{check_formulas, check_target};
 use crate::model::memory::{Category, Charge, Priority, Scope};
+use crate::model::tasks::TaskSpec;
 use crate::model::{Document, Snapshot, Version};
 use crate::storage::Bound;
 use crate::text::Fonts;
@@ -171,10 +172,15 @@ impl Engine {
         queue: Queue,
         job: OutputJob,
     ) -> std::result::Result<Task<OutputPlan, FileError>, EngineError> {
-        self.submit(queue, move |context| {
-            context.check()?;
-            job.preflight().map_err(file_error)
-        })
+        self.start(
+            TaskSpec::new(queue)
+                .document(job.version().document)
+                .detached(),
+            move |context| {
+                context.check()?;
+                job.preflight().map_err(file_error)
+            },
+        )
     }
 
     /// Encode in memory. `Session::plan_output` hands the result to `Storage` without encoding again.
@@ -183,7 +189,10 @@ impl Engine {
         queue: Queue,
         job: OutputJob,
     ) -> std::result::Result<Task<EncodedOutput, FileError>, EngineError> {
-        self.submit(queue, move |context| {
+        let spec = TaskSpec::new(queue)
+            .document(job.version().document)
+            .detached();
+        self.start(spec, move |context| {
             context.check()?;
             // A save may use the reserve, so a full ledger cannot strand unsaved edits.
             let scope = context.scope_on(job.snapshot.scope().as_ref(), Priority::Essential);
@@ -215,7 +224,10 @@ impl Engine {
         options: PrintOptions,
         selection: PageSelection,
     ) -> std::result::Result<Task<PdfOutput, ExportError>, EngineError> {
-        self.submit(queue, move |context: &TaskContext| {
+        let spec = TaskSpec::new(queue)
+            .document(snapshot.version().document)
+            .detached();
+        self.start(spec, move |context: &TaskContext| {
             context.check()?;
             let scope = context.scope_on(snapshot.scope().as_ref(), Priority::Ordinary);
             let output = |error| TaskError::Failed(ExportError::Output(error));

@@ -2,6 +2,8 @@ use super::*;
 use crate::{FileFormat, Input, Package};
 use eoc_model::{Drawing, Shape};
 
+mod calls;
+mod native;
 mod steps;
 mod targets;
 
@@ -175,6 +177,37 @@ fn presets_paths_text_targets_and_sequence_edits_roundtrip_on_their_own_pages() 
         }
         assert!(source.contains(&format!(r#"accel="{}""#, measure(class, 12500))));
         roundtrip(parts)?;
+    }
+    Ok(())
+}
+
+/// PowerPoint's Peek In rises from below its resting edge under `wipe(up)`, so only the upper part
+/// shows at first. A filter therefore names the edge where the wipe begins.
+#[test]
+fn a_wipe_is_stored_under_the_edge_where_it_begins() -> Result<()> {
+    use Direction::{Down, Left, Right, Up};
+    for (moves, code, filter) in [
+        (Right, 8, "wipe(left)"),
+        (Left, 2, "wipe(right)"),
+        (Down, 1, "wipe(up)"),
+        (Up, 4, "wipe(down)"),
+    ] {
+        for effect in [Effect::WipeIn, Effect::WipeOut] {
+            let parts = sample(FileFormat::Pptx(Conformance::Transitional), |text, _| {
+                let mut item = EffectNode::new(text, effect.clone());
+                item.direction = Some(moves);
+                vec![item]
+            })?;
+            let source = parts.text(PATH)?;
+            assert!(source.contains(&format!(r#"presetSubtype="{code}""#)));
+            assert!(source.contains(&format!(r#"filter="{filter}""#)));
+            let state = Package::open(&parts.encode()?)?.1.snapshot()?;
+            let page = state.model().slides()[0];
+            assert_eq!(
+                state.model().slide_animations(page)?[0].direction,
+                Some(moves)
+            );
+        }
     }
     Ok(())
 }

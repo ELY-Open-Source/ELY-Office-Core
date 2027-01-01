@@ -1,9 +1,13 @@
 import json
+import os
 import unittest
 from collections import defaultdict
 from decimal import Decimal
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from replay import TABLES, baseline, cases, commands
+from replay import NEEDS, TABLES, baseline, cases, commands, unverified
+from run_replay import check_fresh, sources
 
 
 class ReplayCatalog(unittest.TestCase):
@@ -122,3 +126,27 @@ class ReplayCatalog(unittest.TestCase):
                             self.assertTrue(value.strip())
                         if value.startswith("$") and value[1:].isalpha():
                             self.assertIn(value[1:], row["before"])
+
+    def test_every_open_case_names_one_need_and_one_reason(self):
+        ids = [key for name in TABLES for key in self.tables[name]]
+        ledger = unverified()
+        self.assertEqual(list(ledger), [key for key in ids if key in ledger])
+        self.assertTrue(ledger.keys().isdisjoint(self.tables["active"]))
+        for key, (need, reason) in ledger.items():
+            with self.subTest(case=key):
+                self.assertIn(need, NEEDS)
+                self.assertRegex(reason, r"^[A-Za-z].+\.$")
+        self.assertEqual({need for need, _ in ledger.values()}, set(NEEDS))
+
+    def test_a_program_older_than_a_source_is_refused(self):
+        for group in sources():
+            self.assertTrue(all(path.is_file() for path in group))
+        with TemporaryDirectory() as folder:
+            program, source = Path(folder, "host"), Path(folder, "main.rs")
+            for path, seconds in ((program, 20), (source, 10)):
+                path.write_bytes(b"1")
+                os.utime(path, (seconds, seconds))
+            check_fresh(program, [source])
+            os.utime(source, (30, 30))
+            with self.assertRaises(ValueError):
+                check_fresh(program, [source])

@@ -115,12 +115,13 @@ fn gutter(area: WrapRect) -> i64 {
 }
 
 impl Pager<'_> {
-    pub(super) fn review_output(&mut self) -> Result<()> {
+    pub(super) fn review_output(&mut self, kept: &[bool], costs: &mut [usize]) -> Result<()> {
         if self.options.review_view() == ReviewView::Markup {
             for page in 0..self.pages.len() {
-                let Some(area) = self.pages[page].review_area else {
+                let Some(area) = self.pages[page].review_area.filter(|_| !kept[page]) else {
                     continue;
                 };
+                let before = self.budget;
                 let inset = gutter(area);
                 let width = (inset / 3).clamp(1, emu(12));
                 let x = if area.left == 0 {
@@ -150,6 +151,7 @@ impl Pager<'_> {
                         )?;
                     }
                 }
+                costs[page] += before - self.budget;
             }
         }
         if self.comments {

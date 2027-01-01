@@ -411,6 +411,7 @@ fn a_turn_during_a_transition_revokes_its_frame_and_never_reuses_its_sound() -> 
 
 #[test]
 fn media_clicks_made_before_a_custom_show_are_not_asked_for_again() -> Result<()> {
+    use eoc_model::MediaCall;
     use eoc_show::session::MediaCue;
     let mut d = deck(2)?;
     let clip = |name: &str| SlideMedia {
@@ -447,14 +448,20 @@ fn media_clicks_made_before_a_custom_show_are_not_asked_for_again() -> Result<()
         page: Some(d.pages[page]),
         reverse,
     };
+    let play = |object| MediaCue::Call {
+        object,
+        call: MediaCall::PlayFrom(0),
+        rewind: false,
+        ago_ms: 0,
+    };
     assert_eq!(
         show.take_media_cues()?,
         [
             turn(0, false),
-            MediaCue::Start(one),
+            play(one),
             turn(1, false),
             turn(0, true),
-            MediaCue::Start(two),
+            play(two),
         ]
     );
     Ok(())

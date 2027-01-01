@@ -1,6 +1,6 @@
 """Times EOC against the installed Microsoft Office in paired rounds, using the eoc-bench driver and bench/manifest.json.
 
-python -B bench/office/timing_run.py prepare <eoc-bench.exe>                      copy the driver to a local disk, compile the adapter
+python -B bench/office/timing_run.py prepare <eoc-bench.exe> <commit>             copy the driver to a local disk, compile the adapter
 python -B bench/office/timing_run.py run --lock <office.py> <name> <scenario>...  one measured run, at most 15 minutes
 python -B bench/office/timing_run.py overhead --lock <office.py>                  cost of single calls into each application
 
@@ -20,7 +20,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 BENCH = HERE.parent
 OUT = BENCH / "out" / "office"
-DRIVER = OUT / "eoc-bench.exe"
+DRIVER, BUILDS = OUT / "eoc-bench.exe", OUT / "builds.json"
 # A run that is still going keeps the library of its own sources open.
 LIBRARY = OUT / f"timing-{sha256(b''.join(p.read_bytes() for p in sorted(HERE.glob('timing_*.cs')))).hexdigest()[:12]}.dll"
 APPS = {"doc": ("word", "WINWORD.EXE", []), "table": ("excel", "EXCEL.EXE", ["evaluated"]),
@@ -148,7 +148,11 @@ def prepare(args):
         shutil.copyfile(args.driver, DRIVER)
     if not LIBRARY.exists():
         subprocess.run([powershell(), *adapter("-Compile")], check=True)
-    print(digest(DRIVER), digest(LIBRARY))
+    # The table names the commit of every driver that made a record.
+    known = json.loads(BUILDS.read_text(encoding="utf-8")) if BUILDS.exists() else {}
+    known[digest(DRIVER)] = args.commit
+    BUILDS.write_text(json.dumps(known, indent=1), encoding="utf-8")
+    print(digest(DRIVER), args.commit, digest(LIBRARY))
     return 0
 
 
@@ -171,6 +175,7 @@ def main():
     commands = parser.add_subparsers(required=True)
     part = commands.add_parser("prepare")
     part.add_argument("driver")
+    part.add_argument("commit", help="commit that the driver was built from")
     part.set_defaults(act=prepare)
     part = commands.add_parser("run")
     part.add_argument("--lock", required=True)

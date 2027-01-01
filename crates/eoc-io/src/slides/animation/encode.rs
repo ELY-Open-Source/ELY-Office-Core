@@ -42,16 +42,22 @@ fn preset(event: &EffectNode) -> (&'static str, u8, u8) {
         FlyIn | FlyOut => 2,
         WipeIn | WipeOut => 22,
         ZoomIn | ZoomOut => 23,
-        FloatIn | FloatOut => 30,
+        // Rising and sinking are two presets, and an exit plays the entrance backwards.
+        FloatIn if event.direction == Some(Direction::Down) => 47,
+        FloatIn => 42,
+        FloatOut if event.direction == Some(Direction::Down) => 42,
+        FloatOut => 47,
         GrowShrink => 6,
         Blink => 35,
-        Path(_) => 0,
+        Path(_) | Media(_) => 0,
     };
     let sub = match event.effect {
         ZoomIn => 16,
         ZoomOut => 32,
-        FlyIn | FloatIn => event.direction.map(reversed).map_or(0, direction),
-        FlyOut | FloatOut | WipeIn | WipeOut => event.direction.map_or(0, direction),
+        FloatIn | FloatOut if event.direction == Some(Direction::Down) => 0,
+        // A wipe is named after the side where it starts, also when it hides.
+        FlyIn | FloatIn | WipeIn | WipeOut => event.direction.map(reversed).map_or(0, direction),
+        FlyOut | FloatOut => event.direction.map_or(0, direction),
         _ => 0,
     };
     (class, code, sub)
@@ -89,6 +95,21 @@ fn guide(class: Conformance, value: &MotionGuide) -> Result<(String, String)> {
         )
     });
     Ok((attrs, center))
+}
+
+pub(super) fn repeats(value: Option<f64>) -> Result<String> {
+    Ok(value
+        .map(|v| ratio(v, 1000).map(|n| n.to_string()))
+        .transpose()?
+        .unwrap_or_else(|| "indefinite".into()))
+}
+
+pub(super) fn ending_fill(value: &EffectNode) -> &'static str {
+    if value.exit == End::Reset {
+        "remove"
+    } else {
+        "hold"
+    }
 }
 
 impl<'m> Writer<'m> {
@@ -138,7 +159,7 @@ impl<'m> Writer<'m> {
         target: &str,
         ms: u32,
         attrs: &str,
-        attribute: &str,
+        attributes: &[&str],
         delay: u32,
     ) -> Result<String> {
         let id = self.id()?;
@@ -147,10 +168,11 @@ impl<'m> Writer<'m> {
         } else {
             format!(r#"<p:stCondLst><p:cond delay="{delay}"/></p:stCondLst>"#)
         };
-        let names = if attribute.is_empty() {
+        let names = if attributes.is_empty() {
             String::new()
         } else {
-            format!("<p:attrNameLst><p:attrName>{attribute}</p:attrName></p:attrNameLst>")
+            let list = attributes.join("</p:attrName><p:attrName>");
+            format!("<p:attrNameLst><p:attrName>{list}</p:attrName></p:attrNameLst>")
         };
         Ok(format!(
             r#"<p:cBhvr><p:cTn id="{id}" dur="{ms}" {attrs}>{begin}</p:cTn>{target}{names}</p:cBhvr>"#
@@ -165,7 +187,7 @@ impl<'m> Writer<'m> {
         delay: u32,
         attrs: &str,
     ) -> Result<String> {
-        let behavior = self.behavior(target, ms, attrs, "style.visibility", delay)?;
+        let behavior = self.behavior(target, ms, attrs, &["style.visibility"], delay)?;
         let value = if visible { "visible" } else { "hidden" };
         Ok(format!(
             r#"<p:set>{behavior}<p:to><p:strVal val="{value}"/></p:to></p:set>"#
@@ -177,6 +199,43 @@ impl<'m> Writer<'m> {
         Ok(format!(
             r#"<p:subTnLst><p:set><p:cBhvr><p:cTn id="{id}" dur="1" fill="hold" display="0" masterRel="{relation}" afterEffect="1">{begin}</p:cTn>{target}<p:attrNameLst><p:attrName>style.visibility</p:attrName></p:attrNameLst></p:cBhvr><p:to><p:strVal val="hidden"/></p:to></p:set></p:subTnLst>"#
         ))
+    }
+
+    /// Moves the object from just outside the slide, or by a tenth of it, and back for an exit.
+    fn travel(&mut self, event: &EffectNode, target: &str) -> Result<String> {
+        let entrance = event.effect.entrance();
+        let floating = matches!(event.effect, Effect::FloatIn | Effect::FloatOut);
+        let base = if floating { "" } else { r#" additive="base""# };
+        // An entrance refers to the resting place, an exit to the place it leaves.
+        let mark = if entrance { "#" } else { "" };
+        let (x, y) = vector(event.direction);
+        let mut result = String::new();
+        for (axis, size, along) in [("ppt_x", "ppt_w", x), ("ppt_y", "ppt_h", y)] {
+            let side = if entrance { -along } else { along };
+            let away = match (side.signum(), floating) {
+                (0, _) => format!("{mark}{axis}"),
+                (1, true) => format!("{mark}{axis}+.1"),
+                (_, true) => format!("{mark}{axis}-.1"),
+                (1, false) => format!("1+{mark}{size}/2"),
+                (_, false) => format!("0-{mark}{size}/2"),
+            };
+            let rest = format!("{mark}{axis}");
+            let ends = if entrance { [away, rest] } else { [rest, away] };
+            let id = self.id()?;
+            let ms = event.duration_ms;
+            let steps: String = [0, 100_000]
+                .iter()
+                .zip(ends)
+                .map(|(&at, value)| {
+                    let at = measure(self.class, at);
+                    format!(r#"<p:tav tm="{at}"><p:val><p:strVal val="{value}"/></p:val></p:tav>"#)
+                })
+                .collect();
+            result.push_str(&format!(
+                r#"<p:anim calcmode="lin" valueType="num"><p:cBhvr{base}><p:cTn id="{id}" dur="{ms}" fill="hold"/>{target}<p:attrNameLst><p:attrName>{axis}</p:attrName></p:attrNameLst></p:cBhvr><p:tavLst>{steps}</p:tavLst></p:anim>"#
+            ));
+        }
+        Ok(result)
     }
 
     fn actions(&mut self, event: &EffectNode, target: &str) -> Result<String> {
@@ -194,53 +253,43 @@ impl<'m> Writer<'m> {
             actions.push_str(&self.set(target, true, ms, 0, HOLD)?);
         }
         match &event.effect {
-            Appear | Disappear => {}
+            // Calls are written on their own, see `calls::write`.
+            Appear | Disappear | Media(_) => {}
             FadeIn | FadeOut | WipeIn | WipeOut => {
                 let filter = if matches!(event.effect, WipeIn | WipeOut) {
                     match event.direction.unwrap_or(Direction::Up) {
-                        Direction::Left => "wipe(left)",
-                        Direction::Right => "wipe(right)",
-                        Direction::Down => "wipe(down)",
-                        Direction::Up => "wipe(up)",
+                        Direction::Left => "wipe(right)",
+                        Direction::Right => "wipe(left)",
+                        Direction::Down => "wipe(up)",
+                        Direction::Up => "wipe(down)",
                         _ => return Err(Error::Unrepresentable),
                     }
                 } else {
                     "fade"
                 };
-                let b = self.behavior(target, duration, HOLD, "", 0)?;
+                let b = self.behavior(target, duration, HOLD, &[], 0)?;
                 actions.push_str(&format!(
                     r#"<p:animEffect transition="{mode}" filter="{filter}">{b}</p:animEffect>"#
                 ));
             }
-            FlyIn | FlyOut | FloatIn | FloatOut | Path(_) => {
-                let path = if let Path(path) = &event.effect {
-                    escape(path)?
-                } else {
-                    let floating = matches!(event.effect, FloatIn | FloatOut);
-                    let (x, y) = vector(event.direction);
-                    let factor = if floating { 0.1 } else { 1.0 };
-                    let dx = f64::from(x) * factor;
-                    let dy = f64::from(y) * factor;
-                    if floating {
-                        let b = self.behavior(target, duration, HOLD, "", 0)?;
-                        actions.push_str(&format!(
-                            r#"<p:animEffect transition="{mode}" filter="fade">{b}</p:animEffect>"#
-                        ));
-                    }
-                    if mode == "in" {
-                        format!("M {} {} L 0 0 E", -dx, -dy)
-                    } else {
-                        format!("M 0 0 L {dx} {dy} E")
-                    }
-                };
-                let b = self.behavior(target, duration, HOLD, "", 0)?;
+            FlyIn | FlyOut => actions.push_str(&self.travel(event, target)?),
+            FloatIn | FloatOut => {
+                let b = self.behavior(target, duration, HOLD, &[], 0)?;
+                actions.push_str(&format!(
+                    r#"<p:animEffect transition="{mode}" filter="fade">{b}</p:animEffect>"#
+                ));
+                actions.push_str(&self.travel(event, target)?);
+            }
+            Path(path) => {
+                let path = escape(path)?;
+                let b = self.behavior(target, duration, HOLD, &["ppt_x", "ppt_y"], 0)?;
                 let (attrs, center) = guide(self.class, &event.motion)?;
                 actions.push_str(&format!(
                     r#"<p:animMotion path="{path}" {attrs}>{b}{center}</p:animMotion>"#
                 ));
             }
             ZoomIn | ZoomOut | GrowShrink => {
-                let b = self.behavior(target, duration, HOLD, "", 0)?;
+                let b = self.behavior(target, duration, HOLD, &[], 0)?;
                 let point = |name: &str, value| {
                     let scale = measure(self.class, value);
                     format!(r#"<p:{name} x="{scale}" y="{scale}"/>"#)
@@ -252,13 +301,17 @@ impl<'m> Writer<'m> {
                 };
                 actions.push_str(&format!("<p:animScale>{b}{scale}</p:animScale>"));
             }
-            Blink => actions.push_str(&self.set(
-                target,
-                false,
-                (duration / 2).max(1),
-                0,
-                r#"fill="remove""#,
-            )?),
+            Blink => {
+                let b = self.behavior(target, duration, HOLD, &["style.visibility"], 0)?;
+                let steps = [(0, "hidden"), (50_000, "visible")].map(|(at, value)| {
+                    let at = measure(self.class, at);
+                    format!(r#"<p:tav tm="{at}"><p:val><p:strVal val="{value}"/></p:val></p:tav>"#)
+                });
+                actions.push_str(&format!(
+                    r#"<p:anim calcmode="discrete" valueType="str">{b}<p:tavLst>{}</p:tavLst></p:anim>"#,
+                    steps.concat()
+                ));
+            }
         }
         if event.effect.exit() {
             let (ms, delay) = if matches!(event.effect, Disappear) {
@@ -277,6 +330,15 @@ impl<'m> Writer<'m> {
             .shapes
             .get(&value.target)
             .ok_or(Error::Unrepresentable)?;
+        let mode = match value.start {
+            Start::WithPrevious | Start::WithBlock => "withEffect",
+            Start::AfterPrevious => "afterEffect",
+            _ => "clickEffect",
+        };
+        if let Effect::Media(call) = value.effect {
+            let behavior = self.id()?;
+            return calls::write(value, call, [id, behavior], spid, (mode, delay));
+        }
         let (class, code, sub) = preset(value);
         let group =
             self.builds
@@ -286,21 +348,8 @@ impl<'m> Writer<'m> {
         } else {
             format!(r#" presetSubtype="{sub}""#)
         };
-        let mode = match value.start {
-            Start::WithPrevious | Start::WithBlock => "withEffect",
-            Start::AfterPrevious => "afterEffect",
-            _ => "clickEffect",
-        };
-        let fill = if value.exit == End::Reset {
-            "remove"
-        } else {
-            "hold"
-        };
-        let repeat = value
-            .repeat
-            .map(|v| ratio(v, 1000).map(|n| n.to_string()))
-            .transpose()?
-            .unwrap_or_else(|| "indefinite".into());
+        let fill = ending_fill(value);
+        let repeat = repeats(value.repeat)?;
         let limit = value
             .repeat_for_ms
             .map_or_else(String::new, |ms| format!(r#" repeatDur="{ms}""#));

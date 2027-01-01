@@ -5,15 +5,16 @@ use std::num::NonZeroU64;
 use eoc::export::sheet::{SheetOptions, SheetOutput, SheetPages};
 use eoc::export::show::{self, Output};
 use eoc::export::{DocumentOutput, PageSelection};
-use eoc::model::{Cell, Object, Snapshot, Table};
+use eoc::model::{Cell, Drawing, Object, Shape, Snapshot, Table};
 use eoc::render::simd::{Backend, Kernels, Operator};
 use eoc::render::{DeviceRect, DisplayList, Viewport};
 use eoc::table::eval::Context;
 use eoc::table::format::Locale;
 use eoc::text::Fonts;
 use eoc::{
-    Conformance, DocumentApp, Engine, Feature, FormatSupport, ImportFormat, Input, InstructionSet,
-    Layout, Limits, SaveTarget, Session, Source, Support, SupportReason, delimited, probe,
+    Conformance, DocumentApp, Engine, Feature, FileFormat, FormatSupport, ImportFormat, Input,
+    InstructionSet, Layout, Limits, SaveTarget, Session, Source, Support, SupportReason, delimited,
+    probe,
 };
 
 use super::container::{unzip, zip};
@@ -152,13 +153,33 @@ fn reported_instructions_are_those_the_kernels_run() {
     }
 }
 
+/// A new file with an object to edit, which the empty page of a new deck lacks.
+fn native(format: FileFormat) -> Vec<u8> {
+    let mut session = Session::default();
+    let id = session.create(format).unwrap();
+    let document = session.document(id).unwrap();
+    let mut snapshot = document.snapshot().unwrap();
+    if let Some(&page) = snapshot.model().slides().first() {
+        let side = 914_400;
+        let square = Drawing {
+            left_emu: side,
+            top_emu: side,
+            width_emu: side as u64,
+            height_emu: side as u64,
+            shape: Shape::Rectangle,
+        };
+        snapshot = document
+            .edit(snapshot.version(), |tx| {
+                tx.insert_on_slide(page, square).map(|_| ())
+            })
+            .unwrap();
+    }
+    session.encode(&snapshot, SaveTarget::NewFile).unwrap()
+}
+
 /// The new file of an app with its declared type replaced.
 fn retyped(app: DocumentApp, from: &str, to: &str) -> Vec<u8> {
-    let mut session = Session::default();
-    let id = session.create(app.default_format()).unwrap();
-    let snapshot = session.document(id).unwrap().snapshot().unwrap();
-    let bytes = session.encode(&snapshot, SaveTarget::NewFile).unwrap();
-    edited(&bytes, from, to)
+    edited(&native(app.default_format()), from, to)
 }
 
 fn edited(bytes: &[u8], from: &str, to: &str) -> Vec<u8> {
@@ -180,12 +201,6 @@ fn sample(input: Input) -> Vec<u8> {
         DocumentApp::Doc => ("wordprocessingml.document", "word.document"),
         DocumentApp::Table => ("spreadsheetml.sheet", "excel.sheet"),
         DocumentApp::Show => ("presentationml.presentation", "powerpoint.presentation"),
-    };
-    let native = |format| {
-        let mut session = Session::default();
-        let id = session.create(format).unwrap();
-        let snapshot = session.document(id).unwrap().snapshot().unwrap();
-        session.encode(&snapshot, SaveTarget::NewFile).unwrap()
     };
     let mut rng = Rng::new(7);
     match input {

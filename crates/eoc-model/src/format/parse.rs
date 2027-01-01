@@ -87,11 +87,21 @@ impl Condition {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) enum SystemFormat {
+    LongDate,
+    Time,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct Section {
     pub color: Option<FormatColor>,
     pub locale: Option<Locale>,
     pub condition: Option<Condition>,
+    /// The date or time format of the system replaces the section.
+    pub system: Option<SystemFormat>,
+    /// East Asian locales write the digits of this section as ideographs.
+    pub ideographs: bool,
     pub tokens: Vec<Token>,
     pub pattern: Pattern,
 }
@@ -150,7 +160,11 @@ impl Section {
             }
             *locale_seen = true;
             let symbol = if let Some((symbol, id)) = id.split_once('-') {
-                self.locale = Some(Locale::code(id)?);
+                match id.to_ascii_uppercase().as_str() {
+                    "F800" => self.system = Some(SystemFormat::LongDate),
+                    "F400" => self.system = Some(SystemFormat::Time),
+                    _ => self.locale = Some(Locale::code(id)?),
+                }
                 symbol
             } else {
                 id
@@ -168,6 +182,11 @@ impl Section {
             && s.chars().all(|ch| ch.eq_ignore_ascii_case(&unit))
         {
             self.tokens.push(Token::Elapsed(unit, s.len() as u8));
+        } else if matches!(
+            s.to_ascii_uppercase().as_str(),
+            "DBNUM1" | "DBNUM2" | "DBNUM3" | "DBNUM4"
+        ) {
+            self.ideographs = true;
         } else {
             if self.color.is_some() || self.condition.is_some() || !self.tokens.is_empty() {
                 return Err(InvalidFormat);
@@ -182,12 +201,15 @@ impl Section {
             color: None,
             locale: None,
             condition: None,
+            system: None,
+            ideographs: false,
             tokens: Vec::new(),
             pattern: Pattern::Literal,
         };
         let mut fill = false;
         let mut locale = false;
         let mut next = false;
+        let mut colon = false;
         while let Some(ch) = chars.next() {
             let token = match ch.to_ascii_lowercase() {
                 ';' => {
@@ -226,7 +248,10 @@ impl Section {
                 ',' => Token::Comma,
                 '%' => Token::Percent,
                 '/' => Token::Slash,
-                unit @ ('y' | 'm' | 'd' | 'h' | 's') => {
+                // Only a lower case e or b names a year. N and an upper case E or B stay reserved.
+                'n' => return Err(InvalidFormat),
+                'e' | 'b' if ch.is_ascii_uppercase() => return Err(InvalidFormat),
+                unit @ ('y' | 'm' | 'd' | 'h' | 's' | 'e' | 'b' | 'g') => {
                     let mut count = 1;
                     while chars
                         .clone()
@@ -246,12 +271,20 @@ impl Section {
                     short: true,
                     lower: ch == 'a',
                 },
-                c if c.is_ascii_alphabetic() => return Err(FormatError::UnsupportedFormat),
-                _ => Token::Literal(ch.to_string()),
+                _ => {
+                    colon |= ch == ':';
+                    Token::Literal(ch.to_string())
+                }
             };
             section.tokens.push(token);
         }
+        if section.tokens.is_empty() && (section.color.is_some() || section.condition.is_some()) {
+            section.tokens.push(Token::General);
+        }
         section.pattern = section.compile()?;
+        if colon && matches!(section.pattern, Pattern::Number(_) | Pattern::Fraction(_)) {
+            return Err(InvalidFormat);
+        }
         Ok((section, next))
     }
 
@@ -286,16 +319,13 @@ impl Section {
         if date {
             return Calendar::parse(tokens).map(Pattern::Date);
         }
-        if digits {
+        if digits || tokens.contains(&Token::Point) {
             if tokens.contains(&Token::Slash) {
                 return Fraction::parse(tokens).map(Pattern::Fraction);
             }
             return Number::parse(tokens).map(Pattern::Number);
         }
-        if tokens
-            .iter()
-            .any(|t| matches!(t, Token::Fixed(_) | Token::Exponent(_)))
-        {
+        if tokens.iter().any(|t| matches!(t, Token::Exponent(_))) {
             return Err(InvalidFormat);
         }
         Ok(Pattern::Literal)
@@ -330,6 +360,11 @@ pub(super) fn sections(code: &str) -> Result<Vec<Section>> {
         if !next {
             break;
         }
+    }
+    if let [only] = sections.as_slice()
+        && only.condition.is_some()
+    {
+        sections.push(Section::parse(&mut "General".chars())?.0);
     }
     Ok(sections)
 }

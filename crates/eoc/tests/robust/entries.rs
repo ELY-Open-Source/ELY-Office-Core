@@ -43,6 +43,7 @@ const PLACE: &str = "takes the path of a file or a folder, not its content";
 const OUTPUT: &str = "takes bytes that this process encoded";
 const LENT: &str = "lends an open file without reading it";
 const PROBE: &str = "exists only in builds that test the isolation, and does what its input says";
+const HANDED: &str = "hands the bytes to the worker, which opens them in process.rs";
 const PIXELS: &str = "takes pixels that this process rendered";
 const OPTIONS: &str = "reads a fixed structure through raw::input, which the edit test damages";
 const SOURCE: &str = "compares the source file with the bytes already read";
@@ -465,6 +466,47 @@ pub const ENTRIES: &[(&str, Cover)] = &[
     ("eoc-worker/src/tasks.rs::read", WORKER),
     ("eoc-worker/src/tasks.rs::save", Exempt(OUTPUT)),
     ("eoc-worker/src/tasks.rs::store", Exempt(OUTPUT)),
+    (
+        "eoc-io/src/loading.rs::check_credential",
+        Exempt("compares a credential with the one that opened the package"),
+    ),
+    ("eoc-render/src/scene.rs::owned", Exempt(PIXELS)),
+    ("eoc-worker/src/codec.rs::push_bytes", Exempt(OUTPUT)),
+    (
+        "eoc-worker/src/desk.rs::message",
+        Exempt("sends a payload built by the client"),
+    ),
+    ("eoc-worker/src/desk.rs::open_data", Exempt(HANDED)),
+    ("eoc-worker/src/desk.rs::read", WORKER),
+    ("eoc-worker/src/host.rs::open", Targets(OFFICE)),
+    ("eoc-worker/src/instance/custody.rs::open", Exempt(PLACE)),
+    (
+        "eoc-worker/src/instance/custody.rs::open_file",
+        Exempt(PLACE),
+    ),
+    (
+        "eoc-worker/src/instance/custody.rs::open_untitled",
+        Exempt(HANDED),
+    ),
+    ("eoc-worker/src/instance/custody.rs::pin", Exempt(PLACE)),
+    ("eoc-worker/src/persist.rs::capture", WORKER),
+    ("eoc-worker/src/persist.rs::decode", WORKER),
+    ("eoc-worker/src/persist.rs::encode", WORKER),
+    ("eoc-worker/src/persist.rs::mark_saved", WORKER),
+    ("eoc-worker/src/persist.rs::rebuild", Exempt(HANDED)),
+    ("eoc-worker/src/persist.rs::stream", Exempt(OUTPUT)),
+    ("eoc-worker/src/typed.rs::decode", WORKER),
+    ("eoc/src/recovery/log.rs::receive", STORE),
+    ("eoc/src/recovery/transfer.rs::restore_packed", STORE),
+    (
+        "eoc/src/storage.rs::from_worker",
+        Exempt("writes bytes that the worker encoded and checked"),
+    ),
+    (
+        "eoc/src/storage/held.rs::new",
+        Exempt("keeps a locked file without reading it"),
+    ),
+    ("eoc/src/storage/record.rs::plan", RECORDS),
 ];
 
 pub fn root() -> PathBuf {

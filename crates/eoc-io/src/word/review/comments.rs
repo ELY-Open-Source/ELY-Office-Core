@@ -251,13 +251,8 @@ pub(super) fn anchors(
     w: &str,
     segments: &[Segment<'_, '_>],
 ) -> Result<Vec<Anchor>> {
-    let visible = |n: Node<'_, '_>| {
-        n.parent_element().is_some_and(|parent| {
-            parent == p
-                || parent.parent_element() == Some(p)
-                    && (parent.has_tag_name((w, "ins")) || parent.has_tag_name((w, "moveTo")))
-        })
-    };
+    let visible = |n: Node<'_, '_>| super::place::visible(n, p, w);
+
     let mut active = BTreeMap::new();
     let mut closed = BTreeSet::new();
     let mut found = Vec::new();

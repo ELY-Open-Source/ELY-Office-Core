@@ -202,7 +202,7 @@ provider = "Apple Inc."
 
 [[system]]
 targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
-library = '(libc\.so\.6|libm\.so\.6|libdl\.so\.2|libpthread\.so\.0|ld-linux-(x86-64\.so\.2|aarch64\.so\.1))'
+library = '(libc\.so\.6|libm\.so\.6|librt\.so\.1|libdl\.so\.2|libpthread\.so\.0|ld-linux-(x86-64\.so\.2|aarch64\.so\.1))'
 provider = "GNU C Library"
 
 [[system]]
@@ -232,6 +232,24 @@ shipped = false
 [[data]]
 files = "tests/replay/*.tsv"
 source = "ELY Office Core"
+license = "MIT"
+shipped = false
+
+[[data]]
+files = "crates/eoc/tests/powerpoint/*.tsv"
+source = "ELY Office Core, answers of Microsoft PowerPoint for decks of this project"
+license = "MIT"
+shipped = false
+
+[[data]]
+files = "crates/eoc-io/src/slides/animation/tests/*.tsv"
+source = "ELY Office Core, answers of Microsoft PowerPoint for decks of this project"
+license = "MIT"
+shipped = false
+
+[[data]]
+files = "tests/excel/*.tsv"
+source = "ELY Office Core, results of Microsoft Excel for formulas from bench/office/excel_cases.py"
 license = "MIT"
 shipped = false
 
@@ -475,6 +493,16 @@ source = "https://github.com/google/fonts/blob/d50d12f162efc7bde4ce60f64b03949c5
 license = "OFL-1.1"
 text = "tests/fixtures/fonts/Arab/OFL.txt"
 text_sha256 = "07fc70bfeb985cc1a87a8587d0a0c80bab11c86c9dc3fd95b6f0cb332f983e96"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/fonts/Deck/font.ttf"
+sha256 = "7a50cf6c48dc9f50b74f4522c8090f893e70f698d274239bfc8228506c6e753a"
+generator = "tests/make_font_samples.py"
+source = "https://github.com/google/fonts/blob/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/notosanssc/NotoSansSC[wght].ttf"
+license = "OFL-1.1"
+text = "tests/fixtures/fonts/Deck/OFL.txt"
+text_sha256 = "1c05c68c34f9708415aada51f17e1b0092d2cea709bf4a94cd38114f9e73d7d9"
 shipped = false
 
 [[resource]]

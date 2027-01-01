@@ -1,6 +1,7 @@
 //! ECMA-376-1 §§17.13.4 and 17.13.5. The model uses final-text byte offsets.
 mod changes;
 mod comments;
+mod place;
 mod render;
 mod write;
 
@@ -18,7 +19,12 @@ use crate::opc::Opc;
 use crate::xml::{self, Edits};
 use crate::{Error, MAX_EXPANDED_BYTES, Parts, Result};
 
+pub(super) use place::carried;
 pub(super) use write::{defer, write};
+
+pub(super) fn comment_marks(ns: &str, key: i64) -> (String, String) {
+    (place::start(ns, key), place::end(ns, key))
+}
 
 fn charge(remaining: &mut usize, amount: usize) -> Result<()> {
     *remaining = remaining.checked_sub(amount).ok_or(Error::Limit)?;

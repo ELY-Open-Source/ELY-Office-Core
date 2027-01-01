@@ -400,7 +400,7 @@ pub(in crate::graphic) fn paint(
             let mut whole =
                 Pixmap::new(canvas.width(), canvas.height()).ok_or(RenderError::ResourceLimit)?;
             let fragment = LineBox {
-                clusters: vec![shared.cluster.clone()],
+                clusters: vec![shared.cluster.clone()].into(),
                 ..line.clone()
             };
             draw(&mut whole, &fragment)?;

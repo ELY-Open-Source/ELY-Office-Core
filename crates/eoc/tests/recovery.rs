@@ -12,5 +12,7 @@ mod measure;
 mod process;
 #[path = "recovery/schedule.rs"]
 mod schedule;
+#[path = "recovery/scheduled.rs"]
+mod scheduled;
 #[path = "recovery/storage.rs"]
 mod storage;

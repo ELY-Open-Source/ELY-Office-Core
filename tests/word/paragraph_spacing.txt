@@ -1,0 +1,11 @@
+ECMA-376-1 17.3.1.33: the larger of the spacing after and the spacing before separates two paragraphs.
+=== settings
+<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>
+=== body
+<w:p><w:pPr><w:spacing w:after="240"/></w:pPr><w:r><w:t xml:space="preserve">one</w:t></w:r></w:p>
+<w:p><w:pPr><w:spacing w:before="80" w:after="60"/></w:pPr><w:r><w:t xml:space="preserve">two</w:t></w:r></w:p>
+<w:p><w:pPr><w:spacing w:before="200"/></w:pPr><w:r><w:t xml:space="preserve">three</w:t></w:r></w:p>
+=== lines
+1 | 36.00 | 36.00:one
+1 | 64.34 | 36.00:two
+1 | 90.69 | 36.00:three

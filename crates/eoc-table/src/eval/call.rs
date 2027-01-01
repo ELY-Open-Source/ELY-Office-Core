@@ -1,3 +1,5 @@
+use eoc_model::WORKSHEET_ROWS;
+
 use super::{
     CellRange, Engine, EvalError, ObjectId, Operand, Result, Shape, Value, reference::Load, scalar,
 };
@@ -70,6 +72,9 @@ impl Engine<'_> {
         owner: ObjectId,
         site: u64,
     ) -> Result<Load> {
+        if let Some(grid) = self.lifted(name, &args, owner, site)? {
+            return Ok(Load::Done(grid));
+        }
         let value = match name {
             "TRUE" => Operand::Scalar(Value::Boolean(true)),
             "FALSE" => Operand::Scalar(Value::Boolean(false)),
@@ -105,12 +110,12 @@ impl Engine<'_> {
             "INDIRECT" => {
                 let mut iter = args.into_iter();
                 let text = self.scalar(iter.next().ok_or(EvalError::Limit)?)?;
-                let text = match scalar::text(&text, self.locale) {
+                let text = match scalar::text(&text, self.culture) {
                     Ok(text) => text,
                     Err(e) => return Ok(Load::Done(Operand::Scalar(e))),
                 };
                 let a1 = match iter.next() {
-                    None | Some(Operand::Missing) => true,
+                    None => true,
                     Some(item) => match scalar::logical(&self.scalar(item)?) {
                         Ok(a1) => a1,
                         Err(e) => return Ok(Load::Done(Operand::Scalar(e))),
@@ -134,6 +139,86 @@ impl Engine<'_> {
         Ok(Load::Done(value))
     }
 
+    /// An array where a function takes one value gives one result for each element.
+    fn lifted(
+        &mut self,
+        name: &str,
+        args: &[Operand],
+        owner: ObjectId,
+        site: u64,
+    ) -> Result<Option<Operand>> {
+        let takes_one = |index: usize| match name {
+            "SEQUENCE" => true,
+            "SUBTOTAL" | "MUNIT" => index == 0,
+            "AGGREGATE" | "INDIRECT" => index < 2,
+            "OFFSET" => index > 0,
+            "TAKE" | "UNIQUE" => index == 1 || index == 2,
+            "SORT" => index == 3,
+            "SORTBY" => index > 0 && index.is_multiple_of(2),
+            _ => false,
+        };
+        let mut shape = Shape::ONE;
+        for (index, arg) in args.iter().enumerate() {
+            if takes_one(index) {
+                shape = shape.join(arg.shape());
+            }
+        }
+        if shape.single() {
+            return Ok(None);
+        }
+        let mut grids = Vec::with_capacity(args.len());
+        for (index, arg) in args.iter().enumerate() {
+            grids.push(match arg {
+                Operand::Array(_) | Operand::Areas(_) if takes_one(index) => {
+                    Some(self.materialize(arg.clone())?)
+                }
+                _ => None,
+            });
+        }
+        let mut output = self.grid(shape)?;
+        let mut sorted = false;
+        for row in 0..shape.rows {
+            for column in 0..shape.columns {
+                self.steps(1)?;
+                // Excel sorts for the first valid order only.
+                if sorted {
+                    output.values.push(if args.len() == 3 {
+                        Value::Number(0.0)
+                    } else {
+                        scalar::error("#VALUE!")
+                    });
+                    continue;
+                }
+                let mut one = Vec::with_capacity(args.len());
+                for (arg, grid) in args.iter().zip(&grids) {
+                    one.push(match grid {
+                        Some(grid) => Operand::Scalar(
+                            grid.get(row, column)
+                                .cloned()
+                                .unwrap_or_else(|| scalar::error("#N/A")),
+                        ),
+                        None => arg.clone(),
+                    });
+                }
+                let value = match self.call(name, one, owner, site)? {
+                    // An array cannot hold references.
+                    Load::Done(Operand::Areas(_)) => scalar::error("#VALUE!"),
+                    Load::Done(result) => {
+                        sorted =
+                            name == "SORTBY" && !matches!(result, Operand::Scalar(Value::Error(_)));
+                        self.selected(&result, 0, 0)?
+                    }
+                    Load::Name { .. } => scalar::error("#VALUE!"),
+                };
+                if let Value::Text(text) | Value::Error(text) = &value {
+                    self.charge(text.len())?;
+                }
+                output.values.push(value);
+            }
+        }
+        Ok(Some(output.result()))
+    }
+
     fn numbers(
         &mut self,
         args: impl Iterator<Item = Operand>,
@@ -143,7 +228,7 @@ impl Engine<'_> {
             if matches!(arg, Operand::Missing) {
                 continue;
             }
-            match scalar::numeric(&self.scalar(arg)?, self.locale) {
+            match scalar::numeric(&self.scalar(arg)?, self.culture) {
                 Ok(n) => *slot = n,
                 Err(value) => return Ok(Some(value)),
             }
@@ -152,6 +237,12 @@ impl Engine<'_> {
     }
 
     fn offset(&mut self, args: Vec<Operand>) -> Result<Operand> {
+        if let Some(error) = args
+            .iter()
+            .find(|arg| matches!(arg, Operand::Scalar(Value::Error(_))))
+        {
+            return Ok(error.clone());
+        }
         let mut iter = args.into_iter();
         let original = match iter.next() {
             Some(Operand::Areas(areas)) if areas.len() == 1 => areas[0],
@@ -168,16 +259,18 @@ impl Engine<'_> {
             return Ok(Operand::Scalar(error));
         }
         let [rows, columns, height, width] = numbers.map(|n| n.trunc() as i64);
-        let axis = |start, delta| {
+        // A negative size counts back from the moved corner.
+        let axis = |start, delta: i64, size: i64| {
             i64::from(start)
-                .checked_add(delta)
+                .checked_add(delta)?
+                .checked_add(if size < 0 { size + 1 } else { 0 })
                 .and_then(|n| u32::try_from(n).ok())
         };
         let (Some(first_row), Some(first_column), Ok(row_count), Ok(column_count)) = (
-            axis(original.first_row, rows),
-            axis(original.first_column, columns),
-            u32::try_from(height),
-            u32::try_from(width),
+            axis(original.first_row, rows, height),
+            axis(original.first_column, columns, width),
+            u32::try_from(height.unsigned_abs()),
+            u32::try_from(width.unsigned_abs()),
         ) else {
             return Ok(Operand::error("#REF!"));
         };
@@ -201,7 +294,7 @@ impl Engine<'_> {
             return Ok(Operand::Scalar(error));
         }
         let [rows, columns, first, step] = numbers;
-        if rows < 0.0 || columns < 0.0 {
+        if rows < 0.0 || columns < 0.0 || rows >= f64::from(WORKSHEET_ROWS) + 1.0 {
             return Ok(Operand::error("#VALUE!"));
         }
         let shape = Shape {

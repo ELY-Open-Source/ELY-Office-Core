@@ -206,6 +206,7 @@ impl Show {
             },
             Input::Key(_) => unreachable!("keys are handled above"),
         };
+        state.gather(state.elapsed)?;
         if result != Ok(Response::Ignored) || elapsed != state.elapsed {
             state.renew()?;
         }
@@ -225,6 +226,7 @@ impl Show {
         self.command(Command::Tick, now_ms)?;
         let state = self.live.as_mut().ok_or(Error::Exited)?;
         let answered = state.pass(reached)?;
+        state.gather(state.elapsed)?;
         if answered {
             state.renew()?;
         }

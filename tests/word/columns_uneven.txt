@@ -1,0 +1,16 @@
+ECMA-376-1 17.6.4: columns take their own widths and spaces.
+=== settings
+<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>
+=== section
+<w:pgSz w:w="6000" w:h="6000"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="360" w:footer="360" w:gutter="0"/><w:cols w:num="2" w:equalWidth="0"><w:col w:w="2760" w:space="400"/><w:col w:w="1400"/></w:cols>
+=== body
+<w:p><w:r><w:t xml:space="preserve">alpha beta gamma delta</w:t></w:r></w:p>
+<w:p><w:r><w:t xml:space="preserve">left</w:t></w:r></w:p>
+<w:p><w:r><w:br w:type="column"/></w:r><w:r><w:t>beta gamma delta</w:t></w:r></w:p>
+=== lines
+1 | 36.00 | 36.00:alpha beta gamma delta
+1 | 52.34 | 36.00:left
+1 | 68.69 | 36.00:\n
+1 | 36.00 | 194.00:beta 
+1 | 52.34 | 194.00:gamma 
+1 | 68.69 | 194.00:delta

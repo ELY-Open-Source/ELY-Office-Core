@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 
-use eoc_model::DefinedName;
+use eoc_model::{DefinedName, WORKSHEET_COLUMNS, WORKSHEET_ROWS};
 
 use super::{
     Binary, CellAddress, CellRange, Engine, EvalError, Expr, Formula, MAX_SOURCE, MAX_WORK, Model,
@@ -362,7 +362,7 @@ impl Engine<'_> {
 
     pub(super) fn indirect(&mut self, text: &str, a1: bool, owner: ObjectId) -> Result<Load> {
         let invalid = || Load::Done(Operand::error("#REF!"));
-        if text.starts_with('=') || text.is_empty() {
+        if text.starts_with(['=', ' ']) || text.is_empty() {
             return Ok(invalid());
         }
         self.source = self
@@ -439,7 +439,30 @@ fn r1c1(text: &str, at: CellAddress, sheet: ObjectId, model: &Model) -> Option<C
         let (row, col) = s.strip_prefix(['r', 'R'])?.split_once(['c', 'C'])?;
         Some((axis(row, at.row)?, axis(col, at.column)?))
     };
+    // R2 is a whole row and C2 a whole column.
+    let line = |s: &str, letters: [char; 2], origin| {
+        let rest = s.strip_prefix(letters)?;
+        (!rest.contains(['r', 'R', 'c', 'C'])).then(|| axis(rest, origin))?
+    };
     let (a, b) = body.split_once(':').unwrap_or((body, body));
+    let whole = |first: u32, last: u32, rows: bool| {
+        let (from, count) = (first.min(last), first.abs_diff(last) + 1);
+        CellRange {
+            table: sheet,
+            first_row: if rows { from } else { 0 },
+            first_column: if rows { 0 } else { from },
+            row_count: if rows { count } else { WORKSHEET_ROWS },
+            column_count: if rows { WORKSHEET_COLUMNS } else { count },
+        }
+    };
+    let rows = ['r', 'R'];
+    if let (Some(first), Some(last)) = (line(a, rows, at.row), line(b, rows, at.row)) {
+        return Some(whole(first, last, true));
+    }
+    let columns = ['c', 'C'];
+    if let (Some(first), Some(last)) = (line(a, columns, at.column), line(b, columns, at.column)) {
+        return Some(whole(first, last, false));
+    }
     let ((r, c), (y, x)) = (cell(a)?, cell(b)?);
     Some(CellRange {
         table: sheet,

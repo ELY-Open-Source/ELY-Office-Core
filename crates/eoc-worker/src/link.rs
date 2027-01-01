@@ -4,6 +4,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crate::client::background;
 use crate::codec::{Body, Fields};
 use crate::events::Event;
 use crate::outbox::{Outbox, STREAM_WINDOW, StreamKey, credit, credit_frame};
@@ -588,12 +589,15 @@ impl Transfer {
             return Ok(None);
         }
         let key = self.key;
-        let mut state = self.link.wait_for(TIMEOUT, |state| {
+        let ready = |state: &State| {
             state
                 .streams
                 .get(&key)
                 .is_none_or(|stream| !stream.parts.is_empty())
-        })?;
+        };
+        // Only this transfer takes parts, so the state is still ready afterwards.
+        background(|| self.link.wait_for(TIMEOUT, ready).map(drop))?;
+        let mut state = self.link.lock()?;
         let stream = state.streams.get_mut(&key).ok_or(Error::InvalidHandle)?;
         let part = stream.parts.pop_front().ok_or(Error::InternalError)?;
         let size = part.len() as u64;

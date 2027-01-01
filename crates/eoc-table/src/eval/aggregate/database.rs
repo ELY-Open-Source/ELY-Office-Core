@@ -17,6 +17,7 @@ fn rectangle(arg: Operand) -> scalar::Scalar<CellRange> {
 enum Test {
     Field(u32, Criterion),
     Computed(CellAddress, Formula),
+    Constant(bool),
 }
 
 struct Criteria {
@@ -33,8 +34,9 @@ impl Criteria {
                 let matched = match test {
                     Test::Field(col, test) => {
                         let cell = data.value(engine, start + u64::from(*col))?;
-                        test.matches(engine, cell, false)?
+                        test.matches(engine, cell)?
                     }
+                    Test::Constant(met) => *met,
                     Test::Computed(at, formula) => engine.test_record(*at, formula, row - 1)?,
                 };
                 if !matched {
@@ -100,10 +102,7 @@ impl Engine<'_> {
                 if matches!(value, Value::Blank) {
                     continue;
                 }
-                match Criterion::parse(value, true, self) {
-                    Ok(test) => Test::Field(field, test),
-                    Err(error) => return Ok(Err(error)),
-                }
+                Test::Field(field, Criterion::parse(value, true, self))
             } else {
                 let at = CellAddress {
                     table: range.table,
@@ -111,10 +110,16 @@ impl Engine<'_> {
                     column: range.first_column + col as u32,
                 };
                 let Some(source) = table(self.model, at.table)?.formula(at.row, at.column) else {
-                    if matches!(criteria.value(self, index)?, Value::Blank) {
+                    let value = criteria.value(self, index)?;
+                    if matches!(value, Value::Blank) {
                         continue;
                     }
-                    return Ok(Err(scalar::error("#VALUE!")));
+                    let met = scalar::logical(value) == Ok(true);
+                    alternatives
+                        .entry(row)
+                        .or_default()
+                        .push(Test::Constant(met));
+                    continue;
                 };
                 self.source = self
                     .source
@@ -140,6 +145,11 @@ impl Engine<'_> {
     pub(super) fn database(&mut self, name: &str, args: Vec<Operand>) -> Result<Operand> {
         let [database, field, criteria]: [Operand; 3] =
             args.try_into().map_err(|_| EvalError::Limit)?;
+        for arg in [&database, &field, &criteria] {
+            if let Operand::Scalar(Value::Error(_)) = arg {
+                return Ok(arg.clone());
+            }
+        }
         let area = match rectangle(database) {
             Ok(area) => area,
             Err(e) => return Ok(Operand::Scalar(e)),
@@ -159,9 +169,8 @@ impl Engine<'_> {
             None
         } else {
             Some(match self.scalar(field)? {
-                Value::Number(n) if n.fract() == 0.0 && (1.0..=width as f64).contains(&n) => {
-                    n as u32 - 1
-                }
+                Value::Number(n) if n >= 1.0 && n.trunc() <= width as f64 => n as u32 - 1,
+                Value::Boolean(true) => 0,
                 Value::Text(label) => {
                     let Some(&col) = fields.get(&label.to_uppercase()) else {
                         return Ok(Operand::error("#VALUE!"));
@@ -201,7 +210,9 @@ impl Engine<'_> {
         }
         rows.dedup();
         let records = area.row_count - 1;
+        // DGET passes over blank fields.
         let mut unique = None;
+        let mut blank = false;
         // Every absent record has identical blank fields unless a computed predicate reads elsewhere.
         if !criteria.computed
             && (index.is_none() || name == "DGET")
@@ -216,10 +227,7 @@ impl Engine<'_> {
                 + 1;
             if criteria.matches(self, &mut data, first)? {
                 if name == "DGET" {
-                    if missing > 1 {
-                        return Ok(Operand::error("#NUM!"));
-                    }
-                    unique = Some(Value::Blank);
+                    blank = true;
                 } else {
                     acc.count = missing;
                 }
@@ -239,18 +247,25 @@ impl Engine<'_> {
                 acc.count += 1;
                 continue;
             };
-            if unique.is_some() {
-                return Ok(Operand::error("#NUM!"));
-            }
             let cell = data.value(self, u64::from(row) * width + u64::from(index))?;
             if name == "DGET" {
-                unique = Some(cell.clone());
+                if matches!(cell, Value::Blank) {
+                    blank = true;
+                } else if unique.replace(cell.clone()).is_some() {
+                    return Ok(Operand::error("#NUM!"));
+                }
             } else if let Err(error) = acc.push(cell, false) {
                 return Ok(Operand::Scalar(error));
             }
         }
         Ok(Operand::Scalar(if name == "DGET" {
-            unique.unwrap_or_else(|| scalar::error("#VALUE!"))
+            unique.unwrap_or_else(|| {
+                if blank {
+                    Value::Number(0.0)
+                } else {
+                    scalar::error("#VALUE!")
+                }
+            })
         } else {
             acc.finish()
         }))

@@ -8,6 +8,7 @@ from baseline import HERE
 ROOT = Path(__file__).resolve().parent
 FIELDS = "id line requirements wire methods before input observe failure".split()
 TABLES = ("active", "behaviors", "document", "sheets_slides", "authoring")
+NEEDS = ("argument", "desktop", "device", "host", "kernel")
 
 
 def baseline(name, key):
@@ -45,4 +46,20 @@ def cases(name):
                 raise ValueError((path, number, key))
             row[key] = value
         result[row["id"]] = row
+    return result
+
+
+def unverified():
+    """Cases that do not run yet, each with what it needs and why."""
+    path = ROOT / "unverified.tsv"
+    data = path.read_bytes()
+    header, *lines = data.decode("utf-8")[:-1].split("\n")
+    if b"\r" in data or not data.endswith(b"\n") or header != "id\tneed\treason":
+        raise ValueError(path)
+    result = {}
+    for number, line in enumerate(lines, 2):
+        cells = line.split("\t")
+        if len(cells) != 3 or not all(cell.strip() for cell in cells) or cells[0] in result:
+            raise ValueError((path, number, cells[0]))
+        result[cells[0]] = cells[1:]
     return result

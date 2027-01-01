@@ -1,5 +1,5 @@
 //! Composes a moved or scaled tile whose columns and rows map independently of each other.
-use eoc_render::{CpuTile, DevicePoint, DeviceRect, simd::Kernels};
+use eoc_render::{CpuTile, DevicePoint, DeviceRect, nearest, simd::Kernels};
 
 use super::{Result, check};
 
@@ -31,7 +31,8 @@ fn run(
                 if found.pixels.is_empty() {
                     found.first = pixel;
                 }
-                found.pixels.push((value as u32 - low) as usize);
+                let nearest = (nearest(value) as u32 - low).min(size - 1);
+                found.pixels.push(nearest as usize);
             }
             None => ended = !found.pixels.is_empty(),
         }
@@ -168,6 +169,9 @@ mod tests {
             vec![pose(1., [0.; 2], 1., whole)],
             vec![pose(1., [5., -3.], 1., whole)],
             vec![pose(1., [5.4, 2.7], 0.37, whole)],
+            // Samples just before a pixel border, where every backend takes the later pixel.
+            vec![pose(1., [0.5002, 3.5004], 1., whole)],
+            vec![pose(2., [0.0004, 0.4998], 0.6, whole)],
             vec![pose(1.7, [-3.2, 8.1], 0.5, whole)],
             vec![pose(0.31, [2., 2.], 1., whole)],
             vec![pose(1., [40.6, 30.2], 1., whole)],

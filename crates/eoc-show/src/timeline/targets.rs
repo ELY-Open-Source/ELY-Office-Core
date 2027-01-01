@@ -27,7 +27,7 @@ pub(super) fn units(
 ) -> Result<Vec<Part>> {
     use AnimationBuild::*;
     let model = snapshot.model();
-    if !model.slide_object_visible(item.target)? {
+    if item.effect.media_call().is_some() || !model.slide_object_visible(item.target)? {
         return Ok(Vec::new());
     }
     let single = match item.build {
@@ -396,7 +396,7 @@ impl Timeline {
         viewport: Viewport,
         fonts: &mut Fonts,
     ) -> std::result::Result<(), RenderError> {
-        let items = self.source.model().slide_animations(self.slide)?;
+        let items = Arc::clone(&self.items);
         let keys = items
             .iter()
             .zip(&self.cues)

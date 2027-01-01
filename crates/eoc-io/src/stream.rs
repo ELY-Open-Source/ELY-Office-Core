@@ -74,8 +74,25 @@ pub(crate) fn active() -> bool {
     enabled
 }
 
+/// Slot boundary. Decoding runs inside a shared entry cell, so it must not give up its slot.
+pub(crate) fn pause() -> Result<()> {
+    eoc_model::tasks::checkpoint().map_err(|error| match error {
+        eoc_model::ModelError::Cancelled => Error::Cancelled,
+        other => Error::Model(other),
+    })
+}
+
 fn report(phase: StreamPhase, update: impl FnOnce(&mut Operation)) -> Result<()> {
+    // Every step counts against the quotas, also where the slot has to be kept.
     quota::poll()?;
+    observe(phase, update)?;
+    if phase == StreamPhase::Decode {
+        return Ok(());
+    }
+    pause()
+}
+
+fn observe(phase: StreamPhase, update: impl FnOnce(&mut Operation)) -> Result<()> {
     // The callback may itself open a document. It runs outside the interrupted operation.
     let Some(mut state) = CURRENT.take() else {
         return Ok(());

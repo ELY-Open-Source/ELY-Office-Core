@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use eoc_model::memory::Charge;
 use eoc_model::{
     BLOCK_ROWS, CalculatedValue as Value, CellAddress as Address, CellKind, CellRange, CellSet,
-    Document, FormulaKind, Model, ModelError, Snapshot, Version,
+    Document, FormulaKind, Model, ModelError, Snapshot, Version, tasks,
 };
 
 use crate::eval::{self, Context};
@@ -84,6 +84,25 @@ pub enum Error {
     ThreadPanicked,
 }
 
+impl From<tasks::Error> for Error {
+    fn from(value: tasks::Error) -> Self {
+        match value {
+            tasks::Error::Thread(kind) => Self::Thread(kind),
+            other => ModelError::from(other).into(),
+        }
+    }
+}
+
+impl From<tasks::SpreadError<Error>> for Error {
+    fn from(value: tasks::SpreadError<Error>) -> Self {
+        match value {
+            tasks::SpreadError::Step(error) => error,
+            tasks::SpreadError::Task(error) => error.into(),
+            tasks::SpreadError::Panicked => Self::ThreadPanicked,
+        }
+    }
+}
+
 impl From<ModelError> for Error {
     fn from(value: ModelError) -> Self {
         match value {
@@ -99,9 +118,24 @@ pub struct Report {
     pub failures: BTreeMap<Address, Failure>,
     pub cycles: Vec<Cycle>,
     pub rebuilt: bool,
+    /// Evaluations of single formulas, including those that stopped at an input without a result.
+    pub attempts: usize,
     pub scans: crate::eval::ScanStats,
     pub blocks: BlockStats,
     pub expanded: BTreeMap<Expansion, usize>,
+}
+
+/// Cells per parallel block and per scheduler checkpoint.
+const WIDTH: usize = 64;
+
+fn pause(cancel: &AtomicBool, step: usize) -> Result<(), Error> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Error::Cancelled);
+    }
+    if step.is_multiple_of(WIDTH) {
+        tasks::checkpoint()?;
+    }
+    Ok(())
 }
 
 fn contains(range: CellRange, at: Address) -> bool {
@@ -139,6 +173,7 @@ fn members(region: CellRange) -> impl Iterator<Item = Address> {
 #[derive(Default)]
 pub struct Calculator {
     pub mode_override: Option<Mode>,
+    /// Thread limit of one calculation, within the limit of the scheduler it runs on.
     pub parallelism: Option<std::num::NonZeroUsize>,
     pub iteration: Option<Iteration>,
     pub locale_override: Option<Locale>,
@@ -207,6 +242,14 @@ fn index_group_inputs(model: &Model, index: &mut Index, at: Address) -> Result<(
 }
 
 pub(crate) fn preview(
+    snapshot: &Snapshot,
+    range: CellRange,
+    context: &Context,
+) -> Result<BTreeMap<Address, Value>, Error> {
+    tasks::compute(None, || preview_on_slot(snapshot, range, context))?
+}
+
+fn preview_on_slot(
     snapshot: &Snapshot,
     range: CellRange,
     context: &Context,
@@ -342,6 +385,19 @@ impl Calculator {
     }
 
     pub fn calculate_until(
+        &mut self,
+        doc: &Document,
+        expected: Version,
+        command: Command,
+        context: Context,
+        cancel: &AtomicBool,
+    ) -> Result<Report, Error> {
+        tasks::compute(self.parallelism, || {
+            self.calculate_on_slot(doc, expected, command, context, cancel)
+        })?
+    }
+
+    fn calculate_on_slot(
         &mut self,
         doc: &Document,
         expected: Version,

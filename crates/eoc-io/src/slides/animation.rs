@@ -18,6 +18,7 @@ use crate::xml::{Edits, escape, parse};
 use crate::{Conformance, Error, Parts, Result};
 
 mod builds;
+pub(crate) mod calls;
 pub(crate) mod common;
 mod decode;
 mod encode;
@@ -131,6 +132,11 @@ pub(crate) fn read(parts: &Parts, model: &mut Model, start: usize) -> Result<()>
                 page,
                 parsed.effects.into_iter().map(|(_, value)| value).collect(),
             )?;
+        }
+        for item in calls::begun(node, p) {
+            if let Some(&id) = shapes.get(&item.spid) {
+                model.record_media_start(id, item.start)?;
+            }
         }
     }
     Ok(())

@@ -1,0 +1,7 @@
+ECMA-376-4 14.8.3.21: a centred line is laid out with its tab stops first and then aligned as a whole.
+=== settings
+<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>
+=== body
+<w:p><w:pPr><w:tabs><w:tab w:val="center" w:pos="2000"/></w:tabs><w:jc w:val="center"/></w:pPr><w:r><w:t xml:space="preserve">Before</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t xml:space="preserve">After</w:t></w:r></w:p>
+=== lines
+1 | 36.00 | 93.04:Before\t | 179.11:After

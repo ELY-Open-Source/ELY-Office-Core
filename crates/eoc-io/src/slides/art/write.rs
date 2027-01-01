@@ -52,10 +52,13 @@ fn transform(bounds: Bounds) -> String {
     format!(r#"<a:off x="{x}" y="{y}"/><a:ext cx="{w}" cy="{h}"/>"#)
 }
 
-fn group_transform(bounds: Bounds, space: Option<SlideRect>) -> String {
-    let (x, y, w, h) = space
-        .map(|s| (s.left_emu, s.top_emu, s.width_emu, s.height_emu))
-        .unwrap_or(bounds);
+fn group_transform(bounds: Bounds, space: SlideRect) -> String {
+    let (x, y, w, h) = (
+        space.left_emu,
+        space.top_emu,
+        space.width_emu,
+        space.height_emu,
+    );
     format!(
         r#"{}<a:chOff x="{x}" y="{y}"/><a:chExt cx="{w}" cy="{h}"/>"#,
         transform(bounds)
@@ -135,7 +138,8 @@ impl Graph<'_, '_> {
         }
         let mut edits = Edits::default();
         if let Shape::Group(members) = &draw.shape {
-            let space = model.slide_object_settings(id)?.child_space;
+            // Without a stored space the members themselves span it, also after a resize.
+            let space = model.group_space(id)?;
             let mut contents = String::new();
             for &member in members {
                 let data = self.node(member, out, remaining)?;
@@ -149,14 +153,15 @@ impl Graph<'_, '_> {
                 let Object::Drawing(was) = self.page.before.object(old)? else {
                     return Err(Error::Unrepresentable);
                 };
-                if bounds(was)? != bounds(draw)?
-                    || self.page.before.slide_object_settings(old)?.child_space != space
-                {
+                if bounds(was)? != bounds(draw)? || self.page.before.group_space(old)? != space {
                     let xfrm = required(required(shape, p, "grpSpPr")?, a, "xfrm")?;
                     let (x, y, w, h) = bounds(draw)?;
-                    let local = space
-                        .map(|s| (s.left_emu, s.top_emu, s.width_emu, s.height_emu))
-                        .unwrap_or((x, y, w, h));
+                    let local = (
+                        space.left_emu,
+                        space.top_emu,
+                        space.width_emu,
+                        space.height_emu,
+                    );
                     for (name, x, y, w, h) in
                         [("", x, y, w, h), ("ch", local.0, local.1, local.2, local.3)]
                     {

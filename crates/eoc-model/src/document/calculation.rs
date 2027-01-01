@@ -886,14 +886,16 @@ impl Document {
             })?;
         let held = &base.content.held;
         let room = held.results_room(base.results.len(), next.results.len())?;
-        let state = self.check_round(&calculation)?;
-        checkpoint()?;
-        Ok(super::publish_with(state, next, room))
+        crate::tasks::commit(|| {
+            let state = self.check_round(&calculation)?;
+            checkpoint()?;
+            Ok(super::publish_with(state, next, room))
+        })
     }
 
     pub fn invalidate_external(&self, expected: Version) -> Result<Snapshot, ModelError> {
         let base = self.checked(expected)?.current.clone();
         let next = base.refreshed(increment(expected.external)?, base.content.clone(), None);
-        Ok(publish(self.checked(expected)?, next))
+        crate::tasks::commit(|| Ok(publish(self.checked(expected)?, next)))
     }
 }

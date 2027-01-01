@@ -310,13 +310,10 @@ impl Model {
     }
 
     pub(crate) fn check_calculation(&self, changes: &ChangeSet) -> Result<(), ModelError> {
+        // A lock stops typing. The formula in a locked cell still follows its inputs.
         for id in changes.cells.tables() {
-            let locked = self
-                .sheet(id)
-                .is_some_and(|s| s.protection == crate::SheetProtection::Locked);
-            if locked || matches!(self.object(id)?, Object::Table(t) if !t.pivots().is_empty()) {
+            if matches!(self.object(id)?, Object::Table(t) if !t.pivots().is_empty()) {
                 for cell in changes.cells.table(id) {
-                    self.check_locked_cell(cell)?;
                     self.check_pivot_output(cell)?;
                 }
             }

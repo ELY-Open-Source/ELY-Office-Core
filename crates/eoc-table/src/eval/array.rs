@@ -225,12 +225,11 @@ impl Engine<'_> {
         let mut inputs = Vec::with_capacity(grids.len());
         self.generate(shape, |row, col| {
             inputs.clear();
-            for grid in &grids {
-                let Some(value) = grid.get(row, col) else {
-                    return scalar::error("#N/A");
-                };
-                inputs.push(value.clone());
-            }
+            inputs.extend(grids.iter().map(|grid| {
+                grid.get(row, col)
+                    .cloned()
+                    .unwrap_or_else(|| scalar::error("#N/A"))
+            }));
             apply(&inputs)
         })
     }
@@ -241,12 +240,12 @@ impl Engine<'_> {
             Unary::ImplicitIntersection => Ok(self.implicit(input)),
             _ => {
                 let grid = self.materialize(input)?;
-                let locale = self.locale;
+                let culture = self.culture;
                 self.generate(grid.shape, |r, c| {
                     scalar::unary(
                         op,
                         &grid.values[r as usize * grid.shape.columns as usize + c as usize],
-                        locale,
+                        culture,
                     )
                 })
             }
@@ -265,10 +264,10 @@ impl Engine<'_> {
         }
         let left = self.materialize(a)?;
         let right = self.materialize(b)?;
-        let locale = self.locale;
+        let culture = self.culture;
         self.generate(left.shape.join(right.shape), |row, col| {
             match (left.get(row, col), right.get(row, col)) {
-                (Some(a), Some(b)) => scalar::binary(op, a, b, terminal, locale),
+                (Some(a), Some(b)) => scalar::binary(op, a, b, terminal, culture),
                 _ => scalar::error("#N/A"),
             }
         })

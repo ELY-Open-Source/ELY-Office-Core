@@ -1,9 +1,9 @@
 //! Reads formulas in blocks and joins consecutive rows that repeat one formula.
-use std::thread;
+use std::num::NonZeroUsize;
 
 use super::formulas::{LEAST, Run, Segment};
 use super::*;
-use eoc_model::{ObjectId, Table};
+use eoc_model::{ObjectId, Table, parallel};
 
 /// Reading fewer strips on one thread is faster than starting another.
 const STRIPS_PER_THREAD: usize = 32;
@@ -51,6 +51,7 @@ impl Calculator {
             let strips = strips(id, sheet, only);
             let segments = self.segments(snapshot, sheet, &strips, cancel)?;
             for segment in segments {
+                pause(cancel, 0)?;
                 let read = usize::from(!segment.shared);
                 self.reused += segment.rows.len() - read;
                 self.parsed += read;
@@ -105,43 +106,30 @@ impl Calculator {
         strips: &[Strip],
         cancel: &AtomicBool,
     ) -> Result<Vec<Segment>, Error> {
-        let pause = || {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
-            Ok(())
-        };
-        let wanted = strips.len().div_ceil(STRIPS_PER_THREAD);
-        let threads = self.threads(snapshot)?.min(wanted);
-        if threads <= 1 {
-            return Segment::read(sheet, strips, pause);
-        }
-        let parts = thread::scope(|scope| {
-            let mut handles = Vec::with_capacity(threads);
-            for part in strips.chunks(strips.len().div_ceil(threads)) {
-                let handle = thread::Builder::new()
-                    .spawn_scoped(scope, move || Segment::read(sheet, part, pause))
-                    .map_err(|error| Error::Thread(error.kind()))?;
-                handles.push(handle);
-            }
-            handles
-                .into_iter()
-                .map(|handle| handle.join().map_err(|_| Error::ThreadPanicked)?)
-                .collect::<Result<Vec<_>, Error>>()
+        let threads = self.threads_for(snapshot, strips.len().div_ceil(STRIPS_PER_THREAD));
+        let part = strips.len().div_ceil(threads.get()).max(1);
+        let parts: Vec<_> = strips.chunks(part).collect();
+        let parts = parallel::with_limit(threads, || {
+            parallel::map(&parts, |(), part| {
+                Segment::read(sheet, part, || pause(cancel, 0))
+            })
         })?;
         Ok(Segment::join(parts, sheet))
     }
 
-    pub(super) fn threads(&self, snapshot: &Snapshot) -> Result<usize, Error> {
-        let threads = match self.parallelism {
-            Some(n) => n.get(),
-            None => thread::available_parallelism()
-                .map_err(|e| Error::Thread(e.kind()))?
-                .get(),
+    /// The caller's thread limit within those of the scheduler and the memory ledger.
+    pub(super) fn threads(&self, snapshot: &Snapshot) -> NonZeroUsize {
+        let limit = tasks::slot_limit();
+        let threads = self.parallelism.map_or(limit, |n| n.min(limit));
+        let threads = match snapshot.scope() {
+            Some(scope) => scope.ledger().batch(threads.get()),
+            None => threads.get(),
         };
-        Ok(match snapshot.scope() {
-            Some(scope) => scope.ledger().batch(threads),
-            None => threads,
-        })
+        NonZeroUsize::new(threads).unwrap_or(NonZeroUsize::MIN)
+    }
+
+    pub(super) fn threads_for(&self, snapshot: &Snapshot, useful: usize) -> NonZeroUsize {
+        let useful = NonZeroUsize::new(useful).unwrap_or(NonZeroUsize::MIN);
+        self.threads(snapshot).min(useful)
     }
 }

@@ -214,6 +214,15 @@ impl Reel {
         Ok(())
     }
 
+    /// Puts a paused clip back to where it stood that long ago. Counted bookmarks stay counted.
+    pub(super) fn draw_back(&mut self, by_ms: u64) {
+        let start = self.media.trim_start_ms;
+        if by_ms > 0 {
+            self.position_ms = self.position_ms.saturating_sub(by_ms).max(start);
+            self.renew();
+        }
+    }
+
     fn finish(&self, mut crossings: Vec<Crossing>, skipped: Vec<usize>) -> Status {
         crossings.sort_by_key(|entry| {
             (

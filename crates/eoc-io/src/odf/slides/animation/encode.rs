@@ -26,6 +26,8 @@ pub(super) fn class(effect: &Effect) -> &'static str {
         "exit"
     } else if matches!(effect, Effect::Path(_)) {
         "motion-path"
+    } else if effect.media_call().is_some() {
+        "media-call"
     } else {
         "emphasis"
     }
@@ -66,7 +68,8 @@ fn effects(value: &EffectNode, target: &str) -> Result<String> {
         result.push_str(&format!(r#"<anim:transitionFilter {common} smil:type="fade" smil:subtype="crossfade" smil:mode="{mode}"/>"#));
     }
     match &value.effect {
-        Appear | FadeIn | FadeOut | Disappear => {}
+        // Calls are written on their own, see `calls::write`.
+        Appear | FadeIn | FadeOut | Disappear | Media(_) => {}
         WipeIn | WipeOut => {
             let (kind, dir) = match value.direction.unwrap_or(Direction::Up) {
                 Direction::Up => ("topToBottom", "reverse"),
@@ -193,7 +196,14 @@ impl<'a, 'i, 'w> Writer<'a, 'i, 'w> {
         let id = self.names.fresh("eocTime")?;
         let shape = self.bind(value.target, value.build)?;
         let class = class(&value.effect);
-        let preset = if let Some(at) = Effect::PRESETS.iter().position(|v| *v == value.effect) {
+        let command = value
+            .effect
+            .media_call()
+            .map(|call| calls::write(call, &format!(r#"smil:targetElement="{shape}""#)))
+            .transpose()?;
+        let preset = if let Some((name, _)) = &command {
+            format!(r#" presentation:preset-id="{name}""#)
+        } else if let Some(at) = Effect::PRESETS.iter().position(|v| *v == value.effect) {
             format!(r#" presentation:preset-id="{}""#, PRESETS[at])
         } else {
             String::new()
@@ -253,7 +263,10 @@ impl<'a, 'i, 'w> Writer<'a, 'i, 'w> {
         } else {
             ("par", String::new())
         };
-        let actions = effects(value, if step.is_some() { "" } else { &target })?;
+        let actions = match command {
+            Some((_, action)) => action,
+            None => effects(value, if step.is_some() { "" } else { &target })?,
+        };
         let hidden =
             r#"smil:dur="1ms" smil:fill="hold" smil:attributeName="visibility" smil:to="hidden""#;
         let post = match value.exit {

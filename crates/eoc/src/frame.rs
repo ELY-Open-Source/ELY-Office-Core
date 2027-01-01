@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::model::memory::Priority;
+use crate::model::tasks::TaskSpec;
 use crate::model::{ChangeSet, DocumentId, ModelError, ObjectId, Snapshot};
 use crate::render::{
     CpuTile, DeviceRect, DisplayList, Draw, EMU_PER_LOGICAL_PX, FrameKey, Layer, Layout,
@@ -301,7 +302,8 @@ impl Engine {
         request: RenderRequest,
     ) -> Result<Task<Rendered, RenderError>, EngineError> {
         let limit = self.limits().tile_bytes;
-        self.submit(queue, move |context| {
+        let spec = TaskSpec::new(queue).document(request.frame.key().version.document);
+        self.start(spec, move |context| {
             context.check()?;
             let invalidation = request
                 .base

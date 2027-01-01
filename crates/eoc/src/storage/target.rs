@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 use super::sys;
+use crate::tasks::{disk, on_disk};
 use crate::{FileError, FileIdentity, FileTarget, Fingerprint};
 
 impl Fingerprint {
@@ -18,10 +19,12 @@ impl Fingerprint {
 
     /// Hash the whole file and leave its cursor where it was.
     pub fn read(mut file: &File) -> io::Result<Self> {
-        let position = file.stream_position()?;
-        let found = file.rewind().and_then(|()| hash(file));
-        file.seek(SeekFrom::Start(position))?;
-        found
+        disk(|| {
+            let position = file.stream_position()?;
+            let found = file.rewind().and_then(|()| hash(file));
+            file.seek(SeekFrom::Start(position))?;
+            found
+        })
     }
 }
 
@@ -50,10 +53,10 @@ impl FileTarget {
         Ok(sys::facts(file)?.id)
     }
 
-    pub(crate) fn opened(file: &File, content: &[u8]) -> io::Result<Self> {
+    pub(crate) fn opened(file: &File, fingerprint: Fingerprint) -> io::Result<Self> {
         Ok(Self {
             identity: sys::facts(file)?.id,
-            fingerprint: Fingerprint::of(content),
+            fingerprint,
         })
     }
 }
@@ -105,6 +108,10 @@ impl From<io::Error> for TargetError {
     }
 }
 
+fn pinning(pin: impl FnOnce() -> Result<Target, TargetError>) -> Result<Target, TargetError> {
+    on_disk(pin).unwrap_or(Err(TargetError::Io(io::ErrorKind::WouldBlock)))
+}
+
 pub(super) struct Pinned {
     pub file: File,
     pub id: FileIdentity,
@@ -122,6 +129,10 @@ pub struct Target {
 impl Target {
     /// Pin a file that may be replaced only while it keeps this identity and content.
     pub fn existing(path: &Path) -> Result<Self, TargetError> {
+        pinning(|| Self::pin(path))
+    }
+
+    fn pin(path: &Path) -> Result<Self, TargetError> {
         let path = fs::canonicalize(path)?;
         if !fs::metadata(&path)?.is_file() {
             return Err(TargetError::NotAFile);
@@ -148,6 +159,10 @@ impl Target {
 
     /// Pin a path that must still be free when the file is published.
     pub fn new_file(path: &Path) -> Result<Self, TargetError> {
+        pinning(|| Self::reserve(path))
+    }
+
+    fn reserve(path: &Path) -> Result<Self, TargetError> {
         let path = std::path::absolute(path)?;
         let (Some(directory), Some(name)) = (path.parent(), path.file_name()) else {
             return Err(TargetError::InvalidName);
@@ -209,7 +224,7 @@ impl Bound {
 
     pub(crate) fn check(&self) -> Result<(), FileError> {
         let expected = (self.target.identity, self.target.fingerprint);
-        if observe(&self.path())? != Some(expected) {
+        if on_disk(|| observe(&self.path()))?? != Some(expected) {
             return Err(FileError::SourceChanged);
         }
         Ok(())

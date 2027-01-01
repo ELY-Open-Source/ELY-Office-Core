@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::sync::LazyLock;
 
 use eoc_model::{
     Field, FieldCode, HeaderFooter, HeaderRun, Model, ModelError, NumberFormat, Object, ObjectId,
@@ -220,63 +221,89 @@ fn supplied_end(
     Ok(context.total)
 }
 
+/// Section openings in document order. The first paragraph opens one even without attributes.
+pub(super) struct Sections<'a>(Vec<(ObjectId, &'a Section)>);
+
+impl<'a> Sections<'a> {
+    pub(super) fn new(model: &'a Model) -> Result<Self, ModelError> {
+        Self::collect(model, None).map(|(sections, _)| sections)
+    }
+
+    /// The openings up to one paragraph, and the objects after it.
+    fn collect(
+        model: &'a Model,
+        last: Option<ObjectId>,
+    ) -> Result<(Self, &'a [ObjectId]), ModelError> {
+        static DEFAULT: LazyLock<Section> = LazyLock::new(Section::default);
+        let mut openings = Vec::new();
+        let mut objects = model.order().iter();
+        for &id in objects.by_ref() {
+            if !matches!(model.object(id)?, Object::Paragraph(_)) {
+                continue;
+            }
+            let section = model.paragraph_properties(id)?.section.as_deref();
+            if let Some(section) = section.or_else(|| openings.is_empty().then_some(&*DEFAULT)) {
+                openings.push((id, section));
+            }
+            if last == Some(id) {
+                break;
+            }
+        }
+        Ok((Self(openings), objects.as_slice()))
+    }
+
+    pub(super) fn through(
+        &self,
+        opening: ObjectId,
+    ) -> Result<&[(ObjectId, &'a Section)], ModelError> {
+        let last = self.0.iter().position(|&(id, _)| id == opening);
+        Ok(&self.0[..=last.ok_or(ModelError::InvalidLocation)?])
+    }
+}
+
 pub fn page_text(
     model: &Model,
     paragraph: ObjectId,
     context: &PageContext<'_>,
 ) -> Result<PageText, FieldError> {
-    page_details(true, model, paragraph, context, None)
+    model.paragraph_properties(paragraph)?;
+    let (sections, following) = Sections::collect(model, Some(paragraph))?;
+    page_details(true, &sections.0, context, |section| {
+        supplied_end(model, following, section, context)
+    })
 }
 
+/// `end` gives the last physical page of the section, which only some fields need.
 pub(super) fn page_details(
     running: bool,
-    model: &Model,
-    paragraph: ObjectId,
+    sections: &[(ObjectId, &Section)],
     context: &PageContext<'_>,
-    measured_end: Option<u32>,
+    end: impl Fn(&Section) -> Result<u32, FieldError>,
 ) -> Result<PageText, FieldError> {
     let physical = context.physical;
     if physical == 0 || physical > context.total {
         return Err(ModelError::InvalidLocation.into());
     }
-    model.paragraph_properties(paragraph)?;
-    let default = Section::default();
-    let mut sections = Vec::new();
     let mut origin = 1;
     let mut physical_start = 1;
     let mut number_start = 1;
-    let mut objects = model.order().iter();
-    for &id in objects.by_ref() {
-        if !matches!(model.object(id)?, Object::Paragraph(_)) {
-            continue;
+    for (index, &(id, section)) in sections.iter().enumerate() {
+        let at = if index == 0 {
+            1
+        } else {
+            *context
+                .starts
+                .get(&id)
+                .ok_or(FieldError::MissingStart(id))?
+        };
+        if at < physical_start || at > physical {
+            return Err(ModelError::InvalidLocation.into());
         }
-        let props = model.paragraph_properties(id)?;
-        if let Some(section) = props
-            .section
-            .as_deref()
-            .or_else(|| sections.is_empty().then_some(&default))
-        {
-            let at = if sections.is_empty() {
-                1
-            } else {
-                *context
-                    .starts
-                    .get(&id)
-                    .ok_or(FieldError::MissingStart(id))?
-            };
-            if at < physical_start || at > physical {
-                return Err(ModelError::InvalidLocation.into());
-            }
-            sections.push((id, section));
-            if let Some(start) = section.number_start {
-                origin = at;
-                number_start = start;
-            }
-            physical_start = at;
+        if let Some(start) = section.number_start {
+            origin = at;
+            number_start = start;
         }
-        if id == paragraph {
-            break;
-        }
+        physical_start = at;
     }
     let (_, section) = sections.last().ok_or(ModelError::InvalidLocation)?;
     let ordinal = page_number(number_start, origin, physical)?;
@@ -294,10 +321,7 @@ pub(super) fn page_details(
     let section_count = || {
         count
             .get_or_init(|| {
-                let end = match measured_end {
-                    Some(end) => end,
-                    None => supplied_end(model, objects.as_slice(), section, context)?,
-                };
+                let end = end(section)?;
                 if end < physical || end > context.total {
                     return Err(FieldError::Model(ModelError::InvalidLocation));
                 }
@@ -305,10 +329,10 @@ pub(super) fn page_details(
             })
             .clone()
     };
-    page.header = resolve(&sections, &page, context, ordinal, &section_count, |s| {
+    page.header = resolve(sections, &page, context, ordinal, &section_count, |s| {
         &s.header
     })?;
-    page.footer = resolve(&sections, &page, context, ordinal, &section_count, |s| {
+    page.footer = resolve(sections, &page, context, ordinal, &section_count, |s| {
         &s.footer
     })?;
     Ok(page)

@@ -88,6 +88,9 @@ fn check(system: DateSystem, now: f64, cases: &[(&str, Value)]) {
     }
 }
 
+/// What Excel gives for a yearly rate of 10 %, because XIRR stops halving early.
+const TENTH: f64 = 0.09999999403953552;
+
 #[test]
 fn date_serials_text_and_clock_share_the_workbook_epoch() {
     for (system, zero, sixty, date, leap) in [
@@ -96,6 +99,12 @@ fn date_serials_text_and_clock_share_the_workbook_epoch() {
         (DateSystem::ODF, "1899-12-30", "1900-02-28", 1462.0, 45351.0),
         (MARCH, "2000-03-01", "2000-04-30", -35124.0, 8765.0),
     ] {
+        // Excel subtracts the epoch twice from a date typed as text into EDATE, and then counts from 1900.
+        let (typed, month) = if system == Excel1904 {
+            (1462.0, 42428.0)
+        } else {
+            (0.0, leap)
+        };
         check(
             system,
             60.75,
@@ -109,9 +118,9 @@ fn date_serials_text_and_clock_share_the_workbook_epoch() {
                     Text(format!("{sixty} 18:00")),
                 ),
                 ("=DATE(1904,1,1)", Number(date)),
-                (r#"=EDATE("1/1/1904",0)"#, Number(date)),
+                (r#"=EDATE("1/1/1904",0)"#, Number(date - typed)),
                 ("=DATE(2024,2,29)", Number(leap)),
-                (r#"=EDATE("2024-01-31",1)"#, Number(leap)),
+                (r#"=EDATE("2024-01-31",1)"#, Number(month)),
                 (r#"=TEXT("2024-02-29","0")"#, Text(leap.to_string())),
                 (r#"=DATEDIF("2024-02-29",DATE(2024,3,1),"D")"#, Number(1.0)),
                 (
@@ -138,8 +147,9 @@ fn excel_1904_allows_day_zero_but_has_no_1900_leap_label_or_negative_dates() {
             ("=DATE(1900,2,29)", Error("#NUM!".into())),
             (r#"=EDATE("1900-02-29",0)"#, Error("#VALUE!".into())),
             ("=EDATE(-0.25,0)", Error("#NUM!".into())),
-            ("=EDATE(0,-1)", Error("#NUM!".into())),
-            (r#"=TEXT(-1,"yyyy-mm-dd")"#, Error("#VALUE!".into())),
+            ("=EDATE(0,-1)", Number(-31.0)),
+            ("=EDATE(0,-600)", Error("#NUM!".into())),
+            (r#"=TEXT(-1,"yyyy-mm-dd")"#, Text("-1904-01-02".into())),
             (r#"=DATEDIF(-1,0,"D")"#, Error("#NUM!".into())),
             ("=DATE(9999,12,31)", Number(2957003.0)),
             ("=EDATE(2957003.99,0)", Number(2957003.0)),
@@ -241,24 +251,21 @@ fn dated_cash_flows_validate_serial_bounds_in_the_active_system() {
         Excel1904,
         0.0,
         &[
-            ("=XIRR({-100,110},{0,365})", Number(0.1)),
+            ("=XIRR({-100,110},{0,365})", Number(TENTH)),
             ("=XNPV(10%,{-100,110},{2956638,2957003.99})", Number(0.0)),
-            (
-                "=XIRR({-100,110},{2956639,2957004})",
-                Error("#VALUE!".into()),
-            ),
-            ("=XNPV(10%,{-100,110},{-1,364})", Error("#VALUE!".into())),
+            ("=XIRR({-100,110},{2956639,2957004})", Error("#NUM!".into())),
+            ("=XNPV(10%,{-100,110},{-1,364})", Error("#NUM!".into())),
         ],
     );
     check(
         MARCH,
         0.0,
         &[
-            ("=XIRR({-100,110},{-365,0})", Number(0.1)),
+            ("=XIRR({-100,110},{-365,0})", Number(TENTH)),
             ("=XNPV(10%,{-100,110},{-730179,-729814})", Number(0.0)),
-            ("=XIRR({-100,110},{-730180,0})", Error("#VALUE!".into())),
+            ("=XIRR({-100,110},{-730180,0})", Error("#NUM!".into())),
             ("=XIRR({-100,110},{0,-1})", Error("#NUM!".into())),
-            ("=XNPV(10%,{-100,110},{0,2921880})", Error("#VALUE!".into())),
+            ("=XNPV(10%,{-100,110},{0,2921880})", Error("#NUM!".into())),
         ],
     );
 }
@@ -292,7 +299,7 @@ fn null_date_at_either_end_of_the_supported_years_moves_both_serial_limits() {
             (r#"=TEXT(-3652058,"yyyy-mm-dd")"#, Text("0001-01-01".into())),
             ("=EDATE(0,0)", Number(0.0)),
             ("=EDATE(1,0)", Error("#NUM!".into())),
-            ("=XIRR({-100,110},{-365,0.5})", Number(0.1)),
+            ("=XIRR({-100,110},{-365,0.5})", Number(TENTH)),
         ],
     );
 }

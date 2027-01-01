@@ -1,0 +1,15 @@
+ECMA-376-1 17.3.1.9: contextualSpacing drops the space between paragraphs of one style and keeps it towards others.
+=== settings
+<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>
+=== styles
+<w:style w:type="paragraph" w:styleId="Item"><w:name w:val="Item"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:before="100" w:after="200"/><w:contextualSpacing/></w:pPr></w:style>
+=== body
+<w:p><w:r><w:t xml:space="preserve">zero</w:t></w:r></w:p>
+<w:p><w:pPr><w:pStyle w:val="Item"/></w:pPr><w:r><w:t xml:space="preserve">one</w:t></w:r></w:p>
+<w:p><w:pPr><w:pStyle w:val="Item"/></w:pPr><w:r><w:t xml:space="preserve">two</w:t></w:r></w:p>
+<w:p><w:r><w:t xml:space="preserve">three</w:t></w:r></w:p>
+=== lines
+1 | 36.00 | 36.00:zero
+1 | 57.34 | 36.00:one
+1 | 73.69 | 36.00:two
+1 | 100.03 | 36.00:three

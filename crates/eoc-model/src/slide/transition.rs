@@ -67,11 +67,11 @@ impl SlideTransition {
         match self.effect {
             TransitionEffect::None => Some(0),
             TransitionEffect::Unknown => None,
-            // Speed names are relative. Keep these preview defaults out of the source data.
+            // PowerPoint 16.0.20625.20254 plays every preset at these speeds.
             _ => Some(self.duration_ms.unwrap_or(match self.speed {
-                Some(TransitionSpeed::Slow) => 1500,
-                Some(TransitionSpeed::Fast) => 500,
-                Some(TransitionSpeed::Medium) | None => 1000,
+                Some(TransitionSpeed::Slow) => 1000,
+                Some(TransitionSpeed::Medium) => 750,
+                Some(TransitionSpeed::Fast) | None => 500,
             })),
         }
     }

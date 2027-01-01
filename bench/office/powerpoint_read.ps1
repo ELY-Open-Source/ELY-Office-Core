@@ -144,7 +144,7 @@ function Read-Shape($Shape) {
         $click = $Shape.ActionSettings.Item(1)
         $action = [ordered]@{ action = $click.Action }
         if ($click.Action -eq 7) { $action.link = Read-Fields $click.Hyperlink @('Address', 'SubAddress') }
-        if ($click.Action -eq 8) { $action.show = $click.SlideShowName }
+        if ($click.Action -eq 10) { $action.show = $click.SlideShowName }
         $action
     }
     if ($Shape.HasTable -eq $yes) { $result.table = Read-Table $Shape.Table }

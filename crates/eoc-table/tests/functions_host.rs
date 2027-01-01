@@ -7,7 +7,7 @@ use eoc_table::{
     calculation::{Calculator, Command},
     edit::set_value,
     eval::{self, Context},
-    format::{Locale, general},
+    format::{Locale, number_text},
     formula::{ExpressionKind, parse},
     workbook::{new_workbook, rename_sheet, table},
 };
@@ -83,7 +83,7 @@ fn volatile_result_matches_the_current_cell_under_the_same_seed() {
     };
     assert!((2.0..3.0).contains(value));
     assert_eq!(result.confirmed_result(at), output.values.first());
-    let shown = general(*value, Locale::EnUs)
+    let shown = number_text(*value, Locale::EnUs)
         .unwrap()
         .parse::<f64>()
         .unwrap();
@@ -304,7 +304,7 @@ fn expression_samples_produce_typed_final_values_in_the_same_cell() {
             let Some(Number(n)) = snapshot.confirmed_result(at) else {
                 panic!("{source}")
             };
-            assert_eq!(general(*n, Locale::EnUs).unwrap(), "0.666666666666667");
+            assert_eq!(number_text(*n, Locale::EnUs).unwrap(), "0.666666666666667");
         }
     }
 }

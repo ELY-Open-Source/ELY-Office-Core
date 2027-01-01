@@ -110,7 +110,7 @@ impl Pager<'_> {
         let clip = content.exact
             && (line.metrics.ascent > line.ascent
                 || line.metrics.descent > line.thickness - line.ascent);
-        let mut clusters = std::mem::take(&mut line.clusters);
+        let mut clusters = std::mem::take(&mut line.clusters).into_vec();
         clusters.sort_unstable_by_key(|c| c.bytes.start);
         let mut groups: Vec<Group> = Vec::new();
         let mut cursor = line.bytes.start;
@@ -275,7 +275,7 @@ impl Pager<'_> {
                     cluster.start -= left;
                 }
             }
-            part.clusters = group;
+            part.clusters = group.into();
             let source = delta.map(|d| {
                 (part.bytes.start as i64 + d) as usize..(part.bytes.end as i64 + d) as usize
             });

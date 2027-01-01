@@ -4,6 +4,7 @@ mod capability;
 mod cells;
 mod changes;
 mod chart;
+pub mod collation;
 mod comments;
 mod diagnostics;
 mod document;
@@ -23,11 +24,14 @@ mod reference;
 mod review;
 mod runs;
 mod settings;
+mod shared;
+pub use shared::Shared;
 #[cfg(test)]
 mod sharing_tests;
 mod slide;
 mod style;
 mod table;
+pub mod tasks;
 mod word;
 mod workbook;
 
@@ -120,6 +124,7 @@ pub enum ModelError {
     ResourceLimit,
     Memory(memory::MemoryError),
     Cancelled,
+    Task(tasks::Error),
     InternalError,
     WrongDocument,
     ReadOnly,
@@ -243,6 +248,7 @@ pub struct Model {
     names: OrdMap<StyleId, Arc<NamedStyle>>,
     style_keys: OrdMap<String, StyleId>,
     theme: Option<Arc<Theme>>,
+    default_fonts: Option<Arc<WordFonts>>,
     word_settings: Option<Arc<WordSettings>>,
     document_language: Option<Arc<str>>,
     external: OrdMap<ExternalId, Option<Arc<[u8]>>>,
@@ -262,6 +268,7 @@ impl Model {
             && self.styles == other.styles
             && self.names == other.names
             && self.theme == other.theme
+            && self.default_fonts == other.default_fonts
             && self.word_settings == other.word_settings
             && self.document_language == other.document_language
             && self.external == other.external
@@ -281,6 +288,7 @@ impl Model {
             names: self.names.clone(),
             style_keys: self.style_keys.clone(),
             theme: self.theme.clone(),
+            default_fonts: self.default_fonts.clone(),
             word_settings: self.word_settings.clone(),
             document_language: self.document_language.clone(),
             external: self.external.clone(),
@@ -613,6 +621,7 @@ impl Model {
                 }
             }
         }
+        self.place_media_call(copy)?;
         Ok(copy)
     }
 
@@ -826,6 +835,9 @@ impl Model {
         }
         if let Some((owner, _)) = entry.picture_anchor {
             self.incoming.remove(&(owner, id));
+        }
+        if let Some(slide) = entry.slide {
+            self.drop_media_calls(slide, id)?;
         }
         self.remove_fonts(id);
         self.issues.remove(&Some(id));

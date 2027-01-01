@@ -4,10 +4,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use super::*;
+use crate::model::tasks::Cancellation;
 use crate::model::{Document, Model, Object};
+use crate::{Canceller, Engine, Limits, Queue, TaskError};
 
 type Hook = Box<dyn FnMut(Step) -> io::Result<()>>;
 type Outcome = std::result::Result<(), Box<dyn std::error::Error>>;
@@ -894,6 +897,106 @@ fn a_network_volume_creates_new_files_and_refuses_conditional_replacement() -> O
 }
 
 mod batch;
+
+/// Commit in a task whose cancellation arrives at `step`, on an engine with one slot.
+fn cancelled_at(
+    step: Step,
+    storage: Storage,
+    write: Write,
+) -> (Cancellation, Result<Receipt, TaskError<CommitError>>) {
+    let engine = Engine::new(Limits {
+        parallelism: std::num::NonZeroUsize::MIN,
+        ..Limits::default()
+    })
+    .unwrap();
+    let (send, own) = mpsc::channel::<Canceller>();
+    let (told, answer) = mpsc::channel();
+    let task = engine
+        .submit(Queue::Standard, move |context| {
+            let canceller = own.recv().unwrap();
+            once(step, move || {
+                told.send(canceller.cancel()).unwrap();
+                Ok(())
+            });
+            storage
+                .commit(write, context.cancel_flag())
+                .map_err(|error| match error {
+                    CommitError::Cancelled => TaskError::Cancelled,
+                    error => TaskError::Failed(error),
+                })
+        })
+        .unwrap();
+    send.send(task.canceller()).unwrap();
+    let result = task.wait();
+    (answer.recv().unwrap(), result)
+}
+
+#[test]
+fn a_cancelled_task_leaves_the_old_file_or_reports_the_new_one() -> Outcome {
+    for step in [
+        Step::Create,
+        Step::Flush,
+        Step::Arm,
+        Step::Hold,
+        Step::Replace,
+    ] {
+        let room = Room::new()?;
+        let path = room.file("report.docx");
+        fs::write(&path, OLD)?;
+        let inside = matches!(step, Step::Hold | Step::Replace);
+        let (answer, result) = cancelled_at(step, room.storage()?, save(&path)?);
+        if inside {
+            assert_eq!(answer, Cancellation::Committing, "{step:?}");
+            let receipt = result.map_err(debug)?;
+            assert_eq!(
+                receipt.target().target().fingerprint,
+                Fingerprint::of(&new_bytes())
+            );
+            assert!(fs::read(&path)? == new_bytes());
+        } else {
+            assert_eq!(answer, Cancellation::Requested, "{step:?}");
+            assert!(matches!(result, Err(TaskError::Cancelled)), "{step:?}");
+            assert_eq!(fs::read(&path)?, OLD);
+            assert!(room.storage()?.resolve()?.is_empty());
+        }
+        assert_eq!(room.names()?, ["report.docx"]);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_commit_gives_the_only_slot_to_other_work_while_it_waits_for_the_disk() -> Outcome {
+    let room = Room::new()?;
+    let (storage, write) = (room.storage()?, save(&room.file("report.docx"))?);
+    let engine = Engine::new(Limits {
+        parallelism: std::num::NonZeroUsize::MIN,
+        ..Limits::default()
+    })
+    .map_err(debug)?;
+    let (done, seen) = mpsc::channel();
+    let commit = engine
+        .submit(Queue::Standard, move |context| {
+            // Returns only because another task ran on the slot this one gave up.
+            once(Step::Flush, move || {
+                let wait = seen.recv_timeout(Duration::from_secs(60));
+                wait.map_err(|_| io::ErrorKind::TimedOut.into())
+            });
+            storage
+                .commit(write, context.cancel_flag())
+                .map_err(TaskError::Failed)
+        })
+        .map_err(debug)?;
+    let other = engine
+        .submit::<(), ()>(Queue::Background, move |_| {
+            done.send(()).unwrap();
+            Ok(())
+        })
+        .map_err(debug)?;
+    commit.wait().map_err(debug)?;
+    other.wait().map_err(debug)?;
+    assert_eq!(engine.scheduler().stats().peak, 1);
+    Ok(())
+}
 
 #[cfg(unix)]
 #[test]

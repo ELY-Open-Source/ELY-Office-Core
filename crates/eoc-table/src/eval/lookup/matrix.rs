@@ -27,6 +27,13 @@ fn product(engine: &mut Engine<'_>, left: Operand, right: Operand) -> Checked<Op
     let a = rectangle(&left)?;
     let b = rectangle(&right)?;
     if a.columns != b.rows {
+        // Values are converted before the sizes are compared. A range too large to read holds blank cells.
+        for operand in [left, right] {
+            let size = operand.shape();
+            if u64::from(size.rows) * u64::from(size.columns) <= engine.context.cell_limit as u64 {
+                numeric(engine, operand)?;
+            }
+        }
         return Err(invalid().into());
     }
     work(engine, a.rows, b.columns, a.columns)?;
@@ -38,7 +45,8 @@ fn product(engine: &mut Engine<'_>, left: Operand, right: Operand) -> Checked<Op
     };
     let stride = b.columns as usize;
     let n = a.columns as usize;
-    Ok(engine.generate(shape, |row, col| {
+    let mut overflow = false;
+    let output = engine.generate(shape, |row, col| {
         let mut sum = 0.0_f64;
         let mut residual = 0.0;
         for i in 0..n {
@@ -51,8 +59,13 @@ fn product(engine: &mut Engine<'_>, left: Operand, right: Operand) -> Checked<Op
             };
             sum = next;
         }
+        overflow |= !(sum + residual).is_finite();
         scalar::number(sum + residual)
-    })?)
+    })?;
+    if overflow {
+        return Err(scalar::error("#NUM!").into());
+    }
+    Ok(output)
 }
 
 // Keep the product of pivots scaled even when a partial determinant overflows.
@@ -154,7 +167,7 @@ pub(super) fn apply(engine: &mut Engine<'_>, name: &str, mut args: Args) -> Chec
     let first = next(&mut args)?;
     match name {
         "MUNIT" => {
-            let n = integer(&engine.scalar(first)?, engine.locale)?;
+            let n = integer(&engine.scalar(first)?, engine.culture)?;
             if n < 1 {
                 return Err(invalid().into());
             }

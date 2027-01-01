@@ -172,16 +172,43 @@ impl Series {
 }
 
 impl Engine<'_> {
+    pub(in crate::eval) fn first_error(&mut self, arg: Operand) -> Result<Option<Value>> {
+        let mut series = Series::new(self, arg)?;
+        for index in Series::positions(self, std::slice::from_ref(&series))? {
+            if let error @ Value::Error(_) = series.value(self, index)? {
+                return Ok(Some(error.clone()));
+            }
+        }
+        Ok(None)
+    }
+
     pub(super) fn sum_product(&mut self, args: Vec<Operand>) -> Result<Operand> {
         let shape = args.first().ok_or(EvalError::Limit)?.shape();
+        for arg in &args {
+            match arg {
+                Operand::Scalar(Value::Error(_)) => return Ok(arg.clone()),
+                Operand::Missing => return Ok(Operand::error("#VALUE!")),
+                Operand::Areas(areas) if areas.len() != 1 => return Ok(Operand::error("#VALUE!")),
+                Operand::Areas(areas)
+                    if Shape::of(areas[0]).single()
+                        && self.scalar(arg.clone())? == Value::Blank =>
+                {
+                    return Ok(Operand::error("#VALUE!"));
+                }
+                _ => {}
+            }
+        }
+        // An error inside a factor outweighs factors of different sizes.
+        if !args.iter().all(|arg| same(shape, arg.shape())) {
+            for arg in args {
+                if let Some(error) = self.first_error(arg)? {
+                    return Ok(Operand::Scalar(error));
+                }
+            }
+            return Ok(Operand::error("#VALUE!"));
+        }
         let mut values = Vec::new();
         for arg in args {
-            if matches!(arg, Operand::Scalar(Value::Error(_))) {
-                return Ok(arg);
-            }
-            if !same(shape, arg.shape()) || matches!(&arg, Operand::Areas(a) if a.len() != 1) {
-                return Ok(Operand::error("#VALUE!"));
-            }
             values.push(Series::new(self, arg)?);
         }
         let keys = Series::positions(self, &values)?;
@@ -196,17 +223,12 @@ impl Engine<'_> {
             let mut subtotal = 1.0;
             for series in &mut values {
                 match series.value(self, i)? {
-                    Value::Number(n) => match product(subtotal, *n) {
-                        Ok(n) => subtotal = n,
-                        Err(e) => return Ok(Operand::Scalar(e)),
-                    },
+                    Value::Number(n) => subtotal = product(subtotal, *n),
                     e @ Value::Error(_) => return Ok(Operand::Scalar(e.clone())),
                     _ => subtotal = 0.0,
                 }
             }
-            if let Err(e) = total.add(subtotal) {
-                return Ok(Operand::Scalar(e));
-            }
+            total.add(subtotal);
         }
         Ok(Operand::Scalar(total.finish()))
     }

@@ -191,6 +191,22 @@ namespace Eoc.Timing
         {
             if (app == null) return closed;
             var child = Guard.Child;
+            Leave();
+            // An application stays as long as any reference to one of its objects is left here.
+            for (var waited = Stopwatch.StartNew(); waited.Elapsed < TimeSpan.FromMinutes(2);)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                if (child.WaitForExit(250)) return null;
+                if (closed != null) return closed;
+            }
+            return "still_running";
+        }
+
+        /// On its own, so that none of its temporary objects outlives it.
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        void Leave()
+        {
             try
             {
                 Finish();
@@ -198,10 +214,8 @@ namespace Eoc.Timing
                 if (closed == null) Com.Call(app, "Quit");
             }
             catch (Refused e) { closed ??= e.Message; }
+            Marshal.FinalReleaseComObject(app);
             app = document = null;
-            for (int i = 0; i < 2; i++) { GC.Collect(); GC.WaitForPendingFinalizers(); }
-            if (closed != null) return child.HasExited ? null : closed;
-            return child.WaitForExit(120_000) ? null : "still_running";
         }
 
         protected static void Need(bool good, string code) { if (!good) throw new Wrong(code); }

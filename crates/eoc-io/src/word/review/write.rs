@@ -120,11 +120,18 @@ pub(in crate::word) fn write(
         let found =
             comments::anchors(p, w, &parsed.segments).map_err(|_| Error::Unrepresentable)?;
         let next = comments.apply(before, after, id, &found, &mut budget)?;
-        if !revisions.remove(&id) && found == next && parsed.text == model_text(after, id)? {
+        let written = !revisions.remove(&id) && parsed.text == model_text(after, id)?;
+        if written && found == next {
             continue;
         }
-        let value = render::paragraph(p, w, after, id, &next, &mut batch, &mut budget)?;
-        edits.set_inner(p, value)?;
+        match render::paragraph(p, w, after, id, &next, &mut batch, &mut budget) {
+            Ok(value) => edits.set_inner(p, value)?,
+            // Runs that carry notes, links or fields stay as they are and only the marks move.
+            Err(Error::Unrepresentable) if written && after.revisions(id)?.is_empty() => {
+                place::anchors(p, w, &parsed.segments, &found, &next, &mut edits)?;
+            }
+            Err(error) => return Err(error),
+        }
     }
     if !revisions.is_empty() {
         return Err(Error::Unrepresentable);

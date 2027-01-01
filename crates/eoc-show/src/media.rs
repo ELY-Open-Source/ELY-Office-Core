@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use eoc_model::{MediaSource, ObjectId, SlideId, SlideMedia, Snapshot, TransitionSound, Version};
 
+mod calls;
 mod caption;
 pub mod format;
 mod recall;
@@ -261,6 +262,8 @@ pub struct Player {
     pages_left: u32,
     /// Waits for the show and plays on once it resumes.
     held: bool,
+    /// Came along from an earlier page.
+    carried: bool,
 }
 
 impl Player {
@@ -303,6 +306,7 @@ impl Player {
             reel: Reel::new(media.clone(), data, duration_ms).map_err(error)?,
             pages_left: recall::pages(media.track),
             held: false,
+            carried: false,
         })
     }
 

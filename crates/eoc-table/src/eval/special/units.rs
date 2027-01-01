@@ -1,5 +1,5 @@
-// Microsoft CONVERT and OpenFormula 1.4 §6.16.18, tables 24–26. SI factors use NIST SP 811 and CODATA 2022.
-use super::{Scalar, Value, error, number, numeric};
+// Microsoft CONVERT and OpenFormula 1.4 §6.16.18, tables 24–26. SI factors use NIST SP 811. Atomic units and mmHg keep the values of Excel (CODATA 2006).
+use super::{Scalar, Value, error, number};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Dimension {
@@ -25,6 +25,8 @@ struct Unit {
     scale: f64,
     zero: f64,
     prefix_power: i32,
+    /// The prefix of a kelvin.
+    factor: f64,
 }
 
 fn base(kind: Dimension, scale: f64) -> Unit {
@@ -33,6 +35,7 @@ fn base(kind: Dimension, scale: f64) -> Unit {
         scale,
         zero: 0.0,
         prefix_power: 0,
+        factor: 1.0,
     }
 }
 
@@ -63,6 +66,8 @@ const LIGHT_YEAR: f64 = 299_792_458.0 * YEAR;
 const HP: f64 = 550.0 * FOOT * LBF;
 const US_GALLON: f64 = 231.0 * INCH * INCH * INCH;
 const UK_GALLON: f64 = 0.004_546_09;
+const RANKINE: f64 = 491.67;
+const REAUMUR: f64 = 1.25;
 
 fn power_unit(name: &str) -> Option<Unit> {
     let (kind, exponent, root) = if let Some(s) = name.strip_suffix('2') {
@@ -96,7 +101,7 @@ fn exact(name: &str) -> Option<Unit> {
         "g" => metric(Mass, 0.001),
         "sg" => base(Mass, LBF / FOOT),
         "lbm" => base(Mass, POUND),
-        "u" => metric(Mass, 1.660_539_068_92e-27),
+        "u" => metric(Mass, 1.660_538_782e-27),
         "ozm" => base(Mass, POUND / 16.0),
         "grain" => base(Mass, POUND / 7000.0),
         "cwt" | "shweight" => base(Mass, POUND * 100.0),
@@ -131,7 +136,7 @@ fn exact(name: &str) -> Option<Unit> {
         "Pa" | "p" => metric(Pressure, 1.0),
         "atm" | "at" => metric(Pressure, 101_325.0),
         "SI_at" => metric(Pressure, 98_066.5),
-        "mmHg" => metric(Pressure, 133.322_387_415),
+        "mmHg" => metric(Pressure, 133.322),
         "psi" => base(Pressure, LBF / (INCH * INCH)),
         "Torr" => base(Pressure, 101_325.0 / 760.0),
 
@@ -144,7 +149,7 @@ fn exact(name: &str) -> Option<Unit> {
         "e" => metric(Energy, 1e-7),
         "c" => metric(Energy, 4.184),
         "cal" => metric(Energy, 4.1868),
-        "eV" | "ev" => metric(Energy, 1.602_176_634e-19),
+        "eV" | "ev" => metric(Energy, 1.602_176_487e-19),
         "HPh" | "hh" => base(Energy, HP * 3600.0),
         "Wh" | "wh" => metric(Energy, 3600.0),
         "flb" => base(Energy, FOOT * LBF),
@@ -163,8 +168,8 @@ fn exact(name: &str) -> Option<Unit> {
             prefix_power: 1,
             ..temperature(1.0, 273.15)
         },
-        "Rank" => temperature(5.0 / 9.0, 491.67),
-        "Reau" => temperature(1.25, 0.0),
+        "Rank" => temperature(5.0 / 9.0, RANKINE),
+        "Reau" => temperature(REAUMUR, 0.0),
 
         "tsp" => base(Volume, US_GALLON / 768.0),
         "tspm" => base(Volume, 5e-6),
@@ -238,35 +243,55 @@ fn prefix(name: &str) -> Option<(&str, f64)> {
     Some((rest, scale))
 }
 
-fn lookup(arg: &Value) -> Option<Unit> {
-    let Value::Text(name) = arg else {
-        return None;
+/// The unit of the exact name, then the one of a prefix and a shorter name.
+fn lookup(arg: &Value) -> Scalar<[Option<Unit>; 2]> {
+    let name = match arg {
+        Value::Text(name) => name,
+        Value::Boolean(_) => return Err(error("#VALUE!")),
+        Value::Error(_) => return Err(arg.clone()),
+        _ => return Err(error("#N/A")),
     };
-    if let Some(unit) = exact(name) {
-        return Some(unit);
-    }
-    let (root, multiplier) = prefix(name)?;
-    let mut unit = exact(root)?;
-    if unit.prefix_power == 0 {
-        return None;
-    }
-    let factor = multiplier.powi(unit.prefix_power);
-    unit.scale *= factor;
-    unit.zero /= factor;
-    Some(unit)
+    let prefixed = |(root, multiplier): (&str, f64)| {
+        let mut unit = exact(root).filter(|unit| unit.prefix_power != 0)?;
+        if unit.kind == Temperature {
+            unit.factor = multiplier;
+        } else {
+            unit.scale *= multiplier.powi(unit.prefix_power);
+        }
+        Some(unit)
+    };
+    let deci = name.strip_prefix('d').map(|rest| (rest, 0.1));
+    Ok([
+        exact(name),
+        prefix(name)
+            .and_then(prefixed)
+            .or_else(|| deci.and_then(prefixed)),
+    ])
 }
 
-pub(super) fn convert(args: &[Value], locale: super::Locale) -> Scalar<Value> {
-    let value = numeric(&args[0], locale)?;
-    let from = lookup(&args[1]).ok_or_else(|| error("#N/A"))?;
-    let to = lookup(&args[2]).ok_or_else(|| error("#N/A"))?;
-    if from.kind != to.kind {
-        return Err(error("#N/A"));
-    }
-    if from.scale == to.scale && from.zero == to.zero {
-        return Ok(number(value));
+pub(super) fn convert(args: &[Value], culture: super::Culture) -> Scalar<Value> {
+    let value = super::plain(&args[0], culture)?;
+    let sources = lookup(&args[1])?;
+    let targets = lookup(&args[2])?;
+    let pair = sources.iter().flatten().find_map(|from| {
+        let to = targets.iter().flatten().find(|to| to.kind == from.kind)?;
+        Some((from, to))
+    });
+    let (from, to) = pair.ok_or_else(|| error("#N/A"))?;
+    // Excel forgets the prefix of a kelvin beside Rankine and Réaumur degrees, except from Rankine to kelvin.
+    let forgets = from.kind == Temperature
+        && (to.zero == RANKINE || to.scale == REAUMUR || from.scale == REAUMUR);
+    let prefix = |unit: &Unit| if forgets { 1.0 } else { unit.factor };
+    // Scales that share their zero need no detour through another one.
+    if (from.zero * from.scale - to.zero * to.scale).abs() < 1e-9 {
+        let (from, to) = (from.scale * prefix(from), to.scale * prefix(to));
+        return Ok(number(if from == to {
+            value
+        } else {
+            value * (from / to)
+        }));
     }
     Ok(number(
-        (value - from.zero) * (from.scale / to.scale) + to.zero,
+        ((value * prefix(from) - from.zero) * (from.scale / to.scale) + to.zero) / prefix(to),
     ))
 }

@@ -90,11 +90,13 @@ eoc-bench replay bench/manifest.json <新记录.jsonl> [前缀 ...]
 [bench/office](../bench/office/) 把本机 Word、Excel 和 PowerPoint 接成 `eoc-bench` 的对照程序。清单、输入、配对、统计和判定都用同一驱动。结果由 `timing_table.py` 写入 `docs/bench-office.md`。
 
 ```sh
-python -B bench/office/timing_run.py prepare <eoc-bench.exe>
+python -B bench/office/timing_run.py prepare <eoc-bench.exe> <commit>
 python -B bench/office/timing_run.py overhead --lock <office.py>
 python -B bench/office/timing_run.py run --lock <office.py> --files 10 a1 T1/open.hot T1/sort
-python -B bench/office/timing_table.py
+python -B bench/office/timing_table.py --replay <replay.jsonl>
 ```
+
+`--replay` 读取 `eoc-bench replay` 的记录。EOC 不能完成的场景不计时，在表中按落后列出。
 
 `--lock` 指向本机的 Office 互斥脚本。场景编号省去 `kernel/`。一次运行至多占用 15 分钟。计划中的 `trial` 缩小场景、文件和轮数。带 `trial` 的计划不能冻结，结果只描述实测值，不产生结论。
 
@@ -119,3 +121,11 @@ python -B bench/office/word_compare.py word eoc
 ```
 
 `schema_check.ps1` 用 ECMA-376 第 4 部分的 XSD 检查文件夹内 DOCX 的主要部件。[schema_inputs.tsv](../bench/office/schema_inputs.tsv) 列出故意写错的测试输入，其余结果按写出缺陷处理。
+
+[tests/word](../tests/word) 每个文件是一种普通文档的版式用例，写明规范条款、设置、正文和每行位置，由 `cargo test -p eoc --test word_reference` 核对。`word_cases.py build` 把用例写成内嵌字体的 DOCX，`word_cases.py freeze` 把 Word 的回答连同构建号存回用例文件。
+
+```sh
+python -B bench/office/word_cases.py build cases
+python -B bench/office/word_sessions.py <锁脚本> cases/list.txt answers -NoText -Points
+python -B bench/office/word_cases.py freeze answers
+```

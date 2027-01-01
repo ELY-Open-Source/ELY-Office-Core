@@ -1,11 +1,23 @@
+use std::num::NonZeroU32;
+
 use eoc_model::{
     Alignment, CharacterSpacingControl, EMU_PER_PT, GridKind, ListSuffix, Model, ParagraphFlow,
     Section,
 };
 use eoc_text::{Feature, Justification, Paragraph, StyledRange, TextStyle};
 
+use unicode_segmentation::UnicodeSegmentation;
+
 use super::{Pager, PaginationError, Result, emu, runs::Content};
 use crate::ListLabel;
+
+/// The size every character grid is measured from, also for text of unrelated styles.
+pub(super) fn normal_size(model: &Model) -> Result<Option<NonZeroU32>> {
+    let Some(style) = model.style_by_key("Normal") else {
+        return Ok(None);
+    };
+    Ok(model.resolve_style(style)?.font_size_hundredths_pt)
+}
 
 pub(super) fn word_features(model: &Model, style: &mut TextStyle) {
     if !model.has_word_settings() || !matches!(model.word_settings().mode(), 11 | 12 | 14 | 15) {
@@ -46,6 +58,69 @@ pub(super) fn word_features(model: &Model, style: &mut TextStyle) {
 }
 
 impl Pager<'_> {
+    /// A mark or blank line takes the ascii font of the document when its style names none.
+    pub(super) fn mark_fonts(&self, style: &TextStyle) -> TextStyle {
+        let mut style = style.clone();
+        if style.families == self.options.default_style.families
+            && let Some(family) = self
+                .model
+                .default_fonts()
+                .and_then(|faces| faces.family('\r', self.model.theme()))
+        {
+            style.families.insert(0, family.to_owned());
+        }
+        style
+    }
+
+    pub(super) fn mark_metrics(
+        &mut self,
+        style: &TextStyle,
+    ) -> Result<(eoc_text::LineMetrics, Option<eoc_text::FontId>)> {
+        let style = self.mark_fonts(style);
+        Ok(self
+            .fonts
+            .style_metrics_for_printer(&style, self.options.printer.as_deref())?)
+    }
+
+    /// Splits text without a declared family by the script fonts of the document.
+    pub(super) fn script_fonts(&self, text: &str, base: &TextStyle, ranges: &mut Vec<StyledRange>) {
+        let Some(faces) = self.model.default_fonts() else {
+            return;
+        };
+        let host = &self.options.default_style.families;
+        let covered = ranges.iter().map(|r| r.bytes.len()).sum::<usize>() == text.len();
+        if covered && ranges.iter().all(|r| &r.style.families != host) {
+            return;
+        }
+        let mut result: Vec<StyledRange> = Vec::new();
+        let mut styles = ranges.iter().peekable();
+        for (at, cluster) in text.grapheme_indices(true) {
+            while styles.next_if(|r| r.bytes.end <= at).is_some() {}
+            let mut style = styles
+                .peek()
+                .filter(|r| r.bytes.start <= at)
+                .map_or(base, |r| &r.style)
+                .clone();
+            if &style.families == host
+                && let Some(family) = cluster
+                    .chars()
+                    .next()
+                    .and_then(|c| faces.family(c, self.model.theme()))
+            {
+                style.families.insert(0, family.to_owned());
+            }
+            let end = at + cluster.len();
+            match result.last_mut() {
+                Some(last) if last.style == style => last.bytes.end = end,
+                _ => result.push(StyledRange {
+                    bytes: at..end,
+                    style,
+                }),
+            }
+        }
+        *ranges = result;
+    }
+
     pub(super) fn number_offset(
         &mut self,
         content: &Content,
@@ -69,7 +144,9 @@ impl Pager<'_> {
             .map_or(&self.options.default_style, |r| &r.style)
             .clone();
         word_features(self.model, &mut style);
-        let value = self.fonts.layout(&label.text, &style, &[], &p)?;
+        let mut ranges = Vec::new();
+        self.script_fonts(&label.text, &style, &mut ranges);
+        let value = self.fonts.layout(&label.text, &style, &ranges, &p)?;
         let [line] = value.lines.as_slice() else {
             return Err(PaginationError::Unsupported(content.object));
         };
@@ -113,12 +190,18 @@ impl Pager<'_> {
             Alignment::Justify => Justification::Justify,
             _ => Justification::None,
         };
+        // ECMA-376-1 §17.15.3.5 stretches lines before a soft line break unless the document opts out.
+        p.justify_hard_breaks = word && !settings.enabled("doNotExpandShiftReturn");
         p.tab_origin = origin;
         p.tab_interval = emu(settings.default_tab_stop.unwrap_or(720));
         if p.tab_interval <= 0 {
             return Err(PaginationError::InvalidGeometry);
         }
-        let mut number_tab = None;
+        // ECMA-376-4 §14.8.3.31 makes a hanging indent a tab stop of its paragraph.
+        let indent_stop = word && !settings.enabled("noTabHangInd");
+        let mut number_tab = flow
+            .start
+            .filter(|_| indent_stop && label.is_none() && flow.first_line.is_some_and(|n| n < 0));
         if let Some(label) = label
             && label.suffix == ListSuffix::Tab
         {
@@ -127,6 +210,7 @@ impl Pager<'_> {
                 .as_ref()
                 .and_then(|list| list.levels[usize::from(list.level)].tab);
             let hanging = label.first_line < 0
+                && !settings.enabled("noTabHangInd")
                 && !self
                     .model
                     .word_settings()
@@ -147,15 +231,8 @@ impl Pager<'_> {
         ) {
             return Ok(());
         }
-        let normal = self
-            .model
-            .style_by_key("Normal")
-            .map(|style| self.model.resolve_style(style))
-            .transpose()?;
         let base = &self.options.default_style;
-        let size = normal
-            .as_ref()
-            .and_then(|f| f.font_size_hundredths_pt)
+        let size = normal_size(self.model)?
             .or(self
                 .model
                 .word_settings()

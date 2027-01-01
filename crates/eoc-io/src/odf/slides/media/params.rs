@@ -21,7 +21,6 @@ pub(super) fn known(name: &str) -> bool {
             | "EOC.Volume"
             | "EOC.Kind"
             | "EOC.External"
-            | "EOC.Start"
             | "EOC.Track"
             | "EOC.Hide"
             | "EOC.Rewind"
@@ -72,12 +71,6 @@ pub(super) fn read(
     types: &Types<'_>,
     data: &mut Resources<'_>,
 ) -> Result<()> {
-    media.start = match fields.get("EOC.Start").copied() {
-        Some("auto") => MediaStart::Automatic,
-        Some("sequence") => MediaStart::InSequence,
-        Some("click") | None => MediaStart::OnClick,
-        _ => return Err(Error::Unsupported),
-    };
     media.track = match fields.get("EOC.Track").copied() {
         Some("narration") => MediaTrack::Narration,
         Some("slide") | None => MediaTrack::Slide,
@@ -154,17 +147,11 @@ pub(super) fn read(
 
 pub(super) fn write(media: &SlideMedia, paths: &[String]) -> BTreeMap<String, String> {
     let mut values = BTreeMap::new();
-    let start = match media.start {
-        MediaStart::Automatic => "auto",
-        MediaStart::InSequence => "sequence",
-        MediaStart::OnClick => "click",
-    };
     let track = match media.track {
         MediaTrack::Slide => "slide".to_string(),
         MediaTrack::Narration => "narration".to_string(),
         MediaTrack::Across(n) => n.to_string(),
     };
-    values.insert("EOC.Start".into(), start.into());
     values.insert("EOC.Track".into(), track);
     if !matches!(media.source, MediaSource::Embedded { .. }) {
         values.insert("EOC.External".into(), "true".into());

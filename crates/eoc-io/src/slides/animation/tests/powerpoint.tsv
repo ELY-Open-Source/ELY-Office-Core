@@ -1,0 +1,26 @@
+# Microsoft PowerPoint 16.0.20625.20254 on Windows, 2026-12-31: slides saved after MainSequence.AddEffect.
+# effect	direction	class	preset	subtype	behaviors after the visibility change
+FadeIn	-	entr	10	0	in:fade
+FlyIn	Up	entr	2	4	base ppt_x #ppt_x > #ppt_x; base ppt_y 1+#ppt_h/2 > #ppt_y
+FlyIn	Down	entr	2	1	base ppt_x #ppt_x > #ppt_x; base ppt_y 0-#ppt_h/2 > #ppt_y
+FlyIn	Left	entr	2	2	base ppt_x 1+#ppt_w/2 > #ppt_x; base ppt_y #ppt_y > #ppt_y
+FlyIn	Right	entr	2	8	base ppt_x 0-#ppt_w/2 > #ppt_x; base ppt_y #ppt_y > #ppt_y
+FlyIn	DownRight	entr	2	9	base ppt_x 0-#ppt_w/2 > #ppt_x; base ppt_y 0-#ppt_h/2 > #ppt_y
+FlyIn	DownLeft	entr	2	3	base ppt_x 1+#ppt_w/2 > #ppt_x; base ppt_y 0-#ppt_h/2 > #ppt_y
+FlyIn	UpLeft	entr	2	6	base ppt_x 1+#ppt_w/2 > #ppt_x; base ppt_y 1+#ppt_h/2 > #ppt_y
+FlyIn	UpRight	entr	2	12	base ppt_x 0-#ppt_w/2 > #ppt_x; base ppt_y 1+#ppt_h/2 > #ppt_y
+WipeIn	Down	entr	22	1	in:wipe(up)
+WipeIn	Left	entr	22	2	in:wipe(right)
+WipeIn	Up	entr	22	4	in:wipe(down)
+WipeIn	Right	entr	22	8	in:wipe(left)
+FloatIn	-	entr	42	0	in:fade; ppt_x #ppt_x > #ppt_x; ppt_y #ppt_y+.1 > #ppt_y
+FloatIn	Down	entr	47	0	in:fade; ppt_x #ppt_x > #ppt_x; ppt_y #ppt_y-.1 > #ppt_y
+GrowShrink	-	emph	6	0	by 150000
+FadeOut	-	exit	10	0	out:fade
+FlyOut	Down	exit	2	4	base ppt_x ppt_x > ppt_x; base ppt_y ppt_y > 1+ppt_h/2
+FlyOut	Up	exit	2	1	base ppt_x ppt_x > ppt_x; base ppt_y ppt_y > 0-ppt_h/2
+FlyOut	Right	exit	2	2	base ppt_x ppt_x > 1+ppt_w/2; base ppt_y ppt_y > ppt_y
+WipeOut	Up	exit	22	4	out:wipe(down)
+WipeOut	Right	exit	22	8	out:wipe(left)
+FloatOut	-	exit	47	0	out:fade; ppt_x ppt_x > ppt_x; ppt_y ppt_y > ppt_y-.1
+FloatOut	Down	exit	42	0	out:fade; ppt_x ppt_x > ppt_x; ppt_y ppt_y > ppt_y+.1

@@ -428,3 +428,28 @@ fn losing_the_worker_during_an_exchange_invalidates_the_transport_and_never_retr
     }
     Ok(())
 }
+
+#[test]
+fn the_interface_thread_is_refused_before_a_request_is_sent() -> Result<(), Error> {
+    let mut worker = Worker::start(executable(), Start::OnDemand, local_handshake())?;
+    let session = worker.open_session()?;
+    let document = worker.new_document(session)?;
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                eoc::model::tasks::mark_interface_thread();
+                let write = worker.execute(session, document, 0, &InsertAtom("x".into()));
+                assert!(matches!(write, Err(Error::InterfaceThread)));
+                let file = std::fs::File::open(executable()).unwrap();
+                let lent = worker.open_file(session, &file);
+                assert_eq!(lent.err().unwrap().code, eoc_worker::ErrorCode::Conflict);
+                let start = Worker::start(executable(), Start::OnDemand, local_handshake());
+                assert!(matches!(start, Err(Error::InterfaceThread)));
+            })
+            .join()
+            .unwrap();
+    });
+    let state = worker.execute(session, document, 0, &Inspect)?;
+    assert_eq!((state.revision, state.count), (0, 0));
+    worker.shutdown()
+}

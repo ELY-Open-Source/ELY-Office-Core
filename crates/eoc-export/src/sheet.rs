@@ -108,6 +108,16 @@ pub struct SheetOutput {
     pages: Vec<PrintedPage>,
 }
 
+fn checkpoint(cancelled: &mut dyn FnMut() -> bool) -> Result<()> {
+    if cancelled() {
+        return Err(SheetError::Cancelled);
+    }
+    eoc_model::tasks::checkpoint().map_err(|error| match error {
+        ModelError::Cancelled => SheetError::Cancelled,
+        other => SheetError::Model(other),
+    })
+}
+
 impl SheetOutput {
     pub fn new(
         snapshot: &Snapshot,
@@ -117,9 +127,7 @@ impl SheetOutput {
         page_limit: usize,
         cancelled: &mut dyn FnMut() -> bool,
     ) -> Result<Self> {
-        if cancelled() {
-            return Err(SheetError::Cancelled);
-        }
+        checkpoint(cancelled)?;
         let data = table(snapshot.model(), sheet)?;
         let system = snapshot.model().calculation_settings().date_system;
         let layout = paginate(snapshot, sheet, page_limit).map_err(SheetError::Geometry)?;
@@ -136,18 +144,14 @@ impl SheetOutput {
         let mut remaining = context.cell_limit;
         let mut pages = Vec::new();
         for (i, page) in layout.pages().iter().enumerate() {
-            if cancelled() {
-                return Err(SheetError::Cancelled);
-            }
+            checkpoint(cancelled)?;
             let mut cells = Vec::new();
             for region in page.regions() {
                 if !data.print_settings().areas.is_empty() {
                     text::check_arrays(snapshot, sheet, data, Some(&region))?;
                 }
                 let mut push = |row, column, height: u32, width: u32, style| -> Result<()> {
-                    if cancelled() {
-                        return Err(SheetError::Cancelled);
-                    }
+                    checkpoint(cancelled)?;
                     let Some(rect) = layout.rect(
                         i,
                         row..region.rows.end.min(row + height),

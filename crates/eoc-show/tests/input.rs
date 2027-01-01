@@ -1,12 +1,14 @@
 use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
+use eoc_model::tasks::{Queue, Scheduler, TaskError, TaskState};
 use eoc_model::*;
 use eoc_render::SlideHitMap;
 use eoc_show::media::tracks::{Tracks, Turn};
 use eoc_show::media::{Command as Play, Player, State, Voice};
-use eoc_show::preview::{self, Job, JobError, View};
+use eoc_show::preview::{self, PictureError, View, start_picture};
 use eoc_show::session::{
     Audience, AudiencePage, Click, Command, Error, Input, Key, Mode, Response, Show, Start, Status,
     Targets,
@@ -167,11 +169,12 @@ fn media_then_links_then_triggers_consume_the_click_before_the_main_sequence() -
     assert_eq!(clicks(&show), 0);
     show.command(Command::Tick, 600)?;
     let state = page(&show);
-    // One trigger moved two objects. The media control kept its click from the trigger on it.
+    // One trigger moved two objects. The clip was controlled and its trigger answered as well,
+    // but its link was not followed.
     for (id, y) in [
         (deck.button, 2_500_000.),
         (deck.link, 2_500_000.),
-        (deck.text, 0.),
+        (deck.text, 2_500_000.),
     ] {
         assert_eq!(state.layers[&object(id)].offset_emu, [0., y]);
     }
@@ -317,6 +320,7 @@ fn a_replayed_input_log_gives_the_same_frames_at_any_tick_rate() -> Result<(), E
 
 #[test]
 fn silent_pictures_leave_the_document_and_the_running_show_alone() -> Result<(), Error> {
+    let scheduler = Scheduler::new(NonZeroUsize::MIN);
     let deck = deck()?;
     let first = deck.pages[0];
     let doc = Document::new(deck.model)?;
@@ -325,16 +329,26 @@ fn silent_pictures_leave_the_document_and_the_running_show_alone() -> Result<(),
     let mut show = start(&snapshot);
     stage.send(&mut show, EMPTY, 100)?;
     let (surface, before) = show.audience(2)?;
-    let entry = Job::start(&snapshot, first, View::Entry, |_, frame, _| {
-        Ok(frame.clone())
-    })
-    .and_then(Job::wait)
+    let entry = start_picture(
+        &scheduler,
+        Queue::Visible,
+        &snapshot,
+        (first, View::Entry),
+        |_, frame, _| Ok(frame.clone()),
+    )
+    .unwrap()
+    .wait()
     .unwrap();
     assert!(!entry.layers[&(deck.text, Part::Object)].visible);
-    let still = Job::start(&snapshot, first, View::Thumbnail, |_, frame, _| {
-        Ok(frame.clone())
-    })
-    .and_then(Job::wait)
+    let still = start_picture(
+        &scheduler,
+        Queue::Visible,
+        &snapshot,
+        (first, View::Thumbnail),
+        |_, frame, _| Ok(frame.clone()),
+    )
+    .unwrap()
+    .wait()
     .unwrap();
     assert!(still.layers.is_empty());
     assert_eq!(still.version, snapshot.version());
@@ -346,43 +360,62 @@ fn silent_pictures_leave_the_document_and_the_running_show_alone() -> Result<(),
 
 #[test]
 fn a_cancelled_or_dropped_picture_never_holds_up_an_edit() -> Result<(), Error> {
+    let scheduler = Scheduler::new(NonZeroUsize::MIN);
     let deck = deck()?;
     let slide = deck.pages[0];
     let doc = Document::new(deck.model)?;
     let snapshot = doc.snapshot()?;
     let (entered, started) = channel();
     let (stopped, ended) = channel();
-    let job = Job::start(&snapshot, slide, View::Entry, move |_, _, cancelled| {
-        entered.send(()).unwrap();
-        while !cancelled() {
-            std::thread::yield_now();
-        }
-        stopped.send(()).unwrap();
-        Err::<(), _>(preview::Error::Cancelled)
-    })
+    let job = start_picture(
+        &scheduler,
+        Queue::Visible,
+        &snapshot,
+        (slide, View::Entry),
+        move |_, _, cancelled| {
+            entered.send(()).unwrap();
+            while !cancelled() {
+                std::thread::yield_now();
+            }
+            stopped.send(()).unwrap();
+            Err::<(), _>(preview::Error::Cancelled)
+        },
+    )
     .unwrap();
     let limit = Duration::from_secs(60);
     started.recv_timeout(limit).unwrap();
-    assert_eq!(job.poll(), None);
+    assert_eq!(job.status().state, TaskState::Running);
     let edited = doc.edit(snapshot.version(), |tx| tx.set_slide_hidden(slide, true))?;
     assert!(!doc.undo(edited.version())?.model().slide_hidden(slide)?);
     drop(job);
     ended.recv_timeout(limit).unwrap();
-    let job = Job::start(&snapshot, slide, View::Entry, |_, _, cancelled| {
-        while !cancelled() {
-            std::thread::yield_now();
-        }
-        Ok(())
-    })
+    let job = start_picture(
+        &scheduler,
+        Queue::Visible,
+        &snapshot,
+        (slide, View::Entry),
+        |_, _, cancelled| {
+            while !cancelled() {
+                std::thread::yield_now();
+            }
+            Ok(())
+        },
+    )
     .unwrap();
     job.cancel();
-    assert_eq!(job.wait(), Err(JobError::Cancelled));
-    let broken = Job::start(&snapshot, slide, View::Entry, |_, _, _| -> Result<(), _> {
-        Err(preview::Error::MissingPose)
-    });
+    assert_eq!(job.wait(), Err(TaskError::Cancelled));
+    let broken = start_picture(
+        &scheduler,
+        Queue::Visible,
+        &snapshot,
+        (slide, View::Entry),
+        |_, _, _| -> Result<(), _> { Err(preview::Error::MissingPose) },
+    );
     assert_eq!(
         broken.unwrap().wait(),
-        Err(JobError::Paint(preview::Error::MissingPose))
+        Err(TaskError::Failed(PictureError::Paint(
+            preview::Error::MissingPose
+        )))
     );
     Ok(())
 }
@@ -571,6 +604,7 @@ fn a_loop_restarts_the_effects_from_the_last_pass() -> Result<(), Error> {
 
 #[test]
 fn presenter_and_next_page_pictures_request_no_media_and_advance_nothing() -> Result<(), Error> {
+    let scheduler = Scheduler::new(NonZeroUsize::MIN);
     let mut deck = deck()?;
     let [_, second, _] = deck.pages;
     let mut clip = deck.model.slide_media(deck.video)?.unwrap().clone();
@@ -588,7 +622,9 @@ fn presenter_and_next_page_pictures_request_no_media_and_advance_nothing() -> Re
         start: AnimationStart::WithPrevious,
         ..SlideAnimation::new(sound, AnimationEffect::FadeIn)
     };
-    deck.model.set_slide_animations(second, vec![entering])?;
+    let mut items = deck.model.slide_animations(second)?.to_vec();
+    items.push(entering);
+    deck.model.set_slide_animations(second, items)?;
     let snapshot = Document::new(deck.model)?.snapshot()?;
     let (mut show, mut tracks) = playing(&snapshot, deck.video);
     show.command(Command::Advance, 100)?;
@@ -601,9 +637,16 @@ fn presenter_and_next_page_pictures_request_no_media_and_advance_nothing() -> Re
         assert_eq!(next.slide, second);
         assert_eq!(next.layers[&(sound, Part::Object)].opacity, 0.);
         for view in [View::Entry, View::Thumbnail] {
-            Job::start(&snapshot, second, view, |_, frame, _| Ok(frame.clone()))
-                .and_then(Job::wait)
-                .unwrap();
+            start_picture(
+                &scheduler,
+                Queue::Visible,
+                &snapshot,
+                (second, view),
+                |_, frame, _| Ok(frame.clone()),
+            )
+            .unwrap()
+            .wait()
+            .unwrap();
         }
     }
     assert_eq!(show.take_media_cues()?, []);

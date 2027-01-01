@@ -195,6 +195,29 @@ impl BodyField {
     }
 }
 
+impl crate::Model {
+    /// The paragraphs of a contents list whose field starts in this one, itself included.
+    pub fn contents_paragraphs(
+        &self,
+        first: crate::ObjectId,
+    ) -> Result<Vec<crate::ObjectId>, ModelError> {
+        let start = self
+            .order
+            .index_of(&first)
+            .ok_or(ModelError::MissingObject(first))?;
+        let mut result = vec![first];
+        for &id in self.order.iter().skip(start + 1) {
+            if !matches!(self.object(id)?, crate::Object::Paragraph(_))
+                || !self.paragraph_properties(id)?.continues_contents
+            {
+                break;
+            }
+            result.push(id);
+        }
+        Ok(result)
+    }
+}
+
 pub(super) fn validate(references: &[TextReference], text: &str) -> Result<(), ModelError> {
     let mut position = 0;
     let mut ends = Vec::new();

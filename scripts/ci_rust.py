@@ -44,8 +44,8 @@ def check_compiler(target, release):
         raise ValueError((target, release, version))
 
 
-def main():
-    target = os.environ["EOC_TARGET"]
+def prepare(target):
+    """Install the pinned tools inside the checkout and return their folder."""
     root = Path.cwd()
     if os.name == "nt":
         if not root.is_relative_to(Path(r"Z:\Documents\Github\Rust")):
@@ -68,14 +68,33 @@ def main():
     run("rustup", "toolchain", "install", "--no-self-update")
     check_compiler(target, "1.100.1")
     run("cargo", "--version")
+    return tools
+
+
+def package(target):
+    tools = prepare(target)
+    run("cargo", "fetch", "--locked")
+    run(sys.executable, "-B", "scripts/licenses.py", "update", "--check")
+    run(sys.executable, "-B", "scripts/package.py", "build", tools / "release")
+
+
+def main():
+    target = os.environ["EOC_TARGET"]
+    if sys.argv[1:] == ["package"]:
+        return package(target)
+    if sys.argv[1:]:
+        raise ValueError(sys.argv)
+    tools = prepare(target)
     for pattern in (
         "test_workspace*.py", "test_baseline*.py", "test_replay*.py", "test_format*.py",
-        "test_scenario_inputs.py", "test_spelling_resources.py", "test_licenses.py",
+        "test_scenario_inputs.py", "test_spelling_resources.py", "test_licenses.py", "test_release.py",
         "test_bench_[mw]*.py", "test_bench_sheets.py",
     ):
         run(sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", "-p", pattern)
     options = ["--workspace", "--locked", "--target", target]
-    run("cargo", "fmt", "--all", "--check")
+    # All files at once exceed the length of a Windows command line.
+    for manifest in sorted(Path("crates").glob("*/Cargo.toml")):
+        run("cargo", "fmt", "--manifest-path", str(manifest), "--check")
     run("cargo", "clippy", *options, "--all-targets", "--all-features", "--", "-D", "warnings")
     run("cargo", "test", *options, "--all-features", "--no-fail-fast")
     example = ["--example", "eoc-test-host"]

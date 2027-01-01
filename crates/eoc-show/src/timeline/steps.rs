@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use eoc_model::{AnimationEnd, AnimationNext, AnimationRestart, AnimationStart, SlideAnimation};
 
 use super::{Cue, Error, Result, Timeline, Trigger, sample};
@@ -56,7 +58,7 @@ impl Group {
         }
     }
 
-    fn start(&mut self, at_ms: Option<u64>) {
+    pub(super) fn start(&mut self, at_ms: Option<u64>) {
         self.at_ms = at_ms;
         self.seek_ms = None;
         self.click = None;
@@ -64,7 +66,7 @@ impl Group {
     }
 
     /// The instant an effect that would still run or wait is moved to its end.
-    fn cut(&self, cue: &Cue, item: &SlideAnimation) -> Option<u64> {
+    pub(super) fn cut(&self, cue: &Cue, item: &SlideAnimation) -> Option<u64> {
         let click = self
             .click
             .filter(|_| item.stop_on_click)
@@ -105,9 +107,9 @@ impl Group {
         Some(phase)
     }
 
-    fn end(&self, cue: &Cue, item: &SlideAnimation) -> Result<Option<u64>> {
+    fn end(&self, cue: &Cue, item: &SlideAnimation, span: Option<u64>) -> Result<Option<u64>> {
         let mut planned = self.at_ms;
-        for part in [cue.offset, cue.span] {
+        for part in [cue.offset, span] {
             planned = planned
                 .zip(part)
                 .map(|(a, b)| a.checked_add(b).ok_or(Error::Limit))
@@ -145,7 +147,7 @@ fn answers(start: &AnimationStart, event: Trigger<'_>) -> bool {
 /// Interactive sequences, by ECMA-376 Part 1 §19.5.33 and §19.5.65.
 impl Timeline {
     fn heads(&self, event: Trigger<'_>) -> Result<Vec<usize>> {
-        let items = self.source.model().slide_animations(self.slide)?;
+        let items = Arc::clone(&self.items);
         let heads = self.groups.iter().enumerate().filter(|(index, group)| {
             group.head == *index && answers(&items[group.first].start, event)
         });
@@ -154,12 +156,12 @@ impl Timeline {
 
     /// When the started steps of a sequence have all ended, or `u64::MAX` when they never do.
     fn busy_until(&self, head: usize) -> Result<u64> {
-        let items = self.source.model().slide_animations(self.slide)?;
+        let items = Arc::clone(&self.items);
         let mut last = 0;
-        for (cue, item) in self.cues.iter().zip(items) {
+        for (cue, item) in self.cues.iter().zip(&*items) {
             let group = &self.groups[cue.group];
             if group.head == head && group.at_ms.is_some() {
-                last = last.max(group.end(cue, item)?.unwrap_or(u64::MAX));
+                last = last.max(group.end(cue, item, cue.span)?.unwrap_or(u64::MAX));
             }
         }
         Ok(last)
@@ -174,15 +176,18 @@ impl Timeline {
     }
 
     fn rules(&self, head: usize) -> Result<(AnimationRestart, AnimationNext)> {
-        let items = self.source.model().slide_animations(self.slide)?;
+        let items = Arc::clone(&self.items);
         Ok(items[self.groups[head].first].branch_rules())
     }
 
     fn open(&mut self, head: usize, at_ms: u64) {
-        for group in self.groups.iter_mut().filter(|group| group.head == head) {
-            group.start(None);
+        self.time = self.time.max(at_ms);
+        for index in 0..self.groups.len() {
+            if self.groups[index].head == head {
+                self.begin(index, None);
+            }
         }
-        self.groups[head].start(Some(at_ms));
+        self.begin(head, Some(at_ms));
     }
 
     /// Applies one input to a sequence. True when it began from its first step.
@@ -206,7 +211,7 @@ impl Timeline {
         if let Some(step) = waiting
             && (next != AnimationNext::Ignore || !running)
         {
-            self.groups[step].start(Some(at_ms));
+            self.begin(step, Some(at_ms));
         }
         Ok(false)
     }
@@ -292,14 +297,14 @@ impl Timeline {
             }
             return Ok(!heads.is_empty());
         }
-        let items = self.source.model().slide_animations(self.slide)?;
+        let items = Arc::clone(&self.items);
         let started = self.groups.iter().position(|group| {
             group.at_ms.is_none() && items[group.first].start == AnimationStart::Click
         });
         let Some(started) = started else {
             return Ok(false);
         };
-        self.groups[started].start(Some(at_ms));
+        self.begin(started, Some(at_ms));
         for (index, group) in self.groups.iter_mut().enumerate() {
             if index != started && group.at_ms.is_some() {
                 if group.main {
@@ -314,9 +319,9 @@ impl Timeline {
     /// Ends the effects that last until the next click when that click starts no step.
     pub fn release(&mut self, at_ms: u64) -> Result<bool> {
         self.advance_to(at_ms)?;
-        let items = self.source.model().slide_animations(self.slide)?;
+        let items = Arc::clone(&self.items);
         let mut released = false;
-        for (cue, item) in self.cues.iter().zip(items) {
+        for (cue, item) in self.cues.iter().zip(&*items) {
             let group = &mut self.groups[cue.group];
             if (item.stop_on_click || item.exit == AnimationEnd::HideOnClick)
                 && !group.completed
@@ -332,7 +337,7 @@ impl Timeline {
 
     pub fn previous_step(&mut self, at_ms: u64) -> Result<bool> {
         self.advance_to(at_ms)?;
-        let items = self.source.model().slide_animations(self.slide)?;
+        let items = Arc::clone(&self.items);
         let Some(last) = self
             .groups
             .iter()
@@ -340,7 +345,7 @@ impl Timeline {
         else {
             return Ok(false);
         };
-        self.groups[last].start(None);
+        self.withdraw(last)?;
         for group in &mut self.groups {
             if group.click.is_some_and(|(_, step)| step == Some(last)) {
                 group.click = None;
@@ -373,9 +378,9 @@ impl Timeline {
     }
 
     fn last_end(&self, skip_endless: bool, skip_waiting: bool) -> Result<Option<u64>> {
-        let items = self.source.model().slide_animations(self.slide)?;
+        let items = Arc::clone(&self.items);
         let mut last = 0;
-        for (cue, item) in self.cues.iter().zip(items) {
+        for (cue, item) in self.cues.iter().zip(&*items) {
             let group = &self.groups[cue.group];
             if !group.main || skip_waiting && group.at_ms.is_none() {
                 continue;
@@ -384,7 +389,7 @@ impl Timeline {
                 last = last.max(self.time);
                 continue;
             }
-            match group.end(cue, item)? {
+            match group.end(cue, item, cue.holds)? {
                 Some(at) => last = last.max(at),
                 None if skip_endless && group.at_ms.is_some() => {}
                 None => return Ok(None),

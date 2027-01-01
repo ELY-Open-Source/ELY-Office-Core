@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, TryLockError};
 
 use crate::doc::{Pagination, PaginationError, PaginationProgress, PrintOptions};
+use crate::model::tasks::{TaskSpec, lock};
 use crate::model::{
     CalculatedValue, CalculationState, Capability, CellAddress, CellRange, Comment, CommentId,
     CommentThread, Document, ModelError, Object, ObjectId, Revision, Snapshot, StyleId, Version,
@@ -258,29 +259,32 @@ impl Engine {
         options: PrintOptions,
         through: Option<u32>,
     ) -> Result<Task<LaidOut, PaginationError>, EngineError> {
-        self.submit(queue, move |context| {
-            let last = through.unwrap_or(u32::MAX);
-            let mut next = PAGE_STEP.min(last);
-            loop {
-                context.check()?;
-                let progress = pagination
-                    .through(&snapshot, &mut fonts, &options, next)
-                    .map_err(TaskError::Failed)?;
-                context.progress(
-                    u64::from(progress.confirmed),
-                    progress.total.or(through).map(u64::from),
-                );
-                if progress.total.is_some() || next == last {
-                    break;
+        self.start(
+            TaskSpec::new(queue).document(snapshot.version().document),
+            move |context| {
+                let last = through.unwrap_or(u32::MAX);
+                let mut next = PAGE_STEP.min(last);
+                loop {
+                    context.check()?;
+                    let progress = pagination
+                        .through(&snapshot, &mut fonts, &options, next)
+                        .map_err(TaskError::Failed)?;
+                    context.progress(
+                        u64::from(progress.confirmed),
+                        progress.total.or(through).map(u64::from),
+                    );
+                    if progress.total.is_some() || next == last {
+                        break;
+                    }
+                    next = next.saturating_add(PAGE_STEP).min(last);
                 }
-                next = next.saturating_add(PAGE_STEP).min(last);
-            }
-            Ok(LaidOut {
-                version: snapshot.version(),
-                pagination,
-                fonts,
-            })
-        })
+                Ok(LaidOut {
+                    version: snapshot.version(),
+                    pagination,
+                    fonts,
+                })
+            },
+        )
     }
 
     /// Calculate and publish against `expected`. An edit made meanwhile makes the task fail.
@@ -292,26 +296,26 @@ impl Engine {
         expected: Version,
         (command, options): (Command, Context),
     ) -> Result<Task<Report, calculation::Error>, EngineError> {
-        let parallelism = self.limits().parallelism;
-        self.submit(queue, move |context| {
-            let mut calculator = calculator
-                .lock()
-                .map_err(|_| TaskError::Failed(calculation::Error::ThreadPanicked))?;
-            context.check()?;
-            let requested = calculator.parallelism;
-            calculator.parallelism = Some(requested.unwrap_or(parallelism).min(parallelism));
-            let result = calculator.calculate_until(
-                &document,
-                expected,
-                command,
-                options,
-                context.cancel_flag(),
-            );
-            calculator.parallelism = requested;
-            result.map_err(|error| match error {
-                calculation::Error::Cancelled => TaskError::Cancelled,
-                error => TaskError::Failed(error),
-            })
-        })
+        self.start(
+            TaskSpec::new(queue).document(expected.document).detached(),
+            move |context| {
+                // A calculation keeps this lock while it lets other tasks use its slot.
+                let mut calculator = lock(&calculator)
+                    .map_err(calculation::Error::from)?
+                    .map_err(|_| calculation::Error::ThreadPanicked)?;
+                context.check()?;
+                let result = calculator.calculate_until(
+                    &document,
+                    expected,
+                    command,
+                    options,
+                    context.cancel_flag(),
+                );
+                result.map_err(|error| match error {
+                    calculation::Error::Cancelled => TaskError::Cancelled,
+                    error => TaskError::Failed(error),
+                })
+            },
+        )
     }
 }

@@ -23,7 +23,7 @@ use eoc_model::{
     CalculatedValue as Value, CellAddress, CellRange, Model, ModelError, Object, ObjectId, Table,
 };
 
-use crate::format::Locale;
+use crate::format::{Culture, Locale};
 use crate::formula::{Binary, ExpressionKind as Expr, Formula, Unary};
 use array::{Grid, Operand, Shape};
 pub use reference::volatile;
@@ -67,7 +67,7 @@ const CANCEL_BATCH: usize = 256;
 
 struct Engine<'a> {
     model: &'a Model,
-    locale: Locale,
+    culture: Culture,
     snapshot: Option<&'a eoc_model::Snapshot>,
     linked: HashMap<ObjectId, &'a Table>,
     at: CellAddress,
@@ -92,6 +92,18 @@ pub(crate) fn locale(model: &Model) -> std::result::Result<Locale, ModelError> {
         None => Ok(Locale::default()),
         Some(tag) if tag.eq_ignore_ascii_case("und") => Ok(Locale::default()),
         Some(tag) => Locale::from_tag(tag).map_err(|_| ModelError::InvalidCalculationSettings),
+    }
+}
+
+pub(crate) fn culture(model: &Model, context: &Context, locale: Locale) -> Culture {
+    let system = model.calculation_settings().date_system;
+    let year = system
+        .date(context.now.floor() as i64)
+        .map_or(1900, |(year, _, _)| year);
+    Culture {
+        locale,
+        system,
+        year,
     }
 }
 
@@ -282,7 +294,7 @@ pub(crate) fn evaluate_scanned(
     }
     let mut engine = Engine {
         model,
-        locale,
+        culture: culture(model, context, locale),
         snapshot,
         linked: HashMap::new(),
         at,

@@ -115,11 +115,7 @@ struct Writer<'a> {
 
 impl Writer<'_> {
     fn check(&mut self) -> Result<()> {
-        if (self.cancelled)() {
-            Err(SheetError::Cancelled)
-        } else {
-            Ok(())
-        }
+        super::checkpoint(self.cancelled)
     }
 
     // The UTF-8 scratch space is bounded independently of the encoded byte budget.
@@ -407,8 +403,8 @@ fn used_area(
         }
     };
     for (i, (r, c)) in data.occupied(0..data.rows(), 0..data.columns()).enumerate() {
-        if i.is_multiple_of(1024) && cancelled() {
-            return Err(SheetError::Cancelled);
+        if i.is_multiple_of(1024) {
+            super::checkpoint(cancelled)?;
         }
         add(r, c);
     }
@@ -417,8 +413,8 @@ fn used_area(
             .results_in(id, 0..data.rows(), 0..data.columns())
             .enumerate()
         {
-            if i.is_multiple_of(1024) && cancelled() {
-                return Err(SheetError::Cancelled);
+            if i.is_multiple_of(1024) {
+                super::checkpoint(cancelled)?;
             }
             if *value != CalculatedValue::Blank {
                 add(at.row, at.column);
@@ -439,9 +435,7 @@ pub fn export_text(
     cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<TextExport> {
     let limit = byte_limit.min(256 * 1024 * 1024);
-    if cancelled() {
-        return Err(SheetError::Cancelled);
-    }
+    super::checkpoint(cancelled)?;
     snapshot.model().check_complete()?;
     let dialect = options.dialect;
     dialect.validate()?;

@@ -1,7 +1,8 @@
 use eoc_model::CalculatedValue::{self, Blank, Boolean, Error, Number, Text};
 use eoc_table::format::{
     DateSystem::{self, Excel1900, Excel1904},
-    FormatColor, FormatError, Locale, NumberFormat, ValueKind, display, general, parse_number,
+    FormatColor, FormatError, Locale, NumberFormat, ValueKind, display, general, number_text,
+    parse_number,
 };
 
 type Result<T> = std::result::Result<T, FormatError>;
@@ -86,10 +87,27 @@ fn locale_numeric_entry_is_distinct_from_rounded_display() -> Result<()> {
         (1.0e-10, "1E-10"),
         (1.0e-9, "0.000000001"),
         (12345678901., "12345678901"),
-        (123456789012., "1.23456789012E+11"),
+        (123456789012., "1.23457E+11"),
         (0.1 + 0.2, "0.3"),
+        (1. / 3., "0.333333333"),
+        (-1. / 30000., "-3.33333E-05"),
+        (99999999999.5, "1E+11"),
+        (123456.7890123, "123456.789"),
+        (1.23456789e-100, "1.2346E-100"),
     ] {
         assert_eq!(general(value, Locale::EnUs)?, expected);
+    }
+    for (value, expected) in [
+        (1.0e-10, "0.0000000001"),
+        (1.5e15, "1500000000000000"),
+        (1.0e20, "1E+20"),
+        (0.000012345, "0.000012345"),
+        (123456789012., "123456789012"),
+        (-1.7328937765986363e-6, "-1.73289377659864E-06"),
+        (171544079674654.56, "171544079674655"),
+        (0.1 + 0.2, "0.3"),
+    ] {
+        assert_eq!(number_text(value, Locale::EnUs)?, expected);
     }
     assert_eq!(
         general(f64::INFINITY, Locale::EnUs),
@@ -120,6 +138,11 @@ fn invariant_masks_handle_scaling_percent_integer_padding_and_half_ties() -> Res
         ("000-00-0000", 1234567890., "1234-56-7890"),
         ("##0.00", 1234567890123456., "1234567890123460.00"),
         ("0.0", 0.1 + 0.2 - 0.3, "0.0"),
+        ("0.0.0", 0.4, "0.4.0"),
+        ("0.00", -0.004, "0.00"),
+        ("##0.0E+0", 0., "000.0E+0"),
+        ("0??", 1., "0 1"),
+        ("q0", -5., "-q5"),
         ("0.00E+00", 12345678901., "1.23E+10"),
         ("0.00E+00", 9.999, "1.00E+01"),
         ("0.00E-00", 0.02, "2.00E-02"),
@@ -153,7 +176,7 @@ fn explicit_section_locales_and_conditions_are_independent_of_the_host_default()
     assert_eq!(code.locale(1), None);
     assert_eq!(
         code.render(&Number(1.5), Locale::EnUs, Excel1900)?.text,
-        "1,5"
+        "1.5"
     );
     assert_eq!(
         code.render(&Number(0.5), Locale::EnUs, Excel1900)?.text,
@@ -184,8 +207,12 @@ fn currencies_regional_grouping_and_embedded_locale_identifiers() -> Result<()> 
         let number = display(&value, "#,##0.00", locale, Excel1900)?;
         assert_eq!(parse_number(&number, locale)?, 1234567.89);
     }
-    assert_eq!(en(1234.5, "[$€-407]#,##0.00")?, "€1.234,50");
-    assert_eq!(en(1234.5, "[$-fr-FR]#,##0.00")?, "1\u{202f}234,50");
+    assert_eq!(en(1234.5, "[$€-407]#,##0.00")?, "€1,234.50");
+    assert_eq!(en(1234.5, "[$-fr-FR]#,##0.00")?, "1,234.50");
+    assert_eq!(
+        display(&Number(1234.5), "[$-409]#,##0.00", Locale::DeDe, Excel1900)?,
+        "1.234,50"
+    );
     assert_eq!(en(1234.5, "[$¥-0804]#,##0.00")?, "¥1,234.50");
     assert_eq!(Locale::from_tag("en"), Err(FormatError::UnsupportedLocale));
     assert_eq!(en(1., "[$-ffff]0"), Err(FormatError::UnsupportedLocale));
@@ -272,7 +299,6 @@ fn malformed_codes_do_not_fall_back_to_unformatted_content() {
         "[red",
         "[Color57]0",
         "[<=]0",
-        "0.0.0",
         "0E+",
         "0E+0E+0",
         "# ?/",
@@ -356,7 +382,7 @@ fn calendar_labels_minute_context_elapsed_time_and_fractional_carry() -> Result<
         (1.5, "[m]:ss", "2160:00"),
         (1.5, "[s]", "129600"),
         (1.23456 / 86400., "mm:ss.000", "00:01.235"),
-        (1.23456 / 86400., "[$-407]mm:ss.00", "00:01,23"),
+        (1.23456 / 86400., "[$-407]mm:ss.00", "00:01.23"),
         (
             60. + 86399.9999 / 86400.,
             "yyyy-mm-dd hh:mm:ss.000",

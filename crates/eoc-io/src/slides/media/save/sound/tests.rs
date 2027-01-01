@@ -258,7 +258,7 @@ fn odf_style_sounds_are_read_and_only_the_edited_page_leaves_the_shared_style() 
 }
 
 #[test]
-fn a_media_pause_effect_is_kept_and_reported_because_it_is_not_played() -> Result<()> {
+fn a_stop_effect_on_the_clip_itself_is_an_effect_and_not_its_usual_control() -> Result<()> {
     let format = FileFormat::Pptx(Conformance::Transitional);
     let mut parts = Parts::read(&super::super::super::tests::fixture(format)?)?;
     const PATH: &str = "ppt/slides/slide1.xml";
@@ -274,10 +274,20 @@ fn a_media_pause_effect_is_kept_and_reported_because_it_is_not_played() -> Resul
     parts.set(PATH, edits.apply(&text)?)?;
     let (package, doc) = Package::open(&parts.encode()?)?;
     let state = doc.snapshot()?;
-    assert!(state.model().diagnostics().any(|d| {
-        d.kind == DiagnosticKind::UnsupportedObject
-            && d.source_slide == Some(state.model().slides()[0])
-    }));
+    let model = state.model();
+    let clip = model.order()[0];
+    let stop = model
+        .slide_animations(model.slides()[0])?
+        .iter()
+        .find(|item| item.target == clip)
+        .ok_or(Error::InvalidPackage)?;
+    assert_eq!(stop.effect.media_call(), Some(eoc_model::MediaCall::Stop));
+    assert_eq!(stop.start, eoc_model::AnimationStart::Object(clip));
+    assert!(
+        !model
+            .diagnostics()
+            .any(|d| d.kind == DiagnosticKind::UnsupportedObject)
+    );
     let saved = Parts::read(&package.encode(&state)?)?;
     assert!(saved.text(PATH)?.contains(r#"cmd="stop""#));
     Ok(())

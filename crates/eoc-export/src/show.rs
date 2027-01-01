@@ -177,10 +177,12 @@ pub struct Output<'a> {
 
 fn checkpoint(cancelled: &mut dyn FnMut() -> bool) -> Result<()> {
     if cancelled() {
-        Err(Error::Cancelled)
-    } else {
-        Ok(())
+        return Err(Error::Cancelled);
     }
+    eoc_model::tasks::checkpoint().map_err(|error| match error {
+        ModelError::Cancelled => Error::Cancelled,
+        other => Error::Model(other),
+    })
 }
 
 fn charge(left: &mut usize, bytes: usize) -> Result<()> {

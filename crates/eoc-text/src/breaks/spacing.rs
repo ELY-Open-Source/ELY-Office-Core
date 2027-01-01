@@ -134,7 +134,8 @@ pub(crate) fn justify(
     let at = |index: usize| &text[units[index].bytes.clone()];
     let last = units.len() - 1;
     if p.justify == Justification::Justify
-        && (units[last].bytes.end == text.len() || at(last).starts_with(hard))
+        && (units[last].bytes.end == text.len()
+            || !p.justify_hard_breaks && at(last).starts_with(hard))
     {
         return Ok(());
     }

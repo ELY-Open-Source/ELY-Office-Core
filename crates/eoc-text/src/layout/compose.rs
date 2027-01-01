@@ -231,7 +231,7 @@ fn blocks(
                 base: label.bytes.clone(),
                 offset: 0,
                 thickness: line.thickness,
-                clusters: line.clusters,
+                clusters: line.clusters.into_vec(),
                 issues: layout.issues,
             }));
         } else if measured.hints[at].grid.is_some() {
@@ -511,7 +511,7 @@ pub(super) fn compose(
             offset,
             advance: pen,
             thickness,
-            clusters: visual,
+            clusters: visual.into(),
             ruby: annotations,
             hyphenated: line.hyphenated,
         });

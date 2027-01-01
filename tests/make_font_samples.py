@@ -25,6 +25,8 @@ FONTS = (
      "b386890ba945e1f39448a6b59f20c5d194f58808", "1c9f43281b8f216c5461fe9ac729afbade7724e4"),
     ("Hans", "ofl/notosanssc/NotoSansSC[wght].ttf",
      "fb0637bafbcd804fe32152370a1225990745b4bc", "1c9f43281b8f216c5461fe9ac729afbade7724e4"),
+    ("Deck", "ofl/notosanssc/NotoSansSC[wght].ttf",
+     "fb0637bafbcd804fe32152370a1225990745b4bc", "1c9f43281b8f216c5461fe9ac729afbade7724e4"),
     ("Hant", "ofl/notosanstc/NotoSansTC[wght].ttf",
      "82943579ad39c281212df8f14ac999824694a6ab", "1c9f43281b8f216c5461fe9ac729afbade7724e4"),
 )
@@ -35,6 +37,8 @@ COVERAGE = {
     "Arab": set(range(0x600, 0x700)),
     "Hebr": set(range(0x590, 0x600)),
     "Deva": set(range(0x900, 0x980)),
+    # Every character of the first slide in the show sample.
+    "Deck": set(map(ord, "季度演示概览核心亮点")),
 }
 PUNCTUATION = {0x20, 0x2D, 0xA0, 0xAD, 0x200C, 0x200D, 0x2010, 0x2011, 0x2014, 0x2026, 0xFFFD}
 

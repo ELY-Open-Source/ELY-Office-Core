@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use super::{Result, SlideLoss, SlideLossKind, effects::Steps, lines};
+use super::{Result, SlideLoss, SlideLossKind, Steps, lines};
 use crate::{
     AnimationStart, Drawing, EditTarget, Model, ModelError, Object, ObjectId, Shape,
     SlideSelection, Transaction,

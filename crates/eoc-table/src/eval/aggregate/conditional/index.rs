@@ -19,13 +19,11 @@ pub(in crate::eval) struct Indexes {
 
 #[derive(Eq, PartialEq, Hash)]
 pub(super) struct Signature {
-    locale: super::Locale,
+    culture: super::Culture,
     inputs: Vec<CellRange>,
     tests: Vec<(usize, Rule)>,
     result: Option<usize>,
     function: Function,
-    sum_ifs: bool,
-    average_ifs: bool,
 }
 
 #[derive(Eq, PartialEq, Hash)]
@@ -82,18 +80,13 @@ impl Rule {
         }
     }
 
-    fn key(&self, value: &Value, numeric_blanks: bool, locale: super::Locale) -> Option<Key> {
+    fn key(&self, value: &Value, culture: super::Culture) -> Option<Key> {
         match (self, value) {
             (Self::Number, Value::Number(n)) => Some(Key::Number(Numeric(*n))),
             (Self::Number, Value::Text(text)) => {
-                Some(Key::Number(Numeric(scalar::parse_in(text, locale).ok()?)))
+                Some(Key::Number(Numeric(scalar::parse_in(text, culture).ok()?)))
             }
-            (Self::Number, Value::Blank) if numeric_blanks => Some(Key::Number(Numeric(0.))),
-            (Self::Number, Value::Boolean(b)) if numeric_blanks => {
-                Some(Key::Number(Numeric(f64::from(u8::from(*b)))))
-            }
-            (Self::Text, Value::Text(s)) => Some(Key::Text(s.to_uppercase())),
-            (Self::Text, Value::Error(s)) => Some(Key::Text(s.to_ascii_uppercase())),
+            (Self::Text, Value::Text(s)) => Some(Key::Text(eoc_model::collation::key(s))),
             (Self::Text, Value::Blank) => Some(Key::Text(String::new())),
             (Self::Boolean, Value::Boolean(b)) => Some(Key::Boolean(*b)),
             _ => None,
@@ -214,7 +207,7 @@ impl Builder<'_> {
             let value = self.columns[*column].read(position, cost);
             if matches!(rule, Rule::Fixed(_)) {
                 let accepted = self.tests[i]
-                    .test(value, self.signature.average_ifs, |steps| {
+                    .test(value, |steps| {
                         self.work = self.work.checked_sub(steps).ok_or(EvalError::Limit)?;
                         cost.steps += steps;
                         Ok(())
@@ -224,8 +217,7 @@ impl Builder<'_> {
                     return Some(());
                 }
             } else {
-                let Some(key) = rule.key(value, self.signature.average_ifs, self.signature.locale)
-                else {
+                let Some(key) = rule.key(value, self.signature.culture) else {
                     return Some(());
                 };
                 node = self.child(node, key)?;
@@ -241,8 +233,7 @@ impl Builder<'_> {
         };
         if let Some(index) = self.signature.result {
             let value = self.columns[index].read(position, &mut group.cost);
-            let direct = self.signature.sum_ifs && matches!(value, Value::Boolean(_));
-            if let Err(error) = acc.push(value, direct) {
+            if let Err(error) = acc.push(value, false) {
                 // A later row in another bucket must not change this key's first error or read budget.
                 self.available = self.available.checked_sub(payload(&error))?;
                 let mut cost = Cost::default();
@@ -281,23 +272,25 @@ impl Conditional {
         let mut keys = Vec::new();
         for (index, values) in &self.tests {
             let value = values.get(0, 0)?;
-            let test = Criterion::parse(value, false, engine).ok()?;
+            let test = Criterion::parse(value, false, engine);
             let rule = Rule::for_test(&test, value)?;
             if !matches!(rule, Rule::Fixed(_)) {
-                keys.push(rule.key(&test.expected, self.average_ifs, engine.locale)?);
+                // The text of a criterion is a collation key already.
+                keys.push(match &test.expected {
+                    Value::Text(text) => Key::Text(text.clone()),
+                    other => rule.key(other, engine.culture)?,
+                });
             }
             parsed.push(test);
             tests.push((*index, rule));
         }
         Some((
             Signature {
-                locale: engine.locale,
+                culture: engine.culture,
                 inputs,
                 tests,
                 result: self.result,
                 function: self.function,
-                sum_ifs: self.sum_ifs,
-                average_ifs: self.average_ifs,
             },
             parsed,
             keys,

@@ -404,7 +404,8 @@ pub struct WordFonts {
 }
 
 impl WordFonts {
-    fn family<'a>(&'a self, c: char, theme: Option<&'a Theme>) -> Option<&'a str> {
+    /// The declared family for one character by ISO/IEC 29500-1 §17.3.2.26. A paragraph mark is U+000D.
+    pub fn family<'a>(&'a self, c: char, theme: Option<&'a Theme>) -> Option<&'a str> {
         let face = |at: usize, raw: &'a Option<Arc<str>>| {
             self.theme_slots[at]
                 .and_then(|slot| theme.map(|t| t.font(slot)))
@@ -413,9 +414,6 @@ impl WordFonts {
         let ascii = face(0, &self.ascii);
         let ansi = face(1, &self.ansi);
         let asian = face(2, &self.asian);
-        if c.is_control() {
-            return None;
-        }
         if self.cs || self.rtl {
             return face(3, &self.complex);
         }
@@ -475,6 +473,8 @@ impl WordFonts {
 enum FontSource {
     Single(Arc<str>),
     Word(Arc<WordFonts>),
+    /// The paragraph mark after the last byte.
+    Mark(Arc<WordFonts>),
 }
 
 #[derive(Clone)]
@@ -533,6 +533,51 @@ impl Model {
         self.record_run((id, None), bytes, FontSource::Word(Arc::new(faces)))
     }
 
+    /// Record the fonts of the paragraph mark after every run of the paragraph.
+    pub fn record_mark_fonts(&mut self, id: ObjectId, faces: WordFonts) -> Result<(), ModelError> {
+        let Object::Paragraph(text) = self.object(id)? else {
+            return Err(ModelError::InvalidLocation);
+        };
+        let end = text.len();
+        self.record_run((id, None), end..end, FontSource::Mark(Arc::new(faces)))
+    }
+
+    /// Fonts of text that declares none, from the document defaults and the default paragraph style.
+    pub fn default_fonts(&self) -> Option<&WordFonts> {
+        self.default_fonts.as_deref()
+    }
+
+    pub fn set_default_fonts(&mut self, faces: Option<WordFonts>) {
+        self.default_fonts = faces.map(Arc::new);
+    }
+
+    /// The resolved format of a paragraph mark, with the family that measures it.
+    pub fn mark_format(&self, id: ObjectId) -> Result<Format, ModelError> {
+        let mut format = match self.object_style(id)? {
+            Some(style) => self.resolve_style(style)?,
+            None => self.default_text_format(),
+        };
+        let direct = &self.paragraph_properties(id)?.mark;
+        let styled = format.font_family.take();
+        format.overlay(direct);
+        if format.font_family.is_none() {
+            let faces = self.fonts.get(&(id, None)).and_then(|runs| runs.last());
+            let family = match faces.map(|run| &run.source) {
+                Some(FontSource::Mark(faces)) => faces
+                    .family('\r', self.theme())
+                    .map(str::to_owned)
+                    .or_else(|| styled.filter(|_| faces.inherit_missing)),
+                _ => styled,
+            };
+            format.font_family = family.or_else(|| {
+                self.default_fonts()
+                    .and_then(|faces| faces.family('\r', self.theme()))
+                    .map(str::to_owned)
+            });
+        }
+        Ok(format)
+    }
+
     pub fn record_cell_font(
         &mut self,
         cell: CellAddress,
@@ -560,7 +605,8 @@ impl Model {
             _ => None,
         };
         let empty_word = value == Some("") && matches!(source, FontSource::Word(_));
-        if (bytes.is_empty() && !empty_word)
+        let mark = matches!(source, FontSource::Mark(_));
+        if (bytes.is_empty() && !empty_word && !mark)
             || matches!(&source, FontSource::Single(family) if family.trim().is_empty())
             || value.and_then(|s| s.get(bytes.clone())).is_none()
         {
@@ -568,6 +614,13 @@ impl Model {
         }
         let runs = self.fonts.entry(key).or_default();
         if let Some(last) = runs.back_mut() {
+            if matches!(last.source, FontSource::Mark(_)) {
+                return Err(ModelError::InvalidLocation);
+            }
+            if mark {
+                runs.push_back(FontRun { bytes, source });
+                return Ok(());
+            }
             if empty_word || last.bytes.end > bytes.start {
                 return Err(ModelError::InvalidLocation);
             }
@@ -640,7 +693,11 @@ pub(crate) fn rebase_edits(
         let r = &run.bytes;
         let start = if r.start == 0 { 0 } else { edge(r.start) };
         let bytes = start..edge(r.end);
-        if !bytes.is_empty() || (empty && r.start == 0 && matches!(run.source, FontSource::Word(_)))
+        let mark = matches!(run.source, FontSource::Mark(_));
+        let bytes = if mark { bytes.end..bytes.end } else { bytes };
+        if mark
+            || !bytes.is_empty()
+            || (empty && r.start == 0 && matches!(run.source, FontSource::Word(_)))
         {
             next.push_back(FontRun {
                 bytes,
@@ -700,9 +757,14 @@ fn run_at<'a>(
     runs: Option<&'a Vector<FontRun>>,
     formats: &'a [TextFormat],
     explicit: &'a [TextFormat],
+    fallback: Option<&'a WordFonts>,
 ) -> impl FnMut(usize, char) -> (Option<&'a str>, Option<&'a Format>) + 'a {
     let mut overrides = formats.iter().peekable();
-    let mut source = runs.into_iter().flatten().peekable();
+    let mut source = runs
+        .into_iter()
+        .flatten()
+        .filter(|run| !matches!(run.source, FontSource::Mark(_)))
+        .peekable();
     let mut direct_fonts = explicit.iter().peekable();
     move |at, ch| {
         while overrides.next_if(|s| s.bytes.end <= at).is_some() {}
@@ -727,9 +789,12 @@ fn run_at<'a>(
                         faces.family(ch, theme).or(styled).or(inherited)
                     }
                     FontSource::Word(faces) => faces.family(ch, theme),
+                    FontSource::Mark(_) => None,
                 })
         } else {
-            styled.or(inherited)
+            styled
+                .or(inherited)
+                .or_else(|| fallback.and_then(|faces| faces.family(ch, theme)))
         };
         (family, direct)
     }
@@ -813,7 +878,9 @@ impl Model {
         let runs = self.fonts.get(&(id, cell));
         let blank = Format::default();
         let mut result: Vec<TextFormat> = Vec::new();
-        if runs.is_none() && formats.is_empty() {
+        let fallback = self.default_fonts();
+        let resolved = fallback.is_none() || inherited.font_family.is_some();
+        if runs.is_none() && formats.is_empty() && resolved {
             if inherited != blank {
                 result.push(TextFormat {
                     bytes: 0..value.len(),
@@ -828,6 +895,7 @@ impl Model {
             runs,
             formats,
             direct,
+            fallback,
         );
         let mut active: Option<(Option<&str>, Option<&Format>)> = None;
         let mut start = 0;
@@ -868,7 +936,7 @@ fn check_runs<'a>(
     issues: &mut Vec<Diagnostic>,
     fonts: &BTreeMap<String, BTreeSet<char>>,
     text: &str,
-    (inherited, theme): (Option<&'a str>, Option<&'a Theme>),
+    (inherited, theme, fallback): (Option<&'a str>, Option<&'a Theme>, Option<&'a WordFonts>),
     runs: Option<&'a Vector<FontRun>>,
     (formats, explicit): (&'a [TextFormat], &'a [TextFormat]),
     locate: impl Fn(Range<usize>, Arc<str>) -> Location,
@@ -885,11 +953,14 @@ fn check_runs<'a>(
         active = family;
         start = at;
     };
-    if runs.is_none() && !formats.iter().any(|f| f.format.font_family.is_some()) {
+    if runs.is_none()
+        && !formats.iter().any(|f| f.format.font_family.is_some())
+        && (fallback.is_none() || inherited.is_some())
+    {
         switch(0, inherited);
     } else {
-        let mut resolve = run_at(theme, inherited, runs, formats, explicit);
-        for (at, ch) in text.char_indices() {
+        let mut resolve = run_at(theme, inherited, runs, formats, explicit, fallback);
+        for (at, ch) in text.char_indices().filter(|(_, ch)| !ch.is_control()) {
             switch(at, resolve(at, ch).0);
         }
     }
@@ -937,7 +1008,7 @@ impl Snapshot {
                     &mut issues,
                     fonts,
                     s,
-                    (inherited.as_deref(), model.theme()),
+                    (inherited.as_deref(), model.theme(), model.default_fonts()),
                     model.fonts.get(&(id, None)),
                     (&formats, direct),
                     locate,
@@ -969,6 +1040,7 @@ impl Snapshot {
                                 })
                                 .or(inherited.as_deref()),
                             model.theme(),
+                            model.default_fonts(),
                         ),
                         model.fonts.get(&(id, Some((row, column)))),
                         (&[], &[]),

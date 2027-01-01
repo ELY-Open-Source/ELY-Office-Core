@@ -1,7 +1,7 @@
 # Records what Word finds in each file. Run it through the machine's Office lock.
 # It closes Word by itself after about -Seconds and exits with 10 while work is left. The same command then goes on.
 param([Parameter(Mandatory)][string]$List, [Parameter(Mandatory)][string]$Out, [switch]$NoText, [switch]$Pdf, [switch]$Lines,
-    [switch]$Boxes, [int]$Seconds = 240, [int]$Section = 25, [ValidateSet('content', 'pages', 'all')][string]$Depth = 'all')
+    [switch]$Boxes, [switch]$Points, [int]$Seconds = 240, [int]$Section = 25, [ValidateSet('content', 'pages', 'all')][string]$Depth = 'all')
 $ErrorActionPreference = 'Stop'
 $session = [Diagnostics.Stopwatch]::StartNew()
 if (-not $IsWindows -or -not [type]::GetTypeFromProgID('Word.Application')) { 'skipped: Microsoft Word is not installed'; exit 0 }
@@ -55,7 +55,15 @@ function Read-Section($doc, $from, $to, $total, $begin) {
         $first, $last = $doc.Range($start, $start), $doc.Range($stop - 1, $stop - 1)
         , @($start, $first.Information(3), $last.Information(3), $doc.Range($start, $stop).ComputeStatistics(1), $first.Information(6))
     })
-    [ordered]@{ from = $from; to = $to; end = $end; fragments = $fragments; paragraphs = $paragraphs; checks = $checks }
+    # Word starts and East Asian characters, for small files whose text has no hidden field codes.
+    $points = @(if ($Points) { foreach ($p in $paragraphs) {
+        for ($i = 0; $i -lt $p[2].Length; $i++) {
+            if ($i -gt 0 -and $p[2][$i - 1] -notin ' ', "`t" -and [int]$p[2][$i] -lt 0x2e80 -or $p[0] + $i -ge $p[1]) { continue }
+            $at = $doc.Range($p[0] + $i, $p[0] + $i)
+            , @(($p[0] + $i), $at.Information(3), $at.Information(5), $at.Information(6))
+        }
+    } })
+    [ordered]@{ from = $from; to = $to; end = $end; points = $points; fragments = $fragments; paragraphs = $paragraphs; checks = $checks }
 }
 function Read-Layout($doc, $name) {
     Step 'count pages'
@@ -63,7 +71,7 @@ function Read-Layout($doc, $name) {
     if ($Depth -eq 'pages') { return [ordered]@{ pages = $total } }
     $folder = Join-Path $Out "$name.sections"
     New-Item -ItemType Directory -Force $folder | Out-Null
-    $layout = [ordered]@{ pages = $total; lines = [bool]$Lines; fragments = @(); paragraphs = @(); checks = @() }
+    $layout = [ordered]@{ pages = $total; lines = [bool]$Lines; fragments = @(); paragraphs = @(); checks = @(); points = @() }
     $begin = 0
     for ($from = 1; $from -le $total; $from += $Section) {
         $path = Join-Path $folder ('{0:d5}.json' -f $from)
@@ -75,7 +83,7 @@ function Read-Layout($doc, $name) {
         }
         $part = Get-Content -LiteralPath $path -Raw -Encoding utf8 | ConvertFrom-Json -NoEnumerate
         if ($part.to -ne [Math]::Min($total, $from + $Section - 1)) { throw "section $from belongs to another run" }
-        foreach ($key in 'fragments', 'paragraphs', 'checks') { $layout[$key] += $part.$key }
+        foreach ($key in 'fragments', 'paragraphs', 'checks', 'points') { $layout[$key] += $part.$key }
         $begin = $part.end
     }
     $layout

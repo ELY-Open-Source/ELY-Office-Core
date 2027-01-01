@@ -50,7 +50,7 @@ enum Link {
 }
 
 /// Follows the click steps of a list while some of its effects are left out.
-pub(super) struct Steps {
+pub(in crate::slide) struct Steps {
     clock: AnimationClock,
     head: Option<AnimationStart>,
     link: Link,
@@ -61,7 +61,7 @@ pub(super) struct Steps {
 
 impl Steps {
     /// An effect without a step of its own may only open an empty list.
-    pub(super) fn new(empty: bool) -> Self {
+    pub(in crate::slide) fn new(empty: bool) -> Self {
         Self {
             clock: AnimationClock::default(),
             head: None,
@@ -72,7 +72,7 @@ impl Steps {
         }
     }
 
-    pub(super) fn enter(&mut self, model: &Model, effect: &SlideAnimation) -> Result<()> {
+    pub(in crate::slide) fn enter(&mut self, model: &Model, effect: &SlideAnimation) -> Result<()> {
         let cue = self.clock.place(effect, model.animation_units(effect)?)?;
         let offset = u32::try_from(cue.offset_ms).map_err(|_| ModelError::ResourceLimit)?;
         self.link = if !effect.start.follows() {
@@ -100,7 +100,7 @@ impl Steps {
     }
 
     /// Records a kept effect and reports whether its place in the show changed.
-    pub(super) fn keep(
+    pub(in crate::slide) fn keep(
         &mut self,
         value: &mut SlideAnimation,
         rebind: impl FnOnce(&AnimationStart) -> Option<AnimationStart>,
@@ -131,7 +131,7 @@ impl Steps {
         true
     }
 
-    pub(super) fn skip(&mut self) {
+    pub(in crate::slide) fn skip(&mut self) {
         self.gap = true;
     }
 }
@@ -151,8 +151,15 @@ impl Copy<'_> {
         let sizes = self.source.slide_size().zip(model.slide_size());
         for (index, effect) in effects.iter().enumerate() {
             steps.enter(self.source, effect)?;
-            let known = self.ids.contains_key(&effect.target);
-            if !known || self.how.limits.effects.contains(&(page, index)) {
+            let target = self.ids.get(&effect.target);
+            let known = target.is_some();
+            let silent = match target {
+                Some(&id) if effect.effect.media_call().is_some() => {
+                    model.slide_media(id)?.is_none()
+                }
+                _ => false,
+            };
+            if !known || silent || self.how.limits.effects.contains(&(page, index)) {
                 if known {
                     self.lose(page, Some(effect.target), SlideLossKind::Animation(index));
                 } else if all {
@@ -205,6 +212,11 @@ impl Copy<'_> {
         }
         if result.len() != count {
             model.set_slide_animations(to, result)?;
+        }
+        for &id in self.ids.values() {
+            if model.objects.get(&id).is_some_and(|e| e.slide == Some(to)) {
+                model.sum_up_calls(to, id)?;
+            }
         }
         Ok(())
     }

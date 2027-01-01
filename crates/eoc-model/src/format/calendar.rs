@@ -1,6 +1,7 @@
 //! MS-XLS §2.5.65 DateAsNum and ODF 1.4 Part 3 §§9.4.2, 19.618.
 use std::fmt::Write;
 
+use super::decimal::Decimal;
 use super::parse::Token;
 use super::{FormatError, Formatted, Locale, Result};
 
@@ -135,10 +136,47 @@ impl DateSystem {
     }
 }
 
+/// The Japanese era of a day and its first year.
+fn era(year: i32, month: u8, day: u8) -> ([&'static str; 3], i32) {
+    [
+        ((2019, 5, 1), ["R", "令", "令和"]),
+        ((1989, 1, 8), ["H", "平", "平成"]),
+        ((1926, 12, 25), ["S", "昭", "昭和"]),
+        ((1912, 7, 30), ["T", "大", "大正"]),
+    ]
+    .into_iter()
+    .find(|&(start, _)| (year, month, day) >= start)
+    .map_or((["M", "明", "明治"], 1868), |(start, names)| {
+        (names, start.0)
+    })
+}
+
 const SECOND: i64 = 1_000;
 const MINUTE: i64 = 60 * SECOND;
 const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;
+/// The most days whose milliseconds fit an integer.
+const LONGEST: f64 = (i64::MAX / DAY) as f64;
+
+/// A count of hours, minutes or seconds with its 15 significant digits.
+fn elapsed(tokens: &[Token], value: f64, out: &mut Formatted) -> Result<()> {
+    if value < 0.0 {
+        out.text.push('-');
+    }
+    for token in tokens {
+        if let Token::Elapsed(unit, _) = token {
+            let units = match unit {
+                'h' => DAY / HOUR,
+                'm' => DAY / MINUTE,
+                _ => DAY / SECOND,
+            };
+            out.append(&Decimal::new(value.abs() * units as f64, 0)?.parts().0)?;
+        } else {
+            out.literal(token)?;
+        }
+    }
+    Ok(())
+}
 
 #[derive(Clone, Debug)]
 pub(super) struct Calendar {
@@ -182,10 +220,8 @@ impl Calendar {
                     }
                     result.elapsed = true;
                 }
-                Token::Date('y', 2 | 4) | Token::Date('M', 1..=5) | Token::Date('d', 1..=4) => {
-                    result.date = true
-                }
-                Token::Date('h' | 'm' | 's', 1..=2) => {}
+                Token::Date('y' | 'M' | 'd' | 'e' | 'b' | 'g', _) => result.date = true,
+                Token::Date('h' | 'm' | 's', _) => {}
                 Token::Period { .. } if !result.period => result.period = true,
                 Token::Point if matches!(tokens.get(i + 1), Some(Token::Digit('0'))) => {
                     if i == 0 || unit(&tokens[i - 1]) != Some('s') || result.subsecond.is_some() {
@@ -220,7 +256,7 @@ impl Calendar {
                 });
             }
         }
-        if previous.is_none()
+        if previous.is_none() && !result.period
             || absolute.is_some_and(|u| {
                 result.period
                     || result.date
@@ -234,55 +270,41 @@ impl Calendar {
         Ok(result)
     }
 
-    pub fn stored(&self, value: f64) -> Result<f64> {
-        if value.abs() > before_year(10_000) as f64 {
-            return Err(FormatError::InvalidDate);
-        }
-        let ticks = (DAY / self.precision) as f64;
-        let serial = if self.elapsed { value.abs() } else { value };
-        let day = serial.floor();
-        let rounded = if self.precision == DAY {
-            day
-        } else {
-            day + ((serial - day) * ticks).round() / ticks
-        };
-        Ok(if self.elapsed && rounded != 0.0 {
-            rounded.copysign(value)
-        } else {
-            rounded
-        })
-    }
-
     pub fn write(
         &self,
         tokens: &[Token],
         value: f64,
-        locale: Locale,
+        (locale, named): (Locale, Locale),
         system: DateSystem,
         out: &mut Formatted,
     ) -> Result<()> {
-        if value.abs() > before_year(10_000) as f64
-            || (value < 0.0 && !matches!(system, DateSystem::Odf { .. }))
-        {
+        // A lone elapsed unit is a plain count, without a calendar behind it.
+        let count =
+            self.elapsed && tokens.iter().filter_map(unit).count() == 1 && self.subsecond.is_none();
+        let odf = matches!(system, DateSystem::Odf { .. });
+        if count && value.abs() > LONGEST {
+            return elapsed(tokens, value, out);
+        }
+        let mut value = value;
+        if value < 0.0 && (self.elapsed || system == DateSystem::Excel1904) {
+            if !count && system == DateSystem::Excel1900 {
+                return Err(FormatError::InvalidDate);
+            }
+            out.text.push('-');
+            value = -value;
+        }
+        if value.abs() > LONGEST || value < 0.0 && !odf {
             return Err(FormatError::InvalidDate);
         }
-        let value = if self.elapsed && value < 0.0 {
-            out.text.push('-');
-            -value
-        } else {
-            value
-        };
+        // Excel rounds to the second or its shown fraction. Larger units are cut off.
+        let step = self.precision.min(SECOND);
         let mut day = value.floor() as i64;
-        let mut time = 0;
-        if self.precision < DAY {
-            let ticks = (value - value.floor()) * (DAY / self.precision) as f64;
-            time = ticks.round() as i64 * self.precision;
-            if time == DAY {
-                day += 1;
-                time = 0;
-            }
+        let mut time = ((value - value.floor()) * (DAY / step) as f64).round() as i64 * step;
+        if time == DAY {
+            day += 1;
+            time = 0;
         }
-        let (year, month, date) = if self.date {
+        let (year, month, date) = if self.date || !count {
             system.date(day)?
         } else {
             (0, 0, 0)
@@ -290,11 +312,36 @@ impl Calendar {
         let hour = time / HOUR;
         for (i, token) in tokens.iter().enumerate() {
             match *token {
-                Token::Date('y', 2) => write!(out.text, "{:02}", year % 100).unwrap(),
+                Token::Date('y', 1..=2) => write!(out.text, "{:02}", year % 100).unwrap(),
                 Token::Date('y', _) => write!(out.text, "{year:04}").unwrap(),
-                Token::Date('M', count @ 3..=5) => out.append(locale.month(month, count))?,
-                Token::Date('d', count @ 3..=4) => {
-                    out.append(locale.day(system.weekday(day)?, count == 3))?
+                Token::Date('b', 1..=2) => out.append(&format!("{:04}", year + 543)[2..4])?,
+                Token::Date('b', _) => write!(out.text, "{:04}", year + 543).unwrap(),
+                Token::Date('e', count) => match named {
+                    Locale::JaJp => {
+                        let (_, first) = era(year, month, date);
+                        let year = year - first + 1;
+                        write!(
+                            out.text,
+                            "{year:0width$}",
+                            width = usize::from(count.min(2))
+                        )
+                        .unwrap();
+                    }
+                    Locale::ZhTw => return Err(FormatError::UnsupportedFormat),
+                    _ => write!(out.text, "{year:04}").unwrap(),
+                },
+                Token::Date('g', count) => match named {
+                    Locale::JaJp => {
+                        out.append(era(year, month, date).0[usize::from(count.min(3)) - 1])?
+                    }
+                    Locale::ZhTw => return Err(FormatError::UnsupportedFormat),
+                    _ => {}
+                },
+                Token::Date('M', count @ 3..) => {
+                    out.append(named.month(month, if count > 5 { 4 } else { count }))?
+                }
+                Token::Date('d', count @ 3..) => {
+                    out.append(named.day(system.weekday(day)?, count == 3))?
                 }
                 Token::Date(field, count) => {
                     let value = match field {
@@ -306,7 +353,12 @@ impl Calendar {
                         's' => time / SECOND % 60,
                         _ => return Err(FormatError::InvalidFormat),
                     };
-                    write!(out.text, "{value:0width$}", width = usize::from(count)).unwrap();
+                    write!(
+                        out.text,
+                        "{value:0width$}",
+                        width = usize::from(count.min(2))
+                    )
+                    .unwrap();
                 }
                 Token::Elapsed(u, count) => {
                     let divisor = match u {
@@ -321,7 +373,7 @@ impl Calendar {
                     let text = if short {
                         if hour >= 12 { "P" } else { "A" }
                     } else {
-                        locale.period(hour >= 12)
+                        named.period(hour >= 12)
                     };
                     if lower {
                         out.append(&text.to_ascii_lowercase())?;

@@ -134,7 +134,10 @@ pub(crate) fn report(
                 model,
                 value,
                 odf,
-                editable && (odf || node.attribute("t") != Some("array")),
+                editable
+                    && (odf
+                        || node.attribute("t") != Some("array")
+                        || node.parent().is_some_and(|cell| cell.has_attribute("cm"))),
             ))
     {
         return Ok(());

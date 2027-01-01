@@ -1,0 +1,8 @@
+ECMA-376-1 17.3.3.18: a noBreakHyphen does not allow a break.
+=== settings
+<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>
+=== body
+<w:p><w:r><w:t xml:space="preserve">The quick brown fox jumps over the well</w:t></w:r><w:r><w:noBreakHyphen/></w:r><w:r><w:t>known dog</w:t></w:r></w:p>
+=== lines
+1 | 36.00 | 36.00:The quick brown fox jumps over the 
+1 | 52.34 | 36.00:well‑known dog

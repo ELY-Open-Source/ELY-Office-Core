@@ -275,6 +275,8 @@ pub struct ParagraphProperties {
     pub breaks: Vec<(usize, Break)>,
     pub controls: Vec<ContentControl>,
     pub references: Vec<crate::TextReference>,
+    /// Holds further entries of the contents list that the previous paragraph belongs to.
+    pub continues_contents: bool,
     pub characters: Vec<CharacterStyle>,
 }
 

@@ -123,3 +123,50 @@ fn horizontal_fill_rebinds_mixed_and_bounded_ranges_but_not_error_literals() {
         BTreeSet::from([at(0, 1), at(0, 2)])
     );
 }
+
+#[test]
+fn reading_formulas_takes_free_slots_only_and_lets_input_run_first() {
+    use eoc_model::tasks::{Queue, Scheduler, Task, TaskSpec, TaskState};
+
+    let doc = new_workbook().unwrap();
+    let blank = doc.snapshot().unwrap();
+    let id = blank.model().order()[0];
+    let rows = 3 * 32 * BLOCK_ROWS;
+    let mut grid =
+        eoc_model::Table::new(eoc_model::WORKSHEET_ROWS, eoc_model::WORKSHEET_COLUMNS).unwrap();
+    for row in 0..rows {
+        let source = CellValue::Formula(format!("=A{}*2", row + 1));
+        grid.set_value(row, 1, source).unwrap();
+    }
+    doc.edit(blank.version(), |tx| {
+        tx.replace(id, eoc_model::Object::Table(grid))
+    })
+    .unwrap();
+    let snapshot = doc.snapshot().unwrap();
+    let idle = AtomicBool::new(false);
+    for limit in [1, 3] {
+        let slots = std::num::NonZeroUsize::new(limit).unwrap();
+        let scheduler = Scheduler::new(slots);
+        let work = TaskSpec::new(Queue::Standard);
+        let mut calc = Calculator::default();
+        scheduler
+            .enter(work, || calc.load(&snapshot, None, &idle))
+            .unwrap()
+            .unwrap();
+        assert_eq!(calc.formulas.len(), rows as usize);
+        assert_eq!(
+            (scheduler.stats().peak, scheduler.stats().running),
+            (limit, 0)
+        );
+    }
+    let one = Scheduler::new(std::num::NonZeroUsize::MIN);
+    one.enter(TaskSpec::new(Queue::Standard), || {
+        let input: Task<(), ModelError> = one
+            .submit(TaskSpec::new(Queue::Interactive), &[], |_| Ok(()))
+            .unwrap();
+        assert_eq!(input.status().state, TaskState::Queued);
+        Calculator::default().load(&snapshot, None, &idle).unwrap();
+        assert_eq!(input.status().state, TaskState::Completed);
+    })
+    .unwrap();
+}

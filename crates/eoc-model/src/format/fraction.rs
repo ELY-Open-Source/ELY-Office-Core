@@ -14,6 +14,9 @@ pub(super) struct Fraction {
     limit: u128,
 }
 
+const FIXED_TOP: u128 = i16::MAX as u128;
+const TOP: u128 = i32::MAX as u128;
+
 impl Fraction {
     pub fn parse(tokens: &[Token]) -> Result<Self> {
         let invalid = FormatError::InvalidFormat;
@@ -114,8 +117,23 @@ impl Fraction {
         value: f64,
         locale: Locale,
         out: &mut Formatted,
-    ) -> Result<()> {
-        let (mut whole, mut numerator, denominator) = self.parts(tokens, value)?;
+    ) -> Result<bool> {
+        let (mut whole, mut numerator, mut denominator) = self.parts(tokens, value)?;
+        if !self.mixed {
+            let integer: u128 = whole.parse().map_err(|_| FormatError::Overflow)?;
+            let top = integer
+                .checked_mul(denominator)
+                .and_then(|n| n.checked_add(numerator))
+                .ok_or(FormatError::Overflow)?;
+            if integer >= TOP || self.fixed && top > FIXED_TOP {
+                return Err(FormatError::Overflow);
+            }
+            if top > TOP {
+                numerator = u128::from(numerator * 2 >= denominator);
+                denominator = 1;
+            }
+        }
+        let nonzero = whole != "0" || numerator != 0;
         let places = &tokens[self.first..self.slash];
         let mut hide = false;
         if self.mixed {
@@ -130,6 +148,13 @@ impl Fraction {
                 *zero.iter_mut().rfind(|token| token.digit()).unwrap() = Token::Digit('0');
                 integer(&zero, &whole, self.grouping, locale, out)?;
             } else {
+                // Without a whole number, only a ? keeps the space before the numerator.
+                let last = left.iter().rposition(Token::digit).unwrap_or(0);
+                let joined = !hide
+                    && whole == "0"
+                    && places[0] != Token::Digit('?')
+                    && !left.contains(&Token::Digit('0'));
+                let left = if joined { &left[..=last] } else { left };
                 integer(left, &whole, self.grouping, locale, out)?;
             }
         } else {
@@ -178,7 +203,8 @@ impl Fraction {
         for token in &tokens[self.end..] {
             out.literal(token)?;
         }
-        Ok(())
+        // A mixed fraction shows the sign even of a value that rounds to zero.
+        Ok(self.mixed || nonzero)
     }
 }
 

@@ -1,0 +1,13 @@
+ECMA-376-1 17.4.57: text wraps beside a floating table at the stated distance and returns to the margin below it.
+=== settings
+<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>
+=== body
+<w:tbl><w:tblPr><w:tblpPr w:leftFromText="0" w:rightFromText="200" w:vertAnchor="text" w:horzAnchor="margin" w:tblpX="0" w:tblpY="0"/><w:tblW w:w="2000" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="100" w:type="dxa"/><w:right w:w="100" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val="600" w:hRule="exact"/></w:trPr><w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">float</w:t></w:r></w:p>
+</w:tc></w:tr></w:tbl><w:p><w:r><w:t xml:space="preserve">The quick brown fox jumps over the lazy dog while seven wizards mix five dozen jugs of liquor for a very big banquet near the river.</w:t></w:r></w:p>
+=== lines
+1 | * | *:float
+1 | 36.00 | 146.00:The quick brown fox 
+1 | 52.34 | 146.00:jumps over the lazy 
+1 | 68.69 | 36.00:dog while seven wizards mix five dozen 
+1 | 85.03 | 36.00:jugs of liquor for a very big banquet 
+1 | 101.38 | 36.00:near the river.

@@ -207,6 +207,7 @@ impl Pager<'_> {
         let mut resume = balance.then(|| (self.save_position(), ids));
         let mut remaining = ids;
         while !remaining.is_empty() {
+            eoc_model::tasks::checkpoint()?;
             let end = self.group_end(remaining)?;
             let page = self.pages.len();
             let checkpoint = balance.then(|| self.save_position());

@@ -6,10 +6,11 @@ use crate::media::{Player, Point, State};
 use crate::timeline::{Mark, Step};
 use eoc_model::{
     AnimationBranch, AnimationBuild, AnimationClock, AnimationEffect, AnimationSplit,
-    AnimationStart, Object, Shape, ShowKind, ShowPages, SlideAnimation, TransitionEffect,
+    AnimationStart, MediaCall, Object, Shape, ShowKind, ShowPages, SlideAnimation,
+    TransitionEffect,
 };
 
-const MAGIC: &[u8; 8] = b"EOCSHOW1";
+const MAGIC: &[u8; 8] = b"EOCSHOW2";
 const WORD: usize = size_of::<u64>();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,7 +61,6 @@ struct CallerMark {
     at: Place,
     history: Vec<Place>,
     left: LeftMark,
-    clicked: u64,
 }
 
 /// Holds no document text, path, score or display. It resumes only on matching pages.
@@ -89,8 +89,6 @@ pub struct Checkpoint {
     clocks: Vec<ClockMark>,
     place: ScorePlace,
     focus: Vec<(u64, bool)>,
-    /// Media in the click order that this page has already started.
-    clicked: u64,
     media: Vec<(u64, Point)>,
 }
 
@@ -187,6 +185,17 @@ impl Digest {
             AnimationEffect::Path(path) => {
                 self.text(path.trim_end().trim_end_matches(['E', 'e']).trim_end());
                 self.number(item.motion.origin as u64);
+            }
+            AnimationEffect::Media(call) => {
+                let (kind, from) = match call {
+                    MediaCall::Play => (100, 0),
+                    MediaCall::PlayFrom(from) => (101, *from),
+                    MediaCall::Pause => (102, 0),
+                    MediaCall::Stop => (103, 0),
+                    MediaCall::Toggle => (104, 0),
+                };
+                self.number(kind);
+                self.number(from);
             }
             effect => self.option(
                 (0..)
@@ -365,6 +374,7 @@ impl Writer {
             });
             out.number(step.completed.into());
         });
+        self.list(&mark.fired, |out, &count| out.number(count));
     }
 
     fn left(&mut self, left: &LeftMark) {
@@ -453,6 +463,7 @@ impl Reader<'_> {
                     completed: input.flag()?,
                 })
             })?,
+            fired: self.list(Self::number)?,
         })
     }
 
@@ -489,7 +500,6 @@ impl Checkpoint {
             out.pair(&caller.at);
             out.list(&caller.history, Writer::pair);
             out.left(&caller.left);
-            out.number(caller.clicked);
         });
         out.option(self.viewed);
         out.number(self.closed.into());
@@ -517,7 +527,6 @@ impl Checkpoint {
             out.number(page);
             out.number(ahead.into());
         });
-        out.number(self.clicked);
         out.list(&self.media, |out, (object, point)| {
             out.number(*object);
             out.number(match point.state {
@@ -570,7 +579,6 @@ impl Checkpoint {
                     at: input.pair()?,
                     history: input.list(Reader::pair)?,
                     left: input.left()?,
-                    clicked: input.number()?,
                 })
             })?,
             viewed: input.option(Reader::number)?,
@@ -599,7 +607,6 @@ impl Checkpoint {
                 _ => return Err(CheckpointError::Damaged),
             },
             focus: input.list(|input| Ok((input.number()?, input.flag()?)))?,
-            clicked: input.number()?,
             media: input.list(|input| {
                 Ok((
                     input.number()?,
@@ -642,6 +649,7 @@ fn item<T: Copy>(items: &[T], index: u64) -> Result<T> {
 struct Pages<'a> {
     snapshot: &'a Snapshot,
     animations: bool,
+    narration: bool,
 }
 
 impl Pages<'_> {
@@ -666,7 +674,8 @@ impl Pages<'_> {
     }
 
     fn timeline(&self, slide: SlideId, mark: &Mark, spent: u64) -> Result<Timeline> {
-        let mut timeline = navigation::open(self.snapshot, slide, self.animations)?;
+        let mut timeline =
+            Timeline::playing(self.snapshot, slide, self.animations, self.narration)?;
         if mark.time > spent {
             return Err(Error::InvalidCheckpoint);
         }
@@ -684,13 +693,11 @@ impl Pages<'_> {
         })
     }
 
-    fn caller(&self, mark: &CallerMark, narration: bool) -> Result<Caller> {
+    fn caller(&self, mark: &CallerMark) -> Result<Caller> {
         let order = self.order(&mark.order)?;
         let position = self.place(&order, &mark.at)?;
         let left = self.left(&mark.left)?;
-        let clicks = cues::clicks(self.snapshot.model(), Some(position.slide), narration)?;
-        let clicked = usize::try_from(mark.clicked).map_err(|_| Error::InvalidCheckpoint)?;
-        if left.page() != position.slide || clicked > clicks.len() {
+        if left.page() != position.slide {
             return Err(Error::InvalidCheckpoint);
         }
         Ok(Caller {
@@ -698,7 +705,6 @@ impl Pages<'_> {
             order,
             position,
             left,
-            clicked,
         })
     }
 
@@ -812,7 +818,6 @@ impl Show {
                         at: place(&caller.position)?,
                         history: places(&caller.history)?,
                         left: left(&caller.left)?,
-                        clicked: caller.clicked as u64,
                     })
                 })
                 .collect::<Result<_>>()?,
@@ -834,7 +839,6 @@ impl Show {
                 .iter()
                 .map(|(id, &ahead)| Ok((page(id)?, ahead)))
                 .collect::<Result<_>>()?,
-            clicked: state.media.done() as u64,
             media,
         })
     }
@@ -850,6 +854,7 @@ impl Show {
         let pages = Pages {
             snapshot,
             animations: record.setup.animations,
+            narration: record.setup.narration,
         };
         let setup = pages.setup(&record.setup)?;
         let order = pages.order(&record.order)?;
@@ -861,7 +866,7 @@ impl Show {
         let callers = record
             .callers
             .iter()
-            .map(|mark| pages.caller(mark, setup.narration))
+            .map(|mark| pages.caller(mark))
             .collect::<Result<Vec<_>>>()?;
         let elapsed = record.elapsed;
         if record.entered > elapsed
@@ -935,12 +940,8 @@ impl Show {
             lost: None,
             generation: 0,
             withdrawn: 0,
-            media: cues::Cues::restore(
-                model,
-                current.map(|at| at.slide),
-                setup.narration,
-                usize::try_from(record.clicked).map_err(|_| Error::InvalidCheckpoint)?,
-            )?,
+            // Nothing is started again. The tracks get their players back from the record.
+            media: Vec::new(),
             setup,
         };
         if let (Some(at), Some(mark)) = (current, &record.timeline) {

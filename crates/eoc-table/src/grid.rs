@@ -1,5 +1,6 @@
 //! A frame borrows exactly one worksheet snapshot. Scroll offsets and sizes are in EMUs.
 mod axis;
+mod damage;
 mod paint;
 mod panes;
 mod place;

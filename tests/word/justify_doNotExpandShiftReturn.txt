@@ -1,0 +1,8 @@
+ECMA-376-1 17.15.3.5: doNotExpandShiftReturn leaves a line that ends in a soft line break as it is.
+=== settings
+<w:compat><w:doNotExpandShiftReturn/><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>
+=== body
+<w:p><w:pPr><w:jc w:val="both"/></w:pPr><w:r><w:t xml:space="preserve">one two three</w:t></w:r><w:r><w:br/></w:r><w:r><w:t xml:space="preserve">four five</w:t></w:r></w:p>
+=== lines
+1 | 36.00 | 36.00:one two three\n
+1 | 52.34 | 36.00:four five

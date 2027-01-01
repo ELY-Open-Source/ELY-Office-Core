@@ -1,11 +1,11 @@
-use std::thread;
+use std::num::NonZeroUsize;
 
 use eoc_model::CellMap;
+use eoc_model::tasks::spread;
 
 use super::*;
 use crate::eval::block::{self, Scratch};
-
-const WIDTH: usize = 64;
+use crate::format::Culture;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BlockStats {
@@ -78,10 +78,8 @@ impl Round<'_> {
         let mut waiting = Vec::new();
         let mut edges = Vec::new();
         let mut ready = Vec::new();
-        for at in self.todo.iter() {
-            if self.cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
+        for (step, at) in self.todo.iter().enumerate() {
+            pause(self.cancel, step)?;
             if !eligible(self.base.model(), engine, at, self.context.cell_limit)? {
                 continue;
             }
@@ -104,7 +102,6 @@ impl Round<'_> {
             return Ok(());
         }
         edges.sort_unstable();
-        let threads = engine.threads(self.base)?;
         let mut next = Vec::new();
         let mut outputs = Vec::new();
         let mut scratch = Buffer::default();
@@ -117,13 +114,14 @@ impl Round<'_> {
             let layer = Layer {
                 engine,
                 base: self.base,
+                culture: eval::culture(self.base.model(), self.context, engine.locale),
                 updates: &self.updates,
                 cancel: self.cancel,
             };
             layer.run(
                 &ready,
                 &mut outputs,
-                threads,
+                engine.threads(self.base),
                 &mut scratch,
                 &mut self.blocks,
             )?;
@@ -150,6 +148,7 @@ impl Round<'_> {
 struct Layer<'a> {
     engine: &'a Calculator,
     base: &'a Snapshot,
+    culture: Culture,
     updates: &'a CellMap<Value>,
     cancel: &'a AtomicBool,
 }
@@ -176,84 +175,53 @@ impl Layer<'_> {
         &self,
         ready: &[Address],
         output: &mut [Value],
-        threads: usize,
+        threads: NonZeroUsize,
         work: &mut Buffer,
         stats: &mut BlockStats,
     ) -> Result<(), Error> {
-        let blocks = ready.len().div_ceil(WIDTH);
-        let workers = threads.min(blocks);
+        let blocks = ready.chunks(WIDTH).zip(output.chunks_mut(WIDTH));
         stats.layers += 1;
         stats.formulas += ready.len();
-        stats.blocks += blocks;
-        stats.max_threads = stats.max_threads.max(workers);
-        if workers == 1 {
-            self.partition(ready, output, work)?;
-            stats.add(work);
-            return Ok(());
+        stats.blocks += blocks.len();
+        let done = spread(threads, blocks, work, |buffer, (cells, results)| {
+            self.evaluate(cells, results, buffer)
+        })?;
+        stats.max_threads = stats.max_threads.max(done.threads);
+        stats.add(work);
+        for mut buffer in done.helpers {
+            stats.add(&mut buffer);
         }
-        thread::scope(|scope| {
-            let mut handles = Vec::with_capacity(workers - 1);
-            let mut rest = output;
-            let mut first = 0;
-            for index in 0..workers - 1 {
-                let len = (blocks / workers + usize::from(index < blocks % workers)) * WIDTH;
-                let (target, tail) = rest.split_at_mut(len);
-                rest = tail;
-                let cells = &ready[first..first + len];
-                first += len;
-                let handle = thread::Builder::new()
-                    .spawn_scoped(scope, move || {
-                        let mut buffer = Buffer::default();
-                        self.partition(cells, target, &mut buffer)?;
-                        Ok::<_, Error>(buffer)
-                    })
-                    .map_err(|error| Error::Thread(error.kind()))?;
-                handles.push(handle);
-            }
-            let last = self.partition(&ready[first..], rest, work);
-            for handle in handles {
-                let mut buffer = handle.join().map_err(|_| Error::ThreadPanicked)??;
-                stats.add(&mut buffer);
-            }
-            last?;
-            stats.add(work);
-            Ok(())
-        })
+        Ok(())
     }
-}
 
-impl Layer<'_> {
-    fn partition(
+    fn evaluate(
         &self,
-        cells: &[Address],
-        output: &mut [Value],
+        batch: &[Address],
+        results: &mut [Value],
         work: &mut Buffer,
     ) -> Result<(), Error> {
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
         let mut scratch = Scratch::default();
-        let locale = self.engine.locale;
         let mut offsets = [0; WIDTH + 1];
-        for (batch, results) in cells.chunks(WIDTH).zip(output.chunks_mut(WIDTH)) {
-            if self.cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
+        work.reads.clear();
+        for (i, &at) in batch.iter().enumerate() {
+            for input in self.engine.inputs(at).iter().copied().flat_map(members) {
+                work.reads.push((input, work.reads.len()));
             }
-            work.reads.clear();
-            for (i, &at) in batch.iter().enumerate() {
-                for input in self.engine.inputs(at).iter().copied().flat_map(members) {
-                    work.reads.push((input, work.reads.len()));
-                }
-                offsets[i + 1] = work.reads.len();
-            }
-            self.gather(work)?;
-            for (i, (&at, target)) in batch.iter().zip(results).enumerate() {
-                let code = self.engine.formulas.single(at);
-                let code = code
-                    .and_then(|f| f.as_ref().ok())
-                    .ok_or(ModelError::InvalidCell(at))?;
-                let inputs = &work.inputs[offsets[i]..offsets[i + 1]];
-                (*target, _) = scratch.apply(code, inputs, locale);
-                self.base.model().apply_precision(at, target)?;
-                work.errors += usize::from(matches!(target, Value::Error(_)));
-            }
+            offsets[i + 1] = work.reads.len();
+        }
+        self.gather(work)?;
+        for (i, (&at, target)) in batch.iter().zip(results).enumerate() {
+            let code = self.engine.formulas.single(at);
+            let code = code
+                .and_then(|f| f.as_ref().ok())
+                .ok_or(ModelError::InvalidCell(at))?;
+            let inputs = &work.inputs[offsets[i]..offsets[i + 1]];
+            (*target, _) = scratch.apply(code, inputs, self.culture);
+            self.base.model().apply_precision(at, target)?;
+            work.errors += usize::from(matches!(target, Value::Error(_)));
         }
         Ok(())
     }

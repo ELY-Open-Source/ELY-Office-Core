@@ -48,5 +48,20 @@ windows-sys = "=0.61.2"
 wgpu = { version = "=31.0.1", default-features = false, features = ["std", "wgsl", "dx12", "vulkan", "metal"] }
 windows = "=0.62.2"
 
+[profile.release]
+# eoc-ffi stops panics at the C boundary.
+panic = "unwind"
+incremental = false
+
+# What scripts/package.py ships. Level 2 and full link-time optimization save size. The script checks the budget.
+[profile.dist]
+inherits = "release"
+opt-level = 2
+lto = "fat"
+codegen-units = 1
+# Line tables and symbols go into separate files.
+debug = "line-tables-only"
+strip = false
+
 [profile.clients]
 inherits = "dev"

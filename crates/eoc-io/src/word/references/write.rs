@@ -18,8 +18,12 @@ fn changed(before: &Model, after: &Model) -> Result<(BTreeSet<ObjectId>, BTreeSe
             continue;
         }
         let old = previous(before, id)?;
-        let new = &after.paragraph_properties(id)?.references;
-        if old == new && (old.is_empty() || model_text(before, id)? == model_text(after, id)?) {
+        let properties = after.paragraph_properties(id)?;
+        let new = &properties.references;
+        let listed = properties.continues_contents && before.object(id).is_ok();
+        if old == new
+            && (old.is_empty() && !listed || model_text(before, id)? == model_text(after, id)?)
+        {
             continue;
         }
         if !old.is_empty()
@@ -137,10 +141,13 @@ fn editable_kinds(
                 return false;
             }
         } else if left.kind != right.kind
-            && !matches!(
-                (&left.kind, &right.kind),
-                (ReferenceKind::Field(_), ReferenceKind::Field(_))
-            )
+            && !match (&left.kind, &right.kind) {
+                (ReferenceKind::Field(_), ReferenceKind::Field(_)) => true,
+                (ReferenceKind::Hyperlink(a), ReferenceKind::Hyperlink(b)) => {
+                    a.starts_with('#') && b.starts_with('#')
+                }
+                _ => false,
+            }
         {
             return false;
         }
@@ -216,6 +223,24 @@ fn local(
         crate::word::runs::replace(s.node, w, &parsed.text[s.bytes.clone()], &value, edits)?;
     }
     fields::patch(p, w, old, new, edits)?;
+    let mut links = p
+        .descendants()
+        .filter(|n| n.has_tag_name((w, "hyperlink")) && xml::selected(*n));
+    for (left, right) in old.iter().zip(new) {
+        let (ReferenceKind::Hyperlink(before), ReferenceKind::Hyperlink(after)) =
+            (&left.kind, &right.kind)
+        else {
+            continue;
+        };
+        let node = links.next().ok_or(Error::Unrepresentable)?;
+        if before != after {
+            let anchor = node
+                .attribute_node((w, "anchor"))
+                .ok_or(Error::Unrepresentable)?;
+            let name = after.strip_prefix('#').ok_or(Error::Unrepresentable)?;
+            edits.replace(anchor.range_value(), attribute(name)?);
+        }
+    }
     Ok(true)
 }
 
@@ -247,10 +272,15 @@ fn verify(
     let doc = xml::parse(book.xml(book.main)?)?;
     let mut reader = Reader::default();
     let mut remaining = MAX_EXPANDED_BYTES;
+    let lists = Lists::new(body(doc.root_element(), book.class)?, book.class.word())?;
+    let wanted = lists::wanted(model)?;
     for (p, id) in paragraphs(&doc, &book, ids)? {
         let actual = collect(p, book.class.word())?;
-        let refs = reader.scan(&book, p, &actual.segments, &mut remaining)?;
+        let role = lists.role(p);
+        let refs = reader.scan(&book, p, &actual.segments, role, &mut remaining)?;
+        let member = |role| matches!(role, Some(Role::Middle | Role::Last));
         if actual.text != model_text(model, id)?
+            || member(role) != member(wanted.get(&id).copied())
             || refs != model.paragraph_properties(id)?.references
         {
             return Err(Error::Unrepresentable);
@@ -271,7 +301,31 @@ pub(in crate::word) fn write(
     after: &Model,
     out: &mut Parts,
 ) -> Result<()> {
-    let (changed, targets) = changed(before, after)?;
+    let (mut changed, targets) = changed(before, after)?;
+    let wanted = lists::wanted(after)?;
+    if changed.is_empty() && wanted.is_empty() {
+        return Ok(());
+    }
+    // A list that is new to this document gets both ends of its field.
+    let mut created = BTreeSet::new();
+    let mut fresh = false;
+    for &id in after.order() {
+        let Some(role) = wanted.get(&id) else {
+            continue;
+        };
+        if *role == Role::First {
+            let known = |model: &Model| -> Result<bool> {
+                Ok(model.object(id).is_ok()
+                    && lists::head(model, id)?.is_some()
+                    && model.contents_paragraphs(id)?.len() > 1)
+            };
+            fresh = !known(before)?;
+        }
+        if fresh && *role != Role::Middle {
+            created.insert(id);
+            changed.insert(id);
+        }
+    }
     if changed.is_empty() {
         return Ok(());
     }
@@ -287,6 +341,7 @@ pub(in crate::word) fn write(
     let source = out.text(book.main)?;
     let document = xml::parse(source)?;
     let paragraphs = paragraphs(&document, book, &ids)?;
+    let lists = Lists::new(body(document.root_element(), book.class)?, w)?;
     let marks = paragraphs
         .iter()
         .flat_map(|(p, _)| p.descendants())
@@ -304,8 +359,9 @@ pub(in crate::word) fn write(
         let old = previous(before, id)?;
         let new = &after.paragraph_properties(id)?.references;
         let text = model_text(after, id)?;
+        let role = lists.role(p);
         let current = reader
-            .scan(book, p, &parsed.segments, &mut remaining)
+            .scan(book, p, &parsed.segments, role, &mut remaining)
             .map_err(|e| {
                 if e == Error::Unsupported {
                     Error::Unrepresentable
@@ -320,18 +376,48 @@ pub(in crate::word) fn write(
             links: &links,
             marks: names.bind(p, w, new)?,
             notes: notes.bind(book, p, old, new, &mut budget)?,
+            comments: match before.object(id) {
+                Ok(_) => crate::word::review::carried(before, after, id, p, w)?,
+                Err(_) => Vec::new(),
+            },
         };
         if current.iter().any(merge::field)
             && merge::write(p, w, &parsed, &current, after, id, &mut edits)?
         {
             continue;
         }
-        if editable_kinds(&current, new, p, w, &bindings)
+        if !created.contains(&id)
+            && editable_kinds(&current, new, p, w, &bindings)
             && local(p, w, &parsed, text, &current, new, &mut edits)?
         {
             continue;
         }
-        let content = emit::render(book, p, text, &current, new, &bindings, &mut budget)?;
+        let role = if created.contains(&id) {
+            wanted.get(&id).copied()
+        } else {
+            role
+        };
+        let entry = role.is_some() || lists::head(after, id)?.is_some();
+        let listed = emit::Listed {
+            open: if role == Some(Role::First) {
+                lists::head(after, id)?
+            } else {
+                None
+            },
+            close: role == Some(Role::Last),
+            styles: (entry && text != parsed.text)
+                .then(|| emit::entry_styles(after, id, w))
+                .transpose()?,
+        };
+        let content = emit::render(
+            book,
+            p,
+            text,
+            (&current, new),
+            &bindings,
+            &listed,
+            &mut budget,
+        )?;
         edits.set_inner(p, content)?;
     }
     let result = edits.apply(source)?;

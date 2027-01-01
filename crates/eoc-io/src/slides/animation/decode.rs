@@ -44,8 +44,16 @@ fn preset(n: Node<'_, '_>, p: &str) -> Result<(Effect, Option<Direction>)> {
         ("exit", 22) => WipeOut,
         ("entr", 23) => ZoomIn,
         ("exit", 23) => ZoomOut,
-        ("entr", 30) => FloatIn,
-        ("exit", 30) => FloatOut,
+        ("entr", 30 | 42) => FloatIn,
+        ("exit", 30 | 47) => FloatOut,
+        ("entr", 47) => {
+            direction = Some(Direction::Down);
+            FloatIn
+        }
+        ("exit", 42) => {
+            direction = Some(Direction::Down);
+            FloatOut
+        }
         ("emph", 6) => GrowShrink,
         ("emph", 35) => Blink,
         ("path", _) => {
@@ -60,9 +68,11 @@ fn preset(n: Node<'_, '_>, p: &str) -> Result<(Effect, Option<Direction>)> {
     };
     if code != 0 {
         match effect {
-            FlyIn | FloatIn => direction = Some(reversed(dir(code)?)),
-            FlyOut | FloatOut | WipeIn | WipeOut => direction = Some(dir(code)?),
-            ZoomIn | ZoomOut => check(matches!(code, 16 | 32))?,
+            FlyIn | FloatIn | WipeIn | WipeOut => direction = Some(reversed(dir(code)?)),
+            FlyOut | FloatOut => direction = Some(dir(code)?),
+            // The other subtypes start or end at four times the size.
+            ZoomIn => check(code == 16)?,
+            ZoomOut => check(code == 32)?,
             _ => return Err(Error::Unrepresentable),
         }
     }
@@ -356,6 +366,23 @@ fn half_more(action: Node<'_, '_>, p: &str) -> Result<bool> {
         && (to == grown && by.is_none() || to.is_none() && by == grown))
 }
 
+pub(super) fn repeats(n: Node<'_, '_>) -> Result<Option<f64>> {
+    Ok(match n.attribute("repeatCount") {
+        None if n.has_attribute("repeatDur") => None,
+        None => Some(1.),
+        Some("indefinite") => None,
+        Some(s) => Some(f64::from(number::<u32>(s)?) / 1000.),
+    })
+}
+
+pub(super) fn ending_fill(n: Node<'_, '_>) -> Result<End> {
+    match n.attribute("fill") {
+        Some("remove") => Ok(End::Reset),
+        Some("hold" | "freeze") | None => Ok(End::Hold),
+        _ => Err(Error::Unrepresentable),
+    }
+}
+
 fn read(
     n: Node<'_, '_>,
     class: Conformance,
@@ -365,6 +392,9 @@ fn read(
     model: &Model,
 ) -> Result<EffectNode> {
     let p = class.presentation();
+    if calls::is_call(n) {
+        return calls::read(n, p, shapes);
+    }
     let (effect, direction) = preset(n, p)?;
     let body = required(n, p, "childTnLst")?;
     let mut target = None;
@@ -425,20 +455,11 @@ fn read(
         None | Some("indefinite") => None,
         Some(ms) => Some(number(ms)?),
     };
-    event.repeat = match n.attribute("repeatCount") {
-        None if n.has_attribute("repeatDur") => None,
-        None => Some(1.),
-        Some("indefinite") => None,
-        Some(s) => Some(f64::from(number::<u32>(s)?) / 1000.),
-    };
+    event.repeat = repeats(n)?;
     event.auto_reverse = flag(n.attribute("autoRev"))?;
     event.accelerate = f64::from(percentage(n.attribute("accel").unwrap_or("0"))?) / 100_000.;
     event.decelerate = f64::from(percentage(n.attribute("decel").unwrap_or("0"))?) / 100_000.;
-    event.exit = match n.attribute("fill") {
-        Some("remove") => End::Reset,
-        Some("hold" | "freeze") | None => End::Hold,
-        _ => return Err(Error::Unrepresentable),
-    };
+    event.exit = ending_fill(n)?;
     if let Some(post) = child(n, p, "subTnLst")? {
         let set = required(post, p, "set")?;
         let after = required(required(set, p, "cBhvr")?, p, "cTn")?;
@@ -466,12 +487,12 @@ fn read(
 
 pub(super) fn candidate(n: Node<'_, '_>, p: &str) -> bool {
     n.has_tag_name((p, "cTn"))
-        && n.attribute("presetClass") != Some("mediacall")
         && (n.has_attribute("presetClass")
             || matches!(
                 n.attribute("nodeType"),
                 Some("clickEffect" | "withEffect" | "afterEffect")
             ))
+        && !(calls::is_call(n) && calls::controlled(n, p))
 }
 
 pub(super) fn scan<'a, 'i>(
@@ -497,9 +518,13 @@ pub(super) fn scan<'a, 'i>(
         });
         match result {
             Ok(value) => {
-                // MS-PPTX bounce attributes are played without their bounce.
-                if n.descendants()
-                    .any(|item| item.attributes().any(|a| a.namespace() == Some(P14)))
+                // MS-PPTX bounce attributes are played without their bounce,
+                // and the Float of PowerPoint 2003 without its turn and swing.
+                let swings = matches!(value.effect, Effect::FloatIn | Effect::FloatOut)
+                    && n.attribute("presetID") == Some("30");
+                if swings
+                    || n.descendants()
+                        .any(|item| item.attributes().any(|a| a.namespace() == Some(P14)))
                 {
                     unsupported.push(n);
                 }
@@ -520,10 +545,17 @@ pub(super) fn scan<'a, 'i>(
         n.tag_name().namespace() == Some(p)
             && matches!(
                 n.tag_name().name(),
-                "anim" | "animMotion" | "animScale" | "animEffect" | "animRot" | "animClr" | "set"
+                "anim"
+                    | "animMotion"
+                    | "animScale"
+                    | "animEffect"
+                    | "animRot"
+                    | "animClr"
+                    | "set"
+                    | "cmd"
             )
     }) {
-        if !item.ancestors().any(|n| candidate(n, p)) {
+        if !item.ancestors().any(|n| candidate(n, p)) && !calls::controlled(item, p) {
             unsupported.push(item);
         }
     }

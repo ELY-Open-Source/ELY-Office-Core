@@ -1,6 +1,8 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
+use regex::Regex;
+
 use super::*;
 
 mod index;
@@ -8,32 +10,28 @@ pub(in crate::eval) use index::Indexes;
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 struct Mode {
-    // -1 accepts the closest smaller value, 1 the closest greater, 2 a wildcard.
+    // -1 accepts the closest smaller value, 1 the closest greater, 2 a wildcard, 3 a regular expression.
     kind: i64,
     direction: i64,
     legacy: bool,
 }
 
 impl Mode {
-    fn modern(engine: &mut Engine<'_>, mut args: Args) -> Checked<Self> {
-        let kind = optional_number(engine, args.next(), 0)?;
-        let direction = optional_number(engine, args.next(), 1)?;
-        if !matches!(kind, -1..=2)
-            || !matches!(direction, -2 | -1 | 1 | 2)
-            || kind == 2 && direction.unsigned_abs() == 2
-        {
-            return Err(invalid().into());
-        }
-        Ok(Self {
+    fn modern(kind: i64, direction: i64) -> Option<Self> {
+        let mode = Self {
             kind,
             direction,
             legacy: false,
-        })
+        };
+        (matches!(kind, -1..=3)
+            && matches!(direction, -2 | -1 | 1 | 2)
+            && !(kind >= 2 && mode.binary()))
+        .then_some(mode)
     }
 
     fn legacy(kind: i64) -> Self {
         Self {
-            kind: if kind == 0 { 2 } else { -kind },
+            kind: if kind == 0 { 2 } else { -kind.signum() },
             direction: 1,
             legacy: true,
         }
@@ -41,6 +39,11 @@ impl Mode {
 
     fn binary(self) -> bool {
         self.direction.unsigned_abs() == 2
+    }
+
+    /// MATCH with type 1 and VLOOKUP with a sorted table halve the range, whatever its real order.
+    fn halves(self) -> bool {
+        self.legacy && self.kind == -1
     }
 }
 
@@ -60,13 +63,55 @@ fn wildcard_work(input: &str, pattern: &str) -> usize {
     bytes.div_ceil(32)
 }
 
+/// The upper-case mask of a wildcard search. Collation keys cannot carry one.
+fn mask(value: &Value, mode: Mode) -> Option<String> {
+    match value {
+        Value::Text(text) if mode.kind == 2 && text.contains(['*', '?', '~']) => {
+            Some(text.to_uppercase())
+        }
+        _ => None,
+    }
+}
+
+/// MATCH and VLOOKUP tell apart texts that only the collation holds equal, such as "ß" and "ss".
+fn alike(left: &Value, right: &Value) -> bool {
+    // Letters such as "ß" have no single capital and stay as they are.
+    let capital = |c: char| {
+        let mut upper = c.to_uppercase();
+        match (upper.next(), upper.next()) {
+            (Some(one), None) => one,
+            _ => c,
+        }
+    };
+    match (left, right) {
+        (Value::Text(a), Value::Text(b)) => a.chars().map(capital).eq(b.chars().map(capital)),
+        _ => true,
+    }
+}
+
+fn expression(engine: &mut Engine<'_>, value: &Value) -> Checked<Option<Regex>> {
+    let pattern = scalar::text(value, engine.culture)?;
+    if pattern.is_empty() {
+        return Ok(None);
+    }
+    engine.steps(pattern.len())?;
+    match Regex::new(&pattern) {
+        Ok(found) => Ok(Some(found)),
+        // Look-around and back references are valid for Excel, so they must not pass for a wrong pattern.
+        Err(error) if error.to_string().contains("not supported") => {
+            Err(EvalError::Unsupported("XMATCH".into()).into())
+        }
+        Err(_) => Err(invalid().into()),
+    }
+}
+
 struct Keys<'a> {
     source: &'a Operand,
     horizontal: bool,
     count: u32,
     area: Option<CellRange>,
     occupied: Option<Vec<CellAddress>>,
-    cache: HashMap<u32, Key>,
+    cache: HashMap<u32, (Key, Value)>,
     cursor: Option<index::Cursor>,
 }
 
@@ -75,7 +120,7 @@ impl<'a> Keys<'a> {
         engine: &mut Engine<'_>,
         source: &'a Operand,
         horizontal: bool,
-        binary: bool,
+        mode: Mode,
     ) -> Checked<Self> {
         let shape = rectangle(source)?;
         let count = if horizontal {
@@ -93,9 +138,11 @@ impl<'a> Keys<'a> {
                 range.column_count = 1;
             }
             engine.dependency(range)?;
-            if !binary {
+            if !mode.binary() {
                 let sparse = use_sparse_index(engine, count);
-                cursor = index::Cursor::new(engine, range, count, sparse)?;
+                if mode.kind != 3 {
+                    cursor = index::Cursor::new(engine, range, count, sparse)?;
+                }
                 if sparse && cursor.is_none() {
                     occupied = Some(engine.populated(range)?);
                 }
@@ -128,10 +175,35 @@ impl<'a> Keys<'a> {
         }
     }
 
+    fn len(&self) -> u32 {
+        self.occupied
+            .as_ref()
+            .map_or(self.count, |cells| cells.len() as u32)
+    }
+
+    /// The first or last position without a cell, when only the occupied ones are visited.
+    fn gap(&self, reverse: bool) -> Option<u32> {
+        self.occupied.as_ref()?;
+        let len = self.len();
+        let mut next = if reverse { self.count } else { 0 };
+        for i in 0..len {
+            let index = self.position(if reverse { len - 1 - i } else { i });
+            if next != index + u32::from(reverse) {
+                break;
+            }
+            next = index + u32::from(!reverse);
+        }
+        if reverse {
+            next.checked_sub(1)
+        } else {
+            (next < self.count).then_some(next)
+        }
+    }
+
     fn load(&mut self, engine: &mut Engine<'_>, index: u32) -> Checked<()> {
         engine.steps(1)?;
         if let std::collections::hash_map::Entry::Vacant(slot) = self.cache.entry(index) {
-            engine.charge(size_of::<(u32, Key)>())?;
+            engine.charge(size_of::<(u32, Key)>() + size_of::<Value>())?;
             let (r, c) = if self.horizontal {
                 (0, index)
             } else {
@@ -145,197 +217,354 @@ impl<'a> Keys<'a> {
                 })?,
                 None => engine.selected(self.source, r, c)?,
             };
-            slot.insert(Key::new(engine, &value)?);
+            slot.insert((Key::new(engine, &value)?, value));
         }
         Ok(())
     }
 
+    /// XMATCH with search mode 2 or -2 trusts the order. Errors and blanks count as the largest values.
     fn binary(&mut self, engine: &mut Engine<'_>, needle: &Key, mode: Mode) -> Checked<Hit> {
         let descending = mode.direction < 0;
-        let (mut lo, mut hi) = (0, self.count);
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            self.load(engine, mid)?;
-            let key = &self.cache[&mid];
-            if let Key::Error(code) = key {
-                return Ok(Hit::Error(scalar::error(code)));
-            }
-            match key.cmp(needle) {
-                Ordering::Equal => return Ok(Hit::Position(mid)),
-                cmp if cmp.is_lt() != descending => lo = mid + 1,
-                _ => hi = mid,
+        let mut found = None;
+        let (mut lo, mut hi) = (0_i64, i64::from(self.count) - 1);
+        while lo <= hi {
+            let mid = lo.midpoint(hi);
+            self.load(engine, mid as u32)?;
+            match self.cache[&(mid as u32)].0.cmp(needle) {
+                Ordering::Equal => {
+                    found = Some(mid as u32);
+                    // The first of equal values in ascending order, the last in descending order.
+                    if descending {
+                        lo = mid + 1;
+                    } else {
+                        hi = mid - 1;
+                    }
+                }
+                order if order.is_lt() != descending => lo = mid + 1,
+                _ => hi = mid - 1,
             }
         }
-        if mode.kind == 0 {
-            return Ok(Hit::Missing);
+        if found.is_some() || mode.kind == 0 {
+            return Ok(found.map_or(Hit::Missing, Hit::Position));
         }
         let index = if (mode.kind > 0) != descending {
-            Some(lo)
+            lo
         } else {
-            lo.checked_sub(1)
+            lo - 1
         };
-        if let Some(i) = index.filter(|&i| i < self.count) {
-            self.load(engine, i)?;
-            if std::mem::discriminant(needle) == std::mem::discriminant(&self.cache[&i]) {
-                return Ok(Hit::Position(i));
+        Ok(u32::try_from(index)
+            .ok()
+            .filter(|&i| i < self.count)
+            .map_or(Hit::Missing, Hit::Position))
+    }
+
+    /// Halve the range, passing over cells of another type, and run on to the last of equal neighbours.
+    fn halve(&mut self, engine: &mut Engine<'_>, needle: &Key) -> Checked<Hit> {
+        let same = |key: &Key| std::mem::discriminant(key) == std::mem::discriminant(needle);
+        let mut best = None;
+        let (mut lo, mut hi) = (0_i64, i64::from(self.count) - 1);
+        while lo <= hi {
+            let mid = lo.midpoint(hi);
+            let mut slot = match self.occupied {
+                Some(_) => self.slot(mid as u32),
+                None => mid as u32,
+            };
+            let mut probe = None;
+            while slot < self.len() && i64::from(self.position(slot)) <= hi {
+                let index = self.position(slot);
+                self.load(engine, index)?;
+                if same(&self.cache[&index].0) {
+                    probe = Some(index);
+                    break;
+                }
+                slot += 1;
+            }
+            let Some(index) = probe else {
+                hi = mid - 1;
+                continue;
+            };
+            match self.cache[&index].0.cmp(needle) {
+                Ordering::Greater => hi = mid - 1,
+                Ordering::Less => {
+                    best = Some(index);
+                    lo = i64::from(index) + 1;
+                }
+                Ordering::Equal => {
+                    let mut last = index;
+                    while slot + 1 < self.len() {
+                        slot += 1;
+                        let index = self.position(slot);
+                        self.load(engine, index)?;
+                        let key = &self.cache[&index].0;
+                        if same(key) && key != needle {
+                            break;
+                        }
+                        if key == needle {
+                            last = index;
+                        }
+                    }
+                    return Ok(Hit::Position(last));
+                }
             }
         }
-        Ok(Hit::Missing)
+        Ok(best.map_or(Hit::Missing, Hit::Position))
+    }
+
+    fn slot(&self, index: u32) -> u32 {
+        let (mut lo, mut hi) = (0, self.len());
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if self.position(mid) < index {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
     }
 
     fn lookup(&mut self, engine: &mut Engine<'_>, value: &Value, mode: Mode) -> Checked<Hit> {
         if let Value::Error(_) = value {
             return Ok(Hit::Error(value.clone()));
         }
+        let zero = Value::Number(0.0);
+        let value = match value {
+            Value::Blank if mode.legacy => &zero,
+            other => other,
+        };
+        let pattern = if mode.kind == 3 {
+            expression(engine, value)?
+        } else {
+            None
+        };
+        let mask = mask(value, mode);
         let needle = Key::new(engine, value)?;
         if let Some(cursor) = &mut self.cursor {
-            return Ok(cursor.lookup(engine, &needle, mode)?);
+            return Ok(cursor.lookup(engine, value, &needle, mask, mode)?);
         }
         if mode.binary() {
             return self.binary(engine, &needle, mode);
         }
+        if mode.halves() {
+            return self.halve(engine, &needle);
+        }
         let reverse = mode.direction < 0;
-        let len = self
-            .occupied
-            .as_ref()
-            .map_or(self.count, |v| v.len() as u32);
+        // An empty expression matches every cell, even a blank one.
+        if mode.kind == 3 && pattern.is_none() {
+            let first = if reverse { self.count - 1 } else { 0 };
+            return Ok(Hit::Position(first));
+        }
+        let gap = if mode.legacy { None } else { self.gap(reverse) };
+        if needle == Key::Blank
+            && let Some(gap) = gap
+        {
+            return Ok(Hit::Position(gap));
+        }
+        let len = self.len();
         let mut best = None;
-        let mut cursor = if reverse { self.count } else { 0 };
         for i in 0..len {
             let index = self.position(if reverse { len - 1 - i } else { i });
-            if needle == Key::Blank && cursor != index + u32::from(reverse) {
-                return Ok(Hit::Position(cursor - u32::from(reverse)));
-            }
-            cursor = index + u32::from(!reverse);
             self.load(engine, index)?;
-            let key = &self.cache[&index];
-            if !mode.legacy
-                && let Key::Error(code) = key
-            {
-                return Ok(Hit::Error(scalar::error(code)));
-            }
-            if std::mem::discriminant(key) != std::mem::discriminant(&needle) {
+            let (key, cell) = &self.cache[&index];
+            if let Key::Error(..) = key {
                 continue;
             }
-            if mode.kind == 2
-                && let (Key::Text(input), Key::Text(pattern)) = (key, &needle)
-                && pattern.contains(['*', '?', '~'])
-            {
-                engine.steps(wildcard_work(input, pattern))?;
-                if crate::organize::wildcard(input, pattern) {
+            if let Some(pattern) = &pattern {
+                if *key != Key::Blank && pattern.is_match(&scalar::text(cell, engine.culture)?) {
                     return Ok(Hit::Position(index));
                 }
                 continue;
             }
-            let cmp = key.cmp(&needle);
-            if cmp.is_eq() && (!mode.legacy || mode.kind == 2) {
-                return Ok(Hit::Position(index));
-            }
-            if !matches!(mode.kind, -1 | 1) {
-                continue;
-            }
-            let qualifies = if mode.kind > 0 {
-                !cmp.is_lt()
-            } else {
-                !cmp.is_gt()
-            };
-            if !qualifies {
-                if mode.legacy {
-                    break;
+            if let Some(mask) = &mask {
+                if let Value::Text(input) = cell {
+                    engine.steps(wildcard_work(input, mask))?;
+                    if crate::organize::wildcard(&input.to_uppercase(), mask) {
+                        return Ok(Hit::Position(index));
+                    }
                 }
                 continue;
             }
-            if mode.legacy
-                || best.is_none_or(|old| {
-                    let other = &self.cache[&old];
-                    if mode.kind > 0 {
-                        key < other
-                    } else {
-                        key > other
+            let order = key.cmp(&needle);
+            if mode.legacy && mode.kind == 1 {
+                // MATCH with type -1 reads on until the first smaller value of the same type.
+                if std::mem::discriminant(key) == std::mem::discriminant(&needle) {
+                    if order.is_eq() {
+                        return Ok(Hit::Position(index));
                     }
-                })
+                    if order.is_lt() {
+                        break;
+                    }
+                    best = Some(index);
+                }
+                continue;
+            }
+            if order.is_eq() && (!mode.legacy || alike(cell, value)) {
+                return Ok(Hit::Position(index));
+            }
+            let closer = |old: &u32| {
+                let other = &self.cache[old].0;
+                if mode.kind > 0 {
+                    key < other
+                } else {
+                    key > other
+                }
+            };
+            if (mode.kind == 1 && order.is_gt() || mode.kind == -1 && order.is_lt())
+                && best.as_ref().is_none_or(closer)
             {
                 best = Some(index);
             }
         }
-        let end = if reverse { 0 } else { self.count };
-        if needle == Key::Blank && cursor != end {
-            return Ok(Hit::Position(cursor - u32::from(reverse)));
+        if mode.kind == 1 {
+            best = best.or(gap);
         }
         Ok(best.map_or(Hit::Missing, Hit::Position))
     }
 }
 
-fn queries(engine: &mut Engine<'_>, input: Operand) -> Checked<Grid> {
+/// The searched vector, with one reader for each way of searching it.
+struct Search<'a> {
+    source: &'a Operand,
+    horizontal: bool,
+    readers: Vec<(bool, bool, Keys<'a>)>,
+}
+
+impl<'a> Search<'a> {
+    fn new(source: &'a Operand, horizontal: bool) -> Self {
+        Self {
+            source,
+            horizontal,
+            readers: Vec::new(),
+        }
+    }
+
+    fn find(&mut self, engine: &mut Engine<'_>, value: &Value, mode: Mode) -> Checked<Hit> {
+        let kind = (mode.binary(), mode.kind == 3);
+        let reader = match self.readers.iter().position(|r| (r.0, r.1) == kind) {
+            Some(found) => found,
+            None => {
+                let keys = Keys::new(engine, self.source, self.horizontal, mode)?;
+                self.readers.push((kind.0, kind.1, keys));
+                self.readers.len() - 1
+            }
+        };
+        self.readers[reader].2.lookup(engine, value, mode)
+    }
+}
+
+fn queries(engine: &mut Engine<'_>, input: Operand) -> Result<Grid> {
     if matches!(input, Operand::Missing) {
         Ok(Grid::one(Value::Blank))
     } else {
-        let query = engine.materialize(input)?;
-        if let [e @ Value::Error(_)] = query.values.as_slice() {
-            return Err(e.clone().into());
-        }
-        Ok(query)
+        engine.materialize(input)
+    }
+}
+
+/// An optional argument as a grid, so that an array gives one result for each element.
+fn choice(engine: &mut Engine<'_>, input: Option<Operand>, default: f64) -> Result<Grid> {
+    match input {
+        None => Ok(Grid::one(Value::Number(default))),
+        Some(input) => engine.materialize(input),
+    }
+}
+
+/// The error of an operand that cannot be searched at all.
+fn unusable(source: &Operand) -> Option<Value> {
+    match source {
+        Operand::Scalar(error @ Value::Error(_)) => Some(error.clone()),
+        Operand::Missing => Some(invalid()),
+        Operand::Areas(areas) if areas.len() != 1 => Some(invalid()),
+        _ => None,
     }
 }
 
 pub(super) fn find(engine: &mut Engine<'_>, name: &str, mut args: Args) -> Checked<Operand> {
     let wanted = queries(engine, next(&mut args)?)?;
     let data = next(&mut args)?;
-    let shape = rectangle(&data)?;
-    if name == "VLOOKUP" {
-        let columns = engine.materialize(next(&mut args)?)?;
-        let approximate = optional_bool(engine, args.next(), true)?;
-        let mode = Mode::legacy(i64::from(approximate));
-        let mut keys = Keys::new(engine, &data, false, false)?;
-        let output = wanted.shape.join(columns.shape);
-        let mut grid = engine.grid(output)?;
-        for (r, c) in coordinates(output) {
-            let value = match (wanted.get(r, c), columns.get(r, c)) {
-                (Some(e @ Value::Error(_)), _) => e.clone(),
-                (Some(query), Some(col)) => match integer(col, engine.locale) {
-                    Err(e) => e,
-                    Ok(col) if col < 1 => invalid(),
-                    Ok(col) if col > i64::from(shape.columns) => scalar::error("#REF!"),
-                    Ok(col) => match keys.lookup(engine, query, mode)? {
-                        Hit::Position(index) => engine.selected(&data, index, col as u32 - 1)?,
-                        Hit::Error(e) => e,
-                        Hit::Missing => unavailable(),
-                    },
-                },
-                _ => unavailable(),
-            };
-            store(engine, &mut grid, value)?;
-        }
-        return Ok(grid.result());
-    }
-    if shape.rows != 1 && shape.columns != 1 {
-        return Err(if name == "MATCH" {
-            unavailable()
-        } else {
-            invalid()
-        }
-        .into());
-    }
-    let mode = if name == "MATCH" {
-        let kind = optional_number(engine, args.next(), 1)?;
-        if !(-1..=1).contains(&kind) {
-            return Err(unavailable().into());
-        }
-        Mode::legacy(kind)
+    let culture = engine.culture;
+    let table = name == "VLOOKUP";
+    let modern = name == "XMATCH";
+    let mut columns = if table {
+        engine.materialize(next(&mut args)?)?
     } else {
-        Mode::modern(engine, args)?
+        Grid::one(Value::Number(1.0))
     };
-    let mut keys = Keys::new(engine, &data, shape.rows == 1, mode.binary())?;
-    let mut out = engine.grid(wanted.shape)?;
-    for value in &wanted.values {
-        let result = match keys.lookup(engine, value, mode)? {
-            Hit::Position(i) => Value::Number(f64::from(i + 1)),
-            Hit::Error(e) => e,
-            Hit::Missing => unavailable(),
-        };
-        store(engine, &mut out, result)?;
+    let kinds = choice(engine, args.next(), if modern { 0.0 } else { 1.0 })?;
+    let directions = match args.next() {
+        Some(Operand::Missing) => Grid::one(Value::Number(1.0)),
+        other => choice(engine, other, 1.0)?,
+    };
+    let failure = unusable(&data);
+    let shape = data.shape();
+    let line = shape.rows == 1 || shape.columns == 1;
+    // Only the modern functions search a single value that is not a cell.
+    let loose = matches!(data, Operand::Scalar(_)) && !modern;
+    let mut search = Search::new(&data, !table && shape.rows == 1);
+    // One wanted value fails as a whole, not once for each column. Several values share the first column.
+    let whole = table && wanted.shape.single() && kinds.shape.single();
+    if table && !whole {
+        columns = Grid::one(columns.values.swap_remove(0));
     }
-    Ok(out.result())
+    let output = wanted
+        .shape
+        .join(columns.shape)
+        .join(kinds.shape)
+        .join(directions.shape);
+    let mut grid = engine.grid(output)?;
+    for (r, c) in coordinates(output) {
+        let mut one = || -> Checked<Value> {
+            let query = value_at(&wanted, r, c)?;
+            if let Value::Error(_) = query {
+                return Err(query.clone().into());
+            }
+            if let Some(error) = &failure {
+                return Err(error.clone().into());
+            }
+            let column = integer(value_at(&columns, r, c)?, culture)?;
+            let kind = value_at(&kinds, r, c)?;
+            let mode = if table {
+                Mode::legacy(i64::from(scalar::logical(kind)?))
+            } else if modern {
+                let kind = integer(kind, culture)?;
+                let direction = integer(value_at(&directions, r, c)?, culture)?;
+                Mode::modern(kind, direction)
+                    .filter(|_| line)
+                    .ok_or_else(invalid)?
+            } else {
+                Mode::legacy(sign(scalar::numeric(kind, culture)?))
+            };
+            if loose || !table && !line {
+                return Err(unavailable().into());
+            }
+            match search.find(engine, query, mode)? {
+                Hit::Position(at) if !table => Ok(Value::Number(f64::from(at + 1))),
+                Hit::Position(_) if column < 1 => Err(invalid().into()),
+                Hit::Position(_) if column > i64::from(shape.columns) => {
+                    Err(scalar::error("#REF!").into())
+                }
+                Hit::Position(at) => Ok(engine.selected(&data, at, column as u32 - 1)?),
+                Hit::Error(error) => Err(error.into()),
+                Hit::Missing => Err(unavailable().into()),
+            }
+        };
+        let value = match one() {
+            Ok(value) => value,
+            Err(Failure::Cell(error)) if !whole => error,
+            Err(error) => return Err(error),
+        };
+        store(engine, &mut grid, value)?;
+    }
+    Ok(grid.result())
+}
+
+fn sign(kind: f64) -> i64 {
+    if kind > 0.0 {
+        1
+    } else if kind < 0.0 {
+        -1
+    } else {
+        0
+    }
 }
 
 // The caller retains the fallback expression, so the match and search modes follow the three inputs.
@@ -347,38 +576,53 @@ pub(super) fn xlookup(
     let wanted = queries(engine, next(&mut args)?)?;
     let data = next(&mut args)?;
     let result = next(&mut args)?;
-    let keys_shape = rectangle(&data)?;
+    let kinds = choice(engine, args.next(), 0.0)?;
+    let directions = match args.next() {
+        Some(Operand::Missing) => Grid::one(Value::Number(1.0)),
+        other => choice(engine, other, 1.0)?,
+    };
+    let culture = engine.culture;
+    let failure = unusable(&data).or_else(|| unusable(&result));
+    let keys_shape = data.shape();
     let values_shape = result.shape();
-    if keys_shape.rows != 1 && keys_shape.columns != 1
-        || matches!(&result, Operand::Areas(areas) if areas.len() != 1)
-    {
-        return Err(invalid().into());
-    }
     let horizontal = keys_shape.rows == 1 && (keys_shape.columns > 1 || values_shape.rows > 1);
-    let aligned = if horizontal {
-        values_shape.columns == keys_shape.columns
-    } else {
-        values_shape.rows == keys_shape.rows
-    };
-    if !aligned {
-        return Err(invalid().into());
-    }
-    let mode = Mode::modern(engine, args)?;
-    let mut keys = Keys::new(engine, &data, horizontal, mode.binary())?;
-    let selected = if horizontal {
-        Shape {
-            rows: values_shape.rows,
-            columns: 1,
+    let aligned = (keys_shape.rows == 1 || keys_shape.columns == 1)
+        && if horizontal {
+            values_shape.columns == keys_shape.columns
+        } else {
+            values_shape.rows == keys_shape.rows
+        };
+    let mut search = Search::new(&data, horizontal);
+    let mut find = |engine: &mut Engine<'_>, r, c| -> Checked<Hit> {
+        let query = value_at(&wanted, r, c)?;
+        if let Value::Error(_) = query {
+            return Err(query.clone().into());
         }
-    } else {
-        Shape {
-            rows: 1,
-            columns: values_shape.columns,
+        if let Some(error) = &failure {
+            return Err(error.clone().into());
         }
+        let kind = integer(value_at(&kinds, r, c)?, culture)?;
+        let direction = integer(value_at(&directions, r, c)?, culture)?;
+        let mode = Mode::modern(kind, direction)
+            .filter(|_| aligned)
+            .ok_or_else(invalid)?;
+        search.find(engine, query, mode)
     };
-    if wanted.shape.single() {
+    let shape = wanted.shape.join(kinds.shape).join(directions.shape);
+    if shape.single() {
+        let selected = if horizontal {
+            Shape {
+                rows: values_shape.rows,
+                columns: 1,
+            }
+        } else {
+            Shape {
+                rows: 1,
+                columns: values_shape.columns,
+            }
+        };
         // Keep both the returned reference and a true lookup miss distinct from a matched #N/A.
-        return Ok(match keys.lookup(engine, &wanted.values[0], mode)? {
+        return Ok(match find(engine, 0, 0)? {
             Hit::Position(i) => {
                 let (r, c) = if horizontal { (0, i) } else { (i, 0) };
                 Some(slice(engine, &result, r, c, selected)?)
@@ -387,27 +631,22 @@ pub(super) fn xlookup(
             Hit::Error(e) => Some(Operand::Scalar(e)),
         });
     }
-    if selected.rows > 1 && wanted.shape.rows > 1
-        || selected.columns > 1 && wanted.shape.columns > 1
-    {
-        return Err(scalar::error("#CALC!").into());
+    // One result for each wanted value: the first cell of a returned row or column.
+    let mut grid = engine.grid(shape)?;
+    let mut hits = Vec::with_capacity(grid.values.capacity());
+    for (r, c) in coordinates(shape) {
+        hits.push(match find(engine, r, c) {
+            Err(Failure::Eval(error)) => return Err(error.into()),
+            other => other,
+        });
     }
-    let mut grid = engine.grid(wanted.shape.join(selected))?;
-    engine.charge(wanted.values.len() * size_of::<Hit>())?;
-    let mut hits = Vec::with_capacity(wanted.values.len());
-    for value in &wanted.values {
-        hits.push(keys.lookup(engine, value, mode)?);
-    }
-    for (r, c) in coordinates(grid.shape) {
-        let query_r = if wanted.shape.rows == 1 { 0 } else { r };
-        let query_c = if wanted.shape.columns == 1 { 0 } else { c };
-        let hit = &hits[query_r as usize * wanted.shape.columns as usize + query_c as usize];
+    for hit in hits {
         let value = match hit {
-            Hit::Position(i) if horizontal => engine.selected(&result, r, *i)?,
-            Hit::Position(i) => engine.selected(&result, *i, c)?,
-            Hit::Missing => {
+            Ok(Hit::Position(i)) if horizontal => engine.selected(&result, 0, i)?,
+            Ok(Hit::Position(i)) => engine.selected(&result, i, 0)?,
+            Ok(Hit::Missing) => {
                 if let Some(indices) = &mut missing {
-                    // Only real misses may read the deferred fourth argument, including in a returned row.
+                    // Only real misses may read the deferred fourth argument.
                     engine.charge(size_of::<usize>())?;
                     indices.try_reserve(1).map_err(|_| EvalError::Limit)?;
                     indices.push(grid.values.len());
@@ -416,7 +655,8 @@ pub(super) fn xlookup(
                     unavailable()
                 }
             }
-            Hit::Error(e) => e.clone(),
+            Ok(Hit::Error(error)) | Err(Failure::Cell(error)) => error,
+            Err(error) => return Err(error),
         };
         store(engine, &mut grid, value)?;
     }

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use super::OperationId;
 use super::Purpose::{Copy, Export, RecoveryPoint, Save, TakeOver};
-use super::record::{Intent, decode, encode};
+use super::record::{Guard, Intent, decode, encode, plans};
 use super::target::Place;
 use crate::rng::{self, Rng};
 use crate::{FileIdentity, Fingerprint};
@@ -64,4 +64,54 @@ fn a_record_is_decoded_as_written_and_a_damaged_one_never_panics() {
             assert_eq!(decode(&encode(&intent)), Some(intent), "seed {seed}");
         }
     }
+}
+
+#[test]
+fn a_group_plan_is_read_as_written_and_a_damaged_one_never_names_other_files() {
+    let count: u64 = std::env::var("EOC_ROBUST_CASES").map_or(200, |value| value.parse().unwrap());
+    let folder = std::env::temp_dir().join(format!("eoc-plans-{}", std::process::id()));
+    std::fs::create_dir(&folder).unwrap();
+    for seed in 0..count {
+        let rng = &mut Rng::new(rng::mix(seed, "plan"));
+        let group = OperationId(array(rng));
+        let files: Vec<_> = (0..1 + rng.below(4))
+            .map(|_| (OperationId(array(rng)), PathBuf::from(rng.text())))
+            .collect();
+        let guard = Guard::create(&folder, group).unwrap();
+        guard
+            .plan(files.iter().map(|(id, path)| (*id, path.as_path())))
+            .unwrap();
+        let published = rng.one_in(2);
+        if published {
+            guard.published().unwrap();
+        }
+        assert!(
+            plans(&folder).unwrap().is_empty(),
+            "a running group is left alone"
+        );
+        // Dropping it frees the lock and leaves the file, as the end of the process does.
+        drop(guard);
+        let found = plans(&folder).unwrap();
+        assert_eq!(found.len(), 1, "seed {seed}");
+        assert_eq!(found[0].0, group);
+        assert_eq!(
+            (&found[0].1.files, found[0].1.published),
+            (&files, published)
+        );
+
+        let path = folder.join(format!("{group}.eoc-group"));
+        let mut bytes = std::fs::read(&path).unwrap();
+        let at = rng.below(bytes.len());
+        if rng.one_in(2) {
+            bytes.truncate(at);
+        } else {
+            bytes[at] ^= 1 << rng.below(8);
+        }
+        std::fs::write(&path, bytes).unwrap();
+        for (_, plan) in plans(&folder).unwrap() {
+            assert_eq!(plan.files, files, "seed {seed}");
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+    std::fs::remove_dir_all(folder).unwrap();
 }

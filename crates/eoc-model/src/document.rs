@@ -29,7 +29,7 @@ use crate::{
     ModelError, NEXT_ID, Object, ObjectId, SlideId, SlideSettings, Style, StyleId, allocate,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DocumentId(u64);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -520,14 +520,16 @@ impl Document {
             linked: OrdMap::new(),
             recalculate_on_load: base.recalculate_on_load,
         };
-        let mut state = self.empty_for_restore()?;
-        if let Some(growth) = growth {
-            let current = &state.current.content.held;
-            current.supersede(&next.content.held, growth, Category::Undo);
-        }
-        state.undo = undo;
-        state.redo = redo;
-        Ok(publish(state, next))
+        crate::tasks::commit(|| {
+            let mut state = self.empty_for_restore()?;
+            if let Some(growth) = growth {
+                let current = &state.current.content.held;
+                current.supersede(&next.content.held, growth, Category::Undo);
+            }
+            state.undo = undo;
+            state.redo = redo;
+            Ok(publish(state, next))
+        })
     }
 
     pub fn is_modified(&self) -> Result<bool, ModelError> {
@@ -683,7 +685,7 @@ impl Document {
             let mut next =
                 base.refreshed(increment(expected.external)?, base.content.clone(), None);
             next.linked = base.linked;
-            return Ok(publish(self.checked(expected)?, next));
+            return crate::tasks::commit(|| Ok(publish(self.checked(expected)?, next)));
         }
         let revision = increment(expected.revision)?;
         let mut model = base.model().fork();
@@ -757,31 +759,33 @@ impl Document {
             &next.changes,
             Priority::Ordinary,
         )?;
-        let mut state = self.checked(base.version)?;
-        if next.changes.is_empty() {
-            next.content.typing = state.current.content.typing;
-            return Ok(publish(state, next));
-        }
-        let mut category = Category::Snapshot;
-        if !state.record_input(&mut next, input) {
-            category = Category::Undo;
-            state
-                .undo
-                .try_reserve(1)
-                .map_err(|_| ModelError::ResourceLimit)?;
-            let previous = state.current.content.clone();
-            state.undo.push(previous);
-        }
-        if let Some(growth) = growth {
-            held.supersede(&next.content.held, growth, category);
-        }
-        let discarded = mem::take(&mut state.redo);
-        for step in &discarded {
-            step.held.retag(Category::Snapshot);
-        }
-        let next = publish(state, next);
-        drop(discarded);
-        Ok(next)
+        crate::tasks::commit(|| {
+            let mut state = self.checked(base.version)?;
+            if next.changes.is_empty() {
+                next.content.typing = state.current.content.typing;
+                return Ok(publish(state, next));
+            }
+            let mut category = Category::Snapshot;
+            if !state.record_input(&mut next, input) {
+                category = Category::Undo;
+                state
+                    .undo
+                    .try_reserve(1)
+                    .map_err(|_| ModelError::ResourceLimit)?;
+                let previous = state.current.content.clone();
+                state.undo.push(previous);
+            }
+            if let Some(growth) = growth {
+                held.supersede(&next.content.held, growth, category);
+            }
+            let discarded = mem::take(&mut state.redo);
+            for step in &discarded {
+                step.held.retag(Category::Snapshot);
+            }
+            let next = publish(state, next);
+            drop(discarded);
+            Ok(next)
+        })
     }
 
     pub fn can_undo(&self, expected: Version) -> Result<bool, ModelError> {
@@ -814,26 +818,34 @@ impl Document {
             };
             let revision = increment(expected.revision)?;
             let changes = ChangeSet::between(base.model(), &target.model);
-            let held = &base.content.held;
-            let growth = held.travel(base.model(), &target.model, &changes);
+            let growth = base
+                .content
+                .held
+                .travel(base.model(), &target.model, &changes);
             let next = Self::prepare_edit(&base, revision, target, changes, kind)?;
-            let mut state = self.checked(expected)?;
-            if state.saved_revision != saved_revision {
-                continue;
+            let published = crate::tasks::commit(|| {
+                let mut state = self.checked(expected)?;
+                if state.saved_revision != saved_revision {
+                    return Ok::<_, ModelError>(None);
+                }
+                let State { undo, redo, .. } = &mut *state;
+                let (from, to, error) = match kind {
+                    ChangeKind::Undo => (undo, redo, ModelError::NothingToUndo),
+                    ChangeKind::Redo => (redo, undo, ModelError::NothingToRedo),
+                    _ => unreachable!(),
+                };
+                to.try_reserve(1).map_err(|_| ModelError::ResourceLimit)?;
+                from.pop().ok_or(error)?;
+                if let Some(growth) = growth {
+                    let held = &base.content.held;
+                    held.supersede(&next.content.held, growth, Category::Undo);
+                }
+                to.push(base.content);
+                Ok(Some(publish(state, next)))
+            })?;
+            if let Some(snapshot) = published {
+                return Ok(snapshot);
             }
-            let State { undo, redo, .. } = &mut *state;
-            let (from, to, error) = match kind {
-                ChangeKind::Undo => (undo, redo, ModelError::NothingToUndo),
-                ChangeKind::Redo => (redo, undo, ModelError::NothingToRedo),
-                _ => unreachable!(),
-            };
-            to.try_reserve(1).map_err(|_| ModelError::ResourceLimit)?;
-            from.pop().ok_or(error)?;
-            if let Some(growth) = growth {
-                held.supersede(&next.content.held, growth, Category::Undo);
-            }
-            to.push(base.content);
-            return Ok(publish(state, next));
         }
     }
 

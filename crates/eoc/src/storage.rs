@@ -23,10 +23,24 @@ pub use target::{Bound, Target, TargetError};
 /// Durable file calls shared with the recovery store.
 pub(crate) mod durable {
     use std::fs::File;
-    use std::io;
+    use std::io::{self, Write};
     use std::path::{Path, PathBuf};
 
     use super::sys;
+    use crate::tasks::disk;
+
+    /// A file whose writes wait on an I/O slot. Put a buffer in front of it.
+    pub struct SlotFile(pub File);
+
+    impl Write for SlotFile {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            disk(|| self.0.write(data))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
 
     pub fn flush(file: &File) -> io::Result<()> {
         sys::flush(file)
@@ -202,7 +216,18 @@ pub enum CommitError {
         step: Step,
         kind: io::ErrorKind,
     },
+    /// The call may not run on this thread. Nothing was touched.
+    Refused(ModelError),
     InternalError,
+}
+
+impl From<ModelError> for CommitError {
+    fn from(error: ModelError) -> Self {
+        match error {
+            ModelError::Cancelled => Self::Cancelled,
+            other => Self::Refused(other),
+        }
+    }
 }
 
 /// Finished bytes of one snapshot, bound to one pinned target.

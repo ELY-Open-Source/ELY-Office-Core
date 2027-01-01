@@ -10,14 +10,16 @@ use crate::client::{decode_state, encode_checkpoint};
 use crate::codec::{Body, Fields, decode_cause, encode_cause};
 use crate::events::{Event, SessionSnapshot};
 use crate::frames::FrameInfo;
-use crate::hub::Hub;
+use crate::hub::{Hub, Job};
 use crate::playback::PlayCommand;
 use crate::process::Process;
 use crate::resources::ResourceRef;
 use crate::server::step;
 use crate::tasks::{decode_limits, decode_report, encode_limits, encode_report};
 use crate::wire::{Class, Frame, Op, Status};
-use crate::{Checkpoint, DocumentState, Error, MAX_ATOM_BYTES, MAX_ATOMS, local_handshake};
+use crate::{
+    Checkpoint, DocumentState, Error, FileStatus, MAX_ATOM_BYTES, MAX_ATOMS, Quota, local_handshake,
+};
 
 const GENERATION: u128 = 9;
 
@@ -382,7 +384,7 @@ fn noise(rng: &mut Rng, data: &mut Vec<u8>) {
 /// Every operation the wire can read, so that a new one is tested without being named here.
 fn operations() -> Vec<Op> {
     let all = (0..=u8::MAX).filter_map(|code| Op::decode(code).ok());
-    // The probe runs what its body says, which includes starting programs and deleting files.
+    // This one does what its body says, which includes starting programs and deleting files.
     #[cfg(feature = "isolation-probe")]
     let all = all.filter(|op| *op != Op::Probe);
     all.collect()
@@ -470,7 +472,12 @@ impl Host {
             // A panic below has to end the reader too.
             let closing = Closing(hub);
             while let Some(job) = hub.try_job().unwrap() {
-                step(hub, process, job).unwrap();
+                // A one-way request has no answer, so a malformed one ends the worker instead.
+                let release = matches!(job, Job::Release(_));
+                match step(hub, process, job) {
+                    Err(Error::Corrupt) if release => {}
+                    result => drop(result.unwrap()),
+                }
             }
             hub.drain().unwrap();
             drop(closing);
@@ -619,6 +626,17 @@ fn every_accepted_message_decodes_to_the_same_value_after_encoding() {
             );
             accepted[0] += 1;
         }
+        let mut status = Body::default();
+        for index in 0..12 {
+            status = status.u64(rng.below(if index < 9 { 5000 } else { 2 }) as u64);
+        }
+        let mut status = status.finish();
+        let written = FileStatus::decode(&status).unwrap();
+        assert_eq!(written.encode(), status, "seed {seed}");
+        noise(&mut rng, &mut status);
+        if let Ok(read) = FileStatus::decode(&status) {
+            assert_eq!(read.encode(), status, "seed {seed}");
+        }
         if let Ok(snapshot) = SessionSnapshot::decode(&bytes) {
             let again = SessionSnapshot::decode(&snapshot.encode()).unwrap();
             assert_eq!(again, snapshot, "seed {seed}");
@@ -664,8 +682,9 @@ fn quotas_and_causes_decode_to_the_same_value_after_encoding() {
     for seed in 0..seeds() * 5 {
         let mut rng = Rng::new(rng::mix(seed, "quotas"));
         let mut limits = Body::default();
-        for _ in 0..8 {
-            limits = limits.u64(rng.below(5000) as u64);
+        for quota in Quota::ALL {
+            let top = quota.ceiling().min(5000) as usize;
+            limits = limits.u64(rng.below(top + 1) as u64);
         }
         let mut limits = limits.finish();
         let mut report = limits.clone();

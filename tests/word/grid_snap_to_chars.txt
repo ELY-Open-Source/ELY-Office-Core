@@ -1,0 +1,9 @@
+ECMA-376-1 17.6.5: Latin text is centred in the grid units it needs and East Asian characters keep their units.
+=== settings
+<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>
+=== section
+<w:pgSz w:w="6000" w:h="6000"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="360" w:footer="360" w:gutter="0"/><w:docGrid w:type="snapToChars" w:linePitch="400" w:charSpace="8192"/>
+=== body
+<w:p><w:r><w:t xml:space="preserve">一二Latn三</w:t></w:r></w:p>
+=== lines
+1 | 36.00 | *:一 | *:二 | 65.62:Latn | *:三

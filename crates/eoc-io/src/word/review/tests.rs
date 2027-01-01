@@ -708,3 +708,111 @@ fn adding_and_removing_other_ranges_in_the_same_paragraph_keeps_the_original_bin
     }
     Ok(())
 }
+
+fn comment(paragraph: ObjectId, bytes: Range<usize>) -> Comment {
+    Comment {
+        target: CommentTarget::Text { paragraph, bytes },
+        author: AUTHOR.into(),
+        created_unix_ms: TIME,
+        text: NEW.into(),
+    }
+}
+
+fn targets(model: &Model) -> Vec<Range<usize>> {
+    model
+        .comments()
+        .filter_map(|(_, comment)| match &comment.target {
+            CommentTarget::Text { bytes, .. } => Some(bytes.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn noted(at: usize) -> eoc_model::TextReference {
+    eoc_model::TextReference {
+        bytes: at..at,
+        kind: eoc_model::ReferenceKind::Footnote(eoc_model::Note {
+            body: OLD.into(),
+            ..Default::default()
+        }),
+    }
+}
+
+#[test]
+fn a_comment_and_a_note_share_a_paragraph_whichever_comes_first() -> Result<()> {
+    for class in [Strict, Transitional] {
+        for order in [[true, true], [true, false], [false, true]] {
+            let (mut book, mut doc) = Package::create(FileFormat::Docx(class))?;
+            let text = "ABCDEF";
+            let start = doc.snapshot()?;
+            let id = start.model().order()[0];
+            doc.edit(start.version(), |tx| {
+                tx.replace(id, Object::Paragraph(text.into()))
+            })?;
+            // Both edits are saved together or one after the other.
+            for [note, remark] in match order {
+                [true, true] => vec![[true, true]],
+                [first, _] => vec![[first, !first], [!first, first]],
+            } {
+                let now = doc.snapshot()?;
+                let id = now.model().order()[0];
+                let edited = doc.edit(now.version(), |tx| {
+                    if note {
+                        let mut properties = tx.model().paragraph_properties(id)?.clone();
+                        properties.references = vec![noted(3)];
+                        tx.set_paragraph_properties(id, properties)?;
+                    }
+                    if remark {
+                        tx.insert_comment(comment(id, 1..5))?;
+                    }
+                    Ok(())
+                })?;
+                (book, doc) = Package::open(&book.encode(&edited)?)?;
+            }
+            let saved = doc.snapshot()?;
+            let model = saved.model();
+            let id = model.order()[0];
+            assert_eq!(model_text(model, id)?, text);
+            assert_eq!(model.paragraph_properties(id)?.references, [noted(3)]);
+            assert_eq!(targets(model), std::slice::from_ref(&(1..5)));
+            assert_eq!(model.capability(id)?, Capability::Editable);
+            let (key, _) = model.comments().next().unwrap();
+            let bare = doc.edit(saved.version(), |tx| tx.remove_comment(key).map(drop))?;
+            let (plain, _) = Package::open(&book.encode(&bare)?)?;
+            let xml = part(&plain, MAIN)?;
+            assert!(!xml.contains("comment"));
+            assert_eq!(xml.matches("<w:footnoteReference ").count(), 1);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn comment_marks_split_formatted_runs_and_enter_links_without_rebuilding_them() -> Result<()> {
+    let body = r#"<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>A &amp; B</w:t></w:r><w:hyperlink w:anchor="Q" w:history="1"><w:r><w:t>CDE</w:t></w:r></w:hyperlink><w:bookmarkStart w:id="4" w:name="Q"/><w:bookmarkEnd w:id="4"/></w:p>"#;
+    for class in [Strict, Transitional] {
+        let parts = fixture(class, body)?;
+        let (book, doc) = Package::open(&parts.encode()?)?;
+        let start = doc.snapshot()?;
+        let id = start.model().order()[0];
+        let edited = doc.edit(start.version(), |tx| {
+            tx.insert_comment(comment(id, 2..6))?;
+            tx.insert_comment(comment(id, 0..5)).map(drop)
+        })?;
+        let (copy, opened) = Package::open(&book.encode(&edited)?)?;
+        let saved = opened.snapshot()?;
+        let mut found = targets(saved.model());
+        found.sort_by_key(|bytes| bytes.start);
+        assert_eq!(found, [0..5, 2..6]);
+        let id = saved.model().order()[0];
+        assert_eq!(model_text(saved.model(), id)?, "A & BCDE");
+        assert_eq!(
+            saved.model().text_formats(id)?,
+            start.model().text_formats(start.model().order()[0])?
+        );
+        let xml = part(&copy, MAIN)?;
+        assert!(xml.contains(r#"<w:hyperlink w:anchor="Q" w:history="1">"#));
+        assert!(xml.contains(r#"<w:t xml:space="preserve">&amp; B</w:t>"#));
+    }
+    Ok(())
+}

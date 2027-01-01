@@ -10,7 +10,8 @@ use super::record::{self, Entry, Intent, Loaded, Record, load_all, load_one};
 use super::sys::{self, Swap};
 use super::target::{Bound, Place, Target, observe};
 use super::{CommitError, Conflict, ConflictReason, OperationId, Purpose, Receipt, Step, Write};
-use crate::model::{DocumentId, Version};
+use crate::model::{DocumentId, ModelError, Version, tasks};
+use crate::tasks::{disk, on_disk};
 use crate::{FileIdentity, FileTarget, Fingerprint};
 
 const CHUNK: usize = 1024 * 1024;
@@ -108,6 +109,12 @@ enum Fault {
 impl From<ConflictReason> for Fault {
     fn from(reason: ConflictReason) -> Self {
         Self::Conflict(reason)
+    }
+}
+
+impl From<ModelError> for Fault {
+    fn from(error: ModelError) -> Self {
+        Self::Error(error.into())
     }
 }
 
@@ -369,12 +376,47 @@ fn swap(write: &Write, intent: &Intent, stage: &File) -> Result<(Option<PathBuf>
     Ok((leftover, sys::sync_published(stage, &place.directory)?))
 }
 
+/// Give the staged file its name and find out what happened when that fails.
+fn land(
+    write: &Write,
+    intent: &Intent,
+    file: File,
+    armed: FileTarget,
+) -> Result<(FileIdentity, Option<PathBuf>, bool), Fault> {
+    let outcome = swap(write, intent, &file);
+    // Settling opens both names again, which our own handle would refuse on Windows.
+    drop(file);
+    let error = match outcome {
+        Ok((leftover, names_synced)) => return Ok((armed.identity, leftover, names_synced)),
+        Err(Swap::Conflict(reason)) => return Err(reason.into()),
+        Err(Swap::Failed(error)) => error,
+    };
+    eprintln!(
+        "stage=save_swap operation={} code={error:?}",
+        write.operation
+    );
+    match settle(intent, Some(armed)) {
+        Verdict::Committed {
+            identity,
+            names_synced,
+        } => Ok((identity, None, names_synced)),
+        Verdict::NotCommitted => at(Step::Replace, Err(error)),
+        Verdict::Unknown { kept } => Err(Fault::Error(CommitError::CommitUnknown {
+            operation: write.operation,
+            kept,
+        })),
+    }
+}
+
 impl Storage {
     /// `records` must be a private local directory that survives restarts.
     pub fn open(records: &Path) -> io::Result<Self> {
-        fs::create_dir_all(records)?;
+        let records = disk(|| {
+            fs::create_dir_all(records)?;
+            fs::canonicalize(records)
+        })?;
         Ok(Self {
-            records: fs::canonicalize(records)?,
+            records,
             turns: Mutex::default(),
             released: Condvar::new(),
         })
@@ -446,7 +488,12 @@ impl Storage {
     }
 
     /// Cancelling works until the finished temporary file is about to take the target's name.
+    /// A task cancelled during that step still reports how it ended.
     pub fn commit(&self, write: Write, cancel: &AtomicBool) -> Result<Receipt, CommitError> {
+        on_disk(|| self.commit_on_slot(write, cancel))?
+    }
+
+    fn commit_on_slot(&self, write: Write, cancel: &AtomicBool) -> Result<Receipt, CommitError> {
         let _turn = self.turn(&write, cancel)?;
         self.check_order(&write)?;
         self.settle_previous(&write.target.place)?;
@@ -523,7 +570,6 @@ impl Storage {
                 fingerprint: write.after,
             };
             at(Step::Arm, reach(Step::Arm).and_then(|()| record.arm(armed)))?;
-            check_cancel(cancel)?;
             Ok((file, armed))
         });
         let (file, armed) = match staged {
@@ -533,54 +579,34 @@ impl Storage {
                 return Err(fault);
             }
         };
-        let outcome = swap(write, &intent, &file);
-        // Settling opens both names again, which our own handle would refuse on Windows.
-        drop(file);
-        let (id, leftover, names_synced) = match outcome {
-            Ok((leftover, names_synced)) => (armed.identity, leftover, names_synced),
-            Err(Swap::Conflict(reason)) => {
-                discard(record, &intent);
-                return Err(reason.into());
-            }
-            Err(Swap::Failed(error)) => {
-                eprintln!(
-                    "stage=save_swap operation={} code={error:?}",
-                    write.operation
-                );
-                match settle(&intent, Some(armed)) {
-                    Verdict::Committed {
-                        identity,
-                        names_synced,
-                    } => (identity, None, names_synced),
-                    Verdict::NotCommitted => {
-                        discard(record, &intent);
-                        return at(Step::Replace, Err(error));
-                    }
-                    Verdict::Unknown { kept } => {
-                        return Err(Fault::Error(CommitError::CommitUnknown {
-                            operation: write.operation,
-                            kept,
-                        }));
-                    }
-                }
-            }
-        };
-        note_finished(&mut record, write.operation);
-        Ok((id, leftover, names_synced))
+        let landed = tasks::commit(|| {
+            check_cancel(cancel)?;
+            land(write, &intent, file, armed)
+        });
+        match &landed {
+            Ok(_) => note_finished(&mut record, write.operation),
+            Err(Fault::Error(CommitError::CommitUnknown { .. })) => {}
+            Err(_) => discard(record, &intent),
+        }
+        landed
     }
 
     /// Settle one operation. `None` means nothing was committed or it was already acknowledged.
     pub fn query(&self, operation: OperationId) -> io::Result<Option<Lookup>> {
-        Ok(load_one(&self.records, operation)?.map(lookup))
+        disk(|| Ok(load_one(&self.records, operation)?.map(lookup)))
     }
 
     /// Settle everything an earlier process left behind. Call this before recovering documents.
     pub fn resolve(&self) -> io::Result<Vec<Lookup>> {
-        Ok(load_all(&self.records)?.into_iter().map(lookup).collect())
+        disk(|| Ok(load_all(&self.records)?.into_iter().map(lookup).collect()))
     }
 
     /// Which files each interrupted batch item left in place. Ask before acknowledging single files.
     pub fn interrupted_items(&self) -> io::Result<Vec<(OperationId, InterruptedItem)>> {
+        disk(|| self.interrupted())
+    }
+
+    fn interrupted(&self) -> io::Result<Vec<(OperationId, InterruptedItem)>> {
         let mut items = Vec::new();
         for (group, plan) in record::plans(&self.records)? {
             let mut item = InterruptedItem::default();
@@ -604,12 +630,12 @@ impl Storage {
 
     /// Drop everything noted about an interrupted item once its files are known to the host.
     pub fn acknowledge_item(&self, group: OperationId) -> io::Result<()> {
-        record::close_group(&self.records, group, true).map(drop)
+        disk(|| record::close_group(&self.records, group, true).map(drop))
     }
 
     /// Drop the record once its result is known to the host. No document file is touched.
     pub fn acknowledge(&self, operation: OperationId) -> io::Result<()> {
-        match load_one(&self.records, operation)? {
+        disk(|| match load_one(&self.records, operation)? {
             Some(Entry::Loaded(loaded)) => {
                 let group = loaded.intent.guard;
                 loaded.record.remove()?;
@@ -621,6 +647,6 @@ impl Storage {
             Some(Entry::Damaged(path)) => fs::remove_file(path),
             Some(Entry::InUse) => Err(io::ErrorKind::ResourceBusy.into()),
             None => Ok(()),
-        }
+        })
     }
 }

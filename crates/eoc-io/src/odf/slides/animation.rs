@@ -15,6 +15,7 @@ use crate::slides::animation::{common, tree};
 use crate::xml::{Edits, escape, parse};
 use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, Parts, Result};
 
+mod calls;
 mod decode;
 mod encode;
 mod save;

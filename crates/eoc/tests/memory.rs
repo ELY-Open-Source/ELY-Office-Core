@@ -460,7 +460,8 @@ fn a_calculator_gives_its_index_back_under_pressure_and_rebuilds_the_same_result
         .calculate(doc, filled.version(), Command::Edit, CONTEXT)
         .unwrap();
     assert_eq!(report.blocks.max_threads, 4);
-    assert!(index() > empty);
+    // One filled column is charged as a whole, far below a tree entry for each formula.
+    assert!(index() > empty && index() < empty + 512 * 64);
     let expected: Vec<_> = report
         .snapshot
         .calculated_cells()

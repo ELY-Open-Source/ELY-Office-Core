@@ -4,7 +4,7 @@ use eoc_model::{DiagnosticKind, Location, ModelError};
 #[derive(Default)]
 pub(in crate::word) struct Reader<'a> {
     notes: notes::Sources<'a>,
-    spans: Option<Vec<Range<usize>>>,
+    spans: Option<(Vec<Range<usize>>, Lists)>,
 }
 
 fn hyperlink(book: &Opc<'_>, node: Node<'_, '_>, remaining: &mut usize) -> Result<ReferenceKind> {
@@ -137,30 +137,35 @@ impl<'input> Reader<'input> {
         remaining: &mut usize,
     ) -> Result<()> {
         let w = book.class.word();
-        if !p.descendants().any(|n| relevant(n, w)) {
-            return Ok(());
-        }
-        let spans = self.spans.get_or_insert_with(|| {
+        if self.spans.is_none() {
             let body = p
                 .ancestors()
                 .find(|n| n.has_tag_name((w, "body")))
                 .unwrap_or(p);
-            crate::word::runs::fields(body, w)
-        });
+            self.spans = Some((crate::word::runs::fields(body, w), Lists::new(body, w)?));
+        }
+        let (spans, lists) = self.spans.as_ref().ok_or(Error::InvalidPackage)?;
+        let role = lists.role(p);
+        if role.is_none() && !p.descendants().any(|n| relevant(n, w)) {
+            return Ok(());
+        }
         let first = spans.partition_point(|r| r.end <= p.range().start);
-        if spans[first..]
-            .iter()
-            .take_while(|r| r.start < p.range().end)
-            .any(|r| r.start < p.range().start || r.end > p.range().end)
+        if role.is_none()
+            && spans[first..]
+                .iter()
+                .take_while(|r| r.start < p.range().end)
+                .any(|r| r.start < p.range().start || r.end > p.range().end)
         {
             return Ok(());
         }
         let mut budget = *remaining;
-        match self.scan(book, p, segments, &mut budget) {
-            Ok(found) if found.is_empty() => Ok(()),
+        let continues = matches!(role, Some(Role::Middle | Role::Last));
+        match self.scan(book, p, segments, role, &mut budget) {
+            Ok(found) if found.is_empty() && !continues => Ok(()),
             Ok(found) => {
                 let mut props = model.paragraph_properties(id)?.clone();
                 props.references = found;
+                props.continues_contents = continues;
                 match model.set_paragraph_properties(id, props) {
                     Ok(()) => *remaining = budget,
                     Err(ModelError::InvalidLocation) => {
@@ -192,12 +197,14 @@ impl<'input> Reader<'input> {
         book: &Opc<'input>,
         p: Node<'_, '_>,
         segments: &[Segment<'_, '_>],
+        role: Option<Role>,
         remaining: &mut usize,
     ) -> Result<Vec<TextReference>> {
         let w = book.class.word();
         let mut items = Vec::new();
         let mut marks = BTreeMap::new();
         let mut active = Vec::<Complex<'_, '_>>::new();
+        let mut closes = true;
         for n in p.descendants().filter(|n| relevant(*n, w)) {
             let mut simple = None;
             let mut depth = active.len();
@@ -268,6 +275,14 @@ impl<'input> Reader<'input> {
                             code.result = true;
                             continue;
                         }
+                        Some("end")
+                            if active.is_empty()
+                                && closes
+                                && matches!(role, Some(Role::Last | Role::Close)) =>
+                        {
+                            closes = false;
+                            continue;
+                        }
                         Some("end") => {
                             let code = active.pop().ok_or(Error::Unsupported)?;
                             if code.simple != simple
@@ -303,6 +318,17 @@ impl<'input> Reader<'input> {
             };
             charge(remaining, size_of::<TextReference>())?;
             items.push((source.range().start, TextReference { bytes, kind }));
+        }
+        if role == Some(Role::First)
+            && let Some(code) = active.pop_if(|code| code.result && code.simple.is_none())
+        {
+            let range = code.begin..edge(segments, p.range().end);
+            let kind = field(code.start, w, code.instruction, &range, remaining)?;
+            charge(remaining, size_of::<TextReference>())?;
+            items.push((
+                code.start.range().start,
+                TextReference { bytes: range, kind },
+            ));
         }
         if !active.is_empty() || !marks.is_empty() {
             return Err(Error::Unsupported);

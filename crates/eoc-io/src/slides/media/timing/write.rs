@@ -85,27 +85,6 @@ fn patch(
     Ok(())
 }
 
-fn slot<'a, 'i>(call: Node<'a, 'i>, p: &str) -> Result<Node<'a, 'i>> {
-    for node in call
-        .ancestors()
-        .take_while(|n| !n.has_tag_name((p, "timing")))
-    {
-        if node.has_tag_name((p, "seq"))
-            && attr(required(node, p, "cTn")?, "nodeType") == Some("interactiveSeq")
-        {
-            return Ok(node);
-        }
-        if node.parent_element().is_some_and(|n| {
-            n.has_tag_name((p, "childTnLst"))
-                && n.parent_element()
-                    .is_some_and(|parent| attr(parent, "nodeType") == Some("mainSeq"))
-        }) {
-            return Ok(node);
-        }
-    }
-    Err(Error::Unrepresentable)
-}
-
 fn removable(node: Node<'_, '_>, id: u32, p: &str) -> Result<BTreeSet<u32>> {
     let mut removed = BTreeSet::new();
     let mut count = 0;
@@ -184,8 +163,7 @@ fn removable(node: Node<'_, '_>, id: u32, p: &str) -> Result<BTreeSet<u32>> {
 
 #[derive(Default)]
 struct Additions {
-    main: String,
-    interactive: String,
+    controls: String,
     media: String,
 }
 
@@ -195,32 +173,18 @@ impl<'a, 'i> Timeline<'a, 'i> {
         Ok(self.next)
     }
 
-    fn command(&mut self, spid: u32, start: MediaStart, add: &mut Additions) -> Result<()> {
+    fn control(&mut self, spid: u32) -> Result<String> {
         let p = self.class.presentation();
-        let outer = self.fresh()?;
-        let time = self.fresh()?;
-        let behavior = self.fresh()?;
-        let (cmd, preset) = if start == MediaStart::OnClick {
-            ("togglePause", 2)
-        } else {
-            ("playFrom(0.0)", 1)
-        };
         let target = format!(r#"<p:tgtEl><p:spTgt spid="{spid}"/></p:tgtEl>"#);
-        let (delay, mode) = match start {
-            MediaStart::InSequence => ("indefinite", "clickEffect"),
-            MediaStart::Automatic => ("0", "withEffect"),
-            MediaStart::OnClick => ("0", "clickEffect"),
-        };
-        let group = format!(
-            r#"<p:par xmlns:p="{p}"><p:cTn id="{outer}" fill="hold"><p:stCondLst><p:cond delay="{delay}"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="{time}" presetClass="mediacall" presetID="{preset}" presetSubtype="0" nodeType="{mode}" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:cmd type="call" cmd="{cmd}"><p:cBhvr><p:cTn id="{behavior}" dur="1" fill="hold"/>{target}</p:cBhvr></p:cmd></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par>"#
-        );
-        if start == MediaStart::OnClick {
-            let id = self.fresh()?;
-            add.interactive.push_str(&format!(r#"<p:seq xmlns:p="{p}" concurrent="1" nextAc="seek"><p:cTn id="{id}" restart="whenNotActive" fill="hold" evtFilter="cancelBubble" nodeType="interactiveSeq"><p:stCondLst><p:cond evt="onClick" delay="0">{target}</p:cond></p:stCondLst><p:childTnLst>{group}</p:childTnLst></p:cTn><p:nextCondLst><p:cond evt="onClick" delay="0">{target}</p:cond></p:nextCondLst></p:seq>"#));
-        } else {
-            add.main.push_str(&group);
-        }
-        Ok(())
+        let now = r#"<p:stCondLst><p:cond delay="0"/></p:stCondLst>"#;
+        let seq = self.fresh()?;
+        let step = self.fresh()?;
+        let block = self.fresh()?;
+        let effect = self.fresh()?;
+        let behavior = self.fresh()?;
+        Ok(format!(
+            r#"<p:seq xmlns:p="{p}" concurrent="1" nextAc="seek"><p:cTn id="{seq}" restart="whenNotActive" fill="hold" evtFilter="cancelBubble" nodeType="interactiveSeq"><p:stCondLst><p:cond evt="onClick" delay="0">{target}</p:cond></p:stCondLst><p:endSync evt="end" delay="0"><p:rtn val="all"/></p:endSync><p:childTnLst><p:par><p:cTn id="{step}" fill="hold">{now}<p:childTnLst><p:par><p:cTn id="{block}" fill="hold">{now}<p:childTnLst><p:par><p:cTn id="{effect}" presetID="2" presetClass="mediacall" presetSubtype="0" fill="hold" nodeType="clickEffect">{now}<p:childTnLst><p:cmd type="call" cmd="togglePause"><p:cBhvr><p:cTn id="{behavior}" dur="1" fill="hold"/>{target}</p:cBhvr></p:cmd></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn><p:nextCondLst><p:cond evt="onClick" delay="0">{target}</p:cond></p:nextCondLst></p:seq>"#
+        ))
     }
 
     fn root_list(&self) -> Result<Option<Node<'a, 'i>>> {
@@ -238,32 +202,12 @@ impl<'a, 'i> Timeline<'a, 'i> {
     }
 
     fn append(&mut self, add: Additions, edits: &mut Edits) -> Result<()> {
-        if add.main.is_empty() && add.interactive.is_empty() && add.media.is_empty() {
+        if add.controls.is_empty() && add.media.is_empty() {
             return Ok(());
         }
         let p = self.class.presentation();
         let root = self.root_list()?;
-        let mut tail = String::new();
-        if !add.main.is_empty() {
-            let main = root
-                .into_iter()
-                .flat_map(|n| n.children())
-                .filter(|n| n.has_tag_name((p, "seq")))
-                .filter_map(|n| {
-                    n.children().find(|t| {
-                        t.has_tag_name((p, "cTn")) && attr(*t, "nodeType") == Some("mainSeq")
-                    })
-                })
-                .next_back();
-            if let Some(time) = main {
-                edits.append(required(time, p, "childTnLst")?, add.main)?;
-            } else {
-                let id = self.fresh()?;
-                let body = add.main;
-                tail.push_str(&format!(r#"<p:seq xmlns:p="{p}" concurrent="1" nextAc="seek"><p:cTn id="{id}" dur="indefinite" nodeType="mainSeq"><p:childTnLst>{body}</p:childTnLst></p:cTn><p:prevCondLst><p:cond evt="onPrev" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:prevCondLst><p:nextCondLst><p:cond evt="onNext" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:nextCondLst></p:seq>"#));
-            }
-        }
-        tail.push_str(&add.interactive);
+        let mut tail = add.controls;
         if let Some(list) = root {
             if !tail.is_empty()
                 && let Some(first) = list
@@ -315,17 +259,15 @@ impl<'a, 'i> Timeline<'a, 'i> {
             let nodes = self.entries.remove(&spid).unwrap_or_default();
             check(
                 nodes.media.len() <= 1
-                    && (old.is_some() || nodes.media.is_empty() && nodes.calls.is_empty()),
+                    && (old.is_some() || nodes.media.is_empty() && nodes.controls.is_empty()),
             )?;
-            if old.map(|m| m.start) != new.map(|m| m.start) {
-                check(nodes.calls.len() <= 1)?;
-                if let Some((_, cmd)) = nodes.calls.first() {
-                    let fragment = slot(*cmd, p)?;
-                    removed.extend(removable(fragment, spid, p)?);
-                    edits.replace(fragment.range(), String::new());
-                }
-                if let Some(new) = new {
-                    self.command(spid, new.start, &mut add)?;
+            if old.is_none() && new.is_some() {
+                add.controls.push_str(&self.control(spid)?);
+            }
+            if new.is_none() {
+                for control in nodes.controls {
+                    removed.extend(removable(control, spid, p)?);
+                    edits.replace(control.range(), String::new());
                 }
             }
             let playback_node = nodes.media.first().copied();
@@ -333,21 +275,6 @@ impl<'a, 'i> Timeline<'a, 'i> {
                 && old.kind == new.kind
             {
                 patch(self.class, node, old, new, edits)?;
-                if old.start != new.start && nodes.calls.is_empty() {
-                    let time = required(required(node, p, "cMediaNode")?, p, "cTn")?;
-                    if let Some(list) = child(time, p, "stCondLst")? {
-                        check(
-                            list.children().filter(Node::is_element).count() == 1
-                                && list.descendants().all(|n| {
-                                    !n.is_element() || n.tag_name().namespace() == Some(p)
-                                }),
-                        )?;
-                        edits.set_inner(
-                            list,
-                            format!(r#"<p:cond xmlns:p="{p}" delay="indefinite"/>"#),
-                        )?;
-                    }
-                }
             } else {
                 if let Some(node) = playback_node {
                     removed.extend(removable(node, spid, p)?);

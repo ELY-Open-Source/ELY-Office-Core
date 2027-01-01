@@ -180,7 +180,7 @@ struct Playback {
     generation: u64,
     /// Older frames may show scores that are no longer allowed.
     withdrawn: u64,
-    media: cues::Cues,
+    media: Vec<MediaCue>,
 }
 
 pub struct Show {
@@ -212,7 +212,6 @@ impl Show {
         snapshot.model().check_complete()?;
         let route = Route::new(snapshot.model(), start, &setup)?;
         let page = route.current.ok_or(Error::NoPages)?.slide;
-        let narration = setup.narration;
         let mut state = Playback {
             snapshot: snapshot.clone(),
             setup,
@@ -239,10 +238,14 @@ impl Show {
             lost: None,
             generation: 0,
             withdrawn: 0,
-            media: cues::Cues::new(snapshot.model(), page, narration)?,
+            media: vec![MediaCue::Turn {
+                page: Some(page),
+                reverse: false,
+            }],
         };
         state.timeline = Some(state.open(page)?);
         state.schedule()?;
+        state.gather(state.elapsed)?;
         eprintln!(
             "stage=show_start revision={} mode={mode:?} slide={page:?}",
             snapshot.version().revision
@@ -280,7 +283,8 @@ impl Show {
     }
     /// Hands over what the media tracks have to follow, oldest first.
     pub fn take_media_cues(&mut self) -> Result<Vec<MediaCue>> {
-        Ok(self.live.as_mut().ok_or(Error::Exited)?.media.take())
+        let live = self.live.as_mut().ok_or(Error::Exited)?;
+        Ok(std::mem::take(&mut live.media))
     }
     /// Counts page entries, so entering the same page again is told apart from staying on it.
     pub fn visit(&self) -> Result<u64> {
@@ -303,6 +307,7 @@ impl Show {
         let state = self.live.as_mut().ok_or(Error::Exited)?;
         let elapsed = state.elapsed;
         let result = state.apply(command, now_ms);
+        state.gather(state.elapsed)?;
         if result != Ok(false) || elapsed != state.elapsed {
             state.renew()?;
         }
@@ -352,6 +357,25 @@ impl Playback {
     /// Time on the page once its transition has ended. None while the transition still runs.
     fn shown_ms(&self, at: u64) -> Result<Option<u64>> {
         Ok((at - self.entered).checked_sub(self.duration()?))
+    }
+
+    /// Collects the media calls that the current page made until this show time.
+    fn gather(&mut self, at: u64) -> Result<()> {
+        let Some(now) = self.shown_ms(at)? else {
+            return Ok(());
+        };
+        let late = self.elapsed - at;
+        if let Some(timeline) = &mut self.timeline {
+            for due in timeline.take_calls(now) {
+                self.media.push(MediaCue::Call {
+                    object: due.object,
+                    call: due.call,
+                    rewind: due.rewind,
+                    ago_ms: now - due.at_ms + late,
+                });
+            }
+        }
+        Ok(())
     }
 
     fn apply(&mut self, command: Command<'_>, now: u64) -> Result<bool> {
@@ -445,9 +469,6 @@ impl Playback {
         match command {
             Command::PreviousPage | Command::PreviousStep => {
                 let time = self.page_time()?;
-                if command == Command::PreviousStep && self.media.withdraw() {
-                    return Ok(true);
-                }
                 if command == Command::PreviousStep
                     && let Some(timeline) = &mut self.timeline
                     && timeline.previous_step(time)?
@@ -465,7 +486,7 @@ impl Playback {
                 if command == Command::Advance
                     && let Some(page) = self.page()
                 {
-                    if self.trigger(Trigger::Advance)? || self.media.advance() {
+                    if self.trigger(Trigger::Advance)? {
                         return Ok(true);
                     }
                     if !self.click_turns(page)? {

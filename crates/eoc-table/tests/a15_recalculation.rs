@@ -262,3 +262,42 @@ fn a15_a_manual_recalculation_during_a_script_refuses_its_late_result() -> Resul
     );
     Ok(())
 }
+
+#[test]
+fn a15_locked_formulas_follow_their_unlocked_inputs_but_take_no_typing() -> Result {
+    let doc = new_workbook()?;
+    let blank = doc.snapshot()?;
+    let id = blank.model().order()[0];
+    doc.edit(blank.version(), |tx| {
+        set_value(tx, at(id, 0, 0), CellValue::Number(2.))?;
+        set_value(tx, at(id, 0, 1), formula("=A1*2"))?;
+        set_value(tx, at(id, 0, 2), formula("=SEQUENCE(A1)"))?;
+        configure(tx, id, |grid| grid.set_locked(0..1, 0..1, false))?;
+        protect_sheet(tx, id, true)
+    })?;
+    let mut calc = Calculator::default();
+    let first = run(&mut calc, &doc, Command::Edit).snapshot;
+    assert_eq!(
+        first.confirmed_result(at(id, 0, 1)),
+        Some(&Value::Number(4.))
+    );
+    let typed = doc.edit(first.version(), |tx| {
+        set_value(tx, at(id, 0, 0), CellValue::Number(3.))
+    })?;
+    assert_eq!(typed.confirmed_result(at(id, 0, 1)), None);
+    let next = run(&mut calc, &doc, Command::Edit).snapshot;
+    assert_eq!(
+        next.confirmed_result(at(id, 0, 1)),
+        Some(&Value::Number(6.))
+    );
+    assert_eq!(
+        next.confirmed_result(at(id, 2, 2)),
+        Some(&Value::Number(3.))
+    );
+    let refused = doc.edit(next.version(), |tx| {
+        set_value(tx, at(id, 0, 1), CellValue::Number(9.))
+    });
+    assert!(matches!(refused.err(), Some(ModelError::Restricted { .. })));
+    assert_eq!(doc.snapshot()?.version(), next.version());
+    Ok(())
+}

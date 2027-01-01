@@ -30,7 +30,7 @@ fn a_timer_does_not_clear_manual_advance_or_supply_an_effect_duration() {
         ..default
     };
     assert!(timed.on_click());
-    assert_eq!(timed.effective_duration_ms(), Some(1500));
+    assert_eq!(timed.effective_duration_ms(), Some(1000));
     assert_eq!(timed.duration_ms, None);
     let neither = SlideTransition {
         advance_click: Some(false),

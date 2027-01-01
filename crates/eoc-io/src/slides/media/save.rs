@@ -145,7 +145,7 @@ impl Page<'_> {
             return remove(self.class, file, node, action, edits);
         };
         media.validate()?;
-        if old.is_none() && action.is_none() && media.start == MediaStart::OnClick {
+        if old.is_none() && action.is_none() {
             let action = format!(
                 r#"<a:hlinkClick xmlns:a="{a}" xmlns:r="{r}" r:id="" action="ppaction://media"/>"#
             );
@@ -428,10 +428,14 @@ fn verify(parts: &Parts, model: &Model, mut changed: BTreeSet<ObjectId>) -> Resu
                 continue;
             }
             let node = nodes.get(&spid).copied().ok_or(Error::Unrepresentable)?;
-            let value = has_media(node, book.class)
+            let mut value = has_media(node, book.class)
                 .then(|| reader.decode(&path, node, spid, &time))
                 .transpose()?;
             let expected = reader.files.resolve(model.slide_media(id)?)?;
+            // The start mode follows from the calls, which are written and checked later.
+            if let (Some(value), Some(expected)) = (&mut value, &expected) {
+                value.start = expected.start;
+            }
             check(value.as_ref() == expected.as_deref())
                 .inspect_err(|code| eprintln!("stage=media_values spid={spid} code={code:?}"))?;
         }

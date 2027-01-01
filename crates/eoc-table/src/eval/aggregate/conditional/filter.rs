@@ -103,7 +103,7 @@ impl Conditional {
         let mut acc = Accumulator::new(self.function);
         let mut cost = Cost::default();
         if self.result.is_none() {
-            let blank = |test: &Criterion| test.test(&Value::Blank, self.average_ifs, |_| Ok(()));
+            let blank = |test: &Criterion| test.test(&Value::Blank, |_| Ok(()));
             if tests.iter().all(|test| blank(test) == Ok(true)) {
                 acc.count += size(self.inputs[0].shape()) - length as u64;
             }

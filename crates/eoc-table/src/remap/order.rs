@@ -217,7 +217,7 @@ fn value(
     };
     Ok(match value {
         CalculatedValue::Blank => None,
-        CalculatedValue::Text(s) => Some(CalculatedValue::Text(s.to_uppercase())),
+        CalculatedValue::Text(s) => Some(CalculatedValue::Text(eoc_model::collation::key(&s))),
         value => Some(value),
     })
 }

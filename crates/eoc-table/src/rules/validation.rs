@@ -1,5 +1,5 @@
 use super::*;
-use crate::format::{Locale, general};
+use crate::format::{Locale, number_text};
 use eoc_model::{Document, RulePrompt, ValidationKind, ValidationSeverity};
 use formula::{ExpressionKind, Target};
 
@@ -19,7 +19,7 @@ fn text(value: &Value) -> Option<String> {
         Value::Blank => Some(String::new()),
         Value::Text(s) => Some(s.clone()),
         Value::Boolean(b) => Some(if *b { "TRUE" } else { "FALSE" }.to_owned()),
-        Value::Number(n) => general(*n, Locale::EnUs).ok(),
+        Value::Number(n) => number_text(*n, Locale::EnUs).ok(),
         Value::Error(_) => None,
     }
 }

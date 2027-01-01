@@ -125,43 +125,24 @@ fn section_selection_preserves_the_sign_and_excludes_text_and_literal_masks() ->
 }
 
 #[test]
-fn calendar_precision_keeps_the_civil_day_or_rounds_the_smallest_visible_time_unit() -> Result<()> {
-    for (code, input, expected, system, displayed) in [
-        ("yyyy-mm-dd", 60.9999, 60., Excel1900, "1900-02-29"),
-        ("yyyy-mm-dd", 60.75, 60., Excel1904, "1904-03-01"),
-        ("yyyy-mm-dd", -0.25, -1., DateSystem::ODF, "1899-12-29"),
-        (
-            "yyyy-mm-dd;(yyyy-mm-dd)",
-            -60.75,
-            -60.,
-            Excel1900,
-            "(1900-02-29)",
-        ),
-        ("hh:mm", 1.5 - 29.0 / 86_400.0, 1.5, Excel1900, "12:00"),
-        ("[h]:mm", -1.4999, -1.5, DateSystem::ODF, "-36:00"),
-        (
-            "hh:mm:ss",
-            3.5 + 0.6 / 86_400.0,
-            3.0 + 43_201.0 / 86_400.0,
-            Excel1904,
-            "12:00:01",
-        ),
-        (
-            "mm:ss.000",
-            1.23456 / 86_400.0,
-            1_235.0 / 86_400_000.0,
-            Excel1900,
-            "00:01.235",
-        ),
+fn calendar_formats_store_the_full_time_and_cut_off_hidden_units() -> Result<()> {
+    for (code, input, system, displayed) in [
+        ("yyyy-mm-dd", 60.9999, Excel1900, "1900-02-29"),
+        ("yyyy-mm-dd", 60.75, Excel1904, "1904-03-01"),
+        ("yyyy-mm-dd", -0.25, DateSystem::ODF, "1899-12-29"),
+        ("yyyy-mm-dd;(yyyy-mm-dd)", -60.75, Excel1900, "(1900-02-29)"),
+        ("hh:mm", 1.5 - 29.0 / 86_400.0, Excel1900, "11:59"),
+        ("[h]:mm", -1.4999, DateSystem::ODF, "-35:59"),
+        ("hh:mm:ss", 3.5 + 0.6 / 86_400.0, Excel1904, "12:00:01"),
+        ("mm:ss.000", 1.23456 / 86_400.0, Excel1900, "00:01.235"),
         (
             "yyyy-mm-dd hh:mm:ss.000",
             60. + 86_399.999_9 / 86_400.,
-            61.,
             Excel1900,
             "1900-03-01 00:00:00.000",
         ),
     ] {
-        check(code, input, expected)?;
+        check(code, input, input)?;
         let format = NumberFormat::parse(code)?;
         for serial in [input, format.stored_value(input)?] {
             assert_eq!(

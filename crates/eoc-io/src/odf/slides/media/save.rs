@@ -332,7 +332,7 @@ fn verify(parts: &Parts, model: &Model, mut changed: BTreeSet<ObjectId>) -> Resu
             if !changed.remove(&key) {
                 continue;
             }
-            let media = plugin(frame)
+            let mut media = plugin(frame)
                 .map(|n| decode(n, &types, &mut data))
                 .transpose()?;
             let rect = matches!(
@@ -343,6 +343,10 @@ fn verify(parts: &Parts, model: &Model, mut changed: BTreeSet<ObjectId>) -> Resu
                 })
             );
             let expected = data.resolve(model.slide_media(key)?)?;
+            // The start mode follows from the calls, which are written and checked later.
+            if let (Some(media), Some(expected)) = (&mut media, &expected) {
+                media.start = expected.start;
+            }
             if media.as_ref() != expected.as_deref()
                 || rect != (placeholder(frame) || frame.has_tag_name((DRAW, "rect")))
             {

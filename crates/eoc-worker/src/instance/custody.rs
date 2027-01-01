@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
+use eoc::desk::{Answer, Question, Request, Update};
 use eoc::model::memory::{Ledger, Priority};
 use eoc::model::{ContentId, DocumentId, ModelError, Version};
 use eoc::recovery::{
@@ -25,7 +26,8 @@ use eoc::{
     FileTarget, Fingerprint, RecoveryOutcome, SaveOutcome,
 };
 
-use super::{Binding, Instance, Record, SessionKey};
+use super::{Binding, Instance, Interruption, Record, SessionKey};
+use crate::client::background;
 use crate::persist::Stored;
 use crate::{
     DocumentApp, DocumentHandle, DocumentState, Error, ErrorCode, Failure, FileStatus, IdlePool,
@@ -184,7 +186,8 @@ pub struct Recovered {
     pub from: Restored,
     /// `None` when no point had been written yet.
     pub finding: Option<Finding>,
-    /// The last revision the lost process confirmed. `None` after the loss of the host.
+    /// The last revision the lost process confirmed, in the numbers of `held_revision`.
+    /// `None` after the loss of the host.
     pub last_revision: Option<u64>,
     /// The revision now shown, in the numbers of the lost process.
     pub held_revision: u64,
@@ -228,6 +231,10 @@ pub(super) struct Kept {
     captures: u64,
     stored: Option<Stored>,
     recovered: Option<Recovered>,
+    /// The revision this document was opened at.
+    opened_at: u64,
+    /// Whether its own branch has a point. Until then a recovered copy lives in its parent.
+    pointed: bool,
 }
 
 fn version(document: DocumentId, status: &FileStatus) -> Version {
@@ -273,6 +280,8 @@ impl Kept {
             captures: 0,
             stored: None,
             recovered: None,
+            opened_at: status.revision,
+            pointed: false,
         })
     }
 
@@ -485,7 +494,7 @@ impl<'a> Instance<'a> {
     }
 
     /// Run one request for a kept document and notice when it took the process down.
-    fn ask<T>(
+    fn with_worker<T>(
         &mut self,
         key: SessionKey,
         run: impl FnOnce(&mut Worker, Binding, &mut Kept) -> Result<T, KeepError>,
@@ -496,14 +505,46 @@ impl<'a> Instance<'a> {
         let kept = kept(record)?;
         let worker = self.worker.as_mut().ok_or(Error::InvalidHandle)?;
         let result = run(worker, binding, kept);
+        let confirmed = kept.status.revision;
+        record.checkpoint.revision = record.checkpoint.revision.max(confirmed);
         if worker.exited()? {
             self.invalidate(result.is_err().then_some(key), None);
         }
         result
     }
 
+    /// Edit a kept document or one of its views. A lost worker answers with `CommitUnknown`.
+    pub fn apply(&mut self, key: SessionKey, request: &Request) -> Result<Update, KeepError> {
+        let before = self.record(key)?.checkpoint.revision;
+        let update = self.with_worker(key, |worker, binding, kept| {
+            let update = worker.apply(binding.session, binding.document, request)?;
+            kept.status.revision = update.version.revision;
+            kept.status.calculation = update.version.calculation;
+            kept.status.external = update.version.external;
+            Ok(update)
+        })?;
+        if update.version.revision != before {
+            self.completed(key);
+        }
+        Ok(update)
+    }
+
+    /// Read a kept document or one of its views.
+    pub fn ask(&mut self, key: SessionKey, question: &Question) -> Result<Answer, KeepError> {
+        self.with_worker(key, |worker, binding, _| {
+            Ok(worker.ask(binding.session, binding.document, question)?)
+        })
+    }
+
+    /// The last revision of a kept document that its worker confirmed.
+    pub fn revision(&self, key: SessionKey) -> Result<u64, KeepError> {
+        let record = self.record(key)?;
+        record.kept.as_ref().ok_or(KeepError::NotKept)?;
+        Ok(record.checkpoint.revision)
+    }
+
     fn refresh(&mut self, key: SessionKey) -> Result<FileStatus, KeepError> {
-        self.ask(key, |worker, binding, kept| {
+        self.with_worker(key, |worker, binding, kept| {
             let status = worker.file_status(binding.session, binding.document)?;
             kept.observe(status);
             Ok(status)
@@ -554,7 +595,7 @@ impl<'a> Instance<'a> {
             let owner = self.keeping(owner)?.id;
             return Err(SaveError::AlreadyOpen(owner).into());
         }
-        self.ask(key, |worker, binding, kept| {
+        let write = self.with_worker(key, |worker, binding, kept| {
             let data = worker.encode_file(binding.session, binding.document, status.revision)?;
             let version = version(kept.id, &status);
             let write = Write::from_worker(purpose, version, data, target)?;
@@ -567,7 +608,9 @@ impl<'a> Instance<'a> {
                 });
             }
             Ok(Some(write))
-        })
+        })?;
+        self.completed(key);
+        Ok(write)
     }
 
     /// Take in the result of a commit. The worker may have been lost in the meantime.
@@ -657,6 +700,7 @@ impl<'a> Instance<'a> {
     /// The order matters: once the log holds the result, the commit record is no longer needed.
     fn committed(&mut self, key: SessionKey, file: OwnFile) -> Result<Saved, KeepError> {
         let storage = self.custody()?.storage;
+        let confirmed = self.record(key)?.checkpoint.revision;
         let kept = self.keeping(key)?;
         let saving = kept.saving.take().ok_or(KeepError::UnknownSave)?;
         kept.file = Some(file);
@@ -665,7 +709,10 @@ impl<'a> Instance<'a> {
         kept.status.saved_calculation = saving.version.calculation;
         kept.status.saved_external = saving.version.external;
         kept.status.saved_content = saving.content.generation();
-        kept.status.edited = kept.status.content != saving.content.generation();
+        // A worker that is gone cannot say what the edits since the last answer amount to.
+        kept.status.revision = kept.status.revision.max(confirmed);
+        kept.status.edited = kept.status.content != saving.content.generation()
+            || confirmed > saving.version.revision;
         kept.log
             .settle_save(saving.operation, Resolution::Committed)?;
         storage.acknowledge(saving.operation)?;
@@ -675,7 +722,7 @@ impl<'a> Instance<'a> {
                 calculation,
                 ..
             } = saving.version;
-            let marked = self.ask(key, |worker, binding, kept| {
+            let marked = self.with_worker(key, |worker, binding, kept| {
                 let (session, document) = (binding.session, binding.document);
                 let status = worker.mark_saved(session, document, revision, calculation)?;
                 kept.observe(status);
@@ -744,7 +791,7 @@ impl<'a> Instance<'a> {
         hooks: Hooks<'_>,
     ) -> Result<Option<recovery::Written>, KeepError> {
         let status = self.refresh(key)?;
-        self.ask(key, |worker, binding, kept| {
+        let written = self.with_worker(key, |worker, binding, kept| {
             let number = kept.captures + 1;
             let request = (status.revision, number);
             let (session, document) = (binding.session, binding.document);
@@ -771,9 +818,21 @@ impl<'a> Instance<'a> {
                     capture: number,
                     sequence: written.point.sequence,
                 });
+                kept.pointed = true;
             }
             Ok(written)
-        })
+        })?;
+        self.completed(key);
+        Ok(written)
+    }
+
+    /// Only losses that follow each other isolate a document, so finished work starts afresh.
+    fn completed(&mut self, key: SessionKey) {
+        if let Some(record) = self.sessions.get_mut(&key)
+            && record.binding.is_some()
+        {
+            record.interruption = Interruption::None;
+        }
     }
 
     /// Do the work that is due for every open document. Trouble with one does not stop the others.
@@ -870,7 +929,10 @@ impl<'a> Instance<'a> {
         loop {
             match self.settle(key)? {
                 Settlement::InProgress if started.elapsed() < SETTLE_TIME => {
-                    std::thread::sleep(SETTLE_STEP);
+                    background(|| {
+                        std::thread::sleep(SETTLE_STEP);
+                        Ok::<_, Error>(())
+                    })?;
                 }
                 Settlement::InProgress => {
                     let operation = self.open_operation(key)?.ok_or(KeepError::UnknownSave)?;
@@ -898,8 +960,18 @@ impl<'a> Instance<'a> {
             Ok(()) | Err(recovery::Error::Closed) => {}
             Err(error) => return Err(error.into()),
         }
+        let parent = kept.log.parent();
+        let parent = parent.filter(|_| !kept.pointed && kept.file.is_none());
+        let (branch, last_revision) = match (parent, &kept.recovered) {
+            // Edits made since the last recovery follow the point it was opened from.
+            (Some(parent), Some(recovered)) => {
+                let edits = last_revision.saturating_sub(kept.opened_at);
+                (parent.branch, recovered.held_revision + edits)
+            }
+            _ => (kept.log.branch(), last_revision),
+        };
         let lost = Lost {
-            branch: kept.log.branch(),
+            branch,
             app: kept.app,
             file: kept.file.as_ref().map(|file| file.path.clone()),
             last_revision: Some(last_revision),

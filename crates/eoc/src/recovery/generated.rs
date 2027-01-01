@@ -232,3 +232,121 @@ fn a_damaged_pack_never_returns_other_bytes_than_were_stored() {
         fs::remove_file(path).unwrap();
     });
 }
+
+fn blank(session: &mut crate::Session<'_>) -> crate::model::DocumentId {
+    let format = crate::FileFormat::Docx(crate::Conformance::Transitional);
+    session.create(format).unwrap()
+}
+
+fn type_text(session: &crate::Session<'_>, id: crate::model::DocumentId, text: String) {
+    let document = session.document(id).unwrap();
+    let base = document.snapshot().unwrap();
+    let first = base.model().order()[0];
+    document
+        .edit(base.version(), |tx| {
+            tx.replace(first, crate::model::Object::Paragraph(text))
+        })
+        .unwrap();
+}
+
+#[test]
+fn content_from_another_process_is_stored_as_sent_or_refused() {
+    use crate::model::memory::{Ledger, Priority};
+    use std::sync::atomic::AtomicBool;
+
+    let never = AtomicBool::new(false);
+    let hooks = Hooks {
+        monotonic_ms: &|| 0,
+        wall_ms: &|| 0,
+        progress: &|_| {},
+    };
+    let schedule = Schedule {
+        first_edit_ms: 0,
+        due_ms: 0,
+        queued_ms: 0,
+    };
+    let evidence = Evidence {
+        last_revision: None,
+        outcome: &|_| None,
+        observe: &Fingerprint::at,
+        branches: &[],
+    };
+    let folder = Folder::new("transfer");
+    let store = Store::open(&folder.0).unwrap();
+    for seed in 0..seeds().div_ceil(4) {
+        eprintln!("transfer seed {seed}");
+        let rng = &mut Rng::new(rng::mix(seed, "transfer"));
+        let mut session = crate::Session::default();
+        let id = blank(&mut session);
+        let texts = [rng.text(), rng.text() + "."];
+        let open = || {
+            let scope = Ledger::default().scope(Priority::Essential);
+            let document = (id, crate::DocumentApp::Doc);
+            RecoveryLog::for_worker(&store, document, (None, None), Limits::default(), scope)
+                .unwrap()
+        };
+        let log = open();
+        type_text(&session, id, texts[0].clone() + "first");
+        let first = session.capture_for_host(id, None, None).unwrap().unwrap();
+        let whole = first.encode(None).unwrap();
+        let capture = log.receive(&whole).unwrap();
+        let point = log.write(&capture, schedule, hooks, &never).unwrap().point;
+        type_text(&session, id, texts[1].clone());
+        let earlier = Some(Earlier {
+            sequence: point.sequence,
+            capture: &first,
+        });
+        let second = session.capture_for_host(id, None, earlier).unwrap();
+        let change = second.unwrap().encode(earlier).unwrap();
+        assert!(
+            change.len() < whole.len(),
+            "unchanged parts were sent again"
+        );
+
+        // A change belongs to one point and cannot be stored without it.
+        let other = open();
+        let capture = other.receive(&change).unwrap();
+        assert!(matches!(
+            other.write(&capture, schedule, hooks, &never),
+            Err(Error::Fault(Fault::Missing))
+        ));
+        for bytes in [&whole, &change] {
+            for _ in 0..8 {
+                let mut torn = bytes.clone();
+                damage(rng, &mut torn);
+                if let Ok(capture) = other.receive(&torn) {
+                    // It may be accepted or not, but it stays in the branch of its sender.
+                    let _ = other.write(&capture, schedule, hooks, &never);
+                }
+            }
+        }
+        other.discard().unwrap();
+
+        let capture = log.receive(&change).unwrap();
+        log.write(&capture, schedule, hooks, &never).unwrap();
+        log.release().unwrap();
+        let recovery = store.inspect(log.branch(), &evidence).unwrap();
+        let packed = recovery.pack().unwrap();
+        let mut session = crate::Session::default();
+        let rebuilt = session.restore_packed(&packed).unwrap().document;
+        let snapshot = session.document(rebuilt).unwrap().snapshot().unwrap();
+        let model = snapshot.model();
+        assert_eq!(
+            model.object(model.order()[0]).unwrap(),
+            &crate::model::Object::Paragraph(texts[1].clone())
+        );
+        for _ in 0..8 {
+            let mut torn = packed.clone();
+            damage(rng, &mut torn);
+            assert_eq!(session.restore_packed(&torn).is_ok(), torn == packed);
+            let mut payload = packed[HEAD..packed.len() - 32].to_vec();
+            damage(rng, &mut payload);
+            let forged = frame(Kind::Transfer, &payload);
+            if let Ok(rebuilt) = session.restore_packed(&forged) {
+                let document = session.document(rebuilt.document).unwrap();
+                assert!(document.is_modified().unwrap());
+            }
+        }
+        recovery.discard().unwrap();
+    }
+}

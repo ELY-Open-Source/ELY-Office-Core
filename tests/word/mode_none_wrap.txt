@@ -1,0 +1,15 @@
+ECMA-376-1 17.3.3.31 and 17.18.44: unkerned proportional text breaks at the last space that fits, and jc both widens the spaces of every line but the last.
+=== settings
+
+=== body
+<w:p><w:r><w:t xml:space="preserve">The quick brown fox jumps over the lazy dog while seven wizards mix five dozen jugs of liquor for a very big banquet near the river.</w:t></w:r></w:p>
+<w:p><w:pPr><w:jc w:val="both"/></w:pPr><w:r><w:t xml:space="preserve">The quick brown fox jumps over the lazy dog while seven wizards mix five dozen jugs of liquor for a very big banquet near the river.</w:t></w:r></w:p>
+=== lines
+1 | 36.00 | 36.00:The quick brown fox jumps over the lazy 
+1 | 52.34 | 36.00:dog while seven wizards mix five dozen 
+1 | 68.69 | 36.00:jugs of liquor for a very big banquet 
+1 | 85.03 | 36.00:near the river.
+1 | 101.38 | 36.00:The  | 60.12:quick  | 93.45:brown  | 133.16:fox  | 154.16:jumps  | 192.28:over  | 220.63:the  | 242.41:lazy 
+1 | 117.72 | 36.00:dog  | 62.22:while  | 96.22:seven  | 133.21:wizards  | 180.39:mix  | 205.25:five  | 229.54:dozen 
+1 | 134.06 | 36.00:jugs  | 66.42:of  | 84.59:liquor  | 124.58:for  | 147.70:a  | 161.22:very  | 191.94:big  | 216.58:banquet 
+1 | 150.41 | 36.00:near the river.

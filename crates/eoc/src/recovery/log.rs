@@ -16,10 +16,15 @@ use super::{
     SAVES, Store, close_branch, files, remove_closed, try_lock,
 };
 use crate::model::memory::{Category, Charge, Priority, Scope};
+use crate::model::tasks::{self, Scheduler, TaskSpec};
 use crate::model::{DocumentId, ModelError, Snapshot, Version};
 use crate::show::session::Checkpoint;
 use crate::storage::{CommitError, Held, OperationId, Receipt, Resolution, Write, durable};
-use crate::{Autosave, EditTarget, Running, Session, View, WriteProgress};
+use crate::tasks::{disk, on_disk, within};
+use crate::{
+    Autosave, EditTarget, Engine, EngineError, Queue, Running, Session, Task, TaskError, View,
+    WriteProgress,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Step {
@@ -222,6 +227,7 @@ pub struct RecoveryLog {
     limits: Limits,
     secret: RecoverySecret,
     scope: Scope,
+    scheduler: Option<Scheduler>,
     closing: AtomicBool,
     state: Mutex<State>,
 }
@@ -234,6 +240,13 @@ fn at(step: Step) -> impl Fn(io::Error) -> Error {
             kind: error.kind(),
         }
     }
+}
+
+fn disk_step<T>(
+    step: &impl Fn(io::Error) -> Error,
+    work: impl FnOnce() -> io::Result<T>,
+) -> Result<T, Error> {
+    disk(work).map_err(step)
 }
 
 fn cursor(
@@ -270,6 +283,36 @@ fn cursor(
     Ok(found.unwrap_or_default())
 }
 
+impl Engine {
+    /// Write one point in a task that goes on without its handle and after its document is closed.
+    /// The clocks are those of `Hooks`. Task progress counts document bytes.
+    pub fn write_recovery(
+        &self,
+        queue: Queue,
+        log: Arc<RecoveryLog>,
+        capture: Capture,
+        schedule: Schedule,
+        (monotonic_ms, wall_ms): (
+            impl Fn() -> u64 + Send + 'static,
+            impl Fn() -> u64 + Send + 'static,
+        ),
+    ) -> Result<Task<Written, Error>, EngineError> {
+        let spec = TaskSpec::new(queue).document(log.document).detached();
+        self.start(spec, move |context| {
+            let hooks = Hooks {
+                monotonic_ms: &monotonic_ms,
+                wall_ms: &wall_ms,
+                progress: &|done| context.progress(done.written, Some(done.total)),
+            };
+            log.write(&capture, schedule, hooks, context.cancel_flag())
+                .map_err(|error| match error {
+                    Error::Cancelled => TaskError::Cancelled,
+                    error => TaskError::Failed(error),
+                })
+        })
+    }
+}
+
 impl Session<'_> {
     /// Open the recovery branch of a document. Pass `parent` for a document that was itself recovered.
     pub fn start_recovery(
@@ -288,6 +331,7 @@ impl Session<'_> {
             limits,
             package.recovery_secret(),
             self.lookup(id)?.account.scope(Priority::Essential),
+            self.scheduler().cloned(),
         )
     }
 
@@ -307,6 +351,18 @@ impl Session<'_> {
     }
 
     pub(super) fn capture(
+        &self,
+        branch: Option<BranchId>,
+        snapshot: &Snapshot,
+        view: Option<&View>,
+        earlier: Option<&RecoveryContent>,
+    ) -> Result<Option<Capture>, Error> {
+        self.on_slot(Some(snapshot.version().document), || {
+            self.capture_on_slot(branch, snapshot, view, earlier)
+        })?
+    }
+
+    fn capture_on_slot(
         &self,
         branch: Option<BranchId>,
         snapshot: &Snapshot,
@@ -386,6 +442,7 @@ impl RecoveryLog {
         limits: Limits,
         secret: RecoverySecret,
         scope: Scope,
+        scheduler: Option<Scheduler>,
     ) -> Result<Self, Error> {
         Ok(Self {
             store: store.clone(),
@@ -397,6 +454,7 @@ impl RecoveryLog {
             limits,
             secret,
             scope,
+            scheduler,
             closing: AtomicBool::new(false),
             state: Mutex::new(State {
                 disk: None,
@@ -410,6 +468,7 @@ impl RecoveryLog {
     }
 
     /// Open the branch of an unprotected document that lives in another process.
+    /// Its points are written on the slot of the caller.
     pub fn for_worker(
         store: &Store,
         document: (DocumentId, crate::DocumentApp),
@@ -418,7 +477,7 @@ impl RecoveryLog {
         scope: Scope,
     ) -> Result<Self, Error> {
         let secret = RecoverySecret::none();
-        Self::new(store, document, history, limits, secret, scope)
+        Self::new(store, document, history, limits, secret, scope, None)
     }
 
     /// Take in what `Capture::encode` produced for this document.
@@ -452,8 +511,11 @@ impl RecoveryLog {
         self.parent
     }
 
+    // A write keeps this lock while it waits for the disk, so waiting here gives up the slot.
     fn state(&self) -> Result<MutexGuard<'_, State>, Error> {
-        let state = self.state.lock().map_err(|_| Error::InternalError)?;
+        let state = tasks::lock(&self.state)
+            .map_err(ModelError::from)?
+            .map_err(|_| Error::InternalError)?;
         if state.closed {
             return Err(Error::Closed);
         }
@@ -486,11 +548,24 @@ impl RecoveryLog {
         if cancel.load(Ordering::Acquire) {
             return Err(Error::Cancelled);
         }
-        Ok(())
+        Ok(tasks::checkpoint()?)
     }
 
     fn create(&self, saves: &Saves, wall_ms: u64) -> Result<Disk, Error> {
         let (vault, wrap) = self.secret.create()?;
+        let header = Branch {
+            id: self.branch,
+            created_ms: wall_ms,
+            app: self.app,
+            origin: self.origin.clone(),
+            parent: self.parent,
+            protected: wrap.is_some(),
+        };
+        let header = format::encode_branch(&header, wrap.as_ref());
+        on_disk(|| self.create_files(saves, &header, vault))?
+    }
+
+    fn create_files(&self, saves: &Saves, header: &[u8], vault: Vault) -> Result<Disk, Error> {
         let step = at(Step::Create);
         let directory = self.directory();
         if !directory.try_exists().map_err(&step)? {
@@ -509,19 +584,7 @@ impl RecoveryLog {
         if *saves != Saves::default() {
             files::replace(&directory.join(SAVES), &saves.encode()).map_err(&step)?;
         }
-        let header = Branch {
-            id: self.branch,
-            created_ms: wall_ms,
-            app: self.app,
-            origin: self.origin.clone(),
-            parent: self.parent,
-            protected: wrap.is_some(),
-        };
-        files::replace(
-            &directory.join(BRANCH),
-            &format::encode_branch(&header, wrap.as_ref()),
-        )
-        .map_err(&step)?;
+        files::replace(&directory.join(BRANCH), header).map_err(&step)?;
         durable::directory(&self.store.root).map_err(&step)?;
         Ok(Disk {
             room: self.scope.record(Category::TemporaryDisk, 0),
@@ -655,6 +718,18 @@ impl RecoveryLog {
         hooks: Hooks<'_>,
         cancel: &AtomicBool,
     ) -> Result<Written, Error> {
+        within(self.scheduler.as_ref(), Some(self.document), || {
+            self.write_on_slot(capture, schedule, hooks, cancel)
+        })?
+    }
+
+    fn write_on_slot(
+        &self,
+        capture: &Capture,
+        schedule: Schedule,
+        hooks: Hooks<'_>,
+        cancel: &AtomicBool,
+    ) -> Result<Written, Error> {
         if capture.version.document != self.document
             || capture.branch.is_some_and(|branch| branch != self.branch)
         {
@@ -684,7 +759,7 @@ impl RecoveryLog {
         };
         let directory = self.directory();
         let packs = directory.join(PACKS);
-        disk.index.drop_missing(&packs);
+        on_disk(|| disk.index.drop_missing(&packs))?;
         let mut stored =
             self.store_blocks(disk, state.last.as_ref(), capture, hooks.progress, cancel)?;
         let mut new_bytes = stored.pack.as_ref().map_or(0, |pack| pack.len);
@@ -741,12 +816,22 @@ impl RecoveryLog {
             .join(POINTS)
             .join(format!("{:016x}.{POINT}", manifest.sequence));
         let temporary = path.with_extension("tmp");
-        files::stage(&temporary, &encoded).map_err(&step)?;
-        if let Err(error) = self.check(cancel) {
-            files::remove(&temporary).map_err(&step)?;
-            return Err(error);
-        }
-        let names_synced = files::publish(&temporary, &path).map_err(&step)?;
+        disk_step(&step, || files::stage(&temporary, &encoded))?;
+        let mut tried = false;
+        let named = tasks::commit(|| {
+            self.check(cancel)?;
+            tried = true;
+            disk_step(&step, || files::publish(&temporary, &path))
+        });
+        let names_synced = match named {
+            Ok(names_synced) => names_synced,
+            Err(error) => {
+                if !tried {
+                    disk_step(&step, || files::remove(&temporary))?;
+                }
+                return Err(error);
+            }
+        };
         let durable_ms = (hooks.monotonic_ms)();
 
         let sequence = manifest.sequence;
@@ -758,15 +843,20 @@ impl RecoveryLog {
             streams: stored.streams,
             content: Arc::clone(&capture.content),
         });
-        if kind == PointKind::Base {
-            self.retire_parent();
-        }
-        let mut manifests = manifest_bytes(&directory).unwrap_or_default();
-        let peak_bytes = disk.index.bytes() + manifests;
-        let retention = self.retain(disk, &mut state.points, wall_ms, sequence, peak_bytes);
-        if retention.removed_points > 0 {
-            manifests = manifest_bytes(&directory).unwrap_or_default();
-        }
+        let (peak_bytes, retention, manifests) = on_disk(|| {
+            if kind == PointKind::Base {
+                self.retire_parent();
+            }
+            let manifests = manifest_bytes(&directory).unwrap_or_default();
+            let peak_bytes = disk.index.bytes() + manifests;
+            let retention = self.retain(disk, &mut state.points, wall_ms, sequence, peak_bytes);
+            let left = if retention.removed_points > 0 {
+                manifest_bytes(&directory).unwrap_or_default()
+            } else {
+                manifests
+            };
+            (peak_bytes, retention, left)
+        })?;
         let stored_bytes = disk.index.bytes() + manifests;
         disk.room.adjust(stored_bytes);
         let written = Written {
@@ -894,6 +984,10 @@ impl RecoveryLog {
     }
 
     pub fn begin_save(&self, intent: SaveIntent) -> Result<(), Error> {
+        on_disk(|| self.note_save(intent))?
+    }
+
+    fn note_save(&self, intent: SaveIntent) -> Result<(), Error> {
         let mut state = self.state()?;
         state
             .saves
@@ -908,6 +1002,10 @@ impl RecoveryLog {
     }
 
     pub fn settle_save(&self, operation: OperationId, result: Resolution) -> Result<(), Error> {
+        on_disk(|| self.note_result(operation, result))?
+    }
+
+    fn note_result(&self, operation: OperationId, result: Resolution) -> Result<(), Error> {
         let mut state = self.state()?;
         let position = state
             .saves
@@ -925,11 +1023,29 @@ impl RecoveryLog {
                 state.saves.committed = Some(save);
             }
         }
-        self.write_saves(&state)
+        self.write_saves(&state)?;
+        if result == Resolution::Committed && state.last.is_none() {
+            // A file holds the recovered copy now, even though it has no point of its own yet.
+            self.retire_parent();
+        }
+        Ok(())
     }
 
     fn end(&self, check: impl Fn(&State) -> Result<(), Error>, close: bool) -> Result<(), Error> {
+        tasks::require_background()?;
+        // Set before waiting for a slot, because the write to stop may hold the last one.
         self.closing.store(true, Ordering::Release);
+        on_disk(|| self.end_on_slot(check, close)).unwrap_or_else(|error| {
+            self.closing.store(false, Ordering::Release);
+            Err(error.into())
+        })
+    }
+
+    fn end_on_slot(
+        &self,
+        check: impl Fn(&State) -> Result<(), Error>,
+        close: bool,
+    ) -> Result<(), Error> {
         // Waits for a write that has reached its commit, and stops every earlier one.
         let mut state = self.state()?;
         if let Err(error) = check(&state) {

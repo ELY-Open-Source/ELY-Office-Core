@@ -138,7 +138,7 @@ impl Error {
             Self::Unsupported | Self::NotIsolated => ErrorCode::Unsupported,
             Self::StaleRevision => ErrorCode::StaleRevision,
             Self::CommitUnknown => ErrorCode::CommitUnknown,
-            Self::Conflict => ErrorCode::Conflict,
+            Self::Conflict | Self::InterfaceThread => ErrorCode::Conflict,
             Self::ResourceLimit => ErrorCode::ResourceLimit,
             Self::PasswordRequired => ErrorCode::PasswordRequired,
             Self::InvalidPassword => ErrorCode::InvalidPassword,

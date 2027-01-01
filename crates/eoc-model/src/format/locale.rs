@@ -174,6 +174,28 @@ impl Locale {
         }
     }
 
+    pub(super) fn long_date(self) -> &'static str {
+        match self {
+            Self::EnUs | Self::EnPh | Self::EnCa => "dddd, mmmm d, yyyy",
+            Self::ZhCn | Self::ZhTw | Self::ZhHk | Self::JaJp => "yyyy\"年\"m\"月\"d\"日\"",
+            Self::DeDe | Self::DeCh => "dddd, d. mmmm yyyy",
+            Self::EsEs | Self::PtBr => "dddd, d \"de\" mmmm \"de\" yyyy",
+            Self::FrFr | Self::FrCa | Self::ItIt => "dddd d mmmm yyyy",
+            _ => "dddd, d mmmm yyyy",
+        }
+    }
+
+    pub(super) fn time(self) -> &'static str {
+        match self {
+            Self::EnUs | Self::EnPh | Self::EnCa | Self::EnAu | Self::EnNz => "h:mm:ss AM/PM",
+            _ => "hh:mm:ss",
+        }
+    }
+
+    pub(super) fn ideographic(self) -> bool {
+        matches!(self, Self::ZhCn | Self::ZhTw | Self::ZhHk | Self::JaJp)
+    }
+
     pub(super) fn period(self, pm: bool) -> &'static str {
         let pair = match self {
             Self::ZhCn | Self::ZhTw | Self::ZhHk => ["上午", "下午"],

@@ -44,6 +44,20 @@ impl From<ModelError> for WorkbookSaveError {
     }
 }
 
+/// A parsed file with the fingerprint of the bytes it came from.
+pub(crate) struct Hashed(
+    pub Package,
+    pub eoc_model::Document,
+    pub Option<crate::Fingerprint>,
+);
+
+pub(crate) fn hashed((package, document): (Package, eoc_model::Document)) -> Result<Hashed> {
+    let content = package
+        .source_bytes()
+        .map(|bytes| crate::Fingerprint::of(&bytes));
+    Ok(Hashed(package, document, content))
+}
+
 impl<'a> Session<'a> {
     pub fn create(&mut self, format: FileFormat) -> Result<DocumentId> {
         let (account, (package, document)) = self.admit(|| Package::create(format))?;
@@ -172,7 +186,12 @@ impl<'a> Session<'a> {
             return Ok(id);
         }
         let opened = self.admit(|| {
-            Package::open_workbook_file(source.file, source.credential, first, observe)
+            hashed(Package::open_workbook_file(
+                source.file,
+                source.credential,
+                first,
+                observe,
+            )?)
         })?;
         self.attach_source(source, opened)
     }
@@ -192,7 +211,8 @@ impl<'a> Session<'a> {
     }
 
     pub(crate) fn open_again(&mut self, source: Source<'a>) -> Result<DocumentId> {
-        let opened = self.admit(|| Package::open_source(source.file, source.credential, None))?;
+        let opened =
+            self.admit(|| hashed(Package::open_source(source.file, source.credential, None)?))?;
         self.attach_source(source, opened)
     }
 
@@ -200,22 +220,27 @@ impl<'a> Session<'a> {
         if let Some(id) = self.find_opened(&source)? {
             return Ok(id);
         }
-        let opened =
-            self.admit(|| Package::open_source(source.file, source.credential, Some(units)))?;
+        let opened = self.admit(|| {
+            hashed(Package::open_source(
+                source.file,
+                source.credential,
+                Some(units),
+            )?)
+        })?;
         self.attach_source(source, opened)
     }
 
     pub(crate) fn attach_source(
         &mut self,
         source: Source<'a>,
-        (account, (package, document)): (Account, (Package, eoc_model::Document)),
+        (account, Hashed(package, document, content)): (Account, Hashed),
     ) -> Result<DocumentId> {
         let owner =
             (!matches!(package.input(), Input::Template(_) | Input::Import(_))).then_some(source);
         let target = match &owner {
             Some(source) => {
-                let content = package.source_bytes().ok_or(FileError::NeedsNewFile)?;
-                Some(FileTarget::opened(source.file, &content)?)
+                let content = content.ok_or(FileError::NeedsNewFile)?;
+                Some(FileTarget::opened(source.file, content)?)
             }
             None => None,
         };
@@ -288,7 +313,7 @@ impl<'a> Session<'a> {
         let read = || crate::Fingerprint::read(current);
         let found = match &doc.package {
             Some(package) => package.with_cursor(read)?,
-            None => read(),
+            None => crate::tasks::disk(read),
         };
         if found? != target.fingerprint {
             return Err(FileError::SourceChanged);
@@ -303,7 +328,7 @@ impl<'a> Session<'a> {
     pub fn prepare_load(&self, id: DocumentId, units: usize) -> Result<Option<LoadBatch>> {
         let package = self.package(id)?;
         let units = self.lookup(id)?.account.ledger().batch(units);
-        self.work(id, || package.prepare_load(units))
+        self.on_slot(Some(id), || self.work(id, || package.prepare_load(units)))?
     }
 
     pub fn prepare_workbook_load(
@@ -314,7 +339,9 @@ impl<'a> Session<'a> {
     ) -> Result<Option<LoadBatch>> {
         let package = self.package(id)?;
         let units = self.lookup(id)?.account.ledger().batch(units);
-        self.work(id, || package.prepare_workbook_load(units, observe))
+        self.on_slot(Some(id), || {
+            self.work(id, || package.prepare_workbook_load(units, observe))
+        })?
     }
 
     pub fn publish_load(&mut self, id: DocumentId, batch: LoadBatch) -> Result<()> {
@@ -444,6 +471,19 @@ impl<'a> Session<'a> {
         context: Context,
         cancel: Arc<AtomicBool>,
     ) -> std::result::Result<(Report, SavePlan), WorkbookSaveError> {
+        self.on_slot(Some(expected.document), || {
+            self.save_workbook(expected, target, calculator, context, cancel)
+        })?
+    }
+
+    fn save_workbook(
+        &self,
+        expected: Version,
+        target: SaveTarget,
+        calculator: &mut Calculator,
+        context: Context,
+        cancel: Arc<AtomicBool>,
+    ) -> std::result::Result<(Report, SavePlan), WorkbookSaveError> {
         let snapshot = self
             .document(expected.document)?
             .checked_snapshot(expected)?;
@@ -542,6 +582,18 @@ impl<'a> Session<'a> {
     }
 
     fn encode_checked(
+        &self,
+        snapshot: &Snapshot,
+        target: SaveTarget,
+        package: &Package,
+        encode: impl FnOnce(&Package) -> Result<Vec<u8>>,
+    ) -> Result<Vec<u8>> {
+        self.on_slot(Some(snapshot.version().document), || {
+            self.encode_on_slot(snapshot, target, package, encode)
+        })?
+    }
+
+    fn encode_on_slot(
         &self,
         snapshot: &Snapshot,
         target: SaveTarget,

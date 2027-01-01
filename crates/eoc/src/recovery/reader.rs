@@ -15,6 +15,7 @@ use crate::model::memory::{self, Category, Charge, Priority};
 use crate::model::{CellAddress, DocumentId, ModelError};
 use crate::show::session::{Checkpoint, CheckpointError};
 use crate::storage::{Held, Lookup, OperationId, Resolution, Storage};
+use crate::tasks::on_disk;
 use crate::{EditTarget, FileError, Fingerprint, Position, SelectMode, Session, View};
 
 /// What the host still knows about a lost document, kept outside the process that was lost.
@@ -199,6 +200,10 @@ impl Storage {
 impl Store {
     /// Verify the points of one branch and compare them with its saves and its target.
     pub fn inspect(&self, id: BranchId, evidence: &Evidence<'_>) -> Result<Recovery, Error> {
+        on_disk(|| self.examine(id, evidence))?
+    }
+
+    fn examine(&self, id: BranchId, evidence: &Evidence<'_>) -> Result<Recovery, Error> {
         let directory = self.directory(id);
         let fault = |error: io::Error| Error::Fault(error.into());
         if !directory.join(BRANCH).try_exists().map_err(fault)? {
@@ -328,7 +333,7 @@ impl Recovery {
     /// Leave out the current point, whose content turned out to be unusable, and decide again.
     pub fn fall_back(&mut self, evidence: &Evidence<'_>) -> Result<&Finding, Error> {
         let point = self.finding.point.ok_or(Error::NothingToRecover)?;
-        self.decide(evidence, Some(point))?;
+        on_disk(|| self.decide(evidence, Some(point)))??;
         Ok(&self.finding)
     }
 
@@ -492,8 +497,11 @@ impl Recovery {
         credential: Option<&[u8]>,
     ) -> Result<Restored, Error> {
         let point = self.finding.point.ok_or(Error::NothingToRecover)?;
-        let vault = Vault::open(self.wrap.as_ref(), credential)?;
-        let (manifest, table) = self.table(&vault)?;
+        let (vault, manifest, table) = session.on_slot(None, || {
+            let vault = Vault::open(self.wrap.as_ref(), credential)?;
+            let (manifest, table) = self.table(&vault)?;
+            Ok::<_, Error>((vault, manifest, table))
+        })??;
         let rebuilt = rebuild(session, table, credential, |block| {
             let id = manifest.blocks.get(block as usize).ok_or(Fault::Damaged)?;
             let raw = vault.unseal(id, &self.sealed(id)?, RAW_LIMIT)?;
@@ -523,7 +531,7 @@ impl Recovery {
     /// The manifest of the chosen point with its unsealed table.
     pub(super) fn table(&self, vault: &Vault) -> Result<(Manifest, Table), Error> {
         let point = self.finding.point.ok_or(Error::NothingToRecover)?;
-        let (manifest, sealed) = load(&self.directory, point.point.sequence)?;
+        let (manifest, sealed) = on_disk(|| load(&self.directory, point.point.sequence))??;
         let limit = manifest
             .blocks
             .len()
@@ -533,8 +541,10 @@ impl Recovery {
         Ok((manifest, table))
     }
 
-    pub(super) fn sealed(&self, id: &BlockId) -> Result<Vec<u8>, Fault> {
-        self.index.load(&self.directory.join(PACKS), id)
+    pub(super) fn sealed(&self, id: &BlockId) -> Result<Vec<u8>, Error> {
+        Ok(on_disk(|| {
+            self.index.load(&self.directory.join(PACKS), id)
+        })??)
     }
 
     fn close(mut self) -> Result<(), Error> {
@@ -552,7 +562,7 @@ impl Recovery {
     /// End a branch that needs no recovery.
     pub fn finish(self) -> Result<(), Error> {
         match self.finding.verdict {
-            Verdict::Saved | Verdict::Empty => self.close(),
+            Verdict::Saved | Verdict::Empty => on_disk(|| self.close())?,
             _ => Err(Error::Unsaved {
                 revision: self.finding.point.map_or(0, |point| point.revision),
             }),
@@ -561,7 +571,7 @@ impl Recovery {
 
     /// Give up the content on the user's explicit decision. It is not offered again.
     pub fn discard(self) -> Result<(), Error> {
-        self.close()
+        on_disk(|| self.close())?
     }
 }
 

@@ -155,7 +155,7 @@ impl Mix {
         };
         let [x, y] = direction(item.direction);
         match item.effect {
-            Appear => {}
+            Appear | Media(_) => {}
             Disappear => self.show(false, begin),
             FadeIn | FadeOut => self.fade = extent,
             WipeIn | WipeOut => {

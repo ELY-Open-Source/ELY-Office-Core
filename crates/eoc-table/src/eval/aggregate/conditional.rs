@@ -4,16 +4,17 @@ use super::range::{Series, same, size};
 use super::{
     Accumulator, Engine, EvalError, Function, Grid, Operand, Result, Shape, Value, scalar,
 };
-use crate::format::Locale;
+use crate::format::Culture;
 use crate::formula::Binary;
 use crate::organize::wildcard;
+use eoc_model::collation;
 
 mod filter;
 mod index;
 pub(in crate::eval) use index::Indexes;
 
 pub(super) struct Criterion {
-    locale: Locale,
+    culture: Culture,
     op: Binary,
     expected: Value,
     pattern: bool,
@@ -21,19 +22,13 @@ pub(super) struct Criterion {
 }
 
 impl Criterion {
-    pub(super) fn parse(
-        value: &Value,
-        database: bool,
-        engine: &Engine<'_>,
-    ) -> scalar::Scalar<Self> {
+    pub(super) fn parse(value: &Value, database: bool, engine: &Engine<'_>) -> Self {
         use Binary::*;
-        let locale = engine.locale;
-        let system = engine.model.calculation_settings().date_system;
+        let culture = engine.culture;
         let mut op = Equal;
         let mut pattern = false;
         let mut prefix = false;
         let expected = match value {
-            Value::Error(_) => return Err(value.clone()),
             Value::Blank => Value::Number(0.0),
             Value::Text(raw) => {
                 let mut text = raw.as_str();
@@ -51,27 +46,33 @@ impl Criterion {
                         break;
                     }
                 }
-                if text.eq_ignore_ascii_case("TRUE") || text.eq_ignore_ascii_case("FALSE") {
+                if text.is_empty() && !raw.is_empty() {
+                    Value::Blank
+                } else if scalar::error_rank(text).is_some() {
+                    Value::Error(text.to_ascii_uppercase())
+                } else if text.eq_ignore_ascii_case("TRUE") || text.eq_ignore_ascii_case("FALSE") {
                     Value::Boolean(text.eq_ignore_ascii_case("TRUE"))
-                } else if let Ok(n) = scalar::parse_in(text, locale) {
+                } else if let Ok(n) = scalar::parse_in(text, culture) {
                     Value::Number(n)
-                } else if let Some(day) = super::super::special::parse_date(text, system, locale) {
-                    Value::Number(day as f64)
                 } else {
                     pattern = matches!(op, Equal | NotEqual) && text.contains(['*', '?', '~']);
-                    prefix = database && !pattern && text == raw && !text.is_empty();
-                    Value::Text(text.to_uppercase())
+                    prefix = database && !pattern && text == raw;
+                    Value::Text(if pattern || prefix {
+                        text.to_uppercase()
+                    } else {
+                        collation::key(text)
+                    })
                 }
             }
             other => other.clone(),
         };
-        Ok(Self {
-            locale,
+        Self {
+            culture,
             op,
             expected,
             pattern,
             prefix,
-        })
+        }
     }
 
     fn compare(&self, order: Ordering) -> bool {
@@ -86,40 +87,31 @@ impl Criterion {
         }
     }
 
-    pub(super) fn matches(
-        &self,
-        engine: &mut Engine<'_>,
-        actual: &Value,
-        numeric_blanks: bool,
-    ) -> Result<bool> {
-        self.test(actual, numeric_blanks, |steps| engine.steps(steps))
+    pub(super) fn matches(&self, engine: &mut Engine<'_>, actual: &Value) -> Result<bool> {
+        self.test(actual, |steps| engine.steps(steps))
     }
 
-    fn test(
-        &self,
-        actual: &Value,
-        numeric_blanks: bool,
-        mut charge: impl FnMut(usize) -> Result<()>,
-    ) -> Result<bool> {
+    fn test(&self, actual: &Value, mut charge: impl FnMut(usize) -> Result<()>) -> Result<bool> {
         use Value::*;
         let unequal = self.op == Binary::NotEqual;
-        let equality = matches!(self.op, Binary::Equal | Binary::NotEqual);
         Ok(match (actual, &self.expected) {
             (Number(n), Number(target)) => self.compare(scalar::compare_numbers(*n, *target)),
             (Boolean(b), Boolean(target)) => self.compare(b.cmp(target)),
-            (Blank, Number(target)) if numeric_blanks => {
-                self.compare(scalar::compare_numbers(0.0, *target))
-            }
-            (Boolean(b), Number(target)) if numeric_blanks => {
-                self.compare(scalar::compare_numbers(f64::from(u8::from(*b)), *target))
-            }
-            (Text(s), Number(target)) if equality => {
-                scalar::parse_in(s, self.locale)
+            // Numeric text equals a number, yet <> never leaves it out.
+            (Text(s), Number(target)) if self.op == Binary::Equal => {
+                scalar::parse_in(s, self.culture)
                     .is_ok_and(|n| scalar::compare_numbers(n, *target).is_eq())
-                    != unequal
             }
-            (Blank, Text(target)) if target.is_empty() => self.compare(Ordering::Equal),
-            (Error(s), Text(target)) if equality => s.eq_ignore_ascii_case(target) != unequal,
+            // "=" and "<>" ask for blank cells. An empty criterion also accepts empty text.
+            (value, Blank) => match self.op {
+                Binary::Equal => matches!(value, Blank),
+                Binary::NotEqual => !matches!(value, Blank),
+                _ => false,
+            },
+            (Blank, Text(target)) if target.is_empty() => !self.prefix,
+            (Error(s), Error(target)) => {
+                self.compare(scalar::error_rank(s).cmp(&scalar::error_rank(target)))
+            }
             (Text(s), Text(target)) => {
                 if self.pattern {
                     let cost = s
@@ -132,7 +124,7 @@ impl Criterion {
                 } else if self.prefix {
                     s.to_uppercase().starts_with(target.as_str())
                 } else {
-                    self.compare(s.to_uppercase().cmp(target))
+                    self.compare(collation::key(s).as_str().cmp(target))
                 }
             }
             _ => unequal,
@@ -145,8 +137,6 @@ struct Conditional {
     tests: Vec<(usize, Grid)>,
     result: Option<usize>,
     function: Function,
-    average_ifs: bool,
-    sum_ifs: bool,
 }
 
 impl Conditional {
@@ -159,20 +149,17 @@ impl Conditional {
     ) -> Result<Value> {
         let mut tests = Vec::with_capacity(self.tests.len());
         for (index, values) in &self.tests {
-            let Some(value) = values.get(row, column) else {
-                return Ok(scalar::error("#N/A"));
-            };
-            match Criterion::parse(value, false, engine) {
-                Ok(test) => tests.push((*index, test)),
-                Err(error) => return Ok(error),
-            }
+            // A criteria array without this position asks for #N/A.
+            let missing = scalar::error("#N/A");
+            let value = values.get(row, column).unwrap_or(&missing);
+            tests.push((*index, Criterion::parse(value, false, engine)));
         }
         let mut acc = Accumulator::new(self.function);
         if self.result.is_none() {
             // Empty positions need no reads, even for a criterion over an entire worksheet.
             let mut blanks = true;
             for (_, test) in &tests {
-                if !test.matches(engine, &Value::Blank, false)? {
+                if !test.matches(engine, &Value::Blank)? {
                     blanks = false;
                     break;
                 }
@@ -185,14 +172,13 @@ impl Conditional {
             engine.batch(index)?;
             for (index, test) in &tests {
                 let cell = self.inputs[*index].value(engine, i)?;
-                if !test.matches(engine, cell, self.average_ifs)? {
+                if !test.matches(engine, cell)? {
                     continue 'next;
                 }
             }
             if let Some(index) = self.result {
                 let value = self.inputs[index].value(engine, i)?;
-                let direct = self.sum_ifs && matches!(value, Value::Boolean(_));
-                if let Err(error) = acc.push(value, direct) {
+                if let Err(error) = acc.push(value, false) {
                     return Ok(error);
                 }
             } else {
@@ -232,6 +218,10 @@ fn range_error(arg: &Operand) -> Option<Operand> {
     }
 }
 
+fn mismatch(extent: Shape, input: &Operand) -> Option<Operand> {
+    (!same(extent, input.shape())).then(|| Operand::error("#VALUE!"))
+}
+
 impl Engine<'_> {
     pub(super) fn aggregate_if(&mut self, name: &str, mut args: Vec<Operand>) -> Result<Operand> {
         let single = matches!(name, "SUMIF" | "AVERAGEIF" | "COUNTIF");
@@ -258,26 +248,29 @@ impl Engine<'_> {
                 "AVERAGEIF" | "AVERAGEIFS" => Function::Average,
                 _ => Function::Count,
             },
-            average_ifs: name == "AVERAGEIFS",
-            sum_ifs: name == "SUMIFS",
         };
         let extent = args.first().ok_or(EvalError::Limit)?.shape();
-        if !single && let Some(error) = target.as_ref().and_then(range_error) {
-            return Ok(error);
-        }
+        let mut failure = target.as_ref().filter(|_| !single).and_then(range_error);
         let mut output = Shape::ONE;
         let mut args = args.into_iter();
         while let Some(input) = args.next() {
-            if let Some(error) = range_error(&input) {
-                return Ok(error);
+            if failure.is_none() {
+                failure = range_error(&input).or_else(|| mismatch(extent, &input));
             }
-            if !same(extent, input.shape()) {
-                return Ok(Operand::error("#VALUE!"));
-            }
-            let index = calculation.insert(self, input)?;
             let criterion = self.materialize(args.next().ok_or(EvalError::Limit)?)?;
             output = output.join(criterion.shape);
-            calculation.tests.push((index, criterion));
+            if failure.is_none() {
+                let index = calculation.insert(self, input)?;
+                calculation.tests.push((index, criterion));
+            }
+        }
+        if !single && failure.is_none() {
+            failure = target.as_ref().and_then(|input| mismatch(extent, input));
+        }
+        // An unusable range still gives one error for each criterion.
+        if let Some(error) = failure {
+            let error = error.into_scalar();
+            return self.generate(output, |_, _| error.clone());
         }
         if let Some(input) = &mut target {
             if let Some(error) = range_error(input) {
@@ -292,8 +285,8 @@ impl Engine<'_> {
                     return Ok(Operand::error("#REF!"));
                 }
             }
-            if !same(extent, input.shape()) {
-                return Ok(Operand::error("#VALUE!"));
+            if let Some(error) = mismatch(extent, input) {
+                return Ok(error);
             }
         }
         if !count {

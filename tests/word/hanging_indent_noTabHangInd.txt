@@ -1,0 +1,7 @@
+ECMA-376-4 14.8.3.31: noTabHangInd leaves only the default stops every 36 points.
+=== settings
+<w:compat><w:noTabHangInd/><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="14"/></w:compat>
+=== body
+<w:p><w:pPr><w:ind w:left="1440" w:hanging="1440"/></w:pPr><w:r><w:t xml:space="preserve">ab</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t xml:space="preserve">cd</w:t></w:r></w:p>
+=== lines
+1 | 36.00 | 36.00:ab\t | 72.00:cd

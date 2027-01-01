@@ -3,6 +3,8 @@ mod checkpoints;
 use eoc_model::{Object, Snapshot, TextAnchor};
 use eoc_text::{FontEnvironment, Fonts};
 
+use super::finish::{Finished, used_fonts};
+use super::typography::normal_size;
 use super::{
     OutputPage, Pager, PaginationError, PrintOptions, Result, TextPosition, affected, body::Body,
     position, tables::Continuation,
@@ -19,6 +21,8 @@ pub struct PaginationProgress {
     pub reused_prefix: u32,
     pub reused_suffix: u32,
     pub reflowed_objects: usize,
+    /// Pages whose running text, alignment and review marks were made again for this revision.
+    pub finished_pages: usize,
 }
 
 #[derive(Clone)]
@@ -40,6 +44,7 @@ struct Layout {
     group: Option<Tail>,
     paragraph: Option<super::flow::Continuation>,
     pages: Vec<OutputPage>,
+    finished: Finished,
     progress: PaginationProgress,
 }
 
@@ -83,24 +88,32 @@ fn needs_count(
 }
 
 impl Layout {
-    fn compatible(&self, snapshot: &Snapshot, options: &PrintOptions, pager: &Pager<'_>) -> bool {
+    fn compatible(
+        &self,
+        snapshot: &Snapshot,
+        options: &PrintOptions,
+        pager: &Pager<'_>,
+    ) -> Result<bool> {
         let model = self.snapshot.model();
-        self.snapshot.version().document == snapshot.version().document
-            && self.fonts == pager.fonts.environment()
-            && model.has_word_settings() == pager.model.has_word_settings()
-            && model.word_settings() == pager.model.word_settings()
-            && model.theme() == pager.model.theme()
-            && self.comments == pager.comments
-            && self.frame.initial_owner == pager.owner
-            && self.options.review == options.review
-            && self.options.comments == options.comments
-            && self.options.show_hidden == options.show_hidden
-            && self.options.print_revisions == options.print_revisions
-            && self.options.update_fields == options.update_fields
-            && self.options.show_full_content == options.show_full_content
-            && self.options.default_style == options.default_style
-            && self.options.date == options.date
-            && self.options.printer == options.printer
+        Ok(
+            self.snapshot.version().document == snapshot.version().document
+                && normal_size(model)? == normal_size(pager.model)?
+                && self.fonts == pager.fonts.environment()
+                && model.has_word_settings() == pager.model.has_word_settings()
+                && model.word_settings() == pager.model.word_settings()
+                && model.theme() == pager.model.theme()
+                && self.comments == pager.comments
+                && self.frame.initial_owner == pager.owner
+                && self.options.review == options.review
+                && self.options.comments == options.comments
+                && self.options.show_hidden == options.show_hidden
+                && self.options.print_revisions == options.print_revisions
+                && self.options.update_fields == options.update_fields
+                && self.options.show_full_content == options.show_full_content
+                && self.options.default_style == options.default_style
+                && self.options.date == options.date
+                && self.options.printer == options.printer,
+        )
     }
 
     fn matches(&self, snapshot: &Snapshot, fonts: &Fonts, options: &PrintOptions) -> bool {
@@ -110,19 +123,12 @@ impl Layout {
     }
 
     fn check_fonts(&self, fonts: &Fonts) -> Result<()> {
-        let mut used = std::collections::BTreeSet::new();
-        let pending = self
-            .frame
-            .pages
-            .last()
-            .filter(|_| self.progress.total.is_none());
-        for page in self.pages.iter().chain(pending) {
-            for line in &page.lines {
-                for cluster in &line.line.clusters {
-                    if used.insert(cluster.font) {
-                        fonts.bytes(cluster.font)?;
-                    }
-                }
+        self.finished.check_fonts(self.pages.len(), fonts)?;
+        if self.progress.total.is_none()
+            && let Some(pending) = self.frame.pages.last()
+        {
+            for font in used_fonts(pending) {
+                fonts.bytes(font)?;
             }
         }
         Ok(())
@@ -147,6 +153,7 @@ impl Layout {
             group: None,
             paragraph: None,
             pages: Vec::new(),
+            finished: Finished::default(),
             progress: PaginationProgress {
                 previous_total,
                 ..Default::default()
@@ -178,6 +185,7 @@ impl Layout {
             pager.end_notes(true)?;
         }
         while next < len && pager.pages.len() <= limit {
+            eoc_model::tasks::checkpoint()?;
             let ids = &self.body.ids;
             let range = &self.body.sections[section];
             if next == range.start && next != 0 && self.table.is_none() && self.paragraph.is_none()
@@ -271,7 +279,7 @@ impl Layout {
             pager.fixed.retain(|v| v.page < count);
             pager.region.active = false;
         }
-        pager.decorate()?;
+        self.progress.finished_pages += pager.finish(&mut self.finished)?;
         if !pager.pages.starts_with(&self.pages) {
             let at = self
                 .pages
@@ -292,6 +300,9 @@ impl Layout {
         self.progress.confirmed =
             u32::try_from(self.pages.len()).map_err(|_| PaginationError::ResourceLimit)?;
         self.progress.total = done.then_some(self.progress.confirmed);
+        if done {
+            self.finished.truncate(self.pages.len());
+        }
         Ok(())
     }
 }
@@ -408,7 +419,7 @@ impl Pagination {
         let effective = crate::metrics::effective(options, snapshot.model());
         let mut pager = Pager::new(snapshot.model(), fonts, &effective)?;
         let mut current = if let Some(old) = previous
-            && old.compatible(snapshot, options, &pager)
+            && old.compatible(snapshot, options, &pager)?
         {
             old.check_fonts(pager.fonts)?;
             if old.matches(snapshot, pager.fonts, options) {
@@ -421,6 +432,8 @@ impl Pagination {
                     old.progress.total.or(old.progress.previous_total),
                 )?;
                 let changed = affected::changed(&old.snapshot, snapshot, &old.options, options)?;
+                let mut old = old;
+                layout.finished = std::mem::take(&mut old.finished);
                 reuse = Reuse::prepare(old, &mut layout, &changed);
                 layout
             }

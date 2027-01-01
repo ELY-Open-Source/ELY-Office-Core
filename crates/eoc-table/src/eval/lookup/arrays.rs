@@ -98,7 +98,7 @@ fn take(
     let count = optional_number(engine, args.next(), i64::from(shape.columns))?;
     let (column, columns) = take_axis(count, shape.columns)?;
     let selected = slice(engine, &source, row, column, Shape { rows, columns })?;
-    Ok(engine.materialize(selected)?.result())
+    Ok(selected)
 }
 
 struct SortKey {
@@ -109,7 +109,7 @@ struct SortKey {
 impl SortKey {
     fn cmp(&self, a: usize, b: usize) -> Ordering {
         match (&self.values[a], &self.values[b]) {
-            (Key::Blank, Key::Blank) | (Key::Error(_), Key::Error(_)) => Ordering::Equal,
+            (Key::Blank, Key::Blank) => Ordering::Equal,
             (Key::Blank, _) => Ordering::Greater,
             (_, Key::Blank) => Ordering::Less,
             (x, y) if self.descending => y.cmp(x),
@@ -140,6 +140,14 @@ fn internal_keys(
 ) -> Checked<(bool, Vec<SortKey>)> {
     let indices = order_grid(engine, args.next())?;
     let orders = order_grid(engine, args.next())?;
+    if !orders.shape.single() && orders.values.len() != indices.values.len() {
+        return Err(invalid().into());
+    }
+    for grid in [&indices, &orders] {
+        for value in &grid.values {
+            integer(value, engine.culture)?;
+        }
+    }
     let columns = optional_bool(engine, args.next(), false)?;
     let count = length(grid.shape, columns) as usize;
     let mut keys = Vec::new();
@@ -148,11 +156,11 @@ fn internal_keys(
         return Err(invalid().into());
     }
     for (row, col) in coordinates(shape) {
-        let index = integer(value_at(&indices, row, col)?, engine.locale)?;
+        let index = integer(value_at(&indices, row, col)?, engine.culture)?;
         if index < 1 || index > i64::from(length(grid.shape, !columns)) {
             return Err(invalid().into());
         }
-        let reverse = descending(integer(value_at(&orders, row, col)?, engine.locale)?)?;
+        let reverse = descending(integer(value_at(&orders, row, col)?, engine.culture)?)?;
         engine.steps(count)?;
         engine.charge(count * size_of::<Key>() + size_of::<SortKey>())?;
         let mut values = Vec::with_capacity(count);
@@ -199,6 +207,12 @@ fn external_keys(
 }
 
 fn sort(engine: &mut Engine<'_>, source: Operand, args: Args, external: bool) -> Checked<Operand> {
+    if let Some(error) = args.as_slice().iter().find_map(|arg| match arg {
+        Operand::Scalar(error @ Value::Error(_)) => Some(error.clone()),
+        _ => None,
+    }) {
+        return Err(error.into());
+    }
     let data = engine.materialize(source)?;
     let (columns, keys) = if external {
         external_keys(engine, data.shape, args)?
@@ -318,7 +332,12 @@ fn unique(
 }
 
 pub(super) fn apply(engine: &mut Engine<'_>, name: &str, mut args: Args) -> Checked<Operand> {
-    let source = next(&mut args)?;
+    let source = match next(&mut args)? {
+        Operand::Missing if matches!(name, "SORT" | "UNIQUE") => {
+            Operand::Scalar(Value::Number(0.0))
+        }
+        source => source,
+    };
     let shape = rectangle(&source)?;
     match name {
         "TAKE" => take(engine, source, shape, args),

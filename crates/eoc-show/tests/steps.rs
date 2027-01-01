@@ -121,7 +121,7 @@ fn presets_never_show_early_or_vanish_before_their_end() -> Result<(), Error> {
             GrowShrink => assert_eq!(middle.scale, 1.25),
             Appear => assert!(middle.visible),
             Disappear => assert!(!middle.visible),
-            Path(_) => unreachable!(),
+            Path(_) | Media(_) => unreachable!(),
         }
     }
     Ok(())

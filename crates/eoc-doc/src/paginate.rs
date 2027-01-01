@@ -2,6 +2,7 @@ mod affected;
 mod anchors;
 mod body;
 mod columns;
+mod finish;
 mod flow;
 mod hyphens;
 mod incremental;
@@ -22,7 +23,9 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use eoc_model::{EMU_PER_TWIP, Model, ModelError, Object, ObjectId, Section, Snapshot, TableError};
+use eoc_model::{
+    EMU_PER_TWIP, Model, ModelError, Object, ObjectId, Section, Shared, Snapshot, TableError,
+};
 use eoc_text::{Fonts, LayoutError, LineBox, TextStyle};
 
 use crate::{FieldError, PageLayout, PlacedPicture, ReviewView, WrapRect, page_layout};
@@ -185,19 +188,19 @@ pub struct OutputPage {
     pub in_section: u32,
     pub displayed: String,
     pub parity_blank: bool,
-    pub overflow: Vec<BodyOverflow>,
+    pub overflow: Shared<BodyOverflow>,
     pub width: i64,
     pub height: i64,
-    pub lines: Vec<PrintedLine>,
-    pub flow: Vec<FlowLine>,
-    pub fragments: Vec<CellFragment>,
+    pub lines: Shared<PrintedLine>,
+    pub flow: Shared<FlowLine>,
+    pub fragments: Shared<CellFragment>,
     pub review_area: Option<WrapRect>,
-    pub balloons: Vec<PrintedBalloon>,
-    pub rects: Vec<PrintedRect>,
-    pub images: Vec<PrintedImage>,
-    pub equations: Vec<PrintedEquation>,
+    pub balloons: Shared<PrintedBalloon>,
+    pub rects: Shared<PrintedRect>,
+    pub images: Shared<PrintedImage>,
+    pub equations: Shared<PrintedEquation>,
     /// Objects whose baseline used a font absent from the supplied printer metrics.
-    pub marker_printer_fallbacks: Vec<(ObjectId, eoc_text::FontId)>,
+    pub marker_printer_fallbacks: Shared<(ObjectId, eoc_text::FontId)>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -357,7 +360,7 @@ pub(crate) fn paginate_sections(
     pager.body()?;
     pager.close_region(true)?;
     pager.flush_notes(true)?;
-    pager.decorate()?;
+    pager.finish(&mut finish::Finished::default())?;
     Ok((pager.pages, pager.starts))
 }
 
@@ -408,17 +411,5 @@ impl<'a> Pager<'a> {
         }
         pager.new_page()?;
         Ok(pager)
-    }
-
-    fn decorate(&mut self) -> Result<()> {
-        self.align_columns()?;
-        self.order_images()?;
-        self.review_output()?;
-        self.running_text()?;
-        for page in &mut self.pages {
-            page.marker_printer_fallbacks.sort_unstable();
-            page.marker_printer_fallbacks.dedup();
-        }
-        Ok(())
     }
 }

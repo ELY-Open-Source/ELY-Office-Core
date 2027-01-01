@@ -37,7 +37,8 @@ impl Number {
                         }
                     }
                 }
-                Token::Point if point.is_none() && exponent.is_none() => point = Some(i),
+                // A second point is a literal between decimals.
+                Token::Point if exponent.is_none() => point = point.or(Some(i)),
                 Token::Exponent(_) if exponent.is_none() && width > 0 => {
                     exponent = Some(i);
                     digits = 0;
@@ -60,7 +61,7 @@ impl Number {
                 _ => return Err(FormatError::InvalidFormat),
             }
         }
-        if digits == 0 {
+        if digits == 0 && (point.is_none() || exponent.is_some()) {
             return Err(FormatError::InvalidFormat);
         }
         let exponent = exponent.unwrap_or(tokens.len());
@@ -96,9 +97,25 @@ impl Number {
         value: f64,
         locale: Locale,
         out: &mut Formatted,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let (number, exponent) = self.rounded(tokens, value)?;
+        let zero = number.value(0, 1.0)? == 0.0;
         let (whole, fraction) = number.parts();
+        // Zero with an exponent fills every integer placeholder.
+        let filled: Vec<Token>;
+        let tokens = if zero && exponent.is_some() {
+            filled = tokens
+                .iter()
+                .enumerate()
+                .map(|(i, token)| match token {
+                    Token::Digit(_) if i < self.point => Token::Digit('0'),
+                    other => other.clone(),
+                })
+                .collect();
+            &filled
+        } else {
+            tokens
+        };
         integer(&tokens[..self.point], &whole, self.grouping, locale, out)?;
         if self.point < self.exponent {
             out.text.push(locale.decimal());
@@ -119,7 +136,7 @@ impl Number {
                 out,
             )?;
         }
-        Ok(())
+        Ok(!zero)
     }
 }
 
@@ -159,12 +176,14 @@ pub(super) fn integer(
                     {
                         out.text.push(locale.group());
                     }
-                    let digit = if left > whole.len() {
-                        b'0'
+                    if left <= whole.len() {
+                        out.text
+                            .push(char::from(whole.as_bytes()[whole.len() - left]));
+                    } else if kind == '?' {
+                        out.space('0');
                     } else {
-                        whole.as_bytes()[whole.len() - left]
-                    };
-                    out.text.push(char::from(digit));
+                        out.text.push('0');
+                    }
                     left -= 1;
                 }
             }

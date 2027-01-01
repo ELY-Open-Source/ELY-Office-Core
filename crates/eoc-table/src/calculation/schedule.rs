@@ -17,12 +17,29 @@ fn check_stop(cancel: &AtomicBool) -> Result<(), Error> {
     Ok(())
 }
 
+/// Results a formula waits for one by one before the rest of its range is calculated ahead of it.
+const SINGLE: usize = 16;
+
+/// A formula on the path that found several cells of one range without a result.
+struct Reading {
+    owner: usize,
+    area: CellRange,
+    found: usize,
+    /// Cells still to calculate before the owner is evaluated again. The number doubles each time.
+    left: usize,
+    /// The path above the owner starts with a cell that the owner has not asked for yet.
+    ahead: bool,
+}
+
 // Ordinary precedents occupy one address slot each. Only a detected back-edge needs iteration state.
 #[derive(Default)]
 struct Path {
     cells: Vec<Address>,
     active: HashMap<Address, usize>,
     groups: Vec<Group>,
+    readings: Vec<Reading>,
+    /// A cycle passed through a cell calculated ahead, so every request must be a real one.
+    exact: bool,
     sheets: HashMap<ObjectId, usize>,
 }
 
@@ -36,6 +53,70 @@ impl Path {
         for at in self.cells.drain(start..) {
             self.active.remove(&at);
         }
+        self.readings.retain(|r| r.owner < start);
+    }
+
+    /// Notes that the last formula on the path needs this cell.
+    fn wait(&mut self, next: Address, inputs: &[CellRange]) {
+        let owner = self.cells.len() - 1;
+        if let Some(reading) = self.readings.last_mut().filter(|r| r.owner == owner) {
+            if contains(reading.area, next) {
+                reading.found += 1;
+                reading.ahead = false;
+                if reading.found >= SINGLE {
+                    reading.left = reading.found;
+                }
+                return;
+            }
+            self.readings.pop();
+        }
+        let area = inputs
+            .iter()
+            .find(|&&area| contains(area, next) && (area.row_count > 1 || area.column_count > 1));
+        if let Some(&area) = area {
+            self.readings.push(Reading {
+                owner,
+                area,
+                found: 1,
+                left: 0,
+                ahead: false,
+            });
+        }
+    }
+
+    /// The cell after this one in the range that the last formula reads. It is due in this round anyway.
+    fn follow(&mut self, done: Address, round: &Round<'_>, dirty: &CellSet) -> Option<Address> {
+        let owner = self.cells.len().checked_sub(1)?;
+        let reading = self.readings.last_mut().filter(|r| r.owner == owner)?;
+        reading.ahead = false;
+        if reading.left == 0 || self.exact || !self.groups.is_empty() {
+            return None;
+        }
+        let rows = done.row..reading.area.rows().end;
+        let rest = CellRange {
+            first_row: rows.start,
+            row_count: rows.end - rows.start,
+            ..reading.area
+        };
+        let next = round
+            .todo
+            .range(rest)
+            .find(|&at| at > done && dirty.contains(&at) && !round.failures.contains_key(&at));
+        reading.left = if next.is_some() { reading.left - 1 } else { 0 };
+        reading.found += usize::from(next.is_some());
+        reading.ahead = next.is_some();
+        next
+    }
+
+    /// Goes back to the first formula with a cell calculated ahead of it, when there is one.
+    fn retreat(&mut self) -> bool {
+        let Some(owner) = self.readings.iter().find(|r| r.ahead).map(|r| r.owner) else {
+            return false;
+        };
+        self.pop(owner + 1);
+        self.readings.clear();
+        self.exact = true;
+        true
     }
 
     fn current(&self) -> Option<&Group> {
@@ -251,11 +332,12 @@ impl Round<'_> {
         let empty = BTreeMap::new();
         let mut path = Path::default();
         loop {
-            check_stop(self.cancel)?;
+            self.pause()?;
             let (at, estimates) = match path.current() {
                 Some(g) => (path.cells[g.cursor], &g.estimates),
                 None => (path.cells.last().copied().unwrap_or(root), &empty),
             };
+            self.attempts += 1;
             let mut step = self.poll(engine, at, estimates)?;
             if let Step::Require(next) = step {
                 if path.cells.is_empty() {
@@ -263,11 +345,19 @@ impl Round<'_> {
                 }
                 if !path.active.contains_key(&next) {
                     self.mark_precedent(next)?;
+                    if path.groups.is_empty() && !path.exact {
+                        path.wait(next, &engine.inputs(at));
+                    }
+                } else if path.retreat() {
+                    continue;
                 }
                 if path.request(next, self, iteration)? {
                     continue;
                 }
                 step = Step::Failed(Failure::Limit);
+            }
+            if matches!(step, Step::Deferred) && path.retreat() {
+                continue;
             }
             if matches!(step, Step::Deferred) && (path.current().is_none() || iteration.is_some()) {
                 return Ok(());
@@ -293,6 +383,9 @@ impl Round<'_> {
                 }
                 if !path.cells.is_empty() {
                     path.pop(path.cells.len() - 1);
+                }
+                if let Some(next) = path.follow(at, self, &engine.dirty) {
+                    path.push(next);
                 }
             }
             if path.cells.is_empty() {

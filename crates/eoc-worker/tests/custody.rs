@@ -11,17 +11,18 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use common::stop_own_child;
-use eoc::model::{Equation, Object};
-use eoc::recovery::{Hooks, Limits, Reason, Verdict};
+use eoc::desk::{Answer, Basis, Command, Operation, Query, Question, Request};
+use eoc::model::{CellAddress, CellValue, Object};
+use eoc::recovery::{Hooks, Limits, Reason, Uncovered, Verdict};
 use eoc::storage::{CommitError, Purpose, SaveError, Target};
-use eoc::{Autosave, Conformance, FileFormat, FilePhase, SaveTarget, Session};
-use eoc_worker::Command::{InsertAtom, Inspect};
+use eoc::{Autosave, Conformance, EditTarget, FileFormat, FilePhase, SaveTarget, Session};
 use eoc_worker::{
     Custody, DocumentApp, Error, FileOpened, IdlePool, Instance, KeepError, KeptEvent, Reclaim,
     Restored, SessionKey, Settlement,
 };
 
 const DOC: DocumentApp = DocumentApp::Doc;
+const APPS: [DocumentApp; 3] = [DOC, DocumentApp::Table, DocumentApp::Show];
 const ROOM: &str = "EOC_CUSTODY_ROOM";
 const STAGE: &str = "EOC_CUSTODY_STAGE";
 static NEVER: AtomicBool = AtomicBool::new(false);
@@ -29,6 +30,7 @@ static NEVER: AtomicBool = AtomicBool::new(false);
 struct Room {
     root: PathBuf,
     keep: bool,
+    app: DocumentApp,
     pool: IdlePool,
     clock: Cell<u64>,
 }
@@ -40,7 +42,8 @@ impl Room {
         Self {
             root,
             keep,
-            pool: IdlePool::new(program, 0, &[DOC], None).unwrap(),
+            app: DOC,
+            pool: IdlePool::new(program, 0, &APPS, None).unwrap(),
             clock: Cell::new(0),
         }
     }
@@ -62,16 +65,16 @@ impl Room {
     }
 
     fn host(&self) -> Instance<'_> {
-        Instance::start_keeping(&self.pool, DOC, self.custody()).unwrap()
+        Instance::start_keeping(&self.pool, self.app, self.custody()).unwrap()
     }
 
     fn file(&self, name: &str) -> PathBuf {
         self.root.join("files").join(name)
     }
 
-    fn document(&self, name: &str, atoms: &[&str]) -> PathBuf {
+    fn document(&self, name: &str, lines: &[&str]) -> PathBuf {
         let path = self.file(name);
-        fs::write(&path, package(atoms)).unwrap();
+        fs::write(&path, package(lines)).unwrap();
         path
     }
 
@@ -119,48 +122,69 @@ impl Drop for Room {
     }
 }
 
-fn package(atoms: &[&str]) -> Vec<u8> {
+/// A text document with one paragraph for each line.
+fn package(lines: &[&str]) -> Vec<u8> {
     let mut session = Session::default();
     let id = session
         .create(FileFormat::Docx(Conformance::Transitional))
         .unwrap();
     let document = session.document(id).unwrap();
     let blank = document.snapshot().unwrap();
+    let first = blank.model().order()[0];
     let made = document.edit(blank.version(), |tx| {
-        for atom in atoms {
-            tx.insert(Object::Equation(Equation::Atom((*atom).into())))?;
+        tx.replace(first, Object::Paragraph(lines[0].into()))?;
+        for line in &lines[1..] {
+            tx.insert(Object::Paragraph((*line).into()))?;
         }
         Ok(())
     });
     session.encode(&made.unwrap(), SaveTarget::NewFile).unwrap()
 }
 
-fn atoms(data: &[u8]) -> Vec<String> {
+fn lines(data: &[u8]) -> Vec<String> {
     let mut session = Session::default();
     let id = session.open_bytes(data).unwrap();
     let snapshot = session.document(id).unwrap().snapshot().unwrap();
     let model = snapshot.model();
     let objects = model.order().iter().map(|&id| model.object(id).unwrap());
     objects
-        .filter_map(|object| match object {
-            Object::Equation(Equation::Atom(text)) => Some(text.clone()),
-            _ => None,
+        .map(|object| match object {
+            Object::Paragraph(text) => text.clone(),
+            other => panic!("{other:?}"),
         })
         .collect()
 }
 
 fn on_disk(path: &Path) -> Vec<String> {
-    atoms(&fs::read(path).unwrap())
+    lines(&fs::read(path).unwrap())
 }
 
+fn change(
+    host: &mut Instance<'_>,
+    key: SessionKey,
+    operation: Operation,
+) -> Result<u64, KeepError> {
+    let request = Request {
+        basis: Basis::revision(host.revision(key)?),
+        view: None,
+        command: Command::Transaction(vec![operation]),
+    };
+    Ok(host.apply(key, &request)?.version.revision)
+}
+
+fn ask(host: &mut Instance<'_>, key: SessionKey, query: Query) -> Answer {
+    let basis = Basis::revision(host.revision(key).unwrap());
+    host.ask(key, &Question { basis, query }).unwrap()
+}
+
+fn try_insert(host: &mut Instance<'_>, key: SessionKey, text: &str) -> Result<u64, KeepError> {
+    let text = text.into();
+    change(host, key, Operation::InsertParagraph { before: None, text })
+}
+
+/// Add a paragraph at the end.
 fn insert(host: &mut Instance<'_>, key: SessionKey, text: &str) -> u64 {
-    let revision = host.checkpoint(key).unwrap().revision;
-    let ticket = host
-        .enqueue(key, revision, InsertAtom(text.into()))
-        .unwrap();
-    let done = host.run_next().unwrap().unwrap();
-    assert_eq!(done.ticket, ticket);
-    done.result.unwrap().revision
+    try_insert(host, key, text).unwrap()
 }
 
 /// The content of a document as the worker holds it, without touching its file or its state.
@@ -483,6 +507,142 @@ fn a07_a_worker_lost_around_any_step_leaves_a_whole_file_and_the_newest_content(
     }
 }
 
+/// A07. The worker is lost during a recovery, and again before the copy has a point of its own.
+#[test]
+fn a07_a_worker_lost_during_and_right_after_a_recovery_is_recovered_again() {
+    for edited in [false, true] {
+        let room = Room::new();
+        let path = room.document("report.docx", &["1"]);
+        let mut host = room.host();
+        let key = new(host.open_file(&path, 0).unwrap());
+        insert(&mut host, key, "2");
+        assert_eq!(room.points(&mut host), 1);
+        let kill = |host: &Instance<'_>| stop_own_child(host.pid().unwrap()).unwrap();
+        kill(&host);
+        assert_eq!(host.take_affected().unwrap().len(), 1);
+
+        assert_eq!(host.begin_recovery().unwrap(), Some(key));
+        kill(&host);
+        assert!(host.finish_recovery().is_err());
+        assert_eq!(host.take_affected().unwrap()[0].session, key);
+        assert!(!host.is_isolated(key).unwrap());
+        assert!(recover_all(&mut host)[0].1.is_ok());
+        assert_eq!(content(&room, &mut host, key), ["1", "2"]);
+
+        if edited {
+            insert(&mut host, key, "3");
+        }
+        kill(&host);
+        assert_eq!(host.take_affected().unwrap().len(), 1);
+        assert!(recover_all(&mut host)[0].1.is_ok());
+        assert_eq!(content(&room, &mut host, key), ["1", "2"]);
+        let found = host.recovered(key).unwrap().unwrap().clone();
+        assert_eq!(found.from, Restored::Point);
+        assert_eq!(found.held_revision, 1);
+        let uncovered = found.finding.unwrap().uncovered;
+        let expected = edited.then_some(Uncovered {
+            first: 2,
+            last: Some(2),
+        });
+        assert_eq!(uncovered, expected);
+
+        // Once a file holds the copy, its old branch is not offered to anyone again.
+        let copy = room.file("copy.docx");
+        host.save_as(key, Target::new_file(&copy).unwrap()).unwrap();
+        assert!(room.custody().store.branches().unwrap().is_empty());
+        kill(&host);
+        assert_eq!(host.take_affected().unwrap().len(), 1);
+        assert!(recover_all(&mut host)[0].1.is_ok());
+        let found = host.recovered(key).unwrap().unwrap();
+        assert_eq!(found.from, Restored::File);
+        assert_eq!(content(&room, &mut host, key), ["1", "2"]);
+        assert_eq!(on_disk(&path), ["1"]);
+        host.close(key).unwrap();
+        host.shutdown().unwrap();
+    }
+}
+
+/// A07. The worker is lost while it is busy, wherever that is, and again while it recovers.
+#[test]
+fn a07_a_worker_lost_in_the_middle_of_its_work_keeps_everything_confirmed() {
+    const FIRST: usize = 600;
+    let numbers: Vec<_> = (1..=FIRST).map(|n| n.to_string()).collect();
+    let numbers: Vec<_> = numbers.iter().map(String::as_str).collect();
+    let mut interrupted = 0;
+    for round in 0..24u64 {
+        let room = Room::new();
+        let path = room.document("report.docx", &numbers);
+        let mut host = room.host();
+        let key = new(host.open_file(&path, 0).unwrap());
+        let (mut confirmed, mut saved) = (FIRST, FIRST);
+        let pid = host.pid().unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                std::thread::sleep(Duration::from_millis(3 * round));
+                // The host may already have noticed the end and collected the process.
+                stop_own_child(pid).ok();
+            });
+            for n in FIRST + 1..FIRST + 70 {
+                if try_insert(&mut host, key, &n.to_string()).is_err() {
+                    interrupted += 1;
+                    break;
+                }
+                room.poll(&mut host, room.clock.get());
+                let due = room.clock.get() + Autosave::RECOVERY_INTERVAL_MS;
+                for (_, event) in room.poll(&mut host, due) {
+                    match event {
+                        KeptEvent::Point(Ok(_)) => confirmed = n,
+                        _ => interrupted += 1,
+                    }
+                }
+                if n % 3 == 0 {
+                    match host.save(key) {
+                        Ok(_) => (confirmed, saved) = (n, n),
+                        Err(_) => interrupted += 1,
+                    }
+                }
+                if host.pid().is_none() {
+                    break;
+                }
+            }
+        });
+        assert_eq!(host.take_affected().unwrap().len(), 1, "{round}");
+        assert_eq!(on_disk(&path).len(), saved, "{round}");
+
+        assert_eq!(host.begin_recovery().unwrap(), Some(key));
+        let pid = host.pid().unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                std::thread::sleep(Duration::from_micros(400 * round));
+                stop_own_child(pid).ok();
+            });
+            interrupted += usize::from(host.finish_recovery().is_err());
+        });
+        assert_eq!(host.take_affected().unwrap().len(), 1, "{round}");
+        if host.is_isolated(key).unwrap() {
+            // Lost twice in a row, so the document waits for the user.
+            assert_eq!(host.begin_recovery().unwrap(), None);
+            host.retry(key).unwrap();
+        }
+        assert!(recover_all(&mut host)[0].1.is_ok(), "{round}");
+        let found = content(&room, &mut host, key);
+        let whole: Vec<_> = (1..=found.len()).map(|n| n.to_string()).collect();
+        assert_eq!(found, whole, "{round}");
+        assert!(
+            found.len() >= confirmed,
+            "{round} {} {confirmed}",
+            found.len()
+        );
+        assert_eq!(on_disk(&path).len(), saved, "{round}");
+        assert_eq!(room.records(), 0, "{round}");
+        assert_eq!(fs::read_dir(room.file("")).unwrap().count(), 1, "{round}");
+        host.discard(key).unwrap();
+        assert!(room.custody().store.branches().unwrap().is_empty());
+        host.shutdown().unwrap();
+    }
+    eprintln!("stage=interrupted_requests count={interrupted}");
+}
+
 /// A07. Points that cannot be read are passed over, and the file is the last resort.
 #[test]
 fn a07_damaged_points_fall_back_to_an_older_one_and_then_to_the_file() {
@@ -726,9 +886,9 @@ fn a07_a_host_lost_at_an_arbitrary_moment_leaves_whole_files_and_points() {
         let room = Room::new();
         let path = room.document("report.docx", &["1"]);
         lose_host(&room, "loop", Duration::from_millis(37 * round));
-        let whole = |atoms: &[String]| {
-            let expected: Vec<_> = (1..=atoms.len()).map(|n| n.to_string()).collect();
-            assert_eq!(atoms, expected, "{round}");
+        let whole = |lines: &[String]| {
+            let expected: Vec<_> = (1..=lines.len()).map(|n| n.to_string()).collect();
+            assert_eq!(lines, expected, "{round}");
         };
         let mut host = room.host();
         let found = host.recover_lost(0).unwrap();
@@ -830,9 +990,8 @@ fn a22_a_lost_worker_with_100_files_recovers_each_one_on_its_own_terms() {
     fs::remove_file(&keys[DAMAGED].1).unwrap();
 
     // The other instance answers while this one has lost everything.
-    let read = other.enqueue(peer, 0, Inspect).unwrap();
-    let done = other.run_next().unwrap().unwrap();
-    assert_eq!((done.ticket, done.result.unwrap().revision), (read, 0));
+    let answer = ask(&mut other, peer, Query::Info);
+    assert!(matches!(answer, Answer::Info(info) if info.version.revision == 0 && !info.modified));
 
     let recovered = recover_all(&mut host);
     assert_eq!(recovered.len(), 100);
@@ -845,7 +1004,7 @@ fn a22_a_lost_worker_with_100_files_recovers_each_one_on_its_own_terms() {
         result.unwrap();
         let found = host.recovered(key).unwrap().unwrap().clone();
         let verdict = found.finding.as_ref().unwrap().verdict.clone();
-        let (expected, atoms, file): (_, &[&str], &[&str]) = match case(n) {
+        let (expected, lines, file): (_, &[&str], &[&str]) = match case(n) {
             Saved => (Verdict::Saved, &["1", "2", "3"], &["1", "2", "3"]),
             OldPoint | Unsaved => (Verdict::Recover, &["1", "2"], &["1"]),
             Replaced => (
@@ -860,7 +1019,7 @@ fn a22_a_lost_worker_with_100_files_recovers_each_one_on_its_own_terms() {
             ),
         };
         assert_eq!(verdict, expected, "{n}");
-        assert_eq!(content(&room, &mut host, key), atoms, "{n}");
+        assert_eq!(content(&room, &mut host, key), lines, "{n}");
         assert_eq!(on_disk(&keys[n].1), file, "{n}");
         let missing = found.finding.unwrap().uncovered.is_some();
         assert_eq!(missing, case(n) == OldPoint, "{n}");
@@ -868,4 +1027,126 @@ fn a22_a_lost_worker_with_100_files_recovers_each_one_on_its_own_terms() {
     assert_eq!(host.begin_recovery().unwrap(), None);
     host.shutdown().unwrap();
     other.shutdown().unwrap();
+}
+
+fn first_table(host: &mut Instance<'_>, key: SessionKey) -> CellAddress {
+    let Answer::Objects(objects) = ask(host, key, Query::Objects { first: 0, count: 1 }) else {
+        unreachable!()
+    };
+    CellAddress {
+        table: objects[0].id,
+        row: 1,
+        column: 2,
+    }
+}
+
+fn first_slide(host: &mut Instance<'_>, key: SessionKey) -> eoc::desk::SlideInfo {
+    let Answer::Slides(mut slides) = ask(host, key, Query::Slides) else {
+        unreachable!()
+    };
+    slides.remove(0)
+}
+
+fn mark(host: &mut Instance<'_>, key: SessionKey, app: DocumentApp, text: &str) {
+    let operation = match app {
+        DocumentApp::Doc => Operation::InsertParagraph {
+            before: None,
+            text: text.into(),
+        },
+        DocumentApp::Table => Operation::SetCell {
+            cell: first_table(host, key),
+            value: CellValue::Text(text.into()),
+        },
+        DocumentApp::Show => Operation::SetNotes {
+            slide: first_slide(host, key).id,
+            text: text.into(),
+        },
+    };
+    change(host, key, operation).unwrap();
+}
+
+fn marked(host: &mut Instance<'_>, key: SessionKey, app: DocumentApp) -> String {
+    let target = match app {
+        DocumentApp::Doc => {
+            let query = Query::Objects {
+                first: 0,
+                count: usize::MAX,
+            };
+            let Answer::Objects(objects) = ask(host, key, query) else {
+                unreachable!()
+            };
+            EditTarget::Object(objects.last().unwrap().id)
+        }
+        DocumentApp::Table => EditTarget::Cell(first_table(host, key)),
+        DocumentApp::Show => return first_slide(host, key).notes,
+    };
+    let Answer::Text(text) = ask(host, key, Query::Text(target)) else {
+        unreachable!()
+    };
+    text
+}
+
+/// A07 for every format that can be saved: text, cells and notes survive a point and a save.
+#[test]
+fn a07_a_lost_worker_gives_back_documents_of_every_format() {
+    use eoc::Conformance::{Strict, Transitional};
+    use eoc::OdfVersion::V1_4;
+    for format in [
+        FileFormat::Docx(Transitional),
+        FileFormat::Docx(Strict),
+        FileFormat::Xlsx(Transitional),
+        FileFormat::Pptx(Transitional),
+        FileFormat::Odt(V1_4),
+        FileFormat::Ods(V1_4),
+        FileFormat::Odp(V1_4),
+    ] {
+        let app = format.app();
+        let mut room = Room::new();
+        room.app = app;
+        let path = room.file("original");
+        let mut session = Session::default();
+        let id = session.create(format).unwrap();
+        let blank = session.document(id).unwrap().snapshot().unwrap();
+        let original = session.encode(&blank, SaveTarget::NewFile).unwrap();
+        fs::write(&path, &original).unwrap();
+        let mut host = room.host();
+        let key = new(host.open_file(&path, 0).unwrap());
+        let kill = |host: &Instance<'_>| stop_own_child(host.pid().unwrap()).unwrap();
+
+        mark(&mut host, key, app, "in a point 点");
+        assert_eq!(room.points(&mut host), 1, "{format:?}");
+        kill(&host);
+        assert_eq!(host.take_affected().unwrap().len(), 1);
+        assert!(recover_all(&mut host)[0].1.is_ok(), "{format:?}");
+        assert_eq!(marked(&mut host, key, app), "in a point 点", "{format:?}");
+        assert_eq!(fs::read(&path).unwrap(), original, "{format:?}");
+
+        let extension = match app {
+            DocumentApp::Doc => ["docx", "odt"],
+            DocumentApp::Table => ["xlsx", "ods"],
+            DocumentApp::Show => ["pptx", "odp"],
+        };
+        let odf = matches!(
+            format,
+            FileFormat::Odt(_) | FileFormat::Ods(_) | FileFormat::Odp(_)
+        );
+        let copy = room.file(&format!("copy.{}", extension[usize::from(odf)]));
+        host.save_as(key, Target::new_file(&copy).unwrap()).unwrap();
+        mark(&mut host, key, app, "in the file");
+        let target = Target::existing(&copy).unwrap();
+        let write = host.prepare_save(key, Purpose::Save, target).unwrap();
+        let write = write.unwrap();
+        let operation = write.operation();
+        kill(&host);
+        let result = room.custody().storage.commit(write, &NEVER);
+        let saved = host.finish_save(key, operation, &result).unwrap();
+        assert!(!saved.modified, "{format:?}");
+        assert_eq!(host.take_affected().unwrap().len(), 1);
+        assert!(recover_all(&mut host)[0].1.is_ok(), "{format:?}");
+        let found = host.recovered(key).unwrap().unwrap();
+        assert_eq!(found.from, Restored::File, "{format:?}");
+        assert_eq!(marked(&mut host, key, app), "in the file", "{format:?}");
+        host.close(key).unwrap();
+        host.shutdown().unwrap();
+    }
 }

@@ -83,7 +83,14 @@ pub(super) fn height(
         return Err(PaginationError::InvalidGeometry);
     }
     let leading = actual - metrics.ascent - metrics.descent;
-    let ascent = (metrics.ascent + if leading < 0 { leading } else { leading / 2 }).max(0);
+    let below = matches!(line, Some(LineSpacing::Exact(_)))
+        && model.word_settings().enabled("noExtraLineSpacing");
+    let above = match leading {
+        ..0 => leading,
+        _ if below => 0,
+        _ => leading / 2,
+    };
+    let ascent = (metrics.ascent + above).max(0);
     Ok((actual, ascent))
 }
 

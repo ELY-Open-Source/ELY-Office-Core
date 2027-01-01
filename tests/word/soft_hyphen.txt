@@ -1,0 +1,8 @@
+ECMA-376-1 17.3.3.29: a soft hyphen allows a break and is drawn only there.
+=== settings
+<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>
+=== body
+<w:p><w:r><w:t xml:space="preserve">The quick brown fox jumps over extra</w:t></w:r><w:r><w:softHyphen/></w:r><w:r><w:t>ordinary dog</w:t></w:r></w:p>
+=== lines
+1 | 36.00 | 36.00:The quick brown fox jumps over extra­
+1 | 52.34 | 36.00:ordinary dog

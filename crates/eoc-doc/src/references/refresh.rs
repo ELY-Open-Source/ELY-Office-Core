@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use eoc_model::{Document, FieldCode, Snapshot};
 use eoc_text::Fonts;
 
@@ -55,11 +57,12 @@ fn selection(
     Ok((selected, mode))
 }
 
-fn shift_hyphens(
-    options: &mut PrintOptions,
-    plan: &[edit::ParagraphEdit],
-) -> Result<(), PaginationError> {
-    for edit in plan {
+fn shift_hyphens(options: &mut PrintOptions, plan: &edit::Plan) -> Result<(), PaginationError> {
+    // Rewritten entries have no hyphenation data of their own.
+    for id in plan.lists.iter().flat_map(edit::ListEdit::paragraphs) {
+        options.hyphens.remove(&id);
+    }
+    for edit in &plan.paragraphs {
         let Some(stops) = options.hyphens.get_mut(&edit.paragraph) else {
             continue;
         };
@@ -84,12 +87,15 @@ fn shift_hyphens(
     Ok(())
 }
 
+/// Each step with the paragraphs its preview created.
+type History = Vec<(edit::Plan, Vec<eoc_model::ObjectId>)>;
+
 fn resolve(
     snapshot: &Snapshot,
     fonts: &mut Fonts,
     options: &PrintOptions,
     command: Option<FieldCommand<'_>>,
-    history: &mut Vec<Vec<edit::ParagraphEdit>>,
+    history: &mut History,
 ) -> Result<(Snapshot, Vec<OutputPage>), PaginationError> {
     let mut current = snapshot.clone();
     let mut options = options.clone();
@@ -103,34 +109,47 @@ fn resolve(
         }
         let pending = evaluate(current.model(), &index, &ids, &layout, mode)?;
         let plan = edit::plan(&current, pending)?;
-        let Some(first) = plan.first() else {
+        if plan.is_empty() {
             return Ok((current, pages));
-        };
-        if history.len() >= 16 || history.contains(&plan) {
-            let id = ids
-                .into_iter()
-                .find(|id| id.paragraph == first.paragraph)
-                .ok_or(eoc_model::ModelError::InvalidLocation)?;
+        }
+        if history.len() >= 16 || history.iter().any(|(earlier, _)| *earlier == plan) {
+            let id = match plan.paragraphs.first() {
+                Some(first) => ids
+                    .into_iter()
+                    .find(|id| id.paragraph == first.paragraph)
+                    .ok_or(eoc_model::ModelError::InvalidLocation)?,
+                None => plan.lists[0].field,
+            };
             eprintln!(
                 "stage=field_layout field={id:?} passes={} code=Unstable",
                 history.len()
             );
             return Err(ReferenceError::Unstable(id).into());
         }
-        current = current.preview_edit(|tx| edit::write(tx, &plan))?;
+        let mut created = Vec::new();
+        current = current.preview_edit(|tx| {
+            created = edit::write(tx, &plan, &BTreeMap::new())?;
+            Ok(())
+        })?;
         shift_hyphens(&mut options, &plan)?;
         ids.retain_mut(|id| {
-            let Ok(i) = plan.binary_search_by_key(&id.paragraph, |edit| edit.paragraph) else {
+            let Ok(i) = plan
+                .paragraphs
+                .binary_search_by_key(&id.paragraph, |edit| edit.paragraph)
+            else {
                 return true;
             };
-            let Some(&moved) = plan[i].relocated.get(&id.index) else {
+            let Some(&moved) = plan.paragraphs[i].relocated.get(&id.index) else {
                 return false;
             };
             id.index = moved;
             true
         });
         index = reference_index(current.model())?;
-        history.push(plan);
+        if !plan.lists.is_empty() {
+            ids.retain(|&id| field(current.model(), id).is_ok());
+        }
+        history.push((plan, created));
     }
 }
 
@@ -150,8 +169,10 @@ pub fn refresh_fields(
         return Ok(document.checked_snapshot(version)?);
     }
     Ok(document.edit(version, |tx| {
-        for plan in &history {
-            edit::write(tx, plan)?;
+        let mut made = BTreeMap::new();
+        for (plan, previewed) in &history {
+            let created = edit::write(tx, plan, &made)?;
+            made.extend(previewed.iter().copied().zip(created));
         }
         Ok(())
     })?)

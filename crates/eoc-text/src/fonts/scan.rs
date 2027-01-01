@@ -1,11 +1,24 @@
 use std::collections::BTreeSet;
+use std::convert::Infallible;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use eoc_model::parallel;
+use eoc_model::tasks::{self, SpreadError};
 
 use super::{Discovery, Fonts, LayoutError, Parsed};
+
+/// Why no file of a scan was read.
+fn refused(error: SpreadError<Infallible>) -> LayoutError {
+    LayoutError::Io(match error {
+        SpreadError::Step(never) => match never {},
+        SpreadError::Task(tasks::Error::Cancelled) => ErrorKind::Interrupted,
+        SpreadError::Task(tasks::Error::Thread(kind)) => kind,
+        SpreadError::Task(_) => ErrorKind::WouldBlock,
+        SpreadError::Panicked => panic!("reading a font file panicked"),
+    })
+}
 
 fn font_file(path: &Path) -> bool {
     path.extension()
@@ -81,11 +94,23 @@ impl Fonts {
     }
 
     fn scan(&mut self, roots: Vec<PathBuf>, optional: bool) -> Discovery {
+        if tasks::require_background().is_err() {
+            let blocked = |root| (root, LayoutError::Io(ErrorKind::WouldBlock));
+            return Discovery {
+                faces: Vec::new(),
+                failures: roots.into_iter().map(blocked).collect(),
+            };
+        }
         let mut walk = Walk::default();
         walk.run(roots, optional);
         let home = self.scope().cloned();
         let parsed = parallel::map(&walk.files, |buffer: &mut Vec<u8>, (_, target)| {
-            Parsed::load(target.clone(), home.as_ref(), buffer)
+            Ok(Parsed::load(target.clone(), home.as_ref(), buffer))
+        });
+        // A stopped scan reports every file, so none is missing without a reason.
+        let parsed = parsed.unwrap_or_else(|error| {
+            let reason = refused(error);
+            walk.files.iter().map(|_| Err(reason)).collect()
         });
         let mut faces = BTreeSet::new();
         let mut failures = walk.failures;

@@ -346,9 +346,7 @@ impl Pager<'_> {
         let mut total = 0;
         for NoteRule { flow, format } in rules {
             let style = eoc_render::text_style(&self.options.default_style, format);
-            let (metrics, _) = self
-                .fonts
-                .style_metrics_for_printer(&style, self.options.printer.as_deref())?;
+            let (metrics, _) = self.mark_metrics(&style)?;
             let grid = grid.filter(|_| flow.snap_to_grid != Some(false));
             let single = super::super::spacing::natural(metrics)?;
             total += height(self.model, metrics, flow.line, grid, false)?.0

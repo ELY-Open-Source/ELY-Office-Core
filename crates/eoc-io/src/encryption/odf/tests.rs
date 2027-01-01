@@ -261,3 +261,21 @@ fn per_entry_profiles_are_never_converted_to_whole_package_on_save() -> Result<(
     }
     Ok(())
 }
+
+#[test]
+fn key_derivation_threads_count_against_the_compute_limit() -> Result<()> {
+    use eoc_model::tasks::{Queue, Scheduler, TaskSpec, available_compute};
+
+    let plain = odf::blank(DocumentApp::Doc, OdfVersion::V1_4)?.encode()?;
+    let original = encrypted(&plain)?;
+    let scheduler = Scheduler::new(NonZeroUsize::MIN);
+    let spec = TaskSpec::new(Queue::Standard);
+    let opened = scheduler
+        .enter(spec, || open(&original, CREDENTIAL))
+        .unwrap()?;
+    assert!(opened.0 == plain);
+    let stats = scheduler.stats();
+    assert_eq!(stats.peak, available_compute().unwrap().get().min(2));
+    assert_eq!(stats.running, 0);
+    Ok(())
+}

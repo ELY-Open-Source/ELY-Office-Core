@@ -848,7 +848,7 @@ fn wider_numbering_and_restarts_preserve_the_number_anchor_and_explicit_text_tab
 fn decimal_tabs_use_the_column_origin_with_hanging_indents_and_paint_leaders_and_bars() -> Result<()>
 {
     let mut model = word(&[])?;
-    let id = paragraph(&mut model, "A\t12.34", section(3, 2800))?;
+    let id = paragraph(&mut model, "A\t\t12.34", section(3, 2800))?;
     properties(
         &mut model,
         id,
@@ -874,7 +874,10 @@ fn decimal_tabs_use_the_column_origin_with_hanging_indents_and_paint_leaders_and
     let line = &output[0].lines[0];
     let clusters = &line.line.clusters;
     assert_eq!(line.x, MARGIN + 100 * EMU_PER_TWIP);
-    assert!(clusters[1].glyphs.len() > 1);
+    // ECMA-376-4 §14.8.3.31: the hanging indent is the first stop.
+    assert!(clusters[1].glyphs.is_empty());
+    assert_eq!(line.x + clusters[2].start, MARGIN + 300 * EMU_PER_TWIP);
+    assert!(clusters[2].glyphs.len() > 1);
     let point = clusters
         .iter()
         .find(|c| &line.text[c.bytes.clone()] == ".")
@@ -882,7 +885,7 @@ fn decimal_tabs_use_the_column_origin_with_hanging_indents_and_paint_leaders_and
     assert_eq!(line.x + point.start, MARGIN + 1200 * EMU_PER_TWIP);
     assert_eq!(output[0].rects[0].x, MARGIN + 1800 * EMU_PER_TWIP);
     assert_eq!(output[0].rects[0].height, line.line.thickness);
-    mapping(&output, id, "A\t12.34");
+    mapping(&output, id, "A\t\t12.34");
     Ok(())
 }
 

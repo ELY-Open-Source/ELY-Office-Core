@@ -1,19 +1,27 @@
-"""excel_answers.py screen|make|ask|join|all: compare formula cases with Excel. screen and ask need Excel.
+"""excel_answers.py screen|make|ask|join|freeze|all: compare formula cases with Excel. screen and ask need Excel.
 
 screen finds the formulas Excel refuses to accept, make writes the others as workbooks, ask lets Excel answer them, join
-writes one answer file for each workbook. The Rust test crates/eoc/tests/excel_answers.rs reads those files.
+writes one answer file for each workbook, freeze keeps one case for each behaviour in tests/excel. The Rust test
+crates/eoc/tests/excel_answers.rs reads both.
 """
+import itertools
 import json
+import re
 import subprocess
 import sys
 from collections import defaultdict
 from pathlib import Path
 
-from excel_book import BLOCK, column, place, write
-from excel_cases import ROOT, build, dated, fixture
+from excel_book import ACROSS, BLOCK, column, place, write
+from excel_cases import NUMBER, ROOT, SMALL, build, dated, fixture
 
 OUT = ROOT / "bench/out/excel"
+FROZEN = ROOT / "tests/excel"
 OFFICE = ROOT.parents[1] / "office.py"
+
+
+CURATED = {*NUMBER, *SMALL}
+MOST = 1450
 
 
 def script(name, limit, *args):
@@ -88,20 +96,101 @@ def answer(sheet, row, col, found):
     return [f"{rows}x{columns}"] + [block.get((r, c), "-") for r in range(rows) for c in range(columns)]
 
 
+def entries(name, placed):
+    """Each case as sheet, function, formula and answer, in the order that gives the cell of a case again."""
+    found = cells(OUT / f"{name}.after.tsv")
+    return [(sheet, function, formula, answer(sheet, row, col, found)) for sheet, row, col, function, formula in placed]
+
+
+def text(name, old, cases):
+    """book, input and function lines, then one line for each case: sheet, formula, answer."""
+    facts = json.loads((OUT / f"{name}.json").read_text("utf-8"))
+    if "error" in facts:
+        raise ValueError((name, facts["error"]))
+    lines = [f"book\t{name}\t{1904 if old else 1900}\t{facts['version']}.{facts['build']}"]
+    lines += [f"input\t{ref}\t{show(value)}" for ref, value in fixture()]
+    last = None
+    for sheet, function, formula, values in cases:
+        if function != last:
+            lines.append(f"function\t{function}")
+            last = function
+        lines.append("\t".join([sheet, formula, *values]))
+    return "\n".join(lines) + "\n"
+
+
 def join():
     for name, old, placed in books():
-        facts = json.loads((OUT / f"{name}.json").read_text("utf-8"))
-        if "error" in facts:
-            raise ValueError((name, facts["error"]))
+        (OUT / f"{name}.tsv").write_text(text(name, old, entries(name, placed)), encoding="utf-8", newline="\n")
+        print(name, len(placed))
+
+
+def split(call):
+    """The arguments of a call, or the whole formula."""
+    match = re.fullmatch(r"=[A-Z][A-Z0-9.]*\((.*)\)", call)
+    parts, depth, quoted, last = [], 0, False, 0
+    for i, char in enumerate(match[1] if match else ""):
+        quoted ^= char == '"'
+        if not quoted:
+            depth += (char in "({") - (char in ")}")
+            if depth < 0:
+                return [call]
+            if char == "," and not depth:
+                parts.append(match[1][last:i])
+                last = i + 1
+    return [*parts, match[1][last:]] if match else [call]
+
+
+def behaviours(case):
+    """What a case tests: every pair of its arguments with the kind of answer.
+
+    Random numbers count only by sign, fraction and size, answers by type and shape."""
+    sheet, function, formula, values = case
+
+    def number(match):
+        if match[0] in CURATED:
+            return match[0]
+        value = float(match[0])
+        return ("-" if value < 0 else "+") + ("i" if value == int(value) else "f") + str(len(str(int(abs(value)))) > 3)
+    outside = "".join(part if part.startswith('"') else re.sub(r"(?<![A-Z!:\d.])-?\d+(?:\.\d+)?(?:E[+-]?\d+)?", number, part)
+                      for part in re.split(r'("(?:[^"]|"")*")', formula))
+    kinds = tuple(value if value[:2] in ("e:", "b:") or "x" in value[:3] else value[:2] for value in values)
+    args = list(enumerate(split(outside)))
+    pairs = itertools.combinations(args, 2) if len(args) > 2 else [tuple(args)]
+    return [(function, len(args), pair, kinds) for pair in pairs]
+
+
+def freeze():
+    FROZEN.mkdir(parents=True, exist_ok=True)
+    seen, kept, total = set(), 0, 0
+    for name, old, placed in books():
+        cases = []
         found = cells(OUT / f"{name}.after.tsv")
-        lines = [f"book\t{name}\t{1904 if old else 1900}\t{facts['version']}.{facts['build']}"]
-        lines += [f"input\tD\t{ref}\t{show(value)}" for ref, value in fixture()]
-        for sheet, row, col, function, formula in placed:
-            lines.append("\t".join(["case", sheet, f"{column(col)}{row}", function, formula, *answer(sheet, row, col, found)]))
-        (OUT / f"{name}.tsv").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
-        print(name, len(placed), facts["seconds"])
+        # A result beside the last column may have spilled there, and has no room in the frozen workbook.
+        edge = {formula for sheet, row, col, _, formula in placed
+                if sheet == "S" and col == ACROSS["S"] and (row, col + 1) in found["S"]}
+        for case in entries(name, placed):
+            total += 1
+            if case[2] in edge:
+                continue
+            # These answers depend on the place of the cell, which is another one in the frozen workbook.
+            if re.search(r"\b(ROW|COLUMN)\(\)", case[2]) or "e:#SPILL!" in case[3]:
+                continue
+            new = {(key, old) for key in behaviours(case)} - seen
+            if new:
+                seen |= new
+                cases.append(case)
+        groups = defaultdict(list)
+        for case in cases:
+            groups[case[1]].append(case)
+        # Large families are thinned evenly. The generator still makes them in full.
+        cases = [group[i * len(group) // count] for function, group in groups.items()
+                 for count in [len(group) if function == "TEXT" else min(len(group), MOST)] for i in range(count)]
+        kept += len(cases)
+        (FROZEN / f"{name}.tsv").write_text(text(name, old, cases), encoding="utf-8", newline="\n")
+    size = sum(path.stat().st_size for path in FROZEN.glob("*.tsv"))
+    print(f"{kept} of {total} cases, {size} bytes")
 
 
 if __name__ == "__main__":
-    for step in ("screen", "make", "ask", "join") if sys.argv[1] == "all" else (sys.argv[1],):
+    for step in ("screen", "make", "ask", "join", "freeze") if sys.argv[1] == "all" else (sys.argv[1],):
         globals()[step]()

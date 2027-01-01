@@ -14,11 +14,19 @@ pub(crate) struct Step {
 pub(crate) struct Mark {
     pub time: u64,
     pub steps: Vec<Step>,
+    /// How often each media call was made, by the place of its effect.
+    pub fired: Vec<u64>,
 }
 
 impl Mark {
     fn fits(&self, timeline: &Timeline) -> bool {
         self.steps.len() == timeline.groups.len()
+            && self.fired.len() == timeline.items.len()
+            && self
+                .fired
+                .iter()
+                .zip(&timeline.cues)
+                .all(|(&count, cue)| count == 0 || self.steps[cue.group].at_ms.is_some())
             && self.steps.iter().all(|step| {
                 let Some(at) = step.at_ms else {
                     return step.seek_ms.is_none() && step.click.is_none() && !step.completed;
@@ -40,6 +48,7 @@ impl Timeline {
     pub(crate) fn mark(&self) -> Mark {
         Mark {
             time: self.time,
+            fired: self.fired.clone(),
             steps: self
                 .groups
                 .iter()
@@ -65,6 +74,7 @@ impl Timeline {
             group.completed = step.completed;
         }
         self.time = mark.time;
+        self.fired.clone_from(&mark.fired);
         Ok(())
     }
 }

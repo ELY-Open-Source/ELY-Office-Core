@@ -1,0 +1,7 @@
+ECMA-376-1 17.3.2.35: spacing adds its pitch to every character.
+=== settings
+<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>
+=== body
+<w:p><w:r><w:rPr><w:spacing w:val="36"/></w:rPr><w:t xml:space="preserve">abc</w:t></w:r></w:p>
+=== lines
+1 | 36.00 | 36.00:a | 44.53:b | 53.71:c

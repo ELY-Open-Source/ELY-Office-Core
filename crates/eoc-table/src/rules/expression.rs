@@ -166,7 +166,7 @@ fn compare(a: &Value, b: &Value) -> Option<Ordering> {
         (Error(_), _) | (_, Error(_)) => return None,
         (Number(a), Number(b)) => a.partial_cmp(b)?,
         (Boolean(a), Boolean(b)) => a.cmp(b),
-        (Text(a), Text(b)) => a.to_uppercase().cmp(&b.to_uppercase()),
+        (Text(a), Text(b)) => eoc_model::collation::compare(a, b),
         (Blank, Blank) => Ordering::Equal,
         (Blank, Number(n)) => 0f64.partial_cmp(n)?,
         (Blank, Text(s)) => str::cmp("", s),

@@ -7,12 +7,14 @@ use crate::{
 };
 
 mod branch;
+mod media;
 mod path;
 mod schedule;
 mod targets;
 mod units;
 
 pub use branch::{AnimationBranch, AnimationNext, AnimationRestart};
+pub use media::MediaCall;
 pub use path::{MotionGuide, MotionOrigin};
 pub use schedule::{AnimationClock, AnimationCue};
 pub use targets::{AnimationFailure, AnimationFault};
@@ -49,6 +51,8 @@ pub enum AnimationEffect {
     ZoomOut,
     FloatOut,
     Path(String),
+    /// Has no look of its own. Its target must be a media object.
+    Media(MediaCall),
 }
 
 impl AnimationEffect {
@@ -280,6 +284,7 @@ impl SlideAnimation {
         } else if self.motion != MotionGuide::default() {
             return Err(ModelError::InvalidAnimation);
         }
+        self.check_call(model)?;
         use AnimationBuild::*;
         if (self.interval_ms != 0 || self.backwards) && !self.stepped()
             || self.split != AnimationSplit::None
@@ -330,12 +335,14 @@ impl Model {
         for item in &items {
             item.validate(self, slide)?;
         }
+        let before = self.deck.animations.get(&slide).cloned();
+        let before = before.as_deref().unwrap_or_default();
         if items.is_empty() {
             self.deck.animations.remove(&slide);
-        } else if self.slide_animations(slide)? != items {
+        } else if before != items {
             self.deck.animations.insert(slide, items.into());
         }
-        Ok(())
+        self.follow_calls(slide, before)
     }
 
     pub(super) fn copy_animations(

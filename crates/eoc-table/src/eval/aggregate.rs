@@ -8,7 +8,7 @@ use super::{
     CellAddress, CellRange, Engine, EvalError, Grid, ModelError, Operand, Result, Shape, Value,
     scalar, start, table,
 };
-use crate::format::Locale;
+use crate::format::Culture;
 use eoc_render::simd::Kernels;
 use statistics::{Moments, ordered, permut};
 
@@ -101,11 +101,9 @@ impl Accumulator {
         }
     }
 
-    fn add(&mut self, n: f64) -> scalar::Scalar<()> {
+    // An overflow stays in the sum, because an error in a later input takes its place.
+    fn add(&mut self, n: f64) {
         let sum = self.result + n;
-        if !sum.is_finite() {
-            return Err(scalar::error("#NUM!"));
-        }
         // Preserve the rounding residual in source order, including cancellation.
         self.correction += if self.result.abs() >= n.abs() {
             (self.result - sum) + n
@@ -113,21 +111,21 @@ impl Accumulator {
             (n - sum) + self.result
         };
         self.result = sum;
-        Ok(())
     }
 
     fn push(&mut self, value: &Value, direct: bool) -> scalar::Scalar<()> {
-        self.push_in(value, direct, Locale::default())
+        self.push_in(value, direct, Culture::default())
     }
 
-    fn push_in(&mut self, value: &Value, direct: bool, locale: Locale) -> scalar::Scalar<()> {
+    fn push_in(&mut self, value: &Value, direct: bool, culture: Culture) -> scalar::Scalar<()> {
         use Function::*;
         if self.function == CountA {
             self.count += u64::from(!matches!(value, Value::Blank));
             return Ok(());
         }
         if self.function == Count {
-            if matches!(value, Value::Number(_)) || direct && scalar::numeric(value, locale).is_ok()
+            if matches!(value, Value::Number(_))
+                || direct && scalar::numeric(value, culture).is_ok()
             {
                 self.count += 1;
             }
@@ -137,8 +135,11 @@ impl Accumulator {
             if !direct && matches!(value, Value::Blank | Value::Text(_)) {
                 return Ok(());
             }
-            if scalar::logical(value)? {
-                self.result += 1.0;
+            match scalar::logical(value) {
+                Ok(true) => self.result += 1.0,
+                Ok(false) => {}
+                Err(_) if matches!(value, Value::Text(_)) => return Ok(()),
+                Err(error) => return Err(error),
             }
             self.count += 1;
             return Ok(());
@@ -146,19 +147,19 @@ impl Accumulator {
         let n = match value {
             Value::Number(n) => *n,
             Value::Error(_) => return Err(value.clone()),
-            _ if direct => scalar::numeric(value, locale)?,
+            _ if direct => scalar::numeric(value, culture)?,
             _ => return Ok(()),
         };
         match self.function {
             Min | Max | Product if self.count == 0 => self.result = n,
             Min => self.result = self.result.min(n),
             Max => self.result = self.result.max(n),
-            Product => self.result = product(self.result, n)?,
+            Product => self.result = product(self.result, n),
             SampleDeviation | PopulationDeviation | SampleVariance | PopulationVariance => {
                 self.moments.record(n, self.count);
             }
-            Sum | Average => self.add(n)?,
-            Squares => self.add(product(n, n)?)?,
+            Sum | Average => self.add(n),
+            Squares => self.add(product(n, n)),
             Median | Mode | Rank(_) => self.items.push(n),
             _ => unreachable!(),
         }
@@ -216,11 +217,9 @@ impl Accumulator {
     }
 }
 
-fn product(left: f64, right: f64) -> scalar::Scalar<f64> {
-    match scalar::number(left * right) {
-        Value::Number(n) => Ok(n),
-        error => Err(error),
-    }
+fn product(left: f64, right: f64) -> f64 {
+    let result = left * right;
+    if result.is_subnormal() { 0.0 } else { result }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -231,9 +230,9 @@ struct Skip {
     nested: bool,
 }
 
-fn code(value: Value, locale: Locale) -> scalar::Scalar<u8> {
-    let n = scalar::numeric(&value, locale)?;
-    if n.fract() != 0.0 || !(0.0..=255.0).contains(&n) {
+fn code(value: Value, culture: Culture) -> scalar::Scalar<u8> {
+    let n = scalar::numeric(&value, culture)?.trunc();
+    if !(0.0..=255.0).contains(&n) {
         return Err(scalar::error("#VALUE!"));
     }
     Ok(n as u8)
@@ -244,7 +243,7 @@ impl Engine<'_> {
         let mut args = args.into_iter();
         let number = match code(
             self.scalar(args.next().ok_or(EvalError::Limit)?)?,
-            self.locale,
+            self.culture,
         ) {
             Ok(n @ (1..=11 | 101..=111)) => n,
             Ok(_) => return Ok(Operand::error("#VALUE!")),
@@ -258,13 +257,15 @@ impl Engine<'_> {
         };
         let mut acc = Accumulator::new(Function::numbered(number % 100));
         for arg in args {
-            let area = match arg {
-                Operand::Areas(areas) if areas.len() == 1 => areas[0],
+            let areas = match arg {
+                Operand::Areas(areas) => areas,
                 Operand::Scalar(e @ Value::Error(_)) => return Ok(Operand::Scalar(e)),
                 _ => return Ok(Operand::error("#VALUE!")),
             };
-            if let Some(error) = self.aggregate_area(area, &mut acc, skip)? {
-                return Ok(Operand::Scalar(error));
+            for area in areas {
+                if let Some(error) = self.aggregate_area(area, &mut acc, skip)? {
+                    return Ok(Operand::Scalar(error));
+                }
             }
         }
         Ok(Operand::Scalar(acc.finish()))
@@ -348,11 +349,7 @@ impl Engine<'_> {
 
     pub(super) fn aggregate(&mut self, name: &str, mut args: Vec<Operand>) -> Result<Operand> {
         use Function::*;
-        // These functions ignore errors inside references and arrays but propagate direct errors.
-        let mut skip = Skip {
-            errors: matches!(name, "SUMSQ" | "STDEV" | "STDEV.S"),
-            ..Skip::default()
-        };
+        let mut skip = Skip::default();
         let mut k = None;
         let function = match name {
             "AND" => And,
@@ -365,8 +362,8 @@ impl Engine<'_> {
                 Rank(14)
             }
             "PERMUT" => {
-                let locale = self.locale;
-                return self.map_scalars(args, |v| permut(v, locale));
+                let culture = self.culture;
+                return self.map_scalars(args, |v| permut(v, culture));
             }
             "SUMPRODUCT" => return self.sum_product(args),
             "SUMIF" | "SUMIFS" | "COUNTIF" | "COUNTIFS" | "AVERAGEIF" | "AVERAGEIFS" | "MAXIFS"
@@ -374,15 +371,26 @@ impl Engine<'_> {
             "DSUM" | "DAVERAGE" | "DCOUNT" | "DCOUNTA" | "DMAX" | "DMIN" | "DPRODUCT" | "DGET"
             | "DSTDEV" | "DSTDEVP" | "DVAR" | "DVARP" => return self.database(name, args),
             "AGGREGATE" => {
-                let number = match code(self.scalar(args.remove(0))?, self.locale) {
-                    Ok(n @ 1..=19) => n,
-                    Ok(_) => return Ok(Operand::error("#VALUE!")),
-                    Err(e) => return Ok(Operand::Scalar(e)),
+                let number = match code(self.scalar(args.remove(0))?, self.culture) {
+                    Err(e @ Value::Error(_)) if e != scalar::error("#VALUE!") => {
+                        return Ok(Operand::Scalar(e));
+                    }
+                    other => other.ok().filter(|n| (1..=19).contains(n)),
                 };
-                let options = match code(self.scalar(args.remove(0))?, self.locale) {
-                    Ok(n @ 0..=7) => n,
-                    Ok(_) => return Ok(Operand::error("#VALUE!")),
-                    Err(e) => return Ok(Operand::Scalar(e)),
+                let options = match code(self.scalar(args.remove(0))?, self.culture) {
+                    Err(e @ Value::Error(_)) if e != scalar::error("#VALUE!") => {
+                        return Ok(Operand::Scalar(e));
+                    }
+                    other => other.ok().filter(|n| *n <= 7),
+                };
+                if let Some(error) = args
+                    .iter()
+                    .find(|arg| matches!(arg, Operand::Scalar(Value::Error(_))))
+                {
+                    return Ok(error.clone());
+                }
+                let (Some(number), Some(options)) = (number, options) else {
+                    return Ok(Operand::error("#VALUE!"));
                 };
                 skip = Skip {
                     filtered: true,
@@ -391,25 +399,62 @@ impl Engine<'_> {
                     nested: options < 4,
                 };
                 if number >= 14 {
-                    if args.len() != 2 || matches!(args.last(), Some(Operand::Missing)) {
+                    if args.len() != 2 {
                         return Ok(Operand::error("#VALUE!"));
                     }
                     k = args.pop();
+                    // A typed value counts like the element of an array: only numbers do.
+                    for arg in &mut args {
+                        if let Operand::Scalar(value) = arg {
+                            *arg = Operand::Array(Grid::one(value.clone()));
+                        }
+                    }
+                } else if !args.iter().all(|arg| matches!(arg, Operand::Areas(_))) {
+                    return Ok(Operand::error("#VALUE!"));
                 }
                 Function::numbered(number)
             }
             _ => Function::simple(name).ok_or_else(|| EvalError::Unsupported(name.into()))?,
         };
         let mut acc = Accumulator::new(function);
+        let typed = matches!(args.as_slice(), [Operand::Scalar(_)]);
+        let failure = self.accumulate(name, args, &mut acc, skip)?;
+        if matches!(function, Median | Mode | Rank(_)) {
+            // A single value that is no number fails before the position is read.
+            if let (Some(error), Some(k), true) = (&failure, &k, typed) {
+                return self.generate(k.shape(), |_, _| error.clone());
+            }
+            return ordered(self, function, acc.items, k, failure);
+        }
+        Ok(Operand::Scalar(failure.unwrap_or_else(|| acc.finish())))
+    }
+
+    /// The first error, which takes the place of the result. Values typed as arguments fail before ranges.
+    fn accumulate(
+        &mut self,
+        name: &str,
+        args: Vec<Operand>,
+        acc: &mut Accumulator,
+        skip: Skip,
+    ) -> Result<Option<Value>> {
+        let mut direct = Accumulator::new(acc.function);
+        for arg in &args {
+            if let Operand::Scalar(value) = arg
+                && let Err(error) = direct.push_in(value, true, self.culture)
+            {
+                return Ok(Some(error));
+            }
+        }
         for arg in args {
             let result = match arg {
+                Operand::Missing if acc.function == Function::Product => Ok(()),
                 Operand::Missing => acc.push(&Value::Number(0.0), true),
                 Operand::Scalar(value) => {
-                    self.reserve_ordered(&mut acc, 1)?;
-                    acc.push_in(&value, true, self.locale)
+                    self.reserve_ordered(acc, 1)?;
+                    acc.push_in(&value, true, self.culture)
                 }
                 Operand::Array(grid) => {
-                    self.reserve_ordered(&mut acc, grid.values.len())?;
+                    self.reserve_ordered(acc, grid.values.len())?;
                     let kernels = Kernels::active();
                     let mut numbers = [0.0; super::CANCEL_BATCH];
                     for chunk in grid.values.chunks(super::CANCEL_BATCH) {
@@ -422,7 +467,7 @@ impl Engine<'_> {
                         }
                         if count == chunk.len() {
                             if let Err(error) = acc.extend(&kernels, &numbers[..count]) {
-                                return Ok(Operand::Scalar(error));
+                                return Ok(Some(error));
                             }
                             continue;
                         }
@@ -431,31 +476,28 @@ impl Engine<'_> {
                                 continue;
                             }
                             if let Err(error) = acc.push(value, false) {
-                                return Ok(Operand::Scalar(error));
+                                return Ok(Some(error));
                             }
                         }
                     }
                     Ok(())
                 }
                 Operand::Areas(areas) => {
-                    if matches!(name, "AGGREGATE" | "LARGE") && areas.len() != 1 {
-                        return Ok(Operand::error("#VALUE!"));
+                    if name == "LARGE" && areas.len() != 1 {
+                        return Ok(Some(scalar::error("#VALUE!")));
                     }
                     for area in areas {
-                        if let Some(error) = self.aggregate_area(area, &mut acc, skip)? {
-                            return Ok(Operand::Scalar(error));
+                        if let Some(error) = self.aggregate_area(area, acc, skip)? {
+                            return Ok(Some(error));
                         }
                     }
                     Ok(())
                 }
             };
             if let Err(error) = result {
-                return Ok(Operand::Scalar(error));
+                return Ok(Some(error));
             }
         }
-        if matches!(function, Median | Mode | Rank(_)) {
-            return ordered(self, function, acc.items, k);
-        }
-        Ok(Operand::Scalar(acc.finish()))
+        Ok(None)
     }
 }

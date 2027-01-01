@@ -1,5 +1,5 @@
 use super::{PdfError, Result};
-use eoc_model::EMU_PER_PT;
+use eoc_model::{EMU_PER_PT, ModelError, tasks};
 use std::fmt::Write;
 
 pub(super) type Id = usize;
@@ -58,10 +58,12 @@ impl<'a> Writer<'a> {
 
     pub(super) fn check(&mut self) -> Result<()> {
         if (self.cancelled)() {
-            Err(PdfError::Cancelled)
-        } else {
-            Ok(())
+            return Err(PdfError::Cancelled);
         }
+        tasks::checkpoint().map_err(|error| match error {
+            ModelError::Cancelled => PdfError::Cancelled,
+            other => PdfError::Model(other),
+        })
     }
 
     pub(super) fn reserve(&mut self) -> Result<Id> {

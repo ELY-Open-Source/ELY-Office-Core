@@ -142,7 +142,7 @@ fn check(state: &Snapshot, row: u32, expected: Value) {
 }
 
 #[test]
-fn lookup_modes_preserve_duplicate_order_first_errors_sparse_gaps_and_wildcards() {
+fn lookup_modes_preserve_duplicate_order_skipped_errors_sparse_gaps_and_wildcards() {
     use Input::{Boolean, Error, Number};
     let mut values = vec![
         (0, 0, Number(2.)),
@@ -210,9 +210,11 @@ fn lookup_modes_preserve_duplicate_order_first_errors_sparse_gaps_and_wildcards(
         (2, 1.),
         (3, 3.),
         (4, 4.),
-        (5, 3.),
+        (5, 5.),
         (6, 1.),
-        (7, 12.),
+        (7, 14.),
+        (10, 8.),
+        (11, -1.),
         (14, 10.),
         (15, 11.),
         (16, 10.),
@@ -225,7 +227,7 @@ fn lookup_modes_preserve_duplicate_order_first_errors_sparse_gaps_and_wildcards(
     ] {
         check(&result.snapshot, row, Value::Number(n));
     }
-    for (row, code) in [(9, "#DIV/0!"), (10, "#REF!"), (11, "#DIV/0!"), (26, "#N/A")] {
+    for (row, code) in [(9, "#N/A"), (26, "#N/A")] {
         check(&result.snapshot, row, Value::Error(code.into()));
     }
 }
@@ -312,7 +314,7 @@ fn multiple_criteria_preserve_row_order_rounding_error_priority_and_blank_rules(
     assert!(result.scans.aggregate_hits >= 8);
     for (row, n) in [
         (0, 1.),
-        (3, 1.),
+        (3, 0.),
         (4, 1.),
         (6, 0.),
         (7, 3.),

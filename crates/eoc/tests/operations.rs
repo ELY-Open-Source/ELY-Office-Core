@@ -6,6 +6,8 @@ mod memory;
 mod playback;
 #[path = "operations/runtime.rs"]
 mod runtime;
+#[path = "operations/schedule.rs"]
+mod schedule;
 #[path = "operations/view.rs"]
 mod view;
 

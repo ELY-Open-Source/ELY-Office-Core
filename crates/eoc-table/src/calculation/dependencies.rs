@@ -162,10 +162,8 @@ impl Calculator {
             }
         }
         let mut formulas = CellSet::new();
-        for &at in &delta.cells {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
+        for (step, &at) in delta.cells.iter().enumerate() {
+            pause(cancel, step)?;
             if let Some(&owner) = self.owners.get(&at) {
                 affected.insert(owner);
             }

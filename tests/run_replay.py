@@ -5,7 +5,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from replay import FIELDS, ROOT, TABLES, baseline
+from replay import FIELDS, ROOT, TABLES, baseline, unverified
 
 
 HEADER = "\t".join([*FIELDS, "status", "stage", "code"])
@@ -37,6 +37,26 @@ def check_product(image):
         raise ValueError((len(problems), sorted(problems)[:20]))
 
 
+def check_fresh(binary, sources):
+    """A failed build leaves the previous program in place, and its results say nothing about these sources."""
+    built = binary.stat().st_mtime_ns
+    newer = sorted(str(path) for path in sources if path.stat().st_mtime_ns > built)
+    if newer:
+        raise ValueError((binary.name, "older than its sources", newer[:5]))
+
+
+def sources():
+    crates = ROOT.parents[1] / "crates"
+    worker = crates / "eoc-worker"
+    # The build ID of the worker covers these crates, so a change in any of them links it again.
+    library = [path for crate in crates.iterdir() if crate.name not in ("eoc-cli", "eoc-ffi")
+               for path in (crate / "src").rglob("*.rs")]
+    host = [worker / "tests/common/mod.rs", *(worker / "examples/eoc-test-host").rglob("*.rs"), *ROOT.glob("*.tsv")]
+    if not library or len(host) < 2:
+        raise ValueError(crates)
+    return library, host
+
+
 def invoke(host, expected, *args):
     result = subprocess.run(
         [host, *args], cwd=host.parent, env={}, capture_output=True, encoding="utf-8", timeout=120
@@ -54,6 +74,9 @@ def invoke(host, expected, *args):
 
 
 def check(host, worker):
+    library, own = sources()
+    check_fresh(worker, library)
+    check_fresh(host, library + own)
     image = worker.read_bytes()
     check_product(image)
     print("worker_sha256", hashlib.sha256(image).hexdigest(), flush=True)
@@ -64,16 +87,18 @@ def check(host, worker):
     _, error = invoke(host, 2, worker, "host.unknown")
     if error.strip() != "指定的用例编号不存在":
         raise AssertionError(error)
-    expected = {}
+    expected, open_cases = {}, unverified()
     for table in TABLES:
         lines = (ROOT / (table + ".tsv")).read_text(encoding="utf-8").split("\n")
         for record in lines[1:-1]:
             key = record.partition("\t")[0]
             if key in expected:
                 raise AssertionError(key)
-            expected[key] = [record, "passed", "complete", "0"] if table == "active" else [
-                record, "unverified", "binding", "missing"
+            expected[key] = [record, "unverified", "binding", open_cases[key][0]] if key in open_cases else [
+                record, "passed", "complete", "0"
             ]
+    if not open_cases.keys() <= expected.keys():
+        raise AssertionError(open_cases.keys() - expected.keys())
 
     missing = worker.with_name("missing-eoc-worker")
     if missing.exists():
@@ -109,7 +134,8 @@ def check(host, worker):
                 "sdk.table_calculation", "sdk.table_organization", "sdk.table_exchange",
                 "sdk.table_comments", "sdk.table_script", "sdk.table_functions", "sdk.table_precision", "sdk.table_arrays", "sdk.table_sparse", "sdk.table_parallel", "sdk.table_save", "sdk.show_structure", "sdk.show_motion", "sdk.show_session", "sdk.show_design", "sdk.cpu_tiles", "sdk.frozen_rtl",
                 "host.paint.seams", "host.paint.frozen_rtl", "host.start.negotiate", "op.edit.undo",
-                "delta.track.goto", "authoring.sdk.path", "authoring.desktop.path"):
+                "host.policy.stale", "delta.track.goto", "op.cells.border", "authoring.sdk.path",
+                "authoring.desktop.path"):
         rows, error = invoke(host, int(expected[key][1] == "unverified"), worker, key)
         if rows != [expected[key]]:
             raise AssertionError((key, rows, error))

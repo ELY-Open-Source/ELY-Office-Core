@@ -103,6 +103,7 @@ pub(crate) fn parse(text: &str) -> Result<Document<'_>> {
     if text.len() > MAX_EXPANDED_BYTES {
         return Err(Error::Limit);
     }
+    stream::pause()?;
     let depth = check_depth(text)?;
     stream::decoded(0)?;
     // The tree is checked here and is not charged afterwards.

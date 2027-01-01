@@ -3,6 +3,7 @@ use crate::slides::media::tests::{
     CAPTION, VIDEO_BYTES, batch, check_pair, edit_pair, fixture, video,
 };
 use crate::{FileFormat, OdfVersion, Package};
+use eoc_model::MediaStart;
 
 const VERSIONS: [OdfVersion; 4] = [
     OdfVersion::V1_2,

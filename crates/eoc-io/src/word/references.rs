@@ -1,6 +1,7 @@
 //! ECMA-376-1 §§17.11, 17.13.6 and 17.16. All ranges refer to visible paragraph UTF-8.
 mod emit;
 mod fields;
+mod lists;
 mod merge;
 mod note_format;
 mod notes;
@@ -18,6 +19,8 @@ use crate::opc::Opc;
 use crate::xml::{self, Edits};
 use crate::{Error, MAX_EXPANDED_BYTES, Parts, Result};
 
+pub(crate) use lists::Lists;
+pub(super) use lists::{Role, closing, removable};
 pub(super) use merge::implicit_formats;
 pub(super) use read::Reader;
 pub(super) use write::write;
@@ -81,7 +84,11 @@ pub(super) fn note_run(run: Node<'_, '_>, w: &str) -> Result<bool> {
 }
 
 pub(super) fn defer(before: &Model, id: ObjectId, p: Node<'_, '_>, w: &str) -> Result<bool> {
-    let refs = &before.paragraph_properties(id)?.references;
+    let properties = before.paragraph_properties(id)?;
+    if properties.continues_contents {
+        return Ok(true);
+    }
+    let refs = &properties.references;
     if refs.is_empty() {
         return Ok(false);
     }

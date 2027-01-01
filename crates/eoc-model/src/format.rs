@@ -1,6 +1,7 @@
 //! Spreadsheet number formats. Codes are invariant, displayed separators are locale dependent.
 mod calendar;
 mod decimal;
+mod entry;
 mod fraction;
 mod locale;
 mod number;
@@ -10,10 +11,11 @@ use crate::CalculatedValue;
 
 pub use calendar::DateSystem;
 pub use decimal::round_number;
-pub use decimal::{general, parse_number};
+pub use decimal::{general, number_text, parse_number};
+pub use entry::{Culture, text_number};
 pub use locale::Locale;
 pub use parse::Token;
-use parse::{Pattern, Section};
+use parse::{Pattern, Section, SystemFormat};
 
 type Result<T> = std::result::Result<T, FormatError>;
 const MAX_BYTES: usize = 4 * 32_767;
@@ -124,6 +126,7 @@ impl Formatted {
             Token::Space(ch) if self.text.len() < MAX_BYTES => self.space(*ch),
             Token::Fill(ch) => self.fill = Some((self.text.len(), *ch)),
             _ if self.text.len() == MAX_BYTES => return Err(FormatError::Limit),
+            Token::Fixed(digits) => self.append(digits)?,
             Token::Percent => self.text.push('%'),
             Token::Slash => self.text.push('/'),
             Token::Point => self.text.push('.'),
@@ -215,6 +218,13 @@ impl NumberFormat {
         self.sections.get(section)?.color
     }
 
+    /// The displayed text depends on system settings or on ideographic digits.
+    pub fn regional(&self) -> bool {
+        self.sections
+            .iter()
+            .any(|s| s.system.is_some() || s.ideographs)
+    }
+
     /// Only an explicit locale in the section is retained here.
     pub fn locale(&self, section: usize) -> Option<Locale> {
         self.sections.get(section)?.locale
@@ -271,16 +281,12 @@ impl NumberFormat {
         if self.numeric == 0 {
             return Ok(value);
         }
-        let (section, sign) = self.select(value)?;
+        let (section, _) = self.select(value)?;
         match &section.pattern {
             Pattern::Number(n) => n.stored(&section.tokens, value),
             Pattern::Fraction(f) => f.stored(&section.tokens, value),
-            Pattern::Date(d) if !sign && value < 0.0 => {
-                let stored = d.stored(-value)?;
-                Ok(if stored == 0.0 { 0.0 } else { -stored })
-            }
-            Pattern::Date(d) => d.stored(value),
-            Pattern::Text | Pattern::Literal | Pattern::General => Ok(value),
+            // Excel keeps the full time of a date, whatever unit its format shows.
+            Pattern::Date(_) | Pattern::Text | Pattern::Literal | Pattern::General => Ok(value),
         }
     }
 
@@ -331,14 +337,27 @@ impl NumberFormat {
             return Ok(output);
         }
         let (section, sign) = self.select(value)?;
-        let locale = section.locale.unwrap_or(locale);
-        output.color = section.color;
-        if sign && !matches!(section.pattern, Pattern::Literal | Pattern::Date(_)) {
-            output.text.push('-');
+        if let Some(kind) = section.system {
+            let code = match kind {
+                SystemFormat::LongDate => locale.long_date(),
+                SystemFormat::Time => locale.time(),
+            };
+            return Self::parse(code)?.number(value, locale, system);
         }
+        // An identifier in the code selects names. Separators stay those of the workbook.
+        let named = section.locale.unwrap_or(locale);
+        if section.ideographs && named.ideographic() {
+            return Err(FormatError::UnsupportedFormat);
+        }
+        output.color = section.color;
+        let mut signed = sign && !matches!(section.pattern, Pattern::Date(_));
         let tokens = &section.tokens;
         match &section.pattern {
             Pattern::Literal | Pattern::General => {
+                // A code of plain digits shows no sign for a value that rounds to zero.
+                if tokens.iter().any(|token| matches!(token, Token::Fixed(_))) {
+                    signed &= value.abs() >= 0.5;
+                }
                 for token in tokens {
                     if *token == Token::General {
                         output.append(&general(value.abs(), locale)?)?;
@@ -347,15 +366,26 @@ impl NumberFormat {
                     }
                 }
             }
-            Pattern::Number(number) => number.write(tokens, value.abs(), locale, &mut output)?,
+            Pattern::Number(number) => {
+                signed &= number.write(tokens, value.abs(), locale, &mut output)?;
+            }
             Pattern::Fraction(fraction) => {
-                fraction.write(tokens, value.abs(), locale, &mut output)?
+                signed &= fraction.write(tokens, value.abs(), locale, &mut output)?;
             }
             Pattern::Date(date) => {
                 let serial = if sign { value } else { value.abs() };
-                date.write(tokens, serial, locale, system, &mut output)?;
+                date.write(tokens, serial, (locale, named), system, &mut output)?;
             }
             Pattern::Text => return Err(FormatError::InvalidFormat),
+        }
+        if signed {
+            output.text.insert(0, '-');
+            if let Some((at, _)) = &mut output.fill {
+                *at += 1;
+            }
+            for (at, _) in &mut output.padding {
+                *at += 1;
+            }
         }
         Ok(output)
     }

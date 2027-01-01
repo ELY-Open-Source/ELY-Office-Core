@@ -181,7 +181,7 @@ fn rounding_and_text_use_decimal_ties_and_preserve_characters() {
         (r#"=ISBLANK("")"#, Boolean(false)),
         (r#"=LEFT("𠮷🌟甲",2)"#, Text("𠮷🌟".into())),
         (r#"=LEFT("abc",-1)"#, Error("#VALUE!".into())),
-        (r#"=LEN("𠮷A ")"#, Number(3.0)),
+        (r#"=LEN("𠮷A ")"#, Number(4.0)),
         (r#"=TEXT(0.25,"0%")"#, Text("25%".into())),
         (r#"=TEXT(2,"0000")"#, Text("0002".into())),
         (r#"=TEXT(1,"")"#, Text(String::new())),
@@ -232,7 +232,7 @@ fn concat_visits_the_sparse_sheet_in_order_and_counts_utf16_units() {
     );
     assert_eq!(
         run(&model, at, r#"=LEN(CONCAT(C1,"x"))"#).unwrap().values,
-        [Number(16384.0)]
+        [Number(32767.0)]
     );
     assert_eq!(
         run(&model, at, r#"=CONCAT(C1,"xx")"#).unwrap().values,
@@ -294,16 +294,16 @@ fn array_xlookup_skips_the_fourth_argument_for_hits_and_input_errors() {
     assert_eq!(input.dependencies, [range(a1, 2, 1), single(b2)]);
     for (source, expected) in [
         (
-            "=XLOOKUP({1;2},{#DIV/0!;2},{10;20},WEBSERVICE(D1))",
-            vec![Error("#DIV/0!".into()); 2],
+            "=XLOOKUP({1;2},{1;2},{#DIV/0!;20},WEBSERVICE(D1))",
+            vec![Error("#DIV/0!".into()), Number(20.)],
         ),
         (
             "=XLOOKUP({1;2},{1;2},{10,20},D1+1)",
-            vec![Error("#VALUE!".into())],
+            vec![Error("#VALUE!".into()); 2],
         ),
         (
             "=XLOOKUP({1;2},{1;2},{10;20},D1+1,9)",
-            vec![Error("#VALUE!".into())],
+            vec![Error("#VALUE!".into()); 2],
         ),
     ] {
         let out = run(&model, at, source).unwrap();
@@ -313,7 +313,7 @@ fn array_xlookup_skips_the_fourth_argument_for_hits_and_input_errors() {
 }
 
 #[test]
-fn array_xlookup_reads_only_true_misses_from_a_fallback_reference() {
+fn array_xlookup_gives_value_errors_for_true_misses_with_a_fallback_reference() {
     let (mut model, at) = book();
     let d1 = cell(at.table, 0, 3);
     put(
@@ -330,12 +330,12 @@ fn array_xlookup_reads_only_true_misses_from_a_fallback_reference() {
             (3, 3, CellValue::Formula("=2".into())),
         ],
     );
-    let out = run(&model, at, "=XLOOKUP({1;9;#REF!;2},A1:A2,B1:B2,D1:D4)").unwrap();
+    let out = run(&model, at, "=XLOOKUP({1;9;#REF!;2},A1:A2,B1:B2,D2:D4)").unwrap();
     assert_eq!(
         out.values,
         [
             Error("#N/A".into()),
-            Number(5.),
+            Error("#VALUE!".into()),
             Error("#REF!".into()),
             Number(20.)
         ]
@@ -346,7 +346,6 @@ fn array_xlookup_reads_only_true_misses_from_a_fallback_reference() {
             range(cell(at.table, 0, 0), 2, 1),
             single(cell(at.table, 0, 1)),
             single(cell(at.table, 1, 1)),
-            single(cell(at.table, 1, 3)),
         ]
     );
     assert_eq!(
@@ -360,32 +359,32 @@ fn array_xlookup_reads_only_true_misses_from_a_fallback_reference() {
 }
 
 #[test]
-fn array_xlookup_broadcasts_a_computed_fallback_without_replacing_matched_na() {
+fn array_xlookup_takes_the_first_fallback_value_without_replacing_matched_na() {
     let (model, at) = book();
     for (source, rows, cols, expected) in [
         (
             "=LET(x,11,XLOOKUP({1;3;9},{1;2},{10;20},SEQUENCE(3,1,x,2)))",
             3,
             1,
-            vec![10., 13., 15.],
+            vec![10., 11., 11.],
         ),
         (
             "=XLOOKUP({2;9;1},{1;2},{10,11;20,21},SEQUENCE(3,2,101))",
             3,
-            2,
-            vec![20., 21., 103., 104., 10., 11.],
+            1,
+            vec![20., 101., 10.],
         ),
         (
             "=XLOOKUP({9,2},{1,2},{10,20;11,21},{7;8})",
+            1,
             2,
-            2,
-            vec![7., 20., 8., 21.],
+            vec![7., 20.],
         ),
         (
             "=XLOOKUP({9;2;8},{1;2},{10;20},XLOOKUP({1;9;2},{1;2},{7;8},0))",
             3,
             1,
-            vec![7., 20., 8.],
+            vec![7., 20., 7.],
         ),
     ] {
         let out = run(&model, at, source).unwrap();

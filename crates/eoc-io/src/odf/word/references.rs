@@ -1,4 +1,5 @@
 //! ODF 1.2 Part 1 and ODF 1.3/1.4 Part 3 §§6.1–6.3 and 7.3–7.8.
+pub(super) mod contents;
 mod database;
 mod field;
 mod read;
@@ -161,7 +162,14 @@ fn verify(
             return Err(Error::Unrepresentable);
         }
         let actual = read(p, value, &mut budget)?;
-        let expected = &after.paragraph_properties(id)?.references;
+        let properties = after.paragraph_properties(id)?;
+        let expected = contents::inner(p, &properties.references)?;
+        let mut listed = Vec::new();
+        if contents::read(p, value.len(), &mut listed, &mut budget)?
+            != properties.continues_contents
+        {
+            return Err(Error::Unrepresentable);
+        }
         if actual.len() != expected.len() || !actual.iter().zip(expected).all(|(a, b)| same(a, b)) {
             return Err(Error::Unrepresentable);
         }
@@ -182,12 +190,15 @@ pub(super) fn write(
     let mut changed = BTreeMap::new();
     for &(index, id) in ids {
         let prior = after.copy_source(id).unwrap_or(id);
-        let old = before
-            .paragraph_properties(prior)
+        let original = before.paragraph_properties(prior);
+        let listed = original.as_ref().is_ok_and(|v| v.continues_contents);
+        let old = original
             .map(|v| v.references.as_slice())
             .unwrap_or_default();
-        let new = &after.paragraph_properties(id)?.references;
+        let properties = after.paragraph_properties(id)?;
+        let new = &properties.references;
         if old != new.as_slice()
+            || listed != properties.continues_contents
             || (!old.is_empty() && paragraph(before, prior)? != paragraph(after, id)?)
         {
             changed.insert(index, id);
@@ -220,7 +231,7 @@ pub(super) fn write(
         } else {
             new
         };
-        let refs = &after.paragraph_properties(id)?.references;
+        let refs = contents::inner(p, &after.paragraph_properties(id)?.references)?;
         let markup = write::paragraph(
             p,
             old,

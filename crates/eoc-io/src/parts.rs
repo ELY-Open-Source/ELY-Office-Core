@@ -136,7 +136,16 @@ impl Drop for RestorePosition<'_> {
     }
 }
 
-fn with_source<T>(mut file: &File, read: impl FnOnce(&File, usize) -> Result<T>) -> Result<T> {
+fn with_source<T>(file: &File, read: impl FnOnce(&File, usize) -> Result<T>) -> Result<T> {
+    blocking(|| read_source(file, read))?
+}
+
+/// Run file access on an I/O slot, so waiting for the disk leaves the compute slot free.
+pub(crate) fn blocking<T>(work: impl FnOnce() -> T) -> Result<T> {
+    eoc_model::tasks::blocking(work).map_err(|error| eoc_model::ModelError::from(error).into())
+}
+
+fn read_source<T>(mut file: &File, read: impl FnOnce(&File, usize) -> Result<T>) -> Result<T> {
     let before = file.metadata()?;
     let size = usize::try_from(before.len()).map_err(|_| Error::Limit)?;
     let pos = file.stream_position()?;

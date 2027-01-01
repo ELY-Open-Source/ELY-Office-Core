@@ -252,7 +252,7 @@ impl Content {
             });
         }
         result.styled(base, formats);
-        let mark = eoc_render::text_style(&eoc_render::text_style(base, inherited), &props.mark);
+        let mark = eoc_render::text_style(base, &model.mark_format(id)?);
         if prefix > 0
             && let Some(level) = level
         {
@@ -384,6 +384,7 @@ impl Pager<'_> {
         for style in std::iter::once(&mut base).chain(ranges.iter_mut().map(|r| &mut r.style)) {
             word_features(self.model, style);
         }
+        self.script_fonts(text, &base, &mut ranges);
         let mut layout = self.fonts.layout(text, &base, &ranges, paragraph)?;
         if content.joined_sources(&layout, from) {
             // A ligature crossing a revision or source gap cannot carry a single byte mapping.
@@ -408,15 +409,17 @@ impl Pager<'_> {
                     && content.mark_style.is_some()
                     && line.ending(text) == eoc_text::LineEnding::Paragraph
             {
-                let style = content
-                    .mark_style
-                    .as_ref()
-                    .unwrap_or(&self.options.default_style);
+                let style = self.mark_fonts(
+                    content
+                        .mark_style
+                        .as_ref()
+                        .unwrap_or(&self.options.default_style),
+                );
                 let (marker, missing) = match fallback {
                     None => {
                         let marker = self
                             .fonts
-                            .style_metrics_for_printer(style, paragraph.printer.as_deref())?;
+                            .style_metrics_for_printer(&style, paragraph.printer.as_deref())?;
                         fallback = Some(marker);
                         marker
                     }

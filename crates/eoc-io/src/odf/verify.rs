@@ -142,7 +142,12 @@ fn preserved<'a>(root: Node<'a, '_>) -> BTreeMap<&'a str, usize> {
         {
             *fixed.entry(&source[n.range()]).or_default() += 1;
         }
-        if let Some(href) = n.attribute((XLINK, "href")) {
+        // Entries of a contents list come and go with their headings.
+        let entry = n.has_tag_name((TEXT, "a"))
+            && n.ancestors().any(|a| a.has_tag_name((TEXT, "index-body")));
+        if let Some(href) = n.attribute((XLINK, "href"))
+            && !(entry && href.starts_with('#'))
+        {
             *fixed.entry(href).or_default() += 1;
         }
     }

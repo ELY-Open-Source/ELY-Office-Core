@@ -157,14 +157,16 @@ impl Session<'_> {
 
     /// Rebuild what `Recovery::pack` read. It has no path and counts as unsaved.
     pub fn restore_packed(&mut self, data: &[u8]) -> Result<Rebuilt, Error> {
-        let data = format::unframe(data, Kind::Transfer)?;
-        let mut read = Reader(data);
-        let table = Table::decode(read.bytes()?)?;
-        let mut blocks = Vec::new();
-        for _ in 0..read.u64()? {
-            blocks.push(read.bytes()?);
-        }
-        read.finish()?;
+        let (table, blocks) = self.on_slot(None, || {
+            let mut read = Reader(format::unframe(data, Kind::Transfer)?);
+            let table = Table::decode(read.bytes()?)?;
+            let mut blocks = Vec::new();
+            for _ in 0..read.u64()? {
+                blocks.push(read.bytes()?);
+            }
+            read.finish()?;
+            Ok::<_, Error>((table, blocks))
+        })??;
         let (vault, _) = RecoverySecret::none().create()?;
         rebuild(self, table, None, |block| {
             let sealed = blocks.get(block as usize).ok_or(Fault::Damaged)?;

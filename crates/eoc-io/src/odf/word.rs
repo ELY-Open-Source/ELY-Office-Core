@@ -48,15 +48,37 @@ pub(crate) fn write_properties(
     styles::verify(out, after, &paragraphs)
 }
 
+// The generated text of an index sits in its index-body, next to templates that are not content.
+fn is_index(node: Node<'_, '_>) -> bool {
+    node.tag_name().namespace() == Some(TEXT)
+        && matches!(
+            node.tag_name().name(),
+            "table-of-content"
+                | "illustration-index"
+                | "table-index"
+                | "object-index"
+                | "user-index"
+                | "alphabetical-index"
+                | "bibliography"
+        )
+}
+
 fn blocks<'a, 'i>(body: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
     body.descendants().skip(1).filter(move |n| {
         n.is_element()
             && n.ancestors().skip(1).take_while(|a| *a != body).all(|a| {
-                a.tag_name().namespace() == Some(TEXT)
-                    && matches!(
-                        a.tag_name().name(),
-                        "section" | "list" | "list-item" | "list-header" | "numbered-paragraph"
-                    )
+                is_index(a)
+                    || a.tag_name().namespace() == Some(TEXT)
+                        && matches!(
+                            a.tag_name().name(),
+                            "section"
+                                | "list"
+                                | "list-item"
+                                | "list-header"
+                                | "numbered-paragraph"
+                                | "index-body"
+                                | "index-title"
+                        )
             })
     })
 }
@@ -196,11 +218,13 @@ pub(super) fn read(
                 leaves.pop();
             }
         }
-        let (refs, unsupported_refs) = match references::read(p, &value, remaining) {
+        let (mut refs, unsupported_refs) = match references::read(p, &value, remaining) {
             Ok(refs) => (refs, false),
             Err(Error::Unsupported) => (Vec::new(), true),
             Err(e) => return Err(e),
         };
+        let continues =
+            !unsupported_refs && references::contents::read(p, value.len(), &mut refs, remaining)?;
         let plain = text::editable(p);
         let mut editable = if blocked || unsupported_refs {
             false
@@ -249,9 +273,10 @@ pub(super) fn read(
             }
             Err(error) => return Err(error),
         }
-        if !refs.is_empty() {
+        if !refs.is_empty() || continues {
             let mut props = model.paragraph_properties(id)?.clone();
             props.references = refs;
+            props.continues_contents = continues;
             model.set_paragraph_properties(id, props)?;
         }
         if leaves.len() > 1 || (!plain && (styled || database) && !leaves.is_empty()) {
@@ -526,6 +551,7 @@ pub(super) fn write(
                     )
             }),
         repeatable: structural && repeatable(node),
+        entry: references::contents::entry(node),
     });
     order::write(body, None, nodes, before, after, edits, |origin, id| {
         let Some((source_id, node)) = origin else {

@@ -295,8 +295,11 @@ fn page_images_and_print_sides_are_charged_to_their_document() {
     }
     // The shaping cache was given up before the first refusal.
     assert!(engine.usage().memory_bytes <= used);
+    // Room for the text would only come from the caches, and they are gone by now.
+    let room = (used - engine.usage().memory_bytes) as usize;
+    let text = "more".repeat(4096 + room / 4);
     let refused = document.edit(snapshot.version(), |tx| {
-        tx.insert(Object::Paragraph("more".repeat(4096))).map(drop)
+        tx.insert(Object::Paragraph(text)).map(drop)
     });
     assert!(matches!(refused.err(), Some(ModelError::Memory(_))));
 }

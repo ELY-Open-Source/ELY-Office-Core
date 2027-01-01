@@ -1,4 +1,3 @@
-use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::PathBuf;
 
@@ -10,13 +9,17 @@ use super::sys::{self, Swap};
 use super::target::{Place, observe};
 use super::{ConflictReason, OperationId, Purpose, Step, Storage, Target, TargetError};
 use crate::export::batch::{self, Sink};
-use crate::model::Version;
+use crate::model::{ModelError, Version, tasks};
+use crate::storage::durable::SlotFile;
+use crate::tasks::{disk, on_disk};
 use crate::{FileTarget, Fingerprint};
 
 #[derive(Debug)]
 pub enum BatchError {
     Target(TargetError),
     RandomUnavailable,
+    /// The task was cancelled or may not run on this thread. The item was not published.
+    Refused(ModelError),
     Io {
         step: Step,
         kind: io::ErrorKind,
@@ -31,6 +34,15 @@ pub enum BatchError {
         cause: Box<BatchError>,
     },
 }
+
+impl From<ModelError> for BatchError {
+    fn from(error: ModelError) -> Self {
+        Self::Refused(error)
+    }
+}
+
+/// Bytes gathered before one wait for the disk.
+const BUFFER: usize = 256 * 1024;
 
 fn at<T>(step: Step, result: io::Result<T>) -> Result<T, BatchError> {
     result.map_err(|error| {
@@ -62,7 +74,7 @@ pub struct BatchSink<'a, N> {
 
 pub struct BatchStream {
     index: usize,
-    out: BufWriter<File>,
+    out: BufWriter<SlotFile>,
     hash: Sha256,
     length: u64,
 }
@@ -192,14 +204,11 @@ impl<N> Drop for BatchSink<'_, N> {
     }
 }
 
-impl<N> Sink for BatchSink<'_, N>
+impl<N> BatchSink<'_, N>
 where
     N: FnMut(batch::File) -> Result<(Target, Version), TargetError>,
 {
-    type Stream = BatchStream;
-    type Error = BatchError;
-
-    fn open(&mut self, file: batch::File) -> Result<BatchStream, BatchError> {
+    fn stage(&mut self, file: batch::File) -> Result<BatchStream, BatchError> {
         let (target, version) = (self.name)(file).map_err(BatchError::Target)?;
         if target.pinned.is_some() {
             return Err(BatchError::Target(TargetError::Exists));
@@ -243,20 +252,20 @@ where
         )?;
         Ok(BatchStream {
             index: group.files.len() - 1,
-            out: BufWriter::new(file),
+            out: BufWriter::with_capacity(BUFFER, SlotFile(file)),
             hash: Sha256::new(),
             length: 0,
         })
     }
 
-    fn close(&mut self, stream: BatchStream) -> Result<(), BatchError> {
+    fn arm(&mut self, stream: BatchStream) -> Result<(), BatchError> {
         let BatchStream {
             index,
             out,
             hash,
             length,
         } = stream;
-        let file = at(Step::Write, out.into_inner().map_err(|e| e.into_error()))?;
+        let SlotFile(file) = at(Step::Write, out.into_inner().map_err(|e| e.into_error()))?;
         at(
             Step::Flush,
             reach(Step::Flush).and_then(|()| sys::flush(&file)),
@@ -289,10 +298,7 @@ where
         Ok(())
     }
 
-    fn commit(&mut self, item: usize) -> Result<(), BatchError> {
-        let Some(group) = self.group.take_if(|group| group.item == item) else {
-            return Ok(());
-        };
+    fn publish(&self, group: Group) -> Result<(), BatchError> {
         let paths: Vec<_> = (group.files.iter())
             .map(|staged| staged.intent.place.path())
             .collect();
@@ -334,7 +340,10 @@ where
             });
         }
         if let Err(error) = group.guard.published() {
+            // Without this note a missing record would count as a missing file, so all of them stay.
             eprintln!("stage=batch_published code={error:?}");
+            release(group.guard);
+            return Ok(());
         }
         // The caller has the result now, so a record that stays behind only repeats it.
         for staged in &group.files {
@@ -348,10 +357,41 @@ where
         release(group.guard);
         Ok(())
     }
+}
+
+impl<N> Sink for BatchSink<'_, N>
+where
+    N: FnMut(batch::File) -> Result<(Target, Version), TargetError>,
+{
+    type Stream = BatchStream;
+    type Error = BatchError;
+
+    fn open(&mut self, file: batch::File) -> Result<BatchStream, BatchError> {
+        on_disk(|| self.stage(file))?
+    }
+
+    fn close(&mut self, stream: BatchStream) -> Result<(), BatchError> {
+        on_disk(|| self.arm(stream))?
+    }
+
+    fn commit(&mut self, item: usize) -> Result<(), BatchError> {
+        let mut waiting = self.group.take_if(|group| group.item == item);
+        if waiting.is_none() {
+            return Ok(());
+        }
+        let result = on_disk(|| {
+            tasks::commit(|| waiting.take().map_or(Ok(()), |group| self.publish(group)))
+        });
+        // A refused commit never took the files.
+        if let Some(group) = waiting {
+            at(Step::Create, self.drop_group(group))?;
+        }
+        result?
+    }
 
     fn discard(&mut self, item: usize) -> Result<(), BatchError> {
         match self.group.take_if(|group| group.item == item) {
-            Some(group) => at(Step::Create, self.drop_group(group)),
+            Some(group) => at(Step::Create, disk(|| self.drop_group(group))),
             None => Ok(()),
         }
     }

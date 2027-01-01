@@ -12,6 +12,7 @@ pub(crate) mod order;
 mod picture;
 mod properties;
 mod references;
+pub(crate) use references::Lists;
 mod review;
 mod runs;
 mod sections;
@@ -64,6 +65,7 @@ pub(crate) fn read(
     let table_styles = table::Styles::new(sheet.as_ref().map(|d| d.root_element()), book.class)?
         .with_theme(model.theme());
     let fonts = fonts::Styles::new(sheet.as_ref().map(|doc| doc.root_element()), w, theme_faces);
+    model.set_default_fonts(fonts.default_fonts(w)?);
     let mut total: usize = 0;
     let mut paragraph_index = 0;
     let mut refs = references::Reader::default();
@@ -746,7 +748,8 @@ fn repeatable(p: Node<'_, '_>, w: &str) -> bool {
             "t" | "br" | "cr" | "tab" | "noBreakHyphen" | "softHyphen" => simple_content(n, w),
             "p" | "r" | "pPr" | "rPr" => n.attributes().len() == 0,
             "pStyle" | "rStyle" | "jc" | "outlineLvl" | "b" | "i" | "u" | "bCs" | "iCs"
-            | "color" | "sz" | "szCs" | "strike" | "highlight" | "vertAlign" | "vanish" => n
+            | "noProof" | "webHidden" | "color" | "sz" | "szCs" | "strike" | "highlight"
+            | "vertAlign" | "vanish" => n
                 .attributes()
                 .all(|a| a.namespace() == Some(w) && a.name() == "val"),
             "lang" => {
@@ -806,6 +809,11 @@ fn encode(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Parts) -> Res
     let layout = picture::Layout::new(body, class, before, after, &fields)?;
     let mut pictures = picture::Writer::new(book, out, before, after, doc.root_element());
     let skipped = order::opaque_blocks(before, book.main);
+    let lists = if structural {
+        references::Lists::new(body, w)?
+    } else {
+        references::Lists::default()
+    };
     let nodes = blocks(body, w)
         .filter(|n| {
             n.has_tag_name((w, "p"))
@@ -819,6 +827,15 @@ fn encode(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Parts) -> Res
                 && (node.has_tag_name((w, "tbl"))
                     || layout.repeatable(index)
                     || repeatable(node, w)),
+            entry: match lists.role(node) {
+                Some(role @ (references::Role::Middle | references::Role::Last)) => {
+                    Some(order::Entry {
+                        removable: references::removable(node, w),
+                        closing: (role == references::Role::Last).then(|| references::closing(w)),
+                    })
+                }
+                _ => None,
+            },
         });
     let terminal = xml::children(body).find(|n| n.has_tag_name((w, "sectPr")));
     order::write(

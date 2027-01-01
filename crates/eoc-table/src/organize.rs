@@ -106,7 +106,7 @@ enum Key {
 fn key(v: CellValue) -> Result<Key> {
     Ok(match v {
         CellValue::Blank => Key::Blank,
-        CellValue::Text(s) => Key::Text(s.to_uppercase()),
+        CellValue::Text(s) => Key::Text(eoc_model::collation::key(&s)),
         CellValue::Number(n) => Key::Number(if n == 0.0 { 0 } else { n.to_bits() }),
         CellValue::Boolean(b) => Key::Boolean(b),
         CellValue::Error(s) => Key::Error(s),

@@ -1,11 +1,14 @@
-use super::{Engine, Operand, Result, Shape, Value, scalar, start};
-use crate::format::{DateSystem, Locale, display, round_number};
+use super::{Engine, Grid, Operand, Result, Shape, Value, scalar, start};
+use crate::format::{Culture, display, round_number};
 use scalar::{Scalar, error, number};
 
-fn apply(name: &str, args: &[Value], system: DateSystem, locale: Locale) -> Scalar<Value> {
+/// MOD gives up from this quotient on.
+const MOD_LIMIT: f64 = 1.1259e12;
+
+fn apply(name: &str, args: &[Value], culture: Culture) -> Scalar<Value> {
     let a = &args[0];
-    let numeric = |v: &Value| scalar::numeric(v, locale);
-    let text = |v: &Value| scalar::text(v, locale);
+    let numeric = |v: &Value| scalar::numeric(v, culture);
+    let text = |v: &Value| scalar::text(v, culture);
     Ok(match name {
         "ISBLANK" => Value::Boolean(*a == Value::Blank),
         "ROUND" => {
@@ -18,6 +21,9 @@ fn apply(name: &str, args: &[Value], system: DateSystem, locale: Locale) -> Scal
             let y = numeric(&args[1])?;
             if y == 0.0 {
                 return Err(error("#DIV/0!"));
+            }
+            if (x / y).abs() >= MOD_LIMIT {
+                return Err(error("#NUM!"));
             }
             let remainder = x % y;
             number(
@@ -35,7 +41,7 @@ fn apply(name: &str, args: &[Value], system: DateSystem, locale: Locale) -> Scal
             }
             number(n.log10())
         }
-        "LEN" => number(text(a)?.chars().count() as f64),
+        "LEN" => number(text(a)?.encode_utf16().count() as f64),
         "LEFT" => {
             let mut s = text(a)?;
             let length = args.get(1).map(numeric).transpose()?.unwrap_or(1.0);
@@ -49,20 +55,23 @@ fn apply(name: &str, args: &[Value], system: DateSystem, locale: Locale) -> Scal
         }
         "TEXT" => {
             let value = match a {
-                Value::Text(source) => match numeric(a) {
+                Value::Text(_) => match numeric(a) {
                     Ok(n) => Value::Number(n),
-                    Err(_) => super::special::parse_date(source, system, locale)
-                        .map_or_else(|| a.clone(), |day| number(day as f64)),
+                    Err(_) => a.clone(),
                 },
                 Value::Blank => Value::Number(0.0),
                 Value::Error(_) => return Err(a.clone()),
                 _ => a.clone(),
             };
             let code = text(&args[1])?;
-            if code.is_empty() {
-                return Ok(Value::Text(String::new()));
+            // An empty code shows nothing but the sign.
+            if code.is_empty()
+                && let Value::Number(n) = value
+            {
+                return Ok(Value::Text(if n < 0.0 { "-" } else { "" }.into()));
             }
-            let formatted = display(&value, &code, locale, system).map_err(|_| error("#VALUE!"))?;
+            let formatted = display(&value, &code, culture.locale, culture.system)
+                .map_err(|_| error("#VALUE!"))?;
             Value::Text(formatted)
         }
         "HYPERLINK" => {
@@ -81,12 +90,12 @@ fn apply(name: &str, args: &[Value], system: DateSystem, locale: Locale) -> Scal
 struct Joined {
     result: String,
     units: usize,
-    locale: Locale,
+    culture: Culture,
 }
 
 impl Joined {
     fn append(&mut self, value: &Value) -> Scalar<()> {
-        let part = scalar::text(value, self.locale)?;
+        let part = scalar::text(value, self.culture)?;
         self.units += part.encode_utf16().take(32768).count();
         if self.units > 32767 {
             return Err(error("#VALUE!"));
@@ -98,21 +107,44 @@ impl Joined {
 
 impl Engine<'_> {
     pub(super) fn ordinary(&mut self, name: &str, args: Vec<Operand>) -> Result<Operand> {
-        let system = self.model.calculation_settings().date_system;
-        let locale = self.locale;
+        let culture = self.culture;
         match name {
             "NA" => Ok(Operand::error("#N/A")),
             "PI" => Ok(Operand::Scalar(number(std::f64::consts::PI))),
             "CONCAT" => self.concat(args),
+            // One link shows every name. Several links, or an error, show the first name only.
+            "HYPERLINK" => {
+                let mut args = args;
+                let link = match args.remove(0) {
+                    Operand::Missing => Grid::one(Value::Blank),
+                    link => self.materialize(link)?,
+                };
+                if (!link.shape.single() || matches!(link.values[0], Value::Error(_)))
+                    && let Some(name) = args.get_mut(0)
+                    && !matches!(name, Operand::Missing)
+                {
+                    *name = Operand::Scalar(self.selected(name, 0, 0)?);
+                }
+                args.insert(0, link.result());
+                self.map_scalars(args, |inputs| {
+                    apply("HYPERLINK", inputs, culture).unwrap_or_else(|e| e)
+                })
+            }
             _ => self.map_scalars(args, |inputs| {
-                apply(name, inputs, system, locale).unwrap_or_else(|e| e)
+                apply(name, inputs, culture).unwrap_or_else(|e| e)
             }),
         }
     }
 
     fn concat(&mut self, args: Vec<Operand>) -> Result<Operand> {
+        if let Some(error) = args
+            .iter()
+            .find(|arg| matches!(arg, Operand::Scalar(Value::Error(_))))
+        {
+            return Ok(error.clone());
+        }
         let mut joined = Joined {
-            locale: self.locale,
+            culture: self.culture,
             ..Joined::default()
         };
         for arg in args {

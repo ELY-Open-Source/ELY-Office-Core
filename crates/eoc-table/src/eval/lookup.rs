@@ -56,14 +56,14 @@ fn rectangle(source: &Operand) -> Checked<Shape> {
     }
 }
 
-fn integer(value: &Value, locale: super::Locale) -> scalar::Scalar<i64> {
-    Ok(scalar::numeric(value, locale)?.trunc() as i64)
+fn integer(value: &Value, culture: super::Culture) -> scalar::Scalar<i64> {
+    Ok(scalar::numeric(value, culture)?.trunc() as i64)
 }
 
 fn optional_number(engine: &mut Engine<'_>, input: Option<Operand>, default: i64) -> Checked<i64> {
     match input {
         None | Some(Operand::Missing) => Ok(default),
-        Some(input) => Ok(integer(&engine.scalar(input)?, engine.locale)?),
+        Some(input) => Ok(integer(&engine.scalar(input)?, engine.culture)?),
     }
 }
 
@@ -105,7 +105,7 @@ enum Key {
     Number(u64),
     Text(String),
     Boolean(bool),
-    Error(String),
+    Error(u8, String),
     Blank,
 }
 
@@ -118,7 +118,7 @@ impl Key {
 
     fn bytes(&self) -> usize {
         match self {
-            Self::Text(s) | Self::Error(s) => s.len(),
+            Self::Text(s) | Self::Error(_, s) => s.len(),
             _ => 0,
         }
     }
@@ -127,8 +127,11 @@ impl Key {
         match value {
             Value::Blank => Self::Blank,
             Value::Boolean(b) => Self::Boolean(*b),
-            Value::Text(s) => Self::Text(s.to_uppercase()),
-            Value::Error(s) => Self::Error(s.clone()),
+            Value::Text(s) => Self::Text(eoc_model::collation::key(s)),
+            Value::Error(s) => Self::Error(
+                scalar::error_rank(s).map_or(u8::MAX, |rank| rank as u8),
+                s.clone(),
+            ),
             Value::Number(n) => {
                 // Flip the sign bit for positives and reverse all bits for negative doubles.
                 let bits = if *n == 0.0 { 0 } else { n.to_bits() };
@@ -180,9 +183,13 @@ impl Engine<'_> {
         missing: Vec<usize>,
         fallback: Operand,
     ) -> Result<Operand> {
-        let width = grid.shape.columns as usize;
+        // An array of results cannot hold a reference.
+        let fallback = match fallback {
+            Operand::Areas(_) => Operand::error("#VALUE!"),
+            other => other,
+        };
         for index in missing {
-            let value = self.selected(&fallback, (index / width) as u32, (index % width) as u32)?;
+            let value = self.selected(&fallback, 0, 0)?;
             charge_value(self, &value)?;
             grid.values[index] = value;
         }
@@ -196,6 +203,9 @@ impl Engine<'_> {
 
 fn location(engine: &mut Engine<'_>, name: &str, input: Option<Operand>) -> Checked<Operand> {
     let rows = name.starts_with("ROW");
+    if matches!(&input, Some(Operand::Areas(areas)) if areas.len() > 1) {
+        return Err(scalar::error("#REF!").into());
+    }
     if matches!(name, "ROWS" | "COLUMNS") {
         let shape = rectangle(&input.ok_or_else(invalid)?)?;
         let size = if rows { shape.rows } else { shape.columns };
@@ -256,9 +266,7 @@ fn slice(
 }
 
 fn selected_axis(index: i64, size: u32) -> scalar::Scalar<(u32, u32)> {
-    if index < 0 {
-        Err(invalid())
-    } else if index == 0 {
+    if index == 0 {
         Ok((0, size))
     } else if index > i64::from(size) {
         Err(scalar::error("#REF!"))
@@ -268,55 +276,57 @@ fn selected_axis(index: i64, size: u32) -> scalar::Scalar<(u32, u32)> {
 }
 
 fn index(engine: &mut Engine<'_>, mut args: Args) -> Checked<Operand> {
-    let mut source = next(&mut args)?;
+    let source = next(&mut args)?;
     let rows = engine.materialize(next(&mut args)?)?;
     let column = args.next();
     let positional = column.is_none();
     let cols = engine.materialize(column.unwrap_or(Operand::Missing))?;
-    let area = optional_number(engine, args.next(), 1)?;
-    if let Operand::Areas(areas) = &source {
-        let selected = usize::try_from(area)
-            .ok()
-            .and_then(|n| n.checked_sub(1))
-            .and_then(|i| areas.get(i))
-            .copied()
-            .ok_or_else(|| scalar::error("#REF!"))?;
-        if areas.iter().any(|a| a.table != selected.table) {
-            return Err(invalid().into());
+    let areas = match args.next() {
+        None => Grid::one(Value::Number(1.0)),
+        Some(area) => engine.materialize(area)?,
+    };
+    let choices: Vec<Operand> = match source {
+        Operand::Areas(areas) => areas.into_iter().map(Operand::area).collect(),
+        Operand::Missing => return Err(invalid().into()),
+        other => vec![other],
+    };
+    let result = rows.shape.join(cols.shape).join(areas.shape);
+    let culture = engine.culture;
+    let locate = |r, c| {
+        if let [Operand::Scalar(error @ Value::Error(_))] = choices.as_slice() {
+            return Err(error.clone());
         }
-        source = Operand::area(selected);
-    } else if area != 1 {
-        return Err(invalid().into());
-    }
-    let input = rectangle(&source)?;
-    let result = rows.shape.join(cols.shape);
-    let locale = engine.locale;
-    let indices = |r, c| {
-        let mut row = integer(value_at(&rows, r, c)?, locale)?;
-        let mut column = integer(value_at(&cols, r, c)?, locale)?;
-        if positional && input.rows == 1 && input.columns > 1 {
+        let mut row = integer(value_at(&rows, r, c)?, culture)?;
+        let mut column = integer(value_at(&cols, r, c)?, culture)?;
+        let area = integer(value_at(&areas, r, c)?, culture)?;
+        if row < 0 || column < 0 || area < 1 {
+            return Err(invalid());
+        }
+        let source = usize::try_from(area - 1)
+            .ok()
+            .and_then(|area| choices.get(area))
+            .ok_or_else(|| scalar::error("#REF!"))?;
+        let input = source.shape();
+        if positional && input.rows > 1 && input.columns > 1 && matches!(source, Operand::Areas(_))
+        {
+            return Err(scalar::error("#REF!"));
+        }
+        if positional && input.rows == 1 {
             std::mem::swap(&mut row, &mut column);
         }
-        let (row, row_count) = selected_axis(row, input.rows)?;
-        let (column, column_count) = selected_axis(column, input.columns)?;
-        Ok::<_, Value>((
-            row,
-            column,
-            Shape {
-                rows: row_count,
-                columns: column_count,
-            },
-        ))
+        let (row, rows) = selected_axis(row, input.rows)?;
+        let (column, columns) = selected_axis(column, input.columns)?;
+        Ok::<_, Value>((source, row, column, Shape { rows, columns }))
     };
     if result.single() {
-        let (row, column, shape) = indices(0, 0)?;
-        return slice(engine, &source, row, column, shape);
+        let (source, row, column, shape) = locate(0, 0)?;
+        return slice(engine, source, row, column, shape);
     }
     let mut out = engine.grid(result)?;
     for (r, c) in coordinates(result) {
-        let value = match indices(r, c) {
-            Ok((row, col, shape)) if shape.single() => engine.selected(&source, row, col)?,
-            Ok(_) => scalar::error("#CALC!"),
+        // A row or column inside an array of results shows its first element.
+        let value = match locate(r, c) {
+            Ok((source, row, column, _)) => engine.selected(source, row, column)?,
             Err(error) => error,
         };
         store(engine, &mut out, value)?;

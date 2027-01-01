@@ -1,5 +1,5 @@
 use super::{Binary, CellRange, Expr, Formula, Unary, Value, aggregate::Function, scalar};
-use crate::format::Locale;
+use crate::format::Culture;
 use crate::formula::Expression;
 
 const NODES: usize = 64;
@@ -119,7 +119,7 @@ impl<'a> Scratch<'a> {
         &mut self,
         code: &'a Formula,
         inputs: &[Value],
-        locale: Locale,
+        culture: Culture,
     ) -> (Value, u16) {
         self.prepare(code);
         if let Some(function) = self.reduction {
@@ -128,7 +128,7 @@ impl<'a> Scratch<'a> {
         let mut read = u16::MAX;
         let result = if self.branches {
             read = 0;
-            self.choose(code.root(), code.root(), inputs, locale, &mut read)
+            self.choose(code.root(), code.root(), inputs, culture, &mut read)
         } else {
             for id in 0..self.code.len() {
                 let value = match &self.code[id].kind {
@@ -136,7 +136,7 @@ impl<'a> Scratch<'a> {
                     Expr::Reference(index) => inputs[*index].clone(),
                     Expr::Group(index) => self.values[*index].clone(),
                     Expr::Unary { operator, operand } => {
-                        scalar::unary(*operator, &self.values[*operand], locale)
+                        scalar::unary(*operator, &self.values[*operand], culture)
                     }
                     Expr::Binary {
                         operator,
@@ -144,7 +144,7 @@ impl<'a> Scratch<'a> {
                         right,
                     } => {
                         let (left, right) = (&self.values[*left], &self.values[*right]);
-                        scalar::binary(*operator, left, right, id == code.root(), locale)
+                        scalar::binary(*operator, left, right, id == code.root(), culture)
                     }
                     _ => unreachable!("non-scalar formula scheduled in a scalar block"),
                 };
@@ -165,7 +165,7 @@ impl<'a> Scratch<'a> {
         id: usize,
         root: usize,
         inputs: &[Value],
-        locale: Locale,
+        culture: Culture,
         read: &mut u16,
     ) -> Value {
         match &self.code[id].kind {
@@ -173,26 +173,26 @@ impl<'a> Scratch<'a> {
                 *read |= 1 << index;
                 inputs[*index].clone()
             }
-            Expr::Group(inner) => self.choose(*inner, root, inputs, locale, read),
+            Expr::Group(inner) => self.choose(*inner, root, inputs, culture, read),
             Expr::Unary { operator, operand } => {
-                let value = self.choose(*operand, root, inputs, locale, read);
-                scalar::unary(*operator, &value, locale)
+                let value = self.choose(*operand, root, inputs, culture, read);
+                scalar::unary(*operator, &value, culture)
             }
             Expr::Binary {
                 operator,
                 left,
                 right,
             } => {
-                let left = self.choose(*left, root, inputs, locale, read);
-                let right = self.choose(*right, root, inputs, locale, read);
-                scalar::binary(*operator, &left, &right, id == root, locale)
+                let left = self.choose(*left, root, inputs, culture, read);
+                let right = self.choose(*right, root, inputs, culture, read);
+                scalar::binary(*operator, &left, &right, id == root, culture)
             }
             Expr::Call { arguments, .. } => {
-                let test = self.choose(arguments[0], root, inputs, locale, read);
+                let test = self.choose(arguments[0], root, inputs, culture, read);
                 match scalar::logical(&test) {
-                    Ok(true) => self.choose(arguments[1], root, inputs, locale, read),
+                    Ok(true) => self.choose(arguments[1], root, inputs, culture, read),
                     Ok(false) => match arguments.get(2) {
-                        Some(&other) => self.choose(other, root, inputs, locale, read),
+                        Some(&other) => self.choose(other, root, inputs, culture, read),
                         None => Value::Boolean(false),
                     },
                     Err(error) => error,

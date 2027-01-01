@@ -9,10 +9,10 @@ fn allowed(node: Node<'_, '_>, w: &str, rel: Option<&str>) -> bool {
         return false;
     }
     let attrs: &[&str] = match node.tag_name().name() {
-        "r" => &[],
-        "hyperlink" => &["anchor"],
+        "r" => &["rsidR", "rsidRPr", "rsidDel"],
+        "hyperlink" => &["anchor", "history"],
         "bookmarkStart" => &["name", "id"],
-        "bookmarkEnd" => &["id"],
+        "bookmarkEnd" | "commentRangeStart" | "commentRangeEnd" | "commentReference" => &["id"],
         "fldSimple" => &["instr", "fldLock", "dirty"],
         "fldChar" if fields::opening(node, w) => &["fldCharType", "fldLock", "dirty"],
         "fldChar" => &["fldCharType"],
@@ -66,16 +66,26 @@ pub(super) fn ordinary(p: Node<'_, '_>, w: &str, rel: Option<&str>) -> bool {
         .all(|n| Some(n) == first && n.has_tag_name((w, "pPr")) || allowed(n, w, rel))
 }
 
+/// A paragraph's part in a contents field that reaches into other paragraphs.
+pub(super) struct Listed {
+    pub(super) open: Option<usize>,
+    pub(super) close: bool,
+    pub(super) styles: Option<Vec<(usize, String)>>,
+}
+
 pub(super) struct Bindings<'a> {
     pub(super) links: &'a BTreeMap<String, String>,
     pub(super) marks: BTreeMap<usize, i64>,
     pub(super) notes: BTreeMap<usize, i64>,
+    pub(super) comments: Vec<(Range<usize>, i64)>,
 }
 
 #[derive(Default)]
 struct Edge<'a> {
     starts: Vec<usize>,
     ends: Vec<usize>,
+    /// Comment marks at this place, closing before opening.
+    comments: [String; 2],
     style: Option<&'a str>,
 }
 
@@ -103,6 +113,16 @@ fn styles<'a>(
         else {
             continue;
         };
+        // Runs that only hold field or comment marks show no formatted text.
+        if run.children().all(|n| {
+            n == pr
+                || whitespace(n)
+                || ["fldChar", "instrText", "commentReference"]
+                    .into_iter()
+                    .any(|name| n.has_tag_name((w, name)))
+        }) {
+            continue;
+        }
         if !run
             .children()
             .all(|n| n == pr || crate::word::simple_content(n, w))
@@ -129,6 +149,49 @@ fn styles<'a>(
     Ok(())
 }
 
+/// Run properties of a regenerated contents entry, each from its place in the new text onwards.
+pub(super) fn entry_styles(model: &Model, id: ObjectId, w: &str) -> Result<Vec<(usize, String)>> {
+    let formats = model.text_formats(id)?;
+    let characters = &model.paragraph_properties(id)?.characters;
+    let cuts: BTreeSet<_> = formats
+        .iter()
+        .map(|run| &run.bytes)
+        .chain(characters.iter().map(|run| &run.bytes))
+        .flat_map(|bytes| [bytes.start, bytes.end])
+        .collect();
+    let source = format!(r#"<w:rPr xmlns:w="{w}"/>"#);
+    let parent = xml::parse(&source)?;
+    let mut result = Vec::with_capacity(cuts.len());
+    for at in cuts {
+        let mut inner = String::new();
+        if let Some(run) = characters.iter().find(|run| run.bytes.contains(&at)) {
+            let style = model
+                .named_style(run.style)?
+                .ok_or(Error::Unrepresentable)?;
+            inner.push_str(&format!(
+                r#"<w:rStyle w:val="{}"/>"#,
+                attribute(&style.key)?
+            ));
+        }
+        if let Some(run) = formats.iter().find(|run| run.bytes.contains(&at)) {
+            inner.push_str(&crate::word::properties::render_format(
+                parent.root_element(),
+                w,
+                &run.format,
+            )?);
+        }
+        result.push((
+            at,
+            if inner.is_empty() {
+                inner
+            } else {
+                format!(r#"<w:rPr xmlns:w="{w}">{inner}</w:rPr>"#)
+            },
+        ));
+    }
+    Ok(result)
+}
+
 fn code(instruction: &str) -> Result<String> {
     if instruction.contains(['\r', '\n']) {
         return Err(Error::Unrepresentable);
@@ -148,6 +211,7 @@ struct Output<'a> {
     rel: &'a str,
     forms: BTreeMap<usize, Form<'a>>,
     default: Form<'a>,
+    history: &'a str,
 }
 
 impl Output<'_> {
@@ -179,10 +243,13 @@ impl Output<'_> {
                         return Err(Error::Unrepresentable);
                     }
                     let name = attribute(name)?;
-                    format!(r#"<w:hyperlink{ns} w:anchor="{name}">"#)
+                    format!(r#"<w:hyperlink{ns} w:anchor="{name}"{}>"#, self.history)
                 } else {
                     let id = attribute(bindings.links.get(target).ok_or(Error::Unrepresentable)?)?;
-                    format!(r#"<w:hyperlink{ns} xmlns:r="{}" r:id="{id}">"#, self.rel)
+                    format!(
+                        r#"<w:hyperlink{ns} xmlns:r="{}" r:id="{id}"{}>"#,
+                        self.rel, self.history
+                    )
                 }
             }
             ReferenceKind::Footnote(_) | ReferenceKind::Endnote(_) => {
@@ -274,12 +341,19 @@ pub(super) fn render(
     book: &Opc<'_>,
     p: Node<'_, '_>,
     text: &str,
-    old: &[TextReference],
-    refs: &[TextReference],
+    (old, refs): (&[TextReference], &[TextReference]),
     bindings: &Bindings<'_>,
+    listed: &Listed,
     budget: &mut usize,
 ) -> Result<String> {
     let w = book.class.word();
+    // An open field needs separate markers, which a simple field cannot offer.
+    let mut forms = fields::forms(p, w, old, refs)?;
+    if let Some(index) = listed.open
+        && !matches!(forms.get(&index), Some(Form::Complex(_)))
+    {
+        forms.insert(index, Form::Complex(None));
+    }
     if !ordinary(p, w, Some(book.class.rel())) {
         return Err(Error::Unrepresentable);
     }
@@ -294,17 +368,38 @@ pub(super) fn render(
             edges.entry(entry.bytes.end).or_default().ends.push(index);
         }
     }
-    styles(p, w, text, &mut edges)?;
+    if let Some(entry) = &listed.styles {
+        for (at, style) in entry {
+            edges.entry(*at).or_default().style = Some(style);
+        }
+    } else {
+        styles(p, w, text, &mut edges)?;
+    }
+    let declaration = if p.lookup_namespace_uri(Some("w")) == Some(w) {
+        String::new()
+    } else {
+        format!(r#" xmlns:w="{w}""#)
+    };
+    for (bytes, key) in &bindings.comments {
+        let (start, end) = crate::word::review::comment_marks(&declaration, *key);
+        edges.entry(bytes.start).or_default().comments[1].push_str(&start);
+        edges.entry(bytes.end).or_default().comments[0].insert_str(0, &end);
+    }
     let mut out = Output {
         xml: String::new(),
         budget,
-        declaration: if p.lookup_namespace_uri(Some("w")) == Some(w) {
-            String::new()
-        } else {
-            format!(r#" xmlns:w="{w}""#)
-        },
+        declaration,
+
         rel: book.class.rel(),
-        forms: fields::forms(p, w, old, refs)?,
+        forms,
+        history: if p.descendants().any(|n| {
+            n.has_tag_name((w, "hyperlink"))
+                && matches!(n.attribute((w, "history")), Some("1" | "true" | "on"))
+        }) {
+            r#" w:history="1""#
+        } else {
+            ""
+        },
         default: if p.descendants().any(|n| n.has_tag_name((w, "fldChar")))
             || refs
                 .iter()
@@ -329,16 +424,25 @@ pub(super) fn render(
             style = value;
         }
         for index in edge.ends.into_iter().rev() {
+            if Some(index) == listed.open {
+                continue;
+            }
             out.end(bindings, index, &refs[index])?;
+        }
+        for marks in &edge.comments {
+            out.append(marks)?;
         }
         for index in edge.starts {
             out.start(bindings, index, &refs[index])?;
-            if refs[index].bytes.is_empty() {
+            if refs[index].bytes.is_empty() && Some(index) != listed.open {
                 out.end(bindings, index, &refs[index])?;
             }
         }
         cursor = at;
     }
     out.run(text.get(cursor..).ok_or(Error::Unrepresentable)?, style)?;
+    if listed.close {
+        out.append(&closing(w))?;
+    }
     Ok(out.xml)
 }

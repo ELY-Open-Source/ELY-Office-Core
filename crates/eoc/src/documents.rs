@@ -4,6 +4,7 @@ use std::sync::Arc;
 use eoc_io::{Package, Result};
 use zeroize::Zeroizing;
 
+use crate::files::{Hashed, hashed};
 use crate::memory::admit;
 use crate::model::memory::{Account, Ledger};
 use crate::model::{Diagnostic, Document, DocumentId, ModelError, Version};
@@ -37,13 +38,12 @@ impl OpenOptions {
 /// A parsed document that no session owns yet.
 pub struct Opened {
     account: Account,
-    package: Package,
-    document: Document,
+    parsed: Hashed,
 }
 
 impl Opened {
     pub fn input(&self) -> Input {
-        self.package.input()
+        self.parsed.0.input()
     }
 }
 
@@ -84,20 +84,16 @@ fn opened(
     read: impl FnOnce() -> Result<(Package, Document)>,
 ) -> std::result::Result<Opened, TaskError<FileError>> {
     context.check()?;
-    let (account, (package, document)) = admit(ledger, |account| {
-        let (package, document) = read()?;
-        document.set_account(account)?;
-        Ok((package, document))
+    let (account, parsed) = admit(ledger, |account| {
+        let parsed = hashed(read()?)?;
+        parsed.1.set_account(account)?;
+        Ok(parsed)
     })
     .map_err(file_error)?;
     context.check()?;
-    let body = package.load_progress().body;
+    let body = parsed.0.load_progress().body;
     context.progress(body.loaded as u64, Some(body.total as u64));
-    Ok(Opened {
-        account,
-        package,
-        document,
-    })
+    Ok(Opened { account, parsed })
 }
 
 impl Engine {
@@ -140,15 +136,11 @@ impl<'a> Session<'a> {
         opened: Opened,
         source: Option<Source<'a>>,
     ) -> Result<DocumentId> {
-        let Opened {
-            account,
-            package,
-            document,
-        } = opened;
+        let Opened { account, parsed } = opened;
         match source {
             Some(source) if let Some(id) = self.find_writer(source.file)? => Ok(id),
-            Some(source) => self.attach_source(source, (account, (package, document))),
-            None => Ok(self.attach(account, document, None, Some(package))?),
+            Some(source) => self.attach_source(source, (account, parsed)),
+            None => Ok(self.attach(account, parsed.1, None, Some(parsed.0))?),
         }
     }
 

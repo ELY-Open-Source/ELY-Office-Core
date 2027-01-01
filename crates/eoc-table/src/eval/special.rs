@@ -2,20 +2,21 @@ use super::{
     Engine, EvalError, Operand, Result, Value,
     scalar::{Scalar, error, number, numeric, text},
 };
-use crate::format::Locale;
+use crate::format::Culture;
 
 mod calendar;
 mod finance;
 mod units;
 
-pub(super) use calendar::parse_date;
-
 impl Engine<'_> {
     pub(super) fn special(&mut self, name: &str, args: Vec<Operand>) -> Result<Operand> {
-        let locale = self.locale;
+        let culture = self.culture;
         match name {
             "NPV" | "IRR" | "XIRR" | "XNPV" => self.cash_flows(name, args),
-            "DATE" | "DATEDIF" | "EDATE" => {
+            "EDATE" | "CONVERT" | "DELTA" | "GESTEP" | "HEX2DEC" | "DEC2HEX" => {
+                self.toolpak(name, args)
+            }
+            "DATE" | "DATEDIF" => {
                 let Some(calendar) =
                     calendar::Calendar::new(self.model.calculation_settings().date_system)
                 else {
@@ -23,29 +24,85 @@ impl Engine<'_> {
                 };
                 self.map_scalars(args, |values| {
                     calendar
-                        .calculate(name, values, locale)
+                        .calculate(name, values, culture)
                         .unwrap_or_else(|err| err)
                 })
             }
-            "PMT" | "CONVERT" | "DELTA" | "GESTEP" | "HEX2DEC" | "DEC2HEX" => self
-                .map_scalars(args, |values| {
-                    evaluate(name, values, locale).unwrap_or_else(|err| err)
-                }),
+            "PMT" => self.map_scalars(args, |values| {
+                finance::payment(values, culture).unwrap_or_else(|err| err)
+            }),
             _ => Err(EvalError::Unsupported(name.into())),
         }
     }
+
+    /// The former Analysis ToolPak refuses ranges and logical values, and an omitted argument is #N/A.
+    fn toolpak(&mut self, name: &str, args: Vec<Operand>) -> Result<Operand> {
+        let mut inputs = Vec::with_capacity(args.len());
+        for (index, arg) in args.into_iter().enumerate() {
+            inputs.push(match arg {
+                Operand::Missing
+                    if index == 1 && matches!(name, "DEC2HEX" | "DELTA" | "GESTEP") =>
+                {
+                    continue;
+                }
+                Operand::Missing => Operand::error("#N/A"),
+                Operand::Areas(_) => Operand::Scalar(match self.scalar(arg)? {
+                    // Only text typed into the formula keeps its number in a 1904 workbook.
+                    text @ Value::Text(_) if name == "EDATE" => {
+                        numeric(&text, self.culture).map_or_else(|e| e, number)
+                    }
+                    other => other,
+                }),
+                other => other,
+            });
+        }
+        let culture = self.culture;
+        let typed = name == "EDATE" && matches!(inputs[0], Operand::Scalar(Value::Text(_)));
+        let mut later = false;
+        self.map_scalars(inputs, |values| {
+            // Only the first result of several counts a typed date from the other epoch.
+            let again = std::mem::replace(&mut later, true);
+            if typed
+                && again
+                && let Ok(start) = numeric(&values[0], culture)
+            {
+                let values = [number(start), values[1].clone()];
+                return evaluate(name, &values, culture).unwrap_or_else(|err| err);
+            }
+            evaluate(name, values, culture).unwrap_or_else(|err| err)
+        })
+    }
 }
 
-fn evaluate(name: &str, args: &[Value], locale: Locale) -> Scalar<Value> {
-    if let Some(err) = args.iter().find(|v| matches!(v, Value::Error(_))) {
-        return Err(err.clone());
+fn plain(value: &Value, culture: Culture) -> Scalar<f64> {
+    match value {
+        Value::Boolean(_) => Err(error("#VALUE!")),
+        _ => numeric(value, culture),
     }
+}
+
+fn evaluate(name: &str, args: &[Value], culture: Culture) -> Scalar<Value> {
     match name {
-        "PMT" => finance::payment(args, locale),
-        "CONVERT" => units::convert(args, locale),
+        "EDATE" => {
+            let start = match &args[0] {
+                text @ Value::Text(_) => calendar::typed(numeric(text, culture)?, culture.system),
+                value => {
+                    let start = plain(value, culture)?;
+                    // The start is checked before the months are converted.
+                    calendar::Calendar::new(culture.system)
+                        .and_then(|calendar| calendar.day(start))
+                        .ok_or_else(|| error("#NUM!"))?;
+                    start
+                }
+            };
+            let months = plain(&args[1], culture)?;
+            calendar::shifted(start, months as i32, culture.system)
+        }
+        "CONVERT" => units::convert(args, culture),
         "DELTA" | "GESTEP" => {
-            let left = numeric(&args[0], locale)?;
-            let right = numeric(args.get(1).unwrap_or(&Value::Blank), locale)?;
+            // The second argument is converted first.
+            let right = plain(args.get(1).unwrap_or(&Value::Blank), culture)?;
+            let left = plain(&args[0], culture)?;
             let yes = if name == "DELTA" {
                 left == right
             } else {
@@ -53,7 +110,7 @@ fn evaluate(name: &str, args: &[Value], locale: Locale) -> Scalar<Value> {
             };
             Ok(number(if yes { 1.0 } else { 0.0 }))
         }
-        "DEC2HEX" => decimal(args, locale),
+        "DEC2HEX" => decimal(args, culture),
         "HEX2DEC" => hexadecimal(&args[0]),
         _ => Err(error("#VALUE!")),
     }
@@ -63,8 +120,14 @@ fn evaluate(name: &str, args: &[Value], locale: Locale) -> Scalar<Value> {
 const SIGN: i64 = 1 << 39;
 
 fn hexadecimal(value: &Value) -> Scalar<Value> {
-    let digits = text(value, Locale::EnUs)?;
-    if digits.is_empty() || digits.len() > 10 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if matches!(value, Value::Boolean(_)) {
+        return Err(error("#VALUE!"));
+    }
+    let digits = text(value, Culture::default())?;
+    if digits.is_empty() {
+        return Ok(number(0.0));
+    }
+    if digits.len() > 10 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(error("#NUM!"));
     }
     let raw = i64::from_str_radix(&digits, 16).map_err(|_| error("#NUM!"))?;
@@ -72,21 +135,24 @@ fn hexadecimal(value: &Value) -> Scalar<Value> {
     Ok(number(signed as f64))
 }
 
-fn decimal(args: &[Value], locale: Locale) -> Scalar<Value> {
-    let n = numeric(&args[0], locale)?.trunc() as i64;
+fn decimal(args: &[Value], culture: Culture) -> Scalar<Value> {
+    let width = match args.get(1) {
+        Some(value) => match plain(value, culture)?.trunc() {
+            places if (1.0..=10.0).contains(&places) => Some(places as usize),
+            _ => return Err(error("#NUM!")),
+        },
+        None => None,
+    };
+    let n = plain(&args[0], culture)?.trunc() as i64;
     if !(-SIGN..SIGN).contains(&n) {
         return Err(error("#NUM!"));
     }
     if n < 0 {
         return Ok(Value::Text(format!("{:010X}", n + 2 * SIGN)));
     }
-    let width = match args.get(1) {
-        None | Some(Value::Blank) => return Ok(Value::Text(format!("{n:X}"))),
-        Some(value) => numeric(value, locale)?.trunc() as usize,
+    let Some(width) = width else {
+        return Ok(Value::Text(format!("{n:X}")));
     };
-    if !(1..=10).contains(&width) {
-        return Err(error("#NUM!"));
-    }
     let digits = format!("{n:0width$X}");
     if digits.len() > width {
         return Err(error("#NUM!"));

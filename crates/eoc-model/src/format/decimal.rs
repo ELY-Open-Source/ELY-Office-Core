@@ -55,8 +55,9 @@ pub fn parse_number(source: &str, locale: Locale) -> Result<f64> {
             let valid = match (first, groups.peek().is_none()) {
                 (true, true) => true,
                 (true, false) => group.len() <= locale.secondary(),
-                (false, true) => group.len() == 3,
-                (false, false) => group.len() == locale.secondary(),
+                // Excel accepts longer groups after a separator, but never shorter ones.
+                (false, true) => group.len() >= 3,
+                (false, false) => group.len() >= locale.secondary(),
             };
             if !valid {
                 return Err(invalid);
@@ -198,16 +199,14 @@ impl Decimal {
     }
 }
 
-/// General with no column width restriction. Excel switches to exponential notation at 12 digits.
-pub fn general(value: f64, locale: Locale) -> Result<String> {
-    let mut decimal = Decimal::new(value, 0)?;
-    let power = if (-8..=11).contains(&decimal.point) {
-        None
-    } else {
-        Some(decimal.scientific(1, 14))
-    };
+fn exponential(mut decimal: Decimal, places: usize) -> (Decimal, Option<i32>) {
+    let power = decimal.scientific(1, places);
+    (decimal, Some(power))
+}
+
+fn assemble((decimal, power): (Decimal, Option<i32>), value: f64, locale: Locale) -> String {
     let (mut text, fraction) = decimal.parts();
-    if value < 0.0 {
+    if value < 0.0 && !decimal.digits.is_empty() {
         text.insert(0, '-');
     }
     if !fraction.is_empty() {
@@ -217,5 +216,40 @@ pub fn general(value: f64, locale: Locale) -> Result<String> {
     if let Some(power) = power {
         text.push_str(&format!("E{power:+03}"));
     }
-    Ok(text)
+    text
+}
+
+/// The General format: at most 11 characters besides the sign, whatever the column width.
+pub fn general(value: f64, locale: Locale) -> Result<String> {
+    const WIDTH: i32 = 11;
+    let mut decimal = Decimal::new(value, 0)?;
+    let places = decimal.digits.len() as i32 - decimal.point;
+    let small = decimal.point < -3 && places > WIDTH - 2 || decimal.point < 2 - WIDTH;
+    if !small {
+        let whole = decimal.point.max(1);
+        decimal.fixed((WIDTH - 1 - whole).max(0) as usize);
+    }
+    if small || decimal.point > WIDTH {
+        // A third exponent digit takes the place of one decimal.
+        let long = !(-98..=100).contains(&decimal.point);
+        let exact = Decimal::new(value, 0)?;
+        return Ok(assemble(
+            exponential(exact, 5 - usize::from(long)),
+            value,
+            locale,
+        ));
+    }
+    Ok(assemble((decimal, None), value, locale))
+}
+
+/// The text of a number inside a formula: 15 digits, with an exponent once zeros would need more than 20 places.
+pub fn number_text(value: f64, locale: Locale) -> Result<String> {
+    let decimal = Decimal::new(value, 0)?;
+    let places = decimal.digits.len() as i32 - decimal.point;
+    let parts = if decimal.point > 20 || places > 18 {
+        exponential(decimal, 14)
+    } else {
+        (decimal, None)
+    };
+    Ok(assemble(parts, value, locale))
 }

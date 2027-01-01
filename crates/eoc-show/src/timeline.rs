@@ -1,14 +1,16 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use eoc_model::{
-    AnimationBranch, AnimationClock, AnimationEffect, AnimationEnd, AnimationStart, ModelError,
-    Object, ObjectId, SlideId, SlideRect, SlideSize, Snapshot, VectorPath, Version,
+    AnimationBranch, AnimationClock, AnimationEffect, AnimationEnd, AnimationStart, MediaTrack,
+    ModelError, Object, ObjectId, SlideAnimation, SlideId, SlideRect, SlideSize, Snapshot,
+    VectorPath, Version,
 };
 
 pub use eoc_render::Part;
 
 mod activate;
+mod calls;
 mod hit;
 mod mark;
 mod motion;
@@ -68,6 +70,8 @@ struct Cue {
     group: usize,
     offset: Option<u64>,
     span: Option<u64>,
+    /// How long an automatic page turn waits for it. Sound across slides holds back none.
+    holds: Option<u64>,
     units: Vec<Part>,
     bounds: SlideRect,
     motion: Option<Motion>,
@@ -80,8 +84,12 @@ pub struct Timeline {
     size: SlideSize,
     display: eoc_model::SlideDisplay,
     fields: Arc<[(SlideRect, eoc_model::ResolvedBox)]>,
+    items: Arc<[SlideAnimation]>,
     groups: Vec<Group>,
     cues: Vec<Cue>,
+    /// How often each media call was handed out since its step began.
+    fired: Vec<u64>,
+    calls: Vec<calls::Due>,
     steps: Steps,
     time: u64,
 }
@@ -95,8 +103,46 @@ fn placed(error: ModelError) -> Error {
 
 impl Timeline {
     pub fn new(snapshot: &Snapshot, slide: SlideId) -> Result<Self> {
+        Self::build(
+            snapshot,
+            slide,
+            snapshot.model().slide_animations(slide)?.into(),
+        )
+    }
+
+    /// Leaves out effects or narration as the show options ask, and calls of hidden clips.
+    /// Other media keeps its calls.
+    pub(crate) fn playing(
+        snapshot: &Snapshot,
+        slide: SlideId,
+        animations: bool,
+        narration: bool,
+    ) -> Result<Self> {
         let model = snapshot.model();
-        let animations = model.slide_animations(slide)?;
+        let mut silent = BTreeSet::new();
+        for item in model.slide_animations(slide)? {
+            if item.effect.media_call().is_some() {
+                let media = model.slide_media(item.target)?;
+                let speech = media.is_some_and(|m| m.track == MediaTrack::Narration);
+                if speech && !narration || !model.slide_object_visible(item.target)? {
+                    silent.insert(item.target);
+                }
+            }
+        }
+        let skip = |item: &SlideAnimation| match item.effect.media_call() {
+            Some(_) => silent.contains(&item.target),
+            None => !animations,
+        };
+        if !model.slide_animations(slide)?.iter().any(skip) {
+            return Self::new(snapshot, slide);
+        }
+        let items = model.animations_without(slide, |_, item| skip(item))?;
+        Self::build(snapshot, slide, items.into())
+    }
+
+    fn build(snapshot: &Snapshot, slide: SlideId, items: Arc<[SlideAnimation]>) -> Result<Self> {
+        let model = snapshot.model();
+        let animations = &*items;
         let size = model.slide_size().ok_or(Error::MissingSize)?;
         let mut groups = Vec::new();
         let mut open = None;
@@ -133,6 +179,10 @@ impl Timeline {
                     *entry.insert(rect)
                 }
             };
+            let carried = item.effect.media_call().is_some()
+                && model
+                    .slide_media(item.target)?
+                    .is_some_and(|media| matches!(media.track, MediaTrack::Across(_)));
             let motion = match &item.effect {
                 AnimationEffect::Path(path) => Some(Motion::new(
                     VectorPath::motion(path, size)?,
@@ -144,6 +194,7 @@ impl Timeline {
                 group: cue.step,
                 offset: cue.begin_ms(),
                 span: cue.span_ms,
+                holds: if carried { Some(0) } else { cue.span_ms },
                 units,
                 bounds: rect,
                 motion,
@@ -156,6 +207,9 @@ impl Timeline {
             size,
             display: model.slide_display(slide)?,
             fields: model.slide_fields(slide)?.into(),
+            fired: vec![0; cues.len()],
+            calls: Vec::new(),
+            items,
             groups,
             cues,
             steps,
@@ -172,8 +226,11 @@ impl Timeline {
             size: model.slide_size().ok_or(Error::MissingSize)?,
             display: model.slide_display(slide)?,
             fields: model.slide_fields(slide)?.into(),
+            items: Arc::default(),
             groups: Vec::new(),
             cues: Vec::new(),
+            fired: Vec::new(),
+            calls: Vec::new(),
             steps: Steps::default(),
             time: 0,
         })
@@ -188,7 +245,7 @@ impl Timeline {
 
     /// Started and total click groups of the main sequence.
     pub fn click_groups(&self) -> Result<(usize, usize)> {
-        let items = self.source.model().slide_animations(self.slide)?;
+        let items = Arc::clone(&self.items);
         let clicks = self
             .groups
             .iter()
@@ -212,7 +269,7 @@ impl Timeline {
 
     /// The page as it appears before any click, however early that click came.
     pub fn opening(&self) -> Result<Frame> {
-        let items = self.source.model().slide_animations(self.slide)?;
+        let items = Arc::clone(&self.items);
         let groups: Vec<_> = self
             .groups
             .iter()
@@ -230,10 +287,10 @@ impl Timeline {
         if cancel() {
             return Err(Error::Cancelled);
         }
-        let items = self.source.model().slide_animations(self.slide)?;
+        let items = Arc::clone(&self.items);
         let mut mixes = BTreeMap::new();
         let mut active = Vec::new();
-        for (index, (cue, item)) in self.cues.iter().zip(items).enumerate() {
+        for (index, (cue, item)) in self.cues.iter().zip(&*items).enumerate() {
             for (i, unit) in cue.units.iter().enumerate() {
                 if i % 256 == 0 && cancel() {
                     return Err(Error::Cancelled);

@@ -142,6 +142,8 @@ impl<'a> Draft<'a> {
         if let Some(theme) = self.model.theme() {
             self.out.set_theme(theme.clone())?;
         }
+        self.out
+            .set_default_fonts(self.model.default_fonts().cloned());
         if self.model.has_word_settings() {
             self.out
                 .set_word_settings(self.model.word_settings().clone())?;
@@ -584,6 +586,7 @@ impl<'a> Draft<'a> {
                 breaks,
                 controls: Vec::new(),
                 references,
+                continues_contents: false,
                 characters,
             },
         )?;

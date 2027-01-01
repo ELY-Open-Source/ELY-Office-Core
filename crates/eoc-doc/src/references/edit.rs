@@ -8,7 +8,29 @@ use eoc_model::{
 
 use super::{FieldId, ReferenceError};
 
+pub(super) use super::listing::ListEdit;
+
 pub(super) type Replacements = BTreeMap<FieldId, Replacement>;
+
+pub(super) struct Pending {
+    pub fields: Replacements,
+    pub lists: Vec<ListEdit>,
+}
+
+impl From<Replacements> for Pending {
+    fn from(fields: Replacements) -> Self {
+        Self {
+            fields,
+            lists: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Plan {
+    pub paragraphs: Vec<ParagraphEdit>,
+    pub lists: Vec<ListEdit>,
+}
 
 #[derive(Default)]
 pub(super) struct Replacement {
@@ -20,6 +42,12 @@ pub(super) struct Replacement {
 pub(super) struct Contents {
     pub removed: BTreeSet<usize>,
     pub added: Vec<TextReference>,
+}
+
+impl Plan {
+    pub fn is_empty(&self) -> bool {
+        self.paragraphs.is_empty() && self.lists.is_empty()
+    }
 }
 
 struct Change {
@@ -192,8 +220,11 @@ fn prepare(
 
 pub(super) fn plan(
     snapshot: &Snapshot,
-    mut pending: Replacements,
-) -> Result<Vec<ParagraphEdit>, ReferenceError> {
+    Pending {
+        fields: mut pending,
+        lists,
+    }: Pending,
+) -> Result<Plan, ReferenceError> {
     let paragraphs: BTreeSet<_> = pending.keys().map(|id| id.paragraph).collect();
     let mut prepared = Vec::new();
     for id in paragraphs {
@@ -207,15 +238,30 @@ pub(super) fn plan(
     if let Some((&id, _)) = pending.first_key_value() {
         return Err(ReferenceError::InvalidField(id));
     }
-    Ok(prepared)
+    for list in &lists {
+        if list
+            .paragraphs()
+            .any(|id| prepared.iter().any(|edit| edit.paragraph == id))
+        {
+            return Err(ReferenceError::Overlap {
+                field: list.field,
+                reference: list.field.index,
+            });
+        }
+    }
+    Ok(Plan {
+        paragraphs: prepared,
+        lists,
+    })
 }
 
 pub(super) fn write(
     tx: &mut Transaction<'_>,
-    prepared: &[ParagraphEdit],
-) -> Result<(), ModelError> {
-    for edit in prepared {
-        let id = edit.paragraph;
+    plan: &Plan,
+    made: &BTreeMap<ObjectId, ObjectId>,
+) -> Result<Vec<ObjectId>, ModelError> {
+    for edit in &plan.paragraphs {
+        let id = made.get(&edit.paragraph).copied().unwrap_or(edit.paragraph);
         if !edit.text.is_empty() {
             let ranges: Vec<_> = edit
                 .text
@@ -228,17 +274,23 @@ pub(super) fn write(
         properties.references.clone_from(&edit.references);
         tx.set_paragraph_properties(id, properties)?;
     }
-    Ok(())
+    let mut created = Vec::new();
+    for list in &plan.lists {
+        list.write(tx, made, &mut created)?;
+    }
+    Ok(created)
 }
 
 pub(super) fn apply(
     document: &Document,
     snapshot: &Snapshot,
-    pending: Replacements,
+    pending: Pending,
 ) -> Result<Snapshot, ReferenceError> {
     let prepared = plan(snapshot, pending)?;
     if prepared.is_empty() {
         return Ok(document.checked_snapshot(snapshot.version())?);
     }
-    Ok(document.edit(snapshot.version(), |tx| write(tx, &prepared))?)
+    Ok(document.edit(snapshot.version(), |tx| {
+        write(tx, &prepared, &BTreeMap::new()).map(drop)
+    })?)
 }

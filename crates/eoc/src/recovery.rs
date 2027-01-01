@@ -30,6 +30,7 @@ pub use transfer::Earlier;
 use crate::model::ModelError;
 use crate::model::memory::MemoryError;
 use crate::storage::Held;
+use crate::tasks::{disk, on_disk};
 use crate::{DocumentApp, FileError, Fingerprint, RecoveryOutcome};
 
 /// Version of the files in a recovery directory, independent of the crate and the worker protocol.
@@ -188,7 +189,10 @@ impl From<FileError> for Error {
 
 impl From<ModelError> for Error {
     fn from(error: ModelError) -> Self {
-        Self::File(FileError::Model(error))
+        match error {
+            ModelError::Cancelled => Self::Cancelled,
+            other => Self::File(FileError::Model(other)),
+        }
     }
 }
 
@@ -328,14 +332,16 @@ fn remove_closed(directory: &Path) -> io::Result<bool> {
 impl Store {
     /// `root` must be local, private to the user and kept across restarts.
     pub fn open(root: &Path) -> io::Result<Self> {
-        if !root.try_exists()? {
-            if let Some(parent) = root.parent() {
-                fs::create_dir_all(parent)?;
+        disk(|| {
+            if !root.try_exists()? {
+                if let Some(parent) = root.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                files::create_directory(root)?;
             }
-            files::create_directory(root)?;
-        }
-        Ok(Self {
-            root: fs::canonicalize(root)?,
+            Ok(Self {
+                root: fs::canonicalize(root)?,
+            })
         })
     }
 
@@ -373,6 +379,10 @@ impl Store {
 
     /// Every undecided branch. One that cannot be read is reported and does not hide the others.
     pub fn branches(&self) -> io::Result<Vec<Listed>> {
+        disk(|| self.list())
+    }
+
+    fn list(&self) -> io::Result<Vec<Listed>> {
         let mut found = Vec::new();
         for id in self.ids()? {
             match self.listed(id) {
@@ -414,6 +424,10 @@ impl Store {
 
     /// Drop a branch that cannot be read, on the user's explicit decision.
     pub fn discard_faulty(&self, id: BranchId) -> Result<(), Error> {
+        on_disk(|| self.drop_faulty(id))?
+    }
+
+    fn drop_faulty(&self, id: BranchId) -> Result<(), Error> {
         let directory = self.directory(id);
         match self.state(id) {
             Err(Fault::Missing | Fault::Damaged) => {}
@@ -433,14 +447,16 @@ impl Store {
 
     /// Remove decided branches and expired points. The last valid point of a waiting branch stays.
     pub fn clean(&self, limits: &Limits, wall_ms: u64) -> io::Result<Cleaned> {
-        let mut report = Cleaned::default();
-        for id in self.ids()? {
-            if let Err(error) = self.clean_branch(id, limits, wall_ms, &mut report) {
-                eprintln!("stage=recovery_clean branch={id} code={error:?}");
-                report.failures.push((id, error.kind()));
+        disk(|| {
+            let mut report = Cleaned::default();
+            for id in self.ids()? {
+                if let Err(error) = self.clean_branch(id, limits, wall_ms, &mut report) {
+                    eprintln!("stage=recovery_clean branch={id} code={error:?}");
+                    report.failures.push((id, error.kind()));
+                }
             }
-        }
-        Ok(report)
+            Ok(report)
+        })
     }
 
     fn clean_branch(

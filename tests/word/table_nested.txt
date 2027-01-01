@@ -1,0 +1,17 @@
+ECMA-376-1 17.4.37: a nested table starts at the text edge of its cell and its row grows with it.
+=== settings
+<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>
+=== body
+<w:tbl><w:tblPr><w:tblW w:w="3000" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="100" w:type="dxa"/><w:right w:w="100" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="1000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="1000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">a</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">top</w:t></w:r></w:p>
+<w:tbl><w:tblPr><w:tblW w:w="1600" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="100" w:type="dxa"/><w:right w:w="100" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="800"/><w:gridCol w:w="800"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="800" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">in</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="800" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">ner</w:t></w:r></w:p>
+</w:tc></w:tr></w:tbl><w:p><w:r><w:t xml:space="preserve">low</w:t></w:r></w:p>
+</w:tc></w:tr></w:tbl><w:p><w:r><w:t xml:space="preserve">end</w:t></w:r></w:p>
+=== lines
+1 | 36.00 | 41.00:a
+1 | 36.00 | 91.00:top
+1 | 52.34 | 96.00:in
+1 | 52.34 | 136.00:ner
+1 | 68.69 | 91.00:low
+1 | 85.03 | 36.00:end

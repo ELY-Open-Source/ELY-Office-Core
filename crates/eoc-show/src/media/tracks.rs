@@ -1,10 +1,9 @@
 //! Every sound and video of one show, on one host clock. Black screens do not reach this layer.
 use std::collections::BTreeMap;
 
-use eoc_model::{
-    MediaKind, MediaStart, MediaTrack, SlideId, SlideMedia, Snapshot, TransitionSound,
-};
+use eoc_model::{MediaKind, MediaTrack, SlideId, SlideMedia, Snapshot, TransitionSound};
 
+use super::calls::{Made, Waiting};
 use super::*;
 use crate::session::{self, MediaCue, Show};
 
@@ -24,22 +23,29 @@ pub struct Turn {
 
 impl Turn {
     /// Takes note of what a track still played before it ended here.
-    fn stop(&mut self, id: ObjectId, mut player: Player, now_ms: u64) -> session::Result<()> {
-        let status = player.command(Command::Tick, now_ms).map_err(refused)?;
+    pub(super) fn stop(
+        &mut self,
+        id: ObjectId,
+        mut player: Player,
+        now_ms: u64,
+    ) -> session::Result<()> {
+        let status = player
+            .command(Command::Tick, now_ms)
+            .map_err(|error| refused(error.reason))?;
         self.pass(id, status);
         self.stopped.push(Voice::Object(id));
         Ok(())
     }
 
-    fn pass(&mut self, id: ObjectId, status: Status) {
+    pub(super) fn pass(&mut self, id: ObjectId, status: Status) {
         if !status.crossings.is_empty() {
             self.passed.push((Voice::Object(id), status));
         }
     }
 }
 
-fn refused(error: Error) -> session::Error {
-    match error.reason {
+pub(super) fn refused(reason: Failure) -> session::Error {
+    match reason {
         Failure::InvalidTime => session::Error::InvalidTime,
         _ => session::Error::Limit,
     }
@@ -54,7 +60,9 @@ struct Sound {
 pub struct Tracks {
     snapshot: Snapshot,
     page: Option<SlideId>,
-    entries: BTreeMap<ObjectId, Player>,
+    pub(super) entries: BTreeMap<ObjectId, Player>,
+    /// Clips the page has asked for that the host has not opened yet.
+    pub(super) waiting: BTreeMap<ObjectId, Waiting>,
     sound: Option<Sound>,
     sound_due: bool,
     narration: bool,
@@ -68,6 +76,7 @@ impl Tracks {
             snapshot: snapshot.clone(),
             page: None,
             entries: BTreeMap::new(),
+            waiting: BTreeMap::new(),
             sound: None,
             sound_due: false,
             narration: true,
@@ -140,6 +149,7 @@ impl Tracks {
         if self.sound.take().is_some() {
             stopped.push(Voice::Transition);
         }
+        self.waiting.clear();
         self.sound_due = false;
         self.page = None;
         stopped
@@ -165,19 +175,21 @@ impl Tracks {
                     turn.start.clear();
                     self.turn(page, reverse, now_ms, &mut turn)?;
                 }
-                MediaCue::Start(id) => {
-                    if !self.entries.get(&id).is_some_and(Player::running) {
-                        // The click sequence plays from the start, even after a manual pause.
-                        if let Some(player) = self.entries.remove(&id) {
-                            turn.stop(id, player, now_ms)?;
-                        }
-                        turn.start.push(id);
-                    }
-                }
-                MediaCue::Stop(id) => {
-                    turn.start.retain(|item| *item != id);
-                    if let Some(player) = self.entries.remove(&id) {
-                        turn.stop(id, player, now_ms)?;
+                MediaCue::Call {
+                    object,
+                    call,
+                    rewind,
+                    ago_ms,
+                } => {
+                    let media = self.snapshot.model().slide_media(object)?;
+                    if self.narration || media.is_none_or(|m| m.track != MediaTrack::Narration) {
+                        let made = Made {
+                            object,
+                            call,
+                            rewind,
+                            at_ms: now_ms.saturating_sub(ago_ms),
+                        };
+                        self.make(&made, now_ms, &mut turn)?;
                     }
                 }
             }
@@ -203,20 +215,6 @@ impl Tracks {
         };
         let model = self.snapshot.model();
         let action = model.slide_sound(page)?.filter(|_| !reverse);
-        let mut start = Vec::new();
-        for &id in model.order() {
-            let Some(media) = model.slide_media(id)? else {
-                continue;
-            };
-            if !reverse
-                && model.slide_of(id)? == Some(page)
-                && media.start == MediaStart::Automatic
-                && (self.narration || media.track != MediaTrack::Narration)
-                && model.slide_object_visible(id)?
-            {
-                start.push(id);
-            }
-        }
         let silence = action == Some(&TransitionSound::Stop);
         self.sound_due = matches!(action, Some(TransitionSound::Play { .. }));
         for (id, mut player) in std::mem::take(&mut self.entries) {
@@ -225,6 +223,7 @@ impl Tracks {
                 && !silence
                 && matches!(player.reel.state(), State::Playing | State::Paused);
             if keep {
+                player.carried = true;
                 self.entries.insert(id, player);
             } else {
                 turn.stop(id, player, now_ms)?;
@@ -233,8 +232,7 @@ impl Tracks {
         if action.is_some() && self.sound.take().is_some() {
             turn.stopped.push(Voice::Transition);
         }
-        start.retain(|id| !self.entries.contains_key(id));
-        turn.start = start;
+        self.waiting.clear();
         self.page = Some(page);
         Ok(())
     }
@@ -245,7 +243,10 @@ impl Tracks {
         }
         self.paused = paused;
         for (&id, player) in &mut self.entries {
-            if let Some(status) = player.hold(paused, now_ms).map_err(refused)? {
+            if let Some(status) = player
+                .hold(paused, now_ms)
+                .map_err(|error| refused(error.reason))?
+            {
                 turn.pass(id, status);
             }
         }
@@ -266,7 +267,8 @@ impl Tracks {
         Ok(())
     }
 
-    /// Starts an opened player. None means that this instance is already on a track.
+    /// Starts an opened player where the page asked for it, which can be paused already.
+    /// None means that this instance is already on a track.
     pub fn play(&mut self, mut player: Player, now_ms: u64) -> Result<Option<Status>> {
         let object = player.object();
         if player.version() != self.snapshot.version() || Some(player.page()) != self.page {
@@ -279,7 +281,13 @@ impl Tracks {
         {
             return Ok(None);
         }
-        let status = player.command(self.first(), now_ms)?;
+        let status = if let Some(waiting) = self.waiting.remove(&object) {
+            player.begin(&waiting, self.paused, now_ms)?
+        } else {
+            let status = player.command(self.first(), now_ms)?;
+            player.held = self.paused;
+            status
+        };
         let media = player.media();
         if media.kind == MediaKind::Audio
             && self
@@ -289,7 +297,6 @@ impl Tracks {
         {
             self.sound = None;
         }
-        player.held = self.paused;
         self.entries.insert(object, player);
         Ok(Some(status))
     }

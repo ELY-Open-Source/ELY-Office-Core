@@ -1,0 +1,257 @@
+id	need	reason
+host.start.negotiate	host	The host chooses the process and names its build. The kernel handshake is replayed by process.handshake and process.conflicts.
+host.start.takeover	host	The host releases its checker process. The kernel side is replayed by process.takeover and process.resident_adoption.
+host.start.close_one	host	The case counts tiles, files and views that the host keeps for a session. process.sessions replays the kernel handles.
+host.start.template	host	The case needs the host window with one view and its owner after opening a template.
+host.navigation.pages	host	The page list and its progress come from the host navigator.
+host.navigation.sheets	host	The active sheet and its tab order are shown by the host.
+host.navigation.slides	host	The slide strip, its focus and the notes pane belong to the host.
+host.paint.seams	desktop	The case compares pixels in a window. The kernel tiles are replayed by sdk.cpu_tiles and sdk.frozen_rtl.
+host.paint.frozen_rtl	desktop	The case compares pixels in a window. The kernel tiles are replayed by sdk.cpu_tiles and sdk.frozen_rtl.
+host.paint.part	desktop	The case compares pixels in a window. The kernel tiles are replayed by sdk.cpu_tiles and sdk.frozen_rtl.
+host.show.layers	desktop	The case compares the layers of the preview pane with those of the slide show window.
+host.show.presenter	device	The case needs two screens, a playing video and an unplugged display.
+host.input.keyboard	desktop	The keys come from a focused window.
+host.input.pointer	desktop	The drag comes from a pointer in a window. sdk.pointer_ime and sdk.paint_drag replay the kernel side.
+host.input.object_drag	desktop	The drag comes from a pointer in a window. sdk.pointer_ime and sdk.paint_drag replay the kernel side.
+host.input.file_drop	desktop	The file is dropped by the system onto a window.
+host.input.ime	desktop	The composition comes from a system input method. sdk.composition and sdk.pointer_ime replay the kernel side.
+host.input.ime_focus	desktop	The composition comes from a system input method. sdk.composition and sdk.pointer_ime replay the kernel side.
+host.command.menu.enabled	desktop	The state and the call go through the menu of the host.
+host.command.menu.disabled	desktop	The state and the call go through the menu of the host.
+host.command.menu.mixed	desktop	The state and the call go through the menu of the host.
+host.command.menu.read_only	desktop	The state and the call go through the menu of the host.
+host.command.menu.failed	desktop	The state and the call go through the menu of the host.
+host.command.toolbar.enabled	desktop	The state and the call go through the toolbar of the host.
+host.command.toolbar.disabled	desktop	The state and the call go through the toolbar of the host.
+host.command.toolbar.mixed	desktop	The state and the call go through the toolbar of the host.
+host.command.toolbar.read_only	desktop	The state and the call go through the toolbar of the host.
+host.command.toolbar.failed	desktop	The state and the call go through the toolbar of the host.
+host.command.shortcut.enabled	desktop	The state and the call go through a shortcut of the host.
+host.command.shortcut.disabled	desktop	The state and the call go through a shortcut of the host.
+host.command.shortcut.mixed	desktop	The state and the call go through a shortcut of the host.
+host.command.shortcut.read_only	desktop	The state and the call go through a shortcut of the host.
+host.command.shortcut.failed	desktop	The state and the call go through a shortcut of the host.
+host.command.context_menu.enabled	desktop	The state and the call go through the context menu of the host.
+host.command.context_menu.disabled	desktop	The state and the call go through the context menu of the host.
+host.command.context_menu.mixed	desktop	The state and the call go through the context menu of the host.
+host.command.context_menu.read_only	desktop	The state and the call go through the context menu of the host.
+host.command.context_menu.failed	desktop	The state and the call go through the context menu of the host.
+host.clipboard.cut_write	desktop	The cut waits for the system clipboard.
+host.clipboard.cut_revision	desktop	The cut waits for the system clipboard.
+host.clipboard.paste_text	desktop	The payload comes from the system clipboard, and rich text and HTML are read by the host.
+host.clipboard.paste_html	desktop	The payload comes from the system clipboard, and rich text and HTML are read by the host.
+host.clipboard.paste_rtf	desktop	The payload comes from the system clipboard, and rich text and HTML are read by the host.
+host.clipboard.paste_png	desktop	The payload comes from the system clipboard, and rich text and HTML are read by the host.
+host.clipboard.paste_range	desktop	The payload comes from the system clipboard, and rich text and HTML are read by the host.
+host.clipboard.import	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. The encoding is an enum in the kernel.
+host.query.formula	desktop	The case also demands that no pixel is read, which only the host can count.
+host.query.chart	desktop	The case also demands that no pixel is read, which only the host can count.
+host.query.review	desktop	The case also demands that no pixel is read, which only the host can count.
+host.query.fonts	desktop	The case also demands that no pixel is read, which only the host can count.
+host.query.accessibility	desktop	The case also demands that no pixel is read, which only the host can count.
+host.query.preflight	desktop	The case also demands that no pixel is read, which only the host can count.
+host.save.save_as	host	The case follows the cell editor and the file owner of the host through the save.
+host.save.save_owned	host	The case follows the cell editor and the file owner of the host through the save.
+host.save.save_closing	host	The case follows the cell editor and the file owner of the host through the save.
+host.output.snapshot	host	The case needs a waiting input queue of the host.
+host.output.snapshot_probed	host	The case needs the test probe of the old worker.
+host.output.snapshot_held	host	The case needs the test probe of the old worker.
+host.output.plain	kernel	The kernel exports text with its structure, not the plain UTF-8 text of a document as the case demands.
+host.output.pdf_review	host	The case prints comments and marks through the export dialog of the host. eoc-export/tests/pdf/review.rs checks the kernel output.
+host.output.pdf_final	host	The case prints comments and marks through the export dialog of the host. eoc-export/tests/pdf/review.rs checks the kernel output.
+host.output.handouts	host	The case sends the handout count through the export dialog of the host. eoc-export/tests/show_paper.rs checks the kernel output.
+host.output.mail_merge	host	The case needs the merge panel with its preview and files. sdk.word_merge replays the kernel side.
+host.policy.view	kernel	Read-only applies to a whole document in the kernel, not to one of two views.
+host.policy.author	kernel	The refusal needs a read-only view of an editable document.
+host.policy.font_pick	host	The font choice is a setting of the host. sdk.font_pick replays the kernel side.
+host.script.atomic	desktop	The case starts with a click and an approval in the host. op.macro.apply and sdk.table_script replay the kernel side.
+host.script.formula	desktop	The case starts with a click and an approval in the host. op.macro.apply and sdk.table_script replay the kernel side.
+host.script.authorization	desktop	The case starts with a click and an approval in the host. op.macro.apply and sdk.table_script replay the kernel side.
+op.format.underline	kernel	The model has no such character property.
+op.format.strikeout	kernel	The model has no such character property.
+op.format.size	kernel	The kernel accepts every hundredth of a point, the case refuses 18.01.
+op.text.image	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. It is a wrong type or an unknown code.
+op.text.formula	argument	The case sends StarMath text. The kernel takes a formula tree, OMML or MathML and has no StarMath reader.
+op.format.paint	host	The format brush is armed and released by the host. The kernel only has the finished copy, paint_format.
+op.format.brush_down	host	The format brush is armed and released by the host. The kernel only has the finished copy, paint_format.
+op.edit.enter_typed	host	The cell editor with its Enter and Escape keys belongs to the host.
+op.format.case_upper	kernel	The kernel has no call that changes the case of a selection.
+op.format.case_lower	kernel	The kernel has no call that changes the case of a selection.
+op.format.case_title	kernel	The kernel has no call that changes the case of a selection.
+op.format.case_sentence	kernel	The kernel has no call that changes the case of a selection.
+op.format.color	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. A colour is three bytes in the kernel.
+op.format.highlight	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. A colour is three bytes in the kernel.
+op.paragraph.shading	kernel	A paragraph has no background colour in the model.
+op.paragraph.first_line	kernel	The model has no first-line indent in hundredths of a character.
+op.paragraph.indent_set	kernel	The kernel accepts an indent or tab stop beyond 31680 twips, the case refuses it.
+op.paragraph.spacing	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. It is a wrong type or an unknown code.
+op.paragraph.border	kernel	The model has no paragraph borders.
+op.paragraph.keep_next	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. It is a wrong type or an unknown code.
+op.paragraph.split	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. It is a wrong type or an unknown code.
+op.view.formatting_marks	host	Formatting marks are drawn and switched by the host.
+op.paragraph.tab	kernel	The kernel accepts an indent or tab stop beyond 31680 twips, the case refuses it.
+op.list.number_from	kernel	The kernel accepts a list that starts at 0, the case refuses it.
+op.list.number_format	kernel	Lists count by instance and level definitions together, so one item cannot keep its number under another pattern.
+op.list.levels	kernel	A list has at most nine levels, the case defines ten.
+op.style.update	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. It is a wrong type or an unknown code.
+op.page.orientation	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. It is a wrong type or an unknown code.
+op.page.margins_lr	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. It is a wrong type or an unknown code.
+op.page.margins_ul	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. It is a wrong type or an unknown code.
+op.page.columns	kernel	The kernel accepts four text columns, the case refuses them.
+op.draw.text_box	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. It is a wrong type or an unknown code.
+op.page.watermark	kernel	The model has no watermark.
+op.page.section	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. It is a wrong type or an unknown code.
+op.header.on	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. It is a wrong type or an unknown code.
+op.footer.on	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. It is a wrong type or an unknown code.
+op.footer.go	kernel	A view cannot place its caret in a header, footer or note.
+op.header.layout	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. It is a wrong type or an unknown code.
+op.footer.layout	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. It is a wrong type or an unknown code.
+op.table.merge	kernel	The kernel refuses to merge cells that both hold text, the case joins their text.
+op.table.select	kernel	The kernel has no call that selects a whole document table or finds the next one.
+op.table.split	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. It is a wrong type or an unknown code.
+op.table.even_columns	kernel	The kernel sets widths and heights but does not even them out, fit them or move one inner border.
+op.table.optimal_height	kernel	The kernel sets widths and heights but does not even them out, fit them or move one inner border.
+op.table.even_rows	kernel	The kernel sets widths and heights but does not even them out, fit them or move one inner border.
+op.table.border	kernel	The kernel sets widths and heights but does not even them out, fit them or move one inner border.
+op.table.shading	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. A colour is three bytes in the kernel.
+op.table.repeat_heading	kernel	The kernel sets heading rows, but no recorded page height puts the two rows on different pages.
+op.table.row_split	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. It is a wrong type or an unknown code.
+op.image.insert	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. It is a wrong type or an unknown code.
+op.image.anchor_page	kernel	A Word picture is inline or floats from a paragraph. The page and character anchors of the case have no counterpart.
+op.image.anchor_paragraph	kernel	A Word picture is inline or floats from a paragraph. The page and character anchors of the case have no counterpart.
+op.image.anchor_char	kernel	A Word picture is inline or floats from a paragraph. The page and character anchors of the case have no counterpart.
+op.image.anchor_as_char	kernel	A Word picture is inline or floats from a paragraph. The page and character anchors of the case have no counterpart.
+op.image.front	kernel	Document pictures only have layer numbers. The kernel has no step forward, backward, to front or to back for them.
+op.image.back	kernel	Document pictures only have layer numbers. The kernel has no step forward, backward, to front or to back for them.
+op.image.forward	kernel	Document pictures only have layer numbers. The kernel has no step forward, backward, to front or to back for them.
+op.image.backward	kernel	Document pictures only have layer numbers. The kernel has no step forward, backward, to front or to back for them.
+op.image.crop	host	Crop mode is a state of the host window. The kernel only has the finished crop.
+op.image.size	kernel	The kernel accepts a picture of 56 twips, the case refuses it.
+op.note.footnote	kernel	A view cannot place its caret in a header, footer or note.
+op.note.endnote	kernel	A view cannot place its caret in a header, footer or note.
+op.link.jump	desktop	The case also demands that no dialog opens.
+op.link.insert	desktop	The case also demands that no address is opened.
+op.link.remove	kernel	The model has no hyperlink on a worksheet cell.
+op.reference.insert	kernel	The kernel updates existing reference and contents fields but has no call that inserts one with its display text.
+op.index.insert	kernel	The kernel updates existing reference and contents fields but has no call that inserts one with its display text.
+op.index.update	kernel	The caret of the case stands inside the contents, which a view cannot address as a field.
+op.caption.insert	argument	The case sends StarMath text. The kernel takes a formula tree, OMML or MathML and has no StarMath reader.
+op.formula.insert	argument	The case sends StarMath text. The kernel takes a formula tree, OMML or MathML and has no StarMath reader.
+op.comment.edit	kernel	edit_comment only accepts comments on slides, not on text.
+op.comment.delete	kernel	remove_comment removes a whole thread, a single reply cannot be removed.
+op.track.toggle	host	Whether typing is tracked is a state of the host. The kernel has explicit track_text calls.
+op.track.hide	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. It is a wrong type or an unknown code.
+op.track.shown	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. It is a wrong type or an unknown code.
+op.track.colours	host	The colours of tracked changes belong to the host theme.
+op.find.run	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. It is a wrong type or an unknown code.
+op.find.replace	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. It is a wrong type or an unknown code.
+op.text.replace	desktop	The case also demands that no dialog opens.
+op.text.replace_breaks	desktop	The case also demands that no dialog opens.
+op.spell.apply	host	The case refuses an empty menu entry. The spelling menu belongs to the host.
+op.spell.ignore_all	host	The case refuses an empty menu entry. The spelling menu belongs to the host.
+op.spell.online	host	Checking while typing is switched by the host.
+op.view.theme	host	Colour schemes and the page tint are drawn by the host.
+op.view.tint	host	Colour schemes and the page tint are drawn by the host.
+op.doc.compare	desktop	The case also demands that no dialog opens.
+delta.format.double_underline	kernel	The model has no such character property.
+delta.format.overline	kernel	The model has no such character property.
+delta.format.shadow	kernel	The model has no such character property.
+delta.format.outline	kernel	The model has no such character property.
+delta.format.spacing	kernel	The kernel stores letter spacing in twips without the limit of 10 mm that the case demands.
+delta.format.small_caps	kernel	The model has no such character property.
+delta.format.case_upper	kernel	The kernel has no call that changes the case of a selection.
+delta.format.case_lower	kernel	The kernel has no call that changes the case of a selection.
+delta.format.case_title	kernel	The kernel has no call that changes the case of a selection.
+delta.format.case_sentence	kernel	The kernel has no call that changes the case of a selection.
+delta.format.case_toggle	kernel	The kernel has no call that changes the case of a selection.
+delta.page.margins	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. It is a wrong type or an unknown code.
+delta.field.date	kernel	Date and time fields in the text are only stored. The kernel neither fixes nor updates their value.
+delta.field.date_var	kernel	Date and time fields in the text are only stored. The kernel neither fixes nor updates their value.
+delta.field.time	kernel	Date and time fields in the text are only stored. The kernel neither fixes nor updates their value.
+delta.field.time_var	kernel	Date and time fields in the text are only stored. The kernel neither fixes nor updates their value.
+delta.field.title	kernel	The model has no document properties and no fields that show them.
+delta.field.author	kernel	The model has no document properties and no fields that show them.
+delta.field.subject	kernel	The model has no document properties and no fields that show them.
+delta.field.update_all	kernel	Date and time fields in the text are only stored. The kernel neither fixes nor updates their value.
+delta.note.anchor	kernel	A view cannot place its caret in a header, footer or note.
+delta.table.next	kernel	The kernel has no call that selects a whole document table or finds the next one.
+delta.table.previous	kernel	The kernel has no call that selects a whole document table or finds the next one.
+op.sheet.move	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. It is a wrong type or an unknown code.
+op.sheet.delete	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. It is a wrong type or an unknown code.
+op.cell.draft	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. It is a wrong type or an unknown code.
+op.range.set	argument	The refused table is ragged. The typed calls write single cells, so the host has to check the shape.
+op.structure.freeze	kernel	Freezing panes adds an undo step in the kernel, the case demands none.
+op.view.formulas	host	Showing formulas and grid lines is a view switch of the host.
+op.view.gridlines	host	Showing formulas and grid lines is a view switch of the host.
+op.rows.height_selected	kernel	The kernel accepts sizes above 65535, the case refuses them.
+op.rows.optimal	kernel	The kernel only fits column widths as part of a script result, not on demand and not for rows.
+op.rows.fit	kernel	The kernel only fits column widths as part of a script result, not on demand and not for rows.
+op.columns.width_selected	kernel	The kernel accepts sizes above 65535, the case refuses them.
+op.columns.optimal	kernel	The kernel only fits column widths as part of a script result, not on demand and not for rows.
+op.columns.fit	kernel	The kernel only fits column widths as part of a script result, not on demand and not for rows.
+op.fill.auto	kernel	fill repeats the source cells, the case continues the series 1, 2 to 5.
+op.fill.cross	kernel	The kernel fills a given range but does not find how far the neighbouring data reaches.
+op.sheet.select_all	kernel	A cell range is selected without a revision, so an outdated request cannot be refused.
+op.trace.error	host	Trace arrows are drawn by the host. The kernel answers dependencies and has no arrows to keep or clear.
+op.trace.precedents	host	Trace arrows are drawn by the host. The kernel answers dependencies and has no arrows to keep or clear.
+op.trace.dependents	host	Trace arrows are drawn by the host. The kernel answers dependencies and has no arrows to keep or clear.
+op.trace.clear	host	Trace arrows are drawn by the host. The kernel answers dependencies and has no arrows to keep or clear.
+op.number.inc_decimals	kernel	The kernel stores a format code but has no call that adds or removes a decimal place.
+op.number.dec_decimals	kernel	The kernel stores a format code but has no call that adds or removes a decimal place.
+op.align.left	kernel	A worksheet cell has no stored alignment.
+op.align.center	kernel	A worksheet cell has no stored alignment.
+op.align.right	kernel	A worksheet cell has no stored alignment.
+op.align.justify	kernel	A worksheet cell has no stored alignment.
+op.align.top	kernel	A worksheet cell has no stored alignment.
+op.align.middle	kernel	A worksheet cell has no stored alignment.
+op.align.bottom	kernel	A worksheet cell has no stored alignment.
+op.cells.borders_all	kernel	A worksheet cell has no borders in the model.
+op.cells.borders_outer	kernel	A worksheet cell has no borders in the model.
+op.cells.borders_none	kernel	A worksheet cell has no borders in the model.
+op.cells.border	kernel	A worksheet cell has no borders in the model.
+op.cells.fill	kernel	A worksheet cell has no stored fill, only conditional formats give one.
+op.cells.text_color	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. A colour is three bytes in the kernel.
+op.table.style	kernel	The kernel creates a table and its totals separately and does not move the row below to make room.
+op.select.data	kernel	The kernel fills a given range but does not find how far the neighbouring data reaches.
+op.rules.conditional	kernel	A conditional format holds its own look, so an unknown style name cannot be refused.
+op.sparkline	kernel	A sparkline has no type in the model.
+op.sheet.protect	kernel	Worksheet protection has no password and no list of allowed actions.
+op.slide.image	kernel	The kernel has no call that centres a new picture on the slide.
+op.slide.layout	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. It is a wrong type or an unknown code.
+op.slide.size	kernel	The kernel only refuses an empty slide size, the case also refuses 9.99 mm and 3000.01 mm.
+op.slide.width	kernel	The kernel only refuses an empty slide size, the case also refuses 9.99 mm and 3000.01 mm.
+op.slide.height	kernel	The kernel only refuses an empty slide size, the case also refuses 9.99 mm and 3000.01 mm.
+op.master.edit	host	The master view is a state of the host window.
+op.master.insert	kernel	The kernel has no call that adds a master and names it.
+op.master.close	host	The master view is a state of the host window.
+op.page.fill	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. A colour is three bytes in the kernel.
+op.slide.master_objects	kernel	Shapes of a master are kept in the file but are not objects that the kernel can list as visible.
+op.slide.number	kernel	The kernel has no call that adds a slide number field to a master.
+op.show.chart	kernel	The kernel draws charts from a table and has no call that takes loose categories and values for a slide.
+op.slide.transition	kernel	The kernel accepts a transition of 0 ms, the case refuses it.
+op.animation.change	kernel	The kernel numbers revisions of the document, not of the effect order that the case names.
+op.show.link.insert	kernel	Slide text has no hyperlinks to addresses, only links between slides.
+op.draw.shape	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. It is a wrong type or an unknown code.
+op.draw.line	kernel	A line has no arrowheads in the model.
+op.draw.arrow	kernel	A line has no arrowheads in the model.
+op.draw.connector	kernel	A connector needs an object at both ends, the case draws a free one.
+op.object.fill	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. A colour is three bytes in the kernel.
+op.object.fill_none	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. It is a wrong type or an unknown code.
+op.object.line_none	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. It is a wrong type or an unknown code.
+op.object.line_color	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. A colour is three bytes in the kernel.
+op.object.line_width	kernel	The kernel accepts a line of 50.01 mm, the case refuses it.
+op.object.transparency	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. It is a wrong type or an unknown code.
+op.object.x	kernel	The kernel accepts positions beyond one million twips, the case refuses them.
+op.object.move	kernel	The kernel accepts positions beyond one million twips, the case refuses them.
+op.object.y	kernel	The kernel accepts positions beyond one million twips, the case refuses them.
+op.object.rotate	kernel	The kernel takes a full turn as an angle, the case refuses 360 degrees.
+op.object.edit	host	Text editing inside a shape is started by the host.
+op.image.replace	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. It is a wrong type or an unknown code.
+op.object.union	kernel	The kernel has no boolean operations on shapes.
+op.object.intersect	kernel	The kernel has no boolean operations on shapes.
+op.object.subtract	kernel	The kernel has no boolean operations on shapes.
+op.text.fit	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. It is a wrong type or an unknown code.
+op.view.snap_grid	host	Snapping is passed with each move. The switch belongs to the host.
+op.view.snap_guides	host	Snapping is passed with each move. The switch belongs to the host.
+op.guide.add	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. It is a wrong type or an unknown code.

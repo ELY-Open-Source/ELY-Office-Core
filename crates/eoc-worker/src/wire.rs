@@ -330,7 +330,7 @@ impl Status {
             Error::Unsupported => Self::Unsupported,
             Error::StaleRevision => Self::StaleRevision,
             Error::CommitUnknown => Self::CommitUnknown,
-            Error::Conflict => Self::Conflict,
+            Error::Conflict | Error::InterfaceThread => Self::Conflict,
             Error::ResourceLimit => Self::ResourceLimit,
             Error::PasswordRequired => Self::PasswordRequired,
             Error::InvalidPassword => Self::InvalidPassword,

@@ -67,7 +67,8 @@ impl Anchors {
             let count = self.next - first;
             pager.pictures.truncate(pager.pictures.len() - count);
             let images = &mut pager.page().images;
-            images.truncate(images.len() - count);
+            let left = images.len() - count;
+            images.truncate(left);
             pager.budget += count * size_of::<PrintedImage>();
             self.next = first;
         }

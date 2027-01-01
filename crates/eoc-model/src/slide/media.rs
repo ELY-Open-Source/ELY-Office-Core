@@ -302,7 +302,7 @@ impl Model {
     ) -> Result<ObjectId, ModelError> {
         self.slide_settings(slide)?;
         self.check_document_input()?;
-        if !drawing_valid(&drawing) {
+        if !drawing_valid(&drawing) || drawing.width_emu == 0 || drawing.height_emu == 0 {
             return Err(ModelError::InvalidMedia);
         }
         media.validate()?;
@@ -312,6 +312,7 @@ impl Model {
             .get_mut(&id)
             .ok_or(ModelError::MissingObject(id))?
             .slide_media = Some(Arc::new(media));
+        self.place_media_call(id)?;
         Ok(id)
     }
 
@@ -332,7 +333,7 @@ impl Model {
             .get_mut(&id)
             .ok_or(ModelError::MissingObject(id))?
             .slide_media = Some(Arc::new(media));
-        Ok(())
+        self.place_media_call(id)
     }
 
     pub fn set_slide_media(
@@ -358,11 +359,22 @@ impl Model {
             }
         }
         self.check_edit_target(EditTarget::Object(id))?;
-        self.objects
-            .get_mut(&id)
-            .ok_or(ModelError::MissingObject(id))?
-            .slide_media = media.map(Arc::new);
-        Ok(())
+        let slide = self.slide_of(id)?.ok_or(ModelError::InvalidMedia)?;
+        if media.is_none() {
+            self.drop_media_calls(slide, id)?;
+        }
+        let old = std::mem::replace(
+            &mut self
+                .objects
+                .get_mut(&id)
+                .ok_or(ModelError::MissingObject(id))?
+                .slide_media,
+            media.map(Arc::new),
+        );
+        if let Some(old) = old {
+            self.resize_media_calls(id, &old)?;
+        }
+        self.place_media_call(id)
     }
 }
 

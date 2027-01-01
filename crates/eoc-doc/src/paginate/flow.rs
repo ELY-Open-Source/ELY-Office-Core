@@ -2,8 +2,8 @@ use std::collections::VecDeque;
 use std::ops::Range;
 
 use eoc_model::{
-    Alignment, Break, Drawing, Equation, LineSpacing, ObjectId, ParagraphFlow, PictureLayout,
-    StyleId, TabAlignment, VerticalOrigin, WrapMode,
+    Alignment, Break, Drawing, Equation, LineSpacing, Object, ObjectId, ParagraphFlow,
+    PictureLayout, StyleId, TabAlignment, VerticalOrigin, WrapMode,
 };
 
 use super::{
@@ -104,6 +104,31 @@ impl Pager<'_> {
         )
     }
 
+    // ECMA-376-4 §14.8.3.38 keeps the mark on the page that a final page break ends.
+    // The last paragraph of a section or of the document still opens the next page.
+    fn ends_before_mark(&self, id: ObjectId) -> Result<bool> {
+        if !self.model.has_word_settings()
+            || self
+                .model
+                .word_settings()
+                .enabled("splitPgBreakAndParaMark")
+        {
+            return Ok(false);
+        }
+        let mut rest = self.model.order().iter().skip_while(|&&other| other != id);
+        rest.next();
+        for &next in rest {
+            match self.model.object(next)? {
+                Object::Drawing(_) => {}
+                Object::Paragraph(_) => {
+                    return Ok(self.model.paragraph_properties(next)?.section.is_none());
+                }
+                _ => return Ok(true),
+            }
+        }
+        Ok(false)
+    }
+
     fn start_block(
         &mut self,
         mut content: Content,
@@ -138,9 +163,7 @@ impl Pager<'_> {
             .as_ref()
             .unwrap_or(&self.options.default_style);
         let mark_size = mark.size_emu;
-        let marker = self
-            .fonts
-            .style_metrics_for_printer(mark, self.options.printer.as_deref())?;
+        let marker = self.mark_metrics(mark)?;
         content.marker = Some(marker);
         let estimate = height(self.model, marker.0, flow.line, grid, false)?.0;
         let anchors = Anchors::new(&content, pictures);
@@ -497,6 +520,13 @@ impl Pager<'_> {
                     Break::Page => self.new_page()?,
                     Break::Column => self.next_column()?,
                 }
+                if kind == Break::Page
+                    && state.byte == content.text.len()
+                    && self.ends_before_mark(id)?
+                {
+                    self.previous = None;
+                    return Ok(());
+                }
             }
             if let Some(next) = state.lines.front() {
                 state.estimate = next.line.thickness;
@@ -528,9 +558,7 @@ impl Pager<'_> {
         super::typography::word_features(self.model, &mut style);
         let layout = eoc_render::math::layout(equation, self.fonts, &style)
             .map_err(|reason| PaginationError::Render { object, reason })?;
-        let (mut metrics, fallback) = self
-            .fonts
-            .style_metrics_for_printer(&style, self.options.printer.as_deref())?;
+        let (mut metrics, fallback) = self.mark_metrics(&style)?;
         metrics.include(eoc_text::LineMetrics {
             ascent: layout.baseline_emu(),
             descent: layout.height_emu() - layout.baseline_emu(),
@@ -600,8 +628,7 @@ impl Pager<'_> {
                     &self.options.default_style,
                     &self.model.word_settings().default_format,
                 );
-                self.fonts
-                    .style_metrics_for_printer(&style, self.options.printer.as_deref())?
+                self.mark_metrics(&style)?
             };
             let (height, ascent) =
                 height(self.model, metrics, None, line_pitch(&self.section), false)?;

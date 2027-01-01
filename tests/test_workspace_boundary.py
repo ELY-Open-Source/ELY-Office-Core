@@ -23,6 +23,7 @@ PROBE = "crates/eoc-worker/src/probe.rs"
 PROBE_GATE = '#[cfg(feature = "isolation-probe")]'
 HOST = "crates/eoc-worker/examples/eoc-test-host/"
 BENCH = "crates/eoc-worker/examples/eoc-bench/"
+SLIDES = "crates/eoc-worker/examples/eoc-slides/"
 WORD = "crates/eoc-worker/examples/eoc-word/"
 SHOW_CODEC = "crates/eoc-io/src/keep.rs"
 FFI = "crates/eoc-ffi/src/"
@@ -189,9 +190,9 @@ class WorkspaceBoundary(unittest.TestCase):
         crates = ROOT / "crates"
         paths = [*crates.glob("*/build.rs"), *crates.glob("*/src/**/*.rs"), *crates.glob("*/examples/**/*.rs")]
         files = {p.relative_to(ROOT).as_posix(): p.read_text(encoding="utf-8") for p in paths}
-        for host in (HOST, BENCH, WORD):
+        for host in (HOST, BENCH, SLIDES, WORD):
             self.assertIn(host + "main.rs", files)
-        product = dict(product_sources({p: text for p, text in files.items() if not p.startswith((HOST, BENCH, WORD))}))
+        product = dict(product_sources({p: text for p, text in files.items() if not p.startswith((HOST, BENCH, SLIDES, WORD))}))
         self.assertTrue({LAUNCH, SPAWN, CLIENT, "crates/eoc-worker/build.rs", CLI + "main.rs"} <= product.keys())
         # The probe deliberately tries forbidden actions, so it must never reach a default build.
         self.assertIn("eoc-isolation-probe", product.pop(PROBE))

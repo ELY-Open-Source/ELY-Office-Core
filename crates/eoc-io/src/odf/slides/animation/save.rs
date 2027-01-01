@@ -64,6 +64,8 @@ fn known(n: Node<'_, '_>, ids: &BTreeSet<usize>) -> bool {
                 | "animateTransform"
                 | "animateMotion"
                 | "transitionFilter"
+                | "command"
+                | "param"
         )
         || decode::preset(n) && !ids.contains(&n.range().start)
     {
@@ -83,7 +85,12 @@ fn known(n: Node<'_, '_>, ids: &BTreeSet<usize>) -> bool {
             ) | (Some(XML), "id")
                 | (
                     Some(ANIM),
-                    "id" | "iterate-type" | "iterate-interval" | "sub-item"
+                    "id" | "iterate-type"
+                        | "iterate-interval"
+                        | "sub-item"
+                        | "command"
+                        | "name"
+                        | "value"
                 )
                 | (Some(SVG), "type" | "path" | "origin")
                 | (

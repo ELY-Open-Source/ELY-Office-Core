@@ -11,9 +11,9 @@ use crate::timeline::{Frame, Part, Pose, Steps};
 use crate::transition::over;
 
 mod aligned;
-mod job;
+mod picture;
 mod stage;
-pub use job::{Job, JobError, View};
+pub use picture::{PictureError, View, start_picture};
 pub(crate) use stage::page;
 pub use stage::{Element, scene};
 

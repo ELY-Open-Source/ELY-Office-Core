@@ -146,7 +146,7 @@ fn every_numbered_subtotal_uses_the_same_reference_and_statistic() {
             ("=AGGREGATE(20,0,A1:A4)", "#VALUE!"),
             ("=AGGREGATE(9,8,A1:A4)", "#VALUE!"),
             ("=AGGREGATE(14,0,A1:A4)", "#VALUE!"),
-            ("=AGGREGATE(9,0,{1,#N/A})", "#N/A"),
+            ("=AGGREGATE(9,0,{1,#N/A})", "#VALUE!"),
             ("=AGGREGATE(13,0,A1:A4)", "#N/A"),
         ],
     );
@@ -154,12 +154,20 @@ fn every_numbered_subtotal_uses_the_same_reference_and_statistic() {
 
 #[test]
 fn aggregate_rank_quartile_and_percentile_choose_correct_open_or_closed_endpoints() {
-    let model = book([]);
+    let mut cells = vec![(2, 0, V::Error("#N/A".into()))];
+    cells.extend([(0, 1.), (1, 3.), (3, 5.), (4, 7.)].map(|(row, n)| (row, 0, V::Number(n))));
+    cells.extend(
+        [5., 2., 5., 2., 1.]
+            .into_iter()
+            .zip(0..)
+            .map(|(n, row)| (row, 1, V::Number(n))),
+    );
+    let model = book(cells);
     numbers(
         &model,
         &[
-            ("=AGGREGATE(12,2,{1,3,#N/A,5,7})", 4.),
-            ("=AGGREGATE(13,0,{5,2,5,2,1})", 5.),
+            ("=AGGREGATE(12,2,A1:A5)", 4.),
+            ("=AGGREGATE(13,0,B1:B5)", 5.),
             ("=AGGREGATE(14,2,{1,3,#REF!,5,7},2)", 5.),
             ("=AGGREGATE(15,0,{1,3,5,7},2)", 3.),
             ("=AGGREGATE(16,0,{1,3,5,7},0.25)", 2.5),
@@ -171,6 +179,7 @@ fn aggregate_rank_quartile_and_percentile_choose_correct_open_or_closed_endpoint
     errors(
         &model,
         &[
+            ("=AGGREGATE(12,2,{1,3,#N/A,5,7})", "#VALUE!"),
             ("=AGGREGATE(16,0,{1,3,5,7},1.2)", "#NUM!"),
             ("=AGGREGATE(17,0,{1,3,5,7},5)", "#NUM!"),
             ("=AGGREGATE(18,0,{1,3,5,7},0.1)", "#NUM!"),

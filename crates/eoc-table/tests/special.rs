@@ -42,6 +42,9 @@ fn single(source: &str) -> Value {
     output.values.into_iter().next().unwrap()
 }
 
+/// What Excel gives for a yearly rate of 10 %, because XIRR stops halving early.
+const TENTH: f64 = 0.09999999403953552;
+
 fn close(value: &Value, expected: f64) {
     let Number(actual) = value else {
         panic!("{value:?}")
@@ -72,7 +75,7 @@ fn date_normalization_and_month_end_use_the_serial_calendar() {
         ("=DATE(2025,-10,29)", 45351),
         ("=DATE(2025,1,-1)", 45656),
         ("=DATE(9999,12,31)", 2958465),
-        ("=EDATE(31,1)", 60),
+        ("=EDATE(31,1)", 59),
         ("=EDATE(45322.75,1.9)", 45351),
         ("=EDATE(DATE(2024,3,31),-1.9)", 45351),
         (r#"=EDATE("2024-02-29",-12)"#, 44985),
@@ -250,8 +253,8 @@ fn loan_payments_handle_beginning_end_zero_rates_and_very_long_terms() {
         close(&single(source), expected);
     }
     check_errors(&[
-        ("=PMT(1,0,10)", "#DIV/0!"),
-        ("=PMT(-1,10,10,0,1)", "#DIV/0!"),
+        ("=PMT(1,0,10)", "#NUM!"),
+        ("=PMT(-1,10,10,0,1)", "#NUM!"),
         (r#"=PMT(0,1,"EOC")"#, "#VALUE!"),
     ]);
 }
@@ -260,8 +263,8 @@ fn loan_payments_handle_beginning_end_zero_rates_and_very_long_terms() {
 fn regular_cash_flows_skip_non_numeric_range_entries_and_distinguish_initial_guess() {
     for (source, expected) in [
         ("=NPV(10%,-10000,3000,4200,6800)", 1188.4434123352207),
-        ("=NPV(0,{1E16,1,-1E16})", 1.0),
-        (r#"=NPV(10%,{-100,"1",TRUE,#N/A},110)"#, 0.0),
+        ("=NPV(0,{1E16,1,-1E16})", 0.0),
+        (r#"=NPV(10%,{-100,"1",TRUE},110)"#, 0.0),
         (r#"=IRR({-100,"1",TRUE,121})"#, 0.21),
         (
             "=IRR({-70000,12000,15000,18000,21000,26000})",
@@ -271,6 +274,7 @@ fn regular_cash_flows_skip_non_numeric_range_entries_and_distinguish_initial_gue
         ("=IRR({-100,230,-132},0.05)", 0.1),
         ("=IRR({-100,230,-132},0.3)", 0.2),
         ("=IRR({-100,0,121},)", 0.1),
+        ("=IRR({-100,100})", 0.0),
         ("=IRR({-1E300,1.1E300})", 0.1),
     ] {
         close(&single(source), expected);
@@ -281,35 +285,43 @@ fn regular_cash_flows_skip_non_numeric_range_entries_and_distinguish_initial_gue
     close(&rates.values[1], 10.0);
     check_errors(&[
         ("=NPV(-1,2)", "#DIV/0!"),
+        (r#"=NPV(10%,{-100,"1",TRUE,#N/A},110)"#, "#N/A"),
         ("=IRR({100,0,10})", "#NUM!"),
         ("=IRR({-10,1,-10})", "#NUM!"),
-        ("=IRR({-100,#DIV/0!,110})", "#DIV/0!"),
-        ("=IRR({-100,110},-1)", "#NUM!"),
+        ("=IRR({-100,#DIV/0!,110})", "#VALUE!"),
+        ("=IRR({-100,110},-1)", "#VALUE!"),
     ]);
 }
 
 #[test]
 fn irregular_returns_discount_by_365_days_retain_pairings_and_reject_invalid_schedules() {
     let data = "{-10000,2750,4250,3250,2750},{39448,39508,39751,39859,39904}";
-    close(&single(&format!("=XIRR({data})")), 0.3733625335188314);
+    // Microsoft documents 0.373362535 for this schedule. The exact rate is 0.373362533519.
+    close(&single(&format!("=XIRR({data})")), 0.3733625352382659);
     close(&single(&format!("=XNPV(9%,{data})")), 2086.647602031535);
     assert_eq!(
         single(&format!("=ROUND(XNPV(XIRR({data}),{data}),2)")),
         Number(0.0)
     );
-    close(&single("=XIRR({-100,121,0},{1.99,731.01,366})"), 0.1);
-    close(&single("=XIRR({-100,90},{1,366},0)"), -0.1);
+    close(&single("=XIRR({-100,121,0},{1.99,731.01,366})"), TENTH);
+    close(&single("=XIRR({-100,90},{1,366},0)"), -0.0999999975534901);
+    // Without a day between the amounts every rate fits, and Excel halves its first bracket to the end.
+    for (guess, expected) in [("", 2.9802322387695314e-9), (",0.5", 3.725290298461914e-9)] {
+        assert_eq!(
+            single(&format!("=XIRR({{-1,1}},{{1,1}}{guess})")),
+            Number(expected)
+        );
+    }
     close(&single("=XNPV(10%,{-100,121,11},{1,731,366})"), 10.0);
+    close(&single("=XNPV(1,{1,2},{1,366})"), 2.0);
     check_errors(&[
-        ("=XIRR({-1,1},{1,1})", "#NUM!"),
         ("=XIRR({-1,1},{1,2,3})", "#NUM!"),
         ("=XIRR({-1,1},{2,1})", "#NUM!"),
-        ("=XIRR({-1,1},{-1,1})", "#VALUE!"),
-        ("=XNPV(1,{-1,1},{2,2958466})", "#VALUE!"),
+        ("=XIRR({-1,1},{-1,1})", "#NUM!"),
+        ("=XNPV(1,{-1,1},{2,2958466})", "#NUM!"),
         ("=XNPV(1,{-1,1},{3,2})", "#NUM!"),
-        (r#"=XNPV(1,{-1,"1"},{1,2})"#, "#VALUE!"),
+        (r#"=XNPV(1,{-1,"1"},{1,2})"#, "#NUM!"),
         ("=XIRR({-1,1},{1,#N/A})", "#N/A"),
-        ("=XNPV(1,{1,2},{1,2})", "#NUM!"),
     ]);
 }
 
@@ -401,8 +413,11 @@ fn paired_date_columns_track_missing_cells_and_formula_dependencies() {
     let report = calc
         .calculate(&doc, next.version(), Command::Edit, CONTEXT)
         .unwrap();
-    close(report.snapshot.confirmed_result(rate).unwrap(), 0.1);
-    close(report.snapshot.confirmed_result(result).unwrap(), 0.0);
+    close(report.snapshot.confirmed_result(rate).unwrap(), TENTH);
+    close(
+        report.snapshot.confirmed_result(result).unwrap(),
+        1.083720817973699e-6,
+    );
 }
 
 #[test]
@@ -447,7 +462,7 @@ fn all_unit_symbols_have_the_expected_dimension_and_reference_factor() {
         ("ly", "m", 9_460_730_472_580_800.0),
         ("parsec pc", "m", 3.085677581281553e16),
         ("g", "mg", 1000.0),
-        ("u", "yg", 1.66053906892),
+        ("u", "yg", 1.660538782),
         ("lbm", "g", 453.59237),
         ("sg", "kg", 14.59390293720636),
         ("grain", "lbm", 1.0 / 7000.0),
@@ -465,7 +480,7 @@ fn all_unit_symbols_have_the_expected_dimension_and_reference_factor() {
         ("atm at", "Pa", 101325.0),
         ("SI_at", "Pa", 98066.5),
         ("Torr", "Pa", 101325.0 / 760.0),
-        ("mmHg", "Pa", 133.322387415),
+        ("mmHg", "Pa", 133.322),
         ("Pa p", "mPa", 1000.0),
         ("W w", "mW", 1000.0),
         ("HP h", "W", 745.69987158227),
@@ -473,7 +488,7 @@ fn all_unit_symbols_have_the_expected_dimension_and_reference_factor() {
         ("e", "nJ", 100.0),
         ("c", "J", 4.184),
         ("cal", "J", 4.1868),
-        ("eV ev", "yJ", 160217.6634),
+        ("eV ev", "yJ", 160217.6487),
         ("J", "mJ", 1000.0),
         ("HPh hh", "Wh", 745.69987158227),
         ("Wh wh", "J", 3600.0),
@@ -575,7 +590,7 @@ fn prefixes_follow_symbol_precedence_and_cannot_be_chained() {
     assert_eq!(single(r#"=CONVERT(1,"kibit","bit")"#), Number(1024.0));
     close(&single(r#"=CONVERT(1,"matm","Pa")"#), 101.325);
     close(&single(r#"=CONVERT(1,"kly","ly")"#), 1000.0);
-    close(&single(r#"=CONVERT(1,"mmHg","Pa")"#), 133.322387415);
+    close(&single(r#"=CONVERT(1,"mmHg","Pa")"#), 133.322);
     check_errors(&[
         (r#"=CONVERT(1,"Kig","kg")"#, "#N/A"),
         (r#"=CONVERT(1,"kkg","kg")"#, "#N/A"),

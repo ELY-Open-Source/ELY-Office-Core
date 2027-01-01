@@ -1,4 +1,4 @@
-use super::super::transition::{clock, duration, page_filter};
+use super::super::transition::{clock, duration, page_filter, sound};
 use super::*;
 use common::{check, end_at, flag, number, reversed};
 use tree::{Begin, Level, Position, Role, Schedule};
@@ -301,7 +301,54 @@ fn post<'a, 'i>(n: Node<'a, 'i>) -> Option<(Node<'a, 'i>, End)> {
     }
 }
 
+fn repeats(n: Node<'_, '_>) -> Result<Option<f64>> {
+    Ok(match n.attribute((SMIL, "repeatCount")) {
+        None if n.has_attribute((SMIL, "repeatDur")) => None,
+        None => Some(1.),
+        Some("indefinite") => None,
+        Some(v) => Some(number(v)?),
+    })
+}
+
+fn ending_fill(n: Node<'_, '_>) -> Result<End> {
+    let fill = n.attribute((SMIL, "fill")).or_else(|| {
+        n.ancestors()
+            .find_map(|n| n.attribute((SMIL, "fillDefault")))
+    });
+    match fill {
+        Some("remove") => Ok(End::Reset),
+        Some("freeze" | "hold" | "auto" | "default") | None => Ok(End::Hold),
+        _ => Err(Error::Unrepresentable),
+    }
+}
+
+fn decode_call(n: Node<'_, '_>, targets: &Targets<'_>) -> Result<EffectNode> {
+    check(
+        ["repeatDur", "end"]
+            .iter()
+            .all(|key| !n.has_attribute((SMIL, *key))),
+    )?;
+    let (call, key) = calls::command(n)?;
+    let &(target, build, _) = targets.get(key).ok_or(Error::Unrepresentable)?;
+    let mut result = EffectNode::new(target, Effect::Media(call));
+    result.build = build;
+    result.duration_ms = n
+        .attribute((SMIL, "dur"))
+        .map(millis)
+        .transpose()?
+        .unwrap_or(0);
+    result.repeat = repeats(n)?;
+    result.auto_reverse = flag(n.attribute((SMIL, "autoReverse")))?;
+    result.accelerate = number(n.attribute((SMIL, "accelerate")).unwrap_or("0"))?;
+    result.decelerate = number(n.attribute((SMIL, "decelerate")).unwrap_or("0"))?;
+    result.exit = ending_fill(n)?;
+    Ok(result)
+}
+
 fn decode(n: Node<'_, '_>, targets: &Targets<'_>, begin: u64) -> Result<EffectNode> {
+    if calls::is_call(n) {
+        return decode_call(n, targets);
+    }
     let effect = identify(n)?;
     let direction = direction(n, &effect)?;
     let mut bound = None;
@@ -369,23 +416,10 @@ fn decode(n: Node<'_, '_>, targets: &Targets<'_>, begin: u64) -> Result<EffectNo
         None | Some("indefinite") => None,
         Some(value) => Some(millis(value)?),
     };
-    result.repeat = match n.attribute((SMIL, "repeatCount")) {
-        None if n.has_attribute((SMIL, "repeatDur")) => None,
-        None => Some(1.),
-        Some("indefinite") => None,
-        Some(v) => Some(number(v)?),
-    };
+    result.repeat = repeats(n)?;
     result.accelerate = number(n.attribute((SMIL, "accelerate")).unwrap_or("0"))?;
     result.decelerate = number(n.attribute((SMIL, "decelerate")).unwrap_or("0"))?;
-    let fill = n.attribute((SMIL, "fill")).or_else(|| {
-        n.ancestors()
-            .find_map(|n| n.attribute((SMIL, "fillDefault")))
-    });
-    result.exit = match fill {
-        Some("remove") => End::Reset,
-        Some("freeze" | "hold" | "auto" | "default") | None => End::Hold,
-        _ => return Err(Error::Unrepresentable),
-    };
+    result.exit = ending_fill(n)?;
     match n.attribute((SMIL, "end")).map(str::trim) {
         None => {}
         Some("next") => result.stop_on_click = true,
@@ -427,9 +461,9 @@ fn decode(n: Node<'_, '_>, targets: &Targets<'_>, begin: u64) -> Result<EffectNo
 
 pub(super) fn preset(n: Node<'_, '_>) -> bool {
     n.tag_name().namespace() == Some(ANIM)
-        && n.attribute((PRESENTATION, "preset-class")) != Some("media-call")
         && (n.has_attribute((PRESENTATION, "preset-class"))
             || n.has_attribute((PRESENTATION, "preset-id")))
+        && !(calls::is_call(n) && calls::controlled(n))
 }
 
 fn candidate(n: Node<'_, '_>) -> bool {
@@ -485,8 +519,15 @@ pub(super) fn scan<'a, 'i>(
             } else if n.tag_name().namespace() == Some(ANIM)
                 && matches!(
                     n.tag_name().name(),
-                    "animate" | "animateColor" | "animateTransform" | "set" | "transitionFilter"
+                    "animate"
+                        | "animateColor"
+                        | "animateTransform"
+                        | "set"
+                        | "transitionFilter"
+                        | "command"
                 )
+                && !calls::controlled(n)
+                && !sound::event(page, n)
                 && !posts.contains(&n.range().start)
                 && !page_filter(page, n)
                 && !n.ancestors().any(preset)

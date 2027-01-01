@@ -8,7 +8,7 @@ use crate::odf::{INDEX, XLINK};
 use crate::slides::media::assets::Resources;
 use crate::xml::{Edits, escape};
 
-fn event(page: Node<'_, '_>, node: Node<'_, '_>) -> bool {
+pub(in crate::odf::slides) fn event(page: Node<'_, '_>, node: Node<'_, '_>) -> bool {
     (node.has_tag_name((ANIM, "audio"))
         || node.has_tag_name((ANIM, "command"))
             && node.attribute((ANIM, "command")) == Some("stop-audio"))

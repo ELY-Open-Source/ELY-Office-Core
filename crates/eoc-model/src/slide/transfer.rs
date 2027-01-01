@@ -12,6 +12,7 @@ use crate::{
 };
 
 mod effects;
+pub(in crate::slide) use effects::Steps;
 mod formats;
 mod lines;
 mod pages;

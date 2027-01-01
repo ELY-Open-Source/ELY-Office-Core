@@ -7,7 +7,8 @@ use sha2::{Digest, Sha256};
 
 use super::format::{BlockId, HEAD, Kind, check_head, head};
 use super::{Fault, files};
-use crate::storage::durable;
+use crate::storage::durable::{self, SlotFile};
+use crate::tasks::disk;
 
 const MIN: usize = 16 * 1024;
 const MAX: usize = 256 * 1024;
@@ -84,7 +85,7 @@ pub(super) fn numbered(directory: &Path, extension: &str) -> io::Result<Vec<u64>
 }
 
 pub(super) struct PackWriter {
-    out: BufWriter<File>,
+    out: BufWriter<SlotFile>,
     temporary: PathBuf,
     path: PathBuf,
     pack: u64,
@@ -96,8 +97,11 @@ impl PackWriter {
     pub fn create(directory: &Path, pack: u64) -> io::Result<Self> {
         let path = pack_path(directory, pack);
         let temporary = path.with_extension("tmp");
-        files::remove(&temporary)?;
-        let mut out = BufWriter::with_capacity(PACK_BUFFER, files::create_file(&temporary)?);
+        let file = disk(|| {
+            files::remove(&temporary)?;
+            files::create_file(&temporary)
+        })?;
+        let mut out = BufWriter::with_capacity(PACK_BUFFER, SlotFile(file));
         out.write_all(&head(Kind::Pack))?;
         Ok(Self {
             out,
@@ -130,6 +134,10 @@ impl PackWriter {
 
     /// Flush and read back every block, then give the pack its final name.
     pub fn publish(self, index: &mut Index) -> io::Result<()> {
+        disk(|| self.settle(index))
+    }
+
+    fn settle(self, index: &mut Index) -> io::Result<()> {
         let Self {
             mut out,
             temporary,
@@ -140,7 +148,7 @@ impl PackWriter {
         } = self;
         let written = out
             .flush()
-            .and_then(|()| durable::flush(out.get_ref()))
+            .and_then(|()| durable::flush(&out.get_ref().0))
             .and_then(|()| {
                 drop(out);
                 let mut file = File::open(&temporary)?;
@@ -166,8 +174,10 @@ impl PackWriter {
 
     pub fn discard(self) -> io::Result<()> {
         let temporary = self.temporary.clone();
-        drop(self);
-        files::remove(&temporary)
+        disk(|| {
+            drop(self);
+            files::remove(&temporary)
+        })
     }
 }
 

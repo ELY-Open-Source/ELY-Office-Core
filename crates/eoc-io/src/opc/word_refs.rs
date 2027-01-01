@@ -1,6 +1,7 @@
 use crate::word;
 use eoc_model::{Model, ObjectId};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use roxmltree::Node;
 
@@ -66,7 +67,12 @@ fn reference(node: Node<'_, '_>, w: &str) -> bool {
         || node.has_attribute((w, "anchor"))
 }
 
-fn collect<'a>(root: Node<'a, '_>, w: &str, verified: &BTreeSet<usize>) -> Result<References<'a>> {
+fn collect<'a>(
+    root: Node<'a, '_>,
+    w: &str,
+    verified: &BTreeSet<usize>,
+    lists: &[Range<usize>],
+) -> Result<References<'a>> {
     let body = children(root)
         .find(|n| n.has_tag_name((w, "body")))
         .ok_or(Error::Unrepresentable)?;
@@ -80,7 +86,8 @@ fn collect<'a>(root: Node<'a, '_>, w: &str, verified: &BTreeSet<usize>) -> Resul
         .descendants()
         .filter(|n| n.tag_name().namespace() == Some(w) && selected(*n))
     {
-        if verified.contains(&node.range().start) {
+        let start = node.range().start;
+        if verified.contains(&start) || lists.iter().any(|list| list.contains(&start)) {
             continue;
         }
         let name = node.tag_name().name();
@@ -223,7 +230,18 @@ pub(super) fn check(book: &Opc<'_>, out: &Parts, source: &Model, target: &Model)
             new.extend(node.descendants().map(|n| n.range().start));
         }
     }
-    if collect(before.root_element(), w, &old)? != collect(after.root_element(), w, &new)? {
+    let same = |left: &[Range<usize>], right: &[Range<usize>]| -> Result<bool> {
+        Ok(collect(before.root_element(), w, &old, left)?
+            == collect(after.root_element(), w, &new, right)?)
+    };
+    if same(&[], &[])? {
+        return Ok(());
+    }
+    // A rebuilt contents list has other entries. They are compared with the model once written.
+    let left = word::Lists::new(word::body(before.root_element(), book.class)?, w)?;
+    let right = word::Lists::new(word::body(after.root_element(), book.class)?, w)?;
+    let (left, right) = (left.ranges(), right.ranges());
+    if left.is_empty() || !same(left, right)? {
         return Err(Error::Unrepresentable);
     }
     Ok(())

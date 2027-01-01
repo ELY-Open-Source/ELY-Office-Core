@@ -1,0 +1,139 @@
+//! eoc-slides <out-dir> <file...>: text lines in slide points as JSON and every slide as a 144 DPI PNG.
+use std::path::Path;
+use std::process::ExitCode;
+
+use eoc::export::PageSelection;
+use eoc::export::image::{Format, ImageOptions, PageSet};
+use eoc::export::show::{Options, Output};
+use eoc::model::{Drawing, Model, Object, ObjectId, Shape, Snapshot};
+use eoc::render::layout_slide_text;
+use eoc::text::Fonts;
+use eoc::{DocumentApp, Session};
+use serde_json::{Value, json};
+
+const POINT: f64 = 12_700.;
+
+fn debug(error: impl std::fmt::Debug) -> String {
+    format!("{error:?}")
+}
+
+fn points([x, y]: [f64; 2]) -> [f64; 2] {
+    [x / POINT, y / POINT]
+}
+
+fn text(model: &Model, fonts: &mut Fonts, id: ObjectId) -> Result<Value, String> {
+    let mut content = model.presented_box(id).map_err(debug)?;
+    if content.text().is_empty() {
+        return Ok(Value::Null);
+    }
+    let zoom = model.slide_zoom(id).map_err(debug)?;
+    content.width = (content.width as f64 * zoom[0]).round().max(1.) as u64;
+    content.height = (content.height as f64 * zoom[1]).round().max(1.) as u64;
+    let layout = layout_slide_text(fonts, &content).map_err(debug)?;
+    let frame = model.slide_transform(id).map_err(debug)?;
+    let lines: Vec<_> = layout
+        .lines
+        .iter()
+        .map(|line| {
+            let (left, top) = (line.x as f64, line.y as f64);
+            let (right, bottom) = (left + line.width as f64, top + line.height as f64);
+            let corners = [[left, top], [right, top], [right, bottom], [left, bottom]]
+                .map(|[x, y]| points(frame.apply([x / zoom[0], y / zoom[1]])));
+            json!({
+                "text": &content.text()[line.bytes.clone()],
+                "paragraph": line.paragraph,
+                "corners": corners,
+                "overflow": line.overflow,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "size": points([layout.width as f64, layout.height as f64]),
+        "scale": layout.scale,
+        "lines": lines,
+    }))
+}
+
+fn slides(snapshot: &Snapshot, fonts: &mut Fonts) -> Result<Vec<Value>, String> {
+    let model = snapshot.model();
+    let mut pages = Vec::new();
+    for &page in model.slides() {
+        let mut shapes = Vec::new();
+        for layer in model.slide_layers(page).map_err(debug)? {
+            let id = layer.id;
+            let geometry = model.slide_geometry(id).map_err(debug)?;
+            let written = matches!(
+                model.object(id),
+                Ok(Object::Drawing(Drawing {
+                    shape: Shape::TextBox(_),
+                    ..
+                }))
+            );
+            shapes.push(json!({
+                "name": model.slide_object_settings(id).map_err(debug)?.name,
+                "depth": layer.depth,
+                "corners": geometry.corners_emu.map(points),
+                "text": if written { text(model, fonts, id)? } else { Value::Null },
+            }));
+        }
+        pages.push(json!({ "shapes": shapes }));
+    }
+    Ok(pages)
+}
+
+fn write(file: &Path, out: &Path) -> Result<(), String> {
+    let data = std::fs::read(file).map_err(debug)?;
+    let mut session = Session::default();
+    let id = session.open_bytes(&data).map_err(debug)?;
+    if session.input(id).map_err(debug)?.app() != DocumentApp::Show {
+        return Err("not a presentation".into());
+    }
+    let document = session.document(id).map_err(debug)?;
+    let snapshot = document.snapshot().map_err(debug)?;
+    let mut fonts = session.document_fonts(id).map_err(debug)?;
+    fonts.discover_system();
+    let stem = file.file_stem().ok_or("no file name")?.to_string_lossy();
+    let folder = out.join(stem.as_ref());
+    std::fs::create_dir_all(&folder).map_err(debug)?;
+    let record = json!({ "slides": slides(&snapshot, &mut fonts)? });
+    std::fs::write(out.join(format!("{stem}.json")), record.to_string()).map_err(debug)?;
+    let mut never = || false;
+    let pages = snapshot.model().slides();
+    let options = Options {
+        hidden: true,
+        ..Options::default()
+    };
+    let output =
+        Output::new_until(&snapshot, pages, &mut fonts, &options, &mut never).map_err(debug)?;
+    let mut set = PageSet::slides(output, &PageSelection::default()).map_err(debug)?;
+    let picture = ImageOptions {
+        dpi: 144,
+        ..ImageOptions::default()
+    };
+    for index in 0..pages.len() {
+        let image = set.image(index, &picture, &mut never).map_err(debug)?;
+        let mut bytes = Vec::new();
+        image
+            .encode(Format::Png, &mut bytes, &mut never)
+            .map_err(debug)?;
+        let name = folder.join(format!("{:03}.png", index + 1));
+        std::fs::write(name, bytes).map_err(debug)?;
+    }
+    println!("{stem} {} slides", pages.len());
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some((out, files)) = args.split_first().filter(|(_, files)| !files.is_empty()) else {
+        return ExitCode::from(2);
+    };
+    let mut failed = false;
+    for file in files {
+        if let Err(error) = write(Path::new(file), Path::new(out)) {
+            eprintln!("{file}: {error}");
+            failed = true;
+        }
+    }
+    ExitCode::from(u8::from(failed))
+}

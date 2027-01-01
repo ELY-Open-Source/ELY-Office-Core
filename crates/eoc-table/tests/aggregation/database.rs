@@ -66,6 +66,7 @@ fn database_functions_select_records_by_header_index_and_case_insensitive_prefix
             ("=DSUM(A1:C6,2,H1:H2)", 8.),
             ("=DGET(A1:C6,2,I1:I2)", 8.),
             ("=DSUM(A1:C6,2,J1:J2)", 0.),
+            ("=DSUM(A1:C6,2,N1:N2)", 0.),
             ("=DVARP(A1:C6,2,I1:I2)", 0.),
         ],
     );
@@ -119,7 +120,6 @@ fn database_errors_distinguish_missing_multiple_invalid_and_ignored_matches() {
             ("=DSUM(A1:C6,0,E1:E2)", "#VALUE!"),
             ("=DSUM(A1:C6,4,E1:E2)", "#VALUE!"),
             (r#"=DSUM(A1:C6,"X",E1:E2)"#, "#VALUE!"),
-            ("=DSUM(A1:C6,2,N1:N2)", "#VALUE!"),
             ("=DSUM(A1:C6,2,E1)", "#VALUE!"),
             ("=DAVERAGE(A1:C6,2,J1:J2)", "#DIV/0!"),
             ("=DVAR(A1:C6,2,I1:I2)", "#DIV/0!"),

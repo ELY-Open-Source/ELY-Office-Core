@@ -126,6 +126,8 @@ pub enum Error {
     Io(io::Error),
     Random(getrandom::Error),
     Timeout,
+    /// Waiting for a process is not allowed on the host's interface thread.
+    InterfaceThread,
     Corrupt,
     VersionMismatch {
         expected: Handshake,

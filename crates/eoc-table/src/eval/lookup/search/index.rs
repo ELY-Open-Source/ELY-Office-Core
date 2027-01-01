@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, btree_map::Entry};
 use std::ops::Bound::{Excluded, Unbounded};
 use std::sync::Arc;
@@ -21,8 +22,11 @@ struct Stop {
 struct Occurrences {
     first: u32,
     last: u32,
+    count: u32,
+    /// Some of the texts are equal only by collation.
+    mixed: bool,
+    slot: u32,
     below: Stop,
-    above: Stop,
 }
 
 impl Occurrences {
@@ -36,7 +40,8 @@ struct Index {
     source: Arc<Source>,
     keys: BTreeMap<Key, Occurrences>,
     last: [Option<u32>; 3],
-    errors: Option<(u32, u32)>,
+    /// Slots of the numbers, texts and booleans, in the order of the range.
+    classes: [Vec<u32>; 3],
     gaps: Option<(u32, u32)>,
     prefix: Vec<usize>,
     count: u32,
@@ -48,7 +53,7 @@ impl Key {
             Self::Number(_) => 0,
             Self::Text(_) => 1,
             Self::Boolean(_) => 2,
-            Self::Blank | Self::Error(_) => unreachable!(),
+            Self::Blank | Self::Error(..) => unreachable!(),
         }
     }
 }
@@ -87,11 +92,15 @@ impl Index {
         prefix.push(0usize);
         let mut sum = 0usize;
         let mut last = [None; 3];
-        let mut errors = None;
+        let mut classes = [const { Vec::new() }; 3];
+        bytes = bytes.checked_add(source.cells.len() * size_of::<u32>())?;
+        if bytes > limit {
+            return None;
+        }
         let mut gaps = None;
         let mut next = 0;
         let mut keys = BTreeMap::<Key, Occurrences>::new();
-        for &(offset, ref value) in &source.cells {
+        for (slot, &(offset, ref value)) in source.cells.iter().enumerate() {
             let at = u32::try_from(offset).ok()?;
             if at > next {
                 include(&mut gaps, next, at - 1);
@@ -102,14 +111,21 @@ impl Index {
             prefix.push(sum);
             match key {
                 Key::Blank => return None,
-                Key::Error(_) => include(&mut errors, at, at),
+                Key::Error(..) => {}
                 _ => {
                     let previous = last[key.class()].replace(at);
+                    classes[key.class()].push(slot as u32);
                     match keys.entry(key) {
-                        Entry::Occupied(mut old) => old.get_mut().last = at,
-                        Entry::Vacant(slot) => {
+                        Entry::Occupied(mut old) => {
+                            let old = old.get_mut();
+                            old.last = at;
+                            old.count += 1;
+                            old.mixed |= !old.mixed
+                                && !super::alike(&source.cells[old.slot as usize].1, value);
+                        }
+                        Entry::Vacant(entry) => {
                             bytes = bytes.checked_add(
-                                2 * size_of::<(Key, Occurrences)>() + slot.key().bytes(),
+                                2 * size_of::<(Key, Occurrences)>() + entry.key().bytes(),
                             )?;
                             if bytes > limit {
                                 return None;
@@ -118,11 +134,13 @@ impl Index {
                                 position: at,
                                 previous,
                             };
-                            slot.insert(Occurrences {
+                            entry.insert(Occurrences {
                                 first: at,
                                 last: at,
+                                count: 1,
+                                mixed: false,
+                                slot: slot as u32,
                                 below: stop,
-                                above: stop,
                             });
                         }
                     }
@@ -141,20 +159,12 @@ impl Index {
             }
             item.below = *first;
         }
-        let mut higher = [None::<Stop>; 3];
-        for (key, item) in keys.iter_mut().rev() {
-            let first = higher[key.class()].get_or_insert(item.above);
-            if item.first < first.position {
-                *first = item.above;
-            }
-            item.above = *first;
-        }
         Some((
             Self {
                 source,
                 keys,
                 last,
-                errors,
+                classes,
                 gaps,
                 prefix,
                 count,
@@ -171,77 +181,120 @@ impl Index {
         }
     }
 
-    fn error(&self, reverse: bool) -> Option<Decision> {
-        let (first, last) = self.errors?;
-        let at = if reverse { last } else { first };
-        let slot = self
-            .source
-            .cells
-            .binary_search_by_key(&u64::from(at), |v| v.0)
-            .ok()?;
-        Some(Decision::new(
-            Hit::Error(self.source.cells[slot].1.clone()),
-            self.visited(at, reverse),
-        ))
-    }
-
-    fn adjacent(&self, needle: &Key, greater: bool) -> Option<&Occurrences> {
-        let (key, record) = if greater {
-            self.keys.range((Excluded(needle), Unbounded)).next()?
-        } else {
-            self.keys.range((Unbounded, Excluded(needle))).next_back()?
-        };
-        (key.class() == needle.class()).then_some(record)
-    }
-
-    fn select(&self, needle: &Key, mode: Mode, sparse: bool) -> Decision {
-        let reverse = mode.direction < 0;
-        let approximate = matches!(mode.kind, -1 | 1);
-        if mode.legacy && approximate && *needle != Key::Blank {
-            let greater = mode.kind < 0;
-            let (hit, visited) = match self.adjacent(needle, greater) {
-                Some(record) => {
-                    let stop = if greater { record.above } else { record.below };
-                    (stop.previous, stop.position + 1)
+    fn halve(&self, needle: &Key) -> Decision {
+        let slots = &self.classes[needle.class()];
+        let place = |i: usize| self.source.cells[slots[i] as usize].0 as i64;
+        let mut best = None;
+        let mut steps = 0;
+        let (mut lo, mut hi) = (0_i64, i64::from(self.count) - 1);
+        while lo <= hi {
+            steps += 1;
+            let mid = lo.midpoint(hi);
+            let i =
+                slots.partition_point(|&slot| (self.source.cells[slot as usize].0 as i64) < mid);
+            if i == slots.len() || place(i) > hi {
+                hi = mid - 1;
+                continue;
+            }
+            match Key::of(&self.source.cells[slots[i] as usize].1).cmp(needle) {
+                Ordering::Greater => hi = mid - 1,
+                Ordering::Less => {
+                    best = Some(place(i) as u32);
+                    lo = place(i) + 1;
                 }
-                None => (self.last[needle.class()], self.count),
+                Ordering::Equal => {
+                    best = Some(self.run(needle, slots, i));
+                    break;
+                }
+            }
+        }
+        let mut decision = Decision::new(best.map_or(Hit::Missing, Hit::Position), 0);
+        decision.extra_work = steps;
+        decision
+    }
+
+    /// The last of the equal values that follow one another among those of the same type.
+    fn run(&self, needle: &Key, slots: &[u32], from: usize) -> u32 {
+        let place = |i: usize| self.source.cells[slots[i] as usize].0 as u32;
+        let record = &self.keys[needle];
+        let first = slots
+            .partition_point(|&slot| (self.source.cells[slot as usize].0 as u32) < record.first);
+        // Equal values without another one between them need no walk.
+        if slots
+            .get(first + record.count as usize - 1)
+            .is_some_and(|&slot| self.source.cells[slot as usize].0 as u32 == record.last)
+        {
+            return record.last;
+        }
+        let mut last = from;
+        while last + 1 < slots.len()
+            && Key::of(&self.source.cells[slots[last + 1] as usize].1) == *needle
+        {
+            last += 1;
+        }
+        place(last)
+    }
+
+    /// The first text that is equal beyond collation.
+    fn exact(&self, value: &Value, record: &Occurrences) -> Option<u32> {
+        if !record.mixed {
+            let first = &self.source.cells[record.slot as usize].1;
+            return super::alike(first, value).then_some(record.first);
+        }
+        let needle = Key::of(value);
+        self.classes[needle.class()]
+            .iter()
+            .map(|&slot| &self.source.cells[slot as usize])
+            .find(|(_, cell)| Key::of(cell) == needle && super::alike(cell, value))
+            .map(|(at, _)| *at as u32)
+    }
+
+    fn select(&self, value: &Value, needle: &Key, mode: Mode) -> Decision {
+        let reverse = mode.direction < 0;
+        if mode.halves() {
+            return self.halve(needle);
+        }
+        if mode.legacy && mode.kind == 1 {
+            let equal = self.keys.get(needle).map(|record| record.first);
+            let (hit, visited) = match self.keys.range((Unbounded, Excluded(needle))).next_back() {
+                Some((key, record)) if key.class() == needle.class() => {
+                    (record.below.previous, record.below.position + 1)
+                }
+                _ => (self.last[needle.class()], self.count),
             };
+            // The first equal value ends the search as well.
+            if let Some(first) = equal.filter(|&first| first < visited) {
+                return Decision::new(Hit::Position(first), first + 1);
+            }
             return Decision::new(hit.map_or(Hit::Missing, Hit::Position), visited);
         }
+        let gap = self
+            .gaps
+            .map(|(first, last)| if reverse { last } else { first });
         let exact = if *needle == Key::Blank {
-            self.gaps.map(|(first, last)| {
-                if reverse || mode.legacy && approximate && !sparse {
-                    last
+            gap
+        } else {
+            self.keys.get(needle).and_then(|record| {
+                if mode.legacy {
+                    self.exact(value, record)
                 } else {
-                    first
+                    Some(record.position(reverse))
                 }
             })
-        } else {
-            self.keys.get(needle).map(|record| record.position(reverse))
         };
-        if !mode.legacy
-            && let Some(error) = self.error(reverse)
-            && exact.is_none_or(|i| error.visited < self.visited(i, reverse))
-        {
-            return error;
-        }
         if let Some(i) = exact {
-            let visited = if mode.legacy && approximate && !sparse {
-                self.count
-            } else {
-                self.visited(i, reverse)
-            };
-            return Decision::new(Hit::Position(i), visited);
+            return Decision::new(Hit::Position(i), self.visited(i, reverse));
         }
-        let hit = if approximate && *needle != Key::Blank {
-            self.adjacent(needle, mode.kind > 0)
-                .map_or(Hit::Missing, |record| {
-                    Hit::Position(record.position(reverse))
-                })
-        } else {
-            Hit::Missing
+        // Numbers, texts, booleans and blanks follow one another in a single order.
+        let near = match mode.kind {
+            -1 => self.keys.range((Unbounded, Excluded(needle))).next_back(),
+            1 => self.keys.range((Excluded(needle), Unbounded)).next(),
+            _ => None,
         };
-        Decision::new(hit, self.count)
+        let near = near
+            .map(|(_, record)| record.position(reverse))
+            .or(gap.filter(|_| mode.kind == 1 && *needle != Key::Blank));
+        Decision::new(near.map_or(Hit::Missing, Hit::Position), self.count)
     }
 
     fn wildcard(&self, pattern: &str, mode: Mode) -> Result<Decision> {
@@ -252,7 +305,6 @@ impl Index {
             let (offset, value) = &data[if reverse { data.len() - 1 - i } else { i }];
             let at = *offset as u32;
             match value {
-                Value::Error(_) if !mode.legacy => result.hit = Hit::Error(value.clone()),
                 Value::Text(text) => {
                     let input = text.to_uppercase();
                     let work = super::wildcard_work(&input, pattern);
@@ -328,14 +380,13 @@ impl Cursor {
     pub(super) fn lookup(
         &mut self,
         engine: &mut Engine<'_>,
+        value: &Value,
         needle: &Key,
+        mask: Option<String>,
         mode: Mode,
     ) -> Result<Hit> {
         let index = &self.index;
-        let decision = if mode.kind == 2
-            && let Key::Text(pattern) = needle
-            && pattern.contains(['*', '?', '~'])
-        {
+        let decision = if let Some(pattern) = &mask {
             let scans = engine.scans.as_deref_mut().ok_or(EvalError::Limit)?;
             let key = (self.area, mode, pattern.clone());
             if let Some(found) = scans.lookups.patterns.get(&key) {
@@ -352,7 +403,7 @@ impl Cursor {
                 decision
             }
         } else {
-            index.select(needle, mode, self.sparse)
+            index.select(value, needle, mode)
         };
         // A previous query on this vector already paid for its loaded prefix or suffix.
         let count = u64::from(decision.visited);

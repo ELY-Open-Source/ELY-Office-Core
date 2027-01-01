@@ -80,8 +80,10 @@ class Changes(unittest.TestCase):
         cls.root = Path(cls.folder.name)
         for name in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "LICENSE"):
             shutil.copyfile(ROOT / name, cls.root / name)
-        for name in ("licenses", "specs", "tests/fixtures", "tests/baseline", "tests/functions", "tests/replay",
-                     "crates/eoc-doc/resources", "crates/eoc/tests/robust/corpus"):
+        tables = tomllib.loads((ROOT / "specs/licenses.toml").read_text("utf-8"))["data"]
+        folders = {Path(row["files"]).parent.as_posix() for row in tables} - {"specs", "tests/fixtures/entries"}
+        for name in ("licenses", "specs", "tests/fixtures", "crates/eoc-doc/resources",
+                     "crates/eoc/tests/robust/corpus", *sorted(folders)):
             shutil.copytree(ROOT / name, cls.root / name, ignore=shutil.ignore_patterns("__pycache__"))
         cls.locked = licenses.Inventory(cls.root).locked
 
@@ -343,7 +345,7 @@ class Documents(unittest.TestCase):
         windows, mac, linux, arm = inventory.policy["targets"]
         self.assertEqual(licenses.system_provider(inventory, windows, "KERNEL32.dll"), "Microsoft Corporation")
         self.assertEqual(licenses.system_provider(inventory, mac, "/usr/lib/libSystem.B.dylib"), "Apple Inc.")
-        self.assertEqual(licenses.system_provider(inventory, linux, "libc.so.6"), "GNU C Library")
+        self.assertEqual(licenses.system_provider(inventory, linux, "librt.so.1"), "GNU C Library")
         self.assertEqual(licenses.system_provider(inventory, arm, "libgcc_s.so.1"), "GNU Compiler Collection")
         for target, library in ((windows, "libc.so.6"), (linux, "libssl.so.3"), (mac, "/opt/lib/libz.dylib"),
                                 (windows, "mso.dll")):

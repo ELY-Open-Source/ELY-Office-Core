@@ -7,8 +7,9 @@ use eoc_model::{
 use super::{
     FieldId, FieldPages, Heading, ReferenceError, ReferenceIndex, ReferenceTarget,
     contents::{Rows, page_value},
-    edit::{self, Contents, Replacement, Replacements},
+    edit::{self, Contents, Pending, Replacement, Replacements},
     field,
+    listing::{Entry, Listing},
     pages::Layout,
     reference_index,
 };
@@ -40,8 +41,9 @@ fn page_numbers(
     index: &ReferenceIndex,
     pages: &Layout<'_>,
     selected: &BTreeSet<FieldId>,
-) -> Result<Replacements, ReferenceError> {
+) -> Result<Pending, ReferenceError> {
     let mut remaining = MAX_RESULTS;
+    let mut lists = Vec::new();
     let mut pending = Replacements::new();
     for &id in selected {
         let (source, body) = field(model, id)?;
@@ -53,6 +55,11 @@ fn page_numbers(
         else {
             continue;
         };
+        if let Some(list) = Listing::collect(model, index, id)? {
+            let headings: Vec<_> = headings(index, first, last).collect();
+            lists.extend(list.page_numbers(model, index, pages, &headings)?);
+            continue;
+        }
         let text = EditTarget::Object(id.paragraph).text(model)?;
         let mut at = source.bytes.start;
         let rows = text[source.bytes.clone()].split_terminator('\n');
@@ -89,7 +96,10 @@ fn page_numbers(
             return Err(ReferenceError::InvalidContents(id));
         }
     }
-    Ok(pending)
+    Ok(Pending {
+        fields: pending,
+        lists,
+    })
 }
 
 fn append(
@@ -190,6 +200,34 @@ impl Evaluation<'_> {
         Ok(())
     }
 
+    fn entry(&mut self, out: &mut String, heading: &Heading) -> Result<(), ReferenceError> {
+        if let Some(label) = self.labels.get(&heading.target.paragraph) {
+            let suffix = match label.suffix {
+                ListSuffix::Tab => "\t",
+                ListSuffix::Space => " ",
+                ListSuffix::Nothing => "",
+            };
+            append(out, &label.text, &mut self.remaining, true)?;
+            append(out, suffix, &mut self.remaining, false)?;
+        }
+        self.source(out, &heading.target, true)
+    }
+
+    fn listing(
+        &mut self,
+        list: Listing<'_>,
+        (first, last, pages): (u8, u8, bool),
+    ) -> Result<Option<edit::ListEdit>, ReferenceError> {
+        let mut entries = Vec::new();
+        for heading in headings(self.index, first, last) {
+            let mut text = String::new();
+            self.entry(&mut text, heading)?;
+            entries.push(Entry { heading, text });
+        }
+        let pages = pages.then_some(self.pages);
+        list.rebuild(self.model, self.index, pages, &entries)
+    }
+
     fn contents(
         &mut self,
         out: &mut String,
@@ -213,17 +251,7 @@ impl Evaluation<'_> {
                 append(out, "\n", &mut self.remaining, false)?;
             }
             let start = out.len();
-            let paragraph = heading.target.paragraph;
-            if let Some(label) = self.labels.get(&paragraph) {
-                let suffix = match label.suffix {
-                    ListSuffix::Tab => "\t",
-                    ListSuffix::Space => " ",
-                    ListSuffix::Nothing => "",
-                };
-                append(out, &label.text, &mut self.remaining, true)?;
-                append(out, suffix, &mut self.remaining, false)?;
-            }
-            self.source(out, &heading.target, true)?;
+            self.entry(out, heading)?;
             if pages {
                 let value = page_value(
                     self.model,
@@ -361,7 +389,7 @@ pub(super) fn evaluate(
     selected: &[FieldId],
     pages: &Layout<'_>,
     mode: FieldUpdate,
-) -> Result<Replacements, ReferenceError> {
+) -> Result<Pending, ReferenceError> {
     let mut chosen = BTreeSet::new();
     let mut needs_labels = false;
     for &id in selected {
@@ -418,8 +446,15 @@ pub(super) fn evaluate(
         contents_edits: BTreeMap::new(),
         remaining: MAX_RESULTS,
     };
+    let mut lists = Vec::new();
     for &id in &chosen {
-        evaluation.calculate(id)?;
+        if let Some(FieldCode::TableOfContents { first, last, pages }) = field(model, id)?.1.code()
+            && let Some(list) = Listing::collect(model, index, id)?
+        {
+            lists.extend(evaluation.listing(list, (first, last, pages))?);
+        } else {
+            evaluation.calculate(id)?;
+        }
     }
     let mut pending = Replacements::new();
     for (id, value) in evaluation.results {
@@ -432,7 +467,10 @@ pub(super) fn evaluate(
             },
         );
     }
-    Ok(pending)
+    Ok(Pending {
+        fields: pending,
+        lists,
+    })
 }
 
 /// Return each required column once, in document order.
@@ -493,5 +531,5 @@ pub fn fill_merge_fields(
     if pending.is_empty() || used.len() != values.len() {
         return Err(ReferenceError::InvalidMergeMapping);
     }
-    edit::apply(document, snapshot, pending)
+    edit::apply(document, snapshot, pending.into())
 }

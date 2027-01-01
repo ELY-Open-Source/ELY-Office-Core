@@ -1,0 +1,7 @@
+ECMA-376-1 17.3.1.2 and 17.3.1.3: autoSpaceDE and autoSpaceDN set to 0 leave no space between scripts.
+=== settings
+<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>
+=== body
+<w:p><w:pPr><w:autoSpaceDE w:val="0"/><w:autoSpaceDN w:val="0"/></w:pPr><w:r><w:t xml:space="preserve">中Ab中12中</w:t></w:r></w:p>
+=== lines
+1 | 36.00 | 36.00:中 | 48.00:Ab | 63.05:中 | 75.05:12 | 88.78:中

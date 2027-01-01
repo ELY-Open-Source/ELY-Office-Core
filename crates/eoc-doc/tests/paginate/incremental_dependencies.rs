@@ -435,3 +435,44 @@ fn leading_newline_and_soft_hyphen_keep_separate_stops_across_a_partial_page_bou
     assert_eq!(cache.locate(&reverted, &after)?, Some(next));
     Ok(())
 }
+
+#[test]
+fn the_normal_size_reaches_grid_text_of_unrelated_styles_and_headers() -> Result<()> {
+    let sized = |hundredths| Style {
+        format: Format {
+            font_size_hundredths_pt: NonZeroU32::new(hundredths),
+            ..Format::default()
+        },
+        ..Style::default()
+    };
+    let mut model = word(&[])?;
+    let normal =
+        model.insert_named_style(NamedStyle::new("Normal", StyleKind::Paragraph), sized(1000))?;
+    let own =
+        model.insert_named_style(NamedStyle::new("Own", StyleKind::Paragraph), sized(1000))?;
+    let mut paper = grid(GridKind::SnapToChars);
+    paper.header.odd = Some(vec![HeaderRun::Text("AA".into())]);
+    let mut ids = vec![paragraph(&mut model, "AA", paper)?];
+    for _ in 0..40 {
+        ids.push(model.insert(Object::Paragraph("AA".into()))?);
+    }
+    for &id in &ids {
+        model.set_style(id, Some(own))?;
+    }
+    let doc = Document::new(model)?;
+    let first = doc.snapshot()?;
+    let mut cache = Pagination::default();
+    let mut faces = fonts();
+    let opts = options();
+    let before = compare(&mut cache, &first, &mut faces, &opts, fonts())?;
+    let wider = doc.edit(first.version(), |tx| tx.update_style(normal, sized(1100)))?;
+    let after = compare(&mut cache, &wider, &mut faces, &opts, fonts())?;
+    assert_eq!(before.len(), after.len());
+    for (old, new) in before.iter().zip(&after) {
+        assert_eq!(old.lines.len(), new.lines.len());
+        for (a, b) in old.lines.iter().zip(&new.lines) {
+            assert_ne!(a.line.advance, b.line.advance);
+        }
+    }
+    Ok(())
+}

@@ -7,13 +7,15 @@ use eoc_table::calculation::{Calculator, Report};
 use eoc_table::eval::Context;
 
 use super::{
-    Bound, CommitError, ConflictReason, Purpose, Receipt, Resolution, SaveError, Settled, Target,
-    Write, sys,
+    Bound, CommitError, ConflictReason, Purpose, Receipt, Resolution, SaveError, Settled, Storage,
+    Target, Write, sys,
 };
+use crate::model::tasks::TaskSpec;
 use crate::model::{DocumentId, ModelError, Snapshot, Version};
 use crate::{
-    EncodedOutput, FileError, FileIdentity, Fingerprint, OutputTarget, SaveId, SaveOutcome,
-    SavePlan, SaveReport, SaveStateError, SaveTarget, Session, Source, WorkbookSaveError,
+    EncodedOutput, Engine, EngineError, FileError, FileIdentity, Fingerprint, OutputTarget, Queue,
+    SaveId, SaveOutcome, SavePlan, SaveReport, SaveStateError, SaveTarget, Session, Source, Task,
+    TaskError, WorkbookSaveError,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -84,6 +86,7 @@ impl From<&Result<Receipt, CommitError>> for SaveOutcome {
                 failed(FileError::SourceChanged)
             }
             Err(CommitError::Io { kind, .. }) => failed(FileError::Io(*kind)),
+            Err(CommitError::Refused(error)) => failed(FileError::Model(*error)),
             Err(CommitError::InternalError) => failed(ModelError::InternalError.into()),
         }
     }
@@ -104,6 +107,30 @@ fn save_target(purpose: Purpose) -> SaveTarget {
         SaveTarget::Original
     } else {
         SaveTarget::NewFile
+    }
+}
+
+impl Engine {
+    /// Commit in a task that goes on without its handle and after its document is closed.
+    /// Cancelling works as for `Storage::commit`.
+    pub fn commit_write(
+        &self,
+        queue: Queue,
+        storage: Arc<Storage>,
+        write: Write,
+    ) -> Result<Task<Receipt, CommitError>, EngineError> {
+        let spec = TaskSpec::new(queue)
+            .io()
+            .document(write.version().document)
+            .detached();
+        self.start(spec, move |context| {
+            storage
+                .commit(write, context.cancel_flag())
+                .map_err(|error| match error {
+                    CommitError::Cancelled => TaskError::Cancelled,
+                    error => TaskError::Failed(error),
+                })
+        })
     }
 }
 
@@ -177,6 +204,18 @@ impl<'a> Session<'a> {
         purpose: Purpose,
         target: Target,
     ) -> Result<Option<Write>, SaveError> {
+        let document = output.snapshot.version().document;
+        self.on_slot(Some(document), || {
+            self.adopt_output(output, purpose, target)
+        })?
+    }
+
+    fn adopt_output(
+        &self,
+        output: EncodedOutput,
+        purpose: Purpose,
+        target: Target,
+    ) -> Result<Option<Write>, SaveError> {
         let EncodedOutput {
             plan,
             content,
@@ -219,9 +258,12 @@ impl<'a> Session<'a> {
         purpose: Purpose,
         target: Target,
     ) -> Result<Option<Write>, SaveError> {
-        self.authorize_write(snapshot.version().document, purpose, &target)?;
-        let plan = self.prepare_save(snapshot, save_target(purpose))?;
-        self.finish_plan(snapshot, purpose, target, plan)
+        let document = snapshot.version().document;
+        self.authorize_write(document, purpose, &target)?;
+        self.on_slot(Some(document), || {
+            let plan = self.prepare_save(snapshot, save_target(purpose))?;
+            self.finish_plan(snapshot, purpose, target, plan)
+        })?
     }
 
     /// As `plan_write`, after the calculation that saving this workbook requires.
@@ -235,14 +277,16 @@ impl<'a> Session<'a> {
         cancel: Arc<AtomicBool>,
     ) -> Result<(Report, Option<Write>), SaveError> {
         self.authorize_write(expected.document, purpose, &target)?;
-        let (report, plan) = self
-            .prepare_workbook_save(expected, save_target(purpose), calculator, context, cancel)
-            .map_err(|error| match error {
-                WorkbookSaveError::File(error) => error.into(),
-                other => SaveError::Workbook(Box::new(other)),
-            })?;
-        let write = self.finish_plan(&report.snapshot, purpose, target, plan)?;
-        Ok((report, write))
+        self.on_slot(Some(expected.document), || {
+            let (report, plan) = self
+                .prepare_workbook_save(expected, save_target(purpose), calculator, context, cancel)
+                .map_err(|error| match error {
+                    WorkbookSaveError::File(error) => error.into(),
+                    other => SaveError::Workbook(Box::new(other)),
+                })?;
+            let write = self.finish_plan(&report.snapshot, purpose, target, plan)?;
+            Ok((report, write))
+        })?
     }
 
     /// Enter the saving phase. Copies, exports and recovery points have none and return `None`.

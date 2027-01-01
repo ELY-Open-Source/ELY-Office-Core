@@ -215,7 +215,8 @@ fn a_native_tree_keeps_blocks_entry_steps_end_conditions_and_after_effects() -> 
         expected[2].repeat = None;
         expected[2].stop_on_click = true;
         expected[3].exit = End::HideOnClick;
-        expected[5].direction = Some(Direction::Up);
+        // PowerPoint calls wipe(up) "From Top", so its edge moves down.
+        expected[5].direction = Some(Direction::Down);
         expected[5].repeat = None;
         expected[5].repeat_for_ms = Some(1250);
         assert_eq!(effects(&state)?, expected);

@@ -19,6 +19,8 @@ pub(super) struct Round<'a> {
     uncomputed: CellSet,
     pub(super) todo: CellSet,
     resizes: usize,
+    steps: usize,
+    pub(super) attempts: usize,
     scans: RefCell<eval::Scans>,
     pub(super) blocks: BlockStats,
 }
@@ -43,9 +45,16 @@ impl<'a> Round<'a> {
             uncomputed: CellSet::new(),
             todo: CellSet::new(),
             resizes: 0,
+            steps: 0,
+            attempts: 0,
             scans: RefCell::default(),
             blocks: BlockStats::default(),
         }
+    }
+
+    pub(super) fn pause(&mut self) -> Result<(), Error> {
+        self.steps += 1;
+        pause(self.cancel, self.steps)
     }
 
     pub(super) fn mark_precedent(&mut self, at: Address) -> Result<(), Error> {
@@ -192,6 +201,7 @@ impl<'a> Round<'a> {
             failures: self.failures,
             cycles: self.cycles,
             rebuilt: false,
+            attempts: self.attempts,
             scans: self.scans.into_inner().stats,
             blocks: self.blocks,
             expanded: std::mem::take(&mut engine.expanded),

@@ -1,0 +1,11 @@
+ECMA-376-1 17.18.87: an autofit column grows to its longest unbreakable content and the other column gives way.
+=== settings
+<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>
+=== body
+<w:tbl><w:tblPr><w:tblW w:w="3000" w:type="dxa"/><w:tblCellMar><w:left w:w="100" w:type="dxa"/><w:right w:w="100" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="1000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="1000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">unbreakable</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">x</w:t></w:r></w:p>
+</w:tc></w:tr></w:tbl><w:p><w:r><w:t xml:space="preserve">end</w:t></w:r></w:p>
+=== lines
+1 | 36.00 | 41.00:unbreakable
+1 | 36.00 | *:x
+1 | 52.34 | 36.00:end

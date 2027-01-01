@@ -140,6 +140,7 @@ fn known(n: Node<'_, '_>, p: &str, a: &str, ids: &BTreeSet<usize>) -> bool {
                 | "bldSub"
                 | "bldAsOne"
                 | "bldOleChart"
+                | "cmd"
         ))
         || n.has_tag_name((a, "chart"))
         || n.has_tag_name((a, "bldChart"))
@@ -203,6 +204,7 @@ fn known(n: Node<'_, '_>, p: &str, a: &str, ids: &BTreeSet<usize>) -> bool {
                         | "rev"
                         | "uiExpand"
                         | "backwards"
+                        | "cmd"
                 )
         })
 }
@@ -257,6 +259,14 @@ fn rewrite<'a, 'i>(
         .collect::<BTreeSet<_>>();
     let mut removed = BTreeSet::new();
     let mut stale = Vec::new();
+    // The calls take over from here, so the clip must not begin by itself as well.
+    for item in calls::begun(timing, p) {
+        check(safe(item.conditions, class, &valid))?;
+        edits.set_inner(
+            item.conditions,
+            format!(r#"<p:cond xmlns:p="{p}" delay="indefinite"/>"#),
+        )?;
+    }
     if let Some(root) = list(timing, p)? {
         let mut slots = Vec::new();
         let mut values: Vec<Vec<&EffectNode>> = Vec::new();

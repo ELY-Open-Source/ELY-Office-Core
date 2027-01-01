@@ -2,7 +2,7 @@ use std::fs::File;
 
 use eoc::model::quota::{Limits, Report};
 
-use crate::client::{DocumentHandle, SessionHandle, Worker, locate, refuse};
+use crate::client::{DocumentHandle, SessionHandle, Worker, background, locate, refuse};
 use crate::codec::{Body, Fields};
 use crate::link::Bulk;
 use crate::process::Refusal;
@@ -27,7 +27,11 @@ pub struct Quotas {
 impl Worker {
     /// Sends a request together with one open file. If the request never arrives, the worker
     /// does not keep the file open either.
-    fn lend(&mut self, mut frame: Frame, file: &File, access: Access) -> Result<Frame, Refusal> {
+    fn lend(&mut self, frame: Frame, file: &File, access: Access) -> Result<Frame, Refusal> {
+        background(|| self.grant(frame, file, access))
+    }
+
+    fn grant(&mut self, mut frame: Frame, file: &File, access: Access) -> Result<Frame, Refusal> {
         self.connected(frame.op)?;
         let number = self.lent.checked_add(1).ok_or(Error::ResourceLimit)?;
         let lifeline = self.lifeline.as_ref().ok_or(Error::InvalidHandle)?;

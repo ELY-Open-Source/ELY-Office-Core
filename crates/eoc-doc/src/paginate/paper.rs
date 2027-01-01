@@ -1,13 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use eoc_model::{Alignment, Object, ObjectId, ReferenceKind, Section, SectionBreak};
+use eoc_model::{Alignment, Object, ObjectId, ReferenceKind, Section, SectionBreak, Shared};
 
 use super::{OutputPage, Pager, PaginationError, Result, emu, runs::Content};
-use crate::pages::{Value, value};
-use crate::{PageContext, page_layout};
+use crate::pages::{Sections, Value, page_details, value};
+use crate::{PageContext, PageText, page_layout};
 
 impl Pager<'_> {
     pub(super) fn new_page(&mut self) -> Result<()> {
+        eoc_model::tasks::checkpoint()?;
         if !self.pages.is_empty() {
             self.close_region(true)?;
             self.flush_notes(true)?;
@@ -30,23 +31,23 @@ impl Pager<'_> {
             in_section: physical,
             displayed: physical.to_string(),
             parity_blank: false,
-            overflow: Vec::new(),
+            overflow: Shared::default(),
             width: emu(page.width),
             height: emu(page.height),
-            lines: Vec::new(),
-            flow: Vec::new(),
-            fragments: Vec::new(),
+            lines: Shared::default(),
+            flow: Shared::default(),
+            fragments: Shared::default(),
             review_area: super::review::area(
                 &self.section,
                 physical,
                 self.comments,
                 self.options.review_view(),
             ),
-            balloons: Vec::new(),
-            rects: Vec::new(),
-            images: Vec::new(),
-            equations: Vec::new(),
-            marker_printer_fallbacks: Vec::new(),
+            balloons: Shared::default(),
+            rects: Shared::default(),
+            images: Shared::default(),
+            equations: Shared::default(),
+            marker_printer_fallbacks: Shared::default(),
         });
         Ok(())
     }
@@ -219,78 +220,92 @@ impl Pager<'_> {
         Ok(values)
     }
 
-    pub(super) fn running_text(&mut self) -> Result<()> {
+    /// Header, footer and page number of every page, up to and including the first that fails.
+    pub(super) fn running_texts(&self) -> Result<Vec<Option<Result<PageText>>>> {
         let fields = self.references()?;
+        let sections = Sections::new(self.model)?;
         let mut end = 0;
-        for index in 0..self.pages.len() {
-            let Some(owner) = self.pages[index].section else {
+        let mut texts = Vec::with_capacity(self.pages.len());
+        for (index, page) in self.pages.iter().enumerate() {
+            let Some(owner) = page.section else {
+                texts.push(None);
                 continue;
             };
-            let physical = self.pages[index].physical;
             // A shared page belongs to its opening section. Both sections count that page.
             if index >= end {
                 end =
                     index + self.pages[index..].partition_point(|page| page.section == Some(owner));
             }
-            let text = crate::pages::page_details(
-                !self.pages[index].parity_blank,
-                self.model,
-                owner,
+            let text = page_details(
+                !page.parity_blank,
+                sections.through(owner)?,
                 &PageContext {
-                    physical,
+                    physical: page.physical,
                     total: self.pages.len() as u32,
                     starts: &self.starts,
                     date: &self.options.date,
                     references: &fields,
                 },
-                Some(self.pages[end - 1].physical),
-            )?;
-            self.pages[index].displayed = text.displayed;
-            self.pages[index].in_section = text.in_section;
-            if self.pages[index].parity_blank {
+                |_| Ok(self.pages[end - 1].physical),
+            );
+            let failed = text.is_err();
+            texts.push(Some(text.map_err(Into::into)));
+            if failed {
+                break;
+            }
+        }
+        Ok(texts)
+    }
+
+    pub(super) fn running_text(&mut self, index: usize, text: PageText) -> Result<()> {
+        self.pages[index].displayed = text.displayed;
+        self.pages[index].in_section = text.in_section;
+        let Some(owner) = self.pages[index]
+            .section
+            .filter(|_| !self.pages[index].parity_blank)
+        else {
+            return Ok(());
+        };
+        let default = Section::default();
+        let section = self
+            .model
+            .paragraph_properties(owner)?
+            .section
+            .as_deref()
+            .unwrap_or(&default);
+        let paper = page_layout(section, self.pages[index].physical)?;
+        let x = emu(paper.body_x.start)..emu(paper.body_x.end);
+        for (value, header) in [(text.header, true), (text.footer, false)] {
+            if value.is_empty() {
                 continue;
             }
-            let default = Section::default();
-            let section = self
-                .model
-                .paragraph_properties(owner)?
-                .section
-                .as_deref()
-                .unwrap_or(&default);
-            let paper = page_layout(section, physical)?;
-            let x = emu(paper.body_x.start)..emu(paper.body_x.end);
-            for (value, header) in [(text.header, true), (text.footer, false)] {
-                if value.is_empty() {
-                    continue;
+            self.charge(value.len())?;
+            let mut content = Content::plain(owner, &value);
+            self.character_grid(&mut content, section)?;
+            let (lines, total) = self.fixed_lines(
+                &content,
+                x.end - x.start,
+                Alignment::Start,
+                super::spacing::line_pitch(section),
+                None,
+            )?;
+            let mut y = if header {
+                let top = emu(section.page.header);
+                if top + total > emu(paper.body_y.start) {
+                    return Err(PaginationError::Overflow(owner));
                 }
-                self.charge(value.len())?;
-                let mut content = Content::plain(owner, &value);
-                self.character_grid(&mut content, section)?;
-                let (lines, total) = self.fixed_lines(
-                    &content,
-                    x.end - x.start,
-                    Alignment::Start,
-                    super::spacing::line_pitch(section),
-                    None,
-                )?;
-                let mut y = if header {
-                    let top = emu(section.page.header);
-                    if top + total > emu(paper.body_y.start) {
-                        return Err(PaginationError::Overflow(owner));
-                    }
-                    top
-                } else {
-                    let top = self.pages[index].height - emu(section.page.footer) - total;
-                    if top < emu(paper.body_y.end) {
-                        return Err(PaginationError::Overflow(owner));
-                    }
-                    top
-                };
-                for line in lines {
-                    let h = line.line.thickness;
-                    self.emit(index, &content, line, x.clone(), y, Alignment::Start)?;
-                    y += h;
+                top
+            } else {
+                let top = self.pages[index].height - emu(section.page.footer) - total;
+                if top < emu(paper.body_y.end) {
+                    return Err(PaginationError::Overflow(owner));
                 }
+                top
+            };
+            for line in lines {
+                let h = line.line.thickness;
+                self.emit(index, &content, line, x.clone(), y, Alignment::Start)?;
+                y += h;
             }
         }
         Ok(())

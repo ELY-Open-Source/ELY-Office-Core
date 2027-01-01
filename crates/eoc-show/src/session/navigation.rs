@@ -34,13 +34,12 @@ impl Left {
     }
 }
 
-/// The page that launched a returning custom show, with its place and its media clicks.
+/// The page that launched a returning custom show, with its place.
 pub(super) struct Caller {
     pub order: Arc<[SlideId]>,
     pub position: Position,
     pub history: VecDeque<Position>,
     pub left: Left,
-    pub clicked: usize,
 }
 
 pub(super) enum Next {
@@ -72,14 +71,6 @@ fn custom(model: &Model, name: &str) -> Result<Arc<[SlideId]>> {
         .slides
         .as_slice()
         .into())
-}
-
-pub(super) fn open(snapshot: &Snapshot, slide: SlideId, animations: bool) -> Result<Timeline> {
-    Ok(if animations {
-        Timeline::new(snapshot, slide)?
-    } else {
-        Timeline::still(snapshot, slide)?
-    })
 }
 
 fn visible(
@@ -195,10 +186,23 @@ impl Route {
 
 impl Playback {
     pub(super) fn open(&self, slide: SlideId) -> Result<Timeline> {
-        open(&self.snapshot, slide, self.setup.animations)
+        let (animations, narration) = (self.setup.animations, self.setup.narration);
+        Ok(Timeline::playing(
+            &self.snapshot,
+            slide,
+            animations,
+            narration,
+        )?)
     }
 
-    fn enter(&mut self, next: Option<Position>, timeline: Option<Timeline>, at: u64) {
+    /// Going back starts nothing on the page again.
+    fn enter(
+        &mut self,
+        next: Option<Position>,
+        timeline: Option<Timeline>,
+        at: u64,
+        reverse: bool,
+    ) {
         self.route.viewed = self.page().or(self.route.viewed);
         self.route.current = next;
         self.route.closed = false;
@@ -207,15 +211,15 @@ impl Playback {
         self.timeline = timeline;
         self.laser = None;
         self.visit = self.visit.wrapping_add(1);
+        self.media.push(MediaCue::Turn {
+            page: self.page(),
+            reverse,
+        });
         eprintln!(
             "stage=show_turn slide={:?} elapsed_ms={at} visit={}",
             self.page(),
             self.visit
         );
-    }
-
-    fn clicks(&self, page: Option<SlideId>) -> Result<Vec<ObjectId>> {
-        cues::clicks(self.model(), page, self.setup.narration)
     }
 
     fn leave(&mut self, spent: Option<u64>) {
@@ -227,7 +231,7 @@ impl Playback {
 
     fn change(&mut self, next: Option<Position>, at: u64) -> Result<()> {
         let timeline = next.map(|p| self.open(p.slide)).transpose()?;
-        let clicks = self.clicks(next.map(|p| p.slide))?;
+        self.gather(at)?;
         let spent = self.shown_ms(at)?;
         if let Some(current) = self.route.current {
             if self.route.history.len() == HISTORY {
@@ -236,8 +240,7 @@ impl Playback {
             self.route.history.push_back(current);
         }
         self.leave(spent);
-        self.enter(next, timeline, at);
-        self.media.turn(self.page(), clicks, false);
+        self.enter(next, timeline, at, false);
         Ok(())
     }
 
@@ -264,10 +267,10 @@ impl Playback {
     }
 
     fn come_back(&mut self, at: u64) -> Result<bool> {
-        let Some(caller) = self.route.callers.last() else {
+        if self.route.callers.is_empty() {
             return Ok(false);
-        };
-        let clicks = self.clicks(Some(caller.left.page()))?;
+        }
+        self.gather(at)?;
         let Some(caller) = self.route.callers.pop() else {
             return Ok(false);
         };
@@ -276,9 +279,8 @@ impl Playback {
             Some(caller.position),
             Some(caller.left.timeline),
             at.saturating_sub(caller.left.spent.unwrap_or(0)),
+            true,
         );
-        self.media
-            .come_back(caller.position.slide, clicks, caller.clicked);
         self.route.order = caller.order;
         self.route.history = caller.history;
         Ok(true)
@@ -290,12 +292,11 @@ impl Playback {
         };
         let mut timeline = self.open(page.slide)?;
         timeline.finish_main_sequence()?;
-        let clicks = self.clicks(Some(page.slide))?;
+        self.gather(self.elapsed)?;
         let kept = self.route.history.len() - used;
         self.route.history.truncate(kept);
         self.left = None;
-        self.enter(Some(page), Some(timeline), self.elapsed);
-        self.media.turn(self.page(), clicks, true);
+        self.enter(Some(page), Some(timeline), self.elapsed, true);
         Ok(true)
     }
 
@@ -316,11 +317,9 @@ impl Playback {
         }
         let spent = self.shown_ms(self.elapsed)?;
         let timeline = self.open(first.slide)?;
-        let clicks = self.clicks(Some(first.slide))?;
-        let clicked = self.media.done();
+        self.gather(self.elapsed)?;
         self.leave(spent);
-        self.enter(Some(first), Some(timeline), self.elapsed);
-        self.media.turn(self.page(), clicks, false);
+        self.enter(Some(first), Some(timeline), self.elapsed, false);
         let history = std::mem::take(&mut self.route.history);
         let order = std::mem::replace(&mut self.route.order, order);
         if returns && let Some(left) = self.left.clone() {
@@ -329,7 +328,6 @@ impl Playback {
                 position,
                 history,
                 left,
-                clicked,
             });
         }
         Ok(())

@@ -92,28 +92,42 @@ pub(super) fn status(session: &Session<'_>, id: DocumentId) -> Result<Vec<u8>> {
     let state = document.save_state().map_err(model_error)?;
     let snapshot = document.snapshot().map_err(model_error)?;
     let needs_write = document.needs_write(&snapshot).map_err(model_error)?;
-    let mut body = Body::default();
-    for value in [
-        state.version.revision,
-        state.version.calculation,
-        state.version.external,
-        state.content.generation(),
-        state.saved.revision,
-        state.saved.calculation,
-        state.saved.external,
-        state.saved_content.generation(),
-        snapshot.model().order().len() as u64,
-        u64::from(state.modified),
-        u64::from(needs_write),
-        u64::from(document.is_read_only()),
-    ] {
-        body = body.u64(value);
-    }
-    Ok(body.finish())
+    let status = FileStatus {
+        revision: state.version.revision,
+        calculation: state.version.calculation,
+        external: state.version.external,
+        content: state.content.generation(),
+        saved_revision: state.saved.revision,
+        saved_calculation: state.saved.calculation,
+        saved_external: state.saved.external,
+        saved_content: state.saved_content.generation(),
+        objects: snapshot.model().order().len() as u64,
+        edited: state.modified,
+        needs_write,
+        read_only: document.is_read_only(),
+    };
+    Ok(status.encode())
 }
 
 impl FileStatus {
-    fn decode(data: &[u8]) -> std::result::Result<Self, Error> {
+    pub(super) fn encode(&self) -> Vec<u8> {
+        let numbers = [
+            self.revision,
+            self.calculation,
+            self.external,
+            self.content,
+            self.saved_revision,
+            self.saved_calculation,
+            self.saved_external,
+            self.saved_content,
+            self.objects,
+        ];
+        let flags = [self.edited, self.needs_write, self.read_only].map(u64::from);
+        let values = numbers.into_iter().chain(flags);
+        values.fold(Body::default(), Body::u64).finish()
+    }
+
+    pub(super) fn decode(data: &[u8]) -> std::result::Result<Self, Error> {
         let mut fields = Fields(data);
         let status = Self {
             revision: fields.u64()?,

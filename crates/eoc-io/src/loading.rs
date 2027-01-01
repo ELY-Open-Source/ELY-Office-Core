@@ -225,11 +225,14 @@ impl Package {
 
     /// Run a read of the source file while nothing else moves its cursor.
     pub fn with_cursor<T>(&self, read: impl FnOnce() -> T) -> Result<T> {
-        let _cursor = self
-            .source_cursor
-            .lock()
-            .map_err(|_| Error::SourceLockPoisoned)?;
-        Ok(read())
+        // Take the I/O slot before the cursor lock, never while holding it.
+        crate::parts::blocking(|| {
+            let _cursor = self
+                .source_cursor
+                .lock()
+                .map_err(|_| Error::SourceLockPoisoned)?;
+            Ok(read())
+        })?
     }
 
     /// Refuse a credential that would not have opened this package.

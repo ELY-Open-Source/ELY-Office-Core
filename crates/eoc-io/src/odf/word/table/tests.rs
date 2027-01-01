@@ -79,6 +79,33 @@ fn automatic_columns_without_widths_are_not_assigned_a_name() -> Result<()> {
 }
 
 #[test]
+fn a_cell_keeps_its_line_height_through_a_paragraph_style() -> Result<()> {
+    use eoc_model::LineSpacing::{AtLeast, Auto, Exact};
+    for (line, attribute) in [
+        (Exact(400), r#"fo:line-height="20.00pt""#),
+        (AtLeast(300), r#"style:line-height-at-least="15.00pt""#),
+        (Auto(360), r#"fo:line-height="150%""#),
+    ] {
+        let mut table = grid_with("1")?;
+        let mut layout = TableLayout::default();
+        layout.cells.insert(
+            (0, 0),
+            CellLayout {
+                line: Some(line),
+                ..CellLayout::default()
+            },
+        );
+        table.set_document_layout(layout)?;
+        for version in VERSIONS {
+            let xml = save(&blank(version)?, &table)?;
+            assert!(xml.contains(attribute));
+            assert_eq!(load(&xml)?, table);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn bottom_to_top_uses_the_version_14_writing_mode_only() -> Result<()> {
     let mut table = grid_with("1")?;
     let mut layout = TableLayout::default();

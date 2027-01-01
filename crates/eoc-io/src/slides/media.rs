@@ -2,8 +2,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use eoc_model::{
-    DiagnosticKind, Location, MediaBookmark, MediaCaption, MediaKind, MediaSource, MediaStart,
-    MediaTrack, Model, ObjectId, SlideMedia,
+    DiagnosticKind, Location, MediaBookmark, MediaCaption, MediaKind, MediaSource, MediaTrack,
+    Model, ObjectId, SlideMedia,
 };
 use roxmltree::Node;
 
@@ -315,9 +315,6 @@ pub(crate) fn read(parts: &Parts, model: &mut Model, start: usize, defer: bool) 
             Err(err) => return Err(err),
         };
         let time = timing::Timeline::new(root, book.class)?;
-        for &node in &time.ignored {
-            super::animation::common::report(model, slide, path, node)?;
-        }
         for shape in candidates {
             if !has_media(shape, book.class) {
                 continue;

@@ -1,6 +1,9 @@
 #![deny(unsafe_code)]
 
 mod access;
+mod authoring;
+mod behaviors;
+mod commands;
 #[allow(unsafe_code)]
 #[path = "../../tests/common/mod.rs"]
 mod common;
@@ -50,7 +53,7 @@ mod windows;
 mod wire;
 mod word;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
@@ -62,6 +65,8 @@ use serde_json::Value;
 const INVALID: &str = "内置用例清单格式无效或缺少必填字段";
 const HEADER: &str = "id\tline\trequirements\twire\tmethods\tbefore\tinput\tobserve\tfailure";
 const ACTIVE: &str = include_str!("../../../../tests/replay/active.tsv");
+/// Pending cases that do not run yet, each with what it needs and why.
+const UNVERIFIED: &str = include_str!("../../../../tests/replay/unverified.tsv");
 const PENDING: [(&str, &str); 4] = [
     (
         "host.",
@@ -236,6 +241,7 @@ struct Case<'a> {
     id: &'a str,
     record: &'a str,
     run: Option<Replay>,
+    need: Option<&'static str>,
     before: Value,
     input: Value,
     observe: Value,
@@ -262,8 +268,32 @@ fn object(field: &str) -> Option<Value> {
     Some(value)
 }
 
+/// The needs that the ledger may name.
+const NEEDS: [&str; 5] = ["argument", "desktop", "device", "host", "kernel"];
+
+fn ledger(source: &str) -> Option<BTreeMap<&str, &str>> {
+    let mut lines = source.lines();
+    if lines.next()? != "id\tneed\treason" {
+        return None;
+    }
+    let mut open = BTreeMap::new();
+    for line in lines {
+        let mut fields = line.split('\t');
+        let (id, need, reason) = (fields.next()?, fields.next()?, fields.next()?);
+        if fields.next().is_some()
+            || !NEEDS.contains(&need)
+            || reason.trim().is_empty()
+            || open.insert(id, need).is_some()
+        {
+            return None;
+        }
+    }
+    Some(open)
+}
+
 fn catalog<'a>(active: &'a str, pending: &[(&str, &'a str)]) -> Option<Vec<Case<'a>>> {
     let mut ids = BTreeSet::new();
+    let open = ledger(UNVERIFIED)?;
     let mut cases = Vec::new();
     for (prefix, table) in std::iter::once(("", active)).chain(pending.iter().copied()) {
         let mut lines = table.lines();
@@ -314,7 +344,11 @@ fn catalog<'a>(active: &'a str, pending: &[(&str, &'a str)]) -> Option<Vec<Case<
             let run = if prefix.is_empty() {
                 Some(RUNS.iter().find(|(key, _)| *key == id)?.1)
             } else if id.starts_with(prefix) || (prefix == "op." && id.starts_with("delta.")) {
-                None
+                match (open.get(id), commands::runner(id)) {
+                    (Some(_), _) => None,
+                    (None, Some(run)) => Some(run),
+                    (None, None) => return None,
+                }
             } else {
                 return None;
             };
@@ -322,6 +356,7 @@ fn catalog<'a>(active: &'a str, pending: &[(&str, &'a str)]) -> Option<Vec<Case<
                 id,
                 record,
                 run,
+                need: open.get(id).copied(),
                 before,
                 input,
                 observe,
@@ -371,7 +406,11 @@ fn replay(worker: &Path, selected: Option<&str>, out: &mut impl Write) -> io::Re
                 failed = true;
             }
             None => {
-                writeln!(out, "{record}\tunverified\tbinding\tmissing")?;
+                writeln!(
+                    out,
+                    "{record}\tunverified\tbinding\t{}",
+                    row.need.unwrap_or("missing")
+                )?;
                 unverified = true;
             }
         }
@@ -423,7 +462,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_implementation_has_one_case_and_pending_rows_cannot_run() {
+    fn every_implementation_has_one_case_and_every_other_row_names_its_need() {
         let cases = catalog(ACTIVE, &PENDING).unwrap();
         for &(id, _) in RUNS {
             assert_eq!(
@@ -434,7 +473,17 @@ mod tests {
                 1
             );
         }
-        assert!(cases[RUNS.len()..].iter().all(|c| c.run.is_none()));
+        let open = ledger(UNVERIFIED).unwrap();
+        let ids: BTreeSet<_> = cases.iter().map(|c| c.id).collect();
+        assert!(open.keys().all(|id| ids.contains(id)));
+        for case in &cases {
+            assert_eq!(
+                case.run.is_none(),
+                open.contains_key(case.id),
+                "{}",
+                case.id
+            );
+        }
     }
 
     #[test]

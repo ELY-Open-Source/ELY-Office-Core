@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read};
+use std::num::NonZeroUsize;
 
 use odf_crypto::{
     Argon2Params, BadParameter, Checksum, Cipher, Classification, DecryptError, DecryptLimits,
@@ -359,10 +360,21 @@ fn decrypt_error(error: DecryptError) -> Error {
     }
 }
 
+/// Argon2 fills its lanes on a pool of its own, sized like this inside the library.
+fn on_lanes<R>(whole: Option<&Whole>, work: impl FnOnce() -> R) -> Result<R> {
+    let available = eoc_model::tasks::available_compute().map_err(eoc_model::ModelError::from)?;
+    let lanes = whole.map_or(1, |whole| usize::try_from(whole.params.p()).unwrap_or(1));
+    let threads = NonZeroUsize::new(lanes.min(available.get())).unwrap_or(NonZeroUsize::MIN);
+    Ok(eoc_model::tasks::charge(threads, work))
+}
+
 pub(super) fn open(data: &[u8], password: &str) -> Result<(Vec<u8>, bool)> {
     let source = profile(data)?;
     let mut plain = Zeroizing::new(
-        odf_crypto::decrypt_with_limits(data, password, limits()).map_err(decrypt_error)?,
+        on_lanes(source.whole.as_ref(), || {
+            odf_crypto::decrypt_with_limits(data, password, limits())
+        })?
+        .map_err(decrypt_error)?,
     );
     if plain_mime(&plain)? != source.mime {
         return Err(Error::Integrity);
@@ -377,13 +389,14 @@ pub(super) fn seal(original: &[u8], plain: &[u8], password: &str) -> Result<Vec<
     if source.mime != mime && source.mime.strip_suffix("-template") != Some(mime.as_str()) {
         return Err(Error::Integrity);
     }
-    let sealed = odf_crypto::encrypt_with_params(plain, password, before.params).map_err(
-        |error| match error {
-            EncryptError::EmptyPassword => Error::InvalidCredential,
-            EncryptError::HostCannotAllocate { .. } => Error::Limit,
-            _ => Error::Unrepresentable,
-        },
-    )?;
+    let sealed = on_lanes(Some(&before), || {
+        odf_crypto::encrypt_with_params(plain, password, before.params)
+    })?
+    .map_err(|error| match error {
+        EncryptError::EmptyPassword => Error::InvalidCredential,
+        EncryptError::HostCannotAllocate { .. } => Error::Limit,
+        _ => Error::Unrepresentable,
+    })?;
     let output = profile(&sealed)?;
     let after = output.whole.ok_or(Error::Integrity)?;
     if mime != output.mime

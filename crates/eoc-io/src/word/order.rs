@@ -12,6 +12,41 @@ pub(crate) struct SourceParagraph<'a, 'i> {
     pub node: Node<'a, 'i>,
     pub fixed: bool,
     pub repeatable: bool,
+    /// Set for the entries that follow the first one of a contents list.
+    pub entry: Option<Entry>,
+}
+
+/// Entries come and go inside their list even though other paragraphs there are tied down.
+pub(crate) struct Entry {
+    pub removable: bool,
+    /// Markup at the end of this entry that must outlive it.
+    pub closing: Option<String>,
+}
+
+/// Holds the latest paragraph back, since it may have to take over the end of its list.
+#[derive(Default)]
+struct Emitter(Option<(Range<usize>, Option<String>)>);
+
+impl Emitter {
+    fn push(&mut self, range: Range<usize>, text: Option<String>, edits: &mut Edits) {
+        if let Some((range, Some(text))) = self.0.replace((range, text)) {
+            edits.replace(range, text);
+        }
+    }
+
+    fn close(&mut self, xml: &str, closing: &str) -> Result<()> {
+        let (range, text) = self.0.as_mut().ok_or(Error::Unrepresentable)?;
+        let text = text.get_or_insert_with(|| xml[range.clone()].to_owned());
+        let at = text.rfind("</").ok_or(Error::Unrepresentable)?;
+        text.insert_str(at, closing);
+        Ok(())
+    }
+
+    fn finish(self, edits: &mut Edits) {
+        if let Some((range, Some(text))) = self.0 {
+            edits.replace(range, text);
+        }
+    }
 }
 
 pub(crate) fn opaque_blocks(model: &Model, part: &str) -> BTreeSet<usize> {
@@ -254,30 +289,42 @@ pub(crate) fn write<'a, 'i, 'm>(
     };
     let kept: BTreeSet<_> = target.units.iter().copied().collect();
     let mut next = target.units.iter().copied().peekable();
+    let mut emitter = Emitter::default();
     for &id in original.units {
         let (group, slot) = &sources[&id];
         let span = slot.node.range();
         if !kept.contains(&id) {
-            if slot.fixed || !slot.repeatable {
+            if let Some(entry) = slot.entry.as_ref().filter(|entry| entry.removable) {
+                if let Some(closing) = &entry.closing {
+                    emitter.close(xml, closing)?;
+                }
+            } else if slot.fixed || !slot.repeatable {
                 return Err(Error::Unrepresentable);
             }
             edits.replace(span, String::new());
             continue;
         }
         while let Some(new) = next.next_if(|new| !sources.contains_key(new)) {
-            if slot.fixed {
+            let listed = slot.entry.is_some()
+                && matches!(after.object(new)?, Object::Paragraph(_))
+                && after.paragraph_properties(new)?.continues_contents;
+            if slot.fixed && !listed {
                 return Err(Error::Unrepresentable);
             }
-            edits.replace(span.start..span.start, fragment(new)?);
+            emitter.push(span.start..span.start, Some(fragment(new)?), edits);
         }
         let target = next.next().ok_or(Error::Unrepresentable)?;
         if sources[&target].0 != *group {
             return Err(Error::Unrepresentable);
         }
-        if target != id || changed(id)? {
-            edits.replace(span, fragment(target)?);
-        }
+        let text = if target != id || changed(id)? {
+            Some(fragment(target)?)
+        } else {
+            None
+        };
+        emitter.push(span, text, edits);
     }
+    emitter.finish(edits);
     let mut tail = String::new();
     for id in next {
         let piece = fragment(id)?;

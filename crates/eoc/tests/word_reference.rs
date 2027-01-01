@@ -1,0 +1,335 @@
+//! Lays out the cases in tests/word and compares them with the rules of ECMA-376 and with answers frozen from Word.
+use std::fmt::Write as _;
+use std::io::{Cursor, Write as _};
+use std::path::{Path, PathBuf};
+
+use eoc::doc::{OutputPage, Pagination, PaginationError, PrintOptions, paginate};
+use eoc::model::{DocumentId, EMU_PER_PT, Object, Snapshot};
+use eoc::text::Fonts;
+use eoc::{SaveTarget, Session};
+use zip::ZipWriter;
+use zip::write::SimpleFileOptions;
+
+const FONTS: [&[u8]; 2] = [
+    include_bytes!("../../../tests/fixtures/fonts/Latn/font.ttf"),
+    include_bytes!("../../../tests/fixtures/fonts/Hans/font.ttf"),
+];
+const TOLERANCE: f64 = 0.06;
+
+/// A word or tab field, or a whole line, with its left edge in points.
+#[derive(Clone, Debug, PartialEq)]
+struct Piece {
+    x: Option<f64>,
+    text: String,
+}
+
+#[derive(Clone, Debug)]
+struct Line {
+    page: usize,
+    top: Option<f64>,
+    baseline: Option<f64>,
+    pieces: Vec<Piece>,
+}
+
+struct Case {
+    name: String,
+    parts: Vec<(String, String)>,
+    expected: Vec<Line>,
+}
+
+fn folder() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/word")
+}
+
+fn number(text: &str) -> Option<f64> {
+    (text.trim() != "*").then(|| text.trim().parse().expect("a number or *"))
+}
+
+/// `page | top | x:text | x:text` or `page | top/baseline | ...`, where `*` leaves a value open.
+fn line(text: &str) -> Line {
+    let mut fields = text.split(" | ");
+    let page = fields.next().unwrap().trim().parse().expect("page");
+    let height = fields.next().expect("top");
+    let (top, baseline) = height.split_once('/').unwrap_or((height, "*"));
+    let pieces = fields
+        .map(|field| {
+            let (x, text) = field.split_once(':').expect("x:text");
+            Piece {
+                x: number(x),
+                text: text.replace("\\t", "\t").replace("\\n", "\n"),
+            }
+        })
+        .collect();
+    Line {
+        page,
+        top: number(top),
+        baseline: number(baseline),
+        pieces,
+    }
+}
+
+fn read(path: &Path) -> Case {
+    let source = std::fs::read_to_string(path).unwrap();
+    let template = std::fs::read_to_string(folder().join("parts.xml")).unwrap();
+    let mut sections: Vec<(String, String)> = Vec::new();
+    for row in source.lines() {
+        if let Some(name) = row.strip_prefix("=== ") {
+            sections.push((name.trim().to_owned(), String::new()));
+        } else if let Some((_, body)) = sections.last_mut() {
+            body.push_str(row);
+            body.push('\n');
+        }
+    }
+    let section = |name: &str| {
+        sections
+            .iter()
+            .find(|(n, _)| n == name)
+            .map_or("", |(_, body)| body.trim_end())
+    };
+    let mut parts = Vec::new();
+    for part in template.split("=== ").skip(1) {
+        let (name, body) = part.split_once('\n').unwrap();
+        let mut body = body.trim().to_owned();
+        for key in [
+            "body",
+            "section",
+            "styles",
+            "settings",
+            "defaults",
+            "numbering",
+        ] {
+            let mut value = section(key);
+            if key == "section" && value.is_empty() {
+                value = r#"<w:pgSz w:w="6000" w:h="6000"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="360" w:footer="360" w:gutter="0"/>"#;
+            }
+            body = body.replace(&format!("{{{key}}}"), value);
+        }
+        parts.push((name.trim().to_owned(), body));
+    }
+    Case {
+        name: path.file_stem().unwrap().to_string_lossy().into_owned(),
+        parts,
+        expected: section("lines").lines().map(line).collect(),
+    }
+}
+
+fn package(case: &Case) -> Vec<u8> {
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, body) in &case.parts {
+        zip.start_file(name, SimpleFileOptions::default()).unwrap();
+        zip.write_all(body.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+fn open(bytes: &[u8]) -> (Session<'static>, DocumentId, Snapshot, Fonts) {
+    let mut session = Session::default();
+    let id = session.open_bytes(bytes).unwrap();
+    let snapshot = session.document(id).unwrap().snapshot().unwrap();
+    let mut fonts = session.document_fonts(id).unwrap();
+    for font in FONTS {
+        fonts.add_embedded(font.into()).unwrap();
+    }
+    (session, id, snapshot, fonts)
+}
+
+fn laid_out(bytes: &[u8]) -> Result<Vec<OutputPage>, PaginationError> {
+    let (_, _, snapshot, mut fonts) = open(bytes);
+    paginate(&snapshot, &mut fonts, &PrintOptions::default())
+}
+
+fn points(emu: i64) -> f64 {
+    emu as f64 / EMU_PER_PT as f64
+}
+
+/// Lines in reading order. Every cluster keeps the origin of its first glyph.
+fn lines(pages: &[OutputPage]) -> Vec<Line> {
+    let mut found: Vec<Line> = Vec::new();
+    for (page, output) in (1..).zip(pages) {
+        let mut previous = None;
+        for run in &output.lines {
+            let key = (run.object, run.cell, run.path.clone(), run.baseline);
+            if previous.as_ref() != Some(&key) {
+                found.push(Line {
+                    page,
+                    top: Some(points(run.baseline - run.line.ascent)),
+                    baseline: Some(points(run.baseline)),
+                    pieces: Vec::new(),
+                });
+                previous = Some(key);
+            }
+            let mut clusters: Vec<_> = run.line.clusters.iter().collect();
+            clusters.sort_by_key(|c| c.bytes.start);
+            found
+                .last_mut()
+                .unwrap()
+                .pieces
+                .extend(clusters.iter().map(|c| Piece {
+                    x: Some(points(
+                        run.x + c.start + c.glyphs.first().map_or(0, |g| g.x_offset),
+                    )),
+                    text: run.text[c.bytes.clone()].to_owned(),
+                }));
+        }
+    }
+    found
+}
+
+/// Joins clusters into words so that a report stays short.
+fn show(lines: &[Line]) -> String {
+    let mut out = String::new();
+    for line in lines {
+        write!(
+            out,
+            "{} | {:.2}/{:.2}",
+            line.page,
+            line.top.unwrap_or(f64::NAN),
+            line.baseline.unwrap_or(f64::NAN)
+        )
+        .unwrap();
+        let mut open = false;
+        for piece in &line.pieces {
+            if !open {
+                write!(out, " | {:.2}:", piece.x.unwrap_or(f64::NAN)).unwrap();
+            }
+            out.push_str(&piece.text.replace('\t', "\\t").replace('\n', "\\n"));
+            open = !piece.text.ends_with([' ', '\t']) && piece.text.chars().all(|c| c < '\u{2e80}');
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn near(wanted: Option<f64>, found: Option<f64>) -> bool {
+    match (wanted, found) {
+        (None, _) => true,
+        (Some(a), Some(b)) => (a - b).abs() <= TOLERANCE,
+        _ => false,
+    }
+}
+
+fn matches(wanted: &Line, found: &Line) -> bool {
+    let mut clusters = found.pieces.iter();
+    wanted.page == found.page
+        && near(wanted.top, found.top)
+        && near(wanted.baseline, found.baseline)
+        && wanted.pieces.iter().all(|piece| {
+            let mut text = String::new();
+            let mut first = true;
+            while text.len() < piece.text.len() {
+                let Some(cluster) = clusters.next() else {
+                    return false;
+                };
+                if std::mem::take(&mut first) && !near(piece.x, cluster.x) {
+                    return false;
+                }
+                text.push_str(&cluster.text);
+            }
+            text == piece.text
+        })
+        && clusters.all(|rest| rest.text.trim().is_empty())
+}
+
+fn cases() -> Vec<Case> {
+    let mut paths: Vec<_> = std::fs::read_dir(folder())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|e| e == "txt"))
+        .collect();
+    paths.sort();
+    paths.iter().map(|path| read(path)).collect()
+}
+
+#[test]
+fn lines_follow_the_stated_rules() {
+    let mut report = String::new();
+    let cases = cases();
+    assert!(!cases.is_empty());
+    for case in cases {
+        let found = match laid_out(&package(&case)) {
+            Ok(pages) => lines(&pages),
+            Err(error) => {
+                writeln!(report, "## {}\n{error:?}", case.name).unwrap();
+                continue;
+            }
+        };
+        let same = case.expected.len() == found.len()
+            && case.expected.iter().zip(&found).all(|(a, b)| matches(a, b));
+        if !same {
+            write!(
+                report,
+                "## {}\nwanted\n{}found\n{}",
+                case.name,
+                show(&case.expected),
+                show(&found)
+            )
+            .unwrap();
+        }
+    }
+    assert!(report.is_empty(), "\n{report}");
+}
+
+#[test]
+fn edits_repaginate_like_a_fresh_layout_and_like_the_reopened_file() {
+    let options = PrintOptions::default();
+    let mut report = String::new();
+    for case in cases() {
+        let (session, id, base, mut fonts) = open(&package(&case));
+        let document = session.document(id).unwrap();
+        let first = *base
+            .model()
+            .order()
+            .iter()
+            .find(|&&id| matches!(base.model().object(id), Ok(Object::Paragraph(_))))
+            .unwrap();
+        let Object::Paragraph(text) = base.model().object(first).unwrap() else {
+            unreachable!()
+        };
+        let longer = format!("New words {text}");
+        let mut incremental = Pagination::default();
+        let original = incremental
+            .finish(&base, &mut fonts, &options)
+            .unwrap()
+            .to_vec();
+        let typed = document
+            .edit(base.version(), |tx| {
+                tx.replace(first, Object::Paragraph(longer))
+            })
+            .unwrap();
+        let inserted = document
+            .edit(typed.version(), |tx| {
+                let id = tx.insert(Object::Paragraph("One more paragraph".into()))?;
+                tx.move_to(id, 1)
+            })
+            .unwrap();
+        for (step, snapshot) in [("typed", &typed), ("inserted", &inserted)] {
+            let updated = incremental
+                .finish(snapshot, &mut fonts, &options)
+                .unwrap()
+                .to_vec();
+            let fresh = paginate(snapshot, &mut fonts, &options).unwrap();
+            if updated != fresh {
+                writeln!(report, "## {} {step}: incremental differs", case.name).unwrap();
+            }
+            let saved = session.encode(snapshot, SaveTarget::NewFile).unwrap();
+            let (here, there) = (
+                show(&lines(&fresh)),
+                show(&lines(&laid_out(&saved).unwrap())),
+            );
+            if here != there {
+                writeln!(
+                    report,
+                    "## {} {step}\nhere\n{here}reopened\n{there}",
+                    case.name
+                )
+                .unwrap();
+            }
+        }
+        let undone = document.undo(inserted.version()).unwrap();
+        let undone = document.undo(undone.version()).unwrap();
+        if incremental.finish(&undone, &mut fonts, &options).unwrap() != original {
+            writeln!(report, "## {} undo: pages differ", case.name).unwrap();
+        }
+    }
+    assert!(report.is_empty(), "\n{report}");
+}

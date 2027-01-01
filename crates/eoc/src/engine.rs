@@ -13,7 +13,7 @@ use std::sync::PoisonError;
 
 use crate::model::DocumentId;
 use crate::model::memory::{self, Ledger};
-use crate::task::Pool;
+use crate::model::tasks::{self, Scheduler, TaskSpec};
 use crate::text::Fonts;
 use crate::{Queue, Session, Task, TaskContext, TaskError, TypesetError};
 use fonts::FontStore;
@@ -23,12 +23,22 @@ pub enum EngineError {
     Closed,
     InvalidLimit,
     ResourceLimit,
-    Thread(std::io::ErrorKind),
+}
+
+impl From<tasks::Error> for EngineError {
+    fn from(error: tasks::Error) -> Self {
+        match error {
+            tasks::Error::QueueFull => Self::ResourceLimit,
+            // Submission has no dependencies and never waits.
+            _ => Self::Closed,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
-    /// Threads that may run EOC work at the same time.
+    /// Threads that may run EOC work at the same time. Change it later with
+    /// `Scheduler::set_limit`.
     pub parallelism: NonZeroUsize,
     pub queued_tasks: usize,
     /// Process quota of the engine's ledger, shared with every session that uses it.
@@ -40,7 +50,7 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            parallelism: std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN),
+            parallelism: tasks::available_compute().unwrap_or(NonZeroUsize::MIN),
             queued_tasks: 256,
             memory_bytes: 1 << 30,
             tile_bytes: crate::render::MAX_PIXEL_BYTES,
@@ -86,10 +96,12 @@ pub struct EngineUsage {
     pub peak_memory_bytes: u64,
 }
 
-/// Limits, font sources and the task queue shared by any number of sessions.
+/// Limits, font sources and the scheduler shared by any number of sessions.
+/// Tasks go on when their handle is dropped or their document is closed. Layout and painting are
+/// the exception: without a consumer they stop.
 pub struct Engine {
     limits: Limits,
-    pool: Arc<Pool>,
+    scheduler: Scheduler,
     fonts: Arc<FontStore>,
     #[cfg(feature = "gpu")]
     device: std::sync::Mutex<Option<Device>>,
@@ -97,9 +109,10 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(limits: Limits) -> Result<Self, EngineError> {
-        if limits.queued_tasks == 0 || limits.memory_bytes == 0 || limits.tile_bytes == 0 {
+        if limits.memory_bytes == 0 || limits.tile_bytes == 0 {
             return Err(EngineError::InvalidLimit);
         }
+        let queued = NonZeroUsize::new(limits.queued_tasks).ok_or(EngineError::InvalidLimit)?;
         let ledger = Ledger::new(memory::Limits {
             process: limits.memory_bytes,
             high: limits.memory_bytes,
@@ -107,9 +120,11 @@ impl Engine {
             ..memory::Limits::default()
         })
         .map_err(|_| EngineError::InvalidLimit)?;
+        let scheduler = Scheduler::with_ledger(limits.parallelism, ledger);
+        scheduler.set_queue_limit(queued);
         Ok(Self {
             limits,
-            pool: Arc::new(Pool::new(limits.parallelism, limits.queued_tasks, ledger)),
+            scheduler,
             fonts: Arc::default(),
             #[cfg(feature = "gpu")]
             device: std::sync::Mutex::default(),
@@ -170,12 +185,7 @@ impl Engine {
 
     /// The one account of this engine. Set quotas, watermarks and the reserve here.
     pub fn ledger(&self) -> &Ledger {
-        &self.pool.ledger
-    }
-
-    /// A session whose documents are charged to this engine's ledger.
-    pub fn session<'a>(&self) -> Session<'a> {
-        Session::with_ledger(self.ledger().clone())
+        self.scheduler.ledger()
     }
 
     pub fn support(&self, feature: Feature) -> Support {
@@ -187,15 +197,25 @@ impl Engine {
     }
 
     pub fn usage(&self) -> EngineUsage {
-        let load = self.pool.load();
+        let stats = self.scheduler.stats();
         let memory = self.ledger().usage();
         EngineUsage {
-            threads: load.threads,
-            running_tasks: load.running,
-            queued_tasks: load.queued,
+            threads: stats.threads,
+            running_tasks: stats.started_tasks,
+            queued_tasks: stats.waiting_tasks,
             memory_bytes: memory.bytes,
             peak_memory_bytes: memory.peak,
         }
+    }
+
+    /// The one scheduler behind this engine. Pass it to `Session::with_scheduler`.
+    pub fn scheduler(&self) -> &Scheduler {
+        &self.scheduler
+    }
+
+    /// A session that shares this engine's limit and ledger.
+    pub fn session<'a>(&self) -> Session<'a> {
+        Session::with_scheduler(self.scheduler.clone())
     }
 
     /// Run caller-owned work on the engine threads. No engine lock is held while it runs.
@@ -204,7 +224,15 @@ impl Engine {
         queue: Queue,
         work: impl FnOnce(&TaskContext) -> Result<T, TaskError<E>> + Send + 'static,
     ) -> Result<Task<T, E>, EngineError> {
-        self.pool.submit(queue, work)
+        self.start(TaskSpec::new(queue).detached(), work)
+    }
+
+    pub(crate) fn start<T: Send + 'static, E: Send + 'static>(
+        &self,
+        spec: TaskSpec,
+        work: impl FnOnce(&TaskContext) -> Result<T, TaskError<E>> + Send + 'static,
+    ) -> Result<Task<T, E>, EngineError> {
+        Ok(self.scheduler.submit(spec, &[], work)?)
     }
 
     pub fn load_fonts(
@@ -213,7 +241,9 @@ impl Engine {
         source: FontSource,
     ) -> Result<Task<FontSourceReport, crate::text::LayoutError>, EngineError> {
         let store = Arc::clone(&self.fonts);
-        self.submit(queue, move |context| store.load(source, context))
+        self.start(TaskSpec::new(queue).io().detached(), move |context| {
+            store.load(source, context)
+        })
     }
 
     pub fn font_sources(&self) -> Vec<FontSourceReport> {
@@ -232,13 +262,15 @@ impl Engine {
     }
 
     pub fn is_closed(&self) -> bool {
-        self.pool.is_closed()
+        self.scheduler.is_closed()
     }
 
     /// Reject new work and cancel the rest. This waits for running tasks to reach a safe point,
-    /// except when a task itself closes the engine.
+    /// except when a task itself closes the engine or on the interface thread.
     pub fn close(&self) {
-        self.pool.close();
+        if let Err(error) = self.scheduler.close() {
+            eprintln!("stage=engine_close waited=false reason={error:?}");
+        }
     }
 }
 

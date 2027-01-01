@@ -142,6 +142,7 @@ pub(super) fn write(
                 node: p,
                 fixed: protected(p)? || runs::intersects(&restricted, p),
                 repeatable: !p.has_attribute((TABLE, "name")),
+                entry: None,
             });
             continue;
         }
@@ -195,6 +196,7 @@ pub(super) fn write(
             } else {
                 repeatable(p)
             },
+            entry: super::references::contents::entry(p),
         });
     }
     if ids.next().is_some() {

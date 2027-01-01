@@ -8,10 +8,12 @@ pub(super) struct Moments {
     scale: f64,
     mean: f64,
     squares: f64,
+    raw: f64,
 }
 
 impl Moments {
     pub(super) fn record(&mut self, value: f64, count: u64) {
+        self.raw += value * value;
         // Work on scaled differences from the first observation to preserve small spreads.
         if count == 0 {
             self.origin = value;
@@ -38,6 +40,10 @@ impl Moments {
 
     pub(super) fn finish(&self, function: Function, count: u64) -> Value {
         use Function::*;
+        // Excel gives up once the plain sum of squares overflows.
+        if self.raw.is_infinite() {
+            return scalar::error("#NUM!");
+        }
         let lost = u64::from(matches!(function, SampleDeviation | SampleVariance));
         if count <= lost {
             return scalar::error("#DIV/0!");
@@ -51,27 +57,27 @@ impl Moments {
     }
 }
 
-pub(super) fn permut(values: &[Value], locale: super::Locale) -> Value {
+pub(super) fn permut(values: &[Value], culture: super::Culture) -> Value {
     let [n, k] = values else {
         return scalar::error("#VALUE!");
     };
-    let n = match scalar::numeric(n, locale) {
+    let n = match scalar::numeric(n, culture) {
         Ok(n) => n.trunc(),
         Err(e) => return e,
     };
-    let k = match scalar::numeric(k, locale) {
+    let k = match scalar::numeric(k, culture) {
         Ok(n) => n.trunc(),
         Err(e) => return e,
     };
     // Even the smallest product of 171 distinct positive integers exceeds binary64.
-    if n <= 0.0 || k < 0.0 || n < k || k > 170.0 {
+    if n < 0.0 || k < 0.0 || n < k || k > 170.0 {
         return scalar::error("#NUM!");
     }
     scalar::number((0..k as u32).fold(1.0, |total, i| total * (n - f64::from(i))))
 }
 
-fn rank(items: &[f64], code: u8, k: &Value, locale: super::Locale) -> Value {
-    let mut k = match scalar::numeric(k, locale) {
+fn rank(items: &[f64], code: u8, k: &Value, culture: super::Culture) -> Value {
+    let mut k = match scalar::numeric(k, culture) {
         Ok(n) => n,
         Err(e) => return e,
     };
@@ -84,7 +90,7 @@ fn rank(items: &[f64], code: u8, k: &Value, locale: super::Locale) -> Value {
             return scalar::error("#NUM!");
         }
         let i = if code == 14 {
-            count - k as usize
+            count - k.ceil() as usize
         } else {
             k as usize - 1
         };
@@ -119,7 +125,13 @@ pub(super) fn ordered(
     function: Function,
     mut items: Vec<f64>,
     k: Option<Operand>,
+    failure: Option<Value>,
 ) -> Result<Operand> {
+    if let Some(error) = &failure
+        && k.is_none()
+    {
+        return Ok(Operand::Scalar(error.clone()));
+    }
     if function == Function::Mode {
         engine.charge(
             items
@@ -151,8 +163,13 @@ pub(super) fn ordered(
         let Some(k) = k else {
             return Ok(Operand::error("#VALUE!"));
         };
-        let locale = engine.locale;
-        return engine.map_scalars(vec![k], |v| rank(&items, code, &v[0], locale));
+        let culture = engine.culture;
+        return engine.map_scalars(vec![k], |v| {
+            match (scalar::numeric(&v[0], culture), &failure) {
+                (Ok(_), Some(error)) => error.clone(),
+                _ => rank(&items, code, &v[0], culture),
+            }
+        });
     }
     if items.is_empty() {
         return Ok(Operand::error("#NUM!"));

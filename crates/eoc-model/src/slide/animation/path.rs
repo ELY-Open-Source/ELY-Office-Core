@@ -11,7 +11,7 @@ pub enum MotionOrigin {
     /// The laid out center of the animated object.
     #[default]
     Layout,
-    /// The top left corner of the enclosing group, or of the slide.
+    /// The top left corner of the slide, also for the members of a group.
     Parent,
 }
 
@@ -261,15 +261,8 @@ impl Model {
         if origin == MotionOrigin::Layout {
             return Ok([0., 0.]);
         }
-        let center = self.laid_out_center(target)?;
-        let corner = match self.group_parent(target)? {
-            Some(group) => {
-                let bounds = self.slide_geometry(group)?.bounds;
-                [bounds.left_emu as f64, bounds.top_emu as f64]
-            }
-            None => [0., 0.],
-        };
-        Ok([corner[0] - center[0], corner[1] - center[1]])
+        // PowerPoint 16.0.20625.20254 does not count from the group.
+        Ok(self.laid_out_center(target)?.map(|at| -at))
     }
 
     /// Rewrites unchanged fixed paths whose object has moved since the given state.

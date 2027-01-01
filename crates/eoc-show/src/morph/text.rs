@@ -136,7 +136,7 @@ impl Runs {
                         metrics: row.line.metrics,
                         ascent: row.line.ascent,
                         thickness: row.line.thickness,
-                        clusters: vec![cluster],
+                        clusters: vec![cluster].into(),
                         ruby: Vec::new(),
                         hyphenated: false,
                     },

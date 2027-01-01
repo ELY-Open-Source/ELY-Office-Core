@@ -40,6 +40,7 @@ class Workspace(unittest.TestCase):
                 source = target.get("src_path", "").replace("\\", "/")
                 self.assertNotIn("/examples/eoc-test-host/", "/" + source, name)
                 self.assertNotIn("/examples/eoc-bench/", "/" + source, name)
+                self.assertNotIn("/examples/eoc-slides/", "/" + source, name)
                 self.assertNotIn("/examples/eoc-word/", "/" + source, name)
         if name in BINARIES:
             binaries = [t["name"] for t in targets if "bin" in t["kind"]]

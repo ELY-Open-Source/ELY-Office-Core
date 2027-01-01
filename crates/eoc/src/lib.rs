@@ -31,7 +31,7 @@ mod rng;
 mod selection;
 mod slides;
 pub mod storage;
-mod task;
+mod tasks;
 mod view;
 
 pub use accessibility::{CellValue, Role, SemanticAction, SemanticId, SemanticNode, Semantics};
@@ -47,6 +47,10 @@ pub use engine::{
     Engine, EngineError, EngineInfo, EngineUsage, Feature, FontSource, FontSourceReport,
     FormatSupport, InputLimits, InstructionSet, Instructions, Limits, RenderBackend, Support,
     SupportReason,
+};
+pub use eoc_model::tasks::{
+    Canceller, Queue, Reservation, Subscription, Task, TaskContext, TaskError, TaskId,
+    TaskProgress, TaskState, TaskStatus, TaskUsage,
 };
 pub use eoc_model::{Affinity, EditTarget, TextAnchor};
 pub use eoc_text as text;
@@ -67,21 +71,17 @@ pub use media::{
     CaptionTrack, DecoderOffer, DeviceState, MediaPlayback, MediaReport, MediaResource,
     MediaSupport, MediaToken,
 };
-pub use memory::Reservation;
 pub use merge::{MailMerge, MergeError, MergeFile, RecordSelection};
 pub use output::{EncodedOutput, ExportError, OutputJob, OutputPlan, OutputTarget, PdfOutput};
 pub use query::{
     Dependencies, LaidOut, PageBounds, PageContent, QueryError, Region, RegionCell, ReviewItem,
     Versioned,
 };
-pub use task::{
-    Canceller, Queue, Subscription, Task, TaskContext, TaskError, TaskId, TaskProgress, TaskState,
-    TaskStatus, TaskUsage,
-};
 mod typeset;
 pub use pointer::TextLine;
 use selection::Selection;
 pub use selection::{DropAction, SelectMode, TextRange};
+pub use tasks::{RequestError, ViewTask};
 pub use text::search::{Direction, Search, SearchError, SearchOptions};
 pub use text::{Boundary, Movement, Position};
 pub use typeset::{Typeset, TypesetError};
@@ -140,6 +140,7 @@ pub struct Session<'a> {
     clipboard: Option<(Snapshot, ObjectId)>,
     resources: u64,
     ledger: Ledger,
+    scheduler: Option<model::tasks::Scheduler>,
     releases: memory::Releases,
 }
 
@@ -153,6 +154,7 @@ pub struct View {
     focused: bool,
     composition: Option<ime::Composition>,
     frame: Option<FrameKey>,
+    request: u64,
 }
 
 impl View {
@@ -306,12 +308,12 @@ impl<'a> Session<'a> {
         if let Some(settling) = settling {
             self.settling.insert(id, settling);
         }
+        self.release(id, closed);
         if let Some((snapshot, _)) = &self.clipboard
             && snapshot.version().document == id
         {
             self.clipboard = None;
         }
-        self.releases.release(closed);
         Ok(())
     }
 
@@ -347,6 +349,7 @@ impl<'a> Session<'a> {
             typing: model::Typing::default(),
             composition: None,
             frame: None,
+            request: 0,
         })
     }
 

@@ -2,7 +2,7 @@ use super::{
     Engine, EvalError, Grid, Item, NodeId, Operand, Phase, Result, Shape, Task, Value, pop, scalar,
     split,
 };
-use crate::format::Locale;
+use crate::format::Culture;
 use crate::formula::Binary;
 
 #[derive(Clone)]
@@ -15,16 +15,34 @@ enum Choice {
 pub(super) struct Selection {
     shape: Shape,
     cells: Vec<Choice>,
+    /// The choice for positions that the tested array does not have.
+    outside: Choice,
 }
 
 pub(super) struct Cases {
     pub call: NodeId,
     pub index: usize,
+    /// From this argument on, unused arguments count toward the size of the result.
+    wide: Option<usize>,
     test: Option<Grid>,
     previous: Selection,
 }
 
-fn classify(name: &str, value: Value, count: usize, locale: Locale) -> Choice {
+/// SWITCH compares a blank as zero.
+fn numbered(mut grid: Grid) -> Grid {
+    for value in &mut grid.values {
+        if *value == Value::Blank {
+            *value = Value::Number(0.0);
+        }
+    }
+    grid
+}
+
+fn unavailable() -> Choice {
+    Choice::Keep(scalar::error("#N/A"))
+}
+
+fn classify(name: &str, value: Value, count: usize, culture: Culture) -> Choice {
     use Choice::*;
     match name {
         "IF" => match scalar::logical(&value) {
@@ -35,7 +53,7 @@ fn classify(name: &str, value: Value, count: usize, locale: Locale) -> Choice {
         },
         "IFERROR" if matches!(value, Value::Error(_)) => Pick(1),
         "IFNA" if matches!(&value,Value::Error(s) if s=="#N/A") => Pick(1),
-        "CHOOSE" => match scalar::numeric(&value, locale).map(|n| n as usize) {
+        "CHOOSE" => match scalar::numeric(&value, culture).map(|n| n as usize) {
             Ok(i) if (1..count).contains(&i) => Pick(i),
             Ok(_) => Keep(scalar::error("#VALUE!")),
             Err(e) => Keep(e),
@@ -49,6 +67,7 @@ impl Selection {
         Self {
             shape: Shape::ONE,
             cells: vec![Choice::Next],
+            outside: unavailable(),
         }
     }
 
@@ -56,18 +75,18 @@ impl Selection {
         self.shape
             .index(row, column)
             .and_then(|i| self.cells.get(i))
-            .cloned()
-            .unwrap_or_else(|| Choice::Keep(scalar::error("#N/A")))
+            .unwrap_or(&self.outside)
+            .clone()
     }
 
     fn schedule(
         mut self,
         args: &[NodeId],
-        all: bool,
+        wide: Option<usize>,
         values: &mut Vec<Item>,
         work: &mut Vec<Task>,
     ) -> Result<()> {
-        if self.shape.single() {
+        if self.shape.single() && wide.is_none() {
             match self.cells.pop().ok_or(EvalError::Limit)? {
                 Choice::Pick(i) => work.push(Task::Node(args[i], Phase::Enter)),
                 Choice::Keep(value) => values.push(Item::Data(Operand::Scalar(value))),
@@ -76,10 +95,10 @@ impl Selection {
             return Ok(());
         }
         let mut used = vec![false; args.len()];
-        if all {
-            used[1..].fill(true);
+        if let Some(first) = wide {
+            used[first..].fill(true);
         }
-        for choice in &self.cells {
+        for choice in self.cells.iter().chain([&self.outside]) {
             if let Choice::Pick(i) = choice {
                 used[*i] = true;
             }
@@ -92,7 +111,7 @@ impl Selection {
                 selected.push(id);
             }
         }
-        for choice in &mut self.cells {
+        for choice in self.cells.iter_mut().chain([&mut self.outside]) {
             if let Choice::Pick(i) = choice {
                 *i = indices[*i];
             }
@@ -115,10 +134,15 @@ impl Engine<'_> {
         let input = self.materialize(pop(values)?)?;
         match name {
             "SWITCH" => {
+                if let [error @ Value::Error(_)] = input.values.as_slice() {
+                    values.push(Item::Data(Operand::Scalar(error.clone())));
+                    return Ok(());
+                }
                 work.push(Task::Compare(Cases {
                     call: id,
                     index: 1,
-                    test: Some(input),
+                    wide: (!input.shape.single()).then_some(1),
+                    test: Some(numbered(input)),
                     previous: Selection::start(),
                 }));
                 work.push(Task::Node(args[1], Phase::Enter));
@@ -128,6 +152,7 @@ impl Engine<'_> {
                 Cases {
                     call: id,
                     index: 0,
+                    wide: None,
                     test: None,
                     previous: Selection::start(),
                 },
@@ -141,27 +166,45 @@ impl Engine<'_> {
                 let cells = input
                     .values
                     .into_iter()
-                    .map(|v| classify(name, v, args.len(), self.locale))
+                    .map(|v| classify(name, v, args.len(), self.culture))
                     .collect();
+                let wide = (!input.shape.single()).then_some(1);
                 Selection {
                     shape: input.shape,
                     cells,
+                    outside: if matches!(name, "IFERROR" | "IFNA") {
+                        Choice::Pick(1)
+                    } else {
+                        unavailable()
+                    },
                 }
-                .schedule(args, name == "CHOOSE", values, work)
+                .schedule(args, wide, values, work)
             }
         }
     }
 
     pub(super) fn compare(
         &mut self,
-        case: Cases,
+        mut case: Cases,
         args: &[NodeId],
-        input: Grid,
+        mut input: Grid,
         values: &mut Vec<Item>,
         work: &mut Vec<Task>,
     ) -> Result<()> {
         use Choice::*;
         let next = case.index + 2;
+        if case.test.is_some() {
+            input = numbered(input);
+        }
+        // SWITCH measures every argument once an array takes part, IFS only those from the array on.
+        let switch = case.test.is_some();
+        if !input.shape.single()
+            || !switch
+                && matches!(input.values.as_slice(), [Value::Text(_)])
+                && scalar::logical(&input.values[0]).is_err()
+        {
+            case.wide.get_or_insert(if switch { 1 } else { case.index });
+        }
         let mut shape = case.previous.shape.join(input.shape);
         if let Some(grid) = &case.test {
             shape = shape.join(grid.shape);
@@ -199,7 +242,7 @@ impl Engine<'_> {
                                 a,
                                 b,
                                 false,
-                                self.locale,
+                                self.culture,
                             ))
                         },
                     ),
@@ -218,7 +261,11 @@ impl Engine<'_> {
                 });
             }
         }
-        let previous = Selection { shape, cells };
+        let previous = Selection {
+            shape,
+            cells,
+            outside: unavailable(),
+        };
         if more {
             work.push(Task::Compare(Cases {
                 previous,
@@ -228,7 +275,7 @@ impl Engine<'_> {
             work.push(Task::Node(args[next], Phase::Enter));
             Ok(())
         } else {
-            previous.schedule(args, false, values, work)
+            previous.schedule(args, case.wide, values, work)
         }
     }
 

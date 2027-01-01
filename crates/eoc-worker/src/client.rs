@@ -5,6 +5,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use eoc::FileFormat;
+use eoc::model::tasks::{self, blocking};
 
 use crate::codec::{Body, Cause, Fields, decode_cause};
 use crate::frames::CLOSE_VIEW;
@@ -178,8 +179,23 @@ pub struct Worker {
     pub(super) opening: Option<Opening>,
 }
 
+/// Waits for the process on an I/O slot. The interface thread is refused before anything is sent.
+pub(super) fn background<T, E: From<Error>>(wait: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+    blocking(wait).map_err(|error| match error {
+        tasks::Error::InterfaceThread => Error::InterfaceThread,
+        other => {
+            eprintln!("stage=worker_wait error={other:?}");
+            Error::InternalError
+        }
+    })?
+}
+
 impl Worker {
     pub fn start(program: &Path, start: Start, offer: Handshake) -> Result<Self, Error> {
+        background(|| Self::launch(program, start, offer))
+    }
+
+    fn launch(program: &Path, start: Start, offer: Handshake) -> Result<Self, Error> {
         let began = Instant::now();
         let (mut command, channel, key) = launch::prepare(program)?;
         let secret = key.value;
@@ -264,16 +280,18 @@ impl Worker {
 
     /// Breaks the link and leaves the process and its documents running.
     pub fn disconnect(&mut self) -> Result<(), Error> {
-        self.link.close()
+        background(|| self.link.close())
     }
 
     /// Links to the same process again and settles open writes. Nothing is sent a second time.
     pub fn reconnect(&mut self) -> Result<(), Error> {
-        let result = self.relink();
-        if result.is_err() {
-            self.link.close()?;
-        }
-        result
+        background(|| {
+            let result = self.relink();
+            if result.is_err() {
+                self.link.close()?;
+            }
+            result
+        })
     }
 
     fn relink(&mut self) -> Result<(), Error> {
@@ -400,9 +418,11 @@ impl Worker {
         let Some(error) = self.link.broken()? else {
             return Ok(());
         };
-        self.reconnect().map_err(|cause| {
-            eprintln!("stage=reconnect op={op:?} error={cause:?}");
-            self.abandon(op, 0, error)
+        background(|| {
+            self.reconnect().map_err(|cause| {
+                eprintln!("stage=reconnect op={op:?} error={cause:?}");
+                self.abandon(op, 0, error)
+            })
         })
     }
 
@@ -563,14 +583,20 @@ impl Worker {
     }
 
     pub(super) fn write(&mut self, frame: Frame) -> Result<Frame, Refusal> {
-        self.connected(frame.op)?;
-        let ticket = self.issue(frame)?;
-        let reply = self.collect(ticket)?;
-        self.settle(ticket)?;
-        refuse(reply)
+        background(|| {
+            self.connected(frame.op)?;
+            let ticket = self.issue(frame)?;
+            let reply = self.collect(ticket)?;
+            self.settle(ticket)?;
+            refuse(reply)
+        })
     }
 
     pub(super) fn read(&mut self, frame: Frame, bulk: Bulk) -> Result<Frame, Refusal> {
+        background(|| self.fetch(frame, bulk))
+    }
+
+    fn fetch(&mut self, frame: Frame, bulk: Bulk) -> Result<Frame, Refusal> {
         let op = frame.op;
         self.connected(op)?;
         let lane = self.request(frame, bulk)?;
@@ -765,7 +791,7 @@ impl Worker {
             return Err(Error::Io(std::io::ErrorKind::ConnectionReset.into()));
         }
         let request = self.sent(ticket)?.frame.clone();
-        let reply = self.collect(ticket)?;
+        let reply = background(|| self.collect(ticket))?;
         self.link.expect(&request, Some(reply.clone()))?;
         reply.status.check()?;
         self.state(request.op, &request, &reply)
@@ -773,6 +799,10 @@ impl Worker {
 
     /// Reports what the worker knows about a write. It never runs the write.
     pub fn outcome(&mut self, ticket: WriteTicket) -> Result<Outcome, Error> {
+        background(|| self.ask_outcome(ticket))
+    }
+
+    fn ask_outcome(&mut self, ticket: WriteTicket) -> Result<Outcome, Error> {
         if self.unreceived(ticket).is_some() {
             return Ok(Outcome::NotReceived);
         }
@@ -883,12 +913,14 @@ impl Worker {
         }
         let size = data.len() as u64;
         let payload = Body::default().u64(id).u64(generation).u64(size).finish();
-        self.connected(Op::Share)?;
         let frame = self.frame(Op::Share, token, 0, payload);
-        let lane = self.request(frame, Bulk::Upload(Arc::clone(data)))?;
-        let reply = self.link.wait(lane);
-        self.link.end_upload(lane)?;
-        self.check_reply(Op::Share, lane, reply?)?.status.check()?;
+        background(|| {
+            self.connected(Op::Share)?;
+            let lane = self.request(frame, Bulk::Upload(Arc::clone(data)))?;
+            let reply = self.link.wait(lane);
+            self.link.end_upload(lane)?;
+            self.check_reply(Op::Share, lane, reply?)?.status.check()
+        })?;
         Ok(ResourceRef {
             id,
             generation,
@@ -1097,7 +1129,7 @@ impl Worker {
             return Err(Error::Unsupported);
         }
         let token = self.authorize(session)?;
-        Ok(match self.link.next_event(token, timeout)? {
+        Ok(match background(|| self.link.next_event(token, timeout))? {
             Next::Nothing => None,
             Next::Disconnected => Some(Delivery::Disconnected),
             Next::Event(sequence, event) => Some(Delivery::Event { sequence, event }),
@@ -1128,6 +1160,10 @@ impl Worker {
     }
 
     pub fn shutdown(mut self) -> Result<(), Error> {
+        background(|| self.stop())
+    }
+
+    fn stop(&mut self) -> Result<(), Error> {
         let frame = self.frame(Op::Shutdown, 0, 0, Vec::new());
         self.write(frame).map_err(|refusal| refusal.error)?;
         let began = Instant::now();

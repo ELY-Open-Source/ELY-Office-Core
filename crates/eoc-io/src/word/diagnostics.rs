@@ -215,12 +215,14 @@ impl<'a> Index<'a> {
         objects: &[super::Inline<'_, '_>],
     ) -> Result<()> {
         let w = book.class.word();
-        let fields = model.paragraph_properties(id)?.references.iter().any(|r| {
-            matches!(
-                r.kind,
-                eoc_model::ReferenceKind::Field(_) | eoc_model::ReferenceKind::IndexEntry(_)
-            )
-        });
+        let properties = model.paragraph_properties(id)?;
+        let fields = properties.continues_contents
+            || properties.references.iter().any(|r| {
+                matches!(
+                    r.kind,
+                    eoc_model::ReferenceKind::Field(_) | eoc_model::ReferenceKind::IndexEntry(_)
+                )
+            });
         if self.protected_node(p, w) {
             self.report(model, DiagnosticKind::ProtectedRegion, p, Some(id))?;
         }

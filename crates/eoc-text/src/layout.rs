@@ -7,6 +7,7 @@ use crate::itemize::Analysis;
 use crate::{Axis, FontId, FontStyle, Fonts};
 use std::ops::Range;
 
+use eoc_model::Shared;
 use eoc_model::memory::MemoryError;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -210,6 +211,8 @@ pub struct Paragraph {
     pub top_line_punct: bool,
     pub printer: Option<std::sync::Arc<crate::PrinterMetrics>>,
     pub justify: Justification,
+    /// Justify lines that end in a manual break, except the last line.
+    pub justify_hard_breaks: bool,
     pub kinsoku: bool,
     pub hanging: bool,
     pub auto_space_latin: bool,
@@ -241,6 +244,7 @@ impl Paragraph {
             top_line_punct: false,
             printer: None,
             justify: Justification::None,
+            justify_hard_breaks: false,
             kinsoku: true,
             hanging: false,
             auto_space_latin: false,
@@ -339,7 +343,7 @@ pub struct LineBox {
     /// Baseline position relative to the top of this line after spacing.
     pub ascent: i64,
     pub thickness: i64,
-    pub clusters: Vec<Cluster>,
+    pub clusters: Shared<Cluster>,
     pub ruby: Vec<RubyBox>,
     pub hyphenated: bool,
 }

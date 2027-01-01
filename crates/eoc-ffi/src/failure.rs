@@ -402,7 +402,7 @@ impl From<::eoc_worker::Error> for Failure {
             E::Unsupported | E::NotIsolated => EOC_UNSUPPORTED,
             E::Unauthorized | E::InvalidHandle => EOC_INVALID_HANDLE,
             E::StaleRevision => EOC_STALE_REVISION,
-            E::Conflict => EOC_CONFLICT,
+            E::Conflict | E::InterfaceThread => EOC_CONFLICT,
             E::ResourceLimit => EOC_RESOURCE_LIMIT,
             E::PasswordRequired => EOC_PASSWORD_REQUIRED,
             E::InvalidPassword => EOC_INVALID_PASSWORD,

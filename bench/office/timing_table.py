@@ -1,6 +1,8 @@
 """Writes docs/bench-office.md from the records of timing_run.py. All statistics come from the driver.
 
-python -B bench/office/timing_table.py [--out FILE] [--json FILE]
+python -B bench/office/timing_table.py [--out FILE] [--replay RECORD ...]
+
+A replay record of eoc-bench names the scenarios that EOC cannot complete. They were not timed and count as losses.
 """
 import argparse
 import json
@@ -12,7 +14,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from timing_run import OUT, digest, scenarios  # noqa: E402
+from timing_run import BUILDS, OUT, digest, scenarios  # noqa: E402
 
 DOC = HERE.parents[1] / "docs" / "bench-office.md"
 UNCERTAINTY = 1.03
@@ -88,7 +90,7 @@ def grade(row, special):
     if row is None:
         return "未测"
     if row["failed"]["candidate"]:
-        return "EOC 失败"
+        return "落后，EOC 未完成"
     if not row["p95"]:
         return "Office 未完成" if row["failed"]["baseline"] else "证据不足"
     bounds = [row["p95"]] if special else [row["p50"], row["p95"]]
@@ -128,20 +130,34 @@ def lines(found, known):
         yield {
             "name": name, "app": s["app"], "operation": s["operation"], "level": level, "main": main, "still": still if shown else None,
             "memory": memory, "budget": budget, "verdict": APART if level == APART else grade(main, special),
-            "loss": main["p95"]["ratio"] if main["p95"] and level != APART else 0,
+            "loss": 0 if level == APART else float("inf") if main["failed"]["candidate"] else main["p95"]["ratio"] if main["p95"] else 0,
         }
 
 
-def render(found, known):
+def refused(paths, known, timed):
+    """Scenarios that a replay could not complete with EOC, unless a timed run has them."""
+    found = {}
+    for path in paths:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            row = json.loads(line)
+            name = row["scenario"].removeprefix("kernel/")
+            if name in known and name not in timed and row["status"] not in ("ok", "same_path", "unavailable", "missing_input"):
+                found[name] = f"{row['status']} {row.get('detail', '')}".strip()
+    return found
+
+
+def render(found, known, replays=()):
     rows = sorted(lines(found, known), key=lambda r: -r["loss"])
     offices = {f"{APPS[known[n]['app']]} {r['office']['build']}" for (n, _), r in found.items() if r["office"]}
+    builds = json.loads(BUILDS.read_text(encoding="utf-8")) if BUILDS.exists() else {}
+    drivers = sorted({r["driver"] for r in found.values()})
     out = [
         "# 与 Microsoft Office 的耗时和内存对照", "",
         "由 [timing_table.py](../bench/office/timing_table.py) 生成，不手工修改。方法见 [性能测试负载](bench.md#与-microsoft-office-对照)。", "",
         "开发运行，不是 [PRD §12](../PRD.md#L517-L761) 的正式验收。每项少于 100 对，EOC 是内核加驱动，Office 是桌面应用。"
         "结果只说明本机、所列版本和所列文件。", "",
         f"- 对照：{'、'.join(sorted(offices))}，x64，{sorted({r['office'].get('threads') for r in found.values() if r['office'].get('threads')})} 个计算线程。",
-        f"- EOC 驱动 SHA-256：{'、'.join(sorted({r['driver'][:16] for r in found.values()}))}。", "",
+        f"- EOC 驱动：{'、'.join(f'提交 {builds.get(d, '未登记')}（SHA-256 {d[:16]}）' for d in drivers)}。", "",
         "时间单位毫秒，内存单位 MiB，均为 P50 / P95。比值是 EOC 除以 Office 的 P95，括号内是单侧 95% 上界。小于 1 表示 EOC 较快。"
         "静止列在关闭 Office 屏幕更新后另测。Office 各轮共用一次启动，内存含前面各轮的残留，EOC 每轮用新进程。按差距从大到小排列。", "",
         "| 操作 | 场景 | 对数 | EOC | Office | 比值 | 静止时比值 | 内存 EOC | 内存 Office | 内存比值 | 可比性 | §12.4 预算 | §12.5 方向 |",
@@ -153,6 +169,13 @@ def render(found, known):
             NAMES[r["operation"]], f"`{r['name']}`", str(main["pairs"]), pair(main, "candidate", 1e6), pair(main, "baseline", 1e6), ratio(main["p95"]),
             ratio(r["still"]["p95"]) if r["still"] else "—", pair(memory, "candidate", 1 << 20), pair(memory, "baseline", 1 << 20),
             ratio(memory["p95"]) if memory else "—", r["level"], r["budget"], r["verdict"]]) + " |")
+    lost = refused(replays, known, {n for n, _ in found})
+    if lost:
+        out += ["", "## EOC 尚不能完成", "", "以下场景在 EOC 单独重放时未完成，因此未计时，均按落后计。", "",
+                "| 操作 | 场景 | 原因 |", "| --- | --- | --- |"]
+        for name, reason in sorted(lost.items()):
+            text = reason[:120].replace("|", "\\|")
+            out.append(f"| {NAMES[known[name]['operation']]} | `{name}` | {text} |")
     out += ["", "## 差别", "", "| 应用 | 操作 | 可比性 | 说明 |", "| --- | --- | --- | --- |"]
     for (app, names), (level, note) in WORK.items():
         used = [NAMES[n] for n in names.split() if any(r["operation"] == n and app in (r["app"], "*") for r in rows)]
@@ -186,11 +209,12 @@ def render(found, known):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", type=Path, default=DOC)
+    parser.add_argument("--replay", type=Path, nargs="*", default=[])
     args = parser.parse_args()
     found = records()
     if not found:
         sys.exit("no records in bench/out/office")
-    text, _ = render(found, scenarios())
+    text, _ = render(found, scenarios(), args.replay)
     args.out.write_text(text, encoding="utf-8", newline="\n")
     print(sha256(text.encode()).hexdigest(), args.out)
     return 0

@@ -96,24 +96,32 @@ fn full(
         .calculate(doc, before.version(), Command::Full, context)
         .map_err(fail)?;
     let stats = report.blocks;
-    check(
-        report.failures.is_empty()
-            && report.cycles.is_empty()
-            && engine.pending().is_empty()
-            && report.snapshot.pending_formulas().next().is_none()
-            && report.snapshot.previous_version() == before.version()
-            && report.snapshot.content_id() == before.content_id()
-            && case.observe["evaluated"] == report.evaluated.len()
-            && case.observe["layers"] == stats.layers
-            && case.observe["blocks"] == stats.blocks
-            && case.observe["formulas"] == stats.formulas
-            && case.observe["inputRuns"] == stats.input_runs
-            && case.observe["blankInputs"] == stats.blank_inputs
-            && case.observe["errors"] == stats.errors
-            && stats.max_threads == threads,
-        STAGE,
-        "blocks",
-    )?;
+    let expected = report.failures.is_empty()
+        && report.cycles.is_empty()
+        && engine.pending().is_empty()
+        && report.snapshot.pending_formulas().next().is_none()
+        && report.snapshot.previous_version() == before.version()
+        && report.snapshot.content_id() == before.content_id()
+        && case.observe["evaluated"] == report.evaluated.len()
+        && case.observe["layers"] == stats.layers
+        && case.observe["blocks"] == stats.blocks
+        && case.observe["formulas"] == stats.formulas
+        && case.observe["inputRuns"] == stats.input_runs
+        && case.observe["blankInputs"] == stats.blank_inputs
+        && case.observe["errors"] == stats.errors
+        && stats.max_threads == threads;
+    if !expected {
+        return Err(Failure {
+            stage: STAGE,
+            code: format!(
+                "blocks threads={threads} evaluated={} failed={} cycles={} pending={} {stats:?}",
+                report.evaluated.len(),
+                report.failures.len(),
+                report.cycles.len(),
+                report.snapshot.pending_formulas().count(),
+            ),
+        });
+    }
     Ok(report)
 }
 

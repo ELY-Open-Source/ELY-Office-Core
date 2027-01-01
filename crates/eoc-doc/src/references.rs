@@ -1,5 +1,6 @@
 mod contents;
 mod edit;
+mod listing;
 mod pages;
 mod refresh;
 mod update;
@@ -155,11 +156,14 @@ pub fn reference_index(model: &Model) -> Result<ReferenceIndex, ReferenceError> 
     let mut result = ReferenceIndex::default();
     let mut counters = Sequences::default();
     let mut targets = Vec::new();
+    let mut contents: Option<FieldId> = None;
     for (offset, &paragraph) in model.order().iter().enumerate() {
         let Object::Paragraph(text) = model.object(paragraph)? else {
+            contents = None;
             continue;
         };
         let props = model.paragraph_properties(paragraph)?;
+        contents = contents.filter(|_| props.continues_contents);
         result.record_section(paragraph, props.section.as_deref());
         let position = offset + 1;
         if let Some(level) = model.resolved_paragraph(paragraph)?.0.heading_level {
@@ -211,7 +215,8 @@ pub fn reference_index(model: &Model) -> Result<ReferenceIndex, ReferenceError> 
                     {
                         parents.pop();
                     }
-                    if let Some(&(_, parent)) = parents.last() {
+                    let outer = parents.last().map(|&(_, parent)| parent);
+                    if let Some(parent) = outer.or(contents) {
                         result.parents.insert(id, parent);
                     }
                     parents.push((reference.bytes.end, id));
@@ -226,6 +231,11 @@ pub fn reference_index(model: &Model) -> Result<ReferenceIndex, ReferenceError> 
                             if action != SequenceAction::Current {
                                 result.captions.entry(name.into()).or_default().push(target);
                             }
+                        }
+                        FieldCode::TableOfContents { .. }
+                            if outer.is_none() && reference.bytes.end == text.len() =>
+                        {
+                            contents = Some(id);
                         }
                         _ => {}
                     }

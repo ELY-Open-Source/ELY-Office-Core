@@ -1,13 +1,14 @@
 //! Evaluates runs of filled formulas, one 64-row strip at a time, in the order of their inputs.
 use std::collections::HashMap;
-use std::sync::atomic::AtomicUsize;
-use std::thread;
+use std::num::NonZeroUsize;
 
+use eoc_model::tasks::spread;
 use eoc_model::{BLOCK_ROWS, CellMap, CellSet, ObjectId};
 
 use super::formulas::{Run, Strip, bits, window};
 use super::*;
 use crate::eval::block::{self, Scratch};
+use crate::format::Culture;
 
 /// Threads cost more than they save on fewer strips. An explicit thread count is always used.
 const STRIPS_PER_THREAD: usize = 16;
@@ -21,8 +22,17 @@ struct Output {
     values: Vec<Value>,
     /// For each input, the rows that read it. Empty when every row reads every input.
     reads: Vec<u64>,
+    /// Lines of consecutive cells that were read, one per column of each input row.
+    runs: usize,
     blanks: usize,
     errors: usize,
+}
+
+/// What one thread keeps between its batches.
+#[derive(Default)]
+struct Strand {
+    cells: Vec<Value>,
+    found: Vec<(usize, Vec<Output>)>,
 }
 
 type Place = (ObjectId, u32, u32);
@@ -189,6 +199,7 @@ struct Layer<'a> {
     updates: &'a CellMap<Value>,
     cancel: &'a AtomicBool,
     precise: bool,
+    culture: Culture,
 }
 
 impl Layer<'_> {
@@ -299,10 +310,10 @@ impl Layer<'_> {
         let mut output = Output {
             values: Vec::with_capacity(strip.rows.count_ones() as usize),
             reads: vec![0; if run.branches { run.inputs.len() } else { 0 }],
+            runs: width,
             blanks: 0,
             errors: 0,
         };
-        let locale = self.engine.locale;
         for bit in bits(strip.rows) {
             let row = strip.first_row + bit;
             let line = (row - span.start) as usize;
@@ -317,7 +328,7 @@ impl Layer<'_> {
             }
             let inputs = &cells[line * width..][..width];
             output.blanks += inputs.iter().filter(|v| **v == Value::Blank).count();
-            let (mut value, read) = scratch.apply(&run.code, inputs, locale);
+            let (mut value, read) = scratch.apply(&run.code, inputs, self.culture);
             if !self.precise {
                 let cell = Address {
                     table: run.table,
@@ -335,49 +346,33 @@ impl Layer<'_> {
         Ok(output)
     }
 
-    fn run(&self, units: &[Unit<'_>], ready: &[u32], workers: usize) -> Result<Vec<Output>, Error> {
-        if workers == 1 {
-            let mut cells = Vec::new();
-            let evaluate = |&id: &u32| self.evaluate(&units[id as usize], &mut cells);
-            return ready.iter().map(evaluate).collect();
-        }
-        let batch = ready.len().div_ceil(workers * 4).max(1);
-        let next = AtomicUsize::new(0);
-        let work = || {
-            let mut cells = Vec::new();
-            let mut found = Vec::new();
-            loop {
-                let index = next.fetch_add(1, Ordering::Relaxed);
-                let Some(part) = ready.chunks(batch).nth(index) else {
-                    return Ok(found);
-                };
-                let part: Result<Vec<_>, Error> = part
-                    .iter()
-                    .map(|&id| self.evaluate(&units[id as usize], &mut cells))
-                    .collect();
-                found.push((index, part?));
-            }
-        };
-        let mut parts = thread::scope(|scope| {
-            let mut handles = Vec::with_capacity(workers - 1);
-            for _ in 1..workers {
-                let handle = thread::Builder::new()
-                    .spawn_scoped(scope, work)
-                    .map_err(|error| Error::Thread(error.kind()))?;
-                handles.push(handle);
-            }
-            let mut parts: Result<Vec<_>, Error> = work();
-            for handle in handles {
-                let other = handle.join().map_err(|_| Error::ThreadPanicked)?;
-                parts = parts.and_then(|mut all| {
-                    all.extend(other?);
-                    Ok(all)
-                });
-            }
-            parts
+    /// The outputs in the order of `ready`, and the number of threads that shared the work.
+    fn run(
+        &self,
+        units: &[Unit<'_>],
+        ready: &[u32],
+        threads: NonZeroUsize,
+    ) -> Result<(Vec<Output>, usize), Error> {
+        // Other tasks get the slot between batches, so a long layer is cut into short ones.
+        let batch = ready
+            .len()
+            .div_ceil(threads.get() * 4)
+            .clamp(1, STRIPS_PER_THREAD);
+        let mut own = Strand::default();
+        let parts = ready.chunks(batch).enumerate();
+        let done = spread(threads, parts, &mut own, |strand, (index, part)| {
+            let outputs: Result<Vec<_>, Error> = part
+                .iter()
+                .map(|&id| self.evaluate(&units[id as usize], &mut strand.cells))
+                .collect();
+            strand.found.push((index, outputs?));
+            Ok(())
         })?;
+        let mut parts = own.found;
+        parts.extend(done.helpers.into_iter().flat_map(|strand| strand.found));
         parts.sort_unstable_by_key(|(index, _)| *index);
-        Ok(parts.into_iter().flat_map(|(_, part)| part).collect())
+        let outputs = parts.into_iter().flat_map(|(_, part)| part).collect();
+        Ok((outputs, done.threads))
     }
 }
 
@@ -397,7 +392,6 @@ impl Round<'_> {
         let Some(mut plan) = Plan::new(engine, self.base.model(), &todo, limit) else {
             return Ok(());
         };
-        let available = engine.threads(self.base)?;
         let mut done = CellSet::new();
         let mut reads = Vec::new();
         while !plan.ready.is_empty() {
@@ -405,25 +399,27 @@ impl Round<'_> {
                 return Err(Error::Cancelled);
             }
             let ready = std::mem::take(&mut plan.ready);
-            let workers = match engine.parallelism {
-                Some(_) => available.min(ready.len()),
-                None => available.min(ready.len().div_ceil(STRIPS_PER_THREAD)),
+            let useful = match engine.parallelism {
+                Some(_) => ready.len(),
+                None => ready.len().div_ceil(STRIPS_PER_THREAD),
             };
+            let threads = engine.threads_for(self.base, useful);
             let layer = Layer {
                 engine,
                 base: self.base,
                 updates: &self.updates,
                 cancel: self.cancel,
                 precise: self.base.model().calculation_settings().full_precision,
+                culture: eval::culture(self.base.model(), self.context, engine.locale),
             };
-            let outputs = layer.run(&plan.units, &ready, workers)?;
+            let (outputs, threads) = layer.run(&plan.units, &ready, threads)?;
             self.blocks.layers += 1;
             self.blocks.blocks += ready.len();
-            self.blocks.max_threads = self.blocks.max_threads.max(workers);
+            self.blocks.max_threads = self.blocks.max_threads.max(threads);
             for (&id, output) in ready.iter().zip(outputs) {
                 let Unit { run, strip } = plan.units[id as usize];
                 self.blocks.formulas += output.values.len();
-                self.blocks.input_runs += run.inputs.len();
+                self.blocks.input_runs += output.runs;
                 self.blocks.blank_inputs += output.blanks;
                 self.blocks.errors += output.errors;
                 if !output.reads.is_empty() {

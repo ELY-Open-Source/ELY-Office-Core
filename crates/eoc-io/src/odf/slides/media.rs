@@ -2,8 +2,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use eoc_model::{
-    DiagnosticKind, Location, MediaBookmark, MediaCaption, MediaKind, MediaSource, MediaStart,
-    MediaTrack, Model, SlideMedia,
+    DiagnosticKind, Location, MediaBookmark, MediaCaption, MediaKind, MediaSource, MediaTrack,
+    Model, SlideMedia,
 };
 use roxmltree::Node;
 

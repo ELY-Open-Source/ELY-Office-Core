@@ -332,3 +332,72 @@ fn balanced_sections_resume_groups_and_reconsider_the_last_page_after_editing() 
     let undo = doc.undo(b.version())?;
     same(&mut p, &undo, &mut f, &o)
 }
+
+#[test]
+fn an_edit_finishes_only_the_pages_whose_body_or_running_text_changed() -> Result<()> {
+    let (doc, ids) = report(180)?;
+    let first = doc.snapshot()?;
+    let mut cache = Pagination::default();
+    let mut f = fonts();
+    let opts = options();
+    same(&mut cache, &first, &mut f, &opts)?;
+    assert_eq!(cache.progress().finished_pages, 60);
+    let before = cache.complete(&first, &f, &opts)?.to_vec();
+
+    let edited = doc.edit(first.version(), |tx| {
+        tx.replace(ids[89], Object::Paragraph("BBB".into()))
+    })?;
+    same(&mut cache, &edited, &mut f, &opts)?;
+    assert_eq!(cache.progress().finished_pages, 1);
+    let made: Vec<_> = before
+        .iter()
+        .zip(cache.complete(&edited, &f, &opts)?)
+        .filter(|(old, new)| !old.lines.same(&new.lines))
+        .map(|(_, new)| new.physical)
+        .collect();
+    assert_eq!(made, [30]);
+
+    // One more page changes the total shown in no header here, but moves everything after it.
+    let grown = doc.edit(edited.version(), |tx| {
+        tx.replace(ids[150], Object::Paragraph("C\nC\nC\nC".into()))
+    })?;
+    same(&mut cache, &grown, &mut f, &opts)?;
+    let step = cache.progress();
+    assert_eq!(step.total, Some(61));
+    assert!((11..=12).contains(&step.finished_pages), "{step:?}");
+    Ok(())
+}
+
+#[test]
+fn a_total_in_the_header_finishes_every_page_again_when_it_changes() -> Result<()> {
+    let mut m = Model::default();
+    let mut paper = section(3, 2600);
+    paper.header.odd = Some(vec![
+        eoc_model::HeaderRun::Field(eoc_model::Field::Page),
+        eoc_model::HeaderRun::Field(eoc_model::Field::NumPages),
+    ]);
+    let mut ids = vec![paragraph(&mut m, "1", paper)?];
+    for _ in 1..30 {
+        ids.push(m.insert(Object::Paragraph("1".into()))?);
+    }
+    let doc = Document::new(m)?;
+    let first = doc.snapshot()?;
+    let mut cache = Pagination::default();
+    let mut f = fonts();
+    let opts = options();
+    same(&mut cache, &first, &mut f, &opts)?;
+    let count = cache.progress().total.unwrap() as usize;
+    let edited = doc.edit(first.version(), |tx| {
+        tx.replace(ids[15], Object::Paragraph("2".into()))
+    })?;
+    same(&mut cache, &edited, &mut f, &opts)?;
+    assert_eq!(cache.progress().finished_pages, 1);
+    let grown = doc.edit(edited.version(), |tx| {
+        tx.replace(ids[29], Object::Paragraph("1\n1\n1\n1".into()))
+    })?;
+    same(&mut cache, &grown, &mut f, &opts)?;
+    let step = cache.progress();
+    assert!(step.total.unwrap() as usize > count);
+    assert_eq!(step.finished_pages, step.total.unwrap() as usize);
+    Ok(())
+}

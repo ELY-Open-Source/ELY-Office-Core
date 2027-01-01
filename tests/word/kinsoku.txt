@@ -1,0 +1,8 @@
+ECMA-376-1 17.3.1.16: a full stop may not begin a line, so with overflowPunct off the character before it moves down.
+=== settings
+<w:characterSpacingControl w:val="doNotCompress"/><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>
+=== body
+<w:p><w:pPr><w:overflowPunct w:val="0"/></w:pPr><w:r><w:t xml:space="preserve">一二三四五六七八九十一二三四五六七八九。一</w:t></w:r></w:p>
+=== lines
+1 | 36.00 | 36.00:一二三四五六七八九十一二三四五六七八
+1 | 53.38 | 36.00:九。一

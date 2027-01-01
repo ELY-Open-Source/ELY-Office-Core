@@ -174,6 +174,13 @@ impl<'a, 'i> Styles<'a, 'i> {
         Ok(faces)
     }
 
+    /// Fonts of the default paragraph style over the document defaults.
+    pub(super) fn default_fonts(&self, w: &str) -> Result<Option<WordFonts>> {
+        let mut faces = self.defaults.clone();
+        self.apply(w, "paragraph", self.normal, &mut faces)?;
+        Ok(declared(&faces).then_some(faces))
+    }
+
     pub(super) fn record(
         &self,
         model: &mut Model,
@@ -187,6 +194,25 @@ impl<'a, 'i> Styles<'a, 'i> {
             .and_then(|n| n.attribute((w, "val")));
         let mut paragraph = self.defaults.clone();
         self.apply(w, "paragraph", name.or(self.normal), &mut paragraph)?;
+        let mark = match child(p, w, "pPr") {
+            Some(properties) => self.run_fonts(paragraph.clone(), properties, w, Layer::Direct)?,
+            None => paragraph.clone(),
+        };
+        self.record_runs(model, id, (p, segments), w, paragraph)?;
+        if declared(&mark) {
+            model.record_mark_fonts(id, mark)?;
+        }
+        Ok(())
+    }
+
+    fn record_runs(
+        &self,
+        model: &mut Model,
+        id: ObjectId,
+        (p, segments): (Node<'_, '_>, &[Segment<'_, '_>]),
+        w: &str,
+        mut paragraph: WordFonts,
+    ) -> Result<()> {
         if segments.last().is_none_or(|s| s.bytes.end == 0) {
             let run = match segments.first() {
                 Some(first) => Some(parent(first.node).ok_or(Error::InvalidXml)?),

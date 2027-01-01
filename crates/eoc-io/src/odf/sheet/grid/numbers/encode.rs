@@ -7,7 +7,11 @@ pub(in crate::odf::sheet::grid) fn encode(
     since_13: bool,
 ) -> Result<String> {
     let format = NumberFormat::parse(code).map_err(|_| Unsupported)?;
-    if format.has_conditions() || format.tokens(1).is_some() || code.contains(['\n', '\t', '\r']) {
+    if format.has_conditions()
+        || format.regional()
+        || format.tokens(1).is_some()
+        || code.contains(['\n', '\t', '\r'])
+    {
         return Err(Unsupported);
     }
     let mut body = String::new();
@@ -106,7 +110,7 @@ fn date(
     while let Some(token) = tokens.get(i) {
         i += 1;
         let (field, long, mut attrs) = match *token {
-            Token::Date('y', n) => ("year", n == 4, String::new()),
+            Token::Date('y', n) => ("year", n > 2, String::new()),
             Token::Date('M', n @ 1..=4) => {
                 let attr = if n > 2 {
                     r#" number:textual="true""#
@@ -117,11 +121,11 @@ fn date(
             }
             Token::Date('d', n) => (
                 if n > 2 { "day-of-week" } else { "day" },
-                n % 2 == 0,
+                n == 2 || n > 3,
                 String::new(),
             ),
-            Token::Date('h', n) | Token::Elapsed('h', n) => ("hours", n == 2, String::new()),
-            Token::Date('m', n) | Token::Elapsed('m', n) => ("minutes", n == 2, String::new()),
+            Token::Date('h', n) | Token::Elapsed('h', n) => ("hours", n > 1, String::new()),
+            Token::Date('m', n) | Token::Elapsed('m', n) => ("minutes", n > 1, String::new()),
             Token::Date('s', n) | Token::Elapsed('s', n) => {
                 let mut attrs = String::new();
                 if matches!(
@@ -135,7 +139,7 @@ fn date(
                     attrs = format!(r#" number:decimal-places="{count}""#);
                     i += count + 1;
                 }
-                ("seconds", n == 2, attrs)
+                ("seconds", n > 1, attrs)
             }
             Token::Period {
                 lower: false,

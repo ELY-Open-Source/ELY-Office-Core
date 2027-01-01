@@ -94,7 +94,7 @@ fn layout_and_parent_origins_place_every_key_point_before_and_after_a_move() -> 
 }
 
 #[test]
-fn members_of_a_rotated_and_scaled_group_move_along_slide_axes_from_their_visible_center()
+fn members_of_a_rotated_and_scaled_group_move_along_slide_axes_from_their_visible_center_or_the_slide()
 -> Result<(), Error> {
     let (mut m, slide) = page()?;
     let a = m.insert_on_slide(
@@ -109,11 +109,9 @@ fn members_of_a_rotated_and_scaled_group_move_along_slide_axes_from_their_visibl
     parent.motion.origin = MotionOrigin::Parent;
     m.set_slide_animations(slide, vec![path(a, "M 0 0 L 0.2 0 E"), parent])?;
     let doc = Document::new(m)?;
-    let mut group = None;
     let state = doc.edit(doc.snapshot()?.version(), |tx| {
         let selected = tx.model().select_objects(slide, &[a, b])?;
         let id = tx.group_objects(&selected)?;
-        group = Some(id);
         let Object::Drawing(mut frame) = tx.model().object(id)?.clone() else {
             panic!()
         };
@@ -123,21 +121,16 @@ fn members_of_a_rotated_and_scaled_group_move_along_slide_axes_from_their_visibl
         let selected = tx.model().select_objects(slide, &[id])?;
         tx.rotate_objects(&selected, 90 * 60_000, None)
     })?;
-    let group = group.unwrap();
     let model = state.model();
     let [left, right, ..] = model.slide_geometry(a)?.corners_emu;
     near([right[0] - left[0], right[1] - left[1]], [0., 2_000_000.]);
     let timeline = Timeline::new(&state, slide)?;
     near(at(&timeline, a, 0), [0., 0.]);
     near(at(&timeline, a, 1000), [2_000_000., 0.]);
-    let bounds = model.slide_geometry(group)?.bounds;
     let from = center(model, b);
     for (ms, x) in [(0, 0.), (500, 1e6), (1000, 2e6)] {
         let delta = at(&timeline, b, ms);
-        near(
-            [from[0] + delta[0], from[1] + delta[1]],
-            [bounds.left_emu as f64 + x, bounds.top_emu as f64],
-        );
+        near([from[0] + delta[0], from[1] + delta[1]], [x, 0.]);
     }
     let old = center(model, a);
     let map = outlines(&state, slide);
