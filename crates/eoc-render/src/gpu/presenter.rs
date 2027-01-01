@@ -27,7 +27,7 @@ pub struct Limits {
     /// Tiles held by the host while EOC draws on the CPU.
     pub cpu_tile_bytes: usize,
     pub prefetch: usize,
-    /// Unfinished work older than this counts as a lost device.
+    /// Unfinished work older than this moves the drawing to the CPU until the work completes.
     pub stall: Duration,
     pub restarts: u32,
 }
@@ -44,6 +44,16 @@ impl Default for Limits {
             prefetch: 2,
             stall: Duration::from_secs(5),
             restarts: 3,
+        }
+    }
+}
+
+impl Limits {
+    /// For a screen with an audience, which must not stand still as long as an editing view.
+    pub fn show() -> Self {
+        Self {
+            stall: Duration::from_secs(1),
+            ..Self::default()
         }
     }
 }
@@ -288,6 +298,8 @@ fn is_upload(error: &GpuError) -> bool {
 /// The presenter reads scenes only, so losing a device never touches a document or its input.
 pub struct Presenter {
     active: Option<Active>,
+    /// A path whose work takes too long. It comes back with its textures when the work is done.
+    stalled: Option<Active>,
     /// An abandoned path whose last work has not finished.
     closing: Closing,
     cpu: CpuTiles,
@@ -331,6 +343,7 @@ impl Presenter {
     ) -> Result<Self, GpuError> {
         Ok(Self {
             active: None,
+            stalled: None,
             closing: Closing::default(),
             cpu: CpuTiles::new(tiles, limits.cpu_tile_bytes)?,
             limits,
@@ -389,6 +402,7 @@ impl Presenter {
     /// `None` means that nothing is due yet. Call again after the next completion or request.
     pub fn advance(&mut self) -> Result<Option<Delivery>, GpuError> {
         self.closing.is_finished();
+        self.retry();
         if let Some(active) = &mut self.active {
             if let Err(error) = active.pump(self.limits.stall) {
                 self.fall_back(error);
@@ -455,9 +469,42 @@ impl Presenter {
         }
     }
 
-    /// Drops the device generation without waiting for it and shows the last scene again.
+    /// Returns to a path that stalled once all of its work has completed.
+    fn retry(&mut self) {
+        let Some(mut path) = self.stalled.take() else {
+            return;
+        };
+        match path.pump(Duration::MAX) {
+            Err(error) => self.reason = Some(error),
+            Ok(()) if !path.flights.is_empty() => self.stalled = Some(path),
+            Ok(()) if self.restarts < self.limits.restarts => {
+                self.restarts += 1;
+                path.finished = 0;
+                path.cache.lock().engine.forget_screen();
+                self.resume(path);
+            }
+            Ok(()) => {}
+        }
+    }
+
+    fn resume(&mut self, path: Active) {
+        self.active = Some(path);
+        self.reason = None;
+        self.cpu.reset();
+        self.layout = None;
+        if self.wanted.is_none() {
+            self.wanted = self.last.clone();
+        }
+    }
+
+    /// Leaves the GPU without waiting for it and shows the last scene again.
     fn fall_back(&mut self, reason: GpuError) {
-        self.closing.0.extend(self.active.take());
+        let path = self.active.take();
+        if reason == GpuError::Stalled {
+            self.stalled = path;
+        } else {
+            self.closing.0.extend(path);
+        }
         self.closing.is_finished();
         self.reason = Some(reason);
         self.skipped += self.ahead.len() as u64;
@@ -476,13 +523,9 @@ impl Presenter {
         }
         self.restarts += 1;
         let scope = self.scope.clone();
-        self.active = Some(Active::new(gpu, format, host, &self.limits, scope)?);
-        self.reason = None;
-        self.cpu.reset();
-        self.layout = None;
-        if self.wanted.is_none() {
-            self.wanted = self.last.clone();
-        }
+        let path = Active::new(gpu, format, host, &self.limits, scope)?;
+        self.closing.0.extend(self.stalled.take());
+        self.resume(path);
         Ok(())
     }
 
@@ -501,8 +544,8 @@ impl Presenter {
     /// Frees caches that no visible content needs, after memory pressure.
     pub fn reclaim(&mut self) {
         self.cancel_prefetch();
-        if let Some(active) = &mut self.active {
-            active.cache.release(&mut active.cache.lock());
+        for path in self.active.iter().chain(&self.stalled) {
+            path.cache.release(&mut path.cache.lock());
         }
     }
 
@@ -548,6 +591,7 @@ impl Presenter {
     /// Closes the window. Poll the result until its last work has finished.
     pub fn close(mut self) -> Closing {
         self.closing.0.extend(self.active);
+        self.closing.0.extend(self.stalled);
         self.closing
     }
 }
@@ -562,5 +606,97 @@ impl Closing {
         self.0
             .retain_mut(|active| active.pump(Duration::MAX).is_ok() && !active.flights.is_empty());
         self.0.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Options;
+    use super::*;
+
+    const TILES: TileFormat = TileFormat {
+        pixels: PixelFormat::Rgba8,
+        row_alignment: 1,
+    };
+
+    /// Work that the device has not finished for so long.
+    fn work(age: Duration) -> Flight {
+        Flight {
+            done: Arc::default(),
+            bytes: 0,
+            started: Instant::now() - age,
+            shown: true,
+            _room: Charge::default(),
+        }
+    }
+
+    fn give(presenter: &mut Presenter, flight: Flight) -> Arc<AtomicBool> {
+        let done = flight.done.clone();
+        presenter.active.as_mut().unwrap().flights.push(flight);
+        done
+    }
+
+    #[test]
+    fn a_show_waits_shorter_than_an_editing_view() {
+        assert_eq!(Limits::default().stall, Duration::from_secs(5));
+        let show = Limits::show();
+        assert_eq!(show.stall, Duration::from_secs(1));
+        let stall = Limits::default().stall;
+        assert_eq!(Limits { stall, ..show }, Limits::default());
+    }
+
+    #[test]
+    fn a_stalled_device_hands_over_to_the_cpu_and_returns_when_its_work_completes() {
+        let gpu = match Gpu::open(&Options::default()) {
+            Ok(gpu) => gpu,
+            Err(GpuError::NoAdapter | GpuError::SoftwareAdapter) => {
+                println!("NOT RUN: no graphics adapter");
+                return;
+            }
+            Err(error) => panic!("{error}"),
+        };
+        let limits = Limits::show();
+        let format = PixelFormat::Rgba8;
+        let mut presenter =
+            Presenter::new(gpu.clone(), format, Host::SameDevice, TILES, limits).unwrap();
+        let on_gpu = |presenter: &Presenter| presenter.status().drawing != Drawing::Cpu;
+
+        // Work within the limit changes nothing.
+        let quick = give(&mut presenter, work(Duration::from_millis(500)));
+        presenter.advance().unwrap();
+        assert!(on_gpu(&presenter));
+        quick.store(true, Ordering::Release);
+
+        for restarts in 1..=limits.restarts {
+            let slow = give(&mut presenter, work(Duration::from_millis(1100)));
+            for _ in 0..3 {
+                presenter.advance().unwrap();
+                assert!(!on_gpu(&presenter));
+                assert_eq!(presenter.status().reason, Some(GpuError::Stalled));
+            }
+            slow.store(true, Ordering::Release);
+            presenter.advance().unwrap();
+            assert!(on_gpu(&presenter));
+            let status = presenter.status();
+            assert_eq!((status.reason, status.restarts), (None, restarts));
+        }
+        // A device that stalls again and again stays away.
+        let slow = give(&mut presenter, work(Duration::from_secs(2)));
+        presenter.advance().unwrap();
+        slow.store(true, Ordering::Release);
+        presenter.advance().unwrap();
+        assert!(!on_gpu(&presenter));
+        assert_eq!(presenter.status().reason, Some(GpuError::Stalled));
+
+        // A device that is lost while it stalls does not come back.
+        let mut presenter =
+            Presenter::new(gpu.clone(), format, Host::SameDevice, TILES, limits).unwrap();
+        let slow = give(&mut presenter, work(Duration::from_secs(2)));
+        presenter.advance().unwrap();
+        gpu.loss().report();
+        slow.store(true, Ordering::Release);
+        presenter.advance().unwrap();
+        assert!(!on_gpu(&presenter));
+        assert_eq!(presenter.status().reason, Some(GpuError::DeviceLost));
     }
 }
