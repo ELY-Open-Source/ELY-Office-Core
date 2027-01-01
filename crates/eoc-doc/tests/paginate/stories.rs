@@ -2,7 +2,8 @@
 use super::*;
 use eoc_doc::{OverflowCause, Pagination, UnfinishedCause};
 use eoc_model::{
-    Affinity, CellAddress, EditTarget, Note, NoteNumbering, NoteRestart, RowLayout, Snapshot,
+    Affinity, CellAddress, EditTarget, FloatingTable, Note, NoteNumbering, NoteRestart, RowLayout,
+    Snapshot,
 };
 
 fn at(table: ObjectId, row: u32, column: u32) -> CellAddress {
@@ -589,6 +590,36 @@ fn a_picture_wider_than_its_cell_is_drawn_and_named() -> Result<()> {
 }
 
 #[test]
+fn contextual_spacing_above_a_table_looks_into_its_first_cell() -> Result<()> {
+    let mut tops = Vec::new();
+    for same in [true, false] {
+        let mut model = Model::default();
+        model.set_word_settings(WordSettings::default())?;
+        let above = paragraph(&mut model, "A", section(8, 2000))?;
+        let id = model.insert(Object::Table(grid(1, &[900], &["B"])?))?;
+        model.adopt_cells(id)?;
+        let [style, other] = [
+            model.insert_style(Style::default())?,
+            model.insert_style(Style::default())?,
+        ];
+        model.set_style(above, Some(style))?;
+        let inside = model.story(at(id, 0, 0))?[0];
+        model.set_style(inside, Some(if same { style } else { other }))?;
+        let spaced = ParagraphFlow {
+            after: Some(200),
+            contextual_spacing: Some(true),
+            ..ParagraphFlow::default()
+        };
+        properties(&mut model, above, spaced)?;
+        let (_, pages) = printed_pages(model)?;
+        let found = places(&pages);
+        tops.push(found[1].2 - found[0].2);
+    }
+    assert_eq!(tops, [ROW, ROW + 200 * EMU_PER_TWIP]);
+    Ok(())
+}
+
+#[test]
 fn spacing_at_the_edges_of_a_cell_follows_word() -> Result<()> {
     // Each paragraph has the space before and after, whether spacing is contextual and whether it
     // has another style. Word 16.0.20625 gave these row heights with lines of 400 twips.
@@ -660,5 +691,74 @@ fn spacing_at_the_edges_of_a_cell_follows_word() -> Result<()> {
         let found = (found.bottom - found.top) / eoc_model::EMU_PER_TWIP;
         assert_eq!(found, height, "{name}");
     }
+    Ok(())
+}
+
+/// Tables that were not drawn, each with the page of its box.
+type Named = Vec<(u32, ObjectId)>;
+
+/// The named tables, and the whole document laid out page by page as at once.
+fn undrawn(model: Model) -> Result<(Vec<OutputPage>, Named)> {
+    let snapshot = Document::new(model)?.snapshot()?;
+    let pages = paginate(&snapshot, &mut fonts(), &options())?;
+    let (mut cache, mut faces) = (Pagination::default(), fonts());
+    cache.through(&snapshot, &mut faces, &options(), 1)?;
+    let steps = cache.finish(&snapshot, &mut faces, &options())?;
+    assert!(steps.iter().eq(&pages));
+    let mut named = Vec::new();
+    for page in &pages {
+        for item in &page.overflow {
+            assert_eq!(item.cause, OverflowCause::UndrawnTable);
+            let boxed = page.unfinished.iter().find(|u| u.object == item.object);
+            let boxed = boxed.ok_or(PaginationError::InvalidGeometry)?;
+            assert_eq!(boxed.cause, UnfinishedCause::Undrawn);
+            let top = boxed.bounds.top;
+            assert!(
+                page.rects
+                    .iter()
+                    .any(|r| r.y == top && r.x == boxed.bounds.left)
+            );
+            named.push((page.physical, item.object));
+        }
+    }
+    Ok((pages, named))
+}
+
+#[test]
+fn a_table_that_cannot_be_drawn_leaves_a_named_box_and_the_document_goes_on() -> Result<()> {
+    let mut model = Model::default();
+    paragraph(&mut model, "A", section(6, 2000))?;
+    let id = model.insert(Object::Table(grid(2, &[900], &["B", "C"])?))?;
+    model.adopt_cells(id)?;
+    let mut inner = grid(1, &[400], &["D"])?;
+    inner.set_document_layout(TableLayout {
+        floating: Some(FloatingTable::default()),
+        ..TableLayout::default()
+    })?;
+    model.insert_in_cell(at(id, 1, 0), 0, Object::Table(inner))?;
+    model.insert(text("E"))?;
+    let (pages, named) = undrawn(model)?;
+    assert_eq!(named, [(1, id)]);
+    let found = places(&pages);
+    let shown: Vec<_> = found.iter().map(|place| place.3.as_str()).collect();
+    assert_eq!(shown, ["A", "E"]);
+    assert!(found[1].2 >= pages[0].unfinished[0].bounds.bottom);
+    Ok(())
+}
+
+#[test]
+fn a_table_that_fails_on_a_later_page_keeps_the_rows_above() -> Result<()> {
+    let mut model = Model::default();
+    let mut table = grid(2, &[900], &["A", "B"])?;
+    let mut layout = table.document_layout().cloned().unwrap_or_default();
+    layout.cells.entry((1, 0)).or_default().line = Some(LineSpacing::Exact(ROW_TWIPS * 9));
+    table.set_document_layout(layout)?;
+    let id = model.insert(Object::Table(table))?;
+    paragraph(&mut model, "C", section(4, 2000))?;
+    let (pages, named) = undrawn(model)?;
+    assert_eq!(named, [(2, id)]);
+    let found = places(&pages);
+    let shown: Vec<_> = found.iter().map(|p| (p.0, p.3.as_str())).collect();
+    assert_eq!(shown, [(1, "A"), (2, "C")]);
     Ok(())
 }

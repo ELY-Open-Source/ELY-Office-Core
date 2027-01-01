@@ -2,7 +2,7 @@ mod checkpoints;
 
 use std::ops::Range;
 
-use eoc_model::{EditTarget, Object, Snapshot, TextAnchor};
+use eoc_model::{EditTarget, Model, Object, Snapshot, TextAnchor};
 use eoc_text::{FontEnvironment, Fonts};
 
 use super::finish::{Finished, used_fonts};
@@ -12,6 +12,7 @@ use super::{
     OutputPage, Pager, PaginationError, PrintOptions, Result, TextPosition, affected, body::Body,
     position, tables::Continuation,
 };
+use crate::Shown;
 use checkpoints::{Checkpoint, Frame, Reuse};
 
 #[derive(Clone, Copy, Default, Debug, Eq, PartialEq)]
@@ -38,6 +39,8 @@ struct Tail {
 
 struct Layout {
     snapshot: Snapshot,
+    /// What was laid out, when the view hides paragraph ends.
+    shown: Shown,
     options: PrintOptions,
     fonts: FontEnvironment,
     comments: bool,
@@ -63,12 +66,7 @@ pub struct Pagination {
     reuse: Option<Reuse>,
 }
 
-fn needs_count(
-    snapshot: &Snapshot,
-    body: &Body,
-    owner: Option<eoc_model::ObjectId>,
-) -> Result<bool> {
-    let model = snapshot.model();
+fn needs_count(model: &Model, body: &Body, owner: Option<eoc_model::ObjectId>) -> Result<bool> {
     for id in owner.into_iter().chain(
         body.sections
             .iter()
@@ -144,12 +142,14 @@ impl Layout {
 
     fn fresh(
         snapshot: &Snapshot,
+        shown: &Shown,
         options: &PrintOptions,
         pager: &Pager<'_>,
         previous_total: Option<u32>,
     ) -> Result<Self> {
         Ok(Self {
             snapshot: snapshot.clone(),
+            shown: shown.clone(),
             options: options.clone(),
             fonts: pager.fonts.environment(),
             comments: pager.comments,
@@ -182,7 +182,7 @@ impl Layout {
         let mut next = self.frame.resume(pager)?;
         let limit = if through == usize::MAX
             || self.comments
-            || needs_count(&self.snapshot, &self.body, self.frame.initial_owner)?
+            || needs_count(pager.model, &self.body, self.frame.initial_owner)?
         {
             usize::MAX
         } else {
@@ -217,7 +217,7 @@ impl Layout {
                     at: pager.save_position(),
                 });
             }
-            let end = next + pager.group_end(&ids[next..range.end])?;
+            let end = next + pager.group_end(&ids[next..range.end], &self.body)?;
             if let Object::Table(table) = pager.model.object(id)? {
                 let pending = (&mut self.table, limit);
                 let done = pager.table_through(id, table, &self.body, pending);
@@ -226,7 +226,10 @@ impl Layout {
                     break;
                 }
                 pager.unread_after(Some(id))?;
-            } else if end == next + 1 && matches!(pager.model.object(id)?, Object::Paragraph(_)) {
+            } else if end == next + 1
+                && matches!(pager.model.object(id)?, Object::Paragraph(_))
+                && !self.body.frames.holds(id)
+            {
                 let done = pager.paragraph_through(id, &self.body, &mut self.paragraph, limit);
                 done.map_err(|error| error.of(id))?;
                 if self.paragraph.is_some() {
@@ -331,7 +334,23 @@ impl Layout {
     }
 }
 
+/// Where a place of the document stands in what was laid out.
+fn shown_target(shown: &Shown, target: EditTarget, byte: usize) -> (EditTarget, usize) {
+    match target {
+        EditTarget::Object(id) => {
+            let (id, byte) = shown.place(id, byte);
+            (EditTarget::Object(id), byte)
+        }
+        EditTarget::Cell(_) => (target, byte),
+    }
+}
+
 impl Pagination {
+    /// The content that the pages of this state show. Their lines name its paragraphs.
+    pub fn shown(&self, snapshot: &Snapshot) -> Result<&Shown> {
+        Ok(&self.checked(snapshot)?.shown)
+    }
+
     pub fn progress(&self) -> PaginationProgress {
         self.current
             .as_ref()
@@ -412,7 +431,16 @@ impl Pagination {
         x: i64,
         y: i64,
     ) -> Result<Option<TextPosition>> {
-        position::hit(snapshot, self.page(snapshot, physical)?, x, y)
+        let shown = &self.checked(snapshot)?.shown;
+        let page = self.page(snapshot, physical)?;
+        let mut found = position::hit(&shown.snapshot, page, x, y)?;
+        if let Some(stop) = &mut found
+            && let EditTarget::Object(id) = stop.target
+        {
+            let (id, byte) = shown.stop(id, stop.byte, stop.affinity);
+            (stop.target, stop.byte) = (EditTarget::Object(id), byte);
+        }
+        Ok(found)
     }
 
     /// Page-local rectangles behind a stored byte range of one target.
@@ -423,19 +451,29 @@ impl Pagination {
         target: EditTarget,
         bytes: Range<usize>,
     ) -> Result<Vec<crate::WrapRect>> {
-        position::selected(snapshot, self.page(snapshot, physical)?, target, bytes)
+        let shown = &self.checked(snapshot)?.shown;
+        let page = self.page(snapshot, physical)?;
+        let (target, start) = shown_target(shown, target, 0);
+        let bytes = bytes.start + start..bytes.end + start;
+        position::selected(&shown.snapshot, page, target, bytes)
     }
 
     pub fn locate(&self, snapshot: &Snapshot, anchor: &TextAnchor) -> Result<Option<TextPosition>> {
         let layout = self.checked(snapshot)?;
         let byte = snapshot.resolve_utf8(anchor)?;
+        let (target, shown) = shown_target(&layout.shown, anchor.target(), byte);
         let result = position::locate(
-            snapshot,
+            &layout.shown.snapshot,
             &layout.pages,
-            anchor.target(),
-            byte,
+            target,
+            shown,
             anchor.affinity(),
-        )?;
+        )?
+        .map(|found| TextPosition {
+            target: anchor.target(),
+            byte,
+            ..found
+        });
         if result.is_none() && layout.progress.total.is_none() {
             return Err(PaginationError::IncompleteLayout);
         }
@@ -452,9 +490,10 @@ impl Pagination {
         let previous = self.current.take();
         let mut reuse = self.reuse.take();
         let effective = crate::metrics::effective(options, snapshot.model());
-        let earlier = super::earlier(snapshot, &effective)?;
-        let model = earlier.as_ref().unwrap_or(snapshot.model());
-        let mut pager = Pager::new(model, fonts, &effective)?;
+        let shown = Shown::new(snapshot, &effective)?;
+        let earlier = super::earlier(&shown.snapshot, &shown.options)?;
+        let model = earlier.as_ref().unwrap_or(shown.snapshot.model());
+        let mut pager = Pager::new(model, fonts, &shown.options)?;
         let mut current = if let Some(old) = previous
             && old.compatible(snapshot, options, &pager)?
         {
@@ -464,11 +503,12 @@ impl Pagination {
             } else {
                 let mut layout = Layout::fresh(
                     snapshot,
+                    &shown,
                     options,
                     &pager,
                     old.progress.total.or(old.progress.previous_total),
                 )?;
-                let changed = affected::changed(&old.snapshot, snapshot, &old.options, options)?;
+                let changed = affected::changed((&old.snapshot, &old.shown), (snapshot, &shown))?;
                 let mut old = old;
                 layout.finished = std::mem::take(&mut old.finished);
                 layout.shapes = std::mem::take(&mut old.shapes);
@@ -477,7 +517,7 @@ impl Pagination {
             }
         } else {
             reuse = None;
-            Layout::fresh(snapshot, options, &pager, None)?
+            Layout::fresh(snapshot, &shown, options, &pager, None)?
         };
         if current.progress.total.is_none() && current.pages.len() < through {
             current.advance(&mut pager, through, &mut reuse)?;

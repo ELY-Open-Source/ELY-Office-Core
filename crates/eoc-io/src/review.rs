@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use eoc_model::{
     CommentTarget, CommentThread, Format, Model, Object, ObjectId, ParagraphFlow, PriorParagraph,
-    ReviewMark, RevisionId, RevisionKind, StyleId, TextFormat, review_parts,
+    ReviewMark, RevisionId, RevisionKind, StyleId, TextFormat, review_end, review_parts,
 };
 
 use crate::{Error, Result};
@@ -59,6 +59,16 @@ struct Who {
     moved: bool,
 }
 
+impl Who {
+    fn of(mark: &ReviewMark) -> Self {
+        Self {
+            author: mark.author.clone(),
+            time: mark.time,
+            moved: mark.moved,
+        }
+    }
+}
+
 /// Text with one format on which the same changes lie.
 #[derive(Clone, PartialEq, Eq)]
 struct Stretch {
@@ -102,11 +112,7 @@ fn stretches(model: &Model, id: ObjectId) -> Result<(Vec<Stretch>, Pairs)> {
             if mark.moved && moves.last() != Some(&mark.id) {
                 moves.push(mark.id);
             }
-            Who {
-                author: mark.author.clone(),
-                time: mark.time,
-                moved: mark.moved,
-            }
+            Who::of(mark)
         })
     };
     for mut part in review_parts(text, model.text_formats(id)?, model.revisions(id)?) {
@@ -184,7 +190,11 @@ fn same_outside(expected: &Model, a: ObjectId, actual: &Model, b: ObjectId) -> R
             _ => None,
         }))
     };
-    if mark(expected, a)? != mark(actual, b)? {
+    let end = |model: &Model, id| -> Result<[Option<Who>; 2]> {
+        let end = review_end(model.revisions(id)?);
+        Ok([end.inserted, end.removed].map(|mark| mark.as_ref().map(Who::of)))
+    };
+    if mark(expected, a)? != mark(actual, b)? || end(expected, a)? != end(actual, b)? {
         return Ok(false);
     }
     match (paragraph(expected, a)?, paragraph(actual, b)?) {

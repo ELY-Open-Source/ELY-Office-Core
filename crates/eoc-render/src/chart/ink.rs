@@ -3,7 +3,7 @@ use crate::{EMU_PER_LOGICAL_PX, text_style};
 use eoc_model::format::{DateSystem, Locale, NumberFormat};
 use eoc_model::{
     CalculatedValue, ChartColor, ChartFill, ChartLine, ChartShape, ChartText, ColorStop, Format,
-    LineDash,
+    LineDash, Theme, ThemeFont,
 };
 use eoc_text::TextStyle;
 
@@ -99,6 +99,26 @@ pub(super) fn formatted(
     Some(format.render(&value, locale, system).ok()?.text)
 }
 
+/// The name of a font, where the theme stands for its own Latin ones.
+fn named<'a>(face: &'a Option<String>, theme: Option<&'a Theme>) -> Option<&'a str> {
+    match face.as_deref()? {
+        "+mn-lt" => theme.map(|t| t.minor.as_str()),
+        "+mj-lt" => theme.map(|t| t.major.as_str()),
+        name if name.starts_with('+') => None,
+        name => Some(name),
+    }
+}
+
+/// The script of Han characters in a chart of this language, as themes name it.
+fn script(language: Option<&str>) -> &'static str {
+    match language.map(str::to_ascii_lowercase).as_deref() {
+        Some("zh-tw" | "zh-hk" | "zh-mo") => "Hant",
+        Some(tag) if tag.starts_with("ja") => "Jpan",
+        Some(tag) if tag.starts_with("ko") => "Hang",
+        _ => "Hans",
+    }
+}
+
 impl Builder<'_> {
     /// The color of a series or a slice that states none.
     pub(super) fn automatic(&self, index: usize) -> [u8; 4] {
@@ -163,16 +183,27 @@ impl Builder<'_> {
     pub(super) fn font(&self, look: &ChartText, em: f64) -> Font {
         let merged = look.within(&self.chart.look.text);
         let mut style = self.style.clone();
-        for (face, first) in [(&merged.east_asian, false), (&merged.latin, true)] {
-            let named = face.as_deref().and_then(|name| match name {
-                "+mn-lt" => self.theme.map(|t| t.minor.as_str()),
-                "+mj-lt" => self.theme.map(|t| t.major.as_str()),
-                name if name.starts_with('+') => None,
-                name => Some(name),
-            });
-            if let Some(name) = named.filter(|name| !name.is_empty()) {
+        style.drawing = true;
+        // A font for the script stands right behind the Latin one, which has no such characters.
+        let heading = merged.latin.as_deref() == Some("+mj-lt");
+        let script = || {
+            let slot = if heading {
+                ThemeFont::Major
+            } else {
+                ThemeFont::Minor
+            };
+            let fonts = self.scripts?;
+            let own = script(self.chart.look.language.as_deref());
+            fonts.get(slot, "ea").or_else(|| fonts.get(slot, own))
+        };
+        let faces = [
+            (named(&merged.latin, self.theme), 0),
+            (named(&merged.east_asian, self.theme).or_else(script), 1),
+        ];
+        for (name, place) in faces {
+            if let Some(name) = name.filter(|name| !name.is_empty()) {
                 style.families.retain(|family| family != name);
-                let place = if first { 0 } else { style.families.len() };
+                let place = place.min(style.families.len());
                 style.families.insert(place, name.to_owned());
             }
         }

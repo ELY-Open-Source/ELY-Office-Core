@@ -449,6 +449,7 @@ impl Read {
 
 pub(super) mod attributes;
 pub(in crate::slides) mod line;
+pub(super) mod patterns;
 mod write;
 pub(crate) use write::complete;
 pub(super) use write::write;

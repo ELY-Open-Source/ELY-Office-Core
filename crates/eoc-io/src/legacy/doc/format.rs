@@ -106,6 +106,8 @@ pub(super) struct Properties {
     pub hidden: Option<u8>,
     pub deleted: Option<u8>,
     pub field_hidden: Option<u8>,
+    /// The list of a paragraph. Its label is not read.
+    pub list: Option<i16>,
 }
 
 fn toggle(value: u8) -> Result<Option<u8>> {
@@ -179,6 +181,7 @@ impl Properties {
             hidden: self.hidden.or(base.hidden),
             deleted: self.deleted.or(base.deleted),
             field_hidden: self.field_hidden.or(base.field_hidden),
+            list: self.list.or(base.list),
         }
     }
 
@@ -235,6 +238,11 @@ impl Properties {
                     3 => Alignment::Justify,
                     _ => return Ok(false),
                 })
+            }
+            // The list stays in the record of losses.
+            0x460b => {
+                self.list = Some(word(operand, 0)? as i16);
+                return Ok(false);
             }
             0x2640 if first()? <= 9 => self.outline = Some(first()?),
             0x2405 => self.flow.keep_lines = Some(boolean(operand)?),

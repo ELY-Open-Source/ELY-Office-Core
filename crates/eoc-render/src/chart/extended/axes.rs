@@ -257,7 +257,8 @@ impl<'b> Painter<'_, 'b> {
                 // Excel leaves the plot out when title and legend take the whole chart.
                 return Ok(None);
             }
-            let next = self.arrange(texts, slot, name_line, &name_font)?;
+            let height = outer.bottom - outer.top;
+            let next = self.arrange(texts, height, slot, name_line, &name_font)?;
             let mut same = names.as_ref().is_some_and(|old| old.height == next.height);
             if let Arrangement::Turned(angle @ 30.) = next.arrangement
                 && let Some(first) = next.widths.first()

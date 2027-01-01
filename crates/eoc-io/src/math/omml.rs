@@ -40,13 +40,34 @@ pub fn read_omml(xml: &str) -> Result<Equation> {
         Some(TRANSITIONAL) => Conformance::Transitional,
         _ => return Err(Error::Unsupported),
     };
-    read_omml_node(root, class)
+    let (equation, look) = read_omml_node(root, class)?;
+    supported(look.is_none())?;
+    Ok(equation)
 }
 
-pub(crate) fn read_omml_node(root: Node<'_, '_>, class: Conformance) -> Result<Equation> {
+/// Font settings of Word. They change the look of an equation and never what it says.
+fn is_look(node: Node<'_, '_>) -> bool {
+    let word = [Conformance::Strict, Conformance::Transitional].map(Conformance::word);
+    let tag = node.tag_name();
+    tag.name() == "rPr" && tag.namespace().is_some_and(|ns| word.contains(&ns))
+}
+
+/// An equation and its first font setting that we do not show.
+pub(crate) fn read_omml_node<'a, 'i>(
+    root: Node<'a, 'i>,
+    class: Conformance,
+) -> Result<(Equation, Option<Node<'a, 'i>>)> {
     let ns = omml_namespace(class);
+    let mut look = None;
     for n in root.descendants() {
-        if n.is_element() {
+        if let Some(settings) = n.ancestors().find(|n| is_look(*n)) {
+            let owner = settings.parent_element();
+            let allowed = ["r", "ctrlPr"];
+            supported(
+                owner.is_some_and(|p| allowed.iter().any(|name| p.has_tag_name((ns, *name)))),
+            )?;
+            look = look.or(Some(settings));
+        } else if n.is_element() {
             supported(n.tag_name().namespace() == Some(ns))?;
         } else if n.is_text()
             && !n
@@ -70,10 +91,20 @@ pub(crate) fn read_omml_node(root: Node<'_, '_>, class: Conformance) -> Result<E
         }
         _ => return Err(Error::Unsupported),
     };
-    let mut reader = Reader { remaining: 65_536 };
+    let mut reader = Reader {
+        remaining: 65_536,
+        look,
+    };
     let eq = reader.content(math, 1, false)?;
     validate(&eq, Error::InvalidXml)?;
-    Ok(eq)
+    Ok((eq, reader.look))
+}
+
+fn after_look<'a, 'i>(mut node: Option<Node<'a, 'i>>) -> Option<Node<'a, 'i>> {
+    while node.is_some_and(is_look) {
+        node = node?.next_sibling_element();
+    }
+    node
 }
 
 struct Fields<'a, 'i>(Option<Node<'a, 'i>>);
@@ -81,12 +112,12 @@ struct Fields<'a, 'i>(Option<Node<'a, 'i>>);
 impl<'a, 'i> Fields<'a, 'i> {
     fn new(parent: Node<'a, 'i>) -> Result<Self> {
         supported(parent.attributes().len() == 0)?;
-        Ok(Self(parent.first_element_child()))
+        Ok(Self(after_look(parent.first_element_child())))
     }
 
     fn pop(&mut self) -> Option<Node<'a, 'i>> {
         let node = self.0?;
-        self.0 = node.next_sibling_element();
+        self.0 = after_look(node.next_sibling_element());
         Some(node)
     }
 
@@ -157,11 +188,15 @@ impl<'a, 'i> Fields<'a, 'i> {
     }
 }
 
+/// Whether a run has only the script and style that every run has without settings.
+fn usual(settings: Node<'_, '_>) -> Result<bool> {
+    let mut props = Fields::new(settings)?;
+    let usual = props.value("scr", None)?.is_none_or(|v| v == "roman")
+        & props.value("sty", None)?.is_none_or(|v| v == "i");
+    Ok(usual && props.0.is_none())
+}
+
 fn run(mut fields: Fields<'_, '_>) -> Result<Equation> {
-    let mut props = fields.optional("rPr")?;
-    props.expect_default("scr", "roman")?;
-    props.expect_default("sty", "i")?;
-    props.end()?;
     let mut value = String::new();
     while let Some(t) = fields.take("t") {
         supported(t.first_element_child().is_none())?;
@@ -217,11 +252,12 @@ fn matrix_columns(mut props: Fields<'_, '_>) -> Result<Option<usize>> {
     Ok(Some(count))
 }
 
-struct Reader {
+struct Reader<'a, 'i> {
     remaining: usize,
+    look: Option<Node<'a, 'i>>,
 }
 
-impl Reader {
+impl<'a, 'i> Reader<'a, 'i> {
     fn enter(&mut self, depth: usize) -> Result<()> {
         if depth > 64 {
             return Err(Error::Limit);
@@ -230,7 +266,7 @@ impl Reader {
         Ok(())
     }
 
-    fn content(&mut self, node: Node<'_, '_>, depth: usize, grouped: bool) -> Result<Equation> {
+    fn content(&mut self, node: Node<'a, 'i>, depth: usize, grouped: bool) -> Result<Equation> {
         let mut fields = Fields::new(node)?;
         let argument = node.tag_name().name() != "oMath";
         if argument {
@@ -262,7 +298,7 @@ impl Reader {
 
     fn argument(
         &mut self,
-        fields: &mut Fields<'_, '_>,
+        fields: &mut Fields<'a, 'i>,
         name: &str,
         depth: usize,
     ) -> Result<Box<Equation>> {
@@ -275,7 +311,7 @@ impl Reader {
 
     fn optional_argument(
         &mut self,
-        fields: &mut Fields<'_, '_>,
+        fields: &mut Fields<'a, 'i>,
         name: &str,
         depth: usize,
         hidden: bool,
@@ -290,7 +326,7 @@ impl Reader {
         }
     }
 
-    fn matrix(&mut self, fields: &mut Fields<'_, '_>, depth: usize) -> Result<Equation> {
+    fn matrix(&mut self, fields: &mut Fields<'a, 'i>, depth: usize) -> Result<Equation> {
         let columns = matrix_columns(fields.optional("mPr")?)?;
         let mut rows = Vec::new();
         while let Some(row) = fields.take("mr") {
@@ -308,7 +344,7 @@ impl Reader {
         Ok(Equation::Matrix(rows))
     }
 
-    fn nary(&mut self, fields: &mut Fields<'_, '_>, depth: usize) -> Result<Equation> {
+    fn nary(&mut self, fields: &mut Fields<'a, 'i>, depth: usize) -> Result<Equation> {
         let mut props = fields.optional("naryPr")?;
         let (operator, limits) = match props.character("chr", "∫")? {
             "∫" => (MathOperator::Integral, "subSup"),
@@ -328,7 +364,7 @@ impl Reader {
         })
     }
 
-    fn item(&mut self, node: Node<'_, '_>, depth: usize) -> Result<Equation> {
+    fn item(&mut self, node: Node<'a, 'i>, depth: usize) -> Result<Equation> {
         let mut fields = Fields::new(node)?;
         let name = node.tag_name().name();
         if name == "box" {
@@ -339,7 +375,14 @@ impl Reader {
         }
         self.enter(depth)?;
         let eq = match name {
-            "r" => return run(fields),
+            "r" => {
+                if let Some(settings) = fields.take("rPr")
+                    && !usual(settings)?
+                {
+                    self.look = self.look.or(Some(settings));
+                }
+                return run(fields);
+            }
             "f" => {
                 let mut props = fields.optional("fPr")?;
                 props.expect_default("type", "bar")?;

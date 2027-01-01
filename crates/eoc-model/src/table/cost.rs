@@ -26,6 +26,7 @@ fn looks(grid: &WorksheetGrid) -> usize {
     for (_, _, look) in grid.looks() {
         if shared.insert(Arc::as_ptr(look)) {
             bytes += size_of::<CellLook>();
+            bytes += look.font.font_family.as_ref().map_or(0, String::len);
         }
     }
     bytes
@@ -36,6 +37,7 @@ fn grid(grid: &WorksheetGrid) -> usize {
         .into_iter()
         .map(|axis| {
             records(axis.sizes())
+                + records(axis.fitted())
                 + records(axis.hidden())
                 + records(axis.filtered())
                 + records(axis.groups())

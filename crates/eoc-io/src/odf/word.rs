@@ -594,6 +594,7 @@ pub(super) fn write(
                     )
             }),
         repeatable: structural && repeatable(node),
+        removable: false,
         entry: references::contents::entry(node),
     });
     order::write(body, None, nodes, before, after, edits, |origin, id| {

@@ -44,13 +44,8 @@ fn occupied(pages: &[OutputPage]) -> BTreeMap<usize, Vec<Range<i64>>> {
             add(b.left, b.right, b.top, b.bottom);
         }
         for line in &page.lines {
-            let top = line.baseline - line.line.ascent;
-            add(
-                line.x,
-                line.x + line.line.advance,
-                top,
-                top + line.line.thickness,
-            );
+            let b = line.bounds();
+            add(b.left, b.right, b.top, b.bottom);
         }
         for r in &page.rects {
             add(r.x, r.x + r.width, r.y, r.y + r.height);
@@ -110,6 +105,9 @@ fn bounds(page: &OutputPage, line: &PrintedLine, byte: Option<usize>) -> Result<
     } else {
         (line.x, line.line.advance)
     };
+    if line.turn != super::super::Turn::None {
+        return Ok(line.bounds());
+    }
     let top = line.baseline - line.line.ascent;
     let left = x.min(page.width - 1);
     Ok(WrapRect {

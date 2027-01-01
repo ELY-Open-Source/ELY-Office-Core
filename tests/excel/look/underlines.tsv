@@ -1,0 +1,289 @@
+# font, size in points, underline top and thickness and Windows descent in 1/1000 em, kind, then top and bottom of each line in 1/600 inch below the baseline
+Calibri	8	113.28	65.43	268.55	single	8-12
+Calibri	8	113.28	65.43	268.55	double	3-7	11-15
+Calibri	8	113.28	65.43	268.55	singleAccounting	18-22
+Calibri	8	113.28	65.43	268.55	doubleAccounting	18-22	26-30
+Calibri	10	113.28	65.43	268.55	single	9-14
+Calibri	10	113.28	65.43	268.55	double	4-9	14-19
+Calibri	10	113.28	65.43	268.55	singleAccounting	22-27
+Calibri	10	113.28	65.43	268.55	doubleAccounting	22-27	32-37
+Calibri	11	113.28	65.43	268.55	single	10-16
+Calibri	11	113.28	65.43	268.55	double	4-10	16-22
+Calibri	11	113.28	65.43	268.55	singleAccounting	25-31
+Calibri	11	113.28	65.43	268.55	doubleAccounting	25-31	37-43
+Calibri	12	113.28	65.43	268.55	single	11-18
+Calibri	12	113.28	65.43	268.55	double	5-11	17-23
+Calibri	12	113.28	65.43	268.55	singleAccounting	27-34
+Calibri	12	113.28	65.43	268.55	doubleAccounting	27-33	39-45
+Calibri	14	113.28	65.43	268.55	single	13-21
+Calibri	14	113.28	65.43	268.55	double	5-12	19-26
+Calibri	14	113.28	65.43	268.55	singleAccounting	31-39
+Calibri	14	113.28	65.43	268.55	doubleAccounting	31-38	45-52
+Calibri	18	113.28	65.43	268.55	single	17-27
+Calibri	18	113.28	65.43	268.55	double	5-15	25-35
+Calibri	18	113.28	65.43	268.55	singleAccounting	40-50
+Calibri	18	113.28	65.43	268.55	doubleAccounting	40-50	60-70
+Calibri	24	113.28	65.43	268.55	single	23-36
+Calibri	24	113.28	65.43	268.55	double	8-21	34-47
+Calibri	24	113.28	65.43	268.55	singleAccounting	54-67
+Calibri	24	113.28	65.43	268.55	doubleAccounting	54-67	80-93
+Calibri	36	113.28	65.43	268.55	single	34-54
+Calibri	36	113.28	65.43	268.55	double	11-31	51-71
+Calibri	36	113.28	65.43	268.55	singleAccounting	81-101
+Calibri	36	113.28	65.43	268.55	doubleAccounting	81-101	121-141
+Arial	8	105.96	73.24	211.91	single	7-12
+Arial	8	105.96	73.24	211.91	double	3-6	9-12
+Arial	8	105.96	73.24	211.91	singleAccounting	15-20
+Arial	8	105.96	73.24	211.91	doubleAccounting	15-18	21-24
+Arial	10	105.96	73.24	211.91	single	9-15
+Arial	10	105.96	73.24	211.91	double	3-7	11-15
+Arial	10	105.96	73.24	211.91	singleAccounting	18-24
+Arial	10	105.96	73.24	211.91	doubleAccounting	18-22	26-30
+Arial	11	105.96	73.24	211.91	single	10-17
+Arial	11	105.96	73.24	211.91	double	3-8	13-18
+Arial	11	105.96	73.24	211.91	singleAccounting	20-27
+Arial	11	105.96	73.24	211.91	doubleAccounting	20-25	30-35
+Arial	12	105.96	73.24	211.91	single	11-18
+Arial	12	105.96	73.24	211.91	double	4-9	14-19
+Arial	12	105.96	73.24	211.91	singleAccounting	22-29
+Arial	12	105.96	73.24	211.91	doubleAccounting	22-27	32-37
+Arial	14	105.96	73.24	211.91	single	12-21
+Arial	14	105.96	73.24	211.91	double	4-10	16-22
+Arial	14	105.96	73.24	211.91	singleAccounting	26-35
+Arial	14	105.96	73.24	211.91	doubleAccounting	26-32	38-44
+Arial	18	105.96	73.24	211.91	single	16-27
+Arial	18	105.96	73.24	211.91	double	5-13	21-29
+Arial	18	105.96	73.24	211.91	singleAccounting	33-44
+Arial	18	105.96	73.24	211.91	doubleAccounting	33-41	49-57
+Arial	24	105.96	73.24	211.91	single	21-36
+Arial	24	105.96	73.24	211.91	double	6-17	28-39
+Arial	24	105.96	73.24	211.91	singleAccounting	44-59
+Arial	24	105.96	73.24	211.91	doubleAccounting	44-55	66-77
+Arial	36	105.96	73.24	211.91	single	32-54
+Arial	36	105.96	73.24	211.91	double	8-24	40-56
+Arial	36	105.96	73.24	211.91	singleAccounting	64-86
+Arial	36	105.96	73.24	211.91	doubleAccounting	64-80	96-112
+Times New Roman	8	108.89	48.83	216.31	single	7-10
+Times New Roman	8	108.89	48.83	216.31	double	7-10	13-16
+Times New Roman	8	108.89	48.83	216.31	singleAccounting	16-19
+Times New Roman	8	108.89	48.83	216.31	doubleAccounting	16-19	22-25
+Times New Roman	10	108.89	48.83	216.31	single	9-13
+Times New Roman	10	108.89	48.83	216.31	double	3-8	13-18
+Times New Roman	10	108.89	48.83	216.31	singleAccounting	20-24
+Times New Roman	10	108.89	48.83	216.31	doubleAccounting	20-25	30-35
+Times New Roman	11	108.89	48.83	216.31	single	10-14
+Times New Roman	11	108.89	48.83	216.31	double	10-14	18-22
+Times New Roman	11	108.89	48.83	216.31	singleAccounting	22-26
+Times New Roman	11	108.89	48.83	216.31	doubleAccounting	22-26	30-34
+Times New Roman	12	108.89	48.83	216.31	single	11-16
+Times New Roman	12	108.89	48.83	216.31	double	3-9	15-21
+Times New Roman	12	108.89	48.83	216.31	singleAccounting	24-29
+Times New Roman	12	108.89	48.83	216.31	doubleAccounting	24-30	36-42
+Times New Roman	14	108.89	48.83	216.31	single	13-19
+Times New Roman	14	108.89	48.83	216.31	double	4-11	18-25
+Times New Roman	14	108.89	48.83	216.31	singleAccounting	28-34
+Times New Roman	14	108.89	48.83	216.31	doubleAccounting	28-35	42-49
+Times New Roman	18	108.89	48.83	216.31	single	16-23
+Times New Roman	18	108.89	48.83	216.31	double	5-14	23-32
+Times New Roman	18	108.89	48.83	216.31	singleAccounting	36-43
+Times New Roman	18	108.89	48.83	216.31	doubleAccounting	36-45	54-63
+Times New Roman	24	108.89	48.83	216.31	single	22-32
+Times New Roman	24	108.89	48.83	216.31	double	6-17	28-39
+Times New Roman	24	108.89	48.83	216.31	singleAccounting	45-55
+Times New Roman	24	108.89	48.83	216.31	doubleAccounting	45-56	67-78
+Times New Roman	36	108.89	48.83	216.31	single	33-48
+Times New Roman	36	108.89	48.83	216.31	double	9-25	41-57
+Times New Roman	36	108.89	48.83	216.31	singleAccounting	65-80
+Times New Roman	36	108.89	48.83	216.31	doubleAccounting	65-81	97-113
+Courier New	8	232.91	41.02	300.29	single	6-9
+Courier New	8	232.91	41.02	300.29	double	3-7	11-15
+Courier New	8	232.91	41.02	300.29	singleAccounting	18-21
+Courier New	8	232.91	41.02	300.29	doubleAccounting	18-22	26-30
+Courier New	10	232.91	41.02	300.29	single	8-11
+Courier New	10	232.91	41.02	300.29	double	8-11	19-22
+Courier New	10	232.91	41.02	300.29	singleAccounting	23-26
+Courier New	10	232.91	41.02	300.29	doubleAccounting	23-26	34-37
+Courier New	11	232.91	41.02	300.29	single	8-12
+Courier New	11	232.91	41.02	300.29	double	8-12	21-25
+Courier New	11	232.91	41.02	300.29	singleAccounting	25-29
+Courier New	11	232.91	41.02	300.29	doubleAccounting	25-29	38-42
+Courier New	12	232.91	41.02	300.29	single	9-13
+Courier New	12	232.91	41.02	300.29	double	9-13	23-27
+Courier New	12	232.91	41.02	300.29	singleAccounting	27-31
+Courier New	12	232.91	41.02	300.29	doubleAccounting	27-31	41-45
+Courier New	14	232.91	41.02	300.29	single	11-16
+Courier New	14	232.91	41.02	300.29	double	11-16	27-32
+Courier New	14	232.91	41.02	300.29	singleAccounting	32-37
+Courier New	14	232.91	41.02	300.29	doubleAccounting	32-37	48-53
+Courier New	18	232.91	41.02	300.29	single	14-20
+Courier New	18	232.91	41.02	300.29	double	14-20	35-41
+Courier New	18	232.91	41.02	300.29	singleAccounting	41-47
+Courier New	18	232.91	41.02	300.29	doubleAccounting	41-47	62-68
+Courier New	24	232.91	41.02	300.29	single	19-27
+Courier New	24	232.91	41.02	300.29	double	19-27	47-55
+Courier New	24	232.91	41.02	300.29	singleAccounting	55-63
+Courier New	24	232.91	41.02	300.29	doubleAccounting	55-63	83-91
+Courier New	36	232.91	41.02	300.29	single	29-41
+Courier New	36	232.91	41.02	300.29	double	29-41	70-82
+Courier New	36	232.91	41.02	300.29	singleAccounting	90-102
+Courier New	36	232.91	41.02	300.29	doubleAccounting	90-102	131-143
+Segoe UI	8	86.91	58.11	250.98	single	6-10
+Segoe UI	8	86.91	58.11	250.98	double	3-7	11-15
+Segoe UI	8	86.91	58.11	250.98	singleAccounting	17-21
+Segoe UI	8	86.91	58.11	250.98	doubleAccounting	17-21	25-29
+Segoe UI	10	86.91	58.11	250.98	single	7-12
+Segoe UI	10	86.91	58.11	250.98	double	3-8	13-18
+Segoe UI	10	86.91	58.11	250.98	singleAccounting	21-26
+Segoe UI	10	86.91	58.11	250.98	doubleAccounting	21-26	31-36
+Segoe UI	11	86.91	58.11	250.98	single	8-13
+Segoe UI	11	86.91	58.11	250.98	double	8-13	18-23
+Segoe UI	11	86.91	58.11	250.98	singleAccounting	24-29
+Segoe UI	11	86.91	58.11	250.98	doubleAccounting	24-29	34-39
+Segoe UI	12	86.91	58.11	250.98	single	9-15
+Segoe UI	12	86.91	58.11	250.98	double	4-10	16-22
+Segoe UI	12	86.91	58.11	250.98	singleAccounting	26-32
+Segoe UI	12	86.91	58.11	250.98	doubleAccounting	26-32	38-44
+Segoe UI	14	86.91	58.11	250.98	single	10-17
+Segoe UI	14	86.91	58.11	250.98	double	5-12	19-26
+Segoe UI	14	86.91	58.11	250.98	singleAccounting	30-37
+Segoe UI	14	86.91	58.11	250.98	doubleAccounting	30-37	44-51
+Segoe UI	18	86.91	58.11	250.98	single	13-22
+Segoe UI	18	86.91	58.11	250.98	double	6-15	24-33
+Segoe UI	18	86.91	58.11	250.98	singleAccounting	38-47
+Segoe UI	18	86.91	58.11	250.98	doubleAccounting	38-47	56-65
+Segoe UI	24	86.91	58.11	250.98	single	17-29
+Segoe UI	24	86.91	58.11	250.98	double	8-20	32-44
+Segoe UI	24	86.91	58.11	250.98	singleAccounting	51-63
+Segoe UI	24	86.91	58.11	250.98	doubleAccounting	51-63	75-87
+Segoe UI	36	86.91	58.11	250.98	single	26-43
+Segoe UI	36	86.91	58.11	250.98	double	11-29	47-65
+Segoe UI	36	86.91	58.11	250.98	singleAccounting	75-92
+Segoe UI	36	86.91	58.11	250.98	doubleAccounting	75-93	111-129
+Cambria	8	61.04	56.64	222.17	single	4-8
+Cambria	8	61.04	56.64	222.17	double	3-6	9-12
+Cambria	8	61.04	56.64	222.17	singleAccounting	15-19
+Cambria	8	61.04	56.64	222.17	doubleAccounting	15-18	21-24
+Cambria	10	61.04	56.64	222.17	single	5-10
+Cambria	10	61.04	56.64	222.17	double	3-7	11-15
+Cambria	10	61.04	56.64	222.17	singleAccounting	18-23
+Cambria	10	61.04	56.64	222.17	doubleAccounting	18-22	26-30
+Cambria	11	61.04	56.64	222.17	single	6-11
+Cambria	11	61.04	56.64	222.17	double	3-8	13-18
+Cambria	11	61.04	56.64	222.17	singleAccounting	20-25
+Cambria	11	61.04	56.64	222.17	doubleAccounting	20-25	30-35
+Cambria	12	61.04	56.64	222.17	single	6-12
+Cambria	12	61.04	56.64	222.17	double	4-9	14-19
+Cambria	12	61.04	56.64	222.17	singleAccounting	22-28
+Cambria	12	61.04	56.64	222.17	doubleAccounting	22-27	32-37
+Cambria	14	61.04	56.64	222.17	single	7-14
+Cambria	14	61.04	56.64	222.17	double	4-10	16-22
+Cambria	14	61.04	56.64	222.17	singleAccounting	26-33
+Cambria	14	61.04	56.64	222.17	doubleAccounting	26-32	38-44
+Cambria	18	61.04	56.64	222.17	single	9-17
+Cambria	18	61.04	56.64	222.17	double	9-17	25-33
+Cambria	18	61.04	56.64	222.17	singleAccounting	33-41
+Cambria	18	61.04	56.64	222.17	doubleAccounting	33-41	49-57
+Cambria	24	61.04	56.64	222.17	single	12-23
+Cambria	24	61.04	56.64	222.17	double	6-17	28-39
+Cambria	24	61.04	56.64	222.17	singleAccounting	44-55
+Cambria	24	61.04	56.64	222.17	doubleAccounting	44-55	66-77
+Cambria	36	61.04	56.64	222.17	single	18-35
+Cambria	36	61.04	56.64	222.17	double	10-26	42-58
+Cambria	36	61.04	56.64	222.17	singleAccounting	67-84
+Cambria	36	61.04	56.64	222.17	doubleAccounting	67-83	99-115
+Verdana	8	87.89	58.59	209.96	single	6-10
+Verdana	8	87.89	58.59	209.96	double	2-5	8-11
+Verdana	8	87.89	58.59	209.96	singleAccounting	13-17
+Verdana	8	87.89	58.59	209.96	doubleAccounting	13-16	19-22
+Verdana	10	87.89	58.59	209.96	single	7-12
+Verdana	10	87.89	58.59	209.96	double	3-7	11-15
+Verdana	10	87.89	58.59	209.96	singleAccounting	17-22
+Verdana	10	87.89	58.59	209.96	doubleAccounting	17-21	25-29
+Verdana	11	87.89	58.59	209.96	single	8-13
+Verdana	11	87.89	58.59	209.96	double	3-8	13-18
+Verdana	11	87.89	58.59	209.96	singleAccounting	20-25
+Verdana	11	87.89	58.59	209.96	doubleAccounting	20-25	30-35
+Verdana	12	87.89	58.59	209.96	single	9-15
+Verdana	12	87.89	58.59	209.96	double	3-8	13-18
+Verdana	12	87.89	58.59	209.96	singleAccounting	21-27
+Verdana	12	87.89	58.59	209.96	doubleAccounting	21-26	31-36
+Verdana	14	87.89	58.59	209.96	single	10-17
+Verdana	14	87.89	58.59	209.96	double	4-10	16-22
+Verdana	14	87.89	58.59	209.96	singleAccounting	25-32
+Verdana	14	87.89	58.59	209.96	doubleAccounting	25-31	37-43
+Verdana	18	87.89	58.59	209.96	single	13-22
+Verdana	18	87.89	58.59	209.96	double	5-12	19-26
+Verdana	18	87.89	58.59	209.96	singleAccounting	31-40
+Verdana	18	87.89	58.59	209.96	doubleAccounting	31-38	45-52
+Verdana	24	87.89	58.59	209.96	single	18-30
+Verdana	24	87.89	58.59	209.96	double	6-16	26-36
+Verdana	24	87.89	58.59	209.96	singleAccounting	41-53
+Verdana	24	87.89	58.59	209.96	doubleAccounting	41-51	61-71
+Verdana	36	87.89	58.59	209.96	single	26-44
+Verdana	36	87.89	58.59	209.96	double	9-24	39-54
+Verdana	36	87.89	58.59	209.96	singleAccounting	63-81
+Verdana	36	87.89	58.59	209.96	doubleAccounting	63-78	93-108
+Microsoft YaHei	8	86.91	62.99	261.72	single	6-10
+Microsoft YaHei	8	86.91	62.99	261.72	double	6-10	14-18
+Microsoft YaHei	8	86.91	62.99	261.72	singleAccounting	18-22
+Microsoft YaHei	8	86.91	62.99	261.72	doubleAccounting	18-22	26-30
+Microsoft YaHei	10	86.91	62.99	261.72	single	7-12
+Microsoft YaHei	10	86.91	62.99	261.72	double	7-12	17-22
+Microsoft YaHei	10	86.91	62.99	261.72	singleAccounting	22-27
+Microsoft YaHei	10	86.91	62.99	261.72	doubleAccounting	22-27	32-37
+Microsoft YaHei	11	86.91	62.99	261.72	single	8-13
+Microsoft YaHei	11	86.91	62.99	261.72	double	8-13	18-23
+Microsoft YaHei	11	86.91	62.99	261.72	singleAccounting	24-29
+Microsoft YaHei	11	86.91	62.99	261.72	doubleAccounting	24-29	34-39
+Microsoft YaHei	12	86.91	62.99	261.72	single	9-15
+Microsoft YaHei	12	86.91	62.99	261.72	double	4-10	16-22
+Microsoft YaHei	12	86.91	62.99	261.72	singleAccounting	26-32
+Microsoft YaHei	12	86.91	62.99	261.72	doubleAccounting	26-32	38-44
+Microsoft YaHei	14	86.91	62.99	261.72	single	10-17
+Microsoft YaHei	14	86.91	62.99	261.72	double	5-12	19-26
+Microsoft YaHei	14	86.91	62.99	261.72	singleAccounting	30-37
+Microsoft YaHei	14	86.91	62.99	261.72	doubleAccounting	30-37	44-51
+Microsoft YaHei	18	86.91	62.99	261.72	single	13-22
+Microsoft YaHei	18	86.91	62.99	261.72	double	6-15	24-33
+Microsoft YaHei	18	86.91	62.99	261.72	singleAccounting	38-47
+Microsoft YaHei	18	86.91	62.99	261.72	doubleAccounting	38-47	56-65
+Microsoft YaHei	24	86.91	62.99	261.72	single	17-29
+Microsoft YaHei	24	86.91	62.99	261.72	double	7-20	33-46
+Microsoft YaHei	24	86.91	62.99	261.72	singleAccounting	52-64
+Microsoft YaHei	24	86.91	62.99	261.72	doubleAccounting	52-65	78-91
+Microsoft YaHei	36	86.91	62.99	261.72	single	26-43
+Microsoft YaHei	36	86.91	62.99	261.72	double	26-43	60-77
+Microsoft YaHei	36	86.91	62.99	261.72	singleAccounting	79-96
+Microsoft YaHei	36	86.91	62.99	261.72	doubleAccounting	79-96	113-130
+SimSun	8	85.94	46.88	140.62	single	6-9
+SimSun	8	85.94	46.88	140.62	double	2-4	6-8
+SimSun	8	85.94	46.88	140.62	singleAccounting	9-12
+SimSun	8	85.94	46.88	140.62	doubleAccounting	9-11	13-15
+SimSun	10	85.94	46.88	140.62	single	7-11
+SimSun	10	85.94	46.88	140.62	double	2-5	8-11
+SimSun	10	85.94	46.88	140.62	singleAccounting	12-16
+SimSun	10	85.94	46.88	140.62	doubleAccounting	12-15	18-21
+SimSun	11	85.94	46.88	140.62	single	8-12
+SimSun	11	85.94	46.88	140.62	double	2-5	8-11
+SimSun	11	85.94	46.88	140.62	singleAccounting	13-17
+SimSun	11	85.94	46.88	140.62	doubleAccounting	13-16	19-22
+SimSun	12	85.94	46.88	140.62	single	9-14
+SimSun	12	85.94	46.88	140.62	double	3-6	9-12
+SimSun	12	85.94	46.88	140.62	singleAccounting	14-19
+SimSun	12	85.94	46.88	140.62	doubleAccounting	14-17	20-23
+SimSun	14	85.94	46.88	140.62	single	10-15
+SimSun	14	85.94	46.88	140.62	double	2-6	10-14
+SimSun	14	85.94	46.88	140.62	singleAccounting	16-21
+SimSun	14	85.94	46.88	140.62	doubleAccounting	16-20	24-28
+SimSun	18	85.94	46.88	140.62	single	13-20
+SimSun	18	85.94	46.88	140.62	double	3-8	13-18
+SimSun	18	85.94	46.88	140.62	singleAccounting	21-28
+SimSun	18	85.94	46.88	140.62	doubleAccounting	21-26	31-36
+SimSun	24	85.94	46.88	140.62	single	17-26
+SimSun	24	85.94	46.88	140.62	double	4-11	18-25
+SimSun	24	85.94	46.88	140.62	singleAccounting	28-37
+SimSun	24	85.94	46.88	140.62	doubleAccounting	28-35	42-49
+SimSun	36	85.94	46.88	140.62	single	26-40
+SimSun	36	85.94	46.88	140.62	double	6-16	26-36
+SimSun	36	85.94	46.88	140.62	singleAccounting	42-56
+SimSun	36	85.94	46.88	140.62	doubleAccounting	42-52	62-72

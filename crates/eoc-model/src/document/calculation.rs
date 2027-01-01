@@ -6,7 +6,8 @@ use perennial::OrdMap;
 
 use super::{ChangeKind, Content, Document, Snapshot, State, Version, increment, publish};
 use crate::{
-    CellAddress, CellKind, CellMap, CellRange, CellSet, Cells, ChangeSet, Model, ModelError, Object,
+    CellAddress, CellKind, CellMap, CellRange, CellSet, Cells, ChangeSet, Model, ModelError,
+    Object, ObjectId,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -43,11 +44,42 @@ pub struct Calculation {
     recalculate_on_load: Option<bool>,
 }
 
+/// What a formula cell showed last, on its way to another place.
+#[derive(Clone, Debug)]
+pub struct LastResult {
+    to: CellAddress,
+    value: Option<CalculatedValue>,
+    stale: bool,
+}
+
+fn spilled(table: &crate::Table, at: CellAddress) -> bool {
+    table
+        .formula_region(at.row, at.column)
+        .is_some_and(|group| group.kind == crate::FormulaKind::Dynamic)
+}
+
 impl Model {
     pub fn cached_formula_cells(&self) -> impl Iterator<Item = CellAddress> + '_ {
         self.formula_cache
             .iter()
             .filter_map(|(&at, value)| value.is_some().then_some(at))
+    }
+
+    /// Values of the file in these rows that are not blank, also those of spilled cells.
+    pub fn formula_caches_in(
+        &self,
+        table: crate::ObjectId,
+        rows: std::ops::Range<u32>,
+    ) -> impl Iterator<Item = (CellAddress, &CalculatedValue)> {
+        let at = |row| CellAddress {
+            table,
+            row,
+            column: 0,
+        };
+        self.formula_cache
+            .range(at(rows.start)..at(rows.end))
+            .filter_map(|(&at, value)| Some((at, value.as_ref()?)))
+            .filter(|(_, value)| **value != CalculatedValue::Blank)
     }
 
     pub fn formula_cache(&self, cell: CellAddress) -> Option<&CalculatedValue> {
@@ -63,6 +95,172 @@ impl Model {
         changes.filter_map(|change| {
             let at = crate::changes::changed_key(change);
             Some((at, self.formula_cache(at)?))
+        })
+    }
+
+    /// Stored results that a file of `before` does not hold with the same formula in the same place.
+    pub fn placed_formula_caches<'a>(
+        &'a self,
+        before: &Self,
+    ) -> BTreeMap<CellAddress, &'a CalculatedValue> {
+        let mut found = BTreeMap::new();
+        let origin = |id: ObjectId| match before.object(id) {
+            Ok(_) => Some(id),
+            Err(_) => self.copy_source(id),
+        };
+        let mut add = |at: CellAddress| {
+            let Some(value) = self.formula_cache(at) else {
+                return;
+            };
+            let held = origin(at.table).is_some_and(|id| {
+                let old = CellAddress { table: id, ..at };
+                before.formula_cache(old) == Some(value) && self.keeps_formula(at, before, id)
+            });
+            if !held {
+                found.insert(at, value);
+            }
+        };
+        for change in before.formula_cache.diff(&self.formula_cache) {
+            add(crate::changes::changed_key(change));
+        }
+        for &id in &self.order {
+            let (Ok(Object::Table(new)), Some(origin)) = (self.object(id), origin(id)) else {
+                continue;
+            };
+            let Ok(Object::Table(old)) = before.object(origin) else {
+                continue;
+            };
+            for (row, column) in old.cells.diff(&new.cells).map(crate::changes::changed_key) {
+                add(CellAddress {
+                    table: id,
+                    row,
+                    column,
+                });
+            }
+            for group in new.formula_regions() {
+                let (row, column) = group.anchor();
+                if matches!(group.kind, crate::FormulaKind::Shared { .. })
+                    || old.formula_region(row, column) == Some(group)
+                        && old.formula(row, column) == new.formula(row, column)
+                {
+                    continue;
+                }
+                for row in group.rows.clone() {
+                    for column in group.columns.clone() {
+                        add(CellAddress {
+                            table: id,
+                            row,
+                            column,
+                        });
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    /// The last results of the formulas on these sheets, with the places that the cells go to. What an
+    /// array spills is left out, because its size is only known after a calculation.
+    pub fn last_results(
+        &self,
+        tables: impl IntoIterator<Item = ObjectId>,
+        target: impl Fn(CellAddress) -> Option<CellAddress>,
+    ) -> Vec<LastResult> {
+        let mut found = Vec::new();
+        for id in tables {
+            let Ok(Object::Table(table)) = self.object(id) else {
+                continue;
+            };
+            let edge = |n| CellAddress {
+                table: id,
+                row: n,
+                column: n,
+            };
+            for (&at, value) in self.formula_cache.range(edge(0)..=edge(u32::MAX)) {
+                if !spilled(table, at)
+                    && let Some(to) = target(at)
+                {
+                    found.push(LastResult {
+                        to,
+                        value: value.clone(),
+                        stale: self.stale_formula_cache(at),
+                    });
+                }
+            }
+        }
+        found
+    }
+
+    pub(super) fn keep_last_results(&mut self, results: Vec<LastResult>) {
+        for LastResult { to, value, stale } in results {
+            let Ok(Object::Table(table)) = self.object(to.table) else {
+                continue;
+            };
+            let holds = table.formula(to.row, to.column).is_some()
+                || table.formula_region(to.row, to.column).is_some();
+            if !holds || spilled(table, to) {
+                continue;
+            }
+            if self.formula_cache.get(&to) != Some(&value) {
+                self.formula_cache.insert(to, value);
+            }
+            if stale {
+                self.stale_caches.insert(to);
+            } else {
+                self.stale_caches.remove(&to);
+            }
+        }
+    }
+
+    /// Cells whose formula stands where `before` has the same one, but without the result stored there.
+    /// A writer that leaves unchanged formulas alone would keep the old result.
+    pub fn replaced_formula_caches(&self, before: &Self) -> Vec<CellAddress> {
+        let mut found = Vec::new();
+        let mut compare = |at: CellAddress, origin: ObjectId, old: &CalculatedValue| {
+            if self.formula_cache(at) != Some(old) && self.keeps_formula(at, before, origin) {
+                found.push(at);
+            }
+        };
+        for change in before.formula_cache.diff(&self.formula_cache) {
+            let at = crate::changes::changed_key(change);
+            if let Some(old) = before.formula_cache(at) {
+                compare(at, at.table, old);
+            }
+        }
+        for &id in self.order.iter().filter(|&&id| before.object(id).is_err()) {
+            let Some(origin) = self.copy_source(id) else {
+                continue;
+            };
+            let edge = |n| CellAddress {
+                table: origin,
+                row: n,
+                column: n,
+            };
+            for (&cell, old) in before.formula_cache.range(edge(0)..=edge(u32::MAX)) {
+                if let Some(old) = old {
+                    compare(CellAddress { table: id, ..cell }, origin, old);
+                }
+            }
+        }
+        found
+    }
+
+    /// Whether a cell has the formula, or belongs to the array, that it has in the other model.
+    fn keeps_formula(&self, at: CellAddress, before: &Self, origin: ObjectId) -> bool {
+        let (Ok(Object::Table(old)), Ok(Object::Table(new))) =
+            (before.object(origin), self.object(at.table))
+        else {
+            return false;
+        };
+        let (row, column) = (at.row, at.column);
+        if new.formula(row, column).is_some() || old.formula(row, column).is_some() {
+            return old.formula(row, column) == new.formula(row, column);
+        }
+        let region = new.formula_region(row, column);
+        region.is_some_and(|region| {
+            let (row, column) = region.anchor();
+            old.formula_region(at.row, at.column) == Some(region)
+                && old.formula(row, column) == new.formula(row, column)
         })
     }
 

@@ -5,7 +5,7 @@ use eoc_model::{CellAddress, CellRange, DiagnosticKind, Location, Model, ObjectI
 use roxmltree::Node;
 
 use super::dynamic::Metadata;
-use super::strings::{Shared, editable_value, record_fonts};
+use super::strings::{Shared, editable_value};
 use super::{
     COLUMNS, ROWS, area, cells, child, children, formula, number, own_formula, region, rows_from,
 };
@@ -32,7 +32,9 @@ pub(super) struct Formats<'a> {
     xfs: Vec<Node<'a, 'a>>,
     parents: Vec<Node<'a, 'a>>,
     fonts: Vec<Node<'a, 'a>>,
-    font_values: BTreeMap<u32, (Option<&'a str>, bool)>,
+    /// The font of cells without a format of their own.
+    plain: super::styles::Face,
+    font_values: BTreeMap<u32, super::styles::Face>,
     loaded: Vec<bool>,
     pub(super) unlocked: BTreeSet<u32>,
     pub(super) concealed: BTreeSet<u32>,
@@ -40,7 +42,6 @@ pub(super) struct Formats<'a> {
     pub(super) bold: BTreeSet<u32>,
     pub(super) faces: Vec<u32>,
     pub(super) directions: BTreeMap<u32, eoc_model::CellDirection>,
-    families: Vec<Option<std::sync::Arc<str>>>,
     pub(super) looks: super::styles::Looks<'a>,
 }
 
@@ -61,13 +62,56 @@ pub(super) fn formats<'a>(styles: Option<Node<'a, '_>>) -> Result<Formats<'a>> {
     result.xfs = list("cellXfs", "xf")?;
     let len = result.xfs.len();
     result.faces.resize(len, 0);
-    result.families.resize(len, None);
     result.loaded.resize(len, false);
     result.looks = super::styles::Looks::new(styles, len)?;
     Ok(result)
 }
 
 impl Formats<'_> {
+    pub(super) fn set_colors(&mut self, colors: super::styles::Colors) -> Result<()> {
+        self.looks.set_colors(colors);
+        let id = self
+            .xfs
+            .first()
+            .map(|&xf| self.font_id(xf))
+            .transpose()?
+            .unwrap_or(0);
+        self.plain = self.face(id)?;
+        Ok(())
+    }
+
+    pub(super) fn plain(&self) -> &super::styles::Face {
+        &self.plain
+    }
+
+    // A font named by the cell format applies even when its apply flag is off, as in Excel.
+    fn font_id(&self, format: Node<'_, '_>) -> Result<u32> {
+        let id = match format.attribute("fontId") {
+            Some(id) => Some(id),
+            None => {
+                let parent = format.attribute("xfId").map(number).transpose()?;
+                self.parents
+                    .get(parent.unwrap_or(0) as usize)
+                    .and_then(|n| n.attribute("fontId"))
+            }
+        };
+        id.map_or(Ok(0), number)
+    }
+
+    fn face(&mut self, id: u32) -> Result<super::styles::Face> {
+        if let Some(face) = self.font_values.get(&id) {
+            return Ok(face.clone());
+        }
+        let face = match self.fonts.get(id as usize) {
+            Some(&font) => {
+                super::styles::Face::read(font, "name", &self.looks.colors(), &self.plain)?
+            }
+            None => self.plain.clone(),
+        };
+        self.font_values.insert(id, face.clone());
+        Ok(face)
+    }
+
     pub(super) fn load_columns(&mut self, sheet: Node<'_, '_>) -> Result<()> {
         self.decode(0)?;
         for cols in children(sheet, "cols") {
@@ -105,9 +149,8 @@ impl Formats<'_> {
             return Ok(());
         }
         self.numbers.load(key)?;
-        if flag(format, "applyProtection")? == Some(true)
-            && let Some(protection) = child(format, "protection")?
-        {
+        // Excel reads the element whatever applyProtection says and ignores that of the parent style.
+        if let Some(protection) = child(format, "protection")? {
             if flag(protection, "locked")? == Some(false) {
                 self.unlocked.insert(key);
             }
@@ -126,7 +169,14 @@ impl Formats<'_> {
         } else {
             None
         };
-        self.looks.load(key, format, parent, aligned)?;
+        let id = self.font_id(format)?;
+        self.faces[index] = id;
+        let face = self.face(id)?;
+        if face.bold {
+            self.bold.insert(key);
+        }
+        self.looks
+            .load(key, format, parent, aligned, face.against(&self.plain))?;
         if let Some(alignment) = aligned {
             if flag(alignment, "wrapText")? == Some(true) {
                 self.wrapped.insert(key);
@@ -145,31 +195,6 @@ impl Formats<'_> {
             if let Some(direction) = direction {
                 self.directions.insert(key, direction);
             }
-        }
-        let inherited =
-            flag(format, "applyFont")? == Some(false) || !format.has_attribute("fontId");
-        let source = if inherited { parent } else { Some(format) };
-        let id = source
-            .and_then(|n| n.attribute("fontId"))
-            .map(number)
-            .transpose()?
-            .unwrap_or(0);
-        self.faces[index] = id;
-        if let Some(&font) = self.fonts.get(id as usize) {
-            let &(face, bold) = match self.font_values.entry(id) {
-                std::collections::btree_map::Entry::Vacant(v) => {
-                    let bold = match child(font, "b")? {
-                        Some(b) => flag(b, "val")?.unwrap_or(true),
-                        None => false,
-                    };
-                    &*v.insert((super::strings::font_name(font, "name")?, bold))
-                }
-                std::collections::btree_map::Entry::Occupied(v) => &*v.into_mut(),
-            };
-            if bold {
-                self.bold.insert(key);
-            }
-            self.families[index] = face.map(Into::into);
         }
         self.loaded[index] = true;
         Ok(())
@@ -400,7 +425,6 @@ impl Report {
         (sheet, first, place): (Node<'_, '_>, u32, Place<'_>),
         (shared, metadata): (&[Shared], &Metadata),
         formats: &Formats<'_>,
-        remaining: &mut usize,
     ) -> Result<u32> {
         let data = child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
         let mut next = first;
@@ -415,16 +439,11 @@ impl Report {
                 {
                     allow(ranges, r..r + 1, c..c + 1);
                 }
-                let family = formats
-                    .families
-                    .get(style.unwrap_or(0) as usize)
-                    .and_then(Option::as_ref);
                 let at = CellAddress {
                     table: self.id,
                     row: r,
                     column: c,
                 };
-                record_fonts(model, at, node, shared, family, remaining)?;
                 let cell = region(self.id, r..r + 1, c..c + 1);
                 if report_cell(model, cell, place, node, (shared, metadata))? {
                     self.marked.push(at);

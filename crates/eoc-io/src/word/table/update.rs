@@ -167,7 +167,7 @@ type Change<'a> = (&'a str, Option<String>);
 
 fn table_properties(
     node: Node<'_, '_>,
-    w: &str,
+    w: &'static str,
     columns: u32,
     old: &TableLayout,
     new: &TableLayout,
@@ -208,6 +208,28 @@ fn table_properties(
                 .map(|n| geometry::render_width(w, "tblW", n)),
         ));
     }
+    if old.lines != new.lines {
+        return Err(Error::Unrepresentable);
+    }
+    if old.alignment != new.alignment {
+        // The alignment of a row would win over the one that is written here.
+        let rows = super::rows(node, w).map(|row| one(row, w, "trPr"));
+        for row in rows {
+            if row?
+                .map(|pr| one(pr, w, "jc"))
+                .transpose()?
+                .flatten()
+                .is_some()
+            {
+                return Err(Error::Unrepresentable);
+            }
+        }
+        let value = new.alignment.map(|a| geometry::render_alignment(w, a));
+        changes.push(("jc", value.transpose()?));
+    }
+    if old.indent != new.indent {
+        changes.push(("tblInd", new.indent.map(|n| geometry::render_indent(w, n))));
+    }
     if old.fixed != new.fixed {
         let kind = if new.fixed { "fixed" } else { "autofit" };
         changes.push((
@@ -232,6 +254,9 @@ fn table_properties(
             "tblStyleRowBandSize",
             "tblStyleColBandSize",
             "tblW",
+            "jc",
+            "tblCellSpacing",
+            "tblInd",
             "tblBorders",
             "shd",
             "tblLayout",

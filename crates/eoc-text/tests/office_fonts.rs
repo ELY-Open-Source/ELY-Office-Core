@@ -112,7 +112,7 @@ fn drawn(row: &Row, office: &str) -> Option<String> {
 #[test]
 fn missing_fonts_are_replaced_as_each_office_program_replaces_them() {
     let rows = rows();
-    assert_eq!(rows.len(), 804);
+    assert_eq!(rows.len(), 858);
     let mut wrong = Vec::new();
     for row in &rows {
         let (office, _) = row["latin"].rsplit_once(':').unwrap();
@@ -189,4 +189,25 @@ fn only_the_missing_letters_of_a_word_change_the_font() {
     fonts.follow_office(OfficeFonts::new(OfficeApp::Word, []));
     let own = "KaiTi";
     assert_eq!(drawn(&mut fonts), [own, own, own, helper, own]);
+}
+
+/// Excel prints the missing Aptos Narrow as Arial in cells and as Calibri in charts and shapes.
+#[test]
+fn drawings_of_a_workbook_take_the_fonts_of_powerpoint() {
+    let mut fonts = Fonts::default();
+    for name in ["Arial", "Calibri"] {
+        fonts.add_embedded_as(name, copy(LATIN, name, 1)).unwrap();
+    }
+    fonts.follow_office(OfficeFonts::new(OfficeApp::Excel, []));
+    let paragraph = Paragraph::new(i64::from(i32::MAX), 200_000);
+    for (drawing, office) in [(false, "Arial"), (true, "Calibri"), (false, "Arial")] {
+        let style = TextStyle {
+            families: vec!["Aptos Narrow".into()],
+            drawing,
+            ..TextStyle::default()
+        };
+        let layout = fonts.layout("fonts", &style, &[], &paragraph).unwrap();
+        let used = fonts.info(layout.issues[0].used).unwrap();
+        assert_eq!(used.names.last().unwrap(), office);
+    }
 }

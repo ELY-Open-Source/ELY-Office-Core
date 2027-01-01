@@ -1,5 +1,6 @@
+use super::tables::Bundle;
 use super::{Engine, EvalError, Expr, Formula, NodeId, Operand, Result, Value};
-use crate::formula::{Target, valid_name};
+use crate::formula::{Target, parameter_name};
 
 #[derive(Clone, Copy)]
 pub(super) struct Frame {
@@ -19,13 +20,17 @@ pub(super) struct Closure {
 pub(super) enum Item {
     Data(Operand),
     Lambda(Closure),
+    /// A function named where a LAMBDA is expected.
+    Function(String),
+    /// The functions that GROUPBY or PIVOTBY shows together.
+    Functions(Bundle),
 }
 
 impl Item {
     pub fn data(self) -> Operand {
         match self {
             Self::Data(data) => data,
-            Self::Lambda(_) => Operand::error("#CALC!"),
+            _ => Operand::error("#CALC!"),
         }
     }
 }
@@ -38,7 +43,11 @@ pub(super) struct Binding {
 
 fn plain(source: &str) -> &str {
     match source.split_once('.') {
-        Some((prefix, name)) if prefix.eq_ignore_ascii_case("_xlpm") => name,
+        Some((prefix, name))
+            if prefix.eq_ignore_ascii_case("_xlpm") || prefix.eq_ignore_ascii_case("_xleta") =>
+        {
+            name
+        }
         _ => source,
     }
 }
@@ -54,16 +63,53 @@ pub(super) fn identifier(code: &Formula, id: NodeId) -> Option<&str> {
     reference.qualifier.is_none().then(|| plain(name))
 }
 
+/// The name of a parameter of LAMBDA, and whether it may be left out.
+pub(super) fn parameter(code: &Formula, id: NodeId) -> Option<(&str, bool)> {
+    let Expr::Reference(index) = code.nodes()[id].kind else {
+        return None;
+    };
+    match &code.references()[index].target {
+        Target::Structured(place) => Some((place.bracketed()?, true)),
+        _ => {
+            let name = identifier(code, id)?;
+            Some(match name.split_once('.') {
+                Some((prefix, name)) if prefix.eq_ignore_ascii_case("_xlop") => (name, true),
+                _ => (name, false),
+            })
+        }
+    }
+}
+
+/// Whether a LAMBDA with these arguments takes some number of values.
+pub(super) fn accepts(code: &Formula, args: &[NodeId], count: usize) -> bool {
+    let params = &args[..args.len() - 1];
+    let optional = |id: &&NodeId| parameter(code, **id).is_some_and(|(_, optional)| optional);
+    let required = params.len() - params.iter().filter(optional).count();
+    (required..=params.len()).contains(&count)
+}
+
 pub(super) fn parameters(code: &Formula, args: &[NodeId], lambda: bool) -> bool {
+    let mut optional = false;
     let mut seen = std::collections::HashSet::new();
     for &arg in args[..args.len() - 1]
         .iter()
         .step_by(if lambda { 1 } else { 2 })
     {
-        let Some(name) = identifier(code, arg) else {
+        let found = if lambda {
+            parameter(code, arg)
+        } else {
+            identifier(code, arg).map(|name| (name, false))
+        };
+        let Some((name, left_out)) = found else {
             return false;
         };
-        if !valid_name(name) || (lambda && name.contains('.')) || !seen.insert(name.to_uppercase())
+        if optional && !left_out {
+            return false;
+        }
+        optional = left_out;
+        if !parameter_name(name)
+            || (lambda && name.contains('.'))
+            || !seen.insert(name.to_uppercase())
         {
             return false;
         }
@@ -115,6 +161,8 @@ impl Engine<'_> {
             if binding.name == name {
                 return Ok(Some(match &binding.value {
                     Item::Lambda(closure) => Item::Lambda(*closure),
+                    Item::Function(name) => Item::Function(name.clone()),
+                    Item::Functions(_) => Item::Data(Operand::error("#VALUE!")),
                     Item::Data(value) => {
                         self.charge(match value {
                             Operand::Scalar(v) => bytes(v),

@@ -367,8 +367,10 @@ fn revise(tx: &mut Transaction<'_>, owner: ObjectId, id: u32, op: Change<'_>) ->
         Change::Detach => Some(None),
         _ => None,
     };
+    let mut kept = None;
     if let Some(new) = new {
         crate::pivot::rename_source(model, &mut plans, &original.name, new)?;
+        kept = crate::pivot::renamed(model, &original.name, new);
     }
     let mut names = Vec::new();
     for item in model.defined_names() {
@@ -407,6 +409,9 @@ fn revise(tx: &mut Transaction<'_>, owner: ObjectId, id: u32, op: Change<'_>) ->
     }
     for name in names {
         tx.set_defined_name(name)?;
+    }
+    if let Some(kept) = kept {
+        tx.set_kept_pivots(kept);
     }
     Ok(())
 }

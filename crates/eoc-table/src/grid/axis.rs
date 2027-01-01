@@ -1,9 +1,9 @@
 use std::ops::Range;
 
-use eoc_model::GridTracks;
+use eoc_model::{GridTracks, Model, Table};
 use eoc_render::{MAX_EMU, RenderError};
 
-use super::Result;
+use super::{ColumnMetrics, Result, RowLines};
 
 #[derive(Clone, Copy, Debug)]
 struct Run {
@@ -24,6 +24,43 @@ pub(crate) struct Axis {
 
 impl Axis {
     pub(crate) fn new(length: u32, tracks: &GridTracks, default_size: u64) -> Result<Self> {
+        Self::sized(length, tracks, default_size, |size| size)
+    }
+
+    /// Stored sizes pass through the metrics. The default size is already a shown one.
+    pub(crate) fn columns(
+        model: &Model,
+        table: &Table,
+        tracks: &GridTracks,
+        default_size: u64,
+        metrics: &ColumnMetrics,
+    ) -> Result<Self> {
+        let counted = model.character_widths();
+        Self::sized(table.columns(), tracks, default_size, |size| {
+            metrics.width(size, counted)
+        })
+    }
+
+    /// Rows follow the fonts where the metrics know them.
+    pub(crate) fn rows(
+        length: u32,
+        tracks: &GridTracks,
+        default_size: u64,
+        lines: Option<&RowLines>,
+    ) -> Result<Self> {
+        let Some(lines) = lines else {
+            return Self::new(length, tracks, default_size);
+        };
+        let fitted = lines.tracks(tracks)?;
+        Self::sized(length, &fitted, lines.standard(), |size| lines.height(size))
+    }
+
+    fn sized(
+        length: u32,
+        tracks: &GridTracks,
+        default_size: u64,
+        shown: impl Fn(u64) -> u64,
+    ) -> Result<Self> {
         if default_size == 0 || default_size > MAX_EMU {
             return Err(RenderError::InvalidGrid);
         }
@@ -53,7 +90,7 @@ impl Axis {
         let mut offset = 0_u64;
         for (end, delta) in edges {
             if hidden == 0 && end > first {
-                let size = tracks.size(first).unwrap_or(default_size);
+                let size = tracks.size(first).map_or(default_size, &shown);
                 let end_emu = u64::from(end - first)
                     .checked_mul(size)
                     .and_then(|v| offset.checked_add(v))

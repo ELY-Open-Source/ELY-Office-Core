@@ -2,10 +2,10 @@
 
 use super::compose::Composed;
 use super::row::Quad;
-use super::screen::{Shown, box_rows, corner, grid, scale, shown};
+use super::screen::{Shown, box_rows, columns, corner, grid, scale, shown};
 use super::{Cause, Desk, Result};
 use crate::Session;
-use crate::doc::{OutputPage, PrintedLine};
+use crate::doc::{OutputPage, PrintedLine, Turn};
 use crate::model::{ChangeSet, Model, Object, ObjectId, Shape, SlideId, Snapshot, Table};
 use crate::render::{DevicePoint, DeviceRect, RenderError, Viewport};
 use crate::table::grid::{GridLayout, GridView};
@@ -41,7 +41,7 @@ fn same_cluster(a: &Cluster, b: &Cluster) -> bool {
 
 /// Whether two lines look the same, wherever their text is stored.
 fn same_line(a: &PrintedLine, b: &PrintedLine) -> bool {
-    (a.x, a.baseline, a.color, a.clip) == (b.x, b.baseline, b.color, b.clip)
+    (a.x, a.baseline, a.turn, a.color, a.clip) == (b.x, b.baseline, b.turn, b.color, b.clip)
         && (a.line.ascent, a.line.thickness) == (b.line.ascent, b.line.thickness)
         && a.line.clusters.len() == b.line.clusters.len()
         && a.line
@@ -56,6 +56,10 @@ fn line_sides(item: &PrintedLine) -> [i64; 4] {
     let line = &item.line;
     let sizes = line.clusters.iter().map(|c| c.size_emu.max(c.x_size_emu));
     let em = sizes.max().unwrap_or(line.thickness);
+    if item.turn != Turn::None {
+        let b = item.bounds();
+        return [b.left - em, b.top - em, b.right + em, b.bottom + em];
+    }
     let top = item.baseline - line.ascent;
     [
         item.x - em,
@@ -222,13 +226,16 @@ impl Desk {
             Some(composed) => self.placed(snapshot, number, composed, cancelled)?.text,
             None => Vec::new(),
         };
-        let (seat, viewport) = self.seat(number)?;
+        let viewport = self.seat(number)?.1;
+        let columns = columns(snapshot.model(), &mut self.fonts, viewport)?;
+        let (seat, _) = self.seat(number)?;
         let model = snapshot.model();
         let marks = match shown(model, seat) {
             Some(Shown::Slide(slide)) => Marks::Slide(slide),
-            Some(Shown::Sheet(sheet)) => {
-                Marks::Sheet(sheet, Box::new(grid(model, seat, viewport, sheet)?))
-            }
+            Some(Shown::Sheet(sheet)) => Marks::Sheet(
+                sheet,
+                Box::new(grid(model, seat, viewport, columns, sheet)?),
+            ),
             None => {
                 let visible = self.visible_pages(snapshot, viewport, cancelled)?;
                 let pages = visible.into_iter().map(|(physical, at)| {

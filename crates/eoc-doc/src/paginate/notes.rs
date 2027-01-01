@@ -21,6 +21,8 @@ pub(super) struct Anchor {
     pub index: usize,
     pub at: usize,
     pub display: Range<usize>,
+    /// The font of a note number, which its own script decides and not the text before it.
+    pub family: Option<String>,
 }
 
 #[derive(Clone, PartialEq)]

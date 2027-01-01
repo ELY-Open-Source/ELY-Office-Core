@@ -33,7 +33,8 @@ pub struct Picture {
 struct Local {
     session: Session<'static>,
     clipboard: Clipboard,
-    documents: BTreeMap<u64, Opened>,
+    /// Boxed, because the map moves whole nodes of entries over the stack.
+    documents: BTreeMap<u64, Box<Opened>>,
     limits: Limits,
     last: u64,
     /// Results of submitted requests until they are confirmed.
@@ -95,7 +96,7 @@ impl Local {
         });
         let id = opened.map_err(|refusal| locate(refusal, None, None))?;
         let desk = Desk::default();
-        self.documents.insert(number, Opened { id, desk });
+        self.documents.insert(number, Box::new(Opened { id, desk }));
         self.last = number;
         Ok(number)
     }
@@ -141,7 +142,7 @@ impl Local {
                 .document(opened.id)
                 .and_then(|document| document.snapshot())
                 .map_err(model_error)?;
-            task(session, (opened, clipboard), &before)
+            task(session, (opened.as_mut(), clipboard), &before)
         });
         result.map_err(|refusal| locate(refusal, Some(document), Some(revision)))
     }

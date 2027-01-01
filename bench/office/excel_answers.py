@@ -182,11 +182,20 @@ def freeze():
     seen, kept, total = set(), 0, 0
     small = {make.__name__ for make in later()}
     for name, old, placed in books():
+        asked = [line.split("\t", 2)[1] for line in (OUT / f"{name}.tsv").read_text("utf-8").splitlines() if line[:2] in ("S\t", "A\t")]
+        if asked != [case[4] for case in placed]:
+            raise ValueError(f"{name}: the cases have changed since Excel answered them, ask again")
         cases = []
         found = cells(OUT / f"{name}.after.tsv")
         # A result beside the last column may have spilled there, and has no room in the frozen workbook.
         edge = {formula for sheet, row, col, _, formula in placed
                 if sheet == "S" and col == ACROSS["S"] and (row, col + 1) in found["S"]}
+        # The same for a block at the right or lower edge.
+        blocks = {(row, col) for sheet, row, col, _, _ in placed if sheet == "A"}
+        for sheet, row, col, _, formula in placed:
+            beyond = [(row + BLOCK, col), (row, col + BLOCK)]
+            if sheet == "A" and any(at not in blocks and at in found["A"] for at in beyond):
+                edge.add(formula)
         for case in entries(name, placed):
             total += 1
             if case[2] in edge:

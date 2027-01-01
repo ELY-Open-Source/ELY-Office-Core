@@ -1,4 +1,5 @@
 mod doc;
+mod lost;
 mod plain;
 mod ppt;
 pub(crate) mod rtf;

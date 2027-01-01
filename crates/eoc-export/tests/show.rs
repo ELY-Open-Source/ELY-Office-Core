@@ -580,6 +580,60 @@ fn master_and_layout_paints_survive_page_overrides_and_export_as_native_shadings
 }
 
 #[test]
+fn a_pattern_starts_at_the_corner_of_the_slide_and_does_not_turn_with_its_shape() {
+    use eoc_model::{PageDesign, SlideLayer, SlidePaint};
+    let (mut model, [page]) = deck();
+    let rows = [0xC1, 0xE0, 0x70, 0x38, 0x1C, 0x0E, 0x07, 0x83];
+    let dot = 9_525;
+    let pattern = Fill::Pattern {
+        rows,
+        foreground: RED,
+        background: BLUE,
+        unit_emu: dot,
+    };
+    let design = PageDesign {
+        layer: SlideLayer {
+            background: Some(SlidePaint::Fill(pattern.clone())),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    model.set_page_design(page, design).unwrap();
+    // Three and five dots off the grid of the tiles, and a quarter turn.
+    let mut shape = drawing(Shape::Rectangle, 1, 1, 2, 2);
+    shape.left_emu += 3 * dot as i64;
+    shape.top_emu += 5 * dot as i64;
+    let id = model.insert_on_slide(page, shape).unwrap();
+    let style = DrawingStyle {
+        fill: Some(pattern),
+        angle: 90 * 60_000,
+        ..Default::default()
+    };
+    model.set_drawing_style(id, style).unwrap();
+    let snap = snapshot(model);
+    let mut fonts = fonts();
+    let mut output = Output::new(&snap, &[page], &mut fonts, &Options::default()).unwrap();
+    let image = output.image(0, 96, [0; 4], &mut || false).unwrap();
+    for (x, y) in (0..image.width).flat_map(|x| (0..image.height).map(move |y| (x, y))) {
+        let inked = rows[y as usize % 8] & (128 >> (x % 8)) != 0;
+        assert_eq!(
+            sample(&image, x, y),
+            if inked { RED } else { BLUE },
+            "{x} {y}"
+        );
+    }
+    // Three pixels for two dots: the one in the middle shows half of each.
+    let fine = output.image(0, 144, [0; 4], &mut || false).unwrap();
+    assert_eq!(sample(&fine, 2, 0), RED);
+    let half: [u8; 4] =
+        std::array::from_fn(|i| (u16::from(RED[i]) + u16::from(BLUE[i])).div_ceil(2) as u8);
+    assert_eq!(sample(&fine, 10, 0), half);
+    let pdf = pdf(&output);
+    assert_eq!(pdf.matches("/PatternType 1").count(), 2);
+    assert_eq!(pdf.matches("/Matrix [0.75 0 0 -0.75 0 288]").count(), 2);
+}
+
+#[test]
 fn partially_clipped_group_members_and_unsupported_selected_objects_fail_closed() {
     use eoc_model::{DiagnosticKind, Location, SlideRect};
     let (mut model, [clipped, unknown, good]) = deck();

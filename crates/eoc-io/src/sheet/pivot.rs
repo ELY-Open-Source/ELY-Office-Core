@@ -6,6 +6,7 @@ mod filters;
 mod harvest;
 mod layout;
 mod limits;
+mod painted;
 mod records;
 mod show;
 mod write;
@@ -14,8 +15,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use eoc_model::{
-    CellAddress, CellRange, DiagnosticKind, Location, Model, Object, ObjectId, PivotCache,
-    PivotGroup, PivotItem, PivotTable, PivotTexts,
+    CellAddress, CellRange, DiagnosticKind, KeptPivot, Location, Model, Object, ObjectId,
+    PivotCache, PivotGroup, PivotItem, PivotTable, PivotTexts,
 };
 use eoc_table::format::DateSystem;
 use roxmltree::Node;
@@ -194,6 +195,26 @@ impl Reader<'_, '_> {
             cache: Arc::clone(&bound.cache),
         })
     }
+
+    /// What is known of a report that is only kept. None when its source is not in this workbook.
+    fn kept(&self, model: &Model, parts: &PartsRef, output: CellRange) -> Option<KeptPivot> {
+        let part = parts.definition.as_str();
+        let (source, source_name, cache) = if let Some(bound) = self.caches.get(part) {
+            let cache = bound.cache.available().then(|| Arc::clone(&bound.cache));
+            (bound.source, bound.source_name.clone(), cache)
+        } else {
+            let doc = xml::parse(self.book.xml(part).ok()?).ok()?;
+            let (source, name) = cache::place(self, model, doc.root_element()).ok()?;
+            (source, name, None)
+        };
+        Some(KeptPivot {
+            output,
+            source,
+            source_name,
+            part: part.into(),
+            cache,
+        })
+    }
 }
 
 pub(super) fn read(
@@ -230,7 +251,12 @@ pub(super) fn read(
             match reader.open(model, &parts, node, area) {
                 Ok(pivot) => reports.push(pivot),
                 Err(Error::Unsupported) => {
-                    model.report(DiagnosticKind::UnsupportedObject, Location::Cells(area))?
+                    model.report(DiagnosticKind::UnsupportedObject, Location::Cells(area))?;
+                    if let Some(pivot) = reader.kept(model, &parts, area) {
+                        let mut kept = model.kept_pivots().to_vec();
+                        kept.push(pivot);
+                        model.set_kept_pivots(kept);
+                    }
                 }
                 Err(Error::Incomplete) => {
                     model.report(DiagnosticKind::UnresolvedDependency, Location::Cells(area))?

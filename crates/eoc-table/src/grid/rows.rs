@@ -1,0 +1,530 @@
+//! Row heights and baselines that follow the fonts of a row, as Microsoft Excel 16.0.20625 lays them
+//! out. tests/excel/look/rows.tsv and baselines.tsv hold its answers.
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+use std::num::NonZeroU32;
+use std::sync::Arc;
+
+use eoc_model::{
+    CellDirection, CellVertical, Format, GridTracks, Model, Object, Table, Underline, WorksheetGrid,
+};
+use eoc_render::text_style;
+use eoc_text::{Fonts, PixelMetrics, TextStyle};
+
+use super::{RenderError, Result};
+
+const EMU_PER_INCH: u64 = 914_400;
+/// Excel lays pages out in units of this resolution.
+const PAPER: u32 = 600;
+/// Space beside the text box on paper, in units.
+const PAPER_GAP: u32 = 8;
+/// Hundredths of a point.
+const USUAL_SIZE: u32 = 1100;
+/// No row is higher.
+const HIGHEST: u32 = 40_950;
+
+/// The properties that a height depends on.
+type Key = (Option<String>, Option<NonZeroU32>, bool, bool, Underline);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct FontRow {
+    /// Screen pixels above and below the baseline.
+    above: u32,
+    below: u32,
+    output: PixelMetrics,
+}
+
+fn apart(metrics: &PixelMetrics) -> u32 {
+    metrics.ascent.saturating_sub(metrics.em)
+}
+
+impl FontRow {
+    /// An accounting underline lies below the letters and needs three times its thickness there.
+    fn new(screen: &PixelMetrics, output: PixelMetrics, line: Underline) -> Self {
+        let more = apart(screen) + screen.leading.saturating_sub(1) / 2;
+        let rule = match line {
+            Underline::Accounting => screen.rule,
+            Underline::DoubleAccounting => (screen.descent + 2) / 4,
+            _ => 0,
+        };
+        Self {
+            above: screen.em + 1 + more,
+            below: screen.descent + more + 3 * rule,
+            output,
+        }
+    }
+}
+
+/// Heights of all fonts that the worksheets of a model use.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RowMetrics {
+    screen: u32,
+    resolution: u32,
+    plain: FontRow,
+    fonts: BTreeMap<Key, FontRow>,
+}
+
+fn key(font: &Format, bold: bool) -> Key {
+    (
+        font.font_family.clone(),
+        font.font_size_hundredths_pt,
+        bold,
+        font.italic.unwrap_or_default(),
+        match font.underline {
+            Some(line @ (Underline::Accounting | Underline::DoubleAccounting)) => line,
+            _ => Underline::None,
+        },
+    )
+}
+
+impl RowMetrics {
+    /// None for a model whose rows are lengths. `screen` is in pixels per inch.
+    pub(super) fn new(
+        model: &Model,
+        fonts: &Fonts,
+        style: &TextStyle,
+        screen: u32,
+        resolution: u32,
+    ) -> Result<Option<Arc<Self>>> {
+        if !model.character_widths() {
+            return Ok(None);
+        }
+        let default = model.default_format();
+        let measure = |(family, size, bold, italic, line): &Key| -> Result<FontRow> {
+            let mut format = default.clone();
+            format.overlay(&Format {
+                font_family: family.clone(),
+                font_size_hundredths_pt: *size,
+                bold: Some(*bold),
+                italic: Some(*italic),
+                ..Format::default()
+            });
+            let shown = text_style(style, &format);
+            let size = format.font_size_hundredths_pt;
+            let size = size.map_or(USUAL_SIZE, NonZeroU32::get);
+            let at =
+                |resolution| fonts.pixel_metrics(&shown.families, shown.style, size, resolution);
+            Ok(FontRow::new(&at(screen)?, at(resolution)?, *line))
+        };
+        let plain = measure(&key(default, default.bold.unwrap_or_default()))?;
+        let mut known = BTreeMap::new();
+        for &id in model.order() {
+            let Ok(Object::Table(table)) = model.object(id) else {
+                continue;
+            };
+            let Some(grid) = table.grid() else { continue };
+            let plain = Format::default();
+            let looks = grid.looks().map(|(_, _, look)| &look.font);
+            for font in looks.chain([&plain]) {
+                for bold in [false, true] {
+                    let key = key(font, bold);
+                    if let Entry::Vacant(free) = known.entry(key) {
+                        let row = measure(free.key())?;
+                        free.insert(row);
+                    }
+                }
+            }
+        }
+        Ok(Some(Arc::new(Self {
+            screen,
+            resolution,
+            plain,
+            fonts: known,
+        })))
+    }
+
+    fn font(&self, table: &Table, row: u32, column: u32) -> &FontRow {
+        let Some(grid) = table.grid() else {
+            return &self.plain;
+        };
+        let none = Format::default();
+        let font = grid.look(row, column).map_or(&none, |look| &look.font);
+        let key = key(font, grid.is_bold(row, column));
+        self.fonts.get(&key).unwrap_or(&self.plain)
+    }
+
+    fn standard(&self) -> u32 {
+        self.plain.above + self.plain.below
+    }
+
+    /// The output size of a height in screen pixels.
+    fn height(&self, pixels: u32) -> u64 {
+        if self.resolution != PAPER {
+            return u64::from(pixels) * EMU_PER_INCH / u64::from(self.resolution);
+        }
+        let font = &self.plain.output;
+        let page = font.ascent
+            + font.descent
+            + font.leading
+            + apart(font)
+            + PAPER_GAP.max(font.leading.div_ceil(2));
+        // Excel rounds up from seven eighths of a unit.
+        let standard = u64::from(self.standard());
+        let units = (8 * u64::from(pixels) * u64::from(page) + standard) / (8 * standard);
+        units * EMU_PER_INCH / u64::from(PAPER)
+    }
+
+    /// The distance of the baseline from the lower edge of the row.
+    fn below(&self, pixels: u32) -> i64 {
+        let units = if self.resolution == PAPER {
+            let page = u64::from(self.plain.output.descent + PAPER_GAP);
+            let steps = u64::from(self.plain.below + 1);
+            (2 * u64::from(pixels) * page + steps) / (2 * steps)
+        } else {
+            u64::from(pixels)
+        };
+        (units * EMU_PER_INCH / u64::from(self.resolution)) as i64
+    }
+
+    fn length(&self, units: f64) -> i64 {
+        (units * EMU_PER_INCH as f64 / f64::from(self.resolution)).round() as i64
+    }
+
+    fn pixels(&self, stored: u64) -> u32 {
+        let pixels = stored * u64::from(self.screen) + EMU_PER_INCH / 2;
+        u32::try_from(pixels / EMU_PER_INCH).unwrap_or(u32::MAX)
+    }
+
+    /// The rows of one worksheet. `lines` counts the lines of a wrapped cell.
+    pub(crate) fn rows(
+        self: &Arc<Self>,
+        table: &Table,
+        lines: &mut dyn FnMut(&Table, u32, u32) -> Result<u32>,
+    ) -> Result<RowLines> {
+        let wraps = table.grid().filter(|grid| grid.wrapped().next().is_some());
+        let tall = self
+            .fonts
+            .values()
+            .any(|font| font.above > self.plain.above || font.below > self.plain.below);
+        let mut parts = BTreeMap::<u32, [u32; 2]>::new();
+        if tall || wraps.is_some() {
+            // The fonts of all cells count, whatever they hold.
+            for ((row, column), cell) in table.cells() {
+                let font = self.font(table, row, column);
+                let plain = [self.plain.above, self.plain.below];
+                // A cell over several rows fits none of them.
+                if cell.row_span != 1 {
+                    continue;
+                }
+                let mut above = font.above;
+                // Lines lie above the last one, which has the baseline of the row.
+                if let Some(grid) = wraps
+                    && cell.column_span == 1
+                    && !cell.text.is_empty()
+                    && grid.is_wrapped(row, column)
+                    && grid.rows.own_size(row).is_none()
+                    && upright(grid, row, column)
+                {
+                    let more = lines(table, row, column)?.saturating_sub(1);
+                    above = above.saturating_add(more.saturating_mul(font.above + font.below));
+                }
+                let part = parts.entry(row).or_insert(plain);
+                *part = [part[0].max(above), part[1].max(font.below)];
+            }
+            parts.retain(|_, part| *part != [self.plain.above, self.plain.below]);
+        }
+        Ok(RowLines {
+            metrics: Arc::clone(self),
+            parts,
+        })
+    }
+}
+
+fn upright(grid: &WorksheetGrid, row: u32, column: u32) -> bool {
+    let level = matches!(
+        grid.direction(row, column),
+        CellDirection::LeftToRight | CellDirection::RightToLeft
+    );
+    let turned = grid.look(row, column).map(|look| &look.alignment);
+    level && turned.is_none_or(|alignment| alignment.rotation == 0 && !alignment.stacked)
+}
+
+/// The lines that typed breaks give a text.
+pub(crate) fn typed_lines(table: &Table, row: u32, column: u32) -> u32 {
+    let text = table.cell(row, column).map_or("", |cell| &cell.text);
+    text.bytes().filter(|&byte| byte == b'\n').count() as u32 + 1
+}
+
+/// Where the baseline of a cell lies, in EMU of the unscaled sheet.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LinePlace {
+    /// From the lower edge up, which all cells of the row share.
+    pub bottom: i64,
+    /// From the upper edge down.
+    pub top: i64,
+    /// From the middle down.
+    pub middle: i64,
+    /// Between the lines of one cell.
+    pub pitch: i64,
+}
+
+impl LinePlace {
+    /// The baseline of one of several lines. None where the lines spread over the height.
+    pub(super) fn baseline(
+        &self,
+        alignment: CellVertical,
+        height: i64,
+        index: usize,
+        count: usize,
+    ) -> Option<i64> {
+        let (index, count) = (index as i64, count as i64);
+        Some(match alignment {
+            CellVertical::Bottom => height - self.bottom - (count - 1 - index) * self.pitch,
+            CellVertical::Top => self.top + index * self.pitch,
+            CellVertical::Center => {
+                height / 2 + self.middle + (2 * index - count + 1) * self.pitch / 2
+            }
+            CellVertical::Justify | CellVertical::Distributed => return None,
+        })
+    }
+}
+
+/// The fonts of the rows of one worksheet.
+#[derive(Clone, Debug)]
+pub(crate) struct RowLines {
+    metrics: Arc<RowMetrics>,
+    /// Pixels above and below the baseline where they differ from those of the default font.
+    parts: BTreeMap<u32, [u32; 2]>,
+}
+
+impl RowLines {
+    /// Heights for the rows that have none of their own.
+    pub(crate) fn tracks(&self, stored: &GridTracks) -> Result<GridTracks> {
+        let mut tracks = stored.clone();
+        for (&row, [above, below]) in &self.parts {
+            if stored.own_size(row).is_none() {
+                let screen = self.metrics.screen;
+                let pixels = above.saturating_add(*below).min(screen * HIGHEST / 7200);
+                let pixels = u64::from(pixels);
+                let size = pixels * EMU_PER_INCH / u64::from(self.metrics.screen);
+                tracks
+                    .set_size(row..row + 1, Some(size))
+                    .map_err(|_| RenderError::ResourceLimit)?;
+            }
+        }
+        Ok(tracks)
+    }
+
+    /// The height of rows without content and without one of their own.
+    pub(crate) fn standard(&self) -> u64 {
+        self.metrics.height(self.metrics.standard())
+    }
+
+    /// The laid out height of a stored one.
+    pub(crate) fn height(&self, stored: u64) -> u64 {
+        self.metrics.height(self.metrics.pixels(stored))
+    }
+
+    /// For a cell from the first to the last of its rows.
+    pub(crate) fn place(&self, table: &Table, [row, last]: [u32; 2], column: u32) -> LinePlace {
+        let metrics = &self.metrics;
+        let font = metrics.font(table, row, column);
+        let paper = metrics.resolution == PAPER;
+        let below = self
+            .parts
+            .get(&last)
+            .map_or(metrics.plain.below, |part| part[1]);
+        let [ascent, descent] = [font.output.ascent, font.output.descent].map(f64::from);
+        let [above, around] = if paper { [8., 4.] } else { [1., 0.] };
+        LinePlace {
+            bottom: metrics.below(below),
+            top: metrics.length(ascent + above),
+            middle: metrics.length((ascent - descent) / 2. + around),
+            pitch: metrics.height(font.above + font.below) as i64,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use eoc_model::{Cell, WorksheetGrid};
+
+    use super::*;
+
+    const METRICS: &str = include_str!("../../../../tests/excel/look/row_metrics.tsv");
+    const HEIGHTS: &str = include_str!("../../../../tests/excel/look/rows.tsv");
+    const BASELINES: &str = include_str!("../../../../tests/excel/look/baselines.tsv");
+    /// The screen of the answers.
+    const SCREEN: u32 = 144;
+
+    type Known = BTreeMap<(String, String, u32, u32), PixelMetrics>;
+
+    fn number<T: std::str::FromStr>(text: &str) -> T {
+        text.parse().ok().unwrap()
+    }
+
+    /// Font, style, size and resolution with the metrics of its file.
+    fn known() -> Known {
+        let rows = METRICS.lines().skip(2).map(|line| {
+            let f: Vec<_> = line.split('\t').collect();
+            let metrics = PixelMetrics {
+                em: number(f[4]),
+                ascent: number(f[5]),
+                descent: number(f[6]),
+                leading: number(f[7]),
+                ..PixelMetrics::default()
+            };
+            let key = (f[0].into(), f[1].into(), number(f[2]), number(f[3]));
+            (key, metrics)
+        });
+        rows.collect()
+    }
+
+    fn format(name: &str, style: &str, size: u32) -> (Format, bool) {
+        let font = Format {
+            font_family: Some(name.into()),
+            font_size_hundredths_pt: NonZeroU32::new(size * 100),
+            italic: (style == "i").then_some(true),
+            ..Format::default()
+        };
+        (font, style == "b")
+    }
+
+    /// One row with these fonts in a workbook with the first one as its default.
+    fn row(
+        known: &Known,
+        resolution: u32,
+        fonts: &[(&str, &str, u32)],
+    ) -> (Arc<RowMetrics>, Table) {
+        let font = |&(name, style, size): &(&str, &str, u32)| {
+            let at = |resolution| {
+                let key = (name.to_owned(), style.to_owned(), size, resolution);
+                // The output of a cell matters to its own baseline only.
+                known.get(&key).copied().unwrap_or_default()
+            };
+            FontRow::new(&at(SCREEN), at(resolution), Underline::None)
+        };
+        let mut table = Table::new(4, 4).unwrap();
+        let mut heights = BTreeMap::new();
+        let mut grid = WorksheetGrid::default();
+        for (column, name) in (0..).zip(&fonts[1..]) {
+            let (look, bold) = format(name.0, name.1, name.2);
+            let cell = Cell {
+                text: "x".into(),
+                ..Cell::default()
+            };
+            table.set(0, column, cell).unwrap();
+            grid.update_look(0..1, column..column + 1, |own| own.font = look.clone())
+                .unwrap();
+            grid.set_bold(0..1, column..column + 1, bold).unwrap();
+            heights.insert(key(&look, bold), font(name));
+        }
+        *table.grid_mut() = grid;
+        let metrics = RowMetrics {
+            screen: SCREEN,
+            resolution,
+            plain: font(&fonts[0]),
+            fonts: heights,
+        };
+        (Arc::new(metrics), table)
+    }
+
+    fn height(lines: &RowLines, table: &Table) -> u64 {
+        let tracks = lines.tracks(&table.grid().unwrap().rows).unwrap();
+        tracks
+            .own_size(0)
+            .map_or(lines.standard(), |size| lines.height(size))
+    }
+
+    #[test]
+    fn rows_are_as_high_as_excel_makes_them_on_screen_and_on_paper() {
+        let known = known();
+        let (mut screens, mut pages) = (0, 0);
+        for line in HEIGHTS.lines().skip(2) {
+            let f: Vec<_> = line.split('\t').collect();
+            let fonts = [(f[0], "", number(f[1])), (f[2], f[4], number(f[3]))];
+            let (metrics, table) = row(&known, SCREEN, &fonts);
+            let lines = metrics
+                .rows(&table, &mut |t, r, c| Ok(typed_lines(t, r, c)))
+                .unwrap();
+            let pixels: u64 = number(f[5]);
+            assert_eq!(height(&lines, &table), pixels * 6350, "{line}");
+            screens += 1;
+            let Some(units) = f.get(6).filter(|text| !text.is_empty()) else {
+                continue;
+            };
+            let (metrics, table) = row(&known, PAPER, &fonts);
+            let lines = metrics
+                .rows(&table, &mut |t, r, c| Ok(typed_lines(t, r, c)))
+                .unwrap();
+            let units: u64 = number(units);
+            assert_eq!(height(&lines, &table), units * 1524, "{line}");
+            pages += 1;
+        }
+        assert_eq!((screens, pages), (1100, 560));
+    }
+
+    #[test]
+    fn rows_grow_with_the_lines_of_their_cells_as_in_excel() {
+        const LINES: &str = include_str!("../../../../tests/excel/look/lines.tsv");
+        let known = known();
+        let mut compared = 0;
+        for line in LINES.lines().skip(2) {
+            let f: Vec<_> = line.split('\t').collect();
+            let mut fonts = vec![("Arial", "", 10), (f[0], "", number(f[1]))];
+            let mut counts: Vec<usize> = vec![number(f[2])];
+            if !f[3].is_empty() {
+                fonts.push((f[0], "", number(f[3])));
+                counts.push(number(f[4]));
+            }
+            let (metrics, mut table) = row(&known, SCREEN, &fonts);
+            for (column, count) in (0..).zip(counts) {
+                let cell = Cell {
+                    text: vec!["x"; count].join("\n"),
+                    ..Cell::default()
+                };
+                table.set(0, column, cell).unwrap();
+                let grid = table.grid_mut();
+                grid.set_wrap(0..1, column..column + 1, true).unwrap();
+            }
+            let typed = &mut |t: &Table, r, c| Ok(typed_lines(t, r, c));
+            let lines = metrics.rows(&table, typed).unwrap();
+            let pixels: u64 = number(f[5]);
+            assert_eq!(height(&lines, &table), pixels * 6350, "{line}");
+            // A cell that does not wrap shows one line, and 409.5 points are the limit.
+            table.grid_mut().set_wrap(0..1, 0..2, false).unwrap();
+            let flat = metrics.rows(&table, typed).unwrap();
+            assert!(height(&flat, &table) <= pixels * 6350);
+            table.grid_mut().set_wrap(0..1, 0..1, true).unwrap();
+            let long = metrics.rows(&table, &mut |_, _, _| Ok(u32::MAX)).unwrap();
+            assert_eq!(height(&long, &table), 819 * 6350);
+            compared += 1;
+        }
+        assert_eq!(compared, 130);
+    }
+
+    #[test]
+    fn baselines_on_paper_are_those_of_excel() {
+        let known = known();
+        let mut compared = 0;
+        for line in BASELINES.lines().skip(2) {
+            let f: Vec<_> = line.split('\t').collect();
+            let mut fonts = vec![(f[0], "", number(f[1])), (f[2], "", number(f[3]))];
+            if f[4] != "-" {
+                fonts.push((f[4], "", number(f[5])));
+            }
+            let (metrics, mut table) = row(&known, PAPER, &fonts);
+            let fixed: u64 = number(f[7]);
+            if fixed > 0 {
+                let rows = &mut table.grid_mut().rows;
+                rows.set_size(0..1, Some(fixed * 12_700)).unwrap();
+            }
+            let lines = metrics
+                .rows(&table, &mut |t, r, c| Ok(typed_lines(t, r, c)))
+                .unwrap();
+            let found = height(&lines, &table);
+            assert_eq!(found, number::<u64>(f[8]) * 1524, "{line}");
+            let alignment = match f[6] {
+                "top" => CellVertical::Top,
+                "center" => CellVertical::Center,
+                _ => CellVertical::Bottom,
+            };
+            let place = lines.place(&table, [0, 0], 0);
+            let baseline = place.baseline(alignment, found as i64, 0, 1).unwrap();
+            let expected = number::<i64>(f[9]) * 1524;
+            assert!((baseline - expected).abs() <= 1524, "{line} {baseline}");
+            compared += 1;
+        }
+        assert_eq!(compared, 628);
+    }
+}

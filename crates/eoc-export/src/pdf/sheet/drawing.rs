@@ -191,7 +191,7 @@ impl Painter<'_, '_> {
         else {
             return Ok(());
         };
-        write!(page.images, " /Im{} {} 0 R", placed.id, placed.id)?;
+        page.picture(placed.id);
         self.brush().open(page, figure, key)?;
         writeln!(page.content, "q 1 0 0 -1 0 {} cm", pt(page.height))?;
         page.content.push_str(&placed.commands);
@@ -227,7 +227,7 @@ impl Painter<'_, '_> {
             .picture(picture, place, style.angle, flips, self.subsets.fonts())
             .map_err(failed)?;
         let id = image::surface(&mut self.out, &canvas.into_image())?;
-        write!(page.images, " /Im{id} {id} 0 R")?;
+        page.picture(id);
         self.brush().open(page, figure, key)?;
         writeln!(
             page.content,

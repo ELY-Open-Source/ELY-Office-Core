@@ -129,6 +129,7 @@ fn print(snapshot: &Snapshot, app: DocumentApp) -> Result<usize> {
             let output = SheetOutput::new(snapshot, sheet, Locale::EnUs, &context, 16, never)
                 .map_err(fail)?;
             let options = SheetOptions {
+                screen: 96,
                 style: style(),
                 allow_omissions: false,
                 values: Default::default(),

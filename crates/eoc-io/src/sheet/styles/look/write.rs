@@ -79,7 +79,7 @@ impl<'a, 'i, K: Ord> List<'a, 'i, K> {
     }
 }
 
-fn color(name: &str, [r, g, b]: Rgb) -> String {
+pub(in crate::sheet::styles) fn color(name: &str, [r, g, b]: Rgb) -> String {
     format!(r#"<{name} rgb="FF{r:02X}{g:02X}{b:02X}"/>"#)
 }
 

@@ -216,6 +216,9 @@ fn declare(
 ) -> Result<(Mark, String)> {
     let time = rev.created_unix_ms.ok_or(Error::Unrepresentable)?;
     let meta = metadata_xml(&rev.author, time)?;
+    if rev.end {
+        return Err(Error::Unrepresentable);
+    }
     let (tag, removed) = match &rev.kind {
         RevisionKind::Insertion => ("insertion", String::new()),
         RevisionKind::Deletion { text, formats } => ("deletion", deleted(text, formats, styles)?),

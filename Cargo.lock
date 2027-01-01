@@ -614,6 +614,7 @@ name = "eoc-cli"
 version = "0.1.0"
 dependencies = [
  "eoc",
+ "eoc-worker",
  "msoffice-crypto",
  "serde",
  "serde_json",
@@ -645,6 +646,7 @@ dependencies = [
  "eoc-show",
  "eoc-table",
  "eoc-text",
+ "flate2",
  "hayro-syntax",
  "image",
  "png",
@@ -738,6 +740,7 @@ dependencies = [
  "eoc-text",
  "libm",
  "regex",
+ "regex-syntax",
 ]
 
 [[package]]

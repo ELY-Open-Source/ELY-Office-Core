@@ -19,7 +19,7 @@ impl Model {
         properties.section.as_deref()
     }
 
-    fn body_paragraph(&self, index: usize) -> Option<ObjectId> {
+    pub(crate) fn body_paragraph(&self, index: usize) -> Option<ObjectId> {
         let id = *self.order.get(index)?;
         matches!(self.objects[&id].object.as_ref(), Object::Paragraph(_)).then_some(id)
     }
@@ -30,8 +30,28 @@ impl Model {
         self.set_paragraph_properties(id, properties)
     }
 
-    /// Two sections become one with the page settings of the second. Headers that it took from the first one stay.
-    fn join_sections(&mut self, first: ObjectId, second: ObjectId) -> Result<(), ModelError> {
+    /// The paragraph with the settings of the text that ends before a position.
+    fn section_start(&self, index: usize) -> Option<ObjectId> {
+        let mut paragraphs = (0..index).rev().filter_map(|i| self.body_paragraph(i));
+        let last = paragraphs.next()?;
+        if self.section(last).is_some() {
+            return Some(last);
+        }
+        let mut first = last;
+        paragraphs
+            .find(|&id| {
+                first = id;
+                self.section(id).is_some()
+            })
+            .or(Some(first))
+    }
+
+    /// Two sections become one at `owner`, with the page settings of the second. Headers that it took from the first one stay.
+    fn join_sections(
+        &mut self,
+        [first, second]: [ObjectId; 2],
+        owner: ObjectId,
+    ) -> Result<(), ModelError> {
         let mut section = self.section(second).cloned().unwrap_or_default();
         let kept = section.clone();
         if let Some(before) = self.section(first) {
@@ -39,8 +59,9 @@ impl Model {
             inherit(&mut section.footer, &before.footer);
         }
         self.set_section(first, None)?;
-        self.set_section(second, Some(section))?;
-        self.move_running(first, second, |footer, pages| {
+        self.set_section(second, None)?;
+        self.set_section(owner, Some(section))?;
+        self.move_running(first, owner, |footer, pages| {
             let side = if footer { &kept.footer } else { &kept.header };
             let own = match pages {
                 RunningPages::Odd => &side.odd,
@@ -49,7 +70,20 @@ impl Model {
             };
             own.is_none()
         });
+        self.move_running(second, owner, |_, _| true);
         Ok(())
+    }
+
+    /// The end of the section before this paragraph goes away. The text before it takes the settings that begin here.
+    pub(crate) fn join_section_at(&mut self, second: ObjectId) -> Result<(), ModelError> {
+        if self.section(second).is_none() {
+            return Ok(());
+        }
+        let index = self.index(second)?;
+        match self.section_start(index) {
+            Some(start) => self.join_sections([start, second], start),
+            None => Ok(()),
+        }
     }
 
     /// Before a paragraph leaves the text for good.
@@ -61,7 +95,11 @@ impl Model {
         let opens = self.section(id).is_some();
         match next {
             Some(next) if opens && self.section(next).is_none() => self.pass_section(id, next),
-            Some(next) if opens => self.join_sections(id, next),
+            Some(next) if opens => self.join_sections([id, next], next),
+            // In Word the break stands in the paragraph that goes. ODF starts the pages with the next one, which stays.
+            Some(next) if self.section(next).is_some() && self.has_word_settings() => {
+                self.join_section_at(next)
+            }
             _ => Ok(()),
         }
     }

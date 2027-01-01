@@ -871,6 +871,21 @@ mod tests {
         assert_eq!(objects(&once), blank + 1);
     }
 
+    /// Windows gives the main thread of a worker 1 MiB. Twelve entries make the map split a node.
+    #[test]
+    fn many_documents_fit_on_the_smallest_main_stack() {
+        let work = || {
+            let mut bench = Bench::new();
+            let session = bench.session(2);
+            for request in 1..=40 {
+                let reply = bench.send(create(session, request));
+                assert_eq!(reply.status, Status::Success, "{request}");
+            }
+        };
+        let thread = thread::Builder::new().stack_size(1 << 20).spawn(work);
+        thread.unwrap().join().unwrap();
+    }
+
     #[test]
     fn a_write_that_found_no_room_is_not_reported_as_accepted() {
         let mut bench = Bench::new();

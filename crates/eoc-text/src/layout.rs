@@ -84,6 +84,8 @@ pub struct TextStyle {
     pub grid_emu: Option<i64>,
     pub language: String,
     pub script: Option<[u8; 4]>,
+    /// Text of a shape or a chart. Excel replaces missing fonts there as PowerPoint does.
+    pub drawing: bool,
     pub axes: Vec<Axis>,
     pub features: Vec<Feature>,
 }
@@ -103,6 +105,7 @@ impl Default for TextStyle {
             grid_emu: None,
             language: "und".into(),
             script: None,
+            drawing: false,
             axes: Vec::new(),
             features: Vec::new(),
         }
@@ -432,7 +435,7 @@ impl Fonts {
         word: bool,
     ) -> Result<(LineMetrics, Option<FontId>), LayoutError> {
         style.validate()?;
-        let candidates = self.ranked(&style.families, style.style);
+        let candidates = self.ranked(&style.families, style.style, style.drawing);
         let &(font, _) = candidates.first().ok_or(LayoutError::MissingFont)?;
         let axes = self.info(font)?.resolve_axes(style.style, &style.axes)?;
         let mut metrics = self.run_metrics(font, style, false, &axes)?;

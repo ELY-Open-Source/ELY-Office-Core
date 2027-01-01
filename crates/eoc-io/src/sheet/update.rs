@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use eoc_model::{DateSystem, Table};
+use eoc_model::{DateSystem, Format, Table};
 use roxmltree::Node;
 
 use super::strings::{Shared, editable_value, encode};
@@ -13,7 +13,15 @@ use super::typed::{self, Value};
 
 type Changes<'a> = BTreeMap<(u32, u32), Option<Value<'a>>>;
 
-fn changes<'a>(old: &Table, new: &'a Table) -> Result<Changes<'a>> {
+/// How numbers and fonts of the workbook are stored.
+#[derive(Default)]
+pub(super) struct Text {
+    pub system: DateSystem,
+    /// The font of a plain cell.
+    pub default: Format,
+}
+
+fn changes<'a>(old: &Table, new: &'a Table, default: &Format) -> Result<Changes<'a>> {
     if new.rows() != ROWS || new.columns() != COLUMNS {
         return Err(Error::Unrepresentable);
     }
@@ -26,8 +34,20 @@ fn changes<'a>(old: &Table, new: &'a Table) -> Result<Changes<'a>> {
         if cell.style.is_some() {
             return Err(Error::Unrepresentable);
         }
-        let value = Value::at(new, row, col)?;
-        if old.cell(row, col).is_none() || Value::at(old, row, col)? != value {
+        let mut value = Value::at(new, row, col)?;
+        let runs = new.rich_text(row, col);
+        let refonted = old.rich_text(row, col) != runs;
+        if refonted || old.cell(row, col).is_none() || Value::at(old, row, col)? != value {
+            if !runs.is_empty() {
+                let mut format = default.clone();
+                if let Some(grid) = new.grid() {
+                    if let Some(look) = grid.look(row, col) {
+                        format.overlay(&look.font);
+                    }
+                    format.bold = Some(grid.is_bold(row, col));
+                }
+                value = Value::Rich(super::strings::rich(&cell.text, runs, &format)?);
+            }
             changes.insert((row, col), Some(value));
         }
     }
@@ -345,9 +365,9 @@ pub(super) fn table(
     old: &Table,
     new: &Table,
     shared: &[Shared],
-    system: DateSystem,
+    text: &Text,
 ) -> Result<(String, bool)> {
-    let changes = changes(old, new)?;
+    let changes = changes(old, new, &text.default)?;
     let unmarked = super::group_write::unmarked(source, ns, old)?;
     let plain = super::group_write::dissolve(&unmarked, ns, old, new)?;
     let source = plain.as_ref();
@@ -402,7 +422,7 @@ pub(super) fn table(
         frame: sheet,
         ns,
         shared,
-        system,
+        system: text.system,
     };
     let counts_changed = write_data(&target, changes, structural, &mut edits)?;
     Ok((edits.apply(source)?, counts_changed))

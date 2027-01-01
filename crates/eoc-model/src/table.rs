@@ -13,6 +13,7 @@ mod pivot;
 mod print;
 mod structure;
 mod structured;
+mod styled;
 mod values;
 mod widths;
 
@@ -34,6 +35,7 @@ pub use name::valid_sheet_name;
 pub use pivot::*;
 pub use print::*;
 pub use structured::*;
+pub use styled::{SheetPalette, TableLooks, sheet_tint};
 pub use values::{CellKind, CellValue, MovedFormula, PlacedFormula};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -135,6 +137,29 @@ impl Table {
             merged: OrdSet::new(),
             layout: None,
         })
+    }
+
+    /// Whether only wrapping differs, in cells of this list whose text has a line break.
+    /// Excel switches it on with such an entry, also where formats are locked.
+    pub(crate) fn same_but_line_breaks(
+        &self,
+        other: &Table,
+        cells: impl Iterator<Item = (u32, u32)>,
+    ) -> bool {
+        let mut next = self.clone();
+        for (row, column) in cells {
+            if other.has_line_break(row, column)
+                && other.grid().is_some_and(|g| g.is_wrapped(row, column))
+                && !next.grid().is_some_and(|g| g.is_wrapped(row, column))
+                && next
+                    .grid_mut()
+                    .set_wrap(row..row + 1, column..column + 1, true)
+                    .is_err()
+            {
+                return false;
+            }
+        }
+        next.same_sheet_settings(other)
     }
 
     pub(crate) fn same_sheet_settings(&self, other: &Table) -> bool {

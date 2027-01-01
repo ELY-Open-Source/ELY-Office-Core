@@ -73,13 +73,15 @@ fn measured(fonts: &mut Fonts, base: &TextStyle) -> [u64; 3] {
     bold.style.weight = 700;
     let paragraph = Paragraph::new(256 * EMU_PER_LOGICAL_PX, 20 * EMU_PER_LOGICAL_PX);
     let pixel = EMU_PER_LOGICAL_PX as u64;
-    ["00123", "2", "7"].map(|text| {
+    let mut advance = |text: &str| {
         let result = fonts.layout(text, &bold, &[], &paragraph).unwrap();
         assert_eq!(result.lines.len(), 1);
-        let advance = u64::try_from(result.lines[0].advance).unwrap();
-        // Two logical pixels of inset at each edge of a grid cell.
-        (advance.div_ceil(pixel) + 4) * pixel
-    })
+        u64::try_from(result.lines[0].advance).unwrap()
+    };
+    // Excel leaves a quarter of a digit, rounded up, on both sides and three pixels more.
+    let digit = (advance("0") + pixel / 2) / pixel;
+    let padding = 2 * digit.div_ceil(4) + 3;
+    ["00123", "2", "7"].map(|text| (advance(text).div_ceil(pixel) + padding) * pixel)
 }
 
 fn batch() -> Batch {

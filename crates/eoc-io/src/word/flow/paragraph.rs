@@ -1,6 +1,8 @@
-use eoc_model::{LineSpacing, ParagraphFlow, TabAlignment, TabLeader, TabStop};
+use eoc_model::{LineSpacing, ParagraphFlow, TabAlignment, TabLeader, TabStop, Theme};
 use roxmltree::Node;
 
+use super::decoration::{self, BORDER_KEYS, SHADING_KEYS};
+use super::frame;
 use super::numbering::Key;
 use crate::word::sections::{decimal, measure, on, one};
 use crate::word::{whitespace, xml_space};
@@ -94,7 +96,11 @@ fn tab(node: Node<'_, '_>, w: &str) -> Result<Option<TabStop>> {
     }))
 }
 
-pub(in crate::word) fn read_style(ppr: Node<'_, '_>, w: &str) -> Result<ParagraphFlow> {
+pub(in crate::word) fn read_style(
+    ppr: Node<'_, '_>,
+    w: &str,
+    theme: Option<&Theme>,
+) -> Result<ParagraphFlow> {
     let flag = |key| {
         one(ppr, w, key)?
             .map(|n| on(n.attribute((w, "val")), true))
@@ -117,6 +123,11 @@ pub(in crate::word) fn read_style(ppr: Node<'_, '_>, w: &str) -> Result<Paragrap
         adjust_right_indent: flag("adjustRightInd")?,
         snap_to_grid: flag("snapToGrid")?,
         contextual_spacing: flag("contextualSpacing")?,
+        borders: one(ppr, w, "pBdr")?.and_then(|node| decoration::borders(node, w, theme).0),
+        shading: one(ppr, w, "shd")?.and_then(|node| decoration::shading(node, w, theme)),
+        frame: one(ppr, w, "framePr")?
+            .and_then(|node| frame::read(node, w).ok())
+            .map(Into::into),
         ..ParagraphFlow::default()
     };
     if let Some(node) = one(ppr, w, "ind")? {
@@ -177,6 +188,15 @@ pub(in crate::word) fn repeatable(node: Node<'_, '_>, w: &str) -> bool {
         | "snapToGrid"
         | "contextualSpacing" => simple(node, w, &["val"]),
         "ind" => simple(node, w, INDENT),
+        "framePr" => simple(node, w, frame::KEYS),
+        "shd" => simple(node, w, SHADING_KEYS),
+        "pBdr" => {
+            node.attributes().len() == 0
+                && node.children().all(|n| {
+                    whitespace(n)
+                        || n.tag_name().namespace() == Some(w) && simple(n, w, BORDER_KEYS)
+                })
+        }
         "spacing" => simple(node, w, SPACING),
         "tabs" => {
             node.attributes().len() == 0
@@ -468,6 +488,14 @@ impl Patch<'_, '_, '_> {
             old.page_break_before,
             new.page_break_before,
         )?;
+        if old.frame != new.frame {
+            let mut attrs = Attributes::default();
+            match &new.frame {
+                Some(value) => attrs.0 = frame::values(value),
+                None => attrs.clear(frame::KEYS),
+            }
+            self.change("framePr", Value::Attributes(attrs))?;
+        }
         self.flag("widowControl", old.widow_control, new.widow_control)?;
         if numbering.0 != numbering.1 || old.suppress_numbering != new.suppress_numbering {
             let block = if new.suppress_numbering {
@@ -484,6 +512,26 @@ impl Patch<'_, '_, '_> {
                 })
             };
             self.change("numPr", Value::Block(block))?;
+        }
+        if old.borders != new.borders {
+            let source = self.ppr.map(|pr| one(pr, self.w, "pBdr")).transpose()?;
+            let block = decoration::border_block(
+                old.borders.as_deref(),
+                new.borders.as_deref(),
+                source.flatten(),
+                self.w,
+                &self.declaration,
+            );
+            self.change("pBdr", Value::Block(block))?;
+        }
+        if old.shading != new.shading {
+            let mut attrs = Attributes::default();
+            let values = new.shading.map(decoration::shading_values);
+            for (index, key) in ["fill", "val", "color"].into_iter().enumerate() {
+                attrs.set(key, values.as_ref().map(|v| &v[index]));
+            }
+            attrs.clear(&SHADING_KEYS[3..]);
+            self.change("shd", Value::Attributes(attrs))?;
         }
         if old.tabs != new.tabs {
             self.tabs(&new.tabs)?;

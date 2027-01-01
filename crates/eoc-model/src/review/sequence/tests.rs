@@ -116,7 +116,7 @@ fn check(sequence: &Sequence, expected: &str) {
     assert_eq!(show(sequence), expected);
     let list = sequence.revisions().unwrap();
     let text = text(sequence);
-    crate::review::validate(&text, &list, &mut Default::default()).unwrap();
+    crate::review::validate(&text, &list).unwrap();
     let again = Sequence::new(&text, &[], &list);
     assert_eq!(show(&again), expected, "{list:#?}");
     assert_eq!(again.revisions().unwrap(), list);

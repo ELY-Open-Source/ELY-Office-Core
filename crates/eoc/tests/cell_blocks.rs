@@ -462,6 +462,7 @@ fn tracked_changes_in_cells_are_listed_in_reading_order() {
         let revision = Revision {
             id: RevisionId::new().unwrap(),
             bytes: 0..1,
+            end: false,
             removed: Vec::new(),
             author: "A".into(),
             created_unix_ms: None,

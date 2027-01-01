@@ -62,6 +62,8 @@ pub struct NamedStyle {
     pub flow: ParagraphFlow,
     pub theme_font: Option<ThemeFont>,
     pub theme_color: Option<ThemeColor>,
+    /// Key of the style for a paragraph typed after one of this style. Without it the style goes on.
+    pub next: Option<String>,
 }
 
 impl NamedStyle {
@@ -75,6 +77,7 @@ impl NamedStyle {
             flow: ParagraphFlow::default(),
             theme_font: None,
             theme_color: None,
+            next: None,
         }
     }
 
@@ -339,6 +342,16 @@ impl ParagraphFlow {
         self.keep_next = self.keep_next.or(parent.keep_next);
         self.keep_lines = self.keep_lines.or(parent.keep_lines);
         self.widow_control = self.widow_control.or(parent.widow_control);
+        self.shading = self.shading.or(parent.shading);
+        if self.frame.is_none() {
+            self.frame.clone_from(&parent.frame);
+        }
+        if let Some(above) = &parent.borders {
+            match &mut self.borders {
+                Some(own) => Arc::make_mut(own).inherit(above),
+                own => *own = Some(Arc::clone(above)),
+            }
+        }
         if !parent.tabs.is_empty() {
             let mut tabs: BTreeMap<_, _> = parent.tabs.iter().map(|t| (t.position, *t)).collect();
             tabs.extend(self.tabs.iter().map(|t| (t.position, *t)));

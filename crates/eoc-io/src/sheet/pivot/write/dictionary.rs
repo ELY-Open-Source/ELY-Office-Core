@@ -301,7 +301,21 @@ fn collect(
             source.items.insert(item, budget)?;
         }
     }
-    // A base item can be one that the records no longer have.
+    // An item that was formatted by hand can be one that the records no longer have.
+    let paints = reports.iter().flat_map(|report| &report.layout.painted);
+    for (key, items) in paints.flat_map(|paint| &paint.picks) {
+        if key.field as usize == index
+            && key.name.is_none()
+            && fields
+                .iter()
+                .all(|f| f.name().is_some() || f.group.is_none())
+        {
+            for item in items {
+                source.items.insert(item, budget)?;
+            }
+        }
+    }
+    // So can a base item.
     let shows = reports.iter().flat_map(|report| &report.layout.values);
     for show in shows.filter_map(|value| value.show.as_ref()) {
         if let (_, _, Some(key), Some(PivotBase::Item(item))) = show::parts(show)

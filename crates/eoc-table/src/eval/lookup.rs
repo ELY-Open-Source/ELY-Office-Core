@@ -1,7 +1,7 @@
 mod arrays;
 mod matrix;
+pub(super) mod places;
 mod search;
-pub(super) mod shapes;
 pub(super) use search::Indexes;
 
 use super::{
@@ -9,9 +9,9 @@ use super::{
 };
 
 type Args = std::vec::IntoIter<Operand>;
-type Checked<T> = std::result::Result<T, Failure>;
+pub(super) type Checked<T> = std::result::Result<T, Failure>;
 
-enum Failure {
+pub(super) enum Failure {
     Cell(Value),
     Eval(EvalError),
 }
@@ -28,7 +28,7 @@ impl From<Value> for Failure {
     }
 }
 
-fn finish<T: From<Operand>>(value: Checked<T>) -> Result<T> {
+pub(super) fn finish<T: From<Operand>>(value: Checked<T>) -> Result<T> {
     match value {
         Ok(found) => Ok(found),
         Err(Failure::Cell(value)) => Ok(Operand::Scalar(value).into()),
@@ -48,7 +48,7 @@ fn next(args: &mut Args) -> Checked<Operand> {
     Ok(args.next().ok_or_else(invalid)?)
 }
 
-fn rectangle(source: &Operand) -> Checked<Shape> {
+pub(super) fn rectangle(source: &Operand) -> Checked<Shape> {
     match source {
         Operand::Scalar(e @ Value::Error(_)) => Err(e.clone().into()),
         Operand::Areas(areas) if areas.len() != 1 => Err(invalid().into()),
@@ -61,14 +61,22 @@ fn integer(value: &Value, culture: super::Culture) -> scalar::Scalar<i64> {
     Ok(scalar::numeric(value, culture)?.trunc() as i64)
 }
 
-fn optional_number(engine: &mut Engine<'_>, input: Option<Operand>, default: i64) -> Checked<i64> {
+pub(super) fn optional_number(
+    engine: &mut Engine<'_>,
+    input: Option<Operand>,
+    default: i64,
+) -> Checked<i64> {
     match input {
         None | Some(Operand::Missing) => Ok(default),
         Some(input) => Ok(integer(&engine.scalar(input)?, engine.culture)?),
     }
 }
 
-fn optional_bool(engine: &mut Engine<'_>, input: Option<Operand>, default: bool) -> Checked<bool> {
+pub(super) fn optional_bool(
+    engine: &mut Engine<'_>,
+    input: Option<Operand>,
+    default: bool,
+) -> Checked<bool> {
     match input {
         None | Some(Operand::Missing) => Ok(default),
         Some(input) => Ok(scalar::logical(&engine.scalar(input)?)?),
@@ -93,7 +101,7 @@ fn charge_value(engine: &mut Engine<'_>, value: &Value) -> Result<()> {
     Ok(())
 }
 
-fn store(engine: &mut Engine<'_>, grid: &mut Grid, value: Value) -> Checked<()> {
+pub(super) fn store(engine: &mut Engine<'_>, grid: &mut Grid, value: Value) -> Checked<()> {
     engine.batch(grid.values.len())?;
     charge_value(engine, &value)?;
     grid.values.push(value);
@@ -102,7 +110,7 @@ fn store(engine: &mut Engine<'_>, grid: &mut Grid, value: Value) -> Checked<()> 
 
 // The variant order also defines ascending sort order. A blank is distinct from zero and "".
 #[derive(Eq, PartialEq, Ord, PartialOrd, Hash)]
-enum Key {
+pub(super) enum Key {
     Number(u64),
     Text(String),
     Boolean(bool),
@@ -117,14 +125,14 @@ impl Key {
         Ok(key)
     }
 
-    fn bytes(&self) -> usize {
+    pub(super) fn bytes(&self) -> usize {
         match self {
             Self::Text(s) | Self::Error(_, s) => s.len(),
             _ => 0,
         }
     }
 
-    fn of(value: &Value) -> Self {
+    pub(super) fn of(value: &Value) -> Self {
         match value {
             Value::Blank => Self::Blank,
             Value::Boolean(b) => Self::Boolean(*b),
@@ -239,7 +247,7 @@ fn location(engine: &mut Engine<'_>, name: &str, input: Option<Operand>) -> Chec
     })?)
 }
 
-fn slice(
+pub(super) fn slice(
     engine: &mut Engine<'_>,
     source: &Operand,
     row: u32,

@@ -20,7 +20,7 @@ pub(super) const METRICS_BYTES: usize = 256;
 
 #[derive(Default)]
 pub(crate) struct Reused {
-    rankings: HashMap<FontStyle, HashMap<Vec<String>, Candidates>>,
+    rankings: HashMap<(FontStyle, bool), HashMap<Vec<String>, Candidates>>,
     ranked: usize,
     plans: HashMap<Setup, Arc<ShapePlan>>,
     metrics: HashMap<Key, Metrics>,
@@ -67,20 +67,26 @@ impl Fonts {
         store(&mut cache.reused);
     }
 
-    pub(crate) fn ranked(&self, families: &[String], style: FontStyle) -> Candidates {
+    /// `drawing` as in `TextStyle`.
+    pub(crate) fn ranked(
+        &self,
+        families: &[String],
+        style: FontStyle,
+        drawing: bool,
+    ) -> Candidates {
         if let Some(known) = self
             .cache
             .lock()
             .reused
             .rankings
-            .get(&style)
+            .get(&(style, drawing))
             .and_then(|by_family| by_family.get(families))
         {
             return known.clone();
         }
-        let ranking: Candidates = self.rank(families, style).into();
+        let ranking: Candidates = self.rank(families, style, drawing).into();
         self.keep(size_of_val(&*ranking), |reused| {
-            let known = reused.rankings.entry(style).or_default();
+            let known = reused.rankings.entry((style, drawing)).or_default();
             if known.insert(families.to_vec(), ranking.clone()).is_none() {
                 reused.ranked += 1;
             }

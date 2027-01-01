@@ -191,13 +191,22 @@ fn stops() -> Vec<ColorStop> {
 #[test]
 fn linear_and_radial_gradients_interpolate_at_pixel_centers_and_clamp_at_the_end() {
     let mut model = Model::default();
+    // Three different colors mix evenly. Two follow PowerPoint's curve, see `blended`.
+    let mut even = stops();
+    even.insert(
+        1,
+        ColorStop {
+            offset: 50_000,
+            rgba: [100, 50, 0, 255],
+        },
+    );
     let horizontal = insert(
         &mut model,
         Shape::Rectangle,
         [0, 0, 10, 10],
         filled(Fill::Linear {
             angle: 0,
-            stops: stops(),
+            stops: even.clone(),
         }),
     );
     let vertical = insert(
@@ -206,7 +215,7 @@ fn linear_and_radial_gradients_interpolate_at_pixel_centers_and_clamp_at_the_end
         [12, 0, 10, 10],
         filled(Fill::Linear {
             angle: 90 * 60_000,
-            stops: stops(),
+            stops: even,
         }),
     );
     let radial = insert(

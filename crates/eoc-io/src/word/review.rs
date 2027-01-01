@@ -1,6 +1,8 @@
 //! ECMA-376-1 §§17.13.4 and 17.13.5. The model uses final-text byte offsets.
 mod changes;
 mod comments;
+mod earlier;
+mod joined;
 mod place;
 mod render;
 mod weave;
@@ -11,8 +13,9 @@ use std::ops::Range;
 
 use eoc_model::{
     Comment, CommentId, CommentReply, CommentTarget, CommentThread, DiagnosticKind, Format,
-    Location, Model, ModelError, Object, ObjectId, PriorParagraph, ReviewMark, ReviewPart,
-    Revision, RevisionId, RevisionKind, StyleId, TextFormat, review_list, review_parts,
+    Location, Model, ModelError, Object, ObjectId, PriorParagraph, ReviewEnd, ReviewMark,
+    ReviewPart, Revision, RevisionId, RevisionKind, StyleId, TextFormat, review_end, review_list,
+    review_parts,
 };
 use roxmltree::Node;
 
@@ -21,6 +24,9 @@ use crate::opc::Opc;
 use crate::xml::{self, Edits};
 use crate::{Error, MAX_EXPANDED_BYTES, Parts, Result};
 
+pub(super) use changes::tracked;
+pub(super) use earlier::write as write_earlier;
+pub(crate) use joined::join_source;
 pub(super) use place::carried;
 pub(super) use write::{defer, write};
 
@@ -31,6 +37,11 @@ pub(super) fn comment_marks(ns: &str, key: i64) -> (String, String) {
 fn charge(remaining: &mut usize, amount: usize) -> Result<()> {
     *remaining = remaining.checked_sub(amount).ok_or(Error::Limit)?;
     Ok(())
+}
+
+/// The only child with this name.
+fn child<'a, 'i>(parent: Node<'a, 'i>, w: &str, tag: &str) -> Result<Option<Node<'a, 'i>>> {
+    changes::one(parent, w, tag).map_err(|_| Error::Unrepresentable)
 }
 
 fn attr(value: &str) -> Result<String> {

@@ -226,3 +226,36 @@ fn resolved_coordinates_are_sorted_clamped_and_limited_to_this_face() {
         ));
     }
 }
+
+/// In Word a line of Calibri is not higher for a sign in Cambria Math. The numbers are those of
+/// Cambria Math, measured with Word 16.0.20625.
+#[test]
+fn the_flag_for_typographic_metrics_holds_in_old_tables_too() {
+    let latin = include_bytes!("../../../../tests/fixtures/fonts/Latn/font.ttf");
+    let count = usize::from(u16::from_be_bytes([latin[4], latin[5]]));
+    let table = |tag: &[u8; 4]| {
+        let mut records = (0..count).map(|index| 12 + 16 * index);
+        let at = records.find(|&at| &latin[at..at + 4] == tag).unwrap();
+        u32::from_be_bytes(latin[at + 8..at + 12].try_into().unwrap()) as usize
+    };
+    let line = |version: i16, flags: i16| {
+        let mut data = latin.to_vec();
+        let mut put = |at: usize, value: i16| {
+            data[at..at + 2].copy_from_slice(&value.to_be_bytes());
+        };
+        let (os2, hhea) = (table(b"OS/2"), table(b"hhea"));
+        put(os2, version);
+        put(os2 + 62, flags);
+        for (at, value) in [(68, 1595), (70, -455), (72, 353), (74, 6383), (76, 5045)] {
+            put(os2 + at, value);
+        }
+        for (at, value) in [(4, 1595), (6, -455), (8, 353)] {
+            put(hhea + at, value);
+        }
+        word_line(&Face::parse(&data, 0).unwrap())
+    };
+    for version in [3, 4] {
+        assert_eq!(line(version, 0x40), [638_300, 504_500], "{version}");
+        assert_eq!(line(version, 0xc0), [194_800, 45_500], "{version}");
+    }
+}

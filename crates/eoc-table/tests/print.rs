@@ -326,6 +326,9 @@ fn fit_uses_unbroken_tracks_and_repeated_titles_for_every_independent_area()
 #[test]
 fn automatic_bounds_ignore_hidden_content_but_include_the_visible_merged_anchor()
 -> Result<(), RenderError> {
+    // Rows and columns of the last cell. Printing starts at the first shown column.
+    const ROW: u32 = 20;
+    const COLUMN: u32 = 5;
     let doc = new_workbook()?;
     let empty = doc.snapshot()?;
     let id = empty.model().order()[0];
@@ -337,21 +340,21 @@ fn automatic_bounds_ignore_hidden_content_but_include_the_visible_merged_anchor(
     })?;
     assert!(paginate(&invisible, id, 0)?.pages().is_empty());
     let state = doc.edit(invisible.version(), |tx| {
-        edit::set_value(tx, cell(id, ROWS - 2, COLS - 2), CellValue::Number(0.))?;
+        edit::set_value(tx, cell(id, ROW, COLUMN), CellValue::Number(0.))?;
         edit::merge(
             tx,
             CellRange {
                 table: id,
-                first_row: ROWS - 2,
-                first_column: COLS - 2,
+                first_row: ROW,
+                first_column: COLUMN,
                 row_count: 2,
                 column_count: 2,
             },
         )
     })?;
     let plan = paginate(&state, id, 1)?;
-    assert_eq!(bodies(&plan), [area(ROWS - 2..ROWS, COLS - 2..COLS)]);
-    let merged = plan.rect(0, ROWS - 2..ROWS, COLS - 2..COLS).unwrap();
+    assert_eq!(bodies(&plan), [area(0..ROW + 2, 1..COLUMN + 2)]);
+    let merged = plan.rect(0, ROW..ROW + 2, COLUMN..COLUMN + 2).unwrap();
     assert_eq!(merged.width, 2 * DEFAULT_COLUMN_WIDTH);
     assert_eq!(merged.height, 2 * DEFAULT_ROW_HEIGHT);
     assert!(plan.rect(0, 0..1, 0..1).is_none());
@@ -368,7 +371,7 @@ fn automatic_bounds_ignore_hidden_content_but_include_the_visible_merged_anchor(
     let plan = paginate(&explicit, id, 1)?;
     assert_eq!(bodies(&plan), [area(4..5, 5..6)]);
     assert_eq!(plan.pages()[0].area, 1);
-    assert!(plan.rect(0, ROWS - 2..ROWS, COLS - 2..COLS).is_none());
+    assert!(plan.rect(0, ROW..ROW + 2, COLUMN..COLUMN + 2).is_none());
     let off = doc.edit(explicit.version(), |tx| {
         set_settings(
             tx,
@@ -400,7 +403,7 @@ fn confirmed_spills_expand_auto_bounds_and_print_edits_preserve_the_calculation_
         edit::set_value(tx, formula, CellValue::Formula("=SEQUENCE(2,3)".into()))
     })?;
     let initial = paginate(&data, id, 1)?;
-    assert_eq!(bodies(&initial), [area(9..10, 4..5)]);
+    assert_eq!(bodies(&initial), [area(0..10, 0..5)]);
     let result = Calculator::default()
         .calculate(
             &doc,
@@ -421,7 +424,7 @@ fn confirmed_spills_expand_auto_bounds_and_print_edits_preserve_the_calculation_
     );
     let plan = paginate(&computed, id, 1)?;
     assert_ne!(initial.version().calculation, plan.version().calculation);
-    assert_eq!(bodies(&plan), [area(9..11, 4..7)]);
+    assert_eq!(bodies(&plan), [area(0..11, 0..7)]);
     let edited = doc.edit(computed.version(), |tx| {
         set_settings(
             tx,
@@ -443,7 +446,7 @@ fn confirmed_spills_expand_auto_bounds_and_print_edits_preserve_the_calculation_
     assert_eq!(landscape.pages()[0].width, plan.pages()[0].height);
     assert_eq!(landscape.pages()[0].height, plan.pages()[0].width);
     assert_eq!(bodies(&landscape), bodies(&plan));
-    assert_eq!(initial.pages()[0].rows, 9..10);
+    assert_eq!(initial.pages()[0].rows, 0..10);
     Ok(())
 }
 

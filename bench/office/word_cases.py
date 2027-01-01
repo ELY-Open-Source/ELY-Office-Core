@@ -99,12 +99,15 @@ def printed(path):
         return []
     import pymupdf
     with pymupdf.open(path) as pdf:
-        return [(word[4], word[0]) for page in pdf for word in page.get_text("words", sort=False)]
+        return [(word[4], word[0], number, word[1]) for number, page in enumerate(pdf, 1) for word in page.get_text("words", sort=False)]
 
 
-def answer(record, words):
-    """One row per line: page | top | x:text | x:text, from the position of every word start."""
-    rows, found = [], iter(words)
+def answer(record, words, ordered=True):
+    """One row per line: page | top | x:text | x:text, from the position of every word start.
+
+    Word prints a frame behind the text beside it. Then each word takes the nearest equal one on its page,
+    because Word does not count the indent of a first line there when it states a position."""
+    rows, found, free = [], iter(words), list(words)
     for start, end, text, *_ in record["layout"]["paragraphs"]:
         if text == "\r\x07":
             continue  # The end of a row, or an empty cell.
@@ -112,10 +115,17 @@ def answer(record, words):
         last = None
         for (at, page, x, y), following in zip(own, [p[0] for p in own[1:]] + [end]):
             piece = text[at - start:following - start].rstrip("\r\x07")
-            if words and piece.strip():
-                word, x = next(found, ("", x))
+            if words and piece.strip() and ordered:
+                word, x, *_ = next(found, ("", x))
                 if word != piece.strip():
+                    return answer(record, words, False)
+            elif words and piece.strip():
+                near = [w for w in free if w[0] == piece.strip() and w[2] == page and abs(w[3] - y) < 20]
+                if not near:
                     return answer(record, [])
+                best = min(near, key=lambda w: abs(w[3] - y) + abs(w[1] - x) / 4)
+                free.remove(best)
+                x = best[1]
             piece = piece.replace("\x0b", "\\n").replace("\x0c", "\\n").replace("\t", "\\t").replace("\x1f", "\u00ad").replace("\x1e", "\u2011")
             if last != (page, y):
                 rows.append(f"{page} | {y:.2f}")

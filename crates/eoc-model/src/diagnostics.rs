@@ -80,6 +80,8 @@ pub enum Impact {
     NotOnSlide,
     /// Notes or comments of the slide are not read in full. The slide itself is complete.
     NotesIncomplete,
+    /// A fill or line is not drawn. Place, size and text of the object are exact.
+    PaintIncomplete,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -179,6 +181,14 @@ impl Model {
         };
         let mut issue = Diagnostic::new(DiagnosticKind::UnsupportedObject, location);
         issue.impact = Impact::LayoutMayDiffer;
+        self.add_issue(issue, None)
+    }
+
+    /// Records a fill or line that is kept in the source but not drawn.
+    pub fn report_paint(&mut self, location: Location) -> Result<(), ModelError> {
+        location.object().ok_or(ModelError::InvalidLocation)?;
+        let mut issue = Diagnostic::new(DiagnosticKind::UnknownLayoutOption, location);
+        issue.impact = Impact::PaintIncomplete;
         self.add_issue(issue, None)
     }
 
@@ -720,8 +730,39 @@ impl Model {
         self.default_fonts = faces.map(Arc::new);
     }
 
+    /// The family that a sign gets which Word inserts after the text before `byte`.
+    pub fn inserted_family(
+        &self,
+        id: ObjectId,
+        byte: usize,
+        sign: char,
+    ) -> Result<Option<String>, ModelError> {
+        let value = EditTarget::Object(id).text(self)?;
+        let before = value.get(..byte).ok_or(ModelError::InvalidLocation)?;
+        let at = before.char_indices().last().map_or(0, |(at, _)| at);
+        let inherited = self.block_format(id)?;
+        let direct = self.text_formats(id)?;
+        let styled = self.styled_formats(id, direct)?;
+        let runs = self.font_runs((id, None), value);
+        let mut resolve = run_at(
+            self.theme(),
+            inherited.font_family.as_deref(),
+            runs.as_deref(),
+            styled.as_ref(),
+            direct,
+            self.default_fonts(),
+        );
+        Ok(resolve(at, sign).0.map(str::to_owned))
+    }
+
     /// The resolved format of a paragraph mark, with the family that measures it.
     pub fn mark_format(&self, id: ObjectId) -> Result<Format, ModelError> {
+        self.mark_format_of(id, '\r')
+    }
+
+    /// The same for another character. A list number has the format of the mark, and its
+    /// characters take the font of their script.
+    pub fn mark_format_of(&self, id: ObjectId, c: char) -> Result<Format, ModelError> {
         let mut format = self.block_format(id)?;
         let direct = &self.paragraph_properties(id)?.mark;
         let styled = format.font_family.take();
@@ -730,14 +771,14 @@ impl Model {
             let faces = self.fonts.get(&(id, None)).and_then(FontRuns::last);
             let family = match faces.map(|run| &run.source) {
                 Some(FontSource::Mark(faces)) => faces
-                    .family('\r', self.theme())
+                    .family(c, self.theme())
                     .map(str::to_owned)
                     .or_else(|| styled.filter(|_| faces.inherit_missing)),
                 _ => styled,
             };
             format.font_family = family.or_else(|| {
                 self.default_fonts()
-                    .and_then(|faces| faces.family('\r', self.theme()))
+                    .and_then(|faces| faces.family(c, self.theme()))
                     .map(str::to_owned)
             });
         }
@@ -1064,6 +1105,41 @@ impl Model {
         self.resolve_layout_formats(target, value, direct)
     }
 
+    /// The font of a table cell apart from the fonts of its single characters.
+    pub fn cell_format(&self, cell: crate::CellAddress) -> Result<Format, ModelError> {
+        let Object::Table(table) = self.object(cell.table)? else {
+            return Err(ModelError::InvalidCell(cell));
+        };
+        let mut format = self.block_format(cell.table)?;
+        let key = (cell.row, cell.column);
+        if let Some(layout) = table
+            .document_layout()
+            .and_then(|layout| layout.cells.get(&key))
+        {
+            format.overlay(&layout.format);
+        }
+        if let Some(style) = table.cell(cell.row, cell.column).and_then(|c| c.style) {
+            let explicit = self.resolve_style(style)?;
+            let family = explicit
+                .font_family
+                .as_deref()
+                .or(format.font_family.as_deref());
+            format = effective(&format, &explicit, family);
+        }
+        if !table.structured_tables().is_empty() {
+            format.overlay(&self.table_looks(table).format(cell.row, cell.column));
+        }
+        if let Some(grid) = table.grid() {
+            if let Some(look) = grid.look(cell.row, cell.column) {
+                format.overlay(&look.font);
+            }
+            if grid.is_bold(cell.row, cell.column) {
+                format.bold = Some(true);
+            }
+        }
+        Ok(format)
+    }
+
     fn resolve_layout_formats(
         &self,
         target: EditTarget,
@@ -1074,39 +1150,16 @@ impl Model {
             return Ok(Vec::new());
         }
         let id = target.object();
-        let entry = self.entry(id)?;
-        let mut inherited = self.block_format(id)?;
         let styled = self.styled_formats(id, direct)?;
-        let (cell, formats) = match target {
-            EditTarget::Object(_) => (None, styled.as_ref()),
+        let (cell, inherited, formats) = match target {
+            EditTarget::Object(_) => (None, self.block_format(id)?, styled.as_ref()),
             EditTarget::Cell(address) => {
-                let Object::Table(table) = entry.object.as_ref() else {
+                let Object::Table(table) = self.object(id)? else {
                     return Err(ModelError::InvalidCell(address));
                 };
-                if let Some(layout) = table
-                    .document_layout()
-                    .and_then(|layout| layout.cells.get(&(address.row, address.column)))
-                {
-                    inherited.overlay(&layout.format);
-                }
-                if let Some(style) = table
-                    .cell(address.row, address.column)
-                    .and_then(|c| c.style)
-                {
-                    let explicit = self.resolve_style(style)?;
-                    let family = explicit
-                        .font_family
-                        .as_deref()
-                        .or(inherited.font_family.as_deref());
-                    inherited = effective(&inherited, &explicit, family);
-                }
-                if table
-                    .grid()
-                    .is_some_and(|grid| grid.is_bold(address.row, address.column))
-                {
-                    inherited.bold = Some(true);
-                }
-                (Some((address.row, address.column)), &[][..])
+                let (row, column) = (address.row, address.column);
+                let runs = table.rich_text(row, column);
+                (Some((row, column)), self.cell_format(address)?, runs)
             }
         };
         let runs = self.font_runs((id, cell), value);
@@ -1249,37 +1302,22 @@ impl Snapshot {
                 );
             } else if let Object::Table(table) = entry.object.as_ref() {
                 for ((row, column), cell) in table.cells() {
-                    let explicit = cell
-                        .style
-                        .map(|s| model.resolve_style(s))
-                        .transpose()?
-                        .and_then(|s| s.font_family);
                     let cell_id = CellAddress {
                         table: id,
                         row,
                         column,
                     };
+                    let inherited = model.cell_format(cell_id)?.font_family;
+                    let runs = table.rich_text(row, column);
                     check_runs(
                         &mut issues,
                         fonts,
                         &cell.text,
-                        (
-                            explicit
-                                .as_deref()
-                                .or_else(|| {
-                                    table
-                                        .document_layout()
-                                        .and_then(|l| l.cells.get(&(row, column)))
-                                        .and_then(|l| l.format.font_family.as_deref())
-                                })
-                                .or(inherited.as_deref()),
-                            model.theme(),
-                            model.default_fonts(),
-                        ),
+                        (inherited.as_deref(), model.theme(), model.default_fonts()),
                         model
                             .font_runs((id, Some((row, column))), &cell.text)
                             .as_deref(),
-                        (&[], &[]),
+                        (runs, &[]),
                         |bytes, family| Location::CellText {
                             cell: cell_id,
                             bytes,

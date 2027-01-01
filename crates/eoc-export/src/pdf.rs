@@ -5,6 +5,7 @@ mod gradient;
 mod image;
 mod metadata;
 mod navigation;
+mod pattern;
 mod shaped;
 pub(crate) mod sheet;
 pub(crate) mod show;
@@ -19,7 +20,7 @@ use crate::structure::{
     Key, Node, TreeError,
     document::{LineTags, Tagged, build},
 };
-use eoc_doc::{OutputPage, PrintedImage, PrintedLine, PrintedRect};
+use eoc_doc::{OutputPage, PrintedImage, PrintedLine, PrintedRect, Turn};
 use eoc_model::{EMU_PER_PT, ModelError, ObjectId, Snapshot};
 use eoc_render::ImageError;
 use eoc_text::{FontId, Fonts, LayoutError};
@@ -132,6 +133,14 @@ impl Page {
         })
     }
 
+    /// Names a picture among the resources of this page, once.
+    fn picture(&mut self, id: Id) {
+        let entry = format!(" /Im{id} {id} 0 R");
+        if !self.images.contains(&entry) {
+            self.images.push_str(&entry);
+        }
+    }
+
     fn begin(&mut self, out: &mut Writer<'_>, tags: &mut Tags, node: Node, key: Key) -> Result<()> {
         let index = self.parents.len();
         let (id, role) = tags.mark(out, self.id, index, node, key)?;
@@ -175,7 +184,7 @@ impl Page {
         let Some(placed) = image::place(out, snapshot.model(), fonts, source, image)? else {
             return Ok(false);
         };
-        write!(self.images, " /Im{} {} 0 R", placed.id, placed.id)?;
+        self.picture(placed.id);
         let [left, right] =
             [image.bounds.left, image.bounds.right].map(|x| x.clamp(0, source.width));
         let [top, bottom] =
@@ -202,11 +211,10 @@ impl Page {
         if !line.ruby.is_empty() || line.clusters.iter().any(|c| c.sideways) {
             return Err(PdfError::Unsupported(item.object));
         }
-        if item.x < 0
-            || line.advance < 0
-            || line.advance > source.width - item.x
+        // The page box cuts off what reaches beyond the sides, and the page names it as overflow.
+        if line.advance < 0
             || line.thickness <= 0
-            || line.thickness > self.height
+            || line.thickness > self.height.max(source.width)
             || !(0..=self.height).contains(&item.baseline)
         {
             return Err(invalid);
@@ -218,7 +226,7 @@ impl Page {
                 Err(invalid)
             };
         }
-        if item.clip {
+        if item.clip && item.turn == Turn::None {
             let (bottom, top) = self.line_band(item)?;
             if bottom < 0 || top > self.height {
                 return Err(invalid);
@@ -301,15 +309,16 @@ impl Page {
             None => line.bytes.start,
         };
         if item.clip {
-            let (bottom, _) = self.line_band(item)?;
-            // Clip vertically across the entire line, including overhangs between styled runs.
-            writeln!(
-                self.content,
-                "q\n0 {} {} {} re W n",
-                pt(bottom),
-                pt(source.width),
-                pt(line.thickness)
-            )?;
+            // Clip across the entire line, including overhangs between styled runs.
+            let b = item.bounds();
+            let (x, y, width, height) = if item.turn == Turn::None {
+                let (bottom, _) = self.line_band(item)?;
+                (0, bottom, source.width, line.thickness)
+            } else {
+                (b.left, 0, b.right - b.left, self.height)
+            };
+            let [x, y, width, height] = [x, y, width, height].map(pt);
+            writeln!(self.content, "q\n{x} {y} {width} {height} re W n")?;
         }
         self.content.push_str(&color(item.color));
         if let Some(value) = actual {
@@ -323,7 +332,12 @@ impl Page {
             self.content.push_str("BT\n");
         }
         let mut current = None;
-        let y = pt(self.height - item.baseline);
+        // Cosine and sine of the angle of the line, which PDF counts against the clock.
+        let (cos, sin) = match item.turn {
+            Turn::None => (1, 0),
+            Turn::Clockwise => (0, -1),
+            Turn::Counterclockwise => (0, 1),
+        };
         for (index, cluster) in line.clusters[clusters].iter().enumerate() {
             if index.is_multiple_of(128) {
                 out.check()?;
@@ -340,17 +354,16 @@ impl Page {
                 return Err(invalid);
             }
             let text = item.text.get(cluster.bytes.clone()).ok_or(invalid)?;
-            let x = pt(item.x + cluster.start);
+            let (x, y) = item.on_page(item.x + cluster.start, item.baseline);
+            let (x, y) = (pt(x), pt(self.height - y));
+            let (wide, high) = (cluster.x_size_emu, cluster.size_emu);
+            let matrix = [wide * cos, wide * sin, -high * sin, high * cos].map(pt);
+            let [a, b, c, d] = matrix;
             cursor = cluster.bytes.end;
             if item.repeated {
                 if let Some(id) = subsets.artifact(out, cluster, text, &item.issues)? {
                     self.forms.insert(id);
-                    writeln!(
-                        self.content,
-                        "q {} 0 0 {} {x} {y} cm /G{id} Do Q",
-                        pt(cluster.x_size_emu),
-                        pt(cluster.size_emu)
-                    )?;
+                    writeln!(self.content, "q {a} {b} {c} {d} {x} {y} cm /G{id} Do Q")?;
                 }
                 continue;
             }
@@ -362,9 +375,7 @@ impl Page {
             }
             writeln!(
                 self.content,
-                "{} 0 0 {} {x} {y} Tm <{:02X}> Tj",
-                pt(cluster.x_size_emu),
-                pt(cluster.size_emu),
+                "{a} {b} {c} {d} {x} {y} Tm <{:02X}> Tj",
                 code.byte
             )?;
         }

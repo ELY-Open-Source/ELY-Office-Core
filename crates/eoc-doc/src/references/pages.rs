@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, ops::Range};
 use eoc_model::{NumberFormat, ObjectId, Section, SectionBreak};
 
 use super::{FieldId, ReferenceError, ReferenceIndex};
-use crate::{OutputPage, lists::number, pages::displayed};
+use crate::{OutputPage, Shown, lists::number, pages::displayed};
 
 #[derive(Clone, Copy, Debug)]
 pub struct FieldPages<'a> {
@@ -67,6 +67,30 @@ impl<'a> Layout<'a> {
         Ok(layout)
     }
 
+    /// Gives each paragraph of the document its part of the text that a view has joined.
+    pub fn relocate(&mut self, shown: &Shown) {
+        let mut spans = BTreeMap::new();
+        for place in shown.joined() {
+            let end = shown
+                .pieces(place.shown)
+                .map(|piece| piece.at)
+                .find(|&at| at > place.at)
+                .unwrap_or(usize::MAX);
+            let mut own = Vec::new();
+            for (range, page) in self.spans.get(&place.shown).into_iter().flatten() {
+                if range.start <= end && range.end >= place.at {
+                    let start = range.start.max(place.at) - place.at;
+                    own.push((start..range.end.min(end) - place.at, *page));
+                }
+            }
+            if own.is_empty() {
+                own.extend(self.pages.pages.get(&place.shown).map(|&page| (0..0, page)));
+            }
+            spans.insert(place.id, own);
+        }
+        self.spans.extend(spans);
+    }
+
     pub fn project(
         &mut self,
         model: &eoc_model::Model,
@@ -123,10 +147,13 @@ impl<'a> Layout<'a> {
         field: FieldId,
         paragraph: ObjectId,
     ) -> Result<u32, ReferenceError> {
+        let spans = self.spans.get(&paragraph);
+        let first = spans.and_then(|spans| spans.first()).map(|(_, page)| page);
         let &page = self
             .pages
             .pages
             .get(&paragraph)
+            .or(first)
             .ok_or(ReferenceError::MissingPage { field, paragraph })?;
         if page == 0 || page > self.pages.total {
             return Err(ReferenceError::InvalidPage { field, paragraph });

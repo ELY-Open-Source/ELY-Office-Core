@@ -2,7 +2,8 @@ use crate::odf::read_rgb as rgb;
 use std::collections::BTreeMap;
 
 use eoc_model::{
-    BorderStyle, CellBorder, CellDirection, CellLayout, EMU_PER_PT, RowLayout, VerticalAlign,
+    Alignment, BorderStyle, CellBorder, CellDirection, CellLayout, EMU_PER_PT, RowLayout,
+    VerticalAlign,
 };
 
 use super::super::{
@@ -23,6 +24,8 @@ pub(super) struct Catalog<'a, 'i> {
 #[derive(Default)]
 pub(super) struct Values {
     pub width: Option<u32>,
+    pub align: Option<Alignment>,
+    pub indent: Option<i32>,
     pub optimal: Option<bool>,
     pub row: RowLayout,
     pub cell: CellLayout,
@@ -309,6 +312,12 @@ fn apply(style: Node<'_, '_>, family: &str, modern: bool, result: &mut Values) -
                         (Some(TABLE), "border-model", "collapsing")
                         | (Some(STYLE), "may-break-between-rows", "true" | "1")
                         | (Some(TABLE), "align", "left") => {}
+                        (Some(TABLE), "align", "center") => result.align = Some(Alignment::Center),
+                        (Some(TABLE), "align", "right") => result.align = Some(Alignment::End),
+                        (Some(FO), "margin-left", v) if twips(v)? != 0 => {
+                            let indent = i32::try_from(twips(v)?).map_err(|_| Error::Limit)?;
+                            result.indent = Some(indent);
+                        }
                         (Some(FO), name, v)
                             if (name == "margin" || MARGINS.contains(&name)) && twips(v)? == 0 => {}
                         (Some(STYLE), "width", v) => result.width = Some(length(v)?),

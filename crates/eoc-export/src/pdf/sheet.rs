@@ -6,6 +6,7 @@ use crate::sheet::{MarkKind, PlacedMark, PlacedPage, PlacedText, SheetPages};
 use crate::structure::{Role, Tree};
 use eoc_model::{CellAddress, FillPattern, Model, Table};
 use eoc_render::{MergeIndex, Rotation};
+use eoc_table::grid::line_rules;
 use eoc_table::print::PrintRect;
 use eoc_table::workbook::table;
 use eoc_text::FontIssue;
@@ -26,8 +27,10 @@ struct Printed {
 
 struct Area {
     cells: BTreeMap<(u32, u32), Node>,
-    /// Repeated titles belong to the content only where they appear first.
-    shown: BTreeSet<(u32, u32)>,
+    /// Repeated titles belong to the content only where they appear first, like each part of a text
+    /// that goes on over several pages. Such a part has the first column of its page.
+    shown: BTreeSet<(u32, u32, Option<u32>)>,
+    paragraphs: BTreeMap<(u32, u32), Node>,
     section: Node,
     /// Drawings that already belong to the content.
     figures: BTreeSet<(u32, u32, String)>,
@@ -117,6 +120,7 @@ fn cells(
     Ok(Area {
         cells: nodes,
         shown: BTreeSet::new(),
+        paragraphs: BTreeMap::new(),
         section: parent,
         figures: BTreeSet::new(),
     })
@@ -148,16 +152,32 @@ struct Painter<'a, 'f> {
 }
 
 impl Painter<'_, '_> {
-    fn text(&mut self, page: &mut Page, item: &PlacedText, area: &mut Area) -> Result<()> {
+    fn text(
+        &mut self,
+        page: &mut Page,
+        item: &PlacedText,
+        source: &PlacedPage,
+        area: &mut Area,
+    ) -> Result<()> {
         let at = (item.address.row, item.address.column);
-        let node = if area.shown.insert(at) {
-            let cell = *area.cells.get(&at).ok_or(PdfError::InvalidStructure)?;
-            let node = self.tags.tree.add(cell, Role::Paragraph, (0, 0))?;
-            self.tags.tree.get_mut(node).language =
-                spoken(&item.runs, 0).filter(|tag| Some(tag) != self.base.as_ref());
-            Some(node)
-        } else {
-            None
+        let part = item.passing.then_some(source.source.columns.start);
+        let cell = area.cells.get(&at).copied();
+        // The cell of a passing text can be on a page that is not written.
+        if cell.is_none() && !item.passing {
+            return Err(PdfError::InvalidStructure);
+        }
+        let node = match cell.filter(|_| area.shown.insert((at.0, at.1, part))) {
+            Some(cell) => Some(match area.paragraphs.get(&at) {
+                Some(&node) => node,
+                None => {
+                    let node = self.tags.tree.add(cell, Role::Paragraph, (0, 0))?;
+                    self.tags.tree.get_mut(node).language =
+                        spoken(&item.runs, 0).filter(|tag| Some(tag) != self.base.as_ref());
+                    area.paragraphs.insert(at, node);
+                    node
+                }
+            }),
+            None => None,
         };
         if let Some(clip) = &item.clip {
             page.content.push_str("q\n");
@@ -180,14 +200,19 @@ impl Painter<'_, '_> {
                 color: item.color,
                 formats: &item.runs,
                 issues,
-                rules: eoc_render::LineRules::SHEET,
+                rules: line_rules(item.space, index + 1 == item.lines.len()),
             };
             let Some(value) = shaped.value()? else {
                 continue;
             };
             let own = match node {
                 Some(node) => {
-                    page.begin(&mut self.out, &mut self.tags, node, (index, 0))?;
+                    page.begin(
+                        &mut self.out,
+                        &mut self.tags,
+                        node,
+                        (index, source.physical as usize),
+                    )?;
                     self.tags.tree.get(node).language.clone()
                 }
                 None => {
@@ -270,7 +295,7 @@ impl Painter<'_, '_> {
         }
         for item in &source.texts {
             self.out.check()?;
-            self.text(page, item, area)?;
+            self.text(page, item, source, area)?;
         }
         for (index, item) in source.drawings.iter().enumerate() {
             self.out.check()?;

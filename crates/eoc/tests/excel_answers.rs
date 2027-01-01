@@ -18,12 +18,11 @@ const NOW: f64 = 46_387.75;
 const EPOCH_1904: f64 = 1462.0;
 
 /// Where EOC keeps its own answer. These cases stay in the counts as mismatches.
-const DIFFERENT: [&str; 7] = [
+const DIFFERENT: [&str; 6] = [
     // Excel misses the 15th digit of a power. EOC shows the digits of exact arithmetic.
     "=-17.7943^2^-12&-2.5",
     "=-5.4&5.888565915*10^-11.9",
-    "=0.1^2.5&0.1^0.1",
-    "=2.5*1&0.1^-10.796010137",
+    "=2.5^12.3&1+-2.5",
     "=4.7&-1*10^-11.640386961",
     // Excel gives up, although a rate of -75.4 % brings the present value to zero.
     "=IRR({-673.6705,-301.8,115})",

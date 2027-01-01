@@ -17,6 +17,8 @@ use eoc::table::calculation::{Calculator, Command};
 use eoc::table::edit::set_value;
 use eoc::table::eval::Context;
 use eoc::table::format::Locale;
+use eoc::table::grid::ColumnMetrics;
+use eoc::table::print::Ruler;
 use eoc::{DocumentApp, SavePlan, SaveTarget, Session, Source};
 use serde_json::{Value, json};
 
@@ -101,28 +103,46 @@ fn pdf(
     context: &Context,
 ) -> Result<(Vec<u8>, Value), String> {
     let model = snapshot.model();
+    let mut fonts = session
+        .document_fonts(snapshot.version().document)
+        .map_err(debug)?;
+    fonts.discover_system();
+    let options = SheetOptions {
+        allow_omissions: true,
+        // The answers in bench/out come from a screen of 144 pixels per inch.
+        screen: 144,
+        ..SheetOptions::default()
+    };
+    let metrics =
+        ColumnMetrics::paper(model, &mut fonts, &options.style, options.screen).map_err(debug)?;
+    let mut ruler = Ruler {
+        metrics: &metrics,
+        fonts: &mut fonts,
+        style: &options.style,
+    };
     let mut printed = Vec::new();
     for &id in model.order() {
         let shown = model
             .sheet(id)
             .is_some_and(|sheet| sheet.visibility == SheetVisibility::Visible);
         if shown {
-            let sheet = SheetOutput::new(snapshot, id, Locale::EnUs, context, 1000, &mut || false)
-                .map_err(debug)?;
+            let sheet = SheetOutput::measured(
+                snapshot,
+                id,
+                Locale::EnUs,
+                context,
+                &mut ruler,
+                1000,
+                &mut || false,
+            )
+            .map_err(debug)?;
             printed.push(sheet);
         }
     }
-    let mut fonts = session
-        .document_fonts(snapshot.version().document)
-        .map_err(debug)?;
-    fonts.discover_system();
     let pages = SheetPages::new(
         &printed,
         &mut fonts,
-        &SheetOptions {
-            allow_omissions: true,
-            ..SheetOptions::default()
-        },
+        &options,
         &PageSelection::default(),
         &mut || false,
     )

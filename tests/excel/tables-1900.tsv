@@ -1,0 +1,587 @@
+book	tables-1900	1900	16.0.20625.0
+input	A1	n:3
+input	A2	n:-1.5
+input	A3	n:0
+input	A4	n:7
+input	A5	n:7
+input	A6	n:12.25
+input	A7	n:0.1
+input	A8	n:-4
+input	B1	n:5
+input	B2	t:5
+input	B3	t:abc
+input	B4	b:TRUE
+input	B6	f:=""
+input	B7	t:2.50
+input	B8	n:1
+input	C1	n:1
+input	C2	e:#N/A
+input	C3	n:2
+input	C4	e:#DIV/0!
+input	C5	t:x
+input	C6	b:FALSE
+input	C8	n:9
+input	D1	t:apple
+input	D2	t:Apple pie
+input	D3	t:banana
+input	D4	t:ap?le
+input	D5	t:a*b
+input	D6	f:=""
+input	D8	t:APPLE
+input	E1	n:1
+input	E2	n:2
+input	E3	n:3
+input	E4	n:5
+input	E5	n:5
+input	E6	n:8
+input	E7	n:13
+input	E8	n:21
+input	F1	n:21
+input	F2	n:13
+input	F3	n:8
+input	F4	n:5
+input	F5	n:5
+input	F6	n:3
+input	F7	n:2
+input	F8	n:1
+input	G1	n:44197
+input	G2	n:44228
+input	G3	n:44256.5
+input	G4	n:43831
+input	G5	n:60
+input	G6	n:59
+input	G7	n:61
+input	G8	n:45292
+input	H1	b:TRUE
+input	H2	b:FALSE
+input	H3	b:TRUE
+input	H4	b:FALSE
+input	H5	b:TRUE
+input	H6	b:TRUE
+input	H7	b:FALSE
+input	H8	b:FALSE
+input	J1	t:alpha
+input	J2	t:beta
+input	J3	t:delta
+input	J4	t:gamma
+input	J5	t:omega
+input	J6	t:pi
+input	J7	t:rho
+input	J8	t:sigma
+input	K1	n:-1000
+input	K2	n:200
+input	K3	n:300
+input	K4	n:400
+input	K5	n:500
+input	K6	n:0
+input	K7	n:-50
+input	K8	n:100
+input	L1	t:1
+input	L2	t:2
+input	L3	t:03
+input	L4	t:-4
+input	L5	t:1e2
+input	L6	t:12%
+input	L7	t:$5
+input	L8	t:1,234
+input	M1	n:1e+307
+input	M2	n:1e-307
+input	M3	n:123456789012345
+input	M4	n:0.30000000000000004
+input	M5	n:-0.5
+input	M6	n:2.5
+input	M7	n:1.005
+input	M8	n:1000000000000000.0
+input	N1	t:2021-01-01
+input	N2	t:1/2/2021
+input	N3	t:Jan 5, 2021
+input	N4	t:12:30
+input	N5	t:6:00 PM
+input	N6	t:2/29/1900
+input	N7	t:31/12/2020
+input	N8	t:1-Mar-21
+input	P1	n:1
+input	P2	n:2
+input	P3	n:4
+input	P4	n:0.5
+input	P5	n:1
+input	P7	t:k
+input	P8	n:3
+input	Q1	n:2
+input	Q2	n:-1
+input	Q3	n:1
+input	Q4	n:3
+input	Q5	n:2
+input	Q7	n:5
+input	Q8	b:TRUE
+input	R1	n:5
+input	R2	n:0
+input	R3	n:3
+input	R4	n:1
+input	R5	n:3
+input	R7	f:=""
+input	R8	t:4
+input	A20	t:Name
+input	B20	t:Dept
+input	C20	t:Age
+input	D20	t:Pay
+input	E20	t:Start
+input	A21	t:Ann
+input	B21	t:East
+input	C21	n:31
+input	D21	n:1200.5
+input	E21	n:44197
+input	A22	t:Bob
+input	B22	t:West
+input	C22	n:45
+input	D22	n:900
+input	E22	n:43831
+input	A23	t:Cid
+input	B23	t:East
+input	D23	n:1500
+input	E23	n:44228
+input	A24	t:Dee
+input	B24	t:north
+input	C24	n:28
+input	D24	t:n/a
+input	E24	n:45292
+input	A25	t:Ann
+input	B25	t:West
+input	C25	n:52
+input	D25	n:2100.25
+input	E25	n:44000
+input	A26	t:Eve
+input	B26	f:=""
+input	C26	n:39
+input	D26	n:0
+input	E26	n:44197
+input	A27	t:annie
+input	B27	t:East
+input	C27	n:45
+input	D27	n:-300
+input	A30	t:Name
+input	B30	t:Dept
+input	C30	t:Age
+input	D30	t:Age
+input	E30	t:Pay
+input	F30	t:Rule
+input	A31	t:Ann
+input	B31	t:East
+input	C31	t:>30
+input	D31	t:<50
+input	E31	t:>1000
+input	A32	f:="=Ann"
+input	B32	t:West
+input	C32	f:=""
+input	E32	t:<=0
+input	A33	t:A*
+input	B33	t:<>East
+input	C33	n:45
+input	A35	t:?ob
+input	B35	t:=
+input	C35	t:<>
+input	D35	t:>=45
+input	E35	t:n/a
+input	F35	b:TRUE
+function	GROUPBY
+A	=GROUPBY({"b";"a";"b";"c"},{1;2;3;4},HSTACK(SUM,MAX),)	5x3	t:	t:SUM	t:MAX	t:a	n:2	n:2	t:b	n:4	n:3	t:c	n:4	n:4	t:Total	n:10	n:4
+A	=GROUPBY({"b";"a";"b";"c"},{1;2;3;4},HSTACK(SUM,MAX),1)	5x3	t:	t:SUM	t:MAX	t:a	n:2	n:2	t:b	n:3	n:3	t:c	n:4	n:4	t:Total	n:9	n:4
+A	=GROUPBY({"b";"a";"b";"c"},{1;2;3;4},VSTACK(SUM,MAX),)	8x3	t:a	t:SUM	n:2	t:a	t:MAX	n:2	t:b	t:SUM	n:4	t:b	t:MAX	n:3	t:c	t:SUM	n:4	t:c	t:MAX	n:4	t:Total	t:SUM	n:10	t:Total	t:MAX	n:4
+A	=GROUPBY({"b";"a";"b";"c"},{1;2;3;4},HSTACK(SUM,MAX,COUNTA),)	5x4	t:	t:SUM	t:MAX	t:COUNTA	t:a	n:2	n:2	n:1	t:b	n:4	n:3	n:2	t:c	n:4	n:4	n:1	t:Total	n:10	n:4	n:4
+A	=GROUPBY({"b";"a";"b";"c"},{1;2;3;4},HSTACK(SUM,MAX,COUNTA),2)	6x4	t:	t:SUM	t:MAX	t:COUNTA	t:Row Field 1	t:Value 1	t:Value 1	t:Value 1	t:a	n:2	n:2	n:1	t:b	n:4	n:3	n:2	t:c	n:4	n:4	n:1	t:Total	n:10	n:4	n:4
+A	=GROUPBY({"b";"a";"b";"c"},{1;2;3;4},HSTACK(SUM,LAMBDA(vx,ROWS(vx))),0)	5x3	t:	t:SUM	t:CUSTOM	t:a	n:2	n:1	t:b	n:4	n:2	t:c	n:4	n:1	t:Total	n:10	n:4
+A	=GROUPBY({"b";"a";"b";"c"},{1;2;3;4},HSTACK(SUM,LAMBDA(vx,ROWS(vx))),3)	6x3	t:	t:SUM	t:CUSTOM	t:b	n:1	n:1	t:a	n:2	n:1	t:b	n:3	n:1	t:c	n:4	n:1	t:Total	n:9	n:3
+A	=GROUPBY({"b";"a";"b";"c"},{1;2;3;4},VSTACK(SUM,LAMBDA(vx,ROWS(vx))),0)	8x3	t:a	t:SUM	n:2	t:a	t:CUSTOM	n:1	t:b	t:SUM	n:4	t:b	t:CUSTOM	n:2	t:c	t:SUM	n:4	t:c	t:CUSTOM	n:1	t:Total	t:SUM	n:10	t:Total	t:CUSTOM	n:4
+A	=GROUPBY({"b";"a";"b";"c"},{1;2;3;4},HSTACK(SUM,SUM),0)	5x3	t:	t:SUM	t:SUM	t:a	n:2	n:2	t:b	n:4	n:4	t:c	n:4	n:4	t:Total	n:10	n:10
+A	=GROUPBY({"b";"a";"b";"c"},{1;2;3;4},HSTACK(SUM,SUM),3)	6x3	t:	t:SUM	t:SUM	t:b	n:1	n:1	t:a	n:2	n:2	t:b	n:3	n:3	t:c	n:4	n:4	t:Total	n:9	n:9
+A	=GROUPBY({"b";"a";"b";"c"},{1;2;3;4},HSTACK(SUM),1)	4x2	t:a	n:2	t:b	n:3	t:c	n:4	t:Total	n:9
+A	=GROUPBY({"b";"a";"b";"c"},{1,10;2,20;3,30;4,40},HSTACK(SUM,MAX),)	5x3	t:	t:SUM	t:MAX	t:a	n:2	n:20	t:b	n:4	n:30	t:c	n:4	n:40	t:Total	n:10	n:40
+A	=GROUPBY({"b";"a";"b";"c"},{1,10;2,20;3,30;4,40},HSTACK(SUM,MAX),2)	6x3	t:	t:SUM	t:MAX	t:Row Field 1	t:Value 1	t:Value 2	t:a	n:2	n:20	t:b	n:4	n:30	t:c	n:4	n:40	t:Total	n:10	n:40
+A	=GROUPBY({"b";"a";"b";"c"},{1,10;2,20;3,30;4,40},VSTACK(SUM,MAX),0)	8x3	t:a	t:SUM	n:2	t:a	t:MAX	n:20	t:b	t:SUM	n:4	t:b	t:MAX	n:30	t:c	t:SUM	n:4	t:c	t:MAX	n:40	t:Total	t:SUM	n:10	t:Total	t:MAX	n:40
+A	=GROUPBY({"b";"a";"b";"c"},{1,10;2,20;3,30;4,40},HSTACK(SUM,MAX,COUNTA),)	1x1	e:#VALUE!
+A	=GROUPBY({"b";"a";"b";"c"},{1,10;2,20;3,30;4,40},HSTACK(SUM,MAX,COUNTA),2)	1x1	e:#VALUE!
+A	=GROUPBY({"b";"a";"b";"c"},{1,10;2,20;3,30;4,40},HSTACK(SUM,LAMBDA(vx,ROWS(vx))),2)	6x3	t:	t:SUM	t:CUSTOM	t:Row Field 1	t:Value 1	t:Value 2	t:a	n:2	n:1	t:b	n:4	n:2	t:c	n:4	n:1	t:Total	n:10	n:4
+A	=GROUPBY({"b";"a";"b";"c"},{1,10;2,20;3,30;4,40},HSTACK(SUM,SUM),)	5x3	t:	t:SUM	t:SUM	t:a	n:2	n:20	t:b	n:4	n:40	t:c	n:4	n:40	t:Total	n:10	n:100
+A	=GROUPBY({"b";"a";"b";"c"},{1,10;2,20;3,30;4,40},HSTACK(SUM),)	4x3	t:a	n:2	n:20	t:b	n:4	n:40	t:c	n:4	n:40	t:Total	n:10	n:100
+A	=GROUPBY({"b";"a";"b";"c"},{1,10;2,20;3,30;4,40},HSTACK(SUM),2)	5x3	t:Row Field 1	t:Value 1	t:Value 2	t:a	n:2	n:20	t:b	n:4	n:40	t:c	n:4	n:40	t:Total	n:10	n:100
+A	=GROUPBY({"b";"a";"b";"c"},{1,10,5;2,20,6;3,30,7;4,40,8},HSTACK(SUM,MAX),0)	1x1	e:#VALUE!
+A	=GROUPBY({"b";"a";"b";"c"},{1,10,5;2,20,6;3,30,7;4,40,8},HSTACK(SUM,MAX),2)	1x1	e:#VALUE!
+A	=GROUPBY({"b";"a";"b";"c"},{1,10,5;2,20,6;3,30,7;4,40,8},VSTACK(SUM,MAX),0)	1x1	e:#VALUE!
+A	=GROUPBY({"b";"a";"b";"c"},{1,10,5;2,20,6;3,30,7;4,40,8},VSTACK(SUM,MAX),3)	1x1	e:#VALUE!
+A	=GROUPBY({"b";"a";"b";"c"},{1,10,5;2,20,6;3,30,7;4,40,8},HSTACK(SUM,MAX,COUNTA),1)	5x4	t:	t:SUM	t:MAX	t:COUNTA	t:a	n:2	n:20	n:1	t:b	n:3	n:30	n:1	t:c	n:4	n:40	n:1	t:Total	n:9	n:40	n:3
+A	=GROUPBY({"b";"a";"b";"c"},{1,10,5;2,20,6;3,30,7;4,40,8},HSTACK(SUM,LAMBDA(vx,ROWS(vx))),)	1x1	e:#VALUE!
+A	=GROUPBY({"b";"a";"b";"c"},{1,10,5;2,20,6;3,30,7;4,40,8},HSTACK(SUM,LAMBDA(vx,ROWS(vx))),2)	1x1	e:#VALUE!
+A	=GROUPBY({"b";"a";"b";"c"},{1,10,5;2,20,6;3,30,7;4,40,8},VSTACK(SUM,LAMBDA(vx,ROWS(vx))),)	1x1	e:#VALUE!
+A	=GROUPBY({"b";"a";"b";"c"},{1,10,5;2,20,6;3,30,7;4,40,8},VSTACK(SUM,LAMBDA(vx,ROWS(vx))),2)	1x1	e:#VALUE!
+A	=GROUPBY({"b";"a";"b";"c"},{1,10,5;2,20,6;3,30,7;4,40,8},HSTACK(SUM,SUM),0)	1x1	e:#VALUE!
+A	=GROUPBY({"b";"a";"b";"c"},{1,10,5;2,20,6;3,30,7;4,40,8},HSTACK(SUM,SUM),3)	1x1	e:#VALUE!
+A	=GROUPBY({"b";"a";"b";"c"},{1,10,5;2,20,6;3,30,7;4,40,8},HSTACK(SUM),1)	4x4	t:a	n:2	n:20	n:6	t:b	n:3	n:30	n:7	t:c	n:4	n:40	n:8	t:Total	n:9	n:90	n:21
+A	=GROUPBY({"b";"a";"b";"c"},{"v";1;2;3},HSTACK(SUM,MAX),)	6x3	t:	t:SUM	t:MAX	t:b	t:v	t:v	t:a	n:1	n:1	t:b	n:2	n:2	t:c	n:3	n:3	t:Total	n:6	n:3
+A	=GROUPBY({"b";"a";"b";"c"},{"v";1;2;3},HSTACK(SUM,MAX),2)	6x3	t:	t:SUM	t:MAX	t:Row Field 1	t:Value 1	t:Value 1	t:a	n:1	n:1	t:b	n:2	n:2	t:c	n:3	n:3	t:Total	n:6	n:3
+A	=GROUPBY({"b";"a";"b";"c"},{"v";1;2;3},VSTACK(SUM,MAX),)	8x3	t:a	t:SUM	n:1	t:a	t:MAX	n:1	t:b	t:SUM	n:2	t:b	t:MAX	n:2	t:c	t:SUM	n:3	t:c	t:MAX	n:3	t:Total	t:SUM	n:6	t:Total	t:MAX	n:3
+A	=GROUPBY({"b";"a";"b";"c"},{"v";1;2;3},HSTACK(SUM,MAX,COUNTA),)	6x4	t:	t:SUM	t:MAX	t:COUNTA	t:b	t:v	t:v	t:v	t:a	n:1	n:1	n:1	t:b	n:2	n:2	n:1	t:c	n:3	n:3	n:1	t:Total	n:6	n:3	n:3
+A	=GROUPBY({"b";"a";"b";"c"},{"v";1;2;3},HSTACK(SUM,MAX,COUNTA),2)	6x4	t:	t:SUM	t:MAX	t:COUNTA	t:Row Field 1	t:Value 1	t:Value 1	t:Value 1	t:a	n:1	n:1	n:1	t:b	n:2	n:2	n:2	t:c	n:3	n:3	n:1	t:Total	n:6	n:3	n:4
+A	=GROUPBY({"b";"a";"b";"c"},{"v";1;2;3},HSTACK(SUM,LAMBDA(vx,ROWS(vx))),0)	5x3	t:	t:SUM	t:CUSTOM	t:a	n:1	n:1	t:b	n:2	n:2	t:c	n:3	n:1	t:Total	n:6	n:4
+A	=GROUPBY({"b";"a";"b";"c"},{"v";1;2;3},HSTACK(SUM,SUM),)	6x3	t:	t:SUM	t:SUM	t:b	t:v	t:v	t:a	n:1	n:1	t:b	n:2	n:2	t:c	n:3	n:3	t:Total	n:6	n:6
+A	=GROUPBY({"b";"a";"b";"c"},{"v";1;2;3},HSTACK(SUM),)	4x2	t:a	n:1	t:b	n:2	t:c	n:3	t:Total	n:6
+A	=GROUPBY({"b";"a";"b";"c"},{"v";1;2;3},HSTACK(SUM),2)	5x2	t:Row Field 1	t:Value 1	t:a	n:1	t:b	n:2	t:c	n:3	t:Total	n:6
+A	=GROUPBY({"b";"a";"b";"c"},{"v","w";1,5;2,6;3,7},HSTACK(SUM,MAX),)	6x3	t:	t:SUM	t:MAX	t:b	t:v	t:w	t:a	n:1	n:5	t:b	n:2	n:6	t:c	n:3	n:7	t:Total	n:6	n:7
+A	=GROUPBY({"b";"a";"b";"c"},{"v","w";1,5;2,6;3,7},HSTACK(SUM,MAX),2)	6x3	t:	t:SUM	t:MAX	t:Row Field 1	t:Value 1	t:Value 2	t:a	n:1	n:5	t:b	n:2	n:6	t:c	n:3	n:7	t:Total	n:6	n:7
+A	=GROUPBY({"b";"a";"b";"c"},{"v","w";1,5;2,6;3,7},VSTACK(SUM,MAX),0)	8x3	t:a	t:SUM	n:1	t:a	t:MAX	n:5	t:b	t:SUM	n:2	t:b	t:MAX	n:6	t:c	t:SUM	n:3	t:c	t:MAX	n:7	t:Total	t:SUM	n:6	t:Total	t:MAX	n:7
+A	=GROUPBY({"b";"a";"b";"c"},{"v","w";1,5;2,6;3,7},HSTACK(SUM,MAX,COUNTA),0)	1x1	e:#VALUE!
+A	=GROUPBY({"b";"a";"b";"c"},{"v","w";1,5;2,6;3,7},HSTACK(SUM,MAX,COUNTA),3)	1x1	e:#VALUE!
+A	=GROUPBY({"b";"a";"b";"c"},{"v","w";1,5;2,6;3,7},VSTACK(SUM,LAMBDA(vx,ROWS(vx))),)	8x3	t:a	t:SUM	n:1	t:a	t:CUSTOM	n:1	t:b	t:SUM	n:2	t:b	t:CUSTOM	n:1	t:c	t:SUM	n:3	t:c	t:CUSTOM	n:1	t:Total	t:SUM	n:6	t:Total	t:CUSTOM	n:3
+A	=GROUPBY({"b";"a";"b";"c"},{"v","w";1,5;2,6;3,7},HSTACK(SUM,SUM),0)	5x3	t:	t:SUM	t:SUM	t:a	n:1	n:5	t:b	n:2	n:6	t:c	n:3	n:7	t:Total	n:6	n:18
+A	=GROUPBY({"b";"a";"b";"c"},{"v","w";1,5;2,6;3,7},HSTACK(SUM),1)	4x3	t:a	n:1	n:5	t:b	n:2	n:6	t:c	n:3	n:7	t:Total	n:6	n:18
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1;2;3;4},HSTACK(SUM,MAX),)	6x4	t:	t:	t:SUM	t:MAX	t:a	n:1	n:4	n:4	t:a	n:2	n:2	n:2	t:b	n:1	n:1	n:1	t:b	n:2	n:3	n:3	t:Total	t:	n:10	n:4
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1;2;3;4},HSTACK(SUM,MAX),2)	7x4	t:	t:	t:SUM	t:MAX	t:Row Field 1	t:Row Field 2	t:Value 1	t:Value 1	t:a	n:1	n:4	n:4	t:a	n:2	n:2	n:2	t:b	n:1	n:1	n:1	t:b	n:2	n:3	n:3	t:Total	t:	n:10	n:4
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1;2;3;4},HSTACK(SUM,MAX,COUNTA),)	6x5	t:	t:	t:SUM	t:MAX	t:COUNTA	t:a	n:1	n:4	n:4	n:1	t:a	n:2	n:2	n:2	n:1	t:b	n:1	n:1	n:1	n:1	t:b	n:2	n:3	n:3	n:1	t:Total	t:	n:10	n:4	n:4
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1;2;3;4},HSTACK(SUM,MAX,COUNTA),2)	7x5	t:	t:	t:SUM	t:MAX	t:COUNTA	t:Row Field 1	t:Row Field 2	t:Value 1	t:Value 1	t:Value 1	t:a	n:1	n:4	n:4	n:1	t:a	n:2	n:2	n:2	n:1	t:b	n:1	n:1	n:1	n:1	t:b	n:2	n:3	n:3	n:1	t:Total	t:	n:10	n:4	n:4
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1;2;3;4},HSTACK(SUM,LAMBDA(vx,ROWS(vx))),0)	6x4	t:	t:	t:SUM	t:CUSTOM	t:a	n:1	n:4	n:1	t:a	n:2	n:2	n:1	t:b	n:1	n:1	n:1	t:b	n:2	n:3	n:1	t:Total	t:	n:10	n:4
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1;2;3;4},HSTACK(SUM,LAMBDA(vx,ROWS(vx))),2)	7x4	t:	t:	t:SUM	t:CUSTOM	t:Row Field 1	t:Row Field 2	t:Value 1	t:Value 1	t:a	n:1	n:4	n:1	t:a	n:2	n:2	n:1	t:b	n:1	n:1	n:1	t:b	n:2	n:3	n:1	t:Total	t:	n:10	n:4
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1;2;3;4},HSTACK(SUM,SUM),)	6x4	t:	t:	t:SUM	t:SUM	t:a	n:1	n:4	n:4	t:a	n:2	n:2	n:2	t:b	n:1	n:1	n:1	t:b	n:2	n:3	n:3	t:Total	t:	n:10	n:10
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1;2;3;4},HSTACK(SUM,SUM),2)	7x4	t:	t:	t:SUM	t:SUM	t:Row Field 1	t:Row Field 2	t:Value 1	t:Value 1	t:a	n:1	n:4	n:4	t:a	n:2	n:2	n:2	t:b	n:1	n:1	n:1	t:b	n:2	n:3	n:3	t:Total	t:	n:10	n:10
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1;2;3;4},HSTACK(SUM),0)	5x3	t:a	n:1	n:4	t:a	n:2	n:2	t:b	n:1	n:1	t:b	n:2	n:3	t:Total	t:	n:10
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1;2;3;4},HSTACK(SUM),3)	5x3	t:b	n:1	n:1	t:a	n:1	n:4	t:a	n:2	n:2	t:b	n:2	n:3	t:Total	t:	n:9
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1,10;2,20;3,30;4,40},HSTACK(SUM,MAX),1)	5x4	t:	t:	t:SUM	t:MAX	t:a	n:1	n:4	n:40	t:a	n:2	n:2	n:20	t:b	n:2	n:3	n:30	t:Total	t:	n:9	n:40
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1,10;2,20;3,30;4,40},VSTACK(SUM,MAX),1)	8x4	t:a	n:1	t:SUM	n:4	t:a	n:1	t:MAX	n:40	t:a	n:2	t:SUM	n:2	t:a	n:2	t:MAX	n:20	t:b	n:2	t:SUM	n:3	t:b	n:2	t:MAX	n:30	t:Total	t:	t:SUM	n:9	t:Total	t:	t:MAX	n:40
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1,10;2,20;3,30;4,40},HSTACK(SUM,MAX,COUNTA),0)	1x1	e:#VALUE!
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1,10;2,20;3,30;4,40},HSTACK(SUM,MAX,COUNTA),3)	1x1	e:#VALUE!
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1,10;2,20;3,30;4,40},HSTACK(SUM,LAMBDA(vx,ROWS(vx))),2)	7x4	t:	t:	t:SUM	t:CUSTOM	t:Row Field 1	t:Row Field 2	t:Value 1	t:Value 2	t:a	n:1	n:4	n:1	t:a	n:2	n:2	n:1	t:b	n:1	n:1	n:1	t:b	n:2	n:3	n:1	t:Total	t:	n:10	n:4
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1,10;2,20;3,30;4,40},HSTACK(SUM,SUM),1)	5x4	t:	t:	t:SUM	t:SUM	t:a	n:1	n:4	n:40	t:a	n:2	n:2	n:20	t:b	n:2	n:3	n:30	t:Total	t:	n:9	n:90
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1,10;2,20;3,30;4,40},HSTACK(SUM),0)	5x4	t:a	n:1	n:4	n:40	t:a	n:2	n:2	n:20	t:b	n:1	n:1	n:10	t:b	n:2	n:3	n:30	t:Total	t:	n:10	n:100
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1,10;2,20;3,30;4,40},HSTACK(SUM),3)	5x4	t:b	n:1	n:1	n:10	t:a	n:1	n:4	n:40	t:a	n:2	n:2	n:20	t:b	n:2	n:3	n:30	t:Total	t:	n:9	n:90
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1,10,5;2,20,6;3,30,7;4,40,8},VSTACK(SUM,MAX),)	1x1	e:#VALUE!
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1,10,5;2,20,6;3,30,7;4,40,8},HSTACK(SUM,MAX,COUNTA),1)	5x5	t:	t:	t:SUM	t:MAX	t:COUNTA	t:a	n:1	n:4	n:40	n:1	t:a	n:2	n:2	n:20	n:1	t:b	n:2	n:3	n:30	n:1	t:Total	t:	n:9	n:40	n:3
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1,10,5;2,20,6;3,30,7;4,40,8},HSTACK(SUM,LAMBDA(vx,ROWS(vx))),)	1x1	e:#VALUE!
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1,10,5;2,20,6;3,30,7;4,40,8},HSTACK(SUM),)	5x5	t:a	n:1	n:4	n:40	n:8	t:a	n:2	n:2	n:20	n:6	t:b	n:1	n:1	n:10	n:5	t:b	n:2	n:3	n:30	n:7	t:Total	t:	n:10	n:100	n:26
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1,10,5;2,20,6;3,30,7;4,40,8},HSTACK(SUM),2)	6x5	t:Row Field 1	t:Row Field 2	t:Value 1	t:Value 2	t:Value 3	t:a	n:1	n:4	n:40	n:8	t:a	n:2	n:2	n:20	n:6	t:b	n:1	n:1	n:10	n:5	t:b	n:2	n:3	n:30	n:7	t:Total	t:	n:10	n:100	n:26
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{"v";1;2;3},HSTACK(SUM,MAX),0)	6x4	t:	t:	t:SUM	t:MAX	t:a	n:1	n:3	n:3	t:a	n:2	n:1	n:1	t:b	n:1	n:0	n:0	t:b	n:2	n:2	n:2	t:Total	t:	n:6	n:3
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{"v";1;2;3},HSTACK(SUM,MAX),3)	6x4	t:	t:	t:SUM	t:MAX	t:b	n:1	t:v	t:v	t:a	n:1	n:3	n:3	t:a	n:2	n:1	n:1	t:b	n:2	n:2	n:2	t:Total	t:	n:6	n:3
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{"v";1;2;3},VSTACK(SUM,MAX),1)	8x4	t:a	n:1	t:SUM	n:3	t:a	n:1	t:MAX	n:3	t:a	n:2	t:SUM	n:1	t:a	n:2	t:MAX	n:1	t:b	n:2	t:SUM	n:2	t:b	n:2	t:MAX	n:2	t:Total	t:	t:SUM	n:6	t:Total	t:	t:MAX	n:3
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{"v";1;2;3},HSTACK(SUM,MAX,COUNTA),1)	5x5	t:	t:	t:SUM	t:MAX	t:COUNTA	t:a	n:1	n:3	n:3	n:1	t:a	n:2	n:1	n:1	n:1	t:b	n:2	n:2	n:2	n:1	t:Total	t:	n:6	n:3	n:3
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{"v";1;2;3},HSTACK(SUM,LAMBDA(vx,ROWS(vx))),)	6x4	t:	t:	t:SUM	t:CUSTOM	t:b	n:1	t:v	t:v	t:a	n:1	n:3	n:1	t:a	n:2	n:1	n:1	t:b	n:2	n:2	n:1	t:Total	t:	n:6	n:3
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{"v";1;2;3},HSTACK(SUM,LAMBDA(vx,ROWS(vx))),2)	7x4	t:	t:	t:SUM	t:CUSTOM	t:Row Field 1	t:Row Field 2	t:Value 1	t:Value 1	t:a	n:1	n:3	n:1	t:a	n:2	n:1	n:1	t:b	n:1	n:0	n:1	t:b	n:2	n:2	n:1	t:Total	t:	n:6	n:4
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{"v";1;2;3},HSTACK(SUM,SUM),)	6x4	t:	t:	t:SUM	t:SUM	t:b	n:1	t:v	t:v	t:a	n:1	n:3	n:3	t:a	n:2	n:1	n:1	t:b	n:2	n:2	n:2	t:Total	t:	n:6	n:6
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{"v";1;2;3},HSTACK(SUM,SUM),2)	7x4	t:	t:	t:SUM	t:SUM	t:Row Field 1	t:Row Field 2	t:Value 1	t:Value 1	t:a	n:1	n:3	n:3	t:a	n:2	n:1	n:1	t:b	n:1	n:0	n:0	t:b	n:2	n:2	n:2	t:Total	t:	n:6	n:6
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{"v";1;2;3},HSTACK(SUM),0)	5x3	t:a	n:1	n:3	t:a	n:2	n:1	t:b	n:1	n:0	t:b	n:2	n:2	t:Total	t:	n:6
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{"v";1;2;3},HSTACK(SUM),2)	6x3	t:Row Field 1	t:Row Field 2	t:Value 1	t:a	n:1	n:3	t:a	n:2	n:1	t:b	n:1	n:0	t:b	n:2	n:2	t:Total	t:	n:6
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{"v","w";1,5;2,6;3,7},HSTACK(SUM,MAX),0)	6x4	t:	t:	t:SUM	t:MAX	t:a	n:1	n:3	n:7	t:a	n:2	n:1	n:5	t:b	n:1	n:0	n:0	t:b	n:2	n:2	n:6	t:Total	t:	n:6	n:7
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{"v","w";1,5;2,6;3,7},HSTACK(SUM,MAX),3)	6x4	t:	t:	t:SUM	t:MAX	t:b	n:1	t:v	t:w	t:a	n:1	n:3	n:7	t:a	n:2	n:1	n:5	t:b	n:2	n:2	n:6	t:Total	t:	n:6	n:7
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{"v","w";1,5;2,6;3,7},HSTACK(SUM,MAX,COUNTA),)	1x1	e:#VALUE!
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{"v","w";1,5;2,6;3,7},HSTACK(SUM,LAMBDA(vx,ROWS(vx))),1)	5x4	t:	t:	t:SUM	t:CUSTOM	t:a	n:1	n:3	n:1	t:a	n:2	n:1	n:1	t:b	n:2	n:2	n:1	t:Total	t:	n:6	n:3
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{"v","w";1,5;2,6;3,7},HSTACK(SUM,SUM),)	6x4	t:	t:	t:SUM	t:SUM	t:b	n:1	t:v	t:w	t:a	n:1	n:3	n:7	t:a	n:2	n:1	n:5	t:b	n:2	n:2	n:6	t:Total	t:	n:6	n:18
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{"v","w";1,5;2,6;3,7},HSTACK(SUM,SUM),1)	5x4	t:	t:	t:SUM	t:SUM	t:a	n:1	n:3	n:7	t:a	n:2	n:1	n:5	t:b	n:2	n:2	n:6	t:Total	t:	n:6	n:18
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{"v","w";1,5;2,6;3,7},HSTACK(SUM),0)	5x4	t:a	n:1	n:3	n:7	t:a	n:2	n:1	n:5	t:b	n:1	n:0	n:0	t:b	n:2	n:2	n:6	t:Total	t:	n:6	n:18
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{"v","w";1,5;2,6;3,7},HSTACK(SUM),3)	5x4	t:b	n:1	t:v	t:w	t:a	n:1	n:3	n:7	t:a	n:2	n:1	n:5	t:b	n:2	n:2	n:6	t:Total	t:	n:6	n:18
+A	=GROUPBY({"b";"a";"b";"c"},{1;2;3;4},HSTACK(SUM,MAX),0,2,3)	1x1	e:#VALUE!
+A	=GROUPBY({"b";"a";"b";"c"},{1;2;3;4},HSTACK(SUM,MAX),0,-1,-3)	5x3	t:	t:SUM	t:MAX	t:Total	n:10	n:4	t:c	n:4	n:4	t:b	n:4	n:3	t:a	n:2	n:2
+A	=GROUPBY({"b";"a";"b";"c"},{1;2;3;4},VSTACK(SUM,MAX),0,,-2)	8x3	t:b	t:SUM	n:4	t:b	t:MAX	n:3	t:c	t:SUM	n:4	t:c	t:MAX	n:4	t:a	t:SUM	n:2	t:a	t:MAX	n:2	t:Total	t:SUM	n:10	t:Total	t:MAX	n:4
+A	=GROUPBY({"b";"a";"b";"c"},{1;2;3;4},VSTACK(SUM,MAX),0,-1,-3)	1x1	e:#VALUE!
+A	=GROUPBY({"b";"a";"b";"c"},{1,10;2,20;3,30;4,40},HSTACK(SUM,MAX),0,,3)	5x3	t:	t:SUM	t:MAX	t:a	n:2	n:20	t:b	n:4	n:30	t:c	n:4	n:40	t:Total	n:10	n:40
+A	=GROUPBY({"b";"a";"b";"c"},{1,10;2,20;3,30;4,40},HSTACK(SUM,MAX),0,-1,3)	5x3	t:	t:SUM	t:MAX	t:Total	n:10	n:40	t:a	n:2	n:20	t:b	n:4	n:30	t:c	n:4	n:40
+A	=GROUPBY({"b";"a";"b";"c"},{1,10;2,20;3,30;4,40},VSTACK(SUM,MAX),0,-1,-2)	8x3	t:Total	t:SUM	n:10	t:Total	t:MAX	n:40	t:b	t:SUM	n:4	t:b	t:MAX	n:30	t:c	t:SUM	n:4	t:c	t:MAX	n:40	t:a	t:SUM	n:2	t:a	t:MAX	n:20
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1;2;3;4},HSTACK(SUM,MAX),0,,-2)	6x4	t:	t:	t:SUM	t:MAX	t:a	n:2	n:2	n:2	t:a	n:1	n:4	n:4	t:b	n:2	n:3	n:3	t:b	n:1	n:1	n:1	t:Total	t:	n:10	n:4
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1;2;3;4},HSTACK(SUM,MAX),0,-1,3)	6x4	t:	t:	t:SUM	t:MAX	t:Total	t:	n:10	n:4	t:b	n:1	n:1	n:1	t:b	n:2	n:3	n:3	t:a	n:2	n:2	n:2	t:a	n:1	n:4	n:4
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1,10;2,20;3,30;4,40},HSTACK(SUM,MAX),0,,-3)	8x4	t:	t:	t:SUM	t:MAX	t:a	n:1	n:4	n:40	t:a	n:2	n:2	n:20	t:a	t:	n:6	n:40	t:b	n:2	n:3	n:30	t:b	n:1	n:1	n:10	t:b	t:	n:4	n:30	t:Grand Total	t:	n:10	n:40
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1,10;2,20;3,30;4,40},HSTACK(SUM,MAX),0,-1,3)	6x4	t:	t:	t:SUM	t:MAX	t:Total	t:	n:10	n:40	t:b	n:1	n:1	n:10	t:b	n:2	n:3	n:30	t:a	n:2	n:2	n:20	t:a	n:1	n:4	n:40
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1;2;3;4},SUM,0,1,-4,,)	1x1	e:#VALUE!
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1;2;3;4},SUM,0,1,4,,1)	1x1	e:#VALUE!
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1;2;3;4},SUM,0,1,{2,-1},,)	5x3	t:b	n:1	n:1	t:b	n:2	n:3	t:a	n:1	n:4	t:a	n:2	n:2	t:Total	t:	n:10
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1;2;3;4},SUM,0,1,{1;1},,1)	1x1	e:#VALUE!
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1;2;3;4},SUM,0,1,-3,,)	5x3	t:a	n:1	n:4	t:a	n:2	n:2	t:b	n:2	n:3	t:b	n:1	n:1	t:Total	t:	n:10
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1;2;3;4},SUM,0,2,{-1;-2},,)	7x3	t:b	n:2	n:3	t:b	n:1	n:1	t:b	t:	n:4	t:a	n:2	n:2	t:a	n:1	n:4	t:a	t:	n:6	t:Grand Total	t:	n:10
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1;2;3;4},SUM,0,2,{2,-1},,)	7x3	t:b	n:1	n:1	t:b	n:2	n:3	t:b	t:	n:4	t:a	n:1	n:4	t:a	n:2	n:2	t:a	t:	n:6	t:Grand Total	t:	n:10
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1;2;3;4},SUM,0,2,{3;1},,)	1x1	e:#VALUE!
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1;2;3;4},SUM,0,-2,-4,,1)	1x1	e:#VALUE!
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1;2;3;4},SUM,0,-2,{-1;-2},,1)	1x1	e:#VALUE!
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1;2;3;4},SUM,0,-2,{1;1},,)	1x1	e:#VALUE!
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1;2;3;4},PERCENTOF,0,1,-4,,)	1x1	e:#VALUE!
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1;2;3;4},PERCENTOF,0,1,{-1;-2},,)	5x3	t:b	n:2	n:0.3	t:b	n:1	n:0.1	t:a	n:2	n:0.2	t:a	n:1	n:0.4	t:Total	t:	n:1
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1;2;3;4},PERCENTOF,0,1,{1;1},,)	1x1	e:#VALUE!
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1;2;3;4},PERCENTOF,0,2,{-1;-2},,1)	1x1	e:#VALUE!
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1;2;3;4},PERCENTOF,0,2,-3,,)	7x3	t:a	n:1	n:0.4	t:a	n:2	n:0.2	t:a	t:	n:0.6	t:b	n:2	n:0.3	t:b	n:1	n:0.1	t:b	t:	n:0.4	t:Grand Total	t:	n:1
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1;2;3;4},PERCENTOF,0,-2,{2,-1},,)	7x3	t:Grand Total	t:	n:1	t:b	t:	n:0.4	t:b	n:1	n:0.1	t:b	n:2	n:0.3	t:a	t:	n:0.6	t:a	n:1	n:0.4	t:a	n:2	n:0.2
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1,10;2,20;3,30;4,40},SUM,0,1,-4,,1)	5x4	t:a	n:1	n:4	n:40	t:b	n:2	n:3	n:30	t:a	n:2	n:2	n:20	t:b	n:1	n:1	n:10	t:Total	t:	n:10	n:100
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1,10;2,20;3,30;4,40},SUM,0,1,{-1;-2},,)	5x4	t:b	n:2	n:3	n:30	t:b	n:1	n:1	n:10	t:a	n:2	n:2	n:20	t:a	n:1	n:4	n:40	t:Total	t:	n:10	n:100
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1,10;2,20;3,30;4,40},SUM,0,1,{2,-1},,1)	5x4	t:b	n:1	n:1	n:10	t:a	n:1	n:4	n:40	t:b	n:2	n:3	n:30	t:a	n:2	n:2	n:20	t:Total	t:	n:10	n:100
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1,10;2,20;3,30;4,40},SUM,0,1,{1;1},,1)	1x1	e:#VALUE!
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1,10;2,20;3,30;4,40},SUM,0,2,4,,)	7x4	t:b	n:1	n:1	n:10	t:b	n:2	n:3	n:30	t:b	t:	n:4	n:40	t:a	n:2	n:2	n:20	t:a	n:1	n:4	n:40	t:a	t:	n:6	n:60	t:Grand Total	t:	n:10	n:100
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1,10;2,20;3,30;4,40},SUM,0,2,{-1;-2},,1)	1x1	e:#VALUE!
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1,10;2,20;3,30;4,40},SUM,0,-2,-4,,)	7x4	t:Grand Total	t:	n:10	n:100	t:a	t:	n:6	n:60	t:a	n:1	n:4	n:40	t:a	n:2	n:2	n:20	t:b	t:	n:4	n:40	t:b	n:2	n:3	n:30	t:b	n:1	n:1	n:10
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1,10;2,20;3,30;4,40},SUM,0,-2,{-1;-2},,)	7x4	t:Grand Total	t:	n:10	n:100	t:b	t:	n:4	n:40	t:b	n:2	n:3	n:30	t:b	n:1	n:1	n:10	t:a	t:	n:6	n:60	t:a	n:2	n:2	n:20	t:a	n:1	n:4	n:40
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1,10;2,20;3,30;4,40},PERCENTOF,0,1,4,,)	5x4	t:b	n:1	n:0.1	n:0.1	t:b	n:2	n:0.3	n:0.3	t:a	n:2	n:0.2	n:0.2	t:a	n:1	n:0.4	n:0.4	t:Total	t:	n:1	n:1
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1,10;2,20;3,30;4,40},PERCENTOF,0,1,{2,-1},,)	5x4	t:b	n:1	n:0.1	n:0.1	t:b	n:2	n:0.3	n:0.3	t:a	n:1	n:0.4	n:0.4	t:a	n:2	n:0.2	n:0.2	t:Total	t:	n:1	n:1
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1,10;2,20;3,30;4,40},PERCENTOF,0,2,{-1;-2},,)	7x4	t:b	n:2	n:0.3	n:0.3	t:b	n:1	n:0.1	n:0.1	t:b	t:	n:0.4	n:0.4	t:a	n:2	n:0.2	n:0.2	t:a	n:1	n:0.4	n:0.4	t:a	t:	n:0.6	n:0.6	t:Grand Total	t:	n:1	n:1
+A	=GROUPBY({"b",1;"a",2;"b",2;"a",1},{1,10;2,20;3,30;4,40},PERCENTOF,0,-2,4,,)	7x4	t:Grand Total	t:	n:1	n:1	t:b	t:	n:0.4	n:0.4	t:b	n:1	n:0.1	n:0.1	t:b	n:2	n:0.3	n:0.3	t:a	t:	n:0.6	n:0.6	t:a	n:2	n:0.2	n:0.2	t:a	n:1	n:0.4	n:0.4
+A	=GROUPBY({"b";#N/A;"b";"c"},{1;2;3;4},SUM,,,)	4x2	t:b	n:4	t:c	n:4	e:#N/A	n:2	t:Total	n:10
+A	=GROUPBY({"b";#N/A;"b";"c"},{1;2;3;4},SUM,,0,-1)	3x2	e:#N/A	n:2	t:c	n:4	t:b	n:4
+A	=GROUPBY({"b";#N/A;"b";"c"},{1;2;3;4},SUM,3,0,)	4x2	t:b	n:1	t:b	n:3	t:c	n:4	e:#N/A	n:2
+A	=GROUPBY(D!C1:C4,{1;2;3;4},SUM,,,-1)	5x2	e:#N/A	n:2	e:#DIV/0!	n:4	n:2	n:3	n:1	n:1	t:Total	n:10
+A	=GROUPBY(D!C1:C4,{1;2;3;4},SUM,,0,-1)	4x2	e:#N/A	n:2	e:#DIV/0!	n:4	n:2	n:3	n:1	n:1
+A	=GROUPBY(D!C1:C4,{1;2;3;4},SUM,3,0,)	4x2	n:1	n:1	n:2	n:3	e:#DIV/0!	n:4	e:#N/A	n:2
+A	=GROUPBY(D!B3:B6,{1;2;3;4},SUM,,,-1)	5x2	b:TRUE	n:2	t:abc	n:1	t:	n:4	n:0	n:3	t:Total	n:10
+A	=GROUPBY(D!B3:B6,{1;2;3;4},SUM,3,,)	5x2	t:abc	n:1	t:	n:4	b:TRUE	n:2	n:0	n:3	t:Total	n:9
+A	=GROUPBY(D!B3:B6,{1;2;3;4},SUM,3,0,-1)	4x2	t:abc	n:1	b:TRUE	n:2	t:	n:4	n:0	n:3
+A	=GROUPBY({"b";"";"b";"c"},{1;2;3;4},SUM,,0,)	3x2	t:	n:2	t:b	n:4	t:c	n:4
+A	=GROUPBY({"b";"";"b";"c"},{1;2;3;4},SUM,3,,-1)	5x2	t:b	n:1	t:c	n:4	t:b	n:3	t:	n:2	t:Total	n:9
+A	=GROUPBY({"b";"";"b";"c"},{1;2;3;4},SUM,3,0,-1)	4x2	t:b	n:1	t:c	n:4	t:b	n:3	t:	n:2
+A	=GROUPBY(D!B5:B8,{1;2;3;4},SUM,,0,)	4x2	n:1	n:4	t:	n:2	t:2.50	n:3	n:0	n:1
+A	=GROUPBY(D!B5:B8,{1;2;3;4},SUM,3,,-1)	5x2	n:0	n:1	t:2.50	n:3	t:	n:2	n:1	n:4	t:Total	n:9
+A	=GROUPBY({1;"1";1;TRUE},{1;2;3;4},SUM,,,)	4x2	n:1	n:4	t:1	n:2	b:TRUE	n:4	t:Total	n:10
+A	=GROUPBY({1;"1";1;TRUE},{1;2;3;4},SUM,,0,-1)	3x2	b:TRUE	n:4	t:1	n:2	n:1	n:4
+A	=GROUPBY({1;"1";1;TRUE},{1;2;3;4},SUM,3,0,)	4x2	n:1	n:1	n:1	n:3	t:1	n:2	b:TRUE	n:4
+A	=GROUPBY({"ä";"a";"z";"Ä"},{1;2;3;4},SUM,,,)	4x2	t:a	n:2	t:ä	n:5	t:z	n:3	t:Total	n:10
+A	=GROUPBY({"ä";"a";"z";"Ä"},{1;2;3;4},SUM,,0,-1)	3x2	t:z	n:3	t:ä	n:5	t:a	n:2
+A	=GROUPBY({"ä";"a";"z";"Ä"},{1;2;3;4},SUM,3,0,)	4x2	t:ä	n:1	t:a	n:2	t:Ä	n:4	t:z	n:3
+A	=GROUPBY({"a-b";"ab";"a b";"a_b"},{1;2;3;4},SUM,,0,)	4x2	t:a b	n:3	t:a_b	n:4	t:ab	n:2	t:a-b	n:1
+A	=GROUPBY({"a-b";"ab";"a b";"a_b"},{1;2;3;4},SUM,3,0,)	4x2	t:a-b	n:1	t:a b	n:3	t:a_b	n:4	t:ab	n:2
+A	=GROUPBY({3;-1;2.5;3.0000000000000001},{1;2;3;4},SUM,,0,)	3x2	n:-1	n:2	n:2.5	n:3	n:3	n:5
+A	=GROUPBY({3;-1;2.5;3.0000000000000001},{1;2;3;4},SUM,3,,-1)	5x2	n:3	n:1	n:3	n:4	n:2.5	n:3	n:-1	n:2	t:Total	n:9
+A	=GROUPBY({3;-1;2.5;3.0000000000000001},{1;2;3;4},SUM,3,0,-1)	4x2	n:3	n:1	n:3	n:4	n:2.5	n:3	n:-1	n:2
+A	=GROUPBY({"b";"a";"b";"c"},{1,10;2,20;3,30;4,40},SUM,0,0,,TRUE)	1x1	e:#VALUE!
+A	=GROUPBY({"b";"a";"b";"c"},{1,10;2,20;3,30;4,40},SUM,,0,,TRUE)	1x1	e:#VALUE!
+A	=GROUPBY({"b";"a";"b";"c"},{"v";1;2;3},SUM,3,0,,TRUE)	1x1	e:#VALUE!
+A	=GROUPBY({"x";"b";"a";"b"},{1;2;3;4},SUM,,0,,TRUE)	3x2	t:a	n:3	t:b	n:6	t:x	n:1
+A	=GROUPBY({"x";"b";"a";"b"},{"v";1;2;3},SUM,0,0,,TRUE)	3x2	t:a	n:2	t:b	n:4	t:x	n:0
+A	=GROUPBY({"b";"a";"b";"c"},{1;2;3;4},SUM,1,0,,{TRUE})	1x1	e:#VALUE!
+A	=GROUPBY({"b";"a";"b";"c"},{1;2;3;4},SUM,,0,,{TRUE})	3x2	t:a	n:2	t:b	n:4	t:c	n:4
+A	=GROUPBY({"b";"a";"b";"c"},{"v";1;2;3},SUM,0,0,,{TRUE})	3x2	t:a	n:1	t:b	n:2	t:c	n:3
+A	=GROUPBY({"x";"b";"a";"b"},{1;2;3;4},SUM,1,0,,{TRUE})	1x1	e:#VALUE!
+A	=GROUPBY({"b";"a";"b";"c"},{1;2;3;4},SUM,0,0,,1)	3x2	t:a	n:2	t:b	n:4	t:c	n:4
+A	=GROUPBY({"b";"a";"b";"c"},{1;2;3;4},SUM,,0,,1)	3x2	t:a	n:2	t:b	n:4	t:c	n:4
+A	=GROUPBY({"b";"a";"b";"c"},{"v";1;2;3},SUM,0,0,,1)	3x2	t:a	n:1	t:b	n:2	t:c	n:3
+A	=GROUPBY({"x";"b";"a";"b"},{1;2;3;4},SUM,0,0,,1)	3x2	t:a	n:3	t:b	n:6	t:x	n:1
+A	=GROUPBY({"x";"b";"a";"b"},{"v";1;2;3},SUM,0,0,,1)	3x2	t:a	n:2	t:b	n:4	t:x	n:0
+A	=GROUPBY({"b";"a";"b";"c"},{1;2;3;4},SUM,3,0,,FALSE)	1x1	e:#VALUE!
+A	=GROUPBY({"b";"a";"b";"c"},{"v";1;2;3},SUM,0,0,,FALSE)	1x1	e:#VALUE!
+A	=GROUPBY({"b";"a";"b";"c"},{1;2;3;4},SUM,1,0,,{"x";1;0;1})	2x2	t:a	n:2	t:c	n:4
+A	=GROUPBY({"b";"a";"b";"c"},{1,10;2,20;3,30;4,40},SUM,0,0,,{"x";1;0;1})	1x1	e:#VALUE!
+A	=GROUPBY({"b";"a";"b";"c"},{"v";1;2;3},SUM,0,0,,{"x";1;0;1})	1x1	e:#VALUE!
+A	=GROUPBY({"b";"a";"b";"c"},{"v";1;2;3},SUM,3,0,,{"x";1;0;1})	3x2	t:b	t:v	t:a	n:1	t:c	n:3
+A	=GROUPBY({"x";"b";"a";"b"},{1;2;3;4},SUM,1,0,,{"x";1;0;1})	1x2	t:b	n:6
+A	=GROUPBY({"x";"b";"a";"b"},{1,10;2,20;3,30;4,40},SUM,3,0,,{"x";1;0;1})	2x3	t:x	n:1	n:10	t:b	n:6	n:60
+A	=GROUPBY({"x";"b";"a";"b"},{"v";1;2;3},SUM,,0,,{"x";1;0;1})	1x2	t:b	n:4
+A	=GROUPBY({"b";"a";"b";"c"},{1;2;3;4},SUM,3,0,,{TRUE;TRUE;TRUE;TRUE;TRUE})	1x1	e:#VALUE!
+A	=GROUPBY({"b";"a";"b";"c"},{"v";1;2;3},SUM,0,0,,{TRUE;TRUE;TRUE;TRUE;TRUE})	1x1	e:#VALUE!
+A	=GROUPBY({"b";"a";"b";"c"},{1;2;3;4},SUM,,0,,{1;1;1})	1x1	e:#VALUE!
+A	=GROUPBY({"b";"a";"b";"c"},{1,10;2,20;3,30;4,40},SUM,1,0,,{1;1;1})	3x3	t:a	n:2	n:20	t:b	n:3	n:30	t:c	n:4	n:40
+A	=GROUPBY({"b";"a";"b";"c"},{"v";1;2;3},SUM,1,0,,{1;1;1})	3x2	t:a	n:1	t:b	n:2	t:c	n:3
+A	=GROUPBY({"x";"b";"a";"b"},{1;2;3;4},SUM,1,0,,{1;1;1})	2x2	t:a	n:3	t:b	n:6
+A	=GROUPBY({"x";"b";"a";"b"},{"v";1;2;3},SUM,1,0,,{1;1;1})	2x2	t:a	n:2	t:b	n:4
+A	=GROUPBY({"b";"a";"b";"c"},{1;2;3;4},SUM,0,0,,{2;0;-1;0.5})	2x2	t:b	n:4	t:c	n:4
+A	=GROUPBY({"b";"a";"b";"c"},{1;2;3;4},SUM,,0,,{2;0;-1;0.5})	2x2	t:b	n:4	t:c	n:4
+A	=GROUPBY({"b";"a";"b";"c"},{1,10;2,20;3,30;4,40},SUM,1,0,,{2;0;-1;0.5})	2x3	t:b	n:3	n:30	t:c	n:4	n:40
+A	=GROUPBY({"b";"a";"b";"c"},{"v";1;2;3},SUM,0,0,,{2;0;-1;0.5})	2x2	t:b	n:2	t:c	n:3
+A	=GROUPBY({"x";"b";"a";"b"},{1;2;3;4},SUM,1,0,,{2;0;-1;0.5})	2x2	t:a	n:3	t:b	n:4
+A	=GROUPBY({"x";"b";"a";"b"},{1,10;2,20;3,30;4,40},SUM,0,0,,{2;0;-1;0.5})	3x3	t:a	n:3	n:30	t:b	n:4	n:40	t:x	n:1	n:10
+A	=GROUPBY({"x";"b";"a";"b"},{1,10;2,20;3,30;4,40},SUM,,0,,{2;0;-1;0.5})	3x3	t:a	n:3	n:30	t:b	n:4	n:40	t:x	n:1	n:10
+A	=GROUPBY(,,SUM)	1x1	e:#VALUE!
+A	=GROUPBY(,5,)	1x1	e:#VALUE!
+A	=GROUPBY(,D!A2,)	1x1	e:#VALUE!
+A	=GROUPBY(5,5,SUM)	2x2	n:5	n:5	t:Total	n:5
+A	=GROUPBY(5,D!A2,)	1x1	e:#VALUE!
+A	=GROUPBY(D!A1,5,SUM)	2x2	n:3	n:5	t:Total	n:5
+A	=GROUPBY(D!A1,D!A2,)	1x1	e:#VALUE!
+A	=GROUPBY(#N/A,5,SUM)	1x1	e:#N/A
+function	PIVOTBY
+A	=PIVOTBY({"b";"a";"b";"c"},{"b";#N/A;"b";"c"},{1;2;3;4},SUM)	5x5	t:	t:b	t:c	e:#N/A	t:Total	t:a	t:	t:	n:2	n:2	t:b	n:4	t:	t:	n:4	t:c	t:	n:4	t:	n:4	t:Total	n:4	n:4	n:2	n:10
+A	=PIVOTBY({"b";"a";"b";"c"},D!B5:B8,{1;2;3;4},SUM)	5x6	t:	n:1	t:	t:2.50	n:0	t:Total	t:a	t:	n:2	t:	t:	n:2	t:b	t:	t:	n:3	n:1	n:4	t:c	n:4	t:	t:	t:	n:4	t:Total	n:4	n:2	n:3	n:1	n:10
+A	=PIVOTBY({"b";"a";"b";"c"},{3;-1;2.5;3.0000000000000001},{1;2;3;4},SUM)	5x5	t:	n:-1	n:2.5	n:3	t:Total	t:a	n:2	t:	t:	n:2	t:b	t:	n:3	n:1	n:4	t:c	t:	t:	n:4	n:4	t:Total	n:2	n:3	n:5	n:10
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"p";"p";"q"},{"v";1;2;3},SUM,1,0,,0,,TRUE)	1x1	e:#VALUE!
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"p";"p";"q"},{1;2;3;4},SUM,0,0,,0,,1)	4x3	t:	t:p	t:q	t:a	n:2	t:	t:b	n:3	n:1	t:c	t:	n:4
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"p";"p";"q"},{1;2;3;4},SUM,0,0,,0,,FALSE)	1x1	e:#VALUE!
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"p";"p";"q"},{1;2;3;4},SUM,1,0,,0,,{"x";1;0;1})	3x3	t:	t:p	t:q	t:a	n:2	t:	t:c	t:	n:4
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"p";"p";"q"},{"v";1;2;3},SUM,0,0,,0,,{TRUE;TRUE;TRUE;TRUE;TRUE})	1x1	e:#VALUE!
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"p";"p";"q"},{"v";1;2;3},SUM,1,0,,0,,{1;1;1})	4x3	t:	t:p	t:q	t:a	n:1	t:	t:b	n:2	t:	t:c	t:	n:3
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"p";"p";"q"},{"v";1;2;3},SUM,1,0,,0,,{2;0;-1;0.5})	3x3	t:	t:p	t:q	t:b	n:2	t:	t:c	t:	n:3
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"p";"p";"q"},{1;2;3;4},SUM,0,,,0,-2)	4x3	t:	t:p	t:q	t:a	n:2	n:4	t:b	n:3	n:1	t:Total	n:5	n:5
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"p";"p";"q"},{1;2;3;4},SUM,0,,,-1,-1)	4x4	t:	t:Total	t:q	t:p	t:a	n:6	n:4	n:2	t:b	n:4	n:1	n:3	t:Total	n:10	n:5	n:5
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"p";"p";"q"},{1;2;3;4},SUM,0,,-2,0,)	4x3	t:	t:p	t:q	t:a	n:2	n:4	t:b	n:3	n:1	t:Total	n:5	n:5
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"p";"p";"q"},{1;2;3;4},SUM,0,,2,,-2)	4x4	t:	t:p	t:q	t:Total	t:b	n:3	n:1	n:4	t:a	n:2	n:4	n:6	t:Total	n:5	n:5	n:10
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"p";"p";"q"},{1;2;3;4},SUM,0,,2,0,-1)	4x3	t:	t:q	t:p	t:a	n:4	n:2	t:b	n:1	n:3	t:Total	n:5	n:5
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"p";"p";"q"},{1;2;3;4},SUM,2,,,,-1)	6x4	t:	t:Column Field 1	t:	t:	t:	t:q	t:p	t:Total	t:Row Field 1	t:Value 1	t:Value 1	t:Value 1	t:a	n:4	n:2	n:6	t:b	n:1	n:3	n:4	t:Total	n:5	n:5	n:10
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"p";"p";"q"},{1;2;3;4},SUM,2,,,-1,-2)	6x4	t:	t:	t:Column Field 1	t:	t:	t:Total	t:p	t:q	t:Row Field 1	t:Value 1	t:Value 1	t:Value 1	t:a	n:6	n:2	n:4	t:b	n:4	n:3	n:1	t:Total	n:10	n:5	n:5
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"p";"p";"q"},{1;2;3;4},SUM,2,,-2,,-1)	6x4	t:	t:Column Field 1	t:	t:	t:	t:q	t:p	t:Total	t:Row Field 1	t:Value 1	t:Value 1	t:Value 1	t:a	n:4	n:2	n:6	t:b	n:1	n:3	n:4	t:Total	n:5	n:5	n:10
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"p";"p";"q"},{1;2;3;4},SUM,2,,-2,-1,)	6x4	t:	t:	t:Column Field 1	t:	t:	t:Total	t:p	t:q	t:Row Field 1	t:Value 1	t:Value 1	t:Value 1	t:a	n:6	n:2	n:4	t:b	n:4	n:3	n:1	t:Total	n:10	n:5	n:5
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"p";"p";"q"},{1;2;3;4},SUM,2,,2,0,-2)	6x3	t:	t:Column Field 1	t:	t:	t:p	t:q	t:Row Field 1	t:Value 1	t:Value 1	t:a	n:2	n:4	t:b	n:3	n:1	t:Total	n:5	n:5
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"p";"p";"q"},{1,10;2,20;3,30;4,40},SUM,0,,,,-2)	4x7	t:	t:p	t:p	t:q	t:q	t:Total	t:Total	t:a	n:2	n:20	n:4	n:40	t:	t:	t:b	n:3	n:30	n:1	n:10	t:	t:	t:Total	n:5	n:50	n:5	n:50	t:	t:
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"p";"p";"q"},{1,10;2,20;3,30;4,40},SUM,0,,,0,-1)	4x5	t:	t:q	t:q	t:p	t:p	t:a	n:4	n:40	n:2	n:20	t:b	n:1	n:10	n:3	n:30	t:Total	n:5	n:50	n:5	n:50
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"p";"p";"q"},{1,10;2,20;3,30;4,40},SUM,0,,-2,,-2)	4x7	t:	t:p	t:p	t:q	t:q	t:Total	t:Total	t:a	n:2	n:20	n:4	n:40	t:	t:	t:b	n:3	n:30	n:1	n:10	t:	t:	t:Total	n:5	n:50	n:5	n:50	t:	t:
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"p";"p";"q"},{1,10;2,20;3,30;4,40},SUM,0,,-2,0,-1)	4x5	t:	t:q	t:q	t:p	t:p	t:a	n:4	n:40	n:2	n:20	t:b	n:1	n:10	n:3	n:30	t:Total	n:5	n:50	n:5	n:50
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"p";"p";"q"},{1,10;2,20;3,30;4,40},SUM,0,,2,,)	4x7	t:	t:p	t:p	t:q	t:q	t:Total	t:Total	t:b	n:3	n:30	n:1	n:10	t:	t:	t:a	n:2	n:20	n:4	n:40	t:	t:	t:Total	n:5	n:50	n:5	n:50	t:	t:
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"p";"p";"q"},{1,10;2,20;3,30;4,40},SUM,0,,2,0,-1)	4x5	t:	t:q	t:q	t:p	t:p	t:a	n:4	n:40	n:2	n:20	t:b	n:1	n:10	n:3	n:30	t:Total	n:5	n:50	n:5	n:50
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"p";"p";"q"},{1,10;2,20;3,30;4,40},SUM,2,,,,)	6x7	t:	t:Column Field 1	t:	t:	t:	t:	t:	t:	t:p	t:p	t:q	t:q	t:Total	t:Total	t:Row Field 1	t:Value 1	t:Value 2	t:Value 1	t:Value 2	t:Value 1	t:Value 2	t:a	n:2	n:20	n:4	n:40	t:	t:	t:b	n:3	n:30	n:1	n:10	t:	t:	t:Total	n:5	n:50	n:5	n:50	t:	t:
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"p";"p";"q"},{1,10;2,20;3,30;4,40},SUM,2,,,0,-2)	6x5	t:	t:Column Field 1	t:	t:	t:	t:	t:p	t:p	t:q	t:q	t:Row Field 1	t:Value 1	t:Value 2	t:Value 1	t:Value 2	t:a	n:2	n:20	n:4	n:40	t:b	n:3	n:30	n:1	n:10	t:Total	n:5	n:50	n:5	n:50
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"p";"p";"q"},{1,10;2,20;3,30;4,40},SUM,2,,,-1,-1)	6x7	t:	t:	t:	t:Column Field 1	t:	t:	t:	t:	t:Total	t:Total	t:q	t:q	t:p	t:p	t:Row Field 1	t:Value 1	t:Value 2	t:Value 1	t:Value 2	t:Value 1	t:Value 2	t:a	t:	t:	n:4	n:40	n:2	n:20	t:b	t:	t:	n:1	n:10	n:3	n:30	t:Total	t:	t:	n:5	n:50	n:5	n:50
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"p";"p";"q"},{1,10;2,20;3,30;4,40},SUM,2,,-2,0,-2)	6x5	t:	t:Column Field 1	t:	t:	t:	t:	t:p	t:p	t:q	t:q	t:Row Field 1	t:Value 1	t:Value 2	t:Value 1	t:Value 2	t:a	n:2	n:20	n:4	n:40	t:b	n:3	n:30	n:1	n:10	t:Total	n:5	n:50	n:5	n:50
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"p";"p";"q"},{1,10;2,20;3,30;4,40},SUM,2,,-2,-1,-1)	6x7	t:	t:	t:	t:Column Field 1	t:	t:	t:	t:	t:Total	t:Total	t:q	t:q	t:p	t:p	t:Row Field 1	t:Value 1	t:Value 2	t:Value 1	t:Value 2	t:Value 1	t:Value 2	t:a	t:	t:	n:4	n:40	n:2	n:20	t:b	t:	t:	n:1	n:10	n:3	n:30	t:Total	t:	t:	n:5	n:50	n:5	n:50
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"p";"p";"q"},{1,10;2,20;3,30;4,40},SUM,2,,2,0,)	6x5	t:	t:Column Field 1	t:	t:	t:	t:	t:p	t:p	t:q	t:q	t:Row Field 1	t:Value 1	t:Value 2	t:Value 1	t:Value 2	t:a	n:2	n:20	n:4	n:40	t:b	n:3	n:30	n:1	n:10	t:Total	n:5	n:50	n:5	n:50
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"p";"p";"q"},{1,10;2,20;3,30;4,40},SUM,2,,2,-1,-1)	6x7	t:	t:	t:	t:Column Field 1	t:	t:	t:	t:	t:Total	t:Total	t:q	t:q	t:p	t:p	t:Row Field 1	t:Value 1	t:Value 2	t:Value 1	t:Value 2	t:Value 1	t:Value 2	t:b	t:	t:	n:1	n:10	n:3	n:30	t:a	t:	t:	n:4	n:40	n:2	n:20	t:Total	t:	t:	n:5	n:50	n:5	n:50
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"p";"p";"q"},{1,10,5;2,20,6;3,30,7;4,40,8},SUM,0,,-2,0,)	4x7	t:	t:p	t:p	t:p	t:q	t:q	t:q	t:a	n:2	n:20	n:6	n:4	n:40	n:8	t:b	n:3	n:30	n:7	n:1	n:10	n:5	t:Total	n:5	n:50	n:13	n:5	n:50	n:13
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"p";"p";"q"},{1,10,5;2,20,6;3,30,7;4,40,8},SUM,0,,2,0,-2)	4x7	t:	t:p	t:p	t:p	t:q	t:q	t:q	t:a	n:2	n:20	n:6	n:4	n:40	n:8	t:b	n:3	n:30	n:7	n:1	n:10	n:5	t:Total	n:5	n:50	n:13	n:5	n:50	n:13
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"p";"p";"q"},{1,10,5;2,20,6;3,30,7;4,40,8},SUM,2,,-2,0,)	6x7	t:	t:Column Field 1	t:	t:	t:	t:	t:	t:	t:p	t:p	t:p	t:q	t:q	t:q	t:Row Field 1	t:Value 1	t:Value 2	t:Value 3	t:Value 1	t:Value 2	t:Value 3	t:a	n:2	n:20	n:6	n:4	n:40	n:8	t:b	n:3	n:30	n:7	n:1	n:10	n:5	t:Total	n:5	n:50	n:13	n:5	n:50	n:13
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"p";"p";"q"},{1,10,5;2,20,6;3,30,7;4,40,8},SUM,2,,2,0,-2)	6x7	t:	t:Column Field 1	t:	t:	t:	t:	t:	t:	t:p	t:p	t:p	t:q	t:q	t:q	t:Row Field 1	t:Value 1	t:Value 2	t:Value 3	t:Value 1	t:Value 2	t:Value 3	t:a	n:2	n:20	n:6	n:4	n:40	n:8	t:b	n:3	n:30	n:7	n:1	n:10	n:5	t:Total	n:5	n:50	n:13	n:5	n:50	n:13
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"q";"q";"q"},{1;2;3;4},SUM,0,,,,-1)	4x3	t:	t:q	t:Total	t:a	n:6	n:6	t:b	n:4	n:4	t:Total	n:10	n:10
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"q";"q";"q"},{1;2;3;4},SUM,0,,,-1,-2)	4x3	t:	t:Total	t:q	t:a	n:6	n:6	t:b	n:4	n:4	t:Total	n:10	n:10
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"q";"q";"q"},{1;2;3;4},SUM,0,,-2,0,-2)	4x2	t:	t:q	t:a	n:6	t:b	n:4	t:Total	n:10
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"q";"q";"q"},{1;2;3;4},SUM,0,,2,0,)	4x2	t:	t:q	t:a	n:6	t:b	n:4	t:Total	n:10
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"q";"q";"q"},{1;2;3;4},SUM,2,,,,-2)	6x3	t:	t:Column Field 1	t:	t:	t:q	t:Total	t:Row Field 1	t:Value 1	t:Value 1	t:a	n:6	n:6	t:b	n:4	n:4	t:Total	n:10	n:10
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"q";"q";"q"},{1;2;3;4},SUM,2,,,0,-1)	6x2	t:	t:Column Field 1	t:	t:q	t:Row Field 1	t:Value 1	t:a	n:6	t:b	n:4	t:Total	n:10
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"q";"q";"q"},{1;2;3;4},SUM,2,,-2,,)	6x3	t:	t:Column Field 1	t:	t:	t:q	t:Total	t:Row Field 1	t:Value 1	t:Value 1	t:a	n:6	n:6	t:b	n:4	n:4	t:Total	n:10	n:10
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"q";"q";"q"},{1;2;3;4},SUM,2,,2,,)	6x3	t:	t:Column Field 1	t:	t:	t:q	t:Total	t:Row Field 1	t:Value 1	t:Value 1	t:b	n:4	n:4	t:a	n:6	n:6	t:Total	n:10	n:10
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"q";"q";"q"},{1;2;3;4},SUM,2,,2,-1,)	6x3	t:	t:	t:Column Field 1	t:	t:Total	t:q	t:Row Field 1	t:Value 1	t:Value 1	t:b	n:4	n:4	t:a	n:6	n:6	t:Total	n:10	n:10
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"q";"q";"q"},{1,10;2,20;3,30;4,40},SUM,0,,,0,)	4x3	t:	t:q	t:q	t:a	n:6	n:60	t:b	n:4	n:40	t:Total	n:10	n:100
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"q";"q";"q"},{1,10;2,20;3,30;4,40},SUM,0,,,-1,-1)	4x5	t:	t:Total	t:Total	t:q	t:q	t:a	n:60	t:	n:6	n:60	t:b	n:40	t:	n:4	n:40	t:Total	n:100	t:	n:10	n:100
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"q";"q";"q"},{1,10;2,20;3,30;4,40},SUM,0,,-2,0,)	4x3	t:	t:q	t:q	t:a	n:6	n:60	t:b	n:4	n:40	t:Total	n:10	n:100
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"q";"q";"q"},{1,10;2,20;3,30;4,40},SUM,0,,2,,)	4x5	t:	t:q	t:q	t:Total	t:Total	t:b	n:4	n:40	n:40	t:	t:a	n:6	n:60	n:60	t:	t:Total	n:10	n:100	n:100	t:
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"q";"q";"q"},{1,10;2,20;3,30;4,40},SUM,0,,2,-1,-2)	4x5	t:	t:Total	t:Total	t:q	t:q	t:b	n:40	t:	n:4	n:40	t:a	n:60	t:	n:6	n:60	t:Total	n:100	t:	n:10	n:100
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"q";"q";"q"},{1,10;2,20;3,30;4,40},SUM,2,,,,-1)	6x5	t:	t:Column Field 1	t:	t:	t:	t:	t:q	t:q	t:Total	t:Total	t:Row Field 1	t:Value 1	t:Value 2	t:Value 1	t:Value 2	t:a	n:6	n:60	n:60	t:	t:b	n:4	n:40	n:40	t:	t:Total	n:10	n:100	n:100	t:
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"q";"q";"q"},{1,10;2,20;3,30;4,40},SUM,2,,,-1,)	6x5	t:	t:	t:	t:Column Field 1	t:	t:	t:Total	t:Total	t:q	t:q	t:Row Field 1	t:Value 1	t:Value 2	t:Value 1	t:Value 2	t:a	n:60	t:	n:6	n:60	t:b	n:40	t:	n:4	n:40	t:Total	n:100	t:	n:10	n:100
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"q";"q";"q"},{1,10;2,20;3,30;4,40},SUM,2,,-2,,-2)	6x5	t:	t:Column Field 1	t:	t:	t:	t:	t:q	t:q	t:Total	t:Total	t:Row Field 1	t:Value 1	t:Value 2	t:Value 1	t:Value 2	t:a	n:6	n:60	n:60	t:	t:b	n:4	n:40	n:40	t:	t:Total	n:10	n:100	n:100	t:
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"q";"q";"q"},{1,10;2,20;3,30;4,40},SUM,2,,-2,-1,-1)	6x5	t:	t:	t:	t:Column Field 1	t:	t:	t:Total	t:Total	t:q	t:q	t:Row Field 1	t:Value 1	t:Value 2	t:Value 1	t:Value 2	t:a	n:60	t:	n:6	n:60	t:b	n:40	t:	n:4	n:40	t:Total	n:100	t:	n:10	n:100
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"q";"q";"q"},{1,10;2,20;3,30;4,40},SUM,2,,2,0,)	6x3	t:	t:Column Field 1	t:	t:	t:q	t:q	t:Row Field 1	t:Value 1	t:Value 2	t:a	n:6	n:60	t:b	n:4	n:40	t:Total	n:10	n:100
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"q";"q";"q"},{1,10,5;2,20,6;3,30,7;4,40,8},SUM,0,,,,)	4x7	t:	t:q	t:q	t:q	t:Total	t:Total	t:Total	t:a	n:6	n:60	n:14	n:14	t:	t:	t:b	n:4	n:40	n:12	n:12	t:	t:	t:Total	n:10	n:100	n:26	n:26	t:	t:
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"q";"q";"q"},{1,10,5;2,20,6;3,30,7;4,40,8},SUM,0,,,0,-1)	4x4	t:	t:q	t:q	t:q	t:a	n:6	n:60	n:14	t:b	n:4	n:40	n:12	t:Total	n:10	n:100	n:26
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"q";"q";"q"},{1,10,5;2,20,6;3,30,7;4,40,8},SUM,0,,-2,,)	4x7	t:	t:q	t:q	t:q	t:Total	t:Total	t:Total	t:a	n:6	n:60	n:14	n:14	t:	t:	t:b	n:4	n:40	n:12	n:12	t:	t:	t:Total	n:10	n:100	n:26	n:26	t:	t:
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"q";"q";"q"},{1,10,5;2,20,6;3,30,7;4,40,8},SUM,0,,-2,-1,-1)	4x7	t:	t:Total	t:Total	t:Total	t:q	t:q	t:q	t:a	n:14	t:	t:	n:6	n:60	n:14	t:b	n:12	t:	t:	n:4	n:40	n:12	t:Total	n:26	t:	t:	n:10	n:100	n:26
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"q";"q";"q"},{1,10,5;2,20,6;3,30,7;4,40,8},SUM,0,,2,-1,-1)	4x7	t:	t:Total	t:Total	t:Total	t:q	t:q	t:q	t:b	n:12	t:	t:	n:4	n:40	n:12	t:a	n:14	t:	t:	n:6	n:60	n:14	t:Total	n:26	t:	t:	n:10	n:100	n:26
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"q";"q";"q"},{1,10,5;2,20,6;3,30,7;4,40,8},SUM,2,,,0,)	6x4	t:	t:Column Field 1	t:	t:	t:	t:q	t:q	t:q	t:Row Field 1	t:Value 1	t:Value 2	t:Value 3	t:a	n:6	n:60	n:14	t:b	n:4	n:40	n:12	t:Total	n:10	n:100	n:26
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"q";"q";"q"},{1,10,5;2,20,6;3,30,7;4,40,8},SUM,2,,,-1,-2)	6x7	t:	t:	t:	t:	t:Column Field 1	t:	t:	t:	t:Total	t:Total	t:Total	t:q	t:q	t:q	t:Row Field 1	t:Value 1	t:Value 2	t:Value 3	t:Value 1	t:Value 2	t:Value 3	t:a	n:14	t:	t:	n:6	n:60	n:14	t:b	n:12	t:	t:	n:4	n:40	n:12	t:Total	n:26	t:	t:	n:10	n:100	n:26
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"q";"q";"q"},{1,10,5;2,20,6;3,30,7;4,40,8},SUM,2,,-2,-1,-2)	6x7	t:	t:	t:	t:	t:Column Field 1	t:	t:	t:	t:Total	t:Total	t:Total	t:q	t:q	t:q	t:Row Field 1	t:Value 1	t:Value 2	t:Value 3	t:Value 1	t:Value 2	t:Value 3	t:a	n:14	t:	t:	n:6	n:60	n:14	t:b	n:12	t:	t:	n:4	n:40	n:12	t:Total	n:26	t:	t:	n:10	n:100	n:26
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"q";"q";"q"},{1,10,5;2,20,6;3,30,7;4,40,8},SUM,2,,2,-1,)	6x7	t:	t:	t:	t:	t:Column Field 1	t:	t:	t:	t:Total	t:Total	t:Total	t:q	t:q	t:q	t:Row Field 1	t:Value 1	t:Value 2	t:Value 3	t:Value 1	t:Value 2	t:Value 3	t:b	n:12	t:	t:	n:4	n:40	n:12	t:a	n:14	t:	t:	n:6	n:60	n:14	t:Total	n:26	t:	t:	n:10	n:100	n:26
+A	=PIVOTBY({"b";"a";"b";"a"},{"q",1;"q",2;"q",1;"q",2},{1;2;3;4},SUM,0,0,,0)	4x3	t:	t:q	t:q	t:	n:1	n:2	t:a	t:	n:6	t:b	n:4	t:
+A	=PIVOTBY({"b";"a";"b";"a"},{"q",1;"q",2;"q",1;"q",2},{1;2;3;4},SUM,0,1,,)	5x4	t:	t:q	t:q	t:Total	t:	n:1	n:2	t:	t:a	t:	n:6	n:6	t:b	n:4	t:	n:4	t:Total	n:4	n:6	n:10
+A	=PIVOTBY({"b";"a";"b";"a"},{"q",1;"q",2;"q",1;"q",2},{1;2;3;4},SUM,0,1,,-1)	5x4	t:	t:Total	t:q	t:q	t:	t:	n:1	n:2	t:a	n:6	t:	n:6	t:b	n:4	n:4	t:	t:Total	n:10	n:4	n:6
+A	=PIVOTBY({"b";"a";"b";"a"},{"q",1;"q",2;"q",1;"q",2},{1;2;3;4},SUM,2,0,,1)	6x4	t:	t:Column Field 1, Column Field 2	t:	t:	t:	t:q	t:q	t:Total	t:	n:1	n:2	t:	t:Row Field 1	t:Value 1	t:Value 1	t:Value 1	t:a	t:	n:6	n:6	t:b	n:4	t:	n:4
+A	=PIVOTBY({"b";"a";"b";"a"},{"q",1;"q",2;"q",1;"q",2},{1;2;3;4},SUM,2,1,,0)	7x3	t:	t:Column Field 1, Column Field 2	t:	t:	t:q	t:q	t:	n:1	n:2	t:Row Field 1	t:Value 1	t:Value 1	t:a	t:	n:6	t:b	n:4	t:	t:Total	n:4	n:6
+A	=PIVOTBY({"b";"a";"b";"a"},{"q",1;"q",2;"q",1;"q",2},{1;2;3;4},SUM,2,1,,-2)	7x5	t:	t:	t:	t:Column Field 1, Column Field 2	t:	t:	t:Grand Total	t:q	t:q	t:q	t:	t:	t:	n:1	n:2	t:Row Field 1	t:Value 1	t:Value 1	t:Value 1	t:Value 1	t:a	n:6	n:6	t:	n:6	t:b	n:4	n:4	n:4	t:	t:Total	n:10	n:10	n:4	n:6
+A	=PIVOTBY({"b";"a";"b";"a"},{"q",1;"q",2;"q",1;"q",2},{1;2;3;4},SUM,3,0,,2)	6x5	t:	t:q, 1	t:	t:	t:	t:	t:q	t:q	t:q	t:Grand Total	t:	n:1	n:2	t:	t:	t:b	n:1	n:1	n:1	n:1	t:a	t:	n:6	n:6	n:6	t:b	n:3	t:	n:3	n:3
+A	=PIVOTBY({"b";"a";"b";"a"},{"q",1;"q",2;"q",1;"q",2},{1;2;3;4},SUM,3,1,,1)	7x4	t:	t:q, 1	t:	t:	t:	t:q	t:q	t:Total	t:	n:1	n:2	t:	t:b	n:1	n:1	n:1	t:a	t:	n:6	n:6	t:b	n:3	t:	n:3	t:Total	n:3	n:6	n:9
+A	=PIVOTBY({"b";"a";"b";"a"},{"q",1;"q",2;"q",1;"q",2},{1,10;2,20;3,30;4,40},SUM,0,0,,)	4x7	t:	t:q	t:q	t:q	t:q	t:Total	t:Total	t:	n:1	n:1	n:2	n:2	t:	t:	t:a	t:	t:	n:6	n:60	t:	t:	t:b	n:4	n:40	t:	t:	t:	t:
+A	=PIVOTBY({"b";"a";"b";"a"},{"q",1;"q",2;"q",1;"q",2},{1,10;2,20;3,30;4,40},SUM,0,1,,)	5x7	t:	t:q	t:q	t:q	t:q	t:Total	t:Total	t:	n:1	n:1	n:2	n:2	t:	t:	t:a	t:	t:	n:6	n:60	t:	t:	t:b	n:4	n:40	t:	t:	t:	t:	t:Total	n:4	n:40	n:6	n:60	t:	t:
+A	=PIVOTBY({"b";"a";"b";"a"},{"q",1;"q",2;"q",1;"q",2},{1,10;2,20;3,30;4,40},SUM,2,0,,0)	6x5	t:	t:Column Field 1, Column Field 2	t:	t:	t:	t:	t:q	t:q	t:q	t:q	t:	n:1	n:1	n:2	n:2	t:Row Field 1	t:Value 1	t:Value 2	t:Value 1	t:Value 2	t:a	t:	t:	n:6	n:60	t:b	n:4	n:40	t:	t:
+A	=PIVOTBY({"b";"a";"b";"a"},{"q",1;"q",2;"q",1;"q",2},{1,10;2,20;3,30;4,40},SUM,2,1,,0)	7x5	t:	t:Column Field 1, Column Field 2	t:	t:	t:	t:	t:q	t:q	t:q	t:q	t:	n:1	n:1	n:2	n:2	t:Row Field 1	t:Value 1	t:Value 2	t:Value 1	t:Value 2	t:a	t:	t:	n:6	n:60	t:b	n:4	n:40	t:	t:	t:Total	n:4	n:40	n:6	n:60
+A	=PIVOTBY({"b";"a";"b";"a"},{"q",1;"q",2;"q",1;"q",2},{1,10;2,20;3,30;4,40},SUM,3,0,,0)	6x5	t:	t:q, 1	t:	t:	t:	t:	t:q	t:q	t:q	t:q	t:	n:1	n:1	n:2	n:2	t:b	n:1	n:10	n:1	n:10	t:a	t:	t:	n:6	n:60	t:b	n:3	n:30	t:	t:
+A	=PIVOTBY({"b";"a";"b";"a"},{"q",1;"q",2;"q",1;"q",2},{1,10;2,20;3,30;4,40},SUM,3,1,,0)	7x5	t:	t:q, 1	t:	t:	t:	t:	t:q	t:q	t:q	t:q	t:	n:1	n:1	n:2	n:2	t:b	n:1	n:10	n:1	n:10	t:a	t:	t:	n:6	n:60	t:b	n:3	n:30	t:	t:	t:Total	n:3	n:30	n:6	n:60
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"p";"p";"q"},{1;2;3;4},HSTACK(SUM,MAX),0,0,,0)	5x5	t:	t:p	t:p	t:q	t:q	t:	t:SUM	t:MAX	t:SUM	t:MAX	t:a	n:2	n:2	t:	t:	t:b	n:3	n:3	n:1	n:1	t:c	t:	t:	n:4	n:4
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"p";"p";"q"},{1;2;3;4},HSTACK(SUM,MAX),3,0,,0)	7x5	t:	t:q	t:	t:	t:	t:	t:p	t:p	t:q	t:q	t:	t:SUM	t:MAX	t:SUM	t:MAX	t:b	n:1	n:1	n:1	n:1	t:a	n:2	n:2	t:	t:	t:b	n:3	n:3	t:	t:	t:c	t:	t:	n:4	n:4
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"p";"p";"q"},{1;2;3;4},VSTACK(SUM,MAX),0,0,,0)	7x4	t:	t:	t:p	t:q	t:a	t:SUM	n:2	t:	t:a	t:MAX	n:2	t:	t:b	t:SUM	n:3	n:1	t:b	t:MAX	n:3	n:1	t:c	t:SUM	t:	n:4	t:c	t:MAX	t:	n:4
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"p";"p";"q"},{1;2;3;4},HSTACK(SUM,SUM),0,0,,)	5x7	t:	t:p	t:p	t:q	t:q	t:Total	t:Total	t:	t:SUM	t:SUM	t:SUM	t:SUM	t:SUM	t:SUM	t:a	n:2	n:2	t:	t:	n:2	n:2	t:b	n:3	n:3	n:1	n:1	n:4	n:4	t:c	t:	t:	n:4	n:4	n:4	n:4
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"p";"p";"q"},{1;2;3;4},HSTACK(SUM,SUM),3,0,,)	7x7	t:	t:q	t:	t:	t:	t:	t:	t:	t:p	t:p	t:q	t:q	t:Total	t:Total	t:	t:SUM	t:SUM	t:SUM	t:SUM	t:SUM	t:SUM	t:b	n:1	n:1	n:1	n:1	n:1	n:1	t:a	n:2	n:2	t:	t:	n:2	n:2	t:b	n:3	n:3	t:	t:	n:3	n:3	t:c	t:	t:	n:4	n:4	n:4	n:4
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"p";"p";"q"},{1,10;2,20;3,30;4,40},HSTACK(SUM,MAX),0,0,,)	5x7	t:	t:p	t:p	t:q	t:q	t:Total	t:Total	t:	t:SUM	t:MAX	t:SUM	t:MAX	t:SUM	t:MAX	t:a	n:2	n:20	t:	t:	n:2	n:20	t:b	n:3	n:30	n:1	n:10	n:4	n:30	t:c	t:	t:	n:4	n:40	n:4	n:40
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"p";"p";"q"},{1,10;2,20;3,30;4,40},VSTACK(SUM,MAX),,0,,0)	7x4	t:	t:	t:p	t:q	t:a	t:SUM	n:2	t:	t:a	t:MAX	n:20	t:	t:b	t:SUM	n:3	n:1	t:b	t:MAX	n:30	n:10	t:c	t:SUM	t:	n:4	t:c	t:MAX	t:	n:40
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"p";"p";"q"},{1,10;2,20;3,30;4,40},VSTACK(SUM,MAX),2,0,,0)	8x5	t:	t:	t:	t:Column Field 1	t:	t:Row Field 1	t:	t:	t:p	t:q	t:a	t:SUM	t:Value 1	n:2	t:	t:a	t:MAX	t:Value 2	n:20	t:	t:b	t:SUM	t:Value 1	n:3	n:1	t:b	t:MAX	t:Value 2	n:30	n:10	t:c	t:SUM	t:Value 1	t:	n:4	t:c	t:MAX	t:Value 2	t:	n:40
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"p";"p";"q"},{1,10;2,20;3,30;4,40},HSTACK(SUM,SUM),,0,,0)	5x5	t:	t:p	t:p	t:q	t:q	t:	t:SUM	t:SUM	t:SUM	t:SUM	t:a	n:2	n:20	t:	t:	t:b	n:3	n:30	n:1	n:10	t:c	t:	t:	n:4	n:40
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"p";"p";"q"},{1,10;2,20;3,30;4,40},HSTACK(SUM,SUM),3,0,,)	7x7	t:	t:q	t:	t:	t:	t:	t:	t:	t:p	t:p	t:q	t:q	t:Total	t:Total	t:	t:SUM	t:SUM	t:SUM	t:SUM	t:SUM	t:SUM	t:b	n:1	n:10	n:1	n:10	n:1	n:10	t:a	n:2	n:20	t:	t:	n:2	n:20	t:b	n:3	n:30	t:	t:	n:3	n:30	t:c	t:	t:	n:4	n:40	n:4	n:40
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"p";"p";"q"},{"v";1;2;3},HSTACK(SUM,MAX),0,0,,)	5x7	t:	t:p	t:p	t:q	t:q	t:Total	t:Total	t:	t:SUM	t:MAX	t:SUM	t:MAX	t:SUM	t:MAX	t:a	n:1	n:1	t:	t:	n:1	n:1	t:b	n:2	n:2	n:0	n:0	n:2	n:2	t:c	t:	t:	n:3	n:3	n:3	n:3
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"p";"p";"q"},{"v";1;2;3},HSTACK(SUM,MAX),3,0,,)	7x7	t:	t:q	t:	t:	t:	t:	t:	t:	t:p	t:p	t:q	t:q	t:Total	t:Total	t:	t:SUM	t:MAX	t:SUM	t:MAX	t:SUM	t:MAX	t:b	t:v	t:v	t:v	t:v	t:v	t:v	t:a	n:1	n:1	t:	t:	n:1	n:1	t:b	n:2	n:2	t:	t:	n:2	n:2	t:c	t:	t:	n:3	n:3	n:3	n:3
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"p";"p";"q"},{"v";1;2;3},HSTACK(SUM,SUM),,0,,0)	7x5	t:	t:q	t:	t:	t:	t:	t:p	t:p	t:q	t:q	t:	t:SUM	t:SUM	t:SUM	t:SUM	t:b	t:v	t:v	t:v	t:v	t:a	n:1	n:1	t:	t:	t:b	n:2	n:2	t:	t:	t:c	t:	t:	n:3	n:3
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"p";"p";"q"},{"v";1;2;3},HSTACK(SUM,SUM),2,0,,0)	7x5	t:	t:Column Field 1	t:	t:	t:	t:	t:p	t:p	t:q	t:q	t:	t:SUM	t:SUM	t:SUM	t:SUM	t:Row Field 1	t:Value 1	t:Value 1	t:Value 1	t:Value 1	t:a	n:1	n:1	t:	t:	t:b	n:2	n:2	n:0	n:0	t:c	t:	t:	n:3	n:3
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"p";"p";"q"},{"v","w";1,5;2,6;3,7},HSTACK(SUM,MAX),,0,,0)	7x5	t:	t:q	t:	t:	t:	t:	t:p	t:p	t:q	t:q	t:	t:SUM	t:MAX	t:SUM	t:MAX	t:b	t:v	t:w	t:v	t:w	t:a	n:1	n:5	t:	t:	t:b	n:2	n:6	t:	t:	t:c	t:	t:	n:3	n:7
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"p";"p";"q"},{"v","w";1,5;2,6;3,7},HSTACK(SUM,MAX),2,0,,)	7x7	t:	t:Column Field 1	t:	t:	t:	t:	t:	t:	t:p	t:p	t:q	t:q	t:Total	t:Total	t:	t:SUM	t:MAX	t:SUM	t:MAX	t:SUM	t:MAX	t:Row Field 1	t:Value 1	t:Value 2	t:Value 1	t:Value 2	t:Value 1	t:Value 2	t:a	n:1	n:5	t:	t:	n:1	n:5	t:b	n:2	n:6	n:0	n:0	n:2	n:6	t:c	t:	t:	n:3	n:7	n:3	n:7
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"p";"p";"q"},{"v","w";1,5;2,6;3,7},VSTACK(SUM,MAX),,0,,)	7x5	t:	t:	t:p	t:q	t:Total	t:a	t:SUM	n:1	t:	n:1	t:a	t:MAX	n:5	t:	n:5	t:b	t:SUM	n:2	t:	n:2	t:b	t:MAX	n:6	t:	n:6	t:c	t:SUM	t:	n:3	n:3	t:c	t:MAX	t:	n:7	n:7
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"p";"p";"q"},{"v","w";1,5;2,6;3,7},VSTACK(SUM,MAX),2,0,,)	8x6	t:	t:	t:	t:Column Field 1	t:	t:	t:Row Field 1	t:	t:	t:p	t:q	t:Total	t:a	t:SUM	t:Value 1	n:1	t:	n:1	t:a	t:MAX	t:Value 2	n:5	t:	n:5	t:b	t:SUM	t:Value 1	n:2	n:0	n:2	t:b	t:MAX	t:Value 2	n:6	n:0	n:6	t:c	t:SUM	t:Value 1	t:	n:3	n:3	t:c	t:MAX	t:Value 2	t:	n:7	n:7
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"p";"p";"q"},{"v","w";1,5;2,6;3,7},HSTACK(SUM,SUM),0,0,,0)	5x5	t:	t:p	t:p	t:q	t:q	t:	t:SUM	t:SUM	t:SUM	t:SUM	t:a	n:1	n:5	t:	t:	t:b	n:2	n:6	n:0	n:0	t:c	t:	t:	n:3	n:7
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"q";"q";"q"},{1;2;3;4},HSTACK(SUM,MAX),,0,,0)	5x3	t:	t:q	t:q	t:	t:SUM	t:MAX	t:a	n:2	n:2	t:b	n:4	n:3	t:c	n:4	n:4
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"q";"q";"q"},{1;2;3;4},HSTACK(SUM,MAX),2,0,,0)	7x3	t:	t:Column Field 1	t:	t:	t:q	t:q	t:	t:SUM	t:MAX	t:Row Field 1	t:Value 1	t:Value 1	t:a	n:2	n:2	t:b	n:4	n:3	t:c	n:4	n:4
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"q";"q";"q"},{1;2;3;4},VSTACK(SUM,MAX),,0,,)	7x4	t:	t:	t:q	t:Total	t:a	t:SUM	n:2	n:2	t:a	t:MAX	n:2	n:2	t:b	t:SUM	n:4	n:4	t:b	t:MAX	n:3	n:3	t:c	t:SUM	n:4	n:4	t:c	t:MAX	n:4	n:4
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"q";"q";"q"},{1;2;3;4},HSTACK(SUM,SUM),,0,,)	5x5	t:	t:q	t:q	t:Total	t:Total	t:	t:SUM	t:SUM	t:SUM	t:SUM	t:a	n:2	n:2	n:2	n:2	t:b	n:4	n:4	n:4	n:4	t:c	n:4	n:4	n:4	n:4
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"q";"q";"q"},{1;2;3;4},HSTACK(SUM,SUM),2,0,,)	7x5	t:	t:Column Field 1	t:	t:	t:	t:	t:q	t:q	t:Total	t:Total	t:	t:SUM	t:SUM	t:SUM	t:SUM	t:Row Field 1	t:Value 1	t:Value 1	t:Value 1	t:Value 1	t:a	n:2	n:2	n:2	n:2	t:b	n:4	n:4	n:4	n:4	t:c	n:4	n:4	n:4	n:4
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"q";"q";"q"},{1,10;2,20;3,30;4,40},HSTACK(SUM,MAX),,0,,)	5x5	t:	t:q	t:q	t:Total	t:Total	t:	t:SUM	t:MAX	t:SUM	t:MAX	t:a	n:2	n:20	n:2	n:20	t:b	n:4	n:30	n:4	n:30	t:c	n:4	n:40	n:4	n:40
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"q";"q";"q"},{1,10;2,20;3,30;4,40},HSTACK(SUM,MAX),3,0,,0)	7x3	t:	t:q	t:	t:	t:q	t:q	t:	t:SUM	t:MAX	t:b	n:1	n:10	t:a	n:2	n:20	t:b	n:3	n:30	t:c	n:4	n:40
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"q";"q";"q"},{1,10;2,20;3,30;4,40},VSTACK(SUM,MAX),0,0,,0)	7x3	t:	t:	t:q	t:a	t:SUM	n:2	t:a	t:MAX	n:20	t:b	t:SUM	n:4	t:b	t:MAX	n:30	t:c	t:SUM	n:4	t:c	t:MAX	n:40
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"q";"q";"q"},{1,10;2,20;3,30;4,40},VSTACK(SUM,MAX),3,0,,0)	8x4	t:	t:	t:	t:q	t:b	t:	t:	t:q	t:a	t:SUM	n:1	n:2	t:a	t:MAX	n:10	n:20	t:b	t:SUM	n:1	n:3	t:b	t:MAX	n:10	n:30	t:c	t:SUM	n:1	n:4	t:c	t:MAX	n:10	n:40
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"q";"q";"q"},{1,10;2,20;3,30;4,40},HSTACK(SUM,SUM),2,0,,)	7x5	t:	t:Column Field 1	t:	t:	t:	t:	t:q	t:q	t:Total	t:Total	t:	t:SUM	t:SUM	t:SUM	t:SUM	t:Row Field 1	t:Value 1	t:Value 2	t:Value 1	t:Value 2	t:a	n:2	n:20	n:2	n:20	t:b	n:4	n:40	n:4	n:40	t:c	n:4	n:40	n:4	n:40
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"q";"q";"q"},{"v";1;2;3},HSTACK(SUM,MAX),,0,,)	7x5	t:	t:q	t:	t:	t:	t:	t:q	t:q	t:Total	t:Total	t:	t:SUM	t:MAX	t:SUM	t:MAX	t:b	t:v	t:v	t:v	t:v	t:a	n:1	n:1	n:1	n:1	t:b	n:2	n:2	n:2	n:2	t:c	n:3	n:3	n:3	n:3
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"q";"q";"q"},{"v";1;2;3},HSTACK(SUM,MAX),2,0,,)	7x5	t:	t:Column Field 1	t:	t:	t:	t:	t:q	t:q	t:Total	t:Total	t:	t:SUM	t:MAX	t:SUM	t:MAX	t:Row Field 1	t:Value 1	t:Value 1	t:Value 1	t:Value 1	t:a	n:1	n:1	n:1	n:1	t:b	n:2	n:2	n:2	n:2	t:c	n:3	n:3	n:3	n:3
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"q";"q";"q"},{"v";1;2;3},VSTACK(SUM,MAX),0,0,,0)	7x3	t:	t:	t:q	t:a	t:SUM	n:1	t:a	t:MAX	n:1	t:b	t:SUM	n:2	t:b	t:MAX	n:2	t:c	t:SUM	n:3	t:c	t:MAX	n:3
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"q";"q";"q"},{"v";1;2;3},HSTACK(SUM,SUM),0,0,,0)	5x3	t:	t:q	t:q	t:	t:SUM	t:SUM	t:a	n:1	n:1	t:b	n:2	n:2	t:c	n:3	n:3
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"q";"q";"q"},{"v","w";1,5;2,6;3,7},HSTACK(SUM,MAX),,0,,0)	7x3	t:	t:q	t:	t:	t:q	t:q	t:	t:SUM	t:MAX	t:b	t:v	t:w	t:a	n:1	n:5	t:b	n:2	n:6	t:c	n:3	n:7
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"q";"q";"q"},{"v","w";1,5;2,6;3,7},HSTACK(SUM,MAX),2,0,,)	7x5	t:	t:Column Field 1	t:	t:	t:	t:	t:q	t:q	t:Total	t:Total	t:	t:SUM	t:MAX	t:SUM	t:MAX	t:Row Field 1	t:Value 1	t:Value 2	t:Value 1	t:Value 2	t:a	n:1	n:5	n:1	n:5	t:b	n:2	n:6	n:2	n:6	t:c	n:3	n:7	n:3	n:7
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"q";"q";"q"},{"v","w";1,5;2,6;3,7},VSTACK(SUM,MAX),,0,,)	7x4	t:	t:	t:q	t:Total	t:a	t:SUM	n:1	n:1	t:a	t:MAX	n:5	n:5	t:b	t:SUM	n:2	n:2	t:b	t:MAX	n:6	n:6	t:c	t:SUM	n:3	n:3	t:c	t:MAX	n:7	n:7
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"q";"q";"q"},{"v","w";1,5;2,6;3,7},VSTACK(SUM,MAX),2,0,,)	8x5	t:	t:	t:	t:Column Field 1	t:	t:Row Field 1	t:	t:	t:q	t:Total	t:a	t:SUM	t:Value 1	n:1	n:1	t:a	t:MAX	t:Value 2	n:5	n:5	t:b	t:SUM	t:Value 1	n:2	n:2	t:b	t:MAX	t:Value 2	n:6	n:6	t:c	t:SUM	t:Value 1	n:3	n:3	t:c	t:MAX	t:Value 2	n:7	n:7
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"q";"q";"q"},{"v","w";1,5;2,6;3,7},HSTACK(SUM,SUM),0,0,,0)	5x3	t:	t:q	t:q	t:	t:SUM	t:SUM	t:a	n:1	n:5	t:b	n:2	n:6	t:c	n:3	n:7
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q";"p";"p";"q"},{1;2;3;4},HSTACK(SUM,MAX),0,0,,0)	6x6	t:	t:	t:p	t:p	t:q	t:q	t:	t:	t:SUM	t:MAX	t:SUM	t:MAX	t:a	n:1	t:	t:	n:4	n:4	t:a	n:2	n:2	n:2	t:	t:	t:b	n:1	t:	t:	n:1	n:1	t:b	n:2	n:3	n:3	t:	t:
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q";"p";"p";"q"},{1;2;3;4},HSTACK(SUM,MAX),3,0,,0)	7x6	t:	t:	t:q	t:	t:	t:	t:	t:	t:p	t:p	t:q	t:q	t:	t:	t:SUM	t:MAX	t:SUM	t:MAX	t:b	n:1	n:1	n:1	n:1	n:1	t:a	n:1	t:	t:	n:4	n:4	t:a	n:2	n:2	n:2	t:	t:	t:b	n:2	n:3	n:3	t:	t:
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q";"p";"p";"q"},{1;2;3;4},HSTACK(SUM,SUM),0,0,,)	6x8	t:	t:	t:p	t:p	t:q	t:q	t:Total	t:Total	t:	t:	t:SUM	t:SUM	t:SUM	t:SUM	t:SUM	t:SUM	t:a	n:1	t:	t:	n:4	n:4	n:4	n:4	t:a	n:2	n:2	n:2	t:	t:	n:2	n:2	t:b	n:1	t:	t:	n:1	n:1	n:1	n:1	t:b	n:2	n:3	n:3	t:	t:	n:3	n:3
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q";"p";"p";"q"},{1;2;3;4},HSTACK(SUM,SUM),3,0,,)	7x8	t:	t:	t:q	t:	t:	t:	t:	t:	t:	t:	t:p	t:p	t:q	t:q	t:Total	t:Total	t:	t:	t:SUM	t:SUM	t:SUM	t:SUM	t:SUM	t:SUM	t:b	n:1	n:1	n:1	n:1	n:1	n:1	n:1	t:a	n:1	t:	t:	n:4	n:4	n:4	n:4	t:a	n:2	n:2	n:2	t:	t:	n:2	n:2	t:b	n:2	n:3	n:3	t:	t:	n:3	n:3
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q";"p";"p";"q"},{1,10;2,20;3,30;4,40},HSTACK(SUM,MAX),0,0,,)	6x8	t:	t:	t:p	t:p	t:q	t:q	t:Total	t:Total	t:	t:	t:SUM	t:MAX	t:SUM	t:MAX	t:SUM	t:MAX	t:a	n:1	t:	t:	n:4	n:40	n:4	n:40	t:a	n:2	n:2	n:20	t:	t:	n:2	n:20	t:b	n:1	t:	t:	n:1	n:10	n:1	n:10	t:b	n:2	n:3	n:30	t:	t:	n:3	n:30
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q";"p";"p";"q"},{1,10;2,20;3,30;4,40},VSTACK(SUM,MAX),3,0,,0)	8x6	t:	t:	t:	t:	t:q	t:	t:b	n:1	t:	t:	t:p	t:q	t:a	n:1	t:SUM	n:1	t:	n:4	t:a	n:1	t:MAX	n:10	t:	n:40	t:a	n:2	t:SUM	n:1	n:2	t:	t:a	n:2	t:MAX	n:10	n:20	t:	t:b	n:2	t:SUM	n:1	n:3	t:	t:b	n:2	t:MAX	n:10	n:30	t:
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q";"p";"p";"q"},{1,10;2,20;3,30;4,40},HSTACK(SUM,SUM),2,0,,0)	8x6	t:	t:	t:Column Field 1	t:	t:	t:	t:	t:	t:p	t:p	t:q	t:q	t:	t:	t:SUM	t:SUM	t:SUM	t:SUM	t:Row Field 1	t:Row Field 2	t:Value 1	t:Value 2	t:Value 1	t:Value 2	t:a	n:1	t:	t:	n:4	n:40	t:a	n:2	n:2	n:20	t:	t:	t:b	n:1	t:	t:	n:1	n:10	t:b	n:2	n:3	n:30	t:	t:
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q";"p";"p";"q"},{"v";1;2;3},HSTACK(SUM,MAX),,0,,0)	7x6	t:	t:	t:q	t:	t:	t:	t:	t:	t:p	t:p	t:q	t:q	t:	t:	t:SUM	t:MAX	t:SUM	t:MAX	t:b	n:1	t:v	t:v	t:v	t:v	t:a	n:1	t:	t:	n:3	n:3	t:a	n:2	n:1	n:1	t:	t:	t:b	n:2	n:2	n:2	t:	t:
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q";"p";"p";"q"},{"v";1;2;3},HSTACK(SUM,MAX),2,0,,)	8x8	t:	t:	t:Column Field 1	t:	t:	t:	t:	t:	t:	t:	t:p	t:p	t:q	t:q	t:Total	t:Total	t:	t:	t:SUM	t:MAX	t:SUM	t:MAX	t:SUM	t:MAX	t:Row Field 1	t:Row Field 2	t:Value 1	t:Value 1	t:Value 1	t:Value 1	t:Value 1	t:Value 1	t:a	n:1	t:	t:	n:3	n:3	n:3	n:3	t:a	n:2	n:1	n:1	t:	t:	n:1	n:1	t:b	n:1	t:	t:	n:0	n:0	n:0	n:0	t:b	n:2	n:2	n:2	t:	t:	n:2	n:2
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q";"p";"p";"q"},{"v";1;2;3},VSTACK(SUM,MAX),,0,,)	7x6	t:	t:	t:	t:p	t:q	t:Total	t:a	n:1	t:SUM	t:	n:3	n:3	t:a	n:1	t:MAX	t:	n:3	n:3	t:a	n:2	t:SUM	n:1	t:	n:1	t:a	n:2	t:MAX	n:1	t:	n:1	t:b	n:2	t:SUM	n:2	t:	n:2	t:b	n:2	t:MAX	n:2	t:	n:2
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q";"p";"p";"q"},{"v";1;2;3},HSTACK(SUM,SUM),0,0,,)	6x8	t:	t:	t:p	t:p	t:q	t:q	t:Total	t:Total	t:	t:	t:SUM	t:SUM	t:SUM	t:SUM	t:SUM	t:SUM	t:a	n:1	t:	t:	n:3	n:3	n:3	n:3	t:a	n:2	n:1	n:1	t:	t:	n:1	n:1	t:b	n:1	t:	t:	n:0	n:0	n:0	n:0	t:b	n:2	n:2	n:2	t:	t:	n:2	n:2
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q";"p";"p";"q"},{"v";1;2;3},HSTACK(SUM,SUM),3,0,,)	7x8	t:	t:	t:q	t:	t:	t:	t:	t:	t:	t:	t:p	t:p	t:q	t:q	t:Total	t:Total	t:	t:	t:SUM	t:SUM	t:SUM	t:SUM	t:SUM	t:SUM	t:b	n:1	t:v	t:v	t:v	t:v	t:v	t:v	t:a	n:1	t:	t:	n:3	n:3	n:3	n:3	t:a	n:2	n:1	n:1	t:	t:	n:1	n:1	t:b	n:2	n:2	n:2	t:	t:	n:2	n:2
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q";"p";"p";"q"},{"v","w";1,5;2,6;3,7},HSTACK(SUM,MAX),2,0,,0)	8x6	t:	t:	t:Column Field 1	t:	t:	t:	t:	t:	t:p	t:p	t:q	t:q	t:	t:	t:SUM	t:MAX	t:SUM	t:MAX	t:Row Field 1	t:Row Field 2	t:Value 1	t:Value 2	t:Value 1	t:Value 2	t:a	n:1	t:	t:	n:3	n:7	t:a	n:2	n:1	n:5	t:	t:	t:b	n:1	t:	t:	n:0	n:0	t:b	n:2	n:2	n:6	t:	t:
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q";"p";"p";"q"},{"v","w";1,5;2,6;3,7},VSTACK(SUM,MAX),,0,,0)	7x5	t:	t:	t:	t:p	t:q	t:a	n:1	t:SUM	t:	n:3	t:a	n:1	t:MAX	t:	n:7	t:a	n:2	t:SUM	n:1	t:	t:a	n:2	t:MAX	n:5	t:	t:b	n:2	t:SUM	n:2	t:	t:b	n:2	t:MAX	n:6	t:
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q";"p";"p";"q"},{"v","w";1,5;2,6;3,7},HSTACK(SUM,SUM),,0,,0)	7x6	t:	t:	t:q	t:	t:	t:	t:	t:	t:p	t:p	t:q	t:q	t:	t:	t:SUM	t:SUM	t:SUM	t:SUM	t:b	n:1	t:v	t:w	t:v	t:w	t:a	n:1	t:	t:	n:3	n:7	t:a	n:2	n:1	n:5	t:	t:	t:b	n:2	n:2	n:6	t:	t:
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q";"p";"p";"q"},{"v","w";1,5;2,6;3,7},HSTACK(SUM,SUM),2,0,,)	8x8	t:	t:	t:Column Field 1	t:	t:	t:	t:	t:	t:	t:	t:p	t:p	t:q	t:q	t:Total	t:Total	t:	t:	t:SUM	t:SUM	t:SUM	t:SUM	t:SUM	t:SUM	t:Row Field 1	t:Row Field 2	t:Value 1	t:Value 2	t:Value 1	t:Value 2	t:Value 1	t:Value 2	t:a	n:1	t:	t:	n:3	n:7	n:3	n:7	t:a	n:2	n:1	n:5	t:	t:	n:1	n:5	t:b	n:1	t:	t:	n:0	n:0	n:0	n:0	t:b	n:2	n:2	n:6	t:	t:	n:2	n:6
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q";"q";"q";"q"},{1;2;3;4},HSTACK(SUM,MAX),0,0,,)	6x6	t:	t:	t:q	t:q	t:Total	t:Total	t:	t:	t:SUM	t:MAX	t:SUM	t:MAX	t:a	n:1	n:4	n:4	n:4	n:4	t:a	n:2	n:2	n:2	n:2	n:2	t:b	n:1	n:1	n:1	n:1	n:1	t:b	n:2	n:3	n:3	n:3	n:3
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q";"q";"q";"q"},{1;2;3;4},HSTACK(SUM,MAX),3,0,,)	7x6	t:	t:	t:q	t:	t:	t:	t:	t:	t:q	t:q	t:Total	t:Total	t:	t:	t:SUM	t:MAX	t:SUM	t:MAX	t:b	n:1	n:1	n:1	n:1	n:1	t:a	n:1	n:4	n:4	n:4	n:4	t:a	n:2	n:2	n:2	n:2	n:2	t:b	n:2	n:3	n:3	n:3	n:3
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q";"q";"q";"q"},{1;2;3;4},HSTACK(SUM,SUM),2,0,,0)	8x4	t:	t:	t:Column Field 1	t:	t:	t:	t:q	t:q	t:	t:	t:SUM	t:SUM	t:Row Field 1	t:Row Field 2	t:Value 1	t:Value 1	t:a	n:1	n:4	n:4	t:a	n:2	n:2	n:2	t:b	n:1	n:1	n:1	t:b	n:2	n:3	n:3
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q";"q";"q";"q"},{1,10;2,20;3,30;4,40},HSTACK(SUM,MAX),,0,,0)	6x4	t:	t:	t:q	t:q	t:	t:	t:SUM	t:MAX	t:a	n:1	n:4	n:40	t:a	n:2	n:2	n:20	t:b	n:1	n:1	n:10	t:b	n:2	n:3	n:30
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q";"q";"q";"q"},{1,10;2,20;3,30;4,40},HSTACK(SUM,MAX),2,0,,0)	8x4	t:	t:	t:Column Field 1	t:	t:	t:	t:q	t:q	t:	t:	t:SUM	t:MAX	t:Row Field 1	t:Row Field 2	t:Value 1	t:Value 2	t:a	n:1	n:4	n:40	t:a	n:2	n:2	n:20	t:b	n:1	n:1	n:10	t:b	n:2	n:3	n:30
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q";"q";"q";"q"},{1,10;2,20;3,30;4,40},VSTACK(SUM,MAX),3,0,,)	8x6	t:	t:	t:	t:	t:q	t:	t:b	n:1	t:	t:	t:q	t:Total	t:a	n:1	t:SUM	n:1	n:4	n:4	t:a	n:1	t:MAX	n:10	n:40	n:40	t:a	n:2	t:SUM	n:1	n:2	n:2	t:a	n:2	t:MAX	n:10	n:20	n:20	t:b	n:2	t:SUM	n:1	n:3	n:3	t:b	n:2	t:MAX	n:10	n:30	n:30
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q";"q";"q";"q"},{1,10;2,20;3,30;4,40},HSTACK(SUM,SUM),2,0,,)	8x6	t:	t:	t:Column Field 1	t:	t:	t:	t:	t:	t:q	t:q	t:Total	t:Total	t:	t:	t:SUM	t:SUM	t:SUM	t:SUM	t:Row Field 1	t:Row Field 2	t:Value 1	t:Value 2	t:Value 1	t:Value 2	t:a	n:1	n:4	n:40	n:4	n:40	t:a	n:2	n:2	n:20	n:2	n:20	t:b	n:1	n:1	n:10	n:1	n:10	t:b	n:2	n:3	n:30	n:3	n:30
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q";"q";"q";"q"},{"v";1;2;3},HSTACK(SUM,MAX),,0,,)	7x6	t:	t:	t:q	t:	t:	t:	t:	t:	t:q	t:q	t:Total	t:Total	t:	t:	t:SUM	t:MAX	t:SUM	t:MAX	t:b	n:1	t:v	t:v	t:v	t:v	t:a	n:1	n:3	n:3	n:3	n:3	t:a	n:2	n:1	n:1	n:1	n:1	t:b	n:2	n:2	n:2	n:2	n:2
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q";"q";"q";"q"},{"v";1;2;3},HSTACK(SUM,MAX),3,0,,0)	7x4	t:	t:	t:q	t:	t:	t:	t:q	t:q	t:	t:	t:SUM	t:MAX	t:b	n:1	t:v	t:v	t:a	n:1	n:3	n:3	t:a	n:2	n:1	n:1	t:b	n:2	n:2	n:2
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q";"q";"q";"q"},{"v";1;2;3},HSTACK(SUM,SUM),,0,,0)	7x4	t:	t:	t:q	t:	t:	t:	t:q	t:q	t:	t:	t:SUM	t:SUM	t:b	n:1	t:v	t:v	t:a	n:1	n:3	n:3	t:a	n:2	n:1	n:1	t:b	n:2	n:2	n:2
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q";"q";"q";"q"},{"v";1;2;3},HSTACK(SUM,SUM),2,0,,0)	8x4	t:	t:	t:Column Field 1	t:	t:	t:	t:q	t:q	t:	t:	t:SUM	t:SUM	t:Row Field 1	t:Row Field 2	t:Value 1	t:Value 1	t:a	n:1	n:3	n:3	t:a	n:2	n:1	n:1	t:b	n:1	n:0	n:0	t:b	n:2	n:2	n:2
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q";"q";"q";"q"},{"v","w";1,5;2,6;3,7},HSTACK(SUM,MAX),,0,,)	7x6	t:	t:	t:q	t:	t:	t:	t:	t:	t:q	t:q	t:Total	t:Total	t:	t:	t:SUM	t:MAX	t:SUM	t:MAX	t:b	n:1	t:v	t:w	t:v	t:w	t:a	n:1	n:3	n:7	n:3	n:7	t:a	n:2	n:1	n:5	n:1	n:5	t:b	n:2	n:2	n:6	n:2	n:6
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q";"q";"q";"q"},{"v","w";1,5;2,6;3,7},HSTACK(SUM,MAX),2,0,,)	8x6	t:	t:	t:Column Field 1	t:	t:	t:	t:	t:	t:q	t:q	t:Total	t:Total	t:	t:	t:SUM	t:MAX	t:SUM	t:MAX	t:Row Field 1	t:Row Field 2	t:Value 1	t:Value 2	t:Value 1	t:Value 2	t:a	n:1	n:3	n:7	n:3	n:7	t:a	n:2	n:1	n:5	n:1	n:5	t:b	n:1	n:0	n:0	n:0	n:0	t:b	n:2	n:2	n:6	n:2	n:6
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q";"q";"q";"q"},{"v","w";1,5;2,6;3,7},VSTACK(SUM,MAX),,0,,)	7x5	t:	t:	t:	t:q	t:Total	t:a	n:1	t:SUM	n:3	n:3	t:a	n:1	t:MAX	n:7	n:7	t:a	n:2	t:SUM	n:1	n:1	t:a	n:2	t:MAX	n:5	n:5	t:b	n:2	t:SUM	n:2	n:2	t:b	n:2	t:MAX	n:6	n:6
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q";"q";"q";"q"},{"v","w";1,5;2,6;3,7},HSTACK(SUM,SUM),0,0,,0)	6x4	t:	t:	t:q	t:q	t:	t:	t:SUM	t:SUM	t:a	n:1	n:3	n:7	t:a	n:2	n:1	n:5	t:b	n:1	n:0	n:0	t:b	n:2	n:2	n:6
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"q";"q";"q"},{1;2;3;4},PERCENTOF,0,0,,0,,,0)	3x2	t:	t:q	t:a	n:0.6	t:b	n:0.4
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"q";"q";"q"},{1;2;3;4},PERCENTOF,0,0,,0,,,4)	3x2	t:	t:q	t:a	n:0.6	t:b	n:0.4
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"q";"q";"q"},{1;2;3;4},PERCENTOF,0,0,,1,,,4)	3x3	t:	t:q	t:Total	t:a	n:0.6	n:0.6	t:b	n:0.4	n:0.4
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"q";"q";"q"},{1;2;3;4},PERCENTOF,0,0,,2,,,3)	1x1	e:#VALUE!
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"q";"q";"q"},{1;2;3;4},PERCENTOF,0,1,,0,,,2)	4x2	t:	t:q	t:a	n:0.6	t:b	n:0.4	t:Total	n:1
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"q";"q";"q"},{1;2;3;4},PERCENTOF,0,1,,1,,,1)	4x3	t:	t:q	t:Total	t:a	n:1	n:1	t:b	n:1	n:1	t:Total	n:1	n:1
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"q";"q";"q"},{1;2;3;4},PERCENTOF,0,1,,2,,,1)	1x1	e:#VALUE!
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"q";"q";"q"},{1;2;3;4},PERCENTOF,0,2,,0,,,0)	1x1	e:#VALUE!
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"q";"q";"q"},{1;2;3;4},PERCENTOF,0,2,,0,,,4)	1x1	e:#VALUE!
+A	=PIVOTBY({"b";"a";"b";"a"},{"q";"q";"q";"q"},{1;2;3;4},PERCENTOF,0,2,,1,,,4)	1x1	e:#VALUE!
+A	=PIVOTBY({"b";"a";"b";"a"},{"q",1;"q",2;"q",1;"q",2},{1;2;3;4},PERCENTOF,0,0,,0,,,2)	4x3	t:	t:q	t:q	t:	n:1	n:2	t:a	t:	n:0.6	t:b	n:0.4	t:
+A	=PIVOTBY({"b";"a";"b";"a"},{"q",1;"q",2;"q",1;"q",2},{1;2;3;4},PERCENTOF,0,0,,1,,,1)	4x4	t:	t:q	t:q	t:Total	t:	n:1	n:2	t:	t:a	t:	n:1	n:1	t:b	n:1	t:	n:1
+A	=PIVOTBY({"b";"a";"b";"a"},{"q",1;"q",2;"q",1;"q",2},{1;2;3;4},PERCENTOF,0,0,,2,,,1)	4x5	t:	t:q	t:q	t:q	t:Grand Total	t:	n:1	n:2	t:	t:	t:a	t:	n:1	n:1	n:1	t:b	n:1	t:	n:1	n:1
+A	=PIVOTBY({"b";"a";"b";"a"},{"q",1;"q",2;"q",1;"q",2},{1;2;3;4},PERCENTOF,0,1,,0,,,0)	5x3	t:	t:q	t:q	t:	n:1	n:2	t:a	t:	n:1	t:b	n:1	t:	t:Total	n:1	n:1
+A	=PIVOTBY({"b";"a";"b";"a"},{"q",1;"q",2;"q",1;"q",2},{1;2;3;4},PERCENTOF,0,1,,0,,,4)	5x3	t:	t:q	t:q	t:	n:1	n:2	t:a	t:	n:1	t:b	n:1	t:	t:Total	n:1	n:1
+A	=PIVOTBY({"b";"a";"b";"a"},{"q",1;"q",2;"q",1;"q",2},{1;2;3;4},PERCENTOF,0,1,,1,,,4)	5x4	t:	t:q	t:q	t:Total	t:	n:1	n:2	t:	t:a	t:	n:1	n:0.6	t:b	n:1	t:	n:0.4	t:Total	n:1	n:1	n:1
+A	=PIVOTBY({"b";"a";"b";"a"},{"q",1;"q",2;"q",1;"q",2},{1;2;3;4},PERCENTOF,0,1,,2,,,3)	5x5	t:	t:q	t:q	t:q	t:Grand Total	t:	n:1	n:2	t:	t:	t:a	t:	n:1	n:1	n:1	t:b	n:1	t:	n:1	n:1	t:Total	n:0.4	n:0.6	n:1	n:1
+A	=PIVOTBY({"b";"a";"b";"a"},{"q",1;"q",2;"q",1;"q",2},{1;2;3;4},PERCENTOF,0,2,,0,,,2)	1x1	e:#VALUE!
+A	=PIVOTBY({"b";"a";"b";"a"},{"q",1;"p",1;"p",1;"q",1},{1;2;3;4},PERCENTOF,0,0,,0,,,0)	4x3	t:	t:p	t:q	t:	n:1	n:1	t:a	n:0.4	n:0.8	t:b	n:0.6	n:0.2
+A	=PIVOTBY({"b";"a";"b";"a"},{"q",1;"p",1;"p",1;"q",1},{1;2;3;4},PERCENTOF,0,0,,0,,,4)	4x3	t:	t:p	t:q	t:	n:1	n:1	t:a	n:0.4	n:0.8	t:b	n:0.6	n:0.2
+A	=PIVOTBY({"b";"a";"b";"a"},{"q",1;"p",1;"p",1;"q",1},{1;2;3;4},PERCENTOF,0,0,,1,,,3)	4x4	t:	t:p	t:q	t:Total	t:	n:1	n:1	t:	t:a	n:1	n:1	n:1	t:b	n:1	n:1	n:1
+A	=PIVOTBY({"b";"a";"b";"a"},{"q",1;"p",1;"p",1;"q",1},{1;2;3;4},PERCENTOF,0,0,,2,,,3)	4x6	t:	t:p	t:p	t:q	t:q	t:Grand Total	t:	n:1	t:	n:1	t:	t:	t:a	n:1	n:0.3333333333333333	n:1	n:0.6666666666666666	n:1	t:b	n:1	n:0.75	n:1	n:0.25	n:1
+A	=PIVOTBY({"b";"a";"b";"a"},{"q",1;"p",1;"p",1;"q",1},{1;2;3;4},PERCENTOF,0,1,,0,,,2)	5x3	t:	t:p	t:q	t:	n:1	n:1	t:a	n:0.2	n:0.4	t:b	n:0.3	n:0.1	t:Total	n:0.5	n:0.5
+A	=PIVOTBY({"b";"a";"b";"a"},{"q",1;"p",1;"p",1;"q",1},{1;2;3;4},PERCENTOF,0,1,,1,,,1)	5x4	t:	t:p	t:q	t:Total	t:	n:1	n:1	t:	t:a	n:0.3333333333333333	n:0.6666666666666666	n:1	t:b	n:0.75	n:0.25	n:1	t:Total	n:0.5	n:0.5	n:1
+A	=PIVOTBY({"b";"a";"b";"a"},{"q",1;"p",1;"p",1;"q",1},{1;2;3;4},PERCENTOF,0,1,,2,,,1)	5x6	t:	t:p	t:p	t:q	t:q	t:Grand Total	t:	n:1	t:	n:1	t:	t:	t:a	n:0.3333333333333333	n:0.3333333333333333	n:0.6666666666666666	n:0.6666666666666666	n:1	t:b	n:0.75	n:0.75	n:0.25	n:0.25	n:1	t:Total	n:0.5	n:0.5	n:0.5	n:0.5	n:1
+A	=PIVOTBY({"b";"a";"b";"a"},{"q",1;"p",1;"p",1;"q",1},{1;2;3;4},PERCENTOF,0,2,,0,,,0)	1x1	e:#VALUE!
+A	=PIVOTBY({"b";"a";"b";"a"},{"q",1;"p",1;"p",1;"q",1},{1;2;3;4},PERCENTOF,0,2,,0,,,4)	1x1	e:#VALUE!
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q";"q";"q";"q"},{1;2;3;4},PERCENTOF,0,0,,0,,,2)	5x3	t:	t:	t:q	t:a	n:1	n:0.4	t:a	n:2	n:0.2	t:b	n:1	n:0.1	t:b	n:2	n:0.3
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q";"q";"q";"q"},{1;2;3;4},PERCENTOF,0,0,,1,,,1)	5x4	t:	t:	t:q	t:Total	t:a	n:1	n:1	n:1	t:a	n:2	n:1	n:1	t:b	n:1	n:1	n:1	t:b	n:2	n:1	n:1
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q";"q";"q";"q"},{1;2;3;4},PERCENTOF,0,0,,2,,,0)	1x1	e:#VALUE!
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q";"q";"q";"q"},{1;2;3;4},PERCENTOF,0,0,,2,,,4)	1x1	e:#VALUE!
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q";"q";"q";"q"},{1;2;3;4},PERCENTOF,0,1,,0,,,4)	6x3	t:	t:	t:q	t:a	n:1	n:0.6666666666666666	t:a	n:2	n:0.3333333333333333	t:b	n:1	n:0.25	t:b	n:2	n:0.75	t:Total	t:	n:1
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q";"q";"q";"q"},{1;2;3;4},PERCENTOF,0,1,,1,,,3)	6x4	t:	t:	t:q	t:Total	t:a	n:1	n:1	n:1	t:a	n:2	n:1	n:1	t:b	n:1	n:1	n:1	t:b	n:2	n:1	n:1	t:Total	t:	n:1	n:1
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q";"q";"q";"q"},{1;2;3;4},PERCENTOF,0,2,,0,,,1)	8x3	t:	t:	t:q	t:a	n:1	n:1	t:a	n:2	n:1	t:a	t:	n:1	t:b	n:1	n:1	t:b	n:2	n:1	t:b	t:	n:1	t:Grand Total	t:	n:1
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q";"q";"q";"q"},{1;2;3;4},PERCENTOF,0,2,,1,,,1)	8x4	t:	t:	t:q	t:Total	t:a	n:1	n:1	n:1	t:a	n:2	n:1	n:1	t:a	t:	n:1	n:1	t:b	n:1	n:1	n:1	t:b	n:2	n:1	n:1	t:b	t:	n:1	n:1	t:Grand Total	t:	n:1	n:1
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q";"q";"q";"q"},{1;2;3;4},PERCENTOF,0,2,,2,,,0)	1x1	e:#VALUE!
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q",1;"q",2;"q",1;"q",2},{1;2;3;4},PERCENTOF,0,0,,0,,,3)	6x4	t:	t:	t:q	t:q	t:	t:	n:1	n:2	t:a	n:1	t:	n:1	t:a	n:2	t:	n:1	t:b	n:1	n:1	t:	t:b	n:2	n:1	t:
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q",1;"q",2;"q",1;"q",2},{1;2;3;4},PERCENTOF,0,0,,1,,,3)	6x5	t:	t:	t:q	t:q	t:Total	t:	t:	n:1	n:2	t:	t:a	n:1	t:	n:1	n:1	t:a	n:2	t:	n:1	n:1	t:b	n:1	n:1	t:	n:1	t:b	n:2	n:1	t:	n:1
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q",1;"q",2;"q",1;"q",2},{1;2;3;4},PERCENTOF,0,0,,2,,,2)	6x6	t:	t:	t:q	t:q	t:q	t:Grand Total	t:	t:	n:1	n:2	t:	t:	t:a	n:1	t:	n:0.4	n:0.4	n:0.4	t:a	n:2	t:	n:0.2	n:0.2	n:0.2	t:b	n:1	n:0.1	t:	n:0.1	n:0.1	t:b	n:2	n:0.3	t:	n:0.3	n:0.3
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q",1;"q",2;"q",1;"q",2},{1;2;3;4},PERCENTOF,0,1,,0,,,1)	7x4	t:	t:	t:q	t:q	t:	t:	n:1	n:2	t:a	n:1	t:	n:1	t:a	n:2	t:	n:1	t:b	n:1	n:1	t:	t:b	n:2	n:1	t:	t:Total	t:	n:0.4	n:0.6
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q",1;"q",2;"q",1;"q",2},{1;2;3;4},PERCENTOF,0,1,,1,,,1)	7x5	t:	t:	t:q	t:q	t:Total	t:	t:	n:1	n:2	t:	t:a	n:1	t:	n:1	n:1	t:a	n:2	t:	n:1	n:1	t:b	n:1	n:1	t:	n:1	t:b	n:2	n:1	t:	n:1	t:Total	t:	n:0.4	n:0.6	n:1
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q",1;"q",2;"q",1;"q",2},{1;2;3;4},PERCENTOF,0,1,,2,,,0)	7x6	t:	t:	t:q	t:q	t:q	t:Grand Total	t:	t:	n:1	n:2	t:	t:	t:a	n:1	t:	n:0.6666666666666666	n:0.4	n:0.4	t:a	n:2	t:	n:0.3333333333333333	n:0.2	n:0.2	t:b	n:1	n:0.25	t:	n:0.1	n:0.1	t:b	n:2	n:0.75	t:	n:0.3	n:0.3	t:Total	t:	n:1	n:1	n:1	n:1
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q",1;"q",2;"q",1;"q",2},{1;2;3;4},PERCENTOF,0,1,,2,,,4)	7x6	t:	t:	t:q	t:q	t:q	t:Grand Total	t:	t:	n:1	n:2	t:	t:	t:a	n:1	t:	n:0.6666666666666666	n:0.6666666666666666	n:0.6666666666666666	t:a	n:2	t:	n:0.3333333333333333	n:0.3333333333333333	n:0.3333333333333333	t:b	n:1	n:0.25	t:	n:0.25	n:0.25	t:b	n:2	n:0.75	t:	n:0.75	n:0.75	t:Total	t:	n:1	n:1	n:1	n:1
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q",1;"p",1;"p",1;"q",1},{1;2;3;4},PERCENTOF,0,0,,0,,,4)	6x4	t:	t:	t:p	t:q	t:	t:	n:1	n:1	t:a	n:1	t:	n:1	t:a	n:2	n:1	t:	t:b	n:1	t:	n:1	t:b	n:2	n:1	t:
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q",1;"p",1;"p",1;"q",1},{1;2;3;4},PERCENTOF,0,0,,1,,,3)	6x5	t:	t:	t:p	t:q	t:Total	t:	t:	n:1	n:1	t:	t:a	n:1	t:	n:1	n:1	t:a	n:2	n:1	t:	n:1	t:b	n:1	t:	n:1	n:1	t:b	n:2	n:1	t:	n:1
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q",1;"p",1;"p",1;"q",1},{1;2;3;4},PERCENTOF,0,0,,2,,,2)	6x7	t:	t:	t:p	t:p	t:q	t:q	t:Grand Total	t:	t:	n:1	t:	n:1	t:	t:	t:a	n:1	t:	t:	n:0.4	n:0.4	n:0.4	t:a	n:2	n:0.2	n:0.2	t:	t:	n:0.2	t:b	n:1	t:	t:	n:0.1	n:0.1	n:0.1	t:b	n:2	n:0.3	n:0.3	t:	t:	n:0.3
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q",1;"p",1;"p",1;"q",1},{1;2;3;4},PERCENTOF,0,1,,0,,,2)	7x4	t:	t:	t:p	t:q	t:	t:	n:1	n:1	t:a	n:1	t:	n:0.4	t:a	n:2	n:0.2	t:	t:b	n:1	t:	n:0.1	t:b	n:2	n:0.3	t:	t:Total	t:	n:0.5	n:0.5
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q",1;"p",1;"p",1;"q",1},{1;2;3;4},PERCENTOF,0,1,,1,,,1)	7x5	t:	t:	t:p	t:q	t:Total	t:	t:	n:1	n:1	t:	t:a	n:1	t:	n:1	n:1	t:a	n:2	n:1	t:	n:1	t:b	n:1	t:	n:1	n:1	t:b	n:2	n:1	t:	n:1	t:Total	t:	n:0.5	n:0.5	n:1
+A	=PIVOTBY({"b",1;"a",2;"b",2;"a",1},{"q",1;"p",1;"p",1;"q",1},{1;2;3;4},PERCENTOF,0,1,,2,,,0)	7x7	t:	t:	t:p	t:p	t:q	t:q	t:Grand Total	t:	t:	n:1	t:	n:1	t:	t:	t:a	n:1	t:	t:	n:0.8	n:0.8	n:0.4	t:a	n:2	n:0.4	n:0.4	t:	t:	n:0.2	t:b	n:1	t:	t:	n:0.2	n:0.2	n:0.1	t:b	n:2	n:0.6	n:0.6	t:	t:	n:0.3	t:Total	t:	n:1	n:1	n:1	n:1	n:1
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"p";"p";"q"},{1;2;3;4},,0)	1x1	e:#VALUE!
+A	=PIVOTBY({"b";"a";"b";"c"},{"q";"p";"p";"q"},,,0)	5x4	t:	t:p	t:q	t:Total	t:a	t:	t:	t:	t:b	t:	t:	t:	t:c	t:	t:	t:	t:Total	t:	t:	t:
+A	=PIVOTBY(,{"q";"p";"p";"q"},,SUM)	1x3	t:p	t:q	t:Total

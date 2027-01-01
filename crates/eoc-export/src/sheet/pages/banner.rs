@@ -46,6 +46,8 @@ pub(super) struct Page<'a> {
     pub sheet: &'a str,
     pub locale: Locale,
     pub system: DateSystem,
+    /// The plain font of the workbook with its weight, slant and color.
+    pub normal: &'a Format,
 }
 
 type Result<T> = std::result::Result<T, SheetError>;
@@ -98,6 +100,7 @@ pub(super) fn place(
     style: &TextStyle,
 ) -> Result<Vec<PlacedMark>> {
     let mut marks = Vec::new();
+    let style = &text_style(style, page.normal);
     for (section, runs) in banner.sections.iter().enumerate() {
         let mut text = String::new();
         let mut spans: Vec<(std::ops::Range<usize>, &BannerRun)> = Vec::new();
@@ -113,18 +116,20 @@ pub(super) fn place(
         }
         let formats: Vec<_> = spans
             .iter()
-            .map(|(bytes, run)| TextFormat {
-                bytes: bytes.clone(),
-                format: run.style.format.clone(),
+            .map(|(bytes, run)| {
+                let mut format = page.normal.clone();
+                format.overlay(&run.style.format);
+                TextFormat {
+                    bytes: bytes.clone(),
+                    format,
+                }
             })
             .collect();
         let ranges = styled_ranges(style, formats.clone());
-        let size = ranges
+        let sizes = formats
             .iter()
-            .map(|run| run.style.size_emu)
-            .max()
-            .unwrap_or(0)
-            .max(text_style(style, &Format::default()).size_emu);
+            .map(|run| text_style(style, &run.format).size_emu);
+        let size = sizes.max().unwrap_or(style.size_emu);
         let paragraph = Paragraph::new(MAX_EMU as i64, size * 6 / 5);
         let layout = fonts
             .layout(&text, style, &ranges, &paragraph)
@@ -156,7 +161,14 @@ pub(super) fn place(
                 _ => band.right - advance,
             };
             let y = top + scaled(line.offset + line.ascent, band.percent);
-            rules(&line, [x, y], &spans, band.percent, &mut mark.rules);
+            let plain = page.normal.color_rgb.unwrap_or_default();
+            rules(
+                &line,
+                [x, y],
+                &spans,
+                (band.percent, plain),
+                &mut mark.rules,
+            );
             mark.lines.push(([x, y], line));
         }
         marks.push(mark);
@@ -198,7 +210,7 @@ fn rules(
     line: &LineBox,
     [x, y]: [i64; 2],
     spans: &[(std::ops::Range<usize>, &BannerRun)],
-    percent: u16,
+    (percent, plain): (u16, [u8; 3]),
     out: &mut Vec<(PrintRect, [u8; 3])>,
 ) {
     for cluster in &line.clusters {
@@ -216,7 +228,7 @@ fn rules(
         if run.style.strike {
             heights.push(-em * 3 / 10);
         }
-        let color = run.style.format.color_rgb.unwrap_or_default();
+        let color = run.style.format.color_rgb.unwrap_or(plain);
         for height in heights {
             let left = x + scaled(cluster.start, percent);
             let right = x + scaled(cluster.start + cluster.advance, percent);

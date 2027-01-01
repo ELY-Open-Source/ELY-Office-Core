@@ -161,6 +161,8 @@ pub(super) enum Value<'a> {
     Boolean(bool),
     Error(&'a str),
     Formula(&'a str),
+    /// The runs of a string with more than one font.
+    Rich(String),
 }
 
 impl<'a> Value<'a> {
@@ -199,6 +201,7 @@ impl<'a> Value<'a> {
                     strings::encode(s)?
                 ),
             ),
+            Self::Rich(runs) => ("inlineStr", format!(r#"<is xmlns="{ns}">{runs}</is>"#)),
             Self::Number(s) => {
                 xml::finite_number(s)?;
                 ("n", format!(r#"<v xmlns="{ns}">{s}</v>"#))

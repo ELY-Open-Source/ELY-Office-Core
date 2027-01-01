@@ -307,15 +307,22 @@ fn measured(case: &Case, snapshot: &Snapshot, fonts: &mut Fonts, style: &TextSty
         number(&case.before["value"])?.to_string(),
         value.to_string(),
     ];
+    let pixel = EMU_PER_LOGICAL_PX as u64;
+    // Excel 16.0.20625 leaves a quarter of a digit, rounded up, on both sides and three pixels more.
+    let zero = fonts.layout("0", &bold, &[], &line)?;
+    let [zero] = zero.lines.as_slice() else {
+        return Err(invalid());
+    };
+    let digit = u64::try_from(zero.advance).map_err(|_| invalid())?;
+    let digit = (digit + pixel / 2) / pixel;
+    let padding = 2 * digit.div_ceil(4) + 3;
     for (col, text) in (0..3).zip(texts) {
         let layout = fonts.layout(&text, &bold, &[], &line)?;
         let [line] = layout.lines.as_slice() else {
             return Err(invalid());
         };
         let advance = u64::try_from(line.advance).map_err(|_| invalid())?;
-        let pixel = EMU_PER_LOGICAL_PX as u64;
-        // The grid reserves two logical pixels on either side of the shaped text.
-        let width = (advance.div_ceil(pixel) + 4) * pixel;
+        let width = (advance.div_ceil(pixel) + padding) * pixel;
         check(
             advance > 0 && grid.columns.size(col) == Some(width),
             SCRIPT,

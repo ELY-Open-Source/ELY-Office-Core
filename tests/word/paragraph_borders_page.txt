@@ -1,0 +1,51 @@
+A box that goes over a page stays open there, and its last line needs room for the lower edge. Measured, no clause states it.
+=== settings
+<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>
+=== body
+<w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="FFFF00"/><w:spacing w:line="400" w:lineRule="exact"/></w:pPr><w:r><w:t xml:space="preserve">line</w:t></w:r></w:p>
+<w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="FFFF00"/><w:spacing w:line="400" w:lineRule="exact"/></w:pPr><w:r><w:t xml:space="preserve">line</w:t></w:r></w:p>
+<w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="FFFF00"/><w:spacing w:line="400" w:lineRule="exact"/></w:pPr><w:r><w:t xml:space="preserve">line</w:t></w:r></w:p>
+<w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="FFFF00"/><w:spacing w:line="400" w:lineRule="exact"/></w:pPr><w:r><w:t xml:space="preserve">line</w:t></w:r></w:p>
+<w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="FFFF00"/><w:spacing w:line="400" w:lineRule="exact"/></w:pPr><w:r><w:t xml:space="preserve">line</w:t></w:r></w:p>
+<w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="FFFF00"/><w:spacing w:line="400" w:lineRule="exact"/></w:pPr><w:r><w:t xml:space="preserve">line</w:t></w:r></w:p>
+<w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="FFFF00"/><w:spacing w:line="400" w:lineRule="exact"/></w:pPr><w:r><w:t xml:space="preserve">line</w:t></w:r></w:p>
+<w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="FFFF00"/><w:spacing w:line="400" w:lineRule="exact"/></w:pPr><w:r><w:t xml:space="preserve">line</w:t></w:r></w:p>
+<w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="FFFF00"/><w:spacing w:line="400" w:lineRule="exact"/></w:pPr><w:r><w:t xml:space="preserve">line</w:t></w:r></w:p>
+<w:p><w:pPr><w:widowControl w:val="0"/><w:pBdr><w:top w:val="single" w:sz="4" w:space="1" w:color="FF0000"/><w:left w:val="single" w:sz="4" w:space="4" w:color="FF0000"/><w:bottom w:val="single" w:sz="4" w:space="1" w:color="FF0000"/><w:right w:val="single" w:sz="4" w:space="4" w:color="FF0000"/></w:pBdr></w:pPr><w:r><w:t xml:space="preserve">box 1</w:t></w:r></w:p>
+<w:p><w:pPr><w:widowControl w:val="0"/><w:pBdr><w:top w:val="single" w:sz="4" w:space="1" w:color="FF0000"/><w:left w:val="single" w:sz="4" w:space="4" w:color="FF0000"/><w:bottom w:val="single" w:sz="4" w:space="1" w:color="FF0000"/><w:right w:val="single" w:sz="4" w:space="4" w:color="FF0000"/></w:pBdr></w:pPr><w:r><w:t xml:space="preserve">box 2</w:t></w:r></w:p>
+<w:p><w:pPr><w:widowControl w:val="0"/><w:pBdr><w:top w:val="single" w:sz="4" w:space="1" w:color="FF0000"/><w:left w:val="single" w:sz="4" w:space="4" w:color="FF0000"/><w:bottom w:val="single" w:sz="4" w:space="1" w:color="FF0000"/><w:right w:val="single" w:sz="4" w:space="4" w:color="FF0000"/></w:pBdr></w:pPr><w:r><w:t xml:space="preserve">box 3</w:t></w:r></w:p>
+<w:p><w:pPr><w:widowControl w:val="0"/><w:pBdr><w:top w:val="single" w:sz="4" w:space="1" w:color="FF0000"/><w:left w:val="single" w:sz="4" w:space="4" w:color="FF0000"/><w:bottom w:val="single" w:sz="4" w:space="1" w:color="FF0000"/><w:right w:val="single" w:sz="4" w:space="4" w:color="FF0000"/></w:pBdr></w:pPr><w:r><w:t xml:space="preserve">box 4</w:t></w:r></w:p>
+<w:p><w:pPr><w:widowControl w:val="0"/><w:pBdr><w:top w:val="single" w:sz="4" w:space="1" w:color="FF0000"/><w:left w:val="single" w:sz="4" w:space="4" w:color="FF0000"/><w:bottom w:val="single" w:sz="4" w:space="1" w:color="FF0000"/><w:right w:val="single" w:sz="4" w:space="4" w:color="FF0000"/></w:pBdr></w:pPr><w:r><w:t xml:space="preserve">box 5</w:t></w:r></w:p>
+<w:p><w:pPr></w:pPr><w:r><w:t xml:space="preserve">last</w:t></w:r></w:p>
+=== lines
+1 | 36.00 | 36.00:line
+1 | 56.00 | 36.00:line
+1 | 76.00 | 36.00:line
+1 | 96.00 | 36.00:line
+1 | 116.00 | 36.00:line
+1 | 136.00 | 36.00:line
+1 | 156.00 | 36.00:line
+1 | 176.00 | 36.00:line
+1 | 196.00 | 36.00:line
+1 | 217.50 | 36.00:box  | 60.11:1
+1 | 233.84 | 36.00:box  | 60.11:2
+2 | 36.00 | 36.00:box  | 60.11:3
+2 | 52.34 | 36.00:box  | 60.11:4
+2 | 68.69 | 36.00:box  | 60.11:5
+2 | 86.53 | 36.00:last
+=== word 16.0.20625
+1 | 36.00 | 36.02:line
+1 | 56.00 | 36.02:line
+1 | 76.00 | 36.02:line
+1 | 96.00 | 36.02:line
+1 | 116.00 | 36.02:line
+1 | 136.00 | 36.02:line
+1 | 156.00 | 36.02:line
+1 | 176.00 | 36.02:line
+1 | 196.00 | 36.02:line
+1 | 217.50 | 36.02:box  | 60.23:1
+1 | 234.00 | 36.02:box  | 60.23:2
+2 | 36.00 | 36.02:box  | 60.23:3
+2 | 52.50 | 36.02:box  | 60.23:4
+2 | 68.50 | 36.02:box  | 60.23:5
+2 | 86.50 | 36.02:last

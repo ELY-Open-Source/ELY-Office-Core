@@ -1,6 +1,10 @@
 //! Functions described by one row each: argument counts, hints and evaluation traits.
-use super::lookup::shapes;
-use super::{Engine, Operand, Result, date, information, mathematics, statistics, text};
+use super::lookup::places;
+use super::{
+    Engine, Operand, Result, date, engineering,
+    execute::{helpers, tables},
+    financial, information, mathematics, patterns, shapes, statistics, text,
+};
 use crate::formula::Parameter;
 
 pub(crate) struct Signature {
@@ -65,6 +69,14 @@ impl Signature {
         index < 32 && self.lifted & (1 << index) != 0
     }
 
+    pub fn position(&self, parameter: Parameter) -> Option<usize> {
+        self.parameters.iter().position(|known| *known == parameter)
+    }
+
+    pub fn takes(&self, parameter: Parameter) -> bool {
+        self.position(parameter).is_some()
+    }
+
     /// The role of one argument and whether it may be left out.
     pub fn parameter(&self, index: usize) -> Option<(Parameter, bool)> {
         if index >= self.most {
@@ -83,12 +95,18 @@ impl Signature {
 type Evaluate = fn(&mut Engine<'_>, &str, Vec<Operand>, u64) -> Result<Operand>;
 
 /// Each table is sorted by name.
-const CATEGORIES: [(&[Signature], Evaluate); 6] = [
+const CATEGORIES: [(&[Signature], Evaluate); 12] = [
     (date::SIGNATURES, date::evaluate),
+    (engineering::SIGNATURES, engineering::evaluate),
+    (financial::SIGNATURES, financial::evaluate),
+    (helpers::SIGNATURES, helpers::evaluate),
     (information::SIGNATURES, information::evaluate),
-    (shapes::SIGNATURES, shapes::evaluate),
     (mathematics::SIGNATURES, mathematics::evaluate),
+    (patterns::SIGNATURES, patterns::evaluate),
+    (places::SIGNATURES, places::evaluate),
+    (shapes::SIGNATURES, shapes::evaluate),
     (statistics::SIGNATURES, statistics::evaluate),
+    (tables::SIGNATURES, helpers::evaluate),
     (text::SIGNATURES, text::evaluate),
 ];
 

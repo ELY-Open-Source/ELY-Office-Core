@@ -16,7 +16,8 @@ use crate::{EMU_PER_LOGICAL_PX, ImagePage, Part, Point, Rect, RenderError, image
 use eoc_model::format::{DateSystem, Locale};
 use eoc_model::memory::{Category, claim};
 use eoc_model::{
-    Chart, ChartData, ChartKind, ModelError, Object, ObjectId, Snapshot, TextFormat, Theme,
+    Chart, ChartData, ChartKind, ChartTheme, ModelError, Object, ObjectId, SlideFonts, Snapshot,
+    TextFormat, Theme,
 };
 use eoc_text::{FontIssue, Fonts, LayoutError, TextStyle};
 pub use paint::{Mark, Shape, arc_segments};
@@ -211,10 +212,13 @@ struct Builder<'a> {
     style: TextStyle,
     color: [u8; 4],
     theme: Option<&'a Theme>,
+    scripts: Option<&'a SlideFonts>,
     locale: Locale,
     system: DateSystem,
     em: f64,
     whole: Rect,
+    /// What titles, legend and buttons have left over, without any distance.
+    free: Rect,
     /// The place of every series in the automatic colors.
     colors: Vec<u32>,
     plot: Rect,
@@ -228,7 +232,27 @@ struct Builder<'a> {
     remaining: usize,
 }
 
+/// Points from the frame to titles and legend, and around the plot area. Excel 16.0.20625.
+const EDGE: f64 = 6.;
+const AROUND: f64 = 11.;
+
 impl Builder<'_> {
+    /// One point in pixels of the image. Small charts shrink all distances with their text.
+    fn pt(&self) -> f64 {
+        let usual = self.style.size_emu as f64 / EMU_PER_LOGICAL_PX as f64;
+        ink::PX_PER_PT * (self.em / usual).min(1.)
+    }
+
+    fn frame_plot(&mut self) {
+        let space = AROUND * self.pt();
+        self.plot = Rect {
+            left: self.free.left + space,
+            top: self.free.top + space,
+            right: self.free.right - space,
+            bottom: self.free.bottom - space,
+        };
+    }
+
     fn reserve(&mut self, bytes: usize) -> Result<()> {
         self.remaining = self
             .remaining
@@ -374,10 +398,15 @@ pub fn layout_as(
         return Err(RenderError::UnsupportedObject(id));
     }
     let theme = model.chart_theme(id)?;
+    let scripts = match model.slide_of(id)? {
+        Some(slide) => model.effective_slide_fonts(slide)?,
+        None => None,
+    };
     let source = Source {
         form,
         chart,
         theme: theme.as_ref(),
+        scripts,
         color,
     };
     arrange(source, snapshot, fonts, style, size)
@@ -387,7 +416,7 @@ pub fn layout_as(
 pub fn layout_drawing(
     form: ChartForm,
     snapshot: &Snapshot,
-    (chart, theme): (&Chart, Option<&Theme>),
+    (chart, theme): (&Chart, Option<&ChartTheme>),
     fonts: &mut Fonts,
     style: &TextStyle,
     size: [u32; 2],
@@ -395,7 +424,8 @@ pub fn layout_drawing(
     let source = Source {
         form,
         chart,
-        theme: theme.or(snapshot.model().theme()),
+        theme: theme.map(|t| &t.theme).or(snapshot.model().theme()),
+        scripts: theme.map(|t| &t.scripts),
         color: INK,
     };
     arrange(source, snapshot, fonts, style.clone(), size)
@@ -405,6 +435,7 @@ struct Source<'a> {
     form: ChartForm,
     chart: &'a Chart,
     theme: Option<&'a Theme>,
+    scripts: Option<&'a SlideFonts>,
     color: [u8; 4],
 }
 
@@ -419,6 +450,7 @@ fn arrange(
         form,
         chart,
         theme,
+        scripts,
         color,
     } = source;
     if width == 0 || height == 0 {
@@ -439,7 +471,6 @@ fn arrange(
     let em = (style.size_emu as f64 / EMU_PER_LOGICAL_PX as f64)
         .min(w / 19.)
         .min(h / 13.);
-    let margin = em * 0.85;
     let whole = Rect {
         left: 0.,
         top: 0.,
@@ -449,6 +480,7 @@ fn arrange(
     let locale = chart.look.language.as_deref();
     let mut builder = Builder {
         theme,
+        scripts,
         locale: locale
             .map_or(Ok(Locale::EnUs), Locale::from_tag)
             .unwrap_or(Locale::EnUs),
@@ -466,12 +498,8 @@ fn arrange(
         style,
         color,
         em,
-        plot: Rect {
-            left: margin,
-            top: margin,
-            right: w - margin,
-            bottom: h - margin,
-        },
+        free: whole,
+        plot: whole,
         axes: [None; 2],
         points: Vec::new(),
         labels: Vec::new(),
@@ -488,6 +516,7 @@ fn arrange(
     let fields = known.unwrap_or_default();
     builder.edge_buttons(&fields)?;
     builder.heading_and_legend(round, &fields.columns)?;
+    builder.frame_plot();
     let frame_marks = builder.marks.len();
     if round {
         builder.sectors()?;

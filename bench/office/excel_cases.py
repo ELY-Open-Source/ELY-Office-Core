@@ -16,7 +16,7 @@ EXCLUDED = {
     "CUBEVALUE": "needs a server", "DDE": "needs another program",
     "TRANSLATE": "needs a server", "WEBSERVICE": "needs a server",
 }
-MODULES = ("excel_numeric", "excel_words", "excel_places")
+MODULES = ("excel_numeric", "excel_money", "excel_engineering", "excel_arrays", "excel_words", "excel_places")
 ERRORS = ("#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A")
 
 # Input sheet D, by column from row 1. None leaves the cell empty.
@@ -610,7 +610,9 @@ def build(seed=20625):
         own.group = make.__name__
         make(own)
         for formula, case in own.seen.items():
-            if case[1] in names:
+            bare = re.sub(r'"[^"]*"', "", formula)
+            called = {*re.findall(r"\b([A-Z][A-Z0-9.]*)\(", bare), *re.findall(r"(?<=[,(])(ARRAYTOTEXT)(?=[,)])", bare)}
+            if case[1] in names and called <= names:
                 c.seen.setdefault(formula, case)
     covered = {function for _, function, _ in c.seen.values()}
     missing = names - covered - set(EXCLUDED)
@@ -622,8 +624,8 @@ def build(seed=20625):
 def dated(cases):
     """Cases whose answer depends on the date system."""
     pattern = re.compile(r"\b(DATE|EDATE|DATEDIF|TEXT|XNPV|XIRR)\(|\d/\d|D!N|\d:\d|\d-\d\d")
-    return [case for case in cases if case[0] in ("dates", "operators", "text") and pattern.search(case[2])
-            and not re.search(r'"(0|#)[^"]*"\)$', case[2])]
+    return [case for case in cases if case[0] in ("coupons", "bonds", "odd_periods", "discounts") or case[0] in ("dates", "operators", "text")
+            and pattern.search(case[2]) and not re.search(r'"(0|#)[^"]*"\)$', case[2])]
 
 
 if __name__ == "__main__":

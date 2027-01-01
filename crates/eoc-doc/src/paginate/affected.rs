@@ -10,24 +10,26 @@ use eoc_model::{
 
 use super::{PaginationError, PrintOptions, Result, runs::Content};
 use crate::{
-    list_labels,
+    Shown, list_labels,
     pages::{Value, value},
 };
 
 type Objects = BTreeSet<ObjectId>;
 
 pub(super) fn changed(
-    previous: &Snapshot,
-    next: &Snapshot,
-    old: &PrintOptions,
-    new: &PrintOptions,
+    (previous, left): (&Snapshot, &Shown),
+    (next, right): (&Snapshot, &Shown),
 ) -> Result<Objects> {
     if previous.origin() != next.origin() {
         return Err(ModelError::WrongDocument.into());
     }
-    let earlier = (super::earlier(previous, old)?, super::earlier(next, new)?);
-    let before = earlier.0.as_ref().unwrap_or(previous.model());
-    let after = earlier.1.as_ref().unwrap_or(next.model());
+    let places = [left, right];
+    let earlier = (
+        super::earlier(&left.snapshot, &left.options)?,
+        super::earlier(&right.snapshot, &right.options)?,
+    );
+    let before = earlier.0.as_ref().unwrap_or(left.snapshot.model());
+    let after = earlier.1.as_ref().unwrap_or(right.snapshot.model());
     let combined;
     let changes =
         if previous.version() != next.version() && previous.version() == next.previous_version() {
@@ -42,23 +44,38 @@ pub(super) fn changed(
     affected.extend(&changes.removed);
     affected.extend(&changes.reordered);
     affected.extend(changes.cells.iter().map(|cell| cell.table));
+    // Text that is joined with a changed paragraph changes with it.
+    for place in places.iter().flat_map(|shown| shown.joined()) {
+        if affected.contains(&place.id) {
+            affected.insert(place.shown);
+        }
+    }
+    if left.joined() != right.joined() {
+        let all = places.iter().flat_map(|shown| shown.joined());
+        affected.extend(all.flat_map(|place| [place.id, place.shown]));
+    }
     let left = Story {
         model: before,
-        options: old,
+        options: &left.options,
     };
     let right = Story {
         model: after,
-        options: new,
+        options: &right.options,
     };
     if !changes.styles.is_empty() && after.has_word_settings() {
         character_styles(left, right, &changes.styles, &mut affected)?;
     }
     if !changes.styles.is_empty() && earlier.1.is_some() {
         // The style that a paragraph had before its change is not among the ones it uses now.
-        for &id in after.order() {
+        for id in after.walk() {
             let mut open = after.revisions(id)?.iter();
             if open.any(|r| matches!(r.kind, RevisionKind::Paragraph { .. })) {
                 affected.insert(id);
+                let mut block = id;
+                while let Some(cell) = after.cell_of(block) {
+                    block = cell.table;
+                    affected.insert(block);
+                }
             }
         }
     }
@@ -98,8 +115,11 @@ pub(super) fn changed(
         affected.extend(labels.into_keys());
     }
     links.invalidate(left, right, &mut affected)?;
+    for story in [left, right] {
+        boxed_neighbours(story.model, &mut affected)?;
+    }
     affected.extend(anchors);
-    for (story, other) in [(left, new), (right, old)] {
+    for (story, other) in [(left, right.options), (right, left.options)] {
         story.comments(changes, &mut affected)?;
         for (&id, points) in &story.options.hyphens {
             if other.hyphens.get(&id) != Some(points) {
@@ -120,6 +140,33 @@ pub(super) fn changed(
     }
     affected.extend(owners);
     Ok(affected)
+}
+
+/// Paragraphs with borders or shading can share a box with the one before or behind them.
+fn boxed_neighbours(model: &Model, affected: &mut Objects) -> Result<()> {
+    let mut found = Objects::new();
+    let mut before: Option<ObjectId> = None;
+    for &id in model.order() {
+        // Anchored pictures stand between paragraphs in the order only.
+        if model.picture_anchor(id)?.is_some() {
+            continue;
+        }
+        if let Some(before) = before.replace(id) {
+            for (changed, near) in [(before, id), (id, before)] {
+                if affected.contains(&changed)
+                    && !affected.contains(&near)
+                    && matches!(model.object(near)?, Object::Paragraph(_))
+                {
+                    let flow = model.resolved_paragraph(near)?.1;
+                    if flow.borders.is_some() || flow.shading.is_some() || flow.frame.is_some() {
+                        found.insert(near);
+                    }
+                }
+            }
+        }
+    }
+    affected.append(&mut found);
+    Ok(())
 }
 
 #[derive(Clone, Copy)]

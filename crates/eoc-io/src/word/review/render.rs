@@ -58,12 +58,31 @@ impl Batch {
         Ok((head, tail))
     }
 
+    /// The mark of a paragraph end that was inserted or removed.
+    pub(super) fn end(&mut self, mark: &ReviewMark, tag: &str, ns: &str) -> Result<String> {
+        if mark.moved {
+            return Err(Error::Unrepresentable);
+        }
+        let data = attributes(mark)?;
+        let id = self.ids.allocate()?;
+        Ok(format!(r#"<w:{tag}{ns} w:id="{id}"{data}/>"#))
+    }
+
     /// The mark of a changed format, with the properties that the run had before.
     pub(super) fn prior(&mut self, mark: &ReviewMark, ns: &str, inner: &str) -> Result<String> {
         let data = attributes(mark)?;
         let id = self.ids.allocate()?;
         Ok(format!(
             r#"<w:rPrChange{ns} w:id="{id}"{data}><w:rPr>{inner}</w:rPr></w:rPrChange>"#
+        ))
+    }
+
+    /// The mark of a changed paragraph format, with the properties that the paragraph had before.
+    pub(super) fn earlier(&mut self, mark: &ReviewMark, ns: &str, inner: &str) -> Result<String> {
+        let data = attributes(mark)?;
+        let id = self.ids.allocate()?;
+        Ok(format!(
+            r#"<w:pPrChange{ns} w:id="{id}"{data}><w:pPr>{inner}</w:pPr></w:pPrChange>"#
         ))
     }
 
@@ -269,6 +288,59 @@ impl Writer<'_, '_, '_> {
         Ok(())
     }
 
+    /// The properties of the paragraph with the changes of its end and of its mark.
+    fn properties(&mut self, revisions: &[Revision]) -> Result<()> {
+        let (p, w) = (self.p, self.w);
+        let text = p.document().input_text();
+        let pr = child(p, w, "pPr")?;
+        let end = review_end(revisions);
+        let mut marks = String::new();
+        for (change, tag) in [(&end.inserted, "ins"), (&end.removed, "del")] {
+            if let Some(change) = change {
+                marks.push_str(&self.batch.end(change, tag, "")?);
+            }
+        }
+        let mut prior = String::new();
+        for revision in revisions {
+            if let RevisionKind::Formatting {
+                mark: Some(format), ..
+            } = &revision.kind
+            {
+                let inner = self.format(Some(format))?;
+                let mark = ReviewMark::of(revision);
+                prior = self.batch.prior(&mark, "", &inner)?;
+            }
+        }
+        if marks.is_empty() && prior.is_empty() {
+            return match pr {
+                Some(pr) => self.push(&text[pr.range()]),
+                None => Ok(()),
+            };
+        }
+        let ns = self.ns.clone();
+        let mark = pr.map(|pr| child(pr, w, "rPr")).transpose()?.flatten();
+        let inner: String = mark
+            .into_iter()
+            .flat_map(|mark| mark.children())
+            .map(|n| &text[n.range()])
+            .collect();
+        let mark_xml = format!("<w:rPr{ns}>{marks}{inner}{prior}</w:rPr>");
+        let Some(pr) = pr else {
+            return self.push(&format!("<w:pPr{ns}>{mark_xml}</w:pPr>"));
+        };
+        let mut edits = Edits::default();
+        match (mark, child(pr, w, "sectPr")?) {
+            (Some(mark), _) => edits.replace(mark.range(), mark_xml),
+            (None, Some(next)) => {
+                let at = next.range().start;
+                edits.replace(at..at, mark_xml);
+            }
+            (None, None) => edits.append(pr, mark_xml)?,
+        }
+        let xml = edits.apply_node(pr)?;
+        self.push(&xml)
+    }
+
     fn body(&mut self, model: &Model, id: ObjectId, anchors: &[comments::Anchor]) -> Result<()> {
         let text = model_text(model, id)?;
         let mut cuts = BTreeMap::<usize, Edge<'_>>::new();
@@ -286,15 +358,6 @@ impl Writer<'_, '_, '_> {
             cuts.entry(mark.bytes.end).or_default().close.push(mark.key);
         }
         let revisions = model.revisions(id)?;
-        // The format of the paragraph and of its mark stands outside the runs.
-        if revisions.iter().any(|r| {
-            matches!(
-                r.kind,
-                RevisionKind::Paragraph { .. } | RevisionKind::Formatting { mark: Some(_), .. }
-            )
-        }) {
-            return Err(Error::Unrepresentable);
-        }
         let mut at = 0;
         for mut part in review_parts(text, model.text_formats(id)?, revisions) {
             loop {
@@ -360,12 +423,7 @@ pub(super) fn paragraph(
         out: String::new(),
         around: None,
     };
-    if let Some(pr) = p
-        .first_element_child()
-        .filter(|n| n.has_tag_name((w, "pPr")))
-    {
-        writer.push(&p.document().input_text()[pr.range()])?;
-    }
+    writer.properties(model.revisions(id)?)?;
     writer.body(model, id, anchors)?;
     Ok(writer.out)
 }

@@ -20,7 +20,6 @@ struct Part {
     style: Option<StyleId>,
     alignment: Alignment,
     flow: ParagraphFlow,
-    size: i64,
 }
 
 #[derive(PartialEq)]
@@ -181,7 +180,6 @@ impl Task {
                 bytes: if index == 0 { 0 } else { at }..end,
                 style: model.note_style(source),
                 alignment: alignment.unwrap_or(Alignment::Start),
-                size: plain.size_emu,
                 flow,
             });
             while let Some(run) = runs.next_if(|run| run.bytes.start + shift < end) {
@@ -260,12 +258,12 @@ impl Task {
                     part: index,
                     sides,
                     before: if opens {
-                        pager.space(flow, true, single, part.size)?
+                        pager.space(flow, true, single)?
                     } else {
                         0
                     },
                     after: if closes {
-                        pager.space(flow, false, single, part.size)?
+                        pager.space(flow, false, single)?
                     } else {
                         0
                     },
@@ -350,8 +348,8 @@ impl Pager<'_> {
             let grid = grid.filter(|_| flow.snap_to_grid != Some(false));
             let single = super::super::spacing::natural(metrics)?;
             total += height(self.model, metrics, flow.line, grid, false)?.0
-                + self.space(flow, true, single, style.size_emu)?
-                + self.space(flow, false, single, style.size_emu)?;
+                + self.space(flow, true, single)?
+                + self.space(flow, false, single)?;
         }
         Ok(Some(total))
     }

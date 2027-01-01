@@ -126,17 +126,6 @@ pub(in crate::word) fn word_color(
     Ok(rgb(value).map(|v| (255. * v.clamp(0., 1.)).round() as u8))
 }
 
-/// ECMA-376-1 §18.8.19. The tint of a cell color moves its HSL luminance toward black or white.
-pub(crate) fn sheet_tint(base: [u8; 3], tint: f64) -> [u8; 3] {
-    let mut value = hsl(normalize(base));
-    value[2] = if tint < 0. {
-        value[2] * (1. + tint)
-    } else {
-        value[2] * (1. - tint) + tint
-    };
-    rgb(value).map(|v| (255. * v.clamp(0., 1.)).round() as u8)
-}
-
 fn required<'a>(node: Node<'a, '_>, key: &str) -> Result<&'a str> {
     node.attribute(key).ok_or(Error::InvalidPackage)
 }

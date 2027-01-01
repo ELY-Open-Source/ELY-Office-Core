@@ -207,6 +207,7 @@ fn a_format_change_shows_through_deleted_and_inserted_text_in_every_view() -> Re
     let change = |id, bytes, kind| eoc_model::Revision {
         id,
         bytes,
+        end: false,
         removed: Vec::new(),
         author: "A".into(),
         created_unix_ms: None,
@@ -218,6 +219,7 @@ fn a_format_change_shows_through_deleted_and_inserted_text_in_every_view() -> Re
     };
     let changes = [
         eoc_model::Revision {
+            end: false,
             removed: vec![removed],
             ..change(wide, 0..3, RevisionKind::formatting(Vec::new()))
         },
@@ -273,6 +275,7 @@ fn text_deleted_inside_an_insertion_belongs_to_neither_the_original_nor_the_fina
         vec![eoc_model::Revision {
             id,
             bytes: 1..5,
+            end: false,
             removed: Vec::new(),
             author: "F".into(),
             created_unix_ms: None,

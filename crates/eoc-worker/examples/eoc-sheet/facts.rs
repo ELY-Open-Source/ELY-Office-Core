@@ -142,7 +142,7 @@ fn rules(lines: &mut Lines, sheet: &str, table: &Table) {
         let at = area(rule.range);
         let formula = |i: usize| rule.formulas.get(i).map_or("", String::as_str);
         match &rule.settings {
-            RuleSettings::Preserved(_) => {
+            RuleSettings::Preserved(_) | RuleSettings::Drawn(_) => {
                 let kind = match rule.kind {
                     RuleKind::Validation => "validation",
                     RuleKind::ConditionalFormat => "condition",
@@ -185,7 +185,15 @@ fn rules(lines: &mut Lines, sheet: &str, table: &Table) {
             RuleSettings::Conditional(c) => {
                 let priority = format!("priority={}", c.priority);
                 let (kind, compare) = match &c.condition {
+                    // The numbers of XlFormatConditionType.
                     Condition::Expression => (2, String::new()),
+                    Condition::Top { .. } => (5, String::new()),
+                    Condition::Duplicates { .. } => (8, String::new()),
+                    Condition::Text(..) => (9, String::new()),
+                    Condition::Blanks(blank) => (if *blank { 10 } else { 13 }, String::new()),
+                    Condition::TimePeriod(_) => (11, String::new()),
+                    Condition::Average { .. } => (12, String::new()),
+                    Condition::Errors(error) => (if *error { 16 } else { 17 }, String::new()),
                     Condition::CellIs(o) => (1, operator(*o).to_string()),
                     Condition::ColorScale(stops) => {
                         let stops: Vec<_> = stops
@@ -198,6 +206,7 @@ fn rules(lines: &mut Lines, sheet: &str, table: &Table) {
                                     ScaleValue::Percent(n) => format!("3:{n}"),
                                     ScaleValue::Percentile(n) => format!("5:{n}"),
                                     ScaleValue::Formula => "4:".to_owned(),
+                                    ScaleValue::Automatic => String::new(),
                                 };
                                 format!("{value}:{}", rgb(Some(stop.rgb)))
                             })

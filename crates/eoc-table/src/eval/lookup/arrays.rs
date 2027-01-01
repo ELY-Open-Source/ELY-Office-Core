@@ -93,10 +93,10 @@ fn take(
     shape: Shape,
     mut args: Args,
 ) -> Checked<Operand> {
-    let count = optional_number(engine, args.next(), i64::from(shape.rows))?;
-    let (row, rows) = take_axis(count, shape.rows)?;
-    let count = optional_number(engine, args.next(), i64::from(shape.columns))?;
-    let (column, columns) = take_axis(count, shape.columns)?;
+    let rows = optional_number(engine, args.next(), i64::from(shape.rows))?;
+    let columns = optional_number(engine, args.next(), i64::from(shape.columns))?;
+    let (row, rows) = take_axis(rows, shape.rows)?;
+    let (column, columns) = take_axis(columns, shape.columns)?;
     let selected = slice(engine, &source, row, column, Shape { rows, columns })?;
     Ok(selected)
 }

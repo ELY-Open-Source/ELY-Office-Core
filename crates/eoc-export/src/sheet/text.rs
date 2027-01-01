@@ -314,15 +314,29 @@ impl Visible {
     }
 }
 
-pub(super) fn check_arrays(
+fn check_arrays(
     snapshot: &Snapshot,
     id: ObjectId,
     data: &Table,
     area: Option<&PrintArea>,
 ) -> Result<()> {
+    match waiting_arrays(snapshot, id, data, area)?.first() {
+        Some(&at) => Err(ModelError::UnconfirmedCell(at).into()),
+        None => Ok(()),
+    }
+}
+
+/// The first visible cell of every array in the area that has no confirmed results.
+pub(super) fn waiting_arrays(
+    snapshot: &Snapshot,
+    id: ObjectId,
+    data: &Table,
+    area: Option<&PrintArea>,
+) -> Result<Vec<CellAddress>> {
     let mut arrays = snapshot.unconfirmed_arrays(id)?.peekable();
+    let mut cells = Vec::new();
     if arrays.peek().is_none() {
-        return Ok(());
+        return Ok(cells);
     }
     let all = PrintArea {
         rows: 0..data.rows(),
@@ -347,10 +361,10 @@ pub(super) fn check_arrays(
             {
                 continue;
             }
-            return Err(ModelError::UnconfirmedCell(at).into());
+            cells.push(at);
         }
     }
-    Ok(())
+    Ok(cells)
 }
 
 // Both streams are in row-major order. A styled spill member may appear in both.

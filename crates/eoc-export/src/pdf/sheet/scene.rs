@@ -42,7 +42,7 @@ struct Unit {
 impl Painter<'_, '_> {
     pub(super) fn scene(&mut self, page: &mut Page, source: &PlacedPage) -> Result<()> {
         let scene = &source.cells;
-        if scene.areas.is_empty() && scene.lines.is_empty() {
+        if scene.areas.is_empty() && scene.shapes.is_empty() && scene.lines.is_empty() {
             return Ok(());
         }
         let factor = f64::from(source.source.percent) / 100.;
@@ -56,6 +56,19 @@ impl Painter<'_, '_> {
                 self.out.check()?;
             }
             self.area(page, area, &unit)?;
+        }
+        for (index, shape) in scene.shapes.iter().enumerate() {
+            if index.is_multiple_of(256) {
+                self.out.check()?;
+            }
+            page.content.push_str("q\n");
+            clip(&mut page.content, &shape.clip, "W n")?;
+            page.content.push_str(&color(shape.rgb));
+            for (index, [x, y]) in shape.corners.iter().enumerate() {
+                let step = if index == 0 { "m" } else { "l" };
+                writeln!(page.content, "{} {} {step}", points(*x), points(*y))?;
+            }
+            page.content.push_str("h f\nQ\n");
         }
         for (index, line) in scene.lines.iter().enumerate() {
             if index.is_multiple_of(256) {

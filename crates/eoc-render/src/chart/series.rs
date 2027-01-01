@@ -912,7 +912,7 @@ impl Builder<'_> {
                 f64::from(own.or(source.look.explosion).unwrap_or(0).min(400)) / 100.
             };
             let furthest = (0..row.values.len()).map(distance).fold(0., f64::max);
-            let room = if outside { 0.38 } else { 0.47 };
+            let room = if outside { 0.38 } else { 0.5 };
             let radius = w.min(h) * room / (1. + furthest);
             let panel = if rings { 0 } else { place };
             let middle = Point {

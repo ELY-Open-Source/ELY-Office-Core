@@ -1,0 +1,48 @@
+kinds	before	2	<w:pPr><w:rPr><w:b/></w:rPr></w:pPr>	<w:rPr><w:b/></w:rPr>
+kinds	enter-end	2		
+kinds	before	8	<w:pPr><w:pageBreakBefore/></w:pPr>	
+kinds	enter-end	8	<w:pPr><w:pageBreakBefore/></w:pPr>	
+kinds	before	3	<w:pPr><w:pStyle w:val="ListParagraph"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>	
+kinds	enter-end	3	<w:pPr><w:pStyle w:val="ListParagraph"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>	
+kinds	before	4	<w:pPr><w:pStyle w:val="ListParagraph"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>	
+kinds	enter-end	4	<w:pPr><w:pStyle w:val="ListParagraph"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>	
+kinds	before	1	<w:pPr><w:keepNext/><w:spacing w:before="360"/><w:jc w:val="center"/><w:rPr><w:color w:val="FF0000"/></w:rPr></w:pPr>	<w:rPr><w:color w:val="FF0000"/></w:rPr>
+kinds	enter-end	1	<w:pPr><w:keepNext/><w:spacing w:before="360"/><w:jc w:val="center"/><w:rPr><w:color w:val="FF0000"/></w:rPr></w:pPr>	<w:rPr><w:color w:val="FF0000"/></w:rPr>
+kinds	before	0	<w:pPr><w:pStyle w:val="Heading1"/></w:pPr>	
+kinds	enter-end	0		
+kinds	before	12		
+kinds	enter-end	12		
+kinds	before	7	<w:pPr><w:pStyle w:val="ListParagraph"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr><w:ind w:left="1080"/></w:pPr>	
+kinds	enter-end	7	<w:pPr><w:pStyle w:val="ListParagraph"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr><w:ind w:left="1080"/></w:pPr>	
+kinds	before	5	<w:pPr><w:pStyle w:val="ListParagraph"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr>	
+kinds	enter-end	5	<w:pPr><w:pStyle w:val="ListParagraph"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr>	
+kinds	before	6	<w:pPr><w:pStyle w:val="ListParagraph"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr>	
+kinds	enter-end	6	<w:pPr><w:pStyle w:val="ListParagraph"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr>	
+kinds	before	10		
+kinds	enter-end	10		
+kinds	before	9	<w:pPr><w:pStyle w:val="Quote"/></w:pPr>	
+kinds	enter-end	9		
+kinds	before	11	<w:pPr><w:pStyle w:val="Title"/></w:pPr>	
+kinds	enter-end	11		
+kinds	append	12		
+marks	before	0	<w:pPr><w:pStyle w:val="Heading1"/><w:spacing w:after="600"/><w:jc w:val="center"/><w:rPr><w:i/></w:rPr></w:pPr>	<w:rPr><w:i/></w:rPr>
+marks	enter-end	0		
+marks	before	1		
+marks	enter-end	1	<w:pPr><w:rPr><w:color w:val="FF0000"/></w:rPr></w:pPr>	<w:rPr><w:color w:val="FF0000"/></w:rPr>
+marks	before	2		
+marks	enter-end	2		
+marks	before	3	<w:pPr><w:rPr><w:rStyle w:val="Strong"/></w:rPr></w:pPr>	<w:rPr><w:rStyle w:val="Strong"/></w:rPr>
+marks	enter-end	3		
+marks	before	4	<w:pPr><w:rPr><w:b/></w:rPr></w:pPr>	<w:rPr><w:b/></w:rPr>
+marks	enter-end	4		
+marks	before	5	<w:pPr><w:jc w:val="right"/><w:rPr><w:sz w:val="40"/></w:rPr></w:pPr>	<w:rPr><w:sz w:val="40"/></w:rPr>
+marks	enter-end	5	<w:pPr><w:jc w:val="right"/><w:rPr><w:sz w:val="40"/></w:rPr></w:pPr>	<w:rPr><w:sz w:val="40"/></w:rPr>
+marks	before	6	<w:pPr><w:pStyle w:val="Quote"/><w:rPr><w:color w:val="FF0000"/></w:rPr></w:pPr>	<w:rPr><w:color w:val="FF0000"/></w:rPr>
+marks	enter-end	6		
+marks	before	7	<w:pPr><w:pStyle w:val="Heading2"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>	
+marks	enter-end	7		
+marks	before	8		
+marks	enter-end	8		
+marks	before	9	<w:pPr><w:pStyle w:val="Heading1"/><w:jc w:val="center"/></w:pPr>	
+marks	enter-end	9		
+marks	append	9		

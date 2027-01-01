@@ -23,6 +23,7 @@ use crate::{Error, MAX_EXPANDED_BYTES, Parts, Result};
 pub(crate) use lists::Lists;
 pub(super) use lists::{Role, closing, removable};
 pub(super) use merge::implicit_formats;
+pub(super) use notes::drop_notes;
 pub(super) use read::Reader;
 pub(super) use write::write;
 

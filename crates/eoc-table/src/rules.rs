@@ -1,5 +1,8 @@
 //! Worksheet validation and conditional formatting use the same snapshot and reference parser as cells.
 mod expression;
+mod icons;
+mod marks;
+mod ranking;
 mod style;
 mod trial;
 mod validation;
@@ -8,7 +11,7 @@ use crate::{
     edit,
     eval::{self, Context},
     formula,
-    workbook::table,
+    workbook::{last_value, table},
 };
 use eoc_model::{
     CalculatedValue as Value, CellAddress, CellRange, CellValue, Condition, ConditionKind,
@@ -18,6 +21,8 @@ use eoc_model::{
 use std::collections::BTreeMap;
 
 pub(crate) use expression::value;
+pub use icons::{Piece, icon};
+pub use marks::{BarMark, CellMark};
 pub use validation::{ValidationResult, enter, validate};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -65,10 +70,7 @@ fn intersects(a: CellRange, b: CellRange) -> bool {
 }
 
 fn check(sheet: &eoc_model::Table, current: Option<usize>, rule: &SheetRule) -> Edit<()> {
-    if !rule.range.fits(sheet)
-        || !rule.valid_settings()
-        || matches!(rule.settings, RuleSettings::Preserved(_))
-    {
+    if !rule.range.fits(sheet) || !rule.valid_settings() || rule.settings.is_fixed() {
         return Err(ModelError::InvalidRange(rule.range));
     }
     for source in &rule.formulas {
@@ -133,7 +135,7 @@ pub fn replace(
         .ok_or(ModelError::InvalidLocation)?;
     if rule.range.table != id
         || existing.kind != rule.kind
-        || matches!(existing.settings, RuleSettings::Preserved(_))
+        || existing.settings.is_fixed()
         || rule.origin.is_some() && rule.origin != existing.origin
     {
         return Err(ModelError::InvalidLocation);
@@ -148,7 +150,7 @@ pub fn replace(
 pub fn remove(tx: &mut Transaction<'_>, id: ObjectId, index: usize) -> Edit<()> {
     let mut next = table(tx.model(), id)?.annotations().clone();
     let old = next.rules.get(index).ok_or(ModelError::InvalidLocation)?;
-    if matches!(old.settings, RuleSettings::Preserved(_)) {
+    if old.settings.is_fixed() {
         return Err(ModelError::InvalidLocation);
     }
     next.rules.remove(index);
@@ -194,8 +196,10 @@ pub struct Evaluator<'a> {
     snapshot: &'a Snapshot,
     context: &'a Context,
     scales: BTreeMap<(ObjectId, usize), style::Scale>,
+    rankings: BTreeMap<(ObjectId, usize), ranking::Ranking>,
+    drawings: BTreeMap<(ObjectId, usize), marks::Drawing>,
     skipped: BTreeMap<(ObjectId, usize), SkippedRule>,
-    pending: bool,
+    last_values: bool,
 }
 
 impl<'a> Evaluator<'a> {
@@ -204,15 +208,17 @@ impl<'a> Evaluator<'a> {
             snapshot,
             context,
             scales: BTreeMap::new(),
+            rankings: BTreeMap::new(),
+            drawings: BTreeMap::new(),
             skipped: BTreeMap::new(),
-            pending: false,
+            last_values: false,
         }
     }
 
-    /// For the screen, which shows a sheet before its formulas are calculated. Elsewhere a rule
-    /// that waits for a formula is an error.
-    pub fn with_pending(mut self) -> Self {
-        self.pending = true;
+    /// For a screen or page that shows a sheet before its formulas are calculated. Rules use the last
+    /// values then and are skipped without one. Elsewhere a rule that waits for a formula is an error.
+    pub fn with_last_values(mut self) -> Self {
+        self.last_values = true;
         self
     }
 

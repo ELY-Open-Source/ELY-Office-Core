@@ -1,5 +1,7 @@
 mod branches;
+pub(super) mod helpers;
 mod locals;
+pub(super) mod tables;
 
 use super::{
     Engine, EvalError, Expr, Formula, Grid, ObjectId, Operand, Result, Shape, Value, call,
@@ -8,9 +10,11 @@ use super::{
 use crate::formula::NodeId;
 use Item::Data;
 use branches::{Cases, Selection};
-use locals::{Closure, Frame, Item, identifier, parameters};
+use helpers::{Callee, Each, Step};
+use locals::{Closure, Frame, Item, accepts, identifier, parameter, parameters};
 use std::borrow::Cow;
 use std::collections::HashSet;
+use tables::{Table, Way};
 
 struct Program<'a> {
     sheet: ObjectId,
@@ -30,9 +34,19 @@ enum Task {
     Bind(NodeId, usize),
     Invoke(NodeId),
     ApplyLambda(Closure, u64),
+    Function(String),
+    Bundle(usize, Way),
+    Repeat(Turns),
     Select(Selection, usize),
     Compare(Cases),
     MultiLookup(Grid, Vec<usize>),
+    Omit,
+}
+
+/// A function that calls another one again and again.
+enum Turns {
+    Parts(Box<Each>),
+    Table(Box<Table>),
 }
 
 fn pop(values: &mut Vec<Item>) -> Result<Operand> {
@@ -114,20 +128,92 @@ impl Engine<'_> {
                             values.push(Data(Operand::Scalar(err)));
                             continue;
                         }
-                        Data(_) => {
+                        _ => {
                             values.push(Data(Operand::error("#VALUE!")));
                             continue;
                         }
                     };
                     let definition = &programs[closure.frame.program].formula;
-                    if args(definition, closure.lambda)?.len() != arguments.len() + 1 {
+                    // An empty pair of brackets holds no argument.
+                    let arguments: &[NodeId] = match arguments {
+                        [only] if matches!(code.nodes()[*only].kind, Expr::Missing) => &[],
+                        all => all,
+                    };
+                    let takes = args(definition, closure.lambda)?;
+                    if !accepts(definition, takes, arguments.len()) {
                         values.push(Data(Operand::error("#VALUE!")));
                     } else if frame.depth >= 253 {
                         values.push(Data(Operand::error("#NUM!")));
                     } else {
                         let site = call::position(frame.seed, id as u64);
                         work.push(ApplyLambda(closure, site));
+                        work.extend((arguments.len() + 1..takes.len()).map(|_| Omit));
                         push(&mut work, arguments);
+                    }
+                    continue;
+                }
+                Omit => {
+                    values.push(Data(Operand::Missing));
+                    continue;
+                }
+                Function(name) => {
+                    values.push(Item::Function(name));
+                    continue;
+                }
+                Bundle(count, way) => {
+                    let start = values.len().checked_sub(count).ok_or(EvalError::Limit)?;
+                    let items: Vec<Item> = values.drain(start..).collect();
+                    values.push(match tables::Bundle::new(items, way) {
+                        Some(bundle) => Item::Functions(bundle),
+                        None => Data(Operand::error("#VALUE!")),
+                    });
+                    continue;
+                }
+                Repeat(mut turns) => {
+                    let (waiting, first) = match &mut turns {
+                        Turns::Parts(each) => (&mut each.waiting, each.bindings),
+                        Turns::Table(table) => (&mut table.waiting, table.bindings),
+                    };
+                    let waited = std::mem::replace(waiting, true);
+                    let result = if waited { values.pop() } else { None };
+                    bindings.truncate(first);
+                    let step = match &mut turns {
+                        Turns::Parts(each) => self.step(each, result)?,
+                        Turns::Table(table) => self.turn(table, result)?,
+                    };
+                    let mut arguments = match step {
+                        Step::Done(result) => {
+                            values.push(Data(result));
+                            continue;
+                        }
+                        Step::Call(arguments) => arguments,
+                    };
+                    let (site, callee) = match &turns {
+                        Turns::Parts(each) => (each.site(), &each.callee),
+                        Turns::Table(table) => (table.site(), table.callee()),
+                    };
+                    match callee {
+                        Callee::Function(name) => {
+                            let result = match self.call(name, arguments, sheet, site)? {
+                                Load::Done(result) => result,
+                                Load::Name { .. } => Operand::error("#VALUE!"),
+                            };
+                            work.push(Repeat(turns));
+                            values.push(Data(result));
+                        }
+                        Callee::Lambda(_) if frame.depth >= 253 => {
+                            work.push(Repeat(turns));
+                            values.push(Data(Operand::error("#NUM!")));
+                        }
+                        Callee::Lambda(closure) => {
+                            let closure = *closure;
+                            let definition = &programs[closure.frame.program].formula;
+                            let count = args(definition, closure.lambda)?.len() - 1;
+                            arguments.resize_with(count, || Operand::Missing);
+                            work.push(Repeat(turns));
+                            work.push(ApplyLambda(closure, site));
+                            values.extend(arguments.into_iter().map(Data));
+                        }
                     }
                     continue;
                 }
@@ -148,7 +234,7 @@ impl Engine<'_> {
                         ..closure.frame
                     };
                     for (&param, value) in params.iter().zip(values.drain(first..)) {
-                        let name = identifier(definition, param).ok_or(EvalError::Limit)?;
+                        let (name, _) = parameter(definition, param).ok_or(EvalError::Limit)?;
                         self.bind(&mut frame, &mut bindings, name, value)?;
                     }
                     work.push(Node(*body, Enter));
@@ -259,6 +345,52 @@ impl Engine<'_> {
                                         work.push(Node(arguments[1], Enter));
                                     }
                                 }
+                                name if helpers::callback(name, arguments.len()).is_some() => {
+                                    let at = helpers::callback(name, arguments.len())
+                                        .ok_or(EvalError::Limit)?;
+                                    work.push(Node(id, Apply));
+                                    push(&mut work, &arguments[at + 1..]);
+                                    let only = std::slice::from_ref(&arguments[at]);
+                                    let callees = match &code.nodes()[arguments[at]].kind {
+                                        Expr::Call { name, arguments }
+                                            if !helpers::calls(&standard) =>
+                                        {
+                                            let way = match call::function(name).as_str() {
+                                                "HSTACK" => Some(Way::Across),
+                                                "VSTACK" => Some(Way::Down),
+                                                _ => None,
+                                            };
+                                            match way {
+                                                Some(way) => {
+                                                    work.push(Bundle(arguments.len(), way));
+                                                    &arguments[..]
+                                                }
+                                                None => only,
+                                            }
+                                        }
+                                        _ => only,
+                                    };
+                                    for &callee in callees.iter().rev() {
+                                        let named = match identifier(code, callee) {
+                                            Some(name)
+                                                if self
+                                                    .local(frame, &bindings, name)?
+                                                    .is_none()
+                                                    && !self.defines(sheet, name) =>
+                                            {
+                                                Some(call::function(name))
+                                            }
+                                            _ => None,
+                                        };
+                                        work.push(
+                                            match named.filter(|name| helpers::named(name)) {
+                                                Some(name) => Function(name),
+                                                None => Node(callee, Enter),
+                                            },
+                                        );
+                                    }
+                                    push(&mut work, &arguments[..at]);
+                                }
                                 "IF" | "IFERROR" | "IFNA" | "IFS" | "SWITCH" | "CHOOSE" => {
                                     work.push(Node(id, Check));
                                     work.push(Node(arguments[0], Enter));
@@ -314,6 +446,37 @@ impl Engine<'_> {
                 }
                 (Apply, Expr::Call { name, arguments }) => {
                     let name = call::function(name);
+                    if helpers::callback(&name, arguments.len()).is_some() {
+                        let start = values
+                            .len()
+                            .checked_sub(arguments.len())
+                            .ok_or(EvalError::Limit)?;
+                        let items = values.drain(start..).collect();
+                        let takes = |callee: &Callee, count| match callee {
+                            Callee::Lambda(closure) => {
+                                let definition = &programs[closure.frame.program].formula;
+                                args(definition, closure.lambda)
+                                    .is_ok_and(|args| accepts(definition, args, count))
+                            }
+                            Callee::Function(name) => {
+                                matches!(call::arity(name, count), Ok(true))
+                            }
+                        };
+                        let count = bindings.len();
+                        let turns = if helpers::calls(&name) {
+                            self.each(&name, items, takes, site, count)?
+                                .map(|each| Turns::Parts(Box::new(each)))
+                        } else {
+                            self.table(&name, items, takes, site, count)?
+                                .map(|table| Turns::Table(Box::new(table)))
+                                .map_err(Operand::Scalar)
+                        };
+                        match turns {
+                            Ok(turns) => work.push(Repeat(turns)),
+                            Err(result) => values.push(Data(result)),
+                        }
+                        continue;
+                    }
                     indirect = name == "INDIRECT";
                     self.call(&name, split(&mut values, arguments.len())?, sheet, site)?
                 }

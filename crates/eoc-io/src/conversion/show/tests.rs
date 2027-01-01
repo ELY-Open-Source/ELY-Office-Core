@@ -451,6 +451,165 @@ fn an_unknown_effect_blocks_conversion_and_reports_its_source_range() -> Result<
 }
 
 #[test]
+fn a_fill_that_is_not_drawn_is_listed_and_does_not_block_conversion() -> Result<()> {
+    let class = Conformance::Transitional;
+    let a = class.drawing();
+    let mut parts = opc::blank(DocumentApp::Show, class)?;
+    let path = "ppt/slides/slide1.xml";
+    let fill = r#"<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs></a:gsLst><a:path path="circle"/></a:gradFill>"#;
+    let shape = format!(
+        r#"<p:sp xmlns:a="{a}"><p:nvSpPr><p:cNvPr id="2" name="2"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1270000" cy="635000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>{fill}</p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:t>EOC</a:t></a:r></a:p></p:txBody></p:sp></p:spTree>"#
+    );
+    let xml = parts.text(path)?.replace("</p:spTree>", &shape);
+    parts.set(path, xml)?;
+    let (package, doc) = Package::open(&parts.encode()?)?;
+    let state = doc.snapshot()?;
+    let issues: Vec<_> = state.model().diagnostics().cloned().collect();
+    let [issue] = issues.as_slice() else {
+        panic!("{issues:?}")
+    };
+    assert_eq!(issue.impact, Impact::PaintIncomplete);
+    let Location::Source { bytes, .. } = &issue.location else {
+        panic!()
+    };
+    assert_eq!(&parts.text(path)?[bytes.clone()], fill);
+    let target = FileFormat::Odp(OdfVersion::V1_4);
+    assert_eq!(package.show_conflicts(&state, target)?, []);
+    let model = state.model();
+    for format in [FileFormat::Pptx(class), target] {
+        let range = package.plan_slide_range(&state, model.slides(), format, Default::default())?;
+        assert_eq!(range.dependencies(), []);
+        let id = model.order()[0];
+        assert!(range.omitted().contains(&crate::SlideOmission::Paint(id)));
+        let saved = Package::open(&range.encode()?)?.1.snapshot()?;
+        let content = saved.model().effective_box(saved.model().order()[0])?;
+        assert_eq!((content.text(), &content.style.fill), ("EOC", &None));
+    }
+    let plan = package.plan_conversion(&state, target)?;
+    assert!(plan.differences().contains(&ConversionDifference {
+        subject: ConversionSubject::Diagnostic(issue.location.clone()),
+        effect: ConversionEffect::Discard,
+    }));
+    let saved = Package::open(&plan.encode_confirmed()?)?.1.snapshot()?;
+    let model = saved.model();
+    let content = model.effective_box(model.order()[0])?;
+    assert_eq!((content.text(), content.style.fill.clone()), ("EOC", None));
+    Ok(())
+}
+
+#[test]
+fn gradients_and_patterns_reach_opendocument_as_listed_plain_colors() -> Result<()> {
+    use crate::{SlideOmission, SlidePasteTarget, SlideRangeOptions};
+    use eoc_model::{
+        ColorStop, DrawingStyle, Fill, FormatProperty::MixedFill, SlideLossKind, SlidePaint,
+        SlideThemeMode,
+    };
+    let pptx = FileFormat::Pptx(Conformance::Transitional);
+    let odp = FileFormat::Odp(OdfVersion::V1_4);
+    let (package, doc, state) = draft(pptx, 2)?;
+    let ids = state.model().order().to_vec();
+    let page = state.model().slide_of(ids[0])?.unwrap();
+    let stop = |offset, rgba| ColorStop { offset, rgba };
+    let gradient = Fill::Linear {
+        angle: 0,
+        stops: vec![stop(0, [200, 0, 0, 255]), stop(100_000, [0, 0, 100, 255])],
+    };
+    let pattern = Fill::Pattern {
+        rows: [0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55],
+        foreground: [200, 0, 0, 255],
+        background: [0, 0, 100, 255],
+        unit_emu: 9_525,
+    };
+    let state = doc.edit(state.version(), |tx| {
+        for (&id, fill) in ids.iter().zip([&gradient, &pattern]) {
+            let style = DrawingStyle {
+                fill: Some(fill.clone()),
+                ..Default::default()
+            };
+            tx.set_drawing_style(id, style)?;
+        }
+        let mut design = state.model().page_design(page)?.clone();
+        design.layer.background = Some(SlidePaint::Fill(gradient.clone()));
+        tx.set_page_design(page, design)
+    })?;
+    let plain = Some(Fill::Solid([100, 0, 50, 255]));
+    let check = |model: &Model, page: SlideId, objects: &[ObjectId]| -> Result<()> {
+        assert_eq!(objects.len(), 2);
+        for &id in objects {
+            let style = model.drawing_style(id)?.unwrap();
+            assert_eq!(style.fill, plain);
+        }
+        assert_eq!(model.slide_background(page)?, plain);
+        Ok(())
+    };
+    let first = |bytes: &[u8]| -> Result<Snapshot> { Ok(Package::open(bytes)?.1.snapshot()?) };
+
+    let plan = package.plan_conversion(&state, odp)?;
+    for object in [None, Some(ids[0]), Some(ids[1])] {
+        let wanted = ConversionDifference {
+            subject: ConversionSubject::TextProperty {
+                object,
+                property: MixedFill,
+            },
+            effect: ConversionEffect::Flatten,
+        };
+        assert!(plan.differences().contains(&wanted), "{object:?}");
+    }
+    let saved = first(&plan.encode_confirmed()?)?;
+    let model = saved.model();
+    let at = state
+        .model()
+        .slides()
+        .iter()
+        .position(|&p| p == page)
+        .unwrap();
+    let copy = model.slides()[at];
+    check(model, copy, &model.page_objects()?[&copy])?;
+
+    let range = package.plan_slide_range(&state, &[page], odp, SlideRangeOptions::default())?;
+    assert!(range.omitted().contains(&SlideOmission::TextProperty {
+        object: Some(ids[0]),
+        property: MixedFill,
+    }));
+    let saved = first(&range.encode()?)?;
+    let model = saved.model();
+    check(model, model.slides()[0], model.order())?;
+
+    let (host, target) = Package::create(odp)?;
+    let now = target.snapshot()?;
+    let (pasted, report) = host.paste_slides(
+        &target,
+        now.version(),
+        Some(&package),
+        &state,
+        &SlidePasteTarget::Slides {
+            slides: vec![page],
+            at: 0,
+        },
+        SlideThemeMode::KeepSource,
+    )?;
+    assert!(
+        report
+            .losses
+            .iter()
+            .any(|loss| loss.kind == SlideLossKind::TextProperty(MixedFill))
+    );
+    let saved = first(&host.encode(&pasted)?)?;
+    let model = saved.model();
+    let copy = model.slides()[0];
+    check(model, copy, &model.page_objects()?[&copy])?;
+
+    // The same deck stays as it is in its own format.
+    let saved = first(&package.encode(&state)?)?;
+    let fills: Vec<_> = saved.model().order()[..2]
+        .iter()
+        .map(|&id| Ok(saved.model().drawing_style(id)?.unwrap().fill.clone()))
+        .collect::<Result<_>>()?;
+    assert_eq!(fills, [Some(gradient), Some(pattern)]);
+    Ok(())
+}
+
+#[test]
 fn a_page_range_reports_custom_show_links_and_drops_show_options() -> Result<()> {
     use crate::{SlideDependencyKind, SlideRangeOptions};
     let format = FileFormat::Pptx(Conformance::Transitional);

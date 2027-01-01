@@ -39,6 +39,7 @@ fn mark(id: RevisionId, bytes: Range<usize>, kind: RevisionKind) -> Revision {
     Revision {
         id,
         bytes,
+        end: false,
         removed: Vec::new(),
         author: "A".into(),
         created_unix_ms: Some(10),

@@ -59,11 +59,16 @@ impl GridLayout<'_> {
         let bold = |grid: Option<&eoc_model::WorksheetGrid>| {
             grid.is_some_and(|grid| grid.is_bold(row, column))
         };
+        let look = |grid: Option<&eoc_model::WorksheetGrid>| {
+            grid.and_then(|grid| grid.look(row, column)).cloned()
+        };
         cell == old
             && table.cell(row, column) == before.cell(row, column)
             && table.same_value(before, row, column)
             && table.number_format(row, column) == before.number_format(row, column)
             && bold(table.grid()) == bold(before.grid())
+            && look(table.grid()) == look(before.grid())
+            && table.rich_text(row, column) == before.rich_text(row, column)
             // A formula shows its result, or the cached one of its file while none is known.
             && self.snapshot.result(at) == base.snapshot.result(at)
             && self.snapshot.model().formula_cache(at) == base.snapshot.model().formula_cache(at)

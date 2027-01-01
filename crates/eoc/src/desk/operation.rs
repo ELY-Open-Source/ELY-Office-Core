@@ -4,8 +4,8 @@ use super::{Cause, Site};
 use crate::model::{
     AlignTo, CellAddress, CellRange, CellValue, Comment, CommentId, CommentReply, CommentTarget,
     Crop, CustomShow, Drawing, Format, LayerOrder, MatchSize, Model, ModelError, Object, ObjectId,
-    ParagraphFormat, Picture, Place, Shape, SheetVisibility, ShowAction, ShowSetup, SlideAlign,
-    SlideAxis, SlideId, SlideRect, SlideResize, SlideSection, SlideSetup, SlideSize,
+    ParagraphFormat, ParagraphPlace, Picture, Place, Shape, SheetVisibility, ShowAction, ShowSetup,
+    SlideAlign, SlideAxis, SlideId, SlideRect, SlideResize, SlideSection, SlideSetup, SlideSize,
     SlideTransition, Style, StyleId, Table, Transaction, VectorPath,
 };
 use crate::render::picture_data;
@@ -51,10 +51,15 @@ pub enum Operation {
         bytes: Range<usize>,
         format: Format,
     },
-    /// Without `before` the paragraph goes to the end of the document. A block of a table cell
-    /// gets it into its own cell.
+    /// The paragraph takes the format of the one it is put before. Without `before` it goes to the
+    /// end of the document. A block of a table cell gets it into its own cell.
     InsertParagraph {
         before: Option<ObjectId>,
+        text: String,
+    },
+    /// The paragraph goes on with the format of this one, or with the style that follows its style.
+    InsertParagraphAfter {
+        after: ObjectId,
         text: String,
     },
     RemoveObject(ObjectId),
@@ -420,6 +425,7 @@ impl Operation {
             | Self::SetSlideLink { object: id, .. }
             | Self::SetShowAction { object: id, .. }
             | Self::SetSlideFrame { object: id, .. }
+            | Self::InsertParagraphAfter { after: id, .. }
             | Self::ConnectObjects { start: id, .. } => Site::Object(*id),
             Self::InsertParagraph { before: id, .. }
             | Self::InsertTable { before: id, .. }
@@ -526,7 +532,12 @@ impl Operation {
                 format,
             } => tx.set_text_format(*object, bytes.clone(), format.clone()),
             Self::InsertParagraph { before, text } => {
-                insert(tx, *before, Object::Paragraph(text.clone()))
+                let place = before.map_or(ParagraphPlace::End, ParagraphPlace::Before);
+                tx.insert_paragraph(text.clone(), place).map(drop)
+            }
+            Self::InsertParagraphAfter { after, text } => {
+                let place = ParagraphPlace::After(*after);
+                tx.insert_paragraph(text.clone(), place).map(drop)
             }
             Self::RemoveObject(id) => tx.remove(*id).map(drop),
             Self::SetCell { cell, value } => edit::set_value(tx, *cell, value.clone()),

@@ -1,0 +1,442 @@
+# From the font files on the computer of the answers: VDMX group of character set 1 or else OS/2 rounded; external leading
+font	style	size	dpi	em	ascent	descent	external leading
+Aptos Narrow		11	144	22	20	5	1
+Aptos Narrow		11	600	92	83	20	3
+Aptos Narrow		14	144	28	26	6	1
+Aptos Narrow		14	600	117	105	26	4
+Aptos Narrow		20	144	40	36	9	1
+Aptos Narrow		20	600	167	150	37	5
+Aptos Narrow		36	144	72	65	16	2
+Aptos Narrow		36	600	300	272	64	10
+Aptos Narrow	b	11	144	22	21	5	1
+Aptos Narrow	b	11	600	92	86	21	3
+Aptos Narrow	b	14	144	28	26	7	1
+Aptos Narrow	b	14	600	117	108	26	4
+Aptos Narrow	b	20	144	40	37	9	1
+Aptos Narrow	b	20	600	167	154	36	5
+Aptos Narrow	b	36	144	72	67	17	2
+Aptos Narrow	b	36	600	300	272	64	10
+Aptos Narrow	i	11	144	22	20	6	1
+Aptos Narrow	i	11	600	92	83	20	3
+Aptos Narrow	i	14	144	28	25	6	1
+Aptos Narrow	i	14	600	117	105	25	4
+Aptos Narrow	i	20	144	40	36	9	1
+Aptos Narrow	i	20	600	167	150	36	5
+Aptos Narrow	i	36	144	72	65	16	2
+Aptos Narrow	i	36	600	300	272	64	10
+Arial		6	144	12	12	3	0
+Arial		6	600	50	46	11	2
+Arial		8	144	16	15	3	1
+Arial		8	600	67	60	15	2
+Arial		9	144	18	17	4	1
+Arial		9	600	75	67	16	2
+Arial		10	144	20	19	4	1
+Arial		10	600	83	74	18	3
+Arial		11	144	22	20	5	1
+Arial		11	600	92	83	20	3
+Arial		12	144	24	21	6	1
+Arial		12	600	100	90	22	3
+Arial		14	144	28	26	6	1
+Arial		14	600	117	105	26	4
+Arial		16	144	32	29	7	1
+Arial		16	600	133	119	30	4
+Arial		18	144	36	33	8	1
+Arial		18	600	150	135	33	5
+Arial		20	144	40	36	9	1
+Arial		20	600	167	150	37	5
+Arial		24	144	48	45	10	2
+Arial		24	600	200	179	44	7
+Arial		36	144	72	65	16	2
+Arial		36	600	300	272	64	10
+Arial	b	11	144	22	21	5	1
+Arial	b	11	600	92	86	21	3
+Arial	b	14	144	28	26	7	1
+Arial	b	14	600	117	108	26	4
+Arial	b	20	144	40	37	9	1
+Arial	b	20	600	167	154	36	5
+Arial	b	36	144	72	67	17	2
+Arial	b	36	600	300	272	64	10
+Arial	i	11	144	22	20	6	1
+Arial	i	11	600	92	83	20	3
+Arial	i	14	144	28	25	6	1
+Arial	i	14	600	117	105	25	4
+Arial	i	20	144	40	36	9	1
+Arial	i	20	600	167	150	36	5
+Arial	i	36	144	72	65	16	2
+Arial	i	36	600	300	272	64	10
+Calibri		6	144	12	11	3	0
+Calibri		6	600	50	48	13	0
+Calibri		8	144	16	15	4	0
+Calibri		8	600	67	64	18	0
+Calibri		9	144	18	17	5	0
+Calibri		9	600	75	71	20	0
+Calibri		10	144	20	19	5	0
+Calibri		10	600	83	79	22	0
+Calibri		11	144	22	21	6	0
+Calibri		11	600	92	88	25	0
+Calibri		12	144	24	23	6	0
+Calibri		12	600	100	95	27	0
+Calibri		14	144	28	27	8	0
+Calibri		14	600	117	111	31	0
+Calibri		16	144	32	30	9	0
+Calibri		16	600	133	127	36	0
+Calibri		18	144	36	34	10	0
+Calibri		18	600	150	143	40	0
+Calibri		20	144	40	38	11	0
+Calibri		20	600	167	159	45	0
+Calibri		24	144	48	46	13	0
+Calibri		24	600	200	190	54	0
+Calibri		36	144	72	69	19	0
+Calibri		36	600	300	286	81	0
+Calibri	b	11	144	22	21	6	0
+Calibri	b	11	600	92	88	25	0
+Calibri	b	14	144	28	27	8	0
+Calibri	b	14	600	117	111	31	0
+Calibri	b	20	144	40	38	11	0
+Calibri	b	20	600	167	159	45	0
+Calibri	b	36	144	72	69	19	0
+Calibri	b	36	600	300	286	81	0
+Calibri	i	11	144	22	21	6	0
+Calibri	i	11	600	92	88	25	0
+Calibri	i	14	144	28	27	8	0
+Calibri	i	14	600	117	111	31	0
+Calibri	i	20	144	40	38	11	0
+Calibri	i	20	600	167	159	45	0
+Calibri	i	36	144	72	69	19	0
+Calibri	i	36	600	300	286	81	0
+Cambria		6	144	12	11	3	0
+Cambria		6	600	50	48	11	0
+Cambria		8	144	16	15	4	0
+Cambria		8	600	67	64	15	0
+Cambria		9	144	18	17	4	0
+Cambria		9	600	75	71	17	0
+Cambria		10	144	20	19	4	0
+Cambria		10	600	83	79	18	0
+Cambria		11	144	22	21	5	0
+Cambria		11	600	92	87	20	0
+Cambria		12	144	24	23	5	0
+Cambria		12	600	100	95	22	0
+Cambria		14	144	28	27	6	0
+Cambria		14	600	117	111	26	0
+Cambria		16	144	32	30	7	0
+Cambria		16	600	133	126	30	0
+Cambria		18	144	36	34	8	0
+Cambria		18	600	150	143	33	0
+Cambria		20	144	40	38	9	0
+Cambria		20	600	167	159	37	0
+Cambria		24	144	48	46	11	0
+Cambria		24	600	200	190	44	0
+Cambria		36	144	72	68	16	0
+Cambria		36	600	300	285	67	0
+Cambria	b	11	144	22	21	5	0
+Cambria	b	11	600	92	87	20	0
+Cambria	b	14	144	28	27	6	0
+Cambria	b	14	600	117	111	26	0
+Cambria	b	20	144	40	38	9	0
+Cambria	b	20	600	167	159	37	0
+Cambria	b	36	144	72	68	16	0
+Cambria	b	36	600	300	285	67	0
+Cambria	i	11	144	22	21	5	0
+Cambria	i	11	600	92	87	20	0
+Cambria	i	14	144	28	27	6	0
+Cambria	i	14	600	117	111	26	0
+Cambria	i	20	144	40	38	9	0
+Cambria	i	20	600	167	159	37	0
+Cambria	i	36	144	72	68	16	0
+Cambria	i	36	600	300	285	67	0
+Courier New		6	144	12	12	3	0
+Courier New		6	600	50	39	14	0
+Courier New		8	144	16	14	4	0
+Courier New		8	600	67	53	18	0
+Courier New		9	144	18	15	5	0
+Courier New		9	600	75	59	21	0
+Courier New		10	144	20	17	5	0
+Courier New		10	600	83	65	23	0
+Courier New		11	144	22	18	6	0
+Courier New		11	600	92	74	25	0
+Courier New		12	144	24	20	7	0
+Courier New		12	600	100	80	27	0
+Courier New		14	144	28	23	8	0
+Courier New		14	600	117	93	32	0
+Courier New		16	144	32	27	9	0
+Courier New		16	600	133	107	36	0
+Courier New		18	144	36	29	10	0
+Courier New		18	600	150	118	41	0
+Courier New		20	144	40	31	11	0
+Courier New		20	600	167	133	46	0
+Courier New		24	144	48	37	13	0
+Courier New		24	600	200	160	55	0
+Courier New		36	144	72	57	20	0
+Courier New		36	600	300	250	90	0
+DengXian		6	144	12	10	3	0
+DengXian		6	600	50	41	12	0
+DengXian		8	144	16	13	4	0
+DengXian		8	600	67	54	16	0
+DengXian		9	144	18	15	4	0
+DengXian		9	600	75	61	17	0
+DengXian		10	144	20	16	5	0
+DengXian		10	600	83	67	19	0
+DengXian		11	144	22	18	5	0
+DengXian		11	600	92	75	21	0
+DengXian		12	144	24	19	6	0
+DengXian		12	600	100	81	23	0
+DengXian		14	144	28	23	6	0
+DengXian		14	600	117	95	27	0
+DengXian		16	144	32	26	7	0
+DengXian		16	600	133	108	31	0
+DengXian		18	144	36	29	8	0
+DengXian		18	600	150	122	35	0
+DengXian		20	144	40	32	9	0
+DengXian		20	600	167	135	39	0
+DengXian		24	144	48	39	11	0
+DengXian		24	600	200	162	46	0
+DengXian		36	144	72	58	17	0
+DengXian		36	600	300	243	70	0
+DengXian	b	11	144	22	18	5	0
+DengXian	b	11	600	92	75	21	0
+DengXian	b	14	144	28	23	6	0
+DengXian	b	14	600	117	95	27	0
+DengXian	b	20	144	40	32	9	0
+DengXian	b	20	600	167	135	39	0
+DengXian	b	36	144	72	58	17	0
+DengXian	b	36	600	300	243	70	0
+DengXian	i	11	144	22	18	5	0
+DengXian	i	11	600	92	75	21	0
+DengXian	i	14	144	28	23	6	0
+DengXian	i	14	600	117	95	27	0
+DengXian	i	20	144	40	32	9	0
+DengXian	i	20	600	167	135	39	0
+DengXian	i	36	144	72	58	17	0
+DengXian	i	36	600	300	243	70	0
+KaiTi		11	144	22	19	3	3
+KaiTi		11	600	92	79	13	13
+KaiTi		14	144	28	24	4	4
+KaiTi		14	600	117	101	16	16
+KaiTi		20	144	40	34	6	6
+KaiTi		20	600	167	144	23	23
+KaiTi		36	144	72	62	10	10
+KaiTi		36	600	300	258	42	42
+KaiTi	b	11	144	22	19	3	3
+KaiTi	b	11	600	92	79	13	13
+KaiTi	b	14	144	28	24	4	4
+KaiTi	b	14	600	117	101	16	16
+KaiTi	b	20	144	40	34	6	6
+KaiTi	b	20	600	167	144	23	23
+KaiTi	b	36	144	72	62	10	10
+KaiTi	b	36	600	300	258	42	42
+KaiTi	i	11	144	22	19	3	3
+KaiTi	i	11	600	92	79	13	13
+KaiTi	i	14	144	28	24	4	4
+KaiTi	i	14	600	117	101	16	16
+KaiTi	i	20	144	40	34	6	6
+KaiTi	i	20	600	167	144	23	23
+KaiTi	i	36	144	72	62	10	10
+KaiTi	i	36	600	300	258	42	42
+Microsoft YaHei		6	144	12	13	4	0
+Microsoft YaHei		6	600	50	52	13	0
+Microsoft YaHei		8	144	16	17	4	0
+Microsoft YaHei		8	600	67	70	18	0
+Microsoft YaHei		9	144	18	19	5	0
+Microsoft YaHei		9	600	75	78	20	0
+Microsoft YaHei		10	144	20	21	6	0
+Microsoft YaHei		10	600	83	87	22	0
+Microsoft YaHei		11	144	22	24	6	0
+Microsoft YaHei		11	600	92	95	24	0
+Microsoft YaHei		12	144	24	25	6	0
+Microsoft YaHei		12	600	100	105	26	0
+Microsoft YaHei		14	144	28	29	7	0
+Microsoft YaHei		14	600	117	121	30	0
+Microsoft YaHei		16	144	32	33	8	0
+Microsoft YaHei		16	600	133	138	34	0
+Microsoft YaHei		18	144	36	37	9	0
+Microsoft YaHei		18	600	150	156	38	0
+Microsoft YaHei		20	144	40	42	10	0
+Microsoft YaHei		20	600	167	173	43	0
+Microsoft YaHei		24	144	48	50	12	0
+Microsoft YaHei		24	600	200	207	52	0
+Microsoft YaHei		36	144	72	75	19	0
+Microsoft YaHei		36	600	300	317	79	0
+Microsoft YaHei	b	11	144	22	24	6	0
+Microsoft YaHei	b	11	600	92	97	25	0
+Microsoft YaHei	b	14	144	28	30	7	0
+Microsoft YaHei	b	14	600	117	124	31	0
+Microsoft YaHei	b	20	144	40	42	10	0
+Microsoft YaHei	b	20	600	167	176	44	0
+Microsoft YaHei	b	36	144	72	76	20	0
+Microsoft YaHei	b	36	600	300	317	79	0
+Microsoft YaHei	i	11	144	22	24	6	0
+Microsoft YaHei	i	11	600	92	95	24	0
+Microsoft YaHei	i	14	144	28	29	7	0
+Microsoft YaHei	i	14	600	117	121	30	0
+Microsoft YaHei	i	20	144	40	42	10	0
+Microsoft YaHei	i	20	600	167	173	43	0
+Microsoft YaHei	i	36	144	72	75	19	0
+Microsoft YaHei	i	36	600	300	317	79	0
+SimSun		6	144	12	10	2	2
+SimSun		6	600	50	43	7	7
+SimSun		8	144	16	14	2	2
+SimSun		8	600	67	58	9	9
+SimSun		9	144	18	15	3	3
+SimSun		9	600	75	64	11	11
+SimSun		10	144	20	17	3	3
+SimSun		10	600	83	71	12	12
+SimSun		11	144	22	19	3	3
+SimSun		11	600	92	79	13	13
+SimSun		12	144	24	21	3	3
+SimSun		12	600	100	86	14	14
+SimSun		14	144	28	24	4	4
+SimSun		14	600	117	101	16	16
+SimSun		16	144	32	28	5	5
+SimSun		16	600	133	114	19	19
+SimSun		18	144	36	31	5	5
+SimSun		18	600	150	129	21	21
+SimSun		20	144	40	34	6	6
+SimSun		20	600	167	144	23	23
+SimSun		24	144	48	41	7	7
+SimSun		24	600	200	172	28	28
+SimSun		36	144	72	62	10	10
+SimSun		36	600	300	258	42	42
+SimSun	b	11	144	22	19	3	3
+SimSun	b	11	600	92	79	13	13
+SimSun	b	14	144	28	24	4	4
+SimSun	b	14	600	117	101	16	16
+SimSun	b	20	144	40	34	6	6
+SimSun	b	20	600	167	144	23	23
+SimSun	b	36	144	72	62	10	10
+SimSun	b	36	600	300	258	42	42
+SimSun	i	11	144	22	19	3	3
+SimSun	i	11	600	92	79	13	13
+SimSun	i	14	144	28	24	4	4
+SimSun	i	14	600	117	101	16	16
+SimSun	i	20	144	40	34	6	6
+SimSun	i	20	600	167	144	23	23
+SimSun	i	36	144	72	62	10	10
+SimSun	i	36	600	300	258	42	42
+Tahoma		6	144	12	12	2	0
+Tahoma		6	600	50	50	10	0
+Tahoma		8	144	16	16	3	0
+Tahoma		8	600	67	67	14	0
+Tahoma		9	144	18	18	4	0
+Tahoma		9	600	75	75	15	0
+Tahoma		10	144	20	20	4	0
+Tahoma		10	600	83	83	17	0
+Tahoma		11	144	22	22	5	0
+Tahoma		11	600	92	92	19	0
+Tahoma		12	144	24	24	5	0
+Tahoma		12	600	100	100	21	0
+Tahoma		14	144	28	28	6	0
+Tahoma		14	600	117	117	24	0
+Tahoma		16	144	32	32	7	0
+Tahoma		16	600	133	133	27	0
+Tahoma		18	144	36	36	7	0
+Tahoma		18	600	150	150	31	0
+Tahoma		20	144	40	40	8	0
+Tahoma		20	600	167	167	34	0
+Tahoma		24	144	48	48	10	0
+Tahoma		24	600	200	200	41	0
+Tahoma		36	144	72	72	15	0
+Tahoma		36	600	300	300	62	0
+Times New Roman		6	144	12	12	3	1
+Times New Roman		6	600	50	45	12	2
+Times New Roman		8	144	16	15	4	1
+Times New Roman		8	600	67	60	16	3
+Times New Roman		9	144	18	16	4	1
+Times New Roman		9	600	75	67	18	3
+Times New Roman		10	144	20	17	5	1
+Times New Roman		10	600	83	74	20	4
+Times New Roman		11	144	22	20	5	1
+Times New Roman		11	600	92	82	22	4
+Times New Roman		12	144	24	21	6	1
+Times New Roman		12	600	100	90	24	4
+Times New Roman		14	144	28	26	7	1
+Times New Roman		14	600	117	104	28	5
+Times New Roman		16	144	32	28	8	1
+Times New Roman		16	600	133	119	32	6
+Times New Roman		18	144	36	32	9	2
+Times New Roman		18	600	150	134	36	6
+Times New Roman		20	144	40	36	10	2
+Times New Roman		20	600	167	150	38	7
+Times New Roman		24	144	48	43	12	2
+Times New Roman		24	600	200	180	45	8
+Times New Roman		36	144	72	64	17	3
+Times New Roman		36	600	300	267	65	13
+Times New Roman	b	11	144	22	20	5	1
+Times New Roman	b	11	600	92	84	20	4
+Times New Roman	b	14	144	28	26	6	1
+Times New Roman	b	14	600	117	107	26	5
+Times New Roman	b	20	144	40	36	9	2
+Times New Roman	b	20	600	167	153	36	7
+Times New Roman	b	36	144	72	65	16	3
+Times New Roman	b	36	600	300	267	65	13
+Times New Roman	i	11	144	22	20	5	1
+Times New Roman	i	11	600	92	82	22	4
+Times New Roman	i	14	144	28	26	7	1
+Times New Roman	i	14	600	117	104	28	5
+Times New Roman	i	20	144	40	37	10	2
+Times New Roman	i	20	600	167	150	38	7
+Times New Roman	i	36	144	72	64	17	3
+Times New Roman	i	36	600	300	267	65	13
+Verdana		6	144	12	12	2	0
+Verdana		6	600	50	50	10	0
+Verdana		8	144	16	15	3	0
+Verdana		8	600	67	67	13	0
+Verdana		9	144	18	18	4	0
+Verdana		9	600	75	76	15	0
+Verdana		10	144	20	21	4	0
+Verdana		10	600	83	83	17	0
+Verdana		11	144	22	22	4	0
+Verdana		11	600	92	93	20	0
+Verdana		12	144	24	24	5	0
+Verdana		12	600	100	100	21	0
+Verdana		14	144	28	28	6	0
+Verdana		14	600	117	117	25	0
+Verdana		16	144	32	32	6	0
+Verdana		16	600	133	133	28	0
+Verdana		18	144	36	37	7	0
+Verdana		18	600	150	150	31	0
+Verdana		20	144	40	40	8	0
+Verdana		20	600	167	167	35	0
+Verdana		24	144	48	49	10	0
+Verdana		24	600	200	200	41	0
+Verdana		36	144	72	72	14	0
+Verdana		36	600	300	302	63	0
+Arial		28	144	56	52	13	2
+Arial		28	600	233	209	50	8
+Arial		48	144	96	86	21	3
+Arial		48	600	400	362	85	13
+Calibri		28	144	56	53	15	0
+Calibri		28	600	233	222	63	0
+Calibri		48	144	96	91	26	0
+Calibri		48	600	400	381	107	0
+Cambria		28	144	56	53	12	0
+Cambria		28	600	233	221	52	0
+Cambria		48	144	96	91	21	0
+Cambria		48	600	400	380	89	0
+Courier New		28	144	56	45	15	0
+Courier New		28	600	233	187	64	0
+Courier New		48	144	96	77	26	0
+Courier New		48	600	400	333	120	0
+DengXian		28	144	56	45	13	0
+DengXian		28	600	233	189	54	0
+DengXian		48	144	96	78	22	0
+DengXian		48	600	400	324	93	0
+Microsoft YaHei		28	144	56	60	15	0
+Microsoft YaHei		28	600	233	242	61	0
+Microsoft YaHei		48	144	96	99	25	0
+Microsoft YaHei		48	600	400	423	105	0
+SimSun		28	144	56	48	8	8
+SimSun		28	600	233	200	33	33
+SimSun		48	144	96	83	14	14
+SimSun		48	600	400	344	56	56
+Tahoma		28	144	56	56	12	0
+Tahoma		28	600	233	233	48	0
+Tahoma		48	144	96	96	20	0
+Tahoma		48	600	400	400	83	0
+Times New Roman		28	144	56	50	14	2
+Times New Roman		28	600	233	209	53	10
+Times New Roman		48	144	96	86	23	4
+Times New Roman		48	600	400	356	87	17
+Verdana		28	144	56	56	11	0
+Verdana		28	600	233	233	48	0
+Verdana		48	144	96	96	20	0
+Verdana		48	600	400	402	84	0

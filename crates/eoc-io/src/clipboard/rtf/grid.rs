@@ -44,7 +44,7 @@ struct RowRule {
 }
 
 enum Piece {
-    Paragraph(Paragraph),
+    Paragraph(Box<Paragraph>),
     Table(Grid),
 }
 
@@ -225,7 +225,11 @@ impl Grids {
         let Some(grid) = self.open.last_mut() else {
             return Err(Error::Unrepresentable);
         };
-        grid.open.push(Piece::Paragraph(paragraph));
+        // The format asks for a paragraph after an inner table even when nothing follows it.
+        let filler = paragraph.is_empty() && matches!(grid.open.last(), Some(Piece::Table(_)));
+        if !filler {
+            grid.open.push(Piece::Paragraph(paragraph.into()));
+        }
         Ok(())
     }
 
@@ -402,7 +406,7 @@ fn across(row: Row, edges: &[i32]) -> Vec<Placed> {
 fn contents(content: Vec<Piece>, out: &mut Builder) -> Result<()> {
     for piece in content {
         match piece {
-            Piece::Paragraph(paragraph) => drop(out.paragraph(paragraph)?),
+            Piece::Paragraph(paragraph) => drop(out.paragraph(*paragraph)?),
             Piece::Table(grid) => emit(grid, out)?,
         }
     }

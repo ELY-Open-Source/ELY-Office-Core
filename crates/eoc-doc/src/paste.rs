@@ -287,6 +287,7 @@ impl<'a> Transfer<'a> {
         let mut canonical = existing.clone();
         canonical.key.clone_from(&name.key);
         canonical.name.clone_from(&name.name);
+        canonical.next.clone_from(&name.next);
         Ok(&canonical == name)
     }
 
@@ -321,6 +322,8 @@ impl<'a> Transfer<'a> {
             self.names.insert((name.kind, display.clone()));
             name.key = key;
             name.name = display;
+            let next = name.next.take();
+            name.next = next.filter(|key| tx.model().style_by_key(key).is_some());
             return tx.insert_named_style(name, style);
         }
         Err(ModelError::ResourceLimit)

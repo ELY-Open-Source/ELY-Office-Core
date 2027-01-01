@@ -171,7 +171,20 @@ pub(crate) fn sheet_colors(
     Ok(SLOTS.map(|slot| colors.get(&slot).copied()))
 }
 
-pub(crate) use colors::sheet_tint;
+/// The major and the minor Latin font of a theme part.
+pub(crate) fn sheet_fonts(root: Node<'_, '_>, class: Conformance) -> Result<[Option<String>; 2]> {
+    let a = class.drawing();
+    let elements = child(root, a, "themeElements").ok();
+    let scheme = elements.and_then(|n| child(n, a, "fontScheme").ok());
+    Ok(["majorFont", "minorFont"].map(|slot| {
+        scheme
+            .and_then(|n| child(n, a, slot).ok())
+            .and_then(|n| child(n, a, "latin").ok())
+            .and_then(|n| n.attribute("typeface"))
+            .filter(|name| !name.trim().is_empty())
+            .map(str::to_owned)
+    }))
+}
 
 /// DrawingML colors against the scheme of one theme part.
 #[derive(Default)]

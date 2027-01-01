@@ -1,7 +1,9 @@
 mod draw;
 mod measure;
+mod place;
 mod split;
 mod story;
+mod turned;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
@@ -9,15 +11,17 @@ use std::sync::Arc;
 
 use eoc_model::{
     Alignment, CellAddress, CellBorder, EMU_PER_TWIP, FloatingTable, HorizontalOrigin, ObjectId,
-    Table, VerticalOrigin,
+    PreferredWidth, Table, VerticalAlign, VerticalOrigin,
 };
 
 use super::{
     BodyOverflow, OverflowCause, Pager, PaginationError, Result, Unfinished, UnfinishedCause,
     body::Body,
+    columns::Resume,
     emu,
     runs::{Content, Measured},
-    unread::Room,
+    spacing::Previous,
+    unread::{LINE, Room},
 };
 use crate::{PlacedPicture, WrapRect, text_intervals, wrap::position};
 
@@ -43,6 +47,8 @@ enum Item {
     Line(CellLine),
     Nested {
         before: i64,
+        /// Distance from the start of the text in the cell.
+        start: i64,
         grid: Box<Grid>,
     },
     /// The place of content that could not be read.
@@ -56,6 +62,9 @@ struct CellBox {
     columns: Range<usize>,
     end: usize,
     borders: [Option<CellBorder>; 4],
+    /// Lines above and below where a page begins or ends the table, when Word decides them.
+    ends: [Option<CellBorder>; 2],
+    align: VerticalAlign,
     fill: Option<[u8; 3]>,
     left: i64,
     right: i64,
@@ -63,6 +72,8 @@ struct CellBox {
     remaining: i64,
     continued: bool,
     items: VecDeque<Item>,
+    /// Text that runs down or up, until it is printed.
+    turned: Option<Box<turned::Turned>>,
 }
 
 #[derive(Clone)]
@@ -70,6 +81,10 @@ struct Row {
     height: i64,
     keep: bool,
     exact: bool,
+    /// Minimum height without lines that is not used up yet.
+    least: i64,
+    /// Room for the line above, which is part of the height.
+    gap: i64,
     cells: Vec<CellBox>,
 }
 
@@ -82,6 +97,12 @@ struct Grid {
     header_height: i64,
     first: usize,
     remaining: i64,
+    /// Height of the line below the last row, which is part of that row.
+    closing: i64,
+    /// Whether Word's rules for lines at page breaks apply.
+    word: bool,
+    /// Whether the repeated header stands above the rows that are drawn.
+    follows: bool,
 }
 
 pub(super) struct Continuation {
@@ -96,6 +117,14 @@ fn plus(a: i64, b: i64) -> Result<i64> {
     a.checked_add(b).ok_or(PaginationError::ResourceLimit)
 }
 
+fn noted(item: &Item) -> bool {
+    match item {
+        Item::Line(line) => !line.text.content.note_marks.is_empty(),
+        Item::Nested { grid, .. } => grid.noted(),
+        Item::Unread(_) => false,
+    }
+}
+
 impl Grid {
     fn width(&self) -> i64 {
         self.x[self.x.len() - 1]
@@ -108,11 +137,7 @@ impl Grid {
     fn noted(&self) -> bool {
         let mut cells = self.rows.iter().flat_map(|row| &row.cells);
         cells.any(|cell| {
-            cell.items.iter().any(|item| match item {
-                Item::Line(line) => !line.text.content.note_marks.is_empty(),
-                Item::Nested { grid, .. } => grid.noted(),
-                Item::Unread(_) => false,
-            })
+            cell.items.iter().any(noted) || cell.turned.as_ref().is_some_and(|t| t.noted)
         })
     }
 }
@@ -121,6 +146,7 @@ impl<'m> Pager<'m> {
     fn floating_table(
         &self,
         id: ObjectId,
+        table: &Table,
         style: &FloatingTable,
         width: i64,
         height: i64,
@@ -140,7 +166,17 @@ impl<'m> Pager<'m> {
             VerticalOrigin::Margin => body.clone(),
             VerticalOrigin::Paragraph | VerticalOrigin::Line => self.y..body.end,
         };
-        let x = position(horizontal, emu(style.x), width, style.align_x, even);
+        // An alignment of the table wins over its offset, but not over an alignment of the frame.
+        let aligned = table.document_layout().and_then(|layout| layout.alignment);
+        let aligned = matches!(aligned, Some(Alignment::Center | Alignment::End));
+        let x = if style.align_x.is_some() {
+            position(horizontal, emu(style.x), width, style.align_x, even)
+        } else if aligned {
+            i128::from(self.table_left(table, width, horizontal, false)?)
+        } else {
+            let start = plus(horizontal.start, emu(style.x))?;
+            i128::from(self.table_left(table, width, start..start, false)?)
+        };
         let y = if continued {
             i128::from(body.start)
         } else {
@@ -160,12 +196,13 @@ impl<'m> Pager<'m> {
         }
         let placed =
             PlacedPicture::for_table(bounds, clearances, style.allow_overlap, &self.pictures)?;
-        if left < 0 || top < 0 || placed.bounds.right > last.width {
+        if top < 0 {
             return Err(PaginationError::Overflow(id));
         }
         Ok(placed)
     }
 
+    /// Lays out a table. One that cannot be drawn is named, and the document goes on below its box.
     pub(super) fn table_through(
         &mut self,
         id: ObjectId,
@@ -173,18 +210,96 @@ impl<'m> Pager<'m> {
         context: &Body,
         (pending, through): (&mut Option<Continuation>, usize),
     ) -> Result<()> {
+        let first = pending.as_ref().map_or(0, |table| table.grid.first);
+        let mut safe = (self.save_position(), first);
+        let done = self.table_pages(id, table, context, (pending, through), &mut safe);
+        let Err(PaginationError::Unsupported(_) | PaginationError::Overflow(_)) = done else {
+            return done;
+        };
+        self.restore_position(&safe.0);
+        self.cell_notes.clear();
+        self.undrawn_table(id, table, safe.1)
+    }
+
+    fn undrawn_table(&mut self, id: ObjectId, table: &Table, first: usize) -> Result<()> {
+        self.flush_gap();
+        let full = emu(self.layout.body_y.end - self.layout.body_y.start);
+        let rows = table.document_layout().map(|layout| &layout.rows);
+        let height = |row: u32| {
+            let stated = rows.and_then(|rows| rows.get(&row)?.height).map_or(0, emu);
+            stated.clamp(LINE, full.max(LINE))
+        };
+        let heights = (first as u32..table.rows()).map(height);
+        let mut rest = heights.fold(0, i64::saturating_add).max(LINE);
+        let mut named = false;
+        while rest > 0 {
+            let part = rest.min(self.vertical().end - self.y);
+            if part <= 0 {
+                self.next_column()?;
+                continue;
+            }
+            let column = self.horizontal();
+            self.charge(size_of::<BodyOverflow>() + size_of::<Unfinished>())?;
+            if !std::mem::replace(&mut named, true) {
+                self.page().overflow.push(BodyOverflow {
+                    object: id,
+                    cell: None,
+                    path: Vec::new(),
+                    bytes: 0..0,
+                    cause: OverflowCause::UndrawnTable,
+                });
+            }
+            let bounds = WrapRect {
+                left: column.start,
+                top: self.y,
+                right: column.end,
+                bottom: self.y + part,
+            };
+            self.page().unfinished.push(Unfinished {
+                object: id,
+                cell: None,
+                cause: UnfinishedCause::Undrawn,
+                bounds,
+            });
+            self.marked_box(column.start, self.y, (column.end - column.start, part))?;
+            self.y += part;
+            rest -= part;
+        }
+        Ok(())
+    }
+
+    fn table_pages(
+        &mut self,
+        id: ObjectId,
+        table: &'m Table,
+        context: &Body,
+        (pending, through): (&mut Option<Continuation>, usize),
+        safe: &mut (Resume, usize),
+    ) -> Result<()> {
         let floating = table
             .document_layout()
             .and_then(|layout| layout.floating.as_ref());
         let column = self.horizontal();
         let width = (column.end - column.start) / EMU_PER_TWIP;
         let basis = self.layout.body_x.end - self.layout.body_x.start;
+        let basis = self.table_basis(table, basis);
         let (mut grid, mut continued, mut scans) = if let Some(previous) = pending.take() {
             (previous.grid, previous.continued, previous.scans)
         } else {
+            if let Some(previous) = self.previous {
+                let after = self.space_above(table, previous)?;
+                self.previous = Some(Previous { after, ..previous });
+            }
             self.flush_gap();
             let input = self.measure_table(id, table, None, context)?;
-            (self.table_grid(input, width as u32, basis)?, false, 0usize)
+            let layout = table.document_layout();
+            let room = match layout.and_then(|layout| layout.preferred_width) {
+                Some(PreferredWidth::Auto | PreferredWidth::Nil) => {
+                    self.table_room(table, width as u32)
+                }
+                _ => width as u32,
+            };
+            (self.table_grid(input, room, basis)?, false, 0usize)
         };
         let noted = grid.noted();
         if noted && floating.is_some() {
@@ -193,16 +308,6 @@ impl<'m> Pager<'m> {
         // Less room than the page has, the room before that, and whether notes may be carried over.
         let (mut cut, mut wider, mut forced) = (None, None, false);
         let full = emu(self.layout.body_y.end - self.layout.body_y.start);
-        let widest = self
-            .layout
-            .columns
-            .iter()
-            .map(|c| emu(c.end - c.start))
-            .max()
-            .ok_or(PaginationError::InvalidGeometry)?;
-        if floating.is_none() && grid.width() > widest {
-            return Err(PaginationError::Overflow(id));
-        }
         while !grid.complete() {
             if self.pages.len() > through {
                 *pending = Some(Continuation {
@@ -212,10 +317,11 @@ impl<'m> Pager<'m> {
                 });
                 break;
             }
+            *safe = (self.save_position(), grid.first);
             let body = self.vertical();
             let column = self.horizontal();
             let mut top = self.y;
-            let mut left = column.start;
+            let mut left = self.table_left(table, grid.width(), column.clone(), false)?;
             let mut placed = None;
             scans += 1 + self.pictures.len();
             if scans > 1_048_576 {
@@ -227,13 +333,10 @@ impl<'m> Pager<'m> {
                     if continued { grid.header_height } else { 0 },
                 )?
                 .min(full);
-                let anchor = self.floating_table(id, style, grid.width(), h, continued)?;
+                let anchor = self.floating_table(id, table, style, grid.width(), h, continued)?;
                 top = anchor.bounds.top;
                 left = anchor.bounds.left;
                 placed = Some(anchor);
-            } else if grid.width() > column.end - column.start {
-                self.next_column()?;
-                continue;
             }
             let fixed = !continued
                 && floating.is_some_and(|style| {
@@ -275,11 +378,12 @@ impl<'m> Pager<'m> {
                 picture.bounds.bottom = bottom;
                 self.pictures.push(picture);
             } else if !self.pictures.is_empty() {
+                let needed = grid.width().min(column.end - column.start);
                 if let Some(band) = text_intervals(column, top..bottom, &self.pictures)?
                     .into_iter()
-                    .find(|b| b.end - b.start >= grid.width())
+                    .find(|b| b.end - b.start >= needed)
                 {
-                    left = band.start;
+                    left = self.table_left(table, grid.width(), band, false)?;
                 } else {
                     self.y = self
                         .pictures
@@ -299,7 +403,14 @@ impl<'m> Pager<'m> {
             let saved = noted.then(|| (self.save_position(), grid.clone()));
             let before = grid.remaining;
             let start = fixed.then(|| self.fixed_start());
-            self.draw_table(&mut grid, plan, left, top, full, false)?;
+            let place = draw::Position {
+                x: left,
+                y: top,
+                full,
+                repeated: false,
+                context,
+            };
+            self.draw_table(&mut grid, plan, place)?;
             if let Some(start) = start {
                 self.fixed_end(start)?;
             }
@@ -308,9 +419,7 @@ impl<'m> Pager<'m> {
                 if !self.reserve_cell_notes(&notes, bottom, forced)? {
                     // Give up the lowest lines, so that the text ends where the ones above end.
                     let lines = self.page().lines[drawn..].iter();
-                    let ends: BTreeSet<_> = lines
-                        .map(|line| line.baseline - line.line.ascent + line.line.thickness)
-                        .collect();
+                    let ends: BTreeSet<_> = lines.map(|line| line.bounds().bottom).collect();
                     let mut ends = ends.into_iter().rev();
                     let lowest = ends.next().ok_or(PaginationError::InvalidGeometry)?;
                     self.restore_position(&position);

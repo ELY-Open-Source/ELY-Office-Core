@@ -110,7 +110,6 @@ fn lost_moved_and_modified_anchors_and_inactive_changes_fail() {
     let source = document("w", "<w:t>1</w:t>", "<q:t>1</q:t>");
     for updated in [
         "<body/>".to_owned(),
-        source.replacen("<w:p/>", "", 1),
         source.replace("<q:t>1", "<q:t>2"),
         source.replace("<w:t>1", "<w:t x:a='1'>2"),
         source.replace("<w:t>1</w:t>", ""),
@@ -119,4 +118,6 @@ fn lost_moved_and_modified_anchors_and_inactive_changes_fail() {
     ] {
         assert_eq!(sync(&source, &updated), Err(Error::Unrepresentable));
     }
+    // A paragraph beside it says nothing about it.
+    assert_eq!(sync(&source, &source.replacen("<w:p/>", "", 1)), Ok(None));
 }

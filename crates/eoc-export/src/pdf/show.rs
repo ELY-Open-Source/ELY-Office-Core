@@ -202,7 +202,7 @@ impl Painter<'_, '_> {
         else {
             return Ok(());
         };
-        write!(page.images, " /Im{} {} 0 R", placed.id, placed.id)?;
+        page.picture(placed.id);
         let key = self.next_key();
         let figure = self.tags.tree.add(parent, Role::Figure, key)?;
         // A poster frame carries the media name here, not a description of the picture.
@@ -293,6 +293,14 @@ impl Painter<'_, '_> {
             return self.background(page, size, *rgba);
         }
         let invalid = PdfError::InvalidPage(physical);
+        if matches!(fill, eoc_model::Fill::Pattern { .. }) {
+            page.content.push_str("/Artifact BMC\nq\n");
+            self.paints
+                .pattern(&mut self.out, page, fill, 255, invalid)?;
+            let [w, h] = [size.width_emu, size.height_emu].map(|v| pt(v as i64));
+            writeln!(page.content, "0 0 {w} {h} re f\nQ\nEMC")?;
+            return Ok(());
+        }
         let paint = crate::show::gradient::Gradient::new(fill, [size.width_emu, size.height_emu])
             .ok_or(invalid)?;
         page.content.push_str("/Artifact BMC\nq\n");
@@ -332,6 +340,13 @@ impl Painter<'_, '_> {
                 pt(w),
                 pt(h)
             )?;
+            let point = |emu: i64| emu as f64 / eoc_model::EMU_PER_PT as f64;
+            self.paints.slide = [
+                rect.width_emu as f64 / w as f64,
+                rect.height_emu as f64 / h as f64,
+                point(rect.left_emu),
+                point(page.height - rect.top_emu),
+            ];
             if let Some(bg) = &scene.background {
                 self.surface(page, source.size, bg, physical)?;
             }

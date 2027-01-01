@@ -47,11 +47,22 @@ fn check_anchor(mut old: Node<'_, '_>, mut new: Node<'_, '_>, budget: &mut usize
         require(
             parent.document().input_text()[header] == other.document().input_text()[start(other)?],
         )?;
+        // The parts of a worksheet have a fixed order, and paragraphs with a wrapper keep theirs. Others may come and go between them.
+        let loose = [Conformance::Transitional, Conformance::Strict]
+            .into_iter()
+            .any(|c| {
+                parent.has_tag_name((c.sheet(), "worksheet"))
+                    || parent.has_tag_name((c.word(), "body"))
+            });
         let mut index = |node: Node<'_, '_>| -> Result<usize> {
             let mut count = 0;
             for sibling in node.prev_siblings() {
                 charge(budget, 1)?;
-                count += usize::from(sibling.is_element());
+                count += usize::from(if loose {
+                    sibling.has_tag_name(WRAPPER)
+                } else {
+                    sibling.is_element()
+                });
             }
             Ok(count)
         };

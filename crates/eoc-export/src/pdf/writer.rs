@@ -1,3 +1,4 @@
+use super::image::Stored;
 use super::{PdfError, Result};
 use eoc_model::{EMU_PER_PT, ModelError, tasks};
 use std::fmt::Write;
@@ -39,6 +40,8 @@ pub(super) struct Writer<'a> {
     cancelled: &'a mut dyn FnMut() -> bool,
     bytes: Vec<u8>,
     offsets: Vec<usize>,
+    /// Pictures written so far. A logo on every page is stored once.
+    pub(super) pictures: Vec<Stored>,
 }
 
 impl<'a> Writer<'a> {
@@ -47,6 +50,7 @@ impl<'a> Writer<'a> {
             cancelled,
             bytes: b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n".to_vec(),
             offsets: vec![0],
+            pictures: Vec::new(),
         };
         out.check()?;
         Ok(out)

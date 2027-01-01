@@ -1,5 +1,6 @@
 pub(crate) mod attach;
 pub(crate) mod chain;
+pub(crate) mod class;
 mod table;
 pub(crate) use table::{attach_sheet_table, remove_sheet_table, unlink as unlink_part};
 pub(crate) mod pivot;
@@ -565,7 +566,12 @@ impl<'a> Opc<'a> {
             }
         }
         if verify_assets {
-            verify::check(self, out)?;
+            let deleted = if structural && self.input.app() == DocumentApp::Doc {
+                word_refs::deleted(self, before, after)?
+            } else {
+                Vec::new()
+            };
+            verify::check(self, out, &deleted)?;
         }
         if structural {
             match self.input.app() {

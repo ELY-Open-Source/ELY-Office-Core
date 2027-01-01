@@ -29,10 +29,12 @@ def column(index):
 
 
 def stored(formula):
-    """The form a file holds: future functions and LAMBDA parameters carry prefixes."""
+    """The form a file holds: future functions, LAMBDA parameters and functions passed as values carry prefixes."""
     def outside(text):
         text = re.sub(r"\b([A-Z][A-Z0-9.]*)\(", lambda m: PREFIX.get(m[1], "") + m[0], text)
-        return re.sub(r"\bv[xyz]\b", r"_xlpm.\g<0>", text)
+        text = re.sub(r"\[(v[xyz])\]", r"_xlop.\1", text)
+        text = re.sub(r"(?<=[,(])(SUM|MAX|ABS|LEN|ATAN2|COUNTA|PERCENTOF|ARRAYTOTEXT)(?=[,)])", r"_xleta.\1", text)
+        return re.sub(r"(?<!\.)\bv[xyz]\b", r"_xlpm.\g<0>", text)
     return "".join(part if part.startswith('"') else outside(part)
                    for part in re.split(r'("(?:[^"]|"")*")', formula[1:]))
 

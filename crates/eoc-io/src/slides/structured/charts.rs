@@ -204,7 +204,7 @@ pub(super) fn create(
             visibility: SheetVisibility::Visible,
         });
     }
-    let workbook = crate::sheet::convert::build(&nested, book.class, &names)?.encode()?;
+    let workbook = crate::sheet::convert::build(&nested, book.class, &names, false)?.encode()?;
     let bindings: Vec<_> = nested
         .order()
         .iter()

@@ -885,6 +885,30 @@ impl Difference {
     }
 }
 
+/// What differs in a paragraph that both states have, apart from its text.
+pub(super) fn paragraph_difference(
+    before: &Model,
+    after: &Model,
+    id: ObjectId,
+) -> Result<Difference> {
+    Ok(Difference {
+        text: false,
+        ..difference(before, Some(id), after, id)?
+    })
+}
+
+/// Writes the style and the format of a paragraph into its properties.
+pub(super) fn write_paragraph(
+    p: Node<'_, '_>,
+    w: &str,
+    model: &Model,
+    (style, format): (Option<StyleId>, ParagraphFormat),
+    edits: &mut Edits,
+) -> Result<()> {
+    let style = style.map(|id| named(model, id)).transpose()?;
+    patch_paragraph(p, w, format, Some(style), None, edits)
+}
+
 pub(super) fn difference(
     before: &Model,
     source: Option<ObjectId>,
@@ -941,6 +965,7 @@ pub(super) fn write_changed(
             continue;
         };
         let index = fields.partition_point(|range| range.end <= p.range().start);
+        // Changes that are open do not stand in the way of another format of the paragraph.
         if fields
             .get(index)
             .is_some_and(|range| range.start < p.range().end)
@@ -950,17 +975,9 @@ pub(super) fn write_changed(
                     || n.tag_name().namespace() == Some(w)
                         && matches!(
                             n.tag_name().name(),
-                            "fldSimple"
-                                | "fldChar"
-                                | "instrText"
-                                | "delInstrText"
-                                | "ins"
-                                | "del"
-                                | "moveTo"
-                                | "moveFrom"
-                                | "pPrChange"
-                                | "rPrChange"
+                            "fldSimple" | "fldChar" | "instrText" | "delInstrText"
                         )
+                    || diff.text && super::review::tracked(n, w)
             })
         {
             return Err(Error::Unrepresentable);

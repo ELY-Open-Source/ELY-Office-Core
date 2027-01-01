@@ -1,0 +1,125 @@
+//! Borders and shading of a paragraph, ECMA-376-1 §§17.3.1.7, 17.3.1.24, 17.3.1.31 and 17.18.2.
+
+/// Names follow ST_Border. The widths of compound lines apply to their widest part.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum RuleStyle {
+    /// Hides the border of the style below.
+    #[default]
+    None,
+    Single,
+    Thick,
+    Double,
+    Triple,
+    Dotted,
+    Dashed,
+    DashSmallGap,
+    DotDash,
+    DotDotDash,
+    DashDotStroked,
+    ThinThickSmallGap,
+    ThickThinSmallGap,
+    ThinThickThinSmallGap,
+    ThinThickMediumGap,
+    ThickThinMediumGap,
+    ThinThickThinMediumGap,
+    ThinThickLargeGap,
+    ThickThinLargeGap,
+    ThinThickThinLargeGap,
+    Wave,
+    DoubleWave,
+    Emboss,
+    Engrave,
+    Outset,
+    Inset,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ParagraphBorder {
+    pub style: RuleStyle,
+    pub width_eighth_pt: u16,
+    /// Distance from the text in points.
+    pub space_pt: u8,
+    /// Without one the line takes the automatic text color.
+    pub color: Option<[u8; 3]>,
+    pub shadow: bool,
+}
+
+/// An absent side takes the one of the style. Left and right are sides of the page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ParagraphBorders {
+    pub top: Option<ParagraphBorder>,
+    pub left: Option<ParagraphBorder>,
+    pub bottom: Option<ParagraphBorder>,
+    pub right: Option<ParagraphBorder>,
+    /// Between two paragraphs that share one box.
+    pub between: Option<ParagraphBorder>,
+    pub bar: Option<ParagraphBorder>,
+}
+
+impl ParagraphBorders {
+    pub fn inherit(&mut self, parent: &Self) {
+        self.top = self.top.or(parent.top);
+        self.left = self.left.or(parent.left);
+        self.bottom = self.bottom.or(parent.bottom);
+        self.right = self.right.or(parent.right);
+        self.between = self.between.or(parent.between);
+        self.bar = self.bar.or(parent.bar);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Whether any line shows.
+    pub fn shows(&self) -> bool {
+        [
+            self.top,
+            self.left,
+            self.bottom,
+            self.right,
+            self.between,
+            self.bar,
+        ]
+        .iter()
+        .flatten()
+        .any(|line| line.style != RuleStyle::None)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ShadePattern {
+    #[default]
+    Clear,
+    Solid,
+    /// The share of the foreground color in tenths of a percent.
+    Percent(u16),
+    HorizontalStripe,
+    VerticalStripe,
+    ReverseDiagonalStripe,
+    DiagonalStripe,
+    HorizontalCross,
+    DiagonalCross,
+    ThinHorizontalStripe,
+    ThinVerticalStripe,
+    ThinReverseDiagonalStripe,
+    ThinDiagonalStripe,
+    ThinHorizontalCross,
+    ThinDiagonalCross,
+}
+
+/// A clear pattern without a fill hides the shading of the style below.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Shading {
+    pub pattern: ShadePattern,
+    /// The pattern on top. Automatic is black.
+    pub color: Option<[u8; 3]>,
+    /// The ground below. Automatic is white, and a clear pattern then shows nothing.
+    pub fill: Option<[u8; 3]>,
+}
+
+impl Shading {
+    /// Whether it paints anything.
+    pub fn shows(&self) -> bool {
+        self.pattern != ShadePattern::Clear || self.fill.is_some()
+    }
+}

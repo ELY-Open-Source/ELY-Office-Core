@@ -32,6 +32,7 @@ pub(crate) mod workbook;
 use std::cell::OnceCell;
 use std::collections::BTreeSet;
 use std::ops::Range;
+pub(crate) use styles::Face;
 
 use eoc_model::memory::{self, Category, Charge};
 use eoc_model::quota::{self, Quota};
@@ -44,6 +45,7 @@ use crate::opc::{Builder, Opc};
 use crate::settle::Waiting;
 use crate::xml::blocks::{Blocks, List};
 use crate::{Conformance, Error, MAX_EXPANDED_BYTES, MAX_PACKAGE_BYTES, Parts, Result, xml};
+pub(crate) use annotations::holds_sparklines;
 use strings::{Strings, cell_text, shared_strings, shared_value};
 pub(crate) use strings::{decode as decode_name, encode as encode_name};
 pub(crate) use update::reference;
@@ -58,12 +60,12 @@ pub(crate) fn indent() -> u32 {
     styles::INDENT
 }
 
+/// The width of a column in digits, kept to 1/256 as Excel writes it.
 pub(crate) fn column_emu(width: f64) -> Result<u64> {
     if !width.is_finite() || width <= 0.0 || width > 256.0 {
         return Err(Error::InvalidXml);
     }
-    let pixels = ((width * 256.0 + 18.0) * 7.0 / 256.0).floor() as u64;
-    Ok(pixels * eoc_model::EMU_PER_LOGICAL_PX as u64)
+    eoc_model::width_from_digits((width * 256.0).round() as u64).ok_or(Error::InvalidXml)
 }
 
 pub(crate) fn blank(b: &mut Builder) -> Result<()> {
@@ -322,7 +324,7 @@ pub(crate) fn merge_table(book: &Opc<'_>, index: usize) -> Result<Table> {
         .single_related(book.main, "sharedStrings")?
         .map(|path| book.xml(&path))
         .transpose()?;
-    let entries = shared_strings(strings, ns)?;
+    let entries = shared_strings(strings, ns, None)?;
     let system = settings::read(book)?.date_system;
     let mut remaining = quota::limit(Quota::MemoryBytes) as usize;
     let mut lookup = |index, limit| shared_value(&entries, index, limit);
@@ -613,9 +615,21 @@ pub(crate) fn read_range(
     let styles = book.styles()?;
     let root_style = styles.as_ref().map(Document::root_element);
     let mut formats = constraints::formats(root_style)?;
-    formats
-        .looks
-        .set_colors(styles::Colors::read(book, root_style)?);
+    formats.set_colors(styles::Colors::read(book, root_style)?)?;
+    model.set_character_widths(true);
+    model.set_plain_bold(formats.plain().bold);
+    if let Some(palette) = formats.looks.colors().palette() {
+        model.set_sheet_palette(palette);
+    }
+    let text = formats.plain().defaults();
+    if text != eoc_model::Format::default() {
+        model.set_document_format(Some(text))?;
+    }
+    let plain = formats.plain().clone();
+    let fonts = strings::Fonts {
+        colors: formats.looks.colors(),
+        plain: &plain,
+    };
     let dxfs = annotations::Differentials::read(styles.as_ref().map(Document::root_element))?;
     let metadata = dynamic::Metadata::read(book)?;
     let strings = OnceCell::new();
@@ -633,7 +647,7 @@ pub(crate) fn read_range(
                 let path = book
                     .single_related(book.main, "sharedStrings")?
                     .ok_or(Error::InvalidPackage)?;
-                let _ = strings.set(shared_strings(Some(book.xml(&path)?), ns)?);
+                let _ = strings.set(shared_strings(Some(book.xml(&path)?), ns, Some(&fonts))?);
             }
             shared_value(strings.get().map_or(&[], |s: &Strings| s), index, available)
         };
@@ -648,6 +662,9 @@ pub(crate) fn read_range(
             if body.is_split() {
                 book.load_images(path, rows)?;
             }
+            let entries = strings.get().map_or(&[][..], |s: &Strings| s);
+            strings::record_runs(block, &mut table, entries, &fonts, &mut available)
+                .map_err(over_memory)?;
             formats.load_rows(rows, first)?;
             geometry.rows(rows, first, &mut table, &formats)?;
             groups.rows(rows, first, &metadata).map_err(over_memory)?;
@@ -663,11 +680,21 @@ pub(crate) fn read_range(
             .finish(&mut table, &mut available)
             .map_err(over_memory)?;
         let colors = formats.looks.colors();
-        let unknown_print = print::read(book, path, sheet, &mut table, &colors, &mut available)
-            .map_err(over_memory)?;
+        let (unknown_print, printer) =
+            print::read(book, path, sheet, &mut table, &colors, &mut available)
+                .map_err(over_memory)?;
         let id = model.insert(Object::Table(table))?;
         if unknown_print {
             model.report(DiagnosticKind::UnknownLayoutOption, Location::Object(id))?;
+        }
+        // The file keeps them. They change nothing that a page shows. An empty part holds no settings.
+        if let Some((part, size)) = printer.filter(|(_, size)| *size > 0) {
+            let place = Location::Source {
+                part: part.into(),
+                bytes: 0..size,
+                object: Some(id),
+            };
+            model.report(DiagnosticKind::UnknownLayoutOption, place)?;
         }
         loaded.push(id);
         if !body.rewritable() {
@@ -693,7 +720,7 @@ pub(crate) fn read_range(
         body.visit(path, sheet, |rows, first, place| {
             let block = (rows, first, place);
             report
-                .rows(model, block, (entries, &metadata), &formats, &mut available)
+                .rows(model, block, (entries, &metadata), &formats)
                 .map_err(over_memory)
         })?;
         let marked = report.finish(model, sheet)?;
@@ -882,7 +909,11 @@ pub(crate) fn write_sheets(
     let ns = book.class.sheet();
     let source = book.single_related(book.main, "sharedStrings")?;
     let strings = source.as_deref().map(|path| book.xml(path)).transpose()?;
-    let shared = shared_strings(strings, ns)?;
+    let shared = shared_strings(strings, ns, None)?;
+    let text = update::Text {
+        system: after.calculation_settings().date_system,
+        default: after.default_format().clone(),
+    };
     let mut counts_changed = false;
     let sheet_styles = book.styles()?;
     let dxfs = annotations::Differentials::output(
@@ -927,14 +958,7 @@ pub(crate) fn write_sheets(
         let xml = if *index == usize::MAX {
             let empty = Table::new(ROWS, COLUMNS)?;
             let base = format!(r#"<worksheet xmlns="{ns}"><sheetData/></worksheet>"#);
-            let (xml, changed) = update::table(
-                &base,
-                ns,
-                &empty,
-                new,
-                &shared,
-                after.calculation_settings().date_system,
-            )?;
+            let (xml, changed) = update::table(&base, ns, &empty, new, &shared, &text)?;
             counts_changed |= changed;
             tracks::write(&empty, new, Default::default(), protection, ns, &xml)?
         } else {
@@ -964,14 +988,8 @@ pub(crate) fn write_sheets(
             }
             let original = book.xml(&paths[*index])?;
             let mut xml = if old != new {
-                let (changed, strings_changed) = update::table(
-                    original,
-                    ns,
-                    old,
-                    new,
-                    &shared,
-                    after.calculation_settings().date_system,
-                )?;
+                let (changed, strings_changed) =
+                    update::table(original, ns, old, new, &shared, &text)?;
                 counts_changed |= strings_changed;
                 changed
             } else {

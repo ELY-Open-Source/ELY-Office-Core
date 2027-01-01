@@ -99,7 +99,9 @@ fn width(tracks: &mut GridTracks, range: Range<u32>, chars: f64, hidden: bool) -
     let size = if chars == 0.0 {
         0
     } else {
-        crate::sheet::column_emu(chars)?
+        // The layout knows no default font of this format, so columns are whole pixels.
+        let pixel = eoc_model::EMU_PER_LOGICAL_PX as u64;
+        (crate::sheet::column_emu(chars)? + pixel / 2) / pixel * pixel
     };
     if size > 0 {
         tracks.set_size(range.clone(), Some(size))?;

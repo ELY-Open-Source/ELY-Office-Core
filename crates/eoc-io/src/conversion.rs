@@ -1,4 +1,5 @@
 mod cells;
+mod decorations;
 pub(crate) use cells::same_formula;
 mod inspect;
 mod looks;
@@ -23,9 +24,13 @@ mod widths;
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use eoc_model::{DiagnosticKind, FormatProperty, Location, Model, ObjectId, Snapshot};
+use eoc_model::{
+    CommentTarget, DiagnosticKind, FormatProperty, Impact, Location, Model, ObjectId, Snapshot,
+};
 
-use crate::{DocumentApp, Error, FileFormat, Input, Package, Parts, Result, held, odf, sheet};
+use crate::{
+    Conformance, DocumentApp, Error, FileFormat, Input, Package, Parts, Result, held, odf, sheet,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConversionEffect {
@@ -58,13 +63,17 @@ pub enum ConversionSubject {
     /// Of a table and its cells. The columns keep their present widths.
     PreferredWidths(ObjectId),
     PivotCache(eoc_model::CellAddress),
+    /// The small chart in this cell. Its source cells are kept.
+    Sparkline(eoc_model::CellAddress),
+    /// Excel does not show this note in a strict workbook. Its text stays in the file.
+    Note(eoc_model::CellAddress),
     /// Fill, borders or alignment without an equal in the target format.
     CellLook(eoc_model::CellRange),
     /// A printed header or footer of this worksheet.
     SheetBanners(ObjectId),
     /// The effect into this slide. Its duration and advance rules are kept.
     Transition(eoc_model::SlideId),
-    /// A text property that the target format does not hold, in one object or, without an object,
+    /// A text property or fill that the target format does not hold, in one object or, without one,
     /// in styles, masters, layouts and defaults.
     TextProperty {
         object: Option<ObjectId>,
@@ -96,6 +105,8 @@ pub struct Conversion<'a> {
     materialized: Option<Snapshot>,
     target: FileFormat,
     sheets: Vec<Sheet>,
+    /// The package whose drawings move to another class of the same format, and which of them can.
+    drawings: Option<(Parts, sheet::drawings::Carried)>,
     differences: Vec<ConversionDifference>,
 }
 
@@ -127,6 +138,16 @@ impl Package {
             subject: ConversionSubject::Format,
             effect: ConversionEffect::Rewrite,
         }];
+        if target == FileFormat::Xlsx(Conformance::Strict) {
+            let cells = model.comments().filter_map(|(_, note)| match note.target {
+                CommentTarget::Cell(cell) => Some(cell),
+                _ => None,
+            });
+            differences.extend(cells.map(|cell| ConversionDifference {
+                subject: ConversionSubject::Note(cell),
+                effect: ConversionEffect::Discard,
+            }));
+        }
         let mut lost = BTreeSet::new();
         for item in model.unread() {
             lost.insert((&*item.part, item.bytes.start, item.bytes.end));
@@ -147,6 +168,16 @@ impl Package {
                 DiagnosticKind::BrokenLink
                 | DiagnosticKind::ExternalReference
                 | DiagnosticKind::InvalidAction => ConversionEffect::Discard,
+                // An import lists the same markup among its own losses.
+                DiagnosticKind::UnknownLayoutOption
+                    if target.app() == DocumentApp::Doc && self.imported.is_some() =>
+                {
+                    continue;
+                }
+                DiagnosticKind::UnknownLayoutOption if target.app() == DocumentApp::Doc => {
+                    ConversionEffect::Discard
+                }
+                _ if issue.impact == Impact::PaintIncomplete => ConversionEffect::Discard,
                 DiagnosticKind::MissingGlyph | DiagnosticKind::MissingFont => continue,
                 _ => return Err(Error::ReadOnly),
             };
@@ -155,7 +186,29 @@ impl Package {
                 effect,
             });
         }
-        inspect::check(self, &mut differences, matches!(target, FileFormat::Ods(_)))?;
+        // Another class of the same format takes the drawings along.
+        let drawings = if let FileFormat::Xlsx(class) = target
+            && matches!(
+                self.input,
+                Input::Document(FileFormat::Xlsx(_)) | Input::Template(FileFormat::Xlsx(_))
+            ) {
+            let source = if snapshot.content_id() == self.base.content_id() {
+                self.parts.clone()
+            } else {
+                self.output(snapshot)?
+            };
+            let carried = sheet::drawings::carried(&source, class)?;
+            Some((source, carried))
+        } else {
+            None
+        };
+        let taken = drawings.as_ref().map(|(_, carried)| carried);
+        inspect::check(
+            self,
+            &mut differences,
+            matches!(target, FileFormat::Ods(_)),
+            taken,
+        )?;
         for path in self.pasted_parts(model)? {
             differences.push(ConversionDifference {
                 subject: ConversionSubject::Part(path),
@@ -265,7 +318,8 @@ impl Package {
             show::without_foreign_transitions(snapshot, materialized, &mut differences)?
         } else if matches!(target, FileFormat::Odt(_)) {
             let materialized = text::settle(snapshot, materialized, target)?;
-            widths::settle(snapshot, materialized, &mut differences)?
+            let materialized = widths::settle(snapshot, materialized, &mut differences)?;
+            decorations::settle(snapshot, materialized, &mut differences)?
         } else if target.app() == DocumentApp::Doc {
             text::settle(snapshot, materialized, target)?
         } else {
@@ -295,7 +349,6 @@ impl Package {
                         return Err(Error::Unrepresentable);
                     };
                     if !table.structured_tables().is_empty()
-                        || !table.annotations().sparklines.is_empty()
                         || table.filters().iter().any(|f| f.table_id.is_some())
                     {
                         return Err(Error::Unrepresentable);
@@ -322,6 +375,7 @@ impl Package {
             materialized,
             target,
             sheets,
+            drawings,
             differences,
         })
     }
@@ -389,9 +443,14 @@ impl Conversion<'_> {
                 self.materialized.as_ref().unwrap_or(&self.snapshot),
                 self.target,
             )?,
-            Xlsx(class) => sheet::convert::build(model, class, &self.sheets)?,
+            Xlsx(class) => {
+                sheet::convert::build(model, class, &self.sheets, self.drawings.is_some())?
+            }
             Ods(version) => odf::sheet::convert::build(model, version, &self.sheets)?,
         };
+        if let (Xlsx(class), Some((source, carried))) = (self.target, &self.drawings) {
+            sheet::drawings::carry(source, carried, class, &mut out)?;
+        }
         out.set_comment(self.source.parts.comment().to_vec())?;
         if self.target.app() == DocumentApp::Show {
             self.source.write_show_comment(model, &mut out)?;
@@ -411,6 +470,9 @@ impl Conversion<'_> {
             DocumentApp::Table => {
                 settings::verify(self.model(), model, self.target)?;
                 cells::verify(self.model(), model, &package)?;
+                if let Some((_, carried)) = &self.drawings {
+                    sheet::drawings::verify(self.model(), model, carried)?;
+                }
                 if sheets::read(&package, model)? != self.sheets {
                     return Err(Error::Unrepresentable);
                 }
@@ -468,7 +530,9 @@ fn formats(
                     property,
                 },
                 effect: match property {
-                    FormatProperty::Baseline => ConversionEffect::Flatten,
+                    FormatProperty::Baseline | FormatProperty::MixedFill => {
+                        ConversionEffect::Flatten
+                    }
                     _ => ConversionEffect::Discard,
                 },
             }),

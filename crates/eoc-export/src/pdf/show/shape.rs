@@ -184,6 +184,11 @@ impl Painter<'_, '_> {
                 page.content.push_str(&color([r, g, b]));
                 geometry(page, item, &mut self.out)?;
                 page.content.push_str(if even { "f*\n" } else { "f\n" });
+            } else if matches!(fill, Fill::Pattern { .. }) {
+                self.paints
+                    .pattern(&mut self.out, page, fill, style.opacity, invalid)?;
+                geometry(page, item, &mut self.out)?;
+                page.content.push_str(if even { "f*\n" } else { "f\n" });
             } else {
                 geometry(page, item, &mut self.out)?;
                 page.content.push_str(if even { "W* n\n" } else { "W n\n" });

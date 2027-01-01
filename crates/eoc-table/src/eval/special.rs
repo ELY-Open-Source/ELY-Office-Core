@@ -35,34 +35,34 @@ impl Engine<'_> {
         }
     }
 
-    /// Beside an array, some of these functions walk over a range: the first result is #VALUE!, the second one
-    /// takes the first cell, and every later one the last cell.
-    pub(super) fn walked_inputs(&mut self, args: Vec<Operand>) -> Result<Vec<Operand>> {
-        let mut shape = Shape::ONE;
-        for arg in &args {
-            if let Operand::Array(grid) = arg {
-                shape = shape.join(grid.shape);
-            }
+    /// Next to an array, many of these functions refuse a range for the first result, take its first cell for
+    /// the second one and its last cell for all others. Each further range is refused once more.
+    pub(super) fn walked_inputs(&mut self, mut args: Vec<Operand>) -> Result<Vec<Operand>> {
+        let arrays = args.iter().filter(|arg| matches!(arg, Operand::Array(_)));
+        let shape = arrays.fold(Shape::ONE, |shape, arg| shape.join(arg.shape()));
+        if shape.single() {
+            return self.toolpak_inputs(args);
         }
         let count = shape.rows as usize * shape.columns as usize;
-        let mut inputs = Vec::with_capacity(args.len());
-        for arg in args {
-            inputs.push(match &arg {
-                Operand::Areas(areas) if count > 1 && !arg.shape().single() => {
-                    let area = areas[0];
-                    let last = (area.row_count - 1, area.column_count - 1);
-                    let first = self.selected(&arg, 0, 0)?;
-                    let last = self.selected(&arg, last.0, last.1)?;
-                    let mut grid = self.grid(shape)?;
-                    grid.values.push(error("#VALUE!"));
-                    grid.values.push(first);
-                    grid.values.resize(count, last);
-                    Operand::Array(grid)
-                }
-                _ => arg,
-            });
+        let mut refused = 1;
+        for arg in &mut args {
+            let whole = arg.shape();
+            let one = matches!(&*arg, Operand::Areas(areas) if areas.len() == 1);
+            if !one || whole.single() {
+                continue;
+            }
+            let first = self.selected(arg, 0, 0)?;
+            let last = self.selected(arg, whole.rows - 1, whole.columns - 1)?;
+            let mut grid = self.grid(shape)?;
+            grid.values.resize(refused.min(count), error("#VALUE!"));
+            if refused == 1 {
+                grid.values.push(first);
+            }
+            grid.values.resize(count, last);
+            refused += 1;
+            *arg = Operand::Array(grid);
         }
-        self.toolpak_inputs(inputs)
+        self.toolpak_inputs(args)
     }
 
     /// The arguments of a former Analysis ToolPak function that takes single values.

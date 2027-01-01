@@ -29,6 +29,8 @@ pub struct Settlement {
     /// Drawings of worksheets whose charts waited for a name.
     pub drawings: Vec<(ObjectId, Vec<SheetDrawing>)>,
     pub issues: Vec<(DiagnosticKind, Location)>,
+    /// Reports that are only kept and waited for their source.
+    pub kept: Vec<crate::KeptPivot>,
 }
 
 fn waits(kind: DiagnosticKind) -> bool {
@@ -89,6 +91,17 @@ impl Model {
         for (kind, location) in &settlement.issues {
             self.report(*kind, location.clone())?;
         }
+        // Those of earlier sheets have followed the edits since.
+        let mut kept = self.kept_pivots().to_vec();
+        let known = |kept: &[crate::KeptPivot], new: &crate::KeptPivot| {
+            kept.iter().any(|old| old.output == new.output)
+        };
+        for new in &settlement.kept {
+            if !known(&kept, new) {
+                kept.push(new.clone());
+            }
+        }
+        self.set_kept_pivots(kept);
         Ok(())
     }
 
@@ -168,6 +181,11 @@ fn merged(
     model.style_keys = model.style_keys.union(chunk.style_keys.clone());
     if model.document_language.is_none() {
         model.document_language = chunk.document_language.clone();
+    }
+    model.character_widths |= chunk.character_widths;
+    model.plain_bold |= chunk.plain_bold;
+    if model.sheet_palette.is_none() {
+        model.sheet_palette = chunk.sheet_palette.clone();
     }
     if model.document_format.is_none() {
         model.document_format = chunk.document_format.clone();

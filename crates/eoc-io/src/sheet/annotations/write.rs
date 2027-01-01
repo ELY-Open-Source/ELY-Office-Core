@@ -138,7 +138,7 @@ fn separate(
     let parent = source.node;
     let ns = parent.tag_name().namespace().ok_or(Error::InvalidXml)?;
     if source.kind != RuleKind::ConditionalFormat
-        || matches!(rule.settings, RuleSettings::Preserved(_))
+        || rule.settings.is_fixed()
         || parent
             .attributes()
             .any(|a| a.namespace().is_some() || !matches!(a.name(), "sqref" | "pivot"))

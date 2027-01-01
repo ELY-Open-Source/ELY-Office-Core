@@ -410,8 +410,8 @@ fn dynamic_relative_and_foreign_print_names_are_preserved_and_block_conflicting_
                     .diagnostics()
                     .any(|d| d.kind == DiagnosticKind::UnknownLayoutOption)
             );
-            assert!(matches!(eoc::table::print::paginate(&initial,id,8),
-                Err(eoc::render::RenderError::UnsupportedObject(v)) if v==id));
+            // The sheet still prints, without the settings that could not be read.
+            assert!(eoc::table::print::paginate(&initial, id, 8).is_ok());
             assert_eq!(
                 initial
                     .model()

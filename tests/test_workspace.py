@@ -358,6 +358,8 @@ class ReleaseImports(unittest.TestCase):
         messages = [library, valid, '{"reason":"build-finished","success":true}']
         self.assertEqual(release_programs("\n".join(messages)), both)
         self.assertEqual(release_programs(valid), both)
+        # A package needs only the command line, which also serves as the worker.
+        self.assertEqual(release_programs(product[1], ("eoc",)), {"eoc": cli})
         host = ROOT / "3" / "examples" / "eoc-test-host"
         example = artifact("eoc-test-host", str(host), "example")
         self.assertEqual(release_programs(valid + "\n" + example), both | {"eoc-test-host": host})

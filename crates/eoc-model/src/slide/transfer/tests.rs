@@ -285,6 +285,7 @@ fn every_object_field_has_a_decision() -> Result<()> {
                 properties,
                 revisions,
                 decided,
+                joined,
                 formats,
                 slide,
                 slide_object,
@@ -309,7 +310,7 @@ fn every_object_field_has_a_decision() -> Result<()> {
             assert!(formats.is_none() && box_design.is_none());
             // Word structures are refused before anything is copied.
             assert!(style.is_none() && properties.is_none() && revisions.is_none());
-            assert!(decided.is_none());
+            assert!(decided.is_none() && joined.is_none());
             assert!(picture_layout.is_none() && picture_anchor.is_none());
             assert!(picture_layer.is_none());
         }

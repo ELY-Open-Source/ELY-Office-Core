@@ -1,11 +1,16 @@
-use super::{child, names, order, property, required, write::complete};
+use super::{
+    child, names, order,
+    patterns::{DOT_EMU, PATTERNS},
+    property, required,
+    write::complete,
+};
 use crate::opc::{
     Opc,
     picture::{measure, set_attribute},
 };
 use crate::xml::{Edits, children, parse};
 use crate::{Conformance, Error, Parts, Result, slides};
-use eoc_model::{DrawingStyle, Fill, Model, Object, ObjectId, SlideObjectSettings};
+use eoc_model::{ColorStop, DrawingStyle, Fill, Model, Object, ObjectId, SlideObjectSettings};
 use roxmltree::Node;
 
 /// What follows the fill of a line.
@@ -65,8 +70,7 @@ fn settings(
     Ok(())
 }
 
-fn solid(class: Conformance, [r, g, b, alpha]: [u8; 4]) -> String {
-    let a = class.drawing();
+fn color(class: Conformance, [r, g, b, alpha]: [u8; 4]) -> String {
     let value = if alpha == 255 {
         String::new()
     } else {
@@ -75,8 +79,55 @@ fn solid(class: Conformance, [r, g, b, alpha]: [u8; 4]) -> String {
             measure(class, (u32::from(alpha) * 100_000 + 127) / 255)
         )
     };
+    format!(r#"<a:srgbClr val="{r:02X}{g:02X}{b:02X}">{value}</a:srgbClr>"#)
+}
+
+fn solid(class: Conformance, rgba: [u8; 4]) -> String {
+    let a = class.drawing();
     format!(
-        r#"<a:solidFill xmlns:a="{a}"><a:srgbClr val="{r:02X}{g:02X}{b:02X}">{value}</a:srgbClr></a:solidFill>"#
+        r#"<a:solidFill xmlns:a="{a}">{}</a:solidFill>"#,
+        color(class, rgba)
+    )
+}
+
+/// An element with attributes, for a part that may bind the prefix to something else.
+fn scoped(class: Conformance, element: &str) -> String {
+    element.replacen(' ', &format!(r#" xmlns:a="{}" "#, class.drawing()), 1)
+}
+
+/// None of the other fills, and only patterns that DrawingML names. The caller binds `a`.
+pub(in crate::slides) fn patterned(class: Conformance, fill: &Fill) -> Result<String> {
+    let Fill::Pattern {
+        rows,
+        foreground,
+        background,
+        unit_emu: DOT_EMU,
+    } = fill
+    else {
+        return Err(Error::Unrepresentable);
+    };
+    let known = PATTERNS.iter().find(|(_, dots)| dots == rows);
+    let (name, _) = known.ok_or(Error::Unrepresentable)?;
+    Ok(format!(
+        r#"<a:pattFill prst="{name}"><a:fgClr>{}</a:fgClr><a:bgClr>{}</a:bgClr></a:pattFill>"#,
+        color(class, *foreground),
+        color(class, *background)
+    ))
+}
+
+/// A linear gradient in the direction that the angle states for a shape of any size. The caller
+/// binds `a`.
+pub(in crate::slides) fn gradient(class: Conformance, angle: i32, stops: &[ColorStop]) -> String {
+    let list: String = stops
+        .iter()
+        .map(|stop| {
+            let place = measure(class, stop.offset);
+            format!(r#"<a:gs pos="{place}">{}</a:gs>"#, color(class, stop.rgba))
+        })
+        .collect();
+    let angle = angle.rem_euclid(360 * 60_000);
+    format!(
+        r#"<a:gradFill rotWithShape="1"><a:gsLst>{list}</a:gsLst><a:lin ang="{angle}" scaled="0"/></a:gradFill>"#
     )
 }
 
@@ -126,9 +177,11 @@ fn paint(
         }
     }
     if old.fill != new.fill {
-        let text = match new.fill {
+        let text = match &new.fill {
             None => format!(r#"<a:noFill xmlns:a="{a}"/>"#),
-            Some(Fill::Solid(value)) => solid(class, value),
+            Some(Fill::Solid(value)) => solid(class, *value),
+            Some(Fill::Linear { angle, stops }) => scoped(class, &gradient(class, *angle, stops)),
+            Some(pattern @ Fill::Pattern { .. }) => scoped(class, &patterned(class, pattern)?),
             _ => return Err(Error::Unrepresentable),
         };
         let mut fills = children(props).filter(|n| {
@@ -139,8 +192,14 @@ fn paint(
                 )
         });
         if let Some(fill) = fills.next() {
+            let known = match fill.tag_name().name() {
+                "noFill" | "solidFill" => true,
+                "gradFill" => matches!(old.fill, Some(Fill::Linear { .. })),
+                "pattFill" => matches!(old.fill, Some(Fill::Pattern { .. })),
+                _ => false,
+            };
             if fills.next().is_some()
-                || !matches!(fill.tag_name().name(), "noFill" | "solidFill")
+                || !known
                 || fill.descendants().any(|n| n.has_tag_name((a, "extLst")))
             {
                 return Err(Error::Unrepresentable);

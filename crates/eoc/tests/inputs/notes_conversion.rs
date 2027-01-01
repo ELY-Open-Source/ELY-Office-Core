@@ -146,6 +146,36 @@ fn every_sheet_profile_keeps_notes_on_reordered_sheets_even_at_identical_address
 }
 
 #[test]
+fn a_strict_copy_names_every_note_that_excel_does_not_show() -> Result<()> {
+    for format in sheets() {
+        let bytes = source(format)?;
+        let mut session = Session::default();
+        let file = session.open_bytes(&bytes)?;
+        let state = session.document(file)?.snapshot()?;
+        let [a, b] = [state.model().order()[0], state.model().order()[1]];
+        for target in sheets().filter(|&other| other != format) {
+            let plan = session.plan_conversion(&state, target)?;
+            let named = plan.differences().iter().filter_map(|diff| {
+                let ConversionSubject::Note(cell) = diff.subject else {
+                    return None;
+                };
+                assert_eq!(diff.effect, ConversionEffect::Discard);
+                Some(cell)
+            });
+            let mut named: Vec<_> = named.collect();
+            named.sort_by_key(|cell| (cell.table != a, cell.row));
+            if target == Xlsx(Strict) {
+                assert_eq!(named, [at(a, 2, 1), at(b, 0, 0), at(b, 2, 1)], "{format:?}");
+                assert_eq!(plan.encode().err(), Some(Error::ConfirmationRequired));
+            } else {
+                assert_eq!(named, [], "{format:?} {target:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn recalculated_formula_note_and_visibility_use_the_planned_revision() -> Result<()> {
     for format in sheets() {
         let target = match format {

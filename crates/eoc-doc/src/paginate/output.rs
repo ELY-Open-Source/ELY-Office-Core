@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use eoc_model::{Alignment, RevisionId};
+use eoc_model::{Alignment, ObjectId, RevisionId};
 use eoc_text::{Cluster, Glyph, LineBox};
 
 use super::{
@@ -17,7 +17,7 @@ struct Group {
 
 /// The part of a line that counts for its place. Word lets spaces at the end of a line hang outside it.
 /// The line breaker keeps their caret advances, which stand before the text in a right-to-left paragraph.
-fn extent(text: &str, line: &LineBox) -> Range<i64> {
+pub(super) fn extent(text: &str, line: &LineBox) -> Range<i64> {
     let content = text.get(line.bytes.clone()).unwrap_or_default();
     let content = content.trim_end_matches(eoc_text::is_hard_break);
     let end = line.bytes.start + content.trim_end_matches(' ').len();
@@ -73,16 +73,38 @@ impl Pager<'_> {
     pub(super) fn rect(&mut self, index: usize, rect: PrintedRect) -> Result<()> {
         self.charge(size_of::<PrintedRect>())?;
         let page = &mut self.pages[index];
-        if rect.x < 0
-            || rect.y < 0
-            || rect.width <= 0
-            || rect.height <= 0
-            || rect.width > page.width - rect.x
-            || rect.height > page.height - rect.y
-        {
+        if rect.y < 0 || rect.width <= 0 || rect.height <= 0 || rect.height > page.height - rect.y {
             return Err(PaginationError::InvalidGeometry);
         }
-        page.rects.push(rect);
+        let end = rect.x.checked_add(rect.width);
+        let end = end.ok_or(PaginationError::ResourceLimit)?;
+        let x = rect.x.max(0);
+        let width = end.min(page.width) - x;
+        if width > 0 {
+            page.rects.push(PrintedRect { x, width, ..rect });
+        }
+        Ok(())
+    }
+
+    /// Names an object of which the paper does not hold this whole range.
+    pub(super) fn beside_page(
+        &mut self,
+        page: usize,
+        object: ObjectId,
+        x: Range<i64>,
+        bytes: Range<usize>,
+    ) -> Result<()> {
+        if x.is_empty() || x.start >= 0 && x.end <= self.pages[page].width {
+            return Ok(());
+        }
+        self.charge(size_of::<super::BodyOverflow>())?;
+        self.pages[page].overflow.push(super::BodyOverflow {
+            object,
+            cell: None,
+            path: Vec::new(),
+            bytes,
+            cause: super::OverflowCause::BesidePage,
+        });
         Ok(())
     }
 
@@ -104,13 +126,7 @@ impl Pager<'_> {
         let width = band.end - band.start;
         self.marker_fallback(page, content.object, marker_fallback)?;
         let h = line.thickness;
-        if !fits(&content.text, &line, width)
-            || band.start < 0
-            || band.end > self.pages[page].width
-            || line.advance > self.pages[page].width - band.start
-            || y < 0
-            || h > self.pages[page].height - y
-        {
+        if !fits(&content.text, &line, width) || y < 0 || h > self.pages[page].height - y {
             return Err(PaginationError::Overflow(content.object));
         }
         let x = aligned_x(&band, (&content.text, &line), align, content.rtl);
@@ -304,6 +320,10 @@ impl Pager<'_> {
             if part.bytes.end != line.bytes.end {
                 part.hanging = 0;
             }
+            let ink = extent(&content.text, &part);
+            let bytes = source.clone().unwrap_or_else(|| part.bytes.clone());
+            let ink = x + left + ink.start..x + left + ink.end;
+            self.beside_page(page, content.object, ink, bytes)?;
             if clip && !self.ink_within(&part, part.ascent, part.thickness)? {
                 self.charge(size_of::<super::BodyOverflow>())?;
                 self.pages[page].overflow.push(super::BodyOverflow {
@@ -327,6 +347,7 @@ impl Pager<'_> {
                 clip,
                 hyphens_missing,
                 source,
+                turn: super::Turn::None,
                 x: x + left,
                 baseline,
                 color,

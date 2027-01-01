@@ -606,7 +606,6 @@ pub(in crate::slide) fn scale_local_by(
             point(center)?;
             *radius_emu = scale(*radius_emu)?;
         }
-        Some(Fill::Pattern { unit_emu, .. }) => *unit_emu = scale(*unit_emu)?,
         Some(Fill::Linear { angle, .. }) if sx != sy => {
             let (y, x) = turn(*angle);
             *angle = ((y / sy).atan2(x / sx).to_degrees() * 60_000.).round() as i32;

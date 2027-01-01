@@ -24,8 +24,9 @@ const CONTEXT: Context = Context {
 const RED: [u8; 3] = [200, 0, 0];
 const GREEN: [u8; 3] = [0, 200, 0];
 
-/// Rules by priority: data bar, unknown kind, a name that does not exist, icons, then two that work.
-const RULES: &str = r#"<conditionalFormatting sqref="A1:A4"><cfRule type="dataBar" priority="1"><dataBar><cfvo type="min"/><cfvo type="max"/><color rgb="FF638EC6"/></dataBar></cfRule><cfRule type="novel" priority="2"/><cfRule type="expression" dxfId="0" priority="3"><formula>NOSUCHFUNCTION(A1)</formula></cfRule><cfRule type="iconSet" priority="4"><iconSet><cfvo type="percent" val="0"/><cfvo type="percent" val="33"/><cfvo type="percent" val="67"/></iconSet></cfRule><cfRule type="cellIs" dxfId="0" priority="5" operator="greaterThan"><formula>2</formula></cfRule><cfRule type="expression" dxfId="1" priority="6"><formula>A1&gt;0</formula></cfRule></conditionalFormatting><conditionalFormatting sqref="C9:C10"><cfRule type="top10" dxfId="0" priority="7" rank="1"/></conditionalFormatting>"#;
+/// Rules by priority: a bar and icons with unknown limits or names, an unknown kind and a name that
+/// does not exist, then two that work.
+const RULES: &str = r#"<conditionalFormatting sqref="A1:A4"><cfRule type="dataBar" priority="1"><dataBar><cfvo type="novel"/><cfvo type="max"/><color rgb="FF638EC6"/></dataBar></cfRule><cfRule type="novel" priority="2"/><cfRule type="expression" dxfId="0" priority="3"><formula>NOSUCHFUNCTION(A1)</formula></cfRule><cfRule type="iconSet" priority="4"><iconSet iconSet="3Novel"><cfvo type="percent" val="0"/><cfvo type="percent" val="33"/><cfvo type="percent" val="67"/></iconSet></cfRule><cfRule type="cellIs" dxfId="0" priority="5" operator="greaterThan"><formula>2</formula></cfRule><cfRule type="expression" dxfId="1" priority="6"><formula>A1&gt;0</formula></cfRule></conditionalFormatting><conditionalFormatting sqref="C9:C10"><cfRule type="top10" dxfId="0" priority="7" rank="1"/></conditionalFormatting>"#;
 
 fn part(bytes: &[u8], path: &str) -> String {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
@@ -252,7 +253,7 @@ fn a_rule_over_the_cell_limit_is_tried_once_and_the_next_one_applies() -> Result
 }
 
 #[test]
-fn a_rule_that_waits_for_a_formula_is_skipped_on_screen_and_refused_in_print() -> Result<()> {
+fn a_rule_that_waits_for_a_formula_is_left_out_on_screen_and_in_print() -> Result<()> {
     let mut session = Session::default();
     let file = session.open_bytes(&book(Conformance::Transitional)?)?;
     let doc = session.document(file)?;
@@ -275,7 +276,83 @@ fn a_rule_that_waits_for_a_formula_is_skipped_on_screen_and_refused_in_print() -
             .iter()
             .any(|rule| rule.kind == ConditionKind::CellIs)
     );
+    let output = SheetOutput::new(&state, id, Locale::EnUs, &CONTEXT, 8, &mut || false).unwrap();
+    let printed = output.skipped_rules();
+    assert!(
+        printed
+            .iter()
+            .any(|rule| rule.kind == ConditionKind::CellIs)
+    );
+    // Anything but a view of the sheet needs the result.
     let refused = Evaluator::new(&state, &CONTEXT).style(at);
     assert!(matches!(refused, Err(RuleError::Eval(_))));
+    Ok(())
+}
+
+#[test]
+fn a_number_format_without_a_rendering_costs_its_cell_and_not_the_sheet() -> Result<()> {
+    use eoc::export::image::PageError;
+    use eoc::export::sheet::SheetError;
+    use eoc::model::{Location, Object};
+    use eoc::table::workbook;
+    let mut session = Session::default();
+    let file = session.create(DocumentApp::Table.ooxml(Conformance::Transitional))?;
+    let doc = session.document(file)?;
+    let blank = doc.snapshot()?;
+    let id = blank.model().order()[0];
+    let at = |row| CellAddress {
+        table: id,
+        row,
+        column: 0,
+    };
+    let state = doc.edit(blank.version(), |tx| {
+        for row in 0..2 {
+            edit::set_value(tx, at(row), CellValue::Number(1234.))?;
+        }
+        // An edit refuses this code, but a file can hold it.
+        let mut next = workbook::table(tx.model(), id)?.clone();
+        next.set_number_format(0, 0, Some("[$-ffff]0".into()))
+            .unwrap();
+        tx.replace(id, Object::Table(next))
+    })?;
+    let lost = Location::Cells(CellRange {
+        table: id,
+        first_row: 0,
+        first_column: 0,
+        row_count: 1,
+        column_count: 1,
+    });
+    let view = GridView::new(128, 80, 1., 1.).unwrap();
+    let layout = view.layout(&state, id).unwrap();
+    let area = DeviceRect {
+        x: 0,
+        y: 0,
+        width: 128,
+        height: 80,
+    };
+    let mut fonts = fonts();
+    let tile = layout.paint(&mut fonts, &style(), area, 1 << 20).unwrap();
+    assert_eq!(tile.undrawn(), std::slice::from_ref(&lost));
+    let first = layout
+        .placed_text(0, &mut fonts, &style())
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.text.value.text, "1234");
+    let output = [SheetOutput::new(&state, id, Locale::EnUs, &CONTEXT, 8, &mut || false).unwrap()];
+    let mut options = SheetOptions {
+        style: style(),
+        allow_omissions: false,
+        ..SheetOptions::default()
+    };
+    let all = PageSelection::default();
+    let refused = SheetPages::new(&output, &mut fonts, &options, &all, &mut || false);
+    assert!(matches!(
+        refused.err(),
+        Some(PageError::Sheet(SheetError::Unsupported(place))) if place == lost
+    ));
+    options.allow_omissions = true;
+    let pages = SheetPages::new(&output, &mut fonts, &options, &all, &mut || false).unwrap();
+    assert_eq!(pages.omissions(), [lost]);
+    assert_eq!(pages.pages()[0].texts.len(), 2);
     Ok(())
 }

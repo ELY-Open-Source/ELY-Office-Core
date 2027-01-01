@@ -52,6 +52,7 @@ pub(super) struct Workbook {
     hidden_names: perennial::OrdSet<(Option<ObjectId>, String)>,
     pub(super) links: OrdMap<String, String>,
     linked: OrdMap<String, LinkedCells>,
+    pub(super) kept: Option<Arc<[crate::KeptPivot]>>,
 }
 
 /// Cells of another workbook by sheet name, as a formula here last read them.
@@ -87,6 +88,10 @@ impl Workbook {
         }
         for (key, cells) in &other.linked {
             self.linked.insert(key.clone(), cells.clone());
+        }
+        if let Some(more) = &other.kept {
+            let own = self.kept.iter().flat_map(|kept| kept.iter());
+            self.kept = Some(own.chain(more.iter()).cloned().collect());
         }
         Ok(())
     }
@@ -498,7 +503,7 @@ impl Model {
                 && (a.rows() != b.rows()
                     || a.columns() != b.columns()
                     || a.merged != b.merged
-                    || !a.same_sheet_settings(b)
+                    || !changes.same_settings(id, a, b)
                     || a.document_layout() != b.document_layout()
                     || self.object_style(id)? != after.object_style(id)?)
             {

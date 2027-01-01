@@ -223,8 +223,8 @@ fn spreadsheet_codes_set_sections_styles_and_fields() -> Result<()> {
             styled(times(Some(true), None), BannerItem::Text("Big".into()))
         );
         assert_eq!(left[1].style.underline, Underline::Single);
-        // Accent 1 of the default theme, half as light.
-        let dark = Some([0x25, 0x40, 0x61]);
+        // Accent 1 of the theme that Excel implies, half as light.
+        let dark = Some([0x0b, 0x30, 0x40]);
         assert_eq!(
             left[2],
             styled(times(None, dark), BannerItem::Text("c".into()))

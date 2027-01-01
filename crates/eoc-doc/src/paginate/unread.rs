@@ -27,7 +27,7 @@ pub(super) fn index(model: &Model) -> Index {
     found
 }
 
-const LINE: i64 = 12 * EMU_PER_PT * 6 / 5;
+pub(super) const LINE: i64 = 12 * EMU_PER_PT * 6 / 5;
 
 /// What an unread item takes up in a cell.
 #[derive(Clone)]

@@ -125,7 +125,7 @@ def check_imports(executable):
     return names
 
 
-def release_programs(output):
+def release_programs(output, wanted=tuple(BINARIES.values())):
     programs = {}
     for line in output.splitlines():
         record = json.loads(line)
@@ -133,7 +133,7 @@ def release_programs(output):
             continue
         target = record["target"]
         name = target["name"]
-        product = "bin" in target["kind"] and name in BINARIES.values()
+        product = "bin" in target["kind"] and name in wanted
         test_host = "example" in target["kind"] and name == "eoc-test-host"
         if not (product or test_host):
             continue
@@ -144,7 +144,7 @@ def release_programs(output):
         if not path or not Path(path).is_absolute() or name in programs:
             raise ValueError((name, path))
         programs[name] = Path(path)
-    missing = set(BINARIES.values()) - programs.keys()
+    missing = set(wanted) - programs.keys()
     if missing:
         raise ValueError((sorted(missing), programs))
     return programs

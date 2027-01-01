@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{DocumentApp, Error, FileFormat, Input, Package, Result, encryption, held};
 use eoc_model::{
-    CommentTarget, DiagnosticKind, FormatProperty, MediaSource, MediaTrack, Model, ModelError,
-    Object, ObjectId, Shape, ShowAction, SlideId, SlideRect, SlideSettings, SlideTransition,
-    Snapshot, TransitionEffect, TransitionSound,
+    CommentTarget, DiagnosticKind, FormatProperty, Impact, MediaSource, MediaTrack, Model,
+    ModelError, Object, ObjectId, Shape, ShowAction, SlideId, SlideRect, SlideSettings,
+    SlideTransition, Snapshot, TransitionEffect, TransitionSound,
 };
 
 use super::presentation;
@@ -72,6 +72,8 @@ pub enum SlideOmission {
         object: Option<ObjectId>,
         property: FormatProperty,
     },
+    /// A fill or line that is not drawn and stays behind in the original file.
+    Paint(ObjectId),
 }
 
 pub struct SlideRange<'a> {
@@ -318,7 +320,8 @@ fn dependencies(
                 | DiagnosticKind::UnsupportedObject
                 | DiagnosticKind::UnknownLayoutOption
                 | DiagnosticKind::UnresolvedDependency
-        ) {
+        ) || diagnostic.impact == Impact::PaintIncomplete
+        {
             continue;
         }
         let object = diagnostic.location.object();
@@ -456,6 +459,16 @@ impl Package {
                 if object.is_none() || page.is_some_and(|page| slides.contains(&page)) {
                     omitted.push(SlideOmission::TextProperty { object, property });
                 }
+            }
+        }
+        for issue in snapshot.model().diagnostics() {
+            if issue.impact == Impact::PaintIncomplete
+                && let Some(id) = issue.location.object()
+                && let Some(page) = snapshot.model().slide_of(id)?
+                && slides.contains(&page)
+                && !omitted.contains(&SlideOmission::Paint(id))
+            {
+                omitted.push(SlideOmission::Paint(id));
             }
         }
         let deps = dependencies(snapshot.model(), &slides, target, options)?;

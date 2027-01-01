@@ -3,9 +3,9 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use eoc_model::{
-    BannerItem, BorderLine, CellDirection, CellFill, CellHorizontal, CellLook, CellVertical,
-    FillPattern, LineStyle, Object, ObjectId, PrintScale, SheetBanners, SheetPrintSettings,
-    Snapshot, Table, WorksheetGrid,
+    BannerItem, BorderLine, CellAddress, CellDirection, CellFill, CellHorizontal, CellLook,
+    CellVertical, FillPattern, LineStyle, Object, ObjectId, PrintScale, SheetAnnotations,
+    SheetBanners, SheetPrintSettings, Snapshot, Table, Underline, WorksheetGrid,
 };
 
 use super::{ConversionDifference, ConversionEffect, ConversionSubject};
@@ -79,6 +79,11 @@ fn to_ods(look: &mut CellLook) {
         value => value,
     };
     alignment.stacked = false;
+    look.font.underline = look.font.underline.map(|line| match line {
+        Underline::Accounting => Underline::Single,
+        Underline::DoubleAccounting => Underline::Double,
+        line => line,
+    });
 }
 
 fn to_xlsx(look: &mut CellLook) {
@@ -247,6 +252,20 @@ pub(super) fn plan(
             && settings.banners.margins != table.print_settings().banners.margins;
         if moved || !settings.equivalent(table.print_settings()) {
             output.set_print_settings(settings)?;
+        }
+        let lines = &table.annotations().sparklines;
+        if open && !lines.is_empty() {
+            differences.extend(lines.iter().map(|line| ConversionDifference {
+                subject: ConversionSubject::Sparkline(CellAddress {
+                    table: origin,
+                    ..line.anchor
+                }),
+                effect: ConversionEffect::Discard,
+            }));
+            output.set_annotations(SheetAnnotations {
+                sparklines: Vec::new(),
+                ..table.annotations().clone()
+            })?;
         }
         if output != *table {
             next.push((id, output));

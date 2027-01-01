@@ -142,11 +142,19 @@ pub(super) fn read(
 /// Compare the actual source values, including confirmed formula and spill results.
 pub fn status(snapshot: &Snapshot, anchor: CellAddress) -> Result<Status> {
     let pivot = get(snapshot, anchor)?;
-    let cache = &pivot.cache;
-    if !cache.available() {
+    if !pivot.cache.available() {
         return Ok(Status::CacheUnavailable);
     }
     let source = current(snapshot.model(), &pivot.layout)?;
+    compare(snapshot, source, &pivot.cache)
+}
+
+/// Whether the cells of a source still hold the records of a cache.
+pub(super) fn compare(
+    snapshot: &Snapshot,
+    source: CellRange,
+    cache: &PivotCache,
+) -> Result<Status> {
     if source.column_count as usize != cache.fields().len() {
         return Ok(Status::SourceChanged(address(source, 0, 0)));
     }

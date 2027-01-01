@@ -180,6 +180,11 @@ impl<'a, 'i> Catalog<'a, 'i> {
             .unwrap_or(source.raw)
             .to_owned();
         if source.kind == StyleKind::Paragraph {
+            name.next = node
+                .attribute((STYLE, "next-style-name"))
+                .and_then(|raw| self.key(source.kind, raw))
+                .filter(|next| *next != key)
+                .map(str::to_owned);
             name.paragraph.heading_level = node
                 .attribute((STYLE, "default-outline-level"))
                 .filter(|s| !s.is_empty())

@@ -5,8 +5,23 @@ use crate::{Model, ModelError, Object, ObjectId};
 
 pub(crate) type Run = (Range<usize>, Range<usize>);
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Runs(Option<Arc<[Run]>>);
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Runs {
+    ranges: Option<Arc<[Run]>>,
+    /// The length that the text had in the file, once it differs from it.
+    length: Option<usize>,
+    /// The paragraph is in no file.
+    added: bool,
+}
+
+/// What was there before an edit does not make a difference when the text is the same again.
+impl PartialEq for Runs {
+    fn eq(&self, other: &Self) -> bool {
+        self.ranges == other.ranges
+    }
+}
+
+impl Eq for Runs {}
 
 impl Model {
     /// Bind consecutive UTF-8 segments of a source paragraph, including splits within a grapheme.
@@ -32,23 +47,88 @@ impl Model {
             .objects
             .get_mut(&id)
             .ok_or(ModelError::MissingObject(id))?;
-        entry.runs.0 = Some(ranges.iter().map(|r| (r.clone(), r.clone())).collect());
+        entry.runs.ranges = Some(ranges.iter().map(|r| (r.clone(), r.clone())).collect());
         Ok(())
     }
 
     /// Each source segment's original and current UTF-8 ranges, in source order.
     pub fn text_edits(&self, id: ObjectId) -> Option<&[Run]> {
-        self.objects.get(&id)?.runs.0.as_deref()
+        self.objects.get(&id)?.runs.ranges.as_deref()
     }
 }
 
 impl Runs {
     pub(crate) fn ranges(&self) -> &[Run] {
-        self.0.as_deref().unwrap_or_default()
+        self.ranges.as_deref().unwrap_or_default()
+    }
+
+    /// A paragraph that no file has.
+    pub(crate) fn added() -> Self {
+        Self {
+            ranges: None,
+            length: Some(0),
+            added: true,
+        }
+    }
+
+    pub(crate) fn is_added(&self) -> bool {
+        self.added
+    }
+
+    /// The whole text is another one. Its runs are gone, but not where the paragraph comes from.
+    pub(crate) fn replaced(&self, before: usize) -> Self {
+        let last = self.ranges().last().map(|(source, _)| source.end);
+        Self {
+            ranges: None,
+            length: last.or(self.length).or(Some(before)),
+            added: self.added,
+        }
+    }
+
+    /// The runs of two texts that now stand one behind the other.
+    pub(crate) fn join(&self, len: usize, next: &Self, more: usize) -> Self {
+        let source = |runs: &Self, len: usize| match runs.ranges().last() {
+            Some((source, _)) => source.end,
+            None => runs.length.unwrap_or(len),
+        };
+        let (left, right) = (source(self, len), source(next, more));
+        let of = |runs: &Self, source: usize, len: usize| -> Vec<Run> {
+            match runs.ranges() {
+                [] if source > 0 => vec![(0..source, 0..len)],
+                ranges => ranges.to_vec(),
+            }
+        };
+        let mut all = of(self, left, len);
+        let first = all.len();
+        for (source, target) in of(next, right, more) {
+            all.push((
+                source.start + left..source.end + left,
+                target.start + len..target.end + len,
+            ));
+        }
+        // New text belongs to the run beside it.
+        if let Some((_, target)) = all.first_mut() {
+            target.start = 0;
+        }
+        if first == all.len()
+            && let Some((_, target)) = all.last_mut()
+        {
+            target.end = len + more;
+        }
+        Self {
+            ranges: (!all.is_empty()).then(|| all.into()),
+            length: Some(left + right),
+            added: self.added && next.added,
+        }
     }
 
     pub(crate) fn rebase(&mut self, edits: &[(Range<usize>, &str)], before: &str) {
-        let Some(runs) = self.0.as_mut() else { return };
+        if edits.iter().any(|(r, s)| &before[r.clone()] != *s) {
+            self.length.get_or_insert(before.len());
+        }
+        let Some(runs) = self.ranges.as_mut() else {
+            return;
+        };
         let mut edge = map_edges(edits, before);
         let mut start = 0;
         for (_, r) in Arc::make_mut(runs) {

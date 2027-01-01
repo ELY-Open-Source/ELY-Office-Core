@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use roxmltree::Node;
 
@@ -68,9 +69,11 @@ fn references<'a>(
     book: &Opc<'_>,
     skip: &BTreeSet<&str>,
     verified_embeds: &BTreeSet<usize>,
+    deleted: &[Range<usize>],
 ) -> Vec<Reference<'a>> {
     let mut refs = Vec::new();
-    for node in doc.descendants().filter(|n| n.is_element()) {
+    let kept = |n: &Node<'_, '_>| !deleted.iter().any(|range| range.contains(&n.range().start));
+    for node in doc.descendants().filter(|n| n.is_element() && kept(n)) {
         for attr in node
             .attributes()
             .filter(|a| a.namespace() == Some(book.class.rel()))
@@ -284,7 +287,7 @@ fn relationships(book: &Opc<'_>, sheets: &BTreeMap<&str, &str>) -> Result<String
     remove.apply(doc.input_text())
 }
 
-fn validate(book: &Opc<'_>, out: &Parts) -> Result<()> {
+fn validate(book: &Opc<'_>, out: &Parts, deleted: &[Range<usize>]) -> Result<()> {
     let next = Opc::open(out)?;
     let mut old_template = Template::Keep;
     let mut new_template = Template::Keep;
@@ -347,6 +350,7 @@ fn validate(book: &Opc<'_>, out: &Parts) -> Result<()> {
                 &deleted_charts
             },
             &old_embeds,
+            if path == book.main { deleted } else { &[] },
         ) != references(
             &new,
             &next,
@@ -356,6 +360,7 @@ fn validate(book: &Opc<'_>, out: &Parts) -> Result<()> {
                 &added_charts
             },
             &new_embeds,
+            &[],
         ) {
             return Err(Error::Unrepresentable);
         }
@@ -383,8 +388,9 @@ fn validate(book: &Opc<'_>, out: &Parts) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn check(book: &Opc<'_>, out: &Parts) -> Result<()> {
-    validate(book, out).map_err(|err| match err {
+/// `deleted` are the places in the main part that went on purpose, with everything they refer to.
+pub(super) fn check(book: &Opc<'_>, out: &Parts, deleted: &[Range<usize>]) -> Result<()> {
+    validate(book, out, deleted).map_err(|err| match err {
         Error::Limit | Error::Memory(_) => err,
         _ => Error::Unrepresentable,
     })

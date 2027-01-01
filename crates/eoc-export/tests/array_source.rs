@@ -13,7 +13,7 @@ use eoc_table::{
     edit,
     eval::Context,
     format::Locale,
-    workbook,
+    workbook::{self, last_value},
 };
 
 const CONTEXT: Context = Context {
@@ -119,10 +119,17 @@ fn rejected(snapshot: &Snapshot, member: CellAddress) {
             Err(SheetError::Model(ModelError::UnconfirmedCell(at))) if at == member
         ));
     }
-    assert!(matches!(
-        print(snapshot, member.table),
-        Err(SheetError::Model(ModelError::UnconfirmedCell(at))) if at == member
-    ));
+    // A page shows the last value instead, or nothing, and names the cell.
+    let waiting = print(snapshot, member.table).unwrap().waiting();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(
+        (waiting[0].range.first_row, waiting[0].range.first_column),
+        (member.row, member.column)
+    );
+    assert_eq!(
+        waiting[0].last_value,
+        last_value(snapshot, member).is_some()
+    );
 }
 
 #[test]

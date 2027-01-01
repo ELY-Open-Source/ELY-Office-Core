@@ -17,7 +17,7 @@ use eoc::table::{
 };
 use eoc_export::{
     OutputError, PageParity, PageSelection,
-    sheet::{PrintedCell, PrintedPage, SheetError, SheetOutput},
+    sheet::{PrintedCell, PrintedPage, SheetError, SheetOutput, WaitingCells},
 };
 use eoc_render::RenderError;
 
@@ -29,6 +29,16 @@ const CONTEXT: Context = Context {
 
 fn at(table: ObjectId, row: u32, column: u32) -> CellAddress {
     CellAddress { table, row, column }
+}
+
+fn single(cell: CellAddress) -> CellRange {
+    CellRange {
+        table: cell.table,
+        first_row: cell.row,
+        first_column: cell.column,
+        row_count: 1,
+        column_count: 1,
+    }
 }
 
 fn output(
@@ -304,7 +314,31 @@ fn full(doc: &Document, calculator: &mut Calculator, base: &Snapshot, now: f64) 
     report.snapshot
 }
 
-fn styled_formulas(doc: &Document) -> Result<Snapshot> {
+fn style_cells(
+    tx: &mut eoc::model::Transaction<'_>,
+    id: ObjectId,
+) -> std::result::Result<(), eoc::model::ModelError> {
+    let style = tx.insert_style(Style {
+        format: Format {
+            italic: Some(true),
+            ..Default::default()
+        },
+        ..Default::default()
+    })?;
+    let mut data = workbook::table(tx.model(), id)?.clone();
+    let mut amount = data.cell(0, 1).unwrap().clone();
+    amount.style = Some(style);
+    data.set(0, 1, amount).unwrap();
+    let empty = Cell {
+        style: Some(style),
+        ..Default::default()
+    };
+    data.set(1, 2, empty).unwrap();
+    tx.replace(id, Object::Table(data))
+}
+
+/// `styled` adds a cell style, which worksheets cannot save.
+fn formulas(doc: &Document, styled: bool) -> Result<Snapshot> {
     let blank = doc.snapshot()?;
     let id = blank.model().order()[0];
     Ok(doc.edit(blank.version(), |tx| {
@@ -313,27 +347,9 @@ fn styled_formulas(doc: &Document) -> Result<Snapshot> {
         edit::set_value(tx, at(id, 0, 2), CellValue::Formula("=NOW()".into()))?;
         edit::set_number_format(tx, at(id, 0, 1), Some("#,##0.00".into()))?;
         edit::set_number_format(tx, at(id, 0, 2), Some("0.00".into()))?;
-        let style = tx.insert_style(Style {
-            format: Format {
-                italic: Some(true),
-                ..Default::default()
-            },
-            ..Default::default()
-        })?;
-        let mut data = workbook::table(tx.model(), id)?.clone();
-        let mut amount = data.cell(0, 1).unwrap().clone();
-        amount.style = Some(style);
-        data.set(0, 1, amount).unwrap();
-        data.set(
-            1,
-            2,
-            Cell {
-                style: Some(style),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        tx.replace(id, Object::Table(data))?;
+        if styled {
+            style_cells(tx, id)?;
+        }
         rules::insert(
             tx,
             SheetRule::conditional(
@@ -369,13 +385,18 @@ fn a_job_keeps_its_calculation_round_styles_and_text_across_recalculation_and_ed
     let mut session = Session::default();
     let file = session.create(Xlsx(Strict))?;
     let doc = session.document(file)?;
-    let entered = styled_formulas(doc)?;
+    let entered = formulas(doc, true)?;
     let id = entered.model().order()[0];
     let amount = at(id, 0, 1);
     let clock = at(id, 0, 2);
-    assert!(matches!(output(&entered, 1, 64),
-        Err(SheetError::Model(ModelError::UnconfirmedCell(cell))) if cell == amount
-    ));
+    // Without any value the cells stay empty and are named, each formula column by itself.
+    let waiting = output(&entered, 1, 64).unwrap();
+    let empty = |cell| WaitingCells {
+        range: single(cell),
+        last_value: false,
+    };
+    assert_eq!(waiting.waiting(), [empty(amount), empty(clock)]);
+    assert!(printed(&waiting.preview()[0], amount).value.text.is_empty());
     let mut calculator = Calculator::default();
     let ready = full(doc, &mut calculator, &entered, CONTEXT.now);
     let job = output(&ready, 1, 64).unwrap();
@@ -410,11 +431,19 @@ fn a_job_keeps_its_calculation_round_styles_and_text_across_recalculation_and_ed
     })?;
     assert_eq!(edited.result(amount), Some(&CalculatedValue::Number(1200.)));
     assert_eq!(edited.confirmed_result(amount), None);
-    assert!(matches!(output(&edited, 1, 64),
-        Err(SheetError::Model(ModelError::UnconfirmedCell(cell))) if cell == amount
-    ));
+    let outdated = output(&edited, 1, 64).unwrap();
+    let last = WaitingCells {
+        range: single(amount),
+        last_value: true,
+    };
+    assert!(outdated.waiting().contains(&last));
+    assert_eq!(
+        printed(&outdated.preview()[0], amount).value.text,
+        "1,200.00"
+    );
     let current = full(doc, &mut calculator, &edited, CONTEXT.now + 1.);
     let refreshed = output(&current, 1, 64).unwrap();
+    assert!(refreshed.waiting().is_empty());
     let changed = printed(&refreshed.preview()[0], amount);
     assert_eq!(changed.value.text, "600.00");
     assert_eq!(changed.conditional, ConditionalStyle::default());
@@ -429,6 +458,35 @@ fn a_job_keeps_its_calculation_round_styles_and_text_across_recalculation_and_ed
     let selected = job.select(&PageSelection::default()).unwrap();
     assert!(std::ptr::eq(selected[0], page));
     assert_eq!(printed(selected[0], clock).value.text, "45123.75");
+    Ok(())
+}
+
+#[test]
+fn a_file_prints_its_stored_results_before_calculation_and_names_them() -> Result<()> {
+    let mut session = Session::default();
+    let file = session.create(Xlsx(Strict))?;
+    let doc = session.document(file)?;
+    let entered = formulas(doc, false)?;
+    let ready = full(doc, &mut Calculator::default(), &entered, CONTEXT.now);
+    let bytes = session.encode(&ready, SaveTarget::NewFile)?;
+
+    let file = session.open_bytes(&bytes)?;
+    let opened = session.document(file)?.snapshot()?;
+    let id = opened.model().order()[0];
+    let (amount, clock) = (at(id, 0, 1), at(id, 0, 2));
+    assert_eq!(opened.confirmed_result(amount), None);
+    let job = output(&opened, 1, 64).unwrap();
+    let held = |cell| WaitingCells {
+        range: single(cell),
+        last_value: true,
+    };
+    assert_eq!(job.waiting(), [held(amount), held(clock)]);
+    let page = &job.preview()[0];
+    assert_eq!(printed(page, amount).value.text, "1,200.00");
+    assert_eq!(printed(page, clock).value.text, "45123.75");
+    // The rule on the formula cell uses the stored value too.
+    assert_eq!(printed(page, amount).conditional.fill_rgb, Some([1, 2, 3]));
+    assert!(job.skipped_rules().is_empty());
     Ok(())
 }
 
@@ -495,15 +553,19 @@ fn spill_cells_are_printed_once_and_only_visible_output_consumes_the_cell_budget
     })?;
     assert_eq!(stale.result(member), ready.result(member));
     assert_eq!(stale.confirmed_result(member), None);
-    assert!(matches!(output(&stale, 1, 1),
-        Err(SheetError::Model(ModelError::UnconfirmedCell(cell))) if cell == member
-    ));
+    let outdated = output(&stale, 1, 1).unwrap();
+    let last = WaitingCells {
+        range: single(member),
+        last_value: true,
+    };
+    assert_eq!(outdated.waiting(), [last]);
+    assert_eq!(printed(&outdated.preview()[0], member).value.text, "6.00");
     assert_eq!(job.preview()[0].cells.len(), 7);
     Ok(())
 }
 
 #[test]
-fn a_hidden_formula_required_by_a_visible_style_must_be_confirmed() -> Result<()> {
+fn a_rule_that_needs_a_formula_without_any_value_is_left_out_and_named() -> Result<()> {
     use eoc::table::{eval::EvalError, rules::RuleError};
 
     let mut session = Session::default();
@@ -541,10 +603,13 @@ fn a_hidden_formula_required_by_a_visible_style_must_be_confirmed() -> Result<()
         )?;
         Ok(())
     })?;
-    assert!(matches!(output(&entered, 1, 64),
-        Err(SheetError::Rule(cell, RuleError::Eval(EvalError::Pending(dependency))))
-            if cell == shown && dependency == hidden
-    ));
+    let waiting = output(&entered, 1, 64).unwrap();
+    let [skipped] = waiting.skipped_rules() else {
+        panic!("one rule waits for its formula");
+    };
+    assert_eq!(skipped.error, RuleError::Eval(EvalError::Pending(hidden)));
+    let cell = printed(&waiting.preview()[0], shown);
+    assert_eq!(cell.conditional, ConditionalStyle::default());
     let ready = full(doc, &mut Calculator::default(), &entered, CONTEXT.now);
     let job = output(&ready, 1, 64).unwrap();
     let page = &job.preview()[0];

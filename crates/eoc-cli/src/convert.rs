@@ -111,7 +111,7 @@ fn difference(places: &Places<'_>, change: &ConversionDifference) -> Value {
             value
         }
         SheetVisibility(id) | PreferredWidths(id) => places.object(*id),
-        PivotCache(at) => places.cell(*at),
+        PivotCache(at) | Sparkline(at) | Note(at) => places.cell(*at),
         CellLook(range) => places.location(&Location::Cells(*range)),
         SheetBanners(id) | AutomaticTitle(id) => places.object(*id),
         Transition(slide) => json!({ "slide": places.slide(*slide) }),

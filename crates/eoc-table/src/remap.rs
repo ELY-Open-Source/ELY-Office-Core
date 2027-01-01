@@ -453,6 +453,56 @@ impl Change<'_> {
         Ok(())
     }
 
+    /// Where a cell stands afterwards, if it is still there.
+    fn place(self, cell: CellAddress) -> Option<CellAddress> {
+        match self {
+            Self::Structure {
+                sheet,
+                axis,
+                at,
+                count,
+                op,
+                ..
+            } => {
+                let mut next = cell;
+                let index = match axis {
+                    Axis::Rows => &mut next.row,
+                    Axis::Columns => &mut next.column,
+                };
+                if cell.table == sheet && *index >= at {
+                    *index = match op {
+                        Resize::Insert => *index + count,
+                        Resize::Delete => index.checked_sub(count).filter(|index| *index >= at)?,
+                    };
+                }
+                Some(next)
+            }
+            Self::Transfer { from, to, copy } => {
+                let within = |area: CellRange| {
+                    cell.table == area.table && contains(area, cell.row, cell.column)
+                };
+                if !copy && within(from) {
+                    return Some(CellAddress {
+                        table: to.table,
+                        row: to.first_row + (cell.row - from.first_row),
+                        column: to.first_column + (cell.column - from.first_column),
+                    });
+                }
+                (!within(to)).then_some(cell)
+            }
+            Self::Rows { range, order } => Some(
+                if cell.table == range.table && contains(range, cell.row, cell.column) {
+                    CellAddress {
+                        row: order.target(cell.row),
+                        ..cell
+                    }
+                } else {
+                    cell
+                },
+            ),
+        }
+    }
+
     fn apply(self, tx: &mut Transaction<'_>, mut plans: Tables) -> Result<()> {
         let model = tx.model();
         model.check_complete()?;
@@ -529,6 +579,7 @@ impl Change<'_> {
         crate::structured::rewrite_templates(model, &mut plans, |owner, source| {
             self.formula(model, source, Some(owner), Some(owner))
         })?;
+        let mut kept = None;
         if let Self::Structure {
             sheet,
             axis,
@@ -539,7 +590,7 @@ impl Change<'_> {
         } = self
         {
             crate::organize::resize_filters(model, &mut plans, sheet, axis, at, count, op)?;
-            crate::pivot::resize(model, &mut plans, sheet, axis, at, count, op)?;
+            kept = crate::pivot::resize(model, &mut plans, sheet, axis, at, count, op)?;
         }
         for (&id, draft) in &plans {
             validate_tables(model, id, draft)?;
@@ -547,6 +598,9 @@ impl Change<'_> {
         for (&id, changed) in &plans {
             crate::organize::sync_database(tx, id, changed)?;
         }
+        let results = tx
+            .model()
+            .last_results(plans.keys().copied(), |at| self.place(at));
         if comments.is_empty() {
             for (id, changed) in plans {
                 tx.replace(id, Object::Table(changed))?;
@@ -555,11 +609,15 @@ impl Change<'_> {
             let copy = matches!(self, Self::Transfer { copy: true, .. });
             tx.replace_commented_sheets(plans, &comments, copy)?;
         }
+        tx.keep_last_results(results);
         for name in names {
             tx.set_defined_name(name)?;
         }
         for (id, changed) in charts {
             tx.replace(id, Object::Chart(changed))?;
+        }
+        if let Some(kept) = kept {
+            tx.set_kept_pivots(kept);
         }
         Ok(())
     }

@@ -14,7 +14,7 @@ use typing::Input;
 pub use typing::Typing;
 #[cfg(test)]
 mod tests;
-pub use calculation::{CalculatedValue, Calculation, CalculationState};
+pub use calculation::{CalculatedValue, Calculation, CalculationState, LastResult};
 pub use loader::{Loader, SettledTable, Settlement};
 pub use save::{SaveState, UnwrittenCalculation};
 
@@ -204,6 +204,16 @@ pub struct Document {
 // Keep the fork private so a callback cannot take its IDs into another document.
 pub struct Transaction<'a>(pub(crate) &'a mut Model, &'a mut text::Edits);
 
+impl Model {
+    /// Changes a state that belongs to no document.
+    pub(crate) fn change<T>(
+        &mut self,
+        apply: impl FnOnce(&mut Transaction<'_>) -> Result<T, ModelError>,
+    ) -> Result<T, ModelError> {
+        apply(&mut Transaction(self, &mut text::Edits::new()))
+    }
+}
+
 impl Transaction<'_> {
     pub fn model(&self) -> &Model {
         self.0
@@ -226,7 +236,16 @@ impl Transaction<'_> {
     }
 
     pub fn insert(&mut self, object: Object) -> Result<ObjectId, ModelError> {
-        self.0.insert(object)
+        let id = self.0.insert(object)?;
+        self.mark_added(id);
+        Ok(id)
+    }
+
+    /// Tells a new paragraph from those that the file has.
+    pub(crate) fn mark_added(&mut self, id: ObjectId) {
+        if let Some(entry) = self.0.objects.get_mut(&id) {
+            entry.runs = crate::runs::Runs::added();
+        }
     }
 
     pub fn duplicate(&mut self, id: ObjectId) -> Result<ObjectId, ModelError> {
@@ -302,6 +321,11 @@ impl Transaction<'_> {
 
     pub fn set_style(&mut self, id: ObjectId, style: Option<StyleId>) -> Result<(), ModelError> {
         self.0.set_style(id, style)
+    }
+
+    /// Gives formula cells that moved or were rewritten the results they had before.
+    pub fn keep_last_results(&mut self, results: Vec<calculation::LastResult>) {
+        self.0.keep_last_results(results);
     }
 
     /// Keeps the last answer of a formula that this document may be unable to calculate.

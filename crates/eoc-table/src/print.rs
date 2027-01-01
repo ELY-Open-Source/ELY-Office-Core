@@ -1,22 +1,27 @@
 //! Print geometry is shared by preview and export, in EMUs from the oriented page's top left.
 mod bands;
+mod overhang;
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
 use eoc_model::{
-    BorderLine, CalculatedValue, CellKind, CellRange, DrawingAnchor, EditTarget, LineStyle,
-    ModelError, Object, ObjectId, PrintArea, SheetDrawing, SheetPrintSettings, SheetVisibility,
-    Snapshot, Table, Transaction, Version, WorksheetGrid,
+    BorderLine, CalculatedValue, CellAddress, CellKind, CellRange, DrawingAnchor, EditTarget,
+    LineStyle, ModelError, Object, ObjectId, PrintArea, SheetDrawing, SheetPrintSettings,
+    SheetVisibility, Snapshot, Table, Transaction, Version, WorksheetGrid,
 };
 use eoc_render::{
     CellLine, CellScene, EMU_PER_LOGICAL_PX, LineRun, MAX_EMU, MergeIndex, Rect, RenderError,
 };
 
 use crate::drawings;
-use crate::grid::{Axis, DEFAULT_COLUMN_WIDTH, DEFAULT_ROW_HEIGHT};
-use crate::surface::{self, Track, Tracks};
+use crate::format::Locale;
+use crate::grid::{Axis, ColumnMetrics, DEFAULT_ROW_HEIGHT, LinePlace, RowLines, typed_lines};
+use crate::surface::{self, CellOverlay, Track, Tracks};
 use crate::workbook::table;
+use overhang::Reach;
+pub use overhang::{Overhang, Passing, Ruler};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PrintRect {
@@ -68,8 +73,50 @@ pub struct PrintPlan {
     centered: [bool; 2],
     rows: Axis,
     columns: Axis,
+    lines: Option<RowLines>,
     merges: Arc<MergeIndex>,
     pages: Vec<PrintPage>,
+    overhangs: Vec<Overhang>,
+}
+
+/// Excel 16.0.20625 prints fills and lines 4/600 inch to the right of and below the edges that text
+/// keeps to, and lines 8/600 inch thick for each pixel. Hairlines have the thinnest line of the page.
+fn settle(scene: &mut CellScene, scale: f64) {
+    const UNIT: u32 = 914_400 / 600;
+    let by = f64::from(4 * UNIT) * scale;
+    let shift = |rect: &mut Rect| {
+        for edge in [
+            &mut rect.left,
+            &mut rect.top,
+            &mut rect.right,
+            &mut rect.bottom,
+        ] {
+            *edge += by;
+        }
+    };
+    let pixel = EMU_PER_LOGICAL_PX as u32;
+    let thick = |emu: u32| (u64::from(emu) * u64::from(8 * UNIT) / u64::from(pixel)) as u32;
+    scene.origin = scene.origin.map(|v| v + by);
+    for area in &mut scene.areas {
+        shift(&mut area.rect);
+        shift(&mut area.frame);
+    }
+    for shape in &mut scene.shapes {
+        shift(&mut shape.clip);
+        for corner in &mut shape.corners {
+            *corner = corner.map(|v| v + by);
+        }
+    }
+    for line in &mut scene.lines {
+        shift(&mut line.frame);
+        shift(&mut line.clip);
+        line.joins = line.joins.map(thick);
+        line.line.width_emu = if line.line.style == LineStyle::Hair {
+            UNIT
+        } else {
+            thick(line.line.width_emu)
+        };
+    }
 }
 
 impl PrintPlan {
@@ -79,6 +126,14 @@ impl PrintPlan {
 
     pub fn sheet(&self) -> ObjectId {
         self.sheet
+    }
+
+    /// Where the baseline of a cell lies, when the fonts of its row decide it.
+    pub fn line(&self, table: &Table, row: u32, column: u32) -> Option<LinePlace> {
+        let region = self.merges.region(row, column);
+        let last = region.map_or(row, |(rows, _)| rows.end - 1);
+        let lines = self.lines.as_ref()?;
+        Some(lines.place(table, [row, last], column))
     }
 
     pub fn rtl(&self) -> bool {
@@ -199,7 +254,7 @@ impl PrintPlan {
         &self,
         snapshot: &Snapshot,
         page: usize,
-        conditional: impl FnMut(u32, u32) -> Option<[u8; 3]>,
+        conditional: impl FnMut(u32, u32) -> Option<CellOverlay>,
     ) -> Result<CellScene, RenderError> {
         if snapshot.version() != self.version {
             return Err(RenderError::StaleFrame);
@@ -210,7 +265,9 @@ impl PrintPlan {
         let rows = self.tracks(page, &self.rows, false);
         let columns = self.tracks(page, &self.columns, true);
         let line = settings.gridlines.then_some(PRINT_LINE);
-        let mut scene = surface::scene(data, &self.merges, &rows, &columns, line, conditional)?;
+        let tables = snapshot.model().table_looks(data);
+        let merges = &self.merges;
+        let mut scene = surface::scene(data, &tables, merges, &rows, &columns, line, conditional)?;
         for (rect, _) in self.headings(page) {
             let [left, top] = [rect.x, rect.y].map(|v| v as f64);
             let (right, bottom) = (left + rect.width as f64, top + rect.height as f64);
@@ -236,6 +293,9 @@ impl PrintPlan {
                         || y0 == 0. && run == LineRun::Horizontal,
                 });
             }
+        }
+        if self.lines.is_some() {
+            settle(&mut scene, f64::from(page.percent) / 100.);
         }
         Ok(scene)
     }
@@ -410,8 +470,10 @@ pub fn set_settings(
     tx.replace(sheet, Object::Table(next))
 }
 
+/// What Excel 16.0.20625 prints without a print area: everything from the first cell to the last one
+/// with content. See bench/office/excel_used.ps1.
 fn used_area(snapshot: &Snapshot, plan: &PrintPlan, data: &Table) -> Option<PrintArea> {
-    let mut bounds = None;
+    let mut bounds: Option<PrintArea> = None;
     let mut add = |r, c, height, width| {
         if plan.rows.edge(r) == plan.rows.edge(r + 1)
             || plan.columns.edge(c) == plan.columns.edge(c + 1)
@@ -419,32 +481,54 @@ fn used_area(snapshot: &Snapshot, plan: &PrintPlan, data: &Table) -> Option<Prin
             return;
         }
         let area = bounds.get_or_insert(PrintArea {
-            rows: r..r,
-            columns: c..c,
+            rows: 0..0,
+            columns: 0..0,
         });
-        area.rows.start = area.rows.start.min(r);
         area.rows.end = area.rows.end.max(r + height);
-        area.columns.start = area.columns.start.min(c);
         area.columns.end = area.columns.end.max(c + width);
     };
     for ((r, c), cell) in data.cells() {
-        if data.cell_kind(r, c) != CellKind::Blank || cell.style.is_some() {
+        let merged = cell.row_span > 1 || cell.column_span > 1;
+        if merged || data.cell_kind(r, c) != CellKind::Blank || cell.style.is_some() {
             add(r, c, cell.row_span, cell.column_span);
         }
     }
     for (at, value) in snapshot.results_in(plan.sheet, 0..data.rows(), 0..data.columns()) {
-        if *value != CalculatedValue::Blank && snapshot.confirmed_result(at).is_some() {
+        if *value != CalculatedValue::Blank {
             add(at.row, at.column, 1, 1);
         }
     }
+    for (at, _) in snapshot
+        .model()
+        .formula_caches_in(plan.sheet, 0..data.rows())
+    {
+        add(at.row, at.column, 1, 1);
+    }
+    for table in data.structured_tables() {
+        let range = table.range(plan.sheet);
+        let styled = table.appearance.as_ref().is_some_and(|a| a.name.is_some());
+        if styled && range.row_count > 0 && range.column_count > 0 {
+            let last = (
+                range.first_row + range.row_count - 1,
+                range.first_column + range.column_count - 1,
+            );
+            add(last.0, last.1, 1, 1);
+        }
+    }
     // A look that reaches the last row or column formats whole tracks and prints only with content.
+    let mut wide = 0;
     if let Some(grid) = data.grid() {
         for (rows, columns, look) in grid.looks().filter(|(_, _, look)| look.is_visible()) {
             let whole = [
                 (rows.start, data.columns() - 1),
                 (data.rows() - 1, columns.start),
             ];
-            if whole.iter().any(|&(r, c)| grid.look(r, c) == Some(&**look)) {
+            let [row, column] = whole.map(|(r, c)| grid.look(r, c) == Some(&**look));
+            if row || column {
+                // Whole columns still print beside the content, whole rows do not.
+                if column && !row && rows.start == 0 {
+                    wide = wide.max(columns.end);
+                }
                 continue;
             }
             add(rows.start, columns.start, 1, 1);
@@ -466,6 +550,9 @@ fn used_area(snapshot: &Snapshot, plan: &PrintPlan, data: &Table) -> Option<Prin
     for spark in &data.annotations().sparklines {
         add(spark.anchor.row, spark.anchor.column, 1, 1);
     }
+    if let Some(area) = &mut bounds {
+        area.columns.end = area.columns.end.max(wide);
+    }
     bounds
 }
 
@@ -474,16 +561,32 @@ pub fn paginate(
     sheet: ObjectId,
     page_limit: usize,
 ) -> Result<PrintPlan, RenderError> {
+    plan(snapshot, sheet, page_limit, &ColumnMetrics::default(), None)
+}
+
+/// Pages whose columns have the widths of the workbook's default font on paper, and that go on as far
+/// as the texts reach.
+pub fn paginate_measured(
+    snapshot: &Snapshot,
+    sheet: ObjectId,
+    page_limit: usize,
+    locale: Locale,
+    ruler: &mut Ruler<'_>,
+) -> Result<PrintPlan, RenderError> {
+    let metrics = ruler.metrics;
+    plan(snapshot, sheet, page_limit, metrics, Some((locale, ruler)))
+}
+
+fn plan(
+    snapshot: &Snapshot,
+    sheet: ObjectId,
+    page_limit: usize,
+    metrics: &ColumnMetrics,
+    texts: Option<(Locale, &mut Ruler<'_>)>,
+) -> Result<PrintPlan, RenderError> {
     let model = snapshot.model();
     model.check_complete()?;
     let data = table(model, sheet)?;
-    if model.diagnostics().any(|issue| {
-        issue.kind == eoc_model::DiagnosticKind::UnknownLayoutOption
-            && issue.location == eoc_model::Location::Object(sheet)
-    }) {
-        eprintln!("stage=sheet_paginate sheet={sheet:?} code=UnknownLayoutOption");
-        return Err(RenderError::UnsupportedObject(sheet));
-    }
     let settings = data.print_settings();
     let default = WorksheetGrid::default();
     let grid = data.grid().unwrap_or(&default);
@@ -496,8 +599,10 @@ pub fn paginate(
         centered: settings.centered,
         rows: Axis::default(),
         columns: Axis::default(),
+        lines: None,
         merges: Arc::new(MergeIndex::new(data)?),
         pages: Vec::new(),
+        overhangs: Vec::new(),
     };
     if !settings.print
         || model
@@ -509,11 +614,36 @@ pub fn paginate(
     if settings.paper.width.max(settings.paper.height) > MAX_EMU {
         return Err(RenderError::InvalidGeometry);
     }
-    plan.rows = Axis::new(data.rows(), &grid.rows, DEFAULT_ROW_HEIGHT)?;
-    plan.columns = Axis::new(data.columns(), &grid.columns, DEFAULT_COLUMN_WIDTH)?;
-    let used;
+    plan.columns = Axis::columns(model, data, &grid.columns, metrics.standard(), metrics)?;
+    let columns = plan.columns.clone();
+    let mut reach = texts.map(|(locale, ruler)| Reach {
+        snapshot,
+        data,
+        sheet,
+        locale,
+        columns: &columns,
+        ruler,
+        beyond: BTreeMap::new(),
+    });
+    if let Some(rows) = &metrics.rows {
+        let lines = rows.rows(data, &mut |data, row, column| match &mut reach {
+            Some(reach) => reach.lines((row, column)),
+            None => Ok(typed_lines(data, row, column)),
+        })?;
+        plan.lines = Some(lines);
+    }
+    plan.rows = Axis::rows(
+        data.rows(),
+        &grid.rows,
+        DEFAULT_ROW_HEIGHT,
+        plan.lines.as_ref(),
+    )?;
+    let mut used;
     let areas = if settings.areas.is_empty() {
         used = used_area(snapshot, &plan, data);
+        if let (Some(area), Some(reach)) = (&mut used, &mut reach) {
+            area.columns.end = reach.end(area, &plan.rows)?;
+        }
         used.as_slice()
     } else {
         settings.areas.as_slice()
@@ -533,5 +663,12 @@ pub fn paginate(
         plan.heads,
         page_limit,
     )?;
+    if let Some(reach) = &mut reach {
+        for (index, area) in areas.iter().enumerate() {
+            let found = reach.across(index, area, (&plan.pages, &plan.rows))?;
+            plan.overhangs.extend(found);
+        }
+        plan.overhangs.sort_unstable_by_key(Overhang::key);
+    }
     Ok(plan)
 }

@@ -146,6 +146,7 @@ pub(super) fn read(
         properties.section = Some(Box::new(section));
         model.set_paragraph_properties(id, properties)?;
         headers.unread(book, node, id, model)?;
+        super::undrawn::section(model, &book.main.into(), node, w, id)?;
     }
     Ok(())
 }

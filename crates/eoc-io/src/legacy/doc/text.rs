@@ -1,13 +1,13 @@
 use std::ops::Range;
 
-use eoc_model::{Break, Format, Model, Object, ParagraphProperties, TextFormat};
+use eoc_model::{Break, Format, Model, Object, ParagraphProperties, TextFormat, UnreadKind};
 
 use super::binary::{Plc, slice, uint, word};
 use super::fib::{FIELDS, Fib, SECTIONS};
 use super::format::{Properties, Runs};
 use super::pieces::Position;
 use super::styles::{Styles, font_index};
-use super::{Losses, MAX_RANGES, WORD};
+use super::{Losses, MAX_RANGES, WORD, lost};
 use crate::{ConversionEffect, Error, MAX_EXPANDED_BYTES, Result};
 
 fn sections(fib: &Fib, stream: &[u8], table: &[u8], losses: &mut Losses) -> Result<Vec<usize>> {
@@ -408,6 +408,10 @@ impl<'a> Reader<'a> {
             )?;
             if !formats.is_empty() {
                 self.model.record_text_formats(id, &formats)?;
+            }
+            if direct.list.or(style.list).is_some_and(|list| list > 0) {
+                let place = pos.fc..pos.end;
+                lost::text(&mut self.model, WORD, place, UnreadKind::Text, Some(id))?;
             }
         }
         self.paragraph.raw.clear();

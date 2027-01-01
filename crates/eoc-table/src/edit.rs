@@ -1,5 +1,5 @@
 mod look;
-pub use look::{BorderEdit, set_borders, update_look};
+pub use look::{BorderEdit, set_borders, set_font, set_rich_text, update_look};
 
 use crate::{formula, workbook::table};
 use eoc_model::{
@@ -68,7 +68,25 @@ pub(crate) fn set_cell(
     sheet
         .set_value(address.row, address.column, value)
         .map_err(error)?;
+    wrap_breaks(sheet, address)?;
     crate::structured::on_set(model, address, sheet)
+}
+
+/// Excel wraps a cell whose entered text has a line break, even after wrapping was switched off, and
+/// fits the height of its row again.
+pub(crate) fn wrap_breaks(sheet: &mut Table, at: CellAddress) -> Result<(), ModelError> {
+    let wrapped = sheet
+        .grid()
+        .is_some_and(|grid| grid.is_wrapped(at.row, at.column));
+    if !wrapped && !sheet.has_line_break(at.row, at.column) {
+        return Ok(());
+    }
+    let (rows, columns) = (at.row..at.row + 1, at.column..at.column + 1);
+    let grid = sheet.grid_mut();
+    if !wrapped {
+        grid.set_wrap(rows.clone(), columns, true).map_err(error)?;
+    }
+    grid.rows.refit(rows).map_err(error)
 }
 
 pub fn set_array_formula(
@@ -290,6 +308,9 @@ pub fn fill(
                 .map_err(error)?;
             result
                 .set_number_format(row, column, from.number_format(r, c).map(str::to_owned))
+                .map_err(error)?;
+            result
+                .set_rich_text(row, column, from.rich_text(r, c).to_vec())
                 .map_err(error)?;
         }
     }

@@ -2,8 +2,8 @@
 use std::collections::{HashMap, HashSet};
 
 use eoc_model::{
-    CalculatedValue, PivotCache, PivotField, PivotGroup, PivotItem, PivotLayout, PivotPeriod,
-    PivotTexts,
+    CalculatedValue, PivotCache, PivotField, PivotFieldKey, PivotGroup, PivotItem, PivotLayout,
+    PivotPeriod, PivotTexts,
 };
 
 use super::{Error, Result};
@@ -318,6 +318,7 @@ pub(super) fn settle(layout: &mut PivotLayout, cache: &PivotCache) -> Result<()>
         &mut layout.pages,
         &mut layout.filters,
     ];
+    let mut shown = Vec::new();
     for field in axes.into_iter().flatten().filter(|f| f.labelled()) {
         let Grouping {
             labels,
@@ -325,6 +326,13 @@ pub(super) fn settle(layout: &mut PivotLayout, cache: &PivotCache) -> Result<()>
             last,
             ..
         } = Grouping::new(field, cache.column(field.field))?;
+        if !layout.painted.is_empty() {
+            let key = PivotFieldKey {
+                field: field.field,
+                name: field.name().map(str::to_owned),
+            };
+            shown.push((key, labels.iter().cloned().collect()));
+        }
         let labels: HashSet<_> = labels.iter().collect();
         field.closed.retain(|label| labels.contains(label));
         if let Some(include) = &mut field.include {
@@ -334,5 +342,6 @@ pub(super) fn settle(layout: &mut PivotLayout, cache: &PivotCache) -> Result<()>
             (*start, *end) = (PivotItem::number(first)?, PivotItem::number(last)?);
         }
     }
+    super::painted::settle(layout, &shown);
     Ok(())
 }

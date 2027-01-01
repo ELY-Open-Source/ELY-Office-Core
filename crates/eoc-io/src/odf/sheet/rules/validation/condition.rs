@@ -119,9 +119,9 @@ fn truth(value: &str) -> Result<String> {
 
 pub(super) fn encode_style(condition: &Condition, values: &[String]) -> Result<String> {
     match condition {
-        Condition::Expression => truth(&values[0]),
+        condition if condition.is_formula() => truth(&values[0]),
         Condition::CellIs(op) => Ok(format!("of:{}", compare(CELL, *op, values)?)),
-        Condition::ColorScale(_) => Err(Error::Unrepresentable),
+        _ => Err(Error::Unrepresentable),
     }
 }
 

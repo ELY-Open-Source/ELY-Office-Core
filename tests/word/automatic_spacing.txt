@@ -1,0 +1,15 @@
+Automatic spacing is 14 points for every font size and none between the entries of a list. Measured, no clause states the distance.
+=== settings
+<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>
+=== body
+<w:p><w:pPr><w:spacing w:beforeAutospacing="1" w:afterAutospacing="1"/></w:pPr><w:r><w:t xml:space="preserve">one</w:t></w:r></w:p>
+<w:p><w:pPr><w:spacing w:beforeAutospacing="1" w:afterAutospacing="1"/></w:pPr><w:r><w:rPr><w:sz w:val="40"/></w:rPr><w:t>large</w:t></w:r></w:p>
+<w:p><w:pPr></w:pPr><w:r><w:t xml:space="preserve">plain</w:t></w:r></w:p>
+=== lines
+1 | 36.00 | 36.00:one
+1 | 66.34 | 36.00:large
+1 | 107.58 | 36.00:plain
+=== word 16.0.20625
+1 | 36.00 | 36.02:one
+1 | 66.50 | 36.02:large
+1 | 107.50 | 36.02:plain

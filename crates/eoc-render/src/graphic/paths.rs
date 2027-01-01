@@ -1,7 +1,8 @@
 use super::{Point, Rect, RenderError, Result, Rotation, bounds, drawing, multiply};
 use crate::{EMU_PER_LOGICAL_PX, MAX_EMU};
 use eoc_model::{
-    ColorStop, DrawingStyle, Fill, Model, ObjectId, Segment, Shape, Stroke, VectorPath,
+    ColorStop, DrawingStyle, Fill, Model, ObjectId, Segment, Shape, SlideTransform, Stroke,
+    VectorPath,
 };
 use tiny_skia::{FillRule, Mask, Paint, Path, PathBuilder, Pixmap, Transform};
 
@@ -138,6 +139,7 @@ pub(super) fn fill(
     fill: Option<&Fill>,
     scale: Scale,
     base: [u8; 4],
+    on_slide: Option<SlideTransform>,
 ) -> Result<()> {
     let (path, rule) = scale.geometry(shape)?;
     let Some(fill) = fill else {
@@ -150,10 +152,11 @@ pub(super) fn fill(
     }
     let mut mask = Mask::new(canvas.width(), canvas.height()).ok_or(RenderError::ResourceLimit)?;
     mask.fill_path(&path, rule, true, Transform::identity());
-    let (vx, vy) = if let Fill::Linear { angle, .. } = fill {
-        Rotation::new(*angle).apply(1., 0., 0., 0.)
+    let (vx, vy, mixed) = if let Fill::Linear { angle, stops } = fill {
+        let (x, y) = Rotation::new(*angle).apply(1., 0., 0., 0.);
+        (x, y, super::blended(stops))
     } else {
-        (0., 0.)
+        (0., 0., Default::default())
     };
     let span = vx.abs() * scale.width + vy.abs() * scale.height;
     let width = canvas.width() as usize;
@@ -166,10 +169,10 @@ pub(super) fn fill(
         let y = ((i / width) as f64 + 0.5 - scale.origin[1]) / scale.y;
         let [r, g, b, a] = match fill {
             Fill::Solid(rgba) => *rgba,
-            Fill::Linear { stops, .. } => {
+            Fill::Linear { .. } => {
                 let pos =
                     ((x - 0.5 * scale.width) * vx + (y - 0.5 * scale.height) * vy) / span + 0.5;
-                gradient_color(stops, pos)?
+                gradient_color(&mixed, pos)?
             }
             Fill::Radial {
                 center,
@@ -179,20 +182,11 @@ pub(super) fn fill(
                 let distance = (x - center[0] as f64).hypot(y - center[1] as f64);
                 gradient_color(stops, distance / *radius_emu as f64)?
             }
-            Fill::Pattern {
-                rows,
-                unit_emu,
-                foreground,
-                background,
-            } => {
-                let cell = |v: f64| ((v / *unit_emu as f64).floor() as i64).rem_euclid(8) as usize;
-                let (col, row) = (cell(x), cell(y));
-                if rows[row] & (128 >> col) != 0 {
-                    *foreground
-                } else {
-                    *background
-                }
-            }
+            Fill::Pattern { .. } => super::pattern_color(fill, |[u, v]| {
+                let at = [x + (u - 0.5) / scale.x, y + (v - 0.5) / scale.y];
+                on_slide.map_or(at, |transform| transform.apply(at))
+            })
+            .ok_or(RenderError::InvalidGeometry)?,
         };
         let a = multiply(a, alpha);
         *out = [multiply(r, a), multiply(g, a), multiply(b, a), a];

@@ -11,6 +11,8 @@ pub(super) struct Decoder {
     pub(super) effective_mapping: Option<SlideColorMap>,
     pub(super) fills: Arc<BTreeMap<u32, Option<SlidePaint>>>,
     pub(super) styles: Arc<style::Styles>,
+    /// Width and height of a slide.
+    pub(super) page: [u64; 2],
 }
 
 /// Attributes of a run that are read and written.
@@ -60,6 +62,7 @@ impl Decoder {
             effective_mapping: None,
             fills: Arc::default(),
             styles: Arc::default(),
+            page: [1; 2],
         }
     }
 
@@ -137,7 +140,7 @@ impl Decoder {
             return Ok(None);
         };
         match (child(bg, p, "bgPr")?, child(bg, p, "bgRef")?) {
-            (Some(props), None) => self.paint(props),
+            (Some(props), None) => self.cover(props, self.page),
             (None, Some(reference)) => self.reference(reference),
             _ => Err(Error::InvalidXml),
         }

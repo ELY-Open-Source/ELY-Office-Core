@@ -92,6 +92,10 @@ pub fn volatile(formula: &Formula, at: CellAddress, model: &Model) -> bool {
 }
 
 impl Engine<'_> {
+    pub(super) fn defines(&self, sheet: ObjectId, name: &str) -> bool {
+        entry(self.model, sheet, name).is_some()
+    }
+
     pub(super) fn named_call(&mut self, sheet: ObjectId, name: &str) -> Result<Option<Load>> {
         entry(self.model, sheet, name)
             .map(|item| self.load_name(sheet, item))

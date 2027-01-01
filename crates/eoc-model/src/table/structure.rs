@@ -207,6 +207,9 @@ impl Resize {
             preferred_width: old.preferred_width,
             margins: old.margins,
             floating: old.floating,
+            alignment: old.alignment,
+            indent: old.indent,
+            lines: old.lines,
             header_rows: old.header_rows,
             ..TableLayout::default()
         };

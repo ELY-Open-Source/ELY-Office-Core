@@ -1,5 +1,7 @@
 use super::buttons::Name;
-use super::{Builder, ChartHit, ChartKind, Point, Rect, RenderError, Result, Shape, ink, paint};
+use super::{
+    Builder, ChartHit, ChartKind, EDGE, Point, Rect, RenderError, Result, Shape, ink, paint,
+};
 use crate::{
     MAX_EMU, image,
     math::{GlyphLine, glyph_line},
@@ -129,6 +131,7 @@ impl Builder<'_> {
         self.reserve(size_of::<ChartLabel>() + text.len())?;
         let mut paragraph = Paragraph::new(MAX_EMU as i64, font.style.size_emu);
         paragraph.compress = false;
+        paragraph.word_metrics = true;
         let shaped = self.fonts.layout(&text, &font.style, &[], &paragraph)?;
         self.reserve(size_of_val(shaped.issues.as_slice()))?;
         let mut lines = Vec::new();
@@ -262,12 +265,16 @@ impl Builder<'_> {
             font.em *= 1.2;
         }
         let turn = font.angle.take().unwrap_or(0.);
-        let height = font.em * 1.65 / 1.28 * text.lines().count().max(1) as f64;
+        let pt = self.pt();
+        let height = self.title_height(&text, &font)?;
+        let top = self.free.top + EDGE * pt;
         let center = Point {
-            x: self.plot.center().x,
-            y: self.plot.top + 0.5 * height,
+            x: self.free.center().x,
+            y: top + 0.5 * height,
         };
-        let slot = (self.plot.right - self.plot.left, height);
+        let wide = self.free.right - self.free.left - 2. * EDGE * pt;
+        // The line of some fonts is higher than the title, and the text keeps its size.
+        let slot = (wide, 1.5 * height);
         self.boxed(
             LabelKind::Title,
             text,
@@ -278,9 +285,15 @@ impl Builder<'_> {
             &look.shape,
         )?;
         if !look.overlay {
-            self.plot.top += height + self.em * 0.35;
+            self.free.top = top + height;
         }
         Ok(())
+    }
+
+    /// The box of a chart or axis title is three points higher than its lines.
+    pub(super) fn title_height(&mut self, text: &str, font: &ink::Font) -> Result<f64> {
+        let line = self.measure(text, font)?.1 * font.em;
+        Ok(line * text.lines().count().max(1) as f64 + 3. * self.pt())
     }
 
     fn entries(&self, round: bool) -> Vec<Entry> {
@@ -339,86 +352,106 @@ impl Builder<'_> {
         }
         let mut font = self.font(&look.text, em * 0.85);
         font.angle = None;
-        let unit = font.em / 0.85;
+        let pt = self.pt();
         let vertical = matches!(
             position,
             LegendPosition::Left | LegendPosition::Right | LegendPosition::TopRight
         );
-        let mut band = self.plot;
-        let width = band.right - band.left;
-        let height = band.bottom - band.top;
-        let side = (width * 0.24).min(unit * 10.);
-        let rows = if vertical {
+        // Sizes in Excel and PowerPoint 16.0.20625. A line is longer than the mark of a fill.
+        let lines = |kind| matches!(kind, ChartKind::Line | ChartKind::Scatter);
+        let long = chart.series.iter().any(|series| lines(series.kind));
+        let (key, beside) = if long {
+            (12. * pt, 6. * pt)
+        } else {
+            (0.5494 * font.em, 0.2747 * font.em)
+        };
+        let usual = 6. * pt + 1.2085 * font.em;
+        let mut widths = Vec::with_capacity(count);
+        for entry in &entries {
+            let text = self.measure(&entry.name, &font)?.0 * font.em;
+            widths.push(key + 2. * beside + text);
+        }
+        let widest = widths.iter().copied().fold(0., f64::max);
+        // All gaps of a row together are a fifth of its entries.
+        let total: f64 = widths.iter().sum();
+        let gap = 0.2 * total / (count + 1) as f64;
+        let free = self.free;
+        let wide = free.right - free.left - 2. * EDGE * pt;
+        let single = 1.2 * total;
+        let columns = if vertical {
+            1
+        } else if single <= wide {
             count
         } else {
-            count.div_ceil((width / (unit * 5.)).floor().max(1.) as usize)
+            (((wide - gap) / (widest + gap)).floor().max(1.) as usize).min(count)
         };
+        let rows = count.div_ceil(columns);
         let lead = self.legend_buttons_height(fields);
-        let horizontal = (unit * (rows as f64 * 1.25 + 0.4)).min(height * 0.22) + lead;
-        let mut rest = self.plot;
-        match position {
-            LegendPosition::Left => {
-                band.right = band.left + side;
-                rest.left = band.right + em * 0.5;
-            }
-            LegendPosition::Right | LegendPosition::TopRight => {
-                band.left = band.right - side;
-                rest.right = band.left - em * 0.5;
-            }
-            LegendPosition::Top => {
-                band.bottom = band.top + horizontal;
-                rest.top = band.bottom + em * 0.5;
-            }
-            LegendPosition::Bottom => {
-                band.top = band.bottom - horizontal;
-                rest.bottom = band.top - em * 0.5;
-            }
-        }
-        if !look.overlay {
-            self.plot = rest;
-        }
-        let columns = count.div_ceil(rows);
-        let slot = (band.right - band.left) / columns as f64;
-        let free = (band.bottom - band.top - lead).max(0.);
-        let step = (free / rows as f64).min(1.45 * unit);
-        let size = lead + rows as f64 * step;
-        let top = if position == LegendPosition::TopRight {
-            band.top
+        let most = (free.bottom - free.top) * if vertical { 1. } else { 0.4 } - EDGE * pt;
+        let step = ((most - lead).max(0.) / rows as f64).min(usual);
+        let high = lead + rows as f64 * step;
+        let width = if vertical {
+            (widest + 6. * pt).min(0.4 * wide)
+        } else if rows == 1 {
+            single
         } else {
-            band.center().y - size * 0.5
+            (gap + columns as f64 * (widest + gap)).min(wide)
+        };
+        let middle = free.center();
+        let (left, top) = match position {
+            LegendPosition::Left => (free.left + EDGE * pt, middle.y - 0.5 * high),
+            LegendPosition::Right => (free.right - EDGE * pt - width, middle.y - 0.5 * high),
+            LegendPosition::TopRight => (free.right - EDGE * pt - width, free.top + EDGE * pt),
+            LegendPosition::Top => (middle.x - 0.5 * width, free.top + EDGE * pt),
+            LegendPosition::Bottom => (middle.x - 0.5 * width, free.bottom - EDGE * pt - high),
         };
         let frame = Rect {
+            left,
             top,
-            bottom: top + size,
-            ..band
+            right: left + width,
+            bottom: top + high,
         };
+        if !look.overlay {
+            match position {
+                LegendPosition::Left => self.free.left = frame.right,
+                LegendPosition::Right | LegendPosition::TopRight => self.free.right = frame.left,
+                LegendPosition::Top => self.free.top = frame.bottom,
+                LegendPosition::Bottom => self.free.bottom = frame.top,
+            }
+        }
         self.panel(frame, &look.shape, 0.)?;
         self.legend_buttons(fields, frame, !vertical)?;
-        let top = top + lead;
+        let first = frame.left + if vertical { 1.5 * pt } else { gap };
+        let mut left = first;
         for (index, entry) in entries.into_iter().enumerate() {
-            let left = band.left + (index % columns) as f64 * slot;
-            let y = top + ((index / columns) as f64 + 0.5) * step;
-            let size = (0.68 * unit).min(0.65 * step).min(slot * 0.35);
-            let key = Rect {
-                left,
-                right: left + size,
+            let column = index % columns;
+            if column == 0 {
+                left = first;
+            }
+            let y = frame.top + lead + ((index / columns) as f64 + 0.5) * step;
+            let size = (0.549 * font.em).min(0.8 * step);
+            let area = Rect {
+                left: left + beside,
+                right: left + beside + key,
                 top: y - size * 0.5,
                 bottom: y + size * 0.5,
             };
-            self.key(&entry, key)?;
-            let available = slot - size * 1.8;
+            self.key(&entry, area)?;
+            let own = widths[index].min(frame.right - left) - key - 2. * beside;
+            let start = area.right + beside;
             let center = Point {
-                x: left + size * 1.4 + available * 0.5,
+                x: start + 0.5 * own,
                 y,
             };
             self.label(
                 LabelKind::Legend(entry.hit),
                 entry.name,
                 center,
-                (available, step * 0.9),
+                (own.max(pt), 1.3 * step),
                 &font,
                 0.,
             )?;
+            left += gap + if rows == 1 { widths[index] } else { widest };
         }
         Ok(())
     }
@@ -429,7 +462,9 @@ impl Builder<'_> {
         let look = &source.look;
         let hit = Some(entry.hit);
         let ink = self.point_ink(entry.hit.series, entry.hit.point);
-        let ends = [area.left, area.right].map(|x| Point {
+        // A line runs from the start of the entry to its text.
+        let reach = 6. * self.pt();
+        let ends = [area.left - reach, area.right + reach].map(|x| Point {
             x,
             y: area.center().y,
         });
@@ -453,7 +488,7 @@ impl Builder<'_> {
         }
         let symbol = look.marker.symbol.unwrap_or(MarkerSymbol::Circle);
         let (fill, pen) = self.marker_colors(entry.hit.series, usize::MAX);
-        let radius = (area.right - area.left) * 0.35;
+        let radius = (area.bottom - area.top) * 0.5;
         let fill = fill.unwrap_or([0; 4]);
         self.symbol(symbol, area.center(), radius, fill, pen, entry.hit)
     }

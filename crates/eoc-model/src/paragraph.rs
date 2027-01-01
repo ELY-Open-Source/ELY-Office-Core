@@ -1,3 +1,6 @@
+mod decoration;
+mod frame;
+
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -5,6 +8,9 @@ use crate::{
     Alignment, Format, Model, ModelError, NumberFormat, Object, ObjectId, StyleId, Transaction,
     format_number,
 };
+
+pub use decoration::*;
+pub use frame::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineSpacing {
@@ -116,6 +122,9 @@ pub struct ParagraphFlow {
     pub keep_next: Option<bool>,
     pub keep_lines: Option<bool>,
     pub widow_control: Option<bool>,
+    pub borders: Option<Arc<ParagraphBorders>>,
+    pub shading: Option<Shading>,
+    pub frame: Option<Arc<TextFrame>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -40,6 +40,7 @@ fn outputs(state: &Snapshot) -> Vec<SheetOutput> {
 
 fn options(values: BannerValues) -> SheetOptions {
     SheetOptions {
+        screen: 96,
         style: style(),
         allow_omissions: false,
         values,

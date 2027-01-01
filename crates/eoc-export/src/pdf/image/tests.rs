@@ -14,6 +14,16 @@ const SVG:&[u8]=br##"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="2
     </svg>"##;
 
 fn sample(style: DrawingStyle, crop: Crop, x: i64, y: i64) -> (Snapshot, OutputPage) {
+    sample_of(SVG, style, crop, x, y)
+}
+
+fn sample_of(
+    source: &[u8],
+    style: DrawingStyle,
+    crop: Crop,
+    x: i64,
+    y: i64,
+) -> (Snapshot, OutputPage) {
     let mut model = Model::default();
     let (width, height) = (40 * PT, 20 * PT);
     let object = model
@@ -23,7 +33,7 @@ fn sample(style: DrawingStyle, crop: Crop, x: i64, y: i64) -> (Snapshot, OutputP
             width_emu: width as u64,
             height_emu: height as u64,
             shape: Shape::Picture(Picture {
-                data: picture_data(SVG.into()).unwrap(),
+                data: picture_data(source.into()).unwrap(),
                 crop,
                 alt_text: "EOC".into(),
             }),
@@ -272,4 +282,177 @@ fn unsupported_effects_and_overflow_are_reported_before_embedding() {
     let (snapshot, mut page) = sample(DrawingStyle::default(), Crop::default(), 1, 2);
     page.images[0].x = i64::MAX;
     assert_eq!(encode(&snapshot, &page), Err(PdfError::ResourceLimit));
+}
+
+const SIZE: [u32; 2] = [48, 32];
+
+/// A picture with soft colors, which deflates well only with predictors.
+fn scene() -> ::image::RgbImage {
+    ::image::RgbImage::from_fn(SIZE[0], SIZE[1], |x, y| {
+        ::image::Rgb([(x * 5) as u8, (y * 7) as u8, (x * 2 + y * 3) as u8])
+    })
+}
+
+/// JPEG data with an Exif orientation, a secret in its metadata and another one behind its end.
+fn camera(orientation: u8) -> Vec<u8> {
+    let mut plain = Vec::new();
+    ::image::codecs::jpeg::JpegEncoder::new_with_quality(&mut plain, 90)
+        .encode_image(&scene())
+        .unwrap();
+    let mut exif = b"Exif\0\0MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0".to_vec();
+    exif.extend([orientation, 0, 0, 0, 0, 0, 0]);
+    exif.extend(b"SECRET PLACE");
+    let mut data = vec![0xff, 0xd8, 0xff, 0xe1];
+    data.extend((exif.len() as u16 + 2).to_be_bytes());
+    data.extend(exif);
+    data.extend(&plain[2..]);
+    data.extend(b"SECRET FILM");
+    data
+}
+
+/// The data of the only stream with this attribute.
+fn stream<'a>(pdf: &'a [u8], attribute: &[u8]) -> &'a [u8] {
+    let find = |from: usize, part: &[u8]| {
+        from + pdf[from..]
+            .windows(part.len())
+            .position(|w| w == part)
+            .unwrap()
+    };
+    let start = find(find(0, attribute), b"stream\n") + 7;
+    &pdf[start..find(start, b"\nendstream")]
+}
+
+fn count(pdf: &[u8], part: &[u8]) -> usize {
+    pdf.windows(part.len()).filter(|w| *w == part).count()
+}
+
+#[test]
+fn a_photograph_keeps_its_own_samples_but_no_metadata() {
+    let source = camera(6);
+    let (snapshot, page) = sample_of(&source, Default::default(), Crop::default(), 20, 30);
+    let pdf = encode(&snapshot, &page).unwrap();
+    assert!(contains(&pdf, b"/Width 48 /Height 32"));
+    assert!(contains(&pdf, b"40 0 0 20 20 50 cm\n0 -1 1 0 0 1 cm\n/Im"));
+    assert!(!contains(&pdf, b"SECRET") && !contains(&pdf, b"Exif"));
+    let kept = ::image::load_from_memory(stream(&pdf, b"/DCTDecode")).unwrap();
+    let original = ::image::load_from_memory(&source).unwrap();
+    assert_eq!(kept.into_rgb8(), original.into_rgb8());
+}
+
+#[test]
+fn every_camera_position_is_drawn_upright() {
+    use ::image::metadata::Orientation;
+    let mut raw = ::image::RgbImage::new(3, 2);
+    for (index, pixel) in raw.pixels_mut().enumerate() {
+        pixel.0 = [index as u8; 3];
+    }
+    for exif in 1..=8 {
+        let found = stored::photograph(&camera(exif)).unwrap();
+        let matrix: Vec<f64> = found
+            .turn
+            .unwrap_or("1 0 0 1 0 0")
+            .split(' ')
+            .map(|number| number.parse().unwrap())
+            .collect();
+        let mut upright = ::image::DynamicImage::ImageRgb8(raw.clone());
+        upright.apply_orientation(Orientation::from_exif(exif).unwrap());
+        let upright = upright.into_rgb8();
+        for (x, y, pixel) in raw.enumerate_pixels() {
+            // PDF counts from the lower left corner.
+            let (u, v) = ((f64::from(x) + 0.5) / 3., 1. - (f64::from(y) + 0.5) / 2.);
+            let at = [0, 1].map(|i| matrix[i] * u + matrix[i + 2] * v + matrix[i + 4]);
+            let (w, h) = upright.dimensions();
+            let column = (at[0] * f64::from(w)) as u32;
+            let row = ((1. - at[1]) * f64::from(h)) as u32;
+            assert_eq!(upright.get_pixel(column, row), pixel, "{exif}");
+        }
+    }
+}
+
+#[test]
+fn a_cropped_photograph_does_not_take_its_hidden_part_along() {
+    let crop = Crop::new(50_000, 0, 0, 0).unwrap();
+    let (snapshot, page) = sample_of(&camera(1), Default::default(), crop, 20, 30);
+    let pdf = encode(&snapshot, &page).unwrap();
+    assert!(!contains(&pdf, b"/DCTDecode"));
+    assert!(contains(&pdf, b"/Width 24 /Height 32") && contains(&pdf, b"/FlateDecode"));
+}
+
+#[test]
+fn unusual_jpeg_data_is_decoded_here() {
+    let plain = camera(1);
+    assert!(stored::photograph(&plain).is_some());
+    let frame = plain.windows(2).position(|w| w == [0xff, 0xc0]).unwrap();
+    // Components named R, G and B are not converted by every reader.
+    let mut named = plain.clone();
+    for (index, name) in b"RGB".iter().enumerate() {
+        named[frame + 10 + 3 * index] = *name;
+    }
+    assert!(stored::photograph(&named).is_none());
+    let mut lossless = plain.clone();
+    lossless[frame + 1] = 0xc3;
+    assert!(stored::photograph(&lossless).is_none());
+    let end = plain.windows(2).rposition(|w| w == [0xff, 0xd9]).unwrap();
+    for cut in 0..end {
+        assert!(stored::photograph(&plain[..cut]).is_none(), "{cut}");
+    }
+}
+
+#[test]
+fn deflated_samples_are_the_decoded_ones() {
+    use std::io::Read;
+    let mut png = std::io::Cursor::new(Vec::new());
+    scene()
+        .write_to(&mut png, ::image::ImageFormat::Png)
+        .unwrap();
+    let (snapshot, page) = sample_of(png.get_ref(), Default::default(), Crop::default(), 20, 30);
+    let pdf = encode(&snapshot, &page).unwrap();
+    let mut rows = Vec::new();
+    flate2::read::ZlibDecoder::new(stream(&pdf, b"/FlateDecode"))
+        .read_to_end(&mut rows)
+        .unwrap();
+    let width = SIZE[0] as usize * 3;
+    let mut samples: Vec<u8> = Vec::new();
+    for row in rows.chunks_exact(width + 1) {
+        let start = samples.len();
+        for (i, value) in row[1..].iter().enumerate() {
+            let left = if i < 3 { 0 } else { samples[start + i - 3] };
+            let above = start.checked_sub(width).map_or(0, |up| samples[up + i]);
+            let corner = match start.checked_sub(width) {
+                Some(up) if i >= 3 => samples[up + i - 3],
+                _ => 0,
+            };
+            let guess = match row[0] {
+                0 => 0,
+                1 => left,
+                2 => above,
+                4 => {
+                    let [a, b, c] = [left, above, corner].map(i32::from);
+                    let near = [(a, left), (b, above), (c, corner)];
+                    near.into_iter()
+                        .min_by_key(|(side, _)| (a + b - c - side).abs())
+                        .unwrap()
+                        .1
+                }
+                other => panic!("{other}"),
+            };
+            samples.push(value.wrapping_add(guess));
+        }
+    }
+    assert!(samples == scene().into_raw());
+    assert!(rows.len() > 5 * stream(&pdf, b"/FlateDecode").len());
+}
+
+#[test]
+fn a_repeated_picture_is_stored_once() {
+    let (snapshot, mut page) = sample_of(&camera(1), Default::default(), Crop::default(), 20, 30);
+    let mut second = page.images[0];
+    second.y += 25 * PT;
+    page.images.push(second);
+    let pdf = encode(&snapshot, &page).unwrap();
+    assert_eq!(count(&pdf, b"/Subtype /Image"), 1);
+    assert_eq!(count(&pdf, b" Do\n"), 2);
+    // A page names each resource once.
+    assert_eq!(count(&pdf, b"/XObject << /Im"), 1);
+    assert_eq!(count(&pdf, b" 0 R /Im"), 0);
 }

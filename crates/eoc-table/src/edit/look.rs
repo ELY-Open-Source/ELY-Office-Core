@@ -1,6 +1,6 @@
 use eoc_model::{
-    BorderLine, CellBorders, CellLook, CellRange, EditTarget, ModelError, Object, TableError,
-    Transaction, WorksheetGrid,
+    BorderLine, CellAddress, CellBorders, CellLook, CellRange, EditTarget, Format, ModelError,
+    Object, Script, Strike, TableError, TextFormat, Transaction, Underline, WorksheetGrid,
 };
 
 use super::error;
@@ -80,6 +80,105 @@ pub fn update_look(
             apply,
         )
     })
+}
+
+/// Change the font of every cell in the range. Single characters with another font change as well.
+pub fn set_font(
+    tx: &mut Transaction<'_>,
+    range: CellRange,
+    font: &Format,
+) -> Result<(), ModelError> {
+    let stored = Format {
+        font_family: font.font_family.clone(),
+        font_size_hundredths_pt: font.font_size_hundredths_pt,
+        bold: font.bold,
+        italic: font.italic,
+        color_rgb: font.color_rgb,
+        script: font.script,
+        underline: font.underline,
+        strike: font.strike,
+        ..Format::default()
+    };
+    if stored != *font {
+        return Err(ModelError::InvalidLocation);
+    }
+    let default = tx.model().default_format().clone();
+    // A cell stores only what differs from the workbook.
+    fn apply<T: PartialEq + Clone>(slot: &mut Option<T>, new: &Option<T>, base: &Option<T>) {
+        if new.is_some() {
+            *slot = new.clone().filter(|value| base.as_ref() != Some(value));
+        }
+    }
+    let (rows, columns) = (
+        range.first_row..range.first_row + range.row_count,
+        range.first_column..range.first_column + range.column_count,
+    );
+    change(tx, range, |grid| {
+        if let Some(bold) = font.bold {
+            grid.set_bold(rows.clone(), columns.clone(), bold)?;
+        }
+        grid.update_look(rows.clone(), columns.clone(), |look| {
+            let own = &mut look.font;
+            let plain = (
+                default.italic.or(Some(false)),
+                default.color_rgb.or(Some([0; 3])),
+                default.script.or(Some(Script::Baseline)),
+            );
+            apply(
+                &mut own.font_family,
+                &font.font_family,
+                &default.font_family,
+            );
+            apply(
+                &mut own.font_size_hundredths_pt,
+                &font.font_size_hundredths_pt,
+                &default.font_size_hundredths_pt,
+            );
+            apply(&mut own.italic, &font.italic, &plain.0);
+            apply(&mut own.color_rgb, &font.color_rgb, &plain.1);
+            apply(&mut own.script, &font.script, &plain.2);
+            let lines = (
+                default.underline.or(Some(Underline::None)),
+                default.strike.or(Some(Strike::None)),
+            );
+            apply(&mut own.underline, &font.underline, &lines.0);
+            apply(&mut own.strike, &font.strike, &lines.1);
+        })?;
+        if font.font_size_hundredths_pt.is_some() || font.font_family.is_some() {
+            grid.rows.refit(rows.clone())?;
+        }
+        Ok(())
+    })?;
+    let sheet = table(tx.model(), range.table)?;
+    let rich: Vec<_> = sheet
+        .occupied(rows, columns)
+        .filter(|&(r, c)| !sheet.rich_text(r, c).is_empty())
+        .collect();
+    if rich.is_empty() {
+        return Ok(());
+    }
+    let mut next = sheet.clone();
+    for (r, c) in rich {
+        let mut runs = sheet.rich_text(r, c).to_vec();
+        for run in &mut runs {
+            run.format.overlay(font);
+        }
+        next.set_rich_text(r, c, runs).map_err(error)?;
+    }
+    tx.replace(range.table, Object::Table(next))
+}
+
+/// Give single characters of a text cell their own fonts. No runs return to the font of the cell.
+pub fn set_rich_text(
+    tx: &mut Transaction<'_>,
+    cell: CellAddress,
+    runs: Vec<TextFormat>,
+) -> Result<(), ModelError> {
+    tx.model().check_edit_target(EditTarget::Cell(cell))?;
+    let mut next = table(tx.model(), cell.table)?.clone();
+    next.set_rich_text(cell.row, cell.column, runs)
+        .map_err(error)?;
+    tx.replace(cell.table, Object::Table(next))
 }
 
 /// Draw or remove lines. The facing line of an outside neighbor is removed, so the result shows.

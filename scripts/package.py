@@ -11,26 +11,27 @@ import os
 import posixpath
 import re
 import shutil
-import stat
 import subprocess
 import sys
 import tarfile
 import time
 import tomllib
-import zipfile
 from functools import partial
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from urllib.request import urlopen
 
-from release_imports import BINARIES, check_imports, release_programs
+from release_imports import check_imports, release_programs
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = tomllib.loads((ROOT / "specs/release.toml").read_text("utf-8"))
 SUMS = "SHA256SUMS"
 WINDOWS, MACOS = sys.platform == "win32", sys.platform == "darwin"
 SUFFIX = ".exe" if WINDOWS else ""
+PROGRAM = "eoc"
+# The same file under a second name, which hosts start. A copy of it works as well, but takes its size again.
+LINK, LINKED = PurePosixPath(f"bin/eoc-worker{SUFFIX}"), PurePosixPath(f"bin/{PROGRAM}{SUFFIX}")
 DYNAMIC, STATIC = (
     ("eoc_ffi.dll", "eoc_ffi.lib") if WINDOWS else
     ("libeoc_ffi.dylib", "libeoc_ffi.a") if MACOS else ("libeoc_ffi.so", "libeoc_ffi.a")
@@ -141,23 +142,20 @@ def build(target, stamp, work):
     env |= extra
     contained = target.get("self_contained_rustflags", [])
     common = ["--profile", "dist", "--frozen", "--target", target["triple"], "--message-format=json-render-diagnostics"]
-    programs = [part for name in BINARIES for part in ("-p", name)]
     library = ["-p", "eoc-ffi", "--lib", "--crate-type"]
     arguments = target.get("library_args", [])
     # The Rust library of the crate would rule out link-time optimization of the C libraries.
-    # Both programs at once need more memory than a build machine may have. Naming both packages keeps one feature set.
-    steps = [([["build", *common, *programs, "--bin", name] for name in BINARIES.values()], contained)]
+    steps = [(["build", *common, "-p", "eoc-cli", "--bin", PROGRAM], contained)]
     if contained:
-        steps += [([["rustc", *common, *library, "cdylib", "--", *arguments]], contained),
-                  ([["rustc", *common, *library, "staticlib"]], [])]
+        steps += [(["rustc", *common, *library, "cdylib", "--", *arguments], contained),
+                  (["rustc", *common, *library, "staticlib"], [])]
     else:
-        steps += [([["rustc", *common, *library, "cdylib,staticlib", "--", *arguments]], [])]
+        steps += [(["rustc", *common, *library, "cdylib,staticlib", "--", *arguments], [])]
     built, kept = {}, work / "built"
     kept.mkdir()
-    for commands, more in steps:
-        encoded = env | {"CARGO_ENCODED_RUSTFLAGS": "\x1f".join([*flags, *more])}
-        messages = "".join(read("cargo", *command, cwd=ROOT, env=encoded) for command in commands)
-        programs_built = release_programs(messages) if commands[0][0] == "build" else {}
+    for command, more in steps:
+        messages = read("cargo", *command, cwd=ROOT, env=env | {"CARGO_ENCODED_RUSTFLAGS": "\x1f".join([*flags, *more])})
+        programs_built = release_programs(messages, (PROGRAM,)) if command[0] == "build" else {}
         found = {f"{name}{SUFFIX}": path for name, path in programs_built.items()}
         for line in messages.splitlines():
             record = json.loads(line)
@@ -173,7 +171,7 @@ def build(target, stamp, work):
     profiles = tomllib.loads((ROOT / "Cargo.toml").read_text("utf-8"))["profile"]
     settings = {
         "cargo": read("cargo", "--version", cwd=ROOT).strip(),
-        "cargo_commands": [command for commands, _ in steps for command in commands],
+        "cargo_commands": [command for command, _ in steps],
         "rustflags": recorded, "self_contained_rustflags": contained, "environment": extra,
         "profile": profiles["release"] | profiles["dist"],
         "target_features": sorted(re.findall(r'target_feature="([^"]+)"', read(
@@ -186,7 +184,7 @@ def place_stripped(built, folder):
     """Copy the programs and libraries without debug information, which goes to symbols."""
     symbols = folder / "symbols"
     symbols.mkdir()
-    programs = [f"{name}{SUFFIX}" for name in BINARIES.values()]
+    programs = [LINKED.name]
     placed = {name: folder / "bin" / name for name in programs}
     placed[DYNAMIC] = folder / ("bin" if WINDOWS else "lib") / DYNAMIC
     placed[STATIC] = folder / "lib" / STATIC
@@ -265,6 +263,15 @@ def copy_sources(folder):
         manifest.write_text(text, "utf-8", newline="\n")
 
 
+def stripped_bytes(paths):
+    """The space that the files take on disk. Two names count once only when they are one file."""
+    counted = []
+    for path in paths:
+        if path.stat().st_nlink == 1 or not any(path.samefile(other) for other in counted):
+            counted.append(path)
+    return sum(path.stat().st_size for path in counted)
+
+
 def assemble(target, compiler, commit, stamp, output, work):
     version = tomllib.loads((ROOT / "Cargo.toml").read_text("utf-8"))["workspace"]["package"]["version"]
     name = f"eoc-{version}-{target['triple']}"
@@ -272,12 +279,14 @@ def assemble(target, compiler, commit, stamp, output, work):
     folder.mkdir()
     built, settings = build(target, stamp, work)
     shipped, static = place_stripped(built, folder)
+    # Signing can replace a file, which would part it from a link made before.
+    (folder / LINK).hardlink_to(folder / LINKED)
     system = {}
     for path in shipped:
         system[path.name] = {"imports": check_imports(path), "requires": check_baseline(target, path)}
     for path in (*shipped, static):
         check_paths(path)
-    size = sum(path.stat().st_size for path in shipped)
+    size = stripped_bytes([*shipped, folder / LINK])
     if size > SPEC["size_limit"]:
         raise ValueError(("size", size, SPEC["size_limit"]))
     copy_sources(folder)
@@ -288,7 +297,7 @@ def assemble(target, compiler, commit, stamp, output, work):
     for sample, _ in EXAMPLES.values():
         shutil.copyfile(ROOT / "tests/fixtures/entries" / sample, folder / "examples/files" / sample)
     shutil.copyfile(ROOT / "LICENSE", folder / "LICENSE")
-    binaries = [part for path in (*shipped, static) for part in ("--binary", path)]
+    binaries = [part for path in (*shipped, folder / LINK, static) for part in ("--binary", path)]
     run(sys.executable, "-B", ROOT / "scripts/licenses.py", "write", folder / "licenses", "--target", target["triple"],
         *binaries, cwd=ROOT, env={**os.environ, "SOURCE_DATE_EPOCH": stamp})
     record = {
@@ -297,7 +306,8 @@ def assemble(target, compiler, commit, stamp, output, work):
         "static_library_runtime": target.get("static_library_runtime", target["runtime"]), "cpu": target["cpu"],
         "optional": target["optional"], "graphics": target["graphics"],
         "graphics_feature": target["graphics_feature"], "rustc": compiler.strip().splitlines(),
-        **settings, "programs": system, "stripped_bytes": size, "size_limit": SPEC["size_limit"],
+        **settings, "programs": system, "hard_links": {str(LINK): str(LINKED)},
+        "stripped_bytes": size, "size_limit": SPEC["size_limit"],
     }
     (folder / "release.json").write_text(json.dumps(record, indent=1) + "\n", "utf-8", newline="\n")
     files = sorted(path for path in folder.rglob("*") if path.is_file())
@@ -314,65 +324,57 @@ def assemble(target, compiler, commit, stamp, output, work):
 def pack(folder, stamp, output):
     """Write an archive that depends only on the content and the time of the commit."""
     files = sorted(path for path in folder.rglob("*") if path.is_file())
-    programs = {*(f"{name}{SUFFIX}" for name in BINARIES.values()), DYNAMIC}
-    if WINDOWS:
-        archive = output / f"{folder.name}.zip"
-        with zipfile.ZipFile(archive, "x", zipfile.ZIP_DEFLATED, compresslevel=9) as package:
-            for path in files:
-                item = zipfile.ZipInfo(path.relative_to(folder.parent).as_posix(), time.gmtime(stamp)[:6])
-                item.compress_type = zipfile.ZIP_DEFLATED
-                package.writestr(item, path.read_bytes())
-        return archive
     archive = output / f"{folder.name}.tar.gz"
     with archive.open("xb") as raw, gzip.GzipFile("", "wb", 9, raw, 0) as packed:
         with tarfile.open(fileobj=packed, mode="w", format=tarfile.PAX_FORMAT) as package:
             for path in files:
+                if path == folder / LINK:
+                    continue
                 item = tarfile.TarInfo(path.relative_to(folder.parent).as_posix())
                 item.size, item.mtime = path.stat().st_size, stamp
-                item.mode = 0o755 if path.name in programs else 0o644
+                item.mode = 0o755 if path.name in (LINKED.name, DYNAMIC) else 0o644
                 with path.open("rb") as content:
                     package.addfile(item, content)
+            # A link has to follow the file it names.
+            item = tarfile.TarInfo(str(folder.name / LINK))
+            item.type, item.linkname, item.mtime, item.mode = tarfile.LNKTYPE, str(folder.name / LINKED), stamp, 0o755
+            package.addfile(item)
     return archive
 
 
 def place_members(members, work):
-    """Write (name, kind, executable, open) members below work, or nothing when one of them is refused."""
-    planned = {}
+    """Write (name, kind, executable, open) members below work, or nothing when one of them is refused.
+
+    The only link that passes is the second name of the program. Its last value is the name that it links to."""
+    planned, links = {}, {}
     for name, kind, executable, content in members:
         path = PurePosixPath(name)
-        if kind not in ("file", "folder"):
-            raise ValueError(("kind", name))
         if path.is_absolute() or not path.parts or ".." in path.parts or re.search(r"[\\:\0]", name):
             raise ValueError(("name", name))
-        if kind == "file":
-            if path in planned:
+        if kind == "link" and path == path.parts[0] / LINK and PurePosixPath(content) == path.parts[0] / LINKED \
+                and PurePosixPath(content) in planned:
+            kind = "program link"
+        if kind not in ("file", "folder", "program link"):
+            raise ValueError(("kind", name))
+        if kind != "folder":
+            if path in planned or path in links:
                 raise ValueError(("twice", name))
-            planned[path] = executable, content
+            (planned if kind == "file" else links)[path] = executable, content
     for path, (executable, content) in planned.items():
         target = work / path
         target.parent.mkdir(parents=True, exist_ok=True)
         with content() as source, target.open("xb") as output:
             shutil.copyfileobj(source, output)
         target.chmod(0o755 if executable else 0o644)
-
-
-def zip_kind(item):
-    # Archives made on Windows carry no file type.
-    kind = stat.S_IFMT(item.external_attr >> 16)
-    if item.is_dir():
-        return "folder" if kind in (0, stat.S_IFDIR) else "other"
-    return "file" if kind in (0, stat.S_IFREG) else "other"
+    for path, (_, content) in links.items():
+        (work / path).hardlink_to(work / content)
 
 
 def extract(archive, work):
-    if archive.suffix == ".zip":
-        with zipfile.ZipFile(archive) as package:
-            place_members([(item.orig_filename, zip_kind(item), item.external_attr >> 16 & 0o100, partial(package.open, item))
-                           for item in package.infolist()], work)
-    else:
-        with tarfile.open(archive) as package:
-            place_members([(item.name, "file" if item.isfile() else "folder" if item.isdir() else "other",
-                            item.mode & 0o100, partial(package.extractfile, item)) for item in package], work)
+    with tarfile.open(archive) as package:
+        place_members([(item.name, "file" if item.isfile() else "folder" if item.isdir() else "link" if item.islnk() else "other",
+                        item.mode & 0o100, item.linkname if item.islnk() else partial(package.extractfile, item))
+                       for item in package], work)
     folder, = work.iterdir()
     listed = dict(reversed(line.split("  ", 1)) for line in (folder / SUMS).read_text("utf-8").splitlines())
     found = {path.relative_to(folder).as_posix(): digest(path) for path in folder.rglob("*")
@@ -418,7 +420,7 @@ def compile_c(folder, source, headers, linked, work, env):
 
 def check_symbols(folder):
     """Every shipped program must match its separate debug information and hold none itself."""
-    for path in [*(folder / "bin").iterdir(), *(folder / "lib").glob("*.so"), *(folder / "lib").glob("*.dylib")]:
+    for path in [folder / LINKED, folder / ("bin" if WINDOWS else "lib") / DYNAMIC]:
         if WINDOWS:
             listed = read("llvm-readobj", "--coff-debug-directory", path)
             name, = re.findall(r"PDBFileName: (.+)", listed)
@@ -449,13 +451,15 @@ def verify(archive):
         if record["target"] != target["triple"]:
             raise ValueError(record["target"])
         check_symbols(folder)
-        for path in [*(folder / "bin").iterdir(), folder / ("bin" if WINDOWS else "lib") / DYNAMIC]:
+        if not (folder / LINK).samefile(folder / LINKED):
+            raise ValueError(LINK.name)
+        for path in [folder / LINKED, folder / ("bin" if WINDOWS else "lib") / DYNAMIC]:
             if check_imports(path) != record["programs"][path.name]["imports"]:
                 raise ValueError(path.name)
             check_baseline(target, path)
         files, clients = folder / "examples/files", work / "clients"
         clients.mkdir()
-        eoc, worker = folder / f"bin/eoc{SUFFIX}", folder / f"bin/eoc-worker{SUFFIX}"
+        eoc, worker = folder / LINKED, folder / LINK
         if read(eoc, "--version") != f"eoc {record['version']}\n":
             raise ValueError("version")
 

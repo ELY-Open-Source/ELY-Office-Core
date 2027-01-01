@@ -82,6 +82,14 @@ fn explicit_symbols_use_storage_calls_without_rewriting_syntax_inside_other_toke
             r#"=LAMBDA(x,x*2)(4)&"_xlfn.STDEV.S(""#,
         ),
         ("=_xlfn.SINGLE(A1+1)*_xlfn.SINGLE(A1%)", "=@(A1+1)*@(A1%)"),
+        (
+            "=_xlfn.LAMBDA(_xlpm.x,_xlop.y,IF(_xlfn.ISOMITTED(_xlpm.y),_xlpm.x,_xlpm.y))(1)",
+            "=LAMBDA(x,[y],IF(ISOMITTED(y),x,y))(1)",
+        ),
+        (
+            "=_xlfn.GROUPBY(A1:A3,B1:B3,_xlfn.HSTACK(_xleta.SUM,_xleta.STDEV.S))",
+            "=GROUPBY(A1:A3,B1:B3,HSTACK(SUM,STDEV.S))",
+        ),
     ] {
         assert_eq!(from_excel_formula(stored).unwrap(), shown);
     }

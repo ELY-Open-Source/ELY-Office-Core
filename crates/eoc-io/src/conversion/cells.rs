@@ -240,6 +240,24 @@ fn same_cells(
     written.next().is_none()
 }
 
+/// The same lines in the same cells, which read the same cells of the same worksheets.
+fn same_sparklines(before: (&Model, &Table), after: (&Model, &Table)) -> bool {
+    let places = |(model, table): (&Model, &Table)| -> Vec<_> {
+        let lines = table.annotations().sparklines.iter();
+        lines
+            .map(|line| {
+                let source = line.source;
+                let sheet = model.order().iter().position(|&id| id == source.table);
+                let range = (source.first_row, source.first_column);
+                let size = (source.row_count, source.column_count);
+                let cell = (line.anchor.row, line.anchor.column);
+                (cell, sheet, range, size, line.absolute)
+            })
+            .collect()
+    };
+    places(before) == places(after)
+}
+
 // Removing each match detects duplicate merges in any order.
 type Merges = BTreeSet<(u32, u32, u32, u32)>;
 
@@ -257,7 +275,7 @@ pub(super) fn verify(expected: &Model, actual: &Model, output: &Package) -> Resu
             return Err(Error::Unrepresentable);
         };
         odf::sheet::rules::verify(&left.annotations().rules, &right.annotations().rules, open)?;
-        if !left.annotations().sparklines.is_empty() || !right.annotations().sparklines.is_empty() {
+        if !same_sparklines((expected, left), (actual, right)) {
             return Err(Error::Unrepresentable);
         }
         if !left.same_number_formats(right, crate::MAX_EXPANDED_BYTES)?

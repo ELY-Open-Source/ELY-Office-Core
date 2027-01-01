@@ -138,14 +138,11 @@ impl Pager<'_> {
         }
         let mut p = self.paragraph(content, i64::MAX, 0, flow, Alignment::Start, None)?;
         p.hanging = false;
-        let mut style = content
-            .styles
-            .first()
-            .filter(|r| r.bytes.start == 0)
-            .map_or(&self.options.default_style, |r| &r.style)
-            .clone();
-        word_features(self.model, &mut style);
-        let mut ranges = Vec::new();
+        let mut style = self.options.default_style.clone();
+        let mut ranges = content.styles_in(&(0..label.text.len()));
+        for style in std::iter::once(&mut style).chain(ranges.iter_mut().map(|r| &mut r.style)) {
+            word_features(self.model, style);
+        }
         self.script_fonts(&label.text, &style, &mut ranges);
         let value = self.fonts.layout(&label.text, &style, &ranges, &p)?;
         let [line] = value.lines.as_slice() else {

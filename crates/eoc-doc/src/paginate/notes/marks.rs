@@ -132,6 +132,9 @@ pub(in crate::paginate) fn insert(
             .filter(|run| run.bytes.contains(&at))
             .map(|run| run.format.clone())
             .unwrap_or_default();
+        if let Some(family) = &mark.family {
+            format.font_family = Some(family.clone());
+        }
         format.script = Some(Script::Superscript);
         content.styles.push(StyledRange {
             bytes: mark.display.clone(),
@@ -225,10 +228,15 @@ impl Pager<'_> {
             value.push_str(&content.text[previous..at]);
             let start = value.len();
             value.push_str(&label);
+            let family = match label.chars().next() {
+                Some(sign) => self.model.inserted_family(content.object, byte, sign)?,
+                None => None,
+            };
             content.note_marks.push(Anchor {
                 index,
                 at,
                 display: start..value.len(),
+                family,
             });
             previous = at;
         }

@@ -1,6 +1,6 @@
 use std::io::Write;
 
-use eoc_model::{Alignment, Break, LineSpacing, Object, Script};
+use eoc_model::{Alignment, Break, LineSpacing, Object, Script, UnreadKind, UnreadPlace};
 
 use super::binary::{uint, word};
 use super::fib::{CHARACTERS, CLX, FIELDS, FONTS, PARAGRAPHS, SECTIONS, STYLES};
@@ -564,8 +564,45 @@ fn non_body_stories_and_hidden_text_never_leak_into_ordinary_paragraphs() -> Res
             .count()
             == 2
     );
+    let unread = model.unread().iter();
+    let unread = unread.map(|u| (u.kind, u.place, u.bytes.clone()));
+    assert_eq!(
+        unread.collect::<Vec<_>>(),
+        [
+            (
+                UnreadKind::Note,
+                UnreadPlace::After(None),
+                TEXT + 5..TEXT + 6
+            ),
+            (
+                UnreadKind::Block,
+                UnreadPlace::After(None),
+                TEXT + 7..TEXT + 8
+            ),
+        ]
+    );
     put32(&mut sample.word, 80, 3);
     invalid(&sample)
+}
+
+#[test]
+fn a_label_that_is_not_read_is_recorded_at_its_paragraph() -> Result<()> {
+    let mut sample = Sample::simple(b"A\rB\rC\r");
+    sample.page(
+        true,
+        TEXT,
+        &[
+            (TEXT + 2, &[0, 0, 0x0b, 0x46, 1, 0]),
+            (TEXT + 4, &[0, 0, 0x0b, 0x46, 0, 0]),
+            (TEXT + 6, &[]),
+        ],
+    );
+    let (model, losses, _) = read(&sample.pack()?, 0..3)?;
+    assert!(!losses.is_empty());
+    let [label] = model.unread() else { panic!() };
+    assert_eq!(label.kind, UnreadKind::Text);
+    assert_eq!(label.place, UnreadPlace::Inside(model.order()[0]));
+    Ok(())
 }
 
 #[test]

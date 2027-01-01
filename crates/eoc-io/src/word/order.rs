@@ -12,6 +12,8 @@ pub(crate) struct SourceParagraph<'a, 'i> {
     pub node: Node<'a, 'i>,
     pub fixed: bool,
     pub repeatable: bool,
+    /// Its whole content may go with it, also marks that begin and end inside it.
+    pub removable: bool,
     /// Set for the entries that follow the first one of a contents list.
     pub entry: Option<Entry>,
 }
@@ -259,6 +261,7 @@ pub(crate) fn write<'a, 'i, 'm>(
     }
     let xml = body.document().input_text();
     let ranges = ranges(body)?;
+    let odf = body.has_tag_name((OFFICE, "text"));
     let mut sources = BTreeMap::new();
     let mut previous_end = None;
     let mut group = 0;
@@ -266,13 +269,24 @@ pub(crate) fn write<'a, 'i, 'm>(
         let mut source = nodes.next().ok_or(Error::InvalidPackage)?;
         let span = source.node.range();
         let index = ranges.partition_point(|r| r.end <= span.start);
+        let crossed = ranges[index..]
+            .iter()
+            .take_while(|r| r.start < span.end)
+            .any(|r| r.start < span.start || r.end > span.end);
+        // New text may stand before a paragraph unless a range that began earlier goes on there.
+        let open = !odf
+            && source.node.parent_element() == Some(body)
+            && ranges[index..]
+                .first()
+                .is_none_or(|r| r.start >= span.start);
+        source.removable &= source.node.parent_element() == Some(body) && !crossed;
         source.fixed |= source.node.parent_element() != Some(body)
             || ranges.get(index).is_some_and(|r| r.start < span.end);
         if source.fixed || previous_end.is_none_or(|end| !xml[end..span.start].trim().is_empty()) {
             group += 1;
         }
         previous_end = (!source.fixed).then_some(span.end);
-        sources.insert(id, (group, source));
+        sources.insert(id, (group, source, open));
     }
     if nodes.next().is_some() {
         return Err(Error::InvalidPackage);
@@ -280,10 +294,10 @@ pub(crate) fn write<'a, 'i, 'm>(
     let mut fragment = |id| {
         let origin = after.copy_source(id).unwrap_or(id);
         let source = match sources.get(&origin) {
-            Some((_, p)) if origin != id && (p.fixed || !p.repeatable) => {
+            Some((_, p, _)) if origin != id && (p.fixed || !p.repeatable) => {
                 return Err(Error::Unrepresentable);
             }
-            Some((_, p)) => Some((origin, p.node)),
+            Some((_, p, _)) => Some((origin, p.node)),
             None => None,
         };
         let result = render(source, id)?;
@@ -294,14 +308,14 @@ pub(crate) fn write<'a, 'i, 'm>(
     let mut next = target.units.iter().copied().peekable();
     let mut emitter = Emitter::default();
     for &id in original.units {
-        let (group, slot) = &sources[&id];
+        let (group, slot, open) = &sources[&id];
         let span = slot.node.range();
         if !kept.contains(&id) {
             if let Some(entry) = slot.entry.as_ref().filter(|entry| entry.removable) {
                 if let Some(closing) = &entry.closing {
                     emitter.close(xml, closing)?;
                 }
-            } else if slot.fixed || !slot.repeatable {
+            } else if !slot.removable && (slot.fixed || !slot.repeatable) {
                 return Err(Error::Unrepresentable);
             }
             edits.replace(span, String::new());
@@ -311,7 +325,7 @@ pub(crate) fn write<'a, 'i, 'm>(
             let listed = slot.entry.is_some()
                 && matches!(after.object(new)?, Object::Paragraph(_))
                 && after.paragraph_properties(new)?.continues_contents;
-            if slot.fixed && !listed {
+            if slot.fixed && !listed && !open {
                 return Err(Error::Unrepresentable);
             }
             emitter.push(span.start..span.start, Some(fragment(new)?), edits);

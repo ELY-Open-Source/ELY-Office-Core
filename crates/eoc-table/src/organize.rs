@@ -9,6 +9,7 @@ pub use filter::{
     reapply_filters,
 };
 pub(crate) use filter::{is_database, resize_filters, sync_database, wildcard};
+pub(crate) use paste::copy_style;
 pub use paste::{Paste, PasteOptions, paste_special};
 pub use text::{
     Find, RecordEnding, SearchIn, SplitOptions, delimited_row, find, replace_all, split_columns,

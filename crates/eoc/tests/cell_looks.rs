@@ -445,8 +445,8 @@ fn theme_and_indexed_colors_resolve_through_cells_rows_and_columns() -> Result<(
         let mut session = Session::default();
         let file = session.open_bytes(&bytes)?;
         let state = session.document(file)?.snapshot()?;
-        // 4F81BD lightened by half in HSL luminance.
-        let blue = Some([0xa7, 0xc0, 0xde]);
+        // 4F81BD lightened by half in Excel's color steps.
+        let blue = Some([0xa7, 0xbf, 0xde]);
         for (r, c) in [(0, 0), (0, 1), (0, 2), (2, 2), (1_048_575, 2)] {
             assert_eq!(fill(&state, r, c), blue, "{class:?} {r},{c}");
         }

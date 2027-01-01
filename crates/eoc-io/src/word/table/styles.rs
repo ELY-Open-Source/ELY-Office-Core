@@ -112,11 +112,22 @@ impl<'a, 'i> Styles<'a, 'i> {
             look: Look::read(pr, w, rows, columns)?,
             layers: BTreeMap::new(),
             margins: [None; 4],
+            alignment: None,
+            indent: None,
         };
+        if !chain.is_empty() {
+            // Without margins in its styles a table has none. Only a table without any style gets some.
+            result.margins = [None, Some(0), None, Some(0)];
+        }
         for node in chain.into_iter().rev() {
             if let Some(pr) = one(node, w, "tblPr")? {
                 result.bands(pr, w)?;
+                result.place(pr, self.class)?;
                 geometry::margins(pr, self.class, "tblCellMar", &mut result.margins)?;
+            }
+            if built_in(node, w)? {
+                // Word has margins of its own for this style, whatever the file states there.
+                result.margins = [None, Some(108), None, Some(108)];
             }
             result.layers.entry(0).or_default().read(node, self)?;
             let mut seen = 0;
@@ -140,10 +151,18 @@ impl<'a, 'i> Styles<'a, 'i> {
         }
         if let Some(pr) = pr {
             result.bands(pr, w)?;
+            result.place(pr, self.class)?;
             geometry::margins(pr, self.class, "tblCellMar", &mut result.margins)?;
         }
         Ok(result)
     }
+}
+
+/// Whether this is the table style that every document of Word begins with.
+fn built_in(style: Node<'_, '_>, w: &str) -> Result<bool> {
+    let name = one(style, w, "name")?.and_then(|n| n.attribute((w, "val")));
+    let default = on(style.attribute((w, "default")), false)?;
+    Ok(default && name.is_some_and(|name| name.eq_ignore_ascii_case("Normal Table")))
 }
 
 #[derive(Default)]
@@ -190,7 +209,7 @@ impl Text {
     pub fn paragraph(&mut self, pr: Node<'_, '_>, class: Conformance) -> Result<()> {
         let w = class.word();
         self.align = properties::alignment(pr, class)?.or(self.align);
-        let mut flow = flow::read_style(pr, w)?;
+        let mut flow = flow::read_style(pr, w, None)?;
         flow.inherit(&self.flow);
         self.flow = flow;
         Ok(())
@@ -272,10 +291,18 @@ pub(super) fn run(pr: Node<'_, '_>, w: &str, theme: Option<&Theme>) -> Result<Fo
 pub(super) struct Rules {
     pub look: Look,
     pub margins: Margins,
+    pub alignment: Option<Alignment>,
+    pub indent: Option<i32>,
     layers: BTreeMap<u16, Layer>,
 }
 
 impl Rules {
+    fn place(&mut self, pr: Node<'_, '_>, class: Conformance) -> Result<()> {
+        self.alignment = properties::table_alignment(pr, class)?.or(self.alignment);
+        self.indent = geometry::indent(pr, class.word())?.or(self.indent);
+        Ok(())
+    }
+
     fn bands(&mut self, pr: Node<'_, '_>, w: &str) -> Result<()> {
         for (name, size) in [
             ("tblStyleRowBandSize", &mut self.look.row_band),
@@ -339,6 +366,11 @@ impl Rules {
             geometry::inherit_margins(&mut margins, layer.margins);
         }
         Ok(((row, header), vertical, margins))
+    }
+
+    pub fn lines(&self) -> [Option<Option<CellBorder>>; 6] {
+        let whole = self.layers.get(&0);
+        whole.map_or([None; 6], |layer| layer.decoration.borders)
     }
 
     pub fn cell(&self, mask: u16, row: u32, place: Extent) -> CellLayout {

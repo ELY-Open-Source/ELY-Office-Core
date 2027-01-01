@@ -1,7 +1,7 @@
 use eoc_model::{
-    CellAddress, CellKind, CommentId, DefinedName, Document, Model, ModelError, Object, ObjectId,
-    SheetProtection, SheetVisibility, Snapshot, Table, Transaction, Version, WORKSHEET_COLUMNS,
-    WORKSHEET_ROWS, Worksheet,
+    CalculatedValue, CellAddress, CellKind, CellValue, CommentId, DefinedName, Document, Model,
+    ModelError, Object, ObjectId, SheetProtection, SheetVisibility, Snapshot, Table, Transaction,
+    Version, WORKSHEET_COLUMNS, WORKSHEET_ROWS, Worksheet,
 };
 
 use crate::formula::{self, Reference, quote_sheet, valid_name, valid_sheet_name};
@@ -40,6 +40,20 @@ fn named(name: &str) -> Worksheet {
         visibility: SheetVisibility::Visible,
         protection: SheetProtection::None,
     }
+}
+
+/// The result of a formula. Before its calculation this is the value that the file holds.
+/// It can be out of date, so what shows it has to say so. None for a formula without any value.
+pub fn last_value(snapshot: &Snapshot, at: CellAddress) -> Option<CalculatedValue> {
+    if let Some(value) = snapshot.shown_result(at) {
+        return Some(value.clone());
+    }
+    let Object::Table(table) = snapshot.model().object(at.table).ok()? else {
+        return None;
+    };
+    let cell = table.cell(at.row, at.column)?;
+    let formula = matches!(table.value(at.row, at.column), CellValue::Formula(_));
+    (formula && !cell.text.is_empty()).then(|| CalculatedValue::Text(cell.text.clone()))
 }
 
 pub fn new_workbook() -> Result<Document, ModelError> {

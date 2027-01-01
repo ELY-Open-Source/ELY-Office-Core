@@ -89,6 +89,11 @@ fn extension(node: Node<'_, '_>) -> Option<&'static str> {
         .find_map(|&(key, name)| uri.eq_ignore_ascii_case(key).then_some(name))
 }
 
+/// An extension of a worksheet with the groups of its sparklines.
+pub(crate) fn holds_sparklines(ext: Node<'_, '_>) -> bool {
+    ext.tag_name().name() == "ext" && extension(ext) == Some("sparklineGroups")
+}
+
 pub(super) fn present(sheet: Node<'_, '_>) -> bool {
     sheet.children().filter(Node::is_element).any(|n| {
         let name = n.tag_name().name();
@@ -268,15 +273,13 @@ pub(super) fn convert(
     styles: &Differentials,
 ) -> Result<String> {
     let data = table(model, id)?.annotations();
-    if data.is_empty() {
+    let mut target = data.clone();
+    target.sparklines.clear();
+    if target.is_empty() {
         return Ok(xml);
     }
-    if !data.sparklines.is_empty() {
-        return Err(Error::Unrepresentable);
-    }
-    let mut target = data.clone();
     for rule in &mut target.rules {
-        if matches!(rule.settings, RuleSettings::Preserved(_)) {
+        if rule.settings.is_fixed() {
             return Err(Error::Unrepresentable);
         }
         sheet_names(rule, |name| {

@@ -131,7 +131,7 @@ fn position(model: &Model, id: ObjectId, byte: usize) -> Result<usize, ModelErro
     let revisions = model.revisions(id)?;
     let next = revisions
         .iter()
-        .position(|r| r.bytes.end > byte || r.only_mark());
+        .position(|r| r.bytes.end > byte || r.only_mark() || r.end);
     Ok(next.unwrap_or(revisions.len()))
 }
 
@@ -178,10 +178,11 @@ pub(super) fn publish(
         tx.replace_utf8(EditTarget::Object(id), &edits)?;
     }
     restore_formats(tx, id, &sequence.patches())?;
-    install(tx.0, id, sequence.revisions()?)
+    install(tx.0, id, sequence.revisions()?)?;
+    tx.0.relink_changes(id)
 }
 
-fn sequence(model: &Model, id: ObjectId) -> Result<Sequence, ModelError> {
+pub(super) fn sequence(model: &Model, id: ObjectId) -> Result<Sequence, ModelError> {
     let (text, formats) = (paragraph(model, id)?, model.text_formats(id)?);
     Ok(Sequence::new(text, formats, model.revisions(id)?))
 }
@@ -278,6 +279,34 @@ impl Transaction<'_> {
 }
 
 impl Document {
+    pub fn track_split(
+        &self,
+        expected: Version,
+        id: ObjectId,
+        at: usize,
+        author: &str,
+        created_unix_ms: Option<i64>,
+    ) -> Result<Snapshot, ModelError> {
+        self.edit(expected, |tx| {
+            tx.track_split(id, at, author, created_unix_ms).map(drop)
+        })
+    }
+
+    /// Removes everything between two places, which can lie in different paragraphs.
+    pub fn track_removal(
+        &self,
+        expected: Version,
+        from: (ObjectId, usize),
+        to: (ObjectId, usize),
+        author: &str,
+        created_unix_ms: Option<i64>,
+    ) -> Result<Snapshot, ModelError> {
+        self.edit(expected, |tx| {
+            tx.track_removal(from, to, author, created_unix_ms)
+                .map(drop)
+        })
+    }
+
     /// Replacements create adjacent deletion and insertion marks that can be decided independently.
     pub fn track_text(
         &self,
@@ -378,6 +407,7 @@ impl Document {
                 Revision {
                     id: key,
                     bytes: from..from,
+                    end: false,
                     removed: Vec::new(),
                     author: author.to_owned(),
                     created_unix_ms,
@@ -392,6 +422,7 @@ impl Document {
                 Revision {
                     id: key,
                     bytes: destination,
+                    end: false,
                     removed: Vec::new(),
                     author: author.to_owned(),
                     created_unix_ms,

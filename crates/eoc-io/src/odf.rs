@@ -551,6 +551,10 @@ pub(super) fn read_range(
             let mut display = crate::conversion::sheets::table_styles(root, styles)?;
             let grid = sheet::grid::Reader::new(root, styles, parts)?;
             let rules = sheet::rules::Reader::new(body, &grid)?;
+            let defaults = grid.text_defaults();
+            if defaults != eoc_model::Format::default() {
+                model.set_document_format(Some(defaults))?;
+            }
             let parents = sheet::notes::parents(root);
             let mut names = crate::sheet::Names::default();
             for node in units(body, app).take(range.start) {

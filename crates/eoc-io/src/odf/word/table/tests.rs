@@ -273,6 +273,8 @@ fn formatted() -> Result<Table> {
     let mut layout = TableLayout {
         fixed: true,
         widths: vec![1440, 1440, 577, 2331],
+        alignment: Some(Alignment::End),
+        indent: Some(-77),
         header_rows: 1,
         ..TableLayout::default()
     };
@@ -425,7 +427,7 @@ fn styles_in_both_parts_and_repeated_cells_keep_names_and_local_overrides() -> R
 }
 
 #[test]
-fn cell_padding_is_kept_and_only_a_left_aligned_table_without_margins_is_read() -> Result<()> {
+fn cell_padding_and_the_place_of_a_table_are_kept_and_other_places_are_refused() -> Result<()> {
     let styles = format!(
         r##"<office:automatic-styles xmlns:s="{STYLE}" xmlns:f="{FO}"><s:style s:name="T" s:family="table">
 <s:table-properties s:width="100pt" t:align="left" f:margin-top="0pt" f:margin-bottom="0cm" xmlns:t="{TABLE}"/></s:style>
@@ -450,8 +452,34 @@ fn cell_padding_is_kept_and_only_a_left_aligned_table_without_margins_is_read() 
         assert!(saved.contains(r#"fo:padding-left="5.40pt""#));
         assert!(saved.contains(r#"table:align="left""#));
         assert_eq!(load(&saved)?, table);
+        let left = r#"margin-top="0pt""#;
+        for (from, to, alignment, indent) in [
+            (
+                r#"align="left""#,
+                r#"align="center""#,
+                Some(Alignment::Center),
+                None,
+            ),
+            (
+                r#"align="left""#,
+                r#"align="right""#,
+                Some(Alignment::End),
+                None,
+            ),
+            (left, r#"margin-left="-5pt""#, None, Some(-100)),
+        ] {
+            let mut table = load(&xml.replace(from, to))?;
+            let layout = table.document_layout().unwrap();
+            assert_eq!(
+                (layout.alignment, layout.indent),
+                (alignment, indent),
+                "{to}"
+            );
+            table.set(0, 0, plain("2"))?;
+            assert_eq!(load(&save(&xml.replace(from, to), &table)?)?, table, "{to}");
+        }
         for (from, to) in [
-            (r#"align="left""#, r#"align="center""#),
+            (r#"align="left""#, r#"align="margins""#),
             (r#"margin-top="0pt""#, r#"margin-top="1pt""#),
             (r#"padding="0pt""#, r#"padding="-1pt""#),
         ] {

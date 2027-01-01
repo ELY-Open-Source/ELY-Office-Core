@@ -1,5 +1,6 @@
 use super::{
-    OutputPage, Pager, PaginationError, PrintedRect, Result, emu, notes::Notes, spacing::Previous,
+    OutputPage, Pager, PaginationError, PrintedRect, Result, decoration::OpenBox, emu,
+    notes::Notes, spacing::Previous,
 };
 use crate::{PageLayout, PlacedPicture};
 use eoc_model::{PageAlignment, VerticalOrigin, WrapMode};
@@ -96,6 +97,7 @@ pub(super) struct Resume {
     pub(super) column: usize,
     pub(super) y: i64,
     pub(super) previous: Option<Previous>,
+    open_box: Option<OpenBox>,
     pub(super) pictures: Vec<PlacedPicture>,
     pub(super) notes: Notes,
     pub(super) budget: usize,
@@ -129,6 +131,7 @@ impl Pager<'_> {
             column: self.column,
             y: self.y,
             previous: self.previous,
+            open_box: self.open_box,
             pictures: self.pictures.clone(),
             notes: self.notes.clone(),
             budget: self.budget,
@@ -145,6 +148,7 @@ impl Pager<'_> {
         self.column = saved.column;
         self.y = saved.y;
         self.previous = saved.previous;
+        self.open_box = saved.open_box;
         self.pictures.clone_from(&saved.pictures);
         self.notes.clone_from(&saved.notes);
         self.budget = saved.budget;
@@ -190,6 +194,7 @@ impl Pager<'_> {
         if !self.region.active {
             return Ok(());
         }
+        self.close_box(false)?;
         let spare = self.vertical().end - self.y;
         if self.section.vertical_alignment != PageAlignment::Top && spare > 0 {
             let end = Cursor::at(self.page());
@@ -279,12 +284,12 @@ impl Pager<'_> {
                         continue;
                     }
                     if last != Some(line.object) {
-                        stops.push(line.baseline - line.line.ascent);
+                        stops.push(line.bounds().top);
                     }
                     last = Some(line.object);
                 }
                 if stops.len() == 1 && lines.iter().all(|line| line.cell.is_none()) {
-                    stops.extend(lines.iter().map(|line| line.baseline - line.line.ascent));
+                    stops.extend(lines.iter().map(|line| line.bounds().top));
                 }
                 stops.sort_unstable();
                 stops.dedup();
@@ -303,7 +308,7 @@ impl Pager<'_> {
             };
             for (i, line) in lines.iter_mut().enumerate() {
                 if !is_fixed(start.lines + i, |c| c.lines) {
-                    line.baseline += delta(line.baseline - line.line.ascent);
+                    line.baseline += delta(line.bounds().top);
                 }
             }
             for (i, rect) in page.rects[start.rects..end.rects].iter_mut().enumerate() {

@@ -65,6 +65,20 @@ impl OfficeFonts {
         }
     }
 
+    /// Excel draws shapes and charts with the fonts that PowerPoint takes. Measured for Aptos Narrow.
+    /// What the font table of the workbook says holds for cells only.
+    pub(super) fn for_drawings(&self) -> &Self {
+        static DRAWINGS: OfficeFonts = OfficeFonts {
+            app: OfficeApp::PowerPoint,
+            declared: BTreeMap::new(),
+        };
+        if self.app == OfficeApp::Excel {
+            &DRAWINGS
+        } else {
+            self
+        }
+    }
+
     /// Excel asks Windows for its fonts, and Windows also replaces installed ones that its list of
     /// substitutes names. Word and PowerPoint find installed fonts by themselves.
     pub(super) fn replaces_installed(&self) -> bool {
@@ -139,13 +153,22 @@ impl OfficeFonts {
                 _ => "Calibri",
             };
         }
+        // Word draws Aptos Display with Calibri although its own files call it a roman font.
+        if [
+            "aptos",
+            "aptos narrow",
+            "aptos display",
+            "aptos mono",
+            "aptos serif",
+        ]
+        .contains(&key)
+        {
+            return "Calibri";
+        }
         match (key, entry) {
             (_, Some(font)) if font.kind != Some(Serif) => "Calibri",
             (_, Some(_)) => "Cambria",
-            // Word knows the kind of these without an entry in the file.
-            ("aptos" | "aptos narrow" | "aptos display" | "aptos mono" | "aptos serif", _) => {
-                "Calibri"
-            }
+            // Word knows these without an entry in the file.
             ("ms mincho", _) => "Yu Gothic",
             ("batang" | "gulim" | "dotum", _) => "Malgun Gothic",
             ("angsana new", _) => "Leelawadee UI",

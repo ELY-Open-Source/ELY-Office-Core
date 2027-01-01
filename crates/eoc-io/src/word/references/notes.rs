@@ -475,3 +475,47 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 }
+
+/// Notes whose reference went with its paragraph go too, as in Word.
+pub(in crate::word) fn drop_notes(
+    book: &Opc<'_>,
+    before: &Model,
+    after: &Model,
+    out: &mut Parts,
+) -> Result<()> {
+    let source = book.xml(book.main)?;
+    if before.order() == after.order() || !source.contains("noteReference") {
+        return Ok(());
+    }
+    let w = book.class.word();
+    let source = xml::parse(source)?;
+    let text = out.text(book.main)?.to_owned();
+    let current = xml::parse(&text)?;
+    for kind in [Kind::Foot, Kind::End] {
+        let used = |document: &Document<'_>| -> BTreeSet<i64> {
+            document
+                .descendants()
+                .filter(|n| note_kind(*n, w) == Some(kind))
+                .filter_map(|n| id(n, w).ok())
+                .collect()
+        };
+        let gone = &used(&source) - &used(&current);
+        if gone.is_empty() {
+            continue;
+        }
+        let Some(path) = book.single_related(book.main, kind.part())? else {
+            continue;
+        };
+        let notes = out.text(&path)?.to_owned();
+        let document = xml::parse(&notes)?;
+        let mut edits = Edits::default();
+        for note in xml::children(document.root_element())
+            .filter(|n| n.has_tag_name((w, kind.element())))
+            .filter(|n| id(*n, w).is_ok_and(|key| gone.contains(&key)))
+        {
+            edits.replace(note.range(), String::new());
+        }
+        out.set(&path, edits.apply(&notes)?)?;
+    }
+    Ok(())
+}

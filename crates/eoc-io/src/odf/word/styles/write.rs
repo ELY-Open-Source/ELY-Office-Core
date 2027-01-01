@@ -25,6 +25,11 @@ fn flow_value(meta: &NamedStyle) -> Result<flow::Value> {
 fn flatten(model: &Model, meta: &NamedStyle, style: &Style) -> Result<(NamedStyle, Style)> {
     let mut info = meta.clone();
     let mut projected = style.clone();
+    // The conversion lists the paragraphs that lose them.
+    info.flow.borders = None;
+    info.flow.shading = None;
+    info.flow.frame = None;
+    info.next = info.next.filter(|key| model.style_by_key(key).is_some());
     if let Some(slot) = info.theme_color.take() {
         projected.format.color_rgb = Some(
             *model
@@ -45,7 +50,7 @@ fn flatten(model: &Model, meta: &NamedStyle, style: &Style) -> Result<(NamedStyl
     Ok((info, projected))
 }
 
-fn create(meta: &NamedStyle, style: &Style, parent: Option<&str>) -> Result<String> {
+fn create(meta: &NamedStyle, style: &Style, [parent, next]: [Option<&str>; 2]) -> Result<String> {
     if meta.key.contains(text::whitespace) {
         return Err(Error::Unrepresentable);
     }
@@ -64,6 +69,12 @@ fn create(meta: &NamedStyle, style: &Style, parent: Option<&str>) -> Result<Stri
         xml.push_str(&format!(
             r#" style:parent-style-name="{}""#,
             xml::escape(parent)?
+        ));
+    }
+    if let Some(next) = next {
+        xml.push_str(&format!(
+            r#" style:next-style-name="{}""#,
+            xml::escape(next)?
         ));
     }
     if let Some(level) = meta.paragraph.heading_level {
@@ -129,7 +140,7 @@ fn update(
     original: Source<'_, '_>,
     old: (&NamedStyle, &Style),
     new: (&NamedStyle, &Style),
-    parent: Option<&str>,
+    [parent, next]: [Option<&str>; 2],
     edits: &mut Edits,
 ) -> Result<()> {
     let (previous, style) = old;
@@ -147,6 +158,9 @@ fn update(
     }
     if style.parent != current.parent {
         changes.push(("parent-style-name", parent));
+    }
+    if previous.next != meta.next {
+        changes.push(("next-style-name", next));
     }
     let outline = meta.paragraph.heading_level.map(|level| level.to_string());
     if previous.paragraph.heading_level != meta.paragraph.heading_level {
@@ -226,16 +240,28 @@ fn declarations(
             .parent
             .map(|p| raw_name(catalog, after, p, meta.kind))
             .transpose()?;
+        let next = meta
+            .next
+            .as_deref()
+            .and_then(|key| after.style_by_key(key))
+            .map(|p| raw_name(catalog, after, p, meta.kind))
+            .transpose()?;
         if let Some(source) = catalog.common.get(&meta.key) {
             let previous = before.named_style(id)?.ok_or(Error::Unrepresentable)?;
             let old = before.style(id)?;
             if meta != previous || style != old {
-                update(*source, (previous, old), (meta, style), parent, &mut edits)?;
+                update(
+                    *source,
+                    (previous, old),
+                    (meta, style),
+                    [parent, next],
+                    &mut edits,
+                )?;
                 dirty = true;
             }
         } else {
             let (meta, style) = flatten(after, meta, style)?;
-            let style = create(&meta, &style, parent)?;
+            let style = create(&meta, &style, [parent, next])?;
             if additions.len() + style.len() > MAX_EXPANDED_BYTES {
                 return Err(Error::Limit);
             }

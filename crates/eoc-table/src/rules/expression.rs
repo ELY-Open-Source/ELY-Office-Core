@@ -22,18 +22,30 @@ pub(crate) fn value(snapshot: &Snapshot, at: CellAddress) -> Read<Value> {
     }
 }
 
+/// With `last` a formula without a confirmed result has its last value.
+fn read(snapshot: &Snapshot, at: CellAddress, last: bool) -> Read<Value> {
+    match value(snapshot, at) {
+        Err(EvalError::Pending(cell)) if last => {
+            last_value(snapshot, cell).ok_or(EvalError::Pending(cell))
+        }
+        result => result,
+    }
+}
+
 pub(super) fn occupied(
     snapshot: &Snapshot,
     range: CellRange,
     limit: usize,
+    last: bool,
 ) -> Read<Vec<CellAddress>> {
     let t = table(snapshot.model(), range.table)?;
     if !range.fits(t) {
         return Err(ModelError::InvalidRange(range).into());
     }
-    if let Some(area) = snapshot
-        .unconfirmed_arrays(range.table)?
-        .find(|&area| intersects(range, area))
+    if !last
+        && let Some(area) = snapshot
+            .unconfirmed_arrays(range.table)?
+            .find(|&area| intersects(range, area))
     {
         return Err(EvalError::Pending(CellAddress {
             table: range.table,
@@ -91,13 +103,20 @@ pub(super) fn evaluate(
     expression: &str,
     context: &Context,
     proposed: Option<&Value>,
+    last: bool,
 ) -> Result<eval::Output> {
     if let Some(candidate) = proposed {
         return trial::Trial::new(snapshot, context, at, Some(candidate)).evaluate(expression);
     }
-    Ok(execute(snapshot, at, expression, context, None, |point| {
-        value(snapshot, point)
-    })?)
+    Ok(execute(
+        snapshot,
+        at,
+        expression,
+        context,
+        None,
+        last,
+        |point| read(snapshot, point, last),
+    )?)
 }
 
 pub(super) fn execute(
@@ -106,6 +125,7 @@ pub(super) fn execute(
     expression: &str,
     context: &Context,
     proposed: Option<(CellAddress, &Value)>,
+    last: bool,
     read: impl FnMut(CellAddress) -> Read<Value>,
 ) -> Read<eval::Output> {
     let parsed = formula::parse(expression).map_err(|_| ModelError::InvalidFormula)?;
@@ -117,7 +137,7 @@ pub(super) fn execute(
         read,
         |anchor| snapshot.spill(anchor),
         |range| {
-            let mut cells = occupied(snapshot, range, context.cell_limit)?;
+            let mut cells = occupied(snapshot, range, context.cell_limit, last)?;
             if let Some((at, proposal)) = proposed
                 && includes(range, at)
             {
@@ -178,6 +198,10 @@ fn compare(a: &Value, b: &Value) -> Option<Ordering> {
 }
 
 impl Evaluator<'_> {
+    pub(super) fn value(&self, at: CellAddress) -> Result<Value> {
+        Ok(read(self.snapshot, at, self.last_values)?)
+    }
+
     pub(super) fn eval_rule(
         &self,
         rule: &SheetRule,
@@ -191,6 +215,7 @@ impl Evaluator<'_> {
             &shifted(rule, at, index)?,
             self.context,
             candidate,
+            self.last_values,
         )?)
     }
 

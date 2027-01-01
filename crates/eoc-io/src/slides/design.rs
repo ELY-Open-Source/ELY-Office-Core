@@ -21,7 +21,7 @@ use crate::xml::{self, Edits, escape, parse};
 use crate::{Conformance, Error, Parts, Result};
 
 mod catalog;
-mod colors;
+pub(crate) mod colors;
 mod create;
 mod decode;
 mod encode;

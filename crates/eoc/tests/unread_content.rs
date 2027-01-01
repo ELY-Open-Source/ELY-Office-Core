@@ -425,6 +425,121 @@ fn notes_and_headers_report_what_they_cannot_show() {
     assert!(pages[0].lines.iter().any(|l| l.text.contains("Page 1")));
 }
 
+/// Borders, shading and frames are not drawn yet. The text around them stays, and each place is named.
+#[test]
+fn layout_that_is_not_drawn_yet_is_named_and_stops_nothing() {
+    let edge = |kind: &str| format!(r#"<w:pBdr><w:top w:val="{kind}" w:sz="4"/></w:pBdr>"#);
+    let p = |pr: &str| format!("<w:p><w:pPr>{pr}</w:pPr><w:r><w:t>text</w:t></w:r></w:p>");
+    let shown = [
+        edge("dashDotStroked"),
+        edge("apples"),
+        r#"<w:framePr w:w="900" w:vAnchor="margin" w:yAlign="bottom"/>"#.to_owned(),
+        r#"<w:shd w:val="horzStripe" w:color="auto" w:fill="FFFF00"/>"#.to_owned(),
+        r#"<w:textAlignment w:val="top"/>"#.to_owned(),
+    ];
+    let plain = [
+        edge("nil"),
+        edge("wave"),
+        r#"<w:pBdr><w:bar w:val="single" w:sz="4"/></w:pBdr>"#.to_owned(),
+        r#"<w:shd w:val="clear" w:color="auto" w:fill="FFFF00"/>"#.to_owned(),
+        r#"<w:framePr w:dropCap="drop" w:lines="3" w:vAnchor="text"/>"#.to_owned(),
+        r#"<w:shd w:val="clear" w:color="auto" w:fill="auto"/>"#.to_owned(),
+        r#"<w:textAlignment w:val="auto"/>"#.to_owned(),
+    ];
+    let borders = r#"<w:pgBorders><w:left w:val="double" w:sz="4"/></w:pgBorders>"#;
+    let section = format!(r#"<w:sectPr>{PAPER}{borders}<w:lnNumType w:countBy="5"/></w:sectPr>"#);
+    let mut body: String = shown.iter().chain(&plain).map(|pr| p(pr)).collect();
+    // Cells show no border of a paragraph yet, so there every kind is named.
+    body += &cell_table(&format!("<w:pPr>{}</w:pPr>", edge("double")), "");
+    body += &p(&section);
+    body += &p("");
+    let bytes = docx(
+        &body,
+        &Extra {
+            header: Some(p(&edge("single"))),
+            footnote: None,
+        },
+    );
+    let mut archive = ZipArchive::new(Cursor::new(&bytes)).unwrap();
+    let mut part = |name: &str| {
+        let mut text = String::new();
+        let mut file = archive.by_name(name).unwrap();
+        file.read_to_string(&mut text).unwrap();
+        text
+    };
+    let (main, header) = (part("word/document.xml"), part("word/header.xml"));
+    let (_, snapshot) = open(&bytes);
+    let mut named = Vec::new();
+    for issue in snapshot.model().diagnostics() {
+        if issue.kind == eoc::model::DiagnosticKind::UnknownLayoutOption
+            && let eoc::model::Location::Source { part, bytes, .. } = &issue.location
+        {
+            match part.as_ref() {
+                "word/document.xml" => named.push(main[bytes.clone()].to_owned()),
+                "word/header.xml" => named.push(header[bytes.clone()].to_owned()),
+                other => panic!("{other}"),
+            }
+        }
+    }
+    let mut wanted = shown.to_vec();
+    wanted.extend([
+        borders.to_owned(),
+        r#"<w:lnNumType w:countBy="5"/>"#.to_owned(),
+        edge("single"),
+        edge("double"),
+    ]);
+    named.sort();
+    wanted.sort();
+    assert_eq!(named, wanted);
+    assert!(snapshot.model().unread().is_empty());
+    let mut fonts = fonts();
+    DocumentOutput::new(&snapshot, &mut fonts, &PrintOptions::default())
+        .unwrap()
+        .select(&PageSelection::default())
+        .unwrap();
+    // ODT cannot keep the paper of these sections, so the paragraphs are converted without them.
+    let (session, snapshot) = open(&docx(
+        &shown
+            .iter()
+            .chain(&plain)
+            .map(|pr| p(pr))
+            .collect::<String>(),
+        &NONE,
+    ));
+    let plan = session.plan_conversion(&snapshot, FileFormat::Odt(OdfVersion::V1_4));
+    let plan = plan.unwrap();
+    let lost = plan.differences().iter().filter(|d| {
+        d.effect == ConversionEffect::Discard
+            && matches!(
+                d.subject,
+                eoc::ConversionSubject::Diagnostic(eoc::model::Location::Source { .. })
+            )
+    });
+    assert_eq!(lost.count(), shown.len());
+    plan.encode_confirmed().unwrap();
+}
+
+/// A comment and a table row of an RTF file. The importer lists both among its own losses.
+#[test]
+fn lost_layout_of_an_old_file_does_not_stop_its_conversion() {
+    let source = br"{\rtf1 A{\*\annotation Note}\par\trowd\cellx900\intbl B\cell\row C\par}";
+    let (session, snapshot) = open(source);
+    assert!(snapshot.model().unread().is_empty());
+    assert!(
+        snapshot
+            .model()
+            .diagnostics()
+            .any(|issue| { issue.kind == eoc::model::DiagnosticKind::UnknownLayoutOption })
+    );
+    for target in [
+        FileFormat::Docx(eoc::Conformance::Transitional),
+        FileFormat::Odt(OdfVersion::V1_4),
+    ] {
+        let plan = session.plan_conversion(&snapshot, target).unwrap();
+        plan.encode_confirmed().unwrap();
+    }
+}
+
 #[test]
 fn a_page_range_is_refused_only_when_lost_content_can_reach_it() {
     let bytes = docx(

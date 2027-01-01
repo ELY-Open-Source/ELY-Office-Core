@@ -19,6 +19,14 @@ pub struct CellArea {
     pub fill: CellFill,
 }
 
+/// A filled outline, such as a part of an icon.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CellShape {
+    pub corners: Vec<[f64; 2]>,
+    pub rgb: [u8; 3],
+    pub clip: Rect,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineRun {
     Horizontal,
@@ -46,6 +54,8 @@ pub struct CellScene {
     /// Where the sheet begins. Patterns and dashes start here on every surface.
     pub origin: [f64; 2],
     pub areas: Vec<CellArea>,
+    /// Painted over the areas and below the lines.
+    pub shapes: Vec<CellShape>,
     pub lines: Vec<CellLine>,
 }
 
@@ -300,6 +310,12 @@ impl CellSurface {
             }
             self.area(area, origin, target)?;
         }
+        for (index, shape) in scene.shapes.iter().enumerate() {
+            if index % 256 == 255 && step() {
+                return Ok(false);
+            }
+            self.shape(shape, target);
+        }
         for (index, line) in scene.lines.iter().enumerate() {
             if index % 256 == 255 && step() {
                 return Ok(false);
@@ -310,6 +326,68 @@ impl CellSurface {
             }
         }
         Ok(true)
+    }
+
+    /// Covers each pixel by the share of it that lies inside, from four lines across it.
+    fn shape(&self, shape: &CellShape, target: &mut CellTarget<'_>) {
+        const LINES: i64 = 4;
+        let window = target.window();
+        let [columns, rows] = self.covered(&shape.clip);
+        let points: Vec<_> = shape
+            .corners
+            .iter()
+            .map(|corner| corner.map(|v| v * self.scale))
+            .collect();
+        let reach = |axis: usize| {
+            let values = points.iter().map(|point| point[axis]);
+            let (low, high) = values.fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), v| {
+                (low.min(v), high.max(v))
+            });
+            low.floor() as i64..high.ceil() as i64
+        };
+        if points.is_empty() {
+            return;
+        }
+        let columns = meet(&meet(&columns, &window[0]), &reach(0));
+        let rows = meet(&meet(&rows, &window[1]), &reach(1));
+        if columns.is_empty() {
+            return;
+        }
+        let mut covered = vec![0.; (columns.end - columns.start) as usize];
+        for y in rows {
+            covered.fill(0.);
+            for line in 0..LINES {
+                let at = y as f64 + (line as f64 + 0.5) / LINES as f64;
+                let mut edges: Vec<(f64, i32)> = (0..points.len())
+                    .filter_map(|i| {
+                        let ([x1, y1], [x2, y2]) = (points[i], points[(i + 1) % points.len()]);
+                        let down = y1 <= at && at < y2;
+                        let up = y2 <= at && at < y1;
+                        let turn = i32::from(down) - i32::from(up);
+                        (turn != 0).then(|| (x1 + (at - y1) / (y2 - y1) * (x2 - x1), turn))
+                    })
+                    .collect();
+                edges.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let mut winding = 0;
+                for pair in edges.windows(2) {
+                    winding += pair[0].1;
+                    if winding == 0 {
+                        continue;
+                    }
+                    let (from, to) = (pair[0].0, pair[1].0);
+                    for (share, x) in covered.iter_mut().zip(columns.clone()) {
+                        let inside = to.min(x as f64 + 1.) - from.max(x as f64);
+                        *share += inside.max(0.) / LINES as f64;
+                    }
+                }
+            }
+            let pixels = target.row(&columns, y);
+            for (pixel, share) in pixels.iter_mut().zip(&covered) {
+                if *share > 0. {
+                    blend(pixel, shape.rgb, share.min(1.));
+                }
+            }
+        }
     }
 
     fn area(&self, area: &CellArea, start: [i64; 2], target: &mut CellTarget<'_>) -> Result<()> {

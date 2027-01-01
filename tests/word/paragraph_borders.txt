@@ -1,0 +1,36 @@
+A border takes its distance and its width above and below the text. Equal boxes join, another indent parts them, and a line between has its distance on both sides. ECMA-376-1 17.3.1.24, distances measured.
+=== settings
+<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>
+=== body
+<w:p><w:pPr></w:pPr><w:r><w:t xml:space="preserve">plain</w:t></w:r></w:p>
+<w:p><w:pPr><w:pBdr><w:top w:val="single" w:sz="4" w:space="1" w:color="FF0000"/><w:left w:val="single" w:sz="4" w:space="4" w:color="FF0000"/><w:bottom w:val="single" w:sz="4" w:space="1" w:color="FF0000"/><w:right w:val="single" w:sz="4" w:space="4" w:color="FF0000"/></w:pBdr></w:pPr><w:r><w:t xml:space="preserve">box</w:t></w:r></w:p>
+<w:p><w:pPr><w:pBdr><w:top w:val="single" w:sz="4" w:space="1" w:color="FF0000"/><w:left w:val="single" w:sz="4" w:space="4" w:color="FF0000"/><w:bottom w:val="single" w:sz="4" w:space="1" w:color="FF0000"/><w:right w:val="single" w:sz="4" w:space="4" w:color="FF0000"/></w:pBdr></w:pPr><w:r><w:t xml:space="preserve">same box</w:t></w:r></w:p>
+<w:p><w:pPr><w:pBdr><w:top w:val="single" w:sz="4" w:space="1" w:color="FF0000"/><w:left w:val="single" w:sz="4" w:space="4" w:color="FF0000"/><w:bottom w:val="single" w:sz="4" w:space="1" w:color="FF0000"/><w:right w:val="single" w:sz="4" w:space="4" w:color="FF0000"/></w:pBdr><w:ind w:left="360"/></w:pPr><w:r><w:t xml:space="preserve">other indent</w:t></w:r></w:p>
+<w:p><w:pPr></w:pPr><w:r><w:t xml:space="preserve">plain</w:t></w:r></w:p>
+<w:p><w:pPr><w:pBdr><w:top w:val="single" w:sz="4" w:space="1" w:color="FF0000"/><w:left w:val="single" w:sz="4" w:space="4" w:color="FF0000"/><w:bottom w:val="single" w:sz="4" w:space="1" w:color="FF0000"/><w:right w:val="single" w:sz="4" w:space="4" w:color="FF0000"/><w:between w:val="single" w:sz="4" w:space="1" w:color="0000FF"/></w:pBdr></w:pPr><w:r><w:t xml:space="preserve">between</w:t></w:r></w:p>
+<w:p><w:pPr><w:pBdr><w:top w:val="single" w:sz="4" w:space="1" w:color="FF0000"/><w:left w:val="single" w:sz="4" w:space="4" w:color="FF0000"/><w:bottom w:val="single" w:sz="4" w:space="1" w:color="FF0000"/><w:right w:val="single" w:sz="4" w:space="4" w:color="FF0000"/><w:between w:val="single" w:sz="4" w:space="1" w:color="0000FF"/></w:pBdr></w:pPr><w:r><w:t xml:space="preserve">below it</w:t></w:r></w:p>
+<w:p><w:pPr><w:pBdr><w:top w:val="single" w:sz="24" w:space="1" w:color="FF0000"/><w:left w:val="single" w:sz="24" w:space="4" w:color="FF0000"/><w:bottom w:val="single" w:sz="24" w:space="1" w:color="FF0000"/><w:right w:val="single" w:sz="24" w:space="4" w:color="FF0000"/></w:pBdr></w:pPr><w:r><w:t xml:space="preserve">thick</w:t></w:r></w:p>
+<w:p><w:pPr><w:pBdr><w:top w:val="single" w:sz="4" w:space="1" w:color="FF0000"/><w:left w:val="single" w:sz="4" w:space="4" w:color="FF0000"/><w:bottom w:val="single" w:sz="4" w:space="1" w:color="FF0000"/><w:right w:val="single" w:sz="4" w:space="4" w:color="FF0000"/></w:pBdr><w:spacing w:before="200" w:after="200"/></w:pPr><w:r><w:t xml:space="preserve">spaced</w:t></w:r></w:p>
+<w:p><w:pPr></w:pPr><w:r><w:t xml:space="preserve">plain</w:t></w:r></w:p>
+=== lines
+1 | 36.00 | 36.00:plain
+1 | 53.84 | 36.00:box
+1 | 70.19 | 36.00:same  | 69.59:box
+1 | 89.53 | 54.00:other  | 87.85:indent
+1 | 107.38 | 36.00:plain
+1 | 125.22 | 36.00:between
+1 | 144.06 | 36.00:below  | 73.06:it
+1 | 165.91 | 36.00:thick
+1 | 197.75 | 36.00:spaced
+1 | 225.60 | 36.00:plain
+=== word 16.0.20625
+1 | 36.00 | 36.02:plain
+1 | 53.50 | 36.02:box
+1 | 70.00 | 36.02:same  | 69.61:box
+1 | 89.50 | 54.02:other  | 87.85:indent
+1 | 107.50 | 36.02:plain
+1 | 125.00 | 36.02:between
+1 | 144.00 | 36.02:below  | 73.19:it
+1 | 166.00 | 36.02:thick
+1 | 198.00 | 36.02:spaced
+1 | 225.50 | 36.02:plain

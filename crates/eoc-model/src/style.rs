@@ -11,15 +11,15 @@ pub struct Style {
     pub format: Format,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Script {
     Baseline,
     Subscript,
     Superscript,
 }
 
-/// The line under text, with the kinds of DrawingML and WordprocessingML.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+/// The line under text, with the kinds of DrawingML, WordprocessingML and SpreadsheetML.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Underline {
     #[default]
     None,
@@ -41,9 +41,12 @@ pub enum Underline {
     Wavy,
     WavyHeavy,
     WavyDouble,
+    /// Below the letters. In a worksheet it runs under the whole cell when that holds text.
+    Accounting,
+    DoubleAccounting,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Strike {
     #[default]
     None,
@@ -51,7 +54,7 @@ pub enum Strike {
     Double,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Format {
     pub spacing: Option<i32>,
     pub width_percent: Option<u16>,

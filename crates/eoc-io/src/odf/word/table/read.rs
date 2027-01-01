@@ -137,6 +137,8 @@ fn axes<'a, 'i>(node: Node<'a, 'i>, catalog: &Catalog<'_, '_>) -> Result<Axes<'a
     if height == 0 || columns.is_empty() {
         return Err(Error::Unsupported);
     }
+    layout.alignment = style.align;
+    layout.indent = style.indent;
     if let Some(n) = style.width
         && u64::from(n) != layout.widths.iter().copied().map(u64::from).sum::<u64>()
     {

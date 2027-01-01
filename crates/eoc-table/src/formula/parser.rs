@@ -380,7 +380,7 @@ pub(super) fn build(source: &str, scan: &mut Scan, syntax: Syntax) -> Result<For
         return Err(error(ErrorKind::UnclosedGroup, scan.end..scan.end));
     }
     let root = frame.finish(&mut tree, scan.end..scan.end)?;
-    Ok(Formula {
+    let formula = Formula {
         code: std::sync::Arc::new(super::Program {
             source: source.to_owned(),
             references: std::mem::take(&mut scan.references),
@@ -389,5 +389,7 @@ pub(super) fn build(source: &str, scan: &mut Scan, syntax: Syntax) -> Result<For
             legacy_array: scan.legacy,
         }),
         offset: (0, 0),
-    })
+    };
+    super::storage::check_names(&formula)?;
+    Ok(formula)
 }

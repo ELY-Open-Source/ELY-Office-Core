@@ -2,6 +2,8 @@
 mod anchors;
 #[path = "paginate/compatibility.rs"]
 mod compatibility;
+#[path = "paginate/decoration.rs"]
+mod decoration;
 #[path = "paginate/fields.rs"]
 mod fields;
 #[path = "paginate/headers.rs"]
@@ -18,6 +20,8 @@ mod incremental_tables;
 mod metrics;
 #[path = "paginate/notes.rs"]
 mod notes;
+#[path = "paginate/places.rs"]
+mod places;
 #[path = "paginate/review.rs"]
 mod review;
 #[path = "paginate/sections.rs"]

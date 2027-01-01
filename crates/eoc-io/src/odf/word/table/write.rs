@@ -320,10 +320,20 @@ impl Writer {
             if width > i64::from(u32::MAX) {
                 return Err(Error::Unrepresentable);
             }
-            props.push_str(&format!(
-                r#" style:width="{}" table:align="left""#,
-                points(width)
-            ));
+            props.push_str(&format!(r#" style:width="{}""#, points(width)));
+        }
+        let align = match layout.alignment {
+            None | Some(Alignment::Start) if layout.widths.is_empty() => None,
+            None | Some(Alignment::Start) => Some("left"),
+            Some(Alignment::Center) => Some("center"),
+            Some(Alignment::End) => Some("right"),
+            Some(Alignment::Justify | Alignment::Distribute) => return Err(Error::Unrepresentable),
+        };
+        if let Some(align) = align {
+            props.push_str(&format!(r#" table:align="{align}""#));
+        }
+        if let Some(indent) = layout.indent.filter(|&n| n != 0) {
+            props.push_str(&format!(r#" fo:margin-left="{}""#, points(indent)));
         }
         let style = self.style("table", &props)?;
         push(

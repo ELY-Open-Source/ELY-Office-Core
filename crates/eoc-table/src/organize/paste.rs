@@ -18,7 +18,7 @@ pub struct PasteOptions {
     pub skip_blanks: bool,
 }
 
-pub(super) fn copy_style(
+pub(crate) fn copy_style(
     from: &Table,
     to: &mut Table,
     input: CellAddress,
@@ -153,6 +153,14 @@ pub fn paste_special(
                             .map(str::to_owned),
                     )
                     .map_err(error)?;
+                    let runs = from.rich_text(input.row, input.column);
+                    let same = |t: &Table, at: CellAddress| {
+                        t.cell(at.row, at.column).map(|c| c.text.clone())
+                    };
+                    if !runs.is_empty() && same(from, input) == same(&next, at) {
+                        next.set_rich_text(at.row, at.column, runs.to_vec())
+                            .map_err(error)?;
+                    }
                 }
             }
         }

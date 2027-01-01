@@ -1,8 +1,10 @@
 mod decision;
+mod ends;
 mod sequence;
 mod track;
 
-pub use sequence::{ReviewMark, ReviewPart, review_list, review_parts};
+pub use ends::{JoinedParagraph, Kept, ShownParagraph};
+pub use sequence::{ReviewEnd, ReviewMark, ReviewPart, review_end, review_list, review_parts};
 
 use std::collections::{BTreeMap, btree_map};
 use std::ops::Range;
@@ -30,6 +32,9 @@ pub struct Revision {
     pub id: RevisionId,
     /// UTF-8 range in the final paragraph. Removed text occupies a zero-width stop.
     pub bytes: Range<usize>,
+    /// The change also covers the end of the paragraph, and goes on in the next one when that
+    /// starts with an entry that has the same id.
+    pub end: bool,
     /// What this change also covers in text that is not in the final paragraph any more.
     pub removed: Vec<RemovedPart>,
     pub author: String,
@@ -97,6 +102,15 @@ impl RevisionKind {
         }
     }
 
+    /// Insertions, removals and changes of format lie over each other.
+    fn layer(&self) -> usize {
+        match self {
+            Self::Insertion | Self::MoveTo => 0,
+            Self::Deletion { .. } | Self::MoveFrom { .. } => 1,
+            Self::Formatting { .. } | Self::Paragraph { .. } => 2,
+        }
+    }
+
     fn is_formatting(&self) -> bool {
         matches!(self, Self::Formatting { .. })
     }
@@ -144,16 +158,20 @@ fn validate_ranges(text: &str, revisions: &[Revision]) -> Result<(), ModelError>
     let mut edges = Vec::new();
     for revision in revisions {
         let bytes = &revision.bytes;
-        let end = &mut ends[match revision.kind {
-            RevisionKind::Insertion | RevisionKind::MoveTo => 0,
-            RevisionKind::Deletion { .. } | RevisionKind::MoveFrom { .. } => 1,
-            RevisionKind::Formatting { .. } | RevisionKind::Paragraph { .. } => 2,
-        }];
+        let layer = revision.kind.layer();
+        let end = &mut ends[layer];
         if bytes.start < start || bytes.start < *end || bytes.start > bytes.end {
             return Err(ModelError::InvalidLocation);
         }
         start = bytes.start;
         *end = bytes.end;
+        if revision.end {
+            if layer == 2 || bytes.end != text.len() {
+                return Err(ModelError::InvalidLocation);
+            }
+            // Nothing of the same kind can stand behind the end.
+            *end = usize::MAX;
+        }
         edges.extend([bytes.start, bytes.end]);
     }
     edges.sort_unstable();
@@ -185,66 +203,111 @@ fn validate_removed(revision: &Revision, revisions: &[Revision]) -> Result<(), M
     Ok(())
 }
 
-// A present value is one unmatched move endpoint. None means the ID is already complete.
-type Moves<'a> = BTreeMap<RevisionId, Option<(&'a Revision, &'a str)>>;
+/// An entry that was found, in every paragraph that it reaches.
+struct Found<'a> {
+    first: &'a Revision,
+    /// The text that was moved to and from a place, with its paragraph ends.
+    moved: [Option<String>; 2],
+}
 
-fn validate<'a>(
-    text: &'a str,
-    revisions: &'a [Revision],
-    ids: &mut Moves<'a>,
-) -> Result<(), ModelError> {
+/// Checks the entries of paragraphs in the order of the document.
+#[derive(Default)]
+struct Entries<'a> {
+    found: BTreeMap<RevisionId, Found<'a>>,
+    /// The entries that reach the end of the paragraph before.
+    above: [Option<RevisionId>; 2],
+}
+
+impl<'a> Entries<'a> {
+    fn paragraph(&mut self, text: &str, revisions: &'a [Revision]) -> Result<(), ModelError> {
+        let mut above = std::mem::take(&mut self.above);
+        for revision in revisions {
+            let layer = revision.kind.layer();
+            let goes_on = above.get_mut(layer).and_then(Option::take) == Some(revision.id);
+            let moved = match &revision.kind {
+                RevisionKind::MoveTo => Some(&text[revision.bytes.clone()]),
+                RevisionKind::MoveFrom { text, .. } => Some(text.as_str()),
+                _ => None,
+            };
+            let entry = match self.found.entry(revision.id) {
+                btree_map::Entry::Vacant(slot) => slot.insert(Found {
+                    first: revision,
+                    moved: [None, None],
+                }),
+                btree_map::Entry::Occupied(slot) => {
+                    let entry = slot.into_mut();
+                    let other_end = moved.is_some()
+                        && entry.moved[layer].is_none()
+                        && entry.moved[1 - layer].is_some();
+                    if !(goes_on || other_end)
+                        || entry.first.author != revision.author
+                        || entry.first.created_unix_ms != revision.created_unix_ms
+                        || goes_on && moved.is_some() != entry.moved[layer].is_some()
+                    {
+                        return Err(ModelError::InvalidLocation);
+                    }
+                    entry
+                }
+            };
+            if let Some(moved) = moved {
+                let all = entry.moved[layer].get_or_insert_default();
+                all.push_str(moved);
+                if revision.end {
+                    all.push('\r');
+                }
+            }
+            if revision.end {
+                self.above[layer] = Some(revision.id);
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(&self) -> Result<(), ModelError> {
+        if self.found.values().any(|e| e.moved[0] != e.moved[1]) {
+            return Err(ModelError::InvalidLocation);
+        }
+        Ok(())
+    }
+}
+
+fn validate(text: &str, revisions: &[Revision]) -> Result<(), ModelError> {
     validate_ranges(text, revisions)?;
     for revision in revisions {
         metadata(&revision.author, revision.created_unix_ms)?;
         validate_removed(revision, revisions)?;
         let selected = &text[revision.bytes.clone()];
-        let endpoint = match &revision.kind {
+        let valid = match &revision.kind {
             RevisionKind::Deletion { text, formats } | RevisionKind::MoveFrom { text, formats } => {
-                if !selected.is_empty() || text.is_empty() {
-                    return Err(ModelError::InvalidLocation);
-                }
                 validate_formats(text, formats)?;
-                matches!(revision.kind, RevisionKind::MoveFrom { .. }).then_some(text.as_str())
+                selected.is_empty() && (revision.end || !text.is_empty())
             }
             RevisionKind::Paragraph { previous } => {
                 previous.flow.validate()?;
-                if revision.bytes != (0..0) {
-                    return Err(ModelError::InvalidLocation);
-                }
-                None
+                revision.bytes == (0..0)
             }
             RevisionKind::Formatting { previous, mark } => {
-                if selected.is_empty() && revision.removed.is_empty() && mark.is_none() {
-                    return Err(ModelError::InvalidLocation);
-                }
                 validate_formats(selected, previous)?;
-                None
+                !selected.is_empty() || !revision.removed.is_empty() || mark.is_some()
             }
-            RevisionKind::Insertion if !revision.removed.is_empty() => None,
-            _ if selected.is_empty() => return Err(ModelError::InvalidLocation),
-            RevisionKind::Insertion => None,
-            RevisionKind::MoveTo => Some(selected),
+            RevisionKind::Insertion => {
+                !selected.is_empty() || !revision.removed.is_empty() || revision.end
+            }
+            RevisionKind::MoveTo => !selected.is_empty() || revision.end,
         };
-        match ids.entry(revision.id) {
-            btree_map::Entry::Vacant(slot) => {
-                slot.insert(endpoint.map(|value| (revision, value)));
-            }
-            btree_map::Entry::Occupied(mut slot) => {
-                let Some((other, value)) = slot.get_mut().take() else {
-                    return Err(ModelError::InvalidLocation);
-                };
-                if endpoint != Some(value)
-                    || matches!(other.kind, RevisionKind::MoveTo)
-                        == matches!(revision.kind, RevisionKind::MoveTo)
-                    || other.author != revision.author
-                    || other.created_unix_ms != revision.created_unix_ms
-                {
-                    return Err(ModelError::InvalidLocation);
-                }
-            }
+        if !valid {
+            return Err(ModelError::InvalidLocation);
         }
     }
-    Ok(())
+    let mut entries = Entries::default();
+    entries.paragraph(text, revisions)?;
+    // The two ends of a move can only be compared here when no paragraph end went with them.
+    let whole = |entry: &Found<'_>| {
+        entry.moved.iter().flatten().count() == 2
+            && revisions.iter().all(|r| r.id != entry.first.id || !r.end)
+    };
+    entries.found.retain(|_, entry| whole(entry));
+    entries.finish()
 }
 
 impl Model {
@@ -269,7 +332,8 @@ impl Model {
         if !self.revisions(id)?.is_empty() {
             return Err(ModelError::InvalidLocation);
         }
-        install(self, id, revisions)
+        install(self, id, revisions)?;
+        self.follow_changes(id).map(drop)
     }
 
     /// Adds the list that the paragraph was in before its format changed.
@@ -323,7 +387,7 @@ impl Model {
     }
 
     pub fn validate_revisions(&self) -> Result<(), ModelError> {
-        let mut ids = Moves::new();
+        let mut count = 0;
         for entry in self.objects.values() {
             let Some(revisions) = &entry.revisions else {
                 continue;
@@ -334,17 +398,34 @@ impl Model {
             if entry.slide.is_some() {
                 return Err(ModelError::InvalidLocation);
             }
-            validate(text, revisions, &mut ids)?;
+            validate(text, revisions)?;
+            count += 1;
         }
-        if ids.values().any(Option::is_some) {
+        if count == 0 {
+            return Ok(());
+        }
+        let mut entries = Entries::default();
+        for id in self.walk() {
+            let entry = self.entry(id)?;
+            match (entry.object.as_ref(), entry.revisions.as_deref()) {
+                (Object::Paragraph(text), Some(revisions)) => {
+                    entries.paragraph(text, revisions)?;
+                    count -= 1;
+                }
+                // A picture stands in the text that it is anchored in.
+                _ if entry.picture_anchor.is_some() => {}
+                _ => entries.above = [None, None],
+            }
+        }
+        if count > 0 {
             return Err(ModelError::InvalidLocation);
         }
-        Ok(())
+        entries.finish()
     }
 }
 
 fn install(model: &mut Model, id: ObjectId, revisions: Vec<Revision>) -> Result<(), ModelError> {
-    validate(paragraph(model, id)?, &revisions, &mut Moves::new())?;
+    validate(paragraph(model, id)?, &revisions)?;
     model
         .objects
         .get_mut(&id)

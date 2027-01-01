@@ -53,6 +53,10 @@ struct Weaver<'a, 'i, 'm, 'b> {
     out: String,
     cursor: usize,
     around: Option<Around<'a, 'i>>,
+    /// The changes that the end of the paragraph has to have.
+    end: ReviewEnd,
+    /// The change of the paragraph's own format that it has to have.
+    reformatted: Option<RevisionId>,
     /// The insertion of the source that is walked at the moment.
     inside: Option<Node<'a, 'i>>,
     open: Option<(NodeId, String, String)>,
@@ -148,6 +152,12 @@ fn bind(
             Role::Paragraph => revisions
                 .iter()
                 .find(|r| matches!(r.kind, RevisionKind::Paragraph { .. })),
+            Role::End => {
+                let inserted = node.has_tag_name((w, "ins"));
+                revisions
+                    .iter()
+                    .find(|r| r.end && (r.kind == RevisionKind::Insertion) == inserted)
+            }
             Role::Mark => revisions
                 .iter()
                 .find(|r| matches!(r.kind, RevisionKind::Formatting { mark: Some(_), .. })),
@@ -286,14 +296,73 @@ impl<'a, 'i> Weaver<'a, 'i, '_, '_> {
         })
     }
 
+    /// The elements that say who inserted and who removed the end of the paragraph.
+    fn end_elements(&self, mark: Option<Node<'a, 'i>>) -> Vec<Node<'a, 'i>> {
+        let children = mark.into_iter().flat_map(|mark| mark.children());
+        children
+            .filter(|n| changes::tracked(*n, self.w))
+            .filter(|n| changes::role(*n, self.p, self.w) == Some(Role::End))
+            .collect()
+    }
+
+    /// These elements as they have to be now. None when they stay as they are.
+    fn end_marks(&mut self, mark: Option<Node<'a, 'i>>) -> Result<Option<String>> {
+        let old = self.end_elements(mark);
+        let mut xml = String::new();
+        let (mut count, mut kept) = (0, 0);
+        for (change, tag) in [(&self.end.inserted, "ins"), (&self.end.removed, "del")] {
+            let Some(change) = change else { continue };
+            count += 1;
+            let node = old.iter().find(|n| {
+                n.has_tag_name((self.w, tag)) && self.bound.get(&n.id()) == Some(&change.id)
+            });
+            if let Some(node) = node {
+                kept += 1;
+                xml.push_str(raw(*node));
+            } else {
+                xml.push_str(&self.batch.end(change, tag, &self.ns)?);
+            }
+        }
+        Ok((kept != old.len() || kept != count).then_some(xml))
+    }
+
+    /// The properties of the paragraph mark after the decisions about them.
+    fn mark_properties(&mut self, mark: Option<Node<'a, 'i>>) -> Result<String> {
+        let text = mark.map(|mark| self.settled(mark)).transpose()?;
+        let mut text = text.unwrap_or_default();
+        let old = self.end_elements(mark);
+        let missing = old.iter().any(|node| !text.contains(raw(*node)));
+        let marks = match self.end_marks(mark)? {
+            Some(marks) => marks,
+            // The earlier properties do not name the changes of the end.
+            None if missing => old.iter().map(|node| raw(*node)).collect(),
+            None => return Ok(text),
+        };
+        for node in old {
+            text = text.replacen(raw(node), "", 1);
+        }
+        let rest = inner(&text);
+        if marks.is_empty() && rest.is_empty() {
+            return Ok(String::new());
+        }
+        let ns = &self.ns;
+        Ok(match mark.filter(|mark| mark.has_children()) {
+            Some(mark) => {
+                let (head, tail) = tags(mark)?;
+                [head, &marks, rest, tail].concat()
+            }
+            None => format!("<w:rPr{ns}>{marks}</w:rPr>"),
+        })
+    }
+
     /// The properties of the paragraph after the decisions about them.
-    fn paragraph_properties(&self, pr: Node<'a, 'i>) -> Result<String> {
+    fn paragraph_properties(&mut self, pr: Node<'a, 'i>) -> Result<String> {
+        let w = self.w;
         let child = |parent: Node<'a, 'i>, tag: &str| {
-            changes::one(parent, self.w, tag).map_err(|_| Error::Unrepresentable)
+            changes::one(parent, w, tag).map_err(|_| Error::Unrepresentable)
         };
         let mark = child(pr, "rPr")?;
-        let text = mark.map(|mark| self.settled(mark)).transpose()?;
-        let text = text.unwrap_or_default();
+        let text = self.mark_properties(mark)?;
         let change = child(pr, "pPrChange")?;
         let decision = change.and_then(|n| self.fate(n).1);
         let xml = if let Some(change) = change
@@ -306,10 +375,19 @@ impl<'a, 'i> Weaver<'a, 'i, '_, '_> {
             [head, inner(raw(earlier)), &text, section, tail].concat()
         } else {
             let mut edits = Edits::default();
-            if let Some(mark) = mark.filter(|mark| raw(*mark) != text) {
-                edits.replace(mark.range(), text);
+            match mark {
+                Some(mark) if raw(mark) != text => edits.replace(mark.range(), text),
+                None if !text.is_empty() => match child(pr, "sectPr")?.or(change) {
+                    Some(next) => edits.replace(next.range().start..next.range().start, text),
+                    None => edits.append(pr, text)?,
+                },
+                _ => {}
             }
-            if let Some(change) = change.filter(|_| decision.is_some()) {
+            // Another author can have changed the format again. That entry is written later.
+            let gone = |change: &Node<'a, 'i>| {
+                decision.is_some() || self.bound.get(&change.id()).copied() != self.reformatted
+            };
+            if let Some(change) = change.filter(gone) {
                 edits.replace(change.range(), String::new());
             }
             edits.apply_node(pr)?
@@ -903,10 +981,22 @@ pub(super) fn paragraph<'a, 'i>(
         out: String::new(),
         cursor: 0,
         around: None,
+        end: review_end(after.revisions(id)?),
+        reformatted: after
+            .revisions(id)?
+            .iter()
+            .find(|r| matches!(r.kind, RevisionKind::Paragraph { .. }))
+            .map(|r| r.id),
         inside: None,
         open: None,
         waiting: None,
     };
+    if !p.children().any(|n| n.has_tag_name((w, "pPr")))
+        && let Some(marks) = weaver.end_marks(None)?
+    {
+        let ns = weaver.ns.clone();
+        weaver.push(&format!("<w:pPr{ns}><w:rPr>{marks}</w:rPr></w:pPr>"))?;
+    }
     weaver.walk(p)?;
     weaver.removed(true)?;
     weaver.close()?;

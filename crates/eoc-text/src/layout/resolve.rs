@@ -41,6 +41,7 @@ struct Choice {
     candidates: Candidates,
     named: bool,
     style: FontStyle,
+    drawing: bool,
 }
 
 impl Choice {
@@ -101,7 +102,7 @@ impl Choice {
         let Some(&(primary, Some(_))) = self.candidates.first() else {
             return Ok(None);
         };
-        for id in fonts.helpers(primary, script, self.style) {
+        for id in fonts.helpers(primary, script, self.style, self.drawing) {
             if matches(fonts, id, text)? {
                 return Ok(Some(id));
             }
@@ -245,6 +246,7 @@ pub(super) fn resolve<'a>(
         candidates: Candidates::default(),
         named: false,
         style: FontStyle::default(),
+        drawing: false,
     };
     let mut active = None;
     while index < items.len() {
@@ -252,9 +254,10 @@ pub(super) fn resolve<'a>(
         let start = first.bytes.start;
         if let Some((_, style)) = styles.next_if(|&(at, _)| at == start) {
             choice = Choice {
-                candidates: fonts.ranked(&style.families, style.style),
+                candidates: fonts.ranked(&style.families, style.style, style.drawing),
                 named: !style.families.is_empty(),
                 style: style.style,
+                drawing: style.drawing,
             };
             active = Some(style);
         }

@@ -23,6 +23,8 @@ pub enum FormatProperty {
     Baseline,
     Language,
     AltLanguage,
+    /// A gradient or pattern of a shape, slide, layout or master. No [`Format`] states it.
+    MixedFill,
 }
 
 impl Format {
@@ -41,6 +43,7 @@ impl Format {
             FormatProperty::Baseline => self.baseline.is_some(),
             FormatProperty::Language => self.language.is_some(),
             FormatProperty::AltLanguage => self.alt_language.is_some(),
+            FormatProperty::MixedFill => false,
         }
     }
 
@@ -63,6 +66,7 @@ impl Format {
             FormatProperty::Baseline => self.baseline.take().is_some_and(|v| v != 0),
             FormatProperty::Language => self.language.take().is_some(),
             FormatProperty::AltLanguage => self.alt_language.take().is_some(),
+            FormatProperty::MixedFill => false,
         }
     }
 }

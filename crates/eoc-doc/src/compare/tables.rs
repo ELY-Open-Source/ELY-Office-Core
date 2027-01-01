@@ -131,6 +131,9 @@ fn walk(
     }
     if a.header_rows != b.header_rows
         || a.fixed != b.fixed
+        || a.alignment != b.alignment
+        || a.indent != b.indent
+        || a.lines != b.lines
         || a.widths != b.widths
         || a.rows != b.rows
     {

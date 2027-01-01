@@ -411,6 +411,11 @@ fn font_coverage_tracks_styled_and_rich_cells_without_materializing_theme_fonts(
             (DiagnosticKind::MissingFont, location(1, 0..1, "C")),
             (DiagnosticKind::MissingGlyph, location(1, 1..4, "B")),
             (DiagnosticKind::MissingGlyph, location(2, 1..4, "B")),
+            // The theme decides before the stored name, and Excel has one for every workbook.
+            (
+                DiagnosticKind::MissingFont,
+                location(3, 0..1, "Aptos Narrow"),
+            ),
         ] {
             assert!(
                 issues
@@ -423,7 +428,7 @@ fn font_coverage_tracks_styled_and_rich_cells_without_materializing_theme_fonts(
                 .iter()
                 .filter(|d| matches!(d.location, Location::CellText { .. }))
                 .count(),
-            4
+            5
         );
         change(&doc, 0, 0)?;
         let updated = doc.snapshot()?;
@@ -455,8 +460,8 @@ fn protection_tracks_eligible_styles_and_open_ranges_without_expanding_cells() -
             &mut parts,
             class,
             r#"<cellXfs count="3"><xf/>
-            <xf applyProtection="1"><protection locked="false"/></xf>
-            <xf applyProtection="false"><protection locked="0"/></xf></cellXfs>"#,
+            <xf applyProtection="false"><protection locked="false"/></xf>
+            <xf applyProtection="1"><protection hidden="1"/></xf></cellXfs>"#,
         )?;
         parts.set(
             "book/z.xml",
@@ -528,7 +533,12 @@ fn merged_anchor_stays_editable_while_unsupported_formula_inputs_and_rich_string
 -> Result<()> {
     let class = Conformance::Strict;
     let ns = class.sheet();
-    let mut parts = indexed_book(class, "", "", &format!("<si><r><t>{ORIGINAL}</t></r></si>"))?;
+    let mut parts = indexed_book(
+        class,
+        "",
+        "",
+        &format!("<si><r><rPr><u/></rPr><t>{ORIGINAL}</t></r></si>"),
+    )?;
     let formula = r#"<f t="array" ref="C1:D1" bx="1">SUM($A:$A)+B3*2</f>"#;
     parts.set(
         "book/z.xml",
@@ -823,7 +833,8 @@ fn check_shared_faces(model: &Model, id: ObjectId, split: u32) -> Result<()> {
             column,
         };
         assert_eq!(table.cell(0, column).unwrap().text, "1初");
-        assert_eq!(model.cell_capability(at)?, Capability::Preserve);
+        // Every property of these runs is held by the model.
+        assert_eq!(model.cell_capability(at)?, Capability::Editable);
         let runs = model.layout_formats(eoc_model::EditTarget::Cell(at))?;
         let faces = runs
             .iter()
@@ -1113,7 +1124,7 @@ fn sparse_blank_to_last_address_in_both_classes() -> Result<()> {
         set(&mut new, 9, 26, "")?;
         set(&mut new, 9, 701, " \t<&>\"'\r\n_x0041_\0 ")?;
         set(&mut new, 9, 702, "_x005F_x000D_")?;
-        let (xml, _) = update::table(&source, ns, &old, &new, &[], Default::default())?;
+        let (xml, _) = update::table(&source, ns, &old, &new, &[], &Default::default())?;
         for address in ["AA10", "ZZ10", "AAA10", "XFD1048576"] {
             assert!(xml.contains(&format!(r#"r="{address}""#)));
         }
@@ -1151,7 +1162,7 @@ fn insert_before_between_and_after_without_rewriting_unknown_content() -> Result
         set(&mut new, r, c, REVISED)?;
     }
     set(&mut new, 2, 1, "3")?;
-    let (xml, _) = update::table(&source, ns, &old, &new, &[], Default::default())?;
+    let (xml, _) = update::table(&source, ns, &old, &new, &[], &Default::default())?;
     assert_eq!(load(&xml, ns)?, new);
     for fragment in [
         formula,
@@ -1178,7 +1189,7 @@ fn shared_values_stay_independent_and_skip_phonetics() -> Result<()> {
         r#"<q:sst xmlns:q="{ns}"><q:si><q:r><q:t>_xD83D__xDE00_</q:t></q:r><q:r><q:t>&amp;</q:t></q:r>
         <q:rPh sb="0" eb="1"><q:t>2</q:t></q:rPh></q:si><q:si><q:t>{ORIGINAL}</q:t></q:si></q:sst>"#
     );
-    let shared = shared_strings(Some(&sst), ns)?;
+    let shared = shared_strings(Some(&sst), ns, None)?;
     let bytes = 3 * Table::CELL_BYTES + 2 * ORIGINAL.len() + "😀&".len();
     let mut lookup = |i, left| shared_value(&shared, i, left);
     let input = xml::parse(&source)?;
@@ -1201,7 +1212,7 @@ fn shared_values_stay_independent_and_skip_phonetics() -> Result<()> {
     let mut new = old.clone();
     set(&mut new, 3, 1, REVISED)?;
     let (xml, counts_changed) =
-        update::table(&source, ns, &old, &new, &shared, Default::default())?;
+        update::table(&source, ns, &old, &new, &shared, &Default::default())?;
     assert!(counts_changed);
     assert!(xml.contains(r#"s="2""#));
     assert_eq!(xml.matches(r#"t="s""#).count(), 2);
@@ -1220,7 +1231,7 @@ fn shared_values_stay_independent_and_skip_phonetics() -> Result<()> {
     );
     set(&mut new, 3, 3, REVISED)?;
     assert_eq!(
-        update::table(&source, ns, &old, &new, &shared, Default::default()),
+        update::table(&source, ns, &old, &new, &shared, &Default::default()),
         Err(Error::Unrepresentable)
     );
     Ok(())
@@ -1241,7 +1252,7 @@ fn deletion_preserves_positions_and_lexical_values() -> Result<()> {
     let mut new = old.clone();
     new.remove(8, 1).unwrap();
     set(&mut new, 8, 2, "0")?;
-    let (out, _) = update::table(&xml, ns, &old, &new, &[], Default::default())?;
+    let (out, _) = update::table(&xml, ns, &old, &new, &[], &Default::default())?;
     assert_eq!(load(&out, ns)?, new);
     assert!(out.contains(r#"t="b"><v>0</v>"#));
     Ok(())
@@ -1253,7 +1264,7 @@ fn refuse_destructive_edits_to_formulas_runs_and_covered_cells() -> Result<()> {
     let source = format!(
         r#"<worksheet xmlns="{ns}"><sheetData><row>
         <c><f t="array" ref="A1:B1">1</f><v>1</v></c><c><v>1</v></c>
-        <c t="inlineStr"><is><r><t>{ORIGINAL}</t></r></is></c><c vm="1"/>
+        <c t="inlineStr"><is><r><rPr><u/></rPr><t>{ORIGINAL}</t></r></is></c><c vm="1"/>
         </row></sheetData><mergeCells><mergeCell ref="E1:F1"/></mergeCells></worksheet>"#
     );
     let old = load(&source, ns)?;
@@ -1261,7 +1272,7 @@ fn refuse_destructive_edits_to_formulas_runs_and_covered_cells() -> Result<()> {
         let mut new = old.clone();
         set(&mut new, 0, c, REVISED)?;
         assert_eq!(
-            update::table(&source, ns, &old, &new, &[], Default::default()),
+            update::table(&source, ns, &old, &new, &[], &Default::default()),
             Err(Error::Unrepresentable)
         );
     }
@@ -1269,7 +1280,7 @@ fn refuse_destructive_edits_to_formulas_runs_and_covered_cells() -> Result<()> {
     set(&mut new, 0, 4, REVISED)?;
     assert_eq!(
         load(
-            &update::table(&source, ns, &old, &new, &[], Default::default())?.0,
+            &update::table(&source, ns, &old, &new, &[], &Default::default())?.0,
             ns
         )?,
         new
@@ -1316,7 +1327,7 @@ fn inline_text_has_simple_content_and_marks_its_outer_spaces() -> Result<()> {
         for col in 0..4 {
             set(&mut new, 0, col, " \t_x0020_ \n")?;
         }
-        let (xml, _) = update::table(&source, ns, &old, &new, &[], Default::default())?;
+        let (xml, _) = update::table(&source, ns, &old, &new, &[], &Default::default())?;
         // Excel drops the spaces at both ends of every text without the mark.
         let kept = "<t xml:space=\"preserve\"> \t_x005F_x0020_ \n</t>";
         assert_eq!(xml.matches(kept).count(), 4);

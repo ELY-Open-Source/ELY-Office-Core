@@ -1,14 +1,15 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use eoc_model::{
-    CalculatedValue as Value, CellAddress, CellKind, CellRange, CellValue, Document, Model,
-    ModelError, Object, ObjectId, PivotCache, PivotField, PivotLayout, PivotTable, Snapshot, Table,
+    CalculatedValue as Value, CellAddress, CellHorizontal, CellKind, CellRange, CellValue,
+    Document, Model, ModelError, Object, ObjectId, PivotCache, PivotField, PivotForm, PivotLayout,
+    PivotTable, Snapshot, Table,
 };
 
 use super::charts::{self, Change};
-use super::{Also, Error, Report, Result, cancelled, summarize_until};
+use super::{Also, Error, Frame, Report, Result, cancelled, summarize_until};
 use crate::workbook::table;
 
 fn origin(range: CellRange) -> CellAddress {
@@ -272,7 +273,15 @@ fn place(
     }
     let mut pivots = sheet.pivots().to_vec();
     let mut written = Vec::with_capacity(reports.len());
+    let mut looks = Vec::new();
     for (draft, report) in reports {
+        let before = sheet.pivots().iter().find(|p| Some(p.output) == draft.old);
+        if let Some(before) = before.filter(|p| p.cache.available())
+            && !draft.layout.painted.is_empty()
+        {
+            let old = summarize_until(&before.layout, &before.cache, stop)?;
+            looks.push((&before.layout, old, draft.layout.clone(), written.len()));
+        }
         let pivot = PivotTable {
             layout: draft.layout,
             output: report.range,
@@ -309,12 +318,21 @@ fn place(
         }
         clear_old(sheet, &mut next, previous, &areas, stop)?;
     }
+    let mut painted = HashSet::new();
+    for (layout, old, new, index) in &looks {
+        let (old, new) = ((*layout, old), (new, &written[*index]));
+        painted.extend(super::painted::repaint(sheet, &mut next, old, new, stop)?);
+    }
+    align(sheet, &mut next, &old, &written, stop)?;
     for report in written {
         let area = report.range;
         for (row, column) in area_cells(area) {
             cancelled(stop)?;
             let code = report.format(row - area.first_row, column - area.first_column);
-            if code.is_some() && next.number_format(row, column) != code {
+            if code.is_some()
+                && next.number_format(row, column) != code
+                && !painted.contains(&(row, column))
+            {
                 next.set_number_format(row, column, code.map(str::to_owned))?;
             }
         }
@@ -330,6 +348,79 @@ fn place(
         }
     }
     Ok(next)
+}
+
+/// One step of an indent, as Excel stores it.
+const STEP: u32 = 85_725;
+
+/// The label cells of the reports with these outputs whose fields share a column.
+fn label_cells(sheet: &Table, old: &[CellRange]) -> Vec<(u32, u32)> {
+    let mut cells = Vec::new();
+    for pivot in sheet.pivots().iter().filter(|p| old.contains(&p.output)) {
+        let Some(texts) = &pivot.layout.report else {
+            continue;
+        };
+        let frame = Frame::new(&pivot.layout, texts);
+        let fields = pivot.layout.rows.iter().zip(&frame.label_columns);
+        let columns: BTreeSet<_> = fields
+            .filter(|(field, _)| field.form == PivotForm::Compact)
+            .map(|(_, column)| column)
+            .collect();
+        for row in frame.first_data_row()..pivot.output.row_count {
+            let row = pivot.output.first_row + row;
+            cells.extend(
+                columns
+                    .iter()
+                    .map(|c| (row, pivot.output.first_column + **c)),
+            );
+        }
+    }
+    cells
+}
+
+/// Moves the indents of the row labels with them. A report that never had any gets none.
+fn align(
+    sheet: &Table,
+    next: &mut Table,
+    old: &[CellRange],
+    written: &[Report],
+    stop: &AtomicBool,
+) -> Result<()> {
+    let alignment = |sheet: &Table, (row, column): (u32, u32)| {
+        let look = sheet.grid().and_then(|grid| grid.look(row, column));
+        look.map(|look| look.alignment).unwrap_or_default()
+    };
+    let before = label_cells(sheet, old);
+    let left = |at: &(u32, u32)| alignment(sheet, *at).horizontal == CellHorizontal::Left;
+    if !old.is_empty() && !before.iter().any(left) {
+        return Ok(());
+    }
+    let mut steps: BTreeMap<_, _> = before
+        .into_iter()
+        .filter(left)
+        .map(|at| (at, None))
+        .collect();
+    for report in written {
+        let (row, column) = (report.range.first_row, report.range.first_column);
+        let cells = report.indents.iter();
+        steps.extend(cells.map(|(at, step)| ((row + at.0, column + at.1), Some(*step))));
+    }
+    for (at, step) in steps {
+        cancelled(stop)?;
+        let (horizontal, indent_emu) = match step {
+            Some(step) => (CellHorizontal::Left, step * STEP),
+            None => (CellHorizontal::General, 0),
+        };
+        let own = alignment(next, at);
+        if (own.horizontal, own.indent_emu) != (horizontal, indent_emu) {
+            let (rows, columns) = (at.0..at.0 + 1, at.1..at.1 + 1);
+            next.grid_mut().update_look(rows, columns, |look| {
+                look.alignment.horizontal = horizontal;
+                look.alignment.indent_emu = indent_emu;
+            })?;
+        }
+    }
+    Ok(())
 }
 
 /// The number formats a report gives its cells.

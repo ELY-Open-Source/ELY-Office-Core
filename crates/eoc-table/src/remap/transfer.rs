@@ -207,6 +207,10 @@ impl Change<'_> {
                         after.first_column,
                         source.number_format(row, column).map(str::to_owned),
                     )
+                    .map_err(error)?;
+                let runs = source.rich_text(row, column).to_vec();
+                target
+                    .set_rich_text(after.first_row, after.first_column, runs)
                     .map_err(error)
             })?;
         }

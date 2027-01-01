@@ -55,23 +55,18 @@ impl Scale {
     }
 
     fn paint(&self, paint: &mut Option<SlidePaint>, page: bool) -> Result<()> {
-        match paint {
-            Some(SlidePaint::Fill(Fill::Radial {
-                center, radius_emu, ..
-            })) => {
-                for (i, p) in center.iter_mut().enumerate() {
-                    *p = if page {
-                        self.coordinate(*p, i)?
-                    } else {
-                        self.distance(*p)?
-                    };
-                }
-                *radius_emu = self.distance(*radius_emu)?;
+        if let Some(SlidePaint::Fill(Fill::Radial {
+            center, radius_emu, ..
+        })) = paint
+        {
+            for (i, p) in center.iter_mut().enumerate() {
+                *p = if page {
+                    self.coordinate(*p, i)?
+                } else {
+                    self.distance(*p)?
+                };
             }
-            Some(SlidePaint::Fill(Fill::Pattern { unit_emu, .. })) => {
-                *unit_emu = self.distance(*unit_emu)?;
-            }
-            _ => {}
+            *radius_emu = self.distance(*radius_emu)?;
         }
         Ok(())
     }

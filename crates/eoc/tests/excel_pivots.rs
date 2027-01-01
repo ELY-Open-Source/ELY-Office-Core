@@ -4,7 +4,8 @@ use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
 use eoc::model::{
-    CalculatedValue, CellAddress, CellRange, CellValue, DiagnosticKind, ObjectId, Snapshot,
+    CalculatedValue, CellAddress, CellFill, CellHorizontal, CellRange, CellValue, DiagnosticKind,
+    ObjectId, Snapshot,
 };
 use eoc::table::{edit, pivot, structured, workbook};
 use eoc::{SaveTarget, Session};
@@ -18,11 +19,6 @@ const KEPT: &[&str] = &[
     "captions",
     "empty_as_zero",
     "empty_items",
-    "form_compact_repeat",
-    "form_outline_repeat",
-    "form_tabular_repeat",
-    "format_cell",
-    "format_column",
     "grow_blank_date",
     "page_over",
     "subtotal_functions",
@@ -61,6 +57,26 @@ fn formats(snapshot: &Snapshot) -> BTreeMap<(u32, u32), String> {
     (0..90)
         .flat_map(|row| (0..30).map(move |column| (row, column)))
         .filter_map(|at| Some((at, sheet.number_format(at.0, at.1)?.to_owned())))
+        .collect()
+}
+
+/// Alignment, indent, bold text and filling.
+type Look = (CellHorizontal, u32, bool, Option<CellFill>);
+
+/// Cells with a look of their own.
+fn alignments(snapshot: &Snapshot) -> BTreeMap<(u32, u32), Look> {
+    let sheet = workbook::table(snapshot.model(), report(snapshot)).unwrap();
+    let Some(grid) = sheet.grid() else {
+        return BTreeMap::new();
+    };
+    (0..90)
+        .flat_map(|row| (0..30).map(move |column| (row, column)))
+        .filter_map(|at| {
+            let look = grid.look(at.0, at.1).cloned().unwrap_or_default();
+            let (alignment, bold) = (look.alignment, grid.is_bold(at.0, at.1));
+            let own = (alignment.horizontal, alignment.indent_emu, bold, look.fill);
+            (own != (CellHorizontal::General, 0, false, None)).then_some((at, own))
+        })
         .collect()
 }
 
@@ -114,6 +130,9 @@ fn check(path: &Path) -> Result<(), String> {
     }
     if formats(&first) != formats(&start) {
         return Err("number formats".into());
+    }
+    if alignments(&first) != alignments(&start) {
+        return Err("alignments".into());
     }
     let sheet = workbook::table(first.model(), table).unwrap();
     if sheet.pivots()[0].output != output {
@@ -262,6 +281,12 @@ fn groups_follow_a_growing_source_as_in_excel() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/pivots");
     let number = CellValue::Number;
     let text = |s: &str| CellValue::Text(s.into());
+    let painted = vec![
+        ((1, 0), text("Centre")),
+        ((2, 0), text("East")),
+        ((6, 0), text("East")),
+        ((10, 0), text("East")),
+    ];
     let cases = [
         (
             "source_table",
@@ -336,6 +361,16 @@ fn groups_follow_a_growing_source_as_in_excel() {
             "sorted_empty",
             vec![((1, 4), text("x")), ((9, 4), number(-5.))],
         ),
+        ("painted_cell", painted.clone()),
+        ("painted_column", painted.clone()),
+        ("painted_heading", painted.clone()),
+        ("painted_item_group", painted.clone()),
+        ("painted_item_row", painted.clone()),
+        ("painted_labels", painted.clone()),
+        ("painted_table", painted.clone()),
+        ("painted_total_column", painted.clone()),
+        ("painted_total_row", painted.clone()),
+        ("painted_values", painted.clone()),
         ("source_shared_group", vec![((2, 2), number(30.))]),
         ("source_renamed", vec![((2, 2), number(100.))]),
         ("source_unlisted", vec![((2, 2), number(100.))]),
@@ -470,6 +505,16 @@ fn groups_follow_a_growing_source_as_in_excel() {
                     formats(&after)
                 ));
             }
+            if alignments(&fresh) != alignments(&after) {
+                let (ours, excel) = (alignments(&fresh), alignments(&after));
+                let other = excel.iter().filter(|(at, own)| ours.get(at) != Some(own));
+                let more = ours.keys().filter(|at| !excel.contains_key(at));
+                return Err(format!(
+                    "alignments, Excel {:?}, more {:?}",
+                    other.take(3).collect::<Vec<_>>(),
+                    more.take(3).collect::<Vec<_>>()
+                ));
+            }
             let saved = session
                 .encode(&fresh, SaveTarget::NewFile)
                 .map_err(|e| format!("save {e:?}"))?;
@@ -560,4 +605,67 @@ fn closing_and_opening_items_gives_the_cells_of_excel() {
         compare("opened", &open, &cells(&change(&next, &[])));
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A report that is only kept must not point at other cells than before, and it says when it is out of date.
+#[test]
+fn kept_reports_follow_their_source_and_say_when_it_has_changed() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/pivots");
+    for name in KEPT {
+        let bytes = std::fs::read(folder.join(format!("{name}.xlsx"))).unwrap();
+        let mut session = Session::default();
+        let id = session.open_bytes(&bytes).unwrap();
+        let document = session.document(id).unwrap();
+        let start = document.snapshot().unwrap();
+        let [pivot] = start.model().kept_pivots() else {
+            panic!("{name}: {} kept", start.model().kept_pivots().len());
+        };
+        let source = pivot.source;
+        let known = pivot.cache.is_some();
+        let found = pivot::outdated(&start).unwrap();
+        assert_eq!(found.is_empty(), known, "{name}: {found:?}");
+        let data = source.table;
+        let at = CellAddress {
+            table: data,
+            row: 2,
+            column: 0,
+        };
+        let text = CellValue::Text("Centre".into());
+        let changed = document
+            .edit(start.version(), |tx| edit::set_value(tx, at, text))
+            .unwrap();
+        let found = pivot::outdated(&changed).unwrap();
+        assert_eq!(found.len(), 1, "{name}");
+        assert_eq!(found[0].output, pivot.output);
+        if known {
+            assert_eq!(
+                found[0].status,
+                Ok(pivot::Status::SourceChanged(at)),
+                "{name}"
+            );
+        }
+        let insert = |from: &Snapshot, table, row| {
+            document.edit(from.version(), |tx| {
+                edit::resize(tx, table, edit::Axis::Rows, row, 1, edit::Resize::Insert)
+            })
+        };
+        // The report itself cannot move, because its part would not.
+        assert!(insert(&changed, report(&changed), 0).is_err(), "{name}");
+        let longer = insert(&changed, data, 5).unwrap();
+        let saved = session.encode(&longer, SaveTarget::NewFile).unwrap();
+        let mut other = Session::default();
+        let second = other.open_bytes(&saved).unwrap();
+        let reopened = other.document(second).unwrap().snapshot().unwrap();
+        let [after] = reopened.model().kept_pivots() else {
+            panic!("{name}");
+        };
+        assert_eq!(after.source.row_count, source.row_count + 1, "{name}");
+        let sheet = reopened.model().sheet(after.source.table).unwrap();
+        assert_eq!(sheet.name, "Data", "{name}");
+        // Nothing but the source changed in the parts of the report.
+        let pivots = |bytes: &[u8]| parts(bytes, |part| part.starts_with("xl/pivotT"));
+        assert_eq!(pivots(&bytes), pivots(&saved), "{name}");
+        let back = document.undo(longer.version()).unwrap();
+        assert_eq!(back.model().kept_pivots(), start.model().kept_pivots());
+    }
 }

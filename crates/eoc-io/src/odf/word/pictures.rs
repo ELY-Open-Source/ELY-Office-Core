@@ -145,6 +145,7 @@ pub(super) fn write(
                 node: p,
                 fixed: protected(p)? || runs::intersects(&restricted, p),
                 repeatable: !p.has_attribute((TABLE, "name")),
+                removable: false,
                 entry: None,
             });
             continue;
@@ -199,6 +200,7 @@ pub(super) fn write(
             } else {
                 repeatable(p)
             },
+            removable: false,
             entry: super::references::contents::entry(p),
         });
     }

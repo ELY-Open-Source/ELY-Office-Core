@@ -391,8 +391,12 @@ impl Transaction<'_> {
             crate::slide::rebase_box(&mut entry.box_design, edits, old);
         }
         entry.properties = properties;
+        let tracked = revisions.is_some();
         entry.revisions = revisions;
         entry.object = Arc::new(object);
+        if tracked {
+            self.0.relink_changes(id)?;
+        }
         if text_changed && let EditTarget::Cell(at) = target {
             self.0.forget_formula_cache(at);
             for cell in expired {

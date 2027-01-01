@@ -33,6 +33,9 @@ pub(in crate::odf::sheet) struct Catalog<'a, 'i> {
     since_13: bool,
     numbers: BTreeMap<&'a str, Option<NumberStyle<'a, 'i>>>,
     looks: RefCell<Records>,
+    faces: BTreeMap<&'a str, &'a str>,
+    /// The font of cells without a style.
+    pub(super) plain: super::font::Face,
     /// Set when a requested cell style has a value that could not be read.
     pub(super) unread: Cell<bool>,
 }
@@ -113,6 +116,23 @@ impl<'a, 'i> Catalog<'a, 'i> {
                     });
             }
         }
+        for doc in styles.into_iter().chain([root]) {
+            for face in doc
+                .children()
+                .filter(|n| n.has_tag_name((OFFICE, "font-face-decls")))
+                .flat_map(|n| n.children())
+            {
+                if let Some(name) = face.attribute((STYLE, "name"))
+                    && let Some(family) = face
+                        .attribute((crate::odf::SVG, "font-family"))
+                        .and_then(crate::odf::text::family)
+                {
+                    result.faces.insert(name, family);
+                }
+            }
+        }
+        // A damaged default matters to the cells that use it.
+        result.plain = font::read(&result, None, &Cell::new(false))?;
         Ok(result)
     }
 
@@ -142,6 +162,21 @@ impl<'a, 'i> Catalog<'a, 'i> {
                     .or_else(|| n.attribute((ns, second)))
             }))
         })
+    }
+
+    /// A text property of the nearest style that has it.
+    pub(super) fn text<T>(
+        &self,
+        name: Option<&str>,
+        property: impl Fn(Node<'a, 'i>) -> Option<T>,
+    ) -> Result<Option<T>> {
+        self.lookup(CELL, name, |style| {
+            Ok(text_properties(style)?.and_then(&property))
+        })
+    }
+
+    pub(super) fn face(&self, name: &str) -> Option<&'a str> {
+        self.faces.get(name).copied()
     }
 
     pub(super) fn paragraph(&self, name: Option<&str>, key: &str) -> Result<Option<&'a str>> {
@@ -588,7 +623,7 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
         code: Option<&str>,
         maps: Option<&str>,
     ) -> Result<String> {
-        let mut changes = look::changes(looks[0], looks[1])?;
+        let mut changes = look::changes(&self.catalog.plain, looks[0], looks[1])?;
         if old.wrap != new.wrap {
             let value = if new.wrap { "wrap" } else { "no-wrap" };
             changes.push((FO, "wrap-option", Some(value.into())));
@@ -692,10 +727,8 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
         for change in &key.2 {
             let group = match (family, change.1) {
                 (CELL, "text-align" | "margin-left") => 1,
-                (CELL, "font-weight") => {
-                    for name in ["font-weight-asian", "font-weight-complex"] {
-                        groups[2].1.push((STYLE, name, change.2.clone()));
-                    }
+                (CELL, key) if font::is_text(key) => {
+                    groups[2].1.extend(font::scripts(change));
                     2
                 }
                 _ => 0,
@@ -793,7 +826,7 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
     }
 }
 
-fn attributes(element: &str, changes: &[Change]) -> Result<String> {
+pub(super) fn attributes(element: &str, changes: &[Change]) -> Result<String> {
     let mut xml =
         format!(r#"<style:{element} xmlns:style="{STYLE}" xmlns:fo="{FO}" xmlns:table="{TABLE}""#);
     for (ns, key, value) in changes {

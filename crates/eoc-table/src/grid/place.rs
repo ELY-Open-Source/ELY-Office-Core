@@ -3,10 +3,12 @@ use eoc_model::{
     CalculatedValue, CellAddress, CellAlignment, CellDirection, CellHorizontal, CellKind,
     CellVertical, Snapshot, Table,
 };
+use eoc_render::LineRules;
 use eoc_text::LineBox;
 
-use super::CELL_INSET;
+use super::{CELL_INSET, LinePlace};
 use crate::format::ValueKind;
+use crate::workbook::last_value;
 
 const DEGREE: i32 = 60_000;
 
@@ -17,6 +19,12 @@ pub struct TextFrame {
     pub direction: CellDirection,
     pub kind: ValueKind,
     pub alignment: CellAlignment,
+    /// Taken by an icon before the text.
+    pub lead: i64,
+    /// Left and right margin. They follow the font, so shaping the text states them.
+    pub insets: [i64; 2],
+    /// Set where the fonts of the row decide the baseline.
+    pub line: Option<LinePlace>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -40,7 +48,12 @@ impl TextFrame {
     /// Room along the text line, without the insets and the indent.
     pub fn room(&self) -> i64 {
         let along = self.size[usize::from(self.quarter())];
-        (along - 2 * CELL_INSET - self.indent()).max(0)
+        let insets = if self.quarter() {
+            2 * CELL_INSET
+        } else {
+            self.insets[0] + self.insets[1]
+        };
+        (along - insets - self.indent() - self.lead).max(0)
     }
 
     fn indent(&self) -> i64 {
@@ -52,6 +65,17 @@ impl TextFrame {
         }
     }
 
+    /// Where an accounting underline of text runs, from the start of its last line. None leaves it
+    /// under the characters, as for numbers.
+    pub fn underline_space(&self, placement: &Placement) -> Option<[i64; 2]> {
+        let (_, [x, _]) = placement.lines.last()?;
+        if self.kind != ValueKind::Text || placement.angle != 0 {
+            return None;
+        }
+        let edges = [self.insets[0] - x, self.size[0] - self.insets[1] - x];
+        Some(edges.map(|edge| edge * 100 / i64::from(placement.percent.max(1))))
+    }
+
     /// Text that runs in the row can continue over empty neighbors.
     pub fn overflows(&self) -> bool {
         !self.quarter()
@@ -61,7 +85,10 @@ impl TextFrame {
             && self.alignment.rotation == 0
             && matches!(
                 self.alignment.horizontal,
-                CellHorizontal::General | CellHorizontal::Left | CellHorizontal::Right
+                CellHorizontal::General
+                    | CellHorizontal::Left
+                    | CellHorizontal::Center
+                    | CellHorizontal::Right
             )
     }
 
@@ -89,9 +116,7 @@ pub fn is_empty(snapshot: &Snapshot, table: &Table, at: CellAddress) -> bool {
             .cell(at.row, at.column)
             .is_none_or(|c| c.row_span == 1 && c.column_span == 1)
         && table.is_anchor(at.row, at.column)
-        && snapshot
-            .result(at)
-            .is_none_or(|value| *value == CalculatedValue::Blank)
+        && last_value(snapshot, at).is_none_or(|value| value == CalculatedValue::Blank)
 }
 
 /// Columns that a text centered across the selection spans, starting at its own cell.
@@ -109,6 +134,14 @@ pub fn centered_columns(snapshot: &Snapshot, table: &Table, at: CellAddress, end
         !centered(column) || !is_empty(snapshot, table, CellAddress { column, ..at })
     });
     next.unwrap_or(end.max(at.column + 1)) - at.column
+}
+
+/// Only the last of several lines carries an accounting underline.
+pub fn line_rules(space: Option<[i64; 2]>, last: bool) -> LineRules {
+    LineRules {
+        cell: space.map(|space| if last { space } else { [0; 2] }),
+        ..LineRules::SHEET
+    }
 }
 
 fn justify(line: &mut LineBox, extra: i64, text: &str) {
@@ -176,8 +209,8 @@ pub fn place(frame: &TextFrame, lines: &mut [LineBox], text: &str) -> Placement 
         CellVertical::Bottom => free.max(0),
     };
     let horizontal = |span: i64, advance: i64| match frame.leftward() {
-        Some(false) => CELL_INSET + frame.indent(),
-        Some(true) => span - CELL_INSET - frame.indent() - advance,
+        Some(false) => frame.insets[0] + frame.indent() + frame.lead,
+        Some(true) => span - frame.insets[1] - frame.indent() - advance,
         None => (span - advance) / 2,
     };
     let baseline = |index: usize, gap: i64, lines: &[LineBox]| {
@@ -252,7 +285,10 @@ pub fn place(frame: &TextFrame, lines: &mut [LineBox], text: &str) -> Placement 
     let mut placed = Vec::with_capacity(lines.len());
     for index in 0..lines.len() {
         let advance = scaled(lines[index].advance);
-        let y = top + baseline(index, gap, lines);
+        let stated = frame
+            .line
+            .and_then(|line| line.baseline(alignment.vertical, height, index, lines.len()));
+        let y = stated.unwrap_or_else(|| top + baseline(index, gap, lines));
         let x = horizontal(width, advance);
         let copies = if alignment.horizontal == CellHorizontal::Fill && advance > 0 {
             (room / advance).clamp(1, 4096)

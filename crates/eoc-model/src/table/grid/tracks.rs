@@ -5,6 +5,8 @@ use std::cmp::Reverse;
 pub struct GridTracks {
     default_size: Option<u64>,
     sizes: Vec<(Range<u32>, u64)>,
+    /// Tracks whose size was fitted to their content.
+    fitted: Vec<(Range<u32>, ())>,
     hidden: Vec<(Range<u32>, ())>,
     filtered: Vec<(Range<u32>, ())>,
     groups: Vec<Group>,
@@ -141,16 +143,46 @@ impl GridTracks {
         Ok(())
     }
 
+    /// The size that this track states itself.
+    pub fn own_size(&self, index: u32) -> Option<u64> {
+        value(&self.sizes, index)
+    }
+
     pub fn size(&self, index: u32) -> Option<u64> {
         value(&self.sizes, index).or(self.default_size)
     }
 
-    /// A size stays available while the track is hidden. None restores the default.
+    /// A size stays available while the track is hidden. None restores the default. A track with a new
+    /// size does not follow its content.
     pub fn set_size(&mut self, range: Range<u32>, emu: Option<u64>) -> Result<(), TableError> {
         if emu.is_some_and(|n| n == 0 || n > i64::MAX as u64) {
             return Err(TableError::InvalidLayout);
         }
+        set(&mut self.fitted, range.clone(), None)?;
         set(&mut self.sizes, range, emu)
+    }
+
+    /// Marks sizes that another program fitted to the content.
+    pub fn set_fitted(&mut self, range: Range<u32>) -> Result<(), TableError> {
+        set(&mut self.fitted, range, Some(()))
+    }
+
+    pub fn fitted(&self) -> impl Iterator<Item = Range<u32>> + '_ {
+        self.fitted.iter().map(|(range, ())| range.clone())
+    }
+
+    /// Drops the fitted sizes in a range with new content, so that the layout fits them again.
+    pub fn refit(&mut self, range: Range<u32>) -> Result<(), TableError> {
+        let first = self.fitted.partition_point(|(s, _)| s.end <= range.start);
+        let spans = self.fitted[first..].iter().map(|(s, ())| s.clone());
+        let parts: Vec<_> = spans
+            .take_while(|s| s.start < range.end)
+            .map(|s| s.start.max(range.start)..s.end.min(range.end))
+            .collect();
+        for part in parts {
+            self.set_size(part, None)?;
+        }
+        Ok(())
     }
 
     pub fn sizes(&self) -> impl Iterator<Item = (Range<u32>, u64)> + '_ {
@@ -258,10 +290,10 @@ impl GridTracks {
         self.sizes
             .last()
             .is_none_or(|(range, _)| range.end <= length)
-            && self
-                .hidden
-                .last()
-                .is_none_or(|(range, _)| range.end <= length)
+            && [&self.hidden, &self.fitted]
+                .iter()
+                .filter_map(|spans| spans.last())
+                .all(|(range, _)| range.end <= length)
             && self
                 .filtered
                 .last()
@@ -291,6 +323,7 @@ impl GridTracks {
         Ok(Self {
             default_size: self.default_size,
             sizes: project(&self.sizes, edit)?,
+            fitted: project(&self.fitted, edit)?,
             hidden: project(&self.hidden, edit)?,
             filtered: project(&self.filtered, edit)?,
             groups,

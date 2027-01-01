@@ -128,6 +128,9 @@ fn grid(
                     to.set_size(part, Some(size))?;
                 }
             }
+            for part in spans(from.fitted(), &span) {
+                to.set_fitted(part)?;
+            }
             for part in spans(from.hidden(), &span) {
                 to.set_hidden(part, true)?;
             }

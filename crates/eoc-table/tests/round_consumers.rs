@@ -188,7 +188,8 @@ impl Book {
             Some(pivot::Error::Model(error))
         );
         self.cached(snapshot, 40.0);
-        self.plan(snapshot, 3);
+        // A page shows the last values, also those of the spilled cells.
+        self.plan(snapshot, 4);
         assert_eq!(self.doc.snapshot().unwrap().version(), snapshot.version());
     }
 }

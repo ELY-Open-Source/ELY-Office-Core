@@ -23,6 +23,16 @@ fn section(model: &mut Model, runs: Option<Vec<HeaderRun>>) -> Result<ObjectId> 
     Ok(p)
 }
 
+fn changed(
+    before: &Snapshot,
+    after: &Snapshot,
+    old: &PrintOptions,
+    new: &PrintOptions,
+) -> Result<Objects> {
+    let (left, right) = (Shown::new(before, old)?, Shown::new(after, new)?);
+    super::changed((before, &left), (after, &right))
+}
+
 fn diff(before: &Snapshot, after: &Snapshot) -> Result<Objects> {
     let options = PrintOptions::default();
     changed(before, after, &options, &options)

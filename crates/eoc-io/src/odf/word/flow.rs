@@ -255,6 +255,9 @@ impl Value {
             || flow.bidi.is_some()
             || flow.adjust_right_indent.is_some()
             || flow.suppress_auto_hyphens.is_some()
+            || flow.borders.is_some()
+            || flow.shading.is_some()
+            || flow.frame.is_some()
         {
             return Err(Error::Unrepresentable);
         }

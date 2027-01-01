@@ -1,14 +1,11 @@
 import io
 import json
 import re
-import stat
 import subprocess
 import sys
 import tarfile
 import tomllib
 import unittest
-import warnings
-import zipfile
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -150,11 +147,13 @@ class Archive(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
 
-    def tree(self, place, *, listed=b"worker"):
+    def tree(self, place, *, listed=b"program"):
         root = self.folder / place / "eoc-1"
         (root / "bin").mkdir(parents=True)
-        (root / "bin/eoc-worker").write_bytes(b"worker")
-        (root / package.SUMS).write_bytes(sha256(listed).hexdigest().encode() + b"  bin/eoc-worker\n")
+        (root / package.LINKED).write_bytes(b"program")
+        (root / package.LINK).hardlink_to(root / package.LINKED)
+        sums = [f"{sha256(listed).hexdigest()}  {name}\n" for name in (package.LINKED, package.LINK)]
+        (root / package.SUMS).write_text("".join(sums), "utf-8", newline="\n")
         return root
 
     def pack(self, root, stamp, place):
@@ -167,15 +166,23 @@ class Archive(unittest.TestCase):
         work.mkdir()
         return package.extract(archive, work)
 
-    def test_the_same_files_give_the_same_archive_and_both_kinds_extract(self):
-        for windows in (False, True):
-            with self.subTest(windows=windows), patch.object(package, "WINDOWS", windows):
-                name = f"{windows}"
-                first = self.pack(self.tree(f"a{name}"), 1_800_000_000, f"b{name}")
-                second = self.pack(self.tree(f"c{name}"), 1_800_000_000, f"d{name}")
-                self.assertEqual(first.read_bytes(), second.read_bytes())
-                root = self.extract(first, f"e{name}")
-                self.assertEqual((root / "bin/eoc-worker").read_bytes(), b"worker")
+    def test_the_same_files_give_the_same_archive_with_one_program_under_two_names(self):
+        first = self.pack(self.tree("a"), 1_800_000_000, "b")
+        second = self.pack(self.tree("c"), 1_800_000_000, "d")
+        self.assertEqual(first.read_bytes(), second.read_bytes())
+        root = self.extract(first, "e")
+        self.assertEqual((root / package.LINK).read_bytes(), b"program")
+        self.assertTrue((root / package.LINK).samefile(root / package.LINKED))
+        with tarfile.open(first) as archive:
+            self.assertEqual([item.name for item in archive if item.islnk()], [f"eoc-1/{package.LINK}"])
+
+    def test_the_program_counts_once_only_when_both_names_are_one_file(self):
+        root = self.tree("a")
+        names = [root / package.LINKED, root / package.LINK]
+        self.assertEqual(package.stripped_bytes(names), len(b"program"))
+        names[1].unlink()
+        names[1].write_bytes(b"program")
+        self.assertEqual(package.stripped_bytes(names), 2 * len(b"program"))
 
     def test_changed_missing_and_unlisted_files_are_refused(self):
         with self.assertRaises(ValueError):
@@ -185,30 +192,18 @@ class Archive(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.extract(self.pack(root, 1_800_000_000, "e"), "f")
         root = self.tree("g")
-        (root / "bin/eoc-worker").unlink()
+        (root / package.LINKED).write_bytes(b"changed")
         with self.assertRaises(ValueError):
             self.extract(self.pack(root, 1_800_000_000, "h"), "i")
 
-    def crafted(self, suffix, name, kind=stat.S_IFREG, *, twice=False):
+    def crafted(self, name, kind=tarfile.REGTYPE, *, target="eoc-1/good", good="eoc-1/good", twice=False):
         """An archive with one good file followed by one crafted member."""
-        path = self.folder / f"crafted{suffix}"
+        path = self.folder / "crafted.tar.gz"
         path.unlink(missing_ok=True)
-        members = [("eoc-1/good", stat.S_IFREG), *[(name, kind)] * (2 if twice else 1)]
-        if suffix == ".zip":
-            with zipfile.ZipFile(path, "w") as archive:
-                for name, kind in members:
-                    item = zipfile.ZipInfo("x")
-                    item.filename, item.external_attr = name, (kind | 0o644) << 16
-                    with warnings.catch_warnings():
-                        warnings.simplefilter("ignore")
-                        archive.writestr(item, b"")
-            return path
-        types = {stat.S_IFREG: tarfile.REGTYPE, stat.S_IFDIR: tarfile.DIRTYPE, stat.S_IFLNK: tarfile.SYMTYPE,
-                 stat.S_IFIFO: tarfile.FIFOTYPE, "hard link": tarfile.LNKTYPE}
         with tarfile.open(path, "w:gz") as archive:
-            for name, kind in members:
+            for name, kind in [(good, tarfile.REGTYPE), *[(name, kind)] * (2 if twice else 1)]:
                 item = tarfile.TarInfo(name)
-                item.type, item.linkname = types[kind], "eoc-1/good" if kind in (stat.S_IFLNK, "hard link") else ""
+                item.type, item.linkname = kind, target if kind in (tarfile.SYMTYPE, tarfile.LNKTYPE) else ""
                 archive.addfile(item)
         return path
 
@@ -221,29 +216,36 @@ class Archive(unittest.TestCase):
         self.assertFalse((self.folder / "outside").exists())
 
     def test_names_that_leave_the_folder_are_refused_before_anything_is_written(self):
-        for suffix in (".zip", ".tar.gz"):
-            for name in ("../outside", "eoc-1/../../outside", "eoc-1/..", "/outside", "//host/outside", ".",
-                         "C:/outside", "C:outside", "..\\outside", "eoc-1\\file", "eoc-1/file:stream"):
-                with self.subTest(suffix=suffix, name=name):
-                    self.assert_refused("name", self.crafted(suffix, name))
+        for name in ("../outside", "eoc-1/../../outside", "eoc-1/..", "/outside", "//host/outside", ".",
+                     "C:/outside", "C:outside", "..\\outside", "eoc-1\\file", "eoc-1/file:stream"):
+            with self.subTest(name=name):
+                self.assert_refused("name", self.crafted(name))
 
     def test_links_and_special_files_are_refused_before_anything_is_written(self):
-        for suffix, kinds in ((".zip", (stat.S_IFLNK, stat.S_IFIFO)), (".tar.gz", (stat.S_IFLNK, "hard link", stat.S_IFIFO))):
-            for kind in kinds:
-                with self.subTest(suffix=suffix, kind=kind):
-                    self.assert_refused("kind", self.crafted(suffix, "eoc-1/item", kind))
+        for kind in (tarfile.SYMTYPE, tarfile.LNKTYPE, tarfile.FIFOTYPE):
+            with self.subTest(kind=kind):
+                self.assert_refused("kind", self.crafted("eoc-1/item", kind))
+
+    def test_only_the_second_name_of_the_program_may_be_a_link(self):
+        link, program = f"eoc-1/{package.LINK}", f"eoc-1/{package.LINKED}"
+        for name, kind, target, good in (
+            (link, tarfile.SYMTYPE, program, program), (link, tarfile.LNKTYPE, "eoc-1/good", "eoc-1/good"),
+            (link, tarfile.LNKTYPE, program, "eoc-1/good"), (link, tarfile.LNKTYPE, f"/{program}", program),
+            (link, tarfile.LNKTYPE, f"eoc-1/../{program}", program), ("eoc-1/bin/other", tarfile.LNKTYPE, program, program),
+            (f"eoc-2/{package.LINK}", tarfile.LNKTYPE, program, program),
+        ):
+            with self.subTest(name=name, target=target, good=good):
+                self.assert_refused("kind", self.crafted(name, kind, target=target, good=good))
+        self.assert_refused("twice", self.crafted(link, tarfile.LNKTYPE, target=program, good=program, twice=True))
 
     def test_a_file_listed_twice_is_refused_and_folders_are_accepted(self):
-        for suffix in (".zip", ".tar.gz"):
-            with self.subTest(suffix=suffix):
-                self.assert_refused("twice", self.crafted(suffix, "eoc-1/item", twice=True))
-                archive = self.crafted(suffix, "eoc-1/empty/", stat.S_IFDIR)
-                # The folder passes, and the missing list of digests is what stops this archive.
-                work = self.folder / f"folder{suffix}"
-                work.mkdir()
-                with self.assertRaises(FileNotFoundError):
-                    package.extract(archive, work)
-                self.assertEqual([path.name for path in (work / "eoc-1").iterdir()], ["good"])
+        self.assert_refused("twice", self.crafted("eoc-1/item", twice=True))
+        # The folder passes, and the missing list of digests is what stops this archive.
+        work = self.folder / "folder"
+        work.mkdir()
+        with self.assertRaises(FileNotFoundError):
+            package.extract(self.crafted("eoc-1/empty/", tarfile.DIRTYPE), work)
+        self.assertEqual([path.name for path in (work / "eoc-1").iterdir()], ["good"])
 
     def test_the_shipped_sources_form_a_workspace_without_tests(self):
         package.copy_sources(self.folder)

@@ -1,10 +1,12 @@
-//! One pass over the text formats of boxes, pages, masters and layouts.
+//! One pass over the text formats or the fills of boxes, pages, masters and layouts.
 use std::sync::Arc;
 
 use super::{
-    BoxDesign, BoxParagraph, BoxProperties, Deck, PageDesign, SlideDesign, SlideLayer, SlidePaper,
+    BoxDesign, BoxParagraph, BoxProperties, Deck, PageDesign, SlideDesign, SlideLayer, SlidePaint,
+    SlidePaper,
 };
 use crate::formatting::property::{Change, flow, revise};
+use crate::{Fill, Model, ModelError, ObjectId, Transaction};
 
 fn paragraph(value: &mut BoxParagraph, change: Change<'_>) {
     change(&mut value.format);
@@ -36,20 +38,34 @@ fn layer(value: &mut SlideLayer, change: Change<'_>) {
     }
 }
 
-fn deck(value: &mut SlideDesign, change: Change<'_>) {
-    layer(&mut value.defaults, change);
+type Visit<'a> = &'a mut dyn FnMut(&mut SlideLayer);
+
+fn deck(value: &mut SlideDesign, visit: Visit<'_>) {
+    visit(&mut value.defaults);
     for master in value.masters.values_mut() {
-        layer(&mut master.layer, change);
+        visit(&mut master.layer);
     }
     for layout in value.layouts.values_mut() {
-        layer(&mut layout.layer, change);
+        visit(&mut layout.layer);
     }
 }
 
-fn page(value: &mut PageDesign, change: Change<'_>) {
-    layer(&mut value.layer, change);
+fn page(value: &mut PageDesign, visit: Visit<'_>) {
+    visit(&mut value.layer);
     if let Some(defaults) = &mut value.defaults {
-        layer(defaults, change);
+        visit(defaults);
+    }
+}
+
+fn fills(value: &mut SlideLayer, change: &mut dyn FnMut(&mut Fill)) {
+    let placeholders = value.placeholders.values_mut().map(|p| &mut p.fill);
+    for paint in [&mut value.background, &mut value.text.fill]
+        .into_iter()
+        .chain(placeholders)
+    {
+        if let Some(SlidePaint::Fill(fill)) = paint {
+            change(fill);
+        }
     }
 }
 
@@ -60,12 +76,13 @@ fn paper(value: &mut SlidePaper, change: Change<'_>) {
 }
 
 impl Deck {
-    pub(crate) fn change_formats(&mut self, change: Change<'_>) {
-        revise(&mut self.design, |value| deck(value, change));
+    /// Every master, layout and page with its defaults.
+    fn change_layers(&mut self, visit: Visit<'_>) {
+        revise(&mut self.design, |value| deck(value, visit));
         let mut pages = Vec::new();
         for (&id, old) in &self.page_designs {
             let mut next = Arc::clone(old);
-            revise(&mut next, |value| page(value, change));
+            revise(&mut next, |value| page(value, visit));
             if !Arc::ptr_eq(&next, old) {
                 pages.push((id, next));
             }
@@ -73,6 +90,10 @@ impl Deck {
         for (id, next) in pages {
             self.page_designs.insert(id, next);
         }
+    }
+
+    pub(crate) fn change_formats(&mut self, change: Change<'_>) {
+        self.change_layers(&mut |value| layer(value, change));
         revise(&mut self.notes_master, |value| paper(value, change));
         revise(&mut self.handout_master, |value| paper(value, change));
         let mut layouts = Vec::new();
@@ -86,5 +107,49 @@ impl Deck {
         for (id, next) in layouts {
             self.notes_layouts.insert(id, next);
         }
+    }
+}
+
+impl Model {
+    /// Passes every fill of a drawing, slide, layout and master to `change`, with the object that
+    /// has it. Theme colors are left out.
+    pub fn change_fills(&mut self, mut change: impl FnMut(Option<ObjectId>, &mut Fill)) {
+        let mut entries = Vec::new();
+        for (&id, old) in &self.objects {
+            let mut next = old.clone();
+            if let Some(style) = &mut next.drawing_style {
+                revise(style, |style| {
+                    if let Some(fill) = &mut style.fill {
+                        change(Some(id), fill);
+                    }
+                });
+            }
+            if let Some(design) = &mut next.box_design {
+                revise(design, |design| {
+                    if let Some(SlidePaint::Fill(fill)) = &mut design.properties.fill {
+                        change(Some(id), fill);
+                    }
+                });
+            }
+            if next != *old {
+                entries.push((id, next));
+            }
+        }
+        for (id, next) in entries {
+            self.objects.insert(id, next);
+        }
+        self.deck
+            .change_layers(&mut |value| fills(value, &mut |fill| change(None, fill)));
+    }
+}
+
+impl Transaction<'_> {
+    /// See [`Model::change_fills`].
+    pub fn change_fills(
+        &mut self,
+        change: impl FnMut(Option<ObjectId>, &mut Fill),
+    ) -> Result<(), ModelError> {
+        self.0.change_fills(change);
+        Ok(())
     }
 }

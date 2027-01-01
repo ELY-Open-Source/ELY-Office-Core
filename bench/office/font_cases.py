@@ -1,6 +1,6 @@
 """Which font Office uses for one that is not installed.
 
-font_cases.py write <folder> [0|1|2|3|4]   writes cases.json, fonts.docx, fonts.xlsx, fonts.pptx and jobs.json
+font_cases.py write <folder> [0|1|2|3|4|5]   writes cases.json, fonts.docx, fonts.xlsx, fonts.pptx and jobs.json
 font_cases.py read <folder>    reads the exported PDFs and writes answers.tsv
 font_cases.py freeze <file> <folder>...  writes the answers of several folders for the tests
 Between the two run font_export.ps1 through the Office lock.
@@ -36,8 +36,15 @@ PANOSE = {
 }
 
 
+# Names that Word knows, with a description in the file that speaks against what Word takes without one.
+CONTRARY = [(name, "roman") for name in "Aptos|Aptos Narrow|Aptos Display|Aptos Mono|Aptos Serif|Helvetica Neue|DejaVu Sans|MS Mincho|Batang|PMingLiU|Angsana New|思源黑体".split("|")] + [
+    (name, "swiss") for name in "Liberation Serif|Courier|华文中宋|STSong|游明朝|굴림".split("|")]
+
+
 def chinese(variant):
     """Each name once, because a Word file has one description per name. Office writes all three variants."""
+    if variant == 5:
+        return [dict(name=name, charset=0, family=family) for name, family in CONTRARY]
     found = []
     for name in (CHINESE, CHINESE, CHINESE, JAPANESE, ALONE)[variant]:
         charset = 0x88 if re.search("[細標軟]|Ming|Jheng", name) else 0x86

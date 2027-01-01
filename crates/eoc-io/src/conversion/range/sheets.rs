@@ -120,7 +120,12 @@ impl Package {
         }
         settings::stale_members(snapshot, &mut stale)?;
         let mut differences = Vec::new();
-        inspect::check(self, &mut differences, matches!(target, FileFormat::Ods(_)))?;
+        inspect::check(
+            self,
+            &mut differences,
+            matches!(target, FileFormat::Ods(_)),
+            None,
+        )?;
         settings::plan(model, target, &mut differences)?;
         let mut plan = SheetRange {
             package: self,
@@ -574,7 +579,7 @@ impl SheetRange<'_> {
         let open = matches!(self.target, FileFormat::Ods(_));
         cells::check_groups(&model, open)?;
         let parts = match self.target {
-            FileFormat::Xlsx(class) => sheet::convert::build(&model, class, &tabs)?,
+            FileFormat::Xlsx(class) => sheet::convert::build(&model, class, &tabs, false)?,
             FileFormat::Ods(version) => odf::sheet::convert::build(&model, version, &tabs)?,
             _ => return Err(Error::Unsupported),
         };

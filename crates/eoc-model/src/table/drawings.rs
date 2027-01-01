@@ -2,7 +2,7 @@
 use std::sync::Arc;
 
 use super::{Table, TableError};
-use crate::{CellRange, Chart, Drawing, DrawingStyle, ExtendedChart, Shape, Theme};
+use crate::{CellRange, Chart, Drawing, DrawingStyle, ExtendedChart, Shape, SlideFonts, Theme};
 
 /// A cell and the distance from its leading and top edges.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -49,6 +49,13 @@ pub enum SheetGraphic {
     Unsupported,
 }
 
+/// A theme with its fonts for each script, which the theme of a document keeps elsewhere.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ChartTheme {
+    pub theme: Theme,
+    pub scripts: SlideFonts,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SheetDrawing {
     pub name: String,
@@ -57,7 +64,7 @@ pub struct SheetDrawing {
     pub follow: DrawingFollow,
     pub graphic: SheetGraphic,
     /// The colors and fonts that a chart refers to.
-    pub theme: Option<Arc<Theme>>,
+    pub theme: Option<Arc<ChartTheme>>,
     /// Cells that a chart names outside its series, or all of them when it has no drawn form.
     pub references: Vec<CellRange>,
     /// The chart names cells in a way that cannot follow them, so rows and columns stay in place.

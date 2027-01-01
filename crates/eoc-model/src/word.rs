@@ -54,6 +54,25 @@ impl Model {
             .unwrap_or(&self.word_settings().default_format)
     }
 
+    /// Whether column widths count digits of the default font, seven logical pixels for each.
+    pub fn character_widths(&self) -> bool {
+        self.character_widths
+    }
+
+    pub fn set_character_widths(&mut self, value: bool) {
+        self.character_widths = value;
+    }
+
+    /// Whether the plain font of a workbook is bold. The text defaults leave that out, because the
+    /// grid holds the weight of every cell. Headers and footers have no other source for it.
+    pub fn plain_bold(&self) -> bool {
+        self.plain_bold
+    }
+
+    pub fn set_plain_bold(&mut self, value: bool) {
+        self.plain_bold = value;
+    }
+
     /// Set the text defaults of a source without Word settings. Its language is the document language.
     pub fn set_document_format(&mut self, format: Option<Format>) -> Result<(), ModelError> {
         if format.as_ref().is_some_and(|f| {

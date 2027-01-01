@@ -562,6 +562,18 @@ impl Package {
                 odf::write(self.input, source, before, after, &mut out)
                     .inspect_err(|code| eprintln!("stage=odf_write code={code:?}"))?;
             } else {
+                let joined = if self.input.app() == DocumentApp::Doc {
+                    word::join_source(source, before, after)?
+                } else {
+                    None
+                };
+                let (source, before) = match &joined {
+                    Some((parts, model)) => {
+                        out = parts.clone();
+                        (parts, model)
+                    }
+                    None => (source, before),
+                };
                 opc::Opc::open(source)?
                     .write(before, after, &mut out)
                     .inspect_err(|code| eprintln!("stage=opc_write code={code:?}"))?;

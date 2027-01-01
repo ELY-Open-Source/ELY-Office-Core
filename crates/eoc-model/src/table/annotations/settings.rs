@@ -1,4 +1,4 @@
-use super::{RuleKind, SheetRule};
+use super::{DrawnRule, RuleDrawing, RuleKind, SheetRule};
 use crate::Format;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -96,6 +96,8 @@ pub enum ScaleValue {
     Percentile(u8),
     /// Uses the next formula in the owning rule, in stop order.
     Formula,
+    /// For data bars: zero, or the lowest or highest value beyond it.
+    Automatic,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -104,11 +106,70 @@ pub struct ScaleStop {
     pub rgb: [u8; 3],
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TextTest {
+    Contains,
+    NotContains,
+    BeginsWith,
+    EndsWith,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TimePeriod {
+    Today,
+    Yesterday,
+    Tomorrow,
+    Last7Days,
+    LastWeek,
+    ThisWeek,
+    NextWeek,
+    LastMonth,
+    ThisMonth,
+    NextMonth,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Condition {
     Expression,
     CellIs(RuleOperator),
     ColorScale(Vec<ScaleStop>),
+    /// Like the next three this only names what the formula of the rule asks.
+    Text(TextTest, String),
+    /// Empty cells, or all others.
+    Blanks(bool),
+    /// Cells with an error, or all others.
+    Errors(bool),
+    TimePeriod(TimePeriod),
+    /// Against the average of the range, moved by a number of standard deviations.
+    Average {
+        above: bool,
+        equal: bool,
+        deviations: u8,
+    },
+    /// The first or last numbers of the range, as a count or a percentage of them.
+    Top {
+        rank: u32,
+        percent: bool,
+        bottom: bool,
+    },
+    /// Values that occur more than once in the range, or only once.
+    Duplicates {
+        unique: bool,
+    },
+}
+
+impl Condition {
+    /// The formula of the rule decides by itself.
+    pub fn is_formula(&self) -> bool {
+        matches!(
+            self,
+            Self::Expression
+                | Self::Text(..)
+                | Self::Blanks(_)
+                | Self::Errors(_)
+                | Self::TimePeriod(_)
+        )
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -142,8 +203,16 @@ pub enum ConditionKind {
 pub enum RuleSettings {
     /// The source can follow remapped ranges, but its other semantics are not editable.
     Preserved(ConditionKind),
+    Drawn(DrawnRule),
     Validation(ValidationRule),
     Conditional(ConditionalRule),
+}
+
+impl RuleSettings {
+    /// Whether only the source of the rule states all of it, so that it cannot be edited.
+    pub fn is_fixed(&self) -> bool {
+        matches!(self, Self::Preserved(_) | Self::Drawn(_))
+    }
 }
 
 impl Default for RuleSettings {
@@ -163,6 +232,10 @@ impl SheetRule {
             && self.origin == other.origin
             && matches!((&self.settings,&other.settings),
                 (RuleSettings::Conditional(a),RuleSettings::Conditional(b)) if a==b)
+            || self.range.table == other.range.table
+                && self.origin == other.origin
+                && matches!((&self.settings, &other.settings),
+                    (RuleSettings::Drawn(a), RuleSettings::Drawn(b)) if a == b)
     }
 
     pub fn validation(
@@ -197,10 +270,21 @@ impl SheetRule {
         match &self.settings {
             RuleSettings::Preserved(kind) => *kind,
             RuleSettings::Validation(_) => ConditionKind::Unknown,
+            RuleSettings::Drawn(rule) => match rule.drawing {
+                RuleDrawing::Icons(_) => ConditionKind::IconSet,
+                RuleDrawing::Bar(_) | RuleDrawing::Extension => ConditionKind::DataBar,
+            },
             RuleSettings::Conditional(rule) => match rule.condition {
                 Condition::Expression => ConditionKind::Expression,
                 Condition::CellIs(_) => ConditionKind::CellIs,
                 Condition::ColorScale(_) => ConditionKind::ColorScale,
+                Condition::Text(..) => ConditionKind::Text,
+                Condition::Blanks(_) => ConditionKind::Blanks,
+                Condition::Errors(_) => ConditionKind::Errors,
+                Condition::TimePeriod(_) => ConditionKind::TimePeriod,
+                Condition::Average { .. } => ConditionKind::Average,
+                Condition::Top { .. } => ConditionKind::TopBottom,
+                Condition::Duplicates { .. } => ConditionKind::Duplicates,
             },
         }
     }
@@ -209,6 +293,27 @@ impl SheetRule {
         let count = self.formulas.len();
         match &self.settings {
             RuleSettings::Preserved(_) => true,
+            RuleSettings::Drawn(rule) => {
+                let formulas = |limits: &[&ScaleValue]| {
+                    let formula = |limit: &&&ScaleValue| ***limit == ScaleValue::Formula;
+                    limits.iter().filter(formula).count()
+                };
+                self.kind == RuleKind::ConditionalFormat
+                    && match &rule.drawing {
+                        RuleDrawing::Extension => true,
+                        RuleDrawing::Bar(bar) => {
+                            count == formulas(&[&bar.low, &bar.high])
+                                && bar.lengths[0] <= bar.lengths[1]
+                                && bar.lengths[1] <= 100
+                        }
+                        RuleDrawing::Icons(icons) => {
+                            let limits: Vec<_> = icons.limits.iter().map(|(v, _)| v).collect();
+                            (3..=5).contains(&limits.len())
+                                && icons.icons.len() == limits.len()
+                                && count == formulas(&limits)
+                        }
+                    }
+            }
             RuleSettings::Validation(v) => {
                 self.kind == RuleKind::Validation
                     && fits(&v.input.title, 32)
@@ -229,7 +334,16 @@ impl SheetRule {
                     return false;
                 }
                 match &rule.condition {
-                    Condition::Expression => count == 1,
+                    Condition::Text(_, text) => count == 1 && fits(text, 255),
+                    Condition::Expression
+                    | Condition::Blanks(_)
+                    | Condition::Errors(_)
+                    | Condition::TimePeriod(_) => count == 1,
+                    Condition::Average { .. } | Condition::Duplicates { .. } => count == 0,
+                    Condition::Top { rank, percent, .. } => {
+                        let most = if *percent { 100 } else { 1000 };
+                        count == 0 && (1..=most).contains(rank)
+                    }
                     Condition::CellIs(op) => count == op.arguments(),
                     Condition::ColorScale(stops) => {
                         (2..=3).contains(&stops.len())
@@ -247,6 +361,7 @@ impl SheetRule {
                                 }
                                 ScaleValue::Percent(n) | ScaleValue::Percentile(n) => *n <= 100,
                                 ScaleValue::Formula => true,
+                                ScaleValue::Automatic => false,
                             })
                     }
                 }

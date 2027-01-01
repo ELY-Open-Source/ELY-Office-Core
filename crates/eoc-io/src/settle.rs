@@ -60,6 +60,7 @@ impl Waiting {
         Ok(Settlement {
             tables,
             drawings: Vec::new(),
+            kept: model.kept_pivots().to_vec(),
             issues: issues(model)
                 .filter(|issue| !self.issues.contains(issue))
                 .collect(),

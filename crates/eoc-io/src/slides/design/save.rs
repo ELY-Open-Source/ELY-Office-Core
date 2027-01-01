@@ -52,7 +52,7 @@ fn background(
         match v {
             Some(value) => Ok(format!(
                 "<p:bg><p:bgPr>{}</p:bgPr></p:bg>",
-                encode::paint(value)?
+                encode::paint(value, class)?
             )),
             None => Ok(String::new()),
         }
@@ -107,7 +107,7 @@ fn placeholder_options(
         let tag = |v: &BoxProperties| -> Result<String> {
             Ok(v.fill
                 .as_ref()
-                .map(encode::paint)
+                .map(|fill| encode::paint(fill, class))
                 .transpose()?
                 .unwrap_or_default())
         };
