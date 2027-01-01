@@ -1,6 +1,7 @@
 mod cells;
 pub(crate) use cells::same_formula;
 mod inspect;
+mod looks;
 mod pivots;
 mod range;
 pub use range::{
@@ -17,6 +18,7 @@ mod show;
 pub(crate) use show::expressible;
 pub use show::{ShowConflict, ShowConflictKind};
 mod text;
+mod widths;
 
 use std::ops::Range;
 
@@ -52,7 +54,13 @@ pub enum ConversionSubject {
         byte: usize,
     },
     SheetVisibility(ObjectId),
+    /// Of a table and its cells. The columns keep their present widths.
+    PreferredWidths(ObjectId),
     PivotCache(eoc_model::CellAddress),
+    /// Fill, borders or alignment without an equal in the target format.
+    CellLook(eoc_model::CellRange),
+    /// A printed header or footer of this worksheet.
+    SheetBanners(ObjectId),
     /// The effect into this slide. Its duration and advance rules are kept.
     Transition(eoc_model::SlideId),
     CalculationSetting(&'static str),
@@ -231,6 +239,13 @@ impl Package {
         };
         let materialized = if matches!(target, FileFormat::Odp(_)) {
             show::without_morph(snapshot, materialized, &mut differences)?
+        } else if matches!(target, FileFormat::Odt(_)) {
+            widths::settle(snapshot, materialized, &mut differences)?
+        } else {
+            materialized
+        };
+        let materialized = if target.app() == DocumentApp::Table {
+            looks::plan(snapshot, materialized, target, &mut differences)?
         } else {
             materialized
         };

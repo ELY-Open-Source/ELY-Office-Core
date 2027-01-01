@@ -1,6 +1,9 @@
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
-use eoc_model::{CalculatedValue, PivotField, PivotGroup, PivotItem, PivotPeriod};
+use eoc_model::{
+    CalculatedValue, PivotField, PivotForm, PivotGroup, PivotItem, PivotPeriod, PivotSort,
+};
 
 use super::{AxisItem, Error, ItemKind, Result, charge};
 use crate::format::DateSystem;
@@ -10,6 +13,47 @@ struct Field<'a> {
     include: Option<HashSet<&'a PivotItem>>,
     subtotal: bool,
     group: Group<'a>,
+    rank: Rank<'a>,
+}
+
+struct Rank<'a> {
+    descending: bool,
+    order: HashMap<&'a PivotItem, usize>,
+}
+
+impl<'a> Rank<'a> {
+    fn new(field: &'a PivotField) -> Self {
+        Self {
+            descending: field.sort == PivotSort::Descending,
+            order: field.order.iter().zip(0..).collect(),
+        }
+    }
+
+    // Keys without a stored place follow the stored ones. Blanks close their part either way.
+    fn compare(&self, a: &PivotItem, b: &PivotItem) -> Ordering {
+        match (self.order.get(a), self.order.get(b)) {
+            (Some(a), Some(b)) => a.cmp(b),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) if self.descending && !a.is_blank() && !b.is_blank() => b.cmp(a),
+            (None, None) => a.cmp(b),
+        }
+    }
+
+    fn paths(ranks: &[&Self], a: &[PivotItem], b: &[PivotItem]) -> Ordering {
+        ranks
+            .iter()
+            .zip(a.iter().zip(b))
+            .map(|(rank, (a, b))| rank.compare(a, b))
+            .find(|order| order.is_ne())
+            .unwrap_or(Ordering::Equal)
+    }
+}
+
+/// Puts the keys of a field into the order the report shows them.
+pub fn arrange_keys(field: &PivotField, keys: &mut [PivotItem]) {
+    let rank = Rank::new(field);
+    keys.sort_by(|a, b| rank.compare(a, b));
 }
 
 enum Group<'a> {
@@ -77,6 +121,7 @@ impl<'a> Field<'a> {
             include: field.include.as_ref().map(|items| items.iter().collect()),
             subtotal: field.subtotal,
             group,
+            rank: Rank::new(field),
         })
     }
 
@@ -190,11 +235,9 @@ impl<'a> Axis<'a> {
 
     pub fn finish(self) -> (Vec<AxisItem>, Vec<usize>) {
         let mut ordered: Vec<_> = self.ids.into_iter().collect();
+        let ranks: Vec<_> = self.fields.iter().map(|f| &f.rank).collect();
         ordered.sort_unstable_by(|(a, _), (b, _)| {
-            let common = a.len().min(b.len());
-            a[..common]
-                .cmp(&b[..common])
-                .then_with(|| b.len().cmp(&a.len()))
+            Rank::paths(&ranks, a, b).then_with(|| b.len().cmp(&a.len()))
         });
         let mut index = vec![0; ordered.len()];
         let items = ordered
@@ -212,6 +255,48 @@ impl<'a> Axis<'a> {
                 AxisItem { kind, path }
             })
             .collect();
+        (items, index)
+    }
+
+    /// The lines of a report layout. Only row fields have headings of their own.
+    pub fn lines(self, fields: &[PivotField], rows: bool) -> (Vec<AxisItem>, Vec<usize>) {
+        let depth = self.fields.len();
+        let headed = |level: usize| rows && fields[level].form != PivotForm::Tabular;
+        let on_top = |level: usize| headed(level) && fields[level].subtotal_top;
+        let ranks: Vec<_> = self.fields.iter().map(|f| &f.rank).collect();
+        let mut leaves: Vec<_> = self.ids.keys().filter(|p| p.len() == depth).collect();
+        leaves.sort_unstable_by(|a, b| Rank::paths(&ranks, a, b));
+        let mut index = vec![0; self.ids.len()];
+        let mut items = Vec::new();
+        let mut push = |kind, path: &[PivotItem]| {
+            if let Some(&id) = self.ids.get(path) {
+                index[id] = items.len();
+            }
+            items.push(AxisItem {
+                kind,
+                path: path.to_vec(),
+            });
+        };
+        let mut open: &[PivotItem] = &[];
+        let groups = depth.saturating_sub(1);
+        for leaf in leaves.into_iter().map(Some).chain([None]) {
+            let next = leaf.map_or(&[][..], |leaf| &leaf[..groups]);
+            let shared = open.iter().zip(next).take_while(|(a, b)| a == b).count();
+            for level in (shared..open.len()).rev() {
+                if fields[level].subtotal && !on_top(level) {
+                    push(ItemKind::Subtotal, &open[..=level]);
+                }
+            }
+            let Some(leaf) = leaf else { break };
+            for level in (shared..groups).filter(|&level| headed(level)) {
+                push(ItemKind::Heading, &leaf[..=level]);
+            }
+            push(ItemKind::Detail, leaf);
+            open = next;
+        }
+        if self.all && depth > 0 {
+            push(ItemKind::GrandTotal, &[]);
+        }
         (items, index)
     }
 }

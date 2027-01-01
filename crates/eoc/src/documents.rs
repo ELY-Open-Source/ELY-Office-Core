@@ -134,6 +134,7 @@ impl Engine {
 
 impl<'a> Session<'a> {
     /// `source` binds the original file. A handle to other content is rejected when saving.
+    /// A file that is open already keeps its document, and what was parsed again is dropped.
     pub fn attach_opened(
         &mut self,
         opened: Opened,
@@ -145,6 +146,7 @@ impl<'a> Session<'a> {
             document,
         } = opened;
         match source {
+            Some(source) if let Some(id) = self.find_writer(source.file)? => Ok(id),
             Some(source) => self.attach_source(source, (account, (package, document))),
             None => Ok(self.attach(account, document, None, Some(package))?),
         }

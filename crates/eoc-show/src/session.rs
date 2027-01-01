@@ -28,7 +28,7 @@ pub use score::{
     MAX_SCORE_COLUMNS, MAX_SCORE_ROWS, ScorePlace, ScoreReport, ScoreRequest, ScoreSource,
     ScoreState, Scores,
 };
-pub use screen::{Cover, Picture, PictureError, Role, Stale, Surface};
+pub use screen::{AudienceScene, Cover, Pages, Picture, PictureError, Role, Stale, Surface};
 pub use state::{ClickGroup, ShowId, ShowState, TimelineState};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

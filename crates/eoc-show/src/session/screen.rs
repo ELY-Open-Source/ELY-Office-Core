@@ -1,7 +1,9 @@
 //! Audience pixels leave a session only through the surface that was current when they were drawn.
 use super::*;
-use crate::preview::{self, Layer};
-use eoc_render::{FrameKey, Target, Viewport};
+use crate::morph::Moment;
+use crate::preview::{self, Element, Layer};
+use eoc_model::TransitionEffect;
+use eoc_render::{Canvas, FrameKey, Passage, Scene, Target, Viewport};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
@@ -51,7 +53,7 @@ pub enum PictureError {
     /// A caret, selection, comment or handle was drawn into the tile.
     Private(Target),
     WrongViewport,
-    /// Two pages are visible. Blend them with `transition::preview`.
+    /// Two pages are visible. Blend them with `transition::preview`, or pass both to `scene`.
     InTransition,
     Layers(preview::Error),
 }
@@ -102,11 +104,7 @@ impl Surface {
                         return Err(PictureError::WrongViewport);
                     }
                 }
-                let scene = preview::Scene {
-                    poses: &page.layers,
-                    steps: &page.steps,
-                };
-                preview::stack(self.version, page.slide, scene, layers, cancelled)?
+                preview::stack(self.version, page.slide, page.into(), layers, cancelled)?
             }
         };
         for pixel in pixels.as_chunks_mut::<4>().0 {
@@ -116,6 +114,120 @@ impl Surface {
             surface: self.clone(),
             viewport,
             pixels,
+        })
+    }
+}
+
+/// What an audience scene is built from.
+#[derive(Clone, Copy, Debug)]
+pub enum Pages<'a> {
+    One(&'a [Element<'a>]),
+    /// Both pages of `Show::transition_frames`, each with its own elements.
+    Two([(&'a Frame, &'a [Element<'a>]); 2]),
+    /// One moment of the running morph from `morph::Stage::moment`.
+    Morph(&'a Moment),
+}
+
+/// An opaque audience scene. `Show::release` hands it out if it is still current.
+#[derive(Debug)]
+pub struct AudienceScene {
+    surface: Surface,
+    scene: Scene,
+}
+
+impl AudienceScene {
+    /// Check it with `Show::admit` again when the presenter delivers the frame.
+    pub fn surface(&self) -> &Surface {
+        &self.surface
+    }
+}
+
+impl<'a> From<&'a AudiencePage> for preview::Scene<'a> {
+    fn from(page: &'a AudiencePage) -> Self {
+        Self {
+            poses: &page.layers,
+            steps: &page.steps,
+        }
+    }
+}
+
+fn refuse_marks(elements: &[Element<'_>]) -> std::result::Result<(), PictureError> {
+    let marks = elements
+        .iter()
+        .filter_map(Element::list)
+        .flat_map(|list| list.commands())
+        .map(|command| command.target);
+    match marks.into_iter().find(|t| matches!(t, Target::Overlay(..))) {
+        Some(mark) => Err(PictureError::Private(mark)),
+        None => Ok(()),
+    }
+}
+
+impl Surface {
+    /// Describes the audience page for a presenter instead of painting it like `picture`.
+    pub fn scene(
+        &self,
+        audience: &Audience,
+        canvas: Canvas,
+        pages: Pages<'_>,
+    ) -> std::result::Result<AudienceScene, PictureError> {
+        if self.role != Role::Audience {
+            return Err(PictureError::NotAudience);
+        }
+        let stale = PictureError::Layers(preview::Error::IncompatibleFrames);
+        if canvas.version != self.version {
+            return Err(stale);
+        }
+        let build = |slide, sampled: preview::Scene<'_>, elements: &[Element<'_>]| {
+            refuse_marks(elements)?;
+            let lists = elements.iter().filter_map(Element::list);
+            if lists
+                .into_iter()
+                .any(|l| l.key().viewport != canvas.viewport)
+            {
+                return Err(PictureError::WrongViewport);
+            }
+            Ok(preview::page(slide, sampled, canvas, elements)?)
+        };
+        let scene = match audience {
+            Audience::Black | Audience::End => {
+                Scene::page(canvas, Vec::new()).map_err(preview::Error::from)?
+            }
+            Audience::Slide(page) => match (page.transition, pages) {
+                (None, Pages::One(elements)) => build(page.slide, page.into(), elements)?,
+                (None, _) => return Err(stale),
+                (Some(transition), Pages::Two([(from, old), (to, new)])) => {
+                    if [from.slide, to.slide] != [transition.from, page.slide]
+                        || [from.version, to.version] != [self.version; 2]
+                    {
+                        return Err(stale);
+                    }
+                    let (at, total) = (transition.progress_ms, transition.duration_ms);
+                    let passage = Passage::new(transition.effect, at, total)
+                        .ok_or(PictureError::InTransition)?;
+                    let old = build(from.slide, from.into(), old)?;
+                    let new = build(to.slide, to.into(), new)?;
+                    Scene::between(old, new, passage).map_err(preview::Error::from)?
+                }
+                (Some(transition), Pages::Morph(moment))
+                    if matches!(transition.effect, TransitionEffect::Morph(_)) =>
+                {
+                    if moment.version != self.version
+                        || moment.slides != [transition.from, page.slide]
+                    {
+                        return Err(stale);
+                    }
+                    if moment.viewport != canvas.viewport {
+                        return Err(PictureError::WrongViewport);
+                    }
+                    Scene::page(canvas, moment.layers().to_vec()).map_err(preview::Error::from)?
+                }
+                (Some(_), _) => return Err(PictureError::InTransition),
+            },
+        };
+        Ok(AudienceScene {
+            surface: self.clone(),
+            scene: scene.opaque(),
         })
     }
 }
@@ -168,6 +280,12 @@ impl Show {
 
     pub fn accepts(&self, surface: &Surface, target: u64) -> bool {
         self.admit(surface, target, &[]).is_ok()
+    }
+
+    /// The scene for `Presenter::request`, if its surface is still current.
+    pub fn release(&self, scene: AudienceScene, target: u64) -> std::result::Result<Scene, Stale> {
+        self.admit(&scene.surface, target, &[scene.scene.key()])?;
+        Ok(scene.scene)
     }
 
     pub fn take(&self, picture: Picture, target: u64) -> std::result::Result<Vec<u8>, Stale> {

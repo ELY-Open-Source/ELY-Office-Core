@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use eoc::model::memory::{self, Category, Charge, Priority};
+use eoc::model::quota::{COMMIT_RESERVE, Quota};
 
 use crate::block::Block;
 use crate::codec::{Body, Fields};
@@ -66,6 +67,18 @@ pub(super) struct Hub {
     pub resources: Arc<Mutex<Resources>>,
     /// Every document, picture and queue of this process is charged here.
     pub memory: memory::Ledger,
+}
+
+/// The memory quota applies to ordinary work. Accepted writes may also use the reserve.
+fn memory_limits() -> memory::Limits {
+    let ordinary = Quota::MemoryBytes.platform_default();
+    memory::Limits {
+        process: ordinary + COMMIT_RESERVE,
+        reserved: COMMIT_RESERVE,
+        high: ordinary,
+        low: ordinary,
+        ..memory::Limits::default()
+    }
 }
 
 fn answer(request: &Frame, status: Status) -> Frame {
@@ -192,7 +205,7 @@ impl State {
 
 impl Hub {
     pub(super) fn new() -> Self {
-        let memory = memory::Ledger::default();
+        let memory = memory::Ledger::new(memory_limits()).expect("ordered memory limits");
         let scope = memory.scope(Priority::Ordinary);
         Self {
             state: Mutex::new(State {

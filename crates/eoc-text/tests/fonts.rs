@@ -1,5 +1,6 @@
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use eoc_text::{
@@ -84,6 +85,56 @@ fn recursive_discovery_skips_license_files_and_reports_missing_roots_without_los
     assert_eq!(fonts.faces().count(), 8);
     assert_eq!(single(&mut fonts, "A", &style("EOC-Latn")).font, latin);
     assert_eq!(fonts.environment(), environment);
+}
+
+#[test]
+fn discovery_registers_the_same_faces_and_failures_for_any_number_of_threads() {
+    struct Folder(PathBuf);
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let root = std::env::current_exe()
+        .unwrap()
+        .with_extension(format!("{}.discovery", std::process::id()));
+    let folder = Folder(root);
+    let inner = folder.0.join("inner");
+    fs::create_dir_all(&inner).unwrap();
+    fs::write(folder.0.join("a.ttf"), LATIN).unwrap();
+    fs::write(inner.join("copy.TTF"), LATIN).unwrap();
+    fs::write(inner.join("b.otf"), HEBREW).unwrap();
+    fs::write(folder.0.join("broken.ttf"), &LATIN[..200]).unwrap();
+    fs::write(folder.0.join("empty.ttc"), []).unwrap();
+    fs::write(folder.0.join("notes.txt"), LATIN).unwrap();
+    let scan = |threads| {
+        let mut fonts = Fonts::default();
+        let found = eoc_model::parallel::with_limit(NonZeroUsize::new(threads).unwrap(), || {
+            fonts.discover(&folder.0)
+        });
+        assert_eq!(fonts.faces().count(), 2);
+        for &id in &found.faces {
+            assert!(!id.embedded && fonts.bytes(id).is_ok());
+        }
+        (found.faces, found.failures, fonts.environment())
+    };
+    let serial = scan(1);
+    assert_eq!(serial.0.len(), 2);
+    let failed: Vec<_> = serial
+        .1
+        .iter()
+        .map(|(path, error)| (path.file_name().unwrap().to_str().unwrap(), *error))
+        .collect();
+    assert_eq!(
+        failed,
+        [
+            ("broken.ttf", LayoutError::InvalidFont),
+            ("empty.ttc", LayoutError::InvalidFont)
+        ]
+    );
+    for threads in [2, 8] {
+        assert_eq!(scan(threads), serial);
+    }
 }
 
 #[test]

@@ -5,7 +5,7 @@ mod model;
 use std::cell::Cell;
 use std::fs::File;
 
-use eoc_model::{Document, Snapshot};
+use eoc_model::{Document, Snapshot, quota};
 
 use crate::{Error, FileFormat, Input, LoadBatch, Package, Parts, Result};
 
@@ -75,6 +75,7 @@ pub(crate) fn active() -> bool {
 }
 
 fn report(phase: StreamPhase, update: impl FnOnce(&mut Operation)) -> Result<()> {
+    quota::poll()?;
     // The callback may itself open a document. It runs outside the interrupted operation.
     let Some(mut state) = CURRENT.take() else {
         return Ok(());

@@ -381,7 +381,7 @@ impl Fonts {
         printer: Option<&crate::PrinterMetrics>,
     ) -> Result<(LineMetrics, Option<FontId>), LayoutError> {
         style.validate()?;
-        let candidates = self.candidates(&style.families, style.style);
+        let candidates = self.ranked(&style.families, style.style);
         let &(font, _) = candidates.first().ok_or(LayoutError::MissingFont)?;
         let axes = self.info(font)?.resolve_axes(style.style, &style.axes)?;
         let metrics = self.run_metrics(font, style, false, &axes)?;

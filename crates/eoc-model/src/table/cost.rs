@@ -1,6 +1,7 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use super::{Table, WorksheetGrid};
+use super::{CellLook, SheetDrawing, Table, WorksheetGrid};
 use crate::memory::Cost;
 
 fn unshared<'a, T: ?Sized>(
@@ -16,6 +17,18 @@ fn unshared<'a, T: ?Sized>(
 
 fn records<T>(records: impl Iterator<Item = T>) -> usize {
     records.count() * size_of::<T>()
+}
+
+/// Every range holds a reference, and each shared record counts once.
+fn looks(grid: &WorksheetGrid) -> usize {
+    let mut shared = BTreeSet::new();
+    let mut bytes = records(grid.looks());
+    for (_, _, look) in grid.looks() {
+        if shared.insert(Arc::as_ptr(look)) {
+            bytes += size_of::<CellLook>();
+        }
+    }
+    bytes
 }
 
 fn grid(grid: &WorksheetGrid) -> usize {
@@ -34,6 +47,7 @@ fn grid(grid: &WorksheetGrid) -> usize {
         + records(grid.bold_ranges())
         + records(grid.wrapped())
         + records(grid.directions())
+        + looks(grid)
         + grid
             .number_format_ranges()
             .map(|(rows, columns, code)| size_of_val(&(rows, columns)) + code.len())
@@ -72,6 +86,9 @@ impl Table {
         }
         if let Some(value) = unshared(&self.print, other.map(|t| &t.print)) {
             cost.add(size_of_val(&**value));
+        }
+        if let Some(value) = unshared(&self.drawings, other.map(|t| &t.drawings)) {
+            cost.add(value.iter().map(SheetDrawing::bytes).sum());
         }
         if let Some(value) = unshared(&self.layout, other.map(|t| &t.layout)) {
             cost.add(size_of_val(&**value));

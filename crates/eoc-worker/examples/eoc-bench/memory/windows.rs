@@ -66,7 +66,8 @@ fn times(handle: &OwnedHandle) -> io::Result<Option<(u64, u64)>> {
     Ok(Some((ticks[0], (ticks[2] + ticks[3]) * 100)))
 }
 
-pub(super) fn processes(root: u32) -> io::Result<Vec<(Process, u32)>> {
+/// Number, parent and executable name of every process.
+fn listed() -> io::Result<Vec<(u32, u32, String)>> {
     // SAFETY: the call takes no pointers. A valid result is an open handle that nothing else owns.
     let snapshot = unsafe {
         let handle = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -79,11 +80,17 @@ pub(super) fn processes(root: u32) -> io::Result<Vec<(Process, u32)>> {
         dwSize: mem::size_of::<PROCESSENTRY32W>() as u32,
         ..Default::default()
     };
-    let mut parents = Vec::new();
+    let mut all = Vec::new();
     // SAFETY: the snapshot is open and the entry carries its own size, as both calls require.
     let mut more = unsafe { Process32FirstW(snapshot.as_raw_handle(), &raw mut entry) };
     while more != 0 {
-        parents.push((entry.th32ProcessID, entry.th32ParentProcessID));
+        let name = entry
+            .szExeFile
+            .split(|&c| c == 0)
+            .next()
+            .unwrap_or_default();
+        let name = String::from_utf16_lossy(name);
+        all.push((entry.th32ProcessID, entry.th32ParentProcessID, name));
         // SAFETY: as above.
         more = unsafe { Process32NextW(snapshot.as_raw_handle(), &raw mut entry) };
     }
@@ -91,6 +98,17 @@ pub(super) fn processes(root: u32) -> io::Result<Vec<(Process, u32)>> {
     if !is(&error, ERROR_NO_MORE_FILES) {
         return Err(error);
     }
+    Ok(all)
+}
+
+pub(super) fn named(names: &[String]) -> io::Result<Vec<u32>> {
+    let wanted = |name: &str| names.iter().any(|n| n.eq_ignore_ascii_case(name));
+    let all = listed()?.into_iter();
+    Ok(all.filter(|p| wanted(&p.2)).map(|p| p.0).collect())
+}
+
+pub(super) fn processes(root: u32) -> io::Result<Vec<(Process, u32)>> {
+    let parents: Vec<_> = listed()?.into_iter().map(|(p, o, _)| (p, o)).collect();
     // Only possible relatives are opened, since other users' processes deny access.
     let mut family = vec![root];
     let mut next = 0;

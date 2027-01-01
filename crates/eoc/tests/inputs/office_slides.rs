@@ -1,0 +1,218 @@
+//! Slides with charts as Office writes them, and objects next to parts that stay opaque.
+use super::*;
+use eoc::export::show::{Error as ExportError, Options, Output};
+use eoc::model::{
+    CellRange, CellValue, Chart, ChartKind, DiagnosticKind, Drawing, DrawingStyle, Fill,
+    ModelError, Object, Series, Shape, SlideRect, SlideSize, Table as Grid,
+};
+use eoc::text::Fonts;
+
+const SLIDE: &str = "ppt/slides/slide1.xml";
+const CHART: &str = "ppt/charts/chart1.xml";
+const TITLE: &str = r#"<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:rPr lang="de-DE"/><a:t>AB</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>"#;
+
+fn frame(left_emu: i64) -> SlideRect {
+    SlideRect {
+        left_emu,
+        top_emu: 720_000,
+        width_emu: 3_600_000,
+        height_emu: 1_800_000,
+    }
+}
+
+fn deck() -> Result<Vec<u8>> {
+    let mut session = Session::default();
+    let id = session.create(Pptx(Transitional))?;
+    let document = session.document(id)?;
+    let start = document.snapshot()?;
+    let page = start.model().slides()[0];
+    let mut data = Grid::new(3, 2)?;
+    for (row, (name, value)) in [("A", 4.), ("B", 8.), ("C", 6.)].into_iter().enumerate() {
+        data.set_value(row as u32, 0, CellValue::Text(name.into()))?;
+        data.set_value(row as u32, 1, CellValue::Number(value))?;
+    }
+    let state = document.edit(start.version(), |tx| {
+        tx.set_slide_size(SlideSize {
+            width_emu: 9_144_000,
+            height_emu: 5_143_500,
+        })?;
+        let text = Drawing {
+            left_emu: 360_000,
+            top_emu: 3_600_000,
+            width_emu: 1_800_000,
+            height_emu: 720_000,
+            shape: Shape::TextBox("AB".into()),
+        };
+        tx.insert_on_slide(page, text)?;
+        let table = tx.insert(Object::Table(data))?;
+        let column = |first_column| CellRange {
+            table,
+            first_row: 0,
+            first_column,
+            row_count: 3,
+            column_count: 1,
+        };
+        let mut series = Series::new("AB".into(), ChartKind::Column, column(1));
+        series.categories = Some(column(0));
+        let chart = Chart::new("AB".into(), vec![series]);
+        tx.insert_slide_structure(page, frame(3_600_000), Object::Chart(chart))?;
+        Ok(())
+    })?;
+    let bytes = session.encode(&state, SaveTarget::NewFile)?;
+    let own = part(&bytes, CHART)?;
+    let title = &own[own.find("<c:title>").unwrap()..];
+    let title = &title[..title.find("</c:title>").unwrap() + "</c:title>".len()];
+    let office = own
+        .replace(title, TITLE)
+        .replace("<c:axId val=\"1\"/><c:axId val=\"2\"/></c:barChart>", "<c:gapWidth val=\"50\"/><c:axId val=\"1\"/><c:axId val=\"2\"/></c:barChart>")
+        .replace("<c:axPos val=\"b\"/>", "<c:axPos val=\"b\"/><c:tickLblPos val=\"nextTo\"/>")
+        .replace("<c:axPos val=\"l\"/>", "<c:axPos val=\"l\"/><c:majorGridlines/><c:numFmt formatCode=\"General\" sourceLinked=\"1\"/><c:tickLblPos val=\"nextTo\"/>");
+    assert_eq!(office.matches("tickLblPos").count(), 2);
+    assert!(office.contains("gapWidth") && office.contains(TITLE));
+    with_parts(&bytes, &[(CHART, office.as_bytes())])
+}
+
+fn fonts() -> Fonts {
+    let mut fonts = Fonts::default();
+    let latin: &[u8] = include_bytes!("../../../../tests/fixtures/fonts/Latn/font.ttf");
+    fonts.add_embedded(latin.into()).unwrap();
+    fonts
+}
+
+fn text_box(snapshot: &Snapshot) -> (ObjectId, Drawing) {
+    let model = snapshot.model();
+    let mut found = model
+        .order()
+        .iter()
+        .filter_map(|&id| match model.object(id) {
+            Ok(Object::Drawing(d)) if matches!(d.shape, Shape::TextBox(_)) => Some((id, d.clone())),
+            _ => None,
+        });
+    found.next().unwrap()
+}
+
+fn shifted(drawing: &Drawing) -> Drawing {
+    Drawing {
+        left_emu: drawing.left_emu + 360_000,
+        ..drawing.clone()
+    }
+}
+
+#[test]
+fn an_office_chart_is_exported_edited_and_does_not_lock_the_slide() -> Result<()> {
+    let bytes = deck()?;
+    let mut session = Session::default();
+    let id = session.open_bytes(&bytes)?;
+    let document = session.document(id)?;
+    let start = document.snapshot()?;
+    assert_eq!(start.model().diagnostics().count(), 0);
+    let mut fonts = fonts();
+    let pages = start.model().slides().to_vec();
+    let mut output = Output::new(&start, &pages, &mut fonts, &Options::default()).unwrap();
+    let image = output.image(0, 96, [255; 4], &mut || false).unwrap();
+    let colored = image
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|p| p[0] != p[1])
+        .count();
+    assert!(colored > 5_000, "{colored}");
+    assert!(output.pdf(&mut || false).unwrap().starts_with(b"%PDF-"));
+    let (text, drawing) = text_box(&start);
+    let moved = document.edit(start.version(), |tx| {
+        tx.replace(text, Object::Drawing(shifted(&drawing)))
+    })?;
+    let saved = session.encode(&moved, SaveTarget::NewFile)?;
+    assert_eq!(part(&saved, CHART)?, part(&bytes, CHART)?);
+    // Changing the chart rewrites its part, which keeps what Office shows differently.
+    let model = moved.model();
+    let chart = *model.order().last().unwrap();
+    let Object::Chart(mut value) = model.object(chart)?.clone() else {
+        panic!()
+    };
+    value.title = "BA".into();
+    let renamed = document.edit(moved.version(), |tx| {
+        tx.replace(chart, Object::Chart(value))
+    })?;
+    let saved = session.encode(&renamed, SaveTarget::NewFile)?;
+    let xml = part(&saved, CHART)?;
+    for kept in [
+        r#"<a:rPr lang="de-DE"/><a:t>BA</a:t>"#,
+        r#"<c:gapWidth val="50"/>"#,
+        "<c:majorGridlines/>",
+    ] {
+        assert!(xml.contains(kept), "{kept}");
+    }
+    let mut reader = Session::default();
+    let id = reader.open_bytes(&saved)?;
+    let reopened = reader.document(id)?.snapshot()?;
+    assert_eq!(text_box(&reopened).1, shifted(&drawing));
+    Ok(())
+}
+
+#[test]
+fn an_opaque_object_blocks_only_what_depends_on_it() -> Result<()> {
+    let bytes = deck()?;
+    let opaque = part(&bytes, CHART)?.replace(r#"val="clustered""#, r#"val="stacked""#);
+    let bytes = with_parts(&bytes, &[(CHART, opaque.as_bytes())])?;
+    let mut session = Session::default();
+    let id = session.open_bytes(&bytes)?;
+    let document = session.document(id)?;
+    let start = document.snapshot()?;
+    let mut fonts = fonts();
+    let page = start.model().slides()[0];
+    let refused = Output::new(&start, &[page], &mut fonts, &Options::default());
+    assert!(matches!(refused.err(), Some(ExportError::UnsupportedSlide(p)) if p == page));
+    let (text, drawing) = text_box(&start);
+    let moved = document.edit(start.version(), |tx| {
+        tx.replace(text, Object::Drawing(shifted(&drawing)))
+    })?;
+    let saved = session.encode(&moved, SaveTarget::NewFile)?;
+    assert_eq!(part(&saved, CHART)?, opaque);
+    let mut reader = Session::default();
+    let id = reader.open_bytes(&saved)?;
+    let reopened = reader.document(id)?.snapshot()?;
+    assert_eq!(text_box(&reopened).1, shifted(&drawing));
+    let restricted = |result: std::result::Result<Snapshot, ModelError>| {
+        matches!(
+            result,
+            Err(ModelError::Restricted {
+                reason: DiagnosticKind::UnsupportedObject,
+                ..
+            })
+        )
+    };
+    let style = DrawingStyle {
+        fill: Some(Fill::Solid([1, 2, 3, 255])),
+        ..DrawingStyle::default()
+    };
+    assert!(restricted(document.edit(moved.version(), |tx| {
+        tx.set_drawing_style(text, style)
+    })));
+    assert!(restricted(
+        document.edit(moved.version(), |tx| { tx.remove(text).map(drop) })
+    ));
+    // The member of a group that cannot be read has no known place on the slide.
+    let slide = part(&bytes, SLIDE)?;
+    let from = slide.find("<p:sp ").or(slide.find("<p:sp>")).unwrap();
+    let end = "</p:graphicFrame>";
+    let to = slide.find(end).unwrap() + end.len();
+    let head = r#"<p:grpSp xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:nvGrpSpPr><p:cNvPr id="90" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="18000" cy="18000"/><a:chOff x="0" y="0"/><a:chExt cx="9000" cy="9000"/></a:xfrm></p:grpSpPr>"#;
+    let grouped = format!(
+        "{}{head}{}</p:grpSp>{}",
+        &slide[..from],
+        &slide[from..to],
+        &slide[to..]
+    );
+    let bytes = with_parts(&bytes, &[(SLIDE, grouped.as_bytes())])?;
+    let mut session = Session::default();
+    let id = session.open_bytes(&bytes)?;
+    let document = session.document(id)?;
+    let start = document.snapshot()?;
+    let (text, drawing) = text_box(&start);
+    assert!(restricted(document.edit(start.version(), |tx| {
+        tx.replace(text, Object::Drawing(shifted(&drawing)))
+    })));
+    Ok(())
+}

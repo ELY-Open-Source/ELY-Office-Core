@@ -4,6 +4,7 @@ use eoc_model::{PlaceholderKind, SlidePaper, SlideRect, SlideSize};
 pub(super) const MIME: &str =
     "application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml";
 const MASTER: &str = "application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml";
+const THEME: &str = "application/vnd.openxmlformats-officedocument.theme+xml";
 
 fn body_shape<'a, 'i>(root: Node<'a, 'i>, p: &str) -> Result<Option<Node<'a, 'i>>> {
     let mut result = None;
@@ -217,7 +218,10 @@ fn ensure_master(
     let insert = list.range().end;
     ensure(list.parent_element() == Some(root))?;
     let (id, name) = parts::add(book, out, book.main, "notesMaster", MASTER, source)?;
-    parts::links(book, out, &name, &[("theme", &theme)])?;
+    // PowerPoint refuses a presentation in which two masters share one theme part.
+    let colors = book.xml(&theme)?.to_owned();
+    let (_, own) = parts::add(book, out, &name, "theme", THEME, colors)?;
+    parts::copy_links(book, out, ("", ""), &theme, &own)?;
     edits.replace(insert..insert,format!(r#"<p:notesMasterIdLst xmlns:p="{p}" xmlns:r="{r}"><p:notesMasterId r:id="{id}"/></p:notesMasterIdLst>"#));
     out.set(book.main, edits.apply(out.text(book.main)?)?)?;
     *master = Some(name);

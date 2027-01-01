@@ -5,6 +5,7 @@ fn reference(byte: usize, text: &str, footnote: bool, custom: Option<&str>) -> T
     let note = Note {
         citation: custom.map(str::to_owned),
         body: text.to_owned(),
+        format: Default::default(),
     };
     TextReference {
         bytes: byte..byte,
@@ -412,6 +413,156 @@ fn endnotes_use_a_continuation_rule_and_first_section_suppression_is_document_wi
             assert_eq!(printed(&output, b), "B22 F");
             assert_eq!(output[2].rects[0].width, 2400 * EMU_PER_TWIP);
         }
+    }
+    Ok(())
+}
+
+fn exact(twips: u32) -> ParagraphFlow {
+    ParagraphFlow {
+        line: Some(LineSpacing::Exact(twips)),
+        ..ParagraphFlow::default()
+    }
+}
+
+/// Five body lines of 400 twips, notes of 240 and a separator of 200.
+fn measured_notes(body: &str, format: eoc_model::NoteFormat) -> Result<(Model, ObjectId)> {
+    let mut model = Model::default();
+    let mut settings = WordSettings {
+        default_flow: exact(400),
+        ..WordSettings::default()
+    };
+    settings.note_rules.footnote = vec![eoc_model::NoteRule {
+        flow: exact(200),
+        ..Default::default()
+    }];
+    settings.note_rules.footnote_continuation = vec![eoc_model::NoteRule {
+        flow: exact(300),
+        ..Default::default()
+    }];
+    model.set_word_settings(settings)?;
+    let mut style = eoc_model::NamedStyle::new("N", eoc_model::StyleKind::Paragraph);
+    style.flow = exact(240);
+    model.insert_named_style(
+        style,
+        Style {
+            parent: None,
+            format: Format {
+                font_size_hundredths_pt: NonZeroU32::new(800),
+                ..Format::default()
+            },
+        },
+    )?;
+    let mut paper = section(1, 3000);
+    paper.page.height = 1440 + 2000;
+    paragraph(&mut model, "A", paper)?;
+    let p = model.insert(Object::Paragraph("B".into()))?;
+    let mut note = foot(1, body);
+    if let ReferenceKind::Footnote(note) = &mut note.kind {
+        note.format = format;
+    }
+    attach(&mut model, p, vec![note])?;
+    for text in ["C", "D"] {
+        model.insert(Object::Paragraph(text.into()))?;
+    }
+    Ok((model, p))
+}
+
+fn styled(starts: &[usize]) -> eoc_model::NoteFormat {
+    eoc_model::NoteFormat {
+        paragraphs: starts
+            .iter()
+            .map(|&start| eoc_model::NoteParagraph {
+                start,
+                style: Some("N".into()),
+                ..Default::default()
+            })
+            .collect(),
+        runs: Vec::new(),
+    }
+}
+
+#[test]
+fn notes_take_the_height_of_their_style_below_the_separator_paragraph() -> Result<()> {
+    let (model, _) = measured_notes("F", styled(&[0]))?;
+    let output = pages(model)?;
+    assert_eq!(output.len(), 2);
+    assert_eq!(rows(&output[0]), ["A", "B", "1", "C", "1 F"]);
+    assert_eq!(rows(&output[1]), ["D"]);
+    let note = output[0].lines.last().unwrap();
+    assert_eq!(note.line.thickness, 240 * EMU_PER_TWIP);
+    let bottom = output[0].height - MARGIN;
+    let top = note.baseline - note.line.ascent;
+    assert_eq!(top + note.line.thickness, bottom);
+    // The rule runs through the middle of its own 200 twip paragraph.
+    assert_eq!(output[0].rects[0].y, top - 100 * EMU_PER_TWIP);
+    let size = |line: &eoc_doc::PrintedLine| line.line.clusters.last().unwrap().size_emu;
+    assert_eq!(size(note) * 3, size(&output[0].lines[0]) * 2);
+    Ok(())
+}
+
+#[test]
+fn a_changed_note_style_moves_the_page_boundary_and_matches_a_full_layout() -> Result<()> {
+    let (model, _) = measured_notes("F", styled(&[0]))?;
+    let style = model.style_by_key("N").unwrap();
+    let doc = Document::new(model)?;
+    let before = doc.snapshot()?;
+    let mut layout = eoc_doc::Pagination::default();
+    layout.finish(&before, &mut fonts(), &options())?;
+    let after = doc.edit(before.version(), |tx| {
+        let mut name = tx.model().named_style(style)?.unwrap().clone();
+        name.flow = exact(1000);
+        let value = tx.model().style(style)?.clone();
+        tx.update_named_style(style, name, value)
+    })?;
+    let changed = layout.finish(&after, &mut fonts(), &options())?.to_vec();
+    assert_eq!(changed, paginate(&after, &mut fonts(), &options())?);
+    assert_eq!(rows(&changed[0]), ["A", "B", "1", "1 F"]);
+    Ok(())
+}
+
+#[test]
+fn note_paragraphs_keep_their_own_spacing_and_continue_below_a_continuation_separator() -> Result<()>
+{
+    let mut format = styled(&[0, 2, 4, 6]);
+    format.paragraphs[1].flow.before = Some(100);
+    format.paragraphs[1].alignment = Some(Alignment::End);
+    let (model, p) = measured_notes("F\nG\nH\nI", format)?;
+    let output = pages(model)?;
+    // 800 of text leave room for 200, 240, 100 + 240 and 240, but not for a fourth line.
+    assert_eq!(rows(&output[0]), ["A", "B", "1", "1 F\n", "G\n", "H\n"]);
+    assert_eq!(rows(&output[1]), ["C", "D", "I"]);
+    assert_eq!(printed(&output, p), "B11 F\nG\nH\nI");
+    let line = |index: usize| &output[0].lines[index];
+    assert_eq!(line(4).baseline - line(3).baseline, 340 * EMU_PER_TWIP);
+    assert_eq!(line(5).baseline - line(4).baseline, 240 * EMU_PER_TWIP);
+    assert!(line(4).x > line(3).x);
+    let rest = output[1].lines.last().unwrap();
+    let top = rest.baseline - rest.line.ascent;
+    assert_eq!(output[1].rects[0].y, top - 150 * EMU_PER_TWIP);
+    assert_eq!(output[1].rects[0].width, 3000 * EMU_PER_TWIP);
+    Ok(())
+}
+
+#[test]
+fn malformed_note_formats_are_refused() -> Result<()> {
+    for format in [
+        styled(&[1]),
+        styled(&[0, 1]),
+        styled(&[0, 2, 2]),
+        eoc_model::NoteFormat {
+            paragraphs: Vec::new(),
+            runs: vec![eoc_model::TextFormat {
+                bytes: 2..9,
+                format: Format::default(),
+            }],
+        },
+    ] {
+        assert!(matches!(
+            measured_notes("F\nG", format),
+            Err(PaginationError::Model(
+                eoc_model::ModelError::InvalidLocation
+            ))
+        ));
     }
     Ok(())
 }

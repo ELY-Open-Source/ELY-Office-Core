@@ -113,10 +113,7 @@ fn format_only_edits_are_local_undoable_copyable_and_protected() -> Result<(), M
     let styled = doc.edit(computed.version(), |tx| {
         edit::set_number_format(tx, a, Some("0.0%".into()))
     })?;
-    assert_eq!(
-        styled.changes().cells.iter().copied().collect::<Vec<_>>(),
-        [a]
-    );
+    assert_eq!(styled.changes().cells.iter().collect::<Vec<_>>(), [a]);
     assert_eq!(styled.result(a), computed.result(a));
     assert_eq!(table(computed.model(), id)?.number_format(0, 0), None);
     assert_eq!(

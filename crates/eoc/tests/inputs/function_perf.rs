@@ -56,7 +56,7 @@ fn calculate_scalars(book: &Book<'_>, first: u32) -> Snapshot {
         snapshot = report.snapshot;
     }
     let pending = [cell(book.calc, 0, 3), cell(book.calc, 0, 4)];
-    assert!(calculator.pending().iter().copied().eq(pending));
+    assert!(calculator.pending().iter().eq(pending));
     assert!(snapshot.pending_formulas().eq(pending));
     assert!(snapshot.spills().next().is_none());
     book.check_scalars(first, |at| snapshot.confirmed_result(at));

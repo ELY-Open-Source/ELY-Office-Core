@@ -507,6 +507,7 @@ fn keeping_a_chain_rolls_back_the_first_attempt_including_footnote_numbers_and_s
         kind: ReferenceKind::Footnote(eoc_model::Note {
             citation: None,
             body: "F".into(),
+            format: Default::default(),
         }),
     });
     model.set_paragraph_properties(d, props)?;

@@ -1,14 +1,15 @@
-use std::io::{self, Read, Write};
+use std::io::{self, PipeReader, Read, Write};
 use std::path::Path;
-use std::process::{Child, Output, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use eoc_worker::{Error, Start, Worker, local_handshake};
 use serde_json::json;
 
+use super::launch::{self, Child};
 use super::wire::{CONTROL_BYTES, Frame, Op, Status};
-use super::{Case, Failure, Outcome, check, invalid, launch};
+use super::{Case, Failure, Outcome, check, invalid};
 
 const REQUEST: u64 = 4;
 
@@ -108,7 +109,7 @@ fn send(mut channel: impl Read + Write, key: u128, case: &Case, control: bool) -
     }
 }
 
-fn wait(mut child: Child) -> Result<Output, Failure> {
+fn wait(mut child: Child, mut errors: PipeReader) -> Result<Output, Failure> {
     let start = Instant::now();
     while child.try_wait()?.is_none() {
         if start.elapsed() > Duration::from_secs(10) {
@@ -118,13 +119,21 @@ fn wait(mut child: Child) -> Result<Output, Failure> {
         }
         thread::sleep(Duration::from_millis(1));
     }
-    Ok(child.wait_with_output()?)
+    let mut stderr = Vec::new();
+    errors.read_to_end(&mut stderr)?;
+    Ok(Output {
+        status: child.wait()?,
+        stdout: Vec::new(),
+        stderr,
+    })
 }
 
 fn reject(program: &Path, case: &Case, control: bool) -> Outcome {
     let (mut command, channel, key) = launch::prepare(program)?;
     let secret = key.value;
-    let mut child = command.stderr(Stdio::piped()).spawn()?;
+    let (errors, writer) = io::pipe()?;
+    command.errors = Some(writer);
+    let mut child = command.spawn()?;
     drop(command);
     let identified = launch::identify(&mut child, key);
     let output = thread::scope(|scope| {
@@ -132,7 +141,7 @@ fn reject(program: &Path, case: &Case, control: bool) -> Outcome {
             let _lifeline = identified?;
             send(channel, secret, case, control)
         });
-        let result = wait(child);
+        let result = wait(child, errors);
         let sent = sender
             .join()
             .map_err(|_| Failure::assertion("send", "panic"))?;
@@ -179,14 +188,11 @@ pub fn run(program: &Path, case: &Case) -> Outcome {
 
     reject(program, case, false)?;
     reject(program, case, true)?;
-    let (mut command, _channel, _) = launch::prepare(program)?;
-    let child = command
+    let output = Command::new(program)
         .arg("--dev")
+        .env_clear()
         .stdin(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    drop(command);
-    let output = wait(child)?;
+        .output()?;
     check(
         output.status.code() == Some(Status::Unauthorized as i32)
             && output.stderr == b"stage=exit status=Unauthorized\n",

@@ -51,6 +51,7 @@ fn sheet_options() -> SheetOptions {
     SheetOptions {
         style: style(),
         allow_omissions: false,
+        values: Default::default(),
     }
 }
 

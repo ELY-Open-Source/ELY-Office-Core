@@ -25,14 +25,53 @@ file = "south-africa.txt"
 origin = "ELY Office Core"
 license = "LICENSE"
 sha256 = "28de14200a3af555759f031ffa7b7597b99100cf6fc409826b6c6b4812550f52"
-checks = [
-    "https://www.gcis.gov.za/guidelines/website/writing-web-write-your-audience",
-    "https://files.su.ac.za/public/su-international/documents/2025-09/guide-living-stellenbosch-international-students.pdf#page=35",
-    "https://www.dirco.gov.za/wp-content/uploads/2023/01/ubuntu_issue12_compressed.pdf#page=44",
-    "https://www.gov.za/documents/constitution/chapter-1-founding-provisions",
-    "https://www.gov.za/about-sa/geography-and-climate",
-    "https://www.gov.za/about-sa/south-africas-provinces",
-]
+checked = 2026-12-31
+esdb = ["Afrikaans", "Bloemfontein", "Durban", "Johannesburg", "Limpopo", "Pretoria", "Soweto", "Xhosa", "Zulu", "rand", "rands", "veld", "velds", "vuvuzela", "vuvuzelas"]
+unsourced = ["Sowetan", "Sowetans", "bakkies", "boeries", "braaied"]
+
+[[supplement.source]]
+url = "https://files.su.ac.za/public/su-international/documents/2025-09/guide-living-stellenbosch-international-students.pdf"
+words = ["Stellenbosch", "boerewors", "boerie", "braai", "howzit", "lekker", "ubuntu"]
+
+[[supplement.source]]
+url = "https://www.dirco.gov.za/wp-content/uploads/2023/01/ubuntu_issue12_compressed.pdf"
+words = ["Mzansi", "biltong", "bobotie", "braais", "chakalaka", "eThekwini", "fynbos", "rooibos"]
+
+[[supplement.source]]
+url = "https://www.gov.za/documents/constitution/chapter-1-founding-provisions"
+words = ["Sepedi", "Sesotho", "Setswana", "Tshivenda", "Xitsonga", "isiNdebele", "isiXhosa", "isiZulu", "siSwati"]
+
+[[supplement.source]]
+url = "https://www.gov.za/about-sa/geography-and-climate"
+words = ["Karoo"]
+
+[[supplement.source]]
+url = "https://www.gov.za/about-sa/south-africas-provinces"
+words = ["Drakensberg", "Gauteng", "Gqeberha", "Highveld", "KwaZulu-Natal", "Lowveld", "Mpumalanga", "Tshwane"]
+
+[[supplement.source]]
+url = "https://www.sanews.gov.za/node/66004"
+words = ["Proteas", "Springboks"]
+
+[[supplement.source]]
+url = "https://www.gov.za/news/speeches/speech-honourable-fikile-mbalula-minister-sport-and-recreation-occasion-first-ndebele"
+words = ["Ndebele"]
+
+[[supplement.source]]
+url = "https://thepresidency.gov.za/node/7969"
+words = ["amaZulu"]
+
+[[supplement.source]]
+url = "https://www.gov.za/news/media-statements/occupants-white-ford-bantam-bakkie-02-aug-2011"
+words = ["bakkie"]
+
+[[supplement.source]]
+url = "https://www.sanews.gov.za/south-africa/sa-celebrates-heritage-day-braai"
+words = ["braaiing"]
+
+[[supplement.source]]
+url = "https://pmg.org.za/files/50428_3-4_NationalVeldandForestFireAmendmentAct_13_2023.pdf"
+words = ["veldfire", "veldfires"]
 
 [[dictionary]]
 tag = "en-US"

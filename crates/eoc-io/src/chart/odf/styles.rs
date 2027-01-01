@@ -18,6 +18,7 @@ pub(super) struct Properties<'a> {
     regression: Option<&'a str>,
     degree: Option<u8>,
     period: Option<u16>,
+    pub gap: Option<u16>,
 }
 
 impl<'a> Properties<'a> {
@@ -32,6 +33,7 @@ impl<'a> Properties<'a> {
             regression: self.regression.or(parent.regression),
             degree: self.degree.or(parent.degree),
             period: self.period.or(parent.period),
+            gap: self.gap.or(parent.gap),
         }
     }
 
@@ -90,6 +92,10 @@ impl<'a> Properties<'a> {
                 "data-label-series" if version != OdfVersion::V1_2 => {
                     props.series = Some(boolean()?)
                 }
+                "gap-width" => {
+                    let gap = value.trim_end_matches('%').parse::<u16>();
+                    props.gap = Some(gap.map_err(|_| Error::InvalidXml)?.min(500));
+                }
                 "regression-type" => props.regression = Some(value),
                 "regression-max-degree" if version != OdfVersion::V1_2 => {
                     props.degree = Some(value.parse().map_err(|_| Error::InvalidXml)?);
@@ -136,7 +142,6 @@ impl<'a> Properties<'a> {
                 | "label-position-negative"
                 | "display-label"
                 | "tick-mark-position"
-                | "gap-width"
                 | "overlap"
                 | "group-bars-per-axis"
                 | "right-angled-axes"

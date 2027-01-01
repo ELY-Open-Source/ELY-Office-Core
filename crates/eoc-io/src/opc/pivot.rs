@@ -78,7 +78,7 @@ pub(crate) fn list(book: &Opc<'_>, sheet: &str) -> Result<Vec<PartsRef>> {
             return Err(Error::InvalidPackage);
         }
         if let Some(records) = &records {
-            table::check(book, records, RECORDS, RECORDS)?;
+            table::declared(book, records, RECORDS)?;
         }
         output.push(PartsRef {
             table: path,

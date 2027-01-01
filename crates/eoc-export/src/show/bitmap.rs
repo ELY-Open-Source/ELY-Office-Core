@@ -71,29 +71,71 @@ fn background(
     Ok(())
 }
 
+/// Device pixels that any command of the list can change.
+pub(super) fn covered(list: &DisplayList) -> Option<DeviceRect> {
+    let viewport = list.key().viewport;
+    let areas = list
+        .commands()
+        .iter()
+        .filter_map(|command| command.device_bounds(viewport));
+    areas.reduce(|a, b| {
+        let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+        DeviceRect {
+            x,
+            y,
+            width: (a.x + a.width).max(b.x + b.width) - x,
+            height: (a.y + a.height).max(b.y + b.height) - y,
+        }
+    })
+}
+
+/// Every pixel is one premultiplied color.
+pub(super) fn plain(
+    count: usize,
+    color: [u8; 4],
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Result<Vec<u8>> {
+    let (mut pixels, room) = memory::vector(Category::Tiles, count)?;
+    memory::pledge(room);
+    while pixels.len() < count {
+        checkpoint(cancelled)?;
+        pixels.resize((pixels.len() + 1_048_576).min(count), color);
+    }
+    Ok(pixels.into_flattened())
+}
+
 fn drawing_tiles(
     list: &DisplayList,
     page: &mut ImagePage,
     area: DeviceRect,
     cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<()> {
-    let DeviceRect { width, height, .. } = area;
+    let Some(DeviceRect {
+        x,
+        y: top,
+        width,
+        height,
+    }) = covered(list)
+    else {
+        return Ok(());
+    };
     let stride = width as usize * 4;
     let band = (1_048_576 / width).clamp(1, 128);
     let kernels = Kernels::active();
-    for y in (0..height).step_by(band as usize) {
+    for y in (top..top + height).step_by(band as usize) {
         checkpoint(cancelled)?;
         let tile = list.paint(
             DeviceRect {
-                x: 0,
+                x,
                 y,
                 width,
-                height: band.min(height - y),
+                height: band.min(top + height - y),
             },
             LIMIT,
         )?;
         for (i, src) in tile.pixels().chunks(stride).enumerate() {
-            let at = (((area.y + y) as usize + i) * page.width as usize + area.x as usize) * 4;
+            let at =
+                (((area.y + y) as usize + i) * page.width as usize + (area.x + x) as usize) * 4;
             kernels.blend(&mut page.rgba[at..at + stride], src);
         }
     }
@@ -119,6 +161,34 @@ pub(super) fn subrect(area: DeviceRect, size: SlideSize, rect: SlideRect) -> Res
     })
 }
 
+/// Premultiplied pixels of a table or chart and their place in the slide's area.
+pub(super) fn structured(
+    area: DeviceRect,
+    size: SlideSize,
+    item: &scene::Item,
+    fonts: &Fonts,
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Result<(DeviceRect, Vec<u8>)> {
+    let scene::Ink::Structured(data) = &item.ink else {
+        return Err(Error::InvalidLayout);
+    };
+    let place = subrect(area, size, item.bounds)?;
+    let DeviceRect { width, height, .. } = place;
+    let mut image = data.image(fonts, width, height, cancelled)?;
+    let stride = width as usize * 4;
+    if image.width != width
+        || image.height != height
+        || image.rgba.len() != stride * height as usize
+    {
+        return Err(Error::InvalidLayout);
+    }
+    for rows in image.rgba.chunks_mut(stride * 128) {
+        checkpoint(cancelled)?;
+        Kernels::active().premultiply(rows);
+    }
+    Ok((place, image.rgba))
+}
+
 fn structure(
     page: &mut ImagePage,
     area: DeviceRect,
@@ -127,31 +197,15 @@ fn structure(
     fonts: &Fonts,
     cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<()> {
-    let scene::Ink::Structured(data) = &item.ink else {
-        return Err(Error::InvalidLayout);
-    };
-    let DeviceRect {
-        x,
-        y,
-        width,
-        height,
-    } = subrect(area, size, item.bounds)?;
-    let (image, _room) = memory::collect(|| data.image(fonts, width, height, cancelled));
-    let mut image = image?;
+    let (drawn, _room) = memory::collect(|| structured(area, size, item, fonts, cancelled));
+    let (DeviceRect { x, y, width, .. }, rgba) = drawn?;
     let stride = width as usize * 4;
-    if image.width != width
-        || image.height != height
-        || image.rgba.len() != stride * height as usize
-    {
-        return Err(Error::InvalidLayout);
-    }
     let kernels = Kernels::active();
-    for (row, src) in image.rgba.chunks_mut(stride).enumerate() {
+    for (row, src) in rgba.chunks(stride).enumerate() {
         if row.is_multiple_of(128) {
             checkpoint(cancelled)?;
         }
         let at = ((y as usize + row) * page.width as usize + x as usize) * 4;
-        kernels.premultiply(src);
         kernels.blend(&mut page.rgba[at..at + stride], src);
     }
     Ok(())
@@ -256,18 +310,10 @@ pub(super) fn render(
     let initial = page
         .background
         .map_or_else(|| premultiply(background), |[r, g, b]| [r, g, b, 255]);
-    let (mut rgba, room) = memory::vector(Category::Tiles, count as usize * 4)?;
-    memory::pledge(room);
-    for i in 0..count {
-        if i.is_multiple_of(1_048_576) {
-            checkpoint(cancelled)?;
-        }
-        rgba.extend_from_slice(&initial);
-    }
     let mut image = ImagePage {
         width,
         height,
-        rgba,
+        rgba: plain(count as usize, initial, cancelled)?,
     };
     for i in 0..page.slides.len() {
         let position = output.pages[index].slides[i];
@@ -316,9 +362,12 @@ pub(super) fn render(
         }
         Kernels::active().blend(&mut image.rgba, canvas.premultiplied_rgba());
     }
-    for pixels in image.rgba.chunks_mut(4 * 1_048_576) {
-        checkpoint(cancelled)?;
-        Kernels::active().straighten(pixels);
+    // Nothing drawn over an opaque page can make it transparent.
+    if initial[3] != 255 {
+        for pixels in image.rgba.chunks_mut(4 * 1_048_576) {
+            checkpoint(cancelled)?;
+            Kernels::active().straighten(pixels);
+        }
     }
     checkpoint(cancelled)?;
     Ok(image)

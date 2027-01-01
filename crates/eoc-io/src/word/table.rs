@@ -137,6 +137,7 @@ impl Reader<'_, '_, '_> {
         }
         if let Some(text) = paragraph {
             style.horizontal = text.align;
+            style.line = text.line;
             style.format = text.format;
             if text.rtl == Some(true) {
                 if style.direction != CellDirection::LeftToRight {

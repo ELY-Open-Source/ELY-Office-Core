@@ -172,6 +172,7 @@ impl Pager<'_> {
         width: i64,
         align: Alignment,
         pitch: Option<i64>,
+        spacing: Option<LineSpacing>,
     ) -> Result<(VecDeque<Measured>, i64)> {
         let mut p = self.paragraph(content, width, 0, &ParagraphFlow::default(), align, None)?;
         p.rtl = content.rtl;
@@ -179,7 +180,7 @@ impl Pager<'_> {
         let mut total = 0_i64;
         for measured in &mut lines {
             let line = &mut measured.line;
-            let geometry = height(self.model, line.metrics, None, pitch, false)?;
+            let geometry = height(self.model, line.metrics, spacing, pitch, false)?;
             set_height(line, geometry);
             line.offset = total;
             total = total

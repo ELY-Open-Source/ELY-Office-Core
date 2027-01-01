@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use eoc_model::{Drawing, Model, Object, ObjectId, Shape, SlideRect};
+use eoc_model::{ConnectionSite, Drawing, Model, Object, ObjectId, Shape, SlideRect};
 use roxmltree::Node;
 
 use super::{child, names, order, required, valid_bounds};
@@ -74,6 +74,15 @@ impl Graph<'_, '_> {
         self.numbers.get(&id).copied().ok_or(Error::Unrepresentable)
     }
 
+    // PresentationML requires a site, so an end without one names the nearest.
+    fn sites(&self, line: ObjectId) -> Result<[u32; 2]> {
+        let sites = self.page.after.resolved_connection(line)?;
+        Ok(sites.map(|site| match site {
+            Some(ConnectionSite::Site(index) | ConnectionSite::Unplaced(index)) => index,
+            None => 0,
+        }))
+    }
+
     fn primitive(&self, id: ObjectId, drawing: &Drawing) -> Result<String> {
         let class = self.page.book.class;
         let p = class.presentation();
@@ -84,17 +93,19 @@ impl Graph<'_, '_> {
         }
         let pos = transform(bounds(drawing)?);
         let (tag, nv, prop, join, form) = match drawing.shape {
-            Shape::Connector { start, end } => (
-                "cxnSp",
-                "nvCxnSpPr",
-                "cNvCxnSpPr",
-                format!(
-                    r#"<a:stCxn id="{}" idx="0"/><a:endCxn id="{}" idx="0"/>"#,
-                    self.number(start)?,
-                    self.number(end)?
-                ),
-                "line",
-            ),
+            Shape::Connector { start, end } => {
+                let (from, to) = (self.number(start)?, self.number(end)?);
+                let [first, last] = self.sites(id)?;
+                (
+                    "cxnSp",
+                    "nvCxnSpPr",
+                    "cNvCxnSpPr",
+                    format!(
+                        r#"<a:stCxn id="{from}" idx="{first}"/><a:endCxn id="{to}" idx="{last}"/>"#
+                    ),
+                    "line",
+                )
+            }
             Shape::Rectangle => ("sp", "nvSpPr", "cNvSpPr", String::new(), "rect"),
             Shape::Ellipse => ("sp", "nvSpPr", "cNvSpPr", String::new(), "ellipse"),
             _ => return Err(Error::Unrepresentable),
@@ -203,8 +214,17 @@ impl Graph<'_, '_> {
             (Shape::Connector { .. }, Shape::Connector { start, end }) => {
                 let (nv, props, _) = names(shape);
                 let props = required(required(shape, p, nv)?, p, props)?;
-                for (name, object) in [("stCxn", *start), ("endCxn", *end)] {
+                let old_sites = self.page.before.slide_object_settings(old)?.connection;
+                let new_sites = model.slide_object_settings(id)?.connection;
+                let sites = self.sites(id)?;
+                for (i, (name, object)) in [("stCxn", *start), ("endCxn", *end)]
+                    .into_iter()
+                    .enumerate()
+                {
                     let n = required(props, a, name)?;
+                    if old_sites[i] != new_sites[i] {
+                        set_attribute(n, "idx", &sites[i].to_string(), &mut edits)?;
+                    }
                     let expected = self.number(object)?;
                     if n.attribute("id").and_then(|v| v.parse::<u32>().ok()) != Some(expected) {
                         set_attribute(n, "id", &expected.to_string(), &mut edits)?;
@@ -270,6 +290,8 @@ pub(in crate::slides) fn write(
                 || page.before.slide_frame(id)? != page.after.slide_frame(id)?
                 || page.before.slide_object_settings(id)?.child_space
                     != page.after.slide_object_settings(id)?.child_space
+                || page.before.slide_object_settings(id)?.connection
+                    != page.after.slide_object_settings(id)?.connection
                 || matches!(page.before.object(id)?, Object::Chart(_))
                     && crate::slides::structured::changed(page.before, id, page.after, id)?
             {

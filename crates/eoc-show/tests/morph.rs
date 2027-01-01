@@ -1,5 +1,8 @@
+mod staged;
+
 use std::collections::BTreeMap;
 use std::num::{NonZeroU32, NonZeroU64};
+use std::sync::Arc;
 
 use eoc_model::{
     AnimationBuild, AnimationEffect, AnimationStart, BoxDesign, CellRange, CellValue, Chart,
@@ -9,7 +12,7 @@ use eoc_model::{
     SlideTransition, Snapshot, Stroke, Table, TransitionEffect, VectorPath,
 };
 use eoc_render::{DeviceRect, DisplayList, Draw, ImagePage, Layout, Viewport, picture_data};
-use eoc_show::morph::{Error, Issue, Morph, Reason};
+use eoc_show::morph::{Error, Issue, Morph, Reason, Stage};
 use eoc_show::preview::{Layer, compose};
 use eoc_show::timeline::{Frame, Timeline};
 use eoc_show::transition::{PreviewError, preview};
@@ -106,13 +109,27 @@ fn view() -> Viewport {
     Viewport::new(W, H, 1., 1.).unwrap()
 }
 
-fn plan(snapshot: &Snapshot, fonts: &mut Fonts, pages: [SlideId; 2], mode: MorphMode) -> Morph {
+fn plan(
+    snapshot: &Snapshot,
+    fonts: &mut Fonts,
+    pages: [SlideId; 2],
+    mode: MorphMode,
+) -> Arc<Morph> {
     let [from, to] = pages.map(|id| Timeline::new(snapshot, id).unwrap().sample(0).unwrap());
-    Morph::new(snapshot, fonts, &from, &to, mode).unwrap()
+    Arc::new(Morph::new(snapshot, fonts, &from, &to, mode).unwrap())
 }
 
-fn sample(morph: &Morph, fonts: &mut Fonts, t: f64) -> Vec<u8> {
-    morph.frame(fonts, view(), t, &Images::new()).unwrap()
+/// The painted frame, which the staged layers must show as well.
+fn sample(morph: &Arc<Morph>, fonts: &mut Fonts, t: f64) -> Vec<u8> {
+    sample_with(morph, fonts, t, &Images::new())
+}
+
+fn sample_with(morph: &Arc<Morph>, fonts: &mut Fonts, t: f64, images: &Images) -> Vec<u8> {
+    let pixels = morph.frame(fonts, view(), t, images).unwrap();
+    let mut stage = Stage::new(morph.clone(), view(), images).unwrap();
+    let moment = stage.moment(fonts, t).unwrap();
+    staged::check(&staged::scene(&stage, view(), &moment), &pixels, 40);
+    pixels
 }
 
 /// The same page through the ordinary document renderer.
@@ -734,7 +751,7 @@ fn charts_cross_fade_in_place_and_tables_need_a_finished_image() {
         Err(Error::InvalidImage(grid))
     );
     let images = Images::from([(grid, image(8))]);
-    let half = morph.frame(&mut fonts, view(), 0.5, &images).unwrap();
+    let half = sample_with(&morph, &mut fonts, 0.5, &images);
     assert_eq!(at(&half, 85, 10), [128, 0, 0, 128]);
     assert_eq!(at(&half, 95, 10), [0, 0, 128, 128]);
     assert_eq!(at(&half, 1, 1)[3], 128);
@@ -1004,7 +1021,8 @@ fn a_morph_starts_from_the_parts_that_the_effects_left_visible() {
             .unwrap()
             .sample(0)
             .unwrap();
-        let morph = Morph::new(&snapshot, &mut fonts, &from, &to, MorphMode::Word).unwrap();
+        let morph =
+            Arc::new(Morph::new(&snapshot, &mut fonts, &from, &to, MorphMode::Word).unwrap());
         let partly = morph.issues().contains(&Issue {
             object: a,
             other: None,
@@ -1057,7 +1075,7 @@ fn a_partly_built_chart_keeps_its_visible_steps_in_a_morph() {
         .unwrap()
         .sample(0)
         .unwrap();
-    let morph = Morph::new(&snapshot, &mut fonts, &from, &to, MorphMode::Object).unwrap();
+    let morph = Arc::new(Morph::new(&snapshot, &mut fonts, &from, &to, MorphMode::Object).unwrap());
     assert!(morph.issues().contains(&Issue {
         object: plot,
         other: None,

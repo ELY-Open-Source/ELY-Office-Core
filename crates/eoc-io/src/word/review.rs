@@ -13,7 +13,7 @@ use eoc_model::{
 };
 use roxmltree::Node;
 
-use super::{Segment, collect, model_text, properties, whitespace};
+use super::{Segment, collect, model_text, properties, references::note_run, whitespace};
 use crate::opc::Opc;
 use crate::xml::{self, Edits};
 use crate::{Error, MAX_EXPANDED_BYTES, Parts, Result};

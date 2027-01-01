@@ -2,6 +2,7 @@
 mod emit;
 mod fields;
 mod merge;
+mod note_format;
 mod notes;
 mod read;
 mod write;
@@ -9,7 +10,7 @@ mod write;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use eoc_model::{BodyField, Model, Note, ObjectId, ReferenceKind, TextReference};
+use eoc_model::{BodyField, Model, Note, NoteFormat, ObjectId, ReferenceKind, TextReference};
 use roxmltree::Node;
 
 use super::{Segment, collect, model_text, whitespace};
@@ -59,6 +60,24 @@ pub(super) fn citation(node: Node<'_, '_>, w: &str) -> Result<bool> {
         return super::sections::on(mark.attribute((w, "customMarkFollows")), false);
     }
     Ok(false)
+}
+
+/// A run that holds one note reference with its optional custom mark and no other text.
+pub(super) fn note_run(run: Node<'_, '_>, w: &str) -> Result<bool> {
+    if !run.has_tag_name((w, "r")) || run.attributes().len() != 0 {
+        return Ok(false);
+    }
+    let mut items = run
+        .children()
+        .filter(|n| !whitespace(*n) && !n.has_tag_name((w, "rPr")));
+    let Some(mark) = items.next().filter(|n| note_kind(*n, w).is_some()) else {
+        return Ok(false);
+    };
+    let custom = on(mark, w, "customMarkFollows")?;
+    Ok(match items.next() {
+        Some(text) => custom && citation(text, w)? && items.next().is_none(),
+        None => !custom,
+    })
 }
 
 pub(super) fn defer(before: &Model, id: ObjectId, p: Node<'_, '_>, w: &str) -> Result<bool> {

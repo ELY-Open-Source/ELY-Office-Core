@@ -44,7 +44,7 @@ fn keep(value: &str) -> Result<bool> {
     }
 }
 
-fn line(props: Node<'_, '_>) -> Result<Option<LineSpacing>> {
+pub(super) fn line(props: Node<'_, '_>) -> Result<Option<LineSpacing>> {
     let minimum = props.attribute((STYLE, "line-height-at-least"));
     let height = props.attribute((FO, "line-height"));
     Ok(Some(match (height, minimum) {
@@ -67,6 +67,22 @@ fn line(props: Node<'_, '_>) -> Result<Option<LineSpacing>> {
         },
         _ => return Err(Error::Unsupported),
     }))
+}
+
+pub(super) fn line_attribute(height: LineSpacing) -> ((&'static str, &'static str), String) {
+    match height {
+        LineSpacing::AtLeast(n) => ((STYLE, "line-height-at-least"), points(n)),
+        LineSpacing::Exact(n) => ((FO, "line-height"), points(n)),
+        LineSpacing::Auto(n) => {
+            let scaled = (u64::from(n) * 10_000 + 120) / 240;
+            let value = if scaled % 100 == 0 {
+                format!("{}%", scaled / 100)
+            } else {
+                format!("{}.{:02}%", scaled / 100, scaled % 100)
+            };
+            ((FO, "line-height"), value)
+        }
+    }
 }
 
 fn tab(node: Node<'_, '_>) -> Result<TabStop> {
@@ -255,24 +271,8 @@ impl Value {
                 attrs.insert((FO, name), value);
             }
         }
-        if let Some(height) = flow.line {
-            match height {
-                LineSpacing::AtLeast(n) => {
-                    attrs.insert((STYLE, "line-height-at-least"), points(n));
-                }
-                LineSpacing::Exact(n) => {
-                    attrs.insert((FO, "line-height"), points(n));
-                }
-                LineSpacing::Auto(n) => {
-                    let scaled = (u64::from(n) * 10_000 + 120) / 240;
-                    let value = if scaled % 100 == 0 {
-                        format!("{}%", scaled / 100)
-                    } else {
-                        format!("{}.{:02}%", scaled / 100, scaled % 100)
-                    };
-                    attrs.insert((FO, "line-height"), value);
-                }
-            }
+        if let Some((name, value)) = flow.line.map(line_attribute) {
+            attrs.insert(name, value);
         }
         let hard_break = match (flow.page_break_before, flow.column_break_before) {
             (None, None) => None,

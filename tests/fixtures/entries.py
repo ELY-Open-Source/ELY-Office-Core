@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from fixtures.office import package, relationships
+from fixtures.presentation import order
 from fixtures.word import MIME, PAGE, ROOT_RELS, _document, headless
 from fixtures.workbook import MIME as SHEET_MIME, REL, SHEET
 
@@ -40,7 +41,7 @@ def region():
 
 
 def files():
-    return {"order.docx": headless(), "locked.docx": locked(), "region.xlsx": region()}
+    return {"order.docx": headless(), "locked.docx": locked(), "region.xlsx": region(), "order.pptx": order()}
 
 
 if __name__ == "__main__":

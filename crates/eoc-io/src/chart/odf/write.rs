@@ -37,7 +37,13 @@ impl Xml {
         Ok(())
     }
 
-    fn axis_style(&mut self, name: &str, axis: &Axis, secondary: bool) -> Result<()> {
+    fn axis_style(
+        &mut self,
+        name: &str,
+        axis: &Axis,
+        secondary: bool,
+        gap: Option<u16>,
+    ) -> Result<()> {
         let visible = !axis.hidden;
         let reversed = axis.reversed;
         let position = if secondary {
@@ -45,9 +51,12 @@ impl Xml {
         } else {
             ""
         };
+        let gap = gap.map_or(String::new(), |n| format!(r#" chart:gap-width="{n}""#));
         self.style(
             name,
-            &format!(r#"chart:visible="{visible}" chart:reverse-direction="{reversed}"{position}"#),
+            &format!(
+                r#"chart:visible="{visible}" chart:reverse-direction="{reversed}"{position}{gap}"#
+            ),
         )
     }
 
@@ -98,12 +107,13 @@ impl Xml {
         self.push("<office:automatic-styles>")?;
         self.style("P", &format!(r#"chart:vertical="{}""#, plot.horizontal))?;
         let (x, y) = logical(&chart.primary, plot.horizontal);
-        self.axis_style("X", x, false)?;
-        self.axis_style("Y", y, false)?;
+        let [first, second] = chart.look.gap_width;
+        self.axis_style("X", x, false, None)?;
+        self.axis_style("Y", y, false, first)?;
         if plot.secondary {
             let (x, y) = logical(&chart.secondary, plot.horizontal);
-            self.axis_style("X2", x, true)?;
-            self.axis_style("Y2", y, true)?;
+            self.axis_style("X2", x, true, None)?;
+            self.axis_style("Y2", y, true, second)?;
         }
         for (index, item) in chart.series.iter().enumerate() {
             self.series_style(index, item.labels, version)?;
@@ -117,7 +127,7 @@ impl Xml {
     fn axes(
         &mut self,
         (x, y): (&Axis, &Axis),
-        secondary: bool,
+        (secondary, grid): (bool, bool),
         categories: Option<CellRange>,
         sheets: &[(ObjectId, &str)],
     ) -> Result<()> {
@@ -138,6 +148,9 @@ impl Xml {
                 self.push(&format!(
                     r#"<chart:categories table:cell-range-address="{src}"/>"#
                 ))?;
+            }
+            if dim == "y" && grid {
+                self.push(r#"<chart:grid chart:class="major"/>"#)?;
             }
             self.push("</chart:axis>")?;
         }
@@ -256,14 +269,14 @@ pub fn write_odf(
     out.push(r#"<chart:plot-area chart:style-name="P">"#)?;
     out.axes(
         logical(&chart.primary, plot.horizontal),
-        false,
+        (false, chart.look.gridlines[0]),
         plot.categories[0],
         sheets,
     )?;
     if plot.secondary {
         out.axes(
             logical(&chart.secondary, plot.horizontal),
-            true,
+            (true, chart.look.gridlines[1]),
             plot.categories[1],
             sheets,
         )?;

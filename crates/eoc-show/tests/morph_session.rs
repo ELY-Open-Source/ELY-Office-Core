@@ -1,11 +1,15 @@
 //! The Morph part of acceptance row A35, driven through a running show.
 use std::collections::BTreeMap;
+use std::num::NonZeroU64;
+use std::sync::Arc;
 
 use eoc_model::{EMU_PER_LOGICAL_PX as PX, *};
-use eoc_render::Viewport;
-use eoc_show::morph::Morph;
+use eoc_render::{Canvas, Layout, Viewport};
+use eoc_show::morph::{Morph, Stage};
+use eoc_show::preview;
 use eoc_show::session::{
-    Audience, AudiencePage, Checkpoint, Command, Error, Mode, Show, Start, Surface, Targets,
+    Audience, AudiencePage, Checkpoint, Command, Error, Mode, Pages, PictureError, Show, Start,
+    Surface, Targets,
 };
 use eoc_show::timeline::{Frame, Part, Timeline};
 use eoc_text::Fonts;
@@ -130,8 +134,44 @@ struct Host {
 }
 
 impl Host {
+    /// The audience scene takes the running morph at its own size, and no other.
+    fn offer(&mut self, show: &Show, plan: &Arc<Morph>, progress: f64) -> Result<()> {
+        let view = Viewport::new(W, H, 1., 1.).unwrap();
+        let mut stage = Stage::new(plan.clone(), view, &BTreeMap::new()).unwrap();
+        let moment = stage.moment(&mut self.fonts, progress).unwrap();
+        let size = |n: u32| NonZeroU64::new(u64::from(n) * PX as u64).unwrap();
+        let canvas = Canvas {
+            version: self.snapshot.version(),
+            resources: 0,
+            layout: Layout {
+                content_width_emu: size(W),
+                content_height_emu: size(H),
+            },
+            viewport: view,
+        };
+        let (surface, audience) = show.audience(2)?;
+        let build = |canvas, moment| surface.scene(&audience, canvas, Pages::Morph(moment));
+        let scene = show.release(build(canvas, &moment).unwrap(), 2).unwrap();
+        assert_eq!(scene.layers().len(), moment.layers().len());
+        let large = Canvas {
+            viewport: Viewport::new(2 * W, 2 * H, 2., 1.).unwrap(),
+            ..canvas
+        };
+        assert_eq!(
+            build(large, &moment).err(),
+            Some(PictureError::WrongViewport)
+        );
+        let [from, to] = show.transition_frames()?.unwrap();
+        let back = Morph::new(&self.snapshot, &mut self.fonts, &to, &from, plan.mode()).unwrap();
+        let mut stage = Stage::new(Arc::new(back), view, &BTreeMap::new()).unwrap();
+        let moment = stage.moment(&mut self.fonts, progress).unwrap();
+        let stale = PictureError::Layers(preview::Error::IncompatibleFrames);
+        assert_eq!(build(canvas, &moment).err(), Some(stale));
+        Ok(())
+    }
+
     /// Uses only what the running show reports.
-    fn paint(&mut self, show: &Show) -> Result<(Morph, Vec<u8>)> {
+    fn paint(&mut self, show: &Show) -> Result<(Arc<Morph>, Vec<u8>)> {
         let running = page(show)?.1.transition.unwrap();
         let TransitionEffect::Morph(mode) = running.effect else {
             panic!("{running:?}")
@@ -139,11 +179,13 @@ impl Host {
         let [from, to] = show.transition_frames()?.unwrap();
         assert_eq!(from.slide, running.from);
         let plan = Morph::new(&self.snapshot, &mut self.fonts, &from, &to, mode).unwrap();
+        let plan = Arc::new(plan);
         let progress = f64::from(running.progress_ms) / f64::from(running.duration_ms);
         let view = Viewport::new(W, H, 1., 1.).unwrap();
         let pixels = plan
             .frame(&mut self.fonts, view, progress, &BTreeMap::new())
             .unwrap();
+        self.offer(show, &plan, progress)?;
         Ok((plan, pixels))
     }
 }

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use perennial::ordmap::DiffItem;
 
-use crate::{CellRange, CommentId, ExternalId, Model, Object, ObjectId, SlideId, StyleId};
+use crate::{CellRange, CellSet, CommentId, ExternalId, Model, Object, ObjectId, SlideId, StyleId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CellAddress {
@@ -11,7 +11,7 @@ pub struct CellAddress {
     pub column: u32,
 }
 
-#[derive(Default, Debug, PartialEq, Eq)]
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub struct ChangeSet {
     pub inserted: BTreeSet<ObjectId>,
     pub updated: BTreeSet<ObjectId>,
@@ -24,7 +24,7 @@ pub struct ChangeSet {
     pub slides: BTreeSet<SlideId>,
     pub comments: BTreeSet<CommentId>,
     pub external: BTreeSet<ExternalId>,
-    pub cells: BTreeSet<CellAddress>,
+    pub cells: CellSet,
 }
 
 pub(super) fn changed_key<K: Copy, V>(change: DiffItem<'_, K, V>) -> K {
@@ -188,7 +188,7 @@ impl ChangeSet {
         changes
     }
 
-    pub(crate) fn calculation(model: &Model, cells: BTreeSet<CellAddress>) -> Self {
+    pub(crate) fn calculation(model: &Model, cells: CellSet) -> Self {
         let mut changes = Self {
             cells,
             ..Self::default()
@@ -252,33 +252,22 @@ impl ChangeSet {
                 }
             }
         }
-        let mut pending: Vec<_> = self.invalidated.iter().map(|&id| (id, false)).collect();
-        for address in &self.cells {
-            if self.invalidated.insert(address.table) {
-                pending.push((address.table, true));
-            }
-        }
-        while let Some((target, local)) = pending.pop() {
-            for model in models {
-                let edges = (target, ObjectId(0))..=(target, ObjectId(u64::MAX));
-                for &(_, source) in model.incoming.range(edges) {
-                    if self.invalidated.contains(&source) {
-                        continue;
-                    }
-                    if local
-                        && !model.objects[&source].object.relations().any(|link| {
-                            link.data_range().is_some_and(|values| {
-                                values.table == target && self.touches(model, values)
-                            })
-                        })
-                    {
-                        continue;
-                    }
-                    self.invalidated.insert(source);
-                    pending.push((source, false));
-                }
-            }
-        }
+        let tables: Vec<_> = self.cells.tables().collect();
+        let mut invalidated = std::mem::take(&mut self.invalidated);
+        spread(&mut invalidated, models, &tables, |values| {
+            self.contains_change(values)
+        });
+        self.invalidated = invalidated;
+    }
+
+    /// Objects that read any of the cells, directly or through another object.
+    pub(crate) fn readers(model: &Model, cells: &CellSet) -> BTreeSet<ObjectId> {
+        let tables: Vec<_> = cells.tables().collect();
+        let mut found = BTreeSet::new();
+        spread(&mut found, &[model], &tables, |values| {
+            cells.intersects(values)
+        });
+        found
     }
 
     pub(crate) fn touches(&self, model: &Model, values: CellRange) -> bool {
@@ -286,21 +275,44 @@ impl ChangeSet {
     }
 
     pub(crate) fn contains_change(&self, values: CellRange) -> bool {
-        let table = values.table;
-        let start = CellAddress {
-            table,
-            row: values.first_row,
-            column: values.first_column,
-        };
-        let end = CellAddress {
-            table,
-            row: values.first_row + values.row_count,
-            column: 0,
-        };
-        let columns = values.first_column..values.first_column + values.column_count;
-        self.cells
-            .range(start..end)
-            .any(|cell| columns.contains(&cell.column))
+        self.cells.intersects(values)
+    }
+}
+
+// A table whose cells changed only invalidates the objects that read those cells.
+fn spread(
+    invalidated: &mut BTreeSet<ObjectId>,
+    models: &[&Model],
+    tables: &[ObjectId],
+    changed: impl Fn(CellRange) -> bool,
+) {
+    let mut pending: Vec<_> = invalidated.iter().map(|&id| (id, false)).collect();
+    for &table in tables {
+        if invalidated.insert(table) {
+            pending.push((table, true));
+        }
+    }
+    while let Some((target, local)) = pending.pop() {
+        for model in models {
+            let edges = (target, ObjectId(0))..=(target, ObjectId(u64::MAX));
+            for &(_, source) in model.incoming.range(edges) {
+                if invalidated.contains(&source) {
+                    continue;
+                }
+                if local
+                    && !model.objects[&source].object.relations().any(|link| {
+                        link.data_range().is_some_and(|values| {
+                            values.table == target
+                                && (changed(values) || model.any_merge(values, &changed))
+                        })
+                    })
+                {
+                    continue;
+                }
+                invalidated.insert(source);
+                pending.push((source, false));
+            }
+        }
     }
 }
 
@@ -429,7 +441,7 @@ mod tests {
         model.insert(chart(table, 1, 0))?;
         model.insert(chart(table, 0, 1))?;
         model.insert(chart(other, 0, 0))?;
-        let cells = BTreeSet::from([CellAddress {
+        let cells = CellSet::from([CellAddress {
             table,
             row: 0,
             column: 0,
@@ -442,7 +454,7 @@ mod tests {
                 ..ChangeSet::default()
             }
         );
-        assert!(ChangeSet::calculation(&model, BTreeSet::new()).is_empty());
+        assert!(ChangeSet::calculation(&model, CellSet::new()).is_empty());
         Ok(())
     }
 
@@ -515,7 +527,7 @@ mod tests {
             ChangeSet::between(&before, &after),
             ChangeSet {
                 styles: BTreeSet::from([root]),
-                cells: BTreeSet::from([CellAddress {
+                cells: CellSet::from([CellAddress {
                     table,
                     row: 0,
                     column: 0

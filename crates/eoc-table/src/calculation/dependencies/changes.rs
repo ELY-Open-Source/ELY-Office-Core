@@ -83,7 +83,7 @@ impl Delta {
     pub fn between(before: &Model, after: &Model, change: &ChangeSet) -> Result<Self, ModelError> {
         let mut delta = Self::default();
         let precision = !after.calculation_settings().full_precision;
-        for &cell in &change.cells {
+        for cell in change.cells.iter() {
             if before.sheet(cell.table).is_none() || after.sheet(cell.table).is_none() {
                 continue;
             }

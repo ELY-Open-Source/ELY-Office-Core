@@ -62,7 +62,16 @@ fn native_notes_and_author_indexed_threads_do_not_become_slide_content() -> Resu
             book.single_related(book.main, "notesMaster")?,
             Some(master.clone())
         );
-        assert!(book.single_related(&master, "theme")?.is_some());
+        let theme = |owner: &str| -> Result<String> {
+            book.single_related(owner, "theme")?
+                .ok_or(Error::InvalidPackage)
+        };
+        let main = book
+            .single_related(book.main, "slideMaster")?
+            .ok_or(Error::InvalidPackage)?;
+        // PowerPoint 16.0.20625.20254 calls a file with one theme for both masters corrupt.
+        assert_ne!(theme(&master)?, theme(&main)?);
+        assert_eq!(book.xml(&theme(&master)?)?, book.xml(&theme(&main)?)?);
         let cm = book
             .single_related(slide, "comments")?
             .ok_or(Error::InvalidPackage)?;

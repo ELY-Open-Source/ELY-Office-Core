@@ -5,8 +5,8 @@ use eoc_model::{
     Picture, Shape, Stroke,
 };
 use eoc_render::{
-    DevicePoint, DeviceRect, DisplayList, Draw, GlyphCanvas, ImagePage, Rect, RenderError,
-    Rotation, Viewport, simd::Kernels,
+    DevicePoint, DeviceRect, DisplayList, Draw, GlyphCanvas, ImagePage, Rect, Rotation, Viewport,
+    nearest, simd::Kernels,
 };
 use eoc_text::Fonts;
 
@@ -22,12 +22,10 @@ type Pixel = [u8; 4];
 
 const BLACK: Pixel = [0, 0, 0, 255];
 
-struct Painter<'a> {
+pub(super) struct Painter<'a> {
     morph: &'a Morph,
     fonts: &'a mut Fonts,
     viewport: Viewport,
-    /// Device pixels per EMU.
-    scale: f64,
     images: &'a BTreeMap<ObjectId, ImagePage>,
     cancelled: &'a mut dyn FnMut() -> bool,
 }
@@ -75,7 +73,12 @@ fn mix(from: &[Pixel], to: &[Pixel], t: f64) -> impl Iterator<Item = Pixel> {
 }
 
 /// Builds one drawing of the given unrotated box. The stroke factor applies the box's own scale.
-fn drawing(look: &Look, [left, top]: [f64; 2], size: [f64; 2], factor: f64) -> Option<Drawn> {
+pub(super) fn drawing(
+    look: &Look,
+    [left, top]: [f64; 2],
+    size: [f64; 2],
+    factor: f64,
+) -> Option<Drawn> {
     let [width, height] = size.map(|v| v.abs().round());
     if width < 1. || height < 1. {
         return None;
@@ -120,9 +123,9 @@ fn drawing(look: &Look, [left, top]: [f64; 2], size: [f64; 2], factor: f64) -> O
     ))
 }
 
-type Drawn = (Drawing, DrawingStyle);
+pub(super) type Drawn = (Drawing, DrawingStyle);
 
-fn connector(look: &Look, points: &[[f64; 2]; 2]) -> Drawn {
+pub(super) fn connector(look: &Look, points: &[[f64; 2]; 2]) -> Drawn {
     let stroke = look.stroke.unwrap_or(Stroke {
         width_emu: PX as u64,
         rgba: BLACK,
@@ -158,7 +161,75 @@ fn connector(look: &Look, points: &[[f64; 2]; 2]) -> Drawn {
     )
 }
 
-impl Painter<'_> {
+/// A run with its place in the unscaled box, its relative size, its angle and its colour.
+pub(super) type Glyphs<'r> = (&'r Run, [f64; 2], f64, f64, [u8; 3]);
+
+pub(super) struct Texts<'r> {
+    pub moved: Vec<Glyphs<'r>>,
+    /// The leaving and the entering text, which cross-fade below the moved one.
+    pub fading: [Vec<Glyphs<'r>>; 2],
+}
+
+pub(super) fn texts<'r>(pair: &'r Pair, look: &Look, t: f64) -> Texts<'r> {
+    let (from, to) = (&pair.from.text.runs, &pair.to.text.runs);
+    let between = |a: &Run, b: &Run| -> ([f64; 2], f64, f64) {
+        (
+            std::array::from_fn(|i| lerp(a.at[i], b.at[i], t)),
+            lerp(a.size(), b.size(), t),
+            angle(a.angle, b.angle, t),
+        )
+    };
+    let plan = &pair.text;
+    let moved = plan.moved.iter().map(|&(a, b)| {
+        let (a, b) = (&from[a], &to[b]);
+        let (at, extent, turn) = between(a, b);
+        (a, at, extent / a.size(), turn, tint(a.rgb, b.rgb, t))
+    });
+    let fading = [0, 1].map(|side| {
+        let own = [from, to][side];
+        let single = [&plan.leaving, &plan.entering][side];
+        // Fading text keeps its place relative to its own box.
+        let content = [&pair.from, &pair.to][side].content;
+        let shift: [f64; 2] = std::array::from_fn(|i| look.content[i] / content[i]);
+        let reshaped = plan.reshaped.iter().map(|&(a, b)| {
+            let (at, extent, turn) = between(&from[a], &to[b]);
+            let run = [&from[a], &to[b]][side];
+            (run, at, extent / run.size(), turn, run.rgb)
+        });
+        let single = single.iter().map(|&i| {
+            let run = &own[i];
+            let at = [run.at[0] * shift[0], run.at[1] * shift[1]];
+            (run, at, 1., run.angle, run.rgb)
+        });
+        reshaped.chain(single).collect()
+    });
+    Texts {
+        moved: moved.collect(),
+        fading,
+    }
+}
+
+impl<'a> Painter<'a> {
+    pub(super) fn new(
+        morph: &'a Morph,
+        fonts: &'a mut Fonts,
+        viewport: Viewport,
+        images: &'a BTreeMap<ObjectId, ImagePage>,
+        cancelled: &'a mut dyn FnMut() -> bool,
+    ) -> Self {
+        Self {
+            morph,
+            fonts,
+            viewport,
+            images,
+            cancelled,
+        }
+    }
+
+    pub(super) fn blank(&self) -> Result<Vec<Pixel>> {
+        blank(self.viewport.width(), self.viewport.height())
+    }
+
     fn check(&mut self) -> Result<()> {
         if (self.cancelled)() {
             Err(Error::Cancelled)
@@ -201,15 +272,7 @@ impl Painter<'_> {
     }
 
     fn pixels(&self, look: &Look) -> Result<[u32; 2]> {
-        let mut size = [0; 2];
-        for (out, extent) in size.iter_mut().zip(look.size) {
-            let value = (extent.abs() * self.scale).ceil().max(1.);
-            if value > f64::from(u32::MAX) {
-                return Err(Error::Limit);
-            }
-            *out = value as u32;
-        }
-        Ok(size)
+        Ok(self.viewport.texels(look.size.map(f64::abs))?)
     }
 
     fn stretch(&mut self, look: &Look, texture: &Texture, out: &mut [Pixel]) -> Result<()> {
@@ -255,15 +318,19 @@ impl Painter<'_> {
                 let (px, py) = back.apply(point.x, point.y, cx, cy);
                 let u = (px - cx) / width + 0.5;
                 let v = (py - cy) / height + 0.5;
-                if !(0.0..1.).contains(&u) || !(0.0..1.).contains(&v) {
-                    continue;
-                }
+                // The edge follows the same rule for ties as the samples inside.
                 let index = |at: f64, count: u32, mirrored: bool| {
-                    let i = ((at * f64::from(count)) as u32).min(count - 1);
-                    (if mirrored { count - 1 - i } else { i }) as usize
+                    let i = nearest(at * f64::from(count));
+                    let inside = (0.0..f64::from(count)).contains(&i);
+                    let i = i as u32;
+                    inside.then(|| (if mirrored { count - 1 - i } else { i }) as usize)
                 };
-                let i = index(u, texture.width, look.size[0] < 0.);
-                let j = index(v, texture.height, look.size[1] < 0.);
+                let (Some(i), Some(j)) = (
+                    index(u, texture.width, look.size[0] < 0.),
+                    index(v, texture.height, look.size[1] < 0.),
+                ) else {
+                    continue;
+                };
                 let front = texture.pixels[j * texture.width as usize + i];
                 let at = row as usize * self.viewport.width() as usize + column as usize;
                 out[at] = over(dim(front, look.opacity), out[at]);
@@ -276,7 +343,7 @@ impl Painter<'_> {
         &mut self,
         look: &Look,
         [width, height]: [u32; 2],
-        runs: impl Iterator<Item = (&'r Run, [f64; 2], f64, f64, [u8; 3])>,
+        runs: impl Iterator<Item = Glyphs<'r>>,
     ) -> Result<GlyphCanvas> {
         let mut canvas = GlyphCanvas::new(width, height, MAX_BYTES)?;
         let sx = f64::from(width) / look.content[0];
@@ -404,47 +471,18 @@ impl Painter<'_> {
             return self.solid(&look, out);
         }
         let size = self.pixels(&look)?;
-        let between = |a: &Run, b: &Run| {
-            (
-                std::array::from_fn(|i| lerp(a.at[i], b.at[i], t)),
-                lerp(a.size(), b.size(), t),
-                angle(a.angle, b.angle, t),
-            )
-        };
-        let plan = &pair.text;
-        let moved = plan.moved.iter().map(|&(a, b)| {
-            let (a, b) = (&from[a], &to[b]);
-            let (at, extent, turn) = between(a, b);
-            (a, at, extent / a.size(), turn, tint(a.rgb, b.rgb, t))
-        });
-        let moved = self.glyphs(&look, size, moved)?;
+        let texts = texts(pair, &look, t);
+        let moved = self.glyphs(&look, size, texts.moved.into_iter())?;
         let mut fading = Vec::new();
-        for (side, single) in [&plan.leaving, &plan.entering].into_iter().enumerate() {
-            let own = [from, to][side];
-            // Fading text keeps its place relative to its own box.
-            let content = [&pair.from, &pair.to][side].content;
-            let shift: [f64; 2] = std::array::from_fn(|i| look.content[i] / content[i]);
-            let runs = plan
-                .reshaped
-                .iter()
-                .map(|&(a, b)| {
-                    let (at, extent, turn) = between(&from[a], &to[b]);
-                    let run = [&from[a], &to[b]][side];
-                    (run, at, extent / run.size(), turn, run.rgb)
-                })
-                .chain(single.iter().map(|&i| {
-                    let run = &own[i];
-                    let at = [run.at[0] * shift[0], run.at[1] * shift[1]];
-                    (run, at, 1., run.angle, run.rgb)
-                }));
-            fading.push(self.glyphs(&look, size, runs)?);
+        for runs in texts.fading {
+            fading.push(self.glyphs(&look, size, runs.into_iter())?);
         }
         let pixels = |canvas: &GlyphCanvas| canvas.premultiplied_rgba().as_chunks::<4>().0.to_vec();
         let faded = mix(&pixels(&fading[0]), &pixels(&fading[1]), t).collect();
         self.boxed(&look, size, &[faded, pixels(&moved)], out)
     }
 
-    fn original(&mut self, id: ObjectId, side: usize, out: &mut [Pixel]) -> Result<()> {
+    pub(super) fn original(&mut self, id: ObjectId, side: usize, out: &mut [Pixel]) -> Result<()> {
         self.check()?;
         let morph = self.morph;
         let frame = &morph.frames[side];
@@ -526,15 +564,9 @@ impl Painter<'_> {
             Part::Blend { from, to } => {
                 let mut layers = [blank(width, height)?, blank(width, height)?];
                 for (side, ink) in [from, to].into_iter().enumerate() {
-                    match (ink, from, to) {
-                        (Ink::Look(own), Ink::Look(a), Ink::Look(b))
-                            if !matches!(own.body, Body::Chart(_)) =>
-                        {
-                            let mut look = own.clone();
-                            look.place(a, b, t);
-                            self.look(&look, &mut layers[side])?;
-                        }
-                        _ => self.ink(ink, &mut layers[side])?,
+                    match ink.between(from, to, t) {
+                        Some(look) => self.look(&look, &mut layers[side])?,
+                        None => self.ink(ink, &mut layers[side])?,
                     }
                 }
                 for (pixel, front) in out.iter_mut().zip(mix(&layers[0], &layers[1], t)) {
@@ -555,26 +587,27 @@ pub(super) fn frame<'a>(
     parts: impl Iterator<Item = &'a Part>,
     cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<Vec<u8>> {
-    let width = f64::from(viewport.width());
-    let [a, b] = [0., width].map(|x| viewport.unproject(DevicePoint { x, y: 0. }));
-    let (a, b) = (a?, b?);
-    let scale = width / (b.x - a.x).hypot(b.y - a.y);
-    if !scale.is_finite() {
-        return Err(Error::Render(RenderError::InvalidGeometry));
-    }
-    let mut output = blank(viewport.width(), viewport.height())?;
-    let mut painter = Painter {
-        morph,
-        fonts,
-        viewport,
-        scale,
-        images,
-        cancelled,
-    };
+    let mut painter = Painter::new(morph, fonts, viewport, images, cancelled);
+    let mut output = painter.blank()?;
     painter.check()?;
     for part in parts {
         painter.part(part, progress, &mut output)?;
     }
     painter.check()?;
     Ok(output.into_flattened())
+}
+
+impl Ink {
+    /// The look between both ends of a cross-fade. Charts and finished objects keep their place.
+    pub(super) fn between(&self, from: &Self, to: &Self, t: f64) -> Option<Look> {
+        let (Self::Look(own), Self::Look(a), Self::Look(b)) = (self, from, to) else {
+            return None;
+        };
+        if matches!(own.body, Body::Chart(_)) {
+            return None;
+        }
+        let mut look = Look::clone(own);
+        look.place(a, b, t);
+        Some(look)
+    }
 }

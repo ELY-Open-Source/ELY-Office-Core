@@ -1,4 +1,4 @@
-use crate::{Completion, Error};
+use crate::{Completion, Error, Exceeded};
 
 /// The stable names a host localizes. Every refusal carries exactly one of them.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -61,6 +61,8 @@ pub struct Subject {
     pub document: Option<u64>,
     pub revision: Option<u64>,
     pub place: Option<Place>,
+    /// The operation of a transaction that failed.
+    pub step: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -69,6 +71,8 @@ pub struct Failure {
     pub subject: Subject,
     pub retryable: bool,
     pub commit: CommitState,
+    /// The limit that stopped the task, when the refusal is `ResourceLimit` and one was named.
+    pub quota: Option<Exceeded>,
     pub actions: &'static [Action],
 }
 
@@ -131,7 +135,7 @@ impl Error {
             Self::Corrupt => ErrorCode::Corrupt,
             Self::VersionMismatch { .. } => ErrorCode::VersionMismatch,
             Self::Unauthorized | Self::InvalidHandle => ErrorCode::InvalidHandle,
-            Self::Unsupported => ErrorCode::Unsupported,
+            Self::Unsupported | Self::NotIsolated => ErrorCode::Unsupported,
             Self::StaleRevision => ErrorCode::StaleRevision,
             Self::CommitUnknown => ErrorCode::CommitUnknown,
             Self::Conflict => ErrorCode::Conflict,
@@ -158,6 +162,7 @@ impl Error {
             } else {
                 CommitState::NotCommitted
             },
+            quota: None,
             actions: code.actions(),
         }
     }
@@ -177,6 +182,7 @@ impl Completion {
             document: Some(self.ticket.session().number()),
             revision: Some(self.expected),
             place: None,
+            step: None,
         }))
     }
 }

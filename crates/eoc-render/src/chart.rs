@@ -163,7 +163,7 @@ impl ChartLayout {
         Ok(ImagePage {
             width,
             height,
-            rgba: canvas.take_demultiplied(),
+            rgba: crate::graphic::straight(canvas),
         })
     }
 }

@@ -1,3 +1,6 @@
+mod look;
+pub use look::{BorderEdit, set_borders, update_look};
+
 use crate::{formula, workbook::table};
 use eoc_model::{
     Cell, CellAddress, CellRange, CellValue, EditTarget, ModelError, Object, ObjectId, Table,

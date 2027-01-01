@@ -47,6 +47,7 @@ impl Count {
         self.records(grid.bold_ranges())?;
         self.records(grid.wrapped())?;
         self.records(grid.directions())?;
+        self.records(grid.looks())?;
         for (rows, cols, code) in grid.number_format_ranges() {
             self.add(size_of_val(&(rows, cols)) + code.len())?;
         }

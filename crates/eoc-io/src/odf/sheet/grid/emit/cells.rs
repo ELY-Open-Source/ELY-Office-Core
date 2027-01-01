@@ -1,37 +1,38 @@
 use super::*;
+use eoc_model::CellLook;
+use std::sync::Arc;
 use styles::{CellStyle, Writer};
 
-#[derive(Clone, Copy)]
-struct Delta {
-    before: CellStyle,
-    after: CellStyle,
+const DIRECT: u64 = 31;
+const NEW: u32 = 32;
+
+/// Packed old formats in the low half and new formats in the high half, with the look above bit 5.
+fn half(bits: u64, shift: u32) -> CellStyle {
+    let n = (bits >> shift) as u32;
+    CellStyle {
+        wrap: n & 1 != 0,
+        bold: n & 16 != 0,
+        unlocked: n & 2 != 0,
+        direction: match (n >> 2) & 3 {
+            1 => CellDirection::RightToLeft,
+            2 => CellDirection::TopToBottom,
+            3 => CellDirection::BottomToTop,
+            _ => CellDirection::LeftToRight,
+        },
+        look: n >> 5,
+    }
 }
 
-impl Delta {
-    fn new(bits: u16) -> Self {
-        let style = |n: u16| CellStyle {
-            wrap: n & 1 != 0,
-            bold: n & 16 != 0,
-            unlocked: n & 2 != 0,
-            direction: match (n >> 2) & 3 {
-                1 => CellDirection::RightToLeft,
-                2 => CellDirection::TopToBottom,
-                3 => CellDirection::BottomToTop,
-                _ => CellDirection::LeftToRight,
-            },
-        };
-        Self {
-            before: style(bits),
-            after: style(bits >> 5),
-        }
-    }
+fn same(bits: u64) -> bool {
+    bits as u32 == (bits >> NEW) as u32
 }
 
 #[derive(Default)]
 pub(super) struct Cells<'a> {
-    events: BTreeMap<u32, BTreeMap<u32, u16>>,
-    active: BTreeMap<u32, u16>,
-    changes: BTreeMap<u32, (u32, Delta)>,
+    events: BTreeMap<u32, BTreeMap<u32, u64>>,
+    active: BTreeMap<u32, u64>,
+    changes: BTreeMap<u32, (u32, u64)>,
+    looks: Vec<Arc<CellLook>>,
     breaks: BTreeSet<u32>,
     defaults: BTreeMap<u32, Option<&'a str>>,
     formats: numbers::Formats,
@@ -40,7 +41,7 @@ pub(super) struct Cells<'a> {
     remaining: usize,
 }
 
-fn toggle(index: &mut BTreeMap<u32, u16>, edge: u32, value: u16) {
+fn toggle(index: &mut BTreeMap<u32, u64>, edge: u32, value: u64) {
     let current = index.entry(edge).or_default();
     *current ^= value;
     if *current == 0 {
@@ -65,7 +66,8 @@ impl<'a> Cells<'a> {
         let unchanged = old.wrapped().eq(new.wrapped())
             && old.bold_ranges().eq(new.bold_ranges())
             && old.unlocked().eq(new.unlocked())
-            && old.directions().eq(new.directions());
+            && old.directions().eq(new.directions())
+            && old.looks().eq(new.looks());
         if unchanged && out.formats.is_empty() && out.bindings.is_empty() {
             return Ok(out);
         }
@@ -77,11 +79,12 @@ impl<'a> Cells<'a> {
             out.events.entry(row).or_default();
         }
         // Each property is a set of non-overlapping rectangles, so corners suffice for a row sweep.
-        for (grid, shift) in [(old, 0), (new, 5)] {
+        let mut known = BTreeMap::<Arc<CellLook>, u32>::new();
+        for (grid, shift) in [(old, 0), (new, NEW)] {
             if unchanged {
                 break;
             }
-            let mut mark = |rows: Range<u32>, cols: Range<u32>, n: u16| -> Result<()> {
+            let mut mark = |rows: Range<u32>, cols: Range<u32>, n: u64| -> Result<()> {
                 out.remaining = out.remaining.checked_sub(4).ok_or(Error::Limit)?;
                 for row in [rows.start, rows.end] {
                     let edges = out.events.entry(row).or_default();
@@ -108,6 +111,21 @@ impl<'a> Cells<'a> {
                 };
                 mark(rows, cols, code)?;
             }
+            for (rows, cols, look) in grid.looks() {
+                let id = match known.get(look) {
+                    Some(&id) => id,
+                    None => {
+                        out.looks.push(look.clone());
+                        let id = out.looks.len() as u32;
+                        if id >= 1 << 27 {
+                            return Err(Error::Limit);
+                        }
+                        known.insert(look.clone(), id);
+                        id
+                    }
+                };
+                mark(rows, cols, u64::from(id) * (DIRECT + 1))?;
+            }
         }
         let mut next = 0;
         let mut previous = None;
@@ -133,7 +151,7 @@ impl<'a> Cells<'a> {
     pub(super) fn equivalent(&self) -> bool {
         self.events
             .values()
-            .all(|edges| edges.values().all(|&bits| bits & 31 == bits >> 5))
+            .all(|edges| edges.values().all(|&bits| same(bits)))
     }
 
     pub(super) fn width(&self) -> u32 {
@@ -171,14 +189,14 @@ impl<'a> Cells<'a> {
                 .extend(self.defaults.range(span.clone()).map(|(&key, _)| key));
         }
         let mut previous = 0;
-        let mut value = 0u16;
+        let mut value = 0u64;
         self.remaining = self
             .remaining
             .checked_sub(self.active.len())
             .ok_or(Error::Limit)?;
         for (&col, &bits) in &self.active {
-            if value & 31 != value >> 5 {
-                self.changes.insert(previous, (col, Delta::new(value)));
+            if !same(value) {
+                self.changes.insert(previous, (col, value));
                 self.breaks.extend([previous, col]);
                 self.breaks
                     .extend(self.defaults.range(previous..col).map(|(&key, _)| key));
@@ -206,7 +224,14 @@ impl<'a> Cells<'a> {
         if delta.is_none() && code.is_none() && maps.is_none() {
             return Ok(None);
         }
-        let delta = delta.unwrap_or_else(|| Delta::new(0));
+        let delta = delta.unwrap_or(0);
+        let (before, after) = (half(delta, 0), half(delta, NEW));
+        let plain = CellLook::default();
+        let looks = [before.look, after.look].map(|id| {
+            id.checked_sub(1)
+                .and_then(|index| self.looks.get(index as usize))
+                .map_or(&plain, |look| &**look)
+        });
         let base = cell
             .and_then(|c| c.attribute((TABLE, "style-name")))
             .or_else(|| row.and_then(|node| node.attribute((TABLE, DEFAULT))))
@@ -217,7 +242,7 @@ impl<'a> Cells<'a> {
                     .and_then(|(_, name)| *name)
             });
         styles
-            .cell(base, delta.before, delta.after, code, maps)
+            .cell(base, before, after, looks, code, maps)
             .map(Some)
     }
 

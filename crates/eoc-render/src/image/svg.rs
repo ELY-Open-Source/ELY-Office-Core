@@ -11,6 +11,7 @@ mod fonts;
 mod tests;
 
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
+const MAX_DEPTH: i32 = 64;
 
 fn local(value: &str) -> bool {
     value
@@ -37,6 +38,46 @@ fn check_css(value: &str) -> Result<(), ImageError> {
             return Err(ImageError::ExternalContent);
         }
         rest = tail;
+    }
+    Ok(())
+}
+
+// The DOM parser recurses once per open element, so the limit applies to the text before it runs.
+fn check_depth(xml: &str) -> Result<(), ImageError> {
+    let mut depth = 0;
+    let mut rest = xml;
+    while let Some(at) = rest.find('<') {
+        rest = &rest[at..];
+        let literal = [("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>")]
+            .into_iter()
+            .find(|(open, _)| rest.starts_with(open));
+        let end = if let Some((_, close)) = literal {
+            rest.find(close).map(|at| at + close.len())
+        } else {
+            let mut quote = None;
+            rest.find(|c| {
+                match quote {
+                    Some(open) if c == open => quote = None,
+                    None if matches!(c, '"' | '\'') => quote = Some(c),
+                    _ => {}
+                }
+                quote.is_none() && c == '>'
+            })
+            .map(|at| at + 1)
+        };
+        let Some(end) = end else {
+            return Err(ImageError::InvalidData);
+        };
+        let tag = &rest[..end];
+        if tag.starts_with("</") {
+            depth -= 1;
+        } else if literal.is_none() && !tag.starts_with("<!") && !tag.ends_with("/>") {
+            depth += 1;
+        }
+        if depth > MAX_DEPTH {
+            return Err(ImageError::ResourceLimit);
+        }
+        rest = &rest[end..];
     }
     Ok(())
 }
@@ -136,6 +177,7 @@ fn parse(bytes: &[u8], fonts: Option<&Fonts>) -> Result<usvg::Tree, ImageError> 
         return Err(ImageError::ResourceLimit);
     }
     let xml = std::str::from_utf8(bytes).map_err(|_| ImageError::InvalidData)?;
+    check_depth(xml)?;
     let doc = Document::parse_with_options(
         xml,
         ParsingOptions {

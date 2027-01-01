@@ -101,6 +101,10 @@ fn read(input: &mut impl BufRead, first: bool) -> io::Result<Option<Outcome>> {
 pub struct Program {
     pub path: PathBuf,
     pub args: Vec<String>,
+    /// Executables of another application behind this program. It then reports its own intervals.
+    pub processes: Vec<String>,
+    /// Expected values that the other application has no way to state.
+    pub unreported: Vec<String>,
 }
 
 pub struct Engine {

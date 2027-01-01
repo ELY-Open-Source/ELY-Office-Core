@@ -32,6 +32,7 @@ pub(super) struct Formats<'a> {
     pub(super) faces: Vec<u32>,
     pub(super) directions: BTreeMap<u32, eoc_model::CellDirection>,
     families: Vec<Option<&'a str>>,
+    pub(super) looks: super::styles::Looks<'a>,
 }
 
 pub(super) fn formats<'a>(styles: Option<Node<'a, '_>>) -> Result<Formats<'a>> {
@@ -53,6 +54,7 @@ pub(super) fn formats<'a>(styles: Option<Node<'a, '_>>) -> Result<Formats<'a>> {
     result.faces.resize(len, 0);
     result.families.resize(len, None);
     result.loaded.resize(len, false);
+    result.looks = super::styles::Looks::new(styles, len)?;
     Ok(result)
 }
 
@@ -96,9 +98,19 @@ impl Formats<'_> {
         {
             self.unlocked.insert(key);
         }
-        if flag(format, "applyAlignment")? != Some(false)
-            && let Some(alignment) = child(format, "alignment")?
-        {
+        let parent = format
+            .attribute("xfId")
+            .map(number)
+            .transpose()?
+            .unwrap_or(0);
+        let parent = self.parents.get(parent as usize).copied();
+        let aligned = if flag(format, "applyAlignment")? != Some(false) {
+            child(format, "alignment")?
+        } else {
+            None
+        };
+        self.looks.load(key, format, parent, aligned)?;
+        if let Some(alignment) = aligned {
             if flag(alignment, "wrapText")? == Some(true) {
                 self.wrapped.insert(key);
             }
@@ -119,16 +131,7 @@ impl Formats<'_> {
         }
         let inherited =
             flag(format, "applyFont")? == Some(false) || !format.has_attribute("fontId");
-        let source = if inherited {
-            let parent = format
-                .attribute("xfId")
-                .map(number)
-                .transpose()?
-                .unwrap_or(0);
-            self.parents.get(parent as usize).copied()
-        } else {
-            Some(format)
-        };
+        let source = if inherited { parent } else { Some(format) };
         let id = source
             .and_then(|n| n.attribute("fontId"))
             .map(number)

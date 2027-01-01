@@ -19,10 +19,10 @@ pub(super) fn model_error(error: ModelError) -> Error {
         | ModelError::MissingComment(_)
         | ModelError::MissingStyle(_) => Error::InvalidHandle,
         ModelError::NothingToUndo | ModelError::NothingToRedo => Error::Conflict,
-        ModelError::IdExhausted
-        | ModelError::VersionExhausted
-        | ModelError::ResourceLimit
-        | ModelError::Memory(_) => Error::ResourceLimit,
+        ModelError::IdExhausted | ModelError::VersionExhausted | ModelError::ResourceLimit => {
+            Error::ResourceLimit
+        }
+        ModelError::Memory(error) => error.into(),
         _ => {
             eprintln!("stage=model error={error:?}");
             Error::InternalError

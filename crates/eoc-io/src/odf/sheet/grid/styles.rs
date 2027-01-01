@@ -3,10 +3,15 @@ use crate::odf::STYLE;
 use crate::odf::slides::{cm, scaled_emu};
 use crate::odf::text::FO;
 use crate::xml::escape;
-use std::cell::OnceCell;
+use eoc_model::CellLook;
+use std::cell::{OnceCell, RefCell};
+use std::sync::Arc;
 
 type Index<'a, 'i> = BTreeMap<(&'a str, &'a str), Declaration<'a, 'i>>;
 pub(super) const DEFAULT_RUN: &str = "ecgDefaultSize_";
+
+/// Cell looks met so far, numbered from one.
+type Records = (BTreeMap<Arc<CellLook>, u32>, Vec<Arc<CellLook>>);
 
 struct Declaration<'a, 'i> {
     node: Option<Node<'a, 'i>>,
@@ -26,6 +31,7 @@ pub(in crate::odf::sheet) struct Catalog<'a, 'i> {
     pub(in crate::odf::sheet) has_maps: bool,
     since_13: bool,
     numbers: BTreeMap<&'a str, Option<NumberStyle<'a, 'i>>>,
+    looks: RefCell<Records>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -34,6 +40,8 @@ pub(super) struct CellStyle {
     pub wrap: bool,
     pub bold: bool,
     pub direction: CellDirection,
+    /// One-based record of the catalog, or zero for a plain cell.
+    pub look: u32,
 }
 
 impl<'a, 'i> Catalog<'a, 'i> {
@@ -113,6 +121,48 @@ impl<'a, 'i> Catalog<'a, 'i> {
         self.lookup(family, name, |style| {
             Ok(properties(style, family)?.and_then(|n| n.attribute((ns, key))))
         })
+    }
+
+    /// The nearest style with either attribute decides. There the first one goes before the second.
+    pub(super) fn either(
+        &self,
+        name: Option<&str>,
+        ns: &str,
+        first: &str,
+        second: &str,
+    ) -> Result<Option<&'a str>> {
+        self.lookup(CELL, name, |style| {
+            Ok(properties(style, CELL)?.and_then(|n| {
+                n.attribute((ns, first))
+                    .or_else(|| n.attribute((ns, second)))
+            }))
+        })
+    }
+
+    pub(super) fn paragraph(&self, name: Option<&str>, key: &str) -> Result<Option<&'a str>> {
+        self.lookup(CELL, name, |style| {
+            Ok(property_node(style, PARAGRAPH)?.and_then(|n| n.attribute((FO, key))))
+        })
+    }
+
+    pub(super) fn look(&self, id: u32) -> Option<Arc<CellLook>> {
+        let index = id.checked_sub(1)?;
+        self.looks.borrow().1.get(index as usize).cloned()
+    }
+
+    fn share(&self, look: CellLook) -> Result<u32> {
+        if look == CellLook::default() {
+            return Ok(0);
+        }
+        let (index, records) = &mut *self.looks.borrow_mut();
+        if let Some(&id) = index.get(&look) {
+            return Ok(id);
+        }
+        let look = Arc::new(look);
+        records.push(look.clone());
+        let id = u32::try_from(records.len()).map_err(|_| Error::Limit)?;
+        index.insert(look, id);
+        Ok(id)
     }
 
     pub(in crate::odf::sheet) fn mapped(&self, name: Option<&str>) -> Result<Option<Node<'a, 'i>>> {
@@ -263,7 +313,8 @@ impl<'a, 'i> Catalog<'a, 'i> {
                 Some("rl" | "rl-tb") => CellDirection::RightToLeft,
                 Some("tb" | "tb-rl" | "tb-lr" | "sideways-rl") => CellDirection::TopToBottom,
                 Some("sideways-lr") => CellDirection::BottomToTop,
-                _ => CellDirection::LeftToRight,
+                _ => look::quarter(self.property(CELL, name, STYLE, "rotation-angle")?)?
+                    .unwrap_or_default(),
             }
         };
         let weight = self.lookup(CELL, name, |style| {
@@ -278,9 +329,12 @@ impl<'a, 'i> Catalog<'a, 'i> {
             unlocked,
             wrap,
             direction,
+            look: self.share(look::read(self, name)?)?,
         })
     }
 }
+
+const PARAGRAPH: &str = "paragraph-properties";
 
 fn dimensions(family: &str) -> (&'static str, &'static str) {
     if family == ROW {
@@ -363,7 +417,7 @@ pub(super) fn attr(
     Ok(())
 }
 
-type Change = (&'static str, &'static str, Option<String>);
+pub(super) type Change = (&'static str, &'static str, Option<String>);
 type Key = (
     &'static str,
     String,
@@ -515,10 +569,11 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
         base: Option<&str>,
         old: CellStyle,
         new: CellStyle,
+        looks: [&CellLook; 2],
         code: Option<&str>,
         maps: Option<&str>,
     ) -> Result<String> {
-        let mut changes = Vec::new();
+        let mut changes = look::changes(looks[0], looks[1])?;
         if old.wrap != new.wrap {
             let value = if new.wrap { "wrap" } else { "no-wrap" };
             changes.push((FO, "wrap-option", Some(value.into())));
@@ -558,6 +613,10 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
                 CellDirection::BottomToTop => return Err(Error::Unrepresentable),
             };
             changes.push((STYLE, "writing-mode", Some(value.into())));
+            let angle = self.catalog.property(CELL, base, STYLE, "rotation-angle")?;
+            if look::quarter(angle)?.is_some() && looks[0].alignment == looks[1].alignment {
+                changes.push((STYLE, "rotation-angle", Some("0".into())));
+            }
         }
         if old.bold != new.bold {
             let value = if new.bold { "bold" } else { "normal" };
@@ -612,15 +671,25 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
         } else {
             "data-style-name"
         };
-        let (changes, weight) = match key.2.as_slice() {
-            [changes @ .., (FO, "font-weight", Some(weight))] => (changes, Some(weight.as_str())),
-            changes => (changes, None),
-        };
-        let text = |weight: &str| {
-            format!(
-                r#"<style:text-properties xmlns:style="{STYLE}" xmlns:fo="{FO}" fo:font-weight="{weight}" style:font-weight-asian="{weight}" style:font-weight-complex="{weight}"/>"#
-            )
-        };
+        // One property element per group, in the order of the schema.
+        let mut groups = [
+            (tag(family), Vec::new()),
+            (PARAGRAPH, Vec::new()),
+            ("text-properties", Vec::new()),
+        ];
+        for change in &key.2 {
+            let group = match (family, change.1) {
+                (CELL, "text-align" | "margin-left") => 1,
+                (CELL, "font-weight") => {
+                    for name in ["font-weight-asian", "font-weight-complex"] {
+                        groups[2].1.push((STYLE, name, change.2.clone()));
+                    }
+                    2
+                }
+                _ => 0,
+            };
+            groups[group].1.push(change.clone());
+        }
         let previous = base.and_then(|s| self.catalog.automatic.get(&(family, s)));
         let xml = if let Some(previous) = previous {
             let node = previous.node.ok_or(Error::Unrepresentable)?;
@@ -646,34 +715,29 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
                     return Err(Error::Unrepresentable);
                 }
             }
-            if let Some(props) = properties(node, family)? {
-                for (ns, k, value) in changes {
-                    attr(props, ns, k, value.as_deref(), &mut patch)?;
+            for (index, (element, changes)) in groups.iter().enumerate() {
+                if changes.is_empty() {
+                    continue;
                 }
-            } else if !changes.is_empty() {
-                let properties = attributes(family, changes)?;
-                if let Some(first) = node.first_element_child() {
-                    let at = first.range().start;
-                    patch.replace(at..at, properties);
-                } else {
-                    tail.insert_str(0, &properties);
-                }
-            }
-            if let Some(weight) = weight {
-                if let Some(props) = text_properties(node)? {
-                    for (ns, k) in [
-                        (FO, "font-weight"),
-                        (STYLE, "font-weight-asian"),
-                        (STYLE, "font-weight-complex"),
-                    ] {
-                        attr(props, ns, k, Some(weight), &mut patch)?;
+                if let Some(props) = property_node(node, element)? {
+                    for (ns, k, value) in changes {
+                        attr(props, ns, k, value.as_deref(), &mut patch)?;
                     }
-                } else if let Some(first) = node.children().find(|n| n.has_tag_name((STYLE, "map")))
-                {
-                    let at = first.range().start;
-                    patch.replace(at..at, text(weight));
+                    continue;
+                }
+                let xml = attributes(element, changes)?;
+                let later = node.children().find(|n| {
+                    n.is_element()
+                        && (n.has_tag_name((STYLE, "map"))
+                            || groups[index + 1..]
+                                .iter()
+                                .any(|(name, _)| n.has_tag_name((STYLE, *name))))
+                });
+                if let Some(next) = later {
+                    let at = next.range().start;
+                    patch.replace(at..at, xml);
                 } else {
-                    append(&mut tail, &text(weight))?;
+                    append(&mut tail, &xml)?;
                 }
             }
             if let Some(maps) = maps {
@@ -696,15 +760,19 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
                 return Err(Error::Unrepresentable);
             }
             let maps = maps.unwrap_or_default();
-            let props = attributes(family, changes)?;
-            let text = weight.map(text).unwrap_or_default();
+            let mut props = String::new();
+            for (index, (element, changes)) in groups.iter().enumerate() {
+                if index == 0 || !changes.is_empty() {
+                    append(&mut props, &attributes(element, changes)?)?;
+                }
+            }
             let data = key
                 .4
                 .as_ref()
                 .map(|s| format!(r#" style:{reference}="{s}""#))
                 .unwrap_or_default();
             format!(
-                r#"<style:style xmlns:style="{STYLE}" style:name="{name}" style:family="{family}"{parent}{data}>{props}{text}{maps}</style:style>"#
+                r#"<style:style xmlns:style="{STYLE}" style:name="{name}" style:family="{family}"{parent}{data}>{props}{maps}</style:style>"#
             )
         };
         append(&mut self.xml, &xml)?;
@@ -713,11 +781,9 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
     }
 }
 
-fn attributes(family: &str, changes: &[Change]) -> Result<String> {
-    let mut xml = format!(
-        r#"<style:{} xmlns:style="{STYLE}" xmlns:fo="{FO}" xmlns:table="{TABLE}""#,
-        tag(family)
-    );
+fn attributes(element: &str, changes: &[Change]) -> Result<String> {
+    let mut xml =
+        format!(r#"<style:{element} xmlns:style="{STYLE}" xmlns:fo="{FO}" xmlns:table="{TABLE}""#);
     for (ns, key, value) in changes {
         if let Some(value) = value {
             let prefix = match *ns {

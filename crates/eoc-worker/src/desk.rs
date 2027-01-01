@@ -1,0 +1,298 @@
+//! Runs the SDK's requests on one open document and names what a refusal was about.
+
+use std::cell::Cell;
+
+use eoc::desk::{Answer, Cause, Desk, Question, Refused, Request, Site, Update};
+use eoc::model::quota::{self, Limits, Quota, Report};
+use eoc::model::{ChangeSet, DocumentId, Model, ModelError, ObjectId, Snapshot};
+use eoc::render::RenderError;
+use eoc::{EditTarget, SaveTarget, Session};
+
+use crate::client::{DocumentHandle, SessionHandle, Worker, locate};
+use crate::codec::{Body, Fields};
+use crate::events::EventKind;
+use crate::link::{Bulk, Transfer};
+use crate::process::{Refusal, file_refusal, model_refusal, object_place, slide_place};
+use crate::resources::ResourceRef;
+use crate::wire::{CHUNK_BYTES, Op};
+use crate::{Error, Failure, Place, sandbox, typed};
+
+/// Requests and answers up to this size travel in the frame itself.
+pub(super) const INLINE_BYTES: usize = CHUNK_BYTES;
+
+/// Resource number of requests that do not fit in a frame. The host's uploads never use it.
+const MESSAGE_NUMBER: u64 = u64::MAX - 1;
+
+/// Steps of one task between two measurements of its time and memory.
+const STEPS: u32 = 64;
+
+fn model_cause(error: ModelError, model: &Model) -> Refusal {
+    let refusal = model_refusal(error, Some(model));
+    let error = match (&refusal.error, error) {
+        (_, ModelError::StaleComposition) => Error::StaleRevision,
+        (Error::InternalError, ModelError::InternalError) => return refusal,
+        // The request does not fit this version of the document.
+        (Error::InternalError, _) => Error::Conflict,
+        _ => return refusal,
+    };
+    Refusal { error, ..refusal }
+}
+
+fn refusal(refused: Refused, model: &Model) -> Refusal {
+    let Refused { cause, step, site } = refused;
+    let refusal = match cause {
+        Cause::Model(error) | Cause::Render(RenderError::Model(error)) => model_cause(error, model),
+        Cause::File(error) => file_refusal(error, Some(model)),
+        Cause::Render(RenderError::ResourceLimit) => Error::ResourceLimit.into(),
+        Cause::Render(RenderError::Memory(error)) => Error::from(error).into(),
+        Cause::Render(RenderError::StaleFrame) => Error::StaleRevision.into(),
+        Cause::Render(_) | Cause::InvalidPattern | Cause::ViewInUse => Error::Conflict.into(),
+        Cause::MissingView => Error::InvalidHandle.into(),
+    };
+    let place = || match site? {
+        Site::Object(id) => object_place(model, id),
+        Site::Slide(id) => slide_place(model, id),
+        Site::Cell(at) => Some(Place::Cell {
+            row: at.row,
+            column: at.column,
+        }),
+    };
+    Refusal {
+        place: refusal.place.or_else(place),
+        step: step.map(|step| step as u64),
+        ..refusal
+    }
+}
+
+/// Runs one task under these limits. A limit that was passed refuses it, whatever it returned.
+pub(super) fn limited<T>(
+    limits: Limits,
+    task: impl FnOnce() -> Result<T, Refusal>,
+) -> (Result<T, Refusal>, Report) {
+    let (result, report) = quota::measure(limits, sandbox::memory, task);
+    let result = match (result, report.exceeded) {
+        // Format probes may have replaced the refusal with a less exact error.
+        (Err(refusal), Some(quota)) => Err(Refusal {
+            error: Error::ResourceLimit,
+            quota: Some(Box::new(quota)),
+            ..refusal
+        }),
+        (result, _) => result,
+    };
+    (result, report)
+}
+
+/// Writes one revision as a new file within the output limit.
+pub(super) fn encode(
+    session: &Session<'_>,
+    snapshot: &Snapshot,
+    revision: u64,
+) -> Result<Vec<u8>, Refusal> {
+    if snapshot.version().revision != revision {
+        return Err(Error::StaleRevision.into());
+    }
+    let data = session
+        .encode(snapshot, SaveTarget::NewFile)
+        .map_err(|error| file_refusal(error, Some(snapshot.model())))?;
+    quota::admit(Quota::ScratchBytes, data.len() as u64)?;
+    quota::poll()?;
+    Ok(data)
+}
+
+/// Runs `task` with a check that notices a limit at once and measures only now and then.
+fn stoppable<T>(task: impl FnOnce(&dyn Fn() -> bool) -> T) -> T {
+    let steps = Cell::new(0);
+    task(&|| {
+        steps.set((steps.get() + 1) % STEPS);
+        quota::tripped() || (steps.get() == 1 && quota::poll().is_err())
+    })
+}
+
+pub(super) fn apply(
+    session: &Session<'_>,
+    id: DocumentId,
+    desk: &mut Desk,
+    before: &Snapshot,
+    request: &Request,
+) -> Result<Update, Refusal> {
+    quota::poll()?;
+    stoppable(|cancelled| desk.apply(session, id, request, cancelled))
+        .map_err(|refused| refusal(refused, before.model()))
+}
+
+pub(super) fn ask(
+    session: &Session<'_>,
+    id: DocumentId,
+    desk: &Desk,
+    before: &Snapshot,
+    question: &Question,
+) -> Result<Answer, Refusal> {
+    let answer = stoppable(|cancelled| desk.ask(session, id, question, cancelled))
+        .map_err(|refused| refusal(refused, before.model()))?;
+    quota::poll()?;
+    Ok(answer)
+}
+
+/// Positions of the first and behind the last of these objects.
+fn span<'a>(order: &[ObjectId], ids: impl Iterator<Item = &'a ObjectId>) -> Option<(usize, usize)> {
+    ids.filter_map(|id| order.iter().position(|other| other == id))
+        .fold(None, |span, at| {
+            let (from, to) = span.unwrap_or((at, at + 1));
+            Some((from.min(at), to.max(at + 1)))
+        })
+}
+
+/// The object range an edit touched. Moves and removals reach to the end of the document.
+fn touched(changes: &ChangeSet, before: &Model, after: &Model) -> (u64, u64) {
+    let (old, new) = (before.order(), after.order());
+    let end = old.len().max(new.len());
+    let named = changes.inserted.len() + changes.updated.len() + changes.removed.len();
+    let spread = !changes.styles.is_empty() || changes.theme || changes.workbook;
+    if spread || named == 0 || named > STEPS as usize || !changes.reordered.is_empty() {
+        return (0, end as u64);
+    }
+    let kept = span(new, changes.inserted.iter().chain(&changes.updated));
+    let gone = span(old, changes.removed.iter());
+    let (from, to) = match (kept, gone) {
+        (Some((from, _)), Some((other, _))) => (from.min(other), end),
+        (Some((from, _)), None) if !changes.inserted.is_empty() => (from, end),
+        (Some(kept), None) => kept,
+        (None, Some((from, _))) => (from, end),
+        (None, None) => (0, end),
+    };
+    (from as u64, to as u64)
+}
+
+pub(super) fn events(
+    request: &Request,
+    update: &Update,
+    before: &Snapshot,
+    after: &Snapshot,
+) -> Vec<EventKind> {
+    use eoc::desk::Command::*;
+
+    let mut events = Vec::new();
+    if update.version.revision != before.version().revision {
+        let (from, to) = touched(after.changes(), before.model(), after.model());
+        events.push(EventKind::Committed { from, to });
+        events.push(EventKind::Invalidated { from, to });
+    }
+    match request.command {
+        BeginComposition | UpdateComposition { .. } => {
+            events.push(EventKind::Composition { active: true });
+        }
+        CancelComposition(_) | CommitComposition { .. } => {
+            events.push(EventKind::Composition { active: false });
+        }
+        SelectTargets(_) | SelectTarget { .. } | SelectText { .. } | MoveCaret { .. } | GoBack => {
+            let targets = update.view.iter().flat_map(|view| &view.targets);
+            let ids: Vec<_> = targets.map(|target: &EditTarget| target.object()).collect();
+            let (from, to) = span(after.model().order(), ids.iter()).unwrap_or_default();
+            events.push(EventKind::Selection {
+                from: from as u64,
+                to: to as u64,
+            });
+        }
+        _ => {}
+    }
+    events
+}
+
+/// A request that travels in its frame, or the resource that holds it.
+pub(super) enum Message<'a> {
+    Inline(&'a [u8]),
+    Shared(ResourceRef),
+}
+
+impl<'a> Message<'a> {
+    pub(super) fn read(payload: &'a [u8]) -> Result<Self, Error> {
+        let mut fields = Fields(payload);
+        if !fields.flag()? {
+            return Ok(Self::Inline(fields.0));
+        }
+        let shared = ResourceRef::decode(&mut fields)?;
+        fields.end()?;
+        Ok(Self::Shared(shared))
+    }
+}
+
+impl Worker {
+    fn message(
+        &mut self,
+        session: SessionHandle,
+        data: Vec<u8>,
+    ) -> Result<(Vec<u8>, Option<ResourceRef>), Error> {
+        if data.len() <= INLINE_BYTES {
+            return Ok((Body::default().u64(0).bytes(&data).finish(), None));
+        }
+        self.messages = self.messages.checked_add(1).ok_or(Error::ResourceLimit)?;
+        let shared = self.share(session, MESSAGE_NUMBER, self.messages, &data.into())?;
+        let payload = shared.encode(Body::default().u64(1)).finish();
+        Ok((payload, Some(shared)))
+    }
+
+    fn forget(&mut self, session: SessionHandle, shared: Option<ResourceRef>) -> Result<(), Error> {
+        shared.map_or(Ok(()), |shared| {
+            self.withdraw(session, shared.id, shared.generation)
+        })
+    }
+
+    /// Opens bytes that only this call shares.
+    pub(super) fn open_data(
+        &mut self,
+        session: SessionHandle,
+        data: &[u8],
+    ) -> Result<DocumentHandle, Failure> {
+        self.messages = self.messages.checked_add(1).ok_or(Error::ResourceLimit)?;
+        let source = self.share(
+            session,
+            MESSAGE_NUMBER,
+            self.messages,
+            &data.to_vec().into(),
+        )?;
+        let opened = self.open_document(session, &source);
+        self.forget(session, Some(source))?;
+        opened
+    }
+
+    /// Runs one command on a document or one of its views, at most once.
+    pub fn apply(
+        &mut self,
+        session: SessionHandle,
+        document: DocumentHandle,
+        request: &Request,
+    ) -> Result<Update, Failure> {
+        let (token, number) = self.target(session, document)?;
+        let revision = Some(request.basis.revision);
+        let (payload, shared) = self.message(session, typed::encode(request))?;
+        let reply = self.write(self.frame(Op::Apply, token, number, payload));
+        if let Err(error) = self.forget(session, shared) {
+            eprintln!("stage=withdraw error={error:?}");
+        }
+        let reply = reply.map_err(|refusal| locate(refusal, Some(number), revision))?;
+        typed::decode(&reply.payload)
+            .map_err(|error| self.abandon(Op::Apply, reply.request, error).into())
+    }
+
+    /// Reads one version of a document. The question changes nothing and may be asked again.
+    pub fn ask(
+        &mut self,
+        session: SessionHandle,
+        document: DocumentHandle,
+        question: &Question,
+    ) -> Result<Answer, Failure> {
+        let (token, number) = self.target(session, document)?;
+        let revision = Some(question.basis.revision);
+        let (payload, shared) = self.message(session, typed::encode(question))?;
+        let reply = self.read(self.frame(Op::Ask, token, number, payload), Bulk::Download);
+        self.forget(session, shared)?;
+        let reply = reply.map_err(|refusal| locate(refusal, Some(number), revision))?;
+        let mut fields = Fields(&reply.payload);
+        let total = if fields.flag()? { fields.u64()? } else { 0 };
+        let key = (token, reply.request);
+        let transfer = Transfer::new(self.link(), self.generation(), key, total)?;
+        let streamed = transfer.read_to_end()?;
+        let data = if total == 0 { fields.0 } else { &streamed };
+        typed::decode(data).map_err(|error| self.abandon(Op::Ask, reply.request, error).into())
+    }
+}

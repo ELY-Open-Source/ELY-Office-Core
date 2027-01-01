@@ -281,6 +281,7 @@ fn float_inline_and_note_share_a_paragraph_without_turning_an_image_into_text() 
         kind: ReferenceKind::Footnote(eoc_model::Note {
             citation: None,
             body: "N".into(),
+            format: Default::default(),
         }),
     }];
     model.set_paragraph_properties(p, props)?;
@@ -339,5 +340,34 @@ fn float_inline_and_note_share_a_paragraph_without_turning_an_image_into_text() 
             .iter()
             .all(|l| !l.text[l.line.bytes.clone()].contains('\u{fffc}'))
     );
+    Ok(())
+}
+
+#[test]
+fn a_top_bottom_picture_that_would_leave_the_page_moves_with_its_anchor_line() -> Result<()> {
+    let build = |rows: i64| -> Result<(Model, ObjectId)> {
+        let mut model = Model::default();
+        paragraph(&mut model, "A\nB\nC\nD", section(5, 2100))?;
+        let owner = model.insert(Object::Paragraph("E".into()))?;
+        let pic = attach(
+            &mut model,
+            owner,
+            0,
+            WrapMode::TopBottom,
+            HorizontalOrigin::Column,
+            VerticalOrigin::Paragraph,
+        )?;
+        let mut drawing = picture();
+        drawing.height_emu = (rows * ROW) as u64;
+        model.replace(pic, Object::Drawing(drawing))?;
+        Ok((model, pic))
+    };
+    let output = pages(build(4)?.0)?;
+    assert_eq!(output.len(), 2);
+    assert!(output[0].images.is_empty());
+    assert_eq!(output[1].images[0].y, MARGIN);
+    assert_eq!(output[1].lines[0].baseline, MARGIN + 4 * ROW + ASCENT);
+    let (model, pic) = build(12)?;
+    assert!(matches!(pages(model), Err(PaginationError::Overflow(id)) if id == pic));
     Ok(())
 }

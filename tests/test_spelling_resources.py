@@ -62,6 +62,17 @@ class SpellingResources(unittest.TestCase):
         self.assertEqual(sha256(supplement).hexdigest(), INDEX["supplement"]["sha256"])
         self.assertLessEqual(set(supplement.decode("utf-8").splitlines()), regions["en-ZA"])
 
+    def test_every_supplement_word_names_its_source_or_is_listed_without_one(self):
+        supplement = INDEX["supplement"]
+        added = (DATA / supplement["file"]).read_text("utf-8").split()
+        british = self.words(INDEX["common"]) | self.words(next(r for r in INDEX["dictionary"] if r["tag"] == "en-GB"))
+        self.assertEqual(set(supplement["esdb"]), set(added) & british)
+        groups = [supplement["esdb"], supplement["unsourced"], *(row["words"] for row in supplement["source"])]
+        self.assertEqual(sorted(word for group in groups for word in group), added)
+        for row in supplement["source"]:
+            self.assertRegex(row["url"], r"^https://[\w.-]+\.za/")
+        self.assertEqual(supplement["unsourced"], ["Sowetan", "Sowetans", "bakkies", "boeries", "braaied"])
+
     def test_license_and_source_are_pinned_independently_of_the_code(self):
         self.assertEqual(SOURCE["engine_license"], "MIT")
         self.assertTrue((ROOT / SOURCE["engine"]).is_file())

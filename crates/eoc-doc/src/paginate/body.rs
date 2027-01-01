@@ -33,7 +33,7 @@ impl Pager<'_> {
         if content.text.is_empty() && !text.is_empty() {
             return Ok(());
         }
-        let (lines, required) = self.fixed_lines(&content, width, Alignment::Start, None)?;
+        let (lines, required) = self.fixed_lines(&content, width, Alignment::Start, None, None)?;
         let oversized = required > height
             || lines
                 .iter()

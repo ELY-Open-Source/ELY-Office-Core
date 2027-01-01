@@ -39,7 +39,16 @@ python -B -m unittest discover -s tests -p "test_bench*.py"
 - 单元格写作 `[表名, 行, 列]`，编辑为 `[表名, 行, 列, 值]`，区域为 `[表名, 行, 列, 行数, 列数]`。
 - 正文对象按出现顺序编号。段落与表格各占一个编号，图片另占一个，排在所属段落之后。文字偏移用 UTF-8 字节。
 - 放映的 `layers` 只计有动画的对象。
+- `export_image` 用 `target.page` 选页，放映用 `target.slide`。
+- `vary` 与 `settings` 可用 `parallelism`、`layout_cache` 和 `simd`。`simd` 取 `portable`、`sse2`、`avx2`、`avx512`、`neon` 或 `assembly`，空值为自动选路。
+- 汇编算子用 `scan_text`，任务用 `split_text`。两者的 `target` 均含 `range` 与 `delimiter`，前者另有 `bytes`，后者另有 `to`、`cell` 与 `read`。算子场景用 `target.accelerates` 指向任务场景的 `id`。
 - `evaluated` 只在依赖已建好的 `repeated` 轮次或整本重算中固定。T1、T2 单点修改的 `budget` 也只设在 `repeated` 轮次。
+
+用下列命令把每个场景各跑一遍，只核对结果，不记录耗时。末尾可加场景编号前缀。缺少的输入与驱动无法执行的场景逐条列出原因。
+
+```sh
+eoc-bench replay bench/manifest.json <新记录.jsonl> [前缀 ...]
+```
 
 ### 桌面场景
 
@@ -69,9 +78,44 @@ python -B -m unittest discover -s tests -p "test_bench*.py"
 
 ## 预期值的来源
 
-- 页界由整数缇计算。正文用固定行高，折行文字全为等宽汉字，不依赖字体文件。测试从 DOCX 的 XML 另行分页核对。Microsoft 365 Word 的冻结页界尚未取得。
+- 页界由整数缇计算。正文用固定行高，折行文字全为等宽汉字，不依赖字体文件。测试从 DOCX 的 XML 另行分页核对。Microsoft 365 Word 对 D1 前三份和六份 99 至 100 页边界样本的页界冻结在 [word_pages.json](../bench/office/word_pages.json)，其余文件尚未取得。
 - 表格结果用整数计算。测试读回文件，用另一种方法逐项重算。T2 总额对照 PRD 原值。
 - 视频和音频直接写码流。画面带帧号、二进制帧码与闪光，音轨在同一时刻有脉冲，起点偏差不超过 128 个采样。
 - ZIP、Deflate、PNG、JPEG、H.264 和 AAC 均由本目录的代码写出，不受 zlib 或编码器版本影响。
 
 `R1/stand-in` 只供开发与 X1 使用，不计入 R1 的真实文件。
+
+## 与 Microsoft Office 对照
+
+[bench/office](../bench/office/) 把本机 Word、Excel 和 PowerPoint 接成 `eoc-bench` 的对照程序。清单、输入、配对、统计和判定都用同一驱动。结果由 `timing_table.py` 写入 `docs/bench-office.md`。
+
+```sh
+python -B bench/office/timing_run.py prepare <eoc-bench.exe>
+python -B bench/office/timing_run.py overhead --lock <office.py>
+python -B bench/office/timing_run.py run --lock <office.py> --files 10 a1 T1/open.hot T1/sort
+python -B bench/office/timing_table.py
+```
+
+`--lock` 指向本机的 Office 互斥脚本。场景编号省去 `kernel/`。一次运行至多占用 15 分钟。计划中的 `trial` 缩小场景、文件和轮数。带 `trial` 的计划不能冻结，结果只描述实测值，不产生结论。
+
+- **会话。** 每次运行中每个应用只启动一次，各轮共用。Office 因此保留前面各轮的缓存，EOC 每轮用新进程。每轮都启动 Office 的场景须加 `--cold`。
+- **计时。** 在适配器内用 QueryPerformanceCounter 计同步调用的起止，含跨进程调用和 Office 拒绝调用时的重试。冷启从创建 COM 对象开始，含一次实例核对，不含 PowerShell 启动。EOC 计到驱动收到完整结果。
+- **就绪。** 非冷启的操作在打开文档后静置 500 ms 再开始，避免计入 Office 的后台收尾。
+- **校验。** 停表后逐项核对清单中的预期值，不符即为失败轮次。Excel 不报告求值公式数。PowerPoint 不报告画面尺寸。两项对 Office 不核对。
+- **计算。** 命令重算用手动模式，其余用自动模式。每轮读回模式、线程数和迭代设置并写入记录。
+- **屏幕。** `--screen default` 显示窗口。`--screen still` 关闭 `ScreenUpdating`，PowerPoint 改为无窗口打开。
+- **内存。** Office 计其进程及子进程，不含适配器，含前面各轮的残留。EOC 计驱动和引擎进程。
+- **用户窗口。** 适配器只接管本次启动且命令行带自动化标记的实例，只关闭自己打开的文档。实例中另有文档时不退出。已有实例时拒绝运行。
+- **退出。** 适配器只请求退出，最多等两分钟，不强制结束进程。强制结束或反复启停会改变 Office 为用户保留的恢复内容。
+
+## 与 Word 对照页界
+
+仅在装有 Word 的 Windows 上取得参考。`word_read.ps1` 只读打开清单中的文件，约 240 秒后自行关闭 Word，有剩余时退出 10。每 25 页保存一次，重复同一命令即可继续。`-Lines` 另记每行起点，`-Boxes` 另记每行位置，千页文件都不加。`word_sessions.py` 分次运行到读完，每次单独占用 Office 锁。
+
+```sh
+python -B bench/office/word_sessions.py <锁脚本> files.txt word -NoText -Lines
+cargo run --release -p eoc-worker --example eoc-word -- layout eoc bench/out/D1/01.docx
+python -B bench/office/word_compare.py word eoc
+```
+
+`schema_check.ps1` 用 ECMA-376 第 4 部分的 XSD 检查文件夹内 DOCX 的主要部件。[schema_inputs.tsv](../bench/office/schema_inputs.tsv) 列出故意写错的测试输入，其余结果按写出缺陷处理。

@@ -1,3 +1,5 @@
+use eoc_model::ReferenceKind;
+
 use super::*;
 
 #[derive(Default)]
@@ -43,14 +45,14 @@ impl Batch {
 
 #[derive(Default)]
 struct Edge<'a> {
-    bookmark_starts: Vec<&'a str>,
-    bookmark_ends: Vec<&'a str>,
+    /// Bookmark edges and note references with their source position.
+    marks: Vec<(usize, &'a str)>,
     open: Vec<i64>,
     close: Vec<i64>,
     revisions: Vec<&'a Revision>,
 }
 
-fn retain_bookmarks<'a>(
+fn retain_marks<'a>(
     p: Node<'a, '_>,
     w: &str,
     refs: &[eoc_model::TextReference],
@@ -59,38 +61,49 @@ fn retain_bookmarks<'a>(
     let source = p.document().input_text();
     let mut starts = BTreeMap::new();
     let mut pairs = BTreeMap::new();
+    let mut notes = Vec::new();
     for node in p.children().filter(Node::is_element) {
         if node.has_tag_name((w, "bookmarkStart")) {
             let key = number(node, w)?;
             let name = node.attribute((w, "name")).ok_or(Error::Unrepresentable)?;
-            if starts.insert(key, (name, &source[node.range()])).is_some() {
+            if starts.insert(key, (name, node.range())).is_some() {
                 return Err(Error::Unrepresentable);
             }
         } else if node.has_tag_name((w, "bookmarkEnd")) {
             let key = number(node, w)?;
             let (name, start) = starts.remove(&key).ok_or(Error::Unrepresentable)?;
-            if pairs.insert(name, (start, &source[node.range()])).is_some() {
+            if pairs.insert(name, (start, node.range())).is_some() {
                 return Err(Error::Unrepresentable);
             }
+        } else if note_run(node, w).map_err(|_| Error::Unrepresentable)? {
+            notes.push(node.range());
         }
     }
-    if !starts.is_empty() || pairs.len() != refs.len() {
+    if !starts.is_empty() || pairs.len() + notes.len() != refs.len() {
         return Err(Error::Unrepresentable);
     }
+    let mut notes = notes.into_iter();
+    let mut keep = |at, range: Range<usize>| {
+        let marks = &mut cuts.entry(at).or_default().marks;
+        marks.push((range.start, &source[range]));
+        marks.sort_unstable();
+    };
     for reference in refs {
-        let eoc_model::ReferenceKind::Bookmark(name) = &reference.kind else {
-            return Err(Error::Unrepresentable);
-        };
-        let (start, end) = pairs.remove(name.as_str()).ok_or(Error::Unrepresentable)?;
-        let edge = cuts.entry(reference.bytes.start).or_default();
-        edge.bookmark_starts.push(start);
-        if reference.bytes.is_empty() {
-            edge.bookmark_starts.push(end);
-        } else {
-            cuts.entry(reference.bytes.end)
-                .or_default()
-                .bookmark_ends
-                .push(end);
+        match &reference.kind {
+            ReferenceKind::Bookmark(name) => {
+                let (start, end) = pairs.remove(name.as_str()).ok_or(Error::Unrepresentable)?;
+                keep(reference.bytes.start, start);
+                keep(reference.bytes.end, end);
+            }
+            ReferenceKind::Footnote(_) | ReferenceKind::Endnote(_)
+                if reference.bytes.is_empty() =>
+            {
+                keep(
+                    reference.bytes.start,
+                    notes.next().ok_or(Error::Unrepresentable)?,
+                );
+            }
+            _ => return Err(Error::Unrepresentable),
         }
     }
     Ok(())
@@ -225,7 +238,7 @@ impl Writer<'_, '_, '_> {
         let text = model_text(model, id)?;
         let formats = model.text_formats(id)?;
         let mut cuts = BTreeMap::<usize, Edge<'_>>::new();
-        retain_bookmarks(
+        retain_marks(
             self.p,
             self.w,
             &model.paragraph_properties(id)?.references,
@@ -264,17 +277,10 @@ impl Writer<'_, '_, '_> {
             for key in edge.close.into_iter().rev() {
                 self.push(&format!(r#"<w:commentRangeEnd{} w:id="{key}"/><w:r{}><w:commentReference w:id="{key}"/></w:r>"#,self.ns,self.ns))?;
             }
-            if active.is_some()
-                && (!edge.bookmark_ends.is_empty() || !edge.bookmark_starts.is_empty())
-            {
+            if active.is_some() && !edge.marks.is_empty() {
                 return Err(Error::Unrepresentable);
             }
-            for xml in edge
-                .bookmark_ends
-                .into_iter()
-                .rev()
-                .chain(edge.bookmark_starts)
-            {
+            for (_, xml) in edge.marks {
                 self.push(xml)?;
             }
             for key in edge.open {

@@ -894,3 +894,36 @@ fn a_network_volume_creates_new_files_and_refuses_conditional_replacement() -> O
 }
 
 mod batch;
+
+#[cfg(unix)]
+#[test]
+fn a_result_can_be_acknowledged_while_other_threads_start_processes() -> Outcome {
+    let room = Room::new()?;
+    let storage = room.storage()?;
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| -> Outcome {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    // A started process holds a copy of every open handle until it runs its program.
+                    if let Ok(mut child) = Command::new("true").spawn() {
+                        child.wait().ok();
+                    }
+                }
+            });
+        }
+        let result = (0..300).try_for_each(|n| {
+            let path = room.file(&format!("{n}.docx"));
+            let target = Target::new_file(&path).map_err(debug)?;
+            let write = Write::export(&snapshot().map_err(debug)?, vec![1; 9], target);
+            let receipt = storage
+                .commit(write.map_err(debug)?, &NEVER)
+                .map_err(debug)?;
+            storage
+                .acknowledge(receipt.operation())
+                .map_err(|e| format!("{n}: {e:?}").into())
+        });
+        done.store(true, Ordering::Relaxed);
+        result
+    })
+}

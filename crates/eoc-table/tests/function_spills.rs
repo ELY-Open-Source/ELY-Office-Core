@@ -149,8 +149,7 @@ fn filters_shrink_to_one_release_old_members_fail_empty_and_expand_again() {
             let expected = (count != 0).then(|| book.area(0, column, count, 1));
             assert_eq!(current.spill(anchor), expected);
             if count == 0 {
-                let code = if column == 3 { "#CALC!" } else { "#REF!" };
-                book.check(&current, 0, column, Error(code.into()));
+                book.check(&current, 0, column, Error("#CALC!".into()));
             } else {
                 for r in 0..count {
                     book.check(&current, r, column, Number(f64::from(n + 1 + r)));
@@ -162,10 +161,10 @@ fn filters_shrink_to_one_release_old_members_fail_empty_and_expand_again() {
         }
         book.check(&current, 0, 0, Number(if n == 0 { 4.0 } else { 1.0 }));
         for column in [4, 5, 7] {
-            let value = if count == 0 {
-                Error("#REF!".into())
-            } else if column == 5 {
-                Number(f64::from(count))
+            let value = if column == 5 {
+                Number(f64::from(count.max(1)))
+            } else if count == 0 {
+                Error("#CALC!".into())
             } else {
                 Number(f64::from((n + 1..=3).sum::<u32>()))
             };
@@ -176,6 +175,7 @@ fn filters_shrink_to_one_release_old_members_fail_empty_and_expand_again() {
     book.check(&first, 2, 3, Number(3.0));
 }
 
+// The values of `X#` were measured in Excel 16.0.20625.
 #[test]
 fn scalar_wrappers_implicit_intersection_and_single_errors_never_create_spills() {
     let mut book = Book::new();
@@ -202,10 +202,11 @@ fn scalar_wrappers_implicit_intersection_and_single_errors_never_create_spills()
         ]
     }));
     let out = book.run();
-    assert!(out.spills().next().is_none());
     for (i, (_, expected)) in inputs.into_iter().enumerate() {
-        book.check(&out, i as u32, 0, expected);
-        book.check(&out, i as u32, 1, Error("#REF!".into()));
+        let row = i as u32;
+        assert_eq!(out.spill(book.at(row, 0)), None);
+        book.check(&out, row, 0, expected.clone());
+        book.check(&out, row, 1, expected);
     }
 }
 
@@ -222,17 +223,11 @@ fn equal_number_switches_between_array_and_scalar_recalculate_reference_users() 
         book.put([(0, 0, formula(source))]);
         let current = book.run();
         book.check(&current, 0, 0, Number(1.0));
-        for c in [0, 1] {
-            let expected = dynamic.then_some(book.area(0, c, 1, 1));
-            assert_eq!(current.spill(book.at(0, c)), expected, "{source}");
-        }
+        let expected = dynamic.then_some(book.area(0, 0, 1, 1));
+        assert_eq!(current.spill(book.at(0, 0)), expected, "{source}");
+        assert_eq!(current.spill(book.at(0, 1)), Some(book.area(0, 1, 1, 1)));
         for c in [1, 2] {
-            let expected = if dynamic {
-                Number(1.0)
-            } else {
-                Error("#REF!".into())
-            };
-            book.check(&current, 0, c, expected);
+            book.check(&current, 0, c, Number(1.0));
         }
         assert_eq!(current.spill(book.at(0, 2)), None);
     }
@@ -254,7 +249,7 @@ fn invalid_growth_releases_the_anchor_without_overwriting_the_blocker() {
     let blocked = book.run();
     assert!(blocked.spills().next().is_none());
     book.check(&blocked, 0, 0, Error("#SPILL!".into()));
-    book.check(&blocked, 0, 3, Error("#REF!".into()));
+    book.check(&blocked, 0, 3, Error("#SPILL!".into()));
     assert_eq!(
         table(blocked.model(), book.sheet).unwrap().value(0, 1),
         CellValue::Number(7.0)
@@ -284,11 +279,27 @@ fn merged_cell_cannot_own_a_spill_and_split_allows_the_next_recalculation() {
         .unwrap();
     let blocked = book.run();
     assert_eq!(blocked.spill(book.at(0, 0)), None);
-    book.check(&blocked, 0, 2, Error("#REF!".into()));
+    book.check(&blocked, 0, 2, Number(3.0));
     book.doc
         .edit(blocked.version(), |tx| split(tx, book.at(0, 0)))
         .unwrap();
     let restored = book.run();
     assert_eq!(restored.spill(book.at(0, 0)), Some(book.area(0, 0, 1, 1)));
     book.check(&restored, 0, 2, Number(3.0));
+}
+
+#[test]
+fn a_spill_reference_to_a_constant_or_an_empty_cell_stays_invalid() {
+    let mut book = Book::new();
+    book.put([
+        (0, 0, CellValue::Number(4.0)),
+        (0, 1, formula("=SUM(A1#)")),
+        (0, 2, formula("=SUM(D1#)")),
+    ]);
+    let out = book.run();
+    book.check(&out, 0, 1, Error("#REF!".into()));
+    book.check(&out, 0, 2, Error("#REF!".into()));
+    book.put([(0, 0, formula("=2+2"))]);
+    let out = book.run();
+    book.check(&out, 0, 1, Number(4.0));
 }

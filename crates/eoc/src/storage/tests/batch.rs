@@ -221,6 +221,78 @@ fn killed_batch() -> Outcome {
     Err("the step was never reached".into())
 }
 
+/// Start a batch of three files that waits for its end at the second pass through a step.
+fn stopped_at(room: &Room, step: Step) -> io::Result<std::process::Child> {
+    let mut child = Command::new(std::env::current_exe()?)
+        .args([
+            "--exact",
+            "storage::tests::batch::killed_batch",
+            "--ignored",
+        ])
+        .env("EOC_STORAGE_ROOM", &room.0)
+        .env("EOC_STORAGE_STEP", format!("{step:?}"))
+        .stdout(std::process::Stdio::null())
+        .spawn()?;
+    let started = Instant::now();
+    while !room.0.join("reached").exists() {
+        assert_eq!(child.try_wait()?, None, "{step:?}");
+        assert!(started.elapsed() < Duration::from_secs(60), "{step:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Ok(child)
+}
+
+#[test]
+fn an_item_killed_while_it_is_published_names_exactly_the_files_in_place() -> Outcome {
+    for (step, landed) in [
+        (Step::Arm, None),
+        (Step::Replace, Some(1)),
+        (Step::Published, Some(2)),
+        // Every file is in place here and the first record is already gone.
+        (Step::Finish, Some(3)),
+    ] {
+        for asked_first in [true, false] {
+            let room = Room::new()?;
+            let mut child = stopped_at(&room, step)?;
+            let storage = room.storage()?;
+            assert!(storage.interrupted_items()?.is_empty(), "{step:?}");
+            child.kill()?;
+            child.wait()?;
+            if !asked_first {
+                storage.resolve()?;
+            }
+            let found = storage.interrupted_items()?;
+            let Some(landed) = landed else {
+                assert!(found.is_empty());
+                storage.resolve()?;
+                assert!(room.names()?.is_empty());
+                continue;
+            };
+            let folder = fs::canonicalize(room.file("."))?;
+            let files = |pages: std::ops::RangeInclusive<u32>| -> Vec<_> {
+                pages
+                    .map(|page| folder.join(format!("0-{page}.png")))
+                    .collect()
+            };
+            let expected = InterruptedItem {
+                published: files(1..=landed),
+                missing: files(landed + 1..=3),
+                unknown: Vec::new(),
+            };
+            let [(group, item)] = &found[..] else {
+                panic!("{step:?} {found:?}");
+            };
+            assert_eq!(*item, expected, "{step:?}");
+            assert_eq!(storage.interrupted_items()?, found, "{step:?}");
+            storage.acknowledge_item(*group)?;
+            assert!(storage.interrupted_items()?.is_empty());
+            assert!(held(&room)?.is_empty(), "{step:?}");
+            assert_eq!(room.names()?.len(), landed as usize);
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn a_batch_killed_halfway_is_settled_file_by_file() -> Outcome {
     for (step, recorded, landed) in [
@@ -230,22 +302,7 @@ fn a_batch_killed_halfway_is_settled_file_by_file() -> Outcome {
         (Step::Published, 3, 2),
     ] {
         let room = Room::new()?;
-        let mut child = Command::new(std::env::current_exe()?)
-            .args([
-                "--exact",
-                "storage::tests::batch::killed_batch",
-                "--ignored",
-            ])
-            .env("EOC_STORAGE_ROOM", &room.0)
-            .env("EOC_STORAGE_STEP", format!("{step:?}"))
-            .stdout(std::process::Stdio::null())
-            .spawn()?;
-        let started = Instant::now();
-        while !room.0.join("reached").exists() {
-            assert_eq!(child.try_wait()?, None, "{step:?}");
-            assert!(started.elapsed() < Duration::from_secs(60), "{step:?}");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        let mut child = stopped_at(&room, step)?;
         let storage = room.storage()?;
         let alive = storage.resolve()?;
         assert_eq!(alive.len(), recorded, "{step:?}");

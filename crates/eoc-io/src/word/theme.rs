@@ -156,6 +156,48 @@ pub(crate) fn palette(colors: Node<'_, '_>, class: Conformance, map: &Mapping) -
     colors::resolve(&color_nodes(colors, class)?, class, map)
 }
 
+/// The twelve scheme colors in the order of the theme part.
+pub(crate) fn sheet_colors(
+    root: Node<'_, '_>,
+    class: Conformance,
+) -> Result<[Option<[u8; 3]>; 12]> {
+    let a = class.drawing();
+    if !root.has_tag_name((a, "theme")) {
+        return Err(Error::InvalidPackage);
+    }
+    let scheme = child(child(root, a, "themeElements")?, a, "clrScheme")?;
+    let colors = palette(scheme, class, &SLOTS.into_iter().map(|k| (k, k)).collect())?;
+    Ok(SLOTS.map(|slot| colors.get(&slot).copied()))
+}
+
+pub(crate) use colors::sheet_tint;
+
+/// DrawingML colors against the scheme of one theme part.
+#[derive(Default)]
+pub(crate) struct Swatches(Palette);
+
+impl Swatches {
+    pub(crate) fn read(root: Node<'_, '_>, class: Conformance) -> Result<Self> {
+        let a = class.drawing();
+        let scheme = child(child(root, a, "themeElements")?, a, "clrScheme")?;
+        Ok(Self(palette(
+            scheme,
+            class,
+            &SLOTS.into_iter().map(|k| (k, k)).collect(),
+        )?))
+    }
+
+    /// `base` replaces the placeholder color. None means no fixed opaque value.
+    pub(crate) fn color(
+        &self,
+        node: Node<'_, '_>,
+        class: Conformance,
+        base: Option<[u8; 3]>,
+    ) -> Result<Option<[u8; 3]>> {
+        colors::single(node, class, &self.0, base)
+    }
+}
+
 pub(crate) fn update_palette(
     colors: Node<'_, '_>,
     class: Conformance,

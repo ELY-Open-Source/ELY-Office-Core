@@ -3,9 +3,12 @@
 mod blocks;
 mod files;
 mod format;
+#[cfg(test)]
+mod generated;
 mod log;
 mod reader;
 mod retention;
+mod transfer;
 
 use std::fmt;
 use std::fs::{self, File, TryLockError};
@@ -18,13 +21,15 @@ use eoc_io::recovery::VaultError;
 pub use format::SaveIntent;
 pub use log::{Capture, Hooks, PointKind, RecoveryLog, Schedule, Step, Written};
 pub use reader::{
-    CursorScope, DamagedPoint, Evidence, Finding, PointInfo, Reason, Recovery, Restored, Uncovered,
-    Verdict,
+    CursorScope, DamagedPoint, Evidence, Finding, PointInfo, Reason, Rebuilt, Recovery, Restored,
+    Uncovered, Verdict,
 };
 pub use retention::{Limits, Retention};
+pub use transfer::Earlier;
 
 use crate::model::ModelError;
 use crate::model::memory::MemoryError;
+use crate::storage::Held;
 use crate::{DocumentApp, FileError, Fingerprint, RecoveryOutcome};
 
 /// Version of the files in a recovery directory, independent of the crate and the worker protocol.
@@ -277,10 +282,10 @@ pub struct Store {
 }
 
 /// `None` while another holder has the lock.
-fn try_lock(path: &Path) -> io::Result<Option<File>> {
+fn try_lock(path: &Path) -> io::Result<Option<Held>> {
     let file = files::open_lock(path)?;
     match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
+        Ok(()) => Ok(Some(Held::new(file))),
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(error)) => Err(error),
     }

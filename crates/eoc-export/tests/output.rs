@@ -4,6 +4,10 @@ mod batch;
 mod images;
 #[path = "output/print.rs"]
 mod print;
+#[path = "output/sheet_looks.rs"]
+mod sheet_looks;
+#[path = "output/sheet_print.rs"]
+mod sheet_print;
 #[path = "output/sheets.rs"]
 mod sheets;
 

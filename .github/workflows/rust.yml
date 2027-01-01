@@ -46,3 +46,8 @@ jobs:
           python -B scripts/ci_rust.py
       - if: runner.os != 'Windows'
         run: python3 -B scripts/ci_rust.py
+      - if: runner.os == 'Windows'
+        working-directory: Z:/Documents/Github/Rust/ElyOfficeCore
+        run: python -B scripts/robust.py regress
+      - if: runner.os != 'Windows'
+        run: python3 -B scripts/robust.py regress

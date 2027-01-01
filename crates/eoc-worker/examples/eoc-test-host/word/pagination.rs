@@ -104,6 +104,7 @@ fn document(case: &Case) -> Result<(Session<'static>, Snapshot), Failure> {
                 kind: ReferenceKind::Footnote(Note {
                     citation: None,
                     body: text(&case.before["note"])?.into(),
+                    format: Default::default(),
                 }),
             }],
             ..ParagraphProperties::default()

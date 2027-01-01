@@ -403,7 +403,8 @@ impl Model {
         let Shape::Connector { start, end } = self.slide_drawing(id)?.shape else {
             return Err(ModelError::InvalidLocation);
         };
-        self.connection(Some(id), start, end)
+        let sites = self.slide_object_settings(id)?.connection;
+        self.connection(Some(id), start, end, sites)
             .map(|(_, points)| points)
     }
 
@@ -412,6 +413,7 @@ impl Model {
         line: Option<ObjectId>,
         start: ObjectId,
         end: ObjectId,
+        sites: [Option<ConnectionSite>; 2],
     ) -> Result<(SlideId, [Point; 2])> {
         let slide = self.slide_of(start)?.ok_or(ModelError::InvalidLocation)?;
         if start == end || self.slide_of(end)? != Some(slide) {
@@ -442,8 +444,14 @@ impl Model {
         let (a, first_ellipse) = endpoint(start)?;
         let (b, second_ellipse) = endpoint(end)?;
         let points = [
-            a.endpoint(b.center, first_ellipse)?,
-            b.endpoint(a.center, second_ellipse)?,
+            match self.attached_point(start, sites[0])? {
+                Some(point) => point,
+                None => a.endpoint(b.center, first_ellipse)?,
+            },
+            match self.attached_point(end, sites[1])? {
+                Some(point) => point,
+                None => b.endpoint(a.center, second_ellipse)?,
+            },
         ];
         SlideRect::around(&points)?;
         Ok((slide, points))

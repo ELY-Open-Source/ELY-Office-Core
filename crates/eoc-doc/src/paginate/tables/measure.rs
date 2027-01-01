@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use eoc_model::{
-    Alignment, CellAddress, CellDirection, CellLayout, EMU_PER_TWIP, EditTarget, ObjectId,
-    ParagraphFlow, PreferredWidth, Table, TableLayout, TextFormat, VerticalAlign,
+    Alignment, CellAddress, CellDirection, CellLayout, EMU_PER_TWIP, EditTarget, LineSpacing,
+    ObjectId, ParagraphFlow, PreferredWidth, Table, TableLayout, TextFormat, VerticalAlign,
 };
 use eoc_text::LineEnding;
 
@@ -327,7 +327,16 @@ impl Pager<'_> {
                     return Err(PaginationError::Overflow(entry.address.table));
                 }
                 let alignment = style.horizontal.unwrap_or(Alignment::Start);
-                let (lines, height) = self.fixed_lines(&entry.content, inner, alignment, pitch)?;
+                let spacing = match self.model.cell_line_spacing(style.line)? {
+                    Some(LineSpacing::Exact(size)) if self.options.show_full_content => {
+                        Some(LineSpacing::AtLeast(size))
+                    }
+                    spacing => spacing,
+                };
+                let mut content = entry.content;
+                content.exact = matches!(spacing, Some(LineSpacing::Exact(_)));
+                let (lines, height) =
+                    self.fixed_lines(&content, inner, alignment, pitch, spacing)?;
                 self.charge(lines.len() * size_of::<Measured>())?;
                 let mut remaining = plus(height, top + bottom)?;
                 let mut nested = entry.nested.into_iter().peekable();
@@ -348,7 +357,7 @@ impl Pager<'_> {
                     while let Some((_, child)) = nested.next_if(|(index, _)| *index == paragraph) {
                         insert(child, &mut items)?;
                     }
-                    if entry.content.text[line.line.bytes.clone()].ends_with('\n') {
+                    if content.text[line.line.bytes.clone()].ends_with('\n') {
                         paragraph += 1;
                     }
                     items.push_back(Item::Line(Arc::new(line)));
@@ -372,7 +381,7 @@ impl Pager<'_> {
                     before: top,
                     remaining,
                     continued: false,
-                    content: Arc::new(entry.content),
+                    content: Arc::new(content),
                     items,
                 });
             }

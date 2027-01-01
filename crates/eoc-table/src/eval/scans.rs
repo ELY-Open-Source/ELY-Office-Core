@@ -34,11 +34,16 @@ impl Scans {
             .chain(after)
             .any(|span| self.sources.keys().any(|&area| overlaps(area, span)))
         {
-            *self = Self {
-                stats: self.stats,
-                ..Self::default()
-            };
+            self.forget();
         }
+    }
+
+    /// Drops every index and keeps the counts.
+    pub(crate) fn forget(&mut self) {
+        *self = Self {
+            stats: self.stats,
+            ..Self::default()
+        };
     }
 
     pub(super) fn available(&self) -> usize {

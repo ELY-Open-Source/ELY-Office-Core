@@ -1,5 +1,6 @@
 //! Worksheet-owned PivotTable layouts and typed source records.
 mod cache;
+mod form;
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -7,6 +8,7 @@ use std::sync::Arc;
 use super::{Table, TableError};
 use crate::{CellAddress, CellRange, Model, ModelError, Object, ObjectId};
 pub use cache::{PivotCache, PivotItem};
+pub use form::{PivotForm, PivotReport, PivotSort};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PivotFunction {
@@ -97,6 +99,13 @@ pub struct PivotField {
     pub group: Option<PivotGroup>,
     /// Selected raw items. None includes all current and future values.
     pub include: Option<Vec<PivotItem>>,
+    pub sort: PivotSort,
+    /// Displayed keys in stored order. Empty when the sort alone decides.
+    pub order: Vec<PivotItem>,
+    /// Applies to row fields of a layout with a `report`.
+    pub form: PivotForm,
+    /// A heading row carries the subtotal of its item.
+    pub subtotal_top: bool,
 }
 
 impl PivotField {
@@ -106,6 +115,10 @@ impl PivotField {
             subtotal: false,
             group: None,
             include: None,
+            sort: PivotSort::default(),
+            order: Vec::new(),
+            form: PivotForm::default(),
+            subtotal_top: true,
         }
     }
 }
@@ -136,6 +149,8 @@ pub struct PivotLayout {
     pub row_grand_totals: bool,
     pub column_grand_totals: bool,
     pub grand_total_caption: Option<String>,
+    /// The layout of an Excel report. None repeats every label and puts the headings above the values.
+    pub report: Option<PivotReport>,
 }
 
 fn valid_label(s: &str) -> bool {
@@ -155,6 +170,7 @@ impl PivotLayout {
             row_grand_totals: true,
             column_grand_totals: true,
             grand_total_caption: None,
+            report: None,
         }
     }
 
@@ -216,6 +232,7 @@ impl PivotLayout {
                 .as_deref()
                 .is_some_and(|s| !valid_label(s))
             || (self.rows.is_empty() && self.columns.is_empty() && self.values.is_empty())
+            || self.report.as_ref().is_some_and(|r| !r.valid(self))
         {
             return Err(TableError::InvalidLayout);
         }

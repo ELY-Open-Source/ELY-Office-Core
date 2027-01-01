@@ -42,6 +42,7 @@ fn note(citation: Option<&str>, body: &str) -> Note {
     Note {
         citation: citation.map(str::to_owned),
         body: body.to_owned(),
+        format: Default::default(),
     }
 }
 

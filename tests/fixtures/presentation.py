@@ -197,7 +197,7 @@ def presentation(video: bytes, overlays: bytes) -> bytes:
     return package(parts, types, comment=overlays)
 
 
-def slide_size(*, explicit):
+def slide_size(*, explicit, shapes=""):
     size = '<p:sldSz cx="9144000" cy="6858000"/>' if explicit else ""
     blank = _canvas("")
     parts = {
@@ -221,7 +221,7 @@ def slide_size(*, explicit):
         "ppt/slideLayouts/_rels/slideLayout1.xml.rels": relationships(
             ("rId1", "slideMaster", "../slideMasters/slideMaster1.xml"),
         ),
-        "ppt/slides/slide1.xml": f"<p:sld {NS}>{blank}</p:sld>",
+        "ppt/slides/slide1.xml": f"<p:sld {NS}>{_canvas(shapes)}</p:sld>",
         "ppt/slides/_rels/slide1.xml.rels": relationships(LAYOUT_LINK),
     }
     mime = "application/vnd.openxmlformats-officedocument."
@@ -232,3 +232,9 @@ def slide_size(*, explicit):
         "ppt/slides/slide1.xml": mime + "presentationml.slide+xml",
         "ppt/theme/theme1.xml": mime + "theme+xml",
     })
+
+
+def order() -> bytes:
+    box = _shape(2, "", (914400, 914400, 7315200, 914400), 3200, "R-17")
+    price = _shape(3, "", (914400, 2743200, 3657600, 914400), 2400, "1250")
+    return slide_size(explicit=True, shapes=box + price)

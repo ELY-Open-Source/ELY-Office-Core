@@ -142,7 +142,14 @@ pub unsafe extern "C" fn eoc_snapshot_text(
         let snapshot = registry::get::<SnapshotCell>(snapshot)?;
         let model = snapshot.0.model();
         // The registry keeps the immutable snapshot, and with it this text, until the handle is released.
-        output.write(lend(self::target(model, at)?.text(model)?));
+        let target = self::target(model, at)?;
+        let text = target.text(model)?;
+        // The text of a formula cell is the value its file stored.
+        let source = match (target, model.object(target.object())?) {
+            (EditTarget::Cell(cell), Object::Table(table)) => table.formula(cell.row, cell.column),
+            _ => None,
+        };
+        output.write(lend(source.unwrap_or(text)));
         Ok(())
     })
 }

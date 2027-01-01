@@ -156,6 +156,7 @@ fn workbook(target: Target) -> Item {
             options: eoc_export::sheet::SheetOptions {
                 style: style(),
                 allow_omissions: false,
+                values: Default::default(),
             },
         },
         selection: PageSelection::default(),

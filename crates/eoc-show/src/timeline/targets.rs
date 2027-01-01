@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use eoc_model::{
-    AnimationBuild, Drawing, ModelError, Object, ObjectId, ResolvedBox, Shape, SlideAnimation,
-    SlideRect, Snapshot,
+    AnimationBuild, Drawing, Model, ModelError, Object, ObjectId, ResolvedBox, Shape,
+    SlideAnimation, SlideRect, Snapshot,
 };
 use eoc_render::{DisplayList, Draw, Layout, RenderError, Viewport};
 use eoc_text::Fonts;
@@ -61,6 +61,32 @@ pub struct Steps {
 struct Plan {
     covers: BTreeMap<Key, Vec<Part>>,
     boxes: BTreeMap<Key, SlideRect>,
+    owners: Owners,
+}
+
+/// The group around each object inside an animated group, with that group's resting visible bounds.
+type Owners = BTreeMap<ObjectId, (ObjectId, SlideRect)>;
+
+fn owners(model: &Model, animated: impl Iterator<Item = ObjectId>) -> Result<Owners> {
+    let mut owners = Owners::new();
+    let mut groups = animated.collect::<Vec<_>>();
+    while let Some(group) = groups.pop() {
+        let Object::Drawing(Drawing {
+            shape: Shape::Group(members),
+            ..
+        }) = model.object(group)?
+        else {
+            continue;
+        };
+        let geometry = model.slide_geometry(group)?;
+        let bounds = geometry.visible_bounds.unwrap_or(geometry.bounds);
+        for &member in members {
+            if owners.insert(member, (group, bounds)).is_none() {
+                groups.push(member);
+            }
+        }
+    }
+    Ok(owners)
 }
 
 fn within(inner: Part, outer: Part) -> bool {
@@ -172,6 +198,7 @@ impl Steps {
                 used.entry(item.target).or_default().extend(&cue.units);
             }
         }
+        let owners = owners(model, used.keys().copied())?;
         let mut covers = BTreeMap::new();
         for (id, used) in used {
             let parts = if used.iter().eq([&Part::Object]) {
@@ -214,6 +241,7 @@ impl Steps {
             plan: Arc::new(Plan {
                 covers,
                 boxes: BTreeMap::new(),
+                owners,
             }),
             shown: Arc::default(),
         })
@@ -247,6 +275,52 @@ impl Steps {
                 Some((unit, pose, self.bounds(key)))
             })
             .collect()
+    }
+
+    /// Whether an animated group carries the object.
+    pub(crate) fn carried(&self, id: ObjectId) -> bool {
+        self.plan.owners.contains_key(&id)
+    }
+
+    /// Whether effects move the object, or an object inside it, apart from what is painted with it.
+    pub(crate) fn splits(&self, id: ObjectId) -> bool {
+        self.plan.covers.keys().any(|&(moved, _)| {
+            let mut at = moved;
+            while let Some(&(owner, _)) = self.plan.owners.get(&at) {
+                if owner == id {
+                    return true;
+                }
+                at = owner;
+            }
+            false
+        })
+    }
+
+    /// Every pose a painted part passes through, from the outermost group inwards like `Frame::hit`.
+    pub(crate) fn chain(
+        &self,
+        poses: &BTreeMap<Key, Pose>,
+        target: Key,
+        bounds: SlideRect,
+    ) -> Option<Vec<(Pose, SlideRect)>> {
+        let mut levels = Vec::new();
+        let mut enclose = |around: Vec<(Part, Pose, Option<SlideRect>)>, bounds| {
+            let around = around.into_iter().rev();
+            levels.extend(around.map(|(_, pose, own)| (pose, own.unwrap_or(bounds))));
+        };
+        let mut id = target.0;
+        // A carried object without effects of its own follows its groups alone.
+        if !self.carried(id) || self.parts(id).next().is_some() {
+            enclose(self.around(poses, target)?, bounds);
+        }
+        while let Some(&(owner, area)) = self.plan.owners.get(&id) {
+            if let Some(part) = self.parts(owner).next() {
+                enclose(self.around(poses, (owner, part))?, area);
+            }
+            id = owner;
+        }
+        levels.reverse();
+        Some(levels)
     }
 
     pub(super) fn bounds(&self, target: Key) -> Option<SlideRect> {

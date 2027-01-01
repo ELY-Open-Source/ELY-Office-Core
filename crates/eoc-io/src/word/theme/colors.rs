@@ -126,6 +126,17 @@ pub(in crate::word) fn word_color(
     Ok(rgb(value).map(|v| (255. * v.clamp(0., 1.)).round() as u8))
 }
 
+/// ECMA-376-1 §18.8.19. The tint of a cell color moves its HSL luminance toward black or white.
+pub(crate) fn sheet_tint(base: [u8; 3], tint: f64) -> [u8; 3] {
+    let mut value = hsl(normalize(base));
+    value[2] = if tint < 0. {
+        value[2] * (1. + tint)
+    } else {
+        value[2] * (1. - tint) + tint
+    };
+    rgb(value).map(|v| (255. * v.clamp(0., 1.)).round() as u8)
+}
+
 fn required<'a>(node: Node<'a, '_>, key: &str) -> Result<&'a str> {
     node.attribute(key).ok_or(Error::InvalidPackage)
 }
@@ -264,6 +275,29 @@ fn reference(value: &str, mapping: &Mapping) -> Result<Option<ThemeColor>> {
             .map(Some)
             .ok_or(Error::InvalidPackage),
     }
+}
+
+pub(super) fn single(
+    node: Node<'_, '_>,
+    class: Conformance,
+    palette: &Palette,
+    placeholder: Option<[u8; 3]>,
+) -> Result<Option<[u8; 3]>> {
+    let start = if node.has_tag_name((class.drawing(), "schemeClr")) {
+        let same = SLOTS.into_iter().map(|k| (k, k)).collect();
+        match reference(required(node, "val")?, &same)? {
+            Some(slot) => palette.get(&slot).copied(),
+            None => placeholder,
+        }
+        .map(normalize)
+    } else {
+        base(node, class)?
+    };
+    let Some(start) = start else {
+        return Ok(None);
+    };
+    let color = transforms(node, class, start)?;
+    Ok(color.map(|rgb| rgb.map(|v| (255. * v.clamp(0., 1.)).round() as u8)))
 }
 
 // Resolve at most twelve color slots. A stalled pass is a circular scheme reference.

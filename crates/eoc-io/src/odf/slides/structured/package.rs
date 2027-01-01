@@ -25,7 +25,7 @@ fn unique(root: Node<'_, '_>, folder: &str) -> bool {
     found
 }
 
-pub(super) fn content(parts: &Parts, node: Node<'_, '_>) -> Result<String> {
+pub(in crate::odf) fn content(parts: &Parts, node: Node<'_, '_>) -> Result<String> {
     let href = node.attribute((XLINK, "href")).ok_or(Error::Unsupported)?;
     if node.ancestors().any(|n| n.has_attribute((XML, "base")))
         || node

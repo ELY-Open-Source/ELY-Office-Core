@@ -249,7 +249,7 @@ fn relative_stacking_keeps_unselected_order_and_groups_use_the_frontmost_slot() 
     let group = layers(grouped.model(), slide)?[1];
     let selection = grouped.model().select_objects(slide, &[group])?;
     let released = doc.edit(grouped.version(), |tx| {
-        assert_eq!(tx.ungroup_objects(&selection)?, [c, a]);
+        assert_eq!(tx.split_groups(&selection)?.objects, [c, a]);
         Ok(())
     })?;
     assert_eq!(layers(released.model(), slide)?, [b, c, a, d, e]);
@@ -327,10 +327,10 @@ fn nested_child_spaces_rotate_and_reflect_real_corners_and_the_shadow() -> Resul
     let selection = model.select_objects(slide, &[outer])?;
     let doc = Document::new(model)?;
     let released = doc.edit(doc.snapshot()?.version(), |tx| {
-        tx.ungroup_objects(&selection)?;
+        tx.split_groups(&selection)?;
         assert_eq!(tx.model().slide_geometry(a)?, original);
         let inner_only = tx.model().select_objects(slide, &[inner])?;
-        tx.ungroup_objects(&inner_only)?;
+        tx.split_groups(&inner_only)?;
         Ok(())
     })?;
     assert_eq!(released.model().slide_geometry(a)?, original);
@@ -363,10 +363,7 @@ fn a_sheared_child_cannot_be_flattened_and_does_not_partially_remove_another_gro
     let doc = Document::new(model)?;
     let before = doc.snapshot()?;
     let same = doc.edit(before.version(), |tx| {
-        assert_eq!(
-            tx.ungroup_objects(&selected),
-            Err(ModelError::InvalidLocation)
-        );
+        assert_eq!(tx.split_groups(&selected), Err(ModelError::InvalidLocation));
         assert_eq!(tx.model().order(), before.model().order());
         assert_eq!(tx.model().object(a)?, before.model().object(a)?);
         Ok(())

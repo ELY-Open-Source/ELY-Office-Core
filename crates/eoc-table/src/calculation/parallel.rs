@@ -1,5 +1,7 @@
 use std::thread;
 
+use eoc_model::CellMap;
+
 use super::*;
 use crate::eval::block::{self, Scratch};
 
@@ -17,11 +19,14 @@ pub struct BlockStats {
 }
 
 fn eligible(model: &Model, engine: &Calculator, at: Address, limit: usize) -> Result<bool, Error> {
-    let Some(Ok(code)) = engine.formulas.get(&at) else {
+    let Some(Ok(code)) = engine.formulas.get(at) else {
         return Ok(false);
     };
-    let inputs = engine.index.inputs(at);
-    if !block::supports(code, inputs, limit)
+    let inputs = engine.inputs(at);
+    // A run that could not be evaluated as a whole is left to the general evaluator.
+    if engine.formulas.single(at).is_none()
+        || block::branches(&code)
+        || !block::supports(&code, &inputs, limit)
         || engine.spills.contains_key(&at)
         || engine.scenarios.contains_key(&at)
         || matches!(
@@ -66,28 +71,22 @@ struct Waiting {
 }
 
 impl Round<'_> {
-    pub(super) fn evaluate_blocks(
-        &mut self,
-        engine: &mut Calculator,
-        roots: &BTreeSet<Address>,
-    ) -> Result<(), Error> {
-        if roots.len() < WIDTH {
+    pub(super) fn evaluate_blocks(&mut self, engine: &mut Calculator) -> Result<(), Error> {
+        if self.todo.len() < WIDTH {
             return Ok(());
         }
         let mut waiting = Vec::new();
         let mut edges = Vec::new();
         let mut ready = Vec::new();
-        for &at in roots {
+        for at in self.todo.iter() {
             if self.cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
-            if !engine.dirty.contains(&at)
-                || !eligible(self.base.model(), engine, at, self.context.cell_limit)?
-            {
+            if !eligible(self.base.model(), engine, at, self.context.cell_limit)? {
                 continue;
             }
             let start = edges.len();
-            for input in engine.index.inputs(at).iter().copied().flat_map(members) {
+            for input in engine.inputs(at).iter().copied().flat_map(members) {
                 if engine.dirty.contains(&input) {
                     edges.push((input, waiting.len()));
                 }
@@ -105,16 +104,7 @@ impl Round<'_> {
             return Ok(());
         }
         edges.sort_unstable();
-        let threads = match engine.parallelism {
-            Some(n) => n.get(),
-            None => thread::available_parallelism()
-                .map_err(|e| Error::Thread(e.kind()))?
-                .get(),
-        };
-        let threads = match self.base.scope() {
-            Some(scope) => scope.ledger().batch(threads),
-            None => threads,
-        };
+        let threads = engine.threads(self.base)?;
         let mut next = Vec::new();
         let mut outputs = Vec::new();
         let mut scratch = Buffer::default();
@@ -160,7 +150,7 @@ impl Round<'_> {
 struct Layer<'a> {
     engine: &'a Calculator,
     base: &'a Snapshot,
-    updates: &'a BTreeMap<Address, Value>,
+    updates: &'a CellMap<Value>,
     cancel: &'a AtomicBool,
 }
 
@@ -248,24 +238,19 @@ impl Layer<'_> {
             }
             work.reads.clear();
             for (i, &at) in batch.iter().enumerate() {
-                for input in self
-                    .engine
-                    .index
-                    .inputs(at)
-                    .iter()
-                    .copied()
-                    .flat_map(members)
-                {
+                for input in self.engine.inputs(at).iter().copied().flat_map(members) {
                     work.reads.push((input, work.reads.len()));
                 }
                 offsets[i + 1] = work.reads.len();
             }
             self.gather(work)?;
             for (i, (&at, target)) in batch.iter().zip(results).enumerate() {
-                let code = self.engine.formulas[&at]
-                    .as_ref()
-                    .map_err(|_| ModelError::InvalidCell(at))?;
-                *target = scratch.apply(code, &work.inputs[offsets[i]..offsets[i + 1]], locale);
+                let code = self.engine.formulas.single(at);
+                let code = code
+                    .and_then(|f| f.as_ref().ok())
+                    .ok_or(ModelError::InvalidCell(at))?;
+                let inputs = &work.inputs[offsets[i]..offsets[i + 1]];
+                (*target, _) = scratch.apply(code, inputs, locale);
                 self.base.model().apply_precision(at, target)?;
                 work.errors += usize::from(matches!(target, Value::Error(_)));
             }
@@ -313,7 +298,7 @@ impl Layer<'_> {
                 .peekable();
             work.runs += 1;
             while let Some(&(cell, _)) = run.first() {
-                let mut value = if self.engine.formulas.contains_key(&cell) {
+                let mut value = if self.engine.formulas.contains(cell) {
                     self.updates
                         .get(&cell)
                         .or_else(|| self.base.result(cell))

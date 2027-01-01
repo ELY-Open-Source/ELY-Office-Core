@@ -17,6 +17,7 @@ use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, Parts, Result};
 pub(crate) mod book;
 mod constraints;
 pub(crate) mod dates;
+pub(super) mod drawings;
 pub(super) mod filters;
 pub(super) mod grid;
 pub(crate) mod matrix;

@@ -1,4 +1,3 @@
-use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -6,7 +5,7 @@ use eoc_io::Package;
 use eoc_io::recovery::{KeyWrap, Vault};
 
 use super::blocks::{Index, RAW_LIMIT, numbered};
-use super::format::{self, Manifest, SaveIntent, Saves, Table};
+use super::format::{self, BlockId, Manifest, SaveIntent, Saves, Table};
 use super::log::Step;
 use super::{
     BRANCH, Branch, BranchId, BranchState, Error, Fault, Listed, OWNER, PACKS, POINT, POINTS,
@@ -15,7 +14,7 @@ use super::{
 use crate::model::memory::{self, Category, Charge, Priority};
 use crate::model::{CellAddress, DocumentId, ModelError};
 use crate::show::session::{Checkpoint, CheckpointError};
-use crate::storage::{Lookup, OperationId, Resolution, Storage};
+use crate::storage::{Held, Lookup, OperationId, Resolution, Storage};
 use crate::{EditTarget, FileError, Fingerprint, Position, SelectMode, Session, View};
 
 /// What the host still knows about a lost document, kept outside the process that was lost.
@@ -115,6 +114,16 @@ pub struct Restored {
     ranges: Vec<(EditTarget, Option<(usize, usize)>)>,
 }
 
+/// A document rebuilt from the content of a point alone.
+pub struct Rebuilt {
+    pub document: DocumentId,
+    /// Stored results whose cell no longer holds a formula.
+    pub skipped_results: usize,
+    pub(super) cursor: CursorScope,
+    show: Vec<u8>,
+    ranges: Vec<(EditTarget, Option<(usize, usize)>)>,
+}
+
 /// A branch held for reading. The last holder removes its files once it has been decided.
 pub struct Recovery {
     store: Store,
@@ -124,8 +133,8 @@ pub struct Recovery {
     saves: Saves,
     index: Index,
     finding: Finding,
-    owner: Option<File>,
-    readers: Option<File>,
+    owner: Option<Held>,
+    readers: Option<Held>,
 }
 
 pub(super) fn points(directory: &Path) -> io::Result<Vec<u64>> {
@@ -197,6 +206,7 @@ impl Store {
         }
         let readers = files::open_lock(&directory.join(READERS)).map_err(fault)?;
         readers.lock_shared().map_err(fault)?;
+        let readers = Held::new(readers);
         if closed(&directory).map_err(fault)? {
             return Err(Error::NothingToRecover);
         }
@@ -226,6 +236,84 @@ impl Store {
         recovery.decide(evidence, None)?;
         Ok(recovery)
     }
+}
+
+/// Decode the streams of a table as a new document in `session`.
+pub(super) fn rebuild(
+    session: &mut Session<'_>,
+    table: Table,
+    credential: Option<&[u8]>,
+    block: impl Fn(u32) -> Result<Vec<u8>, Error>,
+) -> Result<Rebuilt, Error> {
+    let load = |blocks: Vec<u32>| {
+        let mut data = Vec::new();
+        let mut room = Charge::default();
+        for index in blocks {
+            let raw = block(index)?;
+            room.merge(memory::reserve(Category::Scratch, raw.len() as u64)?);
+            data.try_reserve(raw.len())
+                .map_err(|_| Error::File(FileError::Limit))?;
+            data.extend_from_slice(&raw);
+        }
+        Ok::<_, Error>(data)
+    };
+    // Each stream is read only when the package takes it over and pays for it.
+    let streams = table
+        .streams
+        .into_iter()
+        .map(|(name, blocks)| Ok::<_, Error>((name, load(blocks)?)));
+    let (account, recovered) = session.admit(|| {
+        let work = || Package::restore_recovery(streams, credential);
+        // Recovery may use the reserved bytes, like a commit.
+        match memory::current() {
+            Some(scope) => scope.with_priority(Priority::Essential).enter(work),
+            None => work(),
+        }
+    })?;
+    let snapshot = recovered.document.snapshot()?;
+    let order = snapshot.model().order();
+    let recorded = !table.cursor.is_empty();
+    let ranges: Option<Vec<_>> = (order.len() == table.objects as usize)
+        .then(|| {
+            table
+                .cursor
+                .iter()
+                .map(|range| {
+                    let id = *order.get(range.object as usize)?;
+                    let target = match range.cell {
+                        Some((row, column)) => EditTarget::Cell(CellAddress {
+                            table: id,
+                            row,
+                            column,
+                        }),
+                        None => EditTarget::Object(id),
+                    };
+                    target.check(snapshot.model()).ok()?;
+                    let Some((anchor, focus)) = range.text else {
+                        return Some((target, None));
+                    };
+                    let text = target.text(snapshot.model()).ok()?;
+                    let anchor = usize::try_from(anchor).ok()?;
+                    let focus = usize::try_from(focus).ok()?;
+                    (text.is_char_boundary(anchor) && text.is_char_boundary(focus))
+                        .then_some((target, Some((anchor, focus))))
+                })
+                .collect()
+        })
+        .flatten();
+    let cursor = match &ranges {
+        _ if !recorded => CursorScope::NotRecorded,
+        Some(_) => CursorScope::Restored,
+        None => CursorScope::Unavailable,
+    };
+    let document = session.attach(account, recovered.document, None, Some(recovered.package))?;
+    Ok(Rebuilt {
+        document,
+        skipped_results: recovered.skipped_results,
+        cursor,
+        show: table.show,
+        ranges: ranges.unwrap_or_default(),
+    })
 }
 
 impl Recovery {
@@ -405,6 +493,36 @@ impl Recovery {
     ) -> Result<Restored, Error> {
         let point = self.finding.point.ok_or(Error::NothingToRecover)?;
         let vault = Vault::open(self.wrap.as_ref(), credential)?;
+        let (manifest, table) = self.table(&vault)?;
+        let rebuilt = rebuild(session, table, credential, |block| {
+            let id = manifest.blocks.get(block as usize).ok_or(Fault::Damaged)?;
+            let raw = vault.unseal(id, &self.sealed(id)?, RAW_LIMIT)?;
+            if vault.name(&raw) != *id {
+                return Err(Error::Fault(Fault::Damaged));
+            }
+            Ok(raw)
+        })?;
+        eprintln!(
+            "stage=recovery_restored branch={} sequence={} revision={} cursor={:?} skipped={}",
+            self.branch.id,
+            point.point.sequence,
+            point.revision,
+            rebuilt.cursor,
+            rebuilt.skipped_results
+        );
+        Ok(Restored {
+            document: rebuilt.document,
+            point,
+            cursor: rebuilt.cursor,
+            skipped_results: rebuilt.skipped_results,
+            show: (!rebuilt.show.is_empty()).then(|| Checkpoint::decode(&rebuilt.show)),
+            ranges: rebuilt.ranges,
+        })
+    }
+
+    /// The manifest of the chosen point with its unsealed table.
+    pub(super) fn table(&self, vault: &Vault) -> Result<(Manifest, Table), Error> {
+        let point = self.finding.point.ok_or(Error::NothingToRecover)?;
         let (manifest, sealed) = load(&self.directory, point.point.sequence)?;
         let limit = manifest
             .blocks
@@ -412,86 +530,11 @@ impl Recovery {
             .saturating_mul(1024)
             .saturating_add(64 * 1024 * 1024);
         let table = Table::decode(&vault.unseal(&manifest.context(), &sealed, limit)?)?;
-        let packs = self.directory.join(PACKS);
-        let load = |blocks: Vec<u32>| {
-            let mut data = Vec::new();
-            let mut room = Charge::default();
-            for block in blocks {
-                let id = manifest.blocks.get(block as usize).ok_or(Fault::Damaged)?;
-                let raw = vault.unseal(id, &self.index.load(&packs, id)?, RAW_LIMIT)?;
-                if vault.name(&raw) != *id {
-                    return Err(Error::Fault(Fault::Damaged));
-                }
-                room.merge(memory::reserve(Category::Scratch, raw.len() as u64)?);
-                data.try_reserve(raw.len())
-                    .map_err(|_| Error::File(FileError::Limit))?;
-                data.extend_from_slice(&raw);
-            }
-            Ok(data)
-        };
-        // Each stream is read only when the package takes it over and pays for it.
-        let streams = table
-            .streams
-            .into_iter()
-            .map(|(name, blocks)| Ok::<_, Error>((name, load(blocks)?)));
-        let (account, recovered) = session.admit(|| {
-            let work = || Package::restore_recovery(streams, credential);
-            // Recovery may use the reserved bytes, like a commit.
-            match memory::current() {
-                Some(scope) => scope.with_priority(Priority::Essential).enter(work),
-                None => work(),
-            }
-        })?;
-        let snapshot = recovered.document.snapshot()?;
-        let order = snapshot.model().order();
-        let recorded = !table.cursor.is_empty();
-        let ranges: Option<Vec<_>> = (order.len() == table.objects as usize)
-            .then(|| {
-                table
-                    .cursor
-                    .iter()
-                    .map(|range| {
-                        let id = *order.get(range.object as usize)?;
-                        let target = match range.cell {
-                            Some((row, column)) => EditTarget::Cell(CellAddress {
-                                table: id,
-                                row,
-                                column,
-                            }),
-                            None => EditTarget::Object(id),
-                        };
-                        target.check(snapshot.model()).ok()?;
-                        let Some((anchor, focus)) = range.text else {
-                            return Some((target, None));
-                        };
-                        let text = target.text(snapshot.model()).ok()?;
-                        let anchor = usize::try_from(anchor).ok()?;
-                        let focus = usize::try_from(focus).ok()?;
-                        (text.is_char_boundary(anchor) && text.is_char_boundary(focus))
-                            .then_some((target, Some((anchor, focus))))
-                    })
-                    .collect()
-            })
-            .flatten();
-        let cursor = match &ranges {
-            _ if !recorded => CursorScope::NotRecorded,
-            Some(_) => CursorScope::Restored,
-            None => CursorScope::Unavailable,
-        };
-        let document =
-            session.attach(account, recovered.document, None, Some(recovered.package))?;
-        eprintln!(
-            "stage=recovery_restored branch={} sequence={} revision={} cursor={cursor:?} skipped={}",
-            self.branch.id, point.point.sequence, point.revision, recovered.skipped_results
-        );
-        Ok(Restored {
-            document,
-            point,
-            cursor,
-            skipped_results: recovered.skipped_results,
-            show: (!table.show.is_empty()).then(|| Checkpoint::decode(&table.show)),
-            ranges: ranges.unwrap_or_default(),
-        })
+        Ok((manifest, table))
+    }
+
+    pub(super) fn sealed(&self, id: &BlockId) -> Result<Vec<u8>, Fault> {
+        self.index.load(&self.directory.join(PACKS), id)
     }
 
     fn close(mut self) -> Result<(), Error> {

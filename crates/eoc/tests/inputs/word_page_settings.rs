@@ -284,6 +284,7 @@ fn continuous_paper_changes_and_note_settings_round_trip_at_physical_section_bou
             kind: ReferenceKind::Footnote(Note {
                 citation: None,
                 body: "F".into(),
+                format: Default::default(),
             }),
         });
         let mut b = properties(&original, 2)?.clone();
@@ -304,6 +305,7 @@ fn continuous_paper_changes_and_note_settings_round_trip_at_physical_section_bou
             kind: ReferenceKind::Endnote(Note {
                 citation: None,
                 body: "G".into(),
+                format: Default::default(),
             }),
         });
         let changed = doc.edit(original.version(), |tx| {

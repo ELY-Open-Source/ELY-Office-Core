@@ -6,7 +6,7 @@ use crate::model::{
     ContentId, DiagnosticKind, DocumentId, ModelError, Snapshot, UnwrittenCalculation, Version,
 };
 use crate::storage::Bound;
-use crate::{EditTarget, FileError, SaveTarget, Session, WorkbookSaveError};
+use crate::{EditTarget, FileError, SaveTarget, Session, Source, WorkbookSaveError};
 
 static NEXT_SAVE: AtomicU64 = AtomicU64::new(1);
 
@@ -163,6 +163,44 @@ struct ActiveSave {
     unknown: bool,
 }
 
+impl ActiveSave {
+    fn phase(&self) -> FilePhase {
+        let version = self.snapshot.version();
+        let content = self.snapshot.content_id();
+        if self.unknown {
+            FilePhase::CommitUnknown { version, content }
+        } else {
+            FilePhase::Saving { version, content }
+        }
+    }
+}
+
+/// The save of a document that was closed before its result was known.
+pub(super) struct Settling {
+    save: ActiveSave,
+    target: Option<FileTarget>,
+    current: Snapshot,
+    saved: Version,
+    modified: bool,
+    inputs: bool,
+}
+
+impl Settling {
+    fn report(&self, committed: bool) -> SaveReport {
+        let (saved, modified) = if committed {
+            let written = &self.save.snapshot;
+            (written.version(), !self.current.same_content(written))
+        } else {
+            (self.saved, self.modified)
+        };
+        SaveReport {
+            saved,
+            current: self.current.version(),
+            modified: modified || self.inputs,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct FileRecord {
     pub(super) target: Option<FileTarget>,
@@ -185,13 +223,7 @@ impl FileRecord {
 
     fn phase(&self, loading: bool) -> FilePhase {
         if let Some(save) = &self.saving {
-            let version = save.snapshot.version();
-            let content = save.snapshot.content_id();
-            if save.unknown {
-                FilePhase::CommitUnknown { version, content }
-            } else {
-                FilePhase::Saving { version, content }
-            }
+            save.phase()
         } else if self.conflict {
             FilePhase::Conflict
         } else if let Some(error) = &self.failure {
@@ -216,7 +248,11 @@ impl FileRecord {
 }
 
 impl Session<'_> {
+    /// The state of a file. A document closed during a save is `Closed` once that save is settled.
     pub fn file_phase(&self, id: DocumentId) -> Result<FilePhase, ModelError> {
+        if let Some(settling) = self.settling.get(&id) {
+            return Ok(settling.save.phase());
+        }
         if self.closed.contains(&id) {
             return Ok(FilePhase::Closed);
         }
@@ -306,6 +342,45 @@ impl Session<'_> {
             initial: initial.to_owned(),
             text: initial.to_owned(),
         })
+    }
+
+    /// What has to outlive a document whose save is still running.
+    pub(super) fn unsettled(&self, id: DocumentId) -> Result<Option<Settling>, ModelError> {
+        let open = self.lookup(id)?;
+        let Some(save) = &open.file.saving else {
+            return Ok(None);
+        };
+        let state = open.document.save_state()?;
+        Ok(Some(Settling {
+            save: ActiveSave {
+                snapshot: save.snapshot.clone(),
+                ..*save
+            },
+            target: open.file.target,
+            current: open.document.snapshot()?,
+            saved: state.saved,
+            modified: state.modified,
+            inputs: !open.file.pending_inputs()?.is_empty(),
+        }))
+    }
+
+    /// The document that holds this file for writing. A closed one still does until its save is settled.
+    pub(super) fn find_writer(&self, file: &File) -> Result<Option<DocumentId>, FileError> {
+        let identity = FileTarget::identify(file)?;
+        let held = |target: Option<FileTarget>| target.is_some_and(|t| t.identity == identity);
+        if self.settling.values().any(|closed| held(closed.target)) {
+            return Err(FileError::Io(std::io::ErrorKind::ResourceBusy));
+        }
+        Ok(self.find_file(identity))
+    }
+
+    /// As `find_writer`, for a caller that has to prove that it may read the file.
+    pub(super) fn find_opened(&self, source: &Source<'_>) -> Result<Option<DocumentId>, FileError> {
+        let found = self.find_writer(source.file)?;
+        if let Some(id) = found {
+            self.package(id)?.check_credential(source.credential)?;
+        }
+        Ok(found)
     }
 
     fn file_record(&mut self, id: DocumentId) -> Result<&mut FileRecord, ModelError> {
@@ -414,7 +489,10 @@ impl Session<'_> {
         document: DocumentId,
         id: SaveId,
     ) -> Result<Version, SaveStateError> {
-        let saving = self.lookup(document)?.file.saving.as_ref();
+        let saving = match self.settling.get(&document) {
+            Some(settling) => Some(&settling.save),
+            None => self.lookup(document)?.file.saving.as_ref(),
+        };
         saving
             .filter(|save| save.id == id)
             .map(|save| save.snapshot.version())
@@ -428,6 +506,18 @@ impl Session<'_> {
         outcome: SaveOutcome,
         bound: Option<Bound>,
     ) -> Result<SaveReport, SaveStateError> {
+        if let Some(settling) = self.settling.get_mut(&document) {
+            if settling.save.id != id {
+                return Err(SaveStateError::UnknownSave);
+            }
+            let report = settling.report(matches!(outcome, SaveOutcome::Committed(_)));
+            if outcome == SaveOutcome::Unknown {
+                settling.save.unknown = true;
+            } else {
+                self.settling.remove(&document);
+            }
+            return Ok(report);
+        }
         let open = self
             .documents
             .get_mut(&document)

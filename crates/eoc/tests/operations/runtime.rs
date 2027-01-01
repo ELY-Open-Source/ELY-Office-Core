@@ -12,6 +12,11 @@ use super::{engine, latin, load_latin};
 
 const LONG: Duration = Duration::from_secs(60);
 
+#[cfg(not(feature = "gpu"))]
+const NO_GPU: SupportReason = SupportReason::NotImplemented;
+#[cfg(feature = "gpu")]
+const NO_GPU: SupportReason = SupportReason::NoDevice;
+
 #[test]
 fn engine_reports_what_it_uses_and_closes_once() {
     let invalid = Limits {
@@ -46,7 +51,7 @@ fn engine_reports_what_it_uses_and_closes_once() {
     );
     assert_eq!(
         engine.support(Feature::SharedSurface),
-        Support::Unavailable(SupportReason::NotImplemented)
+        Support::Unavailable(NO_GPU)
     );
 
     let formats: Vec<_> = engine.formats().collect();
@@ -197,4 +202,37 @@ fn tasks_report_queue_progress_time_usage_and_one_final_state() {
         .unwrap();
     assert_eq!(outer.wait(), Ok(6));
     assert!(engine.is_closed());
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+fn a_named_device_is_reported_until_it_is_lost_or_withdrawn() {
+    use eoc::render::gpu::{Gpu, GpuError, Options};
+    let gpu = match Gpu::open(&Options::default()) {
+        Ok(gpu) => gpu,
+        Err(GpuError::NoAdapter | GpuError::SoftwareAdapter) => {
+            println!("NOT RUN: no graphics adapter");
+            return;
+        }
+        Err(error) => panic!("{error}"),
+    };
+    let engine = engine(1);
+    let gpu_features = [Feature::GpuTiles, Feature::SharedSurface];
+    let expect = |support| {
+        for feature in gpu_features {
+            assert_eq!(engine.support(feature), support);
+        }
+        let drawn = engine.info().backend != RenderBackend::Cpu;
+        assert_eq!(drawn, support == Support::Available);
+    };
+    expect(Support::Unavailable(SupportReason::NoDevice));
+    engine.use_gpu(Some(&gpu));
+    println!("{:?}", engine.info().backend);
+    expect(Support::Available);
+    engine.use_gpu(None);
+    expect(Support::Unavailable(SupportReason::NoDevice));
+    engine.use_gpu(Some(&gpu));
+    gpu.loss().report();
+    expect(Support::Unavailable(SupportReason::NoDevice));
+    assert_eq!(engine.support(Feature::CpuTiles), Support::Available);
 }

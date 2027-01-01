@@ -269,6 +269,9 @@ impl From<TableError> for PaginationError {
 
 type Result<T> = std::result::Result<T, PaginationError>;
 
+// A thousand full pages of text already take about 270 MiB.
+const LAYOUT_BYTES: usize = 1024 * 1024 * 1024;
+
 fn emu(value: impl Into<i64>) -> i64 {
     value.into() * EMU_PER_TWIP
 }
@@ -398,7 +401,7 @@ impl<'a> Pager<'a> {
             pictures: Vec::new(),
             notes: notes::Notes::default(),
             previous: None,
-            budget: 256 * 1024 * 1024,
+            budget: LAYOUT_BYTES,
         };
         if let Some(first) = owner {
             pager.starts.insert(first, 1);

@@ -228,7 +228,10 @@ fn changes_expire_pending_results_and_consumers_in_both_directions() -> Result<(
             }
         );
         assert_eq!(next.changes().external, [key.id()].into());
-        assert_eq!(next.changes().cells, [left, right].into());
+        assert_eq!(
+            next.changes().cells,
+            eoc_model::CellSet::from([left, right])
+        );
         assert_eq!(next.changes().invalidated, [table, chart].into());
         assert!(next.changes().updated.is_empty());
         assert_eq!(base.result(left), Some(&Number(3.0)));

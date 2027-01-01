@@ -13,6 +13,8 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CommentId(u64);
 
+crate::numbered!(CommentId);
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CommentTarget {
     /// A nonempty range of complete graphemes in one body paragraph, in UTF-8 bytes.

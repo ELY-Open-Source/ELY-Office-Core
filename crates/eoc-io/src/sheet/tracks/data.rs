@@ -1,6 +1,10 @@
 use std::ops::Range;
+use std::rc::Rc;
+use std::sync::Arc;
 
-use eoc_model::{CellDirection, EMU_PER_LOGICAL_PX, EMU_PER_PT, GridTracks, WorksheetGrid};
+use eoc_model::{
+    CellDirection, CellLook, EMU_PER_LOGICAL_PX, EMU_PER_PT, GridTracks, WorksheetGrid,
+};
 use roxmltree::Node;
 
 use super::outline::{Outline, summary_after};
@@ -77,6 +81,7 @@ struct Effects<'a> {
     bold: bool,
     unlocked: bool,
     direction: CellDirection,
+    look: Option<&'a Arc<CellLook>>,
 }
 
 impl<'a> Effects<'a> {
@@ -87,6 +92,7 @@ impl<'a> Effects<'a> {
             bold: formats.bold.contains(&s),
             unlocked: formats.unlocked.contains(&s),
             direction: formats.directions.get(&s).copied().unwrap_or_default(),
+            look: formats.looks.get(s),
         }
     }
 
@@ -113,6 +119,9 @@ impl<'a> Effects<'a> {
         if self.unlocked {
             grid.set_locked(rows.clone(), cols.clone(), false)?;
         }
+        if let Some(look) = self.look {
+            grid.set_look(rows.clone(), cols.clone(), Some(look.clone()))?;
+        }
         if self.direction != CellDirection::default() {
             grid.set_direction(rows, cols, self.direction)?;
         }
@@ -120,31 +129,45 @@ impl<'a> Effects<'a> {
     }
 }
 
+type Runs<'a> = Vec<(Range<u32>, Effects<'a>)>;
+
+fn push<'a>(runs: &mut Runs<'a>, range: Range<u32>, value: Effects<'a>) {
+    if range.is_empty() {
+        return;
+    }
+    if let Some((last, old)) = runs.last_mut()
+        && *old == value
+        && last.end == range.start
+    {
+        last.end = range.end;
+    } else {
+        runs.push((range, value));
+    }
+}
+
+/// Consecutive rows with the same formats form one band.
 #[derive(Default)]
 struct Styles<'a> {
-    columns: Vec<(Range<u32>, Effects<'a>)>,
+    columns: Rc<Runs<'a>>,
+    band: Rc<Runs<'a>>,
     first: u32,
+    next: u32,
     budget: usize,
 }
 
 impl<'a> Styles<'a> {
-    fn push(&mut self, range: Range<u32>, value: Effects<'a>) {
-        if range.is_empty() {
-            return;
+    fn change(&mut self, grid: &mut WorksheetGrid, at: u32, band: Rc<Runs<'a>>) -> Result<()> {
+        if Rc::ptr_eq(&self.band, &band) || self.band == band {
+            return Ok(());
         }
-        if let Some((last, old)) = self.columns.last_mut()
-            && *old == value
-            && last.end == range.start
-        {
-            last.end = range.end;
-        } else {
-            self.columns.push((range, value));
-        }
+        self.flush(grid, at)?;
+        self.band = band;
+        Ok(())
     }
 
     fn flush(&mut self, grid: &mut WorksheetGrid, end: u32) -> Result<()> {
         if self.first < end {
-            for (range, value) in &self.columns {
+            for (range, value) in self.band.iter() {
                 value.apply(grid, self.first..end, range.clone(), &mut self.budget)?;
             }
         }
@@ -176,10 +199,13 @@ impl<'a> Styles<'a> {
                 exceptions.push((c, value));
             }
         }
-        if exceptions.is_empty() && style.is_none() {
-            return Ok(());
+        if r > self.next {
+            self.change(grid, self.next, self.columns.clone())?;
         }
-        self.flush(grid, r)?;
+        self.next = r + 1;
+        if exceptions.is_empty() && style.is_none() {
+            return self.change(grid, r, self.columns.clone());
+        }
         let single = [(0..COLUMNS, style.unwrap_or_default())];
         let columns = if style.is_some() {
             &single[..]
@@ -187,20 +213,27 @@ impl<'a> Styles<'a> {
             &self.columns[..]
         };
         let mut exceptions = exceptions.into_iter().peekable();
+        let mut runs = Runs::new();
         for (range, value) in columns {
             let mut from = range.start;
             while let Some(&(col, other)) = exceptions.peek()
                 && col < range.end
             {
-                value.apply(grid, r..r + 1, from..col, &mut self.budget)?;
-                other.apply(grid, r..r + 1, col..col + 1, &mut self.budget)?;
+                push(&mut runs, from..col, *value);
+                push(&mut runs, col..col + 1, other);
                 from = col + 1;
                 exceptions.next();
             }
-            value.apply(grid, r..r + 1, from..range.end, &mut self.budget)?;
+            push(&mut runs, from..range.end, *value);
         }
-        self.first = r + 1;
-        Ok(())
+        self.change(grid, r, Rc::new(runs))
+    }
+
+    fn finish(&mut self, grid: &mut WorksheetGrid) -> Result<()> {
+        if self.next < ROWS {
+            self.change(grid, self.next, self.columns.clone())?;
+        }
+        self.flush(grid, ROWS)
     }
 }
 
@@ -215,6 +248,7 @@ pub(super) fn read(sheet: Node<'_, '_>, formats: Option<&Formats<'_>>) -> Result
         ..Styles::default()
     };
     let mut outline = Outline::default();
+    let mut runs = Runs::new();
     let mut end = 0;
     for list in children(sheet, "cols") {
         for node in children(list, "col") {
@@ -230,15 +264,17 @@ pub(super) fn read(sheet: Node<'_, '_>, formats: Option<&Formats<'_>>) -> Result
                     .map(number)
                     .transpose()?
                     .unwrap_or(0);
-                styles.push(end..range.start, Effects::get(formats, 0));
-                styles.push(range.clone(), Effects::get(formats, s));
+                push(&mut runs, end..range.start, Effects::get(formats, 0));
+                push(&mut runs, range.clone(), Effects::get(formats, s));
             }
             end = range.end;
         }
     }
     outline.finish(&mut grid.columns, summary_after(sheet, false)?)?;
     if let Some(formats) = formats {
-        styles.push(end..COLUMNS, Effects::get(formats, 0));
+        push(&mut runs, end..COLUMNS, Effects::get(formats, 0));
+        styles.columns = Rc::new(runs);
+        styles.band = styles.columns.clone();
     }
     let mut outline = Outline::default();
     let data = child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
@@ -251,6 +287,6 @@ pub(super) fn read(sheet: Node<'_, '_>, formats: Option<&Formats<'_>>) -> Result
         }
     }
     outline.finish(&mut grid.rows, summary_after(sheet, true)?)?;
-    styles.flush(&mut grid, ROWS)?;
+    styles.finish(&mut grid)?;
     Ok(grid)
 }

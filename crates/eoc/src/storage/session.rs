@@ -113,7 +113,7 @@ impl<'a> Session<'a> {
         Ok(self.find_file(sys::facts(file)?.id))
     }
 
-    fn find_file(&self, identity: FileIdentity) -> Option<DocumentId> {
+    pub(crate) fn find_file(&self, identity: FileIdentity) -> Option<DocumentId> {
         self.documents
             .iter()
             .find(|(_, open)| open.file.target.is_some_and(|t| t.identity == identity))
@@ -250,7 +250,8 @@ impl<'a> Session<'a> {
         if !write.purpose.owns_target() {
             return Ok(None);
         }
-        self.begin_save(&write.snapshot, save_target(write.purpose))
+        let snapshot = write.snapshot.as_ref().ok_or(ModelError::WrongDocument)?;
+        self.begin_save(snapshot, save_target(write.purpose))
             .map(Some)
     }
 
@@ -301,7 +302,7 @@ impl<'a> Session<'a> {
         if buffered || (!kept && document.needs_write(&current)?) {
             return Err(ReloadError::Unsaved(current.version()));
         }
-        let fresh = self.open(source)?;
+        let fresh = self.open_again(source)?;
         self.close(id)?;
         Ok(fresh)
     }

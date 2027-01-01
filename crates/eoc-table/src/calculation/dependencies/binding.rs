@@ -56,6 +56,16 @@ impl<'a> Binding<'a> {
         item
     }
 
+    /// Only references to cells of this workbook, which no later edit can redirect.
+    pub fn is_direct(&self) -> bool {
+        self.names.is_empty()
+            && self.unresolved.is_empty()
+            && self.external.is_empty()
+            && !self.indirect
+            && self.visibility.is_empty()
+            && self.uncertain.is_none()
+    }
+
     fn collect(&mut self, model: &'a Model, at: Address, local: ObjectId, tree: &Formula) {
         use formula::Target;
         let names = model.defined_names().next().is_some();

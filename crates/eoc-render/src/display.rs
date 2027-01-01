@@ -19,6 +19,32 @@ pub struct FrameKey {
 }
 
 impl FrameKey {
+    pub(crate) fn next(
+        version: Version,
+        resources: u64,
+        layout: Layout,
+        viewport: Viewport,
+    ) -> Result<Self, RenderError> {
+        let generation = NEXT_FRAME
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .map_err(|_| ModelError::VersionExhausted)?;
+        Ok(Self {
+            version,
+            resources,
+            layout,
+            viewport,
+            generation,
+        })
+    }
+
+    /// Whether both frames can be drawn as parts of one screen.
+    pub(crate) fn fits(&self, other: &Self) -> bool {
+        self.version == other.version
+            && self.resources == other.resources
+            && self.layout == other.layout
+            && self.viewport == other.viewport
+    }
+
     pub fn generation(self) -> u64 {
         self.generation
     }
@@ -221,16 +247,7 @@ impl DisplayList {
             Ok::<_, RenderError>(())
         });
         prepared?;
-        let generation = NEXT_FRAME
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
-            .map_err(|_| ModelError::VersionExhausted)?;
-        let key = FrameKey {
-            version: snapshot.version(),
-            resources,
-            layout,
-            viewport,
-            generation,
-        };
+        let key = FrameKey::next(snapshot.version(), resources, layout, viewport)?;
         Ok(Self {
             key,
             commands,

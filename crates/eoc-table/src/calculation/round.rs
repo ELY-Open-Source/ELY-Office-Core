@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::sync::atomic::AtomicBool;
 
-use eoc_model::{Calculation, FormulaKind};
+use eoc_model::{Calculation, CellMap, FormulaKind};
 
 use super::*;
 use crate::eval::{EvalError, Output};
@@ -11,13 +11,13 @@ pub(super) struct Round<'a> {
     pub context: &'a Context,
     pub command: Command,
     pub cancel: &'a AtomicBool,
-    pub updates: BTreeMap<Address, Value>,
-    pub evaluated: BTreeSet<Address>,
+    pub updates: CellMap<Value>,
+    pub evaluated: CellSet,
     pub failures: BTreeMap<Address, Failure>,
     pub cycles: Vec<Cycle>,
     ticket: Option<Calculation>,
-    uncomputed: BTreeSet<Address>,
-    todo: BTreeSet<Address>,
+    uncomputed: CellSet,
+    pub(super) todo: CellSet,
     resizes: usize,
     scans: RefCell<eval::Scans>,
     pub(super) blocks: BlockStats,
@@ -35,13 +35,13 @@ impl<'a> Round<'a> {
             context,
             command,
             cancel,
-            updates: BTreeMap::new(),
-            evaluated: BTreeSet::new(),
+            updates: CellMap::new(),
+            evaluated: CellSet::new(),
             failures: BTreeMap::new(),
             cycles: Vec::new(),
             ticket: None,
-            uncomputed: BTreeSet::new(),
-            todo: BTreeSet::new(),
+            uncomputed: CellSet::new(),
+            todo: CellSet::new(),
             resizes: 0,
             scans: RefCell::default(),
             blocks: BlockStats::default(),
@@ -79,10 +79,11 @@ impl<'a> Round<'a> {
     pub(super) fn evaluate_roots(
         &mut self,
         engine: &mut Calculator,
-        roots: BTreeSet<Address>,
+        roots: CellSet,
     ) -> Result<(), Error> {
-        self.evaluate_blocks(engine, &roots)?;
-        self.todo = roots;
+        self.evaluate_fills(engine, &roots)?;
+        self.todo = roots.common(&engine.dirty);
+        self.evaluate_blocks(engine)?;
         while let Some(at) = self.todo.pop_first() {
             if engine.dirty.contains(&at) && !self.failures.contains_key(&at) {
                 self.compute(engine, at)?;
@@ -99,75 +100,50 @@ impl<'a> Round<'a> {
         engine: &mut Calculator,
         doc: &Document,
         mut ticket: Calculation,
-        roots: BTreeSet<Address>,
+        roots: CellSet,
     ) -> Result<Report, Error> {
         if !roots.is_empty() {
-            ticket.mark_computing(
-                roots
-                    .iter()
-                    .copied()
-                    .take_while(|_| !self.cancel.load(Ordering::Relaxed)),
-            )?;
-            if self.cancel.load(Ordering::Acquire) {
-                return Err(Error::Cancelled);
-            }
+            ticket.mark_all_computing(&roots)?;
         }
         self.ticket = Some(ticket);
         self.evaluate_roots(engine, roots)?;
         let mut ticket = self.ticket.take().expect("active calculation");
-        for &at in &engine.dirty {
+        let mut retained = engine.formulas.cells().clone();
+        retained.subtract(&engine.dirty);
+        retained.subtract(&CellSet::from(&self.updates));
+        retained.subtract(self.base.confirmed());
+        for at in engine.dirty.common(self.base.confirmed()).iter() {
             if self.cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
-            if self.base.confirmed_result(at).is_some() && !self.failures.contains_key(&at) {
+            if !self.failures.contains_key(&at) {
                 ticket.withdraw(at)?;
             }
-            self.updates.remove(&at);
-            if let Some(span) = engine.spills.get(&at) {
-                for c in members(*span).skip(1) {
+        }
+        self.updates.subtract(&engine.dirty);
+        for (&at, &span) in &engine.spills {
+            if engine.dirty.contains(&at) {
+                for c in members(span).skip(1) {
                     self.updates.remove(&c);
                 }
-            }
-        }
-        for &at in engine.formulas.keys() {
-            if self.cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
-            if engine.dirty.contains(&at) {
                 continue;
             }
-            if !self.updates.contains_key(&at) && self.base.confirmed_result(at).is_none() {
-                let region = engine
-                    .spills
-                    .get(&at)
-                    .copied()
-                    .unwrap_or_else(|| rectangle(at, 1, 1));
-                for c in members(region) {
+            if retained.contains(&at) {
+                for c in members(span) {
                     if self.cancel.load(Ordering::Relaxed) {
                         return Err(Error::Cancelled);
                     }
-                    let result = self.base.result(c).ok_or(ModelError::InvalidCell(c))?;
-                    self.updates.insert(c, result.clone());
+                    retained.insert(c);
                 }
+            } else if !self.updates.contains_key(&at) {
+                continue;
             }
-            if self.updates.contains_key(&at)
-                && let Some(&span) = engine.spills.get(&at)
-            {
-                ticket.set_spill(span)?;
-            }
+            ticket.set_spill(span)?;
         }
-        let pending_changed = self
-            .base
-            .pending_formulas()
-            .ne(engine.dirty.iter().copied());
+        ticket.retain_results(&retained)?;
+        let pending_changed = self.base.pending() != &engine.dirty;
         if pending_changed {
-            ticket.mark_pending(
-                engine
-                    .dirty
-                    .iter()
-                    .copied()
-                    .take_while(|_| !self.cancel.load(Ordering::Relaxed)),
-            )?;
+            ticket.mark_all_pending(&engine.dirty)?;
         }
         let on_load = self.base.model().calculation_settings().full_calc_on_load;
         let previous = self.base.recalculate_on_load();
@@ -176,7 +152,7 @@ impl<'a> Round<'a> {
             !previous.unwrap_or(on_load)
         } else if engine.dirty.is_empty()
             && previous == Some(true)
-            && self.base.pending_formulas().next().is_some()
+            && !self.base.pending().is_empty()
         {
             ticket.set_recalculate_on_load(on_load);
             true
@@ -189,15 +165,13 @@ impl<'a> Round<'a> {
         let snapshot = if !pending_changed
             && !flag_changed
             && self.updates.is_empty()
+            && retained.is_empty()
             && self.failures.is_empty()
-            && !engine
-                .dirty
-                .iter()
-                .any(|&at| self.base.confirmed_result(at).is_some())
+            && engine.dirty.common(self.base.confirmed()).is_empty()
         {
             doc.checked_snapshot(self.base.version())?
         } else {
-            doc.publish_calculation_until(ticket, std::mem::take(&mut self.updates), self.cancel)?
+            doc.publish_results(ticket, std::mem::take(&mut self.updates), self.cancel)?
         };
         for (owner, range) in self.base.spills() {
             if snapshot.spill(owner).is_none() && engine.spills.remove(&owner).is_some() {
@@ -214,7 +188,7 @@ impl<'a> Round<'a> {
     pub(super) fn finish(self, engine: &mut Calculator, snapshot: Snapshot) -> Report {
         Report {
             snapshot,
-            evaluated: self.evaluated,
+            evaluated: self.evaluated.iter().collect(),
             failures: self.failures,
             cycles: self.cycles,
             rebuilt: false,
@@ -255,7 +229,7 @@ impl<'a> Round<'a> {
         if engine.dirty.contains(&anchor) {
             return Err(EvalError::Pending(anchor));
         }
-        if engine.formulas.contains_key(&anchor) {
+        if engine.formulas.contains(anchor) {
             return self
                 .updates
                 .get(&cell)
@@ -342,13 +316,12 @@ impl<'a> Round<'a> {
         } else {
             let formula = engine
                 .formulas
-                .get(&at)
+                .get(at)
                 .ok_or(ModelError::InvalidCell(at))?
-                .as_ref()
                 .map_err(|_| EvalError::Model(ModelError::InvalidCell(at)))?;
             let mut scans = self.scans.borrow_mut();
             eval::evaluate_scanned(
-                formula,
+                &formula,
                 at,
                 (
                     self.base.model(),
@@ -449,16 +422,17 @@ impl<'a> Round<'a> {
             || output.values.len() > 1
             || !matches!(&output.values[0], Value::Error(_))
                 && (kind == Some(&FormulaKind::Dynamic)
-                    || engine.formulas[&at]
-                        .as_ref()
-                        .is_ok_and(Formula::array_result))
+                    || engine
+                        .formulas
+                        .get(at)
+                        .is_some_and(|f| f.is_ok_and(|f| f.array_result())))
                 && sheet.structured_at(at.row, at.column).is_none()
                 && sheet.is_anchor(at.row, at.column)
                 && sheet
                     .cell(at.row, at.column)
                     .is_none_or(|c| c.row_span == 1 && c.column_span == 1))
         .then_some(range);
-        let mut touched = BTreeSet::new();
+        let mut touched = Vec::new();
         if before != after {
             self.scans.get_mut().resize(before, after);
             self.resizes += 1;
@@ -469,22 +443,25 @@ impl<'a> Round<'a> {
                 for cell in members(old).skip(1) {
                     engine.owners.remove(&cell);
                     self.updates.remove(&cell);
-                    engine.index.users(cell, &mut touched);
+                    touched.push(cell);
                 }
             }
             if let Some(new) = after {
                 engine.spills.insert(at, new);
                 for cell in members(new).skip(1) {
                     engine.owners.insert(cell, at);
-                    engine.index.users(cell, &mut touched);
+                    touched.push(cell);
                 }
             }
         }
+        let mut touched = engine.users(touched);
         touched.remove(&at);
-        engine.index.set(at, output.dependencies);
+        engine.record_inputs(at, output.dependencies);
         if !touched.is_empty() {
-            let affected = engine.invalidate(touched);
-            for cell in affected {
+            // Results derived from the old extent may already be indexed.
+            self.scans.get_mut().forget();
+            let affected = engine.invalidate(&touched);
+            for cell in affected.iter() {
                 if cell != at && self.selected(engine, cell) && !self.failures.contains_key(&cell) {
                     self.mark_precedent(cell)?;
                     self.todo.insert(cell);

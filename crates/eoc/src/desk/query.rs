@@ -1,0 +1,216 @@
+use super::{Availability, Basis, Desk, Refused, Result, SearchFor, ViewReport, actions, describe};
+use crate::model::{
+    CellRange, ChangeSet, DocumentId, Model, ModelError, Object, ObjectId, Shape, SlideId,
+};
+use crate::{
+    Action, Boundary, CompositionId, EditTarget, Input, QueryError, Region, Search,
+    SelectionFormat, Session, TextRange,
+};
+
+/// A read of one document version. It changes nothing and may be asked again.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Query {
+    Info,
+    /// The changes that led to the current version.
+    Changes,
+    /// Up to `count` objects in document order.
+    Objects {
+        first: usize,
+        count: usize,
+    },
+    Text(EditTarget),
+    Slides,
+    View(u64),
+    Actions(u64),
+    SelectedText(u64),
+    SelectionFormat(Vec<EditTarget>),
+    Find(SearchFor),
+    Region(CellRange),
+    /// Where a candidate window belongs in the text of a view's composition.
+    ImeAnchor {
+        view: u64,
+        id: CompositionId,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Question {
+    pub basis: Basis,
+    pub query: Query,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Info {
+    pub version: super::Revision,
+    /// `None` for a document built from a model instead of a file format.
+    pub input: Option<Input>,
+    pub saved_revision: u64,
+    pub modified: bool,
+    pub read_only: bool,
+    /// Units read from the file and units it has, when the document came from one.
+    pub loaded: Option<(usize, usize)>,
+    pub objects: usize,
+    pub slides: usize,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ObjectKind {
+    Paragraph {
+        bytes: usize,
+    },
+    Table {
+        rows: u32,
+        columns: u32,
+        /// The sheet's name when the table is a worksheet.
+        sheet: Option<String>,
+    },
+    Chart,
+    Equation,
+    Drawing {
+        /// Bytes of a text box. Other shapes hold no text of their own.
+        text: Option<usize>,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ObjectInfo {
+    pub id: ObjectId,
+    pub slide: Option<SlideId>,
+    pub kind: ObjectKind,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SlideInfo {
+    pub id: SlideId,
+    pub hidden: bool,
+    pub notes: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Answer {
+    Info(Info),
+    Changes(ChangeSet),
+    Objects(Vec<ObjectInfo>),
+    Text(String),
+    Slides(Vec<SlideInfo>),
+    View(ViewReport),
+    Actions(Vec<(Action, Availability)>),
+    SelectedText(Vec<String>),
+    SelectionFormat(SelectionFormat),
+    Found(Vec<TextRange>),
+    Region(Region),
+    ImeAnchor { target: EditTarget, at: Boundary },
+}
+
+fn object(model: &Model, id: ObjectId) -> std::result::Result<ObjectInfo, ModelError> {
+    let kind = match model.object(id)? {
+        Object::Paragraph(text) => ObjectKind::Paragraph { bytes: text.len() },
+        Object::Table(table) => ObjectKind::Table {
+            rows: table.rows(),
+            columns: table.columns(),
+            sheet: model.sheet(id).map(|sheet| sheet.name.clone()),
+        },
+        Object::Chart(_) => ObjectKind::Chart,
+        Object::Equation(_) => ObjectKind::Equation,
+        Object::Drawing(drawing) => ObjectKind::Drawing {
+            text: match &drawing.shape {
+                Shape::TextBox(text) => Some(text.len()),
+                _ => None,
+            },
+        },
+    };
+    Ok(ObjectInfo {
+        id,
+        slide: model.slide_of(id)?,
+        kind,
+    })
+}
+
+impl Desk {
+    /// Answers from exactly the version the question names.
+    pub fn ask(
+        &self,
+        session: &Session<'_>,
+        id: DocumentId,
+        question: &Question,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Answer> {
+        let document = session.document(id)?;
+        let expected = question.basis.version(document.snapshot()?.version());
+        let snapshot = document.checked_snapshot(expected)?;
+        let model = snapshot.model();
+        Ok(match &question.query {
+            Query::Info => {
+                let info = session.document_info(id)?;
+                Answer::Info(Info {
+                    version: info.version.into(),
+                    input: info.input,
+                    saved_revision: info.saved_revision,
+                    modified: info.modified,
+                    read_only: document.is_read_only(),
+                    loaded: info
+                        .loading
+                        .map(|progress| (progress.body.loaded, progress.body.total)),
+                    objects: model.order().len(),
+                    slides: model.slides().len(),
+                })
+            }
+            Query::Changes => Answer::Changes(snapshot.changes().clone()),
+            Query::Objects { first, count } => {
+                let objects = model.order().iter().skip(*first).take(*count);
+                Answer::Objects(
+                    objects
+                        .map(|&id| object(model, id))
+                        .collect::<std::result::Result<_, _>>()?,
+                )
+            }
+            Query::Text(target) => Answer::Text(target.text(model)?.to_owned()),
+            Query::Slides => {
+                let slides = model.slides().iter().map(|&id| {
+                    Ok(SlideInfo {
+                        id,
+                        hidden: model.slide_hidden(id)?,
+                        notes: model.slide_notes(id)?.to_owned(),
+                    })
+                });
+                Answer::Slides(slides.collect::<std::result::Result<_, ModelError>>()?)
+            }
+            Query::View(number) => Answer::View(describe(session, *number, self.view(*number)?)?),
+            Query::Actions(number) => {
+                Answer::Actions(actions(session, self.view(*number)?, expected))
+            }
+            Query::SelectedText(number) => {
+                Answer::SelectedText(session.selected_text(self.view(*number)?)?)
+            }
+            Query::SelectionFormat(targets) => {
+                Answer::SelectionFormat(session.selection_format(expected, targets)?)
+            }
+            Query::Find(search) => {
+                let compiled = Search::new(&search.pattern, search.options)?;
+                Answer::Found(session.find_text(
+                    expected,
+                    &compiled,
+                    search.scope.clone(),
+                    cancelled,
+                )?)
+            }
+            Query::Region(range) => match session.region(expected, *range) {
+                Ok(region) => Answer::Region(region.value),
+                Err(QueryError::Model(error)) => return Err(error.into()),
+                Err(
+                    QueryError::Pagination(_) | QueryError::Calculating | QueryError::NotCalculated,
+                ) => return Err(ModelError::InternalError.into()),
+            },
+            Query::ImeAnchor { view, id } => {
+                let (target, at) = session.ime_anchor(self.view(*view)?, *id)?;
+                Answer::ImeAnchor { target, at }
+            }
+        })
+    }
+}
+
+impl From<crate::FileError> for Refused {
+    fn from(error: crate::FileError) -> Self {
+        super::Cause::File(error).into()
+    }
+}

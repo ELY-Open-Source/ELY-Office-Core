@@ -7,6 +7,7 @@ mod manifest;
 mod memory;
 mod operation;
 mod random;
+mod replay;
 mod round;
 mod run;
 mod sampling;
@@ -36,6 +37,19 @@ fn main() -> ExitCode {
         }
         ["run", manifest, plan, record] => run::Plan::read(Path::new(manifest), Path::new(plan))
             .and_then(|p| run::run(&p, Path::new(record))),
+        ["replay", manifest, record, prefixes @ ..] => std::env::current_exe()
+            .map_err(run::Error::Io)
+            .and_then(|path| {
+                let args = vec!["adapter".into()];
+                let (processes, unreported) = (Vec::new(), Vec::new());
+                let program = adapter::Program {
+                    path,
+                    args,
+                    processes,
+                    unreported,
+                };
+                replay::replay(Path::new(manifest), Path::new(record), prefixes, &program)
+            }),
         _ => {
             eprintln!("stage=arguments code=usage");
             return ExitCode::from(2);

@@ -110,11 +110,12 @@ fn contents(
     kind: Kind,
     mark: Option<&str>,
     remaining: &mut usize,
-) -> Result<String> {
+) -> Result<(String, NoteFormat)> {
     if !matches!(source.attribute((w, "type")), None | Some("normal")) {
         return Err(Error::Unsupported);
     }
     let mut body = String::new();
+    let mut format = NoteFormat::default();
     let mut first = true;
     for p in source.children().filter(Node::is_element) {
         if !p.has_tag_name((w, "p"))
@@ -139,6 +140,7 @@ fn contents(
         }
         let paragraph = collect(p, w)?;
         let mut text = paragraph.text.as_str();
+        let mut skipped = 0;
         if first {
             if let Some(custom) = mark
                 && !p.descendants().any(|n| n.has_tag_name((w, kind.mark())))
@@ -148,6 +150,7 @@ fn contents(
                     .is_some_and(|s| text.get(s.bytes.clone()) == Some(custom))
             {
                 text = &text[custom.len()..];
+                skipped = custom.len();
             }
             first = false;
         } else {
@@ -155,7 +158,9 @@ fn contents(
             body.push('\n');
         }
         charge(remaining, text.len())?;
+        let start = body.len();
         body.push_str(text);
+        super::note_format::read(p, w, &paragraph, (start, skipped), &mut format, remaining)?;
     }
     if first
         || body
@@ -164,13 +169,34 @@ fn contents(
     {
         return Err(Error::Unsupported);
     }
-    Ok(body)
+    super::note_format::simplify(&mut format, &body);
+    Ok((body, format))
 }
 
 #[derive(Default)]
 pub(super) struct Sources<'a>([Option<Source<'a>>; 2]);
 
 impl<'a> Sources<'a> {
+    pub(super) fn special(
+        &mut self,
+        book: &Opc<'a>,
+        kind: Kind,
+        tag: &str,
+    ) -> Result<Option<Node<'_, 'a>>> {
+        let slot = &mut self.0[kind as usize];
+        if slot.is_none() {
+            *slot = Source::open(book, kind)?;
+        }
+        let w = book.class.word();
+        Ok(slot.as_ref().and_then(|source| {
+            source
+                .ids
+                .values()
+                .filter_map(|&id| source.document.get_node(id))
+                .find(|note| note.attribute((w, "type")) == Some(tag))
+        }))
+    }
+
     pub(super) fn read(
         &mut self,
         book: &Opc<'a>,
@@ -186,8 +212,12 @@ impl<'a> Sources<'a> {
         let source = slot.as_ref().ok_or(Error::Unsupported)?.get(id(mark, w)?)?;
         let citation = custom(mark, w)?;
         charge(remaining, citation.as_ref().map_or(0, String::len))?;
-        let body = contents(source, w, kind, citation.as_deref(), remaining)?;
-        let note = Note { citation, body };
+        let (body, format) = contents(source, w, kind, citation.as_deref(), remaining)?;
+        let note = Note {
+            citation,
+            body,
+            format,
+        };
         Ok(match kind {
             Kind::Foot => ReferenceKind::Footnote(note),
             Kind::End => ReferenceKind::Endnote(note),
@@ -202,15 +232,15 @@ fn paragraphs(note: &Note, w: &str, kind: Kind) -> Result<String> {
         format!("<w:{}/>", kind.mark())
     };
     let mut result = String::new();
-    for (index, line) in note.body.split('\n').enumerate() {
-        result.push_str(&format!(r#"<w:p xmlns:w="{w}">"#));
+    for (index, item) in super::note_format::paragraphs(note, w)?
+        .into_iter()
+        .enumerate()
+    {
+        result.push_str(&format!(r#"<w:p xmlns:w="{w}">{}"#, item.properties));
         if index == 0 {
             result.push_str(&format!("<w:r>{mark}</w:r>"));
         }
-        if !line.is_empty() {
-            let run = crate::word::content("w:", line)?;
-            result.push_str(&format!("<w:r>{run}</w:r>"));
-        }
+        result.push_str(&item.runs);
         result.push_str("</w:p>");
         if result.len() > MAX_EXPANDED_BYTES {
             return Err(Error::Limit);

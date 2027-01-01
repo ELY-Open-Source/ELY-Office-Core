@@ -4,6 +4,7 @@ use eoc_model::{CalculatedValue as Value, PivotGroup, PivotItem, PivotPeriod, Pi
 use eoc_table::format::DateSystem;
 
 use super::dictionary::{Column, Fields, datetime};
+use super::notes::{Notes, carry, copy, prefixes};
 use super::{name, pair};
 use crate::{Conformance, Error, MAX_EXPANDED_BYTES, Result, xml::escape};
 
@@ -120,6 +121,7 @@ pub(super) fn definition(
     sheet: &str,
     rid: &str,
     system: DateSystem,
+    notes: Option<&Notes<'_, '_>>,
 ) -> Result<String> {
     let ns = class.sheet();
     let rel = class.rel();
@@ -128,8 +130,26 @@ pub(super) fn definition(
     let fields = maps.source.len();
     let source = pair(report.layout.source);
     let sheet = name(sheet)?;
+    let excel = report.layout.report.is_some();
+    let mut versions = String::new();
+    if let Some(notes) = notes {
+        prefixes(&mut versions, notes.cache, &["r"])?;
+        let written = [
+            "recordCount",
+            "saveData",
+            "refreshOnLoad",
+            "enableRefresh",
+            "refreshOnChange",
+            "invalid",
+            "refreshedBy",
+            "refreshedDate",
+        ];
+        carry(&mut versions, notes.cache, &written);
+    } else if excel {
+        versions.push_str(r#" createdVersion="6" refreshedVersion="6" minRefreshableVersion="3""#);
+    }
     let mut xml = format!(
-        r#"<pivotCacheDefinition xmlns="{ns}" xmlns:r="{rel}" r:id="{id}" recordCount="{rows}" saveData="1" refreshOnLoad="0" enableRefresh="1"><cacheSource type="worksheet"><worksheetSource sheet="{sheet}" ref="{source}"/></cacheSource><cacheFields count="{fields}">"#
+        r#"<pivotCacheDefinition xmlns="{ns}" xmlns:r="{rel}" r:id="{id}" recordCount="{rows}" saveData="1" refreshOnLoad="0" enableRefresh="1"{versions}><cacheSource type="worksheet"><worksheetSource sheet="{sheet}" ref="{source}"/></cacheSource><cacheFields count="{fields}">"#
     );
     let mut names: HashSet<_> = report
         .cache
@@ -141,7 +161,13 @@ pub(super) fn definition(
         let field = &report.cache.fields()[index];
         let col = &maps.columns[index];
         if i == index {
-            xml.push_str(&format!(r#"<cacheField name="{}">"#, name(field)?));
+            xml.push_str(&format!(r#"<cacheField name="{}""#, name(field)?));
+            match notes.and_then(|n| n.field(field)) {
+                Some([_, old]) => carry(&mut xml, old, &["name", "databaseField"]),
+                None if excel => xml.push_str(r#" numFmtId="0""#),
+                None => {}
+            }
+            xml.push('>');
             if !col.raw.values.is_empty() {
                 items(
                     &mut xml,
@@ -171,7 +197,11 @@ pub(super) fn definition(
             return Err(Error::Limit);
         }
     }
-    xml.push_str("</cacheFields></pivotCacheDefinition>");
+    xml.push_str("</cacheFields>");
+    if let Some(notes) = notes {
+        copy(&mut xml, notes.cache, "extLst")?;
+    }
+    xml.push_str("</pivotCacheDefinition>");
     Ok(xml)
 }
 

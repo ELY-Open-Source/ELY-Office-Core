@@ -79,7 +79,11 @@ fn connect(
         else {
             continue;
         };
-        for (key, &target) in [("start-shape", start), ("end-shape", end)] {
+        let sites = model.slide_object_settings(id)?.connection;
+        for (i, (key, &target)) in [("start-shape", start), ("end-shape", end)]
+            .into_iter()
+            .enumerate()
+        {
             let node = *frames.get(&target).ok_or(Error::Unrepresentable)?;
             check(matches!(
                 object_kind(model, target)?,
@@ -95,15 +99,24 @@ fn connect(
                     v.insert(key)
                 }
             };
-            if frame.attribute((DRAW, key)) != Some(value.as_str()) {
-                check(
-                    !frame.has_attribute((DRAW, "start-glue-point"))
-                        && !frame.has_attribute((DRAW, "end-glue-point")),
-                )?;
-                check(
-                    !frame.has_attribute((SVG, "d")) && !frame.has_attribute((DRAW, "line-skew")),
-                )?;
+            let moved = frame.attribute((DRAW, key)) != Some(value.as_str());
+            let glue = ["start-glue-point", "end-glue-point"][i];
+            let shape = drawing(model, target)?;
+            let old = glue::read(frame, glue, shape)?;
+            if !moved && old == sites[i] {
+                continue;
+            }
+            check(!frame.has_attribute((SVG, "d")) && !frame.has_attribute((DRAW, "line-skew")))?;
+            if moved {
                 attribute(frame, DRAW, key, value, edits)?;
+            }
+            match (sites[i], frame.attribute_node((DRAW, glue))) {
+                (Some(site), _) => {
+                    let number = glue::number(site, shape, node)?;
+                    attribute(frame, DRAW, glue, &number, edits)?;
+                }
+                (None, Some(stored)) => edits.replace(stored.range(), String::new()),
+                (None, None) => {}
             }
         }
     }

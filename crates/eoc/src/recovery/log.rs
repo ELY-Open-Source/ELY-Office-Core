@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, File};
+use std::fs;
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,14 +10,15 @@ use eoc_io::recovery::{RecoveryContent, RecoverySecret, Vault};
 use super::blocks::{ENTRY, Index, PackWriter, WRITE_BUFFER, numbered, split};
 use super::format::{self, BlockId, CursorRange, Manifest, SaveIntent, Saves, Table};
 use super::retention::{self, Limits, Retention};
+use super::transfer::Received;
 use super::{
-    BRANCH, Branch, BranchId, Error, OWNER, Origin, PACKS, POINT, POINTS, PointRef, READERS, SAVES,
-    Store, close_branch, files, remove_closed, try_lock,
+    BRANCH, Branch, BranchId, Error, Fault, OWNER, Origin, PACKS, POINT, POINTS, PointRef, READERS,
+    SAVES, Store, close_branch, files, remove_closed, try_lock,
 };
 use crate::model::memory::{Category, Charge, Priority, Scope};
 use crate::model::{DocumentId, ModelError, Snapshot, Version};
 use crate::show::session::Checkpoint;
-use crate::storage::{CommitError, OperationId, Receipt, Resolution, Write, durable};
+use crate::storage::{CommitError, Held, OperationId, Receipt, Resolution, Write, durable};
 use crate::{Autosave, EditTarget, Running, Session, View, WriteProgress};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -100,17 +101,79 @@ impl Written {
     }
 }
 
+pub(super) enum Content {
+    Own(Box<RecoveryContent>),
+    Received(Received),
+}
+
+/// A stream, or only its name when it is the same as in the last point.
+type Piece<'a> = (String, Option<&'a [u8]>);
+
+impl Content {
+    fn pieces(&self, last: Option<&Last>) -> Result<Vec<Piece<'_>>, Error> {
+        match self {
+            Self::Own(content) => {
+                let earlier = last.and_then(|last| last.content.own());
+                Ok(content
+                    .streams()?
+                    .into_iter()
+                    .map(|stream| {
+                        let same = earlier.is_some_and(|e| content.shares(e, &stream.name));
+                        (stream.name, (!same).then_some(stream.bytes))
+                    })
+                    .collect())
+            }
+            Self::Received(received) => {
+                if let Some(base) = received.base
+                    && last.is_none_or(|last| last.sequence != base)
+                {
+                    return Err(Fault::Missing.into());
+                }
+                Ok(received
+                    .streams
+                    .iter()
+                    .map(|(name, bytes)| (name.clone(), bytes.as_deref()))
+                    .collect())
+            }
+        }
+    }
+
+    fn own(&self) -> Option<&RecoveryContent> {
+        match self {
+            Self::Own(content) => Some(content),
+            Self::Received(_) => None,
+        }
+    }
+
+    fn converted(&self) -> bool {
+        match self {
+            Self::Own(content) => !content.conversion().is_empty(),
+            Self::Received(received) => received.converted,
+        }
+    }
+
+    /// The bytes of one stream, if this process has them.
+    fn bytes(&self, name: &str) -> Result<Option<Vec<u8>>, Error> {
+        let Some(content) = self.own() else {
+            return Ok(None);
+        };
+        let found = content.streams()?.into_iter().find(|s| s.name == name);
+        Ok(found.map(|stream| stream.bytes.to_vec()))
+    }
+}
+
 /// One version ready to be written, detached from the session that produced it.
 pub struct Capture {
-    branch: BranchId,
-    version: Version,
-    saved_revision: u64,
-    had_history: bool,
-    typing: bool,
-    content: Arc<RecoveryContent>,
-    objects: u32,
-    cursor: Vec<CursorRange>,
-    show: Vec<u8>,
+    /// `None` when it was captured for whichever log its document has in the host.
+    pub(super) branch: Option<BranchId>,
+    pub(super) version: Version,
+    pub(super) saved_revision: u64,
+    pub(super) had_history: bool,
+    pub(super) typing: bool,
+    pub(super) content: Arc<Content>,
+    pub(super) objects: u32,
+    pub(super) cursor: Vec<CursorRange>,
+    pub(super) show: Vec<u8>,
 }
 
 impl Capture {
@@ -127,7 +190,7 @@ impl Capture {
 
 struct Disk {
     room: Charge,
-    _owner: File,
+    _owner: Held,
     vault: Vault,
     index: Index,
 }
@@ -136,7 +199,7 @@ struct Last {
     sequence: u64,
     version: Version,
     streams: HashMap<String, Vec<BlockId>>,
-    content: Arc<RecoveryContent>,
+    content: Arc<Content>,
 }
 
 struct State {
@@ -218,26 +281,14 @@ impl Session<'_> {
         limits: Limits,
     ) -> Result<RecoveryLog, Error> {
         let package = self.package(id)?;
-        Ok(RecoveryLog {
-            store: store.clone(),
-            document: id,
-            branch: BranchId::new()?,
-            app: package.input().app(),
-            origin,
-            parent,
+        RecoveryLog::new(
+            store,
+            (id, package.input().app()),
+            (origin, parent),
             limits,
-            secret: package.recovery_secret(),
-            scope: self.lookup(id)?.account.scope(Priority::Essential),
-            closing: AtomicBool::new(false),
-            state: Mutex::new(State {
-                disk: None,
-                next: 1,
-                points: Vec::new(),
-                last: None,
-                saves: Saves::default(),
-                closed: false,
-            }),
-        })
+            package.recovery_secret(),
+            self.lookup(id)?.account.scope(Priority::Essential),
+        )
     }
 
     /// `None` when a save already holds this content.
@@ -247,13 +298,27 @@ impl Session<'_> {
         snapshot: &Snapshot,
         view: Option<&View>,
     ) -> Result<Option<Capture>, Error> {
-        let version = snapshot.version();
-        if version.document != log.document
-            || view.is_some_and(|view| view.document() != log.document)
-        {
+        if snapshot.version().document != log.document {
             return Err(Error::WrongDocument);
         }
-        let document = self.document(log.document)?;
+        let earlier = log.earlier()?;
+        let earlier = earlier.as_deref().and_then(Content::own);
+        self.capture(Some(log.branch), snapshot, view, earlier)
+    }
+
+    pub(super) fn capture(
+        &self,
+        branch: Option<BranchId>,
+        snapshot: &Snapshot,
+        view: Option<&View>,
+        earlier: Option<&RecoveryContent>,
+    ) -> Result<Option<Capture>, Error> {
+        let version = snapshot.version();
+        let id = version.document;
+        if view.is_some_and(|view| view.document() != id) {
+            return Err(Error::WrongDocument);
+        }
+        let document = self.document(id)?;
         match document.needs_write(snapshot) {
             Ok(true) => {}
             Ok(false)
@@ -262,11 +327,8 @@ impl Session<'_> {
             }
             Err(error) => return Err(error.into()),
         }
-        let earlier = log.earlier()?;
-        let package = self.package(log.document)?;
-        let content = self.commit(log.document, || {
-            package.capture_recovery(snapshot, earlier.as_deref())
-        })?;
+        let package = self.package(id)?;
+        let content = self.commit(id, || package.capture_recovery(snapshot, earlier))?;
         let current = document.snapshot()?.version() == version;
         let (cursor, had_history) = if current {
             let cursor = view
@@ -281,12 +343,12 @@ impl Session<'_> {
             (Vec::new(), version.revision > 0)
         };
         Ok(Some(Capture {
-            branch: log.branch,
+            branch,
             version,
             saved_revision: document.saved_revision()?,
             had_history,
-            typing: !self.file_state(log.document)?.inputs.is_empty(),
-            content: Arc::new(content),
+            typing: !self.file_state(id)?.inputs.is_empty(),
+            content: Arc::new(Content::Own(Box::new(content))),
             objects: u32::try_from(snapshot.model().order().len())
                 .map_err(|_| Error::InternalError)?,
             cursor,
@@ -298,19 +360,7 @@ impl Session<'_> {
     pub fn finish_recovery(&self, log: &RecoveryLog) -> Result<(), Error> {
         let document = self.document(log.document)?;
         let revision = document.snapshot()?.version().revision;
-        if document.is_modified()? {
-            return Err(Error::Unsaved { revision });
-        }
-        log.end(
-            |state| {
-                if state.saves.open.is_empty() {
-                    Ok(())
-                } else {
-                    Err(Error::Unsaved { revision })
-                }
-            },
-            true,
-        )
+        log.finish(revision, document.is_modified()?)
     }
 }
 
@@ -329,6 +379,67 @@ struct Stored {
 }
 
 impl RecoveryLog {
+    fn new(
+        store: &Store,
+        (document, app): (DocumentId, crate::DocumentApp),
+        (origin, parent): (Option<Origin>, Option<PointRef>),
+        limits: Limits,
+        secret: RecoverySecret,
+        scope: Scope,
+    ) -> Result<Self, Error> {
+        Ok(Self {
+            store: store.clone(),
+            document,
+            branch: BranchId::new()?,
+            app,
+            origin,
+            parent,
+            limits,
+            secret,
+            scope,
+            closing: AtomicBool::new(false),
+            state: Mutex::new(State {
+                disk: None,
+                next: 1,
+                points: Vec::new(),
+                last: None,
+                saves: Saves::default(),
+                closed: false,
+            }),
+        })
+    }
+
+    /// Open the branch of an unprotected document that lives in another process.
+    pub fn for_worker(
+        store: &Store,
+        document: (DocumentId, crate::DocumentApp),
+        history: (Option<Origin>, Option<PointRef>),
+        limits: Limits,
+        scope: Scope,
+    ) -> Result<Self, Error> {
+        let secret = RecoverySecret::none();
+        Self::new(store, document, history, limits, secret, scope)
+    }
+
+    /// Take in what `Capture::encode` produced for this document.
+    pub fn receive(&self, data: &[u8]) -> Result<Capture, Error> {
+        Capture::decode(data, self.document, &self.scope)
+    }
+
+    /// End the branch of a document whose content is in its file.
+    pub fn finish(&self, revision: u64, modified: bool) -> Result<(), Error> {
+        self.end(
+            |state| {
+                if modified || !state.saves.open.is_empty() {
+                    Err(Error::Unsaved { revision })
+                } else {
+                    Ok(())
+                }
+            },
+            true,
+        )
+    }
+
     pub fn branch(&self) -> BranchId {
         self.branch
     }
@@ -349,7 +460,7 @@ impl RecoveryLog {
         Ok(state)
     }
 
-    fn earlier(&self) -> Result<Option<Arc<RecoveryContent>>, Error> {
+    fn earlier(&self) -> Result<Option<Arc<Content>>, Error> {
         Ok(self.state()?.last.as_ref().map(|l| Arc::clone(&l.content)))
     }
 
@@ -460,22 +571,29 @@ impl RecoveryLog {
         let packs = self.directory().join(PACKS);
         let step = at(Step::Blocks);
         let mut fresh = HashSet::new();
-        let streams = capture.content.streams()?;
-        let total = streams.iter().map(|stream| stream.bytes.len() as u64).sum();
+        let streams = capture.content.pieces(last)?;
+        let total = streams.iter().map(|(_, b)| b.map_or(0, <[u8]>::len) as u64);
+        let total = total.sum();
         let mut written = 0;
         progress(WriteProgress { written, total });
-        for stream in streams {
+        for (name, bytes) in streams {
             self.check(cancel)?;
             let same = last
-                .filter(|last| capture.content.shares(&last.content, &stream.name))
-                .and_then(|last| last.streams.get(&stream.name))
+                .filter(|_| bytes.is_none())
+                .and_then(|last| last.streams.get(&name))
                 .filter(|ids| ids.iter().all(|id| disk.index.contains(id)));
             let ids = if let Some(ids) = same {
                 out.reused_blocks += ids.len();
                 ids.clone()
             } else {
+                // The blocks of an unchanged stream can be gone from disk, then it is written again.
+                let lost = match bytes {
+                    Some(_) => None,
+                    None => Some(capture.content.bytes(&name)?.ok_or(Fault::Missing)?),
+                };
+                let data = bytes.or(lost.as_deref()).unwrap_or_default();
                 let mut ids = Vec::new();
-                for data in split(stream.bytes) {
+                for data in split(data) {
                     self.check(cancel)?;
                     let id = disk.vault.name(data);
                     if disk.index.contains(&id) || !fresh.insert(id) {
@@ -507,8 +625,8 @@ impl RecoveryLog {
                 }
                 ids
             };
-            out.streams.insert(stream.name, ids);
-            written += stream.bytes.len() as u64;
+            out.streams.insert(name, ids);
+            written += bytes.map_or(0, <[u8]>::len) as u64;
             progress(WriteProgress { written, total });
         }
         let mut positions = HashMap::new();
@@ -537,7 +655,9 @@ impl RecoveryLog {
         hooks: Hooks<'_>,
         cancel: &AtomicBool,
     ) -> Result<Written, Error> {
-        if capture.branch != self.branch {
+        if capture.version.document != self.document
+            || capture.branch.is_some_and(|branch| branch != self.branch)
+        {
             return Err(Error::WrongDocument);
         }
         let mut state = self.state()?;
@@ -576,7 +696,7 @@ impl RecoveryLog {
             calculation: capture.version.calculation,
             saved_revision: capture.saved_revision,
             had_history: capture.had_history,
-            converted: !capture.content.conversion().is_empty(),
+            converted: capture.content.converted(),
             typing: capture.typing,
             blocks: std::mem::take(&mut stored.blocks),
         };

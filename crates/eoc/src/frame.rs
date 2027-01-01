@@ -149,8 +149,8 @@ impl Frame {
             .invalidated
             .iter()
             .chain(&changes.updated)
-            .chain(changes.cells.iter().map(|cell| &cell.table))
             .copied()
+            .chain(changes.cells.tables())
             .collect();
         let (before, after) = (base.list.commands(), self.list.commands());
         // A command kept at the same place in the paint order blends the same way.

@@ -39,10 +39,10 @@ fn filled_formulas_share_code_across_digit_boundaries_and_rebind_after_an_edit()
     let mut calc = Calculator::default();
     let report = run(&mut calc, &doc, Command::Edit);
     assert_eq!((calc.parsed, calc.reused), (1, 119));
-    let first = calc.formulas[&at(0, 1)].as_ref().unwrap();
+    let first = calc.formulas.get(at(0, 1)).unwrap().unwrap();
     for row in 0..120 {
         let cell = at(row, 1);
-        let current = calc.formulas[&cell].as_ref().unwrap();
+        let current = calc.formulas.get(cell).unwrap().unwrap();
         assert!(std::ptr::eq(first.nodes(), current.nodes()));
         assert_eq!(
             report.snapshot.confirmed_result(cell),

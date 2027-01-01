@@ -1,9 +1,12 @@
-use eoc_model::{CellRange, PivotField, PivotFunction as Function, PivotLayout, PivotMeasure};
+use eoc_model::{
+    CellRange, PivotField, PivotFunction as Function, PivotLayout, PivotMeasure, PivotReport, Table,
+};
+use eoc_table::pivot::Frame;
 use roxmltree::Node;
 
 use super::{
-    Bound, attr, child, children, count, decode_name, fields, flag, index, known, number, origin,
-    spend,
+    Bound, attr, child, children, count, decode_name, excel, extension, fields, flag, harvest,
+    index, known, number, origin, spend,
 };
 use crate::{Error, Result};
 
@@ -23,6 +26,96 @@ const FUNCTIONS: [(Function, &str); 11] = [
 
 pub(super) fn name(f: Function) -> &'static str {
     FUNCTIONS.iter().find(|(a, _)| *a == f).unwrap().1
+}
+
+// Settings of the user interface and of formatting, which a refresh carries over.
+const TABLE_NOTES: &[&str] = &[
+    "applyNumberFormats",
+    "applyBorderFormats",
+    "applyFontFormats",
+    "applyPatternFormats",
+    "applyAlignmentFormats",
+    "applyWidthHeightFormats",
+    "autoFormatId",
+    "useAutoFormatting",
+    "preserveFormatting",
+    "itemPrintTitles",
+    "fieldPrintTitles",
+    "indent",
+    "showDrill",
+    "printDrill",
+    "showMemberPropertyTips",
+    "showDataTips",
+    "enableDrill",
+    "enableFieldProperties",
+    "enableWizard",
+    "fieldListSortAscending",
+    "editData",
+    "disableFieldList",
+    "showCalcMbrs",
+    "showDropZones",
+    "showItems",
+    "showMultipleLabel",
+    "customListSort",
+    "asteriskTotals",
+    "tag",
+    "published",
+    "immersive",
+    "chartFormat",
+    "pageStyle",
+    "pivotTableStyle",
+    "vacatedStyle",
+    "rowHeaderCaption",
+    "colHeaderCaption",
+];
+
+const FIELD_NOTES: &[&str] = &[
+    "showDropDowns",
+    "dragToRow",
+    "dragToCol",
+    "dragToPage",
+    "dragToData",
+    "dragOff",
+    "topAutoShow",
+    "itemPageCount",
+    "insertPageBreak",
+    "nonAutoSortDefault",
+    "sortType",
+    "subtotalTop",
+];
+
+// Settings that change the cells of a report. Only the listed value is understood.
+const TABLE_RULES: &[(&str, bool)] = &[
+    ("dataOnRows", false),
+    ("mergeItem", false),
+    ("gridDropZones", false),
+    ("showEmptyRow", false),
+    ("showEmptyCol", false),
+    ("showError", false),
+    ("subtotalHiddenItems", false),
+    ("pageOverThenDown", false),
+    ("showMissing", true),
+    ("showHeaders", true),
+];
+
+const FIELD_RULES: &[(&str, bool)] = &[("insertBlankRow", false), ("autoShow", false)];
+
+fn settings(
+    node: Node<'_, '_>,
+    names: &[&'static str],
+    notes: &[&'static str],
+    rules: &[(&'static str, bool)],
+    elements: &[&str],
+) -> Result<()> {
+    let mut all = [names, notes].concat();
+    all.extend(rules.iter().map(|&(name, _)| name));
+    known(node, &all, elements)?;
+    for &(name, value) in rules {
+        if flag(node, name)?.is_some_and(|stored| stored != value) {
+            return Err(Error::Unsupported);
+        }
+    }
+    Ok(())
 }
 
 fn measure(field: Node<'_, '_>, bound: &Bound) -> Result<PivotMeasure> {
@@ -108,14 +201,16 @@ fn axis(
     source: &[Node<'_, '_>],
     bound: &Bound,
     measures: usize,
+    excel: bool,
     budget: &mut usize,
-) -> Result<Vec<PivotField>> {
+) -> Result<(Vec<PivotField>, harvest::Keys)> {
     let (name, items, element) = match key {
         "rowFields" => ("axisRow", "rowItems", "field"),
         "colFields" => ("axisCol", "colItems", "field"),
         _ => ("axisPage", "", "pageField"),
     };
     let mut fields = Vec::new();
+    let mut keys = Vec::new();
     let mut limits = Vec::new();
     let mut data = false;
     if let Some(list) = child(root, key)? {
@@ -149,13 +244,13 @@ fn axis(
             };
             let pivot = *source.get(id).ok_or(Error::InvalidXml)?;
             limits.push(item_count(pivot)?);
-            fields.push(fields::field(
-                pivot,
-                &bound.fields[id],
-                name,
-                selected,
-                budget,
-            )?);
+            if excel && name != "axisPage" && flag(pivot, "showAll")? != Some(false) {
+                return Err(Error::Unsupported);
+            }
+            let (field, items) =
+                fields::field(pivot, &bound.fields[id], name, selected, excel, budget)?;
+            fields.push(field);
+            keys.push(items);
         }
         count(list, positions)?;
     }
@@ -165,16 +260,18 @@ fn axis(
     if key == "colFields" && measures > 1 && !data {
         return Err(Error::Unsupported);
     }
-    Ok(fields)
+    Ok((fields, keys))
 }
 
 pub(super) fn read(
     node: Node<'_, '_>,
     output: CellRange,
     bound: &Bound,
+    sheet: &Table,
     budget: &mut usize,
 ) -> Result<PivotLayout> {
-    known(
+    let excel = excel(node);
+    settings(
         node,
         &[
             "name",
@@ -185,7 +282,6 @@ pub(super) fn read(
             "colGrandTotals",
             "compact",
             "compactData",
-            "dataOnRows",
             "dataPosition",
             "outline",
             "outlineData",
@@ -194,6 +290,8 @@ pub(super) fn read(
             "updatedVersion",
             "minRefreshableVersion",
         ],
+        TABLE_NOTES,
+        TABLE_RULES,
         &[
             "location",
             "pivotFields",
@@ -203,10 +301,12 @@ pub(super) fn read(
             "colItems",
             "pageFields",
             "dataFields",
+            "pivotTableStyleInfo",
+            "extLst",
         ],
     )?;
-    if flag(node, "dataOnRows")? == Some(true) {
-        return Err(Error::Unsupported);
+    if let Some(list) = child(node, "extLst")? {
+        extension::check(list)?;
     }
     spend(budget, node.range().len())?;
     let mut layout = PivotLayout::new(
@@ -228,7 +328,7 @@ pub(super) fn read(
         return Err(Error::InvalidXml);
     }
     for &pivot in &pivots {
-        known(
+        settings(
             pivot,
             &[
                 "axis",
@@ -240,6 +340,8 @@ pub(super) fn read(
                 "multipleItemSelectionAllowed",
                 "includeNewItemsInFilter",
             ],
+            FIELD_NOTES,
+            FIELD_RULES,
             &["items"],
         )?;
     }
@@ -251,9 +353,11 @@ pub(super) fn read(
         count(list, layout.values.len())?;
     }
     let n = layout.values.len();
-    layout.rows = axis(node, "rowFields", &pivots, bound, n, budget)?;
-    layout.columns = axis(node, "colFields", &pivots, bound, n, budget)?;
-    layout.pages = axis(node, "pageFields", &pivots, bound, n, budget)?;
+    let (rows, row_keys) = axis(node, "rowFields", &pivots, bound, n, excel, budget)?;
+    let (columns, column_keys) = axis(node, "colFields", &pivots, bound, n, excel, budget)?;
+    layout.rows = rows;
+    layout.columns = columns;
+    layout.pages = axis(node, "pageFields", &pivots, bound, n, excel, budget)?.0;
     let location = child(node, "location")?.ok_or(Error::InvalidXml)?;
     known(
         location,
@@ -278,9 +382,35 @@ pub(super) fn read(
             .map(number)
             .transpose()?
             .is_some_and(|n| n > 1)
-        || index(location, "firstDataRow")? != layout.columns.len() + 1
-        || index(location, "firstDataCol")? != layout.rows.len()
     {
+        return Err(Error::Unsupported);
+    }
+    let first = [
+        index(location, "firstDataRow")?,
+        index(location, "firstDataCol")?,
+    ];
+    if excel {
+        let mut report = PivotReport {
+            values_row: n > 1 && layout.columns.is_empty() && first[0] == 2,
+            ..PivotReport::default()
+        };
+        let frame = Frame::new(&layout, &report);
+        let rows = harvest::lines(node, "rowItems", &row_keys)?;
+        let columns = harvest::lines(node, "colItems", &column_keys)?;
+        let size = [
+            frame.first_data_row() as usize + rows.len(),
+            (frame.first_data_column() as usize + columns.len())
+                .max(1 + usize::from(!layout.pages.is_empty())),
+        ];
+        // A report whose cells do not follow the rules is kept as it is.
+        if first != [frame.header_rows, frame.first_data_column()].map(|n| n as usize)
+            || size != [output.row_count, output.column_count].map(|n| n as usize)
+        {
+            return Err(Error::Unsupported);
+        }
+        harvest::texts(&layout, &mut report, sheet, output, &rows, &columns);
+        layout.report = Some(report);
+    } else if first != [layout.columns.len() + 1, layout.rows.len()] {
         return Err(Error::Unsupported);
     }
     layout.validate().map_err(|_| Error::Unsupported)?;

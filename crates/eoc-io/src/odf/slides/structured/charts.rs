@@ -158,6 +158,8 @@ pub(super) fn create(model: &Model, chart: &Chart, version: OdfVersion) -> Resul
     let source = data(model, chart)?;
     let mut plain = table(model, source)?.clone();
     let mut chart = chart.clone();
+    // The chart titles of ODF take their language from the document defaults.
+    chart.look.language = None;
     // ODF local series names are label-cell references. Allocate cells only for unbound labels.
     for series in &mut chart.series {
         if series.name_cell.is_none() && !series.name.is_empty() {
@@ -240,6 +242,9 @@ pub(super) fn update(
     let chart = rebind(after.1, &BTreeMap::from([(destination, sheet)]))?;
     if old == next && chart == *original {
         return Ok(xml.to_owned());
+    }
+    if chart.look != original.look {
+        return Err(Error::Unrepresentable);
     }
     if (old.rows(), old.columns()) != (next.rows(), next.columns()) {
         return Err(Error::Unrepresentable);

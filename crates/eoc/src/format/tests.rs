@@ -145,7 +145,10 @@ fn paint_preserves_values_spans_and_unselected_cells_and_undoes_once() -> Result
     let painted = session.paint_format(start.version(), EditTarget::Object(source), &targets)?;
     assert_eq!(painted.version().revision, start.version().revision + 1);
     assert_eq!(painted.changes().updated, [table, other, text].into());
-    assert_eq!(painted.changes().cells, [anchor, blank, across].into());
+    assert_eq!(
+        painted.changes().cells,
+        eoc_model::CellSet::from([anchor, blank, across])
+    );
     assert!(painted.changes().styles.is_empty());
     assert_eq!(painted.model().object(text)?, start.model().object(text)?);
     assert_eq!(painted.model().object_style(text)?, Some(style));

@@ -42,6 +42,7 @@ pub use conversion::{
 };
 pub use encryption::Encryption;
 use eoc_model::memory::MemoryError;
+use eoc_model::quota::{self, Quota};
 use eoc_model::{Document, Model, ModelError, Object, ObjectId, Shape, Snapshot, TableError};
 pub use external::{ExternalGrant, ExternalKind, ExternalLink, ExternalNotice};
 pub use format::{Conformance, DocumentApp, FileFormat, ImportFormat, Input, OdfVersion};
@@ -55,7 +56,7 @@ pub use repair::{Repair, RepairedCopy, repair_copy};
 pub use stream::{StreamPeaks, StreamPhase, StreamProgress};
 pub use xml::MAX_DEPTH as MAX_XML_DEPTH;
 
-pub const MAX_EXPANDED_BYTES: usize = 256 * 1024 * 1024;
+pub const MAX_EXPANDED_BYTES: usize = Quota::ExpandedBytes.platform_default() as usize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -105,6 +106,12 @@ impl From<MemoryError> for Error {
 impl From<eoc_render::ImageError> for Error {
     fn from(value: eoc_render::ImageError) -> Self {
         Self::Image(value)
+    }
+}
+
+impl From<quota::Exceeded> for Error {
+    fn from(_: quota::Exceeded) -> Self {
+        Self::Limit
     }
 }
 
@@ -191,7 +198,7 @@ fn same_references(
     expected: &[eoc_model::TextReference],
     actual: &[eoc_model::TextReference],
 ) -> bool {
-    use eoc_model::ReferenceKind::Field;
+    use eoc_model::ReferenceKind::{Endnote, Field, Footnote};
     expected.len() == actual.len()
         && expected.iter().zip(actual).all(|(a, b)| {
             a.bytes == b.bytes
@@ -200,6 +207,10 @@ fn same_references(
                         left.dirty == right.dirty
                             && left.locked == right.locked
                             && left.code() == right.code()
+                    }
+                    // The body format is not part of the exchanged note content.
+                    (Footnote(left), Footnote(right)) | (Endnote(left), Endnote(right)) => {
+                        left.citation == right.citation && left.body == right.body
                     }
                     (a, b) => a == b,
                 }

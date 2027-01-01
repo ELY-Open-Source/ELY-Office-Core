@@ -1,6 +1,6 @@
 from dataclasses import replace
 
-from gen.flow import COLUMNS, Unclear, paginate
+from gen.flow import COLUMNS, PROBE, SWAPPED, Unclear, paginate
 from gen.kernel import output, run
 
 FILL = "连续编辑"
@@ -49,7 +49,7 @@ def first_clear(blocks, indexes, build):
     raise ValueError("no clear position")
 
 
-def runs(blocks, layout, plain):
+def runs(blocks, layout, plain, probes):
     places = {b.key: i for i, b in enumerate(blocks)}
     middle = plain[len(plain) // 2:]
     roomy = [places[b.key] for b in middle if 10 <= len(b.text) <= COLUMNS - 6]
@@ -76,6 +76,7 @@ def runs(blocks, layout, plain):
         "paste": first_clear(blocks, roomy, lambda i: typed("paste", blocks, i, 2000)),
         "reflow.local": {**one, "operation": "local_reflow"},
         "reflow.all": run("command_reflow", {}, {"pages": layout.page}),
+        "replace.all": run("replace_all", {"search": PROBE, "text": SWAPPED}, {"count": probes, "pages": layout.page}),
         "save": run("save", one["target"], kept), "save_as": run("save_as", one["target"], kept),
         "reopen": run("reopen", {**opened, "text": "重"}, seen),
         "close": run("close", {}, {"closed": True}), **output(layout.page),

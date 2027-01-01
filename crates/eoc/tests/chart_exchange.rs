@@ -83,6 +83,7 @@ fn mixed(table: ObjectId) -> Chart {
         primary: axes("A", "B", true),
         secondary: axes("D", "E", false),
         legend: Some(LegendPosition::Bottom),
+        look: Default::default(),
     }
 }
 

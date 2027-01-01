@@ -1,17 +1,24 @@
 #![deny(unsafe_code)]
 
 mod caret;
+mod cell;
 pub mod chart;
 mod cpu;
 mod display;
 mod geometry;
+#[cfg(feature = "gpu")]
+pub mod gpu;
 mod graphic;
 mod grid;
 mod image;
 pub mod math;
+mod passage;
+mod plate;
+mod scene;
 #[allow(unsafe_code)]
 pub mod simd;
 mod tabs;
+mod tiles;
 mod viewport;
 pub use tabs::paragraph_tabs;
 
@@ -20,20 +27,33 @@ use eoc_model::{ModelError, ObjectId};
 use std::num::NonZeroU64;
 
 pub use caret::{CaretLine, Flow};
+pub use cell::{
+    CellArea, CellLine, CellScene, CellSurface, CellTarget, LineRun, dash_lengths, pattern_bits,
+    relief,
+};
 pub use cpu::{CpuTile, Layer};
 pub use display::{Command, DisplayList, Draw, FrameKey, Overlay, Part, Target};
 pub use geometry::{
     DEFAULT_TILE_TWIPS, DevicePoint, DeviceRect, EMU_PER_LOGICAL_PX, EMU_PER_PT, EMU_PER_TWIP,
-    MAX_EMU, Point, Rect, Rotation, TWIPS_PER_INCH, TWIPS_PER_LOGICAL_PX,
+    MAX_EMU, Point, Rect, Rotation, TWIPS_PER_INCH, TWIPS_PER_LOGICAL_PX, nearest,
 };
 pub use graphic::{
-    GlyphCanvas, PositionedSlideLine, SlideHit, SlideHitMap, SlideRegion, SlideTextInk,
-    SlideTextLine, gradient_color, layout_slide_text, styled_ranges, text_style,
+    GlyphCanvas, Letters, PositionedSlideLine, SlideHit, SlideHitMap, SlideRegion, SlideTextInk,
+    SlideTextLine, gradient_color, is_vector, layout_slide_text, paint_border, paint_picture,
+    picture_layer, styled_ranges, text_style,
 };
 pub use grid::{Grid, MergeIndex};
 pub use image::{
     DecodedImage, ImageError, ImageFormat, ImageNotice, ImagePage, MAX_PIXEL_BYTES, check_picture,
     decode_image, decode_image_with_fonts, decode_picture, picture_data,
+};
+pub use passage::{Passage, blend};
+pub use plate::{Affine, Contour, Ink, Join, Mark, Picture, Plate};
+pub use scene::{
+    Alpha, Canvas, Image, ImageFrame, PixelFormat, Placement, Scene, SceneLayer, Source,
+};
+pub use tiles::{
+    CpuTiles, Fill, PixelTile, PlacedTile, Reason, Redraw, TILE, TileFormat, TileFrame, TileId,
 };
 pub use viewport::Viewport;
 

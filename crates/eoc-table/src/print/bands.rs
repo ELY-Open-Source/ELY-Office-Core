@@ -14,6 +14,8 @@ struct Tracks<'a> {
     axis: &'a Axis,
     title: Option<Range<u32>>,
     breaks: &'a [u32],
+    /// Unscaled extent of the headings on every page.
+    head: u64,
     available: u64,
 }
 
@@ -43,7 +45,8 @@ impl Tracks<'_> {
             });
             let reserved = title
                 .as_ref()
-                .map_or(0, |t| self.axis.edge(t.end) - self.axis.edge(t.start));
+                .map_or(0, |t| self.axis.edge(t.end) - self.axis.edge(t.start))
+                + self.head;
             let mut next = self
                 .axis
                 .through(self.axis.edge(start) + capacity.saturating_sub(reserved))
@@ -175,6 +178,7 @@ pub(super) fn pages(
     columns: &Axis,
     settings: &SheetPrintSettings,
     areas: &[PrintArea],
+    heads: [u64; 2],
     limit: usize,
 ) -> Result<Vec<PrintPage>> {
     let (width, height) = settings.page_size();
@@ -185,6 +189,7 @@ pub(super) fn pages(
             axis: rows,
             title: settings.repeat_rows.as_ref().and_then(|r| visible(rows, r)),
             breaks: if manual { &settings.row_breaks } else { &[] },
+            head: heads[1],
             available: height - top - bottom,
         },
         columns: Tracks {
@@ -194,6 +199,7 @@ pub(super) fn pages(
                 .as_ref()
                 .and_then(|r| visible(columns, r)),
             breaks: if manual { &settings.column_breaks } else { &[] },
+            head: heads[0],
             available: width - left - right,
         },
         areas,

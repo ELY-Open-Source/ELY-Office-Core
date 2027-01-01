@@ -68,6 +68,7 @@ impl Cost {
             }
             Object::Chart(chart) => {
                 self.add(chart.title.len());
+                self.add(chart.look.language.as_ref().map_or(0, String::len));
                 self.slice(&chart.series);
             }
             Object::Equation(value) => self.equation(value),

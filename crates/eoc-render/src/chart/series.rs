@@ -26,13 +26,21 @@ fn coordinates(series: &Series, data: &SeriesData, i: usize) -> Result<Option<Po
     Ok(Some(Point { x, y }))
 }
 
-fn band_width(plot: Rect, axes: ChartAxes, count: u32) -> f64 {
+// The step between bars of one group and the painted width of each bar.
+fn bar_widths(plot: Rect, axes: ChartAxes, count: u32, gap: Option<u16>) -> [f64; 2] {
     let span = if axes.horizontal {
         plot.bottom - plot.top
     } else {
         plot.right - plot.left
     };
-    span / axes.category_span() * 0.76 / f64::from(count)
+    let slot = span / axes.category_span();
+    match gap {
+        Some(gap) => [slot / (f64::from(count) + f64::from(gap) / 100.); 2],
+        None => {
+            let step = slot * 0.76 / f64::from(count);
+            [step, step * 0.92]
+        }
+    }
 }
 
 impl Builder<'_> {
@@ -75,7 +83,8 @@ impl Builder<'_> {
                 let mut position = anchor;
                 if bar {
                     let total = f64::from(counts[band]);
-                    let width = band_width(plot, axes, counts[band]);
+                    let gap = chart.look.gap_width[group];
+                    let [width, _] = bar_widths(plot, axes, counts[band], gap);
                     let offset = width * (f64::from(rank[band]) - (total - 1.) * 0.5);
                     let zero = axes.observation(plot, Point { x: raw.x, y: 0. });
                     if axes.horizontal {
@@ -127,7 +136,10 @@ impl Builder<'_> {
             if matches!(p.kind, ChartKind::Bar | ChartKind::Column) {
                 let group = usize::from(chart.series[p.series].secondary);
                 let axes = self.axes[group].ok_or_else(invalid)?;
-                self.column(p, axes, counts[usize::from(axes.horizontal)])?;
+                let gap = chart.look.gap_width[group];
+                let count = counts[usize::from(axes.horizontal)];
+                let [_, width] = bar_widths(plot, axes, count, gap);
+                self.column(p, axes, width * 0.5)?;
             }
         }
         for (series, row) in prepared.into_iter().enumerate() {
@@ -188,8 +200,7 @@ impl Builder<'_> {
         Ok(())
     }
 
-    fn column(&mut self, point: ChartPoint, axes: ChartAxes, count: u32) -> Result<()> {
-        let half = band_width(self.plot, axes, count) * 0.46;
+    fn column(&mut self, point: ChartPoint, axes: ChartAxes, half: f64) -> Result<()> {
         let center = point.position;
         let (dx, dy) = if axes.horizontal {
             ((center.x - point.anchor.x).abs(), half)

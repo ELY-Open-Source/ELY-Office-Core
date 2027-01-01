@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
 use eoc_model::{
-    Axes, Axis, CellAddress, CellRange, Chart, ChartKind, LegendPosition, ObjectId, Series,
+    Axes, Axis, CellAddress, CellRange, Chart, ChartKind, ChartLook, LegendPosition, ObjectId,
+    Series,
 };
 use roxmltree::Node;
 
@@ -118,6 +119,7 @@ struct AxisBindings<'a> {
     names: BTreeMap<&'a str, bool>,
     categories: [Option<CellRange>; 2],
     axes: [Axes; 2],
+    look: ChartLook,
 }
 
 impl<'a> AxisBindings<'a> {
@@ -154,6 +156,14 @@ impl<'a> AxisBindings<'a> {
                 hidden: style.visible == Some(false),
                 reversed: style.reversed.unwrap_or_default(),
             };
+            if !x {
+                bindings.look.gap_width[index] = style.gap;
+                bindings.look.gridlines[index] = node.children().any(|n| {
+                    n.has_tag_name((CHART, "grid"))
+                        && n.attribute((CHART, "class"))
+                            .is_none_or(|class| class == "major")
+                });
+            }
             if x != horizontal {
                 bindings.axes[index].x = axis;
             } else {
@@ -366,6 +376,13 @@ pub(super) fn read_source(
     let mut budget = MAX_EXPANDED_BYTES;
     let axes = AxisBindings::read(plot, &source, &styles, horizontal, &mut budget)?;
     let series = series(plot, &source, &axes, &styles, style, default)?;
+    let mut look = axes.look;
+    for (secondary, gap) in [false, true].into_iter().zip(&mut look.gap_width) {
+        let bars = |s: &Series| {
+            s.secondary == secondary && matches!(s.kind, ChartKind::Column | ChartKind::Bar)
+        };
+        *gap = gap.filter(|_| series.iter().any(bars));
+    }
     let [primary, secondary] = axes.axes;
     let mut chart = Chart {
         title: title(node, &mut budget)?,
@@ -373,6 +390,7 @@ pub(super) fn read_source(
         primary,
         secondary,
         legend: legend(node)?,
+        look,
     };
     let actual = Plot::from_chart(&chart, version, Error::Unsupported)?;
     if actual.horizontal != horizontal {

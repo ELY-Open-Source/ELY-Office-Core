@@ -106,7 +106,7 @@ fn group_layout_resolves_a_turned_scaled_group_and_reattaches_both_ends() -> Res
         );
         let released = doc.edit(snapshot.version(), |tx| {
             let group = tx.model().select_objects(page, &[group])?;
-            assert_eq!(tx.ungroup_objects(&group)?, [first, second]);
+            assert_eq!(tx.split_groups(&group)?.objects, [first, second]);
             tx.reconnect_objects(line, second, text)
         })?;
         let (_, doc) = Package::open(&package.encode(&released)?)?;
@@ -534,5 +534,89 @@ fn non_orthogonal_member_projection_and_unmapped_paint_are_not_silently_flattene
         package.part(CONTENT)?,
         Parts::read(&package.encode(&reverted)?)?.bytes(CONTENT)?
     );
+    Ok(())
+}
+
+#[test]
+fn standard_glue_points_are_numbered_clockwise_and_own_ones_are_kept() -> Result<()> {
+    use eoc_model::ConnectionSite::*;
+    for version in VERSIONS {
+        let mut parts = crate::odf::blank(DocumentApp::Show, version)?;
+        let line = |id: &str, from: &str, to: &str| {
+            format!(
+                r#"<draw:connector draw:name="{id}" draw:type="line" draw:start-shape="a" draw:end-shape="b"{from}{to} svg:x1="1cm" svg:y1="1cm" svg:x2="2cm" svg:y2="1cm"/>"#
+            )
+        };
+        let start = |n| format!(r#" draw:start-glue-point="{n}""#);
+        let end = |n| format!(r#" draw:end-glue-point="{n}""#);
+        let lines = [
+            line("1", &start(1), &end(3)),
+            line("2", &start(4), ""),
+            line("3", "", &end(0)),
+        ]
+        .concat();
+        let page = format!(
+            r#"<draw:page draw:master-page-name="Default"><draw:rect xml:id="a" svg:x="0cm" svg:y="0cm" svg:width="2cm" svg:height="1cm"><draw:glue-point draw:id="4" svg:x="20%" svg:y="10%"/></draw:rect><draw:ellipse xml:id="b" svg:x="5cm" svg:y="0cm" svg:width="2cm" svg:height="1cm"/>{lines}</draw:page>"#
+        );
+        let content = parts.text(CONTENT)?.replace(slides::blank(), &page);
+        parts.set(CONTENT, content)?;
+        let (package, document) = Package::open(&parts.encode()?)?;
+        let opened = document.snapshot()?;
+        let model = opened.model();
+        let &[a, b, first, second, third] = model.order() else {
+            unreachable!()
+        };
+        let sites = |id| model.slide_object_settings(id).map(|s| s.connection);
+        assert_eq!(sites(first)?, [Some(Site(3)), Some(Site(2))]);
+        assert_eq!(sites(second)?, [Some(Unplaced(4)), None]);
+        assert_eq!(sites(third)?, [None, Some(Site(0))]);
+        assert_eq!(
+            model.connector_points(first)?,
+            [[720_000., 180_000.], [1_800_000., 180_000.]]
+        );
+        let changed = document.edit(opened.version(), |tx| {
+            let page = tx.model().slides()[0];
+            let selected = tx.model().select_objects(page, &[a])?;
+            tx.move_objects(&selected, [0, 720_000])?;
+            tx.attach_connector(third, [Some(2), Some(4)])?;
+            tx.reconnect_objects(first, b, a)
+        })?;
+        let saved = Parts::read(&package.encode(&changed)?)?;
+        let xml = saved.text(CONTENT)?;
+        let glue = |name: &str| {
+            let tag = xml
+                .split("<draw:connector")
+                .find(|s| s.contains(name))
+                .unwrap();
+            let tag = &tag[..tag.find('>').unwrap()];
+            ["start", "end"].map(|side| {
+                let key = format!(r#"draw:{side}-glue-point=""#);
+                tag.split(&key)
+                    .nth(1)
+                    .map(|s| s[..s.find('"').unwrap()].to_owned())
+            })
+        };
+        assert_eq!(glue(r#"draw:name="1""#), [None, None]);
+        assert_eq!(glue(r#"draw:name="2""#), [Some("4".into()), None]);
+        assert_eq!(
+            glue(r#"draw:name="3""#),
+            [Some("2".into()), Some("2".into())]
+        );
+        let reopened = Package::open(&saved.encode()?)?.1.snapshot()?;
+        for (&old, &new) in changed.model().order().iter().zip(reopened.model().order()) {
+            assert_eq!(
+                changed.model().slide_object_settings(old)?,
+                reopened.model().slide_object_settings(new)?
+            );
+        }
+        // The corner sites of an ellipse have no standard glue point.
+        let corner = document.edit(changed.version(), |tx| {
+            tx.attach_connector(third, [None, Some(5)])
+        })?;
+        assert!(matches!(
+            package.encode(&corner),
+            Err(Error::Unrepresentable)
+        ));
+    }
     Ok(())
 }

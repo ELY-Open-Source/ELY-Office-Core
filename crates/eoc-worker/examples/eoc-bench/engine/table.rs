@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use eoc::export::sheet::{SheetOptions, SheetOutput, SheetPages};
 use eoc::model::{
     CalculatedValue, CellAddress, CellRange, CellValue, FilterColumn, FilterCondition,
 };
@@ -253,9 +254,10 @@ pub(super) fn setup(session: &Session<'_>, open: &mut Open, job: &Job) -> Result
                 return refuse("nothing_pending");
             }
         }
-        CalculateUnchanged | Sort | Filter | PrintLayout => {
+        CalculateUnchanged | Sort | Filter | PrintLayout | ExportPdf | ExportImage | SplitText => {
             calculate(session, open, Command::Recalculate)?;
         }
+        ScanText => open.text = column_text(session, open, job)?,
         Save | SaveAs | Reopen | Undo | Redo => edit_cells(session, open, edits)?,
         // A pivot cache reads confirmed results only.
         PivotRefresh => {
@@ -271,6 +273,39 @@ pub(super) fn setup(session: &Session<'_>, open: &mut Open, job: &Job) -> Result
         doc::step(session, open, true)?;
     }
     Ok(())
+}
+
+/// The rows that SplitText would search, repeated up to the requested size.
+fn column_text(session: &Session<'_>, open: &Open, job: &Job) -> Result<String> {
+    let snapshot = open.snapshot(session)?;
+    let area = range(&snapshot, &job.target["range"])?;
+    let sheet = eoc::table::workbook::table(snapshot.model(), area.table).map_err(code)?;
+    let mut rows = String::new();
+    for row in area.first_row..area.first_row + area.row_count {
+        if let CellValue::Text(text) = sheet.value(row, area.first_column) {
+            rows.push_str(&text);
+            rows.push('\n');
+        }
+    }
+    if rows.is_empty() {
+        return refuse("target:range");
+    }
+    let size = job.need("bytes")? as usize;
+    Ok(rows.repeat(size.div_ceil(rows.len())))
+}
+
+fn delimiter(job: &Job) -> Result<char> {
+    match job.text("delimiter")?.chars().next() {
+        Some(mark) if mark.is_ascii() => Ok(mark),
+        _ => refuse("target:delimiter"),
+    }
+}
+
+fn printed(snapshot: &Snapshot, job: &Job) -> Result<SheetOutput> {
+    let at = address(snapshot, &job.target["cell"])?;
+    let mut never = || false;
+    let locale = Default::default();
+    SheetOutput::new(snapshot, at.table, locale, &context(), 100_000, &mut never).map_err(code)
 }
 
 fn cancel(session: &Session<'_>, open: &mut Open, job: &Job) -> Outcome {
@@ -431,17 +466,53 @@ pub(super) fn run(session: &Session<'_>, open: &mut Open, job: &Job) -> Outcome 
             pivot::refresh(document, &snapshot, anchor).map_err(code)?;
             edited(session, open, job)
         }
+        SplitText => {
+            let options = organize::SplitOptions {
+                delimiter: delimiter(job)?,
+                quote: Some('"'),
+                overwrite: false,
+            };
+            let from = range(&snapshot, &target["range"])?;
+            let to = address(&snapshot, &target["to"])?;
+            organize::split_columns(document, &snapshot, from, to, options, CELL_LIMIT)
+                .map_err(code)?;
+            edited(session, open, job)
+        }
+        ScanText => {
+            let stops = [delimiter(job)? as u8, b'"', b'\r', b'\n', 0];
+            let kernels = Kernels::active();
+            let mut rest = open.text.as_bytes();
+            let mut count = 0_u64;
+            loop {
+                let at = kernels.find_any(rest, &stops);
+                if at == rest.len() {
+                    break;
+                }
+                count += 1;
+                rest = &rest[at + 1..];
+            }
+            Ok(Reply {
+                artifact: Some(Artifact::Values),
+                facts: facts([("stops", json!(count))]),
+                payload: count.to_le_bytes().to_vec(),
+                ..Reply::default()
+            })
+        }
+        ExportPdf | ExportImage => {
+            let output = [printed(&snapshot, job)?];
+            let options = SheetOptions {
+                style: open.style(),
+                ..SheetOptions::default()
+            };
+            let selection = exported(job);
+            let fonts = &mut open.fonts;
+            let pages = SheetPages::new(&output, fonts, &options, &selection, &mut || false)
+                .and_then(PageSet::sheets)
+                .map_err(code)?;
+            export(pages, job)
+        }
         PrintLayout => {
-            let at = address(&snapshot, &target["cell"])?;
-            let output = eoc::export::sheet::SheetOutput::new(
-                &snapshot,
-                at.table,
-                Default::default(),
-                &context(),
-                100_000,
-                &mut || false,
-            )
-            .map_err(code)?;
+            let output = printed(&snapshot, job)?;
             let mut payload = Vec::new();
             for cell in output.preview().iter().flat_map(|p| &p.cells) {
                 payload.extend(cell.address.row.to_le_bytes());

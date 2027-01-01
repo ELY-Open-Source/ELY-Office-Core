@@ -3,15 +3,14 @@ use eoc_model::memory::{Category, Stage};
 
 // Reserve ahead while a large workbook is indexed, instead of once at the end.
 const BLOCK: usize = 4096;
-const RETAINED_TEXT: usize = 64 * 1024;
+pub(super) const RETAINED_TEXT: usize = 64 * 1024;
 
 impl Calculator {
     fn footprint(&self) -> u64 {
         let cells =
             self.dirty.len() + self.volatile.len() + self.tables.len() + 2 * self.owners.len();
-        let formulas = self.formulas.len() * size_of::<(Address, Result<Formula, FormulaError>)>();
         let spills = self.spills.len() * size_of::<(Address, CellRange)>();
-        let bytes = formulas + self.trees + self.index.bytes();
+        let bytes = self.formulas.bytes() + self.trees + self.index.bytes();
         (bytes + cells * size_of::<Address>() + spills) as u64
     }
 

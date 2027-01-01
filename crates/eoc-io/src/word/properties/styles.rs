@@ -149,6 +149,11 @@ pub(in crate::word) fn read(
             entries.remove(key);
         }
     }
+    if let Some(key) = default {
+        let mut settings = model.word_settings().clone();
+        settings.normal_style = Some(key.to_owned());
+        model.set_word_settings(settings)?;
+    }
     Ok(default.and_then(|key| model.style_by_key(key)))
 }
 

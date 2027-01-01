@@ -6,6 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+gpu = ["eoc-render/gpu"]
+
 [dependencies]
 eoc-model = { path = "../eoc-model" }
 eoc-render = { path = "../eoc-render" }

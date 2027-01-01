@@ -1,13 +1,16 @@
 mod pages;
 mod text;
-pub use pages::{PlacedPage, PlacedText, SheetOptions, SheetPages};
+pub use pages::{
+    BannerValues, MarkKind, PlacedDrawing, PlacedMark, PlacedPage, PlacedText, SheetOptions,
+    SheetPages,
+};
 pub use text::{
     FormulaOutput, Newline, PrefixPolicy, TextExport, TextOptions, TextReport, export_text,
 };
 
 use eoc_model::{
-    CalculatedValue, CellAddress, CellKind, CellValue, ConditionalStyle, Location, ModelError,
-    ObjectId, SheetVisibility, Snapshot, StyleId, Table, Version,
+    BannerItem, CalculatedValue, CellAddress, CellKind, CellValue, ConditionalStyle, Location,
+    ModelError, ObjectId, SheetVisibility, Snapshot, StyleId, Table, Version,
 };
 use eoc_table::eval::Context;
 use eoc_table::format::{DateSystem, FormatError, Formatted, Locale, NumberFormat};
@@ -31,6 +34,9 @@ pub enum SheetError {
     /// Content on a selected page that has no printed form.
     Unsupported(Location),
     MixedVersions,
+    /// A header or footer shows a value that the caller did not provide.
+    MissingValue(BannerItem),
+    BannerFormat(FormatError),
     InvalidArea,
     Limit,
     Cancelled,

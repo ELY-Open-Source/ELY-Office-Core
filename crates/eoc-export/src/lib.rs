@@ -129,6 +129,9 @@ impl<'a> DocumentOutput<'a> {
                     PaginationError::Reference(eoc_doc::ReferenceError::DuplicateBookmark{first,duplicate,..}) => {
                         eprintln!("stage=paginate revision={revision} code=DuplicateBookmark first={first:?} duplicate={duplicate:?}")
                     }
+                    PaginationError::MissingGlyph { object, physical, bytes, .. } => {
+                        eprintln!("stage=paginate revision={revision} code=MissingGlyph object={object:?} physical={physical} bytes={bytes:?}")
+                    }
                     _ => eprintln!("stage=paginate revision={revision} code={code:?}"),
                 }
             })

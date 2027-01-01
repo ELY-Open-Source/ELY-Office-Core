@@ -1,26 +1,37 @@
 use std::collections::{BTreeMap, HashMap};
+use std::fs::File;
 use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
 
+use eoc::desk::{self as shared, Desk, Question, Request};
 use eoc::model::memory::{self, Category, Priority};
-use eoc::model::{CellAddress, DocumentId, Model, ModelError, ObjectId, Snapshot};
+use eoc::model::quota::{self, Exceeded, Limits, Quota, Report};
+use eoc::model::{
+    CellAddress, CellRange, DocumentId, Model, ModelError, ObjectId, SlideId, Snapshot,
+};
 use eoc::render::{EMU_PER_LOGICAL_PX, ImageError, RenderError};
 use eoc::text::{Fonts, LayoutError, TextStyle};
 use eoc::{FileError, Layout, Session};
 
 use crate::block::Block;
-use crate::codec::{Body, Fields, encode_place};
+use crate::codec::{Body, Cause, Fields, encode_cause};
+use crate::desk::{self, Message};
 use crate::edits::{self, model_error};
 use crate::events::{Event, EventKind, MAX_DOCUMENTS, Warning};
-use crate::frames::{CLOSE_VIEW, Change, DOCUMENT_VIEWS, FrameInfo, Frames, pixel_bytes};
+use crate::frames::{
+    CLOSE_VIEW, Change, DOCUMENT_VIEWS, FrameInfo, Frames, MAX_FRAME_PIXEL_BYTES, pixel_bytes,
+};
 use crate::launch::random_id;
+use crate::persist::{self, Kept};
 use crate::playback::{PlayCommand, Playback};
 use crate::priority::Background;
 use crate::resources::{Part, ResourceRef, Resources};
+use crate::sandbox::{self, Inbox};
+use crate::typed::Wire;
 use crate::wire::{Class, Frame, Op, Status};
 use crate::{
-    Checkpoint, Command, DocumentSummary, Error, Handshake, Inputs, MAX_ATOM_BYTES, MAX_ATOMS,
-    Phase, Place, SessionSnapshot,
+    BATCH_REVISIONS, Checkpoint, Command, DocumentSummary, Error, Handshake, Inputs,
+    MAX_ATOM_BYTES, MAX_ATOMS, Phase, Place, SessionSnapshot, tasks, typed,
 };
 
 struct Opened {
@@ -30,6 +41,8 @@ struct Opened {
     views: BTreeMap<u64, Frames>,
     playback: Option<Playback>,
     scope: Option<memory::Scope>,
+    kept: Kept,
+    desk: Desk,
 }
 
 impl Opened {
@@ -45,6 +58,8 @@ impl Opened {
             font_changes: 0,
             views: BTreeMap::new(),
             playback: None,
+            kept: Kept::default(),
+            desk: Desk::default(),
         }
     }
 }
@@ -52,6 +67,9 @@ impl Opened {
 struct Access {
     session: Session<'static>,
     documents: BTreeMap<u64, Opened>,
+    limits: Limits,
+    /// What the last measured task used, and the limit that stopped it.
+    report: Report,
 }
 
 /// The documents of one worker. Only the executing thread touches it.
@@ -61,6 +79,7 @@ pub(super) struct Process {
     pub batch: bool,
     pub features: u64,
     pub resources: Arc<Mutex<Resources>>,
+    pub inbox: Option<Inbox>,
     memory: memory::Ledger,
     opened_session: bool,
     created_document: bool,
@@ -80,63 +99,95 @@ pub(super) struct Output {
 pub(super) struct Refusal {
     pub error: Error,
     pub place: Option<Place>,
+    pub quota: Option<Box<Exceeded>>,
+    /// The operation of a transaction that failed.
+    pub step: Option<u64>,
 }
 
 type Result<T> = std::result::Result<T, Refusal>;
 
 impl From<Error> for Refusal {
     fn from(error: Error) -> Self {
-        Self { error, place: None }
+        Self {
+            error,
+            place: None,
+            quota: None,
+            step: None,
+        }
+    }
+}
+
+impl From<Exceeded> for Refusal {
+    fn from(error: Exceeded) -> Self {
+        Self {
+            quota: Some(Box::new(error)),
+            ..Error::ResourceLimit.into()
+        }
     }
 }
 
 impl Refusal {
     pub(super) fn answer(&self, reply: &mut Frame) {
         reply.status = Status::of(&self.error);
-        reply.payload = match self.place {
-            Some(place) if reply.op.locates() => encode_place(place),
-            _ => Vec::new(),
+        reply.payload = if reply.op.locates() {
+            encode_cause(Cause {
+                place: self.place,
+                quota: self.quota.as_deref().copied(),
+                step: self.step,
+            })
+        } else {
+            Vec::new()
         };
     }
 }
 
-fn object_place(model: &Model, id: ObjectId) -> Option<Place> {
+pub(super) fn object_place(model: &Model, id: ObjectId) -> Option<Place> {
     let index = model.order().iter().position(|&other| other == id)?;
     Some(Place::Object(index as u64))
 }
 
-fn model_refusal(error: ModelError, model: Option<&Model>) -> Refusal {
+pub(super) fn slide_place(model: &Model, id: SlideId) -> Option<Place> {
+    let index = model.slides().iter().position(|&other| other == id)?;
+    Some(Place::Slide(index as u64))
+}
+
+pub(super) fn model_refusal(error: ModelError, model: Option<&Model>) -> Refusal {
     let place = model.and_then(|model| match error {
         ModelError::MissingObject(id)
+        | ModelError::SheetInUse(id)
+        | ModelError::ObjectInUse { source: id, .. }
+        | ModelError::SlideInUse { source: id, .. }
         | ModelError::Restricted {
             object: Some(id), ..
         } => object_place(model, id),
-        ModelError::MissingSlide(id) => model
-            .slides()
-            .iter()
-            .position(|&other| other == id)
-            .map(|index| Place::Slide(index as u64)),
-        ModelError::UnconfirmedCell(CellAddress { row, column, .. })
+        ModelError::MissingSlide(id) => slide_place(model, id),
+        ModelError::InvalidRange(CellRange {
+            first_row: row,
+            first_column: column,
+            ..
+        })
+        | ModelError::UnconfirmedCell(CellAddress { row, column, .. })
         | ModelError::InvalidCell(CellAddress { row, column, .. })
+        | ModelError::DuplicateCell(CellAddress { row, column, .. })
         | ModelError::InvalidNumber(CellAddress { row, column, .. }) => {
             Some(Place::Cell { row, column })
         }
         _ => None,
     });
     Refusal {
-        error: model_error(error),
         place,
+        ..model_error(error).into()
     }
 }
 
-fn file_refusal(error: FileError, model: Option<&Model>) -> Refusal {
+pub(super) fn file_refusal(error: FileError, model: Option<&Model>) -> Refusal {
     eprintln!("stage=file error={error:?}");
     let refused = match error {
         FileError::Model(error) => return model_refusal(error, model),
         FileError::InvalidTextCell { row, column } => {
             return Refusal {
-                error: Error::Corrupt,
                 place: Some(Place::Cell { row, column }),
+                ..Error::Corrupt.into()
             };
         }
         FileError::UnsupportedTransition(id) | FileError::UnsupportedAnimation(id) => {
@@ -149,9 +200,8 @@ fn file_refusal(error: FileError, model: Option<&Model>) -> Refusal {
         FileError::CredentialRequired => Error::PasswordRequired,
         FileError::InvalidCredential => Error::InvalidPassword,
         FileError::ProtectionRequired => Error::ProtectionUnavailable,
-        FileError::Limit | FileError::ShowCommentLimit | FileError::Memory(_) => {
-            Error::ResourceLimit
-        }
+        FileError::Limit | FileError::ShowCommentLimit => Error::ResourceLimit,
+        FileError::Memory(error) | FileError::Image(ImageError::Memory(error)) => error.into(),
         FileError::Unsupported | FileError::Unrepresentable => Error::Unsupported,
         FileError::ReadOnly => Error::ReadOnly,
         FileError::NeedsNewFile | FileError::ConfirmationRequired => Error::LossySave,
@@ -159,7 +209,7 @@ fn file_refusal(error: FileError, model: Option<&Model>) -> Refusal {
         FileError::ShowCommentConflict | FileError::Incomplete => Error::Conflict,
         FileError::SourceLockPoisoned => Error::InternalError,
         FileError::Io(kind) => Error::Io(kind.into()),
-        FileError::Image(ImageError::ResourceLimit | ImageError::Memory(_)) => Error::ResourceLimit,
+        FileError::Image(ImageError::ResourceLimit) => Error::ResourceLimit,
         FileError::Image(ImageError::Unsupported) => Error::Unsupported,
         FileError::Integrity
         | FileError::InvalidXml
@@ -175,7 +225,8 @@ fn file_refusal(error: FileError, model: Option<&Model>) -> Refusal {
 
 fn font_error(error: LayoutError) -> Error {
     match error {
-        LayoutError::ResourceLimit | LayoutError::Memory(_) => Error::ResourceLimit,
+        LayoutError::ResourceLimit => Error::ResourceLimit,
+        LayoutError::Memory(error) => error.into(),
         LayoutError::Io(kind) => Error::Io(kind.into()),
         LayoutError::MissingFont => Error::Unsupported,
         LayoutError::FontChanged => Error::StaleRevision,
@@ -190,7 +241,8 @@ fn render_refusal(error: RenderError, model: &Model, object: ObjectId) -> Refusa
     let error = match error {
         RenderError::Model(error) => return model_refusal(error, Some(model)),
         RenderError::Layout(error) => font_error(error),
-        RenderError::ResourceLimit | RenderError::Memory(_) => Error::ResourceLimit,
+        RenderError::ResourceLimit => Error::ResourceLimit,
+        RenderError::Memory(error) => error.into(),
         RenderError::UnsupportedObject(_) | RenderError::UnsupportedGlyph(_) => Error::Unsupported,
         RenderError::StaleFrame => Error::StaleRevision,
         _ => {
@@ -199,8 +251,8 @@ fn render_refusal(error: RenderError, model: &Model, object: ObjectId) -> Refusa
         }
     };
     Refusal {
-        error,
         place: object_place(model, object),
+        ..error.into()
     }
 }
 
@@ -397,6 +449,7 @@ impl Process {
             batch,
             features,
             resources,
+            inbox: None,
             memory,
             opened_session: false,
             created_document: false,
@@ -469,22 +522,43 @@ impl Process {
         let access = Access {
             session: Session::with_ledger(self.memory.clone()),
             documents: BTreeMap::new(),
+            limits: Limits::default(),
+            report: Report::default(),
         };
         self.sessions.insert(token, access);
         self.opened_session = true;
         Ok(token)
     }
 
-    fn open_document(&mut self, frame: &Frame, output: &mut Output) -> Result<u64> {
+    fn open_document(
+        &mut self,
+        frame: &Frame,
+        granted: Option<File>,
+        output: &mut Output,
+    ) -> Result<u64> {
         self.require(Handshake::BLANK_DOCUMENTS)?;
         if self.batch && self.created_document {
             return Err(Error::ResourceLimit.into());
         }
-        let source = if frame.op == Op::OpenResource {
-            let mut fields = Fields(&frame.payload);
-            let source = self.resource(frame.session, &mut fields)?;
-            fields.end()?;
-            Some(source)
+        let (shared, read);
+        let source: Option<&[u8]> = match frame.op {
+            Op::OpenResource => {
+                let mut fields = Fields(&frame.payload);
+                shared = self.resource(frame.session, &mut fields)?;
+                fields.end()?;
+                Some(&shared)
+            }
+            Op::OpenFile => {
+                self.require(Handshake::GRANTED_FILES)?;
+                let scope = self.memory.scope(Priority::Ordinary);
+                read = tasks::read(&granted.ok_or(Error::Corrupt)?, &scope)?;
+                Some(&read)
+            }
+            _ => None,
+        };
+        let packed = if frame.op == Op::Rebuild {
+            self.require(Handshake::KEPT_DOCUMENTS)?;
+            Some(self.packed(frame)?)
         } else {
             None
         };
@@ -499,17 +573,34 @@ impl Process {
         if access.documents.len() >= MAX_DOCUMENTS {
             return Err(Error::ResourceLimit.into());
         }
-        let id = match &source {
-            Some(bytes) => access
+        if source.is_some() || packed.is_some() {
+            tasks::check_process(sandbox::memory())?;
+        }
+        let id = match (source, &packed) {
+            (_, Some(packed)) => {
+                let rebuilt = access.session.restore_packed(packed);
+                rebuilt.map_err(persist::refusal)?.document
+            }
+            (Some(bytes), _) => access
                 .session
                 .open_bytes(bytes)
                 .map_err(|error| file_refusal(error, None))?,
-            None => access
+            (None, None) if frame.op == Op::CreateDocument => access
+                .session
+                .create(typed::decode(&frame.payload)?)
+                .map_err(|error| file_refusal(error, None))?,
+            (None, None) => access
                 .session
                 .add_document(Model::default(), None)
                 .map_err(model_error)?,
         };
-        if source.is_some() {
+        if source.is_some() || packed.is_some() {
+            // The document is published only when no quota was exceeded on the way.
+            let checked = quota::poll().and_then(|()| tasks::check_process(sandbox::memory()));
+            if let Err(error) = checked {
+                access.session.close(id).map_err(model_error)?;
+                return Err(error.into());
+            }
             let progress = access
                 .session
                 .load_progress(id)
@@ -538,6 +629,48 @@ impl Process {
         self.next_document = number;
         self.created_document = true;
         Ok(number)
+    }
+
+    /// Joins the parts of one packed recovery point.
+    fn packed(&self, frame: &Frame) -> Result<Vec<u8>> {
+        let mut fields = Fields(&frame.payload);
+        let mut data = Vec::new();
+        for _ in 0..fields.count(persist::MAX_PARTS)? {
+            let part = self.resource(frame.session, &mut fields)?;
+            data.try_reserve(part.len())
+                .map_err(|_| Error::ResourceLimit)?;
+            data.extend_from_slice(&part);
+        }
+        fields.end()?;
+        Ok(data)
+    }
+
+    fn kept(&mut self, frame: &Frame, output: &mut Output) -> Result<Vec<u8>> {
+        self.require(Handshake::KEPT_DOCUMENTS)?;
+        let (access, _) = self.find(frame)?;
+        let opened = access
+            .documents
+            .get_mut(&frame.document)
+            .ok_or(Error::InvalidHandle)?;
+        let (session, id, kept) = (&access.session, opened.id, &mut opened.kept);
+        let (reply, data) = match frame.op {
+            Op::FileStatus => (persist::status(session, id)?, None),
+            Op::Encode => persist::encode(session, id, kept, &frame.payload)?,
+            Op::MarkSaved => (
+                persist::mark_saved(session, id, kept, &frame.payload)?,
+                None,
+            ),
+            Op::Capture => persist::capture(session, id, kept, &frame.payload)?,
+            _ => return Err(Error::Corrupt.into()),
+        };
+        if let Some(data) = data {
+            // A save or a recovery point may use the reserve on its way out.
+            let scope = opened.scope.clone();
+            let scope = scope.map(|scope| scope.with_priority(Priority::Essential));
+            let data = Block::adopt(scope.as_ref(), Category::Queue, data)?;
+            output.stream = Some(Arc::new(data));
+        }
+        Ok(reply)
     }
 
     fn attach_font(&mut self, frame: &Frame, output: &mut Output) -> Result<()> {
@@ -587,6 +720,70 @@ impl Process {
         Ok((access, snapshot))
     }
 
+    /// Decodes a request that came in its frame or as a shared resource.
+    fn message<T: Wire>(&self, frame: &Frame) -> Result<T> {
+        let shared;
+        let bytes = match Message::read(&frame.payload)? {
+            Message::Inline(bytes) => bytes,
+            Message::Shared(wanted) => {
+                let held = self.resources.lock().map_err(|_| Error::InternalError)?;
+                shared = held.get(frame.session, &wanted)?;
+                &shared
+            }
+        };
+        Ok(typed::decode(bytes)?)
+    }
+
+    fn apply(&mut self, frame: &Frame, output: &mut Output) -> Result<Vec<u8>> {
+        self.require(Handshake::DOCUMENT_EDITS)?;
+        let request: Request = self.message(frame)?;
+        if self.batch && request.command.edits() && request.basis.revision >= BATCH_REVISIONS {
+            return Err(Error::ResourceLimit.into());
+        }
+        let (access, before) = self.find(frame)?;
+        let opened = access
+            .documents
+            .get_mut(&frame.document)
+            .ok_or(Error::InvalidHandle)?;
+        let (session, id) = (&access.session, opened.id);
+        let update = desk::apply(session, id, &mut opened.desk, &before, &request)?;
+        if let (shared::Command::DetachView, Some(view)) = (&request.command, request.view) {
+            opened.views.remove(&view);
+        }
+        let after = session
+            .document(id)
+            .and_then(|document| document.snapshot())
+            .map_err(model_error)?;
+        let revision = update.version.revision;
+        let events = desk::events(&request, &update, &before, &after);
+        output.events.extend(events.into_iter().map(|kind| Event {
+            document: frame.document,
+            revision,
+            kind,
+        }));
+        Ok(typed::encode(&update))
+    }
+
+    fn ask(&mut self, frame: &Frame, output: &mut Output) -> Result<Vec<u8>> {
+        self.require(Handshake::DOCUMENT_EDITS)?;
+        let question: Question = self.message(frame)?;
+        let (access, before) = self.find(frame)?;
+        let opened = access
+            .documents
+            .get(&frame.document)
+            .ok_or(Error::InvalidHandle)?;
+        let answer = desk::ask(&access.session, opened.id, &opened.desk, &before, &question)?;
+        let data = typed::encode(&answer);
+        if data.len() <= desk::INLINE_BYTES {
+            return Ok(Body::default().u64(0).bytes(&data).finish());
+        }
+        quota::admit(Quota::ScratchBytes, data.len() as u64)?;
+        let reply = Body::default().u64(1).u64(data.len() as u64).finish();
+        let data = Block::adopt(opened.scope.as_ref(), Category::Queue, data)?;
+        output.stream = Some(Arc::new(data));
+        Ok(reply)
+    }
+
     fn render(&mut self, frame: &Frame, output: &mut Output) -> Result<Vec<u8>> {
         self.require(Handshake::FRAMES)?;
         let mut fields = Fields(&frame.payload);
@@ -601,14 +798,26 @@ impl Process {
         if !scale.is_finite() || !(0.01..=64.).contains(&scale) {
             return Err(Error::Conflict.into());
         }
-        let bytes = pixel_bytes(width, height)?;
+        let pixels = u64::from(width) * u64::from(height);
+        let bytes = pixel_bytes(width, height).map_err(|error| match error {
+            Error::ResourceLimit => Exceeded {
+                quota: Quota::ImagePixels,
+                limit: MAX_FRAME_PIXEL_BYTES as u64 / 4,
+                requested: pixels,
+            }
+            .into(),
+            error => Refusal::from(error),
+        })?;
+        quota::admit(Quota::ImagePixels, pixels)?;
         let number = self.next_frame.checked_add(1).ok_or(Error::ResourceLimit)?;
         let (access, snapshot) = self.find(frame)?;
         let version = snapshot.version();
         if revision != version.revision {
             return Err(Error::StaleRevision.into());
         }
-        let Access { session, documents } = access;
+        let Access {
+            session, documents, ..
+        } = access;
         let opened = documents
             .get_mut(&frame.document)
             .ok_or(Error::InvalidHandle)?;
@@ -634,6 +843,10 @@ impl Process {
         });
         let resources = opened.font_changes;
         let frames = opened.views.get_mut(&view).ok_or(Error::InternalError)?;
+        let painted = painted.and_then(|substituted| {
+            quota::poll()?;
+            Ok(substituted)
+        });
         let substituted = match painted {
             Ok(substituted) => substituted,
             Err(refusal) => {
@@ -666,23 +879,34 @@ impl Process {
         .encode())
     }
 
-    fn export(&mut self, frame: &Frame, output: &mut Output) -> Result<Vec<u8>> {
-        let mut fields = Fields(&frame.payload);
-        let revision = fields.u64()?;
-        fields.end()?;
+    /// Encodes one revision within the output limit. Nothing has left the worker yet.
+    fn encode(&mut self, frame: &Frame, revision: u64) -> Result<Block> {
         let (access, snapshot) = self.find(frame)?;
-        if snapshot.version().revision != revision {
-            return Err(Error::StaleRevision.into());
-        }
-        let data = access
-            .session
-            .encode(&snapshot, eoc::SaveTarget::NewFile)
-            .map_err(|error| file_refusal(error, Some(snapshot.model())))?;
+        let data = desk::encode(&access.session, &snapshot, revision)?;
         // A copy of unsaved work may use the reserve on its way out.
         let scope = snapshot
             .scope()
             .map(|scope| scope.with_priority(Priority::Essential));
         let data = Block::adopt(scope.as_ref(), Category::Queue, data)?;
+        Ok(data)
+    }
+
+    fn save(&mut self, frame: &Frame, granted: Option<File>) -> Result<Vec<u8>> {
+        self.require(Handshake::GRANTED_FILES)?;
+        let mut fields = Fields(&frame.payload);
+        let (revision, _) = (fields.u64()?, fields.u64()?);
+        fields.end()?;
+        let file = granted.ok_or(Error::Corrupt)?;
+        let data = self.encode(frame, revision)?;
+        tasks::save(&file, &data)?;
+        Ok(Body::default().u64(data.len() as u64).finish())
+    }
+
+    fn export(&mut self, frame: &Frame, output: &mut Output) -> Result<Vec<u8>> {
+        let mut fields = Fields(&frame.payload);
+        let revision = fields.u64()?;
+        fields.end()?;
+        let data = self.encode(frame, revision)?;
         let reply = Body::default()
             .u64(revision)
             .u64(data.len() as u64)
@@ -776,6 +1000,93 @@ impl Process {
         Ok(state.encode())
     }
 
+    /// Runs one task under the limits of its session and keeps what it used.
+    fn measure(
+        &mut self,
+        frame: &Frame,
+        granted: Option<File>,
+        reply: &mut Frame,
+        output: &mut Output,
+    ) -> Result<()> {
+        let access = self
+            .sessions
+            .get(&frame.session)
+            .ok_or(Error::InvalidHandle)?;
+        let (result, report) =
+            desk::limited(access.limits, || self.work(frame, granted, reply, output));
+        if let Some(access) = self.sessions.get_mut(&frame.session) {
+            access.report = report;
+        }
+        if let Some(error) = report.exceeded {
+            eprintln!(
+                "stage=quota op={:?} kind={:?} limit={} requested={}",
+                frame.op, error.quota, error.limit, error.requested
+            );
+        }
+        result
+    }
+
+    fn work(
+        &mut self,
+        frame: &Frame,
+        granted: Option<File>,
+        reply: &mut Frame,
+        output: &mut Output,
+    ) -> Result<()> {
+        match frame.op {
+            Op::OpenResource | Op::OpenFile | Op::Rebuild | Op::CreateDocument => {
+                reply.document = self.open_document(frame, granted, output)?;
+            }
+            Op::SaveFile => reply.payload = self.save(frame, granted)?,
+            Op::Encode | Op::Capture => reply.payload = self.kept(frame, output)?,
+            Op::Apply => reply.payload = self.apply(frame, output)?,
+            Op::Ask => reply.payload = self.ask(frame, output)?,
+            Op::AttachFont => self.attach_font(frame, output)?,
+            Op::Render => reply.payload = self.render(frame, output)?,
+            Op::Export => reply.payload = self.export(frame, output)?,
+            Op::Play => reply.payload = self.play(frame, output)?,
+            Op::Media => reply.payload = self.media(frame, output)?,
+            op if op.edits() => {
+                self.require(Handshake::DOCUMENT_EDITS)?;
+                let access = self
+                    .sessions
+                    .get(&frame.session)
+                    .ok_or(Error::InvalidHandle)?;
+                let opened = access
+                    .documents
+                    .get(&frame.document)
+                    .ok_or(Error::InvalidHandle)?;
+                reply.payload = quota::commit(|| edit(access, opened, frame, self.batch, output))??;
+            }
+            _ => return Err(Error::Corrupt.into()),
+        }
+        Ok(())
+    }
+
+    fn quotas(&mut self, frame: &Frame) -> Result<Vec<u8>> {
+        let access = self
+            .sessions
+            .get_mut(&frame.session)
+            .ok_or(Error::InvalidHandle)?;
+        if frame.op == Op::SetLimits {
+            access.limits = tasks::decode_limits(&frame.payload)?;
+            return Ok(Vec::new());
+        }
+        Fields(&frame.payload).end()?;
+        Ok(tasks::encode_report(&access.limits, &access.report))
+    }
+
+    /// Takes the file before any check, so that a refused request also closes it.
+    fn take_file(&mut self, frame: &Frame) -> Result<Option<File>> {
+        if !frame.op.takes_file() {
+            return Ok(None);
+        }
+        let granted = frame.payload.last_chunk().ok_or(Error::Corrupt)?;
+        let inbox = self.inbox.as_ref().ok_or(Error::Unsupported)?;
+        let file = inbox.accept(u64::from_le_bytes(*granted));
+        Ok(Some(file.map_err(tasks::failed("grant"))?))
+    }
+
     /// Runs one accepted request. Numbering and repeats were settled before.
     pub(super) fn handle(
         &mut self,
@@ -783,6 +1094,7 @@ impl Process {
         reply: &mut Frame,
         output: &mut Output,
     ) -> Result<()> {
+        let granted = self.take_file(frame)?;
         let needs_document = frame.op.needs_document();
         let needs_session = needs_document || frame.op.needs_session();
         if (frame.session != 0) != needs_session || (frame.document != 0) != needs_document {
@@ -822,9 +1134,7 @@ impl Process {
                     .remove(&frame.session)
                     .ok_or(Error::InvalidHandle)?;
             }
-            Op::NewDocument | Op::OpenResource => {
-                reply.document = self.open_document(frame, output)?;
-            }
+            Op::NewDocument => reply.document = self.open_document(frame, None, output)?,
             Op::CloseDocument => {
                 self.require(Handshake::BLANK_DOCUMENTS)?;
                 let (access, _) = self.find(frame)?;
@@ -832,24 +1142,12 @@ impl Process {
                 access.session.close(id).map_err(model_error)?;
                 access.documents.remove(&frame.document);
             }
-            Op::AttachFont => self.attach_font(frame, output)?,
-            Op::Render => reply.payload = self.render(frame, output)?,
-            Op::Export => reply.payload = self.export(frame, output)?,
-            Op::Play => reply.payload = self.play(frame, output)?,
-            Op::Media => reply.payload = self.media(frame, output)?,
+            Op::FileStatus | Op::MarkSaved => reply.payload = self.kept(frame, output)?,
             Op::Sync => reply.payload = self.snapshot(frame.session)?,
-            op if op.edits() => {
-                self.require(Handshake::DOCUMENT_EDITS)?;
-                let access = self
-                    .sessions
-                    .get(&frame.session)
-                    .ok_or(Error::InvalidHandle)?;
-                let opened = access
-                    .documents
-                    .get(&frame.document)
-                    .ok_or(Error::InvalidHandle)?;
-                reply.payload = edit(access, opened, frame, self.batch, output)?;
-            }
+            Op::SetLimits | Op::Quotas => reply.payload = self.quotas(frame)?,
+            #[cfg(feature = "isolation-probe")]
+            Op::Probe => reply.payload = crate::probe::answer(&frame.payload)?,
+            op if op.measured() => self.measure(frame, granted, reply, output)?,
             _ => return Err(Error::Corrupt.into()),
         }
         Ok(())

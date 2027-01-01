@@ -133,7 +133,11 @@ fn unknown_parts_stay_unknown_in_a_total() {
 #[test]
 fn sampling_sees_a_large_allocation() {
     const SIZE: usize = 96 << 20;
-    let sampler = Sampler::start(std::process::id(), Duration::from_millis(20)).unwrap();
+    let sampler = Sampler::start(
+        Measured::Tree(std::process::id()),
+        Duration::from_millis(20),
+    )
+    .unwrap();
     let block = std::hint::black_box(vec![1_u8; SIZE]);
     thread::sleep(Duration::from_millis(200));
     let trace = sampler.finish().unwrap();
@@ -145,17 +149,40 @@ fn sampling_sees_a_large_allocation() {
     assert!(trace.cpu_nanos > 0);
 }
 
+#[cfg(windows)]
+#[test]
+fn programs_are_found_by_name_and_may_be_absent() {
+    let me = std::env::current_exe().unwrap();
+    let name = me.file_name().unwrap().to_string_lossy().to_uppercase();
+    let members = Measured::Programs(vec![name]).members().unwrap();
+    assert!(members.iter().any(|p| p.pid == std::process::id()));
+    let absent = Measured::Programs(vec!["eoc-bench-absent.exe".into()]);
+    let sampler = Sampler::start(absent, Duration::from_millis(5)).unwrap();
+    thread::sleep(Duration::from_millis(20));
+    let trace = sampler.finish().unwrap();
+    assert!(trace.sweeps.iter().all(|s| s.processes == 0));
+    assert_eq!(trace.peak().unwrap().total, Usage::default());
+}
+
+#[cfg(not(windows))]
+#[test]
+fn programs_cannot_be_measured_by_name_here() {
+    let programs = Measured::Programs(vec!["a".into()]);
+    let error = programs.members().unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+}
+
 #[test]
 fn a_missing_process_and_a_zero_interval_are_errors() {
     assert_eq!(
-        Sampler::start(u32::MAX - 1, Duration::from_millis(1))
+        Sampler::start(Measured::Tree(u32::MAX - 1), Duration::from_millis(1))
             .err()
             .unwrap()
             .kind(),
         io::ErrorKind::NotFound
     );
     assert_eq!(
-        Sampler::start(std::process::id(), Duration::ZERO)
+        Sampler::start(Measured::Tree(std::process::id()), Duration::ZERO)
             .err()
             .unwrap()
             .kind(),

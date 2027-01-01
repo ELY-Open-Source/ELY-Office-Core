@@ -1,6 +1,6 @@
 use super::*;
 use eoc::doc::{FieldCommand, FieldId, OutputPage, PaginationError, TextPosition, refresh_fields};
-use eoc::export::{DocumentOutput, PageSelection};
+use eoc::export::DocumentOutput;
 use eoc::{Affinity, DropAction, Position, SelectMode};
 
 /// The drawing data of one page in a form the driver can read without the SDK.
@@ -99,7 +99,37 @@ fn view_caret(session: &Session<'_>, open: &mut Open, job: &Job) -> Outcome {
     reply(session, open, at)
 }
 
-/// Lays out every page, then shows the caret or the last page.
+/// Pixels of one page at 100 percent zoom. Only a finished layout can be painted.
+fn pixels(session: &Session<'_>, open: &Open, page: u32) -> Outcome {
+    let snapshot = open.snapshot(session)?;
+    let output =
+        DocumentOutput::from_pagination(&open.pagination, &snapshot, &open.fonts, &open.options)
+            .map_err(code)?;
+    // A view clips what an export has to refuse.
+    let selection = PageSelection {
+        ranges: std::iter::once(page..=page).collect(),
+        allow_clipping: true,
+        ..PageSelection::default()
+    };
+    let options = ImageOptions {
+        dpi: 96,
+        ..ImageOptions::default()
+    };
+    let image = PageSet::document(&output, &selection)
+        .and_then(|mut pages| pages.image(0, &options, &mut || false))
+        .map_err(code)?;
+    Ok(Reply {
+        artifact: Some(Artifact::Pixels),
+        facts: facts([
+            ("width", json!(image.width)),
+            ("height", json!(image.height)),
+        ]),
+        payload: image.pixels,
+        ..Reply::default()
+    })
+}
+
+/// Lays out every page, then paints the page with the caret.
 fn view_all(session: &Session<'_>, open: &mut Open, job: &Job) -> Outcome {
     let snapshot = open.snapshot(session)?;
     before_layout(open, job);
@@ -110,17 +140,16 @@ fn view_all(session: &Session<'_>, open: &mut Open, job: &Job) -> Outcome {
     if pages.last().is_none_or(|p| p.lines.is_empty()) {
         return wrong("last_page");
     }
-    let mut tail = Vec::new();
-    if let Some(page) = pages.last() {
-        encode_page(page, &mut tail);
-    }
     let caret = match open.caret {
         Some(caret) => caret,
         None => place(session, open, job)?,
     };
     let at = locate(session, open, caret)?;
     let mut result = reply(session, open, at)?;
-    result.payload.extend(tail);
+    let painted = pixels(session, open, at.page)?;
+    result.artifact = painted.artifact;
+    result.facts.extend(painted.facts);
+    result.payload = painted.payload;
     Ok(result)
 }
 
@@ -191,8 +220,8 @@ fn first_screen(session: &Session<'_>, open: &mut Open, job: &Job) -> Outcome {
 
 pub(super) fn setup(session: &Session<'_>, open: &mut Open, job: &Job) -> Result<()> {
     use Operation::*;
-    // Every operation but a cold full layout starts from stable pages.
-    if job.operation != CommandReflow {
+    // A cold full layout has no pages yet, and writing a file does not read them.
+    if !matches!(job.operation, CommandReflow | Save | SaveAs | Reopen) {
         let snapshot = open.snapshot(session)?;
         open.pagination
             .finish(&snapshot, &mut open.fonts, &open.options)
@@ -287,6 +316,17 @@ pub(super) fn run(session: &Session<'_>, open: &mut Open, job: &Job) -> Outcome 
             type_at_caret(session, open, job)?;
             view_all(session, open, job)
         }
+        ReplaceAll => {
+            let version = open.snapshot(session)?.version();
+            let search = search(job)?;
+            let text = job.text("text")?;
+            let (_, count) = session
+                .replace_all(version, &search, FindScope::Document, text, || false)
+                .map_err(code)?;
+            let mut result = view_all(session, open, job)?;
+            result.facts.insert("count".into(), json!(count));
+            Ok(result)
+        }
         CommandReflow => {
             open.pagination = Pagination::default();
             view_all(session, open, job)
@@ -314,21 +354,18 @@ pub(super) fn run(session: &Session<'_>, open: &mut Open, job: &Job) -> Outcome 
             result.facts.insert("field_text".into(), json!(text));
             Ok(result)
         }
-        ExportPdf | PrintLayout => {
+        ExportPdf | ExportImage | PrintLayout => {
             let snapshot = open.snapshot(session)?;
             let output =
                 DocumentOutput::new(&snapshot, &mut open.fonts, &open.options).map_err(code)?;
+            if job.operation != PrintLayout {
+                return export(
+                    PageSet::document(&output, &exported(job)).map_err(code)?,
+                    job,
+                );
+            }
             let selected = output.select(&PageSelection::default()).map_err(code)?;
             let count = facts([("pages", json!(selected.pages().len()))]);
-            if job.operation == ExportPdf {
-                let bytes = selected.pdf(&mut || false).map_err(code)?;
-                commit(&bytes, &job.output)?;
-                return Ok(Reply {
-                    artifact: Some(Artifact::File),
-                    facts: count,
-                    ..Reply::default()
-                });
-            }
             let mut payload = Vec::new();
             for page in selected.pages() {
                 encode_page(page, &mut payload);

@@ -4,11 +4,16 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use eoc_model::memory::{Category, Charge};
-use rustybuzz::{BufferFlags, Direction, Face, GlyphBuffer, Language, Script, UnicodeBuffer};
+use rustybuzz::{
+    BufferFlags, Direction, Face, GlyphBuffer, Language, Script, ShapePlan, UnicodeBuffer,
+};
 use ttf_parser::Tag;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{Axis, Baseline, Feature, FontId, Fonts, Glyph, LayoutError, LineMetrics, TextStyle};
+
+mod reuse;
+pub(crate) use reuse::Candidates;
 
 #[cfg(test)]
 mod tests;
@@ -39,93 +44,32 @@ pub(crate) struct Request<'a> {
     pub upright: bool,
 }
 
-#[derive(PartialEq, Eq, Hash)]
-struct Key {
-    text: Box<str>,
-    before: Box<str>,
-    after: Box<str>,
+/// Everything a shaping plan depends on.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Setup {
     font: FontId,
     axes: Box<[([u8; 4], u32)]>,
     features: Box<[Feature]>,
     script: [u8; 4],
     language: Language,
     direction: Direction,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct Key {
+    text: Box<str>,
+    before: Box<str>,
+    after: Box<str>,
+    setup: Setup,
     size_emu: i64,
     baseline: Baseline,
     width_percent: u16,
     rise_emu: i64,
 }
 
-impl Key {
-    fn new(req: Request<'_>, axes: &[Axis]) -> Result<Self, LayoutError> {
-        if !(1..=i64::from(i32::MAX)).contains(&req.style.size_emu) {
-            return Err(LayoutError::InvalidMetric);
-        }
-        // Keep both byte offsets and buffer length within rustybuzz's input bounds.
-        if req.text.len() > 0x3fff_ffff {
-            return Err(LayoutError::ResourceLimit);
-        }
-        let before = req
-            .before
-            .char_indices()
-            .rev()
-            .nth(CONTEXT_LENGTH - 1)
-            .map_or(0, |(i, _)| i);
-        let after = req
-            .after
-            .char_indices()
-            .nth(CONTEXT_LENGTH)
-            .map_or(req.after.len(), |(i, _)| i);
-        let mut features = req.style.features.clone().into_boxed_slice();
-        features.sort_unstable_by_key(|feature| feature.tag);
-        let direction = if req.upright {
-            Direction::TopToBottom
-        } else if req.rtl {
-            Direction::RightToLeft
-        } else {
-            Direction::LeftToRight
-        };
-        Ok(Self {
-            text: req.text.into(),
-            before: req.before[before..].into(),
-            after: req.after[..after].into(),
-            font: req.font,
-            axes: axes.iter().map(|a| (a.tag, a.value.to_bits())).collect(),
-            features,
-            script: req.script,
-            language: req
-                .style
-                .language
-                .parse()
-                .map_err(|_| LayoutError::InvalidStyle)?,
-            direction,
-            size_emu: req.style.size_emu,
-            baseline: req.style.baseline,
-            width_percent: req.style.width_percent,
-            rise_emu: req.style.rise_emu,
-        })
-    }
-
-    fn buffer(&self) -> Result<UnicodeBuffer, LayoutError> {
-        let mut buffer = UnicodeBuffer::new();
-        let script = Script::from_iso15924_tag(Tag::from_bytes(&self.script))
-            .ok_or(LayoutError::InvalidStyle)?;
-        buffer.set_script(script);
-        buffer.set_language(self.language.clone());
-        buffer.set_direction(self.direction);
-        // The shaper may join multiple graphemes but cannot split our editing units.
-        for (start, grapheme) in self.text.grapheme_indices(true) {
-            for ch in grapheme.chars() {
-                buffer.add(ch, start as u32);
-            }
-        }
-        buffer.set_pre_context(&self.before);
-        buffer.set_post_context(&self.after);
-        let mut flags = BufferFlags::empty();
-        flags.set(BufferFlags::BEGINNING_OF_TEXT, self.before.is_empty());
-        flags.set(BufferFlags::END_OF_TEXT, self.after.is_empty());
-        buffer.set_flags(flags);
-        Ok(buffer)
+impl Setup {
+    fn script(&self) -> Result<Script, LayoutError> {
+        Script::from_iso15924_tag(Tag::from_bytes(&self.script)).ok_or(LayoutError::InvalidStyle)
     }
 
     fn features(&self, face: &Face<'_>) -> Vec<rustybuzz::Feature> {
@@ -161,18 +105,90 @@ impl Key {
         }
         Ok(face)
     }
+}
 
-    fn shape(&self, bytes: &[u8]) -> Result<Arc<[Shaped]>, LayoutError> {
-        let face = self.face(bytes)?;
-        let metrics = self.metrics(&face)?;
-        let output = rustybuzz::shape(&face, &self.features(&face), self.buffer()?);
+impl Key {
+    fn new(req: Request<'_>, axes: &[Axis]) -> Result<Self, LayoutError> {
+        if !(1..=i64::from(i32::MAX)).contains(&req.style.size_emu) {
+            return Err(LayoutError::InvalidMetric);
+        }
+        // Keep both byte offsets and buffer length within rustybuzz's input bounds.
+        if req.text.len() > 0x3fff_ffff {
+            return Err(LayoutError::ResourceLimit);
+        }
+        let before = req
+            .before
+            .char_indices()
+            .rev()
+            .nth(CONTEXT_LENGTH - 1)
+            .map_or(0, |(i, _)| i);
+        let after = req
+            .after
+            .char_indices()
+            .nth(CONTEXT_LENGTH)
+            .map_or(req.after.len(), |(i, _)| i);
+        let mut features = req.style.features.clone().into_boxed_slice();
+        features.sort_unstable_by_key(|feature| feature.tag);
+        let direction = if req.upright {
+            Direction::TopToBottom
+        } else if req.rtl {
+            Direction::RightToLeft
+        } else {
+            Direction::LeftToRight
+        };
+        Ok(Self {
+            text: req.text.into(),
+            before: req.before[before..].into(),
+            after: req.after[..after].into(),
+            setup: Setup {
+                font: req.font,
+                axes: axes.iter().map(|a| (a.tag, a.value.to_bits())).collect(),
+                features,
+                script: req.script,
+                language: req
+                    .style
+                    .language
+                    .parse()
+                    .map_err(|_| LayoutError::InvalidStyle)?,
+                direction,
+            },
+            size_emu: req.style.size_emu,
+            baseline: req.style.baseline,
+            width_percent: req.style.width_percent,
+            rise_emu: req.style.rise_emu,
+        })
+    }
+
+    fn buffer(&self) -> Result<UnicodeBuffer, LayoutError> {
+        let mut buffer = UnicodeBuffer::new();
+        buffer.set_script(self.setup.script()?);
+        buffer.set_language(self.setup.language.clone());
+        buffer.set_direction(self.setup.direction);
+        // The shaper may join multiple graphemes but cannot split our editing units.
+        for (start, grapheme) in self.text.grapheme_indices(true) {
+            for ch in grapheme.chars() {
+                buffer.add(ch, start as u32);
+            }
+        }
+        buffer.set_pre_context(&self.before);
+        buffer.set_post_context(&self.after);
+        let mut flags = BufferFlags::empty();
+        flags.set(BufferFlags::BEGINNING_OF_TEXT, self.before.is_empty());
+        flags.set(BufferFlags::END_OF_TEXT, self.after.is_empty());
+        buffer.set_flags(flags);
+        Ok(buffer)
+    }
+
+    fn shape(&self, face: &Face<'_>, plan: &ShapePlan) -> Result<Arc<[Shaped]>, LayoutError> {
+        let metrics = self.metrics(face)?;
+        let output = rustybuzz::shape_with_plan(face, plan, self.buffer()?);
         self.clusters(output, face.units_per_em(), metrics)
     }
 
     fn metrics(&self, face: &ttf_parser::Face<'_>) -> Result<Metrics, LayoutError> {
         // Read OS/2 and MVAR at the same design coordinates used for shaping.
         let units = i32::from(face.units_per_em());
-        let upright = self.direction == Direction::TopToBottom;
+        let upright = self.setup.direction == Direction::TopToBottom;
         let scale = |value: i16| scale_metric(i32::from(value), self.size_emu, units);
         let (x, y_size, inset, shift) = if self.baseline == Baseline::Normal {
             (self.size_emu, self.size_emu, 0, 0)
@@ -274,7 +290,7 @@ impl Key {
                         .checked_add(metrics.y_offset)
                         .ok_or(LayoutError::InvalidMetric)?,
                 };
-                let delta = if self.direction == Direction::TopToBottom {
+                let delta = if self.setup.direction == Direction::TopToBottom {
                     glyph.y_advance
                 } else {
                     glyph.x_advance
@@ -294,7 +310,7 @@ impl Key {
             });
         }
         // Restore logical order without reversing the glyphs inside an RTL cluster.
-        if self.direction == Direction::RightToLeft {
+        if self.setup.direction == Direction::RightToLeft {
             result.reverse();
         }
         let mut end = self.text.len();
@@ -329,9 +345,9 @@ impl Key {
             + self.text.len()
             + self.before.len()
             + self.after.len()
-            + self.language.as_str().len()
-            + size_of_val(&*self.axes)
-            + size_of_val(&*self.features)
+            + self.setup.language.as_str().len()
+            + size_of_val(&*self.setup.axes)
+            + size_of_val(&*self.setup.features)
             + size_of_val(clusters);
         for cluster in clusters {
             bytes += cluster.glyphs.capacity() * size_of::<Glyph>() + 16;
@@ -363,6 +379,7 @@ pub(crate) struct Cache {
     order: VecDeque<(Arc<Key>, usize)>,
     bytes: usize,
     charge: Charge,
+    pub(crate) reused: reuse::Reused,
 }
 
 impl Cache {
@@ -386,7 +403,7 @@ impl Cache {
 
     pub(crate) fn remove(&mut self, id: FontId) {
         self.order.retain(|(key, cost)| {
-            if key.font != id {
+            if key.setup.font != id {
                 return true;
             }
             self.entries.remove(key);
@@ -416,8 +433,15 @@ impl Fonts {
             upright,
         };
         let key = Key::new(request, axes)?;
-        let face = key.face(self.bytes(font)?)?;
-        key.metrics(&face)
+        if let Some(known) = self.cache.lock().reused.metrics(&key) {
+            return Ok(known);
+        }
+        let face = key.setup.face(self.bytes(font)?)?;
+        let metrics = key.metrics(&face)?;
+        self.keep(reuse::METRICS_BYTES, |reused| {
+            reused.keep_metrics(key, metrics)
+        });
+        Ok(metrics)
     }
 
     pub fn cache_entries(&self) -> usize {
@@ -433,7 +457,9 @@ impl Fonts {
         if let Some(hit) = self.cache.lock().entries.get(&key) {
             return Ok(hit.clone());
         }
-        let output = key.shape(self.bytes(req.font)?)?;
+        let face = key.setup.face(self.bytes(req.font)?)?;
+        let plan = self.plan(&key.setup, &face)?;
+        let output = key.shape(&face, &plan)?;
         // The result is complete either way. Under pressure it is returned without being kept.
         let charge = match scope {
             Some(scope) => scope.optional(Category::Fonts, key.cost(&output) as u64),

@@ -6,13 +6,19 @@ pub(super) fn content(kind: &str) -> String {
     format!("application/vnd.openxmlformats-officedocument.spreadsheetml.{kind}+xml")
 }
 
-pub(super) fn check(book: &Opc<'_>, path: &str, kind: &str, root: &str) -> Result<()> {
+/// Checks the content type alone. Reading the part checks the rest.
+pub(super) fn declared(book: &Opc<'_>, path: &str, kind: &str) -> Result<()> {
     let types = parse(book.xml(TYPES)?)?;
     if declaration(types.root_element(), path)?.attribute("ContentType")
         != Some(content(kind).as_str())
     {
         return Err(Error::InvalidPackage);
     }
+    Ok(())
+}
+
+pub(super) fn check(book: &Opc<'_>, path: &str, kind: &str, root: &str) -> Result<()> {
+    declared(book, path, kind)?;
     if !parse(book.xml(path)?)?
         .root_element()
         .has_tag_name((book.class.sheet(), root))

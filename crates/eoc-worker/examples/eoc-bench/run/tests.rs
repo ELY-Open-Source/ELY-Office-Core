@@ -101,7 +101,7 @@ fn rounds_cross_a_real_process_and_check_their_result() {
         let run = |entry: &Entry| bench.round(entry, &entry.inputs[0], Side::Candidate);
         assert_eq!(
             run(open).unwrap_err(),
-            Failure::WrongResult("objects".into())
+            Failure::WrongResult("objects expected=1 found=123".into())
         );
         let first = run(cold).unwrap();
         assert!(first.values.len() == 1 && first.values[0] > first.error);
@@ -162,6 +162,111 @@ fn a_same_build_comparison_changes_one_setting_and_records_both_paths() {
         }
     });
     assert!(used.distinct());
+}
+
+#[test]
+fn assembly_and_the_automatic_path_are_told_apart_across_processes() {
+    let samples = Samples::new("bench-simd");
+    let mut entry = scenario(&samples, "1", Operation::Type, "a.docx");
+    entry["vary"] = json!({"key": "simd", "candidate": "assembly", "baseline": null});
+    let paths = write(&samples, json!([entry]), plan());
+    let plan = Plan::read(&paths.0, &paths.1).unwrap();
+    let entry = &plan.manifest.entries[0];
+    assert_eq!(entry.obstacle(), None);
+    let mut used = Paths::default();
+    bench(&samples, &plan, |bench| {
+        for side in [Side::Candidate, Side::Baseline] {
+            let round = bench.round(entry, &entry.inputs[0], side).unwrap();
+            used.add(side, entry.vary.as_ref().unwrap(), &round.path);
+        }
+    });
+    assert!(used.distinct());
+}
+
+#[test]
+fn a_replay_lists_every_scenario_once_without_measurements() {
+    let samples = Samples::new("bench-replay");
+    let good = scenario(&samples, "a/1", Operation::Open, "a.docx");
+    let named = |id: &str, change: &dyn Fn(&mut Value)| {
+        let mut entry = good.clone();
+        entry["id"] = json!(id);
+        change(&mut entry);
+        entry
+    };
+    let all = json!([
+        good,
+        named("a/2", &|s| s["inputs"][0]["expect"] = json!({"page": 9})),
+        named("a/3", &|s| s["inputs"][0]["path"] = json!("absent.docx")),
+        named("a/4", &|s| s["settings"] = json!({"gpu": true})),
+        named("b/5", &|_| ()),
+        {"id": "a/6", "layer": "desktop", "endpoint": "media"},
+    ]);
+    let (manifest, _) = write(&samples, all, plan());
+    let program = program(&engine("engine_process"), Path::new("."), "candidate").unwrap();
+    let record = samples.path("replay.jsonl");
+    let status = crate::replay::replay(&manifest, &record, &["a/"], &program).unwrap();
+    assert_eq!(status, Status::Fail);
+    let lines = lines(&record);
+    let found: Vec<_> = lines
+        .iter()
+        .map(|l| {
+            (
+                l["scenario"].as_str().unwrap(),
+                l["status"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("a/1", "ok"),
+            ("a/2", "wrong_result"),
+            ("a/3", "missing_input"),
+            ("a/4", "unavailable"),
+            ("a/6", "unavailable"),
+        ]
+    );
+    assert_eq!(lines[1]["detail"], json!("page expected=9 found=1"));
+    assert_eq!(lines[3]["detail"], json!("setting:gpu"));
+    assert!(lines.iter().all(|l| l.get("values").is_none()));
+}
+
+#[test]
+fn a_trial_selects_scenarios_and_files_and_is_never_frozen() {
+    let samples = Samples::new("bench-trial");
+    let one = scenario(&samples, "1", Operation::Open, "a.docx");
+    let mut two = scenario(&samples, "2", Operation::Open, "a.docx");
+    let mut other = two["inputs"][0].clone();
+    other["name"] = json!("b");
+    two["inputs"].as_array_mut().unwrap().push(other);
+    let mut value = plan();
+    value["baseline"]["processes"] = json!(["A.EXE"]);
+    value["baseline"]["unreported"] = json!(["width"]);
+    value["trial"] = json!({"scenarios": ["2"], "files": 1, "rounds": 3, "settle_ms": 7});
+    let paths = write(&samples, json!([one, two]), value.clone());
+    let read = Plan::read(&paths.0, &paths.1).unwrap();
+    assert_eq!(read.baseline.processes, ["A.EXE"]);
+    assert_eq!(read.baseline.unreported, ["width"]);
+    let [entry] = read.manifest.entries.as_slice() else {
+        panic!()
+    };
+    assert_eq!((entry.scenario.id.as_str(), entry.inputs.len()), ("2", 1));
+    assert_eq!(
+        (entry.scenario.files, entry.settle),
+        (1, Duration::from_millis(7))
+    );
+    value["frozen"] = json!(read.digest);
+    fs::write(&paths.1, value.to_string()).unwrap();
+    assert!(!Plan::read(&paths.0, &paths.1).unwrap().frozen);
+    for key in ["scenarios", "files", "rounds"] {
+        let mut broken = value.clone();
+        broken["trial"][key] = Value::Null;
+        fs::write(&paths.1, broken.to_string()).unwrap();
+        assert!(matches!(
+            Plan::read(&paths.0, &paths.1),
+            Err(Error::Field(_))
+        ));
+    }
 }
 
 #[test]

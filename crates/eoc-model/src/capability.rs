@@ -70,33 +70,24 @@ impl ChangeSet {
                                 })
                         }
                         (Object::Drawing(a), Object::Drawing(b)) => {
-                            a.left_emu != b.left_emu
-                                || a.top_emu != b.top_emu
-                                || a.width_emu != b.width_emu
-                                || a.height_emu != b.height_emu
-                                || !matches!(
-                                    (&a.shape, &b.shape),
-                                    (crate::Shape::TextBox(_), crate::Shape::TextBox(_))
-                                        | (crate::Shape::Picture(_), crate::Shape::Picture(_))
-                                )
+                            let placed = (a.left_emu, a.top_emu, a.width_emu, a.height_emu)
+                                != (b.left_emu, b.top_emu, b.width_emu, b.height_emu);
+                            let free = before.slide_place_is_exact(*id);
+                            (placed && !free)
+                                || !(placed && free && a.shape == b.shape)
+                                    && !matches!(
+                                        (&a.shape, &b.shape),
+                                        (crate::Shape::TextBox(_), crate::Shape::TextBox(_))
+                                            | (crate::Shape::Picture(_), crate::Shape::Picture(_))
+                                    )
                         }
                         _ => true,
                     }
             })
     }
 
-    fn table_cells(&self, id: ObjectId) -> impl Iterator<Item = &CellAddress> {
-        let start = CellAddress {
-            table: id,
-            row: 0,
-            column: 0,
-        };
-        let last = CellAddress {
-            table: id,
-            row: u32::MAX,
-            column: u32::MAX,
-        };
-        self.cells.range(start..=last)
+    fn table_cells(&self, id: ObjectId) -> impl Iterator<Item = CellAddress> {
+        self.cells.table(id)
     }
 
     fn local_cells(&self, id: ObjectId, before: &Model, after: &Model) -> bool {
@@ -152,6 +143,17 @@ impl Model {
         self.check_document_input()
     }
 
+    // A slide object carries its own frame, so other opaque parts of the deck do not depend on it.
+    fn slide_place_is_exact(&self, id: ObjectId) -> bool {
+        self.objects.get(&id).is_some_and(|e| e.slide.is_some())
+            && !self
+                .issues
+                .get(&Some(id))
+                .into_iter()
+                .flatten()
+                .any(|d| d.kind == DiagnosticKind::UnknownLayoutOption)
+    }
+
     fn object_restriction(&self, id: ObjectId) -> Result<Option<&Diagnostic>, ModelError> {
         self.entry(id)?;
         let mut changes = ChangeSet::default();
@@ -179,7 +181,7 @@ impl Model {
                 {
                     return Err(ModelError::InvalidCell(cell));
                 }
-                let changes = ChangeSet::calculation(self, BTreeSet::from([cell]));
+                let changes = ChangeSet::calculation(self, [cell].into());
                 match self.restriction(self, &changes, false) {
                     Some(issue) => Err(issue.error()),
                     None => Ok(()),
@@ -213,7 +215,7 @@ impl Model {
         } else {
             Capability::Editable
         };
-        let changes = ChangeSet::calculation(self, BTreeSet::from([cell]));
+        let changes = ChangeSet::calculation(self, [cell].into());
         Ok(self
             .restriction(self, &changes, false)
             .map_or(access, |d| access.max(d.level)))
@@ -308,9 +310,16 @@ impl Model {
     }
 
     pub(crate) fn check_calculation(&self, changes: &ChangeSet) -> Result<(), ModelError> {
-        for &cell in &changes.cells {
-            self.check_locked_cell(cell)?;
-            self.check_pivot_output(cell)?;
+        for id in changes.cells.tables() {
+            let locked = self
+                .sheet(id)
+                .is_some_and(|s| s.protection == crate::SheetProtection::Locked);
+            if locked || matches!(self.object(id)?, Object::Table(t) if !t.pivots().is_empty()) {
+                for cell in changes.cells.table(id) {
+                    self.check_locked_cell(cell)?;
+                    self.check_pivot_output(cell)?;
+                }
+            }
         }
         if let Some(issue) = self.restriction(self, changes, true) {
             return Err(issue.error());

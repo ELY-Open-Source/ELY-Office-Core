@@ -1,0 +1,28 @@
+# Checking builds use this compiler. Releases use rust-toolchain.toml. Never compare speed between the two.
+[toolchain]
+channel = "nightly-2026-12-24"
+release = "1.103.0-nightly"
+commit = "9431e4e320dee2ca9b1ddc393113a8d41d673ad5"
+components = ["miri", "rust-src", "llvm-tools"]
+
+# clang supplies the libFuzzer runtime. The Rust toolchain has none.
+[fuzzer]
+package = "libclang-rt-18-dev"
+version = "1:18.1.3-1ubuntu1"
+excludes = "on Windows, targets with a known failure, because the process does not survive a caught panic there"
+library = "/usr/lib/llvm-18/lib/clang/18/lib/linux/libclang_rt.fuzzer-x86_64.a"
+
+[miri]
+covers = "undefined behaviour, aliasing, alignment, leaks and data races in Rust code that Miri can interpret"
+excludes = "system calls, C code, assembly and processor intrinsics that Miri does not implement"
+hosts = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
+
+[address]
+covers = "out-of-bounds access, use after free and double free in all Rust code and in calls to the system"
+excludes = "reads of uninitialized memory and data races. System libraries are not instrumented"
+hosts = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin"]
+
+[thread]
+covers = "data races on the orders that ran, with the standard library instrumented too"
+excludes = "Windows, which has no ThreadSanitizer. Orders that did not run are covered by the exhaustive replay"
+hosts = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin"]

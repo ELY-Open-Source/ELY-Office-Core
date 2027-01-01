@@ -1,12 +1,13 @@
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
 use eoc::delimited::{Dialect, Options};
+use eoc::export::sheet::BannerValues;
 use eoc::model::{DocumentId, Snapshot};
 use eoc::{FileFormat, ImportFormat, Input as Kind, Probe, Session, probe};
 use zeroize::Zeroizing;
@@ -110,6 +111,8 @@ pub struct Source {
     pub sha256: String,
     pub extension: Option<String>,
     pub stem: String,
+    /// None for standard input.
+    pub path: Option<PathBuf>,
 }
 
 impl Source {
@@ -135,6 +138,7 @@ impl Source {
             sha256: sha256(&bytes),
             extension: hint.or(extension),
             stem,
+            path: (source != "-").then(|| path.to_owned()),
             bytes,
         })
     }
@@ -148,6 +152,7 @@ impl Source {
 pub struct Opened {
     pub session: Session<'static>,
     pub id: DocumentId,
+    path: Option<PathBuf>,
 }
 
 impl Opened {
@@ -167,7 +172,28 @@ impl Opened {
                 None => session.open_bytes(&source.bytes)?,
             },
         };
-        Ok(Self { session, id })
+        let path = source.path.clone();
+        Ok(Self { session, id, path })
+    }
+
+    /// The file name and folder that a printed header may show.
+    pub fn names(&self) -> BannerValues {
+        let path = self
+            .path
+            .as_deref()
+            .and_then(|p| std::path::absolute(p).ok());
+        let text = |part: &OsStr| part.to_string_lossy().into_owned();
+        BannerValues {
+            now: None,
+            file: path.as_deref().and_then(Path::file_name).map(text),
+            folder: path.as_deref().and_then(Path::parent).map(|folder| {
+                let mut folder = text(folder.as_os_str());
+                if !folder.ends_with(std::path::MAIN_SEPARATOR) {
+                    folder.push(std::path::MAIN_SEPARATOR);
+                }
+                folder
+            }),
+        }
     }
 
     pub fn snapshot(&self) -> Result<Snapshot> {

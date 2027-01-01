@@ -1,5 +1,6 @@
 use eoc_model::PictureData;
 use eoc_model::memory::{Category, MemoryError, Room, claim, collect, recycle};
+use eoc_model::quota::{self, Quota};
 use std::sync::Arc;
 
 mod metafile;
@@ -7,7 +8,7 @@ mod raster;
 pub(crate) mod svg;
 mod tiff;
 
-pub const MAX_PIXEL_BYTES: usize = 256 * 1024 * 1024;
+pub const MAX_PIXEL_BYTES: usize = 4 * Quota::ImagePixels.platform_default() as usize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImageError {
@@ -146,9 +147,7 @@ pub(crate) fn pixel_bytes(width: u32, height: u32) -> Result<usize, ImageError> 
         return Err(ImageError::InvalidData);
     }
     let pixels = u64::from(width) * u64::from(height);
-    if pixels > (MAX_PIXEL_BYTES / 4) as u64 {
-        return Err(ImageError::ResourceLimit);
-    }
+    quota::admit(Quota::ImagePixels, pixels).map_err(|_| ImageError::ResourceLimit)?;
     Ok(pixels as usize * 4)
 }
 

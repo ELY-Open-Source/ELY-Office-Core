@@ -1,9 +1,9 @@
 //! Finished page surfaces shared by image export, preview and print.
-use super::{MAX_PIXEL_BYTES, Result, paths::color, picture, text::GlyphCanvas};
+use super::{MAX_PIXEL_BYTES, Result, multiply, paths, paths::color, picture, text::GlyphCanvas};
 use crate::math::MathLayout;
 use crate::{DevicePoint, DeviceRect, ImagePage, Rect, RenderError, Rotation};
-use eoc_model::Picture;
 use eoc_model::memory::pledge;
+use eoc_model::{Picture, Shape, Stroke, VectorPath};
 use eoc_text::Fonts;
 use tiny_skia::{Color, FilterQuality, Paint, Pattern, PixmapPaint, SpreadMode, Transform};
 
@@ -19,6 +19,10 @@ impl GlyphCanvas {
 
     pub fn size(&self) -> (u32, u32) {
         (self.0.width(), self.0.height())
+    }
+
+    pub(crate) fn pixels_mut(&mut self) -> &mut [[u8; 4]] {
+        self.0.data_mut().as_chunks_mut::<4>().0
     }
 
     pub fn fill(&mut self, area: DeviceRect, [r, g, b]: [u8; 3]) -> Result<()> {
@@ -127,6 +131,54 @@ impl GlyphCanvas {
         Ok(())
     }
 
+    /// Path coordinates are EMUs from `origin`, which is in device pixels.
+    pub fn path(
+        &mut self,
+        path: &VectorPath,
+        fill: Option<[u8; 4]>,
+        stroke: Option<Stroke>,
+        origin: [f64; 2],
+        scale: f64,
+    ) -> Result<()> {
+        if !scale.is_finite() || scale <= 0. || origin.iter().any(|v| !v.is_finite()) {
+            return Err(RenderError::InvalidGeometry);
+        }
+        let unit = paths::Scale {
+            x: scale,
+            y: scale,
+            width: 1.,
+            height: 1.,
+            origin,
+        };
+        let shape = Shape::Path(path.clone());
+        if let Some(rgba) = fill {
+            paths::fill(&mut self.0, &shape, None, unit, rgba)?;
+        }
+        if let Some(stroke) = stroke {
+            paths::outline(&mut self.0, &shape, unit, stroke)?;
+        }
+        Ok(())
+    }
+
+    /// Composite straight RGBA with its top left at a whole device pixel, which may lie outside.
+    pub fn image(&mut self, page: &ImagePage, [left, top]: [i64; 2]) -> Result<()> {
+        let mut source = Self::new(page.width, page.height, MAX_PIXEL_BYTES)?;
+        let pixels = source.0.data_mut().as_chunks_mut::<4>().0;
+        for (out, &[r, g, b, a]) in pixels.iter_mut().zip(page.rgba.as_chunks::<4>().0) {
+            *out = [multiply(r, a), multiply(g, a), multiply(b, a), a];
+        }
+        let at = |v| i32::try_from(v).map_err(|_| RenderError::InvalidGeometry);
+        self.0.draw_pixmap(
+            at(left)?,
+            at(top)?,
+            source.0.as_ref(),
+            &PixmapPaint::default(),
+            Transform::identity(),
+            None,
+        );
+        Ok(())
+    }
+
     /// The origin is the top left of the formula in device pixels, the scale in pixels per EMU.
     pub fn equation(
         &mut self,
@@ -153,7 +205,7 @@ impl GlyphCanvas {
         ImagePage {
             width: self.0.width(),
             height: self.0.height(),
-            rgba: self.0.take_demultiplied(),
+            rgba: super::straight(self.0),
         }
     }
 }

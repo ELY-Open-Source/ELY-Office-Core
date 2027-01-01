@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
@@ -17,6 +18,7 @@ use crate::xml::{Edits, parse};
 use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, Parts, Result};
 
 mod emit;
+mod look;
 pub(super) mod merge;
 mod numbers;
 mod print;
@@ -191,6 +193,7 @@ fn save(before: Option<&Model>, model: &Model, out: &mut Parts) -> Result<()> {
             .unwrap_or_default();
         let mut view = old_view;
         let old = read::load(node, &reader.catalog, old_view, &mut remaining)?;
+        let table = &*anchored(table)?;
         let formats = numbers::changes(node, &reader.catalog, table, &mut remaining)?;
         let old_rules = match before.map(|m| m.object(id)) {
             Some(Ok(Object::Table(t))) => t.annotations().rules.as_slice(),
@@ -306,6 +309,23 @@ fn save(before: Option<&Model>, model: &Model, out: &mut Parts) -> Result<()> {
     Ok(())
 }
 
+// Merged outlines belong to the anchor in this format, so all outer cells must agree on them.
+fn anchored(table: &Table) -> Result<Cow<'_, Table>> {
+    if table
+        .grid()
+        .is_none_or(|grid| grid.anchor_borders || grid.looks().next().is_none())
+    {
+        return Ok(Cow::Borrowed(table));
+    }
+    let (grid, uneven) = table.with_anchor_borders(true)?;
+    if !uneven.is_empty() {
+        return Err(Error::Unrepresentable);
+    }
+    let mut next = table.clone();
+    *next.grid_mut() = grid;
+    Ok(Cow::Owned(next))
+}
+
 fn verify(
     model: &Model,
     out: &Parts,
@@ -346,7 +366,8 @@ fn verify(
             return Err(Error::Unrepresentable);
         }
         let actual = read::load(node, &reader.catalog, view, &mut remaining)?;
-        if !emit::equivalent(node, table.grid().unwrap_or(&empty), &actual)? {
+        let expected = anchored(table)?;
+        if !emit::equivalent(node, expected.grid().unwrap_or(&empty), &actual)? {
             return Err(Error::Unrepresentable);
         }
         if !numbers::changes(node, &reader.catalog, table, &mut remaining)?.is_empty() {

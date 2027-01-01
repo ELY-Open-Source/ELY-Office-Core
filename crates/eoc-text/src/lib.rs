@@ -3,6 +3,7 @@
 mod breaks;
 mod face;
 mod fonts;
+mod ink;
 mod itemize;
 mod layout;
 mod memory;

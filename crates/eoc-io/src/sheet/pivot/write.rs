@@ -1,16 +1,19 @@
 mod dictionary;
+mod notes;
 mod parts;
+mod report;
 mod table;
 
 use std::collections::BTreeMap;
 
-use eoc_model::{CellRange, Model, Object, ObjectId, PivotTable};
+use eoc_model::{CellRange, Model, Object, ObjectId, PivotField, PivotTable};
 use eoc_table::format::DateSystem;
 
-use super::{PartsRef, Reader, date_system, origin, output};
+use super::{PartsRef, Reader, date_system, excel, origin, output};
 use crate::opc::{Opc, pivot};
 use crate::sheet::{encode_name, reference, worksheets};
 use crate::{Error, MAX_EXPANDED_BYTES, Parts, Result, xml};
+use notes::Notes;
 
 fn name(value: &str) -> Result<String> {
     Ok(encode_name(value)?
@@ -80,6 +83,7 @@ fn store(
     after: &Model,
     report: &PivotTable,
     links: &PartsRef,
+    previous: Option<&PartsRef>,
     system: DateSystem,
     out: &mut Parts,
 ) -> Result<()> {
@@ -99,18 +103,78 @@ fn store(
         return Err(Error::Unrepresentable);
     }
     let maps = dictionary::build(report, system)?;
+    let trees = previous
+        .filter(|_| report.layout.report.is_some())
+        .map(|old| {
+            let table = xml::parse(book.xml(&old.table)?)?;
+            Ok::<_, Error>((table, xml::parse(book.xml(&old.definition)?)?))
+        })
+        .transpose()?;
+    let notes = trees
+        .as_ref()
+        .filter(|(table, _)| excel(table.root_element()))
+        .map(|(table, cache)| Notes::read(table.root_element(), cache.root_element()))
+        .transpose()?;
+    let notes = notes.as_ref();
     let record = links.records.as_deref().ok_or(Error::InvalidPackage)?;
     let rid = links.records_rel.as_deref().ok_or(Error::InvalidPackage)?;
     out.set(record, parts::records(book.class, report, &maps)?)?;
     out.set(
         &links.definition,
-        parts::definition(book.class, report, &maps, &source.name, rid, system)?,
+        parts::definition(book.class, report, &maps, &source.name, rid, system, notes)?,
     )?;
-    out.set(
-        &links.table,
-        table::definition(book.class, report, &data, &maps, links.cache_id)?,
-    )?;
+    let body = if report.layout.report.is_some() {
+        report::definition(book.class, report, &data, &maps, links.cache_id, notes)?
+    } else {
+        table::definition(book.class, report, &data, &maps, links.cache_id)?
+    };
+    out.set(&links.table, body)?;
     Ok(())
+}
+
+// A stored order names every key. The layout may leave new keys to the sort.
+fn same_order(a: &PivotField, b: &PivotField) -> bool {
+    let mut left = if a.order.is_empty() {
+        &b.order
+    } else {
+        &a.order
+    }
+    .clone();
+    let mut right = left.clone();
+    eoc_table::pivot::arrange_keys(a, &mut left);
+    eoc_table::pivot::arrange_keys(b, &mut right);
+    left == right
+}
+
+fn same_report(mut saved: PivotTable, report: &PivotTable) -> bool {
+    let Some(texts) = &report.layout.report else {
+        return saved == *report;
+    };
+    let layout = &mut saved.layout;
+    // Texts without a cell in this state of the report cannot be read back.
+    if layout.report.as_ref().map(|r| r.values_row) != Some(texts.values_row) {
+        return false;
+    }
+    layout.report = Some(texts.clone());
+    let fields =
+        |l: &eoc_model::PivotLayout| [&l.rows, &l.columns, &l.pages].map(|fields| fields.len());
+    if fields(layout) != fields(&report.layout) {
+        return false;
+    }
+    let pairs = [
+        (&mut layout.rows, &report.layout.rows),
+        (&mut layout.columns, &report.layout.columns),
+        (&mut layout.pages, &report.layout.pages),
+    ];
+    for (saved, expected) in pairs {
+        for (saved, expected) in saved.iter_mut().zip(expected) {
+            if !same_order(saved, expected) {
+                return false;
+            }
+            saved.order.clone_from(&expected.order);
+        }
+    }
+    saved == *report
 }
 
 // Verify actual worksheet relationships and typed contents together after the last change on a sheet.
@@ -137,7 +201,7 @@ fn verify(
         let doc = xml::parse(staged.xml(&links.table)?)?;
         let node = doc.root_element();
         let area = output(report.output.table, node)?;
-        if reader.open(after, links, node, area)? != **report {
+        if !same_report(reader.open(after, links, node, area)?, report) {
             return Err(Error::Unrepresentable);
         }
     }
@@ -202,8 +266,10 @@ pub(in crate::sheet) fn write(
             {
                 continue;
             }
+            let mut origin = None;
             let links = if previous.is_some() {
                 let parts = existing.remove(&anchor).ok_or(Error::Unrepresentable)?;
+                origin = Some(parts.clone());
                 if parts.records.is_none() || shared(book, &parts)? {
                     pivot::remove(book, out, &sheet, &parts.table)?;
                     pivot::attach(book, out, &sheet)?
@@ -216,7 +282,7 @@ pub(in crate::sheet) fn write(
                 }
                 pivot::attach(book, out, &sheet)?
             };
-            store(book, after, item, &links, system, out)?;
+            store(book, after, item, &links, origin.as_ref(), system, out)?;
             written.push((links, item));
         }
         verify(out, &sheet, after, &written, system)?;
@@ -256,7 +322,7 @@ pub(in crate::sheet) fn convert(model: &Model, parts: &mut Parts) -> Result<()> 
         let mut written = Vec::new();
         for report in reports {
             let links = pivot::attach(&book, &mut out, &path)?;
-            store(&book, model, report, &links, system, &mut out)?;
+            store(&book, model, report, &links, None, system, &mut out)?;
             written.push((links, report));
         }
         verify(&out, &path, model, &written, system)?;

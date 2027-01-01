@@ -26,6 +26,7 @@ pub fn write_ooxml(
         return Err(Error::Unrepresentable);
     }
     let data = snapshot.chart_data(id)?;
+    let language = chart.look.language.as_deref();
     let mut xml = Xml(String::new());
     xml.add(&format!(
         r#"<c:chartSpace xmlns:c="{}" xmlns:a="{}" xmlns:r="{}"><c:chart>"#,
@@ -36,7 +37,7 @@ pub fn write_ooxml(
     if chart.title.is_empty() {
         xml.flag("autoTitleDeleted", true)?;
     } else {
-        xml.title(&chart.title)?;
+        xml.title(&chart.title, language)?;
     }
     xml.add("<c:plotArea>")?;
     xml.plots(chart, &data.series, sheets)?;
@@ -44,8 +45,12 @@ pub fn write_ooxml(
         if let Some(plane) = planes[i] {
             let [x, y] = plane.axis_names();
             let [first, second] = axis_ids(i == 1);
-            xml.axis(&axes.x, x, first, second, ["b", "t"][i])?;
-            xml.axis(&axes.y, y, second, first, ["l", "r"][i])?;
+            let grid = chart.look.gridlines[i];
+            let sideways = plane == Plane::Horizontal;
+            let place = (["b", "t"][i], grid && sideways);
+            xml.axis(&axes.x, x, [first, second], place, language)?;
+            let place = (["l", "r"][i], grid && !sideways);
+            xml.axis(&axes.y, y, [second, first], place, language)?;
         }
     }
     xml.add("</c:plotArea>")?;
@@ -128,27 +133,41 @@ impl Xml {
         self.add(&format!(r#"<c:{name} val="{}"/>"#, u8::from(value)))
     }
 
-    fn title(&mut self, text: &str) -> Result<()> {
+    fn title(&mut self, text: &str, language: Option<&str>) -> Result<()> {
         if text.is_empty() {
             return Ok(());
         }
         self.add("<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/>")?;
         for line in text.split('\n') {
-            self.add("<a:p><a:r><a:t>")?;
+            self.add("<a:p><a:r>")?;
+            if let Some(tag) = language {
+                self.add(&format!(r#"<a:rPr lang="{}"/>"#, escape(tag)?))?;
+            }
+            self.add("<a:t>")?;
             self.add(&escape(line)?)?;
             self.add("</a:t></a:r></a:p>")?;
         }
         self.add("</c:rich></c:tx></c:title>")
     }
 
-    fn axis(&mut self, axis: &Axis, tag: &str, id: u32, cross: u32, pos: &str) -> Result<()> {
+    fn axis(
+        &mut self,
+        axis: &Axis,
+        tag: &str,
+        [id, cross]: [u32; 2],
+        (pos, grid): (&str, bool),
+        language: Option<&str>,
+    ) -> Result<()> {
         let orientation = if axis.reversed { "maxMin" } else { "minMax" };
         self.add(&format!(
             r#"<c:{tag}><c:axId val="{id}"/><c:scaling><c:orientation val="{orientation}"/></c:scaling>"#
         ))?;
         self.flag("delete", axis.hidden)?;
         self.add(&format!(r#"<c:axPos val="{pos}"/>"#))?;
-        self.title(&axis.title)?;
+        if grid {
+            self.add("<c:majorGridlines/>")?;
+        }
+        self.title(&axis.title, language)?;
         let crossing = if matches!(pos, "t" | "r") {
             "max"
         } else {
@@ -197,6 +216,11 @@ impl Xml {
                 if (series.kind, series.secondary) == (kind, secondary) {
                     self.series(index, series, &data[index], sheets)?;
                 }
+            }
+            if matches!(kind, ChartKind::Column | ChartKind::Bar)
+                && let Some(gap) = chart.look.gap_width[usize::from(secondary)]
+            {
+                self.add(&format!(r#"<c:gapWidth val="{gap}"/>"#))?;
             }
             if let Some(plane) = Plane::for_kind(kind) {
                 let mut ids = axis_ids(secondary);

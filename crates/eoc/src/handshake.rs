@@ -27,6 +27,8 @@ impl Handshake {
     pub const FRAMES: u64 = 1 << 7;
     pub const EVENTS: u64 = 1 << 8;
     pub const PLAYBACK: u64 = 1 << 9;
+    pub const GRANTED_FILES: u64 = 1 << 10;
+    pub const KEPT_DOCUMENTS: u64 = 1 << 11;
 
     /// Premultiplied sRGB, eight bits per channel in R, G, B, A order.
     pub const RGBA8: u32 = 1;

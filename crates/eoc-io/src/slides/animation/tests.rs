@@ -307,6 +307,13 @@ fn bookmark_trigger_keeps_native_playback_and_the_non_bookmark_fallback_in_sync(
                 .descendants()
                 .any(|n| n.has_tag_name((P14, "bmkTgt")))
         );
+        let events = main
+            .descendants()
+            .filter(|n| n.has_tag_name((p, "cond")))
+            .filter(|n| n.descendants().any(|n| n.has_tag_name((P14, "bmkTgt"))))
+            .map(|n| n.attribute("evt"))
+            .collect::<Vec<_>>();
+        assert_eq!(events, [Some("onMediaBookmark")]);
         assert!(
             backup
                 .descendants()

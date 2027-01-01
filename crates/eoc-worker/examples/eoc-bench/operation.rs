@@ -1,3 +1,5 @@
+use eoc::DocumentApp;
+
 /// Fixed names used by the manifest and the round records.
 pub trait Keyed: Copy + 'static {
     const ALL: &'static [Self];
@@ -73,6 +75,8 @@ keyed!(Operation {
     LocalReflow = "local_reflow",
     EditReflow = "edit_reflow",
     CommandReflow = "command_reflow",
+    /// Every match in the whole document, then stable pages.
+    ReplaceAll = "replace_all",
     PageNumbers = "page_numbers",
     RebuildContents = "rebuild_contents",
     UpdateField = "update_field",
@@ -86,6 +90,9 @@ keyed!(Operation {
     Filter = "filter",
     ArrayFormula = "array_formula",
     PivotRefresh = "pivot_refresh",
+    SplitText = "split_text",
+    /// The byte search of SplitText alone, only for comparing two implementations of it.
+    ScanText = "scan_text",
     StartShow = "start_show",
     TurnPage = "turn_page",
     JumpPage = "jump_page",
@@ -143,11 +150,13 @@ impl Operation {
             FullyAvailable => Endpoint::WholeDocument,
             Type | Select | Paste | Drag | Undo | Redo => Endpoint::Edit,
             LocalReflow => Endpoint::LocalReflow,
-            EditReflow | CommandReflow => Endpoint::FullReflow,
+            EditReflow | CommandReflow | ReplaceAll => Endpoint::FullReflow,
             PageNumbers | RebuildContents | UpdateField => Endpoint::Fields,
             CalculateEdit | CalculatePending | CalculateFull | CalculateRebuild
             | CalculateUnchanged | CancelCalculation => Endpoint::Calculate,
-            Sort | Filter | ArrayFormula | PivotRefresh => Endpoint::Organize,
+            Sort | Filter | ArrayFormula | PivotRefresh | SplitText | ScanText => {
+                Endpoint::Organize
+            }
             StartShow => Endpoint::StartShow,
             TurnPage | JumpPage => Endpoint::Turn,
             TransitionTurn => Endpoint::TransitionTurn,
@@ -175,6 +184,23 @@ impl Operation {
             Endpoint::Save | Endpoint::Reopen => Category::Save,
             Endpoint::Output => Category::Output,
             Endpoint::CloseOrBatch => Category::MultiDocument,
+        }
+    }
+
+    pub fn runs_in(self, app: DocumentApp) -> bool {
+        use Operation::*;
+        match self {
+            New | Open | FullyAvailable | Type | Drag | Undo | Redo | Save | SaveAs | ExportPdf
+            | ExportImage | Reopen | Close | BatchSave => true,
+            Select | Paste | PrintLayout => app != DocumentApp::Show,
+            LocalReflow | EditReflow | CommandReflow | ReplaceAll | PageNumbers
+            | RebuildContents | UpdateField => app == DocumentApp::Doc,
+            CalculateEdit | CalculatePending | CalculateFull | CalculateRebuild
+            | CalculateUnchanged | CancelCalculation | Sort | Filter | ArrayFormula
+            | PivotRefresh | SplitText | ScanText => app == DocumentApp::Table,
+            StartShow | TurnPage | JumpPage | TransitionTurn | Animate | PlayMedia | SeekMedia => {
+                app == DocumentApp::Show
+            }
         }
     }
 

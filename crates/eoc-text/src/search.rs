@@ -52,6 +52,8 @@ impl Search {
         };
         let expression = RegexBuilder::new(&source)
             .case_insensitive(!options.case_sensitive)
+            // The default of 250 can exhaust a 2 MiB stack while the pattern is translated.
+            .nest_limit(64)
             .build()
             .map_err(|_| SearchError::InvalidPattern)?;
         Ok(Self {

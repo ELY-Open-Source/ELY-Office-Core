@@ -353,3 +353,52 @@ fn incompatible_axis_groups_and_unconfirmed_cells_produce_no_chart_part() -> Res
     );
     Ok(())
 }
+
+#[test]
+fn office_display_settings_are_read_and_written_and_unknown_values_are_refused() -> Result<()> {
+    for (kind, value_axis) in [(Column, "l"), (Bar, "b")] {
+        let (mut model, source) = fixture()?;
+        let sheets = [(source, "Sheet1")];
+        let mut chart = Chart::new("AB".into(), vec![series(source, kind)]);
+        chart.primary.x.title = "C".into();
+        chart.look.language = Some("zh-CN".into());
+        chart.look.gap_width = [Some(150), None];
+        chart.look.gridlines = [true, false];
+        let id = model.insert(Object::Chart(chart.clone()))?;
+        let snapshot = Document::new(model)?.snapshot()?;
+        let xml = write_ooxml(&snapshot, id, &sheets, Transitional, None)?;
+        assert_eq!(read_ooxml(&xml, &sheets)?, chart);
+        let position = format!(r#"<c:axPos val="{value_axis}"/>"#);
+        let settings = format!("{position}<c:majorGridlines/>");
+        assert_eq!(xml.matches(&settings).count(), 1);
+        // The defaults of Office say what the plain markup says.
+        let format =
+            r#"<c:numFmt formatCode="General" sourceLinked="1"/><c:tickLblPos val="nextTo"/>"#;
+        let stated = xml.replace(
+            r#"<c:crossAx val="1"/>"#,
+            &format!(r#"{format}<c:crossAx val="1"/>"#),
+        );
+        assert_ne!(stated, xml);
+        assert_eq!(read_ooxml(&stated, &sheets)?, chart);
+        for (from, to) in [
+            ("General\" sourceLinked", "0.00\" sourceLinked"),
+            (r#"val="nextTo""#, r#"val="low""#),
+            (r#"<c:gapWidth val="150"/>"#, r#"<c:gapWidth val="501"/>"#),
+            (r#"lang="zh-CN""#, r#"lang="zh-CN" b="1""#),
+            (r#"lang="zh-CN""#, r#"lang="en-US""#),
+            (
+                "<c:majorGridlines/>",
+                "<c:majorGridlines><c:spPr/></c:majorGridlines>",
+            ),
+            (
+                "<c:majorGridlines/>",
+                "<c:majorGridlines/><c:minorGridlines/>",
+            ),
+        ] {
+            let bad = stated.replacen(from, to, 1);
+            assert_ne!(bad, stated, "{from}");
+            assert!(read_ooxml(&bad, &sheets).is_err(), "{to}");
+        }
+    }
+    Ok(())
+}

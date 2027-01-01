@@ -1,5 +1,6 @@
 import re
 import sys
+import tomllib
 import unittest
 from pathlib import Path, PurePosixPath
 
@@ -16,8 +17,13 @@ sys.path.pop(0)
 
 CLIENT = "crates/eoc-worker/src/client.rs"
 LAUNCH = "crates/eoc-worker/src/launch.rs"
+WORKER_MAIN = "crates/eoc-worker/src/main.rs"
+SPAWN = "crates/eoc-worker/src/spawn.rs"
+PROBE = "crates/eoc-worker/src/probe.rs"
+PROBE_GATE = '#[cfg(feature = "isolation-probe")]'
 HOST = "crates/eoc-worker/examples/eoc-test-host/"
 BENCH = "crates/eoc-worker/examples/eoc-bench/"
+WORD = "crates/eoc-worker/examples/eoc-word/"
 SHOW_CODEC = "crates/eoc-io/src/keep.rs"
 FFI = "crates/eoc-ffi/src/"
 CLI = "crates/eoc-cli/src/"
@@ -98,7 +104,9 @@ def ffi_issues(path, text):
     for signature, name in exports:
         if not name.startswith("eoc_"):
             yield "export_name", name or "unknown"
-    if re.search(r"\bexport_name\b|\blink_section\b|\bglobal_allocator\b|\bpanic::set_hook\b", code):
+    # Only the worker's own program may keep document text out of panic messages. No host links it.
+    hook = r"" if path == WORKER_MAIN else r"|\bpanic::set_hook\b"
+    if re.search(r"\bexport_name\b|\blink_section\b|\bglobal_allocator\b" + hook, code):
         yield "host_state", path
     if path.startswith(FFI):
         for name in sorted(set(re.findall(r"(?<!\w)(eoc_(?:model|io|text|doc|table|show|render|export))::", code))):
@@ -110,16 +118,36 @@ def source_issues(path, text):
     code, literals = surfaces(text)
     if path == LAUNCH:
         compact = re.sub(r"\s+", "", code)
+        for steps in (
+            ("letmutcommand=Command::new(program);", "command.env_clear()", ".stdin(Stdio::from(OwnedFd::from(input)))",
+             ".stdout(Stdio::from(OwnedFd::from(output)));"),
+            ("letprogram=program.canonicalize()?;", "let(channel,output)=pair(random_id()?.to_le_bytes())?;"),
+        ):
+            rest = compact
+            for step in steps:
+                _, found, rest = rest.partition(step)
+                if not found:
+                    yield "worker_start", step
+                    break
+        code = re.sub(r"\bCommand::new\s*\(\s*program\s*\)", "", code, count=1)
+    if path == SPAWN:
+        compact = re.sub(r"\s+", "", code)
         for step in (
-            "letprogram=program.canonicalize()?;", "let(channel,stdout)=pair(random_id()?.to_le_bytes())?;",
-            "letmutcommand=Command::new(program);", "command.env_clear().stdin(Stdio::piped()).stdout(stdout);",
+            "ActiveProcessLimit=1;", "lettoken=confined_token(&self.package)?;",
+            "attributes.set(PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,&ALL_APPLICATION_PACKAGES_OPT_OUT,)?;",
+            "attributes.set(PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY,&CHILD_PROCESS_RESTRICTED,)?;",
+            "attributes.set(PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,&MITIGATIONS)?;",
+            "attributes.set(PROC_THREAD_ATTRIBUTE_JOB_LIST,&jobs)?;",
+            "attributes.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST,handles.as_slice())?;",
+            "letenvironment=[0u16;2];",
+            "CreateProcessAsUserW(token.as_raw_handle(),self.program.as_ptr(),arguments.as_mut_ptr(),",
         ):
             _, found, compact = compact.partition(step)
             if not found:
-                yield "worker_start", step
+                yield "worker_isolation", step
                 break
-        code = re.sub(r"\bCommand::new\s*\(\s*program\s*\)", "", code, count=1)
-    if path in (LAUNCH, CLIENT):
+        code = re.sub(r"\bCreateProcessAsUserW\s*\(", "", code, count=1)
+    if path in (LAUNCH, SPAWN, CLIENT):
         for method in re.findall(r"\.\s*(arg|args|env|envs|exec|status|output)\s*\(", code):
             yield "worker_option", method
     if PROCESS.search(code):
@@ -161,14 +189,29 @@ class WorkspaceBoundary(unittest.TestCase):
         crates = ROOT / "crates"
         paths = [*crates.glob("*/build.rs"), *crates.glob("*/src/**/*.rs"), *crates.glob("*/examples/**/*.rs")]
         files = {p.relative_to(ROOT).as_posix(): p.read_text(encoding="utf-8") for p in paths}
-        for host in (HOST, BENCH):
+        for host in (HOST, BENCH, WORD):
             self.assertIn(host + "main.rs", files)
-        product = dict(product_sources({p: text for p, text in files.items() if not p.startswith((HOST, BENCH))}))
-        self.assertTrue({LAUNCH, CLIENT, "crates/eoc-worker/build.rs", CLI + "main.rs"} <= product.keys())
+        product = dict(product_sources({p: text for p, text in files.items() if not p.startswith((HOST, BENCH, WORD))}))
+        self.assertTrue({LAUNCH, SPAWN, CLIENT, "crates/eoc-worker/build.rs", CLI + "main.rs"} <= product.keys())
+        # The probe deliberately tries forbidden actions, so it must never reach a default build.
+        self.assertIn("eoc-isolation-probe", product.pop(PROBE))
         self.assertEqual(DEV, {"RUN_MACRO", "DELETE_READ", "TIMED_WAITS"})
         for path, text in product.items():
             with self.subTest(path=path):
                 self.assertEqual(list(source_issues(path, text)), [])
+
+    def test_isolation_probe_needs_a_feature_that_nothing_enables(self):
+        manifest = tomllib.loads((ROOT / "crates/eoc-worker/Cargo.toml").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["features"], {"isolation-probe": []})
+        for path in ROOT.glob("crates/*/Cargo.toml"):
+            enabled = path.read_text(encoding="utf-8").count("isolation-probe")
+            self.assertEqual(enabled, 2 if path.parent.name == "eoc-worker" else 0, path)
+        for path in (ROOT / "crates/eoc-worker/src").rglob("*.rs"):
+            lines = [line.strip() for line in path.read_text(encoding="utf-8").splitlines()]
+            for at, line in enumerate(lines):
+                if path != ROOT / PROBE and line != PROBE_GATE and re.search(r"\bprobe\b|\bProbe\b", line):
+                    with self.subTest(path=path.name, line=line):
+                        self.assertEqual(lines[at - 1], PROBE_GATE)
 
     def test_worker_is_the_only_controlled_subprocess(self):
         launch = (ROOT / LAUNCH).read_text(encoding="utf-8")
@@ -180,13 +223,32 @@ class WorkspaceBoundary(unittest.TestCase):
         for code in (
             launch.replace("Command::new(program)", "Command::new(other)"),
             launch.replace(".env_clear()", ""),
-            launch.replace(".stdout(stdout)", ".stdout(Stdio::inherit())"),
-            launch.replace(".stdin(Stdio::piped())", ".stdin(Stdio::null())"),
+            launch.replace("Stdio::from(OwnedFd::from(output))", "Stdio::inherit()"),
+            launch.replace("Stdio::from(OwnedFd::from(input))", "Stdio::null()"),
             launch + "\nCommand::new(program);",
             launch + "\ncommand.arg(path);",
         ):
             with self.subTest(change=code[-35:]):
                 self.assertTrue(list(source_issues(LAUNCH, code)))
+        spawn = (ROOT / SPAWN).read_text(encoding="utf-8")
+        self.assertEqual(list(source_issues(SPAWN, spawn)), [])
+        for code in (
+            spawn.replace("ActiveProcessLimit = 1;", "ActiveProcessLimit = 2;"),
+            spawn.replace("token.as_raw_handle(),\n                self", "own.as_raw_handle(),\n                self"),
+            spawn.replace("&ALL_APPLICATION_PACKAGES_OPT_OUT", "&0u32"),
+            spawn.replace("&CHILD_PROCESS_RESTRICTED", "&0u32"),
+            spawn.replace("&MITIGATIONS)", "&0u64)"),
+            spawn.replace("handles.as_slice()", "&jobs"),
+            spawn + "\nCreateProcessAsUserW(token);",
+            spawn + "\nCreateProcessW(path);",
+        ):
+            with self.subTest(change=code[-35:]):
+                self.assertNotEqual(code, spawn)
+                self.assertTrue(list(source_issues(SPAWN, code)))
+        self.assertTrue(list(source_issues("crates/eoc/src/lib.rs", spawn)))
+        hook = "std::panic::set_hook(hook);"
+        self.assertEqual(list(source_issues(WORKER_MAIN, hook)), [])
+        self.assertTrue(list(source_issues("crates/eoc-worker/src/server.rs", hook)))
         self.assertTrue(list(source_issues("crates/eoc/src/lib.rs", launch)))
         self.assertTrue(list(source_issues("build.rs", "launch::prepare(program)?;")))
 

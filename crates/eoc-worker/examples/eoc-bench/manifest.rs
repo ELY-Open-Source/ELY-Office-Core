@@ -3,7 +3,8 @@ use std::time::Duration;
 
 use serde_json::{Map, Value};
 
-use crate::operation::{Keyed, Operation, Pass, parse};
+use crate::engine;
+use crate::operation::{Endpoint, Keyed, Operation, Pass, State, parse};
 use crate::verdict::{Metric, Rule, Scenario, Scope};
 
 /// The path of the missing or malformed field.
@@ -27,6 +28,8 @@ pub struct Input {
     /// No path for a new document, several for a multiple document load.
     pub paths: Vec<PathBuf>,
     pub sha256: Vec<String>,
+    /// Positions differ between files, so these keys override those of the scenario.
+    pub target: Map<String, Value>,
     pub expect: Map<String, Value>,
 }
 
@@ -42,7 +45,8 @@ pub struct Variable {
 pub struct Entry {
     pub scenario: Scenario,
     pub inputs: Vec<Input>,
-    pub target: Value,
+    /// The task scenario whose operator this one measures alone.
+    pub accelerates: Option<String>,
     pub settings: Map<String, Value>,
     pub vary: Option<Variable>,
     /// Largest accepted difference of any expected number.
@@ -54,12 +58,35 @@ pub struct Entry {
     pub budget: Option<f64>,
 }
 
+impl Entry {
+    /// Why this driver cannot run the scenario at all.
+    pub fn obstacle(&self) -> Option<String> {
+        let s = &self.scenario;
+        if matches!(s.state, State::AfterInstall | State::AfterRestart) {
+            return Some("operator_reset".into());
+        }
+        let Some(app) = engine::format(&s.format).map(|f| f.app()) else {
+            return Some("format".into());
+        };
+        if !s.operation.runs_in(app) {
+            return Some("operation".into());
+        }
+        let varied = self.vary.iter();
+        self.settings
+            .iter()
+            .chain(varied.clone().map(|v| (&v.key, &v.candidate)))
+            .chain(varied.map(|v| (&v.key, &v.baseline)))
+            .find(|(key, value)| !engine::accepts(app, key, value))
+            .map(|(key, _)| format!("setting:{key}"))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Manifest {
     pub seed: u64,
     pub entries: Vec<Entry>,
     /// Desktop scenarios need the external recorder and are not run here.
-    pub desktop: usize,
+    pub desktop: Vec<(String, Endpoint)>,
 }
 
 struct Fields<'a> {
@@ -114,7 +141,12 @@ impl<'a> Fields<'a> {
     }
 }
 
-fn input(value: &Value, path: String, shared: &Map<String, Value>) -> Result<Input> {
+fn input(
+    value: &Value,
+    path: String,
+    target: &Map<String, Value>,
+    expect: &Map<String, Value>,
+) -> Result<Input> {
     let f = Fields { value, path };
     let strings = |key: &str| -> Result<Vec<String>> {
         match f.get(key) {
@@ -133,8 +165,12 @@ fn input(value: &Value, path: String, shared: &Map<String, Value>) -> Result<Inp
     if sha256.len() != paths.len() || !sha256.iter().all(digest) {
         return Err(f.error("sha256"));
     }
-    let mut expect = shared.clone();
-    expect.extend(f.object("expect")?);
+    let merge = |shared: &Map<String, Value>, key: &str| -> Result<_> {
+        let mut all = shared.clone();
+        all.extend(f.object(key)?);
+        Ok(all)
+    };
+    let expect = merge(expect, "expect")?;
     // A round whose result is not checked cannot count as completed work.
     if expect.is_empty() {
         return Err(f.error("expect"));
@@ -144,6 +180,7 @@ fn input(value: &Value, path: String, shared: &Map<String, Value>) -> Result<Inp
         name: f.text("name")?.into(),
         paths: paths.into_iter().map(PathBuf::from).collect(),
         sha256,
+        target: merge(target, "target")?,
         expect,
     })
 }
@@ -154,16 +191,20 @@ fn entry(value: &Value, index: usize, site: &Site) -> Result<Entry> {
         path: format!("scenarios[{index}]"),
     };
     let expect = f.object("expect")?;
+    let target = f.object("target")?;
     let inputs = f
         .list("inputs")?
         .iter()
         .enumerate()
-        .map(|(i, v)| input(v, format!("{}.inputs[{i}]", f.path), &expect))
+        .map(|(i, v)| input(v, format!("{}.inputs[{i}]", f.path), &target, &expect))
         .collect::<Result<Vec<_>>>()?;
     if inputs.is_empty() {
         return Err(f.error("inputs"));
     }
     let operation: Operation = f.named("operation")?;
+    if f.get("endpoint").is_some() && f.named::<Endpoint>("endpoint")? != operation.endpoint() {
+        return Err(f.error("endpoint"));
+    }
     let opens = operation != Operation::New;
     if inputs.iter().any(|i| i.paths.is_empty() == opens) {
         return Err(f.error("inputs"));
@@ -198,6 +239,9 @@ fn entry(value: &Value, index: usize, site: &Site) -> Result<Entry> {
             })
         })
         .transpose()?;
+    if operation == Operation::ScanText && vary.is_none() {
+        return Err(f.error("vary"));
+    }
     let metric: Metric = f.named("metric")?;
     let scenario = Scenario {
         id: f.text("id")?.into(),
@@ -245,7 +289,14 @@ fn entry(value: &Value, index: usize, site: &Site) -> Result<Entry> {
             .millis("settle_ms")?
             .unwrap_or(Duration::from_secs(settle)),
         interval: interval.unwrap_or_default(),
-        target: f.get("target").cloned().unwrap_or(Value::Null),
+        accelerates: target
+            .get("accelerates")
+            .map(|v| {
+                v.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| f.error("target"))
+            })
+            .transpose()?,
         budget: f.optional("budget", Value::as_f64)?,
         scenario,
         inputs,
@@ -262,11 +313,17 @@ pub fn read(value: &Value, site: &Site) -> Result<Manifest> {
         path: "manifest".into(),
     };
     let mut entries = Vec::new();
-    let mut desktop = 0;
+    let mut desktop = Vec::new();
     for (index, item) in f.list("scenarios")?.iter().enumerate() {
         match item.get("layer").and_then(Value::as_str) {
             Some("kernel") => entries.push(entry(item, index, site)?),
-            Some("desktop") => desktop += 1,
+            Some("desktop") => {
+                let f = Fields {
+                    value: item,
+                    path: format!("scenarios[{index}]"),
+                };
+                desktop.push((f.text("id")?.into(), f.named("endpoint")?));
+            }
             _ => return Err(FieldError(format!("scenarios[{index}].layer"))),
         }
     }
@@ -282,7 +339,6 @@ pub fn read(value: &Value, site: &Site) -> Result<Manifest> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::operation::State;
     use serde_json::json;
 
     fn site() -> Site {
@@ -299,7 +355,7 @@ mod tests {
             "operation": "calculate_edit", "state": "prepared", "pass": "first", "metric": "time",
             "timeout_ms": 500, "expect": {"values": [2]},
             "inputs": [{"name": "1", "family": "1", "path": "1.xlsx", "sha256": "0".repeat(64)}],
-        }, {"layer": "desktop"}]})
+        }, {"layer": "desktop", "id": "2", "endpoint": "media"}]})
     }
 
     fn changed(change: impl Fn(&mut Value)) -> Result<Manifest> {
@@ -311,7 +367,8 @@ mod tests {
     #[test]
     fn reads_scenarios_and_counts_the_desktop_ones() {
         let manifest = read(&sample(), &site()).unwrap();
-        assert_eq!((manifest.seed, manifest.desktop), (4, 1));
+        assert_eq!(manifest.seed, 4);
+        assert_eq!(manifest.desktop, [("2".to_owned(), Endpoint::Media)]);
         let [entry] = manifest.entries.as_slice() else {
             panic!()
         };
@@ -326,7 +383,10 @@ mod tests {
     #[test]
     fn rejects_incomplete_or_contradictory_scenarios() {
         type Change = fn(&mut Value);
-        let cases: [(&str, Change); 10] = [
+        let cases: [(&str, Change); 13] = [
+            ("endpoint", |s| s["endpoint"] = json!("save")),
+            ("vary", |s| s["operation"] = json!("scan_text")),
+            ("inputs[0].target", |s| s["inputs"][0]["target"] = json!(1)),
             ("timeout_ms", |s| s["timeout_ms"] = Value::Null),
             ("operation", |s| s["operation"] = json!("1")),
             ("state", |s| s["state"] = json!("hot")),
@@ -364,5 +424,83 @@ mod tests {
             s["settings"] = json!({"parallelism": 2});
         });
         assert!(fixed.is_err());
+    }
+
+    #[test]
+    fn input_targets_and_expectations_extend_those_of_the_scenario() {
+        let entry = changed(|s| {
+            s["target"] = json!({"cell": 1, "read": 2, "accelerates": "9"});
+            s["inputs"][0]["target"] = json!({"read": 3});
+            s["inputs"][0]["expect"] = json!({"evaluated": 4});
+        })
+        .unwrap()
+        .entries
+        .remove(0);
+        let input = &entry.inputs[0];
+        assert_eq!(
+            (&input.target["cell"], &input.target["read"]),
+            (&json!(1), &json!(3))
+        );
+        assert_eq!(input.expect["values"], json!([2]));
+        assert_eq!(input.expect["evaluated"], json!(4));
+        assert_eq!(entry.accelerates.as_deref(), Some("9"));
+    }
+
+    #[test]
+    fn what_the_driver_cannot_run_has_a_reason() {
+        let reason = |change: fn(&mut Value)| changed(change).unwrap().entries[0].obstacle();
+        assert_eq!(reason(|_| ()), None);
+        assert_eq!(reason(|s| s["format"] = json!("csv")).unwrap(), "format");
+        assert_eq!(
+            reason(|s| s["format"] = json!("docx")).unwrap(),
+            "operation"
+        );
+        let gpu = reason(|s| s["settings"] = json!({"gpu": true}));
+        assert_eq!(gpu.unwrap(), "setting:gpu");
+        let simd = |s: &mut Value| {
+            s["vary"] = json!({"key": "simd", "candidate": "1", "baseline": "portable"});
+        };
+        assert_eq!(reason(simd).unwrap(), "setting:simd");
+        let reset = reason(|s| {
+            s["operation"] = json!("open");
+            s["state"] = json!("after_restart");
+        });
+        assert_eq!(reset.unwrap(), "operator_reset");
+    }
+
+    #[test]
+    fn the_shipped_manifest_resolves_to_known_operations() {
+        let text = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../bench/manifest.json"
+        ));
+        let value: Value = serde_json::from_str(text).unwrap();
+        let manifest = read(&value, &site()).unwrap();
+        let total = value["scenarios"].as_array().unwrap().len();
+        assert_eq!(manifest.entries.len() + manifest.desktop.len(), total);
+        assert!(!manifest.entries.is_empty() && !manifest.desktop.is_empty());
+        for (id, endpoint) in &manifest.desktop {
+            eprintln!("{id} endpoint={} reason=external_recorder", endpoint.key());
+        }
+        let blocked: Vec<_> = manifest
+            .entries
+            .iter()
+            .filter_map(|e| Some((e.scenario.id.as_str(), e.obstacle()?)))
+            .collect();
+        for (id, reason) in &blocked {
+            eprintln!("{id} reason={reason}");
+        }
+        // A new entry here is a gap in the driver and has to be accepted by name.
+        assert_eq!(blocked, []);
+        let edit = manifest
+            .entries
+            .iter()
+            .find(|e| e.scenario.id == "kernel/T2/calculate.edit")
+            .unwrap();
+        assert!(edit.inputs.iter().all(|i| i.target["edits"].is_array()));
+        assert_ne!(
+            edit.inputs[0].target["edits"],
+            edit.inputs[1].target["edits"]
+        );
     }
 }

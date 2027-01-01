@@ -5,6 +5,7 @@ use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::sync::{Arc, OnceLock};
 
 use eoc_model::memory::{self, Category, Charge, MemoryError, Shared};
+use eoc_model::quota::{self, Quota};
 use zip::result::ZipError;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
@@ -263,13 +264,14 @@ impl Parts {
         }
         zip.validate_header_consistency()?;
         let mut files = BTreeMap::new();
-        let mut remaining = MAX_EXPANDED_BYTES;
+        let mut total = 0usize;
         let mut index_bytes = zip.comment().len();
         for index in 0..zip.len() {
             let file = zip.by_index_raw(index)?;
             let name = validate_entry(&file)?;
             let size = usize::try_from(file.size()).map_err(|_| Error::Limit)?;
-            remaining = remaining.checked_sub(size).ok_or(Error::Limit)?;
+            total = total.checked_add(size).ok_or(Error::Limit)?;
+            quota::admit(Quota::ExpandedBytes, total as u64)?;
             let entry = Entry::Source {
                 index,
                 size,
@@ -390,6 +392,21 @@ impl Parts {
         })
     }
 
+    /// Looks into a part without keeping it, so that it still counts as not loaded.
+    pub(crate) fn peek<T>(&self, name: &str, look: impl FnOnce(&[u8]) -> T) -> Result<T> {
+        match self.files.get(name).ok_or(Error::InvalidPackage)?.as_ref() {
+            Entry::Source {
+                index,
+                size,
+                content,
+            } if content.get().is_none() => {
+                let archive = self.archive.as_ref().ok_or(Error::InvalidPackage)?;
+                Ok(look(&inflate(archive.clone(), *index, *size)?.bytes))
+            }
+            _ => self.bytes(name).map(look),
+        }
+    }
+
     pub(crate) fn bytes(&self, name: &str) -> Result<&[u8]> {
         match self.files.get(name).ok_or(Error::InvalidPackage)?.as_ref() {
             Entry::Memory(data) => Ok(data),
@@ -498,11 +515,10 @@ impl Parts {
     }
 
     pub(crate) fn check_size(&self) -> Result<()> {
-        self.entries()
-            .try_fold(MAX_EXPANDED_BYTES, |budget, entry| {
-                budget.checked_sub(entry.size).ok_or(Error::Limit)
-            })?;
-        Ok(())
+        let total = self.entries().try_fold(0usize, |sum, entry| {
+            sum.checked_add(entry.size).ok_or(Error::Limit)
+        })?;
+        Ok(quota::admit(Quota::ExpandedBytes, total as u64)?)
     }
 
     pub(crate) fn encode(&self) -> Result<Vec<u8>> {

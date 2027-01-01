@@ -232,6 +232,20 @@ impl Package {
         Ok(read())
     }
 
+    /// Refuse a credential that would not have opened this package.
+    pub fn check_credential(&self, credential: Option<&[u8]>) -> Result<()> {
+        let Some(protection) = &self.protection else {
+            return Ok(());
+        };
+        let given = credential
+            .filter(|given| !given.is_empty())
+            .ok_or(Error::CredentialRequired)?;
+        if given != protection.credential() {
+            return Err(Error::InvalidCredential);
+        }
+        Ok(())
+    }
+
     /// The exact bytes this package was opened from, still encrypted if the file was.
     pub fn source_bytes(&self) -> Option<Arc<[u8]>> {
         if let Some(imported) = &self.imported {

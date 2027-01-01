@@ -122,6 +122,7 @@ fn cell_paragraphs_are_counted_once_alongside_text_boxes_and_notes_but_not_comme
                 kind: ReferenceKind::Footnote(Note {
                     citation: None,
                     body: "7 8".into(),
+                    format: Default::default(),
                 }),
             }],
             ..ParagraphProperties::default()

@@ -168,6 +168,9 @@ impl<'a> Session<'a> {
         first: Option<usize>,
         observe: impl FnMut(StreamProgress) -> bool + 'static,
     ) -> Result<DocumentId> {
+        if let Some(id) = self.find_opened(&source)? {
+            return Ok(id);
+        }
         let opened = self.admit(|| {
             Package::open_workbook_file(source.file, source.credential, first, observe)
         })?;
@@ -180,12 +183,23 @@ impl<'a> Session<'a> {
         Ok(self.attach(account, document, None, Some(package))?)
     }
 
+    /// Open a file, or return the document that already has it open for writing.
     pub fn open(&mut self, source: Source<'a>) -> Result<DocumentId> {
+        if let Some(id) = self.find_opened(&source)? {
+            return Ok(id);
+        }
+        self.open_again(source)
+    }
+
+    pub(crate) fn open_again(&mut self, source: Source<'a>) -> Result<DocumentId> {
         let opened = self.admit(|| Package::open_source(source.file, source.credential, None))?;
         self.attach_source(source, opened)
     }
 
     pub fn open_first(&mut self, source: Source<'a>, units: usize) -> Result<DocumentId> {
+        if let Some(id) = self.find_opened(&source)? {
+            return Ok(id);
+        }
         let opened =
             self.admit(|| Package::open_source(source.file, source.credential, Some(units)))?;
         self.attach_source(source, opened)
@@ -500,6 +514,19 @@ impl<'a> Session<'a> {
     pub fn encode(&self, snapshot: &Snapshot, target: SaveTarget) -> Result<Vec<u8>> {
         let (_, package) = self.save_source(snapshot, target)?;
         self.encode_checked(snapshot, target, package, |book| book.encode(snapshot))
+    }
+
+    /// Encode and check a package that another process writes to its file.
+    pub fn encode_for_host(
+        &self,
+        snapshot: &Snapshot,
+        target: SaveTarget,
+    ) -> Result<(Vec<u8>, &'static str)> {
+        let bytes = self.encode(snapshot, target)?;
+        let id = snapshot.version().document;
+        let package = self.package(id)?;
+        let found = self.commit(id, || package.check_written(&bytes))?;
+        Ok((bytes, found.input.extension()))
     }
 
     pub fn encode_workbook(

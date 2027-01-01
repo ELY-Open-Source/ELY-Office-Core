@@ -4,8 +4,8 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet};
 
 use eoc_model::{
-    ChangeSet, CommentTarget, HeaderRun, Model, ModelError, Object, ObjectId, ParagraphProperties,
-    ReferenceKind, Section, Snapshot, StyleId, TextReference,
+    ChangeSet, CommentTarget, HeaderRun, Model, ModelError, NoteParagraph, Object, ObjectId,
+    ParagraphProperties, ReferenceKind, Section, Snapshot, StyleId, TextReference,
 };
 
 use super::{PaginationError, PrintOptions, Result, runs::Content};
@@ -149,6 +149,30 @@ impl<'a> Story<'a> {
     }
 }
 
+fn descends(
+    model: &Model,
+    mut style: Option<StyleId>,
+    changes: &BTreeSet<StyleId>,
+    touched: &mut BTreeMap<StyleId, bool>,
+) -> Result<bool> {
+    let mut path = Vec::new();
+    let mut changed = false;
+    while let Some(key) = style {
+        if let Some(&known) = touched.get(&key) {
+            changed = known;
+            break;
+        }
+        path.push(key);
+        if changes.contains(&key) {
+            changed = true;
+            break;
+        }
+        style = model.style(key)?.parent;
+    }
+    touched.extend(path.into_iter().map(|s| (s, changed)));
+    Ok(changed)
+}
+
 // A character declaration equal to the document default can still override a paragraph style.
 fn character_styles(
     left: Story<'_>,
@@ -158,27 +182,42 @@ fn character_styles(
 ) -> Result<()> {
     let mut touched = BTreeMap::new();
     for &id in right.model.order() {
-        if affected.contains(&id) || !matches!(right.model.object(id)?, Object::Paragraph(_)) {
+        if affected.contains(&id) {
             continue;
         }
-        for span in &right.model.paragraph_properties(id)?.characters {
-            let mut style = Some(span.style);
-            let mut path = Vec::new();
-            let mut changed = false;
-            while let Some(key) = style {
-                if let Some(&known) = touched.get(&key) {
-                    changed = known;
-                    break;
+        match right.model.object(id)? {
+            Object::Paragraph(_) => {}
+            Object::Table(_) => {
+                // Cells without a style of their own follow the normal style.
+                let normal = right.model.normal_style();
+                if descends(right.model, normal, changes, &mut touched)? {
+                    affected.insert(id);
                 }
-                path.push(key);
-                if changes.contains(&key) {
-                    changed = true;
-                    break;
-                }
-                style = right.model.style(key)?.parent;
+                continue;
             }
-            touched.extend(path.into_iter().map(|s| (s, changed)));
-            if changed {
+            _ => continue,
+        }
+        let props = right.model.paragraph_properties(id)?;
+        for reference in &props.references {
+            let (ReferenceKind::Footnote(note) | ReferenceKind::Endnote(note)) = &reference.kind
+            else {
+                continue;
+            };
+            let normal = note
+                .format
+                .paragraphs
+                .is_empty()
+                .then(NoteParagraph::default);
+            for paragraph in note.format.paragraphs.iter().chain(&normal) {
+                let before = left.model.note_style(paragraph);
+                let after = right.model.note_style(paragraph);
+                if before != after || descends(right.model, after, changes, &mut touched)? {
+                    affected.insert(id);
+                }
+            }
+        }
+        for span in &props.characters {
+            if descends(right.model, Some(span.style), changes, &mut touched)? {
                 let a = left.project(id)?;
                 let b = right.project(id)?;
                 if a.text != b.text || a.formats != b.formats {

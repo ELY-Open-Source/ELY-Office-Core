@@ -5,7 +5,10 @@ use eoc_model::{
     BorderStyle, CellBorder, CellDirection, CellLayout, EMU_PER_PT, RowLayout, VerticalAlign,
 };
 
-use super::super::{flow::twips, properties::alignment};
+use super::super::{
+    flow::{self, twips},
+    properties::alignment,
+};
 use super::*;
 use crate::odf::{slides::scaled_emu, text::FO};
 
@@ -268,9 +271,13 @@ fn apply(style: Node<'_, '_>, family: &str, modern: bool, result: &mut Values) -
         let key = props.tag_name().name();
         if key == "paragraph-properties" && matches!(family, "paragraph" | "table-cell") {
             if paragraph
-                || props
-                    .attributes()
-                    .any(|a| a.namespace() != Some(FO) || a.name() != "text-align")
+                || props.attributes().any(|a| {
+                    !matches!(
+                        (a.namespace(), a.name()),
+                        (Some(FO), "text-align" | "line-height")
+                            | (Some(STYLE), "line-height-at-least")
+                    )
+                })
             {
                 return Err(Error::Unsupported);
             }
@@ -278,6 +285,7 @@ fn apply(style: Node<'_, '_>, family: &str, modern: bool, result: &mut Values) -
             if props.has_attribute((FO, "text-align")) {
                 result.cell.horizontal = Some(alignment(props).ok_or(Error::Unsupported)?);
             }
+            result.cell.line = flow::line(props)?.or(result.cell.line);
             continue;
         }
         if seen.replace(key).is_some() {

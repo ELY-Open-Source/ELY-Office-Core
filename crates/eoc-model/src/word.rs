@@ -13,6 +13,9 @@ pub enum CharacterSpacingControl {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WordSettings {
     pub notes: crate::NoteSettings,
+    pub note_rules: crate::NoteRules,
+    /// Key of the default paragraph style.
+    pub normal_style: Option<String>,
     pub theme_language: Option<String>,
     pub theme_asian_language: Option<String>,
     pub theme_complex_language: Option<String>,

@@ -127,6 +127,11 @@ impl Keys {
 }
 
 impl RecoverySecret {
+    /// For a document without a credential of its own.
+    pub fn none() -> Self {
+        Self(None)
+    }
+
     /// Deriving the key is slow on purpose. Call this away from the input thread.
     pub fn create(&self) -> Result<(Vault, Option<KeyWrap>), VaultError> {
         let Some(protection) = &self.0 else {

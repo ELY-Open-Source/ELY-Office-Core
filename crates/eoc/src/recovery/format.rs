@@ -22,6 +22,7 @@ pub(super) enum Kind {
     Pack = 3,
     Saves = 4,
     Closed = 5,
+    Transfer = 6,
 }
 
 pub(super) fn head(kind: Kind) -> [u8; HEAD] {

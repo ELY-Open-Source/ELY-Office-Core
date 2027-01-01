@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use eoc_model::{Axes, Axis, Chart, ChartKind, LegendPosition, ObjectId, Series};
+use eoc_model::{Axes, Axis, Chart, ChartKind, ChartLook, LegendPosition, ObjectId, Series};
 use roxmltree::Node;
 
 use super::{Plane, STRICT, TRANSITIONAL, namespace, planes, valid_id};
@@ -54,7 +54,8 @@ pub(in crate::chart) fn read_bound(
     support(!space.flag("date1904")?.unwrap_or(false))?;
     support(!space.flag("roundedCorners")?.unwrap_or(false))?;
     let mut chart = Fields::new(space.require("chart")?)?;
-    let title = title(&mut chart)?;
+    let mut language = Language::default();
+    let title = title(&mut chart, &mut language)?;
     if chart.flag("autoTitleDeleted")? == Some(true) {
         support(title.is_empty())?;
     }
@@ -62,7 +63,9 @@ pub(in crate::chart) fn read_bound(
         sheets,
         remaining: 4_194_304,
     };
-    let (series, [primary, secondary]) = reader.plot_area(chart.require("plotArea")?)?;
+    let (series, [primary, secondary], mut look) =
+        reader.plot_area(chart.require("plotArea")?, &mut language)?;
+    look.language = language.0.flatten();
     let legend = legend(&mut chart)?;
     support(chart.flag("plotVisOnly")?.unwrap_or(true))?;
     support(
@@ -94,6 +97,7 @@ pub(in crate::chart) fn read_bound(
         primary,
         secondary,
         legend,
+        look,
     };
     result.validate().map_err(|_| Error::InvalidXml)?;
     planes(&result, Error::Unsupported)?;
@@ -184,7 +188,26 @@ fn text(node: Node<'_, '_>) -> Result<String> {
         .collect())
 }
 
-fn title(parent: &mut Fields<'_, '_>) -> Result<String> {
+/// The one `lang` all title runs share. The outer level is empty until a run was read.
+#[derive(Default)]
+struct Language(Option<Option<String>>);
+
+impl Language {
+    fn read(&mut self, properties: Option<Node<'_, '_>>) -> Result<()> {
+        let mut found = None;
+        if let Some(node) = properties {
+            support(node.first_element_child().is_none())?;
+            support(
+                node.attributes()
+                    .all(|a| a.namespace().is_none() && a.name() == "lang"),
+            )?;
+            found = node.attribute("lang").map(str::to_owned);
+        }
+        support(self.0.get_or_insert_with(|| found.clone()) == &found)
+    }
+}
+
+fn title(parent: &mut Fields<'_, '_>, language: &mut Language) -> Result<String> {
     let Some(node) = parent.take("title") else {
         return Ok(String::new());
     };
@@ -205,7 +228,7 @@ fn title(parent: &mut Fields<'_, '_>) -> Result<String> {
         para.empty("pPr")?;
         while let Some(node) = para.take("r") {
             let mut run = Fields::new(node)?;
-            run.empty("rPr")?;
+            language.read(run.take("rPr"))?;
             title.push_str(&text(run.require("t")?)?);
             run.end()?;
         }
@@ -245,6 +268,7 @@ struct Plot {
     kind: ChartKind,
     series: Vec<(u32, u32, Series)>,
     axes: Option<[u32; 2]>,
+    gap: Option<u16>,
 }
 
 struct BoundAxis {
@@ -253,10 +277,11 @@ struct BoundAxis {
     cross: u32,
     horizontal: bool,
     secondary: bool,
+    grid: bool,
     axis: Axis,
 }
 
-fn axis(node: Node<'_, '_>) -> Result<BoundAxis> {
+fn axis(node: Node<'_, '_>, language: &mut Language) -> Result<BoundAxis> {
     let tag = match node.tag_name().name() {
         "catAx" => "catAx",
         "valAx" => "valAx",
@@ -279,11 +304,33 @@ fn axis(node: Node<'_, '_>) -> Result<BoundAxis> {
         "r" => (false, true),
         _ => return Err(Error::InvalidXml),
     };
-    let title = title(&mut fields)?;
+    let grid = fields.take("majorGridlines");
+    if let Some(node) = grid {
+        Fields::new(node)?.end()?;
+    }
+    let title = title(&mut fields, language)?;
+    if let Some(format) = fields.take("numFmt") {
+        support(
+            format.attributes().len() == 2
+                && format.attribute("formatCode") == Some("General")
+                && matches!(format.attribute("sourceLinked"), Some("0" | "1"))
+                && format.first_element_child().is_none(),
+        )?;
+    }
+    support(
+        fields
+            .optional_val("tickLblPos", "nextTo")?
+            .is_none_or(|v| v == "nextTo"),
+    )?;
     let cross = fields.number("crossAx")?;
     if let Some(crosses) = fields.take("crosses") {
         let crossing = Fields::val(crosses, None)?;
         support(crossing == if secondary { "max" } else { "autoZero" })?;
+    }
+    if tag == "valAx"
+        && let Some(between) = fields.take("crossBetween")
+    {
+        support(Fields::val(between, None)? == "between")?;
     }
     fields.end()?;
     Ok(BoundAxis {
@@ -292,6 +339,7 @@ fn axis(node: Node<'_, '_>) -> Result<BoundAxis> {
         cross,
         horizontal,
         secondary,
+        grid: grid.is_some(),
         axis: Axis {
             title,
             hidden,
@@ -301,7 +349,11 @@ fn axis(node: Node<'_, '_>) -> Result<BoundAxis> {
 }
 
 impl Reader<'_> {
-    fn plot_area(&mut self, node: Node<'_, '_>) -> Result<(Vec<Series>, [Axes; 2])> {
+    fn plot_area(
+        &mut self,
+        node: Node<'_, '_>,
+        language: &mut Language,
+    ) -> Result<(Vec<Series>, [Axes; 2], ChartLook)> {
         let mut fields = Fields::new(node)?;
         fields.empty("layout")?;
         let mut plots = Vec::new();
@@ -317,7 +369,7 @@ impl Reader<'_> {
         }
         let mut map = BTreeMap::new();
         while let Some(node) = fields.0 {
-            let axis = axis(node)?;
+            let axis = axis(node, language)?;
             if map.insert(axis.id, axis).is_some() {
                 return Err(Error::InvalidXml);
             }
@@ -373,17 +425,36 @@ impl Reader<'_> {
         if kind == ChartKind::Line {
             support(!fields.flag("smooth")?.unwrap_or(false))?;
         }
+        let gap = if matches!(kind, ChartKind::Column | ChartKind::Bar) {
+            fields
+                .optional_val("gapWidth", "150")?
+                .map(|v| v.trim_end_matches('%').parse())
+                .transpose()
+                .map_err(|_| Error::InvalidXml)?
+        } else {
+            None
+        };
         let axes = if plane.is_some() {
             Some([fields.number("axId")?, fields.number("axId")?])
         } else {
             None
         };
         fields.end()?;
-        Ok(Plot { kind, series, axes })
+        Ok(Plot {
+            kind,
+            series,
+            axes,
+            gap,
+        })
     }
 }
 
-fn resolve(plots: Vec<Plot>, map: &BTreeMap<u32, BoundAxis>) -> Result<(Vec<Series>, [Axes; 2])> {
+fn resolve(
+    plots: Vec<Plot>,
+    map: &BTreeMap<u32, BoundAxis>,
+) -> Result<(Vec<Series>, [Axes; 2], ChartLook)> {
+    let mut look = ChartLook::default();
+    let mut bars = [false; 2];
     let mut axes = [Axes::default(), Axes::default()];
     let mut pairs = [None; 2];
     let mut indices = BTreeSet::new();
@@ -410,6 +481,19 @@ fn resolve(plots: Vec<Plot>, map: &BTreeMap<u32, BoundAxis>) -> Result<(Vec<Seri
                     x: x.axis.clone(),
                     y: y.axis.clone(),
                 };
+                let [values, other] = if plane == Plane::Horizontal {
+                    [x, y]
+                } else {
+                    [y, x]
+                };
+                support(!other.grid)?;
+                look.gridlines[slot] = values.grid;
+            }
+            if matches!(plot.kind, ChartKind::Column | ChartKind::Bar) {
+                support(
+                    !std::mem::replace(&mut bars[slot], true) || look.gap_width[slot] == plot.gap,
+                )?;
+                look.gap_width[slot] = plot.gap;
             }
         }
         for (index, order, mut series) in plot.series {
@@ -420,5 +504,5 @@ fn resolve(plots: Vec<Plot>, map: &BTreeMap<u32, BoundAxis>) -> Result<(Vec<Seri
         }
     }
     support(map.len() == pairs.iter().flatten().count() * 2)?;
-    Ok((ordered.into_values().collect(), axes))
+    Ok((ordered.into_values().collect(), axes, look))
 }

@@ -67,6 +67,7 @@ pub(crate) fn read(
     let mut total: usize = 0;
     let mut paragraph_index = 0;
     let mut refs = references::Reader::default();
+    refs.separators(book, model, remaining)?;
     let mut review = review::Reader::default();
     let mut paragraphs = Vec::new();
     for p in blocks(body, w) {

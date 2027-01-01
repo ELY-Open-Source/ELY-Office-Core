@@ -216,6 +216,18 @@ fn throughput_inverts_the_ratio_and_needs_thirty_pairs() {
 }
 
 #[test]
+fn too_few_pairs_are_described_but_never_decided() {
+    let s = scenario("1", Operation::Save);
+    let mut e = evidence(|_, b| b * 0.1);
+    e.files.iter_mut().for_each(|f| f.pairs.truncate(1));
+    let judged = judge(&s, &e, 1);
+    assert_eq!(judged.finding, Finding::Insufficient(Gap::Pairs));
+    assert!(judged.comparison.unwrap().p95.ratio < 1.);
+    e.files[0].pairs.clear();
+    assert!(judge(&s, &e, 1).comparison.is_none());
+}
+
+#[test]
 fn first_opens_are_judged_by_their_median() {
     let s = Scenario {
         state: State::AfterRestart,

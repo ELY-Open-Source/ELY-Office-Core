@@ -99,7 +99,7 @@ fn a_formula_point_leaves_other_inputs_and_the_chart_editable() -> Result<(), Mo
         let changed = doc.edit(current.version(), |tx| {
             tx.replace_utf8(target, &[(0..end, value)])
         })?;
-        assert_eq!(changed.changes().cells, [cell].into());
+        assert_eq!(changed.changes().cells, eoc_model::CellSet::from([cell]));
         assert!(changed.changes().invalidated.contains(&id));
         assert_eq!(
             changed.chart_data(id),

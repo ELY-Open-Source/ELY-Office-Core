@@ -1,19 +1,24 @@
 mod columns;
+mod look;
 mod numbers;
+pub(super) use look::{Colors, INDENT, Looks};
 pub(super) use numbers::Numbers;
 pub(crate) use numbers::builtin;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
+use std::sync::Arc;
 
-use eoc_model::{CellDirection, Model, Object, Table, WorksheetGrid};
+use eoc_model::{
+    CellAlignment, CellBorders, CellDirection, CellLook, Model, Object, Table, WorksheetGrid,
+};
 use roxmltree::Node;
 
 use super::constraints::{Formats, formats};
 use super::{COLUMNS, ROWS, cells, child, children, number, rows, tracks, update, worksheets};
 use crate::opc::{Opc, attach_part, picture::set_attribute};
 use crate::xml::{Edits, parse};
-use crate::{Error, MAX_EXPANDED_BYTES, Parts, Result};
+use crate::{Conformance, Error, MAX_EXPANDED_BYTES, Parts, Result};
 
 const MEDIA_TYPE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml";
 type Address = (u32, u32);
@@ -76,6 +81,13 @@ fn changed(actual: &WorksheetGrid, wanted: &WorksheetGrid) -> Result<BTreeSet<Ad
             &mut keys,
         )?;
     }
+    let mut looks = BTreeMap::<&CellLook, Vec<_>>::new();
+    for (rows, columns, look) in actual.looks().chain(wanted.looks()) {
+        looks.entry(look).or_default().push((rows, columns));
+    }
+    for ranges in looks.into_values() {
+        differences(ranges.into_iter(), &mut keys)?;
+    }
     Ok(keys)
 }
 
@@ -85,7 +97,7 @@ fn fresh(ns: &str) -> String {
     )
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 struct Format {
     index: u32,
     wrap: bool,
@@ -94,6 +106,15 @@ struct Format {
     rotation: u8,
     locked: bool,
     number: u32,
+    look: Option<Arc<CellLook>>,
+}
+
+/// Records already chosen for the lists of a changed cell format.
+#[derive(Default)]
+struct Records {
+    font: Option<u32>,
+    fill: Option<u32>,
+    borders: Option<u32>,
 }
 
 fn direction(value: CellDirection) -> (u8, u8) {
@@ -116,6 +137,7 @@ impl Format {
             reading,
             rotation,
             locked: grid.is_locked(r, c),
+            look: grid.look(r, c).cloned().map(Arc::new),
         }
     }
 
@@ -130,22 +152,50 @@ impl Format {
             reading,
             rotation,
             locked: !formats.unlocked.contains(&index),
+            look: formats.looks.get(index).cloned(),
         }
     }
 
-    fn encode(self, xf: Node<'_, '_>, old: Self, ns: &str, face: Option<u32>) -> Result<String> {
+    fn borders(&self) -> CellBorders {
+        self.look
+            .as_ref()
+            .map(|look| look.borders)
+            .unwrap_or_default()
+    }
+
+    fn alignment(&self) -> CellAlignment {
+        self.look
+            .as_ref()
+            .map(|look| look.alignment)
+            .unwrap_or_default()
+    }
+
+    fn turn(&self) -> Result<u8> {
+        look::rotation(self.rotation, &self.alignment())
+    }
+
+    fn encode(&self, xf: Node<'_, '_>, old: &Self, ns: &str, records: Records) -> Result<String> {
         let mut edits = Edits::default();
         let mut extra = String::new();
         let protection = child(xf, "protection")?;
-        if let Some(face) = face {
-            set_attribute(xf, "applyFont", "1", &mut edits)?;
-            set_attribute(xf, "fontId", &face.to_string(), &mut edits)?;
+        for (id, apply, key) in [
+            (records.font, "applyFont", "fontId"),
+            (records.fill, "applyFill", "fillId"),
+            (records.borders, "applyBorder", "borderId"),
+        ] {
+            if let Some(id) = id {
+                set_attribute(xf, apply, "1", &mut edits)?;
+                set_attribute(xf, key, &id.to_string(), &mut edits)?;
+            }
         }
         if self.number != old.number {
             set_attribute(xf, "applyNumberFormat", "1", &mut edits)?;
             set_attribute(xf, "numFmtId", &self.number.to_string(), &mut edits)?;
         }
-        if old.wrap != self.wrap || (old.reading, old.rotation) != (self.reading, self.rotation) {
+        let aligned = look::attributes(&old.alignment(), &self.alignment())?;
+        let (before, after) = (old.turn()?, self.turn()?);
+        let turned = (old.reading, before) != (self.reading, after);
+        if old.wrap != self.wrap || turned || !aligned.is_empty() {
             set_attribute(xf, "applyAlignment", "1", &mut edits)?;
             let wrap = u8::from(self.wrap);
             if let Some(align) = child(xf, "alignment")? {
@@ -155,19 +205,21 @@ impl Format {
                 if old.wrap != self.wrap {
                     set_attribute(align, "wrapText", &wrap.to_string(), &mut edits)?;
                 }
-                if (old.reading, old.rotation) != (self.reading, self.rotation) {
+                for (key, value) in &aligned {
+                    set_attribute(align, key, value, &mut edits)?;
+                }
+                if turned {
                     set_attribute(align, "readingOrder", &self.reading.to_string(), &mut edits)?;
-                    set_attribute(
-                        align,
-                        "textRotation",
-                        &self.rotation.to_string(),
-                        &mut edits,
-                    )?;
+                    set_attribute(align, "textRotation", &after.to_string(), &mut edits)?;
                 }
             } else {
+                let aligned: String = aligned
+                    .iter()
+                    .map(|(key, value)| format!(r#" {key}="{value}""#))
+                    .collect();
                 let node = format!(
-                    r#"<alignment xmlns="{ns}" wrapText="{wrap}" readingOrder="{}" textRotation="{}"/>"#,
-                    self.reading, self.rotation
+                    r#"<alignment xmlns="{ns}"{aligned} wrapText="{wrap}" readingOrder="{}" textRotation="{after}"/>"#,
+                    self.reading
                 );
                 if let Some(at) = protection {
                     let pos = at.range().start;
@@ -301,6 +353,7 @@ struct StyleList<'a, 'i> {
     formats: Formats<'a>,
     numbers: numbers::Added,
     fonts: FontList<'a, 'i>,
+    lists: look::Lists<'a, 'i>,
     ns: &'a str,
 }
 
@@ -324,13 +377,23 @@ impl StyleList<'_, '_> {
         if index >= 65_490 {
             return Err(Error::Limit);
         }
-        let face = if base.bold != format.bold {
+        let mut records = Records::default();
+        if base.bold != format.bold {
             let id = self.formats.faces[format.index as usize];
-            Some(self.fonts.index(id, format.bold, self.ns)?)
-        } else {
-            None
-        };
-        let data = format.encode(*xf, base, self.ns, face)?;
+            records.font = Some(self.fonts.index(id, format.bold, self.ns)?);
+        }
+        let looks = &self.formats.looks;
+        let fill = |format: &Format| format.look.as_ref().and_then(|look| look.fill.clone());
+        let filled = fill(&format);
+        if fill(&base) != filled {
+            records.fill = Some(self.lists.fill(looks, filled.as_ref(), self.ns)?);
+        }
+        let (old, new) = (base.borders(), format.borders());
+        if old != new {
+            let source = looks.border(format.index);
+            records.borders = Some(self.lists.borders(looks, source, &old, &new, self.ns)?);
+        }
+        let data = format.encode(*xf, &base, self.ns, records)?;
         if data.len() > MAX_EXPANDED_BYTES - self.extra.len() {
             return Err(Error::Limit);
         }
@@ -352,6 +415,8 @@ impl StyleList<'_, '_> {
         self.numbers
             .append(list.document().root_element(), self.ns, &mut edits)?;
         self.fonts
+            .append(list.document().root_element(), self.ns, &mut edits)?;
+        self.lists
             .append(list.document().root_element(), self.ns, &mut edits)?;
         edits.apply(list.document().input_text())
     }
@@ -381,6 +446,7 @@ fn patch(
         let xf = styles.apply()?;
         let tree = parse(&xf)?;
         let mut projected = formats(Some(tree.root_element()))?;
+        projected.looks.set_colors(styles.formats.looks.colors());
         observed = current(parse(&preview)?.root_element(), &mut projected)?;
     }
     let actual = observed.grid().unwrap_or(&empty);
@@ -499,8 +565,11 @@ pub(crate) fn write(before: &Model, after: &Model, out: &mut Parts) -> Result<()
         formats: formats(Some(root))?,
         numbers: numbers::Added::default(),
         fonts: FontList::read(root)?,
+        lists: look::Lists::read(root, ns, book.class == Conformance::Strict)?,
         ns,
     };
+    let colors = Colors::read(&book, Some(root))?;
+    styles.formats.looks.set_colors(colors.clone());
     let mut modified = Vec::new();
     for (&id, file) in after.order().iter().zip(paths) {
         let Object::Table(t) = after.object(id)? else {
@@ -515,9 +584,14 @@ pub(crate) fn write(before: &Model, after: &Model, out: &mut Parts) -> Result<()
         if old == Some(t) {
             continue;
         }
-        if let Some(content) = patch(baseline.text(&file)?, old, t, &mut styles)? {
+        // Merged outlines belong to the outer cells in this format.
+        let mut wanted = std::borrow::Cow::Borrowed(t);
+        if t.grid().is_some_and(|grid| grid.anchor_borders) {
+            *wanted.to_mut().grid_mut() = t.with_anchor_borders(false)?.0;
+        }
+        if let Some(content) = patch(baseline.text(&file)?, old, &wanted, &mut styles)? {
             out.set(&file, content)?;
-            modified.push((file, t));
+            modified.push((file, wanted));
         }
     }
     let dxfs = super::annotations::Differentials::output(Some(root), ns, after)?;
@@ -546,12 +620,13 @@ pub(crate) fn write(before: &Model, after: &Model, out: &mut Parts) -> Result<()
         let check = Opc::open(out)?;
         let tree = check.styles()?;
         let mut formats = formats(tree.as_ref().map(roxmltree::Document::root_element))?;
+        formats.looks.set_colors(colors);
         let empty = WorksheetGrid::default();
         for (file, table) in modified {
             let xml = parse(out.text(&file)?)?;
             let check = current(xml.root_element(), &mut formats)?;
             let grid = check.grid().unwrap_or(&empty);
-            if !check.same_number_formats(table, MAX_EXPANDED_BYTES)? {
+            if !check.same_number_formats(&table, MAX_EXPANDED_BYTES)? {
                 return Err(Error::Unrepresentable);
             }
             if !changed(grid, table.grid().unwrap_or(&empty))?.is_empty() {

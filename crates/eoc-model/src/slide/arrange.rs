@@ -7,12 +7,14 @@ use crate::{
     Transaction,
 };
 
+mod connect;
 mod edit;
 mod geometry;
 mod layers;
 mod locks;
 mod outline;
 
+pub use connect::ConnectionSite;
 pub(super) use geometry::scale_local_by;
 pub use geometry::{SlideGeometry, SlideRect};
 pub use outline::SlideTransform;
@@ -45,6 +47,8 @@ pub struct SlideObjectSettings {
     pub lock_size: bool,
     pub hidden: bool,
     pub child_space: Option<SlideRect>,
+    /// Where a connector starts and ends. None lets that end face the other shape.
+    pub connection: [Option<ConnectionSite>; 2],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,6 +195,18 @@ impl Model {
             }
             if let Some(space) = settings.child_space {
                 space.validate()?;
+            }
+            self.check_slide_movement(id)?;
+        }
+        if old.connection != settings.connection {
+            if !matches!(
+                self.object(id)?,
+                Object::Drawing(Drawing {
+                    shape: Shape::Connector { .. },
+                    ..
+                })
+            ) {
+                return Err(ModelError::InvalidLocation);
             }
             self.check_slide_movement(id)?;
         }

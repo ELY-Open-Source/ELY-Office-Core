@@ -209,6 +209,9 @@ fn syntax_failures_select_existing_utf8_or_an_empty_end_position() {
         ("=$A$1048577", ErrorKind::InvalidReference, "$A$1048577"),
         ("=A1+", ErrorKind::ExpectedExpression, ""),
         ("=1#", ErrorKind::InvalidReference, "#"),
+        ("=A1%,B1", ErrorKind::InvalidReference, ","),
+        ("=A1%:B1", ErrorKind::InvalidReference, ":"),
+        ("=#N/A A1", ErrorKind::ExpectedOperator, "A1"),
         ("=A1)", ErrorKind::UnexpectedToken, ")"),
     ] {
         let e = parse(input).unwrap_err();

@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use crate::{ModelError, NumberFormat};
+use crate::{ModelError, NoteFormat, NumberFormat};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TextReference {
@@ -18,10 +18,11 @@ pub enum ReferenceKind {
     Field(BodyField),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Note {
     pub citation: Option<String>,
     pub body: String,
+    pub format: NoteFormat,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -218,6 +219,7 @@ pub(super) fn validate(references: &[TextReference], text: &str) -> Result<(), M
                         .body
                         .chars()
                         .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+                    && note.format.validate(&note.body).is_ok()
             }
             ReferenceKind::IndexEntry(key) => bytes.is_empty() && name(key),
             ReferenceKind::Field(field) => {

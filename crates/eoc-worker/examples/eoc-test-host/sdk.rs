@@ -632,7 +632,7 @@ pub fn batch(case: &Case) -> Outcome {
     check(
         reset.result(a).is_none()
             && reset.result(b).is_none()
-            && reset.changes().cells.iter().copied().eq([a, b]),
+            && reset.changes().cells.iter().eq([a, b]),
         "external",
         "invalidation",
     )?;

@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use eoc_model::{Alignment, CellLayout, RowLayout};
+use eoc_model::{Alignment, CellLayout, LineSpacing, RowLayout};
 
 use super::styles::Catalog;
 use super::*;
@@ -154,7 +154,7 @@ fn paragraph(
     node: Node<'_, '_>,
     catalog: &Catalog<'_, '_>,
     limit: usize,
-) -> Result<(String, Option<Alignment>)> {
+) -> Result<(String, Option<Alignment>, Option<LineSpacing>)> {
     if node
         .attributes()
         .any(|a| a.namespace() != Some(TEXT) || a.name() != "style-name")
@@ -165,7 +165,11 @@ fn paragraph(
         return Err(Error::Unsupported);
     }
     let style = catalog.values("paragraph", node.attribute((TEXT, "style-name")))?;
-    Ok((text::read(node, limit)?, style.cell.horizontal))
+    Ok((
+        text::read(node, limit)?,
+        style.cell.horizontal,
+        style.cell.line,
+    ))
 }
 
 struct Slot {
@@ -202,18 +206,21 @@ fn slot(
     };
     let mut count = 0u32;
     let mut horizontal = None;
+    let mut spacing = None;
     for item in node.children().filter(Node::is_element) {
         if item.has_tag_name((TEXT, "p")) {
             if count > 0 {
                 charge(budget, 1, 1)?;
                 cell.text.push('\n');
             }
-            let (line, align) = paragraph(item, catalog, *budget)?;
+            let (line, align, height) = paragraph(item, catalog, *budget)?;
             let align = align.or(layout.horizontal);
-            if count > 0 && horizontal != align {
+            let height = height.or(layout.line);
+            if count > 0 && (horizontal, spacing) != (align, height) {
                 return Err(Error::Unsupported);
             }
             horizontal = align;
+            spacing = height;
             charge(budget, line.len(), 1)?;
             cell.text
                 .try_reserve(line.len())
@@ -231,6 +238,7 @@ fn slot(
     }
     if count > 0 {
         layout.horizontal = horizontal;
+        layout.line = spacing;
     }
     if node
         .attribute((OFFICE, "string-value"))

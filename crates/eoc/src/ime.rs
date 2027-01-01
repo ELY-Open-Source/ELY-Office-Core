@@ -9,6 +9,17 @@ static NEXT_COMPOSITION: AtomicU64 = AtomicU64::new(1);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CompositionId(u64);
 
+impl CompositionId {
+    pub fn value(self) -> u64 {
+        self.0
+    }
+
+    /// Names a composition that another process began in this view.
+    pub fn from_value(value: u64) -> Self {
+        Self(value)
+    }
+}
+
 pub(super) struct Composition {
     id: CompositionId,
     buffer: InputBuffer,

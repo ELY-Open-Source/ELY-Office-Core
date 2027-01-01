@@ -15,6 +15,7 @@ pub struct Viewport {
     scroll: Point,
     frozen: Point,
     rtl: bool,
+    angle: i32,
     rotation: Rotation,
 }
 
@@ -106,6 +107,7 @@ impl Viewport {
             scroll: Point::default(),
             frozen: Point::default(),
             rtl: false,
+            angle: 0,
             rotation: Rotation::new(0),
         })
     }
@@ -126,6 +128,16 @@ impl Viewport {
     pub fn frozen(self) -> Point {
         self.frozen
     }
+    pub fn system_scale(self) -> f64 {
+        self.system_scale
+    }
+    pub fn is_rtl(self) -> bool {
+        self.rtl
+    }
+    /// The turn given to `with_rotation` in 60000ths of a degree, below one full turn.
+    pub fn angle(self) -> i32 {
+        self.angle
+    }
     pub fn is_rotated(self) -> bool {
         self.rotation != Rotation::new(0)
     }
@@ -136,6 +148,7 @@ impl Viewport {
             scroll: self.scroll,
             frozen: self.frozen,
             rtl: self.rtl,
+            angle: self.angle,
             rotation: self.rotation,
             ..Self::new(self.width, self.height, zoom, self.system_scale)?
         }
@@ -144,6 +157,72 @@ impl Viewport {
 
     pub(crate) fn ratio(self) -> f64 {
         self.zoom * self.system_scale
+    }
+
+    /// The pixels of a grid that covers a box of this size in EMU at the current zoom.
+    pub fn texels(self, size: [f64; 2]) -> Result<[u32; 2], RenderError> {
+        let scale = self.ratio() / EMU_PER_LOGICAL_PX as f64;
+        let size = size.map(|n| (n * scale).ceil().max(1.));
+        if size.iter().all(|n| *n <= f64::from(u32::MAX)) {
+            Ok(size.map(|n| n as u32))
+        } else {
+            Err(RenderError::ResourceLimit)
+        }
+    }
+
+    pub(crate) fn is_mirrored(self) -> bool {
+        self.rtl
+    }
+
+    pub(crate) fn unmirrored(self) -> Self {
+        Self { rtl: false, ..self }
+    }
+
+    /// Frozen extent and scroll distance of each axis in device pixels.
+    pub(crate) fn panes(self) -> [[f64; 2]; 2] {
+        [
+            [self.frozen.x, self.scroll.x],
+            [self.frozen.y, self.scroll.y],
+        ]
+        .map(|axis| axis.map(|value| project_axis(value, self.ratio(), None)))
+    }
+
+    /// An unfrozen square view whose top left corner lies at this content pixel.
+    pub(crate) fn content(self, side: u32, origin: [f64; 2]) -> Result<Self, RenderError> {
+        let [x, y] = origin.map(|n| n * self.emu_per_pixel());
+        Self {
+            width: side,
+            height: side,
+            scroll: Point { x, y },
+            frozen: Point::default(),
+            rtl: false,
+            angle: 0,
+            rotation: Rotation::new(0),
+            ..self
+        }
+        .checked()
+    }
+
+    pub(crate) fn emu_per_pixel(self) -> f64 {
+        EMU_PER_LOGICAL_PX as f64 / self.ratio()
+    }
+
+    pub(crate) fn bits(self) -> [u64; 11] {
+        let (sin, cos) = self.rotation.apply(1., 0., 0., 0.);
+        [
+            f64::from(self.width),
+            f64::from(self.height),
+            self.zoom,
+            self.system_scale,
+            self.scroll.x,
+            self.scroll.y,
+            self.frozen.x,
+            self.frozen.y,
+            f64::from(u8::from(self.rtl)),
+            sin,
+            cos,
+        ]
+        .map(f64::to_bits)
     }
 
     fn checked(self) -> Result<Self, RenderError> {
@@ -175,6 +254,7 @@ impl Viewport {
 
     pub fn with_rotation(self, angle: i32) -> Self {
         Self {
+            angle: angle.rem_euclid(360 * 60_000),
             rotation: Rotation::new(angle),
             ..self
         }

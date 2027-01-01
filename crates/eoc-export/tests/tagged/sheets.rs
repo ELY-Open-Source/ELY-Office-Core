@@ -113,6 +113,7 @@ fn options(families: &[&str]) -> SheetOptions {
             ..TextStyle::default()
         },
         allow_omissions: false,
+        values: Default::default(),
     }
 }
 
@@ -206,4 +207,69 @@ fn worksheet_fonts_that_forbid_embedding_are_refused_or_replaced() {
     let file = File::open(pages.pdf(&mut || false).unwrap());
     assert_eq!(file.structure(), [r#"Sect[Table[TR[TD[P["End"]]]]]"#]);
     matches_preview(&file, &pages);
+}
+
+#[test]
+fn headers_and_headings_are_artifacts_and_cell_decoration_stays_vector() {
+    use eoc_model::{
+        BannerItem, BannerRun, BannerStyle, BorderLine, CellFill, FillPattern, GradientStop,
+        LineStyle,
+    };
+    let (state, sheets) = book();
+    let state = state
+        .preview_edit(|tx| {
+            let mut page = eoc_table::workbook::table(tx.model(), sheets[0])?
+                .print_settings()
+                .clone();
+            page.headings = true;
+            page.margins = [400_000; 4];
+            page.paper = PrintPaper::A4;
+            page.scale = PrintScale::Percent(100);
+            page.banners.odd.footer.sections[1].push(BannerRun {
+                style: BannerStyle::default(),
+                item: BannerItem::Text("EOC".into()),
+            });
+            set_settings(tx, sheets[0], page)?;
+            eoc_table::edit::configure(tx, sheets[0], |grid| {
+                grid.update_look(0..1, 0..1, |look| {
+                    look.fill = Some(CellFill::Pattern {
+                        pattern: FillPattern::DarkUp,
+                        ink: [255, 0, 0],
+                        paper: [0, 255, 0],
+                    });
+                    look.borders.bottom = Some(BorderLine {
+                        width_emu: 9525,
+                        style: LineStyle::Dashed,
+                        rgb: [0, 0, 255],
+                    });
+                })?;
+                grid.update_look(1..2, 0..1, |look| {
+                    let stop = |offset, rgb| GradientStop { offset, rgb };
+                    look.fill = Some(CellFill::Linear {
+                        angle: 0,
+                        stops: vec![stop(0, [0; 3]), stop(100_000, [255; 3])],
+                    });
+                })
+            })
+        })
+        .unwrap();
+    let outputs = outputs(&state, &sheets[..1]);
+    let mut fonts = fonts();
+    let options = options(&["EOC-Latn", "EOC-Hans"]);
+    let all = PageSelection::default();
+    let pages = SheetPages::new(&outputs, &mut fonts, &options, &all, &mut || false).unwrap();
+    let bytes = pages.pdf(&mut || false).unwrap();
+    let raw = String::from_utf8_lossy(&bytes).into_owned();
+    // A dash of 6 and 2 logical pixels, a hatch and an axial ramp.
+    assert!(raw.contains("[4.5 1.5]") && raw.contains("0 0 1 RG"));
+    assert!(raw.contains("/PatternType 1") && raw.contains("/ShadingType 2"));
+    assert!(!raw.contains("/Subtype /Image"));
+    let file = File::open(bytes);
+    assert_eq!(file.pages.len(), pages.pages().len());
+    for page in &file.pages {
+        assert!(page.artifacts.contains("EOC") && page.artifacts.contains('A'));
+        let content = page.marked.values().flatten();
+        assert!(content.clone().next().is_some());
+        assert!(content.into_iter().all(|(_, text)| text != "EOC"));
+    }
 }

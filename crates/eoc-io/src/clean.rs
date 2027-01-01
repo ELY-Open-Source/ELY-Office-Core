@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use crate::{
     DocumentApp, Error, Input, MAX_EXPANDED_BYTES, Package, Parts, Result, odf, opc, probe,
 };
+use eoc_model::quota::{self, Quota};
 use eoc_model::{ModelError, Snapshot};
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -140,9 +141,7 @@ impl Scan {
     }
 
     fn clean(&mut self, source: &Parts) -> Result<(Input, Parts)> {
-        if self.path.len() > 16 {
-            return Err(Error::Limit);
-        }
+        quota::admit(Quota::RelationDepth, self.path.len() as u64)?;
         self.entries = self
             .entries
             .checked_sub(source.entries().len())

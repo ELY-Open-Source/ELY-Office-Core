@@ -3,7 +3,7 @@ use super::{
     TextStyle, special,
 };
 use crate::itemize::Item;
-use crate::shape::Request;
+use crate::shape::{Candidates, Request};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_vo::{Orientation, char_orientation};
 
@@ -36,7 +36,7 @@ fn matches(fonts: &Fonts, id: FontId, span: &str) -> Result<bool, LayoutError> {
 }
 
 struct Choice {
-    candidates: Vec<(FontId, Option<usize>)>,
+    candidates: Candidates,
     named: bool,
 }
 
@@ -46,7 +46,7 @@ impl Choice {
         fonts: &Fonts,
         text: &str,
     ) -> Result<Option<(FontId, Option<FontIssueKind>)>, LayoutError> {
-        for &(id, name) in &self.candidates {
+        for &(id, name) in &*self.candidates {
             if matches(fonts, id, text)? {
                 let issue = if !self.named || name == Some(0) {
                     None
@@ -194,7 +194,7 @@ pub(super) fn resolve<'a>(
     let mut objects = paragraph.inline_boxes.iter().peekable();
     let mut index = 0;
     let mut choice = Choice {
-        candidates: Vec::new(),
+        candidates: Candidates::default(),
         named: false,
     };
     let mut active = None;
@@ -203,7 +203,7 @@ pub(super) fn resolve<'a>(
         let start = first.bytes.start;
         if let Some((_, style)) = styles.next_if(|&(at, _)| at == start) {
             choice = Choice {
-                candidates: fonts.candidates(&style.families, style.style),
+                candidates: fonts.ranked(&style.families, style.style),
                 named: !style.families.is_empty(),
             };
             active = Some(style);

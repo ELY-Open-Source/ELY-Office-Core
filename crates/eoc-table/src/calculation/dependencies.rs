@@ -22,8 +22,10 @@ pub enum Expansion {
 
 impl Calculator {
     fn unbind(&mut self, at: Address) {
-        if let Some(old) = self.formulas.remove(&at) {
-            self.trees -= old.as_ref().map_or(0, Formula::own_bytes);
+        if let Some(old) = self.formulas.remove(at) {
+            self.trees = self
+                .trees
+                .saturating_sub(old.as_ref().map_or(0, Formula::own_bytes));
             self.index.clear(at);
             self.volatile.remove(&at);
             self.tables.remove(&at);
@@ -62,11 +64,11 @@ impl Calculator {
             return Ok(Some(reason));
         }
         let mut delta = Delta::between(old, model, changes)?;
-        let mut affected = BTreeSet::new();
+        let mut affected = CellSet::new();
         let mut lost = Vec::new();
         for (&at, &area) in &self.spills {
             if snapshot.spill(at) != Some(area) {
-                self.index.users_in(area, &mut affected);
+                affected.merge(&self.users_in(area));
                 affected.insert(at);
                 lost.push(at);
             } else if delta.precision.contains(&at.table) {
@@ -88,12 +90,11 @@ impl Calculator {
         }
         if skipped {
             // A formula edited and then restored has no source diff but its old result was withdrawn.
-            for &at in self.formulas.keys() {
-                if !self.dirty.contains(&at)
-                    && snapshot.result(at).is_none()
-                    && !delta.cells.contains(&at)
-                {
-                    delta.cells.insert(at);
+            let mut missing = self.formulas.cells().clone();
+            missing.subtract(&self.dirty);
+            missing.subtract(&CellSet::from(snapshot.results()));
+            for at in missing.iter() {
+                if delta.cells.insert(at) {
                     *self.expanded.entry(Expansion::MissingResult).or_default() += 1;
                 }
             }
@@ -113,7 +114,19 @@ impl Calculator {
             }
         }
         if delta.metadata() {
-            for (&at, tree) in &self.formulas {
+            for run in self.formulas.runs() {
+                let at = run.formula_anchor();
+                let redirected = delta.bindings
+                    && (!self.unnamed(model, run)
+                        || Binding::read(model, at, &run.code)
+                            != Binding::read(old, at, &run.code));
+                if redirected {
+                    for row in run.rows.clone() {
+                        delta.cells.insert(Address { row, ..at });
+                    }
+                }
+            }
+            for (at, tree) in self.formulas.singles() {
                 if cancel.load(Ordering::Relaxed) {
                     return Err(Error::Cancelled);
                 }
@@ -145,9 +158,10 @@ impl Calculator {
                 }
             }
             for &area in &delta.groups {
-                self.index.users_in(area, &mut affected);
+                affected.merge(&self.users_in(area));
             }
         }
+        let mut formulas = CellSet::new();
         for &at in &delta.cells {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
@@ -155,19 +169,20 @@ impl Calculator {
             if let Some(&owner) = self.owners.get(&at) {
                 affected.insert(owner);
             }
-            self.index.users(at, &mut affected);
+            affected.merge(&self.users([at]));
             self.unbind(at);
             if model.sheet(at.table).is_some()
-                && let Some(source) = table(model, at.table)?.formula(at.row, at.column)
+                && table(model, at.table)?.formula(at.row, at.column).is_some()
             {
-                self.install(model, at, source);
-                affected.insert(at);
+                formulas.insert(at);
             }
         }
-        self.invalidate(affected);
+        self.load(snapshot, Some(&formulas), cancel)?;
+        affected.merge(&formulas);
+        self.invalidate(&affected);
         if model.calculation_settings().force_full_calc {
             // Manual and range commands still carry the remaining forced work forward.
-            self.dirty.extend(self.formulas.keys().copied());
+            self.dirty.merge(self.formulas.cells());
         }
         Ok(None)
     }
@@ -251,7 +266,7 @@ pub fn stale_caches(before: &Model, snapshot: &Snapshot) -> Result<BTreeSet<Addr
         return Ok(BTreeSet::new());
     }
     let mut graph = Calculator::default();
-    let mut affected = BTreeSet::new();
+    let mut affected = CellSet::new();
     for &id in model
         .order()
         .iter()
@@ -267,8 +282,12 @@ pub fn stale_caches(before: &Model, snapshot: &Snapshot) -> Result<BTreeSet<Addr
             let source = sheet
                 .formula(row, column)
                 .ok_or(ModelError::InvalidCell(at))?;
-            let binding = graph.bind(model, at, source);
-            let tree = &graph.formulas[&at];
+            let parsed = graph.parse(at, source);
+            let binding = graph.bind(model, at, parsed);
+            let tree = graph
+                .formulas
+                .single(at)
+                .ok_or(ModelError::InvalidCell(at))?;
             let uncertain = binding
                 .uncertain
                 .or_else(|| tree.is_err().then_some(Expansion::Syntax))
@@ -306,12 +325,12 @@ pub fn stale_caches(before: &Model, snapshot: &Snapshot) -> Result<BTreeSet<Addr
         }
     }
     for &area in &delta.groups {
-        graph.index.users_in(area, &mut affected);
+        affected.merge(&graph.users_in(area));
     }
     for cell in delta.cells {
-        graph.index.users(cell, &mut affected);
+        affected.merge(&graph.users([cell]));
     }
-    let expired = graph.invalidate(affected);
+    let expired = graph.invalidate(&affected);
     cached.retain(|cell| expired.contains(owners.get(cell).unwrap_or(cell)));
     if !graph.expanded.is_empty() {
         eprintln!(

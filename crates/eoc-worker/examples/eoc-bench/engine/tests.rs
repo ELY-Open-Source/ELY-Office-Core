@@ -153,6 +153,14 @@ impl Drive<'_> {
     }
 }
 
+fn assert_png(drive: &Drive<'_>, target: Value) {
+    let reply = drive.run(Operation::ExportImage, target);
+    assert_eq!(reply.artifact, Some(Artifact::File));
+    assert_eq!(reply.facts["pages"], json!(1));
+    let bytes = fs::read(drive.samples.path("out")).unwrap();
+    assert!(bytes.starts_with(b"\x89PNG\r\n"));
+}
+
 #[test]
 fn text_operations_reach_their_endpoints() {
     let samples = Samples::new("bench-doc");
@@ -198,6 +206,14 @@ fn text_operations_reach_their_endpoints() {
     assert!(pages > 1);
     assert_eq!(whole.facts["page"], json!(pages));
     assert_eq!(whole.facts["matches"], json!(1));
+    let swap = json!({"search": "BB", "text": "CC"});
+    let swapped = doc.run(Operation::ReplaceAll, swap);
+    assert_eq!(swapped.facts["count"], json!(1));
+    assert_eq!(swapped.facts["pages"], json!(pages));
+    assert_ne!(
+        swapped.facts["content_sha256"],
+        whole.facts["content_sha256"]
+    );
     let field = json!({"field_paragraph": 122, "field_index": 0, "paragraph": 122});
     let updated = doc.run(Operation::UpdateField, field);
     assert_eq!(updated.facts["field_text"], json!(pages.to_string()));
@@ -206,12 +222,23 @@ fn text_operations_reach_their_endpoints() {
     let moved = json!({"paragraph": 1, "length": 2, "to_paragraph": 5});
     assert!(doc.outcome(Operation::Drag, Pass::First, &moved).is_ok());
     let laid = doc.run(Operation::CommandReflow, json!({}));
+    assert_eq!(laid.artifact, Some(Artifact::Pixels));
+    let size = ["width", "height"].map(|k| laid.facts[k].as_u64().unwrap() as usize);
+    // An opaque background leaves three channels.
+    assert_eq!(laid.payload.len(), size[0] * size[1] * 3);
+    assert!(laid.payload.iter().any(|&v| v < 128));
     assert_eq!(laid.facts["pages"], json!(pages));
     let saved = doc.run(Operation::SaveAs, edit.clone());
     assert_eq!(saved.artifact, Some(Artifact::File));
     assert_eq!(saved.facts["reopened_matches"], json!(true));
     let pdf = doc.run(Operation::ExportPdf, json!({}));
     assert_eq!(pdf.facts["pdf_pages"], json!(pages));
+    assert_png(&doc, json!({"page": 1}));
+    let beyond = json!({"page": pages});
+    assert!(
+        doc.outcome(Operation::ExportImage, Pass::First, &beyond)
+            .is_err()
+    );
     assert_eq!(
         doc.run(Operation::PrintLayout, json!({})).facts["pages"],
         json!(pages)
@@ -334,6 +361,93 @@ fn table_operations_reach_their_endpoints() {
 }
 
 #[test]
+fn worksheet_pages_become_a_pdf_and_an_image() {
+    let samples = Samples::new("bench-pages");
+    let book = Drive {
+        samples: &samples,
+        file: "a.xlsx",
+        settings: json!({}),
+    };
+    let target = json!({"cell": [samples.sheet(), 0, 0]});
+    let pdf = book.run(Operation::ExportPdf, target.clone());
+    assert_eq!(pdf.artifact, Some(Artifact::File));
+    assert_eq!(
+        (&pdf.facts["pages"], &pdf.facts["pdf_pages"]),
+        (&json!(1), &json!(1))
+    );
+    assert_png(&book, target);
+}
+
+#[test]
+fn every_vector_path_splits_text_into_the_same_cells() {
+    let samples = Samples::new("bench-split");
+    let sheet = samples.sheet();
+    let bytes = saved(format("xlsx").unwrap(), |tx| {
+        let table = tx.model().order()[0];
+        for row in 0..3 {
+            let at = CellAddress {
+                table,
+                row,
+                column: 0,
+            };
+            let text = format!("{},\"b,{row}\",{}", "a".repeat(40), "c".repeat(70));
+            eoc::table::edit::set_value(tx, at, CellValue::Text(text)).unwrap();
+        }
+    });
+    fs::write(samples.path("s.xlsx"), bytes).unwrap();
+    let target = json!({
+        "range": [sheet, 0, 0, 3, 1], "to": [sheet, 0, 2], "delimiter": ",", "bytes": 5000,
+        "cell": [sheet, 0, 2], "read": [[sheet, 0, 2], [sheet, 2, 3], [sheet, 2, 4]],
+    });
+    let mut paths = std::collections::BTreeSet::new();
+    let mut counts = std::collections::BTreeSet::new();
+    let known = Backend::ALL.map(|b| format!("{b:?}").to_lowercase());
+    let usable = known
+        .into_iter()
+        .map(Value::from)
+        .filter(|v| accepts(DocumentApp::Table, "simd", v))
+        .chain([Value::Null]);
+    for simd in usable {
+        let book = Drive {
+            samples: &samples,
+            file: "s.xlsx",
+            settings: json!({"simd": simd}),
+        };
+        let split = book.run(Operation::SplitText, target.clone());
+        let expected = json!(["a".repeat(40), "b,2", "c".repeat(70)]);
+        assert_eq!(split.facts["values"], expected, "{simd}");
+        paths.insert(split.path["simd"].to_string());
+        let scan = book.run(Operation::ScanText, target.clone());
+        counts.insert(scan.facts["stops"].as_u64().unwrap());
+    }
+    assert_eq!(counts.len(), 1, "{counts:?}");
+    assert!(paths.iter().any(|p| p.contains("FindAny=Portable")));
+    assert!(!accepts(DocumentApp::Table, "simd", &json!("1")));
+}
+
+#[test]
+fn the_support_table_matches_what_the_engine_refuses() {
+    let samples = Samples::new("bench-support");
+    for file in ["a.docx", "a.xlsx", "a.pptx"] {
+        let drive = Drive {
+            samples: &samples,
+            file,
+            settings: json!({}),
+        };
+        let app = format(file.rsplit_once('.').unwrap().1).unwrap().app();
+        for &operation in Operation::ALL {
+            // Saving holds its source open until the process ends. The round tests cover it.
+            if operation == Operation::Save {
+                continue;
+            }
+            let outcome = drive.outcome(operation, Pass::First, &json!({}));
+            let refused = outcome == Err(Refusal::Refused("operation".into()));
+            assert_eq!(refused, !operation.runs_in(app), "{file} {operation:?}");
+        }
+    }
+}
+
+#[test]
 fn show_operations_reach_their_endpoints() {
     let samples = Samples::new("bench-show");
     let deck = Drive {
@@ -395,14 +509,14 @@ fn what_cannot_be_measured_is_refused() {
         assert_eq!(outcome, Err(Refusal::Refused(key.into())));
     };
     let none = json!({});
-    for key in ["gpu", "simd", "layout_cache"] {
+    for key in ["gpu", "tile_cache", "layout_cache"] {
         let book = drive("a.xlsx", json!({key: true}));
         let outcome = book.outcome(Operation::CalculateFull, Pass::First, &none);
         refused(outcome, &format!("setting:{key}"));
     }
     let book = drive("a.xlsx", json!({}));
     let outcome = book.outcome(Operation::ExportPdf, Pass::First, &none);
-    refused(outcome, "operation");
+    refused(outcome, "target:cell");
     let outcome = book.outcome(Operation::CalculatePending, Pass::First, &none);
     refused(outcome, "target:edits");
     let doc = drive("a.docx", json!({}));

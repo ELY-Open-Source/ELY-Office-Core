@@ -271,6 +271,7 @@ impl Pager<'_> {
                     x.end - x.start,
                     Alignment::Start,
                     super::spacing::line_pitch(section),
+                    None,
                 )?;
                 let mut y = if header {
                     let top = emu(section.page.header);

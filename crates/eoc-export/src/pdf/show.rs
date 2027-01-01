@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 mod content;
-mod gradient;
+pub(super) mod gradient;
 mod shape;
 mod structured;
 

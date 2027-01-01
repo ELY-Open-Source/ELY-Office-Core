@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import shutil
 import sys
+import tomllib
 import tarfile
 from tempfile import TemporaryDirectory
 import unittest
@@ -79,9 +80,16 @@ class Changes(unittest.TestCase):
         cls.root = Path(cls.folder.name)
         for name in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "LICENSE"):
             shutil.copyfile(ROOT / name, cls.root / name)
-        for name in ("licenses", "specs", "tests/fixtures", "crates/eoc-doc/resources"):
+        for name in ("licenses", "specs", "tests/fixtures", "tests/baseline", "tests/functions", "tests/replay",
+                     "crates/eoc-doc/resources", "crates/eoc/tests/robust/corpus"):
             shutil.copytree(ROOT / name, cls.root / name, ignore=shutil.ignore_patterns("__pycache__"))
         cls.locked = licenses.Inventory(cls.root).locked
+
+    def registered(self, field, value):
+        policy = tomllib.loads((ROOT / "specs/licenses.toml").read_text("utf-8"))
+        found = [row["file"] for row in policy["resource"] if row[field] == value]
+        self.assertTrue(found)
+        return found
 
     def problems(self):
         return {(row["problem"], row["subject"]) for row in licenses.audit(licenses.Inventory(self.root))}
@@ -126,10 +134,7 @@ class Changes(unittest.TestCase):
         self.assert_change(f"licenses/{key}/NOTICE", lambda raw: b"notice\n", ("unrecorded_file", key))
         self.assert_change("licenses/added-1.0.0/LICENSE", lambda raw: MIT, ("stale_folder", "added-1.0.0"))
         self.assert_change("LICENSE", lambda raw: APACHE, ("own_license", "LICENSE"),
-                           *((kind, name) for name in ("tests/fixtures/analysis.xlsx", "tests/fixtures/sync.mp4",
-                                                       "tests/fixtures/entries/locked.docx", "tests/fixtures/entries/order.docx",
-                                                       "tests/fixtures/entries/region.xlsx")
-                             for kind in ("text_mismatch",)))
+                           *(("text_mismatch", name) for name in self.registered("text", "LICENSE")))
         nested = "regex-syntax-0.8.12"
         self.assert_change(f"licenses/{nested}/src/unicode_tables/LICENSE-UNICODE", lambda raw: None,
                            ("missing_file", nested))
@@ -175,12 +180,17 @@ class Changes(unittest.TestCase):
         for path in ("crates/eoc-doc/resources/table.txt", "tests/fixtures/added.TTF", "specs/added.icc"):
             with self.subTest(path=path):
                 self.assert_change(path, lambda raw: b"data", ("unregistered_resource", path))
+        for path in ("specs/added.csv", "bench/added.tsv", ".github/added.csv"):
+            with self.subTest(path=path):
+                self.assert_change(path, lambda raw: b"a\n", ("unregistered_data", path))
+        self.assert_change("specs/functions.tsv", lambda raw: None, ("stale_policy", "specs/functions.tsv"))
         font = "tests/fixtures/fonts/Latn/font.ttf"
         self.assert_change(font, lambda raw: raw + b"\0", ("changed_file", font))
-        self.assert_change("tests/fixtures/fonts/Latn/OFL.txt", lambda raw: MIT, ("text_mismatch", font))
+        notice = "tests/fixtures/fonts/Latn/OFL.txt"
+        self.assertIn(font, self.registered("text", notice))
+        self.assert_change(notice, lambda raw: MIT, *(("text_mismatch", name) for name in self.registered("text", notice)))
         self.assert_change("specs/licenses.toml", lambda raw: raw.replace(b'test_only = ["OFL-1.1"]', b"test_only = []"),
-                           *(("not_permitted", f"tests/fixtures/fonts/{name}/font.ttf")
-                             for name in ("Arab", "Deva", "Hans", "Hant", "Hebr", "Jpan", "Kore", "Latn")))
+                           *(("not_permitted", name) for name in self.registered("license", "OFL-1.1")))
 
 
 class Archives(unittest.TestCase):

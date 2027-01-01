@@ -399,7 +399,7 @@ impl From<::eoc_worker::Error> for Failure {
             }
             E::Io(_) | E::Timeout => EOC_IO_ERROR,
             E::Corrupt => EOC_CORRUPT,
-            E::Unsupported => EOC_UNSUPPORTED,
+            E::Unsupported | E::NotIsolated => EOC_UNSUPPORTED,
             E::Unauthorized | E::InvalidHandle => EOC_INVALID_HANDLE,
             E::StaleRevision => EOC_STALE_REVISION,
             E::Conflict => EOC_CONFLICT,

@@ -1,13 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
-use std::process::Child;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::codec::{Body, Fields, decode_place};
+use eoc::FileFormat;
+
+use crate::codec::{Body, Cause, Fields, decode_cause};
 use crate::frames::CLOSE_VIEW;
-use crate::launch::Lifeline;
+use crate::launch::{Child, Lifeline};
 use crate::ledger::LEDGER_LIMIT;
 use crate::link::{Bulk, Link, Next, Owner, TIMEOUT, Transfer, cancel_frame};
 use crate::playback::PlayCommand;
@@ -17,14 +18,16 @@ use crate::resources::ResourceRef;
 use crate::wire::{Class, Frame, Lane, MAX_FRAME_BYTES, Op, Status, take};
 use crate::{
     Checkpoint, Command, Delivery, DocumentState, Error, Failure, FrameInfo, FrameUpdate,
-    Handshake, Inputs, MAX_ATOM_BYTES, MAX_ATOMS, MAX_RESOURCE_BYTES, PlaybackState,
-    SessionSnapshot, Start, Subject, Surface, ViewRequest, launch,
+    Handshake, Inputs, MAX_ATOM_BYTES, MAX_ATOMS, MAX_RESOURCE_BYTES, PlaybackState, Quota,
+    SessionSnapshot, Start, Subject, Surface, ViewRequest, launch, typed,
 };
 
 /// Waits of `TIMEOUT` that work on a whole document may take, with a sign of life in between.
-const LENGTHY_ROUNDS: usize = 30;
+/// One more than the longest task time, so that the worker reports its own limit first.
+const LENGTHY_ROUNDS: usize =
+    (Quota::TaskMillis.ceiling() / (TIMEOUT.as_secs() * 1000)) as usize + 1;
 
-fn decode_state(mut bytes: &[u8]) -> Result<DocumentState, Error> {
+pub(super) fn decode_state(mut bytes: &[u8]) -> Result<DocumentState, Error> {
     let revision = u64::from_le_bytes(take(&mut bytes).map_err(|_| Error::Corrupt)?);
     let count = usize::from(u16::from_le_bytes(
         take(&mut bytes).map_err(|_| Error::Corrupt)?,
@@ -48,7 +51,7 @@ fn decode_state(mut bytes: &[u8]) -> Result<DocumentState, Error> {
     })
 }
 
-fn encode_checkpoint(snapshot: &Checkpoint) -> Result<Vec<u8>, Error> {
+pub(super) fn encode_checkpoint(snapshot: &Checkpoint) -> Result<Vec<u8>, Error> {
     if snapshot.atoms.len() > MAX_ATOMS {
         return Err(Error::ResourceLimit);
     }
@@ -156,8 +159,12 @@ impl Writes {
 }
 
 pub struct Worker {
-    child: Child,
-    lifeline: Option<Lifeline>,
+    pub(super) child: Child,
+    pub(super) lifeline: Option<Lifeline>,
+    /// Numbers the files lent to this process.
+    pub(super) lent: u64,
+    /// Numbers the requests that were too long for a frame.
+    pub(super) messages: u64,
     link: Owner,
     alive: bool,
     generation: u128,
@@ -183,6 +190,8 @@ impl Worker {
         let mut worker = Self {
             child,
             lifeline: None,
+            lent: 0,
+            messages: 0,
             link,
             alive: true,
             generation: 0,
@@ -210,6 +219,10 @@ impl Worker {
             Start::Batch => Op::Batch,
         };
         let (generation, actual) = greet(&worker.link, op, secret, 0, offer)?;
+        #[cfg(unix)]
+        if let Some(lifeline) = &mut worker.lifeline {
+            lifeline.settled();
+        }
         if (op == Op::Standby && actual.features & Handshake::TAKEOVER == 0)
             || (op == Op::Batch && actual.features & Handshake::BATCH == 0)
         {
@@ -231,6 +244,10 @@ impl Worker {
 
     pub(super) fn generation(&self) -> u128 {
         self.generation
+    }
+
+    pub(super) fn link(&self) -> Arc<Link> {
+        self.link.share()
     }
 
     pub(super) fn exited(&mut self) -> Result<bool, Error> {
@@ -378,7 +395,7 @@ impl Worker {
     }
 
     /// Replaces a broken link before anything new is sent on it.
-    fn connected(&mut self, op: Op) -> Result<(), Error> {
+    pub(super) fn connected(&mut self, op: Op) -> Result<(), Error> {
         self.check_alive()?;
         let Some(error) = self.link.broken()? else {
             return Ok(());
@@ -410,7 +427,7 @@ impl Worker {
         Ok(lane)
     }
 
-    fn issue(&mut self, frame: Frame) -> Result<WriteTicket, Error> {
+    pub(super) fn issue(&mut self, frame: Frame) -> Result<WriteTicket, Error> {
         match self.enqueue(frame.clone()) {
             // The link broke after the last check. Nothing was queued, so this is no second attempt.
             Err(Error::Io(_)) => {
@@ -457,7 +474,7 @@ impl Worker {
             .ok_or(Error::CommitUnknown)
     }
 
-    fn unreceived(&self, ticket: WriteTicket) -> Option<&Frame> {
+    pub(super) fn unreceived(&self, ticket: WriteTicket) -> Option<&Frame> {
         if ticket.generation != self.generation {
             return None;
         }
@@ -479,7 +496,7 @@ impl Worker {
     }
 
     /// Waits for the answer of one write. A lost link is replaced once and then asked.
-    fn collect(&mut self, ticket: WriteTicket) -> Result<Frame, Error> {
+    pub(super) fn collect(&mut self, ticket: WriteTicket) -> Result<Frame, Error> {
         let sent = self.sent(ticket)?;
         let (op, lane) = (sent.frame.op, sent.frame.lane());
         let error = match self.answer(op, lane) {
@@ -503,13 +520,16 @@ impl Worker {
     }
 
     /// Ends a process whose answers can no longer be trusted.
-    fn abandon(&mut self, op: Op, request: u64, error: Error) -> Error {
+    pub(super) fn abandon(&mut self, op: Op, request: u64, error: Error) -> Error {
         if let Err(cleanup) = self.terminate() {
             eprintln!("stage=reap error={cleanup:?}");
         }
         eprintln!("stage=exchange op={op:?} request={request} error={error:?}");
-        let changes_document =
-            op.class() == Class::Session && !matches!(op, Op::NewDocument | Op::CloseDocument);
+        let changes_document = op.class() == Class::Session
+            && !matches!(
+                op,
+                Op::NewDocument | Op::CreateDocument | Op::CloseDocument | Op::SetLimits
+            );
         if changes_document {
             Error::CommitUnknown
         } else {
@@ -519,7 +539,15 @@ impl Worker {
 
     fn check_reply(&mut self, op: Op, lane: Lane, reply: Frame) -> Result<Frame, Error> {
         let ok = reply.status == Status::Success;
-        let creates = ok && matches!(op, Op::NewDocument | Op::OpenResource);
+        let creates = ok
+            && matches!(
+                op,
+                Op::NewDocument
+                    | Op::CreateDocument
+                    | Op::OpenResource
+                    | Op::OpenFile
+                    | Op::Rebuild
+            );
         let valid = reply.op == op
             && reply.status != Status::VersionMismatch
             && if op.class() == Class::Process {
@@ -534,7 +562,7 @@ impl Worker {
         Ok(reply)
     }
 
-    fn write(&mut self, frame: Frame) -> Result<Frame, Refusal> {
+    pub(super) fn write(&mut self, frame: Frame) -> Result<Frame, Refusal> {
         self.connected(frame.op)?;
         let ticket = self.issue(frame)?;
         let reply = self.collect(ticket)?;
@@ -542,7 +570,7 @@ impl Worker {
         refuse(reply)
     }
 
-    fn read(&mut self, frame: Frame, bulk: Bulk) -> Result<Frame, Refusal> {
+    pub(super) fn read(&mut self, frame: Frame, bulk: Bulk) -> Result<Frame, Refusal> {
         let op = frame.op;
         self.connected(op)?;
         let lane = self.request(frame, bulk)?;
@@ -560,7 +588,7 @@ impl Worker {
         }
     }
 
-    fn settle(&mut self, ticket: WriteTicket) -> Result<(), Error> {
+    pub(super) fn settle(&mut self, ticket: WriteTicket) -> Result<(), Error> {
         let writes = self
             .writes
             .get_mut(&ticket.session)
@@ -576,7 +604,7 @@ impl Worker {
         Ok(())
     }
 
-    fn frame(&self, op: Op, session: u128, document: u64, payload: Vec<u8>) -> Frame {
+    pub(super) fn frame(&self, op: Op, session: u128, document: u64, payload: Vec<u8>) -> Frame {
         let mut frame = Frame::new(op, 0, self.generation);
         frame.session = session;
         frame.document = document;
@@ -603,7 +631,7 @@ impl Worker {
         })
     }
 
-    fn authorize(&self, session: SessionHandle) -> Result<u128, Error> {
+    pub(super) fn authorize(&self, session: SessionHandle) -> Result<u128, Error> {
         self.check_alive()?;
         if session.generation != self.generation
             || session.token == 0
@@ -614,7 +642,14 @@ impl Worker {
         Ok(session.token)
     }
 
-    fn target(
+    pub(super) fn created(&self, reply: &Frame) -> DocumentHandle {
+        DocumentHandle {
+            generation: self.generation,
+            document: reply.document,
+        }
+    }
+
+    pub(super) fn target(
         &self,
         session: SessionHandle,
         document: DocumentHandle,
@@ -628,10 +663,21 @@ impl Worker {
     pub fn new_document(&mut self, session: SessionHandle) -> Result<DocumentHandle, Error> {
         let frame = self.frame(Op::NewDocument, self.authorize(session)?, 0, Vec::new());
         let reply = self.write(frame).map_err(|refusal| refusal.error)?;
-        Ok(DocumentHandle {
-            generation: self.generation,
-            document: reply.document,
-        })
+        Ok(self.created(&reply))
+    }
+
+    /// Starts an empty document that can be saved in this format.
+    pub fn create_document(
+        &mut self,
+        session: SessionHandle,
+        format: FileFormat,
+    ) -> Result<DocumentHandle, Failure> {
+        let payload = typed::encode(&format);
+        let frame = self.frame(Op::CreateDocument, self.authorize(session)?, 0, payload);
+        let reply = self
+            .write(frame)
+            .map_err(|refusal| locate(refusal, None, None))?;
+        Ok(self.created(&reply))
     }
 
     fn state(&mut self, op: Op, request: &Frame, reply: &Frame) -> Result<DocumentState, Error> {
@@ -873,10 +919,7 @@ impl Worker {
         let reply = self
             .write(frame)
             .map_err(|refusal| locate(refusal, None, None))?;
-        Ok(DocumentHandle {
-            generation: self.generation,
-            document: reply.document,
-        })
+        Ok(self.created(&reply))
     }
 
     pub fn attach_font(
@@ -964,13 +1007,13 @@ impl Worker {
             .notice(self.frame(Op::Release, token, number, payload))
     }
 
-    fn download(
+    pub(super) fn download(
         &mut self,
         op: Op,
         (token, number): (u128, u64),
         payload: Vec<u8>,
         revision: Option<u64>,
-    ) -> Result<Transfer, Failure> {
+    ) -> Result<(Transfer, Frame), Failure> {
         let tag = Fields(&payload).u64()?;
         let expected = if op == Op::Media {
             Fields(&payload[8..]).u64()?
@@ -986,12 +1029,13 @@ impl Worker {
             (same, total) if same == expected => total,
             _ => return Err(self.abandon(op, reply.request, Error::Corrupt).into()),
         };
-        Ok(Transfer::new(
+        let transfer = Transfer::new(
             self.link.share(),
             self.generation,
             (token, reply.request),
             total,
-        )?)
+        )?;
+        Ok((transfer, reply))
     }
 
     /// Writes the document in its own format at exactly this revision.
@@ -1003,7 +1047,8 @@ impl Worker {
     ) -> Result<Transfer, Failure> {
         let target = self.target(session, document)?;
         let payload = Body::default().u64(revision).finish();
-        self.download(Op::Export, target, payload, Some(revision))
+        let (transfer, _) = self.download(Op::Export, target, payload, Some(revision))?;
+        Ok(transfer)
     }
 
     /// Fetches the bytes of a media instance while its playback generation is current.
@@ -1016,7 +1061,8 @@ impl Worker {
     ) -> Result<Transfer, Failure> {
         let target = self.target(session, document)?;
         let payload = Body::default().u64(instance).u64(generation).finish();
-        self.download(Op::Media, target, payload, None)
+        let (transfer, _) = self.download(Op::Media, target, payload, None)?;
+        Ok(transfer)
     }
 
     /// Runs one playback step at most once and returns the state after it.
@@ -1110,26 +1156,36 @@ enum Known {
     Expired,
 }
 
-fn refuse(reply: Frame) -> Result<Frame, Refusal> {
+pub(super) fn refuse(reply: Frame) -> Result<Frame, Refusal> {
     match reply.status.check() {
         Ok(()) => Ok(reply),
-        Err(error) => Err(Refusal {
-            error,
-            place: if reply.op.locates() {
-                decode_place(&reply)?
+        Err(error) => {
+            let Cause { place, quota, step } = if reply.op.locates() {
+                decode_cause(&reply)?
             } else {
-                None
-            },
-        }),
+                Cause::default()
+            };
+            Err(Refusal {
+                error,
+                place,
+                quota: quota.map(Box::new),
+                step,
+            })
+        }
     }
 }
 
-fn locate(refusal: Refusal, document: Option<u64>, revision: Option<u64>) -> Failure {
-    refusal.error.at(Subject {
+pub(super) fn locate(refusal: Refusal, document: Option<u64>, revision: Option<u64>) -> Failure {
+    let subject = Subject {
         document,
         revision,
         place: refusal.place,
-    })
+        step: refusal.step,
+    };
+    Failure {
+        quota: refusal.quota.map(|quota| *quota),
+        ..refusal.error.at(subject)
+    }
 }
 
 fn greet(

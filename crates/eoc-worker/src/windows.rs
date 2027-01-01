@@ -2,7 +2,7 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::process::{self, Child, Stdio};
+use std::process;
 use std::ptr::{null, null_mut};
 use std::sync::Arc;
 
@@ -153,7 +153,7 @@ impl Write for Channel {
 }
 
 /// Copies a pipe end into the child and returns the handle value that is valid there.
-pub(super) fn grant(child: &Child, client: &File) -> io::Result<u64> {
+pub(super) fn grant(child: &OwnedHandle, client: &File) -> io::Result<u64> {
     let mut remote = null_mut();
     // SAFETY: 两个进程句柄与源句柄在同步调用期间有效，输出槽独占且对齐，副本归子进程所有。
     if unsafe {
@@ -300,9 +300,9 @@ pub(super) fn endpoints(name: [u8; 16]) -> io::Result<(File, File)> {
     Ok((server, client))
 }
 
-pub(super) fn pair(name: [u8; 16]) -> io::Result<(Channel, Stdio)> {
+pub(super) fn pair(name: [u8; 16]) -> io::Result<(Channel, File)> {
     let (server, client) = endpoints(name)?;
-    Ok((Channel::new(server)?, client.into()))
+    Ok((Channel::new(server)?, client))
 }
 
 #[cfg(test)]

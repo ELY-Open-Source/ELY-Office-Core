@@ -334,7 +334,10 @@ pub fn judge(scenario: &Scenario, evidence: &Evidence, seed: u64) -> Judgement {
     if evidence.candidate_failures > 0 {
         return result(Finding::CandidateFailed, None);
     }
-    if let Some(gap) = sampling_gap(scenario, evidence) {
+    let gap = sampling_gap(scenario, evidence);
+    // Too few pairs still describe what was measured. They never support a conclusion.
+    let few = gap == Some(Gap::Pairs) && evidence.files.iter().all(|f| !f.pairs.is_empty());
+    if let Some(gap) = gap.filter(|_| !few) {
         return result(Finding::Insufficient(gap), None);
     }
     let comparison = match compare(
@@ -356,6 +359,9 @@ pub fn judge(scenario: &Scenario, evidence: &Evidence, seed: u64) -> Judgement {
             return result(Finding::Insufficient(gap), None);
         }
     };
+    if few {
+        return result(Finding::Insufficient(Gap::Pairs), Some(comparison));
+    }
     let finding = match &evidence.frames {
         Some(frames)
             if scenario.metric == Metric::Time

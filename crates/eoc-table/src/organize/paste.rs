@@ -39,6 +39,9 @@ fn copy_style(from: &Table, to: &mut Table, input: CellAddress, output: CellAddr
             .map_err(error)?;
         grid.set_wrap(row..row + 1, column..column + 1, source.is_wrapped(r, c))
             .map_err(error)?;
+        let look = source.look(r, c).cloned().map(std::sync::Arc::new);
+        grid.set_look(row..row + 1, column..column + 1, look)
+            .map_err(error)?;
     }
     Ok(())
 }

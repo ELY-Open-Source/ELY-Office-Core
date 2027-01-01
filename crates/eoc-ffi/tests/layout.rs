@@ -360,10 +360,33 @@ fn both_libraries_export_exactly_the_functions_of_the_header() {
     assert_eq!(archived, expected);
 }
 
+/// Every constant with its value, as `EOC_NAME value`.
+fn c_constants(header: &str) -> BTreeSet<String> {
+    pattern(r"(?m)#define (EOC_\w+) (\w+)$|\b(EOC_\w+) = (\d+)")
+        .captures_iter(header)
+        .map(|found| {
+            let part = |index| found.get(index).map(|text| text.as_str());
+            let (name, value) = (part(1).or(part(3)), part(2).or(part(4)));
+            format!("{} {}", name.unwrap(), value.unwrap())
+        })
+        .collect()
+}
+
 #[test]
 fn the_older_interface_is_a_prefix_of_the_current_one() {
     let old = uncommented(include_str!("c/v1_0/eoc.h"));
     let new = uncommented(HEADER);
+    let (constants, kept) = (c_constants(&new), c_constants(&old));
+    assert!(kept.len() > 100);
+    let changed: Vec<_> = kept.difference(&constants).collect();
+    assert_eq!(changed, ["EOC_ABI_VERSION 0x00010000u"]);
+    let callback = pattern(r"typedef \w+\(EOC_CALL \*\w+\)\([^)]*\) EOC_NOEXCEPT;");
+    let callbacks = |header| {
+        let found: BTreeSet<_> = callback.find_iter(header).map(|m| m.as_str()).collect();
+        found
+    };
+    assert_eq!(callbacks(&old).len(), 2);
+    assert!(callbacks(&old).is_subset(&callbacks(&new)));
     let current = c_structs(&new);
     for (name, fields) in c_structs(&old) {
         let (_, newer) = current.iter().find(|(found, _)| *found == name).unwrap();

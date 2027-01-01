@@ -200,11 +200,16 @@ fn token(
     Ok((kind, at + 1))
 }
 
-fn intersection(before: Option<&Token>, after: Kind) -> bool {
-    matches!(
-        before.map(|t| t.kind),
-        Some(Kind::Reference(_) | Kind::Spill | Kind::Close)
-    ) && matches!(after, Kind::Reference(_) | Kind::Function | Kind::Open)
+fn intersection(source: &str, before: Option<&Token>, after: &Token) -> bool {
+    let broken = |token: &Token| {
+        token.kind == Kind::Error
+            && source[token.bytes.clone()]
+                .to_ascii_uppercase()
+                .ends_with("#REF!")
+    };
+    before.is_some_and(|token| {
+        matches!(token.kind, Kind::Reference(_) | Kind::Spill | Kind::Close) || broken(token)
+    }) && (matches!(after.kind, Kind::Reference(_) | Kind::Function | Kind::Open) || broken(after))
 }
 
 // Keep the valid prefix for assistance while a string or a range is still being typed.
@@ -249,19 +254,20 @@ pub(super) fn scan(source: &str, syntax: Syntax) -> Result<Scan> {
                 break;
             }
         };
+        let token = Token {
+            bytes: begin..next,
+            kind,
+        };
         if syntax == Syntax::A1
             && text[at..begin].contains(' ')
-            && intersection(result.tokens.last(), kind)
+            && intersection(text, result.tokens.last(), &token)
         {
             result.tokens.push(Token {
                 bytes: at..begin,
                 kind: Kind::Binary(Binary::Intersection),
             });
         }
-        result.tokens.push(Token {
-            bytes: begin..next,
-            kind,
-        });
+        result.tokens.push(token);
         at = next;
     }
     if legacy && end == source.len() && result.error.is_none() {

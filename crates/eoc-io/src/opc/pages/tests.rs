@@ -429,7 +429,7 @@ fn shapes_group_connect_detach_and_reopen_with_their_real_anchors() -> Result<()
         let staged = reopened.edit(reload.version(), |tx| {
             let selection = tx.model().select_objects(page, &[group])?;
             tx.lock_objects(&selection, false, false)?;
-            tx.ungroup_objects(&selection)?;
+            tx.split_groups(&selection)?;
             tx.reconnect_objects(line, b, a)?;
             Ok(())
         })?;
@@ -460,4 +460,80 @@ fn shapes_group_connect_detach_and_reopen_with_their_real_anchors() -> Result<()
         assert_eq!(file.encode(&undone)?, binary);
     }
     Ok(())
+}
+
+#[test]
+fn connectors_keep_their_site_numbers_and_new_ones_name_the_nearest() -> Result<()> {
+    use eoc_model::{ConnectionSite::*, Drawing, Object, Shape};
+    let shape = |left_emu, shape| Drawing {
+        left_emu,
+        top_emu: 12_700,
+        width_emu: 63_500,
+        height_emu: 38_100,
+        shape,
+    };
+    for class in [Conformance::Strict, Conformance::Transitional] {
+        let (office, document) = Package::create(crate::FileFormat::Pptx(class))?;
+        let start = document.snapshot()?;
+        let page = start.model().slides()[0];
+        let made = document.edit(start.version(), |tx| {
+            let a = tx.insert_on_slide(page, shape(12_700, Shape::Rectangle))?;
+            let b = tx.insert_on_slide(page, shape(127_000, Shape::Ellipse))?;
+            let c = tx.insert_on_slide(page, shape(254_000, Shape::TextBox("A".into())))?;
+            tx.connect_objects(a, b)?;
+            let line = tx.connect_objects(b, c)?;
+            tx.attach_connector(line, [Some(5), Some(2)])
+        })?;
+        let xml = Parts::read(&office.encode(&made)?)?.text(FIRST)?.to_owned();
+        let ends = |xml: &str| -> Vec<String> {
+            let ends = xml.split("Cxn id=").skip(1);
+            ends.map(|s| s.split('"').nth(3).unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(ends(&xml), ["3", "2", "5", "2"]);
+        // A number the shape does not have, and a shape whose sites are numbered otherwise.
+        let mut parts = Parts::read(&office.encode(&made)?)?;
+        let odd = xml
+            .replacen(r#"idx="3""#, r#"idx="17""#, 1)
+            .replacen(r#"prst="rect""#, r#"prst="triangle""#, 2)
+            .replacen(r#"prst="triangle""#, r#"prst="rect""#, 1);
+        assert_ne!(odd, xml);
+        parts.set(FIRST, odd.clone())?;
+        let (package, document) = Package::open(&parts.encode()?)?;
+        let opened = document.snapshot()?;
+        let model = opened.model();
+        let &[a, _, _, first, second] = model.order() else {
+            return Err(Error::InvalidPackage);
+        };
+        let sites = |id| model.slide_object_settings(id).map(|s| s.connection);
+        assert_eq!(sites(first)?, [Some(Site(17)), Some(Site(2))]);
+        assert_eq!(sites(second)?, [Some(Site(5)), Some(Unplaced(2))]);
+        let ellipse = model.connection_sites(model.order()[1])?;
+        assert_eq!(model.connector_points(first)?[1], ellipse[2]);
+        assert_eq!(model.connector_points(second)?[0], ellipse[5]);
+        let moved = document.edit(opened.version(), |tx| {
+            let selected = tx.model().select_objects(page_of(tx.model()), &[a])?;
+            tx.move_objects(&selected, [0, 12_700])
+        })?;
+        let saved = Parts::read(&package.encode(&moved)?)?;
+        assert_eq!(ends(saved.text(FIRST)?), ["17", "2", "5", "2"]);
+        let attached = document.edit(moved.version(), |tx| {
+            tx.attach_connector(first, [Some(0), Some(6)])
+        })?;
+        let saved = Parts::read(&package.encode(&attached)?)?;
+        assert_eq!(ends(saved.text(FIRST)?), ["0", "6", "5", "2"]);
+        let Object::Drawing(line) = attached.model().object(first)? else {
+            return Err(Error::InvalidPackage);
+        };
+        assert!(
+            saved
+                .text(FIRST)?
+                .contains(&format!(r#"<a:off x="{}""#, line.left_emu))
+        );
+    }
+    Ok(())
+}
+
+fn page_of(model: &eoc_model::Model) -> eoc_model::SlideId {
+    model.slides()[0]
 }

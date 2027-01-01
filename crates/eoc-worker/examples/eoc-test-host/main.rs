@@ -23,6 +23,10 @@ mod show_design;
 mod show_motion;
 mod show_session;
 mod show_structure;
+#[cfg(windows)]
+#[allow(unsafe_code, dead_code)]
+#[path = "../../src/spawn.rs"]
+mod spawn;
 mod table;
 mod table_arrays;
 mod table_calculation;

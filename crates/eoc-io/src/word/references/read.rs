@@ -118,6 +118,15 @@ struct Complex<'a, 'i> {
 }
 
 impl<'input> Reader<'input> {
+    pub(super) fn special_note(
+        &mut self,
+        book: &Opc<'input>,
+        kind: notes::Kind,
+        tag: &str,
+    ) -> Result<Option<Node<'_, 'input>>> {
+        self.notes.special(book, kind, tag)
+    }
+
     pub(in crate::word) fn read(
         &mut self,
         book: &Opc<'input>,

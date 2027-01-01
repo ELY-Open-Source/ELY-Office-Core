@@ -64,7 +64,7 @@ impl Snapshot {
         cells
             .try_reserve_exact(changes.cells.len())
             .map_err(|_| ModelError::ResourceLimit)?;
-        for at in changes.cells {
+        for at in changes.cells.iter() {
             let Object::Table(sheet) = after.object(at.table)? else {
                 return Ok(None);
             };

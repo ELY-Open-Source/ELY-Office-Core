@@ -23,6 +23,7 @@ fn location(table: &DifferenceSite, row: u32, column: u32) -> DifferenceSite {
 
 fn format_equal(a: &CellLayout, b: &CellLayout) -> bool {
     a.horizontal == b.horizontal
+        && a.line == b.line
         && a.vertical == b.vertical
         && a.direction == b.direction
         && a.fill == b.fill

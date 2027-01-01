@@ -2,7 +2,8 @@ use std::ops::Range;
 
 use eoc_model::memory::{Category, Charge, Scope, on_behalf, vector};
 
-use crate::{DeviceRect, DisplayList, FrameKey, RenderError, Target, simd::Kernels};
+use crate::graphic::Area;
+use crate::{DeviceRect, DisplayList, FrameKey, RenderError, Target, Viewport, simd::Kernels};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Layer {
@@ -144,11 +145,28 @@ impl DisplayList {
             byte_limit,
             self.scope.as_ref(),
         )?;
+        let commands =
+            (0..self.commands.len()).filter(|&i| layer.includes(self.commands[i].target));
+        self.blend(viewport, area, commands, &mut pixels);
+        Ok(CpuTile {
+            key: self.key,
+            area,
+            overlay: self.overlay(),
+            pixels,
+            room,
+        })
+    }
+
+    pub(crate) fn blend(
+        &self,
+        viewport: Viewport,
+        area: DeviceRect,
+        commands: impl Iterator<Item = usize>,
+        pixels: &mut [[u8; 4]],
+    ) {
         let kernels = Kernels::active();
-        for (command, ink) in self.commands.iter().zip(&self.inks) {
-            if !layer.includes(command.target) {
-                continue;
-            }
+        for index in commands {
+            let (command, ink) = (&self.commands[index], &self.inks[index]);
             let Some(bounds) = command.device_bounds(viewport) else {
                 continue;
             };
@@ -158,24 +176,20 @@ impl DisplayList {
             if command.rgba()[3] == 0 {
                 continue;
             }
-            let left = (columns.start - area.x) as usize;
-            for y in rows {
-                let offset = (y - area.y) as usize * area.width as usize + left;
-                let row = &mut pixels[offset..offset + columns.len()];
-                let center_y = f64::from(y) + 0.5;
-                ink.paint(&kernels, command, row, |index| {
-                    let x = columns.start + index as u32;
-                    viewport.sample(f64::from(x) + 0.5, center_y)
-                });
-            }
+            let within = |range: Range<u32>, from: u32| {
+                (range.start - from) as usize..(range.end - from) as usize
+            };
+            let part = Area {
+                stride: area.width as usize,
+                columns: within(columns, area.x),
+                rows: within(rows, area.y),
+            };
+            let upright = !viewport.is_rotated();
+            ink.paint_area(&kernels, command, pixels, &part, upright, |x, y| {
+                let center = |index: usize, from: u32| f64::from(from + index as u32) + 0.5;
+                viewport.sample(center(x, area.x), center(y, area.y))
+            });
         }
-        Ok(CpuTile {
-            key: self.key,
-            area,
-            overlay: self.overlay(),
-            pixels,
-            room,
-        })
     }
 }
 

@@ -6,6 +6,13 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+gpu = ["eoc-render/gpu"]
+
+[[example]]
+name = "show_gpu"
+required-features = ["gpu"]
+
 [dependencies]
 eoc-doc = { path = "../eoc-doc" }
 eoc-table = { path = "../eoc-table" }
@@ -32,7 +39,16 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+cfb.workspace = true
+image.workspace = true
+tiff.workspace = true
 msoffice-crypto.workspace = true
 odf-crypto.workspace = true
 roxmltree.workspace = true
 zip.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_Memory"] }

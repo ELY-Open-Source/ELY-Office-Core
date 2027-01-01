@@ -326,3 +326,63 @@ fn connection_sites_follow_the_preset_order_and_ignore_a_stored_connector_turn()
     assert!(model.connection_sites(line)?.is_empty());
     Ok(())
 }
+
+#[test]
+fn a_connector_stays_on_its_sites_until_its_end_moves_to_another_shape() -> Result<()> {
+    use eoc_model::{ConnectionSite::*, ModelError};
+    let mut model = Model::default();
+    let page = model.begin_slide()?;
+    let plain = DrawingStyle::default;
+    let a = add(&mut model, rect(0, 0, 20, 10), Shape::Rectangle, plain())?;
+    let b = add(&mut model, rect(100, 0, 40, 10), Shape::Ellipse, plain())?;
+    let c = add(
+        &mut model,
+        rect(200, 100, 20, 10),
+        Shape::Rectangle,
+        plain(),
+    )?;
+    let document = eoc_model::Document::new(model)?;
+    let mut line = None;
+    document.edit(document.snapshot()?.version(), |tx| {
+        let id = tx.connect_objects(a, b)?;
+        line = Some(id);
+        assert_eq!(tx.model().connector_points(id)?, [[20., 5.], [100., 5.]]);
+        assert_eq!(
+            tx.model().resolved_connection(id)?,
+            [Some(Site(3)), Some(Site(2))]
+        );
+        tx.attach_connector(id, [Some(2), Some(6)])?;
+        let [from, to] = tx.model().connector_points(id)?;
+        near(from, [10., 10.]);
+        near(to, [140., 5.]);
+        assert_eq!(tx.model().slide_geometry(id)?.bounds, rect(10, 5, 130, 5));
+        // The site turns and moves with its shape.
+        let selected = tx.model().select_objects(page, &[a])?;
+        tx.move_objects(&selected, [0, 30])?;
+        near(tx.model().connector_points(id)?[0], [10., 40.]);
+        assert_eq!(
+            tx.attach_connector(id, [Some(4), None]),
+            Err(ModelError::InvalidLocation)
+        );
+        tx.reconnect_objects(id, a, c)?;
+        let sites = tx.model().slide_object_settings(id)?.connection;
+        assert_eq!(sites, [Some(Site(2)), None]);
+        // An index the shape does not have is kept, and that end floats.
+        let mut settings = tx.model().slide_object_settings(id)?.clone();
+        settings.connection = [Some(Site(9)), Some(Unplaced(3))];
+        tx.set_slide_object_settings(id, settings.clone())?;
+        assert_eq!(tx.model().slide_object_settings(id)?, &settings);
+        let floating = tx.model().connector_points(id)?;
+        settings.connection = [None; 2];
+        tx.set_slide_object_settings(id, settings.clone())?;
+        assert_eq!(tx.model().connector_points(id)?, floating);
+        settings.connection = [Some(Site(0)), None];
+        assert_eq!(
+            tx.set_slide_object_settings(a, settings),
+            Err(ModelError::InvalidLocation)
+        );
+        Ok(())
+    })?;
+    assert!(line.is_some());
+    Ok(())
+}

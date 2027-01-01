@@ -53,6 +53,138 @@ file = "NOTICE"
 url = "https://github.com/Avarok-Cybersecurity/perennial/blob/24965dc6ce5fa2db85ff1fd249dc63b9cbd61980/NOTICE"
 sha256 = "29fc451e68225363aa24f815e074448b567bd12888d3fd1c4e97785edd251e59"
 
+[[upstream]]
+package = "block2-0.6.2"
+file = "LICENSE-MIT"
+url = "https://github.com/madsmtm/objc2/blob/ee9a7ada2131f5944b8750428e265c15632f2a19/LICENSE-MIT.txt"
+sha256 = "f6a2e783669a0dd7a2c3b8a4f76db40ae49033e66e1bdc30f3aa25fe5577b070"
+
+[[upstream]]
+package = "block2-0.6.2"
+file = "LICENSE.md"
+url = "https://github.com/madsmtm/objc2/blob/b4167b582b2f75f9a1be75495c41b765344fd03c/LICENSE.md"
+sha256 = "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+
+[[upstream]]
+package = "dispatch2-0.3.1"
+file = "LICENSE-MIT"
+url = "https://github.com/madsmtm/objc2/blob/ee9a7ada2131f5944b8750428e265c15632f2a19/LICENSE-MIT.txt"
+sha256 = "f6a2e783669a0dd7a2c3b8a4f76db40ae49033e66e1bdc30f3aa25fe5577b070"
+
+[[upstream]]
+package = "dispatch2-0.3.1"
+file = "LICENSE.md"
+url = "https://github.com/madsmtm/objc2/blob/8852b424193ca41602281b3d7540d7c8ed51e49a/LICENSE.md"
+sha256 = "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+
+[[upstream]]
+package = "objc2-0.6.5"
+file = "LICENSE-MIT"
+url = "https://github.com/madsmtm/objc2/blob/ee9a7ada2131f5944b8750428e265c15632f2a19/LICENSE-MIT.txt"
+sha256 = "f6a2e783669a0dd7a2c3b8a4f76db40ae49033e66e1bdc30f3aa25fe5577b070"
+
+[[upstream]]
+package = "objc2-0.6.5"
+file = "LICENSE.md"
+url = "https://github.com/madsmtm/objc2/blob/d7d2fa23ceaa5e6096c923b081040e5d81b3b9df/LICENSE.md"
+sha256 = "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+
+[[upstream]]
+package = "objc2-core-foundation-0.3.2"
+file = "LICENSE-MIT"
+url = "https://github.com/madsmtm/objc2/blob/ee9a7ada2131f5944b8750428e265c15632f2a19/LICENSE-MIT.txt"
+sha256 = "f6a2e783669a0dd7a2c3b8a4f76db40ae49033e66e1bdc30f3aa25fe5577b070"
+
+[[upstream]]
+package = "objc2-core-foundation-0.3.2"
+file = "LICENSE.md"
+url = "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+sha256 = "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+
+[[upstream]]
+package = "objc2-core-graphics-0.3.2"
+file = "LICENSE-MIT"
+url = "https://github.com/madsmtm/objc2/blob/ee9a7ada2131f5944b8750428e265c15632f2a19/LICENSE-MIT.txt"
+sha256 = "f6a2e783669a0dd7a2c3b8a4f76db40ae49033e66e1bdc30f3aa25fe5577b070"
+
+[[upstream]]
+package = "objc2-core-graphics-0.3.2"
+file = "LICENSE.md"
+url = "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+sha256 = "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+
+[[upstream]]
+package = "objc2-encode-4.1.0"
+file = "LICENSE-MIT"
+url = "https://github.com/madsmtm/objc2/blob/ee9a7ada2131f5944b8750428e265c15632f2a19/LICENSE-MIT.txt"
+sha256 = "f6a2e783669a0dd7a2c3b8a4f76db40ae49033e66e1bdc30f3aa25fe5577b070"
+
+[[upstream]]
+package = "objc2-encode-4.1.0"
+file = "LICENSE.md"
+url = "https://github.com/madsmtm/objc2/blob/8d214f5477365ffcbcbb7de058c86ed9a518efb7/LICENSE.md"
+sha256 = "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+
+[[upstream]]
+package = "objc2-foundation-0.3.2"
+file = "LICENSE-MIT"
+url = "https://github.com/madsmtm/objc2/blob/ee9a7ada2131f5944b8750428e265c15632f2a19/LICENSE-MIT.txt"
+sha256 = "f6a2e783669a0dd7a2c3b8a4f76db40ae49033e66e1bdc30f3aa25fe5577b070"
+
+[[upstream]]
+package = "objc2-foundation-0.3.2"
+file = "LICENSE.md"
+url = "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+sha256 = "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+
+[[upstream]]
+package = "objc2-io-surface-0.3.2"
+file = "LICENSE-MIT"
+url = "https://github.com/madsmtm/objc2/blob/ee9a7ada2131f5944b8750428e265c15632f2a19/LICENSE-MIT.txt"
+sha256 = "f6a2e783669a0dd7a2c3b8a4f76db40ae49033e66e1bdc30f3aa25fe5577b070"
+
+[[upstream]]
+package = "objc2-io-surface-0.3.2"
+file = "LICENSE.md"
+url = "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+sha256 = "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+
+[[upstream]]
+package = "objc2-metal-0.3.2"
+file = "LICENSE-MIT"
+url = "https://github.com/madsmtm/objc2/blob/ee9a7ada2131f5944b8750428e265c15632f2a19/LICENSE-MIT.txt"
+sha256 = "f6a2e783669a0dd7a2c3b8a4f76db40ae49033e66e1bdc30f3aa25fe5577b070"
+
+[[upstream]]
+package = "objc2-metal-0.3.2"
+file = "LICENSE.md"
+url = "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+sha256 = "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+
+[[upstream]]
+package = "objc2-quartz-core-0.3.2"
+file = "LICENSE-MIT"
+url = "https://github.com/madsmtm/objc2/blob/ee9a7ada2131f5944b8750428e265c15632f2a19/LICENSE-MIT.txt"
+sha256 = "f6a2e783669a0dd7a2c3b8a4f76db40ae49033e66e1bdc30f3aa25fe5577b070"
+
+[[upstream]]
+package = "objc2-quartz-core-0.3.2"
+file = "LICENSE.md"
+url = "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+sha256 = "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+
+[[upstream]]
+package = "profiling-1.0.18"
+file = "LICENSE-MIT"
+url = "https://github.com/aclysma/profiling/blob/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-MIT"
+sha256 = "c8167fdeeed46d3f244d3f85c5bf998ce889343691c32be2c61a8bc4b5c08333"
+
+[[upstream]]
+package = "spirv-0.4.0+sdk-1.4.341.0"
+file = "LICENSE"
+url = "https://github.com/gfx-rs/rspirv/blob/8afc3d0ac8e158128cd1410bb2e4b4c26ab11bb4/LICENSE"
+sha256 = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+
 [toolchain]
 license = "MIT AND (Apache-2.0 WITH LLVM-exception) AND Unicode-3.0 AND Zlib"
 sha256 = "626556344c12679d7cab2c1aa2ce80de01937b62c2c88c62f0650a469be18799"
@@ -78,9 +210,196 @@ targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
 library = 'libgcc_s\.so\.1'
 provider = "GNU Compiler Collection"
 
+# Tables of facts. The first one lists names and positions in the host, without its code.
+[[data]]
+files = "tests/baseline/*.csv"
+source = "https://github.com/ELY-Open-Source/ElyOffice/tree/b5ba82aaec06cf998e4731b5cd3c209e4f0bc005"
+license = "MIT"
+shipped = false
+
+[[data]]
+files = "specs/functions.tsv"
+source = "ELY Office Core, from the public pages in its source column"
+license = "MIT"
+shipped = false
+
+[[data]]
+files = "tests/functions/*.tsv"
+source = "ELY Office Core"
+license = "MIT"
+shipped = false
+
+[[data]]
+files = "tests/replay/*.tsv"
+source = "ELY Office Core"
+license = "MIT"
+shipped = false
+
+[[data]]
+files = "bench/office/*.tsv"
+source = "ELY Office Core"
+license = "MIT"
+shipped = false
+
+[[data]]
+files = "tests/fixtures/entries/*.tsv"
+source = "ELY Office Core"
+license = "MIT"
+shipped = false
+
+[[resource]]
+file = "crates/eoc/tests/robust/corpus/docx/seed-contract.docx"
+sha256 = "f47434ff771eb032dba46f0c9c42af4582eafe8f88e1f110ec3aee213a02d426"
+generator = "scripts/robust.py"
+source = "ELY Office Core"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "crates/eoc/tests/robust/corpus/encrypted-odf/seed-argon2.odt"
+sha256 = "34bceed7c071087840999bf8e0d84d9bb7dd172eec544fb753f7720d84896297"
+generator = "scripts/robust.py"
+source = "ELY Office Core"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "crates/eoc/tests/robust/corpus/encrypted-ooxml/seed-agile.docx"
+sha256 = "bb528dd2cc8cb5db2cad1ec0fa741cad2b82efaf5ad53a777363a328da9d2f49"
+generator = "scripts/robust.py"
+source = "ELY Office Core"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "crates/eoc/tests/robust/corpus/font/known-coverage-order.ttf"
+sha256 = "6a8c381278c6daf28e4439aa1d824f554150ece165207e2539d0e37931173316"
+generator = "scripts/robust.py"
+source = "tests/fixtures/fonts/Latn/font.ttf, mutated"
+license = "OFL-1.1"
+text = "tests/fixtures/fonts/Latn/OFL.txt"
+text_sha256 = "cee9892f9f0cc8fe882c9e9537ee6a89621d86ee7ceaf70b02e2b2b1c25c061a"
+shipped = false
+
+[[resource]]
+file = "crates/eoc/tests/robust/corpus/image-svg/found-deep-nesting.svg"
+sha256 = "0417bd0cf0b73f6bc06f5741e62770e69fbb19c4585c477ab4a9e89e058aa65d"
+generator = "scripts/robust.py"
+source = "ELY Office Core"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "crates/eoc/tests/robust/corpus/image-svg/known-huge-radius.svg"
+sha256 = "86ea9961860cf88a8b5695d9d23aa1db1ca0d8236402cae9320fc7621a15522a"
+generator = "scripts/robust.py"
+source = "ELY Office Core"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "crates/eoc/tests/robust/corpus/odt/found-default-section.odt"
+sha256 = "a0d5be2f57b9c577173992a8ee138e6f045d6eeb273721775796e52e91004679"
+generator = "scripts/robust.py"
+source = "ELY Office Core"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "crates/eoc/tests/robust/corpus/ots/known-duplicate-names.ots"
+sha256 = "ffe1a15f6cb92ffda76dccd06cdfaae382de8452383060944e80ef77eefea0ab"
+generator = "scripts/robust.py"
+source = "ELY Office Core"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "crates/eoc/tests/robust/corpus/ott/found-missing-page-layout.ott"
+sha256 = "3aa4a8a146afcfad3fabc1c0b5140f5f0a65c610a1890ee8800f54aec67c6444"
+generator = "scripts/robust.py"
+source = "ELY Office Core"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "crates/eoc/tests/robust/corpus/pptx/seed-show.pptx"
+sha256 = "6ee1a2a53f99e4bc5c95ecb5e68650ee3627aa05ea399ea9e798aafb394f0a20"
+generator = "scripts/robust.py"
+source = "ELY Office Core"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "crates/eoc/tests/robust/corpus/pptx/seed-size-explicit.pptx"
+sha256 = "2b0d3afedc49a3036d65088b510b4f47b487003c74ad215351828419877d1cfe"
+generator = "scripts/robust.py"
+source = "ELY Office Core"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "crates/eoc/tests/robust/corpus/xlsx/known-repeated-row-items.xlsx"
+sha256 = "45779cf7f0d55f317602c91bb25a4ff2b2a82d8b7d7d1c6ede0b272cc06a7845"
+generator = "scripts/robust.py"
+source = "ELY Office Core"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "crates/eoc/tests/robust/corpus/xlsx/seed-analysis.xlsx"
+sha256 = "f860d9960414a7098497c52ce265ba901229c2d81b90349324e0c8dbbee84299"
+generator = "scripts/robust.py"
+source = "ELY Office Core"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "crates/eoc/tests/robust/corpus/xltx/known-duplicate-names.xltx"
+sha256 = "3235284edb340ea62b0f1695ce4fdf7a7615a9c0249a9a3793f0c053a5f96267"
+generator = "scripts/robust.py"
+source = "ELY Office Core"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
 [[resource]]
 file = "tests/fixtures/analysis.xlsx"
 sha256 = "f860d9960414a7098497c52ce265ba901229c2d81b90349324e0c8dbbee84299"
+generator = "tests/make_scenarios.py"
+source = "ELY Office Core"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/contract.docx"
+sha256 = "f47434ff771eb032dba46f0c9c42af4582eafe8f88e1f110ec3aee213a02d426"
 generator = "tests/make_scenarios.py"
 source = "ELY Office Core"
 license = "MIT"
@@ -106,12 +425,32 @@ source = "ELY Office Core"
 license = "MIT"
 text = "LICENSE"
 text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
-shipped = false
+shipped = true
+
+[[resource]]
+file = "tests/fixtures/entries/order.pptx"
+sha256 = "b95da7afaf80cf8f3188e06f0f070d2451ab438bbacd4425bf1440d3a043bb14"
+generator = "tests/fixtures/entries.py"
+source = "ELY Office Core"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = true
 
 [[resource]]
 file = "tests/fixtures/entries/region.xlsx"
 sha256 = "72f47f0c9fd87a2ca8d8f850087aa4aa979bf58568e25522638e86554fb8749d"
 generator = "tests/fixtures/entries.py"
+source = "ELY Office Core"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = true
+
+[[resource]]
+file = "tests/fixtures/show.pptx"
+sha256 = "6ee1a2a53f99e4bc5c95ecb5e68650ee3627aa05ea399ea9e798aafb394f0a20"
+generator = "tests/make_scenarios.py"
 source = "ELY Office Core"
 license = "MIT"
 text = "LICENSE"

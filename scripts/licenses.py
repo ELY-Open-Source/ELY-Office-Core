@@ -27,6 +27,7 @@ RESOURCE = re.compile(
     r"pdf|docx?|dotx?|xlsx?|xltx?|pptx?|potx?|od[tsp]|ot[tsp]|rtf|icc|icm|dic|aff|bin|dat|zip|gz|a|lib|dll|so|dylib)$",
     re.I,
 )
+DATA = re.compile(r"\.(csv|tsv)$", re.I)
 COPY = "permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated"
 MIT_NOTICE = "the above copyright notice and this permission notice"
 BSD = "redistribution and use in source and binary forms, with or without modification, are permitted"
@@ -275,6 +276,12 @@ def audit_spelling(inventory, report):
 
 def audit_resources(inventory, report):
     listed = {}
+    tables = inventory.policy["data"]
+    for row in tables:
+        if row["license"] not in inventory.permitted:
+            report("not_permitted", row["files"], row["license"])
+        if not any(inventory.root.glob(row["files"])):
+            report("stale_policy", row["files"])
     for row in inventory.policy["resource"]:
         listed[row["file"]] = row["sha256"]
         allowed = inventory.permitted if row["shipped"] else [*inventory.permitted, *inventory.policy["test_only"]]
@@ -287,14 +294,17 @@ def audit_resources(inventory, report):
             report("text_mismatch", row["file"], row["text"])
         elif digest(text) != row["text_sha256"]:
             report("changed_file", row["file"], row["text"])
-    for top in ("crates", "docs", "scripts", "specs", "tests"):
+    for top in (".github", "acceptance", "bench", "crates", "docs", "scripts", "specs", "tests"):
         for folder, folders, files in os.walk(inventory.root / top):
-            folders[:] = [name for name in folders if name not in {"__pycache__", "target"}]
+            folders[:] = [name for name in folders if name not in {"__pycache__", "target"}
+                          and Path(folder, name) != inventory.root / "bench/out"]
             for name in files:
                 path = (Path(folder) / name).relative_to(inventory.root).as_posix()
                 spelling = path.startswith(inventory.spelling["source"]["root"] + "/")
                 if path not in listed and not spelling and (RESOURCE.search(name) or "/resources/" in path):
                     report("unregistered_resource", path)
+                if DATA.search(name) and not any(PurePosixPath(path).match(row["files"]) for row in tables):
+                    report("unregistered_data", path)
     for path, expected in listed.items():
         file = inventory.root / path
         if not file.is_file():
@@ -499,7 +509,9 @@ def spdx(inventory, target, binaries, stamp):
         relate("SPDXRef-DOCUMENT", "DESCRIBES", identity)
         relate(identity, "GENERATED_FROM", root)
         relate(identity, "STATIC_LINK", standard)
-        for library in sorted(set(check_imports(binary))):
+        # A static library has no imports. The program that links it does.
+        static = data.startswith(b"!<arch>\n")
+        for library in [] if static else sorted(set(check_imports(binary))):
             provider = system_provider(inventory, target, library)
             system[library] = provider
             relate(identity, "DYNAMIC_LINK", element("Package", f"system-{library}"))

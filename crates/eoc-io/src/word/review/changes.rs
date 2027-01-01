@@ -142,6 +142,11 @@ pub(super) fn ordinary(p: Node<'_, '_>, w: &str) -> Result<()> {
                 if Some(n) == pr
                     && p.first_element_child() == Some(n)
                     && !n.descendants().any(|c| tracked(c, w)) => {}
+            "r" if note_run(n, w)? => {
+                if n.descendants().any(|c| tracked(c, w)) {
+                    return Err(Error::Unsupported);
+                }
+            }
             "r" => {
                 run(n, w, "p")?;
             }

@@ -958,3 +958,83 @@ fn a_full_ledger_refuses_edits_but_the_unsaved_ones_still_reach_the_disk() -> Ou
     assert!(read(&path)?.starts_with("other text"));
     Ok(())
 }
+
+#[test]
+fn a_file_is_opened_once_until_its_document_and_its_last_save_are_done() -> Outcome {
+    let room = Room::new()?;
+    let storage = room.storage()?;
+    let path = room.write("report.docx", "one")?;
+    let first = File::open(&path)?;
+    let second = File::open(&path)?;
+    let mut session = Session::default();
+    let id = session.open(source(&first)).map_err(debug)?;
+    let two = edit(&session, id, "two")?;
+    assert_eq!(session.open(source(&second)), Ok(id));
+    assert_eq!(session.open_first(source(&second), 1), Ok(id));
+    assert_eq!(session.document_ids().len(), 1);
+
+    let write = plan(&session, &two, Purpose::Save, existing(&path)?)?;
+    let save = session.begin_write(&write).map_err(debug)?.ok_or("save")?;
+    session.close(id).map_err(debug)?;
+    assert!(matches!(
+        session.file_phase(id),
+        Ok(FilePhase::Saving { version, .. }) if version == two.version()
+    ));
+    let busy = FileError::Io(std::io::ErrorKind::ResourceBusy);
+    assert_eq!(session.open(source(&second)), Err(busy));
+
+    let result = storage.commit(write, &NEVER);
+    let report = session.finish_write(id, save, &result).map_err(debug)?;
+    assert_eq!(report.saved, two.version());
+    assert!(!report.modified);
+    assert_eq!(session.file_phase(id), Ok(FilePhase::Closed));
+    assert_eq!(
+        session.finish_write(id, save, &result),
+        Err(SaveStateError::File(FileError::Model(
+            eoc::model::ModelError::WrongDocument
+        )))
+    );
+    let now = File::open(&path)?;
+    let again = session.open(source(&now)).map_err(debug)?;
+    let snapshot = session.document(again).and_then(|d| d.snapshot());
+    assert_eq!(text(snapshot.map_err(debug)?.model())?, "two");
+    Ok(())
+}
+
+#[test]
+fn a_document_closed_during_its_save_reports_what_that_save_left_out() -> Outcome {
+    for committed in [true, false] {
+        let room = Room::new()?;
+        let storage = room.storage()?;
+        let path = room.write("report.docx", "one")?;
+        let file = File::open(&path)?;
+        let mut session = Session::default();
+        let id = session.open(source(&file)).map_err(debug)?;
+        let two = edit(&session, id, "two")?;
+        let write = plan(&session, &two, Purpose::Save, existing(&path)?)?;
+        let save = session.begin_write(&write).map_err(debug)?.ok_or("save")?;
+        let three = edit(&session, id, "three")?;
+        session.close(id).map_err(debug)?;
+
+        let unknown = Err(CommitError::CommitUnknown {
+            operation: write.operation(),
+            kept: None,
+        });
+        session.finish_write(id, save, &unknown).map_err(debug)?;
+        assert!(matches!(
+            session.file_phase(id),
+            Ok(FilePhase::CommitUnknown { .. })
+        ));
+        let result = if committed {
+            storage.commit(write, &NEVER)
+        } else {
+            Err(CommitError::Cancelled)
+        };
+        let report = session.finish_write(id, save, &result).map_err(debug)?;
+        assert_eq!(report.current, three.version());
+        assert!(report.modified);
+        assert_eq!(report.saved.revision, if committed { 1 } else { 0 });
+        assert_eq!(session.file_phase(id), Ok(FilePhase::Closed));
+    }
+    Ok(())
+}

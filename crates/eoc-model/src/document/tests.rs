@@ -415,7 +415,7 @@ fn a_sparse_cell_edit_shares_distant_blocks_and_reports_only_its_anchor() -> Res
             new.cell(row, 1).unwrap()
         ));
     }
-    assert_eq!(edited.changes().cells, [address].into());
+    assert_eq!(edited.changes().cells, crate::CellSet::from([address]));
     assert_eq!(edited.changes().updated, [table].into());
     assert_eq!(edited.changes().invalidated, [table].into());
     let restored = doc.undo(edited.version())?;

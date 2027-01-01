@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
 
-use eoc_model::{Drawing, Object, ObjectId, PictureLayout};
+use eoc_model::{Drawing, Object, ObjectId, PictureLayout, VerticalOrigin, WrapMode};
 use eoc_text::LineBox;
 
 use super::{
@@ -80,7 +80,7 @@ impl Anchors {
         x: i64,
         line: Range<i64>,
         baseline: i64,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let body = pager.vertical();
         let physical = pager.pages.len();
         let top = self
@@ -134,10 +134,21 @@ impl Anchors {
                 },
                 &pager.pictures,
             )?;
+            // No text fits below a picture that leaves the page, so its anchor line cannot stay either.
+            if placed.wrap == WrapMode::TopBottom
+                && matches!(
+                    layout.vertical,
+                    VerticalOrigin::Paragraph | VerticalOrigin::Line
+                )
+                && placed.bounds.bottom > pager.page().height
+                && self.tentative.is_some_and(|(_, retry)| retry)
+            {
+                return Ok(false);
+            }
             pager.record_image(id, drawing, placed)?;
             self.next += 1;
         }
-        Ok(())
+        Ok(true)
     }
 }
 

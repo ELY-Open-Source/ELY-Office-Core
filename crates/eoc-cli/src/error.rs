@@ -545,6 +545,7 @@ impl From<SheetError> for Failure {
             Unsupported(location) => failure.at(Site::Place(location)),
             MixedVersions => Self::new(Code::InternalError, "MixedVersions"),
             InvalidArea => Self::argument("InvalidArea"),
+            MissingValue(_) | BannerFormat(_) => failure,
             Limit => Self::new(Code::ResourceLimit, "Limit"),
             Cancelled => Self::cancelled(),
         }

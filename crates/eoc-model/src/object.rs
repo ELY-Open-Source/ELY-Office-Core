@@ -1,4 +1,6 @@
-use crate::{Chart, Equation, ModelError, ObjectId, Picture, Series, Table};
+use std::ops::Range;
+
+use crate::{CellAddress, Chart, Equation, ModelError, ObjectId, Picture, Series, Table};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Object {
@@ -19,6 +21,22 @@ pub struct CellRange {
 }
 
 impl CellRange {
+    pub fn start(self) -> CellAddress {
+        CellAddress {
+            table: self.table,
+            row: self.first_row,
+            column: self.first_column,
+        }
+    }
+
+    pub fn rows(self) -> Range<u32> {
+        self.first_row..self.first_row + self.row_count
+    }
+
+    pub fn columns(self) -> Range<u32> {
+        self.first_column..self.first_column + self.column_count
+    }
+
     pub fn fits(self, table: &Table) -> bool {
         self.row_count > 0
             && self.column_count > 0

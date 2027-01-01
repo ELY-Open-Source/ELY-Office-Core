@@ -3,6 +3,7 @@ pub(crate) mod cache;
 pub(crate) mod chart;
 mod constraints;
 pub(crate) mod convert;
+mod drawings;
 mod dynamic;
 mod filters;
 pub(crate) mod formula;
@@ -45,6 +46,11 @@ pub(crate) const ROWS: u32 = 1_048_576;
 pub(crate) const COLUMNS: u32 = 16_384;
 pub(crate) const WORKSHEET: &str =
     "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml";
+
+/// Size of one stored indent level.
+pub(crate) fn indent() -> u32 {
+    styles::INDENT
+}
 
 pub(crate) fn column_emu(width: f64) -> Result<u64> {
     if !width.is_finite() || width <= 0.0 || width > 256.0 {
@@ -354,6 +360,39 @@ fn load_graphics(book: &Opc<'_>, path: &str, sheet: Node<'_, '_>) -> Result<()> 
     Ok(())
 }
 
+/// `loaded` begins at the worksheet `start` of the file. A chart binds only to worksheets of its own
+/// batch, because a batch cannot see the others. It stays listed without a drawn form otherwise.
+pub(crate) fn load_drawings(
+    model: &mut Model,
+    start: usize,
+    loaded: &[ObjectId],
+    mut read: impl FnMut(usize, &[(ObjectId, &str)], &mut usize) -> Result<Vec<eoc_model::SheetDrawing>>,
+    remaining: &mut usize,
+) -> Result<()> {
+    let names: Vec<_> = loaded
+        .iter()
+        .map(|&id| Some((id, model.sheet(id)?.name.clone())))
+        .collect::<Option<_>>()
+        .ok_or(Error::InvalidPackage)?;
+    let sheets: Vec<_> = names
+        .iter()
+        .map(|(id, name)| (*id, name.as_str()))
+        .collect();
+    for (index, &id) in loaded.iter().enumerate() {
+        let drawings = read(start + index, &sheets, remaining)?;
+        if drawings.is_empty() {
+            continue;
+        }
+        let Object::Table(table) = model.object(id)? else {
+            return Err(Error::InvalidPackage);
+        };
+        let mut table = table.clone();
+        table.set_drawings(drawings)?;
+        model.replace(id, Object::Table(table))?;
+    }
+    Ok(())
+}
+
 pub(crate) fn read_range(
     book: &Opc<'_>,
     range: Range<usize>,
@@ -382,7 +421,11 @@ pub(crate) fn read_range(
     let mut notes = notes::Reader::default();
     let mut deferred = cache::deferred::Reader::new(root_node)?;
     let styles = book.styles()?;
-    let mut formats = constraints::formats(styles.as_ref().map(Document::root_element))?;
+    let root_style = styles.as_ref().map(Document::root_element);
+    let mut formats = constraints::formats(root_style)?;
+    formats
+        .looks
+        .set_colors(styles::Colors::read(book, root_style)?);
     let dxfs = annotations::Differentials::read(styles.as_ref().map(Document::root_element))?;
     let metadata = dynamic::Metadata::read(book)?;
     let strings = OnceCell::new();
@@ -414,7 +457,8 @@ pub(crate) fn read_range(
         filters::worksheet(sheet, &mut table)?;
         structured::read(book, path, sheet, &mut table, &mut available)?;
         groups::read(sheet, &mut table, &metadata, &mut available)?;
-        let unknown_print = print::read(book, path, sheet, &mut table, &mut available)?;
+        let colors = formats.looks.colors();
+        let unknown_print = print::read(book, path, sheet, &mut table, &colors, &mut available)?;
         let id = model.insert(Object::Table(table))?;
         if unknown_print {
             model.report(DiagnosticKind::UnknownLayoutOption, Location::Object(id))?;
@@ -459,6 +503,19 @@ pub(crate) fn read_range(
             &dxfs,
         )?;
     }
+    let mut pictures = std::collections::BTreeMap::new();
+    load_drawings(
+        model,
+        start,
+        &loaded,
+        |index, sheets, remaining| {
+            let path = &paths[index];
+            let doc = xml::parse(book.xml(path)?)?;
+            let sheet = root(&doc, ns, "worksheet")?;
+            drawings::read(book, path, sheet, sheets, &mut pictures, remaining)
+        },
+        remaining,
+    )?;
     pivot::read(book, model, &loaded, &paths, start, remaining)?;
     if start == 0 && loaded.len() == tabs.len() {
         let hints = crate::opc::chain::hints(book, &tabs, &loaded, model)?;
@@ -580,9 +637,13 @@ pub(crate) fn write_sheets(
         .transpose()?;
     let shared = shared_strings(strings.as_ref(), ns)?;
     let mut counts_changed = false;
-    let styles = book.styles()?;
-    let dxfs =
-        annotations::Differentials::output(styles.as_ref().map(Document::root_element), ns, after)?;
+    let sheet_styles = book.styles()?;
+    let dxfs = annotations::Differentials::output(
+        sheet_styles.as_ref().map(Document::root_element),
+        ns,
+        after,
+    )?;
+    let colors = styles::Colors::read(book, sheet_styles.as_ref().map(Document::root_element))?;
     let structural = original != current || metadata_changed(before, after);
     let destinations = if structural {
         annotations::bindings(before, after)?;
@@ -711,7 +772,7 @@ pub(crate) fn write_sheets(
             _ => return Err(Error::Unrepresentable),
         };
         let xml = filters::save(previous, new, ns, xml)?;
-        let xml = print::write(previous, new, ns, xml)?;
+        let xml = print::write(previous, new, ns, &colors, xml)?;
         bytes_left = bytes_left.checked_sub(xml.len()).ok_or(Error::Limit)?;
         if *index != usize::MAX && original[*index] == id {
             out.set(path, xml)?;

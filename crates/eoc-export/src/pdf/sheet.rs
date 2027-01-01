@@ -1,15 +1,17 @@
 //! Worksheet pages. One table for each printed area, continued over all of its pages.
 use super::shaped::{Shaped, spoken};
 use super::*;
-use crate::sheet::{PlacedPage, PlacedText, SheetPages};
+use crate::sheet::{MarkKind, PlacedDrawing, PlacedMark, PlacedPage, PlacedText, SheetPages};
 use crate::structure::{Role, Tree};
-use eoc_model::{CellAddress, Model, Table};
+use eoc_model::{CellAddress, FillPattern, Model, Table};
 use eoc_render::{MergeIndex, Rotation};
 use eoc_table::print::PrintRect;
 use eoc_table::workbook::table;
 use eoc_text::FontIssue;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+
+mod scene;
 
 /// The worksheet and the index of its print area.
 type AreaKey = (ObjectId, usize);
@@ -24,6 +26,9 @@ struct Area {
     cells: BTreeMap<(u32, u32), Node>,
     /// Repeated titles belong to the content only where they appear first.
     shown: BTreeSet<(u32, u32)>,
+    section: Node,
+    /// Drawings that already belong to the content.
+    figures: BTreeSet<(u32, u32, String)>,
 }
 
 fn is_header(data: &Table, row: u32, column: u32) -> bool {
@@ -110,6 +115,8 @@ fn cells(
     Ok(Area {
         cells: nodes,
         shown: BTreeSet::new(),
+        section: parent,
+        figures: BTreeSet::new(),
     })
 }
 
@@ -125,12 +132,16 @@ fn rectangle(page: &mut Page, rect: &PrintRect, operator: &str) -> Result<()> {
     Ok(())
 }
 
+/// Pattern, ink and the bits of the pixel size and the origin.
+type TileKey = (FillPattern, [u8; 3], u64, [u64; 2]);
+
 struct Painter<'a, 'f> {
     out: Writer<'a>,
     tags: Tags,
     subsets: Subsets<'f>,
     base: Option<Arc<str>>,
     issues: BTreeMap<CellAddress, Vec<FontIssue>>,
+    tiles: BTreeMap<TileKey, Id>,
 }
 
 impl Painter<'_, '_> {
@@ -201,8 +212,99 @@ impl Painter<'_, '_> {
         Ok(())
     }
 
+    /// Drawings become images at 300 pixels per inch.
+    fn drawing(
+        &mut self,
+        page: &mut Page,
+        source: &PlacedPage,
+        item: &PlacedDrawing,
+        index: usize,
+        area: &mut Area,
+    ) -> Result<()> {
+        let scale = 300. / 914_400.;
+        let raster = item
+            .raster(scale, source.source.percent, self.subsets.fonts())
+            .map_err(|error| {
+                eprintln!("stage=pdf_drawing at={:?} code={error:?}", item.cells);
+                PdfError::ResourceLimit
+            })?;
+        let Some((canvas, corner)) = raster else {
+            return Ok(());
+        };
+        let (width, height) = canvas.size();
+        let id = image::surface(&mut self.out, &canvas.into_image())?;
+        write!(page.images, " /Im{id} {id} 0 R")?;
+        let emu = |v: u32| (f64::from(v) / scale).round() as i64;
+        let ([x, y], w, h) = (corner.map(emu), emu(width), emu(height));
+        let key = (
+            item.cells.first_row,
+            item.cells.first_column,
+            item.name.clone(),
+        );
+        if area.figures.insert(key) {
+            let node = self.tags.tree.add(area.section, Role::Figure, (index, 0))?;
+            let alt = [&item.alt_text, &item.name]
+                .into_iter()
+                .find(|text| !text.is_empty());
+            self.tags.tree.get_mut(node).alt = alt.cloned();
+            self.tags.bounds(node, page.height, [x, y, w, h]);
+            page.begin(&mut self.out, &mut self.tags, node, (0, 0))?;
+        } else {
+            page.content.push_str("/Artifact BMC\n");
+        }
+        writeln!(
+            page.content,
+            "q {} 0 0 {} {} {} cm /Im{id} Do Q\nEMC",
+            pt(w),
+            pt(-h),
+            pt(x),
+            pt(y + h)
+        )?;
+        Ok(())
+    }
+
+    // ISO 32000-1 §14.8.2.2. Running text and headings are not part of the content.
+    fn mark(&mut self, page: &mut Page, mark: &PlacedMark) -> Result<()> {
+        page.content.push_str(match mark.kind {
+            MarkKind::Header => "/Artifact << /Type /Pagination /Subtype /Header >> BDC\n",
+            MarkKind::Footer => "/Artifact << /Type /Pagination /Subtype /Footer >> BDC\n",
+            MarkKind::Heading => "/Artifact << /Type /Pagination >> BDC\n",
+        });
+        for (rect, rgb) in &mark.rules {
+            page.content.push_str(&color(*rgb));
+            rectangle(page, rect, "f")?;
+        }
+        let scale = real(f64::from(mark.percent) / 100.);
+        for ([x, y], line) in &mark.lines {
+            let shaped = Shaped {
+                text: &mark.text,
+                line,
+                x: 0,
+                baseline: 0,
+                color: [0; 3],
+                formats: &mark.runs,
+                issues: &mark.issues,
+            };
+            let Some(value) = shaped.value()? else {
+                continue;
+            };
+            writeln!(
+                page.content,
+                "q {scale} 0 0 {scale} {} {} cm",
+                pt(*x),
+                pt(*y)
+            )?;
+            let own = self.base.clone();
+            shaped.paint(&mut self.out, &mut self.subsets, page, value, own.as_ref())?;
+            page.content.push_str("Q\n");
+        }
+        page.content.push_str("EMC\n");
+        Ok(())
+    }
+
     fn page(&mut self, page: &mut Page, source: &PlacedPage, area: &mut Area) -> Result<()> {
         writeln!(page.content, "q 1 0 0 -1 0 {} cm", pt(page.height))?;
+        self.scene(page, source)?;
         for (index, (rect, rgb)) in source.fills.iter().enumerate() {
             if index.is_multiple_of(256) {
                 self.out.check()?;
@@ -215,6 +317,14 @@ impl Painter<'_, '_> {
         for item in &source.texts {
             self.out.check()?;
             self.text(page, item, area)?;
+        }
+        for (index, item) in source.drawings.iter().enumerate() {
+            self.out.check()?;
+            self.drawing(page, source, item, index, area)?;
+        }
+        for mark in &source.marks {
+            self.out.check()?;
+            self.mark(page, mark)?;
         }
         page.content.push_str("Q\n");
         Ok(())
@@ -266,6 +376,7 @@ pub(crate) fn encode(
         subsets: Subsets::new(source.fonts()),
         base,
         issues,
+        tiles: BTreeMap::new(),
     };
     let mut entries = Vec::new();
     let mut named = BTreeSet::new();

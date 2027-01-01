@@ -163,6 +163,55 @@ impl Model {
             Ok(copies[&id])
         })
     }
+
+    // Every reference to the groups must be gone, see `release_groups`.
+    pub(in crate::slide) fn dissolve_groups(
+        &mut self,
+        selected: &SlideSelection,
+    ) -> Result<Vec<ObjectId>> {
+        selected.roots(self, 1)?;
+        let ids: BTreeSet<_> = selected.ids.iter().copied().collect();
+        self.arrange(|next| {
+            let mut order = Vec::new();
+            let mut released = Vec::new();
+            for id in next.root_ids(selected.slide)? {
+                if !ids.contains(&id) {
+                    order.push(id);
+                    continue;
+                }
+                next.check_slide_movement(id)?;
+                if next.drawing_style(id)?.is_some_and(|s| !s.transform_only())
+                    || next.entry(id)?.slide_link.is_some()
+                    || next.entry(id)?.show_action.is_some()
+                {
+                    return Err(ModelError::InvalidLocation);
+                }
+                let hidden = next.slide_object_settings(id)?.hidden;
+                let space = next.group_space(id)?;
+                let Shape::Group(members) = &next.slide_drawing(id)?.shape else {
+                    return Err(ModelError::InvalidLocation);
+                };
+                let detached = members
+                    .iter()
+                    .map(|&child| Ok((child, next.detached(id, space, child)?)))
+                    .collect::<Result<Vec<_>>>()?;
+                next.remove(id)?;
+                for (child, (drawing, style)) in detached {
+                    next.replace(child, Object::Drawing(drawing))?;
+                    next.set_drawing_style(child, style)?;
+                    if hidden {
+                        let mut settings = next.slide_object_settings(child)?.clone();
+                        settings.hidden = true;
+                        next.set_slide_object_settings(child, settings)?;
+                    }
+                    order.push(child);
+                    released.push(child);
+                }
+            }
+            next.place_roots(selected.slide, &order)?;
+            Ok(released)
+        })
+    }
 }
 
 impl Transaction<'_> {
@@ -227,51 +276,6 @@ impl Transaction<'_> {
                 .collect::<Vec<_>>();
             next.place_roots(selected.slide, &order)?;
             Ok(group)
-        })
-    }
-
-    pub fn ungroup_objects(&mut self, selected: &SlideSelection) -> Result<Vec<ObjectId>> {
-        selected.roots(self.0, 1)?;
-        let ids: BTreeSet<_> = selected.ids.iter().copied().collect();
-        self.0.arrange(|next| {
-            let mut order = Vec::new();
-            let mut released = Vec::new();
-            for id in next.root_ids(selected.slide)? {
-                if !ids.contains(&id) {
-                    order.push(id);
-                    continue;
-                }
-                next.check_slide_movement(id)?;
-                if next.drawing_style(id)?.is_some_and(|s| !s.transform_only())
-                    || next.entry(id)?.slide_link.is_some()
-                    || next.entry(id)?.show_action.is_some()
-                {
-                    return Err(ModelError::InvalidLocation);
-                }
-                let hidden = next.slide_object_settings(id)?.hidden;
-                let space = next.group_space(id)?;
-                let Shape::Group(members) = &next.slide_drawing(id)?.shape else {
-                    return Err(ModelError::InvalidLocation);
-                };
-                let detached = members
-                    .iter()
-                    .map(|&child| Ok((child, next.detached(id, space, child)?)))
-                    .collect::<Result<Vec<_>>>()?;
-                next.remove(id)?;
-                for (child, (drawing, style)) in detached {
-                    next.replace(child, Object::Drawing(drawing))?;
-                    next.set_drawing_style(child, style)?;
-                    if hidden {
-                        let mut settings = next.slide_object_settings(child)?.clone();
-                        settings.hidden = true;
-                        next.set_slide_object_settings(child, settings)?;
-                    }
-                    order.push(child);
-                    released.push(child);
-                }
-            }
-            next.place_roots(selected.slide, &order)?;
-            Ok(released)
         })
     }
 }

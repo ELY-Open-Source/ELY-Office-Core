@@ -39,6 +39,8 @@ pub(super) struct Look {
     /// The box in which text, stroke and body are laid out before scaling to `size`.
     pub content: [f64; 2],
     pub text: std::sync::Arc<Runs>,
+    /// `None` for page backgrounds and footer fields.
+    pub owner: Option<ObjectId>,
 }
 
 fn alpha(fill: &Fill) -> bool {
@@ -63,6 +65,7 @@ impl Look {
             body,
             content: size,
             text: Default::default(),
+            owner: None,
         }
     }
 
@@ -112,6 +115,7 @@ impl Look {
         look.shadow = style.shadow;
         look.clip = style.clip.as_ref().map(|path| Outline::path(path, size));
         look.turn(&style);
+        look.owner = Some(id);
         Ok(look)
     }
 
@@ -197,6 +201,7 @@ impl Look {
             look.shadow = None;
         }
         look.text = text.into();
+        look.owner = Some(id);
         Ok(look)
     }
 
@@ -467,6 +472,31 @@ impl Pair {
         }
         let text = Plan::new(&a.text, &b.text, mode);
         Ok(Self { from, to, text })
+    }
+
+    /// Whether a border or a painted piece differs between two moments.
+    pub fn varies(&self) -> bool {
+        let (a, b) = (&self.from, &self.to);
+        let crop = |look: &Look| match &look.body {
+            Body::Picture(picture) => Some(picture.crop),
+            _ => None,
+        };
+        self.bends()
+            || a.size.map(f64::abs) != b.size.map(f64::abs)
+            || a.content != b.content
+            || a.stroke != b.stroke
+            || a.shadow != b.shadow
+            || crop(a) != crop(b)
+    }
+
+    /// Whether an outline changes its form and not just its place and size.
+    pub fn bends(&self) -> bool {
+        let differs = match (&self.from.body, &self.to.body) {
+            (Body::Path(a), Body::Path(b)) => a != b,
+            (Body::Line(_), _) => true,
+            _ => false,
+        };
+        differs || self.from.clip != self.to.clip
     }
 
     pub fn mix(&self, t: f64) -> Look {

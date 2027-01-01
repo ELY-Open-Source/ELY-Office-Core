@@ -173,6 +173,7 @@ fn insert_update_and_remove_automatic_and_custom_notes_preserving_unrelated_note
                 ReferenceKind::Footnote(Note {
                     citation: None,
                     body: format!("{OLD}\n1\t2"),
+                    format: Default::default(),
                 }),
             ),
             entry(
@@ -180,6 +181,7 @@ fn insert_update_and_remove_automatic_and_custom_notes_preserving_unrelated_note
                 ReferenceKind::Endnote(Note {
                     citation: Some("*".into()),
                     body: NEW.into(),
+                    format: Default::default(),
                 }),
             ),
         ];
@@ -214,6 +216,7 @@ fn insert_update_and_remove_automatic_and_custom_notes_preserving_unrelated_note
         props.references[0].kind = ReferenceKind::Footnote(Note {
             citation: None,
             body: NEW.into(),
+            format: Default::default(),
         });
         let edited = reopened.edit(check.version(), |tx| {
             tx.set_paragraph_properties(id, props.clone())
@@ -315,13 +318,15 @@ fn edit_one_shared_note_without_touching_separator_or_the_other_reference() -> R
                 0..0,
                 ReferenceKind::Footnote(Note {
                     citation: None,
-                    body: OLD.into()
+                    body: OLD.into(),
+                    format: Default::default(),
                 })
             )]
         );
         props.references[0].kind = ReferenceKind::Footnote(Note {
             citation: None,
             body: NEW.into(),
+            format: Default::default(),
         });
         let changed = doc.edit(base.version(), |tx| {
             tx.set_paragraph_properties(id, props.clone())
@@ -411,6 +416,93 @@ fn inherited_link_attributes_and_characters_outside_a_bookmark_survive_a_text_ch
             tx.set_paragraph_properties(id, props)
         })?;
         assert_eq!(package.encode(&clear), Err(Error::Unrepresentable));
+    }
+    Ok(())
+}
+
+#[test]
+fn note_formatting_and_separators_are_read_kept_and_copied_with_the_note() -> Result<()> {
+    use eoc_model::{Format, LineSpacing};
+    for class in [Strict, Transitional] {
+        let (w, r) = (class.word(), class.rel());
+        let mut parts = fixture(
+            class,
+            r#"<w:p><w:r><w:t>A</w:t></w:r><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id="1"/></w:r></w:p><w:p><w:r><w:t>B</w:t></w:r></w:p>"#,
+        )?;
+        parts.add(RELS, format!(
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="f" Type="{r}/footnotes" Target="footnotes.xml"/><Relationship Id="s" Type="{r}/styles" Target="styles.xml"/></Relationships>"#
+        ))?;
+        parts.add("word/styles.xml", format!(
+            r#"<w:styles xmlns:w="{w}"><w:docDefaults><w:pPrDefault><w:pPr><w:spacing w:line="400" w:lineRule="exact"/></w:pPr></w:pPrDefault></w:docDefaults>
+            <w:style w:type="paragraph" w:default="1" w:styleId="a"><w:name w:val="Normal"/></w:style>
+            <w:style w:type="paragraph" w:styleId="N"><w:name w:val="footnote text"/><w:basedOn w:val="a"/><w:pPr><w:spacing w:line="240" w:lineRule="exact"/></w:pPr><w:rPr><w:sz w:val="16"/></w:rPr></w:style>
+            <w:style w:type="paragraph" w:styleId="S"><w:name w:val="rule"/><w:pPr><w:spacing w:line="200" w:lineRule="exact"/></w:pPr></w:style></w:styles>"#
+        ))?;
+        let foot = "word/footnotes.xml";
+        parts.add(foot, format!(
+            r#"<w:footnotes xmlns:w="{w}"><w:footnote w:type="separator" w:id="-1"><w:p><w:pPr><w:pStyle w:val="S"/></w:pPr><w:r><w:separator/></w:r></w:p></w:footnote>
+            <w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>
+            <w:footnote w:id="1"><w:p><w:pPr><w:pStyle w:val="N"/></w:pPr><w:r><w:footnoteRef/></w:r><w:r><w:t>1</w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>2</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val="N"/><w:jc w:val="center"/></w:pPr><w:r><w:t>3</w:t></w:r></w:p></w:footnote></w:footnotes>"#
+        ))?;
+        let (package, doc) = Package::open(&parts.encode()?)?;
+        let base = doc.snapshot()?;
+        let model = base.model();
+        let settings = model.word_settings();
+        assert_eq!(settings.normal_style.as_deref(), Some("a"));
+        let line =
+            |rules: &[eoc_model::NoteRule]| rules.iter().map(|r| r.flow.line).collect::<Vec<_>>();
+        let rules = &settings.note_rules;
+        assert_eq!(line(&rules.footnote), [Some(LineSpacing::Exact(200))]);
+        assert_eq!(
+            line(&rules.footnote_continuation),
+            [Some(LineSpacing::Exact(400))]
+        );
+        assert!(rules.endnote.is_empty() && rules.endnote_continuation.is_empty());
+        let &[first, second] = model.order().to_vec().as_slice() else {
+            return Err(Error::InvalidPackage);
+        };
+        let references = model.paragraph_properties(first)?.references.clone();
+        let ReferenceKind::Footnote(note) = &references[0].kind else {
+            return Err(Error::InvalidPackage);
+        };
+        assert_eq!(note.body, "12\n3");
+        let paragraphs = &note.format.paragraphs;
+        assert_eq!(
+            paragraphs.iter().map(|p| p.start).collect::<Vec<_>>(),
+            [0, 3]
+        );
+        assert!(paragraphs.iter().all(|p| p.style.as_deref() == Some("N")));
+        assert_eq!(paragraphs[1].alignment, Some(eoc_model::Alignment::Center));
+        assert_eq!(note.format.runs[0].bytes, 1..2);
+        assert_eq!(
+            note.format.runs[0].format,
+            Format {
+                bold: Some(true),
+                ..Format::default()
+            }
+        );
+        let (_, flow, format) = model.resolved_note(&paragraphs[0])?;
+        assert_eq!(flow.line, Some(LineSpacing::Exact(240)));
+        assert_eq!(format.font_size_hundredths_pt.map(|n| n.get()), Some(800));
+
+        let edited = doc.edit(base.version(), |tx| {
+            let mut properties = tx.model().paragraph_properties(second)?.clone();
+            properties.references = vec![entry(1..1, references[0].kind.clone())];
+            tx.set_paragraph_properties(second, properties)
+        })?;
+        let (copy, opened) = Package::open(&package.encode(&edited)?)?;
+        let saved = opened.snapshot()?;
+        for index in 0..2 {
+            let id = saved.model().order()[index];
+            assert_eq!(
+                saved.model().paragraph_properties(id)?.references[0].kind,
+                references[0].kind
+            );
+        }
+        let original = parts.text(foot)?;
+        let written = markup(&copy, foot)?;
+        assert!(written.starts_with(original.strip_suffix("</w:footnotes>").unwrap()));
+        assert_eq!(written.matches(r#"w:val="N""#).count(), 4);
     }
     Ok(())
 }

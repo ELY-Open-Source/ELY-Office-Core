@@ -61,7 +61,7 @@ fn blocks<'a, 'i>(body: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
     })
 }
 
-fn is_paragraph(node: Node<'_, '_>) -> bool {
+pub(super) fn is_paragraph(node: Node<'_, '_>) -> bool {
     node.has_tag_name((TEXT, "p")) || node.has_tag_name((TEXT, "h"))
 }
 

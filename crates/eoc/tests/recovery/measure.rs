@@ -1,6 +1,8 @@
+use std::fs;
+use std::path::Path;
 use std::time::{Instant, SystemTime};
 
-use eoc::model::{CellAddress, CellValue, DocumentId, Object};
+use eoc::model::{BatchEdit, CellAddress, CellValue, DocumentId, EditTarget, Object};
 use eoc::recovery::{Hooks, RecoveryLog, Schedule, Written};
 use eoc::table::calculation::{Calculator, Command};
 use eoc::table::edit::set_value;
@@ -162,5 +164,105 @@ fn a_large_workbook() -> Result {
     })?;
     sample("whole column", &session, &log, |n| {
         enter(0, 7, n as f64 + 2.)
+    })
+}
+
+/// A generated benchmark file. `python -B bench/make.py D2/01.docx T2/01.xlsx` makes both.
+fn input(name: &str) -> Vec<u8> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../bench/out")
+        .join(name);
+    fs::read(path).unwrap()
+}
+
+/// On the disk of the checkout, because the temporary folder of a test run may be on a share.
+fn local(name: &str) -> Folder {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.tools/tmp")
+        .join(format!("{name}-{}", std::process::id()));
+    fs::create_dir_all(&path).unwrap();
+    Folder(path)
+}
+
+fn timed<T>(name: &str, work: impl FnOnce() -> T) -> T {
+    let begun = Instant::now();
+    let done = work();
+    println!("{name}: {} ms", begun.elapsed().as_millis());
+    done
+}
+
+#[test]
+#[ignore = "measurement, run in release on an idle machine with the generated D2 file"]
+fn the_long_benchmark_document() -> Result {
+    let folder = local("measure-d2");
+    let data = input("D2/01.docx");
+    let mut session = Session::default();
+    let id = timed("D2 open", || session.open_bytes(&data))?;
+    let document = session.document(id)?;
+    let insert = |paragraph: usize, at: usize, text: &str| -> Result {
+        let now = document.snapshot()?;
+        let target = EditTarget::Object(now.model().order()[paragraph]);
+        let edit = BatchEdit::Text {
+            target,
+            bytes: at..at,
+            value: text,
+        };
+        document.edit_batch(now.version(), &[edit])?;
+        Ok(())
+    };
+    insert(5025, 72, "连")?;
+    let snapshot = document.snapshot()?;
+    let model = snapshot.model();
+    let plain: Vec<usize> = (4000..model.order().len())
+        .filter(|&at| matches!(model.object(model.order()[at]), Ok(Object::Paragraph(t)) if !t.is_empty()))
+        .take(SAMPLES)
+        .collect();
+    let log = base("D2", &session, id, &folder)?;
+    sample("D2 single line input", &session, &log, |_| {
+        insert(5025, 72, "连")
+    })?;
+    sample("D2 no effect on later text", &session, &log, |n| {
+        insert(plain[n], 0, "连")
+    })?;
+    let long = "连续编辑".repeat(1000);
+    sample("D2 across pages", &session, &log, |_| {
+        insert(4659, 61, &long)
+    })
+}
+
+#[test]
+#[ignore = "measurement, run in release on an idle machine with the generated T2 file"]
+fn the_large_benchmark_workbook() -> Result {
+    let context = Context {
+        now: 46_000.,
+        seed: 1,
+        cell_limit: 1 << 26,
+    };
+    let folder = local("measure-t2");
+    let data = input("T2/01.xlsx");
+    let mut session = Session::default();
+    let id = timed("T2 open", || session.open_bytes(&data))?;
+    let document = session.document(id)?;
+    let mut calculator = Calculator::default();
+    let mut enter = |sheet: &str, row, column, value: f64| -> Result {
+        let now = document.snapshot()?;
+        let table = now.model().sheet_by_name(sheet).unwrap();
+        let at = CellAddress { table, row, column };
+        let edited = document.edit(now.version(), |tx| {
+            set_value(tx, at, CellValue::Number(value))
+        })?;
+        let report = calculator
+            .calculate(document, edited.version(), Command::Edit, context)
+            .unwrap();
+        assert!(report.failures.is_empty());
+        Ok(())
+    };
+    timed("T2 first edit", || enter("Data", 347_317, 3, 604.))?;
+    let log = base("T2", &session, id, &folder)?;
+    sample("T2 single row", &session, &log, |n| {
+        enter("Data", 347_317 + n as u32, 3, 604. + n as f64)
+    })?;
+    sample("T2 whole column parameter", &session, &log, |n| {
+        enter("Params", 0, 0, n as f64 + 2.)
     })
 }

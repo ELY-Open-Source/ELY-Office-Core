@@ -289,3 +289,89 @@ fn signed_metrics_round_symmetrically_and_reject_overflow() {
         Err(LayoutError::InvalidMetric)
     );
 }
+
+#[test]
+fn faces_are_ranked_once_per_style_until_a_face_or_alias_changes() {
+    let mut fonts = Fonts::default();
+    let latin = add(&mut fonts, fixture!("Latn"));
+    let names = ["EOC-Latn".to_owned(), "Other".to_owned()];
+    let first = fonts.ranked(&names, Default::default());
+    assert_eq!(*first, [(latin, Some(0))]);
+    assert!(Arc::ptr_eq(
+        &first,
+        &fonts.ranked(&names, Default::default())
+    ));
+    let bold = crate::FontStyle {
+        weight: 700,
+        ..Default::default()
+    };
+    assert!(!Arc::ptr_eq(&first, &fonts.ranked(&names, bold)));
+    assert!(!Arc::ptr_eq(
+        &first,
+        &fonts.ranked(&names[..1], Default::default())
+    ));
+
+    let hebrew = add(&mut fonts, fixture!("Hebr"));
+    assert_eq!(
+        *fonts.ranked(&names, Default::default()),
+        [(latin, Some(0)), (hebrew, None)]
+    );
+    fonts.alias("Other", "EOC-Hebr").unwrap();
+    assert_eq!(
+        *fonts.ranked(&names, Default::default()),
+        [(latin, Some(0)), (hebrew, Some(1))]
+    );
+    assert!(fonts.remove(latin));
+    assert_eq!(
+        *fonts.ranked(&names, Default::default()),
+        [(hebrew, Some(1))]
+    );
+    for weight in 1..=1000 {
+        let style = crate::FontStyle {
+            weight,
+            ..Default::default()
+        };
+        assert_eq!(
+            fonts.ranked(&names, style).to_vec(),
+            fonts.rank(&names, style)
+        );
+    }
+}
+
+#[test]
+fn one_plan_serves_every_text_of_the_same_setup_and_matches_direct_shaping() {
+    let mut fonts = Fonts::default();
+    let latin = add(&mut fonts, fixture!("Latn"));
+    let arabic = add(&mut fonts, fixture!("Arab"));
+    let style = design_units();
+    let mut plain = style.clone();
+    plain.features.push(Feature {
+        tag: *b"liga",
+        value: 0,
+    });
+    let cases = [
+        (request("ffi", latin, &style), 1),
+        (request("office", latin, &style), 1),
+        (request("ffi", latin, &plain), 2),
+        (
+            Request {
+                script: *b"Arab",
+                rtl: true,
+                ..request("سسس", arabic, &style)
+            },
+            3,
+        ),
+    ];
+    for (req, plans) in cases {
+        let shaped = fonts.shape(req).unwrap();
+        assert_eq!(fonts.cache.lock().reused.plan_count(), plans);
+        let key = Key::new(req, &[]).unwrap();
+        let face = key.setup.face(fonts.bytes(req.font).unwrap()).unwrap();
+        let output = rustybuzz::shape(&face, &key.setup.features(&face), key.buffer().unwrap());
+        let metrics = key.metrics(&face).unwrap();
+        let direct = key.clusters(output, face.units_per_em(), metrics).unwrap();
+        assert_eq!(shaped, direct);
+    }
+    let _ = fonts.remove(arabic);
+    assert_eq!(fonts.cache.lock().reused.plan_count(), 0);
+}

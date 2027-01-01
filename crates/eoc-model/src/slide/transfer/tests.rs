@@ -500,3 +500,46 @@ fn a_split_group_hands_its_action_to_members_without_one() -> Result<()> {
     assert_eq!(split.model().show_action(ids[1])?, Some(&ShowAction::Next));
     Ok(())
 }
+
+#[test]
+fn splitting_an_animated_group_reports_the_effects_that_end_with_it() -> Result<()> {
+    let mut model = Model::default();
+    let page = model.begin_slide()?;
+    let ids = [0, 200].map(|left_emu| {
+        let shape = Drawing {
+            left_emu,
+            top_emu: 0,
+            width_emu: 100,
+            height_emu: 100,
+            shape: Shape::Rectangle,
+        };
+        model.insert(Object::Drawing(shape)).unwrap()
+    });
+    let document = crate::Document::new(model)?;
+    let mut group = None;
+    let grouped = document.edit(document.snapshot()?.version(), |tx| {
+        let selected = tx.model().select_objects(page, &ids)?;
+        let id = tx.group_objects(&selected)?;
+        group = Some(id);
+        let effects = [id, ids[0]].map(|id| SlideAnimation::new(id, AnimationEffect::Appear));
+        tx.set_slide_animations(page, effects.to_vec())
+    })?;
+    let group = group.unwrap();
+    let split = document.edit(grouped.version(), |tx| {
+        let selected = tx.model().select_objects(page, &[group])?;
+        let result = tx.split_groups(&selected)?;
+        assert_eq!(result.objects, ids);
+        assert_eq!(
+            result.losses,
+            [SlideLoss {
+                slide: page,
+                object: Some(group),
+                kind: SlideLossKind::AnimationTarget(group),
+            }]
+        );
+        Ok(())
+    })?;
+    let kept = split.model().slide_animations(page)?;
+    assert_eq!(kept.iter().map(|e| e.target).collect::<Vec<_>>(), [ids[0]]);
+    Ok(())
+}

@@ -7,7 +7,7 @@ use eoc::doc::PrintOptions;
 use eoc::export::batch::{
     self, Cause, Content, Item, Notice, Outcome, Part, Receipt, Signal, Sink,
 };
-use eoc::export::sheet::SheetOptions;
+use eoc::export::sheet::{BannerValues, SheetOptions};
 use eoc::export::{PageSelection, PaginationMetrics, show};
 use eoc::model::{SlideId, Snapshot};
 use eoc::table::format::Locale;
@@ -180,6 +180,10 @@ pub fn prepare<T>(
             options: SheetOptions {
                 style: typeface.style,
                 allow_omissions: false,
+                values: BannerValues {
+                    now: Some(settings.context(&snapshot)?.now),
+                    ..opened.names()
+                },
             },
         },
         DocumentApp::Show => {

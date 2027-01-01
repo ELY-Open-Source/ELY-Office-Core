@@ -60,6 +60,14 @@ fn local(model: &Model, id: ObjectId) -> Result<[Point; 2]> {
 /// Replaces an attached line by the same visible segment.
 pub(super) fn release(model: &Model, id: ObjectId, entry: &mut Entry) -> Result<()> {
     entry.object = Arc::new(Object::Drawing(segment(local(model, id)?)?));
+    if let Some(settings) = &mut entry.slide_object
+        && settings.connection != [None; 2]
+    {
+        Arc::make_mut(settings).connection = [None; 2];
+        if **settings == crate::SlideObjectSettings::default() {
+            entry.slide_object = None;
+        }
+    }
     if let Some(style) = &mut entry.drawing_style
         && (style.angle, style.flip_x, style.flip_y) != (0, false, false)
     {

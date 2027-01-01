@@ -7,7 +7,6 @@ use crate::{Error, Result};
 
 const INCH: u64 = 72 * EMU_PER_PT as u64;
 const MM: u64 = 36_000;
-const EDGES: [&str; 4] = ["top", "right", "bottom", "left"];
 
 const fn mm(width: u64, height: u64) -> PrintPaper {
     PrintPaper {
@@ -171,16 +170,17 @@ pub(super) fn write(
     Ok(())
 }
 
-pub(super) fn margins(node: Node<'_, '_>) -> Result<[u64; 4]> {
-    let mut values = [0; 4];
-    for (i, key) in EDGES.into_iter().chain(["header", "footer"]).enumerate() {
+const SIDES: [&str; 6] = ["top", "right", "bottom", "left", "header", "footer"];
+
+/// The four cell margins, then the distances of the header and the footer.
+pub(super) fn margins(node: Node<'_, '_>) -> Result<[u64; 6]> {
+    let mut values = [0; 6];
+    for (value, key) in values.iter_mut().zip(SIDES) {
         let inches = finite_number(node.attribute(key).ok_or(Error::InvalidXml)?)?;
         if !(0.0..49.0).contains(&inches) {
             return Err(Error::InvalidXml);
         }
-        if let Some(value) = values.get_mut(i) {
-            *value = (inches * INCH as f64).round() as u64;
-        }
+        *value = (inches * INCH as f64).round() as u64;
     }
     Ok(values)
 }
@@ -188,13 +188,13 @@ pub(super) fn margins(node: Node<'_, '_>) -> Result<[u64; 4]> {
 pub(super) fn write_margins(
     sheet: Node<'_, '_>,
     ns: &str,
-    old: [u64; 4],
-    new: [u64; 4],
+    old: [u64; 6],
+    new: [u64; 6],
     edits: &mut Edits,
 ) -> Result<()> {
     let existing = child(sheet, MARGINS)?;
-    let mut xml = format!(r#"<pageMargins xmlns="{ns}" header="0.3" footer="0.3""#);
-    for (index, key) in EDGES.into_iter().enumerate() {
+    let mut xml = format!(r#"<pageMargins xmlns="{ns}""#);
+    for (index, key) in SIDES.into_iter().enumerate() {
         if new[index] >= 49 * INCH {
             return Err(Error::Unrepresentable);
         }

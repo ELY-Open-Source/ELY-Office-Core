@@ -284,7 +284,7 @@ fn notes_use_the_merge_anchor_and_do_not_change_cell_inputs() -> Result<(), Mode
     })?;
     assert_eq!(changed.model().comment(key)?, &comment(target));
     assert!(changed.changes().comments.is_empty());
-    assert_eq!(changed.changes().cells, [anchor].into());
+    assert_eq!(changed.changes().cells, eoc_model::CellSet::from([anchor]));
     let back = doc.undo(changed.version())?;
     let removed = doc.undo(back.version())?;
     assert_eq!(removed.model().comments().count(), 0);

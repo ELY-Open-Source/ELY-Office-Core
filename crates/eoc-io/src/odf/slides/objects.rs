@@ -1,8 +1,10 @@
 use super::*;
 use crate::odf::{pages::attribute, slides};
-use eoc_model::{DrawingStyle, SlideObjectSettings, SlideRect};
+use eoc_model::{ConnectionSite, DrawingStyle, SlideObjectSettings, SlideRect};
 
+pub(in crate::odf) mod figure;
 mod finish;
+mod glue;
 mod line;
 pub(super) mod native;
 mod paint;
@@ -365,6 +367,7 @@ impl Loader<'_, '_> {
                 lock_position,
                 lock_size,
                 child_space: None,
+                connection: [None; 2],
             });
         }
         for (i, item) in items.entries.iter().enumerate() {
@@ -377,10 +380,12 @@ impl Loader<'_, '_> {
                         .flatten()
                         .ok_or(Error::Unrepresentable)
                 };
-                let line = Shape::Connector {
-                    start: end("start-shape")?,
-                    end: end("end-shape")?,
-                };
+                let (start, end) = (end("start-shape")?, end("end-shape")?);
+                let line = Shape::Connector { start, end };
+                settings[i].connection = [
+                    glue::read(item.frame, "start-glue-point", drawing(model, start)?)?,
+                    glue::read(item.frame, "end-glue-point", drawing(model, end)?)?,
+                ];
                 let id = ids[i];
                 let Object::Drawing(mut drawing) = model.object(id)?.clone() else {
                     return Err(Error::InvalidPackage);
@@ -417,8 +422,14 @@ impl Loader<'_, '_> {
                 let Object::Drawing(drawing) = model.object(ids[i])? else {
                     return Err(Error::InvalidPackage);
                 };
+                let shape = drawing.shape.clone();
+                let entry = SlideObjectSettings {
+                    connection: settings[i].connection,
+                    ..Default::default()
+                };
+                model.set_slide_object_settings(ids[i], entry)?;
                 let bounds = model.slide_geometry(ids[i])?.bounds;
-                model.replace(ids[i], Object::Drawing(at(bounds, drawing.shape.clone())))?;
+                model.replace(ids[i], Object::Drawing(at(bounds, shape)))?;
             }
         }
         for (&id, settings) in ids.iter().zip(settings) {

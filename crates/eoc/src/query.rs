@@ -233,7 +233,7 @@ impl Session<'_> {
             version: snapshot.version(),
             value: Dependencies {
                 cell,
-                reads: calculator.dependencies(cell).to_vec(),
+                reads: calculator.dependencies(cell),
                 read_by: calculator.dependents(cell),
                 pending: calculator.pending().contains(&cell),
             },

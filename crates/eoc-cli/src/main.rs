@@ -8,6 +8,8 @@ mod compare;
 mod convert;
 mod edit;
 mod error;
+#[cfg(test)]
+mod generated;
 mod input;
 mod inspect;
 mod manifest;

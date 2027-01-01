@@ -579,3 +579,43 @@ fn closely_spaced_scatter_ticks_and_gaps_in_moving_averages_are_distinct() -> Re
     );
     Ok(())
 }
+
+#[test]
+fn a_stored_gap_sets_the_width_of_bars_and_of_the_space_between_groups() -> Result<()> {
+    let widths = |gap: Option<u16>, bars: usize| -> Result<Vec<Rect>> {
+        let (doc, id, _) = document(VALUES, ChartKind::Column, |chart, source| {
+            chart.look.gap_width[0] = gap;
+            if bars == 2 {
+                let second = Series::new("b".into(), ChartKind::Column, range(source, 0));
+                chart.series.push(second);
+            }
+        });
+        let layout = draw(&doc, id)?;
+        let boxes = layout.marks().iter().filter_map(|mark| match mark.shape {
+            Shape::Box(bounds) if mark.hit.is_some_and(|hit| hit.point.is_some()) => Some(bounds),
+            _ => None,
+        });
+        let plot = layout.plot();
+        let slot = (plot.right - plot.left) / 4.;
+        Ok(boxes
+            .map(|b| Rect {
+                left: (b.left - plot.left) / slot,
+                right: (b.right - plot.left) / slot,
+                ..b
+            })
+            .collect())
+    };
+    // One bar and a gap of one and a half bars share each category.
+    let single = widths(Some(150), 1)?;
+    assert!((single[0].right - single[0].left - 0.4).abs() < 1e-6);
+    assert!((single[0].left - 0.3).abs() < 1e-6);
+    // Two bars touch, with half a bar on either side of them.
+    let pair = widths(Some(100), 2)?;
+    assert_eq!(pair.len(), 8);
+    assert!((pair[0].right - pair[0].left - 1. / 3.).abs() < 1e-6);
+    assert!((pair[0].left - 1. / 6.).abs() < 1e-6);
+    assert!((pair[4].left - pair[0].right).abs() < 1e-6);
+    let plain = widths(None, 1)?;
+    assert!((plain[0].right - plain[0].left - 0.6992).abs() < 1e-6);
+    Ok(())
+}

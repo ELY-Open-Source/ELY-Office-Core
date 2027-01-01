@@ -115,13 +115,13 @@ impl Model {
 }
 
 impl Transaction<'_> {
-    /// Ungroups objects after moving or releasing every reference to the removed groups.
+    /// Ungroups objects. Links pass to the members, other references to the groups are reported.
     pub fn split_groups(&mut self, selected: &SlideSelection) -> Result<SlideSplit> {
         let original = self.0.fork();
         let losses = self.0.release_groups(selected).inspect_err(|_| {
             *self.0 = original.fork();
         })?;
-        match self.ungroup_objects(selected) {
+        match self.0.dissolve_groups(selected) {
             Ok(objects) => Ok(SlideSplit { objects, losses }),
             Err(error) => {
                 *self.0 = original;

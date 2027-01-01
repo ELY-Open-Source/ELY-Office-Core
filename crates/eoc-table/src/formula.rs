@@ -44,7 +44,6 @@ pub(crate) fn microsoft_extension(name: &str) -> bool {
 }
 
 const MAX_UNITS: usize = 8192;
-const MAX_FUNCTIONS: usize = 64;
 const MAX_ARGUMENTS: usize = 255;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -174,7 +174,7 @@ fn empty_arrival_invalidates_calculations_and_stale_saves() -> Result<(), ModelE
     assert!(ptr::eq(previous.model(), next.model()));
     assert_eq!(next.result(cell), None);
     assert_eq!(previous.result(cell), Some(&Number(1.0)));
-    assert_eq!(next.changes().cells, [cell].into());
+    assert_eq!(next.changes().cells, eoc_model::CellSet::from([cell]));
     assert_eq!(next.changes().invalidated, [cell.table, chart].into());
     let stale = ModelError::StaleExternal {
         expected: 0,

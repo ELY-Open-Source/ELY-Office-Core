@@ -2,6 +2,7 @@
 mod axis;
 mod paint;
 mod panes;
+mod place;
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -18,6 +19,7 @@ use eoc_render::{
 pub use paint::{CELL_INSET, CellFrame, CellText, GridTile, shape_cell};
 pub(crate) use paint::{natural_width, shown_value};
 use panes::Pane;
+pub use place::{Placement, TextFrame, centered_columns, is_empty, place};
 
 type Result<T> = std::result::Result<T, RenderError>;
 
@@ -179,6 +181,7 @@ impl GridView {
             merges: MergeIndex::new(table)?,
             visible: Vec::new(),
             prefetched: Vec::new(),
+            drawings: Vec::new(),
         };
         let selection = self
             .selection
@@ -214,6 +217,7 @@ impl GridView {
                 }
             }
         }
+        layout.place_drawings()?;
         Ok(layout)
     }
 }
@@ -248,6 +252,7 @@ pub struct GridLayout<'a> {
     merges: MergeIndex,
     visible: Vec<GridCell>,
     prefetched: Vec<CellAddress>,
+    drawings: Vec<paint::GridDrawing>,
 }
 
 impl GridLayout<'_> {

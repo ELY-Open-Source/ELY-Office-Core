@@ -30,7 +30,7 @@ ENDPOINTS = {
 }
 OPERATIONS = {
     "open": "new open", "whole_document": "fully_available", "edit": "type select paste drag undo redo",
-    "local_reflow": "local_reflow", "full_reflow": "edit_reflow command_reflow", "fields": "page_numbers rebuild_contents update_field",
+    "local_reflow": "local_reflow", "full_reflow": "edit_reflow command_reflow replace_all", "fields": "page_numbers rebuild_contents update_field",
     "calculate": "calculate_edit calculate_pending calculate_full calculate_rebuild calculate_unchanged cancel_calculation",
     "organize": "sort filter array_formula pivot_refresh", "start_show": "start_show", "turn": "turn_page jump_page",
     "transition_turn": "transition_turn", "animate": "animate", "media": "play_media seek_media", "save": "save save_as",

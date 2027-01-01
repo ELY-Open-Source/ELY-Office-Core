@@ -8,11 +8,14 @@ use eoc_model::{
 
 use super::aggregate::Aggregate;
 use super::axis::Axis;
+use super::form::{self, Frame};
 use super::{Error, Result, cancelled, charge};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ItemKind {
     Detail,
+    /// A row of a report layout that opens a group. It holds the subtotal if that stands on top.
+    Heading,
     Subtotal,
     GrandTotal,
 }
@@ -56,7 +59,13 @@ impl Report {
         )
     }
 
-    fn put(&mut self, row: usize, column: usize, value: Value, budget: &mut usize) -> Result<()> {
+    pub(super) fn put(
+        &mut self,
+        row: usize,
+        column: usize,
+        value: Value,
+        budget: &mut usize,
+    ) -> Result<()> {
         if let Value::Text(s) | Value::Error(s) = &value {
             charge(budget, s.len())?;
         }
@@ -65,13 +74,28 @@ impl Report {
     }
 }
 
+fn first_data(layout: &PivotLayout) -> (usize, usize) {
+    match &layout.report {
+        Some(report) => {
+            let frame = Frame::new(layout, report);
+            let (row, column) = (frame.first_data_row(), frame.first_data_column());
+            (row as usize, column as usize)
+        }
+        None => (
+            layout.pages.len() + layout.columns.len() + 1,
+            layout.rows.len(),
+        ),
+    }
+}
+
 fn dimensions(layout: &PivotLayout, rows: usize, columns: usize) -> Result<(usize, usize)> {
-    let height = layout.pages.len() + layout.columns.len() + 1 + rows;
+    let (top, left) = first_data(layout);
+    let height = top + rows;
     let stride = layout
         .values
         .len()
         .max(usize::from(!layout.columns.is_empty()));
-    let width = (layout.rows.len() + columns * stride).max(1);
+    let width = (left + columns * stride).max(1);
     if height > 1_048_576 || width > 16_384 || width > 2_097_152 / height {
         return Err(Error::Table(TableError::ResourceLimit));
     }
@@ -81,7 +105,11 @@ fn dimensions(layout: &PivotLayout, rows: usize, columns: usize) -> Result<(usiz
 fn output_range(layout: &PivotLayout, rows: usize, columns: usize) -> Result<CellRange> {
     let (height, mut width) = dimensions(layout, rows, columns)?;
     for page in &layout.pages {
-        width = width.max(1 + page.include.as_ref().map_or(0, Vec::len));
+        let shown = match layout.report {
+            Some(_) => 1,
+            None => page.include.as_ref().map_or(0, Vec::len),
+        };
+        width = width.max(1 + shown);
     }
     if width > 16_384 || width > 2_097_152 / height {
         return Err(Error::Table(TableError::ResourceLimit));
@@ -236,22 +264,32 @@ pub fn summarize_until(
             }
         }
     }
+    let ((rows, row_ids), (columns, column_ids)) = if layout.report.is_some() {
+        (
+            rows.lines(&layout.rows, true),
+            columns.lines(&layout.columns, false),
+        )
+    } else {
+        (rows.finish(), columns.finish())
+    };
     let range = output_range(layout, rows.len(), columns.len())?;
     let length = (range.row_count * range.column_count) as usize;
     charge(&mut budget, length * size_of::<Value>())?;
-    let (rows, row_ids) = rows.finish();
-    let (columns, column_ids) = columns.finish();
+    let (first_data_row, first_data_column) = first_data(layout);
     let mut report = Report {
         range,
         rows,
         columns,
         records,
         measures,
-        first_data_row: (layout.pages.len() + layout.columns.len() + 1) as u32,
-        first_data_column: layout.rows.len() as u32,
+        first_data_row: first_data_row as u32,
+        first_data_column: first_data_column as u32,
         cells: vec![Value::Blank; length],
     };
-    labels(&mut report, layout, cache, &mut budget, stop)?;
+    match &layout.report {
+        Some(texts) => form::labels(&mut report, layout, texts, cache, &mut budget, stop)?,
+        None => labels(&mut report, layout, cache, &mut budget, stop)?,
+    }
     for ((row, column), states) in buckets {
         cancelled(stop)?;
         let i = report.first_data_row as usize + row_ids[row];

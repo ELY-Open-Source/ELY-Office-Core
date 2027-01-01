@@ -128,6 +128,7 @@ fn merged_rectangles_keep_ordered_nested_blocks_outer_edges_and_editable_split_c
                 ..eoc_model::Format::default()
             },
             horizontal: Some(Alignment::Center),
+            line: Some(eoc_model::LineSpacing::Exact(300)),
             vertical: VerticalAlign::Bottom,
             direction: CellDirection::RightToLeft,
             fill: Some([0x47, 0xB2, 0xAB]),

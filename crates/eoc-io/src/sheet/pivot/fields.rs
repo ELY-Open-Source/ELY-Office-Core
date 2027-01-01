@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, HashSet};
 
-use eoc_model::{CalculatedValue, PivotField, PivotGroup, PivotItem, PivotPeriod};
+use eoc_model::{
+    CalculatedValue, PivotField, PivotForm, PivotGroup, PivotItem, PivotPeriod, PivotSort,
+};
 use eoc_table::format::DateSystem;
 use roxmltree::Node;
 
@@ -181,10 +183,14 @@ pub(super) fn field(
     binding: &Field,
     axis: &str,
     selected: Option<usize>,
+    excel: bool,
     budget: &mut usize,
-) -> Result<PivotField> {
+) -> Result<(PivotField, Vec<Option<PivotItem>>)> {
     if node.attribute("axis").is_some_and(|stored| stored != axis) {
         return Err(Error::InvalidXml);
+    }
+    if binding.formatted {
+        return Err(Error::Unsupported);
     }
     let mut result = PivotField::new(binding.source);
     result.subtotal = flag(node, "defaultSubtotal")?.unwrap_or(true);
@@ -193,17 +199,28 @@ pub(super) fn field(
         if selected.is_some() {
             return Err(Error::Unsupported);
         }
-        return Ok(result);
+        if excel {
+            placement(node, &[], &mut result)?;
+        }
+        return Ok((result, Vec::new()));
     };
     known(list, &["count"], &["item"])?;
     let mut items = Vec::new();
+    let mut keys = Vec::new();
     let mut filtered =
         selected.is_some() || flag(node, "multipleItemSelectionAllowed")? == Some(true);
     let mut seen = HashSet::new();
     for item in children(list, "item") {
-        known(item, &["x", "h", "t"], &[])?;
+        known(item, &["x", "h", "t", "m", "sd"], &[])?;
+        // A collapsed item hides rows the report would write.
+        if flag(item, "sd")? == Some(false) {
+            return Err(Error::Unsupported);
+        }
         match item.attribute("t").unwrap_or("data") {
-            "default" | "grand" | "blank" => items.push(None),
+            "default" | "grand" | "blank" => {
+                items.push(None);
+                keys.push(None);
+            }
             "data" => {
                 let i = index(item, "x")?;
                 if i >= binding.items().len() || !seen.insert(i) {
@@ -212,6 +229,8 @@ pub(super) fn field(
                 let hidden = flag(item, "h")?.unwrap_or(false);
                 filtered |= hidden;
                 items.push((!hidden).then_some(i));
+                spend(budget, size_of::<PivotItem>())?;
+                keys.push(Some(binding.items()[i].clone()));
             }
             _ => return Err(Error::Unsupported),
         }
@@ -238,5 +257,32 @@ pub(super) fn field(
         }
         result.include = Some(visible);
     }
-    Ok(result)
+    if excel {
+        placement(node, &keys, &mut result)?;
+    }
+    Ok((result, keys))
+}
+
+fn placement(node: Node<'_, '_>, keys: &[Option<PivotItem>], field: &mut PivotField) -> Result<()> {
+    let set = |name| Ok::<_, Error>(flag(node, name)?.unwrap_or(true));
+    field.form = match (set("compact")?, set("outline")?) {
+        (_, false) => PivotForm::Tabular,
+        (false, true) => PivotForm::Outline,
+        (true, true) => PivotForm::Compact,
+    };
+    field.subtotal_top = set("subtotalTop")?;
+    field.sort = match node.attribute("sortType").unwrap_or("manual") {
+        "manual" => PivotSort::Manual,
+        "ascending" => PivotSort::Ascending,
+        "descending" => PivotSort::Descending,
+        _ => return Err(Error::InvalidXml),
+    };
+    let stored: Vec<_> = keys.iter().flatten().cloned().collect();
+    let mut sorted = stored.clone();
+    eoc_table::pivot::arrange_keys(field, &mut sorted);
+    // Excel sorts by the rules of its language. Where these differ, the stored order stands.
+    if field.sort == PivotSort::Manual || sorted != stored {
+        field.order = stored;
+    }
+    Ok(())
 }

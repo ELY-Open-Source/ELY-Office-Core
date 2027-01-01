@@ -3,6 +3,7 @@
 mod accessibility;
 mod actions;
 mod autosave;
+pub mod desk;
 mod documents;
 mod drag;
 mod engine;
@@ -23,6 +24,10 @@ mod output;
 mod pointer;
 mod query;
 pub mod recovery;
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../tests/robust/rng.rs"]
+mod rng;
 mod selection;
 mod slides;
 pub mod storage;
@@ -131,6 +136,7 @@ struct OpenDocument<'a> {
 pub struct Session<'a> {
     documents: HashMap<DocumentId, OpenDocument<'a>>,
     closed: HashSet<DocumentId>,
+    settling: HashMap<DocumentId, file_state::Settling>,
     clipboard: Option<(Snapshot, ObjectId)>,
     resources: u64,
     ledger: Ledger,
@@ -283,15 +289,23 @@ impl<'a> Session<'a> {
         Ok(self.lookup(id)?.source.as_ref())
     }
 
+    /// Close a document. The result of a save that is still running is settled as before.
     pub fn close(&mut self, id: DocumentId) -> Result<(), ModelError> {
         self.closed
             .try_reserve(1)
             .map_err(|_| ModelError::ResourceLimit)?;
+        self.settling
+            .try_reserve(1)
+            .map_err(|_| ModelError::ResourceLimit)?;
+        let settling = self.unsettled(id)?;
         let closed = self
             .documents
             .remove(&id)
             .ok_or(ModelError::WrongDocument)?;
         self.closed.insert(id);
+        if let Some(settling) = settling {
+            self.settling.insert(id, settling);
+        }
         if let Some((snapshot, _)) = &self.clipboard
             && snapshot.version().document == id
         {

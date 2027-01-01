@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use eoc::delimited::Dialect;
 use eoc::export::batch;
 use eoc::export::sheet::{FormulaOutput, PrefixPolicy, TextOptions, export_text};
-use eoc::model::{ObjectId, Snapshot};
+use eoc::model::{Location, ObjectId, Snapshot};
 use eoc::{
     Conformance, ConversionDifference, ConversionSubject, DocumentApp, FileFormat, Input,
     OdfVersion, ShowConflict, ShowConflictKind,
@@ -110,8 +110,10 @@ fn difference(places: &Places<'_>, change: &ConversionDifference) -> Value {
             value["bytes"] = json!([byte, byte]);
             value
         }
-        SheetVisibility(id) => places.object(*id),
+        SheetVisibility(id) | PreferredWidths(id) => places.object(*id),
         PivotCache(at) => places.cell(*at),
+        CellLook(range) => places.location(&Location::Cells(*range)),
+        SheetBanners(id) => places.object(*id),
         Transition(slide) => json!({ "slide": places.slide(*slide) }),
         CalculationSetting(name) => json!({ "name": name }),
     };

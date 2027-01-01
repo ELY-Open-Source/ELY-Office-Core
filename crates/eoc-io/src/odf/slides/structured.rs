@@ -14,6 +14,7 @@ mod charts;
 mod package;
 #[cfg(test)]
 mod tests;
+pub(in crate::odf) use package::content as chart_source;
 
 fn raw<'a>(node: Node<'a, '_>) -> &'a str {
     &node.document().input_text()[node.range()]

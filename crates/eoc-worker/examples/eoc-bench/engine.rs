@@ -10,7 +10,10 @@ use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 
 use eoc::doc::{Pagination, PrintOptions};
+use eoc::export::PageSelection;
+use eoc::export::image::{Format, ImageOptions, PageSet};
 use eoc::model::{DocumentId, EditTarget, Object, ObjectId, Snapshot};
+use eoc::render::simd::{Backend, Kernels, Operator};
 use eoc::table::calculation::Calculator;
 use eoc::text::search::{Search, SearchOptions};
 use eoc::text::{Fonts, TextStyle};
@@ -53,7 +56,7 @@ struct Job {
     settings: Map<String, Value>,
 }
 
-fn format(key: &str) -> Option<FileFormat> {
+pub fn format(key: &str) -> Option<FileFormat> {
     let (name, version) = key.split_once('-').unwrap_or((key, ""));
     let office = match version {
         "" | "transitional" => Some(Conformance::Transitional),
@@ -76,6 +79,29 @@ fn format(key: &str) -> Option<FileFormat> {
         "odp" => FileFormat::Odp(open?),
         _ => return None,
     })
+}
+
+/// None is no known path of this machine. The inner None selects automatically.
+fn backend(value: &Value) -> Option<Option<Backend>> {
+    if value.is_null() {
+        return Some(None);
+    }
+    let name = value.as_str()?;
+    let found = Backend::ALL
+        .into_iter()
+        .find(|b| format!("{b:?}").to_lowercase() == name)?;
+    found.check().ok().map(|()| Some(found))
+}
+
+pub fn accepts(app: DocumentApp, key: &str, value: &Value) -> bool {
+    match (key, app) {
+        ("simd", _) => backend(value).is_some(),
+        ("parallelism", DocumentApp::Table) => {
+            value.is_null() || value.as_u64().is_some_and(|n| n > 0)
+        }
+        ("layout_cache", DocumentApp::Doc) => value.is_boolean(),
+        _ => false,
+    }
 }
 
 impl Job {
@@ -102,19 +128,11 @@ impl Job {
 
     /// A setting this build cannot switch is refused, never ignored.
     fn check_settings(&self) -> Result<()> {
-        for (key, value) in &self.settings {
-            let known = match (key.as_str(), self.format.app()) {
-                ("parallelism", DocumentApp::Table) => {
-                    value.is_null() || value.as_u64().is_some_and(|n| n > 0)
-                }
-                ("layout_cache", DocumentApp::Doc) => value.is_boolean(),
-                _ => false,
-            };
-            if !known {
-                return refuse(&format!("setting:{key}"));
-            }
+        let app = self.format.app();
+        match self.settings.iter().find(|(k, v)| !accepts(app, k, v)) {
+            Some((key, _)) => refuse(&format!("setting:{key}")),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     fn number(&self, key: &str) -> Option<u64> {
@@ -148,6 +166,8 @@ struct Open {
     view: View,
     caret: Option<(EditTarget, usize)>,
     calculator: Calculator,
+    /// The bytes that ScanText searches.
+    text: String,
     show: show::Live,
 }
 
@@ -189,23 +209,39 @@ fn attach(session: &Session<'_>, id: DocumentId, job: &Job) -> Result<Open> {
         view: session.attach_view(id, layout).map_err(code)?,
         caret: None,
         calculator: table::calculator(&job.settings),
+        text: String::new(),
         show: show::Live::default(),
     })
 }
 
+/// Workbooks open through the streaming path, which decodes large sheets block by block.
+fn read(session: &mut Session<'_>, path: &Path, app: DocumentApp) -> Result<DocumentId> {
+    let bytes = fs::read(path).map_err(code)?;
+    if app == DocumentApp::Table {
+        session.open_workbook_bytes(&bytes, None, |_| false)
+    } else {
+        session.open_bytes(&bytes)
+    }
+    .map_err(code)
+}
+
 fn load(session: &mut Session<'static>, path: &Path, job: &Job) -> Result<Open> {
+    let app = job.format.app();
     let id = if job.operation == Operation::Save {
         // The source must outlive the session, and this process serves a single round.
         let file: &'static File = Box::leak(Box::new(File::open(path).map_err(code)?));
-        session
-            .open(Source {
-                file,
-                credential: None,
-            })
-            .map_err(code)?
+        let source = Source {
+            file,
+            credential: None,
+        };
+        if app == DocumentApp::Table {
+            session.open_workbook(source, None, |_| false)
+        } else {
+            session.open(source)
+        }
+        .map_err(code)?
     } else {
-        let bytes = fs::read(path).map_err(code)?;
-        session.open_bytes(&bytes).map_err(code)?
+        read(session, path, app)?
     };
     attach(session, id, job)
 }
@@ -217,14 +253,18 @@ fn target_object(snapshot: &Snapshot, index: usize) -> Result<ObjectId> {
     }
 }
 
-fn matches(session: &Session<'_>, open: &Open, job: &Job) -> Result<usize> {
+fn search(job: &Job) -> Result<Search> {
     let options = SearchOptions {
         regex: false,
         case_sensitive: true,
         whole_word: false,
         direction: eoc::Direction::Forward,
     };
-    let search = Search::new(job.text("search")?, options).map_err(code)?;
+    Search::new(job.text("search")?, options).map_err(code)
+}
+
+fn matches(session: &Session<'_>, open: &Open, job: &Job) -> Result<usize> {
+    let search = search(job)?;
     let version = open.snapshot(session)?.version();
     session
         .find_text(version, &search, FindScope::Document, || false)
@@ -240,6 +280,40 @@ fn commit(bytes: &[u8], path: &Path) -> Result<()> {
     file.sync_all().map_err(code)?;
     drop(file);
     fs::rename(&partial, path).map_err(code)
+}
+
+/// Writes the selected pages as one PDF, or the only selected page as a PNG.
+fn export(mut pages: PageSet<'_>, job: &Job) -> Outcome {
+    let bytes = if job.operation == Operation::ExportPdf {
+        pages.pdf(&mut || false).map_err(code)?
+    } else {
+        let options = ImageOptions {
+            dpi: 144,
+            ..ImageOptions::default()
+        };
+        let image = pages.image(0, &options, &mut || false).map_err(code)?;
+        let mut bytes = Vec::new();
+        image
+            .encode(Format::Png, &mut bytes, &mut || false)
+            .map_err(code)?;
+        bytes
+    };
+    commit(&bytes, &job.output)?;
+    Ok(Reply {
+        artifact: Some(Artifact::File),
+        facts: facts([("pages", json!(pages.pages().len()))]),
+        ..Reply::default()
+    })
+}
+
+/// Every page for a PDF, one for an image. Manifest pages count from zero.
+fn exported(job: &Job) -> PageSelection {
+    let mut selection = PageSelection::default();
+    if job.operation == Operation::ExportImage {
+        let page = job.index("page") as u32 + 1;
+        selection.ranges.push(page..=page);
+    }
+    selection
 }
 
 fn encode(session: &Session<'_>, open: &mut Open, job: &Job) -> Result<Vec<u8>> {
@@ -328,6 +402,9 @@ impl Host {
             return refuse("request");
         };
         job.check_settings()?;
+        if let Some(selected) = job.settings.get("simd").and_then(backend) {
+            Kernels::force(selected).map_err(code)?;
+        }
         // These states need a reset of the installation or of the machine by the operator.
         if matches!(job.state, State::AfterInstall | State::AfterRestart) {
             return refuse("state");
@@ -442,9 +519,8 @@ impl Host {
         };
         match job.operation {
             Operation::Save | Operation::SaveAs => {
-                let bytes = fs::read(&job.output).map_err(code)?;
                 let mut reader = Session::default();
-                let id = reader.open_bytes(&bytes).map_err(code)?;
+                let id = read(&mut reader, &job.output, job.format.app())?;
                 let saved = reader
                     .document(id)
                     .and_then(|d| d.snapshot())
@@ -461,8 +537,8 @@ impl Host {
             }
             Operation::BatchSave => {
                 for index in 0..job.inputs.len() {
-                    let bytes = fs::read(numbered(&job.output, index)).map_err(code)?;
-                    Session::default().open_bytes(&bytes).map_err(code)?;
+                    let path = numbered(&job.output, index);
+                    read(&mut Session::default(), &path, job.format.app())?;
                 }
                 found.insert("readable".into(), json!(job.inputs.len()));
             }
@@ -486,7 +562,19 @@ impl Host {
                 Ok(Reply::default())
             }
             Some("prepare") => self.prepare(message).map(|()| Reply::default()),
-            Some("run") => self.run(),
+            Some("run") => {
+                let mut reply = self.run()?;
+                if self
+                    .job
+                    .as_ref()
+                    .is_some_and(|j| j.settings.contains_key("simd"))
+                {
+                    let active = Kernels::active();
+                    let paths = Operator::ALL.map(|o| format!("{o:?}={:?}", active.path(o)));
+                    reply.path.insert("simd".into(), json!(paths.join(" ")));
+                }
+                Ok(reply)
+            }
             Some("check") => self.check(),
             _ => refuse("request"),
         }

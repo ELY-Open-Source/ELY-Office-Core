@@ -395,14 +395,7 @@ fn ods_direct_edits_expire_cached_dependents_across_transactions() -> Result<()>
             );
             edited = doc.edit(edited.version(), |tx| set_value(tx, at, value.clone()))?;
         }
-        assert!(
-            edited
-                .changes()
-                .cells
-                .iter()
-                .copied()
-                .eq([cell(&edited, 13)])
-        );
+        assert!(edited.changes().cells.iter().eq([cell(&edited, 13)]));
         assert_eq!(edited.version().calculation, start.version().calculation);
         assert!(edited.calculated_cells().next().is_none());
         let output = session.encode(&edited, SaveTarget::NewFile)?;

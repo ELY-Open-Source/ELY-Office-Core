@@ -1,4 +1,5 @@
 * text=auto eol=lf
+crates/eoc/tests/robust/corpus/** binary
 tests/fixtures/fonts/*/font.ttf binary
 tests/fixtures/fonts/*/OFL.txt -text whitespace=-blank-at-eol
 licenses/** -text -whitespace

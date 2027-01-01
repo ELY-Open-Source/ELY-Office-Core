@@ -98,7 +98,7 @@ pub(crate) fn remove_private(
     Ok(())
 }
 
-fn copy_links(
+pub(super) fn copy_links(
     book: &Opc<'_>,
     out: &mut Parts,
     owners: (&str, &str),

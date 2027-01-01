@@ -2,14 +2,20 @@
 use std::collections::BTreeMap;
 
 use eoc_model::{ObjectId, SlideId, SlideRect, Version};
-use eoc_render::{CpuTile, DevicePoint, DeviceRect, Point, Rect, Viewport, simd::Kernels};
+use eoc_render::{
+    CpuTile, DevicePoint, DeviceRect, Placement, Point, Rect, Viewport, nearest, simd::Kernels,
+};
 
 use crate::media::video::VideoFrame;
 use crate::timeline::{Frame, Part, Pose, Steps};
 use crate::transition::over;
 
+mod aligned;
 mod job;
+mod stage;
 pub use job::{Job, JobError, View};
+pub(crate) use stage::page;
+pub use stage::{Element, scene};
 
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 const CANCEL_BATCH: usize = 4096;
@@ -55,13 +61,22 @@ pub(crate) struct Scene<'a> {
     pub steps: &'a Steps,
 }
 
+impl<'a> From<&'a Frame> for Scene<'a> {
+    fn from(frame: &'a Frame) -> Self {
+        Self {
+            poses: &frame.layers,
+            steps: &frame.steps,
+        }
+    }
+}
+
 struct Layered {
     pose: Pose,
     bounds: SlideRect,
 }
 
 struct Transform {
-    /// From the whole object inwards. A part without effects has none.
+    /// From the outermost group inwards. A part without effects has none.
     poses: Vec<Layered>,
 }
 
@@ -79,15 +94,12 @@ impl Transform {
     fn new(scene: Scene<'_>, target: (ObjectId, Part), bounds: SlideRect) -> Result<Self> {
         let poses = scene
             .steps
-            .around(scene.poses, target)
+            .chain(scene.poses, target, bounds)
             .ok_or(Error::MissingPose)?
             .into_iter()
-            .map(|(_, pose, own)| {
+            .map(|(pose, bounds)| {
                 valid(pose)
-                    .then_some(Layered {
-                        pose,
-                        bounds: own.unwrap_or(bounds),
-                    })
+                    .then_some(Layered { pose, bounds })
                     .ok_or(Error::InvalidGeometry)
             })
             .collect::<Result<_>>()?;
@@ -164,6 +176,81 @@ impl Transform {
             })
             .map_err(|_| Error::InvalidGeometry)
     }
+
+    /// Folds the chain into one step. `None` means that nothing is visible.
+    fn placement(&self, viewport: Viewport) -> Result<Option<Placement>> {
+        if self.poses.is_empty() {
+            return Ok(Some(Placement::default()));
+        }
+        let mut scale = 1.;
+        let mut offset = [0.; 2];
+        let mut clip = Placement::default().clip;
+        for Layered { pose, bounds } in self.poses.iter().rev() {
+            if !pose.visible || pose.scale == 0. || pose.opacity == 0. {
+                return Ok(None);
+            }
+            let low = [bounds.left_emu as f64, bounds.top_emu as f64];
+            let size = [bounds.width_emu as f64, bounds.height_emu as f64];
+            // As in `reach`, only a partial clip ends at the bounds.
+            if pose.clip != [0., 0., 1., 1.] {
+                for axis in 0..2 {
+                    let edge = |side: usize| low[axis] + pose.clip[side] * size[axis];
+                    clip[axis] = clip[axis].max(edge(axis));
+                    clip[axis + 2] = clip[axis + 2].min(edge(axis + 2));
+                }
+            }
+            for axis in 0..2 {
+                let center = low[axis] + 0.5 * size[axis];
+                let place = |v: f64| (v - center) * pose.scale + center + pose.offset_emu[axis];
+                offset[axis] = place(offset[axis]);
+                clip[axis] = place(clip[axis]);
+                clip[axis + 2] = place(clip[axis + 2]);
+            }
+            scale *= pose.scale;
+        }
+        if clip[0] >= clip[2] || clip[1] >= clip[3] {
+            return Ok(None);
+        }
+        let point = |[x, y]: [f64; 2]| edge(Point { x, y }, viewport);
+        let origin = point([0.; 2])?;
+        let unit = point([1_000_000.; 2])?;
+        if unit.x <= origin.x || unit.y <= origin.y {
+            return Err(Error::InvalidGeometry);
+        }
+        let moved = point(offset)?;
+        let mut limits = clip;
+        for (side, limit) in limits.iter_mut().enumerate() {
+            if limit.is_finite() {
+                let at = point([*limit; 2])?;
+                *limit = if side % 2 == 0 { at.x } else { at.y };
+            }
+        }
+        Ok(Some(Placement {
+            scale,
+            offset: [moved.x - scale * origin.x, moved.y - scale * origin.y],
+            clip: limits,
+            opacity: self.opacity(),
+        }))
+    }
+}
+
+fn edge(point: Point, viewport: Viewport) -> Result<DevicePoint> {
+    viewport
+        .project(point)
+        .ok()
+        .flatten()
+        .ok_or(Error::InvalidGeometry)
+}
+
+/// Gives the same position, clip and opacity as [`compose`] for a layer that stays in a cache.
+/// `None` means that the object is hidden. The view must not be rotated or mirrored.
+pub fn placement(
+    frame: &Frame,
+    target: &(ObjectId, Part),
+    bounds: SlideRect,
+    viewport: Viewport,
+) -> Result<Option<Placement>> {
+    Transform::new(Scene::from(frame), *target, bounds)?.placement(viewport)
 }
 
 fn source_index(area: DeviceRect, point: DevicePoint) -> Option<usize> {
@@ -172,8 +259,8 @@ fn source_index(area: DeviceRect, point: DevicePoint) -> Option<usize> {
     {
         return None;
     }
-    let column = point.x as u32 - area.x;
-    let row = point.y as u32 - area.y;
+    let column = (nearest(point.x) as u32 - area.x).min(area.width - 1);
+    let row = (nearest(point.y) as u32 - area.y).min(area.height - 1);
     Some(row as usize * area.width as usize + column as usize)
 }
 
@@ -222,17 +309,7 @@ fn paint_video(
     output: &mut [[u8; 4]],
     cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<()> {
-    // A media object is painted in one piece, whichever part its effects name.
-    let part = scene.steps.parts(video.object()).next();
-    let transform = match part.filter(|_| !video.full_screen()) {
-        Some(part) => Transform::new(scene, (video.object(), part), video.bounds())?,
-        None => Transform {
-            poses: vec![Layered {
-                pose: Pose::initial(false),
-                bounds: video.bounds(),
-            }],
-        },
-    };
+    let transform = stage::video_transform(scene, video)?;
     let b = video.bounds();
     let bounds = Rect::from_emu(b.left_emu, b.top_emu, b.width_emu, b.height_emu)
         .map_err(|_| Error::InvalidGeometry)?;
@@ -295,9 +372,24 @@ fn paint(
             (extent, Some(projection), opacity)
         }
     };
+    let width = viewport.width() as usize;
+    if let Some(transform) = &transform
+        && !viewport.is_rotated()
+        && aligned::paint(
+            tile,
+            extent,
+            width,
+            opacity,
+            output,
+            |x, y| transform.source(viewport, x, y),
+            cancelled,
+        )?
+    {
+        return Ok(());
+    }
     let kernels = Kernels::active();
     for (row_index, y) in (extent.y..extent.y + extent.height).enumerate() {
-        let start = y as usize * viewport.width() as usize + extent.x as usize;
+        let start = y as usize * width + extent.x as usize;
         let offset = row_index * extent.width as usize;
         let row = &mut output[start..start + extent.width as usize];
         let Some(transform) = &transform else {
@@ -352,11 +444,26 @@ pub fn compose_until(
     layers: &[Layer<'_>],
     cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<Vec<u8>> {
+    stack(frame.version, frame.slide, frame.into(), layers, cancelled)
+}
+
+/// Paints further layers onto a picture that already holds everything below them.
+/// After an error the picture is unusable.
+pub fn compose_onto(
+    frame: &Frame,
+    layers: &[Layer<'_>],
+    output: &mut [u8],
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Result<()> {
+    let viewport = matching(frame.version, frame.slide, layers, cancelled)?;
+    if output.len() as u64 != u64::from(viewport.width()) * u64::from(viewport.height()) * 4 {
+        return Err(Error::IncompatibleFrames);
+    }
     let scene = Scene {
         poses: &frame.layers,
         steps: &frame.steps,
     };
-    stack(frame.version, frame.slide, scene, layers, cancelled)
+    pile(scene, viewport, layers, output, cancelled)
 }
 
 pub(crate) fn stack(
@@ -366,6 +473,19 @@ pub(crate) fn stack(
     layers: &[Layer<'_>],
     cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<Vec<u8>> {
+    let viewport = matching(version, slide, layers, cancelled)?;
+    let mut output = blank(viewport, cancelled)?;
+    pile(scene, viewport, layers, &mut output, cancelled)?;
+    Ok(output)
+}
+
+/// The viewport that every layer was drawn for.
+fn matching(
+    version: Version,
+    slide: SlideId,
+    layers: &[Layer<'_>],
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Result<Viewport> {
     check(cancelled)?;
     let first = layers
         .iter()
@@ -393,19 +513,22 @@ pub(crate) fn stack(
             return Err(Error::IncompatibleFrames);
         }
     }
-    let mut output = blank(first.viewport, cancelled)?;
+    Ok(first.viewport)
+}
+
+fn pile(
+    scene: Scene<'_>,
+    viewport: Viewport,
+    layers: &[Layer<'_>],
+    output: &mut [u8],
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Result<()> {
+    let output = output.as_chunks_mut::<4>().0;
     for layer in layers {
         check(cancelled)?;
-        paint(
-            scene,
-            first.viewport,
-            layer,
-            output.as_chunks_mut::<4>().0,
-            cancelled,
-        )?;
+        paint(scene, viewport, layer, output, cancelled)?;
     }
-    check(cancelled)?;
-    Ok(output)
+    check(cancelled)
 }
 
 pub(crate) fn blank(viewport: Viewport, cancelled: &mut dyn FnMut() -> bool) -> Result<Vec<u8>> {

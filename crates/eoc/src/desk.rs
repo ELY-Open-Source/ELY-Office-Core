@@ -1,0 +1,708 @@
+//! The views and edits of one document by number, the same in the host's process and in a worker.
+
+mod operation;
+mod query;
+
+use std::cell::Cell;
+use std::collections::BTreeMap;
+
+use crate::model::{
+    BatchEdit, CellAddress, ChangeSet, DocumentId, ModelError, ObjectId, SlideId, Snapshot,
+    StyleId, Version,
+};
+use crate::render::{DevicePoint, Layout, Rect, RenderError, Viewport};
+use crate::{
+    Action, ActionState, CompositionId, DeleteDirection, DisabledReason, DropAction, EditTarget,
+    FileError, FindError, FindScope, Movement, Position, Search, SearchError, SearchOptions,
+    SelectMode, Session, TextRange, View,
+};
+
+pub use operation::Operation;
+pub use query::{Answer, Info, ObjectInfo, ObjectKind, Query, Question, SlideInfo};
+
+/// Views one document may have at a time.
+pub const MAX_VIEWS: usize = 8;
+/// Changed items or selected places an update names itself. A query returns longer lists.
+pub const UPDATE_ITEMS: usize = 512;
+/// Composition text an update repeats. A query returns longer text.
+const UPDATE_TEXT: usize = 4096;
+
+/// The numbers of one document version.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub struct Revision {
+    pub revision: u64,
+    pub calculation: u64,
+    pub external: u64,
+}
+
+impl From<Version> for Revision {
+    fn from(version: Version) -> Self {
+        let Version {
+            document: _,
+            revision,
+            calculation,
+            external,
+        } = version;
+        Self {
+            revision,
+            calculation,
+            external,
+        }
+    }
+}
+
+/// The calculation and linked-book versions a write was derived from.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Inputs {
+    pub calculation: u64,
+    pub external: u64,
+}
+
+/// What a request was derived from. Without `inputs` it holds for every calculation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Basis {
+    pub revision: u64,
+    pub inputs: Option<Inputs>,
+}
+
+impl From<Revision> for Basis {
+    fn from(read: Revision) -> Self {
+        Self {
+            revision: read.revision,
+            inputs: Some(Inputs {
+                calculation: read.calculation,
+                external: read.external,
+            }),
+        }
+    }
+}
+
+impl Basis {
+    pub fn revision(revision: u64) -> Self {
+        Self {
+            revision,
+            inputs: None,
+        }
+    }
+
+    fn version(self, current: Version) -> Version {
+        Version {
+            document: current.document,
+            revision: self.revision,
+            calculation: self.inputs.map_or(current.calculation, |i| i.calculation),
+            external: self.inputs.map_or(current.external, |i| i.external),
+        }
+    }
+}
+
+/// One change of a [`Command::Batch`], relative to the version the request names.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Edit {
+    Text {
+        target: EditTarget,
+        bytes: std::ops::Range<usize>,
+        value: String,
+    },
+    Style {
+        target: EditTarget,
+        style: Option<StyleId>,
+    },
+}
+
+impl Edit {
+    fn borrow(&self) -> BatchEdit<'_> {
+        match self {
+            Self::Text {
+                target,
+                bytes,
+                value,
+            } => BatchEdit::Text {
+                target: *target,
+                bytes: bytes.clone(),
+                value,
+            },
+            Self::Style { target, style } => BatchEdit::Style {
+                target: *target,
+                style: *style,
+            },
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SearchFor {
+    pub pattern: String,
+    pub options: SearchOptions,
+    pub scope: FindScope,
+}
+
+/// Everything that changes a view or the document. Commands run in the order they were given.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Command {
+    /// Adds a view under the number the request names.
+    AttachView(Layout),
+    DetachView,
+    SetLayout(Layout),
+    SetViewport(Viewport),
+    ZoomAt {
+        zoom: f64,
+        anchor: DevicePoint,
+    },
+    Reveal(Rect),
+    SetFocused(bool),
+    SelectTargets(Vec<EditTarget>),
+    SelectTarget {
+        target: EditTarget,
+        mode: SelectMode,
+    },
+    SelectText {
+        target: EditTarget,
+        at: Position,
+        mode: SelectMode,
+    },
+    MoveCaret {
+        movement: Movement,
+        extend: bool,
+    },
+    GoBack,
+    BeginComposition,
+    UpdateComposition {
+        id: CompositionId,
+        preedit: String,
+    },
+    CancelComposition(CompositionId),
+    CommitComposition {
+        id: CompositionId,
+        text: String,
+    },
+    /// Consecutive insertions at one caret share an undo step.
+    Type(String),
+    Paste(Vec<String>),
+    Delete(DeleteDirection),
+    DropText {
+        to: EditTarget,
+        at: Position,
+        action: DropAction,
+    },
+    Batch(Vec<Edit>),
+    /// One revision and one undo step. Each operation sees the result of those before it.
+    Transaction(Vec<Operation>),
+    Undo,
+    Redo,
+    ReplaceAll {
+        search: SearchFor,
+        replacement: String,
+    },
+    PaintFormat {
+        source: EditTarget,
+        targets: Vec<EditTarget>,
+    },
+    ApplyStyle {
+        style: Option<StyleId>,
+        targets: Vec<EditTarget>,
+    },
+}
+
+impl Command {
+    /// Whether the command can commit a new document version.
+    pub fn edits(&self) -> bool {
+        matches!(
+            self,
+            Self::CommitComposition { .. }
+                | Self::Type(_)
+                | Self::Paste(_)
+                | Self::Delete(_)
+                | Self::DropText { .. }
+                | Self::Batch(_)
+                | Self::Transaction(_)
+                | Self::Undo
+                | Self::Redo
+                | Self::ReplaceAll { .. }
+                | Self::PaintFormat { .. }
+                | Self::ApplyStyle { .. }
+        )
+    }
+
+    /// These describe the window only, so they hold for every document version.
+    fn ignores_basis(&self) -> bool {
+        matches!(
+            self,
+            Self::AttachView(_)
+                | Self::DetachView
+                | Self::SetLayout(_)
+                | Self::SetViewport(_)
+                | Self::ZoomAt { .. }
+                | Self::Reveal(_)
+                | Self::SetFocused(_)
+                | Self::CancelComposition(_)
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Request {
+    pub basis: Basis,
+    /// Required by commands that act on a view. For others it selects the view to report.
+    pub view: Option<u64>,
+    pub command: Command,
+}
+
+/// Whether a host should offer an action. Causes of a failure stay in the diagnostic log.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Availability {
+    Available,
+    Disabled(DisabledReason),
+    Mixed,
+    ReadOnly,
+    Failed,
+}
+
+impl From<ActionState> for Availability {
+    fn from(state: ActionState) -> Self {
+        match state {
+            ActionState::Available => Self::Available,
+            ActionState::Disabled(reason) => Self::Disabled(reason),
+            ActionState::Mixed => Self::Mixed,
+            ActionState::ReadOnly => Self::ReadOnly,
+            ActionState::Failed(error) => {
+                eprintln!("stage=action_state error={error:?}");
+                Self::Failed
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Composing {
+    pub id: CompositionId,
+    pub preedit: String,
+}
+
+/// What a host can observe about one view at one document version.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViewReport {
+    pub view: u64,
+    pub version: Revision,
+    pub layout: Layout,
+    pub viewport: Option<Viewport>,
+    pub focused: bool,
+    pub targets: Vec<EditTarget>,
+    /// Each range ends at its caret. An empty range is a bare caret.
+    pub ranges: Vec<TextRange>,
+    pub composition: Option<Composing>,
+    pub can_go_back: bool,
+}
+
+/// The result of one command, complete enough to redraw without another question.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Update {
+    pub version: Revision,
+    /// Empty when only a view changed. `None` when [`Query::Changes`] has to list them.
+    pub changes: Option<ChangeSet>,
+    pub actions: Vec<(Action, Availability)>,
+    /// `None` without a view, or when [`Query::View`] has to describe it.
+    pub view: Option<ViewReport>,
+    pub replaced: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Cause {
+    Model(ModelError),
+    File(FileError),
+    Render(RenderError),
+    InvalidPattern,
+    MissingView,
+    ViewInUse,
+}
+
+/// The part of the document an operation was meant for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Site {
+    Object(ObjectId),
+    Slide(SlideId),
+    Cell(CellAddress),
+}
+
+impl From<EditTarget> for Site {
+    fn from(target: EditTarget) -> Self {
+        match target {
+            EditTarget::Object(id) => Self::Object(id),
+            EditTarget::Cell(at) => Self::Cell(at),
+        }
+    }
+}
+
+/// Nothing was changed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Refused {
+    pub cause: Cause,
+    /// The operation of a transaction that failed.
+    pub step: Option<usize>,
+    pub site: Option<Site>,
+}
+
+impl From<Cause> for Refused {
+    fn from(cause: Cause) -> Self {
+        Self {
+            cause,
+            step: None,
+            site: None,
+        }
+    }
+}
+
+impl From<ModelError> for Refused {
+    fn from(error: ModelError) -> Self {
+        Cause::Model(error).into()
+    }
+}
+
+impl From<RenderError> for Refused {
+    fn from(error: RenderError) -> Self {
+        Cause::Render(error).into()
+    }
+}
+
+impl From<SearchError> for Refused {
+    fn from(error: SearchError) -> Self {
+        match error {
+            SearchError::InvalidPattern => Cause::InvalidPattern.into(),
+            SearchError::InvalidRange => ModelError::InvalidLocation.into(),
+            SearchError::Cancelled => ModelError::Cancelled.into(),
+        }
+    }
+}
+
+impl From<FindError> for Refused {
+    fn from(error: FindError) -> Self {
+        match error {
+            FindError::Model(error) => error.into(),
+            FindError::Search(error) => error.into(),
+        }
+    }
+}
+
+type Result<T> = std::result::Result<T, Refused>;
+
+/// A committed version, or `None` when the command changed a view only.
+type Done = (Option<Snapshot>, u64);
+
+fn listed(changes: &ChangeSet) -> usize {
+    let ChangeSet {
+        inserted,
+        updated,
+        removed,
+        reordered,
+        invalidated,
+        styles,
+        theme: _,
+        workbook: _,
+        slides,
+        comments,
+        external,
+        cells,
+    } = changes;
+    [inserted, updated, removed, reordered, invalidated]
+        .map(|ids| ids.len())
+        .iter()
+        .sum::<usize>()
+        + styles.len()
+        + slides.len()
+        + comments.len()
+        + external.len()
+        + cells.len()
+}
+
+/// Runs operations as one edit and names the one that stopped it.
+fn transact(
+    session: &Session<'_>,
+    expected: Version,
+    operations: &[Operation],
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Snapshot> {
+    if operations.is_empty() {
+        return Err(ModelError::InvalidLocation.into());
+    }
+    let failed = Cell::new(None);
+    let result = session.document(expected.document)?.edit(expected, |tx| {
+        for (step, operation) in operations.iter().enumerate() {
+            let applied = if cancelled() {
+                Err(ModelError::Cancelled)
+            } else {
+                operation.apply(tx, cancelled)
+            };
+            applied.inspect_err(|_| failed.set(Some((step, operation.site()))))?;
+        }
+        // The last chance to stop. A refusal noted by an operation must not be published.
+        if cancelled() {
+            return Err(ModelError::Cancelled);
+        }
+        Ok(())
+    });
+    result.map_err(|error| Refused {
+        step: failed.get().map(|(step, _)| step),
+        site: failed.get().and_then(|(_, site)| site),
+        ..error.into()
+    })
+}
+
+/// The views of one open document.
+#[derive(Default)]
+pub struct Desk {
+    views: BTreeMap<u64, View>,
+}
+
+impl Desk {
+    fn view(&self, number: u64) -> Result<&View> {
+        Ok(self.views.get(&number).ok_or(Cause::MissingView)?)
+    }
+
+    /// Runs one command. After an error the document and its views are as before.
+    pub fn apply(
+        &mut self,
+        session: &Session<'_>,
+        id: DocumentId,
+        request: &Request,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Update> {
+        let document = session.document(id)?;
+        let current = document.snapshot()?.version();
+        let expected = request.basis.version(current);
+        if !request.command.ignores_basis() {
+            document.checked_snapshot(expected)?;
+        }
+        if let Some(number) = request.view
+            && !matches!(request.command, Command::AttachView(_))
+        {
+            self.view(number)?;
+        }
+        let (snapshot, replaced) = self.run(session, id, expected, request, cancelled)?;
+        let version = snapshot.as_ref().map_or(current, Snapshot::version);
+        Ok(self.update(session, request.view, version, snapshot.as_ref(), replaced))
+    }
+
+    fn run(
+        &mut self,
+        session: &Session<'_>,
+        id: DocumentId,
+        expected: Version,
+        request: &Request,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Done> {
+        let document = session.document(id)?;
+        let committed = match &request.command {
+            Command::Batch(edits) => {
+                let mut batch = Vec::new();
+                batch
+                    .try_reserve_exact(edits.len())
+                    .map_err(|_| ModelError::ResourceLimit)?;
+                batch.extend(edits.iter().map(Edit::borrow));
+                document.edit_batch_until(expected, &batch, cancelled)?
+            }
+            Command::Transaction(operations) => transact(session, expected, operations, cancelled)?,
+            Command::Undo => document.undo(expected)?,
+            Command::Redo => document.redo(expected)?,
+            Command::ReplaceAll {
+                search,
+                replacement,
+            } => {
+                let compiled = Search::new(&search.pattern, search.options)?;
+                let scope = search.scope.clone();
+                let (snapshot, count) =
+                    session.replace_all(expected, &compiled, scope, replacement, cancelled)?;
+                return Ok(((count != 0).then_some(snapshot), count as u64));
+            }
+            Command::PaintFormat { source, targets } => {
+                session.paint_format(expected, *source, targets)?
+            }
+            Command::ApplyStyle { style, targets } => {
+                session.apply_style(expected, *style, targets)?
+            }
+            Command::AttachView(layout) => {
+                let number = request.view.ok_or(Cause::MissingView)?;
+                if self.views.contains_key(&number) {
+                    return Err(Cause::ViewInUse.into());
+                }
+                if self.views.len() >= MAX_VIEWS {
+                    return Err(ModelError::ResourceLimit.into());
+                }
+                self.views.insert(number, session.attach_view(id, *layout)?);
+                return Ok((None, 0));
+            }
+            Command::DetachView => {
+                let number = request.view.ok_or(Cause::MissingView)?;
+                self.views.remove(&number).ok_or(Cause::MissingView)?;
+                return Ok((None, 0));
+            }
+            command => {
+                let view = request
+                    .view
+                    .and_then(|number| self.views.get_mut(&number))
+                    .ok_or(Cause::MissingView)?;
+                return Ok((through_view(session, view, expected, command)?, 0));
+            }
+        };
+        Ok((Some(committed), 0))
+    }
+
+    /// Describes a finished command. The commit stands, so nothing here may turn into an error.
+    fn update(
+        &mut self,
+        session: &Session<'_>,
+        number: Option<u64>,
+        version: Version,
+        committed: Option<&Snapshot>,
+        replaced: u64,
+    ) -> Update {
+        let changes = committed.map_or_else(
+            || Some(ChangeSet::default()),
+            |snapshot| {
+                let changes = snapshot.changes();
+                (listed(changes) <= UPDATE_ITEMS).then(|| changes.clone())
+            },
+        );
+        let mut update = Update {
+            version: version.into(),
+            changes,
+            actions: Vec::new(),
+            view: None,
+            replaced,
+        };
+        let Some((number, view)) =
+            number.and_then(|number| Some((number, self.views.get_mut(&number)?)))
+        else {
+            return update;
+        };
+        let mut report = describe(session, number, view);
+        if report.is_err() {
+            // An undo or a removal can take away the text that was selected.
+            report = session
+                .select_targets(view, version, &[])
+                .and_then(|()| describe(session, number, view));
+        }
+        match report {
+            Ok(report) => {
+                let small = report.targets.len() + report.ranges.len() <= UPDATE_ITEMS
+                    && report
+                        .composition
+                        .as_ref()
+                        .is_none_or(|composing| composing.preedit.len() <= UPDATE_TEXT);
+                update.view = small.then_some(report);
+            }
+            Err(error) => eprintln!("stage=view_report error={error:?}"),
+        }
+        update.actions = actions(session, view, version);
+        update
+    }
+}
+
+fn actions(session: &Session<'_>, view: &View, version: Version) -> Vec<(Action, Availability)> {
+    session
+        .action_states(view, version)
+        .into_iter()
+        .map(|(action, state)| (action, state.into()))
+        .collect()
+}
+
+fn describe(
+    session: &Session<'_>,
+    number: u64,
+    view: &View,
+) -> std::result::Result<ViewReport, ModelError> {
+    let state = session.view_state(view)?;
+    Ok(ViewReport {
+        view: number,
+        version: state.version.into(),
+        layout: state.layout,
+        viewport: state.viewport,
+        focused: state.focused,
+        targets: state.targets,
+        ranges: state.ranges,
+        composition: state.composition.map(|composition| Composing {
+            id: composition.id,
+            preedit: composition.preedit,
+        }),
+        can_go_back: state.can_go_back,
+    })
+}
+
+fn through_view(
+    session: &Session<'_>,
+    view: &mut View,
+    expected: Version,
+    command: &Command,
+) -> Result<Option<Snapshot>> {
+    let committed = match command {
+        Command::Type(text) => session.type_text(view, expected, text)?,
+        Command::Paste(values) => {
+            let values: Vec<_> = values.iter().map(String::as_str).collect();
+            session.paste_text(view, expected, &values)?
+        }
+        Command::Delete(direction) => session.delete_text(view, expected, *direction)?,
+        Command::DropText { to, at, action } => {
+            session.drop_text(view, expected, *to, *at, *action)?
+        }
+        Command::CommitComposition { id, text } => session.commit_composition(view, *id, text)?,
+        other => {
+            change_view(session, view, expected, other)?;
+            return Ok(None);
+        }
+    };
+    Ok(Some(committed))
+}
+
+fn change_view(
+    session: &Session<'_>,
+    view: &mut View,
+    expected: Version,
+    command: &Command,
+) -> Result<()> {
+    match command {
+        Command::SetLayout(layout) => view.set_layout(*layout),
+        Command::SetViewport(viewport) => {
+            view.set_viewport(*viewport);
+        }
+        Command::ZoomAt { zoom, anchor } => {
+            view.zoom_at(*zoom, *anchor)?;
+        }
+        Command::Reveal(rect) => {
+            view.reveal(*rect)?;
+        }
+        Command::SetFocused(focused) => view.set_focused(*focused),
+        Command::SelectTargets(targets) => session.select_targets(view, expected, targets)?,
+        Command::SelectTarget { target, mode } => {
+            session.select_target(view, expected, *target, *mode)?;
+        }
+        Command::SelectText { target, at, mode } => {
+            session.select_text(view, expected, *target, *at, *mode)?;
+        }
+        Command::MoveCaret { movement, extend } => {
+            session.move_caret(view, expected, *movement, *extend)?;
+        }
+        Command::GoBack => {
+            session.go_back(view, expected)?;
+        }
+        Command::BeginComposition => {
+            session.begin_composition(view, expected)?;
+        }
+        Command::UpdateComposition { id, preedit } => {
+            session.update_composition(view, *id, preedit)?;
+        }
+        Command::CancelComposition(id) => session.cancel_composition(view, *id)?,
+        Command::AttachView(_)
+        | Command::DetachView
+        | Command::CommitComposition { .. }
+        | Command::Type(_)
+        | Command::Paste(_)
+        | Command::Delete(_)
+        | Command::DropText { .. }
+        | Command::Batch(_)
+        | Command::Transaction(_)
+        | Command::Undo
+        | Command::Redo
+        | Command::ReplaceAll { .. }
+        | Command::PaintFormat { .. }
+        | Command::ApplyStyle { .. } => return Err(ModelError::InternalError.into()),
+    }
+    Ok(())
+}

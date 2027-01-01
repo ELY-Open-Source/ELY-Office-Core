@@ -1,7 +1,10 @@
 //! ISO/IEC 29500-1 §18.10. Each worksheet owns its reports, the workbook owns their caches.
 mod cache;
+mod extension;
 mod fields;
+mod harvest;
 mod layout;
+mod records;
 mod write;
 
 use std::collections::BTreeMap;
@@ -32,6 +35,8 @@ struct Field {
     labels: Vec<PivotItem>,
     group: Option<PivotGroup>,
     members: Vec<Vec<PivotItem>>,
+    /// Items carry a number format, which labels cannot show.
+    formatted: bool,
 }
 
 impl Field {
@@ -70,7 +75,7 @@ fn spend(remaining: &mut usize, cost: usize) -> Result<()> {
 fn known(node: Node<'_, '_>, attrs: &[&str], elements: &[&str]) -> Result<()> {
     if node
         .attributes()
-        .any(|a| a.namespace().is_some() || !attrs.contains(&a.name()))
+        .any(|a| !revision(a) && (a.namespace().is_some() || !attrs.contains(&a.name())))
         || node.children().any(|n| {
             if n.is_element() {
                 n.tag_name().namespace() != node.tag_name().namespace()
@@ -83,6 +88,19 @@ fn known(node: Node<'_, '_>, attrs: &[&str], elements: &[&str]) -> Result<()> {
         return Err(Error::Unsupported);
     }
     Ok(())
+}
+
+// Co-authoring marks of one saved revision. Excel writes new ones.
+fn revision(attribute: roxmltree::Attribute<'_, '_>) -> bool {
+    match attribute.namespace() {
+        Some("http://schemas.openxmlformats.org/markup-compatibility/2006") => {
+            attribute.name() == "Ignorable"
+        }
+        Some("http://schemas.microsoft.com/office/spreadsheetml/2014/revision") => {
+            attribute.name() == "uid"
+        }
+        _ => false,
+    }
 }
 
 fn date_system(book: &Opc<'_>) -> Result<DateSystem> {
@@ -105,6 +123,11 @@ fn range(table: ObjectId, node: Node<'_, '_>) -> Result<CellRange> {
     Ok(region(table, rows, cols))
 }
 
+// Every Excel version stamps its reports. Without the stamp each label is repeated on every row.
+fn excel(node: Node<'_, '_>) -> bool {
+    node.has_attribute("createdVersion")
+}
+
 fn output(table: ObjectId, node: Node<'_, '_>) -> Result<CellRange> {
     let location = child(node, "location")?.ok_or(Error::InvalidXml)?;
     let mut output = range(table, location)?;
@@ -113,6 +136,8 @@ fn output(table: ObjectId, node: Node<'_, '_>) -> Result<CellRange> {
         .map(number)
         .transpose()?
         .unwrap_or(0);
+    // Excel leaves an empty row below its report filters.
+    let filters = filters + u32::from(filters > 0 && excel(node));
     if filters <= output.first_row {
         output.first_row -= filters;
         output.row_count += filters;
@@ -148,7 +173,10 @@ impl Reader<'_, '_> {
             self.caches.insert(parts.definition.clone(), bound);
         }
         let bound = &self.caches[&parts.definition];
-        let layout = layout::read(node, output, bound, self.remaining)?;
+        let Object::Table(sheet) = model.object(output.table)? else {
+            return Err(Error::InvalidRange);
+        };
+        let layout = layout::read(node, output, bound, sheet, self.remaining)?;
         Ok(PivotTable {
             layout,
             output,

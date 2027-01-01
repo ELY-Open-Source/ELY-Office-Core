@@ -43,6 +43,7 @@ fn four_profiles_add_native_references_and_preserve_the_original_after_undo() ->
             ReferenceKind::Footnote(Note {
                 citation: Some("1".into()),
                 body: "形式\n1\t2".into(),
+                format: Default::default(),
             }),
         ),
         reference(6..7, field("SEQ EOC")),
@@ -59,6 +60,7 @@ fn four_profiles_add_native_references_and_preserve_the_original_after_undo() ->
             ReferenceKind::Endnote(Note {
                 citation: None,
                 body: "形势".into(),
+                format: Default::default(),
             }),
         ),
     ];
@@ -205,7 +207,8 @@ fn modifying_a_note_and_a_link_preserves_styling_identifiers_and_other_paragraph
             2..2,
             ReferenceKind::Footnote(Note {
                 citation: Some("1".into()),
-                body: "形式".into()
+                body: "形式".into(),
+                format: Default::default(),
             })
         )
     );
@@ -213,6 +216,7 @@ fn modifying_a_note_and_a_link_preserves_styling_identifiers_and_other_paragraph
     props.references[1].kind = ReferenceKind::Footnote(Note {
         citation: Some("1".into()),
         body: "形势".into(),
+        format: Default::default(),
     });
     let edited = doc.edit(start.version(), |tx| {
         tx.set_paragraph_properties(id, props.clone())

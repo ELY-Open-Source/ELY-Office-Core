@@ -183,3 +183,29 @@ fn locked_header_fields_need_no_date_or_bookmark_and_never_replace_the_cached_re
     }
     Ok(())
 }
+
+#[test]
+fn a_thousand_full_pages_stay_within_the_layout_budget() -> Result<()> {
+    let mut model = Model::default();
+    let mut paper = section(1, 18_000);
+    paper.page.top = 6000;
+    paper.page.height = 6000 + 720 + ROW_TWIPS;
+    paper.header.odd = Some(vec![HeaderRun::Text("ABC ".repeat(500))]);
+    paragraph(&mut model, "A", paper)?;
+    for _ in 1..1000 {
+        let id = model.insert(Object::Paragraph("A".into()))?;
+        let mut props = ParagraphProperties::default();
+        props.flow.page_break_before = Some(true);
+        model.set_paragraph_properties(id, props)?;
+    }
+    let pages = paginate(&Document::new(model)?.snapshot()?, &mut fonts(), &options())?;
+    assert_eq!(pages.len(), 1000);
+    let clusters = pages
+        .iter()
+        .flat_map(|page| &page.lines)
+        .map(|line| line.line.clusters.len())
+        .sum::<usize>();
+    // More than the former limit of 256 MiB.
+    assert!(clusters * size_of::<eoc_text::Cluster>() > 256 * 1024 * 1024);
+    Ok(())
+}

@@ -2,14 +2,20 @@
 mod bands;
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use eoc_model::{
-    CalculatedValue, CellKind, EditTarget, ModelError, Object, ObjectId, PrintArea,
-    SheetPrintSettings, SheetVisibility, Snapshot, Table, Transaction, Version, WorksheetGrid,
+    BorderLine, CalculatedValue, CellKind, CellRange, DrawingAnchor, EditTarget, LineStyle,
+    ModelError, Object, ObjectId, PrintArea, SheetDrawing, SheetPrintSettings, SheetVisibility,
+    Snapshot, Table, Transaction, Version, WorksheetGrid,
 };
-use eoc_render::{MAX_EMU, RenderError};
+use eoc_render::{
+    CellLine, CellScene, EMU_PER_LOGICAL_PX, LineRun, MAX_EMU, MergeIndex, Rect, RenderError,
+};
 
+use crate::drawings;
 use crate::grid::{Axis, DEFAULT_COLUMN_WIDTH, DEFAULT_ROW_HEIGHT};
+use crate::surface::{self, Track, Tracks};
 use crate::workbook::table;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -57,8 +63,12 @@ pub struct PrintPlan {
     sheet: ObjectId,
     rtl: bool,
     margins: [u64; 4],
+    /// Unscaled width of the row numbers and height of the column letters.
+    heads: [u64; 2],
+    centered: [bool; 2],
     rows: Axis,
     columns: Axis,
+    merges: Arc<MergeIndex>,
     pages: Vec<PrintPage>,
 }
 
@@ -82,24 +92,12 @@ impl PrintPlan {
     /// Zero-based page. The whole range must be inside one printed region with a visible anchor.
     pub fn rect(&self, page: usize, rows: Range<u32>, columns: Range<u32>) -> Option<PrintRect> {
         let page = self.pages.get(page)?;
-        let x = span(
-            &self.columns,
-            &page.columns,
-            page.repeat_columns.as_ref(),
-            columns,
-            page.percent,
-        )?;
-        let y = span(
-            &self.rows,
-            &page.rows,
-            page.repeat_rows.as_ref(),
-            rows,
-            page.percent,
-        )?;
-        let [top, right, _, left] = self.margins;
+        let x = self.span(page, columns, true)?;
+        let y = self.span(page, rows, false)?;
+        let [left, top] = self.origin(page);
         Some(PrintRect {
             x: if self.rtl {
-                page.width - right - x.end
+                left - x.end
             } else {
                 left + x.start
             },
@@ -108,6 +106,263 @@ impl PrintPlan {
             height: y.end - y.start,
         })
     }
+
+    fn span(&self, page: &PrintPage, selected: Range<u32>, level: bool) -> Option<Range<u64>> {
+        let (axis, body, title, head) = if level {
+            (
+                &self.columns,
+                &page.columns,
+                &page.repeat_columns,
+                self.heads[0],
+            )
+        } else {
+            (&self.rows, &page.rows, &page.repeat_rows, self.heads[1])
+        };
+        span(axis, body, title.as_ref(), selected, page.percent, head)
+    }
+
+    /// Where the headings or the first cells start. A mirrored sheet starts at the right.
+    fn origin(&self, page: &PrintPage) -> [u64; 2] {
+        let [top, right, bottom, left] = self.margins;
+        let shift = |level: bool, paper: u64, margins: u64| {
+            let (axis, body, title, head) = if level {
+                (
+                    &self.columns,
+                    &page.columns,
+                    &page.repeat_columns,
+                    self.heads[0],
+                )
+            } else {
+                (&self.rows, &page.rows, &page.repeat_rows, self.heads[1])
+            };
+            let size = |range: &Range<u32>| axis.edge(range.end) - axis.edge(range.start);
+            let whole = head + size(body) + title.as_ref().map_or(0, size);
+            let used = (whole * u64::from(page.percent)).div_ceil(100);
+            if self.centered[usize::from(!level)] {
+                (paper - margins).saturating_sub(used) / 2
+            } else {
+                0
+            }
+        };
+        let x = shift(true, page.width, left + right);
+        let y = shift(false, page.height, top + bottom);
+        [
+            if self.rtl {
+                page.width - right - x
+            } else {
+                left + x
+            },
+            top + y,
+        ]
+    }
+
+    fn tracks<'a>(&self, page: &PrintPage, axis: &'a Axis, level: bool) -> Tracks<'a> {
+        let (body, title) = if level {
+            (&page.columns, page.repeat_columns.as_ref())
+        } else {
+            (&page.rows, page.repeat_rows.as_ref())
+        };
+        let start = self.origin(page)[usize::from(!level)];
+        let mirror = level && self.rtl;
+        let mut shown = Vec::new();
+        for part in title.into_iter().chain([body]) {
+            for ordinal in axis.before(part.start)..axis.before(part.end) {
+                let index = axis.index(ordinal);
+                let Some(extent) = self.span(page, index..index + 1, level) else {
+                    continue;
+                };
+                let [lead, trail] = [extent.start, extent.end].map(|v| {
+                    if mirror {
+                        (start - v) as f64
+                    } else {
+                        (start + v) as f64
+                    }
+                });
+                shown.push(Track { index, lead, trail });
+            }
+        }
+        let scale = f64::from(page.percent) / 100.;
+        let inside = shown
+            .first()
+            .is_some_and(|track| track.lead == if mirror { page.width as f64 } else { 0. });
+        Tracks {
+            axis,
+            scale: if mirror { -scale } else { scale },
+            shown,
+            around: [None; 2],
+            inside,
+        }
+    }
+
+    /// Fills and borders of one page in page EMUs. Rule fills cover the cell's own fill.
+    pub fn scene(
+        &self,
+        snapshot: &Snapshot,
+        page: usize,
+        conditional: impl FnMut(u32, u32) -> Option<[u8; 3]>,
+    ) -> Result<CellScene, RenderError> {
+        if snapshot.version() != self.version {
+            return Err(RenderError::StaleFrame);
+        }
+        let data = table(snapshot.model(), self.sheet)?;
+        let page = self.pages.get(page).ok_or(RenderError::InvalidGrid)?;
+        let settings = data.print_settings();
+        let rows = self.tracks(page, &self.rows, false);
+        let columns = self.tracks(page, &self.columns, true);
+        let line = settings.gridlines.then_some(PRINT_LINE);
+        let mut scene = surface::scene(data, &self.merges, &rows, &columns, line, conditional)?;
+        for (rect, _) in self.headings(page) {
+            let [left, top] = [rect.x, rect.y].map(|v| v as f64);
+            let (right, bottom) = (left + rect.width as f64, top + rect.height as f64);
+            for (run, [x0, y0, x1, y1]) in [
+                (LineRun::Horizontal, [left, top, right, top]),
+                (LineRun::Horizontal, [left, bottom, right, bottom]),
+                (LineRun::Vertical, [left, top, left, bottom]),
+                (LineRun::Vertical, [right, top, right, bottom]),
+            ] {
+                let frame = Rect {
+                    left: x0,
+                    top: y0,
+                    right: x1,
+                    bottom: y1,
+                };
+                scene.lines.push(CellLine {
+                    run,
+                    frame,
+                    clip: frame,
+                    line: PRINT_LINE,
+                    joins: [0; 2],
+                    inside: x0 == 0. && run == LineRun::Vertical
+                        || y0 == 0. && run == LineRun::Horizontal,
+                });
+            }
+        }
+        Ok(scene)
+    }
+
+    /// Cells below a drawing of this worksheet.
+    pub fn drawing_cells(&self, data: &Table, anchor: &DrawingAnchor) -> CellRange {
+        drawings::cells(data, self.sheet, &self.rows, &self.columns, anchor)
+    }
+
+    /// The extent of a drawing in sheet EMUs, or None between hidden tracks.
+    pub fn drawing_size(&self, anchor: &DrawingAnchor) -> Option<[f64; 2]> {
+        let frame = drawings::frame(&self.rows, &self.columns, anchor)?;
+        Some([frame.right - frame.left, frame.bottom - frame.top])
+    }
+
+    /// Where a page shows a drawing, once for each printed region: the frame and the region.
+    pub fn drawing_frames(&self, page: &PrintPage, drawing: &SheetDrawing) -> Vec<[Rect; 2]> {
+        let Some(frame) = drawings::frame(&self.rows, &self.columns, &drawing.anchor) else {
+            return Vec::new();
+        };
+        let factor = f64::from(page.percent) / 100.;
+        let mut found = Vec::new();
+        for region in page.regions() {
+            let (Some(x), Some(y)) = (
+                self.span(page, trimmed(&self.columns, &region.columns), true),
+                self.span(page, trimmed(&self.rows, &region.rows), false),
+            ) else {
+                continue;
+            };
+            let [left, top] = self.origin(page);
+            let start = [&self.columns, &self.rows]
+                .into_iter()
+                .zip([&region.columns, &region.rows])
+                .map(|(axis, range)| axis.edge(range.start) as f64);
+            let [sx, sy] = [0, 1].map(|i| start.clone().nth(i).unwrap_or(0.));
+            let shown = |a: f64, b: f64| {
+                if self.rtl {
+                    [left as f64 - b, left as f64 - a]
+                } else {
+                    [left as f64 + a, left as f64 + b]
+                }
+            };
+            let place =
+                |v: f64, from: f64, span: &Range<u64>| span.start as f64 + (v - from) * factor;
+            let [fl, fr] = shown(place(frame.left, sx, &x), place(frame.right, sx, &x));
+            let [rl, rr] = shown(x.start as f64, x.end as f64);
+            let placed = Rect {
+                left: fl,
+                top: top as f64 + place(frame.top, sy, &y),
+                right: fr,
+                bottom: top as f64 + place(frame.bottom, sy, &y),
+            };
+            let limit = Rect {
+                left: rl,
+                top: (top + y.start) as f64,
+                right: rr,
+                bottom: (top + y.end) as f64,
+            };
+            let reach = drawings::reach(drawing, &placed, factor);
+            if reach.left < limit.right
+                && limit.left < reach.right
+                && reach.top < limit.bottom
+                && limit.top < reach.bottom
+            {
+                found.push([placed, limit]);
+            }
+        }
+        found
+    }
+
+    /// Column letters above and row numbers before the printed cells of a page.
+    pub fn headings(&self, page: &PrintPage) -> Vec<(PrintRect, String)> {
+        let mut labels = Vec::new();
+        if self.heads == [0; 2] {
+            return labels;
+        }
+        let scaled = |v: u64| (v * u64::from(page.percent) + 50) / 100;
+        let [left, top] = self.origin(page);
+        let [width, height] = self.heads.map(scaled);
+        for track in self.tracks(page, &self.columns, true).shown {
+            let (from, to) = (track.lead.min(track.trail), track.lead.max(track.trail));
+            let rect = PrintRect {
+                x: from as u64,
+                y: top,
+                width: (to - from) as u64,
+                height,
+            };
+            labels.push((rect, letters(track.index)));
+        }
+        for track in self.tracks(page, &self.rows, false).shown {
+            let rect = PrintRect {
+                x: if self.rtl { left - width } else { left },
+                y: track.lead as u64,
+                width,
+                height: (track.trail - track.lead) as u64,
+            };
+            labels.push((rect, (track.index + 1).to_string()));
+        }
+        labels
+    }
+}
+
+// The range without hidden tracks at its start, which have no place on the page.
+fn trimmed(axis: &Axis, range: &Range<u32>) -> Range<u32> {
+    let first = axis.before(range.start);
+    if first < axis.before(range.end) {
+        axis.index(first)..range.end
+    } else {
+        range.clone()
+    }
+}
+
+const PRINT_LINE: BorderLine = BorderLine {
+    width_emu: 9525,
+    style: LineStyle::Solid,
+    rgb: [128; 3],
+};
+
+fn letters(column: u32) -> String {
+    let mut rest = column + 1;
+    let mut name = Vec::new();
+    while rest > 0 {
+        rest -= 1;
+        name.push(char::from(b'A' + (rest % 26) as u8));
+        rest /= 26;
+    }
+    name.iter().rev().collect()
 }
 
 fn span(
@@ -116,6 +371,7 @@ fn span(
     title: Option<&Range<u32>>,
     selected: Range<u32>,
     percent: u16,
+    head: u64,
 ) -> Option<Range<u64>> {
     if selected.is_empty() || axis.edge(selected.start) == axis.edge(selected.start + 1) {
         return None;
@@ -134,8 +390,9 @@ fn span(
         return None;
     };
     // Scale shared edges just once, so adjacent cells never accumulate rounding errors.
-    let edge =
-        |index| (u64::from(percent) * (offset + axis.edge(index) - axis.edge(start)) + 50) / 100;
+    let edge = |index| {
+        (u64::from(percent) * (head + offset + axis.edge(index) - axis.edge(start)) + 50) / 100
+    };
     let extent = edge(selected.start)..edge(selected.end);
     (!extent.is_empty()).then_some(extent)
 }
@@ -180,6 +437,32 @@ fn used_area(snapshot: &Snapshot, plan: &PrintPlan, data: &Table) -> Option<Prin
             add(at.row, at.column, 1, 1);
         }
     }
+    // A look that reaches the last row or column formats whole tracks and prints only with content.
+    if let Some(grid) = data.grid() {
+        for (rows, columns, look) in grid.looks().filter(|(_, _, look)| look.is_visible()) {
+            let whole = [
+                (rows.start, data.columns() - 1),
+                (data.rows() - 1, columns.start),
+            ];
+            if whole.iter().any(|&(r, c)| grid.look(r, c) == Some(&**look)) {
+                continue;
+            }
+            add(rows.start, columns.start, 1, 1);
+            add(rows.end - 1, columns.end - 1, 1, 1);
+        }
+    }
+    for drawing in data.drawings().iter().filter(|drawing| drawing.printed) {
+        if drawings::frame(&plan.rows, &plan.columns, &drawing.anchor).is_some() {
+            let area =
+                drawings::cells(data, plan.sheet, &plan.rows, &plan.columns, &drawing.anchor);
+            let last = (
+                area.first_row + area.row_count - 1,
+                area.first_column + area.column_count - 1,
+            );
+            add(area.first_row, area.first_column, 1, 1);
+            add(last.0, last.1, 1, 1);
+        }
+    }
     for spark in &data.annotations().sparklines {
         add(spark.anchor.row, spark.anchor.column, 1, 1);
     }
@@ -209,8 +492,11 @@ pub fn paginate(
         sheet,
         rtl: grid.rtl,
         margins: settings.margins,
+        heads: [0; 2],
+        centered: settings.centered,
         rows: Axis::default(),
         columns: Axis::default(),
+        merges: Arc::new(MergeIndex::new(data)?),
         pages: Vec::new(),
     };
     if !settings.print
@@ -232,6 +518,20 @@ pub fn paginate(
     } else {
         settings.areas.as_slice()
     };
-    plan.pages = bands::pages(&plan.rows, &plan.columns, settings, areas, page_limit)?;
+    if settings.headings {
+        // Seven logical pixels per digit of the last row number, with space around it.
+        let last = areas.iter().map(|area| area.rows.end).max().unwrap_or(1);
+        let digits = u64::from(last.ilog10() + 1).max(2);
+        let pixel = EMU_PER_LOGICAL_PX as u64;
+        plan.heads = [(digits * 7 + 10) * pixel, DEFAULT_ROW_HEIGHT];
+    }
+    plan.pages = bands::pages(
+        &plan.rows,
+        &plan.columns,
+        settings,
+        areas,
+        plan.heads,
+        page_limit,
+    )?;
     Ok(plan)
 }

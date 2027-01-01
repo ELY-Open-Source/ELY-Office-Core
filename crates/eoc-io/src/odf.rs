@@ -35,6 +35,7 @@ const CALCEXT: &str = "urn:org:documentfoundation:names:experimental:calc:xmlns:
 const LOEXT: &str = "urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0";
 pub(crate) const INDEX: &str = "META-INF/manifest.xml";
 pub(crate) const CONTENT: &str = "content.xml";
+const MASTER: &[u8] = b"master-page";
 pub(crate) const MIME: &str = "mimetype";
 pub(crate) const STYLES: &str = "styles.xml";
 
@@ -497,8 +498,17 @@ pub(super) fn read_range(
     let mut masters = BTreeSet::new();
     let has_styles = parts.contains(STYLES);
     let mut needs_styles = app == DocumentApp::Table && has_styles;
+    let mut opening = app == DocumentApp::Doc && has_styles;
     for node in units(body, app) {
+        let opens = opening && word::is_paragraph(node);
+        opening &= !opens;
         if range.contains(&total) {
+            // The first paragraph takes over the first master page without naming it.
+            if opens && !needs_styles {
+                needs_styles = parts.peek(STYLES, |bytes| {
+                    bytes.windows(MASTER.len()).any(|part| part == MASTER)
+                })?;
+            }
             if app == DocumentApp::Show {
                 let master = node
                     .attribute((DRAW, "master-page-name"))
@@ -558,6 +568,15 @@ pub(super) fn read_range(
             for (node, &id) in units(body, app).skip(range.start).zip(&loaded) {
                 rules.read(node, model, id, remaining)?;
             }
+            let mut drawings = sheet::drawings::Reader::new(parts, root, styles)?;
+            let tabs: Vec<_> = units(body, app).take(range.end).collect();
+            crate::sheet::load_drawings(
+                model,
+                range.start,
+                &loaded,
+                |index, sheets, remaining| drawings.read(tabs[index], sheets, remaining),
+                remaining,
+            )?;
             sheet::filters::read(body, model, &loaded, remaining)?;
             sheet::pivot::read(body, model, &loaded, remaining)?;
         }

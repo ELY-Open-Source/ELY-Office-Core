@@ -307,7 +307,7 @@ impl Round<'_> {
         at: Address,
         estimates: &BTreeMap<Address, Value>,
     ) -> Result<Step, Error> {
-        if let Some(Err(e)) = engine.formulas.get(&at) {
+        if let Some(Err(e)) = engine.formulas.get(at) {
             return Ok(Step::Failed(Failure::Syntax(e.clone())));
         }
         Ok(match self.evaluate(engine, at, estimates) {

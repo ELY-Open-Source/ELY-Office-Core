@@ -148,6 +148,9 @@ impl<'a> Draft<'a> {
         }
         self.out
             .set_document_language(self.model.document_language().map(str::to_owned))?;
+        if let Some(style) = self.model.normal_style() {
+            self.style(style)?;
+        }
         Ok(())
     }
 
@@ -488,6 +491,13 @@ impl<'a> Draft<'a> {
                 },
             };
             if keep {
+                if let ReferenceKind::Footnote(note) | ReferenceKind::Endnote(note) = &item.kind {
+                    for paragraph in &note.format.paragraphs {
+                        if let Some(style) = self.model.note_style(paragraph) {
+                            self.style(style)?;
+                        }
+                    }
+                }
                 out.push(TextReference {
                     bytes: bytes.start + shift..bytes.end + shift,
                     kind: item.kind.clone(),

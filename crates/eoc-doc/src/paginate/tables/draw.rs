@@ -141,11 +141,19 @@ impl Pager<'_> {
     ) -> Result<()> {
         let page = self.pages.len() - 1;
         let start = self.pages[page].lines.len();
+        let clipped = self.pages[page].overflow.len();
         if let Some(height) = clipping {
             line.line.thickness = height;
             line.line.ascent = line.line.ascent.min(height);
         }
         self.emit(page, &cell.content, line, x, pos.y, cell.alignment)?;
+        if pos.repeated || clipping.is_some() {
+            self.pages[page].overflow.truncate(clipped);
+        }
+        for hidden in &mut self.pages[page].overflow[clipped..] {
+            hidden.cell = Some(cell.address);
+            hidden.path.clone_from(&cell.path);
+        }
         let added = self.pages[page].lines.len() - start;
         if !pos.repeated {
             self.charge(added * size_of_val(cell.path.as_slice()))?;
@@ -192,6 +200,11 @@ impl Pager<'_> {
                             && cause != Some(OverflowCause::UnsplitRow)
                         {
                             self.cell_line(cell, (**value).clone(), x.clone(), pos, Some(room))?;
+                            if self.ink_within(&value.line, value.line.ascent.min(room), room)? {
+                                cell.remaining = (cell.remaining - height).max(0);
+                                pos.y = bottom;
+                                continue;
+                            }
                         }
                         cell.items.push_front(item);
                         break;

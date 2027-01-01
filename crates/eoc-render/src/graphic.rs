@@ -9,22 +9,27 @@ use eoc_model::{
     Drawing, DrawingStyle, Model, Object, ObjectId, ResolvedBox, Shape, SlideRect, Snapshot,
 };
 use eoc_text::Fonts;
+use sha2::{Digest, Sha256};
+use std::sync::OnceLock;
 use tiny_skia::Pixmap;
 
+mod aligned;
+pub(crate) use aligned::Area;
 mod hit;
 mod part;
 mod paths;
 pub use hit::{SlideHit, SlideHitMap, SlideRegion};
-pub use paths::gradient_color;
+pub use paths::{gradient_color, paint_border};
 mod picture;
 use crate::display::Part;
 use part::Choice;
+pub use picture::{is_vector, paint_picture, picture_layer};
 mod shadow;
 mod surface;
 mod text;
 pub(crate) use text::Outline;
 pub use text::{
-    GlyphCanvas, PositionedSlideLine, SlideTextInk, SlideTextLine, layout_slide_text,
+    GlyphCanvas, Letters, PositionedSlideLine, SlideTextInk, SlideTextLine, layout_slide_text,
     styled_ranges, text_style,
 };
 
@@ -40,6 +45,15 @@ pub(crate) struct Ink {
     area: Rect,
     shadow: Option<shadow::Mask>,
     flips: [bool; 2],
+    digest: OnceLock<[u8; 32]>,
+}
+
+/// Bytes sampled by texel, four per texel for a color raster and one for a shadow mask.
+#[cfg(feature = "gpu")]
+pub(crate) struct Raster<'a> {
+    pub(crate) bytes: &'a [u8],
+    pub(crate) width: u32,
+    pub(crate) height: u32,
 }
 
 fn mirror(rect: Rect, center: Point, flips: [bool; 2]) -> Rect {
@@ -60,12 +74,33 @@ fn mirror(rect: Rect, center: Point, flips: [bool; 2]) -> Rect {
     }
 }
 
-fn multiply(a: u8, b: u8) -> u8 {
+pub(crate) fn multiply(a: u8, b: u8) -> u8 {
     ((u16::from(a) * u16::from(b) + 127) / 255) as u8
 }
 
+/// `Pixmap::take_demultiplied`, dividing only where a partly covered color differs from the last one.
+pub(crate) fn straight(mut canvas: Pixmap) -> Vec<u8> {
+    let mut last = [0; 4];
+    let mut result = last;
+    for pixel in canvas.data_mut().as_chunks_mut::<4>().0 {
+        let alpha = pixel[3];
+        if matches!(alpha, 0 | 255) {
+            continue;
+        }
+        if *pixel != last {
+            last = *pixel;
+            let share = f64::from(alpha) / 255.;
+            let [r, g, b, _] = last;
+            let [r, g, b] = [r, g, b].map(|v| (f64::from(v) / share + 0.5) as u8);
+            result = [r, g, b, alpha];
+        }
+        *pixel = result;
+    }
+    canvas.take()
+}
+
 fn pixel(u: f64, size: u32, flip: bool) -> usize {
-    let position = ((u * f64::from(size)) as u32).min(size - 1);
+    let position = (crate::nearest(u * f64::from(size)) as u32).min(size - 1);
     if flip {
         (size - 1 - position) as usize
     } else {
@@ -82,7 +117,51 @@ impl Ink {
             area,
             shadow: None,
             flips: [false; 2],
+            digest: OnceLock::new(),
         }
+    }
+
+    /// Where the texture and its shadow lie before the turn.
+    pub(crate) fn extents(&self) -> impl Iterator<Item = Rect> {
+        std::iter::once(self.area).chain(self.shadow.as_ref().map(|mask| mask.bounds))
+    }
+
+    /// Identifies the texels wherever the object lies.
+    pub(crate) fn digest(&self) -> &[u8; 32] {
+        self.digest.get_or_init(|| {
+            let mut hash = Sha256::new();
+            hash.update([self.flips[0].into(), self.flips[1].into()]);
+            hash.update(self.width.to_le_bytes());
+            hash.update(self.height.to_le_bytes());
+            if let Some(texture) = &self.texture {
+                hash.update(texture);
+            }
+            if let Some(shadow) = &self.shadow {
+                shadow.hash(&mut hash);
+            }
+            hash.finalize().into()
+        })
+    }
+
+    #[cfg(feature = "gpu")]
+    pub(crate) fn raster(&self) -> Option<(Rect, Raster<'_>)> {
+        let bytes = self.texture.as_ref()?;
+        let raster = Raster {
+            bytes,
+            width: self.width,
+            height: self.height,
+        };
+        Some((self.area, raster))
+    }
+
+    #[cfg(feature = "gpu")]
+    pub(crate) fn shadow(&self) -> Option<(Rect, Raster<'_>, [u8; 4])> {
+        self.shadow.as_ref().map(shadow::Mask::raster)
+    }
+
+    #[cfg(feature = "gpu")]
+    pub(crate) fn flips(&self) -> [bool; 2] {
+        self.flips
     }
 
     pub(crate) fn color(&self, command: &Command, point: Point) -> [u8; 4] {
@@ -696,12 +775,13 @@ impl<'a> Builder<'a> {
         Ok((
             command,
             Ink {
-                texture: Some(canvas.take_demultiplied()),
+                texture: Some(straight(canvas)),
                 width: surface.width,
                 height: surface.height,
                 area,
                 shadow,
                 flips,
+                digest: OnceLock::new(),
             },
         ))
     }
@@ -752,16 +832,37 @@ fn group(
         let x1 = (((area.right - left) / dx).ceil() as usize).min(width);
         let y0 = ((area.top - top) / dy).floor() as usize;
         let y1 = (((area.bottom - top) / dy).ceil() as usize).min(pixels.len() / width);
-        for y in y0..y1 {
-            let line = &mut pixels[y * width..(y + 1) * width];
-            let Some(row) = line.get_mut(x0..x1) else {
-                continue;
-            };
-            ink.paint(&kernels, &command, row, |index| Point {
-                x: left + ((x0 + index) as f64 + 0.5) * dx,
-                y: top + (y as f64 + 0.5) * dy,
-            });
-        }
+        let area = Area {
+            stride: width,
+            columns: x0..x1,
+            rows: y0..y1,
+        };
+        ink.paint_area(&kernels, &command, pixels, &area, true, |x, y| Point {
+            x: left + (x as f64 + 0.5) * dx,
+            y: top + (y as f64 + 0.5) * dy,
+        });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn straight_colors_equal_the_library_for_every_channel_and_alpha() {
+        let mut canvas = Pixmap::new(256, 256).unwrap();
+        for (index, pixel) in canvas
+            .data_mut()
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
+            let (alpha, value) = (index / 256, index % 256);
+            let value = value.min(alpha) as u8;
+            *pixel = [value, value / 2, alpha as u8 - value, alpha as u8];
+        }
+        assert_eq!(straight(canvas.clone()), canvas.take_demultiplied());
+    }
 }

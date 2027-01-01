@@ -184,6 +184,7 @@ fn selective_utf8_update_rebases_notes_links_styles_and_anchors_without_touching
     let note = Note {
         citation: Some("1".into()),
         body: "A\nB".into(),
+        format: Default::default(),
     };
     let locked = mark(
         8..9,

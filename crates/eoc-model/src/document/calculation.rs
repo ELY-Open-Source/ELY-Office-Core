@@ -2,10 +2,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use perennial::{OrdMap, OrdSet};
+use perennial::OrdMap;
 
 use super::{ChangeKind, Content, Document, Snapshot, State, Version, increment, publish};
-use crate::{CellAddress, CellKind, CellRange, ChangeSet, Model, ModelError, Object};
+use crate::{
+    CellAddress, CellKind, CellMap, CellRange, CellSet, Cells, ChangeSet, Model, ModelError, Object,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum CalculatedValue {
@@ -27,7 +29,7 @@ pub enum CalculationState {
 }
 
 // Only the live ticket keeps this set alive. Published snapshots never reference it.
-pub(super) type Computing = Mutex<OrdSet<CellAddress>>;
+pub(super) type Computing = Mutex<CellSet>;
 
 pub struct Calculation {
     base: Snapshot,
@@ -35,8 +37,9 @@ pub struct Calculation {
     computing: Arc<Computing>,
     spills: BTreeMap<CellAddress, CellRange>,
     withdrawn: BTreeSet<CellAddress>,
-    pending: OrdSet<CellAddress>,
-    outcomes: OrdMap<CellAddress, CalculationState>,
+    retained: CellSet,
+    pending: CellSet,
+    outcomes: CellMap<CalculationState>,
     recalculate_on_load: Option<bool>,
 }
 
@@ -119,6 +122,42 @@ impl Calculation {
         Ok(())
     }
 
+    fn check_formulas(&self, cells: &CellSet) -> Result<(), ModelError> {
+        for strip in cells.strips() {
+            let missing = match self.base.model().object(strip.table)? {
+                Object::Table(t) => {
+                    strip.rows & !t.kind_rows(CellKind::Formula, strip.first_row, strip.column)
+                }
+                _ => strip.rows,
+            };
+            if missing != 0 {
+                return Err(ModelError::InvalidCell(CellAddress {
+                    table: strip.table,
+                    row: strip.first_row + missing.trailing_zeros(),
+                    column: strip.column,
+                }));
+            }
+        }
+        Ok(())
+    }
+
+    /// The same as marking each cell, without a lookup per formula.
+    pub fn mark_all_computing(&mut self, cells: &CellSet) -> Result<(), ModelError> {
+        self.check_formulas(cells)?;
+        let mut active = self
+            .computing
+            .lock()
+            .map_err(|_| ModelError::InternalError)?;
+        active.merge(cells);
+        Ok(())
+    }
+
+    pub fn mark_all_pending(&mut self, cells: &CellSet) -> Result<(), ModelError> {
+        self.check_formulas(cells)?;
+        self.pending.merge(cells);
+        Ok(())
+    }
+
     pub fn mark_pending(
         &mut self,
         inputs: impl IntoIterator<Item = CellAddress>,
@@ -129,6 +168,27 @@ impl Calculation {
             pending.insert(at);
         }
         self.pending = pending;
+        Ok(())
+    }
+
+    /// Confirms results of the base snapshot that are still current, without copying them.
+    pub fn retain_results(&mut self, cells: &CellSet) -> Result<(), ModelError> {
+        for strip in cells.strips() {
+            let known = self
+                .base
+                .results
+                .strip(strip.table, strip.first_row, strip.column)
+                .map_or(0, |s| s.rows);
+            let missing = strip.rows & !known;
+            if missing != 0 {
+                return Err(ModelError::InvalidCell(CellAddress {
+                    table: strip.table,
+                    row: strip.first_row + missing.trailing_zeros(),
+                    column: strip.column,
+                }));
+            }
+        }
+        self.retained.merge(cells);
         Ok(())
     }
 
@@ -196,7 +256,95 @@ fn members(range: CellRange) -> impl Iterator<Item = CellAddress> {
     })
 }
 
+fn cells<V>(strip: Cells<'_, V>) -> impl Iterator<Item = CellAddress> {
+    let mut rest = strip.rows;
+    std::iter::from_fn(move || {
+        let row = (rest != 0).then(|| strip.first_row + rest.trailing_zeros())?;
+        rest &= rest - 1;
+        Some(CellAddress {
+            table: strip.table,
+            row,
+            column: strip.column,
+        })
+    })
+}
+
+impl Calculation {
+    fn check_places<V>(&self, strip: Cells<'_, V>) -> Result<(), ModelError> {
+        let last = strip.first_row + (u64::BITS - 1 - strip.rows.leading_zeros());
+        let first = || ModelError::InvalidCell(cells(strip).next().expect("strips hold cells"));
+        let Object::Table(table) = self.base.model().object(strip.table)? else {
+            return Err(first());
+        };
+        if strip.column >= table.columns() {
+            return Err(first());
+        }
+        if last < table.rows() && table.formula_regions().is_empty() {
+            return Ok(());
+        }
+        for at in cells(strip) {
+            if at.row >= table.rows() {
+                return Err(ModelError::InvalidCell(at));
+            }
+            if let Some(group) = table.formula_region(at.row, at.column)
+                && group.fixed()
+                && self.spills.get(&origin(group.range(at.table))) != Some(&group.range(at.table))
+            {
+                return Err(ModelError::InvalidCell(at));
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks the values and rounds them when the workbook keeps only displayed precision.
+    fn settled(
+        &self,
+        updates: CellMap<CalculatedValue>,
+        checkpoint: impl Fn() -> Result<(), ModelError>,
+    ) -> Result<CellMap<CalculatedValue>, ModelError> {
+        for strip in updates.strips() {
+            checkpoint()?;
+            self.check_places(strip)?;
+            for (at, value) in cells(strip).zip(strip.values) {
+                if matches!(value, CalculatedValue::Number(x) if !x.is_finite()) {
+                    return Err(ModelError::InvalidNumber(at));
+                }
+            }
+        }
+        for strip in self.retained.strips() {
+            checkpoint()?;
+            self.check_places(strip)?;
+        }
+        let model = self.base.model();
+        if model.calculation_settings().full_precision {
+            return Ok(updates);
+        }
+        updates
+            .iter()
+            .map(|(at, value)| {
+                checkpoint()?;
+                let mut value = value.clone();
+                model.apply_precision(at, &mut value)?;
+                Ok((at, value))
+            })
+            .collect()
+    }
+}
+
 impl Snapshot {
+    /// The rows whose value changes, with the new values.
+    fn differences(&self, next: Cells<'_, CalculatedValue>) -> (u64, Vec<CalculatedValue>) {
+        let old = self.results.strip(next.table, next.first_row, next.column);
+        let (mut rows, mut values) = (0, Vec::new());
+        for (at, value) in cells(next).zip(next.values) {
+            if old.and_then(|s| s.get(at.row)) != Some(value) {
+                rows |= 1 << (at.row - next.first_row);
+                values.push(value.clone());
+            }
+        }
+        (rows, values)
+    }
+
     pub fn calculation_state(&self, cell: CellAddress) -> CalculationState {
         use CalculationState::*;
         if self.confirmed_result(cell).is_some() {
@@ -229,35 +377,83 @@ impl Snapshot {
         if cached { FileCache } else { Uncomputed }
     }
 
+    pub fn pending(&self) -> &CellSet {
+        &self.pending
+    }
+
+    pub fn confirmed(&self) -> &CellSet {
+        &self.confirmed
+    }
+
+    /// Results in blocks, including expired ones that are still shown.
+    pub fn results(&self) -> &CellMap<CalculatedValue> {
+        &self.results
+    }
+
     pub fn pending_formulas(&self) -> impl Iterator<Item = CellAddress> + '_ {
-        self.pending.iter().copied()
+        self.pending.iter()
     }
 
     pub(super) fn expire(
         &self,
         model: &Model,
-        retained: &OrdMap<CellAddress, CalculatedValue>,
-    ) -> (OrdSet<CellAddress>, OrdMap<CellAddress, CalculationState>) {
-        let mut pending = OrdSet::new();
-        let mut outcomes = OrdMap::new();
-        for &at in self.pending.iter().chain(&self.confirmed) {
+        retained: &CellMap<CalculatedValue>,
+        changes: Option<&ChangeSet>,
+    ) -> (CellSet, CellMap<CalculationState>) {
+        let mut pending = self.pending.clone();
+        pending.merge(&self.confirmed);
+        let mut outcomes = CellMap::new();
+        let kept = |at: CellAddress| {
             let Ok(Object::Table(table)) = model.object(at.table) else {
-                continue;
+                return None;
             };
-            let Some(formula) = table.formula(at.row, at.column) else {
-                continue;
-            };
-            pending.insert(at);
+            let formula = table.formula(at.row, at.column)?;
             // External changes discard result bytes, but a previously evaluated formula is stale.
-            if !retained.contains_key(&at)
+            let stale = !retained.contains_key(&at)
                 && (self.results.contains_key(&at)
                     || self.outcomes.get(&at) == Some(&CalculationState::Stale))
-                && matches!(self.model().object(at.table), Ok(Object::Table(old)) if old.formula(at.row, at.column) == Some(formula))
-            {
-                outcomes.insert(at, CalculationState::Stale);
+                && matches!(self.model().object(at.table), Ok(Object::Table(old)) if old.formula(at.row, at.column) == Some(formula));
+            Some(stale)
+        };
+        let mut settle = |at: CellAddress, pending: &mut CellSet| match kept(at) {
+            None => drop(pending.remove(&at)),
+            Some(true) => drop(outcomes.insert(at, CalculationState::Stale)),
+            Some(false) => {}
+        };
+        let Some(changes) =
+            changes.filter(|changes| !retained.is_empty() && self.keeps_tables(model, changes))
+        else {
+            for at in pending.clone().iter() {
+                settle(at, &mut pending);
+            }
+            return (pending, outcomes);
+        };
+        // Outside the changed cells every formula keeps its place and its retained result.
+        let stale = self
+            .outcomes
+            .iter()
+            .filter_map(|(at, state)| (*state == CalculationState::Stale).then_some(at));
+        let followers = self.spills().flat_map(|(_, range)| members(range).skip(1));
+        for at in stale.chain(followers).chain(changes.cells.iter()) {
+            if pending.contains(&at) {
+                settle(at, &mut pending);
             }
         }
         (pending, outcomes)
+    }
+
+    fn keeps_tables(&self, model: &Model, changes: &ChangeSet) -> bool {
+        changes.removed.is_empty()
+            && changes
+                .updated
+                .iter()
+                .all(|&id| match (self.model().object(id), model.object(id)) {
+                    (Ok(Object::Table(a)), Ok(Object::Table(b))) => {
+                        a.rows() == b.rows() && a.columns() == b.columns()
+                    }
+                    (Ok(Object::Table(_)), _) | (_, Ok(Object::Table(_))) => false,
+                    _ => true,
+                })
     }
 
     pub fn spills(&self) -> impl Iterator<Item = (CellAddress, CellRange)> + '_ {
@@ -271,7 +467,7 @@ impl Snapshot {
     pub(super) fn retain_spills(
         &self,
         model: &Model,
-        results: &mut OrdMap<CellAddress, CalculatedValue>,
+        results: &mut CellMap<CalculatedValue>,
         changes: &mut ChangeSet,
     ) -> OrdMap<CellAddress, CellRange> {
         let mut spills = self.spills.clone();
@@ -302,22 +498,18 @@ impl Snapshot {
     pub fn calculated_cells(&self) -> impl Iterator<Item = (CellAddress, &CalculatedValue)> {
         self.results.iter().filter_map(|(cell, value)| {
             self.model()
-                .changed_cache(*cell, value)
-                .then_some((*cell, value))
+                .changed_cache(cell, value)
+                .then_some((cell, value))
         })
     }
 
-    pub(super) fn results_differ(
-        &self,
-        saved: &Model,
-        results: &OrdMap<CellAddress, CalculatedValue>,
-    ) -> bool {
+    pub(super) fn results_differ(&self, saved: &Model, results: &CellMap<CalculatedValue>) -> bool {
         if self.results.ptr_eq(results) {
             return false;
         }
-        let previous = results.iter().filter_map(|(cell, value)| {
-            saved.changed_cache(*cell, value).then_some((*cell, value))
-        });
+        let previous = results
+            .iter()
+            .filter_map(|(cell, value)| saved.changed_cache(cell, value).then_some((cell, value)));
         !self.calculated_cells().eq(previous)
     }
 
@@ -327,21 +519,13 @@ impl Snapshot {
         rows: std::ops::Range<u32>,
         columns: std::ops::Range<u32>,
     ) -> impl Iterator<Item = (CellAddress, &CalculatedValue)> {
-        let start = CellAddress {
+        self.results.range(CellRange {
             table,
-            row: rows.start,
-            column: columns.start,
-        };
-        let end = CellAddress {
-            table,
-            row: rows.end.saturating_sub(1),
-            column: columns.end.saturating_sub(1),
-        };
-        self.results
-            .range(start..=end.max(start))
-            .filter_map(move |(&at, v)| {
-                (rows.contains(&at.row) && columns.contains(&at.column)).then_some((at, v))
-            })
+            first_row: rows.start,
+            first_column: columns.start,
+            row_count: rows.end.saturating_sub(rows.start),
+            column_count: columns.end.saturating_sub(columns.start),
+        })
     }
 
     pub fn result(&self, cell: CellAddress) -> Option<&CalculatedValue> {
@@ -405,10 +589,10 @@ impl Snapshot {
     }
 
     pub(super) fn refreshed(&self, external: u64, content: Content, added: Option<&Model>) -> Self {
-        let cells = self.results.keys().copied().collect();
+        let cells = CellSet::from(&self.results);
         let mut changes = ChangeSet::calculation(self.model(), cells);
-        let results = OrdMap::new();
-        let (pending, outcomes) = self.expire(&content.model, &results);
+        let results = CellMap::new();
+        let (pending, outcomes) = self.expire(&content.model, &results, None);
         if let Some(chunk) = added {
             changes.inserted.extend(chunk.order.iter().copied());
             changes.invalidated.extend(chunk.order.iter().copied());
@@ -445,7 +629,7 @@ impl Snapshot {
         &self,
         model: &Model,
         changes: &ChangeSet,
-    ) -> OrdMap<CellAddress, CalculatedValue> {
+    ) -> CellMap<CalculatedValue> {
         let mut results = self.results.clone();
         if results.is_empty() {
             return results;
@@ -457,29 +641,17 @@ impl Snapshot {
                 continue;
             };
             let current = model.objects.get(&table).map(|e| e.object.as_ref());
-            let start = CellAddress {
-                table,
-                row: 0,
-                column: 0,
-            };
-            let end = CellAddress {
-                table,
-                row: u32::MAX,
-                column: u32::MAX,
-            };
             if let Some(Object::Table(new)) = current
                 && new.rows() == old.rows()
                 && new.columns() == old.columns()
             {
-                for cell in changes.cells.range(start..=end) {
+                for cell in changes.cells.table(table) {
                     if !old.same_value(new, cell.row, cell.column) {
-                        results.remove(cell);
+                        results.remove(&cell);
                     }
                 }
             } else {
-                for (cell, _) in self.results.range(start..=end) {
-                    results.remove(cell);
-                }
+                results.remove_table(table);
             }
         }
         results
@@ -520,6 +692,7 @@ impl Document {
             computing,
             spills: BTreeMap::new(),
             withdrawn: BTreeSet::new(),
+            retained: CellSet::new(),
             pending: base.pending.clone(),
             outcomes: base.outcomes.clone(),
             recalculate_on_load: base.recalculate_on_load,
@@ -553,6 +726,29 @@ impl Document {
         updates: impl IntoIterator<Item = (CellAddress, CalculatedValue)>,
         cancel: &AtomicBool,
     ) -> Result<Snapshot, ModelError> {
+        if cancel.load(Ordering::Acquire) {
+            return Err(ModelError::Cancelled);
+        }
+        drop(self.check_round(&calculation)?);
+        let mut results = CellMap::new();
+        for (address, value) in updates {
+            if cancel.load(Ordering::Acquire) {
+                return Err(ModelError::Cancelled);
+            }
+            if results.insert(address, value).is_some() {
+                return Err(ModelError::DuplicateCell(address));
+            }
+        }
+        self.publish_results(calculation, results, cancel)
+    }
+
+    /// Publishes whole blocks. Blocks whose values did not change stay shared with the base snapshot.
+    pub fn publish_results(
+        &self,
+        calculation: Calculation,
+        updates: CellMap<CalculatedValue>,
+        cancel: &AtomicBool,
+    ) -> Result<Snapshot, ModelError> {
         let checkpoint = || {
             if cancel.load(Ordering::Acquire) {
                 Err(ModelError::Cancelled)
@@ -563,45 +759,29 @@ impl Document {
         checkpoint()?;
         drop(self.check_round(&calculation)?);
         let base = &calculation.base;
-        let mut results = base.results.clone();
-        let mut visited = BTreeSet::new();
-        let mut changed = BTreeSet::new();
-        for (address, mut value) in updates {
-            checkpoint()?;
-            if !visited.insert(address) {
-                return Err(ModelError::DuplicateCell(address));
-            }
-            if calculation.withdrawn.contains(&address)
-                && calculation.outcomes.contains_key(&address)
-            {
+        for address in calculation.outcomes.keys() {
+            if calculation.withdrawn.contains(&address) && updates.contains_key(&address) {
                 return Err(ModelError::InvalidCell(address));
-            }
-            let Object::Table(table) = base.model().object(address.table)? else {
-                return Err(ModelError::InvalidCell(address));
-            };
-            if address.row >= table.rows() || address.column >= table.columns() {
-                return Err(ModelError::InvalidCell(address));
-            }
-            if let Some(group) = table.formula_region(address.row, address.column)
-                && group.fixed()
-                && calculation.spills.get(&origin(group.range(address.table)))
-                    != Some(&group.range(address.table))
-            {
-                return Err(ModelError::InvalidCell(address));
-            }
-            if matches!(value, CalculatedValue::Number(x) if !x.is_finite()) {
-                return Err(ModelError::InvalidNumber(address));
-            }
-            base.model().apply_precision(address, &mut value)?;
-            if base.result(address) != Some(&value) || !base.confirmed.contains(&address) {
-                results.insert(address, value);
-                changed.insert(address);
             }
         }
+        let updates = calculation.settled(updates, checkpoint)?;
+        let mut differing = CellMap::new();
+        for strip in updates.strips() {
+            checkpoint()?;
+            let (rows, values) = base.differences(strip);
+            differing.put(strip.table, strip.first_row, strip.column, rows, values);
+        }
+        let mut results = base.results.clone();
+        results.merge(&differing);
+        let mut visited = CellSet::from(&updates);
+        visited.merge(&calculation.retained);
+        let mut changed = visited.clone();
+        changed.subtract(&base.confirmed);
+        changed.merge(&CellSet::from(&differing));
         checkpoint()?;
         let mut confirmed = base.confirmed.clone();
         let mut spills = base.spills.clone();
-        let mut claimed = BTreeSet::new();
+        let mut claimed = CellSet::new();
         for (&anchor, &region) in &calculation.spills {
             let Object::Table(sheet) = base.model().object(anchor.table)? else {
                 return Err(ModelError::InvalidCell(anchor));
@@ -648,29 +828,31 @@ impl Document {
         }
         let mut pending = calculation.pending.clone();
         let mut outcomes = calculation.outcomes.clone();
-        for cell in visited {
-            checkpoint()?;
-            pending.remove(&cell);
-            outcomes.remove(&cell);
-            confirmed.insert(cell);
+        pending.subtract(&visited);
+        outcomes.subtract(&visited);
+        confirmed.merge(&visited);
+        checkpoint()?;
+        for (cell, state) in outcomes.iter().filter(|(cell, _)| pending.contains(cell)) {
+            if base.outcomes.get(&cell) != Some(state) {
+                changed.insert(cell);
+            }
+            if results.remove(&cell).is_some() {
+                changed.insert(cell);
+            }
         }
-        for cell in &pending {
-            checkpoint()?;
-            if outcomes.get(cell) != base.outcomes.get(cell) {
-                changed.insert(*cell);
+        for cell in base.outcomes.keys() {
+            if pending.contains(&cell) && !outcomes.contains_key(&cell) {
+                changed.insert(cell);
             }
-            if outcomes.contains_key(cell) && results.remove(cell).is_some() {
-                changed.insert(*cell);
-            }
-            if confirmed.remove(cell).is_some() {
-                changed.insert(*cell);
-            }
-            if let Some(&range) = spills.get(cell) {
-                for member in members(range).skip(1) {
-                    checkpoint()?;
-                    if confirmed.remove(&member).is_some() {
-                        changed.insert(member);
-                    }
+        }
+        let expired = confirmed.common(&pending);
+        confirmed.subtract(&expired);
+        changed.merge(&expired);
+        for (_, &range) in spills.iter().filter(|(anchor, _)| pending.contains(anchor)) {
+            for member in members(range).skip(1) {
+                checkpoint()?;
+                if confirmed.remove(&member) {
+                    changed.insert(member);
                 }
             }
         }

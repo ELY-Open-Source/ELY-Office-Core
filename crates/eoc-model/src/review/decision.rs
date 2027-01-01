@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::ops::Range;
 
 use crate::{
@@ -31,7 +32,7 @@ fn splice(
 fn decide_paragraph(
     tx: &mut Transaction<'_>,
     id: ObjectId,
-    selected: Option<RevisionId>,
+    selected: Option<&HashSet<RevisionId>>,
     decision: ReviewDecision,
 ) -> Result<(), ModelError> {
     let target = EditTarget::Object(id);
@@ -57,7 +58,7 @@ fn decide_paragraph(
         let end = start
             .checked_add(bytes.len())
             .ok_or(ModelError::ResourceLimit)?;
-        if selected.is_some_and(|key| key != revision.id) {
+        if selected.is_some_and(|keys| !keys.contains(&revision.id)) {
             let mut remaining = revision.clone();
             remaining.bytes = start..end;
             kept.push(remaining);
@@ -145,25 +146,57 @@ impl Document {
         revision: Option<RevisionId>,
         decision: ReviewDecision,
     ) -> Result<Snapshot, ModelError> {
+        self.decide(expected, revision.map(|key| HashSet::from([key])), decision)
+    }
+
+    /// Decides these revisions as one step and leaves every other one open.
+    pub fn review_selected(
+        &self,
+        expected: Version,
+        revisions: &[RevisionId],
+        decision: ReviewDecision,
+    ) -> Result<Snapshot, ModelError> {
+        self.decide(
+            expected,
+            Some(revisions.iter().copied().collect()),
+            decision,
+        )
+    }
+
+    fn decide(
+        &self,
+        expected: Version,
+        selected: Option<HashSet<RevisionId>>,
+        decision: ReviewDecision,
+    ) -> Result<Snapshot, ModelError> {
         self.edit(expected, |tx| {
             let model = tx.model();
             model.check_complete()?;
             model.validate_revisions()?;
             let mut affected = Vec::new();
+            let mut found = HashSet::new();
             for &id in model.order() {
-                if model
-                    .revisions(id)?
-                    .iter()
-                    .any(|r| revision.is_none_or(|key| key == r.id))
-                {
-                    affected.push(id);
+                let before = affected.len();
+                for revision in model.revisions(id)? {
+                    if selected
+                        .as_ref()
+                        .is_none_or(|keys| keys.contains(&revision.id))
+                    {
+                        found.insert(revision.id);
+                        if affected.len() == before {
+                            affected.push(id);
+                        }
+                    }
                 }
             }
-            if revision.is_some() && affected.is_empty() {
+            if selected
+                .as_ref()
+                .is_some_and(|keys| keys.is_empty() || found.len() != keys.len())
+            {
                 return Err(ModelError::InvalidLocation);
             }
             for id in affected {
-                decide_paragraph(tx, id, revision, decision)?;
+                decide_paragraph(tx, id, selected.as_ref(), decision)?;
             }
             tx.model().validate_revisions()
         })

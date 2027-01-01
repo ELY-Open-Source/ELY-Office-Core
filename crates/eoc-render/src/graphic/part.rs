@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use super::{
     Builder, Command, Ink, PlacedText, Rect, RenderError, Result, Surface, Target, slide_text,
 };
@@ -143,6 +145,7 @@ impl Builder<'_> {
             area: bounds,
             shadow: None,
             flips: [false; 2],
+            digest: OnceLock::new(),
         };
         let command = Command {
             target: Target::Drawing(id),

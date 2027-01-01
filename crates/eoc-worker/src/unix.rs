@@ -20,6 +20,10 @@ impl Channel {
         self.0.try_clone().map(Self)
     }
 
+    pub(super) fn into_socket(self) -> UnixStream {
+        self.0
+    }
+
     pub(super) fn close(&self) -> io::Result<()> {
         match self.0.shutdown(Shutdown::Both) {
             Err(error) if error.kind() == io::ErrorKind::NotConnected => Ok(()),
@@ -93,11 +97,11 @@ pub(super) fn inherited(parent_pid: u32) -> io::Result<Channel> {
     Channel::new(private_socket(descriptor, parent_pid)?)
 }
 
-/// Sends the key of a new link together with the worker's end of it.
+/// Sends one descriptor together with the key that names it.
 pub(super) fn grant(
     socket: &UnixStream,
     key: [u8; KEY_BYTES],
-    client: &UnixStream,
+    descriptor: &impl AsFd,
 ) -> io::Result<()> {
     let mut key = key;
     let mut part = libc::iovec {
@@ -122,7 +126,7 @@ pub(super) fn grant(
         (*header).cmsg_len = libc::CMSG_LEN(FD_BYTES) as _;
         libc::CMSG_DATA(header)
             .cast::<RawFd>()
-            .write_unaligned(client.as_raw_fd());
+            .write_unaligned(descriptor.as_fd().as_raw_fd());
         libc::sendmsg(socket.as_raw_fd(), &message, flags)
     };
     match sent {
@@ -137,6 +141,16 @@ pub(super) fn adopt(
     socket: &UnixStream,
     parent_pid: u32,
 ) -> io::Result<Option<(Channel, [u8; KEY_BYTES])>> {
+    let Some((descriptor, key)) = receive(socket)? else {
+        return Ok(None);
+    };
+    Ok(Some((
+        Channel::new(private_socket(descriptor, parent_pid)?)?,
+        key,
+    )))
+}
+
+pub(super) fn receive(socket: &UnixStream) -> io::Result<Option<(OwnedFd, [u8; KEY_BYTES])>> {
     let mut key = [0_u8; KEY_BYTES];
     let mut part = libc::iovec {
         iov_base: key.as_mut_ptr().cast(),
@@ -186,10 +200,7 @@ pub(super) fn adopt(
     if unsafe { libc::fcntl(descriptor.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(Some((
-        Channel::new(private_socket(descriptor, parent_pid)?)?,
-        key,
-    )))
+    Ok(Some((descriptor, key)))
 }
 
 #[cfg(test)]

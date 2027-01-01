@@ -462,7 +462,7 @@ impl Model {
                 return Err(denied(id));
             }
         }
-        for &cell in &changes.cells {
+        for cell in changes.cells.iter() {
             self.check_locked_cell(cell)?;
         }
         Ok(())

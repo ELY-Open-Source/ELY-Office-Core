@@ -7,6 +7,7 @@ enum Attribute<'a> {
     Unlocked,
     Direction(u8, u8),
     Number(&'a str),
+    Look(&'a Arc<CellLook>),
 }
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
@@ -16,6 +17,7 @@ struct Column<'a> {
     unlocked: bool,
     direction: (u8, u8),
     code: Option<&'a str>,
+    look: Option<&'a Arc<CellLook>>,
 }
 
 fn defaults(grid: &WorksheetGrid) -> Result<BTreeMap<u32, Column<'_>>> {
@@ -30,7 +32,11 @@ fn defaults(grid: &WorksheetGrid) -> Result<BTreeMap<u32, Column<'_>>> {
         .chain(grid.directions().map(|(r, c, d)| {
             let (reading, rotation) = direction(d);
             (r, c, Attribute::Direction(reading, rotation))
-        }));
+        }))
+        .chain(
+            grid.looks()
+                .map(|(r, c, look)| (r, c, Attribute::Look(look))),
+        );
     for (rows, columns, attribute) in attrs {
         remaining = remaining.checked_sub(160).ok_or(Error::Limit)?;
         let edges = spans.entry(attribute).or_default();
@@ -53,6 +59,7 @@ fn defaults(grid: &WorksheetGrid) -> Result<BTreeMap<u32, Column<'_>>> {
                         Attribute::Unlocked => column.unlocked = true,
                         Attribute::Direction(r, t) => column.direction = (r, t),
                         Attribute::Number(code) => column.code = Some(code),
+                        Attribute::Look(look) => column.look = Some(look),
                     }
                 }
             }
@@ -112,6 +119,9 @@ pub(super) fn changes(
         }
         if a.code != b.code {
             xf.number = styles.numbers.resolve(&styles.formats.numbers, b.code)?
+        }
+        if a.look != b.look {
+            xf.look = b.look.cloned();
         }
         let next = styles.index(xf)?;
         let next = (next != index).then_some(next);

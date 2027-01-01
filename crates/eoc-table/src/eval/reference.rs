@@ -5,7 +5,7 @@ use eoc_model::DefinedName;
 
 use super::{
     Binary, CellAddress, CellRange, Engine, EvalError, Expr, Formula, MAX_SOURCE, MAX_WORK, Model,
-    ModelError, ObjectId, Operand, Result, Shape, Unary, Value, single, start, table,
+    ModelError, Object, ObjectId, Operand, Result, Shape, Unary, Value, single, start, table,
 };
 use crate::formula::{self, Reference, Target};
 
@@ -286,7 +286,14 @@ impl Engine<'_> {
         let value = self.value(anchor)?;
         self.probed.insert(anchor, value);
         let Some(span) = (self.spill)(anchor) else {
-            return Ok(Operand::error("#REF!"));
+            // Excel reads a formula that does not spill, or cannot, as its own cell.
+            let formula = matches!(self.model.object(anchor.table), Ok(Object::Table(sheet))
+                if sheet.formula(anchor.row, anchor.column).is_some());
+            return Ok(if formula {
+                Operand::area(*area)
+            } else {
+                Operand::error("#REF!")
+            });
         };
         if start(span) != anchor || !span.fits(table(self.model, anchor.table)?) {
             return Ok(Operand::error("#REF!"));

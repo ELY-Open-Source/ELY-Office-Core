@@ -438,7 +438,7 @@ fn changes(source: &Snapshot, result: &Snapshot) -> Value {
         "updated": set.updated.iter().map(|&id| before.object(id)).collect::<Vec<_>>(),
         "removed": set.removed.iter().map(|&id| before.object(id)).collect::<Vec<_>>(),
         "inserted": set.inserted.iter().map(|&id| after.object(id)).collect::<Vec<_>>(),
-        "cells": set.cells.iter().map(|&at| after.cell(at)).collect::<Vec<_>>(),
+        "cells": set.cells.iter().map(|at| after.cell(at)).collect::<Vec<_>>(),
         "slides": set.slides.iter().map(|&id| after.slide(id)).collect::<Vec<_>>(),
         "workbook": set.workbook,
     })

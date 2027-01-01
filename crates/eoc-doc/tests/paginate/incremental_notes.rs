@@ -104,6 +104,7 @@ fn note(at: usize, body: &str, foot: bool) -> TextReference {
     let item = Note {
         citation: None,
         body: body.into(),
+        format: Default::default(),
     };
     TextReference {
         bytes: at..at,

@@ -41,6 +41,20 @@ pub(super) enum Op {
     Export,
     Play,
     Media,
+    SetLimits = 48,
+    Quotas,
+    OpenFile,
+    SaveFile,
+    #[cfg(feature = "isolation-probe")]
+    Probe,
+    FileStatus = 56,
+    Encode,
+    MarkSaved,
+    Capture,
+    Rebuild,
+    CreateDocument = 64,
+    Apply,
+    Ask,
 }
 
 /// Whose numbering a request follows, and whether a repeat may run again.
@@ -66,7 +80,7 @@ pub(super) struct Lane {
 }
 
 impl Op {
-    fn decode(value: u8) -> Result<Self, Error> {
+    pub(super) fn decode(value: u8) -> Result<Self, Error> {
         use Op::*;
         [
             Start,
@@ -100,6 +114,20 @@ impl Op {
             Export,
             Play,
             Media,
+            SetLimits,
+            Quotas,
+            OpenFile,
+            SaveFile,
+            #[cfg(feature = "isolation-probe")]
+            Probe,
+            FileStatus,
+            Encode,
+            MarkSaved,
+            Capture,
+            Rebuild,
+            CreateDocument,
+            Apply,
+            Ask,
         ]
         .into_iter()
         .find(|op| *op as u8 == value)
@@ -116,8 +144,12 @@ impl Op {
             Start | Standby | Batch | Resume => Class::Greeting,
             Takeover | OpenSession | CloseSession | Shutdown => Class::Process,
             NewDocument | CloseDocument | InsertAtom | Undo | Redo | Restore | OpenResource
-            | AttachFont | Play => Class::Session,
-            Inspect | Outcome | Sync | Share | Render | Export | Media => Class::Query,
+            | AttachFont | Play | SetLimits | OpenFile | SaveFile | MarkSaved | Rebuild
+            | CreateDocument | Apply => Class::Session,
+            Inspect | Outcome | Sync | Share | Render | Export | Media | Quotas | FileStatus
+            | Encode | Capture | Ask => Class::Query,
+            #[cfg(feature = "isolation-probe")]
+            Probe => Class::Query,
             Confirm | Cancel | Credit | Release | Chunk | Event | Withdraw => Class::Notice,
         }
     }
@@ -146,16 +178,43 @@ impl Op {
         self.edits()
             || matches!(
                 self,
-                CloseDocument | AttachFont | Render | Export | Play | Media | Release
+                CloseDocument
+                    | AttachFont
+                    | Render
+                    | Export
+                    | Play
+                    | Media
+                    | Release
+                    | FileStatus
+                    | Encode
+                    | MarkSaved
+                    | Capture
+                    | SaveFile
+                    | Apply
+                    | Ask
             )
     }
 
     pub(super) fn needs_session(self) -> bool {
         use Op::*;
+        #[cfg(feature = "isolation-probe")]
+        if self == Probe {
+            return true;
+        }
         self.needs_document()
             || matches!(
                 self,
-                CloseSession | NewDocument | OpenResource | Sync | Share | Withdraw
+                CloseSession
+                    | NewDocument
+                    | OpenResource
+                    | Sync
+                    | Share
+                    | Withdraw
+                    | SetLimits
+                    | Quotas
+                    | OpenFile
+                    | Rebuild
+                    | CreateDocument
             )
     }
 
@@ -163,13 +222,36 @@ impl Op {
         self.locates() || matches!(self, Self::Restore | Self::Shutdown)
     }
 
-    /// Refusals of these requests name the place that caused them.
+    /// Refusals of these requests name the place or the quota that caused them.
     pub(super) fn locates(self) -> bool {
         use Op::*;
         matches!(
             self,
-            OpenResource | AttachFont | Render | Export | Play | Media
+            OpenResource
+                | AttachFont
+                | Render
+                | Export
+                | Play
+                | Media
+                | OpenFile
+                | SaveFile
+                | Encode
+                | Capture
+                | Rebuild
+                | CreateDocument
+                | Apply
+                | Ask
         )
+    }
+
+    /// Work on document content, which runs under the limits of its session.
+    pub(super) fn measured(self) -> bool {
+        self.locates() || self.edits()
+    }
+
+    /// The payload ends with one lent file.
+    pub(super) fn takes_file(self) -> bool {
+        matches!(self, Self::OpenFile | Self::SaveFile)
     }
 
     pub(super) fn edits(self) -> bool {
@@ -203,6 +285,7 @@ pub(super) enum Status {
     Cancelled,
     DeviceLost,
     IoError,
+    NotIsolated = 32,
 }
 
 impl Status {
@@ -229,6 +312,7 @@ impl Status {
             Cancelled,
             DeviceLost,
             IoError,
+            NotIsolated,
         ]
         .into_iter()
         .find(|status| *status as u8 == value)
@@ -256,6 +340,7 @@ impl Status {
             Error::LossySave => Self::LossySave,
             Error::Cancelled => Self::Cancelled,
             Error::DeviceLost => Self::DeviceLost,
+            Error::NotIsolated => Self::NotIsolated,
         }
     }
 
@@ -278,6 +363,7 @@ impl Status {
             Self::LossySave => Error::LossySave,
             Self::Cancelled => Error::Cancelled,
             Self::DeviceLost => Error::DeviceLost,
+            Self::NotIsolated => Error::NotIsolated,
             Self::IoError => Error::Io(io::ErrorKind::Other.into()),
             Self::Corrupt | Self::VersionMismatch => Error::Corrupt,
         })

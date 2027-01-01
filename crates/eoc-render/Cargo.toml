@@ -6,6 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+gpu = ["dep:wgpu", "dep:windows"]
+
 [dependencies]
 png.workspace = true
 gif.workspace = true
@@ -17,9 +20,22 @@ ttf-parser.workspace = true
 roxmltree.workspace = true
 eoc-text = { path = "../eoc-text" }
 eoc-model = { path = "../eoc-model" }
+sha2.workspace = true
+wgpu = { workspace = true, optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, optional = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Security",
+] }
 
 [target.'cfg(unix)'.dev-dependencies]
 libc.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
+windows = { workspace = true, features = ["Win32_Graphics_Direct3D"] }
 windows-sys = { workspace = true, features = ["Win32_System_Memory"] }

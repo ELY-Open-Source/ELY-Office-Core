@@ -373,6 +373,9 @@ fn paragraph(
             Some(format!(r#"<w:bidi xmlns:w="{w}" w:val="{value}"/>"#)),
         ));
     }
+    if a.line != b.line {
+        changes.push(("spacing", b.line.map(|line| super::write::spacing(w, line))));
+    }
     if a.horizontal != b.horizontal {
         let new = b.horizontal.map(|align| {
             let name = match align {
@@ -410,10 +413,24 @@ fn paragraph(
             };
             return edits.append(block, value);
         }
-        apply(block, w, "pPr", &["bidi", "jc", "cnfStyle"], changes, edits)?;
+        apply(
+            block,
+            w,
+            "pPr",
+            &["bidi", "spacing", "jc", "cnfStyle"],
+            changes,
+            edits,
+        )?;
         return edits.append(block, run);
     }
-    apply(block, w, "pPr", &["bidi", "jc", "cnfStyle"], changes, edits)?;
+    apply(
+        block,
+        w,
+        "pPr",
+        &["bidi", "spacing", "jc", "cnfStyle"],
+        changes,
+        edits,
+    )?;
     if from != to {
         word::update(block, w, from, to, None, edits)?;
     }

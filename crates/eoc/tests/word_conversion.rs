@@ -1,6 +1,6 @@
 use eoc::model::{
-    Break, ContentControl, NamedStyle, Object, ParagraphProperties, Style, StyleKind, Theme,
-    ThemeColor, ThemeFont,
+    Break, CellLayout, ContentControl, NamedStyle, Object, ParagraphProperties, PreferredWidth,
+    Style, StyleKind, Table, TableLayout, Theme, ThemeColor, ThemeFont,
 };
 use eoc::{
     Conformance, ConversionEffect, ConversionSubject, FileError, FileFormat, OdfVersion,
@@ -124,6 +124,81 @@ fn conversion_lists_new_manual_breaks_theme_and_controls_before_flattening() -> 
             session.plan_conversion(&changed, FileFormat::Odt(OdfVersion::V1_4)),
             Err(FileError::ReadOnly)
         ));
+    }
+    Ok(())
+}
+
+#[test]
+fn odt_tables_keep_column_widths_and_list_the_preferred_widths_they_lose() -> Result<()> {
+    use PreferredWidth::{Auto, Percent, Twips};
+    let table = |fixed, whole, cells: [Option<PreferredWidth>; 2], nested| {
+        let mut table = Table::new(1, 2).unwrap();
+        let mut layout = TableLayout {
+            fixed,
+            preferred_width: whole,
+            widths: vec![1500, 3000],
+            ..Default::default()
+        };
+        for (column, preferred_width) in (0..).zip(cells) {
+            let cell = CellLayout {
+                preferred_width,
+                ..Default::default()
+            };
+            layout.cells.insert((0, column), cell);
+        }
+        if let Some(child) = nested {
+            layout.cells.entry((0, 1)).or_default().nested = vec![(0, child)];
+        }
+        table.set_document_layout(layout).unwrap();
+        table
+    };
+    let own = [Some(Twips(1500)), Some(Twips(3000))];
+    let plain = table(true, None, [None; 2], None);
+    for (input, output) in [
+        (table(true, Some(Twips(4500)), own, None), Some(&plain)),
+        (table(false, Some(Auto), own, None), Some(&plain)),
+        (table(true, None, own, None), Some(&plain)),
+        (
+            table(true, None, [None; 2], Some(table(true, None, own, None))),
+            Some(&table(true, None, [None; 2], Some(plain.clone()))),
+        ),
+        (table(true, Some(Percent(5000)), [None; 2], None), None),
+        (table(true, Some(Twips(9000)), own, None), None),
+        (table(true, None, [Some(Twips(3000)), None], None), None),
+    ] {
+        let mut session = Session::default();
+        let file = session.create(FileFormat::Docx(Conformance::Transitional))?;
+        let doc = session.document(file)?;
+        let before = doc.snapshot()?;
+        let mut added = None;
+        let edit = doc.edit(before.version(), |tx| {
+            added = Some(tx.insert(Object::Table(input.clone()))?);
+            Ok(())
+        })?;
+        let plan = session.plan_conversion(&edit, FileFormat::Odt(OdfVersion::V1_4))?;
+        let listed = plan.differences().iter().any(|d| {
+            d.subject == ConversionSubject::PreferredWidths(added.unwrap())
+                && d.effect == ConversionEffect::Flatten
+        });
+        assert_eq!(listed, output.is_some(), "{input:?}");
+        let result = plan.encode_confirmed();
+        let Some(output) = output else {
+            assert_eq!(result, Err(FileError::Unrepresentable), "{input:?}");
+            continue;
+        };
+        let mut next = Session::default();
+        let target = next.open_bytes(&result?)?;
+        let written = next.document(target)?.snapshot()?;
+        let model = written.model();
+        let tables = model
+            .order()
+            .iter()
+            .filter_map(|&id| match model.object(id) {
+                Ok(Object::Table(table)) => Some(table),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(tables, [output]);
     }
     Ok(())
 }

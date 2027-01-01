@@ -3,10 +3,10 @@ use std::num::NonZeroU64;
 
 use eoc_model::{Object, SlideTransition, TransitionEffect};
 use eoc_render::{
-    CpuTile, DeviceRect, DisplayList, EMU_PER_LOGICAL_PX, Layout, Viewport, simd::Kernels,
+    CpuTile, DeviceRect, DisplayList, Draw, EMU_PER_LOGICAL_PX, Layout, Viewport, simd::Kernels,
 };
 use eoc_show::morph::{self, Morph};
-use eoc_show::preview::{self, Layer, compose_until};
+use eoc_show::preview::{self, Layer, compose_onto};
 use eoc_show::timeline::{Frame, Part};
 use eoc_show::transition::{PreviewError, preview_until};
 
@@ -91,17 +91,51 @@ impl Canvas {
         Ok(self.list.tile(self.area, &page.rgba)?)
     }
 
-    fn page(&self, color: [u8; 4]) -> Result<ImagePage> {
+    fn page(&self, color: [u8; 4], cancelled: &mut dyn FnMut() -> bool) -> Result<ImagePage> {
         let DeviceRect { width, height, .. } = self.area;
         let count = width as usize * height as usize;
-        let mut pixels = Vec::new();
-        pixels.try_reserve_exact(count).map_err(|_| Error::Limit)?;
-        pixels.resize(count, bitmap::premultiply(color));
         Ok(ImagePage {
             width,
             height,
-            rgba: pixels.into_flattened(),
+            rgba: bitmap::plain(count, bitmap::premultiply(color), cancelled)?,
         })
+    }
+
+    /// One object of the scene on its own, no larger than what it draws.
+    fn object(
+        &self,
+        output: &mut Output<'_>,
+        slide: SlideId,
+        root: usize,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<Option<CpuTile>> {
+        let scene = &output.scenes[&slide];
+        match &scene.roots[root] {
+            scene::Root::Drawing(id) => {
+                let key = self.list.key();
+                let draw = Draw::Drawing {
+                    id: *id,
+                    angle: 0,
+                    rgba: [0, 0, 0, 255],
+                };
+                let list = DisplayList::with_fonts(
+                    output.snapshot,
+                    0,
+                    key.layout,
+                    key.viewport,
+                    &[draw],
+                    output.fonts,
+                )?;
+                let area = bitmap::covered(&list);
+                Ok(area.map(|area| list.paint(area, LIMIT)).transpose()?)
+            }
+            scene::Root::Structured(index) => {
+                let item = &scene.items[*index];
+                let (area, rgba) =
+                    bitmap::structured(self.area, output.size, item, output.fonts, cancelled)?;
+                Ok(Some(self.list.tile(area, &rgba)?))
+            }
+        }
     }
 }
 
@@ -112,25 +146,20 @@ impl Output<'_> {
         frame: &Frame,
         color: [u8; 4],
         cancelled: &mut dyn FnMut() -> bool,
-    ) -> FrameResult<CpuTile> {
+    ) -> FrameResult<ImagePage> {
         let slide = frame.slide;
         let model = self.snapshot.model();
         let scene = self
             .scenes
             .get(&slide)
             .ok_or(Error::UnsupportedSlide(slide))?;
-        let part = |roots| Scenery {
+        let backdrop = Scenery {
             snapshot: self.snapshot,
             size: self.size,
-            background: None,
-            fields: &[],
-            roots,
-            items: &scene.items,
-        };
-        let backdrop = Scenery {
             background: scene.background.as_ref(),
             fields: &scene.fields,
-            ..part(&[])
+            roots: &[],
+            items: &scene.items,
         };
         let id = |root: &scene::Root| match root {
             scene::Root::Drawing(id) => *id,
@@ -145,19 +174,31 @@ impl Output<'_> {
             return Err(FrameError::UnsupportedPart(*id));
         }
         let moves = |root: &scene::Root| frame.layers.contains_key(&(id(root), Part::Object));
-        let mut page = canvas.page(color)?;
+        let mut page = canvas.page(color, cancelled)?;
         let (bounds, dpi) = (canvas.bounds, canvas.dpi);
         scenery(&backdrop, self.fonts, &mut page, bounds, dpi, cancelled)?;
-        for run in scene.roots.chunk_by(|a, b| !moves(a) && !moves(b)) {
-            if !moves(&run[0]) {
-                scenery(&part(run), self.fonts, &mut page, bounds, dpi, cancelled)?;
+        let runs: Vec<_> = scene
+            .roots
+            .chunk_by(|a, b| !moves(a) && !moves(b))
+            .map(|run| (run.len(), moves(&run[0]).then(|| id(&run[0]))))
+            .collect();
+        let mut first = 0;
+        for (count, moving) in runs {
+            let start = first;
+            first += count;
+            let Some(id) = moving else {
+                let scene = &self.scenes[&slide];
+                let still = Scenery {
+                    snapshot: self.snapshot,
+                    size: self.size,
+                    background: None,
+                    fields: &[],
+                    roots: &scene.roots[start..first],
+                    items: &scene.items,
+                };
+                scenery(&still, self.fonts, &mut page, bounds, dpi, cancelled)?;
                 continue;
-            }
-            let id = id(&run[0]);
-            let mut layer = canvas.page([0; 4])?;
-            scenery(&part(run), self.fonts, &mut layer, bounds, dpi, cancelled)?;
-            let below = canvas.tile(&page)?;
-            let moving = canvas.tile(&layer)?;
+            };
             let bounds = match model.object(id)? {
                 Object::Drawing(_) => {
                     let shape = model.slide_geometry(id)?;
@@ -165,18 +206,18 @@ impl Output<'_> {
                 }
                 _ => model.slide_frame(id)?.ok_or(Error::UnsupportedObject(id))?,
             };
-            // One moving object at a time keeps two page tiles in memory, however many move.
-            let layers = [
-                Layer::Static(&below),
-                Layer::Animated {
-                    tile: &moving,
-                    target: (id, Part::Object),
-                    bounds,
-                },
-            ];
-            page.rgba = compose_until(frame, &layers, cancelled).map_err(FrameError::Compose)?;
+            let Some(tile) = canvas.object(self, slide, start, cancelled)? else {
+                continue;
+            };
+            let layer = Layer::Animated {
+                tile: &tile,
+                target: (id, Part::Object),
+                bounds,
+            };
+            compose_onto(frame, &[layer], &mut page.rgba, cancelled)
+                .map_err(FrameError::Compose)?;
         }
-        Ok(canvas.tile(&page)?)
+        Ok(page)
     }
 
     fn morph(
@@ -207,10 +248,16 @@ impl Output<'_> {
         let pixels = plan
             .frame_until(self.fonts, viewport, progress, &images, cancelled)
             .map_err(FrameError::Morph)?;
-        let below = canvas.tile(&canvas.page(color)?)?;
-        let above = canvas.list.tile(canvas.area, &pixels)?;
-        let layers = [Layer::Static(&below), Layer::Static(&above)];
-        compose_until(to, &layers, cancelled).map_err(FrameError::Compose)
+        let mut page = canvas.page(color, cancelled)?;
+        for (below, above) in page
+            .rgba
+            .chunks_mut(4 * 1_048_576)
+            .zip(pixels.chunks(4 * 1_048_576))
+        {
+            checkpoint(cancelled)?;
+            Kernels::active().blend(below, above);
+        }
+        Ok(page.rgba)
     }
 
     /// Draw one moment of a presentation. The output must cover every slide it shows.
@@ -226,10 +273,7 @@ impl Output<'_> {
         let canvas = Canvas::new(self, resolution)?;
         let color = options.background;
         let mut rgba = match entrance {
-            None => {
-                let page = self.still(&canvas, frame, color, cancelled)?;
-                page.pixels().to_vec()
-            }
+            None => self.still(&canvas, frame, color, cancelled)?.rgba,
             Some(Entrance {
                 from,
                 transition,
@@ -241,14 +285,17 @@ impl Output<'_> {
                     let pages = [from, frame];
                     self.morph(&canvas, pages, mode, progress, color, cancelled)?
                 } else {
-                    let old = self.still(&canvas, from, color, cancelled)?;
-                    let new = self.still(&canvas, frame, color, cancelled)?;
+                    let old = canvas.tile(&self.still(&canvas, from, color, cancelled)?)?;
+                    let new = canvas.tile(&self.still(&canvas, frame, color, cancelled)?)?;
                     preview_until(transition, &old, &new, elapsed_ms, cancelled)
                         .map_err(FrameError::Transition)?
                 }
             }
         };
-        Kernels::active().straighten(&mut rgba);
+        // Nothing drawn over an opaque page can make it transparent.
+        if color[3] != 255 {
+            Kernels::active().straighten(&mut rgba);
+        }
         let image = ImagePage {
             width: canvas.area.width,
             height: canvas.area.height,

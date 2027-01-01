@@ -33,7 +33,7 @@ fn alpha(raw: &str) -> Option<u8> {
         .then(|| (percentage * 255. / 100.).round() as u8)
 }
 
-fn inherited<'a>(
+pub(super) fn inherited<'a>(
     frame: Node<'a, '_>,
     styles: &GraphicStyles<'a, '_>,
 ) -> BTreeMap<(&'a str, &'a str), &'a str> {

@@ -30,6 +30,8 @@ use crate::{ChangeSet, Model, ModelError, NEXT_ID, ObjectId, allocate};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SlideId(u64);
 
+crate::numbered!(SlideId);
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scoreboard {
     pub path: Option<String>,

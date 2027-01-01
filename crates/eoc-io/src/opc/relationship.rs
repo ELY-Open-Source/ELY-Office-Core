@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use eoc_model::quota::{self, Quota};
+
 use crate::xml::{escape, parse};
 use crate::{Conformance, Error, Parts, Result};
 
@@ -58,6 +60,34 @@ pub(crate) fn resolve(from: &str, target: &str) -> Result<String> {
     Ok(segments.join("/"))
 }
 
+fn check_depth(all: &Relations) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    let mut level = vec![String::new()];
+    let mut depth = 0u64;
+    loop {
+        let mut next = Vec::new();
+        for from in &level {
+            for link in all.get(from).into_iter().flat_map(BTreeMap::values) {
+                if link.external {
+                    continue;
+                }
+                // Links that resolve nowhere are refused where they are used.
+                if let Ok(target) = resolve(from, &link.target)
+                    && seen.insert(target.clone())
+                {
+                    next.push(target);
+                }
+            }
+        }
+        if next.is_empty() {
+            return Ok(());
+        }
+        depth += 1;
+        quota::admit(Quota::RelationDepth, depth)?;
+        level = next;
+    }
+}
+
 pub(super) fn read(parts: &Parts) -> Result<Relations> {
     let mut all = Relations::new();
     for file in parts.names().filter(|name| name.ends_with(".rels")) {
@@ -92,6 +122,7 @@ pub(super) fn read(parts: &Parts) -> Result<Relations> {
             }
         }
     }
+    check_depth(&all)?;
     Ok(all)
 }
 

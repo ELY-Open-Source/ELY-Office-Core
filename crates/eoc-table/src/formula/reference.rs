@@ -407,6 +407,22 @@ impl Formula {
         })
     }
 
+    /// The same program in a row further down. The caller has checked that the source there matches.
+    pub(crate) fn moved(&self, rows: i64) -> Self {
+        Self {
+            code: self.code.clone(),
+            offset: (self.offset.0 + rows, self.offset.1),
+        }
+    }
+
+    /// Whether filling this formula down by the given rows writes exactly this source.
+    pub(crate) fn fills(&self, source: &str, rows: i64, scratch: &mut String) -> bool {
+        scratch.clear();
+        write_shifted(self, self.offset.0 + rows, self.offset.1, scratch)
+            && scratch == source
+            && (source.len() <= super::MAX_UNITS || limit(source).is_ok())
+    }
+
     pub(crate) fn bound_reference(&self, index: usize) -> std::borrow::Cow<'_, Reference> {
         use std::borrow::Cow;
         let template = &self.references()[index];

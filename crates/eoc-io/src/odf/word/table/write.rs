@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use eoc_model::{Alignment, BorderStyle, CellDirection, CellLayout, RowLayout, VerticalAlign};
 
-use super::super::flow::points;
+use super::super::flow::{line_attribute, points};
 use super::*;
 use crate::xml::{Edits, escape};
 use text::FO;
@@ -227,25 +227,36 @@ impl Writer {
                 style.push_str(&format!(r#" table:{key}="{span}""#));
             }
         }
-        if cell.text.is_empty() && format.nested.is_empty() && format.horizontal.is_none() {
+        if cell.text.is_empty()
+            && format.nested.is_empty()
+            && format.horizontal.is_none()
+            && format.line.is_none()
+        {
             return push(xml, &format!("<table:table-cell{style}/>"));
         }
         if !cell.text.is_empty() && format.nested.is_empty() {
             style.push_str(r#" office:value-type="string""#);
         }
         push(xml, &format!("<table:table-cell{style}>"))?;
-        let paragraph = match format.horizontal {
-            Some(a) => {
-                let align = match a {
-                    Alignment::Start => "start",
-                    Alignment::End => "end",
-                    Alignment::Center => "center",
-                    Alignment::Justify => "justify",
-                    Alignment::Distribute => return Err(Error::Unrepresentable),
-                };
-                self.style("paragraph", &format!(r#"fo:text-align="{align}""#))?
-            }
-            None => String::new(),
+        let mut properties = Vec::new();
+        if let Some(a) = format.horizontal {
+            let align = match a {
+                Alignment::Start => "start",
+                Alignment::End => "end",
+                Alignment::Center => "center",
+                Alignment::Justify => "justify",
+                Alignment::Distribute => return Err(Error::Unrepresentable),
+            };
+            properties.push(format!(r#"fo:text-align="{align}""#));
+        }
+        if let Some(((space, name), value)) = format.line.map(line_attribute) {
+            let prefix = if space == STYLE { "style" } else { "fo" };
+            properties.push(format!(r#"{prefix}:{name}="{value}""#));
+        }
+        let paragraph = if properties.is_empty() {
+            String::new()
+        } else {
+            self.style("paragraph", &properties.join(" "))?
         };
         let mut nested = format.nested.iter().peekable();
         let mut count = 0;

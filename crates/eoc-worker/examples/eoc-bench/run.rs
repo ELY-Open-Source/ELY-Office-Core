@@ -10,13 +10,13 @@ use sha2::{Digest, Sha256};
 
 use crate::adapter::Program;
 use crate::clock::{self, Calibration};
-use crate::manifest::{self, Entry, Manifest, Site};
+use crate::manifest::{self, Entry, Input, Manifest, Site};
 use crate::memory::Trace;
-use crate::operation::Keyed;
-use crate::round::{Bench, Observation, clear};
+use crate::operation::{Endpoint, Keyed};
+use crate::round::{Bench, Observation, clear, workspace};
 use crate::sampling::{Attempt, Collected, Design, Side, collect};
 use crate::single::{Paths, accelerates};
-use crate::stats::{Bound, fingerprint};
+use crate::stats::{Bound, Quantiles, fingerprint};
 use crate::verdict::{
     Evidence, Finding, Group, Judgement, Metric, Scenario, Status, application, budget, judge,
 };
@@ -61,7 +61,7 @@ impl From<manifest::FieldError> for Error {
     }
 }
 
-type Result<T> = std::result::Result<T, Error>;
+pub type Result<T> = std::result::Result<T, Error>;
 
 pub fn sha256(path: &Path) -> Result<String> {
     let mut file = File::open(path)?;
@@ -87,6 +87,7 @@ pub struct Plan {
     programs: [String; 2],
     fonts: Vec<PathBuf>,
     limit: Option<Duration>,
+    trial: Option<Trial>,
     pub manifest: Manifest,
     /// Digest over the manifest, the plan, both programs and the fonts.
     pub digest: String,
@@ -94,23 +95,109 @@ pub struct Plan {
     pub frozen: bool,
 }
 
+fn strings(value: &Value) -> Option<Vec<String>> {
+    let list = value.as_array().map_or(&[][..], Vec::as_slice);
+    list.iter().map(|v| v.as_str().map(str::to_owned)).collect()
+}
+
 fn program(value: &Value, folder: &Path, key: &str) -> Result<Program> {
     let missing = || manifest::FieldError(format!("plan.{key}"));
     let path = folder.join(value["path"].as_str().ok_or_else(missing)?);
-    let args = value["args"].as_array().cloned().unwrap_or_default();
-    let args: Option<Vec<_>> = args.iter().map(|a| a.as_str().map(str::to_owned)).collect();
     Ok(Program {
         path: path.canonicalize()?,
-        args: args.ok_or_else(missing)?,
+        args: strings(&value["args"]).ok_or_else(missing)?,
+        processes: strings(&value["processes"]).ok_or_else(missing)?,
+        unreported: strings(&value["unreported"]).ok_or_else(missing)?,
     })
 }
 
-fn platform() -> String {
+/// A smaller development run. It describes what it measured and never counts as frozen.
+struct Trial {
+    scenarios: Vec<String>,
+    files: usize,
+    rounds: usize,
+    settle: Option<Duration>,
+    interval: Option<Duration>,
+}
+
+impl Trial {
+    fn read(value: &Value) -> Result<Option<Self>> {
+        if value.is_null() {
+            return Ok(None);
+        }
+        let error = |key: &str| manifest::FieldError(format!("plan.trial.{key}"));
+        let count = |key: &str| {
+            let n = value[key].as_u64().filter(|&n| n > 0);
+            n.map(|n| n as usize).ok_or_else(|| error(key))
+        };
+        let millis = |key: &str| value[key].as_u64().map(Duration::from_millis);
+        Ok(Some(Self {
+            scenarios: strings(&value["scenarios"])
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| error("scenarios"))?,
+            files: count("files")?,
+            rounds: count("rounds")?,
+            settle: millis("settle_ms"),
+            interval: millis("interval_ms"),
+        }))
+    }
+
+    fn apply(&self, manifest: &mut Manifest) {
+        let chosen = |id: &str| self.scenarios.iter().any(|s| s == id);
+        manifest.entries.retain(|e| chosen(&e.scenario.id));
+        manifest.desktop.retain(|(id, _)| chosen(id));
+        for entry in &mut manifest.entries {
+            entry.inputs.truncate(self.files);
+            entry.scenario.files = entry.inputs.len();
+            entry.settle = self.settle.unwrap_or(entry.settle);
+            entry.interval = self.interval.unwrap_or(entry.interval);
+        }
+    }
+}
+
+pub fn platform() -> String {
     let arch = match std::env::consts::ARCH {
         "aarch64" => "arm64",
         other => other,
     };
     format!("{}-{arch}", std::env::consts::OS)
+}
+
+/// Input paths are relative to the manifest.
+pub fn load(path: &Path, site: &Site) -> Result<Manifest> {
+    let mut read = manifest::read(&serde_json::from_slice(&fs::read(path)?)?, site)?;
+    let root = path.parent().unwrap_or(Path::new("."));
+    let inputs = read.entries.iter_mut().flat_map(|e| &mut e.inputs);
+    for path in inputs.flat_map(|i| &mut i.paths) {
+        *path = root.join(&*path);
+    }
+    Ok(read)
+}
+
+/// Scenarios share large inputs, so each file is read once.
+#[derive(Default)]
+pub struct Digests(BTreeMap<PathBuf, String>);
+
+impl Digests {
+    pub fn check(&mut self, input: &Input) -> Result<()> {
+        for (path, expected) in input.paths.iter().zip(&input.sha256) {
+            if !self.0.contains_key(path) {
+                self.0.insert(path.clone(), sha256(path)?);
+            }
+            if !self.0[path].eq_ignore_ascii_case(expected) {
+                return Err(Error::Changed(path.clone()));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The desktop part needs the external recorder and stays unverified here.
+pub fn desktop(id: &str, endpoint: Endpoint) -> Value {
+    json!({
+        "scenario": id, "status": "unavailable", "detail": "external_recorder",
+        "endpoint": endpoint.key(),
+    })
 }
 
 impl Plan {
@@ -151,19 +238,15 @@ impl Plan {
             hash.update(sha256(path)?);
         }
         let digest = hex(hash);
-        let mut read = manifest::read(&serde_json::from_slice(&manifest_bytes)?, &site)?;
-        let root = manifest.parent().unwrap_or(Path::new("."));
-        for path in read
-            .entries
-            .iter_mut()
-            .flat_map(|e| &mut e.inputs)
-            .flat_map(|i| &mut i.paths)
-        {
-            *path = root.join(&*path);
+        let mut read = load(manifest, &site)?;
+        let trial = Trial::read(&value["trial"])?;
+        if let Some(trial) = &trial {
+            trial.apply(&mut read);
         }
         Ok(Self {
-            frozen: recorded.as_ref().and_then(Value::as_str) == Some(&digest),
+            frozen: trial.is_none() && recorded.as_ref().and_then(Value::as_str) == Some(&digest),
             limit: value["limit_s"].as_u64().map(Duration::from_secs),
+            trial,
             site,
             candidate,
             baseline,
@@ -175,22 +258,19 @@ impl Plan {
     }
 
     fn check_inputs(&self) -> Result<()> {
+        let mut digests = Digests::default();
         for input in self.manifest.entries.iter().flat_map(|e| &e.inputs) {
-            for (path, expected) in input.paths.iter().zip(&input.sha256) {
-                if !sha256(path)?.eq_ignore_ascii_case(expected) {
-                    return Err(Error::Changed(path.clone()));
-                }
-            }
+            digests.check(input)?;
         }
         Ok(())
     }
 }
 
-struct Record<W: Write>(W);
+pub struct Record<W: Write>(pub W);
 
 impl<W: Write> Record<W> {
     /// Flushed line by line so that an interrupted run keeps what it measured.
-    fn line(&mut self, value: &Value) -> io::Result<()> {
+    pub fn line(&mut self, value: &Value) -> io::Result<()> {
         writeln!(self.0, "{value}")?;
         self.0.flush()
     }
@@ -242,6 +322,8 @@ struct Scenarios<'a> {
     bench: Bench<'a>,
     seed: u64,
     deadline: Option<Instant>,
+    /// Pairs per file of a development run.
+    rounds: Option<usize>,
 }
 
 impl Scenarios<'_> {
@@ -258,7 +340,9 @@ impl Scenarios<'_> {
                 .iter()
                 .map(|i| (i.family.clone(), i.name.clone()))
                 .collect(),
-            pairs_per_file: entry.scenario.pairs_per_file(),
+            pairs_per_file: self
+                .rounds
+                .unwrap_or_else(|| entry.scenario.pairs_per_file()),
         };
         let mut error = [0_f64; 2];
         let mut artifacts = std::collections::BTreeSet::new();
@@ -300,6 +384,11 @@ fn bound(b: Bound) -> Value {
     json!({"ratio": b.ratio, "upper": b.upper})
 }
 
+/// In nanoseconds, bytes or items per second.
+fn quantiles(q: Quantiles) -> Value {
+    json!({"p50": q.p50, "p95": q.p95})
+}
+
 fn word(status: Status, frozen: bool) -> String {
     // A rehearsal can show a failure but never prove a result.
     if status == Status::Pass && !frozen {
@@ -331,6 +420,8 @@ fn verdict(entry: &Entry, j: &Judgement, c: &Collected, error: f64, frozen: bool
     json!({
         "kind": "scenario", "scenario": entry.scenario.id, "finding": j.finding.key(), "gap": gap,
         "status": j.finding.status().map(|s| word(s, frozen)),
+        "candidate": j.comparison.as_ref().map(|c| quantiles(c.a)),
+        "baseline": j.comparison.as_ref().map(|c| quantiles(c.b)),
         "p50": j.comparison.as_ref().map(|c| bound(c.p50)),
         "p95": j.comparison.as_ref().map(|c| bound(c.p95)),
         "original_pairs": c.original_pairs, "original_valid": c.original_valid,
@@ -396,7 +487,7 @@ fn accelerations(
 ) -> io::Result<Status> {
     let mut worst = Status::Pass;
     for entry in entries.iter().filter(|e| e.vary.is_some()) {
-        let Some(task) = entry.target["accelerates"].as_str() else {
+        let Some(task) = entry.accelerates.as_deref() else {
             continue;
         };
         let usable = |id: &str| {
@@ -419,12 +510,13 @@ fn accelerations(
 
 fn header(plan: &Plan, clock: Calibration) -> Value {
     json!({
-        "kind": "run", "digest": plan.digest, "frozen": plan.frozen, "seed": plan.manifest.seed,
+        "kind": "run", "digest": plan.digest, "frozen": plan.frozen, "trial": plan.trial.is_some(),
+        "seed": plan.manifest.seed,
         "platform": plan.site.platform, "machine": plan.site.machine, "label": plan.site.baseline,
         "candidate_sha256": plan.programs[0], "baseline_sha256": plan.programs[1],
         "clock_ns": {"resolution": clock.resolution, "overhead": clock.overhead,
             "overhead_tail": clock.overhead_tail},
-        "scenarios": plan.manifest.entries.len(), "desktop_unverified": plan.manifest.desktop,
+        "scenarios": plan.manifest.entries.len(), "desktop_unverified": plan.manifest.desktop.len(),
     })
 }
 
@@ -435,12 +527,23 @@ pub fn run(plan: &Plan, record: &Path) -> Result<Status> {
     let mut out = Record(BufWriter::new(File::create_new(record)?));
     out.line(&header(plan, clock))?;
     // The record is new, so the work folder beside it belongs to this run alone.
-    let folder = record.with_extension("work");
+    let folder = workspace(record)?;
     fs::create_dir(&folder)?;
     let deadline = plan.limit.map(|limit| Instant::now() + limit);
     let mut judged = BTreeMap::new();
     let mut worst = Status::Pass;
+    for (id, endpoint) in &plan.manifest.desktop {
+        out.line(&desktop(id, *endpoint))?;
+    }
     for entry in &plan.manifest.entries {
+        // The missing judgement keeps its application unverified.
+        if let Some(reason) = entry.obstacle() {
+            worst = worst.max(Status::Unverified);
+            out.line(&json!({
+                "scenario": entry.scenario.id, "status": "unavailable", "detail": reason,
+            }))?;
+            continue;
+        }
         let baseline = if entry.vary.is_some() {
             &plan.candidate
         } else {
@@ -455,6 +558,7 @@ pub fn run(plan: &Plan, record: &Path) -> Result<Status> {
             },
             seed: plan.manifest.seed,
             deadline,
+            rounds: plan.trial.as_ref().map(|t| t.rounds),
         };
         let (judgement, collected, error) = scenarios.measure(entry, &mut out)?;
         out.line(&verdict(entry, &judgement, &collected, error, plan.frozen))?;
@@ -482,7 +586,7 @@ pub fn run(plan: &Plan, record: &Path) -> Result<Status> {
             return Err(Error::Changed(program.path.clone()));
         }
     }
-    if !plan.frozen || plan.manifest.desktop > 0 || judged.is_empty() {
+    if !plan.frozen || !plan.manifest.desktop.is_empty() || judged.is_empty() {
         worst = worst.max(Status::Unverified);
     }
     out.line(&json!({"kind": "end", "status": worst.to_string()}))?;

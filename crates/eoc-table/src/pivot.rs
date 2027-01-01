@@ -1,6 +1,7 @@
 //! A PivotTable reads a versioned source and publishes its layout, cache and cells in one edit.
 mod aggregate;
 mod axis;
+mod form;
 mod output;
 mod report;
 mod resize;
@@ -13,7 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use eoc_model::{CellAddress, Document, ModelError, PivotLayout, PivotTable, Snapshot, TableError};
 
 use crate::workbook::table;
-pub use axis::grouped_items;
+pub use axis::{arrange_keys, grouped_items};
+pub use form::{Frame, label_text, repeated};
 pub use report::{AxisItem, ItemKind, Report, summarize, summarize_until};
 pub use source::{Status, fields, status};
 

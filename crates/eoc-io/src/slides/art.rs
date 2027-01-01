@@ -1,8 +1,8 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use eoc_model::{
-    Drawing, DrawingStyle, Fill, Model, Object, ObjectId, Shape, SlideObjectSettings, SlideRect,
-    Stroke,
+    ConnectionSite, Drawing, DrawingStyle, Fill, Model, Object, ObjectId, Shape,
+    SlideObjectSettings, SlideRect, Stroke,
 };
 use roxmltree::Node;
 
@@ -117,7 +117,10 @@ fn group_bounds(shape: Node<'_, '_>, class: Conformance) -> Result<Option<(Bound
     )))
 }
 
-pub(super) fn endpoints(shape: Node<'_, '_>, class: Conformance) -> Result<Option<(u32, u32)>> {
+/// The shape number and the site number of one end.
+type End = (u32, Option<u32>);
+
+pub(super) fn endpoints(shape: Node<'_, '_>, class: Conformance) -> Result<Option<[End; 2]>> {
     let (p, a) = (class.presentation(), class.drawing());
     let Some(nv) = child(shape, p, "nvCxnSpPr")? else {
         return Ok(None);
@@ -128,13 +131,29 @@ pub(super) fn endpoints(shape: Node<'_, '_>, class: Conformance) -> Result<Optio
     let (Some(start), Some(end)) = (child(links, a, "stCxn")?, child(links, a, "endCxn")?) else {
         return Ok(None);
     };
-    let id = |n: Node<'_, '_>| {
-        n.attribute("id")
-            .ok_or(Error::InvalidXml)?
-            .parse()
-            .map_err(|_| Error::InvalidXml)
+    let read = |n: Node<'_, '_>| {
+        let number = |s: &str| s.trim().parse::<u32>().map_err(|_| Error::InvalidXml);
+        let id = number(n.attribute("id").ok_or(Error::InvalidXml)?)?;
+        Ok::<_, Error>((id, n.attribute("idx").map(number).transpose()?))
     };
-    Ok(Some((id(start)?, id(end)?)))
+    Ok(Some([read(start)?, read(end)?]))
+}
+
+/// Whether the file numbers the sites of this shape like `Model::connection_sites`.
+fn numbered(shape: Node<'_, '_>, class: Conformance, object: &Object) -> Result<bool> {
+    let Object::Drawing(drawing) = object else {
+        return Ok(false);
+    };
+    let Some(props) = child(shape, class.presentation(), "spPr")? else {
+        return Ok(true);
+    };
+    let a = class.drawing();
+    let form = child(props, a, "prstGeom")?.and_then(|n| n.attribute("prst"));
+    Ok(match (&drawing.shape, form) {
+        (Shape::Ellipse, form) => form == Some("ellipse"),
+        (_, None) => child(props, a, "custGeom")?.is_none(),
+        (_, form) => matches!(form, Some("rect" | "roundRect")),
+    })
 }
 
 pub(super) fn primitive(node: Node<'_, '_>, class: Conformance) -> Result<Option<Shape>> {
@@ -241,7 +260,8 @@ fn style(shape: Node<'_, '_>, class: Conformance) -> Result<DrawingStyle> {
 pub(super) struct Read {
     ids: BTreeMap<u32, Option<ObjectId>>,
     members: BTreeMap<usize, ObjectId>,
-    connectors: Vec<(ObjectId, u32, u32)>,
+    connectors: Vec<(ObjectId, [End; 2])>,
+    numbered: BTreeSet<ObjectId>,
     styles: Vec<(ObjectId, DrawingStyle, SlideObjectSettings)>,
 }
 
@@ -310,8 +330,8 @@ impl Read {
             height_emu,
             shape: form,
         }))?;
-        if let Some((a, b)) = ends {
-            self.connectors.push((id, a, b));
+        if let Some(ends) = ends {
+            self.connectors.push((id, ends));
         }
         Ok(Some(id))
     }
@@ -329,6 +349,9 @@ impl Read {
         let (p, a) = (class.presentation(), class.drawing());
         let mut settings = SlideObjectSettings::default();
         self.members.insert(shape.range().start, id);
+        if numbered(shape, class, model.object(id)?)? {
+            self.numbered.insert(id);
+        }
         if let Some(props) = property(shape, p)? {
             if let Some(raw) = props.attribute("id")
                 && let Ok(number) = raw.trim().parse::<u32>()
@@ -362,7 +385,8 @@ impl Read {
     }
 
     pub(super) fn finish(self, model: &mut Model) -> Result<()> {
-        for (id, a, b) in self.connectors {
+        let mut sites = BTreeMap::new();
+        for (id, ends) in self.connectors {
             let get = |key| {
                 self.ids
                     .get(&key)
@@ -373,18 +397,33 @@ impl Read {
             let Object::Drawing(mut drawing) = model.object(id)?.clone() else {
                 return Err(Error::InvalidPackage);
             };
-            drawing.shape = Shape::Connector {
-                start: get(a)?,
-                end: get(b)?,
-            };
+            let [start, end] = [get(ends[0].0)?, get(ends[1].0)?];
+            drawing.shape = Shape::Connector { start, end };
             model.replace(id, Object::Drawing(drawing))?;
+            let site = |target: ObjectId, index: Option<u32>| {
+                index.map(if self.numbered.contains(&target) {
+                    ConnectionSite::Site
+                } else {
+                    ConnectionSite::Unplaced
+                })
+            };
+            sites.insert(id, [site(start, ends[0].1), site(end, ends[1].1)]);
         }
         for (id, style, _) in &self.styles {
             if *style != DrawingStyle::default() {
                 model.set_drawing_style(*id, style.clone())?;
             }
         }
-        for (id, _, settings) in self.styles.into_iter().rev() {
+        // Attach before a locked group can refuse the change.
+        for (&id, &connection) in &sites {
+            let settings = SlideObjectSettings {
+                connection,
+                ..Default::default()
+            };
+            model.set_slide_object_settings(id, settings)?;
+        }
+        for (id, _, mut settings) in self.styles.into_iter().rev() {
+            settings.connection = sites.remove(&id).unwrap_or_default();
             if settings != SlideObjectSettings::default() {
                 model.set_slide_object_settings(id, settings)?;
             }

@@ -2,6 +2,7 @@ use super::*;
 use crate::odf::slides::scaled_emu;
 use eoc_model::{Orientation, PrintOrder, PrintPaper};
 
+mod banner;
 mod write;
 pub(super) use write::Writer;
 
@@ -131,6 +132,11 @@ pub(super) fn same(a: &SheetPrintSettings, b: &SheetPrintSettings) -> bool {
         && a.orientation == b.orientation
         && a.paper == b.paper
         && a.margins == b.margins
+        && (a.banners == b.banners || a.banners.is_empty() && b.banners.is_empty())
+        && a.first_page == b.first_page
+        && a.gridlines == b.gridlines
+        && a.headings == b.headings
+        && a.centered == b.centered
         && scale(a.scale) == scale(b.scale)
 }
 
@@ -250,5 +256,23 @@ pub(super) fn read(
             *side = length(raw, *side)?;
         }
     }
+    let printed = |item| {
+        property(STYLE, "print")
+            .is_some_and(|list| list.split_ascii_whitespace().any(|v| v == item))
+    };
+    settings.gridlines = printed("grid");
+    settings.headings = printed("headers");
+    settings.centered = match property(STYLE, "table-centering") {
+        None | Some("none") => [false; 2],
+        Some("horizontal") => [true, false],
+        Some("vertical") => [false, true],
+        Some("both") => [true; 2],
+        _ => return Err(Error::InvalidXml),
+    };
+    settings.first_page = match property(STYLE, "first-page-number") {
+        None | Some("continue") => None,
+        Some(value) => Some(value.trim().parse().map_err(|_| Error::InvalidXml)?),
+    };
+    banner::read(source, settings)?;
     Ok(unknown)
 }

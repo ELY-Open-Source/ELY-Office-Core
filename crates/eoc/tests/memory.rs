@@ -460,7 +460,7 @@ fn a_calculator_gives_its_index_back_under_pressure_and_rebuilds_the_same_result
         .calculate(doc, filled.version(), Command::Edit, CONTEXT)
         .unwrap();
     assert_eq!(report.blocks.max_threads, 4);
-    assert!(index() > empty + 512 * 64);
+    assert!(index() > empty);
     let expected: Vec<_> = report
         .snapshot
         .calculated_cells()

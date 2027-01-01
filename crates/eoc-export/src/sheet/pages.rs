@@ -1,12 +1,21 @@
 //! Worksheet text placed once in page EMUs, so every resolution shows the same characters.
+mod banner;
+pub use banner::{BannerValues, MarkKind, PlacedMark};
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
 use eoc_model::memory::Scope;
 use eoc_model::{
-    CalculatedValue, CellAddress, CellDirection, CellKind, CellRange, ConditionalStyle,
-    DiagnosticKind, Location, ObjectId, Snapshot, Table, TextFormat, Version,
+    BannerItem, CalculatedValue, CellAddress, CellHorizontal, CellRange, ConditionalStyle,
+    DiagnosticKind, DrawingAnchor, Location, ObjectId, Snapshot, Table, TextFormat, Version,
 };
-use eoc_render::{DevicePoint, GlyphCanvas, ImagePage};
+use eoc_render::{CellScene, CellSurface, DevicePoint, GlyphCanvas, ImagePage, Rect, Rotation};
+use eoc_table::drawings::{Artwork, reach};
 use eoc_table::format::{DateSystem, Formatted, NumberFormat, ValueKind, general, round_number};
-use eoc_table::grid::{CELL_INSET, CellFrame, CellText, shape_cell};
+use eoc_table::grid::{
+    CellFrame, CellText, TextFrame, centered_columns, is_empty, place, shape_cell,
+};
 use eoc_table::print::{PrintPage, PrintRect};
 use eoc_table::workbook::table;
 use eoc_text::{FontIssue, Fonts, LineBox, TextStyle};
@@ -16,12 +25,16 @@ use crate::image::{PageError, Resolution, Result, checkpoint, snap};
 use crate::{PageSelection, PdfError, PdfFile, PdfOptions};
 
 const QUARTER: i32 = 90 * 60_000;
+/// Side margin of headers and footers that do not follow the page margins, 0.7 inches.
+const DEFAULT_SIDE: i64 = 640_080;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SheetOptions {
     pub style: TextStyle,
     /// Continue without content that has no printed form. It stays listed in `omissions`.
     pub allow_omissions: bool,
+    /// Printed by headers and footers that ask for them.
+    pub values: BannerValues,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -49,9 +62,77 @@ pub struct PlacedPage {
     pub height: u64,
     /// The print range behind this page, including its repeated titles.
     pub source: PrintPage,
-    /// Cell fills followed by text highlights, in paint order.
+    /// Columns run from right to left, which also mirrors diagonal borders.
+    pub rtl: bool,
+    /// Cell fills and borders in page EMUs, painted first.
+    pub cells: CellScene,
+    /// Text highlights between the cells and the text.
     pub fills: Vec<(PrintRect, [u8; 3])>,
     pub texts: Vec<PlacedText>,
+    /// Headers, footers and the labels of the row and column headings.
+    pub marks: Vec<PlacedMark>,
+    /// Drawings above the text, from back to front.
+    pub drawings: Vec<PlacedDrawing>,
+}
+
+#[derive(Clone)]
+pub struct PlacedDrawing {
+    pub name: String,
+    pub alt_text: String,
+    pub cells: CellRange,
+    /// Page EMUs. Content outside the clip belongs to another page.
+    pub frame: Rect,
+    pub clip: Rect,
+    art: Arc<Artwork>,
+    reach: Rect,
+}
+
+impl std::fmt::Debug for PlacedDrawing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlacedDrawing")
+            .field("cells", &self.cells)
+            .field("frame", &self.frame)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for PlacedDrawing {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.name, &self.alt_text, &self.cells) == (&other.name, &other.alt_text, &other.cells)
+            && (self.frame, self.clip) == (other.frame, other.clip)
+            && Arc::ptr_eq(&self.art, &other.art)
+    }
+}
+
+impl PlacedDrawing {
+    /// The visible part at this many pixels per EMU, with its top left in whole pixels.
+    pub(crate) fn raster(
+        &self,
+        scale: f64,
+        percent: u16,
+        fonts: &Fonts,
+    ) -> Result<Option<(GlyphCanvas, [u32; 2])>> {
+        let part = |a: f64, b: f64, low: f64, high: f64| {
+            let first = (a.max(low).max(0.) * scale).round();
+            (first, (b.min(high) * scale).round() - first)
+        };
+        let (reach, clip) = (&self.reach, &self.clip);
+        let (left, width) = part(reach.left, reach.right, clip.left, clip.right);
+        let (top, height) = part(reach.top, reach.bottom, clip.top, clip.bottom);
+        if width < 1. || height < 1. {
+            return Ok(None);
+        }
+        let mut canvas = GlyphCanvas::filled(width as u32, height as u32, [0; 4])?;
+        let frame = Rect {
+            left: self.frame.left * scale - left,
+            top: self.frame.top * scale - top,
+            right: self.frame.right * scale - left,
+            bottom: self.frame.bottom * scale - top,
+        };
+        let line = scale * f64::from(percent) / 100.;
+        self.art.paint(&mut canvas, frame, line, fonts)?;
+        Ok(Some((canvas, [left as u32, top as u32])))
+    }
 }
 
 /// Selected pages of one or more worksheets from a single snapshot.
@@ -68,6 +149,10 @@ pub struct SheetPages<'a> {
 struct Placer<'f, 's> {
     fonts: &'f mut Fonts,
     style: &'s TextStyle,
+    values: &'s BannerValues,
+    total: u32,
+    allow_omissions: bool,
+    omissions: Vec<Location>,
     issues: Vec<(CellAddress, FontIssue)>,
     truncated: Vec<(u32, CellAddress)>,
 }
@@ -106,6 +191,21 @@ fn omissions(output: &SheetOutput, data: &Table, pages: &[&PrintedPage]) -> Vec<
             column_count: 1,
         })
     });
+    // A cell that holds a drawing is read-only in ODS. The drawing itself reports what it lacks.
+    let holds_drawing = |location: &Location| {
+        let Location::Cells(range) = location else {
+            return false;
+        };
+        (range.row_count, range.column_count) == (1, 1)
+            && data.drawings().iter().any(|drawing| {
+                let (DrawingAnchor::Cells([from, _]) | DrawingAnchor::Cell { from, .. }) =
+                    &drawing.anchor
+                else {
+                    return false;
+                };
+                (from.row, from.column) == (range.first_row, range.first_column)
+            })
+    };
     let unsupported = output
         .snapshot
         .model()
@@ -113,6 +213,7 @@ fn omissions(output: &SheetOutput, data: &Table, pages: &[&PrintedPage]) -> Vec<
         .filter(|d| {
             d.kind == DiagnosticKind::UnsupportedObject && d.location.object() == Some(sheet)
         })
+        .filter(move |d| !holds_drawing(&d.location))
         .map(|d| d.location.clone());
     sparklines
         .chain(unsupported)
@@ -148,21 +249,28 @@ impl<'a> SheetPages<'a> {
         let mut placer = Placer {
             fonts,
             style: &options.style,
+            values: &options.values,
+            total,
+            allow_omissions: options.allow_omissions,
+            omissions: Vec::new(),
             issues: Vec::new(),
             truncated: Vec::new(),
         };
         let mut pages = Vec::new();
         let mut missing = Vec::new();
         let mut first = 0;
+        let mut number = 1;
         for output in outputs {
             let end = first + output.pages.len();
+            let data = table(output.snapshot.model(), output.sheet).map_err(SheetError::Model)?;
+            if let Some(start) = data.print_settings().first_page {
+                number = i64::from(start);
+            }
             let mut chosen = Vec::new();
             while let Some(index) = picks.next_if(|&i| i < end) {
                 chosen.push(index - first);
             }
             if !chosen.is_empty() {
-                let data =
-                    table(output.snapshot.model(), output.sheet).map_err(SheetError::Model)?;
                 let sources: Vec<_> = chosen.iter().map(|&i| &output.pages[i]).collect();
                 let lost = omissions(output, data, &sources);
                 if !options.allow_omissions
@@ -171,19 +279,26 @@ impl<'a> SheetPages<'a> {
                     return Err(SheetError::Unsupported(location.clone()).into());
                 }
                 missing.extend(lost);
+                let mut art = BTreeMap::new();
                 for index in chosen {
                     let physical = (first + index) as u32 + 1;
-                    pages.push(placer.page(output, data, index, physical, cancelled)?);
+                    let mut page = placer.page(output, data, index, physical, cancelled)?;
+                    placer.marks(output, data, index, number + index as i64, &mut page)?;
+                    placer.drawings(output, data, index, &mut art, &mut page)?;
+                    pages.push(page);
                 }
             }
+            number += output.pages.len() as i64;
             first = end;
         }
         let Placer {
             fonts,
             issues,
             truncated,
+            omissions: pictures,
             ..
         } = placer;
+        missing.extend(pictures);
         Ok(Self {
             snapshot: snapshot.clone(),
             scope: snapshot.scope(),
@@ -217,6 +332,14 @@ impl<'a> SheetPages<'a> {
 
     pub fn font_issues(&self) -> &[(CellAddress, FontIssue)] {
         &self.issues
+    }
+
+    /// Physical pages whose headers, footers or headings miss a font or a character.
+    pub fn mark_issues(&self) -> impl Iterator<Item = (u32, &FontIssue)> {
+        self.pages.iter().flat_map(|page| {
+            let issues = page.marks.iter().flat_map(|mark| &mark.issues);
+            issues.map(move |issue| (page.physical, issue))
+        })
     }
 
     /// Physical pages and cells whose text does not fit, including numbers replaced by hash signs.
@@ -261,6 +384,14 @@ impl<'a> SheetPages<'a> {
         let (width, height) = resolution.page([page.width, page.height])?;
         let scale = resolution.scale();
         let mut canvas = GlyphCanvas::filled(width, height, background)?;
+        let surface = CellSurface {
+            scale,
+            emu: scale * f64::from(page.source.percent) / 100.,
+            mirror: page.rtl,
+        };
+        if !canvas.cells(&page.cells, &surface, &mut *cancelled)? {
+            return Err(PageError::Cancelled);
+        }
         let edges = |r: &PrintRect| [r.x, r.y, r.width, r.height].map(|v| v as f64);
         for (index, (rect, color)) in page.fills.iter().enumerate() {
             if index.is_multiple_of(256) {
@@ -302,6 +433,34 @@ impl<'a> SheetPages<'a> {
                 canvas.place(&strip, area.x, area.y)?;
             }
         }
+        for drawing in &page.drawings {
+            checkpoint(cancelled)?;
+            if let Some((ink, [x, y])) = drawing.raster(scale, page.source.percent, self.fonts)? {
+                canvas.place(&ink, x, y)?;
+            }
+        }
+        for mark in &page.marks {
+            checkpoint(cancelled)?;
+            for (rect, color) in &mark.rules {
+                if let Some(area) = snap(&canvas, scale, edges(rect)) {
+                    canvas.fill(area, *color)?;
+                }
+            }
+            for ([x, y], line) in &mark.lines {
+                canvas.styled_line(
+                    self.fonts,
+                    line,
+                    DevicePoint {
+                        x: *x as f64 * scale,
+                        y: *y as f64 * scale,
+                    },
+                    [scale * f64::from(mark.percent) / 100.; 2],
+                    0,
+                    [0, 0, 0, 255],
+                    &mark.runs,
+                )?;
+            }
+        }
         checkpoint(cancelled)?;
         Ok(canvas.into_image())
     }
@@ -317,18 +476,30 @@ impl Placer<'_, '_> {
         cancelled: &mut dyn FnMut() -> bool,
     ) -> Result<PlacedPage> {
         let source = &output.pages[index];
+        let rules: BTreeMap<_, _> = source
+            .cells
+            .iter()
+            .filter_map(|cell| {
+                let at = cell.address;
+                Some(((at.row, at.column), cell.conditional.fill_rgb?))
+            })
+            .collect();
+        let cells = output
+            .layout
+            .scene(&output.snapshot, index, |r, c| rules.get(&(r, c)).copied())
+            .map_err(SheetError::Geometry)?;
         let mut page = PlacedPage {
             physical,
             sheet: output.sheet,
             width: source.page.width,
             height: source.page.height,
             source: source.page.clone(),
-            fills: source
-                .cells
-                .iter()
-                .filter_map(|cell| Some((cell.rect, cell.conditional.fill_rgb?)))
-                .collect(),
+            rtl: output.layout.rtl(),
+            cells,
+            fills: Vec::new(),
             texts: Vec::new(),
+            marks: Vec::new(),
+            drawings: Vec::new(),
         };
         for cell in &source.cells {
             checkpoint(cancelled)?;
@@ -337,15 +508,136 @@ impl Placer<'_, '_> {
         Ok(page)
     }
 
-    #[expect(clippy::too_many_arguments)]
+    fn marks(
+        &mut self,
+        output: &SheetOutput,
+        data: &Table,
+        index: usize,
+        number: i64,
+        page: &mut PlacedPage,
+    ) -> Result<()> {
+        let settings = data.print_settings();
+        let source = &output.pages[index].page;
+        let model = output.snapshot.model();
+        let values = banner::Page {
+            values: self.values,
+            number,
+            pages: self.total,
+            sheet: model.sheet(output.sheet).map_or("", |s| s.name.as_str()),
+            locale: output.locale,
+            system: model.calculation_settings().date_system,
+        };
+        let banners = &settings.banners;
+        let sides = banners.page(number, index);
+        let picture = [&sides.header, &sides.footer]
+            .iter()
+            .flat_map(|banner| banner.sections.iter().flatten())
+            .any(|run| run.item == BannerItem::Picture);
+        if picture {
+            self.omit(Location::Object(output.sheet))?;
+        }
+        let (width, height) = (source.width as i64, source.height as i64);
+        let [left, right] = if banners.aligned {
+            [
+                settings.margins[3] as i64,
+                width - settings.margins[1] as i64,
+            ]
+        } else {
+            [DEFAULT_SIDE, width - DEFAULT_SIDE]
+        };
+        for (banner, footer) in [(&sides.header, false), (&sides.footer, true)] {
+            let margin = banners.margins[usize::from(footer)] as i64;
+            let band = banner::Band {
+                left,
+                right,
+                edge: if footer { height - margin } else { margin },
+                footer,
+                percent: if banners.scaled { source.percent } else { 100 },
+            };
+            let placed = banner::place(banner, &values, &band, self.fonts, self.style)?;
+            page.marks.extend(placed);
+        }
+        for (rect, label) in output.layout.headings(source) {
+            let mark = banner::label(&label, rect, source.percent, self.fonts, self.style)?;
+            page.marks.push(mark);
+        }
+
+        Ok(())
+    }
+
+    fn drawings(
+        &mut self,
+        output: &SheetOutput,
+        data: &Table,
+        index: usize,
+        art: &mut BTreeMap<usize, Option<Arc<Artwork>>>,
+        page: &mut PlacedPage,
+    ) -> Result<()> {
+        for (number, drawing) in data.drawings().iter().enumerate() {
+            if !drawing.printed {
+                continue;
+            }
+            let frames = output.layout.drawing_frames(&page.source, drawing);
+            if frames.is_empty() {
+                continue;
+            }
+            let cells = output.layout.drawing_cells(data, &drawing.anchor);
+            let ink = match art.get(&number) {
+                Some(ink) => ink.clone(),
+                None => {
+                    let size = output
+                        .layout
+                        .drawing_size(&drawing.anchor)
+                        .unwrap_or([1.; 2]);
+                    let made =
+                        Artwork::new(&output.snapshot, drawing, size, self.fonts, self.style);
+                    let made = made
+                        .inspect_err(|error| {
+                            eprintln!("stage=sheet_drawing at={cells:?} code={error:?}");
+                        })
+                        .ok()
+                        .map(Arc::new);
+                    art.insert(number, made.clone());
+                    made
+                }
+            };
+            if ink.is_none() || drawing.partial {
+                self.omit(Location::Cells(cells))?;
+            }
+            let Some(ink) = ink else { continue };
+            for [frame, clip] in frames {
+                let factor = f64::from(output.pages[index].page.percent) / 100.;
+                page.drawings.push(PlacedDrawing {
+                    name: drawing.name.clone(),
+                    alt_text: drawing.alt_text.clone(),
+                    cells,
+                    frame,
+                    clip,
+                    art: ink.clone(),
+                    reach: reach(drawing, &frame, factor),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn omit(&mut self, location: Location) -> Result<()> {
+        if !self.allow_omissions {
+            return Err(SheetError::Unsupported(location).into());
+        }
+        if !self.omissions.contains(&location) {
+            self.omissions.push(location);
+        }
+        Ok(())
+    }
+
     fn shape(
         &mut self,
         output: &SheetOutput,
         data: &Table,
         cell: &PrintedCell,
         wrap: bool,
-        direction: CellDirection,
-        extent: i64,
+        text: TextFrame,
         value: Formatted,
     ) -> Result<Option<CellText>> {
         let conditional =
@@ -354,8 +646,7 @@ impl Placer<'_, '_> {
             address: cell.address,
             conditional,
             wrap,
-            direction,
-            extent,
+            text,
         };
         shape_cell(
             output.snapshot.model(),
@@ -380,41 +671,39 @@ impl Placer<'_, '_> {
         page: &mut PlacedPage,
     ) -> Result<()> {
         let at = cell.address;
-        let percent = output.pages[index].page.percent;
-        let whole = |v: u64| (v * 100 / u64::from(percent)) as i64;
-        let (width, height) = (whole(cell.rect.width), whole(cell.rect.height));
+        let page_percent = output.pages[index].page.percent;
+        let whole = |v: u64| (v * 100 / u64::from(page_percent)) as i64;
         let grid = data.grid();
-        let direction = grid
-            .map(|g| g.direction(at.row, at.column))
-            .unwrap_or_default();
-        let level = matches!(
-            direction,
-            CellDirection::LeftToRight | CellDirection::RightToLeft
-        );
-        let extent = if level { width } else { height };
+        let mut frame = TextFrame {
+            size: [whole(cell.rect.width), whole(cell.rect.height)],
+            direction: grid
+                .map(|g| g.direction(at.row, at.column))
+                .unwrap_or_default(),
+            kind: cell.value.kind,
+            alignment: grid
+                .and_then(|g| g.look(at.row, at.column))
+                .map(|look| look.alignment)
+                .unwrap_or_default(),
+        };
+        let mut area = cell.rect;
+        if frame.alignment.horizontal == CellHorizontal::CenterAcross {
+            area = across(output, data, index, at, area);
+            frame.size[0] = whole(area.width);
+        }
+        let base = area;
         let kind = cell.value.kind;
-        // Wrapping applies to text only. A broken number could be read as two values.
-        let wrap = kind == ValueKind::Text && grid.is_some_and(|g| g.is_wrapped(at.row, at.column));
-        let Some(mut text) = self.shape(
-            output,
-            data,
-            cell,
-            wrap,
-            direction,
-            extent,
-            cell.value.clone(),
-        )?
+        let wrap = grid.is_some_and(|g| g.is_wrapped(at.row, at.column));
+        let Some(mut text) = self.shape(output, data, cell, wrap, frame, cell.value.clone())?
         else {
             return Ok(());
         };
         if text.format.hidden == Some(true) {
             return Ok(());
         }
-        let room = (extent - 2 * CELL_INSET).max(0);
+        let room = frame.room();
         let mut cut = false;
-        if kind == ValueKind::Number && natural(&text) > room {
-            let Some((fitted, hashes)) = self.fit(output, data, cell, direction, extent, room)?
-            else {
+        if kind == ValueKind::Number && natural(&text) > room && !frame.alignment.shrink {
+            let Some((fitted, hashes)) = self.fit(output, data, cell, frame, room)? else {
                 self.truncated.push((page.physical, at));
                 return Ok(());
             };
@@ -423,56 +712,64 @@ impl Placer<'_, '_> {
         }
         self.issues
             .extend(text.layout.issues.iter().map(|issue| (at, issue.clone())));
-        let need = natural(&text) + 2 * CELL_INSET;
-        let mut area = cell.rect;
         let single = data
             .cell(at.row, at.column)
             .is_none_or(|c| c.row_span == 1 && c.column_span == 1);
-        if level && kind == ValueKind::Text && !wrap && single && need > extent {
-            let need = scaled(need, percent) as u64;
-            area = spill(output, data, index, at, direction, need, area);
+        let need = natural(&text) + frame.size[0] - room;
+        if frame.overflows() && !wrap && single && need > frame.size[0] {
+            let leftward = frame.leftward() == Some(true);
+            let need = scaled(need, page_percent) as u64;
+            area = spill(output, data, index, at, leftward, need, area);
         }
+        let placement = place(&frame, &mut text.layout.lines, &text.value.text);
         let lines = text.layout.lines;
-        let total: i64 = lines.iter().map(|line| line.thickness).sum();
         // One hundredth of a point absorbs the rounding of scaled track edges.
         const SLACK: i64 = 127;
-        let (along, across) = if level {
-            (whole(area.width), height)
-        } else {
-            (height, width)
-        };
-        let clipped = need > along + SLACK || total > across + SLACK;
+        let turn = Rotation::new(placement.angle);
+        let clipped = placement.lines.iter().any(|&(index, [x, y])| {
+            let line = &lines[index];
+            let factor = f64::from(placement.percent) / 100.;
+            let corners = [
+                [0, -line.ascent],
+                [line.advance, -line.ascent],
+                [0, line.thickness - line.ascent],
+                [line.advance, line.thickness - line.ascent],
+            ];
+            corners.iter().any(|&[u, v]| {
+                let (dx, dy) = turn.apply(u as f64 * factor, v as f64 * factor, 0., 0.);
+                let left = (area.x as i64 - base.x as i64) * 100 / i64::from(page_percent);
+                let (x, y) = (x + dx.round() as i64 - left, y + dy.round() as i64);
+                x < -SLACK
+                    || y < -SLACK
+                    || x > whole(area.width) + SLACK
+                    || y > frame.size[1] + SLACK
+            })
+        });
         if cut || clipped {
             self.truncated.push((page.physical, at));
         }
-        let rect = cell.rect;
-        let (x0, y0) = (rect.x as i64, rect.y as i64);
-        let (x1, y1) = (x0 + rect.width as i64, y0 + rect.height as i64);
-        let angle = match direction {
-            CellDirection::TopToBottom => QUARTER,
-            CellDirection::BottomToTop => -QUARTER,
-            _ => 0,
+        let percent = u32::from(page_percent) * u32::from(placement.percent) / 100;
+        let percent = percent.max(1) as u16;
+        let (x0, y0) = (base.x as i64, base.y as i64);
+        let (width, height) = (base.width as i64, base.height as i64);
+        let angle = placement.angle;
+        // Distances from the nearer edge keep both edges of a scaled cell exact.
+        let near = |v: i64, size: i64, extent: i64| {
+            if 2 * v > size {
+                extent - scaled(size - v, page_percent)
+            } else {
+                scaled(v, page_percent)
+            }
         };
-        // ECMA-376-1 §§18.8.1 and 18.18.40. General alignment follows the value and sits at the bottom.
-        let top = if level { (height - total).max(0) } else { 0 };
-        let placed: Vec<_> = lines
+        let placed: Vec<_> = placement
+            .lines
             .into_iter()
-            .map(|line| {
-                let baseline = scaled(top + line.offset + line.ascent, percent);
-                let inset = scaled(CELL_INSET, percent);
-                let advance = scaled(line.advance, percent);
-                let origin = match (direction, kind) {
-                    (CellDirection::TopToBottom, _) => [x1 - baseline, y0 + inset],
-                    (CellDirection::BottomToTop, _) => [x0 + baseline, y1 - inset],
-                    (_, ValueKind::Boolean | ValueKind::Error) => {
-                        [x0 + (x1 - x0 - advance) / 2, y0 + baseline]
-                    }
-                    (_, ValueKind::Number) | (CellDirection::RightToLeft, _) => {
-                        [x1 - inset - advance, y0 + baseline]
-                    }
-                    _ => [x0 + inset, y0 + baseline],
-                };
-                (origin, line)
+            .map(|(index, [x, y])| {
+                let origin = [
+                    x0 + near(x, frame.size[0], width),
+                    y0 + near(y, frame.size[1], height),
+                ];
+                (origin, lines[index].clone())
             })
             .collect();
         highlight(
@@ -509,8 +806,7 @@ impl Placer<'_, '_> {
         output: &SheetOutput,
         data: &Table,
         cell: &PrintedCell,
-        direction: CellDirection,
-        extent: i64,
+        frame: TextFrame,
         room: i64,
     ) -> Result<Option<(CellText, bool)>> {
         let at = cell.address;
@@ -550,7 +846,7 @@ impl Placer<'_, '_> {
                 padding: Vec::new(),
                 ..cell.value.clone()
             };
-            self.shape(output, data, cell, false, direction, extent, value)
+            self.shape(output, data, cell, false, frame, value)
         };
         for text in candidates {
             if let Some(text) = shown(text)?
@@ -576,7 +872,7 @@ fn spill(
     data: &Table,
     index: usize,
     at: CellAddress,
-    direction: CellDirection,
+    leftward: bool,
     need: u64,
     mut area: PrintRect,
 ) -> PrintRect {
@@ -590,7 +886,6 @@ fn spill(
     else {
         return area;
     };
-    let leftward = direction == CellDirection::RightToLeft;
     let ascending = leftward == plan.rtl();
     let mut column = at.column;
     while area.width < need {
@@ -604,19 +899,36 @@ fn spill(
         };
         column = next;
         let neighbor = CellAddress { column, ..at };
-        let empty = data.cell_kind(at.row, column) == CellKind::Blank
-            && data
-                .cell(at.row, column)
-                .is_none_or(|c| c.row_span == 1 && c.column_span == 1)
-            && data.is_anchor(at.row, column)
-            && output
-                .snapshot
-                .result(neighbor)
-                .is_none_or(|v| *v == CalculatedValue::Blank);
-        if !empty {
+        if !is_empty(&output.snapshot, data, neighbor) {
             break;
         }
         if let Some(space) = rect(column) {
+            area.x = area.x.min(space.x);
+            area.width += space.width;
+        }
+    }
+    area
+}
+
+/// The empty cells after the first one that share its centering.
+fn across(
+    output: &SheetOutput,
+    data: &Table,
+    index: usize,
+    at: CellAddress,
+    mut area: PrintRect,
+) -> PrintRect {
+    let end = output.pages[index]
+        .page
+        .regions()
+        .find(|r| r.rows.contains(&at.row) && r.columns.contains(&at.column))
+        .map_or(at.column + 1, |region| region.columns.end);
+    let count = centered_columns(&output.snapshot, data, at, end);
+    for column in at.column + 1..at.column + count {
+        let next = output
+            .layout
+            .rect(index, at.row..at.row + 1, column..column + 1);
+        if let Some(space) = next {
             area.x = area.x.min(space.x);
             area.width += space.width;
         }
@@ -633,6 +945,10 @@ fn highlight(
     area: &PrintRect,
     page: &mut PlacedPage,
 ) {
+    // A highlight is an upright rectangle, which a free angle has no form for.
+    if angle % QUARTER != 0 {
+        return;
+    }
     let limit = [
         area.x as i64,
         area.y as i64,

@@ -2,7 +2,7 @@
 use std::ops::Range;
 use std::sync::{Arc, LazyLock};
 
-use super::{Table, TableError};
+use super::{SheetBanners, Table, TableError};
 use crate::Orientation;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -82,6 +82,14 @@ pub struct SheetPrintSettings {
     /// Top, right, bottom and left on the oriented page.
     pub margins: [u64; 4],
     pub order: PrintOrder,
+    pub banners: SheetBanners,
+    /// Number printed on the first page. Without one, numbers continue from the sheet before.
+    pub first_page: Option<u32>,
+    pub gridlines: bool,
+    /// Column letters and row numbers beside the cells.
+    pub headings: bool,
+    /// Horizontally and vertically on the area between the margins.
+    pub centered: [bool; 2],
 }
 
 impl Default for SheetPrintSettings {
@@ -98,6 +106,11 @@ impl Default for SheetPrintSettings {
             paper: PrintPaper::A4,
             margins: [685_800, 640_080, 685_800, 640_080],
             order: PrintOrder::default(),
+            banners: SheetBanners::default(),
+            first_page: None,
+            gridlines: false,
+            headings: false,
+            centered: [false; 2],
         }
     }
 }
@@ -105,6 +118,12 @@ impl Default for SheetPrintSettings {
 impl SheetPrintSettings {
     /// A one-page target is interchangeable with fitting to one page in each dimension.
     pub fn equivalent(&self, other: &Self) -> bool {
+        // Without a banner its distance from the paper edge has no effect.
+        if self.banners != other.banners && self.banners.is_empty() && other.banners.is_empty() {
+            let mut same = self.clone();
+            same.banners = other.banners.clone();
+            return same.equivalent(other);
+        }
         if self.scale == other.scale {
             return self == other;
         }
@@ -161,6 +180,9 @@ impl SheetPrintSettings {
             || left.saturating_add(right) >= width
             || top.saturating_add(bottom) >= height
             || width.max(height) > i64::MAX as u64
+            || !self.banners.is_empty()
+                && self.banners.margins.iter().any(|&margin| margin >= height)
+            || !self.banners.valid()
         {
             return Err(TableError::InvalidLayout);
         }

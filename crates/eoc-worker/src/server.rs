@@ -11,6 +11,7 @@ use crate::hub::{End, Hub, Job};
 use crate::launch::random_id;
 use crate::priority::Background;
 use crate::process::{Output, Process};
+use crate::sandbox::{self, Inbox};
 #[cfg(unix)]
 use crate::unix::{self, Channel};
 #[cfg(windows)]
@@ -91,7 +92,15 @@ fn resume(request: &Frame, key: u128, hub: &Hub) -> Result<Handshake, Status> {
     Ok(agreed)
 }
 
-fn initialize(first: Op) -> Result<Option<Background>, Status> {
+fn initialize(first: Op, confined: io::Result<()>) -> Result<Option<Background>, Status> {
+    confined.map_err(|error| {
+        eprintln!(
+            "stage=sandbox kind={:?} os={:?}",
+            error.kind(),
+            error.raw_os_error()
+        );
+        Status::NotIsolated
+    })?;
     let background = if first == Op::Standby {
         Some(Background::enter().map_err(|error| {
             eprintln!(
@@ -235,7 +244,7 @@ fn listen(hub: &Arc<Hub>, mut lifeline: Lifeline, channel: Channel, key: u128) -
 }
 
 /// Runs one job. Returns the final status once the host asked the worker to stop.
-fn step(hub: &Hub, process: &mut Process, job: Job) -> Result<Option<Status>, Error> {
+pub(super) fn step(hub: &Hub, process: &mut Process, job: Job) -> Result<Option<Status>, Error> {
     let (request, link) = match job {
         Job::Run { request, link } => (request, link),
         Job::Release(frame) => {
@@ -272,8 +281,10 @@ fn execute(hub: &Hub, process: &mut Process) -> Result<Status, Error> {
     }
 }
 
-fn serve(lifeline: Lifeline, channel: Channel, key: u128) -> Result<Status, Error> {
+fn serve(lifeline: Lifeline, channel: Channel, inbox: Inbox, key: u128) -> Result<Status, Error> {
     let started = Instant::now();
+    // Some systems confine only the calling thread and those it starts later.
+    let confined = sandbox::confine();
     let hub = Arc::new(Hub::new());
     // Started before the idle priority is entered, so only this thread runs in the background.
     thread::Builder::new().name("eoc-receive".into()).spawn({
@@ -291,7 +302,7 @@ fn serve(lifeline: Lifeline, channel: Channel, key: u128) -> Result<Status, Erro
     let (_, agreed) = hub.session_terms()?;
     let agreed = agreed.ok_or(Error::InternalError)?;
     let mut reply = Frame::new(first, 1, 0);
-    let background = match initialize(first) {
+    let background = match initialize(first, confined) {
         Ok(background) => background,
         Err(status) => {
             reply.status = status;
@@ -309,6 +320,7 @@ fn serve(lifeline: Lifeline, channel: Channel, key: u128) -> Result<Status, Erro
         Arc::clone(&hub.resources),
         hub.memory.clone(),
     );
+    process.inbox = Some(inbox);
     hub.activate(process.generation)?;
     reply.hello = Some(agreed);
     reply.generation = process.generation;
@@ -344,19 +356,25 @@ fn bootstrap() -> Result<Status, Error> {
     input.read_exact(&mut key)?;
     let parent = u32::from_le_bytes(pid);
     #[cfg(windows)]
-    let (lifeline, channel) = {
+    let (lifeline, channel, inbox) = {
         drop(input);
-        (Lifeline { parent }, inherited(parent)?)
+        (Lifeline { parent }, inherited(parent)?, Inbox)
     };
     #[cfg(unix)]
-    let (lifeline, channel) = (
-        Lifeline {
+    let (lifeline, channel, inbox) = {
+        let channel = unix::inherited(parent)?;
+        let (files, name) = unix::adopt(&input, parent)?
+            .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
+        if name != key {
+            return Err(Error::Unauthorized);
+        }
+        let lifeline = Lifeline {
             parent,
             socket: input,
-        },
-        unix::inherited(parent)?,
-    );
-    serve(lifeline, channel, u128::from_le_bytes(key))
+        };
+        (lifeline, channel, Inbox::new(files.into_socket()))
+    };
+    serve(lifeline, channel, inbox, u128::from_le_bytes(key))
 }
 
 pub fn run() -> ExitCode {

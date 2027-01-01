@@ -1,9 +1,11 @@
 use std::ops::Range;
 
+use eoc_model::quota::{self, Quota};
+
 use super::lexer::{Kind, Scan, Syntax, Token};
 use super::{
-    Binary, ErrorKind, Expression, ExpressionKind as Expr, Formula, MAX_ARGUMENTS, MAX_FUNCTIONS,
-    NodeId, Result, Unary, error,
+    Binary, ErrorKind, Expression, ExpressionKind as Expr, Formula, MAX_ARGUMENTS, NodeId, Result,
+    Unary, error,
 };
 
 #[derive(Clone, Copy)]
@@ -236,6 +238,10 @@ impl Frame {
         }
         self.operators.push((op, token.bytes.clone()));
         self.need_value = !matches!(token.kind, Kind::Percent | Kind::Spill);
+        if !self.need_value {
+            // A postfix operator is complete here. A tighter one after it must not take its operand.
+            self.reduce(tree, op.precedence())?;
+        }
         Ok(())
     }
 
@@ -308,7 +314,7 @@ pub(super) fn build(source: &str, scan: &mut Scan, syntax: Syntax) -> Result<For
     let mut tree = Tree::default();
     let mut parents = Vec::new();
     let mut frame = Frame::new(0, Container::Root);
-    let mut functions = 0;
+    let mut functions = 0u64;
     let mut at = 0;
     while at < scan.tokens.len() {
         let token = scan.tokens[at].clone();
@@ -336,13 +342,13 @@ pub(super) fn build(source: &str, scan: &mut Scan, syntax: Syntax) -> Result<For
                 };
                 parents.push(frame);
                 frame = Frame::new(start, container);
-                functions += usize::from(frame.call());
-                if functions > MAX_FUNCTIONS {
+                functions += u64::from(frame.call());
+                if quota::admit(Quota::FormulaDepth, functions).is_err() {
                     return Err(error(ErrorKind::TooManyFunctions, token.bytes));
                 }
             }
             Kind::Close => {
-                functions -= usize::from(frame.call());
+                functions -= u64::from(frame.call());
                 let value = frame.close(&mut tree, token.bytes.clone(), syntax)?;
                 frame = parents
                     .pop()

@@ -8,6 +8,8 @@ pub use fonts::{FontSource, FontSourceReport};
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;
+#[cfg(feature = "gpu")]
+use std::sync::PoisonError;
 
 use crate::model::DocumentId;
 use crate::model::memory::{self, Ledger};
@@ -57,7 +59,14 @@ pub struct InputLimits {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RenderBackend {
     Cpu,
+    Metal,
+    Direct3d12,
+    Vulkan,
 }
+
+/// The device that the host draws with, and the flag that reports its loss.
+#[cfg(feature = "gpu")]
+type Device = (RenderBackend, crate::render::gpu::Loss);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EngineInfo {
@@ -82,6 +91,8 @@ pub struct Engine {
     limits: Limits,
     pool: Arc<Pool>,
     fonts: Arc<FontStore>,
+    #[cfg(feature = "gpu")]
+    device: std::sync::Mutex<Option<Device>>,
 }
 
 impl Engine {
@@ -100,14 +111,47 @@ impl Engine {
             limits,
             pool: Arc::new(Pool::new(limits.parallelism, limits.queued_tasks, ledger)),
             fonts: Arc::default(),
+            #[cfg(feature = "gpu")]
+            device: std::sync::Mutex::default(),
         })
+    }
+
+    /// Names the device that the host's presenters draw with, or none. The engine reports it and
+    /// never draws with it. A lost device counts as none until the host names another.
+    #[cfg(feature = "gpu")]
+    pub fn use_gpu(&self, gpu: Option<&crate::render::gpu::Gpu>) {
+        use crate::render::gpu::wgpu::Backend;
+        let device = gpu.map(|gpu| {
+            let backend = match gpu.info().backend {
+                Backend::Metal => RenderBackend::Metal,
+                Backend::Dx12 => RenderBackend::Direct3d12,
+                Backend::Vulkan => RenderBackend::Vulkan,
+                _ => RenderBackend::Cpu,
+            };
+            (backend, gpu.loss())
+        });
+        *self.device.lock().unwrap_or_else(PoisonError::into_inner) = device;
+    }
+
+    #[cfg(feature = "gpu")]
+    fn backend(&self) -> RenderBackend {
+        let device = self.device.lock().unwrap_or_else(PoisonError::into_inner);
+        device
+            .as_ref()
+            .filter(|(_, loss)| !loss.is_reported())
+            .map_or(RenderBackend::Cpu, |(backend, _)| *backend)
+    }
+
+    #[cfg(not(feature = "gpu"))]
+    fn backend(&self) -> RenderBackend {
+        RenderBackend::Cpu
     }
 
     pub fn info(&self) -> EngineInfo {
         EngineInfo {
             version: env!("CARGO_PKG_VERSION"),
             instructions: Instructions::detect(),
-            backend: RenderBackend::Cpu,
+            backend: self.backend(),
             limits: self.limits(),
             input_limits: InputLimits {
                 expanded_bytes: eoc_io::MAX_EXPANDED_BYTES,
@@ -135,7 +179,7 @@ impl Engine {
     }
 
     pub fn support(&self, feature: Feature) -> Support {
-        feature.support()
+        feature.support(self.backend())
     }
 
     pub fn formats(&self) -> impl ExactSizeIterator<Item = FormatSupport> {

@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::{Table, TableError};
-use crate::{Alignment, AnchorAlign, Format, HorizontalOrigin, VerticalOrigin};
+use crate::{Alignment, AnchorAlign, Format, HorizontalOrigin, LineSpacing, VerticalOrigin};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PreferredWidth {
@@ -134,6 +134,8 @@ pub struct CellLayout {
     pub margins: [Option<u32>; 4],
     pub format: Format,
     pub horizontal: Option<Alignment>,
+    /// Line spacing from the table style or the cell's own paragraphs.
+    pub line: Option<LineSpacing>,
     pub vertical: VerticalAlign,
     pub direction: CellDirection,
     pub fill: Option<[u8; 3]>,

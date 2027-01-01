@@ -289,12 +289,14 @@ impl Content {
         Ok(result)
     }
 
-    fn styles_from(&self, from: usize) -> Vec<StyledRange> {
+    fn styles_in(&self, range: &Range<usize>) -> Vec<StyledRange> {
+        let from = range.start;
         let first = self.styles.partition_point(|run| run.bytes.end <= from);
         self.styles[first..]
             .iter()
+            .take_while(|run| run.bytes.start < range.end)
             .map(|run| StyledRange {
-                bytes: run.bytes.start.saturating_sub(from)..run.bytes.end - from,
+                bytes: run.bytes.start.saturating_sub(from)..run.bytes.end.min(range.end) - from,
                 style: run.style.clone(),
             })
             .collect()
@@ -356,17 +358,28 @@ impl Pager<'_> {
         graphemes: usize,
         paragraph: &Paragraph,
     ) -> Result<VecDeque<Measured>> {
+        self.shape_range(content, from..content.text.len(), graphemes, paragraph)
+    }
+
+    pub(super) fn shape_range(
+        &mut self,
+        content: &Content,
+        range: Range<usize>,
+        graphemes: usize,
+        paragraph: &Paragraph,
+    ) -> Result<VecDeque<Measured>> {
+        let from = range.start;
         if paragraph.limit < 1 || paragraph.line_height < 1 {
             return Err(PaginationError::InvalidGeometry);
         }
         let text = content
             .text
-            .get(from..)
+            .get(range.clone())
             .ok_or(PaginationError::InvalidGeometry)?;
         if text.chars().count() > self.budget / (size_of::<Cluster>() + size_of::<Glyph>()) {
             return Err(PaginationError::ResourceLimit);
         }
-        let mut ranges = content.styles_from(from);
+        let mut ranges = content.styles_in(&range);
         let mut base = self.options.default_style.clone();
         for style in std::iter::once(&mut base).chain(ranges.iter_mut().map(|r| &mut r.style)) {
             word_features(self.model, style);

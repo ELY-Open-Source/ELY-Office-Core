@@ -303,6 +303,10 @@ impl Table {
                 if next_grid.number_format(target.0, target.1) != original {
                     next_grid.set_number_format(rows.clone(), columns.clone(), original)?;
                 }
+                if next_grid.look(target.0, target.1) != grid.look(key.0, key.1) {
+                    let look = grid.look(key.0, key.1).cloned().map(Arc::new);
+                    next_grid.set_look(rows.clone(), columns.clone(), look)?;
+                }
                 next_grid.set_direction(rows, columns, grid.direction(key.0, key.1))?;
             }
             let mut cell = cell.clone();
@@ -366,6 +370,7 @@ impl CellLayout {
             margins: self.margins,
             format: self.format.clone(),
             horizontal: self.horizontal,
+            line: self.line,
             vertical: self.vertical,
             direction: self.direction,
             fill: self.fill,

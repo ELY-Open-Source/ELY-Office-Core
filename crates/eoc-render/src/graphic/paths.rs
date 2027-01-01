@@ -1,5 +1,7 @@
 use super::{Point, Rect, RenderError, Result, Rotation, bounds, drawing, multiply};
-use crate::{EMU_PER_LOGICAL_PX, MAX_EMU};
+use crate::image::pixel_bytes;
+use crate::{Alpha, Contour, EMU_PER_LOGICAL_PX, Image, MAX_EMU};
+use eoc_model::memory::{Category, reserve};
 use eoc_model::{
     ColorStop, DrawingStyle, Fill, Model, ObjectId, Segment, Shape, Stroke, VectorPath,
 };
@@ -208,6 +210,84 @@ pub(super) fn outline(
 ) -> Result<()> {
     let (path, _) = scale.geometry(shape)?;
     line(canvas, &path, scale, stroke)
+}
+
+impl Contour {
+    /// A filled shape in fractions of its box, which measures `size` EMU and `grid` pixels.
+    pub fn shape(shape: &Shape, size: [f64; 2], grid: [f64; 2], passing: bool) -> Result<Self> {
+        let [width, height] = size;
+        let scale = Scale {
+            x: 1. / width,
+            y: 1. / height,
+            width,
+            height,
+            origin: [0.; 2],
+        };
+        let (path, rule) = scale.geometry(shape)?;
+        let step = |n: f64| f64::from((n.ceil().max(1.) as u32).next_power_of_two());
+        Self::new(&path, grid.map(step), rule == FillRule::EvenOdd, passing)
+    }
+
+    /// A border `width` pixels wide in pixels of the shape's box, unless it is too thin to fill.
+    pub fn stroke(
+        shape: &Shape,
+        size: [f64; 2],
+        grid: [f64; 2],
+        width: f64,
+        passing: bool,
+    ) -> Result<Option<Self>> {
+        // tiny-skia blends thinner lines from two neighbouring pixels.
+        if width as f32 <= 1. {
+            return Ok(None);
+        }
+        let path = border(shape, size, grid)?
+            .stroke(&line_style(width as f32), 1.)
+            .ok_or(RenderError::InvalidGeometry)?;
+        Self::new(&path, [1.; 2], false, passing).map(Some)
+    }
+}
+
+fn border(shape: &Shape, [width, height]: [f64; 2], grid: [f64; 2]) -> Result<Path> {
+    let scale = Scale {
+        x: grid[0] / width,
+        y: grid[1] / height,
+        width,
+        height,
+        origin: [0.; 2],
+    };
+    Ok(scale.geometry(shape)?.0)
+}
+
+/// A border painted by the CPU, and its first pixel from the corner of the shape's box.
+pub fn paint_border(
+    shape: &Shape,
+    size: [f64; 2],
+    grid: [f64; 2],
+    width: f64,
+    rgba: [u8; 4],
+) -> Result<(Image, [i32; 2])> {
+    let path = border(shape, size, grid)?;
+    let bounds = path.bounds();
+    let margin = width as f32 + 1.;
+    let left = (bounds.left() - margin).floor();
+    let top = (bounds.top() - margin).floor();
+    let extent = [
+        (bounds.right() + margin).ceil() - left,
+        (bounds.bottom() + margin).ceil() - top,
+    ]
+    .map(|n| n as u32);
+    let bytes = pixel_bytes(extent[0], extent[1]).map_err(|_| RenderError::ResourceLimit)?;
+    let _room = reserve(Category::Scratch, bytes as u64)?;
+    let mut canvas = Pixmap::new(extent[0], extent[1]).ok_or(RenderError::ResourceLimit)?;
+    canvas.stroke_path(
+        &path,
+        &color(rgba),
+        &line_style(width as f32),
+        Transform::from_translate(-left, -top),
+        None,
+    );
+    let image = Image::owned(extent, Alpha::Premultiplied, canvas.take())?;
+    Ok((image, [left as i32, top as i32]))
 }
 
 pub(super) fn line_style(width: f32) -> tiny_skia::Stroke {

@@ -32,7 +32,7 @@ impl Leaders {
         };
         let ch = text.chars().next().ok_or(LayoutError::InvalidRange)?;
         let mut selected = None;
-        for (font, name) in fonts.candidates(&style.families, style.style) {
+        for &(font, name) in fonts.ranked(&style.families, style.style).iter() {
             if fonts.covers(font, ch)? {
                 selected = Some((font, name));
                 break;

@@ -81,7 +81,7 @@ fn axis(
     ));
     for item in items {
         let kind = match item.kind {
-            ItemKind::Detail => "",
+            ItemKind::Detail | ItemKind::Heading => "",
             ItemKind::Subtotal => r#" t="default""#,
             ItemKind::GrandTotal => r#" t="grand""#,
         };

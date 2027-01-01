@@ -21,12 +21,12 @@ pub use save::{SaveState, UnwrittenCalculation};
 use std::mem;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
-use perennial::{OrdMap, OrdSet};
+use perennial::OrdMap;
 
 use crate::memory::{Category, Charge, Priority};
 use crate::{
-    CellAddress, ChangeSet, DiagnosticKind, ExternalKey, Location, Model, ModelError, NEXT_ID,
-    Object, ObjectId, SlideId, SlideSettings, Style, StyleId, allocate,
+    CellAddress, CellMap, CellSet, ChangeSet, DiagnosticKind, ExternalKey, Location, Model,
+    ModelError, NEXT_ID, Object, ObjectId, SlideId, SlideSettings, Style, StyleId, allocate,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -72,12 +72,12 @@ pub struct Snapshot {
     previous: Version,
     kind: ChangeKind,
     content: Content,
-    results: OrdMap<CellAddress, CalculatedValue>,
+    results: CellMap<CalculatedValue>,
     spills: OrdMap<CellAddress, crate::CellRange>,
-    pending: OrdSet<CellAddress>,
-    outcomes: OrdMap<CellAddress, CalculationState>,
+    pending: CellSet,
+    outcomes: CellMap<CalculationState>,
     unchecked_caches: bool,
-    pub(crate) confirmed: OrdSet<CellAddress>,
+    pub(crate) confirmed: CellSet,
     linked: OrdMap<crate::ExternalId, Arc<linked::Book>>,
     recalculate_on_load: Option<bool>,
     changes: Arc<ChangeSet>,
@@ -149,8 +149,8 @@ struct State {
     saved_calculation: u64,
     saved_external: u64,
     saved_recalculate_on_load: Option<bool>,
-    saved_pending: OrdSet<CellAddress>,
-    saved_results: OrdMap<CellAddress, CalculatedValue>,
+    saved_pending: CellSet,
+    saved_results: CellMap<CalculatedValue>,
     issued_calculation: u64,
     computing: Weak<calculation::Computing>,
 }
@@ -355,12 +355,12 @@ impl Document {
             previous: version,
             kind: ChangeKind::Initial,
             content: content.clone(),
-            results: OrdMap::new(),
+            results: CellMap::new(),
             spills: OrdMap::new(),
-            pending: OrdSet::new(),
-            outcomes: OrdMap::new(),
+            pending: CellSet::new(),
+            outcomes: CellMap::new(),
             unchecked_caches: false,
-            confirmed: OrdSet::new(),
+            confirmed: CellSet::new(),
             linked: OrdMap::new(),
             recalculate_on_load: None,
             changes: Arc::default(),
@@ -377,8 +377,8 @@ impl Document {
                 saved_calculation: 0,
                 saved_external: 0,
                 saved_recalculate_on_load: None,
-                saved_pending: OrdSet::new(),
-                saved_results: OrdMap::new(),
+                saved_pending: CellSet::new(),
+                saved_results: CellMap::new(),
                 issued_calculation: 0,
                 computing: Weak::new(),
             }),
@@ -516,7 +516,7 @@ impl Document {
             pending: base.pending,
             outcomes: base.outcomes,
             unchecked_caches: base.unchecked_caches,
-            confirmed: OrdSet::new(),
+            confirmed: CellSet::new(),
             linked: OrdMap::new(),
             recalculate_on_load: base.recalculate_on_load,
         };
@@ -880,16 +880,14 @@ impl Document {
             });
         let confirmed = if inputs_changed {
             if changes.external.is_empty() && !base.confirmed.is_empty() {
-                let expired =
-                    ChangeSet::calculation(base.model(), base.confirmed.iter().copied().collect());
+                let expired = ChangeSet::readers(base.model(), &base.confirmed);
                 changes.invalidated.extend(
                     expired
-                        .invalidated
                         .into_iter()
                         .filter(|id| matches!(base.model().object(*id), Ok(Object::Chart(_)))),
                 );
             }
-            OrdSet::new()
+            CellSet::new()
         } else {
             base.confirmed.clone()
         };
@@ -913,13 +911,13 @@ impl Document {
             base.model().check_external_input()?;
             let external = increment(base.version.external)?;
             // Expired calculations invalidate their consumers without editing formula cells.
-            changes.cells.extend(base.results.keys().copied());
+            changes.cells.extend(base.results.keys());
             changes.propagate(&[base.model()]);
-            (external, OrdMap::new())
+            (external, CellMap::new())
         };
         let spills = base.retain_spills(&content.model, &mut results, &mut changes);
         let (pending, outcomes) = if inputs_changed {
-            base.expire(&content.model, &results)
+            base.expire(&content.model, &results, Some(&changes))
         } else {
             (base.pending.clone(), base.outcomes.clone())
         };

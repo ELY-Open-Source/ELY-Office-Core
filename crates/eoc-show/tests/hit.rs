@@ -161,3 +161,97 @@ fn paragraphs_not_yet_revealed_do_not_catch_the_pointer() -> Result<(), Error> {
     assert_eq!(seen(&timeline)?, [true, true]);
     Ok(())
 }
+
+#[test]
+fn painted_members_of_a_moving_group_stand_where_the_pointer_finds_them() -> Result<(), Error> {
+    use eoc_render::{DeviceRect, DisplayList, Draw, Layout, Viewport};
+    use eoc_show::preview::{Layer, compose};
+    use eoc_show::timeline::Part;
+    use std::num::NonZeroU64;
+
+    let mut model = Model::default();
+    let slide = model.begin_slide()?;
+    let (width, height) = (400, 200);
+    model.set_slide_size(SlideSize {
+        width_emu: (width * UNIT) as u64,
+        height_emu: (height * UNIT) as u64,
+    })?;
+    let member = add(&mut model, [20, 20, 40, 40], Shape::Rectangle)?;
+    let still = add(&mut model, [70, 20, 10, 10], Shape::Rectangle)?;
+    let inner = add(
+        &mut model,
+        [20, 20, 60, 40],
+        Shape::Group(vec![still, member]),
+    )?;
+    let other = add(&mut model, [20, 80, 60, 20], Shape::Rectangle)?;
+    let outer = add(
+        &mut model,
+        [20, 20, 60, 80],
+        Shape::Group(vec![other, inner]),
+    )?;
+    model.set_slide_animations(
+        slide,
+        vec![
+            auto(outer, AnimationEffect::Path("M 0 0 L .5 0 E".into())),
+            auto(outer, AnimationEffect::GrowShrink),
+            auto(member, AnimationEffect::Path("M 0 0 L 0 .4 E".into())),
+            auto(member, AnimationEffect::FadeIn),
+        ],
+    )?;
+    let document = Document::new(model)?;
+    let snapshot = document.snapshot()?;
+    let map = SlideHitMap::new(&snapshot, slide, &mut fonts()).unwrap();
+    let layout = Layout {
+        content_width_emu: NonZeroU64::new((width * UNIT) as u64).unwrap(),
+        content_height_emu: NonZeroU64::new((height * UNIT) as u64).unwrap(),
+    };
+    let viewport = Viewport::new(width as u32, height as u32, 1., 1.).unwrap();
+    let area = DeviceRect {
+        x: 0,
+        y: 0,
+        width: width as u32,
+        height: height as u32,
+    };
+    let tiles = [member, still].map(|id| {
+        let draw = Draw::Drawing {
+            id,
+            angle: 0,
+            rgba: [255, 0, 0, 255],
+        };
+        let tile = DisplayList::new(&snapshot, 0, layout, viewport, &[draw])
+            .and_then(|list| list.paint(area, usize::MAX))
+            .unwrap();
+        (id, tile)
+    });
+    let timeline = Timeline::new(&snapshot, slide)?;
+    for elapsed in [0, 250, 600, 1000] {
+        let frame = timeline.sample(elapsed)?;
+        let mut above = vec![false; (width * height) as usize];
+        for (id, tile) in &tiles {
+            let layer = Layer::Animated {
+                tile,
+                target: (*id, Part::Object),
+                bounds: snapshot.model().slide_geometry(*id)?.bounds,
+            };
+            let picture = compose(&frame, &[layer]).unwrap();
+            let mut painted = 0;
+            for y in 0..height {
+                for x in 0..width {
+                    let index = (y * width + x) as usize;
+                    let shown = picture[index * 4 + 3] > 0;
+                    let point = [x, y].map(|v| (v as f64 + 0.5) * UNIT as f64);
+                    let hit = frame.hit(&map, point, 0.)?.map(|hit| hit.id);
+                    assert_eq!(
+                        shown && !above[index],
+                        hit == Some(*id),
+                        "{elapsed} {x} {y}"
+                    );
+                    above[index] |= shown;
+                    painted += usize::from(shown);
+                }
+            }
+            assert_eq!(painted > 0, elapsed > 0 || *id == still, "{elapsed}");
+        }
+    }
+    Ok(())
+}

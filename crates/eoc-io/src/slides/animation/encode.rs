@@ -357,6 +357,11 @@ impl<'m> Writer<'m> {
             }
             _ => return Err(Error::Unrepresentable),
         };
+        // PowerPoint answers a bookmark only to its own event, which ECMA-376 does not list.
+        let event = match start {
+            Start::Bookmark { .. } => "onMediaBookmark",
+            _ => "onClick",
+        };
         let id = self.id()?;
         let (restart, next) = group[0].branch_rules();
         let restart = common::restart_name(restart);
@@ -365,11 +370,11 @@ impl<'m> Writer<'m> {
             String::new()
         } else {
             format!(
-                r#"<p:nextCondLst><p:cond evt="onClick" delay="0">{target}</p:cond></p:nextCondLst>"#
+                r#"<p:nextCondLst><p:cond evt="{event}" delay="0">{target}</p:cond></p:nextCondLst>"#
             )
         };
         Ok(format!(
-            r#"<p:seq xmlns:p="{p}" concurrent="1" nextAc="{action}"><p:cTn id="{id}" restart="{restart}" fill="hold" evtFilter="cancelBubble" nodeType="interactiveSeq"><p:stCondLst><p:cond evt="onClick" delay="0">{target}</p:cond></p:stCondLst><p:endSync evt="end" delay="0"><p:rtn val="all"/></p:endSync><p:childTnLst>{body}</p:childTnLst></p:cTn>{next}</p:seq>"#
+            r#"<p:seq xmlns:p="{p}" concurrent="1" nextAc="{action}"><p:cTn id="{id}" restart="{restart}" fill="hold" evtFilter="cancelBubble" nodeType="interactiveSeq"><p:stCondLst><p:cond evt="{event}" delay="0">{target}</p:cond></p:stCondLst><p:endSync evt="end" delay="0"><p:rtn val="all"/></p:endSync><p:childTnLst>{body}</p:childTnLst></p:cTn>{next}</p:seq>"#
         ))
     }
 

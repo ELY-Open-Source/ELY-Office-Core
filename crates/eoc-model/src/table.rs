@@ -1,9 +1,12 @@
 mod annotations;
+mod banner;
 mod cost;
 mod document;
+mod drawings;
 mod filters;
 mod formulas;
 mod grid;
+mod look;
 mod name;
 mod pivot;
 mod print;
@@ -19,10 +22,13 @@ use values::{Cells, Data};
 
 use crate::StyleId;
 pub use annotations::*;
+pub use banner::*;
 pub use document::*;
+pub use drawings::*;
 pub use filters::*;
 pub use formulas::*;
 pub use grid::*;
+pub use look::*;
 pub use name::valid_sheet_name;
 pub use pivot::*;
 pub use print::*;
@@ -103,6 +109,7 @@ pub struct Table {
     structured: Option<Arc<Vec<StructuredTable>>>,
     pivots: Option<Arc<[PivotTable]>>,
     print: Option<Arc<SheetPrintSettings>>,
+    drawings: Option<Arc<[SheetDrawing]>>,
     pub(crate) merged: OrdSet<(u32, u32)>,
     layout: Option<Arc<TableLayout>>,
 }
@@ -123,6 +130,7 @@ impl Table {
             structured: None,
             pivots: None,
             print: None,
+            drawings: None,
             merged: OrdSet::new(),
             layout: None,
         })
@@ -134,6 +142,7 @@ impl Table {
             && self.filters == other.filters
             && self.pivots == other.pivots
             && self.print == other.print
+            && self.drawings == other.drawings
             && self.structured == other.structured
             && self.formulas == other.formulas
     }

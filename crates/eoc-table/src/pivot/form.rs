@@ -1,0 +1,276 @@
+//! Excel report layouts, ECMA-376 Part 1 §§18.10.1.49, 18.10.1.69, 18.10.1.73.
+use std::sync::atomic::AtomicBool;
+
+use eoc_model::{
+    CalculatedValue as Value, PivotCache, PivotForm, PivotItem, PivotLayout, PivotReport,
+};
+
+use super::report::Report;
+use super::{AxisItem, ItemKind, Result, cancelled};
+
+/// Where the parts of a report layout stand, relative to its first cell.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Frame {
+    /// The first row below the report filters.
+    pub top: u32,
+    pub header_rows: u32,
+    /// The label column of each row field.
+    pub label_columns: Vec<u32>,
+}
+
+impl Frame {
+    pub fn new(layout: &PivotLayout, report: &PivotReport) -> Self {
+        let pages = layout.pages.len() as u32;
+        let several = layout.values.len() > 1;
+        let header_rows = if layout.columns.is_empty() {
+            1 + u32::from(several && report.values_row)
+        } else {
+            layout.columns.len() as u32 + 1 + u32::from(several)
+        };
+        let mut column = 0;
+        let mut label_columns = Vec::new();
+        for (i, _) in layout.rows.iter().enumerate() {
+            if i > 0 && layout.rows[i - 1].form != PivotForm::Compact {
+                column += 1;
+            }
+            label_columns.push(column);
+        }
+        Self {
+            // An empty row separates the filters from the body.
+            top: pages + u32::from(pages > 0),
+            header_rows,
+            label_columns,
+        }
+    }
+
+    pub fn first_data_row(&self) -> u32 {
+        self.top + self.header_rows
+    }
+
+    pub fn first_data_column(&self) -> u32 {
+        self.label_columns.last().map_or(0, |column| column + 1)
+    }
+}
+
+/// How many leading keys an item shares with the one before it.
+pub fn repeated(items: &[AxisItem], index: usize) -> usize {
+    let path = &items[index].path;
+    let shared = index.checked_sub(1).map_or(0, |i| {
+        let before = &items[i].path;
+        path.iter().zip(before).take_while(|(a, b)| a == b).count()
+    });
+    shared.min(path.len().saturating_sub(1))
+}
+
+/// The text a label shows for an item, also inside a subtotal label.
+pub fn label_text(item: &PivotItem, report: &PivotReport) -> String {
+    match item.value() {
+        Value::Text(s) | Value::Error(s) => s,
+        Value::Number(n) => n.to_string(),
+        Value::Boolean(b) => b.to_string().to_uppercase(),
+        Value::Blank => report.blank.clone().unwrap_or_default(),
+    }
+}
+
+struct Writer<'a> {
+    out: &'a mut Report,
+    layout: &'a PivotLayout,
+    texts: &'a PivotReport,
+    budget: &'a mut usize,
+}
+
+impl Writer<'_> {
+    fn put(&mut self, row: u32, column: u32, value: Value) -> Result<()> {
+        if column < self.out.range.column_count {
+            self.out
+                .put(row as usize, column as usize, value, self.budget)?;
+        }
+        Ok(())
+    }
+
+    fn text(&mut self, row: u32, column: u32, text: Option<&str>) -> Result<()> {
+        match text {
+            Some(text) => self.put(row, column, Value::Text(text.into())),
+            None => Ok(()),
+        }
+    }
+
+    fn item(&mut self, row: u32, column: u32, item: &PivotItem) -> Result<()> {
+        if item.is_blank() {
+            self.text(row, column, self.texts.blank.as_deref())
+        } else {
+            self.put(row, column, item.value())
+        }
+    }
+
+    fn subtotal(&self, item: &PivotItem) -> String {
+        let label = label_text(item, self.texts);
+        match &self.texts.subtotal {
+            Some([before, after]) => format!("{before}{label}{after}"),
+            None => label,
+        }
+    }
+
+    fn grand_total(&self) -> Option<&str> {
+        let layout = self.layout;
+        layout
+            .grand_total_caption
+            .as_deref()
+            .or(self.texts.grand_total.as_deref())
+    }
+
+    fn pages(&mut self, names: &[String]) -> Result<()> {
+        for (i, field) in self.layout.pages.iter().enumerate() {
+            let row = i as u32;
+            self.text(row, 0, Some(&names[field.field as usize]))?;
+            match field.include.as_deref() {
+                None => self.text(row, 1, self.texts.all.as_deref())?,
+                Some([item]) => self.item(row, 1, item)?,
+                Some(_) => self.text(row, 1, self.texts.several.as_deref())?,
+            }
+        }
+        Ok(())
+    }
+
+    fn headings(&mut self, frame: &Frame, names: &[String]) -> Result<()> {
+        let layout = self.layout;
+        let last = frame.first_data_row() - 1;
+        let first = frame.first_data_column();
+        let mut previous = None;
+        for (field, &column) in layout.rows.iter().zip(&frame.label_columns) {
+            if previous.replace(column) == Some(column) {
+                continue;
+            }
+            let caption = if field.form == PivotForm::Compact {
+                self.texts.rows.as_deref()
+            } else {
+                Some(names[field.field as usize].as_str())
+            };
+            self.text(last, column, caption)?;
+        }
+        let Some(outer) = layout.columns.first() else {
+            if frame.header_rows > 1 {
+                self.text(frame.top, first, self.texts.values.as_deref())?;
+            }
+            return Ok(());
+        };
+        if let [value] = layout.values.as_slice() {
+            self.text(frame.top, 0, Some(&value.caption))?;
+        }
+        if outer.form == PivotForm::Compact {
+            return self.text(frame.top, first, self.texts.columns.as_deref());
+        }
+        for (i, field) in layout.columns.iter().enumerate() {
+            let name = names[field.field as usize].as_str();
+            self.text(frame.top, first + i as u32, Some(name))?;
+        }
+        if layout.values.len() > 1 {
+            let column = first + layout.columns.len() as u32;
+            self.text(frame.top, column, self.texts.values.as_deref())?;
+        }
+        Ok(())
+    }
+
+    fn columns(&mut self, frame: &Frame, items: &[AxisItem]) -> Result<()> {
+        let layout = self.layout;
+        let last = frame.first_data_row() - 1;
+        let several = layout.values.len() > 1;
+        for (j, item) in items.iter().enumerate() {
+            let left = frame.first_data_column() + (j * layout.values.len()) as u32;
+            for (k, measure) in layout.values.iter().enumerate() {
+                let column = left + k as u32;
+                let caption = Some(measure.caption.as_str());
+                match item.kind {
+                    ItemKind::Detail | ItemKind::Heading => {
+                        if several || layout.columns.is_empty() {
+                            self.text(last, column, caption)?;
+                        }
+                    }
+                    ItemKind::Subtotal if several => {
+                        let row = frame.top + item.path.len() as u32;
+                        let label = label_text(&item.path[item.path.len() - 1], self.texts);
+                        let text = format!("{label} {}", measure.caption);
+                        self.text(row, column, Some(&text))?;
+                    }
+                    ItemKind::Subtotal => {
+                        let row = frame.top + item.path.len() as u32;
+                        let text = self.subtotal(&item.path[item.path.len() - 1]);
+                        self.text(row, column, Some(&text))?;
+                    }
+                    ItemKind::GrandTotal => {
+                        let totals = &self.texts.totals;
+                        let known = totals.iter().find(|(name, _)| *name == measure.caption);
+                        if let Some((_, text)) = known.filter(|_| several) {
+                            self.text(frame.top + 1, column, Some(text))?;
+                        } else {
+                            let text = self.grand_total().map(str::to_owned);
+                            self.text(frame.top + 1, column, text.as_deref())?;
+                            if several {
+                                self.text(last, column, caption)?;
+                            }
+                        }
+                    }
+                }
+            }
+            if item.kind == ItemKind::Detail {
+                for (level, key) in item.path.iter().enumerate().skip(repeated(items, j)) {
+                    self.item(frame.top + 1 + level as u32, left, key)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn rows(&mut self, frame: &Frame, items: &[AxisItem], stop: &AtomicBool) -> Result<()> {
+        for (i, item) in items.iter().enumerate() {
+            if i.is_multiple_of(1024) {
+                cancelled(stop)?;
+            }
+            let row = frame.first_data_row() + i as u32;
+            match item.kind {
+                ItemKind::GrandTotal => {
+                    let text = self.grand_total().map(str::to_owned);
+                    self.text(row, 0, text.as_deref())?;
+                }
+                ItemKind::Subtotal => {
+                    let level = item.path.len() - 1;
+                    let text = self.subtotal(&item.path[level]);
+                    self.text(row, frame.label_columns[level], Some(&text))?;
+                }
+                ItemKind::Detail | ItemKind::Heading => {
+                    let labels = item.path.iter().zip(&frame.label_columns);
+                    for (key, &column) in labels.skip(repeated(items, i)) {
+                        self.item(row, column, key)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn labels(
+    out: &mut Report,
+    layout: &PivotLayout,
+    texts: &PivotReport,
+    cache: &PivotCache,
+    budget: &mut usize,
+    stop: &AtomicBool,
+) -> Result<()> {
+    let frame = Frame::new(layout, texts);
+    let rows = std::mem::take(&mut out.rows);
+    let columns = std::mem::take(&mut out.columns);
+    let mut writer = Writer {
+        out,
+        layout,
+        texts,
+        budget,
+    };
+    writer.pages(cache.fields())?;
+    writer.headings(&frame, cache.fields())?;
+    writer.columns(&frame, &columns)?;
+    writer.rows(&frame, &rows, stop)?;
+    out.rows = rows;
+    out.columns = columns;
+    Ok(())
+}

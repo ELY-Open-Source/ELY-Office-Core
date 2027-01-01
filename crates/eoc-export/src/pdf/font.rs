@@ -227,6 +227,10 @@ pub(super) struct Subsets<'a> {
 }
 
 impl<'a> Subsets<'a> {
+    pub(super) fn fonts(&self) -> &'a Fonts {
+        self.fonts
+    }
+
     pub(super) fn new(fonts: &'a Fonts) -> Self {
         Self {
             fonts,

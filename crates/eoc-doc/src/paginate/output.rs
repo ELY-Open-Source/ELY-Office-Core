@@ -54,6 +54,14 @@ pub(super) fn aligned_x(
 }
 
 impl Pager<'_> {
+    /// Whether a line box of this height still shows every glyph of the line.
+    pub(super) fn ink_within(&self, line: &LineBox, ascent: i64, height: i64) -> Result<bool> {
+        Ok(self
+            .fonts
+            .line_ink(line)?
+            .is_none_or(|(above, below)| above <= ascent && below <= height - ascent))
+    }
+
     pub(super) fn rect(&mut self, index: usize, rect: PrintedRect) -> Result<()> {
         self.charge(size_of::<PrintedRect>())?;
         let page = &mut self.pages[index];
@@ -282,7 +290,7 @@ impl Pager<'_> {
             if part.bytes.end != line.bytes.end {
                 part.hanging = 0;
             }
-            if clip && !content.text[part.bytes.clone()].trim().is_empty() {
+            if clip && !self.ink_within(&part, part.ascent, part.thickness)? {
                 self.charge(size_of::<super::BodyOverflow>())?;
                 self.pages[page].overflow.push(super::BodyOverflow {
                     object: content.object,

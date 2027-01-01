@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use eoc_model::{
-    Alignment, BorderStyle, Cell, CellDirection, CellLayout, Format, RowLayout, Table, TableLayout,
-    VerticalAlign,
+    Alignment, BorderStyle, Cell, CellDirection, CellLayout, Format, LineSpacing, RowLayout, Table,
+    TableLayout, VerticalAlign,
 };
 
 use super::{MAX_DEPTH, MAX_EXPANDED_BYTES, geometry, grid};
@@ -34,6 +34,15 @@ struct Slot<'a> {
     style: &'a CellLayout,
     first: u32,
     last: u32,
+}
+
+pub(super) fn spacing(w: &str, line: LineSpacing) -> String {
+    let (value, rule) = match line {
+        LineSpacing::Auto(n) => (n, "auto"),
+        LineSpacing::AtLeast(n) => (n, "atLeast"),
+        LineSpacing::Exact(n) => (n, "exact"),
+    };
+    format!(r#"<w:spacing xmlns:w="{w}" w:line="{value}" w:lineRule="{rule}"/>"#)
 }
 
 impl Writer {
@@ -277,16 +286,20 @@ impl Writer {
                 return Err(Error::Limit);
             }
             let rtl = style.direction == CellDirection::RightToLeft;
-            if !rtl && style.horizontal.is_none() && format.is_empty() {
+            let flowed = rtl || style.horizontal.is_some() || style.line.is_some();
+            if !flowed && format.is_empty() {
                 self.add(&word::new_paragraph("w:", line)?)?;
                 continue;
             }
             self.add("<w:p>")?;
-            if rtl || style.horizontal.is_some() {
+            if flowed {
                 self.add("<w:pPr>")?;
             }
             if rtl {
                 self.add("<w:bidi/>")?;
+            }
+            if let Some(line) = style.line {
+                self.add(&spacing(self.class.word(), line))?;
             }
             if let Some(align) = style.horizontal {
                 let name = match align {
@@ -298,7 +311,7 @@ impl Writer {
                 };
                 self.add(&format!(r#"<w:jc w:val="{name}"/>"#))?;
             }
-            if rtl || style.horizontal.is_some() {
+            if flowed {
                 self.add("</w:pPr>")?;
             }
             if !line.is_empty() || !format.is_empty() {

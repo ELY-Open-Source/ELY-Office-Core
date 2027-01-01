@@ -24,10 +24,14 @@ fn changed(before: &Model, after: &Model) -> Result<(BTreeSet<ObjectId>, BTreeSe
         }
         if !old.is_empty()
             && old.len() == new.len()
-            && old
-                .iter()
-                .zip(new)
-                .all(|(l, r)| matches!(l.kind, ReferenceKind::Bookmark(_)) && l.kind == r.kind)
+            && old.iter().zip(new).all(|(l, r)| {
+                matches!(
+                    l.kind,
+                    ReferenceKind::Bookmark(_)
+                        | ReferenceKind::Footnote(_)
+                        | ReferenceKind::Endnote(_)
+                ) && l.kind == r.kind
+            })
             && (!before.revisions(id)?.is_empty() || !after.revisions(id)?.is_empty())
         {
             continue;

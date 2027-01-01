@@ -153,6 +153,8 @@ fn paragraph(n: Node<'_, '_>) -> bool {
     n.has_tag_name((TEXT, "p")) || n.has_tag_name((TEXT, "h"))
 }
 
+pub(super) use structured::chart_source;
+
 pub(super) type GraphicStyles<'a, 'i> = BTreeMap<(&'a str, &'a str), Option<Node<'a, 'i>>>;
 
 pub(super) fn graphic_styles<'a, 'i>(

@@ -1,14 +1,15 @@
 mod notdef;
+mod scan;
 
 use crate::face::name_key;
 use crate::memory::{FontData, Store, held, hold};
 use crate::{FaceInfo, FontStyle, LayoutError};
-use eoc_model::memory::{Category, Scope};
+use eoc_model::memory::{Category, Charge, Scope};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::fs;
-use std::io::{ErrorKind, Read};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use ttf_parser::{Face, PlatformId, Tag, cmap};
@@ -100,24 +101,108 @@ fn select_cmap(table: cmap::Table<'_>) -> Result<(u16, bool), LayoutError> {
     Err(LayoutError::InvalidFont)
 }
 
-fn read(path: &Path, scope: Option<&Scope>) -> Result<Arc<[u8]>, LayoutError> {
+/// Read a file over `data`. The returned charge covers that many `copies` of its size.
+fn read_into(
+    path: &Path,
+    scope: Option<&Scope>,
+    copies: u64,
+    data: &mut Vec<u8>,
+) -> Result<Option<Charge>, LayoutError> {
     let file = fs::File::open(path)?;
     let size = file.metadata()?.len();
     if size > FILE_BYTES {
         return Err(LayoutError::ResourceLimit);
     }
-    // The buffer and its shared copy exist side by side while the copy is made.
-    let _room = scope
-        .map(|scope| scope.reserve(Category::Scratch, size * 2))
+    let room = scope
+        .map(|scope| scope.reserve(Category::Scratch, size * copies))
         .transpose()?;
-    let mut data = Vec::new();
+    data.clear();
     data.try_reserve_exact(size as usize)
         .map_err(|_| LayoutError::ResourceLimit)?;
-    file.take(FILE_BYTES + 1).read_to_end(&mut data)?;
+    file.take(FILE_BYTES + 1).read_to_end(data)?;
     if data.len() as u64 > FILE_BYTES {
         return Err(LayoutError::ResourceLimit);
     }
+    Ok(room)
+}
+
+fn read(path: &Path, scope: Option<&Scope>) -> Result<Arc<[u8]>, LayoutError> {
+    let mut data = Vec::new();
+    // The buffer and its shared copy exist side by side while the copy is made.
+    let _room = read_into(path, scope, 2, &mut data)?;
     Ok(data.into())
+}
+
+/// The faces of one file, validated but not registered yet.
+struct Parsed {
+    source: Arc<Source>,
+    digest: [u8; 32],
+    records: Vec<(FontId, Record)>,
+}
+
+impl Parsed {
+    fn new(bytes: &[u8], path: Option<PathBuf>, home: Option<Scope>) -> Result<Self, LayoutError> {
+        let count = ttf_parser::fonts_in_collection(bytes).unwrap_or(1);
+        if count == 0 {
+            return Err(LayoutError::InvalidFont);
+        }
+        if count > FACE_LIMIT || bytes.len() as u64 > FILE_BYTES {
+            return Err(LayoutError::ResourceLimit);
+        }
+        let digest = Sha256::digest(bytes).into();
+        let source = Arc::new(Source {
+            home,
+            data: OnceLock::new(),
+            path,
+        });
+        let mut records = Vec::with_capacity(count as usize);
+        let mut cmap_bytes = 0;
+        for index in 0..count {
+            let face = Face::parse(bytes, index).map_err(|_| LayoutError::InvalidFont)?;
+            let info = FaceInfo::read(&face)?;
+            let names = Arc::new(info.names.iter().map(|s| name_key(s)).collect());
+            let table = face
+                .raw_face()
+                .table(Tag::from_bytes(b"cmap"))
+                .ok_or(LayoutError::InvalidFont)?;
+            cmap_bytes += table.len() as u64;
+            if cmap_bytes > FILE_BYTES {
+                return Err(LayoutError::ResourceLimit);
+            }
+            let cmap = cmap::Table::parse(table).ok_or(LayoutError::InvalidFont)?;
+            let (subtable, symbol) = select_cmap(cmap)?;
+            let id = FontId {
+                digest,
+                index,
+                embedded: source.path.is_none(),
+            };
+            records.push((
+                id,
+                Record {
+                    info,
+                    names,
+                    cmap: table.into(),
+                    subtable,
+                    symbol,
+                    source: source.clone(),
+                },
+            ));
+        }
+        Ok(Self {
+            source,
+            digest,
+            records,
+        })
+    }
+
+    fn load(
+        path: PathBuf,
+        home: Option<&Scope>,
+        buffer: &mut Vec<u8>,
+    ) -> Result<Self, LayoutError> {
+        let _room = read_into(&path, home, 1, buffer)?;
+        Self::new(buffer, Some(path), home.cloned())
+    }
 }
 
 impl From<std::io::Error> for LayoutError {
@@ -169,7 +254,8 @@ impl Fonts {
 
     pub fn load_file(&mut self, path: &Path) -> Result<Vec<FontId>, LayoutError> {
         let path = path.canonicalize()?;
-        self.register(read(&path, self.scope())?, Some(path), None)
+        let parsed = Parsed::load(path, self.scope(), &mut Vec::new())?;
+        self.publish(parsed, None)
     }
 
     fn register(
@@ -178,52 +264,29 @@ impl Fonts {
         path: Option<PathBuf>,
         declared: Option<&str>,
     ) -> Result<Vec<FontId>, LayoutError> {
-        let count = ttf_parser::fonts_in_collection(&bytes).unwrap_or(1);
-        if count == 0 {
-            return Err(LayoutError::InvalidFont);
+        let parsed = Parsed::new(&bytes, path, self.scope().cloned())?;
+        if parsed.source.path.is_none() {
+            let data = hold(parsed.source.home.as_ref(), parsed.digest, bytes)?;
+            parsed
+                .source
+                .data
+                .set(data)
+                .map_err(|_| LayoutError::InvalidFont)?;
         }
-        if count > FACE_LIMIT || bytes.len() as u64 > FILE_BYTES {
-            return Err(LayoutError::ResourceLimit);
-        }
-        let digest = Sha256::digest(&bytes).into();
-        let source = Arc::new(Source {
-            home: self.scope().cloned(),
-            data: OnceLock::new(),
-            path,
-        });
-        let mut records = Vec::with_capacity(count as usize);
-        let mut cmap_bytes = 0;
-        for index in 0..count {
-            let face = Face::parse(&bytes, index).map_err(|_| LayoutError::InvalidFont)?;
-            let info = FaceInfo::read(&face)?;
-            let names = Arc::new(info.names.iter().map(|s| name_key(s)).collect());
-            let table = face
-                .raw_face()
-                .table(Tag::from_bytes(b"cmap"))
-                .ok_or(LayoutError::InvalidFont)?;
-            cmap_bytes += table.len() as u64;
-            if cmap_bytes > FILE_BYTES {
-                return Err(LayoutError::ResourceLimit);
-            }
-            let cmap = cmap::Table::parse(table).ok_or(LayoutError::InvalidFont)?;
-            let (subtable, symbol) = select_cmap(cmap)?;
-            let id = FontId {
-                digest,
-                index,
-                embedded: source.path.is_none(),
-            };
-            records.push((
-                id,
-                Record {
-                    info,
-                    names,
-                    cmap: table.into(),
-                    subtable,
-                    symbol,
-                    source: source.clone(),
-                },
-            ));
-        }
+        self.publish(parsed, declared)
+    }
+
+    fn publish(
+        &mut self,
+        parsed: Parsed,
+        declared: Option<&str>,
+    ) -> Result<Vec<FontId>, LayoutError> {
+        let Parsed {
+            source,
+            digest,
+            records,
+        } = parsed;
+        let count = records.len();
         if let Some(path) = &source.path {
             let stale: Vec<_> = self
                 .records
@@ -235,11 +298,6 @@ impl Fonts {
             for id in stale {
                 self.remove(id);
             }
-        } else {
-            source
-                .data
-                .set(hold(source.home.as_ref(), digest, bytes)?)
-                .map_err(|_| LayoutError::InvalidFont)?;
         }
         let family = declared.map(name_key);
         if count > 1
@@ -268,6 +326,7 @@ impl Fonts {
             }
             ids.push(id);
         }
+        self.faces_changed();
         Ok(ids)
     }
 
@@ -317,6 +376,7 @@ impl Fonts {
             return false;
         }
         self.registered.take();
+        self.faces_changed();
         self.cache.lock().remove(id);
         true
     }
@@ -342,11 +402,20 @@ impl Fonts {
         }
         if self.aliases.get(&from) != Some(&to) {
             Arc::make_mut(&mut self.aliases).insert(from, to);
+            self.faces_changed();
         }
         Ok(())
     }
 
     pub fn candidates(
+        &self,
+        families: &[String],
+        style: FontStyle,
+    ) -> Vec<(FontId, Option<usize>)> {
+        self.ranked(families, style).to_vec()
+    }
+
+    pub(crate) fn rank(
         &self,
         families: &[String],
         style: FontStyle,
@@ -391,116 +460,4 @@ impl Fonts {
         }
         Ok(glyph.is_some_and(|id| id.0 != 0))
     }
-
-    pub fn discover(&mut self, dir: &Path) -> Discovery {
-        self.scan(vec![dir.to_owned()], false)
-    }
-
-    pub fn discover_system(&mut self) -> Discovery {
-        self.scan(system_dirs(), true)
-    }
-
-    fn scan(&mut self, mut queue: Vec<PathBuf>, optional: bool) -> Discovery {
-        let mut visited = BTreeSet::new();
-        let mut faces = BTreeSet::new();
-        let mut report = Discovery::default();
-        let roots = queue.clone();
-        while let Some(path) = queue.pop() {
-            let mut visit = || -> Result<(), LayoutError> {
-                let target = path.canonicalize()?;
-                if !visited.insert(target.clone()) {
-                    return Ok(());
-                }
-                let meta = target.metadata()?;
-                if meta.is_dir() {
-                    for entry in fs::read_dir(target)? {
-                        match entry {
-                            Ok(found) => queue.push(found.path()),
-                            Err(e) => report.failures.push((path.clone(), e.into())),
-                        }
-                    }
-                } else if meta.is_file()
-                    && target
-                        .extension()
-                        .and_then(|s| s.to_str())
-                        .is_some_and(|ext| {
-                            ["ttf", "otf", "ttc", "otc"]
-                                .iter()
-                                .any(|x| ext.eq_ignore_ascii_case(x))
-                        })
-                {
-                    faces.extend(self.load_file(&target)?);
-                }
-                Ok(())
-            };
-            if let Err(error) = visit() {
-                if optional
-                    && error == LayoutError::Io(ErrorKind::NotFound)
-                    && roots.contains(&path)
-                {
-                    continue;
-                }
-                report.failures.push((path, error));
-            }
-        }
-        report.faces = faces.into_iter().collect();
-        report.failures.sort_by(|a, b| a.0.cmp(&b.0));
-        report
-    }
-}
-
-#[cfg(windows)]
-fn system_dirs() -> Vec<PathBuf> {
-    let mut paths = Vec::new();
-    if let Some(dir) = std::env::var_os("SystemRoot") {
-        paths.push(PathBuf::from(dir).join("Fonts"))
-    }
-    for name in ["LOCALAPPDATA", "APPDATA"] {
-        if let Some(dir) = std::env::var_os(name) {
-            paths.push(PathBuf::from(dir).join(r"Microsoft\Windows\Fonts"))
-        }
-    }
-    paths
-}
-
-#[cfg(target_os = "macos")]
-fn system_dirs() -> Vec<PathBuf> {
-    let mut paths = vec![
-        PathBuf::from("/Library/Fonts"),
-        PathBuf::from("/System/Library/Fonts"),
-    ];
-    if let Some(home) = std::env::var_os("HOME") {
-        paths.push(PathBuf::from(home).join("Library/Fonts"))
-    }
-    paths
-}
-
-#[cfg(not(any(windows, target_os = "macos")))]
-fn system_dirs() -> Vec<PathBuf> {
-    let mut paths = Vec::new();
-    if let Some(value) = std::env::var_os("XDG_DATA_DIRS").filter(|s| !s.is_empty()) {
-        paths.extend(
-            std::env::split_paths(&value)
-                .filter(|p| p.is_absolute())
-                .map(|p| p.join("fonts")),
-        );
-    } else {
-        paths.extend([
-            PathBuf::from("/usr/local/share/fonts"),
-            PathBuf::from("/usr/share/fonts"),
-        ]);
-    }
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    if let Some(path) = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-    {
-        paths.push(path.join("fonts"));
-    } else if let Some(home) = &home {
-        paths.push(home.join(".local/share/fonts"));
-    }
-    if let Some(home) = home {
-        paths.push(home.join(".fonts"))
-    }
-    paths
 }

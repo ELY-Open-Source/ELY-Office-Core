@@ -285,16 +285,46 @@ fn pixels(
         }
     }
     drop(page);
+    store(out, [width, height], &rgb, &alpha, opaque)
+}
+
+fn store(
+    out: &mut Writer<'_>,
+    [width, height]: [usize; 2],
+    rgb: &[u8],
+    alpha: &[u8],
+    opaque: bool,
+) -> Result<Id> {
     let base = format!(
         " /Type /XObject /Subtype /Image /Width {width} /Height {height} /BitsPerComponent 8 /Interpolate true"
     );
     let mask = if opaque {
         String::new()
     } else {
-        let id = out.stream(&format!("{base} /ColorSpace /DeviceGray"), &alpha)?;
+        let id = out.stream(&format!("{base} /ColorSpace /DeviceGray"), alpha)?;
         format!(" /SMask {id} 0 R")
     };
-    out.stream(&format!("{base} /ColorSpace /DeviceRGB{mask}"), &rgb)
+    out.stream(&format!("{base} /ColorSpace /DeviceRGB{mask}"), rgb)
+}
+
+/// A finished surface as an image object.
+pub(super) fn surface(out: &mut Writer<'_>, page: &ImagePage) -> Result<Id> {
+    let pixels = page.rgba.as_chunks::<4>().0;
+    let mut rgb = Vec::new();
+    let mut alpha = Vec::new();
+    rgb.try_reserve_exact(pixels.len() * 3)
+        .map_err(|_| PdfError::ResourceLimit)?;
+    alpha
+        .try_reserve_exact(pixels.len())
+        .map_err(|_| PdfError::ResourceLimit)?;
+    for &[r, g, b, a] in pixels {
+        rgb.extend_from_slice(&[r, g, b]);
+        alpha.push(a);
+    }
+    out.check()?;
+    let opaque = alpha.iter().all(|&a| a == 255);
+    let size = [page.width as usize, page.height as usize];
+    store(out, size, &rgb, &alpha, opaque)
 }
 
 pub(super) struct Placed {

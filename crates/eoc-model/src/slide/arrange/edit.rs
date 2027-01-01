@@ -326,26 +326,4 @@ impl Transaction<'_> {
             Ok(())
         })
     }
-
-    pub fn connect_objects(&mut self, start: ObjectId, end: ObjectId) -> Result<ObjectId> {
-        let (slide, points) = self.0.connection(None, start, end)?;
-        let line = SlideRect::around(&points)?.drawing(Shape::Connector { start, end });
-        self.0.arrange(|next| next.insert_on_slide(slide, line))
-    }
-
-    pub fn reconnect_objects(
-        &mut self,
-        line: ObjectId,
-        start: ObjectId,
-        end: ObjectId,
-    ) -> Result<()> {
-        if !matches!(self.0.slide_drawing(line)?.shape, Shape::Connector { .. }) {
-            return Err(ModelError::InvalidLocation);
-        }
-        self.0.check_slide_movement(line)?;
-        let (_, points) = self.0.connection(Some(line), start, end)?;
-        let drawing = SlideRect::around(&points)?.drawing(Shape::Connector { start, end });
-        self.0
-            .arrange(|next| next.replace(line, Object::Drawing(drawing)))
-    }
 }

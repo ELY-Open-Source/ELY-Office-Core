@@ -435,11 +435,20 @@ impl Pager<'_> {
             if state.anchors.due(line, state.lines.len() == 1) {
                 let x = super::output::aligned_x(&band, line.advance, align, content.rtl);
                 let top = self.y + gap;
-                state
+                if state
                     .anchors
-                    .place(self, &state.lines, x, top..top + h, top + dimensions.1)?;
-                state.before = gap;
-                state.estimate = h;
+                    .place(self, &state.lines, x, top..top + h, top + dimensions.1)?
+                {
+                    state.before = gap;
+                    state.estimate = h;
+                } else {
+                    state.anchors.retry(self);
+                    self.next_column()?;
+                    state.prior = None;
+                    state.before = 0;
+                    state.use_before = false;
+                    state.force_keep = false;
+                }
                 continue;
             }
             if !self.reserve_notes(content, line, self.y + gap + h)? {

@@ -2,7 +2,7 @@
 mod regions;
 mod tracks;
 
-use super::{CellDirection, TableError};
+use super::{CellDirection, CellLook, LookPart, TableError};
 use regions::Regions;
 use std::ops::Range;
 use std::sync::Arc;
@@ -28,12 +28,15 @@ pub struct WorksheetGrid {
     pub rows: GridTracks,
     pub columns: GridTracks,
     pub rtl: bool,
+    /// A merged range takes its outline from the anchor (ODF) instead of its outer cells.
+    pub anchor_borders: bool,
     panes: GridPanes,
     unlocked: Regions<()>,
     wrapped: Regions<()>,
     bold: Regions<()>,
     directions: Regions<CellDirection>,
     numbers: Regions<Arc<str>>,
+    looks: Regions<Arc<CellLook>>,
 }
 
 impl WorksheetGrid {
@@ -47,6 +50,7 @@ impl WorksheetGrid {
             && self.wrapped == other.wrapped
             && self.bold == other.bold
             && self.directions == other.directions
+            && self.looks == other.looks
     }
 
     pub fn panes(&self) -> GridPanes {
@@ -180,6 +184,71 @@ impl WorksheetGrid {
             .map(|(rows, cols, code)| (rows, cols, code.as_ref()))
     }
 
+    pub fn look(&self, row: u32, column: u32) -> Option<&CellLook> {
+        self.looks.get(row, column).map(AsRef::as_ref)
+    }
+
+    /// Cells that receive the same reference share one record.
+    pub fn set_look(
+        &mut self,
+        rows: Range<u32>,
+        columns: Range<u32>,
+        look: Option<Arc<CellLook>>,
+    ) -> Result<(), TableError> {
+        let look = look.filter(|look| **look != CellLook::default());
+        if let Some(look) = &look {
+            look.validate()?;
+        }
+        self.looks.set(rows, columns, look)
+    }
+
+    pub fn looks(&self) -> impl Iterator<Item = (Range<u32>, Range<u32>, &Arc<CellLook>)> + '_ {
+        self.looks.iter()
+    }
+
+    /// Disjoint parts that cover the whole range, including the cells without a record.
+    pub fn looks_in(&self, rows: Range<u32>, columns: Range<u32>) -> Vec<LookPart<'_>> {
+        let parts = self.looks.pieces(rows, columns);
+        parts
+            .into_iter()
+            .map(|(r, c, look)| (r, c, look.map(AsRef::as_ref)))
+            .collect()
+    }
+
+    /// Change every record in the range. Cells outside it keep the original they shared.
+    pub fn update_look(
+        &mut self,
+        rows: Range<u32>,
+        columns: Range<u32>,
+        mut change: impl FnMut(&mut CellLook),
+    ) -> Result<(), TableError> {
+        if rows.is_empty() || columns.is_empty() {
+            return Err(TableError::EmptySpan {
+                row: rows.start,
+                column: columns.start,
+            });
+        }
+        let mut patches = Vec::new();
+        for (r, c, old) in self.looks_in(rows, columns) {
+            let original = old.cloned().unwrap_or_default();
+            let mut next = original.clone();
+            change(&mut next);
+            if next == original {
+                continue;
+            }
+            next.validate()?;
+            patches.push((r, c, (next != CellLook::default()).then(|| Arc::new(next))));
+        }
+        self.patch_looks(patches)
+    }
+
+    pub(super) fn patch_looks(
+        &mut self,
+        patches: Vec<super::look::Patch>,
+    ) -> Result<(), TableError> {
+        self.looks.patch(patches)
+    }
+
     pub fn validate(&self, rows: u32, columns: u32) -> Result<(), TableError> {
         if rows == 0 || columns == 0 {
             return Err(TableError::EmptyTable { rows, columns });
@@ -199,6 +268,7 @@ impl WorksheetGrid {
             || !self.bold.fits(rows, columns)
             || !self.directions.fits(rows, columns)
             || !self.numbers.fits(rows, columns)
+            || !self.looks.fits(rows, columns)
         {
             return Err(TableError::InvalidLayout);
         }
@@ -232,12 +302,14 @@ impl WorksheetGrid {
                 self.columns.resized(edit)?
             },
             rtl: self.rtl,
+            anchor_borders: self.anchor_borders,
             panes: self.panes,
             unlocked: self.unlocked.resized(rows, edit)?,
             wrapped: self.wrapped.resized(rows, edit)?,
             bold: self.bold.resized(rows, edit)?,
             directions: self.directions.resized(rows, edit)?,
             numbers: self.numbers.resized(rows, edit)?,
+            looks: self.looks.resized(rows, edit)?,
         };
         if let GridPanes::Frozen {
             rows: top,

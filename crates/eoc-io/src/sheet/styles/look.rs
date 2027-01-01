@@ -1,0 +1,426 @@
+//! ISO/IEC 29500-1 §§18.8.1, 18.8.3, 18.8.4, 18.8.20, 18.8.24 and 18.8.32.
+use std::rc::Rc;
+use std::sync::Arc;
+
+use eoc_model::{
+    BorderLine, CellAlignment, CellBorders, CellFill, CellHorizontal, CellLook, CellVertical,
+    EMU_PER_LOGICAL_PX, FillPattern, GradientStop, LineStyle,
+};
+
+use super::*;
+use crate::sheet::constraints::flag;
+use crate::word::theme;
+use crate::xml::finite_number;
+
+mod write;
+pub(super) use write::{Lists, attributes, rotation};
+
+type Rgb = [u8; 3];
+
+const PIXEL: u32 = EMU_PER_LOGICAL_PX as u32;
+/// One level is three spaces of the default font, nine logical pixels.
+pub(in crate::sheet) const INDENT: u32 = 9 * PIXEL;
+
+// §18.8.27, the default palette from index 8. Indices 0 to 7 repeat its first eight entries.
+const PALETTE: [u32; 56] = [
+    0x000000, 0xffffff, 0xff0000, 0x00ff00, 0x0000ff, 0xffff00, 0xff00ff, 0x00ffff, 0x800000,
+    0x008000, 0x000080, 0x808000, 0x800080, 0x008080, 0xc0c0c0, 0x808080, 0x9999ff, 0x993366,
+    0xffffcc, 0xccffff, 0x660066, 0xff8080, 0x0066cc, 0xccccff, 0x000080, 0xff00ff, 0xffff00,
+    0x00ffff, 0x800080, 0x800000, 0x008080, 0x0000ff, 0x00ccff, 0xccffff, 0xccffcc, 0xffff99,
+    0x99ccff, 0xff99cc, 0xcc99ff, 0xffcc99, 0x3366ff, 0x33cccc, 0x99cc00, 0xffcc00, 0xff9900,
+    0xff6600, 0x666699, 0x969696, 0x003366, 0x339966, 0x003300, 0x333300, 0x993300, 0x993366,
+    0x333399, 0x333333,
+];
+
+// The Office scheme, which a workbook without a theme part implies.
+const OFFICE: [u32; 12] = [
+    0x000000, 0xffffff, 0x1f497d, 0xeeece1, 0x4f81bd, 0xc0504d, 0x9bbb59, 0x8064a2, 0x4bacc6,
+    0xf79646, 0x0000ff, 0x800080,
+];
+
+fn unpack(value: u32) -> Rgb {
+    let [_, r, g, b] = value.to_be_bytes();
+    [r, g, b]
+}
+
+#[derive(Default)]
+struct Palettes {
+    /// In the order of the theme part. A damaged part matters only to cells that refer to it.
+    theme: Option<Result<[Option<Rgb>; 12]>>,
+    indexed: Vec<Rgb>,
+}
+
+/// Theme and indexed colors of one workbook.
+#[derive(Clone, Default)]
+pub(in crate::sheet) struct Colors(Rc<Palettes>);
+
+impl Colors {
+    pub(in crate::sheet) fn read(book: &Opc<'_>, styles: Option<Node<'_, '_>>) -> Result<Self> {
+        let mut palettes = Palettes::default();
+        if let Some(path) = book.single_related(book.main, "theme")? {
+            let doc = parse(book.xml(&path)?)?;
+            palettes.theme = Some(theme::sheet_colors(doc.root_element(), book.class));
+        }
+        if let Some(root) = styles
+            && let Some(colors) = child(root, "colors")?
+            && let Some(list) = child(colors, "indexedColors")?
+        {
+            for entry in children(list, "rgbColor") {
+                palettes
+                    .indexed
+                    .push(entry.attribute("rgb").map_or(Ok([0; 3]), hex)?);
+            }
+        }
+        Ok(Self(Rc::new(palettes)))
+    }
+
+    // `automatic` stands for the system color of this use of the element.
+    fn resolve(&self, node: Option<Node<'_, '_>>, automatic: Rgb) -> Result<Rgb> {
+        let Some(node) = node else {
+            return Ok(automatic);
+        };
+        if flag(node, "auto")? == Some(true) {
+            return Ok(automatic);
+        }
+        let base = if let Some(index) = node.attribute("theme") {
+            self.slot(number(index)?)?
+        } else if let Some(rgb) = node.attribute("rgb") {
+            hex(rgb)?
+        } else if let Some(index) = node.attribute("indexed") {
+            match number(index)? as usize {
+                64 => [0; 3],
+                65 => [255; 3],
+                n if n < self.0.indexed.len() => self.0.indexed[n],
+                n if n < 64 => unpack(PALETTE[if n < 8 { n } else { n - 8 }]),
+                _ => automatic,
+            }
+        } else {
+            automatic
+        };
+        match node.attribute("tint") {
+            Some(tint) => tinted(base, finite_number(tint)?),
+            None => Ok(base),
+        }
+    }
+
+    pub(in crate::sheet) fn theme(&self, index: u32, tint: f64) -> Result<Rgb> {
+        tinted(self.slot(index)?, tint)
+    }
+
+    fn slot(&self, index: u32) -> Result<Rgb> {
+        // Unlike the theme part, cell colors count each light color before its dark one.
+        let slot = match index as usize {
+            0 => 1,
+            1 => 0,
+            2 => 3,
+            3 => 2,
+            n => n,
+        };
+        match &self.0.theme {
+            Some(theme) => theme
+                .as_ref()
+                .map_err(|&error| error)?
+                .get(slot)
+                .ok_or(Error::InvalidXml)?
+                .ok_or(Error::Unsupported),
+            None => Ok(unpack(*OFFICE.get(slot).ok_or(Error::InvalidXml)?)),
+        }
+    }
+}
+
+fn tinted(base: Rgb, tint: f64) -> Result<Rgb> {
+    if !(-1.0..=1.0).contains(&tint) {
+        return Err(Error::InvalidXml);
+    }
+    Ok(theme::sheet_tint(base, tint))
+}
+
+// Alpha has no effect on cells. Six digits occur in files written by other programs.
+fn hex(text: &str) -> Result<Rgb> {
+    if !matches!(text.len(), 6 | 8) || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Error::InvalidXml);
+    }
+    u32::from_str_radix(text, 16)
+        .map(unpack)
+        .map_err(|_| Error::InvalidXml)
+}
+
+const PATTERNS: [(&str, FillPattern); 17] = [
+    ("darkGray", FillPattern::DarkGray),
+    ("mediumGray", FillPattern::MediumGray),
+    ("lightGray", FillPattern::LightGray),
+    ("gray125", FillPattern::Gray125),
+    ("gray0625", FillPattern::Gray0625),
+    ("darkHorizontal", FillPattern::DarkHorizontal),
+    ("darkVertical", FillPattern::DarkVertical),
+    ("darkDown", FillPattern::DarkDown),
+    ("darkUp", FillPattern::DarkUp),
+    ("darkGrid", FillPattern::DarkGrid),
+    ("darkTrellis", FillPattern::DarkTrellis),
+    ("lightHorizontal", FillPattern::LightHorizontal),
+    ("lightVertical", FillPattern::LightVertical),
+    ("lightDown", FillPattern::LightDown),
+    ("lightUp", FillPattern::LightUp),
+    ("lightGrid", FillPattern::LightGrid),
+    ("lightTrellis", FillPattern::LightTrellis),
+];
+
+const SCALE: f64 = 100_000.;
+
+fn fraction(node: Node<'_, '_>, key: &str) -> Result<u32> {
+    let value = node.attribute(key).map_or(Ok(0.), finite_number)?;
+    if !(0.0..=1.0).contains(&value) {
+        return Err(Error::InvalidXml);
+    }
+    Ok((value * SCALE).round() as u32)
+}
+
+pub(super) fn fill(node: Node<'_, '_>, colors: &Colors) -> Result<Option<CellFill>> {
+    if let Some(pattern) = child(node, "patternFill")? {
+        let ink = || colors.resolve(child(pattern, "fgColor")?, [0; 3]);
+        return Ok(match pattern.attribute("patternType") {
+            None | Some("none") => None,
+            Some("solid") => Some(CellFill::Solid(ink()?)),
+            Some(name) => {
+                let (_, kind) = PATTERNS
+                    .iter()
+                    .find(|(key, _)| *key == name)
+                    .ok_or(Error::InvalidXml)?;
+                Some(CellFill::Pattern {
+                    pattern: *kind,
+                    ink: ink()?,
+                    paper: colors.resolve(child(pattern, "bgColor")?, [255; 3])?,
+                })
+            }
+        });
+    }
+    let Some(gradient) = child(node, "gradientFill")? else {
+        return Ok(None);
+    };
+    let mut stops = Vec::new();
+    for stop in children(gradient, "stop") {
+        let color = child(stop, "color")?.ok_or(Error::InvalidXml)?;
+        stops.push(GradientStop {
+            offset: fraction(stop, "position")?,
+            rgb: colors.resolve(Some(color), [0; 3])?,
+        });
+    }
+    if stops.is_empty() {
+        return Ok(None);
+    }
+    stops.sort_by_key(|stop| stop.offset);
+    match gradient.attribute("type") {
+        None | Some("linear") => {
+            let degrees = gradient.attribute("degree").map_or(Ok(0.), finite_number)?;
+            Ok(Some(CellFill::Linear {
+                angle: (degrees.rem_euclid(360.) * 60_000.).round() as i32 % 21_600_000,
+                stops,
+            }))
+        }
+        Some("path") => {
+            let [left, top, right, bottom] =
+                ["left", "top", "right", "bottom"].map(|key| fraction(gradient, key));
+            let inner = [left?, top?, right?, bottom?];
+            if inner[0] > inner[2] || inner[1] > inner[3] {
+                return Err(Error::InvalidXml);
+            }
+            Ok(Some(CellFill::Path { inner, stops }))
+        }
+        _ => Err(Error::InvalidXml),
+    }
+}
+
+const LINES: [(&str, LineStyle, u32); 13] = [
+    ("thin", LineStyle::Solid, 1),
+    ("medium", LineStyle::Solid, 2),
+    ("thick", LineStyle::Solid, 3),
+    ("hair", LineStyle::Hair, 1),
+    ("dotted", LineStyle::Dotted, 1),
+    ("dashed", LineStyle::Dashed, 1),
+    ("mediumDashed", LineStyle::Dashed, 2),
+    ("dashDot", LineStyle::DashDot, 1),
+    ("mediumDashDot", LineStyle::DashDot, 2),
+    ("dashDotDot", LineStyle::DashDotDot, 1),
+    ("mediumDashDotDot", LineStyle::DashDotDot, 2),
+    ("slantDashDot", LineStyle::SlantDashDot, 2),
+    ("double", LineStyle::Double, 3),
+];
+
+fn line(node: Option<Node<'_, '_>>, colors: &Colors) -> Result<Option<BorderLine>> {
+    let Some(node) = node else { return Ok(None) };
+    let name = match node.attribute("style") {
+        None | Some("none") => return Ok(None),
+        Some(name) => name,
+    };
+    let (_, style, width) = LINES
+        .iter()
+        .find(|(key, ..)| *key == name)
+        .ok_or(Error::InvalidXml)?;
+    Ok(Some(BorderLine {
+        width_emu: width * PIXEL,
+        style: *style,
+        rgb: colors.resolve(child(node, "color")?, [0; 3])?,
+    }))
+}
+
+/// Strict files name the sides by the reading direction.
+fn side<'a, 'i>(
+    node: Node<'a, 'i>,
+    name: &'static str,
+    strict: &'static str,
+) -> Result<Option<Node<'a, 'i>>> {
+    Ok(child(node, name)?.or(child(node, strict)?))
+}
+
+pub(super) fn borders(node: Node<'_, '_>, colors: &Colors) -> Result<CellBorders> {
+    let diagonal = line(child(node, "diagonal")?, colors)?;
+    let shown = |key| -> Result<Option<BorderLine>> {
+        let shown = flag(node, key)? == Some(true);
+        Ok(diagonal.filter(|_| shown))
+    };
+    Ok(CellBorders {
+        left: line(side(node, "left", "start")?, colors)?,
+        right: line(side(node, "right", "end")?, colors)?,
+        top: line(child(node, "top")?, colors)?,
+        bottom: line(child(node, "bottom")?, colors)?,
+        down: shown("diagonalDown")?,
+        up: shown("diagonalUp")?,
+    })
+}
+
+const HORIZONTAL: [(&str, CellHorizontal); 8] = [
+    ("general", CellHorizontal::General),
+    ("left", CellHorizontal::Left),
+    ("center", CellHorizontal::Center),
+    ("right", CellHorizontal::Right),
+    ("fill", CellHorizontal::Fill),
+    ("justify", CellHorizontal::Justify),
+    ("centerContinuous", CellHorizontal::CenterAcross),
+    ("distributed", CellHorizontal::Distributed),
+];
+
+const VERTICAL: [(&str, CellVertical); 5] = [
+    ("top", CellVertical::Top),
+    ("center", CellVertical::Center),
+    ("bottom", CellVertical::Bottom),
+    ("justify", CellVertical::Justify),
+    ("distributed", CellVertical::Distributed),
+];
+
+fn named<T: Copy + Default>(node: Node<'_, '_>, key: &str, names: &[(&str, T)]) -> Result<T> {
+    let Some(value) = node.attribute(key) else {
+        return Ok(T::default());
+    };
+    names
+        .iter()
+        .find(|(name, _)| *name == value)
+        .map(|(_, value)| *value)
+        .ok_or(Error::InvalidXml)
+}
+
+pub(in crate::sheet) fn alignment(node: Node<'_, '_>) -> Result<CellAlignment> {
+    let turn = node.attribute("textRotation").map_or(Ok(0), number)?;
+    Ok(CellAlignment {
+        horizontal: named(node, "horizontal", &HORIZONTAL)?,
+        vertical: named(node, "vertical", &VERTICAL)?,
+        indent_emu: node
+            .attribute("indent")
+            .map_or(Ok(0), number)?
+            .checked_mul(INDENT)
+            .ok_or(Error::InvalidXml)?,
+        // Quarter turns are cell directions. Above 90 the angle counts clockwise.
+        rotation: match turn {
+            0..=89 => turn as i16,
+            91..=179 => 90 - turn as i16,
+            _ => 0,
+        },
+        stacked: turn == 255,
+        shrink: flag(node, "shrinkToFit")? == Some(true),
+    })
+}
+
+/// Looks of the loaded formats. Formats with equal looks share one record.
+#[derive(Default)]
+pub(in crate::sheet) struct Looks<'a> {
+    pub(super) fills: Vec<Node<'a, 'a>>,
+    pub(super) borders: Vec<Node<'a, 'a>>,
+    pub(super) colors: Colors,
+    borders_of: Vec<u32>,
+    known: BTreeSet<Arc<CellLook>>,
+    values: BTreeMap<u32, Arc<CellLook>>,
+}
+
+impl<'a> Looks<'a> {
+    pub(in crate::sheet) fn new(styles: Node<'a, '_>, count: usize) -> Result<Self> {
+        let list = |key, item| -> Result<Vec<Node<'a, 'a>>> {
+            Ok(child(styles, key)?
+                .into_iter()
+                .flat_map(|n| children(n, item))
+                .collect())
+        };
+        Ok(Self {
+            fills: list("fills", "fill")?,
+            borders: list("borders", "border")?,
+            borders_of: vec![0; count],
+            ..Self::default()
+        })
+    }
+
+    pub(in crate::sheet) fn set_colors(&mut self, colors: Colors) {
+        self.colors = colors;
+    }
+
+    pub(in crate::sheet) fn colors(&self) -> Colors {
+        self.colors.clone()
+    }
+
+    /// The border record that a cell format uses.
+    pub(super) fn border(&self, format: u32) -> u32 {
+        self.borders_of.get(format as usize).copied().unwrap_or(0)
+    }
+
+    pub(in crate::sheet) fn get(&self, format: u32) -> Option<&Arc<CellLook>> {
+        self.values.get(&format)
+    }
+
+    // A record named by the cell format applies even when its apply flag is off, as in Excel.
+    pub(in crate::sheet) fn load(
+        &mut self,
+        key: u32,
+        format: Node<'_, '_>,
+        parent: Option<Node<'_, '_>>,
+        aligned: Option<Node<'_, '_>>,
+    ) -> Result<()> {
+        let id = |name| -> Result<u32> {
+            format
+                .attribute(name)
+                .or_else(|| parent.and_then(|n| n.attribute(name)))
+                .map_or(Ok(0), number)
+        };
+        let [fill_id, border_id] = [id("fillId")?, id("borderId")?];
+        self.borders_of[key as usize] = border_id;
+        let look = CellLook {
+            fill: match self.fills.get(fill_id as usize) {
+                Some(&node) => fill(node, &self.colors)?,
+                None => None,
+            },
+            borders: match self.borders.get(border_id as usize) {
+                Some(&node) => borders(node, &self.colors)?,
+                None => CellBorders::default(),
+            },
+            alignment: aligned.map(alignment).transpose()?.unwrap_or_default(),
+        };
+        if look != CellLook::default() {
+            let look = Arc::new(look);
+            let shared = match self.known.get(&look) {
+                Some(shared) => shared.clone(),
+                None => {
+                    self.known.insert(look.clone());
+                    look
+                }
+            };
+            self.values.insert(key, shared);
+        }
+        Ok(())
+    }
+}

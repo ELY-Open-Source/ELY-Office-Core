@@ -1,10 +1,19 @@
+#[cfg(feature = "gpu")]
+#[path = "../../eoc-render/tests/gpu/device.rs"]
+mod device;
+#[cfg(feature = "gpu")]
+#[path = "gpu/screens.rs"]
+mod screens;
+
 use std::num::NonZeroU64;
+use std::sync::Arc;
 
 use eoc_model::*;
 use eoc_render::{
-    CpuTile, DeviceRect, DisplayList, Draw, EMU_PER_LOGICAL_PX as PX, Layout, Viewport,
+    Canvas, CpuTile, CpuTiles, DeviceRect, DisplayList, Draw, EMU_PER_LOGICAL_PX as PX, Layout,
+    PixelFormat, TileFormat, Viewport,
 };
-use eoc_show::preview::{Layer, compose};
+use eoc_show::preview::{Element, Layer, compose, scene};
 use eoc_show::session::{Audience, Command, Mode, Show, Stale, Start, Targets};
 use eoc_show::timeline::{Action, Frame, Part, Timeline, Trigger};
 use eoc_text::Fonts;
@@ -93,41 +102,53 @@ fn step(id: ObjectId, build: AnimationBuild) -> SlideAnimation {
     }
 }
 
-fn tile(snapshot: &Snapshot, id: ObjectId, part: Part, fonts: &mut Fonts) -> CpuTile {
+fn ink(snapshot: &Snapshot, id: ObjectId, part: Part, fonts: &mut Fonts) -> DisplayList {
     let draw = Draw::Part {
         id,
         part,
         angle: 0,
         rgba: INK,
     };
+    DisplayList::with_fonts(snapshot, 0, layout(), view(), &[draw], fonts).unwrap()
+}
+
+fn tile(snapshot: &Snapshot, id: ObjectId, part: Part, fonts: &mut Fonts) -> CpuTile {
+    painted(&ink(snapshot, id, part, fonts))
+}
+
+fn painted(list: &DisplayList) -> CpuTile {
     let area = DeviceRect {
         x: 0,
         y: 0,
         width: W,
         height: H,
     };
-    DisplayList::with_fonts(snapshot, 0, layout(), view(), &[draw], fonts)
-        .unwrap()
-        .paint(area, usize::MAX)
-        .unwrap()
+    list.paint(area, usize::MAX).unwrap()
 }
 
 struct Stage {
     snapshot: Snapshot,
     id: ObjectId,
     tiles: Vec<(Part, CpuTile)>,
+    lists: Vec<Arc<DisplayList>>,
     whole: CpuTile,
 }
 
 impl Stage {
     fn new(snapshot: &Snapshot, timeline: &Timeline, id: ObjectId) -> Self {
         let mut fonts = fonts();
-        let tiles = timeline
-            .parts(id)
+        let parts = timeline.parts(id);
+        let lists: Vec<_> = parts
+            .iter()
+            .map(|&part| Arc::new(ink(snapshot, id, part, &mut fonts)))
+            .collect();
+        let tiles = parts
             .into_iter()
-            .map(|part| (part, tile(snapshot, id, part, &mut fonts)))
+            .zip(&lists)
+            .map(|(part, list)| (part, painted(list)))
             .collect();
         Self {
+            lists,
             snapshot: snapshot.clone(),
             id,
             tiles,
@@ -147,7 +168,37 @@ impl Stage {
                 bounds,
             })
             .collect::<Vec<_>>();
-        compose(frame, &layers).unwrap()
+        let pixels = compose(frame, &layers).unwrap();
+        let elements: Vec<_> = self
+            .tiles
+            .iter()
+            .zip(&self.lists)
+            .map(|((part, _), list)| Element::Animated {
+                list: list.clone(),
+                target: (self.id, *part),
+                bounds,
+            })
+            .collect();
+        let canvas = Canvas::from(self.lists[0].key());
+        let scene = scene(frame, canvas, &elements).unwrap();
+        let format = TileFormat {
+            pixels: PixelFormat::Rgba8,
+            row_alignment: 1,
+        };
+        let shown = CpuTiles::new(format, 1 << 22)
+            .unwrap()
+            .update(&scene)
+            .unwrap();
+        let same = shown.compose(|id| shown.changed.iter().find(|tile| tile.id == id));
+        assert!(
+            same.unwrap() == pixels,
+            "a presenter would show another picture"
+        );
+        #[cfg(feature = "gpu")]
+        screens::each(&scene, |name, drawn| {
+            device::compare(name, drawn, &pixels, 2, 8)
+        });
+        pixels
     }
 
     fn part(&self, part: Part) -> &[u8] {

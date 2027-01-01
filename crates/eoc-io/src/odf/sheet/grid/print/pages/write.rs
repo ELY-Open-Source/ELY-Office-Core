@@ -14,6 +14,8 @@ type Attribute = (&'static str, &'static str, Option<String>);
 fn attributes(
     old: Option<&SheetPrintSettings>,
     target: &SheetPrintSettings,
+    source: Source<'_, '_>,
+    margins: [u64; 4],
     version: &str,
 ) -> Result<Vec<Attribute>> {
     let mut attrs = Vec::new();
@@ -29,11 +31,45 @@ fn attributes(
             (FO, "page-height", Some(cm(h.into()))),
         ]);
     }
-    if old.is_none_or(|s| s.margins != target.margins) {
+    if old.is_none_or(|s| s.margins != target.margins || s.banners != target.banners) {
         attrs.push((FO, "margin", None));
-        for (name, margin) in MARGINS.into_iter().zip(target.margins) {
+        for (name, margin) in MARGINS.into_iter().zip(margins) {
             attrs.push((FO, name, Some(cm(margin.into()))));
         }
+    }
+    let printed = |s: &SheetPrintSettings| [s.gridlines, s.headings];
+    if old.map_or([false; 2], printed) != printed(target) {
+        // The list also names what is printed by default, so a new one must repeat that.
+        let present = [source.properties, source.defaults]
+            .into_iter()
+            .flatten()
+            .find_map(|props| props.attribute((STYLE, "print")))
+            .unwrap_or("objects charts drawings zero-values");
+        let mut list: Vec<_> = present
+            .split_ascii_whitespace()
+            .filter(|item| !matches!(*item, "grid" | "headers"))
+            .collect();
+        for (item, on) in ["grid", "headers"].into_iter().zip(printed(target)) {
+            if on {
+                list.push(item);
+            }
+        }
+        attrs.push((STYLE, "print", Some(list.join(" "))));
+    }
+    if old.map_or([false; 2], |s| s.centered) != target.centered {
+        let value = match target.centered {
+            [false, false] => "none",
+            [true, false] => "horizontal",
+            [false, true] => "vertical",
+            [true, true] => "both",
+        };
+        attrs.push((STYLE, "table-centering", Some(value.into())));
+    }
+    if old.and_then(|s| s.first_page) != target.first_page {
+        let value = target
+            .first_page
+            .map_or_else(|| "continue".to_owned(), |number| number.to_string());
+        attrs.push((STYLE, "first-page-number", Some(value)));
     }
     if old.is_none_or(|s| s.order != target.order) {
         let order = match target.order {
@@ -103,14 +139,29 @@ fn copy_style(node: Node<'_, '_>, name: &str) -> Result<Edits> {
     Ok(edits)
 }
 
-fn layout(source: Source<'_, '_>, name: &str, attrs: &[Attribute]) -> Result<String> {
+/// `sides` replaces the header and footer sizes of the source.
+fn layout(
+    source: Source<'_, '_>,
+    name: &str,
+    attrs: &[Attribute],
+    sides: Option<&str>,
+) -> Result<String> {
     let Some(node) = source.layout else {
         return Ok(format!(
-            r#"<style:{LAYOUT} xmlns:style="{STYLE}" style:name="{name}">{}</style:{LAYOUT}>"#,
-            fresh(attrs)?
+            r#"<style:{LAYOUT} xmlns:style="{STYLE}" style:name="{name}">{}{}</style:{LAYOUT}>"#,
+            fresh(attrs)?,
+            sides.unwrap_or_default()
         ));
     };
     let mut edits = copy_style(node, name)?;
+    if let Some(sides) = sides {
+        for old in node.children().filter(|n| {
+            n.has_tag_name((STYLE, "header-style")) || n.has_tag_name((STYLE, "footer-style"))
+        }) {
+            edits.replace(old.range(), String::new());
+        }
+        edits.append(node, sides.to_owned())?;
+    }
     if let Some(props) = source.properties {
         for (ns, key, value) in attrs {
             styles::attr(props, ns, key, value.as_deref(), &mut edits)?;
@@ -124,13 +175,35 @@ fn layout(source: Source<'_, '_>, name: &str, attrs: &[Attribute]) -> Result<Str
     edits.apply_node(node)
 }
 
-fn master(original: Option<Node<'_, '_>>, name: &str, layout: &str) -> Result<String> {
+/// `banners` replaces every header and footer of the source.
+fn master(
+    original: Option<Node<'_, '_>>,
+    name: &str,
+    layout: &str,
+    banners: Option<&str>,
+) -> Result<String> {
     let Some(node) = original else {
         return Ok(format!(
-            r#"<style:{MASTER} xmlns:style="{STYLE}" style:name="{name}" style:page-layout-name="{layout}"/>"#
+            r#"<style:{MASTER} xmlns:style="{STYLE}" style:name="{name}" style:page-layout-name="{layout}">{}</style:{MASTER}>"#,
+            banners.unwrap_or_default()
         ));
     };
     let mut edits = copy_style(node, name)?;
+    if let Some(banners) = banners {
+        for old in node.children().filter(|n| {
+            n.tag_name().namespace() == Some(STYLE)
+                && (n.tag_name().name().starts_with("header")
+                    || n.tag_name().name().starts_with("footer"))
+        }) {
+            edits.replace(old.range(), String::new());
+        }
+        if let Some(first) = node.first_element_child() {
+            let at = first.range().start;
+            edits.replace(at..at, banners.to_owned());
+        } else {
+            edits.append(node, banners.to_owned())?;
+        }
+    }
     if let Some(next) = node
         .attribute((STYLE, "next-style-name"))
         .filter(|s| !s.is_empty())
@@ -177,15 +250,37 @@ impl Writer {
             )?;
             append(
                 &mut self.masters,
-                &master(None, &master_name, &layout_name)?,
+                &master(None, &master_name, &layout_name, None)?,
             )?;
         }
         let (layout_name, master_name) = self.names(pages)?;
-        let attrs = attributes(source.properties.map(|_| old), target, version)?;
-        append(&mut self.layouts, &layout(source, &layout_name, &attrs)?)?;
+        let encoded = banner::encode(target, &master_name, version)?;
+        let old_settings = source.properties.map(|_| old);
+        let attrs = attributes(old_settings, target, source, encoded.margins, version)?;
+        let changed =
+            old.banners != target.banners && !(old.banners.is_empty() && target.banners.is_empty());
+        // A moved cell margin changes the height of an unchanged header.
+        let resized = changed || old.margins != target.margins && !target.banners.is_empty();
+        append(
+            &mut self.layouts,
+            &layout(
+                source,
+                &layout_name,
+                &attrs,
+                resized.then_some(encoded.layout.as_str()),
+            )?,
+        )?;
+        if changed {
+            append(&mut self.layouts, &encoded.styles)?;
+        }
         append(
             &mut self.masters,
-            &master(source.master, &master_name, &layout_name)?,
+            &master(
+                source.master,
+                &master_name,
+                &layout_name,
+                changed.then_some(encoded.content.as_str()),
+            )?,
         )?;
         Ok(master_name)
     }

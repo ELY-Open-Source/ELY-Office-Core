@@ -102,6 +102,7 @@ struct Runs {
     bold: Vec<(Range<u32>, ())>,
     unlock: Vec<(Range<u32>, ())>,
     directions: Vec<(Range<u32>, CellDirection)>,
+    looks: Vec<(Range<u32>, u32)>,
 }
 
 impl Runs {
@@ -115,12 +116,25 @@ impl Runs {
         if value.unlocked {
             push(&mut self.unlock, span.clone(), ());
         }
+        if value.look != 0 {
+            push(&mut self.looks, span.clone(), value.look);
+        }
         if value.direction != CellDirection::default() {
             push(&mut self.directions, span, value.direction);
         }
     }
 
-    fn add(self, grid: &mut WorksheetGrid, rows: Range<u32>, remaining: &mut usize) -> Result<()> {
+    fn add(
+        self,
+        catalog: &Catalog<'_, '_>,
+        grid: &mut WorksheetGrid,
+        rows: Range<u32>,
+        remaining: &mut usize,
+    ) -> Result<()> {
+        for (cols, look) in self.looks {
+            charge(remaining)?;
+            grid.set_look(rows.clone(), cols, catalog.look(look))?;
+        }
         for (cols, ()) in self.bold {
             charge(remaining)?;
             grid.set_bold(rows.clone(), cols, true)?;
@@ -217,12 +231,14 @@ pub(super) fn load(
         }
         let runs = defaults.row(row)?;
         if runs != pending {
-            pending.add(&mut grid, start..top, remaining)?;
+            pending.add(catalog, &mut grid, start..top, remaining)?;
             pending = runs;
             start = top;
         }
     }
-    pending.add(&mut grid, start..ROWS, remaining)?;
+    pending.add(catalog, &mut grid, start..ROWS, remaining)?;
+    let decorated = grid.looks().next().is_some();
+    grid.anchor_borders = decorated;
     match view.panes {
         GridPanes::Normal => {}
         GridPanes::Frozen { rows, columns } => grid.freeze(rows, columns)?,

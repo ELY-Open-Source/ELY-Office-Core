@@ -1,11 +1,15 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-use eoc_model::{CellAddress as Address, CellRange, ObjectId};
+use eoc_model::{CellAddress as Address, CellRange, CellSet, ObjectId};
 
-use super::contains;
+use super::formulas::Strip;
+use super::{contains, overlaps};
 
+/// Inputs of the formulas that do not belong to a run.
 #[derive(Default)]
 pub(super) struct Index {
+    points: BTreeMap<Address, Vec<Address>>,
+    pointed: CellSet,
     by_input: BTreeMap<Bucket, BTreeMap<Address, Vec<CellRange>>>,
     by_formula: BTreeMap<Address, Vec<CellRange>>,
     ranges: usize,
@@ -21,26 +25,16 @@ struct Bucket {
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Axis {
-    Cell(u32),
     Row,
     Column,
 }
 
-fn point(cell: Address) -> Bucket {
-    Bucket {
-        sheet: cell.table,
-        axis: Axis::Cell(cell.row),
-        level: 0,
-        index: cell.column,
-    }
+fn point(range: CellRange) -> bool {
+    range.column_count == 1 && range.row_count == 1
 }
 
 // Split the shorter axis into aligned powers of two. Whole columns need only one bucket.
 fn buckets(range: CellRange, mut visit: impl FnMut(Bucket)) {
-    if range.column_count == 1 && range.row_count == 1 {
-        visit(point(super::origin(range)));
-        return;
-    }
     let (axis, mut index, mut remaining) = if range.row_count <= range.column_count {
         (Axis::Row, range.first_row, range.row_count)
     } else {
@@ -71,35 +65,31 @@ impl Index {
         self.by_formula.get(&at).map_or(&[], Vec::as_slice)
     }
 
-    pub fn users_in(&self, area: CellRange, users: &mut BTreeSet<Address>) {
-        let size = u64::from(area.row_count) * u64::from(area.column_count);
-        if size <= self.by_formula.len().min(32) as u64 {
-            for cell in super::members(area) {
-                self.users(cell, users);
-            }
-            return;
-        }
-        users.extend(self.by_formula.iter().filter_map(|(&cell, ranges)| {
-            ranges
-                .iter()
-                .any(|&r| super::overlaps(area, r))
-                .then_some(cell)
-        }));
-    }
-
     pub fn clear(&mut self, at: Address) {
-        if let Some(ranges) = self.by_formula.remove(&at) {
-            self.ranges -= ranges.len();
-            for range in ranges {
-                buckets(range, |key| {
-                    if let Some(users) = self.by_input.get_mut(&key) {
-                        users.remove(&at);
-                        if users.is_empty() {
-                            self.by_input.remove(&key);
-                        }
+        let Some(ranges) = self.by_formula.remove(&at) else {
+            return;
+        };
+        self.ranges -= ranges.len();
+        for range in ranges {
+            if point(range) {
+                let cell = range.start();
+                if let Some(users) = self.points.get_mut(&cell) {
+                    users.retain(|&user| user != at);
+                    if users.is_empty() {
+                        self.points.remove(&cell);
+                        self.pointed.remove(&cell);
                     }
-                });
+                }
+                continue;
             }
+            buckets(range, |key| {
+                if let Some(users) = self.by_input.get_mut(&key) {
+                    users.remove(&at);
+                    if users.is_empty() {
+                        self.by_input.remove(&key);
+                    }
+                }
+            });
         }
     }
 
@@ -109,6 +99,16 @@ impl Index {
         }
         self.clear(at);
         for &range in &ranges {
+            if point(range) {
+                let users = self.points.entry(range.start()).or_default();
+                if users.is_empty() {
+                    self.pointed.insert(range.start());
+                }
+                if !users.contains(&at) {
+                    users.push(at);
+                }
+                continue;
+            }
             buckets(range, |key| {
                 self.by_input
                     .entry(key)
@@ -122,31 +122,104 @@ impl Index {
         self.by_formula.insert(at, ranges);
     }
 
-    pub fn users(&self, cell: Address, users: &mut BTreeSet<Address>) {
-        if let Some(direct) = self.by_input.get(&point(cell)) {
-            users.extend(direct.keys().copied());
+    /// Formulas with an input of several cells that overlaps the area.
+    fn wide(&self, area: CellRange, mut emit: impl FnMut(Address, CellRange)) {
+        if self.by_input.is_empty() {
+            return;
         }
-        for (axis, coordinate, depth) in [
-            (Axis::Row, cell.row, eoc_model::WORKSHEET_ROWS.ilog2()),
+        for (axis, lines, depth) in [
+            (Axis::Row, area.rows(), eoc_model::WORKSHEET_ROWS.ilog2()),
             (
                 Axis::Column,
-                cell.column,
+                area.columns(),
                 eoc_model::WORKSHEET_COLUMNS.ilog2(),
             ),
         ] {
             for level in 0..=depth {
-                let key = Bucket {
-                    sheet: cell.table,
+                let key = |index: u32| Bucket {
+                    sheet: area.table,
                     axis,
                     level,
-                    index: coordinate >> level,
+                    index: index >> level,
                 };
-                if let Some(entries) = self.by_input.get(&key) {
-                    users.extend(entries.iter().filter_map(|(&owner, ranges)| {
-                        ranges.iter().any(|&r| contains(r, cell)).then_some(owner)
-                    }));
+                let keys = key(lines.start)..=key(lines.end - 1);
+                for (&owner, ranges) in self.by_input.range(keys).flat_map(|(_, users)| users) {
+                    for &range in ranges.iter().filter(|&&range| overlaps(range, area)) {
+                        emit(owner, range);
+                    }
                 }
             }
+        }
+    }
+
+    pub fn users_in(&self, area: CellRange, users: &mut CellSet) {
+        self.wide(area, |owner, _| {
+            users.insert(owner);
+        });
+        for cell in self.pointed.range(area) {
+            users.extend(self.points[&cell].iter().copied());
+        }
+    }
+
+    pub fn users(&self, cell: Address, users: &mut CellSet) {
+        if let Some(direct) = self.points.get(&cell) {
+            users.extend(direct.iter().copied());
+        }
+        self.wide(super::scenario::single(cell), |owner, range| {
+            debug_assert!(contains(range, cell));
+            users.insert(owner);
+        });
+    }
+
+    /// Formulas that read any of the changed cells.
+    pub fn readers(&self, changed: &[Strip], users: &mut CellSet) {
+        for strip in changed {
+            let rows = strip.rows
+                & self
+                    .pointed
+                    .rows(strip.table, strip.first_row, strip.column);
+            for cell in (Strip { rows, ..*strip }).cells() {
+                users.extend(self.points[&cell].iter().copied());
+            }
+        }
+        if self.by_input.is_empty() {
+            return;
+        }
+        // One query per column covers all its changed rows. Only gaps need an exact check.
+        let mut columns = BTreeMap::<(ObjectId, u32), Vec<Strip>>::new();
+        for strip in changed {
+            let list = columns.entry((strip.table, strip.column)).or_default();
+            list.push(*strip);
+        }
+        for ((table, column), mut strips) in columns {
+            strips.sort_unstable_by_key(|s| s.first_row);
+            // Rows of one block may have been reached in several steps.
+            strips.dedup_by(|next, kept| {
+                let same = next.first_row == kept.first_row;
+                if same {
+                    kept.rows |= next.rows;
+                }
+                same
+            });
+            let (first, last) = (strips[0].span(), strips[strips.len() - 1].span());
+            let area = CellRange {
+                table,
+                first_row: first.start,
+                first_column: column,
+                row_count: last.end - first.start,
+                column_count: 1,
+            };
+            self.wide(area, |owner, range| {
+                let rows = range.rows();
+                let from = strips.partition_point(|s| s.span().end <= rows.start);
+                let hit = strips[from..]
+                    .iter()
+                    .take_while(|s| s.first_row < rows.end)
+                    .any(|s| super::formulas::window(s.first_row, &rows) & s.rows != 0);
+                if hit {
+                    users.insert(owner);
+                }
+            });
         }
     }
 }

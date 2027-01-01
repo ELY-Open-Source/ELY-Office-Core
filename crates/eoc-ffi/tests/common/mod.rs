@@ -46,9 +46,15 @@ pub fn builds() -> &'static Builds {
             "--bins",
             "--message-format=json",
         ]);
-        if !cfg!(debug_assertions) {
-            command.arg("--release");
-        }
+        // An own folder, so that the worker other tests run keeps their features.
+        command.args([
+            "--profile",
+            if cfg!(debug_assertions) {
+                "clients"
+            } else {
+                "release"
+            },
+        ]);
         let result = command.stderr(Stdio::inherit()).output().unwrap();
         assert!(result.status.success());
         let mut files = Vec::new();

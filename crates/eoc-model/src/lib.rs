@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod capability;
+mod cells;
 mod changes;
 mod chart;
 mod comments;
@@ -14,8 +15,10 @@ pub mod memory;
 mod notes;
 mod object;
 mod paragraph;
+pub mod parallel;
 mod picture;
 mod placement;
+pub mod quota;
 mod reference;
 mod review;
 mod runs;
@@ -36,10 +39,11 @@ use perennial::ordmap::DiffItem;
 use perennial::{OrdMap, OrdSet, Vector};
 
 pub use capability::Capability;
+pub use cells::{BLOCK_ROWS, CellMap, CellSet, Cells};
 pub use changes::{CellAddress, ChangeSet};
 pub use chart::{
-    Axes, Axis, Chart, ChartData, ChartKind, DataLabels, LegendPosition, Series, SeriesData,
-    Trendline,
+    Axes, Axis, Chart, ChartData, ChartKind, ChartLook, DataLabels, LegendPosition, Series,
+    SeriesData, Trendline,
 };
 pub use comments::{Comment, CommentId, CommentReply, CommentTarget, CommentThread};
 pub use diagnostics::{
@@ -77,11 +81,23 @@ pub const EMU_PER_LOGICAL_PX: i64 = TWIPS_PER_LOGICAL_PX as i64 * EMU_PER_TWIP;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ObjectId(u64);
 
-impl ObjectId {
-    pub fn value(self) -> u64 {
-        self.0
-    }
+macro_rules! numbered {
+    ($($id:ty),+) => {$(
+        impl $id {
+            pub fn value(self) -> u64 {
+                self.0
+            }
+
+            /// Names an ID that another process read from this document. Lookups refuse unknown ones.
+            pub fn from_value(value: u64) -> Self {
+                Self(value)
+            }
+        }
+    )+};
 }
+pub(crate) use numbered;
+
+numbered!(ObjectId, StyleId, ExternalId);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct StyleId(u64);

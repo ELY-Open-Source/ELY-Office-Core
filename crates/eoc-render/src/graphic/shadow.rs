@@ -1,6 +1,7 @@
 use super::{Point, Rect, RenderError, Result, mirror, multiply, pixel};
 use eoc_model::Shadow;
 use eoc_model::memory::{self, Category};
+use sha2::{Digest, Sha256};
 use tiny_skia::Pixmap;
 
 #[derive(Debug)]
@@ -89,6 +90,33 @@ impl Mask {
         })
     }
 
+    pub(super) fn hash(&self, hash: &mut Sha256) {
+        hash.update(self.width.to_le_bytes());
+        hash.update(self.height.to_le_bytes());
+        hash.update(self.color);
+        hash.update(&self.opacity);
+    }
+
+    #[cfg(feature = "gpu")]
+    pub(super) fn raster(&self) -> (Rect, super::Raster<'_>, [u8; 4]) {
+        let raster = super::Raster {
+            bytes: &self.opacity,
+            width: self.width,
+            height: self.height,
+        };
+        (self.bounds, raster, self.color)
+    }
+
+    pub(super) fn size(&self) -> [u32; 2] {
+        [self.width, self.height]
+    }
+
+    pub(super) fn texel(&self, x: usize, y: usize, opacity: u8) -> [u8; 4] {
+        let [r, g, b, a] = self.color;
+        let covered = multiply(a, self.opacity[y * self.width as usize + x]);
+        [r, g, b, multiply(covered, opacity)]
+    }
+
     // The offset turns and flips with the shape, as in the model's shadow bounds.
     pub(super) fn flip(&mut self, center: Point, flips: [bool; 2]) {
         self.bounds = mirror(self.bounds, center, flips);
@@ -109,11 +137,6 @@ impl Mask {
             self.height,
             flips[1],
         );
-        let mut color = self.color;
-        color[3] = multiply(
-            multiply(color[3], self.opacity[y * self.width as usize + x]),
-            opacity,
-        );
-        color
+        self.texel(x, y, opacity)
     }
 }

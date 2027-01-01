@@ -1,19 +1,22 @@
 use std::ops::Range;
+use std::sync::Arc;
 
 use eoc_model::{
-    CellDirection, CellRange, CellValue, Model, ModelError, ObjectId, Table, WorksheetGrid,
+    CellDirection, CellLook, CellRange, CellValue, Model, ModelError, ObjectId, Table,
+    WorksheetGrid,
 };
 
 use super::{
     Change, Result, Tables, contains, error, first, intersection, pending, table, translated,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Attribute {
     Wrap,
     Bold,
     Unlocked,
     Direction(CellDirection),
+    Look(Arc<CellLook>),
 }
 
 fn attributes(
@@ -41,6 +44,10 @@ fn attributes(
             grid.directions()
                 .map(move |(r, c, v)| (area(r, c), Attribute::Direction(v))),
         )
+        .chain(
+            grid.looks()
+                .map(move |(r, c, look)| (area(r, c), Attribute::Look(look.clone()))),
+        )
 }
 
 fn clear_formats(table: &mut Table, area: CellRange) -> Result<()> {
@@ -53,6 +60,7 @@ fn clear_formats(table: &mut Table, area: CellRange) -> Result<()> {
     grid.set_locked(r.clone(), c.clone(), true).map_err(error)?;
     grid.set_bold(r.clone(), c.clone(), false).map_err(error)?;
     grid.set_wrap(r.clone(), c.clone(), false).map_err(error)?;
+    grid.set_look(r.clone(), c.clone(), None).map_err(error)?;
     grid.set_direction(r, c, CellDirection::default())
         .map_err(error)
 }
@@ -65,6 +73,7 @@ fn set_format(grid: &mut WorksheetGrid, area: CellRange, attr: Attribute) -> Res
         Attribute::Wrap => grid.set_wrap(rows, columns, true),
         Attribute::Unlocked => grid.set_locked(rows, columns, false),
         Attribute::Direction(dir) => grid.set_direction(rows, columns, dir),
+        Attribute::Look(look) => grid.set_look(rows, columns, Some(look)),
     }
     .map_err(error)
 }
@@ -185,7 +194,9 @@ impl Change<'_> {
         }
         if let Some(grid) = source.grid() {
             for (range, attr) in attributes(grid, from.table) {
-                self.pieces(range, |_, area| set_format(target.grid_mut(), area, attr))?;
+                self.pieces(range, |_, area| {
+                    set_format(target.grid_mut(), area, attr.clone())
+                })?;
             }
         }
         for (id, regions) in groups {

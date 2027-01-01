@@ -83,7 +83,11 @@ fn note(node: Node<'_, '_>, budget: &mut usize) -> Result<ReferenceKind> {
         body.try_reserve(value.len()).map_err(|_| Error::Limit)?;
         body.push_str(&value);
     }
-    let note = Note { citation, body };
+    let note = Note {
+        citation,
+        body,
+        format: Default::default(),
+    };
     Ok(match key(node, (TEXT, "note-class"))? {
         "footnote" => ReferenceKind::Footnote(note),
         "endnote" => ReferenceKind::Endnote(note),

@@ -387,9 +387,8 @@ impl Trials<'_, '_> {
             let parsed = self
                 .engine
                 .formulas
-                .get(&at)
+                .get(at)
                 .ok_or(ModelError::InvalidCell(at))?
-                .as_ref()
                 .map_err(|_| unsupported())?;
             charge(&mut self.work, parsed.nodes().len())?;
             let mut work = self.work;
@@ -407,13 +406,13 @@ impl Trials<'_, '_> {
                 {
                     return Err(unsupported());
                 }
-                if engine.formulas.contains_key(&cell) {
+                if engine.formulas.contains(cell) {
                     return Err(EvalError::Pending(cell));
                 }
                 round.read(engine, cell, &values)
             };
             let trial = eval::evaluate_scanned(
-                parsed,
+                &parsed,
                 at,
                 (
                     round.base.model(),
@@ -466,11 +465,11 @@ impl Round<'_> {
         }
         let parsed = engine
             .formulas
-            .get(&origin(region))
-            .and_then(|f| f.as_ref().ok())
+            .get(origin(region))
+            .and_then(Result::ok)
             .ok_or_else(unsupported)?;
         let model = self.base.model();
-        let spec = DataTable::from_formula(model, table(model, region.table)?, region, parsed)
+        let spec = DataTable::from_formula(model, table(model, region.table)?, region, &parsed)
             .map_err(|_| unsupported())?;
         let mut values = Vec::new();
         values

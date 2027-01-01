@@ -8,12 +8,13 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 
 use eoc_model::memory;
+use eoc_model::quota::{self, Quota};
 use roxmltree::{Document, Node, ParsingOptions};
 
 use crate::{Error, MAX_EXPANDED_BYTES, Result, stream};
 use eoc_render::simd::{Kernels, digits};
 
-pub const MAX_DEPTH: usize = 256;
+pub const MAX_DEPTH: usize = Quota::XmlDepth.platform_default() as usize;
 
 pub(crate) fn unqualified<'a, 'i>(
     node: Node<'a, 'i>,
@@ -29,6 +30,7 @@ pub(super) fn check_depth(text: &str) -> Result<usize> {
     let mut reader = Reader::from_str(text);
     let mut depth = 0usize;
     let mut peak = 0usize;
+    let limit = quota::limit(Quota::XmlDepth) as usize;
     let mut next = stream::BLOCK as u64;
     loop {
         let event = reader.read_event().map_err(|_| {
@@ -40,11 +42,12 @@ pub(super) fn check_depth(text: &str) -> Result<usize> {
             next = reader.buffer_position() + stream::BLOCK as u64;
         }
         match event {
-            Event::Start(_) | Event::Empty(_) if depth == MAX_DEPTH => {
+            Event::Start(_) | Event::Empty(_) if depth >= limit => {
                 eprintln!(
-                    "stage=xml_depth offset={} limit={MAX_DEPTH}",
+                    "stage=xml_depth offset={} limit={limit}",
                     reader.buffer_position()
                 );
+                quota::admit(Quota::XmlDepth, depth as u64 + 1)?;
                 return Err(Error::Limit);
             }
             Event::Start(_) => {
@@ -55,6 +58,7 @@ pub(super) fn check_depth(text: &str) -> Result<usize> {
             Event::End(_) => depth = depth.checked_sub(1).ok_or(Error::InvalidXml)?,
             Event::DocType(_) => return Err(Error::InvalidXml),
             Event::Eof => {
+                quota::admit(Quota::XmlDepth, peak as u64)?;
                 return if depth == 0 {
                     Ok(peak)
                 } else {

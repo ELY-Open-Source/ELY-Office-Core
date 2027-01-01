@@ -46,6 +46,10 @@ fn hash(mut file: &File) -> io::Result<Fingerprint> {
 }
 
 impl FileTarget {
+    pub(crate) fn identify(file: &File) -> io::Result<FileIdentity> {
+        Ok(sys::facts(file)?.id)
+    }
+
     pub(crate) fn opened(file: &File, content: &[u8]) -> io::Result<Self> {
         Ok(Self {
             identity: sys::facts(file)?.id,
@@ -166,6 +170,14 @@ impl Target {
 
     pub fn path(&self) -> PathBuf {
         self.place.path()
+    }
+
+    /// The file this target may replace, or `None` when the path must stay free.
+    pub fn pinned(&self) -> Option<FileTarget> {
+        self.pinned.as_ref().map(|pinned| FileTarget {
+            identity: pinned.id,
+            fingerprint: pinned.fingerprint,
+        })
     }
 
     pub fn links(&self) -> u64 {

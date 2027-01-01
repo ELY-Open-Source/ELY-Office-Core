@@ -15,9 +15,12 @@ pub(super) struct Area {
     alignment: PageAlignment,
     bottom: i64,
     bands: Vec<Range<i64>>,
-    rows: Vec<(i64, Row)>,
+    /// Each row with the running height and the spacing above it.
+    rows: Vec<(i64, i64, Row)>,
     height: i64,
     gap: i64,
+    /// Separator height, once the first row has selected the separator.
+    rule: Option<i64>,
 }
 
 impl Area {
@@ -62,6 +65,7 @@ impl Area {
             rows: Vec::new(),
             height: 0,
             gap: 0,
+            rule: None,
         })
     }
 
@@ -72,7 +76,7 @@ impl Area {
     fn end(&self, first: usize, depth: i64) -> usize {
         let previous = self.rows[..first].last().map_or(0, |row| row.0);
         self.rows
-            .partition_point(|(sum, _)| sum - previous <= depth)
+            .partition_point(|(sum, ..)| sum - previous <= depth)
     }
 
     fn fits(&self, depth: i64) -> bool {
@@ -88,9 +92,10 @@ impl Area {
 
     // Use cumulative row heights to balance independently specified footnote columns.
     fn balance(&mut self, room: i64, pending: bool) {
+        let text = room - self.rule.unwrap_or(0);
         let count = self.bands.len() as i64;
         let mut lower = (self.sum() + count - 1) / count;
-        let mut upper = room.min(self.sum());
+        let mut upper = text.min(self.sum());
         while lower < upper {
             let mid = lower + (upper - lower) / 2;
             if self.fits(mid) {
@@ -100,7 +105,9 @@ impl Area {
             }
         }
         self.height = lower;
-        self.gap = (room - self.height).min(emu(10));
+        self.gap = self
+            .rule
+            .unwrap_or_else(|| (room - self.height).min(emu(10)));
         self.reserved = if pending {
             room
         } else {
@@ -108,7 +115,15 @@ impl Area {
         };
     }
 
-    fn fill(&mut self, pager: &mut Pager<'_>, tasks: &mut VecDeque<Task>, room: i64) -> Result<()> {
+    fn fill(
+        &mut self,
+        pager: &mut Pager<'_>,
+        tasks: &mut VecDeque<Task>,
+        room: i64,
+        fresh: bool,
+    ) -> Result<()> {
+        let model = pager.model;
+        let rules = &model.word_settings().note_rules;
         let width = self.bands[0].end - self.bands[0].start;
         while let Some(task) = tasks.front_mut() {
             let row = task.row(pager, width)?;
@@ -116,15 +131,30 @@ impl Area {
             if h > emu(pager.layout.body_y.end - pager.layout.body_y.start) {
                 return Err(task.overflow());
             }
+            let mut gap = row.gap(self.rows.last().map(|(.., previous)| previous));
+            if self.rows.is_empty() {
+                self.rule = pager.rule_height(if row.continuation() {
+                    &rules.footnote_continuation
+                } else {
+                    &rules.footnote
+                })?;
+                if fresh {
+                    // An empty track gives up spacing before it refuses its first row.
+                    self.rule = self.rule.map(|rule| rule.min((room - h).max(0)));
+                    gap = gap.min((room - h - self.rule.unwrap_or(0)).max(0));
+                }
+            }
             let sum = self
                 .sum()
-                .checked_add(h)
+                .checked_add(gap)
+                .and_then(|sum| sum.checked_add(h))
                 .ok_or(PaginationError::ResourceLimit)?;
-            self.rows.push((sum, row));
+            self.rows.push((sum, gap, row));
+            let text = room - self.rule.unwrap_or(0);
             let fits = if self.bands.len() == 1 {
-                sum <= room
+                sum <= text
             } else {
-                self.fits(room)
+                self.fits(text)
             };
             if !fits {
                 self.rows.pop();
@@ -144,9 +174,11 @@ impl Area {
                 break;
             }
             let end = self.end(first, self.height);
-            pager.note_rule(band, top, self.rows[first].1.continuation())?;
+            let middle = self.rule.map_or(0, |rule| rule / 2);
+            pager.note_rule(band, top + middle, self.rows[first].2.continuation())?;
             let mut y = top + self.gap;
-            for (_, row) in &self.rows[first..end] {
+            for (_, gap, row) in &self.rows[first..end] {
+                y += gap;
                 row.emit(pager, band.clone(), y)?;
                 y += row.height();
             }
@@ -179,7 +211,7 @@ impl Pager<'_> {
         let room = self.column_bottom() - occupied;
         let before = area.rows.len();
         let budget = self.budget;
-        area.fill(self, &mut tasks, room)?;
+        area.fill(self, &mut tasks, room, continuation && occupied <= top)?;
         if area.rows.len() == before {
             if continuation {
                 return Err(tasks

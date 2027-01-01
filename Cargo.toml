@@ -45,3 +45,8 @@ serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 signal-hook = { version = "=0.4.7", default-features = false }
 windows-sys = "=0.61.2"
+wgpu = { version = "=31.0.1", default-features = false, features = ["std", "wgsl", "dx12", "vulkan", "metal"] }
+windows = "=0.62.2"
+
+[profile.clients]
+inherits = "dev"

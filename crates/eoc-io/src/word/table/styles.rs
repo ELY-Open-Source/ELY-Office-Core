@@ -2,7 +2,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use eoc_model::{
-    Alignment, CellBorder, CellLayout, Format, RowLayout, Theme, ThemeFont, VerticalAlign,
+    Alignment, CellBorder, CellLayout, Format, LineSpacing, RowLayout, Theme, ThemeFont,
+    VerticalAlign,
 };
 use roxmltree::Node;
 
@@ -10,6 +11,7 @@ use super::geometry::{self, Margins};
 use super::look::{self, Look};
 use super::properties::{self, leaf};
 use super::{Conformance, Error, Reader, Result, Table, xml};
+use crate::word::flow;
 use crate::word::properties::read_format;
 use crate::word::sections::{on, one};
 
@@ -175,6 +177,7 @@ impl Decoration {
 pub(super) struct Text {
     pub align: Option<Alignment>,
     pub rtl: Option<bool>,
+    pub line: Option<LineSpacing>,
     pub format: Format,
 }
 
@@ -185,12 +188,14 @@ impl Text {
             self.rtl = Some(on(node.attribute((w, "val")), true)?);
         }
         self.align = properties::alignment(pr, class)?.or(self.align);
+        self.line = flow::read_style(pr, w)?.line.or(self.line);
         Ok(())
     }
 
     fn apply(&mut self, source: &Self) {
         self.align = source.align.or(self.align);
         self.rtl = source.rtl.or(self.rtl);
+        self.line = source.line.or(self.line);
         self.format.overlay(&source.format);
     }
 }

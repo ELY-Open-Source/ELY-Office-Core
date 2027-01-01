@@ -2,9 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 use eoc_model::{
-    Alignment, BoxDesign, BoxOverflow, BoxParagraph, BoxProperties, Drawing, Format, Location,
-    Model, Object, ObjectId, PageDesign, ResolvedParagraph, Shape, SlideDesign, SlideId,
-    SlideLayout, SlideMaster, SlidePaint, SlidePaper, Snapshot, TextFormat, Theme, ThemeColor,
+    Alignment, BoxDesign, BoxOverflow, BoxParagraph, BoxProperties, ConnectionSite, Drawing,
+    Format, Location, Model, Object, ObjectId, PageDesign, ResolvedParagraph, Shape, SlideDesign,
+    SlideId, SlideLayout, SlideMaster, SlidePaint, SlidePaper, Snapshot, TextFormat, Theme,
+    ThemeColor,
 };
 
 use super::{ConversionDifference, ConversionEffect, ConversionSubject};
@@ -654,10 +655,26 @@ impl Frames<'_> {
             }
             (Shape::Connector { start, end }, Shape::Connector { start: s, end: e }) => {
                 require(self.objects.get(start) == Some(s) && self.objects.get(end) == Some(e))?;
-                require(same_points(
-                    old.connector_points(id)?,
-                    new.connector_points(copy)?,
-                ))?;
+                let sites = old.slide_object_settings(id)?.connection;
+                let saved = new.slide_object_settings(copy)?.connection;
+                let mut expected = old.connector_points(id)?;
+                let actual = new.connector_points(copy)?;
+                if self.odp {
+                    require(sites == saved)?;
+                } else {
+                    // PresentationML names the nearest site for an end that ODF lets float.
+                    let unplaced =
+                        |s: &Option<ConnectionSite>| matches!(s, Some(ConnectionSite::Unplaced(_)));
+                    require(!sites.iter().any(unplaced))?;
+                    let resolved = old.resolved_connection(id)?;
+                    for i in 0..2 {
+                        require(resolved[i].is_none() || resolved[i] == saved[i])?;
+                        if sites[i].is_none() {
+                            expected[i] = actual[i];
+                        }
+                    }
+                }
+                require(same_points(expected, actual))?;
             }
             _ if self.odp => {
                 let (projected, paint) = old
@@ -716,7 +733,11 @@ impl Frames<'_> {
         match (old.object(id)?, new.object(copy)?) {
             (Object::Drawing(a), Object::Drawing(b)) => self.drawing(id, copy, a, b),
             (Object::Chart(a), Object::Chart(b)) => {
-                require(slides::structured::rebind(a, &self.objects)? == *b)
+                let mut expected = slides::structured::rebind(a, &self.objects)?;
+                if self.odp {
+                    expected.look.language = None;
+                }
+                require(expected == *b)
             }
             (Object::Table(a), Object::Table(b)) => require(a == b),
             _ => Err(Error::Unrepresentable),

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 use super::target::Place;
-use super::{OperationId, Purpose, sys};
+use super::{Held, OperationId, Purpose, sys};
 use crate::{FileIdentity, FileTarget, Fingerprint};
 
 const MAGIC: &[u8; 8] = b"EOCSAVE1";
@@ -37,7 +37,7 @@ impl Intent {
 
 /// A durable note of one commit, locked while its owner is alive.
 pub(super) struct Record {
-    file: File,
+    file: Held,
     path: PathBuf,
 }
 
@@ -119,7 +119,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn encode(intent: &Intent) -> Vec<u8> {
+pub(super) fn encode(intent: &Intent) -> Vec<u8> {
     let mut out = MAGIC.to_vec();
     out.extend_from_slice(&intent.operation.0);
     out.push(intent.purpose as u8);
@@ -148,7 +148,7 @@ fn encode(intent: &Intent) -> Vec<u8> {
     out
 }
 
-fn decode(payload: &[u8]) -> Option<Intent> {
+pub(super) fn decode(payload: &[u8]) -> Option<Intent> {
     let mut read = Reader(payload);
     if &read.array::<8>()? != MAGIC {
         return None;
@@ -196,14 +196,22 @@ fn record_path(records: &Path, operation: OperationId) -> PathBuf {
 }
 
 // Without this, a reader could take a record that is created but not yet locked for a torn one.
-fn lock_records(records: &Path) -> io::Result<File> {
+fn lock_records(records: &Path) -> io::Result<Held> {
     let file = OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
         .open(records.join("eoc-records.lock"))?;
     file.lock()?;
-    Ok(file)
+    Ok(Held::new(file))
+}
+
+fn append(mut file: &File, payload: &[u8]) -> io::Result<()> {
+    let mut frame = Vec::with_capacity(payload.len() + 40);
+    put(&mut frame, payload);
+    frame.extend_from_slice(&Sha256::digest(payload));
+    file.write_all(&frame)?;
+    sys::flush(file)
 }
 
 impl Record {
@@ -215,7 +223,10 @@ impl Record {
             .write(true)
             .create_new(true)
             .open(&path)?;
-        let mut record = Self { file, path };
+        let mut record = Self {
+            file: Held::new(file),
+            path,
+        };
         let written = record
             .file
             .try_lock()
@@ -230,11 +241,7 @@ impl Record {
     }
 
     fn append(&mut self, payload: &[u8]) -> io::Result<()> {
-        let mut frame = Vec::with_capacity(payload.len() + 40);
-        put(&mut frame, payload);
-        frame.extend_from_slice(&Sha256::digest(payload));
-        self.file.write_all(&frame)?;
-        sys::flush(&self.file)
+        append(&self.file, payload)
     }
 
     /// Note the identity of the finished temporary file. Only an armed commit may touch the target.
@@ -256,7 +263,7 @@ impl Record {
     }
 
     fn load(path: PathBuf) -> io::Result<Option<Entry>> {
-        let mut file = match OpenOptions::new().read(true).write(true).open(&path) {
+        let file = match OpenOptions::new().read(true).write(true).open(&path) {
             Ok(file) => file,
             // Another process finished with this record between listing and opening it.
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -267,8 +274,9 @@ impl Record {
             Err(TryLockError::WouldBlock) => return Ok(Some(Entry::InUse)),
             Err(TryLockError::Error(error)) => return Err(error),
         }
+        let file = Held::new(file);
         let mut data = Vec::new();
-        (&file).take(MAX_RECORD).read_to_end(&mut data)?;
+        (&*file).take(MAX_RECORD).read_to_end(&mut data)?;
         let mut read = Reader(&data);
         let Some(intent) = read.frame().and_then(decode) else {
             let declared = Reader(&data).number().unwrap_or(u64::MAX);
@@ -288,7 +296,7 @@ impl Record {
         }
         let armed = read.frame().and_then(|payload| Reader(payload).target());
         let done = armed.is_some() && read.frame() == Some(b"committed");
-        file.seek(io::SeekFrom::End(0))?;
+        (&*file).seek(io::SeekFrom::End(0))?;
         Ok(Some(Entry::Loaded(Box::new(Loaded {
             record: Self { file, path },
             intent,
@@ -301,24 +309,40 @@ impl Record {
 /// One lock for many records, so a long batch does not keep a handle for each of its files.
 pub(super) struct Guard {
     id: OperationId,
-    file: File,
+    file: Held,
     path: PathBuf,
 }
 
 impl Guard {
     pub fn create(records: &Path, id: OperationId) -> io::Result<Self> {
         let _records = lock_records(records)?;
-        let path = records.join(format!("{id}.{GUARD}"));
+        let path = guard_path(records, id);
         let file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&path)?;
         file.try_lock()?;
+        let file = Held::new(file);
         Ok(Self { id, file, path })
     }
 
     pub fn id(&self) -> OperationId {
         self.id
+    }
+
+    /// Note every file of the group before the first one is published.
+    pub fn plan<'a>(&self, files: impl Iterator<Item = (OperationId, &'a Path)>) -> io::Result<()> {
+        let mut payload = Vec::new();
+        for (operation, path) in files {
+            payload.extend_from_slice(&operation.0);
+            put(&mut payload, &sys::name_bytes(path.as_os_str()));
+        }
+        append(&self.file, &payload)
+    }
+
+    /// Note that every file is in place, so that a record that is gone still counts as published.
+    pub fn published(&self) -> io::Result<()> {
+        append(&self.file, b"published")
     }
 
     pub fn release(self) -> io::Result<()> {
@@ -336,6 +360,86 @@ impl Guard {
     }
 }
 
+/// What an interrupted group had set out to publish.
+pub(super) struct Plan {
+    pub files: Vec<(OperationId, PathBuf)>,
+    pub published: bool,
+}
+
+/// `None` while the group is running, or when it stopped before it published anything.
+fn load_plan(path: &Path) -> io::Result<Option<Plan>> {
+    let file = match OpenOptions::new().read(true).write(true).open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => return Ok(None),
+        Err(TryLockError::Error(error)) => return Err(error),
+    }
+    let file = Held::new(file);
+    let mut data = Vec::new();
+    (&*file).read_to_end(&mut data)?;
+    let mut read = Reader(&data);
+    let Some(mut listed) = read.frame().map(Reader) else {
+        return Ok(None);
+    };
+    let mut files = Vec::new();
+    while !listed.0.is_empty() {
+        let entry = listed.array().zip(listed.bytes());
+        let (id, name) = entry.ok_or(io::ErrorKind::InvalidData)?;
+        let path = sys::name_from(name).ok_or(io::ErrorKind::InvalidData)?;
+        files.push((OperationId(id), PathBuf::from(path)));
+    }
+    Ok(Some(Plan {
+        files,
+        published: read.frame() == Some(b"published"),
+    }))
+}
+
+fn guard_path(records: &Path, group: OperationId) -> PathBuf {
+    records.join(format!("{group}.{GUARD}"))
+}
+
+/// Every group that stopped after it had started to publish.
+pub(super) fn plans(records: &Path) -> io::Result<Vec<(OperationId, Plan)>> {
+    let _records = lock_records(records)?;
+    let mut found = Vec::new();
+    for entry in fs::read_dir(records)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == GUARD)
+            && let Some(id) = path.file_stem().and_then(|s| s.to_str())
+            && let Ok(id) = u128::from_str_radix(id, 16)
+            && let Some(plan) = load_plan(&path)?
+        {
+            found.push((OperationId(id.to_be_bytes()), plan));
+        }
+    }
+    Ok(found)
+}
+
+/// Drop a group whose files are all accounted for. True when it is gone.
+pub(super) fn close_group(records: &Path, group: OperationId, known: bool) -> io::Result<bool> {
+    let _records = lock_records(records)?;
+    let path = guard_path(records, group);
+    let Some(plan) = load_plan(&path)? else {
+        return Ok(false);
+    };
+    let open = |&(operation, _): &(OperationId, _)| record_path(records, operation).exists();
+    if !known && (plan.published || plan.files.iter().any(open)) {
+        return Ok(false);
+    }
+    for &(operation, _) in &plan.files {
+        match fs::remove_file(record_path(records, operation)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+    }
+    fs::remove_file(path)?;
+    Ok(true)
+}
+
 fn locked(path: &Path) -> io::Result<bool> {
     let file = match OpenOptions::new().write(true).open(path) {
         Ok(file) => file,
@@ -343,7 +447,10 @@ fn locked(path: &Path) -> io::Result<bool> {
         Err(error) => return Err(error),
     };
     match file.try_lock() {
-        Ok(()) => Ok(false),
+        Ok(()) => {
+            drop(Held::new(file));
+            Ok(false)
+        }
         Err(TryLockError::WouldBlock) => Ok(true),
         Err(TryLockError::Error(error)) => Err(error),
     }
@@ -353,6 +460,7 @@ pub(super) fn arm(records: &Path, operation: OperationId, staged: FileTarget) ->
     let _records = lock_records(records)?;
     let path = record_path(records, operation);
     let file = OpenOptions::new().append(true).open(&path)?;
+    let file = Held::new(file);
     Record { file, path }.arm(staged)
 }
 
@@ -368,7 +476,7 @@ pub(super) fn load_one(records: &Path, operation: OperationId) -> io::Result<Opt
 
 pub(super) fn load_all(records: &Path) -> io::Result<Vec<Entry>> {
     let _records = lock_records(records)?;
-    let (mut found, mut guards) = (Vec::new(), Vec::new());
+    let (mut found, mut guards) = (Vec::<Entry>::new(), Vec::new());
     for entry in fs::read_dir(records)? {
         let path = entry?.path();
         if path.extension().is_some_and(|e| e == GUARD) {
@@ -380,7 +488,20 @@ pub(super) fn load_all(records: &Path) -> io::Result<Vec<Entry>> {
         }
     }
     for path in guards {
-        if !locked(&path)? {
+        let reported = match load_plan(&path)? {
+            // A group is kept until its files are acknowledged.
+            Some(plan) => {
+                !plan.published
+                    && !found.iter().any(|entry| match entry {
+                        Entry::Loaded(loaded) => {
+                            plan.files.iter().any(|f| f.0 == loaded.intent.operation)
+                        }
+                        _ => false,
+                    })
+            }
+            None => !locked(&path)?,
+        };
+        if reported {
             fs::remove_file(path)?;
         }
     }

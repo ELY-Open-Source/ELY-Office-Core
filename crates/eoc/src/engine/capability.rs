@@ -1,3 +1,5 @@
+use super::RenderBackend;
+use crate::render::simd::{Backend, Kernels, Operator};
 use crate::{Conformance, DocumentApp, ImportFormat, Input, OdfVersion};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -11,57 +13,43 @@ pub enum InstructionSet {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Instructions {
-    /// The set EOC's own code was compiled for. It has no runtime dispatch.
+    /// The set that the kernels select at run time for pixels, text and numbers.
+    /// Single operators can stay on scalar code where that is faster.
     pub active: InstructionSet,
-    /// What this processor and system report, including sets EOC does not use.
+    /// The sets that this processor and system can run, including those that no kernel selects.
     pub available: Vec<InstructionSet>,
 }
 
 impl Instructions {
     pub(super) fn detect() -> Self {
-        let active = if cfg!(target_feature = "avx512f") {
-            InstructionSet::Avx512
-        } else if cfg!(target_feature = "avx2") {
-            InstructionSet::Avx2
-        } else if cfg!(target_feature = "sse2") {
-            InstructionSet::Sse2
-        } else if cfg!(target_feature = "neon") {
-            InstructionSet::Neon
-        } else {
-            InstructionSet::Scalar
-        };
+        let sets = [
+            (Backend::Portable, InstructionSet::Scalar),
+            (Backend::Sse2, InstructionSet::Sse2),
+            (Backend::Avx2, InstructionSet::Avx2),
+            (Backend::Avx512, InstructionSet::Avx512),
+            (Backend::Neon, InstructionSet::Neon),
+        ];
+        // Every selection covers this operator, and assembly never replaces it.
+        let path = Kernels::active().path(Operator::Blend);
         Self {
-            active,
-            available: detected(),
+            active: sets
+                .iter()
+                .find(|(backend, _)| *backend == path)
+                .map_or(InstructionSet::Scalar, |(_, set)| *set),
+            available: sets
+                .iter()
+                .filter(|(backend, _)| backend.check().is_ok())
+                .map(|(_, set)| *set)
+                .collect(),
         }
     }
-}
-
-#[cfg(target_arch = "x86_64")]
-fn detected() -> Vec<InstructionSet> {
-    [
-        (InstructionSet::Scalar, true),
-        (InstructionSet::Sse2, is_x86_feature_detected!("sse2")),
-        (InstructionSet::Avx2, is_x86_feature_detected!("avx2")),
-        (InstructionSet::Avx512, is_x86_feature_detected!("avx512f")),
-    ]
-    .into_iter()
-    .filter_map(|(set, found)| found.then_some(set))
-    .collect()
-}
-
-#[cfg(target_arch = "aarch64")]
-fn detected() -> Vec<InstructionSet> {
-    let neon = std::arch::is_aarch64_feature_detected!("neon");
-    std::iter::once(InstructionSet::Scalar)
-        .chain(neon.then_some(InstructionSet::Neon))
-        .collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Feature {
     CpuTiles,
     GpuTiles,
+    /// A D3D11 host still verifies its own device with `render::gpu::D3d11Link`.
     SharedSurface,
     MediaDecoding,
     PrinterAccess,
@@ -73,6 +61,9 @@ pub enum SupportReason {
     /// The kernel leaves this to the host by design.
     HostProvides,
     NotImplemented,
+    /// The host has not named a working device with `Engine::use_gpu`.
+    #[cfg(feature = "gpu")]
+    NoDevice,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,13 +73,19 @@ pub enum Support {
 }
 
 impl Feature {
-    pub(super) fn support(self) -> Support {
+    pub(super) fn support(self, backend: RenderBackend) -> Support {
         match self {
-            Self::CpuTiles | Self::Pdf(DocumentApp::Doc | DocumentApp::Show) => Support::Available,
+            Self::CpuTiles | Self::Pdf(_) => Support::Available,
             Self::MediaDecoding | Self::PrinterAccess => {
                 Support::Unavailable(SupportReason::HostProvides)
             }
-            Self::GpuTiles | Self::SharedSurface | Self::Pdf(DocumentApp::Table) => {
+            Self::GpuTiles | Self::SharedSurface if backend != RenderBackend::Cpu => {
+                Support::Available
+            }
+            #[cfg(feature = "gpu")]
+            Self::GpuTiles | Self::SharedSurface => Support::Unavailable(SupportReason::NoDevice),
+            #[cfg(not(feature = "gpu"))]
+            Self::GpuTiles | Self::SharedSurface => {
                 Support::Unavailable(SupportReason::NotImplemented)
             }
         }

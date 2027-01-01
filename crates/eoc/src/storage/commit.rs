@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
-use super::record::{Entry, Intent, Loaded, Record, load_all, load_one};
+use super::record::{self, Entry, Intent, Loaded, Record, load_all, load_one};
 use super::sys::{self, Swap};
 use super::target::{Bound, Place, Target, observe};
 use super::{CommitError, Conflict, ConflictReason, OperationId, Purpose, Receipt, Step, Write};
@@ -44,6 +44,22 @@ pub struct Settled {
     /// A file that must not be deleted because it may be the only copy of one version.
     pub kept: Option<PathBuf>,
     pub(super) bound: Option<Bound>,
+}
+
+impl Settled {
+    /// The file that was written, when the commit is proven.
+    pub fn target(&self) -> Option<&Bound> {
+        self.bound.as_ref()
+    }
+}
+
+/// A batch item whose process stopped while its files were being published.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct InterruptedItem {
+    pub published: Vec<PathBuf>,
+    pub missing: Vec<PathBuf>,
+    /// Neither the file nor its absence can be proven. Nothing here may be overwritten.
+    pub unknown: Vec<PathBuf>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -472,7 +488,7 @@ impl Storage {
                     fingerprint: write.after,
                 },
             },
-            snapshot: write.snapshot,
+            version,
             names_synced,
             leftover,
         })
@@ -563,10 +579,45 @@ impl Storage {
         Ok(load_all(&self.records)?.into_iter().map(lookup).collect())
     }
 
+    /// Which files each interrupted batch item left in place. Ask before acknowledging single files.
+    pub fn interrupted_items(&self) -> io::Result<Vec<(OperationId, InterruptedItem)>> {
+        let mut items = Vec::new();
+        for (group, plan) in record::plans(&self.records)? {
+            let mut item = InterruptedItem::default();
+            for (operation, path) in plan.files {
+                let list = match self.query(operation)? {
+                    Some(Lookup::Settled(settled)) => match settled.resolution {
+                        Resolution::Committed => &mut item.published,
+                        Resolution::NotCommitted => &mut item.missing,
+                        Resolution::Unknown => &mut item.unknown,
+                    },
+                    Some(Lookup::InProgress | Lookup::Damaged(_)) => &mut item.unknown,
+                    None if plan.published => &mut item.published,
+                    None => &mut item.missing,
+                };
+                list.push(path);
+            }
+            items.push((group, item));
+        }
+        Ok(items)
+    }
+
+    /// Drop everything noted about an interrupted item once its files are known to the host.
+    pub fn acknowledge_item(&self, group: OperationId) -> io::Result<()> {
+        record::close_group(&self.records, group, true).map(drop)
+    }
+
     /// Drop the record once its result is known to the host. No document file is touched.
     pub fn acknowledge(&self, operation: OperationId) -> io::Result<()> {
         match load_one(&self.records, operation)? {
-            Some(Entry::Loaded(loaded)) => loaded.record.remove(),
+            Some(Entry::Loaded(loaded)) => {
+                let group = loaded.intent.guard;
+                loaded.record.remove()?;
+                if let Some(group) = group {
+                    record::close_group(&self.records, group, false)?;
+                }
+                Ok(())
+            }
             Some(Entry::Damaged(path)) => fs::remove_file(path),
             Some(Entry::InUse) => Err(io::ErrorKind::ResourceBusy.into()),
             None => Ok(()),

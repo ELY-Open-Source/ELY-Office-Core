@@ -974,3 +974,49 @@ fn a_loaded_bookmark_edge_with_unpaired_or_competing_deletions_is_not_guessed() 
     }
     Ok(())
 }
+
+#[test]
+fn selected_marks_are_decided_together_and_leave_older_marks_in_the_same_paragraph() -> Result<()> {
+    for (decision, expected) in [(ReviewDecision::Accept, "9"), (ReviewDecision::Reject, "B")] {
+        let mut model = Model::default();
+        let p = paragraph(&mut model, "AXB")?;
+        model.set_paragraph_properties(
+            p,
+            ParagraphProperties {
+                references: vec![bookmark(2..3, "Payment")],
+                ..ParagraphProperties::default()
+            },
+        )?;
+        let older = mark(RevisionId::new()?, 1..2, RevisionKind::Insertion);
+        model.record_revisions(p, vec![older.clone()])?;
+        let doc = Document::new(model)?;
+        let edited = doc.track_text(doc.snapshot()?.version(), p, 2..3, "9", "A", None)?;
+        let pair: Vec<_> = edited.model().revisions(p)?[1..]
+            .iter()
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(pair.len(), 2);
+        for refused in [
+            vec![],
+            vec![RevisionId::new()?],
+            vec![pair[0], RevisionId::new()?],
+        ] {
+            assert_eq!(
+                doc.review_selected(edited.version(), &refused, decision)
+                    .err(),
+                Some(ModelError::InvalidLocation)
+            );
+            assert_eq!(doc.snapshot()?.version(), edited.version());
+        }
+        let decided = doc.review_selected(edited.version(), &pair, decision)?;
+        assert_eq!(text(&decided, p)?, format!("AX{expected}"));
+        assert_eq!(decided.model().revisions(p)?, [older]);
+        assert_eq!(
+            decided.model().paragraph_properties(p)?.references,
+            [bookmark(2..3, "Payment")]
+        );
+        let undone = doc.undo(decided.version())?;
+        assert_eq!(undone.content_id(), edited.content_id());
+    }
+    Ok(())
+}

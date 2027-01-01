@@ -210,7 +210,7 @@ def d1(path, key, *, open_document=False, version="1.4", extended=False, pages=1
     fresh = [after.first[b.target.key] for b in entries]
     traces["contents.pages"] = [foot[0], step("update_contents", {
         "pages": fresh, "changed": sum(a != b.cached for a, b in zip(fresh, entries))}, scope="page_numbers")]
-    kernel = word_kernel.runs(blocks, layout, plain) | word_kernel.fields(blocks, layout)
+    kernel = word_kernel.runs(blocks, layout, plain, out.probes) | word_kernel.fields(blocks, layout)
     kernel["reflow.page_end"] = word_kernel.reflow(blocks, blocks.index(following), 1)
     return {"facts": _facts(blocks, layout, {"probes": out.probes, "contents_pages": [b.cached for b in entries]}),
             "traces": traces, "kernel": kernel}
@@ -234,7 +234,7 @@ def d2(path, key):
     traces["paginate.full"] = [step("clear_layout"), step("paginate", {"pages": layout.page, "starts": "original"},
                                                           scope="all")]
     places = {b.key: i for i, b in enumerate(blocks)}
-    kernel = word_kernel.runs(blocks, layout, plain) | word_kernel.fields(blocks, layout)
+    kernel = word_kernel.runs(blocks, layout, plain, out.probes) | word_kernel.fields(blocks, layout)
     for name, pages in (("first", range(1, 2)), ("middle", range(480, layout.page))):
         indexes = [places[b.key] for b in plain if layout.first[b.key] in pages]
         traces[f"insert.{name}"], at = _shift(blocks, layout, indexes)

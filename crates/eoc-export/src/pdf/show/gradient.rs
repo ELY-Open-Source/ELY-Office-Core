@@ -8,7 +8,11 @@ fn triplet(stop: &ColorStop) -> String {
 }
 
 // ISO 32000-1 §7.10.4. Stitch adjacent ramps, extending the end colours to 0 and 1.
-fn function(out: &mut Writer<'_>, stops: &[ColorStop], unsupported: PdfError) -> Result<String> {
+pub(in crate::pdf) fn function(
+    out: &mut Writer<'_>,
+    stops: &[ColorStop],
+    unsupported: PdfError,
+) -> Result<String> {
     if stops.len() > 4096 {
         return Err(PdfError::ResourceLimit);
     }

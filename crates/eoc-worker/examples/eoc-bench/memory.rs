@@ -17,6 +17,42 @@ mod system;
 #[allow(unsafe_code)]
 mod system;
 
+#[cfg(windows)]
+use system::named;
+
+#[cfg(not(windows))]
+fn named(_: &[String]) -> io::Result<Vec<u32>> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// Whose memory counts. The system starts some applications outside the driver's process tree.
+#[derive(Clone, Debug)]
+pub enum Measured {
+    Tree(u32),
+    Programs(Vec<String>),
+}
+
+impl Measured {
+    fn members(&self) -> io::Result<Vec<Process>> {
+        let names = match self {
+            Self::Tree(root) => return group(*root),
+            Self::Programs(names) => names,
+        };
+        let mut found = Vec::new();
+        for pid in named(names)? {
+            match group(pid) {
+                Ok(members) => found.extend(members),
+                // It ended after it was listed.
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        found.sort_unstable();
+        found.dedup();
+        Ok(found)
+    }
+}
+
 /// The start time tells a process from a later one that reuses its number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Process {
@@ -154,8 +190,8 @@ struct Observed {
     vanished: BTreeSet<Process>,
 }
 
-fn sweep(root: u32, start: Instant, observed: &mut Observed) -> io::Result<Sweep> {
-    let members = group(root)?;
+fn sweep(measured: &Measured, start: Instant, observed: &mut Observed) -> io::Result<Sweep> {
+    let members = measured.members()?;
     let at = start.elapsed();
     let mut total = None::<Usage>;
     let mut processes = 0;
@@ -177,7 +213,12 @@ fn sweep(root: u32, start: Instant, observed: &mut Observed) -> io::Result<Sweep
         at,
         taken: start.elapsed() - at,
         processes,
-        total: total.ok_or(io::ErrorKind::NotFound)?,
+        total: match (total, measured) {
+            (Some(total), _) => total,
+            // The application is not running before a cold start.
+            (None, Measured::Programs(_)) => Usage::default(),
+            (None, Measured::Tree(_)) => return Err(io::ErrorKind::NotFound.into()),
+        },
     })
 }
 
@@ -188,13 +229,13 @@ pub struct Sampler {
 
 impl Sampler {
     /// The first sweep finishes before this returns, so it precedes the measured operation.
-    pub fn start(root: u32, interval: Duration) -> io::Result<Self> {
+    pub fn start(measured: Measured, interval: Duration) -> io::Result<Self> {
         if interval.is_zero() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let start = Instant::now();
         let mut observed = Observed::default();
-        let mut sweeps = vec![sweep(root, start, &mut observed)?];
+        let mut sweeps = vec![sweep(&measured, start, &mut observed)?];
         let (stop, stopped) = mpsc::channel();
         let thread = thread::Builder::new()
             .name("memory".into())
@@ -206,7 +247,7 @@ impl Sampler {
                         Err(RecvTimeoutError::Timeout) => false,
                         Ok(()) | Err(RecvTimeoutError::Disconnected) => true,
                     };
-                    sweeps.push(sweep(root, start, &mut observed)?);
+                    sweeps.push(sweep(&measured, start, &mut observed)?);
                     if ended {
                         break;
                     }

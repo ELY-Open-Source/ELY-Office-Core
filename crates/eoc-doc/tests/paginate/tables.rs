@@ -763,3 +763,112 @@ fn a_nested_unsplittable_row_uses_the_space_left_by_the_outer_header() -> Result
     assert_eq!(table_text(&full, id, 0), "HD");
     Ok(())
 }
+
+/// Glyphs of "A" reach neither the font-wide ascent nor below the baseline.
+fn ink(text: &str) -> Result<(i64, i64)> {
+    let mut fonts = fonts();
+    let layout = fonts.layout(
+        text,
+        &options().default_style,
+        &[],
+        &Paragraph::new(i64::MAX / 4, ROW),
+    )?;
+    Ok(fonts.line_ink(&layout.lines[0])?.unwrap())
+}
+
+fn exact_row(text: &str, row: u32, line: Option<u32>) -> Result<(Vec<OutputPage>, ObjectId)> {
+    let mut table = Table::new(1, 1)?;
+    table.set(0, 0, cell(text))?;
+    let mut layout = TableLayout::default();
+    layout.rows.insert(
+        0,
+        RowLayout {
+            exact: true,
+            height: Some(row),
+            ..RowLayout::default()
+        },
+    );
+    table.set_document_layout(layout)?;
+    let mut model = Model::default();
+    model.set_word_settings(WordSettings {
+        default_flow: ParagraphFlow {
+            line: line.map(LineSpacing::Exact),
+            ..ParagraphFlow::default()
+        },
+        ..WordSettings::default()
+    })?;
+    paragraph(&mut model, "", section(4, 2000))?;
+    let id = model.insert(Object::Table(table))?;
+    let snapshot = Document::new(model)?.snapshot()?;
+    Ok((paginate(&snapshot, &mut fonts(), &options())?, id))
+}
+
+#[test]
+fn a_row_reports_lost_glyphs_and_not_unused_font_metrics() -> Result<()> {
+    let (above, below) = ink("A")?;
+    assert!(above < ASCENT && below <= 0);
+    let row = ROW_TWIPS - 40;
+    assert!(ASCENT < i64::from(row) * EMU_PER_TWIP);
+    for line in [None, Some(row)] {
+        let (pages, id) = exact_row("A", row, line)?;
+        assert_eq!(table_text(&pages, id, 0), "A");
+        assert!(pages[0].overflow.is_empty(), "{line:?}");
+        assert!(pages[0].lines.iter().any(|l| l.object == id && l.clip));
+    }
+    // A second line is lost whichever way the first one is measured.
+    for line in [None, Some(row)] {
+        let (pages, id) = exact_row("A\nB", row, line)?;
+        let [hidden] = pages[0].overflow.as_slice() else {
+            panic!("{:?}", pages[0].overflow);
+        };
+        assert_eq!((hidden.object, hidden.bytes.clone()), (id, 2..3));
+        assert_eq!(hidden.cause, OverflowCause::FixedRow);
+    }
+    // Two 120 twip lines fit the row but cut through their own glyphs.
+    let (pages, id) = exact_row("A\nB", 240, Some(120))?;
+    assert_eq!(pages[0].overflow.len(), 2);
+    for hidden in &pages[0].overflow {
+        assert_eq!(hidden.cause, OverflowCause::ExactLine);
+        assert_eq!(hidden.cell.unwrap().table, id);
+    }
+    Ok(())
+}
+
+#[test]
+fn cell_lines_follow_the_normal_style_then_the_table_then_the_document() -> Result<()> {
+    let height = |normal: Option<u32>, table: Option<u32>| -> Result<i64> {
+        let mut grid = Table::new(1, 1)?;
+        grid.set(0, 0, cell("A"))?;
+        let mut layout = TableLayout::default();
+        layout.cells.insert(
+            (0, 0),
+            CellLayout {
+                line: table.map(LineSpacing::Exact),
+                ..CellLayout::default()
+            },
+        );
+        grid.set_document_layout(layout)?;
+        let mut model = Model::default();
+        let mut style = eoc_model::NamedStyle::new("a", eoc_model::StyleKind::Paragraph);
+        style.flow.line = normal.map(LineSpacing::Exact);
+        model.insert_named_style(style, Style::default())?;
+        model.set_word_settings(WordSettings {
+            normal_style: Some("a".into()),
+            default_flow: ParagraphFlow {
+                line: Some(LineSpacing::Exact(400)),
+                ..ParagraphFlow::default()
+            },
+            ..WordSettings::default()
+        })?;
+        paragraph(&mut model, "", section(4, 2000))?;
+        let id = model.insert(Object::Table(grid))?;
+        let snapshot = Document::new(model)?.snapshot()?;
+        let pages = paginate(&snapshot, &mut fonts(), &options())?;
+        let line = pages[0].lines.iter().find(|l| l.object == id).unwrap();
+        Ok(line.line.thickness / EMU_PER_TWIP)
+    };
+    assert_eq!(height(None, None)?, 400);
+    assert_eq!(height(None, Some(500))?, 500);
+    assert_eq!(height(Some(600), Some(500))?, 600);
+    Ok(())
+}

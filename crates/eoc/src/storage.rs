@@ -1,5 +1,8 @@
 mod batch;
 mod commit;
+#[cfg(test)]
+mod generated;
+mod held;
 mod record;
 mod session;
 mod sys;
@@ -12,7 +15,8 @@ use std::path::PathBuf;
 use crate::model::{DocumentId, ModelError, Snapshot, Version};
 use crate::{FileError, Fingerprint, Reservation, WorkbookSaveError};
 pub use batch::{BatchError, BatchSink, BatchStream};
-pub use commit::{Lookup, Resolution, Settled, Storage};
+pub use commit::{InterruptedItem, Lookup, Resolution, Settled, Storage};
+pub(crate) use held::Held;
 pub use session::ReloadError;
 pub use target::{Bound, Target, TargetError};
 
@@ -205,7 +209,9 @@ pub enum CommitError {
 pub struct Write {
     operation: OperationId,
     purpose: Purpose,
-    snapshot: Snapshot,
+    version: Version,
+    /// `None` when the document lives in another process.
+    snapshot: Option<Snapshot>,
     bytes: Vec<u8>,
     after: Fingerprint,
     extension: Option<&'static str>,
@@ -218,7 +224,7 @@ impl fmt::Debug for Write {
         f.debug_struct("Write")
             .field("operation", &self.operation)
             .field("purpose", &self.purpose)
-            .field("version", &self.snapshot.version())
+            .field("version", &self.version)
             .field("bytes", &self.bytes.len())
             .finish_non_exhaustive()
     }
@@ -249,7 +255,8 @@ impl Write {
         Ok(Self {
             operation: OperationId::new()?,
             purpose,
-            snapshot: snapshot.clone(),
+            version: snapshot.version(),
+            snapshot: Some(snapshot.clone()),
             after,
             bytes,
             extension,
@@ -285,6 +292,30 @@ impl Write {
         Self::measured(Purpose::RecoveryPoint, snapshot, bytes, target)
     }
 
+    /// Write what another process encoded and checked. This process does not parse it.
+    pub fn from_worker(
+        purpose: Purpose,
+        version: Version,
+        (bytes, extension): (Vec<u8>, &'static str),
+        target: Target,
+    ) -> Result<Self, SaveError> {
+        let extension = Some(extension);
+        if purpose != Purpose::Save {
+            check_extension(&target, extension)?;
+        }
+        Ok(Self {
+            operation: OperationId::new()?,
+            purpose,
+            version,
+            snapshot: None,
+            after: Fingerprint::of(&bytes),
+            bytes,
+            extension,
+            target,
+            memory: None,
+        })
+    }
+
     /// Send the same bytes elsewhere after a conflict, without taking the new path over.
     pub fn into_copy(self, target: Target) -> Result<Self, SaveError> {
         let purpose = if self.purpose.owns_target() {
@@ -310,7 +341,7 @@ impl Write {
     }
 
     pub fn version(&self) -> Version {
-        self.snapshot.version()
+        self.version
     }
 
     pub fn fingerprint(&self) -> Fingerprint {
@@ -337,7 +368,7 @@ impl Write {
 pub struct Receipt {
     operation: OperationId,
     purpose: Purpose,
-    snapshot: Snapshot,
+    version: Version,
     bound: Bound,
     names_synced: bool,
     leftover: Option<PathBuf>,
@@ -348,7 +379,7 @@ impl fmt::Debug for Receipt {
         f.debug_struct("Receipt")
             .field("operation", &self.operation)
             .field("purpose", &self.purpose)
-            .field("version", &self.snapshot.version())
+            .field("version", &self.version)
             .field("names_synced", &self.names_synced)
             .finish_non_exhaustive()
     }
@@ -364,7 +395,7 @@ impl Receipt {
     }
 
     pub fn version(&self) -> Version {
-        self.snapshot.version()
+        self.version
     }
 
     pub fn target(&self) -> &Bound {

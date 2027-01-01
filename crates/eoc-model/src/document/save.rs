@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use super::{ContentId, Document, Snapshot, State, Version};
-use crate::ModelError;
+use super::{ContentId, Document, DocumentId, Snapshot, State, Version};
+use crate::{ModelError, NEXT_ID, allocate};
 
 /// One consistent reading of the current content and the save point.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +25,34 @@ pub struct UnwrittenCalculation {
 impl UnwrittenCalculation {
     pub fn any(&self) -> bool {
         self.results || self.pending_formulas || self.recalculate_on_load
+    }
+}
+
+impl Snapshot {
+    /// Whether a file written from either would hold the same user content.
+    pub fn same_content(&self, other: &Self) -> bool {
+        self.content_id() == other.content_id() || self.model().same_content(other.model())
+    }
+}
+
+impl DocumentId {
+    /// A number for a document that lives in another process, unlike every other one in this process.
+    pub fn for_worker() -> Result<Self, ModelError> {
+        Ok(Self(allocate(&NEXT_ID)?))
+    }
+}
+
+impl ContentId {
+    /// Name content by the number its own process gave it.
+    pub fn for_worker(document: DocumentId, generation: u64) -> Self {
+        Self {
+            document,
+            generation,
+        }
+    }
+
+    pub fn generation(self) -> u64 {
+        self.generation
     }
 }
 

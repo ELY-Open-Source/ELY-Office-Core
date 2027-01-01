@@ -346,6 +346,11 @@ impl Autosave {
         output
     }
 
+    /// The latest clock reading this schedule has seen.
+    pub fn now_ms(&self) -> u64 {
+        self.now_ms
+    }
+
     pub fn document(&self) -> DocumentId {
         self.latest.edit.version.document
     }
@@ -549,6 +554,11 @@ impl Autosave {
             actions.push(Action::Escalate { request, since });
         }
         Ok(actions)
+    }
+
+    /// Take in a save as soon as it is settled, so that a later edit starts its own interval.
+    pub fn note_saved(&mut self, state: &FileState) -> Result<()> {
+        self.observe(state)
     }
 
     /// The clock reading at which `poll` next has work, if no edit or result arrives first.

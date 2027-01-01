@@ -293,6 +293,17 @@ where
         let Some(group) = self.group.take_if(|group| group.item == item) else {
             return Ok(());
         };
+        let paths: Vec<_> = (group.files.iter())
+            .map(|staged| staged.intent.place.path())
+            .collect();
+        let files = group.files.iter().zip(&paths);
+        let planned = group
+            .guard
+            .plan(files.map(|(staged, path)| (staged.intent.operation, path.as_path())));
+        if let Err(error) = planned {
+            at(Step::Create, self.drop_group(group))?;
+            return at(Step::Record, Err(error));
+        }
         for (index, staged) in group.files.iter().enumerate() {
             let (cause, unknown) = match publish(staged) {
                 Ok(()) => continue,
@@ -322,8 +333,14 @@ where
                 cause: Box::new(cause),
             });
         }
+        if let Err(error) = group.guard.published() {
+            eprintln!("stage=batch_published code={error:?}");
+        }
         // The caller has the result now, so a record that stays behind only repeats it.
         for staged in &group.files {
+            if let Err(error) = reach(Step::Finish) {
+                eprintln!("stage=batch_finish code={error:?}");
+            }
             if let Err(error) = forget(&self.storage.records, staged.intent.operation) {
                 eprintln!("stage=batch_forget code={error:?}");
             }

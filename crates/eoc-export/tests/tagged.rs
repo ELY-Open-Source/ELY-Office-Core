@@ -161,6 +161,7 @@ fn report() -> Snapshot {
             kind: ReferenceKind::Footnote(Note {
                 citation: Some("*".into()),
                 body: "First".into(),
+                format: Default::default(),
             }),
         }];
     });
@@ -172,6 +173,7 @@ fn report() -> Snapshot {
                 kind: ReferenceKind::Footnote(Note {
                     citation: None,
                     body: "Note".into(),
+                    format: Default::default(),
                 }),
             },
             TextReference {

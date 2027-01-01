@@ -40,6 +40,7 @@ class Workspace(unittest.TestCase):
                 source = target.get("src_path", "").replace("\\", "/")
                 self.assertNotIn("/examples/eoc-test-host/", "/" + source, name)
                 self.assertNotIn("/examples/eoc-bench/", "/" + source, name)
+                self.assertNotIn("/examples/eoc-word/", "/" + source, name)
         if name in BINARIES:
             binaries = [t["name"] for t in targets if "bin" in t["kind"]]
             self.assertIn(BINARIES[name], binaries, name)
@@ -188,6 +189,17 @@ class Workspace(unittest.TestCase):
                 self.assertEqual(set(node["features"]), {"default", "crypto-ops"})
         edges = {node["id"]: node["deps"] for node in data["resolve"]["nodes"]}
         self.assert_dependencies(members, packages, edges)
+
+    def test_only_the_gpu_feature_reaches_a_graphics_api(self):
+        def tree(package, *options):
+            command = ["cargo", "tree", "--locked", "-p", package, "-e", "normal,build", "--prefix", "none", *options]
+            output = subprocess.check_output(command, cwd=ROOT, encoding="utf-8")
+            return {line.split()[0] for line in output.splitlines() if line.strip()}
+
+        for package in ("eoc-worker", "eoc-cli", "eoc-ffi", "eoc", "eoc-export", "eoc-show", "eoc-render"):
+            with self.subTest(package=package):
+                self.assertFalse({"wgpu", "wgpu-core", "wgpu-hal", "naga", "windows"} & tree(package))
+        self.assertIn("wgpu", tree("eoc", "--features", "gpu"))
 
     def test_product_names_and_manifest_fields(self):
         model = {

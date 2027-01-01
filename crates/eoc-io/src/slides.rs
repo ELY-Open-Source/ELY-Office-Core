@@ -4,7 +4,7 @@ pub(crate) mod convert;
 pub(crate) mod media;
 pub(crate) mod review;
 pub(crate) mod transition;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -477,8 +477,26 @@ pub(crate) fn read(
             )?;
         }
         actions.scan(&part, xml.root_element(), &checks, page, model, remaining)?;
+        let opaque: HashSet<_> = checks
+            .iter()
+            .filter(|(shape, id)| id.is_none() && shape.has_tag_name((p, "grpSp")))
+            .map(|(shape, _)| shape.id())
+            .collect();
         for (shape, id) in checks {
             diagnose(book, &part, shape, id, model)?;
+            // A member keeps the coordinates of a group that was not read.
+            if id.is_some()
+                && let Some(group) = shape.ancestors().skip(1).find(|n| opaque.contains(&n.id()))
+            {
+                model.report(
+                    DiagnosticKind::UnknownLayoutOption,
+                    Location::Source {
+                        part: Arc::clone(&part),
+                        bytes: group.range(),
+                        object: id,
+                    },
+                )?;
+            }
         }
     }
     design::read(book, model, range.start)?;

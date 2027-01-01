@@ -1,19 +1,27 @@
-use super::{GridCell, GridLayout, GridView, Result, panes::intersect};
+use super::{
+    GridCell, GridLayout, GridView, Result,
+    axis::{Axis, Window},
+    panes::{Pane, intersect},
+    place::{TextFrame, centered_columns, place},
+};
+use crate::drawings::{self, Artwork};
 use crate::format::{FormatError, Formatted, NumberFormat, ValueKind};
+use crate::surface::{self, Track, Tracks};
 use eoc_model::{
-    CalculatedValue, CellAddress, CellDirection, CellValue, ConditionalStyle, EditTarget, Format,
-    Model, Snapshot, Table, TextFormat, Version,
+    CalculatedValue, CellAddress, CellDirection, CellHorizontal, CellValue, CellVertical,
+    ConditionalStyle, EditTarget, Format, Location, Model, SheetGraphic, Snapshot, Table,
+    TextFormat, Version,
 };
 use eoc_render::{
-    DevicePoint, DeviceRect, EMU_PER_LOGICAL_PX, GlyphCanvas, MAX_EMU, RenderError, simd::Kernels,
-    styled_ranges, text_style,
+    CellSurface, CellTarget, DevicePoint, DeviceRect, EMU_PER_LOGICAL_PX, GlyphCanvas, MAX_EMU,
+    Rect, RenderError, simd::Kernels, styled_ranges, text_style,
 };
 use eoc_text::{Fonts, Paragraph, StyledRange, TextLayout, TextStyle};
-use std::sync::LazyLock;
+use std::ops::Range;
+use std::sync::{LazyLock, OnceLock};
 
 /// Padding between a cell edge and its text.
 pub const CELL_INSET: i64 = 2 * EMU_PER_LOGICAL_PX;
-const QUARTER: i32 = 90 * 60_000;
 const INK: [u8; 3] = [27, 33, 43];
 
 #[derive(Debug)]
@@ -21,9 +29,15 @@ pub struct GridTile {
     version: Version,
     area: DeviceRect,
     pixels: Vec<[u8; 4]>,
+    undrawn: Vec<Location>,
 }
 
 impl GridTile {
+    /// Drawings in this area that are missing or lack some of their text or effects.
+    pub fn undrawn(&self) -> &[Location] {
+        &self.undrawn
+    }
+
     pub fn version(&self) -> Version {
         self.version
     }
@@ -43,30 +57,38 @@ impl GridTile {
         &mut self.pixels[start..start + area.width as usize]
     }
 
-    fn background(&mut self, area: DeviceRect, cell: &GridCell, a: DevicePoint, b: DevicePoint) {
-        let (fill, line) = if cell.selected {
-            ([222, 237, 255, 255], [41, 104, 194, 255])
+    // A selected cell is framed on all sides. Any other cell shows its trailing grid lines.
+    fn frame(&mut self, area: DeviceRect, selected: bool, a: DevicePoint, b: DevicePoint) {
+        let line = if selected {
+            [41, 104, 194, 255]
         } else {
-            ([255; 4], [205, 211, 219, 255])
-        };
-        let fill = match cell.conditional.as_ref().and_then(|s| s.fill_rgb) {
-            Some([r, g, b]) => [r, g, b, 255],
-            None => fill,
+            [205, 211, 219, 255]
         };
         for y in 0..area.height {
             let py = f64::from(area.y + y) + 0.5;
             let row = self.row(area, y);
-            if py - a.y < 1. && cell.selected || b.y - py <= 1. {
+            if py - a.y < 1. && selected || b.y - py <= 1. {
                 row.fill(line);
             } else {
-                row.fill(fill);
-                if cell.selected && f64::from(area.x) + 0.5 - a.x < 1. {
+                if selected && f64::from(area.x) + 0.5 - a.x < 1. {
                     row[0] = line;
                 }
                 if b.x - (f64::from(area.x + area.width) - 0.5) <= 1. {
                     row[row.len() - 1] = line;
                 }
             }
+        }
+    }
+
+    /// Blend the part of a larger surface that lies in `clip`.
+    fn overlay(&mut self, clip: DeviceRect, area: DeviceRect, ink: &GlyphCanvas) {
+        let stride = area.width as usize * 4;
+        let kernels = Kernels::active();
+        let left = (clip.x - area.x) as usize * 4;
+        for y in 0..clip.height {
+            let start = (clip.y + y - area.y) as usize * stride + left;
+            let source = &ink.premultiplied_rgba()[start..start + clip.width as usize * 4];
+            kernels.blend(self.row(clip, y).as_flattened_mut(), source);
         }
     }
 
@@ -77,6 +99,16 @@ impl GridTile {
             kernels.blend(self.row(area, y as u32).as_flattened_mut(), source);
         }
     }
+}
+
+/// One drawing in one pane. The first tile that needs it paints it for the whole frame.
+pub(super) struct GridDrawing {
+    index: usize,
+    frame: Rect,
+    /// Extent in sheet EMUs.
+    size: [f64; 2],
+    area: DeviceRect,
+    ink: OnceLock<Result<GlyphCanvas>>,
 }
 
 /// One cell's shaped text, independent of the view or page that asked for it.
@@ -95,9 +127,7 @@ pub struct CellFrame<'a> {
     pub address: CellAddress,
     pub conditional: Option<&'a ConditionalStyle>,
     pub wrap: bool,
-    pub direction: CellDirection,
-    /// The unscaled cell size along the text line.
-    pub extent: i64,
+    pub text: TextFrame,
 }
 
 fn format_error(error: FormatError) -> RenderError {
@@ -334,8 +364,33 @@ pub fn shape_cell(
         .and_then(|s| s.font.color_rgb)
         .or_else(|| value.color.and_then(|c| c.default_rgb()))
         .or(base.color_rgb);
-    let width = (cell.extent - 2 * CELL_INSET).max(1);
-    let rtl = cell.direction == CellDirection::RightToLeft;
+    let alignment = &cell.text.alignment;
+    if alignment.stacked && value.kind == ValueKind::Text {
+        let mut upright = String::with_capacity(value.text.len() * 2);
+        let edges: Vec<_> = eoc_text::boundaries(&value.text).map(|b| b.utf8).collect();
+        for pair in edges.windows(2) {
+            if !upright.is_empty() {
+                upright.push('\n');
+            }
+            upright.push_str(&value.text[pair[0]..pair[1]]);
+        }
+        value.text = upright;
+        value.padding.clear();
+    }
+    // Wrapping applies to text only. A broken number could be read as two values.
+    let wrap = value.kind == ValueKind::Text
+        && alignment.rotation == 0
+        && (cell.wrap
+            || matches!(
+                alignment.horizontal,
+                CellHorizontal::Justify | CellHorizontal::Distributed
+            )
+            || matches!(
+                alignment.vertical,
+                CellVertical::Justify | CellVertical::Distributed
+            ));
+    let width = cell.text.room().max(1);
+    let rtl = cell.text.direction == CellDirection::RightToLeft;
     // Original byte ranges are only valid when projection leaves the text unchanged.
     let projected;
     let mut runs = Vec::new();
@@ -378,7 +433,7 @@ pub fn shape_cell(
         .max()
         .unwrap_or(style.size_emu);
     let line_height = size.checked_mul(6).ok_or(RenderError::InvalidGeometry)? / 5;
-    let mut paragraph = Paragraph::new(if cell.wrap { width } else { MAX_EMU as i64 }, line_height);
+    let mut paragraph = Paragraph::new(if wrap { width } else { MAX_EMU as i64 }, line_height);
     paragraph.rtl = Some(rtl);
     let layout = fonts.layout(&value.text, style, &ranges, &paragraph)?;
     Ok(Some(CellText {
@@ -412,27 +467,57 @@ impl GridLayout<'_> {
         fonts: &mut Fonts,
         style: &TextStyle,
     ) -> Result<Option<CellText>> {
-        let extent = match cell.direction {
-            CellDirection::TopToBottom | CellDirection::BottomToTop => {
-                cell.bounds.bottom - cell.bounds.top
-            }
-            _ => cell.bounds.right - cell.bounds.left,
-        };
+        let value = self.value(cell)?;
         let frame = CellFrame {
             address: cell.address,
             conditional: cell.conditional.as_deref(),
             wrap: cell.wrap,
-            direction: cell.direction,
-            extent: extent as i64,
+            text: self.text_frame(cell, value.kind),
         };
         shape_cell(
             self.snapshot.model(),
             self.table,
             &frame,
-            self.value(cell)?,
+            value,
             fonts,
             style,
         )
+    }
+
+    fn text_frame(&self, cell: &GridCell, kind: ValueKind) -> TextFrame {
+        let bounds = self.text_bounds(cell);
+        TextFrame {
+            size: [
+                (bounds.right - bounds.left) as i64,
+                (bounds.bottom - bounds.top) as i64,
+            ],
+            direction: cell.direction,
+            kind,
+            alignment: self
+                .table
+                .grid()
+                .and_then(|grid| grid.look(cell.address.row, cell.address.column))
+                .map(|look| look.alignment)
+                .unwrap_or_default(),
+        }
+    }
+
+    // Text centered across a selection uses the empty cells after its own.
+    fn text_bounds(&self, cell: &GridCell) -> Rect {
+        let at = cell.address;
+        let end = self.panes[cell.pane].columns.visible.end;
+        let end = end
+            .checked_sub(1)
+            .map_or(at.column, |last| self.columns.index(last))
+            + 1;
+        let count = centered_columns(self.snapshot, self.table, at, end);
+        if count == 1 {
+            return cell.bounds;
+        }
+        Rect {
+            right: self.columns.edge(at.column + count) as f64,
+            ..cell.bounds
+        }
     }
 
     /// Line and cluster byte offsets refer to the returned string, including measured fills.
@@ -458,6 +543,206 @@ impl GridLayout<'_> {
         Ok(self
             .formatted_text(index, fonts, style)?
             .map(|(_, layout)| layout))
+    }
+
+    /// Record the drawings that the panes show, in stacking order.
+    pub(super) fn place_drawings(&mut self) -> Result<()> {
+        let mut found = Vec::new();
+        for (index, drawing) in self.table.drawings().iter().enumerate() {
+            let anchor = &drawing.anchor;
+            let Some(frame) = drawings::frame(&self.rows, &self.columns, anchor) else {
+                continue;
+            };
+            for shown in &self.panes {
+                let [left, right] = self.project_axis(shown, [frame.left, frame.right], true)?;
+                let [top, bottom] = self.project_axis(shown, [frame.top, frame.bottom], false)?;
+                let device = Rect {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                };
+                let reach = drawings::reach(drawing, &device, self.scale);
+                if let Some(area) = drawings::covered(&reach, shown.clip) {
+                    found.push(GridDrawing {
+                        index,
+                        frame: device,
+                        size: [frame.right - frame.left, frame.bottom - frame.top],
+                        area,
+                        ink: OnceLock::new(),
+                    });
+                }
+            }
+        }
+        self.drawings = found;
+        Ok(())
+    }
+
+    // The linear map of a pane, also for coordinates outside its visible part.
+    fn project_axis(&self, pane: &Pane, span: [f64; 2], level: bool) -> Result<[f64; 2]> {
+        let window = if level { &pane.columns } else { &pane.rows };
+        let axis = if level { &self.columns } else { &self.rows };
+        if window.visible.is_empty() {
+            return Ok([-1.; 2]);
+        }
+        let tracks = self.pane_tracks(pane, axis, window, level)?;
+        let origin = tracks.origin();
+        let [a, b] = span.map(|v| origin + v * tracks.scale);
+        Ok([a.min(b), a.max(b)])
+    }
+
+    fn draw(&self, tile: &mut GridTile, fonts: &mut Fonts, style: &TextStyle) -> Result<()> {
+        for item in &self.drawings {
+            let Some(clip) = intersect(item.area, tile.area) else {
+                continue;
+            };
+            let drawing = &self.table.drawings()[item.index];
+            // One surface per frame serves every tile, so their edges meet.
+            let ink = item.ink.get_or_init(|| {
+                let mut ink =
+                    GlyphCanvas::new(item.area.width, item.area.height, GlyphCanvas::MAX_BYTES)?;
+                let art = Artwork::new(self.snapshot, drawing, item.size, fonts, style)?;
+                let [x, y] = [item.area.x, item.area.y].map(f64::from);
+                let frame = Rect {
+                    left: item.frame.left - x,
+                    top: item.frame.top - y,
+                    right: item.frame.right - x,
+                    bottom: item.frame.bottom - y,
+                };
+                art.paint(&mut ink, frame, self.scale, fonts)?;
+                Ok(ink)
+            });
+            match ink {
+                Ok(ink) => tile.overlay(clip, item.area, ink),
+                Err(error) if drawing.graphic != SheetGraphic::Unsupported => {
+                    eprintln!(
+                        "stage=sheet_drawing sheet={:?} index={} code={error:?}",
+                        self.sheet, item.index
+                    );
+                }
+                Err(_) => {}
+            }
+            if ink.is_err() || drawing.partial {
+                let cells = drawings::cells(
+                    self.table,
+                    self.sheet,
+                    &self.rows,
+                    &self.columns,
+                    &drawing.anchor,
+                );
+                let location = Location::Cells(cells);
+                if !tile.undrawn.contains(&location) {
+                    tile.undrawn.push(location);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn filled(&self, cell: &GridCell) -> bool {
+        cell.conditional
+            .as_ref()
+            .is_some_and(|style| style.fill_rgb.is_some())
+            || self
+                .table
+                .grid()
+                .and_then(|grid| grid.look(cell.address.row, cell.address.column))
+                .is_some_and(|look| look.fill.is_some())
+    }
+
+    /// Fills and borders of one pane, resolved the same way for every tile that shows it.
+    fn decorate(&self, index: usize, pane: &Pane, tile: &mut GridTile) -> Result<()> {
+        let plain = self
+            .table
+            .grid()
+            .is_none_or(|grid| grid.looks().next().is_none());
+        if plain && self.visible.iter().all(|cell| cell.conditional.is_none()) {
+            return Ok(());
+        }
+        let area = tile.area;
+        if intersect(pane.clip, area).is_none()
+            || pane.rows.visible.is_empty()
+            || pane.columns.visible.is_empty()
+        {
+            return Ok(());
+        }
+        let tracks =
+            |axis, window: &Window, level: bool| self.pane_tracks(pane, axis, window, level);
+        let rows = tracks(&self.rows, &pane.rows, false)?;
+        let columns = tracks(&self.columns, &pane.columns, true)?;
+        let mut rules = std::collections::BTreeMap::new();
+        for cell in self.visible.iter().filter(|cell| cell.pane == index) {
+            if let Some(rgb) = cell.conditional.as_ref().and_then(|s| s.fill_rgb) {
+                rules.insert((cell.address.row, cell.address.column), rgb);
+            }
+        }
+        let scene = surface::scene(self.table, &self.merges, &rows, &columns, None, |r, c| {
+            rules.get(&(r, c)).copied()
+        })?;
+        let surface = CellSurface {
+            scale: 1.,
+            emu: self.scale,
+            mirror: self.rtl,
+        };
+        let mut target = CellTarget {
+            pixels: &mut tile.pixels,
+            area,
+            clip: pane.clip,
+        };
+        surface.paint(&scene, &mut target, || false)?;
+        Ok(())
+    }
+
+    fn pane_tracks<'a>(
+        &self,
+        pane: &Pane,
+        axis: &'a Axis,
+        window: &Window,
+        level: bool,
+    ) -> Result<Tracks<'a>> {
+        let mirror = level && self.rtl;
+        // Lines of the next track outside the pane can reach into it.
+        let Range { start, end } = window.visible;
+        let (start, end) = (start.saturating_sub(1), axis.shown().min(end + 1));
+        let shown = (start..end)
+            .map(|ordinal| {
+                let index = axis.index(ordinal);
+                let (from, to) = (axis.edge(index) as f64, axis.edge(index + 1) as f64);
+                let cross = EMU_PER_LOGICAL_PX as f64;
+                let rect = if level {
+                    Rect {
+                        left: from,
+                        top: 0.,
+                        right: to,
+                        bottom: cross,
+                    }
+                } else {
+                    Rect {
+                        left: 0.,
+                        top: from,
+                        right: cross,
+                        bottom: to,
+                    }
+                };
+                let (a, b) = pane.project(rect)?;
+                let (lead, trail) = match (level, mirror) {
+                    (false, _) => (a.y, b.y),
+                    (true, false) => (a.x, b.x),
+                    (true, true) => (b.x, a.x),
+                };
+                Ok(Track { index, lead, trail })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Tracks {
+            axis,
+            scale: if mirror { -self.scale } else { self.scale },
+            shown,
+            around: [
+                start.checked_sub(1).map(|at| axis.index(at)),
+                (end < axis.shown()).then(|| axis.index(end)),
+            ],
+            inside: start == 0,
+        })
     }
 
     pub fn paint(
@@ -493,46 +778,67 @@ impl GridLayout<'_> {
             version: self.version(),
             area,
             pixels,
+            undrawn: Vec::new(),
         };
-        let pad = CELL_INSET as f64 * self.scale;
-        for cell in &self.visible {
-            let Some(clip) = intersect(cell.clip, area) else {
-                continue;
-            };
+        let shown = || {
+            self.visible.iter().filter_map(|cell| {
+                let clip = intersect(cell.clip, area)?;
+                Some((cell, clip))
+            })
+        };
+        for (cell, clip) in shown() {
+            if cell.selected {
+                for y in 0..clip.height {
+                    tile.row(clip, y).fill([222, 237, 255, 255]);
+                }
+            } else if !self.filled(cell) {
+                let (a, b) = self.panes[cell.pane].project(cell.bounds)?;
+                tile.frame(clip, false, a, b);
+            }
+        }
+        for (index, pane) in self.panes.iter().enumerate() {
+            self.decorate(index, pane, &mut tile)?;
+        }
+        for (cell, clip) in shown().filter(|(cell, _)| cell.selected) {
             let (a, b) = self.panes[cell.pane].project(cell.bounds)?;
-            tile.background(clip, cell, a, b);
-            let Some(text) = self.shape(cell, fonts, style)? else {
+            tile.frame(clip, true, a, b);
+        }
+        for (cell, clip) in shown() {
+            let Some(mut text) = self.shape(cell, fonts, style)? else {
                 continue;
             };
+            let frame = self.text_frame(cell, text.value.kind);
+            let bounds = self.text_bounds(cell);
+            let pane = &self.panes[cell.pane];
+            let (a, b) = pane.project(bounds)?;
+            let clip = if bounds == cell.bounds {
+                clip
+            } else {
+                match pane.crop(a, b).and_then(|crop| intersect(crop, area)) {
+                    Some(clip) => clip,
+                    None => continue,
+                }
+            };
+            let placed = place(&frame, &mut text.layout.lines, &text.value.text);
             let [red, green, blue] = text.color.unwrap_or(INK);
             let mut ink = GlyphCanvas::new(clip.width, clip.height, byte_limit)?;
-            for line in &text.layout.lines {
-                let baseline = (line.offset as f64 + line.ascent as f64) * self.scale;
-                let (x, y, angle) = match cell.direction {
-                    CellDirection::LeftToRight => (a.x + pad, a.y + baseline, 0),
-                    CellDirection::RightToLeft => (
-                        b.x - pad - line.advance as f64 * self.scale,
-                        a.y + baseline,
-                        0,
-                    ),
-                    CellDirection::TopToBottom => (b.x - baseline, a.y + pad, QUARTER),
-                    CellDirection::BottomToTop => (a.x + baseline, b.y - pad, -QUARTER),
-                };
+            for (index, [x, y]) in placed.lines {
                 let origin = DevicePoint {
-                    x: x - f64::from(clip.x),
-                    y: y - f64::from(clip.y),
+                    x: a.x + x as f64 * self.scale - f64::from(clip.x),
+                    y: a.y + y as f64 * self.scale - f64::from(clip.y),
                 };
                 ink.line(
                     fonts,
-                    line,
+                    &text.layout.lines[index],
                     origin,
-                    self.scale,
-                    angle,
+                    self.scale * f64::from(placed.percent) / 100.,
+                    placed.angle,
                     [red, green, blue, 255],
                 )?;
             }
             tile.composite(clip, &ink);
         }
+        self.draw(&mut tile, fonts, style)?;
         Ok(tile)
     }
 }

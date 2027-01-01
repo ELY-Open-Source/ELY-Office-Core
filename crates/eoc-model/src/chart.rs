@@ -12,6 +12,18 @@ pub struct Chart {
     pub primary: Axes,
     pub secondary: Axes,
     pub legend: Option<LegendPosition>,
+    pub look: ChartLook,
+}
+
+/// Display settings stored in the chart file. Index 0 is the primary axis pair, 1 the secondary.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChartLook {
+    /// Language of every title in the chart.
+    pub language: Option<String>,
+    /// Space between bar groups in percent of one bar, at most 500.
+    pub gap_width: [Option<u16>; 2],
+    /// Whether the file asks for major gridlines on the value axis.
+    pub gridlines: [bool; 2],
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -99,10 +111,14 @@ impl Chart {
             primary: Axes::default(),
             secondary: Axes::default(),
             legend: Some(LegendPosition::Right),
+            look: ChartLook::default(),
         }
     }
 
     pub fn validate(&self) -> Result<(), ModelError> {
+        if self.look.gap_width.iter().flatten().any(|&gap| gap > 500) {
+            return Err(ModelError::InvalidChart);
+        }
         for item in &self.series {
             if let Some(categories) = item.categories
                 && count(categories) != count(item.values)

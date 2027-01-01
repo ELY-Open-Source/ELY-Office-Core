@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use super::{Edit, Range, TableError};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -200,6 +202,139 @@ impl<T: Clone + Eq> Regions<T> {
         }
         result.normalize();
         *self = result;
+        Ok(())
+    }
+
+    /// Blocks that meet the range, in no particular order.
+    fn overlapping(
+        &self,
+        rows: &Range<u32>,
+        columns: &Range<u32>,
+    ) -> impl Iterator<Item = &Region<T>> {
+        let end = self.0.partition_point(|b| b.rows.start < rows.end);
+        self.0[..end]
+            .iter()
+            .rev()
+            .take_while(|b| b.max_end > rows.start)
+            .filter(|b| {
+                b.rows.end > rows.start
+                    && b.columns.start < columns.end
+                    && columns.start < b.columns.end
+            })
+    }
+
+    /// Disjoint parts covering the whole range, with `None` between the stored blocks.
+    pub(super) fn pieces(
+        &self,
+        rows: Range<u32>,
+        columns: Range<u32>,
+    ) -> Vec<(Range<u32>, Range<u32>, Option<&T>)> {
+        let mut blocks: Vec<_> = self.overlapping(&rows, &columns).collect();
+        blocks.sort_unstable_by_key(|b| b.rows.start);
+        let mut blocks = blocks.into_iter().peekable();
+        let mut active = BTreeMap::<u32, &Region<T>>::new();
+        let mut edges = vec![rows.start, rows.end];
+        for block in self.overlapping(&rows, &columns) {
+            edges.push(block.rows.start.max(rows.start));
+            edges.push(block.rows.end.min(rows.end));
+        }
+        edges.sort_unstable();
+        edges.dedup();
+        let mut parts: Vec<(Range<u32>, Range<u32>, Option<&T>)> = Vec::new();
+        let mut previous = 0..0;
+        for band in edges.windows(2) {
+            let first = parts.len();
+            let mut at = columns.start;
+            active.retain(|_, block| block.rows.end > band[0]);
+            while let Some(block) = blocks.next_if(|b| b.rows.start <= band[0]) {
+                active.insert(block.columns.start, block);
+            }
+            for block in active.values() {
+                let start = block.columns.start.max(columns.start);
+                let end = block.columns.end.min(columns.end);
+                if at < start {
+                    parts.push((band[0]..band[1], at..start, None));
+                }
+                parts.push((band[0]..band[1], start..end, Some(&block.value)));
+                at = end;
+            }
+            if at < columns.end {
+                parts.push((band[0]..band[1], at..columns.end, None));
+            }
+            let same = parts.len() - first == previous.len()
+                && parts[previous.clone()]
+                    .iter()
+                    .zip(&parts[first..])
+                    .all(|(a, b)| a.1 == b.1 && a.2 == b.2);
+            if same {
+                for part in &mut parts[previous.clone()] {
+                    part.0.end = band[1];
+                }
+                parts.truncate(first);
+            } else {
+                previous = first..parts.len();
+            }
+        }
+        parts
+    }
+
+    /// Replace disjoint ranges in one pass.
+    pub(super) fn patch(
+        &mut self,
+        patches: Vec<(Range<u32>, Range<u32>, Option<T>)>,
+    ) -> Result<(), TableError> {
+        if patches.is_empty() {
+            return Ok(());
+        }
+        let mut index = Regions(
+            patches
+                .iter()
+                .map(|(rows, columns, _)| Region {
+                    rows: rows.clone(),
+                    columns: columns.clone(),
+                    value: (),
+                    max_end: 0,
+                })
+                .collect(),
+        );
+        index.normalize();
+        let mut next = Self(Vec::new());
+        next.0
+            .try_reserve(self.0.len() + patches.len())
+            .map_err(|_| TableError::ResourceLimit)?;
+        for block in &self.0 {
+            if index
+                .overlapping(&block.rows, &block.columns)
+                .next()
+                .is_none()
+            {
+                next.0.push(block.clone());
+                continue;
+            }
+            for (rows, columns, patched) in index.pieces(block.rows.clone(), block.columns.clone())
+            {
+                if patched.is_none() {
+                    next.0.push(Region {
+                        rows,
+                        columns,
+                        value: block.value.clone(),
+                        max_end: 0,
+                    });
+                }
+            }
+        }
+        for (rows, columns, value) in patches {
+            if let Some(value) = value {
+                next.0.push(Region {
+                    rows,
+                    columns,
+                    value,
+                    max_end: 0,
+                });
+            }
+        }
+        next.normalize();
+        *self = next;
         Ok(())
     }
 

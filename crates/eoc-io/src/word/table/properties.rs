@@ -345,6 +345,7 @@ impl Piece {
                 .any(|(side, other)| side.is_some() && *side != other)
             || style.fill.is_some() && style.fill != head.fill
             || style.horizontal.is_some() && style.horizontal != head.horizontal
+            || style.line.is_some() && style.line != head.line
             || style.vertical != VerticalAlign::Top && style.vertical != head.vertical
             || style.direction != CellDirection::LeftToRight && style.direction != head.direction
         {
@@ -512,7 +513,8 @@ pub(super) fn paragraph(
     let mask = rules.look.paragraph(mask, look::mask(pr, w)?);
     let mut text = rules.text(mask, remaining)?;
     if let Some(pr) = pr {
-        container(pr, w, &["cnfStyle", "bidi", "jc"])?;
+        container(pr, w, &["cnfStyle", "bidi", "spacing", "jc"])?;
+        leaf(pr, w, "spacing", &["line", "lineRule"])?;
         text.paragraph(pr, class)?;
     }
     let mut current = None;

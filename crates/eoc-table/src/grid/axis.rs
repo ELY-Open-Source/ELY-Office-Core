@@ -84,6 +84,20 @@ impl Axis {
         })
     }
 
+    /// The track at a coordinate, or the one after the last shown track.
+    pub(crate) fn at(&self, coordinate: u64) -> u32 {
+        let ordinal = self.through(coordinate);
+        if ordinal < self.count {
+            self.index(ordinal)
+        } else {
+            self.runs.last().map_or(0, |run| run.end)
+        }
+    }
+
+    pub(crate) fn shown(&self) -> u32 {
+        self.count
+    }
+
     pub(crate) fn through(&self, coordinate: u64) -> u32 {
         let i = self.runs.partition_point(|run| run.end_emu <= coordinate);
         self.runs.get(i).map_or(self.count, |run| {

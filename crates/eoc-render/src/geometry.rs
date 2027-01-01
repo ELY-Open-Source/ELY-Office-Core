@@ -7,6 +7,14 @@ pub use eoc_model::{
 pub const DEFAULT_TILE_TWIPS: i32 = 3840;
 pub const MAX_EMU: u64 = 1 << 52;
 
+/// Far above rounding noise in 32-bit shaders and far below one visible sample.
+pub(crate) const TIE: f64 = 1. / 1024.;
+
+/// The sample that covers a position. On the border of two samples every backend takes the later.
+pub fn nearest(position: f64) -> f64 {
+    (position + TIE).floor()
+}
+
 // Layout and hit coordinates are continuous EMUs. Original integer dimensions stay in the model.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Point {

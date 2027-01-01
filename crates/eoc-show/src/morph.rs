@@ -15,7 +15,10 @@ mod look;
 mod matching;
 mod outline;
 mod paint;
+mod stage;
 mod text;
+
+pub use stage::{Moment, Repaint, Slow, Stage};
 
 use look::{Body, Look, Pair};
 use matching::{Content, Kind, Node};
@@ -311,6 +314,7 @@ impl Collector<'_> {
             Body::Table(id)
         };
         let mut look = Look::plain(frame, body);
+        look.owner = Some(id);
         for pose in &poses {
             look.pose(pose);
         }
@@ -667,15 +671,26 @@ impl Morph {
         images: &BTreeMap<ObjectId, ImagePage>,
         cancelled: &mut dyn FnMut() -> bool,
     ) -> Result<Vec<u8>> {
-        if !(0.0..=1.).contains(&progress) {
-            return Err(Error::InvalidProgress);
-        }
+        self.check(images)?;
+        let parts = self.sequence(progress)?.into_iter().map(|(_, part)| part);
+        paint::frame(self, fonts, viewport, progress, images, parts, cancelled)
+    }
+
+    fn check(&self, images: &BTreeMap<ObjectId, ImagePage>) -> Result<()> {
         for id in &self.tables {
             let image = images.get(id).ok_or(Error::MissingImage(*id))?;
             let bytes = u64::from(image.width) * u64::from(image.height) * 4;
             if bytes == 0 || bytes != image.rgba.len() as u64 {
                 return Err(Error::InvalidImage(*id));
             }
+        }
+        Ok(())
+    }
+
+    /// All parts from back to front, each with an index that is the same at every moment.
+    fn sequence(&self, progress: f64) -> Result<Vec<(usize, &Part)>> {
+        if !(0.0..=1.).contains(&progress) {
+            return Err(Error::InvalidProgress);
         }
         let mut order: Vec<_> = (0..self.parts.len()).collect();
         let rank = |i: usize| {
@@ -687,11 +702,9 @@ impl Morph {
                 .total_cmp(&rank(b))
                 .then(self.ranks[a][1].total_cmp(&self.ranks[b][1]))
         });
-        let parts = self
-            .base
-            .iter()
-            .chain(order.into_iter().map(|i| &self.parts[i]));
-        paint::frame(self, fonts, viewport, progress, images, parts, cancelled)
+        let first = self.base.len();
+        let parts = order.into_iter().map(|i| (first + i, &self.parts[i]));
+        Ok(self.base.iter().enumerate().chain(parts).collect())
     }
 }
 

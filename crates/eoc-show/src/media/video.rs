@@ -1,4 +1,5 @@
 use eoc_model::{Crop, ModelError, Object, ObjectId, Shape, SlideId, SlideRect, Snapshot, Version};
+use eoc_render::nearest;
 
 /// One decoded picture with square pixels, mapped to its object or to the whole page.
 #[derive(Clone, Debug)]
@@ -93,7 +94,8 @@ impl<'a> VideoFrame<'a> {
         Ok(self)
     }
 
-    fn visible(&self) -> [f64; 4] {
+    /// The shown part as left, top, width and height fractions of the picture.
+    pub(crate) fn visible(&self) -> [f64; 4] {
         let part = |value: u32| f64::from(value) / f64::from(Crop::SCALE);
         let (left, top) = (part(self.crop.left()), part(self.crop.top()));
         [
@@ -116,8 +118,8 @@ impl<'a> VideoFrame<'a> {
             return None;
         }
         let [left, top, width, height] = self.visible();
-        let x = (((left + u * width) * f64::from(self.width)) as u32).min(self.width - 1);
-        let y = (((top + v * height) * f64::from(self.height)) as u32).min(self.height - 1);
+        let x = (nearest((left + u * width) * f64::from(self.width)) as u32).min(self.width - 1);
+        let y = (nearest((top + v * height) * f64::from(self.height)) as u32).min(self.height - 1);
         self.pixels
             .get(y as usize * self.width as usize + x as usize)
             .copied()
@@ -131,6 +133,12 @@ impl<'a> VideoFrame<'a> {
     }
     pub fn object(&self) -> ObjectId {
         self.object
+    }
+    pub(crate) fn size(&self) -> [u32; 2] {
+        [self.width, self.height]
+    }
+    pub(crate) fn corners(&self) -> [[f64; 2]; 4] {
+        self.corners
     }
     pub(crate) fn bounds(&self) -> SlideRect {
         self.bounds

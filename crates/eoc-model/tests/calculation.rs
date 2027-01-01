@@ -2,8 +2,8 @@ use std::collections::BTreeSet;
 
 use eoc_model::CalculatedValue::Number;
 use eoc_model::{
-    Cell, CellAddress, CellRange, ChangeKind, ChangeSet, Chart, ChartKind, Document, Model,
-    ModelError, Object, ObjectId, Series, Snapshot, Style, Table, Version,
+    Cell, CellAddress, CellRange, CellSet, ChangeKind, ChangeSet, Chart, ChartKind, Document,
+    Model, ModelError, Object, ObjectId, Series, Snapshot, Style, Table, Version,
 };
 
 fn grid(first: &str) -> Object {
@@ -80,7 +80,7 @@ fn only_the_recalculated_column_and_its_chart_change() -> Result<(), ModelError>
     assert_eq!(
         initial.changes(),
         &ChangeSet {
-            cells: BTreeSet::from([a, b]),
+            cells: CellSet::from([a, b]),
             invalidated: BTreeSet::from([table, left, right]),
             ..ChangeSet::default()
         }
@@ -90,7 +90,7 @@ fn only_the_recalculated_column_and_its_chart_change() -> Result<(), ModelError>
     assert_eq!(
         partial.changes(),
         &ChangeSet {
-            cells: BTreeSet::from([a]),
+            cells: CellSet::from([a]),
             invalidated: BTreeSet::from([table, left]),
             ..ChangeSet::default()
         }

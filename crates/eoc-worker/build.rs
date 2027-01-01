@@ -27,6 +27,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     for key in ["TARGET", "PROFILE", "CARGO_CFG_TARGET_FEATURE"] {
         env::var(key)?.hash(&mut hash);
     }
+    env::var_os("CARGO_FEATURE_ISOLATION_PROBE").hash(&mut hash);
     for path in [
         "../../Cargo.toml",
         "../../Cargo.lock",

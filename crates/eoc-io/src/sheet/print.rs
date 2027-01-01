@@ -1,4 +1,5 @@
 //! ISO/IEC 29500-1 §18.3.1. Printable worksheet metadata is independent of any installed printer.
+mod banner;
 mod breaks;
 pub(crate) mod names;
 mod paper;
@@ -6,6 +7,7 @@ mod paper;
 use eoc_model::{Orientation, PrintOrder, PrintScale, SheetPrintSettings, Table};
 use roxmltree::Node;
 
+use super::styles::Colors;
 use super::{child, children, constraints::flag, number};
 use crate::opc::picture::set_attribute;
 use crate::xml::{self, Edits};
@@ -14,6 +16,7 @@ use crate::{Error, MAX_EXPANDED_BYTES, Result};
 const SETUP: &str = "pageSetup";
 const PROPERTIES: &str = "pageSetUpPr";
 const MARGINS: &str = "pageMargins";
+const OPTIONS: &str = "printOptions";
 
 fn setup<'a, 'i>(sheet: Node<'a, 'i>) -> Result<Option<Node<'a, 'i>>> {
     child(sheet, "sheetPr")?
@@ -22,7 +25,11 @@ fn setup<'a, 'i>(sheet: Node<'a, 'i>) -> Result<Option<Node<'a, 'i>>> {
         .map(Option::flatten)
 }
 
-fn decode(sheet: Node<'_, '_>, remaining: &mut usize) -> Result<(SheetPrintSettings, bool)> {
+fn decode(
+    sheet: Node<'_, '_>,
+    colors: &Colors,
+    remaining: &mut usize,
+) -> Result<(SheetPrintSettings, bool)> {
     let fit = setup(sheet)?
         .map(|node| flag(node, "fitToPage"))
         .transpose()?
@@ -57,6 +64,9 @@ fn decode(sheet: Node<'_, '_>, remaining: &mut usize) -> Result<(SheetPrintSetti
         let width = value("fitToWidth", 1)?;
         let height = value("fitToHeight", 1)?;
         let percent = value("scale", 100)?;
+        if flag(page, "useFirstPageNumber")? == Some(true) {
+            result.first_page = Some(value("firstPageNumber", 1)?);
+        }
         if percent != 0 && !(10..=400).contains(&percent) {
             return Err(Error::InvalidXml);
         }
@@ -76,8 +86,18 @@ fn decode(sheet: Node<'_, '_>, remaining: &mut usize) -> Result<(SheetPrintSetti
         };
     }
     if let Some(margins) = child(sheet, MARGINS)? {
-        result.margins = paper::margins(margins)?;
+        let [top, right, bottom, left, header, footer] = paper::margins(margins)?;
+        result.margins = [top, right, bottom, left];
+        result.banners.margins = [header, footer];
     }
+    if let Some(options) = child(sheet, OPTIONS)? {
+        let on = |key| flag(options, key).map(|value| value.unwrap_or(false));
+        // Both attributes must be on, and the second one is on by default.
+        result.gridlines = on("gridLines")? && flag(options, "gridLinesSet")? != Some(false);
+        result.headings = on("headings")?;
+        result.centered = [on("horizontalCentered")?, on("verticalCentered")?];
+    }
+    banner::read(sheet, colors, &mut result.banners)?;
     result.row_breaks = breaks::read(sheet, true, remaining)?;
     result.column_breaks = breaks::read(sheet, false, remaining)?;
     Ok((result, unknown))
@@ -88,6 +108,7 @@ pub(super) fn read(
     path: &str,
     sheet: Node<'_, '_>,
     table: &mut Table,
+    colors: &Colors,
     remaining: &mut usize,
 ) -> Result<bool> {
     let driver = child(sheet, SETUP)?.and_then(|n| n.attribute((book.class.rel(), "id")));
@@ -95,7 +116,7 @@ pub(super) fn read(
         // Check the package binding without opening a printer or interpreting its driver data.
         book.related(path, id, "printerSettings")?;
     }
-    let (settings, unknown) = decode(sheet, remaining)?;
+    let (settings, unknown) = decode(sheet, colors, remaining)?;
     table
         .set_print_settings(settings)
         .map_err(|_| Error::InvalidXml)?;
@@ -118,6 +139,7 @@ fn remove_attr(node: Node<'_, '_>, key: &str, edits: &mut Edits) {
 // Sheet elements from pageMargins to the end of CT_Worksheet, in schema order.
 fn insert(sheet: Node<'_, '_>, name: &str, value: String, edits: &mut Edits) -> Result<()> {
     const TAIL: &[&str] = &[
+        OPTIONS,
         MARGINS,
         SETUP,
         "headerFooter",
@@ -201,6 +223,15 @@ fn write_page(
         };
         attrs.push(("pageOrder", s.to_owned()));
     }
+    if old.first_page != new.first_page {
+        attrs.push((
+            "useFirstPageNumber",
+            u8::from(new.first_page.is_some()).to_string(),
+        ));
+        if let Some(number) = new.first_page {
+            attrs.push(("firstPageNumber", number.to_string()));
+        }
+    }
     if old.scale != new.scale {
         let fit = matches!(new.scale, PrintScale::Fit { .. });
         if fit != matches!(old.scale, PrintScale::Fit { .. }) {
@@ -246,6 +277,49 @@ fn write_page(
     Ok(())
 }
 
+fn write_options(
+    sheet: Node<'_, '_>,
+    ns: &str,
+    old: &SheetPrintSettings,
+    new: &SheetPrintSettings,
+    edits: &mut Edits,
+) -> Result<()> {
+    let mut attrs = Vec::new();
+    for (key, before, after) in [
+        ("horizontalCentered", old.centered[0], new.centered[0]),
+        ("verticalCentered", old.centered[1], new.centered[1]),
+        ("headings", old.headings, new.headings),
+        ("gridLines", old.gridlines, new.gridlines),
+    ] {
+        if before != after {
+            attrs.push((key, u8::from(after).to_string()));
+        }
+    }
+    if attrs.is_empty() {
+        return Ok(());
+    }
+    if let Some(node) = child(sheet, OPTIONS)? {
+        direct(sheet, node)?;
+        for (key, value) in attrs {
+            set_attribute(node, key, &value, edits)?;
+        }
+        if new.gridlines && flag(node, "gridLinesSet")? == Some(false) {
+            set_attribute(node, "gridLinesSet", "1", edits)?;
+        }
+        return Ok(());
+    }
+    let attrs: String = attrs
+        .iter()
+        .map(|(key, value)| format!(r#" {key}="{value}""#))
+        .collect();
+    insert(
+        sheet,
+        OPTIONS,
+        format!(r#"<{OPTIONS} xmlns="{ns}"{attrs}/>"#),
+        edits,
+    )
+}
+
 fn page(settings: &SheetPrintSettings) -> Result<SheetPrintSettings> {
     if !settings.print {
         return Err(Error::Unrepresentable);
@@ -266,7 +340,13 @@ fn page(settings: &SheetPrintSettings) -> Result<SheetPrintSettings> {
     Ok(result)
 }
 
-pub(super) fn write(old: Option<&Table>, new: &Table, ns: &str, xml: String) -> Result<String> {
+pub(super) fn write(
+    old: Option<&Table>,
+    new: &Table,
+    ns: &str,
+    colors: &Colors,
+    xml: String,
+) -> Result<String> {
     let old = old
         .map(|t| page(t.print_settings()))
         .transpose()?
@@ -278,10 +358,17 @@ pub(super) fn write(old: Option<&Table>, new: &Table, ns: &str, xml: String) -> 
     let doc = xml::parse(&xml)?;
     let sheet = super::root(&doc, ns, "worksheet")?;
     let mut edits = Edits::default();
-    if old.margins != new.margins {
-        paper::write_margins(sheet, ns, old.margins, new.margins, &mut edits)?;
+    write_options(sheet, ns, &old, &new, &mut edits)?;
+    let margins = |settings: &SheetPrintSettings| {
+        let [top, right, bottom, left] = settings.margins;
+        let [header, footer] = settings.banners.margins;
+        [top, right, bottom, left, header, footer]
+    };
+    if margins(&old) != margins(&new) {
+        paper::write_margins(sheet, ns, margins(&old), margins(&new), &mut edits)?;
     }
     write_page(sheet, ns, &old, &new, &mut edits)?;
+    banner::write(sheet, ns, &old.banners, &new.banners, &mut edits)?;
     if old.row_breaks != new.row_breaks {
         breaks::write(sheet, ns, true, &new.row_breaks, &mut edits)?;
     }
@@ -291,7 +378,7 @@ pub(super) fn write(old: Option<&Table>, new: &Table, ns: &str, xml: String) -> 
     let output = edits.apply(&xml)?;
     let saved = xml::parse(&output)?;
     let mut remaining = MAX_EXPANDED_BYTES;
-    let (actual, _) = decode(saved.root_element(), &mut remaining)?;
+    let (actual, _) = decode(saved.root_element(), colors, &mut remaining)?;
     if actual != new {
         return Err(Error::Unrepresentable);
     }

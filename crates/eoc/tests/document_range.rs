@@ -159,6 +159,7 @@ fn source(session: &mut Session<'_>, format: FileFormat) -> DocumentId {
                         kind: ReferenceKind::Footnote(Note {
                             citation: None,
                             body: NOTE.into(),
+                            format: Default::default(),
                         }),
                     }],
                     ..ParagraphProperties::default()

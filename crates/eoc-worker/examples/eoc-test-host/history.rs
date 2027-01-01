@@ -260,12 +260,7 @@ pub fn atomic_batch(case: &Case) -> Outcome {
         case.observe["edits"] == applied.version().revision
             && applied.previous_version() == start.version()
             && case.observe["changed_cells"] == applied.changes().cells.len()
-            && applied
-                .changes()
-                .cells
-                .iter()
-                .copied()
-                .eq(writable.map(address))
+            && applied.changes().cells.iter().eq(writable.map(address))
             && applied.model().object(table)? == &expected
             && applied.model().resolve_style(style)?.bold == case.observe["bold"].as_bool()
             && start.model().object(table)? == &original
