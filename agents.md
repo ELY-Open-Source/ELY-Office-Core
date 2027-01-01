@@ -129,6 +129,8 @@
 - Windows 字体只取系统注册的文件。测试字体显式传入，不依赖字体目录。
 - 新增编号格式时，同步剪贴板的 `code` 与 `counter_style`。两处均逐项匹配，不设默认分支。
 - Word 的 PDF 不含段落边框的线条。同一 Word 进程沿用首份文件对缺失字体的描述。对照时见 `bench/office`。
+- 新增编号格式、文字格式或修订种类时，同步 `eoc-worker` 的 `typed.rs`。逐项匹配，不设默认分支。
+- 推送前在 Linux x64 运行 `tests/run_cli.py`，它扫描发行程序并核对命令行，与 CI 相同。
 
 ## 构建环境
 
@@ -191,7 +193,7 @@ cargo test --workspace --locked --target <target> --example eoc-test-host
 cargo build --workspace --release --locked --target <target> --lib --bins --example eoc-test-host --message-format=json
 python -B scripts/release_imports.py <executable>
 python -B tests/run_replay.py <eoc-test-host> <eoc-worker>
-cargo test --release --locked --target <target> -p eoc-worker --lib --test process --test resident --test instance -- --test-threads=1 --nocapture
+cargo test --release --locked --target <target> -p eoc-worker --lib --test process --test resident --test custody -- --test-threads=1 --nocapture
 python -B -m unittest discover -s tests -v
 ```
 
