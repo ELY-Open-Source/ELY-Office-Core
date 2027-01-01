@@ -73,8 +73,10 @@ fn effect(values: &mut Values, kind: TransitionEffect) -> Result<()> {
         TransitionEffect::WipeRight => ("barWipe", "leftToRight", false, false),
         TransitionEffect::SplitVerticalOut => ("barnDoorWipe", "vertical", false, false),
         TransitionEffect::Dissolve => ("dissolve", "", false, false),
-        TransitionEffect::Morph(_) | TransitionEffect::Unknown => {
-            return Err(Error::Unrepresentable);
+        other => {
+            let named = NAMED.iter().find(|row| row.0 == other);
+            let &(_, name, sub, reverse) = named.ok_or(Error::Unrepresentable)?;
+            (name, sub, reverse, false)
         }
     };
     values.insert((SMIL, "type"), Some(name.into()));

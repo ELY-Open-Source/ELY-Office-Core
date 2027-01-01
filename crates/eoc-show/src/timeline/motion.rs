@@ -1,5 +1,5 @@
 use super::{Error, Result};
-use eoc_model::{Segment, VectorPath};
+use eoc_model::{Segment, SlideSize, VectorPath};
 
 type Point = [f64; 2];
 
@@ -15,6 +15,9 @@ pub(super) struct Motion {
     edges: Vec<Edge>,
     last: Point,
     length: f64,
+    /// PowerPoint 16.0.20625 measures the way in shares of the page, so that a tenth of its height
+    /// takes as long as a tenth of its width.
+    page: Point,
 }
 
 fn distance(a: Point, b: Point) -> f64 {
@@ -27,12 +30,13 @@ fn midpoint(a: Point, b: Point) -> Point {
 
 impl Motion {
     /// The offset turns path coordinates into displacements of the object.
-    pub(super) fn new(path: VectorPath, offset: Point) -> Result<Self> {
+    pub(super) fn new(path: VectorPath, offset: Point, size: SlideSize) -> Result<Self> {
         let point = |[x, y]: [i64; 2]| [x as f64 + offset[0], y as f64 + offset[1]];
         let mut motion = Self {
             edges: Vec::new(),
             last: [0., 0.],
             length: 0.,
+            page: [size.width_emu as f64, size.height_emu as f64],
         };
         let mut first = [0., 0.];
         for segment in path.segments {
@@ -53,7 +57,8 @@ impl Motion {
     }
 
     fn line(&mut self, to: Point) -> Result<()> {
-        let len = distance(self.last, to);
+        let share = |at: Point| [at[0] / self.page[0], at[1] / self.page[1]];
+        let len = distance(share(self.last), share(to));
         if len > 0. {
             if self.edges.len() >= 262_144 {
                 return Err(Error::Limit);
@@ -97,6 +102,10 @@ impl Motion {
             self.edges[index - 1].end
         };
         let ratio = (distance - prev) / (edge.end - prev);
-        std::array::from_fn(|i| edge.from[i] + ratio * (edge.to[i] - edge.from[i]))
+        // Shares of the page are no whole numbers, and their rounding must not show in EMU.
+        std::array::from_fn(|i| {
+            let at = edge.from[i] + ratio * (edge.to[i] - edge.from[i]);
+            (at * 1e6).round() / 1e6
+        })
     }
 }

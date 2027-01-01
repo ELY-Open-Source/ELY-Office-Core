@@ -51,45 +51,53 @@ fn discussions(model: &Model) -> Result<Vec<Discussion<'_>>> {
     Ok(all)
 }
 
-fn matches_format(
-    change: &Revision,
-    previous: &[TextFormat],
-    found: &mut std::slice::Iter<'_, Revision>,
-) -> bool {
-    let mut at = change.bytes.start;
-    let mut runs: Vec<TextFormat> = Vec::new();
-    while at < change.bytes.end {
-        let Some(part) = found.next() else {
-            return false;
+/// Changes of format that touch and belong together, whatever runs the file divides them into.
+fn joined(revisions: &[Revision]) -> Vec<Revision> {
+    let mut all: Vec<Revision> = Vec::new();
+    for revision in revisions {
+        let RevisionKind::Formatting { previous } = &revision.kind else {
+            all.push(revision.clone());
+            continue;
         };
-        let RevisionKind::Formatting { previous: prior } = &part.kind else {
-            return false;
-        };
-        if part.bytes.start != at
-            || part.bytes.end > change.bytes.end
-            || part.author != change.author
-            || part.created_unix_ms != change.created_unix_ms
-        {
-            return false;
-        }
-        let offset = at - change.bytes.start;
-        for run in prior {
-            let bytes = offset + run.bytes.start..offset + run.bytes.end;
-            if let Some(last) = runs.last_mut()
-                && last.bytes.end == bytes.start
-                && last.format == run.format
+        let offset = match all.last() {
+            Some(last)
+                if matches!(last.kind, RevisionKind::Formatting { .. })
+                    && last.bytes.end == revision.bytes.start
+                    && last.author == revision.author
+                    && last.created_unix_ms == revision.created_unix_ms =>
             {
-                last.bytes.end = bytes.end;
-            } else {
-                runs.push(TextFormat {
+                last.bytes.len()
+            }
+            _ => {
+                all.push(Revision {
+                    bytes: revision.bytes.start..revision.bytes.start,
+                    kind: RevisionKind::Formatting {
+                        previous: Vec::new(),
+                    },
+                    ..revision.clone()
+                });
+                0
+            }
+        };
+        let Some(last) = all.last_mut() else { continue };
+        last.bytes.end = revision.bytes.end;
+        let RevisionKind::Formatting { previous: runs } = &mut last.kind else {
+            continue;
+        };
+        for run in previous {
+            let bytes = offset + run.bytes.start..offset + run.bytes.end;
+            match runs.last_mut() {
+                Some(last) if last.bytes.end == bytes.start && last.format == run.format => {
+                    last.bytes.end = bytes.end;
+                }
+                _ => runs.push(TextFormat {
                     bytes,
                     format: run.format.clone(),
-                });
+                }),
             }
         }
-        at = part.bytes.end;
     }
-    runs == previous
+    all
 }
 
 pub(super) fn verify(expected: &Model, actual: &Model) -> Result<()> {
@@ -125,18 +133,9 @@ pub(super) fn verify(expected: &Model, actual: &Model) -> Result<()> {
             );
             return Err(Error::Unrepresentable);
         }
+        let (left, right) = (joined(left), joined(right));
         let mut parts = right.iter();
-        for change in left {
-            if let RevisionKind::Formatting { previous } = &change.kind {
-                if !matches_format(change, previous, &mut parts) {
-                    eprintln!(
-                        "stage=word_revision_format paragraph={a:?} revision={:?}",
-                        change.id
-                    );
-                    return Err(Error::Unrepresentable);
-                }
-                continue;
-            }
+        for change in &left {
             let found = parts.next().ok_or(Error::Unrepresentable)?;
             if change.kind != found.kind
                 || change.bytes != found.bytes

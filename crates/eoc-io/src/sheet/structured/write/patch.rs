@@ -105,25 +105,26 @@ fn update_column(
         attribute(node, "totalsRowLabel", label, edits);
     }
     let mut added = String::new();
+    let calculated = |c: &StructuredColumn| Some((c.calculated.clone()?, c.array));
+    let total = |c: &StructuredColumn| Some((custom(c)?.to_owned(), c.total_array));
     for (key, from, to) in [
-        (
-            "calculatedColumnFormula",
-            old.calculated.as_deref(),
-            next.calculated.as_deref(),
-        ),
-        ("totalsRowFormula", custom(old), custom(next)),
+        ("calculatedColumnFormula", calculated(old), calculated(next)),
+        ("totalsRowFormula", total(old), total(next)),
     ] {
         if from == to {
             continue;
         }
         match (child(node, key)?, to) {
-            (Some(existing), Some(text)) if existing.children().all(|n| n.is_text()) => {
-                edits.set_inner(existing, body(text)?)?;
+            (Some(existing), Some((text, array))) if existing.children().all(|n| n.is_text()) => {
+                edits.set_inner(existing, body(&text)?)?;
+                if from.is_some_and(|(_, was)| was != array) {
+                    attribute(existing, "array", array.then(|| "1".to_owned()), edits);
+                }
             }
             (Some(existing), None) if removable(existing) => {
                 edits.replace(existing.range(), String::new())
             }
-            (None, Some(text)) => added.push_str(&formula(key, text, ns)?),
+            (None, Some((text, array))) => added.push_str(&formula(key, &text, array, ns)?),
             _ => return Err(Error::Unrepresentable),
         }
     }

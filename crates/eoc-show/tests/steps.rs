@@ -115,13 +115,13 @@ fn presets_never_show_early_or_vanish_before_their_end() -> Result<(), Error> {
         match preset {
             FadeIn | FadeOut | FloatIn | FloatOut => assert_eq!(middle.opacity, 0.5),
             ZoomIn | ZoomOut => assert_eq!(middle.scale, 0.5),
-            WipeIn | WipeOut => assert_ne!(middle.clip, [0., 0., 1., 1.]),
+            WipeIn | WipeOut => assert_eq!(middle.mask.map(|mask| mask.progress), Some(0.5)),
             FlyIn | FlyOut => assert_ne!(middle.offset_emu, [0., 0.]),
             Blink => assert_eq!(middle.opacity, 0.),
             GrowShrink => assert_eq!(middle.scale, 1.25),
             Appear => assert!(middle.visible),
             Disappear => assert!(!middle.visible),
-            Path(_) | Media(_) => unreachable!(),
+            Path(_) | Media(_) | PlayBookmark(_) | Custom(_) => unreachable!(),
         }
     }
     Ok(())
@@ -257,8 +257,8 @@ fn later_effects_replace_a_property_and_finished_exits_leave_nothing_behind() ->
         let back = pose(&timeline, 500, a)?;
         assert!(back.visible, "{exit:?}");
         assert_eq!(
-            (back.opacity, back.scale, back.offset_emu, back.clip),
-            (1., 1., [0., 0.], [0., 0., 1., 1.]),
+            (back.opacity, back.scale, back.offset_emu, back.mask),
+            (1., 1., [0., 0.], None),
             "{exit:?}"
         );
     }

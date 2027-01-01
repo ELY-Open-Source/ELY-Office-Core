@@ -2,24 +2,28 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use eoc_model::{
-    AnimationBranch, AnimationClock, AnimationEffect, AnimationEnd, AnimationStart, MediaTrack,
-    ModelError, Object, ObjectId, SlideAnimation, SlideId, SlideRect, SlideSize, Snapshot,
-    VectorPath, Version,
+    AnimationBranch, AnimationClock, AnimationEffect, AnimationEnd, AnimationStart, MediaCall,
+    MediaTrack, Model, ModelError, Object, ObjectId, SlideAnimation, SlideId, SlideRect, SlideSize,
+    Snapshot, VectorPath, Version,
 };
 
 pub use eoc_render::Part;
 
 mod activate;
+mod behavior;
 mod calls;
 mod hit;
 mod mark;
+mod mask;
 mod motion;
 mod sample;
 mod steps;
 mod targets;
 
 pub use activate::Action;
+use behavior::Script;
 pub(crate) use mark::{Mark, Step};
+pub use mask::Mask;
 use motion::Motion;
 use sample::Mix;
 pub use sample::Pose;
@@ -74,7 +78,10 @@ struct Cue {
     holds: Option<u64>,
     units: Vec<Part>,
     bounds: SlideRect,
+    /// The object's own rotation in degrees, along which it is stretched.
+    tilt: f64,
     motion: Option<Motion>,
+    script: Option<Script>,
 }
 
 #[derive(Clone)]
@@ -101,6 +108,21 @@ fn placed(error: ModelError) -> Error {
     }
 }
 
+/// The list with every start at a bookmark as a start at its offset.
+fn started(model: &Model, mut items: Arc<[SlideAnimation]>) -> Result<Arc<[SlideAnimation]>> {
+    for index in 0..items.len() {
+        if let AnimationEffect::PlayBookmark(name) = &items[index].effect {
+            let media = model.slide_media(items[index].target)?;
+            let from = media
+                .and_then(|media| media.bookmark_ms(name))
+                .ok_or(ModelError::InvalidAnimation)?;
+            Arc::make_mut(&mut items)[index].effect =
+                AnimationEffect::Media(MediaCall::PlayFrom(from));
+        }
+    }
+    Ok(items)
+}
+
 impl Timeline {
     pub fn new(snapshot: &Snapshot, slide: SlideId) -> Result<Self> {
         Self::build(
@@ -121,7 +143,7 @@ impl Timeline {
         let model = snapshot.model();
         let mut silent = BTreeSet::new();
         for item in model.slide_animations(slide)? {
-            if item.effect.media_call().is_some() {
+            if item.effect.calls_media() {
                 let media = model.slide_media(item.target)?;
                 let speech = media.is_some_and(|m| m.track == MediaTrack::Narration);
                 if speech && !narration || !model.slide_object_visible(item.target)? {
@@ -129,9 +151,9 @@ impl Timeline {
                 }
             }
         }
-        let skip = |item: &SlideAnimation| match item.effect.media_call() {
-            Some(_) => silent.contains(&item.target),
-            None => !animations,
+        let skip = |item: &SlideAnimation| match item.effect.calls_media() {
+            true => silent.contains(&item.target),
+            false => !animations,
         };
         if !model.slide_animations(slide)?.iter().any(skip) {
             return Self::new(snapshot, slide);
@@ -142,6 +164,7 @@ impl Timeline {
 
     fn build(snapshot: &Snapshot, slide: SlideId, items: Arc<[SlideAnimation]>) -> Result<Self> {
         let model = snapshot.model();
+        let items = started(model, items)?;
         let animations = &*items;
         let size = model.slide_size().ok_or(Error::MissingSize)?;
         let mut groups = Vec::new();
@@ -165,7 +188,7 @@ impl Timeline {
                 }
                 groups.push(Group::new(index, head, &item.start));
             }
-            let rect = match bounds.entry(item.target) {
+            let (rect, tilt) = match bounds.entry(item.target) {
                 std::collections::btree_map::Entry::Occupied(entry) => *entry.get(),
                 std::collections::btree_map::Entry::Vacant(entry) => {
                     if !matches!(model.object(item.target)?, Object::Drawing(_)) {
@@ -176,7 +199,9 @@ impl Timeline {
                     // Strokes, shadows and overhanging members move with the object.
                     let geometry = model.slide_geometry(item.target)?;
                     let rect = geometry.visible_bounds.unwrap_or(geometry.bounds);
-                    *entry.insert(rect)
+                    let [origin, right, ..] = geometry.corners_emu;
+                    let tilt = (right[1] - origin[1]).atan2(right[0] - origin[0]);
+                    *entry.insert((rect, tilt.to_degrees().rem_euclid(180.)))
                 }
             };
             let carried = item.effect.media_call().is_some()
@@ -187,7 +212,15 @@ impl Timeline {
                 AnimationEffect::Path(path) => Some(Motion::new(
                     VectorPath::motion(path, size)?,
                     model.motion_offset(item.target, item.motion.origin)?,
+                    size,
                 )?),
+                _ => None,
+            };
+            let script = match &item.effect {
+                AnimationEffect::Custom(effect) => {
+                    let origin = |from| model.motion_offset(item.target, from).map_err(Error::from);
+                    Some(Script::new(effect, size, origin)?)
+                }
                 _ => None,
             };
             cues.push(Cue {
@@ -197,7 +230,9 @@ impl Timeline {
                 holds: if carried { Some(0) } else { cue.span_ms },
                 units,
                 bounds: rect,
+                tilt,
                 motion,
+                script,
             });
         }
         let steps = Steps::new(snapshot, animations, &cues, &mut remaining)?;

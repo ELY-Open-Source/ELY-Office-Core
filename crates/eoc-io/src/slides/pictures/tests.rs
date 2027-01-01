@@ -444,3 +444,75 @@ fn protected_crop_stale_geometry_and_referenced_deletion_never_overwrite_source(
     assert_eq!(roundtrip(&package, &before)?.text(PATH)?, parts.text(PATH)?);
     Ok(())
 }
+
+/// A 2 by 1 PNG with valid checksums whose compressed pixels cannot be read.
+const UNREADABLE: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 2, 0, 0, 0, 1, 8, 6, 0,
+    0, 0, 244, 34, 127, 138, 0, 0, 0, 6, 73, 68, 65, 84, 120, 156, 255, 255, 255, 255, 29, 202,
+    124, 158, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+
+#[test]
+fn a_picture_with_unreadable_pixels_opens_is_reported_when_drawn_and_survives_a_text_edit()
+-> Result<()> {
+    let mut parts = fixture(Conformance::Transitional, &shape(9))?;
+    parts.set_bytes(MEDIA, UNREADABLE.to_vec())?;
+    let types = parts.text(TYPES)?.replace("image/bmp", "image/png");
+    parts.set(TYPES, types)?;
+    let (package, doc) = Package::open(&parts.encode()?)?;
+    let start = doc.snapshot()?;
+    let id = start.model().order()[0];
+    let Object::Drawing(drawing) = start.model().object(id)? else {
+        panic!()
+    };
+    let Shape::Picture(picture) = &drawing.shape else {
+        panic!()
+    };
+    assert_eq!((picture.data.width_px(), picture.data.height_px()), (2, 1));
+    assert_eq!(
+        eoc_render::decode_picture(&picture.data),
+        Err(ImageError::InvalidData)
+    );
+    assert_eq!(
+        picture_data(UNREADABLE.into()),
+        Err(ImageError::InvalidData)
+    );
+    let mut moved = drawing.clone();
+    moved.left_emu += 635;
+    let next = doc.edit(start.version(), |tx| {
+        tx.replace(id, Object::Drawing(moved)).map(|_| ())
+    })?;
+    assert_eq!(roundtrip(&package, &next)?.bytes(MEDIA)?, UNREADABLE);
+    Ok(())
+}
+
+#[test]
+fn an_empty_picture_placeholder_is_kept_and_noted_as_absent_from_the_still_slide() -> Result<()> {
+    let holder = |props: &str| {
+        format!(
+            r#"<p:sp><p:nvSpPr><p:cNvPr id="7" name="Picture Placeholder 2"/><p:cNvSpPr/>
+<p:nvPr><p:ph type="pic" idx="1"/></p:nvPr></p:nvSpPr><p:spPr>{props}</p:spPr></p:sp>"#
+        )
+    };
+    // A fill of its own could be visible, so that shape still counts as unread.
+    let filled = r#"<d:solidFill><d:srgbClr val="FF0000"/></d:solidFill>"#;
+    for (props, impact) in [
+        ("", eoc_model::Impact::NotOnSlide),
+        (filled, eoc_model::Impact::OriginalRequired),
+    ] {
+        let parts = fixture(Conformance::Transitional, &(holder(props) + &shape(9)))?;
+        let (package, doc) = Package::open(&parts.encode()?)?;
+        let start = doc.snapshot()?;
+        let page = start.model().slides()[0];
+        assert_eq!(start.model().order().len(), 1);
+        let issues: Vec<_> = start.model().diagnostics().collect();
+        let [issue] = issues.as_slice() else {
+            panic!("{issues:?}")
+        };
+        assert_eq!((issue.source_slide, issue.impact), (Some(page), impact));
+        assert_eq!(issue.kind, DiagnosticKind::UnsupportedObject);
+        let saved = Parts::read(&package.encode(&start)?)?;
+        assert!(saved.text(PATH)?.contains(&holder(props)));
+    }
+    Ok(())
+}

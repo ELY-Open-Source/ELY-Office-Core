@@ -23,7 +23,7 @@ fn attrs(n: Node<'_, '_>, w: &str, keys: &[&str]) -> bool {
         .all(|a| a.namespace() == Some(w) && keys.contains(&a.name()))
 }
 
-fn one<'a, 'i>(n: Node<'a, 'i>, w: &str, tag: &str) -> Result<Option<Node<'a, 'i>>> {
+pub(super) fn one<'a, 'i>(n: Node<'a, 'i>, w: &str, tag: &str) -> Result<Option<Node<'a, 'i>>> {
     crate::word::sections::one(n, w, tag).map_err(|_| Error::Unsupported)
 }
 
@@ -181,6 +181,79 @@ pub(super) fn ordinary(p: Node<'_, '_>, w: &str) -> Result<()> {
     Ok(())
 }
 
+/// Elements between a paragraph and its runs that only group them.
+pub(super) fn groups_runs(node: Node<'_, '_>, w: &str) -> bool {
+    node.tag_name().namespace() == Some(w)
+        && matches!(
+            node.tag_name().name(),
+            "hyperlink"
+                | "smartTag"
+                | "customXml"
+                | "fldSimple"
+                | "sdt"
+                | "sdtContent"
+                | "dir"
+                | "bdo"
+        )
+}
+
+fn grouped(node: Node<'_, '_>, p: Node<'_, '_>, w: &str) -> bool {
+    node.ancestors()
+        .skip(1)
+        .take_while(|n| *n != p)
+        .all(|n| groups_runs(n, w))
+}
+
+fn changed_run(run: Node<'_, '_>, w: &str, tag: &str) -> bool {
+    let kept = matches!(tag, "ins" | "moveTo");
+    run.has_tag_name((w, "r"))
+        && run.children().all(|n| {
+            n.has_tag_name((w, "rPr"))
+                || kept && n.has_tag_name((w, "commentReference"))
+                || tag == "del"
+                    && n.has_tag_name((w, "delText"))
+                    && n.children().all(|n| n.is_text())
+                || crate::word::simple_content(n, w)
+                    && !(tag == "del" && n.has_tag_name((w, "t")))
+                    && (kept || !(n.has_tag_name((w, "br")) && n.has_attribute((w, "type"))))
+        })
+}
+
+/// Every change has to be shown and decided. Other markup of the paragraph only has to stay.
+fn readable(p: Node<'_, '_>, w: &str) -> Result<()> {
+    if p.ancestors().any(crate::word::wrapper) || p.descendants().any(crate::word::wrapper) {
+        return Err(Error::Unsupported);
+    }
+    for n in p.descendants().filter(|n| tracked(*n, w)) {
+        let tag = n.tag_name().name();
+        let known = match tag {
+            "ins" | "del" | "moveFrom" | "moveTo" => {
+                grouped(n, p, w)
+                    && n.children().all(|child| {
+                        whitespace(child)
+                            || child.has_tag_name((w, "proofErr"))
+                            || matches!(tag, "ins" | "moveTo")
+                                && comments::mark(child, w)
+                                && !child.has_tag_name((w, "commentReference"))
+                            || changed_run(child, w, tag)
+                    })
+            }
+            "rPrChange" => n
+                .parent_element()
+                .and_then(|pr| pr.parent_element())
+                .is_some_and(|run| run.has_tag_name((w, "r")) && grouped(run, p, w)),
+            "moveFromRangeStart" | "moveToRangeStart" | "moveFromRangeEnd" | "moveToRangeEnd" => {
+                n.parent_element() == Some(p)
+            }
+            _ => false,
+        };
+        if !known {
+            return Err(Error::Unsupported);
+        }
+    }
+    Ok(())
+}
+
 fn push_format(
     formats: &mut Vec<TextFormat>,
     bytes: Range<usize>,
@@ -205,6 +278,36 @@ fn push_format(
     Ok(())
 }
 
+fn append_run(out: &mut String, run: Node<'_, '_>, budget: &mut usize) -> Result<()> {
+    for child in run.children().filter(Node::is_element) {
+        match child.tag_name().name() {
+            "rPr" | "commentReference" | "lastRenderedPageBreak" => {}
+            "t" | "delText" => {
+                let value: String = child.children().filter_map(|t| t.text()).collect();
+                let kept = if crate::word::preserves_space(child)? {
+                    &value
+                } else {
+                    value.trim_matches(crate::word::xml_space)
+                };
+                append(out, kept, budget)?;
+            }
+            "tab" => append(out, "\t", budget)?,
+            "br" | "cr" => append(out, "\n", budget)?,
+            "noBreakHyphen" => append(out, "\u{2011}", budget)?,
+            "softHyphen" => append(out, "\u{ad}", budget)?,
+            _ => return Err(Error::Unsupported),
+        }
+    }
+    Ok(())
+}
+
+/// The text of one removed run.
+pub(super) fn run_text(run: Node<'_, '_>) -> Result<String> {
+    let (mut text, mut budget) = (String::new(), MAX_EXPANDED_BYTES);
+    append_run(&mut text, run, &mut budget)?;
+    Ok(text)
+}
+
 fn contents(
     wrapper: Node<'_, '_>,
     w: &str,
@@ -212,27 +315,9 @@ fn contents(
 ) -> Result<(String, Vec<TextFormat>)> {
     let mut text = String::new();
     let mut formats = Vec::new();
-    for run in wrapper.children().filter(Node::is_element) {
+    for run in wrapper.children().filter(|n| n.has_tag_name((w, "r"))) {
         let start = text.len();
-        for child in run.children().filter(Node::is_element) {
-            match child.tag_name().name() {
-                "rPr" | "commentReference" => {}
-                "t" | "delText" => {
-                    let value: String = child.children().filter_map(|t| t.text()).collect();
-                    let kept = if crate::word::preserves_space(child)? {
-                        &value
-                    } else {
-                        value.trim_matches(crate::word::xml_space)
-                    };
-                    append(&mut text, kept, budget)?;
-                }
-                "tab" => append(&mut text, "\t", budget)?,
-                "br" | "cr" => append(&mut text, "\n", budget)?,
-                "noBreakHyphen" => append(&mut text, "\u{2011}", budget)?,
-                "softHyphen" => append(&mut text, "\u{ad}", budget)?,
-                _ => return Err(Error::Unsupported),
-            }
-        }
+        append_run(&mut text, run, budget)?;
         if let Some(pr) = one(run, w, "rPr")? {
             push_format(
                 &mut formats,
@@ -286,7 +371,7 @@ impl Moves {
                 .children()
                 .filter(|n| n.has_tag_name((w, "moveFrom")) || n.has_tag_name((w, "moveTo")))
                 .peekable();
-            if candidates.peek().is_none() || ordinary(para, w).is_err() {
+            if candidates.peek().is_none() || readable(para, w).is_err() {
                 continue;
             }
             for node in candidates {
@@ -350,8 +435,9 @@ pub(super) fn read(
     budget: &mut usize,
 ) -> Result<Vec<Revision>> {
     let w = book.class.word();
-    ordinary(p, w)?;
-    let mut revisions = Vec::new();
+    readable(p, w)?;
+    let mut revisions: Vec<Revision> = Vec::new();
+    let mut last_format = None;
     for n in p.descendants().filter(|n| tracked(*n, w)) {
         let tag = n.tag_name().name();
         let id = if tag.starts_with("move") {
@@ -388,9 +474,13 @@ pub(super) fn read(
                 let run = n
                     .parent_element()
                     .and_then(|pr| pr.parent_element())
-                    .filter(|r| r.has_tag_name((w, "r")) && r.parent_element() == Some(p))
                     .ok_or(Error::Unsupported)?;
                 bytes = span(run, segments);
+                if bytes.is_empty() {
+                    continue;
+                }
+                let current = one(run, w, "rPr")?.ok_or(Error::Unsupported)?;
+                let current = properties::read_format(current, w)?;
                 let prior = one(n, w, "rPr")?.ok_or(Error::Unsupported)?;
                 let mut previous = Vec::new();
                 push_format(
@@ -399,6 +489,21 @@ pub(super) fn read(
                     properties::read_format(prior, w)?,
                     budget,
                 )?;
+                // Word divides one change of format at every run and shows it as one.
+                if last_format.replace(current.clone()) == Some(current)
+                    && let Some(last) = revisions.last_mut()
+                    && last.bytes.end == bytes.start
+                    && (last.author.as_str(), last.created_unix_ms) == (author, created_unix_ms)
+                    && let RevisionKind::Formatting { previous: runs } = &mut last.kind
+                    && runs.first().map(|run| &run.format)
+                        == previous.first().map(|run| &run.format)
+                {
+                    last.bytes.end = bytes.end;
+                    if let Some(run) = runs.last_mut() {
+                        run.bytes.end = last.bytes.len();
+                    }
+                    continue;
+                }
                 RevisionKind::Formatting { previous }
             }
             _ => return Err(Error::Unsupported),

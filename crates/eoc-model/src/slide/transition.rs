@@ -1,6 +1,6 @@
 use std::sync::{Arc, LazyLock};
 
-use super::SlideId;
+use super::{AnimationDirection, RevealPattern, SlideId};
 use crate::{Model, ModelError, Transaction};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -8,6 +8,17 @@ pub enum MorphMode {
     Object,
     Word,
     Character,
+}
+
+/// How a page takes the place of the one before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageMove {
+    /// Both pages move.
+    Push,
+    /// The new page moves over the old one.
+    Cover,
+    /// The old page moves away from the new one.
+    Uncover,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -24,6 +35,11 @@ pub enum TransitionEffect {
     SplitVerticalOut,
     Dissolve,
     Morph(MorphMode),
+    /// A move for which there is no preset above. Pages are only pushed along one side.
+    Move(PageMove, AnimationDirection),
+    /// Shows the new page in a shape for which there is no preset above.
+    Reveal(RevealPattern),
+    CutThroughBlack,
     Unknown,
 }
 
@@ -40,6 +56,55 @@ impl TransitionEffect {
         Self::SplitVerticalOut,
         Self::Dissolve,
     ];
+
+    /// The preset for a move or a shape, if there is one. The model holds no other form of it.
+    pub fn preset(self) -> Self {
+        use AnimationDirection::{Left, Up};
+        match self {
+            Self::Move(PageMove::Push, Left) => Self::PushLeft,
+            Self::Move(PageMove::Push, Up) => Self::PushUp,
+            Self::Move(PageMove::Cover, Left) => Self::CoverLeft,
+            Self::Move(PageMove::Uncover, Left) => Self::UncoverLeft,
+            Self::Reveal(RevealPattern::Wipe(Left)) => Self::WipeRight,
+            Self::Reveal(RevealPattern::Barn {
+                vertical: true,
+                out: true,
+            }) => Self::SplitVerticalOut,
+            Self::Reveal(RevealPattern::Dissolve) => Self::Dissolve,
+            other => other,
+        }
+    }
+
+    /// The opposite of `preset`, which spares a painter the special cases.
+    pub fn parts(self) -> Self {
+        use AnimationDirection::{Left, Up};
+        match self {
+            Self::PushLeft => Self::Move(PageMove::Push, Left),
+            Self::PushUp => Self::Move(PageMove::Push, Up),
+            Self::CoverLeft => Self::Move(PageMove::Cover, Left),
+            Self::UncoverLeft => Self::Move(PageMove::Uncover, Left),
+            Self::WipeRight => Self::Reveal(RevealPattern::Wipe(Left)),
+            Self::SplitVerticalOut => Self::Reveal(RevealPattern::Barn {
+                vertical: true,
+                out: true,
+            }),
+            Self::Dissolve => Self::Reveal(RevealPattern::Dissolve),
+            other => other,
+        }
+    }
+
+    /// PowerPoint turns blinds and checkerboards in space, which is no reveal.
+    fn valid(self) -> bool {
+        use AnimationDirection::{Down, Left, Right, Up};
+        match self {
+            Self::Move(PageMove::Push, way) => matches!(way, Left | Right | Up | Down),
+            Self::Reveal(RevealPattern::Blinds { .. } | RevealPattern::Checkerboard { .. }) => {
+                false
+            }
+            Self::Reveal(pattern) => pattern.valid(),
+            _ => true,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,7 +148,17 @@ impl SlideTransition {
         {
             return Err(ModelError::InvalidTransition);
         }
-        Ok(())
+        next.effect
+            .valid()
+            .then_some(())
+            .ok_or(ModelError::InvalidTransition)
+    }
+
+    fn preset(self) -> Self {
+        Self {
+            effect: self.effect.preset(),
+            ..self
+        }
     }
 }
 
@@ -112,6 +187,7 @@ impl Model {
         id: SlideId,
         value: SlideTransition,
     ) -> Result<(), ModelError> {
+        let value = value.preset();
         let current = self.slide_transition(id)?;
         if current != &value {
             self.check_document_input()?;
@@ -160,6 +236,7 @@ impl Transaction<'_> {
         for &id in self.0.slides() {
             self.0.slide_transition(id)?.editing(value)?;
         }
+        let value = value.preset();
         let shared = (value != SlideTransition::default()).then(|| Arc::new(value));
         for i in 0..self.0.slides().len() {
             let id = self.0.slides()[i];

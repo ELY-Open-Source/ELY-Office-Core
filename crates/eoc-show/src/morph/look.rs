@@ -206,14 +206,18 @@ impl Look {
     }
 
     pub fn pose(&mut self, pose: &Pose) {
+        let (sin, cos) = pose.turn.to_radians().sin_cos();
+        let center = self.center;
         for axis in 0..2 {
             self.center[axis] += pose.offset_emu[axis];
-            self.size[axis] *= pose.scale;
+            self.size[axis] *= pose.scale * pose.stretch[axis];
         }
+        self.angle += pose.turn * TURN / 360.;
         if let Body::Line(points) = &mut self.body {
             for point in points {
-                point[0] += pose.offset_emu[0];
-                point[1] += pose.offset_emu[1];
+                let [x, y] = [0, 1].map(|axis| (point[axis] - center[axis]) * pose.stretch[axis]);
+                point[0] = self.center[0] + x * cos - y * sin;
+                point[1] = self.center[1] + x * sin + y * cos;
             }
         }
         self.opacity *= pose.opacity;

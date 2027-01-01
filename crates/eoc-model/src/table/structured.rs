@@ -24,7 +24,11 @@ pub struct StructuredColumn {
     pub name: String,
     /// Formula at the first data row, including the leading '='.
     pub calculated: Option<String>,
+    /// Each cell of the calculated column is an array formula of its own.
+    pub array: bool,
     pub total: TableTotal,
+    /// A `TableTotal::Formula` is an array formula.
+    pub total_array: bool,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -174,10 +178,17 @@ impl Table {
             let mut formulas = self.formula_regions().to_vec();
             for index in blocked {
                 let group = &mut formulas[index];
+                let (row, column) = group.anchor();
+                // A table may displace cached results. The anchor itself must remain outside the table.
+                if tables
+                    .iter()
+                    .any(|t| t.rows.contains(&row) && t.column_range().contains(&column))
+                {
+                    return Err(TableError::InvalidLayout);
+                }
                 group.rows.end = group.rows.start + 1;
                 group.columns.end = group.columns.start + 1;
             }
-            // A table may displace cached results. The anchor itself must remain outside the table.
             self.check_tables(&tables, &formulas)?;
             self.formulas = Some(Arc::from(formulas));
         }
@@ -224,13 +235,27 @@ impl Table {
                 ),
             )?;
         }
+        // An array of one cell may stand in a table. Only merged cells and other arrays bound it.
+        let inside = |r: &FormulaRegion| {
+            r.rows.len() == 1
+                && r.columns.len() == 1
+                && tables.iter().any(|t| {
+                    t.rows.contains(&r.rows.start) && t.column_range().contains(&r.columns.start)
+                })
+        };
+        if !tables.is_empty() && formulas.iter().any(inside) {
+            let arrays = formulas.iter().filter(|r| !shared(r));
+            Self::check_overlap(
+                merged().chain(arrays.map(|r| (r.rows.clone(), r.columns.clone(), None))),
+            )?;
+        }
         let data = tables
             .iter()
             .map(|t| (t.rows.clone(), t.column_range(), None));
         let groups = formulas
             .iter()
             .enumerate()
-            .filter(|(_, r)| tables.is_empty() || !shared(r))
+            .filter(|(_, r)| tables.is_empty() || !shared(r) && !inside(r))
             .map(|(i, r)| {
                 let spill = (allow_shrink && r.kind == FormulaKind::Dynamic).then_some(i);
                 (r.rows.clone(), r.columns.clone(), spill)

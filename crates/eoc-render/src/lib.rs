@@ -43,7 +43,7 @@ pub use graphic::{
 pub use grid::{Grid, MergeIndex};
 pub use image::{
     DecodedImage, ImageError, ImageFormat, ImageNotice, ImagePage, MAX_PIXEL_BYTES, check_picture,
-    decode_image, decode_image_with_fonts, decode_picture, picture_data,
+    decode_image, decode_image_with_fonts, decode_picture, picture_data, stored_picture,
 };
 pub use passage::{Passage, blend};
 pub use scene::{

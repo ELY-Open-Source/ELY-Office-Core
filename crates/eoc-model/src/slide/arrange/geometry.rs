@@ -298,7 +298,16 @@ impl Model {
             Object::Table(_) | Object::Chart(_) => {
                 self.slide_frame(id)?.ok_or(ModelError::InvalidLocation)
             }
-            _ => Ok(self.slide_drawing(id)?.into()),
+            _ => {
+                let drawing = self.slide_drawing(id)?;
+                let mut rect = SlideRect::from(drawing);
+                // Files store a level or upright connector without a height or width.
+                if matches!(drawing.shape, Shape::Connector { .. }) {
+                    rect.width_emu = rect.width_emu.max(1);
+                    rect.height_emu = rect.height_emu.max(1);
+                }
+                Ok(rect)
+            }
         }
     }
 

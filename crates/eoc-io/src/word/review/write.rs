@@ -76,6 +76,65 @@ fn changed(before: &Model, after: &Model, id: ObjectId) -> Result<bool> {
                 || before.text_formats(id)? != after.text_formats(id)?))
 }
 
+/// Writes the changes of the paragraphs that were read from the file and takes them off the list.
+fn in_place(
+    book: &Opc<'_>,
+    before: &Model,
+    after: &Model,
+    out: &mut Parts,
+    revisions: &mut BTreeSet<ObjectId>,
+) -> Result<()> {
+    if revisions.is_empty() {
+        return Ok(());
+    }
+    let w = book.class.word();
+    let source = out.text(book.main)?;
+    let doc = xml::parse(source)?;
+    let root = doc.root_element();
+    let body = crate::word::body(root, book.class)?;
+    let ids: BTreeMap<_, _> = crate::word::paragraph_ids(book, out, after)?
+        .into_iter()
+        .filter(|(_, id)| revisions.contains(id))
+        .collect();
+    let mut batch = render::Batch::new(book, root)?;
+    let mut budget = MAX_EXPANDED_BYTES;
+    let mut edits = Edits::default();
+    for (index, p) in crate::word::blocks(body, w)
+        .filter(|p| p.has_tag_name((w, "p")))
+        .enumerate()
+    {
+        let Some(&id) = ids.get(&index) else { continue };
+        let parsed = collect(p, w)?;
+        if !before
+            .object(id)
+            .is_ok_and(|object| *object == Object::Paragraph(parsed.text.clone()))
+        {
+            continue;
+        }
+        match weave::paragraph(
+            p,
+            w,
+            &parsed.segments,
+            (before, after),
+            id,
+            &mut batch,
+            &mut budget,
+        ) {
+            Ok(value) => {
+                edits.set_inner(p, value)?;
+                revisions.remove(&id);
+            }
+            Err(Error::Unrepresentable) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let updated = edits.apply(source)?;
+    if updated != source {
+        out.set(book.main, updated)?;
+    }
+    Ok(())
+}
+
 pub(in crate::word) fn write(
     book: &Opc<'_>,
     before: &Model,
@@ -95,6 +154,7 @@ pub(in crate::word) fn write(
     {
         return Ok(());
     }
+    in_place(book, before, after, out, &mut revisions)?;
     let w = book.class.word();
     let source = out.text(book.main)?;
     let doc = xml::parse(source)?;
@@ -127,7 +187,7 @@ pub(in crate::word) fn write(
         match render::paragraph(p, w, after, id, &next, &mut batch, &mut budget) {
             Ok(value) => edits.set_inner(p, value)?,
             // Runs that carry notes, links or fields stay as they are and only the marks move.
-            Err(Error::Unrepresentable) if written && after.revisions(id)?.is_empty() => {
+            Err(Error::Unrepresentable) if written => {
                 place::anchors(p, w, &parsed.segments, &found, &next, &mut edits)?;
             }
             Err(error) => return Err(error),

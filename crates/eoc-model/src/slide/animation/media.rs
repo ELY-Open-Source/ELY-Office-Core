@@ -26,10 +26,6 @@ impl MediaCall {
     pub fn plays(self) -> bool {
         matches!(self, Self::Play | Self::PlayFrom(_))
     }
-
-    fn starts(self) -> bool {
-        self.plays() || self == Self::Toggle
-    }
 }
 
 impl AnimationEffect {
@@ -39,16 +35,40 @@ impl AnimationEffect {
             _ => None,
         }
     }
+
+    pub fn calls_media(&self) -> bool {
+        matches!(self, Self::Media(_) | Self::PlayBookmark(_))
+    }
+
+    /// Whether it plays media whatever that does at the moment.
+    fn plays_media(&self) -> bool {
+        match self {
+            Self::Media(call) => call.plays(),
+            Self::PlayBookmark(_) => true,
+            _ => false,
+        }
+    }
 }
 
 impl SlideMedia {
-    /// How long effects that come after a play call wait for it.
-    fn call_ms(&self) -> u32 {
+    /// Where playback from a bookmark starts, counted from the trimmed start of the clip.
+    pub fn bookmark_ms(&self, name: &str) -> Option<u64> {
+        let mark = self.bookmarks.iter().find(|mark| mark.name == name)?;
+        Some(mark.position_ms.saturating_sub(self.trim_start_ms))
+    }
+
+    /// How long effects that come after a call that plays wait for it.
+    fn call_ms(&self, effect: &AnimationEffect) -> u32 {
+        let from = match effect {
+            AnimationEffect::Media(MediaCall::PlayFrom(at)) => *at,
+            AnimationEffect::PlayBookmark(name) => self.bookmark_ms(name).unwrap_or(0),
+            _ => 0,
+        };
         self.duration_ms
             .filter(|_| !self.loop_playback)
             .and_then(|length| self.clip_end(length).ok())
-            .and_then(|end| u32::try_from(end - self.trim_start_ms).ok())
-            .unwrap_or(1)
+            .and_then(|end| u32::try_from((end - self.trim_start_ms).saturating_sub(from)).ok())
+            .map_or(1, |rest| rest.max(1))
     }
 }
 
@@ -67,7 +87,8 @@ fn places(items: &[SlideAnimation]) -> impl Iterator<Item = (MediaStart, &SlideA
 }
 
 fn starts(item: &SlideAnimation, id: ObjectId) -> bool {
-    item.target == id && item.effect.media_call().is_some_and(MediaCall::starts)
+    let toggles = item.effect == AnimationEffect::Media(MediaCall::Toggle);
+    item.target == id && (toggles || item.effect.plays_media())
 }
 
 fn summary(items: &[SlideAnimation], id: ObjectId) -> MediaStart {
@@ -93,7 +114,7 @@ fn insert(items: &mut Vec<SlideAnimation>, mut call: SlideAnimation, start: Medi
         .take_while(|item| {
             item.start == AnimationStart::WithPrevious
                 && item.delay_ms == 0
-                && item.effect.media_call().is_some()
+                && item.effect.calls_media()
         })
         .count();
     if let Some(next) = items
@@ -111,9 +132,10 @@ fn insert(items: &mut Vec<SlideAnimation>, mut call: SlideAnimation, start: Medi
 
 impl SlideAnimation {
     pub(super) fn check_call(&self, model: &Model) -> Result<()> {
-        let Some(call) = self.effect.media_call() else {
+        if !self.effect.calls_media() {
             return Ok(());
-        };
+        }
+        let plays = self.effect.plays_media();
         let plain = self.build == AnimationBuild::Whole
             && !self.auto_reverse
             && !self.stop_on_click
@@ -121,12 +143,19 @@ impl SlideAnimation {
             && self.accelerate == 0.
             && self.decelerate == 0.;
         let ending = match self.exit {
-            AnimationEnd::Hold => call.plays() || self.repeat == Some(1.),
+            AnimationEnd::Hold => plays || self.repeat == Some(1.),
             // The clip goes back to its first picture.
-            AnimationEnd::Reset => call.plays(),
+            AnimationEnd::Reset => plays,
             AnimationEnd::Hide | AnimationEnd::HideOnClick => false,
         };
-        if plain && ending && model.slide_media(self.target)?.is_some() {
+        let media = model.slide_media(self.target)?;
+        let found = match &self.effect {
+            AnimationEffect::PlayBookmark(name) => {
+                media.is_some_and(|media| media.bookmark_ms(name).is_some())
+            }
+            _ => media.is_some(),
+        };
+        if plain && ending && found {
             Ok(())
         } else {
             Err(ModelError::InvalidAnimation)
@@ -183,7 +212,7 @@ impl Model {
         let targets: BTreeSet<_> = before
             .iter()
             .chain(after)
-            .filter(|item| item.effect.media_call().is_some())
+            .filter(|item| item.effect.calls_media())
             .map(|item| item.target)
             .collect();
         for id in targets {
@@ -223,7 +252,8 @@ impl Model {
         let (Some(slide), Some(media)) = (self.slide_of(id)?, self.slide_media(id)?) else {
             return Ok(());
         };
-        let (start, length) = (media.start, media.call_ms());
+        let effect = AnimationEffect::Media(MediaCall::PlayFrom(0));
+        let (start, length) = (media.start, media.call_ms(&effect));
         if summary(self.slide_animations(slide)?, id) == start {
             return Ok(());
         }
@@ -232,7 +262,7 @@ impl Model {
             .collect();
         let mut items = self.animations_without(slide, |index, _| old[index])?;
         if start != MediaStart::OnClick {
-            let mut call = SlideAnimation::new(id, AnimationEffect::Media(MediaCall::PlayFrom(0)));
+            let mut call = SlideAnimation::new(id, effect);
             call.duration_ms = length;
             insert(&mut items, call, start);
         }
@@ -250,18 +280,24 @@ impl Model {
         let (Some(slide), Some(media)) = (self.slide_of(id)?, self.slide_media(id)?) else {
             return Ok(());
         };
-        let (old, new) = (before.call_ms(), media.call_ms());
-        let stale = |item: &SlideAnimation| {
-            item.target == id
-                && item.duration_ms == old
-                && item.effect.media_call().is_some_and(MediaCall::plays)
+        let resized = |item: &SlideAnimation| {
+            let ours = item.target == id && item.effect.plays_media();
+            let fitted = ours && item.duration_ms == before.call_ms(&item.effect);
+            let length = media.call_ms(&item.effect);
+            (fitted && length != item.duration_ms).then_some(length)
         };
-        if old == new || !self.slide_animations(slide)?.iter().any(stale) {
+        if !self
+            .slide_animations(slide)?
+            .iter()
+            .any(|item| resized(item).is_some())
+        {
             return Ok(());
         }
         let mut items = self.slide_animations(slide)?.to_vec();
-        for item in items.iter_mut().filter(|item| stale(item)) {
-            item.duration_ms = new;
+        for item in &mut items {
+            if let Some(length) = resized(item) {
+                item.duration_ms = length;
+            }
         }
         self.store_animations(slide, items);
         Ok(())
@@ -269,8 +305,7 @@ impl Model {
 
     /// An object that is gone, or no longer media, takes its calls with it.
     pub(crate) fn drop_media_calls(&mut self, slide: SlideId, id: ObjectId) -> Result<()> {
-        let called =
-            |item: &SlideAnimation| item.target == id && item.effect.media_call().is_some();
+        let called = |item: &SlideAnimation| item.target == id && item.effect.calls_media();
         if !self.deck.animations.contains_key(&slide)
             || !self.slide_animations(slide)?.iter().any(called)
         {

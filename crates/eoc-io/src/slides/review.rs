@@ -2,8 +2,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use eoc_model::{
-    Comment, CommentId, CommentReply, CommentTarget, CommentThread, DiagnosticKind, Location,
-    Model, SlideId,
+    Comment, CommentId, CommentReply, CommentTarget, CommentThread, Impact, Location, Model,
+    SlideId,
 };
 use roxmltree::Node;
 
@@ -218,15 +218,12 @@ fn by_page(model: &Model) -> Result<BTreeMap<SlideId, Vec<Entry<'_>>>> {
 }
 
 fn report(model: &mut Model, slide: SlideId, path: &str, bytes: usize) -> Result<()> {
-    Ok(model.report_slide(
-        slide,
-        DiagnosticKind::UnsupportedObject,
-        Location::Source {
-            part: path.into(),
-            bytes: 0..bytes,
-            object: None,
-        },
-    )?)
+    let location = Location::Source {
+        part: path.into(),
+        bytes: 0..bytes,
+        object: None,
+    };
+    Ok(model.report_off_slide(slide, location, Impact::NotesIncomplete)?)
 }
 
 fn unreadable(error: Error) -> bool {
@@ -258,14 +255,13 @@ fn pages(book: &Opc<'_>) -> Result<Vec<(String, u32)>> {
         .collect()
 }
 
-pub(crate) fn read(parts: &Parts, model: &mut Model, start: usize) -> Result<()> {
-    let book = Opc::open(parts)?;
-    let pages = pages(&book)?;
+pub(crate) fn read(book: &Opc<'_>, model: &mut Model, start: usize) -> Result<()> {
+    let pages = pages(book)?;
     let active = pages
         .get(start..)
         .and_then(|all| all.get(..model.slides().len()))
         .ok_or(Error::InvalidSlideIndex)?;
-    let paper = super::design::paper::Master::load(&book, model)?;
+    let paper = super::design::paper::Master::load(book, model)?;
     let mut cache = classic::Authors::default();
     let mut modern = modern::Authors::default();
     let mut remaining = crate::MAX_EXPANDED_BYTES;
@@ -273,7 +269,7 @@ pub(crate) fn read(parts: &Parts, model: &mut Model, start: usize) -> Result<()>
         let slide = model.slides()[index];
         if let Some(name) = book.single_related(path, "notesSlide")? {
             let source = book.xml(&name)?;
-            match notes::read(&book, path, &name, Some((&paper, model, slide))) {
+            match notes::read(book, path, &name, Some((&paper, model, slide))) {
                 Ok(value) => {
                     remaining = remaining.checked_sub(value.len()).ok_or(Error::Limit)?;
                     if !value.is_empty() {
@@ -285,7 +281,7 @@ pub(crate) fn read(parts: &Parts, model: &mut Model, start: usize) -> Result<()>
             }
         }
         let plain = book.single_related(path, "comments")?;
-        let modern_name = modern::part(&book, path)?;
+        let modern_name = modern::part(book, path)?;
         if plain.is_some() && modern_name.is_some() {
             report(model, slide, path, book.xml(path)?.len())?;
             continue;
@@ -293,9 +289,9 @@ pub(crate) fn read(parts: &Parts, model: &mut Model, start: usize) -> Result<()>
         if let Some(name) = plain.or_else(|| modern_name.clone()) {
             let source = book.xml(&name)?;
             let entries = if modern_name.is_some() {
-                modern::read(&book, &name, *num, slide, &mut modern)
+                modern::read(book, &name, *num, slide, &mut modern)
             } else {
-                classic::read(&book, &name, slide, &mut cache)
+                classic::read(book, &name, slide, &mut cache)
             };
             match entries {
                 Ok(comments) => {

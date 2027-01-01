@@ -54,9 +54,10 @@ fn body(source: &str) -> Result<String> {
     escape(source.strip_prefix('=').ok_or(Error::Unrepresentable)?)
 }
 
-fn formula(key: &str, source: &str, ns: &str) -> Result<String> {
+fn formula(key: &str, source: &str, array: bool, ns: &str) -> Result<String> {
     let text = body(source)?;
-    Ok(format!(r#"<{key} xmlns="{ns}">{text}</{key}>"#))
+    let array = if array { r#" array="1""# } else { "" };
+    Ok(format!(r#"<{key} xmlns="{ns}"{array}>{text}</{key}>"#))
 }
 
 fn column(c: &StructuredColumn, ns: &str) -> Result<String> {
@@ -74,10 +75,10 @@ fn column(c: &StructuredColumn, ns: &str) -> Result<String> {
     }
     xml.push('>');
     if let Some(source) = &c.calculated {
-        xml.push_str(&formula("calculatedColumnFormula", source, ns)?);
+        xml.push_str(&formula("calculatedColumnFormula", source, c.array, ns)?);
     }
     if let Some(source) = custom(c) {
-        xml.push_str(&formula("totalsRowFormula", source, ns)?);
+        xml.push_str(&formula("totalsRowFormula", source, c.total_array, ns)?);
     }
     xml.push_str("</tableColumn>");
     Ok(xml)

@@ -146,9 +146,8 @@ fn check_unique(book: &Opc<'_>, paths: [&str; 2]) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn workbook(parts: &Parts, path: &str) -> Result<(String, String)> {
-    let book = Opc::open(parts)?;
-    let chart = xml::parse(parts.text(path)?)?;
+pub(crate) fn workbook(book: &Opc<'_>, path: &str) -> Result<(String, String)> {
+    let chart = xml::parse(book.xml(path)?)?;
     let ns = ooxml::namespace(book.class);
     let root = chart.root_element();
     if !root.has_tag_name((ns, "chartSpace")) {
@@ -161,13 +160,12 @@ pub(crate) fn workbook(parts: &Parts, path: &str) -> Result<(String, String)> {
         .attribute((book.class.rel(), "id"))
         .ok_or(Error::InvalidXml)?;
     let source = book.related(path, id, "package")?;
-    let types = xml::parse(parts.text(opc::TYPES)?)?;
     for (name, mime) in [(path, CHART), (source.as_str(), BOOK)] {
-        if opc::declaration(types.root_element(), name)?.attribute("ContentType") != Some(mime) {
+        if book.declared_type(name)? != mime {
             return Err(Error::InvalidPackage);
         }
     }
-    check_unique(&book, [path, &source])?;
+    check_unique(book, [path, &source])?;
     Ok((source, id.to_owned()))
 }
 
@@ -202,7 +200,7 @@ impl Package {
             let (document, id) = local::open(xml, Some(path), &Notes::default())?;
             (None, document, id)
         } else {
-            let (path, relation) = workbook(&self.parts, path)?;
+            let (path, relation) = workbook(&Opc::open(&self.parts)?, path)?;
             let source = Embedding {
                 chart: xml,
                 relation: &relation,
@@ -272,7 +270,7 @@ impl Package {
             }
             data.model().check_save()?;
             let xml = if let Some(book) = &chart.workbook {
-                let (path, id) = workbook(&out, &chart.path)?;
+                let (path, id) = workbook(&Opc::open(&out)?, &chart.path)?;
                 if path != book.path || id != book.relation || !self.parts.unchanged(&out, &path) {
                     return Err(Error::Unrepresentable);
                 }

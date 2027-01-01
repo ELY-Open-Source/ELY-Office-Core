@@ -6,10 +6,10 @@ use eoc_model::{
     SlideAnimation, SlideSize,
 };
 use eoc_render::{
-    CpuTiles, DeviceRect, DisplayList, Draw, EMU_PER_LOGICAL_PX as PX, Layout, PixelFormat, Scene,
-    SceneLayer, Source, TileFormat, Viewport,
+    Canvas, CpuTiles, DeviceRect, DisplayList, Draw, EMU_PER_LOGICAL_PX as PX, Layout, PixelFormat,
+    TileFormat, Viewport,
 };
-use eoc_show::preview::{self, compose, placement};
+use eoc_show::preview::{self, Element, compose, placement, scene};
 use eoc_show::timeline::{Part, Timeline};
 
 const SIZE: [u32; 2] = [96, 60];
@@ -87,16 +87,19 @@ fn placed_layers_match_the_cpu_preview_through_every_effect() {
                 ],
             )
             .unwrap();
-            let mut layers = vec![SceneLayer::from(below.clone())];
-            layers.extend(
-                placement(&frame, &target, bounds, view)
-                    .unwrap()
-                    .map(|p| SceneLayer {
-                        source: Source::List(above.clone()),
-                        placement: p,
-                    }),
-            );
-            let scene = Scene::new(layers).unwrap();
+            let elements = [
+                Element::Static(below.clone()),
+                Element::Animated {
+                    list: above.clone(),
+                    target,
+                    bounds,
+                },
+            ];
+            let scene = scene(&frame, Canvas::from(below.key()), &elements).unwrap();
+            // Only a wipe is painted beforehand. Every other preset moves its cached layer.
+            let single = placement(&frame, &target, bounds, view);
+            let wipes = matches!(effect, AnimationEffect::WipeIn | AnimationEffect::WipeOut);
+            assert!(wipes || single.is_ok(), "{effect:?} {at}");
             let mut tiles = CpuTiles::new(format, 1 << 20).unwrap();
             let shown = tiles.update(&scene).unwrap();
             let pixels = shown

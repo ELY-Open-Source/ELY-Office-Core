@@ -11,6 +11,7 @@ use super::ring::Surface;
 use super::shader;
 use super::store::{Inks, PAGE, Slot, Tiles, picture_bind};
 use super::{Gpu, GpuError, Payer, Resource};
+use crate::passage::Motion;
 use crate::scene::{Alpha, Image, ImageFrame, Placement, Scene, SceneLayer, Source};
 use crate::tiles::{Digest, History, Plan, Tile, content_length, fills};
 use crate::{DeviceRect, DisplayList, Passage, PixelFormat, Redraw, RenderError};
@@ -277,7 +278,8 @@ fn screen(scene: &Scene, pages: &[PagePlan<'_>]) -> HashMap<u64, DeviceRect> {
     let whole = whole(scene);
     let mut result = match (scene.transition(), pages) {
         (Some((_, passage)), [from, to]) => {
-            let parts = ("passage", passage, from.content(), to.content());
+            let steps = passage.steps([whole.width, whole.height]);
+            let parts = ("passage", steps, from.content(), to.content());
             HashMap::from([(signature(parts), whole)])
         }
         (_, [page, ..]) => page.shown.clone(),
@@ -721,7 +723,7 @@ impl Engine {
         if let Some(surface) = surface {
             surface.signal(&self.gpu)?;
         }
-        self.gpu.queue.submit([commands]);
+        self.gpu.submit(commands)?;
         let done = Arc::new(AtomicBool::new(false));
         let flag = done.clone();
         self.gpu
@@ -1120,15 +1122,21 @@ fn index(side: usize, layer: usize) -> usize {
 fn passed(whole: DeviceRect, passage: Passage, opaque: bool) -> Quad {
     let size = [whole.width, whole.height];
     let steps = passage.steps(size);
+    let [old, new] = steps.shift;
+    let [sweep, edge] = match steps.motion {
+        Motion::Reveal => steps.sweep,
+        _ => [steps.weight, 0],
+    };
+    let order = steps.order as u32 | steps.flip << 8 | steps.spokes << 16;
     let mut quad = Quad {
         area: rect_bits(whole).map(|n| n as i32),
-        place: [opaque.into(), 0, 0, 0],
-        data: [passage.motion as u32, steps.across, steps.down, steps.limit],
-        tint: [passage.at, passage.total, 0, 0],
+        place: [opaque.into(), old[0], old[1], new[0]],
+        data: [steps.motion as u32, sweep, edge, order],
+        tint: [new[1].cast_unsigned(), 0, 0, 0],
         ..Quad::default()
     }
     .on(size);
-    quad.tint[3] = steps.reach;
+    quad.tint[3] = steps.sides[0].min(0xffff) | steps.sides[1].min(0xffff) << 16;
     quad
 }
 

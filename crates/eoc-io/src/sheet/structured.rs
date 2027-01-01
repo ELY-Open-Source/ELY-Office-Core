@@ -40,13 +40,12 @@ fn single(node: Node<'_, '_>, attribute: &str, default: u32) -> Result<bool> {
     }
 }
 
-fn formula(column: Node<'_, '_>, key: &'static str) -> Result<Option<String>> {
+/// The formula and whether it is an array formula.
+fn formula(column: Node<'_, '_>, key: &'static str) -> Result<Option<(String, bool)>> {
     let Some(node) = child(column, key)? else {
         return Ok(None);
     };
-    if flag(node, "array")? == Some(true) {
-        return Err(Error::Unsupported);
-    }
+    let array = flag(node, "array")? == Some(true);
     let mut text = String::from("=");
     for part in xml::children(node) {
         if part.is_element() {
@@ -59,7 +58,7 @@ fn formula(column: Node<'_, '_>, key: &'static str) -> Result<Option<String>> {
     if text[1..].trim().is_empty() || text[1..].starts_with('=') {
         return Err(Error::InvalidXml);
     }
-    Ok(Some(text))
+    Ok(Some((text, array)))
 }
 
 fn column(node: Node<'_, '_>) -> Result<StructuredColumn> {
@@ -67,7 +66,8 @@ fn column(node: Node<'_, '_>) -> Result<StructuredColumn> {
         .attribute("totalsRowLabel")
         .map(decode_name)
         .transpose()?;
-    let custom = formula(node, "totalsRowFormula")?;
+    let (custom, total_array) = formula(node, "totalsRowFormula")?.unzip();
+    let (calculated, array) = formula(node, "calculatedColumnFormula")?.unzip();
     let total = match (
         node.attribute("totalsRowFunction").unwrap_or("none"),
         label,
@@ -92,8 +92,10 @@ fn column(node: Node<'_, '_>) -> Result<StructuredColumn> {
     Ok(StructuredColumn {
         id: id(node)?,
         name: decode_name(node.attribute("name").ok_or(Error::InvalidXml)?)?,
-        calculated: formula(node, "calculatedColumnFormula")?,
+        calculated,
+        array: array.unwrap_or(false),
         total,
+        total_array: total_array.unwrap_or(false),
     })
 }
 

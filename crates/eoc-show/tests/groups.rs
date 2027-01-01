@@ -140,6 +140,8 @@ fn members_and_the_video_of_moving_groups_keep_their_place_opacity_and_clip() {
         pixels: PixelFormat::Rgba8,
         row_alignment: 1,
     };
+    #[cfg(feature = "gpu")]
+    let mut screens = screens::Screens::default();
     for own in [false, true] {
         let page = page(own);
         let movie =
@@ -186,7 +188,7 @@ fn members_and_the_video_of_moving_groups_keep_their_place_opacity_and_clip() {
                 let pixels = shown.compose(|id| shown.changed.iter().find(|t| t.id == id));
                 assert!(pixels.unwrap() == expected, "{own} {}", frame.elapsed_ms);
                 #[cfg(feature = "gpu")]
-                screens::check(&scene, &expected);
+                screens.check(&scene, &expected);
                 pictures.push(expected);
             }
         }

@@ -11,12 +11,13 @@ use eoc::desk::{
 };
 use eoc::doc::ReviewView;
 use eoc::model::{
-    AlignTo, Alignment, BLOCK_ROWS, CalculatedValue, CalculationState, Capability, CellAddress,
-    CellRange, CellSet, CellValue, ChangeSet, Comment, CommentId, CommentReply, CommentTarget,
-    Crop, CustomShow, ExternalId, Format, LayerOrder, MatchSize, MorphMode, ObjectId,
-    ParagraphFormat, Script, Segment, SheetVisibility, ShowAction, ShowKind, ShowPages, ShowSetup,
-    SlideAlign, SlideAxis, SlideId, SlideRect, SlideResize, SlideSection, SlideSetup, SlideSize,
-    SlideTransition, Style, StyleId, TransitionEffect, TransitionSpeed, VectorPath,
+    AlignTo, Alignment, AnimationDirection, BLOCK_ROWS, CalculatedValue, CalculationState,
+    Capability, CellAddress, CellRange, CellSet, CellValue, ChangeSet, Comment, CommentId,
+    CommentReply, CommentTarget, Crop, CustomShow, ExternalId, Format, LayerOrder, MatchSize,
+    MorphMode, ObjectId, PageMove, ParagraphFormat, RevealPattern, Script, Segment,
+    SheetVisibility, ShowAction, ShowKind, ShowPages, ShowSetup, SlideAlign, SlideAxis, SlideId,
+    SlideRect, SlideResize, SlideSection, SlideSetup, SlideSize, SlideTransition, Style, StyleId,
+    TransitionEffect, TransitionSpeed, VectorPath,
 };
 use eoc::render::{DevicePoint, DeviceRect, Point, Rect, Viewport};
 use eoc::table::edit::{Axis, Resize};
@@ -726,7 +727,28 @@ choices! {
     TransitionEffect {
         0 => None, 1 => FadeSmoothly, 2 => FadeThroughBlack, 3 => PushLeft, 4 => PushUp,
         5 => CoverLeft, 6 => UncoverLeft, 7 => WipeRight, 8 => SplitVerticalOut, 9 => Dissolve,
-        10 => Morph { 0: mode }, 11 => Unknown
+        10 => Morph { 0: mode }, 11 => Unknown, 12 => Move { 0: kind, 1: direction },
+        13 => Reveal { 0: pattern }, 14 => CutThroughBlack
+    }
+    PageMove { 0 => Push, 1 => Cover, 2 => Uncover }
+    AnimationDirection {
+        0 => Left, 1 => Right, 2 => Up, 3 => Down, 4 => UpLeft, 5 => UpRight, 6 => DownLeft,
+        7 => DownRight
+    }
+    RevealPattern {
+        0 => Wipe { 0: edge },
+        1 => Barn { vertical: vertical, out: out },
+        2 => Blinds { vertical: vertical },
+        3 => Box { out: out },
+        4 => Checkerboard { down: down },
+        5 => Circle { out: out },
+        6 => Diamond { out: out },
+        7 => Dissolve,
+        8 => Plus { out: out },
+        9 => RandomBars { vertical: vertical },
+        10 => Strips { 0: corner },
+        11 => Wedge,
+        12 => Wheel { spokes: spokes }
     }
     TransitionSpeed { 0 => Slow, 1 => Medium, 2 => Fast }
     SlideAlign { 0 => Left, 1 => Center, 2 => Right, 3 => Top, 4 => Middle, 5 => Bottom }

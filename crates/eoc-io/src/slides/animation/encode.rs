@@ -25,8 +25,11 @@ fn direction(value: Direction) -> u8 {
     }
 }
 
-fn preset(event: &EffectNode) -> (&'static str, u8, u8) {
+fn preset(event: &EffectNode) -> Result<(&'static str, u32, u32)> {
     use Effect::*;
+    if let Custom(effect) = &event.effect {
+        return custom::preset(effect);
+    }
     let class = if event.effect.entrance() {
         "entr"
     } else if event.effect.exit() {
@@ -49,7 +52,8 @@ fn preset(event: &EffectNode) -> (&'static str, u8, u8) {
         FloatOut => 47,
         GrowShrink => 6,
         Blink => 35,
-        Path(_) | Media(_) => 0,
+        Path(_) => event.motion.preset,
+        Media(_) | PlayBookmark(_) | Custom(_) => 0,
     };
     let sub = match event.effect {
         ZoomIn => 16,
@@ -60,7 +64,7 @@ fn preset(event: &EffectNode) -> (&'static str, u8, u8) {
         FlyOut | FloatOut => event.direction.map_or(0, direction),
         _ => 0,
     };
-    (class, code, sub)
+    Ok((class, code, sub.into()))
 }
 
 fn ratio(value: f64, scale: u32) -> Result<u32> {
@@ -74,7 +78,7 @@ fn signed(class: Conformance, value: i32) -> String {
     format!("{sign}{}", measure(class, value.unsigned_abs()))
 }
 
-fn guide(class: Conformance, value: &MotionGuide) -> Result<(String, String)> {
+pub(super) fn guide(class: Conformance, value: &MotionGuide) -> Result<(String, String)> {
     let origin = match value.origin {
         MotionOrigin::Layout => "layout",
         MotionOrigin::Parent => "parent",
@@ -240,6 +244,9 @@ impl<'m> Writer<'m> {
 
     fn actions(&mut self, event: &EffectNode, target: &str) -> Result<String> {
         use Effect::*;
+        if let Custom(effect) = &event.effect {
+            return custom::write(effect, self.class, target, || self.id());
+        }
         let duration = event.duration_ms;
         let mode = if event.effect.entrance() { "in" } else { "out" };
         const HOLD: &str = r#"fill="hold""#;
@@ -253,8 +260,8 @@ impl<'m> Writer<'m> {
             actions.push_str(&self.set(target, true, ms, 0, HOLD)?);
         }
         match &event.effect {
-            // Calls are written on their own, see `calls::write`.
-            Appear | Disappear | Media(_) => {}
+            // Calls and custom effects are written on their own.
+            Appear | Disappear | Media(_) | PlayBookmark(_) | Custom(_) => {}
             FadeIn | FadeOut | WipeIn | WipeOut => {
                 let filter = if matches!(event.effect, WipeIn | WipeOut) {
                     match event.direction.unwrap_or(Direction::Up) {
@@ -288,18 +295,31 @@ impl<'m> Writer<'m> {
                     r#"<p:animMotion path="{path}" {attrs}>{b}{center}</p:animMotion>"#
                 ));
             }
-            ZoomIn | ZoomOut | GrowShrink => {
+            ZoomIn | ZoomOut => {
+                for name in ["ppt_w", "ppt_h"] {
+                    let b = self.behavior(target, duration, HOLD, &[name], 0)?;
+                    let none = r#"<p:fltVal val="0"/>"#.to_owned();
+                    let values = if matches!(event.effect, ZoomIn) {
+                        [none, format!(r##"<p:strVal val="#{name}"/>"##)]
+                    } else {
+                        [format!(r#"<p:strVal val="{name}"/>"#), none]
+                    };
+                    let steps = [0, 100_000].into_iter().zip(values).map(|(at, value)| {
+                        let at = measure(self.class, at);
+                        format!(r#"<p:tav tm="{at}"><p:val>{value}</p:val></p:tav>"#)
+                    });
+                    actions.push_str(&format!(
+                        r#"<p:anim calcmode="lin" valueType="num">{b}<p:tavLst>{}</p:tavLst></p:anim>"#,
+                        steps.collect::<String>()
+                    ));
+                }
+            }
+            GrowShrink => {
                 let b = self.behavior(target, duration, HOLD, &[], 0)?;
-                let point = |name: &str, value| {
-                    let scale = measure(self.class, value);
-                    format!(r#"<p:{name} x="{scale}" y="{scale}"/>"#)
-                };
-                let scale = match event.effect {
-                    ZoomIn => point("from", 0) + &point("to", 100_000),
-                    ZoomOut => point("from", 100_000) + &point("to", 0),
-                    _ => point("by", 150_000),
-                };
-                actions.push_str(&format!("<p:animScale>{b}{scale}</p:animScale>"));
+                let scale = measure(self.class, 150_000);
+                actions.push_str(&format!(
+                    r#"<p:animScale>{b}<p:by x="{scale}" y="{scale}"/></p:animScale>"#
+                ));
             }
             Blink => {
                 let b = self.behavior(target, duration, HOLD, &["style.visibility"], 0)?;
@@ -335,11 +355,11 @@ impl<'m> Writer<'m> {
             Start::AfterPrevious => "afterEffect",
             _ => "clickEffect",
         };
-        if let Effect::Media(call) = value.effect {
+        if value.effect.calls_media() {
             let behavior = self.id()?;
-            return calls::write(value, call, [id, behavior], spid, (mode, delay));
+            return calls::write(value, [id, behavior], spid, (mode, delay));
         }
-        let (class, code, sub) = preset(value);
+        let (class, code, sub) = preset(value)?;
         let group =
             self.builds
                 .group(self.model, value, spid, (class, code), &mut self.next_group)?;

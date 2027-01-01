@@ -30,13 +30,23 @@ fn playback(class: Conformance, id: u32, spid: u32, m: &SlideMedia) -> String {
         MediaKind::Video => format!(r#"fullScrn="{}""#, m.full_screen),
     };
     let vol = measure(class, m.volume);
-    let slides = count(m.track);
+    let slides = match count(m.track) {
+        1 => String::new(),
+        slides => format!(r#" numSld="{slides}""#),
+    };
     let mute = m.mute;
     let show = !m.hide_when_idle;
     let repeat = repeat(m);
     let fill = fill(m);
+    // PowerPoint 16.0.20625 ends a sound, but no film, when a page stops all sounds.
+    let ending = match m.kind {
+        MediaKind::Audio => {
+            r#"<p:endCondLst><p:cond evt="onStopAudio" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:endCondLst>"#
+        }
+        MediaKind::Video => "",
+    };
     format!(
-        r#"<p:{tag} xmlns:p="{p}" {setting}><p:cMediaNode vol="{vol}" numSld="{slides}" mute="{mute}" showWhenStopped="{show}"><p:cTn id="{id}" fill="{fill}" repeatCount="{repeat}" display="0"><p:stCondLst><p:cond delay="indefinite"/></p:stCondLst></p:cTn><p:tgtEl><p:spTgt spid="{spid}"/></p:tgtEl></p:cMediaNode></p:{tag}>"#
+        r#"<p:{tag} xmlns:p="{p}" {setting}><p:cMediaNode vol="{vol}"{slides} mute="{mute}" showWhenStopped="{show}"><p:cTn id="{id}" fill="{fill}" repeatCount="{repeat}" display="0"><p:stCondLst><p:cond delay="indefinite"/></p:stCondLst>{ending}</p:cTn><p:tgtEl><p:spTgt spid="{spid}"/></p:tgtEl></p:cMediaNode></p:{tag}>"#
     )
 }
 
@@ -103,6 +113,8 @@ fn removable(node: Node<'_, '_>, id: u32, p: &str) -> Result<BTreeSet<u32>> {
                         | "cond"
                         | "tgtEl"
                         | "spTgt"
+                        | "sldTgt"
+                        | "endCondLst"
                         | "childTnLst"
                         | "cmd"
                         | "cBhvr"

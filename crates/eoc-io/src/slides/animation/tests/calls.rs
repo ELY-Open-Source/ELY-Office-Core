@@ -203,6 +203,75 @@ fn powerpoint_calls_are_read_and_its_click_control_is_no_effect() -> Result<()> 
     Ok(())
 }
 
+/// PowerPoint 16.0.20625 keeps a start at a bookmark for itself and gives older versions the time.
+#[test]
+fn a_start_at_a_bookmark_keeps_its_name_and_the_fallback_of_powerpoint() -> Result<()> {
+    let (mut parts, tree) = authored("playFromBookmark(A&amp;B)")?;
+    let tree = tree.replacen(r#"presetID="1""#, r#"presetID="4""#, 1);
+    let backup = tree
+        .replacen(r#"presetID="4""#, r#"presetID="1""#, 1)
+        .replace("playFromBookmark(A&amp;B)", "playFrom(1.000)");
+    let source = parts.text(PATH)?;
+    let at = source.find("<p:timing").ok_or(Error::InvalidXml)?;
+    let end = source.find("</p:timing>").ok_or(Error::InvalidXml)? + "</p:timing>".len();
+    let wrapped = format!(
+        r#"<mc:AlternateContent xmlns:mc="{MC}"><mc:Choice xmlns:p14="{P14}" Requires="p14">{tree}</mc:Choice><mc:Fallback>{backup}</mc:Fallback></mc:AlternateContent>"#
+    );
+    let (before, after) = (source[..at].to_owned(), source[end..].to_owned());
+    parts.set(PATH, before + &wrapped + &after)?;
+
+    let (pkg, doc) = Package::open(&parts.encode()?)?;
+    let state = doc.snapshot()?;
+    let model = state.model();
+    let (page, clip) = (model.slides()[0], model.order()[0]);
+    let expected = EffectNode {
+        start: Start::AfterPrevious,
+        delay_ms: 1200,
+        duration_ms: 2000,
+        ..EffectNode::new(clip, Effect::PlayBookmark("A&B".into()))
+    };
+    assert_eq!(
+        model.slide_animations(page)?,
+        std::slice::from_ref(&expected)
+    );
+    assert!(
+        Parts::read(&pkg.encode(&state)?)?
+            .text(PATH)?
+            .contains(&wrapped)
+    );
+
+    let later = EffectNode {
+        delay_ms: 300,
+        ..expected
+    };
+    let edited = doc.edit(state.version(), |tx| {
+        tx.replace_animation(page, 0, later.clone())
+    })?;
+    let bytes = pkg.encode(&edited)?;
+    let saved = Parts::read(&bytes)?;
+    let text = saved.text(PATH)?;
+    for (command, count) in [("playFromBookmark(A&amp;B)", 1), ("playFrom(1.000)", 1)] {
+        assert_eq!(text.matches(command).count(), count, "{command}");
+    }
+    assert_eq!(text.matches(r#"presetID="4""#).count(), 1);
+    let again = Package::open(&bytes)?.1.snapshot()?;
+    let model = again.model();
+    let found = model.slide_animations(model.slides()[0])?;
+    assert_eq!(found.len(), 1);
+    assert_eq!((&found[0].effect, found[0].delay_ms), (&later.effect, 300));
+
+    let mut media = model_media(&edited, clip)?;
+    media.bookmarks.clear();
+    let gone = doc.edit(edited.version(), |tx| tx.set_slide_media(clip, Some(media)));
+    assert!(gone.is_err(), "the call would name a bookmark that is gone");
+    Ok(())
+}
+
+fn model_media(state: &eoc_model::Snapshot, clip: ObjectId) -> Result<eoc_model::SlideMedia> {
+    let media = state.model().slide_media(clip)?;
+    Ok(media.ok_or(Error::InvalidPackage)?.clone())
+}
+
 #[test]
 fn calls_outside_the_supported_set_stay_in_the_file_and_are_reported() -> Result<()> {
     for command in ["resume", "playFrom(A)", "playFrom(-1)", "verb"] {

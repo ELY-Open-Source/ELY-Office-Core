@@ -66,6 +66,38 @@ pub(super) fn fields(body: Node<'_, '_>, w: &str) -> Vec<Range<usize>> {
     fields
 }
 
+/// The codes of complex fields, from the start of each field to its result or its end.
+pub(super) fn codes(body: Node<'_, '_>, w: &str) -> Vec<Range<usize>> {
+    let mut codes = Vec::new();
+    if !body.document().input_text().contains("fldChar") {
+        return codes;
+    }
+    let mut open = Vec::new();
+    for node in body
+        .descendants()
+        .filter(|n| n.has_tag_name((w, "fldChar")) && xml::selected(*n))
+    {
+        let at = node.range();
+        match node.attribute((w, "fldCharType")) {
+            Some("begin") => open.push(Some(at.start)),
+            Some("separate") => {
+                if let Some(start) = open.last_mut().and_then(Option::take) {
+                    codes.push(start..at.start);
+                }
+            }
+            Some("end") => {
+                if let Some(Some(start)) = open.pop() {
+                    codes.push(start..at.end);
+                }
+            }
+            _ => {}
+        }
+    }
+    let end = body.range().end;
+    codes.extend(open.into_iter().flatten().map(|start| start..end));
+    codes
+}
+
 fn adjacent(left: Node<'_, '_>, right: Node<'_, '_>, w: &str) -> bool {
     let (Some(a), Some(b)) = (left.parent_element(), right.parent_element()) else {
         return false;

@@ -48,6 +48,8 @@ pub enum Error {
     IncompatibleFrames,
     MissingPose,
     InvalidGeometry,
+    /// A turned, sheared, unevenly stretched or masked object, which only [`compose`] can paint.
+    Uneven,
     Limit,
 }
 
@@ -83,11 +85,12 @@ struct Transform {
 fn valid(pose: Pose) -> bool {
     pose.scale.is_finite()
         && pose.scale >= 0.
+        && pose.stretch.into_iter().all(f64::is_finite)
+        && pose.turn.is_finite()
+        && pose.shear.is_finite()
         && (0.0..=1.0).contains(&pose.opacity)
         && pose.offset_emu.into_iter().all(f64::is_finite)
-        && pose.clip.into_iter().all(|n| (0.0..=1.0).contains(&n))
-        && pose.clip[0] <= pose.clip[2]
-        && pose.clip[1] <= pose.clip[3]
+        && pose.mask.is_none_or(|mask| mask.valid())
 }
 
 impl Transform {
@@ -111,70 +114,79 @@ impl Transform {
     }
 
     /// Where content of the given resting area can appear.
-    /// Only a partial clip ends at the bounds, as text and members may overhang them.
+    /// Only a mask ends at the bounds, as text and members may overhang them.
     fn extent(&self, mut area: Rect, viewport: Viewport) -> Result<Option<DeviceRect>> {
         for Layered { pose, bounds: b } in self.poses.iter().rev() {
             let rect = Rect::from_emu(b.left_emu, b.top_emu, b.width_emu, b.height_emu)
                 .map_err(|_| Error::InvalidGeometry)?;
-            let [left, top, right, bottom] = pose.clip;
-            if !pose.visible
-                || pose.scale == 0.
-                || pose.opacity == 0.
-                || left == right
-                || top == bottom
-            {
+            if pose.hidden() {
                 return Ok(None);
             }
-            let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
-            if pose.clip != [0., 0., 1., 1.] {
+            if pose.mask.is_some() {
                 area = Rect {
-                    left: area.left.max(rect.left + left * width),
-                    top: area.top.max(rect.top + top * height),
-                    right: area.right.min(rect.left + right * width),
-                    bottom: area.bottom.min(rect.top + bottom * height),
+                    left: area.left.max(rect.left),
+                    top: area.top.max(rect.top),
+                    right: area.right.min(rect.right),
+                    bottom: area.bottom.min(rect.bottom),
                 };
                 if area.left >= area.right || area.top >= area.bottom {
                     return Ok(None);
                 }
             }
-            let [dx, dy] = pose.offset_emu;
-            let place = |v: f64, center: f64, by: f64| (v - center) * pose.scale + center + by;
-            let x = |v| place(v, rect.left.midpoint(rect.right), dx);
-            let y = |v| place(v, rect.top.midpoint(rect.bottom), dy);
+            let corners = [
+                [area.left, area.top],
+                [area.right, area.top],
+                [area.right, area.bottom],
+                [area.left, area.bottom],
+            ]
+            .map(|corner| pose.place(*b, corner));
+            let edge = |axis: usize, pick: fn(f64, f64) -> f64| {
+                corners[1..]
+                    .iter()
+                    .fold(corners[0][axis], |edge, corner| pick(edge, corner[axis]))
+            };
             area = Rect {
-                left: x(area.left),
-                top: y(area.top),
-                right: x(area.right),
-                bottom: y(area.bottom),
+                left: edge(0, f64::min),
+                top: edge(1, f64::min),
+                right: edge(0, f64::max),
+                bottom: edge(1, f64::max),
             };
         }
         area.validate().map_err(|_| Error::InvalidGeometry)?;
         Ok(viewport.device_bounds(area))
     }
 
-    fn local(&self, mut point: [f64; 2]) -> Option<[f64; 2]> {
+    /// The resting place of a point, and the share of it that the masks leave.
+    fn local(&self, mut point: [f64; 2]) -> Option<([f64; 2], f64)> {
+        let mut shown = 1.;
         for Layered { pose, bounds } in &self.poses {
-            point = pose.reach(*bounds, point)?;
+            let (at, share) = pose.reach(*bounds, point)?;
+            point = at;
+            shown *= share;
         }
-        Some(point)
+        Some((point, shown))
     }
 
-    fn source(&self, viewport: Viewport, x: u32, y: u32) -> Result<Option<DevicePoint>> {
+    fn source(&self, viewport: Viewport, x: u32, y: u32) -> Result<Option<(DevicePoint, f64)>> {
         let point = viewport
             .unproject(DevicePoint {
                 x: f64::from(x) + 0.5,
                 y: f64::from(y) + 0.5,
             })
             .map_err(|_| Error::InvalidGeometry)?;
-        let Some(local) = self.local([point.x, point.y]) else {
+        let Some(([x, y], shown)) = self.local([point.x, point.y]) else {
             return Ok(None);
         };
-        viewport
-            .project(Point {
-                x: local[0],
-                y: local[1],
-            })
-            .map_err(|_| Error::InvalidGeometry)
+        let at = viewport
+            .project(Point { x, y })
+            .map_err(|_| Error::InvalidGeometry)?;
+        Ok(at.map(|at| (at, shown)))
+    }
+
+    /// Whether the columns and rows of the tile stay whole.
+    fn even(&self) -> bool {
+        let even = |pose: &Pose| pose.upright() && pose.mask.is_none();
+        self.poses.iter().all(|layer| even(&layer.pose))
     }
 
     /// Folds the chain into one step. `None` means that nothing is visible.
@@ -184,32 +196,22 @@ impl Transform {
         }
         let mut scale = 1.;
         let mut offset = [0.; 2];
-        let mut clip = Placement::default().clip;
         for Layered { pose, bounds } in self.poses.iter().rev() {
-            if !pose.visible || pose.scale == 0. || pose.opacity == 0. {
+            if pose.hidden() {
                 return Ok(None);
+            }
+            let factor = pose.scale * pose.stretch[0];
+            let uneven = !pose.upright() || pose.stretch[0] != pose.stretch[1];
+            if uneven || pose.mask.is_some() || factor < 0. {
+                return Err(Error::Uneven);
             }
             let low = [bounds.left_emu as f64, bounds.top_emu as f64];
             let size = [bounds.width_emu as f64, bounds.height_emu as f64];
-            // As in `reach`, only a partial clip ends at the bounds.
-            if pose.clip != [0., 0., 1., 1.] {
-                for axis in 0..2 {
-                    let edge = |side: usize| low[axis] + pose.clip[side] * size[axis];
-                    clip[axis] = clip[axis].max(edge(axis));
-                    clip[axis + 2] = clip[axis + 2].min(edge(axis + 2));
-                }
-            }
             for axis in 0..2 {
                 let center = low[axis] + 0.5 * size[axis];
-                let place = |v: f64| (v - center) * pose.scale + center + pose.offset_emu[axis];
-                offset[axis] = place(offset[axis]);
-                clip[axis] = place(clip[axis]);
-                clip[axis + 2] = place(clip[axis + 2]);
+                offset[axis] = (offset[axis] - center) * factor + center + pose.offset_emu[axis];
             }
-            scale *= pose.scale;
-        }
-        if clip[0] >= clip[2] || clip[1] >= clip[3] {
-            return Ok(None);
+            scale *= factor;
         }
         let point = |[x, y]: [f64; 2]| edge(Point { x, y }, viewport);
         let origin = point([0.; 2])?;
@@ -218,18 +220,11 @@ impl Transform {
             return Err(Error::InvalidGeometry);
         }
         let moved = point(offset)?;
-        let mut limits = clip;
-        for (side, limit) in limits.iter_mut().enumerate() {
-            if limit.is_finite() {
-                let at = point([*limit; 2])?;
-                *limit = if side % 2 == 0 { at.x } else { at.y };
-            }
-        }
         Ok(Some(Placement {
             scale,
             offset: [moved.x - scale * origin.x, moved.y - scale * origin.y],
-            clip: limits,
             opacity: self.opacity(),
+            ..Placement::default()
         }))
     }
 }
@@ -242,8 +237,10 @@ fn edge(point: Point, viewport: Viewport) -> Result<DevicePoint> {
         .ok_or(Error::InvalidGeometry)
 }
 
-/// Gives the same position, clip and opacity as [`compose`] for a layer that stays in a cache.
+/// Gives the same position and opacity as [`compose`] for a layer that stays in a cache.
 /// `None` means that the object is hidden. The view must not be rotated or mirrored.
+/// `Error::Uneven` asks for `compose`, as an object is turned, sheared, masked or stretched along
+/// one side only. [`scene`] paints such an object itself.
 pub fn placement(
     frame: &Frame,
     target: &(ObjectId, Part),
@@ -328,13 +325,13 @@ fn paint_video(
                     y: f64::from(y) + 0.5,
                 })
                 .map_err(|_| Error::InvalidGeometry)?;
-            let Some(front) = transform
-                .local([point.x, point.y])
-                .and_then(|at| video.sample(at))
+            let shown = transform.local([point.x, point.y]);
+            let Some((front, shown)) =
+                shown.and_then(|(at, shown)| Some((video.sample(at)?, shown)))
             else {
                 continue;
             };
-            let front = front.map(|value| (f64::from(value) * opacity).round() as u8);
+            let front = front.map(|value| (f64::from(value) * opacity * shown).round() as u8);
             let destination = &mut output[y as usize * viewport.width() as usize + x as usize];
             *destination = over(front, *destination);
         }
@@ -375,42 +372,70 @@ fn paint(
     let width = viewport.width() as usize;
     if let Some(transform) = &transform
         && !viewport.is_rotated()
+        && transform.even()
         && aligned::paint(
             tile,
             extent,
             width,
             opacity,
             output,
-            |x, y| transform.source(viewport, x, y),
+            |x, y| Ok(transform.source(viewport, x, y)?.map(|(at, _)| at)),
             cancelled,
         )?
     {
         return Ok(());
+    }
+    if let Some(transform) = &transform {
+        return warp(
+            transform,
+            viewport,
+            (area, pixels),
+            extent,
+            output,
+            cancelled,
+        );
     }
     let kernels = Kernels::active();
     for (row_index, y) in (extent.y..extent.y + extent.height).enumerate() {
         let start = y as usize * width + extent.x as usize;
         let offset = row_index * extent.width as usize;
         let row = &mut output[start..start + extent.width as usize];
-        let Some(transform) = &transform else {
-            let mut column = 0;
-            while column < row.len() {
-                let at = offset + column;
-                if at.is_multiple_of(CANCEL_BATCH) {
-                    check(cancelled)?;
-                }
-                let end = row.len().min(column + CANCEL_BATCH - at % CANCEL_BATCH);
-                let front = pixels[at..offset + end].as_flattened();
-                kernels.blend(row[column..end].as_flattened_mut(), front);
-                column = end;
+        let mut column = 0;
+        while column < row.len() {
+            let at = offset + column;
+            if at.is_multiple_of(CANCEL_BATCH) {
+                check(cancelled)?;
             }
-            continue;
-        };
+            let end = row.len().min(column + CANCEL_BATCH - at % CANCEL_BATCH);
+            let front = pixels[at..offset + end].as_flattened();
+            kernels.blend(row[column..end].as_flattened_mut(), front);
+            column = end;
+        }
+    }
+    Ok(())
+}
+
+/// Paints finished pixels of an area where the poses take them, one output pixel after the other.
+fn warp(
+    transform: &Transform,
+    viewport: Viewport,
+    (area, pixels): (DeviceRect, &[[u8; 4]]),
+    extent: DeviceRect,
+    output: &mut [[u8; 4]],
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Result<()> {
+    let width = viewport.width() as usize;
+    let whole = transform.opacity();
+    for (row_index, y) in (extent.y..extent.y + extent.height).enumerate() {
+        let start = y as usize * width + extent.x as usize;
+        let offset = row_index * extent.width as usize;
+        let row = &mut output[start..start + extent.width as usize];
         for (column, destination) in row.iter_mut().enumerate() {
             if (offset + column).is_multiple_of(CANCEL_BATCH) {
                 check(cancelled)?;
             }
-            let Some(point) = transform.source(viewport, extent.x + column as u32, y)? else {
+            let Some((point, shown)) = transform.source(viewport, extent.x + column as u32, y)?
+            else {
                 continue;
             };
             let Some(index) = source_index(area, point) else {
@@ -420,6 +445,7 @@ fn paint(
             if front[3] == 0 {
                 continue;
             }
+            let opacity = whole * shown;
             if opacity < 1. {
                 front = front.map(|value| (f64::from(value) * opacity).round() as u8);
             }

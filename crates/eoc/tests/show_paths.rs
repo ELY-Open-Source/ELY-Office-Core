@@ -108,11 +108,13 @@ fn an_eased_path_on_its_own_click_trigger_plays_alike_after_saving_in_every_form
         };
         let mut show = Show::new(&state, Start::Beginning, Mode::Window, screens, 0).unwrap();
         assert_eq!(show.input(click(TITLE), 0).unwrap(), Response::Handled);
+        // PowerPoint 16.0.20625 speeds up and slows down along a cosine.
+        let early = 609_600. * 0.5 * (0.5 - std::f64::consts::FRAC_1_PI);
         for (at, left) in [
             (0, 0.),
-            (250, 76_200.),
+            (250, early),
             (500, 304_800.),
-            (750, 533_400.),
+            (750, 609_600. - early),
             (1000, 609_600.),
         ] {
             show.command(Command::Tick, at).unwrap();
@@ -175,6 +177,12 @@ fn an_unknown_effect_is_listed_by_preflight_and_kept_when_another_effect_changes
             r#"presetClass="exit" presetID="999""#,
             1,
         );
+        let altered = altered.replacen(
+            r#"transition="out" filter="fade""#,
+            r#"transition="out" filter="pixelate""#,
+            1,
+        );
+        assert!(altered.contains("pixelate"));
         assert_ne!(altered, known);
         let id = session.open_bytes(&with_slide(&bytes, &altered)).unwrap();
         let doc = session.document(id).unwrap();

@@ -345,6 +345,15 @@ impl Gpu {
         }
     }
 
+    /// wgpu calls back about a lost device only once its queue is empty. Until then it refuses
+    /// work without an error, and a frame that was never drawn would reach the screen.
+    fn submit(&self, commands: wgpu::CommandBuffer) -> Result<(), GpuError> {
+        if self.queue.submit([commands]).is_none() {
+            self.loss.report();
+        }
+        self.alive()
+    }
+
     /// Runs completion callbacks without waiting.
     fn pump(&self) -> Result<(), GpuError> {
         self.alive()?;

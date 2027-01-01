@@ -197,6 +197,15 @@ impl Digest {
                 self.number(kind);
                 self.number(from);
             }
+            AnimationEffect::PlayBookmark(name) => {
+                self.number(106);
+                self.text(name);
+            }
+            // Another build may word this differently, and then refuses the record.
+            AnimationEffect::Custom(effect) => {
+                self.number(105);
+                self.text(&format!("{effect:?}"));
+            }
             effect => self.option(
                 (0..)
                     .zip(AnimationEffect::PRESETS)
@@ -243,7 +252,17 @@ fn digest(model: &Model) -> Result<u64> {
         sum.text(model.slide_notes(slide)?);
         sum.option(model.slide_settings(slide)?.timer.map(|t| t.seconds));
         let transition = model.slide_transition(slide)?;
-        sum.number(match transition.effect {
+        let effect = transition.effect;
+        // Another build may word these differently, and then refuses the record.
+        if matches!(
+            effect,
+            TransitionEffect::Move(..)
+                | TransitionEffect::Reveal(_)
+                | TransitionEffect::CutThroughBlack
+        ) {
+            sum.text(&format!("{effect:?}"));
+        }
+        sum.number(match effect {
             TransitionEffect::Unknown => 0,
             TransitionEffect::Morph(mode) => 1 + mode as u64,
             effect => TransitionEffect::PRESETS

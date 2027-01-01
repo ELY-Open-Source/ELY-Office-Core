@@ -2,8 +2,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use eoc_model::{
-    DiagnosticKind, Location, MediaBookmark, MediaCaption, MediaKind, MediaSource, MediaTrack,
-    Model, ObjectId, SlideMedia,
+    DiagnosticKind, Impact, Location, MediaBookmark, MediaCaption, MediaKind, MediaSource,
+    MediaTrack, Model, ObjectId, SlideMedia,
 };
 use roxmltree::Node;
 
@@ -267,19 +267,18 @@ fn shape_nodes<'a, 'i>(
     Ok(nodes)
 }
 
-pub(crate) fn read(parts: &Parts, model: &mut Model, start: usize, defer: bool) -> Result<()> {
-    let book = Opc::open(parts)?;
-    let names = paths(&book)?;
+pub(crate) fn read(book: &Opc<'_>, model: &mut Model, start: usize, defer: bool) -> Result<()> {
+    let names = paths(book)?;
     let active = names
         .get(start..)
         .and_then(|p| p.get(..model.slides().len()))
         .ok_or(Error::InvalidSlideIndex)?;
     let pages = model.page_objects()?;
-    let types = parse(parts.text(TYPES)?)?;
+    let types = parse(book.parts.text(TYPES)?)?;
     let mut reader = Reader {
-        book: &book,
+        book,
         types: types.root_element(),
-        files: Resources::new(parts),
+        files: Resources::new(book.parts),
     };
     reader.files.defer = defer;
     for (index, path) in active.iter().enumerate() {
@@ -306,7 +305,7 @@ pub(crate) fn read(parts: &Parts, model: &mut Model, start: usize, defer: bool) 
         if !candidates.iter().any(|&shape| has_media(shape, book.class)) {
             continue;
         }
-        let bindings = match shapes(&book, path, root, model, &pages[&slide]) {
+        let bindings = match shapes(book, path, root, model, &pages[&slide]) {
             Ok(v) => v,
             Err(Error::Unsupported | Error::Unrepresentable) => {
                 super::animation::common::report(model, slide, path, root)?;
@@ -345,7 +344,12 @@ pub(crate) fn read(parts: &Parts, model: &mut Model, start: usize, defer: bool) 
                     | Error::Unsupported
                     | Error::Model(eoc_model::ModelError::InvalidMedia),
                 ) => {
-                    model.report_slide(slide, DiagnosticKind::UnsupportedObject, location)?;
+                    // A picture still shows its poster. Any other shape may leave a gap.
+                    if shape.has_tag_name((book.class.presentation(), "pic")) {
+                        model.report_off_slide(slide, location, Impact::NotOnSlide)?;
+                    } else {
+                        model.report_slide(slide, DiagnosticKind::UnsupportedObject, location)?;
+                    }
                 }
                 Err(e) => return Err(e),
             }

@@ -50,7 +50,7 @@ pub(in crate::opc) fn addition(
     id: &str,
     path: &str,
 ) -> Result<String> {
-    let (source, link) = chart::workbook(next.parts, path)?;
+    let (source, link) = chart::workbook(next, path)?;
     let rels = relationship::path(path);
     if book.parts.contains(path)
         || book.parts.contains(&source)
@@ -110,7 +110,7 @@ pub(super) fn edited(
             {
                 continue;
             }
-            let (source, _) = chart::workbook(book.parts, &path)?;
+            let (source, _) = chart::workbook(book, &path)?;
             let old = parse(book.xml(slide)?)?;
             anchor(&old, book.class, id)?;
             let current = parse(next.xml(slide)?)?;

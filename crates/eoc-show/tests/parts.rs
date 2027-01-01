@@ -135,6 +135,8 @@ struct Stage {
     tiles: Vec<(Part, CpuTile)>,
     lists: Vec<Arc<DisplayList>>,
     whole: CpuTile,
+    #[cfg(feature = "gpu")]
+    screens: std::cell::RefCell<screens::Screens>,
 }
 
 impl Stage {
@@ -156,6 +158,8 @@ impl Stage {
             id,
             tiles,
             whole: tile(snapshot, id, Part::Object, &mut fonts),
+            #[cfg(feature = "gpu")]
+            screens: Default::default(),
         }
     }
 
@@ -198,7 +202,7 @@ impl Stage {
             "a presenter would show another picture"
         );
         #[cfg(feature = "gpu")]
-        screens::check(&scene, &pixels);
+        self.screens.borrow_mut().check(&scene, &pixels);
         pixels
     }
 

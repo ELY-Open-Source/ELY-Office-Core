@@ -2,9 +2,9 @@
 use std::sync::Arc;
 
 use eoc_model::{
-    AnimationBranch, AnimationEffect, AnimationStart, Document, Drawing, MediaBookmark, MediaCall,
-    MediaKind, MediaSource, MediaStart, MediaTrack, Model, ObjectId, Shape, SlideAnimation,
-    SlideId, SlideMedia, SlideSize, SlideTransition, Snapshot,
+    AnimationBranch, AnimationEffect, AnimationFault, AnimationStart, Document, Drawing,
+    MediaBookmark, MediaCall, MediaKind, MediaSource, MediaStart, MediaTrack, Model, ObjectId,
+    Shape, SlideAnimation, SlideId, SlideMedia, SlideSize, SlideTransition, Snapshot,
 };
 use eoc_show::media::tracks::Tracks;
 use eoc_show::media::{Player, State, Voice};
@@ -347,6 +347,58 @@ fn a_restored_show_repeats_no_call_and_still_makes_the_ones_to_come() -> Test {
     tracks.follow(&mut show, 9000)?;
     let status = tracks.player(d.clip).unwrap().status();
     assert_eq!((status.state, status.position_ms), (State::Paused, 900));
+    Ok(())
+}
+
+#[test]
+fn a_start_at_a_bookmark_plays_from_its_place_in_the_trimmed_clip() -> Test {
+    for (trim, call) in [
+        (0, AnimationEffect::Media(MediaCall::PlayFrom(1000))),
+        (0, AnimationEffect::PlayBookmark("A".into())),
+        (400, AnimationEffect::Media(MediaCall::PlayFrom(600))),
+        (400, AnimationEffect::PlayBookmark("A".into())),
+    ] {
+        let mut d = deck(MediaTrack::Slide)?;
+        let media = SlideMedia {
+            trim_start_ms: trim,
+            ..sound(MediaTrack::Slide)
+        };
+        d.model.set_slide_media(d.clip, Some(media))?;
+        let start = SlideAnimation {
+            effect: call.clone(),
+            ..d.call(MediaCall::Play, AnimationStart::Click, 200)
+        };
+        let (snapshot, d) = d.with(vec![start])?;
+        let mut stage = Stage::new(&snapshot)?;
+        stage.send(Command::Advance, 1000)?;
+        stage.run(1000, 1700, 10)?;
+        assert_eq!(
+            stage.clip(d.clip),
+            Some((State::Playing, 1500)),
+            "{trim} {call:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_start_at_a_bookmark_that_is_gone_is_listed_as_a_failure() -> Test {
+    let mut d = deck(MediaTrack::Slide)?;
+    let item = |name: &str| SlideAnimation::new(d.clip, AnimationEffect::PlayBookmark(name.into()));
+    let (known, unknown) = (item("A"), item("B"));
+    assert!(
+        d.model
+            .set_slide_animations(d.pages[0], vec![unknown])
+            .is_err()
+    );
+    d.model.set_slide_animations(d.pages[0], vec![known])?;
+    let mut media = d.model.slide_media(d.clip)?.unwrap().clone();
+    media.bookmarks.clear();
+    assert!(d.model.animation_failures()?.is_empty());
+    d.model.set_slide_media(d.clip, Some(media))?;
+    let failures = d.model.animation_failures()?;
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0].fault, AnimationFault::Setting);
     Ok(())
 }
 

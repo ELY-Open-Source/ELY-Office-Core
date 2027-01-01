@@ -201,7 +201,9 @@ fn inspect(bytes: &[u8]) -> Result<(ImageFormat, u32, u32), ImageError> {
         svg::dimensions(bytes)?
     } else {
         let image = decode_image(bytes, 0)?;
-        (image.page.width, image.page.height)
+        let size = (image.page.width, image.page.height);
+        image.recycle();
+        size
     };
     Ok((format, width, height))
 }
@@ -217,6 +219,17 @@ pub fn check_picture(data: &PictureData) -> Result<ImageFormat, ImageError> {
 pub fn picture_data(bytes: Arc<[u8]>) -> Result<PictureData, ImageError> {
     let (_, width, height) = inspect(&bytes)?;
     PictureData::new(bytes, width, height).map_err(|_| ImageError::InvalidData)
+}
+
+/// Picture data of a file being opened. The pixels of a PNG or JPEG are first checked when drawn.
+pub fn stored_picture(bytes: Arc<[u8]>) -> Result<PictureData, ImageError> {
+    match raster::dimensions(&bytes, ImageFormat::detect(&bytes)?) {
+        Ok((width, height)) => {
+            PictureData::new(bytes, width, height).map_err(|_| ImageError::InvalidData)
+        }
+        // The full decoder decides about every other picture and names what is wrong.
+        Err(_) => picture_data(bytes),
+    }
 }
 
 pub fn decode_picture(data: &PictureData) -> Result<DecodedImage, ImageError> {

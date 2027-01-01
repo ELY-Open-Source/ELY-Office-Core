@@ -1,6 +1,4 @@
 //! Shows every scene of a test on each real device and compares it with the CPU picture.
-use std::cell::RefCell;
-
 use eoc_render::gpu::{Delivery, Drawing, Gpu, Limits, Presenter};
 use eoc_render::{PixelFormat, Scene};
 
@@ -12,13 +10,16 @@ struct Screen {
     shown: Vec<u8>,
 }
 
-thread_local! {
-    static SCREENS: RefCell<Option<Vec<Screen>>> = const { RefCell::new(None) };
-}
+/// The devices of one test, opened with its first scene.
+///
+/// The test owns them. Metal objects must not outlive the thread locals of the thread that drops
+/// them, so they cannot live in one.
+#[derive(Default)]
+pub struct Screens(Option<Vec<Screen>>);
 
-pub fn check(scene: &Scene, expected: &[u8]) {
-    SCREENS.with_borrow_mut(|screens| {
-        let screens = screens.get_or_insert_with(|| {
+impl Screens {
+    pub fn check(&mut self, scene: &Scene, expected: &[u8]) {
+        let screens = self.0.get_or_insert_with(|| {
             let open = |gpu: Gpu| Screen {
                 presenter: presenter(&gpu, PixelFormat::Bgra8, Limits::default()),
                 gpu,
@@ -37,5 +38,5 @@ pub fn check(scene: &Scene, expected: &[u8]) {
             let name = format!("{:?}", screen.gpu.info().backend);
             compare(&name, &screen.shown, expected, 2, 8);
         }
-    });
+    }
 }

@@ -253,7 +253,7 @@ impl Package {
             None
         };
         let materialized = if matches!(target, FileFormat::Odp(_)) {
-            show::without_morph(snapshot, materialized, &mut differences)?
+            show::without_foreign_transitions(snapshot, materialized, &mut differences)?
         } else if matches!(target, FileFormat::Odt(_)) {
             widths::settle(snapshot, materialized, &mut differences)?
         } else {

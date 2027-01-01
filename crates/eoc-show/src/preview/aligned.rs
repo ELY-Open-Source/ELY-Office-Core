@@ -41,7 +41,7 @@ fn run(
 }
 
 /// False when the covered area could not be split into columns and rows. Nothing is painted then.
-/// `source` must map each axis on its own, as every pose does on an unrotated viewport.
+/// `source` must map each axis on its own, as every upright pose does on an unrotated viewport.
 pub(super) fn paint(
     tile: &CpuTile,
     extent: DeviceRect,
@@ -157,30 +157,23 @@ mod tests {
             width_emu: 31 * PX as u64,
             height_emu: 27 * PX as u64,
         };
-        let pose = |scale: f64, offset: [f64; 2], opacity: f64, clip: [f64; 4]| Pose {
+        let pose = |scale: f64, offset: [f64; 2], opacity: f64| Pose {
             opacity,
             scale,
             offset_emu: offset.map(|v| v * PX as f64),
-            clip,
             ..Pose::initial(false)
         };
-        let whole = [0., 0., 1., 1.];
         let cases = [
-            vec![pose(1., [0.; 2], 1., whole)],
-            vec![pose(1., [5., -3.], 1., whole)],
-            vec![pose(1., [5.4, 2.7], 0.37, whole)],
+            vec![pose(1., [0.; 2], 1.)],
+            vec![pose(1., [5., -3.], 1.)],
+            vec![pose(1., [5.4, 2.7], 0.37)],
             // Samples just before a pixel border, where every backend takes the later pixel.
-            vec![pose(1., [0.5002, 3.5004], 1., whole)],
-            vec![pose(2., [0.0004, 0.4998], 0.6, whole)],
-            vec![pose(1.7, [-3.2, 8.1], 0.5, whole)],
-            vec![pose(0.31, [2., 2.], 1., whole)],
-            vec![pose(1., [40.6, 30.2], 1., whole)],
-            vec![pose(1., [0.; 2], 1., [0., 0., 0.4, 1.])],
-            vec![pose(1.2, [1.5, 0.], 0.8, [0.93, 0.1, 1., 0.2])],
-            vec![
-                pose(1.3, [4., 1.], 0.9, whole),
-                pose(0.8, [-2.5, 3.], 0.7, [0.2, 0., 1., 0.6]),
-            ],
+            vec![pose(1., [0.5002, 3.5004], 1.)],
+            vec![pose(2., [0.0004, 0.4998], 0.6)],
+            vec![pose(1.7, [-3.2, 8.1], 0.5)],
+            vec![pose(0.31, [2., 2.], 1.)],
+            vec![pose(1., [40.6, 30.2], 1.)],
+            vec![pose(1.3, [4., 1.], 0.9), pose(0.8, [-2.5, 3.], 0.7)],
         ];
         for poses in cases {
             let label = format!("{poses:?}");
@@ -202,7 +195,7 @@ mod tests {
             for (index, out) in expected.iter_mut().enumerate() {
                 let (x, y) = (index as u32 % 80, index as u32 / 80);
                 let found = transform.source(view, x, y).unwrap();
-                if let Some(at) = found.and_then(|point| source_index(area, point)) {
+                if let Some(at) = found.and_then(|(point, _)| source_index(area, point)) {
                     let front = pixels[at].map(|v| (f64::from(v) * opacity).round() as u8);
                     *out = over(front, *out);
                 }
@@ -214,17 +207,11 @@ mod tests {
                 80,
                 opacity,
                 &mut output,
-                |x, y| transform.source(view, x, y),
+                |x, y| Ok(transform.source(view, x, y)?.map(|(at, _)| at)),
                 &mut || false,
             )
             .unwrap();
-            // Without a visible probe nothing is touched and the caller maps each pixel instead.
-            if painted {
-                assert!(output == expected, "{label}");
-            } else {
-                assert!(output.iter().all(|&p| p == [30, 20, 10, 90]), "{label}");
-            }
-            assert!(painted || label.contains("0.93"), "{label}");
+            assert!(painted && output == expected, "{label}");
         }
     }
 }

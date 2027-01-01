@@ -76,6 +76,10 @@ pub enum Impact {
     UnknownScope,
     IncompleteDocument,
     OverwriteForbidden,
+    /// The source is kept, and the still slide is complete without it.
+    NotOnSlide,
+    /// Notes or comments of the slide are not read in full. The slide itself is complete.
+    NotesIncomplete,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -321,6 +325,22 @@ impl Model {
         self.report_on_slide(page, kind, location, None)
     }
 
+    /// Records kept source that no still slide shows: `NotOnSlide` or `NotesIncomplete`.
+    pub fn report_off_slide(
+        &mut self,
+        page: crate::SlideId,
+        location: Location,
+        impact: Impact,
+    ) -> Result<(), ModelError> {
+        if !matches!(impact, Impact::NotOnSlide | Impact::NotesIncomplete) {
+            return Err(ModelError::InvalidLocation);
+        }
+        self.check_on_slide(page, &location)?;
+        let mut issue = Diagnostic::new(DiagnosticKind::UnsupportedObject, location);
+        issue.impact = impact;
+        self.add_issue(issue, Some(page))
+    }
+
     /// Records an animation effect that is kept but cannot be played as authored.
     pub fn report_slide_effect(
         &mut self,
@@ -339,6 +359,11 @@ impl Model {
         location: Location,
         effect: Option<Arc<str>>,
     ) -> Result<(), ModelError> {
+        self.check_on_slide(page, &location)?;
+        self.locate_issue(kind, location, None, Some(page), effect)
+    }
+
+    fn check_on_slide(&self, page: crate::SlideId, location: &Location) -> Result<(), ModelError> {
         self.slide_settings(page)?;
         if !matches!(location, Location::Source { .. }) {
             return Err(ModelError::InvalidLocation);
@@ -348,7 +373,7 @@ impl Model {
         {
             return Err(ModelError::InvalidLocation);
         }
-        self.locate_issue(kind, location, None, Some(page), effect)
+        Ok(())
     }
 
     fn locate_issue(

@@ -1,9 +1,10 @@
 use std::fmt::Write;
+use std::sync::Arc;
 
 use super::{Copy, Result, SlideLossKind};
 use crate::{
-    AnimationClock, AnimationEffect, AnimationStart, Model, ModelError, Segment, SlideAnimation,
-    SlideId, SlideSize, VectorPath,
+    AnimationClock, AnimationEffect, AnimationStart, BehaviorChange, Model, ModelError, Segment,
+    SlideAnimation, SlideId, SlideSize, VectorPath,
 };
 
 // Motion paths are fractions of the page, so another page size needs other numbers.
@@ -33,6 +34,21 @@ fn motion(path: &str, from: SlideSize, to: SlideSize) -> Result<String> {
         }
     }
     Ok(text.trim_end().to_owned())
+}
+
+fn resize(effect: &mut AnimationEffect, from: SlideSize, to: SlideSize) -> Result<()> {
+    match effect {
+        AnimationEffect::Path(path) => *path = motion(path, from, to)?,
+        AnimationEffect::Custom(custom) => {
+            for item in &mut Arc::make_mut(custom).behaviors {
+                if let BehaviorChange::Move { path, .. } = &mut item.change {
+                    *path = motion(path, from, to)?;
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// How an effect has to change when effects before it are missing.
@@ -154,9 +170,7 @@ impl Copy<'_> {
             let target = self.ids.get(&effect.target);
             let known = target.is_some();
             let silent = match target {
-                Some(&id) if effect.effect.media_call().is_some() => {
-                    model.slide_media(id)?.is_none()
-                }
+                Some(&id) if effect.effect.calls_media() => model.slide_media(id)?.is_none(),
                 _ => false,
             };
             if !known || silent || self.how.limits.effects.contains(&(page, index)) {
@@ -176,11 +190,10 @@ impl Copy<'_> {
             };
             let copied = match effect.rebound(&self.ids) {
                 Ok(mut value) => {
-                    if let AnimationEffect::Path(path) = &mut value.effect
-                        && let Some((from, size)) = sizes
+                    if let Some((from, size)) = sizes
                         && from != size
                     {
-                        *path = motion(path, from, size)?;
+                        resize(&mut value.effect, from, size)?;
                     }
                     Some(value)
                 }

@@ -45,6 +45,8 @@ pub enum SlideDependencyKind {
     UnknownTransition,
     /// The target format has no Morph.
     MorphTransition,
+    /// The target format has no name for the effect.
+    ForeignTransition,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -186,16 +188,15 @@ fn dependencies(
                 kind: UnknownTransition,
             });
         }
-        if matches!(target, FileFormat::Odp(_))
-            && matches!(
-                model.slide_transition(slide)?.effect,
-                eoc_model::TransitionEffect::Morph(_)
-            )
-        {
+        let effect = model.slide_transition(slide)?.effect;
+        if matches!(target, FileFormat::Odp(_)) && super::show::foreign_to_odf(effect) {
             deps.push(SlideDependency {
                 slide,
                 object: None,
-                kind: MorphTransition,
+                kind: match effect {
+                    TransitionEffect::Morph(_) => MorphTransition,
+                    _ => ForeignTransition,
+                },
             });
         }
         if let Some(TransitionSound::Play { source, .. }) = model.slide_sound(slide)? {
@@ -598,7 +599,7 @@ impl SlideRange<'_> {
                 UnknownTransition => {
                     cuts.insert(item.slide, TransitionEffect::None);
                 }
-                MorphTransition => {
+                MorphTransition | ForeignTransition => {
                     cuts.insert(item.slide, TransitionEffect::FadeSmoothly);
                 }
                 UnsupportedComment => {}

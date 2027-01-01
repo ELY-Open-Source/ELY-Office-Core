@@ -11,8 +11,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use device::*;
-use eoc_model::TransitionEffect;
 use eoc_model::memory::{self, Category, Ledger, MemoryError, Priority, Quota};
+use eoc_model::{AnimationDirection as Side, PageMove, RevealPattern as Shape, TransitionEffect};
 use eoc_render::gpu::{
     Composition, Delivery, Drawing, Frame, Gpu, GpuError, Host, Limits, Options, Presenter,
     Resource, SurfaceAction, wgpu,
@@ -332,6 +332,36 @@ fn a_lost_device_falls_back_to_cpu_tiles_and_returns_a_limited_number_of_times()
     }
 }
 
+/// wgpu reports a destroyed device after its queue has run empty, which a busy card delays.
+/// Here the report never comes, so only the refused work tells that the device is gone.
+#[test]
+fn a_frame_that_a_lost_device_refuses_is_drawn_on_the_cpu_at_once() {
+    let (first, still) = plain(Page::default(), view(1.));
+    for gpu in gpus() {
+        let options = Options {
+            backends: gpu.info().backend.into(),
+            ..Options::default()
+        };
+        let own = Gpu::open(&options).unwrap();
+        own.device().set_device_lost_callback(|_, _| {});
+        let mut windows = [PixelFormat::Rgba8, PixelFormat::Bgra8]
+            .map(|format| presenter(&own, format, Limits::default()));
+        for window in &mut windows {
+            show(window, &first);
+        }
+        own.device().destroy();
+        let (second, expected) = plain(Page::default(), scrolled(view(1.), 0., 300.));
+        let [one, other] = &mut windows;
+        one.request(second).unwrap();
+        assert!(tiles(next(one)) == expected);
+        assert_eq!(one.status().reason, Some(GpuError::DeviceLost));
+        assert!(own.loss().is_reported());
+        // Every window of the same device learns of it without a request of its own.
+        assert!(tiles(next(other)) == still);
+        assert_eq!(other.status().drawing, Drawing::Cpu);
+    }
+}
+
 #[test]
 fn exhausted_limits_use_the_cpu_and_name_the_resource() {
     let (scene, expected) = plain(Page::default(), view(1.));
@@ -426,6 +456,36 @@ fn cpu(scene: &Scene) -> Vec<u8> {
         .unwrap()
 }
 
+/// One transition for each way in which the shader orders, flips and moves pixels.
+const MORE: [TransitionEffect; 20] = {
+    use TransitionEffect::{CutThroughBlack, Move, Reveal};
+    [
+        CutThroughBlack,
+        Move(PageMove::Push, Side::Down),
+        Move(PageMove::Cover, Side::UpRight),
+        Move(PageMove::Cover, Side::Down),
+        Move(PageMove::Uncover, Side::DownLeft),
+        Reveal(Shape::Wipe(Side::Right)),
+        Reveal(Shape::Wipe(Side::Down)),
+        Reveal(Shape::Barn {
+            vertical: false,
+            out: false,
+        }),
+        Reveal(Shape::Strips(Side::DownLeft)),
+        Reveal(Shape::Strips(Side::UpRight)),
+        Reveal(Shape::Circle { out: true }),
+        Reveal(Shape::Circle { out: false }),
+        Reveal(Shape::Diamond { out: true }),
+        Reveal(Shape::Plus { out: false }),
+        Reveal(Shape::Box { out: true }),
+        Reveal(Shape::Box { out: false }),
+        Reveal(Shape::Wedge),
+        Reveal(Shape::Wheel { spokes: 3 }),
+        Reveal(Shape::RandomBars { vertical: false }),
+        Reveal(Shape::RandomBars { vertical: true }),
+    ]
+};
+
 #[test]
 fn page_transitions_are_exact_and_cost_one_quad_per_frame() {
     let view = view(1.);
@@ -453,7 +513,7 @@ fn page_transitions_are_exact_and_cost_one_quad_per_frame() {
                 let frame = show(&mut presenter, page);
                 read(&gpu, &frame)
             });
-            for effect in TransitionEffect::PRESETS {
+            for effect in TransitionEffect::PRESETS.into_iter().chain(MORE) {
                 for (step, at) in [0, 1, 333, 500, 501, 999, 1000].into_iter().enumerate() {
                     let passage = Passage::new(effect, at, 1000).unwrap();
                     let scene = Scene::between(old.clone(), new.clone(), passage).unwrap();

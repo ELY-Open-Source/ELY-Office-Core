@@ -1,7 +1,7 @@
 use ::image::codecs::jpeg::JpegEncoder;
 use ::image::{ExtendedColorType, ImageEncoder};
 
-use super::{ImageError, ImageFormat, ImagePage, decode};
+use super::{ImageError, ImageFormat, ImagePage, decode, dimensions};
 
 const RED: [u8; 4] = [255, 0, 0, 255];
 const BLUE: [u8; 4] = [0, 0, 255, 255];
@@ -17,6 +17,13 @@ fn invalid(bytes: &[u8], format: ImageFormat) {
         decode(bytes, format),
         Err(ImageError::InvalidData)
     ));
+}
+
+/// The header must give the size of the decoded picture.
+fn sized(bytes: &[u8], format: ImageFormat) {
+    let page = decode(bytes, format).unwrap();
+    let size = dimensions(bytes, format).unwrap();
+    assert_eq!(size, (page.width, page.height));
 }
 
 fn indexed_png(rows: [u8; 2]) -> Vec<u8> {
@@ -44,6 +51,13 @@ fn indexed_png_checks_used_indices_and_keeps_straight_alpha() {
     );
     invalid(&indexed_png([0x87, 0x13]), ImageFormat::Png);
     invalid(&png[..png.len() - 5], ImageFormat::Png);
+    sized(&png, ImageFormat::Png);
+    // Pixels are not looked at, but a file cut short is noticed at every length.
+    let wrong_index = indexed_png([0x87, 0x13]);
+    assert_eq!(dimensions(&wrong_index, ImageFormat::Png).unwrap(), (3, 2));
+    for end in 0..png.len() {
+        assert!(dimensions(&png[..end], ImageFormat::Png).is_err(), "{end}");
+    }
 }
 
 #[test]
@@ -112,6 +126,7 @@ fn jpeg_exif_orients_each_corner_and_swaps_dimensions_only_on_quarter_turns() {
         (7, [235, 105, 195, 65, 145, 15]),
         (8, [105, 235, 65, 195, 15, 145]),
     ] {
+        sized(&jpeg(tag), ImageFormat::Jpeg);
         let page = decode(&jpeg(tag), ImageFormat::Jpeg).unwrap();
         let dimensions = if tag < 5 { (3, 2) } else { (2, 3) };
         assert_eq!((page.width, page.height), dimensions);
@@ -123,6 +138,10 @@ fn jpeg_exif_orients_each_corner_and_swaps_dimensions_only_on_quarter_turns() {
     }
     let bytes = jpeg(1);
     invalid(&bytes[..bytes.len() - 2], ImageFormat::Jpeg);
+    assert!(matches!(
+        dimensions(&bytes[..bytes.len() - 2], ImageFormat::Jpeg),
+        Err(ImageError::InvalidData)
+    ));
 }
 
 const GIF: &[u8] = &[

@@ -3,6 +3,7 @@ use crate::{FileFormat, Input, Package};
 use eoc_model::{Drawing, Shape};
 
 mod calls;
+mod custom;
 mod native;
 mod steps;
 mod targets;
@@ -406,7 +407,7 @@ fn native_nested_click_group_keeps_unknown_effects_and_their_source_positions() 
             .unwrap();
         let spid = art::property(shape, p)?.unwrap().attribute("id").unwrap();
         let unknown = format!(
-            r#"<p:cTn id="9" nodeType="clickEffect" presetClass="entr" presetID="999"><p:childTnLst><p:animRot by="90"><p:cBhvr><p:cTn id="10" dur="256"/><p:tgtEl><p:spTgt spid="{spid}"/></p:tgtEl></p:cBhvr></p:animRot></p:childTnLst></p:cTn>"#
+            r#"<p:cTn id="9" nodeType="clickEffect" presetClass="entr" presetID="999"><p:childTnLst><p:animEffect transition="in" filter="pixelate"><p:cBhvr><p:cTn id="10" dur="256"/><p:tgtEl><p:spTgt spid="{spid}"/></p:tgtEl></p:cBhvr></p:animEffect></p:childTnLst></p:cTn>"#
         );
         let timing = format!(
             r#"<p:timing xmlns:p="{p}"><p:tnLst><p:par><p:cTn id="1" nodeType="tmRoot" dur="indefinite"><p:childTnLst>
@@ -490,6 +491,7 @@ fn path_origin_edit_mode_and_powerpoint_hints_survive_an_edit() -> Result<()> {
                 angle: 5_400_000,
                 center: Some([-1979, 12500]),
                 points: "AA".into(),
+                preset: item.motion.preset,
             }
         );
         path = path.reversed_path().map_err(Error::from)?;

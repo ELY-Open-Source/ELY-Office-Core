@@ -1,5 +1,5 @@
 use super::*;
-use eoc_model::{DiagnosticKind, EditTarget, Location};
+use eoc_model::{EditTarget, Impact, Location};
 use std::sync::Arc;
 
 pub(crate) fn report(
@@ -21,7 +21,7 @@ pub(crate) fn report(
         .map(|(class, id)| format!("{class} {id}"));
     match preset.or(numbered.as_deref()) {
         Some(effect) => model.report_slide_effect(page, location, effect)?,
-        None => model.report_slide(page, DiagnosticKind::UnsupportedObject, location)?,
+        None => model.report_off_slide(page, location, Impact::NotOnSlide)?,
     }
     Ok(())
 }

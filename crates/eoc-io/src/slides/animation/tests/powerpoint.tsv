@@ -15,6 +15,7 @@ WipeIn	Up	entr	22	4	in:wipe(down)
 WipeIn	Right	entr	22	8	in:wipe(left)
 FloatIn	-	entr	42	0	in:fade; ppt_x #ppt_x > #ppt_x; ppt_y #ppt_y+.1 > #ppt_y
 FloatIn	Down	entr	47	0	in:fade; ppt_x #ppt_x > #ppt_x; ppt_y #ppt_y-.1 > #ppt_y
+ZoomIn	-	entr	23	16	ppt_w 0 > #ppt_w; ppt_h 0 > #ppt_h
 GrowShrink	-	emph	6	0	by 150000
 FadeOut	-	exit	10	0	out:fade
 FlyOut	Down	exit	2	4	base ppt_x ppt_x > ppt_x; base ppt_y ppt_y > 1+ppt_h/2

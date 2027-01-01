@@ -178,6 +178,65 @@ pub(crate) fn declaration<'a, 's>(root: Node<'a, 's>, main: &str) -> Result<Node
     specific.or(default).ok_or(Error::InvalidPackage)
 }
 
+struct Declared {
+    kind: Option<String>,
+    repeated: bool,
+}
+
+/// The content types of a package, with the same answers as `declaration`.
+struct ContentTypes {
+    parts: BTreeMap<String, Declared>,
+    extensions: BTreeMap<String, Declared>,
+}
+
+impl ContentTypes {
+    fn read(root: Node<'_, '_>) -> Self {
+        let mut types = Self {
+            parts: BTreeMap::new(),
+            extensions: BTreeMap::new(),
+        };
+        for node in root.children().filter(Node::is_element) {
+            let (map, key) = if node.has_tag_name((NS, "Override")) {
+                let name = node.attribute("PartName");
+                let name = name.and_then(|name| name.strip_prefix('/'));
+                (&mut types.parts, name.map(str::to_owned))
+            } else if node.has_tag_name((NS, "Default")) {
+                let extension = node.attribute("Extension");
+                (
+                    &mut types.extensions,
+                    extension.map(str::to_ascii_lowercase),
+                )
+            } else {
+                continue;
+            };
+            let Some(key) = key else { continue };
+            let kind = node.attribute("ContentType").map(str::to_owned);
+            map.entry(key)
+                .and_modify(|known| known.repeated = true)
+                .or_insert(Declared {
+                    kind,
+                    repeated: false,
+                });
+        }
+        types
+    }
+
+    fn find(&self, part: &str) -> Option<&str> {
+        let specific = self.parts.get(part);
+        let default = part
+            .rsplit_once('.')
+            .and_then(|(_, extension)| self.extensions.get(&extension.to_ascii_lowercase()));
+        if [specific, default]
+            .into_iter()
+            .flatten()
+            .any(|d| d.repeated)
+        {
+            return None;
+        }
+        specific.or(default)?.kind.as_deref()
+    }
+}
+
 pub(crate) struct Opc<'a> {
     pub(crate) class: Conformance,
     pub(crate) main: &'a str,
@@ -189,6 +248,7 @@ pub(crate) struct Opc<'a> {
     pub(super) write_protected: bool,
     pub(super) content_type: String,
     tree: Document<'a>,
+    types: ContentTypes,
 }
 
 impl<'a> Opc<'a> {
@@ -260,6 +320,7 @@ impl<'a> Opc<'a> {
             write_protected: false,
             content_type: content_type.to_owned(),
             tree,
+            types: ContentTypes::read(root),
         };
         book.write_protected = reservation::read(&book, book.tree.root_element())?;
         Ok(book)
@@ -272,6 +333,10 @@ impl<'a> Opc<'a> {
 
     pub(crate) fn xml(&self, name: &str) -> Result<&'a str> {
         self.parts.text(name)
+    }
+
+    pub(crate) fn declared_type(&self, part: &str) -> Result<&str> {
+        self.types.find(part).ok_or(Error::InvalidPackage)
     }
 
     pub(crate) fn hyperlink_fragment(&self, from: &str, id: &str) -> Option<&str> {

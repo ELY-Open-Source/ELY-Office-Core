@@ -8,7 +8,7 @@ use std::sync::Arc;
 use eoc_model::{
     DiagnosticKind, Drawing, Model, Object, Picture, PictureData, PictureLayout, Shape,
 };
-use eoc_render::{ImageError, ImageFormat, picture_data};
+use eoc_render::{ImageError, ImageFormat, stored_picture};
 use roxmltree::Node;
 
 use super::slides::{self, GraphicStyles, PRESENTATION};
@@ -200,7 +200,7 @@ impl<'a, 'i> Reader<'a, 'i> {
             let text: String = value.children().filter_map(|n| n.text()).collect();
             let bytes = crate::external::decode_image_data(&text, budget)?;
             budget = budget.checked_sub(bytes.len()).ok_or(Error::Limit)?;
-            picture_data(Arc::from(bytes))?
+            stored_picture(Arc::from(bytes))?
         } else {
             let name = path(image)?;
             if let Some(data) = self.cache.get(&name) {
@@ -214,7 +214,7 @@ impl<'a, 'i> Reader<'a, 'i> {
                 let bytes = self.parts.bytes(&name)?;
                 budget = budget.checked_sub(bytes.len()).ok_or(Error::Limit)?;
                 check_type(ImageFormat::detect(bytes)?, media)?;
-                let data = picture_data(Arc::from(bytes))?;
+                let data = stored_picture(Arc::from(bytes))?;
                 *remaining -= bytes.len();
                 self.cache.insert(name, data.clone());
                 data

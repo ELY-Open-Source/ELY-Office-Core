@@ -1,5 +1,7 @@
 use super::*;
-use crate::opc::{blank, verify};
+use crate::opc::{TYPES, blank, declaration, verify};
+use crate::xml::parse;
+use eoc_render::picture_data;
 
 const SLIDE: &str = "ppt/slides/slide1.xml";
 const RELS: &str = "ppt/slides/_rels/slide1.xml.rels";
@@ -145,6 +147,43 @@ fn first_docx_picture_creates_only_the_required_relationship_part() -> Result<()
             out.text(book.main)?.replace("pic:pic", "pic:other"),
         )?;
         assert_eq!(verify::check(&book, &invalid), Err(Error::Unrepresentable));
+    }
+    Ok(())
+}
+
+#[test]
+fn content_types_answer_like_the_declarations_they_came_from() -> Result<()> {
+    let mut parts = blank(DocumentApp::Show, Conformance::Transitional)?;
+    let types = parts.text(TYPES)?.replace(
+        "</Types>",
+        r#"<Default Extension="PNG" ContentType="image/png"/><Default Extension="gif" ContentType="image/gif"/>
+<Default Extension="Gif" ContentType="image/gif"/><Default Extension="bin"/>
+<Override PartName="/a/own.png" ContentType="image/x-own"/><Override PartName="/a/own.bin" ContentType="x/own"/>
+<Override PartName="/a/twice.png" ContentType="a/b"/><Override PartName="/a/twice.png" ContentType="a/b"/>
+<Override PartName="/a/own.gif" ContentType="image/x-own"/></Types>"#,
+    );
+    parts.set(TYPES, types)?;
+    let book = Opc::open(&parts)?;
+    let xml = parse(book.xml(TYPES)?)?;
+    for name in [
+        SLIDE,
+        RELS,
+        book.main,
+        "a/b.png",
+        "a/b.PNG",
+        "a/own.png",
+        "a/own.bin",
+        "a/b.bin",
+        "a/twice.png",
+        "a/b.gif",
+        "a/own.gif",
+        "a/none",
+        "a/b.none",
+    ] {
+        let expected = declaration(xml.root_element(), name)
+            .ok()
+            .and_then(|node| node.attribute("ContentType"));
+        assert_eq!(book.declared_type(name).ok(), expected, "{name}");
     }
     Ok(())
 }

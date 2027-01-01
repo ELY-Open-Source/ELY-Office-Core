@@ -25,6 +25,8 @@ pub struct MotionGuide {
     /// Thousandths of a percent of the slide dimensions.
     pub center: Option<[i32; 2]>,
     pub points: String,
+    /// The number of the PowerPoint preset that the path came from, or 0 for a path of its own.
+    pub preset: u32,
 }
 
 enum Step {

@@ -63,18 +63,17 @@ fn page(
     Ok(found)
 }
 
-pub(crate) fn read(parts: &Parts, model: &mut Model, start: usize) -> Result<()> {
-    let book = Opc::open(parts)?;
-    let names = paths(&book)?;
+pub(crate) fn read(book: &Opc<'_>, model: &mut Model, start: usize) -> Result<()> {
+    let names = paths(book)?;
     let active = names
         .get(start..)
         .and_then(|p| p.get(..model.slides().len()))
         .ok_or(Error::InvalidSlideIndex)?;
-    let types = parse(parts.text(TYPES)?)?;
+    let types = parse(book.parts.text(TYPES)?)?;
     let mut reader = Reader {
-        book: &book,
+        book,
         types: types.root_element(),
-        files: Resources::new(parts),
+        files: Resources::new(book.parts),
     };
     for (index, path) in active.iter().enumerate() {
         let source = book.xml(path)?;
@@ -107,7 +106,7 @@ pub(crate) fn read(parts: &Parts, model: &mut Model, start: usize) -> Result<()>
                 Error::Unrepresentable
                 | Error::Unsupported
                 | Error::Model(eoc_model::ModelError::InvalidMedia),
-            ) => model.report_slide(slide, DiagnosticKind::UnsupportedObject, location)?,
+            ) => model.report_off_slide(slide, location, eoc_model::Impact::NotOnSlide)?,
             Err(code) => return Err(code),
         }
     }

@@ -3,7 +3,9 @@ use std::num::NonZeroU64;
 
 use png::{ColorType, Transformations};
 
-use super::{ImageError, ImagePage, MAX_PIXEL_BYTES, canvas, color, packed_index, pixel_bytes};
+use super::{
+    ImageError, ImagePage, MAX_PIXEL_BYTES, canvas, color, field, packed_index, pixel_bytes,
+};
 
 struct Frame {
     left: usize,
@@ -94,7 +96,9 @@ fn gif_error(error: gif::DecodingError) -> ImageError {
     }
 }
 
-pub(super) fn png(data: &[u8]) -> Result<ImagePage, ImageError> {
+type PngReader<'a> = png::Reader<Cursor<&'a [u8]>>;
+
+fn png_reader(data: &[u8]) -> Result<(PngReader<'_>, u32, u32), ImageError> {
     let limits = png::Limits {
         bytes: MAX_PIXEL_BYTES,
     };
@@ -108,7 +112,27 @@ pub(super) fn png(data: &[u8]) -> Result<ImagePage, ImageError> {
     if header.color_type != ColorType::Indexed {
         decoder.set_transformations(Transformations::ALPHA | Transformations::STRIP_16);
     }
-    let mut reader = decoder.read_info().map_err(png_error)?;
+    let reader = decoder.read_info().map_err(png_error)?;
+    Ok((reader, width, height))
+}
+
+/// Reads everything before the pixels and follows the chunks to the end of the file.
+pub(super) fn png_size(data: &[u8]) -> Result<(u32, u32), ImageError> {
+    let (_, width, height) = png_reader(data)?;
+    let mut chunks = data.get(8..).ok_or(ImageError::InvalidData)?;
+    loop {
+        let size = u32::from_be_bytes(field(chunks, 0)?) as usize;
+        let tag: [u8; 4] = field(chunks, 4)?;
+        let end = size.checked_add(12).ok_or(ImageError::InvalidData)?;
+        chunks = chunks.get(end..).ok_or(ImageError::InvalidData)?;
+        if &tag == b"IEND" {
+            return Ok((width, height));
+        }
+    }
+}
+
+pub(super) fn png(data: &[u8]) -> Result<ImagePage, ImageError> {
+    let (mut reader, width, height) = png_reader(data)?;
     // A separate APNG poster precedes the first animation frame.
     if reader.info().animation_control.is_some() && reader.info().frame_control.is_none() {
         reader.next_frame_info().map_err(png_error)?;

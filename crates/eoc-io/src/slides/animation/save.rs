@@ -141,6 +141,8 @@ fn known(n: Node<'_, '_>, p: &str, a: &str, ids: &BTreeSet<usize>) -> bool {
                 | "bldAsOne"
                 | "bldOleChart"
                 | "cmd"
+                | "animRot"
+                | "intVal"
         ))
         || n.has_tag_name((a, "chart"))
         || n.has_tag_name((a, "bldChart"))
@@ -204,6 +206,14 @@ fn known(n: Node<'_, '_>, p: &str, a: &str, ids: &BTreeSet<usize>) -> bool {
                         | "rev"
                         | "uiExpand"
                         | "backwards"
+                        | "by"
+                        | "fmla"
+                        | "tmFilter"
+                        | "spd"
+                        | "accumulate"
+                        | "zoomContents"
+                        | "rctx"
+                        | "prLst"
                         | "cmd"
                 )
         })
@@ -462,6 +472,12 @@ pub(in crate::slides) fn fallback(timing: Node<'_, '_>, p: &str) -> Result<Strin
             edits.replace(seq.range(), String::new());
         }
     }
+    let gone = |n: Node<'_, '_>| cuts.iter().any(|cut| n.ancestors().any(|n| n == *cut));
+    for command in timing.descendants() {
+        if calls::from_bookmark(command, p) && !gone(command) {
+            calls::without_bookmark(command, p, &mut edits)?;
+        }
+    }
     for item in builds::orphans(timing, p, &cuts, false)? {
         edits.replace(item.range(), String::new());
     }
@@ -481,7 +497,10 @@ pub(in crate::slides) fn sync(source: String, p: &str) -> Result<String> {
         let wrapper = choice.parent_element().ok_or(Error::Unrepresentable)?;
         let backup = required(required(wrapper, MC, "Fallback")?, p, "timing")?;
         edits.replace(backup.range(), fallback(node, p)?);
-    } else if node.descendants().any(|n| n.has_tag_name((P14, "bmkTgt"))) {
+    } else if node
+        .descendants()
+        .any(|n| n.has_tag_name((P14, "bmkTgt")) || calls::from_bookmark(n, p))
+    {
         let actual = &source[node.range()];
         let backup = fallback(node, p)?;
         edits.replace(node.range(),format!(r#"<mc:AlternateContent xmlns:mc="{MC}" xmlns:p14="{P14}"><mc:Choice Requires="p14">{actual}</mc:Choice><mc:Fallback>{backup}</mc:Fallback></mc:AlternateContent>"#));

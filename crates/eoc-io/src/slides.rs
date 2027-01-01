@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
-use eoc_model::{DiagnosticKind, Drawing, Location, Model, Object, ObjectId, Shape};
+use eoc_model::{DiagnosticKind, Drawing, Impact, Location, Model, Object, ObjectId, Shape};
 use roxmltree::{Document, Node};
 
 use crate::opc::{Builder, Opc};
@@ -319,6 +319,15 @@ fn diagnose(
     object: Option<ObjectId>,
     model: &mut Model,
 ) -> Result<()> {
+    if object.is_none() && design::empty_placeholder(shape, book.class)? {
+        let page = *model.slides().last().ok_or(Error::InvalidPackage)?;
+        let location = Location::Source {
+            part: Arc::clone(path),
+            bytes: shape.range(),
+            object,
+        };
+        return Ok(model.report_off_slide(page, location, Impact::NotOnSlide)?);
+    }
     let a = book.class.drawing();
     let line = object.is_some() && art::line::read(shape, book.class)?.is_some();
     let mut report = |kind, node: Node<'_, '_>| {

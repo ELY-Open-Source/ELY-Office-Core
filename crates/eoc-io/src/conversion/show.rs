@@ -1,7 +1,7 @@
 use eoc_model::{
-    AnimationBuild, AnimationStart, DiagnosticKind, Location, MediaCall, MediaSource, Model,
-    MotionOrigin, ObjectId, ShowAction, ShowKind, ShowPages, SlideAnimation, SlideId,
-    SlideTransition, Snapshot, TransitionEffect,
+    AnimationBuild, AnimationEffect, AnimationStart, DiagnosticKind, Location, MediaCall,
+    MediaSource, Model, MotionOrigin, ObjectId, ShowAction, ShowKind, ShowPages, SlideAnimation,
+    SlideId, SlideTransition, Snapshot, TransitionEffect,
 };
 
 use super::{ConversionDifference, ConversionEffect, ConversionSubject};
@@ -12,6 +12,8 @@ pub enum ShowConflictKind {
     UnknownTransition,
     /// Saving in place never swaps the effect. A conversion lists it as a difference instead.
     Morph,
+    /// OpenDocument has no name for this effect. A conversion treats it like Morph.
+    ForeignTransition,
     /// OpenDocument stores one click rule for the whole presentation.
     MixedAdvanceClick,
     /// Position in the page's animation list.
@@ -50,7 +52,12 @@ pub(crate) fn expressible(item: &SlideAnimation, odp: bool) -> bool {
         {
             return false;
         }
-        if item.effect.media_call() == Some(MediaCall::Pause) {
+        if item.effect.media_call() == Some(MediaCall::Pause)
+            || matches!(
+                item.effect,
+                AnimationEffect::Custom(_) | AnimationEffect::PlayBookmark(_)
+            )
+        {
             return false;
         }
         let placed = item.motion.origin == MotionOrigin::Parent || item.motion.fixed;
@@ -104,7 +111,7 @@ fn pages(
     found: &mut Vec<ShowConflict>,
 ) -> Result<()> {
     use ShowConflictKind::{
-        Animation, CustomShowAction, MixedAdvanceClick, Morph, UnknownTransition,
+        Animation, CustomShowAction, ForeignTransition, MixedAdvanceClick, Morph, UnknownTransition,
     };
     let mut rule = None;
     for &slide in model.slides() {
@@ -120,8 +127,12 @@ fn pages(
         if foreign && transition.effect == TransitionEffect::Unknown {
             add(None, UnknownTransition);
         }
-        if odp && !converts && matches!(transition.effect, TransitionEffect::Morph(_)) {
-            add(None, Morph);
+        if odp && !converts {
+            match transition.effect {
+                TransitionEffect::Morph(_) => add(None, Morph),
+                effect if foreign_to_odf(effect) => add(None, ForeignTransition),
+                _ => {}
+            }
         }
         if odp && *rule.get_or_insert(transition.advance_click) != transition.advance_click {
             add(None, MixedAdvanceClick);
@@ -158,23 +169,28 @@ fn pages(
     Ok(())
 }
 
-/// ODF has no Morph. PowerPoint's own fallback for other readers is a smooth fade.
-pub(super) fn without_morph(
+pub(super) fn foreign_to_odf(effect: TransitionEffect) -> bool {
+    effect != TransitionEffect::Unknown && !crate::odf::slides::transition::storable(effect)
+}
+
+/// ODF has no Morph and no names for some other effects. PowerPoint's own fallback for readers
+/// that do not know an effect is a smooth fade.
+pub(super) fn without_foreign_transitions(
     source: &Snapshot,
     materialized: Option<Snapshot>,
     differences: &mut Vec<ConversionDifference>,
 ) -> Result<Option<Snapshot>> {
-    let morphs = |model: &Model| -> Result<Vec<(SlideId, SlideTransition)>> {
+    let foreign = |model: &Model| -> Result<Vec<(SlideId, SlideTransition)>> {
         let mut found = Vec::new();
         for &slide in model.slides() {
             let transition = *model.slide_transition(slide)?;
-            if matches!(transition.effect, TransitionEffect::Morph(_)) {
+            if foreign_to_odf(transition.effect) {
                 found.push((slide, transition));
             }
         }
         Ok(found)
     };
-    let listed = morphs(source.model())?;
+    let listed = foreign(source.model())?;
     if listed.is_empty() {
         return Ok(materialized);
     }
@@ -183,7 +199,7 @@ pub(super) fn without_morph(
         effect: ConversionEffect::Flatten,
     }));
     let base = materialized.as_ref().unwrap_or(source);
-    let pages = morphs(base.model())?;
+    let pages = foreign(base.model())?;
     let output = base.preview_edit(|tx| {
         for (slide, transition) in pages {
             tx.set_slide_transition(

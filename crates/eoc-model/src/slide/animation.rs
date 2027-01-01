@@ -1,19 +1,27 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
+use std::sync::Arc;
 
 use super::{BoxDesign, SlideId};
 use crate::{
     ChangeSet, EditTarget, Model, ModelError, ObjectId, SlideSize, Transaction, VectorPath,
 };
 
+mod behavior;
 mod branch;
+mod formula;
 mod media;
 mod path;
 mod schedule;
 mod targets;
 mod units;
 
+pub use behavior::{
+    AnimatedProperty, AnimatedState, BEHAVIOR_SCALE, Behavior, BehaviorChange, BehaviorKey,
+    CustomEffect, EffectClass, PropertyCourse, RevealPattern, TURN_SCALE,
+};
 pub use branch::{AnimationBranch, AnimationNext, AnimationRestart};
+pub use formula::{AnimatedBox, AnimationFormula, FormulaInput};
 pub use media::MediaCall;
 pub use path::{MotionGuide, MotionOrigin};
 pub use schedule::{AnimationClock, AnimationCue};
@@ -53,6 +61,10 @@ pub enum AnimationEffect {
     Path(String),
     /// Has no look of its own. Its target must be a media object.
     Media(MediaCall),
+    /// Starts its target, a media object, at the bookmark of this name.
+    PlayBookmark(String),
+    /// Does what its behaviors say. Its duration is theirs.
+    Custom(Arc<CustomEffect>),
 }
 
 impl AnimationEffect {
@@ -77,7 +89,7 @@ impl AnimationEffect {
         matches!(
             self,
             Self::Appear | Self::FadeIn | Self::FlyIn | Self::WipeIn | Self::ZoomIn | Self::FloatIn
-        )
+        ) || self.class() == Some(EffectClass::Entrance)
     }
 
     pub fn exit(&self) -> bool {
@@ -89,7 +101,14 @@ impl AnimationEffect {
                 | Self::WipeOut
                 | Self::ZoomOut
                 | Self::FloatOut
-        )
+        ) || self.class() == Some(EffectClass::Exit)
+    }
+
+    fn class(&self) -> Option<EffectClass> {
+        match self {
+            Self::Custom(effect) => Some(effect.class),
+            _ => None,
+        }
     }
 }
 
@@ -239,7 +258,7 @@ impl SlideAnimation {
                 check(*media)?;
                 if !model
                     .slide_media(*media)?
-                    .is_some_and(|m| m.bookmarks.iter().any(|mark| mark.name == *name))
+                    .is_some_and(|m| m.bookmark_ms(name).is_some())
                 {
                     return Err(ModelError::InvalidAnimation);
                 }
@@ -273,14 +292,18 @@ impl SlideAnimation {
                 _ => return Err(ModelError::InvalidAnimation),
             }
         }
+        let size = model.slide_size().unwrap_or(SlideSize {
+            width_emu: 1,
+            height_emu: 1,
+        });
+        if let AnimationEffect::Custom(effect) = &self.effect {
+            effect.validate(size)?;
+            if u64::from(self.duration_ms) != effect.length_ms() {
+                return Err(ModelError::InvalidAnimation);
+            }
+        }
         if let AnimationEffect::Path(text) = &self.effect {
-            VectorPath::motion(
-                text,
-                model.slide_size().unwrap_or(SlideSize {
-                    width_emu: 1,
-                    height_emu: 1,
-                }),
-            )?;
+            VectorPath::motion(text, size)?;
         } else if self.motion != MotionGuide::default() {
             return Err(ModelError::InvalidAnimation);
         }

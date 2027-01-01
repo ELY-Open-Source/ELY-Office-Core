@@ -21,7 +21,10 @@ fn direction(name: &str) -> Option<Direction> {
 /// The behaviors of an effect in the notation of the answers, without its visibility changes.
 fn behaviors(time: Node<'_, '_>, p: &str) -> String {
     let value = |node: Node<'_, '_>, name: &str| {
-        let texts = node.descendants().filter(|n| n.has_tag_name((p, name)));
+        let numbers = "fltVal";
+        let texts = node
+            .descendants()
+            .filter(|n| n.has_tag_name((p, name)) || n.has_tag_name((p, numbers)));
         texts
             .map(|n| n.attribute("val").unwrap().to_owned())
             .collect::<Vec<_>>()
@@ -72,7 +75,7 @@ fn presets_use_the_numbers_sides_and_formulas_of_powerpoint() -> Result<()> {
         .filter(|line| !line.starts_with('#'))
         .map(|line| line.split('\t').collect())
         .collect();
-    assert_eq!(rows.len(), 24);
+    assert_eq!(rows.len(), 25);
     let make = |_, shape| {
         let item = |row: &Vec<&str>| EffectNode {
             direction: direction(row[1]),
@@ -130,30 +133,24 @@ fn a_blink_lasts_as_long_as_its_effect() -> Result<()> {
 }
 
 /// The Float of PowerPoint 2003 turns and swings, and the zooms by four are other effects.
+/// They play by what their behaviors say.
 #[test]
-fn older_floats_are_named_and_other_zooms_are_not_mistaken() -> Result<()> {
+fn older_floats_and_other_zooms_are_not_mistaken_for_the_presets() -> Result<()> {
     for class in CLASSES {
         let kind = FileFormat::Pptx(class);
         let make =
             |effect: Effect| sample(kind, move |_, shape| vec![EffectNode::new(shape, effect)]);
-        for (effect, from, to, known) in [
-            (
-                Effect::FloatIn,
-                r#"presetID="42""#,
-                r#"presetID="30""#,
-                true,
-            ),
+        for (effect, from, to) in [
+            (Effect::FloatIn, r#"presetID="42""#, r#"presetID="30""#),
             (
                 Effect::ZoomIn,
                 r#"presetSubtype="16""#,
                 r#"presetSubtype="32""#,
-                false,
             ),
             (
                 Effect::ZoomOut,
                 r#"presetSubtype="32""#,
                 r#"presetSubtype="16""#,
-                false,
             ),
         ] {
             let mut parts = make(effect.clone())?;
@@ -165,12 +162,13 @@ fn older_floats_are_named_and_other_zooms_are_not_mistaken() -> Result<()> {
             let state = doc.snapshot()?;
             let model = state.model();
             let items = model.slide_animations(model.slides()[0])?;
-            assert_eq!(items.len(), usize::from(known), "{effect:?}");
+            assert_eq!(items.len(), 1, "{effect:?}");
+            assert!(matches!(items[0].effect, Effect::Custom(_)), "{effect:?}");
             let reported = model
                 .diagnostics()
                 .filter(|d| d.kind != DiagnosticKind::MissingFont)
                 .count();
-            assert_eq!(reported, 1, "{effect:?}");
+            assert_eq!(reported, 0, "{effect:?}");
         }
     }
     Ok(())

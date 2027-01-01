@@ -28,6 +28,41 @@ impl Batch {
         Ok(batch)
     }
 
+    /// The elements around the runs of a change. A change of format has none.
+    pub(super) fn wrap(&mut self, item: &Revision, ns: &str) -> Result<(String, String)> {
+        let tag = match item.kind {
+            RevisionKind::Insertion => "ins",
+            RevisionKind::Deletion { .. } => "del",
+            RevisionKind::MoveFrom { .. } => "moveFrom",
+            RevisionKind::MoveTo => "moveTo",
+            RevisionKind::Formatting { .. } => return Ok(Default::default()),
+        };
+        let data = attributes(item)?;
+        let mut head = String::new();
+        let mut tail = format!("</w:{tag}>");
+        if matches!(tag, "moveFrom" | "moveTo") {
+            if item.created_unix_ms.is_none() {
+                return Err(Error::Unrepresentable);
+            }
+            let name = self.move_name(item.id)?;
+            let key = self.ids.allocate()?;
+            head = format!(r#"<w:{tag}RangeStart{ns} w:id="{key}" w:name="{name}"{data}/>"#);
+            tail.push_str(&format!(r#"<w:{tag}RangeEnd{ns} w:id="{key}"/>"#));
+        }
+        let id = self.ids.allocate()?;
+        head.push_str(&format!(r#"<w:{tag}{ns} w:id="{id}"{data}>"#));
+        Ok((head, tail))
+    }
+
+    /// The mark of a changed format, with the properties that the run had before.
+    pub(super) fn prior(&mut self, item: &Revision, ns: &str, inner: &str) -> Result<String> {
+        let data = attributes(item)?;
+        let id = self.ids.allocate()?;
+        Ok(format!(
+            r#"<w:rPrChange{ns} w:id="{id}"{data}><w:rPr>{inner}</w:rPr></w:rPrChange>"#
+        ))
+    }
+
     fn move_name(&mut self, id: RevisionId) -> Result<String> {
         if let Some(name) = self.names.get(&id) {
             return attr(name);
@@ -40,6 +75,15 @@ impl Batch {
                 return Ok(name);
             }
         }
+    }
+}
+
+/// The namespace declaration that generated elements with the prefix w need below this paragraph.
+pub(super) fn declaration(p: Node<'_, '_>, w: &str) -> String {
+    if p.lookup_namespace_uri(Some("w")) == Some(w) {
+        String::new()
+    } else {
+        format!(r#" xmlns:w="{w}""#)
     }
 }
 
@@ -128,7 +172,11 @@ fn attributes(revision: &Revision) -> Result<String> {
     Ok(data)
 }
 
-fn format_at(formats: &[TextFormat], at: usize, limit: usize) -> (Option<&Format>, usize) {
+pub(super) fn format_at(
+    formats: &[TextFormat],
+    at: usize,
+    limit: usize,
+) -> (Option<&Format>, usize) {
     let index = formats.partition_point(|r| r.bytes.end <= at);
     match formats.get(index) {
         Some(run) if run.bytes.start <= at => (Some(&run.format), limit.min(run.bytes.end)),
@@ -169,12 +217,8 @@ impl Writer<'_, '_, '_> {
                     end - change.bytes.start,
                 );
                 end = change.bytes.start + stop;
-                let data = attributes(change)?;
                 let prior = self.format(old)?;
-                let id = self.batch.ids.allocate()?;
-                properties.push_str(&format!(
-                    r#"<w:rPrChange w:id="{id}"{data}><w:rPr>{prior}</w:rPr></w:rPrChange>"#
-                ));
+                properties.push_str(&self.batch.prior(change, "", &prior)?);
             }
             if end <= cursor {
                 return Err(Error::Unrepresentable);
@@ -200,37 +244,8 @@ impl Writer<'_, '_, '_> {
     }
 
     fn begin(&mut self, item: &Revision) -> Result<String> {
-        let tag = match item.kind {
-            RevisionKind::Insertion => "ins",
-            RevisionKind::Deletion { .. } => "del",
-            RevisionKind::MoveFrom { .. } => "moveFrom",
-            RevisionKind::MoveTo => "moveTo",
-            RevisionKind::Formatting { .. } => return Ok(String::new()),
-        };
-        let data = attributes(item)?;
-        let range = if matches!(
-            item.kind,
-            RevisionKind::MoveFrom { .. } | RevisionKind::MoveTo
-        ) {
-            if item.created_unix_ms.is_none() {
-                return Err(Error::Unrepresentable);
-            }
-            let name = self.batch.move_name(item.id)?;
-            let key = self.batch.ids.allocate()?;
-            self.push(&format!(
-                r#"<w:{tag}RangeStart{} w:id="{key}" w:name="{name}"{data}/>"#,
-                self.ns
-            ))?;
-            Some(key)
-        } else {
-            None
-        };
-        let id = self.batch.ids.allocate()?;
-        self.push(&format!(r#"<w:{tag}{} w:id="{id}"{data}>"#, self.ns))?;
-        let mut tail = format!("</w:{tag}>");
-        if let Some(key) = range {
-            tail.push_str(&format!(r#"<w:{tag}RangeEnd{} w:id="{key}"/>"#, self.ns));
-        }
+        let (head, tail) = self.batch.wrap(item, &self.ns)?;
+        self.push(&head)?;
         Ok(tail)
     }
 
@@ -322,11 +337,7 @@ pub(super) fn paragraph(
     if !props.controls.is_empty() || !props.characters.is_empty() {
         return Err(Error::Unrepresentable);
     }
-    let ns = if p.lookup_namespace_uri(Some("w")) == Some(w) {
-        String::new()
-    } else {
-        format!(r#" xmlns:w="{w}""#)
-    };
+    let ns = declaration(p, w);
     let mut writer = Writer {
         p,
         w,

@@ -284,7 +284,7 @@ pub(super) fn iterate(value: &EffectNode) -> String {
 
 struct Group {
     key: Key,
-    preset: (&'static str, u8),
+    preset: (&'static str, u32),
     chart: bool,
     /// Whether the whole text box has a visible body.
     body: bool,
@@ -330,7 +330,7 @@ impl Builds {
         model: &Model,
         value: &EffectNode,
         spid: u32,
-        preset: (&'static str, u8),
+        preset: (&'static str, u32),
         next: &mut u32,
     ) -> Result<u32> {
         if let Some(group) = self.0.iter_mut().rev().find(|group| {

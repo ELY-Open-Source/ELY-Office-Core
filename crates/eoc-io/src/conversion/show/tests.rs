@@ -427,7 +427,7 @@ fn an_unknown_effect_blocks_conversion_and_reports_its_source_range() -> Result<
     let path = "ppt/slides/slide1.xml";
     let xml = parts.text(path)?.replace(
         "</p:sld>",
-        r#"<p:transition><p:wheel spokes="4"/></p:transition></p:sld>"#,
+        r#"<p:transition><p:newsflash/></p:transition></p:sld>"#,
     );
     parts.set(path, xml)?;
     let (package, doc) = Package::open(&parts.encode()?)?;

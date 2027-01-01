@@ -56,16 +56,16 @@ fn path_samples_follow_the_same_snapshot_and_move_the_hit_region() -> Result<(),
         tx.replace_animation(page, 0, edit)
     })?;
     let eased = Timeline::new(&changed, page)?;
-    let quarter = [0., 76_200., 304_800., 533_400., 609_600.];
+    // PowerPoint 16.0.20625 speeds up and slows down along a cosine.
+    let early = 609_600. * 0.5 * (0.5 - std::f64::consts::FRAC_1_PI);
+    let quarter = [0., early, 304_800., 609_600. - early, 609_600.];
     for (idx, at) in [0, 250, 500, 750, 1000].into_iter().enumerate() {
         let state = live.sample(at)?;
         let key = (a, Part::Object);
         assert_eq!(state, preview.sample(at)?);
         assert_eq!(state.layers[&key].offset_emu, [idx as f64 * 152_400., 0.]);
-        assert_eq!(
-            eased.sample(at)?.layers[&key].offset_emu,
-            [quarter[idx], 0.]
-        );
+        let [x, y] = eased.sample(at)?.layers[&key].offset_emu;
+        assert!((x - quarter[idx]).abs() < 1e-6 && y == 0., "{at} {x}");
         assert!(!state.layers[&(b, Part::Object)].visible);
     }
     let last = live.sample(1000)?.layers[&(a, Part::Object)];

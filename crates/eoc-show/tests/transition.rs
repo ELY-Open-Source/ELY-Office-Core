@@ -102,8 +102,9 @@ fn all_presets_have_exact_start_end_and_directional_midpoints_on_two_real_pages(
         (PushUp, [50, 60, 70, 80, 110, 120, 130, 140]),
         (CoverLeft, [10, 20, 110, 120, 50, 60, 150, 160]),
         (UncoverLeft, [30, 40, 130, 140, 70, 80, 170, 180]),
-        (WipeRight, [110, 120, 30, 40, 150, 160, 70, 80]),
-        (SplitVerticalOut, [10, 120, 130, 40, 50, 160, 170, 80]),
+        // The soft edge of both is as wide as the page.
+        (WipeRight, [106, 89, 61, 44, 146, 129, 101, 84]),
+        (SplitVerticalOut, [25, 105, 115, 55, 65, 145, 155, 95]),
     ];
     for (kind, row) in cases {
         assert_eq!(
@@ -124,8 +125,8 @@ fn all_presets_have_exact_start_end_and_directional_midpoints_on_two_real_pages(
         .zip(later.as_chunks::<4>().0)
         .enumerate()
     {
-        assert!(mid == first[i] || mid == second[i]);
-        assert!(late == second[i] || late == mid);
+        assert!((first[i][0]..=second[i][0]).contains(&mid[0]));
+        assert!((mid[0]..=second[i][0]).contains(&late[0]));
     }
     assert_eq!(preview(&transition, &old, &new, 500).unwrap(), half);
     assert_eq!(old.pixels(), first.as_flattened());

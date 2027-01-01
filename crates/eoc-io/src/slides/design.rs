@@ -101,6 +101,25 @@ fn placeholder_node<'a, 'i>(shape: Node<'a, 'i>, p: &str) -> Result<Option<Node<
     child(props, p, "ph")
 }
 
+/// PowerPoint shows no trace of an empty placeholder outside its editing view.
+/// One with a body, fill, line or style of its own is not certain to be empty.
+pub(super) fn empty_placeholder(shape: Node<'_, '_>, class: Conformance) -> Result<bool> {
+    let (p, a) = (class.presentation(), class.drawing());
+    if !shape.has_tag_name((p, "sp"))
+        || placeholder_node(shape, p)?.is_none()
+        || child(shape, p, "txBody")?.is_some()
+        || child(shape, p, "style")?.is_some()
+    {
+        return Ok(false);
+    }
+    Ok(child(shape, p, "spPr")?.is_none_or(|props| {
+        props
+            .children()
+            .filter(Node::is_element)
+            .all(|n| n.has_tag_name((a, "xfrm")) || n.has_tag_name((a, "prstGeom")))
+    }))
+}
+
 fn prompt(shape: Node<'_, '_>, p: &str) -> Result<bool> {
     Ok(placeholder_node(shape, p)?
         .map(|node| boolean(node, "hasCustomPrompt"))

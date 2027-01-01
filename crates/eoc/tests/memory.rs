@@ -1,6 +1,6 @@
 use std::cell::Cell;
 use std::fs::File;
-use std::io::{Seek, SeekFrom, Write};
+use std::io::{Cursor, Seek, SeekFrom, Write};
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -19,6 +19,8 @@ use eoc::table::eval::Context;
 use eoc::text::{Fonts, Paragraph, TextStyle};
 use eoc::{Conformance, FileError, FileFormat, Layout, SaveTarget, Session, Source, StreamPhase};
 use eoc_io::Result;
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 const BOOK: &[u8] = include_bytes!("../../../tests/fixtures/analysis.xlsx");
 const XLSX: FileFormat = FileFormat::Xlsx(Conformance::Transitional);
@@ -28,6 +30,19 @@ const CONTEXT: Context = Context {
     seed: 1234,
     cell_limit: 1 << 20,
 };
+
+/// The workbook with every part compressed. The fixture stores its parts as they are.
+fn compressed() -> Vec<u8> {
+    let mut source = ZipArchive::new(Cursor::new(BOOK)).unwrap();
+    let mut out = ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    for index in 0..source.len() {
+        let mut file = source.by_index(index).unwrap();
+        out.start_file(file.name().unwrap(), options).unwrap();
+        std::io::copy(&mut file, &mut out).unwrap();
+    }
+    out.finish().unwrap().into_inner()
+}
 
 fn limits(process: u64) -> Limits {
     Limits {
@@ -74,19 +89,26 @@ fn append(
 
 #[test]
 fn a_real_workbook_is_itemized_and_everything_returns_after_closing() -> Result<()> {
+    let mut stored = Session::default();
+    stored.open_bytes(BOOK)?;
+    // Stored parts are read in place, so only the archive is held.
+    let held = stored.ledger().usage().category(Category::Package);
+    assert_eq!(held, BOOK.len() as u64);
+
+    let book = compressed();
     let mut session = Session::default();
-    let id = session.open_bytes(BOOK)?;
+    let id = session.open_bytes(&book)?;
     let usage = session.ledger().usage();
     assert_eq!((usage.documents.len(), usage.tasks.len()), (1, 0));
     let unpacked: usize = session.parts(id)?.map(|p| p.size).sum();
     assert_eq!(
         usage.category(Category::Package),
-        (BOOK.len() + unpacked) as u64
+        (book.len() + unpacked) as u64
     );
     assert!(usage.category(Category::Model) > 0 && usage.category(Category::Index) > 0);
     assert_eq!(usage.documents[0].bytes, usage.bytes);
-    assert!(usage.blocks.iter().any(|b| b.bytes == BOOK.len() as u64));
-    let again = session.open_bytes(BOOK)?;
+    assert!(usage.blocks.iter().any(|b| b.bytes == book.len() as u64));
+    let again = session.open_bytes(&book)?;
     assert_eq!(session.ledger().usage().bytes, usage.bytes * 2);
     let reader = session.document(id)?.snapshot()?;
     session.close(id)?;
@@ -104,7 +126,7 @@ fn a_real_workbook_is_itemized_and_everything_returns_after_closing() -> Result<
 #[test]
 fn opening_under_any_limit_either_works_or_names_the_quota_and_returns_everything() -> Result<()> {
     let bytes = document(200)?;
-    for (data, name) in [(BOOK, "xlsx"), (bytes.as_slice(), "docx")] {
+    for (data, name) in [(compressed().as_slice(), "xlsx"), (&bytes, "docx")] {
         let mut session = Session::default();
         session.open_bytes(data)?;
         let peak = session.ledger().usage().peak;
@@ -251,7 +273,7 @@ fn a_full_ledger_refuses_new_edits_but_keeps_and_saves_the_unsaved_ones() -> Res
 #[test]
 fn a_part_refused_for_lack_of_room_can_be_read_later() -> Result<()> {
     let mut session = Session::default();
-    let id = session.open_first_bytes(BOOK, 1)?;
+    let id = session.open_first_bytes(&compressed(), 1)?;
     let part = session
         .parts(id)?
         .find(|p| !p.loaded && p.size > 0)

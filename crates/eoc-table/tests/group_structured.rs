@@ -453,7 +453,9 @@ fn large_headerless_table_covers_two_old_results_without_materializing_their_cel
                 id,
                 name: name.into(),
                 calculated: None,
+                array: false,
                 total: TableTotal::None,
+                total_array: false,
             })
             .to_vec(),
         header: false,

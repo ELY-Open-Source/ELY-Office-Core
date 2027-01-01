@@ -106,7 +106,7 @@ fn open(book: &Opc<'_>, slide: &str, node: Node<'_, '_>, place: &mut Place) -> R
         return Err(Error::Unsupported);
     }
     let chart_path = book.related(slide, link, "chart")?;
-    let (book_path, book_link) = chart::workbook(book.parts, &chart_path)?;
+    let (book_path, book_link) = chart::workbook(book, &chart_path)?;
     place.part.clone_from(&chart_path);
     let source = chart::Embedding {
         chart: book.xml(&chart_path)?,

@@ -38,12 +38,11 @@ pub(super) fn number(node: Node<'_, '_>, attr: &str) -> Result<u32> {
 }
 
 pub(crate) fn read_properties(
-    parts: &Parts,
+    book: &Opc<'_>,
     model: &mut Model,
     start: usize,
     total: usize,
 ) -> Result<()> {
-    let book = Opc::open(parts)?;
     let doc = parse(book.xml(book.main)?)?;
     let p = book.class.presentation();
     let size = match one(doc.root_element(), p, "sldSz")? {
@@ -75,11 +74,11 @@ pub(crate) fn read_properties(
         first_number,
         notes_size,
     })?;
-    let paths = slides::paths(&book)?;
+    let paths = slides::paths(book)?;
     if paths.len() != total || start + model.slides().len() > total {
         return Err(Error::InvalidSlideIndex);
     }
-    super::guides::load(&book, model, &paths[start..start + model.slides().len()])?;
+    super::guides::load(book, model, &paths[start..start + model.slides().len()])?;
     for (i, path) in paths
         .iter()
         .skip(start)

@@ -3,6 +3,7 @@ mod changes;
 mod comments;
 mod place;
 mod render;
+mod weave;
 mod write;
 
 use std::collections::{BTreeMap, BTreeSet};

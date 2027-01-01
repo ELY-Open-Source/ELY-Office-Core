@@ -1,4 +1,5 @@
 //! Time and result digest of every presentation stage: show_cost <file> <rounds> <font>...
+//! For an instruction counter, show_cost <file> open|save|reopen runs only the stages up to that one, once.
 use std::error::Error;
 use std::fmt::Debug;
 use std::num::NonZeroU64;
@@ -295,14 +296,63 @@ fn motion(
     Ok(())
 }
 
+fn edit_text(session: &Session<'_>, snapshot: &Snapshot) -> Result<Snapshot> {
+    let model = snapshot.model();
+    let first = model.order().iter().copied().find(|&id| {
+        matches!(
+            model.object(id),
+            Ok(Object::Drawing(Drawing { shape: Shape::TextBox(text), .. })) if text.len() > 8
+        )
+    });
+    let edit = BatchEdit::Text {
+        target: EditTarget::Object(first.ok_or("no text")?),
+        bytes: 0..0,
+        value: "i",
+    };
+    session
+        .document(snapshot.version().document)
+        .map_err(fail)?
+        .edit_batch(snapshot.version(), &[edit])
+        .map_err(fail)
+}
+
+fn save(session: &Session<'_>, snapshot: &Snapshot) -> Result<Vec<u8>> {
+    match session
+        .prepare_save(snapshot, SaveTarget::NewFile)
+        .map_err(fail)?
+    {
+        SavePlan::Write(data) => Ok(data),
+        SavePlan::Unchanged => Err("unchanged".into()),
+    }
+}
+
+fn once(bytes: &[u8], last: &str) -> Result<()> {
+    let mut session = Session::default();
+    let id = session.open_bytes(bytes).map_err(fail)?;
+    if last != "open" {
+        let snapshot = session.document(id).map_err(fail)?.snapshot();
+        let edited = edit_text(&session, &snapshot.map_err(fail)?)?;
+        let saved = save(&session, &edited)?;
+        println!("saved {}", saved.len());
+        if last == "reopen" {
+            session.open_bytes(&saved).map_err(fail)?;
+        }
+    }
+    println!("ledger peak={}", session.ledger().usage().peak);
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let [file, rounds, paths @ ..] = args.as_slice() else {
         return Err("show_cost <file> <rounds> <font>...".into());
     };
+    let bytes = std::fs::read(file)?;
+    if matches!(rounds.as_str(), "open" | "save" | "reopen") {
+        return once(&bytes, rounds);
+    }
     let rounds: usize = rounds.parse()?;
     let few = rounds.div_ceil(5);
-    let bytes = std::fs::read(file)?;
     stage(
         "open",
         few,
@@ -332,10 +382,18 @@ fn main() -> Result<()> {
         },
         silent,
     )?;
-    let mut fonts = session.document_fonts(id).map_err(fail)?;
-    for path in paths {
-        fonts.load_file(path.as_ref()).map_err(fail)?;
-    }
+    let mut fonts = stage(
+        "fonts.load",
+        few,
+        || {
+            let mut fonts = session.document_fonts(id).map_err(fail)?;
+            for path in paths {
+                fonts.load_file(path.as_ref()).map_err(fail)?;
+            }
+            Ok(fonts)
+        },
+        silent,
+    )?;
     let snapshot = session
         .document(id)
         .map_err(fail)?
@@ -443,38 +501,13 @@ fn main() -> Result<()> {
             motion(&snapshot, &mut fonts, page, rounds, width)?;
         }
     }
-    let first = snapshot
-        .model()
-        .order()
-        .iter()
-        .copied()
-        .find(|&id| {
-            let object = snapshot.model().object(id);
-            matches!(object, Ok(Object::Drawing(Drawing { shape: Shape::TextBox(text), .. })) if text.len() > 8)
-        })
-        .ok_or("no text")?;
-    let edited = session
-        .document(id)
-        .map_err(fail)?
-        .edit_batch(
-            snapshot.version(),
-            &[BatchEdit::Text {
-                target: EditTarget::Object(first),
-                bytes: 0..0,
-                value: "i",
-            }],
-        )
-        .map_err(fail)?;
+    let edit = Instant::now();
+    let edited = edit_text(&session, &snapshot)?;
+    println!("edit.text {:.3} ms", edit.elapsed().as_secs_f64() * 1000.);
     stage(
         "save.edited",
         few,
-        || {
-            let plan = session.prepare_save(&edited, SaveTarget::NewFile);
-            match plan.map_err(fail)? {
-                SavePlan::Write(data) => Ok(data),
-                SavePlan::Unchanged => Err("unchanged".into()),
-            }
-        },
+        || save(&session, &edited),
         |data: &Vec<u8>, hash| hash.update(data),
     )?;
     let usage = session.ledger().usage();

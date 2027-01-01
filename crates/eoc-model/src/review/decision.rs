@@ -46,6 +46,7 @@ fn decide_paragraph(
             .ok_or(ModelError::InternalError)?;
     let props = tx.model().paragraph_properties(id)?;
     let mut kept = Vec::new();
+    let mut decided = tx.model().decided_revisions(id)?.to_vec();
     let mut changes = Vec::new();
     let mut patches: Vec<(Range<usize>, &[TextFormat])> = Vec::new();
     let mut removed = 0;
@@ -65,6 +66,7 @@ fn decide_paragraph(
             continue;
         }
         props.check_content(id, bytes)?;
+        decided.push((revision.id, decision));
         if decision == ReviewDecision::Accept {
             continue;
         }
@@ -135,7 +137,12 @@ fn decide_paragraph(
         }
     }
     restore_formats(tx, id, &patches)?;
-    install(tx.0, id, kept)
+    install(tx.0, id, kept)?;
+    tx.0.objects
+        .get_mut(&id)
+        .ok_or(ModelError::MissingObject(id))?
+        .decided = Some(decided.into());
+    Ok(())
 }
 
 impl Document {

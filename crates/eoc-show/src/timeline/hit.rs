@@ -30,7 +30,8 @@ impl Frame {
         let through = |part: Part| {
             let around = self.steps.around(&self.layers, (id, part))?;
             around.into_iter().try_fold(at, |at, (_, pose, own)| {
-                pose.reach(own.unwrap_or(bounds), at)
+                let (at, _) = pose.reach(own.unwrap_or(bounds), at)?;
+                Some(at)
             })
         };
         let parts = self.steps.parts(id).collect::<Vec<_>>();

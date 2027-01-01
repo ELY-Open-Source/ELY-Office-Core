@@ -3,16 +3,17 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use eoc::model::{
-    Alignment, AnimationBuild, AnimationDirection, AnimationEffect, AnimationEnd, AnimationStart,
+    Alignment, AnimatedProperty, AnimationBranch, AnimationBuild, AnimationDirection,
+    AnimationEffect, AnimationEnd, AnimationStart, Behavior, BehaviorChange, BehaviorKey,
     BoxDesign, BoxFit, BoxParagraph, BoxProperties, BoxVertical, BoxWriting, CellAddress,
     CellLayout, CellRange, CellValue, Chart, ChartKind, Comment, CommentReply, CommentTarget, Crop,
-    CustomShow, DataLabels, Drawing, DrawingStyle, Fill, Format, LegendPosition, MediaBookmark,
-    MediaCaption, MediaKind, MediaSource, MediaStart, MediaTrack, ModelError, MorphMode,
-    MotionGuide, MotionOrigin, Object, ObjectId, ParagraphFlow, Picture, Series, Shape, ShowAction,
-    ShowKind, ShowPages, ShowSetup, SlideAnimation, SlideId, SlideMedia, SlideObjectSettings,
-    SlideRect, SlideSection, SlideSetup, SlideSize, SlideThemeMode, SlideTransition, Snapshot,
-    Stroke, Table, TableLayout, Transaction, TransitionEffect, TransitionSound, TransitionSpeed,
-    Trendline, VerticalAlign,
+    CustomEffect, CustomShow, DataLabels, Drawing, DrawingStyle, EffectClass, Fill, Format,
+    LegendPosition, MediaBookmark, MediaCall, MediaCaption, MediaKind, MediaSource, MediaStart,
+    MediaTrack, ModelError, MorphMode, MotionGuide, MotionOrigin, Object, ObjectId, PageMove,
+    ParagraphFlow, Picture, RevealPattern, Series, Shape, ShowAction, ShowKind, ShowPages,
+    ShowSetup, SlideAnimation, SlideId, SlideMedia, SlideObjectSettings, SlideRect, SlideSection,
+    SlideSetup, SlideSize, SlideThemeMode, SlideTransition, Snapshot, Stroke, Table, TableLayout,
+    Transaction, TransitionEffect, TransitionSound, TransitionSpeed, Trendline, VerticalAlign,
 };
 use eoc::{Conformance, FileFormat, SaveTarget, Session, SlidePasteTarget, SlideRangeOptions};
 
@@ -354,7 +355,170 @@ fn triggers() -> Vec<u8> {
             media: video,
             name: "要点".into(),
         };
-        tx.set_slide_animations(pages[1], vec![item])
+        // The clip already has its own call in the list.
+        let mut items = tx.model().slide_animations(pages[1])?.to_vec();
+        items.push(item);
+        tx.set_slide_animations(pages[1], items)
+    })
+}
+
+fn call(id: ObjectId, call: MediaCall, start: AnimationStart, delay_ms: u32) -> SlideAnimation {
+    SlideAnimation {
+        start,
+        delay_ms,
+        duration_ms: if call.plays() { 2_000 } else { 1 },
+        ..SlideAnimation::new(id, AnimationEffect::Media(call))
+    }
+}
+
+/// Media calls between other effects, on other shapes, on the clip itself and on a bookmark.
+fn calls() -> Vec<u8> {
+    use AnimationStart::{AfterPrevious, Bookmark, Click, Object, WithPrevious};
+    use MediaCall::{Pause, Play, PlayFrom, Stop, Toggle};
+    deck(|tx| {
+        let pages = pages(tx, 4)?;
+        let mut ids = Vec::new();
+        for &page in &pages {
+            let mut media = marked();
+            media.start = MediaStart::OnClick;
+            let video = film(tx, page, [20, 20, 160, 90], media)?;
+            ids.push((video, note(tx, page, [200, 20, 100, 30], "说明")?));
+        }
+        let fade = |id, start| SlideAnimation {
+            start,
+            ..SlideAnimation::new(id, AnimationEffect::FadeIn)
+        };
+        let (video, text) = ids[0];
+        let first = vec![
+            fade(text, Click),
+            call(video, PlayFrom(0), WithPrevious, 700),
+            call(video, Toggle, AfterPrevious, 300),
+            call(video, Stop, Click, 0),
+            call(video, PlayFrom(1_250), Click, 0),
+            call(video, Pause, AfterPrevious, 0),
+        ];
+        tx.set_slide_animations(pages[0], first)?;
+        let (video, text) = ids[1];
+        tx.set_slide_animations(
+            pages[1],
+            vec![
+                call(video, PlayFrom(0), AfterPrevious, 1_200),
+                fade(text, Object(video)),
+            ],
+        )?;
+        let (video, text) = ids[2];
+        tx.set_slide_animations(
+            pages[2],
+            vec![
+                call(video, Play, Object(text), 0),
+                SlideAnimation {
+                    branch: AnimationBranch::Continued,
+                    ..call(video, Stop, Object(text), 0)
+                },
+            ],
+        )?;
+        let (video, text) = ids[3];
+        let mark = || Bookmark {
+            media: video,
+            name: "要点".into(),
+        };
+        tx.set_slide_animations(
+            pages[3],
+            vec![
+                call(video, PlayFrom(0), WithPrevious, 0),
+                call(video, Toggle, mark(), 0),
+                fade(text, WithPrevious),
+            ],
+        )
+    })
+}
+
+/// Effects described by their behaviors: formulas, sums, turns, uneven sizes and other scales.
+fn behaviors() -> Vec<u8> {
+    use AnimatedProperty::{Width, X, Y};
+    let key = |at, value: &str, formula: Option<&str>| BehaviorKey {
+        at,
+        value: value.into(),
+        formula: formula.map(Into::into),
+    };
+    let keys = |property, keys| BehaviorChange::Keys {
+        property,
+        keys,
+        discrete: false,
+    };
+    let scale = |x, y| BehaviorChange::Scale {
+        from: None,
+        to: Some([x, y]),
+        by: None,
+    };
+    let turn = BehaviorChange::Turn {
+        from: None,
+        to: None,
+        by: Some(21_600_000),
+    };
+    let sum = Behavior {
+        adds: true,
+        accumulates: true,
+        repeat: 3_000,
+        ..Behavior::new(
+            BehaviorChange::Between {
+                property: X,
+                from: Some("0".into()),
+                to: Some("0.1".into()),
+                by: None,
+            },
+            500,
+        )
+    };
+    let rise = keys(
+        Y,
+        vec![key(0, "#ppt_y+1", None), key(100_000, "#ppt_y", None)],
+    );
+    let swing = vec![
+        key(0, "0", Some("#ppt_w*sin(2.5*pi*$)")),
+        key(100_000, "1", None),
+    ];
+    let shown = Behavior::new(BehaviorChange::Visible(true), 1);
+    let effects = [
+        (
+            EffectClass::Entrance,
+            "37",
+            vec![shown.clone(), Behavior::new(rise, 1_000)],
+        ),
+        (
+            EffectClass::Entrance,
+            "45",
+            vec![shown, Behavior::new(keys(Width, swing), 2_000)],
+        ),
+        (EffectClass::Emphasis, "8", vec![Behavior::new(turn, 2_000)]),
+        (
+            EffectClass::Emphasis,
+            "6",
+            vec![Behavior::new(scale(200_000, 200_000), 2_000)],
+        ),
+        (
+            EffectClass::Emphasis,
+            "6",
+            vec![Behavior::new(scale(200_000, 100_000), 2_000)],
+        ),
+        (EffectClass::Emphasis, "0", vec![sum]),
+    ];
+    deck(|tx| {
+        let pages = pages(tx, effects.len())?;
+        for (&page, (class, preset, behaviors)) in pages.iter().zip(effects) {
+            let id = note(tx, page, [120, 70, 100, 40], preset)?;
+            let effect = CustomEffect {
+                class,
+                preset: (preset != "0").then(|| preset.to_owned()),
+                variant: None,
+                behaviors,
+            };
+            let mut item = SlideAnimation::new(id, AnimationEffect::Appear);
+            item.duration_ms = effect.length_ms() as u32;
+            item.effect = AnimationEffect::Custom(Arc::new(effect));
+            tx.set_slide_animations(page, vec![item])?;
+        }
+        Ok(())
     })
 }
 
@@ -567,6 +731,47 @@ fn transitions() -> Vec<u8> {
                 looped: true,
             }),
         )
+    })
+}
+
+/// The moves and shapes of PowerPoint's older transitions that have no preset here.
+fn reveals() -> Vec<u8> {
+    use AnimationDirection::*;
+    use TransitionEffect::{CutThroughBlack, Move, Reveal};
+    let corners = [UpLeft, UpRight, DownLeft, DownRight];
+    let sides = [Left, Up, Right, Down];
+    let mut effects = vec![CutThroughBlack];
+    effects.extend(sides.map(|way| Move(PageMove::Push, way)));
+    for kind in [PageMove::Cover, PageMove::Uncover] {
+        effects.extend(sides.into_iter().chain(corners).map(|way| Move(kind, way)));
+    }
+    effects.extend(sides.map(|edge| Reveal(RevealPattern::Wipe(edge))));
+    effects.extend(corners.map(|corner| Reveal(RevealPattern::Strips(corner))));
+    for on in [false, true] {
+        effects.extend([false, true].map(|out| Reveal(RevealPattern::Barn { vertical: on, out })));
+        effects.push(Reveal(RevealPattern::Box { out: on }));
+        effects.push(Reveal(RevealPattern::RandomBars { vertical: on }));
+    }
+    effects.extend(
+        [
+            RevealPattern::Circle { out: true },
+            RevealPattern::Diamond { out: true },
+            RevealPattern::Plus { out: true },
+            RevealPattern::Wedge,
+        ]
+        .map(Reveal),
+    );
+    effects.extend(RevealPattern::SPOKES.map(|spokes| Reveal(RevealPattern::Wheel { spokes })));
+    deck(|tx| {
+        for (page, effect) in pages(tx, effects.len())?.into_iter().zip(effects) {
+            let transition = SlideTransition {
+                effect,
+                duration_ms: Some(900),
+                ..Default::default()
+            };
+            tx.set_slide_transition(page, transition)?;
+        }
+        Ok(())
     })
 }
 
@@ -1121,14 +1326,18 @@ fn pasted() -> (Vec<u8>, Vec<u8>) {
 type Author = fn() -> Vec<u8>;
 
 /// Every deck by name.
-pub const ALL: [(&str, Author); 18] = [
+pub const ALL: [(&str, Author); 22] = [
     ("presets", presets),
     ("timing", timing),
     ("targets", targets),
     ("triggers", triggers),
+    ("calls", calls),
+    ("behaviors", behaviors),
     ("paths", paths),
     ("playback", playback),
     ("transitions", transitions),
+    ("reveals", reveals),
+    ("effects", || super::effects::edited().0),
     ("media", media),
     ("flips", flips),
     ("groups", groups),

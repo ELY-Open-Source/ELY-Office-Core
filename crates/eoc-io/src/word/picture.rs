@@ -2,7 +2,7 @@ mod placement;
 mod transform;
 mod write;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use eoc_model::{Crop, Drawing, Object, Picture, PictureData, PictureLayout, Shape, WrapMode};
@@ -159,10 +159,7 @@ impl<'a, 'i> Frame<'a, 'i> {
         let data = match cache.used.get(self.link) {
             Some(data) => data.clone(),
             None => {
-                let data = match cache.decoded.remove(self.link) {
-                    Some(data) => data,
-                    None => media::read(book, book.main, self.link)?,
-                };
+                let data = media::read(book, book.main, self.link)?;
                 *remaining = remaining
                     .checked_sub(data.bytes().len())
                     .ok_or(Error::Limit)?;
@@ -190,23 +187,6 @@ impl<'a, 'i> Frame<'a, 'i> {
 #[derive(Default)]
 pub(super) struct Images<'a> {
     used: BTreeMap<&'a str, PictureData>,
-    decoded: BTreeMap<&'a str, PictureData>,
-}
-
-impl<'a> Images<'a> {
-    /// Decode every picture of a body that is read as a whole.
-    pub(super) fn of(book: &Opc<'_>, body: Node<'a, '_>) -> Result<Self> {
-        let blip = (book.class.drawing(), "blip");
-        let links: BTreeSet<_> = body
-            .descendants()
-            .filter(|n| n.has_tag_name(blip))
-            .filter_map(|n| n.attribute((book.class.rel(), "embed")))
-            .collect();
-        Ok(Self {
-            used: BTreeMap::new(),
-            decoded: media::read_all(book, book.main, links)?,
-        })
-    }
 }
 
 pub(super) fn byte_at(segments: &[super::Segment<'_, '_>], node: Node<'_, '_>) -> usize {

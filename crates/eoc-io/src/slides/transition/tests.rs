@@ -233,3 +233,113 @@ fn the_time_offset_grammar_never_rounds_a_partial_millisecond() {
         assert_eq!(time_ms(text, "ms"), None);
     }
 }
+
+/// Every element that PowerPoint 16.0.20625 writes for its older transitions.
+#[test]
+fn transitions_of_powerpoint_are_read_by_their_defaults_and_written_again() -> Result<()> {
+    use AnimationDirection::*;
+    use PageMove::*;
+    use TransitionEffect::{CutThroughBlack, Dissolve, FadeSmoothly, FadeThroughBlack, Move};
+    let shape = TransitionEffect::Reveal;
+    let split = |vertical, out| shape(RevealPattern::Barn { vertical, out });
+    let known = [
+        ("<p:cut/>", TransitionEffect::None),
+        (r#"<p:cut thruBlk="1"/>"#, CutThroughBlack),
+        ("<p:fade/>", FadeSmoothly),
+        (r#"<p:fade thruBlk="1"/>"#, FadeThroughBlack),
+        ("<p:dissolve/>", Dissolve),
+        ("<p:push/>", TransitionEffect::PushLeft),
+        (r#"<p:push dir="u"/>"#, TransitionEffect::PushUp),
+        (r#"<p:push dir="r"/>"#, Move(Push, Right)),
+        (r#"<p:push dir="d"/>"#, Move(Push, Down)),
+        ("<p:cover/>", TransitionEffect::CoverLeft),
+        (r#"<p:cover dir="u"/>"#, Move(Cover, Up)),
+        (r#"<p:cover dir="rd"/>"#, Move(Cover, DownRight)),
+        ("<p:pull/>", TransitionEffect::UncoverLeft),
+        (r#"<p:pull dir="ld"/>"#, Move(Uncover, DownLeft)),
+        ("<p:wipe/>", shape(RevealPattern::Wipe(Right))),
+        (r#"<p:wipe dir="u"/>"#, shape(RevealPattern::Wipe(Down))),
+        (r#"<p:wipe dir="r"/>"#, TransitionEffect::WipeRight),
+        (r#"<p:wipe dir="d"/>"#, shape(RevealPattern::Wipe(Up))),
+        ("<p:split/>", split(false, true)),
+        (r#"<p:split dir="in"/>"#, split(false, false)),
+        (
+            r#"<p:split orient="vert"/>"#,
+            TransitionEffect::SplitVerticalOut,
+        ),
+        (r#"<p:split orient="vert" dir="in"/>"#, split(true, false)),
+        ("<p:strips/>", shape(RevealPattern::Strips(UpLeft))),
+        (
+            r#"<p:strips dir="ru"/>"#,
+            shape(RevealPattern::Strips(UpRight)),
+        ),
+        (
+            "<p:randomBar/>",
+            shape(RevealPattern::RandomBars { vertical: false }),
+        ),
+        (
+            r#"<p:randomBar dir="vert"/>"#,
+            shape(RevealPattern::RandomBars { vertical: true }),
+        ),
+        ("<p:zoom/>", shape(RevealPattern::Box { out: true })),
+        (
+            r#"<p:zoom dir="in"/>"#,
+            shape(RevealPattern::Box { out: false }),
+        ),
+        ("<p:circle/>", shape(RevealPattern::Circle { out: true })),
+        ("<p:diamond/>", shape(RevealPattern::Diamond { out: true })),
+        ("<p:plus/>", shape(RevealPattern::Plus { out: true })),
+        ("<p:wedge/>", shape(RevealPattern::Wedge)),
+        ("<p:wheel/>", shape(RevealPattern::Wheel { spokes: 4 })),
+        (
+            r#"<p:wheel spokes="8"/>"#,
+            shape(RevealPattern::Wheel { spokes: 8 }),
+        ),
+    ];
+    let unknown = [
+        "<p:random/>",
+        "<p:blinds/>",
+        r#"<p:checker dir="vert"/>"#,
+        "<p:comb/>",
+        "<p:newsflash/>",
+        r#"<p:wheel spokes="5"/>"#,
+        r#"<p:push dir="lu"/>"#,
+        r#"<p:strips dir="l"/>"#,
+    ];
+    let class = Conformance::Transitional;
+    let unknown = unknown.map(|xml| (xml, TransitionEffect::Unknown));
+    for (xml, effect) in known.into_iter().chain(unknown) {
+        let raw = format!(
+            r#"<mc:AlternateContent xmlns:mc="{MC}"><mc:Choice xmlns:p14="{P14}" Requires="p14"><p:transition spd="slow" p14:dur="2000">{xml}</p:transition></mc:Choice><mc:Fallback><p:transition spd="slow">{xml}</p:transition></mc:Fallback></mc:AlternateContent>"#
+        );
+        let parts = sample(class, &raw)?;
+        let (package, doc) = Package::open(&parts.encode()?)?;
+        let start = doc.snapshot()?;
+        let page = start.model().slides()[0];
+        let read = *start.model().slide_transition(page)?;
+        assert_eq!(
+            (read.effect, read.duration_ms),
+            (effect, Some(2000)),
+            "{xml}"
+        );
+        let path = paths(&Opc::open(&parts)?)?.remove(0);
+        let kept = Parts::read(&package.encode(&start)?)?;
+        assert!(kept.text(&path)?.contains(&raw), "{xml}");
+        if effect == TransitionEffect::Unknown {
+            continue;
+        }
+        // From another effect back to this one, so that EOC writes the element itself.
+        let plain = SlideTransition {
+            effect: TransitionEffect::None,
+            ..read
+        };
+        let other = doc.edit(start.version(), |tx| tx.set_slide_transition(page, plain))?;
+        let (package, doc) = Package::open(&package.encode(&other)?)?;
+        let start = doc.snapshot()?;
+        let page = start.model().slides()[0];
+        let again = doc.edit(start.version(), |tx| tx.set_slide_transition(page, read))?;
+        let (_, saved) = Package::open(&package.encode(&again)?)?;
+        assert_eq!(values(saved.snapshot()?.model())?[0], read, "{xml}");
+    }
+    Ok(())
+}

@@ -144,6 +144,14 @@ impl Model {
         Ok(self.entry(id)?.revisions.as_deref().unwrap_or_default())
     }
 
+    /// Changes of this paragraph that were accepted or rejected since it was read, in that order.
+    pub fn decided_revisions(
+        &self,
+        id: ObjectId,
+    ) -> Result<&[(RevisionId, ReviewDecision)], ModelError> {
+        Ok(self.entry(id)?.decided.as_deref().unwrap_or_default())
+    }
+
     /// Load one paragraph in document order. A move can end in a later loading batch.
     pub fn record_revisions(
         &mut self,

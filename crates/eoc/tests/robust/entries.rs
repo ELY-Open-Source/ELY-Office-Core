@@ -164,6 +164,10 @@ pub const ENTRIES: &[(&str, Cover)] = &[
     ("eoc-model/src/lib.rs::record_external", Exempt(TYPED)),
     ("eoc-model/src/picture.rs::new", Exempt(TYPED)),
     (
+        "eoc-model/src/slide/animation/formula.rs::parse",
+        Targets(&["animation-formula"]),
+    ),
+    (
         "eoc-model/src/slide/animation/path.rs::motion",
         Targets(&["motion-path"]),
     ),
@@ -188,6 +192,7 @@ pub const ENTRIES: &[(&str, Cover)] = &[
     ),
     ("eoc-render/src/image.rs::detect", Targets(IMAGES)),
     ("eoc-render/src/image.rs::picture_data", Targets(IMAGES)),
+    ("eoc-render/src/image.rs::stored_picture", Targets(IMAGES)),
     (
         "eoc-show/src/media.rs::authorize",
         Exempt("keeps media bytes for the host decoder. Captions have their own target"),

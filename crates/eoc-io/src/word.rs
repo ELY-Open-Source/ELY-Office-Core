@@ -53,11 +53,7 @@ pub(crate) fn read(
     let index = diagnostics::Index::new(book, body, model)?;
     let mut unread = unread::Recorder::body(book.main, body, w);
     let fields = runs::fields(body, w);
-    let mut images = if range == (0..usize::MAX) {
-        picture::Images::of(book, body)?
-    } else {
-        picture::Images::default()
-    };
+    let mut images = picture::Images::default();
     let sheet = book.styles()?;
     sections::read_settings(book, model, remaining)?;
     let theme_faces = theme::read(book, model)?;
@@ -836,6 +832,7 @@ fn encode(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Parts) -> Res
     let structural = before.order() != after.order();
     let mut format_changed = std::collections::BTreeMap::new();
     let fields = runs::fields(body, w);
+    let codes = runs::codes(body, w);
     let layout = picture::Layout::new(body, class, before, after, &fields)?;
     let mut pictures = picture::Writer::new(book, out, before, after, doc.root_element());
     let skipped = order::opaque_blocks(before, book.main);
@@ -922,11 +919,9 @@ fn encode(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Parts) -> Res
             if original == value && ranges.is_none_or(|runs| runs.iter().all(|(a, b)| a == b)) {
                 return local.apply_node(node);
             }
-            let index = fields.partition_point(|r| r.end <= node.range().start);
-            if fields
-                .get(index)
-                .is_some_and(|r| r.start < node.range().end)
-            {
+            // The result of a field is text like any other. Its code is not, even where it looks so.
+            let start = node.range().start;
+            if codes.iter().any(|code| code.contains(&start)) {
                 return Err(Error::Unrepresentable);
             }
             update(node, w, original, value, ranges, &mut local)?;

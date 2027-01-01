@@ -1,5 +1,6 @@
 use super::*;
 use crate::{FileFormat, Package};
+use eoc_model::DiagnosticKind;
 
 const CLASSES: [Conformance; 2] = [Conformance::Strict, Conformance::Transitional];
 const FIRST: &str = "初版往返校验文本";

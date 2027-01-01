@@ -88,7 +88,7 @@ fn mixed_click_rules_and_opaque_effects_cannot_be_erased_by_confirming_a_convers
         let odp = FileFormat::Odp(OdfVersion::V1_4);
         let wheel = sample(
             class,
-            r#"<p:transition spd="med"><p:wheel spokes="4"/></p:transition>"#,
+            r#"<p:transition spd="med"><p:newsflash/></p:transition>"#,
         )?;
         refused(&wheel, odp)?;
         let (package, doc) = Package::create(pptx)?;

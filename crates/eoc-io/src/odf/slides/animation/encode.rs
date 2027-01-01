@@ -70,6 +70,8 @@ fn effects(value: &EffectNode, target: &str) -> Result<String> {
     match &value.effect {
         // Calls are written on their own, see `calls::write`.
         Appear | FadeIn | FadeOut | Disappear | Media(_) => {}
+        // ODF measures x and y from the edge, has no paces and starts media only at a time.
+        Custom(_) | PlayBookmark(_) => return Err(Error::Unrepresentable),
         WipeIn | WipeOut => {
             let (kind, dir) = match value.direction.unwrap_or(Direction::Up) {
                 Direction::Up => ("topToBottom", "reverse"),

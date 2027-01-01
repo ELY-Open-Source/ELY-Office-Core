@@ -3,10 +3,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use eoc_render::ImageFormat;
 use roxmltree::{Document, Node};
 
-use super::{Opc, TYPES, declaration, directory, read, single_embed};
+use super::{Opc, directory, read, single_embed};
 use crate::opc::{
+    TYPES,
     attach::{append_relationships, relationship_xml},
-    relationship,
+    declaration, relationship,
 };
 use crate::xml::parse;
 use crate::{DocumentApp, Error, Result};

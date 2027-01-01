@@ -68,6 +68,7 @@ fn preset(n: Node<'_, '_>, p: &str) -> Result<(Effect, Option<Direction>)> {
     };
     if code != 0 {
         match effect {
+            // Entrances name the side they come from, and wipes the edge they begin at.
             FlyIn | FloatIn | WipeIn | WipeOut => direction = Some(reversed(dir(code)?)),
             FlyOut | FloatOut => direction = Some(dir(code)?),
             // The other subtypes start or end at four times the size.
@@ -87,7 +88,7 @@ fn signed(raw: &str) -> Result<i32> {
 }
 
 // MS-OI29500 §19.5.4 supplies the defaults that ECMA-376 leaves open.
-fn guide(motion: Node<'_, '_>, p: &str) -> Result<MotionGuide> {
+pub(super) fn guide(motion: Node<'_, '_>, p: &str) -> Result<MotionGuide> {
     Ok(MotionGuide {
         origin: match motion.attribute("origin") {
             None | Some("parent") => MotionOrigin::Parent,
@@ -104,6 +105,7 @@ fn guide(motion: Node<'_, '_>, p: &str) -> Result<MotionGuide> {
             .map(|at| Ok::<_, Error>([signed(attr(at, "x")?)?, signed(attr(at, "y")?)?]))
             .transpose()?,
         points: motion.attribute("ptsTypes").unwrap_or_default().to_owned(),
+        preset: 0,
     })
 }
 
@@ -186,17 +188,57 @@ fn conditions<'a>(
     Ok(result)
 }
 
+/// The container that repeats or reverses this effect and nothing else. The effect can take over
+/// both, because one lap of the container is exactly one run of the effect.
+fn lapped<'a, 'i>(n: Node<'a, 'i>, p: &str) -> Result<Option<Node<'a, 'i>>> {
+    let laps = |time: &Node<'_, '_>| {
+        !matches!(time.attribute("repeatCount"), None | Some("1000"))
+            || matches!(time.attribute("autoRev"), Some("1" | "true"))
+    };
+    let (times, _) = outward(n, p);
+    let Some(at) = times.iter().skip(1).position(laps) else {
+        return Ok(None);
+    };
+    let (inner, holder) = (&times[..=at], times[at + 1]);
+    let mut at_once = !laps(&n)
+        && !n.has_attribute("repeatDur")
+        && ["iterate", "endCondLst", "subTnLst"]
+            .iter()
+            .all(|name| !n.children().any(|c| c.has_tag_name((p, *name))));
+    for time in inner {
+        at_once &= match begins(*time, p, &Targets::new(), None) {
+            Ok(begin) => matches!(begin.as_slice(), [] | [Begin::Offset(0)]),
+            Err(Error::Unrepresentable) => false,
+            Err(error) => return Err(error),
+        };
+    }
+    let alone = holder.descendants().filter(|&n| candidate(n, p)).count() == 1;
+    Ok((at_once && alone).then_some(holder))
+}
+
+/// A duration at another speed, if it is still a whole number of milliseconds.
+pub(super) fn sped(ms: u32, speed: u32) -> Result<u32> {
+    let raw = u64::from(ms) * 100_000;
+    check(speed > 0 && raw.is_multiple_of(speed.into()))?;
+    u32::try_from(raw / u64::from(speed)).map_err(|_| Error::Limit)
+}
+
+/// ECMA-376 Part 1 §19.5.33: at 200% ten seconds take five.
+pub(super) fn speed(n: Node<'_, '_>) -> Result<u32> {
+    percentage(n.attribute("spd").unwrap_or("100000"))
+}
+
 /// A container whose own timing would change the effects inside it cannot be flattened.
-fn container(n: Node<'_, '_>, p: &str) -> Result<()> {
+fn container(n: Node<'_, '_>, p: &str, laps: bool) -> Result<()> {
     check(
         !candidate(n, p)
             && !["repeatDur", "spd", "accel", "decel"]
                 .iter()
                 .any(|key| n.has_attribute(*key))
-            && matches!(n.attribute("repeatCount"), None | Some("1000"))
+            && (laps || matches!(n.attribute("repeatCount"), None | Some("1000")))
             && matches!(n.attribute("dur"), None | Some("indefinite"))
             && n.attribute("fill") != Some("remove")
-            && !flag(n.attribute("autoRev"))?
+            && (laps || !flag(n.attribute("autoRev"))?)
             && ["endCondLst", "endSync", "iterate", "subTnLst"]
                 .iter()
                 .all(|name| !n.children().any(|c| c.has_tag_name((p, *name)))),
@@ -288,10 +330,11 @@ fn position<'a>(n: Node<'a, '_>, p: &str, shapes: &Targets) -> Result<Position<'
     let (times, sequence) = outward(n, p);
     let branch = sequence.filter(|s| s.attribute("nodeType") == Some("interactiveSeq"));
     let main = sequence.and_then(|s| s.attribute("id"));
+    let holder = lapped(n, p)?;
     let mut levels = Vec::new();
     for time in times {
         if time != n {
-            container(time, p)?;
+            container(time, p, holder == Some(time))?;
         }
         levels.push(Level {
             at: time.range().start,
@@ -360,10 +403,10 @@ fn half_more(action: Node<'_, '_>, p: &str) -> Result<bool> {
             .map(|n| Ok((percentage(attr(n, "x")?)?, percentage(attr(n, "y")?)?)))
             .transpose()
     };
-    let grown = Some((150_000, 150_000));
-    let (from, to, by) = (scale("from")?, scale("to")?, scale("by")?);
-    Ok(matches!(from, None | Some((100_000, 100_000)))
-        && (to == grown && by.is_none() || to.is_none() && by == grown))
+    // Office ignores the distance as soon as there is an end.
+    let end = scale("to")?.or(scale("by")?);
+    let from = scale("from")?;
+    Ok(matches!(from, None | Some((100_000, 100_000))) && end == Some((150_000, 150_000)))
 }
 
 pub(super) fn repeats(n: Node<'_, '_>) -> Result<Option<f64>> {
@@ -383,6 +426,75 @@ pub(super) fn ending_fill(n: Node<'_, '_>) -> Result<End> {
     }
 }
 
+type Binding = (u32, ObjectId, Build);
+
+/// The effects this model has names for, with the time that their behaviors take.
+fn named(
+    n: Node<'_, '_>,
+    p: &str,
+    shapes: &Targets,
+    bind: impl Fn(Node<'_, '_>) -> Result<Binding>,
+) -> Result<(EffectNode, Binding, u32)> {
+    let (effect, direction) = preset(n, p)?;
+    let body = required(n, p, "childTnLst")?;
+    let mut target = None;
+    let mut duration = 0;
+    for action in body.children().filter(Node::is_element) {
+        check(
+            action.tag_name().namespace() == Some(p)
+                && matches!(
+                    action.tag_name().name(),
+                    "anim" | "animEffect" | "animMotion" | "animScale" | "set"
+                ),
+        )?;
+        let b = required(action, p, "cBhvr")?;
+        let ct = required(b, p, "cTn")?;
+        let binding = bind(required(required(b, p, "tgtEl")?, p, "spTgt")?)?;
+        check(target.replace(binding).is_none_or(|old| old == binding))?;
+        check(
+            !ct.has_attribute("repeatCount")
+                && !ct.has_attribute("repeatDur")
+                && !ct.has_attribute("spd")
+                && !action.has_attribute("prLst")
+                && !flag(ct.attribute("autoRev"))?
+                && !matches!(b.attribute("additive"), Some("sum" | "mult"))
+                && matches!(b.attribute("accumulate"), None | Some("none")),
+        )?;
+        let offset = match begins(ct, p, shapes, None)?.as_slice() {
+            [] => 0,
+            [Begin::Offset(ms)] => *ms,
+            _ => return Err(Error::Unrepresentable),
+        };
+        let time = number::<u32>(ct.attribute("dur").unwrap_or("0"))?;
+        let end = u32::try_from(offset + u64::from(time)).map_err(|_| Error::Limit)?;
+        duration = duration.max(end);
+        match (&effect, action.tag_name().name()) {
+            (Effect::GrowShrink, "animScale") => check(half_more(action, p)?)?,
+            // The Float of PowerPoint 2003 turns and swings, which its behaviors describe.
+            (Effect::FloatIn | Effect::FloatOut, "anim")
+                if n.attribute("presetID") == Some("30") =>
+            {
+                return Err(Error::Unrepresentable);
+            }
+            _ => {}
+        }
+        if let Some(filter) = action.attribute("filter") {
+            check(matches!(
+                filter,
+                "fade" | "wipe(up)" | "wipe(right)" | "wipe(down)" | "wipe(left)"
+            ))?;
+        }
+    }
+    let target = target.ok_or(Error::Unrepresentable)?;
+    let mut event = EffectNode::new(target.1, effect);
+    event.direction = direction;
+    if matches!(event.effect, Effect::Path(_)) {
+        event.motion = guide(required(body, p, "animMotion")?, p)?;
+        event.motion.preset = number(n.attribute("presetID").unwrap_or("0"))?;
+    }
+    Ok((event, target, duration))
+}
+
 fn read(
     n: Node<'_, '_>,
     class: Conformance,
@@ -395,62 +507,42 @@ fn read(
     if calls::is_call(n) {
         return calls::read(n, p, shapes);
     }
-    let (effect, direction) = preset(n, p)?;
-    let body = required(n, p, "childTnLst")?;
-    let mut target = None;
-    let mut duration = 0;
-    let mut behavior_count = 0;
-    for action in body.children().filter(Node::is_element) {
-        check(
-            action.tag_name().namespace() == Some(p)
-                && matches!(
-                    action.tag_name().name(),
-                    "anim" | "animEffect" | "animMotion" | "animScale" | "set"
-                ),
-        )?;
-        let b = required(action, p, "cBhvr")?;
-        let ct = required(b, p, "cTn")?;
-        let shape = required(required(b, p, "tgtEl")?, p, "spTgt")?;
+    let bind = |shape: Node<'_, '_>| {
         let spid = number::<u32>(attr(shape, "spid")?)?;
         let id = *shapes.get(&spid).ok_or(Error::Unrepresentable)?;
-        let binding = (spid, id, builds::read_target(model, id, shape, class)?);
-        check(target.replace(binding).is_none_or(|old| old == binding))?;
-        check(
-            !ct.has_attribute("repeatCount")
-                && !ct.has_attribute("repeatDur")
-                && !flag(ct.attribute("autoRev"))?,
-        )?;
-        let offset = match begins(ct, p, shapes, None)?.as_slice() {
-            [] => 0,
-            [Begin::Offset(ms)] => *ms,
-            _ => return Err(Error::Unrepresentable),
-        };
-        let time = number::<u32>(ct.attribute("dur").unwrap_or("0"))?;
-        let end = u32::try_from(offset + u64::from(time)).map_err(|_| Error::Limit)?;
-        duration = duration.max(end);
-        if effect == Effect::GrowShrink && action.has_tag_name((p, "animScale")) {
-            check(half_more(action, p)?)?;
+        Ok((spid, id, builds::read_target(model, id, shape, class)?))
+    };
+    let (mut event, (spid, _, build), duration) = match named(n, p, shapes, bind) {
+        Ok(found) => found,
+        Err(Error::Unrepresentable) => {
+            let (effect, target) = custom::read(n, class, bind)?;
+            let length = u32::try_from(effect.length_ms()).map_err(|_| Error::Limit)?;
+            let event = EffectNode::new(target.1, Effect::Custom(effect.into()));
+            (event, target, length)
         }
-        behavior_count += 1;
-        if let Some(filter) = action.attribute("filter") {
-            check(matches!(
-                filter,
-                "fade" | "wipe(up)" | "wipe(right)" | "wipe(down)" | "wipe(left)"
-            ))?;
-        }
-    }
-    let (spid, id, build) = target.ok_or(Error::Unrepresentable)?;
-    let mut event = EffectNode::new(id, effect);
-    event.direction = direction;
+        Err(error) => return Err(error),
+    };
     event.build = build;
-    if matches!(event.effect, Effect::Path(_)) {
-        event.motion = guide(required(body, p, "animMotion")?, p)?;
-    }
     event.duration_ms = match n.attribute("dur") {
         None | Some("indefinite") => duration,
         Some(v) => number(v)?,
     };
-    check(behavior_count != 0 && !n.has_attribute("spd") && child(n, p, "endSync")?.is_none())?;
+    check(child(n, p, "endSync")?.is_none())?;
+    let speed = speed(n)?;
+    if speed != 100_000 {
+        check(
+            !n.has_attribute("repeatDur")
+                && child(n, p, "iterate")?.is_none()
+                && child(n, p, "endCondLst")?.is_none(),
+        )?;
+        event.duration_ms = sped(event.duration_ms, speed)?;
+        if let Effect::Custom(effect) = &mut event.effect {
+            for item in &mut std::sync::Arc::make_mut(effect).behaviors {
+                item.delay_ms = sped(item.delay_ms, speed)?;
+                item.duration_ms = item.duration_ms.map(|ms| sped(ms, speed)).transpose()?;
+            }
+        }
+    }
     event.repeat_for_ms = match n.attribute("repeatDur") {
         None | Some("indefinite") => None,
         Some(ms) => Some(number(ms)?),
@@ -511,6 +603,10 @@ pub(super) fn scan<'a, 'i>(
         let at = n.range().start;
         let result = position(n, p, shapes).and_then(|position| {
             let mut value = read(n, class, shapes, &entries, position.offset()?, model)?;
+            if let Some(holder) = lapped(n, p)? {
+                value.repeat = repeats(holder)?;
+                value.auto_reverse = flag(holder.attribute("autoRev"))?;
+            }
             let slot = schedule.lower(&position, &mut value)?;
             let value = common::validated(model, page, value)?;
             schedule.place(slot, n.attribute("id"), at, model, &value)?;
@@ -518,13 +614,9 @@ pub(super) fn scan<'a, 'i>(
         });
         match result {
             Ok(value) => {
-                // MS-PPTX bounce attributes are played without their bounce,
-                // and the Float of PowerPoint 2003 without its turn and swing.
-                let swings = matches!(value.effect, Effect::FloatIn | Effect::FloatOut)
-                    && n.attribute("presetID") == Some("30");
-                if swings
-                    || n.descendants()
-                        .any(|item| item.attributes().any(|a| a.namespace() == Some(P14)))
+                // MS-PPTX bounce attributes are played without their bounce.
+                if n.descendants()
+                    .any(|item| item.attributes().any(|a| a.namespace() == Some(P14)))
                 {
                     unsupported.push(n);
                 }

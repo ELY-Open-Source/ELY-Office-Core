@@ -1,3 +1,5 @@
+mod foreign;
+
 use super::*;
 use crate::Conformance::{Strict, Transitional};
 use crate::{Conformance, DocumentApp, FileFormat, Package};
@@ -439,7 +441,7 @@ fn unpaired_move_unknown_revision_payloads_and_dangling_comment_marks_remain_pro
     for class in [Strict, Transitional] {
         for fragment in [
             r#"<w:moveFromRangeStart w:id="0" w:name="A" w:author="EOC" w:date="2024-01-01T00:00:00Z"/><w:moveFrom w:id="1" w:author="EOC"><w:r><w:t>A</w:t></w:r></w:moveFrom><w:moveFromRangeEnd w:id="0"/>"#,
-            r#"<w:ins w:id="3" w:author="EOC"><w:r><w:rPr><w:u w:val="single"/></w:rPr><w:t>1</w:t></w:r></w:ins>"#,
+            r#"<w:ins w:id="3" w:author="EOC"><w:r><w:t>1</w:t><w:drawing/></w:r></w:ins>"#,
             r#"<w:del w:id="4" w:author="EOC"><w:r><w:delText>1</w:delText><w:drawing/></w:r></w:del>"#,
             r#"<w:commentRangeStart w:id="7"/><w:r><w:t>1</w:t></w:r><w:commentRangeEnd w:id="7"/><w:r><w:commentReference w:id="7"/></w:r>"#,
         ] {

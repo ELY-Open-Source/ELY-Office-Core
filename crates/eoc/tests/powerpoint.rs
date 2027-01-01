@@ -12,6 +12,8 @@ use zip::{ZipArchive, write::SimpleFileOptions};
 
 #[path = "powerpoint/decks.rs"]
 mod decks;
+#[path = "powerpoint/effects.rs"]
+mod effects;
 
 /// A new group that was resized scales its members in the file as it does in the model.
 #[test]

@@ -151,88 +151,147 @@ fn new_at(x: u32, y: u32) -> vec4<u32> {
     return levels(textureLoad(new_page, vec2<u32>(x, y), 0));
 }
 
-fn mixed(a: vec4<u32>, b: vec4<u32>, at: u32, total: u32) -> vec4<u32> {
-    return (a * (total - at) + b * at + total / 2u) / total;
+fn mixed(a: vec4<u32>, b: vec4<u32>, weight: u32) -> vec4<u32> {
+    return (a * (4096u - weight) + b * weight + 2048u) / 4096u;
 }
 
 fn stacked(front: vec4<u32>, back: vec4<u32>) -> vec4<u32> {
     return min(front + (back * (255u - front.a) + 127u) / 255u, vec4<u32>(255u));
 }
 
-fn threshold(index: u32) -> u32 {
+// The functions from here to the end repeat passage.rs in the same whole numbers.
+fn grain(index: u32) -> u32 {
     var state = index + 0x9e3779b9u;
     state = (state ^ (state >> 16u)) * 0x7feb352du;
     state = (state ^ (state >> 15u)) * 0x846ca68bu;
-    return state ^ (state >> 16u);
+    return (state ^ (state >> 16u)) >> 16u;
+}
+
+fn smoothed(value: u32) -> u32 {
+    let low = min(value, 4096u - value);
+    let square = low * low;
+    let rise = ((5u * square) >> 4u) * 2048u / ((16777216u + square) >> 4u);
+    return select(rise, 4096u - rise, value > 2048u);
+}
+
+fn root(value: u32) -> u32 {
+    var result = 0u;
+    for (var bit = 32768u; bit > 0u; bit = bit >> 1u) {
+        let next = result | bit;
+        if next * next <= value {
+            result = next;
+        }
+    }
+    return result;
+}
+
+fn apart(a: u32, b: u32) -> u32 {
+    return max(a, b) - min(a, b);
+}
+
+fn turn(x: u32, y: u32) -> u32 {
+    let across = apart(x, 32768u);
+    let down = apart(y, 32768u);
+    let ratio = min(across, down) * 32768u / max(max(across, down), 1u);
+    let part = (ratio * (8192u + ((2847u * (32768u - ratio)) >> 15u))) >> 15u;
+    let from_axis = select(16384u - part, part, across <= down);
+    var angle = 65536u - from_axis;
+    if x >= 32768u {
+        angle = select(32768u - from_axis, from_axis, y <= 32768u);
+    } else if y > 32768u {
+        angle = 32768u + from_axis;
+    }
+    return angle & 0xffffu;
+}
+
+fn flipped(value: u32, flip: u32) -> u32 {
+    return select(value, 65535u - value, flip != 0u);
+}
+
+fn ordered(in: Varying, at: vec2<u32>, size: vec2<u32>) -> u32 {
+    let flip = (in.data.w >> 8u) & 0xffu;
+    let place = (2u * at + 1u) * 32768u / size;
+    let x = place.x;
+    let y = place.y;
+    let u = flipped(x, flip & 1u);
+    let v = flipped(y, flip & 2u);
+    let a = min(apart(2u * x, 65536u), 65535u);
+    let b = min(apart(2u * y, 65536u), 65535u);
+    var value = 0u;
+    switch in.data.w & 0xffu {
+        case 0u: { value = u; }
+        case 1u: { value = v; }
+        case 2u: { value = a; }
+        case 3u: { value = b; }
+        case 4u: { value = (u + v) / 2u; }
+        case 5u: {
+            let across = (a * (in.tint.w & 0xffffu)) >> 16u;
+            let down = (b * (in.tint.w >> 16u)) >> 16u;
+            value = 2u * root(across * across + down * down);
+        }
+        case 6u: { value = (a + b) / 2u; }
+        case 7u: { value = min(a, b); }
+        case 8u: { value = max(a, b); }
+        case 9u: { value = (turn(x, y) * (in.data.w >> 16u)) & 0xffffu; }
+        case 10u: {
+            let angle = turn(x, y);
+            value = 2u * min(angle, 65536u - angle);
+        }
+        case 11u: { value = grain(x * 480u / 65536u); }
+        case 12u: { value = grain(y * 270u / 65536u); }
+        default: { value = grain((y * 42u / 65536u) * 54u + x * 54u / 65536u); }
+    }
+    return flipped(min(value, 65535u), flip & 4u);
+}
+
+fn within(at: vec2<i32>, size: vec2<u32>) -> bool {
+    return all(at >= vec2<i32>(0)) && all(at < vec2<i32>(size));
 }
 
 // The cases follow the order of Motion in passage.rs.
 fn passed(in: Varying, x: u32, y: u32, size: vec2<u32>) -> vec4<u32> {
-    let across = in.data.y;
-    let down = in.data.z;
-    let at = in.tint.x;
-    let total = in.tint.y;
     let black = vec4<u32>(0u, 0u, 0u, 255u);
     let old = old_at(x, y);
-    var result = new_at(x, y);
+    let new = new_at(x, y);
+    let at = vec2<i32>(vec2<u32>(x, y));
+    let from_old = at + in.place.yz;
+    let from_new = at + vec2<i32>(in.place.w, bitcast<i32>(in.tint.x));
     switch in.data.x {
-        case 0u: {
-            result = old;
-        }
-        case 2u: {
-            result = mixed(old, result, at, total);
-        }
-        case 3u: {
-            if 2u * at <= total {
-                result = mixed(old, black, 2u * at, total);
-            } else {
-                result = mixed(black, result, 2u * at - total, total);
-            }
-        }
-        case 4u: {
-            if x + across >= size.x {
-                result = new_at(x + across - size.x, y);
-            } else {
-                result = old_at(x + across, y);
-            }
-        }
-        case 5u: {
-            if y + down >= size.y {
-                result = new_at(x, y + down - size.y);
-            } else {
-                result = old_at(x, y + down);
-            }
-        }
+        case 0u: { return old; }
+        case 2u: { return black; }
+        case 3u: { return mixed(old, new, in.data.y); }
+        case 4u: { return mixed(black, old, in.data.y); }
+        case 5u: { return mixed(black, new, in.data.y); }
         case 6u: {
-            result = old;
-            if x + across >= size.x {
-                result = stacked(new_at(x + across - size.x, y), old);
+            if within(from_new, size) {
+                return new_at(u32(from_new.x), u32(from_new.y));
             }
+            if within(from_old, size) {
+                return old_at(u32(from_old.x), u32(from_old.y));
+            }
+            return black;
         }
         case 7u: {
-            if x + across < size.x {
-                result = stacked(old_at(x + across, y), result);
+            if within(from_new, size) {
+                return stacked(new_at(u32(from_new.x), u32(from_new.y)), old);
             }
+            return old;
         }
         case 8u: {
-            if x >= across {
-                result = old;
+            if within(from_old, size) {
+                return stacked(old_at(u32(from_old.x), u32(from_old.y)), new);
             }
+            return new;
         }
         case 9u: {
-            let doubled = 2u * x + 1u;
-            if max(doubled, size.x) - min(doubled, size.x) > in.tint.w {
-                result = old;
-            }
+            let order = ordered(in, vec2<u32>(x, y), size);
+            let sweep = in.data.y;
+            let edge = in.data.z;
+            let reached = min(sweep - min(sweep, order), edge);
+            return mixed(old, new, smoothed(reached * 4096u / edge));
         }
-        case 10u: {
-            if threshold(y * size.x + x) >= in.data.w {
-                result = old;
-            }
-        }
-        default: {}
+        default: { return new; }
     }
-    return result;
 }
 
 @fragment

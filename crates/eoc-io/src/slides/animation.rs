@@ -20,6 +20,7 @@ use crate::{Conformance, Error, Parts, Result};
 mod builds;
 pub(crate) mod calls;
 pub(crate) mod common;
+pub(crate) mod custom;
 mod decode;
 mod encode;
 mod save;
@@ -95,10 +96,9 @@ pub(super) fn timing<'a, 'i>(root: Node<'a, 'i>, p: &str) -> Result<Option<Node<
     child(root, p, "timing")
 }
 
-pub(crate) fn read(parts: &Parts, model: &mut Model, start: usize) -> Result<()> {
-    let book = Opc::open(parts)?;
+pub(crate) fn read(book: &Opc<'_>, model: &mut Model, start: usize) -> Result<()> {
     let p = book.class.presentation();
-    let names = paths(&book)?;
+    let names = paths(book)?;
     let active = names
         .get(start..)
         .and_then(|rest| rest.get(..model.slides().len()))
@@ -115,7 +115,7 @@ pub(crate) fn read(parts: &Parts, model: &mut Model, start: usize) -> Result<()>
         let Some(node) = timing(root, p)? else {
             continue;
         };
-        let shapes = match shapes(&book, path, root, model, &pages[&page]) {
+        let shapes = match shapes(book, path, root, model, &pages[&page]) {
             Ok(value) => value,
             Err(Error::Unsupported | Error::Unrepresentable) => {
                 common::report(model, page, path, node)?;

@@ -379,7 +379,7 @@ fn invalid_table_part_references_and_inconsistent_definitions_cannot_become_edit
                 TABLE_PART,
                 source.replace(
                     "<calculatedColumnFormula ",
-                    r#"<calculatedColumnFormula array="1" "#,
+                    r#"<calculatedColumnFormula array="2" "#,
                 ),
             ),
             (
@@ -639,5 +639,61 @@ fn one_split_adds_two_adjacent_columns_and_another_updates_two_distinct_total_de
             Some(&CalculatedValue::Number(31.))
         );
     }
+    Ok(())
+}
+
+/// Written by Excel 16.0.20625. It gives a new row an array formula too, with the answers below.
+#[test]
+fn a_column_and_a_total_of_array_formulas_open_grow_and_save_as_such() -> Result<()> {
+    let bytes = include_bytes!("../../../../tests/fixtures/objects/array_column.xlsx");
+    let mut session = Session::default();
+    let id = session.open_bytes(bytes)?;
+    let doc = session.document(id)?;
+    let start = doc.snapshot()?;
+    let sheet = start.model().order()[0];
+    let grades = |state: &Snapshot, rows: u32| {
+        let shown = |row, column| match state.confirmed_result(at(sheet, row, column)) {
+            Some(CalculatedValue::Text(s)) => s.clone(),
+            Some(CalculatedValue::Number(n)) => n.to_string(),
+            other => panic!("{row} {column}: {other:?}"),
+        };
+        let mut all: Vec<_> = (1..=rows).map(|row| shown(row, 1)).collect();
+        all.push(shown(rows + 1, 0));
+        all.join(" ")
+    };
+    assert_eq!(grades(&recalculate(doc, &start), 3), "A B C 81");
+    let grown = doc.edit(doc.snapshot()?.version(), |tx| {
+        edit::resize(tx, sheet, Axis::Rows, 4, 1, Resize::Insert)?;
+        edit::set_value(tx, at(sheet, 4, 0), CellValue::Number(85.))
+    })?;
+    let ready = recalculate(doc, &grown);
+    assert_eq!(grades(&ready, 4), "A B C B 85");
+    let saved = session.encode(&ready, SaveTarget::NewFile)?;
+    let table = part(&saved, TABLE_PART)?;
+    assert!(table.contains(r#"<totalsRowFormula array="1">MAX(IF(Grades[Grade]="B""#));
+    assert!(table.contains(r#"<calculatedColumnFormula array="1">_xlfn.IFS("#));
+    let cells = part(&saved, SHEET_PART)?;
+    for cell in ["B2", "B5", "A6"] {
+        assert!(
+            cells.contains(&format!(r#"ref="{cell}""#)),
+            "{cell} {cells}"
+        );
+    }
+    let mut other = Session::default();
+    let second = other.open_bytes(&saved)?;
+    let reopened = other.document(second)?.snapshot()?;
+    let found = workbook::table(reopened.model(), reopened.model().order()[0])?;
+    let columns = &found.structured_tables()[0].columns;
+    assert!(columns[1].array && columns[0].total_array && !columns[0].array);
+    assert_eq!(found.formula_regions().len(), 5);
+
+    // An ordinary formula typed for the whole column is no array any more.
+    let doc = session.document(id)?;
+    let plain = doc.edit(ready.version(), |tx| {
+        let table = workbook::table(tx.model(), sheet)?.structured_tables()[0].id;
+        tables::set_calculated(tx, sheet, table, 2, Some("=[[#This Row],[Score]]*2".into()))
+    })?;
+    let saved = session.encode(&plain, SaveTarget::NewFile)?;
+    assert!(!part(&saved, TABLE_PART)?.contains(r#"calculatedColumnFormula array"#));
     Ok(())
 }

@@ -79,8 +79,8 @@ fn layout_and_parent_origins_place_every_key_point_before_and_after_a_move() -> 
         let selected = tx.model().select_objects(slide, &[a, b])?;
         tx.move_objects(&selected, [700_000, -300_000])
     })?;
-    // Both legs cover 2,000,000 EMU, so the corner is reached halfway.
-    let points = [[1e6, 5e5], [3e6, 5e5], [3e6, 25e5]];
+    // A fifth of the width and two fifths of the height: the corner is reached after a third.
+    let points = [[1e6, 5e5], [3e6, 1e6], [3e6, 25e5]];
     for state in [first, moved] {
         let timeline = Timeline::new(&state, slide)?;
         for (ms, [x, y]) in [0, 500, 1000].into_iter().zip(points) {
@@ -186,9 +186,11 @@ fn easing_changes_speed_but_neither_end_of_a_closed_path() -> Result<(), Error> 
     m.set_slide_animations(slide, vec![square(0.5, 0.5)])?;
     let timeline = Timeline::new(&Document::new(m)?.snapshot()?, slide)?;
     near(at(&timeline, id, 0), [0., 0.]);
-    near(at(&timeline, id, 250), [5e5, 0.]);
+    // PowerPoint 16.0.20625 speeds up along a cosine, so it is behind a steady rise here.
+    let share = 0.6 * 0.5 * (0.5 - std::f64::consts::FRAC_1_PI);
+    near(at(&timeline, id, 250), [share * 1e7, 0.]);
     near(at(&timeline, id, 500), [1e6, 1e6]);
-    near(at(&timeline, id, 750), [0., 5e5]);
+    near(at(&timeline, id, 750), [0., share * 5e6]);
     near(at(&timeline, id, 1000), [0., 0.]);
     Ok(())
 }

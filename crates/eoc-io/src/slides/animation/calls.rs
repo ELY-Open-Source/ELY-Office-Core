@@ -1,7 +1,10 @@
 //! Media calls of the time tree, ECMA-376 Part 1 §19.5.17, as PowerPoint nests them.
 use super::common::{check, number};
 use super::*;
+use crate::opc::picture::set_attribute;
 use eoc_model::{MediaCall as Call, MediaStart};
+
+const FROM_BOOKMARK: &str = "playFromBookmark";
 
 fn target(behavior: Node<'_, '_>, p: &str) -> Result<u32> {
     let shape = required(required(behavior, p, "tgtEl")?, p, "spTgt")?;
@@ -26,20 +29,27 @@ pub(crate) fn in_seconds(ms: u64) -> String {
     }
 }
 
-fn parse_call(text: &str) -> Result<Call> {
-    Ok(match text {
+fn argument<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let rest = text.strip_prefix(name)?.strip_prefix('(')?;
+    rest.strip_suffix(')')
+}
+
+/// MS-OI29500 §19.5.17 adds the calls that ECMA-376 leaves to the application.
+fn parse_call(text: &str) -> Result<Effect> {
+    Ok(Effect::Media(match text {
         "play" => Call::Play,
         "pause" => Call::Pause,
         "stop" => Call::Stop,
         "togglePause" => Call::Toggle,
         _ => {
-            let from = text
-                .strip_prefix("playFrom(")
-                .and_then(|rest| rest.strip_suffix(')'))
-                .ok_or(Error::Unrepresentable)?;
-            Call::PlayFrom(seconds(from)?)
+            if let Some(name) = argument(text, FROM_BOOKMARK) {
+                return Ok(Effect::PlayBookmark(name.to_owned()));
+            }
+            Call::PlayFrom(seconds(
+                argument(text, "playFrom").ok_or(Error::Unrepresentable)?,
+            )?)
         }
-    })
+    }))
 }
 
 pub(super) fn is_call(n: Node<'_, '_>) -> bool {
@@ -47,7 +57,7 @@ pub(super) fn is_call(n: Node<'_, '_>) -> bool {
 }
 
 /// The command of an effect node, its duration and the shape it acts on.
-fn command(n: Node<'_, '_>, p: &str) -> Result<(Call, u32, u32)> {
+fn command(n: Node<'_, '_>, p: &str) -> Result<(Effect, u32, u32)> {
     let mut actions = required(n, p, "childTnLst")?
         .children()
         .filter(Node::is_element);
@@ -99,7 +109,7 @@ pub(crate) fn control(seq: Node<'_, '_>, p: &str) -> Option<u32> {
         .descendants()
         .filter(|n| n.has_tag_name((p, "cond")))
         .all(|n| n.attribute("delay") == Some("0"));
-    let own = call == Call::Toggle
+    let own = call == Effect::Media(Call::Toggle)
         && starts.next().is_none()
         && start.attribute("evt") == Some("onClick")
         && source == spid
@@ -135,7 +145,7 @@ pub(super) fn read(
                 .all(|name| !n.children().any(|c| c.has_tag_name((p, *name)))),
     )?;
     let id = *shapes.get(&spid).ok_or(Error::Unrepresentable)?;
-    let mut event = EffectNode::new(id, Effect::Media(call));
+    let mut event = EffectNode::new(id, call);
     event.duration_ms = duration;
     event.repeat = decode::repeats(n)?;
     event.auto_reverse = common::flag(n.attribute("autoRev"))?;
@@ -145,17 +155,18 @@ pub(super) fn read(
 
 pub(super) fn write(
     value: &EffectNode,
-    call: Call,
     [id, behavior]: [u32; 2],
     spid: u32,
     (mode, delay): (&str, u64),
 ) -> Result<String> {
-    let (preset, command) = match call {
-        Call::Play => (1, "play".to_owned()),
-        Call::PlayFrom(at) => (1, format!("playFrom({})", in_seconds(at))),
-        Call::Pause => (2, "pause".to_owned()),
-        Call::Toggle => (2, "togglePause".to_owned()),
-        Call::Stop => (3, "stop".to_owned()),
+    let (preset, command) = match &value.effect {
+        Effect::Media(Call::Play) => (1, "play".to_owned()),
+        Effect::Media(Call::PlayFrom(at)) => (1, format!("playFrom({})", in_seconds(*at))),
+        Effect::Media(Call::Pause) => (2, "pause".to_owned()),
+        Effect::Media(Call::Toggle) => (2, "togglePause".to_owned()),
+        Effect::Media(Call::Stop) => (3, "stop".to_owned()),
+        Effect::PlayBookmark(name) => (4, format!("{FROM_BOOKMARK}({})", escape(name)?)),
+        _ => return Err(Error::Unrepresentable),
     };
     let repeat = match value.repeat {
         Some(1.) => String::new(),
@@ -166,6 +177,44 @@ pub(super) fn write(
     Ok(format!(
         r#"<p:par><p:cTn id="{id}" presetID="{preset}" presetClass="mediacall" presetSubtype="0"{repeat} fill="{fill}" nodeType="{mode}"><p:stCondLst><p:cond delay="{delay}"/></p:stCondLst><p:childTnLst><p:cmd type="call" cmd="{command}"><p:cBhvr><p:cTn id="{behavior}" dur="{duration}" fill="hold"/><p:tgtEl><p:spTgt spid="{spid}"/></p:tgtEl></p:cBhvr></p:cmd></p:childTnLst></p:cTn></p:par>"#
     ))
+}
+
+/// Whether a command names a bookmark, which only PowerPoint 2010 and later know.
+pub(super) fn from_bookmark(n: Node<'_, '_>, p: &str) -> bool {
+    let call = n.attribute("cmd").filter(|_| n.has_tag_name((p, "cmd")));
+    call.is_some_and(|text| argument(text, FROM_BOOKMARK).is_some())
+}
+
+/// Turns a start at a bookmark into a start at its time, as PowerPoint does for older versions.
+/// Those know no trimming, so the time counts from the start of the whole clip.
+pub(super) fn without_bookmark(command: Node<'_, '_>, p: &str, edits: &mut Edits) -> Result<()> {
+    let text = command.attribute("cmd").unwrap_or_default();
+    let name = argument(text, FROM_BOOKMARK).ok_or(Error::Unrepresentable)?;
+    let spid = target(required(command, p, "cBhvr")?, p)?;
+    let owner = command.document().root_element().descendants().find(|n| {
+        n.has_tag_name((p, "cNvPr"))
+            && n.attribute("id").and_then(|id| id.parse().ok()) == Some(spid)
+    });
+    let media = owner
+        .and_then(|n| n.parent_element())
+        .ok_or(Error::Unrepresentable)?;
+    let time = media
+        .descendants()
+        .find(|n| n.has_tag_name((P14, "bmk")) && n.attribute("name") == Some(name))
+        .and_then(|n| n.attribute("time"))
+        .ok_or(Error::Unrepresentable)?;
+    let from = number::<f64>(time)?;
+    set_attribute(
+        command,
+        "cmd",
+        &format!("playFrom({:.3})", from / 1000.),
+        edits,
+    )?;
+    let effect = command
+        .ancestors()
+        .find(|n| is_call(*n))
+        .ok_or(Error::Unrepresentable)?;
+    set_attribute(effect, "presetID", "1", edits)
 }
 
 /// A playback node that starts by its own condition instead of a call.

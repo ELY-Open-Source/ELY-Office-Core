@@ -7,8 +7,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use eoc::model::{
-    CellValue, Document, DocumentId, Drawing, MediaCaption, MediaKind, MediaSource, Model,
-    ModelError, Object, Shape, SlideMedia, SlideObjectSettings, SlideSize, Snapshot, VectorPath,
+    AnimatedBox, AnimationFormula, CellValue, Document, DocumentId, Drawing, FormulaInput,
+    MediaCaption, MediaKind, MediaSource, Model, ModelError, Object, Shape, SlideMedia,
+    SlideObjectSettings, SlideSize, Snapshot, VectorPath,
 };
 use eoc::{Conformance, DocumentApp, FileError, FileFormat, Input, OdfVersion, Session, Source};
 use eoc_io::Package;
@@ -975,13 +976,15 @@ fn embedded_chart(case: &Case) -> Verdict {
 }
 
 fn picture(case: &Case) -> Verdict {
-    use eoc::render::{decode_image, picture_data};
+    use eoc::render::{decode_image, picture_data, stored_picture};
     let decoded = decode_image(&case.bytes, 0);
     let data = picture_data(Arc::from(&case.bytes[..]));
+    let stored = stored_picture(Arc::from(&case.bytes[..]));
     let image = outcome(case, decoded)?;
     let size = (image.page.width, image.page.height);
     let data = data.unwrap();
     assert_eq!((data.width_px(), data.height_px()), size);
+    assert_eq!(stored.unwrap(), data);
     assert_eq!(image.page.rgba.len(), size.0 as usize * size.1 as usize * 4);
     assert!(decode_image(&case.bytes, image.page_count).is_err());
     if image.page_count > 1 {
@@ -1172,6 +1175,51 @@ fn motion(case: &Case) -> Verdict {
     Ok(digest(format!("{path:?}").as_bytes()))
 }
 
+fn animated_case(rng: &mut Rng) -> Case {
+    let term = |rng: &mut Rng| {
+        let number = format!("{}", rng.between(0, 400) as f64 / 100.0);
+        let known = rng.pick(&[
+            "#ppt_x",
+            "ppt_y",
+            "#ppt_w",
+            "ppt_h",
+            "style.rotation",
+            "pi",
+            "$",
+        ]);
+        match rng.below(4) {
+            0 => number,
+            1 => format!("sin(2*pi*$*{number})"),
+            2 => format!("max({known},-{number})"),
+            _ => (*known).to_owned(),
+        }
+    };
+    let mut text = term(rng);
+    for _ in 0..rng.below(6) {
+        let operator = rng.pick(&["+", "-", "*", "/", "%", "^"]);
+        text = format!("({text}){operator}{}", term(rng));
+    }
+    Case::valid(text.into_bytes(), vec![])
+}
+
+fn animated(case: &Case) -> Verdict {
+    let formula = outcome(case, AnimationFormula::parse(&utf8(case)))?;
+    let place = AnimatedBox {
+        x: 0.5,
+        y: 0.4,
+        width: 0.2,
+        height: 0.1,
+        angle: 30.,
+    };
+    let value = formula.evaluate(&FormulaInput {
+        value: 0.25,
+        resting: place,
+        current: AnimatedBox { x: 0.7, ..place },
+    });
+    assert!(value.is_none_or(f64::is_finite));
+    Ok(digest(format!("{value:?}").as_bytes()))
+}
+
 fn locale(case: &Case) -> Verdict {
     let text = utf8(case);
     let link = MediaSource::from_link(text.clone()).map(|source| format!("{source:?}"));
@@ -1311,6 +1359,7 @@ targets! {
     "word-list": snippets::words => spelling,
     "captions": snippets::captions => captions,
     "motion-path": motion_case => motion,
+    "animation-formula": animated_case => animated,
     "labels": locale_case => locale,
     "search": search_case => search,
     "media-container": shows::clip => shows::container,

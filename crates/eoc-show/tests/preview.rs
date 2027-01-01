@@ -5,10 +5,10 @@ use eoc_model::{
     Object, ObjectId, Shape, SlideAnimation, SlideId, SlideRect, SlideSize, Snapshot,
 };
 use eoc_render::{
-    CpuTile, DevicePoint, DeviceRect, DisplayList, Draw, EMU_PER_LOGICAL_PX as PX, Layout, Overlay,
-    Point, Rect, Viewport,
+    Canvas, CpuTile, CpuTiles, DevicePoint, DeviceRect, DisplayList, Draw,
+    EMU_PER_LOGICAL_PX as PX, Layout, Overlay, PixelFormat, Point, Rect, TileFormat, Viewport,
 };
-use eoc_show::preview::{Error, Layer, compose, compose_until};
+use eoc_show::preview::{Element, Error, Layer, compose, compose_until, placement, scene};
 use eoc_show::timeline::{Part, Timeline, Trigger};
 
 const BLUE: [u8; 4] = [0, 0, 255, 255];
@@ -161,9 +161,11 @@ fn simultaneous_path_zoom_and_wipe_match_unproject_in_rotated_and_scrolled_views
     let pose = frame.layers[&(id, Part::Object)];
     assert_eq!(pose.offset_emu, [2. * PX as f64, 0.]);
     assert_eq!(pose.scale, 0.5);
-    assert_eq!(pose.clip, [0., 0., 0.5, 1.]);
+    assert_eq!(pose.mask.map(|mask| mask.progress), Some(0.5));
     let bounds = snapshot.model().slide_geometry(id).unwrap().bounds;
     let normal = Viewport::new(8, 4, 1., 1.).unwrap();
+    let masked = placement(&frame, &(id, Part::Object), bounds, normal);
+    assert_eq!(masked, Err(Error::Uneven));
     let zoom = Viewport::new(16, 8, 1.25, 1.6).unwrap();
     let views = [
         normal,
@@ -188,11 +190,15 @@ fn simultaneous_path_zoom_and_wipe_match_unproject_in_rotated_and_scrolled_views
                         y: f64::from(y) + 0.5,
                     })
                     .unwrap();
-                let inside = pose.unproject(bounds, [point.x, point.y]).is_some();
-                count += usize::from(inside);
+                // The soft edge of a wipe is a seventh of the object wide.
+                let shown = pose.unproject(bounds, [point.x, point.y]).map_or(0., |at| {
+                    let x = (at[0] - bounds.left_emu as f64) / bounds.width_emu as f64;
+                    (0.5 * 8. - 7. * x).clamp(0., 1.)
+                });
+                count += usize::from(shown > 0.5);
                 assert_eq!(
                     pixel(&result, viewport.width(), x, y),
-                    if inside { RED } else { CLEAR }
+                    RED.map(|v| (f64::from(v) * shown).round() as u8)
                 );
             }
         }
@@ -346,4 +352,87 @@ fn stale_resources_invalid_geometry_limits_and_cancellation_do_not_return_partia
         compose(&frame, &[animated(&snapshot, &tile, id, Part::Object)]),
         Err(Error::InvalidGeometry)
     );
+}
+
+#[test]
+fn turned_and_stretched_objects_are_painted_and_a_single_placement_refuses_them() {
+    use eoc_model::{Behavior, BehaviorChange, CustomEffect, EffectClass};
+    let (mut model, slide) = page();
+    let id = add(&mut model, 3, 2, Shape::Rectangle);
+    let effect = |changes: Vec<BehaviorChange>| {
+        let behaviors = changes.into_iter().map(|c| Behavior::new(c, 1000));
+        let effect = CustomEffect {
+            class: EffectClass::Emphasis,
+            preset: None,
+            variant: None,
+            behaviors: behaviors.collect(),
+        };
+        vec![auto(id, AnimationEffect::Custom(effect.into()))]
+    };
+    let turn = BehaviorChange::Turn {
+        from: None,
+        to: None,
+        by: Some(90 * 60_000),
+    };
+    let scale = |x, y| BehaviorChange::Scale {
+        from: None,
+        to: Some([x, y]),
+        by: None,
+    };
+    let view = Viewport::new(8, 4, 1., 1.).unwrap();
+    let doc = Document::new(model).unwrap();
+    // The covered columns and rows, and whether one scale can describe the change.
+    for (changes, columns, rows, even) in [
+        (vec![turn.clone()], 2..6, 1..3, false),
+        (vec![scale(200_000, 50_000)], 2..6, 1..3, false),
+        (vec![turn, scale(100_000, 50_000)], 3..5, 1..3, false),
+        (vec![scale(50_000, 50_000)], 3..4, 1..3, true),
+    ] {
+        let version = doc.snapshot().unwrap().version();
+        let snapshot = doc
+            .edit(version, |tx| {
+                tx.set_slide_animations(slide, effect(changes))
+            })
+            .unwrap();
+        let frame = Timeline::new(&snapshot, slide)
+            .unwrap()
+            .sample(1000)
+            .unwrap();
+        let tile = full(&snapshot, view, drawing(id, RED));
+        let layer = animated(&snapshot, &tile, id, Part::Object);
+        let result = compose(&frame, &[layer]).unwrap();
+        // The layers for a presenter show the same, whether they are moved or painted.
+        let list = std::sync::Arc::new(display(&snapshot, 0, view, drawing(id, RED)));
+        let element = Element::Animated {
+            list: list.clone(),
+            target: (id, Part::Object),
+            bounds: snapshot.model().slide_geometry(id).unwrap().bounds,
+        };
+        let scene = scene(&frame, Canvas::from(list.key()), &[element]).unwrap();
+        let format = TileFormat {
+            pixels: PixelFormat::Rgba8,
+            row_alignment: 1,
+        };
+        let mut tiles = CpuTiles::new(format, 1 << 20).unwrap();
+        let shown = tiles.update(&scene).unwrap();
+        let tile = |id| shown.changed.iter().find(|tile| tile.id == id);
+        assert!(shown.compose(tile).unwrap() == result);
+        for y in 0..4 {
+            for x in 0..8 {
+                let inside = rows.contains(&y) && columns.contains(&x);
+                let half = even && x == 4 && rows.contains(&y);
+                if !half {
+                    let expected = if inside { RED } else { CLEAR };
+                    assert_eq!(pixel(&result, 8, x, y), expected, "{x} {y}");
+                }
+            }
+        }
+        let bounds = snapshot.model().slide_geometry(id).unwrap().bounds;
+        let single = placement(&frame, &(id, Part::Object), bounds, view);
+        if even {
+            assert_eq!(single.unwrap().unwrap().scale, 0.5);
+        } else {
+            assert_eq!(single, Err(Error::Uneven));
+        }
+    }
 }

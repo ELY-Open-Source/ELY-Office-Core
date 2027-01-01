@@ -328,6 +328,39 @@ fn connection_sites_follow_the_preset_order_and_ignore_a_stored_connector_turn()
 }
 
 #[test]
+fn level_and_upright_connectors_stored_without_height_or_width_have_a_place() -> Result<()> {
+    let mut model = Model::default();
+    model.begin_slide()?;
+    let plain = DrawingStyle::default;
+    let a = add(&mut model, rect(0, 0, 20, 10), Shape::Rectangle, plain())?;
+    let b = add(&mut model, rect(100, 0, 20, 10), Shape::Rectangle, plain())?;
+    let c = add(&mut model, rect(0, 90, 20, 10), Shape::Rectangle, plain())?;
+    let level = Shape::Connector { start: a, end: b };
+    let level = add(&mut model, rect(20, 5, 80, 0), level, plain())?;
+    let upright = Shape::Connector { start: a, end: c };
+    let upright = add(&mut model, rect(10, 10, 0, 80), upright, plain())?;
+    for (line, stored, bounds) in [
+        (level, rect(20, 5, 80, 0), rect(20, 5, 80, 1)),
+        (upright, rect(10, 10, 0, 80), rect(10, 10, 1, 80)),
+    ] {
+        assert_eq!(model.slide_geometry(line)?.bounds, bounds);
+        assert!(model.slide_geometry(line)?.visible_bounds.is_some());
+        // What the file states is not changed by drawing it.
+        let Object::Drawing(drawing) = model.object(line)? else {
+            panic!()
+        };
+        assert_eq!(SlideRect::from(drawing), stored);
+    }
+    let members = vec![a, b, c, level, upright];
+    let group = Shape::Group(members);
+    let group = add(&mut model, rect(0, 0, 240, 200), group, plain())?;
+    space(&mut model, group, rect(0, 0, 120, 100))?;
+    assert_eq!(model.slide_geometry(level)?.bounds, rect(40, 10, 160, 1));
+    assert_eq!(model.slide_geometry(upright)?.bounds, rect(20, 20, 1, 160));
+    Ok(())
+}
+
+#[test]
 fn a_connector_stays_on_its_sites_until_its_end_moves_to_another_shape() -> Result<()> {
     use eoc_model::{ConnectionSite::*, ModelError};
     let mut model = Model::default();

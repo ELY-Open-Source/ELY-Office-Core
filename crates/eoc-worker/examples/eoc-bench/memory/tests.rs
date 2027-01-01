@@ -143,6 +143,11 @@ fn allocate_on_request() {
     println!("ready");
     io::stdin().read_exact(&mut go).unwrap();
     let block = std::hint::black_box(vec![1_u8; SIZE]);
+    // Linux counts processor time in steps of 10 ms.
+    let begun = Instant::now();
+    while begun.elapsed() < Duration::from_millis(100) {
+        std::hint::black_box(&block);
+    }
     println!("allocated");
     io::stdin().read_exact(&mut go).unwrap();
     assert!(block.iter().step_by(4096).all(|&b| b == 1));

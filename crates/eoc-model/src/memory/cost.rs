@@ -98,6 +98,9 @@ impl Cost {
         if let Some(revisions) = &entry.revisions {
             self.slice(revisions);
         }
+        if let Some(decided) = &entry.decided {
+            self.slice(decided);
+        }
         if let Some(formats) = &entry.formats {
             self.slice(formats);
         }

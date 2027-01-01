@@ -27,7 +27,7 @@ pub(super) fn units(
 ) -> Result<Vec<Part>> {
     use AnimationBuild::*;
     let model = snapshot.model();
-    if item.effect.media_call().is_some() || !model.slide_object_visible(item.target)? {
+    if item.effect.calls_media() || !model.slide_object_visible(item.target)? {
         return Ok(Vec::new());
     }
     let single = match item.build {
@@ -369,11 +369,7 @@ impl Frame {
             || parts.any(|part| {
                 self.steps
                     .around(&self.layers, (id, part))
-                    .is_some_and(|around| {
-                        around
-                            .iter()
-                            .all(|(_, p, _)| p.visible && p.opacity > 0. && p.scale > 0.)
-                    })
+                    .is_some_and(|around| around.iter().all(|(_, p, _)| !p.hidden()))
             })
     }
 }

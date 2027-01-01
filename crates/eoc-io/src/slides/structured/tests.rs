@@ -135,7 +135,7 @@ fn chart_parts(parts: &Parts, slide: &str) -> Result<(String, String)> {
     let path = book
         .single_related(slide, "chart")?
         .ok_or(Error::InvalidPackage)?;
-    let (workbook, _) = chart::workbook(parts, &path)?;
+    let (workbook, _) = chart::workbook(&book, &path)?;
     Ok((path, workbook))
 }
 

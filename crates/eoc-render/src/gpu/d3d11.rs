@@ -328,7 +328,7 @@ impl D3d11Link {
         hand_over(&mut encoder, &texture);
         let commands = encoder.finish();
         shared.signal(gpu)?;
-        gpu.queue.submit([commands]);
+        gpu.submit(commands)?;
         shared.wait(context)?;
         self.check_host_read(&shared, context, format)?;
 
@@ -412,7 +412,7 @@ impl D3d11Link {
                 .ok_or(GpuError::UnsupportedBackend(gpu.info.backend))?;
             queue.add_wait_fence(self.read.eoc.clone(), value);
         }
-        gpu.queue.submit([encoder.finish()]);
+        gpu.submit(encoder.finish())?;
         let (sender, receiver) = mpsc::channel();
         buffer.map_async(wgpu::MapMode::Read, .., move |result| {
             let _ = sender.send(result);

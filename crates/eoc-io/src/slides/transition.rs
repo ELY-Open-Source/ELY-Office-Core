@@ -1,6 +1,7 @@
 //! ECMA-376 §19.3.1.50 and MS-PPTX §2.3.4.6.
 use eoc_model::{
-    DiagnosticKind, Location, Model, SlideTransition, TransitionEffect, TransitionSpeed,
+    AnimationDirection, DiagnosticKind, Location, Model, PageMove, RevealPattern, SlideTransition,
+    TransitionEffect, TransitionSpeed,
 };
 use roxmltree::Node;
 
@@ -72,6 +73,77 @@ fn effect_node<'a, 'i>(node: Node<'a, 'i>, p: &str) -> Result<Option<Node<'a, 'i
     Ok(first)
 }
 
+/// The ways of ECMA-376 Part 1 §19.7.47 and §19.7.53 in which a page moves.
+const WAYS: [(&str, AnimationDirection); 8] = [
+    ("l", AnimationDirection::Left),
+    ("u", AnimationDirection::Up),
+    ("r", AnimationDirection::Right),
+    ("d", AnimationDirection::Down),
+    ("lu", AnimationDirection::UpLeft),
+    ("ru", AnimationDirection::UpRight),
+    ("ld", AnimationDirection::DownLeft),
+    ("rd", AnimationDirection::DownRight),
+];
+
+/// A wipe is named after the way it runs, and the pattern after the edge where it begins.
+fn opposite(way: AnimationDirection) -> AnimationDirection {
+    use AnimationDirection::*;
+    match way {
+        Left => Right,
+        Right => Left,
+        Up => Down,
+        Down => Up,
+        corner => corner,
+    }
+}
+
+/// The effects whose only options are attributes. A missing attribute has the default that
+/// ECMA-376 Part 1 §19.3.1 gives it, and a value outside its list makes the effect unknown.
+fn optional(child: Node<'_, '_>) -> Option<TransitionEffect> {
+    use TransitionEffect::{Move, Reveal};
+    let option = |key: &str, default: &'static str| child.attribute(key).unwrap_or(default);
+    let way = |default: &'static str, count: usize| {
+        let name = option("dir", default);
+        let found = WAYS[..count].iter().find(|(known, _)| *known == name);
+        found.map(|(_, way)| *way)
+    };
+    let flag = |key: &str, default: &'static str, [no, yes]: [&str; 2]| {
+        let value = option(key, default);
+        (value == no || value == yes).then_some(value == yes)
+    };
+    let out = || flag("dir", "out", ["in", "out"]);
+    Some(match child.tag_name().name() {
+        "push" => Move(PageMove::Push, way("l", 4)?),
+        "cover" => Move(PageMove::Cover, way("l", 8)?),
+        "pull" => Move(PageMove::Uncover, way("l", 8)?),
+        "wipe" => Reveal(RevealPattern::Wipe(opposite(way("l", 4)?))),
+        "strips" => Reveal(RevealPattern::Strips(
+            way("lu", 8).filter(|way| opposite(*way) == *way)?,
+        )),
+        "split" => Reveal(RevealPattern::Barn {
+            vertical: flag("orient", "horz", ["horz", "vert"])?,
+            out: out()?,
+        }),
+        "zoom" => Reveal(RevealPattern::Box { out: out()? }),
+        "randomBar" => Reveal(RevealPattern::RandomBars {
+            vertical: flag("dir", "horz", ["horz", "vert"])?,
+        }),
+        "wheel" => {
+            let spokes = option("spokes", "4").parse().ok()?;
+            Reveal(
+                RevealPattern::SPOKES
+                    .contains(&spokes)
+                    .then_some(RevealPattern::Wheel { spokes })?,
+            )
+        }
+        "circle" => Reveal(RevealPattern::Circle { out: true }),
+        "diamond" => Reveal(RevealPattern::Diamond { out: true }),
+        "plus" => Reveal(RevealPattern::Plus { out: true }),
+        "wedge" => Reveal(RevealPattern::Wedge),
+        _ => return None,
+    })
+}
+
 fn effect(node: Node<'_, '_>, p: &str) -> Result<TransitionEffect> {
     let child = match effect_node(node, p) {
         Ok(Some(child)) => child,
@@ -90,7 +162,6 @@ fn effect(node: Node<'_, '_>, p: &str) -> Result<TransitionEffect> {
     if child.tag_name().namespace() != Some(p) || child.first_element_child().is_some() {
         return Ok(Unknown);
     }
-    let dir = child.attribute("dir").unwrap_or("l");
     let black = || {
         child
             .attribute("thruBlk")
@@ -101,20 +172,10 @@ fn effect(node: Node<'_, '_>, p: &str) -> Result<TransitionEffect> {
     Ok(match child.tag_name().name() {
         "fade" if black()? => FadeThroughBlack,
         "fade" => FadeSmoothly,
-        "cut" if !black()? => None,
-        "push" if dir == "l" => PushLeft,
-        "push" if dir == "u" => PushUp,
-        "cover" if dir == "l" => CoverLeft,
-        "pull" if dir == "l" => UncoverLeft,
-        "wipe" if dir == "r" => WipeRight,
-        "split"
-            if child.attribute("orient") == Some("vert")
-                && child.attribute("dir") == Some("out") =>
-        {
-            SplitVerticalOut
-        }
+        "cut" if black()? => CutThroughBlack,
+        "cut" => None,
         "dissolve" => Dissolve,
-        _ => Unknown,
+        _ => optional(child).map_or(Unknown, TransitionEffect::preset),
     })
 }
 
@@ -237,9 +298,8 @@ fn slot<'a, 'i>(root: Node<'a, 'i>, p: &str) -> Result<Slot<'a, 'i>> {
     })
 }
 
-pub(crate) fn read(parts: &Parts, model: &mut Model, start: usize) -> Result<()> {
-    let book = Opc::open(parts)?;
-    let names = paths(&book)?;
+pub(crate) fn read(book: &Opc<'_>, model: &mut Model, start: usize) -> Result<()> {
+    let names = paths(book)?;
     let end = start
         .checked_add(model.slides().len())
         .ok_or(Error::Limit)?;

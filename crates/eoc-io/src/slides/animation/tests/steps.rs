@@ -315,8 +315,22 @@ fn a_different_scale_is_not_played_as_the_listed_preset() -> Result<()> {
         let step = par(3, &at("indefinite"), &par(4, &at("0"), &grow));
         let original = install(&mut parts, class, &main(&step), "")?;
         let (package, _, state) = open(&parts)?;
-        assert!(effects(&state)?.is_empty());
-        assert_eq!(state.model().diagnostics().count(), 1);
+        let found = effects(&state)?;
+        let [item] = found.as_slice() else {
+            panic!("{found:?}")
+        };
+        let Effect::Custom(effect) = &item.effect else {
+            panic!("{item:?}")
+        };
+        let change = eoc_model::BehaviorChange::Scale {
+            from: None,
+            to: None,
+            by: Some([200_000, 200_000]),
+        };
+        assert_eq!(effect.behaviors.len(), 1);
+        assert_eq!(effect.behaviors[0].change, change);
+        assert!(!effect.behaviors[0].hold);
+        assert_eq!(state.model().diagnostics().count(), 0);
         assert_eq!(Parts::read(&package.encode(&state)?)?.text(PATH)?, original);
     }
     Ok(())

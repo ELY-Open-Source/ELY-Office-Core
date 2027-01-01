@@ -3,8 +3,9 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use eoc_model::{
-    Location, ObjectId, ShowAction, ShowKind, ShowPages, ShowSetup, SlideId, SlideNavigation,
-    SlideTransition, TransitionEffect, TransitionSpeed,
+    AnimationDirection, Location, ObjectId, PageMove, RevealPattern, ShowAction, ShowKind,
+    ShowPages, ShowSetup, SlideId, SlideNavigation, SlideTransition, TransitionEffect,
+    TransitionSpeed,
 };
 
 use super::records::{Directory, Record, u16_at, u32_at, unicode};
@@ -13,23 +14,58 @@ use Error::InvalidPackage as Invalid;
 
 const LATEST_ADVANCE_MS: u32 = 86_399_000;
 
+/// MS-PPT §2.6.6. Random effects and those that PowerPoint turns in space stay unknown.
+fn effect(kind: u8, direction: u8) -> TransitionEffect {
+    use AnimationDirection::*;
+    use TransitionEffect::{Move, Reveal};
+    const WAYS: [AnimationDirection; 8] =
+        [Left, Up, Right, Down, UpLeft, UpRight, DownLeft, DownRight];
+    let way = WAYS.get(usize::from(direction)).copied();
+    let side = way.filter(|_| direction < 4);
+    let found = match (kind, direction) {
+        (0, 0) | (255, _) => Some(TransitionEffect::None),
+        (0, 1) => Some(TransitionEffect::CutThroughBlack),
+        (4, _) => way.map(|way| Move(PageMove::Cover, way)),
+        (5, _) => Some(TransitionEffect::Dissolve),
+        (6, _) => Some(TransitionEffect::FadeThroughBlack),
+        (7, _) => way.map(|way| Move(PageMove::Uncover, way)),
+        (8, 0 | 1) => Some(Reveal(RevealPattern::RandomBars {
+            vertical: direction == 1,
+        })),
+        (9, 4..) => way.map(|corner| Reveal(RevealPattern::Strips(corner))),
+        // A wipe is named after the way it runs, and the pattern after the edge where it begins.
+        (10, 0) => Some(Reveal(RevealPattern::Wipe(Right))),
+        (10, 1) => Some(Reveal(RevealPattern::Wipe(Down))),
+        (10, 2) => Some(Reveal(RevealPattern::Wipe(Left))),
+        (10, 3) => Some(Reveal(RevealPattern::Wipe(Up))),
+        (11, 0 | 1) => Some(Reveal(RevealPattern::Box {
+            out: direction == 0,
+        })),
+        (13, 0..4) => Some(Reveal(RevealPattern::Barn {
+            vertical: direction >= 2,
+            out: direction.is_multiple_of(2),
+        })),
+        (17, _) => Some(Reveal(RevealPattern::Diamond { out: true })),
+        (18, _) => Some(Reveal(RevealPattern::Plus { out: true })),
+        (19, _) => Some(Reveal(RevealPattern::Wedge)),
+        (20, _) => side.map(|way| Move(PageMove::Push, way)),
+        (23, _) => Some(TransitionEffect::FadeSmoothly),
+        (26, spokes) => {
+            let spokes = u32::from(spokes);
+            let known = RevealPattern::SPOKES.contains(&spokes);
+            known.then_some(Reveal(RevealPattern::Wheel { spokes }))
+        }
+        (27, _) => Some(Reveal(RevealPattern::Circle { out: true })),
+        _ => Option::None,
+    };
+    found.unwrap_or(TransitionEffect::Unknown)
+}
+
 pub(super) fn transition(rec: Record<'_>, slide: bool, work: &mut Work) -> Result<SlideTransition> {
     use TransitionEffect::*;
     let b = rec.body;
     let flags = u16_at(b, 10)?;
-    let effect = match (b[9], b[8]) {
-        (0, 0) | (255, _) => None,
-        (4, 0) => CoverLeft,
-        (5, _) => Dissolve,
-        (6, _) => FadeThroughBlack,
-        (7, 0) => UncoverLeft,
-        (10, 2) => WipeRight,
-        (13, 2) => SplitVerticalOut,
-        (20, 0) => PushLeft,
-        (20, 1) => PushUp,
-        (23, _) => FadeSmoothly,
-        _ => Unknown,
-    };
+    let effect = effect(b[9], b[8]).preset();
     let lost = !slide || effect == Unknown;
     work.mark(
         rec,

@@ -143,10 +143,19 @@ fn frame(session: &Session<'_>, open: &Open) -> Outcome {
     for pose in page.layers.values() {
         payload.push(u8::from(pose.visible));
         let [x, y] = pose.offset_emu;
-        for value in [pose.opacity, pose.scale, x, y]
-            .into_iter()
-            .chain(pose.clip)
-        {
+        let [wide, high] = pose.stretch;
+        let uncovered = pose.mask.map_or(1., |mask| mask.progress);
+        for value in [
+            pose.opacity,
+            pose.scale,
+            x,
+            y,
+            wide,
+            high,
+            pose.turn,
+            pose.shear,
+            uncovered,
+        ] {
             payload.extend(value.to_le_bytes());
         }
     }

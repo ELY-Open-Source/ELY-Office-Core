@@ -22,15 +22,40 @@ pub(super) fn decode(data: &[u8], format: ImageFormat) -> Result<ImagePage, Imag
         ImageFormat::Png => frames::png(data),
         ImageFormat::Gif => frames::gif(data),
         ImageFormat::Bmp => bmp::decode(data),
-        ImageFormat::Jpeg => {
-            if !data.windows(2).rev().any(|bytes| bytes == [0xff, 0xd9]) {
-                return Err(ImageError::InvalidData);
-            }
-            pixels(JpegDecoder::new(Cursor::new(data)).map_err(codec_error)?)
-        }
+        ImageFormat::Jpeg => pixels(jpeg(data)?),
         ImageFormat::WebP => webp(data),
         _ => Err(ImageError::Unsupported),
     }
+}
+
+/// The size of a PNG or JPEG as `decode` would return it, without decoding its pixels.
+pub(super) fn dimensions(data: &[u8], format: ImageFormat) -> Result<(u32, u32), ImageError> {
+    if data.len() > MAX_PIXEL_BYTES {
+        return Err(ImageError::ResourceLimit);
+    }
+    match format {
+        ImageFormat::Png => frames::png_size(data),
+        ImageFormat::Jpeg => {
+            let mut decoder = jpeg(data)?;
+            let (width, height) = decoder.dimensions();
+            pixel_bytes(width, height)?;
+            Ok(match decoder.orientation().map_err(codec_error)? {
+                Orientation::Rotate90
+                | Orientation::Rotate270
+                | Orientation::Rotate90FlipH
+                | Orientation::Rotate270FlipH => (height, width),
+                _ => (width, height),
+            })
+        }
+        _ => Err(ImageError::Unsupported),
+    }
+}
+
+fn jpeg(data: &[u8]) -> Result<JpegDecoder<Cursor<&[u8]>>, ImageError> {
+    if !data.windows(2).rev().any(|bytes| bytes == [0xff, 0xd9]) {
+        return Err(ImageError::InvalidData);
+    }
+    JpegDecoder::new(Cursor::new(data)).map_err(codec_error)
 }
 
 fn webp(data: &[u8]) -> Result<ImagePage, ImageError> {

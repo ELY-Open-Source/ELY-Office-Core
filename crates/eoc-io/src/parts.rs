@@ -2,6 +2,7 @@ use eoc_render::simd::Kernels;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};
+use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
 use eoc_model::memory::{self, Category, Charge, MemoryError, Shared};
@@ -36,15 +37,22 @@ enum Entry {
     Memory(Payload),
 }
 
-struct Payload {
-    bytes: Vec<u8>,
-    _room: Charge,
+enum Payload {
+    Owned {
+        bytes: Vec<u8>,
+        _room: Charge,
+    },
+    /// An uncompressed entry, read in place from the archive that every copy of the package holds.
+    Stored {
+        archive: Arc<[u8]>,
+        range: Range<usize>,
+    },
 }
 
 impl Payload {
     fn new(bytes: Vec<u8>) -> Result<Self> {
         let room = memory::reserve(Category::Package, bytes.capacity() as u64)?;
-        Ok(Self { bytes, _room: room })
+        Ok(Self::Owned { bytes, _room: room })
     }
 }
 
@@ -52,7 +60,10 @@ impl std::ops::Deref for Payload {
     type Target = [u8];
 
     fn deref(&self) -> &[u8] {
-        &self.bytes
+        match self {
+            Self::Owned { bytes, .. } => bytes,
+            Self::Stored { archive, range } => &archive[range.clone()],
+        }
     }
 }
 
@@ -184,6 +195,19 @@ fn read_payload(
     Ok((data, room))
 }
 
+/// Pass every byte of an entry through the ZIP reader, which checks them against its CRC.
+fn pass(file: &mut impl Read, size: usize) -> Result<()> {
+    let mut buffer = [0; stream::BLOCK];
+    let mut left = size;
+    while left > 0 {
+        let block = &mut buffer[..left.min(stream::BLOCK)];
+        file.read_exact(block)?;
+        left -= block.len();
+        stream::decoded(block.len())?;
+    }
+    Ok(())
+}
+
 /// A package that expands past one tree must also store a fair share of those bytes.
 fn admit_expanded(total: usize, stored: usize) -> Result<()> {
     let earned = MAX_EXPANDED_BYTES.max(stored.saturating_mul(MAX_RATIO));
@@ -200,9 +224,24 @@ fn admit_expanded(total: usize, stored: usize) -> Result<()> {
 }
 
 fn inflate(mut archive: Archive, index: usize, size: usize) -> Result<Payload> {
+    let source = archive.clone().into_inner().into_inner();
     let mut file = archive.by_index(index)?;
-    let loaded = read_payload(&mut file, size, Category::Package, stream::decoded);
-    let (bytes, room) = loaded.map_err(|e| match e {
+    let start = file
+        .data_start()
+        .and_then(|start| usize::try_from(start).ok());
+    let place = start
+        .filter(|_| file.compression() == CompressionMethod::Stored)
+        .and_then(|start| Some(start..start.checked_add(size)?))
+        .filter(|range| range.end <= source.len());
+    let loaded = match place {
+        Some(range) => pass(&mut file, size).map(|()| Payload::Stored {
+            archive: source,
+            range,
+        }),
+        None => read_payload(&mut file, size, Category::Package, stream::decoded)
+            .map(|(bytes, room)| Payload::Owned { bytes, _room: room }),
+    };
+    let payload = loaded.map_err(|e| match e {
         Error::Io(std::io::ErrorKind::UnexpectedEof) => Error::InvalidPackage,
         other => other,
     })?;
@@ -213,7 +252,7 @@ fn inflate(mut archive: Archive, index: usize, size: usize) -> Result<Payload> {
     if size == 0 {
         stream::decoded(0)?;
     }
-    Ok(Payload { bytes, _room: room })
+    Ok(payload)
 }
 
 impl Parts {
@@ -429,7 +468,7 @@ impl Parts {
                 content,
             } if content.get().is_none() => {
                 let archive = self.archive.as_ref().ok_or(Error::InvalidPackage)?;
-                Ok(look(&inflate(archive.clone(), *index, *size)?.bytes))
+                Ok(look(&inflate(archive.clone(), *index, *size)?))
             }
             _ => self.bytes(name).map(look),
         }
@@ -549,6 +588,21 @@ impl Parts {
         Ok(quota::admit(Quota::ExpandedBytes, total as u64)?)
     }
 
+    /// Media that the source left uncompressed gains nothing from compression.
+    fn stays_stored(&self, name: &str) -> bool {
+        let markup = name.rsplit_once('.').is_some_and(|(_, extension)| {
+            ["xml", "rels", "vml"]
+                .iter()
+                .any(|known| extension.eq_ignore_ascii_case(known))
+        });
+        !markup
+            && matches!(
+                self.files.get(name).map(Arc::as_ref),
+                Some(Entry::Source { content, .. })
+                    if matches!(content.get(), Some(Ok(Payload::Stored { .. })))
+            )
+    }
+
     pub(crate) fn encode(&self) -> Result<Vec<u8>> {
         self.check_size()?;
         self.observe()?;
@@ -568,7 +622,8 @@ impl Parts {
                 zip.add_directory(name, stored)?;
                 stream::encoded(0)?;
             } else {
-                zip.start_file(name, deflated)?;
+                let kept = self.stays_stored(name);
+                zip.start_file(name, if kept { stored } else { deflated })?;
                 write_payload(&mut zip, data)?;
             }
         }

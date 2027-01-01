@@ -1,6 +1,7 @@
+use eoc_model::AnimationDirection::{Down, Right};
 use eoc_model::{
-    DiagnosticKind, Location, ShowAction, ShowKind, ShowPages, SlideTransition, TransitionEffect,
-    TransitionSpeed,
+    DiagnosticKind, Location, PageMove, RevealPattern, ShowAction, ShowKind, ShowPages,
+    SlideTransition, TransitionEffect, TransitionSpeed,
 };
 
 use super::*;
@@ -92,7 +93,7 @@ fn plain(number: u32) -> Vec<u8> {
     page(number, false, &[], false)
 }
 
-const NATIVE: [([u8; 2], TransitionEffect); 9] = [
+const NATIVE: [([u8; 2], TransitionEffect); 15] = [
     ([23, 0], TransitionEffect::FadeSmoothly),
     ([6, 0], TransitionEffect::FadeThroughBlack),
     ([20, 0], TransitionEffect::PushLeft),
@@ -102,10 +103,31 @@ const NATIVE: [([u8; 2], TransitionEffect); 9] = [
     ([10, 2], TransitionEffect::WipeRight),
     ([13, 2], TransitionEffect::SplitVerticalOut),
     ([5, 0], TransitionEffect::Dissolve),
+    ([7, 3], TransitionEffect::Move(PageMove::Uncover, Down)),
+    ([20, 2], TransitionEffect::Move(PageMove::Push, Right)),
+    (
+        [10, 0],
+        TransitionEffect::Reveal(RevealPattern::Wipe(Right)),
+    ),
+    (
+        [13, 1],
+        TransitionEffect::Reveal(RevealPattern::Barn {
+            vertical: false,
+            out: false,
+        }),
+    ),
+    (
+        [26, 4],
+        TransitionEffect::Reveal(RevealPattern::Wheel { spokes: 4 }),
+    ),
+    (
+        [27, 0],
+        TransitionEffect::Reveal(RevealPattern::Circle { out: true }),
+    ),
 ];
 
 #[test]
-fn ten_effects_with_speed_and_both_advance_rules_reach_pptx_and_odp() -> Result<()> {
+fn native_effects_with_speed_and_both_advance_rules_reach_pptx_and_odp() -> Result<()> {
     for (effect, expected) in NATIVE {
         let turn = Turn {
             effect,
@@ -157,13 +179,13 @@ fn ten_effects_with_speed_and_both_advance_rules_reach_pptx_and_odp() -> Result<
 #[test]
 fn an_unmapped_effect_and_its_sound_are_listed_where_they_were_and_dropped_on_conversion()
 -> Result<()> {
-    let wheel = Turn {
-        effect: [26, 4],
+    let flash = Turn {
+        effect: [22, 0],
         flags: 0x411,
         speed: 1,
         wait: 1234,
     };
-    let bytes = file(turned(plain(3), wheel), plain(2), &[])?;
+    let bytes = file(turned(plain(3), flash), plain(2), &[])?;
     let (package, doc) = Package::open(&bytes)?;
     let state = doc.snapshot()?;
     let page = state.model().slides()[0];

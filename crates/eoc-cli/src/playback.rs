@@ -154,8 +154,15 @@ fn layer(places: &Places<'_>, (id, part): &(ObjectId, Part), pose: &Pose) -> Val
         "visible": pose.visible,
         "opacity": pose.opacity,
         "scale": pose.scale,
+        "stretch": pose.stretch,
+        "turn_degrees": pose.turn,
+        "shear": pose.shear,
         "offset_emu": pose.offset_emu,
-        "clip": pose.clip,
+        "mask": pose.mask.map(|mask| json!({
+            "pattern": format!("{:?}", mask.pattern),
+            "entering": mask.entering,
+            "progress": mask.progress,
+        })),
     })
 }
 

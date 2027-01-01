@@ -495,7 +495,7 @@ impl SlideAnimation {
                 }
                 if !model
                     .slide_media(*media)?
-                    .is_some_and(|m| m.bookmarks.iter().any(|mark| mark.name == *name))
+                    .is_some_and(|m| m.bookmark_ms(name).is_some())
                 {
                     return Ok(Some(AnimationFault::Bookmark));
                 }

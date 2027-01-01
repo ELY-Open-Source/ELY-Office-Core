@@ -181,6 +181,15 @@ fn shown(issue: &Diagnostic) -> bool {
     issue.impact == Impact::LayoutMayDiffer || issue.effect.is_some()
 }
 
+/// Nothing that this output prints is missing.
+fn complete(issue: &Diagnostic, options: &Options) -> bool {
+    match issue.impact {
+        Impact::NotOnSlide => true,
+        Impact::NotesIncomplete => !options.comments && options.mode != Mode::Notes,
+        _ => shown(issue),
+    }
+}
+
 fn checkpoint(cancelled: &mut dyn FnMut() -> bool) -> Result<()> {
     if cancelled() {
         return Err(Error::Cancelled);
@@ -321,7 +330,7 @@ impl<'a> Output<'a> {
         }
         for issue in model
             .diagnostics()
-            .filter(|d| d.kind == DiagnosticKind::UnsupportedObject && !shown(d))
+            .filter(|d| d.kind == DiagnosticKind::UnsupportedObject && !complete(d, options))
         {
             if let Some(object) = issue.location.object() {
                 if model

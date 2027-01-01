@@ -58,7 +58,9 @@ impl From<preview::Error> for Error {
         match value {
             preview::Error::Cancelled => Self::Cancelled,
             preview::Error::Limit => Self::Limit,
-            preview::Error::InvalidGeometry => Self::Render(RenderError::InvalidGeometry),
+            preview::Error::InvalidGeometry | preview::Error::Uneven => {
+                Self::Render(RenderError::InvalidGeometry)
+            }
             preview::Error::IncompatibleFrames | preview::Error::MissingPose => {
                 Self::IncompatibleFrames
             }
@@ -173,7 +175,8 @@ enum State {
 }
 
 fn still(pose: &Pose) -> bool {
-    pose.scale == 1. && pose.clip == [0., 0., 1., 1.]
+    let level = pose.turn == 0. && pose.shear == 0.;
+    pose.scale == 1. && pose.stretch == [1.; 2] && level && pose.mask.is_none()
 }
 
 fn plain(pose: &Pose) -> bool {
@@ -181,11 +184,7 @@ fn plain(pose: &Pose) -> bool {
 }
 
 fn gone(pose: &Pose) -> bool {
-    !pose.visible
-        || pose.opacity == 0.
-        || pose.scale == 0.
-        || pose.clip[0] >= pose.clip[2]
-        || pose.clip[1] >= pose.clip[3]
+    pose.hidden()
 }
 
 impl Collector<'_> {
@@ -289,7 +288,7 @@ impl Collector<'_> {
                 return Ok(());
             }
         };
-        if poses.iter().any(|p| p.clip != [0., 0., 1., 1.]) {
+        if poses.iter().any(|p| p.mask.is_some() || p.shear != 0.) {
             self.report(id, Reason::Animation);
         }
         let body = if matches!(self.snapshot.model().object(id)?, Object::Chart(_)) {

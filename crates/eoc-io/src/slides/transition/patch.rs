@@ -12,18 +12,45 @@ fn token(speed: TransitionSpeed) -> &'static str {
 
 fn element(p: &str, effect: TransitionEffect) -> Result<String> {
     use TransitionEffect::*;
-    let (tag, flags) = match effect {
+    let way = |way: AnimationDirection| {
+        let known = WAYS.iter().find(|(_, known)| *known == way);
+        known.map_or("", |(name, _)| *name)
+    };
+    let side = |vertical: bool| if vertical { "vert" } else { "horz" };
+    let run = |out: bool| if out { "out" } else { "in" };
+    let (tag, flags) = match effect.parts() {
         None => return Ok(String::new()),
-        FadeSmoothly => ("fade", ""),
-        FadeThroughBlack => ("fade", r#" thruBlk="1""#),
-        PushLeft => ("push", r#" dir="l""#),
-        PushUp => ("push", r#" dir="u""#),
-        CoverLeft => ("cover", r#" dir="l""#),
-        UncoverLeft => ("pull", r#" dir="l""#),
-        WipeRight => ("wipe", r#" dir="r""#),
-        SplitVerticalOut => ("split", r#" orient="vert" dir="out""#),
-        Dissolve => ("dissolve", ""),
-        Morph(_) | Unknown => return Err(Error::Unrepresentable),
+        FadeSmoothly => ("fade", String::new()),
+        FadeThroughBlack => ("fade", r#" thruBlk="1""#.into()),
+        CutThroughBlack => ("cut", r#" thruBlk="1""#.into()),
+        Move(kind, direction) => {
+            let tag = match kind {
+                PageMove::Push => "push",
+                PageMove::Cover => "cover",
+                PageMove::Uncover => "pull",
+            };
+            (tag, format!(r#" dir="{}""#, way(direction)))
+        }
+        Reveal(pattern) => match pattern {
+            RevealPattern::Wipe(edge) => ("wipe", format!(r#" dir="{}""#, way(opposite(edge)))),
+            RevealPattern::Strips(corner) => ("strips", format!(r#" dir="{}""#, way(corner))),
+            RevealPattern::Barn { vertical, out } => (
+                "split",
+                format!(r#" orient="{}" dir="{}""#, side(vertical), run(out)),
+            ),
+            RevealPattern::Box { out } => ("zoom", format!(r#" dir="{}""#, run(out))),
+            RevealPattern::RandomBars { vertical } => {
+                ("randomBar", format!(r#" dir="{}""#, side(vertical)))
+            }
+            RevealPattern::Wheel { spokes } => ("wheel", format!(r#" spokes="{spokes}""#)),
+            RevealPattern::Circle { out: true } => ("circle", String::new()),
+            RevealPattern::Diamond { out: true } => ("diamond", String::new()),
+            RevealPattern::Plus { out: true } => ("plus", String::new()),
+            RevealPattern::Wedge => ("wedge", String::new()),
+            RevealPattern::Dissolve => ("dissolve", String::new()),
+            _ => return Err(Error::Unrepresentable),
+        },
+        _ => return Err(Error::Unrepresentable),
     };
     Ok(format!(r#"<p:{tag} xmlns:p="{p}"{flags}/>"#))
 }
@@ -118,12 +145,11 @@ fn duration(node: Node<'_, '_>, value: Option<u32>, direct: bool, edits: &mut Ed
 }
 
 fn clean(child: Node<'_, '_>) -> bool {
-    child
-        .attributes()
-        .all(|a| a.namespace().is_none() && matches!(a.name(), "dir" | "orient" | "thruBlk"))
-        && child
-            .children()
-            .all(|n| n.is_text() && n.text().is_none_or(|t| t.trim().is_empty()))
+    child.attributes().all(|a| {
+        a.namespace().is_none() && matches!(a.name(), "dir" | "orient" | "spokes" | "thruBlk")
+    }) && child
+        .children()
+        .all(|n| n.is_text() && n.text().is_none_or(|t| t.trim().is_empty()))
 }
 
 pub(super) fn change_effect(

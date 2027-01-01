@@ -2,7 +2,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use eoc_model::{
-    DiagnosticKind, Location, Model, SlideTransition, TransitionEffect, TransitionSpeed,
+    AnimationDirection, DiagnosticKind, Location, Model, PageMove, RevealPattern, SlideTransition,
+    TransitionEffect, TransitionSpeed,
 };
 use roxmltree::Node;
 
@@ -122,6 +123,108 @@ pub(in crate::odf) fn duration(input: &str) -> Option<u32> {
     value.checked_add(time_ms(seconds, "s")?)
 }
 
+/// The transitions of SMIL 2.0 §12.8 that PowerPoint knows too, by type, subtype and direction.
+const NAMED: [(TransitionEffect, &str, &str, bool); 24] = {
+    use AnimationDirection::*;
+    use PageMove::*;
+    use TransitionEffect::{Move, Reveal as Shape};
+    const fn split(vertical: bool, out: bool) -> TransitionEffect {
+        Shape(RevealPattern::Barn { vertical, out })
+    }
+    [
+        (Move(Push, Right), "pushWipe", "fromLeft", false),
+        (Move(Push, Down), "pushWipe", "fromTop", false),
+        (Move(Cover, Right), "slideWipe", "fromLeft", false),
+        (Move(Cover, Up), "slideWipe", "fromBottom", false),
+        (Move(Cover, Down), "slideWipe", "fromTop", false),
+        (Move(Uncover, Right), "slideWipe", "fromRight", true),
+        (Move(Uncover, Up), "slideWipe", "fromTop", true),
+        (Move(Uncover, Down), "slideWipe", "fromBottom", true),
+        (
+            Shape(RevealPattern::Wipe(Right)),
+            "barWipe",
+            "leftToRight",
+            true,
+        ),
+        (
+            Shape(RevealPattern::Wipe(Up)),
+            "barWipe",
+            "topToBottom",
+            false,
+        ),
+        (
+            Shape(RevealPattern::Wipe(Down)),
+            "barWipe",
+            "topToBottom",
+            true,
+        ),
+        (split(true, false), "barnDoorWipe", "vertical", true),
+        (split(false, true), "barnDoorWipe", "horizontal", false),
+        (split(false, false), "barnDoorWipe", "horizontal", true),
+        (
+            Shape(RevealPattern::Box { out: true }),
+            "irisWipe",
+            "rectangle",
+            false,
+        ),
+        (
+            Shape(RevealPattern::Box { out: false }),
+            "irisWipe",
+            "rectangle",
+            true,
+        ),
+        (
+            Shape(RevealPattern::Diamond { out: true }),
+            "irisWipe",
+            "diamond",
+            false,
+        ),
+        (
+            Shape(RevealPattern::Circle { out: true }),
+            "ellipseWipe",
+            "circle",
+            false,
+        ),
+        (Shape(RevealPattern::Wedge), "fanWipe", "centerTop", false),
+        (
+            Shape(RevealPattern::Wheel { spokes: 1 }),
+            "clockWipe",
+            "clockwiseTwelve",
+            false,
+        ),
+        (
+            Shape(RevealPattern::Wheel { spokes: 2 }),
+            "pinWheelWipe",
+            "twoBladeVertical",
+            false,
+        ),
+        (
+            Shape(RevealPattern::Wheel { spokes: 4 }),
+            "pinWheelWipe",
+            "fourBlade",
+            false,
+        ),
+        // The same pushes, told from the other side.
+        (Move(Push, Right), "pushWipe", "fromRight", true),
+        (Move(Push, Down), "pushWipe", "fromBottom", true),
+    ]
+};
+
+/// The subtype that SMIL 2.0 §12.8 supplies when a file names none.
+fn usual(kind: &str) -> &'static str {
+    match kind {
+        "barWipe" => "leftToRight",
+        "barnDoorWipe" => "vertical",
+        "irisWipe" => "rectangle",
+        "ellipseWipe" => "circle",
+        "fanWipe" => "centerTop",
+        "clockWipe" => "clockwiseTwelve",
+        "pinWheelWipe" => "twoBladeVertical",
+        "pushWipe" | "slideWipe" => "fromLeft",
+        _ => "",
+    }
+}
+
 fn effect(kind: &str, sub: Option<&str>, reverse: bool, color: Option<&str>) -> TransitionEffect {
     use TransitionEffect::*;
     match (kind, sub.unwrap_or(""), reverse) {
@@ -135,8 +238,21 @@ fn effect(kind: &str, sub: Option<&str>, reverse: bool, color: Option<&str>) -> 
         ("barWipe", "leftToRight" | "", false) => WipeRight,
         ("barnDoorWipe", "vertical" | "", false) => SplitVerticalOut,
         ("dissolve", "" | "default", _) => Dissolve,
-        _ => Unknown,
+        (kind, sub, reverse) => {
+            let sub = if sub.is_empty() { usual(kind) } else { sub };
+            let mut named = NAMED.iter();
+            let found = named.find(|row| (row.1, row.2, row.3) == (kind, sub, reverse));
+            found.map_or(Unknown, |row| row.0)
+        }
     }
+}
+
+/// Whether ODF has a name for the effect. SMIL 2.0 knows no Morph, strips, corners or cuts
+/// through black, and no random bars.
+pub(crate) fn storable(effect: TransitionEffect) -> bool {
+    effect == TransitionEffect::None
+        || TransitionEffect::PRESETS.contains(&effect)
+        || NAMED.iter().any(|row| row.0 == effect)
 }
 
 fn legacy(raw: &str) -> TransitionEffect {
@@ -352,13 +468,10 @@ pub(crate) fn read(parts: &Parts, model: &mut Model, start: usize) -> Result<()>
     Ok(())
 }
 
-/// ODF 1.4 and SMIL 2.0 define no transition that matches objects between pages.
 pub(crate) fn check(model: &Model) -> Result<()> {
     for &id in model.slides() {
-        if matches!(
-            model.slide_transition(id)?.effect,
-            TransitionEffect::Morph(_)
-        ) {
+        let effect = model.slide_transition(id)?.effect;
+        if effect != TransitionEffect::Unknown && !storable(effect) {
             return Err(Error::UnsupportedTransition(id));
         }
     }

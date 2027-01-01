@@ -88,8 +88,7 @@ fn frame(class: Conformance, key: u32) -> String {
 }
 
 #[test]
-fn opening_parses_the_main_part_once_and_decodes_pictures_alike_on_any_thread_count() -> Result<()>
-{
+fn opening_parses_the_main_part_once_and_gives_the_same_on_any_thread_count() -> Result<()> {
     let threads = |n| std::num::NonZeroUsize::new(n).unwrap();
     let class = Transitional;
     let body: String = (1..=6)

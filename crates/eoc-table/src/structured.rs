@@ -4,8 +4,9 @@ mod resize;
 
 use crate::{formula, workbook::table};
 use eoc_model::{
-    CellAddress, CellKind, CellRange, CellValue, EditTarget, Model, ModelError, Object, ObjectId,
-    StructuredColumn, StructuredTable, Table, TableError, TableTotal, TotalFunction, Transaction,
+    CellAddress, CellKind, CellRange, CellValue, EditTarget, FormulaKind, FormulaRegion, Model,
+    ModelError, Object, ObjectId, StructuredColumn, StructuredTable, Table, TableError, TableTotal,
+    TotalFunction, Transaction,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -81,7 +82,9 @@ fn column(id: u32, name: String) -> StructuredColumn {
         id,
         name,
         calculated: None,
+        array: false,
         total: TableTotal::None,
+        total_array: false,
     }
 }
 
@@ -191,6 +194,7 @@ fn fill(
     let parsed = parse(source)?;
     let column = t.first_column + i as u32;
     let start = i64::from(t.data_rows().start);
+    let mut arrays = Vec::new();
     for row in rows {
         if !overwrite && grid.cell_kind(row, column) != CellKind::Blank {
             continue;
@@ -203,8 +207,19 @@ fn fill(
             .ok_or(ModelError::ResourceLimit)?;
         grid.set_value(row, column, CellValue::Formula(value))
             .map_err(error)?;
+        if t.columns[i].array && grid.formula_region(row, column).is_none() {
+            arrays.push(FormulaRegion {
+                rows: row..row + 1,
+                columns: column..column + 1,
+                kind: FormulaKind::Dynamic,
+            });
+        }
     }
-    Ok(())
+    if arrays.is_empty() {
+        return Ok(());
+    }
+    arrays.extend_from_slice(grid.formula_regions());
+    grid.set_formula_regions(arrays).map_err(error)
 }
 
 pub fn set_calculated(
@@ -219,6 +234,7 @@ pub fn set_calculated(
         if let Some(source) = formula {
             parse(&source)?;
             t.columns[i].calculated = Some(source);
+            t.columns[i].array = false;
             let mut remaining = LIMIT;
             fill(grid, t, i, t.data_rows(), &mut remaining, true)?;
         } else if let Some(previous) = t.columns[i].calculated.take() {
@@ -400,6 +416,7 @@ pub(crate) fn on_set(model: &Model, at: CellAddress, grid: &mut Table) -> Result
             };
         }
         if updated.totals && row == updated.rows.end - 1 {
+            updated.columns[i].total_array = false;
             updated.columns[i].total = match changed {
                 CellValue::Formula(code) => TableTotal::Formula(code),
                 CellValue::Text(text) => TableTotal::Label(text),
@@ -412,6 +429,7 @@ pub(crate) fn on_set(model: &Model, at: CellAddress, grid: &mut Table) -> Result
                 .shifted(i64::from(updated.data_rows().start) - i64::from(row), 0)
                 .map_err(|_| ModelError::InvalidFormula)?;
             updated.columns[i].calculated = Some(template);
+            updated.columns[i].array = false;
             fill(grid, updated, i, updated.data_rows(), &mut remaining, false)?;
         } else {
             return Ok(());

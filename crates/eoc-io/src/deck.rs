@@ -71,12 +71,13 @@ pub(super) fn properties(
             eprintln!("stage=odf_slides_review_read start={start} code={code:?}")
         })
     } else {
-        opc::pages::read_properties(parts, model, start, total)?;
-        crate::slides::media::read(parts, model, start, defer)?;
-        crate::slides::transition::read(parts, model, start)?;
-        crate::slides::media::sound::read(parts, model, start)?;
-        crate::slides::animation::read(parts, model, start)?;
-        crate::slides::review::read(parts, model, start)
+        let book = &opc::Opc::open(parts)?;
+        opc::pages::read_properties(book, model, start, total)?;
+        crate::slides::media::read(book, model, start, defer)?;
+        crate::slides::transition::read(book, model, start)?;
+        crate::slides::media::sound::read(book, model, start)?;
+        crate::slides::animation::read(book, model, start)?;
+        crate::slides::review::read(book, model, start)
             .inspect_err(|code| eprintln!("stage=slides_review_read start={start} code={code:?}"))
     }
 }

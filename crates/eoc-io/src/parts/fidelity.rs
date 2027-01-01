@@ -119,6 +119,41 @@ mod tests {
     }
 
     #[test]
+    fn unchanged_stored_media_is_written_as_it_was_and_everything_else_is_compressed() -> Result<()>
+    {
+        let media = [7; 4096];
+        let xml = "<a/>".repeat(1024);
+        let source = package(
+            &[
+                ("content.xml", xml.as_bytes()),
+                ("kept.mp4", &media),
+                ("changed.mp4", &media),
+            ],
+            Stored,
+            b"",
+        )?;
+        let mut parts = Parts::read(&source)?;
+        parts.set_bytes("changed.mp4", vec![8; 4096])?;
+        parts.add_bytes("added.mp4", vec![9; 4096])?;
+        let saved = parts.encode()?;
+        let mut zip = ZipArchive::new(Cursor::new(&saved))?;
+        let mut stored = Vec::new();
+        for index in 0..zip.len() {
+            let file = zip.by_index(index)?;
+            if file.compression() == Stored {
+                stored.push(validate_entry(&file)?.to_owned());
+            } else {
+                assert!(file.compressed_size() < file.size() / 8);
+            }
+        }
+        assert_eq!(stored, ["kept.mp4"]);
+        let again = Parts::read(&saved)?;
+        assert_eq!(again.bytes("kept.mp4")?, media);
+        assert_eq!(again.bytes("changed.mp4")?, [8; 4096]);
+        Ok(())
+    }
+
+    #[test]
     fn reject_same_length_media_or_xml_rewritten_with_a_valid_crc() -> Result<()> {
         let mut video = vec![0xff; 128 * 1024 + 1];
         let original = package(&[("video.mp4", &video), ("a.xml", b"<a/>")], Stored, b"")?;

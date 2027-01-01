@@ -852,3 +852,57 @@ fn an_effect_that_cannot_be_played_does_not_stop_still_pages() {
         Err(Error::UnsupportedSlide(slide)) if slide == unread
     ));
 }
+
+#[test]
+fn source_that_is_not_on_the_slide_stops_only_the_output_that_would_print_it() {
+    use eoc_model::{Impact, Location};
+    let (mut model, [silent, noted, _]) = deck();
+    for (page, impact) in [
+        (silent, Impact::NotOnSlide),
+        (noted, Impact::NotesIncomplete),
+    ] {
+        let location = Location::Source {
+            part: "ppt/slides/slide1.xml".into(),
+            bytes: 0..5,
+            object: None,
+        };
+        model.report_off_slide(page, location, impact).unwrap();
+    }
+    let shape = drawing(Shape::Rectangle, 1, 1, 1, 1);
+    let sounding = solid(&mut model, silent, shape, BLUE);
+    let on = |page| {
+        let location = Location::Source {
+            part: "ppt/slides/slide1.xml".into(),
+            bytes: 7..9,
+            object: Some(sounding),
+        };
+        (page, location, Impact::NotOnSlide)
+    };
+    let (page, location, impact) = on(noted);
+    assert!(model.report_off_slide(page, location, impact).is_err());
+    let (page, location, impact) = on(silent);
+    model.report_off_slide(page, location, impact).unwrap();
+    let snap = snapshot(model);
+    let mut fonts = fonts();
+    let mut try_with = |page, options: &Options| {
+        Output::new(&snap, &[page], &mut fonts, options).map(|output| output.unread().count())
+    };
+    let notes = Options {
+        mode: Mode::Notes,
+        ..Options::default()
+    };
+    let comments = Options {
+        comments: true,
+        ..Options::default()
+    };
+    for options in [&Options::default(), &notes, &comments] {
+        assert_eq!(try_with(silent, options), Ok(0));
+    }
+    assert_eq!(try_with(noted, &Options::default()), Ok(0));
+    for options in [&notes, &comments] {
+        assert_eq!(
+            try_with(noted, options),
+            Err(Error::UnsupportedSlide(noted))
+        );
+    }
+}
