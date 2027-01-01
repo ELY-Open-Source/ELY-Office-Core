@@ -120,6 +120,9 @@
 - 临时文件不存在不等于已删除。先核对目录标识，磁盘不在时保留提交记录。`Instance::poll` 只启动任务，退出前调 `finish_work`。
 - 文档输出遇未读入的内容返回 `OutputError::Unread`，调用方设 `PageSelection.allow_omissions` 才继续。幻灯片输出会绘制溢出的文字，发布前读取 `Output::overflowing_text` 和 `font_issues`。
 - 写出文件的功能须由 Office 打开且不提示修复，才算完成。
+- 装入图片用 `eoc_render::stored_picture`，只量尺寸，绘制时才解码。损坏的图片只影响自身。
+- 修订逐条独立决定，规则以 Word 实测为准，见 `tests/fixtures/review`。
+- Office 保存的样本不得含用户姓名、账户或路径。登记来源并提交生成脚本。
 
 ## 构建环境
 
