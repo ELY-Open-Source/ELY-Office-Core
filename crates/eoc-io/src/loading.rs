@@ -1,6 +1,7 @@
 use std::fs::File;
 use std::sync::Arc;
 
+use eoc_model::quota::{self, Quota};
 use eoc_model::{DiagnosticKind, Document, DocumentId, Location, Model, ModelError, Snapshot};
 
 use crate::{
@@ -84,9 +85,14 @@ impl Package {
             return Err(Error::InvalidRange);
         }
         let mut model = Model::default();
-        let mut remaining = MAX_EXPANDED_BYTES;
         let end = first.unwrap_or(usize::MAX);
         let (probe, book) = probe::inspect(&parts, None)?;
+        // Memory bounds an OOXML sheet, whose cells each have markup. An ODF repeat count has none.
+        let mut remaining = if book.is_some() && probe.input.app() == DocumentApp::Table {
+            quota::limit(Quota::MemoryBytes) as usize
+        } else {
+            MAX_EXPANDED_BYTES
+        };
         let total = match &book {
             Some(book) => book.read_range(0..end, &mut model, &mut remaining)?,
             None => odf::read_range(

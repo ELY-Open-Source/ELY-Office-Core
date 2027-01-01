@@ -230,13 +230,18 @@ fn banner(root: Node<'_, '_>, node: Node<'_, '_>) -> Result<Banner> {
     Ok(banner)
 }
 
-/// Height that the header or footer takes from the page body, with its spacing.
-fn extent(layout: Option<Node<'_, '_>>, footer: bool) -> Result<u64> {
-    let (name, gap) = if footer {
+/// The layout element of a header or footer, and its spacing towards the page body.
+fn area(footer: bool) -> (&'static str, &'static str) {
+    if footer {
         ("footer-style", "margin-top")
     } else {
         ("header-style", "margin-bottom")
-    };
+    }
+}
+
+/// Height that the header or footer takes from the page body, with its spacing.
+fn extent(layout: Option<Node<'_, '_>>, footer: bool) -> Result<u64> {
+    let (name, gap) = area(footer);
     let props = layout
         .map(|n| single(n, STYLE, name))
         .transpose()?
@@ -256,6 +261,11 @@ fn extent(layout: Option<Node<'_, '_>>, footer: bool) -> Result<u64> {
         .ok_or(Error::InvalidXml)
 }
 
+fn shown<'a, 'i>(master: Node<'a, 'i>, name: &str) -> Result<Option<Node<'a, 'i>>> {
+    Ok(single(master, STYLE, name)?
+        .filter(|n| !matches!(n.attribute((STYLE, "display")), Some("false" | "0"))))
+}
+
 /// The margins become those of the cells. The page margins stay the distance of the banners.
 pub(super) fn read(source: Source<'_, '_>, settings: &mut SheetPrintSettings) -> Result<()> {
     let Some(master) = source.master else {
@@ -263,9 +273,7 @@ pub(super) fn read(source: Source<'_, '_>, settings: &mut SheetPrintSettings) ->
     };
     let root = master.document().root_element();
     let side = |name| -> Result<Option<Banner>> {
-        let node = single(master, STYLE, name)?
-            .filter(|n| !matches!(n.attribute((STYLE, "display")), Some("false" | "0")));
-        node.map(|n| banner(root, n)).transpose()
+        shown(master, name)?.map(|n| banner(root, n)).transpose()
     };
     let [odd, even, first] = SIDES.map(|names| names.map(side));
     let odd = {
@@ -296,24 +304,95 @@ pub(super) fn read(source: Source<'_, '_>, settings: &mut SheetPrintSettings) ->
     if banners.is_empty() {
         return Ok(());
     }
-    settings.banners = banners;
-    settings.banners.margins = [settings.margins[0], settings.margins[2]];
+    let mut margins = settings.margins;
     for (index, edge) in [(0, 0), (1, 2)] {
         if present[index] {
-            settings.margins[edge] = settings.margins[edge]
+            margins[edge] = margins[edge]
                 .checked_add(extent(source.layout, index == 1)?)
                 .ok_or(Error::InvalidXml)?;
         }
     }
+    settings.banners = banners;
+    settings.banners.margins = [settings.margins[0], settings.margins[2]];
+    settings.margins = margins;
     Ok(())
 }
 
-/// Text styles, master content and layout properties for changed banners.
+/// The page margins, and the heights of the header and footer between them and the cells.
+pub(super) fn split(
+    master: Option<Node<'_, '_>>,
+    changed: bool,
+    target: &SheetPrintSettings,
+) -> Result<([u64; 4], [Option<u64>; 2])> {
+    let mut margins = target.margins;
+    let mut heights = [None; 2];
+    if target.banners.is_empty() {
+        return Ok((margins, heights));
+    }
+    for (footer, edge) in [(false, 0), (true, 2)] {
+        let present = match master {
+            Some(master) if !changed => shown(master, SIDES[0][usize::from(footer)])?.is_some(),
+            _ => changed,
+        };
+        if present {
+            margins[edge] = target.banner_distance(footer);
+            heights[usize::from(footer)] = Some(target.margins[edge] - margins[edge]);
+        }
+    }
+    Ok((margins, heights))
+}
+
+/// Changes only the height in a stored layout. Returns the element that the layout lacks.
+pub(super) fn resize(
+    layout: Option<Node<'_, '_>>,
+    footer: bool,
+    height: u64,
+    edits: &mut Edits,
+) -> Result<String> {
+    if extent(layout, footer)? == height {
+        return Ok(String::new());
+    }
+    let (name, gap) = area(footer);
+    let properties = format!(
+        r#"<style:header-footer-properties xmlns:style="{STYLE}" xmlns:svg="{SVG}" svg:height="{}"/>"#,
+        cm(height.into())
+    );
+    let style = layout
+        .map(|n| single(n, STYLE, name))
+        .transpose()?
+        .flatten();
+    let Some(style) = style else {
+        return Ok(format!(
+            r#"<style:{name} xmlns:style="{STYLE}">{properties}</style:{name}>"#
+        ));
+    };
+    let Some(props) = single(style, STYLE, "header-footer-properties")? else {
+        edits.append(style, properties)?;
+        return Ok(String::new());
+    };
+    let space = props
+        .attribute((FO, gap))
+        .filter(|value| !value.trim().ends_with('%'));
+    let own = match height.checked_sub(length(space, 0)?) {
+        Some(own) => own,
+        None => {
+            styles::attr(props, FO, gap, Some("0cm"), edits)?;
+            height
+        }
+    };
+    let (ns, key) = if props.has_attribute((SVG, "height")) {
+        (SVG, "height")
+    } else {
+        (FO, "min-height")
+    };
+    styles::attr(props, ns, key, Some(&cm(own.into())), edits)?;
+    Ok(String::new())
+}
+
+/// Text styles and master content for changed banners.
 pub(super) struct Encoded {
     pub styles: String,
     pub content: String,
-    pub layout: String,
-    pub margins: [u64; 4],
 }
 
 fn encode_style(style: &BannerStyle, name: &str) -> Result<String> {
@@ -421,8 +500,6 @@ pub(super) fn encode(target: &SheetPrintSettings, prefix: &str, version: &str) -
     let mut out = Encoded {
         styles: String::new(),
         content: String::new(),
-        layout: String::new(),
-        margins: target.margins,
     };
     if banners.is_empty() {
         return Ok(out);
@@ -458,19 +535,6 @@ pub(super) fn encode(target: &SheetPrintSettings, prefix: &str, version: &str) -
             }
             append(&mut out.content, &format!("</style:{name}>"))?;
         }
-        let edge = 2 * side;
-        let height = target.margins[edge]
-            .checked_sub(banners.margins[side])
-            .ok_or(Error::Unrepresentable)?;
-        out.margins[edge] = banners.margins[side];
-        let name = ["header", "footer"][side];
-        append(
-            &mut out.layout,
-            &format!(
-                r#"<style:{name}-style xmlns:style="{STYLE}" xmlns:svg="{SVG}"><style:header-footer-properties svg:height="{}"/></style:{name}-style>"#,
-                cm(height.into())
-            ),
-        )?;
     }
     Ok(out)
 }

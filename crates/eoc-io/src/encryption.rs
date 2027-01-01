@@ -8,7 +8,7 @@ use eoc_model::Document;
 use eoc_model::memory;
 use zeroize::Zeroizing;
 
-use crate::{Error, FileFormat, MAX_EXPANDED_BYTES, Package, Parts, Result, xml};
+use crate::{Error, FileFormat, MAX_PACKAGE_BYTES, Package, Parts, Result, xml};
 
 pub(super) const CFB: &[u8] = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1";
 
@@ -105,7 +105,7 @@ impl Protection {
             }
             Encryption::OpenDocument { can_save: false } => return Err(Error::ProtectionRequired),
         };
-        if sealed.len() > MAX_EXPANDED_BYTES {
+        if sealed.len() > MAX_PACKAGE_BYTES {
             return Err(Error::Limit);
         }
         if self.unseal(&sealed)?.as_slice() != bytes {
@@ -153,7 +153,7 @@ impl Package {
         credential: Option<&[u8]>,
         first: Option<usize>,
     ) -> Result<(Self, Document)> {
-        if bytes.len() > MAX_EXPANDED_BYTES {
+        if bytes.len() > MAX_PACKAGE_BYTES {
             return Err(Error::Limit);
         }
         Self::open_data(bytes.into(), credential, first)
@@ -214,7 +214,7 @@ impl Package {
             let (plain, can_save) = odf::open(data, password)?;
             (plain, Encryption::OpenDocument { can_save })
         };
-        if plain.len() > MAX_EXPANDED_BYTES {
+        if plain.len() > MAX_PACKAGE_BYTES {
             return Err(Error::Limit);
         }
         let parts = unprotected(plain.into())?;

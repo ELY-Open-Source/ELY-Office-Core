@@ -29,6 +29,7 @@ pub mod recovery;
 #[path = "../tests/robust/rng.rs"]
 mod rng;
 mod selection;
+mod sharing;
 mod slides;
 pub mod storage;
 mod tasks;

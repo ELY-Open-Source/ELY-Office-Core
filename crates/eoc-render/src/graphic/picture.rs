@@ -1,9 +1,7 @@
-use super::{RenderError, Result, multiply};
+use super::{Result, multiply};
 use crate::{
-    Alpha, Image, ImageError, ImageFormat, ImageFrame, ImageNotice, Join, Mark,
-    decode_image_with_fonts, image::svg, simd::Kernels,
+    ImageError, ImageFormat, ImageNotice, decode_image_with_fonts, image::svg, simd::Kernels,
 };
-use eoc_model::memory::{Category, reserve};
 use eoc_model::{Crop, Picture};
 use eoc_text::Fonts;
 use tiny_skia::Pixmap;
@@ -23,70 +21,6 @@ fn sample(
         let at = (lo + (f64::from(index) + 0.5) * step - 0.5).clamp(first, last);
         (at.floor() as usize, at.ceil() as usize, at.fract())
     })
-}
-
-/// Wider or higher textures are missing on some graphics cards.
-const MAX_SIDE: u32 = 8192;
-
-/// The pixels of a picture for `picture_layer`, or `None` when only the CPU can scale it.
-pub fn picture_layer(picture: &Picture, fonts: &Fonts) -> Result<Option<Image>> {
-    let data = &picture.data;
-    if is_vector(picture)? || data.width_px().max(data.height_px()) > MAX_SIDE {
-        return Ok(None);
-    }
-    let page = decode_image_with_fonts(data.bytes(), 0, fonts)?.page;
-    if (page.width, page.height) != (data.width_px(), data.height_px()) {
-        return Err(ImageError::DimensionMismatch.into());
-    }
-    Image::owned([page.width, page.height], Alpha::Straight, page.rgba).map(Some)
-}
-
-/// A picture without its frame, sampled for a box of this many pixels.
-pub fn paint_picture(picture: &Picture, size: [u32; 2], fonts: &Fonts) -> Result<Image> {
-    let [width, height] = size;
-    let _room = reserve(Category::Scratch, u64::from(width) * u64::from(height) * 4)?;
-    let mut canvas = Pixmap::new(width, height).ok_or(RenderError::ResourceLimit)?;
-    draw(&mut canvas, picture, 0, fonts)?;
-    Image::owned(size, Alpha::Premultiplied, canvas.take())
-}
-
-/// Whether the format is drawn for each size instead of sampled.
-pub fn is_vector(picture: &Picture) -> Result<bool> {
-    Ok(ImageFormat::detect(picture.data.bytes())? == ImageFormat::Svg)
-}
-
-impl Mark {
-    /// Fills a box of `size` pixels at the origin with the cropped part of a decoded picture.
-    pub fn picture(image: std::sync::Arc<Image>, crop: Crop, size: [u32; 2]) -> Self {
-        let whole = f64::from(Crop::SCALE);
-        let [columns, rows] = image.size();
-        let axes = [
-            (crop.left(), crop.right(), columns),
-            (crop.top(), crop.bottom(), rows),
-        ]
-        .map(|(start, end, source)| {
-            let (low, high, source) = (
-                f64::from(start),
-                f64::from(Crop::SCALE - end),
-                f64::from(source),
-            );
-            let first = (low * source / whole).floor().min(source - 1.);
-            let last = ((high * source / whole).ceil() - 1.).max(first);
-            ([low / whole, (high - low) / whole], [first, last])
-        });
-        let [([left, width], [x0, x1]), ([top, height], [y0, y1])] = axes;
-        let [right, bottom] = size.map(f64::from);
-        Self::Layer {
-            picture: crate::Picture::Image(image),
-            frame: ImageFrame {
-                crop: [left, top, width, height],
-                ..[0., 0., right, bottom].into()
-            },
-            window: Some([x0, y0, x1, y1]),
-            opacity: 1.,
-            join: Join::Over,
-        }
-    }
 }
 
 /// Rounds halves up, for values that are never negative.

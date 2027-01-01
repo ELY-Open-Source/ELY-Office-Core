@@ -40,7 +40,8 @@ impl Quota {
     /// The same on all four supported targets.
     pub const fn platform_default(self) -> u64 {
         match self {
-            Self::ExpandedBytes | Self::ScratchBytes => 256 << 20,
+            Self::ExpandedBytes => 1 << 30,
+            Self::ScratchBytes => 256 << 20,
             Self::RelationDepth => 16,
             Self::XmlDepth => 256,
             Self::ImagePixels => 64 << 20,

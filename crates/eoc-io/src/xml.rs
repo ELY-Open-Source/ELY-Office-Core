@@ -1,4 +1,5 @@
 mod alternate;
+pub(crate) mod blocks;
 mod mce;
 
 pub(crate) use alternate::sync;
@@ -11,10 +12,11 @@ use eoc_model::memory;
 use eoc_model::quota::{self, Quota};
 use roxmltree::{Document, Node, ParsingOptions};
 
-use crate::{Error, MAX_EXPANDED_BYTES, Result, stream};
+use crate::{Error, MAX_EXPANDED_BYTES, MAX_PACKAGE_BYTES, Result, stream};
 use eoc_render::simd::{Kernels, digits};
 
 pub const MAX_DEPTH: usize = Quota::XmlDepth.platform_default() as usize;
+pub(crate) const MAX_NODES: usize = 2_000_000;
 
 pub(crate) fn unqualified<'a, 'i>(
     node: Node<'a, 'i>,
@@ -25,6 +27,14 @@ pub(crate) fn unqualified<'a, 'i>(
 }
 
 pub(super) fn check_depth(text: &str) -> Result<usize> {
+    scan(text, |_, _, _| {})
+}
+
+/// Returns the deepest nesting. Visit receives each tag's depth, with zero for the root, and its bytes.
+pub(crate) fn scan(
+    text: &str,
+    mut visit: impl FnMut(usize, Range<usize>, &quick_xml::events::Event<'_>),
+) -> Result<usize> {
     use quick_xml::{Reader, events::Event};
 
     let mut reader = Reader::from_str(text);
@@ -32,15 +42,20 @@ pub(super) fn check_depth(text: &str) -> Result<usize> {
     let mut peak = 0usize;
     let limit = quota::limit(Quota::XmlDepth) as usize;
     let mut next = stream::BLOCK as u64;
+    // The reader drops a leading byte order mark without counting it.
+    let mark = if text.starts_with('\u{feff}') { 3 } else { 0 };
     loop {
+        let start = reader.buffer_position() as usize + mark;
         let event = reader.read_event().map_err(|_| {
             eprintln!("stage=xml_scan offset={}", reader.error_position());
             Error::InvalidXml
         })?;
-        if reader.buffer_position() >= next {
+        let end = reader.buffer_position();
+        if end >= next {
             stream::decoded(0)?;
-            next = reader.buffer_position() + stream::BLOCK as u64;
+            next = end + stream::BLOCK as u64;
         }
+        let tag = start..end as usize + mark;
         match event {
             Event::Start(_) | Event::Empty(_) if depth >= limit => {
                 eprintln!(
@@ -51,11 +66,18 @@ pub(super) fn check_depth(text: &str) -> Result<usize> {
                 return Err(Error::Limit);
             }
             Event::Start(_) => {
+                visit(depth, tag, &event);
                 depth += 1;
                 peak = peak.max(depth);
             }
-            Event::Empty(_) => peak = peak.max(depth + 1),
-            Event::End(_) => depth = depth.checked_sub(1).ok_or(Error::InvalidXml)?,
+            Event::Empty(_) => {
+                visit(depth, tag, &event);
+                peak = peak.max(depth + 1);
+            }
+            Event::End(_) => {
+                depth = depth.checked_sub(1).ok_or(Error::InvalidXml)?;
+                visit(depth, tag, &event);
+            }
             Event::DocType(_) => return Err(Error::InvalidXml),
             Event::Eof => {
                 quota::admit(Quota::XmlDepth, peak as u64)?;
@@ -99,12 +121,22 @@ fn tree_bytes(text: &str) -> u64 {
     (nodes * 2 + 1) * 72 + attributes * 56
 }
 
+/// Whether an edit can still grow a part that is rewritten as one tree.
+pub(crate) fn leaves_room(text: &str, nodes: usize) -> bool {
+    nodes <= MAX_NODES / 2 && text.len() <= MAX_EXPANDED_BYTES / 2
+}
+
 pub(crate) fn parse(text: &str) -> Result<Document<'_>> {
     if text.len() > MAX_EXPANDED_BYTES {
         return Err(Error::Limit);
     }
     stream::pause()?;
     let depth = check_depth(text)?;
+    tree(text, depth)
+}
+
+/// Builds the tree of text whose tags were already scanned to this depth.
+pub(crate) fn tree(text: &str, depth: usize) -> Result<Document<'_>> {
     stream::decoded(0)?;
     // The tree is checked here and is not charged afterwards.
     let _room = memory::reserve(memory::Category::Scratch, tree_bytes(text))?;
@@ -113,7 +145,7 @@ pub(crate) fn parse(text: &str) -> Result<Document<'_>> {
             text,
             ParsingOptions {
                 allow_dtd: false,
-                nodes_limit: 2_000_000,
+                nodes_limit: MAX_NODES as u32,
                 ..ParsingOptions::default()
             },
         )
@@ -251,6 +283,10 @@ impl Edits {
         self.0.push((range, replacement));
     }
 
+    pub(crate) fn extend(&mut self, other: Self) {
+        self.0.extend(other.0);
+    }
+
     pub(crate) fn set_inner(&mut self, node: Node<'_, '_>, value: String) -> Result<()> {
         self.content(node, value, false)
     }
@@ -330,7 +366,7 @@ impl Edits {
                 .ok_or(Error::Limit)?;
             cursor = span.end;
         }
-        if len > MAX_EXPANDED_BYTES {
+        if len > MAX_PACKAGE_BYTES {
             return Err(Error::Limit);
         }
         let mut out = String::new();
@@ -439,6 +475,35 @@ mod tests {
         assert_eq!(escape(&full)?.len(), MAX_EXPANDED_BYTES);
         assert_eq!(escape(&(full + "a\0")), Err(Error::Limit));
         Ok(())
+    }
+
+    #[test]
+    fn one_tree_holds_its_node_limit_and_refuses_one_more() {
+        // The document itself and its root element are nodes too.
+        for (nodes, accepted) in [
+            (MAX_NODES - 1, true),
+            (MAX_NODES, true),
+            (MAX_NODES + 1, false),
+        ] {
+            let text = format!("<a>{}</a>", "<b/>".repeat(nodes - 2));
+            assert_eq!(parse(&text).is_ok(), accepted, "{nodes}");
+        }
+    }
+
+    #[test]
+    fn one_tree_holds_its_byte_limit_and_an_editable_one_half_of_each() {
+        for (bytes, accepted) in [
+            (MAX_EXPANDED_BYTES - 1, true),
+            (MAX_EXPANDED_BYTES, true),
+            (MAX_EXPANDED_BYTES + 1, false),
+        ] {
+            let text = format!("<a>{}</a>", "b".repeat(bytes - "<a></a>".len()));
+            assert_eq!(parse(&text).is_ok(), accepted, "{bytes}");
+        }
+        let half = "b".repeat(MAX_EXPANDED_BYTES / 2 + 1);
+        assert!(leaves_room(&half[1..], MAX_NODES / 2));
+        assert!(!leaves_room(&half[1..], MAX_NODES / 2 + 1));
+        assert!(!leaves_room(&half, MAX_NODES / 2));
     }
 
     #[test]

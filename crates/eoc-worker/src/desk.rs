@@ -12,7 +12,7 @@ use crate::client::{DocumentHandle, SessionHandle, Worker, locate};
 use crate::codec::{Body, Fields};
 use crate::events::EventKind;
 use crate::link::{Bulk, Transfer};
-use crate::process::{Refusal, file_refusal, model_refusal, object_place, slide_place};
+use crate::process::{Refusal, file_refusal, font_error, model_refusal, object_place, slide_place};
 use crate::resources::ResourceRef;
 use crate::wire::{CHUNK_BYTES, Op};
 use crate::{Error, Failure, Place, sandbox, typed};
@@ -40,12 +40,21 @@ fn model_cause(error: ModelError, model: &Model) -> Refusal {
 
 fn refusal(refused: Refused, model: &Model) -> Refusal {
     let Refused { cause, step, site } = refused;
+    if let Cause::Render(error) = cause
+        && !matches!(error, RenderError::Model(_) | RenderError::StaleFrame)
+    {
+        eprintln!("stage=view error={error:?}");
+    }
     let refusal = match cause {
         Cause::Model(error) | Cause::Render(RenderError::Model(error)) => model_cause(error, model),
         Cause::File(error) => file_refusal(error, Some(model)),
         Cause::Render(RenderError::ResourceLimit) => Error::ResourceLimit.into(),
         Cause::Render(RenderError::Memory(error)) => Error::from(error).into(),
         Cause::Render(RenderError::StaleFrame) => Error::StaleRevision.into(),
+        Cause::Render(RenderError::Layout(error)) => font_error(error).into(),
+        Cause::Render(RenderError::UnsupportedObject(_) | RenderError::UnsupportedGlyph(_)) => {
+            Error::Unsupported.into()
+        }
         Cause::Render(_) | Cause::InvalidPattern | Cause::ViewInUse => Error::Conflict.into(),
         Cause::MissingView => Error::InvalidHandle.into(),
     };
@@ -123,7 +132,7 @@ pub(super) fn apply(
 pub(super) fn ask(
     session: &Session<'_>,
     id: DocumentId,
-    desk: &Desk,
+    desk: &mut Desk,
     before: &Snapshot,
     question: &Question,
 ) -> Result<Answer, Refusal> {
@@ -131,6 +140,28 @@ pub(super) fn ask(
         .map_err(|refused| refusal(refused, before.model()))?;
     quota::poll()?;
     Ok(answer)
+}
+
+/// Draws a view into cleared pixels of its window and reports whether a font was replaced.
+pub(super) fn paint(
+    session: &Session<'_>,
+    id: DocumentId,
+    desk: &mut Desk,
+    before: &Snapshot,
+    (view, pixels): (u64, &mut [u8]),
+) -> Result<bool, Refusal> {
+    let replaced = stoppable(|cancelled| desk.paint(session, id, view, pixels, cancelled))
+        .map_err(|refused| refusal(refused, before.model()))?;
+    quota::poll()?;
+    Ok(replaced)
+}
+
+/// The window of a view in device pixels, within the limits of one picture.
+pub(super) fn window(desk: &Desk, before: &Snapshot, view: u64) -> Result<(u32, u32), Refusal> {
+    let size = desk.window(view);
+    let (width, height) = size.map_err(|refused| refusal(refused, before.model()))?;
+    quota::admit(Quota::ImagePixels, u64::from(width) * u64::from(height))?;
+    Ok((width, height))
 }
 
 /// Positions of the first and behind the last of these objects.
@@ -184,7 +215,12 @@ pub(super) fn events(
         CancelComposition(_) | CommitComposition { .. } => {
             events.push(EventKind::Composition { active: false });
         }
-        SelectTargets(_) | SelectTarget { .. } | SelectText { .. } | MoveCaret { .. } | GoBack => {
+        SelectTargets(_)
+        | SelectTarget { .. }
+        | SelectText { .. }
+        | MoveCaret { .. }
+        | GoBack
+        | SelectPoint { .. } => {
             let targets = update.view.iter().flat_map(|view| &view.targets);
             let ids: Vec<_> = targets.map(|target: &EditTarget| target.object()).collect();
             let (from, to) = span(after.model().order(), ids.iter()).unwrap_or_default();
@@ -235,6 +271,21 @@ impl Worker {
         shared.map_or(Ok(()), |shared| {
             self.withdraw(session, shared.id, shared.generation)
         })
+    }
+
+    /// Attaches a font that only this call shares.
+    pub(super) fn font_data(
+        &mut self,
+        session: SessionHandle,
+        document: DocumentHandle,
+        data: &[u8],
+    ) -> Result<(), Failure> {
+        self.messages = self.messages.checked_add(1).ok_or(Error::ResourceLimit)?;
+        let data = data.to_vec().into();
+        let font = self.share(session, MESSAGE_NUMBER, self.messages, &data)?;
+        let attached = self.attach_font(session, document, &font);
+        self.forget(session, Some(font))?;
+        attached
     }
 
     /// Opens bytes that only this call shares.

@@ -10,7 +10,7 @@ use zip::result::ZipError;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use crate::{Error, MAX_EXPANDED_BYTES, Result, stream};
+use crate::{Error, MAX_EXPANDED_BYTES, MAX_PACKAGE_BYTES, Result, stream};
 
 mod fidelity;
 pub(crate) mod tail;
@@ -21,6 +21,9 @@ pub struct PartInfo<'a> {
     pub size: usize,
     pub loaded: bool,
 }
+
+/// Expanded bytes allowed for each stored byte. The largest benchmark workbooks stay below 10.
+const MAX_RATIO: usize = 100;
 
 type Archive = ZipArchive<Cursor<Arc<[u8]>>>;
 
@@ -181,6 +184,21 @@ fn read_payload(
     Ok((data, room))
 }
 
+/// A package that expands past one tree must also store a fair share of those bytes.
+fn admit_expanded(total: usize, stored: usize) -> Result<()> {
+    let earned = MAX_EXPANDED_BYTES.max(stored.saturating_mul(MAX_RATIO));
+    if total > earned && total <= MAX_PACKAGE_BYTES {
+        let refusal = quota::Exceeded {
+            quota: Quota::ExpandedBytes,
+            limit: earned as u64,
+            requested: total as u64,
+        };
+        quota::refuse(refusal);
+        return Err(refusal.into());
+    }
+    Ok(quota::admit(Quota::ExpandedBytes, total as u64)?)
+}
+
 fn inflate(mut archive: Archive, index: usize, size: usize) -> Result<Payload> {
     let mut file = archive.by_index(index)?;
     let loaded = read_payload(&mut file, size, Category::Package, stream::decoded);
@@ -223,7 +241,7 @@ impl Parts {
 
     pub(crate) fn read_file(file: &File) -> Result<Arc<[u8]>> {
         with_source(file, |mut file, size| {
-            if size > MAX_EXPANDED_BYTES {
+            if size > MAX_PACKAGE_BYTES {
                 return Err(Error::Limit);
             }
             // The read buffer and the shared copy exist side by side while the copy is made.
@@ -256,7 +274,7 @@ impl Parts {
     }
 
     pub(crate) fn read(bytes: &[u8]) -> Result<Self> {
-        if bytes.len() > MAX_EXPANDED_BYTES {
+        if bytes.len() > MAX_PACKAGE_BYTES {
             return Err(Error::Limit);
         }
         let room = memory::reserve(Category::Scratch, bytes.len() as u64)?;
@@ -266,6 +284,7 @@ impl Parts {
     }
 
     pub(crate) fn index(bytes: Arc<[u8]>) -> Result<Self> {
+        let stored = bytes.len();
         let held = memory::hold(Category::Package, &bytes)?;
         let mut zip = ZipArchive::new(Cursor::new(bytes))?;
         if zip.len() > 65_535 {
@@ -280,7 +299,7 @@ impl Parts {
             let name = validate_entry(&file)?;
             let size = usize::try_from(file.size()).map_err(|_| Error::Limit)?;
             total = total.checked_add(size).ok_or(Error::Limit)?;
-            quota::admit(Quota::ExpandedBytes, total as u64)?;
+            admit_expanded(total, stored)?;
             let entry = Entry::Source {
                 index,
                 size,
@@ -554,7 +573,7 @@ impl Parts {
             }
         }
         let output = zip.finish()?;
-        if output.bytes().len() > MAX_EXPANDED_BYTES {
+        if output.bytes().len() > MAX_PACKAGE_BYTES {
             return Err(Error::Limit);
         }
         fidelity::verify(self, output.bytes())?;

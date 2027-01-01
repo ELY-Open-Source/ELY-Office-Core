@@ -123,6 +123,17 @@ pub struct CellText {
     pub runs: Vec<TextFormat>,
 }
 
+/// The text of one visible cell as the grid paints it, in device pixels.
+pub struct PlacedText {
+    pub text: CellText,
+    /// Line index and baseline origin.
+    pub lines: Vec<(usize, DevicePoint)>,
+    /// Device pixels per EMU.
+    pub scale: f64,
+    /// Clockwise turn in 1/60000 degree.
+    pub angle: i32,
+}
+
 pub struct CellFrame<'a> {
     pub address: CellAddress,
     pub conditional: Option<&'a ConditionalStyle>,
@@ -533,6 +544,45 @@ impl GridLayout<'_> {
             .map(|text| (text.value, text.layout)))
     }
 
+    /// The lines of one visible fragment where `paint` draws them.
+    pub fn placed_text(
+        &self,
+        index: usize,
+        fonts: &mut Fonts,
+        style: &TextStyle,
+    ) -> Result<Option<PlacedText>> {
+        let cell = self.visible.get(index).ok_or(RenderError::InvalidGrid)?;
+        self.placed(cell, fonts, style)
+    }
+
+    fn placed(
+        &self,
+        cell: &GridCell,
+        fonts: &mut Fonts,
+        style: &TextStyle,
+    ) -> Result<Option<PlacedText>> {
+        let Some(mut text) = self.shape(cell, fonts, style)? else {
+            return Ok(None);
+        };
+        let frame = self.text_frame(cell, text.value.kind);
+        let (corner, _) = self.panes[cell.pane].project(self.text_bounds(cell))?;
+        let placed = place(&frame, &mut text.layout.lines, &text.value.text);
+        let at = |[x, y]: [i64; 2]| DevicePoint {
+            x: corner.x + x as f64 * self.scale,
+            y: corner.y + y as f64 * self.scale,
+        };
+        Ok(Some(PlacedText {
+            lines: placed
+                .lines
+                .into_iter()
+                .map(|(index, origin)| (index, at(origin)))
+                .collect(),
+            scale: self.scale * f64::from(placed.percent) / 100.,
+            angle: placed.angle,
+            text,
+        }))
+    }
+
     /// Shape one visible fragment with the same uncut cell dimensions used when painting tiles.
     pub fn text(
         &self,
@@ -549,6 +599,9 @@ impl GridLayout<'_> {
     pub(super) fn place_drawings(&mut self) -> Result<()> {
         let mut found = Vec::new();
         for (index, drawing) in self.table.drawings().iter().enumerate() {
+            if !drawing.visible {
+                continue;
+            }
             let anchor = &drawing.anchor;
             let Some(frame) = drawings::frame(&self.rows, &self.columns, anchor) else {
                 continue;
@@ -804,10 +857,9 @@ impl GridLayout<'_> {
             tile.frame(clip, true, a, b);
         }
         for (cell, clip) in shown() {
-            let Some(mut text) = self.shape(cell, fonts, style)? else {
+            let Some(placed) = self.placed(cell, fonts, style)? else {
                 continue;
             };
-            let frame = self.text_frame(cell, text.value.kind);
             let bounds = self.text_bounds(cell);
             let pane = &self.panes[cell.pane];
             let (a, b) = pane.project(bounds)?;
@@ -819,19 +871,19 @@ impl GridLayout<'_> {
                     None => continue,
                 }
             };
-            let placed = place(&frame, &mut text.layout.lines, &text.value.text);
+            let text = &placed.text;
             let [red, green, blue] = text.color.unwrap_or(INK);
             let mut ink = GlyphCanvas::new(clip.width, clip.height, byte_limit)?;
-            for (index, [x, y]) in placed.lines {
+            for &(index, at) in &placed.lines {
                 let origin = DevicePoint {
-                    x: a.x + x as f64 * self.scale - f64::from(clip.x),
-                    y: a.y + y as f64 * self.scale - f64::from(clip.y),
+                    x: at.x - f64::from(clip.x),
+                    y: at.y - f64::from(clip.y),
                 };
                 ink.line(
                     fonts,
                     &text.layout.lines[index],
                     origin,
-                    self.scale * f64::from(placed.percent) / 100.,
+                    placed.scale,
                     placed.angle,
                     [red, green, blue, 255],
                 )?;

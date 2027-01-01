@@ -1,8 +1,6 @@
 use std::collections::BTreeSet;
 
-use crate::{
-    Error, MAX_EXPANDED_BYTES, Package, Parts, Probe, Result, encryption, odf, opc, probe,
-};
+use crate::{Error, MAX_PACKAGE_BYTES, Package, Parts, Probe, Result, encryption, odf, opc, probe};
 
 type Defects = BTreeSet<(String, String)>;
 
@@ -16,7 +14,7 @@ fn defects(parts: &Parts) -> Result<Defects> {
 
 impl Package {
     pub fn check_written(&self, bytes: &[u8]) -> Result<Probe> {
-        if bytes.len() > MAX_EXPANDED_BYTES {
+        if bytes.len() > MAX_PACKAGE_BYTES {
             return Err(Error::Limit);
         }
         let parts = match &self.protection {

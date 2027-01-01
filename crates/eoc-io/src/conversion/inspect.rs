@@ -8,6 +8,7 @@ use super::ConversionEffect::{Discard, Flatten, LoseEditability};
 use super::{ConversionDifference, ConversionEffect, ConversionSubject};
 use crate::odf::{self, DRAW, MANIFEST, OFFICE, STYLE, SVG, TABLE, TEXT};
 use crate::opc::{self, Opc, relationship};
+use crate::xml::blocks::{Blocks, List};
 use crate::{
     Conformance, DocumentApp, Error, FileFormat, Input, MAX_EXPANDED_BYTES, Package, Parts, Result,
     sheet, slides, xml,
@@ -117,30 +118,61 @@ impl Report<'_> {
         self.scan_tree(path, &xml::parse(source)?, inspect)
     }
 
+    /// Like `scan`, without building the tree of a long list.
+    fn scan_blocks(
+        &mut self,
+        path: &str,
+        source: &str,
+        list: List,
+        mut inspect: impl FnMut(&mut Markup<'_, '_>, Node<'_, '_>) -> Result<()>,
+    ) -> Result<()> {
+        let blocks = Blocks::split(source, list)?;
+        let frame = blocks.frame();
+        let doc = blocks.parse(&frame)?;
+        if !blocks.is_split() {
+            return self.scan_tree(path, &doc, inspect);
+        }
+        let holder = blocks.list(doc.root_element())?;
+        for node in doc.descendants() {
+            let mut part = Markup {
+                report: self,
+                path,
+                place: &|range| blocks.frame_range(range),
+            };
+            part.visit(node, &mut inspect)?;
+            if node != holder {
+                continue;
+            }
+            blocks.visit(path, holder, |root, first, at| {
+                let mut part = Markup {
+                    report: self,
+                    path,
+                    place: &|range| at.range(range),
+                };
+                let items = blocks.list(root)?;
+                part.texts(items)?;
+                for node in items.descendants().skip(1) {
+                    part.visit(node, &mut inspect)?;
+                }
+                Ok(first)
+            })?;
+        }
+        Ok(())
+    }
+
     fn scan_tree(
         &mut self,
         path: &str,
         doc: &roxmltree::Document<'_>,
         mut inspect: impl FnMut(&mut Markup<'_, '_>, Node<'_, '_>) -> Result<()>,
     ) -> Result<()> {
-        let mut part = Markup { report: self, path };
-        // The conversion writes only the active branch, so inspect every source branch here.
+        let mut part = Markup {
+            report: self,
+            path,
+            place: &|range| range,
+        };
         for node in doc.descendants() {
-            if node.has_tag_name((MC, "AlternateContent")) {
-                part.lost(node, Flatten)?;
-            } else if node.has_tag_name((MC, "Choice")) || node.has_tag_name((MC, "Fallback")) {
-                if xml::selected(node) {
-                    part.container(node, |a| a.namespace().is_none() && a.name() == "Requires")?;
-                } else {
-                    part.lost(node, Discard)?;
-                }
-            } else if node.is_element() {
-                inspect(&mut part, node)?;
-            } else if node.is_comment() {
-                part.change(node.range(), "#comment", Discard)?;
-            } else if node.is_pi() {
-                part.change(node.range(), "#processing-instruction", Discard)?;
-            }
+            part.visit(node, &mut inspect)?;
         }
         Ok(())
     }
@@ -149,15 +181,42 @@ impl Report<'_> {
 struct Markup<'a, 'b> {
     report: &'a mut Report<'b>,
     path: &'a str,
+    /// Maps a range of the parsed text to the part.
+    place: &'a dyn Fn(Range<usize>) -> Range<usize>,
 }
 
 impl Markup<'_, '_> {
+    // The conversion writes only the active branch, so inspect every source branch here.
+    fn visit(
+        &mut self,
+        node: Node<'_, '_>,
+        inspect: &mut impl FnMut(&mut Markup<'_, '_>, Node<'_, '_>) -> Result<()>,
+    ) -> Result<()> {
+        if node.has_tag_name((MC, "AlternateContent")) {
+            self.lost(node, Flatten)
+        } else if node.has_tag_name((MC, "Choice")) || node.has_tag_name((MC, "Fallback")) {
+            if xml::selected(node) {
+                self.container(node, |a| a.namespace().is_none() && a.name() == "Requires")
+            } else {
+                self.lost(node, Discard)
+            }
+        } else if node.is_element() {
+            inspect(self, node)
+        } else if node.is_comment() {
+            self.change(node.range(), "#comment", Discard)
+        } else if node.is_pi() {
+            self.change(node.range(), "#processing-instruction", Discard)
+        } else {
+            Ok(())
+        }
+    }
+
     fn change(&mut self, bytes: Range<usize>, name: &str, effect: ConversionEffect) -> Result<()> {
         self.report.reserve(self.path, name)?;
         self.report.changes.push(ConversionDifference {
             subject: ConversionSubject::Markup {
                 part: self.path.to_owned(),
-                bytes,
+                bytes: (self.place)(bytes),
                 name: name.to_owned(),
             },
             effect,
@@ -191,6 +250,10 @@ impl Markup<'_, '_> {
         retained: impl Fn(Attribute<'_, '_>) -> bool,
     ) -> Result<()> {
         self.attributes(node, retained)?;
+        self.texts(node)
+    }
+
+    fn texts(&mut self, node: Node<'_, '_>) -> Result<()> {
         for text in node.children().filter(Node::is_text) {
             if text.text().is_some_and(|s| !s.trim_ascii().is_empty()) {
                 self.change(text.range(), "#text", Discard)?;
@@ -387,7 +450,7 @@ fn shared_strings(
     used: &BTreeSet<usize>,
 ) -> Result<()> {
     let mut index = 0;
-    report.scan(path, source, |part, node| {
+    report.scan_blocks(path, source, List::Root, |part, node| {
         if node.tag_name().namespace() != Some(class.sheet()) {
             return part.lost(node, Discard);
         }
@@ -711,7 +774,7 @@ fn ooxml(parts: &Parts, blank: &Parts, app: DocumentApp, report: &mut Report<'_>
     for (index, path) in paths.into_iter().enumerate() {
         let source = book.xml(&path)?;
         if app == DocumentApp::Table {
-            report.scan(&path, source, |part, node| {
+            report.scan_blocks(&path, source, List::Rows, |part, node| {
                 worksheet(part, node, class, &mut used)
             })?;
             if let Some(notes) = book.single_related(&path, "comments")? {

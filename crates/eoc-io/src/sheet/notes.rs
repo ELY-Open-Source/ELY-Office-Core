@@ -134,6 +134,10 @@ pub(super) fn allowed(
 }
 
 pub(super) fn detach_drawing(source: String, ns: &str) -> Result<String> {
+    crate::xml::blocks::in_frame(source, |source| remove_drawing(source, ns))
+}
+
+fn remove_drawing(source: String, ns: &str) -> Result<String> {
     let doc = xml::parse(&source)?;
     if let Some(node) = child(root(&doc, ns, "worksheet")?, "legacyDrawing")? {
         if node.parent() != Some(doc.root_element())

@@ -7,12 +7,10 @@ use eoc_model::memory::{self, Scope};
 use crate::geometry::TIE;
 use crate::graphic::multiply;
 use crate::image::MAX_PIXEL_BYTES;
-use crate::plate::Plate;
 use crate::{DeviceRect, DisplayList, FrameKey, Layout, Passage, RenderError, Viewport, nearest};
 
 const MAX_LAYERS: usize = 4096;
 static NEXT_SCENE: AtomicU64 = AtomicU64::new(1);
-static NEXT_IMAGE: AtomicU64 = AtomicU64::new(1 << 63);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PixelFormat {
@@ -26,7 +24,7 @@ pub enum Alpha {
     Premultiplied,
 }
 
-/// An sRGB picture. A new picture under the same id needs a new revision.
+/// An sRGB picture decoded by the host. A new picture under the same id needs a new revision.
 #[derive(Debug)]
 pub struct Image {
     pub(crate) id: u64,
@@ -92,45 +90,12 @@ impl Image {
         color.map(f64::from)
     }
 
-    /// Tightly packed RGBA pixels under an id from `1 << 63` up, which hosts leave to EOC.
-    pub fn owned(size: [u32; 2], alpha: Alpha, rgba: Vec<u8>) -> Result<Self, RenderError> {
-        let id = NEXT_IMAGE.fetch_add(1, Ordering::Relaxed);
-        let stride = size[0].checked_mul(4).ok_or(RenderError::ResourceLimit)?;
-        Self::new(id, 0, size, stride, PixelFormat::Rgba8, alpha, rgba.into())
-    }
-
     pub fn size(&self) -> [u32; 2] {
         [self.width, self.height]
     }
 
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
-    }
-
-    /// The color at a layer position, or transparent outside a turned frame.
-    pub(crate) fn sample(
-        &self,
-        frame: &ImageFrame,
-        window: Option<[f64; 4]>,
-        x: f64,
-        y: f64,
-    ) -> [u8; 4] {
-        let [u, v] = frame.locate(x, y);
-        if !frame.is_aligned() && !((0.0..1.0).contains(&u) && (0.0..1.0).contains(&v)) {
-            return [0; 4];
-        }
-        let [left, top, width, height] = frame.crop;
-        let mut x = (left + u * width) * f64::from(self.width);
-        let mut y = (top + v * height) * f64::from(self.height);
-        if let Some([left, top, right, bottom]) = window {
-            x = (x - 0.5).clamp(left, right) + 0.5;
-            y = (y - 0.5).clamp(top, bottom) + 0.5;
-        }
-        if frame.smooth {
-            self.smooth(x, y)
-        } else {
-            self.nearest(x, y)
-        }
     }
 
     fn nearest(&self, x: f64, y: f64) -> [u8; 4] {
@@ -254,7 +219,7 @@ impl From<[f64; 4]> for ImageFrame {
 }
 
 impl ImageFrame {
-    pub(crate) fn validate(&self) -> Result<(), RenderError> {
+    fn validate(&self) -> Result<(), RenderError> {
         let [left, top, width, height] = self.crop;
         let part = |low: f64, size: f64| low >= 0. && size > 0. && low + size <= 1. + 1e-9;
         let area = self.area();
@@ -320,8 +285,24 @@ impl ImageFrame {
 pub enum Source {
     List(Arc<DisplayList>),
     Image(Arc<Image>, ImageFrame),
-    /// The frame is not smooth, because a plate already has the resolution of the screen.
-    Plate(Arc<Plate>, ImageFrame),
+}
+
+impl Source {
+    /// The picture's color at a layer position, or transparent outside it.
+    pub(crate) fn picture(image: &Image, frame: &ImageFrame, x: f64, y: f64) -> [u8; 4] {
+        let [u, v] = frame.locate(x, y);
+        if !frame.is_aligned() && !((0.0..1.0).contains(&u) && (0.0..1.0).contains(&v)) {
+            return [0; 4];
+        }
+        let [left, top, width, height] = frame.crop;
+        let x = (left + u * width) * f64::from(image.width);
+        let y = (top + v * height) * f64::from(image.height);
+        if frame.smooth {
+            image.smooth(x, y)
+        } else {
+            image.nearest(x, y)
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -378,7 +359,7 @@ impl Scene {
             .iter()
             .find_map(|layer| match &layer.source {
                 Source::List(list) => Some(list.key().into()),
-                Source::Image(..) | Source::Plate(..) => None,
+                Source::Image(..) => None,
             })
             .ok_or(RenderError::InvalidGeometry)?;
         Self::page(canvas, layers)
@@ -411,7 +392,7 @@ impl Scene {
                         .filter(|other| other.generation() >= own.generation())
                         .or(Some(own));
                 }
-                Source::Image(_, frame) | Source::Plate(_, frame) => frame.validate()?,
+                Source::Image(_, frame) => frame.validate()?,
             }
         }
         key = newest.unwrap_or(key);

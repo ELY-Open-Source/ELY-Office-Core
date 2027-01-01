@@ -17,7 +17,7 @@ pub(crate) use word::{protected as section_protected, runs};
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use eoc_model::Model;
+use eoc_model::{DiagnosticKind, Location, Model};
 use roxmltree::{Document, Namespace, Node};
 
 use crate::xml::{Edits, parse};
@@ -547,6 +547,8 @@ pub(super) fn read_range(
             let grid = sheet::grid::Reader::new(root, styles, parts)?;
             let rules = sheet::rules::Reader::new(body, &grid)?;
             let parents = sheet::notes::parents(root);
+            let nodes = tree.descendants().count();
+            let editable = crate::xml::leaves_room(tree.input_text(), nodes);
             let mut loaded = Vec::new();
             if range.start == 0 {
                 sheet::book::read_names(model, body, None)?;
@@ -563,6 +565,9 @@ pub(super) fn read_range(
                     sheet::protection(node)?,
                 )?;
                 sheet::book::read_names(model, node, Some(id))?;
+                if !editable {
+                    model.report(DiagnosticKind::UnsupportedObject, Location::Object(id))?;
+                }
                 loaded.push(id);
             }
             for (node, &id) in units(body, app).skip(range.start).zip(&loaded) {

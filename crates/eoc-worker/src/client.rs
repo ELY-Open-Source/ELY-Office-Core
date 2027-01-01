@@ -990,15 +990,55 @@ impl Worker {
             .u64(request.scale.to_bits())
             .u64(u64::from(request.scroll))
             .finish();
+        let size = Some((request.width, request.height));
+        self.picture(
+            (token, number),
+            (request.view, request.revision),
+            size,
+            payload,
+            base,
+        )
+    }
+
+    /// Asks for a picture of an attached view, as its commands left it.
+    pub fn paint(
+        &mut self,
+        session: SessionHandle,
+        document: DocumentHandle,
+        view: u64,
+        revision: u64,
+        surface: &Surface,
+    ) -> Result<FrameUpdate, Failure> {
+        if self.handshake.pixel_formats & Handshake::RGBA8 == 0 {
+            return Err(Error::Unsupported.into());
+        }
+        let target = self.target(session, document)?;
+        let base = surface.base(&self.link, view);
+        let payload = Body::default()
+            .u64(view)
+            .u64(revision)
+            .option(base)
+            .finish();
+        self.picture(target, (view, revision), None, payload, base)
+    }
+
+    fn picture(
+        &mut self,
+        (token, number): (u128, u64),
+        (view, revision): (u64, u64),
+        size: Option<(u32, u32)>,
+        payload: Vec<u8>,
+        base: Option<u64>,
+    ) -> Result<FrameUpdate, Failure> {
         let frame = self.frame(Op::Render, token, number, payload);
         let reply = self
             .read(frame, Bulk::Download)
-            .map_err(|refusal| locate(refusal, Some(number), Some(request.revision)))?;
+            .map_err(|refusal| locate(refusal, Some(number), Some(revision)))?;
         let info = FrameInfo::decode(&reply.payload)
             .map_err(|error| self.abandon(Op::Render, reply.request, error))?;
-        if info.view != request.view
-            || info.revision != request.revision
-            || (info.width, info.height) != (request.width, request.height)
+        if info.view != view
+            || info.revision != revision
+            || size.is_some_and(|size| size != (info.width, info.height))
             || info.base.is_some() && info.base != base
         {
             return Err(self

@@ -159,17 +159,6 @@ impl Viewport {
         self.zoom * self.system_scale
     }
 
-    /// The pixels of a grid that covers a box of this size in EMU at the current zoom.
-    pub fn texels(self, size: [f64; 2]) -> Result<[u32; 2], RenderError> {
-        let scale = self.ratio() / EMU_PER_LOGICAL_PX as f64;
-        let size = size.map(|n| (n * scale).ceil().max(1.));
-        if size.iter().all(|n| *n <= f64::from(u32::MAX)) {
-            Ok(size.map(|n| n as u32))
-        } else {
-            Err(RenderError::ResourceLimit)
-        }
-    }
-
     pub(crate) fn is_mirrored(self) -> bool {
         self.rtl
     }

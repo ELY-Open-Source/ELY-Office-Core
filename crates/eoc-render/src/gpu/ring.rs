@@ -198,7 +198,6 @@ impl Ring {
             redraws: drawn.redraws.clone(),
             reused_tiles: drawn.reused,
             uploaded_bytes: drawn.uploaded,
-            quads: drawn.quads,
             format: self.format,
             texture: surface.texture.clone(),
             gpu: gpu.clone(),
@@ -247,8 +246,6 @@ pub struct Frame {
     pub redraws: Vec<Redraw>,
     pub reused_tiles: usize,
     pub uploaded_bytes: u64,
-    /// Rectangles drawn for this frame, on the screen and off it.
-    pub quads: u32,
     pub format: PixelFormat,
     texture: wgpu::Texture,
     gpu: Gpu,

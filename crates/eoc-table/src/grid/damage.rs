@@ -24,7 +24,7 @@ impl GridLayout<'_> {
                 && cell.bounds == old.bounds
                 && cell.clip == old.clip
         };
-        self.snapshot.version().document == base.snapshot.version().document
+        self.snapshot.origin() == base.snapshot.origin()
             && self.sheet == base.sheet
             && self.viewport == base.viewport
             && self.scale == base.scale

@@ -245,3 +245,87 @@ fn a04_every_cell_matches_the_reference_after_each_step_and_a_forced_calculation
     }
     Ok(())
 }
+
+#[test]
+fn a04_a_spill_reference_waits_for_an_array_that_is_calculated_after_it() -> Result {
+    let spill = Value::Error("#SPILL!".into());
+    // The second formula spills only for more than one row. With one row it is a plain cell.
+    for source in ["=SEQUENCE(B1,2)", "=IF(B1>1,SEQUENCE(B1,2),1)"] {
+        let doc = new_workbook()?;
+        let blank = doc.snapshot()?;
+        let id = blank.model().order()[0];
+        // A1 and A2 come before D1 in calculation order, H1 after it.
+        doc.edit(blank.version(), |tx| {
+            for (row, column, text) in [
+                (0, 0, "=SUM(D1#)"),
+                (1, 0, "=ROWS(D1#)"),
+                (0, 3, source),
+                (0, 7, "=@D1#"),
+            ] {
+                set_value(tx, at(id, row, column), formula(text))?;
+            }
+            set_value(tx, at(id, 0, 1), CellValue::Number(3.))
+        })?;
+        let mut kept = Calculator::default();
+        let mut check = |rows: u32, blocked: bool| {
+            let run = |calc: &mut Calculator, command| {
+                let version = doc.snapshot().unwrap().version();
+                let report = calc.calculate(&doc, version, command, CONTEXT).unwrap();
+                assert!(report.failures.is_empty(), "{:?}", report.failures);
+                assert!(report.cycles.is_empty());
+                assert_eq!(report.snapshot.pending_formulas().count(), 0);
+                report.snapshot
+            };
+            let columns = if rows == 1 && source.starts_with("=IF") {
+                1
+            } else {
+                2
+            };
+            let count = rows * columns;
+            let (total, height, single) = if blocked {
+                (spill.clone(), number(1.), spill.clone())
+            } else {
+                let total = number(f64::from(count * (count + 1) / 2));
+                // H1 meets the array in no row or column when it has several of both.
+                let single = if count == 1 {
+                    number(1.)
+                } else {
+                    Value::Error("#VALUE!".into())
+                };
+                (total, number(f64::from(rows)), single)
+            };
+            // The calculator that saw every step, then new ones that know nothing yet.
+            for (new, command) in [
+                (false, Command::Edit),
+                (true, Command::Full),
+                (true, Command::Rebuild),
+                (false, Command::Full),
+            ] {
+                let seen = if new {
+                    run(&mut Calculator::default(), command)
+                } else {
+                    run(&mut kept, command)
+                };
+                for (row, column, value) in [(0, 0, &total), (1, 0, &height), (0, 7, &single)] {
+                    let got = seen.confirmed_result(at(id, row, column));
+                    assert_eq!(got, Some(value), "{source} {rows} {blocked} {row} {column}");
+                }
+            }
+        };
+        let set = |row, column, value: CellValue| {
+            let version = doc.snapshot().unwrap().version();
+            doc.edit(version, |tx| set_value(tx, at(id, row, column), value))
+                .unwrap();
+        };
+        check(3, false);
+        set(0, 1, CellValue::Number(1.));
+        check(1, false);
+        set(0, 1, CellValue::Number(4.));
+        check(4, false);
+        set(2, 4, CellValue::Number(9.));
+        check(4, true);
+        set(2, 4, CellValue::Blank);
+        check(4, false);
+    }
+    Ok(())
+}

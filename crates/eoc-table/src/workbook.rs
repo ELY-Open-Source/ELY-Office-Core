@@ -359,6 +359,9 @@ pub fn removal(snapshot: &Snapshot, id: ObjectId) -> Result<SheetRemoval, ModelE
                 impacts.push(SheetImpact::Sparkline(spark.anchor));
             }
         }
+        if sheet.plotted_ranges().any(|range| range.table == id) {
+            impacts.push(SheetImpact::Object(key));
+        }
         for (row, column) in sheet.indexed_cells(CellKind::Formula) {
             let source = sheet
                 .formula(row, column)

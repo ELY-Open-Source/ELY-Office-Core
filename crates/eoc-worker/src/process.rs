@@ -10,7 +10,7 @@ use eoc::model::{
     CellAddress, CellRange, DocumentId, Model, ModelError, ObjectId, SlideId, Snapshot,
 };
 use eoc::render::{EMU_PER_LOGICAL_PX, ImageError, RenderError};
-use eoc::text::{Fonts, LayoutError, TextStyle};
+use eoc::text::{LayoutError, TextStyle};
 use eoc::{FileError, Layout, Session};
 
 use crate::block::Block;
@@ -36,7 +36,6 @@ use crate::{
 
 struct Opened {
     id: DocumentId,
-    fonts: Fonts,
     font_changes: u64,
     views: BTreeMap<u64, Frames>,
     playback: Option<Playback>,
@@ -47,19 +46,18 @@ struct Opened {
 
 impl Opened {
     fn new(id: DocumentId, scope: Option<memory::Scope>) -> Self {
-        let fonts = Fonts::default();
+        let desk = Desk::default();
         if let Some(scope) = &scope {
-            fonts.set_scope(scope);
+            desk.fonts.set_scope(scope);
         }
         Self {
             id,
             scope,
-            fonts,
             font_changes: 0,
             views: BTreeMap::new(),
             playback: None,
             kept: Kept::default(),
-            desk: Desk::default(),
+            desk,
         }
     }
 }
@@ -223,7 +221,7 @@ pub(super) fn file_refusal(error: FileError, model: Option<&Model>) -> Refusal {
     refused.into()
 }
 
-fn font_error(error: LayoutError) -> Error {
+pub(super) fn font_error(error: LayoutError) -> Error {
     match error {
         LayoutError::ResourceLimit => Error::ResourceLimit,
         LayoutError::Memory(error) => error.into(),
@@ -399,7 +397,7 @@ fn paint(
         }
         let refuse = |error| render_refusal(error, snapshot.model(), id);
         let line = bound
-            .layout_equation(id, &mut opened.fonts, &style)
+            .layout_equation(id, &mut opened.desk.fonts, &style)
             .map_err(refuse)?;
         let device = |emu: i64| (emu as f64 * scale / EMU_PER_LOGICAL_PX as f64).ceil();
         let (columns, rows) = (device(line.width_emu()), device(line.height_emu()));
@@ -688,8 +686,8 @@ impl Process {
             .and_then(|document| document.snapshot())
             .map_err(model_error)?;
         opened
-            .fonts
-            .add_embedded(Arc::clone(&data.data))
+            .desk
+            .add_font(Arc::clone(&data.data))
             .map_err(font_error)?;
         opened.font_changes += 1;
         output.events.push(Event {
@@ -770,9 +768,15 @@ impl Process {
         let (access, before) = self.find(frame)?;
         let opened = access
             .documents
-            .get(&frame.document)
+            .get_mut(&frame.document)
             .ok_or(Error::InvalidHandle)?;
-        let answer = desk::ask(&access.session, opened.id, &opened.desk, &before, &question)?;
+        let answer = desk::ask(
+            &access.session,
+            opened.id,
+            &mut opened.desk,
+            &before,
+            &question,
+        )?;
         let data = typed::encode(&answer);
         if data.len() <= desk::INLINE_BYTES {
             return Ok(Body::default().u64(0).bytes(&data).finish());
@@ -790,10 +794,21 @@ impl Process {
         let view = fields.u64()?;
         let revision = fields.u64()?;
         let base = fields.option()?;
-        let width = u32::try_from(fields.u64()?).map_err(|_| Error::Corrupt)?;
-        let height = u32::try_from(fields.u64()?).map_err(|_| Error::Corrupt)?;
-        let scale = f64::from_bits(fields.u64()?);
-        let scroll = i64::try_from(fields.u64()?).map_err(|_| Error::Corrupt)?;
+        // Without a window of its own the request shows the view as its commands left it.
+        let attached = fields.0.is_empty();
+        let (width, height, scale, scroll) = if attached {
+            let (access, before) = self.find(frame)?;
+            let desk = &access.documents[&frame.document].desk;
+            let (width, height) = desk::window(desk, &before, view)?;
+            (width, height, 1., 0)
+        } else {
+            (
+                u32::try_from(fields.u64()?).map_err(|_| Error::Corrupt)?,
+                u32::try_from(fields.u64()?).map_err(|_| Error::Corrupt)?,
+                f64::from_bits(fields.u64()?),
+                i64::try_from(fields.u64()?).map_err(|_| Error::Corrupt)?,
+            )
+        };
         fields.end()?;
         if !scale.is_finite() || !(0.01..=64.).contains(&scale) {
             return Err(Error::Conflict.into());
@@ -831,6 +846,10 @@ impl Process {
             .or_insert_with(|| Frames::new(scope.clone()))
             .buffer(bytes)?;
         let painted = memory::on_behalf(scope.as_ref(), || {
+            if attached {
+                let (id, desk) = (opened.id, &mut opened.desk);
+                return desk::paint(session, id, desk, &snapshot, (view, &mut pixels));
+            }
             paint(
                 session,
                 opened,

@@ -92,6 +92,14 @@ impl SheetBanners {
         empty(&self.odd) && self.even.is_none() && self.first.is_none()
     }
 
+    /// Whether any page has a header, or a footer.
+    pub fn prints(&self, footer: bool) -> bool {
+        [Some(&self.odd), self.even.as_ref(), self.first.as_ref()]
+            .into_iter()
+            .flatten()
+            .any(|page| !if footer { &page.footer } else { &page.header }.is_empty())
+    }
+
     /// `number` is the printed page number and `index` counts the worksheet's pages from zero.
     pub fn page(&self, number: i64, index: usize) -> &PageBanners {
         if index == 0

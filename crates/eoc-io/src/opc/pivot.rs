@@ -1,4 +1,5 @@
 use super::{Opc, TYPES, attach, attach_part, relationship, table};
+use crate::xml::blocks::{Blocks, List};
 use crate::xml::{Edits, parse};
 use crate::{Error, Parts, Result, sheet};
 use std::collections::{BTreeMap, BTreeSet};
@@ -151,7 +152,7 @@ fn index_cache(book: &Opc<'_>, out: &mut Parts, id: &str, key: u32) -> Result<()
 
 pub(crate) fn attach(book: &Opc<'_>, out: &mut Parts, sheet: &str) -> Result<PartsRef> {
     let ns = book.class.sheet();
-    if !parse(out.text(sheet)?)?
+    if !parse(&Blocks::split(out.text(sheet)?, List::Rows)?.frame())?
         .root_element()
         .has_tag_name((ns, "worksheet"))
     {

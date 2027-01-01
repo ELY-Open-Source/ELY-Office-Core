@@ -3,11 +3,11 @@ use std::io::{Cursor, Read};
 use zip::ZipArchive;
 
 use super::{Parts, tail, validate_entry};
-use crate::{Error, MAX_EXPANDED_BYTES, Result, stream};
+use crate::{Error, MAX_PACKAGE_BYTES, Result, stream};
 
 pub(super) fn verify(parts: &Parts, bytes: &[u8]) -> Result<()> {
     stream::verify()?;
-    if bytes.len() > MAX_EXPANDED_BYTES {
+    if bytes.len() > MAX_PACKAGE_BYTES {
         return Err(Error::Limit);
     }
     let mut zip = ZipArchive::new(Cursor::new(bytes))?;
@@ -22,7 +22,7 @@ pub(super) fn verify(parts: &Parts, bytes: &[u8]) -> Result<()> {
         .map_err(|_| Error::InvalidPackage)?;
 
     // Header validation and equal counts make the name comparison order-independent.
-    let mut remaining = MAX_EXPANDED_BYTES;
+    let mut remaining = MAX_PACKAGE_BYTES;
     let mut buffer = [0u8; stream::BLOCK];
     for index in 0..zip.len() {
         let mut file = zip.by_index(index)?;
@@ -60,7 +60,11 @@ mod tests {
     use zip::write::SimpleFileOptions;
     use zip::{CompressionMethod, ZipWriter};
 
+    use eoc_model::quota::{self, Exceeded, Limits, Quota};
+
+    use super::super::MAX_RATIO;
     use super::*;
+    use crate::MAX_EXPANDED_BYTES;
 
     fn package(
         entries: &[(&str, &[u8])],
@@ -184,7 +188,7 @@ mod tests {
         for (data, declared, error) in [
             (b"ab".as_slice(), 3u32, Error::Io(ErrorKind::UnexpectedEof)),
             (b"abcd", 3, Error::Io(ErrorKind::InvalidData)),
-            (b"abc", MAX_EXPANDED_BYTES as u32 + 1, Error::Limit),
+            (b"abc", MAX_PACKAGE_BYTES as u32 + 1, Error::Limit),
         ] {
             let mut bytes = package(&[("part", data)], Deflated, b"")?;
             let central = ZipArchive::new(Cursor::new(&bytes))?.central_directory_start() as usize;
@@ -192,6 +196,48 @@ mod tests {
             bytes[22..26].copy_from_slice(&declared.to_le_bytes());
             bytes[central + 24..central + 28].copy_from_slice(&declared.to_le_bytes());
             assert_eq!(verify(&parts, &bytes), Err(error));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_small_package_cannot_claim_the_whole_expanded_size() -> Result<()> {
+        let open = |payload: usize, declared: usize| {
+            let mut bytes = package(&[("part", &vec![7; payload])], Stored, b"")?;
+            let central = ZipArchive::new(Cursor::new(&bytes))?.central_directory_start() as usize;
+            let size = (declared as u32).to_le_bytes();
+            bytes[8..10].copy_from_slice(&8u16.to_le_bytes());
+            bytes[central + 10..central + 12].copy_from_slice(&8u16.to_le_bytes());
+            bytes[22..26].copy_from_slice(&size);
+            bytes[central + 24..central + 28].copy_from_slice(&size);
+            let stored = bytes.len();
+            let (result, report) = quota::measure(Limits::default(), || 0, || Parts::read(&bytes));
+            Ok::<_, Error>((stored, result.map(|_| ()), report.exceeded))
+        };
+        for declared in [MAX_EXPANDED_BYTES - 1, MAX_EXPANDED_BYTES] {
+            assert_eq!(open(3, declared)?.1, Ok(()));
+        }
+        let (_, result, exceeded) = open(3, MAX_EXPANDED_BYTES + 1)?;
+        assert_eq!(result, Err(Error::Limit));
+        let refusal = Exceeded {
+            quota: Quota::ExpandedBytes,
+            limit: MAX_EXPANDED_BYTES as u64,
+            requested: MAX_EXPANDED_BYTES as u64 + 1,
+        };
+        assert_eq!(exceeded, Some(refusal));
+        let payload = 5 << 20;
+        let stored = open(payload, payload)?.0;
+        for (declared, accepted) in [(-1isize, true), (0, true), (1, false)] {
+            let declared = (stored * MAX_RATIO).strict_add_signed(declared);
+            assert_eq!(open(payload, declared)?.1.is_ok(), accepted);
+        }
+        let payload = MAX_PACKAGE_BYTES / MAX_RATIO + 1;
+        for (declared, accepted) in [
+            (MAX_PACKAGE_BYTES - 1, true),
+            (MAX_PACKAGE_BYTES, true),
+            (MAX_PACKAGE_BYTES + 1, false),
+        ] {
+            assert_eq!(open(payload, declared)?.1.is_ok(), accepted);
         }
         Ok(())
     }

@@ -6,9 +6,10 @@ use super::{
     BEFORE_FORMAT, COLUMNS, ROWS, after, child, children, clear, column, column_emu, data, flag,
     set_attribute,
 };
-use crate::sheet::rows;
+use crate::sheet::rows_from;
 use crate::xml::Edits;
-use crate::{Error, MAX_EXPANDED_BYTES, Result};
+use crate::xml::blocks::{Blocks, List};
+use crate::{Error, MAX_PACKAGE_BYTES, Result};
 
 fn width(size: u64) -> Result<String> {
     let pixel = EMU_PER_LOGICAL_PX as u64;
@@ -31,7 +32,7 @@ fn height(size: u64) -> Result<String> {
 }
 
 fn push(target: &mut String, text: &str) -> Result<()> {
-    if text.len() > MAX_EXPANDED_BYTES - target.len() {
+    if text.len() > MAX_PACKAGE_BYTES - target.len() {
         return Err(Error::Limit);
     }
     target.try_reserve(text.len()).map_err(|_| Error::Limit)?;
@@ -104,14 +105,13 @@ fn update(node: Node<'_, '_>, row: bool, old: Track, new: Track, edits: &mut Edi
 }
 
 fn write_rows(
-    sheet: Node<'_, '_>,
+    (body, sheet): (&Blocks<'_>, Node<'_, '_>),
     ns: &str,
     old: &Bands,
     new: &Bands,
     zero: bool,
     edits: &mut Edits,
 ) -> Result<()> {
-    let data = child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
     let edges = new.boundaries().collect::<Vec<_>>();
     let mut pending = edges
         .windows(2)
@@ -125,7 +125,8 @@ fn write_rows(
         })
         .flatten()
         .peekable();
-    let mut emit = |stop: u32| -> Result<String> {
+    // Rows of a block that is skipped keep their markup, so none of them is missing.
+    let mut emit = |start: u32, stop: u32| -> Result<String> {
         let mut value = String::new();
         while let Some(&r) = pending.peek()
             && r <= stop
@@ -133,6 +134,9 @@ fn write_rows(
             pending.next();
             if r == stop {
                 break;
+            }
+            if r < start {
+                continue;
             }
             let track = new.get(r);
             let attrs = attributes(track, true)?;
@@ -148,38 +152,63 @@ fn write_rows(
         }
         Ok(value)
     };
-    for item in rows(data) {
-        let (r, node) = item?;
-        let value = emit(r)?;
-        if !value.is_empty() {
-            if node.parent() != Some(data) {
-                return Err(Error::Unrepresentable);
+    let mut edges = old.boundaries().chain(new.boundaries()).collect::<Vec<_>>();
+    edges.sort_unstable();
+    edges.dedup();
+    let changed = edges
+        .windows(2)
+        .filter(|pair| old.get(pair[0]) != new.get(pair[0]))
+        .map(|pair| pair[0]..pair[1])
+        .collect::<Vec<_>>();
+    let touched = |block: std::ops::Range<u32>| {
+        let index = changed.partition_point(|rows| rows.end <= block.start);
+        changed
+            .get(index)
+            .is_some_and(|rows| rows.start < block.end)
+    };
+    body.edit(sheet, edits, touched, |block, edits| {
+        let data = child(block.sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
+        let mut next = block.first;
+        for item in rows_from(data, block.first) {
+            let (r, node) = item?;
+            next = r + 1;
+            let value = emit(block.first, r)?;
+            if !value.is_empty() {
+                if node.parent() != Some(data) {
+                    return Err(Error::Unrepresentable);
+                }
+                let pos = node.range().start;
+                edits.replace(pos..pos, value);
             }
-            let pos = node.range().start;
-            edits.replace(pos..pos, value);
+            let a = old.get(r);
+            let b = new.get(r);
+            if a != b {
+                update(node, true, a, b, edits)?;
+            }
         }
-        let a = old.get(r);
-        let b = new.get(r);
-        if a != b {
-            update(node, true, a, b, edits)?;
+        if block.end > 0 {
+            let rest = emit(block.first, block.end)?;
+            if !rest.is_empty() {
+                edits.append(data, rest)?;
+            }
         }
-    }
-    let rest = emit(ROWS)?;
-    if !rest.is_empty() {
-        edits.append(data, rest)?;
-    }
-    Ok(())
+        Ok(next)
+    })
 }
 
 pub(in crate::sheet) fn style_columns(
-    sheet: Node<'_, '_>,
+    source: &str,
     ns: &str,
     styles: &[(u32, Option<u32>)],
 ) -> Result<String> {
+    let body = Blocks::split(source, List::Rows)?;
+    let frame = body.frame();
+    let doc = body.parse(&frame)?;
+    let sheet = doc.root_element();
     let mut edits = Edits::default();
     let bands = Bands::new(&eoc_model::GridTracks::default(), true, COLUMNS)?;
     write_columns(sheet, ns, &bands, &bands, styles, &mut edits)?;
-    edits.apply(sheet.document().input_text())
+    body.frame_edits(edits).apply(source)
 }
 
 fn write_columns(
@@ -354,12 +383,14 @@ impl Defaults {
     }
 }
 
+/// Frame edits and row edits have different origins and are returned apart.
 pub(super) fn write(
-    sheet: Node<'_, '_>,
+    (body, sheet): (&Blocks<'_>, Node<'_, '_>),
     ns: &str,
     before: &WorksheetGrid,
     grid: &WorksheetGrid,
     edits: &mut Edits,
+    rows: &mut Edits,
 ) -> Result<()> {
     let mut defaults = Defaults::default();
     let mut axes = Vec::new();
@@ -397,7 +428,7 @@ pub(super) fn write(
     defaults.write(sheet, ns, edits)?;
     for (row, old, new) in axes {
         if row {
-            write_rows(sheet, ns, &old, &new, zero, edits)?;
+            write_rows((body, sheet), ns, &old, &new, zero, rows)?;
         } else {
             write_columns(sheet, ns, &old, &new, &[], edits)?;
         }

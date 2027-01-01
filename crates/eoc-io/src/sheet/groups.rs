@@ -11,7 +11,7 @@ use eoc_model::{CellValue, FormulaKind, FormulaRegion, Table, TableError};
 use eoc_table::formula;
 use roxmltree::Node;
 
-use super::{area, cells, child, constraints::flag, dynamic::Metadata, number, rows, strings};
+use super::{area, cells, child, constraints::flag, dynamic::Metadata, number, rows_from, strings};
 use crate::{Error, Result, xml};
 
 type Position = (u32, u32);
@@ -180,71 +180,99 @@ impl Shared {
     }
 }
 
-pub(super) fn read(
-    sheet: Node<'_, '_>,
-    table: &mut Table,
-    metadata: &Metadata,
-    remaining: &mut usize,
-) -> Result<()> {
-    let data = child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
-    let mut budget = *remaining;
-    let mut shared = BTreeMap::<u32, Shared>::new();
-    let mut blocks = blocks::Blocks::default();
-    for row in rows(data) {
-        let (r, row) = row?;
-        blocks.advance(r);
-        let direct = data.parent() == Some(sheet) && row.parent() == Some(data);
-        for cell in cells(row, r) {
-            let (c, cell) = cell?;
-            let direct = direct && cell.parent() == Some(row);
-            let at = (r, c);
-            let f = child(cell, "f")?;
-            blocks.observe(at, cell, f, direct);
-            let Some(f) = f else { continue };
-            match attr(f, "t") {
-                Some("shared") => {
-                    let index = number(attr(f, "si").ok_or(Error::InvalidXml)?)?;
-                    let safe = direct && safe_cell(cell, Some(f), false) && safe_formula(f)?;
-                    let group = shared.entry(index).or_default();
-                    if group.members.is_empty() {
-                        charge(&mut budget, size_of::<FormulaRegion>())?;
+/// Formula groups gathered over the blocks of one worksheet.
+pub(super) struct Reader {
+    shared: BTreeMap<u32, Shared>,
+    blocks: blocks::Blocks,
+    limit: usize,
+    budget: usize,
+}
+
+impl Reader {
+    pub fn new(limit: usize) -> Self {
+        Self {
+            shared: BTreeMap::new(),
+            blocks: blocks::Blocks::default(),
+            limit,
+            budget: limit,
+        }
+    }
+
+    pub fn rows(&mut self, sheet: Node<'_, '_>, first: u32, metadata: &Metadata) -> Result<()> {
+        let data = child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
+        let Self {
+            shared,
+            blocks,
+            budget,
+            ..
+        } = self;
+        for row in rows_from(data, first) {
+            let (r, row) = row?;
+            blocks.advance(r);
+            let direct = data.parent() == Some(sheet) && row.parent() == Some(data);
+            for cell in cells(row, r) {
+                let (c, cell) = cell?;
+                let direct = direct && cell.parent() == Some(row);
+                let at = (r, c);
+                let f = child(cell, "f")?;
+                blocks.observe(at, cell, f, direct);
+                let Some(f) = f else { continue };
+                match attr(f, "t") {
+                    Some("shared") => {
+                        let index = number(attr(f, "si").ok_or(Error::InvalidXml)?)?;
+                        let safe = direct && safe_cell(cell, Some(f), false) && safe_formula(f)?;
+                        let group = shared.entry(index).or_default();
+                        if group.members.is_empty() {
+                            charge(budget, size_of::<FormulaRegion>())?;
+                        }
+                        group.record(at, f, safe, budget)?;
                     }
-                    group.record(at, f, safe, &mut budget)?;
+                    Some("array" | "dataTable") => {
+                        let kind = if attr(f, "t") == Some("dataTable") {
+                            FormulaKind::DataTable
+                        } else if metadata.dynamic(cell)? {
+                            FormulaKind::Dynamic
+                        } else {
+                            FormulaKind::Array
+                        };
+                        let safe = direct
+                            && safe_cell(cell, Some(f), kind == FormulaKind::Dynamic)
+                            && safe_formula(f)?;
+                        charge(budget, size_of::<FormulaRegion>())?;
+                        blocks.start(at, f, kind, safe)?;
+                    }
+                    _ => {}
                 }
-                Some("array" | "dataTable") => {
-                    let kind = if attr(f, "t") == Some("dataTable") {
-                        FormulaKind::DataTable
-                    } else if metadata.dynamic(cell)? {
-                        FormulaKind::Dynamic
-                    } else {
-                        FormulaKind::Array
-                    };
-                    let safe = direct
-                        && safe_cell(cell, Some(f), kind == FormulaKind::Dynamic)
-                        && safe_formula(f)?;
-                    charge(&mut budget, size_of::<FormulaRegion>())?;
-                    blocks.start(at, f, kind, safe)?;
-                }
-                _ => {}
             }
         }
+        Ok(())
     }
-    if shared.is_empty() && blocks.is_empty() {
-        return Ok(());
-    }
-    let mut next = table.clone();
-    let mut regions = Vec::new();
-    for (index, group) in shared {
-        if let Some(region) = group.expand(index, &mut next, &mut budget)? {
-            regions.push(region);
+
+    pub fn finish(self, table: &mut Table, remaining: &mut usize) -> Result<()> {
+        let Self {
+            shared,
+            blocks,
+            limit,
+            budget,
+        } = self;
+        if shared.is_empty() && blocks.is_empty() {
+            return Ok(());
         }
+        let mut budget = remaining.checked_sub(limit - budget).ok_or(Error::Limit)?;
+        let mut next = table.clone();
+        let mut regions = Vec::new();
+        for (index, group) in shared {
+            if let Some(region) = group.expand(index, &mut next, &mut budget)? {
+                regions.push(region);
+            }
+        }
+        blocks.restore(&mut next, &mut budget, &mut regions)?;
+        next.set_formula_regions(regions).map_err(|e| match e {
+            TableError::ResourceLimit => Error::Limit,
+            _ => Error::InvalidXml,
+        })?;
+        *remaining = budget;
+        *table = next;
+        Ok(())
     }
-    blocks.restore(&mut next, &mut budget, &mut regions)?;
-    next.set_formula_regions(regions).map_err(|e| match e {
-        TableError::ResourceLimit => Error::Limit,
-        _ => Error::InvalidXml,
-    })?;
-    *remaining = budget;
-    *table = next;
-    Ok(())
 }

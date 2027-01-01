@@ -5,14 +5,21 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::ops::Range;
 
 use eoc::desk::{
-    Answer, Availability, Basis, Command, Composing, Edit, Info, Inputs, ObjectInfo, ObjectKind,
-    Operation, Query, Question, Request, Revision, SearchFor, SlideInfo, Update, ViewReport,
+    Answer, Availability, Basis, Command, Composing, Edit, Figure, Geometry, Hit, Info, Inputs,
+    ObjectInfo, ObjectKind, Operation, Quad, Query, Question, Request, Revision, SearchFor,
+    Selected, SlideInfo, Update, ViewReport,
 };
 use eoc::model::{
-    BLOCK_ROWS, CalculatedValue, CalculationState, Capability, CellAddress, CellRange, CellSet,
-    CellValue, ChangeSet, CommentId, ExternalId, Format, ObjectId, Script, SlideId, StyleId,
+    AlignTo, Alignment, BLOCK_ROWS, CalculatedValue, CalculationState, Capability, CellAddress,
+    CellRange, CellSet, CellValue, ChangeSet, Comment, CommentId, CommentReply, CommentTarget,
+    Crop, CustomShow, ExternalId, Format, LayerOrder, MatchSize, MorphMode, ObjectId,
+    ParagraphFormat, Script, Segment, SheetVisibility, ShowAction, ShowKind, ShowPages, ShowSetup,
+    SlideAlign, SlideAxis, SlideId, SlideRect, SlideResize, SlideSection, SlideSetup, SlideSize,
+    SlideTransition, Style, StyleId, TransitionEffect, TransitionSpeed, VectorPath,
 };
-use eoc::render::{DevicePoint, Point, Rect, Viewport};
+use eoc::render::{DevicePoint, DeviceRect, Point, Rect, Viewport};
+use eoc::table::edit::{Axis, Resize};
+use eoc::table::remap::SortKey;
 use eoc::{
     Action, Boundary, CompositionId, Conformance, DeleteDirection, Direction, DisabledReason,
     DocumentApp, DropAction, EditTarget, FileFormat, FindScope, ImportFormat, Input, Layout, Mixed,
@@ -135,7 +142,7 @@ impl Wire for usize {
     }
 }
 
-numbers!(u8: u64, u16: u64, u32: u64, i32: i64);
+numbers!(u16: u64, u32: u64, i32: i64, i64: i64);
 ids!(
     ObjectId,
     SlideId,
@@ -307,13 +314,74 @@ impl<T: Wire> Wire for Range<T> {
 
 impl Wire for [u8; 3] {
     fn put(&self, body: &mut Body) {
-        for value in self {
-            value.put(body);
+        let [red, green, blue] = *self;
+        u32::from_be_bytes([0, red, green, blue]).put(body);
+    }
+
+    fn take(fields: &mut Fields<'_>) -> Result<Self> {
+        match u32::take(fields)?.to_be_bytes() {
+            [0, red, green, blue] => Ok([red, green, blue]),
+            _ => Err(Error::Corrupt),
+        }
+    }
+}
+
+impl Wire for Quad {
+    fn put(&self, body: &mut Body) {
+        for corner in self {
+            corner.put(body);
         }
     }
 
     fn take(fields: &mut Fields<'_>) -> Result<Self> {
-        Ok([u8::take(fields)?, u8::take(fields)?, u8::take(fields)?])
+        let (a, b) = Wire::take(fields)?;
+        let (c, d) = Wire::take(fields)?;
+        Ok([a, b, c, d])
+    }
+}
+
+impl Wire for [i64; 2] {
+    fn put(&self, body: &mut Body) {
+        let [x, y] = self;
+        x.put(body);
+        y.put(body);
+    }
+
+    fn take(fields: &mut Fields<'_>) -> Result<Self> {
+        Ok([i64::take(fields)?, i64::take(fields)?])
+    }
+}
+
+/// Raw bytes travel as they are, not as one field each.
+impl Wire for Vec<u8> {
+    fn put(&self, body: &mut Body) {
+        self.len().put(body);
+        body.push_bytes(self);
+    }
+
+    fn take(fields: &mut Fields<'_>) -> Result<Self> {
+        let size = usize::take(fields)?;
+        let (bytes, rest) = fields.0.split_at_checked(size).ok_or(Error::Corrupt)?;
+        let mut data = Self::new();
+        data.try_reserve_exact(size)
+            .map_err(|_| Error::ResourceLimit)?;
+        data.extend_from_slice(bytes);
+        fields.0 = rest;
+        Ok(data)
+    }
+}
+
+impl Wire for Crop {
+    fn put(&self, body: &mut Body) {
+        for side in [self.left(), self.top(), self.right(), self.bottom()] {
+            side.put(body);
+        }
+    }
+
+    fn take(fields: &mut Fields<'_>) -> Result<Self> {
+        let (left, top) = Wire::take(fields)?;
+        let (right, bottom) = Wire::take(fields)?;
+        Self::new(left, top, right, bottom).map_err(|_| Error::Corrupt)
     }
 }
 
@@ -389,7 +457,8 @@ records! {
         inserted, updated, removed, reordered, invalidated, styles, theme, workbook, slides,
         comments, external, cells
     }
-    Update { version, changes, actions, view, replaced }
+    DeviceRect { x, y, width, height }
+    Update { version, changes, actions, view, areas, replaced }
     Info { version, input, saved_revision, modified, read_only, loaded, objects, slides }
     ObjectInfo { id, slide, kind }
     SlideInfo { id, hidden, notes }
@@ -398,6 +467,22 @@ records! {
     }
     RegionCell { address, value, result, state, style, capability }
     Region { range, cells }
+    Selected { slide, objects }
+    Geometry { version, carets, selected, composition }
+    Hit { target, at }
+    VectorPath { segments, even_odd }
+    ParagraphFormat { heading_level, alignment }
+    Style { parent, format }
+    Comment { target, author, created_unix_ms, text }
+    CommentReply { author, created_unix_ms, text, parent }
+    SortKey { column, descending }
+    SlideSize { width_emu, height_emu }
+    SlideRect { left_emu, top_emu, width_emu, height_emu }
+    SlideSection { name, first }
+    CustomShow { name, slides }
+    SlideSetup { first_number, notes_size }
+    ShowSetup { kind, pages, repeat, pause_ms, timings, animations, narration }
+    SlideTransition { effect, duration_ms, speed, advance_click, advance_after_ms }
 }
 
 choices! {
@@ -453,7 +538,60 @@ choices! {
         10 => SetNotes { slide: slide, text: text },
         11 => HideSlide { slide: slide, hidden: hidden },
         12 => MoveSlide { slide: slide, to: to },
-        13 => RemoveSlide { 0: slide }
+        13 => RemoveSlide { 0: slide },
+        14 => Duplicate { 0: object },
+        15 => MoveObject { object: object, to: to },
+        16 => SetParagraphFormat { object: object, format: format },
+        17 => SetStyle { object: object, style: style },
+        18 => InsertStyle { 0: style },
+        19 => UpdateStyle { id: id, style: style },
+        20 => RemoveStyle { 0: id },
+        21 => InsertTable { before: before, rows: rows, columns: columns },
+        22 => InsertDrawing { slide: slide, frame: frame, figure: figure },
+        23 => InsertComment { 0: comment },
+        24 => ReplyToComment { id: id, reply: reply },
+        25 => ResolveComment { id: id, resolved: resolved },
+        26 => EditComment { id: id, text: text },
+        27 => EditNote { id: id, text: text },
+        28 => ShowNote { id: id, visible: visible },
+        29 => RemoveComment { 0: id },
+        30 => CopySheet { sheet: sheet, name: name },
+        31 => SetSheetVisibility { sheet: sheet, visibility: visibility },
+        32 => ProtectSheet { sheet: sheet, protect: protect },
+        33 => DefineName { sheet: sheet, name: name, source: source },
+        34 => RemoveDefinedName { sheet: sheet, name: name },
+        35 => MergeCells { 0: range },
+        36 => SplitCells { 0: cell },
+        37 => FillCells { source: source, destination: destination },
+        38 => ResizeSheet { sheet: sheet, axis: axis, at: at, count: count, change: change },
+        39 => SetArrayFormula { range: range, formula: formula },
+        40 => ClearArrayFormula { 0: range },
+        41 => CopyRange { source: source, to: to },
+        42 => MoveRange { source: source, to: to },
+        43 => SortRows { range: range, keys: keys },
+        44 => InsertSlide { at: at },
+        45 => DuplicateSlide { 0: slide },
+        46 => SetSlideSize { 0: size },
+        47 => ResizeSlides { size: size, how: how },
+        48 => SetSlideLink { object: object, target: target },
+        49 => SetSections { 0: sections },
+        50 => SetCustomShows { 0: shows },
+        51 => SetSlideSetup { 0: setup },
+        52 => SetShowSetup { 0: setup },
+        53 => SetShowAction { object: object, action: action },
+        54 => SetTransition { slide: slide, transition: transition },
+        55 => SetAllTransitions { 0: transition },
+        56 => SetSlideFrame { object: object, frame: frame },
+        57 => MoveObjects { selected: selected, by_emu: by_emu },
+        58 => AlignObjects { selected: selected, align: align, to: to },
+        59 => DistributeObjects { selected: selected, axis: axis },
+        60 => MatchObjectSize { selected: selected, size: size },
+        61 => RotateObjects { selected: selected, angle: angle, center_emu: center_emu },
+        62 => CropObjects { selected: selected, crop: crop },
+        63 => OrderObjects { selected: selected, order: order },
+        64 => GroupObjects { 0: selected },
+        65 => SplitGroups { 0: selected },
+        66 => ConnectObjects { start: start, end: end }
     }
     Command {
         0 => AttachView { 0: layout },
@@ -469,7 +607,7 @@ choices! {
         10 => MoveCaret { movement: movement, extend: extend },
         11 => GoBack,
         12 => BeginComposition,
-        13 => UpdateComposition { id: id, preedit: preedit },
+        13 => UpdateComposition { id: id, preedit: preedit, caret: caret },
         14 => CancelComposition { 0: id },
         15 => CommitComposition { id: id, text: text },
         16 => Type { 0: text },
@@ -482,7 +620,11 @@ choices! {
         23 => Redo,
         24 => ReplaceAll { search: search, replacement: replacement },
         25 => PaintFormat { source: source, targets: targets },
-        26 => ApplyStyle { style: style, targets: targets }
+        26 => ApplyStyle { style: style, targets: targets },
+        27 => ShowSheet { 0: sheet },
+        28 => ShowSlide { 0: slide },
+        29 => SetDate { 0: date },
+        30 => SelectPoint { point: point, mode: mode }
     }
     Action {
         0 => Undo, 1 => Redo, 2 => Copy, 3 => Cut, 4 => Paste, 5 => DeleteBackward,
@@ -507,7 +649,9 @@ choices! {
         8 => SelectionFormat { 0: targets },
         9 => Find { 0: search },
         10 => Region { 0: range },
-        11 => ImeAnchor { view: view, id: id }
+        11 => ImeAnchor { view: view, id: id },
+        12 => Geometry { 0: view },
+        13 => Hit { view: view, point: point }
     }
     Answer {
         0 => Info { 0: info },
@@ -521,7 +665,9 @@ choices! {
         8 => SelectionFormat { 0: format },
         9 => Found { 0: ranges },
         10 => Region { 0: region },
-        11 => ImeAnchor { target: target, at: at }
+        11 => ImeAnchor { target: target, at: at },
+        12 => Geometry { 0: geometry },
+        13 => Hit { 0: hit }
     }
     ObjectKind {
         0 => Paragraph { bytes: bytes },
@@ -530,6 +676,52 @@ choices! {
         3 => Equation,
         4 => Drawing { text: text }
     }
+    Figure {
+        0 => Rectangle,
+        1 => Ellipse,
+        2 => Path { 0: path },
+        3 => TextBox { 0: text },
+        4 => Picture { bytes: bytes, crop: crop, alt_text: alt_text }
+    }
+    Segment {
+        0 => Move { 0: to },
+        1 => Line { 0: to },
+        2 => Quadratic { 0: control, 1: to },
+        3 => Cubic { 0: first, 1: second, 2: to },
+        4 => Close
+    }
+    Alignment { 0 => Start, 1 => Center, 2 => End, 3 => Justify, 4 => Distribute }
+    CommentTarget {
+        0 => Text { paragraph: paragraph, bytes: bytes },
+        1 => Cell { 0: cell },
+        2 => Slide { slide: slide, x_emu: x_emu, y_emu: y_emu }
+    }
+    SheetVisibility { 0 => Visible, 1 => Hidden, 2 => VeryHidden }
+    Axis { 0 => Rows, 1 => Columns }
+    Resize { 0 => Insert, 1 => Delete }
+    SlideResize { 0 => Fit, 1 => Fill }
+    ShowKind {
+        0 => Presenter,
+        1 => Window { scrollbar: scrollbar },
+        2 => Kiosk { restart_ms: restart_ms }
+    }
+    ShowPages { 0 => All, 1 => Range { first: first, last: last }, 2 => Custom { 0: name } }
+    ShowAction {
+        0 => Next, 1 => Previous, 2 => First, 3 => Last, 4 => LastViewed, 5 => End,
+        6 => Custom { name: name, returns: returns }
+    }
+    MorphMode { 0 => Object, 1 => Word, 2 => Character }
+    TransitionEffect {
+        0 => None, 1 => FadeSmoothly, 2 => FadeThroughBlack, 3 => PushLeft, 4 => PushUp,
+        5 => CoverLeft, 6 => UncoverLeft, 7 => WipeRight, 8 => SplitVerticalOut, 9 => Dissolve,
+        10 => Morph { 0: mode }, 11 => Unknown
+    }
+    TransitionSpeed { 0 => Slow, 1 => Medium, 2 => Fast }
+    SlideAlign { 0 => Left, 1 => Center, 2 => Right, 3 => Top, 4 => Middle, 5 => Bottom }
+    AlignTo { 0 => Selection, 1 => Slide, 2 => First }
+    SlideAxis { 0 => Horizontal, 1 => Vertical }
+    MatchSize { 0 => Width, 1 => Height, 2 => Both }
+    LayerOrder { 0 => Back, 1 => Backward, 2 => Forward, 3 => Front }
     DocumentApp { 0 => Doc, 1 => Table, 2 => Show }
     Conformance { 0 => Transitional, 1 => Strict }
     OdfVersion { 0 => V1_2, 1 => V1_3, 2 => V1_4, 3 => V1_4Extended }
@@ -685,6 +877,15 @@ mod tests {
                 }),
                 can_go_back: true,
             }),
+            areas: Some(vec![
+                DeviceRect {
+                    x: 1,
+                    y: 2,
+                    width: 3,
+                    height: 4,
+                };
+                16
+            ]),
             replaced: 0,
         };
         let bytes = encode(&update);

@@ -186,9 +186,7 @@ fn members_and_the_video_of_moving_groups_keep_their_place_opacity_and_clip() {
                 let pixels = shown.compose(|id| shown.changed.iter().find(|t| t.id == id));
                 assert!(pixels.unwrap() == expected, "{own} {}", frame.elapsed_ms);
                 #[cfg(feature = "gpu")]
-                screens::each(&scene, |name, drawn| {
-                    device::compare(name, drawn, &expected, 2, 8)
-                });
+                screens::check(&scene, &expected);
                 pictures.push(expected);
             }
         }

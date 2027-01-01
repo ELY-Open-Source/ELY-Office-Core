@@ -180,92 +180,94 @@ pub(in crate::sheet) fn write(
     {
         return Ok(xml);
     }
-    let doc = xml::parse(&xml)?;
-    let sheet = root(&doc, ns, "worksheet")?;
-    let list = child(sheet, "tableParts")?;
-    let before = old
-        .into_iter()
-        .flat_map(Table::structured_tables)
-        .map(|t| (t.id, t))
-        .collect::<BTreeMap<_, _>>();
-    let after = tables.iter().map(|t| (t.id, t)).collect::<BTreeMap<_, _>>();
-    let mut seen = BTreeSet::new();
-    let mut edits = Edits::default();
-    if let Some(parts) = list {
-        for link in children(parts, "tablePart") {
-            let rid = link.attribute((rel, "id")).ok_or(Error::InvalidXml)?;
-            let part = book.related(path, rid, "table")?;
-            let source = book.xml(&part)?;
-            let table_doc = xml::parse(source)?;
-            let node = root(&table_doc, ns, "table")?;
-            let key = id(node)?;
-            let prev = before.get(&key).ok_or(Error::Unrepresentable)?;
-            if !seen.insert(key) {
-                return Err(Error::InvalidPackage);
-            }
-            if let Some(next) = after.get(&key) {
-                let changed_filter = old.and_then(|b| criteria(b, key)) != criteria(new, key);
-                if prev != next || changed_filter {
-                    let updated = patch::update(node, prev, next, new, changed_filter, ns)?;
-                    out.set(&part, updated)?;
+    xml::blocks::in_frame(xml, |xml| {
+        let doc = xml::parse(&xml)?;
+        let sheet = root(&doc, ns, "worksheet")?;
+        let list = child(sheet, "tableParts")?;
+        let before = old
+            .into_iter()
+            .flat_map(Table::structured_tables)
+            .map(|t| (t.id, t))
+            .collect::<BTreeMap<_, _>>();
+        let after = tables.iter().map(|t| (t.id, t)).collect::<BTreeMap<_, _>>();
+        let mut seen = BTreeSet::new();
+        let mut edits = Edits::default();
+        if let Some(parts) = list {
+            for link in children(parts, "tablePart") {
+                let rid = link.attribute((rel, "id")).ok_or(Error::InvalidXml)?;
+                let part = book.related(path, rid, "table")?;
+                let source = book.xml(&part)?;
+                let table_doc = xml::parse(source)?;
+                let node = root(&table_doc, ns, "table")?;
+                let key = id(node)?;
+                let prev = before.get(&key).ok_or(Error::Unrepresentable)?;
+                if !seen.insert(key) {
+                    return Err(Error::InvalidPackage);
                 }
-            } else {
-                if !patch::removable(node)
-                    || link.attributes().len() != 1
-                    || link.children().next().is_some()
+                if let Some(next) = after.get(&key) {
+                    let changed_filter = old.and_then(|b| criteria(b, key)) != criteria(new, key);
+                    if prev != next || changed_filter {
+                        let updated = patch::update(node, prev, next, new, changed_filter, ns)?;
+                        out.set(&part, updated)?;
+                    }
+                } else {
+                    if !patch::removable(node)
+                        || link.attributes().len() != 1
+                        || link.children().next().is_some()
+                    {
+                        return Err(Error::Unrepresentable);
+                    }
+                    opc::remove_sheet_table(book, out, path, rid)?;
+                    if !tables.is_empty() {
+                        edits.replace(link.range(), String::new());
+                    }
+                }
+            }
+            if tables.is_empty() {
+                if parts
+                    .attributes()
+                    .any(|a| a.namespace().is_some() || a.name() != "count")
+                    || parts.children().any(|n| {
+                        !(n.has_tag_name((ns, "tablePart"))
+                            || n.is_text() && n.text().is_some_and(|s| s.trim().is_empty()))
+                    })
                 {
                     return Err(Error::Unrepresentable);
                 }
-                opc::remove_sheet_table(book, out, path, rid)?;
-                if !tables.is_empty() {
-                    edits.replace(link.range(), String::new());
+                edits.replace(parts.range(), String::new());
+            } else if tables.len() != before.len() {
+                patch::attribute(parts, "count", Some(tables.len().to_string()), &mut edits);
+            }
+        }
+        if seen.len() != before.len() {
+            return Err(Error::Unrepresentable);
+        }
+        let mut added = String::new();
+        for t in tables.iter().filter(|t| !seen.contains(&t.id)) {
+            let rid = opc::attach_sheet_table(book, out, path, fresh(new, t, ns)?)?;
+            write!(
+                added,
+                r#"<tablePart xmlns="{ns}" xmlns:r="{rel}" r:id="{}"/>"#,
+                escape(&rid)?
+            )
+            .map_err(|_| Error::Limit)?;
+        }
+        if !added.is_empty() {
+            if let Some(parts) = list {
+                edits.append(parts, added)?;
+            } else {
+                let xml = format!(
+                    r#"<tableParts xmlns="{ns}" count="{}">{added}</tableParts>"#,
+                    tables.len()
+                );
+                if let Some(ext) = child(sheet, "extLst")? {
+                    let at = ext.range().start;
+                    edits.replace(at..at, xml);
+                } else {
+                    edits.append(sheet, xml)?;
                 }
             }
         }
-        if tables.is_empty() {
-            if parts
-                .attributes()
-                .any(|a| a.namespace().is_some() || a.name() != "count")
-                || parts.children().any(|n| {
-                    !(n.has_tag_name((ns, "tablePart"))
-                        || n.is_text() && n.text().is_some_and(|s| s.trim().is_empty()))
-                })
-            {
-                return Err(Error::Unrepresentable);
-            }
-            edits.replace(parts.range(), String::new());
-        } else if tables.len() != before.len() {
-            patch::attribute(parts, "count", Some(tables.len().to_string()), &mut edits);
-        }
-    }
-    if seen.len() != before.len() {
-        return Err(Error::Unrepresentable);
-    }
-    let mut added = String::new();
-    for t in tables.iter().filter(|t| !seen.contains(&t.id)) {
-        let rid = opc::attach_sheet_table(book, out, path, fresh(new, t, ns)?)?;
-        write!(
-            added,
-            r#"<tablePart xmlns="{ns}" xmlns:r="{rel}" r:id="{}"/>"#,
-            escape(&rid)?
-        )
-        .map_err(|_| Error::Limit)?;
-    }
-    if !added.is_empty() {
-        if let Some(parts) = list {
-            edits.append(parts, added)?;
-        } else {
-            let xml = format!(
-                r#"<tableParts xmlns="{ns}" count="{}">{added}</tableParts>"#,
-                tables.len()
-            );
-            if let Some(ext) = child(sheet, "extLst")? {
-                let at = ext.range().start;
-                edits.replace(at..at, xml);
-            } else {
-                edits.append(sheet, xml)?;
-            }
-        }
-    }
-    edits.apply(&xml)
+        edits.apply(&xml)
+    })
 }

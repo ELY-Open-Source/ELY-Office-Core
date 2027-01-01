@@ -1,9 +1,11 @@
 //! Audience pixels leave a session only through the surface that was current when they were drawn.
 use super::*;
-use crate::morph::Moment;
 use crate::preview::{self, Element, Layer};
 use eoc_model::TransitionEffect;
-use eoc_render::{Canvas, FrameKey, Passage, Scene, Target, Viewport};
+use eoc_render::{
+    Canvas, FrameKey, Image, ImageFrame, Passage, Placement, Scene, SceneLayer, Source, Target,
+    Viewport,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
@@ -124,8 +126,8 @@ pub enum Pages<'a> {
     One(&'a [Element<'a>]),
     /// Both pages of `Show::transition_frames`, each with its own elements.
     Two([(&'a Frame, &'a [Element<'a>]); 2]),
-    /// One moment of the running morph from `morph::Stage::moment`.
-    Morph(&'a Moment),
+    /// A premultiplied page from `morph::Morph::frame`.
+    Morph(&'a Arc<Image>),
 }
 
 /// An opaque audience scene. `Show::release` hands it out if it is still current.
@@ -209,18 +211,23 @@ impl Surface {
                     let new = build(to.slide, to.into(), new)?;
                     Scene::between(old, new, passage).map_err(preview::Error::from)?
                 }
-                (Some(transition), Pages::Morph(moment))
+                (Some(transition), Pages::Morph(image))
                     if matches!(transition.effect, TransitionEffect::Morph(_)) =>
                 {
-                    if moment.version != self.version
-                        || moment.slides != [transition.from, page.slide]
-                    {
-                        return Err(stale);
-                    }
-                    if moment.viewport != canvas.viewport {
+                    let viewport = canvas.viewport;
+                    if image.size() != [viewport.width(), viewport.height()] {
                         return Err(PictureError::WrongViewport);
                     }
-                    Scene::page(canvas, moment.layers().to_vec()).map_err(preview::Error::from)?
+                    let [right, bottom] = image.size().map(f64::from);
+                    let frame = ImageFrame {
+                        smooth: false,
+                        ..[0., 0., right, bottom].into()
+                    };
+                    let layer = SceneLayer {
+                        source: Source::Image(image.clone(), frame),
+                        placement: Placement::default(),
+                    };
+                    Scene::page(canvas, vec![layer]).map_err(preview::Error::from)?
                 }
                 (Some(_), _) => return Err(PictureError::InTransition),
             },

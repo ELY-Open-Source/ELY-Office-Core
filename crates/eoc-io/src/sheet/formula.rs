@@ -5,6 +5,7 @@ use roxmltree::Node;
 
 use super::{COLUMNS, ROWS, address, region, row_index};
 use crate::Result;
+use crate::xml::blocks::Place;
 
 pub(crate) fn endpoint(token: &str, repeated: CellRange) -> Option<(Range<u32>, Range<u32>)> {
     let letters = token.strip_prefix('$').unwrap_or(token);
@@ -119,9 +120,9 @@ fn bound(model: &Model, value: &str, odf: bool, editable: bool) -> bool {
     })
 }
 
-pub(crate) fn report(
+pub(crate) fn report<'a>(
     model: &mut Model,
-    part: &str,
+    place: impl Into<Place<'a>>,
     node: Node<'_, '_>,
     cell: CellRange,
     expression: Option<&str>,
@@ -142,11 +143,12 @@ pub(crate) fn report(
     {
         return Ok(());
     }
+    let place = place.into();
     model.report(
         DiagnosticKind::UnresolvedDependency,
         Location::Source {
-            part: part.into(),
-            bytes: node.range(),
+            part: place.part.into(),
+            bytes: place.bytes(node),
             object: None,
         },
     )?;

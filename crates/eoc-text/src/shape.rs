@@ -10,7 +10,9 @@ use rustybuzz::{
 use ttf_parser::Tag;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::{Axis, Baseline, Feature, FontId, Fonts, Glyph, LayoutError, LineMetrics, TextStyle};
+use crate::{
+    Axis, Baseline, Feature, FontId, Fonts, Glyph, Glyphs, LayoutError, LineMetrics, TextStyle,
+};
 
 mod reuse;
 pub(crate) use reuse::Candidates;
@@ -25,7 +27,7 @@ const CONTEXT_LENGTH: usize = 5;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Shaped {
     pub bytes: Range<usize>,
-    pub glyphs: Vec<Glyph>,
+    pub glyphs: Glyphs,
     pub advance: i64,
     pub size_emu: i64,
     pub x_size_emu: i64,
@@ -275,7 +277,8 @@ impl Key {
         let mut result = Vec::new();
         for group in infos.chunk_by(|a, b| a.cluster == b.cluster) {
             let start = group[0].cluster as usize;
-            let mut glyphs = Vec::with_capacity(group.len());
+            let mut glyphs = Glyphs::default();
+            glyphs.try_reserve_exact(group.len())?;
             let mut advance = 0i64;
             for info in group {
                 let pos = positions.next().ok_or(LayoutError::InvalidFont)?;
@@ -328,7 +331,7 @@ impl Key {
         } else if !self.text.is_empty() {
             result.push(Shaped {
                 bytes: 0..self.text.len(),
-                glyphs: Vec::new(),
+                glyphs: Glyphs::default(),
                 advance: 0,
                 size_emu: metrics.y_size,
                 x_size_emu: metrics.x_size,
@@ -350,7 +353,7 @@ impl Key {
             + size_of_val(&*self.setup.features)
             + size_of_val(clusters);
         for cluster in clusters {
-            bytes += cluster.glyphs.capacity() * size_of::<Glyph>() + 16;
+            bytes += cluster.glyphs.heap_bytes();
         }
         bytes
     }

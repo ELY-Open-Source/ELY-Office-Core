@@ -267,12 +267,23 @@ pub(super) fn read(
         Some("horizontal") => [true, false],
         Some("vertical") => [false, true],
         Some("both") => [true; 2],
-        _ => return Err(Error::InvalidXml),
+        _ => {
+            unknown = true;
+            [false; 2]
+        }
     };
     settings.first_page = match property(STYLE, "first-page-number") {
         None | Some("continue") => None,
-        Some(value) => Some(value.trim().parse().map_err(|_| Error::InvalidXml)?),
+        Some(value) => {
+            let number = value.trim().parse().ok();
+            unknown |= number.is_none();
+            number
+        }
     };
-    banner::read(source, settings)?;
+    match banner::read(source, settings) {
+        Ok(()) => {}
+        Err(Error::Limit) => return Err(Error::Limit),
+        Err(_) => unknown = true,
+    }
     Ok(unknown)
 }

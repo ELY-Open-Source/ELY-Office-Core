@@ -3,22 +3,22 @@ use super::{
     Table, area, attr, formula, replace_formula, safe_cell, scenario,
 };
 
-struct Block<'a, 'i> {
+struct Block {
     region: FormulaRegion,
-    formula: Node<'a, 'i>,
+    inputs: Option<scenario::Inputs>,
     safe: bool,
     cached: Vec<Position>,
 }
 
 // Worksheet cells arrive in row-major order. Only explicit cells of live rectangles need inspection.
 #[derive(Default)]
-pub(super) struct Blocks<'a, 'i> {
-    items: Vec<Block<'a, 'i>>,
+pub(super) struct Blocks {
+    items: Vec<Block>,
     active: BTreeMap<u32, usize>,
     ends: BTreeSet<(u32, u32)>,
 }
 
-impl<'a, 'i> Blocks<'a, 'i> {
+impl Blocks {
     pub(super) fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
@@ -36,7 +36,7 @@ impl<'a, 'i> Blocks<'a, 'i> {
     pub(super) fn start(
         &mut self,
         at: Position,
-        f: Node<'a, 'i>,
+        f: Node<'_, '_>,
         kind: FormulaKind,
         safe: bool,
     ) -> Result<()> {
@@ -53,13 +53,14 @@ impl<'a, 'i> Blocks<'a, 'i> {
         }
         self.active.insert(columns.start, self.items.len());
         self.ends.insert((rows.end, columns.start));
+        let inputs = (kind == FormulaKind::DataTable).then(|| scenario::Inputs::read(f));
         self.items.push(Block {
             region: FormulaRegion {
                 rows,
                 columns,
                 kind,
             },
-            formula: f,
+            inputs,
             safe,
             cached: Vec::new(),
         });
@@ -98,8 +99,8 @@ impl<'a, 'i> Blocks<'a, 'i> {
                 continue;
             }
             let at = block.region.anchor();
-            if block.region.kind == FormulaKind::DataTable {
-                let Some(source) = scenario::source(table, &block.region, block.formula)? else {
+            if let Some(inputs) = &block.inputs {
+                let Some(source) = scenario::source(table, &block.region, inputs)? else {
                     continue;
                 };
                 replace_formula(table, at, source, budget)?;

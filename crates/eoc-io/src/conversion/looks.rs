@@ -243,7 +243,9 @@ pub(super) fn plan(
                 effect: ConversionEffect::Flatten,
             });
         }
-        if !settings.equivalent(table.print_settings()) {
+        let moved = !settings.banners.is_empty()
+            && settings.banners.margins != table.print_settings().banners.margins;
+        if moved || !settings.equivalent(table.print_settings()) {
             output.set_print_settings(settings)?;
         }
         if output != *table {

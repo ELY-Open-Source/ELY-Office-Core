@@ -2,20 +2,30 @@
 
 use std::collections::HashMap;
 use std::fmt::Debug;
-use std::num::NonZeroU64;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::num::{NonZeroU32, NonZeroU64};
 use std::path::Path;
 
 use eoc::desk::{
-    Answer, Availability, Basis, Command, Edit, Inputs, MAX_VIEWS, ObjectInfo, Operation, Query,
-    Question, Request, SearchFor, SlideInfo, UPDATE_ITEMS, Update,
+    Answer, Availability, Basis, Command, Edit, Figure, Geometry, Hit, Inputs, MAX_VIEWS,
+    ObjectInfo, ObjectKind, Operation, Quad, Query, Question, Request, SearchFor, Selected,
+    SlideInfo, UPDATE_ITEMS, Update,
 };
-use eoc::model::{CellAddress, CellRange, CellValue, Format, ObjectId, StyleId};
-use eoc::render::{DevicePoint, Rect, Viewport};
+use eoc::model::{
+    AlignTo, Alignment, CellAddress, CellRange, CellValue, Comment, CommentReply, CommentTarget,
+    Crop, Format, LayerOrder, MatchSize, ObjectId, ParagraphFormat, SheetVisibility, SlideAlign,
+    SlideAxis, SlideRect, SlideTransition, Style, StyleId, TransitionEffect,
+};
+use eoc::render::{DevicePoint, Point, Rect, Viewport};
+use eoc::table::edit::{Axis, Resize};
+use eoc::table::remap::SortKey;
 use eoc::{
-    Action, Conformance, DeleteDirection, DropAction, EditTarget, FileFormat, FindScope, Layout,
-    Movement, Position, SearchOptions, SelectMode,
+    Action, CompositionId, Conformance, DeleteDirection, DropAction, EditTarget, FileFormat,
+    FindScope, Layout, Movement, Position, SearchOptions, SelectMode,
 };
-use eoc_worker::{ErrorCode, Failure, Host, Limits, Place, Quota, Start, Worker, local_handshake};
+use eoc_worker::{
+    ErrorCode, Failure, Host, Limits, Picture, Place, Quota, Start, Worker, local_handshake,
+};
 
 const DOCX: FileFormat = FileFormat::Docx(Conformance::Transitional);
 const PPTX: FileFormat = FileFormat::Pptx(Conformance::Transitional);
@@ -36,7 +46,11 @@ impl Names {
             let (head, tail) = rest.split_at(at + 3);
             let digits = tail.find(')').unwrap();
             let next = self.0.len();
-            let name = self.0.entry(tail[..digits].to_owned()).or_insert(next);
+            let kind = head.trim_end_matches('(');
+            let kind = kind.rsplit(|c: char| !c.is_alphanumeric()).next().unwrap();
+            // Each kind of ID may have a counter of its own.
+            let key = format!("{kind} {}", &tail[..digits]);
+            let name = self.0.entry(key).or_insert(next);
             output.push_str(&format!("{head}#{name}"));
             rest = &tail[digits..];
         }
@@ -272,8 +286,7 @@ fn a_view_keeps_its_window_selection_and_composition() {
         let update = trace.run(Command::BeginComposition)?;
         let id = update.view.unwrap().composition.unwrap().id;
         for preedit in ["に", "にほ"] {
-            let preedit = preedit.to_owned();
-            let update = trace.run(Command::UpdateComposition { id, preedit })?;
+            let update = trace.run(compose(id, preedit))?;
             assert_eq!(
                 state(&update, Action::Bold),
                 Availability::Disabled(eoc::DisabledReason::Composing)
@@ -684,5 +697,849 @@ fn several_documents_keep_their_own_views_and_reopen_from_their_files() {
         let broken = trace.host.open(b"PK\x03\x04 not a document").unwrap_err();
         trace.note(&broken);
         Ok(())
+    });
+}
+
+const SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"/>"#;
+
+fn frame(left_emu: i64, top_emu: i64) -> SlideRect {
+    SlideRect {
+        left_emu,
+        top_emu,
+        width_emu: 952_500,
+        height_emu: 476_250,
+    }
+}
+
+fn picture(bytes: &[u8]) -> Figure {
+    Figure::Picture {
+        bytes: bytes.to_vec(),
+        crop: Crop::new(10_000, 0, 0, 0).unwrap(),
+        alt_text: "alt".to_owned(),
+    }
+}
+
+#[test]
+fn styles_comments_tables_and_pictures_change_a_text_document() {
+    both(|trace| {
+        trace.create(DOCX)?;
+        trace.edit(paragraphs(&["first", "second"]))?;
+        let ids: Vec<_> = trace.objects()?.iter().map(|object| object.id).collect();
+        let (first, second) = (ids[ids.len() - 2], ids[ids.len() - 1]);
+        let bold = Style {
+            parent: None,
+            format: Format {
+                bold: Some(true),
+                ..Format::default()
+            },
+        };
+        let update = trace.edit(Command::Transaction(vec![Operation::InsertStyle(bold)]))?;
+        let style = *update.changes.unwrap().styles.first().unwrap();
+        let update = trace.edit(Command::Transaction(vec![
+            Operation::SetStyle {
+                object: first,
+                style: Some(style),
+            },
+            Operation::SetParagraphFormat {
+                object: second,
+                format: ParagraphFormat {
+                    heading_level: NonZeroU32::new(2),
+                    alignment: Some(Alignment::Center),
+                },
+            },
+            Operation::InsertTable {
+                before: Some(second),
+                rows: 2,
+                columns: 3,
+            },
+            Operation::InsertDrawing {
+                slide: None,
+                frame: frame(0, 0),
+                figure: picture(SVG),
+            },
+            Operation::InsertComment(Comment {
+                target: CommentTarget::Text {
+                    paragraph: first,
+                    bytes: 0..5,
+                },
+                author: "A".to_owned(),
+                created_unix_ms: -1,
+                text: "why".to_owned(),
+            }),
+        ]))?;
+        let id = *update.changes.unwrap().comments.first().unwrap();
+        let used = Command::Transaction(vec![Operation::RemoveStyle(style)]);
+        trace.edit(used).unwrap_err();
+        trace.edit(Command::Transaction(vec![
+            Operation::ReplyToComment {
+                id,
+                reply: CommentReply {
+                    author: "B".to_owned(),
+                    created_unix_ms: 5,
+                    text: "because".to_owned(),
+                    parent: None,
+                },
+            },
+            Operation::ResolveComment { id, resolved: true },
+            Operation::Duplicate(second),
+            Operation::MoveObject {
+                object: first,
+                to: 1,
+            },
+        ]))?;
+        trace.ask(Query::SelectionFormat(vec![first.into_target()]))?;
+        let edit = Operation::EditComment {
+            id,
+            text: "how".to_owned(),
+        };
+        let order = trace.objects()?;
+        let at = order.iter().position(|object| object.id == first).unwrap();
+        // The model edits the text of slide comments only.
+        let refused = trace.edit(Command::Transaction(vec![edit])).unwrap_err();
+        assert_eq!(refused.subject.place, Some(Place::Object(at as u64)));
+        trace.edit(Command::Transaction(vec![Operation::RemoveComment(id)]))?;
+        let kinds = trace.objects()?;
+        assert!(kinds.iter().any(|object| object.kind
+            == ObjectKind::Table {
+                rows: 2,
+                columns: 3,
+                sheet: None
+            }));
+        let wrong = trace.edit(Command::Transaction(vec![Operation::InsertComment(
+            Comment {
+                target: CommentTarget::Cell(cell(first, 0, 0)),
+                author: "A".to_owned(),
+                created_unix_ms: 0,
+                text: "cell".to_owned(),
+            },
+        )]));
+        assert_eq!(wrong.unwrap_err().subject.step, Some(0));
+        Ok(())
+    });
+}
+
+#[test]
+fn sheets_merge_fill_grow_sort_and_copy() {
+    both(|trace| {
+        trace.create(XLSX)?;
+        let sheet = trace.objects()?[0].id;
+        let area = |first_row, first_column, row_count, column_count| CellRange {
+            table: sheet,
+            first_row,
+            first_column,
+            row_count,
+            column_count,
+        };
+        trace.edit(Command::Transaction(vec![
+            Operation::SetRange {
+                range: area(0, 0, 3, 1),
+                values: [3., 1., 2.].map(CellValue::Number).to_vec(),
+            },
+            Operation::SortRows {
+                range: area(0, 0, 3, 1),
+                keys: vec![SortKey {
+                    column: 0,
+                    descending: false,
+                }],
+            },
+            Operation::FillCells {
+                source: area(0, 0, 3, 1),
+                destination: area(0, 0, 3, 3),
+            },
+            Operation::MergeCells(area(5, 0, 2, 2)),
+            Operation::DefineName {
+                sheet: None,
+                name: "Total".to_owned(),
+                source: "=1+1".to_owned(),
+            },
+        ]))?;
+        assert_eq!(trace.text(EditTarget::Cell(cell(sheet, 0, 0)))?, "1");
+        trace.edit(Command::Transaction(vec![
+            Operation::ResizeSheet {
+                sheet,
+                axis: Axis::Rows,
+                at: 0,
+                count: 2,
+                change: Resize::Insert,
+            },
+            Operation::CopyRange {
+                source: area(2, 0, 3, 1),
+                to: cell(sheet, 2, 6),
+            },
+            Operation::MoveRange {
+                source: area(2, 6, 3, 1),
+                to: cell(sheet, 2, 8),
+            },
+            Operation::SplitCells(cell(sheet, 7, 0)),
+            Operation::SetArrayFormula {
+                range: area(12, 0, 2, 1),
+                formula: "=A3:A4*2".to_owned(),
+            },
+            Operation::CopySheet {
+                sheet,
+                name: "Copy".to_owned(),
+            },
+        ]))?;
+        assert_eq!(trace.text(EditTarget::Cell(cell(sheet, 2, 8)))?, "1");
+        let copy = trace.objects()?[1].id;
+        trace.edit(Command::Transaction(vec![
+            Operation::SetSheetVisibility {
+                sheet: copy,
+                visibility: SheetVisibility::Hidden,
+            },
+            Operation::ProtectSheet {
+                sheet: copy,
+                protect: true,
+            },
+            Operation::RemoveDefinedName {
+                sheet: None,
+                name: "Total".to_owned(),
+            },
+            Operation::ClearArrayFormula(area(12, 0, 2, 1)),
+        ]))?;
+        let hidden = trace.edit(Command::Transaction(vec![Operation::SetSheetVisibility {
+            sheet,
+            visibility: SheetVisibility::Hidden,
+        }]));
+        assert_eq!(hidden.unwrap_err().subject.step, Some(0));
+        trace.ask(Query::Region(area(0, 0, 14, 9)))?;
+        Ok(())
+    });
+}
+
+#[test]
+fn slides_hold_drawings_that_align_group_and_connect() {
+    both(|trace| {
+        trace.create(PPTX)?;
+        trace.edit(Command::Transaction(vec![Operation::InsertSlide { at: 1 }]))?;
+        let slides = trace.slides()?;
+        let slide = slides[1].id;
+        let draw = |left, top, figure| Operation::InsertDrawing {
+            slide: Some(slide),
+            frame: frame(left, top),
+            figure,
+        };
+        trace.edit(Command::Transaction(vec![
+            draw(0, 0, Figure::Rectangle),
+            draw(2_000_000, 300_000, Figure::Ellipse),
+            draw(4_500_000, 900_000, Figure::TextBox("box".to_owned())),
+            draw(100_000, 3_000_000, picture(SVG)),
+        ]))?;
+        let on_slide = |trace: &mut Trace| -> Result<Vec<ObjectId>> {
+            let objects = trace.objects()?.into_iter();
+            Ok(objects
+                .filter(|object| object.slide == Some(slide))
+                .map(|object| object.id)
+                .collect())
+        };
+        let ids = on_slide(trace)?;
+        let selected = || Selected {
+            slide,
+            objects: ids[..3].to_vec(),
+        };
+        trace.edit(Command::Transaction(vec![
+            Operation::AlignObjects {
+                selected: selected(),
+                align: SlideAlign::Top,
+                to: AlignTo::Selection,
+            },
+            Operation::DistributeObjects {
+                selected: selected(),
+                axis: SlideAxis::Horizontal,
+            },
+            Operation::MoveObjects {
+                selected: selected(),
+                by_emu: [10_000, 20_000],
+            },
+            Operation::MatchObjectSize {
+                selected: selected(),
+                size: MatchSize::Both,
+            },
+            Operation::RotateObjects {
+                selected: Selected {
+                    slide,
+                    objects: vec![ids[0]],
+                },
+                angle: 90 * 60_000,
+                center_emu: None,
+            },
+            Operation::OrderObjects {
+                selected: Selected {
+                    slide,
+                    objects: vec![ids[3]],
+                },
+                order: LayerOrder::Back,
+            },
+            Operation::ConnectObjects {
+                start: ids[0],
+                end: ids[1],
+            },
+            Operation::SetTransition {
+                slide,
+                transition: SlideTransition {
+                    effect: TransitionEffect::Dissolve,
+                    duration_ms: Some(700),
+                    ..SlideTransition::default()
+                },
+            },
+            Operation::SetSlideLink {
+                object: ids[2],
+                target: Some(slides[0].id),
+            },
+        ]))?;
+        let comment = Comment {
+            target: CommentTarget::Slide {
+                slide,
+                x_emu: 10,
+                y_emu: 20,
+            },
+            author: "A".to_owned(),
+            created_unix_ms: 0,
+            text: "why".to_owned(),
+        };
+        let insert = Command::Transaction(vec![Operation::InsertComment(comment)]);
+        let id = *trace
+            .edit(insert)?
+            .changes
+            .unwrap()
+            .comments
+            .first()
+            .unwrap();
+        trace.edit(Command::Transaction(vec![
+            Operation::EditComment {
+                id,
+                text: "how".to_owned(),
+            },
+            Operation::RemoveComment(id),
+        ]))?;
+        trace.edit(Command::Transaction(vec![Operation::DuplicateSlide(slide)]))?;
+        assert_eq!(trace.slides()?.len(), 3);
+        let broken = trace.edit(Command::Transaction(vec![
+            draw(0, 0, Figure::Rectangle),
+            draw(0, 0, picture(b"not a picture")),
+        ]));
+        let broken = broken.unwrap_err();
+        assert_eq!(broken.code, ErrorCode::Unsupported);
+        assert_eq!(broken.subject.step, Some(1));
+        assert_eq!(broken.subject.place, Some(Place::Slide(1)));
+        assert_eq!(on_slide(trace)?.len(), ids.len() + 1);
+        Ok(())
+    });
+}
+
+const FONT: &[u8] = include_bytes!("../../../tests/fixtures/fonts/Latn/font.ttf");
+const WINDOW: (u32, u32) = (900, 500);
+
+impl Trace {
+    /// Attaches a view with a window that shows the start of the document.
+    fn open_window(&mut self, zoom: f64) -> Result<Viewport> {
+        self.host.attach_font(self.document, FONT)?;
+        self.attach()?;
+        let viewport = Viewport::new(WINDOW.0, WINDOW.1, zoom, 1.).unwrap();
+        self.run(Command::SetViewport(viewport))?;
+        Ok(viewport)
+    }
+
+    /// Draws the view and notes a digest of its pixels, so both sides have to agree on each.
+    fn paint(&mut self) -> Result<Picture> {
+        let picture = self.host.paint(self.document, VIEW, self.revision)?;
+        let mut digest = DefaultHasher::new();
+        picture.pixels.hash(&mut digest);
+        self.note(&(picture.width, picture.height, digest.finish()));
+        Ok(picture)
+    }
+
+    fn geometry(&mut self) -> Result<Geometry> {
+        match self.ask(Query::Geometry(VIEW))? {
+            Answer::Geometry(geometry) => Ok(geometry),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn hit(&mut self, point: DevicePoint) -> Result<Option<Hit>> {
+        match self.ask(Query::Hit { view: VIEW, point })? {
+            Answer::Hit(hit) => Ok(hit),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn click(&mut self, point: DevicePoint, mode: SelectMode) -> Result<Update> {
+        self.run(Command::SelectPoint { point, mode })
+    }
+}
+
+fn middle(quad: &Quad) -> DevicePoint {
+    let sum = |pick: fn(&DevicePoint) -> f64| quad.iter().map(pick).sum::<f64>() / 4.;
+    DevicePoint {
+        x: sum(|p| p.x),
+        y: sum(|p| p.y),
+    }
+}
+
+/// Dark pixels inside the upright box around a quad.
+fn ink(picture: &Picture, quad: &Quad) -> usize {
+    let range = |pick: fn(&DevicePoint) -> f64, limit: u32| {
+        let low = quad.iter().map(pick).fold(f64::INFINITY, f64::min);
+        let high = quad.iter().map(pick).fold(0., f64::max);
+        low.max(0.) as usize..(high.ceil() as usize).min(limit as usize)
+    };
+    let (columns, rows) = (
+        range(|p| p.x, picture.width),
+        range(|p| p.y, picture.height),
+    );
+    let pixels = picture.pixels.as_chunks::<4>().0;
+    rows.flat_map(|y| columns.clone().map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            let [red, green, blue, alpha] = pixels[y * picture.width as usize + x];
+            alpha == 255 && red.max(green).max(blue) < 120
+        })
+        .count()
+}
+
+/// Pixels outside the areas an update names are the same in the next picture.
+fn check_areas(trace: &mut Trace, command: Command, most: f64) -> Result {
+    let before = trace.paint()?;
+    let areas = trace.run(command)?.areas.expect("a partial update");
+    let after = trace.paint()?;
+    let width = before.width as usize;
+    let pixels = [&before, &after].map(|picture| picture.pixels.as_chunks::<4>().0);
+    for (index, (old, new)) in pixels[0].iter().zip(pixels[1]).enumerate() {
+        let (x, y) = ((index % width) as u32, (index / width) as u32);
+        let named = areas.iter().any(|area| {
+            (area.x..area.x + area.width).contains(&x)
+                && (area.y..area.y + area.height).contains(&y)
+        });
+        assert!(old == new || named, "{x},{y} {old:?} {new:?} {areas:?}");
+    }
+    let sizes = areas
+        .iter()
+        .map(|area| f64::from(area.width) * f64::from(area.height));
+    let share = sizes.sum::<f64>() / f64::from(before.width * before.height);
+    assert!(share <= most, "{share} of the window in {areas:?}");
+    Ok(())
+}
+
+fn compose(id: CompositionId, preedit: &str) -> Command {
+    Command::UpdateComposition {
+        id,
+        preedit: preedit.to_owned(),
+        caret: preedit.len(),
+    }
+}
+
+/// Composed text looks like committed text with a line under it, and leaves nothing behind.
+fn check_composing(trace: &mut Trace, target: EditTarget, text: &str) -> Result {
+    let whole = |mode, at| Command::SelectText {
+        target,
+        at: Position::Utf8(at),
+        mode,
+    };
+    trace.run(whole(SelectMode::Replace, 1))?;
+    trace.run(whole(SelectMode::Extend, 2))?;
+    trace.run(Command::SetFocused(true))?;
+    let before = trace.paint()?;
+    let update = trace.run(Command::BeginComposition)?;
+    let id = update.view.unwrap().composition.unwrap().id;
+    assert_eq!(trace.paint()?, before);
+    for preedit in ["W", "Wi", "Wim"] {
+        check_areas(trace, compose(id, preedit), 0.3)?;
+    }
+    let composing = trace.paint()?;
+    assert_eq!(trace.text(target)?, text);
+    let geometry = trace.geometry()?;
+    let ([caret], Some(start)) = (&geometry.carets[..], geometry.composition) else {
+        panic!("{geometry:?}");
+    };
+    assert!(caret[0].x > start[0].x);
+    let inside = Command::UpdateComposition {
+        id,
+        preedit: "Wim".to_owned(),
+        caret: 1,
+    };
+    check_areas(trace, inside, 0.)?;
+    assert!(trace.geometry()?.carets[0][0].x < caret[0].x);
+    let beyond = Command::UpdateComposition {
+        id,
+        preedit: "é".to_owned(),
+        caret: 1,
+    };
+    assert_eq!(trace.run(beyond).unwrap_err().code, ErrorCode::Conflict);
+    check_areas(trace, Command::CancelComposition(id), 0.3)?;
+    assert_eq!(trace.paint()?, before);
+
+    trace.run(whole(SelectMode::Replace, 1))?;
+    trace.run(whole(SelectMode::Extend, 2))?;
+    let update = trace.run(Command::BeginComposition)?;
+    let id = update.view.unwrap().composition.unwrap().id;
+    trace.run(compose(id, "Wim"))?;
+    assert_eq!(trace.paint()?, composing);
+    let text = "Wim".to_owned();
+    trace.run(Command::CommitComposition { id, text })?;
+    let committed = trace.paint()?;
+    // Only the line under the text is gone.
+    let dark = |picture: &Picture| {
+        let pixels = picture.pixels.as_chunks::<4>().0.iter();
+        pixels.filter(|p| p[0].max(p[1]).max(p[2]) < 120).count()
+    };
+    assert!(dark(&composing) > dark(&committed));
+    trace.run(Command::Undo)?;
+    assert_eq!(trace.paint()?, before);
+    trace.run(Command::SetFocused(false))?;
+    Ok(())
+}
+
+/// Every caret of a text answers a click on it, and typing there changes the picture.
+fn check_text(trace: &mut Trace, target: EditTarget, text: &str) -> Result {
+    let mut last = None;
+    for stop in eoc::text::boundaries(text) {
+        trace.run(caret(target, stop.utf8))?;
+        let geometry = trace.geometry()?;
+        let [quad] = geometry.carets[..] else {
+            panic!("byte {} {geometry:?}", stop.utf8);
+        };
+        assert!(geometry.selected.is_empty());
+        let left = middle(&[quad[0], quad[3], quad[0], quad[3]]);
+        let hit = trace.hit(left)?.unwrap();
+        assert_eq!((hit.target, hit.at), (target, Some(stop)), "{left:?}");
+        last = Some(left);
+    }
+    let before = trace.paint()?;
+    trace.run(caret(target, 0))?;
+    trace.run(Command::SelectText {
+        target,
+        at: Position::Utf8(text.len()),
+        mode: SelectMode::Extend,
+    })?;
+    let geometry = trace.geometry()?;
+    let marked: usize = geometry
+        .selected
+        .iter()
+        .map(|(owner, quad)| {
+            assert_eq!(*owner, target);
+            ink(&before, quad)
+        })
+        .sum();
+    assert!(marked > 20, "{marked} dark pixels in {geometry:?}");
+    trace.run(caret(target, text.len()))?;
+    trace.run(Command::Type("W".to_owned()))?;
+    let after = trace.paint()?;
+    assert_ne!(before, after);
+    assert!(trace.hit(last.unwrap())?.is_some());
+    trace.run(Command::Undo)?;
+    assert_eq!(trace.paint()?, before);
+    Ok(())
+}
+
+#[test]
+fn pages_show_text_where_clicks_and_carets_find_it() {
+    both(|trace| {
+        trace.create(DOCX)?;
+        let line = "Office pages wrap when a paragraph is long enough. ".repeat(4);
+        trace.edit(paragraphs(&["First", &line, "", "Last"]))?;
+        let ids: Vec<_> = trace.objects()?.iter().map(|object| object.id).collect();
+        let [first, long, empty, last] = ids[ids.len() - 4..] else {
+            panic!()
+        };
+        trace.open_window(1.)?;
+        check_text(trace, first.into_target(), "First")?;
+        check_composing(trace, first.into_target(), "First")?;
+        check_text(trace, long.into_target(), line.trim_end_matches('\n'))?;
+        trace.run(caret(empty.into_target(), 0))?;
+        let blank = trace.geometry()?.carets[0];
+        let hit = trace.hit(middle(&blank))?.unwrap();
+        assert_eq!(hit.target, empty.into_target());
+        trace.run(caret(last.into_target(), 4))?;
+        let end = trace.geometry()?.carets[0];
+        // Far to the right of the short line, but still on the page.
+        let beside = DevicePoint {
+            x: end[0].x + 200.,
+            y: middle(&end).y,
+        };
+        let update = trace.click(beside, SelectMode::Replace)?;
+        let ranges = update.view.unwrap().ranges;
+        assert_eq!(
+            (ranges[0].target, ranges[0].focus.utf8),
+            (last.into_target(), 4)
+        );
+        trace.run(caret(first.into_target(), 1))?;
+        // A text range stays inside one paragraph. The refused click leaves the caret alone.
+        let refused = trace.click(beside, SelectMode::Extend).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Conflict);
+        let Answer::View(view) = trace.ask(Query::View(VIEW))? else {
+            panic!()
+        };
+        assert_eq!(view.ranges[0].target, first.into_target());
+        assert_eq!(view.ranges[0].focus.utf8, 1);
+        let outside = DevicePoint { x: -1., y: 5. };
+        assert_eq!(trace.hit(outside)?, None);
+        Ok(())
+    });
+}
+
+#[test]
+fn scrolling_shows_later_pages_and_equals_a_new_picture() {
+    both(|trace| {
+        trace.create(DOCX)?;
+        let many: Vec<_> = (0..150).map(|n| format!("Paragraph number {n}")).collect();
+        let many: Vec<_> = many.iter().map(String::as_str).collect();
+        trace.edit(paragraphs(&many))?;
+        let last = trace.objects()?.last().unwrap().id.into_target();
+        let viewport = trace.open_window(1.25)?;
+        let start = trace.paint()?;
+        trace.run(caret(last, 3))?;
+        assert!(trace.geometry()?.carets.is_empty());
+        let mut seen = false;
+        for step in 1..40 {
+            let scroll = Point {
+                x: 0.,
+                y: f64::from(step) * 1_500_000.,
+            };
+            let moved = viewport.with_scroll(scroll).unwrap();
+            trace.run(Command::SetViewport(moved))?;
+            trace.paint()?;
+            seen |= !trace.geometry()?.carets.is_empty();
+        }
+        assert!(seen, "the last paragraph never came into view");
+        trace.run(Command::SetViewport(viewport))?;
+        assert_eq!(trace.paint()?, start);
+        Ok(())
+    });
+}
+
+#[test]
+fn sheets_show_cells_where_clicks_and_carets_find_them() {
+    both(|trace| {
+        trace.create(XLSX)?;
+        let sheet = trace.objects()?[0].id;
+        trace.edit(Command::Transaction(vec![
+            Operation::SetCell {
+                cell: cell(sheet, 1, 1),
+                value: CellValue::Text("Cell".to_owned()),
+            },
+            Operation::SetCell {
+                cell: cell(sheet, 2, 1),
+                value: CellValue::Number(12.5),
+            },
+            Operation::AddSheet {
+                name: "Second".to_owned(),
+            },
+        ]))?;
+        trace.open_window(1.5)?;
+        let target = EditTarget::Cell(cell(sheet, 1, 1));
+        check_text(trace, target, "Cell")?;
+        check_composing(trace, target, "Cell")?;
+        let select = Command::SelectTarget {
+            target,
+            mode: SelectMode::Replace,
+        };
+        trace.run(select)?;
+        let geometry = trace.geometry()?;
+        let [(owner, quad)] = geometry.selected[..] else {
+            panic!("{geometry:?}");
+        };
+        assert_eq!((owner, geometry.carets.len()), (target, 0));
+        let below = DevicePoint {
+            x: middle(&quad).x,
+            y: quad[2].y + 5.,
+        };
+        let plain = trace.paint()?;
+        let update = trace.click(below, SelectMode::Extend)?;
+        let next = EditTarget::Cell(cell(sheet, 2, 1));
+        assert_eq!(update.view.unwrap().targets, [target, next]);
+        assert_ne!(trace.paint()?, plain);
+        assert_eq!(trace.geometry()?.selected.len(), 2);
+        let second = trace.objects()?[1].id;
+        trace.run(Command::ShowSheet(second))?;
+        assert_eq!(trace.geometry()?.selected, []);
+        let update = trace.click(below, SelectMode::Replace)?;
+        assert_eq!(update.view.unwrap().targets[0].object(), second);
+        let unknown = Command::ShowSheet(ObjectId::from_value(u64::MAX));
+        let unknown = trace.run(unknown).unwrap_err();
+        assert_eq!(unknown.code, ErrorCode::InvalidHandle);
+        Ok(())
+    });
+}
+
+#[test]
+fn slides_show_boxes_where_clicks_and_carets_find_them() {
+    both(|trace| {
+        trace.create(PPTX)?;
+        trace.edit(Command::Transaction(vec![Operation::InsertSlide { at: 1 }]))?;
+        let slide = trace.slides()?[1].id;
+        let draw = |left_emu, top_emu, width_emu, height_emu, figure| Operation::InsertDrawing {
+            slide: Some(slide),
+            frame: SlideRect {
+                left_emu,
+                top_emu,
+                width_emu,
+                height_emu,
+            },
+            figure,
+        };
+        trace.edit(Command::Transaction(vec![
+            draw(
+                500_000,
+                500_000,
+                4_000_000,
+                900_000,
+                Figure::TextBox("Slide".to_owned()),
+            ),
+            // Too small for its text, which an export refuses and an editing view shows.
+            draw(
+                500_000,
+                2_000_000,
+                900_000,
+                200_000,
+                Figure::TextBox("Too much text".to_owned()),
+            ),
+            draw(6_000_000, 2_000_000, 1_000_000, 1_000_000, Figure::Ellipse),
+        ]))?;
+        let ids: Vec<_> = trace
+            .objects()?
+            .iter()
+            .filter(|object| object.slide == Some(slide))
+            .map(|object| object.id)
+            .collect();
+        trace.open_window(0.6)?;
+        let other = trace.paint()?;
+        trace.run(Command::ShowSlide(slide))?;
+        assert_ne!(trace.paint()?, other);
+        check_text(trace, ids[0].into_target(), "Slide")?;
+        trace.run(caret(ids[1].into_target(), 13))?;
+        assert_eq!(trace.geometry()?.carets.len(), 1);
+        trace.run(Command::SelectTarget {
+            target: ids[0].into_target(),
+            mode: SelectMode::Replace,
+        })?;
+        let [(_, frame)] = trace.geometry()?.selected[..] else {
+            panic!()
+        };
+        // Turning the box turns its carets with it.
+        let turn = Operation::RotateObjects {
+            selected: Selected {
+                slide,
+                objects: vec![ids[0]],
+            },
+            angle: 10 * 60_000,
+            center_emu: None,
+        };
+        trace.run(Command::Transaction(vec![turn]))?;
+        let [(_, turned)] = trace.geometry()?.selected[..] else {
+            panic!()
+        };
+        assert_ne!(frame, turned);
+        check_text(trace, ids[0].into_target(), "Slide")?;
+        check_composing(trace, ids[0].into_target(), "Slide")
+    });
+}
+
+#[test]
+fn a_view_that_cannot_be_drawn_says_why() {
+    both(|trace| {
+        trace.create(DOCX)?;
+        trace.edit(paragraphs(&["text"]))?;
+        trace.attach()?;
+        let mut expect = |revision, view, code| {
+            let refused = trace
+                .host
+                .paint(trace.document, view, revision)
+                .unwrap_err();
+            trace.note(&refused);
+            assert_eq!(refused.code, code);
+        };
+        expect(1, VIEW + 1, ErrorCode::InvalidHandle);
+        expect(1, VIEW, ErrorCode::Conflict);
+        let viewport = Viewport::new(WINDOW.0, WINDOW.1, 1., 1.).unwrap();
+        trace.run(Command::SetViewport(viewport))?;
+        let mut expect = |revision, code| {
+            let refused = trace
+                .host
+                .paint(trace.document, VIEW, revision)
+                .unwrap_err();
+            trace.note(&refused);
+            assert_eq!(refused.code, code);
+        };
+        // No font has been attached yet.
+        expect(1, ErrorCode::Unsupported);
+        expect(0, ErrorCode::StaleRevision);
+        trace.host.attach_font(trace.document, FONT)?;
+        trace.paint()?;
+        trace.run(Command::DetachView)?;
+        Ok(())
+    });
+}
+
+#[test]
+fn an_update_names_every_changed_pixel_and_little_more() {
+    both(|trace| {
+        trace.create(DOCX)?;
+        trace.edit(paragraphs(&["First line", "Second line", "Third line"]))?;
+        let ids: Vec<_> = trace.objects()?.iter().map(|object| object.id).collect();
+        let second = ids[ids.len() - 2].into_target();
+        trace.open_window(1.)?;
+        // Nothing has been drawn, so no picture can be brought up to date.
+        assert_eq!(trace.run(caret(second, 6))?.areas, None);
+        for text in ["W", "g", "\u{301}"] {
+            check_areas(trace, Command::Type(text.to_owned()), 0.1)?;
+        }
+        check_areas(trace, Command::Undo, 0.1)?;
+        // A caret is not part of the picture.
+        check_areas(trace, caret(second, 0), 0.)?;
+        let twice = [Command::Type("x".to_owned()), Command::Type("y".to_owned())];
+        let picture = trace.paint()?;
+        let areas = twice.map(|command| trace.run(command).unwrap().areas.unwrap());
+        assert!(!areas[1].is_empty());
+        assert_ne!(trace.paint()?, picture);
+
+        trace.create(XLSX)?;
+        let sheet = trace.objects()?[0].id;
+        trace.open_window(1.)?;
+        let set = |row, text: &str| {
+            Command::Transaction(vec![Operation::SetCell {
+                cell: cell(sheet, row, 0),
+                value: CellValue::Text(text.to_owned()),
+            }])
+        };
+        check_areas(
+            trace,
+            set(3, "A long text that runs over its neighbours"),
+            0.1,
+        )?;
+        check_areas(trace, set(4, "=1"), 0.1)?;
+        let select = |row| Command::SelectTarget {
+            target: EditTarget::Cell(cell(sheet, row, 1)),
+            mode: SelectMode::Replace,
+        };
+        check_areas(trace, select(3), 0.1)?;
+        check_areas(trace, select(6), 0.1)?;
+
+        trace.create(PPTX)?;
+        let slide = trace.slides()?[0].id;
+        let draw = |left, top, figure| Operation::InsertDrawing {
+            slide: Some(slide),
+            frame: frame(left, top),
+            figure,
+        };
+        trace.edit(Command::Transaction(vec![
+            draw(500_000, 500_000, Figure::TextBox("Box".to_owned())),
+            draw(4_000_000, 2_000_000, Figure::Ellipse),
+        ]))?;
+        let ids: Vec<_> = trace
+            .objects()?
+            .iter()
+            .filter(|object| object.slide == Some(slide))
+            .map(|object| object.id)
+            .collect();
+        trace.open_window(0.6)?;
+        trace.run(caret(ids[ids.len() - 2].into_target(), 3))?;
+        check_areas(trace, Command::Type(" W".to_owned()), 0.3)?;
+        let go = Operation::MoveObjects {
+            selected: Selected {
+                slide,
+                objects: vec![ids[ids.len() - 1]],
+            },
+            by_emu: [900_000, 100_000],
+        };
+        check_areas(trace, Command::Transaction(vec![go]), 0.3)
     });
 }

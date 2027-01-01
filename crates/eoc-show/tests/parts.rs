@@ -195,9 +195,7 @@ impl Stage {
             "a presenter would show another picture"
         );
         #[cfg(feature = "gpu")]
-        screens::each(&scene, |name, drawn| {
-            device::compare(name, drawn, &pixels, 2, 8)
-        });
+        screens::check(&scene, &pixels);
         pixels
     }
 

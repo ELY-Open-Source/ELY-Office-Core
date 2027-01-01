@@ -49,6 +49,17 @@ fn load(class: Conformance, rows: &str, metadata: &Metadata) -> Result<Table> {
     Ok(table)
 }
 
+fn read(
+    sheet: Node<'_, '_>,
+    table: &mut Table,
+    metadata: &Metadata,
+    remaining: &mut usize,
+) -> Result<()> {
+    let mut groups = Reader::new(*remaining);
+    groups.rows(sheet, 0, metadata)?;
+    groups.finish(table, remaining)
+}
+
 #[test]
 fn only_explicit_shared_members_follow_the_master_and_retain_their_cached_text() -> Result<()> {
     let rows = r#"<row><c r="B1" t="str"><f t="shared" si="0" ref="B1:D2">A1+$A1+A$1+$A$1+'Sheet 2'!B2+SUM(TabA[K])</f><v>A</v></c>

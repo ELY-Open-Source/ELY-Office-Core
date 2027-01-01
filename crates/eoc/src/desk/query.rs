@@ -1,7 +1,11 @@
-use super::{Availability, Basis, Desk, Refused, Result, SearchFor, ViewReport, actions, describe};
+use super::{
+    Availability, Basis, Desk, Geometry, Hit, Refused, Result, SearchFor, ViewReport, actions,
+    describe,
+};
 use crate::model::{
     CellRange, ChangeSet, DocumentId, Model, ModelError, Object, ObjectId, Shape, SlideId,
 };
+use crate::render::DevicePoint;
 use crate::{
     Action, Boundary, CompositionId, EditTarget, Input, QueryError, Region, Search,
     SelectionFormat, Session, TextRange,
@@ -30,6 +34,13 @@ pub enum Query {
     ImeAnchor {
         view: u64,
         id: CompositionId,
+    },
+    /// Carets and selections of a view in its window.
+    Geometry(u64),
+    /// What lies under a device pixel of a view's window.
+    Hit {
+        view: u64,
+        point: DevicePoint,
     },
 }
 
@@ -100,6 +111,8 @@ pub enum Answer {
     Found(Vec<TextRange>),
     Region(Region),
     ImeAnchor { target: EditTarget, at: Boundary },
+    Geometry(Geometry),
+    Hit(Option<Hit>),
 }
 
 fn object(model: &Model, id: ObjectId) -> std::result::Result<ObjectInfo, ModelError> {
@@ -129,7 +142,7 @@ fn object(model: &Model, id: ObjectId) -> std::result::Result<ObjectInfo, ModelE
 impl Desk {
     /// Answers from exactly the version the question names.
     pub fn ask(
-        &self,
+        &mut self,
         session: &Session<'_>,
         id: DocumentId,
         question: &Question,
@@ -204,6 +217,12 @@ impl Desk {
             Query::ImeAnchor { view, id } => {
                 let (target, at) = session.ime_anchor(self.view(*view)?, *id)?;
                 Answer::ImeAnchor { target, at }
+            }
+            Query::Geometry(view) => {
+                Answer::Geometry(self.geometry(session, id, *view, cancelled)?)
+            }
+            Query::Hit { view, point } => {
+                Answer::Hit(self.hit(session, id, *view, *point, cancelled)?)
             }
         })
     }

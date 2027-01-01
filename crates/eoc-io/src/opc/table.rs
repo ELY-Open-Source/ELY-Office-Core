@@ -1,4 +1,5 @@
 use super::{Opc, TYPES, attach_part, declaration, relationship};
+use crate::xml::blocks::{Blocks, List};
 use crate::xml::{Edits, parse};
 use crate::{DocumentApp, Error, Parts, Result};
 
@@ -38,7 +39,7 @@ pub(crate) fn attach_sheet_table(
         || !parse(&xml)?
             .root_element()
             .has_tag_name((book.class.sheet(), "table"))
-        || !parse(out.text(from)?)?
+        || !parse(&Blocks::split(out.text(from)?, List::Rows)?.frame())?
             .root_element()
             .has_tag_name((book.class.sheet(), "worksheet"))
     {

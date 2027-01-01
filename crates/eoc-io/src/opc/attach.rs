@@ -1,4 +1,5 @@
 use super::{NS, Opc, TYPES, override_xml, relationship};
+use crate::xml::blocks::{Blocks, List};
 use crate::xml::{Edits, escape, parse};
 use crate::{Conformance, DocumentApp, Error, MAX_EXPANDED_BYTES, Parts, Result};
 use roxmltree::Node;
@@ -102,7 +103,9 @@ pub(crate) fn reserved_ids(
     rels: &str,
     reserved: &BTreeSet<String>,
 ) -> Result<BTreeSet<String>> {
-    let owner = parse(out.text(from)?)?;
+    // Row markup has no relationship attributes.
+    let frame = Blocks::split(out.text(from)?, List::Rows)?.frame();
+    let owner = parse(&frame)?;
     let mut ids: BTreeSet<_> = owner
         .descendants()
         .flat_map(|node| node.attributes())

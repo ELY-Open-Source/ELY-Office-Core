@@ -1,7 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use roxmltree::Node;
+
 use super::{NS, Opc, TYPES, declaration, relationship};
 use crate::sheet::WORKSHEET;
+use crate::xml::blocks::{Blocks, List};
 use crate::xml::{Edits, children, parse};
 use crate::{DocumentApp, Error, Input, Parts, Result};
 
@@ -137,16 +140,25 @@ fn delta<'a>(
         {
             return Err(Error::Unrepresentable);
         }
-        let sheet = parse(book.xml(path)?)?;
-        if !sheet
-            .root_element()
-            .has_tag_name((book.class.sheet(), "worksheet"))
-            || sheet.descendants().any(|n| {
+        let body = Blocks::split(book.xml(path)?, List::Rows)?;
+        let frame = body.frame();
+        let sheet = body.parse(&frame)?;
+        let check = |root: Node<'_, '_>| {
+            let linked = root.descendants().any(|n| {
                 n.attributes()
                     .any(|a| a.namespace() == Some(book.class.rel()))
-            })
-        {
-            return Err(Error::Unrepresentable);
+            });
+            if linked || !root.has_tag_name((book.class.sheet(), "worksheet")) {
+                return Err(Error::Unrepresentable);
+            }
+            Ok(())
+        };
+        check(sheet.root_element())?;
+        if body.is_split() {
+            body.visit(path, sheet.root_element(), |sheet, first, _| {
+                check(sheet)?;
+                Ok(first)
+            })?;
         }
         changed.insert(path.as_str(), id.as_str());
     }
@@ -320,8 +332,10 @@ fn validate(book: &Opc<'_>, out: &Parts) -> Result<()> {
         if !before.editable.contains(path) || !after.editable.contains(path) {
             return Err(Error::Unrepresentable);
         }
-        let old = parse(book.xml(path)?)?;
-        let new = parse(next.xml(path)?)?;
+        let old_frame = Blocks::split(book.xml(path)?, List::Rows)?.frame();
+        let new_frame = Blocks::split(next.xml(path)?, List::Rows)?.frame();
+        let old = parse(&old_frame)?;
+        let new = parse(&new_frame)?;
         let (old_embeds, new_embeds) = pictures.verified_embeds(path, book, &next, &old, &new)?;
         let (deleted_charts, added_charts) = structured::changes(book, &next, path, &old, &new)?;
         if references(

@@ -2,6 +2,8 @@ mod adjust;
 mod compose;
 mod leaders;
 mod resolve;
+mod storage;
+pub use storage::Glyphs;
 
 use crate::itemize::Analysis;
 use crate::{Axis, FontId, FontStyle, Fonts};
@@ -295,7 +297,7 @@ pub struct Cluster {
     /// Effective horizontal em before sideways rotation, or an inline object's advance.
     pub x_size_emu: i64,
     pub axes: std::sync::Arc<[Axis]>,
-    pub glyphs: Vec<Glyph>,
+    pub glyphs: Glyphs,
 }
 
 #[derive(Clone, Debug, PartialEq)]

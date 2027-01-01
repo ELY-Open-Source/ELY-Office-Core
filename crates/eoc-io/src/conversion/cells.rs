@@ -9,6 +9,7 @@ use eoc_table::formula::{from_open_formula, to_excel_formula, to_open_formula};
 use roxmltree::Node;
 
 use crate::odf::{self, TABLE, sheet::positive};
+use crate::xml::blocks::{Blocks, List};
 use crate::{DocumentApp, Error, FileFormat, Input, Package, Result, opc, sheet, xml};
 
 pub(super) fn check_groups(model: &Model, open: bool) -> Result<()> {
@@ -275,7 +276,8 @@ pub(super) fn verify(expected: &Model, actual: &Model, output: &Package) -> Resu
         Input::Document(FileFormat::Xlsx(_)) => {
             let book = opc::Opc::open(&output.parts)?;
             for path in sheet::worksheets(&book)?.1 {
-                let doc = xml::parse(book.xml(&path)?)?;
+                let frame = Blocks::split(book.xml(&path)?, List::Rows)?.frame();
+                let doc = xml::parse(&frame)?;
                 xlsx(doc.root_element(), next()?.0)?;
             }
         }

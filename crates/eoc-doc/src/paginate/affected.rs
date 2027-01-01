@@ -22,7 +22,7 @@ pub(super) fn changed(
     old: &PrintOptions,
     new: &PrintOptions,
 ) -> Result<Objects> {
-    if previous.version().document != next.version().document {
+    if previous.origin() != next.origin() {
         return Err(ModelError::WrongDocument.into());
     }
     let before = previous.model();

@@ -1,4 +1,5 @@
 use std::io;
+use std::marker::PhantomData;
 
 #[cfg(target_os = "macos")]
 use libc::qos_class_t::{QOS_CLASS_BACKGROUND, QOS_CLASS_UNSPECIFIED};
@@ -8,11 +9,14 @@ use windows_sys::Win32::System::{
     WindowsProgramming::THREAD_PRIORITY_ERROR_RETURN,
 };
 
+// The saved priority belongs to the thread that entered, so the guard is neither Send nor Sync.
+type CallingThread = PhantomData<*const ()>;
+
 #[cfg(any(target_os = "linux", windows))]
-pub(super) struct Background(i32);
+pub(super) struct Background(i32, CallingThread);
 
 #[cfg(target_os = "macos")]
-pub(super) struct Background(libc::qos_class_t, i32);
+pub(super) struct Background(libc::qos_class_t, i32, CallingThread);
 
 #[cfg(target_os = "linux")]
 impl Background {
@@ -43,7 +47,7 @@ impl Background {
             libc::SCHED_BATCH | libc::SCHED_IDLE => {}
             _ => return Err(io::ErrorKind::Unsupported.into()),
         }
-        Ok(Self(original))
+        Ok(Self(original, PhantomData))
     }
 
     pub(super) fn restore(&self) -> io::Result<()> {
@@ -85,7 +89,7 @@ impl Background {
             QOS_CLASS_BACKGROUND => {}
             _ => Self::set(QOS_CLASS_BACKGROUND, 0)?,
         }
-        Ok(Self(class, relative))
+        Ok(Self(class, relative, PhantomData))
     }
 
     pub(super) fn restore(&self) -> io::Result<()> {
@@ -120,7 +124,7 @@ impl Background {
         if original > THREAD_PRIORITY_LOWEST {
             Self::set(THREAD_PRIORITY_LOWEST)?;
         }
-        Ok(Self(original))
+        Ok(Self(original, PhantomData))
     }
 
     pub(super) fn restore(&self) -> io::Result<()> {

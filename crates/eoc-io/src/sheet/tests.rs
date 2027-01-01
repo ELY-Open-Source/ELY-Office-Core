@@ -703,7 +703,7 @@ fn inline_sheet_defers_other_sheet_and_broken_shared_part() -> Result<()> {
     assert!(!parts.loaded(STRINGS));
     assert_eq!(
         remaining,
-        MAX_EXPANDED_BYTES - 2 * size_of::<Cell>() - ORIGINAL.len()
+        MAX_EXPANDED_BYTES - 2 * Table::CELL_BYTES - ORIGINAL.len()
     );
     let before = remaining;
     let id = model.order()[0];
@@ -892,7 +892,7 @@ fn shared_text_charges_each_cell_across_full_and_incremental_loads() -> Result<(
     let strings = format!("<si><t>{ORIGINAL}</t></si><si><t>_xD800_</t></si>");
     let parts = indexed_book(Conformance::Transitional, cell, &cell.repeat(2), &strings)?;
     let book = Opc::open(&parts)?;
-    let cost = size_of::<Cell>() + ORIGINAL.len();
+    let cost = Table::CELL_BYTES + ORIGINAL.len();
     let mut remaining = 3 * cost - 1;
     let mut model = Model::default();
     assert_eq!(read_range(&book, 0..1, &mut model, &mut remaining)?, 2);
@@ -1178,10 +1178,9 @@ fn shared_values_stay_independent_and_skip_phonetics() -> Result<()> {
         r#"<q:sst xmlns:q="{ns}"><q:si><q:r><q:t>_xD83D__xDE00_</q:t></q:r><q:r><q:t>&amp;</q:t></q:r>
         <q:rPh sb="0" eb="1"><q:t>2</q:t></q:rPh></q:si><q:si><q:t>{ORIGINAL}</q:t></q:si></q:sst>"#
     );
-    let doc = xml::parse(&sst)?;
-    let mut shared = shared_strings(Some(&doc), ns)?;
-    let bytes = 3 * size_of::<Cell>() + 2 * ORIGINAL.len() + "😀&".len();
-    let mut lookup = |i, left| shared_value(&mut shared, i, left);
+    let shared = shared_strings(Some(&sst), ns)?;
+    let bytes = 3 * Table::CELL_BYTES + 2 * ORIGINAL.len() + "😀&".len();
+    let mut lookup = |i, left| shared_value(&shared, i, left);
     let input = xml::parse(&source)?;
     let sheet = root(&input, ns, "worksheet")?;
     assert_eq!(
@@ -1207,7 +1206,7 @@ fn shared_values_stay_independent_and_skip_phonetics() -> Result<()> {
     assert!(xml.contains(r#"s="2""#));
     assert_eq!(xml.matches(r#"t="s""#).count(), 2);
     let mut remaining = MAX_EXPANDED_BYTES;
-    let lookup = |i, left| shared_value(&mut shared, i, left);
+    let lookup = |i, left| shared_value(&shared, i, left);
     let edited = xml::parse(&xml)?;
     assert_eq!(
         read_table(
@@ -1426,7 +1425,7 @@ fn shared_rich_runs_count_towards_the_expanded_sheet_limit() -> Result<()> {
     let strings = r#"<si><r><rPr><rFont val="A"/></rPr><t>1</t></r></si>"#;
     let parts = indexed_book(Conformance::Strict, &cell.repeat(4), "", strings)?;
     let book = Opc::open(&parts)?;
-    let cost = 4 * (size_of::<Cell>() + 1);
+    let cost = 4 * (Table::CELL_BYTES + 1);
     let mut remaining = cost;
     let mut model = Model::default();
     assert_eq!(

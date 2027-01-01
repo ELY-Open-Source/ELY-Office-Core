@@ -4,10 +4,11 @@ use eoc_model::{CalculatedValue, DateSystem, ObjectId, Snapshot};
 use roxmltree::Node;
 
 use super::group_write::Layout;
-use super::{cells, child, children, root, rows, strings, update, worksheets};
+use super::{cells, child, children, root, strings, update, worksheets};
 use crate::opc::Opc;
+use crate::xml::blocks::{Blocks, List};
 use crate::xml::{self, Edits};
-use crate::{Error, MAX_EXPANDED_BYTES, Parts, Result};
+use crate::{Error, MAX_PACKAGE_BYTES, Parts, Result};
 
 const SPACE: (&str, &str) = ("http://www.w3.org/XML/1998/namespace", "space");
 
@@ -163,7 +164,9 @@ fn set_sheet(
     layout: &Layout<'_>,
 ) -> Result<()> {
     let system = layout.system;
-    let doc = xml::parse(source)?;
+    let body = Blocks::split(source, List::Rows)?;
+    let frame = body.frame();
+    let doc = body.parse(&frame)?;
     let sheet = root(&doc, ns, "worksheet")?;
     if let Some(merged) = child(sheet, "mergeCells")? {
         for entry in children(merged, "mergeCell") {
@@ -174,48 +177,72 @@ fn set_sheet(
             )?;
         }
     }
-    let data = child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
+    let grouped =
+        |r, c| layout.sheet.formula_region(r, c).is_some() || layout.ranges.contains_key(&(r, c));
+    super::filled(&body, sheet, ns, |range, _| {
+        let (rows, columns) = super::area(range)?;
+        if grouped(rows.start, columns.start) {
+            return Ok(());
+        }
+        update::check_range(updates, range, false)
+    })?;
     let mut edits = Edits::default();
     let mut matched = 0;
     let marked = !marks.is_empty();
-    for row in rows(data) {
-        let (r, row) = row?;
-        for item in cells(row, r) {
-            let (c, cell) = item?;
-            let f = child(cell, "f")?;
-            let grouped =
-                layout.sheet.formula_region(r, c).is_some() || layout.ranges.contains_key(&(r, c));
-            if marked {
-                marks.patch((r, c), cell, f, grouped, &mut edits)?;
-            }
-            if !grouped && let Some(range) = f.and_then(|f| f.attribute("ref")) {
-                update::check_range(updates, range, false)?;
-            }
-            if let Some(value) = updates.get(&(r, c)) {
-                if layout.followers.contains(&(r, c)) {
-                    if f.is_some()
-                        || child(cell, "is")?.is_some()
-                        || cell.has_attribute("cm")
-                        || cell.has_attribute("vm")
-                        || !grouped
-                            && child(cell, "v")?
-                                .is_some_and(|v| v.text().is_some_and(|s| !s.is_empty()))
-                    {
-                        return Err(Error::Unrepresentable);
+    let mut touched = updates
+        .keys()
+        .map(|key| key.0)
+        .chain(marks.rows())
+        .collect::<Vec<_>>();
+    touched.sort_unstable();
+    touched.dedup();
+    body.edit(
+        sheet,
+        &mut edits,
+        super::touches(&touched),
+        |block, edits| {
+            let data = child(block.sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
+            let mut next = block.first;
+            for row in super::rows_from(data, block.first) {
+                let (r, row) = row?;
+                next = r + 1;
+                for item in cells(row, r) {
+                    let (c, cell) = item?;
+                    let f = child(cell, "f")?;
+                    let grouped = grouped(r, c);
+                    if marked {
+                        marks.patch((r, c), cell, f, grouped, edits)?;
                     }
-                } else if !ordinary(cell)? && !(grouped && f.is_some()) {
-                    return Err(Error::Unrepresentable);
+                    if let Some(value) = updates.get(&(r, c)) {
+                        if layout.followers.contains(&(r, c)) {
+                            if f.is_some()
+                                || child(cell, "is")?.is_some()
+                                || cell.has_attribute("cm")
+                                || cell.has_attribute("vm")
+                                || !grouped
+                                    && child(cell, "v")?
+                                        .is_some_and(|v| v.text().is_some_and(|s| !s.is_empty()))
+                            {
+                                return Err(Error::Unrepresentable);
+                            }
+                        } else if !ordinary(cell)? && !(grouped && f.is_some()) {
+                            return Err(Error::Unrepresentable);
+                        }
+                        set_cache(edits, cell, value, remaining, system)?;
+                        matched += 1;
+                    }
                 }
-                set_cache(&mut edits, cell, value, remaining, system)?;
-                matched += 1;
             }
-        }
-    }
+            Ok(next)
+        },
+    )?;
     if matched != updates.len() {
         return Err(Error::Unrepresentable);
     }
     if marked {
-        marks.finish(sheet, &mut edits)?;
+        let mut flags = Edits::default();
+        marks.finish(sheet, &mut flags)?;
+        edits.extend(body.frame_edits(flags));
     }
     apply(out, path, source, edits)
 }
@@ -233,7 +260,7 @@ pub(super) fn restore(
         marks.postpone(at);
     }
     let source = parts.text(path)?.to_owned();
-    let mut remaining = MAX_EXPANDED_BYTES;
+    let mut remaining = MAX_PACKAGE_BYTES;
     set_sheet(
         parts,
         path,
@@ -278,7 +305,7 @@ pub(crate) fn write(
     let mut out = parts.clone();
     let mut deferred = deferred::Writer::new(before, snapshot, workbook.root_element(), order)?;
     let mut cm = None;
-    let mut remaining = MAX_EXPANDED_BYTES;
+    let mut remaining = MAX_PACKAGE_BYTES;
     for (path, id) in paths.iter().zip(order) {
         let layout = Layout::plan(before, snapshot, *id, spills.remove(id).unwrap_or_default())?;
         let mut changes = updates.remove(id).unwrap_or_default();
@@ -290,7 +317,10 @@ pub(crate) fn write(
         let ns = book.class.sheet();
         let original = book.xml(path)?;
         let marked;
-        let source = if !layout.ranges.is_empty() || !layout.sheet.formula_regions().is_empty() {
+        let source = if !layout.ranges.is_empty()
+            || !layout.clear.is_empty()
+            || !layout.sheet.formula_regions().is_empty()
+        {
             if layout.dynamic && cm.is_none() {
                 cm = Some(super::dynamic::ensure(&mut out)?);
             }
@@ -303,8 +333,7 @@ pub(crate) fn write(
         let source = if layout.followers.is_empty() {
             source
         } else {
-            let doc = xml::parse(source)?;
-            extended = update::blanks(root(&doc, ns, "worksheet")?, ns, &layout.followers)?;
+            extended = update::blanks(source, ns, &layout.followers)?;
             &extended
         };
         if source != original {
@@ -329,7 +358,7 @@ pub(crate) fn write(
     if !std::ptr::eq(before, snapshot.model()) {
         crate::opc::chain::discard(&book, &mut out)?;
     }
-    out.entries().try_fold(MAX_EXPANDED_BYTES, |left, part| {
+    out.entries().try_fold(MAX_PACKAGE_BYTES, |left, part| {
         left.checked_sub(part.size).ok_or(Error::Limit)
     })?;
     *parts = out;

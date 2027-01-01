@@ -1,6 +1,8 @@
 mod checkpoints;
 
-use eoc_model::{Object, Snapshot, TextAnchor};
+use std::ops::Range;
+
+use eoc_model::{EditTarget, Object, Snapshot, TextAnchor};
 use eoc_text::{FontEnvironment, Fonts};
 
 use super::finish::{Finished, used_fonts};
@@ -95,25 +97,23 @@ impl Layout {
         pager: &Pager<'_>,
     ) -> Result<bool> {
         let model = self.snapshot.model();
-        Ok(
-            self.snapshot.version().document == snapshot.version().document
-                && normal_size(model)? == normal_size(pager.model)?
-                && self.fonts == pager.fonts.environment()
-                && model.has_word_settings() == pager.model.has_word_settings()
-                && model.word_settings() == pager.model.word_settings()
-                && model.theme() == pager.model.theme()
-                && self.comments == pager.comments
-                && self.frame.initial_owner == pager.owner
-                && self.options.review == options.review
-                && self.options.comments == options.comments
-                && self.options.show_hidden == options.show_hidden
-                && self.options.print_revisions == options.print_revisions
-                && self.options.update_fields == options.update_fields
-                && self.options.show_full_content == options.show_full_content
-                && self.options.default_style == options.default_style
-                && self.options.date == options.date
-                && self.options.printer == options.printer,
-        )
+        Ok(self.snapshot.origin() == snapshot.origin()
+            && normal_size(model)? == normal_size(pager.model)?
+            && self.fonts == pager.fonts.environment()
+            && model.has_word_settings() == pager.model.has_word_settings()
+            && model.word_settings() == pager.model.word_settings()
+            && model.theme() == pager.model.theme()
+            && self.comments == pager.comments
+            && self.frame.initial_owner == pager.owner
+            && self.options.review == options.review
+            && self.options.comments == options.comments
+            && self.options.show_hidden == options.show_hidden
+            && self.options.print_revisions == options.print_revisions
+            && self.options.update_fields == options.update_fields
+            && self.options.show_full_content == options.show_full_content
+            && self.options.default_style == options.default_style
+            && self.options.date == options.date
+            && self.options.printer == options.printer)
     }
 
     fn matches(&self, snapshot: &Snapshot, fonts: &Fonts, options: &PrintOptions) -> bool {
@@ -389,6 +389,17 @@ impl Pagination {
         y: i64,
     ) -> Result<Option<TextPosition>> {
         position::hit(snapshot, self.page(snapshot, physical)?, x, y)
+    }
+
+    /// Page-local rectangles behind a stored byte range of one target.
+    pub fn selected(
+        &self,
+        snapshot: &Snapshot,
+        physical: u32,
+        target: EditTarget,
+        bytes: Range<usize>,
+    ) -> Result<Vec<crate::WrapRect>> {
+        position::selected(snapshot, self.page(snapshot, physical)?, target, bytes)
     }
 
     pub fn locate(&self, snapshot: &Snapshot, anchor: &TextAnchor) -> Result<Option<TextPosition>> {

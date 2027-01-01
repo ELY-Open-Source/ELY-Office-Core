@@ -1,4 +1,3 @@
-use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
@@ -7,65 +6,47 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use eoc_model::memory::{Category, Charge};
 
-use super::cast::celled;
 use super::patch::{self, Quad, Texels, split};
 use super::ring::Surface;
 use super::shader;
-use super::sheets::{Cell, Sheets};
 use super::store::{Inks, PAGE, Slot, Tiles, picture_bind};
 use super::{Gpu, GpuError, Payer, Resource};
-use crate::graphic::Raster;
 use crate::scene::{Alpha, Image, ImageFrame, Placement, Scene, SceneLayer, Source};
 use crate::tiles::{Digest, History, Plan, Tile, content_length, fills};
 use crate::{DeviceRect, DisplayList, Passage, PixelFormat, Redraw, RenderError};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Pipe {
+enum Pipe {
     Erase,
     Ink,
     Fill,
     Tile,
     Image,
     Passage,
-    /// A plate on the screen, and marks on a sheet.
-    Plate,
-    Figure,
-    Clip,
-    Over(Taken),
-    Add(Taken),
-    Blur,
-}
-
-/// What a mark reads its pixels from.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Taken {
-    Image,
-    Plate,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Bind {
+enum Bind {
     Chunk(usize),
     Page(usize),
     Picture(usize),
     Pages,
-    Sheet(usize),
 }
 
-pub(super) struct Batch {
+struct Batch {
     pipe: Pipe,
     bind: Bind,
     range: Range<u32>,
 }
 
 #[derive(Default)]
-pub(super) struct Quads {
+struct Quads {
     bytes: Vec<u8>,
     count: u32,
 }
 
 impl Quads {
-    pub(super) fn push(&mut self, batches: &mut Vec<Batch>, pipe: Pipe, bind: Bind, quad: Quad) {
+    fn push(&mut self, batches: &mut Vec<Batch>, pipe: Pipe, bind: Bind, quad: Quad) {
         quad.write(&mut self.bytes);
         self.count += 1;
         match batches.last_mut() {
@@ -107,7 +88,6 @@ pub(super) struct Drawn {
     pub(super) redraws: Vec<Redraw>,
     pub(super) reused: usize,
     pub(super) uploaded: u64,
-    pub(super) quads: u32,
     pub(super) done: Arc<AtomicBool>,
     /// Pays for the staging copies until the work is done.
     pub(super) room: Charge,
@@ -120,12 +100,6 @@ struct Pipelines {
     tile: wgpu::RenderPipeline,
     image: wgpu::RenderPipeline,
     passage: wgpu::RenderPipeline,
-    plate: wgpu::RenderPipeline,
-    figure: wgpu::RenderPipeline,
-    clip: wgpu::RenderPipeline,
-    over: [wgpu::RenderPipeline; 2],
-    add: [wgpu::RenderPipeline; 2],
-    blur: wgpu::RenderPipeline,
 }
 
 pub(super) struct Engine {
@@ -133,7 +107,6 @@ pub(super) struct Engine {
     inks_layout: wgpu::BindGroupLayout,
     picture_layout: wgpu::BindGroupLayout,
     pages_layout: wgpu::BindGroupLayout,
-    passing_layout: wgpu::BindGroupLayout,
     pipelines: Pipelines,
     format: wgpu::TextureFormat,
     payer: Payer,
@@ -141,9 +114,6 @@ pub(super) struct Engine {
     quads_room: Charge,
     tiles: Tiles,
     inks: Inks,
-    sheets: Sheets,
-    /// Outlines and paints of the current frame.
-    passing: Option<(wgpu::Buffer, wgpu::BindGroup, Charge)>,
     pictures: Vec<Picture>,
     held: [Option<Held>; 2],
     pages: Option<wgpu::BindGroup>,
@@ -172,7 +142,6 @@ fn pipelines(
     inks: &wgpu::BindGroupLayout,
     picture: &wgpu::BindGroupLayout,
     pages: &wgpu::BindGroupLayout,
-    passing: &wgpu::BindGroupLayout,
     screen: wgpu::TextureFormat,
 ) -> Pipelines {
     let device = &gpu.device;
@@ -181,11 +150,10 @@ fn pipelines(
         source: wgpu::ShaderSource::Wgsl(shader::SOURCE.into()),
     });
     let attributes = attributes();
-    let make = |entry: &str, layouts: &[&wgpu::BindGroupLayout], format, blend| {
-        let layouts: Vec<_> = layouts.iter().map(|&layout| Some(layout)).collect();
+    let make = |entry: &str, layout: &wgpu::BindGroupLayout, format, blend| {
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some(entry),
-            bind_group_layouts: &layouts,
+            bind_group_layouts: &[Some(layout)],
             immediate_size: 0,
         });
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -223,32 +191,13 @@ fn pipelines(
     };
     let over = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
     let store = wgpu::TextureFormat::Rgba8Unorm;
-    let blend = |src_factor, dst_factor| {
-        let component = wgpu::BlendComponent {
-            src_factor,
-            dst_factor,
-            operation: wgpu::BlendOperation::Add,
-        };
-        Some(wgpu::BlendState {
-            color: component,
-            alpha: component,
-        })
-    };
-    let sum = blend(wgpu::BlendFactor::One, wgpu::BlendFactor::One);
-    let keep = blend(wgpu::BlendFactor::Zero, wgpu::BlendFactor::SrcAlpha);
     Pipelines {
-        erase: make("erase", &[inks], store, None),
-        ink: make("ink", &[inks], store, over),
-        fill: make("ink", &[inks], screen, over),
-        tile: make("tile", &[picture], screen, over),
-        image: make("image", &[picture], screen, over),
-        passage: make("passage", &[pages], screen, None),
-        plate: make("cell", &[picture], screen, over),
-        figure: make("figure", &[inks, passing], store, over),
-        clip: make("clip", &[inks, passing], store, keep),
-        over: ["image", "cell"].map(|entry| make(entry, &[picture], store, over)),
-        add: ["image", "cell"].map(|entry| make(entry, &[picture], store, sum)),
-        blur: make("blur", &[picture], store, None),
+        erase: make("erase", inks, store, None),
+        ink: make("ink", inks, store, over),
+        fill: make("ink", inks, screen, over),
+        tile: make("tile", picture, screen, over),
+        image: make("image", picture, screen, over),
+        passage: make("passage", pages, screen, None),
     }
 }
 
@@ -408,23 +357,16 @@ fn shown(scene: &Scene, plans: &[Option<LayerPlan<'_>>]) -> HashMap<u64, DeviceR
         match (&layer.source, plan) {
             (Source::Image(image, frame), _) => {
                 if let Some(area) = target(&layer.placement, frame.bounds(), size) {
+                    let edges = (
+                        frame.corners.map(|corner| corner.map(f64::to_bits)),
+                        frame.crop.map(f64::to_bits),
+                        frame.smooth,
+                    );
                     let parts = (
                         index,
                         image.id,
                         image.revision,
-                        frame_bits(frame),
-                        bits,
-                        rect_bits(area),
-                    );
-                    result.insert(signature(parts), area);
-                }
-            }
-            (Source::Plate(plate, frame), _) => {
-                if let Some(area) = target(&layer.placement, frame.bounds(), size) {
-                    let parts = (
-                        index,
-                        plate.digest(),
-                        frame_bits(frame),
+                        edges,
                         bits,
                         rect_bits(area),
                     );
@@ -453,11 +395,6 @@ fn shown(scene: &Scene, plans: &[Option<LayerPlan<'_>>]) -> HashMap<u64, DeviceR
     result
 }
 
-fn frame_bits(frame: &ImageFrame) -> ([[u64; 2]; 3], [u64; 4], bool) {
-    let corners = frame.corners.map(|corner| corner.map(f64::to_bits));
-    (corners, frame.crop.map(f64::to_bits), frame.smooth)
-}
-
 fn rect_bits(area: DeviceRect) -> [u32; 4] {
     [area.x, area.y, area.width, area.height]
 }
@@ -477,19 +414,14 @@ struct Batches {
     inks: Vec<(Bind, Quad)>,
 }
 
-pub(super) struct Work {
+struct Work {
     budget: u64,
     uploaded: u64,
     room: Charge,
     payer: Payer,
-    pub(super) quads: Quads,
+    quads: Quads,
     atlas: BTreeMap<usize, Batches>,
     inserted: Vec<Digest>,
-    /// Plates drawn for this frame, by content and level.
-    pub(super) cells: HashMap<(Digest, u32), Cell>,
-    /// Deeper levels come first.
-    pub(super) sheets: BTreeMap<(Reverse<u32>, usize), Vec<Batch>>,
-    pub(super) passing: Vec<u8>,
     redraws: Vec<Redraw>,
     reused: usize,
 }
@@ -526,7 +458,6 @@ impl Engine {
                 multisampled: false,
             };
             let inks_layout = layout(&gpu, &[(0, texels)]);
-            let passing_layout = layout(&gpu, &[(0, texels)]);
             let picture_layout = layout(&gpu, &[(1, texture)]);
             let pages_layout = layout(&gpu, &[(2, texture), (3, texture)]);
             let size = Quad::SIZE * 1024;
@@ -536,7 +467,6 @@ impl Engine {
                     &inks_layout,
                     &picture_layout,
                     &pages_layout,
-                    &passing_layout,
                     format.into(),
                 ),
                 format: format.into(),
@@ -547,9 +477,6 @@ impl Engine {
                 inks_layout,
                 picture_layout,
                 pages_layout,
-                passing_layout,
-                sheets: Sheets::default(),
-                passing: None,
                 payer,
                 gpu,
                 pictures: Vec::new(),
@@ -577,12 +504,7 @@ impl Engine {
             let size = held.texture.size();
             u64::from(size.width) * u64::from(size.height) * 4
         });
-        self.pictures
-            .iter()
-            .map(|p| p.bytes)
-            .chain(pages)
-            .sum::<u64>()
-            + self.sheets.bytes()
+        self.pictures.iter().map(|p| p.bytes).chain(pages).sum()
     }
 
     /// Gives up every texture that the visible frame does not need.
@@ -598,8 +520,6 @@ impl Engine {
             idle,
             std::mem::take(&mut self.held),
             self.pages.take(),
-            std::mem::take(&mut self.sheets),
-            self.passing.take(),
         ));
     }
 
@@ -634,9 +554,6 @@ impl Engine {
             quads: Quads::default(),
             atlas: BTreeMap::new(),
             inserted: Vec::new(),
-            cells: HashMap::new(),
-            sheets: BTreeMap::new(),
-            passing: Vec::new(),
             redraws: Vec::new(),
             reused: 0,
         };
@@ -659,7 +576,6 @@ impl Engine {
                     redraws: work.redraws,
                     reused: work.reused,
                     uploaded: work.uploaded,
-                    quads: work.quads.count,
                     done,
                     room: work.room,
                 })
@@ -701,9 +617,8 @@ impl Engine {
             .into_iter()
             .partition(|picture| picture.used == now);
         self.pictures = kept;
-        let sheets = self.sheets.trim(now);
-        if !idle.is_empty() || !sheets.is_empty() {
-            self.gpu.retire((idle, sheets));
+        if !idle.is_empty() {
+            self.gpu.retire(idle);
         }
     }
 
@@ -777,7 +692,6 @@ impl Engine {
         self.gpu
             .queue
             .write_buffer(&self.quads, 0, &work.quads.bytes);
-        self.upload_passing(work)?;
         let mut encoder = self
             .gpu
             .device
@@ -789,10 +703,6 @@ impl Engine {
         for (page, batches) in &passes {
             let view = self.tiles.view(*page).ok_or_else(gone)?;
             self.pass(&mut encoder, view, wgpu::LoadOp::Load, batches)?;
-        }
-        for ((_, sheet), batches) in &work.sheets {
-            let (view, _) = self.sheets.view(*sheet).ok_or_else(gone)?;
-            self.pass(&mut encoder, view, clear, batches)?;
         }
         for (side, batches) in &sides {
             let held = self.held[*side].as_ref().ok_or_else(gone)?;
@@ -907,23 +817,12 @@ impl Engine {
                 Pipe::Tile => &self.pipelines.tile,
                 Pipe::Image => &self.pipelines.image,
                 Pipe::Passage => &self.pipelines.passage,
-                Pipe::Plate => &self.pipelines.plate,
-                Pipe::Figure => &self.pipelines.figure,
-                Pipe::Clip => &self.pipelines.clip,
-                Pipe::Over(taken) => &self.pipelines.over[taken as usize],
-                Pipe::Add(taken) => &self.pipelines.add[taken as usize],
-                Pipe::Blur => &self.pipelines.blur,
             });
-            if matches!(batch.pipe, Pipe::Figure | Pipe::Clip) {
-                let passing = self.passing.as_ref().map(|(_, bind, _)| bind);
-                pass.set_bind_group(1, passing.ok_or(GpuError::Limit(Resource::Tiles))?, &[]);
-            }
             let bind = match batch.bind {
                 Bind::Chunk(chunk) => self.inks.bind(chunk),
                 Bind::Page(page) => self.tiles.bind(page),
                 Bind::Picture(at) => self.pictures.get(at).map(|p| &p.bind),
                 Bind::Pages => self.pages.as_ref(),
-                Bind::Sheet(sheet) => self.sheets.bind(sheet),
             };
             pass.set_bind_group(0, bind.ok_or(GpuError::Limit(Resource::Tiles))?, &[]);
             pass.draw(0..4, batch.range.clone());
@@ -1138,104 +1037,14 @@ impl Engine {
                         }
                     }
                 }
-                (Source::Plate(plate, frame), _) => {
-                    let Some(area) = target(placement, frame.bounds(), size) else {
-                        continue;
-                    };
-                    let cell = self.cast(plate, 0, work)?;
-                    let quad = celled(cell, frame, placement, area);
-                    let bind = Bind::Sheet(cell.sheet);
-                    work.quads.push(batches, Pipe::Plate, bind, quad.on(size));
-                }
                 (Source::List(_), None) => {}
             }
         }
         Ok(())
     }
 
-    pub(super) fn scratch(
-        &mut self,
-        level: u32,
-        size: [u32; 2],
-        work: &Work,
-    ) -> Result<Cell, GpuError> {
-        let shared = (&self.gpu, &self.picture_layout, &work.payer);
-        self.sheets.place(shared, level, size, self.clock)
-    }
-
-    pub(super) fn sheet_size(&self, sheet: usize) -> Result<[u32; 2], GpuError> {
-        let view = self.sheets.view(sheet);
-        view.map(|(_, size)| size)
-            .ok_or(GpuError::Limit(Resource::Tiles))
-    }
-
-    /// The chunk and first word of texels or edges that are already uploaded.
-    pub(super) fn kept(&mut self, key: (Digest, bool)) -> Option<(usize, u32)> {
-        let span = self.inks.find(&key, self.clock)?;
-        Some((span.chunk, span.start))
-    }
-
-    /// `None` when they do not fit.
-    pub(super) fn keep(
-        &mut self,
-        key: (Digest, bool),
-        raster: &Raster<'_>,
-        work: &mut Work,
-    ) -> Result<Option<(usize, u32)>, GpuError> {
-        let payer = work.payer.clone();
-        let shared = (&self.gpu, &self.inks_layout, &payer);
-        let span = self
-            .inks
-            .place(shared, key, raster, self.clock, |bytes| work.charge(bytes))?;
-        Ok(span.map(|span| (span.chunk, span.start)))
-    }
-
-    fn upload_passing(&mut self, work: &mut Work) -> Result<(), GpuError> {
-        if work.sheets.is_empty() {
-            return Ok(());
-        }
-        let bytes = work.passing.len() as u64;
-        let held = self
-            .passing
-            .as_ref()
-            .map_or(0, |(buffer, ..)| buffer.size());
-        if held == 0 || held < bytes {
-            let size = bytes.next_power_of_two().max(1 << 14);
-            let room = work.payer.demand(Category::Gpu, size)?;
-            let buffer = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("eoc passing"),
-                size,
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            let bind = self
-                .gpu
-                .device
-                .create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("eoc passing"),
-                    layout: &self.passing_layout,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: buffer.as_entire_binding(),
-                    }],
-                });
-            if let Some(old) = self.passing.replace((buffer, bind, room)) {
-                self.gpu.retire(old);
-            }
-        }
-        work.charge(bytes)?;
-        if let Some((buffer, ..)) = &self.passing {
-            self.gpu.queue.write_buffer(buffer, 0, &work.passing);
-        }
-        Ok(())
-    }
-
     /// Returns the picture's place among the loaded ones.
-    pub(super) fn upload_image(
-        &mut self,
-        image: &Image,
-        work: &mut Work,
-    ) -> Result<usize, GpuError> {
+    fn upload_image(&mut self, image: &Image, work: &mut Work) -> Result<usize, GpuError> {
         let now = self.clock;
         let loaded = |p: &Picture| p.id == image.id && p.revision == image.revision;
         if let Some(at) = self.pictures.iter().position(loaded) {
@@ -1323,12 +1132,7 @@ fn passed(whole: DeviceRect, passage: Passage, opaque: bool) -> Quad {
     quad
 }
 
-pub(super) fn pictured(
-    image: &Image,
-    frame: &ImageFrame,
-    placement: &Placement,
-    area: DeviceRect,
-) -> Quad {
+fn pictured(image: &Image, frame: &ImageFrame, placement: &Placement, area: DeviceRect) -> Quad {
     const STRAIGHT: u32 = 1;
     const SMOOTH: u32 = 2;
     const TEST: u32 = 4;

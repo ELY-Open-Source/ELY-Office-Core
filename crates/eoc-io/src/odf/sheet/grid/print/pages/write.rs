@@ -1,6 +1,7 @@
 use super::*;
 use crate::odf::slides::cm;
 use crate::xml::escape;
+use eoc_model::SheetBanners;
 
 #[derive(Default)]
 pub(in crate::odf::sheet::grid::print) struct Writer {
@@ -139,29 +140,29 @@ fn copy_style(node: Node<'_, '_>, name: &str) -> Result<Edits> {
     Ok(edits)
 }
 
-/// `sides` replaces the header and footer sizes of the source.
 fn layout(
     source: Source<'_, '_>,
     name: &str,
     attrs: &[Attribute],
-    sides: Option<&str>,
+    heights: [Option<u64>; 2],
 ) -> Result<String> {
+    let mut edits = source
+        .layout
+        .map(|node| copy_style(node, name))
+        .transpose()?
+        .unwrap_or_default();
+    let mut tail = String::new();
+    for (footer, height) in [false, true].into_iter().zip(heights) {
+        if let Some(height) = height {
+            tail.push_str(&banner::resize(source.layout, footer, height, &mut edits)?);
+        }
+    }
     let Some(node) = source.layout else {
         return Ok(format!(
-            r#"<style:{LAYOUT} xmlns:style="{STYLE}" style:name="{name}">{}{}</style:{LAYOUT}>"#,
-            fresh(attrs)?,
-            sides.unwrap_or_default()
+            r#"<style:{LAYOUT} xmlns:style="{STYLE}" style:name="{name}">{}{tail}</style:{LAYOUT}>"#,
+            fresh(attrs)?
         ));
     };
-    let mut edits = copy_style(node, name)?;
-    if let Some(sides) = sides {
-        for old in node.children().filter(|n| {
-            n.has_tag_name((STYLE, "header-style")) || n.has_tag_name((STYLE, "footer-style"))
-        }) {
-            edits.replace(old.range(), String::new());
-        }
-        edits.append(node, sides.to_owned())?;
-    }
     if let Some(props) = source.properties {
         for (ns, key, value) in attrs {
             styles::attr(props, ns, key, value.as_deref(), &mut edits)?;
@@ -170,7 +171,10 @@ fn layout(
         let at = first.range().start;
         edits.replace(at..at, fresh(attrs)?);
     } else {
-        edits.append(node, fresh(attrs)?)?;
+        tail.insert_str(0, &fresh(attrs)?);
+    }
+    if !tail.is_empty() {
+        edits.append(node, tail)?;
     }
     edits.apply_node(node)
 }
@@ -254,23 +258,24 @@ impl Writer {
             )?;
         }
         let (layout_name, master_name) = self.names(pages)?;
-        let encoded = banner::encode(target, &master_name, version)?;
+        // The stored text stays unless the text itself changes.
+        let text = |banners: &SheetBanners| SheetBanners {
+            margins: [0; 2],
+            ..banners.clone()
+        };
+        let changed = !(old.banners.is_empty() && target.banners.is_empty())
+            && text(&old.banners) != text(&target.banners);
+        let encoded = changed
+            .then(|| banner::encode(target, &master_name, version))
+            .transpose()?;
+        let (margins, heights) = banner::split(source.master, changed, target)?;
         let old_settings = source.properties.map(|_| old);
-        let attrs = attributes(old_settings, target, source, encoded.margins, version)?;
-        let changed =
-            old.banners != target.banners && !(old.banners.is_empty() && target.banners.is_empty());
-        // A moved cell margin changes the height of an unchanged header.
-        let resized = changed || old.margins != target.margins && !target.banners.is_empty();
+        let attrs = attributes(old_settings, target, source, margins, version)?;
         append(
             &mut self.layouts,
-            &layout(
-                source,
-                &layout_name,
-                &attrs,
-                resized.then_some(encoded.layout.as_str()),
-            )?,
+            &layout(source, &layout_name, &attrs, heights)?,
         )?;
-        if changed {
+        if let Some(encoded) = &encoded {
             append(&mut self.layouts, &encoded.styles)?;
         }
         append(
@@ -279,7 +284,7 @@ impl Writer {
                 source.master,
                 &master_name,
                 &layout_name,
-                changed.then_some(encoded.content.as_str()),
+                encoded.as_ref().map(|e| e.content.as_str()),
             )?,
         )?;
         Ok(master_name)

@@ -16,7 +16,7 @@ pub use breaks::hard as is_hard_break;
 pub use face::{Axis, AxisRange, FaceInfo, FontStyle};
 pub use fonts::{Discovery, FontEnvironment, FontId, Fonts};
 pub use layout::{
-    Baseline, Cluster, Feature, FontIssue, FontIssueKind, Glyph, InlineBox, Justification,
+    Baseline, Cluster, Feature, FontIssue, FontIssueKind, Glyph, Glyphs, InlineBox, Justification,
     LayoutError, LineBox, LineEnding, LineMetrics, Paragraph, Ruby, RubyBox, StyledRange,
     TabAlignment, TabLeader, TabStop, TextLayout, TextStyle,
 };

@@ -5,15 +5,15 @@ use eoc::export::PageSelection;
 use eoc::export::image::{Format, ImageOptions, PageError, PageImage, PageSet, PixelLayout};
 use eoc::export::sheet::{SheetError, SheetOptions, SheetOutput, SheetPages};
 use eoc::model::{
-    CellAddress, CellRange, CellValue, Chart, ChartKind, DrawingAnchor, Fill, Location, Object,
-    ObjectId, PrintArea, PrintPaper, Series, Shape, SheetGraphic, SheetPrintSettings, Snapshot,
-    Table,
+    CellAddress, CellRange, CellValue, Chart, ChartKind, DrawingAnchor, Fill, Location, ModelError,
+    Object, ObjectId, PrintArea, PrintPaper, Series, Shape, SheetGraphic, SheetPrintSettings,
+    Snapshot, Table,
 };
 use eoc::render::{DeviceRect, Point};
 use eoc::table::eval::Context;
 use eoc::table::format::Locale;
 use eoc::table::grid::GridView;
-use eoc::table::{edit, print::set_settings, workbook};
+use eoc::table::{edit, print::set_settings, remap::move_range, workbook};
 use eoc::text::{Fonts, TextStyle};
 use eoc::{SaveTarget, Session};
 use eoc_io::{Conformance, DocumentApp, FileFormat, OdfVersion, Result};
@@ -633,5 +633,234 @@ fn simple_shapes_keep_their_geometry_fill_and_marks_for_missing_effects() -> Res
     assert_eq!(drawing.shape, Shape::Ellipse);
     assert_eq!(style.fill, Some(Fill::Solid([0x40, 0x20, 0x10, 255])));
     assert_eq!(style.stroke.unwrap().width_emu, 19_050);
+    Ok(())
+}
+
+type Corner = (u32, u32);
+
+fn cells(state: &Snapshot, name: &str) -> (Corner, Option<Corner>) {
+    let all = table(state).drawings();
+    let drawing = all.iter().find(|drawing| drawing.name == name).unwrap();
+    match &drawing.anchor {
+        DrawingAnchor::Cells([from, to]) => ((from.row, from.column), Some((to.row, to.column))),
+        DrawingAnchor::Cell { from, .. } => ((from.row, from.column), None),
+        DrawingAnchor::Sheet { .. } => panic!("{name} has no cell"),
+    }
+}
+
+/// First row, first column and row count of the values that the chart shows.
+fn plotted(state: &Snapshot) -> [u32; 3] {
+    let all = table(state).drawings();
+    let charts: Vec<_> = all
+        .iter()
+        .filter_map(|drawing| match &drawing.graphic {
+            SheetGraphic::Chart(chart) => Some(chart),
+            _ => None,
+        })
+        .collect();
+    let [chart] = charts[..] else {
+        panic!("{} charts", charts.len());
+    };
+    let range = chart.series[0].values;
+    assert_eq!(range.table, state.model().order()[1]);
+    [range.first_row, range.first_column, range.row_count]
+}
+
+/// The chart's anchor gets this `editAs` value, and the photo is hidden on request.
+fn anchored(class: Conformance, follow: &str, hidden: bool) -> Vec<u8> {
+    let bytes = xlsx(class);
+    let path = "xl/drawings/drawing1.xml";
+    let mut xml = part(&bytes, path);
+    let at = xml.rfind("<x:twoCellAnchor>").unwrap() + "<x:twoCellAnchor".len();
+    xml.insert_str(at, &format!(r#" editAs="{follow}""#));
+    if hidden {
+        xml = xml.replace(r#"name="Photo""#, r#"name="Photo" hidden="1""#);
+    }
+    with_parts(&bytes, &[(path, xml.as_bytes())])
+}
+
+#[test]
+fn drawings_follow_inserted_and_removed_rows_and_columns_into_the_file() -> Result<()> {
+    use edit::{Axis, Resize};
+    let photo = ((1, 1), Some((3, 2)));
+    let chart = ((6, 0), Some((16, 4)));
+    let steps = [
+        // The photo stretches, the cloud moves, the chart keeps its size.
+        (
+            (Axis::Rows, 2, 2, Resize::Insert),
+            ((1, 1), Some((5, 2))),
+            (6, 3),
+            ((8, 0), Some((18, 4))),
+        ),
+        (
+            (Axis::Columns, 1, 1, Resize::Insert),
+            ((1, 2), Some((3, 3))),
+            (4, 4),
+            chart,
+        ),
+        (
+            (Axis::Rows, 1, 1, Resize::Delete),
+            ((1, 1), Some((2, 2))),
+            (3, 3),
+            ((5, 0), Some((15, 4))),
+        ),
+    ];
+    for class in [Conformance::Strict, Conformance::Transitional] {
+        for (follow, hidden) in [("oneCell", false), ("absolute", true)] {
+            let bytes = anchored(class, follow, hidden);
+            for ((axis, at, count, op), new_photo, cloud, moved) in steps {
+                let mut session = Session::default();
+                let file = session.open_bytes(&bytes)?;
+                let doc = session.document(file)?;
+                let before = doc.snapshot()?;
+                assert_eq!(cells(&before, "Photo"), photo);
+                assert_eq!(table(&before).drawings()[0].visible, !hidden);
+                let id = before.model().order()[0];
+                let state = doc.edit(before.version(), |tx| {
+                    edit::resize(tx, id, axis, at, count, op)
+                })?;
+                let moved = if follow == "absolute" { chart } else { moved };
+                let check = |state: &Snapshot| {
+                    assert_eq!(cells(state, "Photo"), new_photo, "{axis:?} {op:?}");
+                    assert_eq!(cells(state, "Cloud"), (cloud, None), "{axis:?} {op:?}");
+                    assert_eq!(cells(state, "Chart"), moved, "{follow} {axis:?} {op:?}");
+                    assert_eq!(plotted(state), [0, 0, 3]);
+                };
+                check(&state);
+                let undone = doc.undo(state.version())?;
+                assert_eq!(table(&undone).drawings(), table(&before).drawings());
+
+                let saved = session.encode(&state, SaveTarget::NewFile)?;
+                let path = "xl/charts/chart1.xml";
+                assert_eq!(part(&saved, path), part(&bytes, path));
+                let path = "xl/drawings/drawing1.xml";
+                assert_ne!(part(&saved, path), part(&bytes, path));
+                let kept = session.encode(&undone, SaveTarget::NewFile)?;
+                assert_eq!(part(&kept, path), part(&bytes, path));
+                let file = session.open_bytes(&saved)?;
+                let reopened = session.document(file)?.snapshot()?;
+                check(&reopened);
+                assert_eq!(table(&reopened).drawings()[0].visible, !hidden);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_hidden_drawing_is_neither_shown_nor_printed() -> Result<()> {
+    for hidden in [false, true] {
+        let bytes = anchored(Conformance::Transitional, "twoCell", hidden);
+        let mut session = Session::default();
+        let file = session.open_bytes(&bytes)?;
+        let state = session.document(file)?.snapshot()?;
+        let id = state.model().order()[0];
+        assert_eq!(table(&state).drawings()[0].printed, !hidden);
+        let mut fonts = fonts();
+        let mut view = GridView::new(128, 60, 1., 1.).unwrap();
+        view.calculation = CONTEXT;
+        let layout = view.layout(&state, id).unwrap();
+        let area = DeviceRect {
+            x: 0,
+            y: 0,
+            width: 128,
+            height: 60,
+        };
+        let tile = layout.paint(&mut fonts, &style(), area, 1 << 24).unwrap();
+        let pixel = &tile.pixels()[(30 * 128 + 70) * 4..][..3];
+        assert_eq!(near(pixel, RED), !hidden, "{pixel:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_chart_on_a_worksheet_follows_its_cells() -> Result<()> {
+    use edit::{Axis, Resize};
+    let area = |table, row_count| CellRange {
+        table,
+        first_row: 0,
+        first_column: 0,
+        row_count,
+        column_count: 1,
+    };
+    for class in [Conformance::Strict, Conformance::Transitional] {
+        let bytes = xlsx(class);
+        for (step, expected, reference) in [
+            (0, [0, 0, 4], "$A$1:$A$4"),
+            (1, [0, 2, 3], "$C$1:$C$3"),
+            // A part of the values moves away, so the chart stays with its cells.
+            (2, [0, 0, 3], "$A$1:$A$3"),
+        ] {
+            let mut session = Session::default();
+            let file = session.open_bytes(&bytes)?;
+            let doc = session.document(file)?;
+            let before = doc.snapshot()?;
+            let data = before.model().order()[1];
+            let to = CellAddress {
+                table: data,
+                row: 0,
+                column: 2,
+            };
+            let state = doc.edit(before.version(), |tx| match step {
+                0 => edit::resize(tx, data, Axis::Rows, 1, 1, Resize::Insert),
+                1 => move_range(tx, area(data, 3), to),
+                _ => move_range(tx, area(data, 2), to),
+            })?;
+            assert_eq!(plotted(&state), expected);
+            assert_eq!(cells(&state, "Chart"), cells(&before, "Chart"));
+            let saved = session.encode(&state, SaveTarget::NewFile)?;
+            let chart = part(&saved, "xl/charts/chart1.xml");
+            assert!(chart.contains(reference), "{chart}");
+            let path = "xl/drawings/drawing1.xml";
+            assert_eq!(part(&saved, path), part(&bytes, path));
+            let file = session.open_bytes(&saved)?;
+            let reopened = session.document(file)?.snapshot()?;
+            assert_eq!(plotted(&reopened), expected);
+        }
+
+        // Without any values left the chart has nothing to show.
+        let mut session = Session::default();
+        let file = session.open_bytes(&bytes)?;
+        let doc = session.document(file)?;
+        let before = doc.snapshot()?;
+        let data = before.model().order()[1];
+        let refused = doc.edit(before.version(), |tx| {
+            edit::resize(tx, data, Axis::Rows, 0, 3, Resize::Delete)
+        });
+        assert!(matches!(refused, Err(ModelError::InvalidRange(_))));
+        let removal = workbook::removal(&before, data)?;
+        let sheet = before.model().order()[0];
+        assert_eq!(removal.impacts(), [workbook::SheetImpact::Object(sheet)]);
+        assert!(matches!(removal.confirm(doc), Err(ModelError::SheetInUse(id)) if id == data));
+        let removed = doc.edit(before.version(), |tx| tx.remove(data).map(drop));
+        assert!(matches!(
+            removed,
+            Err(ModelError::ObjectInUse { target, source }) if (target, source) == (data, sheet)
+        ));
+        assert_eq!(doc.snapshot()?.version(), before.version());
+    }
+    Ok(())
+}
+
+#[test]
+fn an_open_format_chart_beside_shapes_refuses_to_lose_its_cells() -> Result<()> {
+    use edit::{Axis, Resize};
+    for version in [OdfVersion::V1_2, OdfVersion::V1_4] {
+        let mut session = Session::default();
+        let file = session.open_bytes(&ods(version))?;
+        let doc = session.document(file)?;
+        let before = doc.snapshot()?;
+        let data = before.model().order()[1];
+        // The chart lies on a read-only worksheet with shapes, so its ranges cannot follow.
+        let refused = doc.edit(before.version(), |tx| {
+            edit::resize(tx, data, Axis::Rows, 1, 1, Resize::Insert)
+        });
+        assert!(matches!(refused, Err(ModelError::Restricted { .. })));
+        assert_eq!(doc.snapshot()?.version(), before.version());
+        // Rows below the values leave the chart as it is.
+        doc.edit(before.version(), |tx| {
+            edit::resize(tx, data, Axis::Rows, 9, 1, Resize::Insert)
+        })?;
+    }
     Ok(())
 }

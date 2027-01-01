@@ -5,12 +5,17 @@ use eoc_model::{CellAddress, CellRange, DiagnosticKind, Location, Model, ObjectI
 use roxmltree::Node;
 
 use super::strings::{Shared, editable_value, record_fonts};
-use super::{COLUMNS, ROWS, area, cells, child, children, formula, number, region, rows};
+use super::{COLUMNS, ROWS, area, cells, child, children, formula, number, region, rows_from};
 use crate::opc::Opc;
+use crate::xml::blocks::Place;
 use crate::{Error, Result};
 
 pub(super) fn flag(node: Node<'_, '_>, name: &str) -> Result<Option<bool>> {
-    match crate::xml::unqualified(node, name).map(|a| a.value().trim_ascii()) {
+    boolean(crate::xml::unqualified(node, name).map(|a| a.value()))
+}
+
+pub(super) fn boolean(value: Option<&str>) -> Result<Option<bool>> {
+    match value.map(str::trim_ascii) {
         Some("1" | "true") => Ok(Some(true)),
         Some("0" | "false") => Ok(Some(false)),
         None => Ok(None),
@@ -31,7 +36,7 @@ pub(super) struct Formats<'a> {
     pub(super) bold: BTreeSet<u32>,
     pub(super) faces: Vec<u32>,
     pub(super) directions: BTreeMap<u32, eoc_model::CellDirection>,
-    families: Vec<Option<&'a str>>,
+    families: Vec<Option<std::sync::Arc<str>>>,
     pub(super) looks: super::styles::Looks<'a>,
 }
 
@@ -59,7 +64,7 @@ pub(super) fn formats<'a>(styles: Option<Node<'a, '_>>) -> Result<Formats<'a>> {
 }
 
 impl Formats<'_> {
-    pub(super) fn load(&mut self, sheet: Node<'_, '_>) -> Result<()> {
+    pub(super) fn load_columns(&mut self, sheet: Node<'_, '_>) -> Result<()> {
         self.decode(0)?;
         for cols in children(sheet, "cols") {
             for col in children(cols, "col") {
@@ -68,8 +73,12 @@ impl Formats<'_> {
                 }
             }
         }
+        Ok(())
+    }
+
+    pub(super) fn load_rows(&mut self, sheet: Node<'_, '_>, first: u32) -> Result<()> {
         let data = child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
-        for row in rows(data) {
+        for row in rows_from(data, first) {
             let (r, node) = row?;
             if let Some(style) = super::tracks::row_style(node)? {
                 self.decode(style)?;
@@ -152,7 +161,7 @@ impl Formats<'_> {
             if bold {
                 self.bold.insert(key);
             }
-            self.families[index] = face;
+            self.families[index] = face.map(Into::into);
         }
         self.loaded[index] = true;
         Ok(())
@@ -287,9 +296,9 @@ fn report_merges(
 fn report_cell(
     model: &mut Model,
     cell: CellRange,
-    path: &str,
+    place: Place<'_>,
     node: Node<'_, '_>,
-    shared: &[Shared<'_, '_>],
+    shared: &[Shared],
 ) -> Result<bool> {
     let eoc_model::Object::Table(table) = model.object(cell.table)? else {
         return Err(Error::InvalidPackage);
@@ -306,7 +315,7 @@ fn report_cell(
             super::cache::raw_cached(node, model.calculation_settings().date_system)?,
         )?;
         if let Some(f) = child(node, "f")? {
-            formula::report(model, path, f, cell, expression.as_deref(), false, true)?;
+            formula::report(model, place, f, cell, expression.as_deref(), false, true)?;
             return Ok(flag(f, "ca")? == Some(true));
         }
         return Ok(false);
@@ -335,7 +344,7 @@ fn report_cell(
             (None | Some("normal" | "array"), Some(text), None) if text.is_text() => text.text(),
             _ => None,
         };
-        formula::report(model, path, f, cell, value, false, editable)?;
+        formula::report(model, place, f, cell, value, false, editable)?;
         return Ok(flag(f, "ca")? == Some(true) && editable);
     }
     let unsupported = match editable_value(node, shared) {
@@ -349,74 +358,88 @@ fn report_cell(
     Ok(false)
 }
 
-pub(super) fn report(
-    model: &mut Model,
+/// Cell diagnostics, fonts and caches, gathered over the blocks of one worksheet.
+pub(super) struct Report {
     id: ObjectId,
-    remaining: &mut usize,
-    path: &str,
-    sheet: Node<'_, '_>,
-    shared: &[Shared<'_, '_>],
-    formats: &Formats<'_>,
-) -> Result<Vec<CellAddress>> {
-    let mut marked = Vec::new();
-    let protected = child(sheet, "sheetProtection")?
-        .map(|node| flag(node, "sheet"))
-        .transpose()?
-        .flatten()
-        == Some(true)
-        && !model
-            .sheet(id)
-            .is_some_and(|s| s.protection == eoc_model::SheetProtection::Locked);
-    let mut ranges = OpenRanges::new();
-    if protected {
-        public_ranges(sheet, |rows, columns| {
-            allow(&mut ranges, rows, columns);
-            Ok(())
-        })?;
+    marked: Vec<CellAddress>,
+    ranges: Option<OpenRanges>,
+}
+
+impl Report {
+    pub(super) fn new(model: &Model, id: ObjectId, sheet: Node<'_, '_>) -> Result<Self> {
+        let protected = child(sheet, "sheetProtection")?
+            .map(|node| flag(node, "sheet"))
+            .transpose()?
+            .flatten()
+            == Some(true)
+            && !model
+                .sheet(id)
+                .is_some_and(|s| s.protection == eoc_model::SheetProtection::Locked);
+        let mut ranges = protected.then(OpenRanges::new);
+        if let Some(ranges) = &mut ranges {
+            public_ranges(sheet, |rows, columns| {
+                allow(ranges, rows, columns);
+                Ok(())
+            })?;
+        }
+        Ok(Self {
+            id,
+            marked: Vec::new(),
+            ranges,
+        })
     }
-    let data = child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
-    for row in rows(data) {
-        let (r, row) = row?;
-        for item in cells(row, r) {
-            let (c, node) = item?;
-            let style = node.attribute("s").map(number).transpose()?;
-            if protected && style.is_some_and(|s| formats.unlocked.contains(&s)) {
-                allow(&mut ranges, r..r + 1, c..c + 1);
-            }
-            let family = formats
-                .families
-                .get(style.unwrap_or(0) as usize)
-                .copied()
-                .flatten();
-            record_fonts(
-                model,
-                CellAddress {
-                    table: id,
+
+    /// Returns the row after this block.
+    pub(super) fn rows(
+        &mut self,
+        model: &mut Model,
+        (sheet, first, place): (Node<'_, '_>, u32, Place<'_>),
+        shared: &[Shared],
+        formats: &Formats<'_>,
+        remaining: &mut usize,
+    ) -> Result<u32> {
+        let data = child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
+        let mut next = first;
+        for row in rows_from(data, first) {
+            let (r, row) = row?;
+            next = r + 1;
+            for item in cells(row, r) {
+                let (c, node) = item?;
+                let style = node.attribute("s").map(number).transpose()?;
+                if let Some(ranges) = &mut self.ranges
+                    && style.is_some_and(|s| formats.unlocked.contains(&s))
+                {
+                    allow(ranges, r..r + 1, c..c + 1);
+                }
+                let family = formats
+                    .families
+                    .get(style.unwrap_or(0) as usize)
+                    .and_then(Option::as_ref);
+                let at = CellAddress {
+                    table: self.id,
                     row: r,
                     column: c,
-                },
-                node,
-                shared,
-                family,
-                remaining,
-            )?;
-            if report_cell(model, region(id, r..r + 1, c..c + 1), path, node, shared)? {
-                marked.push(CellAddress {
-                    table: id,
-                    row: r,
-                    column: c,
-                });
+                };
+                record_fonts(model, at, node, shared, family, remaining)?;
+                let cell = region(self.id, r..r + 1, c..c + 1);
+                if report_cell(model, cell, place, node, shared)? {
+                    self.marked.push(at);
+                }
             }
         }
+        Ok(next)
     }
-    if protected {
-        let merges = child(sheet, "mergeCells")?;
-        let locked = report_locked(model, id, ranges, merges.is_some())?;
-        if let Some(merged) = merges {
-            report_merges(model, id, merged, &locked)?;
+
+    pub(super) fn finish(self, model: &mut Model, sheet: Node<'_, '_>) -> Result<Vec<CellAddress>> {
+        if let Some(ranges) = self.ranges {
+            let merges = child(sheet, "mergeCells")?;
+            let locked = report_locked(model, self.id, ranges, merges.is_some())?;
+            if let Some(merged) = merges {
+                report_merges(model, self.id, merged, &locked)?;
+            }
         }
+        Ok(self.marked)
     }
-    Ok(marked)
 }
 
 pub(super) struct Targets {

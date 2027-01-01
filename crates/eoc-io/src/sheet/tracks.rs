@@ -16,7 +16,8 @@ use roxmltree::Node;
 use super::constraints::{self, Formats, flag};
 use super::{COLUMNS, ROWS, child, children, column_emu, number, reference};
 use crate::opc::picture::set_attribute;
-use crate::xml::{self, Edits};
+use crate::xml::Edits;
+use crate::xml::blocks::{Blocks, List};
 use crate::{Error, Result};
 
 pub(super) fn column(node: Node<'_, '_>) -> Result<Range<u32>> {
@@ -56,20 +57,74 @@ pub(super) fn protection(sheet: Node<'_, '_>) -> Result<SheetProtection> {
     locks::protection(sheet)
 }
 
-pub(super) fn geometry(sheet: Node<'_, '_>) -> Result<WorksheetGrid> {
-    data::read(sheet, None)
+pub(super) fn geometry(sheet: &str, ns: &str) -> Result<WorksheetGrid> {
+    let body = Blocks::split(sheet, List::Rows)?;
+    let frame = body.frame();
+    let doc = body.parse(&frame)?;
+    data::geometry(&body, super::root(&doc, ns, "worksheet")?)
 }
 
-pub(super) fn read(sheet: Node<'_, '_>, table: &mut Table, formats: &Formats<'_>) -> Result<()> {
-    let mut grid = data::read(sheet, Some(formats))?;
-    view::read(sheet, &mut grid)?;
-    constraints::public_ranges(sheet, |rows, cols| Ok(grid.set_locked(rows, cols, false)?))?;
-    grid.validate(table.rows(), table.columns())?;
-    if grid != WorksheetGrid::default() || table.grid().is_some() {
-        *table.grid_mut() = grid;
+/// Track geometry, styles and cell number formats, gathered over the blocks of one worksheet.
+pub(super) struct Reader {
+    data: data::Reader,
+    budget: usize,
+}
+
+impl Reader {
+    pub fn new(sheet: Node<'_, '_>, formats: &Formats<'_>) -> Result<Self> {
+        Ok(Self {
+            data: data::Reader::new(sheet, Some(formats))?,
+            budget: crate::MAX_EXPANDED_BYTES,
+        })
     }
-    formats.numbers.assign(sheet, table)?;
-    Ok(())
+
+    pub fn rows(
+        &mut self,
+        sheet: Node<'_, '_>,
+        first: u32,
+        table: &mut Table,
+        formats: &Formats<'_>,
+    ) -> Result<u32> {
+        let budget = &mut self.budget;
+        self.data
+            .rows(sheet, first, Some(formats), |row, column, code| {
+                *budget = budget.checked_sub(code.len()).ok_or(Error::Limit)?;
+                Ok(table.set_number_format(row, column, Some(code.to_owned()))?)
+            })
+    }
+
+    pub fn finish(
+        self,
+        sheet: Node<'_, '_>,
+        table: &mut Table,
+        formats: &Formats<'_>,
+    ) -> Result<()> {
+        let mut grid = self.data.finish(sheet, Some(formats))?;
+        view::read(sheet, &mut grid)?;
+        constraints::public_ranges(sheet, |rows, cols| Ok(grid.set_locked(rows, cols, false)?))?;
+        grid.validate(table.rows(), table.columns())?;
+        if grid != WorksheetGrid::default() || table.grid().is_some() {
+            *table.grid_mut() = grid;
+        }
+        Ok(())
+    }
+}
+
+/// Reads the tracks and cell formats of a whole worksheet.
+pub(super) fn formats(source: &str, formats: &mut Formats<'_>) -> Result<Table> {
+    let body = Blocks::split(source, List::Rows)?;
+    let frame = body.frame();
+    let doc = body.parse(&frame)?;
+    let sheet = doc.root_element();
+    let mut table = Table::new(ROWS, COLUMNS)?;
+    formats.load_columns(sheet)?;
+    let mut reader = Reader::new(sheet, formats)?;
+    body.visit("", sheet, |sheet, first, _| {
+        formats.load_rows(sheet, first)?;
+        reader.rows(sheet, first, &mut table, formats)
+    })?;
+    reader.finish(sheet, &mut table, formats)?;
+    Ok(table)
 }
 
 fn clear(node: Node<'_, '_>, key: &str, edits: &mut Edits) {
@@ -115,14 +170,17 @@ pub(super) fn write(
     if !geometry && !panes && !locks {
         return Ok(source.to_owned());
     }
-    let doc = xml::parse(source)?;
+    let body = Blocks::split(source, List::Rows)?;
+    let frame = body.frame();
+    let doc = body.parse(&frame)?;
     let sheet = super::root(&doc, ns, "worksheet")?;
     let mut edits = Edits::default();
+    let mut rows = Edits::default();
     if panes {
         view::write(sheet, ns, before, grid, &mut edits)?;
     }
     if geometry {
-        save::write(sheet, ns, before, grid, &mut edits)?;
+        save::write((&body, sheet), ns, before, grid, &mut edits, &mut rows)?;
     }
     if locks {
         locks::write(
@@ -133,11 +191,15 @@ pub(super) fn write(
             &mut edits,
         )?;
     }
+    let mut edits = body.frame_edits(edits);
+    edits.extend(rows);
     let output = edits.apply(source)?;
-    let doc = xml::parse(&output)?;
+    let body = Blocks::split(&output, List::Rows)?;
+    let frame = body.frame();
+    let doc = body.parse(&frame)?;
     let sheet = super::root(&doc, ns, "worksheet")?;
     if geometry {
-        let check = data::read(sheet, None)?;
+        let check = data::geometry(&body, sheet)?;
         if check.rows != grid.rows.including_filters() || check.columns != grid.columns {
             return Err(Error::Unrepresentable);
         }

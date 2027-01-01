@@ -10,6 +10,7 @@ use eoc_model::{CellAddress, Model, ObjectId};
 use roxmltree::Node;
 
 use super::Opc;
+use crate::xml::blocks::{Blocks, List};
 use crate::{Error, Parts, Result, sheet, xml};
 use part::Part;
 
@@ -29,10 +30,8 @@ fn read(
     if !book.parts.contains(&part.path) {
         return Err(Error::Unrepresentable);
     }
-    let doc = xml::parse(book.xml(&part.path)?)?;
     let ns = book.class.sheet();
-    let root = doc.root_element();
-    if !root.has_tag_name((ns, "calcChain")) || loaded.len() != tabs.len() {
+    if loaded.len() != tabs.len() {
         return Err(Error::InvalidXml);
     }
     let mut sheets = BTreeMap::new();
@@ -52,51 +51,60 @@ fn read(
     let mut seen = BTreeSet::new();
     let mut order = Vec::new();
     let mut extensions = false;
-    for node in xml::children(root) {
-        if !node.is_element() {
-            if node.is_text() && node.text().is_some_and(|s| !s.trim().is_empty()) {
+    let blocks = Blocks::split(book.xml(&part.path)?, List::Root)?;
+    let frame = blocks.frame();
+    let doc = blocks.parse(&frame)?;
+    blocks.visit(&part.path, doc.root_element(), |root, step, _| {
+        if !root.has_tag_name((ns, "calcChain")) {
+            return Err(Error::InvalidXml);
+        }
+        for node in xml::children(root) {
+            if !node.is_element() {
+                if node.is_text() && node.text().is_some_and(|s| !s.trim().is_empty()) {
+                    return Err(Error::InvalidXml);
+                }
+                continue;
+            }
+            if extensions {
                 return Err(Error::InvalidXml);
             }
-            continue;
+            if node.has_tag_name((ns, "extLst")) {
+                extensions = true;
+                continue;
+            }
+            if !node.has_tag_name((ns, "c"))
+                || node.children().any(|n| {
+                    n.is_element() || n.is_text() && n.text().is_some_and(|s| !s.trim().is_empty())
+                })
+                || ["a", "l", "s", "t"].iter().any(|key| {
+                    !matches!(attr(node, key), None | Some("0" | "1" | "false" | "true"))
+                })
+                || (node.has_attribute("l") && node.has_attribute("s"))
+            {
+                return Err(Error::InvalidXml);
+            }
+            // The sheet ID is independent of tab position and persists across successive c nodes.
+            if let Some(raw) = attr(node, "i") {
+                let id = raw.parse::<u32>().map_err(|_| Error::InvalidXml)?;
+                last = Some(*sheets.get(&id).ok_or(Error::Unrepresentable)?);
+            }
+            let (table, data) = last.ok_or(Error::InvalidXml)?;
+            let point = attr(node, "r")
+                .filter(|s| !s.contains(':'))
+                .ok_or(Error::InvalidXml)?;
+            let (rows, columns) = sheet::area(point)?;
+            let at = CellAddress {
+                table,
+                row: rows.start,
+                column: columns.start,
+            };
+            if data.formula(at.row, at.column).is_none() || !seen.insert(at) {
+                return Err(Error::Unrepresentable);
+            }
+            order.push(at);
         }
-        if extensions {
-            return Err(Error::InvalidXml);
-        }
-        if node.has_tag_name((ns, "extLst")) {
-            extensions = true;
-            continue;
-        }
-        if !node.has_tag_name((ns, "c"))
-            || node.children().any(|n| {
-                n.is_element() || n.is_text() && n.text().is_some_and(|s| !s.trim().is_empty())
-            })
-            || ["a", "l", "s", "t"]
-                .iter()
-                .any(|key| !matches!(attr(node, key), None | Some("0" | "1" | "false" | "true")))
-            || (node.has_attribute("l") && node.has_attribute("s"))
-        {
-            return Err(Error::InvalidXml);
-        }
-        // The sheet ID is independent of tab position and persists across successive c nodes.
-        if let Some(raw) = attr(node, "i") {
-            let id = raw.parse::<u32>().map_err(|_| Error::InvalidXml)?;
-            last = Some(*sheets.get(&id).ok_or(Error::Unrepresentable)?);
-        }
-        let (table, data) = last.ok_or(Error::InvalidXml)?;
-        let point = attr(node, "r")
-            .filter(|s| !s.contains(':'))
-            .ok_or(Error::InvalidXml)?;
-        let (rows, columns) = sheet::area(point)?;
-        let at = CellAddress {
-            table,
-            row: rows.start,
-            column: columns.start,
-        };
-        if data.formula(at.row, at.column).is_none() || !seen.insert(at) {
-            return Err(Error::Unrepresentable);
-        }
-        order.push(at);
-    }
+        Ok(step)
+    })?;
     if order.is_empty() {
         return Err(Error::InvalidXml);
     }

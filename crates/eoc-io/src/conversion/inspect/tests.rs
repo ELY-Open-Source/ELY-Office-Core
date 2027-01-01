@@ -523,3 +523,47 @@ fn odt_fields_and_manifest_extensions_are_located_even_when_the_text_survives() 
         Discard,
     )
 }
+
+#[test]
+fn a_sheet_inspected_in_blocks_names_the_same_losses_and_places_as_one_tree() -> Result<()> {
+    let class = Conformance::Transitional;
+    let gap = " ".repeat(70 * 1024);
+    let rows: String = (1..=12)
+        .map(|r| {
+            format!(
+                r#"<row r="{r}" ht="{r}"><c r="A{r}" s="1"><v>{r}</v><x:n/></c><!--{r}--></row>stray{r}{gap}<?p {r}?>"#
+            )
+        })
+        .collect();
+    let source = format!(
+        r#"<worksheet xmlns="{}" xmlns:x="urn:x"><cols><col min="1" max="2"/></cols><sheetData x:a="1">{rows}</sheetData><hyperlinks><hyperlink ref="A1"/></hyperlinks><!--end--></worksheet>"#,
+        class.sheet()
+    );
+    assert!(Blocks::split(&source, List::Rows)?.is_split());
+    let run = |blocks: bool| -> Result<Vec<String>> {
+        let mut changes = Vec::new();
+        let mut report = Report {
+            changes: &mut changes,
+            remaining: MAX_EXPANDED_BYTES,
+            display_remaining: MAX_EXPANDED_BYTES,
+            notes: 0,
+            grouped: 0,
+            to_ods: false,
+        };
+        let mut used = BTreeSet::new();
+        let inspect =
+            |part: &mut Markup<'_, '_>, node: Node<'_, '_>| worksheet(part, node, class, &mut used);
+        if blocks {
+            report.scan_blocks(TAB, &source, List::Rows, inspect)?;
+        } else {
+            report.scan(TAB, &source, inspect)?;
+        }
+        let mut found: Vec<_> = changes.iter().map(|c| format!("{c:?}")).collect();
+        found.sort();
+        Ok(found)
+    };
+    let whole = run(false)?;
+    assert!(whole.len() > 12 * 5, "{whole:?}");
+    assert_eq!(run(true)?, whole);
+    Ok(())
+}

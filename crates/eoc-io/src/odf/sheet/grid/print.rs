@@ -177,12 +177,19 @@ pub(super) fn save(
     let mut update = BTreeSet::new();
     for &id in model.order() {
         let old = source(before, model, id)?;
+        let target = table(model, id)?.print_settings();
+        // A header cannot start below the edge of the cells here. A lower edge moves it along.
+        for (footer, edge) in [(false, 0), (true, 2)] {
+            let distance = target.banners.margins[usize::from(footer)];
+            if target.banners.prints(footer)
+                && distance > target.margins[edge]
+                && old.is_none_or(|s| s.banners.margins[usize::from(footer)] != distance)
+            {
+                return Err(Error::Unrepresentable);
+            }
+        }
         // An unbound new table can inherit a non-default master page from styles.xml.
-        if before.is_some() && old.is_none()
-            || !old
-                .unwrap_or(&empty)
-                .equivalent(table(model, id)?.print_settings())
-        {
+        if before.is_some() && old.is_none() || !old.unwrap_or(&empty).equivalent(target) {
             update.insert(id);
         }
     }

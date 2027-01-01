@@ -8,12 +8,21 @@ use eoc::{FileFormat, Session};
 use crate::client::{DocumentHandle, SessionHandle, Worker, locate};
 use crate::desk::{self, limited};
 use crate::edits::model_error;
-use crate::process::{Refusal, file_refusal};
-use crate::{Error, Failure, Subject};
+use crate::frames::pixel_bytes;
+use crate::process::{Refusal, file_refusal, font_error};
+use crate::{Error, Failure, Subject, Surface};
 
 struct Opened {
     id: DocumentId,
     desk: Desk,
+}
+
+/// What a view shows, in premultiplied sRGB RGBA8 without padding.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Picture {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
 }
 
 /// A session of this process under the limits and refusals of a worker.
@@ -29,6 +38,8 @@ struct Remote {
     worker: Worker,
     session: SessionHandle,
     documents: BTreeMap<u64, DocumentHandle>,
+    /// The last picture of each document and view, which the worker only has to update.
+    surfaces: BTreeMap<(u64, u64), Surface>,
 }
 
 enum Side {
@@ -115,6 +126,7 @@ impl Host {
             worker,
             session,
             documents: BTreeMap::new(),
+            surfaces: BTreeMap::new(),
         }))))
     }
 
@@ -170,6 +182,7 @@ impl Host {
                 let handle = remote.document(document)?;
                 remote.worker.close_document(remote.session, handle)?;
                 remote.documents.remove(&document);
+                remote.surfaces.retain(|&(owner, _), _| owner != document);
                 Ok(())
             }
         }
@@ -197,12 +210,65 @@ impl Host {
                 document,
                 question.basis.revision,
                 |session, opened, before| {
-                    desk::ask(session, opened.id, &opened.desk, before, question)
+                    desk::ask(session, opened.id, &mut opened.desk, before, question)
                 },
             ),
             Side::Remote(remote) => {
                 let handle = remote.document(document)?;
                 remote.worker.ask(remote.session, handle, question)
+            }
+        }
+    }
+
+    /// Adds a font for the text of one document. Its families stay those in the font.
+    pub fn attach_font(&mut self, document: u64, font: &[u8]) -> Result<(), Failure> {
+        match &mut self.0 {
+            Side::Local(local) => {
+                let opened = local
+                    .documents
+                    .get_mut(&document)
+                    .ok_or_else(|| missing(document))?;
+                opened.desk.add_font(font.into()).map_err(|error| {
+                    let refusal = Refusal::from(font_error(error));
+                    locate(refusal, Some(document), None)
+                })
+            }
+            Side::Remote(remote) => {
+                let handle = remote.document(document)?;
+                remote.worker.font_data(remote.session, handle, font)
+            }
+        }
+    }
+
+    /// Draws an attached view at exactly this revision.
+    pub fn paint(&mut self, document: u64, view: u64, revision: u64) -> Result<Picture, Failure> {
+        match &mut self.0 {
+            Side::Local(local) => local.run(document, revision, |session, opened, before| {
+                if before.version().revision != revision {
+                    return Err(Error::StaleRevision.into());
+                }
+                let (width, height) = desk::window(&opened.desk, before, view)?;
+                let mut pixels = vec![0; pixel_bytes(width, height)?];
+                let target = (view, pixels.as_mut_slice());
+                desk::paint(session, opened.id, &mut opened.desk, before, target)?;
+                Ok(Picture {
+                    width,
+                    height,
+                    pixels,
+                })
+            }),
+            Side::Remote(remote) => {
+                let handle = remote.document(document)?;
+                let surface = remote.surfaces.entry((document, view)).or_default();
+                let worker = &mut remote.worker;
+                let update = worker.paint(remote.session, handle, view, revision, surface)?;
+                surface.apply(update)?;
+                let info = surface.info().ok_or(Error::InternalError)?;
+                Ok(Picture {
+                    width: info.width,
+                    height: info.height,
+                    pixels: surface.pixels().to_vec(),
+                })
             }
         }
     }

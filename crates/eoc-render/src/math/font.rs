@@ -214,11 +214,11 @@ pub(crate) fn glyph_line(
         ..GlyphLine::default()
     };
     let mut left = 0;
-    for cluster in line.clusters {
+    for cluster in &line.clusters {
         if cluster.glyphs.is_empty() {
             continue;
         }
-        let face = face(fonts, &cluster)?;
+        let face = face(fonts, cluster)?;
         let horizontal = cluster.x_size_emu as f64 / f64::from(face.units_per_em());
         let factor = cluster.size_emu as f64 / f64::from(face.units_per_em());
         let mut pen_x = cluster.start as f64;
@@ -226,7 +226,7 @@ pub(crate) fn glyph_line(
         let space = value[cluster.bytes.clone()]
             .chars()
             .all(char::is_whitespace);
-        for glyph in cluster.glyphs {
+        for glyph in &cluster.glyphs {
             let x = pen_x + glyph.x_offset as f64;
             let y = -(pen_y + glyph.y_offset as f64);
             pen_x += glyph.x_advance as f64;

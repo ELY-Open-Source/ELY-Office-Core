@@ -4,9 +4,10 @@ use eoc_model::{DateSystem, Table};
 use roxmltree::Node;
 
 use super::strings::{Shared, editable_value, encode};
-use super::{COLUMNS, ROWS, area, cells, child, children, root, rows};
-use crate::xml::{Edits, parse};
-use crate::{Error, MAX_EXPANDED_BYTES, Result};
+use super::{COLUMNS, ROWS, area, cells, child, children, filled, root, rows_from, touches};
+use crate::xml::Edits;
+use crate::xml::blocks::{Blocks, List};
+use crate::{Error, MAX_PACKAGE_BYTES, Result};
 
 use super::typed::{self, Value};
 
@@ -17,18 +18,17 @@ fn changes<'a>(old: &Table, new: &'a Table) -> Result<Changes<'a>> {
         return Err(Error::Unrepresentable);
     }
     let mut changes = BTreeMap::new();
-    for ((row, col), cell) in new.cells() {
+    for (row, col) in old.changed_cells(new) {
+        let Some(cell) = new.cell(row, col) else {
+            changes.insert((row, col), None);
+            continue;
+        };
         if cell.style.is_some() {
             return Err(Error::Unrepresentable);
         }
         let value = Value::at(new, row, col)?;
         if old.cell(row, col).is_none() || Value::at(old, row, col)? != value {
             changes.insert((row, col), Some(value));
-        }
-    }
-    for (key, _) in old.cells() {
-        if new.cell(key.0, key.1).is_none() {
-            changes.insert(key, None);
         }
     }
     Ok(changes)
@@ -102,7 +102,7 @@ fn replace_cell(
     cell: Node<'_, '_>,
     new: Option<Value<'_>>,
     ns: &str,
-    shared: &[Shared<'_, '_>],
+    shared: &[Shared],
     system: DateSystem,
 ) -> Result<bool> {
     let kind = super::strings::kind(cell);
@@ -247,7 +247,7 @@ fn replace_cell(
 }
 
 fn append(target: &mut String, text: &str) -> Result<()> {
-    if text.len() > MAX_EXPANDED_BYTES - target.len() {
+    if text.len() > MAX_PACKAGE_BYTES - target.len() {
         return Err(Error::Limit);
     }
     target.try_reserve(text.len()).map_err(|_| Error::Limit)?;
@@ -299,7 +299,7 @@ fn update_row(
     r: u32,
     ns: &str,
     changes: &mut Changes<'_>,
-    shared: &[Shared<'_, '_>],
+    shared: &[Shared],
     system: DateSystem,
 ) -> Result<bool> {
     let mut counts_changed = false;
@@ -340,15 +340,17 @@ pub(super) fn table(
     ns: &str,
     old: &Table,
     new: &Table,
-    shared: &[Shared<'_, '_>],
+    shared: &[Shared],
     system: DateSystem,
 ) -> Result<(String, bool)> {
     let changes = changes(old, new)?;
     let plain = super::group_write::dissolve(source, ns, old, new)?;
     let source = plain.as_ref();
-    let doc = parse(source)?;
+    let body = Blocks::split(source, List::Rows)?;
+    let frame = body.frame();
+    let doc = body.parse(&frame)?;
     let sheet = root(&doc, ns, "worksheet")?;
-    let data = child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
+    child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
     if let Some(merges) = child(sheet, "mergeCells")? {
         for area in children(merges, "mergeCell") {
             let range = area.attribute("ref").ok_or(Error::InvalidXml)?;
@@ -365,23 +367,20 @@ pub(super) fn table(
             }
         }
     }
-    for f in data
-        .descendants()
-        .filter(|n| n.has_tag_name((ns, "f")) && crate::xml::selected(*n))
-    {
-        if let Some(range) = f.attribute("ref") {
-            if f.attribute("t") == Some("shared")
-                && let Some(si) = f.attribute("si").and_then(|s| s.parse::<u32>().ok())
-                && old
-                    .formula_regions()
-                    .iter()
-                    .any(|g| matches!(g.kind,eoc_model::FormulaKind::Shared{index,..} if si==index))
-            {
-                continue;
-            }
-            check_range(&changes, range, false)?;
+    let known = old
+        .formula_regions()
+        .iter()
+        .filter_map(|g| match g.kind {
+            eoc_model::FormulaKind::Shared { index, .. } => Some(index),
+            _ => None,
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    filled(&body, sheet, ns, |range, shared| {
+        if shared.is_some_and(|index| known.contains(&index)) {
+            return Ok(());
         }
-    }
+        check_range(&changes, range, false)
+    })?;
     let mut edits = Edits::default();
     typed::update_merges(sheet, &mut edits, old, new, ns)?;
     let structural = old.merged_cells().ne(new.merged_cells())
@@ -392,82 +391,128 @@ pub(super) fn table(
         let attr = dim.attribute_node("ref").ok_or(Error::InvalidXml)?;
         edits.replace(attr.range(), format!(r#"ref="{}""#, dimension(new)));
     }
-    let counts_changed = write_data(data, ns, changes, shared, structural, &mut edits, system)?;
+    let mut edits = body.frame_edits(edits);
+    let target = Target {
+        body: &body,
+        frame: sheet,
+        ns,
+        shared,
+        system,
+    };
+    let counts_changed = write_data(&target, changes, structural, &mut edits)?;
     Ok((edits.apply(source)?, counts_changed))
 }
 
+struct Target<'a, 'i> {
+    body: &'a Blocks<'i>,
+    frame: Node<'a, 'i>,
+    ns: &'a str,
+    shared: &'a [Shared],
+    system: DateSystem,
+}
+
 fn write_data(
-    data: Node<'_, '_>,
-    ns: &str,
+    target: &Target<'_, '_>,
     mut changes: Changes<'_>,
-    shared: &[Shared<'_, '_>],
     structural: bool,
     edits: &mut Edits,
-    system: DateSystem,
 ) -> Result<bool> {
+    let ns = target.ns;
     let mut counts_changed = false;
-    for item in rows(data) {
-        let (r, row) = item?;
-        if structural && let Some(spans) = row.attribute_node("spans") {
-            edits.replace(spans.range(), String::new());
-        }
-        let inserted = new_rows(&mut changes, ns, r)?;
-        if !inserted.is_empty() {
-            let pos = row.range().start;
-            edits.replace(pos..pos, inserted);
-        }
-        if structural
-            && !row.has_attribute("r")
-            && changes
-                .first_key_value()
-                .is_none_or(|(&(index, _), _)| index != r)
-        {
-            insert_attr(edits, row, format!(r#" r="{}""#, r + 1))?;
-        }
-        if changes
-            .first_key_value()
-            .is_some_and(|(&(index, _), _)| index == r)
-        {
-            counts_changed |= update_row(edits, row, r, ns, &mut changes, shared, system)?;
-        }
-    }
-    let inserted = new_rows(&mut changes, ns, ROWS)?;
-    if !inserted.is_empty() {
-        edits.append(data, inserted)?;
+    let mut touched = changes.keys().map(|key| key.0).collect::<Vec<_>>();
+    touched.dedup();
+    target
+        .body
+        .edit(target.frame, edits, touches(&touched), |block, edits| {
+            let data = child(block.sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
+            let mut next = block.first;
+            for item in rows_from(data, block.first) {
+                let (r, row) = item?;
+                next = r + 1;
+                let inserted = new_rows(&mut changes, ns, r)?;
+                if !inserted.is_empty() {
+                    let pos = row.range().start;
+                    edits.replace(pos..pos, inserted);
+                }
+                let changed = changes
+                    .first_key_value()
+                    .is_some_and(|(&(index, _), _)| index == r);
+                if changed {
+                    if structural && let Some(spans) = row.attribute_node("spans") {
+                        edits.replace(spans.range(), String::new());
+                    }
+                    counts_changed |= update_row(
+                        edits,
+                        row,
+                        r,
+                        ns,
+                        &mut changes,
+                        target.shared,
+                        target.system,
+                    )?;
+                } else if structural && !row.has_attribute("r") {
+                    insert_attr(edits, row, format!(r#" r="{}""#, r + 1))?;
+                }
+            }
+            let inserted = new_rows(&mut changes, ns, block.end)?;
+            if !inserted.is_empty() {
+                edits.append(data, inserted)?;
+            }
+            Ok(next)
+        })?;
+    if !changes.is_empty() {
+        return Err(Error::Unrepresentable);
     }
     Ok(counts_changed)
 }
 
 pub(super) fn blanks(
-    sheet: Node<'_, '_>,
+    source: &str,
     ns: &str,
     required: &std::collections::BTreeSet<(u32, u32)>,
 ) -> Result<String> {
-    let data = child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
+    let body = Blocks::split(source, List::Rows)?;
+    let frame = body.frame();
+    let doc = body.parse(&frame)?;
+    let sheet = root(&doc, ns, "worksheet")?;
     let mut changes = required
         .iter()
         .map(|&key| (key, Some(Value::Blank)))
         .collect::<Changes<'_>>();
+    let mut touched = required.iter().map(|key| key.0).collect::<Vec<_>>();
+    touched.dedup();
+    body.edit(
+        sheet,
+        &mut Edits::default(),
+        touches(&touched),
+        |block, _| {
+            let data = child(block.sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
+            let mut next = block.first;
+            for item in rows_from(data, block.first) {
+                let (row, node) = item?;
+                next = row + 1;
+                for cell in cells(node, row) {
+                    changes.remove(&(row, cell?.0));
+                }
+            }
+            Ok(next)
+        },
+    )?;
+    if changes.is_empty() {
+        return Ok(source.to_owned());
+    }
     let mut edits = Edits::default();
-    for item in rows(data) {
-        let (row, node) = item?;
-        for cell in cells(node, row) {
-            changes.remove(&(row, cell?.0));
-        }
+    if let Some(dim) = child(sheet, "dimension")? {
+        edits.replace(dim.range(), String::new());
     }
-    if !changes.is_empty() {
-        write_data(
-            data,
-            ns,
-            changes,
-            &[],
-            true,
-            &mut edits,
-            DateSystem::default(),
-        )?;
-        if let Some(dim) = child(sheet, "dimension")? {
-            edits.replace(dim.range(), String::new());
-        }
-    }
-    edits.apply(sheet.document().input_text())
+    let mut edits = body.frame_edits(edits);
+    let target = Target {
+        body: &body,
+        frame: sheet,
+        ns,
+        shared: &[],
+        system: DateSystem::default(),
+    };
+    write_data(&target, changes, true, &mut edits)?;
+    edits.apply(source)
 }

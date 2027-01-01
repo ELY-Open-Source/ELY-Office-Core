@@ -169,7 +169,7 @@ impl Engine {
             backend: self.backend(),
             limits: self.limits(),
             input_limits: InputLimits {
-                expanded_bytes: eoc_io::MAX_EXPANDED_BYTES,
+                expanded_bytes: eoc_io::MAX_PACKAGE_BYTES,
                 xml_depth: eoc_io::MAX_XML_DEPTH,
                 picture_bytes: crate::render::MAX_PIXEL_BYTES,
             },

@@ -456,7 +456,14 @@ fn platform_defaults_hold_at_their_exact_value() -> Result {
     let used = worker.quotas(session)?.last_task.used;
     let room = Quota::ExpandedBytes.platform_default() - used.get(Quota::ExpandedBytes);
     for (size, accepted) in [(room, true), (room + 1, false)] {
-        let padding = ("customXml/padding.bin".into(), vec![0; size as usize]);
+        // Noise in a small share of the bytes keeps the package below the compression limit.
+        let mut data = vec![0; size as usize];
+        let mut state = 1u32;
+        for byte in &mut data[..size as usize / 64] {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            *byte = (state >> 24) as u8;
+        }
+        let padding = ("customXml/padding.bin".into(), data);
         let bytes = repack(&base, |_, data| data, &[padding])?;
         let opened = worker.open_file(session, &folder.file("source", &bytes)?);
         assert_eq!(opened.is_ok(), accepted);

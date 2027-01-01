@@ -1,5 +1,6 @@
 //! Workbook edits project a single immutable source into one transaction.
 mod annotations;
+mod drawings;
 mod groups;
 mod order;
 mod references;
@@ -444,6 +445,7 @@ impl Change<'_> {
             }
         }
         self.annotations(model, &mut plans)?;
+        self.drawings(model, &mut plans)?;
         if let Self::Structure {
             sheet,
             axis,

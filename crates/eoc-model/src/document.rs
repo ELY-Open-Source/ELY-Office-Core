@@ -94,6 +94,11 @@ impl Snapshot {
         self.previous
     }
 
+    /// The document this content comes from, also for a preview, which has a version of its own.
+    pub fn origin(&self) -> DocumentId {
+        self.previous.document
+    }
+
     pub fn kind(&self) -> ChangeKind {
         self.kind
     }

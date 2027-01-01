@@ -7,6 +7,7 @@ use roxmltree::Node;
 use super::scope::area;
 use crate::odf::{self, CONTENT, DRAW, XLINK};
 use crate::opc::Opc;
+use crate::xml::blocks::{Blocks, List};
 use crate::{Conformance, DocumentApp, Error, FileFormat, Input, Package, Result, sheet, xml};
 
 /// A drawing the worksheet model does not hold. The rebuilt copy never contains it.
@@ -57,7 +58,8 @@ fn xlsx(package: &Package, class: Conformance) -> Result<Vec<Graphic>> {
     let (_, paths) = sheet::worksheets(&book)?;
     let mut out = Vec::new();
     for (&sheet, path) in package.base.model().order().iter().zip(&paths) {
-        let doc = xml::parse(book.xml(path)?)?;
+        let frame = Blocks::split(book.xml(path)?, List::Rows)?.frame();
+        let doc = xml::parse(&frame)?;
         let Some(link) = sheet::child(doc.root_element(), "drawing")? else {
             continue;
         };

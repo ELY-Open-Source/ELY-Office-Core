@@ -139,7 +139,7 @@ fn manifest_limits_and_unsupported_profiles_are_rejected_before_derivation() -> 
             b"",
         )
     };
-    let large = format!("manifest:size=\"{}\"", MAX_EXPANDED_BYTES + 1);
+    let large = format!("manifest:size=\"{}\"", crate::MAX_PACKAGE_BYTES + 1);
     let size = format!("manifest:size=\"{}\"", doc.len());
     for (from, at_limit) in [
         ("argon2-memory=\"128\"", "argon2-memory=\"262144\""),

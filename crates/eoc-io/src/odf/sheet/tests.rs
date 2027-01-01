@@ -1,6 +1,7 @@
 use eoc_model::{Capability, DiagnosticKind, Document, Location, ModelError};
 
 use super::*;
+use crate::odf::CONTENT;
 use crate::sheet::region;
 use crate::xml::parse;
 
@@ -612,5 +613,43 @@ fn repeated_font_runs_count_towards_the_expanded_sheet_limit() -> Result<()> {
         Err(Error::Limit)
     );
     assert!(model.order().is_empty());
+    Ok(())
+}
+
+#[test]
+fn content_too_large_to_rewrite_as_one_tree_refuses_edits_when_it_opens() -> Result<()> {
+    let format = DocumentApp::Table.odf(crate::OdfVersion::V1_4);
+    let (package, _) = crate::Package::create(format)?;
+    let content = package.parts.text(CONTENT)?.to_owned();
+    let used = parse(&content)?.descendants().count();
+    let end = content.rfind("</office:spreadsheet>").unwrap();
+    for (extra, editable) in [(-1isize, true), (0, true), (1, false)] {
+        let pad = (crate::xml::MAX_NODES / 2 - used).strict_add_signed(extra);
+        let (head, tail) = content.split_at(end);
+        let mut parts = package.parts.clone();
+        parts.set(CONTENT, [head, &"<!---->".repeat(pad), tail].concat())?;
+        let (package, doc) = crate::Package::open(&parts.encode()?)?;
+        let base = doc.snapshot()?;
+        let id = base.model().order()[0];
+        let mut changed = sheet(base.model(), 0)?.clone();
+        put(&mut changed, 3, 3, NEW)?;
+        let after = doc.edit(base.version(), |tx| tx.replace(id, Object::Table(changed)));
+        if !editable {
+            assert!(matches!(
+                after,
+                Err(ModelError::Restricted {
+                    reason: DiagnosticKind::UnsupportedObject,
+                    ..
+                })
+            ));
+            continue;
+        }
+        let (_, saved) = crate::Package::open(&package.encode(&after?)?)?;
+        let saved = saved.snapshot()?;
+        assert_eq!(
+            sheet(saved.model(), 0)?.value(3, 3),
+            CellValue::Text(NEW.into())
+        );
+    }
     Ok(())
 }

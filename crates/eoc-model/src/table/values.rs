@@ -62,6 +62,11 @@ struct Entry {
     number_format: Option<Arc<str>>,
 }
 
+impl crate::Table {
+    /// Memory of one stored cell without its text.
+    pub const CELL_BYTES: usize = size_of::<(Key, Entry)>();
+}
+
 impl Entry {
     fn input(&self) -> Option<crate::CalculatedValue> {
         use crate::CalculatedValue as Value;
@@ -208,7 +213,7 @@ impl Cells {
             Data::Formula(source) => source.len(),
             _ => 0,
         };
-        size_of::<(Key, Entry)>()
+        crate::Table::CELL_BYTES
             + entry.cell.text.len()
             + formula
             + entry.number_format.as_ref().map_or(0, |code| code.len())
@@ -515,6 +520,13 @@ impl Table {
             },
         )?;
         Ok(())
+    }
+
+    /// Cells whose content, kind or format differs, in row order. Shared blocks are not read.
+    pub fn changed_cells<'a>(&'a self, other: &'a Self) -> impl Iterator<Item = (u32, u32)> + 'a {
+        self.cells
+            .diff(&other.cells)
+            .map(crate::changes::changed_key)
     }
 
     pub fn same_value(&self, other: &Self, row: u32, column: u32) -> bool {

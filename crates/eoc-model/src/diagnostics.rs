@@ -483,6 +483,47 @@ pub(super) struct FontRun {
     source: FontSource,
 }
 
+/// Nearly every cell has one run, held inline. A vector would reserve a whole leaf for it.
+#[derive(Clone)]
+pub(super) enum FontRuns {
+    One(FontRun),
+    Many(Box<Vector<FontRun>>),
+}
+
+impl FontRuns {
+    fn iter(&self) -> impl Iterator<Item = &FontRun> {
+        let (one, many) = match self {
+            Self::One(run) => (Some(run), None),
+            Self::Many(runs) => (None, Some(runs)),
+        };
+        one.into_iter()
+            .chain(many.into_iter().flat_map(|runs| runs.iter()))
+    }
+
+    fn last(&self) -> Option<&FontRun> {
+        match self {
+            Self::One(run) => Some(run),
+            Self::Many(runs) => runs.back(),
+        }
+    }
+
+    fn last_mut(&mut self) -> Option<&mut FontRun> {
+        match self {
+            Self::One(run) => Some(run),
+            Self::Many(runs) => runs.back_mut(),
+        }
+    }
+
+    fn push(&mut self, run: FontRun) {
+        if let Self::One(first) = self {
+            *self = Self::Many(Box::new([first.clone()].into_iter().collect()));
+        }
+        if let Self::Many(runs) = self {
+            runs.push_back(run);
+        }
+    }
+}
+
 pub(crate) fn text(object: &Object) -> Option<&str> {
     match object {
         Object::Paragraph(s) => Some(s),
@@ -516,7 +557,7 @@ impl Model {
         &mut self,
         id: ObjectId,
         bytes: Range<usize>,
-        family: &str,
+        family: impl Into<Arc<str>>,
     ) -> Result<(), ModelError> {
         self.record_run((id, None), bytes, FontSource::Single(family.into()))
     }
@@ -561,7 +602,7 @@ impl Model {
         let styled = format.font_family.take();
         format.overlay(direct);
         if format.font_family.is_none() {
-            let faces = self.fonts.get(&(id, None)).and_then(|runs| runs.last());
+            let faces = self.fonts.get(&(id, None)).and_then(FontRuns::last);
             let family = match faces.map(|run| &run.source) {
                 Some(FontSource::Mark(faces)) => faces
                     .family('\r', self.theme())
@@ -582,7 +623,7 @@ impl Model {
         &mut self,
         cell: CellAddress,
         bytes: Range<usize>,
-        family: &str,
+        family: impl Into<Arc<str>>,
     ) -> Result<(), ModelError> {
         self.record_run(
             (cell.table, Some((cell.row, cell.column))),
@@ -612,13 +653,17 @@ impl Model {
         {
             return Err(ModelError::InvalidLocation);
         }
-        let runs = self.fonts.entry(key).or_default();
-        if let Some(last) = runs.back_mut() {
+        let Some(runs) = self.fonts.get_mut(&key) else {
+            self.fonts
+                .insert(key, FontRuns::One(FontRun { bytes, source }));
+            return Ok(());
+        };
+        if let Some(last) = runs.last_mut() {
             if matches!(last.source, FontSource::Mark(_)) {
                 return Err(ModelError::InvalidLocation);
             }
             if mark {
-                runs.push_back(FontRun { bytes, source });
+                runs.push(FontRun { bytes, source });
                 return Ok(());
             }
             if empty_word || last.bytes.end > bytes.start {
@@ -629,7 +674,7 @@ impl Model {
                 return Ok(());
             }
         }
-        runs.push_back(FontRun { bytes, source });
+        runs.push(FontRun { bytes, source });
         Ok(())
     }
 
@@ -672,7 +717,7 @@ impl Model {
     }
 }
 
-fn rebase(fonts: &mut OrdMap<FontKey, Vector<FontRun>>, key: FontKey, old: &str, new: &str) {
+fn rebase(fonts: &mut OrdMap<FontKey, FontRuns>, key: FontKey, old: &str, new: &str) {
     if old == new || !fonts.contains_key(&key) {
         return;
     }
@@ -680,7 +725,7 @@ fn rebase(fonts: &mut OrdMap<FontKey, Vector<FontRun>>, key: FontKey, old: &str,
 }
 
 pub(crate) fn rebase_edits(
-    fonts: &mut OrdMap<FontKey, Vector<FontRun>>,
+    fonts: &mut OrdMap<FontKey, FontRuns>,
     key: FontKey,
     edits: &[(Range<usize>, &str)],
     old: &str,
@@ -688,8 +733,8 @@ pub(crate) fn rebase_edits(
 ) {
     let Some(runs) = fonts.get(&key) else { return };
     let mut edge = crate::runs::map_edges(edits, old);
-    let mut next = Vector::new();
-    for run in runs {
+    let mut next = None::<FontRuns>;
+    for run in runs.iter() {
         let r = &run.bytes;
         let start = if r.start == 0 { 0 } else { edge(r.start) };
         let bytes = start..edge(r.end);
@@ -699,16 +744,20 @@ pub(crate) fn rebase_edits(
             || !bytes.is_empty()
             || (empty && r.start == 0 && matches!(run.source, FontSource::Word(_)))
         {
-            next.push_back(FontRun {
+            let run = FontRun {
                 bytes,
                 source: run.source.clone(),
-            });
+            };
+            match &mut next {
+                Some(runs) => runs.push(run),
+                None => next = Some(FontRuns::One(run)),
+            }
         }
     }
-    if next.is_empty() {
-        fonts.remove(&key);
+    if let Some(runs) = next {
+        fonts.insert(key, runs);
     } else {
-        fonts.insert(key, next);
+        fonts.remove(&key);
     }
 }
 
@@ -754,7 +803,7 @@ fn check_font(
 fn run_at<'a>(
     theme: Option<&'a Theme>,
     inherited: Option<&'a str>,
-    runs: Option<&'a Vector<FontRun>>,
+    runs: Option<&'a FontRuns>,
     formats: &'a [TextFormat],
     explicit: &'a [TextFormat],
     fallback: Option<&'a WordFonts>,
@@ -762,7 +811,7 @@ fn run_at<'a>(
     let mut overrides = formats.iter().peekable();
     let mut source = runs
         .into_iter()
-        .flatten()
+        .flat_map(FontRuns::iter)
         .filter(|run| !matches!(run.source, FontSource::Mark(_)))
         .peekable();
     let mut direct_fonts = explicit.iter().peekable();
@@ -937,7 +986,7 @@ fn check_runs<'a>(
     fonts: &BTreeMap<String, BTreeSet<char>>,
     text: &str,
     (inherited, theme, fallback): (Option<&'a str>, Option<&'a Theme>, Option<&'a WordFonts>),
-    runs: Option<&'a Vector<FontRun>>,
+    runs: Option<&'a FontRuns>,
     (formats, explicit): (&'a [TextFormat], &'a [TextFormat]),
     locate: impl Fn(Range<usize>, Arc<str>) -> Location,
 ) {

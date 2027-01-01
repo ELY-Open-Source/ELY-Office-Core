@@ -1,12 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use eoc_model::{CellRange, Chart, ChartKind, Model, Object, ObjectId};
 
-use super::{cells, child, root, rows, strings::editable_value, worksheets};
+use super::{cells, child, root, rows_from, strings::editable_value, worksheets};
 use crate::{
     Error, Parts, Result,
     opc::Opc,
-    xml::{Edits, parse},
+    xml::{
+        Edits,
+        blocks::{Blocks, List, Rows},
+    },
 };
 
 pub(crate) fn numbers(
@@ -62,12 +66,33 @@ pub(crate) fn numbers(
 }
 
 fn convert(source: &str, ns: &str, changed: &mut BTreeSet<(u32, u32)>) -> Result<String> {
-    let doc = parse(source)?;
+    let blocks = Blocks::split(source, List::Rows)?;
+    let frame = blocks.frame();
+    let doc = blocks.parse(&frame)?;
     let worksheet = root(&doc, ns, "worksheet")?;
-    let data = child(worksheet, "sheetData")?.ok_or(Error::InvalidXml)?;
     let mut edits = Edits::default();
-    for row in rows(data) {
+    let wanted: BTreeSet<u32> = changed.iter().map(|&(r, _)| r).collect();
+    let touched = |rows: Range<u32>| wanted.iter().any(|r| rows.contains(r));
+    blocks.edit(worksheet, &mut edits, touched, |block, edits| {
+        convert_rows(block, ns, changed, edits)
+    })?;
+    if !changed.is_empty() {
+        return Err(Error::Unrepresentable);
+    }
+    edits.apply(source)
+}
+
+fn convert_rows(
+    block: Rows<'_, '_>,
+    ns: &str,
+    changed: &mut BTreeSet<(u32, u32)>,
+    edits: &mut Edits,
+) -> Result<u32> {
+    let data = child(block.sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
+    let mut next = block.first;
+    for row in rows_from(data, block.first) {
         let (r, row) = row?;
+        next = r + 1;
         for cell in cells(row, r) {
             let (c, cell) = cell?;
             if !changed.remove(&(r, c)) {
@@ -95,8 +120,5 @@ fn convert(source: &str, ns: &str, changed: &mut BTreeSet<(u32, u32)>) -> Result
             edits.replace(item.range(), format!(r#"<v xmlns="{ns}">{text}</v>"#));
         }
     }
-    if !changed.is_empty() {
-        return Err(Error::Unrepresentable);
-    }
-    edits.apply(source)
+    Ok(next)
 }

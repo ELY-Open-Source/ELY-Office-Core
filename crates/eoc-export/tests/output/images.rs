@@ -1,5 +1,6 @@
 use super::*;
 use eoc_export::image::{ColorMode, ImageOptions, PageError, PageSet};
+use eoc_export::screen::{self, Window};
 use eoc_export::show::{self, Output};
 use eoc_export::{DocumentOutput, PageParity, PageSelection};
 use eoc_model::{Crop, DrawingStyle, Equation, Picture, Style};
@@ -319,4 +320,80 @@ fn slide_selection_keeps_physical_numbers_and_drops_other_pages_from_images_and_
         }),
         Err(PageError::Cancelled)
     ));
+}
+
+#[test]
+fn a_window_shows_exactly_the_pixels_of_that_part_of_the_whole_page() {
+    let mut model = Model::default();
+    let text = paragraph(&mut model, &"Window ".repeat(60));
+    let highlight = eoc_model::Format {
+        highlight_rgb: Some([0, 255, 0]),
+        ..Default::default()
+    };
+    model.set_text_format(text, 7..200, highlight).unwrap();
+    model
+        .insert(Object::Equation(Equation::Fraction {
+            numerator: Equation::Atom("1".into()).into(),
+            denominator: Equation::Atom("2".into()).into(),
+        }))
+        .unwrap();
+    for angle in [0, 30 * 60_000] {
+        let picture = Picture {
+            data: picture_data(halves().into()).unwrap(),
+            crop: Crop::default(),
+            alt_text: String::new(),
+        };
+        let drawing = model
+            .insert(Object::Drawing(Drawing {
+                left_emu: 0,
+                top_emu: 0,
+                width_emu: INCH,
+                height_emu: INCH / 2,
+                shape: Shape::Picture(picture),
+            }))
+            .unwrap();
+        let style = DrawingStyle {
+            angle,
+            ..Default::default()
+        };
+        model.set_drawing_style(drawing, style).unwrap();
+    }
+    let state = snapshot(model);
+    let mut fonts = fonts();
+    let mut pagination = eoc_doc::Pagination::default();
+    pagination
+        .through(&state, &mut fonts, &options(), 1)
+        .unwrap();
+    let page = pagination.page(&state, 1).unwrap();
+    assert_eq!((page.images.len(), page.equations.len()), (2, 1));
+    for dpi in [96., 131.7] {
+        let scale = dpi / INCH as f64;
+        let draw = |origin: [i64; 2], width, height| {
+            let window = Window {
+                origin,
+                width,
+                height,
+                scale,
+            };
+            screen::page(&state, &fonts, page, &window, [255; 4], &mut || false).unwrap()
+        };
+        let [width, height] = [page.width, page.height].map(|v| (v as f64 * scale) as u32);
+        let whole = draw([0; 2], width, height);
+        // Window edges at every step cut each letter, the formula and both pictures somewhere.
+        for step in 0..23 {
+            let origin = [step * 37 - 20, step * 23 - 15];
+            let part = draw(origin, 150, 90);
+            for (at, shown) in part.rgba.as_chunks::<4>().0.iter().enumerate() {
+                let x = origin[0] + (at % 150) as i64;
+                let y = origin[1] + (at / 150) as i64;
+                let inside =
+                    (0..i64::from(width)).contains(&x) && (0..i64::from(height)).contains(&y);
+                if inside {
+                    let expected = (y as usize * width as usize + x as usize) * 4;
+                    let expected = &whole.rgba[expected..expected + 4];
+                    assert_eq!(shown, expected, "dpi {dpi} {origin:?} at {x},{y}");
+                }
+            }
+        }
+    }
 }

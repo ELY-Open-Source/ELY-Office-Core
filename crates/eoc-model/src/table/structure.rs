@@ -259,6 +259,7 @@ impl Table {
             || !self.pivots().is_empty()
             || !self.structured_tables().is_empty()
             || !self.filters().is_empty()
+            || !self.drawings().is_empty()
         {
             return Err(TableError::InvalidLayout);
         }

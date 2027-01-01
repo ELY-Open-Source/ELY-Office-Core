@@ -299,6 +299,7 @@ fn dynamic_array_expands_shrinks_and_yields_to_real_input_on_reopen() -> Result<
             CellValue::Text(ORIGINAL.into())
         );
         assert_eq!(state.model().formula_cache(pos(check_id, 1, 4)), None);
+        assert_eq!(state.model().formula_cache(pos(check_id, 0, 0)), None);
         doc.edit(blocked.version(), |tx| {
             edit::set_value(tx, blocker, CellValue::Blank)
         })?;
@@ -308,6 +309,86 @@ fn dynamic_array_expands_shrinks_and_yields_to_real_input_on_reopen() -> Result<
             Some(&Value::Number(21.))
         );
         assert_eq!(ready.confirmed_result(blocker), Some(&Value::Number(6.)));
+    }
+    Ok(())
+}
+
+#[test]
+fn formulas_that_inherit_a_blocked_array_save_without_a_cache_on_any_sheet() -> Result<()> {
+    for class in [Strict, Transitional] {
+        let mut session = Session::default();
+        let key = session.create(Xlsx(class))?;
+        let doc = session.document(key)?;
+        let start = doc.snapshot()?;
+        let first = start.model().order()[0];
+        let mut second = None;
+        doc.edit(start.version(), |tx| {
+            eoc::table::workbook::rename_sheet(tx, first, "One")?;
+            let other = eoc::table::workbook::add_sheet(tx, "Two")?;
+            second = Some(other);
+            edit::set_value(
+                tx,
+                pos(first, 0, 3),
+                CellValue::Formula("=SEQUENCE(3)".into()),
+            )?;
+            for (row, source) in ["=SUM(One!D1#)", "=One!D1+1", "=2*3"]
+                .into_iter()
+                .enumerate()
+            {
+                let cell = pos(other, row as u32, 0);
+                edit::set_value(tx, cell, CellValue::Formula(source.into()))?;
+            }
+            Ok(())
+        })?;
+        let other = second.unwrap();
+        let mut calc = Calculator::default();
+        let good = recalc(&mut calc, doc, Command::Full)?;
+        let bytes = session.encode(&good, SaveTarget::NewFile)?;
+        assert_eq!(
+            good.confirmed_result(pos(other, 0, 0)),
+            Some(&Value::Number(6.))
+        );
+
+        // The saved file holds usable caches. Blocking the array has to remove the old ones.
+        let (package, doc) = Package::open(&bytes)?;
+        let loaded = doc.snapshot()?;
+        let [first, other] = loaded.model().order() else {
+            panic!()
+        };
+        let (first, other) = (*first, *other);
+        let old = loaded.model().formula_cache(pos(other, 1, 0));
+        assert_eq!(old, Some(&Value::Number(2.)));
+        doc.edit(loaded.version(), |tx| {
+            edit::set_value(tx, pos(first, 1, 3), CellValue::Number(9.))
+        })?;
+        let mut calc = Calculator::default();
+        let blocked = recalc(&mut calc, &doc, Command::Full)?;
+        let error = Value::Error("#SPILL!".into());
+        for row in 0..2 {
+            assert_eq!(blocked.confirmed_result(pos(other, row, 0)), Some(&error));
+        }
+        let (_, reopened) = Package::open(&package.encode(&blocked)?)?;
+        let saved = reopened.snapshot()?;
+        let [first, other] = saved.model().order() else {
+            panic!()
+        };
+        let (first, other) = (*first, *other);
+        assert!(saved.model().calculation_settings().full_calc_on_load);
+        for (row, expected) in [None, None, Some(Value::Number(6.))].iter().enumerate() {
+            let cache = saved.model().formula_cache(pos(other, row as u32, 0));
+            assert_eq!(cache, expected.as_ref(), "{row}");
+        }
+        let mut calc = Calculator::default();
+        let again = recalc(&mut calc, &reopened, Command::Full)?;
+        assert_eq!(again.confirmed_result(pos(other, 0, 0)), Some(&error));
+        reopened.edit(again.version(), |tx| {
+            edit::set_value(tx, pos(first, 1, 3), CellValue::Blank)
+        })?;
+        let ready = recalc(&mut calc, &reopened, Command::Edit)?;
+        for (row, expected) in [6., 2.].into_iter().enumerate() {
+            let cell = pos(other, row as u32, 0);
+            assert_eq!(ready.confirmed_result(cell), Some(&Value::Number(expected)));
+        }
     }
     Ok(())
 }

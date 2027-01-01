@@ -1,5 +1,10 @@
 //! Finished page surfaces shared by image export, preview and print.
-use super::{MAX_PIXEL_BYTES, Result, multiply, paths, paths::color, picture, text::GlyphCanvas};
+use super::{
+    MAX_PIXEL_BYTES, Result, multiply, paths,
+    paths::color,
+    picture,
+    text::{GlyphCanvas, paste, surface},
+};
 use crate::math::MathLayout;
 use crate::{DevicePoint, DeviceRect, ImagePage, Rect, RenderError, Rotation};
 use eoc_model::memory::pledge;
@@ -15,6 +20,15 @@ impl GlyphCanvas {
         let mut canvas = Self::new(width, height, MAX_PIXEL_BYTES)?;
         canvas.0.fill(Color::from_rgba8(r, g, b, a));
         Ok(canvas)
+    }
+
+    /// Shows the part of a page whose top left pixel is `origin`. Lines, formulas and pictures are
+    /// then placed in page pixels, and every part of a page gets the pixels of the whole page.
+    pub fn window(width: u32, height: u32, rgba: [u8; 4], origin: [i64; 2]) -> Result<Self> {
+        Ok(Self {
+            2: Some(origin),
+            ..Self::filled(width, height, rgba)?
+        })
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -87,10 +101,25 @@ impl GlyphCanvas {
             (placed[0] * cos.abs() + placed[1] * sin.abs()) * 0.5,
             (placed[0] * sin.abs() + placed[1] * cos.abs()) * 0.5,
         ];
+        let window = self.2.unwrap_or_default();
         let page = [f64::from(self.0.width()), f64::from(self.0.height())];
-        if (0..2).any(|i| origin[i] + reach[i] <= 0. || origin[i] - reach[i] >= page[i]) {
+        if (0..2).any(|i| {
+            let at = origin[i] - window[i] as f64;
+            at + reach[i] <= 0. || at - reach[i] >= page[i]
+        }) {
             return Ok(());
         }
+        let low = std::array::from_fn(|i| origin[i] - reach[i]);
+        let high = std::array::from_fn(|i| origin[i] + reach[i]);
+        // Snapped pictures copy whole pixels, so only a turned one depends on where it is cut.
+        let mut own = match self.2 {
+            Some(window) if !aligned => surface(&self.0, window, [low, high])?,
+            _ => None,
+        };
+        let corner = own
+            .as_ref()
+            .map_or(window.map(|v| v as f64), |(_, start)| *start);
+        origin = std::array::from_fn(|i| origin[i] - corner[i]);
         let [width, height] = placed.map(|v| v.ceil() as u32);
         let mut source = Self::new(width, height, MAX_PIXEL_BYTES)?;
         picture::draw(&mut source.0, picture, 0, fonts)?;
@@ -127,7 +156,11 @@ impl GlyphCanvas {
         };
         let area = tiny_skia::Rect::from_xywh(0., 0., width as f32, height as f32)
             .ok_or(RenderError::InvalidGeometry)?;
-        self.0.fill_rect(area, &paint, transform, None);
+        let target = own.as_mut().map_or(&mut self.0, |(own, _)| &mut own.0);
+        target.fill_rect(area, &paint, transform, None);
+        if let Some((own, start)) = &own {
+            paste(&mut self.0, window, own, *start);
+        }
         Ok(())
     }
 
@@ -190,12 +223,28 @@ impl GlyphCanvas {
         if !origin.x.is_finite() || !origin.y.is_finite() || !scale.is_finite() || scale <= 0. {
             return Err(RenderError::InvalidGeometry);
         }
-        layout.draw(
-            &mut self.0,
-            &color([r, g, b, 255]),
-            Transform::from_translate(origin.x as f32, origin.y as f32),
-            scale,
-        );
+        let paint = color([r, g, b, 255]);
+        let Some(window) = self.2 else {
+            let place = Transform::from_translate(origin.x as f32, origin.y as f32);
+            layout.draw(&mut self.0, &paint, place, scale);
+            return Ok(());
+        };
+        let height = layout.height_emu() as f64 * scale;
+        // Slanted letters and accents can reach a little out of the formula's box.
+        let spare = height * 0.25;
+        let low = [origin.x - spare, origin.y - spare];
+        let high = [
+            origin.x + layout.width_emu() as f64 * scale + spare,
+            origin.y + height + spare,
+        ];
+        if let Some((mut own, start)) = surface(&self.0, window, [low, high])? {
+            let place = Transform::from_translate(
+                (origin.x - start[0]) as f32,
+                (origin.y - start[1]) as f32,
+            );
+            layout.draw(&mut own.0, &paint, place, scale);
+            paste(&mut self.0, window, &own, start);
+        }
         Ok(())
     }
 

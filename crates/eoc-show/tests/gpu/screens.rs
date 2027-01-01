@@ -1,10 +1,10 @@
-//! Shows every scene of a test on each real device.
+//! Shows every scene of a test on each real device and compares it with the CPU picture.
 use std::cell::RefCell;
 
 use eoc_render::gpu::{Delivery, Drawing, Gpu, Limits, Presenter};
 use eoc_render::{PixelFormat, Scene};
 
-use super::device::{gpus, next, presenter, read};
+use super::device::{compare, gpus, next, presenter, read};
 
 struct Screen {
     gpu: Gpu,
@@ -16,8 +16,7 @@ thread_local! {
     static SCREENS: RefCell<Option<Vec<Screen>>> = const { RefCell::new(None) };
 }
 
-/// Passes the finished pixels of each device to `test`.
-pub fn each(scene: &Scene, mut test: impl FnMut(&str, &[u8])) {
+pub fn check(scene: &Scene, expected: &[u8]) {
     SCREENS.with_borrow_mut(|screens| {
         let screens = screens.get_or_insert_with(|| {
             let open = |gpu: Gpu| Screen {
@@ -35,7 +34,8 @@ pub fn each(scene: &Scene, mut test: impl FnMut(&str, &[u8])) {
                 Delivery::Tiles(_) => panic!("{:?}", screen.presenter.status()),
             }
             assert_ne!(screen.presenter.status().drawing, Drawing::Cpu);
-            test(&format!("{:?}", screen.gpu.info().backend), &screen.shown);
+            let name = format!("{:?}", screen.gpu.info().backend);
+            compare(&name, &screen.shown, expected, 2, 8);
         }
     });
 }

@@ -1,5 +1,5 @@
 //! Page images. Every surface renders the pages already fixed by layout, at any resolution.
-mod document;
+pub(crate) mod document;
 mod encode;
 pub(crate) use document::snap;
 
@@ -11,6 +11,7 @@ use eoc_model::{ObjectId, Version};
 use eoc_render::{ImagePage, RenderError};
 
 use crate::print::PrintError;
+use crate::screen::Window;
 use crate::sheet::{SheetError, SheetPages};
 use crate::{DocumentOutput, OutputError, PageSelection, PdfError, PrintJob, show};
 
@@ -113,6 +114,11 @@ pub(crate) struct Resolution(u64);
 impl Resolution {
     pub fn dpi(dpi: u32) -> Option<Self> {
         (dpi != 0).then_some(Self(u64::from(dpi) * 1000))
+    }
+
+    pub fn of_scale(scale: f64) -> Option<Self> {
+        let value = (scale * (INCH * 1000) as f64).round();
+        (1. ..=1e15).contains(&value).then_some(Self(value as u64))
     }
 
     /// Rounds down, so a page fitted to an area never exceeds it.
@@ -468,7 +474,15 @@ impl<'a> PageSet<'a> {
         match &mut self.source {
             Source::Document(job) => {
                 let page = job.pages().get(index).ok_or(PageError::InvalidPage)?;
-                document::render(job, page, resolution, background, cancelled)
+                let size = [page.width, page.height].map(|v| u64::try_from(v).unwrap_or(0));
+                let (width, height) = resolution.page(size)?;
+                let window = Window {
+                    origin: [0; 2],
+                    width,
+                    height,
+                    scale: resolution.scale(),
+                };
+                document::render(job, page, &window, background, cancelled)
             }
             Source::Sheets(pages) => pages.render(index, resolution, background, cancelled),
             Source::Slides(pages) => {

@@ -4,6 +4,8 @@ mod content;
 mod memory;
 #[path = "operations/playback.rs"]
 mod playback;
+#[path = "operations/reuse.rs"]
+mod reuse;
 #[path = "operations/runtime.rs"]
 mod runtime;
 #[path = "operations/schedule.rs"]

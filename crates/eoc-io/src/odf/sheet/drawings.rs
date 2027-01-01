@@ -1,6 +1,7 @@
 //! ODF 1.4 Part 3 §§9.2.8, 10.3 and 19.627–19.629. Drawings are shown and stay as stored.
 use eoc_model::{
-    CellPoint, Drawing, DrawingAnchor, DrawingStyle, ObjectId, Shape, SheetDrawing, SheetGraphic,
+    CellPoint, Drawing, DrawingAnchor, DrawingFollow, DrawingStyle, ObjectId, Shape, SheetDrawing,
+    SheetGraphic,
 };
 use roxmltree::Node;
 
@@ -131,6 +132,7 @@ impl<'a, 'i> Reader<'a, 'i> {
                 .unwrap_or("")
                 .to_owned()
         };
+        let display = node.attribute((DRAW, "display"));
         let name = node.attribute((DRAW, "name")).unwrap_or("").to_owned();
         let mut alt_text = text("desc");
         if alt_text.is_empty() {
@@ -145,7 +147,9 @@ impl<'a, 'i> Reader<'a, 'i> {
             anchor,
             graphic,
             partial,
-            printed: true,
+            follow: DrawingFollow::Resize,
+            visible: matches!(display, None | Some("always" | "screen")),
+            printed: matches!(display, None | Some("always" | "printer")),
         })
     }
 

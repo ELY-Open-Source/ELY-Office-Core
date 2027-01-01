@@ -275,6 +275,7 @@ impl Pager<'_> {
                     cluster.start -= left;
                 }
             }
+            group.shrink_to_fit();
             part.clusters = group.into();
             let source = delta.map(|d| {
                 (part.bytes.start as i64 + d) as usize..(part.bytes.end as i64 + d) as usize

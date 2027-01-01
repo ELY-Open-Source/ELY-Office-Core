@@ -3,8 +3,8 @@ use std::io::{Cursor, Read, Write};
 use std::num::NonZeroU32;
 
 use eoc::model::{
-    Banner, BannerItem, BannerRun, BannerStyle, Format, PageBanners, Script, SheetBanners,
-    SheetPrintSettings, Snapshot, Underline,
+    Banner, BannerItem, BannerRun, BannerStyle, DiagnosticKind, Format, Location, PageBanners,
+    Script, SheetBanners, SheetPrintSettings, Snapshot, Underline,
 };
 use eoc::table::{print::set_settings, workbook};
 use eoc::{SaveTarget, Session};
@@ -330,6 +330,39 @@ fn open_document_text_fields_and_heights_are_read_from_the_page_style() -> Resul
         assert!(settings.banners.even.is_none());
         assert!(settings.banners.odd.footer.is_empty());
         assert_eq!(settings.margins[0], 1_000_800);
+    }
+    Ok(())
+}
+
+#[test]
+fn spreadsheet_codes_that_cannot_be_read_stay_in_the_file() -> Result<()> {
+    let codes = "<oddHeader>R&amp;Kay</oddHeader><oddFooter>&amp;99999999999 x</oddFooter>";
+    for format in xlsx() {
+        let bytes = save(format, SheetPrintSettings::default())?;
+        let sheet = part(&bytes, SHEET).replace(
+            "</worksheet>",
+            &format!("<headerFooter>{codes}</headerFooter></worksheet>"),
+        );
+        let mut session = Session::default();
+        let file = session.open_bytes(&with_part(&bytes, SHEET, &sheet))?;
+        let doc = session.document(file)?;
+        let state = doc.snapshot()?;
+        let id = state.model().order()[0];
+        assert!(print(&state).banners.is_empty());
+        assert!(state.model().diagnostics().any(|d| {
+            d.kind == DiagnosticKind::UnknownLayoutOption && d.location == Location::Object(id)
+        }));
+        let mut target = print(&state);
+        target.margins[0] += 360_000;
+        let moved = doc.edit(state.version(), |tx| set_settings(tx, id, target.clone()))?;
+        let saved = session.encode(&moved, SaveTarget::NewFile)?;
+        assert!(part(&saved, SHEET).contains(codes), "{format:?}");
+        assert_eq!(print(&open(&saved)?), target);
+        // One new header would leave the unread footer beside it.
+        target.banners.odd.header.sections[0].push(text("new"));
+        let mixed = doc.edit(moved.version(), |tx| set_settings(tx, id, target))?;
+        let refused = session.encode(&mixed, SaveTarget::NewFile);
+        assert!(matches!(refused, Err(Error::Unrepresentable)));
     }
     Ok(())
 }

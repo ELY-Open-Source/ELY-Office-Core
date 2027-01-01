@@ -1,5 +1,6 @@
 use roxmltree::Node;
 
+use super::blocks::{self, Blocks, List};
 use super::mce::MC;
 use super::{Edits, children, escape, parse, selected};
 use crate::{Conformance, Error, MAX_EXPANDED_BYTES, Result};
@@ -246,6 +247,25 @@ pub(crate) fn sync(original: &str, updated: &str) -> Result<Option<String>> {
     if original == updated {
         return Ok(None);
     }
+    let (old, new) = (
+        Blocks::split(original, List::Rows)?,
+        Blocks::split(updated, List::Rows)?,
+    );
+    if [&old, &new]
+        .iter()
+        .any(|part| part.is_split() && !part.items().contains("AlternateContent"))
+    {
+        // The rows hold no alternates. A list too short to split stays in its frame.
+        let merged = sync_tree(&old.frame(), &new.frame())?;
+        return match merged {
+            Some(frame) if new.is_split() => blocks::join(&frame, new.items()).map(Some),
+            merged => Ok(merged),
+        };
+    }
+    sync_tree(original, updated)
+}
+
+fn sync_tree(original: &str, updated: &str) -> Result<Option<String>> {
     let before = parse(original)?;
     let after = parse(updated).map_err(|error| match error {
         Error::InvalidXml | Error::Unsupported => Error::Unrepresentable,

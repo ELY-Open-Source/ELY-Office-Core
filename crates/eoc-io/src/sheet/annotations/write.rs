@@ -1,4 +1,5 @@
 use super::*;
+use crate::xml::blocks::{Blocks, List};
 use crate::xml::{Edits, escape};
 use std::collections::BTreeMap;
 
@@ -456,10 +457,10 @@ pub(super) fn patch<'a>(
         .map(|k| k.sheet)
         .collect();
     for owner in owners {
-        let donor = original(owner)?;
-        let doc = xml::parse(donor)?;
+        let donor = Blocks::split(original(owner)?, List::Rows)?.frame();
+        let doc = xml::parse(&donor)?;
         let source = verified(before, owner, doc.root_element(), Some(styles))?;
-        let projected = render(source, model, &mut pending, donor, styles)?;
+        let projected = render(source, model, &mut pending, &donor, styles)?;
         output = copy::insert(&projected, &output)?;
     }
     if !pending.lines.is_empty() || !pending.rules.is_empty() {

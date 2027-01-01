@@ -161,6 +161,13 @@ impl Model {
                         return Err(ModelError::ObjectInUse { target, source });
                     }
                 }
+                for range in table.plotted_ranges() {
+                    if range.table == target
+                        && !matches!(replacement, Some(Object::Table(next)) if range.fits(next))
+                    {
+                        return Err(ModelError::ObjectInUse { target, source });
+                    }
+                }
             }
         }
         Ok(())

@@ -6,6 +6,7 @@ pub mod image;
 mod pdf;
 pub mod print;
 mod range;
+pub mod screen;
 pub mod sheet;
 pub mod show;
 mod structure;

@@ -109,6 +109,7 @@ pub(super) fn read(
     id: ObjectId,
     path: &str,
     sheet: Node<'_, '_>,
+    bytes: Range<usize>,
     remaining: &mut usize,
     styles: &Differentials,
 ) -> Result<()> {
@@ -130,7 +131,7 @@ pub(super) fn read(
                 DiagnosticKind::UnsupportedObject,
                 Location::Source {
                     part: path.into(),
-                    bytes: sheet.range(),
+                    bytes,
                     object: Some(id),
                 },
             )?;
@@ -307,10 +308,12 @@ pub(super) fn write<'a>(
     } else if new.annotations().is_empty() {
         return Ok(xml);
     }
-    let document = xml::parse(&xml)?;
-    let source = match source_id {
-        Some(source) => verified(before, source, document.root_element(), Some(styles))?,
-        None => Source::default(),
-    };
-    write::patch(source, before, after, id, &xml, original, styles)
+    xml::blocks::in_frame(xml, |xml| {
+        let document = xml::parse(&xml)?;
+        let source = match source_id {
+            Some(source) => verified(before, source, document.root_element(), Some(styles))?,
+            None => Source::default(),
+        };
+        write::patch(source, before, after, id, &xml, original, styles)
+    })
 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::xml;
 use crate::{Conformance, FileFormat, Package};
 use eoc_model::{CellDirection, EMU_PER_LOGICAL_PX, EMU_PER_PT, EMU_PER_TWIP, GridPanes, Object};
 
@@ -12,7 +13,10 @@ const CLASSES: [Conformance; 2] = [Conformance::Strict, Conformance::Transitiona
 fn load(source: &str, formats: &Formats<'_>) -> Result<Table> {
     let doc = xml::parse(source)?;
     let mut table = Table::new(ROWS, COLUMNS)?;
-    read(doc.root_element(), &mut table, formats)?;
+    let sheet = doc.root_element();
+    let mut reader = Reader::new(sheet, formats)?;
+    reader.rows(sheet, 0, &mut table, formats)?;
+    reader.finish(sheet, &mut table, formats)?;
     Ok(table)
 }
 
@@ -85,7 +89,9 @@ fn allocated_cells_use_their_own_xf_and_unallocated_cells_inherit_row_then_colum
             <row r="3" s="3" customFormat="true"><c r="C3" s="1"/><c r="D3" s="0"/></row>
             <row r="4" s="3" customFormat="0"/></sheetData></worksheet>"#
         );
-        formats.load(xml::parse(&text)?.root_element())?;
+        let doc = crate::xml::parse(&text)?;
+        formats.load_columns(doc.root_element())?;
+        formats.load_rows(doc.root_element(), 0)?;
         let table = load(&text, &formats)?;
         let grid = table.grid().unwrap();
         assert_eq!(grid.direction(0, 1), CellDirection::RightToLeft);

@@ -7,6 +7,7 @@ use roxmltree::Node;
 use super::{child, children};
 use crate::external::{WorkbookSource, reset_workbook_cache, workbook_sources};
 use crate::opc::{self, Opc, relationship};
+use crate::xml::blocks::{Blocks, List};
 use crate::xml::{self, Edits, escape, parse};
 use crate::{Error, MAX_EXPANDED_BYTES, Parts, Result};
 
@@ -170,38 +171,47 @@ fn invalidate(parts: &mut Parts, changed: &BTreeSet<usize>) -> Result<()> {
         if !source.contains('[') && !source.contains("&#") {
             continue;
         }
-        let doc = parse(source)?;
-        let root = doc.root_element();
-        let data = child(root, "sheetData")?.ok_or(Error::InvalidXml)?;
+        let body = Blocks::split(source, List::Rows)?;
+        let frame = body.frame();
+        let doc = body.parse(&frame)?;
         let mut edits = Edits::default();
         let mut modified = false;
-        for row in children(data, "row") {
-            for cell in children(row, "c") {
-                let Some(f) = child(cell, "f")? else { continue };
-                let formula = f
-                    .descendants()
-                    .filter(Node::is_text)
-                    .filter_map(|n| n.text())
-                    .collect::<String>();
-                if !references(&formula, |index| changed.contains(&index))? {
-                    continue;
+        body.edit(
+            doc.root_element(),
+            &mut edits,
+            |_| true,
+            |block, edits| {
+                let data = child(block.sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
+                for row in children(data, "row") {
+                    for cell in children(row, "c") {
+                        let Some(f) = child(cell, "f")? else { continue };
+                        let formula = f
+                            .descendants()
+                            .filter(Node::is_text)
+                            .filter_map(|n| n.text())
+                            .collect::<String>();
+                        if !references(&formula, |index| changed.contains(&index))? {
+                            continue;
+                        }
+                        require(
+                            super::cache::ordinary(cell)?
+                                && row.parent() == Some(data)
+                                && cell.parent() == Some(row),
+                        )?;
+                        if let Some(v) = child(cell, "v")? {
+                            require(
+                                v.parent() == Some(cell)
+                                    && super::strings::plain_value(v)
+                                    && v.range().start >= f.range().end,
+                            )?;
+                            edits.replace(v.range(), String::new());
+                            modified = true;
+                        }
+                    }
                 }
-                require(
-                    super::cache::ordinary(cell)?
-                        && row.parent() == Some(data)
-                        && cell.parent() == Some(row),
-                )?;
-                if let Some(v) = child(cell, "v")? {
-                    require(
-                        v.parent() == Some(cell)
-                            && super::strings::plain_value(v)
-                            && v.range().start >= f.range().end,
-                    )?;
-                    edits.replace(v.range(), String::new());
-                    modified = true;
-                }
-            }
-        }
+                Ok(block.first)
+            },
+        )?;
         if modified {
             parts.set(&path, edits.apply(source)?)?;
         }
@@ -220,30 +230,41 @@ fn unused(book: &Opc<'_>, parts: &Parts, first_removed: usize) -> Result<()> {
         if !source.contains('[') && !source.contains("&#") {
             continue;
         }
-        let doc = parse(source)?;
-        for n in doc.descendants().filter(Node::is_element) {
-            if matches!(
-                n.tag_name().name(),
-                "f" | "formula"
-                    | "formula1"
-                    | "formula2"
-                    | "definedName"
-                    | "calculatedColumnFormula"
-                    | "totalsRowFormula"
-            ) {
-                let value = n
-                    .descendants()
-                    .filter(Node::is_text)
-                    .filter_map(|t| t.text())
-                    .collect::<String>();
-                require(!references(&value, |n| n >= first_removed)?)?;
+        let body = Blocks::split(source, List::Rows)?;
+        let frame = body.frame();
+        let doc = body.parse(&frame)?;
+        let check = |root: Node<'_, '_>| -> Result<()> {
+            for n in root.descendants().filter(Node::is_element) {
+                if matches!(
+                    n.tag_name().name(),
+                    "f" | "formula"
+                        | "formula1"
+                        | "formula2"
+                        | "definedName"
+                        | "calculatedColumnFormula"
+                        | "totalsRowFormula"
+                ) {
+                    let value = n
+                        .descendants()
+                        .filter(Node::is_text)
+                        .filter_map(|t| t.text())
+                        .collect::<String>();
+                    require(!references(&value, |n| n >= first_removed)?)?;
+                }
+                for a in n.attributes().filter(|a| {
+                    matches!(a.name(), "refersTo" | "formula" | "location" | "sourceName")
+                }) {
+                    require(!references(a.value(), |n| n >= first_removed)?)?;
+                }
             }
-            for a in n
-                .attributes()
-                .filter(|a| matches!(a.name(), "refersTo" | "formula" | "location" | "sourceName"))
-            {
-                require(!references(a.value(), |n| n >= first_removed)?)?;
-            }
+            Ok(())
+        };
+        check(doc.root_element())?;
+        if body.is_split() {
+            body.visit(path, doc.root_element(), |sheet, first, _| {
+                check(sheet)?;
+                Ok(first)
+            })?;
         }
     }
     Ok(())

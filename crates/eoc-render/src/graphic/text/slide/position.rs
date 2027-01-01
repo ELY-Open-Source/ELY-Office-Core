@@ -113,7 +113,7 @@ impl SlideTextLine {
                 } else {
                     // The stored pen offsets are visual. Emit source order for selectable text.
                     line.clusters.sort_unstable_by_key(|c| c.bytes.start);
-                    let clusters = std::mem::take(&mut line.clusters);
+                    let clusters = std::mem::take(&mut line.clusters).into_vec();
                     for mut c in clusters {
                         let mut run = fragment(LineBox {
                             bytes: c.bytes.clone(),

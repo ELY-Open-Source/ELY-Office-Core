@@ -19,17 +19,16 @@ mod hit;
 mod part;
 mod paths;
 pub use hit::{SlideHit, SlideHitMap, SlideRegion};
-pub use paths::{gradient_color, paint_border};
+pub use paths::gradient_color;
 mod picture;
 use crate::display::Part;
 use part::Choice;
-pub use picture::{is_vector, paint_picture, picture_layer};
 mod shadow;
 mod surface;
 mod text;
 pub(crate) use text::Outline;
 pub use text::{
-    GlyphCanvas, Letters, PositionedSlideLine, SlideTextInk, SlideTextLine, layout_slide_text,
+    GlyphCanvas, PositionedSlideLine, SlideTextInk, SlideTextLine, layout_slide_text,
     styled_ranges, text_style,
 };
 
@@ -226,7 +225,7 @@ pub(crate) struct Builder<'a> {
     fonts: &'a mut Fonts,
     scale: f64,
     remaining: usize,
-    pub(crate) notices: Vec<(ObjectId, ImageNotice)>,
+    notices: Vec<(ObjectId, ImageNotice)>,
 }
 
 fn bounds(drawing: &Drawing) -> Result<Rect> {
@@ -384,6 +383,21 @@ impl<'a> Builder<'a> {
             remaining: MAX_PIXEL_BYTES,
             notices: Vec::new(),
         }
+    }
+
+    /// Pixel bytes left for the objects of this frame.
+    pub(crate) fn remaining(&self) -> usize {
+        self.remaining
+    }
+
+    pub(crate) fn spend(&mut self, bytes: usize) -> Result<()> {
+        let left = self.remaining.checked_sub(bytes);
+        self.remaining = left.ok_or(RenderError::ResourceLimit)?;
+        Ok(())
+    }
+
+    pub(crate) fn take_notices(&mut self) -> Vec<(ObjectId, ImageNotice)> {
+        std::mem::take(&mut self.notices)
     }
 
     pub(crate) fn prepare(&mut self, draw: Draw) -> Result<(Command, Ink)> {

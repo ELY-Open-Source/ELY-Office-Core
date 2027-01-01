@@ -12,7 +12,7 @@ use zip::{CompressionMethod, ZipArchive};
 
 use crate::odf::{CONTENT, INDEX, MANIFEST, MIME, manifest_entry};
 use crate::parts::{tail, validate_entry};
-use crate::{Error, MAX_EXPANDED_BYTES, Result, xml};
+use crate::{Error, MAX_EXPANDED_BYTES, MAX_PACKAGE_BYTES, Result, xml};
 
 #[cfg(test)]
 mod tests;
@@ -26,7 +26,7 @@ type Archive<'a> = ZipArchive<Cursor<&'a [u8]>>;
 
 fn limits() -> DecryptLimits {
     DecryptLimits::default()
-        .with_max_output_bytes(MAX_EXPANDED_BYTES as u64)
+        .with_max_output_bytes(MAX_PACKAGE_BYTES as u64)
         .with_argon2_max_m_kib((MAX_EXPANDED_BYTES / 1024) as u32)
 }
 
@@ -62,7 +62,7 @@ fn text(zip: &mut Archive<'_>, path: &str, limit: usize) -> Result<String> {
 }
 
 fn package(data: &[u8], outer: bool) -> Result<Package> {
-    if data.len() > MAX_EXPANDED_BYTES {
+    if data.len() > MAX_PACKAGE_BYTES {
         return Err(Error::Limit);
     }
     let mut zip = ZipArchive::new(Cursor::new(data))?;
@@ -77,7 +77,7 @@ fn package(data: &[u8], outer: bool) -> Result<Package> {
         return Err(Error::Unsupported);
     }
     let mut files = BTreeMap::new();
-    let mut remaining = MAX_EXPANDED_BYTES;
+    let mut remaining = MAX_PACKAGE_BYTES;
     for index in 0..zip.len() {
         let file = zip.by_index_raw(index)?;
         let name = validate_entry(&file)?;
@@ -99,7 +99,7 @@ fn package(data: &[u8], outer: bool) -> Result<Package> {
     }
     Ok(Package {
         files,
-        expanded: MAX_EXPANDED_BYTES - remaining,
+        expanded: MAX_PACKAGE_BYTES - remaining,
         mime: text(&mut zip, MIME, 1024)?,
         manifest: text(&mut zip, INDEX, MAX_MANIFEST)?,
     })
@@ -298,7 +298,7 @@ fn profile(data: &[u8]) -> Result<Profile> {
                 .attribute((MANIFEST, "size"))
                 .and_then(|s| s.parse::<usize>().ok())
                 .ok_or(Error::InvalidPackage)?;
-            if size > MAX_EXPANDED_BYTES {
+            if size > MAX_PACKAGE_BYTES {
                 return Err(Error::Limit);
             }
             declared.push((path, size));
@@ -324,7 +324,7 @@ fn profile(data: &[u8]) -> Result<Profile> {
             .and_then(|n| n.checked_add(size))
             .ok_or(Error::Limit)?;
     }
-    if class.mode == Mode::PerEntry && expanded > MAX_EXPANDED_BYTES {
+    if class.mode == Mode::PerEntry && expanded > MAX_PACKAGE_BYTES {
         return Err(Error::Limit);
     }
     let whole = match class.mode {

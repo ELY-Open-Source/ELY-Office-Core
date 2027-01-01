@@ -145,10 +145,11 @@ fn issues_for(
     Ok(())
 }
 
+/// Without an error for overflow, text that a finished page cannot show completely is accepted.
 fn text(
     content: &ResolvedBox,
     bounds: &mut SlideRect,
-    (unsupported, overflow): (Error, Error),
+    (unsupported, overflow): (Error, Option<Error>),
     fonts: &mut Fonts,
     issues: &mut Vec<FontIssue>,
     remaining: &mut usize,
@@ -186,7 +187,9 @@ fn text(
         ));
     }
     let layout = layout_slide_text(fonts, content)?;
-    if layout.overflow.is_some() {
+    if let Some(overflow) = overflow
+        && layout.overflow.is_some()
+    {
         return Err(overflow);
     }
     bounds.width_emu = layout.width;
@@ -202,7 +205,9 @@ fn text(
         let paragraph = row.paragraph;
         let (text, formats, label, numbering) = &parts[paragraph];
         let line = row.line;
-        layout::check_line(&line, remaining)?;
+        if overflow.is_some() {
+            layout::check_line(&line, remaining)?;
+        }
         let x = row.x;
         let baseline = row.y.checked_add(line.ascent).ok_or(Error::Limit)?;
         if row.label {
@@ -246,18 +251,22 @@ fn text(
         issues_for(fonts, p.bytes.start, &row, issues, &mut checked)?;
         lines.push(row);
     }
-    if lines
-        .iter()
-        .any(|r| !fits_text(&r.data, *bounds, r.rotation))
+    if let Some(overflow) = overflow
+        && lines
+            .iter()
+            .any(|r| !fits_text(&r.data, *bounds, r.rotation))
     {
         return Err(overflow);
     }
     Ok(lines)
 }
 
+/// `strict` refuses text that a finished page cannot show completely.
+#[expect(clippy::too_many_arguments)]
 pub(super) fn read(
     snapshot: &Snapshot,
     slide: SlideId,
+    strict: bool,
     layers: &[SlideObjectLayer],
     fonts: &mut Fonts,
     issues: &mut Vec<FontIssue>,
@@ -292,7 +301,7 @@ pub(super) fn read(
         let lines = text(
             &content,
             &mut bounds,
-            (unsupported, unsupported),
+            (unsupported, strict.then_some(unsupported)),
             fonts,
             issues,
             remaining,
@@ -459,7 +468,10 @@ pub(super) fn read(
                 let lines = text(
                     &content,
                     &mut item.bounds,
-                    (Error::UnsupportedObject(id), Error::TextOverflow(id)),
+                    (
+                        Error::UnsupportedObject(id),
+                        strict.then_some(Error::TextOverflow(id)),
+                    ),
                     fonts,
                     issues,
                     remaining,
@@ -475,7 +487,7 @@ pub(super) fn read(
                 }
                 // A stroke or shadow may leave the page. The text frame may not.
                 let area = geometry.bounds;
-                if area.left_emu < 0
+                let beyond = area.left_emu < 0
                     || area.top_emu < 0
                     || area
                         .left_emu
@@ -494,8 +506,8 @@ pub(super) fn read(
                         .bounds
                         .top_emu
                         .checked_add_unsigned(item.bounds.height_emu)
-                        .is_none_or(|v| v > size.height_emu as i64)
-                {
+                        .is_none_or(|v| v > size.height_emu as i64);
+                if strict && beyond {
                     return Err(Error::TextOverflow(id));
                 }
             }

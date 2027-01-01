@@ -2,7 +2,7 @@
 use std::sync::Arc;
 
 use super::{Table, TableError};
-use crate::{Chart, Drawing, DrawingStyle, Shape};
+use crate::{CellRange, Chart, Drawing, DrawingStyle, Shape};
 
 /// A cell and the distance from its leading and top edges.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -27,6 +27,16 @@ pub enum DrawingAnchor {
     },
 }
 
+/// What a drawing between two cells does when rows or columns are inserted or removed.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum DrawingFollow {
+    #[default]
+    Resize,
+    /// Moves with its first cell and keeps its size.
+    Move,
+    Fixed,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SheetGraphic {
     /// Positions refer to an area of this size, which fills the anchor.
@@ -43,9 +53,12 @@ pub struct SheetDrawing {
     pub name: String,
     pub alt_text: String,
     pub anchor: DrawingAnchor,
+    pub follow: DrawingFollow,
     pub graphic: SheetGraphic,
     /// Some of its text or effects have no drawn form.
     pub partial: bool,
+    /// Shown on screen.
+    pub visible: bool,
     pub printed: bool,
 }
 
@@ -75,6 +88,28 @@ impl Table {
     /// From back to front.
     pub fn drawings(&self) -> &[SheetDrawing] {
         self.drawings.as_deref().unwrap_or_default()
+    }
+
+    /// Cells that the charts above this worksheet show.
+    pub fn plotted_ranges(&self) -> impl Iterator<Item = CellRange> + '_ {
+        self.drawings()
+            .iter()
+            .filter_map(|drawing| match &drawing.graphic {
+                SheetGraphic::Chart(chart) => Some(&chart.series),
+                _ => None,
+            })
+            .flatten()
+            .flat_map(|series| {
+                let name = series.name_cell.map(|at| CellRange {
+                    table: at.table,
+                    first_row: at.row,
+                    first_column: at.column,
+                    row_count: 1,
+                    column_count: 1,
+                });
+                [Some(series.values), series.categories, name]
+            })
+            .flatten()
     }
 
     pub fn set_drawings(&mut self, drawings: Vec<SheetDrawing>) -> Result<(), TableError> {

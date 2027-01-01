@@ -1,5 +1,4 @@
 //! Draws scenes with wgpu inside the host process. Worker processes never enable this feature.
-mod cast;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod d3d11;
@@ -8,7 +7,6 @@ mod patch;
 mod presenter;
 mod ring;
 mod shader;
-mod sheets;
 mod store;
 
 use std::future::Future;
@@ -204,7 +202,7 @@ fn check(limits: &wgpu::Limits) -> Result<(), GpuError> {
         (
             "max_storage_buffers_per_shader_stage",
             u64::from(limits.max_storage_buffers_per_shader_stage),
-            2,
+            1,
         ),
         (
             "max_storage_buffer_binding_size",

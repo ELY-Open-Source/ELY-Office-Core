@@ -3,9 +3,10 @@ use std::collections::BTreeMap;
 use eoc_model::{CellAddress, CellValue, DateSystem, EditTarget, Model, ObjectId};
 use roxmltree::Node;
 
-use super::{cache, cells, child, children, root, rows, strings, update};
+use super::{cache, cells, child, children, root, strings, update};
 use crate::odf::sheet::dates;
-use crate::xml::{self, Edits};
+use crate::xml::Edits;
+use crate::xml::blocks::{Blocks, List};
 use crate::{Error, Result};
 
 // ISO 8601 uses civil dates even when Excel supplies non-Gregorian display labels.
@@ -78,40 +79,55 @@ pub(super) fn rebase(
 ) -> Result<String> {
     let target = model.calculation_settings().date_system;
     let values = eoc_table::workbook::table(model, table)?;
-    let doc = xml::parse(&source)?;
+    if !source.contains(r#""d""#) && !source.contains("'d'") {
+        return Ok(source);
+    }
+    let body = Blocks::split(&source, List::Rows)?;
+    let frame = body.frame();
+    let doc = body.parse(&frame)?;
     let sheet = root(&doc, ns, "worksheet")?;
-    let data = child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
     let mut edits = Edits::default();
     let mut changed = BTreeMap::new();
-    for row in rows(data) {
-        let (r, row) = row?;
-        for item in cells(row, r) {
-            let (column, cell) = item?;
-            if strings::kind(cell) != "d" {
-                continue;
+    body.edit(
+        sheet,
+        &mut edits,
+        |_| true,
+        |block, edits| {
+            let data = child(block.sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
+            let mut next = block.first;
+            for row in super::rows_from(data, block.first) {
+                let (r, row) = row?;
+                next = r + 1;
+                for item in cells(row, r) {
+                    let (column, cell) = item?;
+                    if strings::kind(cell) != "d" {
+                        continue;
+                    }
+                    let Some(value) = child(cell, "v")? else {
+                        continue;
+                    };
+                    let text = strings::value(value)?;
+                    if text.is_empty() {
+                        continue;
+                    }
+                    check_value(cell, value)?;
+                    model.check_edit_target(EditTarget::Cell(CellAddress {
+                        table,
+                        row: r,
+                        column,
+                    }))?;
+                    if let CellValue::Number(n) = values.value(r, column)
+                        && date(&text, target)?.to_bits() == n.to_bits()
+                    {
+                        continue;
+                    }
+                    edits.set_inner(value, rebased(&text, from, target)?)?;
+                    changed.insert((r, column), ());
+                }
             }
-            let Some(value) = child(cell, "v")? else {
-                continue;
-            };
-            let text = strings::value(value)?;
-            if text.is_empty() {
-                continue;
-            }
-            check_value(cell, value)?;
-            model.check_edit_target(EditTarget::Cell(CellAddress {
-                table,
-                row: r,
-                column,
-            }))?;
-            if let CellValue::Number(n) = values.value(r, column)
-                && date(&text, target)?.to_bits() == n.to_bits()
-            {
-                continue;
-            }
-            edits.set_inner(value, rebased(&text, from, target)?)?;
-            changed.insert((r, column), ());
-        }
-    }
+            Ok(next)
+        },
+    )?;
     if changed.is_empty() {
         return Ok(source);
     }
@@ -124,14 +140,9 @@ pub(super) fn rebase(
             )?;
         }
     }
-    for formula in data
-        .descendants()
-        .filter(|n| n.has_tag_name((ns, "f")) && xml::selected(*n))
-    {
-        if let Some(range) = formula.attribute("ref") {
-            update::check_range(&changed, range, false)?;
-        }
-    }
+    super::filled(&body, sheet, ns, |range, _| {
+        update::check_range(&changed, range, false)
+    })?;
     edits.apply(&source)
 }
 

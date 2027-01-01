@@ -9,7 +9,7 @@ use msoffice_crypto::{
 use roxmltree::{Node, ParsingOptions};
 use zeroize::Zeroizing;
 
-use crate::{Error, MAX_EXPANDED_BYTES, Result};
+use crate::{Error, MAX_PACKAGE_BYTES, Result};
 
 const ENCRYPTION: &str = "http://schemas.microsoft.com/office/2006/encryption";
 const PASSWORD: &str = "http://schemas.microsoft.com/office/2006/keyEncryptor/password";
@@ -200,7 +200,7 @@ fn check_recipients(info: &[u8]) -> Result<[String; 2]> {
 }
 
 fn profile(data: &[u8]) -> Result<Profile> {
-    if data.len() > MAX_EXPANDED_BYTES {
+    if data.len() > MAX_PACKAGE_BYTES {
         return Err(Error::Limit);
     }
     let class = classify(data);
@@ -255,7 +255,7 @@ fn profile(data: &[u8]) -> Result<Profile> {
         .read_exact(&mut prefix)
         .map_err(|_| Error::InvalidPackage)?;
     let size = u64::from_le_bytes(prefix);
-    if size > MAX_EXPANDED_BYTES as u64 || package.len() > data.len() as u64 {
+    if size > MAX_PACKAGE_BYTES as u64 || package.len() > data.len() as u64 {
         return Err(Error::Limit);
     }
     if size == 0 || package.len() != 8 + size.next_multiple_of(16) {
@@ -299,7 +299,7 @@ pub(super) fn open(data: &[u8], password: &str) -> Result<Vec<u8>> {
 }
 
 pub(super) fn seal(original: &[u8], plain: &[u8], password: &str) -> Result<Vec<u8>> {
-    if plain.len() > MAX_EXPANDED_BYTES {
+    if plain.len() > MAX_PACKAGE_BYTES {
         return Err(Error::Limit);
     }
     let before = profile(original)?;

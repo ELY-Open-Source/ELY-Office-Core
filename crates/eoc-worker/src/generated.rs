@@ -4,6 +4,13 @@ use std::sync::{Arc, OnceLock};
 #[path = "../../eoc/tests/robust/rng.rs"]
 mod rng;
 
+use eoc::desk::{
+    Answer, Basis, Command, Figure, ObjectInfo, Operation, Query, Question, Request, Update,
+};
+use eoc::model::{
+    CellAddress, CellRange, CellValue, Comment, CommentTarget, ObjectId, SlideId, SlideRect,
+};
+use eoc::{DocumentApp, EditTarget};
 use rng::Rng;
 
 use crate::client::{decode_state, encode_checkpoint};
@@ -18,7 +25,8 @@ use crate::server::step;
 use crate::tasks::{decode_limits, decode_report, encode_limits, encode_report};
 use crate::wire::{Class, Frame, Op, Status};
 use crate::{
-    Checkpoint, DocumentState, Error, FileStatus, MAX_ATOM_BYTES, MAX_ATOMS, Quota, local_handshake,
+    Checkpoint, DocumentState, Error, FileStatus, MAX_ATOM_BYTES, MAX_ATOMS, Quota,
+    local_handshake, typed,
 };
 
 const GENERATION: u128 = 9;
@@ -458,6 +466,23 @@ impl Drop for Closing<'_> {
 }
 
 impl Host {
+    /// Sends one request on a document and returns its answer.
+    fn desk(&mut self, op: Op, document: u64, payload: Vec<u8>) -> Frame {
+        let frame = if op.class() == Class::Session {
+            let frame = self.write(0, op, document, payload);
+            self.owners[0].accepted += 1;
+            frame
+        } else {
+            self.query += 1;
+            let mut frame = Frame::new(op, self.query, GENERATION);
+            frame.session = self.owners[0].token;
+            frame.document = document;
+            frame.payload = payload;
+            frame
+        };
+        self.call(frame)
+    }
+
     /// Runs the waiting jobs while another thread takes the answers, as in a real worker.
     fn finish(mut self) -> Vec<Frame> {
         let (hub, link, process) = (&self.hub, self.link, &mut self.process);
@@ -753,4 +778,181 @@ fn every_accepted_frame_and_state_has_one_encoding() {
             assert_eq!(again, state, "seed {seed}");
         }
     }
+}
+
+/// A well-formed edit whose IDs and positions often fit the document.
+fn operation(
+    rng: &mut Rng,
+    app: DocumentApp,
+    objects: &[ObjectInfo],
+    slides: &[SlideId],
+) -> Operation {
+    let id = match objects.len() {
+        0 => ObjectId::from_value(rng.below(500) as u64),
+        count if rng.one_in(8) => ObjectId::from_value(count as u64),
+        count => objects[rng.below(count)].id,
+    };
+    let slide = match slides.len() {
+        0 => SlideId::from_value(rng.below(500) as u64),
+        count => slides[rng.below(count)],
+    };
+    let cell = CellAddress {
+        table: id,
+        row: rng.below(9) as u32,
+        column: rng.below(9) as u32,
+    };
+    let (small, text) = (rng.below(12), rng.text());
+    let author = "A".to_owned();
+    let kind = match app {
+        _ if rng.one_in(8) => rng.below(12),
+        DocumentApp::Doc => rng.below(4),
+        DocumentApp::Table => 4 + rng.below(4),
+        DocumentApp::Show => 8 + rng.below(4),
+    };
+    match kind {
+        0 => Operation::ReplaceText {
+            target: EditTarget::Object(id),
+            bytes: 0..small / 9,
+            text,
+        },
+        1 => Operation::InsertParagraph {
+            before: rng.one_in(2).then_some(id),
+            text,
+        },
+        2 => Operation::RemoveObject(id),
+        3 => Operation::MoveObject {
+            object: id,
+            to: rng.below(objects.len() + 1),
+        },
+        4 => Operation::SetCell {
+            cell,
+            value: CellValue::Formula(if rng.one_in(3) { text } else { "=1+2".into() }),
+        },
+        5 => Operation::SetCell {
+            cell,
+            value: CellValue::Number(small as f64),
+        },
+        6 => Operation::MergeCells(CellRange {
+            table: id,
+            first_row: cell.row,
+            first_column: cell.column,
+            row_count: 2,
+            column_count: 3,
+        }),
+        7 => Operation::AddSheet { name: text },
+        8 => Operation::InsertComment(Comment {
+            target: CommentTarget::Slide {
+                slide,
+                x_emu: -1,
+                y_emu: 1,
+            },
+            author,
+            created_unix_ms: 0,
+            text,
+        }),
+        9 => Operation::InsertDrawing {
+            slide: Some(slide),
+            frame: SlideRect {
+                left_emu: 0,
+                top_emu: 0,
+                width_emu: 9_525 * (1 + small as u64),
+                height_emu: 9_525,
+            },
+            figure: if rng.one_in(3) {
+                Figure::Picture {
+                    bytes: rng.bytes(small),
+                    crop: Default::default(),
+                    alt_text: text,
+                }
+            } else {
+                Figure::TextBox(text)
+            },
+        },
+        10 => Operation::InsertSlide {
+            at: rng.below(slides.len() + 1),
+        },
+        _ => Operation::MoveSlide {
+            slide,
+            to: rng.below(slides.len().max(1)),
+        },
+    }
+}
+
+#[test]
+fn damaged_edits_and_questions_get_a_typed_answer_and_leave_a_readable_document() {
+    let (mut committed, mut refused) = (0, 0);
+    for seed in 0..seeds() {
+        let mut rng = Rng::new(rng::mix(seed, "desk"));
+        let mut host = Host::new(seed);
+        host.open_session();
+        let app = [DocumentApp::Doc, DocumentApp::Table, DocumentApp::Show][rng.below(3)];
+        let format = typed::encode(&app.default_format());
+        let frame = host.write(0, Op::CreateDocument, 0, format);
+        let document = host.call(frame).document;
+        host.owners[0].accepted += 1;
+        let mut revision = 0;
+        for _ in 0..12 {
+            let read = |host: &mut Host, query| {
+                let basis = Basis::revision(revision);
+                let question = typed::encode(&Question { basis, query });
+                let payload = Body::default().u64(0).bytes(&question).finish();
+                let reply = host.desk(Op::Ask, document, payload);
+                assert_eq!(reply.status, Status::Success, "seed {seed}");
+                typed::decode::<Answer>(&reply.payload[8..]).unwrap()
+            };
+            let count = usize::MAX;
+            let Answer::Objects(objects) = read(&mut host, Query::Objects { first: 0, count })
+            else {
+                panic!("seed {seed}");
+            };
+            let Answer::Slides(slides) = read(&mut host, Query::Slides) else {
+                panic!("seed {seed}");
+            };
+            let slides: Vec<_> = slides.iter().map(|slide| slide.id).collect();
+            let basis = Basis::revision(revision);
+            let (op, data) = if rng.one_in(4) {
+                let target = objects.first().map(|object| EditTarget::Object(object.id));
+                let query = target.map_or(Query::Changes, Query::Text);
+                (Op::Ask, typed::encode(&Question { basis, query }))
+            } else {
+                let steps = 1 + rng.below(3);
+                let steps: Vec<_> = (0..steps)
+                    .map(|_| operation(&mut rng, app, &objects, &slides))
+                    .collect();
+                let command = match rng.below(6) {
+                    0 => Command::Undo,
+                    1 => Command::Redo,
+                    _ => Command::Transaction(steps),
+                };
+                let view = None;
+                let request = Request {
+                    basis,
+                    view,
+                    command,
+                };
+                (Op::Apply, typed::encode(&request))
+            };
+            let mut payload = Body::default().u64(0).bytes(&data).finish();
+            if rng.one_in(3) {
+                noise(&mut rng, &mut payload);
+                payload.resize(payload.len().max(8), 0);
+            }
+            let reply = host.desk(op, document, payload);
+            assert_ne!(reply.status, Status::InternalError, "{op:?} seed {seed}");
+            if reply.status != Status::Success {
+                decode_cause(&reply).unwrap();
+                refused += 1;
+            } else if op == Op::Apply {
+                revision = typed::decode::<Update>(&reply.payload)
+                    .unwrap()
+                    .version
+                    .revision;
+                committed += 1;
+            }
+        }
+    }
+    assert!(
+        committed > seeds() && refused > seeds(),
+        "{committed} {refused}"
+    );
 }

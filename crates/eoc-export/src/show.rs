@@ -214,6 +214,60 @@ fn selected(model: &Model, slides: &[SlideId], options: &Options) -> Result<Vec<
     Ok(pages)
 }
 
+/// One whole slide for an editing view, premultiplied. Text that leaves its box is shown.
+pub(crate) fn view(
+    snapshot: &Snapshot,
+    slide: SlideId,
+    fonts: &mut Fonts,
+    resolution: Resolution,
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Result<(ImagePage, Vec<FontIssue>)> {
+    let model = snapshot.model();
+    let size = model.slide_size().ok_or(Error::MissingSize)?;
+    let layers = model.slide_layers(slide)?;
+    let (mut issues, mut remaining) = (Vec::new(), LIMIT);
+    let scene = scene::read(
+        snapshot,
+        slide,
+        false,
+        &layers,
+        fonts,
+        &mut issues,
+        &mut remaining,
+        cancelled,
+    )?;
+    let [width, height] =
+        [size.width_emu, size.height_emu].map(|side| resolution.pixels(side).unwrap_or(u32::MAX));
+    let count = u64::from(width) * u64::from(height);
+    if count == 0 {
+        return Err(Error::InvalidResolution);
+    }
+    if count > (LIMIT / 4) as u64 {
+        return Err(Error::Limit);
+    }
+    let mut image = ImagePage {
+        width,
+        height,
+        rgba: bitmap::plain(count as usize, [255; 4], cancelled)?,
+    };
+    let whole = bitmap::Scenery {
+        snapshot,
+        size,
+        background: scene.background.as_ref(),
+        fields: &scene.fields,
+        roots: &scene.roots,
+        items: &scene.items,
+    };
+    let bounds = SlideRect {
+        left_emu: 0,
+        top_emu: 0,
+        width_emu: size.width_emu,
+        height_emu: size.height_emu,
+    };
+    bitmap::scenery(&whole, fonts, &mut image, bounds, resolution, cancelled)?;
+    Ok((image, issues))
+}
+
 impl<'a> Output<'a> {
     pub fn new(
         snapshot: &'a Snapshot,
@@ -250,6 +304,7 @@ impl<'a> Output<'a> {
             let scene = scene::read(
                 snapshot,
                 slide,
+                true,
                 objects,
                 fonts,
                 &mut issues,

@@ -332,6 +332,7 @@ pub fn resize(
     next.set_pivots(Vec::new()).map_err(error)?;
     next.set_structured_tables(Vec::new()).map_err(error)?;
     next.set_filters(Vec::new()).map_err(error)?;
+    next.set_drawings(Vec::new()).map_err(error)?;
     if op == Resize::Insert {
         for ((row, column), cell) in sheet.cells() {
             let (index, span) = if rows {

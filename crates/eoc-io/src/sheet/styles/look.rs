@@ -346,8 +346,9 @@ pub(in crate::sheet) struct Looks<'a> {
     pub(super) borders: Vec<Node<'a, 'a>>,
     pub(super) colors: Colors,
     borders_of: Vec<u32>,
-    known: BTreeSet<Arc<CellLook>>,
-    values: BTreeMap<u32, Arc<CellLook>>,
+    // Each look with the first format that has it.
+    known: BTreeMap<Arc<CellLook>, u32>,
+    values: BTreeMap<u32, (u32, Arc<CellLook>)>,
 }
 
 impl<'a> Looks<'a> {
@@ -380,7 +381,12 @@ impl<'a> Looks<'a> {
     }
 
     pub(in crate::sheet) fn get(&self, format: u32) -> Option<&Arc<CellLook>> {
-        self.values.get(&format)
+        self.values.get(&format).map(|(_, look)| look)
+    }
+
+    /// Equal looks share one key, so blocks can compare effects without borrowing the table.
+    pub(in crate::sheet) fn key(&self, format: u32) -> Option<u32> {
+        self.values.get(&format).map(|&(first, _)| first)
     }
 
     // A record named by the cell format applies even when its apply flag is off, as in Excel.
@@ -412,11 +418,11 @@ impl<'a> Looks<'a> {
         };
         if look != CellLook::default() {
             let look = Arc::new(look);
-            let shared = match self.known.get(&look) {
-                Some(shared) => shared.clone(),
+            let shared = match self.known.get_key_value(&look) {
+                Some((shared, &first)) => (first, shared.clone()),
                 None => {
-                    self.known.insert(look.clone());
-                    look
+                    self.known.insert(look.clone(), key);
+                    (key, look)
                 }
             };
             self.values.insert(key, shared);

@@ -142,6 +142,10 @@ fn opening_under_any_limit_either_works_or_names_the_quota_and_returns_everythin
             }
         }
         assert!((40..48).contains(&refused), "{name} {refused}");
+        for (limit, accepted) in [(peak - 1, false), (peak, true), (peak + 1, true)] {
+            let mut session = Session::with_ledger(Ledger::new(limits(limit)).unwrap());
+            assert_eq!(session.open_bytes(data).is_ok(), accepted, "{name} {limit}");
+        }
     }
     Ok(())
 }

@@ -33,12 +33,15 @@ use std::cell::OnceCell;
 use std::collections::BTreeSet;
 use std::ops::Range;
 
+use eoc_model::memory::{self, Category, Charge};
+use eoc_model::quota::{self, Quota};
 use eoc_model::{Cell, CellRange, DiagnosticKind, Location, Model, Object, ObjectId, Table};
 use roxmltree::{Document, Node};
 
 use crate::opc::{Builder, Opc};
-use crate::{Conformance, Error, MAX_EXPANDED_BYTES, Parts, Result, xml};
-use strings::{cell_text, shared_strings, shared_value};
+use crate::xml::blocks::{Blocks, List};
+use crate::{Conformance, Error, MAX_EXPANDED_BYTES, MAX_PACKAGE_BYTES, Parts, Result, xml};
+use strings::{Strings, cell_text, shared_strings, shared_value};
 pub(crate) use strings::{decode as decode_name, encode as encode_name};
 pub(crate) use update::reference;
 
@@ -187,7 +190,15 @@ pub(crate) fn region(table: ObjectId, rows: Range<u32>, columns: Range<u32>) -> 
 pub(crate) fn rows<'a, 'i>(
     data: Node<'a, 'i>,
 ) -> impl Iterator<Item = Result<(u32, Node<'a, 'i>)>> {
-    let mut next = 0;
+    rows_from(data, 0)
+}
+
+/// Rows of one block. First is the row an unnumbered leading row would take.
+fn rows_from<'a, 'i>(
+    data: Node<'a, 'i>,
+    first: u32,
+) -> impl Iterator<Item = Result<(u32, Node<'a, 'i>)>> {
+    let mut next = first;
     children(data, "row").enumerate().map(move |(step, row)| {
         if step % 128 == 127 {
             crate::stream::checkpoint()?;
@@ -204,6 +215,41 @@ pub(crate) fn rows<'a, 'i>(
         }
         next = index + 1;
         Ok((index, row))
+    })
+}
+
+/// Whether any of the ascending rows lies in a block.
+fn touches(rows: &[u32]) -> impl Fn(Range<u32>) -> bool + '_ {
+    move |block| {
+        let index = rows.partition_point(|&row| row < block.start);
+        rows.get(index).is_some_and(|&row| row < block.end)
+    }
+}
+
+/// Visits every formula that names the cells it fills, with its shared group.
+fn filled(
+    body: &Blocks<'_>,
+    frame: Node<'_, '_>,
+    ns: &str,
+    mut visit: impl FnMut(&str, Option<u32>) -> Result<()>,
+) -> Result<()> {
+    if let Some(list) = body.filled() {
+        return list.iter().try_for_each(|f| visit(&f.cells, f.shared));
+    }
+    body.visit("", frame, |sheet, first, _| {
+        let data = child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
+        for f in data
+            .descendants()
+            .filter(|n| n.has_tag_name((ns, "f")) && xml::selected(*n))
+        {
+            if let Some(cells) = f.attribute("ref") {
+                let shared = (f.attribute("t") == Some("shared"))
+                    .then(|| f.attribute("si")?.parse::<u32>().ok())
+                    .flatten();
+                visit(cells, shared)?;
+            }
+        }
+        Ok(first)
     })
 }
 
@@ -233,9 +279,12 @@ pub(crate) fn merge_table(book: &Opc<'_>, index: usize) -> Result<Table> {
     let (workbook, paths) = worksheets(book)?;
     let ns = book.class.sheet();
     let path = paths.get(index).ok_or(Error::InvalidRange)?;
-    let doc = xml::parse(book.xml(path)?)?;
+    let source = book.xml(path)?;
+    let blocks = Blocks::split(source, List::Rows)?;
+    let frame = blocks.frame();
+    let doc = blocks.parse(&frame)?;
     let sheet = root(&doc, ns, "worksheet")?;
-    let visible = crate::merge::Projection::new(&tracks::geometry(sheet)?);
+    let visible = crate::merge::Projection::new(&tracks::geometry(source, ns)?);
     if let Some(list) = child(sheet, "mergeCells")? {
         for node in children(list, "mergeCell") {
             let (rows, columns) = area(node.attribute("ref").ok_or(Error::InvalidXml)?)?;
@@ -254,19 +303,62 @@ pub(crate) fn merge_table(book: &Opc<'_>, index: usize) -> Result<Table> {
     }
     let strings = book
         .single_related(book.main, "sharedStrings")?
-        .map(|path| xml::parse(book.xml(&path)?))
+        .map(|path| book.xml(&path))
         .transpose()?;
-    let mut entries = shared_strings(strings.as_ref(), ns)?;
-    let mut remaining = MAX_EXPANDED_BYTES;
-    read_table(
-        sheet,
-        |index, limit| shared_value(&mut entries, index, limit),
-        &mut remaining,
-        Some((&visible, pending)),
-        settings::read(book)?.date_system,
-    )
+    let entries = shared_strings(strings, ns)?;
+    let system = settings::read(book)?.date_system;
+    let mut remaining = quota::limit(Quota::MemoryBytes) as usize;
+    let mut lookup = |index, limit| shared_value(&entries, index, limit);
+    let mut table = Table::new(ROWS, COLUMNS)?;
+    let mut held = Held::new(remaining);
+    blocks.visit(path, sheet, |rows, first, _| {
+        let (block, merge) = ((rows, first), Some((&visible, pending)));
+        let next = read_rows(
+            block,
+            &mut table,
+            &mut lookup,
+            &mut remaining,
+            merge,
+            system,
+        )?;
+        held.charge(remaining)?;
+        Ok(next)
+    })?;
+    Ok(table)
 }
 
+/// Names the memory quota when decoded cells or strings have used it up.
+fn over_memory(error: Error) -> Error {
+    if error != Error::Limit {
+        return error;
+    }
+    let past = quota::limit(Quota::MemoryBytes).saturating_add(1);
+    quota::admit(Quota::MemoryBytes, past).map_or_else(Error::from, |()| error)
+}
+
+/// Charges the ledger for what a budget of decoded bytes has spent so far.
+struct Held {
+    charged: usize,
+    room: Charge,
+}
+
+impl Held {
+    fn new(budget: usize) -> Self {
+        Self {
+            charged: budget,
+            room: Charge::default(),
+        }
+    }
+
+    fn charge(&mut self, left: usize) -> Result<()> {
+        let spent = self.charged.saturating_sub(left) as u64;
+        self.room.merge(memory::reserve(Category::Model, spent)?);
+        self.charged = left;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
 fn read_table(
     sheet: Node<'_, '_>,
     mut shared: impl FnMut(usize, usize) -> Result<String>,
@@ -274,10 +366,26 @@ fn read_table(
     merge: Option<(&crate::merge::Projection, bool)>,
     system: eoc_model::DateSystem,
 ) -> Result<Table> {
-    let data = child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
     let mut table = Table::new(ROWS, COLUMNS)?;
-    for row in rows(data) {
+    let block = (sheet, 0);
+    read_rows(block, &mut table, &mut shared, remaining, merge, system)?;
+    Ok(table)
+}
+
+/// Reads one block and returns the row after it.
+fn read_rows(
+    (sheet, first): (Node<'_, '_>, u32),
+    table: &mut Table,
+    shared: &mut impl FnMut(usize, usize) -> Result<String>,
+    remaining: &mut usize,
+    merge: Option<(&crate::merge::Projection, bool)>,
+    system: eoc_model::DateSystem,
+) -> Result<u32> {
+    let data = child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
+    let mut next = first;
+    for row in rows_from(data, first) {
         let (r, row) = row?;
+        next = r + 1;
         let target = match merge {
             Some((visible, _)) => visible.rows.index(r),
             None => Some(r),
@@ -294,9 +402,9 @@ fn read_table(
                 c
             };
             *remaining = remaining
-                .checked_sub(size_of::<Cell>())
+                .checked_sub(Table::CELL_BYTES)
                 .ok_or(Error::Limit)?;
-            let mut text = cell_text(node, &mut shared, *remaining)?;
+            let mut text = cell_text(node, shared, *remaining)?;
             if let Some((_, pending)) = merge {
                 let kind = strings::kind(node);
                 if kind == "e" {
@@ -338,7 +446,7 @@ fn read_table(
             )?;
         }
     }
-    Ok(table)
+    Ok(next)
 }
 
 fn load_graphics(book: &Opc<'_>, path: &str, sheet: Node<'_, '_>) -> Result<()> {
@@ -369,11 +477,11 @@ pub(crate) fn load_drawings(
     mut read: impl FnMut(usize, &[(ObjectId, &str)], &mut usize) -> Result<Vec<eoc_model::SheetDrawing>>,
     remaining: &mut usize,
 ) -> Result<()> {
+    // A worksheet without a usable name or visibility has no record, so no chart can name it.
     let names: Vec<_> = loaded
         .iter()
-        .map(|&id| Some((id, model.sheet(id)?.name.clone())))
-        .collect::<Option<_>>()
-        .ok_or(Error::InvalidPackage)?;
+        .filter_map(|&id| Some((id, model.sheet(id)?.name.clone())))
+        .collect();
     let sheets: Vec<_> = names
         .iter()
         .map(|(id, name)| (*id, name.as_str()))
@@ -418,6 +526,7 @@ pub(crate) fn read_range(
     }
     let mut loaded = Vec::new();
     let mut annotated = Vec::new();
+    let mut drawn = std::collections::BTreeMap::new();
     let mut notes = notes::Reader::default();
     let mut deferred = cache::deferred::Reader::new(root_node)?;
     let styles = book.styles()?;
@@ -429,43 +538,65 @@ pub(crate) fn read_range(
     let dxfs = annotations::Differentials::read(styles.as_ref().map(Document::root_element))?;
     let metadata = dynamic::Metadata::read(book)?;
     let strings = OnceCell::new();
-    let mut entries = Vec::new();
+    let mut held = Held::new(*remaining);
     for (index, path) in paths.iter().enumerate().take(range.end).skip(range.start) {
-        let doc = xml::parse(book.xml(path)?)?;
+        let body = Blocks::split(book.xml(path)?, List::Rows)?;
+        let frame = body.frame();
+        let doc = body.parse(&frame)?;
         let sheet = root(&doc, ns, "worksheet")?;
+        child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
         let mut available = *remaining;
-        let mut table = read_table(
-            sheet,
-            |index, available| {
-                if strings.get().is_none() {
-                    let path = book
-                        .single_related(book.main, "sharedStrings")?
-                        .ok_or(Error::InvalidPackage)?;
-                    let doc = xml::parse(book.xml(&path)?)?;
-                    entries = shared_strings(Some(strings.get_or_init(|| doc)), ns)?;
-                }
-                shared_value(&mut entries, index, available)
-            },
-            &mut available,
-            None,
-            model.calculation_settings().date_system,
-        )?;
+        let mut table = Table::new(ROWS, COLUMNS)?;
+        let mut lookup = |index, available| {
+            if strings.get().is_none() {
+                let path = book
+                    .single_related(book.main, "sharedStrings")?
+                    .ok_or(Error::InvalidPackage)?;
+                let _ = strings.set(shared_strings(Some(book.xml(&path)?), ns)?);
+            }
+            shared_value(strings.get().map_or(&[], |s: &Strings| s), index, available)
+        };
+        let system = model.calculation_settings().date_system;
+        formats.load_columns(sheet)?;
+        let mut geometry = tracks::Reader::new(sheet, &formats)?;
+        let mut groups = groups::Reader::new(available);
+        body.visit(path, sheet, |rows, first, _| {
+            let block = (rows, first);
+            let next = read_rows(block, &mut table, &mut lookup, &mut available, None, system)
+                .map_err(over_memory)?;
+            if body.is_split() {
+                book.load_images(path, rows)?;
+            }
+            formats.load_rows(rows, first)?;
+            geometry.rows(rows, first, &mut table, &formats)?;
+            groups.rows(rows, first, &metadata).map_err(over_memory)?;
+            held.charge(available)?;
+            Ok(next)
+        })?;
         load_graphics(book, path, sheet)?;
-        formats.load(sheet)?;
-        tracks::read(sheet, &mut table, &formats)?;
+        geometry.finish(sheet, &mut table, &formats)?;
         typed::merges(sheet, &mut table)?;
         filters::worksheet(sheet, &mut table)?;
-        structured::read(book, path, sheet, &mut table, &mut available)?;
-        groups::read(sheet, &mut table, &metadata, &mut available)?;
+        structured::read(book, path, sheet, &mut table, &mut available).map_err(over_memory)?;
+        groups
+            .finish(&mut table, &mut available)
+            .map_err(over_memory)?;
         let colors = formats.looks.colors();
-        let unknown_print = print::read(book, path, sheet, &mut table, &colors, &mut available)?;
+        let unknown_print = print::read(book, path, sheet, &mut table, &colors, &mut available)
+            .map_err(over_memory)?;
         let id = model.insert(Object::Table(table))?;
         if unknown_print {
             model.report(DiagnosticKind::UnknownLayoutOption, Location::Object(id))?;
         }
         loaded.push(id);
+        if !body.rewritable() {
+            model.report(DiagnosticKind::UnsupportedObject, Location::Object(id))?;
+        }
         if annotations::present(sheet) {
-            annotated.push((id, path));
+            annotated.push((id, path, body.frame()));
+        }
+        if child(sheet, "drawing")?.is_some() {
+            drawn.insert(index, body.frame());
         }
         metadata::record(
             model,
@@ -475,10 +606,19 @@ pub(crate) fn read_range(
             crate::conversion::sheets::xlsx_sheet(tabs[index]),
             tracks::protection(sheet)?,
         )?;
-        let marked =
-            constraints::report(model, id, &mut available, path, sheet, &entries, &formats)?;
+        let mut report = constraints::Report::new(model, id, sheet)?;
+        let entries = strings.get().map_or(&[][..], |s| s);
+        body.visit(path, sheet, |rows, first, place| {
+            let block = (rows, first, place);
+            report
+                .rows(model, block, entries, &formats, &mut available)
+                .map_err(over_memory)
+        })?;
+        let marked = report.finish(model, sheet)?;
         deferred.sheet(id, sheet, marked)?;
-        notes.read(book, path, sheet, id, model, &mut available)?;
+        notes
+            .read(book, path, sheet, id, model, &mut available)
+            .map_err(over_memory)?;
         if let Some(links) = child(sheet, "hyperlinks")? {
             let names = match &targets {
                 Some(names) => names,
@@ -487,21 +627,20 @@ pub(crate) fn read_range(
             names.report(model, id, book, index, path, links)?;
         }
         *remaining = available;
+        held.charge(available)?;
     }
     deferred.finish(book, &paths, start, &loaded, model)?;
-    metadata::defined_names(root_node, model, start, &loaded, paths.len(), remaining)?;
+    metadata::defined_names(root_node, model, start, &loaded, paths.len(), remaining)
+        .map_err(over_memory)?;
     structured::validate(model)?;
     // Sparkline sources may point at a later sheet in this batch.
-    for (id, path) in annotated {
-        let doc = xml::parse(book.xml(path)?)?;
-        annotations::read(
-            model,
-            id,
-            path,
-            root(&doc, ns, "worksheet")?,
-            remaining,
-            &dxfs,
-        )?;
+    for (id, path, frame) in annotated {
+        let doc = xml::parse(&frame)?;
+        let sheet = root(&doc, ns, "worksheet")?;
+        let start = sheet.range().start;
+        let end = book.xml(path)?.len() - (frame.len() - sheet.range().end);
+        annotations::read(model, id, path, sheet, start..end, remaining, &dxfs)
+            .map_err(over_memory)?;
     }
     let mut pictures = std::collections::BTreeMap::new();
     load_drawings(
@@ -509,14 +648,17 @@ pub(crate) fn read_range(
         start,
         &loaded,
         |index, sheets, remaining| {
-            let path = &paths[index];
-            let doc = xml::parse(book.xml(path)?)?;
+            let Some(frame) = drawn.get(&index) else {
+                return Ok(Vec::new());
+            };
+            let doc = xml::parse(frame)?;
             let sheet = root(&doc, ns, "worksheet")?;
-            drawings::read(book, path, sheet, sheets, &mut pictures, remaining)
+            drawings::read(book, &paths[index], sheet, sheets, &mut pictures, remaining)
+                .map_err(over_memory)
         },
         remaining,
     )?;
-    pivot::read(book, model, &loaded, &paths, start, remaining)?;
+    pivot::read(book, model, &loaded, &paths, start, remaining).map_err(over_memory)?;
     if start == 0 && loaded.len() == tabs.len() {
         let hints = crate::opc::chain::hints(book, &tabs, &loaded, model)?;
         *remaining = remaining
@@ -526,7 +668,7 @@ pub(crate) fn read_range(
                     .checked_mul(size_of::<eoc_model::CellAddress>())
                     .ok_or(Error::Limit)?,
             )
-            .ok_or(Error::Limit)?;
+            .ok_or_else(|| over_memory(Error::Limit))?;
         model.record_calculation_chain(hints)?;
     }
     Ok(paths.len())
@@ -595,7 +737,8 @@ fn write_structured(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Par
         let next = Opc::open(out)?;
         let mut remaining = MAX_EXPANDED_BYTES;
         for (path, t) in changed {
-            let doc = xml::parse(next.xml(path)?)?;
+            let frame = Blocks::split(next.xml(path)?, List::Rows)?.frame();
+            let doc = xml::parse(&frame)?;
             let sheet = root(&doc, next.class.sheet(), "worksheet")?;
             let mut saved = t.clone();
             saved.set_filters(Vec::new())?;
@@ -631,11 +774,8 @@ pub(crate) fn write_sheets(
     }
     let ns = book.class.sheet();
     let source = book.single_related(book.main, "sharedStrings")?;
-    let strings = source
-        .as_deref()
-        .map(|path| xml::parse(book.xml(path)?))
-        .transpose()?;
-    let shared = shared_strings(strings.as_ref(), ns)?;
+    let strings = source.as_deref().map(|path| book.xml(path)).transpose()?;
+    let shared = shared_strings(strings, ns)?;
     let mut counts_changed = false;
     let sheet_styles = book.styles()?;
     let dxfs = annotations::Differentials::output(
@@ -659,8 +799,7 @@ pub(crate) fn write_sheets(
     } else {
         paths.iter().cloned().enumerate().collect()
     };
-    let mut remaining = MAX_EXPANDED_BYTES;
-    let mut bytes_left = MAX_EXPANDED_BYTES;
+    let mut bytes_left = MAX_PACKAGE_BYTES;
     metadata::write_names(before, after, out, book.main)?;
     let original_xml = |owner| {
         let i = original
@@ -669,21 +808,16 @@ pub(crate) fn write_sheets(
             .ok_or(Error::Unrepresentable)?;
         book.xml(&paths[i])
     };
+    let sheets: Vec<_> = original
+        .iter()
+        .filter_map(|&id| Some((id, before.sheet(id)?.name.as_str())))
+        .collect();
     for ((index, path), &id) in destinations.iter().zip(current) {
         let Object::Table(new) = after.object(id)? else {
             return Err(Error::Unrepresentable);
         };
         if after.object_style(id)?.is_some() {
             return Err(Error::Unrepresentable);
-        }
-        for (step, (_, cell)) in new.cells().enumerate() {
-            if step % 512 == 511 {
-                crate::stream::checkpoint()?;
-            }
-            remaining = remaining
-                .checked_sub(size_of::<Cell>())
-                .and_then(|v| v.checked_sub(cell.text.len()))
-                .ok_or(Error::Limit)?;
         }
         let protection = after.sheet(id).map(|s| s.protection).unwrap_or_default();
         let xml = if *index == usize::MAX {
@@ -775,19 +909,26 @@ pub(crate) fn write_sheets(
         let xml = print::write(previous, new, ns, &colors, xml)?;
         bytes_left = bytes_left.checked_sub(xml.len()).ok_or(Error::Limit)?;
         if *index != usize::MAX && original[*index] == id {
+            let old = previous.map(Table::drawings).unwrap_or_default();
+            drawings::write(book, path, old, new.drawings(), &sheets, out)?;
             out.set(path, xml)?;
+        } else if !new.drawings().is_empty() {
+            return Err(Error::Unrepresentable);
         } else {
             out.add(path, xml)?;
         }
     }
     if counts_changed && let (Some(path), Some(strings)) = (source, strings) {
+        let blocks = Blocks::split(strings, List::Root)?;
+        let frame = blocks.frame();
+        let doc = blocks.parse(&frame)?;
         let mut edits = xml::Edits::default();
         for name in ["count", "uniqueCount"] {
-            if let Some(attr) = strings.root_element().attribute_node(name) {
+            if let Some(attr) = doc.root_element().attribute_node(name) {
                 edits.replace(attr.range(), String::new());
             }
         }
-        out.set(&path, edits.apply(strings.input_text())?)?;
+        out.set(&path, blocks.frame_edits(edits).apply(strings)?)?;
     }
     Ok(())
 }

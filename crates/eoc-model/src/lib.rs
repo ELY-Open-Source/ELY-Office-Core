@@ -256,7 +256,7 @@ pub struct Model {
     stale_caches: OrdSet<CellAddress>,
     calculation_chain: Option<Arc<[CellAddress]>>,
     issues: OrdMap<Option<ObjectId>, Vector<Diagnostic>>,
-    fonts: OrdMap<diagnostics::FontKey, Vector<diagnostics::FontRun>>,
+    fonts: OrdMap<diagnostics::FontKey, diagnostics::FontRuns>,
 }
 
 impl Model {

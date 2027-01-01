@@ -1,23 +1,33 @@
 //! The views and edits of one document by number, the same in the host's process and in a worker.
 
+mod areas;
+mod compose;
 mod operation;
 mod query;
+mod row;
+mod screen;
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
 
+use crate::doc::{Pagination, PrintOptions};
 use crate::model::{
     BatchEdit, CellAddress, ChangeSet, DocumentId, ModelError, ObjectId, SlideId, Snapshot,
     StyleId, Version,
 };
-use crate::render::{DevicePoint, Layout, Rect, RenderError, Viewport};
+use crate::render::{DevicePoint, DeviceRect, Layout, Rect, RenderError, Viewport};
+use crate::text::{Fonts, LayoutError};
 use crate::{
     Action, ActionState, CompositionId, DeleteDirection, DisabledReason, DropAction, EditTarget,
-    FileError, FindError, FindScope, Movement, Position, Search, SearchError, SearchOptions,
+    FileError, FindError, FindScope, Input, Movement, Position, Search, SearchError, SearchOptions,
     SelectMode, Session, TextRange, View,
 };
 
-pub use operation::Operation;
+pub use operation::{Figure, Operation, Selected};
+pub use row::Quad;
+pub use screen::{Geometry, Hit, PAGE_GAP_EMU};
+use screen::{Seat, Shown};
+
 pub use query::{Answer, Info, ObjectInfo, ObjectKind, Query, Question, SlideInfo};
 
 /// Views one document may have at a time.
@@ -150,6 +160,15 @@ pub enum Command {
     },
     Reveal(Rect),
     SetFocused(bool),
+    ShowSheet(ObjectId),
+    ShowSlide(SlideId),
+    /// The text of date fields in headers and footers, in the host's own format.
+    SetDate(String),
+    /// Selects the text, cell or object under a device pixel of the window.
+    SelectPoint {
+        point: DevicePoint,
+        mode: SelectMode,
+    },
     SelectTargets(Vec<EditTarget>),
     SelectTarget {
         target: EditTarget,
@@ -169,6 +188,8 @@ pub enum Command {
     UpdateComposition {
         id: CompositionId,
         preedit: String,
+        /// The input method's caret, in UTF-8 bytes of `preedit`.
+        caret: usize,
     },
     CancelComposition(CompositionId),
     CommitComposition {
@@ -234,6 +255,9 @@ impl Command {
                 | Self::ZoomAt { .. }
                 | Self::Reveal(_)
                 | Self::SetFocused(_)
+                | Self::ShowSheet(_)
+                | Self::ShowSlide(_)
+                | Self::SetDate(_)
                 | Self::CancelComposition(_)
         )
     }
@@ -302,6 +326,9 @@ pub struct Update {
     pub actions: Vec<(Action, Availability)>,
     /// `None` without a view, or when [`Query::View`] has to describe it.
     pub view: Option<ViewReport>,
+    /// The device pixels of the view's last picture that this and earlier commands outdated.
+    /// `None` when all of it has to be drawn again, or without a view.
+    pub areas: Option<Vec<DeviceRect>>,
     pub replaced: u64,
 }
 
@@ -348,6 +375,12 @@ impl From<Cause> for Refused {
             step: None,
             site: None,
         }
+    }
+}
+
+impl From<ModelError> for Cause {
+    fn from(error: ModelError) -> Self {
+        Self::Model(error)
     }
 }
 
@@ -423,15 +456,23 @@ fn transact(
     if operations.is_empty() {
         return Err(ModelError::InvalidLocation.into());
     }
+    let app = session.input(expected.document).ok().map(Input::app);
     let failed = Cell::new(None);
     let result = session.document(expected.document)?.edit(expected, |tx| {
         for (step, operation) in operations.iter().enumerate() {
             let applied = if cancelled() {
-                Err(ModelError::Cancelled)
+                Err(ModelError::Cancelled.into())
             } else {
-                operation.apply(tx, cancelled)
+                operation.apply(tx, app, cancelled)
             };
-            applied.inspect_err(|_| failed.set(Some((step, operation.site()))))?;
+            if let Err(cause) = applied {
+                failed.set(Some(Refused {
+                    cause,
+                    step: Some(step),
+                    site: operation.site(tx.model()),
+                }));
+                return Err(ModelError::Cancelled);
+            }
         }
         // The last chance to stop. A refusal noted by an operation must not be published.
         if cancelled() {
@@ -439,22 +480,34 @@ fn transact(
         }
         Ok(())
     });
-    result.map_err(|error| Refused {
-        step: failed.get().map(|(step, _)| step),
-        site: failed.get().and_then(|(_, site)| site),
-        ..error.into()
-    })
+    result.map_err(|error| failed.get().unwrap_or_else(|| error.into()))
 }
 
-/// The views of one open document.
+/// The views of one open document with the layout and the fonts they share.
 #[derive(Default)]
 pub struct Desk {
-    views: BTreeMap<u64, View>,
+    views: BTreeMap<u64, Seat>,
+    pages: Pagination,
+    options: PrintOptions,
+    pub fonts: Fonts,
 }
 
 impl Desk {
     fn view(&self, number: u64) -> Result<&View> {
-        Ok(self.views.get(&number).ok_or(Cause::MissingView)?)
+        Ok(&self.views.get(&number).ok_or(Cause::MissingView)?.view)
+    }
+
+    pub fn add_font(&mut self, data: std::sync::Arc<[u8]>) -> std::result::Result<(), LayoutError> {
+        self.fonts.add_embedded(data)?;
+        self.forget();
+        Ok(())
+    }
+
+    /// No picture of any view can be updated in part any more.
+    fn forget(&mut self) {
+        for seat in self.views.values_mut() {
+            seat.drawn = None;
+        }
     }
 
     /// Runs one command. After an error the document and its views are as before.
@@ -526,7 +579,16 @@ impl Desk {
                 if self.views.len() >= MAX_VIEWS {
                     return Err(ModelError::ResourceLimit.into());
                 }
-                self.views.insert(number, session.attach_view(id, *layout)?);
+                let view = session.attach_view(id, *layout)?;
+                self.views.insert(
+                    number,
+                    Seat {
+                        view,
+                        shown: None,
+                        caret: 0,
+                        drawn: None,
+                    },
+                );
                 return Ok((None, 0));
             }
             Command::DetachView => {
@@ -534,12 +596,46 @@ impl Desk {
                 self.views.remove(&number).ok_or(Cause::MissingView)?;
                 return Ok((None, 0));
             }
+            Command::SetDate(date) => {
+                self.options.date.clone_from(date);
+                self.forget();
+                return Ok((None, 0));
+            }
+            Command::SelectPoint { point, mode } => {
+                let number = request.view.ok_or(Cause::MissingView)?;
+                self.select_point(session, expected, number, (*point, *mode), cancelled)?;
+                return Ok((None, 0));
+            }
             command => {
-                let view = request
+                let seat = request
                     .view
                     .and_then(|number| self.views.get_mut(&number))
                     .ok_or(Cause::MissingView)?;
-                return Ok((through_view(session, view, expected, command)?, 0));
+                let model = document.snapshot()?;
+                let model = model.model();
+                match *command {
+                    Command::ShowSheet(id) => {
+                        model.sheet(id).ok_or(ModelError::MissingObject(id))?;
+                        seat.shown = Some(Shown::Sheet(id));
+                        return Ok((None, 0));
+                    }
+                    Command::ShowSlide(id) => {
+                        model.slide_settings(id)?;
+                        seat.shown = Some(Shown::Slide(id));
+                        return Ok((None, 0));
+                    }
+                    _ => {}
+                }
+                if let Command::UpdateComposition { preedit, caret, .. } = command {
+                    compose::check_caret(preedit, *caret)?;
+                }
+                let done = through_view(session, &mut seat.view, expected, command)?;
+                match command {
+                    Command::BeginComposition => seat.caret = 0,
+                    Command::UpdateComposition { caret, .. } => seat.caret = *caret,
+                    _ => {}
+                }
+                return Ok((done, 0));
             }
         };
         Ok((Some(committed), 0))
@@ -566,10 +662,11 @@ impl Desk {
             changes,
             actions: Vec::new(),
             view: None,
+            areas: None,
             replaced,
         };
         let Some((number, view)) =
-            number.and_then(|number| Some((number, self.views.get_mut(&number)?)))
+            number.and_then(|number| Some((number, &mut self.views.get_mut(&number)?.view)))
         else {
             return update;
         };
@@ -592,6 +689,17 @@ impl Desk {
             Err(error) => eprintln!("stage=view_report error={error:?}"),
         }
         update.actions = actions(session, view, version);
+        let current = session
+            .document(version.document)
+            .and_then(|document| document.snapshot());
+        let areas = current
+            .map_err(Refused::from)
+            .and_then(|snapshot| self.areas(session, snapshot, number));
+        match areas {
+            Ok(areas) => update.areas = areas,
+            // The next picture refuses with the same cause.
+            Err(refused) => eprintln!("stage=view_areas error={:?}", refused.cause),
+        }
         update
     }
 }
@@ -685,12 +793,16 @@ fn change_view(
         Command::BeginComposition => {
             session.begin_composition(view, expected)?;
         }
-        Command::UpdateComposition { id, preedit } => {
+        Command::UpdateComposition { id, preedit, .. } => {
             session.update_composition(view, *id, preedit)?;
         }
         Command::CancelComposition(id) => session.cancel_composition(view, *id)?,
         Command::AttachView(_)
         | Command::DetachView
+        | Command::ShowSheet(_)
+        | Command::ShowSlide(_)
+        | Command::SetDate(_)
+        | Command::SelectPoint { .. }
         | Command::CommitComposition { .. }
         | Command::Type(_)
         | Command::Paste(_)

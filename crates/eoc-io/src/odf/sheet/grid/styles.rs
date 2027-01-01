@@ -4,7 +4,7 @@ use crate::odf::slides::{cm, scaled_emu};
 use crate::odf::text::FO;
 use crate::xml::escape;
 use eoc_model::CellLook;
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::sync::Arc;
 
 type Index<'a, 'i> = BTreeMap<(&'a str, &'a str), Declaration<'a, 'i>>;
@@ -16,6 +16,7 @@ type Records = (BTreeMap<Arc<CellLook>, u32>, Vec<Arc<CellLook>>);
 struct Declaration<'a, 'i> {
     node: Option<Node<'a, 'i>>,
     visual: OnceCell<Result<CellStyle>>,
+    unread: Cell<bool>,
 }
 
 struct NumberStyle<'a, 'i> {
@@ -32,6 +33,8 @@ pub(in crate::odf::sheet) struct Catalog<'a, 'i> {
     since_13: bool,
     numbers: BTreeMap<&'a str, Option<NumberStyle<'a, 'i>>>,
     looks: RefCell<Records>,
+    /// Set when a requested cell style has a value that could not be read.
+    pub(super) unread: Cell<bool>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -105,6 +108,7 @@ impl<'a, 'i> Catalog<'a, 'i> {
                     .or_insert_with(|| Declaration {
                         node: Some(node),
                         visual: OnceCell::new(),
+                        unread: Cell::new(false),
                     });
             }
         }
@@ -297,10 +301,18 @@ impl<'a, 'i> Catalog<'a, 'i> {
         let Some(entry) = entry else {
             return Ok(CellStyle::default());
         };
-        *entry.visual.get_or_init(|| self.resolve_cell(name))
+        let style = *entry.visual.get_or_init(|| {
+            let (style, unread) = self.resolve_cell(name)?;
+            entry.unread.set(unread);
+            Ok(style)
+        });
+        if entry.unread.get() {
+            self.unread.set(true);
+        }
+        style
     }
 
-    fn resolve_cell(&self, name: Option<&str>) -> Result<CellStyle> {
+    fn resolve_cell(&self, name: Option<&str>) -> Result<(CellStyle, bool)> {
         let wrap = self.property(CELL, name, FO, "wrap-option")? == Some("wrap");
         let unlocked = matches!(
             self.property(CELL, name, STYLE, "cell-protect")?,
@@ -313,7 +325,7 @@ impl<'a, 'i> Catalog<'a, 'i> {
                 Some("rl" | "rl-tb") => CellDirection::RightToLeft,
                 Some("tb" | "tb-rl" | "tb-lr" | "sideways-rl") => CellDirection::TopToBottom,
                 Some("sideways-lr") => CellDirection::BottomToTop,
-                _ => look::quarter(self.property(CELL, name, STYLE, "rotation-angle")?)?
+                _ => look::quarter(self.property(CELL, name, STYLE, "rotation-angle")?)
                     .unwrap_or_default(),
             }
         };
@@ -324,13 +336,15 @@ impl<'a, 'i> Catalog<'a, 'i> {
             weight.map(str::trim),
             Some("bold" | "600" | "700" | "800" | "900")
         );
-        Ok(CellStyle {
+        let (look, unread) = look::read(self, name)?;
+        let style = CellStyle {
             bold,
             unlocked,
             wrap,
             direction,
-            look: self.share(look::read(self, name)?)?,
-        })
+            look: self.share(look)?,
+        };
+        Ok((style, unread))
     }
 }
 
@@ -614,7 +628,7 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
             };
             changes.push((STYLE, "writing-mode", Some(value.into())));
             let angle = self.catalog.property(CELL, base, STYLE, "rotation-angle")?;
-            if look::quarter(angle)?.is_some() && looks[0].alignment == looks[1].alignment {
+            if look::quarter(angle).is_some() && looks[0].alignment == looks[1].alignment {
                 changes.push((STYLE, "rotation-angle", Some("0".into())));
             }
         }

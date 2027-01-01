@@ -1,5 +1,31 @@
-use super::{Error, FormulaRegion, Node, Position, Result, Table, attr, flag};
-use crate::sheet::address;
+use super::{Error, FormulaRegion, Node, Position, Result, Table, attr};
+use crate::sheet::{address, constraints::boolean};
+
+/// Attributes of a data table formula, kept after its block of rows is released.
+pub(super) struct Inputs {
+    two: Option<String>,
+    row: Option<String>,
+    deleted: [Option<String>; 2],
+    cells: [Option<String>; 2],
+    body: Option<String>,
+}
+
+impl Inputs {
+    pub(super) fn read(f: Node<'_, '_>) -> Self {
+        let text = |key| attr(f, key).map(str::to_owned);
+        Self {
+            two: text("dt2D"),
+            row: text("dtr"),
+            deleted: ["del1", "del2"].map(text),
+            cells: ["r1", "r2"].map(text),
+            body: f.text().map(str::to_owned),
+        }
+    }
+}
+
+fn set(value: &Option<String>) -> Result<bool> {
+    Ok(boolean(value.as_deref())? == Some(true))
+}
 
 fn input(text: &str) -> Result<Position> {
     let token = text.strip_prefix('$').unwrap_or(text);
@@ -25,24 +51,24 @@ fn available(table: &Table, area: &FormulaRegion, (r, c): Position) -> bool {
 pub(super) fn source(
     table: &Table,
     area: &FormulaRegion,
-    f: Node<'_, '_>,
+    inputs: &Inputs,
 ) -> Result<Option<String>> {
     let (r, c) = area.anchor();
-    let two = flag(f, "dt2D")? == Some(true);
-    let row = flag(f, "dtr")? == Some(true);
-    if flag(f, "del1")? == Some(true) || flag(f, "del2")? == Some(true) {
+    let two = set(&inputs.two)?;
+    let row = set(&inputs.row)?;
+    if set(&inputs.deleted[0])? || set(&inputs.deleted[1])? {
         return Ok(None);
     }
-    if r == 0 || c == 0 || !two && attr(f, "r2").is_some() {
+    if r == 0 || c == 0 || !two && inputs.cells[1].is_some() {
         return Err(Error::InvalidXml);
     }
-    let r1 = attr(f, "r1").ok_or(Error::InvalidXml)?;
+    let r1 = inputs.cells[0].as_deref().ok_or(Error::InvalidXml)?;
     let first = input(r1)?;
     if !available(table, area, first) {
         return Ok(None);
     }
     let source = if two {
-        let r2 = attr(f, "r2").ok_or(Error::InvalidXml)?;
+        let r2 = inputs.cells[1].as_deref().ok_or(Error::InvalidXml)?;
         let second = input(r2)?;
         if first == second
             || !available(table, area, second)
@@ -70,7 +96,7 @@ pub(super) fn source(
         }
         format!("=TABLE(,{r1})")
     };
-    if let Some(body) = f.text().map(str::trim)
+    if let Some(body) = inputs.body.as_deref().map(str::trim)
         && !body.is_empty()
         && !source[1..].eq_ignore_ascii_case(body)
     {

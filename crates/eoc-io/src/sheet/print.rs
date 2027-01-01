@@ -97,7 +97,13 @@ fn decode(
         result.headings = on("headings")?;
         result.centered = [on("horizontalCentered")?, on("verticalCentered")?];
     }
-    banner::read(sheet, colors, &mut result.banners)?;
+    let mut banners = result.banners.clone();
+    match banner::read(sheet, colors, &mut banners) {
+        Ok(()) => result.banners = banners,
+        Err(Error::Limit) => return Err(Error::Limit),
+        // Codes that cannot be read stay in the file.
+        Err(_) => unknown = true,
+    }
     result.row_breaks = breaks::read(sheet, true, remaining)?;
     result.column_breaks = breaks::read(sheet, false, remaining)?;
     Ok((result, unknown))
@@ -355,32 +361,34 @@ pub(super) fn write(
     if old == new {
         return Ok(xml);
     }
-    let doc = xml::parse(&xml)?;
-    let sheet = super::root(&doc, ns, "worksheet")?;
-    let mut edits = Edits::default();
-    write_options(sheet, ns, &old, &new, &mut edits)?;
-    let margins = |settings: &SheetPrintSettings| {
-        let [top, right, bottom, left] = settings.margins;
-        let [header, footer] = settings.banners.margins;
-        [top, right, bottom, left, header, footer]
-    };
-    if margins(&old) != margins(&new) {
-        paper::write_margins(sheet, ns, margins(&old), margins(&new), &mut edits)?;
-    }
-    write_page(sheet, ns, &old, &new, &mut edits)?;
-    banner::write(sheet, ns, &old.banners, &new.banners, &mut edits)?;
-    if old.row_breaks != new.row_breaks {
-        breaks::write(sheet, ns, true, &new.row_breaks, &mut edits)?;
-    }
-    if old.column_breaks != new.column_breaks {
-        breaks::write(sheet, ns, false, &new.column_breaks, &mut edits)?;
-    }
-    let output = edits.apply(&xml)?;
-    let saved = xml::parse(&output)?;
-    let mut remaining = MAX_EXPANDED_BYTES;
-    let (actual, _) = decode(saved.root_element(), colors, &mut remaining)?;
-    if actual != new {
-        return Err(Error::Unrepresentable);
-    }
-    Ok(output)
+    xml::blocks::in_frame(xml, |xml| {
+        let doc = xml::parse(&xml)?;
+        let sheet = super::root(&doc, ns, "worksheet")?;
+        let mut edits = Edits::default();
+        write_options(sheet, ns, &old, &new, &mut edits)?;
+        let margins = |settings: &SheetPrintSettings| {
+            let [top, right, bottom, left] = settings.margins;
+            let [header, footer] = settings.banners.margins;
+            [top, right, bottom, left, header, footer]
+        };
+        if margins(&old) != margins(&new) {
+            paper::write_margins(sheet, ns, margins(&old), margins(&new), &mut edits)?;
+        }
+        write_page(sheet, ns, &old, &new, &mut edits)?;
+        banner::write(sheet, ns, &old.banners, &new.banners, &mut edits)?;
+        if old.row_breaks != new.row_breaks {
+            breaks::write(sheet, ns, true, &new.row_breaks, &mut edits)?;
+        }
+        if old.column_breaks != new.column_breaks {
+            breaks::write(sheet, ns, false, &new.column_breaks, &mut edits)?;
+        }
+        let output = edits.apply(&xml)?;
+        let saved = xml::parse(&output)?;
+        let mut remaining = MAX_EXPANDED_BYTES;
+        let (actual, _) = decode(saved.root_element(), colors, &mut remaining)?;
+        if actual != new {
+            return Err(Error::Unrepresentable);
+        }
+        Ok(output)
+    })
 }

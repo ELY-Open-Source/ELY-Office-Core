@@ -10,6 +10,7 @@ use super::{
     update::reference,
 };
 use crate::conversion::{Sheet, Visibility};
+use crate::xml::blocks::{Blocks, List};
 use crate::{Conformance, DocumentApp, Error, MAX_EXPANDED_BYTES, Parts, Result, opc, xml};
 
 const MAIN: &str = "xl/workbook.xml";
@@ -223,7 +224,10 @@ fn write_worksheet(
             .ok_or(Error::Limit)?;
         sheet = updated;
     }
-    xml::parse(&sheet)?;
+    let blocks = Blocks::split(&sheet, List::Rows)?;
+    let frame = blocks.frame();
+    let doc = blocks.parse(&frame)?;
+    blocks.visit("", doc.root_element(), |_, first, _| Ok(first))?;
     Ok(sheet)
 }
 
@@ -260,6 +264,11 @@ fn write_groups(model: &Model, class: Conformance, parts: &mut Parts) -> Result<
             followers: Default::default(),
             clear: Default::default(),
             dynamic: false,
+            changed: sheet
+                .formula_regions()
+                .iter()
+                .map(|group| group.rows.clone())
+                .collect(),
         };
         for group in sheet.formula_regions() {
             match group.kind {

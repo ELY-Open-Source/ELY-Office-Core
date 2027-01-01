@@ -4,9 +4,11 @@ use eoc_model::{CellAddress, CellKind, FormulaKind, Model, Object, ObjectId, Sna
 use roxmltree::Node;
 
 use super::super::{constraints::flag, settings};
-use super::{cells, child, root, rows};
+use super::{cells, child, root};
 use crate::opc::{Opc, picture::set_attribute};
-use crate::xml::{self, Edits};
+use crate::sheet::rows_from;
+use crate::xml::Edits;
+use crate::xml::blocks::{Blocks, List};
 use crate::{Error, Parts, Result};
 
 fn table(model: &Model, id: ObjectId) -> Result<&Table> {
@@ -123,19 +125,30 @@ fn other_marks(book: &Opc<'_>, paths: &[String], loaded: std::ops::Range<usize>)
             continue;
         }
         crate::stream::checkpoint()?;
-        let doc = xml::parse(book.xml(path)?)?;
-        let sheet = root(&doc, book.class.sheet(), "worksheet")?;
-        let data = child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
-        for row in rows(data) {
-            let (r, row) = row?;
-            for item in cells(row, r) {
-                let (_, cell) = item?;
-                if let Some(f) = child(cell, "f")?
-                    && flag(f, "ca")? == Some(true)
-                {
-                    return Ok(true);
+        let body = Blocks::split(book.xml(path)?, List::Rows)?;
+        let frame = body.frame();
+        let doc = body.parse(&frame)?;
+        let mut found = false;
+        body.visit(
+            path,
+            root(&doc, book.class.sheet(), "worksheet")?,
+            |sheet, first, _| {
+                let data = child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
+                let mut next = first;
+                for row in rows_from(data, first) {
+                    let (r, row) = row?;
+                    next = r + 1;
+                    for item in cells(row, r) {
+                        if let Some(f) = child(item?.1, "f")? {
+                            found |= flag(f, "ca")? == Some(true);
+                        }
+                    }
                 }
-            }
+                Ok(next)
+            },
+        )?;
+        if found {
+            return Ok(true);
         }
     }
     Ok(false)
@@ -150,6 +163,10 @@ pub(super) struct Marks {
 impl Marks {
     pub(super) fn is_empty(&self) -> bool {
         self.cells.is_empty()
+    }
+
+    pub(super) fn rows(&self) -> impl Iterator<Item = u32> + '_ {
+        self.cells.keys().map(|key| key.0)
     }
 
     pub(super) fn postpone(&mut self, pos: (u32, u32)) {

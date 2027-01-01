@@ -323,6 +323,73 @@ pub(super) fn locate(
     Ok(last)
 }
 
+/// Rectangles behind a stored byte range of one target on a page, merged along each line.
+pub(super) fn selected(
+    snapshot: &Snapshot,
+    page: &OutputPage,
+    target: EditTarget,
+    bytes: Range<usize>,
+) -> Result<Vec<crate::WrapRect>> {
+    let mut found = Vec::new();
+    let mut plain: Option<Vec<(Range<usize>, usize)>> = None;
+    for line in &page.lines {
+        if line.object != target.object() || editable(snapshot, line)? != Some(target) {
+            continue;
+        }
+        let shown = line.line.bytes.clone();
+        let sources = match (&line.source, &mut plain) {
+            (Some(source), _) => vec![(source.clone(), shown.start)],
+            (None, Some(ranges)) => ranges.clone(),
+            (None, empty) => empty
+                .insert(plain_ranges(snapshot, target, &line.text)?)
+                .clone(),
+        };
+        let mut spans = Vec::new();
+        for (source, start) in sources {
+            let from = bytes.start.max(source.start);
+            let to = bytes.end.min(source.end);
+            if from >= to {
+                continue;
+            }
+            let part = start + from - source.start..start + to - source.start;
+            for cluster in line.line.clusters.iter().filter(|c| c.advance > 0) {
+                let from = cluster.bytes.start.max(part.start);
+                let to = cluster.bytes.end.min(part.end);
+                if from >= to {
+                    continue;
+                }
+                let data = line
+                    .text
+                    .get(cluster.bytes.clone())
+                    .ok_or(PaginationError::InvalidGeometry)?;
+                let edge = |at: usize| {
+                    eoc_text::boundary(data, Position::Utf8(at - cluster.bytes.start))
+                        .map(|point| line.x + stop(cluster, point.grapheme))
+                        .ok_or(PaginationError::InvalidGeometry)
+                };
+                let (a, b) = (edge(from)?, edge(to)?);
+                spans.push((a.min(b), a.max(b)));
+            }
+        }
+        spans.sort_unstable();
+        let mut merged: Vec<(i64, i64)> = Vec::new();
+        for (left, right) in spans {
+            match merged.last_mut() {
+                Some(last) if left <= last.1 => last.1 = last.1.max(right),
+                _ => merged.push((left, right)),
+            }
+        }
+        let y = top(line);
+        found.extend(merged.into_iter().map(|(left, right)| crate::WrapRect {
+            left,
+            top: y,
+            right,
+            bottom: y + line.line.thickness,
+        }));
+    }
+    Ok(found)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

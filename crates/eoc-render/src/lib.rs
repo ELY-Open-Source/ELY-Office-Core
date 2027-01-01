@@ -13,7 +13,6 @@ mod grid;
 mod image;
 pub mod math;
 mod passage;
-mod plate;
 mod scene;
 #[allow(unsafe_code)]
 pub mod simd;
@@ -38,9 +37,8 @@ pub use geometry::{
     MAX_EMU, Point, Rect, Rotation, TWIPS_PER_INCH, TWIPS_PER_LOGICAL_PX, nearest,
 };
 pub use graphic::{
-    GlyphCanvas, Letters, PositionedSlideLine, SlideHit, SlideHitMap, SlideRegion, SlideTextInk,
-    SlideTextLine, gradient_color, is_vector, layout_slide_text, paint_border, paint_picture,
-    picture_layer, styled_ranges, text_style,
+    GlyphCanvas, PositionedSlideLine, SlideHit, SlideHitMap, SlideRegion, SlideTextInk,
+    SlideTextLine, gradient_color, layout_slide_text, styled_ranges, text_style,
 };
 pub use grid::{Grid, MergeIndex};
 pub use image::{
@@ -48,7 +46,6 @@ pub use image::{
     decode_image, decode_image_with_fonts, decode_picture, picture_data,
 };
 pub use passage::{Passage, blend};
-pub use plate::{Affine, Contour, Ink, Join, Mark, Picture, Plate};
 pub use scene::{
     Alpha, Canvas, Image, ImageFrame, PixelFormat, Placement, Scene, SceneLayer, Source,
 };

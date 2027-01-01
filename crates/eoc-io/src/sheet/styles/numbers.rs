@@ -47,6 +47,9 @@ pub(crate) fn builtin(id: u32) -> Option<&'static str> {
 pub(in crate::sheet) struct Numbers<'a> {
     raw: BTreeMap<u32, &'a str>,
     custom: BTreeMap<u32, String>,
+    // Ids that repeat the code of an id loaded earlier.
+    aliases: BTreeMap<u32, u32>,
+    first: BTreeMap<String, u32>,
     ids: Vec<u32>,
 }
 
@@ -87,6 +90,12 @@ impl<'a> Numbers<'a> {
             }
             entry.insert(code);
         }
+        if let Some(code) = self.code(id).map(str::to_owned) {
+            let first = *self.first.entry(code).or_insert(id);
+            if first != id {
+                self.aliases.insert(id, first);
+            }
+        }
         Ok(())
     }
 
@@ -101,26 +110,11 @@ impl<'a> Numbers<'a> {
             .or_else(|| super::builtin(id))
     }
 
-    pub(in crate::sheet) fn assign(&self, sheet: Node<'_, '_>, table: &mut Table) -> Result<()> {
-        if self.ids.is_empty() || self.ids.iter().all(|&id| self.code(id).is_none()) {
-            return Ok(());
-        }
-        let data = child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
-        let mut budget = MAX_EXPANDED_BYTES;
-        for item in rows(data) {
-            let (r, node) = item?;
-            for entry in cells(node, r) {
-                let (c, cell) = entry?;
-                let index = cell.attribute("s").map(number).transpose()?.unwrap_or(0);
-                if let Some(code) = self.code(self.id(index))
-                    && table.number_format(r, c) != Some(code)
-                {
-                    budget = budget.checked_sub(code.len()).ok_or(Error::Limit)?;
-                    table.set_number_format(r, c, Some(code.to_owned()))?;
-                }
-            }
-        }
-        Ok(())
+    /// Equal codes share one key, so blocks can compare effects without borrowing the table.
+    pub(in crate::sheet) fn key(&self, index: u32) -> Option<u32> {
+        let id = self.id(index);
+        self.code(id)?;
+        Some(self.aliases.get(&id).copied().unwrap_or(id))
     }
 }
 

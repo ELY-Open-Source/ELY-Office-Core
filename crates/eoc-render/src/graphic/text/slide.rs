@@ -370,6 +370,7 @@ pub(in crate::graphic) fn paint(
             rotation,
             formats: &p.formats,
             base,
+            window: None,
         };
         if row.label {
             brush.formats = &[];

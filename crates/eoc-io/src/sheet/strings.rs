@@ -1,38 +1,97 @@
-use std::ops::Range;
+use std::ops::{Deref, Range};
+use std::sync::Arc;
 
+use eoc_model::memory::{self, Category, Charge};
+use eoc_model::quota::{self, Quota};
 use eoc_model::{CellAddress, Model, Object};
-use roxmltree::{Document, Node};
+use roxmltree::Node;
 
-use super::{child, children, number, root};
-use crate::{Error, MAX_EXPANDED_BYTES, Result, xml};
+use super::{child, children, number};
+use crate::xml::blocks::{Blocks, List};
+use crate::{Error, Result, xml};
 
-pub(super) struct Shared<'a, 'i> {
-    item: Node<'a, 'i>,
-    decoded: Option<String>,
+#[derive(Clone, PartialEq, Eq)]
+enum Face {
+    /// The run has no font of its own.
+    Cell,
+    Theme,
+    Named(Arc<str>),
 }
 
-pub(super) fn shared_strings<'a, 'i>(
-    doc: Option<&'a Document<'i>>,
-    ns: &str,
-) -> Result<Vec<Shared<'a, 'i>>> {
-    let Some(doc) = doc else {
-        return Ok(Vec::new());
-    };
-    let mut items = Vec::new();
-    for item in children(root(doc, ns, "sst")?, "si") {
-        if items.len() % 512 == 511 {
-            crate::stream::checkpoint()?;
-        }
-        if items.len() == MAX_EXPANDED_BYTES / size_of::<Shared<'_, '_>>() {
-            return Err(Error::Limit);
-        }
-        items.try_reserve(1).map_err(|_| Error::Limit)?;
-        items.push(Shared {
-            item,
-            decoded: None,
-        });
+/// A shared string without its markup. Faults stay with the item and matter only to cells that use it.
+pub(super) struct Shared {
+    text: Result<Box<str>>,
+    runs: Result<Box<[(usize, Face)]>>,
+    plain: bool,
+}
+
+fn runs(item: Node<'_, '_>) -> Result<Box<[(usize, Face)]>> {
+    children(item, "r")
+        .map(|run| {
+            let len = value(child(run, "t")?.ok_or(Error::InvalidXml)?)?.len();
+            let face = if let Some(props) = child(run, "rPr")?
+                && (child(props, "rFont")?.is_some() || child(props, "scheme")?.is_some())
+            {
+                font_name(props, "rFont")?.map_or(Face::Theme, |name| Face::Named(name.into()))
+            } else {
+                Face::Cell
+            };
+            Ok((len, face))
+        })
+        .collect()
+}
+
+/// Shared strings with the memory they were charged for.
+#[derive(Default)]
+pub(super) struct Strings {
+    items: Vec<Shared>,
+    room: Charge,
+}
+
+impl Deref for Strings {
+    type Target = [Shared];
+
+    fn deref(&self) -> &[Shared] {
+        &self.items
     }
-    Ok(items)
+}
+
+pub(super) fn shared_strings(source: Option<&str>, ns: &str) -> Result<Strings> {
+    let mut strings = Strings::default();
+    let Some(source) = source else {
+        return Ok(strings);
+    };
+    let items = &mut strings.items;
+    let blocks = Blocks::split(source, List::Root)?;
+    let frame = blocks.frame();
+    let doc = blocks.parse(&frame)?;
+    let mut remaining = quota::limit(Quota::MemoryBytes) as usize;
+    blocks.visit("", doc.root_element(), |root, first, _| {
+        if !root.has_tag_name((ns, "sst")) {
+            return Err(Error::InvalidXml);
+        }
+        let before = remaining;
+        for item in children(root, "si") {
+            if items.len() % 512 == 511 {
+                crate::stream::checkpoint()?;
+            }
+            let text = string(item).map(String::into_boxed_str);
+            let size = size_of::<Shared>() + text.as_ref().map_or(0, |text| text.len());
+            remaining = remaining
+                .checked_sub(size)
+                .ok_or_else(|| super::over_memory(Error::Limit))?;
+            items.try_reserve(1).map_err(|_| Error::Limit)?;
+            items.push(Shared {
+                text,
+                runs: runs(item),
+                plain: plain_item(item),
+            });
+        }
+        let size = (before - remaining) as u64;
+        strings.room.merge(memory::reserve(Category::Model, size)?);
+        Ok(first)
+    })?;
+    Ok(strings)
 }
 
 fn hex_prefix(value: &str) -> Option<u16> {
@@ -130,20 +189,17 @@ fn index(v: Node<'_, '_>) -> Result<usize> {
     Ok(number(value(v)?.trim())? as usize)
 }
 
-pub(super) fn shared_value(
-    shared: &mut [Shared<'_, '_>],
-    index: usize,
-    remaining: usize,
-) -> Result<String> {
-    let entry = shared.get_mut(index).ok_or(Error::InvalidPackage)?;
-    let text = match &mut entry.decoded {
-        Some(text) => text,
-        slot => slot.insert(string(entry.item)?),
-    };
+pub(super) fn shared_value(shared: &[Shared], index: usize, remaining: usize) -> Result<String> {
+    let text = shared
+        .get(index)
+        .ok_or(Error::InvalidPackage)?
+        .text
+        .as_deref()
+        .map_err(|&error| error)?;
     if text.len() > remaining {
         return Err(Error::Limit);
     }
-    Ok(text.clone())
+    Ok(text.to_owned())
 }
 
 pub(super) fn kind<'a>(cell: Node<'a, '_>) -> &'a str {
@@ -190,44 +246,47 @@ pub(super) fn record_fonts(
     model: &mut Model,
     at: CellAddress,
     cell: Node<'_, '_>,
-    shared: &[Shared<'_, '_>],
-    family: Option<&str>,
+    shared: &[Shared],
+    family: Option<&Arc<str>>,
     remaining: &mut usize,
 ) -> Result<()> {
-    let mut record = |model: &mut Model, bytes: Range<usize>, family: &str| -> Result<()> {
+    let mut record = |model: &mut Model, bytes: Range<usize>, family: &Arc<str>| -> Result<()> {
         *remaining = remaining
             .checked_sub(size_of::<(Range<usize>, &str)>())
             .and_then(|bytes| bytes.checked_sub(family.len()))
             .ok_or(Error::Limit)?;
-        model.record_cell_font(at, bytes, family)?;
+        model.record_cell_font(at, bytes, family.clone())?;
         Ok(())
     };
-    let item = match kind(cell) {
-        "s" => child(cell, "v")?
-            .map(|node| {
-                shared
-                    .get(index(node)?)
-                    .map(|s| s.item)
-                    .ok_or(Error::InvalidPackage)
-            })
-            .transpose()?,
-        "inlineStr" => child(cell, "is")?,
-        _ => None,
+    let inline;
+    let runs: &[(usize, Face)] = match kind(cell) {
+        "s" => match child(cell, "v")? {
+            Some(node) => shared
+                .get(index(node)?)
+                .ok_or(Error::InvalidPackage)?
+                .runs
+                .as_deref()
+                .map_err(|&error| error)?,
+            None => &[],
+        },
+        "inlineStr" => match child(cell, "is")? {
+            Some(item) => {
+                inline = runs(item)?;
+                &inline
+            }
+            None => &[],
+        },
+        _ => &[],
     };
-    if let Some(item) = item
-        && children(item, "r").next().is_some()
-    {
+    if !runs.is_empty() {
         let mut start = 0;
-        for run in children(item, "r") {
-            let len = value(child(run, "t")?.ok_or(Error::InvalidXml)?)?.len();
-            let face = if let Some(props) = child(run, "rPr")?
-                && (child(props, "rFont")?.is_some() || child(props, "scheme")?.is_some())
-            {
-                font_name(props, "rFont")?
-            } else {
-                family
+        for (len, face) in runs {
+            let face = match face {
+                Face::Cell => family,
+                Face::Theme => None,
+                Face::Named(name) => Some(name),
             };
-            if len > 0
+            if *len > 0
                 && let Some(name) = face
             {
                 record(model, start..start + len, name)?;
@@ -238,11 +297,10 @@ pub(super) fn record_fonts(
         let Object::Table(table) = model.object(at.table)? else {
             return Err(Error::InvalidPackage);
         };
+        // A merge drops the blank cells it covers.
         let len = table
             .cell(at.row, at.column)
-            .ok_or(Error::InvalidPackage)?
-            .text
-            .len();
+            .map_or(0, |cell| cell.text.len());
         if len > 0 {
             record(model, 0..len, name)?;
         }
@@ -269,7 +327,7 @@ fn plain_item(item: Node<'_, '_>) -> bool {
 
 pub(super) fn editable_value<'a, 'i>(
     cell: Node<'a, 'i>,
-    shared: &[Shared<'_, '_>],
+    shared: &[Shared],
 ) -> Result<Option<Node<'a, 'i>>> {
     if child(cell, "f")?.is_some() || cell.has_attribute("cm") || cell.has_attribute("vm") {
         return Err(Error::Unrepresentable);
@@ -308,9 +366,7 @@ pub(super) fn editable_value<'a, 'i>(
         if !plain_value(v) {
             return Err(Error::Unrepresentable);
         }
-        if kind(cell) == "s"
-            && !plain_item(shared.get(index(v)?).ok_or(Error::InvalidPackage)?.item)
-        {
+        if kind(cell) == "s" && !shared.get(index(v)?).ok_or(Error::InvalidPackage)?.plain {
             return Err(Error::Unrepresentable);
         }
     }

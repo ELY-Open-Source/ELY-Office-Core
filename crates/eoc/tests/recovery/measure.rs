@@ -167,6 +167,90 @@ fn a_large_workbook() -> Result {
     })
 }
 
+/// EOC_T2 names out/T2/01.xlsx from bench/make.py. Needs about 6 GB.
+#[test]
+#[ignore = "needs several gigabytes and a generated workbook"]
+fn a_million_row_workbook_is_rebuilt_from_its_recovery_points() -> Result {
+    const RECORD: f64 = 500_000.;
+    const PRICE: f64 = 100. + 500_000f64 % 997.;
+    const TOTAL: f64 = 2_817_412_002.;
+    let context = Context {
+        now: 45_613.5,
+        seed: 1,
+        cell_limit: 1 << 24,
+    };
+    let path = std::env::var_os("EOC_T2").expect("EOC_T2");
+    let folder = Folder::new();
+    let store = folder.store();
+    let mut row = 0;
+    let branch = {
+        let mut session = Session::default();
+        let id = session.open_bytes(&std::fs::read(path).unwrap())?;
+        let document = session.document(id)?;
+        let table = document.snapshot()?.model().order()[0];
+        let mut raise = |by: f64| -> Result {
+            let now = document.snapshot()?;
+            if row == 0 {
+                let Object::Table(sheet) = now.model().object(table)? else {
+                    unreachable!()
+                };
+                row = (1..=1_000_000)
+                    .find(|&r| sheet.value(r, 0) == CellValue::Number(RECORD))
+                    .unwrap();
+            }
+            let at = CellAddress {
+                table,
+                row,
+                column: 3,
+            };
+            document.edit(now.version(), |tx| {
+                set_value(tx, at, CellValue::Number(PRICE + by))
+            })?;
+            Ok(())
+        };
+        raise(1.)?;
+        let log = base("T2", &session, id, &folder)?;
+        raise(2.)?;
+        let next = capture_and_write(&session, &log, Instant::now())?;
+        println!(
+            "T2 increment: {} ms, {} bytes, peak {}",
+            next.lateness_ms(),
+            next.new_bytes,
+            next.peak_bytes
+        );
+        assert!(next.new_bytes <= 4 << 20);
+        log.branch()
+    };
+    let mut session = Session::default();
+    let begun = Instant::now();
+    let restored = inspect(&store, branch)?.restore(&mut session, None)?;
+    println!("T2 restore: {} ms", begun.elapsed().as_millis());
+    let document = session.document(restored.document)?;
+    let now = document.snapshot()?;
+    let order = now.model().order();
+    let Object::Table(sheet) = now.model().object(order[0])? else {
+        unreachable!()
+    };
+    assert_eq!(sheet.value(row, 0), CellValue::Number(RECORD));
+    assert_eq!(sheet.value(row, 3), CellValue::Number(PRICE + 2.));
+    let report = Calculator::default()
+        .calculate(document, now.version(), Command::Recalculate, context)
+        .unwrap();
+    // One unit of this record is sold, so each cent on its price adds one cent.
+    for column in [1, 2] {
+        let total = CellAddress {
+            table: order[2],
+            row: 101,
+            column,
+        };
+        assert_eq!(
+            report.snapshot.confirmed_result(total),
+            Some(&eoc::model::CalculatedValue::Number(TOTAL + 2.))
+        );
+    }
+    Ok(())
+}
+
 /// A generated benchmark file. `python -B bench/make.py D2/01.docx T2/01.xlsx` makes both.
 fn input(name: &str) -> Vec<u8> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))

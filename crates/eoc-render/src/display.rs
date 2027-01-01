@@ -5,6 +5,8 @@ use crate::{DevicePoint, DeviceRect, Layout, Point, Rect, RenderError, Viewport}
 use eoc_model::memory::{self, Charge, Priority, Scope};
 use eoc_model::{ModelError, ObjectId, SlideTransform, Snapshot, Version};
 use eoc_text::Fonts;
+use std::ops::Deref;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_FRAME: AtomicU64 = AtomicU64::new(1);
@@ -121,6 +123,17 @@ pub enum Draw {
     },
 }
 
+impl Draw {
+    pub fn id(&self) -> ObjectId {
+        match *self {
+            Self::Drawing { id, .. }
+            | Self::Part { id, .. }
+            | Self::PicturePage { id, .. }
+            | Self::Overlay { id, .. } => id,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Command {
     pub target: Target,
@@ -193,15 +206,34 @@ impl Command {
     }
 }
 
+/// One prepared object. Frames that show it unchanged share it together with its memory charge.
+#[derive(Debug)]
+pub(crate) struct Prepared {
+    draw: Draw,
+    ink: Ink,
+    notices: Vec<(ObjectId, ImageNotice)>,
+    /// Pixel bytes that this object takes from the limit of a frame.
+    cost: usize,
+    _room: Vec<Charge>,
+}
+
+impl Deref for Prepared {
+    type Target = Ink;
+
+    fn deref(&self) -> &Ink {
+        &self.ink
+    }
+}
+
 #[derive(Debug)]
 pub struct DisplayList {
     pub(crate) key: FrameKey,
     pub(crate) commands: Vec<Command>,
-    pub(crate) inks: Vec<Ink>,
+    pub(crate) inks: Vec<Arc<Prepared>>,
     notices: Vec<(ObjectId, ImageNotice)>,
     // Tiles painted later belong to the document that this frame shows.
     pub(crate) scope: Option<Scope>,
-    _room: Vec<Charge>,
+    reused: usize,
 }
 
 impl DisplayList {
@@ -230,6 +262,59 @@ impl DisplayList {
         draws: &[Draw],
         fonts: &mut Fonts,
     ) -> Result<Self, RenderError> {
+        Self::build(snapshot, resources, layout, viewport, draws, fonts, |_| {
+            None
+        })
+    }
+
+    /// Like `with_fonts` for the view of `base`, taking over what `base` prepared for objects that `kept` accepts.
+    /// The caller guarantees that these objects, the fonts and the resources are the same as in `base`.
+    pub fn next(
+        base: &Self,
+        snapshot: &Snapshot,
+        draws: &[Draw],
+        fonts: &mut Fonts,
+        kept: impl Fn(ObjectId) -> bool,
+    ) -> Result<Self, RenderError> {
+        let FrameKey {
+            resources,
+            layout,
+            viewport,
+            ..
+        } = base.key;
+        let mut known = std::collections::BTreeMap::<_, Vec<_>>::new();
+        for (index, ink) in base.inks.iter().enumerate() {
+            known.entry(ink.draw.id()).or_default().push(index);
+        }
+        Self::build(
+            snapshot,
+            resources,
+            layout,
+            viewport,
+            draws,
+            fonts,
+            |draw| {
+                let index = known.get(&draw.id()).filter(|_| kept(draw.id()))?;
+                let index = index.iter().find(|&&at| base.inks[at].draw == *draw)?;
+                Some((base.commands[*index], Arc::clone(&base.inks[*index])))
+            },
+        )
+    }
+
+    /// How many objects were taken over from the frame before.
+    pub fn reused(&self) -> usize {
+        self.reused
+    }
+
+    fn build(
+        snapshot: &Snapshot,
+        resources: u64,
+        layout: Layout,
+        viewport: Viewport,
+        draws: &[Draw],
+        fonts: &mut Fonts,
+        find: impl Fn(&Draw) -> Option<(Command, Arc<Prepared>)>,
+    ) -> Result<Self, RenderError> {
         let mut commands = Vec::new();
         let mut inks = Vec::new();
         let mut builder = Builder::new(snapshot, fonts, viewport);
@@ -238,24 +323,39 @@ impl DisplayList {
         commands
             .try_reserve_exact(draws.len())
             .map_err(|_| RenderError::ResourceLimit)?;
-        let (prepared, room) = memory::collect(|| {
-            for &draw in draws {
-                let (command, ink) = builder.prepare(draw)?;
-                commands.push(command);
-                inks.push(ink);
-            }
-            Ok::<_, RenderError>(())
-        });
-        prepared?;
+        let mut notices = Vec::new();
+        let mut reused = 0;
+        for &draw in draws {
+            let (command, ink) = if let Some(found) = find(&draw) {
+                builder.spend(found.1.cost)?;
+                reused += 1;
+                found
+            } else {
+                let before = builder.remaining();
+                let (prepared, room) = memory::collect(|| builder.prepare(draw));
+                let (command, ink) = prepared?;
+                let ink = Prepared {
+                    draw,
+                    ink,
+                    notices: builder.take_notices(),
+                    cost: before - builder.remaining(),
+                    _room: room,
+                };
+                (command, Arc::new(ink))
+            };
+            notices.extend_from_slice(&ink.notices);
+            commands.push(command);
+            inks.push(ink);
+        }
         let key = FrameKey::next(snapshot.version(), resources, layout, viewport)?;
         Ok(Self {
             key,
             commands,
             inks,
-            notices: builder.notices,
+            notices,
             scope: memory::current()
                 .map(|scope| scope.for_document().with_priority(Priority::Ordinary)),
-            _room: room,
+            reused,
         })
     }
 

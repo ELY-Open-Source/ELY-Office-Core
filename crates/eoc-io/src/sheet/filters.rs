@@ -269,69 +269,71 @@ pub(super) fn save(old: Option<&Table>, new: &Table, ns: &str, source: String) -
     if before == after && !changed {
         return Ok(source);
     }
-    let doc = xml::parse(&source)?;
-    let root = super::root(&doc, ns, "worksheet")?;
-    let mut edits = Edits::default();
-    if before != after
-        && !matches!((before,after),(Some(a),Some(b)) if a.criteria==b.criteria&&a.rows==b.rows&&a.columns==b.columns)
-    {
-        let encoded = after.map(|f| encode(f, ns)).transpose()?;
-        if let Some(filter) = child(root, "autoFilter")? {
-            if before.is_none()
-                || filter.descendants().any(|n| n.is_comment() || n.is_pi())
-                || extra(filter, &["ref"])
-                || filter.parent() != Some(root)
-                || filter
-                    .children()
-                    .filter(Node::is_element)
-                    .any(|n| !n.has_tag_name((ns, "filterColumn")))
-                || before.is_some_and(|f| {
-                    f.criteria
-                        .iter()
-                        .any(|c| matches!(c.condition, FilterCondition::Preserved))
-                })
-            {
-                return Err(Error::Unrepresentable);
-            }
-            edits.replace(filter.range(), encoded.unwrap_or_default());
-        } else if let Some(xml) = encoded {
-            let mut at = child(root, "sheetData")?
-                .ok_or(Error::InvalidXml)?
-                .range()
-                .end;
-            for name in [
-                "sheetCalcPr",
-                "sheetProtection",
-                "protectedRanges",
-                "scenarios",
-            ] {
-                if let Some(earlier) = child(root, name)? {
-                    at = earlier.range().end;
+    crate::xml::blocks::in_frame(source, |source| {
+        let doc = xml::parse(&source)?;
+        let root = super::root(&doc, ns, "worksheet")?;
+        let mut edits = Edits::default();
+        if before != after
+            && !matches!((before,after),(Some(a),Some(b)) if a.criteria==b.criteria&&a.rows==b.rows&&a.columns==b.columns)
+        {
+            let encoded = after.map(|f| encode(f, ns)).transpose()?;
+            if let Some(filter) = child(root, "autoFilter")? {
+                if before.is_none()
+                    || filter.descendants().any(|n| n.is_comment() || n.is_pi())
+                    || extra(filter, &["ref"])
+                    || filter.parent() != Some(root)
+                    || filter
+                        .children()
+                        .filter(Node::is_element)
+                        .any(|n| !n.has_tag_name((ns, "filterColumn")))
+                    || before.is_some_and(|f| {
+                        f.criteria
+                            .iter()
+                            .any(|c| matches!(c.condition, FilterCondition::Preserved))
+                    })
+                {
+                    return Err(Error::Unrepresentable);
                 }
+                edits.replace(filter.range(), encoded.unwrap_or_default());
+            } else if let Some(xml) = encoded {
+                let mut at = child(root, "sheetData")?
+                    .ok_or(Error::InvalidXml)?
+                    .range()
+                    .end;
+                for name in [
+                    "sheetCalcPr",
+                    "sheetProtection",
+                    "protectedRanges",
+                    "scenarios",
+                ] {
+                    if let Some(earlier) = child(root, name)? {
+                        at = earlier.range().end;
+                    }
+                }
+                edits.replace(at..at, xml);
             }
-            edits.replace(at..at, xml);
         }
-    }
-    if changed {
-        if let Some(pr) = child(root, "sheetPr")? {
-            crate::opc::picture::set_attribute(
-                pr,
-                "filterMode",
-                if mode { "1" } else { "0" },
-                &mut edits,
-            )?;
-        } else if mode {
-            let pos = root
-                .children()
-                .find(Node::is_element)
-                .ok_or(Error::InvalidXml)?
-                .range()
-                .start;
-            edits.replace(
-                pos..pos,
-                format!(r#"<sheetPr xmlns="{ns}" filterMode="1"/>"#),
-            );
+        if changed {
+            if let Some(pr) = child(root, "sheetPr")? {
+                crate::opc::picture::set_attribute(
+                    pr,
+                    "filterMode",
+                    if mode { "1" } else { "0" },
+                    &mut edits,
+                )?;
+            } else if mode {
+                let pos = root
+                    .children()
+                    .find(Node::is_element)
+                    .ok_or(Error::InvalidXml)?
+                    .range()
+                    .start;
+                edits.replace(
+                    pos..pos,
+                    format!(r#"<sheetPr xmlns="{ns}" filterMode="1"/>"#),
+                );
+            }
         }
-    }
-    edits.apply(&source)
+        edits.apply(&source)
+    })
 }

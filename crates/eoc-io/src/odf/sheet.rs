@@ -486,7 +486,7 @@ pub(super) fn read_with_grid(
                             column,
                         },
                         bytes.clone(),
-                        name,
+                        *name,
                     )?;
                 }
             }

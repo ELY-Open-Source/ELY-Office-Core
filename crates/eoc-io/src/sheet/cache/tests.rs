@@ -281,7 +281,7 @@ fn only_supported_error_codes_are_written_as_ordinary_errors() -> Result<()> {
         let same = publish(&reopened, [(0, value)], None)?;
         assert_eq!(same.calculated_cells().count(), 0);
     }
-    for code in ["", "#UNKNOWN!", "#SPILL!", " #N/A", "#N/A<&"] {
+    for code in ["", "#UNKNOWN!", " #N/A", "#N/A<&"] {
         let updates = [(0, Number(1.0)), (1, CalculatedValue::Error(code.into()))];
         let changed = publish(&doc, updates, Some(true))?;
         let mut out = parts.clone();
@@ -290,6 +290,24 @@ fn only_supported_error_codes_are_written_as_ordinary_errors() -> Result<()> {
             Err(Error::Unrepresentable)
         );
         assert!(parts.names().all(|name| parts.unchanged(&out, name)));
+    }
+    // These two have no plain stored form. The cache is left out and the file asks for a calculation.
+    for code in ["#SPILL!", "#CALC!"] {
+        let updates = [(0, Number(1.0)), (1, CalculatedValue::Error(code.into()))];
+        let changed = publish(&doc, updates, None)?;
+        let (saved, reopened) = Package::open(&package.encode(&changed)?)?;
+        assert!(!saved.parts.text(SHEET)?.contains(code));
+        assert!(recalculate_on_load(&saved.parts)?);
+        let after = reopened.snapshot()?;
+        let table = after.model().order()[0];
+        for (column, expected) in [Some(&Number(1.0)), None].into_iter().enumerate() {
+            let cell = CellAddress {
+                table,
+                row: 0,
+                column: column as u32,
+            };
+            assert_eq!(after.model().formula_cache(cell), expected, "{code}");
+        }
     }
     Ok(())
 }

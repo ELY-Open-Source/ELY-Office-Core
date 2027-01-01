@@ -1,6 +1,6 @@
 use super::resolve::Run;
 use super::{
-    Analysis, Cluster, FontIssue, FontIssueKind, Fonts, LayoutError, LineBox, LineMetrics,
+    Analysis, Cluster, FontIssue, FontIssueKind, Fonts, Glyphs, LayoutError, LineBox, LineMetrics,
     Paragraph, Range, RubyBox, TextLayout, TextStyle, adjust, leaders::Leaders,
 };
 use crate::breaks::{self, Hints, Unit};
@@ -86,7 +86,7 @@ fn measure(
                 size_emu: add(object.ascent, object.descent)?,
                 x_size_emu: object.advance,
                 axes: Arc::default(),
-                glyphs: Vec::new(),
+                glyphs: Glyphs::default(),
             });
             result.metrics.push(LineMetrics {
                 ascent: object.ascent,
@@ -121,7 +121,7 @@ fn measure(
             Arc::from([Shaped {
                 metrics: metrics.line,
                 bytes: 0..data.len(),
-                glyphs: Vec::new(),
+                glyphs: Glyphs::default(),
                 advance: 0,
                 size_emu: metrics.y_size,
                 x_size_emu: metrics.x_size,
@@ -321,7 +321,7 @@ fn append_hyphen(last: &mut Cluster, mut mark: Cluster, vertical: bool) -> Resul
     last.printer_fallback |= mark.printer_fallback;
     let advance = add(last.advance, mark.advance)?;
     if last.rtl && !vertical {
-        last.glyphs.splice(..0, mark.glyphs);
+        last.glyphs.prepend(mark.glyphs);
     } else {
         // Tracking and grid padding change the cluster extent but not the pen inside its glyphs.
         let pen = last.glyphs.iter().try_fold(0, |position, glyph| {
@@ -336,7 +336,7 @@ fn append_hyphen(last: &mut Cluster, mut mark: Cluster, vertical: bool) -> Resul
         })?;
         let distance = pen.checked_abs().ok_or(LayoutError::InvalidMetric)?;
         adjust::shift(&mut mark, last.advance - distance, vertical)?;
-        last.glyphs.extend(mark.glyphs);
+        last.glyphs.extend(mark.glyphs.iter().cloned());
     }
     last.advance = advance;
     Ok(())
@@ -405,7 +405,8 @@ pub(super) fn compose(
                 .style_metrics_for_printer(style, p.printer.as_deref())?
                 .0;
         }
-        let mut visual = Vec::new();
+        let count = line_blocks.iter().map(|b| b.range.len()).sum();
+        let mut visual = Vec::with_capacity(count);
         let mut annotations = Vec::new();
         let height = line_blocks
             .iter()

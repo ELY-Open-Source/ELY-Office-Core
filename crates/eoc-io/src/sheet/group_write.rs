@@ -1,16 +1,19 @@
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::ops::Range;
 
 use eoc_model::{CellRange, FormulaKind, FormulaRegion, Table};
 use roxmltree::Node;
 
-use super::{cells, child, root, rows, typed, update::reference};
+use super::{cells, child, root, rows_from, typed, update::reference};
+use crate::xml::blocks::{Blocks, List};
 use crate::xml::{self, Edits};
 use crate::{Error, Result};
 
 fn retained(group: &FormulaRegion, old: &Table, new: &Table) -> bool {
     let (r, c) = group.anchor();
-    new.formula_region(r, c) == Some(group)
+    old.formula_region(r, c) == Some(group)
+        && new.formula_region(r, c) == Some(group)
         && match &group.kind {
             FormulaKind::Shared { members, .. } => members
                 .iter()
@@ -34,36 +37,57 @@ pub(super) fn dissolve<'a>(
     if removed.is_empty() {
         return Ok(Cow::Borrowed(source));
     }
-    let doc = xml::parse(source)?;
+    let body = Blocks::split(source, List::Rows)?;
+    let frame = body.frame();
+    let doc = body.parse(&frame)?;
     let sheet = root(&doc, ns, "worksheet")?;
-    let data = child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
     let mut edits = Edits::default();
-    for item in rows(data) {
-        let (r, row) = item?;
-        for item in cells(row, r) {
-            let (c, cell) = item?;
-            let Some(group) = old.formula_region(r, c) else {
-                continue;
-            };
-            if !removed.contains(&group.anchor()) {
-                continue;
-            }
-            let shared = matches!(group.kind, FormulaKind::Shared { .. });
-            if let Some(f) = child(cell, "f")? {
-                let source = old.formula(r, c).ok_or(Error::Unrepresentable)?;
-                let body = typed::formula_xml(source)?;
-                edits.replace(f.range(), format!(r#"<f xmlns="{ns}">{body}</f>"#));
-                if group.kind == FormulaKind::Dynamic {
-                    let cm = xml::unqualified(cell, "cm").ok_or(Error::Unrepresentable)?;
-                    edits.replace(cm.range(), String::new());
+    let groups = old
+        .formula_regions()
+        .iter()
+        .filter(|g| removed.contains(&g.anchor()))
+        .map(|g| g.rows.clone())
+        .collect::<Vec<_>>();
+    body.edit(sheet, &mut edits, crosses(&groups), |block, edits| {
+        let data = child(block.sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
+        let mut next = block.first;
+        for item in rows_from(data, block.first) {
+            let (r, row) = item?;
+            next = r + 1;
+            for item in cells(row, r) {
+                let (c, cell) = item?;
+                let Some(group) = old.formula_region(r, c) else {
+                    continue;
+                };
+                if !removed.contains(&group.anchor()) {
+                    continue;
+                }
+                let shared = matches!(group.kind, FormulaKind::Shared { .. });
+                if let Some(f) = child(cell, "f")? {
+                    let source = old.formula(r, c).ok_or(Error::Unrepresentable)?;
+                    let body = typed::formula_xml(source)?;
+                    edits.replace(f.range(), format!(r#"<f xmlns="{ns}">{body}</f>"#));
+                    if group.kind == FormulaKind::Dynamic {
+                        let cm = xml::unqualified(cell, "cm").ok_or(Error::Unrepresentable)?;
+                        edits.replace(cm.range(), String::new());
+                    }
+                }
+                if !shared || old.formula(r, c) != new.formula(r, c) {
+                    clear_cache(cell, edits)?;
                 }
             }
-            if !shared || old.formula(r, c) != new.formula(r, c) {
-                clear_cache(cell, &mut edits)?;
-            }
         }
-    }
+        Ok(next)
+    })?;
     edits.apply(source).map(Cow::Owned)
+}
+
+fn crosses(groups: &[Range<u32>]) -> impl Fn(Range<u32>) -> bool + '_ {
+    move |block| {
+        groups
+            .iter()
+            .any(|rows| rows.start < block.end && block.start < rows.end)
+    }
 }
 
 pub(super) fn clear_cache(cell: Node<'_, '_>, edits: &mut Edits) -> Result<()> {
@@ -121,6 +145,8 @@ pub(super) struct Layout<'a> {
     pub followers: BTreeSet<Position>,
     pub clear: BTreeSet<Position>,
     pub dynamic: bool,
+    /// Rows whose formula markup can differ from the source.
+    pub changed: Vec<Range<u32>>,
 }
 
 impl<'a> Layout<'a> {
@@ -140,7 +166,11 @@ impl<'a> Layout<'a> {
         let mut clear = BTreeSet::new();
         let mut followers = BTreeSet::new();
         let mut dynamic = false;
+        let mut changed = Vec::new();
         for group in sheet.formula_regions() {
+            if group.kind == FormulaKind::Dynamic {
+                changed.push(group.rows.clone());
+            }
             let FormulaKind::Shared {
                 master, members, ..
             } = &group.kind
@@ -150,6 +180,7 @@ impl<'a> Layout<'a> {
             if previous.is_some_and(|old| retained(group, old, sheet)) {
                 continue;
             }
+            changed.push(group.rows.clone());
             let source = sheet
                 .formula(master.0, master.1)
                 .ok_or(Error::Unrepresentable)?;
@@ -225,8 +256,8 @@ impl<'a> Layout<'a> {
             }
             if let Some(CalculatedValue::Error(code)) = snapshot.confirmed_result(cell)
                 && matches!(code.as_str(), "#SPILL!" | "#CALC!")
-                && ranges.contains_key(&(r, c))
             {
+                // A plain cell has no stored form for these. Any formula can inherit one from its inputs.
                 clear.insert((r, c));
             }
         }
@@ -247,7 +278,9 @@ impl<'a> Layout<'a> {
                 }
             }
         }
+        changed.extend(ranges.keys().chain(&clear).map(|&(r, _)| r..r + 1));
         Ok(Self {
+            changed,
             sheet,
             ranges,
             followers,
@@ -270,96 +303,106 @@ impl<'a> Layout<'a> {
     }
 
     pub fn markup(&self, source: &str, ns: &str, model: &Model, cm: Option<u32>) -> Result<String> {
-        let doc = xml::parse(source)?;
+        if self.changed.is_empty() {
+            return Ok(source.to_owned());
+        }
+        let body = Blocks::split(source, List::Rows)?;
+        let frame = body.frame();
+        let doc = body.parse(&frame)?;
         let sheet = root(&doc, ns, "worksheet")?;
-        let data = child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
         let mut edits = Edits::default();
         let mut count = 0;
-        for row in rows(data) {
-            let (r, row) = row?;
-            for item in cells(row, r) {
-                let (c, cell) = item?;
-                let f = child(cell, "f")?;
-                if self.retired(r, c) || self.clear.contains(&(r, c)) {
-                    clear_cache(cell, &mut edits)?;
-                }
-                if let Some(group) = self.sheet.formula_region(r, c)
-                    && let FormulaKind::Shared { index, master, .. } = group.kind
-                {
-                    let f = f.ok_or(Error::Unrepresentable)?;
-                    if f.attribute("t") == Some("shared") {
-                        continue;
+        body.edit(sheet, &mut edits, crosses(&self.changed), |block, edits| {
+            let data = child(block.sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
+            let mut next = block.first;
+            for row in rows_from(data, block.first) {
+                let (r, row) = row?;
+                next = r + 1;
+                for item in cells(row, r) {
+                    let (c, cell) = item?;
+                    let f = child(cell, "f")?;
+                    if self.retired(r, c) || self.clear.contains(&(r, c)) {
+                        clear_cache(cell, edits)?;
                     }
-                    if !super::cache::ordinary(cell)? {
-                        return Err(Error::Unrepresentable);
-                    }
-                    let body = if (r, c) == master {
-                        let start = reference(group.rows.start, group.columns.start);
-                        let end = reference(group.rows.end - 1, group.columns.end - 1);
-                        let text = typed::formula_xml(
-                            self.sheet.formula(r, c).ok_or(Error::Unrepresentable)?,
-                        )?;
-                        format!(r#" ref="{start}:{end}">{text}</f>"#)
-                    } else {
-                        "/>".into()
-                    };
-                    edits.replace(
-                        f.range(),
-                        format!(r#"<f xmlns="{ns}" t="shared" si="{index}"{body}"#),
-                    );
-                    continue;
-                }
-                let Some(&area) = self.ranges.get(&(r, c)) else {
-                    continue;
-                };
-                count += 1;
-                let f = f.ok_or(Error::Unrepresentable)?;
-                let reference = range_text(area);
-                let kind = self
-                    .sheet
-                    .formula_kind(r, c)
-                    .ok_or(Error::Unrepresentable)?;
-                if kind == &FormulaKind::DataTable {
-                    let spec = eoc_table::calculation::DataTable::from_sheet(model, area)
-                        .map_err(|_| Error::Unrepresentable)?;
-                    if f.attribute("t") == Some("dataTable") {
-                        continue;
-                    }
-                    if !super::cache::ordinary(cell)? {
-                        return Err(Error::Unrepresentable);
-                    }
-                    let attrs = table_inputs(&spec)?;
-                    edits.replace(
-                        f.range(),
-                        format!(r#"<f xmlns="{ns}" t="dataTable" ref="{reference}" {attrs}/>"#),
-                    );
-                } else {
-                    if f.attribute("t") == Some("array") {
-                        let attr = xml::unqualified(f, "ref").ok_or(Error::Unrepresentable)?;
-                        let (rows, columns) = super::area(attr.value())?;
-                        if super::region(area.table, rows, columns) != area {
-                            edits.replace(attr.range_value(), reference);
+                    if let Some(group) = self.sheet.formula_region(r, c)
+                        && let FormulaKind::Shared { index, master, .. } = group.kind
+                    {
+                        let f = f.ok_or(Error::Unrepresentable)?;
+                        if f.attribute("t") == Some("shared") {
+                            continue;
                         }
-                    } else {
                         if !super::cache::ordinary(cell)? {
                             return Err(Error::Unrepresentable);
                         }
-                        if let Some(t) = xml::unqualified(f, "t") {
-                            edits.replace(t.range(), String::new());
-                        }
-                        super::update::insert_attr(
-                            &mut edits,
-                            f,
-                            format!(r#" t="array" ref="{reference}""#),
-                        )?;
+                        let body = if (r, c) == master {
+                            let start = reference(group.rows.start, group.columns.start);
+                            let end = reference(group.rows.end - 1, group.columns.end - 1);
+                            let text = typed::formula_xml(
+                                self.sheet.formula(r, c).ok_or(Error::Unrepresentable)?,
+                            )?;
+                            format!(r#" ref="{start}:{end}">{text}</f>"#)
+                        } else {
+                            "/>".into()
+                        };
+                        edits.replace(
+                            f.range(),
+                            format!(r#"<f xmlns="{ns}" t="shared" si="{index}"{body}"#),
+                        );
+                        continue;
                     }
-                    if kind != &FormulaKind::Array && xml::unqualified(cell, "cm").is_none() {
-                        let index = cm.ok_or(Error::Unrepresentable)?;
-                        super::update::insert_attr(&mut edits, cell, format!(r#" cm="{index}""#))?;
+                    let Some(&area) = self.ranges.get(&(r, c)) else {
+                        continue;
+                    };
+                    count += 1;
+                    let f = f.ok_or(Error::Unrepresentable)?;
+                    let reference = range_text(area);
+                    let kind = self
+                        .sheet
+                        .formula_kind(r, c)
+                        .ok_or(Error::Unrepresentable)?;
+                    if kind == &FormulaKind::DataTable {
+                        let spec = eoc_table::calculation::DataTable::from_sheet(model, area)
+                            .map_err(|_| Error::Unrepresentable)?;
+                        if f.attribute("t") == Some("dataTable") {
+                            continue;
+                        }
+                        if !super::cache::ordinary(cell)? {
+                            return Err(Error::Unrepresentable);
+                        }
+                        let attrs = table_inputs(&spec)?;
+                        edits.replace(
+                            f.range(),
+                            format!(r#"<f xmlns="{ns}" t="dataTable" ref="{reference}" {attrs}/>"#),
+                        );
+                    } else {
+                        if f.attribute("t") == Some("array") {
+                            let attr = xml::unqualified(f, "ref").ok_or(Error::Unrepresentable)?;
+                            let (rows, columns) = super::area(attr.value())?;
+                            if super::region(area.table, rows, columns) != area {
+                                edits.replace(attr.range_value(), reference);
+                            }
+                        } else {
+                            if !super::cache::ordinary(cell)? {
+                                return Err(Error::Unrepresentable);
+                            }
+                            if let Some(t) = xml::unqualified(f, "t") {
+                                edits.replace(t.range(), String::new());
+                            }
+                            super::update::insert_attr(
+                                edits,
+                                f,
+                                format!(r#" t="array" ref="{reference}""#),
+                            )?;
+                        }
+                        if kind != &FormulaKind::Array && xml::unqualified(cell, "cm").is_none() {
+                            let index = cm.ok_or(Error::Unrepresentable)?;
+                            super::update::insert_attr(edits, cell, format!(r#" cm="{index}""#))?;
+                        }
                     }
                 }
             }
-        }
+            Ok(next)
+        })?;
         if count != self.ranges.len() {
             return Err(Error::Unrepresentable);
         }

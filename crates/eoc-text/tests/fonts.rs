@@ -36,9 +36,9 @@ fn single(fonts: &mut Fonts, text: &str, style: &TextStyle) -> Cluster {
         .unwrap();
     assert!(result.issues.is_empty());
     assert_eq!(result.lines.len(), 1);
-    let mut line = result.lines.pop().unwrap();
+    let line = result.lines.pop().unwrap();
     assert_eq!(line.clusters.len(), 1);
-    let cluster = line.clusters.pop().unwrap();
+    let cluster = line.clusters.into_vec().pop().unwrap();
     assert_eq!(cluster.bytes, 0..text.len());
     assert_eq!(cluster.glyphs.len(), 1);
     assert_ne!(cluster.glyphs[0].id, 0);

@@ -116,33 +116,40 @@ impl Default for SheetPrintSettings {
 }
 
 impl SheetPrintSettings {
+    /// Distance of the header or footer from the paper edge where it takes its room from the margin.
+    pub fn banner_distance(&self, footer: bool) -> u64 {
+        let edge = if footer { 2 } else { 0 };
+        self.banners.margins[usize::from(footer)].min(self.margins[edge])
+    }
+
     /// A one-page target is interchangeable with fitting to one page in each dimension.
+    /// A header that starts below the edge of the cells counts as one at that edge.
     pub fn equivalent(&self, other: &Self) -> bool {
-        // Without a banner its distance from the paper edge has no effect.
-        if self.banners != other.banners && self.banners.is_empty() && other.banners.is_empty() {
-            let mut same = self.clone();
-            same.banners = other.banners.clone();
-            return same.equivalent(other);
+        if self == other {
+            return true;
         }
-        if self.scale == other.scale {
-            return self == other;
-        }
-        let single = |s| {
-            matches!(
-                s,
-                PrintScale::Pages(1)
-                    | PrintScale::Fit {
-                        width: 1,
-                        height: 1
-                    }
-            )
+        let settled = |value: &Self| {
+            let mut next = value.clone();
+            if next.banners.is_empty() {
+                next.banners = SheetBanners::default();
+            }
+            // Without a banner its distance from the paper edge has no effect.
+            next.banners.margins = [false, true].map(|footer| {
+                if next.banners.prints(footer) {
+                    value.banner_distance(footer)
+                } else {
+                    0
+                }
+            });
+            if next.scale == PrintScale::Pages(1) {
+                next.scale = PrintScale::Fit {
+                    width: 1,
+                    height: 1,
+                };
+            }
+            next
         };
-        if !single(self.scale) || !single(other.scale) {
-            return false;
-        }
-        let mut normalized = self.clone();
-        normalized.scale = other.scale;
-        normalized == *other
+        settled(self) == settled(other)
     }
 
     pub fn page_size(&self) -> (u64, u64) {

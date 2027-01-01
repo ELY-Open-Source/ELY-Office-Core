@@ -204,8 +204,9 @@ fn main() -> Result<(), String> {
             } else {
                 let slides = [next.model().slides()[0]];
                 let frame = phases
-                    .time("4 frame", || {
-                        session.view_frame(&mut view, &draws, &mut fonts)
+                    .time("4 frame", || match &shown {
+                        Some(old) => session.next_view_frame(&mut view, &draws, &mut fonts, old),
+                        None => session.view_frame(&mut view, &draws, &mut fonts),
                     })
                     .say()?;
                 if let Some(old) = &shown {
@@ -219,7 +220,13 @@ fn main() -> Result<(), String> {
                         Ok::<_, String>(())
                     })?;
                     if n + 1 == count {
-                        println!("objects {} {changed:?}", draws.len());
+                        println!(
+                            "objects {} reused {} areas {:?} full {:?}",
+                            draws.len(),
+                            frame.list().reused(),
+                            changed.regions,
+                            changed.full
+                        );
                     }
                 }
                 shown = Some(frame);

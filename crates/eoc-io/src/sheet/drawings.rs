@@ -2,8 +2,8 @@
 use std::collections::BTreeMap;
 
 use eoc_model::{
-    CellPoint, Drawing, DrawingAnchor, DrawingStyle, Fill, ObjectId, Picture, PictureData, Segment,
-    Shape, SheetDrawing, SheetGraphic, Stroke, VectorPath,
+    CellPoint, Drawing, DrawingAnchor, DrawingFollow, DrawingStyle, Fill, ObjectId, Picture,
+    PictureData, Segment, Shape, SheetDrawing, SheetGraphic, Stroke, VectorPath,
 };
 use roxmltree::Node;
 
@@ -12,6 +12,9 @@ use super::{COLUMNS, ROWS, child, number, root};
 use crate::opc::{Opc, picture};
 use crate::word::theme::Swatches;
 use crate::{Conformance, Error, Result, chart, xml};
+
+mod write;
+pub(super) use write::write;
 
 fn namespace(class: Conformance) -> &'static str {
     match class {
@@ -544,6 +547,51 @@ fn rounded(w: i64, h: i64, r: i64) -> Shape {
     })
 }
 
+fn chart_part(book: &Opc<'_>, path: &str, frame: Node<'_, '_>) -> Result<Option<String>> {
+    let c = chart::namespace(book.class);
+    frame
+        .descendants()
+        .find(|n| n.has_tag_name((c, "chart")))
+        .and_then(|n| n.attribute((book.class.rel(), "id")))
+        .map(|link| book.related(path, link, "chart"))
+        .transpose()
+}
+
+/// The drawing part of a worksheet.
+fn part(book: &Opc<'_>, path: &str, sheet: Node<'_, '_>) -> Result<Option<String>> {
+    child(sheet, "drawing")?
+        .map(|link| {
+            let id = link
+                .attribute((book.class.rel(), "id"))
+                .ok_or(Error::InvalidXml)?;
+            book.related(path, id, "drawing")
+        })
+        .transpose()
+}
+
+type Placed<'a, 'i> = (Node<'a, 'i>, DrawingAnchor, Node<'a, 'i>);
+
+/// Every anchor with its object, in the order they are stacked.
+fn placed<'a, 'i>(root: Node<'a, 'i>, x: &str) -> Result<Vec<Placed<'a, 'i>>> {
+    let mut found = Vec::new();
+    for node in elements(root) {
+        crate::stream::checkpoint()?;
+        let object = elements(node).find(|n| {
+            n.tag_name().namespace() == Some(x)
+                && !matches!(
+                    n.tag_name().name(),
+                    "from" | "to" | "pos" | "ext" | "clientData"
+                )
+        });
+        if let Some(anchor) = anchor(node, x)?
+            && let Some(object) = object
+        {
+            found.push((node, anchor, object));
+        }
+    }
+    Ok(found)
+}
+
 fn chart(
     book: &Opc<'_>,
     path: &str,
@@ -551,23 +599,16 @@ fn chart(
     sheets: &[(ObjectId, &str)],
     remaining: &mut usize,
 ) -> Result<SheetGraphic> {
-    let class = book.class;
-    let c = chart::namespace(class);
-    let Some(link) = frame
-        .descendants()
-        .find(|n| n.has_tag_name((c, "chart")))
-        .and_then(|n| n.attribute((class.rel(), "id")))
-    else {
+    let Some(part) = chart_part(book, path, frame)? else {
         return Ok(SheetGraphic::Unsupported);
     };
-    let part = book.related(path, link, "chart")?;
     let source = book.xml(&part)?;
     match chart::read_ooxml(source, sheets) {
         Ok(chart) => {
             *remaining = remaining.checked_sub(source.len()).ok_or(Error::Limit)?;
             Ok(SheetGraphic::Chart(chart))
         }
-        Err(Error::Limit) => Err(Error::Limit),
+        Err(error) if error.interrupted() => Err(error),
         // The reader names no part of the chart, so the whole one counts as not drawn.
         Err(_) => Ok(SheetGraphic::Unsupported),
     }
@@ -582,13 +623,9 @@ pub(super) fn read(
     cache: &mut BTreeMap<String, PictureData>,
     remaining: &mut usize,
 ) -> Result<Vec<SheetDrawing>> {
-    let Some(link) = child(sheet, "drawing")? else {
+    let Some(part) = part(book, path, sheet)? else {
         return Ok(Vec::new());
     };
-    let id = link
-        .attribute((book.class.rel(), "id"))
-        .ok_or(Error::InvalidXml)?;
-    let part = book.related(path, id, "drawing")?;
     let doc = xml::parse(book.xml(&part)?)?;
     let x = namespace(book.class);
     let a = book.class.drawing();
@@ -609,25 +646,16 @@ pub(super) fn read(
         },
     };
     let mut drawings = Vec::new();
-    for node in elements(root(&doc, x, "wsDr")?) {
+    for (node, anchor, object) in placed(root(&doc, x, "wsDr")?, x)? {
         crate::stream::checkpoint()?;
-        let Some(anchor) = anchor(node, x)? else {
-            continue;
-        };
-        let object = elements(node).find(|n| {
-            n.tag_name().namespace() == Some(x)
-                && !matches!(
-                    n.tag_name().name(),
-                    "from" | "to" | "pos" | "ext" | "clientData"
-                )
-        });
-        let Some(object) = object else {
-            continue;
-        };
         let named = object.descendants().find(|n| n.has_tag_name((x, "cNvPr")));
-        if named.is_some_and(|n| matches!(n.attribute("hidden"), Some("1" | "true"))) {
-            continue;
-        }
+        let visible = !named.is_some_and(|n| matches!(n.attribute("hidden"), Some("1" | "true")));
+        let follow = match node.attribute("editAs") {
+            Some("oneCell") => DrawingFollow::Move,
+            Some("absolute") => DrawingFollow::Fixed,
+            None | Some("twoCell") => DrawingFollow::Resize,
+            _ => return Err(Error::InvalidXml),
+        };
         let text = |key| {
             named
                 .and_then(|n| n.attribute(key))
@@ -651,7 +679,7 @@ pub(super) fn read(
             };
             let drawn = match reader.object(object, None, 0) {
                 Ok(drawn) => drawn,
-                Err(Error::Limit) => return Err(Error::Limit),
+                Err(error) if error.interrupted() => return Err(error),
                 Err(_) => false,
             };
             partial = reader.partial;
@@ -680,7 +708,8 @@ pub(super) fn read(
             .map(|n| flag(n, "fPrintsWithSheet"))
             .transpose()?
             .flatten()
-            != Some(false);
+            != Some(false)
+            && visible;
         let (name, alt_text) = (text("name"), text("descr"));
         *remaining = remaining
             .checked_sub(size_of::<SheetDrawing>() + name.len() + alt_text.len())
@@ -689,8 +718,10 @@ pub(super) fn read(
             name,
             alt_text,
             anchor,
+            follow,
             graphic,
             partial,
+            visible,
             printed,
         });
     }

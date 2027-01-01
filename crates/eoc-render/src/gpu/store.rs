@@ -348,13 +348,6 @@ impl Inks {
         chunks.filter_map(Option::take).collect()
     }
 
-    /// Finds texels or edges and keeps them for the frame `now`.
-    pub(super) fn find(&mut self, key: &(Digest, bool), now: u64) -> Option<Span> {
-        let span = self.spans.get_mut(key)?;
-        span.used = now;
-        Some(*span)
-    }
-
     /// Uploads texels once. `None` means they do not fit and the tile is painted on the CPU.
     pub(super) fn place(
         &mut self,
@@ -364,8 +357,9 @@ impl Inks {
         now: u64,
         pay: impl FnOnce(u64) -> Result<(), GpuError>,
     ) -> Result<Option<Span>, GpuError> {
-        if let Some(span) = self.find(&(digest, mask), now) {
-            return Ok(Some(span));
+        if let Some(span) = self.spans.get_mut(&(digest, mask)) {
+            span.used = now;
+            return Ok(Some(*span));
         }
         let size = (raster.bytes.len() as u64).next_multiple_of(4);
         if size > self.largest {

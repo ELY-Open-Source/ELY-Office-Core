@@ -110,6 +110,8 @@ impl Model {
             + self.formula_cache.len()
                 * size_of::<(crate::CellAddress, Option<crate::CalculatedValue>)>()
             + self.stale_caches.len() * size_of::<crate::CellAddress>()
+            + self.fonts.len()
+                * size_of::<(crate::diagnostics::FontKey, crate::diagnostics::FontRuns)>()
             + self
                 .defined_names()
                 .map(|n| size_of_val(n) + n.name.len() + n.formula.len())

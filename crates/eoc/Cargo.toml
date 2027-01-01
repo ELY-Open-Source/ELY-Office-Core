@@ -9,10 +9,6 @@ publish.workspace = true
 [features]
 gpu = ["eoc-render/gpu"]
 
-[[example]]
-name = "show_gpu"
-required-features = ["gpu"]
-
 [dependencies]
 eoc-doc = { path = "../eoc-doc" }
 eoc-table = { path = "../eoc-table" }

@@ -110,7 +110,7 @@ impl<'a, 'i> Reader<'a, 'i> {
                 .map_err(|_| Error::InvalidPackage)?;
             model.replace(id, Object::Table(table))?;
         }
-        if unknown {
+        if unknown | self.catalog.unread.take() {
             model.report(
                 eoc_model::DiagnosticKind::UnknownLayoutOption,
                 eoc_model::Location::Object(id),
@@ -200,6 +200,16 @@ fn save(before: Option<&Model>, model: &Model, out: &mut Parts) -> Result<()> {
             None | Some(Err(eoc_model::ModelError::MissingObject(_))) => &[],
             _ => return Err(Error::Unrepresentable),
         };
+        // Shapes stay as stored, so a change of their cells or chart ranges has no written form.
+        if let Some(before) = before {
+            let kept = match before.object(model.copy_source(id).unwrap_or(id)) {
+                Ok(Object::Table(old)) => old.drawings(),
+                _ => &[],
+            };
+            if kept != table.drawings() {
+                return Err(Error::Unrepresentable);
+            }
+        }
         let new_rules = &table.annotations().rules;
         let bindings = rules.sheet(node, old_rules, model, id)?;
         let new = table.grid().unwrap_or(&empty);

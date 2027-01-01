@@ -899,3 +899,6 @@ impl Document {
         crate::tasks::commit(|| Ok(publish(self.checked(expected)?, next)))
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -56,7 +56,10 @@ pub use repair::{Repair, RepairedCopy, repair_copy};
 pub use stream::{StreamPeaks, StreamPhase, StreamProgress};
 pub use xml::MAX_DEPTH as MAX_XML_DEPTH;
 
-pub const MAX_EXPANDED_BYTES: usize = Quota::ExpandedBytes.platform_default() as usize;
+/// The expanded size quota. It bounds a package, and the parts that are read and written in blocks.
+pub const MAX_PACKAGE_BYTES: usize = Quota::ExpandedBytes.platform_default() as usize;
+/// Largest tree or decoded content of one part, so that a repeat count cannot claim the whole quota.
+pub(crate) const MAX_EXPANDED_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -95,6 +98,21 @@ pub enum Error {
     Table(TableError),
     Image(eoc_render::ImageError),
     Memory(MemoryError),
+}
+
+impl Error {
+    /// Whether the task ran out of a resource or was stopped, which says nothing about the content.
+    pub(crate) fn interrupted(&self) -> bool {
+        matches!(
+            self,
+            Self::Cancelled
+                | Self::Limit
+                | Self::Io(_)
+                | Self::Memory(_)
+                | Self::Model(ModelError::Memory(_) | ModelError::Cancelled)
+                | Self::Image(eoc_render::ImageError::Memory(_))
+        )
+    }
 }
 
 impl From<MemoryError> for Error {

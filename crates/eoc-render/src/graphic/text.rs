@@ -2,16 +2,11 @@ use super::{
     Result,
     paths::{Scale, color},
 };
-use crate::plate::inverse;
-use crate::{Affine, Contour, DevicePoint, EMU_PER_PT, Ink, Mark, RenderError, Rotation};
+use crate::{DevicePoint, EMU_PER_PT, RenderError, Rotation};
 use eoc_model::memory::{Category, Charge, reserve};
 use eoc_model::{EditTarget, Model, ObjectId, Script, TextFormat};
-use eoc_text::{
-    Baseline, Cluster, FontId, Fonts, LayoutError, LineBox, Paragraph, StyledRange, TextStyle,
-};
-use std::collections::HashMap;
-use std::sync::Arc;
-use tiny_skia::{FillRule, PathBuilder, Pixmap, Transform};
+use eoc_text::{Baseline, Fonts, LayoutError, LineBox, Paragraph, StyledRange, TextStyle};
+use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, PixmapPaint, Transform};
 use ttf_parser::{Face, GlyphId, OutlineBuilder, Tag};
 
 mod slide;
@@ -202,6 +197,7 @@ pub(super) fn draw(
                 rotation: Rotation::new(0),
                 formats: &formats,
                 base,
+                window: None,
             },
         )?;
     }
@@ -209,7 +205,39 @@ pub(super) fn draw(
 }
 
 /// A clipped transparent RGBA surface for already shaped horizontal lines.
-pub struct GlyphCanvas(pub(super) Pixmap, pub(super) Charge);
+pub struct GlyphCanvas(
+    pub(super) Pixmap,
+    pub(super) Charge,
+    /// The page pixel at the top left, when marks are placed on a page that this canvas shows in part.
+    pub(super) Option<[i64; 2]>,
+);
+
+/// An empty surface for one whole mark, with its top left page pixel. `None` when the canvas does
+/// not show the mark. What is drawn here depends on the page only, never on the part shown.
+pub(super) fn surface(
+    canvas: &Pixmap,
+    window: [i64; 2],
+    [low, high]: [[f64; 2]; 2],
+) -> Result<Option<(GlyphCanvas, [f64; 2])>> {
+    let start = low.map(|v| v.floor() - 1.);
+    let size: [f64; 2] = std::array::from_fn(|i| high[i].ceil() + 1. - start[i]);
+    let shown = [canvas.width(), canvas.height()].map(f64::from);
+    if (0..2).any(|i| {
+        let at = start[i] - window[i] as f64;
+        at + size[i] <= 0. || at >= shown[i]
+    }) {
+        return Ok(None);
+    }
+    let [width, height] = size.map(|v| v as u32);
+    let own = GlyphCanvas::new(width, height, GlyphCanvas::MAX_BYTES)?;
+    Ok(Some((own, start)))
+}
+
+pub(super) fn paste(canvas: &mut Pixmap, window: [i64; 2], own: &GlyphCanvas, start: [f64; 2]) {
+    let [x, y] = std::array::from_fn(|i| (start[i] - window[i] as f64) as i32);
+    let paint = PixmapPaint::default();
+    canvas.draw_pixmap(x, y, own.0.as_ref(), &paint, Transform::identity(), None);
+}
 
 impl GlyphCanvas {
     pub const MAX_BYTES: usize = super::MAX_PIXEL_BYTES;
@@ -223,7 +251,7 @@ impl GlyphCanvas {
         }
         let room = reserve(Category::Tiles, u64::from(width) * u64::from(height) * 4)?;
         let pixels = Pixmap::new(width, height).ok_or(RenderError::ResourceLimit)?;
-        Ok(Self(pixels, room))
+        Ok(Self(pixels, room, None))
     }
 
     /// The baseline is in device pixels, the scale in pixels per EMU and the angle in 1/60000 degrees.
@@ -280,6 +308,7 @@ impl GlyphCanvas {
                 rotation: Rotation::new(angle),
                 formats,
                 base,
+                window: self.2,
             },
         )
     }
@@ -295,6 +324,7 @@ struct LinePaint<'a> {
     rotation: Rotation,
     formats: &'a [TextFormat],
     base: [u8; 4],
+    window: Option<[i64; 2]>,
 }
 
 fn draw_line(
@@ -303,12 +333,22 @@ fn draw_line(
     line: &LineBox,
     brush: &LinePaint<'_>,
 ) -> Result<()> {
+    let (ux, uy) = brush.rotation.apply(1., 0., 0., 0.);
+    let (vx, vy) = brush.rotation.apply(0., 1., 0., 0.);
+    let (sx, sy) = brush.scale;
     let formats = brush.formats;
     for cluster in &line.clusters {
         if cluster.glyphs.is_empty() {
             continue;
         }
-        let face = face(fonts, cluster)?;
+        let mut face = Face::parse(fonts.bytes(cluster.font)?, cluster.font.index)
+            .map_err(|_| LayoutError::InvalidFont)?;
+        for axis in cluster.axes.iter() {
+            face.set_variation(Tag::from_bytes(&axis.tag), axis.value)
+                .ok_or(LayoutError::InvalidStyle)?;
+        }
+        let horizontal = cluster.x_size_emu as f64 / f64::from(face.units_per_em());
+        let factor = cluster.size_emu as f64 / f64::from(face.units_per_em());
         let idx = formats.partition_point(|range| range.bytes.end <= cluster.bytes.start);
         let rgba = formats
             .get(idx)
@@ -316,149 +356,74 @@ fn draw_line(
             .and_then(|range| range.format.color_rgb)
             .map_or(brush.base, |[r, g, b]| [r, g, b, 255]);
         let paint = color(rgba);
-        for (id, [[a, b, x], [c, d, y]]) in positions(cluster, face.units_per_em(), brush) {
-            if let Some(outline) = outline(&face, id)? {
-                let [a, b, c, d, x, y] = [a, b, c, d, x, y].map(|n| n as f32);
-                let transform = Transform::from_row(a, c, b, d, x, y);
-                canvas.fill_path(&outline, &paint, FillRule::Winding, transform, None);
+        let mut x = cluster.start as f64;
+        let mut y = 0.;
+        for glyph in &cluster.glyphs {
+            let mut path = Outline::default();
+            if face.outline_glyph(GlyphId(glyph.id), &mut path).is_some() {
+                let dx = (x + glyph.x_offset as f64) * sx;
+                let dy = -(y + glyph.y_offset as f64) * sy;
+                let turn = [
+                    ux * horizontal * sx,
+                    uy * horizontal * sx,
+                    -vx * factor * sy,
+                    -vy * factor * sy,
+                ]
+                .map(|n| n as f32);
+                let at = [
+                    brush.origin.x + ux * dx + vx * dy,
+                    brush.origin.y + uy * dx + vy * dy,
+                ];
+                let outline = path
+                    .0
+                    .finish()
+                    .ok_or(RenderError::UnsupportedGlyph(glyph.id))?;
+                if let Some(window) = brush.window {
+                    whole_glyph(canvas, outline, turn, at, window, &paint)?;
+                } else {
+                    let ([a, c, b, d], [x, y]) = (turn, at.map(|n| n as f32));
+                    let transform = Transform::from_row(a, c, b, d, x, y);
+                    canvas.fill_path(&outline, &paint, FillRule::Winding, transform, None);
+                }
+            } else if face
+                .glyph_raster_image(GlyphId(glyph.id), u16::MAX)
+                .is_some()
+                || face.glyph_svg_image(GlyphId(glyph.id)).is_some()
+            {
+                return Err(RenderError::UnsupportedGlyph(glyph.id));
             }
+            x += glyph.x_advance as f64;
+            y += glyph.y_advance as f64;
         }
     }
     Ok(())
 }
 
-fn face<'a>(fonts: &'a Fonts, cluster: &Cluster) -> Result<Face<'a>> {
-    let mut face = Face::parse(fonts.bytes(cluster.font)?, cluster.font.index)
-        .map_err(|_| LayoutError::InvalidFont)?;
-    for axis in cluster.axes.iter() {
-        face.set_variation(Tag::from_bytes(&axis.tag), axis.value)
-            .ok_or(LayoutError::InvalidStyle)?;
-    }
-    Ok(face)
-}
-
-/// `None` for a glyph without ink.
-fn outline(face: &Face<'_>, id: u16) -> Result<Option<tiny_skia::Path>> {
-    let mut path = Outline::default();
-    if face.outline_glyph(GlyphId(id), &mut path).is_some() {
-        return path
-            .0
-            .finish()
-            .ok_or(RenderError::UnsupportedGlyph(id))
-            .map(Some);
-    }
-    if face.glyph_raster_image(GlyphId(id), u16::MAX).is_some()
-        || face.glyph_svg_image(GlyphId(id)).is_some()
-    {
-        return Err(RenderError::UnsupportedGlyph(id));
-    }
-    Ok(None)
-}
-
-/// Every glyph with the matrix from its font units to the canvas.
-fn positions(
-    cluster: &Cluster,
-    units: u16,
-    brush: &LinePaint<'_>,
-) -> impl Iterator<Item = (u16, Affine)> {
-    let (ux, uy) = brush.rotation.apply(1., 0., 0., 0.);
-    let (vx, vy) = brush.rotation.apply(0., 1., 0., 0.);
-    let (sx, sy) = brush.scale;
-    let across = cluster.x_size_emu as f64 / f64::from(units) * sx;
-    let up = cluster.size_emu as f64 / f64::from(units) * sy;
-    let DevicePoint { x: left, y: top } = brush.origin;
-    let mut pen = [cluster.start as f64, 0.];
-    cluster.glyphs.iter().map(move |glyph| {
-        let dx = (pen[0] + glyph.x_offset as f64) * sx;
-        let dy = -(pen[1] + glyph.y_offset as f64) * sy;
-        pen[0] += glyph.x_advance as f64;
-        pen[1] += glyph.y_advance as f64;
-        let place = [
-            [ux * across, -vx * up, left + ux * dx + vx * dy],
-            [uy * across, -vy * up, top + uy * dx + vy * dy],
-        ];
-        (glyph.id, place)
-    })
-}
-
-type Style = (FontId, Vec<([u8; 4], u32)>);
-
-#[derive(Debug, Default)]
-struct Lettering {
-    units: u16,
-    /// By glyph and by the size in pixels for which the outline is fine enough.
-    outlines: HashMap<(u16, u32), Option<Arc<Contour>>>,
-}
-
-/// Glyph outlines that keep their identity at every position, size, angle and colour.
-#[derive(Debug, Default)]
-pub struct Letters(HashMap<Style, Lettering>);
-
-impl Letters {
-    /// The same glyphs as [`GlyphCanvas::stretched_line`], as marks for a plate.
-    pub fn line(
-        &mut self,
-        fonts: &Fonts,
-        line: &LineBox,
-        origin: DevicePoint,
-        scale: [f64; 2],
-        angle: i32,
-        rgba: [u8; 4],
-    ) -> Result<Vec<Mark>> {
-        let brush = LinePaint {
-            origin,
-            scale: (scale[0], scale[1]),
-            rotation: Rotation::new(angle),
-            formats: &[],
-            base: rgba,
-        };
-        let mut marks = Vec::new();
-        for cluster in line.clusters.iter().filter(|c| !c.glyphs.is_empty()) {
-            let axes = cluster.axes.iter().map(|a| (a.tag, a.value.to_bits()));
-            let style = (cluster.font, axes.collect());
-            let mut parsed = None;
-            let lettering = match self.0.entry(style) {
-                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-                std::collections::hash_map::Entry::Vacant(entry) => {
-                    let face = parsed.insert(face(fonts, cluster)?);
-                    entry.insert(Lettering {
-                        units: face.units_per_em(),
-                        outlines: HashMap::new(),
-                    })
-                }
-            };
-            let pixels = [
-                cluster.x_size_emu as f64 * scale[0],
-                cluster.size_emu as f64 * scale[1],
-            ];
-            let level = (pixels[0].max(pixels[1]).ceil().max(1.) as u32).next_power_of_two();
-            for (id, place) in positions(cluster, lettering.units, &brush) {
-                let contour = match lettering.outlines.get(&(id, level)) {
-                    Some(contour) => contour.clone(),
-                    None => {
-                        if parsed.is_none() {
-                            parsed = Some(face(fonts, cluster)?);
-                        }
-                        let face = parsed.as_ref().ok_or(LayoutError::InvalidFont)?;
-                        let step = f64::from(level) / f64::from(lettering.units);
-                        let contour = outline(face, id)?
-                            .map(|path| Contour::new(&path, [step; 2], false, false))
-                            .transpose()?
-                            .filter(|contour| !contour.is_empty())
-                            .map(Arc::new);
-                        lettering.outlines.insert((id, level), contour.clone());
-                        contour
-                    }
-                };
-                if let Some(contour) = contour {
-                    marks.push(Mark::Figure {
-                        contour,
-                        place: inverse(&place),
-                        ink: Ink::Solid(rgba),
-                    });
-                }
-            }
-        }
-        Ok(marks)
-    }
+/// Rasterises a glyph uncut at its place on the page and copies the part the canvas shows.
+fn whole_glyph(
+    canvas: &mut Pixmap,
+    outline: tiny_skia::Path,
+    [a, c, b, d]: [f32; 4],
+    at: [f64; 2],
+    window: [i64; 2],
+    paint: &Paint<'_>,
+) -> Result<()> {
+    let cell = at.map(f64::floor);
+    let [x, y]: [f32; 2] = std::array::from_fn(|i| (at[i] - cell[i]) as f32);
+    let outline = outline
+        .transform(Transform::from_row(a, c, b, d, x, y))
+        .ok_or(RenderError::InvalidGeometry)?;
+    let ink = outline.bounds();
+    let low = [ink.left(), ink.top()];
+    let high = [ink.right(), ink.bottom()];
+    let place = |side: [f32; 2]| std::array::from_fn(|i| cell[i] + f64::from(side[i]));
+    let Some((mut own, start)) = surface(canvas, window, [place(low), place(high)])? else {
+        return Ok(());
+    };
+    let [x, y] = std::array::from_fn(|i| (cell[i] - start[i]) as f32);
+    let move_by = Transform::from_translate(x, y);
+    own.0
+        .fill_path(&outline, paint, FillRule::Winding, move_by, None);
+    paste(canvas, window, &own, start);
+    Ok(())
 }

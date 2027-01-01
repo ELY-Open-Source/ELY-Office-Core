@@ -5,7 +5,7 @@ use eoc_model::memory::{Category, Charge, Scope, on_behalf, vector};
 use sha2::{Digest as _, Sha256};
 
 use crate::image::MAX_PIXEL_BYTES;
-use crate::scene::{ImageFrame, PixelFormat, Scene, SceneLayer, Source, intersects};
+use crate::scene::{PixelFormat, Scene, SceneLayer, Source, intersects};
 use crate::simd::Kernels;
 use crate::{DeviceRect, DisplayList, FrameKey, Passage, RenderError, Target, Viewport, nearest};
 
@@ -129,12 +129,6 @@ fn numbers(hash: &mut Sha256, values: impl IntoIterator<Item = u64>) {
     for value in values {
         hash.update(value.to_le_bytes());
     }
-}
-
-fn framed(hash: &mut Sha256, frame: &ImageFrame) {
-    floats(hash, frame.corners.as_flattened().iter().copied());
-    floats(hash, frame.crop);
-    hash.update([frame.smooth.into()]);
 }
 
 fn rect_numbers(area: DeviceRect) -> [u64; 4] {
@@ -483,7 +477,7 @@ fn reach(layer: &SceneLayer, viewport: Viewport, area: DeviceRect) -> Option<Rea
     let limits = [viewport.width(), viewport.height()];
     let bounds = match &layer.source {
         Source::List(_) => [0., 0., f64::from(limits[0]), f64::from(limits[1])],
-        Source::Image(_, frame) | Source::Plate(_, frame) => frame.bounds(),
+        Source::Image(_, frame) => frame.bounds(),
     };
     let placement = layer.placement;
     if placement.opacity == 0. {
@@ -532,7 +526,7 @@ impl<'a> Composite<'a> {
             .iter()
             .map(|layer| match &layer.source {
                 Source::List(list) => visible(list, list.commands.len()),
-                Source::Image(..) | Source::Plate(..) => Vec::new(),
+                Source::Image(..) => Vec::new(),
             })
             .collect();
         Self {
@@ -568,11 +562,9 @@ impl<'a> Composite<'a> {
                 }
                 Source::Image(image, frame) => {
                     numbers(&mut hash, [image.id, image.revision]);
-                    framed(&mut hash, frame);
-                }
-                Source::Plate(plate, frame) => {
-                    hash.update(plate.digest());
-                    framed(&mut hash, frame);
+                    floats(&mut hash, frame.corners.as_flattened().iter().copied());
+                    floats(&mut hash, frame.crop);
+                    hash.update([frame.smooth.into()]);
                 }
             }
             used = true;
@@ -594,11 +586,6 @@ impl<'a> Composite<'a> {
                 continue;
             };
             let placement = layer.placement;
-            let picture = match &layer.source {
-                Source::List(_) => None,
-                Source::Image(image, frame) => Some((&**image, frame)),
-                Source::Plate(plate, frame) => Some((on_behalf(scope, || plate.image())?, frame)),
-            };
             let (painted, _room) = match &layer.source {
                 Source::List(list) => {
                     let count = source.width as usize * source.height as usize;
@@ -607,21 +594,23 @@ impl<'a> Composite<'a> {
                     list.blend(self.scene.viewport(), source, commands, &mut painted);
                     (painted, room)
                 }
-                Source::Image(..) | Source::Plate(..) => Default::default(),
+                Source::Image(..) => Default::default(),
             };
             for y in target.y..target.y + target.height {
                 let v = placement.source(1, y);
                 line.clear();
                 line.extend((target.x..target.x + target.width).map(|x| {
                     let u = placement.source(0, x);
-                    let front = if let Some((image, frame)) = picture {
-                        image.sample(frame, None, u, v)
-                    } else {
-                        let column =
-                            (nearest(u) as u32).clamp(source.x, source.x + source.width - 1);
-                        let row = (nearest(v) as u32).clamp(source.y, source.y + source.height - 1);
-                        let start = (row - source.y) as usize * source.width as usize;
-                        painted[start + (column - source.x) as usize]
+                    let front = match &layer.source {
+                        Source::List(_) => {
+                            let column =
+                                (nearest(u) as u32).clamp(source.x, source.x + source.width - 1);
+                            let row =
+                                (nearest(v) as u32).clamp(source.y, source.y + source.height - 1);
+                            let start = (row - source.y) as usize * source.width as usize;
+                            painted[start + (column - source.x) as usize]
+                        }
+                        Source::Image(image, frame) => Source::picture(image, frame, u, v),
                     };
                     if placement.opacity < 1. {
                         front.map(|n| (f64::from(n) * placement.opacity).round() as u8)

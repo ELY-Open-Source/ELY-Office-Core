@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::model::memory::Priority;
 use crate::model::tasks::TaskSpec;
-use crate::model::{ChangeSet, DocumentId, ModelError, ObjectId, Snapshot};
+use crate::model::{ChangeSet, DocumentId, ModelError, ObjectId, Snapshot, Version};
 use crate::render::{
     CpuTile, DeviceRect, DisplayList, Draw, EMU_PER_LOGICAL_PX, FrameKey, Layer, Layout,
     RenderError, Target, Viewport,
@@ -88,6 +88,14 @@ fn object(target: Target) -> ObjectId {
     }
 }
 
+/// Objects whose drawing can differ between two snapshots. Everything else draws the same in the same view.
+fn dirty(changes: &ChangeSet) -> BTreeSet<ObjectId> {
+    let mut found = changes.invalidated.clone();
+    found.extend(&changes.updated);
+    found.extend(changes.cells.tables());
+    found
+}
+
 impl Frame {
     pub fn key(&self) -> FrameKey {
         self.list.key()
@@ -103,27 +111,36 @@ impl Frame {
 
     fn repaint_reason(&self, base: &Self, changes: &ChangeSet) -> Option<RepaintReason> {
         let (old, new) = (base.key(), self.key());
-        let checks = [
+        [
             (old.viewport != new.viewport, RepaintReason::Viewport),
             (old.layout != new.layout, RepaintReason::Layout),
             (old.resources != new.resources, RepaintReason::Resources),
             (base.fonts != self.fonts, RepaintReason::Fonts),
-            (
-                old.version.calculation != new.version.calculation
-                    || old.version.external != new.version.external,
-                RepaintReason::Calculation,
-            ),
-            (changes.theme, RepaintReason::Theme),
-            (
-                changes.workbook || !changes.slides.is_empty(),
-                RepaintReason::DocumentStructure,
-            ),
-        ];
-        checks
-            .into_iter()
-            .find_map(|(changed, reason)| changed.then_some(reason))
+        ]
+        .into_iter()
+        .find_map(|(changed, reason)| changed.then_some(reason))
+        .or_else(|| shared_change(old.version, new.version, changes))
     }
+}
 
+/// A change that can reach any object of the document.
+fn shared_change(old: Version, new: Version, changes: &ChangeSet) -> Option<RepaintReason> {
+    [
+        (
+            old.calculation != new.calculation || old.external != new.external,
+            RepaintReason::Calculation,
+        ),
+        (changes.theme, RepaintReason::Theme),
+        (
+            changes.workbook || !changes.slides.is_empty(),
+            RepaintReason::DocumentStructure,
+        ),
+    ]
+    .into_iter()
+    .find_map(|(changed, reason)| changed.then_some(reason))
+}
+
+impl Frame {
     /// Compare with an earlier frame of the same document. Unprovable reuse becomes a full repaint.
     pub fn changes_since(&self, base: &Self) -> Result<Invalidation, RenderError> {
         let (old, new) = (base.key(), self.key());
@@ -146,13 +163,7 @@ impl Frame {
             result.regions.push(whole(new.viewport));
             return Ok(result);
         }
-        let dirty: BTreeSet<ObjectId> = changes
-            .invalidated
-            .iter()
-            .chain(&changes.updated)
-            .copied()
-            .chain(changes.cells.tables())
-            .collect();
+        let dirty = dirty(&changes);
         let (before, after) = (base.list.commands(), self.list.commands());
         // A command kept at the same place in the paint order blends the same way.
         let same = |a: &crate::render::Command, b: &crate::render::Command| {
@@ -374,6 +385,44 @@ impl Session<'_> {
         Ok(Frame {
             list,
             snapshot: bound.snapshot().clone(),
+            fonts: fonts.environment(),
+        })
+    }
+
+    /// The next frame of a view that still shows `base`. Objects that cannot have changed are not drawn again.
+    /// The result equals that of `view_frame`.
+    pub fn next_view_frame(
+        &self,
+        view: &mut View,
+        draws: &[Draw],
+        fonts: &mut Fonts,
+        base: &Frame,
+    ) -> Result<Frame, RenderError> {
+        let viewport = view.viewport().ok_or(RenderError::InvalidGeometry)?;
+        let bound = self.bind_view(view)?;
+        let snapshot = bound.snapshot();
+        let old = base.key();
+        let same = old.version.document == snapshot.version().document
+            && old.viewport == viewport
+            && old.layout == view.layout()
+            && old.resources == bound.resources()
+            && base.fonts == fonts.environment();
+        let changes = same.then(|| ChangeSet::between(base.snapshot.model(), snapshot.model()));
+        let Some(changes) = changes
+            .filter(|changes| shared_change(old.version, snapshot.version(), changes).is_none())
+        else {
+            return self.view_frame(view, draws, fonts);
+        };
+        let dirty = dirty(&changes);
+        let list = self.work(view.document(), || {
+            DisplayList::next(&base.list, snapshot, draws, fonts, |id| {
+                !dirty.contains(&id)
+            })
+        })?;
+        view.frame = Some(list.key());
+        Ok(Frame {
+            list,
+            snapshot: snapshot.clone(),
             fonts: fonts.environment(),
         })
     }

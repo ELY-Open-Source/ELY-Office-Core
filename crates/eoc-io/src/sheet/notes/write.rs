@@ -4,6 +4,7 @@ use eoc_model::{CommentId, ModelError};
 
 use super::*;
 use crate::opc::picture::set_attribute;
+use crate::xml::blocks::{Blocks, List};
 
 fn item(model: &Model, id: CommentId) -> Result<Item<'_>> {
     let data = model.comment(id)?;
@@ -137,7 +138,8 @@ pub(in crate::sheet) fn write(before: &Model, after: &Model, out: &mut Parts) ->
             continue;
         }
         let from = index.get(&source).ok_or(Error::Unrepresentable)?;
-        let doc = xml::parse(book.xml(from)?)?;
+        let frame = Blocks::split(book.xml(from)?, List::Rows)?.frame();
+        let doc = xml::parse(&frame)?;
         let sheet = root(&doc, book.class.sheet(), "worksheet")?;
         let input = Sources::find(&book, from, sheet)?;
         for target in [&input.comments, &input.shapes, &input.threads]
@@ -270,7 +272,9 @@ fn write_sheet(
                 VML,
                 changed.into_bytes(),
             )?;
-            let xml = link(out.text(path)?, book.class, &id)?;
+            let xml = crate::xml::blocks::in_frame(out.text(path)?.to_owned(), |xml| {
+                link(&xml, book.class, &id)
+            })?;
             out.set(path, xml)?;
         }
     }
@@ -287,7 +291,8 @@ fn detach(book: &Opc<'_>, out: &mut Parts, path: &str, target: &str, ty: &str) -
             !link.external && relationship::resolve(path, &link.target).is_ok_and(|s| s == target)
         })
         .ok_or(Error::InvalidPackage)?;
-    let doc = xml::parse(out.text(path)?)?;
+    let frame = Blocks::split(out.text(path)?, List::Rows)?.frame();
+    let doc = xml::parse(&frame)?;
     let mut references = doc
         .descendants()
         .flat_map(|n| n.attributes())

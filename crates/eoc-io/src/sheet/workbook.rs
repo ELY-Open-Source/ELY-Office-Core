@@ -5,6 +5,7 @@ use roxmltree::Node;
 
 use super::{WORKSHEET, child, children, number, order, root, strings, update};
 use crate::opc::{self, Opc, relationship};
+use crate::xml::blocks::{Blocks, List, in_frame};
 use crate::xml::{Edits, escape, parse};
 use crate::{Error, Parts, Result};
 
@@ -24,7 +25,9 @@ fn check_sheet(
     before: &Model,
     id: eoc_model::ObjectId,
 ) -> Result<bool> {
-    let doc = parse(book.xml(path)?)?;
+    let body = Blocks::split(book.xml(path)?, List::Rows)?;
+    let frame = body.frame();
+    let doc = body.parse(&frame)?;
     let sheet = root(&doc, book.class.sheet(), "worksheet")?;
     let page = child(sheet, "pageSetup")?;
     let printer = page.and_then(|node| node.attribute((book.class.rel(), "id")));
@@ -194,7 +197,41 @@ fn check_sheet(
         }
         shared |= n.has_tag_name("c") && n.attribute("t") == Some("s");
     }
+    if body.is_split() {
+        body.visit(path, sheet, |sheet, first, _| {
+            let data = child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
+            for n in data.descendants().filter(Node::is_element) {
+                check_row_markup(book, n)?;
+                shared |= n.has_tag_name("c") && n.attribute("t") == Some("s");
+            }
+            Ok(first)
+        })?;
+    }
     Ok(shared)
+}
+
+fn check_row_markup(book: &Opc<'_>, n: Node<'_, '_>) -> Result<()> {
+    let formula = n.has_tag_name((book.class.sheet(), "f"))
+        && (n.attribute("t").is_some_and(|kind| kind != "normal")
+            || n.attributes()
+                .any(|a| !matches!(a.name(), "t" | "ca" | "bx"))
+            || n.text().is_none_or(str::is_empty)
+            || n.children().any(|n| !n.is_text()));
+    let known = n.tag_name().namespace() == Some(book.class.sheet())
+        && matches!(
+            n.tag_name().name(),
+            "sheetData" | "row" | "c" | "f" | "v" | "is" | "t"
+        );
+    let foreign = n.attributes().any(|a| {
+        !matches!(
+            a.namespace(),
+            None | Some("http://www.w3.org/XML/1998/namespace")
+        ) || matches!(a.name(), "codeName" | "cm" | "vm" | "id")
+    });
+    if formula || !known || foreign {
+        return Err(Error::Unrepresentable);
+    }
+    Ok(())
 }
 
 pub(crate) fn formula_matches(source: &str, body: Option<&str>) -> bool {
@@ -205,26 +242,33 @@ pub(crate) fn formula_matches(source: &str, body: Option<&str>) -> bool {
 }
 
 pub(crate) fn check_formulas(book: &Opc<'_>, path: &str, table: &Table) -> Result<()> {
-    let doc = parse(book.xml(path)?)?;
+    let body = Blocks::split(book.xml(path)?, List::Rows)?;
+    let frame = body.frame();
+    let doc = body.parse(&frame)?;
     let sheet = root(&doc, book.class.sheet(), "worksheet")?;
-    let data = child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
     let mut expected = table.indexed_cells(CellKind::Formula);
-    for row in super::rows(data) {
-        let (r, row) = row?;
-        for cell in super::cells(row, r) {
-            let (c, cell) = cell?;
-            if let Some(f) = child(cell, "f")? {
-                let source = table.formula(r, c).ok_or(Error::Unrepresentable)?;
-                if expected.next() != Some((r, c))
-                    || !(formula_matches(source, f.text())
-                        || super::group_write::matches_group(table, r, c, f))
-                    || f.children().any(|n| !n.is_text())
-                {
-                    return Err(Error::Unrepresentable);
+    body.visit(path, sheet, |sheet, first, _| {
+        let data = child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
+        let mut next = first;
+        for row in super::rows_from(data, first) {
+            let (r, row) = row?;
+            next = r + 1;
+            for cell in super::cells(row, r) {
+                let (c, cell) = cell?;
+                if let Some(f) = child(cell, "f")? {
+                    let source = table.formula(r, c).ok_or(Error::Unrepresentable)?;
+                    if expected.next() != Some((r, c))
+                        || !(formula_matches(source, f.text())
+                            || super::group_write::matches_group(table, r, c, f))
+                        || f.children().any(|n| !n.is_text())
+                    {
+                        return Err(Error::Unrepresentable);
+                    }
                 }
             }
         }
-    }
+        Ok(next)
+    })?;
     if expected.next().is_some() {
         return Err(Error::Unrepresentable);
     }
@@ -232,6 +276,10 @@ pub(crate) fn check_formulas(book: &Opc<'_>, path: &str, table: &Table) -> Resul
 }
 
 pub(super) fn clear_selection(source: String, ns: &str) -> Result<String> {
+    in_frame(source, |source| clear_views(source, ns))
+}
+
+fn clear_views(source: String, ns: &str) -> Result<String> {
     let doc = parse(&source)?;
     let mut edits = Edits::default();
     let mut changed = false;
